@@ -2,7 +2,7 @@ import { DirectoryBackup, Files, type DirectoryBackupRecord } from "@cloudflare/
 import { DurableObject } from "cloudflare:workers";
 import { runSqlMigrations, type SqlMigration } from "../db/migrate.ts";
 import { userProfileStub, type AppEnv, type SandboxVmExports } from "../env.ts";
-import { loadCloudflareAiModels } from "../lib/cloudflare-models.ts";
+import { loadCloudflareAiModels, OPENCODE_CATALOG_VERSION } from "../lib/cloudflare-models.ts";
 import { mintSandboxBrokerToken } from "../lib/sandbox-broker.ts";
 
 export const PERSISTENT_STATE_DIR = "/var/lib/dockyard/state";
@@ -1043,7 +1043,7 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
         claude: claudeCred ? [claudeCred.authType, claudeCred.accessToken] : null,
         codex: codexCred ? [codexCred.authType, codexCred.accessToken, codexCred.accountId] : null,
         agy: agyCred ? [agyCred.authType, agyCred.accessToken] : null,
-        opencodeCatalog: "v4-native-workers-ai",
+        opencodeCatalog: OPENCODE_CATALOG_VERSION,
       }),
     );
 

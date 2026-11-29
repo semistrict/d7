@@ -39,6 +39,7 @@ import {
   signHubAssetToken,
   signHubUploadToken,
 } from "../lib/hub-attachments.ts";
+import { OPENCODE_CATALOG_VERSION } from "../lib/cloudflare-models.ts";
 import {
   buildCloudSourceControlDiscovery,
   fetchGitHubIssuesForProjects,
@@ -161,6 +162,10 @@ const MIGRATIONS: ReadonlyArray<SqlMigration> = [
       `CREATE UNIQUE INDEX IF NOT EXISTS idx_distributed_tasks_req ON distributed_tasks(parent_thread_id, client_request_id)`,
     ],
   },
+  {
+    id: "006_hub_server_config_version",
+    statements: [`ALTER TABLE hub_meta ADD COLUMN cached_server_config_version TEXT`],
+  },
 ];
 
 const MAX_PENDING_PART_BYTES = 16 * 1024 * 1024;
@@ -264,6 +269,7 @@ type HubMetaRow = {
   readonly environment_id: string;
   readonly shell_seq: number;
   readonly cached_server_config_json: string | null;
+  readonly cached_server_config_version: string | null;
   readonly cached_settings_json: string | null;
   readonly keybindings_json: string | null;
   readonly owner_org_id: string | null;
@@ -755,6 +761,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
       environment_id: environmentId,
       shell_seq: 1,
       cached_server_config_json: null,
+      cached_server_config_version: null,
       cached_settings_json: null,
       keybindings_json: null,
       owner_org_id: null,
@@ -1740,7 +1747,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
 
   async invalidateConfigCache(): Promise<void> {
     this.ctx.storage.sql.exec(
-      `UPDATE hub_meta SET cached_server_config_json = NULL, updated_at = ? WHERE id = 'primary'`,
+      `UPDATE hub_meta SET cached_server_config_json = NULL, cached_server_config_version = NULL, updated_at = ? WHERE id = 'primary'`,
       Date.now(),
     );
   }
@@ -3402,7 +3409,11 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
     refreshProviders = false,
   ): Promise<Record<string, unknown>> {
     const meta = this.readMeta();
-    if (!refreshProviders && meta.cached_server_config_json) {
+    if (
+      !refreshProviders &&
+      meta.cached_server_config_json &&
+      meta.cached_server_config_version === OPENCODE_CATALOG_VERSION
+    ) {
       try {
         const cached = JSON.parse(meta.cached_server_config_json) as Record<string, unknown>;
         if (meta.cached_settings_json) {
@@ -3501,8 +3512,9 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
         config = await runConfigProbe(upstream);
       }
       this.ctx.storage.sql.exec(
-        `UPDATE hub_meta SET cached_server_config_json = ?, updated_at = ? WHERE id = 'primary'`,
+        `UPDATE hub_meta SET cached_server_config_json = ?, cached_server_config_version = ?, updated_at = ? WHERE id = 'primary'`,
         JSON.stringify(config),
+        OPENCODE_CATALOG_VERSION,
         Date.now(),
       );
       return config;

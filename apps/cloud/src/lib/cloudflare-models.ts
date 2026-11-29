@@ -1,5 +1,7 @@
 import { WORKERS_AI_OPENCODE_MODELS } from "./t3-builders.ts";
 
+export const OPENCODE_CATALOG_VERSION = "v4-native-workers-ai";
+
 export interface CloudflareAiModelEntry {
   readonly slug: string;
   readonly name: string;
