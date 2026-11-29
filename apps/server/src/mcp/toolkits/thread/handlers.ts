@@ -26,6 +26,7 @@ import type * as ThreadManagement from "../../../orchestration-v2/ThreadManageme
 import * as ThreadMessageIntake from "../../../orchestration-v2/ThreadMessageIntake.ts";
 import * as ThreadSearch from "../../../orchestration-v2/ThreadSearch.ts";
 import * as ScheduledTasks from "../../../scheduledTasks/ScheduledTaskService.ts";
+import * as DistributedSandboxBridge from "../../../cloud/DistributedSandboxBridge.ts";
 import { queuedRunsInDeliveryOrder } from "../../../orchestration-v2/QueuedRunOrder.ts";
 import { rejectionText } from "../../../orchestration-v2/runOutput.ts";
 import { ThreadToolkit } from "./tools.ts";
@@ -148,6 +149,25 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
     Effect.gen(function* () {
       const { caller } = yield* readCaller();
       const scope = yield* McpInvocationContext.McpInvocationContext;
+      if (DistributedSandboxBridge.isDistributedSandboxMode()) {
+        const distributed = yield* DistributedSandboxBridge.searchDistributedThreads({
+          query: input.query,
+          projectId: input.projectId ?? caller?.projectId ?? null,
+          ...(input.limit === undefined ? {} : { limit: input.limit }),
+        });
+        return {
+          currentThreadId: scope.thread?.threadId ?? null,
+          matches: distributed.matches.map((match) => ({
+            threadId: match.threadId,
+            projectId: match.projectId,
+            title: match.title,
+            source: "user" as const,
+            snippet: match.snippet,
+            messageCreatedAt: match.updatedAt,
+            link: McpInvocationContext.threadLinkFor(scope, match.threadId, match.title),
+          })),
+        };
+      }
       const threadSearch = yield* ThreadSearch.ThreadSearch;
       const { matches } = yield* threadSearch
         .searchThreads({ ...input, projectId: input.projectId ?? caller?.projectId })
@@ -414,6 +434,18 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
   ),
   t3_thread_organize: writesThread((input) =>
     Effect.gen(function* () {
+      if (DistributedSandboxBridge.isDistributedSandboxMode() && input.threadId !== undefined) {
+        const localAttempt = yield* readThread(input.threadId).pipe(Effect.option);
+        if (localAttempt._tag === "None") {
+          const commandType =
+            input.action === "mark_unread" ? "thread.mark-unread" : `thread.${input.action}`;
+          return yield* DistributedSandboxBridge.organizeDistributedThread({
+            threadId: input.threadId,
+            commandType,
+            ...(input.snoozedUntil === undefined ? {} : { payload: { until: input.snoozedUntil } }),
+          });
+        }
+      }
       const { threads, projection, caller } = yield* readThread(input.threadId);
       const common = { commandId: yield* newCommandId(), threadId: projection.thread.id };
       if (input.action === "settle") {

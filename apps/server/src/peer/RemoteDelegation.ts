@@ -803,6 +803,8 @@ const make = Effect.gen(function* () {
     const { thread, task } = yield* readTask(parentThreadId, taskId);
     if (task?.remoteChild === undefined) return true;
     const remote = task.remoteChild;
+    // Distributed same-environment sandboxes push completion directly via internal HTTP; skip peer-link polling.
+    if (remote.environmentId === hereId) return true;
     const scope = followScope(
       { threadId: parentThreadId, providerInstanceId: thread.providerInstanceId },
       remote,

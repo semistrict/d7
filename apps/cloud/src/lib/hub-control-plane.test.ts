@@ -1,0 +1,207 @@
+import { ORCHESTRATION_V2_WS_METHODS, ScheduledTask, WS_METHODS } from "@t3tools/contracts";
+import * as Schema from "effect/Schema";
+import { describe, expect, it } from "vite-plus/test";
+import {
+  buildHubAssetResponseHeaders,
+  createHubPendingAttachmentId,
+  decodeDataUrl,
+  extractAttachmentIdsFromRpcPayload,
+  inferAttachmentExtension,
+  parseAttachmentUuidFromId,
+  signHubAssetToken,
+  signHubUploadToken,
+  verifyHubAssetToken,
+  verifyHubUploadToken,
+} from "./hub-attachments.ts";
+import { renderGitHubLoginPage } from "./auth-pages.ts";
+import { buildCloudSourceControlDiscovery } from "./hub-github.ts";
+import { buildScheduledTaskFromUpsert, computeNextRunAtMs } from "./hub-scheduled-tasks.ts";
+import {
+  extractThreadIdFromWorkspacePath,
+  getRpcRoutePolicy,
+  RPC_ROUTE_POLICY,
+  threadWorkspacePath,
+} from "./rpc-router.ts";
+import { vmIdForThread } from "./sandbox-ids.ts";
+
+const decodeScheduledTask = Schema.decodeUnknownSync(Schema.toCodecJson(ScheduledTask));
+
+describe("Dockyard 7 per-user control plane", () => {
+  it("classifies every upstream WS_METHODS and ORCHESTRATION_V2_WS_METHODS entry", () => {
+    const allMethods = [
+      ...Object.values(WS_METHODS),
+      ...Object.values(ORCHESTRATION_V2_WS_METHODS),
+    ];
+    for (const method of allMethods) {
+      expect(getRpcRoutePolicy(method)).not.toBeNull();
+    }
+    expect(Object.keys(RPC_ROUTE_POLICY).length).toBe(new Set(allMethods).size);
+  });
+
+  it("extracts threadId deterministically from /workspace/threads/<id> paths", () => {
+    const p = threadWorkspacePath("thread-abc-123");
+    expect(p).toBe("/workspace/threads/thread-abc-123");
+    expect(extractThreadIdFromWorkspacePath(p)).toBe("thread-abc-123");
+    expect(extractThreadIdFromWorkspacePath(`${p}/src/index.ts`)).toBe("thread-abc-123");
+    expect(extractThreadIdFromWorkspacePath("/workspace/owner--repo")).toBeNull();
+    expect(extractThreadIdFromWorkspacePath("/workspace/threads/..")).toBeNull();
+  });
+
+  it("signs and verifies R2 upload/asset tokens and preserves attachment UUID across pending->thread promotion", async () => {
+    const secret = "test-secret-key-32-bytes-minimum!!";
+    const ext = inferAttachmentExtension({
+      type: "image",
+      name: "shot.png",
+      mimeType: "image/png",
+    });
+    expect(ext).toBe(".png");
+    const pendingId = createHubPendingAttachmentId({ type: "image", ext });
+    const uuid = parseAttachmentUuidFromId(pendingId);
+    expect(uuid).not.toBeNull();
+    // Promoted thread attachment IDs preserve the exact UUID
+    expect(parseAttachmentUuidFromId(`thread-42-${uuid}`)).toBe(uuid);
+
+    const upload = await signHubUploadToken(secret, {
+      orgId: "org_1",
+      userId: "usr_1",
+      attachmentId: pendingId,
+      type: "image",
+      name: "shot.png",
+      mimeType: "image/png",
+      sizeBytes: 68,
+      ext,
+    });
+    expect(upload.relativeUrl).toMatch(/^\/api\/attachments\/upload\/d7u1\./);
+    const verifiedUpload = await verifyHubUploadToken(secret, upload.token);
+    expect(verifiedUpload?.attachmentId).toBe(pendingId);
+    expect(await verifyHubUploadToken("wrong-secret", upload.token)).toBeNull();
+
+    const asset = await signHubAssetToken(secret, {
+      orgId: "org_1",
+      userId: "usr_1",
+      attachmentId: pendingId,
+      r2Key: `attachments/org_1/usr_1/${pendingId}`,
+      fileName: "shot.png",
+      mimeType: "image/png",
+      disposition: "inline",
+    });
+    expect(asset.relativeUrl).toMatch(/^\/api\/assets\/d7a1\..+\/shot\.png$/);
+    const verifiedAsset = await verifyHubAssetToken(secret, asset.token);
+    expect(verifiedAsset?.r2Key).toBe(`attachments/org_1/usr_1/${pendingId}`);
+
+    const svgHeaders = buildHubAssetResponseHeaders({
+      fileName: "icon.svg",
+      mimeType: "image/svg+xml",
+      disposition: "inline",
+    });
+    expect(svgHeaders.get("Content-Security-Policy")).toContain("sandbox");
+
+    expect(
+      extractAttachmentIdsFromRpcPayload({
+        message: { attachments: [{ id: pendingId, type: "image" }] },
+      }),
+    ).toEqual([pendingId]);
+    expect(
+      extractAttachmentIdsFromRpcPayload({
+        initialMessage: { attachments: [{ id: pendingId, type: "image" }] },
+      }),
+    ).toEqual([pendingId]);
+    const decoded = decodeDataUrl("data:text/plain;base64,aGVsbG8=");
+    expect(decoded?.mimeType).toBe("text/plain");
+    expect(new TextDecoder().decode(decoded?.bytes)).toBe("hello");
+  });
+
+  it("computes nextRunAt for interval, fixed_time, once, and webhook scheduled tasks", () => {
+    const now = Date.parse("2026-11-28T10:00:00.000Z");
+    expect(computeNextRunAtMs({ type: "interval", everyMs: 300_000 }, now)).toBe(now + 300_000);
+    expect(computeNextRunAtMs({ type: "once", runAt: "2026-11-28T12:00:00.000Z" }, now)).toBe(
+      Date.parse("2026-11-28T12:00:00.000Z"),
+    );
+    expect(computeNextRunAtMs({ type: "once", runAt: "2026-11-28T09:00:00.000Z" }, now)).toBeNull();
+    expect(computeNextRunAtMs({ type: "fixed_time", timeOfDay: "14:30" }, now)).toBe(
+      Date.parse("2026-11-28T14:30:00.000Z"),
+    );
+    expect(computeNextRunAtMs({ type: "webhook" }, now)).toBeNull();
+
+    const task = buildScheduledTaskFromUpsert({
+      payload: {
+        title: "Nightly check",
+        prompt: "Run tests",
+        enabled: true,
+        projectId: "prj_1",
+        schedule: { type: "interval", everyMs: 3_600_000 },
+        modelSelection: {
+          provider: "opencode",
+          providerInstanceId: "opencode",
+          model: "workers-ai/@cf/zai-org/glm-4.7-flash",
+        },
+      },
+      existing: null,
+      nowMs: now,
+    });
+    expect(task.id).toMatch(/^task_/);
+    expect(task.nextRunAt).toBe(new Date(now + 3_600_000).toISOString());
+    expect(task.lastRunStatus).toBe("never");
+    const decoded = decodeScheduledTask(task);
+    expect(decoded.createdBy).toBe("user");
+    expect(decoded.creationSource).toBe("web");
+  });
+
+  it("builds valid cloud SourceControlDiscoveryResult without waking any sandbox", () => {
+    const result = buildCloudSourceControlDiscovery({
+      githubLogin: "octocat",
+      hasToken: true,
+    }) as {
+      versionControlSystems: ReadonlyArray<{ kind: string; status: string }>;
+      sourceControlProviders: ReadonlyArray<{ kind: string; auth: { status: string } }>;
+    };
+    expect(result.versionControlSystems[0]?.kind).toBe("git");
+    expect(result.sourceControlProviders[0]?.kind).toBe("github");
+    expect(result.sourceControlProviders[0]?.auth.status).toBe("authenticated");
+  });
+
+  it("scopes per-thread VM IDs by owner user and resists prefix collisions", () => {
+    const aliceVm = vmIdForThread("org_same", "usr_alice", "thread-123");
+    const bobVm = vmIdForThread("org_same", "usr_bob", "thread-123");
+    expect(aliceVm).not.toBe(bobVm);
+    const longA = vmIdForThread(
+      "org_same",
+      "usr_alice",
+      "thread-aaaaaaaaaaaaaaaaaaaaaaaa-suffix-1",
+    );
+    const longB = vmIdForThread(
+      "org_same",
+      "usr_alice",
+      "thread-aaaaaaaaaaaaaaaaaaaaaaaa-suffix-2",
+    );
+    expect(longA).not.toBe(longB);
+  });
+
+  it("rejects webhook-triggered scheduled tasks in Dockyard Cloud", () => {
+    expect(() =>
+      buildScheduledTaskFromUpsert({
+        payload: {
+          title: "Webhook job",
+          prompt: "Run",
+          enabled: true,
+          projectId: "prj_1",
+          schedule: { type: "webhook" },
+        },
+        existing: null,
+        nowMs: Date.parse("2026-11-28T10:00:00.000Z"),
+      }),
+    ).toThrow(/webhook/i);
+  });
+
+  it("escapes returnTo in login page without raw script tag interpolation", async () => {
+    const html = await renderGitHubLoginPage({
+      returnTo: "/chat?x=</script><script>alert(1)</script>",
+      devLocalLoginEnabled: false,
+      error: null,
+    }).text();
+    expect(html).not.toContain("</script><script>alert(1)</script>");
+    expect(html).toContain(
+      'data-return-to="/chat?x=&lt;/script&gt;&lt;script&gt;alert(1)&lt;/script&gt;"',
+    );
+  });
+});

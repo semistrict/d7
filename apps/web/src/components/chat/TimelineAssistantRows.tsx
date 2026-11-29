@@ -10,6 +10,7 @@ import { GitForkIcon, ReplyIcon } from "lucide-react";
 import { captureAssistantMessageOpening } from "~/lib/assistantTextSelection";
 import { responseContextRecord } from "~/lib/composerContextRecords";
 import { Button } from "../ui/button";
+import { Spinner } from "../ui/spinner";
 import { ProposedPlanCard } from "./ProposedPlanCard";
 import { HtmlRenderFrame } from "./HtmlRenderFrame";
 import { McpAppFrame } from "./McpAppFrame";
@@ -23,6 +24,7 @@ import { readThreadTurnItems } from "../../state/entities";
 import { useV2ItemSupport } from "../../state/v2ItemSupport";
 import { TimelineRowCtx, TimelineRowActivityCtx, type TimelineRow } from "./timelineRowContext";
 import { MESSAGE_HEADING_LEVEL, MessageAuthorHeading } from "./TimelineRowParts";
+import { APP_BASE_NAME } from "../../branding";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
 export function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" }> }) {
@@ -40,7 +42,7 @@ export function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind
   return (
     <>
       <div className="relative min-w-0 px-1 py-0.5">
-        <MessageAuthorHeading>T3 Code</MessageAuthorHeading>
+        <MessageAuthorHeading>{APP_BASE_NAME}</MessageAuthorHeading>
         <div data-thread-find-text="true">
           <AssistantCitationSource
             messageId={row.message.id}
@@ -99,7 +101,7 @@ export function SentMessageTimelineRow({
 
   return (
     <div className="min-w-0 px-1 py-0.5">
-      <MessageAuthorHeading>T3 Code</MessageAuthorHeading>
+      <MessageAuthorHeading>{APP_BASE_NAME}</MessageAuthorHeading>
       {/* Sent messages have no message id; citations name their turn item instead. */}
       <AssistantCitationSource
         messageId={MessageId.make(row.id)}
@@ -154,22 +156,38 @@ function AssistantForkButton({
           size="xs"
           variant="ghost"
           disabled={busy}
+          data-fork-busy={busy ? "true" : undefined}
           onClick={() => {
             setBusy(true);
             void onForkFromRun({ sourceThreadId: projectedItem.sourceThreadId, runId }).finally(
               () => setBusy(false),
             );
           }}
-          aria-label={gt("Fork from this response")}
+          aria-label={busy ? gt("Forking thread...") : gt("Fork from this response")}
         />
       }
       label={
-        <>
-          <T>Fork from this response</T>
-        </>
+        busy ? (
+          <>
+            <T>Forking thread...</T>
+          </>
+        ) : (
+          <>
+            <T>Fork from this response</T>
+          </>
+        )
       }
     >
-      <GitForkIcon className={cn("size-3", busy && "animate-pulse")} />
+      {busy ? (
+        <>
+          <Spinner className="size-3" />
+          <span>
+            <T>Forking...</T>
+          </span>
+        </>
+      ) : (
+        <GitForkIcon className="size-3" />
+      )}
     </SharedTooltipTrigger>
   );
 }
@@ -217,7 +235,7 @@ function AssistantMessageMeta({
         "flex items-center gap-2 text-xs tabular-nums transition-opacity duration-200",
         alwaysVisible
           ? "opacity-100"
-          : "opacity-0 pointer-coarse:opacity-100 focus-within:opacity-100 group-hover/assistant:opacity-100",
+          : "opacity-0 pointer-coarse:opacity-100 focus-within:opacity-100 group-hover/assistant:opacity-100 has-[[data-fork-busy=true]]:opacity-100",
         className,
       )}
     >

@@ -42,7 +42,26 @@ function normalizeSecureUrl(value: string): string | null {
   }
 }
 
+export function isDockyardCloud(): boolean {
+  return (
+    typeof window !== "undefined" &&
+    (window as { __DOCKYARD_CLOUD__?: boolean }).__DOCKYARD_CLOUD__ === true
+  );
+}
+
 export function resolveCloudPublicConfig(): CloudPublicConfig {
+  if (isDockyardCloud()) {
+    return {
+      clerkPublishableKey: null,
+      clerkJwtTemplate: null,
+      relayUrl: null,
+      relayTracing: {
+        tracesUrl: null,
+        tracesDataset: null,
+        tracesToken: null,
+      },
+    };
+  }
   return {
     clerkPublishableKey: trimNonEmpty(
       import.meta.env.VITE_CLERK_PUBLISHABLE_KEY as string | undefined,
@@ -72,6 +91,7 @@ export function setServerRelayTelemetry(allowed: boolean | null): void {
 
 export function relayTelemetryEnabled(): boolean | null {
   if (typeof window === "undefined") return true;
+  if (isDockyardCloud()) return false;
   if (window.desktopBridge) {
     desktopRelayTelemetry ??= window.desktopBridge.getRelayTelemetryEnabled();
     return desktopRelayTelemetry;
@@ -95,6 +115,9 @@ export function resolveRelayTracingConfig() {
 }
 
 export function hasCloudPublicConfig(): boolean {
+  if (isDockyardCloud()) {
+    return false;
+  }
   const config = resolveCloudPublicConfig();
   if (!config.clerkPublishableKey || !config.clerkJwtTemplate || !config.relayUrl) {
     return false;

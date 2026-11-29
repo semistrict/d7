@@ -113,8 +113,8 @@ export const make = Effect.gen(function* () {
         (!isProviderTextGenerationCapable(selected) ||
           selected.models.find((model) => model.slug === selection.model)
             ?.supportsTextGeneration === false ||
-          (selected.status === "error" &&
-            (!selected.installed || selected.auth.status === "unauthenticated"))));
+          selected.auth.status === "unauthenticated" ||
+          (selected.status === "error" && !selected.installed)));
     if (unusable || exhaustedUsageWindow(selected, now, selection.model)) {
       const settings = yield* serverSettings.getSettings.pipe(
         Effect.mapError(
@@ -139,6 +139,11 @@ export const make = Effect.gen(function* () {
               provider.installed &&
               provider.auth.status !== "unauthenticated" &&
               provider.status !== "error" &&
+              !(
+                provider.status === "warning" &&
+                provider.auth.status === "unknown" &&
+                provider.models.length === 0
+              ) &&
               isProviderAvailable(provider) &&
               isProviderTextGenerationCapable(provider) &&
               provider.models.find((candidate) => candidate.slug === model)

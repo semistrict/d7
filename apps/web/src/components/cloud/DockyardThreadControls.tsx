@@ -1,0 +1,148 @@
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import { useNavigate } from "@tanstack/react-router";
+import { T, useGT, Var } from "gt-react";
+import { CheckIcon, GitForkIcon, GlobeIcon, LockIcon, Share2Icon } from "lucide-react";
+import { useEffect, useState } from "react";
+import {
+  forkDockyardThread,
+  getDockyardThreadSharing,
+  updateDockyardThreadSharing,
+  type DockyardThreadSharing,
+} from "~/lib/dockyardApi";
+import { Badge } from "../ui/badge";
+import { Button } from "../ui/button";
+import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
+import { Spinner } from "../ui/spinner";
+import { toastManager } from "../ui/toast";
+import { useDockyardContext } from "./DockyardOrgSwitcher";
+
+export function DockyardThreadControls({
+  environmentId,
+  threadId,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly threadId: ThreadId;
+}) {
+  const context = useDockyardContext();
+  const gt = useGT();
+  const navigate = useNavigate();
+  const [sharing, setSharing] = useState<DockyardThreadSharing | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- loads Dockyard thread sharing metadata from the cloud API when the active thread changes
+  useEffect(() => {
+    if (!context) return;
+    let cancelled = false;
+    void getDockyardThreadSharing(threadId).then((result) => {
+      if (cancelled) return;
+      setSharing(result.ok ? result.data : null);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [context, threadId]);
+
+  if (!context || !sharing) return null;
+
+  const isOwner = sharing.ownerUserId === context.user.userId;
+
+  const handleSetVisibility = async (visibility: "private" | "org") => {
+    if (busy || sharing.visibility === visibility) return;
+    setBusy(true);
+    const result = await updateDockyardThreadSharing(threadId, visibility);
+    setBusy(false);
+    if (!result.ok) {
+      toastManager.add({
+        type: "error",
+        title: gt("Could not update thread sharing"),
+        description: result.error,
+      });
+      return;
+    }
+    setSharing(result.data);
+    toastManager.add({
+      type: "success",
+      title:
+        visibility === "org"
+          ? gt("Thread shared read-only with {org}", { org: context.activeOrg.name })
+          : gt("Thread is now private"),
+    });
+  };
+
+  const handleFork = async () => {
+    if (busy) return;
+    setBusy(true);
+    const progressToast = toastManager.add({
+      type: "loading",
+      title: gt("Forking thread..."),
+      description: gt("Creating an isolated copy of this thread"),
+      timeout: 0,
+    });
+    const result = await forkDockyardThread(threadId);
+    toastManager.close(progressToast);
+    setBusy(false);
+    if (!result.ok) {
+      toastManager.add({
+        type: "error",
+        title: gt("Could not fork thread"),
+        description: result.error,
+      });
+      return;
+    }
+    toastManager.add({
+      type: "success",
+      title: gt("Forked thread into your workspace"),
+    });
+    void navigate({
+      to: "/$environmentId/$threadId",
+      params: { environmentId, threadId: result.data.threadId as ThreadId },
+    });
+  };
+
+  if (!isOwner) {
+    return (
+      <div className="flex shrink-0 items-center gap-1.5" data-dockyard-thread-readonly="true">
+        <Badge variant="secondary" size="sm">
+          <T>
+            Read-only · <Var>@{sharing.ownerGithubLogin}</Var>
+          </T>
+        </Badge>
+        <Button size="xs" variant="default" disabled={busy} onClick={() => void handleFork()}>
+          {busy ? <Spinner className="size-3" /> : <GitForkIcon />}
+          {busy ? <T>Forking...</T> : <T>Fork</T>}
+        </Button>
+      </div>
+    );
+  }
+
+  return (
+    <div className="flex shrink-0 items-center gap-1.5" data-dockyard-thread-share="true">
+      <Menu>
+        <MenuTrigger
+          render={
+            <Button size="xs" variant="outline" disabled={busy} aria-label={gt("Share thread")} />
+          }
+        >
+          {sharing.visibility === "org" ? <GlobeIcon /> : <Share2Icon />}
+          {sharing.visibility === "org" ? gt("Shared") : gt("Share")}
+        </MenuTrigger>
+        <MenuPopup align="end">
+          <MenuItem onClick={() => void handleSetVisibility("private")}>
+            <LockIcon />
+            <span className="flex-1">
+              <T>Private</T>
+            </span>
+            {sharing.visibility === "private" ? <CheckIcon /> : null}
+          </MenuItem>
+          <MenuItem onClick={() => void handleSetVisibility("org")}>
+            <GlobeIcon />
+            <span className="flex-1">
+              <T>Share with org (read-only)</T>
+            </span>
+            {sharing.visibility === "org" ? <CheckIcon /> : null}
+          </MenuItem>
+        </MenuPopup>
+      </Menu>
+    </div>
+  );
+}

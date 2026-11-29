@@ -1,0 +1,11 @@
+# Copy to .dev.vars for local `cf dev` (never commit .dev.vars)
+# Uses Hotbed's GitHub App client ID (Iv23li5qE6N9l4g7P3hW) by default via cloudflare.config.ts
+SESSION_SECRET=dev-session-secret-change-me-at-least-32-chars
+CREDENTIAL_ENCRYPTION_KEY=dev-credential-encryption-key-32-chars-minimum
+SIGNUP_CODE=DOCKYARD7
+
+# Optional: enable browser OAuth code flow if you also have a GitHub OAuth client secret
+# GITHUB_CLIENT_SECRET=
+
+# Local development only: enables instant local user switching at /api/auth/dev-login
+DEV_ALLOW_LOCAL_LOGIN=true

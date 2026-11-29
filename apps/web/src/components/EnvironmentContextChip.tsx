@@ -3,6 +3,7 @@ import { type EnvironmentContextRecord, resolveEnvironmentMachineKind } from "@t
 import { useGT } from "gt-react";
 
 import { useEnvironment } from "~/state/environments";
+import { isDockyardCloud } from "~/cloud/publicConfig";
 import { ContextChip, ContextChipLabel } from "./ContextChip";
 import { EnvironmentMachineIcon } from "./EnvironmentMachineIcon";
 import { SharedTooltipTrigger } from "./ui/shared-tooltip";
@@ -33,7 +34,13 @@ export function EnvironmentContextChip(props: {
           <ContextChipLabel>{label}</ContextChipLabel>
         </ContextChip>
       }
-      label={environment ? gt("T3 Code environment") : gt("Machine not in this app")}
+      label={
+        environment
+          ? isDockyardCloud()
+            ? gt("Dockyard 7 environment")
+            : gt("T3 Code environment")
+          : gt("Machine not in this app")
+      }
     />
   );
 }

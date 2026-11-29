@@ -112,6 +112,16 @@
       // reports an entire component module when nothing imports it.
       "ignoreIssues": { "src/components/ui/*.tsx": ["exports", "nsExports", "duplicates"] },
     },
+    "apps/cloud": {
+      // Cloudflare Worker entrypoint, cf CLI config, and container bridge scripts loaded via virtual modules / Dockerfile.
+      "entry": [
+        "src/server.ts!",
+        "cloudflare.config.ts",
+        "sandbox-bridge/runner.ts",
+        "sandbox-bridge/gh-shim.mjs",
+      ],
+      "ignoreDependencies": ["@cloudflare/workers-types", "vite-plus"],
+    },
     "apps/marketing": {
       // `astro check` runs from the typecheck task in vite.config.ts, which knip does not read.
       "ignoreDependencies": ["@astrojs/check"],

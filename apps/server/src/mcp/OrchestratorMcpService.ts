@@ -91,6 +91,7 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
+import * as DistributedSandboxBridge from "../cloud/DistributedSandboxBridge.ts";
 import {
   SUBAGENT_RESULT_TURN_ITEM_TYPES,
   subagentResultForRun,
@@ -2187,7 +2188,12 @@ const make = Effect.gen(function* () {
   ): Effect.fn.Return<OrchestratorMcpDelegateTaskResult, OrchestratorMcpFailure> {
     const status: OrchestratorMcpDelegateTaskResult["status"] =
       task.result === null
-        ? (yield* remoteDelegation.runStatus(scope, task)) === "starting"
+        ? (task.remoteChild?.environmentId === scope.environmentId &&
+          DistributedSandboxBridge.distributedDelegateBaseUrl() !== null
+            ? yield* DistributedSandboxBridge.queryDistributedTaskRunStatus(
+                task.remoteChild.threadId,
+              )
+            : yield* remoteDelegation.runStatus(scope, task)) === "starting"
           ? "starting"
           : "running"
         : task.status === "completed" ||
@@ -2989,6 +2995,31 @@ const make = Effect.gen(function* () {
         parent.thread.interactionMode,
         input.interactionMode,
       );
+      if (DistributedSandboxBridge.distributedDelegateBaseUrl() !== null) {
+        const { taskId } = yield* DistributedSandboxBridge.requestDistributedDelegation({
+          threads: threadManagement,
+          hereId: scope.environmentId,
+          parentThreadId: scope.thread.threadId,
+          parentRunId: parentRun.id,
+          parentNodeId: parentRun.rootNodeId,
+          parentTitle: parent.thread.title,
+          projectId: parent.thread.projectId,
+          task: taskPrompt(input),
+          ...(input.title === undefined ? {} : { title: input.title }),
+          isolation: input.isolation === "worktree" ? "worktree" : "shared",
+          ...(input.role === undefined ? {} : { role: input.role }),
+          modelSelection: target.modelSelection,
+          runtimeMode,
+          interactionMode,
+          mode: input.mode === "wait" ? "wait" : "async",
+          clientRequestId: key,
+          commandId,
+          rawInput: input,
+        });
+        return yield* input.mode === "wait"
+          ? awaitTask(scope, taskId, key, input.timeoutMs)
+          : readTask(scope, taskId, false, true);
+      }
       let workspaceStrategy: OrchestrationV2ThreadLaunchWorkspaceStrategy | undefined;
       if (
         input.isolation === "worktree" &&
@@ -3132,6 +3163,19 @@ const make = Effect.gen(function* () {
         );
         if (remoteTask === undefined) {
           return yield* taskNotFound(scope, input.taskId);
+        }
+        if (
+          remoteTask.remoteChild?.environmentId === scope.environmentId &&
+          DistributedSandboxBridge.distributedDelegateBaseUrl() !== null
+        ) {
+          return yield* DistributedSandboxBridge.cancelDistributedTask({
+            threads: threadManagement,
+            random,
+            parentThreadId: scope.thread.threadId,
+            childThreadId: remoteTask.remoteChild.threadId,
+            taskId: remoteTask.id,
+            ...(input.reason === undefined ? {} : { reason: input.reason }),
+          });
         }
         return yield* remoteDelegation.cancel(scope, remoteTask, input);
       }
@@ -3399,6 +3443,30 @@ const make = Effect.gen(function* () {
                 title: request.title,
                 index,
               });
+              if (DistributedSandboxBridge.isDistributedSandboxMode()) {
+                const launched = yield* DistributedSandboxBridge.launchDistributedThread({
+                  projectId: parent.thread.projectId,
+                  title,
+                  prompt: request.prompt ?? null,
+                  modelSelection: target.modelSelection,
+                  runtimeMode,
+                  interactionMode,
+                });
+                return {
+                  threadId: launched.threadId,
+                  link: formatThreadLink(
+                    { environmentId: scope.environmentId, threadId: launched.threadId },
+                    launched.title,
+                  ),
+                  runId: null,
+                  status: request.prompt ? "running" : "idle",
+                  title: launched.title,
+                  createdBy: "agent",
+                  creationSource: "mcp",
+                  providerInstanceId: target.modelSelection.instanceId,
+                  model: target.modelSelection.model,
+                } satisfies OrchestratorMcpCreatedThread;
+              }
               const initialMessage =
                 request.prompt === undefined
                   ? undefined
@@ -3551,6 +3619,69 @@ const make = Effect.gen(function* () {
             input.projectId,
             "Pass projectId, or allProjects: true for every project. This MCP client is not running inside a T3 thread.",
           );
+      const nowMs = yield* Clock.currentTimeMillis;
+      const statuses =
+        input.statuses === undefined || input.statuses.length === 0
+          ? null
+          : new Set(input.statuses);
+      const titleContains = input.titleContains?.toLocaleLowerCase();
+      const cursor = input.cursor ?? 0;
+      const limit = input.limit ?? DEFAULT_THREAD_LIST_LIMIT;
+
+      if (DistributedSandboxBridge.isDistributedSandboxMode()) {
+        const [hubShells, localSnapshot] = yield* Effect.all([
+          DistributedSandboxBridge.listDistributedThreadShells(projectId),
+          threadManagement.getShellSnapshot({ location: "active" }).pipe(
+            Effect.orElseSucceed(() => ({
+              threads: [] as ReadonlyArray<OrchestrationV2ThreadShell>,
+            })),
+          ),
+        ]);
+        const merged = new Map<ThreadId, OrchestrationV2ThreadShell>();
+        for (const shell of hubShells) {
+          merged.set(shell.id, shell);
+        }
+        for (const shell of localSnapshot.threads) {
+          if (projectId === null || shell.projectId === projectId) {
+            merged.set(shell.id, shell);
+          }
+        }
+        const includeSubagents = input.includeSubagents !== false;
+        const filtered = [...merged.values()]
+          .filter(
+            (shell) =>
+              includeSubagents ||
+              (shell.lineage.relationshipToParent !== "subagent" && shell.delegatedFrom == null),
+          )
+          .filter(
+            (shell) =>
+              input.settled === undefined || threadSettlement(shell).settled === input.settled,
+          )
+          .filter(
+            (shell) =>
+              titleContains === undefined ||
+              shell.title.toLocaleLowerCase().includes(titleContains),
+          )
+          .filter((shell) => statuses === null || statuses.has(listedThreadStatus(shell)))
+          .filter(
+            (shell) => input.snoozed === undefined || isSnoozed(shell, nowMs) === input.snoozed,
+          )
+          .toSorted(
+            (left, right) =>
+              DateTime.toEpochMillis(right.updatedAt) - DateTime.toEpochMillis(left.updatedAt),
+          );
+        const total = filtered.length;
+        const page = filtered.slice(cursor, cursor + limit);
+        const nextCursor = cursor + limit < total ? cursor + limit : null;
+        return {
+          projectId,
+          currentThreadId: parent?.thread.id ?? null,
+          threads: page.map((shell) => listItemFromShell(scope, shell, nowMs)),
+          nextCursor,
+          total,
+        } satisfies OrchestratorMcpThreadListResult;
+      }
+
       if (!input.allProjects && input.projectId !== undefined) {
         yield* requireProject(input.projectId);
       }
@@ -3562,13 +3693,6 @@ const make = Effect.gen(function* () {
           includeSubagents: input.includeSubagents !== false,
         })
         .pipe(Effect.mapError(listFailure));
-      const nowMs = yield* Clock.currentTimeMillis;
-      // An empty list is no filter: clients that fill every optional field send `[]`.
-      const statuses =
-        input.statuses === undefined || input.statuses.length === 0
-          ? null
-          : new Set(input.statuses);
-      const titleContains = input.titleContains?.toLocaleLowerCase();
       // A live status needs a source the index's mayBeLive covers, so a live-only filter
       // skips building shells for every thread that cannot match.
       const mayBeLiveIds =
@@ -3611,8 +3735,6 @@ const make = Effect.gen(function* () {
                 }),
                 Effect.mapError(listFailure),
               );
-      const cursor = input.cursor ?? 0;
-      const limit = input.limit ?? DEFAULT_THREAD_LIST_LIMIT;
       let page: ReadonlyArray<OrchestrationV2ThreadShell>;
       let total: number;
       if (statuses === null && input.snoozed === undefined) {
@@ -3638,6 +3760,32 @@ const make = Effect.gen(function* () {
       } satisfies OrchestratorMcpThreadListResult;
     }),
     readThread: Effect.fn("OrchestratorMcpService.readThread")(function* (scope, input) {
+      if (DistributedSandboxBridge.isDistributedSandboxMode()) {
+        const localShell = yield* threadManagement
+          .getThreadShell(input.threadId)
+          .pipe(Effect.orElseSucceed(() => null));
+        if (localShell === null) {
+          const { parent, limits } = yield* loadCaller(scope, []);
+          const senderThread = parent
+            ? {
+                environmentId: scope.environmentId,
+                threadId: parent.thread.id,
+                title: parent.thread.title,
+              }
+            : undefined;
+          return yield* DistributedSandboxBridge.invokeDistributedThreadMcp<OrchestratorMcpThreadReadResult>(
+            {
+              targetThreadId: input.threadId,
+              method: "readThread",
+              payload: input,
+              callerScope: DistributedSandboxBridge.serializeMcpCallerScope(scope, {
+                limits,
+                senderThread,
+              }),
+            },
+          );
+        }
+      }
       const runLimit = input.runLimit ?? DEFAULT_THREAD_RUN_LIMIT;
       const { parent, target, shell, runCount } = yield* loadReadableThread(
         scope,
@@ -3762,6 +3910,33 @@ const make = Effect.gen(function* () {
       } satisfies OrchestratorMcpThreadReadResult;
     }),
     sendToThread: Effect.fn("OrchestratorMcpService.sendToThread")(function* (scope, input) {
+      if (DistributedSandboxBridge.isDistributedSandboxMode()) {
+        const localShell = yield* threadManagement
+          .getThreadShell(input.threadId)
+          .pipe(Effect.orElseSucceed(() => null));
+        if (localShell === null) {
+          const { parent, limits } = yield* loadCaller(scope, []);
+          const senderThread = parent
+            ? {
+                environmentId: scope.environmentId,
+                threadId: parent.thread.id,
+                title: parent.thread.title,
+              }
+            : undefined;
+          return yield* DistributedSandboxBridge.invokeDistributedThreadMcp<OrchestratorMcpThreadSendResult>(
+            {
+              targetThreadId: input.threadId,
+              method: "sendToThread",
+              payload: input,
+              callerScope: DistributedSandboxBridge.serializeMcpCallerScope(scope, {
+                limits,
+                senderThread,
+              }),
+              ...(senderThread ? { senderThread } : {}),
+            },
+          );
+        }
+      }
       const { parent, limits, target } = yield* loadScopedThread(scope, input.threadId, ["runs"]);
       yield* assertLiveCallerForOtherThread(scope, parent, target);
       yield* assertTargetWithinLimits(limits, target.thread);
@@ -3817,6 +3992,32 @@ const make = Effect.gen(function* () {
       } satisfies OrchestratorMcpThreadSendResult;
     }),
     waitForThread: Effect.fn("OrchestratorMcpService.waitForThread")(function* (scope, input) {
+      if (DistributedSandboxBridge.isDistributedSandboxMode()) {
+        const localShell = yield* threadManagement
+          .getThreadShell(input.threadId)
+          .pipe(Effect.orElseSucceed(() => null));
+        if (localShell === null) {
+          const { parent, limits } = yield* loadCaller(scope, []);
+          const senderThread = parent
+            ? {
+                environmentId: scope.environmentId,
+                threadId: parent.thread.id,
+                title: parent.thread.title,
+              }
+            : undefined;
+          return yield* DistributedSandboxBridge.invokeDistributedThreadMcp<OrchestratorMcpThreadWaitResult>(
+            {
+              targetThreadId: input.threadId,
+              method: "waitForThread",
+              payload: input,
+              callerScope: DistributedSandboxBridge.serializeMcpCallerScope(scope, {
+                limits,
+                senderThread,
+              }),
+            },
+          );
+        }
+      }
       const { parent, target } = yield* loadScopedThread(scope, input.threadId, []);
       const result = yield* threadManagement
         .waitForThread({
@@ -3877,6 +4078,32 @@ const make = Effect.gen(function* () {
       } satisfies OrchestratorMcpThreadWaitResult;
     }),
     interruptThread: Effect.fn("OrchestratorMcpService.interruptThread")(function* (scope, input) {
+      if (DistributedSandboxBridge.isDistributedSandboxMode()) {
+        const localShell = yield* threadManagement
+          .getThreadShell(input.threadId)
+          .pipe(Effect.orElseSucceed(() => null));
+        if (localShell === null) {
+          const { parent, limits } = yield* loadCaller(scope, []);
+          const senderThread = parent
+            ? {
+                environmentId: scope.environmentId,
+                threadId: parent.thread.id,
+                title: parent.thread.title,
+              }
+            : undefined;
+          return yield* DistributedSandboxBridge.invokeDistributedThreadMcp<OrchestratorMcpThreadInterruptResult>(
+            {
+              targetThreadId: input.threadId,
+              method: "interruptThread",
+              payload: input,
+              callerScope: DistributedSandboxBridge.serializeMcpCallerScope(scope, {
+                limits,
+                senderThread,
+              }),
+            },
+          );
+        }
+      }
       const { parent, limits, target } = yield* loadScopedThread(scope, input.threadId, ["runs"]);
       yield* assertLiveCallerForOtherThread(scope, parent, target);
       yield* assertTargetWithinLimits(limits, target.thread);

@@ -1,6 +1,8 @@
+import { useRef } from "react";
 import { msg } from "gt-react";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { m } from "~/i18n/messages";
+import { toastManager } from "../ui/toast";
 import type { EnvironmentThreadShell, ThreadStructure } from "@t3tools/client-runtime/state/shell";
 import type { ComposerThreadTarget } from "../../composerDraftStore";
 import type { ComposerHandleRef } from "../../composerHandleContext";
@@ -92,6 +94,7 @@ export function useTimelineRewind(input: TimelineRewindInput) {
   const forkThreadFromRun = useAtomCommand(threadEnvironment.forkFromRun, {
     reportFailure: false,
   });
+  const forkInFlightRef = useRef(false);
 
   const onRevertToTurnCount = async (
     turnCount: number,
@@ -189,44 +192,64 @@ export function useTimelineRewind(input: TimelineRewindInput) {
     readonly sourceThreadId: ThreadId;
     readonly runId: RunId;
   }) => {
-    if (!activeThread || activeEnvironmentUnavailable) return;
-    const targetThreadId = newThreadId();
-    const targetThreadRef = scopeThreadRef(environmentId, targetThreadId);
-    const result = await forkThreadFromRun({
-      environmentId,
-      input: {
-        sourceThreadId: input.sourceThreadId,
-        targetThreadId,
-        runId: input.runId,
-        title: `${activeThread.title} fork`,
-      },
+    if (!activeThread || activeEnvironmentUnavailable || forkInFlightRef.current) return;
+    forkInFlightRef.current = true;
+    const progressToast = toastManager.add({
+      type: "loading",
+      title: m(msg("Forking thread...")),
+      description: m(msg("Creating an isolated copy of this thread")),
+      timeout: 0,
+      data: { threadRef: routeThreadRef },
     });
-    if (result._tag === "Failure") {
-      if (!isAtomCommandInterrupted(result)) {
-        const error = squashAtomCommandFailure(result);
+    const finish = () => {
+      toastManager.close(progressToast);
+      forkInFlightRef.current = false;
+    };
+    try {
+      const targetThreadId = newThreadId();
+      const targetThreadRef = scopeThreadRef(environmentId, targetThreadId);
+      const result = await forkThreadFromRun({
+        environmentId,
+        input: {
+          sourceThreadId: input.sourceThreadId,
+          targetThreadId,
+          runId: input.runId,
+          title: `${activeThread.title} fork`,
+        },
+      });
+      if (result._tag === "Failure") {
+        if (!isAtomCommandInterrupted(result)) {
+          const error = squashAtomCommandFailure(result);
+          setThreadError(
+            activeThread.id,
+            thrownErrorMessage(error, m) ?? m(msg("Failed to fork this response.")),
+          );
+        }
+        finish();
+        return;
+      }
+      const targetThreadReady = await waitForThreadShell(targetThreadRef);
+      if (!targetThreadReady) {
         setThreadError(
           activeThread.id,
-          thrownErrorMessage(error, m) ?? m(msg("Failed to fork this response.")),
-        );
-      }
-      return;
-    }
-    const targetThreadReady = await waitForThreadShell(targetThreadRef);
-    if (!targetThreadReady) {
-      setThreadError(
-        activeThread.id,
-        m(
-          msg(
-            "The fork was created, but its thread data did not reach this client. Reconnect and try opening it from the sidebar.",
+          m(
+            msg(
+              "The fork was created, but its thread data did not reach this client. Reconnect and try opening it from the sidebar.",
+            ),
           ),
-        ),
-      );
-      return;
+        );
+        finish();
+        return;
+      }
+      await navigate({
+        to: "/$environmentId/$threadId",
+        params: buildThreadRouteParams(targetThreadRef),
+      });
+      finish();
+    } catch (error) {
+      finish();
+      throw error;
     }
-    await navigate({
-      to: "/$environmentId/$threadId",
-      params: buildThreadRouteParams(targetThreadRef),
-    });
   };
   const onForkFromRunStable = useStableCallback(onForkFromRun);
   const onRevertTimelineTurn = (targetTurnCount: number, messageId: MessageId) => {

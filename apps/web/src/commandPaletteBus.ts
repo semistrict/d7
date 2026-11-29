@@ -1,7 +1,16 @@
 import type { EnvironmentId, PullRequestLinkedThreadsResult } from "@t3tools/contracts";
 
+import { isDockyardCloud } from "./cloud/publicConfig";
 import type { DraftId } from "./composerDraftStore";
 import { dispatchCommandPalette, isCommandPaletteMounted } from "./commandPaletteStore";
+
+export const DOCKYARD_OPEN_ADD_REPO_EVENT = "dockyard:open-add-repo";
+
+export function openDockyardAddRepoDialog(): void {
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new CustomEvent(DOCKYARD_OPEN_ADD_REPO_EVENT));
+  }
+}
 
 export interface CommandPaletteLinkedThreads {
   readonly environmentId: EnvironmentId;
@@ -17,6 +26,10 @@ export interface CommandPaletteOpenDetail {
 }
 
 export function openCommandPalette(detail: CommandPaletteOpenDetail = {}): void {
+  if (detail.open === "add-project" && isDockyardCloud()) {
+    openDockyardAddRepoDialog();
+    return;
+  }
   // With no palette on screen (e.g. /pair) the request is dropped; kept in the
   // store, it would pop a stale palette once the app shell mounts.
   if (!isCommandPaletteMounted()) return;

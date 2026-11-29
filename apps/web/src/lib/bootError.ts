@@ -258,7 +258,12 @@ function mountUpdateButton(
 }
 
 export function showBootError(error: unknown) {
-  console.error("T3 Code failed to start.", error);
+  const appName =
+    typeof window !== "undefined" &&
+    Boolean((window as unknown as { __DOCKYARD_CLOUD__?: boolean }).__DOCKYARD_CLOUD__)
+      ? "Dockyard 7"
+      : "T3 Code";
+  console.error(`${appName} failed to start.`, error);
   const bootShell = document.getElementById("boot-shell");
   if (!bootShell) return;
 
@@ -277,7 +282,7 @@ export function showBootError(error: unknown) {
   };
 
   const message = element("div", {}, [
-    element("h1", { textContent: "T3 Code failed to start" }),
+    element("h1", { textContent: `${appName} failed to start` }),
     element("p", {
       textContent: offline
         ? "This browser appears to be offline. Check the connection, then reload."

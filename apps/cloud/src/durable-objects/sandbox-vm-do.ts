@@ -1,0 +1,2591 @@
+import { DirectoryBackup, Files, type DirectoryBackupRecord } from "@cloudflare/sandbox";
+import { DurableObject } from "cloudflare:workers";
+import { runSqlMigrations, type SqlMigration } from "../db/migrate.ts";
+import { userProfileStub, type AppEnv, type SandboxVmExports } from "../env.ts";
+import { loadCloudflareAiModels } from "../lib/cloudflare-models.ts";
+import { mintSandboxBrokerToken } from "../lib/sandbox-broker.ts";
+
+export const PERSISTENT_STATE_DIR = "/var/lib/dockyard/state";
+export const T3_BASE_DIR = "/var/lib/dockyard/t3";
+export const DEFAULT_SCRATCH_WORKSPACE_DIR = "/workspace/scratch";
+
+// sha256("antigravity") matching apps/server resolveAntigravityInstanceDirectories
+const ANTIGRAVITY_INSTANCE_HASH =
+  "ac0a3dfd6dddb20962cecff6ee5fe65e19d3923be20e52c5ab52ff877f7e4c32";
+const T3_ANTIGRAVITY_ACP_DIR = `${T3_BASE_DIR}/userdata/providers/antigravity/${ANTIGRAVITY_INSTANCE_HASH}/antigravity-acp`;
+
+const T3_DAEMON_PORT = 3773;
+const T3_BIN = "/opt/t3-server/dist/bin.mjs";
+const CONTAINER_INSTANCE = "standard-4" as const;
+const CHECK_INTERVAL_MS = 60 * 1000;
+const IDLE_LIMIT_MS = 10 * 60 * 1000;
+const PREWARM_IDLE_LIMIT_MS = 2 * 60 * 1000;
+const CHECKPOINT_INTERVAL_MS = 15 * 60 * 1000;
+const CHECKPOINT_QUIET_MS = 2 * 60 * 1000;
+const BROKER_RESYNC_INTERVAL_MS = 30 * 60 * 1000;
+const INACTIVITY_TIMEOUT_MS = 5 * 60 * 1000;
+
+const BASE_EXEC_ENV: Record<string, string> = {
+  HOME: "/root",
+  LANG: "C.UTF-8",
+  XDG_DATA_HOME: `${PERSISTENT_STATE_DIR}/xdg-data`,
+  XDG_STATE_HOME: `${PERSISTENT_STATE_DIR}/xdg-state`,
+  CLAUDE_CONFIG_DIR: `${PERSISTENT_STATE_DIR}/claude`,
+  CODEX_HOME: `${PERSISTENT_STATE_DIR}/codex`,
+  OPENCODE_CONFIG: `${PERSISTENT_STATE_DIR}/opencode.json`,
+};
+
+const WORKSPACE_BACKUP_EXCLUDES: readonly string[] = [
+  "node_modules/",
+  "target/",
+  ".venv/",
+  "__pycache__/",
+  ".next/",
+  ".nuxt/",
+  ".turbo/",
+  "dist/",
+  ".wrangler/",
+  ".cloudflare/",
+];
+
+const MIGRATIONS: ReadonlyArray<SqlMigration> = [
+  {
+    id: "001_sandbox_vm_state",
+    statements: [
+      `CREATE TABLE IF NOT EXISTS vm_state (
+        id TEXT PRIMARY KEY NOT NULL,
+        snapshot_id TEXT,
+        snapshot_image TEXT,
+        state_backup_json TEXT,
+        workspace_backup_json TEXT,
+        workspace_dir TEXT,
+        dirty INTEGER NOT NULL DEFAULT 0,
+        last_activity_at INTEGER NOT NULL DEFAULT 0,
+        last_saved_at INTEGER NOT NULL DEFAULT 0,
+        last_restored_from TEXT,
+        updated_at INTEGER NOT NULL DEFAULT 0
+      )`,
+    ],
+  },
+  {
+    id: "002_headless_t3_daemon",
+    statements: [
+      `ALTER TABLE vm_state ADD COLUMN t3_backup_json TEXT`,
+      `ALTER TABLE vm_state ADD COLUMN workspace_backups_json TEXT`,
+      `ALTER TABLE vm_state ADD COLUMN daemon_token TEXT`,
+      `ALTER TABLE vm_state ADD COLUMN cred_hash TEXT`,
+    ],
+  },
+  {
+    id: "003_vm_perf_events",
+    statements: [
+      `CREATE TABLE IF NOT EXISTS vm_perf_events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        ts INTEGER NOT NULL,
+        phase TEXT NOT NULL,
+        duration_ms INTEGER NOT NULL,
+        ok INTEGER NOT NULL DEFAULT 1,
+        detail TEXT
+      )`,
+    ],
+  },
+  {
+    id: "004_per_thread_sandbox",
+    statements: [
+      `ALTER TABLE vm_state ADD COLUMN thread_id TEXT`,
+      `ALTER TABLE vm_state ADD COLUMN environment_id TEXT`,
+      `ALTER TABLE vm_state ADD COLUMN prewarmed_only INTEGER NOT NULL DEFAULT 0`,
+      `ALTER TABLE vm_state ADD COLUMN base_snapshot_id TEXT`,
+      `ALTER TABLE vm_state ADD COLUMN base_snapshot_image TEXT`,
+    ],
+  },
+];
+
+type VmStateRow = {
+  snapshot_id: string | null;
+  snapshot_image: string | null;
+  state_backup_json: string | null;
+  t3_backup_json: string | null;
+  workspace_backup_json: string | null;
+  workspace_backups_json: string | null;
+  workspace_dir: string | null;
+  daemon_token: string | null;
+  cred_hash: string | null;
+  thread_id: string | null;
+  environment_id: string | null;
+  prewarmed_only: number;
+  base_snapshot_id: string | null;
+  base_snapshot_image: string | null;
+  dirty: number;
+  last_activity_at: number;
+  last_saved_at: number;
+  last_restored_from: string | null;
+  updated_at: number;
+};
+
+export interface SandboxPersistenceStatus {
+  readonly running: boolean;
+  readonly daemonReady: boolean;
+  readonly snapshotId: string | null;
+  readonly snapshotImage: string | null;
+  readonly currentImage: string | null;
+  readonly t3Backup: DirectoryBackupRecord | null;
+  readonly stateBackup: DirectoryBackupRecord | null;
+  readonly workspaceBackup: DirectoryBackupRecord | null;
+  readonly workspaceBackups: Readonly<Record<string, DirectoryBackupRecord>>;
+  readonly workspaceDir: string | null;
+  readonly dirty: boolean;
+  readonly lastActivityAt: number;
+  readonly lastSavedAt: number;
+  readonly lastRestoredFrom: string | null;
+}
+
+export interface SandboxPersistResult {
+  readonly snapshotId: string | null;
+  readonly snapshotError: string | null;
+  readonly backupErrors: ReadonlyArray<string>;
+  readonly hasVerifiedCheckpoint: boolean;
+  readonly t3Backup: DirectoryBackupRecord | null;
+  readonly stateBackup: DirectoryBackupRecord | null;
+  readonly workspaceBackup: DirectoryBackupRecord | null;
+  readonly workspaceBackups: Readonly<Record<string, DirectoryBackupRecord>>;
+  readonly savedAt: number;
+}
+
+export interface VmPerfEvent {
+  readonly ts: number;
+  readonly phase: string;
+  readonly durationMs: number;
+  readonly ok: boolean;
+  readonly detail: string | null;
+}
+
+export interface SandboxPerfDiagnostics {
+  readonly collectedAt: number;
+  readonly status: SandboxPersistenceStatus;
+  readonly perfEvents: ReadonlyArray<VmPerfEvent>;
+  readonly container: {
+    readonly uptime: string;
+    readonly cpus: string;
+    readonly memory: string;
+    readonly disk: string;
+    readonly processes: string;
+    readonly traceSummary: string;
+    readonly slowSpans: ReadonlyArray<{
+      readonly name: string;
+      readonly durationMs: number;
+      readonly status?: string;
+      readonly endTime?: string;
+    }>;
+    readonly antigravityLogTail: string;
+  } | null;
+}
+
+export interface VmTerminalSnapshot {
+  readonly id: string;
+  readonly pid?: number;
+  readonly cwd?: string;
+  readonly status: "running" | "exited" | "error";
+  readonly exit?: { readonly code: number | null; readonly signal?: string | number | null };
+  readonly error?: { readonly message?: string };
+}
+
+export interface DaemonLaunchContext {
+  readonly orgId: string;
+  readonly userId: string;
+  readonly brokerOrigin: string;
+  readonly brokerToken: string;
+  readonly environmentId?: string | null;
+  readonly threadId?: string | null;
+  readonly cachedSettingsJson?: string | null;
+  readonly cachedKeybindingsJson?: string | null;
+  readonly skipUserCredentials?: boolean;
+}
+
+function parseBackupRecord(raw: string | null | undefined): DirectoryBackupRecord | null {
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as DirectoryBackupRecord;
+    if (parsed && typeof parsed.id === "string" && typeof parsed.dir === "string") {
+      return parsed;
+    }
+  } catch {
+    // ignore malformed stored record
+  }
+  return null;
+}
+
+function parseBackupMap(raw: string | null | undefined): Record<string, DirectoryBackupRecord> {
+  if (!raw) return {};
+  try {
+    const parsed = JSON.parse(raw) as Record<string, DirectoryBackupRecord>;
+    if (!parsed || typeof parsed !== "object") return {};
+    const out: Record<string, DirectoryBackupRecord> = {};
+    for (const [k, v] of Object.entries(parsed)) {
+      if (v && typeof v.id === "string" && typeof v.dir === "string") {
+        out[k] = v;
+      }
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+function isBackupableWorkspaceDir(dir: string | null | undefined): dir is string {
+  if (!dir) return false;
+  const trimmed = dir.replace(/\/+$/, "");
+  return trimmed.startsWith("/workspace/") && trimmed.length > "/workspace/".length;
+}
+
+function shellSingleQuote(value: string): string {
+  return `'${value.replaceAll("'", "'\\''")}'`;
+}
+
+async function buildWorkersAiOpenCodeConfig(
+  brokerOrigin: string,
+  brokerToken: string,
+): Promise<string> {
+  const brokerBase = `${brokerOrigin.replace(/\/+$/, "")}/_sandbox-broker/workers-ai/v1`;
+  const catalog = await loadCloudflareAiModels();
+  const models: Record<
+    string,
+    {
+      readonly name: string;
+      readonly tool_call: boolean;
+      readonly reasoning: boolean;
+      readonly limit: { readonly context: number; readonly output: number };
+    }
+  > = {};
+  for (const m of catalog) {
+    models[m.slug] = {
+      name: m.name,
+      tool_call: m.toolCall,
+      reasoning: m.reasoning,
+      limit: { context: m.context, output: m.output },
+    };
+  }
+  return JSON.stringify({
+    $schema: "https://opencode.ai/config.json",
+    permission: "allow",
+    model: "workers-ai/@cf/zai-org/glm-4.7-flash",
+    provider: {
+      "workers-ai": {
+        npm: "@ai-sdk/openai-compatible",
+        name: "Cloudflare Workers AI",
+        options: {
+          baseURL: brokerBase,
+          apiKey: brokerToken || "dockyard-broker",
+        },
+        models,
+      },
+    },
+  });
+}
+
+async function sha256Hex(input: string): Promise<string> {
+  const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(input));
+  return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+/**
+ * Persistent headless T3 Code VM (`schedulingPolicy: "durable-object"`): runs real `t3 serve` on :3773
+ * with Container Snapshots + credential-less R2 DirectoryBackup persistence across sleep and redeploys.
+ */
+export class SandboxVmDO extends DurableObject<AppEnv> {
+  private readonly container: Container;
+  private readonly files: Files;
+  private readonly backups: DirectoryBackup;
+
+  private queue: Promise<unknown> = Promise.resolve();
+  private busy = 0;
+  private daemonProcess: ExecProcess | null = null;
+  private daemonStartPromise: Promise<string> | null = null;
+  private daemonVerifiedToken: string | null = null;
+  private lastBrokerSyncAt = 0;
+  private activeDaemonCredHash: string | null = null;
+  private lastLaunchCtx: DaemonLaunchContext | null = null;
+  private cachedForkSnapshot: {
+    readonly snapshotId: string;
+    readonly snapshotImage: string;
+    readonly daemonToken: string | null;
+  } | null = null;
+  private forkSnapshotPromise: Promise<{
+    readonly snapshotId: string;
+    readonly snapshotImage: string;
+    readonly daemonToken: string | null;
+  } | null> | null = null;
+
+  constructor(ctx: DurableObjectState, env: AppEnv) {
+    super(ctx, env);
+    const container = ctx.container;
+    if (!container) {
+      throw new Error("SandboxVmDO has no container configured.");
+    }
+    this.container = container;
+    this.files = new Files(container);
+    const exportsObj = (ctx as unknown as { exports: SandboxVmExports }).exports;
+    this.backups = new DirectoryBackup(container, exportsObj.DirectoryBackupGateway, {
+      binding: "BACKUPS",
+      prefix: "dockyard7/",
+    });
+
+    ctx.blockConcurrencyWhile(async () => {
+      runSqlMigrations(this.ctx.storage.sql, MIGRATIONS);
+      if (container.running) {
+        await container.setInactivityTimeout(INACTIVITY_TIMEOUT_MS).catch(() => {});
+        if ((await this.ctx.storage.getAlarm()) === null) {
+          await this.ctx.storage.setAlarm(Date.now() + CHECK_INTERVAL_MS);
+        }
+      }
+    });
+  }
+
+  private recordPerfEvent(phase: string, durationMs: number, ok: boolean, detail?: string): void {
+    const rounded = Math.max(0, Math.round(durationMs));
+    try {
+      this.ctx.storage.sql.exec(
+        `INSERT INTO vm_perf_events (ts, phase, duration_ms, ok, detail) VALUES (?, ?, ?, ?, ?)`,
+        Date.now(),
+        phase,
+        rounded,
+        ok ? 1 : 0,
+        detail ?? null,
+      );
+      this.ctx.storage.sql.exec(
+        `DELETE FROM vm_perf_events WHERE id <= (SELECT MAX(id) - 200 FROM vm_perf_events)`,
+      );
+    } catch {
+      // ignore perf ring-buffer write errors
+    }
+    console.log(
+      JSON.stringify({
+        event: "dockyard.vm.perf",
+        phase,
+        durationMs: rounded,
+        ok,
+        ...(detail ? { detail } : {}),
+      }),
+    );
+  }
+
+  private readPerfEvents(limit = 50): Array<VmPerfEvent> {
+    return this.ctx.storage.sql
+      .exec<{
+        ts: number;
+        phase: string;
+        duration_ms: number;
+        ok: number;
+        detail: string | null;
+      }>(
+        `SELECT ts, phase, duration_ms, ok, detail FROM vm_perf_events ORDER BY id DESC LIMIT ?`,
+        limit,
+      )
+      .toArray()
+      .map((row) => ({
+        ts: row.ts,
+        phase: row.phase,
+        durationMs: row.duration_ms,
+        ok: row.ok === 1,
+        detail: row.detail,
+      }));
+  }
+
+  private exclusive<T>(operation: () => Promise<T>): Promise<T> {
+    const result = this.queue.then(operation);
+    this.queue = result.catch(() => {});
+    return result;
+  }
+
+  private readState(): VmStateRow {
+    const existing = this.ctx.storage.sql
+      .exec<VmStateRow>("SELECT * FROM vm_state WHERE id = 'primary'")
+      .toArray()[0];
+    if (existing) return existing;
+    const now = Date.now();
+    this.ctx.storage.sql.exec(
+      `INSERT INTO vm_state (id, dirty, last_activity_at, last_saved_at, updated_at)
+       VALUES ('primary', 0, ?, 0, ?)`,
+      now,
+      now,
+    );
+    return {
+      snapshot_id: null,
+      snapshot_image: null,
+      state_backup_json: null,
+      t3_backup_json: null,
+      workspace_backup_json: null,
+      workspace_backups_json: null,
+      workspace_dir: null,
+      daemon_token: null,
+      cred_hash: null,
+      thread_id: null,
+      environment_id: null,
+      prewarmed_only: 0,
+      base_snapshot_id: null,
+      base_snapshot_image: null,
+      dirty: 0,
+      last_activity_at: now,
+      last_saved_at: 0,
+      last_restored_from: null,
+      updated_at: now,
+    };
+  }
+
+  private updateState(patch: {
+    readonly snapshotId?: string | null;
+    readonly snapshotImage?: string | null;
+    readonly stateBackup?: DirectoryBackupRecord | null;
+    readonly t3Backup?: DirectoryBackupRecord | null;
+    readonly workspaceBackup?: DirectoryBackupRecord | null;
+    readonly workspaceBackups?: Record<string, DirectoryBackupRecord>;
+    readonly workspaceDir?: string | null;
+    readonly daemonToken?: string | null;
+    readonly credHash?: string | null;
+    readonly threadId?: string | null;
+    readonly environmentId?: string | null;
+    readonly prewarmedOnly?: boolean;
+    readonly baseSnapshotId?: string | null;
+    readonly baseSnapshotImage?: string | null;
+    readonly dirty?: boolean;
+    readonly lastActivityAt?: number;
+    readonly lastSavedAt?: number;
+    readonly lastRestoredFrom?: string | null;
+  }): void {
+    const prev = this.readState();
+    const now = Date.now();
+    this.ctx.storage.sql.exec(
+      `UPDATE vm_state SET
+         snapshot_id = ?,
+         snapshot_image = ?,
+         state_backup_json = ?,
+         t3_backup_json = ?,
+         workspace_backup_json = ?,
+         workspace_backups_json = ?,
+         workspace_dir = ?,
+         daemon_token = ?,
+         cred_hash = ?,
+         thread_id = ?,
+         environment_id = ?,
+         prewarmed_only = ?,
+         base_snapshot_id = ?,
+         base_snapshot_image = ?,
+         dirty = ?,
+         last_activity_at = ?,
+         last_saved_at = ?,
+         last_restored_from = ?,
+         updated_at = ?
+       WHERE id = 'primary'`,
+      patch.snapshotId !== undefined ? patch.snapshotId : prev.snapshot_id,
+      patch.snapshotImage !== undefined ? patch.snapshotImage : prev.snapshot_image,
+      patch.stateBackup !== undefined
+        ? patch.stateBackup
+          ? JSON.stringify(patch.stateBackup)
+          : null
+        : prev.state_backup_json,
+      patch.t3Backup !== undefined
+        ? patch.t3Backup
+          ? JSON.stringify(patch.t3Backup)
+          : null
+        : prev.t3_backup_json,
+      patch.workspaceBackup !== undefined
+        ? patch.workspaceBackup
+          ? JSON.stringify(patch.workspaceBackup)
+          : null
+        : prev.workspace_backup_json,
+      patch.workspaceBackups !== undefined
+        ? JSON.stringify(patch.workspaceBackups)
+        : prev.workspace_backups_json,
+      patch.workspaceDir !== undefined ? patch.workspaceDir : prev.workspace_dir,
+      patch.daemonToken !== undefined ? patch.daemonToken : prev.daemon_token,
+      patch.credHash !== undefined ? patch.credHash : prev.cred_hash,
+      patch.threadId !== undefined ? patch.threadId : prev.thread_id,
+      patch.environmentId !== undefined ? patch.environmentId : prev.environment_id,
+      patch.prewarmedOnly !== undefined ? (patch.prewarmedOnly ? 1 : 0) : prev.prewarmed_only,
+      patch.baseSnapshotId !== undefined ? patch.baseSnapshotId : prev.base_snapshot_id,
+      patch.baseSnapshotImage !== undefined ? patch.baseSnapshotImage : prev.base_snapshot_image,
+      patch.dirty !== undefined ? (patch.dirty ? 1 : 0) : prev.dirty,
+      patch.lastActivityAt !== undefined ? patch.lastActivityAt : prev.last_activity_at,
+      patch.lastSavedAt !== undefined ? patch.lastSavedAt : prev.last_saved_at,
+      patch.lastRestoredFrom !== undefined ? patch.lastRestoredFrom : prev.last_restored_from,
+      now,
+    );
+  }
+
+  private currentImageRef(): string {
+    const images = this.container.images;
+    const ref = images?.workspace;
+    if (!ref) {
+      throw new Error("Container image 'workspace' is not configured in cloudflare.config.ts");
+    }
+    return ref;
+  }
+
+  private currentSnapshotKey(): string {
+    return `${this.currentImageRef()}#${CONTAINER_INSTANCE}`;
+  }
+
+  private async ensurePersistentLayoutDirs(): Promise<void> {
+    const proc = await this.container.exec([
+      "/bin/bash",
+      "-lc",
+      [
+        `mkdir -p "${T3_BASE_DIR}/userdata" "${T3_ANTIGRAVITY_ACP_DIR}" "${PERSISTENT_STATE_DIR}/xdg-data/opencode" "${PERSISTENT_STATE_DIR}/xdg-state/opencode" "${PERSISTENT_STATE_DIR}/claude" "${PERSISTENT_STATE_DIR}/codex" "${PERSISTENT_STATE_DIR}/antigravity/antigravity-acp" /root/.local/share /root/.local/state /root/.config /workspace`,
+        `if [ ! -L /root/.claude ] && [ ! -e /root/.claude ]; then ln -s "${PERSISTENT_STATE_DIR}/claude" /root/.claude; fi`,
+        `if [ ! -L /root/.codex ] && [ ! -e /root/.codex ]; then ln -s "${PERSISTENT_STATE_DIR}/codex" /root/.codex; fi`,
+        `if [ ! -L /root/.local/share/opencode ] && [ ! -e /root/.local/share/opencode ]; then ln -s "${PERSISTENT_STATE_DIR}/xdg-data/opencode" /root/.local/share/opencode; fi`,
+        `if [ ! -L /root/.local/state/opencode ] && [ ! -e /root/.local/state/opencode ]; then ln -s "${PERSISTENT_STATE_DIR}/xdg-state/opencode" /root/.local/state/opencode; fi`,
+        `if [ ! -L /root/.config/opencode ] && [ ! -e /root/.config/opencode ]; then ln -s "${PERSISTENT_STATE_DIR}" /root/.config/opencode; fi`,
+      ].join(" && "),
+    ]);
+    await proc.output();
+  }
+
+  private async seedT3SettingsIfMissing(): Promise<void> {
+    const settingsPath = `${T3_BASE_DIR}/userdata/settings.json`;
+    const check = await this.container.exec(["test", "-f", settingsPath]);
+    if ((await check.output()).exitCode === 0) return;
+    const defaultSettings = {
+      providerInstances: {
+        opencode: { driver: "opencode", enabled: true },
+        claudeAgent: { driver: "claudeAgent", enabled: true },
+        codex: { driver: "codex", enabled: true },
+        antigravity: { driver: "antigravity", enabled: true },
+      },
+    };
+    await this.files.writeFile(settingsPath, `${JSON.stringify(defaultSettings, null, 2)}\n`);
+  }
+
+  private async ensureRunningUnlocked(): Promise<void> {
+    if (!this.container.running) {
+      this.daemonProcess = null;
+      this.daemonVerifiedToken = null;
+      this.lastBrokerSyncAt = 0;
+      this.activeDaemonCredHash = null;
+      const state = this.readState();
+      const targetImage = this.currentImageRef();
+      const targetSnapshotKey = this.currentSnapshotKey();
+      let restoredFrom = "fresh";
+
+      let startedFromSnapshot = false;
+      const candidateSnapshotId =
+        state.snapshot_id && state.snapshot_image === targetSnapshotKey
+          ? state.snapshot_id
+          : !state.t3_backup_json &&
+              state.base_snapshot_id &&
+              state.base_snapshot_image === targetSnapshotKey
+            ? state.base_snapshot_id
+            : null;
+      const isBaseFork = Boolean(candidateSnapshotId && candidateSnapshotId !== state.snapshot_id);
+      if (candidateSnapshotId) {
+        const snapStart = performance.now();
+        try {
+          this.container.start({
+            containerSnapshot: { id: candidateSnapshotId } as ContainerSnapshot,
+            enableInternet: true,
+            instance: CONTAINER_INSTANCE,
+          });
+          const probe = await this.container.exec(["true"]);
+          if ((await probe.output()).exitCode === 0) {
+            startedFromSnapshot = true;
+            restoredFrom = isBaseFork ? "base-snapshot-fork" : "snapshot";
+            this.recordPerfEvent(
+              "container.start",
+              performance.now() - snapStart,
+              true,
+              `${restoredFrom}:${CONTAINER_INSTANCE}`,
+            );
+          }
+        } catch (err) {
+          this.recordPerfEvent(
+            "container.start",
+            performance.now() - snapStart,
+            false,
+            `snapshot-fallback:${err instanceof Error ? err.message : String(err)}`,
+          );
+          console.warn(
+            `[SandboxVmDO] Snapshot restore (${candidateSnapshotId}) failed, falling back to image + R2 backup:`,
+            err instanceof Error ? err.message : String(err),
+          );
+          if (this.container.running) {
+            await this.container.destroy("snapshot-fallback").catch(() => {});
+          }
+        }
+      }
+
+      if (!startedFromSnapshot) {
+        const imgStart = performance.now();
+        this.container.start({
+          image: targetImage,
+          enableInternet: true,
+          instance: CONTAINER_INSTANCE,
+        });
+        const prep = await this.container.exec(["mkdir", "-p", "/workspace", "/var/lib/dockyard"]);
+        await prep.output();
+        this.recordPerfEvent(
+          "container.start",
+          performance.now() - imgStart,
+          true,
+          `image:${CONTAINER_INSTANCE}`,
+        );
+
+        const r2Start = performance.now();
+        let restoredCount = 0;
+        let restoredAnyR2 = false;
+        const t3Backup = parseBackupRecord(state.t3_backup_json);
+        if (t3Backup) {
+          try {
+            await this.backups.restore(t3Backup);
+            restoredAnyR2 = true;
+            restoredCount++;
+          } catch (err) {
+            console.warn(
+              `[SandboxVmDO] T3 state R2 restore (${t3Backup.id}) failed:`,
+              err instanceof Error ? err.message : String(err),
+            );
+          }
+        }
+
+        const stateBackup = parseBackupRecord(state.state_backup_json);
+        if (stateBackup) {
+          try {
+            await this.backups.restore(stateBackup);
+            restoredAnyR2 = true;
+            restoredCount++;
+          } catch (err) {
+            console.warn(
+              `[SandboxVmDO] Agent state R2 restore (${stateBackup.id}) failed:`,
+              err instanceof Error ? err.message : String(err),
+            );
+          }
+        }
+
+        const wsBackups = parseBackupMap(state.workspace_backups_json);
+        const legacyWsBackup = parseBackupRecord(state.workspace_backup_json);
+        if (legacyWsBackup && !wsBackups[legacyWsBackup.dir]) {
+          wsBackups[legacyWsBackup.dir] = legacyWsBackup;
+        }
+        for (const record of Object.values(wsBackups)) {
+          try {
+            await this.backups.restore(record);
+            restoredAnyR2 = true;
+            restoredCount++;
+          } catch (err) {
+            console.warn(
+              `[SandboxVmDO] Workspace R2 restore (${record.dir}) failed:`,
+              err instanceof Error ? err.message : String(err),
+            );
+          }
+        }
+        if (restoredCount > 0) {
+          this.recordPerfEvent(
+            "r2.restore",
+            performance.now() - r2Start,
+            true,
+            `count=${restoredCount}`,
+          );
+        }
+        restoredFrom = restoredAnyR2 ? "r2-backup" : "fresh";
+      }
+
+      if (!startedFromSnapshot) {
+        await this.ensurePersistentLayoutDirs();
+        await this.seedT3SettingsIfMissing();
+      }
+      this.updateState({
+        lastRestoredFrom: restoredFrom,
+        lastSavedAt: startedFromSnapshot ? Date.now() : state.last_saved_at,
+        dirty: false,
+      });
+    }
+
+    await this.container.setInactivityTimeout(INACTIVITY_TIMEOUT_MS).catch(() => {});
+    if ((await this.ctx.storage.getAlarm()) === null) {
+      await this.ctx.storage.setAlarm(Date.now() + CHECK_INTERVAL_MS);
+    }
+  }
+
+  private async ensureRunning(): Promise<void> {
+    if (this.container.running) {
+      await this.container.setInactivityTimeout(INACTIVITY_TIMEOUT_MS).catch(() => {});
+      if ((await this.ctx.storage.getAlarm()) === null) {
+        await this.ctx.storage.setAlarm(Date.now() + CHECK_INTERVAL_MS);
+      }
+      return;
+    }
+    await this.exclusive(() => this.ensureRunningUnlocked());
+  }
+
+  private async isDaemonReachable(): Promise<boolean> {
+    if (!this.container.running) return false;
+    try {
+      const res = await this.container
+        .getTcpPort(T3_DAEMON_PORT)
+        .fetch("http://container/.well-known/t3/environment");
+      return res.status === 200;
+    } catch {
+      return false;
+    }
+  }
+
+  private async isDaemonTokenValid(token: string): Promise<boolean> {
+    try {
+      const res = await this.container
+        .getTcpPort(T3_DAEMON_PORT)
+        .fetch("http://container/api/auth/session", {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+      if (!res.ok) return false;
+      const parsed = (await res.json()) as { authenticated?: boolean };
+      return parsed.authenticated === true;
+    } catch {
+      return false;
+    }
+  }
+
+  private async issueDaemonToken(): Promise<string> {
+    const proc = await this.container.exec(
+      [
+        "node",
+        T3_BIN,
+        "auth",
+        "session",
+        "issue",
+        "--base-dir",
+        T3_BASE_DIR,
+        "--ttl",
+        "3650d",
+        "--label",
+        "dockyard7-edge-proxy",
+        "--token-only",
+      ],
+      { env: BASE_EXEC_ENV },
+    );
+    const out = await proc.output();
+    const decoder = new TextDecoder();
+    const token = decoder.decode(out.stdout).trim().split("\n").at(-1)?.trim() ?? "";
+    if (out.exitCode !== 0 || !token) {
+      throw new Error(
+        `Failed to issue T3 daemon auth token (${out.exitCode}): ${decoder.decode(out.stderr).trim()}`,
+      );
+    }
+    this.updateState({ daemonToken: token });
+    return token;
+  }
+
+  private async loadDaemonEnvAndSyncFiles(launchCtx: DaemonLaunchContext): Promise<{
+    readonly env: Record<string, string>;
+    readonly credHash: string;
+  }> {
+    const skipUserCreds = launchCtx.skipUserCredentials === true;
+    const brokerEnvContent = skipUserCreds
+      ? ""
+      : [
+          `export DOCKYARD_BROKER_URL=${shellSingleQuote(launchCtx.brokerOrigin)}`,
+          `export DOCKYARD_BROKER_TOKEN=${shellSingleQuote(launchCtx.brokerToken)}`,
+          "",
+        ].join("\n");
+    const opencodeConfig = skipUserCreds
+      ? null
+      : await buildWorkersAiOpenCodeConfig(launchCtx.brokerOrigin, launchCtx.brokerToken);
+
+    const [claudeCred, codexCred, agyCred] = skipUserCreds
+      ? [null, null, null]
+      : await Promise.all([
+          userProfileStub(this.env, launchCtx.userId)
+            .getFreshProviderCredential("claudeAgent")
+            .catch(() => null),
+          userProfileStub(this.env, launchCtx.userId)
+            .getFreshProviderCredential("codex")
+            .catch(() => null),
+          userProfileStub(this.env, launchCtx.userId)
+            .getFreshProviderCredential("antigravity")
+            .catch(() => null),
+        ]);
+
+    const brokerBase = launchCtx.brokerOrigin.replace(/\/+$/, "");
+    const internalBrokerSecret = skipUserCreds ? null : await this.computeInternalBrokerSecret();
+    const env: Record<string, string> = {
+      ...BASE_EXEC_ENV,
+      IS_SANDBOX: "1",
+      T3CODE_SERVER_BROWSER_SANDBOX: "0",
+      ...(skipUserCreds
+        ? {}
+        : {
+            DOCKYARD_BROKER_URL: brokerBase,
+            DOCKYARD_BROKER_TOKEN: launchCtx.brokerToken,
+            T3CODE_DISTRIBUTED_DELEGATE_URL: `${brokerBase}/_sandbox-broker/orchestrator`,
+            T3CODE_SHELL_SYNC_URL: `${brokerBase}/_sandbox-broker/orchestrator/shell-sync`,
+            T3CODE_DISTRIBUTED_TOKEN: launchCtx.brokerToken,
+            T3CODE_DISTRIBUTED_TOKEN_FILE: "/tmp/dockyard-broker.token",
+            ...(internalBrokerSecret
+              ? { T3CODE_DISTRIBUTED_INTERNAL_SECRET: internalBrokerSecret }
+              : {}),
+          }),
+      ...(opencodeConfig ? { OPENCODE_CONFIG_CONTENT: opencodeConfig } : {}),
+      AGY_ACP_FORCE_FILE_STORAGE: "1",
+      AGY_CLI_DISABLE_AUTO_UPDATE: "true",
+      GEMINI_HOME: `${PERSISTENT_STATE_DIR}/antigravity`,
+    };
+
+    const state = this.readState();
+    const effectiveEnvId = launchCtx.environmentId ?? state.environment_id;
+
+    await Promise.all([
+      this.files.mkdir(PERSISTENT_STATE_DIR, { recursive: true }),
+      this.files.mkdir(`${PERSISTENT_STATE_DIR}/codex`, { recursive: true }),
+      this.files.mkdir(`${T3_BASE_DIR}/userdata`, { recursive: true }),
+      this.files.mkdir(T3_ANTIGRAVITY_ACP_DIR, { recursive: true }),
+    ]);
+
+    const writeOps: Array<Promise<void>> = [];
+    if (!skipUserCreds) {
+      writeOps.push(
+        this.files.writeFile("/tmp/dockyard-broker.env", brokerEnvContent),
+        this.files.writeFile("/tmp/dockyard-broker.token", `${launchCtx.brokerToken}\n`),
+      );
+      if (opencodeConfig) {
+        writeOps.push(
+          this.files.writeFile(`${PERSISTENT_STATE_DIR}/opencode.json`, `${opencodeConfig}\n`),
+        );
+      }
+    } else {
+      writeOps.push(
+        this.files.remove("/tmp/dockyard-broker.env", { force: true }).catch(() => {}),
+        this.files.remove("/tmp/dockyard-broker.token", { force: true }).catch(() => {}),
+        this.files.remove(`${PERSISTENT_STATE_DIR}/opencode.json`, { force: true }).catch(() => {}),
+      );
+    }
+    if (effectiveEnvId) {
+      writeOps.push(
+        this.files.writeFile(`${T3_BASE_DIR}/userdata/environment-id`, `${effectiveEnvId}\n`),
+      );
+    }
+    // Ensure textGenerationModelSelection never defaults to an unconnected CLI (e.g. Codex/Antigravity)
+    // before provider probes finish, so branch renaming and auto-titles work immediately via OpenCode.
+    const effectiveSettingsObj: Record<string, unknown> = (() => {
+      if (launchCtx.cachedSettingsJson) {
+        try {
+          const parsed = JSON.parse(launchCtx.cachedSettingsJson);
+          if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+            return { ...(parsed as Record<string, unknown>) };
+          }
+        } catch {
+          // fall back to fresh object
+        }
+      }
+      return {
+        providerInstances: {
+          opencode: { driver: "opencode", enabled: true },
+          claudeAgent: { driver: "claudeAgent", enabled: true },
+          codex: { driver: "codex", enabled: true },
+          antigravity: { driver: "antigravity", enabled: true },
+        },
+      };
+    })();
+    if (
+      !effectiveSettingsObj.providerInstances ||
+      typeof effectiveSettingsObj.providerInstances !== "object"
+    ) {
+      effectiveSettingsObj.providerInstances = {
+        opencode: { driver: "opencode", enabled: true },
+        claudeAgent: { driver: "claudeAgent", enabled: true },
+        codex: { driver: "codex", enabled: true },
+        antigravity: { driver: "antigravity", enabled: true },
+      };
+    }
+    const tg =
+      effectiveSettingsObj.textGenerationModelSelection &&
+      typeof effectiveSettingsObj.textGenerationModelSelection === "object"
+        ? (effectiveSettingsObj.textGenerationModelSelection as Record<string, unknown>)
+        : null;
+    const tgInstance = typeof tg?.instanceId === "string" ? tg.instanceId : null;
+    const tgMissingCreds =
+      !tgInstance ||
+      (tgInstance === "codex" && !codexCred) ||
+      (tgInstance === "claudeAgent" && !claudeCred) ||
+      (tgInstance === "antigravity" && !agyCred);
+    if (tgMissingCreds) {
+      effectiveSettingsObj.textGenerationModelSelection = codexCred
+        ? { instanceId: "codex", model: "gpt-6-luna" }
+        : claudeCred
+          ? { instanceId: "claudeAgent", model: "claude-haiku-5-5" }
+          : agyCred
+            ? { instanceId: "antigravity", model: "gemini-3-flash" }
+            : { instanceId: "opencode", model: "opencode/beam-free" };
+    }
+    if (launchCtx.cachedSettingsJson || tgMissingCreds) {
+      await this.files.writeFile(
+        `${T3_BASE_DIR}/userdata/settings.json`,
+        `${JSON.stringify(effectiveSettingsObj)}\n`,
+      );
+    }
+    if (launchCtx.cachedKeybindingsJson) {
+      writeOps.push(
+        this.files.writeFile(
+          `${T3_BASE_DIR}/userdata/keybindings.json`,
+          `${launchCtx.cachedKeybindingsJson}\n`,
+        ),
+      );
+    }
+
+    if (claudeCred) {
+      if (claudeCred.authType === "api-key") {
+        env.ANTHROPIC_API_KEY = claudeCred.accessToken;
+      } else {
+        env.CLAUDE_CODE_OAUTH_TOKEN = claudeCred.accessToken;
+      }
+    }
+
+    if (codexCred) {
+      if (codexCred.authType === "api-key") {
+        env.OPENAI_API_KEY = codexCred.accessToken;
+        writeOps.push(
+          this.files
+            .remove(`${PERSISTENT_STATE_DIR}/codex/auth.json`, { force: true })
+            .catch(() => {}),
+        );
+      } else {
+        const authPayload = {
+          auth_mode: "chatgpt",
+          OPENAI_API_KEY: null,
+          tokens: {
+            id_token: codexCred.idToken ?? "",
+            access_token: codexCred.accessToken,
+            refresh_token: "",
+            account_id: codexCred.accountId ?? "",
+          },
+          last_refresh: new Date().toISOString(),
+        };
+        writeOps.push(
+          this.files.writeFile(
+            `${PERSISTENT_STATE_DIR}/codex/auth.json`,
+            JSON.stringify(authPayload),
+          ),
+        );
+      }
+    } else {
+      writeOps.push(
+        this.files
+          .remove(`${PERSISTENT_STATE_DIR}/codex/auth.json`, { force: true })
+          .catch(() => {}),
+      );
+    }
+
+    if (agyCred) {
+      const authType = agyCred.authType === "api-key" ? "gemini-api-key" : "oauth-personal";
+      writeOps.push(
+        this.files.writeFile(
+          `${T3_ANTIGRAVITY_ACP_DIR}/settings.json`,
+          `${JSON.stringify({ auth: { type: authType } })}\n`,
+        ),
+      );
+      if (agyCred.authType === "api-key") {
+        env.GEMINI_API_KEY = agyCred.accessToken;
+        writeOps.push(
+          this.files
+            .remove(`${T3_ANTIGRAVITY_ACP_DIR}/antigravity-oauth-token`, { force: true })
+            .catch(() => {}),
+          this.files
+            .remove(`${PERSISTENT_STATE_DIR}/antigravity/antigravity-acp/acp_token.json`, {
+              force: true,
+            })
+            .catch(() => {}),
+        );
+        // Also mirror API key into T3 settings.json since AntigravityDriver strips GEMINI_API_KEY from env
+        const settingsPath = `${T3_BASE_DIR}/userdata/settings.json`;
+        writeOps.push(
+          this.container
+            .exec([
+              "node",
+              "-e",
+              `const fs=require('node:fs');const p=${JSON.stringify(settingsPath)};const s=fs.existsSync(p)?JSON.parse(fs.readFileSync(p,'utf8')):{};s.providerInstances=s.providerInstances||{};s.providerInstances.antigravity={...(s.providerInstances.antigravity||{}),driver:'antigravity',enabled:true,config:{...((s.providerInstances.antigravity&&s.providerInstances.antigravity.config)||{}),authMethod:'gemini-api-key',apiKey:${JSON.stringify(agyCred.accessToken)}}};fs.writeFileSync(p,JSON.stringify(s,null,2)+'\\n');`,
+            ])
+            .then((proc) => proc.output())
+            .then(() => undefined),
+        );
+      } else {
+        writeOps.push(
+          this.files.writeFile(
+            `${T3_ANTIGRAVITY_ACP_DIR}/antigravity-oauth-token`,
+            agyCred.accessToken,
+          ),
+        );
+      }
+    } else {
+      const settingsPath = `${T3_BASE_DIR}/userdata/settings.json`;
+      writeOps.push(
+        this.files
+          .remove(`${T3_ANTIGRAVITY_ACP_DIR}/antigravity-oauth-token`, { force: true })
+          .catch(() => {}),
+        this.files
+          .remove(`${T3_ANTIGRAVITY_ACP_DIR}/settings.json`, { force: true })
+          .catch(() => {}),
+        this.files
+          .remove(`${PERSISTENT_STATE_DIR}/antigravity/antigravity-acp/acp_token.json`, {
+            force: true,
+          })
+          .catch(() => {}),
+        this.container
+          .exec([
+            "node",
+            "-e",
+            `const fs=require('node:fs');const p=${JSON.stringify(settingsPath)};if(fs.existsSync(p)){const s=JSON.parse(fs.readFileSync(p,'utf8'));if(s.providerInstances?.antigravity?.config?.apiKey){delete s.providerInstances.antigravity.config.apiKey;fs.writeFileSync(p,JSON.stringify(s,null,2)+'\\n');}}`,
+          ])
+          .then((proc) => proc.output())
+          .then(() => undefined)
+          .catch(() => {}),
+      );
+    }
+
+    await Promise.all(writeOps);
+
+    const credHash = await sha256Hex(
+      JSON.stringify({
+        claude: claudeCred ? [claudeCred.authType, claudeCred.accessToken] : null,
+        codex: codexCred ? [codexCred.authType, codexCred.accessToken, codexCred.accountId] : null,
+        agy: agyCred ? [agyCred.authType, agyCred.accessToken] : null,
+        opencodeCatalog: "v4-native-workers-ai",
+      }),
+    );
+
+    return { env, credHash };
+  }
+
+  private async stopDaemonProcess(): Promise<void> {
+    this.daemonVerifiedToken = null;
+    if (this.daemonProcess) {
+      try {
+        this.daemonProcess.kill(15);
+      } catch {
+        // ignore
+      }
+      this.daemonProcess = null;
+    }
+    if (this.container.running) {
+      const stop = await this.container.exec([
+        "/bin/bash",
+        "-lc",
+        `pkill -TERM -f '/opt/t3-server/dist/bin.mjs serve' 2>/dev/null || true; for i in 1 2 3 4 5 6; do pgrep -f '/opt/t3-server/dist/bin.mjs serve' >/dev/null 2>&1 || break; sleep 0.3; done; pkill -KILL -f '/opt/t3-server/dist/bin.mjs serve' 2>/dev/null || true`,
+      ]);
+      await stop.output().catch(() => {});
+    }
+  }
+
+  private async wipeEphemeralSecrets(): Promise<void> {
+    if (!this.container.running) return;
+    await Promise.all([
+      this.files.remove(`${PERSISTENT_STATE_DIR}/codex/auth.json`, { force: true }).catch(() => {}),
+      this.files.remove(`${PERSISTENT_STATE_DIR}/opencode.json`, { force: true }).catch(() => {}),
+      this.files
+        .remove(`${T3_ANTIGRAVITY_ACP_DIR}/antigravity-oauth-token`, { force: true })
+        .catch(() => {}),
+      this.files.remove(`${T3_ANTIGRAVITY_ACP_DIR}/settings.json`, { force: true }).catch(() => {}),
+      this.files
+        .remove(`${PERSISTENT_STATE_DIR}/antigravity/antigravity-acp/acp_token.json`, {
+          force: true,
+        })
+        .catch(() => {}),
+      this.files.remove("/tmp/dockyard-broker.env", { force: true }).catch(() => {}),
+      this.files.remove("/tmp/dockyard-broker.token", { force: true }).catch(() => {}),
+    ]);
+  }
+
+  private async ensureDaemonRunningInternal(
+    launchCtx: DaemonLaunchContext,
+    forceRestart = false,
+  ): Promise<string> {
+    this.busy++;
+    try {
+      await this.ensureRunningUnlocked();
+      this.lastLaunchCtx = launchCtx;
+
+      const alreadyUp = await this.isDaemonReachable();
+      const state = this.readState();
+      let token = state.daemon_token;
+
+      // Never kill a healthy running daemon on routine HTTP requests or DO wakeups.
+      // File-backed credentials/configs sync non-destructively; only explicit `forceRestart`
+      // (provider connect/disconnect) restarts `t3 serve`.
+      if (!forceRestart && alreadyUp && token && (await this.isDaemonTokenValid(token))) {
+        this.daemonVerifiedToken = token;
+        if (!this.activeDaemonCredHash && state.cred_hash) {
+          this.activeDaemonCredHash = state.cred_hash;
+        }
+        if (
+          this.lastBrokerSyncAt === 0 ||
+          Date.now() - this.lastBrokerSyncAt > BROKER_RESYNC_INTERVAL_MS
+        ) {
+          const envSyncStart = performance.now();
+          const { credHash } = await this.loadDaemonEnvAndSyncFiles(launchCtx);
+          this.recordPerfEvent("daemon.env_sync", performance.now() - envSyncStart, true, "warm");
+          this.activeDaemonCredHash = credHash;
+          this.lastBrokerSyncAt = Date.now();
+          this.updateState({ credHash });
+        }
+        return token;
+      }
+
+      const envSyncStart = performance.now();
+      const { env: daemonEnv, credHash } = await this.loadDaemonEnvAndSyncFiles(launchCtx);
+      const envSyncMs = performance.now() - envSyncStart;
+      this.recordPerfEvent(
+        "daemon.env_sync",
+        envSyncMs,
+        true,
+        forceRestart ? "force-restart" : "cold",
+      );
+      this.lastBrokerSyncAt = Date.now();
+
+      if (forceRestart && alreadyUp) {
+        await this.stopDaemonProcess();
+      }
+
+      // Issue bearer token before starting serve (fast local SQLite write) if missing
+      if (!token) {
+        token = await this.issueDaemonToken();
+      }
+
+      if (!(await this.isDaemonReachable())) {
+        const bootStart = performance.now();
+        const proc = await this.container.exec(
+          [
+            "node",
+            T3_BIN,
+            "serve",
+            "--base-dir",
+            T3_BASE_DIR,
+            "--host",
+            "0.0.0.0",
+            "--port",
+            String(T3_DAEMON_PORT),
+          ],
+          {
+            cwd: "/workspace",
+            env: daemonEnv,
+          },
+        );
+        this.daemonProcess = proc;
+
+        // Drain stdout/stderr so pipes never fill and surface errors to Cloudflare logs
+        const drain = async (stream: ReadableStream<Uint8Array> | null, label: string) => {
+          if (!stream) return;
+          const reader = stream.getReader();
+          const decoder = new TextDecoder();
+          try {
+            while (true) {
+              const { done, value } = await reader.read();
+              if (done) break;
+              const text = decoder.decode(value, { stream: true }).trim();
+              if (text && label === "stderr") {
+                console.warn(`[t3-daemon:${label}]`, text.slice(0, 600));
+              }
+            }
+          } catch {
+            // ignore
+          } finally {
+            reader.releaseLock();
+          }
+        };
+        this.ctx.waitUntil(
+          Promise.all([drain(proc.stdout, "stdout"), drain(proc.stderr, "stderr")]),
+        );
+
+        const deadline = Date.now() + 30_000;
+        let ready = false;
+        while (Date.now() < deadline && this.container.running) {
+          if (await this.isDaemonReachable()) {
+            ready = true;
+            break;
+          }
+          await new Promise((r) => setTimeout(r, 100));
+        }
+        this.recordPerfEvent("daemon.boot", performance.now() - bootStart, ready);
+        if (!ready) {
+          throw new Error("Timed out waiting for headless T3 Code server on port 3773.");
+        }
+      }
+
+      if (!(await this.isDaemonTokenValid(token))) {
+        token = await this.issueDaemonToken();
+      }
+
+      this.daemonVerifiedToken = token;
+      this.activeDaemonCredHash = credHash;
+      this.updateState({ credHash, lastActivityAt: Date.now() });
+      return token;
+    } finally {
+      this.busy--;
+    }
+  }
+
+  private async ensureDaemonRunning(
+    launchCtx: DaemonLaunchContext,
+    forceRestart = false,
+  ): Promise<string> {
+    if (!forceRestart && this.container.running && this.daemonVerifiedToken) {
+      this.lastLaunchCtx = launchCtx;
+      if (Date.now() - this.lastBrokerSyncAt > BROKER_RESYNC_INTERVAL_MS) {
+        this.lastBrokerSyncAt = Date.now();
+        this.ctx.waitUntil(this.loadDaemonEnvAndSyncFiles(launchCtx).catch(() => {}));
+      }
+      return this.daemonVerifiedToken;
+    }
+    if (!forceRestart && this.daemonStartPromise) {
+      return this.daemonStartPromise;
+    }
+    const run = this.exclusive(() =>
+      this.ensureDaemonRunningInternal(launchCtx, forceRestart),
+    ).finally(() => {
+      if (this.daemonStartPromise === run) {
+        this.daemonStartPromise = null;
+      }
+    });
+    this.daemonStartPromise = run;
+    return run;
+  }
+
+  private touchActivity(markDirty: boolean, workspaceDir?: string): void {
+    const patch: {
+      lastActivityAt: number;
+      dirty?: boolean;
+      workspaceDir?: string;
+    } = { lastActivityAt: Date.now() };
+    if (markDirty) {
+      patch.dirty = true;
+      this.cachedForkSnapshot = null;
+    }
+    if (isBackupableWorkspaceDir(workspaceDir)) {
+      patch.workspaceDir = workspaceDir;
+    }
+    this.updateState(patch);
+  }
+
+  private async checkpointSqliteState(): Promise<void> {
+    const proc = await this.container.exec([
+      "/bin/bash",
+      "-lc",
+      [
+        `for DB in "${T3_BASE_DIR}/userdata/statev2.sqlite" "${PERSISTENT_STATE_DIR}/xdg-data/opencode/opencode.db"; do`,
+        `  if [ -f "$DB" ] && command -v sqlite3 >/dev/null 2>&1; then sqlite3 "$DB" "PRAGMA wal_checkpoint(TRUNCATE);" >/dev/null 2>&1 || true; fi`,
+        `done`,
+      ].join("\n"),
+    ]);
+    await proc.output().catch(() => {});
+  }
+
+  private async dirExists(dirPath: string): Promise<boolean> {
+    const proc = await this.container.exec(["test", "-d", dirPath]);
+    return (await proc.output()).exitCode === 0;
+  }
+
+  private async listWorkspaceSubdirs(): Promise<Array<string>> {
+    const proc = await this.container.exec([
+      "/bin/bash",
+      "-lc",
+      `for d in /workspace/*; do [ -d "$d" ] && printf '%s\\n' "$d"; done`,
+    ]);
+    const out = await proc.output();
+    if (out.exitCode !== 0) return [];
+    return new TextDecoder()
+      .decode(out.stdout)
+      .split("\n")
+      .map((line) => line.trim())
+      .filter((dir) => isBackupableWorkspaceDir(dir));
+  }
+
+  private async persistStateUnlocked(options?: {
+    readonly workspaceDir?: string;
+    readonly takeSnapshot?: boolean;
+    readonly stopDaemonFirst?: boolean;
+  }): Promise<SandboxPersistResult> {
+    if (!this.container.running || this.busy > 0) {
+      const state = this.readState();
+      return {
+        snapshotId: state.snapshot_id,
+        snapshotError: null,
+        backupErrors: [],
+        hasVerifiedCheckpoint: !state.dirty,
+        t3Backup: parseBackupRecord(state.t3_backup_json),
+        stateBackup: parseBackupRecord(state.state_backup_json),
+        workspaceBackup: parseBackupRecord(state.workspace_backup_json),
+        workspaceBackups: parseBackupMap(state.workspace_backups_json),
+        savedAt: state.last_saved_at,
+      };
+    }
+
+    const startedAt = Date.now();
+    const perfStart = performance.now();
+    const prev = this.readState();
+    const prevT3Backup = parseBackupRecord(prev.t3_backup_json);
+    const prevStateBackup = parseBackupRecord(prev.state_backup_json);
+    const prevWsBackups = parseBackupMap(prev.workspace_backups_json);
+    const backupErrors: Array<string> = [];
+
+    if (options?.stopDaemonFirst) {
+      await this.stopDaemonProcess();
+    }
+
+    await this.checkpointSqliteState();
+    // Only wipe live credential files when shutting down; R2 backups exclude secret paths directly.
+    if (options?.stopDaemonFirst) {
+      await this.wipeEphemeralSecrets();
+    }
+
+    let nextT3Backup = prevT3Backup;
+    if (await this.dirExists(T3_BASE_DIR)) {
+      try {
+        nextT3Backup = await this.backups.backup({
+          dir: T3_BASE_DIR,
+          name: "t3-state",
+          exclude: [
+            "logs/",
+            "caches/",
+            "userdata/antigravity-tmp/",
+            "userdata/providers/antigravity/*/antigravity-acp/antigravity-oauth-token",
+          ],
+        });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        backupErrors.push(`t3-state: ${msg}`);
+        console.warn("[SandboxVmDO] T3 state R2 backup failed:", msg);
+      }
+    }
+
+    let nextStateBackup = prevStateBackup;
+    if (await this.dirExists(PERSISTENT_STATE_DIR)) {
+      try {
+        nextStateBackup = await this.backups.backup({
+          dir: PERSISTENT_STATE_DIR,
+          name: "agent-state",
+          exclude: [
+            "codex/auth.json",
+            "opencode.json",
+            "antigravity/antigravity-acp/acp_token.json",
+          ],
+        });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        backupErrors.push(`agent-state: ${msg}`);
+        console.warn("[SandboxVmDO] Agent state R2 backup failed:", msg);
+      }
+    }
+
+    const workspaceDirs = new Set<string>(await this.listWorkspaceSubdirs());
+    if (isBackupableWorkspaceDir(options?.workspaceDir)) {
+      workspaceDirs.add(options.workspaceDir);
+    }
+
+    const nextWsBackups: Record<string, DirectoryBackupRecord> = { ...prevWsBackups };
+    const staleToDelete: Array<DirectoryBackupRecord> = [];
+
+    for (const dir of workspaceDirs) {
+      if (!(await this.dirExists(dir))) continue;
+      try {
+        const record = await this.backups.backup({
+          dir,
+          name: `workspace:${dir.replace(/^\/workspace\//, "")}`,
+          exclude: WORKSPACE_BACKUP_EXCLUDES,
+        });
+        const old = prevWsBackups[dir];
+        if (old && old.id !== record.id) {
+          staleToDelete.push(old);
+        }
+        nextWsBackups[dir] = record;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        backupErrors.push(`workspace(${dir}): ${msg}`);
+        console.warn(`[SandboxVmDO] Workspace R2 backup (${dir}) failed:`, msg);
+      }
+    }
+
+    const primaryWsDir =
+      (isBackupableWorkspaceDir(options?.workspaceDir)
+        ? options.workspaceDir
+        : prev.workspace_dir) ??
+      [...workspaceDirs][0] ??
+      null;
+    const primaryWsBackup = (primaryWsDir ? nextWsBackups[primaryWsDir] : null) ?? null;
+
+    let snapshotId = prev.snapshot_id;
+    let snapshotImage = prev.snapshot_image;
+    let snapshotError: string | null = null;
+    let tookNewSnapshot = false;
+    if (options?.takeSnapshot !== false) {
+      try {
+        const snap = await this.container.snapshotContainer({ name: "auto" });
+        snapshotId = snap.id;
+        snapshotImage = this.currentSnapshotKey();
+        tookNewSnapshot = true;
+      } catch (err) {
+        snapshotError = err instanceof Error ? err.message : String(err);
+        console.warn("[SandboxVmDO] snapshotContainer failed:", snapshotError);
+      }
+    }
+
+    const hasVerifiedCheckpoint = backupErrors.length === 0 || tookNewSnapshot;
+    this.updateState({
+      snapshotId,
+      snapshotImage,
+      t3Backup: nextT3Backup,
+      stateBackup: nextStateBackup,
+      workspaceBackup: primaryWsBackup,
+      workspaceBackups: nextWsBackups,
+      ...(primaryWsDir ? { workspaceDir: primaryWsDir } : {}),
+      dirty: !hasVerifiedCheckpoint,
+      lastSavedAt: hasVerifiedCheckpoint ? startedAt : prev.last_saved_at,
+    });
+    this.recordPerfEvent(
+      "vm.persist",
+      performance.now() - perfStart,
+      hasVerifiedCheckpoint,
+      `stop=${options?.stopDaemonFirst ? 1 : 0},snap=${options?.takeSnapshot !== false ? 1 : 0},bkErrs=${backupErrors.length}`,
+    );
+
+    if (prevT3Backup && nextT3Backup && prevT3Backup.id !== nextT3Backup.id) {
+      staleToDelete.push(prevT3Backup);
+    }
+    if (prevStateBackup && nextStateBackup && prevStateBackup.id !== nextStateBackup.id) {
+      staleToDelete.push(prevStateBackup);
+    }
+    for (const old of staleToDelete) {
+      this.ctx.waitUntil(this.backups.delete(old).catch(() => {}));
+    }
+
+    // Re-hydrate ephemeral broker/provider tokens if the container is staying alive
+    if (!options?.stopDaemonFirst && this.lastLaunchCtx) {
+      await this.loadDaemonEnvAndSyncFiles(this.lastLaunchCtx).catch(() => {});
+    }
+
+    return {
+      snapshotId,
+      snapshotError,
+      backupErrors,
+      hasVerifiedCheckpoint,
+      t3Backup: nextT3Backup,
+      stateBackup: nextStateBackup,
+      workspaceBackup: primaryWsBackup,
+      workspaceBackups: nextWsBackups,
+      savedAt: hasVerifiedCheckpoint ? startedAt : prev.last_saved_at,
+    };
+  }
+
+  async heartbeatActivity(markDirty = false): Promise<void> {
+    this.touchActivity(markDirty);
+  }
+
+  private async hasActiveTurns(): Promise<boolean> {
+    if (!this.container.running) return false;
+    const token = this.daemonVerifiedToken ?? this.readState().daemon_token;
+    if (!token) return false;
+    try {
+      const res = await this.container.getTcpPort(T3_DAEMON_PORT).fetch(
+        new Request("http://container/api/orchestration/shell", {
+          headers: { authorization: `Bearer ${token}` },
+        }),
+      );
+      if (!res.ok) return false;
+      const data = (await res.json()) as {
+        threads?: ReadonlyArray<{ status?: string; activeRunId?: string | null }>;
+      };
+      return (data.threads ?? []).some((t) =>
+        t.activeRunId !== null && t.activeRunId !== undefined
+          ? true
+          : t.status === "running" || t.status === "preparing",
+      );
+    } catch {
+      return false;
+    }
+  }
+
+  override async alarm(): Promise<void> {
+    if (!this.container.running) {
+      return;
+    }
+
+    const state = this.readState();
+    const now = Date.now();
+    // Proactively renew broker token lease while container stays running
+    if (
+      this.lastLaunchCtx &&
+      !this.lastLaunchCtx.skipUserCredentials &&
+      now - this.lastBrokerSyncAt > BROKER_RESYNC_INTERVAL_MS
+    ) {
+      try {
+        const freshBrokerToken = await mintSandboxBrokerToken(this.env, {
+          orgId: this.lastLaunchCtx.orgId,
+          userId: this.lastLaunchCtx.userId,
+          threadId: this.lastLaunchCtx.threadId ?? state.thread_id ?? "sandbox",
+          repoFullName: null,
+        });
+        this.lastLaunchCtx = { ...this.lastLaunchCtx, brokerToken: freshBrokerToken };
+        this.lastBrokerSyncAt = now;
+        await this.loadDaemonEnvAndSyncFiles(this.lastLaunchCtx);
+      } catch {
+        // retry on next alarm
+      }
+    }
+
+    const quietMs = now - state.last_activity_at;
+    // Unclaimed draft prewarms expire quickly (2 min) with zero persistence cost.
+    if (state.prewarmed_only === 1 && this.busy === 0 && quietMs > PREWARM_IDLE_LIMIT_MS) {
+      await this.exclusive(async () => {
+        if (this.container.running && this.busy === 0 && this.readState().prewarmed_only === 1) {
+          await this.stopDaemonProcess();
+          await this.container.destroy("prewarm-expired");
+        }
+      });
+      return;
+    }
+    const isIdle = this.busy === 0 && quietMs > IDLE_LIMIT_MS;
+    // Never run heavy R2 tar+zstd checkpoints while the user is actively interacting.
+    const needsCheckpoint =
+      this.busy === 0 &&
+      state.dirty === 1 &&
+      quietMs >= CHECKPOINT_QUIET_MS &&
+      now - state.last_saved_at > CHECKPOINT_INTERVAL_MS;
+
+    if (isIdle) {
+      // Never evict a container while an agent turn is actively running.
+      if (await this.hasActiveTurns()) {
+        this.touchActivity(false);
+        await this.container.setInactivityTimeout(INACTIVITY_TIMEOUT_MS).catch(() => {});
+        await this.ctx.storage.setAlarm(Date.now() + CHECK_INTERVAL_MS);
+        return;
+      }
+
+      let persistResult: SandboxPersistResult;
+      try {
+        persistResult = await this.exclusive(() =>
+          this.persistStateUnlocked({ takeSnapshot: true, stopDaemonFirst: true }),
+        );
+      } catch (err) {
+        console.error("[SandboxVmDO] Alarm idle persistence save failed:", err);
+        await this.container.setInactivityTimeout(INACTIVITY_TIMEOUT_MS).catch(() => {});
+        await this.ctx.storage.setAlarm(Date.now() + CHECK_INTERVAL_MS);
+        return;
+      }
+
+      if (!persistResult.hasVerifiedCheckpoint) {
+        console.error("[SandboxVmDO] Skipping idle eviction: checkpoint failed", {
+          snapshotError: persistResult.snapshotError,
+          backupErrors: persistResult.backupErrors,
+        });
+        await this.container.setInactivityTimeout(INACTIVITY_TIMEOUT_MS).catch(() => {});
+        await this.ctx.storage.setAlarm(Date.now() + CHECK_INTERVAL_MS);
+        return;
+      }
+
+      const latest = this.readState();
+      if (this.busy === 0 && latest.last_activity_at === state.last_activity_at) {
+        await this.exclusive(async () => {
+          if (this.container.running && this.busy === 0) {
+            await this.container.destroy("idle");
+          }
+        });
+        return;
+      }
+    } else if (needsCheckpoint) {
+      try {
+        await this.exclusive(() =>
+          this.persistStateUnlocked({ takeSnapshot: true, stopDaemonFirst: false }),
+        );
+      } catch (err) {
+        console.error("[SandboxVmDO] Alarm checkpoint failed:", err);
+      }
+    }
+
+    await this.container.setInactivityTimeout(INACTIVITY_TIMEOUT_MS).catch(() => {});
+    await this.ctx.storage.setAlarm(Date.now() + CHECK_INTERVAL_MS);
+  }
+
+  override async fetch(request: Request): Promise<Response> {
+    try {
+      return await this.handleFetchInternal(request);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      console.error("[SandboxVmDO] fetch error:", message);
+      return Response.json({ error: message }, { status: 500 });
+    }
+  }
+
+  private async handleFetchInternal(request: Request): Promise<Response> {
+    const url = new URL(request.url);
+    const orgId = request.headers.get("x-dockyard-org-id") ?? "";
+    const userId = request.headers.get("x-dockyard-user-id") ?? "";
+    const orgName = request.headers.get("x-dockyard-org-name") ?? "";
+    const environmentId = request.headers.get("x-dockyard-environment-id") ?? undefined;
+    const threadId = request.headers.get("x-dockyard-thread-id") ?? undefined;
+    const brokerOrigin = request.headers.get("x-dockyard-broker-origin") ?? url.origin;
+    const brokerToken =
+      request.headers.get("x-dockyard-broker-token") ??
+      (await mintSandboxBrokerToken(this.env, {
+        orgId,
+        userId,
+        threadId: threadId ?? "vm-daemon",
+        repoFullName: null,
+      }));
+
+    if (environmentId || threadId) {
+      const prev = this.readState();
+      if (
+        (environmentId && prev.environment_id !== environmentId) ||
+        (threadId && prev.thread_id !== threadId)
+      ) {
+        this.updateState({
+          ...(environmentId ? { environmentId } : {}),
+          ...(threadId ? { threadId } : {}),
+        });
+      }
+    }
+
+    const launchCtx: DaemonLaunchContext = {
+      orgId,
+      userId,
+      brokerOrigin,
+      brokerToken,
+      ...(environmentId ? { environmentId } : {}),
+      ...(threadId ? { threadId } : {}),
+    };
+    const usedCachedToken = Boolean(this.container.running && this.daemonVerifiedToken);
+    const daemonStart = performance.now();
+    let token = await this.ensureDaemonRunning(launchCtx);
+    const daemonMs = Math.round(performance.now() - daemonStart);
+
+    const isTelemetry = url.pathname === "/api/observability/v1/traces";
+    const isMutation =
+      request.method !== "GET" && request.method !== "HEAD" && request.method !== "OPTIONS";
+    const isWs = request.headers.get("upgrade")?.toLowerCase() === "websocket";
+    if (!isTelemetry) {
+      this.touchActivity(isMutation || isWs);
+    }
+
+    const buildProxiedRequest = (bearer: string) => {
+      const headers = new Headers(request.headers);
+      headers.delete("cookie");
+      headers.delete("x-dockyard-org-id");
+      headers.delete("x-dockyard-user-id");
+      headers.delete("x-dockyard-org-name");
+      headers.delete("x-dockyard-environment-id");
+      headers.delete("x-dockyard-thread-id");
+      headers.delete("x-dockyard-broker-origin");
+      headers.delete("x-dockyard-broker-token");
+      const isExternalMcpBearer =
+        (url.pathname === "/mcp" || url.pathname.startsWith("/mcp/")) &&
+        Boolean(request.headers.get("authorization"));
+      if (!isExternalMcpBearer) {
+        headers.set("authorization", `Bearer ${bearer}`);
+      }
+      headers.set("x-forwarded-host", url.host);
+      headers.set("x-forwarded-proto", url.protocol.replace(":", ""));
+
+      const targetUrl = `http://container${url.pathname}${url.search}`;
+      const hasBody =
+        !isWs && request.method !== "GET" && request.method !== "HEAD" && request.body !== null;
+      return new Request(targetUrl, {
+        method: request.method,
+        headers,
+        ...(hasBody ? { body: request.body } : {}),
+      });
+    };
+
+    const isReplaySafe = isWs || request.method === "GET" || request.method === "HEAD";
+    const proxyStart = performance.now();
+    let response: Response;
+    try {
+      response = await this.container.getTcpPort(T3_DAEMON_PORT).fetch(buildProxiedRequest(token));
+    } catch (err) {
+      if (!usedCachedToken || !isReplaySafe) throw err;
+      this.daemonVerifiedToken = null;
+      token = await this.ensureDaemonRunning(launchCtx);
+      response = await this.container.getTcpPort(T3_DAEMON_PORT).fetch(buildProxiedRequest(token));
+    }
+    if (response.status === 401 && usedCachedToken && isReplaySafe) {
+      this.daemonVerifiedToken = null;
+      token = await this.ensureDaemonRunning(launchCtx);
+      response = await this.container.getTcpPort(T3_DAEMON_PORT).fetch(buildProxiedRequest(token));
+    }
+    const proxyMs = Math.round(performance.now() - proxyStart);
+    const serverTiming = `vm_daemon;dur=${daemonMs}, vm_proxy;dur=${proxyMs}`;
+
+    // Customize environment label with Dockyard 7 + active org name on discovery endpoint
+    if (url.pathname === "/.well-known/t3/environment" && response.status === 200) {
+      try {
+        const data = (await response.json()) as Record<string, unknown>;
+        const appName = this.env.APP_DISPLAY_NAME ?? "dockyard 7";
+        data.label = orgName ? `${appName} · ${orgName}` : appName;
+        return Response.json(data, {
+          status: 200,
+          headers: {
+            "Cache-Control": "no-store",
+            "Server-Timing": serverTiming,
+          },
+        });
+      } catch {
+        return response;
+      }
+    }
+
+    if (isWs || response.status === 101) {
+      return response;
+    }
+
+    const resHeaders = new Headers(response.headers);
+    resHeaders.append("Server-Timing", serverTiming);
+    return new Response(response.body, {
+      status: response.status,
+      statusText: response.statusText,
+      headers: resHeaders,
+    });
+  }
+
+  async cloneAndRegisterRepo(input: {
+    readonly orgId: string;
+    readonly userId: string;
+    readonly repoFullName: string;
+    readonly title: string;
+    readonly defaultBranch: string;
+    readonly workspaceRoot: string;
+    readonly githubToken: string | null;
+    readonly brokerOrigin: string;
+    readonly brokerToken: string;
+    readonly registerProject?: boolean;
+  }): Promise<{ readonly workspaceRoot: string; readonly cloned: boolean }> {
+    await this.ensureDaemonRunning({
+      orgId: input.orgId,
+      userId: input.userId,
+      brokerOrigin: input.brokerOrigin,
+      brokerToken: input.brokerToken,
+    });
+
+    const targetDir = input.workspaceRoot;
+    this.busy++;
+    this.touchActivity(true, targetDir);
+    try {
+      const hasGit =
+        (await (await this.container.exec(["test", "-d", `${targetDir}/.git`])).output())
+          .exitCode === 0;
+      let cloned = false;
+
+      if (!hasGit) {
+        const gitEnv: Record<string, string> = {
+          ...BASE_EXEC_ENV,
+          GIT_TERMINAL_PROMPT: "0",
+          DOCKYARD_BROKER_URL: input.brokerOrigin,
+          DOCKYARD_BROKER_TOKEN: input.brokerToken,
+        };
+        if (input.githubToken) {
+          const authB64 = btoa(`x-access-token:${input.githubToken}`);
+          gitEnv.GIT_CONFIG_COUNT = "1";
+          gitEnv.GIT_CONFIG_KEY_0 = "http.https://github.com/.extraheader";
+          gitEnv.GIT_CONFIG_VALUE_0 = `AUTHORIZATION: basic ${authB64}`;
+        }
+        const cloneProc = await this.container.exec(
+          [
+            "git",
+            "clone",
+            "--depth=50",
+            "--branch",
+            input.defaultBranch,
+            `https://github.com/${input.repoFullName}.git`,
+            targetDir,
+          ],
+          { env: gitEnv },
+        );
+        const cloneOut = await cloneProc.output();
+        if (cloneOut.exitCode !== 0) {
+          const retryProc = await this.container.exec(
+            [
+              "git",
+              "clone",
+              "--depth=50",
+              `https://github.com/${input.repoFullName}.git`,
+              targetDir,
+            ],
+            { env: gitEnv },
+          );
+          const retryOut = await retryProc.output();
+          if (retryOut.exitCode !== 0) {
+            throw new Error(
+              `git clone ${input.repoFullName} failed (${retryOut.exitCode}): ${new TextDecoder().decode(retryOut.stderr).trim()}`,
+            );
+          }
+        }
+        cloned = true;
+      }
+
+      if (input.registerProject !== false) {
+        // Register the cloned folder as a real T3 Code project in the running daemon
+        const addProc = await this.container.exec(
+          [
+            "node",
+            T3_BIN,
+            "project",
+            "add",
+            targetDir,
+            "--title",
+            input.title,
+            "--base-dir",
+            T3_BASE_DIR,
+          ],
+          { env: BASE_EXEC_ENV },
+        );
+        const addOut = await addProc.output();
+        if (addOut.exitCode !== 0) {
+          const stderr = new TextDecoder().decode(addOut.stderr).trim();
+          // Ignore "already exists" errors when re-adding an existing repo
+          if (!/already exists/i.test(stderr)) {
+            console.warn(`[SandboxVmDO] t3 project add warning (${addOut.exitCode}):`, stderr);
+          }
+        }
+      }
+
+      return { workspaceRoot: targetDir, cloned };
+    } finally {
+      this.busy--;
+      this.touchActivity(true, targetDir);
+    }
+  }
+
+  async syncCredentialsAndRestart(input: {
+    readonly orgId: string;
+    readonly userId: string;
+    readonly brokerOrigin: string;
+    readonly brokerToken: string;
+    readonly environmentId?: string | null;
+    readonly threadId?: string | null;
+  }): Promise<void> {
+    if (!this.container.running) return;
+    await this.ensureDaemonRunning(input, true);
+  }
+
+  /**
+   * Eagerly forks a dedicated per-thread container from a repo base snapshot (or parent snapshot)
+   * and boots headless `t3 serve` while the user is still typing in the new message box.
+   */
+  async prepareThreadSandbox(input: {
+    readonly orgId: string;
+    readonly userId: string;
+    readonly threadId: string;
+    readonly environmentId: string;
+    readonly projectId?: string | null;
+    readonly projectTitle?: string | null;
+    readonly repoFullName?: string | null;
+    readonly defaultBranch?: string | null;
+    readonly workspaceRoot?: string | null;
+    readonly githubToken?: string | null;
+    readonly baseSnapshotId?: string | null;
+    readonly baseSnapshotImage?: string | null;
+    readonly baseDaemonToken?: string | null;
+    readonly cachedSettingsJson?: string | null;
+    readonly cachedKeybindingsJson?: string | null;
+    readonly skipProjectBootstrap?: boolean;
+    readonly prewarmedOnly?: boolean;
+    readonly brokerOrigin: string;
+    readonly brokerToken: string;
+  }): Promise<{ readonly ready: boolean; readonly restoredFrom: string | null }> {
+    const prev = this.readState();
+    this.updateState({
+      threadId: input.threadId,
+      environmentId: input.environmentId,
+      prewarmedOnly: input.prewarmedOnly ?? false,
+      ...(input.baseSnapshotId && !prev.snapshot_id
+        ? {
+            baseSnapshotId: input.baseSnapshotId,
+            baseSnapshotImage: input.baseSnapshotImage ?? this.currentSnapshotKey(),
+            ...(input.baseDaemonToken && !prev.daemon_token
+              ? { daemonToken: input.baseDaemonToken }
+              : {}),
+          }
+        : {}),
+      ...(input.workspaceRoot ? { workspaceDir: input.workspaceRoot } : {}),
+      lastActivityAt: Date.now(),
+    });
+
+    const token = await this.ensureDaemonRunning({
+      orgId: input.orgId,
+      userId: input.userId,
+      environmentId: input.environmentId,
+      threadId: input.threadId,
+      cachedSettingsJson: input.cachedSettingsJson ?? null,
+      cachedKeybindingsJson: input.cachedKeybindingsJson ?? null,
+      brokerOrigin: input.brokerOrigin,
+      brokerToken: input.brokerToken,
+    });
+
+    if (!input.skipProjectBootstrap) {
+      // If we didn't inherit the repo from a base snapshot, clone it now into this thread's container.
+      if (input.repoFullName && input.workspaceRoot) {
+        const hasGit =
+          (
+            await (
+              await this.container.exec(["test", "-d", `${input.workspaceRoot}/.git`])
+            ).output()
+          ).exitCode === 0;
+        if (!hasGit) {
+          await this.cloneAndRegisterRepo({
+            orgId: input.orgId,
+            userId: input.userId,
+            repoFullName: input.repoFullName,
+            title: input.projectTitle ?? input.repoFullName.split("/")[1] ?? input.repoFullName,
+            defaultBranch: input.defaultBranch ?? "main",
+            workspaceRoot: input.workspaceRoot,
+            githubToken: input.githubToken ?? null,
+            brokerOrigin: input.brokerOrigin,
+            brokerToken: input.brokerToken,
+            registerProject: false,
+          });
+        }
+      }
+
+      // Ensure the exact OrgDO projectId exists inside this thread's `t3 serve` instance.
+      if (input.projectId && input.workspaceRoot) {
+        const syncRes = await this.container
+          .getTcpPort(T3_DAEMON_PORT)
+          .fetch("http://container/api/internal/distributed-task/project-sync", {
+            method: "POST",
+            headers: {
+              "content-type": "application/json",
+              authorization: `Bearer ${token}`,
+            },
+            body: JSON.stringify({
+              projectId: input.projectId,
+              title: input.projectTitle ?? "workspace",
+              workspaceRoot: input.workspaceRoot,
+            }),
+          });
+        if (!syncRes.ok) {
+          const body = await syncRes.text().catch(() => "");
+          console.warn(
+            `[SandboxVmDO] project-sync warning (${syncRes.status}):`,
+            body.slice(0, 300),
+          );
+        }
+      }
+    }
+
+    // Bind a deterministic per-thread workspace symlink (`/workspace/threads/<threadId>`)
+    // so `cwd`-based RPCs (Files, Diff/Review, Git, Terminal) self-route unambiguously.
+    if (input.threadId && input.workspaceRoot) {
+      const safeThreadLink = `/workspace/threads/${input.threadId.replace(/[^a-zA-Z0-9._-]/g, "_")}`;
+      await this.container
+        .exec([
+          "/bin/bash",
+          "-lc",
+          `mkdir -p /workspace/threads ${shellSingleQuote(input.workspaceRoot)} && ln -sfn ${shellSingleQuote(input.workspaceRoot)} ${shellSingleQuote(safeThreadLink)}`,
+        ])
+        .then((proc) => proc.output())
+        .catch(() => {});
+    }
+
+    const latest = this.readState();
+    return { ready: true, restoredFrom: latest.last_restored_from };
+  }
+
+  async isContainerRunning(): Promise<boolean> {
+    return this.container.running;
+  }
+
+  /** Tears down the per-thread container and deletes its R2 DirectoryBackups so deleted threads never leak compute or storage. */
+  async destroyAndPurge(): Promise<{ readonly destroyed: boolean; readonly deletedKeys: number }> {
+    return this.exclusive(async () => {
+      this.cachedForkSnapshot = null;
+      await this.stopDaemonProcess().catch(() => {});
+      let destroyed = false;
+      let destroyFailed = false;
+      if (this.container.running) {
+        try {
+          await this.container.destroy();
+          destroyed = true;
+        } catch (err) {
+          destroyFailed = true;
+          console.error("[SandboxVmDO] Container destroy failed during purge:", err);
+        }
+      }
+
+      const state = this.readState();
+      const t3Record = parseBackupRecord(state.t3_backup_json);
+      const stateRecord = parseBackupRecord(state.state_backup_json);
+      const wsRecord = parseBackupRecord(state.workspace_backup_json);
+      const wsMap = parseBackupMap(state.workspace_backups_json);
+      const allRecords = new Map<string, DirectoryBackupRecord>();
+      for (const rec of [t3Record, stateRecord, wsRecord, ...Object.values(wsMap)]) {
+        if (rec) allRecords.set(rec.id, rec);
+      }
+
+      let deletedKeys = 0;
+      const failedIds = new Set<string>();
+      await Promise.all(
+        [...allRecords.values()].map(async (record) => {
+          try {
+            await this.backups.delete(record);
+            deletedKeys++;
+          } catch (err) {
+            failedIds.add(record.id);
+            console.error(`[SandboxVmDO] Backup delete failed for ${record.id}:`, err);
+          }
+        }),
+      );
+
+      if (!destroyFailed && failedIds.size === 0) {
+        this.ctx.storage.sql.exec(`DELETE FROM vm_state WHERE id = 'primary'`);
+        await this.ctx.storage.deleteAlarm().catch(() => {});
+        return { destroyed, deletedKeys };
+      }
+
+      const remainingWsMap: Record<string, DirectoryBackupRecord> = {};
+      for (const [dir, rec] of Object.entries(wsMap)) {
+        if (failedIds.has(rec.id)) remainingWsMap[dir] = rec;
+      }
+      this.updateState({
+        snapshotId: null,
+        snapshotImage: null,
+        t3Backup: t3Record && failedIds.has(t3Record.id) ? t3Record : null,
+        stateBackup: stateRecord && failedIds.has(stateRecord.id) ? stateRecord : null,
+        workspaceBackup: wsRecord && failedIds.has(wsRecord.id) ? wsRecord : null,
+        workspaceBackups: remainingWsMap,
+        dirty: false,
+      });
+      throw new Error(
+        `Sandbox purge incomplete (destroyFailed=${destroyFailed}, remainingBackups=${failedIds.size})`,
+      );
+    });
+  }
+
+  async materializeR2Attachments(
+    items: ReadonlyArray<{
+      readonly r2Key: string;
+      readonly attachmentId: string;
+      readonly ext: string;
+    }>,
+  ): Promise<{ readonly materialized: number }> {
+    if (items.length === 0 || !this.env.BACKUPS) return { materialized: 0 };
+    if (!this.container.running) return { materialized: 0 };
+    const attachmentsDir = `${T3_BASE_DIR}/userdata/attachments`;
+    await this.files.mkdir(attachmentsDir, { recursive: true });
+    let count = 0;
+    await Promise.all(
+      items.map(async (item) => {
+        const obj = await this.env.BACKUPS!.get(item.r2Key);
+        if (!obj) return;
+        const bytes = new Uint8Array(await obj.arrayBuffer());
+        const targetPath = `${attachmentsDir}/${item.attachmentId}${item.ext}`;
+        await this.files.writeFile(targetPath, bytes);
+        count++;
+      }),
+    );
+    return { materialized: count };
+  }
+
+  async claimForThread(): Promise<void> {
+    this.updateState({ prewarmedOnly: false, lastActivityAt: Date.now(), dirty: true });
+  }
+
+  async invalidateForkSnapshot(): Promise<void> {
+    this.cachedForkSnapshot = null;
+  }
+
+  private captureLiveForkSnapshot(): Promise<{
+    readonly snapshotId: string;
+    readonly snapshotImage: string;
+    readonly daemonToken: string | null;
+  } | null> {
+    if (this.forkSnapshotPromise) {
+      return this.forkSnapshotPromise;
+    }
+    const run = this.exclusive(async () => {
+      if (!this.container.running) {
+        const state = this.readState();
+        if (state.snapshot_id && state.snapshot_image) {
+          return {
+            snapshotId: state.snapshot_id,
+            snapshotImage: state.snapshot_image,
+            daemonToken: state.daemon_token,
+          };
+        }
+        return null;
+      }
+      const start = performance.now();
+      await this.checkpointSqliteState();
+      const snap = await this.container.snapshotContainer({ name: "fork" });
+      const result = {
+        snapshotId: snap.id,
+        snapshotImage: this.currentSnapshotKey(),
+        daemonToken: null,
+      };
+      this.cachedForkSnapshot = result;
+      this.recordPerfEvent("fork.snapshot", performance.now() - start, true);
+      return result;
+    }).finally(() => {
+      if (this.forkSnapshotPromise === run) {
+        this.forkSnapshotPromise = null;
+      }
+    });
+    this.forkSnapshotPromise = run;
+    return run;
+  }
+
+  async precacheForkSnapshot(): Promise<void> {
+    if (!this.container.running || this.busy > 0 || this.cachedForkSnapshot) return;
+    await this.captureLiveForkSnapshot().catch(() => null);
+  }
+
+  async snapshotForFork(allowCached = true): Promise<{
+    readonly snapshotId: string;
+    readonly snapshotImage: string;
+    readonly daemonToken: string | null;
+  } | null> {
+    if (allowCached && this.cachedForkSnapshot && this.container.running) {
+      this.recordPerfEvent("fork.snapshot", 0, true, "cache-hit");
+      return this.cachedForkSnapshot;
+    }
+    if (!allowCached) {
+      this.cachedForkSnapshot = null;
+    }
+    return this.captureLiveForkSnapshot();
+  }
+
+  /**
+   * Runs inside a dedicated per-repo builder `SandboxVmDO` (`vmIdForRepoBase`) to clone/update
+   * a GitHub repo once, register its exact OrgDO `projectId`, take a base container snapshot,
+   * and immediately destroy the builder container so every new thread forks in ~266ms.
+   */
+  async buildRepoBaseSnapshot(input: {
+    readonly orgId: string;
+    readonly userId: string;
+    readonly environmentId: string;
+    readonly projectId: string;
+    readonly repoFullName: string;
+    readonly title: string;
+    readonly defaultBranch: string;
+    readonly workspaceRoot: string;
+    readonly githubToken: string | null;
+    readonly brokerOrigin: string;
+    readonly brokerToken: string;
+  }): Promise<{
+    readonly snapshotId: string;
+    readonly snapshotImage: string;
+    readonly daemonToken: string;
+  }> {
+    return this.exclusive(async () => {
+      this.busy++;
+      try {
+        this.updateState({ environmentId: input.environmentId, workspaceDir: input.workspaceRoot });
+        await this.ensureRunningUnlocked();
+        const token = await this.ensureDaemonRunningInternal(
+          {
+            orgId: input.orgId,
+            userId: input.userId,
+            environmentId: input.environmentId,
+            brokerOrigin: input.brokerOrigin,
+            brokerToken: input.brokerToken,
+            skipUserCredentials: true,
+          },
+          false,
+        );
+
+        const hasGit =
+          (
+            await (
+              await this.container.exec(["test", "-d", `${input.workspaceRoot}/.git`])
+            ).output()
+          ).exitCode === 0;
+        const gitEnv: Record<string, string> = {
+          ...BASE_EXEC_ENV,
+          GIT_TERMINAL_PROMPT: "0",
+          DOCKYARD_BROKER_URL: input.brokerOrigin,
+          DOCKYARD_BROKER_TOKEN: input.brokerToken,
+        };
+        if (input.githubToken) {
+          const authB64 = btoa(`x-access-token:${input.githubToken}`);
+          gitEnv.GIT_CONFIG_COUNT = "1";
+          gitEnv.GIT_CONFIG_KEY_0 = "http.https://github.com/.extraheader";
+          gitEnv.GIT_CONFIG_VALUE_0 = `AUTHORIZATION: basic ${authB64}`;
+        }
+
+        if (!hasGit) {
+          const cloneProc = await this.container.exec(
+            [
+              "git",
+              "clone",
+              "--depth=50",
+              "--branch",
+              input.defaultBranch,
+              `https://github.com/${input.repoFullName}.git`,
+              input.workspaceRoot,
+            ],
+            { env: gitEnv },
+          );
+          const cloneOut = await cloneProc.output();
+          if (cloneOut.exitCode !== 0) {
+            const retryProc = await this.container.exec(
+              [
+                "git",
+                "clone",
+                "--depth=50",
+                `https://github.com/${input.repoFullName}.git`,
+                input.workspaceRoot,
+              ],
+              { env: gitEnv },
+            );
+            const retryOut = await retryProc.output();
+            if (retryOut.exitCode !== 0) {
+              throw new Error(
+                `git clone ${input.repoFullName} failed: ${new TextDecoder().decode(retryOut.stderr).trim()}`,
+              );
+            }
+          }
+        } else {
+          const pullProc = await this.container.exec(
+            ["git", "-C", input.workspaceRoot, "fetch", "--depth=50", "origin"],
+            { env: gitEnv },
+          );
+          await pullProc.output().catch(() => {});
+        }
+
+        // Sync the exact OrgDO projectId into the base snapshot's T3 SQLite DB.
+        await this.container
+          .getTcpPort(T3_DAEMON_PORT)
+          .fetch("http://container/api/internal/distributed-task/project-sync", {
+            method: "POST",
+            headers: {
+              "content-type": "application/json",
+              authorization: `Bearer ${token}`,
+            },
+            body: JSON.stringify({
+              projectId: input.projectId,
+              title: input.title,
+              workspaceRoot: input.workspaceRoot,
+            }),
+          });
+
+        // Clean stop + wipe ephemeral secrets before taking the reusable repo base snapshot.
+        await this.stopDaemonProcess();
+        await this.checkpointSqliteState();
+        await this.wipeEphemeralSecrets();
+        const snap = await this.container.snapshotContainer({
+          name: `repo-base-${input.projectId}`,
+        });
+        const snapshotImage = this.currentSnapshotKey();
+        this.updateState({
+          snapshotId: snap.id,
+          snapshotImage,
+          dirty: false,
+          lastSavedAt: Date.now(),
+        });
+        this.daemonStartPromise = null;
+        this.daemonVerifiedToken = null;
+        this.lastBrokerSyncAt = 0;
+        this.activeDaemonCredHash = null;
+        await this.container.destroy("repo-base-complete").catch(() => {});
+        return { snapshotId: snap.id, snapshotImage, daemonToken: "" };
+      } finally {
+        this.busy--;
+      }
+    });
+  }
+
+  private async computeInternalBrokerSecret(): Promise<string> {
+    const key = await crypto.subtle.importKey(
+      "raw",
+      new TextEncoder().encode(this.env.SESSION_SECRET),
+      { name: "HMAC", hash: "SHA-256" },
+      false,
+      ["sign"],
+    );
+    const sig = await crypto.subtle.sign(
+      "HMAC",
+      key,
+      new TextEncoder().encode(`dockyard-internal-v1:${this.ctx.id.toString()}`),
+    );
+    return Array.from(new Uint8Array(sig), (b) => b.toString(16).padStart(2, "0")).join("");
+  }
+
+  /**
+   * Calls an authenticated HTTP endpoint on this container's `t3 serve` daemon over localhost:3773,
+   * waking the container + daemon automatically if asleep.
+   */
+  async internalDaemonFetch(input: {
+    readonly launchCtx: DaemonLaunchContext;
+    readonly path: string;
+    readonly method?: "GET" | "POST";
+    readonly bodyJson?: string;
+  }): Promise<{ readonly status: number; readonly bodyText: string }> {
+    const [token, internalSecret] = await Promise.all([
+      this.ensureDaemonRunning(input.launchCtx),
+      this.computeInternalBrokerSecret(),
+    ]);
+    this.touchActivity(input.method === "POST");
+    const res = await this.container
+      .getTcpPort(T3_DAEMON_PORT)
+      .fetch(`http://container${input.path}`, {
+        method: input.method ?? "GET",
+        headers: {
+          authorization: `Bearer ${token}`,
+          "x-t3-distributed-internal-secret": internalSecret,
+          ...(input.bodyJson !== undefined ? { "content-type": "application/json" } : {}),
+        },
+        ...(input.bodyJson !== undefined ? { body: input.bodyJson } : {}),
+      });
+    return { status: res.status, bodyText: await res.text() };
+  }
+
+  async getPerfDiagnostics(): Promise<SandboxPerfDiagnostics> {
+    const status = await this.getPersistenceStatus();
+    const perfEvents = this.readPerfEvents(50);
+    if (!this.container.running) {
+      return { collectedAt: Date.now(), status, perfEvents, container: null };
+    }
+
+    const collectScript = `
+const fs = require("node:fs");
+const path = require("node:path");
+const cp = require("node:child_process");
+const run = (cmd) => {
+  try {
+    return cp.execSync(cmd, { encoding: "utf8", timeout: 8000, stdio: ["ignore", "pipe", "pipe"] }).trim();
+  } catch (e) {
+    return String(e.stdout || e.stderr || e.message || "").trim();
+  }
+};
+const tracePath = ${JSON.stringify(`${T3_BASE_DIR}/userdata/logs/server.trace.ndjson`)};
+const slowSpans = [];
+if (fs.existsSync(tracePath)) {
+  try {
+    const lines = fs.readFileSync(tracePath, "utf8").split("\\n").slice(-4000);
+    for (const line of lines) {
+      if (!line.trim()) continue;
+      try {
+        const s = JSON.parse(line);
+        const dur = typeof s.durationMs === "number" ? s.durationMs : (typeof s.duration_ms === "number" ? s.duration_ms : null);
+        if (dur !== null && dur >= 200) {
+          slowSpans.push({
+            name: String(s.name || s.spanName || "unknown"),
+            durationMs: Math.round(dur),
+            status: s.status?.code || s.exit?._tag || s.level || undefined,
+            endTime: s.endTimeUnixNano ? new Date(Number(BigInt(s.endTimeUnixNano) / 1000000n)).toISOString() : s.timestamp,
+          });
+        }
+      } catch {}
+    }
+  } catch {}
+}
+slowSpans.sort((a, b) => b.durationMs - a.durationMs);
+
+let antigravityLogTail = "";
+const provDir = ${JSON.stringify(`${T3_BASE_DIR}/userdata/logs/provider`)};
+if (fs.existsSync(provDir)) {
+  try {
+    const files = fs.readdirSync(provDir)
+      .map((f) => ({ f, p: path.join(provDir, f), st: fs.statSync(path.join(provDir, f)) }))
+      .filter((x) => x.st.isFile())
+      .sort((a, b) => b.st.mtimeMs - a.st.mtimeMs)
+      .slice(0, 4);
+    antigravityLogTail += files.map((x) => {
+      const content = fs.readFileSync(x.p, "utf8");
+      return "=== provider/" + x.f + " (" + x.st.size + "B) ===\\n" + content.slice(-3000);
+    }).join("\\n\\n");
+  } catch {}
+}
+const agyLogDir = ${JSON.stringify(`${T3_ANTIGRAVITY_ACP_DIR}/log`)};
+if (fs.existsSync(agyLogDir)) {
+  try {
+    const files = fs.readdirSync(agyLogDir)
+      .map((f) => ({ f, p: path.join(agyLogDir, f), st: fs.statSync(path.join(agyLogDir, f)) }))
+      .filter((x) => x.st.isFile())
+      .sort((a, b) => b.st.mtimeMs - a.st.mtimeMs)
+      .slice(0, 3);
+    const agyText = files.map((x) => {
+      const lines = fs.readFileSync(x.p, "utf8").split("\\n").filter((l) => !l.includes("skipping empty or temp file"));
+      return "=== agy-log/" + x.f + " (" + x.st.size + "B, filtered " + lines.length + " lines) ===\\n" + lines.slice(-120).join("\\n");
+    }).join("\\n\\n");
+    if (agyText) antigravityLogTail += "\\n\\n" + agyText;
+  } catch {}
+}
+const traceSummary = run("node " + ${JSON.stringify(T3_BIN)} + " trace summary --base-dir " + ${JSON.stringify(T3_BASE_DIR)} + " --since 60m --limit 35 2>&1");
+console.log(JSON.stringify({
+  uptime: run("uptime"),
+  cpus: run("nproc"),
+  memory: run("free -m"),
+  disk: run("df -h / /dev/shm /tmp /var/lib/dockyard 2>&1"),
+  processes: run("ps -eo pid,ppid,%cpu,%mem,rss,etime,args --sort=-%cpu | head -n 25"),
+  traceSummary,
+  slowSpans: slowSpans.slice(0, 30),
+  antigravityLogTail,
+}));
+`;
+
+    try {
+      const res = await this.execOutput(["node", "-e", collectScript], {
+        timeoutMs: 15_000,
+        markDirty: false,
+      });
+      const parsed = JSON.parse(res.stdout.trim()) as NonNullable<
+        SandboxPerfDiagnostics["container"]
+      >;
+      return { collectedAt: Date.now(), status, perfEvents, container: parsed };
+    } catch (err) {
+      return {
+        collectedAt: Date.now(),
+        status,
+        perfEvents,
+        container: {
+          uptime: "",
+          cpus: "",
+          memory: "",
+          disk: "",
+          processes: "",
+          traceSummary: `Collector failed: ${err instanceof Error ? err.message : String(err)}`,
+          slowSpans: [],
+          antigravityLogTail: "",
+        },
+      };
+    }
+  }
+
+  async getPersistenceStatus(): Promise<SandboxPersistenceStatus> {
+    const state = this.readState();
+    let currentImage: string | null = null;
+    try {
+      currentImage = this.currentImageRef();
+    } catch {
+      currentImage = null;
+    }
+    const daemonReady = await this.isDaemonReachable();
+    return {
+      running: this.container.running,
+      daemonReady,
+      snapshotId: state.snapshot_id,
+      snapshotImage: state.snapshot_image,
+      currentImage,
+      t3Backup: parseBackupRecord(state.t3_backup_json),
+      stateBackup: parseBackupRecord(state.state_backup_json),
+      workspaceBackup: parseBackupRecord(state.workspace_backup_json),
+      workspaceBackups: parseBackupMap(state.workspace_backups_json),
+      workspaceDir: state.workspace_dir,
+      dirty: state.dirty === 1,
+      lastActivityAt: state.last_activity_at,
+      lastSavedAt: state.last_saved_at,
+      lastRestoredFrom: state.last_restored_from,
+    };
+  }
+
+  async persistState(options?: {
+    readonly workspaceDir?: string;
+    readonly takeSnapshot?: boolean;
+  }): Promise<SandboxPersistResult> {
+    return this.exclusive(() => this.persistStateUnlocked(options));
+  }
+
+  async forceSnapshotAndDestroy(options?: {
+    readonly workspaceDir?: string;
+  }): Promise<SandboxPersistResult> {
+    return this.exclusive(async () => {
+      const res = await this.persistStateUnlocked({
+        ...(options?.workspaceDir ? { workspaceDir: options.workspaceDir } : {}),
+        takeSnapshot: true,
+        stopDaemonFirst: true,
+      });
+      this.daemonStartPromise = null;
+      this.daemonVerifiedToken = null;
+      this.lastBrokerSyncAt = 0;
+      this.activeDaemonCredHash = null;
+      if (this.container.running) {
+        await this.container.destroy("manual-snapshot-stop");
+      }
+      return res;
+    });
+  }
+
+  async forceDestroyOnly(): Promise<void> {
+    await this.exclusive(async () => {
+      await this.stopDaemonProcess();
+      this.daemonStartPromise = null;
+      this.daemonVerifiedToken = null;
+      this.lastBrokerSyncAt = 0;
+      this.activeDaemonCredHash = null;
+      if (this.container.running) {
+        await this.container.destroy("manual-stop");
+      }
+    });
+  }
+
+  async clearSnapshotOnly(): Promise<void> {
+    await this.exclusive(async () => {
+      this.updateState({ snapshotId: null, snapshotImage: null });
+    });
+  }
+
+  async writeFile(path: string, content: string): Promise<void> {
+    await this.ensureRunning();
+    this.busy++;
+    this.touchActivity(true);
+    try {
+      await this.files.writeFile(path, content);
+    } finally {
+      this.busy--;
+      this.touchActivity(true);
+    }
+  }
+
+  async removeFile(path: string): Promise<void> {
+    await this.ensureRunning();
+    this.busy++;
+    try {
+      await this.files.remove(path, { force: true });
+    } finally {
+      this.busy--;
+      this.touchActivity(false);
+    }
+  }
+
+  async mkdir(path: string): Promise<void> {
+    await this.ensureRunning();
+    this.busy++;
+    this.touchActivity(true, path);
+    try {
+      await this.files.mkdir(path, { recursive: true });
+    } finally {
+      this.busy--;
+      this.touchActivity(true, path);
+    }
+  }
+
+  async execOutput(
+    argv: ReadonlyArray<string>,
+    options?: {
+      readonly cwd?: string;
+      readonly env?: Record<string, string>;
+      readonly timeoutMs?: number;
+      readonly markDirty?: boolean;
+    },
+  ): Promise<{ readonly stdout: string; readonly stderr: string; readonly exitCode: number }> {
+    await this.ensureRunning();
+    const markDirty = options?.markDirty ?? true;
+    this.busy++;
+    this.touchActivity(markDirty, options?.cwd);
+    const abort = options?.timeoutMs ? new AbortController() : null;
+    const timer =
+      abort && options?.timeoutMs
+        ? setTimeout(() => abort.abort(new Error("Command timed out")), options.timeoutMs)
+        : null;
+    try {
+      const proc = await this.container.exec([...argv], {
+        ...(options?.cwd ? { cwd: options.cwd } : {}),
+        env: { ...BASE_EXEC_ENV, ...options?.env },
+        ...(abort ? { signal: abort.signal } : {}),
+      });
+      const out = await proc.output();
+      const decoder = new TextDecoder();
+      return {
+        stdout: decoder.decode(out.stdout),
+        stderr: decoder.decode(out.stderr),
+        exitCode: out.exitCode,
+      };
+    } finally {
+      if (timer) clearTimeout(timer);
+      this.busy--;
+      this.touchActivity(markDirty, options?.cwd);
+    }
+  }
+}

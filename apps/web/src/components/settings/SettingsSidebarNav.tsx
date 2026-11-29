@@ -66,6 +66,8 @@ import {
 } from "./useAvailableSettingsSearchItems";
 import { handleSettingsSectionKeyDown } from "./settingsSectionNavigation";
 import { workspaceAreaProps } from "../../lib/workspaceFocus";
+import { isDockyardCloud } from "../../cloud/publicConfig";
+import { DockyardOrgSwitcher } from "../cloud/DockyardOrgSwitcher";
 
 const SnapShotIcon = createLucideIcon("snap-shot", [
   [
@@ -148,7 +150,18 @@ export function SettingsSidebarNav({ pathname }: { pathname: string }) {
   const [compactSearchOpen, setCompactSearchOpen] = useState(false);
   const [activeResultIndex, setActiveResultIndex] = useState(0);
   const searchableItems = useAvailableSettingsSearchItems();
-  const navGroups = settingsNavGroups(useHasSecretProvidersEnvironment());
+  const dockyardCloud = isDockyardCloud();
+  const baseNavGroups = settingsNavGroups(useHasSecretProvidersEnvironment());
+  const navGroups = dockyardCloud
+    ? baseNavGroups
+        .map((group) => ({
+          ...group,
+          paths: group.paths.filter(
+            (path) => path !== "/settings/connections" && path !== "/settings/access",
+          ),
+        }))
+        .filter((group) => group.paths.length > 0)
+    : baseNavGroups;
   const results = searchSettings(query, searchableItems, m);
   const isSearching = query.trim().length > 0;
   const hasResults = results.length > 0;
@@ -452,6 +465,7 @@ export function SettingsSidebarNav({ pathname }: { pathname: string }) {
         <Suspense fallback={null}>
           <T3ConnectSidebarAvatar />
         </Suspense>
+        <DockyardOrgSwitcher />
       </SidebarFooter>
     </nav>
   );

@@ -1,0 +1,82 @@
+import { bindings, defineConfig, defineContainer, exports as cfExports } from "cf/config";
+
+const sandboxVmContainer = defineContainer({
+  name: "dockyard7-vm",
+  schedulingPolicy: "durable-object",
+  images: {
+    workspace: {
+      dockerfile: "./Dockerfile",
+    },
+  },
+});
+
+export default defineConfig({
+  worker: {
+    name: "dockyard7",
+    entrypoint: "./src/server.ts",
+    compatibilityDate: "2026-11-25",
+    compatibilityFlags: ["nodejs_compat"],
+    domains: ["d7.semistrict.com"],
+    assets: {
+      notFoundHandling: "single-page-application",
+      runWorkerFirst: ["/*", "!/assets/*"],
+    },
+    exports: {
+      OrgRegistryDO: cfExports.durableObject({ storage: "sqlite" }),
+      UserRegistryDO: cfExports.durableObject({ storage: "sqlite" }),
+      UserProfileDO: cfExports.durableObject({ storage: "sqlite" }),
+      OrgDO: cfExports.durableObject({ storage: "sqlite" }),
+      WorkspaceHubDO: cfExports.durableObject({ storage: "sqlite" }),
+      SandboxVmDO: cfExports.durableObject({
+        storage: "sqlite",
+        container: sandboxVmContainer,
+      }),
+      DirectoryBackupGateway: cfExports.worker(),
+    },
+    env: {
+      ASSETS: bindings.assets(),
+      AI: bindings.ai({ dev: { remote: true } }),
+      BACKUPS: bindings.r2({ name: "dockyard7-backups" }),
+
+      ORG_REGISTRY_DO: bindings.durableObject({
+        worker: "dockyard7",
+        exportName: "OrgRegistryDO",
+      }),
+      USER_REGISTRY_DO: bindings.durableObject({
+        worker: "dockyard7",
+        exportName: "UserRegistryDO",
+      }),
+      USER_PROFILE_DO: bindings.durableObject({
+        worker: "dockyard7",
+        exportName: "UserProfileDO",
+      }),
+      ORG_DO: bindings.durableObject({
+        worker: "dockyard7",
+        exportName: "OrgDO",
+      }),
+      WORKSPACE_HUB_DO: bindings.durableObject({
+        worker: "dockyard7",
+        exportName: "WorkspaceHubDO",
+      }),
+      SANDBOX_VM_DO: bindings.durableObject({
+        worker: "dockyard7",
+        exportName: "SandboxVmDO",
+      }),
+
+      // Non-secret defaults (Hotbed public GitHub OAuth App client ID, Device Flow + refreshable tokens)
+      GITHUB_CLIENT_ID: bindings.text("Ov23li2OfqK7WCZDH6qU"),
+      APP_DISPLAY_NAME: bindings.text("dockyard 7"),
+      PREVIEW_DOMAIN: bindings.text("preview.d7.semistrict.com"),
+
+      // Required secrets (set in .dev.vars locally or `cf deploy --secrets-file`)
+      SESSION_SECRET: bindings.secret(),
+      CREDENTIAL_ENCRYPTION_KEY: bindings.secret(),
+      SIGNUP_CODE: bindings.secret(),
+      DEV_ALLOW_LOCAL_LOGIN: bindings.secret(),
+    },
+    observability: {
+      enabled: true,
+    },
+  },
+  containers: [sandboxVmContainer],
+});
