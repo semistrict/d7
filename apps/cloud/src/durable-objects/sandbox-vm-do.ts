@@ -804,23 +804,21 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
         ]);
 
     const brokerBase = launchCtx.brokerOrigin.replace(/\/+$/, "");
-    const internalBrokerSecret = skipUserCreds ? null : await this.computeInternalBrokerSecret();
+    const internalBrokerSecret = await this.computeInternalBrokerSecret();
     const env: Record<string, string> = {
       ...BASE_EXEC_ENV,
       IS_SANDBOX: "1",
       T3CODE_SERVER_BROWSER_SANDBOX: "0",
+      T3CODE_DISTRIBUTED_DELEGATE_URL: `${brokerBase}/_sandbox-broker/orchestrator`,
+      T3CODE_DISTRIBUTED_INTERNAL_SECRET: internalBrokerSecret,
       ...(skipUserCreds
         ? {}
         : {
             DOCKYARD_BROKER_URL: brokerBase,
             DOCKYARD_BROKER_TOKEN: launchCtx.brokerToken,
-            T3CODE_DISTRIBUTED_DELEGATE_URL: `${brokerBase}/_sandbox-broker/orchestrator`,
             T3CODE_SHELL_SYNC_URL: `${brokerBase}/_sandbox-broker/orchestrator/shell-sync`,
             T3CODE_DISTRIBUTED_TOKEN: launchCtx.brokerToken,
             T3CODE_DISTRIBUTED_TOKEN_FILE: "/tmp/dockyard-broker.token",
-            ...(internalBrokerSecret
-              ? { T3CODE_DISTRIBUTED_INTERNAL_SECRET: internalBrokerSecret }
-              : {}),
           }),
       ...(opencodeConfig ? { OPENCODE_CONFIG_CONTENT: opencodeConfig } : {}),
       AGY_ACP_FORCE_FILE_STORAGE: "1",
@@ -1940,6 +1938,7 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
 
       // Ensure the exact OrgDO projectId exists inside this thread's `t3 serve` instance.
       if (input.projectId && input.workspaceRoot) {
+        const internalSecret = await this.computeInternalBrokerSecret();
         const syncRes = await this.container
           .getTcpPort(T3_DAEMON_PORT)
           .fetch("http://container/api/internal/distributed-task/project-sync", {
@@ -1947,6 +1946,7 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
             headers: {
               "content-type": "application/json",
               authorization: `Bearer ${token}`,
+              "x-t3-distributed-internal-secret": internalSecret,
             },
             body: JSON.stringify({
               projectId: input.projectId,
@@ -1956,9 +1956,8 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
           });
         if (!syncRes.ok) {
           const body = await syncRes.text().catch(() => "");
-          console.warn(
-            `[SandboxVmDO] project-sync warning (${syncRes.status}):`,
-            body.slice(0, 300),
+          throw new Error(
+            `Failed to sync project ${input.projectId} into thread sandbox (${syncRes.status}): ${body.slice(0, 300)}`,
           );
         }
       }
@@ -2244,13 +2243,15 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
         }
 
         // Sync the exact OrgDO projectId into the base snapshot's T3 SQLite DB.
-        await this.container
+        const internalSecret = await this.computeInternalBrokerSecret();
+        const baseSyncRes = await this.container
           .getTcpPort(T3_DAEMON_PORT)
           .fetch("http://container/api/internal/distributed-task/project-sync", {
             method: "POST",
             headers: {
               "content-type": "application/json",
               authorization: `Bearer ${token}`,
+              "x-t3-distributed-internal-secret": internalSecret,
             },
             body: JSON.stringify({
               projectId: input.projectId,
@@ -2258,6 +2259,12 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
               workspaceRoot: input.workspaceRoot,
             }),
           });
+        if (!baseSyncRes.ok) {
+          const body = await baseSyncRes.text().catch(() => "");
+          throw new Error(
+            `Failed to sync project ${input.projectId} into repo base snapshot (${baseSyncRes.status}): ${body.slice(0, 300)}`,
+          );
+        }
 
         // Clean stop + wipe ephemeral secrets before taking the reusable repo base snapshot.
         await this.stopDaemonProcess();

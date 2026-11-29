@@ -47,7 +47,7 @@ RUN chmod +x /opt/t3-server/dist/bin.mjs \
 COPY sandbox-bridge/git-credential-dockyard.sh /usr/local/bin/git-credential-dockyard
 COPY sandbox-bridge/gh-shim.mjs /usr/local/bin/gh
 RUN chmod +x /usr/local/bin/git-credential-dockyard /usr/local/bin/gh \
-  && printf '[credential]\n\thelper =\n[credential "https://github.com"]\n\thelper = /usr/local/bin/git-credential-dockyard\n[safe]\n\tdirectory = *\n' > /etc/gitconfig
+  && printf '[credential]\n\thelper =\n[credential "https://github.com"]\n\thelper = /usr/local/bin/git-credential-dockyard\n\tuseHttpPath = true\n[safe]\n\tdirectory = *\n' > /etc/gitconfig
 
 # Parent directories only: child dirs (/workspace/<repo>, /var/lib/dockyard/t3, /var/lib/dockyard/state)
 # are created at runtime so DirectoryBackup.restore() can atomically swap them in Docker and Cloudflare VMs.
