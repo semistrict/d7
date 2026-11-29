@@ -231,6 +231,8 @@ function DockyardOrgSwitcherConnected({
     });
   }, [context, primaryEnvironmentId, refreshProviders, serverProviders]);
 
+  const ORG_DNS_NAME_RE = /^[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?$/;
+
   const handleSwitchOrg = async (orgId: string) => {
     if (orgId === context.activeOrg.orgId) return;
     const result = await switchDockyardOrg(orgId);
@@ -242,12 +244,18 @@ function DockyardOrgSwitcherConnected({
       });
       return;
     }
-    await reloadDockyardWorkspace();
+    await reloadDockyardWorkspace(result.data.redirectUrl);
   };
 
   const handleCreateOrg = async () => {
-    const trimmed = orgName.trim();
+    const trimmed = orgName.trim().toLowerCase();
     if (!trimmed || busy) return;
+    if (!ORG_DNS_NAME_RE.test(trimmed) || trimmed.includes("--") || trimmed.startsWith("xn--")) {
+      setFormError(
+        gt("Use lowercase letters, numbers, and single hyphens only (DNS-safe subdomain name)."),
+      );
+      return;
+    }
     setBusy(true);
     setFormError(null);
     const result = await createDockyardOrg(trimmed);
@@ -256,7 +264,7 @@ function DockyardOrgSwitcherConnected({
       setFormError(result.error);
       return;
     }
-    await reloadDockyardWorkspace();
+    await reloadDockyardWorkspace(result.data.redirectUrl);
   };
 
   const handleJoinOrg = async () => {
@@ -270,7 +278,7 @@ function DockyardOrgSwitcherConnected({
       setFormError(result.error);
       return;
     }
-    await reloadDockyardWorkspace();
+    await reloadDockyardWorkspace(result.data.redirectUrl);
   };
 
   const handleGenerateInvite = async () => {
@@ -457,13 +465,19 @@ function DockyardOrgSwitcherConnected({
               <Input
                 autoFocus
                 aria-label={gt("Organization name")}
-                placeholder={gt("e.g. Semistrict")}
+                placeholder={gt("e.g. semistrict")}
                 value={orgName}
-                onChange={(event) => setOrgName(event.target.value)}
+                onChange={(event) => setOrgName(event.target.value.toLowerCase())}
                 onKeyDown={(event) => {
                   if (event.key === "Enter") void handleCreateOrg();
                 }}
               />
+              <p className="text-xs text-muted-foreground">
+                <T>
+                  Lowercase letters, numbers, and hyphens only. Each organization runs on its own
+                  subdomain.
+                </T>
+              </p>
               {formError ? (
                 <p role="alert" className="text-xs text-destructive">
                   {formError}

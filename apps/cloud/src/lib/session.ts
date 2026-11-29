@@ -1,5 +1,6 @@
 import type { AuthEnvironmentScope, ServerAuthSessionMethod } from "@t3tools/contracts";
 import { verifyDpopProof, type DpopVerificationResult } from "@t3tools/shared/dpop";
+import type { OrgRecord } from "../durable-objects/org-registry-do.ts";
 import { orgStub, type AppEnv } from "../env.ts";
 import { decryptJson, encryptJson, randomToken } from "./crypto.ts";
 
@@ -86,7 +87,11 @@ export function isSecureRequest(request: Request): boolean {
 function serializeCookie(
   name: string,
   value: string,
-  options: { readonly maxAgeSeconds: number; readonly secure: boolean },
+  options: {
+    readonly maxAgeSeconds: number;
+    readonly secure: boolean;
+    readonly domain?: string | null;
+  },
 ): string {
   const parts = [
     `${name}=${encodeURIComponent(value)}`,
@@ -95,6 +100,7 @@ function serializeCookie(
     "SameSite=Lax",
     `Max-Age=${options.maxAgeSeconds}`,
   ];
+  if (options.domain) parts.push(`Domain=${options.domain}`);
   if (options.secure) parts.push("Secure");
   return parts.join("; ");
 }
@@ -106,6 +112,7 @@ export async function sealSessionCookie(
     readonly expiresAt?: number;
   },
   secure: boolean,
+  cookieDomain?: string | null,
 ): Promise<{ readonly cookie: string; readonly session: CloudSession }> {
   const now = Date.now();
   const full: CloudSession = {
@@ -118,13 +125,24 @@ export async function sealSessionCookie(
     cookie: serializeCookie(SESSION_COOKIE_NAME, sealed, {
       maxAgeSeconds: Math.floor(SESSION_TTL_MS / 1000),
       secure,
+      domain: cookieDomain ?? null,
     }),
     session: full,
   };
 }
 
-export function clearSessionCookie(secure: boolean): string {
-  return serializeCookie(SESSION_COOKIE_NAME, "", { maxAgeSeconds: 0, secure });
+export function clearSessionCookies(secure: boolean, cookieDomain?: string | null): string[] {
+  const out = [serializeCookie(SESSION_COOKIE_NAME, "", { maxAgeSeconds: 0, secure })];
+  if (cookieDomain) {
+    out.push(
+      serializeCookie(SESSION_COOKIE_NAME, "", {
+        maxAgeSeconds: 0,
+        secure,
+        domain: cookieDomain,
+      }),
+    );
+  }
+  return out;
 }
 
 export function verifyRequestDpop(
@@ -202,6 +220,7 @@ function isMediaTicketPath(pathname: string): boolean {
 export async function readSessionFromRequest(
   request: Request,
   env: AppEnv,
+  hostOrg?: OrgRecord | null,
 ): Promise<CloudSession | null> {
   const url = new URL(request.url);
   const authHeader = request.headers.get("Authorization")?.trim() ?? "";
@@ -211,6 +230,7 @@ export async function readSessionFromRequest(
     const rawToken = authHeader.replace(/^DPoP\s+/i, "").trim();
     const decoded = await unsealRemoteAccessToken(env, rawToken);
     if (!decoded || !decoded.proofKeyThumbprint) return null;
+    if (hostOrg && decoded.orgId !== hostOrg.orgId) return null;
     const dpopCheck = verifyRequestDpop(request, {
       expectedThumbprint: decoded.proofKeyThumbprint,
       expectedAccessToken: rawToken,
@@ -223,6 +243,7 @@ export async function readSessionFromRequest(
     if (!check.valid) return null;
     return {
       ...decoded,
+      ...(hostOrg ? { orgSlug: hostOrg.slug, orgName: hostOrg.name } : {}),
       role: check.role,
       sessionMethod: "dpop-access-token",
       overrideEnvironmentId: decoded.overrideEnvironmentId ?? publicCloudEnvironmentId(url.origin),
@@ -236,6 +257,7 @@ export async function readSessionFromRequest(
       const decoded = await unsealRemoteAccessToken(env, rawToken);
       // DPoP-bound tokens must never authenticate as plain Bearer tokens.
       if (!decoded || decoded.proofKeyThumbprint) return null;
+      if (hostOrg && decoded.orgId !== hostOrg.orgId) return null;
       const check = await orgStub(env, decoded.orgId).validateActiveSession({
         sessionId: decoded.sessionId,
         userId: decoded.userId,
@@ -243,6 +265,7 @@ export async function readSessionFromRequest(
       if (!check.valid) return null;
       return {
         ...decoded,
+        ...(hostOrg ? { orgSlug: hostOrg.slug, orgName: hostOrg.name } : {}),
         role: check.role,
         sessionMethod: "bearer-access-token",
         overrideEnvironmentId:
@@ -274,6 +297,7 @@ export async function readSessionFromRequest(
     }
     const decoded = payload.session;
     if (!decoded || decoded.expiresAt <= Date.now()) return null;
+    if (hostOrg && decoded.orgId !== hostOrg.orgId) return null;
     if (isRpcWsPath && decoded.proofKeyThumbprint) {
       const upgradeDpop = url.searchParams.get("dpop")?.trim() ?? "";
       const dpopCheck = verifyRequestDpop(request, {
@@ -295,12 +319,13 @@ export async function readSessionFromRequest(
     if (!check.valid) return null;
     return {
       ...decoded,
+      ...(hostOrg ? { orgSlug: hostOrg.slug, orgName: hostOrg.name } : {}),
       role: check.role,
       overrideEnvironmentId: decoded.overrideEnvironmentId ?? publicCloudEnvironmentId(url.origin),
     };
   }
 
-  // 4. Same-origin browser session cookie (`dockyard7_session`)
+  // 4. Browser session cookie (`dockyard7_session`), scoped to hostOrg when on an org subdomain.
   const cookies = parseCookies(request.headers.get("Cookie"));
   const raw = cookies[SESSION_COOKIE_NAME];
   if (!raw) return null;
@@ -308,18 +333,27 @@ export async function readSessionFromRequest(
   if (!decoded) return null;
   if (decoded.expiresAt <= Date.now()) return null;
   if (!decoded.userId || !decoded.orgId || !decoded.sessionId) return null;
-  const check = await orgStub(env, decoded.orgId).validateActiveSession({
+  const effectiveOrgId = hostOrg?.orgId ?? decoded.orgId;
+  const check = await orgStub(env, effectiveOrgId).validateActiveSession({
     sessionId: decoded.sessionId,
     userId: decoded.userId,
   });
   if (!check.valid) return null;
-  return { ...decoded, role: check.role, sessionMethod: "browser-session-cookie" };
+  return {
+    ...decoded,
+    orgId: effectiveOrgId,
+    orgSlug: hostOrg?.slug ?? decoded.orgSlug,
+    orgName: hostOrg?.name ?? decoded.orgName,
+    role: check.role,
+    sessionMethod: "browser-session-cookie",
+  };
 }
 
 export async function sealPendingSignupCookie(
   env: AppEnv,
   payload: Omit<PendingSignupSession, "expiresAt">,
   secure: boolean,
+  cookieDomain?: string | null,
 ): Promise<string> {
   const sealed = await encryptJson(env.SESSION_SECRET, "dockyard7-pending-signup", {
     ...payload,
@@ -328,6 +362,7 @@ export async function sealPendingSignupCookie(
   return serializeCookie(PENDING_SIGNUP_COOKIE_NAME, sealed, {
     maxAgeSeconds: Math.floor(PENDING_SIGNUP_TTL_MS / 1000),
     secure,
+    domain: cookieDomain ?? null,
   });
 }
 
@@ -347,6 +382,16 @@ export async function readPendingSignupCookie(
   return decoded;
 }
 
-export function clearPendingSignupCookie(secure: boolean): string {
-  return serializeCookie(PENDING_SIGNUP_COOKIE_NAME, "", { maxAgeSeconds: 0, secure });
+export function clearPendingSignupCookies(secure: boolean, cookieDomain?: string | null): string[] {
+  const out = [serializeCookie(PENDING_SIGNUP_COOKIE_NAME, "", { maxAgeSeconds: 0, secure })];
+  if (cookieDomain) {
+    out.push(
+      serializeCookie(PENDING_SIGNUP_COOKIE_NAME, "", {
+        maxAgeSeconds: 0,
+        secure,
+        domain: cookieDomain,
+      }),
+    );
+  }
+  return out;
 }

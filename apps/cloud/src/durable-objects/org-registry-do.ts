@@ -2,6 +2,7 @@ import { DurableObject } from "cloudflare:workers";
 import { runSqlMigrations, type SqlMigration } from "../db/migrate.ts";
 import type { AppEnv } from "../env.ts";
 import { randomToken, sha256Hex } from "../lib/crypto.ts";
+import { normalizePersonalOrgSlug, randomDnsSuffix, validateOrgDnsName } from "../lib/org-host.ts";
 
 export interface OrgRecord {
   readonly orgId: string;
@@ -53,16 +54,6 @@ const MIGRATIONS: ReadonlyArray<SqlMigration> = [
   },
 ];
 
-function slugifyOrgName(raw: string): string {
-  const base = raw
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "")
-    .slice(0, 40);
-  return base || "org";
-}
-
 function mapOrgRow(row: {
   org_id: string;
   slug: string;
@@ -104,21 +95,35 @@ export class OrgRegistryDO extends DurableObject<AppEnv> {
   }): Promise<OrgRecord> {
     const now = Date.now();
     const orgId = input.orgId ?? `org_${crypto.randomUUID().replaceAll("-", "").slice(0, 16)}`;
-    const baseSlug = slugifyOrgName(input.slug ?? input.name);
-
-    let slug = baseSlug;
-    for (let suffix = 0; suffix < 20; suffix++) {
-      const candidate = suffix === 0 ? baseSlug : `${baseSlug}-${suffix + 1}`;
+    let slug: string;
+    if (input.isPersonal) {
+      const baseSlug = normalizePersonalOrgSlug(input.slug ?? input.name);
+      slug = baseSlug;
+      for (let suffix = 0; suffix < 20; suffix++) {
+        const candidate = suffix === 0 ? baseSlug : `${baseSlug}-${suffix + 1}`;
+        const taken = this.ctx.storage.sql
+          .exec<{ org_id: string }>("SELECT org_id FROM orgs WHERE slug = ?", candidate)
+          .toArray();
+        if (taken.length === 0) {
+          slug = candidate;
+          break;
+        }
+        if (suffix === 19) {
+          slug = `${baseSlug}-${randomDnsSuffix(4)}`;
+        }
+      }
+    } else {
+      const checked = validateOrgDnsName(input.slug ?? input.name);
+      if (!checked.ok) {
+        throw new Error(checked.error);
+      }
       const taken = this.ctx.storage.sql
-        .exec<{ org_id: string }>("SELECT org_id FROM orgs WHERE slug = ?", candidate)
+        .exec<{ org_id: string }>("SELECT org_id FROM orgs WHERE slug = ?", checked.slug)
         .toArray();
-      if (taken.length === 0) {
-        slug = candidate;
-        break;
+      if (taken.length > 0) {
+        throw new Error(`Organization "${checked.slug}" already exists.`);
       }
-      if (suffix === 19) {
-        slug = `${baseSlug}-${randomToken(3).toLowerCase()}`;
-      }
+      slug = checked.slug;
     }
 
     this.ctx.storage.sql.exec(
@@ -126,7 +131,7 @@ export class OrgRegistryDO extends DurableObject<AppEnv> {
        VALUES (?, ?, ?, ?, ?, ?, ?)`,
       orgId,
       slug,
-      input.name.trim() || slug,
+      slug,
       input.isPersonal ? 1 : 0,
       input.ownerUserId,
       now,
@@ -136,7 +141,7 @@ export class OrgRegistryDO extends DurableObject<AppEnv> {
     return {
       orgId,
       slug,
-      name: input.name.trim() || slug,
+      name: slug,
       isPersonal: Boolean(input.isPersonal),
       ownerUserId: input.ownerUserId,
       createdAt: now,

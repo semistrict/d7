@@ -19,7 +19,6 @@ export interface AppEnv {
   ASSETS?: Fetcher;
   AI?: WorkersAiBinding;
   BACKUPS: R2Bucket;
-  PAIRING_INDEX: KVNamespace;
 
   ORG_REGISTRY_DO: DurableObjectNamespace<OrgRegistryDO>;
   USER_REGISTRY_DO: DurableObjectNamespace<UserRegistryDO>;
@@ -32,6 +31,7 @@ export interface AppEnv {
   GITHUB_CLIENT_ID?: string;
   GITHUB_CLIENT_SECRET?: string;
   APP_DISPLAY_NAME?: string;
+  BASE_DOMAIN?: string;
   PREVIEW_DOMAIN?: string;
 
   SESSION_SECRET: string;

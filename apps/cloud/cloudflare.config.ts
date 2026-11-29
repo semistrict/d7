@@ -1,4 +1,4 @@
-import { bindings, defineConfig, defineContainer, exports as cfExports } from "cf/config";
+import { bindings, defineConfig, defineContainer, exports as cfExports, triggers } from "cf/config";
 
 const sandboxVmContainer = defineContainer({
   name: "dockyard7-vm",
@@ -17,6 +17,7 @@ export default defineConfig({
     compatibilityDate: "2026-11-25",
     compatibilityFlags: ["nodejs_compat"],
     domains: ["d7.semistrict.com"],
+    triggers: [triggers.fetch({ pattern: "*.d7.semistrict.com/*", zone: "semistrict.com" })],
     assets: {
       notFoundHandling: "single-page-application",
       runWorkerFirst: ["/*", "!/assets/*"],
@@ -38,7 +39,6 @@ export default defineConfig({
       ASSETS: bindings.assets(),
       AI: bindings.ai({ dev: { remote: true } }),
       BACKUPS: bindings.r2({ name: "dockyard7-backups" }),
-      PAIRING_INDEX: bindings.kv({ id: "a342fd2e66f94f49b8005229e664060e" }),
 
       ORG_REGISTRY_DO: bindings.durableObject({
         worker: "dockyard7",
@@ -72,6 +72,7 @@ export default defineConfig({
       // Non-secret defaults (Hotbed public GitHub OAuth App client ID, Device Flow + refreshable tokens)
       GITHUB_CLIENT_ID: bindings.text("Ov23li2OfqK7WCZDH6qU"),
       APP_DISPLAY_NAME: bindings.text("dockyard 7"),
+      BASE_DOMAIN: bindings.text("d7.semistrict.com"),
       PREVIEW_DOMAIN: bindings.text("preview.d7.semistrict.com"),
 
       // Required secrets (set in .dev.vars locally or `cf deploy --secrets-file`)

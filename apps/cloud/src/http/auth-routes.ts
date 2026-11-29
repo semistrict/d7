@@ -1,3 +1,4 @@
+import type { OrgRecord } from "../durable-objects/org-registry-do.ts";
 import {
   orgMemberStub,
   orgRegistryStub,
@@ -15,9 +16,10 @@ import {
   resolveGitHubClientId,
   startGitHubDeviceFlow,
 } from "../lib/github.ts";
+import { buildOrgOrigin, parseRequestOrgHost, primeOrgSlugCache } from "../lib/org-host.ts";
 import {
-  clearPendingSignupCookie,
-  clearSessionCookie,
+  clearPendingSignupCookies,
+  clearSessionCookies,
   isSecureRequest,
   readPendingSignupCookie,
   readSessionFromRequest,
@@ -55,6 +57,8 @@ function isDevLocalLoginEnabled(env: AppEnv): boolean {
 async function finalizeUserSession(params: {
   readonly env: AppEnv;
   readonly secure: boolean;
+  readonly cookieDomain: string | null;
+  readonly hostOrg?: OrgRecord | null | undefined;
   readonly githubUserId: number;
   readonly githubLogin: string;
   readonly displayName: string;
@@ -64,7 +68,12 @@ async function finalizeUserSession(params: {
   readonly githubRefreshToken?: string | null;
   readonly githubTokenExpiresAt?: number;
   readonly joinedOrg?: { readonly orgId: string; readonly role: "admin" | "member" } | null;
-}): Promise<{ readonly cookie: string; readonly orgId: string; readonly userId: string }> {
+}): Promise<{
+  readonly cookie: string;
+  readonly orgId: string;
+  readonly orgSlug: string;
+  readonly userId: string;
+}> {
   const userRegistry = userRegistryStub(params.env);
   const orgRegistry = orgRegistryStub(params.env);
 
@@ -83,7 +92,7 @@ async function finalizeUserSession(params: {
   // Always ensure the user has a personal org
   if (memberships.length === 0) {
     const personalOrg = await orgRegistry.createOrg({
-      name: `${params.githubLogin} (Personal)`,
+      name: params.githubLogin,
       slug: params.githubLogin,
       isPersonal: true,
       ownerUserId: user.userId,
@@ -133,15 +142,18 @@ async function finalizeUserSession(params: {
 
   const targetOrgId =
     params.joinedOrg?.orgId ??
-    (user.activeOrgId && memberships.some((m) => m.orgId === user.activeOrgId)
-      ? user.activeOrgId
-      : memberships[0]!.orgId);
+    (params.hostOrg && memberships.some((m) => m.orgId === params.hostOrg!.orgId)
+      ? params.hostOrg.orgId
+      : user.activeOrgId && memberships.some((m) => m.orgId === user.activeOrgId)
+        ? user.activeOrgId
+        : memberships[0]!.orgId);
 
   const activeMembership = memberships.find((m) => m.orgId === targetOrgId) ?? memberships[0]!;
   const orgRecord = await orgRegistry.getOrg(activeMembership.orgId);
   if (!orgRecord) {
     throw new Error("Active organization record missing.");
   }
+  primeOrgSlugCache(orgRecord);
 
   if (params.githubAccessToken) {
     await orgMemberStub(params.env, orgRecord.orgId, user.userId).storeGitHubOAuth({
@@ -172,16 +184,31 @@ async function finalizeUserSession(params: {
       email: params.email,
     },
     params.secure,
+    params.cookieDomain,
   );
 
-  return { cookie, orgId: orgRecord.orgId, userId: user.userId };
+  return { cookie, orgId: orgRecord.orgId, orgSlug: orgRecord.slug, userId: user.userId };
 }
 
-export async function handleAuthRoutes(request: Request, env: AppEnv): Promise<Response | null> {
+export async function handleAuthRoutes(
+  request: Request,
+  env: AppEnv,
+  hostOrg?: OrgRecord | null,
+): Promise<Response | null> {
   const url = new URL(request.url);
   const { pathname } = url;
   const method = request.method.toUpperCase();
   const secure = isSecureRequest(request);
+  const hostInfo = parseRequestOrgHost(url, env);
+  const postLoginLocation = (orgSlug: string, returnTo: string): string => {
+    if (hostInfo.cookieDomain) {
+      const targetOrigin = buildOrgOrigin(url, env, orgSlug);
+      if (targetOrigin !== url.origin) {
+        return `${targetOrigin}${returnTo}`;
+      }
+    }
+    return returnTo;
+  };
 
   if (pathname === "/api/auth/login" && method === "GET") {
     const returnTo = sanitizeReturnTo(url.searchParams.get("returnTo"), url.origin);
@@ -193,7 +220,7 @@ export async function handleAuthRoutes(request: Request, env: AppEnv): Promise<R
   }
 
   if (pathname === "/api/auth/logout" && (method === "GET" || method === "POST")) {
-    const current = await readSessionFromRequest(request, env).catch(() => null);
+    const current = await readSessionFromRequest(request, env, hostOrg).catch(() => null);
     if (current) {
       await Promise.allSettled([
         orgStub(env, current.orgId).revokeSession(current.sessionId, current.userId),
@@ -203,8 +230,12 @@ export async function handleAuthRoutes(request: Request, env: AppEnv): Promise<R
       ]);
     }
     const headers = new Headers();
-    headers.append("Set-Cookie", clearSessionCookie(secure));
-    headers.append("Set-Cookie", clearPendingSignupCookie(secure));
+    for (const c of clearSessionCookies(secure, hostInfo.cookieDomain)) {
+      headers.append("Set-Cookie", c);
+    }
+    for (const c of clearPendingSignupCookies(secure, hostInfo.cookieDomain)) {
+      headers.append("Set-Cookie", c);
+    }
     headers.set("Location", "/api/auth/login");
     return new Response(null, { status: 302, headers });
   }
@@ -285,15 +316,18 @@ export async function handleAuthRoutes(request: Request, env: AppEnv): Promise<R
           returnTo: pending.returnTo,
         },
         secure,
+        hostInfo.cookieDomain,
       );
       return json({ status: "signup_required", redirectTo: "/api/auth/signup-code" }, 200, {
         "Set-Cookie": pendingCookie,
       });
     }
 
-    const { cookie } = await finalizeUserSession({
+    const { cookie, orgSlug } = await finalizeUserSession({
       env,
       secure,
+      cookieDomain: hostInfo.cookieDomain,
+      hostOrg,
       githubUserId: ghUser.id,
       githubLogin: ghUser.login,
       displayName: ghUser.name || ghUser.login,
@@ -303,9 +337,13 @@ export async function handleAuthRoutes(request: Request, env: AppEnv): Promise<R
       githubRefreshToken: polled.refreshToken ?? null,
       githubTokenExpiresAt: tokenExpiresAt,
     });
-    return json({ status: "authenticated", redirectTo: pending.returnTo }, 200, {
-      "Set-Cookie": cookie,
-    });
+    return json(
+      { status: "authenticated", redirectTo: postLoginLocation(orgSlug, pending.returnTo) },
+      200,
+      {
+        "Set-Cookie": cookie,
+      },
+    );
   }
 
   // Signup / invite code gate for brand-new GitHub accounts
@@ -340,9 +378,11 @@ export async function handleAuthRoutes(request: Request, env: AppEnv): Promise<R
       joinedOrg = { orgId: redeemed.org.orgId, role: redeemed.role };
     }
 
-    const { cookie } = await finalizeUserSession({
+    const { cookie, orgSlug } = await finalizeUserSession({
       env,
       secure,
+      cookieDomain: hostInfo.cookieDomain,
+      hostOrg,
       githubUserId: pending.githubUserId,
       githubLogin: pending.githubLogin,
       displayName: pending.displayName,
@@ -355,9 +395,11 @@ export async function handleAuthRoutes(request: Request, env: AppEnv): Promise<R
     });
 
     const headers = new Headers();
-    headers.append("Set-Cookie", clearPendingSignupCookie(secure));
+    for (const c of clearPendingSignupCookies(secure, hostInfo.cookieDomain)) {
+      headers.append("Set-Cookie", c);
+    }
     headers.append("Set-Cookie", cookie);
-    headers.set("Location", pending.returnTo);
+    headers.set("Location", postLoginLocation(orgSlug, pending.returnTo));
     return new Response(null, { status: 302, headers });
   }
 
@@ -394,9 +436,11 @@ export async function handleAuthRoutes(request: Request, env: AppEnv): Promise<R
       hash = (hash * 31 + login.charCodeAt(i)) & 0x7fffffff;
     }
 
-    const { cookie } = await finalizeUserSession({
+    const { cookie, orgSlug } = await finalizeUserSession({
       env,
       secure,
+      cookieDomain: hostInfo.cookieDomain,
+      hostOrg,
       githubUserId: hash,
       githubLogin: login,
       displayName,
@@ -406,7 +450,7 @@ export async function handleAuthRoutes(request: Request, env: AppEnv): Promise<R
 
     const headers = new Headers();
     headers.append("Set-Cookie", cookie);
-    headers.set("Location", returnTo);
+    headers.set("Location", postLoginLocation(orgSlug, returnTo));
     return new Response(null, { status: 302, headers });
   }
 

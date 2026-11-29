@@ -17,6 +17,7 @@ import {
 import type { DpopVerificationFailureCode } from "@t3tools/shared/dpop";
 import { encodeOAuthScope, parseOAuthScope } from "@t3tools/shared/oauthScope";
 import * as Schema from "effect/Schema";
+import type { OrgRecord } from "../durable-objects/org-registry-do.ts";
 import { orgStub, sandboxVmStub, userRegistryStub, workspaceHubStub, type AppEnv } from "../env.ts";
 import {
   decryptJson,
@@ -49,6 +50,7 @@ import {
   verifyRequestDpop,
   type CloudSession,
 } from "../lib/session.ts";
+import { parseRequestOrgHost } from "../lib/org-host.ts";
 import { buildAuthSessionState } from "../lib/t3-builders.ts";
 
 const encodeDescriptor = Schema.encodeSync(Schema.toCodecJson(ExecutionEnvironmentDescriptor));
@@ -56,19 +58,6 @@ const encodeSessionState = Schema.encodeSync(Schema.toCodecJson(AuthSessionState
 const isAuthGrantScope = Schema.is(AuthGrantScope);
 const DOCKYARD_MCP_TOKEN_PREFIX = "d7m1.";
 const DOCKYARD_MCP_TOKEN_TTL_MS = 60 * 60 * 1000;
-const PAIRING_KV_PREFIX = "pair:";
-const PAIRING_KV_TTL_SECONDS = 15 * 60;
-
-async function lookupPairingOrgId(env: AppEnv, codeHash: string): Promise<string | null> {
-  const raw = await env.PAIRING_INDEX.get(`${PAIRING_KV_PREFIX}${codeHash}`);
-  if (!raw) return null;
-  try {
-    const parsed = JSON.parse(raw) as { orgId?: unknown };
-    return typeof parsed.orgId === "string" && parsed.orgId.length > 0 ? parsed.orgId : null;
-  } catch {
-    return null;
-  }
-}
 
 function mapDpopFailureCode(code: DpopVerificationFailureCode): DpopFailureReason {
   switch (code) {
@@ -309,6 +298,7 @@ export async function handleT3HttpRoutes(
   request: Request,
   env: AppEnv,
   session: CloudSession | null,
+  hostOrg?: OrgRecord | null,
 ): Promise<Response | null> {
   const url = new URL(request.url);
   const { pathname } = url;
@@ -318,7 +308,7 @@ export async function handleT3HttpRoutes(
     return withCorsHeaders(request, new Response(null, { status: 204 }));
   }
 
-  const res = await handleT3HttpRoutesInner(request, url, env, session);
+  const res = await handleT3HttpRoutesInner(request, url, env, session, hostOrg ?? null);
   return res ? withCorsHeaders(request, res) : null;
 }
 
@@ -327,6 +317,7 @@ async function handleT3HttpRoutesInner(
   url: URL,
   env: AppEnv,
   session: CloudSession | null,
+  hostOrg: OrgRecord | null,
 ): Promise<Response | null> {
   const { pathname } = url;
   const method = request.method.toUpperCase();
@@ -497,6 +488,9 @@ async function handleT3HttpRoutesInner(
         if (!existing || !existing.proofKeyThumbprint) {
           return authInvalid("invalid_credential");
         }
+        if (hostOrg && existing.orgId !== hostOrg.orgId) {
+          return authInvalid("invalid_credential");
+        }
         if (!(await timingSafeStringEqual(existing.proofKeyThumbprint, proofThumbprint))) {
           return authInvalid("invalid_credential", "key_mismatch");
         }
@@ -555,15 +549,14 @@ async function handleT3HttpRoutesInner(
         return invalidReq("invalid_payload");
       }
 
-      // Exchange one-time pairing credential via KV org pointer + atomic OrgDO consumption
-      const codeHash = await sha256Hex(subjectToken);
-      const targetOrgId = await lookupPairingOrgId(env, codeHash);
+      // Exchange one-time pairing credential directly inside the subdomain's OrgDO
+      const targetOrgId = hostOrg?.orgId ?? null;
       if (!targetOrgId) {
         return authInvalid("invalid_credential");
       }
+      const codeHash = await sha256Hex(subjectToken);
       const org = orgStub(env, targetOrgId);
       const link = await org.consumePairingLink(codeHash);
-      await env.PAIRING_INDEX.delete(`${PAIRING_KV_PREFIX}${codeHash}`).catch(() => {});
       if (!link) {
         return authInvalid("invalid_credential");
       }
@@ -703,8 +696,7 @@ async function handleT3HttpRoutesInner(
         401,
       );
     }
-    const codeHash = await sha256Hex(credential);
-    const targetOrgId = await lookupPairingOrgId(env, codeHash);
+    const targetOrgId = hostOrg?.orgId ?? null;
     if (!targetOrgId) {
       return json(
         {
@@ -716,9 +708,9 @@ async function handleT3HttpRoutesInner(
         401,
       );
     }
+    const codeHash = await sha256Hex(credential);
     const org = orgStub(env, targetOrgId);
     const link = await org.consumePairingLink(codeHash);
-    await env.PAIRING_INDEX.delete(`${PAIRING_KV_PREFIX}${codeHash}`).catch(() => {});
     if (!link) {
       return json(
         {
@@ -745,6 +737,7 @@ async function handleT3HttpRoutesInner(
     const scopes = (link.scopes.length > 0 ? link.scopes : [...AuthStandardClientScopes]).filter(
       isAuthGrantScope,
     );
+    const hostInfo = parseRequestOrgHost(url, env);
     const { cookie, session: sealedSession } = await sealSessionCookie(
       env,
       {
@@ -762,6 +755,7 @@ async function handleT3HttpRoutesInner(
         scopes,
       },
       isSecureRequest(request),
+      hostInfo.cookieDomain,
     );
     await workspaceHubStub(env, hubIdForUserOrg(link.orgId, link.userId))
       .notifyAuthAccessChanged()
@@ -877,7 +871,9 @@ async function handleT3HttpRoutesInner(
           environmentId: publicCloudEnvironmentId(
             url.origin,
           ) as ExecutionEnvironmentDescriptor["environmentId"],
-          label: env.APP_DISPLAY_NAME ?? "dockyard 7",
+          label: hostOrg
+            ? `${env.APP_DISPLAY_NAME ?? "dockyard 7"} · ${hostOrg.name}`
+            : (env.APP_DISPLAY_NAME ?? "dockyard 7"),
           platform: { os: "linux", arch: "x64", machine: "cloud" },
           serverVersion: "0.1.12-dockyard7",
           orchestrationProtocolVersion: 2,
@@ -993,10 +989,7 @@ async function handleT3HttpRoutesInner(
       }
     }
     const label = typeof body.label === "string" && body.label.trim() ? body.label.trim() : null;
-    const { link, credential, codeHash } = await orgStub(
-      env,
-      activeSession.orgId,
-    ).createPairingLink({
+    const { link, credential } = await orgStub(env, activeSession.orgId).createPairingLink({
       userId: activeSession.userId,
       orgId: activeSession.orgId,
       orgSlug: activeSession.orgSlug,
@@ -1008,11 +1001,6 @@ async function handleT3HttpRoutesInner(
       label,
       scopes: requestedScopes,
     });
-    await env.PAIRING_INDEX.put(
-      `${PAIRING_KV_PREFIX}${codeHash}`,
-      JSON.stringify({ orgId: activeSession.orgId, linkId: link.id }),
-      { expirationTtl: PAIRING_KV_TTL_SECONDS },
-    );
     await hub.notifyAuthAccessChanged().catch(() => {});
     return new Response(
       JSON.stringify({
@@ -1060,13 +1048,10 @@ async function handleT3HttpRoutesInner(
         400,
       );
     }
-    const { revoked, codeHash } = await orgStub(env, activeSession.orgId).revokePairingLink(
+    const { revoked } = await orgStub(env, activeSession.orgId).revokePairingLink(
       id,
       activeSession.userId,
     );
-    if (codeHash) {
-      await env.PAIRING_INDEX.delete(`${PAIRING_KV_PREFIX}${codeHash}`).catch(() => {});
-    }
     if (revoked) {
       await hub.notifyAuthAccessChanged().catch(() => {});
     }

@@ -12,7 +12,8 @@ import { handleDockyardRoutes } from "./http/dockyard-routes.ts";
 import { handleSandboxBrokerRoutes } from "./http/sandbox-broker-routes.ts";
 import { handleT3HttpRoutes } from "./http/t3-http-routes.ts";
 import { DOCKYARD_HEAD_INJECTION, handleDockyardThemeAsset } from "./lib/dockyard-theme.ts";
-import { readSessionFromRequest } from "./lib/session.ts";
+import { buildOrgOrigin, parseRequestOrgHost, resolveOrgBySlug } from "./lib/org-host.ts";
+import { isSecureRequest, readSessionFromRequest, sealSessionCookie } from "./lib/session.ts";
 
 export {
   DirectoryBackupGateway,
@@ -77,19 +78,65 @@ export default {
     const themeRes = handleDockyardThemeAsset(request);
     if (themeRes) return themeRes;
 
+    // 3b. Resolve per-org subdomain (`<org>.d7.semistrict.com` or `<org>.localhost`)
+    const hostInfo = parseRequestOrgHost(url, env);
+    const hostOrg =
+      hostInfo.kind === "org" && hostInfo.orgSlug
+        ? await resolveOrgBySlug(env, hostInfo.orgSlug)
+        : null;
+    if (hostInfo.kind === "org" && !hostOrg) {
+      if (isSpaHtmlNavigation(request, url)) {
+        return new Response(
+          `<!doctype html><meta charset="utf-8"><title>Organization not found · dockyard 7</title><body style="font-family:system-ui;background:#0a0e1a;color:#e5e7eb;display:grid;place-items:center;min-height:100vh;margin:0"><div style="text-align:center"><h2>Organization not found</h2><p>No Dockyard 7 organization matches <code>${hostInfo.orgSlug}</code>.</p><p><a href="${hostInfo.baseOrigin}" style="color:#60a5fa">Return to dockyard 7</a></p></div></body>`,
+          { status: 404, headers: { "Content-Type": "text/html; charset=utf-8" } },
+        );
+      }
+      return Response.json(
+        { error: `Organization "${hostInfo.orgSlug}" not found.` },
+        { status: 404 },
+      );
+    }
+
     // 4. Plain GitHub login, signup-code gate, logout, and local dev quick-login
-    const authRes = await handleAuthRoutes(request, env);
+    const authRes = await handleAuthRoutes(request, env, hostOrg);
     if (authRes) return authRes;
 
-    // 5. Verify sealed browser session cookie (stateless HMAC/AES check at the edge)
-    const session = await readSessionFromRequest(request, env);
+    // 5. Verify session (DPoP / Bearer / WS ticket / browser cookie), bound to hostOrg on org subdomains
+    const session = await readSessionFromRequest(request, env, hostOrg);
+
+    // 5b. Redirect authenticated browser visits on apex (`d7.semistrict.com`) to `<org>.d7.semistrict.com`,
+    // upgrading legacy host-only cookies to `.d7.semistrict.com` automatically.
+    if (
+      hostInfo.kind === "apex" &&
+      hostInfo.cookieDomain &&
+      session &&
+      session.sessionMethod === "browser-session-cookie" &&
+      isSpaHtmlNavigation(request, url)
+    ) {
+      const targetOrigin = buildOrgOrigin(url, env, session.orgSlug);
+      if (targetOrigin !== url.origin) {
+        const { cookie } = await sealSessionCookie(
+          env,
+          session,
+          isSecureRequest(request),
+          hostInfo.cookieDomain,
+        );
+        return new Response(null, {
+          status: 302,
+          headers: {
+            Location: `${targetOrigin}${url.pathname}${url.search}`,
+            "Set-Cookie": cookie,
+          },
+        });
+      }
+    }
 
     // 6. Dockyard 7 multi-org / repo-picker / read-only sharing API (`/api/dockyard/*`)
     const dockyardRes = await handleDockyardRoutes(request, env, session);
     if (dockyardRes) return dockyardRes;
 
     // 7. T3 Code HTTP & WebSocket RPC protocol (`/.well-known/t3/environment`, `/api/auth/session`, `/api/orchestration/*`, `/api/projects`, `/ws`)
-    const t3Res = await handleT3HttpRoutes(request, env, session);
+    const t3Res = await handleT3HttpRoutes(request, env, session, hostOrg);
     if (t3Res) return t3Res;
 
     // 8. Redirect unauthenticated HTML browser visits straight to GitHub login

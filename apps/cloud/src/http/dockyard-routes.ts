@@ -21,6 +21,12 @@ import {
   startAntigravityOAuthInSandbox,
   vmIdForUserOrg,
 } from "../lib/sandbox-runner.ts";
+import {
+  buildOrgOrigin,
+  parseRequestOrgHost,
+  primeOrgSlugCache,
+  validateOrgDnsName,
+} from "../lib/org-host.ts";
 import { isSecureRequest, sealSessionCookie, type CloudSession } from "../lib/session.ts";
 
 function json(data: unknown, status = 200, headers?: HeadersInit): Response {
@@ -120,15 +126,24 @@ export async function handleDockyardRoutes(
 
   if (pathname === "/api/dockyard/orgs" && method === "POST") {
     const body = (await request.json().catch(() => ({}))) as { name?: string; slug?: string };
-    const name = body.name?.trim();
-    if (!name) return json({ error: "Organization name is required" }, 400);
+    const validated = validateOrgDnsName(body.slug ?? body.name ?? "");
+    if (!validated.ok) return json({ error: validated.error }, 400);
 
-    const org = await orgRegistryStub(env).createOrg({
-      name,
-      ...(body.slug ? { slug: body.slug } : {}),
-      isPersonal: false,
-      ownerUserId: session.userId,
-    });
+    let org;
+    try {
+      org = await orgRegistryStub(env).createOrg({
+        name: validated.slug,
+        slug: validated.slug,
+        isPersonal: false,
+        ownerUserId: session.userId,
+      });
+    } catch (err) {
+      return json(
+        { error: err instanceof Error ? err.message : "Could not create organization" },
+        400,
+      );
+    }
+    primeOrgSlugCache(org);
     await orgStub(env, org.orgId).ensureOrg({
       orgId: org.orgId,
       slug: org.slug,
@@ -151,6 +166,7 @@ export async function handleDockyardRoutes(
     await orgMemberStub(env, org.orgId, session.userId).markInitialized();
     await userRegistryStub(env).setActiveOrg(session.userId, org.orgId);
 
+    const hostInfo = parseRequestOrgHost(url, env);
     const { cookie } = await sealSessionCookie(
       env,
       {
@@ -161,8 +177,10 @@ export async function handleDockyardRoutes(
         role: "admin",
       },
       secure,
+      hostInfo.cookieDomain,
     );
-    return json({ org }, 201, { "Set-Cookie": cookie });
+    const redirectUrl = hostInfo.cookieDomain ? buildOrgOrigin(url, env, org.slug) : null;
+    return json({ org, ...(redirectUrl ? { redirectUrl } : {}) }, 201, { "Set-Cookie": cookie });
   }
 
   if (pathname === "/api/dockyard/orgs/switch" && method === "POST") {
@@ -176,8 +194,10 @@ export async function handleDockyardRoutes(
 
     const org = await orgRegistryStub(env).getOrg(orgId);
     if (!org) return json({ error: "Organization not found" }, 404);
+    primeOrgSlugCache(org);
 
     await userRegistryStub(env).setActiveOrg(session.userId, org.orgId);
+    const hostInfo = parseRequestOrgHost(url, env);
     const { cookie } = await sealSessionCookie(
       env,
       {
@@ -188,8 +208,10 @@ export async function handleDockyardRoutes(
         role: membership.role,
       },
       secure,
+      hostInfo.cookieDomain,
     );
-    return json({ org }, 200, { "Set-Cookie": cookie });
+    const redirectUrl = hostInfo.cookieDomain ? buildOrgOrigin(url, env, org.slug) : null;
+    return json({ org, ...(redirectUrl ? { redirectUrl } : {}) }, 200, { "Set-Cookie": cookie });
   }
 
   if (pathname === "/api/dockyard/orgs/invites" && method === "POST") {
@@ -232,7 +254,9 @@ export async function handleDockyardRoutes(
     });
     await orgMemberStub(env, redeemed.org.orgId, session.userId).markInitialized();
     await userRegistryStub(env).setActiveOrg(session.userId, redeemed.org.orgId);
+    primeOrgSlugCache(redeemed.org);
 
+    const hostInfo = parseRequestOrgHost(url, env);
     const { cookie } = await sealSessionCookie(
       env,
       {
@@ -243,8 +267,14 @@ export async function handleDockyardRoutes(
         role: redeemed.role,
       },
       secure,
+      hostInfo.cookieDomain,
     );
-    return json({ org: redeemed.org, role: redeemed.role }, 200, { "Set-Cookie": cookie });
+    const redirectUrl = hostInfo.cookieDomain ? buildOrgOrigin(url, env, redeemed.org.slug) : null;
+    return json(
+      { org: redeemed.org, role: redeemed.role, ...(redirectUrl ? { redirectUrl } : {}) },
+      200,
+      { "Set-Cookie": cookie },
+    );
   }
 
   if (pathname === "/api/dockyard/github/repos" && method === "GET") {

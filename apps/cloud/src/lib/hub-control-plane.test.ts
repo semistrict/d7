@@ -26,6 +26,12 @@ import {
   fetchGitHubIssuesForProjects,
   fetchGitHubPullRequestsForProjects,
 } from "./hub-github.ts";
+import {
+  buildOrgOrigin,
+  normalizePersonalOrgSlug,
+  parseRequestOrgHost,
+  validateOrgDnsName,
+} from "./org-host.ts";
 import { buildScheduledTaskFromUpsert, computeNextRunAtMs } from "./hub-scheduled-tasks.ts";
 import {
   extractThreadIdFromWorkspacePath,
@@ -376,5 +382,47 @@ describe("Dockyard 7 per-user control plane", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("enforces lowercase DNS-safe org names and resolves per-org subdomains", () => {
+    expect(validateOrgDnsName("semistrict")).toEqual({ ok: true, slug: "semistrict" });
+    expect(validateOrgDnsName("acme-labs-2")).toEqual({ ok: true, slug: "acme-labs-2" });
+    expect(validateOrgDnsName("Semistrict").ok).toBe(false);
+    expect(validateOrgDnsName("acme labs").ok).toBe(false);
+    expect(validateOrgDnsName("acme_labs").ok).toBe(false);
+    expect(validateOrgDnsName("-acme").ok).toBe(false);
+    expect(validateOrgDnsName("acme--labs").ok).toBe(false);
+    expect(validateOrgDnsName("xn--test").ok).toBe(false);
+    expect(validateOrgDnsName("preview").ok).toBe(false);
+    expect(validateOrgDnsName("api").ok).toBe(false);
+    expect(normalizePersonalOrgSlug("Ramon_Dev!")).toBe("ramon-dev");
+    expect(normalizePersonalOrgSlug("Preview")).toBe("preview-org");
+
+    const prodEnv = { BASE_DOMAIN: "d7.semistrict.com" };
+    expect(parseRequestOrgHost(new URL("https://d7.semistrict.com/"), prodEnv)).toMatchObject({
+      kind: "apex",
+      orgSlug: null,
+      cookieDomain: ".d7.semistrict.com",
+    });
+    expect(
+      parseRequestOrgHost(new URL("https://semistrict.d7.semistrict.com/ws"), prodEnv),
+    ).toMatchObject({
+      kind: "org",
+      orgSlug: "semistrict",
+      cookieDomain: ".d7.semistrict.com",
+    });
+    expect(buildOrgOrigin(new URL("https://d7.semistrict.com/"), prodEnv, "acme-labs")).toBe(
+      "https://acme-labs.d7.semistrict.com",
+    );
+    expect(parseRequestOrgHost(new URL("http://acme-labs.localhost:8795/"), prodEnv)).toMatchObject(
+      {
+        kind: "org",
+        orgSlug: "acme-labs",
+        cookieDomain: null,
+      },
+    );
+    expect(buildOrgOrigin(new URL("http://localhost:8795/"), prodEnv, "acme-labs")).toBe(
+      "http://acme-labs.localhost:8795",
+    );
   });
 });

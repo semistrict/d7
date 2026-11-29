@@ -164,7 +164,7 @@ export function getDockyardContextError(): string | null {
 
 export function createDockyardOrg(
   name: string,
-): Promise<DockyardApiResult<{ readonly org: DockyardOrgSummary }>> {
+): Promise<DockyardApiResult<{ readonly org: DockyardOrgSummary; readonly redirectUrl?: string }>> {
   return fetchJson("/api/dockyard/orgs", {
     method: "POST",
     body: JSON.stringify({ name }),
@@ -173,7 +173,7 @@ export function createDockyardOrg(
 
 export function switchDockyardOrg(
   orgId: string,
-): Promise<DockyardApiResult<{ readonly org: DockyardOrgSummary }>> {
+): Promise<DockyardApiResult<{ readonly org: DockyardOrgSummary; readonly redirectUrl?: string }>> {
   return fetchJson("/api/dockyard/orgs/switch", {
     method: "POST",
     body: JSON.stringify({ orgId }),
@@ -189,9 +189,13 @@ export function createDockyardOrgInvite(
   });
 }
 
-export function joinDockyardOrg(
-  code: string,
-): Promise<DockyardApiResult<{ readonly org: DockyardOrgSummary; readonly role: string }>> {
+export function joinDockyardOrg(code: string): Promise<
+  DockyardApiResult<{
+    readonly org: DockyardOrgSummary;
+    readonly role: string;
+    readonly redirectUrl?: string;
+  }>
+> {
   return fetchJson("/api/dockyard/orgs/join", {
     method: "POST",
     body: JSON.stringify({ code }),
@@ -355,7 +359,11 @@ async function clearDockyardBrowserCache(): Promise<void> {
   }
 }
 
-export async function reloadDockyardWorkspace(): Promise<void> {
+export async function reloadDockyardWorkspace(redirectOrigin?: string): Promise<void> {
+  if (redirectOrigin && redirectOrigin !== window.location.origin) {
+    window.location.assign(`${redirectOrigin}/`);
+    return;
+  }
   await clearDockyardBrowserCache();
   window.location.assign("/");
 }
