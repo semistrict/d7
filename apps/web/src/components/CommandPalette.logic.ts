@@ -750,20 +750,26 @@ export function buildBrowseGroups(
     canBrowseUp: boolean;
     upIcon: ReactNode;
     directoryIcon: ReactNode;
+    loadingIcon?: ReactNode;
+    pendingItemValue?: string | null;
+    disabled?: boolean;
     browseUp: () => void | Promise<void>;
-    browseTo: (name: string) => void | Promise<void>;
+    browseTo: (name: string, itemValue?: string) => void | Promise<void>;
   },
   resolve: MessageResolver = m,
 ): CommandPaletteGroup[] {
   const items: CommandPaletteActionItem[] = [];
 
   if (input.canBrowseUp) {
+    const upValue = "browse:up";
     items.push({
       kind: "action",
-      value: "browse:up",
+      value: upValue,
       searchTerms: [input.browseQuery, ".."],
       title: "..",
-      icon: input.upIcon,
+      icon:
+        input.pendingItemValue === upValue && input.loadingIcon ? input.loadingIcon : input.upIcon,
+      ...(input.disabled ? { disabled: true } : {}),
       keepOpen: true,
       run: async () => {
         await input.browseUp();
@@ -772,15 +778,20 @@ export function buildBrowseGroups(
   }
 
   for (const entry of input.browseEntries) {
+    const entryValue = `browse:${entry.fullPath}`;
     items.push({
       kind: "action",
-      value: `browse:${entry.fullPath}`,
+      value: entryValue,
       searchTerms: [input.browseQuery, entry.fullPath, entry.name],
       title: entry.name,
-      icon: input.directoryIcon,
+      icon:
+        input.pendingItemValue === entryValue && input.loadingIcon
+          ? input.loadingIcon
+          : input.directoryIcon,
+      ...(input.disabled ? { disabled: true } : {}),
       keepOpen: true,
       run: async () => {
-        await input.browseTo(entry.name);
+        await input.browseTo(entry.name, entryValue);
       },
     });
   }

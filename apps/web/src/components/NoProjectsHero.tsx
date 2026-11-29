@@ -1,6 +1,8 @@
 import { workspaceAreaProps } from "../lib/workspaceFocus";
+import { settlePromise } from "@t3tools/client-runtime/state/runtime";
 import { T, useGT } from "gt-react";
 import { MessageSquareDashedIcon, PlusIcon } from "lucide-react";
+import { useRef, useState } from "react";
 
 import { openCommandPalette } from "../commandPaletteBus";
 import { isElectron } from "../env";
@@ -9,6 +11,7 @@ import { usePrimaryEnvironmentId } from "../state/environments";
 import { Button } from "./ui/button";
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "./ui/empty";
 import { SidebarInset } from "./ui/sidebar";
+import { Spinner } from "./ui/spinner";
 import { WorkspacePageHeader } from "./WorkspacePageHeader";
 
 export function NoProjectsHero() {
@@ -17,6 +20,17 @@ export function NoProjectsHero() {
   const primaryEnvironmentId = usePrimaryEnvironmentId();
   const { scratchEnvironmentId, startScratchThread } = useScratchProject();
   const scratchTargetEnvironmentId = scratchEnvironmentId(primaryEnvironmentId);
+  const [isStartingScratch, setIsStartingScratch] = useState(false);
+  const startingScratchRef = useRef(false);
+
+  const handleStartScratch = async () => {
+    if (scratchTargetEnvironmentId === null || startingScratchRef.current) return;
+    startingScratchRef.current = true;
+    setIsStartingScratch(true);
+    await settlePromise(() => startScratchThread(scratchTargetEnvironmentId));
+    startingScratchRef.current = false;
+    setIsStartingScratch(false);
+  };
 
   return (
     <SidebarInset
@@ -47,9 +61,15 @@ export function NoProjectsHero() {
                   <Button
                     size="sm"
                     variant="outline"
-                    onClick={() => void startScratchThread(scratchTargetEnvironmentId)}
+                    disabled={isStartingScratch}
+                    aria-busy={isStartingScratch || undefined}
+                    onClick={() => void handleStartScratch()}
                   >
-                    <MessageSquareDashedIcon className="size-4" />
+                    {isStartingScratch ? (
+                      <Spinner size="sm" aria-hidden />
+                    ) : (
+                      <MessageSquareDashedIcon className="size-4" />
+                    )}
                     <T>Start without a project</T>
                   </Button>
                 )}

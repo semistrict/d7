@@ -43,6 +43,21 @@ export interface EnvironmentRpcRequestObservation {
   readonly environmentId: string;
   readonly environmentLabel: string;
   readonly method: string;
+  /** Safe discriminator for multiplexed RPCs (e.g. `project.create`, `thread.delete`). */
+  readonly action?: string;
+}
+
+function rpcObservationAction(method: string, input: unknown): string | undefined {
+  if (
+    method !== WS_METHODS.projectsMutate &&
+    method !== ORCHESTRATION_V2_WS_METHODS.dispatchCommand
+  ) {
+    return undefined;
+  }
+  if (typeof input !== "object" || input === null || !("type" in input)) {
+    return undefined;
+  }
+  return typeof input.type === "string" ? input.type : undefined;
 }
 
 export class EnvironmentRpcRequestObserver extends Context.Reference<{
@@ -233,10 +248,12 @@ export const requestInSession = Effect.fn("EnvironmentRpc.request")(function* <
   const method = session.client[tag] as (
     input: EnvironmentRpcInput<TTag>,
   ) => Effect.Effect<EnvironmentRpcSuccess<TTag>, EnvironmentRpcFailure<TTag>>;
+  const action = rpcObservationAction(tag, input);
   const completeObservation = yield* observer.observe({
     environmentId: supervisor.target.environmentId,
     environmentLabel: supervisor.target.label,
     method: tag,
+    ...(action === undefined ? {} : { action }),
   });
   return yield* method(input).pipe(Effect.ensuring(completeObservation));
 });

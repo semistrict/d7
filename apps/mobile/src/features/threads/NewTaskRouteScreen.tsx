@@ -239,10 +239,12 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
         })
       : null;
   const canStartScratch = scratchOption?.ready === true;
+  const [isStartingScratch, setIsStartingScratch] = useState(false);
   const pendingScratchRef = useRef<AbortController | null>(null);
   const cancelPendingScratch = useCallback(() => {
     pendingScratchRef.current?.abort();
     pendingScratchRef.current = null;
+    setIsStartingScratch(false);
   }, []);
   useFocusEffect(useCallback(() => cancelPendingScratch, [cancelPendingScratch]));
 
@@ -315,10 +317,12 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
     const environmentId = scratchOption.environmentId;
     const request = new AbortController();
     pendingScratchRef.current = request;
+    setIsStartingScratch(true);
     const result = await openScratch({ environmentId, input: {} });
     if (request.signal.aborted) return;
     if (result._tag === "Failure") {
       pendingScratchRef.current = null;
+      setIsStartingScratch(false);
       if (!isAtomCommandInterrupted(result)) {
         const error = squashAtomCommandFailure(result);
         Dialog.alert(
@@ -330,7 +334,10 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
       return;
     }
     await selectProject(result.value, request.signal);
-    if (pendingScratchRef.current === request) pendingScratchRef.current = null;
+    if (pendingScratchRef.current === request) {
+      pendingScratchRef.current = null;
+      setIsStartingScratch(false);
+    }
   }
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- navigates to the incoming share's reserved destination draft once its project loads and the screen is focused
@@ -400,7 +407,7 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
                   className="bg-grouped-card"
                   title={gt("No project")}
                   subtitle={gt("Start a task without a project")}
-                  disabled={!canStartScratch}
+                  disabled={!canStartScratch || isStartingScratch}
                   onPress={() => void startScratch()}
                   leading={
                     <SymbolView
@@ -410,6 +417,11 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
                       type="monochrome"
                     />
                   }
+                  trailing={
+                    isStartingScratch ? (
+                      <AppActivityIndicator colorClassName="accent-icon-muted" />
+                    ) : undefined
+                  }
                 />
               </View>
             ) : (
@@ -417,11 +429,11 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
                 <Pressable
                   accessibilityRole="button"
                   accessibilityLabel={gt("No project")}
-                  disabled={!canStartScratch}
+                  disabled={!canStartScratch || isStartingScratch}
                   onPress={() => void startScratch()}
                   className={cn(
                     "flex-row items-center gap-3 bg-grouped-card px-4 py-3.5",
-                    !canStartScratch && "opacity-45",
+                    (!canStartScratch || isStartingScratch) && "opacity-45",
                   )}
                 >
                   <View className="h-7 w-7 items-center justify-center">
@@ -440,12 +452,16 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
                       <T>Start a task without a project</T>
                     </Text>
                   </View>
-                  <SymbolView
-                    name="chevron.right"
-                    size={14}
-                    tintColorClassName="accent-chevron"
-                    type="monochrome"
-                  />
+                  {isStartingScratch ? (
+                    <AppActivityIndicator colorClassName="accent-icon-muted" />
+                  ) : (
+                    <SymbolView
+                      name="chevron.right"
+                      size={14}
+                      tintColorClassName="accent-chevron"
+                      type="monochrome"
+                    />
+                  )}
                 </Pressable>
               </View>
             )
@@ -489,6 +505,8 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
                       <Button
                         label={gt("Start without a project")}
                         tone="secondary"
+                        disabled={isStartingScratch}
+                        loading={isStartingScratch}
                         onPress={() => void startScratch()}
                       />
                     </View>
@@ -516,6 +534,8 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
                       <Button
                         label={gt("Start without a project")}
                         tone="secondary"
+                        disabled={isStartingScratch}
+                        loading={isStartingScratch}
                         onPress={() => void startScratch()}
                       />
                     </View>

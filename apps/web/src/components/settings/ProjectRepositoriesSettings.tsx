@@ -42,6 +42,7 @@ import {
 } from "../ui/dialog";
 import { Input } from "../ui/input";
 import { Label } from "../ui/label";
+import { Spinner } from "../ui/spinner";
 import { SettingsRow, SettingsSection } from "./settingsLayout";
 
 const NO_TRACKED_FOLDERS: ReadonlyArray<ProjectTrackedFolder> = [];
@@ -100,8 +101,9 @@ function CheckoutRepositories({ member }: { member: SidebarProjectGroupMember })
   const updateProject = useOrchestrationCommand(projectEnvironment.update, {
     reportFailure: false,
   });
-  const [isSaving, setIsSaving] = useState(false);
+  const [savingPath, setSavingPath] = useState<string | null>(null);
   const [isAddingFolder, setIsAddingFolder] = useState(false);
+  const isSaving = savingPath !== null;
   // A save builds on the listed folders, so it waits for the list that follows the last one.
   const disabled = !canEdit || !isConnected || isSaving || listQuery.isPending;
   const gt = useGT();
@@ -114,7 +116,7 @@ function CheckoutRepositories({ member }: { member: SidebarProjectGroupMember })
     failureTitle: string,
   ) => {
     if (checkProjectAccess([member], failureTitle)) return false;
-    setIsSaving(true);
+    setSavingPath("track" in change ? change.track.path : change.untrack);
     const result = await updateProject({
       environmentId,
       input: {
@@ -124,7 +126,7 @@ function CheckoutRepositories({ member }: { member: SidebarProjectGroupMember })
           : { untrackFolders: [change.untrack] }),
       },
     });
-    setIsSaving(false);
+    setSavingPath(null);
     if (result._tag === "Failure") {
       reportProjectFailure(failureTitle, result);
       return false;
@@ -188,9 +190,11 @@ function CheckoutRepositories({ member }: { member: SidebarProjectGroupMember })
                   size="xs"
                   variant="ghost"
                   disabled={disabled}
+                  aria-busy={savingPath === folder.path || undefined}
                   aria-label={gt("Remove {name} from the project", { name: folder.name })}
                   onClick={() => void save({ untrack: folder.path }, gt("Failed to remove folder"))}
                 >
+                  {savingPath === folder.path ? <Spinner size="xs" aria-hidden /> : null}
                   <T>Remove</T>
                 </Button>
               )
@@ -220,9 +224,11 @@ function CheckoutRepositories({ member }: { member: SidebarProjectGroupMember })
               size="xs"
               variant="ghost"
               disabled={disabled}
+              aria-busy={savingPath === folder.path || undefined}
               aria-label={gt("Add {name} to the project", { name: folder.name })}
               onClick={() => void save({ track: folder }, gt("Failed to add folder"))}
             >
+              {savingPath === folder.path ? <Spinner size="xs" aria-hidden /> : null}
               <T>Add</T>
             </Button>
           }
@@ -371,8 +377,13 @@ function AddTrackedFolderDialog(props: {
             <Button type="button" variant="outline" onClick={props.onClose}>
               <T>Cancel</T>
             </Button>
-            <Button type="submit" disabled={folder === null || props.busy}>
-              <T>Add folder</T>
+            <Button
+              type="submit"
+              disabled={folder === null || props.busy}
+              aria-busy={props.busy || undefined}
+            >
+              {props.busy ? <Spinner aria-hidden /> : null}
+              {props.busy ? <T>Adding…</T> : <T>Add folder</T>}
             </Button>
           </DialogFooter>
         </form>

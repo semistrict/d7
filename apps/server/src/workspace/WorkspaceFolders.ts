@@ -1,3 +1,6 @@
+// @effect-diagnostics nodeBuiltinImport:off
+import * as NodeFSP from "node:fs/promises";
+
 import {
   PROJECT_TRACKED_FOLDERS_MAX,
   type ProjectId,
@@ -185,12 +188,27 @@ const folderProbes = Effect.gen(function* () {
       Effect.orElseSucceed(() => false),
     );
 
+  // Only directories and symlinks can hold a `.git` folder; skipping regular files avoids
+  // stating every file inside large subdirectories during project creation and scans.
   const childFolders = (folder: string) =>
-    fileSystem.readDirectory(folder).pipe(
-      Effect.orElseSucceed((): ReadonlyArray<string> => []),
-      Effect.map((names) =>
-        names
-          .filter((name) => !name.startsWith(".") && name !== "node_modules")
+    Effect.promise(() =>
+      NodeFSP.readdir(folder, { withFileTypes: true }).catch(
+        (): ReadonlyArray<{
+          readonly name: string;
+          isDirectory: () => boolean;
+          isSymbolicLink: () => boolean;
+        }> => [],
+      ),
+    ).pipe(
+      Effect.map((entries) =>
+        entries
+          .filter(
+            (entry) =>
+              (entry.isDirectory() || entry.isSymbolicLink()) &&
+              !entry.name.startsWith(".") &&
+              entry.name !== "node_modules",
+          )
+          .map((entry) => entry.name)
           .toSorted()
           .map((name) => path.join(folder, name)),
       ),
@@ -240,21 +258,28 @@ const scanFolders = Effect.fn("WorkspaceFolders.scan")(function* (
   const root = path.resolve(
     expandHomePath(input.workspaceRoot.trim(), yield* HostProcess.HomeDirectory),
   );
-  const names = (yield* fileSystem
-    .readDirectory(root)
-    .pipe(
-      Effect.mapError(
-        () => new WorkspaceFoldersError({ operation: "scan", detail: `Could not read ${root}.` }),
-      ),
-    )).toSorted();
-  const codeWorkspaceFile = names.find((name) => name.endsWith(CODE_WORKSPACE_EXTENSION)) ?? null;
+  const entries = (yield* Effect.tryPromise({
+    try: () => NodeFSP.readdir(root, { withFileTypes: true }),
+    catch: () =>
+      new WorkspaceFoldersError({ operation: "scan", detail: `Could not read ${root}.` }),
+  })).toSorted((left, right) => (left.name < right.name ? -1 : left.name > right.name ? 1 : 0));
+  const codeWorkspaceFile =
+    entries.find((entry) => !entry.isDirectory() && entry.name.endsWith(CODE_WORKSPACE_EXTENSION))
+      ?.name ?? null;
   const listed =
     codeWorkspaceFile === null ? null : yield* readCodeWorkspaceFolders(root, codeWorkspaceFile);
   // A worktree of another repository is that repository's, so only folders with their own
   // history are offered. A plain child is looked into once: wrappers keep repositories under
   // folders such as `src` or `packages`.
   const children = yield* Effect.forEach(
-    names.filter((name) => !name.startsWith(".") && name !== "node_modules"),
+    entries
+      .filter(
+        (entry) =>
+          (entry.isDirectory() || entry.isSymbolicLink()) &&
+          !entry.name.startsWith(".") &&
+          entry.name !== "node_modules",
+      )
+      .map((entry) => entry.name),
     (name) => {
       const folderPath = path.join(root, name);
       return Effect.gen(function* () {

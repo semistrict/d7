@@ -562,3 +562,20 @@ it("looks up a corrected repository name after the pending reply for the old one
     expect.objectContaining({ input: { provider: "github", repository: "example/corrected" } }),
   );
 });
+
+it("shows a loading state and prevents duplicate submits while adding a local project", async () => {
+  setup();
+  await using _screen = await render(<CommandPalette>{null}</CommandPalette>);
+  const finish = await startLateProjectAdd("Local folder", "/workspace/slow-project");
+
+  const submit = page.getByRole("button", { name: /Add \(/ });
+  await expect.element(submit).toBeDisabled();
+  await expect.element(submit).toHaveAttribute("aria-busy", "true");
+  await expect.element(submit).toHaveTextContent("Adding…");
+
+  await userEvent.keyboard("{Enter}");
+  expect(scopes.addProject).toHaveBeenCalledOnce();
+
+  await finish();
+  await expect.element(page.getByRole("combobox")).not.toBeInTheDocument();
+});

@@ -6,6 +6,7 @@ import {
   Wakeups,
 } from "@t3tools/client-runtime/connection";
 import { managedRelayAccountChanges, managedRelaySessionAtom } from "@t3tools/client-runtime/relay";
+import { EnvironmentRpcRequestObserver } from "@t3tools/client-runtime/rpc";
 import * as Clock from "effect/Clock";
 import { msg } from "gt-react-native";
 import { m } from "../i18n/messages";
@@ -23,6 +24,7 @@ import { authClientMetadata } from "../lib/authClientMetadata";
 import * as Runtime from "../lib/runtime";
 import * as MobileStorage from "../persistence/mobile-storage";
 import { appAtomRegistry } from "../state/atom-registry";
+import { trackBlockingRpcRequest } from "../state/blocking-operations";
 import { mobileApplicationActiveWakeup } from "./app-state-wakeups";
 import * as EnvironmentOwnedDataCleanup from "./environment-owned-data-cleanup";
 import * as ConnectionStorage from "./storage";
@@ -259,6 +261,24 @@ const layerPlatformConnectionSource = Layer.succeed(
   }),
 );
 
+let nextObservedRpcRequestId = 0;
+
+const layerRpcRequestObserver = Layer.succeed(
+  EnvironmentRpcRequestObserver,
+  EnvironmentRpcRequestObserver.of({
+    observe: Effect.fnUntraced(function* (observation) {
+      return yield* Effect.sync(() => {
+        nextObservedRpcRequestId += 1;
+        const requestId = `${observation.environmentId}:${nextObservedRpcRequestId}`;
+        const finishBlocking = trackBlockingRpcRequest(requestId, observation);
+        return Effect.sync(() => {
+          finishBlocking();
+        });
+      });
+    }),
+  }),
+);
+
 const layerProvidedConnectionStorage = ConnectionStorage.layer.pipe(Layer.provide(Runtime.layer));
 const layerProvidedCapabilities = layerCapabilities.pipe(Layer.provide(Runtime.layer));
 
@@ -269,7 +289,8 @@ type ConnectionPlatformLayerSource =
   | typeof layerWakeups
   | typeof layerProvidedCapabilities
   | typeof layerPlatformConnectionSource
-  | typeof EnvironmentOwnedDataCleanup.layer;
+  | typeof EnvironmentOwnedDataCleanup.layer
+  | typeof layerRpcRequestObserver;
 
 export const layer: Layer.Layer<
   Layer.Success<ConnectionPlatformLayerSource>,
@@ -283,4 +304,5 @@ export const layer: Layer.Layer<
   layerProvidedCapabilities,
   layerPlatformConnectionSource,
   EnvironmentOwnedDataCleanup.layer,
+  layerRpcRequestObserver,
 );

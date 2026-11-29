@@ -15,6 +15,7 @@ import { Button } from "./ui/button";
 import { Kbd, KbdGroup } from "./ui/kbd";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "./ui/select";
 import { SharedTooltipTrigger } from "./ui/shared-tooltip";
+import { Spinner } from "./ui/spinner";
 
 export function remoteProjectSourceIcon(
   source: AddProjectRemoteSource,
@@ -41,6 +42,7 @@ export function CommandPaletteSubmitButton(props: {
   readonly ariaLabel: string;
   readonly tooltip: ReactNode;
   readonly disabled: boolean;
+  readonly loading?: boolean;
   readonly onSubmit: () => void;
 }) {
   return (
@@ -52,6 +54,7 @@ export function CommandPaletteSubmitButton(props: {
           size="xs"
           className="absolute inset-e-2.5 top-1/2 -translate-y-1/2"
           aria-label={props.ariaLabel}
+          aria-busy={props.loading || undefined}
           disabled={props.disabled}
           onMouseDown={(event) => {
             event.preventDefault();
@@ -61,10 +64,13 @@ export function CommandPaletteSubmitButton(props: {
       }
       label={props.tooltip}
     >
+      {props.loading ? <Spinner size="xs" aria-hidden /> : null}
       <span>{props.label}</span>
-      <KbdGroup className="pointer-events-none -me-0.5">
-        <Kbd>{props.shortcutLabel}</Kbd>
-      </KbdGroup>
+      {props.loading ? null : (
+        <KbdGroup className="pointer-events-none -me-0.5">
+          <Kbd>{props.shortcutLabel}</Kbd>
+        </KbdGroup>
+      )}
     </SharedTooltipTrigger>
   );
 }

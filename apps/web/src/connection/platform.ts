@@ -56,6 +56,7 @@ import { isHostedStaticApp } from "../hostedPairing";
 import { isLocalEnvironmentDisabled } from "../localEnvironment";
 import { randomUUID } from "../lib/utils";
 import { appAtomRegistry } from "../rpc/atomRegistry";
+import { trackBlockingRpcRequest } from "../rpc/blockingOperationState";
 import { acknowledgeRpcRequest, trackRpcRequestSent } from "../rpc/requestLatencyState";
 import {
   desktopLocalConnectionId,
@@ -908,12 +909,18 @@ const layerRpcRequestObserver = Layer.succeed(
   EnvironmentRpcRequestObserver,
   EnvironmentRpcRequestObserver.of({
     // Every RPC passes through this observer; the request owns its span.
-    observe: Effect.fnUntraced(function* ({ environmentId, environmentLabel, method }) {
+    observe: Effect.fnUntraced(function* (observation) {
       return yield* Effect.sync(() => {
         nextObservedRpcRequestId += 1;
-        const requestId = `${environmentId}:${nextObservedRpcRequestId}`;
-        trackRpcRequestSent(requestId, method, `${method} · ${environmentLabel}`);
+        const requestId = `${observation.environmentId}:${nextObservedRpcRequestId}`;
+        trackRpcRequestSent(
+          requestId,
+          observation.method,
+          `${observation.method} · ${observation.environmentLabel}`,
+        );
+        const finishBlocking = trackBlockingRpcRequest(requestId, observation);
         return Effect.sync(() => {
+          finishBlocking();
           acknowledgeRpcRequest(requestId);
         });
       });

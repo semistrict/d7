@@ -369,18 +369,22 @@ function useBrowsePathInput(
     reportDefect: false,
   });
   const [browseNavigation] = useState(createBrowseNavigationCoordinator);
-  const [navigatingEnvironmentId, setNavigatingEnvironmentId] = useState<
-    EnvironmentId | null | undefined
-  >(undefined);
-  const isBrowseNavigating = navigatingEnvironmentId === environmentId;
+  const [navigatingState, setNavigatingState] = useState<{
+    readonly environmentId: EnvironmentId | null;
+    readonly targetKey: string;
+  } | null>(null);
+  const isBrowseNavigating =
+    navigatingState !== null && navigatingState.environmentId === environmentId;
+  const navigatingTargetKey = isBrowseNavigating ? navigatingState.targetKey : null;
   const setPathInput = (path: string) => {
     browseNavigation.invalidate();
-    setNavigatingEnvironmentId(undefined);
+    setNavigatingState(null);
     commitPathInput(path);
   };
   const navigateToBrowsePath = async (input: {
     readonly browseDirectoryPath: string;
     readonly selectedDirectoryName?: string;
+    readonly targetKey?: string;
   }) => {
     const selectedDirectoryPath = input.selectedDirectoryName
       ? appendBrowsePathSegment(input.browseDirectoryPath, input.selectedDirectoryName)
@@ -394,7 +398,8 @@ function useBrowsePathInput(
             caseSensitive: clonePathCaseSensitive,
           })
         : getCloneDestinationPath(selectedDirectoryPath, pinnedDirectoryName);
-    setNavigatingEnvironmentId(environmentId);
+    const targetKey = input.targetKey ?? selectedDirectoryPath;
+    setNavigatingState({ environmentId, targetKey });
     const committed = await browseNavigation.run(
       async () => {
         if (
@@ -411,7 +416,7 @@ function useBrowsePathInput(
       () => commitPathInput(nextPathInput),
     );
     if (committed) {
-      setNavigatingEnvironmentId(undefined);
+      setNavigatingState(null);
     }
     return committed;
   };
@@ -443,7 +448,14 @@ function useBrowsePathInput(
       : path;
   };
 
-  return { isBrowseNavigating, pathInput, setPathInput, navigateToBrowsePath, resolveHomePath };
+  return {
+    isBrowseNavigating,
+    navigatingTargetKey,
+    pathInput,
+    setPathInput,
+    navigateToBrowsePath,
+    resolveHomePath,
+  };
 }
 
 function useEnvironmentOptions(
@@ -1092,7 +1104,10 @@ function FolderBrowser(props: {
   readonly navigateToBrowsePath: (input: {
     readonly browseDirectoryPath: string;
     readonly selectedDirectoryName?: string;
+    readonly targetKey?: string;
   }) => Promise<boolean>;
+  readonly navigatingTargetKey?: string | null;
+  readonly disabled?: boolean;
   readonly pinnedDirectoryName?: string;
   readonly cloning?: boolean;
 }) {
@@ -1168,12 +1183,18 @@ function FolderBrowser(props: {
                 type="monochrome"
               />
             }
+            disabled={props.disabled}
             isFirst
-            right={null}
+            right={
+              props.navigatingTargetKey === ".." ? (
+                <AppActivityIndicator colorClassName="accent-icon-muted" />
+              ) : null
+            }
             onPress={() => {
               if (browsePath.parentPath) {
                 void props.navigateToBrowsePath({
                   browseDirectoryPath: browsePath.parentPath,
+                  targetKey: "..",
                 });
               }
             }}
@@ -1191,12 +1212,18 @@ function FolderBrowser(props: {
                 type="monochrome"
               />
             }
+            disabled={props.disabled}
             isFirst={index === 0 && !browsePath.canBrowseUp}
-            right={null}
+            right={
+              props.navigatingTargetKey === entry.fullPath ? (
+                <AppActivityIndicator colorClassName="accent-icon-muted" />
+              ) : null
+            }
             onPress={() => {
               void props.navigateToBrowsePath({
                 browseDirectoryPath: browsePath.directoryPath,
                 selectedDirectoryName: entry.name,
+                targetKey: entry.fullPath,
               });
             }}
           />
@@ -1505,8 +1532,14 @@ export function AddProjectLocalFolderScreen(props: { readonly environmentId?: st
   );
   const navigation = useNavigation();
   const createProject = useCreateProject(environment);
-  const { isBrowseNavigating, navigateToBrowsePath, pathInput, setPathInput, resolveHomePath } =
-    useBrowsePathInput(environment);
+  const {
+    isBrowseNavigating,
+    navigatingTargetKey,
+    navigateToBrowsePath,
+    pathInput,
+    setPathInput,
+    resolveHomePath,
+  } = useBrowsePathInput(environment);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const gt = useGT();
@@ -1557,6 +1590,8 @@ export function AddProjectLocalFolderScreen(props: { readonly environmentId?: st
           <FolderBrowser
             environment={environment}
             navigateToBrowsePath={navigateToBrowsePath}
+            navigatingTargetKey={navigatingTargetKey}
+            disabled={isSubmitting}
             pathInput={pathInput}
             setPathInput={setPathInput}
           />
@@ -1603,8 +1638,14 @@ export function AddProjectDestinationScreen(props: {
       ? getCloneDirectoryPath(remoteUrl, true, repositoryName)
       : null;
   const cloneDirectoryName = ghqDirectoryPath?.split("/").at(-1) ?? repositoryName;
-  const { isBrowseNavigating, navigateToBrowsePath, pathInput, setPathInput, resolveHomePath } =
-    useBrowsePathInput(environment, cloneDirectoryName, ghqDirectoryPath ?? repositoryName);
+  const {
+    isBrowseNavigating,
+    navigatingTargetKey,
+    navigateToBrowsePath,
+    pathInput,
+    setPathInput,
+    resolveHomePath,
+  } = useBrowsePathInput(environment, cloneDirectoryName, ghqDirectoryPath ?? repositoryName);
   const openExistingProject = useOpenExistingProject(environment);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -1724,6 +1765,8 @@ export function AddProjectDestinationScreen(props: {
           <FolderBrowser
             environment={environment}
             navigateToBrowsePath={navigateToBrowsePath}
+            navigatingTargetKey={navigatingTargetKey}
+            disabled={isSubmitting}
             pathInput={pathInput}
             setPathInput={setPathInput}
             pinnedDirectoryName={cloneDirectoryName}

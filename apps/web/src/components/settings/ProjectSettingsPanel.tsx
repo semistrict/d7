@@ -4,7 +4,11 @@ import { m as resolveMessage } from "../../i18n/messages";
 import { useOrchestrationCommand } from "../../state/use-orchestration-command";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts";
 import { useEnvironmentsWithScope } from "../../state/session";
-import { mapAtomCommandResult, settlePromise } from "@t3tools/client-runtime/state/runtime";
+import {
+  mapAtomCommandResult,
+  settlePromise,
+  squashAtomCommandFailure,
+} from "@t3tools/client-runtime/state/runtime";
 import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { planProjectRemoval } from "@t3tools/client-runtime/state/projects";
 import { type EnvironmentId, type SidebarProjectGroupingMode } from "@t3tools/contracts";
@@ -37,6 +41,7 @@ import { projectEnvironment } from "../../state/projects";
 import { ProjectFavicon } from "../ProjectFavicon";
 import { Alert, AlertDescription } from "../ui/alert";
 import { Button } from "../ui/button";
+import { Spinner } from "../ui/spinner";
 import { Input } from "../ui/input";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { Switch } from "../ui/switch";
@@ -356,7 +361,11 @@ function ProjectDetail({
     group.memberProjects.every((member) => member.isScratch) &&
     group.memberProjects.some((member) => member.title !== SCRATCH_PROJECT_TITLE);
 
+  const [isRemoving, setIsRemoving] = useState(false);
+  const removingRef = useRef(false);
+
   const removeMembers = async (members: ReadonlyArray<SidebarProjectGroupMember>) => {
+    if (removingRef.current) return;
     if (checkProjectAccess(members, gt("Failed to remove project"))) return;
     const api = readLocalApi();
     if (!api) return;
@@ -378,59 +387,69 @@ function ProjectDetail({
     if (confirmed._tag === "Failure" || !confirmed.value) return;
     if (checkProjectAccess(members, gt("Failed to remove project"))) return;
 
-    const draftStore = useComposerDraftStore.getState();
-    const remainingMember = allMembers.find(
-      (candidate) =>
-        !members.some(
-          (member) =>
-            member.environmentId === candidate.environmentId && member.id === candidate.id,
-        ),
-    );
-    for (const member of members) {
-      if (checkProjectAccess([member], gt("Failed to remove project"))) return;
-      const memberThreads = projectThreads.filter(
-        (thread) => thread.environmentId === member.environmentId && thread.projectId === member.id,
+    const performRemoval = async () => {
+      const draftStore = useComposerDraftStore.getState();
+      const remainingMember = allMembers.find(
+        (candidate) =>
+          !members.some(
+            (member) =>
+              member.environmentId === candidate.environmentId && member.id === candidate.id,
+          ),
       );
-      const result = mapAtomCommandResult(
-        await deleteProject({
-          environmentId: member.environmentId,
-          input: {
-            projectId: member.id,
-            force: true,
-          },
-        }),
-        () => undefined,
-      );
-      if (result._tag === "Failure") {
-        reportProjectFailure(gt('Failed to remove "{title}"', { title: member.title }), result);
-        return;
+      for (const member of members) {
+        if (checkProjectAccess([member], gt("Failed to remove project"))) return;
+        const memberThreads = projectThreads.filter(
+          (thread) =>
+            thread.environmentId === member.environmentId && thread.projectId === member.id,
+        );
+        const result = mapAtomCommandResult(
+          await deleteProject({
+            environmentId: member.environmentId,
+            input: {
+              projectId: member.id,
+              force: true,
+            },
+          }),
+          () => undefined,
+        );
+        if (result._tag === "Failure") {
+          reportProjectFailure(gt('Failed to remove "{title}"', { title: member.title }), result);
+          return;
+        }
+        const projectRef = scopeProjectRef(member.environmentId, member.id);
+        await waitForProjectRemoval(projectRef);
+        releaseProjectDraftUploads(
+          projectRef,
+          memberThreads.map((thread) => scopeThreadRef(thread.environmentId, thread.id)),
+        );
+        const projectDraftThread = draftStore.getDraftThreadByProjectRef(projectRef);
+        if (projectDraftThread && remainingMember) {
+          draftStore.setDraftThreadContext(projectDraftThread.draftId, {
+            projectRef: scopeProjectRef(remainingMember.environmentId, remainingMember.id),
+            environmentSelection: "manual",
+            loadBalancedEnvironmentId: null,
+          });
+        } else if (projectDraftThread) {
+          draftStore.clearDraftThread(projectDraftThread.draftId);
+        }
+        draftStore.clearProjectDraftThreadId(projectRef);
       }
-      const projectRef = scopeProjectRef(member.environmentId, member.id);
-      await waitForProjectRemoval(projectRef);
-      releaseProjectDraftUploads(
-        projectRef,
-        memberThreads.map((thread) => scopeThreadRef(thread.environmentId, thread.id)),
-      );
-      const projectDraftThread = draftStore.getDraftThreadByProjectRef(projectRef);
-      if (projectDraftThread && remainingMember) {
-        draftStore.setDraftThreadContext(projectDraftThread.draftId, {
-          projectRef: scopeProjectRef(remainingMember.environmentId, remainingMember.id),
-          environmentSelection: "manual",
-          loadBalancedEnvironmentId: null,
-        });
-      } else if (projectDraftThread) {
-        draftStore.clearDraftThread(projectDraftThread.draftId);
-      }
-      draftStore.clearProjectDraftThreadId(projectRef);
-    }
 
-    if (isWholeGroup && !hasOtherMembers) {
-      void navigate({
-        to: "/settings/projects",
-        search: ({ machine }) => ({ project: undefined, machine, checkout: undefined }),
-        replace: true,
-      });
-    }
+      if (isWholeGroup && !hasOtherMembers) {
+        void navigate({
+          to: "/settings/projects",
+          search: ({ machine }) => ({ project: undefined, machine, checkout: undefined }),
+          replace: true,
+        });
+      }
+    };
+
+    removingRef.current = true;
+    setIsRemoving(true);
+    const settled = await settlePromise(performRemoval);
+    removingRef.current = false;
+    setIsRemoving(false);
+    if (settled._tag === "Failure") throw squashAtomCommandFailure(settled);
   };
 
   const checkoutsByEnvironment = new Map<EnvironmentId, SidebarProjectGroupMember[]>();
@@ -450,11 +469,13 @@ function ProjectDetail({
         <Button
           size="sm"
           variant="outline"
-          disabled={!editableIds.has(member.environmentId)}
+          disabled={!editableIds.has(member.environmentId) || isRemoving}
+          aria-busy={isRemoving || undefined}
           onClick={() => void removeMembers([member])}
           aria-label={gt("Remove checkout {path}", { path: member.workspaceRoot })}
         >
-          {gt("Remove", { $context: "verb, removes a checkout" })}
+          {isRemoving ? <Spinner aria-hidden /> : null}
+          {isRemoving ? gt("Removing…") : gt("Remove", { $context: "verb, removes a checkout" })}
         </Button>
       ) : null}
     </div>
@@ -721,15 +742,18 @@ function ProjectDetail({
               <Button
                 size="sm"
                 variant="destructive-outline"
-                disabled={!canEditGroup}
+                disabled={!canEditGroup || isRemoving}
+                aria-busy={isRemoving || undefined}
                 onClick={() => void removeMembers(group.memberProjects)}
               >
-                <Trash2Icon />
-                {hasOtherMembers
-                  ? gt("Remove checkout")
-                  : group.memberProjects.length > 1
-                    ? gt("Remove all entries")
-                    : gt("Remove project")}
+                {isRemoving ? <Spinner aria-hidden /> : <Trash2Icon />}
+                {isRemoving
+                  ? gt("Removing…")
+                  : hasOtherMembers
+                    ? gt("Remove checkout")
+                    : group.memberProjects.length > 1
+                      ? gt("Remove all entries")
+                      : gt("Remove project")}
               </Button>
             }
           />

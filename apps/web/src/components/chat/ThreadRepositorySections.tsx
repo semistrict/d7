@@ -42,6 +42,7 @@ import { useThreadRepositoryPins, useThreadRepositoryPinsStore } from "~/threadR
 
 import { GitActionsControl } from "../GitActionsControl";
 import { Menu, MenuItem, MenuItemLabel, MenuPopup, MenuTrigger } from "../ui/menu";
+import { Spinner } from "../ui/spinner";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import { ThreadDetailsControl } from "./ThreadDetailsControl";
 import {
@@ -339,7 +340,11 @@ export function ThreadRepositorySections(props: ThreadRepositorySectionsProps) {
             render={<ThreadDetailsControl size="sm" variant="ghost" part="row" tone="muted" />}
             disabled={addingName !== null}
           >
-            <PlusIcon className={THREAD_DETAILS_PANEL_ICON_CLASS} aria-hidden />
+            {addingName === null ? (
+              <PlusIcon className={THREAD_DETAILS_PANEL_ICON_CLASS} aria-hidden />
+            ) : (
+              <Spinner size="xs" aria-hidden />
+            )}
             <span className={THREAD_DETAILS_PANEL_LABEL_CLASS}>
               {addingName === null
                 ? gt("Other repositories...")
