@@ -1,5 +1,6 @@
 import type { DirectoryBackupGatewayBinding } from "@cloudflare/sandbox";
 import type { OrgDO } from "./durable-objects/org-do.ts";
+import type { OrgMemberDO } from "./durable-objects/org-member-do.ts";
 import type { OrgRegistryDO } from "./durable-objects/org-registry-do.ts";
 import type { SandboxVmDO } from "./durable-objects/sandbox-vm-do.ts";
 import type { UserProfileDO } from "./durable-objects/user-profile-do.ts";
@@ -23,6 +24,7 @@ export interface AppEnv {
   ORG_REGISTRY_DO: DurableObjectNamespace<OrgRegistryDO>;
   USER_REGISTRY_DO: DurableObjectNamespace<UserRegistryDO>;
   USER_PROFILE_DO: DurableObjectNamespace<UserProfileDO>;
+  ORG_MEMBER_DO: DurableObjectNamespace<OrgMemberDO>;
   ORG_DO: DurableObjectNamespace<OrgDO>;
   WORKSPACE_HUB_DO: DurableObjectNamespace<WorkspaceHubDO>;
   SANDBOX_VM_DO: DurableObjectNamespace<SandboxVmDO>;
@@ -54,6 +56,18 @@ export function userRegistryStub(env: AppEnv): DurableObjectStub<UserRegistryDO>
 
 export function userProfileStub(env: AppEnv, userId: string): DurableObjectStub<UserProfileDO> {
   return env.USER_PROFILE_DO.getByName(userId);
+}
+
+export function orgMemberIdForUserOrg(orgId: string, userId: string): string {
+  return `${orgId}:${userId}`;
+}
+
+export function orgMemberStub(
+  env: AppEnv,
+  orgId: string,
+  userId: string,
+): DurableObjectStub<OrgMemberDO> {
+  return env.ORG_MEMBER_DO.getByName(orgMemberIdForUserOrg(orgId, userId));
 }
 
 export function orgStub(env: AppEnv, orgId: string): DurableObjectStub<OrgDO> {

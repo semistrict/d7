@@ -19,6 +19,24 @@ import {
 } from "../lib/harness-oauth.ts";
 import type { ProviderCredentialStatus } from "../lib/t3-builders.ts";
 
+export interface LegacyUserProfileSnapshot {
+  readonly providerCredentials: ReadonlyArray<{
+    readonly instanceId: string;
+    readonly driver: string;
+    readonly authType: string;
+    readonly accountLabel: string | null;
+    readonly encryptedBlob: string;
+    readonly expiresAt: number;
+    readonly updatedAt: number;
+  }>;
+  readonly githubOAuth: {
+    readonly githubLogin: string;
+    readonly encryptedBlob: string;
+    readonly expiresAt: number;
+    readonly updatedAt: number;
+  } | null;
+}
+
 export interface StoredProviderSecret {
   readonly accessToken: string;
   readonly refreshToken?: string | null;
@@ -463,6 +481,55 @@ export class UserProfileDO extends DurableObject<AppEnv> {
       accessToken: existing.secret.accessToken,
       idToken: existing.secret.idToken ?? null,
       accountId: existing.secret.accountId ?? null,
+    };
+  }
+
+  /**
+   * Read-only encrypted export used once per pre-existing `(orgId, userId)` to seed `OrgMemberDO`.
+   */
+  async exportLegacySnapshot(): Promise<LegacyUserProfileSnapshot> {
+    const providerCredentials = this.ctx.storage.sql
+      .exec<{
+        instance_id: string;
+        driver: string;
+        auth_type: string;
+        account_label: string | null;
+        encrypted_blob: string;
+        expires_at: number;
+        updated_at: number;
+      }>(
+        "SELECT instance_id, driver, auth_type, account_label, encrypted_blob, expires_at, updated_at FROM provider_credentials",
+      )
+      .toArray()
+      .map((row) => ({
+        instanceId: row.instance_id,
+        driver: row.driver,
+        authType: row.auth_type,
+        accountLabel: row.account_label,
+        encryptedBlob: row.encrypted_blob,
+        expiresAt: row.expires_at,
+        updatedAt: row.updated_at,
+      }));
+    const ghRow = this.ctx.storage.sql
+      .exec<{
+        github_login: string;
+        encrypted_blob: string;
+        expires_at: number;
+        updated_at: number;
+      }>(
+        "SELECT github_login, encrypted_blob, expires_at, updated_at FROM github_oauth WHERE id = 'primary'",
+      )
+      .toArray()[0];
+    return {
+      providerCredentials,
+      githubOAuth: ghRow
+        ? {
+            githubLogin: ghRow.github_login,
+            encryptedBlob: ghRow.encrypted_blob,
+            expiresAt: ghRow.expires_at,
+            updatedAt: ghRow.updated_at,
+          }
+        : null,
     };
   }
 }

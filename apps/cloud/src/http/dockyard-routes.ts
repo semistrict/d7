@@ -1,8 +1,8 @@
 import {
+  orgMemberStub,
   orgRegistryStub,
   orgStub,
   sandboxVmStub,
-  userProfileStub,
   userRegistryStub,
   workspaceHubStub,
   type AppEnv,
@@ -77,7 +77,7 @@ export async function handleDockyardRoutes(
       orgStub(env, session.orgId).listMembers(),
       orgStub(env, session.orgId).listProjects(false),
       orgStub(env, session.orgId).listGitCredentials(),
-      userProfileStub(env, session.userId).listProviderStatuses(),
+      orgMemberStub(env, session.orgId, session.userId).listProviderStatuses(session.userId),
     ]);
 
     return json({
@@ -148,6 +148,7 @@ export async function handleDockyardRoutes(
       orgId: org.orgId,
       role: "admin",
     });
+    await orgMemberStub(env, org.orgId, session.userId).markInitialized();
     await userRegistryStub(env).setActiveOrg(session.userId, org.orgId);
 
     const { cookie } = await sealSessionCookie(
@@ -229,6 +230,7 @@ export async function handleDockyardRoutes(
       orgId: redeemed.org.orgId,
       role: redeemed.role,
     });
+    await orgMemberStub(env, redeemed.org.orgId, session.userId).markInitialized();
     await userRegistryStub(env).setActiveOrg(session.userId, redeemed.org.orgId);
 
     const { cookie } = await sealSessionCookie(
@@ -246,7 +248,9 @@ export async function handleDockyardRoutes(
   }
 
   if (pathname === "/api/dockyard/github/repos" && method === "GET") {
-    const token = await userProfileStub(env, session.userId).getFreshGitHubToken();
+    const token = await orgMemberStub(env, session.orgId, session.userId).getFreshGitHubToken(
+      session.userId,
+    );
     if (!token) {
       return json({ repos: [], connected: false });
     }
@@ -316,7 +320,7 @@ export async function handleDockyardRoutes(
     return json({ ok: true, threadId, projectId, ...result }, 202);
   }
 
-  // Provider credentials (Claude Code, OpenAI Codex, Google Antigravity) — encrypted in UserProfileDO & synced to VM
+  // Provider credentials (Claude Code, OpenAI Codex, Google Antigravity) — encrypted per (org, user) in OrgMemberDO & synced to VM
   const providerMatch =
     /^\/api\/dockyard\/providers\/(claudeAgent|codex|antigravity)(?:\/(oauth\/start|oauth\/complete|device\/start|device\/poll|token))?$/.exec(
       pathname,
@@ -324,11 +328,11 @@ export async function handleDockyardRoutes(
   if (providerMatch) {
     const driver = providerMatch[1] as "claudeAgent" | "codex" | "antigravity";
     const action = providerMatch[2] ?? "";
-    const profile = userProfileStub(env, session.userId);
+    const member = orgMemberStub(env, session.orgId, session.userId);
 
     if (driver === "codex" && action === "device/start" && method === "POST") {
       try {
-        const started = await profile.startCodexDeviceLogin();
+        const started = await member.startCodexDeviceLogin();
         return json(started, 200);
       } catch (err) {
         return json(
@@ -342,7 +346,7 @@ export async function handleDockyardRoutes(
       const body = (await request.json().catch(() => ({}))) as { stateId?: string };
       if (!body.stateId) return json({ error: "stateId is required" }, 400);
       try {
-        const result = await profile.pollCodexDeviceLogin(body.stateId);
+        const result = await member.pollCodexDeviceLogin(body.stateId, session.userId);
         if (result.status === "connected") {
           await syncVmCredentials(env, session, url.origin);
         }
@@ -359,6 +363,7 @@ export async function handleDockyardRoutes(
       try {
         const started = await startAntigravityOAuthInSandbox({
           env,
+          orgId: session.orgId,
           userId: session.userId,
         });
         return json(started, 200);
@@ -378,16 +383,18 @@ export async function handleDockyardRoutes(
       try {
         const completed = await completeAntigravityOAuthInSandbox({
           env,
+          orgId: session.orgId,
           userId: session.userId,
           stateId: body.stateId,
           code: body.code.trim(),
         });
-        const status = await profile.storeProviderCredential({
+        const status = await member.storeProviderCredential({
           instanceId: "antigravity",
           driver: "antigravity",
           authType: "oauth",
           accountLabel: completed.accountLabel,
           secret: { accessToken: completed.tokenJson },
+          legacyUserId: session.userId,
         });
         await syncVmCredentials(env, session, url.origin);
         return json({ provider: status }, 200);
@@ -400,7 +407,7 @@ export async function handleDockyardRoutes(
     }
 
     if (driver === "claudeAgent" && action === "oauth/start" && method === "POST") {
-      const started = await profile.startProviderOAuth(driver);
+      const started = await member.startProviderOAuth(driver);
       return json(started, 200);
     }
 
@@ -410,9 +417,10 @@ export async function handleDockyardRoutes(
         return json({ error: "Both stateId and code are required" }, 400);
       }
       try {
-        const status = await profile.completeProviderOAuth({
+        const status = await member.completeProviderOAuth({
           stateId: body.stateId,
           code: body.code.trim(),
+          legacyUserId: session.userId,
         });
         await syncVmCredentials(env, session, url.origin);
         return json({ provider: status }, 200);
@@ -448,7 +456,7 @@ export async function handleDockyardRoutes(
             : driver === "antigravity"
               ? "Gemini API Key"
               : "Anthropic API Key";
-      const status = await profile.storeProviderCredential({
+      const status = await member.storeProviderCredential({
         instanceId: driver,
         driver,
         authType,
@@ -458,13 +466,14 @@ export async function handleDockyardRoutes(
           ...(body.idToken ? { idToken: body.idToken } : {}),
           ...(body.accountId ? { accountId: body.accountId } : {}),
         },
+        legacyUserId: session.userId,
       });
       await syncVmCredentials(env, session, url.origin);
       return json({ provider: status }, 200);
     }
 
     if (action === "" && method === "DELETE") {
-      await profile.removeProviderCredential(driver);
+      await member.removeProviderCredential(driver, session.userId);
       await syncVmCredentials(env, session, url.origin);
       return json({ removed: true, driver }, 200);
     }

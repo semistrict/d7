@@ -65,9 +65,10 @@ export async function runSandboxExec(
   });
 }
 
-function authSandboxIdForUser(userId: string): string {
-  const clean = userId.replace(/[^a-zA-Z0-9-]/g, "").slice(-20);
-  return `dy7-auth-${clean}`.toLowerCase();
+function authSandboxIdForOrgUser(orgId: string, userId: string): string {
+  const cleanOrg = orgId.replace(/[^a-zA-Z0-9-]/g, "").slice(-12);
+  const cleanUser = userId.replace(/[^a-zA-Z0-9-]/g, "").slice(-16);
+  return `dy7-auth-${cleanOrg}-${cleanUser}`.toLowerCase();
 }
 
 const ANTIGRAVITY_LOGIN_HELPER_JS = `
@@ -157,9 +158,10 @@ child.on("close", (exitCode) => {
 
 export async function startAntigravityOAuthInSandbox(params: {
   readonly env: AppEnv;
+  readonly orgId: string;
   readonly userId: string;
 }): Promise<{ readonly stateId: string; readonly authorizeUrl: string }> {
-  const sandboxId = authSandboxIdForUser(params.userId);
+  const sandboxId = authSandboxIdForOrgUser(params.orgId, params.userId);
   const vm = sandboxVmStub(params.env, sandboxId);
   const stateId = `agy_${crypto.randomUUID().replaceAll("-", "").slice(0, 20)}`;
   const loginDir = `/tmp/${stateId}`;
@@ -200,6 +202,7 @@ export async function startAntigravityOAuthInSandbox(params: {
 
 export async function completeAntigravityOAuthInSandbox(params: {
   readonly env: AppEnv;
+  readonly orgId: string;
   readonly userId: string;
   readonly stateId: string;
   readonly code: string;
@@ -207,7 +210,7 @@ export async function completeAntigravityOAuthInSandbox(params: {
   if (!/^agy_[a-zA-Z0-9]{10,32}$/.test(params.stateId)) {
     throw new Error("Invalid Antigravity sign-in state.");
   }
-  const sandboxId = authSandboxIdForUser(params.userId);
+  const sandboxId = authSandboxIdForOrgUser(params.orgId, params.userId);
   const vm = sandboxVmStub(params.env, sandboxId);
   const loginDir = `/tmp/${params.stateId}`;
 

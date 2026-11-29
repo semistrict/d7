@@ -30,7 +30,7 @@ import { applyServerSettingsPatch } from "@t3tools/shared/serverSettings";
 import { DurableObject } from "cloudflare:workers";
 import * as Schema from "effect/Schema";
 import { runSqlMigrations, type SqlMigration } from "../db/migrate.ts";
-import { orgStub, sandboxVmStub, userProfileStub, workspaceHubStub, type AppEnv } from "../env.ts";
+import { orgMemberStub, orgStub, sandboxVmStub, workspaceHubStub, type AppEnv } from "../env.ts";
 import {
   createHubPendingAttachmentId,
   decodeDataUrl,
@@ -1475,8 +1475,8 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
     userId: string,
     repoFullName?: string | null,
   ): Promise<{ readonly token: string | null; readonly login: string | null }> {
-    const userToken = await userProfileStub(this.env, userId)
-      .getFreshGitHubToken()
+    const userToken = await orgMemberStub(this.env, orgId, userId)
+      .getFreshGitHubToken(userId)
       .catch(() => null);
     const login = userToken?.githubLogin ?? null;
     if (repoFullName) {

@@ -1,7 +1,7 @@
 import {
+  orgMemberStub,
   orgRegistryStub,
   orgStub,
-  userProfileStub,
   userRegistryStub,
   workspaceHubStub,
   type AppEnv,
@@ -77,16 +77,8 @@ async function finalizeUserSession(params: {
     approveSignup: true,
   });
 
-  if (params.githubAccessToken) {
-    await userProfileStub(params.env, user.userId).storeGitHubOAuth({
-      githubLogin: params.githubLogin,
-      accessToken: params.githubAccessToken,
-      refreshToken: params.githubRefreshToken ?? null,
-      expiresAt: params.githubTokenExpiresAt ?? 0,
-    });
-  }
-
   let memberships = await userRegistry.listUserMemberships(user.userId);
+  let createdPersonalOrgId: string | null = null;
 
   // Always ensure the user has a personal org
   if (memberships.length === 0) {
@@ -96,6 +88,7 @@ async function finalizeUserSession(params: {
       isPersonal: true,
       ownerUserId: user.userId,
     });
+    createdPersonalOrgId = personalOrg.orgId;
     await orgStub(params.env, personalOrg.orgId).ensureOrg({
       orgId: personalOrg.orgId,
       slug: personalOrg.slug,
@@ -115,6 +108,7 @@ async function finalizeUserSession(params: {
       orgId: personalOrg.orgId,
       role: "admin",
     });
+    await orgMemberStub(params.env, personalOrg.orgId, user.userId).markInitialized();
     memberships = await userRegistry.listUserMemberships(user.userId);
   }
 
@@ -133,6 +127,7 @@ async function finalizeUserSession(params: {
       orgId: params.joinedOrg.orgId,
       role: params.joinedOrg.role,
     });
+    await orgMemberStub(params.env, params.joinedOrg.orgId, user.userId).markInitialized();
     memberships = await userRegistry.listUserMemberships(user.userId);
   }
 
@@ -146,6 +141,18 @@ async function finalizeUserSession(params: {
   const orgRecord = await orgRegistry.getOrg(activeMembership.orgId);
   if (!orgRecord) {
     throw new Error("Active organization record missing.");
+  }
+
+  if (params.githubAccessToken) {
+    await orgMemberStub(params.env, orgRecord.orgId, user.userId).storeGitHubOAuth({
+      githubLogin: params.githubLogin,
+      accessToken: params.githubAccessToken,
+      refreshToken: params.githubRefreshToken ?? null,
+      expiresAt: params.githubTokenExpiresAt ?? 0,
+      ...(createdPersonalOrgId === orgRecord.orgId || params.joinedOrg?.orgId === orgRecord.orgId
+        ? {}
+        : { legacyUserId: user.userId }),
+    });
   }
 
   await userRegistry.setActiveOrg(user.userId, orgRecord.orgId);

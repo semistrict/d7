@@ -1,7 +1,7 @@
 import { PAIRING_CODE_ALPHABET, PAIRING_CODE_LENGTH } from "@t3tools/contracts";
 import { DurableObject } from "cloudflare:workers";
 import { runSqlMigrations, type SqlMigration } from "../db/migrate.ts";
-import { userProfileStub, type AppEnv } from "../env.ts";
+import { orgMemberStub, type AppEnv } from "../env.ts";
 import { decryptJson, encryptJson, randomToken, sha256Hex } from "../lib/crypto.ts";
 import {
   GITHUB_OAUTH_REFRESH_LEAD_MS,
@@ -814,9 +814,14 @@ export class OrgDO extends DurableObject<AppEnv> {
       }
     }
 
-    // Fallback to the acting user's personal Hotbed/GitHub OAuth token in UserProfileDO
+    // Fallback to the acting member's org-scoped GitHub OAuth token in OrgMemberDO
     if (input.fallbackUserId) {
-      const userTok = await userProfileStub(this.env, input.fallbackUserId).getFreshGitHubToken();
+      const orgId = this.getOrgId();
+      const userTok = orgId
+        ? await orgMemberStub(this.env, orgId, input.fallbackUserId).getFreshGitHubToken(
+            input.fallbackUserId,
+          )
+        : null;
       if (userTok) {
         return {
           host: "github.com",

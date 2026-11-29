@@ -1,5 +1,6 @@
 import { DirectoryBackupGateway } from "@cloudflare/sandbox";
 import { OrgDO } from "./durable-objects/org-do.ts";
+import { OrgMemberDO } from "./durable-objects/org-member-do.ts";
 import { OrgRegistryDO } from "./durable-objects/org-registry-do.ts";
 import { SandboxVmDO } from "./durable-objects/sandbox-vm-do.ts";
 import { UserProfileDO } from "./durable-objects/user-profile-do.ts";
@@ -16,6 +17,7 @@ import { readSessionFromRequest } from "./lib/session.ts";
 export {
   DirectoryBackupGateway,
   OrgDO,
+  OrgMemberDO,
   OrgRegistryDO,
   SandboxVmDO,
   UserProfileDO,

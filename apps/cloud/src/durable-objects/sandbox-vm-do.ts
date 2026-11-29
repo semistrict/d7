@@ -1,7 +1,7 @@
 import { DirectoryBackup, Files, type DirectoryBackupRecord } from "@cloudflare/sandbox";
 import { DurableObject } from "cloudflare:workers";
 import { runSqlMigrations, type SqlMigration } from "../db/migrate.ts";
-import { userProfileStub, type AppEnv, type SandboxVmExports } from "../env.ts";
+import { orgMemberStub, type AppEnv, type SandboxVmExports } from "../env.ts";
 import { loadCloudflareAiModels, OPENCODE_CATALOG_VERSION } from "../lib/cloudflare-models.ts";
 import { mintSandboxBrokerToken } from "../lib/sandbox-broker.ts";
 
@@ -789,18 +789,15 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
       ? null
       : await buildWorkersAiOpenCodeConfig(launchCtx.brokerOrigin, launchCtx.brokerToken);
 
-    const [claudeCred, codexCred, agyCred] = skipUserCreds
+    const memberStub = skipUserCreds
+      ? null
+      : orgMemberStub(this.env, launchCtx.orgId, launchCtx.userId);
+    const [claudeCred, codexCred, agyCred] = !memberStub
       ? [null, null, null]
       : await Promise.all([
-          userProfileStub(this.env, launchCtx.userId)
-            .getFreshProviderCredential("claudeAgent")
-            .catch(() => null),
-          userProfileStub(this.env, launchCtx.userId)
-            .getFreshProviderCredential("codex")
-            .catch(() => null),
-          userProfileStub(this.env, launchCtx.userId)
-            .getFreshProviderCredential("antigravity")
-            .catch(() => null),
+          memberStub.getFreshProviderCredential("claudeAgent", launchCtx.userId).catch(() => null),
+          memberStub.getFreshProviderCredential("codex", launchCtx.userId).catch(() => null),
+          memberStub.getFreshProviderCredential("antigravity", launchCtx.userId).catch(() => null),
         ]);
 
     const brokerBase = launchCtx.brokerOrigin.replace(/\/+$/, "");
