@@ -85,14 +85,16 @@ async function main() {
   }
 
   if (args[0] === "auth" && args[1] === "token") {
-    const repo = inferRepoFromGit() || "github/token";
+    const repo = inferRepoFromGit();
     const res = await fetch(`${brokerUrl}/_sandbox-broker/git-credential`, {
       method: "POST",
       headers: {
         Authorization: `Bearer ${brokerToken}`,
         "Content-Type": "text/plain; charset=utf-8",
       },
-      body: `protocol=https\nhost=github.com\npath=${repo}\n`,
+      body: repo
+        ? `protocol=https\nhost=github.com\npath=${repo}\n`
+        : "protocol=https\nhost=github.com\n",
     });
     if (res.status !== 200) {
       process.exit(1);

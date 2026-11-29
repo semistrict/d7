@@ -282,7 +282,9 @@ export async function handleSandboxBrokerRoutes(
     if (host !== "github.com") {
       return new Response(null, { status: 204 });
     }
-    const repoFromPath = attrs.path ? normalizeRepoFullName(attrs.path) : null;
+    const rawPath = attrs.path?.trim() ?? "";
+    const repoFromPath =
+      rawPath && rawPath.toLowerCase() !== "github/token" ? normalizeRepoFullName(rawPath) : null;
     if (claims.repoFullName) {
       if (repoFromPath && repoFromPath.toLowerCase() !== claims.repoFullName.toLowerCase()) {
         return json({ error: "Repository access denied by sandbox grant." }, 403);
