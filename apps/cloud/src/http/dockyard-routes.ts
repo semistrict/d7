@@ -308,23 +308,15 @@ export async function handleDockyardRoutes(
     const brokerOrigin = resolveContainerBrokerOrigin(url.origin);
     const hub = workspaceHubStub(env, hubIdForUserOrg(session.orgId, session.userId));
     await hub.notifyProjectAdded(project);
-    // Build the reusable per-repo base container snapshot so every new thread forks in ~266ms!
-    const snapshot = await hub
-      .ensureRepoBaseSnapshot({
-        orgId: session.orgId,
-        userId: session.userId,
-        project,
-        brokerOrigin,
-      })
-      .catch((err) => {
-        console.warn(
-          `[dockyard/projects] Base snapshot build warning for ${normalized}:`,
-          err instanceof Error ? err.message : String(err),
-        );
-        return null;
-      });
+    // Build the reusable per-repo base container snapshot in the background so project add returns immediately.
+    await hub.scheduleRepoBaseSnapshot({
+      orgId: session.orgId,
+      userId: session.userId,
+      project,
+      brokerOrigin,
+    });
 
-    return json({ project, baseSnapshot: snapshot }, 201);
+    return json({ project, baseSnapshot: null }, 201);
   }
 
   // POST /api/dockyard/threads/prewarm — eagerly fork a per-thread container while user types in new message box

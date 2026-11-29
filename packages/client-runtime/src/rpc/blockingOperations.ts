@@ -38,7 +38,11 @@ export type BlockingRpcOperationKind =
   | "scheduledTask.update"
   | "server.cleanup"
   | "share.create"
-  | "environment.link";
+  | "environment.link"
+  | "org.create"
+  | "org.switch"
+  | "org.join"
+  | "provider.auth";
 
 const BLOCKING_METHOD_KINDS: Readonly<Record<string, BlockingRpcOperationKind>> = {
   [WS_METHODS.projectsCreateNew]: "project.create",
@@ -151,6 +155,10 @@ const BLOCKING_OPERATION_LABELS: Readonly<Record<BlockingRpcOperationKind, strin
   "server.cleanup": msg("Cleaning up storage…"),
   "share.create": msg("Creating share link…"),
   "environment.link": msg("Updating environment link…"),
+  "org.create": msg("Creating organization…"),
+  "org.switch": msg("Switching organization…"),
+  "org.join": msg("Joining organization…"),
+  "provider.auth": msg("Updating provider…"),
 };
 
 export function blockingOperationLabel(

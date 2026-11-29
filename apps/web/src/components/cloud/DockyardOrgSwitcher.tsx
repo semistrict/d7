@@ -61,6 +61,7 @@ import {
   MenuTrigger,
 } from "../ui/menu";
 import { SidebarMenu, SidebarMenuButton, SidebarMenuItem } from "../ui/sidebar";
+import { Spinner } from "../ui/spinner";
 import { toastManager } from "../ui/toast";
 
 type ActiveDialog =
@@ -144,6 +145,8 @@ function DockyardOrgSwitcherConnected({
   const [githubRepos, setGithubRepos] = useState<ReadonlyArray<DockyardGitHubRepo>>([]);
   const [githubConnected, setGithubConnected] = useState(false);
   const [loadingRepos, setLoadingRepos] = useState(false);
+  const [pendingRepoName, setPendingRepoName] = useState<string | null>(null);
+  const [switchingOrgId, setSwitchingOrgId] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [avatarFailedFor, setAvatarFailedFor] = useState<string | null>(null);
@@ -154,6 +157,7 @@ function DockyardOrgSwitcherConnected({
   const openDialog = (next: ActiveDialog) => {
     setFormError(null);
     setBusy(false);
+    setPendingRepoName(null);
     setCopiedInvite(false);
     setActiveDialog(next);
     if (next === "add-repo") {
@@ -195,6 +199,7 @@ function DockyardOrgSwitcherConnected({
     const onOpenAddRepo = () => {
       setFormError(null);
       setBusy(false);
+      setPendingRepoName(null);
       setCopiedInvite(false);
       setActiveDialog("add-repo");
       setRepoInput("");
@@ -234,9 +239,11 @@ function DockyardOrgSwitcherConnected({
   const ORG_DNS_NAME_RE = /^[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?$/;
 
   const handleSwitchOrg = async (orgId: string) => {
-    if (orgId === context.activeOrg.orgId) return;
+    if (orgId === context.activeOrg.orgId || switchingOrgId !== null) return;
+    setSwitchingOrgId(orgId);
     const result = await switchDockyardOrg(orgId);
     if (!result.ok) {
+      setSwitchingOrgId(null);
       toastManager.add({
         type: "error",
         title: gt("Could not switch organization"),
@@ -333,12 +340,14 @@ function DockyardOrgSwitcherConnected({
     const trimmed = repoFullName.trim();
     if (!trimmed || busy) return;
     setBusy(true);
+    setPendingRepoName(trimmed);
     setFormError(null);
     const result = await addDockyardProject({
       repoFullName: trimmed,
       ...(defaultBranch ? { defaultBranch } : {}),
     });
     setBusy(false);
+    setPendingRepoName(null);
     if (!result.ok) {
       setFormError(result.error);
       return;
@@ -492,9 +501,11 @@ function DockyardOrgSwitcherConnected({
             <Button
               size="sm"
               disabled={busy || orgName.trim().length === 0}
+              aria-busy={busy}
               onClick={() => void handleCreateOrg()}
             >
-              <T>Create</T>
+              {busy ? <Spinner /> : null}
+              {busy ? <T>Creating…</T> : <T>Create</T>}
             </Button>
           </DialogFooter>
         </DialogPopup>
@@ -541,9 +552,11 @@ function DockyardOrgSwitcherConnected({
             <Button
               size="sm"
               disabled={busy || inviteCodeInput.trim().length === 0}
+              aria-busy={busy}
               onClick={() => void handleJoinOrg()}
             >
-              <T>Join</T>
+              {busy ? <Spinner /> : null}
+              {busy ? <T>Joining…</T> : <T>Join</T>}
             </Button>
           </DialogFooter>
         </DialogPopup>
@@ -602,8 +615,18 @@ function DockyardOrgSwitcherConnected({
             <Button size="sm" variant="ghost" disabled={busy} onClick={() => setActiveDialog(null)}>
               <T>Close</T>
             </Button>
-            <Button size="sm" disabled={busy} onClick={() => void handleGenerateInvite()}>
-              {generatedInvite ? gt("Generate another") : gt("Generate invite code")}
+            <Button
+              size="sm"
+              disabled={busy}
+              aria-busy={busy}
+              onClick={() => void handleGenerateInvite()}
+            >
+              {busy ? <Spinner /> : null}
+              {busy
+                ? gt("Generating…")
+                : generatedInvite
+                  ? gt("Generate another")
+                  : gt("Generate invite code")}
             </Button>
           </DialogFooter>
         </DialogPopup>
@@ -642,31 +665,51 @@ function DockyardOrgSwitcherConnected({
                 <Button
                   size="sm"
                   disabled={busy || repoInput.trim().length === 0}
+                  aria-busy={pendingRepoName !== null}
                   onClick={() => void handleAddRepo(repoInput)}
                 >
-                  <T>Add</T>
+                  {pendingRepoName !== null ? <Spinner /> : null}
+                  {pendingRepoName !== null ? <T>Adding…</T> : <T>Add</T>}
                 </Button>
               </div>
               {loadingRepos ? (
-                <p className="text-xs text-muted-foreground">
+                <p className="flex items-center gap-2 text-xs text-muted-foreground">
+                  <Spinner size="xs" tone="muted" />
                   <T>Loading GitHub repositories…</T>
                 </p>
               ) : githubConnected && githubRepos.length > 0 ? (
                 <div className="flex max-h-56 flex-col gap-1 overflow-y-auto rounded-md border border-border p-1">
-                  {githubRepos.slice(0, 30).map((repo) => (
-                    <button
-                      key={repo.fullName}
-                      type="button"
-                      disabled={busy}
-                      onClick={() => void handleAddRepo(repo.fullName, repo.defaultBranch)}
-                      className="flex items-center justify-between rounded-sm px-2 py-1.5 text-left text-xs hover:bg-accent"
-                    >
-                      <span className="truncate font-medium text-foreground">{repo.fullName}</span>
-                      <span className="ml-2 shrink-0 text-muted-foreground">
-                        {repo.defaultBranch}
-                      </span>
-                    </button>
-                  ))}
+                  {githubRepos.slice(0, 30).map((repo) => {
+                    const isAddingThisRepo = pendingRepoName === repo.fullName;
+                    return (
+                      <button
+                        key={repo.fullName}
+                        type="button"
+                        disabled={busy}
+                        aria-busy={isAddingThisRepo}
+                        onClick={() => void handleAddRepo(repo.fullName, repo.defaultBranch)}
+                        className={
+                          isAddingThisRepo
+                            ? "flex cursor-wait items-center justify-between rounded-sm bg-accent/70 px-2 py-1.5 text-left text-xs"
+                            : "flex items-center justify-between rounded-sm px-2 py-1.5 text-left text-xs hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50"
+                        }
+                      >
+                        <span className="truncate font-medium text-foreground">
+                          {repo.fullName}
+                        </span>
+                        <span className="ml-2 flex shrink-0 items-center gap-1.5 text-muted-foreground">
+                          {isAddingThisRepo ? (
+                            <>
+                              <Spinner size="xs" tone="muted" />
+                              <T>Adding…</T>
+                            </>
+                          ) : (
+                            repo.defaultBranch
+                          )}
+                        </span>
+                      </button>
+                    );
+                  })}
                 </div>
               ) : null}
               {formError ? (
@@ -861,7 +904,8 @@ function DockyardOrgSwitcherConnected({
                   </p>
                 </>
               ) : busy ? (
-                <p className="text-sm text-muted-foreground">
+                <p className="flex items-center gap-2 text-sm text-muted-foreground">
+                  <Spinner size="xs" tone="muted" />
                   <T>Generating one-time pairing code…</T>
                 </p>
               ) : null}
@@ -876,7 +920,13 @@ function DockyardOrgSwitcherConnected({
             <Button size="sm" variant="ghost" disabled={busy} onClick={() => setActiveDialog(null)}>
               <T>Close</T>
             </Button>
-            <Button size="sm" disabled={busy} onClick={() => void handleGeneratePairingToken()}>
+            <Button
+              size="sm"
+              disabled={busy}
+              aria-busy={busy}
+              onClick={() => void handleGeneratePairingToken()}
+            >
+              {busy ? <Spinner /> : null}
               <T>New code</T>
             </Button>
           </DialogFooter>

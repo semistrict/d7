@@ -123,7 +123,7 @@ export function DockyardThreadControls({
             <Button size="xs" variant="outline" disabled={busy} aria-label={gt("Share thread")} />
           }
         >
-          {sharing.visibility === "org" ? <GlobeIcon /> : <Share2Icon />}
+          {busy ? <Spinner /> : sharing.visibility === "org" ? <GlobeIcon /> : <Share2Icon />}
           {sharing.visibility === "org" ? gt("Shared") : gt("Share")}
         </MenuTrigger>
         <MenuPopup align="end">

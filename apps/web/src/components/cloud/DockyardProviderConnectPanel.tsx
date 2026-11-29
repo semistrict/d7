@@ -14,6 +14,7 @@ import {
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
+import { Spinner } from "../ui/spinner";
 import { toastManager } from "../ui/toast";
 
 export type DockyardAuthProviderDriver = "claudeAgent" | "codex" | "antigravity";
@@ -74,7 +75,10 @@ export function DockyardProviderConnectPanel({
   const oauthStorageKey = `dockyard:oauth-pending:${driver}`;
   const codexStorageKey = "dockyard:codex-device-pending";
 
-  const [busy, setBusy] = useState(false);
+  const [pendingAction, setPendingAction] = useState<
+    "oauth-start" | "oauth-complete" | "save-token" | "disconnect" | null
+  >(null);
+  const busy = pendingAction !== null;
   const [formError, setFormError] = useState<string | null>(null);
   const [oauthPending, setOauthPending] = useState<StoredOAuthPending | null>(() =>
     driver === "codex" ? null : readStoredJson<StoredOAuthPending>(oauthStorageKey),
@@ -135,11 +139,11 @@ export function DockyardProviderConnectPanel({
     driver === "codex" ? "Codex" : driver === "antigravity" ? "Antigravity" : "Claude Code";
 
   const handleStartOAuth = async () => {
-    setBusy(true);
+    setPendingAction("oauth-start");
     setFormError(null);
     if (driver === "codex") {
       const res = await startDockyardCodexDeviceLogin();
-      setBusy(false);
+      setPendingAction(null);
       if (!res.ok) {
         setFormError(res.error);
         return;
@@ -151,7 +155,7 @@ export function DockyardProviderConnectPanel({
       return;
     }
     const res = await startDockyardProviderOAuth(driver);
-    setBusy(false);
+    setPendingAction(null);
     if (!res.ok) {
       setFormError(res.error);
       return;
@@ -167,13 +171,13 @@ export function DockyardProviderConnectPanel({
 
   const handleCompleteOAuth = async () => {
     if (!oauthPending || !oauthCodeInput.trim()) return;
-    setBusy(true);
+    setPendingAction("oauth-complete");
     setFormError(null);
     const res = await completeDockyardProviderOAuth(driver, {
       stateId: oauthPending.stateId,
       code: oauthCodeInput.trim(),
     });
-    setBusy(false);
+    setPendingAction(null);
     if (!res.ok) {
       setFormError(res.error);
       return;
@@ -190,12 +194,12 @@ export function DockyardProviderConnectPanel({
 
   const handleSaveToken = async () => {
     if (!providerTokenInput.trim()) return;
-    setBusy(true);
+    setPendingAction("save-token");
     setFormError(null);
     const res = await saveDockyardProviderToken(driver, {
       token: providerTokenInput.trim(),
     });
-    setBusy(false);
+    setPendingAction(null);
     if (!res.ok) {
       setFormError(res.error);
       return;
@@ -210,10 +214,10 @@ export function DockyardProviderConnectPanel({
   };
 
   const handleDisconnect = async () => {
-    setBusy(true);
+    setPendingAction("disconnect");
     setFormError(null);
     const res = await disconnectDockyardProvider(driver);
-    setBusy(false);
+    setPendingAction(null);
     if (!res.ok) {
       setFormError(res.error);
       return;
@@ -248,16 +252,28 @@ export function DockyardProviderConnectPanel({
                 connectedProvider.driver}
             </span>
           </div>
-          <Button size="xs" variant="ghost" disabled={busy} onClick={() => void handleDisconnect()}>
-            <Trash2Icon />
+          <Button
+            size="xs"
+            variant="ghost"
+            disabled={busy}
+            aria-busy={pendingAction === "disconnect"}
+            onClick={() => void handleDisconnect()}
+          >
+            {pendingAction === "disconnect" ? <Spinner /> : <Trash2Icon />}
             <T>Disconnect</T>
           </Button>
         </div>
       ) : null}
 
       <div className="flex flex-col gap-2">
-        <Button size="sm" variant="outline" disabled={busy} onClick={() => void handleStartOAuth()}>
-          <ExternalLinkIcon />
+        <Button
+          size="sm"
+          variant="outline"
+          disabled={busy}
+          aria-busy={pendingAction === "oauth-start"}
+          onClick={() => void handleStartOAuth()}
+        >
+          {pendingAction === "oauth-start" ? <Spinner /> : <ExternalLinkIcon />}
           {driver === "codex"
             ? gt("Sign in with ChatGPT (OAuth)")
             : driver === "antigravity"
@@ -350,8 +366,10 @@ export function DockyardProviderConnectPanel({
               <Button
                 size="sm"
                 disabled={busy || oauthCodeInput.trim().length === 0}
+                aria-busy={pendingAction === "oauth-complete"}
                 onClick={() => void handleCompleteOAuth()}
               >
+                {pendingAction === "oauth-complete" ? <Spinner /> : null}
                 <T>Verify</T>
               </Button>
             </div>
@@ -387,8 +405,10 @@ export function DockyardProviderConnectPanel({
           <Button
             size="sm"
             disabled={busy || providerTokenInput.trim().length === 0}
+            aria-busy={pendingAction === "save-token"}
             onClick={() => void handleSaveToken()}
           >
+            {pendingAction === "save-token" ? <Spinner /> : null}
             <T>Save</T>
           </Button>
         </div>

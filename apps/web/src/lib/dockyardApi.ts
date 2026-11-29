@@ -1,5 +1,7 @@
+import type { BlockingRpcOperationKind } from "@t3tools/client-runtime/rpc";
 import { msg } from "gt-react";
 import { m } from "~/i18n/messages";
+import { trackBlockingOperation } from "~/rpc/blockingOperationState";
 
 export interface DockyardUser {
   readonly userId: string;
@@ -70,7 +72,17 @@ function notifyListeners(): void {
   }
 }
 
-async function fetchJson<T>(input: string, init?: RequestInit): Promise<DockyardApiResult<T>> {
+async function fetchJson<T>(
+  input: string,
+  init?: RequestInit,
+  blockingKind?: BlockingRpcOperationKind,
+): Promise<DockyardApiResult<T>> {
+  const finishBlocking = blockingKind
+    ? trackBlockingOperation({
+        kind: blockingKind,
+        environmentLabel: cachedContext?.activeOrg.name ?? "",
+      })
+    : null;
   try {
     const headers = new Headers(init?.headers);
     if (init?.body && !headers.has("Content-Type")) {
@@ -95,6 +107,8 @@ async function fetchJson<T>(input: string, init?: RequestInit): Promise<Dockyard
       ok: false,
       error: err instanceof Error ? err.message : m(msg("Network request failed")),
     };
+  } finally {
+    finishBlocking?.();
   }
 }
 
@@ -165,28 +179,40 @@ export function getDockyardContextError(): string | null {
 export function createDockyardOrg(
   name: string,
 ): Promise<DockyardApiResult<{ readonly org: DockyardOrgSummary; readonly redirectUrl?: string }>> {
-  return fetchJson("/api/dockyard/orgs", {
-    method: "POST",
-    body: JSON.stringify({ name }),
-  });
+  return fetchJson(
+    "/api/dockyard/orgs",
+    {
+      method: "POST",
+      body: JSON.stringify({ name }),
+    },
+    "org.create",
+  );
 }
 
 export function switchDockyardOrg(
   orgId: string,
 ): Promise<DockyardApiResult<{ readonly org: DockyardOrgSummary; readonly redirectUrl?: string }>> {
-  return fetchJson("/api/dockyard/orgs/switch", {
-    method: "POST",
-    body: JSON.stringify({ orgId }),
-  });
+  return fetchJson(
+    "/api/dockyard/orgs/switch",
+    {
+      method: "POST",
+      body: JSON.stringify({ orgId }),
+    },
+    "org.switch",
+  );
 }
 
 export function createDockyardOrgInvite(
   role: "admin" | "member" = "member",
 ): Promise<DockyardApiResult<{ readonly code: string; readonly expiresAt: number }>> {
-  return fetchJson("/api/dockyard/orgs/invites", {
-    method: "POST",
-    body: JSON.stringify({ role }),
-  });
+  return fetchJson(
+    "/api/dockyard/orgs/invites",
+    {
+      method: "POST",
+      body: JSON.stringify({ role }),
+    },
+    "share.create",
+  );
 }
 
 export function joinDockyardOrg(code: string): Promise<
@@ -196,10 +222,14 @@ export function joinDockyardOrg(code: string): Promise<
     readonly redirectUrl?: string;
   }>
 > {
-  return fetchJson("/api/dockyard/orgs/join", {
-    method: "POST",
-    body: JSON.stringify({ code }),
-  });
+  return fetchJson(
+    "/api/dockyard/orgs/join",
+    {
+      method: "POST",
+      body: JSON.stringify({ code }),
+    },
+    "org.join",
+  );
 }
 
 export function listDockyardGitHubRepos(): Promise<
@@ -217,10 +247,14 @@ export function addDockyardProject(input: {
 }): Promise<
   DockyardApiResult<{ readonly project: { readonly id: string; readonly title: string } }>
 > {
-  return fetchJson("/api/dockyard/projects", {
-    method: "POST",
-    body: JSON.stringify(input),
-  });
+  return fetchJson(
+    "/api/dockyard/projects",
+    {
+      method: "POST",
+      body: JSON.stringify(input),
+    },
+    "project.create",
+  );
 }
 
 export function getDockyardThreadSharing(
@@ -233,26 +267,38 @@ export function updateDockyardThreadSharing(
   threadId: string,
   visibility: "private" | "org",
 ): Promise<DockyardApiResult<DockyardThreadSharing>> {
-  return fetchJson(`/api/dockyard/threads/${encodeURIComponent(threadId)}/sharing`, {
-    method: "PUT",
-    body: JSON.stringify({ visibility }),
-  });
+  return fetchJson(
+    `/api/dockyard/threads/${encodeURIComponent(threadId)}/sharing`,
+    {
+      method: "PUT",
+      body: JSON.stringify({ visibility }),
+    },
+    "share.create",
+  );
 }
 
 export function startDockyardProviderOAuth(
   driver: DockyardAuthDriver,
 ): Promise<DockyardApiResult<{ readonly stateId: string; readonly authorizeUrl: string }>> {
-  return fetchJson(`/api/dockyard/providers/${driver}/oauth/start`, { method: "POST" });
+  return fetchJson(
+    `/api/dockyard/providers/${driver}/oauth/start`,
+    { method: "POST" },
+    "provider.auth",
+  );
 }
 
 export function completeDockyardProviderOAuth(
   driver: DockyardAuthDriver,
   input: { readonly stateId: string; readonly code: string },
 ): Promise<DockyardApiResult<{ readonly provider: DockyardProviderStatus }>> {
-  return fetchJson(`/api/dockyard/providers/${driver}/oauth/complete`, {
-    method: "POST",
-    body: JSON.stringify(input),
-  });
+  return fetchJson(
+    `/api/dockyard/providers/${driver}/oauth/complete`,
+    {
+      method: "POST",
+      body: JSON.stringify(input),
+    },
+    "provider.auth",
+  );
 }
 
 export function startDockyardCodexDeviceLogin(): Promise<
@@ -263,7 +309,11 @@ export function startDockyardCodexDeviceLogin(): Promise<
     readonly intervalSeconds: number;
   }>
 > {
-  return fetchJson("/api/dockyard/providers/codex/device/start", { method: "POST" });
+  return fetchJson(
+    "/api/dockyard/providers/codex/device/start",
+    { method: "POST" },
+    "provider.auth",
+  );
 }
 
 export function pollDockyardCodexDeviceLogin(
@@ -285,16 +335,20 @@ export function saveDockyardProviderToken(
   driver: DockyardAuthDriver,
   input: { readonly token: string; readonly authType?: "oauth" | "api-key" },
 ): Promise<DockyardApiResult<{ readonly provider: DockyardProviderStatus }>> {
-  return fetchJson(`/api/dockyard/providers/${driver}/token`, {
-    method: "POST",
-    body: JSON.stringify(input),
-  });
+  return fetchJson(
+    `/api/dockyard/providers/${driver}/token`,
+    {
+      method: "POST",
+      body: JSON.stringify(input),
+    },
+    "provider.auth",
+  );
 }
 
 export function disconnectDockyardProvider(
   driver: DockyardAuthDriver,
 ): Promise<DockyardApiResult<{ readonly removed: boolean }>> {
-  return fetchJson(`/api/dockyard/providers/${driver}`, { method: "DELETE" });
+  return fetchJson(`/api/dockyard/providers/${driver}`, { method: "DELETE" }, "provider.auth");
 }
 
 export async function refreshDockyardContextNow(): Promise<DockyardContext | null> {
@@ -331,10 +385,14 @@ export interface DockyardPairingToken {
 export function createDockyardPairingToken(
   label?: string,
 ): Promise<DockyardApiResult<DockyardPairingToken>> {
-  return fetchJson("/api/auth/pairing-token", {
-    method: "POST",
-    body: JSON.stringify(label ? { label } : {}),
-  });
+  return fetchJson(
+    "/api/auth/pairing-token",
+    {
+      method: "POST",
+      body: JSON.stringify(label ? { label } : {}),
+    },
+    "environment.link",
+  );
 }
 
 async function clearDockyardBrowserCache(): Promise<void> {

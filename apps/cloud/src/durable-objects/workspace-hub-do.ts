@@ -2052,6 +2052,23 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
     }
   }
 
+  scheduleRepoBaseSnapshot(input: {
+    readonly orgId: string;
+    readonly userId: string;
+    readonly project: StoredOrgProject;
+    readonly brokerOrigin: string;
+  }): void {
+    if (!input.project.repoFullName) return;
+    this.ctx.waitUntil(
+      this.ensureRepoBaseSnapshot(input).catch((err) => {
+        console.warn(
+          `[dockyard/projects] Base snapshot build warning for ${input.project.repoFullName}:`,
+          err instanceof Error ? err.message : String(err),
+        );
+      }),
+    );
+  }
+
   async ensureRepoBaseSnapshot(input: {
     readonly orgId: string;
     readonly userId: string;
