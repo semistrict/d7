@@ -285,20 +285,24 @@ export async function handleSandboxBrokerRoutes(
     const rawPath = attrs.path?.trim() ?? "";
     const repoFromPath =
       rawPath && rawPath.toLowerCase() !== "github/token" ? normalizeRepoFullName(rawPath) : null;
+    let repoFullName = claims.repoFullName ?? repoFromPath ?? "";
     if (claims.repoFullName) {
       if (repoFromPath && repoFromPath.toLowerCase() !== claims.repoFullName.toLowerCase()) {
         return json({ error: "Repository access denied by sandbox grant." }, 403);
       }
-    } else if (repoFromPath) {
+    } else {
       const orgProjects = await orgStub(env, claims.orgId).listProjects(false);
-      const allowed = orgProjects.some(
-        (p) => p.repoFullName?.toLowerCase() === repoFromPath.toLowerCase(),
-      );
-      if (!allowed) {
-        return json({ error: "Repository is not registered in this organization." }, 403);
+      if (repoFromPath) {
+        const allowed = orgProjects.some(
+          (p) => p.repoFullName?.toLowerCase() === repoFromPath.toLowerCase(),
+        );
+        if (!allowed) {
+          return json({ error: "Repository is not registered in this organization." }, 403);
+        }
+      } else {
+        repoFullName = orgProjects.find((p) => p.repoFullName)?.repoFullName ?? "";
       }
     }
-    const repoFullName = claims.repoFullName ?? repoFromPath ?? "";
     if (!repoFullName) {
       return new Response(null, { status: 204 });
     }
