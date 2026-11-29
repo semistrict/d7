@@ -1,6 +1,6 @@
 import type { AuthEnvironmentScope, ServerAuthSessionMethod } from "@t3tools/contracts";
 import { verifyDpopProof, type DpopVerificationResult } from "@t3tools/shared/dpop";
-import { userRegistryStub, type AppEnv } from "../env.ts";
+import { orgStub, type AppEnv } from "../env.ts";
 import { decryptJson, encryptJson, randomToken } from "./crypto.ts";
 
 export const SESSION_COOKIE_NAME = "dockyard7_session";
@@ -216,10 +216,9 @@ export async function readSessionFromRequest(
       expectedAccessToken: rawToken,
     });
     if (!dpopCheck.ok) return null;
-    const check = await userRegistryStub(env).validateActiveSession({
+    const check = await orgStub(env, decoded.orgId).validateActiveSession({
       sessionId: decoded.sessionId,
       userId: decoded.userId,
-      orgId: decoded.orgId,
     });
     if (!check.valid) return null;
     return {
@@ -237,10 +236,9 @@ export async function readSessionFromRequest(
       const decoded = await unsealRemoteAccessToken(env, rawToken);
       // DPoP-bound tokens must never authenticate as plain Bearer tokens.
       if (!decoded || decoded.proofKeyThumbprint) return null;
-      const check = await userRegistryStub(env).validateActiveSession({
+      const check = await orgStub(env, decoded.orgId).validateActiveSession({
         sessionId: decoded.sessionId,
         userId: decoded.userId,
-        orgId: decoded.orgId,
       });
       if (!check.valid) return null;
       return {
@@ -285,15 +283,14 @@ export async function readSessionFromRequest(
       });
       if (!dpopCheck.ok) return null;
     }
-    const registry = userRegistryStub(env);
+    const org = orgStub(env, decoded.orgId);
     if (isRpcWsPath) {
-      const consumed = await registry.consumeWsTicket(payload.ticketId, payload.exp);
+      const consumed = await org.consumeWsTicket(payload.ticketId, payload.exp);
       if (!consumed) return null;
     }
-    const check = await registry.validateActiveSession({
+    const check = await org.validateActiveSession({
       sessionId: decoded.sessionId,
       userId: decoded.userId,
-      orgId: decoded.orgId,
     });
     if (!check.valid) return null;
     return {
@@ -311,10 +308,9 @@ export async function readSessionFromRequest(
   if (!decoded) return null;
   if (decoded.expiresAt <= Date.now()) return null;
   if (!decoded.userId || !decoded.orgId || !decoded.sessionId) return null;
-  const check = await userRegistryStub(env).validateActiveSession({
+  const check = await orgStub(env, decoded.orgId).validateActiveSession({
     sessionId: decoded.sessionId,
     userId: decoded.userId,
-    orgId: decoded.orgId,
   });
   if (!check.valid) return null;
   return { ...decoded, role: check.role, sessionMethod: "browser-session-cookie" };

@@ -18,6 +18,7 @@ export interface AppEnv {
   ASSETS?: Fetcher;
   AI?: WorkersAiBinding;
   BACKUPS: R2Bucket;
+  PAIRING_INDEX: KVNamespace;
 
   ORG_REGISTRY_DO: DurableObjectNamespace<OrgRegistryDO>;
   USER_REGISTRY_DO: DurableObjectNamespace<UserRegistryDO>;

@@ -189,7 +189,7 @@ export async function handleAuthRoutes(request: Request, env: AppEnv): Promise<R
     const current = await readSessionFromRequest(request, env).catch(() => null);
     if (current) {
       await Promise.allSettled([
-        userRegistryStub(env).revokeSession(current.sessionId, current.userId),
+        orgStub(env, current.orgId).revokeSession(current.sessionId, current.userId),
         workspaceHubStub(env, hubIdForUserOrg(current.orgId, current.userId)).closeClientSessions(
           current.sessionId,
         ),

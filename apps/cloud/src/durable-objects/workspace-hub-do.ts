@@ -30,14 +30,7 @@ import { applyServerSettingsPatch } from "@t3tools/shared/serverSettings";
 import { DurableObject } from "cloudflare:workers";
 import * as Schema from "effect/Schema";
 import { runSqlMigrations, type SqlMigration } from "../db/migrate.ts";
-import {
-  orgStub,
-  sandboxVmStub,
-  userProfileStub,
-  userRegistryStub,
-  workspaceHubStub,
-  type AppEnv,
-} from "../env.ts";
+import { orgStub, sandboxVmStub, userProfileStub, workspaceHubStub, type AppEnv } from "../env.ts";
 import {
   createHubPendingAttachmentId,
   decodeDataUrl,
@@ -869,7 +862,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
   private async buildAuthAccessSnapshotForClient(
     client: Pick<ClientConnection, "userId" | "orgId" | "sessionId">,
   ): Promise<Record<string, unknown>> {
-    const raw = await userRegistryStub(this.env).listAuthAccess(client.userId, client.orgId);
+    const raw = await orgStub(this.env, client.orgId).listAuthAccess(client.userId);
     const connectedSessionIds = new Set<string>();
     for (const active of this.clients) {
       if (active.ws.readyState === 1 && active.sessionId) {
@@ -5763,7 +5756,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
       this.clients.add(client);
       if (overrideEnvironmentId && sessionId) {
         this.ctx.waitUntil(
-          userRegistryStub(this.env)
+          orgStub(this.env, orgId)
             .touchPairedSession(sessionId)
             .then(() => this.notifyAuthAccessChanged())
             .catch(() => {}),

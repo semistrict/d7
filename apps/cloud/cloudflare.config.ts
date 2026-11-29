@@ -37,6 +37,7 @@ export default defineConfig({
       ASSETS: bindings.assets(),
       AI: bindings.ai({ dev: { remote: true } }),
       BACKUPS: bindings.r2({ name: "dockyard7-backups" }),
+      PAIRING_INDEX: bindings.kv({ id: "a342fd2e66f94f49b8005229e664060e" }),
 
       ORG_REGISTRY_DO: bindings.durableObject({
         worker: "dockyard7",

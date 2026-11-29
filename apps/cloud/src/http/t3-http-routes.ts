@@ -17,7 +17,7 @@ import {
 import type { DpopVerificationFailureCode } from "@t3tools/shared/dpop";
 import { encodeOAuthScope, parseOAuthScope } from "@t3tools/shared/oauthScope";
 import * as Schema from "effect/Schema";
-import { sandboxVmStub, userRegistryStub, workspaceHubStub, type AppEnv } from "../env.ts";
+import { orgStub, sandboxVmStub, userRegistryStub, workspaceHubStub, type AppEnv } from "../env.ts";
 import {
   decryptJson,
   encryptJson,
@@ -56,6 +56,19 @@ const encodeSessionState = Schema.encodeSync(Schema.toCodecJson(AuthSessionState
 const isAuthGrantScope = Schema.is(AuthGrantScope);
 const DOCKYARD_MCP_TOKEN_PREFIX = "d7m1.";
 const DOCKYARD_MCP_TOKEN_TTL_MS = 60 * 60 * 1000;
+const PAIRING_KV_PREFIX = "pair:";
+const PAIRING_KV_TTL_SECONDS = 15 * 60;
+
+async function lookupPairingOrgId(env: AppEnv, codeHash: string): Promise<string | null> {
+  const raw = await env.PAIRING_INDEX.get(`${PAIRING_KV_PREFIX}${codeHash}`);
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as { orgId?: unknown };
+    return typeof parsed.orgId === "string" && parsed.orgId.length > 0 ? parsed.orgId : null;
+  } catch {
+    return null;
+  }
+}
 
 function mapDpopFailureCode(code: DpopVerificationFailureCode): DpopFailureReason {
   switch (code) {
@@ -472,8 +485,6 @@ async function handleT3HttpRoutesInner(
         proofThumbprint = dpopResult.thumbprint;
       }
 
-      const registry = userRegistryStub(env);
-
       // DPoP in-place session renewal (`subject_token_type = access_token`)
       if (subjectTokenType === AuthAccessTokenType) {
         if (requestedScopes !== undefined) {
@@ -489,20 +500,19 @@ async function handleT3HttpRoutesInner(
         if (!(await timingSafeStringEqual(existing.proofKeyThumbprint, proofThumbprint))) {
           return authInvalid("invalid_credential", "key_mismatch");
         }
-        const check = await registry.validateActiveSession({
+        const org = orgStub(env, existing.orgId);
+        const check = await org.validateActiveSession({
           sessionId: existing.sessionId,
           userId: existing.userId,
-          orgId: existing.orgId,
         });
         if (!check.valid) {
           return authInvalid("session_revoked");
         }
         const now = Date.now();
         const expiresAt = now + DPOP_ACCESS_TOKEN_TTL_MS;
-        const renewed = await registry.renewPairedSession({
+        const renewed = await org.renewPairedSession({
           sessionId: existing.sessionId,
           userId: existing.userId,
-          orgId: existing.orgId,
           expiresAt,
         });
         if (!renewed) {
@@ -545,14 +555,20 @@ async function handleT3HttpRoutesInner(
         return invalidReq("invalid_payload");
       }
 
-      // Exchange one-time pairing credential for a Bearer or DPoP access token
-      const link = await registry.consumePairingLink(await sha256Hex(subjectToken));
+      // Exchange one-time pairing credential via KV org pointer + atomic OrgDO consumption
+      const codeHash = await sha256Hex(subjectToken);
+      const targetOrgId = await lookupPairingOrgId(env, codeHash);
+      if (!targetOrgId) {
+        return authInvalid("invalid_credential");
+      }
+      const org = orgStub(env, targetOrgId);
+      const link = await org.consumePairingLink(codeHash);
+      await env.PAIRING_INDEX.delete(`${PAIRING_KV_PREFIX}${codeHash}`).catch(() => {});
       if (!link) {
         return authInvalid("invalid_credential");
       }
-      const memberships = await registry.listUserMemberships(link.userId);
-      const membership = memberships.find((m) => m.orgId === link.orgId && m.status === "active");
-      if (!membership) {
+      const memberRole = await org.getActiveMemberRole(link.userId);
+      if (!memberRole) {
         return authInvalid("session_revoked");
       }
       const grantedScopes = (
@@ -576,7 +592,7 @@ async function handleT3HttpRoutesInner(
       const clientLabel = params.client_label?.trim() || link.label || null;
       const clientOs = params.client_os?.trim() || null;
 
-      await registry.recordPairedSession({
+      await org.recordPairedSession({
         sessionId,
         userId: link.userId,
         orgId: link.orgId,
@@ -598,7 +614,7 @@ async function handleT3HttpRoutesInner(
         orgId: link.orgId,
         orgSlug: link.orgSlug,
         orgName: link.orgName,
-        role: membership.role,
+        role: memberRole,
         githubLogin: link.githubLogin,
         displayName: link.displayName,
         avatarUrl: link.avatarUrl,
@@ -687,8 +703,22 @@ async function handleT3HttpRoutesInner(
         401,
       );
     }
-    const registry = userRegistryStub(env);
-    const link = await registry.consumePairingLink(await sha256Hex(credential));
+    const codeHash = await sha256Hex(credential);
+    const targetOrgId = await lookupPairingOrgId(env, codeHash);
+    if (!targetOrgId) {
+      return json(
+        {
+          _tag: "EnvironmentAuthInvalidError",
+          code: "auth_invalid",
+          reason: "invalid_credential",
+          traceId,
+        },
+        401,
+      );
+    }
+    const org = orgStub(env, targetOrgId);
+    const link = await org.consumePairingLink(codeHash);
+    await env.PAIRING_INDEX.delete(`${PAIRING_KV_PREFIX}${codeHash}`).catch(() => {});
     if (!link) {
       return json(
         {
@@ -700,9 +730,8 @@ async function handleT3HttpRoutesInner(
         401,
       );
     }
-    const memberships = await registry.listUserMemberships(link.userId);
-    const membership = memberships.find((m) => m.orgId === link.orgId && m.status === "active");
-    if (!membership) {
+    const memberRole = await org.getActiveMemberRole(link.userId);
+    if (!memberRole) {
       return json(
         {
           _tag: "EnvironmentAuthInvalidError",
@@ -724,7 +753,7 @@ async function handleT3HttpRoutesInner(
         orgId: link.orgId,
         orgSlug: link.orgSlug,
         orgName: link.orgName,
-        role: membership.role,
+        role: memberRole,
         githubLogin: link.githubLogin,
         displayName: link.displayName,
         avatarUrl: link.avatarUrl,
@@ -964,7 +993,10 @@ async function handleT3HttpRoutesInner(
       }
     }
     const label = typeof body.label === "string" && body.label.trim() ? body.label.trim() : null;
-    const { link, credential } = await userRegistryStub(env).createPairingLink({
+    const { link, credential, codeHash } = await orgStub(
+      env,
+      activeSession.orgId,
+    ).createPairingLink({
       userId: activeSession.userId,
       orgId: activeSession.orgId,
       orgSlug: activeSession.orgSlug,
@@ -976,6 +1008,11 @@ async function handleT3HttpRoutesInner(
       label,
       scopes: requestedScopes,
     });
+    await env.PAIRING_INDEX.put(
+      `${PAIRING_KV_PREFIX}${codeHash}`,
+      JSON.stringify({ orgId: activeSession.orgId, linkId: link.id }),
+      { expirationTtl: PAIRING_KV_TTL_SECONDS },
+    );
     await hub.notifyAuthAccessChanged().catch(() => {});
     return new Response(
       JSON.stringify({
@@ -1023,11 +1060,13 @@ async function handleT3HttpRoutesInner(
         400,
       );
     }
-    const revoked = await userRegistryStub(env).revokePairingLink(
+    const { revoked, codeHash } = await orgStub(env, activeSession.orgId).revokePairingLink(
       id,
       activeSession.userId,
-      activeSession.orgId,
     );
+    if (codeHash) {
+      await env.PAIRING_INDEX.delete(`${PAIRING_KV_PREFIX}${codeHash}`).catch(() => {});
+    }
     if (revoked) {
       await hub.notifyAuthAccessChanged().catch(() => {});
     }
@@ -1073,10 +1112,9 @@ async function handleT3HttpRoutesInner(
         403,
       );
     }
-    const revoked = await userRegistryStub(env).revokePairedSession(
+    const revoked = await orgStub(env, activeSession.orgId).revokePairedSession(
       targetSessionId,
       activeSession.userId,
-      activeSession.orgId,
     );
     if (revoked) {
       await hub.closeClientSessions(targetSessionId).catch(() => {});
@@ -1100,10 +1138,9 @@ async function handleT3HttpRoutesInner(
         403,
       );
     }
-    const revokedIds = await userRegistryStub(env).revokeOtherPairedSessions(
+    const revokedIds = await orgStub(env, activeSession.orgId).revokeOtherPairedSessions(
       activeSession.sessionId,
       activeSession.userId,
-      activeSession.orgId,
     );
     for (const sid of revokedIds) {
       await hub.closeClientSessions(sid).catch(() => {});
