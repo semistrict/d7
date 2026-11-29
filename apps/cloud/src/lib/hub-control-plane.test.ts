@@ -1,6 +1,12 @@
-import { ORCHESTRATION_V2_WS_METHODS, ScheduledTask, WS_METHODS } from "@t3tools/contracts";
+import {
+  IssueListResult,
+  ORCHESTRATION_V2_WS_METHODS,
+  PullRequestListResult,
+  ScheduledTask,
+  WS_METHODS,
+} from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 import {
   buildHubAssetResponseHeaders,
   createHubPendingAttachmentId,
@@ -14,7 +20,11 @@ import {
   verifyHubUploadToken,
 } from "./hub-attachments.ts";
 import { renderGitHubLoginPage } from "./auth-pages.ts";
-import { buildCloudSourceControlDiscovery } from "./hub-github.ts";
+import {
+  buildCloudSourceControlDiscovery,
+  fetchGitHubIssuesForProjects,
+  fetchGitHubPullRequestsForProjects,
+} from "./hub-github.ts";
 import { buildScheduledTaskFromUpsert, computeNextRunAtMs } from "./hub-scheduled-tasks.ts";
 import {
   extractThreadIdFromWorkspacePath,
@@ -25,6 +35,8 @@ import {
 import { vmIdForThread } from "./sandbox-ids.ts";
 
 const decodeScheduledTask = Schema.decodeUnknownSync(Schema.toCodecJson(ScheduledTask));
+const decodePrListResult = Schema.decodeUnknownSync(Schema.toCodecJson(PullRequestListResult));
+const decodeIssueListResult = Schema.decodeUnknownSync(Schema.toCodecJson(IssueListResult));
 
 describe("Dockyard 7 per-user control plane", () => {
   it("classifies every upstream WS_METHODS and ORCHESTRATION_V2_WS_METHODS entry", () => {
@@ -203,5 +215,94 @@ describe("Dockyard 7 per-user control plane", () => {
     expect(html).toContain(
       'data-return-to="/chat?x=&lt;/script&gt;&lt;script&gt;alert(1)&lt;/script&gt;"',
     );
+  });
+
+  it("produces schema-valid PullRequestListResult and IssueListResult entries from GitHub API responses", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (url.includes("/pulls?")) {
+        return new Response(
+          JSON.stringify([
+            {
+              number: 42,
+              title: "Add mergeability to PR list entries",
+              html_url: "https://github.com/octo/demo/pull/42",
+              state: "open",
+              draft: false,
+              created_at: "2026-11-28T10:00:00Z",
+              updated_at: "2026-11-29T10:00:00Z",
+              user: { login: "octocat", avatar_url: "https://example.com/octocat.png" },
+              requested_reviewers: [{ login: "semistrict" }],
+              head: { ref: "feat/fix-pr-schema", sha: "abc123" },
+              base: { ref: "main" },
+              labels: [{ name: "bug", color: "d73a4a", description: "Something isn't working" }],
+            },
+          ]),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response(
+        JSON.stringify([
+          {
+            number: 7,
+            title: "Verify issues list schema",
+            html_url: "https://github.com/octo/demo/issues/7",
+            state: "open",
+            created_at: "2026-11-28T09:00:00Z",
+            updated_at: "2026-11-29T09:00:00Z",
+            comments: 3,
+            user: { login: "octocat", avatar_url: null },
+            assignees: [{ login: "semistrict", avatar_url: null }],
+            labels: [{ name: "enhancement", color: "a2eeef" }],
+          },
+        ]),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    });
+    try {
+      const projects = [
+        {
+          id: "prj_demo",
+          orgId: "org_demo",
+          title: "demo",
+          workspaceRoot: "/workspace/octo--demo",
+          repoFullName: "octo/demo",
+          defaultBranch: "main",
+          scriptsJson: "[]",
+          baseSnapshotId: null,
+          baseSnapshotImage: null,
+          baseSnapshotDaemonToken: null,
+          baseSnapshotAt: null,
+          createdAt: Date.parse("2026-11-28T00:00:00Z"),
+          updatedAt: Date.parse("2026-11-28T00:00:00Z"),
+          deletedAt: null,
+        },
+      ];
+      const rawPrs = await fetchGitHubPullRequestsForProjects({
+        token: "gho_test",
+        viewerLogin: "semistrict",
+        projects,
+        state: "open",
+      });
+      const decodedPrs = decodePrListResult(rawPrs);
+      expect(decodedPrs.entries).toHaveLength(1);
+      expect(decodedPrs.entries[0]?.mergeability).toBe("unknown");
+      expect(decodedPrs.entries[0]?.viewerReviewRequested).toBe(true);
+      expect(decodedPrs.entries[0]?.additions).toBe(0);
+      expect(decodedPrs.entries[0]?.deletions).toBe(0);
+
+      const rawIssues = await fetchGitHubIssuesForProjects({
+        token: "gho_test",
+        viewerLogin: "semistrict",
+        projects,
+        state: "open",
+      });
+      const decodedIssues = decodeIssueListResult(rawIssues);
+      expect(decodedIssues.entries).toHaveLength(1);
+      expect(decodedIssues.entries[0]?.displayKey).toBe("#7");
+      expect(decodedIssues.entries[0]?.commentCount).toBe(3);
+    } finally {
+      fetchSpy.mockRestore();
+    }
   });
 });

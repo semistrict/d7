@@ -5,8 +5,10 @@ import {
   SourceControlDiscoveryResult,
   SourceControlProviderKind,
   VcsListRefsResult,
+  type IssueListEntry,
   type IssueTrackerKind,
   type ProjectId,
+  type PullRequestListEntry,
 } from "@t3tools/contracts";
 
 type GitRefNameValue = typeof GitRefName.Type;
@@ -163,6 +165,7 @@ interface GitHubPrApiItem {
   }>;
   readonly head?: { readonly ref?: string; readonly sha?: string } | null;
   readonly base?: { readonly ref?: string } | null;
+  readonly requested_reviewers?: ReadonlyArray<{ readonly login?: string }>;
 }
 
 export async function fetchGitHubPullRequestsForProjects(input: {
@@ -201,7 +204,8 @@ export async function fetchGitHubPullRequestsForProjects(input: {
         ? "all"
         : "open";
   const query = (input.query ?? "").trim().toLowerCase();
-  const entries: Array<Record<string, unknown>> = [];
+  const viewerLoginLower = input.viewerLogin?.trim().toLowerCase() || null;
+  const entries: Array<PullRequestListEntry> = [];
   const errors: Array<{
     readonly projectId: ProjectId;
     readonly projectTitle: string;
@@ -237,42 +241,46 @@ export async function fetchGitHubPullRequestsForProjects(input: {
           ) {
             continue;
           }
+          const authorLogin = pr.user?.login?.trim();
+          const viewerReviewRequested =
+            viewerLoginLower !== null &&
+            (pr.requested_reviewers ?? []).some(
+              (reviewer) => reviewer.login?.trim().toLowerCase() === viewerLoginLower,
+            );
           entries.push({
-            projectId: project.id,
+            projectId: project.id as ProjectId,
             projectTitle: project.title,
             provider: GITHUB_PROVIDER,
             host: "github.com",
             repository: repo,
             number: pr.number,
-            title: pr.title,
+            title: pr.title.trim() || `#${pr.number}`,
             url: pr.html_url,
-            author: pr.user?.login
+            author: authorLogin
               ? {
-                  login: pr.user.login,
+                  login: authorLogin,
                   name: null,
-                  avatarUrl: pr.user.avatar_url ?? null,
-                  ...(pr.user.type === "Bot" ? { isBot: true } : {}),
+                  avatarUrl: pr.user?.avatar_url ?? null,
+                  ...(pr.user?.type === "Bot" ? { isBot: true } : {}),
                 }
               : null,
             state: derivedState,
             isDraft: Boolean(pr.draft),
-            headBranch: pr.head?.ref || "HEAD",
-            baseBranch: pr.base?.ref || project.defaultBranch || "main",
+            mergeability: "unknown",
+            additions: 0,
+            deletions: 0,
+            headBranch: GitRefName.make(pr.head?.ref?.trim() || "HEAD"),
+            baseBranch: GitRefName.make(pr.base?.ref?.trim() || project.defaultBranch || "main"),
             createdAt: pr.created_at,
             updatedAt: pr.updated_at,
-            closedAt: pr.closed_at ?? null,
-            mergedAt: pr.merged_at ?? null,
+            viewerReviewRequested,
             labels: (pr.labels ?? [])
-              .filter((l) => Boolean(l.name))
+              .filter((l) => Boolean(l.name?.trim()))
               .map((l) => ({
-                name: l.name!,
+                name: l.name!.trim(),
                 color: l.color ?? null,
                 ...(l.description !== undefined ? { description: l.description } : {}),
               })),
-            commentCount: pr.comments ?? 0,
-            reviewDecision: null,
-            checksState: null,
-            ...(pr.head?.sha ? { headSha: pr.head.sha } : {}),
           });
         }
       } catch (err) {
@@ -285,7 +293,7 @@ export async function fetchGitHubPullRequestsForProjects(input: {
     }),
   );
 
-  entries.sort((a, b) => String(b.updatedAt ?? "").localeCompare(String(a.updatedAt ?? "")));
+  entries.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
 
   return encodePrListResult({
     viewers: input.viewerLogin ? { "github.com": input.viewerLogin } : {},
@@ -294,15 +302,13 @@ export async function fetchGitHubPullRequestsForProjects(input: {
         host: "github.com",
         kind: GITHUB_PROVIDER,
         searchesOnHost: true,
-        projectCount: githubProjects.length as Parameters<
-          typeof encodePrListResult
-        >[0]["providers"][number]["projectCount"],
+        projectCount: githubProjects.length,
         projectIds: githubProjects.map((p) => p.id as ProjectId),
         configured: Boolean(input.token) || entries.length > 0,
         detail: Boolean(input.token) || entries.length > 0 ? null : "GitHub token unavailable",
       },
     ],
-    entries: entries as unknown as Parameters<typeof encodePrListResult>[0]["entries"],
+    entries,
     errors,
     truncated: false,
     nextCursors: {},
@@ -367,7 +373,7 @@ export async function fetchGitHubIssuesForProjects(input: {
 
   const reqState = input.state === "closed" ? "closed" : input.state === "all" ? "all" : "open";
   const query = (input.query ?? "").trim().toLowerCase();
-  const entries: Array<Record<string, unknown>> = [];
+  const entries: Array<IssueListEntry> = [];
   const errors: Array<{
     readonly projectId: ProjectId;
     readonly projectTitle: string;
@@ -400,49 +406,49 @@ export async function fetchGitHubIssuesForProjects(input: {
           ) {
             continue;
           }
+          const authorLogin = issue.user?.login?.trim();
+          const closeReason = issue.state_reason?.trim();
           entries.push({
-            projectId: project.id,
+            projectId: project.id as ProjectId,
             projectTitle: project.title,
             tracker: GITHUB_TRACKER,
             host: "github.com",
             scope: repo,
             key: String(issue.number),
             displayKey: `#${issue.number}`,
-            title: issue.title,
+            title: issue.title.trim() || `#${issue.number}`,
             url: issue.html_url,
-            author: issue.user?.login
+            author: authorLogin
               ? {
-                  login: issue.user.login,
+                  login: authorLogin,
                   name: null,
-                  avatarUrl: issue.user.avatar_url ?? null,
-                  ...(issue.user.type === "Bot" ? { isBot: true } : {}),
+                  avatarUrl: issue.user?.avatar_url ?? null,
+                  ...(issue.user?.type === "Bot" ? { isBot: true } : {}),
                 }
               : null,
             state: {
               category: issue.state === "closed" ? "closed" : "open",
               name: issue.state === "closed" ? "Closed" : "Open",
-              ...(issue.state_reason ? { closeReason: issue.state_reason } : {}),
+              ...(closeReason ? { closeReason } : {}),
             },
             createdAt: issue.created_at,
             updatedAt: issue.updated_at,
             closedAt: issue.closed_at ?? null,
             labels: (issue.labels ?? [])
-              .filter((l) => Boolean(l.name))
+              .filter((l) => Boolean(l.name?.trim()))
               .map((l) => ({
-                name: l.name!,
+                name: l.name!.trim(),
                 color: l.color ?? null,
                 ...(l.description !== undefined ? { description: l.description } : {}),
               })),
             assignees: (issue.assignees ?? [])
-              .filter((a) => Boolean(a.login))
+              .filter((a) => Boolean(a.login?.trim()))
               .map((a) => ({
-                login: a.login!,
+                login: a.login!.trim(),
                 name: null,
                 avatarUrl: a.avatar_url ?? null,
               })),
-            commentCount: issue.comments ?? 0,
-            priority: null,
-            parent: null,
+            commentCount: Math.max(0, Math.trunc(issue.comments ?? 0)),
           });
         }
       } catch (err) {
@@ -455,7 +461,7 @@ export async function fetchGitHubIssuesForProjects(input: {
     }),
   );
 
-  entries.sort((a, b) => String(b.updatedAt ?? "").localeCompare(String(a.updatedAt ?? "")));
+  entries.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
 
   return encodeIssueListResult({
     viewers: input.viewerLogin ? { "github.com": input.viewerLogin } : {},
@@ -463,9 +469,7 @@ export async function fetchGitHubIssuesForProjects(input: {
       {
         tracker: GITHUB_TRACKER,
         host: "github.com",
-        projectCount: githubProjects.length as Parameters<
-          typeof encodeIssueListResult
-        >[0]["trackers"][number]["projectCount"],
+        projectCount: githubProjects.length,
         capabilities: {
           create: true,
           edit: true,
@@ -482,7 +486,7 @@ export async function fetchGitHubIssuesForProjects(input: {
         detail: Boolean(input.token) || entries.length > 0 ? null : "GitHub token unavailable",
       },
     ],
-    entries: entries as unknown as Parameters<typeof encodeIssueListResult>[0]["entries"],
+    entries,
     errors,
     nextCursors: {},
     scopes: githubProjects.map((p) => ({
