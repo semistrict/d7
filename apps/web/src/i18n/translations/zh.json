@@ -5300,6 +5300,11 @@
   "fd0d84206e9cc55f": "Generate invite code",
   "422041974cb15f51": "GitHub repository",
   "0e95ff71ef2053ed": "owner/repo",
+  "2e2a6ae40df6eeb1": "配对二维码",
+  "1f2b4e2c60a20e56": "配对链接",
+  "1543a48ef0b79a53": "复制",
+  "eba923c38928a6a7": "一次性配对码",
+  "195a20bd5a9813ec": "复制",
   "166a500d91121bd0": [
     "Signed in as ",
     {
@@ -5309,6 +5314,7 @@
     }
   ],
   "4ea472ea9442f6d5": "Connect agents",
+  "1c45dc3eb70d3e8d": "配对移动端 / 桌面端",
   "ec572e729aa78ed9": "Add GitHub repository",
   "204c023cd15adcb8": "Create organization",
   "10993731217252a3": "Join with invite code",
@@ -5343,6 +5349,21 @@
   "864dde6b55ffc1f7": "Connect Claude Code & Codex",
   "d8b89eadf953b4be": "Credentials are encrypted per user and injected only per turn inside isolated Cloudflare Sandboxes.",
   "6f07262f55e55748": "已连接",
+  "70172d32e104aaee": "配对移动端或桌面端",
+  "54f1964ed947f563": [
+    "在 T3 Code Mobile 中扫描此二维码（添加环境 → 扫描二维码），或粘贴 ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " 的配对链接。"
+  ],
+  "2e04269a44d78e44": "配对链接",
+  "2b6476b4f5f0f35f": "一次性配对码",
+  "d0e3a89e7c94f4b0": "一次性有效，有效期 15 分钟。可在 设置 → 共享与访问 中管理或撤销已配对设备。",
+  "5b2ce9acd3596cb7": "正在生成一次性配对码…",
+  "c99799f32637c7c3": "重新生成",
   "3e43464c85191a63": "Connected {provider}",
   "a69ff78a1e177056": "ChatGPT device code expired. Please try again.",
   "8eaf96807f242d1e": "Saved {provider} credential",

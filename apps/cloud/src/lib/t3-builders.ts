@@ -138,7 +138,7 @@ export function buildAuthSessionState(session: CloudSession | null): AuthSession
   const auth = {
     policy: "remote-reachable" as const,
     bootstrapMethods: ["one-time-token"] as const,
-    sessionMethods: ["browser-session-cookie"] as const,
+    sessionMethods: ["browser-session-cookie", "bearer-access-token", "dpop-access-token"] as const,
     sessionCookieName: SESSION_COOKIE_NAME,
   };
   if (!session) {
@@ -147,11 +147,13 @@ export function buildAuthSessionState(session: CloudSession | null): AuthSession
       auth,
     };
   }
+  const effectiveScopes =
+    session.scopes && session.scopes.length > 0 ? session.scopes : AuthStandardClientScopes;
   return {
     authenticated: true,
     auth,
-    ...authScopeResponse(AuthStandardClientScopes),
-    sessionMethod: "browser-session-cookie",
+    ...authScopeResponse(effectiveScopes),
+    sessionMethod: session.sessionMethod ?? "browser-session-cookie",
     sessionId: AuthSessionId.make(session.sessionId),
     expiresAt: DateTime.makeUnsafe(session.expiresAt),
   };

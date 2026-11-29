@@ -1,9 +1,21 @@
 import {
+  AuthAccessTokenType,
+  AuthAccessWriteScope,
+  AuthEnvironmentBootstrapTokenType,
+  AuthGrantScope,
   AuthSessionState,
+  AuthStandardClientScopes,
+  AuthTokenExchangeGrantType,
   ExecutionEnvironmentDescriptor,
   PROVIDER_SEND_TURN_MAX_FILE_BYTES,
   PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
+  authScopeRequiredResponse,
+  authScopeResponse,
+  type AuthEnvironmentScope,
+  type DpopFailureReason,
 } from "@t3tools/contracts";
+import type { DpopVerificationFailureCode } from "@t3tools/shared/dpop";
+import { encodeOAuthScope, parseOAuthScope } from "@t3tools/shared/oauthScope";
 import * as Schema from "effect/Schema";
 import { sandboxVmStub, userRegistryStub, workspaceHubStub, type AppEnv } from "../env.ts";
 import {
@@ -25,13 +37,93 @@ import {
 import { extractThreadIdFromWorkspacePath } from "../lib/rpc-router.ts";
 import { mintSandboxBrokerToken, resolveContainerBrokerOrigin } from "../lib/sandbox-broker.ts";
 import { hubIdForUserOrg, vmIdForThread } from "../lib/sandbox-runner.ts";
-import type { CloudSession } from "../lib/session.ts";
+import {
+  DPOP_ACCESS_TOKEN_TTL_MS,
+  SESSION_TTL_MS,
+  isSecureRequest,
+  publicCloudEnvironmentId,
+  sealRemoteAccessToken,
+  sealSessionCookie,
+  sealWebSocketTicket,
+  unsealRemoteAccessToken,
+  verifyRequestDpop,
+  type CloudSession,
+} from "../lib/session.ts";
 import { buildAuthSessionState } from "../lib/t3-builders.ts";
 
 const encodeDescriptor = Schema.encodeSync(Schema.toCodecJson(ExecutionEnvironmentDescriptor));
 const encodeSessionState = Schema.encodeSync(Schema.toCodecJson(AuthSessionState));
+const isAuthGrantScope = Schema.is(AuthGrantScope);
 const DOCKYARD_MCP_TOKEN_PREFIX = "d7m1.";
 const DOCKYARD_MCP_TOKEN_TTL_MS = 60 * 60 * 1000;
+
+function mapDpopFailureCode(code: DpopVerificationFailureCode): DpopFailureReason {
+  switch (code) {
+    case "time_window":
+      return "time_window";
+    case "key_mismatch":
+      return "key_mismatch";
+    case "method_mismatch":
+    case "url_mismatch":
+      return "request_mismatch";
+    case "access_token_hash_mismatch":
+      return "token_mismatch";
+    case "missing_proof":
+    case "malformed_proof":
+    case "invalid_signature":
+    case "invalid_proof":
+      return "invalid_proof";
+  }
+}
+
+function withCorsHeaders(request: Request, response: Response): Response {
+  if (response.status === 101) return response;
+  const origin = request.headers.get("Origin");
+  if (!origin) return response;
+  const headers = new Headers(response.headers);
+  headers.set("Access-Control-Allow-Origin", origin);
+  headers.set("Access-Control-Allow-Credentials", "true");
+  headers.set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS");
+  headers.set(
+    "Access-Control-Allow-Headers",
+    "Authorization, Content-Type, DPoP, X-Requested-With",
+  );
+  headers.set("Access-Control-Expose-Headers", "WWW-Authenticate");
+  const existingVary = headers.get("Vary");
+  if (!existingVary || !existingVary.toLowerCase().includes("origin")) {
+    headers.set("Vary", existingVary ? `${existingVary}, Origin` : "Origin");
+  }
+  return new Response(response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
+}
+
+function sessionScopesSet(session: CloudSession): ReadonlySet<AuthEnvironmentScope> {
+  return new Set(
+    session.scopes && session.scopes.length > 0 ? session.scopes : AuthStandardClientScopes,
+  );
+}
+
+function normalizeDeviceType(
+  raw: string | undefined,
+  userAgent: string,
+): "desktop" | "mobile" | "tablet" | "bot" | "unknown" {
+  if (
+    raw === "desktop" ||
+    raw === "mobile" ||
+    raw === "tablet" ||
+    raw === "bot" ||
+    raw === "unknown"
+  ) {
+    return raw;
+  }
+  if (/iphone|android.*mobile|mobile/i.test(userAgent)) return "mobile";
+  if (/ipad|tablet/i.test(userAgent)) return "tablet";
+  if (/electron|macintosh|windows|linux/i.test(userAgent)) return "desktop";
+  return "unknown";
+}
 
 interface DockyardMcpOAuthClaims {
   readonly v: 1;
@@ -207,9 +299,24 @@ export async function handleT3HttpRoutes(
 ): Promise<Response | null> {
   const url = new URL(request.url);
   const { pathname } = url;
-  const method = request.method.toUpperCase();
-
   if (!isHeadlessT3Route(pathname)) return null;
+
+  if (request.method.toUpperCase() === "OPTIONS") {
+    return withCorsHeaders(request, new Response(null, { status: 204 }));
+  }
+
+  const res = await handleT3HttpRoutesInner(request, url, env, session);
+  return res ? withCorsHeaders(request, res) : null;
+}
+
+async function handleT3HttpRoutesInner(
+  request: Request,
+  url: URL,
+  env: AppEnv,
+  session: CloudSession | null,
+): Promise<Response | null> {
+  const { pathname } = url;
+  const method = request.method.toUpperCase();
 
   // Browser telemetry traces are accepted at the edge without waking sleeping containers.
   if (pathname === "/api/observability/v1/traces" && method === "POST") {
@@ -292,26 +399,247 @@ export async function handleT3HttpRoutes(
 
   if (pathname === "/oauth/token" && method === "POST") {
     const ct = request.headers.get("Content-Type") ?? "";
-    let grantType = "";
-    let code = "";
-    let redirectUri = "";
-    let clientId = "";
-    let codeVerifier = "";
+    const params: Record<string, string> = {};
     if (ct.includes("application/json")) {
       const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
-      grantType = typeof body.grant_type === "string" ? body.grant_type : "";
-      code = typeof body.code === "string" ? body.code : "";
-      redirectUri = typeof body.redirect_uri === "string" ? body.redirect_uri : "";
-      clientId = typeof body.client_id === "string" ? body.client_id : "";
-      codeVerifier = typeof body.code_verifier === "string" ? body.code_verifier : "";
+      for (const [k, v] of Object.entries(body)) {
+        if (typeof v === "string") params[k] = v;
+      }
     } else {
       const form = new URLSearchParams(await request.text());
-      grantType = form.get("grant_type") ?? "";
-      code = form.get("code") ?? "";
-      redirectUri = form.get("redirect_uri") ?? "";
-      clientId = form.get("client_id") ?? "";
-      codeVerifier = form.get("code_verifier") ?? "";
+      for (const [k, v] of form.entries()) {
+        params[k] = v;
+      }
     }
+    const grantType = params.grant_type ?? "";
+
+    // RFC 8693 Token Exchange for T3 Code Mobile / Desktop / remote web pairing & DPoP renewal
+    if (grantType === AuthTokenExchangeGrantType) {
+      const subjectToken = (params.subject_token ?? "").trim();
+      const subjectTokenType = (params.subject_token_type ?? "").trim();
+      const requestedTokenType = (params.requested_token_type ?? "").trim();
+      const requestedScopeRaw = params.scope?.trim();
+      const traceId = crypto.randomUUID().replaceAll("-", "").slice(0, 16);
+      const hasDpopHeader = Boolean(request.headers.get("DPoP")?.trim());
+
+      const authInvalid = (reason: string, dpopFailureReason?: DpopFailureReason) => {
+        const headers = new Headers({
+          "Content-Type": "application/json; charset=utf-8",
+          "Cache-Control": "no-store",
+          Pragma: "no-cache",
+        });
+        if (hasDpopHeader) {
+          headers.set("WWW-Authenticate", "DPoP");
+        }
+        return new Response(
+          JSON.stringify({
+            _tag: "EnvironmentAuthInvalidError",
+            code: "auth_invalid",
+            reason,
+            ...(dpopFailureReason ? { dpopFailureReason } : {}),
+            traceId,
+          }),
+          { status: 401, headers },
+        );
+      };
+
+      const invalidReq = (reason: string) =>
+        json(
+          { _tag: "EnvironmentRequestInvalidError", code: "invalid_request", reason, traceId },
+          400,
+        );
+
+      if (!subjectToken || requestedTokenType !== AuthAccessTokenType) {
+        return invalidReq("invalid_payload");
+      }
+
+      let requestedScopes: ReadonlyArray<AuthEnvironmentScope> | undefined;
+      if (requestedScopeRaw !== undefined && requestedScopeRaw.length > 0) {
+        const parsedScopes = parseOAuthScope(requestedScopeRaw);
+        const valid = parsedScopes?.filter(isAuthGrantScope) ?? [];
+        if (!parsedScopes || valid.length === 0) {
+          return invalidReq("invalid_scope");
+        }
+        requestedScopes = valid;
+      }
+
+      let proofThumbprint: string | undefined;
+      if (hasDpopHeader) {
+        const dpopResult = verifyRequestDpop(request);
+        if (!dpopResult.ok) {
+          return authInvalid("invalid_credential", mapDpopFailureCode(dpopResult.code));
+        }
+        proofThumbprint = dpopResult.thumbprint;
+      }
+
+      const registry = userRegistryStub(env);
+
+      // DPoP in-place session renewal (`subject_token_type = access_token`)
+      if (subjectTokenType === AuthAccessTokenType) {
+        if (requestedScopes !== undefined) {
+          return invalidReq("invalid_scope");
+        }
+        if (!proofThumbprint) {
+          return authInvalid("invalid_credential");
+        }
+        const existing = await unsealRemoteAccessToken(env, subjectToken);
+        if (!existing || !existing.proofKeyThumbprint) {
+          return authInvalid("invalid_credential");
+        }
+        if (!(await timingSafeStringEqual(existing.proofKeyThumbprint, proofThumbprint))) {
+          return authInvalid("invalid_credential", "key_mismatch");
+        }
+        const check = await registry.validateActiveSession({
+          sessionId: existing.sessionId,
+          userId: existing.userId,
+          orgId: existing.orgId,
+        });
+        if (!check.valid) {
+          return authInvalid("session_revoked");
+        }
+        const now = Date.now();
+        const expiresAt = now + DPOP_ACCESS_TOKEN_TTL_MS;
+        const renewed = await registry.renewPairedSession({
+          sessionId: existing.sessionId,
+          userId: existing.userId,
+          orgId: existing.orgId,
+          expiresAt,
+        });
+        if (!renewed) {
+          return authInvalid("session_revoked");
+        }
+        const scopes =
+          existing.scopes && existing.scopes.length > 0
+            ? existing.scopes
+            : AuthStandardClientScopes;
+        const nextSession: CloudSession = {
+          ...existing,
+          role: check.role,
+          expiresAt,
+          sessionMethod: "dpop-access-token",
+          scopes,
+          overrideEnvironmentId:
+            existing.overrideEnvironmentId ?? publicCloudEnvironmentId(url.origin),
+        };
+        const accessToken = await sealRemoteAccessToken(env, nextSession);
+        return new Response(
+          JSON.stringify({
+            access_token: accessToken,
+            issued_token_type: AuthAccessTokenType,
+            token_type: "DPoP",
+            expires_in: Math.floor(DPOP_ACCESS_TOKEN_TTL_MS / 1000),
+            scope: encodeOAuthScope(scopes),
+          }),
+          {
+            status: 200,
+            headers: {
+              "Content-Type": "application/json; charset=utf-8",
+              "Cache-Control": "no-store",
+              Pragma: "no-cache",
+            },
+          },
+        );
+      }
+
+      if (subjectTokenType !== AuthEnvironmentBootstrapTokenType) {
+        return invalidReq("invalid_payload");
+      }
+
+      // Exchange one-time pairing credential for a Bearer or DPoP access token
+      const link = await registry.consumePairingLink(await sha256Hex(subjectToken));
+      if (!link) {
+        return authInvalid("invalid_credential");
+      }
+      const memberships = await registry.listUserMemberships(link.userId);
+      const membership = memberships.find((m) => m.orgId === link.orgId && m.status === "active");
+      if (!membership) {
+        return authInvalid("session_revoked");
+      }
+      const grantedScopes = (
+        link.scopes.length > 0 ? link.scopes : [...AuthStandardClientScopes]
+      ).filter(isAuthGrantScope);
+      const finalScopes =
+        requestedScopes === undefined
+          ? grantedScopes
+          : grantedScopes.filter((s) => requestedScopes.includes(s));
+      if (finalScopes.length === 0) {
+        return invalidReq("invalid_scope");
+      }
+
+      const now = Date.now();
+      const ttlMs = proofThumbprint ? DPOP_ACCESS_TOKEN_TTL_MS : SESSION_TTL_MS;
+      const expiresAt = now + ttlMs;
+      const sessionId = `ses_${randomToken(12)}`;
+      const sessionMethod = proofThumbprint ? "dpop-access-token" : "bearer-access-token";
+      const userAgent = request.headers.get("User-Agent")?.trim() || null;
+      const deviceType = normalizeDeviceType(params.client_device_type?.trim(), userAgent ?? "");
+      const clientLabel = params.client_label?.trim() || link.label || null;
+      const clientOs = params.client_os?.trim() || null;
+
+      await registry.recordPairedSession({
+        sessionId,
+        userId: link.userId,
+        orgId: link.orgId,
+        method: sessionMethod,
+        scopes: finalScopes,
+        proofKeyThumbprint: proofThumbprint ?? null,
+        clientLabel,
+        clientDeviceType: deviceType,
+        clientOs,
+        clientBrowser: null,
+        userAgent,
+        issuedAt: now,
+        expiresAt,
+      });
+
+      const remoteSession: CloudSession = {
+        sessionId,
+        userId: link.userId,
+        orgId: link.orgId,
+        orgSlug: link.orgSlug,
+        orgName: link.orgName,
+        role: membership.role,
+        githubLogin: link.githubLogin,
+        displayName: link.displayName,
+        avatarUrl: link.avatarUrl,
+        email: link.email,
+        issuedAt: now,
+        expiresAt,
+        sessionMethod,
+        scopes: finalScopes,
+        ...(proofThumbprint ? { proofKeyThumbprint: proofThumbprint } : {}),
+        overrideEnvironmentId: publicCloudEnvironmentId(url.origin),
+      };
+      const accessToken = await sealRemoteAccessToken(env, remoteSession);
+
+      await workspaceHubStub(env, hubIdForUserOrg(link.orgId, link.userId))
+        .notifyAuthAccessChanged()
+        .catch(() => {});
+
+      return new Response(
+        JSON.stringify({
+          access_token: accessToken,
+          issued_token_type: AuthAccessTokenType,
+          token_type: proofThumbprint ? "DPoP" : "Bearer",
+          expires_in: Math.floor(ttlMs / 1000),
+          scope: encodeOAuthScope(finalScopes),
+        }),
+        {
+          status: 200,
+          headers: {
+            "Content-Type": "application/json; charset=utf-8",
+            "Cache-Control": "no-store",
+            Pragma: "no-cache",
+          },
+        },
+      );
+    }
+
+    // OAuth 2.1 PKCE Authorization Code exchange for external MCP clients
+    const code = params.code ?? "";
+    const redirectUri = params.redirect_uri ?? "";
+    const clientId = params.client_id ?? "";
+    const codeVerifier = params.code_verifier ?? "";
     if (grantType !== "authorization_code" || !code || !redirectUri || !clientId || !codeVerifier) {
       return json({ error: "invalid_request" }, 400);
     }
@@ -341,6 +669,91 @@ export async function handleT3HttpRoutes(
       expires_in: Math.floor(DOCKYARD_MCP_TOKEN_TTL_MS / 1000),
       scope: stored.scope,
     });
+  }
+
+  // Browser cookie bootstrap from a one-time pairing credential (`POST /api/auth/browser-session`)
+  if (pathname === "/api/auth/browser-session" && method === "POST") {
+    const body = (await request.json().catch(() => ({}))) as { credential?: string };
+    const credential = typeof body.credential === "string" ? body.credential.trim() : "";
+    const traceId = crypto.randomUUID().replaceAll("-", "").slice(0, 16);
+    if (!credential) {
+      return json(
+        {
+          _tag: "EnvironmentAuthInvalidError",
+          code: "auth_invalid",
+          reason: "invalid_credential",
+          traceId,
+        },
+        401,
+      );
+    }
+    const registry = userRegistryStub(env);
+    const link = await registry.consumePairingLink(await sha256Hex(credential));
+    if (!link) {
+      return json(
+        {
+          _tag: "EnvironmentAuthInvalidError",
+          code: "auth_invalid",
+          reason: "invalid_credential",
+          traceId,
+        },
+        401,
+      );
+    }
+    const memberships = await registry.listUserMemberships(link.userId);
+    const membership = memberships.find((m) => m.orgId === link.orgId && m.status === "active");
+    if (!membership) {
+      return json(
+        {
+          _tag: "EnvironmentAuthInvalidError",
+          code: "auth_invalid",
+          reason: "session_revoked",
+          traceId,
+        },
+        401,
+      );
+    }
+    const scopes = (link.scopes.length > 0 ? link.scopes : [...AuthStandardClientScopes]).filter(
+      isAuthGrantScope,
+    );
+    const { cookie, session: sealedSession } = await sealSessionCookie(
+      env,
+      {
+        sessionId: `ses_${randomToken(12)}`,
+        userId: link.userId,
+        orgId: link.orgId,
+        orgSlug: link.orgSlug,
+        orgName: link.orgName,
+        role: membership.role,
+        githubLogin: link.githubLogin,
+        displayName: link.displayName,
+        avatarUrl: link.avatarUrl,
+        email: link.email,
+        sessionMethod: "browser-session-cookie",
+        scopes,
+      },
+      isSecureRequest(request),
+    );
+    await workspaceHubStub(env, hubIdForUserOrg(link.orgId, link.userId))
+      .notifyAuthAccessChanged()
+      .catch(() => {});
+    return new Response(
+      JSON.stringify({
+        authenticated: true,
+        ...authScopeResponse(scopes),
+        sessionMethod: "browser-session-cookie",
+        expiresAt: new Date(sealedSession.expiresAt).toISOString(),
+      }),
+      {
+        status: 200,
+        headers: {
+          "Content-Type": "application/json; charset=utf-8",
+          "Cache-Control": "no-store",
+          Pragma: "no-cache",
+          "Set-Cookie": cookie,
+        },
+      },
+    );
   }
 
   // Resolve validated external MCP OAuth bearer token when no browser session cookie is present.
@@ -381,7 +794,37 @@ export async function handleT3HttpRoutes(
     }
   }
 
-  // Unauthenticated probes before GitHub sign-in
+  // Control-plane signed R2 asset download (`GET /api/assets/d7a1.*/*`) — signed token itself is a bearer credential
+  const earlyHubAssetMatch = /^\/api\/assets\/([^/]+)\/[^/]+$/.exec(pathname);
+  if (earlyHubAssetMatch?.[1] && (method === "GET" || method === "HEAD")) {
+    const token = decodeURIComponent(earlyHubAssetMatch[1]);
+    if (token.startsWith(HUB_ASSET_TOKEN_PREFIX)) {
+      const claims = await verifyHubAssetToken(env.SESSION_SECRET, token);
+      if (
+        !claims ||
+        (effectiveSession &&
+          (claims.orgId !== effectiveSession.orgId || claims.userId !== effectiveSession.userId))
+      ) {
+        return json({ error: "Invalid or expired asset token." }, 403);
+      }
+      if (!env.BACKUPS) {
+        return json({ error: "Attachment storage bucket is not configured." }, 503);
+      }
+      const obj = await env.BACKUPS.get(claims.r2Key);
+      if (!obj) {
+        return json({ error: "Attachment not found." }, 404);
+      }
+      const headers = buildHubAssetResponseHeaders({
+        fileName: claims.fileName,
+        mimeType: claims.mimeType,
+        disposition: claims.disposition,
+      });
+      headers.set("Content-Length", String(obj.size));
+      return new Response(method === "HEAD" ? null : obj.body, { status: 200, headers });
+    }
+  }
+
+  // Unauthenticated probes before GitHub sign-in or mobile pairing
   if (!effectiveSession) {
     if (pathname === "/mcp" || pathname.startsWith("/mcp/")) {
       return new Response(
@@ -402,25 +845,274 @@ export async function handleT3HttpRoutes(
     if (pathname === "/.well-known/t3/environment" && method === "GET") {
       return json(
         encodeDescriptor({
-          environmentId: "dy7_unauthenticated" as ExecutionEnvironmentDescriptor["environmentId"],
+          environmentId: publicCloudEnvironmentId(
+            url.origin,
+          ) as ExecutionEnvironmentDescriptor["environmentId"],
           label: env.APP_DISPLAY_NAME ?? "dockyard 7",
           platform: { os: "linux", arch: "x64", machine: "cloud" },
           serverVersion: "0.1.12-dockyard7",
           orchestrationProtocolVersion: 2,
-          capabilities: { repositoryIdentity: true },
+          capabilities: {
+            repositoryIdentity: true,
+            connectionProbe: true,
+            accessTokenRenewal: true,
+            attachmentUploads: true,
+          },
         }),
       );
     }
     if (pathname === "/api/auth/session" && method === "GET") {
       return json(encodeSessionState(buildAuthSessionState(null)));
     }
-    return json({ code: "auth_invalid", reason: "unauthenticated" }, 401);
+    const usesDpop = /^DPoP\s+/i.test(request.headers.get("Authorization") ?? "");
+    const headers = new Headers({
+      "Content-Type": "application/json; charset=utf-8",
+      "Cache-Control": "no-store",
+    });
+    if (usesDpop) {
+      headers.set("WWW-Authenticate", "DPoP");
+    }
+    return new Response(
+      JSON.stringify({
+        _tag: "EnvironmentAuthInvalidError",
+        code: "auth_invalid",
+        reason: "invalid_credential",
+        traceId: crypto.randomUUID().replaceAll("-", "").slice(0, 16),
+      }),
+      { status: 401, headers },
+    );
   }
 
   const activeSession = effectiveSession;
   const brokerOrigin = resolveContainerBrokerOrigin(url.origin);
   const hubId = hubIdForUserOrg(activeSession.orgId, activeSession.userId);
   const hub = workspaceHubStub(env, hubId);
+
+  // Authenticated WebSocket ticket issuance (`POST /api/auth/websocket-ticket` & `/:use`)
+  if (
+    method === "POST" &&
+    (pathname === "/api/auth/websocket-ticket" ||
+      pathname === "/api/auth/websocket-ticket/rpc" ||
+      pathname === "/api/auth/websocket-ticket/media")
+  ) {
+    const use: "rpc" | "media" | "any" = pathname.endsWith("/rpc")
+      ? "rpc"
+      : pathname.endsWith("/media")
+        ? "media"
+        : "any";
+    const issued = await sealWebSocketTicket(env, { session: activeSession, use });
+    return new Response(
+      JSON.stringify({
+        ticket: issued.ticket,
+        expiresAt: new Date(issued.expiresAt).toISOString(),
+      }),
+      {
+        status: 200,
+        headers: {
+          "Content-Type": "application/json; charset=utf-8",
+          "Cache-Control": "no-store",
+          Pragma: "no-cache",
+        },
+      },
+    );
+  }
+
+  // Mint one-time pairing credential (`POST /api/auth/pairing-token`)
+  if (pathname === "/api/auth/pairing-token" && method === "POST") {
+    const callerScopes = sessionScopesSet(activeSession);
+    const traceId = crypto.randomUUID().replaceAll("-", "").slice(0, 16);
+    if (!callerScopes.has(AuthAccessWriteScope)) {
+      return json(
+        {
+          _tag: "EnvironmentScopeRequiredError",
+          code: "insufficient_scope",
+          ...authScopeRequiredResponse(AuthAccessWriteScope),
+          traceId,
+        },
+        403,
+      );
+    }
+    const body = (await request.json().catch(() => ({}))) as {
+      label?: string;
+      scopes?: ReadonlyArray<string>;
+    };
+    const requestedScopes = Array.isArray(body.scopes)
+      ? body.scopes.filter(isAuthGrantScope)
+      : [...AuthStandardClientScopes];
+    if (requestedScopes.length === 0) {
+      return json(
+        {
+          _tag: "EnvironmentRequestInvalidError",
+          code: "invalid_request",
+          reason: "invalid_scope",
+          traceId,
+        },
+        400,
+      );
+    }
+    for (const s of requestedScopes) {
+      if (!callerScopes.has(s)) {
+        return json(
+          {
+            _tag: "EnvironmentScopeRequiredError",
+            code: "insufficient_scope",
+            ...authScopeRequiredResponse(s),
+            traceId,
+          },
+          403,
+        );
+      }
+    }
+    const label = typeof body.label === "string" && body.label.trim() ? body.label.trim() : null;
+    const { link, credential } = await userRegistryStub(env).createPairingLink({
+      userId: activeSession.userId,
+      orgId: activeSession.orgId,
+      orgSlug: activeSession.orgSlug,
+      orgName: activeSession.orgName,
+      githubLogin: activeSession.githubLogin,
+      displayName: activeSession.displayName,
+      avatarUrl: activeSession.avatarUrl,
+      email: activeSession.email,
+      label,
+      scopes: requestedScopes,
+    });
+    await hub.notifyAuthAccessChanged().catch(() => {});
+    return new Response(
+      JSON.stringify({
+        id: link.id,
+        credential,
+        ...(link.label ? { label: link.label } : {}),
+        expiresAt: new Date(link.expiresAt).toISOString(),
+      }),
+      {
+        status: 200,
+        headers: {
+          "Content-Type": "application/json; charset=utf-8",
+          "Cache-Control": "no-store",
+          Pragma: "no-cache",
+        },
+      },
+    );
+  }
+
+  // Revoke pending pairing link (`POST /api/auth/pairing-links/revoke`)
+  if (pathname === "/api/auth/pairing-links/revoke" && method === "POST") {
+    const callerScopes = sessionScopesSet(activeSession);
+    const traceId = crypto.randomUUID().replaceAll("-", "").slice(0, 16);
+    if (!callerScopes.has(AuthAccessWriteScope)) {
+      return json(
+        {
+          _tag: "EnvironmentScopeRequiredError",
+          code: "insufficient_scope",
+          ...authScopeRequiredResponse(AuthAccessWriteScope),
+          traceId,
+        },
+        403,
+      );
+    }
+    const body = (await request.json().catch(() => ({}))) as { id?: string };
+    const id = typeof body.id === "string" ? body.id.trim() : "";
+    if (!id) {
+      return json(
+        {
+          _tag: "EnvironmentRequestInvalidError",
+          code: "invalid_request",
+          reason: "invalid_payload",
+          traceId,
+        },
+        400,
+      );
+    }
+    const revoked = await userRegistryStub(env).revokePairingLink(
+      id,
+      activeSession.userId,
+      activeSession.orgId,
+    );
+    if (revoked) {
+      await hub.notifyAuthAccessChanged().catch(() => {});
+    }
+    return json({ revoked }, 200);
+  }
+
+  // Revoke paired client session (`POST /api/auth/clients/revoke`)
+  if (pathname === "/api/auth/clients/revoke" && method === "POST") {
+    const callerScopes = sessionScopesSet(activeSession);
+    const traceId = crypto.randomUUID().replaceAll("-", "").slice(0, 16);
+    if (!callerScopes.has(AuthAccessWriteScope)) {
+      return json(
+        {
+          _tag: "EnvironmentScopeRequiredError",
+          code: "insufficient_scope",
+          ...authScopeRequiredResponse(AuthAccessWriteScope),
+          traceId,
+        },
+        403,
+      );
+    }
+    const body = (await request.json().catch(() => ({}))) as { sessionId?: string };
+    const targetSessionId = typeof body.sessionId === "string" ? body.sessionId.trim() : "";
+    if (!targetSessionId) {
+      return json(
+        {
+          _tag: "EnvironmentRequestInvalidError",
+          code: "invalid_request",
+          reason: "invalid_payload",
+          traceId,
+        },
+        400,
+      );
+    }
+    if (targetSessionId === activeSession.sessionId) {
+      return json(
+        {
+          _tag: "EnvironmentOperationForbiddenError",
+          code: "operation_forbidden",
+          reason: "current_session_revoke_not_allowed",
+          traceId,
+        },
+        403,
+      );
+    }
+    const revoked = await userRegistryStub(env).revokePairedSession(
+      targetSessionId,
+      activeSession.userId,
+      activeSession.orgId,
+    );
+    if (revoked) {
+      await hub.closeClientSessions(targetSessionId).catch(() => {});
+      await hub.notifyAuthAccessChanged().catch(() => {});
+    }
+    return json({ revoked }, 200);
+  }
+
+  // Revoke all other paired client sessions (`POST /api/auth/clients/revoke-others`)
+  if (pathname === "/api/auth/clients/revoke-others" && method === "POST") {
+    const callerScopes = sessionScopesSet(activeSession);
+    const traceId = crypto.randomUUID().replaceAll("-", "").slice(0, 16);
+    if (!callerScopes.has(AuthAccessWriteScope)) {
+      return json(
+        {
+          _tag: "EnvironmentScopeRequiredError",
+          code: "insufficient_scope",
+          ...authScopeRequiredResponse(AuthAccessWriteScope),
+          traceId,
+        },
+        403,
+      );
+    }
+    const revokedIds = await userRegistryStub(env).revokeOtherPairedSessions(
+      activeSession.sessionId,
+      activeSession.userId,
+      activeSession.orgId,
+    );
+    for (const sid of revokedIds) {
+      await hub.closeClientSessions(sid).catch(() => {});
+    }
+    if (revokedIds.length > 0) {
+      await hub.notifyAuthAccessChanged().catch(() => {});
+    }
+    return json({ revokedCount: revokedIds.length }, 200);
+  }
 
   const isWs = request.headers.get("upgrade")?.toLowerCase() === "websocket";
   const isRpcWs = isWs && (pathname === "/ws" || pathname.startsWith("/ws/"));
@@ -486,37 +1178,7 @@ export async function handleT3HttpRoutes(
     }
   }
 
-  // 1b. Control-plane R2 asset download (`GET /api/assets/d7a1.*/*`) — 0 containers woken
-  const hubAssetMatch = /^\/api\/assets\/([^/]+)\/[^/]+$/.exec(pathname);
-  if (hubAssetMatch?.[1] && (method === "GET" || method === "HEAD")) {
-    const token = decodeURIComponent(hubAssetMatch[1]);
-    if (token.startsWith(HUB_ASSET_TOKEN_PREFIX)) {
-      const claims = await verifyHubAssetToken(env.SESSION_SECRET, token);
-      if (
-        !claims ||
-        claims.orgId !== activeSession.orgId ||
-        claims.userId !== activeSession.userId
-      ) {
-        return json({ error: "Invalid or expired asset token." }, 403);
-      }
-      if (!env.BACKUPS) {
-        return json({ error: "Attachment storage bucket is not configured." }, 503);
-      }
-      const obj = await env.BACKUPS.get(claims.r2Key);
-      if (!obj) {
-        return json({ error: "Attachment not found." }, 404);
-      }
-      const headers = buildHubAssetResponseHeaders({
-        fileName: claims.fileName,
-        mimeType: claims.mimeType,
-        disposition: claims.disposition,
-      });
-      headers.set("Content-Length", String(obj.size));
-      return new Response(method === "HEAD" ? null : obj.body, { status: 200, headers });
-    }
-  }
-
-  // 1c. Legacy direct `/attachments/<id>` check against R2 control plane before waking any sandbox
+  // 1b. Legacy direct `/attachments/<id>` check against R2 control plane before waking any sandbox
   const directAttachMatch = /^\/attachments\/([^/]+)$/.exec(pathname);
   if (directAttachMatch?.[1] && (method === "GET" || method === "HEAD") && env.BACKUPS) {
     const rawName = decodeURIComponent(directAttachMatch[1]);
@@ -550,6 +1212,9 @@ export async function handleT3HttpRoutes(
     forwardHeaders.set("x-dockyard-session-id", activeSession.sessionId);
     forwardHeaders.set("x-dockyard-broker-origin", brokerOrigin);
     forwardHeaders.set("x-dockyard-session-json", JSON.stringify(activeSession));
+    if (activeSession.overrideEnvironmentId) {
+      forwardHeaders.set("x-dockyard-override-environment-id", activeSession.overrideEnvironmentId);
+    }
 
     const forwarded = new Request(request.url, {
       method: request.method,

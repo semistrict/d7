@@ -5295,6 +5295,11 @@
   "fd0d84206e9cc55f": "Generate invite code",
   "422041974cb15f51": "GitHub repository",
   "0e95ff71ef2053ed": "owner/repo",
+  "2e2a6ae40df6eeb1": "QR-kod för parkoppling",
+  "1f2b4e2c60a20e56": "Parkopplings-URL",
+  "1543a48ef0b79a53": "Kopiera",
+  "eba923c38928a6a7": "Engångskod för parkoppling",
+  "195a20bd5a9813ec": "Kopiera",
   "166a500d91121bd0": [
     "Signed in as ",
     {
@@ -5304,6 +5309,7 @@
     }
   ],
   "4ea472ea9442f6d5": "Connect agents",
+  "1c45dc3eb70d3e8d": "Parkoppla mobil / dator",
   "ec572e729aa78ed9": "Add GitHub repository",
   "204c023cd15adcb8": "Create organization",
   "10993731217252a3": "Join with invite code",
@@ -5338,6 +5344,21 @@
   "864dde6b55ffc1f7": "Connect Claude Code & Codex",
   "d8b89eadf953b4be": "Credentials are encrypted per user and injected only per turn inside isolated Cloudflare Sandboxes.",
   "6f07262f55e55748": "Ansluten",
+  "70172d32e104aaee": "Parkoppla mobil eller dator",
+  "54f1964ed947f563": [
+    "Skanna denna QR-kod i T3 Code Mobile (Lägg till miljö → Skanna QR-kod) eller klistra in parkopplingslänken för ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    "."
+  ],
+  "2e04269a44d78e44": "Parkopplings-URL",
+  "2b6476b4f5f0f35f": "Engångskod",
+  "d0e3a89e7c94f4b0": "Engångskod, giltig i 15 minuter. Hantera eller återkalla parkopplade enheter under Inställningar → Delning och åtkomst.",
+  "5b2ce9acd3596cb7": "Skapar engångskod för parkoppling…",
+  "c99799f32637c7c3": "Ny kod",
   "3e43464c85191a63": "Connected {provider}",
   "a69ff78a1e177056": "ChatGPT device code expired. Please try again.",
   "8eaf96807f242d1e": "Saved {provider} credential",

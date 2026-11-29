@@ -77,6 +77,8 @@ export default defineConfig({
   publicDir: WEB_UI_DIST,
   server: {
     allowedHosts: ["host.docker.internal"],
+    // Let the Worker handle CORS preflight (OPTIONS) so cross-origin clients like app.t3.codes behave identically in dev and production.
+    cors: false,
   },
   plugins: [t3WebUiAssetsPlugin(), cloudflare()],
   environments: {

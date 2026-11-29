@@ -317,6 +317,22 @@ export function prewarmDockyardDraftThread(input: {
   });
 }
 
+export interface DockyardPairingToken {
+  readonly id: string;
+  readonly credential: string;
+  readonly label?: string;
+  readonly expiresAt: string;
+}
+
+export function createDockyardPairingToken(
+  label?: string,
+): Promise<DockyardApiResult<DockyardPairingToken>> {
+  return fetchJson("/api/auth/pairing-token", {
+    method: "POST",
+    body: JSON.stringify(label ? { label } : {}),
+  });
+}
+
 async function clearDockyardBrowserCache(): Promise<void> {
   try {
     localStorage.removeItem("t3code:composer-drafts:v1");

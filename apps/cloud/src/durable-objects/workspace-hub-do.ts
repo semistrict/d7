@@ -1,4 +1,6 @@
 import {
+  type AuthEnvironmentScope,
+  authScopeResponse,
   AuthSessionState,
   DEFAULT_SERVER_SETTINGS,
   ExecutionEnvironmentDescriptor,
@@ -28,7 +30,14 @@ import { applyServerSettingsPatch } from "@t3tools/shared/serverSettings";
 import { DurableObject } from "cloudflare:workers";
 import * as Schema from "effect/Schema";
 import { runSqlMigrations, type SqlMigration } from "../db/migrate.ts";
-import { orgStub, sandboxVmStub, userProfileStub, workspaceHubStub, type AppEnv } from "../env.ts";
+import {
+  orgStub,
+  sandboxVmStub,
+  userProfileStub,
+  userRegistryStub,
+  workspaceHubStub,
+  type AppEnv,
+} from "../env.ts";
 import {
   createHubPendingAttachmentId,
   decodeDataUrl,
@@ -358,6 +367,7 @@ interface ClientConnection {
   readonly orgName: string;
   readonly sessionId: string;
   readonly brokerOrigin: string;
+  readonly overrideEnvironmentId: string | null;
   readonly frameParts: boolean;
   pendingPart: string;
   activeThreadId: string | null;
@@ -366,6 +376,7 @@ interface ClientConnection {
   readonly configSubReqIds: Set<string | number>;
   readonly scheduledTaskSubReqIds: Set<string | number>;
   readonly previewSubReqIds: Set<string | number>;
+  readonly authAccessSubReqIds: Set<string | number>;
   readonly clientToUpstream: Map<
     string | number,
     { sandboxId: string; upstreamId: number; conn: UpstreamConnection }
@@ -563,6 +574,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
     { readonly threadId: string; readonly sandboxId: string }
   >();
   private nextUpstreamReqId = 1;
+  private authAccessRev = 1;
   private configBootstrapPromise: Promise<unknown> | null = null;
 
   private rememberAssetRoute(key: string, target: { threadId: string; sandboxId: string }): void {
@@ -810,17 +822,106 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
       .toArray();
   }
 
-  private buildEnvironmentDescriptor(orgName: string): Record<string, unknown> {
+  private buildEnvironmentDescriptor(
+    orgName: string,
+    overrideEnvironmentId?: string | null,
+  ): Record<string, unknown> {
     const meta = this.readMeta();
     const appName = this.env.APP_DISPLAY_NAME ?? "dockyard 7";
     return encodeDescriptor({
-      environmentId: meta.environment_id as ExecutionEnvironmentDescriptor["environmentId"],
+      environmentId: (overrideEnvironmentId ||
+        meta.environment_id) as ExecutionEnvironmentDescriptor["environmentId"],
       label: orgName ? `${appName} · ${orgName}` : appName,
       platform: { os: "linux", arch: "x64", machine: "cloud" },
       serverVersion: "0.1.12-dockyard7",
       orchestrationProtocolVersion: 2,
-      capabilities: { repositoryIdentity: true },
+      capabilities: {
+        repositoryIdentity: true,
+        connectionProbe: true,
+        accessTokenRenewal: true,
+        attachmentUploads: true,
+      },
     }) as Record<string, unknown>;
+  }
+
+  private customizeServerConfigForClient(
+    config: Record<string, unknown>,
+    client: Pick<ClientConnection, "orgName" | "overrideEnvironmentId">,
+  ): Record<string, unknown> {
+    const envObj =
+      config.environment && typeof config.environment === "object"
+        ? (config.environment as Record<string, unknown>)
+        : null;
+    if (!envObj) return config;
+    const appName = this.env.APP_DISPLAY_NAME ?? "dockyard 7";
+    const label = client.orgName ? `${appName} · ${client.orgName}` : appName;
+    const environmentId = client.overrideEnvironmentId ?? envObj.environmentId;
+    return {
+      ...config,
+      environment: {
+        ...envObj,
+        environmentId,
+        label,
+      },
+    };
+  }
+
+  private async buildAuthAccessSnapshotForClient(
+    client: Pick<ClientConnection, "userId" | "orgId" | "sessionId">,
+  ): Promise<Record<string, unknown>> {
+    const raw = await userRegistryStub(this.env).listAuthAccess(client.userId, client.orgId);
+    const connectedSessionIds = new Set<string>();
+    for (const active of this.clients) {
+      if (active.ws.readyState === 1 && active.sessionId) {
+        connectedSessionIds.add(active.sessionId);
+      }
+    }
+    const pairingLinks = raw.pairingLinks.map((link) => ({
+      id: link.id,
+      ...authScopeResponse(link.scopes as ReadonlyArray<AuthEnvironmentScope>),
+      subject: link.githubLogin || link.userId,
+      ...(link.label ? { label: link.label } : {}),
+      createdAt: new Date(link.createdAt).toISOString(),
+      expiresAt: new Date(link.expiresAt).toISOString(),
+    }));
+    const clientSessions = raw.clientSessions.map((sess) => ({
+      sessionId: sess.sessionId,
+      subject: sess.userId,
+      ...authScopeResponse(sess.scopes as ReadonlyArray<AuthEnvironmentScope>),
+      method: sess.method,
+      client: {
+        ...(sess.clientLabel ? { label: sess.clientLabel } : {}),
+        ...(sess.userAgent ? { userAgent: sess.userAgent } : {}),
+        deviceType: sess.clientDeviceType,
+        ...(sess.clientOs ? { os: sess.clientOs } : {}),
+        ...(sess.clientBrowser ? { browser: sess.clientBrowser } : {}),
+      },
+      issuedAt: new Date(sess.issuedAt).toISOString(),
+      expiresAt: new Date(sess.expiresAt).toISOString(),
+      lastConnectedAt: sess.lastConnectedAt ? new Date(sess.lastConnectedAt).toISOString() : null,
+      connected: connectedSessionIds.has(sess.sessionId),
+      current: sess.sessionId === client.sessionId,
+    }));
+    return {
+      pairingLinks,
+      clientSessions,
+      connectDevices: [],
+    };
+  }
+
+  async notifyAuthAccessChanged(): Promise<void> {
+    const subscribers = [...this.clients].filter(
+      (c) => c.ws.readyState === 1 && c.authAccessSubReqIds.size > 0,
+    );
+    if (subscribers.length === 0) return;
+    const revision = ++this.authAccessRev;
+    for (const client of subscribers) {
+      const payload = await this.buildAuthAccessSnapshotForClient(client).catch(() => null);
+      if (!payload) continue;
+      for (const reqId of client.authAccessSubReqIds) {
+        sendRpcChunk(client, reqId, [{ version: 1, revision, type: "snapshot", payload }]);
+      }
+    }
   }
 
   private async buildShellSnapshot(orgId: string): Promise<Record<string, unknown>> {
@@ -1011,12 +1112,13 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
   }
 
   private broadcastConfigSnapshot(config: Record<string, unknown>): void {
-    const event = {
-      version: 1,
-      type: "snapshot",
-      config,
-    };
     for (const client of this.clients) {
+      if (client.configSubReqIds.size === 0) continue;
+      const event = {
+        version: 1,
+        type: "snapshot",
+        config: this.customizeServerConfigForClient(config, client),
+      };
       for (const reqId of client.configSubReqIds) {
         sendRpcChunk(client, reqId, [event]);
       }
@@ -3549,6 +3651,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
         userId: "",
         orgName: "",
         brokerOrigin: "",
+        overrideEnvironmentId: null,
         frameParts: false,
         pendingPart: "",
         activeThreadId: null,
@@ -3557,6 +3660,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
         configSubReqIds: new Set<string | number>(),
         scheduledTaskSubReqIds: new Set<string | number>(),
         previewSubReqIds: new Set<string | number>(),
+        authAccessSubReqIds: new Set<string | number>(),
         clientToUpstream: new Map(),
       } satisfies ClientConnection;
 
@@ -4096,7 +4200,10 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
     }
 
     if (tag === WS_METHODS.subscribeServerLifecycle) {
-      const environment = this.buildEnvironmentDescriptor(client.orgName);
+      const environment = this.buildEnvironmentDescriptor(
+        client.orgName,
+        client.overrideEnvironmentId,
+      );
       sendRpcChunk(client, id, [
         {
           version: 1,
@@ -4122,16 +4229,31 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
       return;
     }
 
+    if (tag === WS_METHODS.subscribeAuthAccess) {
+      client.authAccessSubReqIds.add(id);
+      const snapshot = await this.buildAuthAccessSnapshotForClient(client);
+      sendRpcChunk(client, id, [
+        { version: 1, revision: this.authAccessRev, type: "snapshot", payload: snapshot },
+      ]);
+      return;
+    }
+
     if (tag === WS_METHODS.serverGetConfig) {
       const config = await this.fetchAndCacheServerConfig(client, false);
-      sendRpcSuccess(client, id, config);
+      sendRpcSuccess(client, id, this.customizeServerConfigForClient(config, client));
       return;
     }
 
     if (tag === WS_METHODS.subscribeServerConfig) {
       const config = await this.fetchAndCacheServerConfig(client, false);
       client.configSubReqIds.add(id);
-      sendRpcChunk(client, id, [{ version: 1, type: "snapshot", config }]);
+      sendRpcChunk(client, id, [
+        {
+          version: 1,
+          type: "snapshot",
+          config: this.customizeServerConfigForClient(config, client),
+        },
+      ]);
       return;
     }
 
@@ -5571,12 +5693,14 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
     const orgName = request.headers.get("x-dockyard-org-name") ?? "";
     const sessionId = request.headers.get("x-dockyard-session-id") ?? "";
     const sessionJson = request.headers.get("x-dockyard-session-json");
+    const overrideEnvironmentId =
+      request.headers.get("x-dockyard-override-environment-id")?.trim() || null;
     const brokerOrigin =
       request.headers.get("x-dockyard-broker-origin") ?? resolveContainerBrokerOrigin(url.origin);
     this.rememberHubOwner(orgId, userId, brokerOrigin);
 
     if (url.pathname === "/.well-known/t3/environment" && request.method === "GET") {
-      return Response.json(this.buildEnvironmentDescriptor(orgName), {
+      return Response.json(this.buildEnvironmentDescriptor(orgName, overrideEnvironmentId), {
         status: 200,
         headers: {
           "Cache-Control": "no-store",
@@ -5624,6 +5748,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
         userId,
         orgName,
         brokerOrigin,
+        overrideEnvironmentId,
         frameParts: url.searchParams.get("frameParts") === "1",
         pendingPart: "",
         activeThreadId: null,
@@ -5632,9 +5757,18 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
         configSubReqIds: new Set(),
         scheduledTaskSubReqIds: new Set(),
         previewSubReqIds: new Set(),
+        authAccessSubReqIds: new Set(),
         clientToUpstream: new Map(),
       };
       this.clients.add(client);
+      if (overrideEnvironmentId && sessionId) {
+        this.ctx.waitUntil(
+          userRegistryStub(this.env)
+            .touchPairedSession(sessionId)
+            .then(() => this.notifyAuthAccessChanged())
+            .catch(() => {}),
+        );
+      }
 
       serverWs.addEventListener("message", (evt) => {
         if (typeof evt.data !== "string") return;
@@ -5696,6 +5830,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
           client.shellSubReqIds.delete(reqId);
           client.configSubReqIds.delete(reqId);
           client.scheduledTaskSubReqIds.delete(reqId);
+          client.authAccessSubReqIds.delete(reqId);
           const removedPreview = client.previewSubReqIds.delete(reqId);
           if (removedPreview) {
             this.releaseUnusedUpstreamPreviewSubscriptions();
@@ -5726,8 +5861,12 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
         this.clients.delete(client);
         const hadPreview = client.previewSubReqIds.size > 0;
         client.previewSubReqIds.clear();
+        client.authAccessSubReqIds.clear();
         if (hadPreview) {
           this.releaseUnusedUpstreamPreviewSubscriptions();
+        }
+        if (client.overrideEnvironmentId && client.sessionId) {
+          this.ctx.waitUntil(this.notifyAuthAccessChanged().catch(() => {}));
         }
         for (const [, mapped] of client.clientToUpstream) {
           mapped.conn.upstreamToClient.delete(mapped.upstreamId);

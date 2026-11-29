@@ -5293,6 +5293,11 @@
   "fd0d84206e9cc55f": "Generate invite code",
   "422041974cb15f51": "GitHub repository",
   "0e95ff71ef2053ed": "owner/repo",
+  "2e2a6ae40df6eeb1": "QR-код сопряжения",
+  "1f2b4e2c60a20e56": "URL сопряжения",
+  "1543a48ef0b79a53": "Копировать",
+  "eba923c38928a6a7": "Одноразовый код сопряжения",
+  "195a20bd5a9813ec": "Копировать",
   "166a500d91121bd0": [
     "Signed in as ",
     {
@@ -5302,6 +5307,7 @@
     }
   ],
   "4ea472ea9442f6d5": "Connect agents",
+  "1c45dc3eb70d3e8d": "Подключить телефон / ПК",
   "ec572e729aa78ed9": "Add GitHub repository",
   "204c023cd15adcb8": "Create organization",
   "10993731217252a3": "Join with invite code",
@@ -5336,6 +5342,21 @@
   "864dde6b55ffc1f7": "Connect Claude Code & Codex",
   "d8b89eadf953b4be": "Credentials are encrypted per user and injected only per turn inside isolated Cloudflare Sandboxes.",
   "6f07262f55e55748": "Подключено",
+  "70172d32e104aaee": "Подключить телефон или ПК",
+  "54f1964ed947f563": [
+    "Отсканируйте этот QR-код в T3 Code Mobile (Добавить среду → Сканировать QR-код) или вставьте ссылку сопряжения для ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    "."
+  ],
+  "2e04269a44d78e44": "URL сопряжения",
+  "2b6476b4f5f0f35f": "Одноразовый код",
+  "d0e3a89e7c94f4b0": "Одноразовый код, действителен 15 минут. Управлять подключёнными устройствами можно в Настройках → Доступ и обмен.",
+  "5b2ce9acd3596cb7": "Создание одноразового кода…",
+  "c99799f32637c7c3": "Новый код",
   "3e43464c85191a63": "Connected {provider}",
   "a69ff78a1e177056": "ChatGPT device code expired. Please try again.",
   "8eaf96807f242d1e": "Saved {provider} credential",

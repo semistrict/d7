@@ -1,4 +1,5 @@
 import { ProviderInstanceId } from "@t3tools/contracts";
+import { buildPairingAppLink, setPairingTokenOnUrl } from "@t3tools/shared/remote";
 import { useAtomValue } from "@effect/atom-react";
 import { T, useGT, Var } from "gt-react";
 import {
@@ -11,6 +12,7 @@ import {
   LogOutIcon,
   PlusIcon,
   RefreshCwIcon,
+  SmartphoneIcon,
   TicketIcon,
   UserPlusIcon,
 } from "lucide-react";
@@ -22,6 +24,7 @@ import {
   addDockyardProject,
   createDockyardOrg,
   createDockyardOrgInvite,
+  createDockyardPairingToken,
   getDockyardContextError,
   getDockyardContextSnapshot,
   joinDockyardOrg,
@@ -32,10 +35,12 @@ import {
   subscribeDockyardContext,
   switchDockyardOrg,
   type DockyardGitHubRepo,
+  type DockyardPairingToken,
 } from "~/lib/dockyardApi";
 import { DockyardProviderConnectPanel } from "./DockyardProviderConnectPanel";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
+import { QRCodeSvg } from "../ui/qr-code";
 import {
   Dialog,
   DialogDescription,
@@ -58,7 +63,14 @@ import {
 import { SidebarMenu, SidebarMenuButton, SidebarMenuItem } from "../ui/sidebar";
 import { toastManager } from "../ui/toast";
 
-type ActiveDialog = "create-org" | "join-org" | "invite" | "add-repo" | "providers" | null;
+type ActiveDialog =
+  | "create-org"
+  | "join-org"
+  | "invite"
+  | "add-repo"
+  | "providers"
+  | "pair-device"
+  | null;
 
 export function useDockyardContext() {
   return useSyncExternalStore(subscribeDockyardContext, getDockyardContextSnapshot, () => null);
@@ -126,6 +138,8 @@ function DockyardOrgSwitcherConnected({
   const [inviteCodeInput, setInviteCodeInput] = useState("");
   const [generatedInvite, setGeneratedInvite] = useState<string | null>(null);
   const [copiedInvite, setCopiedInvite] = useState(false);
+  const [pairingToken, setPairingToken] = useState<DockyardPairingToken | null>(null);
+  const [copiedPairingField, setCopiedPairingField] = useState<"url" | "code" | null>(null);
   const [repoInput, setRepoInput] = useState("");
   const [githubRepos, setGithubRepos] = useState<ReadonlyArray<DockyardGitHubRepo>>([]);
   const [githubConnected, setGithubConnected] = useState(false);
@@ -158,6 +172,21 @@ function DockyardOrgSwitcherConnected({
     }
     if (next === "providers") {
       void refreshDockyardContextNow();
+    }
+    if (next === "pair-device") {
+      setPairingToken(null);
+      setCopiedPairingField(null);
+      setBusy(true);
+      void createDockyardPairingToken(`Mobile / Remote · ${context.activeOrg.name}`).then(
+        (result) => {
+          setBusy(false);
+          if (!result.ok) {
+            setFormError(result.error);
+            return;
+          }
+          setPairingToken(result.data);
+        },
+      );
     }
   };
 
@@ -264,6 +293,34 @@ function DockyardOrgSwitcherConnected({
     });
   };
 
+  const handleGeneratePairingToken = async () => {
+    if (busy) return;
+    setBusy(true);
+    setFormError(null);
+    setCopiedPairingField(null);
+    const result = await createDockyardPairingToken(`Mobile / Remote · ${context.activeOrg.name}`);
+    setBusy(false);
+    if (!result.ok) {
+      setFormError(result.error);
+      return;
+    }
+    setPairingToken(result.data);
+  };
+
+  const pairingOrigin = typeof window !== "undefined" ? window.location.origin : "";
+  const pairingDirectUrl =
+    pairingToken && pairingOrigin
+      ? setPairingTokenOnUrl(new URL(pairingOrigin), pairingToken.credential).toString()
+      : "";
+  const pairingAppLink = pairingDirectUrl ? buildPairingAppLink(pairingDirectUrl) : "";
+
+  const handleCopyPairing = (field: "url" | "code", value: string) => {
+    if (!value) return;
+    void navigator.clipboard.writeText(value).then(() => {
+      setCopiedPairingField(field);
+    });
+  };
+
   const handleAddRepo = async (repoFullName: string, defaultBranch?: string) => {
     const trimmed = repoFullName.trim();
     if (!trimmed || busy) return;
@@ -345,6 +402,10 @@ function DockyardOrgSwitcherConnected({
               <MenuItem onClick={() => openDialog("providers")}>
                 <KeyRoundIcon />
                 <T>Connect agents</T>
+              </MenuItem>
+              <MenuItem onClick={() => openDialog("pair-device")}>
+                <SmartphoneIcon />
+                <T>Pair mobile / desktop</T>
               </MenuItem>
               <MenuItem onClick={() => openDialog("add-repo")}>
                 <FolderGit2Icon />
@@ -697,6 +758,112 @@ function DockyardOrgSwitcherConnected({
           <DialogFooter>
             <Button size="sm" variant="ghost" disabled={busy} onClick={() => setActiveDialog(null)}>
               <T>Close</T>
+            </Button>
+          </DialogFooter>
+        </DialogPopup>
+      </Dialog>
+
+      <Dialog
+        open={activeDialog === "pair-device"}
+        onOpenChange={(open) => {
+          if (!open && !busy) setActiveDialog(null);
+        }}
+      >
+        <DialogPopup className="max-w-md">
+          <DialogHeader>
+            <DialogTitle>
+              <T>Pair mobile or desktop</T>
+            </DialogTitle>
+            <DialogDescription>
+              <T>
+                Scan this QR code in T3 Code Mobile (Add environment → Scan QR code) or paste the
+                pairing link for <Var>{context.activeOrg.name}</Var>.
+              </T>
+            </DialogDescription>
+          </DialogHeader>
+          <DialogPanel>
+            <div className="flex flex-col gap-3">
+              {pairingToken && pairingAppLink ? (
+                <>
+                  <div className="flex justify-center rounded-lg border border-border bg-white p-3">
+                    <QRCodeSvg
+                      value={pairingAppLink}
+                      size={184}
+                      marginSize={2}
+                      title={gt("Pairing QR code")}
+                    />
+                  </div>
+                  <div className="flex flex-col gap-1.5">
+                    <span className="text-xs font-medium text-muted-foreground">
+                      <T>Pairing URL</T>
+                    </span>
+                    <div className="flex items-center gap-2">
+                      <Input
+                        readOnly
+                        aria-label={gt("Pairing URL")}
+                        value={pairingDirectUrl}
+                        onFocus={(event) => event.currentTarget.select()}
+                      />
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => handleCopyPairing("url", pairingDirectUrl)}
+                      >
+                        {copiedPairingField === "url" ? <CheckIcon /> : <CopyIcon />}
+                        {copiedPairingField === "url"
+                          ? gt("Copied")
+                          : gt("Copy", { $context: "verb, copy pairing link" })}
+                      </Button>
+                    </div>
+                  </div>
+                  <div className="flex flex-col gap-1.5">
+                    <span className="text-xs font-medium text-muted-foreground">
+                      <T>One-time code</T>
+                    </span>
+                    <div className="flex items-center gap-2">
+                      <Input
+                        readOnly
+                        aria-label={gt("One-time pairing code")}
+                        value={pairingToken.credential}
+                        onFocus={(event) => event.currentTarget.select()}
+                      />
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => handleCopyPairing("code", pairingToken.credential)}
+                      >
+                        {copiedPairingField === "code" ? <CheckIcon /> : <CopyIcon />}
+                        {copiedPairingField === "code"
+                          ? gt("Copied")
+                          : gt("Copy", { $context: "verb, copy pairing code" })}
+                      </Button>
+                    </div>
+                  </div>
+                  <p className="text-xs text-muted-foreground">
+                    <T>
+                      Single-use code, valid for 15 minutes. Manage or revoke paired devices in
+                      Settings → Sharing &amp; access.
+                    </T>
+                  </p>
+                </>
+              ) : busy ? (
+                <p className="text-sm text-muted-foreground">
+                  <T>Generating one-time pairing code…</T>
+                </p>
+              ) : null}
+              {formError ? (
+                <p role="alert" className="text-xs text-destructive">
+                  {formError}
+                </p>
+              ) : null}
+            </div>
+          </DialogPanel>
+          <DialogFooter>
+            <Button size="sm" variant="ghost" disabled={busy} onClick={() => setActiveDialog(null)}>
+              <T>Close</T>
+            </Button>
+            <Button size="sm" disabled={busy} onClick={() => void handleGeneratePairingToken()}>
+              <T>New code</T>
             </Button>
           </DialogFooter>
         </DialogPopup>

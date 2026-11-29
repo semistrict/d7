@@ -5277,6 +5277,11 @@
   "fd0d84206e9cc55f": "Generate invite code",
   "422041974cb15f51": "GitHub repository",
   "0e95ff71ef2053ed": "owner/repo",
+  "2e2a6ae40df6eeb1": "페어링 QR 코드",
+  "1f2b4e2c60a20e56": "페어링 URL",
+  "1543a48ef0b79a53": "복사",
+  "eba923c38928a6a7": "일회용 페어링 코드",
+  "195a20bd5a9813ec": "복사",
   "166a500d91121bd0": [
     "Signed in as ",
     {
@@ -5286,6 +5291,7 @@
     }
   ],
   "4ea472ea9442f6d5": "Connect agents",
+  "1c45dc3eb70d3e8d": "모바일 / 데스크톱 페어링",
   "ec572e729aa78ed9": "Add GitHub repository",
   "204c023cd15adcb8": "Create organization",
   "10993731217252a3": "Join with invite code",
@@ -5320,6 +5326,21 @@
   "864dde6b55ffc1f7": "Connect Claude Code & Codex",
   "d8b89eadf953b4be": "Credentials are encrypted per user and injected only per turn inside isolated Cloudflare Sandboxes.",
   "6f07262f55e55748": "연결됨",
+  "70172d32e104aaee": "모바일 또는 데스크톱 페어링",
+  "54f1964ed947f563": [
+    "T3 Code Mobile(환경 추가 → QR 코드 스캔)에서 이 QR 코드를 스캔하거나 ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    "의 페어링 링크를 붙여넣으세요."
+  ],
+  "2e04269a44d78e44": "페어링 URL",
+  "2b6476b4f5f0f35f": "일회용 코드",
+  "d0e3a89e7c94f4b0": "1회용 코드이며 15분간 유효합니다. 설정 → 공유 및 액세스에서 페어링된 기기를 관리하거나 취소할 수 있습니다.",
+  "5b2ce9acd3596cb7": "일회용 페어링 코드 생성 중…",
+  "c99799f32637c7c3": "새 코드",
   "3e43464c85191a63": "Connected {provider}",
   "a69ff78a1e177056": "ChatGPT device code expired. Please try again.",
   "8eaf96807f242d1e": "Saved {provider} credential",

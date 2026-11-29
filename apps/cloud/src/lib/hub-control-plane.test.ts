@@ -1,4 +1,5 @@
 import {
+  AuthSessionState,
   IssueListResult,
   ORCHESTRATION_V2_WS_METHODS,
   PullRequestListResult,
@@ -33,6 +34,17 @@ import {
   threadWorkspacePath,
 } from "./rpc-router.ts";
 import { vmIdForThread } from "./sandbox-ids.ts";
+import {
+  publicCloudEnvironmentId,
+  REMOTE_ACCESS_TOKEN_PREFIX,
+  sealRemoteAccessToken,
+  sealWebSocketTicket,
+  unsealRemoteAccessToken,
+  WS_TICKET_PREFIX,
+  type CloudSession,
+} from "./session.ts";
+import { buildAuthSessionState } from "./t3-builders.ts";
+import type { AppEnv } from "../env.ts";
 
 const decodeScheduledTask = Schema.decodeUnknownSync(Schema.toCodecJson(ScheduledTask));
 const decodePrListResult = Schema.decodeUnknownSync(Schema.toCodecJson(PullRequestListResult));
@@ -303,6 +315,66 @@ describe("Dockyard 7 per-user control plane", () => {
       expect(decodedIssues.entries[0]?.commentCount).toBe(3);
     } finally {
       fetchSpy.mockRestore();
+    }
+  });
+
+  it("seals and unseals remote Bearer/DPoP access tokens, WS tickets, and public environment IDs", async () => {
+    const fixedNow = Date.parse("2026-11-29T12:00:00.000Z");
+    vi.useFakeTimers();
+    vi.setSystemTime(fixedNow);
+    try {
+      const fakeEnv = { SESSION_SECRET: "test-mobile-pairing-secret-32-bytes!" } as AppEnv;
+      expect(publicCloudEnvironmentId("https://d7.semistrict.com")).toBe("dy7_d7.semistrict.com");
+      expect(publicCloudEnvironmentId("http://localhost:8794")).toBe("dy7_localhost_8794");
+      expect(getRpcRoutePolicy(WS_METHODS.subscribeAuthAccess)).toBe("hub");
+
+      const remoteSession: CloudSession = {
+        sessionId: "ses_mobile_test",
+        userId: "usr_1",
+        orgId: "org_1",
+        orgSlug: "personal",
+        orgName: "Personal",
+        role: "admin",
+        githubLogin: "ramon",
+        displayName: "Ramon",
+        avatarUrl: null,
+        email: null,
+        issuedAt: fixedNow,
+        expiresAt: fixedNow + 60_000,
+        sessionMethod: "bearer-access-token",
+        scopes: ["orchestration:read", "orchestration:operate"],
+        overrideEnvironmentId: "dy7_d7.semistrict.com",
+      };
+
+      const token = await sealRemoteAccessToken(fakeEnv, remoteSession);
+      expect(token.startsWith(REMOTE_ACCESS_TOKEN_PREFIX)).toBe(true);
+      const decoded = await unsealRemoteAccessToken(fakeEnv, token);
+      expect(decoded?.sessionId).toBe("ses_mobile_test");
+      expect(decoded?.overrideEnvironmentId).toBe("dy7_d7.semistrict.com");
+      expect(
+        await unsealRemoteAccessToken({ SESSION_SECRET: "wrong-secret" } as AppEnv, token),
+      ).toBeNull();
+
+      const expiredToken = await sealRemoteAccessToken(fakeEnv, {
+        ...remoteSession,
+        expiresAt: fixedNow - 1000,
+      });
+      expect(await unsealRemoteAccessToken(fakeEnv, expiredToken)).toBeNull();
+
+      const ticket = await sealWebSocketTicket(fakeEnv, { session: remoteSession, use: "rpc" });
+      expect(ticket.ticket.startsWith(WS_TICKET_PREFIX)).toBe(true);
+      expect(ticket.expiresAt).toBeGreaterThan(fixedNow);
+
+      const encodeSession = Schema.encodeSync(Schema.toCodecJson(AuthSessionState));
+      const decodeSession = Schema.decodeUnknownSync(Schema.toCodecJson(AuthSessionState));
+      const sessionState = decodeSession(encodeSession(buildAuthSessionState(remoteSession)));
+      expect(sessionState.authenticated).toBe(true);
+      expect(sessionState.sessionMethod).toBe("bearer-access-token");
+      expect(sessionState.auth.sessionMethods).toContain("bearer-access-token");
+      expect(sessionState.auth.sessionMethods).toContain("dpop-access-token");
+      expect(sessionState.permissions).toEqual(["orchestration:read", "orchestration:operate"]);
+    } finally {
+      vi.useRealTimers();
     }
   });
 });

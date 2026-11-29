@@ -185,7 +185,7 @@ export const RPC_ROUTE_POLICY: Readonly<Record<AllT3RpcMethod, RpcRoutePolicy>> 
   [WS_METHODS.serverListTextGeneratorModels]: "hub",
   [WS_METHODS.serverPrepareTriage]: "thread",
   [WS_METHODS.serverSignalProcess]: "thread",
-  [WS_METHODS.subscribeAuthAccess]: "quiet_stream",
+  [WS_METHODS.subscribeAuthAccess]: "hub",
   [WS_METHODS.subscribeResourceTelemetry]: "thread_or_hub",
 
   // ── ACP Registry ────────────────────────────────────────────────────────
