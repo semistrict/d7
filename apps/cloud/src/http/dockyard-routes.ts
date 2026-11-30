@@ -9,6 +9,7 @@ import {
   type AppEnv,
 } from "../env.ts";
 import { listGitHubUserRepos, normalizeRepoFullName } from "../lib/github.ts";
+import { syncHotbedProjectsForOrg, syncSingleRepoToHotbed } from "../lib/hotbed-project-sync.ts";
 import { mintSandboxBrokerToken, resolveContainerBrokerOrigin } from "../lib/sandbox-broker.ts";
 import {
   clearSandboxSnapshotOnly,
@@ -74,6 +75,7 @@ export async function handleDockyardRoutes(
   const secure = isSecureRequest(request);
 
   if (pathname === "/api/dockyard/context" && method === "GET") {
+    await syncHotbedProjectsForOrg(env, session.orgId);
     const userRegistry = userRegistryStub(env);
     const orgRegistry = orgRegistryStub(env);
     const memberships = await userRegistry.listUserMemberships(session.userId);
@@ -304,6 +306,17 @@ export async function handleDockyardRoutes(
       title: body.title?.trim() || normalized.split("/")[1] || normalized,
       repoFullName: normalized,
       ...(body.defaultBranch ? { defaultBranch: body.defaultBranch } : {}),
+    });
+
+    await syncSingleRepoToHotbed(env, {
+      repoFullName: normalized,
+      defaultBranch: project.defaultBranch,
+      title: project.title,
+    }).catch((err) => {
+      console.warn(
+        `[dockyard/projects] Hotbed project sync warning for ${normalized}:`,
+        err instanceof Error ? err.message : String(err),
+      );
     });
 
     const brokerOrigin = resolveContainerBrokerOrigin(url.origin);

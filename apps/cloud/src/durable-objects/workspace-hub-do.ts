@@ -49,6 +49,7 @@ import {
   signHubUploadToken,
 } from "../lib/hub-attachments.ts";
 import { OPENCODE_CATALOG_VERSION } from "../lib/cloudflare-models.ts";
+import { syncHotbedProjectsForOrg } from "../lib/hotbed-project-sync.ts";
 import {
   buildCloudSourceControlDiscovery,
   fetchGitHubIssuesForProjects,
@@ -925,6 +926,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
   }
 
   private async buildShellSnapshot(orgId: string): Promise<Record<string, unknown>> {
+    await syncHotbedProjectsForOrg(this.env, orgId);
     const orgProjects = await orgStub(this.env, orgId).listProjects(false);
     // Capture sequence and thread rows synchronously after the async OrgDO call so they stay consistent.
     const meta = this.readMeta();
@@ -1999,7 +2001,8 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
     const projectBaseMatchesBackend = Boolean(
       project?.baseSnapshotId &&
       (backendKind === "hotbed"
-        ? project.baseSnapshotImage?.startsWith("hotbed:")
+        ? project.baseSnapshotImage?.startsWith("hotbed:") &&
+          project.baseSnapshotImage.split(":").length >= 3
         : !project.baseSnapshotImage?.startsWith("hotbed:")),
     );
     const usableProjectBaseId = projectBaseMatchesBackend

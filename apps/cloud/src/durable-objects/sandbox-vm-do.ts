@@ -122,6 +122,13 @@ const MIGRATIONS: ReadonlyArray<SqlMigration> = [
       `ALTER TABLE vm_state ADD COLUMN hotbed_node TEXT`,
     ],
   },
+  {
+    id: "006_hotbed_project",
+    statements: [
+      `ALTER TABLE vm_state ADD COLUMN hotbed_project TEXT`,
+      `ALTER TABLE vm_state ADD COLUMN hotbed_repo_dir TEXT`,
+    ],
+  },
 ];
 
 type VmStateRow = {
@@ -144,6 +151,8 @@ type VmStateRow = {
   hotbed_workspace_id: string | null;
   hotbed_server_cmd_id: string | null;
   hotbed_node: string | null;
+  hotbed_project: string | null;
+  hotbed_repo_dir: string | null;
   dirty: number;
   last_activity_at: number;
   last_saved_at: number;
@@ -153,6 +162,8 @@ type VmStateRow = {
 
 export interface SandboxPersistenceStatus {
   readonly backendKind: SandboxBackendKind;
+  readonly hotbedProject: string | null;
+  readonly hotbedRepoDir: string | null;
   readonly hotbedWorkspaceId: string | null;
   readonly hotbedNode: string | null;
   readonly running: boolean;
@@ -349,6 +360,10 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
     readonly snapshotImage: string;
     readonly daemonToken: string | null;
   } | null> | null = null;
+  private readonly cloneInFlight = new Map<
+    string,
+    Promise<{ readonly workspaceRoot: string; readonly cloned: boolean }>
+  >();
 
   constructor(ctx: DurableObjectState, env: AppEnv) {
     super(ctx, env);
@@ -634,6 +649,8 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
       hotbed_workspace_id: null,
       hotbed_server_cmd_id: null,
       hotbed_node: null,
+      hotbed_project: null,
+      hotbed_repo_dir: null,
       dirty: 0,
       last_activity_at: now,
       last_saved_at: 0,
@@ -662,6 +679,8 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
     readonly hotbedWorkspaceId?: string | null;
     readonly hotbedServerCmdId?: string | null;
     readonly hotbedNode?: string | null;
+    readonly hotbedProject?: string | null;
+    readonly hotbedRepoDir?: string | null;
     readonly dirty?: boolean;
     readonly lastActivityAt?: number;
     readonly lastSavedAt?: number;
@@ -690,6 +709,8 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
          hotbed_workspace_id = ?,
          hotbed_server_cmd_id = ?,
          hotbed_node = ?,
+         hotbed_project = ?,
+         hotbed_repo_dir = ?,
          dirty = ?,
          last_activity_at = ?,
          last_saved_at = ?,
@@ -729,6 +750,8 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
       patch.hotbedWorkspaceId !== undefined ? patch.hotbedWorkspaceId : prev.hotbed_workspace_id,
       patch.hotbedServerCmdId !== undefined ? patch.hotbedServerCmdId : prev.hotbed_server_cmd_id,
       patch.hotbedNode !== undefined ? patch.hotbedNode : prev.hotbed_node,
+      patch.hotbedProject !== undefined ? patch.hotbedProject : prev.hotbed_project,
+      patch.hotbedRepoDir !== undefined ? patch.hotbedRepoDir : prev.hotbed_repo_dir,
       patch.dirty !== undefined ? (patch.dirty ? 1 : 0) : prev.dirty,
       patch.lastActivityAt !== undefined ? patch.lastActivityAt : prev.last_activity_at,
       patch.lastSavedAt !== undefined ? patch.lastSavedAt : prev.last_saved_at,
@@ -737,9 +760,13 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
     );
   }
 
+  private activeHotbedProject(): string {
+    return this.readState().hotbed_project || this.hotbed!.config.project;
+  }
+
   private currentImageRef(): string {
     if (this.isHotbed()) {
-      return `hotbed:${this.hotbed!.config.project}:${this.hotbed!.config.arch ?? "any"}`;
+      return `hotbed:${this.activeHotbedProject()}:${this.hotbed!.config.arch ?? "any"}`;
     }
     const images = this.container?.images;
     const ref = images?.workspace;
@@ -751,7 +778,7 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
 
   private currentSnapshotKey(): string {
     if (this.isHotbed()) {
-      return `hotbed:${this.hotbed!.config.arch ?? "any"}`;
+      return `hotbed:${this.activeHotbedProject()}:${this.hotbed!.config.arch ?? "any"}`;
     }
     return `${this.currentImageRef()}#${CONTAINER_INSTANCE}`;
   }
@@ -833,9 +860,11 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
           : null;
     const isBaseFork = Boolean(candidateSnapshotId && candidateSnapshotId !== state.snapshot_id);
     const sessionId = state.hotbed_session_id || formatHotbedSessionId(this.ctx.id.toString());
+    const hotbedProject = this.activeHotbedProject();
 
     await hotbed.startSession({
       id: sessionId,
+      project: hotbedProject,
       t3codeThreadId: state.thread_id,
     });
 
@@ -1473,6 +1502,54 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
     ]);
   }
 
+  private async ensureHotbedRuntimeInstalled(launchCtx: DaemonLaunchContext): Promise<void> {
+    if (!this.isHotbed()) return;
+    const check = await this.runtimeExec(
+      [
+        "/bin/bash",
+        "-lc",
+        `command -v node >/dev/null 2>&1 && test -x ${shellSingleQuote(this.getT3Bin())}`,
+      ],
+      { timeoutMs: 15_000 },
+    );
+    if (check.exitCode === 0) return;
+
+    const brokerBase = launchCtx.brokerOrigin.replace(/\/+$/, "");
+    const bootstrapStart = performance.now();
+    const res = await this.runtimeExec(
+      [
+        "/bin/bash",
+        "-lc",
+        [
+          "set -euo pipefail",
+          'curl -fsSL -H "Authorization: Bearer $DOCKYARD_BROKER_TOKEN" "$DOCKYARD_BROKER_URL/_sandbox-broker/runtime-assets/provision.sh" -o /tmp/dockyard-provision.sh',
+          'curl -fsSL -H "Authorization: Bearer $DOCKYARD_BROKER_TOKEN" "$DOCKYARD_BROKER_URL/_sandbox-broker/runtime-assets/t3-server.tar.gz" -o /tmp/dockyard-t3-server.tar.gz',
+          'curl -fsSL -H "Authorization: Bearer $DOCKYARD_BROKER_TOKEN" "$DOCKYARD_BROKER_URL/_sandbox-broker/runtime-assets/git-credential-dockyard.sh" -o /tmp/git-credential-dockyard.sh',
+          'curl -fsSL -H "Authorization: Bearer $DOCKYARD_BROKER_TOKEN" "$DOCKYARD_BROKER_URL/_sandbox-broker/runtime-assets/gh-shim.mjs" -o /tmp/gh-shim.mjs',
+          "sudo bash /tmp/dockyard-provision.sh",
+        ].join(" && "),
+      ],
+      {
+        env: {
+          DOCKYARD_BROKER_URL: brokerBase,
+          DOCKYARD_BROKER_TOKEN: launchCtx.brokerToken,
+        },
+        timeoutMs: 300_000,
+      },
+    );
+    this.recordPerfEvent(
+      "hotbed.runtime_bootstrap",
+      performance.now() - bootstrapStart,
+      res.exitCode === 0,
+      res.exitCode === 0 ? this.activeHotbedProject() : res.stderr.slice(0, 200),
+    );
+    if (res.exitCode !== 0) {
+      throw new Error(
+        `Failed to bootstrap Dockyard runtime inside Hotbed project ${this.activeHotbedProject()}: ${res.stderr.trim().slice(-500)}`,
+      );
+    }
+  }
+
   private async ensureDaemonRunningInternal(
     launchCtx: DaemonLaunchContext,
     forceRestart = false,
@@ -1480,6 +1557,7 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
     this.busy++;
     try {
       await this.ensureRunningUnlocked();
+      await this.ensureHotbedRuntimeInstalled(launchCtx);
       this.lastLaunchCtx = launchCtx;
 
       const alreadyUp = await this.isDaemonReachable();
@@ -2261,6 +2339,36 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
     });
   }
 
+  private async linkHotbedRepoDirIfPresent(targetDir: string): Promise<boolean> {
+    if (!this.isHotbed()) return false;
+    const repoDir = this.readState().hotbed_repo_dir;
+    if (!repoDir || repoDir === targetDir) return false;
+    const check = await this.runtimeExec(["test", "-d", `${repoDir}/.git`], { timeoutMs: 10_000 });
+    if (check.exitCode !== 0) return false;
+    await this.clearNonGitWorkspaceDir(targetDir);
+    const linkOut = await this.runtimeExec(
+      [
+        "/bin/bash",
+        "-lc",
+        `mkdir -p "$(dirname ${shellSingleQuote(targetDir)})" && ln -sfn ${shellSingleQuote(repoDir)} ${shellSingleQuote(targetDir)}`,
+      ],
+      { timeoutMs: 10_000 },
+    );
+    return linkOut.exitCode === 0;
+  }
+
+  private async clearNonGitWorkspaceDir(targetDir: string): Promise<void> {
+    if (!isBackupableWorkspaceDir(targetDir)) return;
+    await this.runtimeExec(
+      [
+        "/bin/bash",
+        "-lc",
+        `if [ -e ${shellSingleQuote(targetDir)} ] && [ ! -d ${shellSingleQuote(`${targetDir}/.git`)} ]; then rm -rf ${shellSingleQuote(targetDir)}; fi`,
+      ],
+      { timeoutMs: 15_000 },
+    ).catch(() => {});
+  }
+
   async cloneAndRegisterRepo(input: {
     readonly orgId: string;
     readonly userId: string;
@@ -2273,96 +2381,121 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
     readonly brokerToken: string;
     readonly registerProject?: boolean;
   }): Promise<{ readonly workspaceRoot: string; readonly cloned: boolean }> {
-    await this.ensureDaemonRunning({
-      orgId: input.orgId,
-      userId: input.userId,
-      brokerOrigin: input.brokerOrigin,
-      brokerToken: input.brokerToken,
-    });
-
     const targetDir = input.workspaceRoot;
-    this.busy++;
-    this.touchActivity(true, targetDir);
-    try {
-      const hasGit =
-        (await this.runtimeExec(["test", "-d", `${targetDir}/.git`], { timeoutMs: 10_000 }))
-          .exitCode === 0;
-      let cloned = false;
+    const inflight = this.cloneInFlight.get(targetDir);
+    if (inflight) {
+      return inflight;
+    }
 
-      if (!hasGit) {
-        const gitEnv: Record<string, string> = {
-          ...this.getBaseExecEnv(),
-          GIT_TERMINAL_PROMPT: "0",
-          DOCKYARD_BROKER_URL: input.brokerOrigin,
-          DOCKYARD_BROKER_TOKEN: input.brokerToken,
-        };
-        if (input.githubToken) {
-          const authB64 = btoa(`x-access-token:${input.githubToken}`);
-          gitEnv.GIT_CONFIG_COUNT = "1";
-          gitEnv.GIT_CONFIG_KEY_0 = "http.https://github.com/.extraheader";
-          gitEnv.GIT_CONFIG_VALUE_0 = `AUTHORIZATION: basic ${authB64}`;
+    const work = (async (): Promise<{
+      readonly workspaceRoot: string;
+      readonly cloned: boolean;
+    }> => {
+      await this.ensureDaemonRunning({
+        orgId: input.orgId,
+        userId: input.userId,
+        brokerOrigin: input.brokerOrigin,
+        brokerToken: input.brokerToken,
+      });
+
+      this.busy++;
+      this.touchActivity(true, targetDir);
+      try {
+        let hasGit =
+          (await this.runtimeExec(["test", "-d", `${targetDir}/.git`], { timeoutMs: 10_000 }))
+            .exitCode === 0;
+        let cloned = false;
+
+        if (!hasGit && (await this.linkHotbedRepoDirIfPresent(targetDir))) {
+          hasGit = true;
         }
-        const cloneOut = await this.runtimeExec(
-          [
-            "git",
-            "clone",
-            "--depth=50",
-            "--branch",
-            input.defaultBranch,
-            `https://github.com/${input.repoFullName}.git`,
-            targetDir,
-          ],
-          { env: gitEnv, timeoutMs: 120_000 },
-        );
-        if (cloneOut.exitCode !== 0) {
-          const retryOut = await this.runtimeExec(
+
+        if (!hasGit) {
+          await this.clearNonGitWorkspaceDir(targetDir);
+          const gitEnv: Record<string, string> = {
+            ...this.getBaseExecEnv(),
+            GIT_TERMINAL_PROMPT: "0",
+            DOCKYARD_BROKER_URL: input.brokerOrigin,
+            DOCKYARD_BROKER_TOKEN: input.brokerToken,
+          };
+          if (input.githubToken) {
+            const authB64 = btoa(`x-access-token:${input.githubToken}`);
+            gitEnv.GIT_CONFIG_COUNT = "1";
+            gitEnv.GIT_CONFIG_KEY_0 = "http.https://github.com/.extraheader";
+            gitEnv.GIT_CONFIG_VALUE_0 = `AUTHORIZATION: basic ${authB64}`;
+          }
+          const cloneOut = await this.runtimeExec(
             [
               "git",
               "clone",
               "--depth=50",
+              "--branch",
+              input.defaultBranch,
               `https://github.com/${input.repoFullName}.git`,
               targetDir,
             ],
             { env: gitEnv, timeoutMs: 120_000 },
           );
-          if (retryOut.exitCode !== 0) {
-            throw new Error(
-              `git clone ${input.repoFullName} failed (${retryOut.exitCode}): ${retryOut.stderr.trim()}`,
+          if (cloneOut.exitCode !== 0) {
+            await this.clearNonGitWorkspaceDir(targetDir);
+            const retryOut = await this.runtimeExec(
+              [
+                "git",
+                "clone",
+                "--depth=50",
+                `https://github.com/${input.repoFullName}.git`,
+                targetDir,
+              ],
+              { env: gitEnv, timeoutMs: 120_000 },
             );
+            if (retryOut.exitCode !== 0) {
+              throw new Error(
+                `git clone ${input.repoFullName} failed (${retryOut.exitCode}): ${retryOut.stderr.trim()}`,
+              );
+            }
+          }
+          cloned = true;
+        }
+
+        if (input.registerProject !== false) {
+          // Register the cloned folder as a real T3 Code project in the running daemon
+          const addOut = await this.runtimeExec(
+            [
+              "node",
+              this.getT3Bin(),
+              "project",
+              "add",
+              targetDir,
+              "--title",
+              input.title,
+              "--base-dir",
+              T3_BASE_DIR,
+            ],
+            { env: this.getBaseExecEnv(), timeoutMs: 20_000 },
+          );
+          if (addOut.exitCode !== 0) {
+            const stderr = addOut.stderr.trim();
+            // Ignore "already exists" errors when re-adding an existing repo
+            if (!/already exists/i.test(stderr)) {
+              console.warn(`[SandboxVmDO] t3 project add warning (${addOut.exitCode}):`, stderr);
+            }
           }
         }
-        cloned = true;
-      }
 
-      if (input.registerProject !== false) {
-        // Register the cloned folder as a real T3 Code project in the running daemon
-        const addOut = await this.runtimeExec(
-          [
-            "node",
-            this.getT3Bin(),
-            "project",
-            "add",
-            targetDir,
-            "--title",
-            input.title,
-            "--base-dir",
-            T3_BASE_DIR,
-          ],
-          { env: this.getBaseExecEnv(), timeoutMs: 20_000 },
-        );
-        if (addOut.exitCode !== 0) {
-          const stderr = addOut.stderr.trim();
-          // Ignore "already exists" errors when re-adding an existing repo
-          if (!/already exists/i.test(stderr)) {
-            console.warn(`[SandboxVmDO] t3 project add warning (${addOut.exitCode}):`, stderr);
-          }
-        }
+        return { workspaceRoot: targetDir, cloned };
+      } finally {
+        this.busy--;
+        this.touchActivity(true, targetDir);
       }
+    })();
 
-      return { workspaceRoot: targetDir, cloned };
+    this.cloneInFlight.set(targetDir, work);
+    try {
+      return await work;
     } finally {
-      this.busy--;
-      this.touchActivity(true, targetDir);
+      if (this.cloneInFlight.get(targetDir) === work) {
+        this.cloneInFlight.delete(targetDir);
+      }
     }
   }
 
@@ -2404,10 +2537,28 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
     readonly brokerToken: string;
   }): Promise<{ readonly ready: boolean; readonly restoredFrom: string | null }> {
     const prev = this.readState();
+    let resolvedHotbedProject = prev.hotbed_project;
+    let resolvedHotbedRepoDir = prev.hotbed_repo_dir;
+    if (
+      this.isHotbed() &&
+      input.repoFullName &&
+      (!resolvedHotbedProject || !resolvedHotbedRepoDir)
+    ) {
+      const resolved = await this.hotbed!.ensureRepoProject({
+        repoFullName: input.repoFullName,
+        defaultBranch: input.defaultBranch ?? null,
+        preferredName: input.projectTitle ?? null,
+      });
+      resolvedHotbedProject = resolved.projectName;
+      resolvedHotbedRepoDir = resolved.repoDir;
+    }
+
     this.updateState({
       threadId: input.threadId,
       environmentId: input.environmentId,
       prewarmedOnly: input.prewarmedOnly ?? false,
+      ...(resolvedHotbedProject ? { hotbedProject: resolvedHotbedProject } : {}),
+      ...(resolvedHotbedRepoDir ? { hotbedRepoDir: resolvedHotbedRepoDir } : {}),
       ...(input.baseSnapshotId && !prev.snapshot_id
         ? {
             baseSnapshotId: input.baseSnapshotId,
@@ -2435,26 +2586,18 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
     if (!input.skipProjectBootstrap) {
       // If we didn't inherit the repo from a base snapshot, clone it now into this thread's sandbox.
       if (input.repoFullName && input.workspaceRoot) {
-        const hasGit =
-          (
-            await this.runtimeExec(["test", "-d", `${input.workspaceRoot}/.git`], {
-              timeoutMs: 10_000,
-            })
-          ).exitCode === 0;
-        if (!hasGit) {
-          await this.cloneAndRegisterRepo({
-            orgId: input.orgId,
-            userId: input.userId,
-            repoFullName: input.repoFullName,
-            title: input.projectTitle ?? input.repoFullName.split("/")[1] ?? input.repoFullName,
-            defaultBranch: input.defaultBranch ?? "main",
-            workspaceRoot: input.workspaceRoot,
-            githubToken: input.githubToken ?? null,
-            brokerOrigin: input.brokerOrigin,
-            brokerToken: input.brokerToken,
-            registerProject: false,
-          });
-        }
+        await this.cloneAndRegisterRepo({
+          orgId: input.orgId,
+          userId: input.userId,
+          repoFullName: input.repoFullName,
+          title: input.projectTitle ?? input.repoFullName.split("/")[1] ?? input.repoFullName,
+          defaultBranch: input.defaultBranch ?? "main",
+          workspaceRoot: input.workspaceRoot,
+          githubToken: input.githubToken ?? null,
+          brokerOrigin: input.brokerOrigin,
+          brokerToken: input.brokerToken,
+          registerProject: false,
+        });
       }
 
       // Ensure the exact OrgDO projectId exists inside this thread's `t3 serve` instance.
@@ -2769,7 +2912,23 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
       this.busy++;
       try {
         const prevSnapshotId = this.readState().snapshot_id;
-        this.updateState({ environmentId: input.environmentId, workspaceDir: input.workspaceRoot });
+        let resolvedHotbedProject: string | null = null;
+        let resolvedHotbedRepoDir: string | null = null;
+        if (this.isHotbed() && input.repoFullName) {
+          const resolved = await this.hotbed!.ensureRepoProject({
+            repoFullName: input.repoFullName,
+            defaultBranch: input.defaultBranch,
+            preferredName: input.title,
+          });
+          resolvedHotbedProject = resolved.projectName;
+          resolvedHotbedRepoDir = resolved.repoDir;
+        }
+        this.updateState({
+          environmentId: input.environmentId,
+          workspaceDir: input.workspaceRoot,
+          ...(resolvedHotbedProject ? { hotbedProject: resolvedHotbedProject } : {}),
+          ...(resolvedHotbedRepoDir ? { hotbedRepoDir: resolvedHotbedRepoDir } : {}),
+        });
         await this.ensureRunningUnlocked();
         const token = await this.ensureDaemonRunningInternal(
           {
@@ -2783,12 +2942,15 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
           false,
         );
 
-        const hasGit =
+        let hasGit =
           (
             await this.runtimeExec(["test", "-d", `${input.workspaceRoot}/.git`], {
               timeoutMs: 10_000,
             })
           ).exitCode === 0;
+        if (!hasGit && (await this.linkHotbedRepoDirIfPresent(input.workspaceRoot))) {
+          hasGit = true;
+        }
         const gitEnv: Record<string, string> = {
           ...this.getBaseExecEnv(),
           GIT_TERMINAL_PROMPT: "0",
@@ -2803,6 +2965,7 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
         }
 
         if (!hasGit) {
+          await this.clearNonGitWorkspaceDir(input.workspaceRoot);
           const cloneOut = await this.runtimeExec(
             [
               "git",
@@ -2816,6 +2979,7 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
             { env: gitEnv, timeoutMs: 120_000 },
           );
           if (cloneOut.exitCode !== 0) {
+            await this.clearNonGitWorkspaceDir(input.workspaceRoot);
             const retryOut = await this.runtimeExec(
               [
                 "git",
@@ -3089,6 +3253,8 @@ console.log(JSON.stringify({
     const daemonReady = await this.isDaemonReachable();
     return {
       backendKind: this.backendKind,
+      hotbedProject: state.hotbed_project,
+      hotbedRepoDir: state.hotbed_repo_dir,
       hotbedWorkspaceId: state.hotbed_workspace_id,
       hotbedNode: state.hotbed_node,
       running: this.isVmRunning(),

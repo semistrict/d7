@@ -80,16 +80,17 @@ if [ -n "$T3_TARBALL" ]; then
   node /opt/t3-server/dist/bin.mjs --version
 fi
 
-# Dockyard zero-disk-secret bridge shims
+# Dockyard zero-disk-secret bridge shims (preserve Hotbed's native /usr/bin/gh if present)
 if [ -f /tmp/git-credential-dockyard.sh ]; then
   install -m 0755 /tmp/git-credential-dockyard.sh /usr/local/bin/git-credential-dockyard
 fi
-if [ -f /tmp/gh-shim.mjs ]; then
+if [ -f /tmp/gh-shim.mjs ] && [ ! -x /usr/bin/gh ]; then
   install -m 0755 /tmp/gh-shim.mjs /usr/local/bin/gh
 fi
 
-# Dockyard zero-disk-secret git credential helper config
-cat >/etc/gitconfig <<'EOF'
+# Dockyard zero-disk-secret git credential helper config (don't clobber Hotbed's own helper)
+if [ ! -f /etc/gitconfig ] || ! grep -q "helper" /etc/gitconfig 2>/dev/null; then
+  cat >/etc/gitconfig <<'EOF'
 [credential]
 	helper =
 [credential "https://github.com"]
@@ -98,6 +99,9 @@ cat >/etc/gitconfig <<'EOF'
 [safe]
 	directory = *
 EOF
+elif ! grep -q "directory = \*" /etc/gitconfig 2>/dev/null; then
+  printf '\n[safe]\n\tdirectory = *\n' >>/etc/gitconfig
+fi
 
 # Workspace & Dockyard state dirs owned by the Hotbed build user
 HOTBED_USER="${HOTBED_USER:-hotbed}"

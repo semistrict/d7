@@ -274,6 +274,35 @@ export async function handleSandboxBrokerRoutes(
 
   const method = request.method.toUpperCase();
 
+  // GET /_sandbox-broker/runtime-assets/<name> — serves staged Dockyard runtime bundle from R2
+  // so any Hotbed project VM can bootstrap /opt/t3-server + CLIs on first boot if not baked in.
+  if (url.pathname.startsWith("/_sandbox-broker/runtime-assets/") && method === "GET") {
+    const assetName = url.pathname.slice("/_sandbox-broker/runtime-assets/".length);
+    const allowedAssets = new Set([
+      "t3-server.tar.gz",
+      "provision.sh",
+      "git-credential-dockyard.sh",
+      "gh-shim.mjs",
+    ]);
+    if (!allowedAssets.has(assetName)) {
+      return json({ error: "Unknown runtime asset" }, 404);
+    }
+    const obj = await env.BACKUPS.get(`system/hotbed-runtime/${assetName}`);
+    if (!obj) {
+      return json({ error: `Runtime asset ${assetName} is not uploaded to R2 yet.` }, 404);
+    }
+    const headers = new Headers();
+    obj.writeHttpMetadata(headers);
+    headers.set("Cache-Control", "no-store");
+    if (!headers.has("Content-Type")) {
+      headers.set(
+        "Content-Type",
+        assetName.endsWith(".tar.gz") ? "application/gzip" : "text/plain; charset=utf-8",
+      );
+    }
+    return new Response(obj.body, { status: 200, headers });
+  }
+
   // POST /_sandbox-broker/git-credential — serves git-credential(1) protocol
   if (url.pathname === "/_sandbox-broker/git-credential" && method === "POST") {
     const body = await request.text();

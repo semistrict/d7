@@ -5,6 +5,7 @@ import {
   HotbedApiError,
   HotbedClient,
   isHotbedWorkspaceLive,
+  parseGitHubRepoFromHotbed,
   resolveHotbedConfig,
   type FetchLike,
 } from "./hotbed-client.ts";
@@ -299,5 +300,73 @@ describe("Sandbox backend config and Hotbed client", () => {
     await expect(client.releaseWorkspace("ws-gone")).resolves.toBeUndefined();
     await expect(client.endSession("dy7-gone")).resolves.toBeUndefined();
     await expect(client.ensureProject()).rejects.toBeInstanceOf(HotbedApiError);
+  });
+
+  it("maps GitHub repos 1:1 to Hotbed projects and registers missing repo entries", async () => {
+    expect(parseGitHubRepoFromHotbed("github.com/semistrict/d7")).toBe("semistrict/d7");
+    expect(parseGitHubRepoFromHotbed("https://github.com/semistrict/hotbed.git")).toBe(
+      "semistrict/hotbed",
+    );
+    expect(parseGitHubRepoFromHotbed("git@github.com:fzakaria/rewindvm.git")).toBe(
+      "fzakaria/rewindvm",
+    );
+    expect(parseGitHubRepoFromHotbed("not-a-repo")).toBeNull();
+
+    const putRepoCalls: Array<Record<string, unknown>> = [];
+    const mockFetch: FetchLike = async (input, init) => {
+      const req = input instanceof Request ? input : new Request(input, init);
+      const path = new URL(req.url).pathname;
+      const body = JSON.parse(await req.text()) as Record<string, unknown>;
+      if (path === "/hotbed.v1.ClusterService/ListProjects") {
+        return jsonResponse({
+          projects: [
+            { name: "hotbed", repos: ["github.com/semistrict/hotbed"] },
+            { name: "d7", repos: ["github.com/semistrict/d7"] },
+          ],
+        });
+      }
+      if (path === "/hotbed.v1.ClusterService/ListRepos") {
+        return jsonResponse({
+          repos: [{ id: "hotbed", url: "https://github.com/semistrict/hotbed.git", branch: "" }],
+        });
+      }
+      if (path === "/hotbed.v1.ClusterService/PutRepo") {
+        putRepoCalls.push(body);
+        const repo = body.repo as { id: string; url: string; branch?: string };
+        return jsonResponse(repo);
+      }
+      return jsonResponse({ code: "not_found", message: path }, 404);
+    };
+
+    const client = new HotbedClient(
+      { baseUrl: "https://hotbed.test", token: "hbu_tok", project: "dockyard7" },
+      mockFetch,
+    );
+
+    // Existing project + repo reused without PutRepo
+    const existing = await client.ensureRepoProject({ repoFullName: "semistrict/hotbed" });
+    expect(existing).toEqual({
+      projectName: "hotbed",
+      repoId: "hotbed",
+      repoDir: "/work/hotbed",
+    });
+    expect(putRepoCalls).toHaveLength(0);
+
+    // Existing project missing repo registration -> registers repo in project `d7`
+    const missingRepo = await client.ensureRepoProject({
+      repoFullName: "semistrict/d7",
+      defaultBranch: "main",
+    });
+    expect(missingRepo).toEqual({
+      projectName: "d7",
+      repoId: "d7",
+      repoDir: "/work/d7",
+    });
+    expect(putRepoCalls).toEqual([
+      {
+        repo: { id: "d7", url: "https://github.com/semistrict/d7.git", branch: "main" },
+        project: "d7",
+      },
+    ]);
   });
 });

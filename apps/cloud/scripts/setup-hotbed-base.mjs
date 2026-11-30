@@ -12,6 +12,8 @@ const args = new Set(process.argv.slice(2));
 const skipBuild = args.has("--skip-build");
 const fresh = args.has("--fresh");
 const verifyOnly = args.has("--verify-only");
+const uploadR2Only = args.has("--upload-r2-only");
+const skipR2 = args.has("--skip-r2");
 const runVerify = verifyOnly || args.has("--verify");
 
 function loadDevVars(filePath) {
@@ -159,10 +161,7 @@ async function execAndWait(workspaceId, argsList, { timeoutMs = 600_000, env = {
   return { id: started.id, exitCode, output };
 }
 
-async function buildAndCaptureBase() {
-  console.log(`[setup-hotbed] Target: ${hotbedUrl} project=${project} arch=${arch}`);
-
-  // 1. Stage headless T3 server bundle
+function stageAndPackServer() {
   const stageArgs = [NodePath.join(cloudDir, "scripts/stage-t3-server.mjs")];
   if (skipBuild) stageArgs.push("--skip-build");
   const stageRes = NodeChildProcess.spawnSync(process.execPath, stageArgs, {
@@ -171,7 +170,6 @@ async function buildAndCaptureBase() {
   });
   if (stageRes.status !== 0) process.exit(stageRes.status ?? 1);
 
-  // 2. Pack .t3-server-stage into a clean tar.gz (without macOS extended attributes)
   const tmpTar = NodePath.join(
     NodeOS.tmpdir(),
     `dockyard-t3-server-${NodeCrypto.randomUUID().slice(0, 8)}.tar.gz`,
@@ -185,12 +183,66 @@ async function buildAndCaptureBase() {
     },
   );
   if (tarRes.status !== 0) process.exit(tarRes.status ?? 1);
+  return tmpTar;
+}
 
+function uploadRuntimeAssetsToR2(tarPath) {
+  const bucket = process.env.DOCKYARD_R2_BUCKET || "dockyard7-backups";
+  const uploads = [
+    ["t3-server.tar.gz", tarPath, "application/gzip"],
+    ["provision.sh", NodePath.join(cloudDir, "hotbed/provision.sh"), "text/plain; charset=utf-8"],
+    [
+      "git-credential-dockyard.sh",
+      NodePath.join(cloudDir, "sandbox-bridge/git-credential-dockyard.sh"),
+      "text/plain; charset=utf-8",
+    ],
+    [
+      "gh-shim.mjs",
+      NodePath.join(cloudDir, "sandbox-bridge/gh-shim.mjs"),
+      "text/plain; charset=utf-8",
+    ],
+  ];
+  console.log(`[setup-hotbed] Uploading runtime assets to R2 bucket ${bucket}...`);
+  for (const [name, filePath, contentType] of uploads) {
+    const res = NodeChildProcess.spawnSync(
+      "npx",
+      [
+        "cf",
+        "r2",
+        "objects",
+        "put",
+        `system/hotbed-runtime/${name}`,
+        "--bucket-name",
+        bucket,
+        "--content-type",
+        contentType,
+        "--file",
+        filePath,
+      ],
+      { cwd: cloudDir, stdio: "inherit" },
+    );
+    if (res.status !== 0) {
+      throw new Error(`Failed uploading system/hotbed-runtime/${name} to R2`);
+    }
+  }
+}
+
+async function buildAndCaptureBase() {
+  console.log(`[setup-hotbed] Target: ${hotbedUrl} project=${project} arch=${arch}`);
+
+  const tmpTar = stageAndPackServer();
   const tarBytes = NodeFS.readFileSync(tmpTar);
-  NodeFS.unlinkSync(tmpTar);
   console.log(
     `[setup-hotbed] Packed staged t3-server (${(tarBytes.byteLength / (1024 * 1024)).toFixed(2)} MiB)`,
   );
+  try {
+    if (!skipR2) {
+      uploadRuntimeAssetsToR2(tmpTar);
+    }
+  } finally {
+    NodeFS.unlinkSync(tmpTar);
+  }
+  if (uploadR2Only) return;
 
   // 3. Ensure 0-repo project exists
   await rpc("/hotbed.v1.ClusterService/AddProject", { name: project, repos: [] });

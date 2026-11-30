@@ -9,6 +9,45 @@ export interface HotbedConfig {
   readonly vmMemoryBytes?: number;
 }
 
+export interface HotbedProjectInfo {
+  readonly name: string;
+  readonly repos?: ReadonlyArray<string>;
+}
+
+export interface HotbedRepoInfo {
+  readonly id: string;
+  readonly url: string;
+  readonly branch?: string;
+}
+
+export interface ResolvedHotbedRepoProject {
+  readonly projectName: string;
+  readonly repoId: string;
+  readonly repoDir: string;
+}
+
+export function canonicalHotbedRepo(repoFullName: string): string {
+  return `github.com/${repoFullName.trim().replace(/^\/+|\/+$/g, "")}`;
+}
+
+export function parseGitHubRepoFromHotbed(raw: string): string | null {
+  const trimmed = raw.trim().replace(/\.git$/i, "");
+  const m =
+    /^(?:https?:\/\/|ssh:\/\/git@|git@)?github\.com[:/]([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)$/i.exec(
+      trimmed,
+    );
+  return m?.[1] ?? null;
+}
+
+export function sanitizeHotbedSlug(raw: string): string {
+  const cleaned = raw
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9-]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+  return cleaned || "workspace";
+}
+
 export interface HotbedWorkspace {
   readonly id: string;
   readonly nodeId?: string;
@@ -240,13 +279,107 @@ export class HotbedClient {
     });
   }
 
+  async listProjects(): Promise<ReadonlyArray<HotbedProjectInfo>> {
+    const res = await this.rpc<{ readonly projects?: ReadonlyArray<HotbedProjectInfo> }>(
+      "/hotbed.v1.ClusterService/ListProjects",
+      {},
+    );
+    return res.projects ?? [];
+  }
+
+  async listRepos(): Promise<ReadonlyArray<HotbedRepoInfo>> {
+    const res = await this.rpc<{ readonly repos?: ReadonlyArray<HotbedRepoInfo> }>(
+      "/hotbed.v1.ClusterService/ListRepos",
+      {},
+    );
+    return res.repos ?? [];
+  }
+
+  async putRepo(input: {
+    readonly id: string;
+    readonly url: string;
+    readonly branch?: string;
+    readonly project?: string;
+  }): Promise<HotbedRepoInfo> {
+    return this.rpc<HotbedRepoInfo>("/hotbed.v1.ClusterService/PutRepo", {
+      repo: {
+        id: input.id,
+        url: input.url,
+        ...(input.branch ? { branch: input.branch } : {}),
+      },
+      ...(input.project ? { project: input.project } : {}),
+    });
+  }
+
+  /**
+   * Resolves (or creates) the Hotbed project + registered repo for a GitHub repository
+   * so Dockyard 7 threads reuse Hotbed's warm per-project bases and `/work/<repoId>` checkouts.
+   */
+  async ensureRepoProject(input: {
+    readonly repoFullName: string;
+    readonly defaultBranch?: string | null;
+    readonly preferredName?: string | null;
+  }): Promise<ResolvedHotbedRepoProject> {
+    const normalized = input.repoFullName.trim().replace(/^\/+|\/+$/g, "");
+    const canonical = canonicalHotbedRepo(normalized);
+    const canonicalLower = canonical.toLowerCase();
+    const repoUrl = `https://${canonical}.git`;
+    const [owner = "", repoShort = ""] = normalized.split("/");
+
+    const [projects, repos] = await Promise.all([this.listProjects(), this.listRepos()]);
+
+    const matchedProject = projects.find((p) =>
+      (p.repos ?? []).some((r) => {
+        const parsed = parseGitHubRepoFromHotbed(r);
+        return parsed ? `github.com/${parsed}`.toLowerCase() === canonicalLower : false;
+      }),
+    );
+
+    let matchedRepo = repos.find((r) => {
+      const parsed = parseGitHubRepoFromHotbed(r.url);
+      return parsed ? `github.com/${parsed}`.toLowerCase() === canonicalLower : false;
+    });
+
+    const usedProjectNames = new Set(projects.map((p) => p.name.toLowerCase()));
+    const baseName = sanitizeHotbedSlug(input.preferredName || repoShort || normalized);
+    const fallbackName = sanitizeHotbedSlug(`${owner}-${repoShort}`);
+    const targetProjectName =
+      matchedProject?.name ?? (usedProjectNames.has(baseName) ? fallbackName : baseName);
+
+    if (!matchedRepo) {
+      const usedRepoIds = new Set(repos.map((r) => r.id.toLowerCase()));
+      const baseRepoId = sanitizeHotbedSlug(repoShort || normalized);
+      const repoId = usedRepoIds.has(baseRepoId) ? fallbackName : baseRepoId;
+      matchedRepo = await this.putRepo({
+        id: repoId,
+        url: repoUrl,
+        ...(input.defaultBranch ? { branch: input.defaultBranch } : {}),
+        project: targetProjectName,
+      });
+    } else if (!matchedProject) {
+      await this.rpc("/hotbed.v1.ClusterService/AddProject", {
+        name: targetProjectName,
+        repos: [canonical],
+      });
+    }
+
+    const repoId = matchedRepo.id;
+    return {
+      projectName: targetProjectName,
+      repoId,
+      repoDir: `/work/${repoId}`,
+    };
+  }
+
   async startSession(input: {
     readonly id: string;
     readonly project?: string;
     readonly t3codeThreadId?: string | null;
   }): Promise<{ readonly id: string; readonly project: string }> {
     const project = input.project ?? this.config.project;
-    await this.ensureProject(project);
+    if (project === this.config.project) {
+      await this.ensureProject(project);
+    }
     return this.rpc("/hotbed.v1.SessionService/StartSession", {
       id: input.id,
       agent: "dockyard7",
