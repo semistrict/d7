@@ -276,11 +276,29 @@ textarea,
 
 /* Keep composer surface crisp and architectural */
 [data-slot="composer-surface"],
+[data-slot="composer-shell"],
+[data-slot="composer-shell"]::before,
+[data-slot="composer-host"],
+[data-slot="composer-host"]::before,
+[data-chat-composer-main-surface="true"],
+[data-chat-composer-surface="true"],
+[data-composer-banner-surface="detached"]::before,
 form[data-composer-form],
 [class*="rounded-2xl"],
 [class*="rounded-3xl"] {
   border-radius: 4px !important;
   box-shadow: none !important;
+}
+
+[data-composer-banner-surface="attached"]::before {
+  border-radius: 4px 4px 0 0 !important;
+  box-shadow: none !important;
+}
+
+[data-slot="composer-banner-attachment"]
+  + [data-slot="composer-banner-attachment"]
+  [data-composer-banner-surface="attached"]::before {
+  border-radius: 0 !important;
 }
 `;
 
