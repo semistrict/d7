@@ -4,8 +4,12 @@ import {
   formatHotbedSessionId,
   HotbedApiError,
   HotbedClient,
+  isHotbedProxyUnavailableStatus,
   isHotbedWorkspaceLive,
+  isHotbedWorkspaceUnavailableError,
   parseGitHubRepoFromHotbed,
+  parseHotbedSessionProjectMismatch,
+  parseHotbedSnapshotKey,
   resolveHotbedConfig,
   type FetchLike,
 } from "./hotbed-client.ts";
@@ -368,5 +372,71 @@ describe("Sandbox backend config and Hotbed client", () => {
         project: "d7",
       },
     ]);
+  });
+
+  it("scopes Hotbed session IDs by project and classifies project-mismatch / offline-worker errors", () => {
+    const re = /^[a-z][a-z0-9]*(-[a-z0-9]+)+$/;
+    const legacy = formatHotbedSessionId("9e95b5866a112284137c71de");
+    const d7Scoped = formatHotbedSessionId("9e95b5866a112284137c71de", "d7");
+    const hotbedScoped = formatHotbedSessionId("9e95b5866a112284137c71de", "hotbed");
+    expect(legacy).toMatch(re);
+    expect(d7Scoped).toMatch(re);
+    expect(hotbedScoped).toMatch(re);
+    expect(d7Scoped).not.toBe(legacy);
+    expect(d7Scoped).not.toBe(hotbedScoped);
+    expect(d7Scoped.length).toBeLessThanOrEqual(48);
+
+    expect(parseHotbedSnapshotKey("hotbed:dockyard7:amd64")).toEqual({
+      project: "dockyard7",
+      arch: "amd64",
+    });
+    expect(parseHotbedSnapshotKey("hotbed:d7:any")).toEqual({ project: "d7", arch: "any" });
+    expect(parseHotbedSnapshotKey("registry.cf/img#standard-4")).toBeNull();
+    expect(parseHotbedSnapshotKey(null)).toBeNull();
+
+    const mismatchErr = new HotbedApiError(
+      "/hotbed.v1.SessionService/StartSession",
+      409,
+      "already_exists",
+      "session dy7-9e95b5866a112284137c71de-9c82db6429198e50 works on project dockyard7, not d7",
+    );
+    expect(parseHotbedSessionProjectMismatch(mismatchErr)).toEqual({
+      existingProject: "dockyard7",
+      requestedProject: "d7",
+    });
+    expect(
+      parseHotbedSessionProjectMismatch(
+        new HotbedApiError("/hotbed.v1.SessionService/StartSession", 500, "internal", "boom"),
+      ),
+    ).toBeNull();
+
+    const offlineErr = new HotbedApiError(
+      "/hotbed.v1.WorkspaceService/RunCommand",
+      503,
+      "unavailable",
+      "vultr-ams-9926 is offline",
+    );
+    expect(isHotbedWorkspaceUnavailableError(offlineErr)).toBe(true);
+    expect(
+      isHotbedWorkspaceUnavailableError(
+        new HotbedApiError("/hotbed.v1.WorkspaceService/RunCommand", 404, "not_found", "gone"),
+      ),
+    ).toBe(true);
+    expect(
+      isHotbedWorkspaceUnavailableError(
+        new HotbedApiError(
+          "/hotbed.v1.SessionService/StartSession",
+          403,
+          "permission_denied",
+          "no",
+        ),
+      ),
+    ).toBe(false);
+
+    expect(isHotbedProxyUnavailableStatus(502)).toBe(true);
+    expect(isHotbedProxyUnavailableStatus(503)).toBe(true);
+    expect(isHotbedProxyUnavailableStatus(504)).toBe(true);
+    expect(isHotbedProxyUnavailableStatus(404)).toBe(false);
+    expect(isHotbedProxyUnavailableStatus(200)).toBe(false);
   });
 });

@@ -173,14 +173,16 @@ export function resolveHotbedConfig(
 }
 
 /**
- * Formats a Dockyard sandbox/DO ID into a valid Hotbed session name matching
- * `/^[a-z][a-z0-9]*(-[a-z0-9]+)+$/` and length <= 48.
+ * Formats a Dockyard sandbox/DO ID (and optional Hotbed project) into a valid Hotbed session name
+ * matching `/^[a-z][a-z0-9]*(-[a-z0-9]+)+$/` and length <= 48.
  */
-export function formatHotbedSessionId(sandboxId: string): string {
+export function formatHotbedSessionId(sandboxId: string, project?: string | null): string {
+  const normalizedProject = project?.trim() ?? "";
+  const hashInput = normalizedProject ? `${sandboxId}:${normalizedProject}` : sandboxId;
   let h1 = 0x811c9dc5;
   let h2 = 0x9e3779b9;
-  for (let i = 0; i < sandboxId.length; i++) {
-    const c = sandboxId.charCodeAt(i);
+  for (let i = 0; i < hashInput.length; i++) {
+    const c = hashInput.charCodeAt(i);
     h1 = Math.imul(h1 ^ c, 0x01000193) >>> 0;
     h2 = Math.imul(h2 ^ (c + i), 0x85ebca6b) >>> 0;
   }
@@ -192,6 +194,46 @@ export function formatHotbedSessionId(sandboxId: string): string {
     .slice(0, 24)
     .replace(/-+$/g, "");
   return slug ? `dy7-${slug}-${hash}` : `dy7-${hash}`;
+}
+
+export function parseHotbedSnapshotKey(
+  key: string | null | undefined,
+): { readonly project: string; readonly arch: string } | null {
+  if (!key || !key.startsWith("hotbed:")) return null;
+  const parts = key.split(":");
+  if (parts.length !== 3) return null;
+  const project = parts[1]?.trim() ?? "";
+  const arch = parts[2]?.trim() ?? "";
+  if (!project || !arch) return null;
+  return { project, arch };
+}
+
+export function parseHotbedSessionProjectMismatch(
+  err: unknown,
+): { readonly existingProject: string; readonly requestedProject: string } | null {
+  if (!(err instanceof HotbedApiError)) return null;
+  if (err.code !== "already_exists" && err.status !== 409) return null;
+  const match = /works on project\s+([^\s,]+),?\s+not\s+([^\s,]+)/i.exec(err.message);
+  if (!match?.[1] || !match[2]) return null;
+  return { existingProject: match[1], requestedProject: match[2] };
+}
+
+export function isHotbedWorkspaceUnavailableError(err: unknown): boolean {
+  if (!(err instanceof HotbedApiError)) return false;
+  if (err.code === "unavailable" || err.status === 503) return true;
+  if (
+    err.procedure.startsWith("/hotbed.v1.WorkspaceService/") &&
+    (err.code === "not_found" || err.status === 404)
+  ) {
+    return true;
+  }
+  return /\b(?:is offline|worker\b.*\boffline|workspace\b.*\b(?:not found|released|failed|gone|stopped))\b/i.test(
+    err.message,
+  );
+}
+
+export function isHotbedProxyUnavailableStatus(status: number): boolean {
+  return status === 502 || status === 503 || status === 504;
 }
 
 export function formatEnvList(env?: Record<string, string>): Array<string> {

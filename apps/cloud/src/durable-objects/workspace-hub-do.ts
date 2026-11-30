@@ -61,6 +61,14 @@ import {
   computeNextRunAtMs,
   type StoredScheduledTask,
 } from "../lib/hub-scheduled-tasks.ts";
+import {
+  emitLog,
+  shouldLogRpcSuccess,
+  summarizeRpcForLog,
+  truncateText,
+  type HubActivityEntry,
+  type LogLevel,
+} from "../lib/observability.ts";
 import { extractThreadIdFromWorkspacePath, getRpcRoutePolicy } from "../lib/rpc-router.ts";
 import { mintSandboxBrokerToken, resolveContainerBrokerOrigin } from "../lib/sandbox-broker.ts";
 import {
@@ -175,6 +183,27 @@ const MIGRATIONS: ReadonlyArray<SqlMigration> = [
   {
     id: "006_hub_server_config_version",
     statements: [`ALTER TABLE hub_meta ADD COLUMN cached_server_config_version TEXT`],
+  },
+  {
+    id: "007_hub_activity_log",
+    statements: [
+      `CREATE TABLE IF NOT EXISTS hub_activity_log (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        ts INTEGER NOT NULL,
+        level TEXT NOT NULL,
+        event TEXT NOT NULL,
+        ok INTEGER NOT NULL,
+        thread_id TEXT,
+        project_id TEXT,
+        sandbox_id TEXT,
+        rpc_method TEXT,
+        command_type TEXT,
+        duration_ms INTEGER,
+        error TEXT,
+        detail_json TEXT
+      )`,
+      `CREATE INDEX IF NOT EXISTS idx_hub_activity_log_ts ON hub_activity_log(ts DESC)`,
+    ],
   },
 ];
 
@@ -378,6 +407,7 @@ interface ClientConnection {
   readonly scheduledTaskSubReqIds: Set<string | number>;
   readonly previewSubReqIds: Set<string | number>;
   readonly authAccessSubReqIds: Set<string | number>;
+  readonly failedReqErrors?: Map<string | number, string>;
   readonly clientToUpstream: Map<
     string | number,
     { sandboxId: string; upstreamId: number; conn: UpstreamConnection }
@@ -472,6 +502,7 @@ function sendRpcFailure(
   requestId: string | number,
   message: string,
 ): void {
+  client.failedReqErrors?.set(requestId, message);
   sendJsonFrame(client, {
     _tag: "Exit",
     requestId,
@@ -749,6 +780,151 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
         );
       }
     }
+  }
+
+  private recordActivity(input: {
+    readonly level: LogLevel;
+    readonly event: string;
+    readonly ok: boolean;
+    readonly orgId?: string | null;
+    readonly userId?: string | null;
+    readonly sessionId?: string | null;
+    readonly threadId?: string | null;
+    readonly projectId?: string | null;
+    readonly sandboxId?: string | null;
+    readonly rpcMethod?: string | null;
+    readonly commandType?: string | null;
+    readonly durationMs?: number | null;
+    readonly error?: string | null;
+    readonly detail?: Record<string, unknown> | null;
+    readonly emitToConsole?: boolean;
+  }): void {
+    const ts = Date.now();
+    const durationMs =
+      typeof input.durationMs === "number" && Number.isFinite(input.durationMs)
+        ? Math.max(0, Math.round(input.durationMs))
+        : null;
+    const errorText = input.error ? truncateText(input.error, 1500) : null;
+    const detailJson = input.detail ? truncateText(JSON.stringify(input.detail), 1500) : null;
+    try {
+      this.ctx.storage.sql.exec(
+        `INSERT INTO hub_activity_log (
+           ts, level, event, ok, thread_id, project_id, sandbox_id, rpc_method, command_type, duration_ms, error, detail_json
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        ts,
+        input.level,
+        input.event,
+        input.ok ? 1 : 0,
+        input.threadId ?? null,
+        input.projectId ?? null,
+        input.sandboxId ?? null,
+        input.rpcMethod ?? null,
+        input.commandType ?? null,
+        durationMs,
+        errorText,
+        detailJson,
+      );
+      this.ctx.storage.sql.exec(
+        `DELETE FROM hub_activity_log WHERE id <= (SELECT MAX(id) - 500 FROM hub_activity_log)`,
+      );
+    } catch {
+      // ignore activity ring-buffer write errors
+    }
+    if (input.emitToConsole !== false) {
+      emitLog(input.level, input.event, {
+        orgId: input.orgId ?? this.readMeta().owner_org_id,
+        userId: input.userId ?? this.readMeta().owner_user_id,
+        ...(input.sessionId ? { sessionId: input.sessionId } : {}),
+        ok: input.ok,
+        ...(input.threadId ? { threadId: input.threadId } : {}),
+        ...(input.projectId ? { projectId: input.projectId } : {}),
+        ...(input.sandboxId ? { sandboxId: input.sandboxId } : {}),
+        ...(input.rpcMethod ? { rpcMethod: input.rpcMethod } : {}),
+        ...(input.commandType ? { commandType: input.commandType } : {}),
+        ...(durationMs !== null ? { durationMs } : {}),
+        ...(errorText ? { error: errorText } : {}),
+        ...(input.detail ? { detail: input.detail } : {}),
+      });
+    }
+  }
+
+  async recordExternalActivity(entry: {
+    readonly level: LogLevel;
+    readonly event: string;
+    readonly ok: boolean;
+    readonly threadId?: string | null;
+    readonly projectId?: string | null;
+    readonly sandboxId?: string | null;
+    readonly rpcMethod?: string | null;
+    readonly commandType?: string | null;
+    readonly durationMs?: number | null;
+    readonly error?: string | null;
+    readonly detailJson?: string | null;
+  }): Promise<void> {
+    let detail: Record<string, unknown> | null = null;
+    if (entry.detailJson) {
+      try {
+        detail = JSON.parse(entry.detailJson) as Record<string, unknown>;
+      } catch {
+        detail = { raw: entry.detailJson };
+      }
+    }
+    this.recordActivity({
+      ...entry,
+      detail,
+      emitToConsole: false,
+    });
+  }
+
+  async listActivityLog(options?: {
+    readonly limit?: number;
+    readonly errorsOnly?: boolean;
+    readonly threadId?: string | null;
+  }): Promise<Array<HubActivityEntry>> {
+    const limit = Math.max(1, Math.min(500, Math.round(options?.limit ?? 100)));
+    const clauses: Array<string> = [];
+    const params: Array<string | number> = [];
+    if (options?.errorsOnly) {
+      clauses.push(`(ok = 0 OR level = 'error' OR level = 'warn')`);
+    }
+    if (options?.threadId) {
+      clauses.push(`thread_id = ?`);
+      params.push(options.threadId);
+    }
+    const where = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
+    params.push(limit);
+    const rows = this.ctx.storage.sql
+      .exec<{
+        id: number;
+        ts: number;
+        level: LogLevel;
+        event: string;
+        ok: number;
+        thread_id: string | null;
+        project_id: string | null;
+        sandbox_id: string | null;
+        rpc_method: string | null;
+        command_type: string | null;
+        duration_ms: number | null;
+        error: string | null;
+        detail_json: string | null;
+      }>(`SELECT * FROM hub_activity_log ${where} ORDER BY id DESC LIMIT ?`, ...params)
+      .toArray();
+    return rows.map((row) => ({
+      id: row.id,
+      ts: row.ts,
+      level: row.level,
+      event: row.event,
+      ok: row.ok === 1,
+      threadId: row.thread_id,
+      projectId: row.project_id,
+      sandboxId: row.sandbox_id,
+      rpcMethod: row.rpc_method,
+      commandType: row.command_type,
+      durationMs: row.duration_ms,
+      error: row.error,
+      detailJson: row.detail_json,
+    }));
   }
 
   constructor(ctx: DurableObjectState, env: AppEnv) {
@@ -3779,6 +3955,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
       readonly threadId: string | null;
     },
   ): Promise<UpstreamConnection> {
+    const openStartedAt = performance.now();
     const envId = this.readMeta().environment_id;
     const stub = sandboxVmStub(this.env, sandboxId);
     const wsRes = await stub.fetch(
@@ -3797,11 +3974,32 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
     const upstreamWs = wsRes.webSocket;
     if (!upstreamWs) {
       const errText = await wsRes.text().catch(() => "");
-      throw new Error(
-        `Failed to open upstream WS to sandbox ${sandboxId} (${wsRes.status}): ${errText.slice(0, 300)}`,
-      );
+      const errMessage = `Failed to open upstream WS to sandbox ${sandboxId} (${wsRes.status}): ${errText.slice(0, 1500)}`;
+      this.recordActivity({
+        level: "error",
+        event: "dockyard.hub.upstream.error",
+        ok: false,
+        orgId: ctx.orgId,
+        userId: ctx.userId,
+        threadId: ctx.threadId,
+        sandboxId,
+        durationMs: performance.now() - openStartedAt,
+        error: errMessage,
+        detail: { status: wsRes.status },
+      });
+      throw new Error(errMessage);
     }
     upstreamWs.accept();
+    this.recordActivity({
+      level: "info",
+      event: "dockyard.hub.upstream.open",
+      ok: true,
+      orgId: ctx.orgId,
+      userId: ctx.userId,
+      threadId: ctx.threadId,
+      sandboxId,
+      durationMs: performance.now() - openStartedAt,
+    });
 
     const conn: UpstreamConnection = {
       sandboxId,
@@ -3917,9 +4115,28 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
       } else if (tag === "Exit") {
         conn.upstreamToClient.delete(upstreamId);
         entry.client.clientToUpstream.delete(entry.clientReqId);
-        const exitObj = msg.exit as { _tag?: string; value?: unknown } | undefined;
+        const exitObj = msg.exit as { _tag?: string; value?: unknown; cause?: unknown } | undefined;
         if (exitObj?._tag === "Success") {
           this.captureRpcExit(entry.client, entry.tag, sandboxId, entry.threadId, exitObj.value);
+        } else if (exitObj?._tag === "Failure") {
+          const failureText = truncateText(
+            typeof exitObj.cause === "string"
+              ? exitObj.cause
+              : JSON.stringify(exitObj.cause ?? exitObj),
+            1200,
+          );
+          this.recordActivity({
+            level: "error",
+            event: "dockyard.hub.upstream.rpc_failure",
+            ok: false,
+            orgId: entry.client.orgId,
+            userId: entry.client.userId,
+            sessionId: entry.client.sessionId,
+            threadId: entry.threadId,
+            sandboxId,
+            rpcMethod: entry.tag,
+            error: failureText,
+          });
         }
         sendJsonFrame(entry.client, { ...msg, requestId: entry.clientReqId });
       } else {
@@ -3928,9 +4145,24 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
     });
 
     const onDisconnect = () => {
+      if (conn.closed) return;
       conn.closed = true;
       if (this.upstreams.get(sandboxId) === conn) {
         this.upstreams.delete(sandboxId);
+      }
+      const abortedCount = conn.upstreamToClient.size;
+      if (abortedCount > 0) {
+        this.recordActivity({
+          level: "warn",
+          event: "dockyard.hub.upstream.close",
+          ok: false,
+          orgId: ctx.orgId,
+          userId: ctx.userId,
+          threadId: ctx.threadId,
+          sandboxId,
+          error: `Upstream sandbox WS closed with ${abortedCount} in-flight request(s)`,
+          detail: { abortedCount },
+        });
       }
       for (const [upstreamId, entry] of conn.upstreamToClient) {
         if (entry.onSuccess) {
@@ -5793,9 +6025,23 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
         scheduledTaskSubReqIds: new Set(),
         previewSubReqIds: new Set(),
         authAccessSubReqIds: new Set(),
+        failedReqErrors: new Map(),
         clientToUpstream: new Map(),
       };
       this.clients.add(client);
+      this.recordActivity({
+        level: "info",
+        event: "dockyard.hub.ws.open",
+        ok: true,
+        orgId,
+        userId,
+        sessionId,
+        detail: {
+          activeClients: this.clients.size,
+          frameParts: client.frameParts,
+          paired: Boolean(overrideEnvironmentId),
+        },
+      });
       if (overrideEnvironmentId && sessionId) {
         this.ctx.waitUntil(
           orgStub(this.env, orgId)
@@ -5884,16 +6130,92 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
         }
         if (mTag === "Request") {
           const reqFrame = msg as unknown as RpcRequestFrame;
-          this.handleClientRpcRequest(client, reqFrame).catch((err) => {
-            const message = err instanceof Error ? err.message : String(err);
-            console.error(`[WorkspaceHubDO] RPC ${reqFrame.tag} failed:`, message);
-            sendRpcFailure(client, reqFrame.id, message);
-          });
+          const rpcStartedAt = performance.now();
+          const summary = summarizeRpcForLog(reqFrame.tag, reqFrame.payload);
+          this.handleClientRpcRequest(client, reqFrame)
+            .then(() => {
+              const durationMs = performance.now() - rpcStartedAt;
+              const handledErr = client.failedReqErrors?.get(reqFrame.id);
+              client.failedReqErrors?.delete(reqFrame.id);
+              const resolvedThreadId = summary.threadId ?? client.activeThreadId;
+              const resolvedProjectId = summary.projectId ?? client.activeProjectId;
+              if (handledErr !== undefined) {
+                this.recordActivity({
+                  level: "error",
+                  event: "dockyard.hub.rpc.error",
+                  ok: false,
+                  orgId: client.orgId,
+                  userId: client.userId,
+                  sessionId: client.sessionId,
+                  threadId: resolvedThreadId,
+                  projectId: resolvedProjectId,
+                  rpcMethod: reqFrame.tag,
+                  commandType: summary.commandType,
+                  durationMs,
+                  error: handledErr,
+                  detail: summary.detail,
+                });
+              } else if (
+                shouldLogRpcSuccess(reqFrame.tag, summary.commandType) ||
+                durationMs >= 1500
+              ) {
+                this.recordActivity({
+                  level: "info",
+                  event: "dockyard.hub.rpc",
+                  ok: true,
+                  orgId: client.orgId,
+                  userId: client.userId,
+                  sessionId: client.sessionId,
+                  threadId: resolvedThreadId,
+                  projectId: resolvedProjectId,
+                  rpcMethod: reqFrame.tag,
+                  commandType: summary.commandType,
+                  durationMs,
+                  detail: summary.detail,
+                });
+              }
+            })
+            .catch((err) => {
+              client.failedReqErrors?.delete(reqFrame.id);
+              const message = err instanceof Error ? err.message : String(err);
+              const durationMs = performance.now() - rpcStartedAt;
+              const resolvedThreadId = summary.threadId ?? client.activeThreadId;
+              const resolvedProjectId = summary.projectId ?? client.activeProjectId;
+              this.recordActivity({
+                level: "error",
+                event: "dockyard.hub.rpc.error",
+                ok: false,
+                orgId: client.orgId,
+                userId: client.userId,
+                sessionId: client.sessionId,
+                threadId: resolvedThreadId,
+                projectId: resolvedProjectId,
+                rpcMethod: reqFrame.tag,
+                commandType: summary.commandType,
+                durationMs,
+                error: message,
+                detail: summary.detail,
+              });
+              sendRpcFailure(client, reqFrame.id, message);
+            });
         }
       });
 
       const cleanupClient = () => {
-        this.clients.delete(client);
+        const wasPresent = this.clients.delete(client);
+        if (wasPresent) {
+          this.recordActivity({
+            level: "info",
+            event: "dockyard.hub.ws.close",
+            ok: true,
+            orgId: client.orgId,
+            userId: client.userId,
+            sessionId: client.sessionId,
+            threadId: client.activeThreadId,
+            projectId: client.activeProjectId,
+            detail: { activeClients: this.clients.size },
+          });
+        }
         const hadPreview = client.previewSubReqIds.size > 0;
         client.previewSubReqIds.clear();
         client.authAccessSubReqIds.clear();

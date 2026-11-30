@@ -35,6 +35,7 @@ import {
   verifyHubAssetToken,
   verifyHubUploadToken,
 } from "../lib/hub-attachments.ts";
+import { emitLog, extractOtlpSpans } from "../lib/observability.ts";
 import { extractThreadIdFromWorkspacePath } from "../lib/rpc-router.ts";
 import { mintSandboxBrokerToken, resolveContainerBrokerOrigin } from "../lib/sandbox-broker.ts";
 import { hubIdForUserOrg, vmIdForThread } from "../lib/sandbox-runner.ts";
@@ -299,6 +300,7 @@ export async function handleT3HttpRoutes(
   env: AppEnv,
   session: CloudSession | null,
   hostOrg?: OrgRecord | null,
+  ctx?: ExecutionContext,
 ): Promise<Response | null> {
   const url = new URL(request.url);
   const { pathname } = url;
@@ -308,8 +310,85 @@ export async function handleT3HttpRoutes(
     return withCorsHeaders(request, new Response(null, { status: 204 }));
   }
 
-  const res = await handleT3HttpRoutesInner(request, url, env, session, hostOrg ?? null);
+  const res = await handleT3HttpRoutesInner(request, url, env, session, hostOrg ?? null, ctx);
   return res ? withCorsHeaders(request, res) : null;
+}
+
+const MAX_OTLP_BODY_BYTES = 256 * 1024;
+
+async function ingestClientOtlpTraces(
+  request: Request,
+  env: AppEnv,
+  session: CloudSession | null,
+  hostOrg: OrgRecord | null,
+): Promise<void> {
+  const contentLength = Number(request.headers.get("Content-Length") ?? "0");
+  if (Number.isFinite(contentLength) && contentLength > MAX_OTLP_BODY_BYTES) return;
+  const raw = await request.text().catch(() => "");
+  if (!raw || raw.length > MAX_OTLP_BODY_BYTES) return;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return;
+  }
+  const spans = extractOtlpSpans(parsed);
+  if (spans.length === 0) return;
+
+  const orgId = session?.orgId ?? hostOrg?.orgId ?? null;
+  const orgSlug = session?.orgSlug ?? hostOrg?.slug ?? null;
+  const userId = session?.userId ?? null;
+  const hub =
+    session?.orgId && session?.userId
+      ? workspaceHubStub(env, hubIdForUserOrg(session.orgId, session.userId))
+      : null;
+
+  for (const span of spans) {
+    const errorMsg =
+      span.exceptionMessage ??
+      span.statusMessage ??
+      (typeof span.attributes["error.message"] === "string"
+        ? span.attributes["error.message"]
+        : null) ??
+      (span.isError ? `Client span failed: ${span.name}` : null);
+    const threadId =
+      typeof span.attributes["t3code.thread_id"] === "string"
+        ? span.attributes["t3code.thread_id"]
+        : typeof span.attributes["threadId"] === "string"
+          ? span.attributes["threadId"]
+          : null;
+    const eventName = span.isError ? "dockyard.client.error" : "dockyard.client.span";
+    emitLog(span.isError ? "error" : "info", eventName, {
+      orgId,
+      orgSlug,
+      userId,
+      threadId,
+      spanName: span.name,
+      durationMs: span.durationMs,
+      traceId: span.traceId,
+      spanId: span.spanId,
+      ...(span.exceptionType ? { exceptionType: span.exceptionType } : {}),
+      ...(errorMsg ? { error: errorMsg } : {}),
+      ...(Object.keys(span.attributes).length > 0 ? { attributes: span.attributes } : {}),
+    });
+    if (hub && span.isError) {
+      await hub
+        .recordExternalActivity({
+          level: "error",
+          event: eventName,
+          ok: false,
+          threadId,
+          durationMs: span.durationMs,
+          error: errorMsg,
+          detailJson: JSON.stringify({
+            spanName: span.name,
+            ...(span.exceptionType ? { exceptionType: span.exceptionType } : {}),
+            ...(Object.keys(span.attributes).length > 0 ? { attributes: span.attributes } : {}),
+          }),
+        })
+        .catch(() => {});
+    }
+  }
 }
 
 async function handleT3HttpRoutesInner(
@@ -318,12 +397,19 @@ async function handleT3HttpRoutesInner(
   env: AppEnv,
   session: CloudSession | null,
   hostOrg: OrgRecord | null,
+  ctx?: ExecutionContext,
 ): Promise<Response | null> {
   const { pathname } = url;
   const method = request.method.toUpperCase();
 
-  // Browser telemetry traces are accepted at the edge without waking sleeping containers.
+  // Browser telemetry traces are inspected at the edge for errors/slow spans without waking sleeping containers.
   if (pathname === "/api/observability/v1/traces" && method === "POST") {
+    const ingest = ingestClientOtlpTraces(request, env, session, hostOrg).catch(() => {});
+    if (ctx) {
+      ctx.waitUntil(ingest);
+    } else {
+      await ingest;
+    }
     return new Response(null, { status: 204 });
   }
 

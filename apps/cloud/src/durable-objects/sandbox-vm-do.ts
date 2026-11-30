@@ -13,9 +13,14 @@ import { loadCloudflareAiModels, OPENCODE_CATALOG_VERSION } from "../lib/cloudfl
 import {
   formatHotbedSessionId,
   HotbedClient,
+  isHotbedProxyUnavailableStatus,
   isHotbedWorkspaceLive,
+  isHotbedWorkspaceUnavailableError,
+  parseHotbedSessionProjectMismatch,
+  parseHotbedSnapshotKey,
   resolveHotbedConfig,
 } from "../lib/hotbed-client.ts";
+import { emitLog } from "../lib/observability.ts";
 import { mintSandboxBrokerToken } from "../lib/sandbox-broker.ts";
 
 export const PERSISTENT_STATE_DIR = "/var/lib/dockyard/state";
@@ -565,6 +570,59 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
     }
   }
 
+  private vmLogContext(): Record<string, unknown> {
+    const state = this.readState();
+    return {
+      doId: this.ctx.id.toString().slice(0, 16),
+      threadId: state.thread_id,
+      environmentId: state.environment_id,
+      backend: this.backendKind,
+      hotbedProject: state.hotbed_project ?? this.hotbed?.config.project ?? null,
+      hotbedSessionId: state.hotbed_session_id,
+      hotbedWorkspaceId: state.hotbed_workspace_id,
+      hotbedNode: state.hotbed_node,
+      workspaceDir: state.workspace_dir,
+    };
+  }
+
+  private invalidateHotbedWorkspace(reason: string): void {
+    const state = this.readState();
+    const deadWorkspaceId = state.hotbed_workspace_id;
+    const deadNode = state.hotbed_node;
+    this.hotbedWorkspaceVerified = false;
+    this.hotbedRuntimeVerified = false;
+    this.daemonProcess = null;
+    this.daemonVerifiedToken = null;
+    this.activeDaemonCredHash = null;
+    this.linkedHotbedRepos.clear();
+    this.linkedThreadDirs.clear();
+    this.lastBrokerSyncAt = 0;
+    this.updateState({
+      hotbedWorkspaceId: null,
+      hotbedServerCmdId: null,
+      hotbedNode: null,
+    });
+    emitLog("warn", "dockyard.vm.lifecycle", {
+      ...this.vmLogContext(),
+      phase: "hotbed.workspace_invalidated",
+      deadWorkspaceId,
+      deadNode,
+      reason,
+    });
+    if (deadWorkspaceId && this.hotbed) {
+      this.ctx.waitUntil(
+        this.hotbed.releaseWorkspace(deadWorkspaceId).catch((err) => {
+          emitLog("warn", "dockyard.vm.lifecycle", {
+            ...this.vmLogContext(),
+            phase: "hotbed.workspace_release_failed",
+            deadWorkspaceId,
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }),
+      );
+    }
+  }
+
   private recordPerfEvent(phase: string, durationMs: number, ok: boolean, detail?: string): void {
     const rounded = Math.max(0, Math.round(durationMs));
     try {
@@ -582,15 +640,13 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
     } catch {
       // ignore perf ring-buffer write errors
     }
-    console.log(
-      JSON.stringify({
-        event: "dockyard.vm.perf",
-        phase,
-        durationMs: rounded,
-        ok,
-        ...(detail ? { detail } : {}),
-      }),
-    );
+    emitLog(ok ? "info" : "warn", "dockyard.vm.perf", {
+      ...this.vmLogContext(),
+      phase,
+      durationMs: rounded,
+      ok,
+      ...(detail ? { detail } : {}),
+    });
   }
 
   private readPerfEvents(limit = 50): Array<VmPerfEvent> {
@@ -914,22 +970,96 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
     this.lastBrokerSyncAt = 0;
     this.activeDaemonCredHash = null;
 
-    const targetSnapshotKey = this.currentSnapshotKey();
-    const candidateSnapshotId =
-      state.snapshot_id && state.snapshot_image === targetSnapshotKey
-        ? state.snapshot_id
-        : state.base_snapshot_id && state.base_snapshot_image === targetSnapshotKey
-          ? state.base_snapshot_id
-          : null;
-    const isBaseFork = Boolean(candidateSnapshotId && candidateSnapshotId !== state.snapshot_id);
-    const sessionId = state.hotbed_session_id || formatHotbedSessionId(this.ctx.id.toString());
-    const hotbedProject = this.activeHotbedProject();
+    let hotbedProject = this.activeHotbedProject();
+    const currentArch = hotbed.config.arch ?? "any";
+    const savedSnapMeta = state.snapshot_id ? parseHotbedSnapshotKey(state.snapshot_image) : null;
+    if (
+      savedSnapMeta &&
+      savedSnapMeta.arch === currentArch &&
+      savedSnapMeta.project !== hotbedProject
+    ) {
+      emitLog("warn", "dockyard.vm.lifecycle", {
+        ...this.vmLogContext(),
+        phase: "hotbed.project_reconciled",
+        previousProject: hotbedProject,
+        restoredProject: savedSnapMeta.project,
+        snapshotId: state.snapshot_id,
+      });
+      hotbedProject = savedSnapMeta.project;
+      this.updateState({ hotbedProject });
+      state = this.readState();
+    }
 
-    await hotbed.startSession({
-      id: sessionId,
-      project: hotbedProject,
-      t3codeThreadId: state.thread_id,
-    });
+    const resolveCandidateSnapshot = () => {
+      const targetSnapshotKey = this.currentSnapshotKey();
+      const id =
+        state.snapshot_id && state.snapshot_image === targetSnapshotKey
+          ? state.snapshot_id
+          : state.base_snapshot_id && state.base_snapshot_image === targetSnapshotKey
+            ? state.base_snapshot_id
+            : null;
+      return {
+        candidateSnapshotId: id,
+        isBaseFork: Boolean(id && id !== state.snapshot_id),
+      };
+    };
+
+    let sessionId =
+      state.hotbed_session_id ||
+      formatHotbedSessionId(
+        this.ctx.id.toString(),
+        hotbedProject === hotbed.config.project ? undefined : hotbedProject,
+      );
+
+    try {
+      await hotbed.startSession({
+        id: sessionId,
+        project: hotbedProject,
+        t3codeThreadId: state.thread_id,
+      });
+    } catch (err) {
+      const mismatch = parseHotbedSessionProjectMismatch(err);
+      if (!mismatch) throw err;
+      if (savedSnapMeta && savedSnapMeta.project === mismatch.existingProject) {
+        emitLog("warn", "dockyard.vm.lifecycle", {
+          ...this.vmLogContext(),
+          phase: "hotbed.project_reconciled_on_mismatch",
+          previousProject: hotbedProject,
+          restoredProject: mismatch.existingProject,
+          snapshotId: state.snapshot_id,
+        });
+        hotbedProject = mismatch.existingProject;
+        this.updateState({ hotbedProject });
+        state = this.readState();
+      } else {
+        const candidateSessionId = formatHotbedSessionId(this.ctx.id.toString(), hotbedProject);
+        const nextSessionId =
+          candidateSessionId !== sessionId
+            ? candidateSessionId
+            : formatHotbedSessionId(
+                `${this.ctx.id.toString()}:${Date.now().toString(36)}`,
+                hotbedProject,
+              );
+        emitLog("warn", "dockyard.vm.lifecycle", {
+          ...this.vmLogContext(),
+          phase: "hotbed.session_rotated",
+          previousSessionId: sessionId,
+          nextSessionId,
+          existingProject: mismatch.existingProject,
+          requestedProject: hotbedProject,
+        });
+        sessionId = nextSessionId;
+        this.updateState({ hotbedSessionId: sessionId });
+        state = this.readState();
+      }
+      await hotbed.startSession({
+        id: sessionId,
+        project: hotbedProject,
+        t3codeThreadId: state.thread_id,
+      });
+    }
+
+    const { candidateSnapshotId, isBaseFork } = resolveCandidateSnapshot();
 
     let ws = null;
     let startedFromSnapshot = false;
@@ -1657,142 +1787,168 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
   ): Promise<string> {
     this.busy++;
     try {
-      await this.ensureRunningUnlocked();
-      await this.ensureHotbedRuntimeInstalled(launchCtx);
-      this.lastLaunchCtx = launchCtx;
-
-      const state = this.readState();
-      const skipPreProbe = this.isHotbed() && !state.hotbed_server_cmd_id;
-      const alreadyUp = skipPreProbe ? false : await this.isDaemonReachable();
-      let token = state.daemon_token;
-
-      // Never kill a healthy running daemon on routine HTTP requests or DO wakeups.
-      // File-backed credentials/configs sync non-destructively; only explicit `forceRestart`
-      // (provider connect/disconnect) restarts `t3 serve`.
-      if (!forceRestart && alreadyUp && token && (await this.isDaemonTokenValid(token))) {
-        this.daemonVerifiedToken = token;
-        if (!this.activeDaemonCredHash && state.cred_hash) {
-          this.activeDaemonCredHash = state.cred_hash;
-        }
-        if (
-          this.lastBrokerSyncAt === 0 ||
-          Date.now() - this.lastBrokerSyncAt > BROKER_RESYNC_INTERVAL_MS
-        ) {
-          const envSyncStart = performance.now();
-          const { credHash } = await this.loadDaemonEnvAndSyncFiles(launchCtx);
-          this.recordPerfEvent("daemon.env_sync", performance.now() - envSyncStart, true, "warm");
-          this.activeDaemonCredHash = credHash;
-          this.lastBrokerSyncAt = Date.now();
-          this.updateState({ credHash });
-        }
-        return token;
-      }
-
-      const envSyncStart = performance.now();
-      const { env: daemonEnv, credHash } = await this.loadDaemonEnvAndSyncFiles(launchCtx);
-      const envSyncMs = performance.now() - envSyncStart;
-      this.recordPerfEvent(
-        "daemon.env_sync",
-        envSyncMs,
-        true,
-        forceRestart ? "force-restart" : "cold",
-      );
-      this.lastBrokerSyncAt = Date.now();
-
-      if (forceRestart && alreadyUp) {
-        await this.stopDaemonProcess();
-      }
-
-      // Issue bearer token before starting serve (fast local SQLite write) if missing
-      if (!token) {
-        token = await this.issueDaemonToken();
-      }
-
-      if (skipPreProbe || !(await this.isDaemonReachable())) {
-        const bootStart = performance.now();
-        const serveArgs = [
-          "node",
-          this.getT3Bin(),
-          "serve",
-          "--base-dir",
-          T3_BASE_DIR,
-          "--host",
-          "0.0.0.0",
-          "--port",
-          String(T3_DAEMON_PORT),
-        ];
-
-        if (this.isHotbed()) {
-          const wsId = this.requireHotbedWorkspaceId();
-          const cmd = await this.hotbed!.runCommand({
-            workspaceId: wsId,
-            args: serveArgs,
-            cwd: "/workspace",
-            env: daemonEnv,
-            kind: "server",
-            port: T3_DAEMON_PORT,
-            description: "t3-serve",
-            tty: "TTY_MODE_OFF",
-          });
-          this.updateState({ hotbedServerCmdId: cmd.id });
-        } else {
-          const proc = await this.container!.exec(serveArgs, {
-            cwd: "/workspace",
-            env: daemonEnv,
-          });
-          this.daemonProcess = proc;
-
-          // Drain stdout/stderr so pipes never fill and surface errors to Cloudflare logs
-          const drain = async (stream: ReadableStream<Uint8Array> | null, label: string) => {
-            if (!stream) return;
-            const reader = stream.getReader();
-            const decoder = new TextDecoder();
-            try {
-              while (true) {
-                const { done, value } = await reader.read();
-                if (done) break;
-                const text = decoder.decode(value, { stream: true }).trim();
-                if (text && label === "stderr") {
-                  console.warn(`[t3-daemon:${label}]`, text.slice(0, 600));
-                }
-              }
-            } catch {
-              // ignore
-            } finally {
-              reader.releaseLock();
-            }
-          };
-          this.ctx.waitUntil(
-            Promise.all([drain(proc.stdout, "stdout"), drain(proc.stderr, "stderr")]),
-          );
-        }
-
-        const deadline = Date.now() + 30_000;
-        let ready = false;
-        while (Date.now() < deadline && this.isVmRunning()) {
-          if (await this.isDaemonReachable()) {
-            ready = true;
-            break;
+      let attempt = 0;
+      while (true) {
+        const hadExistingHotbedWorkspace =
+          this.isHotbed() && Boolean(this.readState().hotbed_workspace_id);
+        try {
+          return await this.ensureDaemonRunningAttempt(launchCtx, forceRestart);
+        } catch (err) {
+          if (
+            attempt === 0 &&
+            this.isHotbed() &&
+            hadExistingHotbedWorkspace &&
+            isHotbedWorkspaceUnavailableError(err)
+          ) {
+            attempt++;
+            this.invalidateHotbedWorkspace(err instanceof Error ? err.message : String(err));
+            continue;
           }
-          await new Promise((r) => setTimeout(r, this.isHotbed() ? 250 : 100));
-        }
-        this.recordPerfEvent("daemon.boot", performance.now() - bootStart, ready);
-        if (!ready) {
-          throw new Error("Timed out waiting for headless T3 Code server on port 3773.");
+          throw err;
         }
       }
-
-      if (!(await this.isDaemonTokenValid(token))) {
-        token = await this.issueDaemonToken();
-      }
-
-      this.daemonVerifiedToken = token;
-      this.activeDaemonCredHash = credHash;
-      this.updateState({ credHash, lastActivityAt: Date.now() });
-      return token;
     } finally {
       this.busy--;
     }
+  }
+
+  private async ensureDaemonRunningAttempt(
+    launchCtx: DaemonLaunchContext,
+    forceRestart = false,
+  ): Promise<string> {
+    await this.ensureRunningUnlocked();
+    await this.ensureHotbedRuntimeInstalled(launchCtx);
+    this.lastLaunchCtx = launchCtx;
+
+    const state = this.readState();
+    const skipPreProbe = this.isHotbed() && !state.hotbed_server_cmd_id;
+    const alreadyUp = skipPreProbe ? false : await this.isDaemonReachable();
+    let token = state.daemon_token;
+
+    // Never kill a healthy running daemon on routine HTTP requests or DO wakeups.
+    // File-backed credentials/configs sync non-destructively; only explicit `forceRestart`
+    // (provider connect/disconnect) restarts `t3 serve`.
+    if (!forceRestart && alreadyUp && token && (await this.isDaemonTokenValid(token))) {
+      this.daemonVerifiedToken = token;
+      if (!this.activeDaemonCredHash && state.cred_hash) {
+        this.activeDaemonCredHash = state.cred_hash;
+      }
+      if (
+        this.lastBrokerSyncAt === 0 ||
+        Date.now() - this.lastBrokerSyncAt > BROKER_RESYNC_INTERVAL_MS
+      ) {
+        const envSyncStart = performance.now();
+        const { credHash } = await this.loadDaemonEnvAndSyncFiles(launchCtx);
+        this.recordPerfEvent("daemon.env_sync", performance.now() - envSyncStart, true, "warm");
+        this.activeDaemonCredHash = credHash;
+        this.lastBrokerSyncAt = Date.now();
+        this.updateState({ credHash });
+      }
+      return token;
+    }
+
+    const envSyncStart = performance.now();
+    const { env: daemonEnv, credHash } = await this.loadDaemonEnvAndSyncFiles(launchCtx);
+    const envSyncMs = performance.now() - envSyncStart;
+    this.recordPerfEvent(
+      "daemon.env_sync",
+      envSyncMs,
+      true,
+      forceRestart ? "force-restart" : "cold",
+    );
+    this.lastBrokerSyncAt = Date.now();
+
+    if (forceRestart && alreadyUp) {
+      await this.stopDaemonProcess();
+    }
+
+    // Issue bearer token before starting serve (fast local SQLite write) if missing
+    if (!token) {
+      token = await this.issueDaemonToken();
+    }
+
+    if (skipPreProbe || !(await this.isDaemonReachable())) {
+      const bootStart = performance.now();
+      const serveArgs = [
+        "node",
+        this.getT3Bin(),
+        "serve",
+        "--base-dir",
+        T3_BASE_DIR,
+        "--host",
+        "0.0.0.0",
+        "--port",
+        String(T3_DAEMON_PORT),
+      ];
+
+      if (this.isHotbed()) {
+        const wsId = this.requireHotbedWorkspaceId();
+        const cmd = await this.hotbed!.runCommand({
+          workspaceId: wsId,
+          args: serveArgs,
+          cwd: "/workspace",
+          env: daemonEnv,
+          kind: "server",
+          port: T3_DAEMON_PORT,
+          description: "t3-serve",
+          tty: "TTY_MODE_OFF",
+        });
+        this.updateState({ hotbedServerCmdId: cmd.id });
+      } else {
+        const proc = await this.container!.exec(serveArgs, {
+          cwd: "/workspace",
+          env: daemonEnv,
+        });
+        this.daemonProcess = proc;
+
+        // Drain stdout/stderr so pipes never fill and surface errors to Cloudflare logs
+        const drain = async (stream: ReadableStream<Uint8Array> | null, label: string) => {
+          if (!stream) return;
+          const reader = stream.getReader();
+          const decoder = new TextDecoder();
+          try {
+            while (true) {
+              const { done, value } = await reader.read();
+              if (done) break;
+              const text = decoder.decode(value, { stream: true }).trim();
+              if (text && label === "stderr") {
+                console.warn(`[t3-daemon:${label}]`, text.slice(0, 600));
+              }
+            }
+          } catch {
+            // ignore
+          } finally {
+            reader.releaseLock();
+          }
+        };
+        this.ctx.waitUntil(
+          Promise.all([drain(proc.stdout, "stdout"), drain(proc.stderr, "stderr")]),
+        );
+      }
+
+      const deadline = Date.now() + 30_000;
+      let ready = false;
+      while (Date.now() < deadline && this.isVmRunning()) {
+        if (await this.isDaemonReachable()) {
+          ready = true;
+          break;
+        }
+        await new Promise((r) => setTimeout(r, this.isHotbed() ? 250 : 100));
+      }
+      this.recordPerfEvent("daemon.boot", performance.now() - bootStart, ready);
+      if (!ready) {
+        throw new Error("Timed out waiting for headless T3 Code server on port 3773.");
+      }
+    }
+
+    if (!(await this.isDaemonTokenValid(token))) {
+      token = await this.issueDaemonToken();
+    }
+
+    this.daemonVerifiedToken = token;
+    this.activeDaemonCredHash = credHash;
+    this.updateState({ credHash, lastActivityAt: Date.now() });
+    return token;
   }
 
   private async ensureDaemonRunning(
@@ -2305,7 +2461,16 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
       return await this.handleFetchInternal(request);
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
-      console.error("[SandboxVmDO] fetch error:", message);
+      const url = new URL(request.url);
+      emitLog("error", "dockyard.vm.error", {
+        ...this.vmLogContext(),
+        method: request.method,
+        path: url.pathname,
+        orgId: request.headers.get("x-dockyard-org-id") ?? null,
+        userId: request.headers.get("x-dockyard-user-id") ?? null,
+        requestThreadId: request.headers.get("x-dockyard-thread-id") ?? null,
+        error: message,
+      });
       return Response.json({ error: message }, { status: 500 });
     }
   }
@@ -2396,9 +2561,22 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
     try {
       response = await this.runtimeFetchPort(T3_DAEMON_PORT, buildProxiedRequest(token));
     } catch (err) {
-      if (!usedCachedToken || !isReplaySafe) throw err;
-      this.daemonVerifiedToken = null;
-      this.hotbedWorkspaceVerified = false;
+      const hotbedDead = this.isHotbed() && isHotbedWorkspaceUnavailableError(err);
+      if ((!usedCachedToken && !hotbedDead) || !isReplaySafe) throw err;
+      if (hotbedDead) {
+        this.invalidateHotbedWorkspace(err instanceof Error ? err.message : String(err));
+      } else {
+        this.daemonVerifiedToken = null;
+        this.hotbedWorkspaceVerified = false;
+      }
+      token = await this.ensureDaemonRunning(launchCtx);
+      response = await this.runtimeFetchPort(T3_DAEMON_PORT, buildProxiedRequest(token));
+    }
+    if (this.isHotbed() && isHotbedProxyUnavailableStatus(response.status) && isReplaySafe) {
+      const errBody = await response.text().catch(() => "");
+      this.invalidateHotbedWorkspace(
+        `Hotbed proxy HTTP ${response.status}: ${errBody.slice(0, 300)}`,
+      );
       token = await this.ensureDaemonRunning(launchCtx);
       response = await this.runtimeFetchPort(T3_DAEMON_PORT, buildProxiedRequest(token));
     }
@@ -2639,7 +2817,11 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
     readonly brokerToken: string;
   }): Promise<{ readonly ready: boolean; readonly restoredFrom: string | null }> {
     const prev = this.readState();
-    let resolvedHotbedProject = prev.hotbed_project;
+    const savedSnapMeta = prev.snapshot_id ? parseHotbedSnapshotKey(prev.snapshot_image) : null;
+    let resolvedHotbedProject =
+      prev.hotbed_project ??
+      savedSnapMeta?.project ??
+      (prev.hotbed_session_id ? (this.hotbed?.config.project ?? null) : null);
     let resolvedHotbedRepoDir = prev.hotbed_repo_dir;
     if (
       this.isHotbed() &&
@@ -2651,8 +2833,12 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
         defaultBranch: input.defaultBranch ?? null,
         preferredName: input.projectTitle ?? null,
       });
-      resolvedHotbedProject = resolved.projectName;
-      resolvedHotbedRepoDir = resolved.repoDir;
+      if (!resolvedHotbedProject) {
+        resolvedHotbedProject = resolved.projectName;
+      }
+      if (!resolvedHotbedRepoDir) {
+        resolvedHotbedRepoDir = resolved.repoDir;
+      }
     }
 
     this.updateState({

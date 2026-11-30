@@ -562,6 +562,58 @@ export async function handleDockyardRoutes(
     }
   }
 
+  // Authenticated chronological user activity & error timeline (`GET /api/dockyard/diagnostics/activity`)
+  if (pathname === "/api/dockyard/diagnostics/activity" && method === "GET") {
+    const hub = workspaceHubStub(env, hubIdForUserOrg(session.orgId, session.userId));
+    const limitParam = Number.parseInt(url.searchParams.get("limit") ?? "100", 10);
+    const limit = Number.isFinite(limitParam) ? Math.max(1, Math.min(500, limitParam)) : 100;
+    const errorsOnly =
+      url.searchParams.get("errorsOnly") === "1" || url.searchParams.get("errorsOnly") === "true";
+    const threadId = url.searchParams.get("threadId")?.trim() || null;
+    const [environmentId, rawEntries] = await Promise.all([
+      hub.getEnvironmentId(),
+      hub.listActivityLog({ limit, errorsOnly, threadId }),
+    ]);
+    const entries = rawEntries.map((row) => {
+      let detail: Record<string, unknown> | null = null;
+      if (row.detailJson) {
+        try {
+          detail = JSON.parse(row.detailJson) as Record<string, unknown>;
+        } catch {
+          detail = { raw: row.detailJson };
+        }
+      }
+      return {
+        id: row.id,
+        ts: row.ts,
+        level: row.level,
+        event: row.event,
+        ok: row.ok,
+        threadId: row.threadId,
+        projectId: row.projectId,
+        sandboxId: row.sandboxId,
+        rpcMethod: row.rpcMethod,
+        commandType: row.commandType,
+        durationMs: row.durationMs,
+        error: row.error,
+        detail,
+      };
+    });
+    const errorCount = entries.filter((e) => !e.ok || e.level === "error").length;
+    return json(
+      {
+        orgId: session.orgId,
+        orgSlug: session.orgSlug,
+        userId: session.userId,
+        environmentId,
+        count: entries.length,
+        errorCount,
+        entries,
+      },
+      200,
+    );
+  }
+
   // Authenticated perf & trace diagnostics across per-thread sandboxes (`?threadId=...` inspects a thread VM)
   if (pathname === "/api/dockyard/diagnostics/perf" && method === "GET") {
     const hub = workspaceHubStub(env, hubIdForUserOrg(session.orgId, session.userId));
