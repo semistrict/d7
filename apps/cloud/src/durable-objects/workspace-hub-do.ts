@@ -30,7 +30,14 @@ import { applyServerSettingsPatch } from "@t3tools/shared/serverSettings";
 import { DurableObject } from "cloudflare:workers";
 import * as Schema from "effect/Schema";
 import { runSqlMigrations, type SqlMigration } from "../db/migrate.ts";
-import { orgMemberStub, orgStub, sandboxVmStub, workspaceHubStub, type AppEnv } from "../env.ts";
+import {
+  orgMemberStub,
+  orgStub,
+  resolveSandboxBackendKind,
+  sandboxVmStub,
+  workspaceHubStub,
+  type AppEnv,
+} from "../env.ts";
 import {
   createHubPendingAttachmentId,
   decodeDataUrl,
@@ -1988,12 +1995,27 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
       ? await orgStub(this.env, input.orgId).getProject(input.projectId)
       : null;
 
-    const baseSnapshotId = input.forkSnapshot?.snapshotId ?? project?.baseSnapshotId ?? null;
-    const baseSnapshotImage =
-      input.forkSnapshot?.snapshotImage ?? project?.baseSnapshotImage ?? null;
+    const backendKind = resolveSandboxBackendKind(this.env);
+    const projectBaseMatchesBackend = Boolean(
+      project?.baseSnapshotId &&
+      (backendKind === "hotbed"
+        ? project.baseSnapshotImage?.startsWith("hotbed:")
+        : !project.baseSnapshotImage?.startsWith("hotbed:")),
+    );
+    const usableProjectBaseId = projectBaseMatchesBackend
+      ? (project?.baseSnapshotId ?? null)
+      : null;
+    const usableProjectBaseImage = projectBaseMatchesBackend
+      ? (project?.baseSnapshotImage ?? null)
+      : null;
+
+    const baseSnapshotId = input.forkSnapshot?.snapshotId ?? usableProjectBaseId;
+    const baseSnapshotImage = input.forkSnapshot?.snapshotImage ?? usableProjectBaseImage;
     const baseDaemonToken =
       input.forkSnapshot?.daemonToken ??
-      (input.forkSnapshot ? null : (project?.baseSnapshotDaemonToken ?? null));
+      (input.forkSnapshot || !projectBaseMatchesBackend
+        ? null
+        : (project?.baseSnapshotDaemonToken ?? null));
 
     let githubToken: string | null = null;
     if (project?.repoFullName && !baseSnapshotId) {
@@ -2038,9 +2060,9 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
       brokerToken,
     });
 
-    // If this project doesn't have a reusable repo base snapshot yet, build one asynchronously
-    // in the dedicated RepoBase builder container so the NEXT thread forks in ~266ms!
-    if (project?.repoFullName && !project.baseSnapshotId && !input.forkSnapshot) {
+    // If this project doesn't have a reusable repo base snapshot for the active backend yet,
+    // build one asynchronously in the dedicated RepoBase builder sandbox.
+    if (project?.repoFullName && !usableProjectBaseId && !input.forkSnapshot) {
       this.ctx.waitUntil(
         this.ensureRepoBaseSnapshot({
           orgId: input.orgId,

@@ -34,10 +34,44 @@ export interface AppEnv {
   BASE_DOMAIN?: string;
   PREVIEW_DOMAIN?: string;
 
+  /** Sandbox compute backend: "cloudflare" (default) or "hotbed". */
+  SANDBOX_BACKEND?: string;
+  /** Hotbed controller base URL (required when SANDBOX_BACKEND="hotbed"). */
+  HOTBED_URL?: string;
+  /** Hotbed API/owner bearer token (required when SANDBOX_BACKEND="hotbed"). */
+  HOTBED_TOKEN?: string;
+  /** Hotbed scratch project name for Dockyard workspaces (default: "dockyard7"). */
+  HOTBED_PROJECT?: string;
+  /** Optional target CPU architecture for Hotbed VM placement ("amd64" | "arm64"). */
+  HOTBED_ARCH?: string;
+  /** Optional vCPU count for Hotbed VMs. */
+  HOTBED_VM_CPUS?: string;
+  /** Optional RAM in MiB for Hotbed VMs. */
+  HOTBED_VM_MEM_MB?: string;
+  /** Optional override for the T3 server entrypoint inside Hotbed VMs. */
+  HOTBED_T3_BIN?: string;
+
   SESSION_SECRET: string;
   CREDENTIAL_ENCRYPTION_KEY: string;
   SIGNUP_CODE?: string;
   DEV_ALLOW_LOCAL_LOGIN?: string;
+}
+
+export type SandboxBackendKind = "cloudflare" | "hotbed";
+
+export function resolveSandboxBackendKind(
+  env: Pick<AppEnv, "SANDBOX_BACKEND">,
+): SandboxBackendKind {
+  const raw = (env.SANDBOX_BACKEND ?? "").trim().toLowerCase();
+  if (!raw || raw === "cloudflare") {
+    return "cloudflare";
+  }
+  if (raw === "hotbed") {
+    return "hotbed";
+  }
+  throw new Error(
+    `Unsupported SANDBOX_BACKEND "${env.SANDBOX_BACKEND}" (expected "cloudflare" or "hotbed").`,
+  );
 }
 
 export interface SandboxVmExports {

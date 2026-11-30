@@ -1,0 +1,544 @@
+import type { AppEnv } from "../env.ts";
+
+export interface HotbedConfig {
+  readonly baseUrl: string;
+  readonly token: string;
+  readonly project: string;
+  readonly arch?: string;
+  readonly vmCpus?: number;
+  readonly vmMemoryBytes?: number;
+}
+
+export interface HotbedWorkspace {
+  readonly id: string;
+  readonly nodeId?: string;
+  readonly node?: string;
+  readonly project?: string;
+  readonly state?: string;
+  readonly reason?: string;
+  readonly runtime?: string;
+}
+
+export interface HotbedCommand {
+  readonly id: string;
+  readonly workspaceId?: string;
+  readonly nodeId?: string;
+  readonly state?: string;
+  readonly exitCode?: number;
+  readonly reason?: string;
+}
+
+export interface HotbedWorkspaceSnapshot {
+  readonly id: string;
+  readonly name?: string;
+  readonly project?: string;
+  readonly workspaceId?: string;
+  readonly sessionId?: string;
+  readonly nodeId?: string;
+  readonly arch?: string;
+  readonly runtime?: string;
+  readonly createdAt?: string | number;
+  readonly segmentsUploaded?: string | number;
+  readonly extentsUploaded?: string | number;
+  readonly bytesUploaded?: string | number;
+}
+
+interface QueryOutputResponse {
+  readonly commandId?: string;
+  readonly state?: string;
+  readonly exitCode?: number;
+  readonly waited?: string;
+  readonly lines?: ReadonlyArray<{ readonly number?: string | number; readonly text?: string }>;
+}
+
+interface GetLogLinesResponse {
+  readonly commandId?: string;
+  readonly lines?: ReadonlyArray<string>;
+  readonly cut?: boolean;
+}
+
+export class HotbedApiError extends Error {
+  readonly status: number;
+  readonly code: string;
+  readonly procedure: string;
+
+  constructor(procedure: string, status: number, code: string, message: string) {
+    super(`Hotbed ${procedure} failed (${code || status}): ${message}`);
+    this.name = "HotbedApiError";
+    this.procedure = procedure;
+    this.status = status;
+    this.code = code;
+  }
+}
+
+const PUT_FILE_CLIENT_CHUNK_BYTES = 2 * 1024 * 1024;
+const WORKSPACE_READY_POLL_MS = 300;
+const WORKSPACE_READY_TIMEOUT_MS = 120_000;
+const TERMINAL_COMMAND_STATES = new Set([
+  "COMMAND_STATE_SUCCEEDED",
+  "COMMAND_STATE_FAILED",
+  "COMMAND_STATE_CANCELLED",
+]);
+const LIVE_WORKSPACE_STATES = new Set([
+  "WORKSPACE_STATE_PREPARING",
+  "WORKSPACE_STATE_IDLE",
+  "WORKSPACE_STATE_ACTIVE",
+]);
+
+function encodeBase64(bytes: Uint8Array): string {
+  let bin = "";
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    bin += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return btoa(bin);
+}
+
+function parsePositiveInt(raw: string | undefined): number | undefined {
+  if (!raw) return undefined;
+  const parsed = Number.parseInt(raw.trim(), 10);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : undefined;
+}
+
+export function resolveHotbedConfig(
+  env: Pick<
+    AppEnv,
+    | "HOTBED_URL"
+    | "HOTBED_TOKEN"
+    | "HOTBED_PROJECT"
+    | "HOTBED_ARCH"
+    | "HOTBED_VM_CPUS"
+    | "HOTBED_VM_MEM_MB"
+  >,
+): HotbedConfig {
+  const baseUrl = (env.HOTBED_URL ?? "").trim().replace(/\/+$/, "");
+  const token = (env.HOTBED_TOKEN ?? "").trim();
+  if (!baseUrl) {
+    throw new Error("HOTBED_URL is required when SANDBOX_BACKEND=hotbed.");
+  }
+  if (!token) {
+    throw new Error("HOTBED_TOKEN is required when SANDBOX_BACKEND=hotbed.");
+  }
+  const project = (env.HOTBED_PROJECT ?? "").trim() || "dockyard7";
+  const arch = (env.HOTBED_ARCH ?? "").trim() || undefined;
+  const vmCpus = parsePositiveInt(env.HOTBED_VM_CPUS);
+  const vmMemMb = parsePositiveInt(env.HOTBED_VM_MEM_MB);
+  return {
+    baseUrl,
+    token,
+    project,
+    ...(arch ? { arch } : {}),
+    ...(vmCpus ? { vmCpus } : {}),
+    ...(vmMemMb ? { vmMemoryBytes: vmMemMb * 1024 * 1024 } : {}),
+  };
+}
+
+/**
+ * Formats a Dockyard sandbox/DO ID into a valid Hotbed session name matching
+ * `/^[a-z][a-z0-9]*(-[a-z0-9]+)+$/` and length <= 48.
+ */
+export function formatHotbedSessionId(sandboxId: string): string {
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b9;
+  for (let i = 0; i < sandboxId.length; i++) {
+    const c = sandboxId.charCodeAt(i);
+    h1 = Math.imul(h1 ^ c, 0x01000193) >>> 0;
+    h2 = Math.imul(h2 ^ (c + i), 0x85ebca6b) >>> 0;
+  }
+  const hash = `${h1.toString(16).padStart(8, "0")}${h2.toString(16).padStart(8, "0")}`;
+  const slug = sandboxId
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 24)
+    .replace(/-+$/g, "");
+  return slug ? `dy7-${slug}-${hash}` : `dy7-${hash}`;
+}
+
+export function formatEnvList(env?: Record<string, string>): Array<string> {
+  if (!env) return [];
+  const out: Array<string> = [];
+  for (const [k, v] of Object.entries(env)) {
+    if (v !== undefined) {
+      out.push(`${k}=${v}`);
+    }
+  }
+  return out;
+}
+
+export function isHotbedWorkspaceLive(ws: HotbedWorkspace | null | undefined): boolean {
+  return Boolean(ws && ws.id && ws.state && LIVE_WORKSPACE_STATES.has(ws.state));
+}
+
+export function isNotFoundError(err: unknown): boolean {
+  return err instanceof HotbedApiError && (err.code === "not_found" || err.status === 404);
+}
+
+export type FetchLike = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
+
+export class HotbedClient {
+  readonly config: HotbedConfig;
+  private readonly fetchImpl: FetchLike;
+
+  constructor(config: HotbedConfig, fetchImpl: FetchLike = (input, init) => fetch(input, init)) {
+    this.config = config;
+    this.fetchImpl = fetchImpl;
+  }
+
+  private async rpc<TResp>(
+    procedure: string,
+    payload: Record<string, unknown>,
+    options?: { readonly timeoutMs?: number },
+  ): Promise<TResp> {
+    const url = `${this.config.baseUrl}${procedure}`;
+    const abort = options?.timeoutMs ? new AbortController() : null;
+    const timer =
+      abort && options?.timeoutMs
+        ? setTimeout(
+            () => abort.abort(new Error(`Hotbed ${procedure} timed out`)),
+            options.timeoutMs,
+          )
+        : null;
+    try {
+      const res = await this.fetchImpl(url, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "Connect-Protocol-Version": "1",
+          Authorization: `Bearer ${this.config.token}`,
+          "X-Hotbed-Host": "dockyard7",
+        },
+        body: JSON.stringify(payload),
+        ...(abort ? { signal: abort.signal } : {}),
+      });
+      const text = await res.text();
+      if (!res.ok) {
+        let code = "";
+        let message = text.trim() || `HTTP ${res.status}`;
+        try {
+          const parsed = JSON.parse(text) as { code?: string; message?: string };
+          if (typeof parsed.code === "string") code = parsed.code;
+          if (typeof parsed.message === "string" && parsed.message) message = parsed.message;
+        } catch {
+          // keep raw error body
+        }
+        throw new HotbedApiError(procedure, res.status, code, message);
+      }
+      if (!text.trim()) {
+        return {} as TResp;
+      }
+      return JSON.parse(text) as TResp;
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
+  async ensureProject(name = this.config.project): Promise<void> {
+    await this.rpc("/hotbed.v1.ClusterService/AddProject", {
+      name,
+      repos: [],
+    });
+  }
+
+  async startSession(input: {
+    readonly id: string;
+    readonly project?: string;
+    readonly t3codeThreadId?: string | null;
+  }): Promise<{ readonly id: string; readonly project: string }> {
+    const project = input.project ?? this.config.project;
+    await this.ensureProject(project);
+    return this.rpc("/hotbed.v1.SessionService/StartSession", {
+      id: input.id,
+      agent: "dockyard7",
+      project,
+      resume: true,
+      ...(input.t3codeThreadId ? { t3codeThreadId: input.t3codeThreadId } : {}),
+      omitMemories: true,
+      omitSkills: true,
+    });
+  }
+
+  async endSession(id: string): Promise<void> {
+    try {
+      await this.rpc("/hotbed.v1.SessionService/EndSession", { id });
+    } catch (err) {
+      if (isNotFoundError(err)) return;
+      throw err;
+    }
+  }
+
+  async createWorkspace(input: {
+    readonly sessionId: string;
+    readonly fromSnapshot?: string | null;
+    readonly arch?: string;
+    readonly waitReadyTimeoutMs?: number;
+  }): Promise<HotbedWorkspace> {
+    const arch = input.arch ?? this.config.arch;
+    const placement: Record<string, unknown> = {
+      runtime: "vm",
+      ...(arch ? { arch } : {}),
+      ...(this.config.vmCpus ? { vmCpus: this.config.vmCpus } : {}),
+      ...(this.config.vmMemoryBytes ? { vmMemoryBytes: String(this.config.vmMemoryBytes) } : {}),
+    };
+    let ws = await this.rpc<HotbedWorkspace>(
+      "/hotbed.v1.WorkspaceService/CreateWorkspace",
+      {
+        sessionId: input.sessionId,
+        runtime: "vm",
+        noCapture: true,
+        ...(input.fromSnapshot ? { fromSnapshot: input.fromSnapshot } : {}),
+        placement,
+      },
+      { timeoutMs: 120_000 },
+    );
+
+    const deadline = Date.now() + (input.waitReadyTimeoutMs ?? WORKSPACE_READY_TIMEOUT_MS);
+    while (ws.state === "WORKSPACE_STATE_PREPARING" && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, WORKSPACE_READY_POLL_MS));
+      const latest = await this.getWorkspace(ws.id);
+      if (!latest) {
+        throw new Error(`Hotbed workspace ${ws.id} vanished while preparing.`);
+      }
+      ws = latest;
+    }
+
+    if (ws.state === "WORKSPACE_STATE_FAILED") {
+      throw new Error(`Hotbed workspace ${ws.id} failed: ${ws.reason || "unknown reason"}`);
+    }
+    if (ws.state === "WORKSPACE_STATE_RELEASED") {
+      throw new Error(`Hotbed workspace ${ws.id} was released before becoming ready.`);
+    }
+    if (ws.state === "WORKSPACE_STATE_PREPARING") {
+      throw new Error(
+        `Timed out waiting for Hotbed workspace ${ws.id} to finish preparing: ${ws.reason || "still preparing"}`,
+      );
+    }
+    return ws;
+  }
+
+  async getWorkspace(id: string): Promise<HotbedWorkspace | null> {
+    try {
+      return await this.rpc<HotbedWorkspace>("/hotbed.v1.WorkspaceService/GetWorkspace", { id });
+    } catch (err) {
+      if (isNotFoundError(err)) return null;
+      throw err;
+    }
+  }
+
+  async releaseWorkspace(id: string): Promise<void> {
+    try {
+      await this.rpc("/hotbed.v1.WorkspaceService/ReleaseWorkspace", { id });
+    } catch (err) {
+      if (isNotFoundError(err)) return;
+      throw err;
+    }
+  }
+
+  async runCommand(input: {
+    readonly workspaceId: string;
+    readonly args: ReadonlyArray<string>;
+    readonly cwd?: string;
+    readonly env?: Record<string, string>;
+    readonly kind?: "shell" | "server" | "build" | "test" | "check";
+    readonly port?: number;
+    readonly description?: string;
+    readonly tty?: "TTY_MODE_DEFAULT" | "TTY_MODE_ON" | "TTY_MODE_OFF";
+  }): Promise<HotbedCommand> {
+    const args = input.cwd
+      ? ["/bin/bash", "-c", 'cd "$1" && shift && exec "$@"', "_", input.cwd, ...input.args]
+      : [...input.args];
+    return this.rpc<HotbedCommand>("/hotbed.v1.WorkspaceService/RunCommand", {
+      workspaceId: input.workspaceId,
+      args,
+      env: formatEnvList(input.env),
+      kind: input.kind ?? (input.port ? "server" : "shell"),
+      ...(input.port ? { port: input.port } : {}),
+      ...(input.description ? { description: input.description } : {}),
+      tty: input.tty ?? "TTY_MODE_OFF",
+      noCapture: true,
+      ...(this.config.vmCpus ? { vmCpus: this.config.vmCpus } : {}),
+      ...(this.config.vmMemoryBytes ? { vmMemoryBytes: String(this.config.vmMemoryBytes) } : {}),
+    });
+  }
+
+  async stopCommand(id: string): Promise<void> {
+    try {
+      await this.rpc("/hotbed.v1.WorkspaceService/StopCommand", { id });
+    } catch (err) {
+      if (isNotFoundError(err)) return;
+      throw err;
+    }
+  }
+
+  async execCommand(input: {
+    readonly workspaceId: string;
+    readonly args: ReadonlyArray<string>;
+    readonly cwd?: string;
+    readonly env?: Record<string, string>;
+    readonly timeoutMs?: number;
+    readonly description?: string;
+  }): Promise<{ readonly stdout: string; readonly stderr: string; readonly exitCode: number }> {
+    const cmd = await this.runCommand({
+      workspaceId: input.workspaceId,
+      args: input.args,
+      ...(input.cwd ? { cwd: input.cwd } : {}),
+      ...(input.env ? { env: input.env } : {}),
+      kind: "shell",
+      tty: "TTY_MODE_OFF",
+      ...(input.description ? { description: input.description } : {}),
+    });
+
+    const timeoutMs = input.timeoutMs ?? 60_000;
+    const deadline = Date.now() + timeoutMs;
+    let query: QueryOutputResponse | null = null;
+    while (true) {
+      const remainingMs = deadline - Date.now();
+      if (remainingMs <= 0) {
+        await this.stopCommand(cmd.id).catch(() => {});
+        throw new Error(`Hotbed command ${cmd.id} timed out after ${timeoutMs}ms`);
+      }
+      const sliceSec = Math.max(1, Math.min(25, Math.ceil(remainingMs / 1000)));
+      query = await this.rpc<QueryOutputResponse>(
+        "/hotbed.v1.WorkspaceService/QueryOutput",
+        {
+          id: cmd.id,
+          wait: true,
+          timeoutSeconds: sliceSec,
+          raw: true,
+          maxLines: 1,
+        },
+        { timeoutMs: (sliceSec + 10) * 1000 },
+      );
+      if (query.state && TERMINAL_COMMAND_STATES.has(query.state)) {
+        break;
+      }
+    }
+
+    let output = "";
+    try {
+      const logs = await this.rpc<GetLogLinesResponse>(
+        "/hotbed.v1.WorkspaceService/GetLogLines",
+        { id: cmd.id, tail: 5000 },
+        { timeoutMs: 15_000 },
+      );
+      output = (logs.lines ?? []).join("\n");
+    } catch {
+      output = (query?.lines ?? []).map((l) => l.text ?? "").join("\n");
+    }
+
+    const exitCode =
+      typeof query?.exitCode === "number"
+        ? query.exitCode
+        : query?.state === "COMMAND_STATE_SUCCEEDED"
+          ? 0
+          : 1;
+    return {
+      stdout: output,
+      stderr: exitCode === 0 ? "" : output,
+      exitCode,
+    };
+  }
+
+  async putFile(input: {
+    readonly workspaceId: string;
+    readonly path: string;
+    readonly data: string | Uint8Array;
+    readonly mode?: number;
+    readonly mkdirParents?: boolean;
+  }): Promise<void> {
+    const bytes =
+      typeof input.data === "string" ? new TextEncoder().encode(input.data) : input.data;
+    const mkdirParents = input.mkdirParents ?? true;
+
+    if (bytes.byteLength <= PUT_FILE_CLIENT_CHUNK_BYTES) {
+      await this.rpc("/hotbed.v1.WorkspaceService/PutFile", {
+        workspaceId: input.workspaceId,
+        path: input.path,
+        data: encodeBase64(bytes),
+        ...(input.mode ? { mode: input.mode } : {}),
+        mkdirParents,
+      });
+      return;
+    }
+
+    for (let offset = 0; offset < bytes.byteLength; offset += PUT_FILE_CLIENT_CHUNK_BYTES) {
+      const end = Math.min(offset + PUT_FILE_CLIENT_CHUNK_BYTES, bytes.byteLength);
+      await this.rpc("/hotbed.v1.WorkspaceService/PutFile", {
+        workspaceId: input.workspaceId,
+        path: input.path,
+        data: encodeBase64(bytes.subarray(offset, end)),
+        ...(input.mode ? { mode: input.mode } : {}),
+        mkdirParents: offset === 0 ? mkdirParents : false,
+        append: offset > 0,
+      });
+    }
+  }
+
+  async deleteFile(input: {
+    readonly workspaceId: string;
+    readonly path: string;
+    readonly recursive?: boolean;
+    readonly force?: boolean;
+  }): Promise<void> {
+    await this.rpc("/hotbed.v1.WorkspaceService/DeleteFile", {
+      workspaceId: input.workspaceId,
+      path: input.path,
+      recursive: input.recursive ?? false,
+      force: input.force ?? true,
+    });
+  }
+
+  async prepareSnapshot(workspaceId: string): Promise<void> {
+    await this.rpc(
+      "/hotbed.v1.WorkspaceService/PrepareSnapshot",
+      { workspaceId },
+      { timeoutMs: 60_000 },
+    );
+  }
+
+  async snapshotWorkspace(input: {
+    readonly workspaceId: string;
+    readonly name?: string;
+    readonly stopCommands?: boolean;
+    readonly release?: boolean;
+  }): Promise<HotbedWorkspaceSnapshot> {
+    return this.rpc<HotbedWorkspaceSnapshot>(
+      "/hotbed.v1.WorkspaceService/SnapshotWorkspace",
+      {
+        workspaceId: input.workspaceId,
+        ...(input.name ? { name: input.name } : {}),
+        stopCommands: input.stopCommands ?? false,
+        release: input.release ?? false,
+      },
+      { timeoutMs: 120_000 },
+    );
+  }
+
+  async deleteWorkspaceSnapshot(id: string): Promise<void> {
+    try {
+      await this.rpc("/hotbed.v1.WorkspaceService/DeleteWorkspaceSnapshot", { id });
+    } catch (err) {
+      if (isNotFoundError(err)) return;
+      throw err;
+    }
+  }
+
+  async fetchProxy(workspaceId: string, port: number, request: Request): Promise<Response> {
+    const srcUrl = new URL(request.url);
+    const proxyPath = `/proxy/${encodeURIComponent(workspaceId)}/${port}${srcUrl.pathname}${srcUrl.search}`;
+    const targetUrl = `${this.config.baseUrl}${proxyPath}`;
+    const headers = new Headers(request.headers);
+    headers.set("X-Hotbed-Authorization", `Bearer ${this.config.token}`);
+    const isWs = headers.get("upgrade")?.toLowerCase() === "websocket";
+    const hasBody =
+      !isWs && request.method !== "GET" && request.method !== "HEAD" && request.body !== null;
+
+    return this.fetchImpl(
+      new Request(targetUrl, {
+        method: request.method,
+        headers,
+        ...(hasBody ? { body: request.body } : {}),
+      }),
+    );
+  }
+}

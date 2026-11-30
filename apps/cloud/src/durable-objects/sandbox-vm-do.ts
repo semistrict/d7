@@ -1,13 +1,26 @@
 import { DirectoryBackup, Files, type DirectoryBackupRecord } from "@cloudflare/sandbox";
 import { DurableObject } from "cloudflare:workers";
 import { runSqlMigrations, type SqlMigration } from "../db/migrate.ts";
-import { orgMemberStub, type AppEnv, type SandboxVmExports } from "../env.ts";
+import {
+  orgMemberStub,
+  resolveSandboxBackendKind,
+  type AppEnv,
+  type SandboxBackendKind,
+  type SandboxVmExports,
+} from "../env.ts";
 import { loadCloudflareAiModels, OPENCODE_CATALOG_VERSION } from "../lib/cloudflare-models.ts";
+import {
+  formatHotbedSessionId,
+  HotbedClient,
+  isHotbedWorkspaceLive,
+  resolveHotbedConfig,
+} from "../lib/hotbed-client.ts";
 import { mintSandboxBrokerToken } from "../lib/sandbox-broker.ts";
 
 export const PERSISTENT_STATE_DIR = "/var/lib/dockyard/state";
 export const T3_BASE_DIR = "/var/lib/dockyard/t3";
 export const DEFAULT_SCRATCH_WORKSPACE_DIR = "/workspace/scratch";
+const HOTBED_HOME_DIR = "/work/.hotbed/home";
 
 // sha256("antigravity") matching apps/server resolveAntigravityInstanceDirectories
 const ANTIGRAVITY_INSTANCE_HASH =
@@ -99,6 +112,16 @@ const MIGRATIONS: ReadonlyArray<SqlMigration> = [
       `ALTER TABLE vm_state ADD COLUMN base_snapshot_image TEXT`,
     ],
   },
+  {
+    id: "005_hotbed_backend",
+    statements: [
+      `ALTER TABLE vm_state ADD COLUMN backend_kind TEXT`,
+      `ALTER TABLE vm_state ADD COLUMN hotbed_session_id TEXT`,
+      `ALTER TABLE vm_state ADD COLUMN hotbed_workspace_id TEXT`,
+      `ALTER TABLE vm_state ADD COLUMN hotbed_server_cmd_id TEXT`,
+      `ALTER TABLE vm_state ADD COLUMN hotbed_node TEXT`,
+    ],
+  },
 ];
 
 type VmStateRow = {
@@ -116,6 +139,11 @@ type VmStateRow = {
   prewarmed_only: number;
   base_snapshot_id: string | null;
   base_snapshot_image: string | null;
+  backend_kind: string | null;
+  hotbed_session_id: string | null;
+  hotbed_workspace_id: string | null;
+  hotbed_server_cmd_id: string | null;
+  hotbed_node: string | null;
   dirty: number;
   last_activity_at: number;
   last_saved_at: number;
@@ -124,6 +152,9 @@ type VmStateRow = {
 };
 
 export interface SandboxPersistenceStatus {
+  readonly backendKind: SandboxBackendKind;
+  readonly hotbedWorkspaceId: string | null;
+  readonly hotbedNode: string | null;
   readonly running: boolean;
   readonly daemonReady: boolean;
   readonly snapshotId: string | null;
@@ -289,19 +320,22 @@ async function sha256Hex(input: string): Promise<string> {
 }
 
 /**
- * Persistent headless T3 Code VM (`schedulingPolicy: "durable-object"`): runs real `t3 serve` on :3773
- * with Container Snapshots + credential-less R2 DirectoryBackup persistence across sleep and redeploys.
+ * Persistent headless T3 Code VM: runs real `t3 serve` on :3773 on either
+ * Cloudflare Containers (`schedulingPolicy: "durable-object"`) or a Hotbed VM fleet.
  */
 export class SandboxVmDO extends DurableObject<AppEnv> {
-  private readonly container: Container;
-  private readonly files: Files;
-  private readonly backups: DirectoryBackup;
+  private readonly backendKind: SandboxBackendKind;
+  private readonly container: Container | null;
+  private readonly files: Files | null;
+  private readonly backups: DirectoryBackup | null;
+  private readonly hotbed: HotbedClient | null;
 
   private queue: Promise<unknown> = Promise.resolve();
   private busy = 0;
   private daemonProcess: ExecProcess | null = null;
   private daemonStartPromise: Promise<string> | null = null;
   private daemonVerifiedToken: string | null = null;
+  private hotbedWorkspaceVerified = false;
   private lastBrokerSyncAt = 0;
   private activeDaemonCredHash: string | null = null;
   private lastLaunchCtx: DaemonLaunchContext | null = null;
@@ -318,27 +352,198 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
 
   constructor(ctx: DurableObjectState, env: AppEnv) {
     super(ctx, env);
-    const container = ctx.container;
-    if (!container) {
-      throw new Error("SandboxVmDO has no container configured.");
+    this.backendKind = resolveSandboxBackendKind(env);
+    if (this.backendKind === "hotbed") {
+      this.hotbed = new HotbedClient(resolveHotbedConfig(env));
+      this.container = ctx.container ?? null;
+      this.files = null;
+      this.backups = null;
+    } else {
+      const container = ctx.container;
+      if (!container) {
+        throw new Error("SandboxVmDO has no container configured.");
+      }
+      this.hotbed = null;
+      this.container = container;
+      this.files = new Files(container);
+      const exportsObj = (ctx as unknown as { exports: SandboxVmExports }).exports;
+      this.backups = new DirectoryBackup(container, exportsObj.DirectoryBackupGateway, {
+        binding: "BACKUPS",
+        prefix: "dockyard7/",
+      });
     }
-    this.container = container;
-    this.files = new Files(container);
-    const exportsObj = (ctx as unknown as { exports: SandboxVmExports }).exports;
-    this.backups = new DirectoryBackup(container, exportsObj.DirectoryBackupGateway, {
-      binding: "BACKUPS",
-      prefix: "dockyard7/",
-    });
 
     ctx.blockConcurrencyWhile(async () => {
       runSqlMigrations(this.ctx.storage.sql, MIGRATIONS);
-      if (container.running) {
-        await container.setInactivityTimeout(INACTIVITY_TIMEOUT_MS).catch(() => {});
+      if (this.isVmRunning()) {
+        await this.runtimeKeepAlive();
         if ((await this.ctx.storage.getAlarm()) === null) {
           await this.ctx.storage.setAlarm(Date.now() + CHECK_INTERVAL_MS);
         }
       }
     });
+  }
+
+  private isHotbed(): boolean {
+    return this.backendKind === "hotbed";
+  }
+
+  private getHomeDir(): string {
+    return this.isHotbed() ? HOTBED_HOME_DIR : "/root";
+  }
+
+  private getT3Bin(): string {
+    return this.isHotbed() ? this.env.HOTBED_T3_BIN?.trim() || T3_BIN : T3_BIN;
+  }
+
+  private getBaseExecEnv(): Record<string, string> {
+    return {
+      ...BASE_EXEC_ENV,
+      HOME: this.getHomeDir(),
+    };
+  }
+
+  private isVmRunning(): boolean {
+    if (this.isHotbed()) {
+      return Boolean(this.readState().hotbed_workspace_id);
+    }
+    return Boolean(this.container?.running);
+  }
+
+  private requireHotbedWorkspaceId(): string {
+    const wsId = this.readState().hotbed_workspace_id;
+    if (!wsId) {
+      throw new Error("Hotbed workspace is not running.");
+    }
+    return wsId;
+  }
+
+  private async runtimeKeepAlive(): Promise<void> {
+    if (!this.isHotbed() && this.container?.running) {
+      await this.container.setInactivityTimeout(INACTIVITY_TIMEOUT_MS).catch(() => {});
+    }
+  }
+
+  private async runtimeExec(
+    argv: ReadonlyArray<string>,
+    options?: {
+      readonly cwd?: string;
+      readonly env?: Record<string, string>;
+      readonly timeoutMs?: number;
+      readonly signal?: AbortSignal;
+    },
+  ): Promise<{ readonly stdout: string; readonly stderr: string; readonly exitCode: number }> {
+    if (this.isHotbed()) {
+      const wsId = this.requireHotbedWorkspaceId();
+      return this.hotbed!.execCommand({
+        workspaceId: wsId,
+        args: argv,
+        ...(options?.cwd ? { cwd: options.cwd } : {}),
+        ...(options?.env ? { env: options.env } : {}),
+        ...(options?.timeoutMs ? { timeoutMs: options.timeoutMs } : {}),
+      });
+    }
+    const abort = !options?.signal && options?.timeoutMs ? new AbortController() : null;
+    const timer =
+      abort && options?.timeoutMs
+        ? setTimeout(() => abort.abort(new Error("Command timed out")), options.timeoutMs)
+        : null;
+    try {
+      const signal = options?.signal ?? abort?.signal;
+      const proc = await this.container!.exec([...argv], {
+        ...(options?.cwd ? { cwd: options.cwd } : {}),
+        ...(options?.env ? { env: options.env } : {}),
+        ...(signal ? { signal } : {}),
+      });
+      const out = await proc.output();
+      const decoder = new TextDecoder();
+      return {
+        stdout: decoder.decode(out.stdout),
+        stderr: decoder.decode(out.stderr),
+        exitCode: out.exitCode,
+      };
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
+  private async runtimeWriteFile(path: string, content: string | Uint8Array): Promise<void> {
+    if (this.isHotbed()) {
+      const wsId = this.requireHotbedWorkspaceId();
+      await this.hotbed!.putFile({
+        workspaceId: wsId,
+        path,
+        data: content,
+        mkdirParents: true,
+      });
+      return;
+    }
+    await this.files!.writeFile(path, content);
+  }
+
+  private async runtimeRemoveFile(
+    path: string,
+    options?: { readonly recursive?: boolean; readonly force?: boolean },
+  ): Promise<void> {
+    if (this.isHotbed()) {
+      const wsId = this.requireHotbedWorkspaceId();
+      await this.hotbed!.deleteFile({
+        workspaceId: wsId,
+        path,
+        recursive: options?.recursive ?? false,
+        force: options?.force ?? true,
+      });
+      return;
+    }
+    await this.files!.remove(path, { force: options?.force ?? true });
+  }
+
+  private async runtimeMkdir(path: string): Promise<void> {
+    if (this.isHotbed()) {
+      const out = await this.runtimeExec(["mkdir", "-p", path], { timeoutMs: 15_000 });
+      if (out.exitCode !== 0) {
+        throw new Error(`mkdir -p ${path} failed (${out.exitCode}): ${out.stderr.trim()}`);
+      }
+      return;
+    }
+    await this.files!.mkdir(path, { recursive: true });
+  }
+
+  private async runtimeFetchPort(
+    port: number,
+    input: string | Request,
+    init?: RequestInit,
+  ): Promise<Response> {
+    if (this.isHotbed()) {
+      const wsId = this.requireHotbedWorkspaceId();
+      const req = typeof input === "string" ? new Request(input, init) : input;
+      return this.hotbed!.fetchProxy(wsId, port, req);
+    }
+    return this.container!.getTcpPort(port).fetch(input, init);
+  }
+
+  private async runtimeDestroy(reason: string): Promise<void> {
+    if (this.isHotbed()) {
+      const state = this.readState();
+      this.hotbedWorkspaceVerified = false;
+      this.daemonVerifiedToken = null;
+      this.daemonStartPromise = null;
+      if (state.hotbed_workspace_id) {
+        await this.hotbed!.releaseWorkspace(state.hotbed_workspace_id).catch(() => {});
+      }
+      if (state.hotbed_session_id) {
+        await this.hotbed!.endSession(state.hotbed_session_id).catch(() => {});
+      }
+      this.updateState({
+        hotbedWorkspaceId: null,
+        hotbedServerCmdId: null,
+        hotbedNode: null,
+      });
+      return;
+    }
+    if (this.container?.running) {
+      await this.container.destroy(reason);
+    }
   }
 
   private recordPerfEvent(phase: string, durationMs: number, ok: boolean, detail?: string): void {
@@ -424,6 +629,11 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
       prewarmed_only: 0,
       base_snapshot_id: null,
       base_snapshot_image: null,
+      backend_kind: this.backendKind,
+      hotbed_session_id: null,
+      hotbed_workspace_id: null,
+      hotbed_server_cmd_id: null,
+      hotbed_node: null,
       dirty: 0,
       last_activity_at: now,
       last_saved_at: 0,
@@ -447,6 +657,11 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
     readonly prewarmedOnly?: boolean;
     readonly baseSnapshotId?: string | null;
     readonly baseSnapshotImage?: string | null;
+    readonly backendKind?: SandboxBackendKind | null;
+    readonly hotbedSessionId?: string | null;
+    readonly hotbedWorkspaceId?: string | null;
+    readonly hotbedServerCmdId?: string | null;
+    readonly hotbedNode?: string | null;
     readonly dirty?: boolean;
     readonly lastActivityAt?: number;
     readonly lastSavedAt?: number;
@@ -470,6 +685,11 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
          prewarmed_only = ?,
          base_snapshot_id = ?,
          base_snapshot_image = ?,
+         backend_kind = ?,
+         hotbed_session_id = ?,
+         hotbed_workspace_id = ?,
+         hotbed_server_cmd_id = ?,
+         hotbed_node = ?,
          dirty = ?,
          last_activity_at = ?,
          last_saved_at = ?,
@@ -504,6 +724,11 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
       patch.prewarmedOnly !== undefined ? (patch.prewarmedOnly ? 1 : 0) : prev.prewarmed_only,
       patch.baseSnapshotId !== undefined ? patch.baseSnapshotId : prev.base_snapshot_id,
       patch.baseSnapshotImage !== undefined ? patch.baseSnapshotImage : prev.base_snapshot_image,
+      patch.backendKind !== undefined ? patch.backendKind : prev.backend_kind,
+      patch.hotbedSessionId !== undefined ? patch.hotbedSessionId : prev.hotbed_session_id,
+      patch.hotbedWorkspaceId !== undefined ? patch.hotbedWorkspaceId : prev.hotbed_workspace_id,
+      patch.hotbedServerCmdId !== undefined ? patch.hotbedServerCmdId : prev.hotbed_server_cmd_id,
+      patch.hotbedNode !== undefined ? patch.hotbedNode : prev.hotbed_node,
       patch.dirty !== undefined ? (patch.dirty ? 1 : 0) : prev.dirty,
       patch.lastActivityAt !== undefined ? patch.lastActivityAt : prev.last_activity_at,
       patch.lastSavedAt !== undefined ? patch.lastSavedAt : prev.last_saved_at,
@@ -513,7 +738,10 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
   }
 
   private currentImageRef(): string {
-    const images = this.container.images;
+    if (this.isHotbed()) {
+      return `hotbed:${this.hotbed!.config.project}:${this.hotbed!.config.arch ?? "any"}`;
+    }
+    const images = this.container?.images;
     const ref = images?.workspace;
     if (!ref) {
       throw new Error("Container image 'workspace' is not configured in cloudflare.config.ts");
@@ -522,29 +750,36 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
   }
 
   private currentSnapshotKey(): string {
+    if (this.isHotbed()) {
+      return `hotbed:${this.hotbed!.config.arch ?? "any"}`;
+    }
     return `${this.currentImageRef()}#${CONTAINER_INSTANCE}`;
   }
 
   private async ensurePersistentLayoutDirs(): Promise<void> {
-    const proc = await this.container.exec([
+    const homeDir = this.getHomeDir();
+    const rootPrep = this.isHotbed()
+      ? `if [ ! -w /workspace ] || [ ! -w /var/lib/dockyard ]; then sudo mkdir -p /workspace /var/lib/dockyard && sudo chown -R "$(id -u):$(id -g)" /workspace /var/lib/dockyard; fi`
+      : `mkdir -p /workspace /var/lib/dockyard`;
+    await this.runtimeExec([
       "/bin/bash",
       "-lc",
       [
-        `mkdir -p "${T3_BASE_DIR}/userdata" "${T3_ANTIGRAVITY_ACP_DIR}" "${PERSISTENT_STATE_DIR}/xdg-data/opencode" "${PERSISTENT_STATE_DIR}/xdg-state/opencode" "${PERSISTENT_STATE_DIR}/claude" "${PERSISTENT_STATE_DIR}/codex" "${PERSISTENT_STATE_DIR}/antigravity/antigravity-acp" /root/.local/share /root/.local/state /root/.config /workspace`,
-        `if [ ! -L /root/.claude ] && [ ! -e /root/.claude ]; then ln -s "${PERSISTENT_STATE_DIR}/claude" /root/.claude; fi`,
-        `if [ ! -L /root/.codex ] && [ ! -e /root/.codex ]; then ln -s "${PERSISTENT_STATE_DIR}/codex" /root/.codex; fi`,
-        `if [ ! -L /root/.local/share/opencode ] && [ ! -e /root/.local/share/opencode ]; then ln -s "${PERSISTENT_STATE_DIR}/xdg-data/opencode" /root/.local/share/opencode; fi`,
-        `if [ ! -L /root/.local/state/opencode ] && [ ! -e /root/.local/state/opencode ]; then ln -s "${PERSISTENT_STATE_DIR}/xdg-state/opencode" /root/.local/state/opencode; fi`,
-        `if [ ! -L /root/.config/opencode ] && [ ! -e /root/.config/opencode ]; then ln -s "${PERSISTENT_STATE_DIR}" /root/.config/opencode; fi`,
+        rootPrep,
+        `mkdir -p "${T3_BASE_DIR}/userdata" "${T3_ANTIGRAVITY_ACP_DIR}" "${PERSISTENT_STATE_DIR}/xdg-data/opencode" "${PERSISTENT_STATE_DIR}/xdg-state/opencode" "${PERSISTENT_STATE_DIR}/claude" "${PERSISTENT_STATE_DIR}/codex" "${PERSISTENT_STATE_DIR}/antigravity/antigravity-acp" "${homeDir}/.local/share" "${homeDir}/.local/state" "${homeDir}/.config" /workspace`,
+        `if [ ! -L "${homeDir}/.claude" ] && [ ! -e "${homeDir}/.claude" ]; then ln -s "${PERSISTENT_STATE_DIR}/claude" "${homeDir}/.claude"; fi`,
+        `if [ ! -L "${homeDir}/.codex" ] && [ ! -e "${homeDir}/.codex" ]; then ln -s "${PERSISTENT_STATE_DIR}/codex" "${homeDir}/.codex"; fi`,
+        `if [ ! -L "${homeDir}/.local/share/opencode" ] && [ ! -e "${homeDir}/.local/share/opencode" ]; then ln -s "${PERSISTENT_STATE_DIR}/xdg-data/opencode" "${homeDir}/.local/share/opencode"; fi`,
+        `if [ ! -L "${homeDir}/.local/state/opencode" ] && [ ! -e "${homeDir}/.local/state/opencode" ]; then ln -s "${PERSISTENT_STATE_DIR}/xdg-state/opencode" "${homeDir}/.local/state/opencode"; fi`,
+        `if [ ! -L "${homeDir}/.config/opencode" ] && [ ! -e "${homeDir}/.config/opencode" ]; then ln -s "${PERSISTENT_STATE_DIR}" "${homeDir}/.config/opencode"; fi`,
       ].join(" && "),
     ]);
-    await proc.output();
   }
 
   private async seedT3SettingsIfMissing(): Promise<void> {
     const settingsPath = `${T3_BASE_DIR}/userdata/settings.json`;
-    const check = await this.container.exec(["test", "-f", settingsPath]);
-    if ((await check.output()).exitCode === 0) return;
+    const check = await this.runtimeExec(["test", "-f", settingsPath]);
+    if (check.exitCode === 0) return;
     const defaultSettings = {
       providerInstances: {
         opencode: { driver: "opencode", enabled: true },
@@ -553,11 +788,131 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
         antigravity: { driver: "antigravity", enabled: true },
       },
     };
-    await this.files.writeFile(settingsPath, `${JSON.stringify(defaultSettings, null, 2)}\n`);
+    await this.runtimeWriteFile(settingsPath, `${JSON.stringify(defaultSettings, null, 2)}\n`);
+  }
+
+  private async ensureHotbedRunningUnlocked(): Promise<void> {
+    const hotbed = this.hotbed!;
+    let state = this.readState();
+
+    if (state.hotbed_workspace_id) {
+      if (this.hotbedWorkspaceVerified) {
+        if ((await this.ctx.storage.getAlarm()) === null) {
+          await this.ctx.storage.setAlarm(Date.now() + CHECK_INTERVAL_MS);
+        }
+        return;
+      }
+      const existing = await hotbed.getWorkspace(state.hotbed_workspace_id).catch(() => null);
+      if (isHotbedWorkspaceLive(existing)) {
+        this.hotbedWorkspaceVerified = true;
+        if ((await this.ctx.storage.getAlarm()) === null) {
+          await this.ctx.storage.setAlarm(Date.now() + CHECK_INTERVAL_MS);
+        }
+        return;
+      }
+      this.updateState({
+        hotbedWorkspaceId: null,
+        hotbedServerCmdId: null,
+        hotbedNode: null,
+      });
+      state = this.readState();
+    }
+
+    this.daemonProcess = null;
+    this.daemonVerifiedToken = null;
+    this.hotbedWorkspaceVerified = false;
+    this.lastBrokerSyncAt = 0;
+    this.activeDaemonCredHash = null;
+
+    const targetSnapshotKey = this.currentSnapshotKey();
+    const candidateSnapshotId =
+      state.snapshot_id && state.snapshot_image === targetSnapshotKey
+        ? state.snapshot_id
+        : state.base_snapshot_id && state.base_snapshot_image === targetSnapshotKey
+          ? state.base_snapshot_id
+          : null;
+    const isBaseFork = Boolean(candidateSnapshotId && candidateSnapshotId !== state.snapshot_id);
+    const sessionId = state.hotbed_session_id || formatHotbedSessionId(this.ctx.id.toString());
+
+    await hotbed.startSession({
+      id: sessionId,
+      t3codeThreadId: state.thread_id,
+    });
+
+    let ws = null;
+    let startedFromSnapshot = false;
+    let restoredFrom = "fresh";
+    if (candidateSnapshotId) {
+      const snapStart = performance.now();
+      try {
+        ws = await hotbed.createWorkspace({
+          sessionId,
+          fromSnapshot: candidateSnapshotId,
+        });
+        startedFromSnapshot = true;
+        restoredFrom = isBaseFork ? "hotbed-base-snapshot-fork" : "hotbed-snapshot";
+        this.recordPerfEvent(
+          "container.start",
+          performance.now() - snapStart,
+          true,
+          `${restoredFrom}:${ws.node ?? ws.nodeId ?? "hotbed"}`,
+        );
+      } catch (err) {
+        this.recordPerfEvent(
+          "container.start",
+          performance.now() - snapStart,
+          false,
+          `hotbed-snapshot-fallback:${err instanceof Error ? err.message : String(err)}`,
+        );
+        console.warn(
+          `[SandboxVmDO] Hotbed snapshot restore (${candidateSnapshotId}) failed, falling back to fresh workspace:`,
+          err instanceof Error ? err.message : String(err),
+        );
+      }
+    }
+
+    if (!ws) {
+      const freshStart = performance.now();
+      ws = await hotbed.createWorkspace({ sessionId });
+      this.recordPerfEvent(
+        "container.start",
+        performance.now() - freshStart,
+        true,
+        `hotbed-fresh:${ws.node ?? ws.nodeId ?? "hotbed"}`,
+      );
+      restoredFrom = "hotbed-fresh";
+    }
+
+    this.hotbedWorkspaceVerified = true;
+    this.updateState({
+      backendKind: "hotbed",
+      hotbedSessionId: sessionId,
+      hotbedWorkspaceId: ws.id,
+      hotbedServerCmdId: null,
+      hotbedNode: ws.node ?? ws.nodeId ?? null,
+      lastRestoredFrom: restoredFrom,
+      lastSavedAt: startedFromSnapshot ? Date.now() : state.last_saved_at,
+      dirty: false,
+    });
+
+    if (!startedFromSnapshot) {
+      await this.ensurePersistentLayoutDirs();
+      await this.seedT3SettingsIfMissing();
+    }
+
+    if ((await this.ctx.storage.getAlarm()) === null) {
+      await this.ctx.storage.setAlarm(Date.now() + CHECK_INTERVAL_MS);
+    }
   }
 
   private async ensureRunningUnlocked(): Promise<void> {
-    if (!this.container.running) {
+    if (this.isHotbed()) {
+      await this.ensureHotbedRunningUnlocked();
+      return;
+    }
+    const container = this.container!;
+    const backups = this.backups!;
+    if (!container.running) {
       this.daemonProcess = null;
       this.daemonVerifiedToken = null;
       this.lastBrokerSyncAt = 0;
@@ -580,12 +935,12 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
       if (candidateSnapshotId) {
         const snapStart = performance.now();
         try {
-          this.container.start({
+          container.start({
             containerSnapshot: { id: candidateSnapshotId } as ContainerSnapshot,
             enableInternet: true,
             instance: CONTAINER_INSTANCE,
           });
-          const probe = await this.container.exec(["true"]);
+          const probe = await container.exec(["true"]);
           if ((await probe.output()).exitCode === 0) {
             startedFromSnapshot = true;
             restoredFrom = isBaseFork ? "base-snapshot-fork" : "snapshot";
@@ -607,20 +962,20 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
             `[SandboxVmDO] Snapshot restore (${candidateSnapshotId}) failed, falling back to image + R2 backup:`,
             err instanceof Error ? err.message : String(err),
           );
-          if (this.container.running) {
-            await this.container.destroy("snapshot-fallback").catch(() => {});
+          if (container.running) {
+            await container.destroy("snapshot-fallback").catch(() => {});
           }
         }
       }
 
       if (!startedFromSnapshot) {
         const imgStart = performance.now();
-        this.container.start({
+        container.start({
           image: targetImage,
           enableInternet: true,
           instance: CONTAINER_INSTANCE,
         });
-        const prep = await this.container.exec(["mkdir", "-p", "/workspace", "/var/lib/dockyard"]);
+        const prep = await container.exec(["mkdir", "-p", "/workspace", "/var/lib/dockyard"]);
         await prep.output();
         this.recordPerfEvent(
           "container.start",
@@ -635,7 +990,7 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
         const t3Backup = parseBackupRecord(state.t3_backup_json);
         if (t3Backup) {
           try {
-            await this.backups.restore(t3Backup);
+            await backups.restore(t3Backup);
             restoredAnyR2 = true;
             restoredCount++;
           } catch (err) {
@@ -649,7 +1004,7 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
         const stateBackup = parseBackupRecord(state.state_backup_json);
         if (stateBackup) {
           try {
-            await this.backups.restore(stateBackup);
+            await backups.restore(stateBackup);
             restoredAnyR2 = true;
             restoredCount++;
           } catch (err) {
@@ -667,7 +1022,7 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
         }
         for (const record of Object.values(wsBackups)) {
           try {
-            await this.backups.restore(record);
+            await backups.restore(record);
             restoredAnyR2 = true;
             restoredCount++;
           } catch (err) {
@@ -693,21 +1048,32 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
         await this.seedT3SettingsIfMissing();
       }
       this.updateState({
+        backendKind: "cloudflare",
         lastRestoredFrom: restoredFrom,
         lastSavedAt: startedFromSnapshot ? Date.now() : state.last_saved_at,
         dirty: false,
       });
     }
 
-    await this.container.setInactivityTimeout(INACTIVITY_TIMEOUT_MS).catch(() => {});
+    await this.runtimeKeepAlive();
     if ((await this.ctx.storage.getAlarm()) === null) {
       await this.ctx.storage.setAlarm(Date.now() + CHECK_INTERVAL_MS);
     }
   }
 
   private async ensureRunning(): Promise<void> {
-    if (this.container.running) {
-      await this.container.setInactivityTimeout(INACTIVITY_TIMEOUT_MS).catch(() => {});
+    if (this.isHotbed()) {
+      if (this.hotbedWorkspaceVerified && this.isVmRunning()) {
+        if ((await this.ctx.storage.getAlarm()) === null) {
+          await this.ctx.storage.setAlarm(Date.now() + CHECK_INTERVAL_MS);
+        }
+        return;
+      }
+      await this.exclusive(() => this.ensureRunningUnlocked());
+      return;
+    }
+    if (this.container?.running) {
+      await this.runtimeKeepAlive();
       if ((await this.ctx.storage.getAlarm()) === null) {
         await this.ctx.storage.setAlarm(Date.now() + CHECK_INTERVAL_MS);
       }
@@ -717,11 +1083,12 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
   }
 
   private async isDaemonReachable(): Promise<boolean> {
-    if (!this.container.running) return false;
+    if (!this.isVmRunning()) return false;
     try {
-      const res = await this.container
-        .getTcpPort(T3_DAEMON_PORT)
-        .fetch("http://container/.well-known/t3/environment");
+      const res = await this.runtimeFetchPort(
+        T3_DAEMON_PORT,
+        "http://container/.well-known/t3/environment",
+      );
       return res.status === 200;
     } catch {
       return false;
@@ -730,11 +1097,9 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
 
   private async isDaemonTokenValid(token: string): Promise<boolean> {
     try {
-      const res = await this.container
-        .getTcpPort(T3_DAEMON_PORT)
-        .fetch("http://container/api/auth/session", {
-          headers: { Authorization: `Bearer ${token}` },
-        });
+      const res = await this.runtimeFetchPort(T3_DAEMON_PORT, "http://container/api/auth/session", {
+        headers: { Authorization: `Bearer ${token}` },
+      });
       if (!res.ok) return false;
       const parsed = (await res.json()) as { authenticated?: boolean };
       return parsed.authenticated === true;
@@ -744,10 +1109,10 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
   }
 
   private async issueDaemonToken(): Promise<string> {
-    const proc = await this.container.exec(
+    const out = await this.runtimeExec(
       [
         "node",
-        T3_BIN,
+        this.getT3Bin(),
         "auth",
         "session",
         "issue",
@@ -759,14 +1124,12 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
         "dockyard7-edge-proxy",
         "--token-only",
       ],
-      { env: BASE_EXEC_ENV },
+      { env: this.getBaseExecEnv(), timeoutMs: 20_000 },
     );
-    const out = await proc.output();
-    const decoder = new TextDecoder();
-    const token = decoder.decode(out.stdout).trim().split("\n").at(-1)?.trim() ?? "";
+    const token = out.stdout.trim().split("\n").at(-1)?.trim() ?? "";
     if (out.exitCode !== 0 || !token) {
       throw new Error(
-        `Failed to issue T3 daemon auth token (${out.exitCode}): ${decoder.decode(out.stderr).trim()}`,
+        `Failed to issue T3 daemon auth token (${out.exitCode}): ${out.stderr.trim()}`,
       );
     }
     this.updateState({ daemonToken: token });
@@ -803,7 +1166,7 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
     const brokerBase = launchCtx.brokerOrigin.replace(/\/+$/, "");
     const internalBrokerSecret = await this.computeInternalBrokerSecret();
     const env: Record<string, string> = {
-      ...BASE_EXEC_ENV,
+      ...this.getBaseExecEnv(),
       IS_SANDBOX: "1",
       T3CODE_SERVER_BROWSER_SANDBOX: "0",
       T3CODE_DISTRIBUTED_DELEGATE_URL: `${brokerBase}/_sandbox-broker/orchestrator`,
@@ -826,34 +1189,38 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
     const state = this.readState();
     const effectiveEnvId = launchCtx.environmentId ?? state.environment_id;
 
-    await Promise.all([
-      this.files.mkdir(PERSISTENT_STATE_DIR, { recursive: true }),
-      this.files.mkdir(`${PERSISTENT_STATE_DIR}/codex`, { recursive: true }),
-      this.files.mkdir(`${T3_BASE_DIR}/userdata`, { recursive: true }),
-      this.files.mkdir(T3_ANTIGRAVITY_ACP_DIR, { recursive: true }),
-    ]);
+    if (!this.isHotbed()) {
+      await Promise.all([
+        this.runtimeMkdir(PERSISTENT_STATE_DIR),
+        this.runtimeMkdir(`${PERSISTENT_STATE_DIR}/codex`),
+        this.runtimeMkdir(`${T3_BASE_DIR}/userdata`),
+        this.runtimeMkdir(T3_ANTIGRAVITY_ACP_DIR),
+      ]);
+    }
 
     const writeOps: Array<Promise<void>> = [];
     if (!skipUserCreds) {
       writeOps.push(
-        this.files.writeFile("/tmp/dockyard-broker.env", brokerEnvContent),
-        this.files.writeFile("/tmp/dockyard-broker.token", `${launchCtx.brokerToken}\n`),
+        this.runtimeWriteFile("/tmp/dockyard-broker.env", brokerEnvContent),
+        this.runtimeWriteFile("/tmp/dockyard-broker.token", `${launchCtx.brokerToken}\n`),
       );
       if (opencodeConfig) {
         writeOps.push(
-          this.files.writeFile(`${PERSISTENT_STATE_DIR}/opencode.json`, `${opencodeConfig}\n`),
+          this.runtimeWriteFile(`${PERSISTENT_STATE_DIR}/opencode.json`, `${opencodeConfig}\n`),
         );
       }
     } else {
       writeOps.push(
-        this.files.remove("/tmp/dockyard-broker.env", { force: true }).catch(() => {}),
-        this.files.remove("/tmp/dockyard-broker.token", { force: true }).catch(() => {}),
-        this.files.remove(`${PERSISTENT_STATE_DIR}/opencode.json`, { force: true }).catch(() => {}),
+        this.runtimeRemoveFile("/tmp/dockyard-broker.env", { force: true }).catch(() => {}),
+        this.runtimeRemoveFile("/tmp/dockyard-broker.token", { force: true }).catch(() => {}),
+        this.runtimeRemoveFile(`${PERSISTENT_STATE_DIR}/opencode.json`, { force: true }).catch(
+          () => {},
+        ),
       );
     }
     if (effectiveEnvId) {
       writeOps.push(
-        this.files.writeFile(`${T3_BASE_DIR}/userdata/environment-id`, `${effectiveEnvId}\n`),
+        this.runtimeWriteFile(`${T3_BASE_DIR}/userdata/environment-id`, `${effectiveEnvId}\n`),
       );
     }
     // Ensure textGenerationModelSelection never defaults to an unconnected CLI (e.g. Codex/Antigravity)
@@ -910,14 +1277,14 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
             : { instanceId: "opencode", model: "opencode/beam-free" };
     }
     if (launchCtx.cachedSettingsJson || tgMissingCreds) {
-      await this.files.writeFile(
+      await this.runtimeWriteFile(
         `${T3_BASE_DIR}/userdata/settings.json`,
         `${JSON.stringify(effectiveSettingsObj)}\n`,
       );
     }
     if (launchCtx.cachedKeybindingsJson) {
       writeOps.push(
-        this.files.writeFile(
+        this.runtimeWriteFile(
           `${T3_BASE_DIR}/userdata/keybindings.json`,
           `${launchCtx.cachedKeybindingsJson}\n`,
         ),
@@ -936,9 +1303,9 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
       if (codexCred.authType === "api-key") {
         env.OPENAI_API_KEY = codexCred.accessToken;
         writeOps.push(
-          this.files
-            .remove(`${PERSISTENT_STATE_DIR}/codex/auth.json`, { force: true })
-            .catch(() => {}),
+          this.runtimeRemoveFile(`${PERSISTENT_STATE_DIR}/codex/auth.json`, { force: true }).catch(
+            () => {},
+          ),
         );
       } else {
         const authPayload = {
@@ -953,7 +1320,7 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
           last_refresh: new Date().toISOString(),
         };
         writeOps.push(
-          this.files.writeFile(
+          this.runtimeWriteFile(
             `${PERSISTENT_STATE_DIR}/codex/auth.json`,
             JSON.stringify(authPayload),
           ),
@@ -961,16 +1328,16 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
       }
     } else {
       writeOps.push(
-        this.files
-          .remove(`${PERSISTENT_STATE_DIR}/codex/auth.json`, { force: true })
-          .catch(() => {}),
+        this.runtimeRemoveFile(`${PERSISTENT_STATE_DIR}/codex/auth.json`, { force: true }).catch(
+          () => {},
+        ),
       );
     }
 
     if (agyCred) {
       const authType = agyCred.authType === "api-key" ? "gemini-api-key" : "oauth-personal";
       writeOps.push(
-        this.files.writeFile(
+        this.runtimeWriteFile(
           `${T3_ANTIGRAVITY_ACP_DIR}/settings.json`,
           `${JSON.stringify({ auth: { type: authType } })}\n`,
         ),
@@ -978,30 +1345,28 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
       if (agyCred.authType === "api-key") {
         env.GEMINI_API_KEY = agyCred.accessToken;
         writeOps.push(
-          this.files
-            .remove(`${T3_ANTIGRAVITY_ACP_DIR}/antigravity-oauth-token`, { force: true })
-            .catch(() => {}),
-          this.files
-            .remove(`${PERSISTENT_STATE_DIR}/antigravity/antigravity-acp/acp_token.json`, {
+          this.runtimeRemoveFile(`${T3_ANTIGRAVITY_ACP_DIR}/antigravity-oauth-token`, {
+            force: true,
+          }).catch(() => {}),
+          this.runtimeRemoveFile(
+            `${PERSISTENT_STATE_DIR}/antigravity/antigravity-acp/acp_token.json`,
+            {
               force: true,
-            })
-            .catch(() => {}),
+            },
+          ).catch(() => {}),
         );
         // Also mirror API key into T3 settings.json since AntigravityDriver strips GEMINI_API_KEY from env
         const settingsPath = `${T3_BASE_DIR}/userdata/settings.json`;
         writeOps.push(
-          this.container
-            .exec([
-              "node",
-              "-e",
-              `const fs=require('node:fs');const p=${JSON.stringify(settingsPath)};const s=fs.existsSync(p)?JSON.parse(fs.readFileSync(p,'utf8')):{};s.providerInstances=s.providerInstances||{};s.providerInstances.antigravity={...(s.providerInstances.antigravity||{}),driver:'antigravity',enabled:true,config:{...((s.providerInstances.antigravity&&s.providerInstances.antigravity.config)||{}),authMethod:'gemini-api-key',apiKey:${JSON.stringify(agyCred.accessToken)}}};fs.writeFileSync(p,JSON.stringify(s,null,2)+'\\n');`,
-            ])
-            .then((proc) => proc.output())
-            .then(() => undefined),
+          this.runtimeExec([
+            "node",
+            "-e",
+            `const fs=require('node:fs');const p=${JSON.stringify(settingsPath)};const s=fs.existsSync(p)?JSON.parse(fs.readFileSync(p,'utf8')):{};s.providerInstances=s.providerInstances||{};s.providerInstances.antigravity={...(s.providerInstances.antigravity||{}),driver:'antigravity',enabled:true,config:{...((s.providerInstances.antigravity&&s.providerInstances.antigravity.config)||{}),authMethod:'gemini-api-key',apiKey:${JSON.stringify(agyCred.accessToken)}}};fs.writeFileSync(p,JSON.stringify(s,null,2)+'\\n');`,
+          ]).then(() => undefined),
         );
       } else {
         writeOps.push(
-          this.files.writeFile(
+          this.runtimeWriteFile(
             `${T3_ANTIGRAVITY_ACP_DIR}/antigravity-oauth-token`,
             agyCred.accessToken,
           ),
@@ -1010,24 +1375,23 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
     } else {
       const settingsPath = `${T3_BASE_DIR}/userdata/settings.json`;
       writeOps.push(
-        this.files
-          .remove(`${T3_ANTIGRAVITY_ACP_DIR}/antigravity-oauth-token`, { force: true })
-          .catch(() => {}),
-        this.files
-          .remove(`${T3_ANTIGRAVITY_ACP_DIR}/settings.json`, { force: true })
-          .catch(() => {}),
-        this.files
-          .remove(`${PERSISTENT_STATE_DIR}/antigravity/antigravity-acp/acp_token.json`, {
+        this.runtimeRemoveFile(`${T3_ANTIGRAVITY_ACP_DIR}/antigravity-oauth-token`, {
+          force: true,
+        }).catch(() => {}),
+        this.runtimeRemoveFile(`${T3_ANTIGRAVITY_ACP_DIR}/settings.json`, { force: true }).catch(
+          () => {},
+        ),
+        this.runtimeRemoveFile(
+          `${PERSISTENT_STATE_DIR}/antigravity/antigravity-acp/acp_token.json`,
+          {
             force: true,
-          })
-          .catch(() => {}),
-        this.container
-          .exec([
-            "node",
-            "-e",
-            `const fs=require('node:fs');const p=${JSON.stringify(settingsPath)};if(fs.existsSync(p)){const s=JSON.parse(fs.readFileSync(p,'utf8'));if(s.providerInstances?.antigravity?.config?.apiKey){delete s.providerInstances.antigravity.config.apiKey;fs.writeFileSync(p,JSON.stringify(s,null,2)+'\\n');}}`,
-          ])
-          .then((proc) => proc.output())
+          },
+        ).catch(() => {}),
+        this.runtimeExec([
+          "node",
+          "-e",
+          `const fs=require('node:fs');const p=${JSON.stringify(settingsPath)};if(fs.existsSync(p)){const s=JSON.parse(fs.readFileSync(p,'utf8'));if(s.providerInstances?.antigravity?.config?.apiKey){delete s.providerInstances.antigravity.config.apiKey;fs.writeFileSync(p,JSON.stringify(s,null,2)+'\\n');}}`,
+        ])
           .then(() => undefined)
           .catch(() => {}),
       );
@@ -1057,7 +1421,26 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
       }
       this.daemonProcess = null;
     }
-    if (this.container.running) {
+    if (this.isHotbed()) {
+      const state = this.readState();
+      if (state.hotbed_server_cmd_id) {
+        await this.hotbed!.stopCommand(state.hotbed_server_cmd_id).catch(() => {});
+        this.updateState({ hotbedServerCmdId: null });
+      }
+      if (state.hotbed_workspace_id) {
+        const binPattern = this.getT3Bin();
+        await this.runtimeExec(
+          [
+            "/bin/bash",
+            "-lc",
+            `pkill -TERM -f ${shellSingleQuote(`${binPattern} serve`)} 2>/dev/null || true; for i in 1 2 3 4 5 6; do pgrep -f ${shellSingleQuote(`${binPattern} serve`)} >/dev/null 2>&1 || break; sleep 0.3; done; pkill -KILL -f ${shellSingleQuote(`${binPattern} serve`)} 2>/dev/null || true`,
+          ],
+          { timeoutMs: 15_000 },
+        ).catch(() => {});
+      }
+      return;
+    }
+    if (this.container?.running) {
       const stop = await this.container.exec([
         "/bin/bash",
         "-lc",
@@ -1068,21 +1451,25 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
   }
 
   private async wipeEphemeralSecrets(): Promise<void> {
-    if (!this.container.running) return;
+    if (!this.isVmRunning()) return;
     await Promise.all([
-      this.files.remove(`${PERSISTENT_STATE_DIR}/codex/auth.json`, { force: true }).catch(() => {}),
-      this.files.remove(`${PERSISTENT_STATE_DIR}/opencode.json`, { force: true }).catch(() => {}),
-      this.files
-        .remove(`${T3_ANTIGRAVITY_ACP_DIR}/antigravity-oauth-token`, { force: true })
-        .catch(() => {}),
-      this.files.remove(`${T3_ANTIGRAVITY_ACP_DIR}/settings.json`, { force: true }).catch(() => {}),
-      this.files
-        .remove(`${PERSISTENT_STATE_DIR}/antigravity/antigravity-acp/acp_token.json`, {
-          force: true,
-        })
-        .catch(() => {}),
-      this.files.remove("/tmp/dockyard-broker.env", { force: true }).catch(() => {}),
-      this.files.remove("/tmp/dockyard-broker.token", { force: true }).catch(() => {}),
+      this.runtimeRemoveFile(`${PERSISTENT_STATE_DIR}/codex/auth.json`, { force: true }).catch(
+        () => {},
+      ),
+      this.runtimeRemoveFile(`${PERSISTENT_STATE_DIR}/opencode.json`, { force: true }).catch(
+        () => {},
+      ),
+      this.runtimeRemoveFile(`${T3_ANTIGRAVITY_ACP_DIR}/antigravity-oauth-token`, {
+        force: true,
+      }).catch(() => {}),
+      this.runtimeRemoveFile(`${T3_ANTIGRAVITY_ACP_DIR}/settings.json`, { force: true }).catch(
+        () => {},
+      ),
+      this.runtimeRemoveFile(`${PERSISTENT_STATE_DIR}/antigravity/antigravity-acp/acp_token.json`, {
+        force: true,
+      }).catch(() => {}),
+      this.runtimeRemoveFile("/tmp/dockyard-broker.env", { force: true }).catch(() => {}),
+      this.runtimeRemoveFile("/tmp/dockyard-broker.token", { force: true }).catch(() => {}),
     ]);
   }
 
@@ -1143,57 +1530,71 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
 
       if (!(await this.isDaemonReachable())) {
         const bootStart = performance.now();
-        const proc = await this.container.exec(
-          [
-            "node",
-            T3_BIN,
-            "serve",
-            "--base-dir",
-            T3_BASE_DIR,
-            "--host",
-            "0.0.0.0",
-            "--port",
-            String(T3_DAEMON_PORT),
-          ],
-          {
+        const serveArgs = [
+          "node",
+          this.getT3Bin(),
+          "serve",
+          "--base-dir",
+          T3_BASE_DIR,
+          "--host",
+          "0.0.0.0",
+          "--port",
+          String(T3_DAEMON_PORT),
+        ];
+
+        if (this.isHotbed()) {
+          const wsId = this.requireHotbedWorkspaceId();
+          const cmd = await this.hotbed!.runCommand({
+            workspaceId: wsId,
+            args: serveArgs,
             cwd: "/workspace",
             env: daemonEnv,
-          },
-        );
-        this.daemonProcess = proc;
+            kind: "server",
+            port: T3_DAEMON_PORT,
+            description: "t3-serve",
+            tty: "TTY_MODE_OFF",
+          });
+          this.updateState({ hotbedServerCmdId: cmd.id });
+        } else {
+          const proc = await this.container!.exec(serveArgs, {
+            cwd: "/workspace",
+            env: daemonEnv,
+          });
+          this.daemonProcess = proc;
 
-        // Drain stdout/stderr so pipes never fill and surface errors to Cloudflare logs
-        const drain = async (stream: ReadableStream<Uint8Array> | null, label: string) => {
-          if (!stream) return;
-          const reader = stream.getReader();
-          const decoder = new TextDecoder();
-          try {
-            while (true) {
-              const { done, value } = await reader.read();
-              if (done) break;
-              const text = decoder.decode(value, { stream: true }).trim();
-              if (text && label === "stderr") {
-                console.warn(`[t3-daemon:${label}]`, text.slice(0, 600));
+          // Drain stdout/stderr so pipes never fill and surface errors to Cloudflare logs
+          const drain = async (stream: ReadableStream<Uint8Array> | null, label: string) => {
+            if (!stream) return;
+            const reader = stream.getReader();
+            const decoder = new TextDecoder();
+            try {
+              while (true) {
+                const { done, value } = await reader.read();
+                if (done) break;
+                const text = decoder.decode(value, { stream: true }).trim();
+                if (text && label === "stderr") {
+                  console.warn(`[t3-daemon:${label}]`, text.slice(0, 600));
+                }
               }
+            } catch {
+              // ignore
+            } finally {
+              reader.releaseLock();
             }
-          } catch {
-            // ignore
-          } finally {
-            reader.releaseLock();
-          }
-        };
-        this.ctx.waitUntil(
-          Promise.all([drain(proc.stdout, "stdout"), drain(proc.stderr, "stderr")]),
-        );
+          };
+          this.ctx.waitUntil(
+            Promise.all([drain(proc.stdout, "stdout"), drain(proc.stderr, "stderr")]),
+          );
+        }
 
         const deadline = Date.now() + 30_000;
         let ready = false;
-        while (Date.now() < deadline && this.container.running) {
+        while (Date.now() < deadline && this.isVmRunning()) {
           if (await this.isDaemonReachable()) {
             ready = true;
             break;
           }
-          await new Promise((r) => setTimeout(r, 100));
+          await new Promise((r) => setTimeout(r, this.isHotbed() ? 250 : 100));
         }
         this.recordPerfEvent("daemon.boot", performance.now() - bootStart, ready);
         if (!ready) {
@@ -1218,7 +1619,7 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
     launchCtx: DaemonLaunchContext,
     forceRestart = false,
   ): Promise<string> {
-    if (!forceRestart && this.container.running && this.daemonVerifiedToken) {
+    if (!forceRestart && this.isVmRunning() && this.daemonVerifiedToken) {
       this.lastLaunchCtx = launchCtx;
       if (Date.now() - this.lastBrokerSyncAt > BROKER_RESYNC_INTERVAL_MS) {
         this.lastBrokerSyncAt = Date.now();
@@ -1257,33 +1658,32 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
   }
 
   private async checkpointSqliteState(): Promise<void> {
-    const proc = await this.container.exec([
-      "/bin/bash",
-      "-lc",
+    await this.runtimeExec(
       [
-        `for DB in "${T3_BASE_DIR}/userdata/statev2.sqlite" "${PERSISTENT_STATE_DIR}/xdg-data/opencode/opencode.db"; do`,
-        `  if [ -f "$DB" ] && command -v sqlite3 >/dev/null 2>&1; then sqlite3 "$DB" "PRAGMA wal_checkpoint(TRUNCATE);" >/dev/null 2>&1 || true; fi`,
-        `done`,
-      ].join("\n"),
-    ]);
-    await proc.output().catch(() => {});
+        "/bin/bash",
+        "-lc",
+        [
+          `for DB in "${T3_BASE_DIR}/userdata/statev2.sqlite" "${PERSISTENT_STATE_DIR}/xdg-data/opencode/opencode.db"; do`,
+          `  if [ -f "$DB" ] && command -v sqlite3 >/dev/null 2>&1; then sqlite3 "$DB" "PRAGMA wal_checkpoint(TRUNCATE);" >/dev/null 2>&1 || true; fi`,
+          `done`,
+        ].join("\n"),
+      ],
+      { timeoutMs: 20_000 },
+    ).catch(() => {});
   }
 
   private async dirExists(dirPath: string): Promise<boolean> {
-    const proc = await this.container.exec(["test", "-d", dirPath]);
-    return (await proc.output()).exitCode === 0;
+    const out = await this.runtimeExec(["test", "-d", dirPath], { timeoutMs: 10_000 });
+    return out.exitCode === 0;
   }
 
   private async listWorkspaceSubdirs(): Promise<Array<string>> {
-    const proc = await this.container.exec([
-      "/bin/bash",
-      "-lc",
-      `for d in /workspace/*; do [ -d "$d" ] && printf '%s\\n' "$d"; done`,
-    ]);
-    const out = await proc.output();
+    const out = await this.runtimeExec(
+      ["/bin/bash", "-lc", `for d in /workspace/*; do [ -d "$d" ] && printf '%s\\n' "$d"; done`],
+      { timeoutMs: 10_000 },
+    );
     if (out.exitCode !== 0) return [];
-    return new TextDecoder()
-      .decode(out.stdout)
+    return out.stdout
       .split("\n")
       .map((line) => line.trim())
       .filter((dir) => isBackupableWorkspaceDir(dir));
@@ -1293,8 +1693,9 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
     readonly workspaceDir?: string;
     readonly takeSnapshot?: boolean;
     readonly stopDaemonFirst?: boolean;
+    readonly backgroundOnly?: boolean;
   }): Promise<SandboxPersistResult> {
-    if (!this.container.running || this.busy > 0) {
+    if (!this.isVmRunning() || this.busy > 0) {
       const state = this.readState();
       return {
         snapshotId: state.snapshot_id,
@@ -1312,6 +1713,126 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
     const startedAt = Date.now();
     const perfStart = performance.now();
     const prev = this.readState();
+
+    if (this.isHotbed()) {
+      const wsId = this.requireHotbedWorkspaceId();
+      if (options?.backgroundOnly) {
+        let snapshotError: string | null = null;
+        if (options?.takeSnapshot !== false) {
+          try {
+            await this.hotbed!.prepareSnapshot(wsId);
+            this.recordPerfEvent("hotbed.prepare_snapshot", performance.now() - perfStart, true);
+          } catch (err) {
+            snapshotError = err instanceof Error ? err.message : String(err);
+            this.recordPerfEvent(
+              "hotbed.prepare_snapshot",
+              performance.now() - perfStart,
+              false,
+              snapshotError,
+            );
+          }
+        }
+        // Advance lastSavedAt so background alarm pre-copy runs at CHECKPOINT_INTERVAL_MS,
+        // while keeping dirty=1 so idle eviction performs the final quiesced SnapshotWorkspace.
+        this.updateState({ lastSavedAt: startedAt });
+        return {
+          snapshotId: prev.snapshot_id,
+          snapshotError,
+          backupErrors: [],
+          hasVerifiedCheckpoint: false,
+          t3Backup: null,
+          stateBackup: null,
+          workspaceBackup: null,
+          workspaceBackups: {},
+          savedAt: prev.last_saved_at,
+        };
+      }
+
+      const shouldRelease = options?.stopDaemonFirst === true;
+      await this.stopDaemonProcess();
+      await this.checkpointSqliteState();
+      await this.wipeEphemeralSecrets();
+
+      let snapshotId = prev.snapshot_id;
+      let snapshotImage = prev.snapshot_image;
+      let snapshotError: string | null = null;
+      let tookNewSnapshot = false;
+      if (options?.takeSnapshot !== false) {
+        try {
+          const snap = await this.hotbed!.snapshotWorkspace({
+            workspaceId: wsId,
+            name: "auto",
+            stopCommands: true,
+            release: shouldRelease,
+          });
+          snapshotId = snap.id;
+          snapshotImage = this.currentSnapshotKey();
+          tookNewSnapshot = true;
+        } catch (err) {
+          snapshotError = err instanceof Error ? err.message : String(err);
+          console.warn("[SandboxVmDO] Hotbed snapshotWorkspace failed:", snapshotError);
+        }
+      }
+
+      if (tookNewSnapshot && shouldRelease) {
+        this.hotbedWorkspaceVerified = false;
+        this.daemonStartPromise = null;
+        this.daemonVerifiedToken = null;
+        this.lastBrokerSyncAt = 0;
+        this.activeDaemonCredHash = null;
+        if (prev.hotbed_session_id) {
+          this.ctx.waitUntil(this.hotbed!.endSession(prev.hotbed_session_id).catch(() => {}));
+        }
+      }
+      if (
+        tookNewSnapshot &&
+        prev.snapshot_id &&
+        prev.snapshot_id !== snapshotId &&
+        prev.snapshot_id !== prev.base_snapshot_id
+      ) {
+        this.ctx.waitUntil(this.hotbed!.deleteWorkspaceSnapshot(prev.snapshot_id).catch(() => {}));
+      }
+
+      const primaryWsDir =
+        (isBackupableWorkspaceDir(options?.workspaceDir)
+          ? options.workspaceDir
+          : prev.workspace_dir) ?? null;
+
+      this.updateState({
+        snapshotId,
+        snapshotImage,
+        ...(primaryWsDir ? { workspaceDir: primaryWsDir } : {}),
+        ...(tookNewSnapshot && shouldRelease
+          ? { hotbedWorkspaceId: null, hotbedServerCmdId: null, hotbedNode: null }
+          : {}),
+        dirty: !tookNewSnapshot,
+        lastSavedAt: tookNewSnapshot ? startedAt : prev.last_saved_at,
+      });
+      this.recordPerfEvent(
+        "vm.persist",
+        performance.now() - perfStart,
+        tookNewSnapshot,
+        `backend=hotbed,release=${shouldRelease ? 1 : 0},snap=${options?.takeSnapshot !== false ? 1 : 0}`,
+      );
+
+      if (!shouldRelease && this.lastLaunchCtx && this.isVmRunning()) {
+        await this.loadDaemonEnvAndSyncFiles(this.lastLaunchCtx).catch(() => {});
+      }
+
+      return {
+        snapshotId,
+        snapshotError,
+        backupErrors: [],
+        hasVerifiedCheckpoint: tookNewSnapshot || options?.takeSnapshot === false,
+        t3Backup: null,
+        stateBackup: null,
+        workspaceBackup: null,
+        workspaceBackups: {},
+        savedAt: tookNewSnapshot ? startedAt : prev.last_saved_at,
+      };
+    }
+
+    const backups = this.backups!;
     const prevT3Backup = parseBackupRecord(prev.t3_backup_json);
     const prevStateBackup = parseBackupRecord(prev.state_backup_json);
     const prevWsBackups = parseBackupMap(prev.workspace_backups_json);
@@ -1330,7 +1851,7 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
     let nextT3Backup = prevT3Backup;
     if (await this.dirExists(T3_BASE_DIR)) {
       try {
-        nextT3Backup = await this.backups.backup({
+        nextT3Backup = await backups.backup({
           dir: T3_BASE_DIR,
           name: "t3-state",
           exclude: [
@@ -1350,7 +1871,7 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
     let nextStateBackup = prevStateBackup;
     if (await this.dirExists(PERSISTENT_STATE_DIR)) {
       try {
-        nextStateBackup = await this.backups.backup({
+        nextStateBackup = await backups.backup({
           dir: PERSISTENT_STATE_DIR,
           name: "agent-state",
           exclude: [
@@ -1377,7 +1898,7 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
     for (const dir of workspaceDirs) {
       if (!(await this.dirExists(dir))) continue;
       try {
-        const record = await this.backups.backup({
+        const record = await backups.backup({
           dir,
           name: `workspace:${dir.replace(/^\/workspace\//, "")}`,
           exclude: WORKSPACE_BACKUP_EXCLUDES,
@@ -1408,7 +1929,7 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
     let tookNewSnapshot = false;
     if (options?.takeSnapshot !== false) {
       try {
-        const snap = await this.container.snapshotContainer({ name: "auto" });
+        const snap = await this.container!.snapshotContainer({ name: "auto" });
         snapshotId = snap.id;
         snapshotImage = this.currentSnapshotKey();
         tookNewSnapshot = true;
@@ -1444,7 +1965,7 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
       staleToDelete.push(prevStateBackup);
     }
     for (const old of staleToDelete) {
-      this.ctx.waitUntil(this.backups.delete(old).catch(() => {}));
+      this.ctx.waitUntil(backups.delete(old).catch(() => {}));
     }
 
     // Re-hydrate ephemeral broker/provider tokens if the container is staying alive
@@ -1470,11 +1991,12 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
   }
 
   private async hasActiveTurns(): Promise<boolean> {
-    if (!this.container.running) return false;
+    if (!this.isVmRunning()) return false;
     const token = this.daemonVerifiedToken ?? this.readState().daemon_token;
     if (!token) return false;
     try {
-      const res = await this.container.getTcpPort(T3_DAEMON_PORT).fetch(
+      const res = await this.runtimeFetchPort(
+        T3_DAEMON_PORT,
         new Request("http://container/api/orchestration/shell", {
           headers: { authorization: `Bearer ${token}` },
         }),
@@ -1494,7 +2016,7 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
   }
 
   override async alarm(): Promise<void> {
-    if (!this.container.running) {
+    if (!this.isVmRunning()) {
       return;
     }
 
@@ -1525,9 +2047,9 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
     // Unclaimed draft prewarms expire quickly (2 min) with zero persistence cost.
     if (state.prewarmed_only === 1 && this.busy === 0 && quietMs > PREWARM_IDLE_LIMIT_MS) {
       await this.exclusive(async () => {
-        if (this.container.running && this.busy === 0 && this.readState().prewarmed_only === 1) {
+        if (this.isVmRunning() && this.busy === 0 && this.readState().prewarmed_only === 1) {
           await this.stopDaemonProcess();
-          await this.container.destroy("prewarm-expired");
+          await this.runtimeDestroy("prewarm-expired");
         }
       });
       return;
@@ -1544,7 +2066,7 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
       // Never evict a container while an agent turn is actively running.
       if (await this.hasActiveTurns()) {
         this.touchActivity(false);
-        await this.container.setInactivityTimeout(INACTIVITY_TIMEOUT_MS).catch(() => {});
+        await this.runtimeKeepAlive();
         await this.ctx.storage.setAlarm(Date.now() + CHECK_INTERVAL_MS);
         return;
       }
@@ -1556,7 +2078,7 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
         );
       } catch (err) {
         console.error("[SandboxVmDO] Alarm idle persistence save failed:", err);
-        await this.container.setInactivityTimeout(INACTIVITY_TIMEOUT_MS).catch(() => {});
+        await this.runtimeKeepAlive();
         await this.ctx.storage.setAlarm(Date.now() + CHECK_INTERVAL_MS);
         return;
       }
@@ -1566,7 +2088,7 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
           snapshotError: persistResult.snapshotError,
           backupErrors: persistResult.backupErrors,
         });
-        await this.container.setInactivityTimeout(INACTIVITY_TIMEOUT_MS).catch(() => {});
+        await this.runtimeKeepAlive();
         await this.ctx.storage.setAlarm(Date.now() + CHECK_INTERVAL_MS);
         return;
       }
@@ -1574,8 +2096,8 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
       const latest = this.readState();
       if (this.busy === 0 && latest.last_activity_at === state.last_activity_at) {
         await this.exclusive(async () => {
-          if (this.container.running && this.busy === 0) {
-            await this.container.destroy("idle");
+          if (this.isVmRunning() && this.busy === 0) {
+            await this.runtimeDestroy("idle");
           }
         });
         return;
@@ -1583,14 +2105,18 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
     } else if (needsCheckpoint) {
       try {
         await this.exclusive(() =>
-          this.persistStateUnlocked({ takeSnapshot: true, stopDaemonFirst: false }),
+          this.persistStateUnlocked({
+            takeSnapshot: true,
+            stopDaemonFirst: false,
+            backgroundOnly: true,
+          }),
         );
       } catch (err) {
         console.error("[SandboxVmDO] Alarm checkpoint failed:", err);
       }
     }
 
-    await this.container.setInactivityTimeout(INACTIVITY_TIMEOUT_MS).catch(() => {});
+    await this.runtimeKeepAlive();
     await this.ctx.storage.setAlarm(Date.now() + CHECK_INTERVAL_MS);
   }
 
@@ -1642,7 +2168,7 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
       ...(environmentId ? { environmentId } : {}),
       ...(threadId ? { threadId } : {}),
     };
-    const usedCachedToken = Boolean(this.container.running && this.daemonVerifiedToken);
+    const usedCachedToken = Boolean(this.isVmRunning() && this.daemonVerifiedToken);
     const daemonStart = performance.now();
     let token = await this.ensureDaemonRunning(launchCtx);
     const daemonMs = Math.round(performance.now() - daemonStart);
@@ -1688,17 +2214,18 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
     const proxyStart = performance.now();
     let response: Response;
     try {
-      response = await this.container.getTcpPort(T3_DAEMON_PORT).fetch(buildProxiedRequest(token));
+      response = await this.runtimeFetchPort(T3_DAEMON_PORT, buildProxiedRequest(token));
     } catch (err) {
       if (!usedCachedToken || !isReplaySafe) throw err;
       this.daemonVerifiedToken = null;
+      this.hotbedWorkspaceVerified = false;
       token = await this.ensureDaemonRunning(launchCtx);
-      response = await this.container.getTcpPort(T3_DAEMON_PORT).fetch(buildProxiedRequest(token));
+      response = await this.runtimeFetchPort(T3_DAEMON_PORT, buildProxiedRequest(token));
     }
     if (response.status === 401 && usedCachedToken && isReplaySafe) {
       this.daemonVerifiedToken = null;
       token = await this.ensureDaemonRunning(launchCtx);
-      response = await this.container.getTcpPort(T3_DAEMON_PORT).fetch(buildProxiedRequest(token));
+      response = await this.runtimeFetchPort(T3_DAEMON_PORT, buildProxiedRequest(token));
     }
     const proxyMs = Math.round(performance.now() - proxyStart);
     const serverTiming = `vm_daemon;dur=${daemonMs}, vm_proxy;dur=${proxyMs}`;
@@ -1758,13 +2285,13 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
     this.touchActivity(true, targetDir);
     try {
       const hasGit =
-        (await (await this.container.exec(["test", "-d", `${targetDir}/.git`])).output())
+        (await this.runtimeExec(["test", "-d", `${targetDir}/.git`], { timeoutMs: 10_000 }))
           .exitCode === 0;
       let cloned = false;
 
       if (!hasGit) {
         const gitEnv: Record<string, string> = {
-          ...BASE_EXEC_ENV,
+          ...this.getBaseExecEnv(),
           GIT_TERMINAL_PROMPT: "0",
           DOCKYARD_BROKER_URL: input.brokerOrigin,
           DOCKYARD_BROKER_TOKEN: input.brokerToken,
@@ -1775,7 +2302,7 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
           gitEnv.GIT_CONFIG_KEY_0 = "http.https://github.com/.extraheader";
           gitEnv.GIT_CONFIG_VALUE_0 = `AUTHORIZATION: basic ${authB64}`;
         }
-        const cloneProc = await this.container.exec(
+        const cloneOut = await this.runtimeExec(
           [
             "git",
             "clone",
@@ -1785,11 +2312,10 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
             `https://github.com/${input.repoFullName}.git`,
             targetDir,
           ],
-          { env: gitEnv },
+          { env: gitEnv, timeoutMs: 120_000 },
         );
-        const cloneOut = await cloneProc.output();
         if (cloneOut.exitCode !== 0) {
-          const retryProc = await this.container.exec(
+          const retryOut = await this.runtimeExec(
             [
               "git",
               "clone",
@@ -1797,12 +2323,11 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
               `https://github.com/${input.repoFullName}.git`,
               targetDir,
             ],
-            { env: gitEnv },
+            { env: gitEnv, timeoutMs: 120_000 },
           );
-          const retryOut = await retryProc.output();
           if (retryOut.exitCode !== 0) {
             throw new Error(
-              `git clone ${input.repoFullName} failed (${retryOut.exitCode}): ${new TextDecoder().decode(retryOut.stderr).trim()}`,
+              `git clone ${input.repoFullName} failed (${retryOut.exitCode}): ${retryOut.stderr.trim()}`,
             );
           }
         }
@@ -1811,10 +2336,10 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
 
       if (input.registerProject !== false) {
         // Register the cloned folder as a real T3 Code project in the running daemon
-        const addProc = await this.container.exec(
+        const addOut = await this.runtimeExec(
           [
             "node",
-            T3_BIN,
+            this.getT3Bin(),
             "project",
             "add",
             targetDir,
@@ -1823,11 +2348,10 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
             "--base-dir",
             T3_BASE_DIR,
           ],
-          { env: BASE_EXEC_ENV },
+          { env: this.getBaseExecEnv(), timeoutMs: 20_000 },
         );
-        const addOut = await addProc.output();
         if (addOut.exitCode !== 0) {
-          const stderr = new TextDecoder().decode(addOut.stderr).trim();
+          const stderr = addOut.stderr.trim();
           // Ignore "already exists" errors when re-adding an existing repo
           if (!/already exists/i.test(stderr)) {
             console.warn(`[SandboxVmDO] t3 project add warning (${addOut.exitCode}):`, stderr);
@@ -1850,7 +2374,7 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
     readonly environmentId?: string | null;
     readonly threadId?: string | null;
   }): Promise<void> {
-    if (!this.container.running) return;
+    if (!this.isVmRunning()) return;
     await this.ensureDaemonRunning(input, true);
   }
 
@@ -1909,13 +2433,13 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
     });
 
     if (!input.skipProjectBootstrap) {
-      // If we didn't inherit the repo from a base snapshot, clone it now into this thread's container.
+      // If we didn't inherit the repo from a base snapshot, clone it now into this thread's sandbox.
       if (input.repoFullName && input.workspaceRoot) {
         const hasGit =
           (
-            await (
-              await this.container.exec(["test", "-d", `${input.workspaceRoot}/.git`])
-            ).output()
+            await this.runtimeExec(["test", "-d", `${input.workspaceRoot}/.git`], {
+              timeoutMs: 10_000,
+            })
           ).exitCode === 0;
         if (!hasGit) {
           await this.cloneAndRegisterRepo({
@@ -1936,9 +2460,10 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
       // Ensure the exact OrgDO projectId exists inside this thread's `t3 serve` instance.
       if (input.projectId && input.workspaceRoot) {
         const internalSecret = await this.computeInternalBrokerSecret();
-        const syncRes = await this.container
-          .getTcpPort(T3_DAEMON_PORT)
-          .fetch("http://container/api/internal/distributed-task/project-sync", {
+        const syncRes = await this.runtimeFetchPort(
+          T3_DAEMON_PORT,
+          "http://container/api/internal/distributed-task/project-sync",
+          {
             method: "POST",
             headers: {
               "content-type": "application/json",
@@ -1950,7 +2475,8 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
               title: input.projectTitle ?? "workspace",
               workspaceRoot: input.workspaceRoot,
             }),
-          });
+          },
+        );
         if (!syncRes.ok) {
           const body = await syncRes.text().catch(() => "");
           throw new Error(
@@ -1964,14 +2490,14 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
     // so `cwd`-based RPCs (Files, Diff/Review, Git, Terminal) self-route unambiguously.
     if (input.threadId && input.workspaceRoot) {
       const safeThreadLink = `/workspace/threads/${input.threadId.replace(/[^a-zA-Z0-9._-]/g, "_")}`;
-      await this.container
-        .exec([
+      await this.runtimeExec(
+        [
           "/bin/bash",
           "-lc",
           `mkdir -p /workspace/threads ${shellSingleQuote(input.workspaceRoot)} && ln -sfn ${shellSingleQuote(input.workspaceRoot)} ${shellSingleQuote(safeThreadLink)}`,
-        ])
-        .then((proc) => proc.output())
-        .catch(() => {});
+        ],
+        { timeoutMs: 10_000 },
+      ).catch(() => {});
     }
 
     const latest = this.readState();
@@ -1979,19 +2505,63 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
   }
 
   async isContainerRunning(): Promise<boolean> {
-    return this.container.running;
+    return this.isVmRunning();
   }
 
-  /** Tears down the per-thread container and deletes its R2 DirectoryBackups so deleted threads never leak compute or storage. */
+  /** Tears down the per-thread sandbox and deletes its R2 backups/snapshots so deleted threads never leak compute or storage. */
   async destroyAndPurge(): Promise<{ readonly destroyed: boolean; readonly deletedKeys: number }> {
     return this.exclusive(async () => {
       this.cachedForkSnapshot = null;
       await this.stopDaemonProcess().catch(() => {});
+      const state = this.readState();
+
+      if (this.isHotbed()) {
+        let destroyed = false;
+        let destroyFailed = false;
+        if (state.hotbed_workspace_id || state.hotbed_session_id) {
+          try {
+            await this.runtimeDestroy("purge");
+            destroyed = true;
+          } catch (err) {
+            destroyFailed = true;
+            console.error("[SandboxVmDO] Hotbed destroy failed during purge:", err);
+          }
+        }
+        let deletedKeys = 0;
+        let snapshotDeleteFailed = false;
+        if (state.snapshot_id && state.snapshot_id !== state.base_snapshot_id) {
+          try {
+            await this.hotbed!.deleteWorkspaceSnapshot(state.snapshot_id);
+            deletedKeys++;
+          } catch (err) {
+            snapshotDeleteFailed = true;
+            console.error(
+              `[SandboxVmDO] Hotbed snapshot delete failed for ${state.snapshot_id}:`,
+              err,
+            );
+          }
+        }
+        if (!destroyFailed && !snapshotDeleteFailed) {
+          this.ctx.storage.sql.exec(`DELETE FROM vm_state WHERE id = 'primary'`);
+          await this.ctx.storage.deleteAlarm().catch(() => {});
+          return { destroyed, deletedKeys };
+        }
+        this.updateState({
+          ...(snapshotDeleteFailed ? {} : { snapshotId: null, snapshotImage: null }),
+          dirty: false,
+        });
+        throw new Error(
+          `Hotbed sandbox purge incomplete (destroyFailed=${destroyFailed}, snapshotDeleteFailed=${snapshotDeleteFailed})`,
+        );
+      }
+
+      const container = this.container!;
+      const backups = this.backups!;
       let destroyed = false;
       let destroyFailed = false;
-      if (this.container.running) {
+      if (container.running) {
         try {
-          await this.container.destroy();
+          await container.destroy();
           destroyed = true;
         } catch (err) {
           destroyFailed = true;
@@ -1999,7 +2569,6 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
         }
       }
 
-      const state = this.readState();
       const t3Record = parseBackupRecord(state.t3_backup_json);
       const stateRecord = parseBackupRecord(state.state_backup_json);
       const wsRecord = parseBackupRecord(state.workspace_backup_json);
@@ -2014,7 +2583,7 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
       await Promise.all(
         [...allRecords.values()].map(async (record) => {
           try {
-            await this.backups.delete(record);
+            await backups.delete(record);
             deletedKeys++;
           } catch (err) {
             failedIds.add(record.id);
@@ -2056,9 +2625,11 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
     }>,
   ): Promise<{ readonly materialized: number }> {
     if (items.length === 0 || !this.env.BACKUPS) return { materialized: 0 };
-    if (!this.container.running) return { materialized: 0 };
+    if (!this.isVmRunning()) return { materialized: 0 };
     const attachmentsDir = `${T3_BASE_DIR}/userdata/attachments`;
-    await this.files.mkdir(attachmentsDir, { recursive: true });
+    if (!this.isHotbed()) {
+      await this.runtimeMkdir(attachmentsDir);
+    }
     let count = 0;
     await Promise.all(
       items.map(async (item) => {
@@ -2066,7 +2637,7 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
         if (!obj) return;
         const bytes = new Uint8Array(await obj.arrayBuffer());
         const targetPath = `${attachmentsDir}/${item.attachmentId}${item.ext}`;
-        await this.files.writeFile(targetPath, bytes);
+        await this.runtimeWriteFile(targetPath, bytes);
         count++;
       }),
     );
@@ -2090,9 +2661,9 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
       return this.forkSnapshotPromise;
     }
     const run = this.exclusive(async () => {
-      if (!this.container.running) {
+      if (!this.isVmRunning()) {
         const state = this.readState();
-        if (state.snapshot_id && state.snapshot_image) {
+        if (state.snapshot_id && state.snapshot_image === this.currentSnapshotKey()) {
           return {
             snapshotId: state.snapshot_id,
             snapshotImage: state.snapshot_image,
@@ -2102,8 +2673,32 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
         return null;
       }
       const start = performance.now();
+      if (this.isHotbed()) {
+        const wsId = this.requireHotbedWorkspaceId();
+        await this.checkpointSqliteState();
+        await this.wipeEphemeralSecrets();
+        await this.stopDaemonProcess();
+        const snap = await this.hotbed!.snapshotWorkspace({
+          workspaceId: wsId,
+          name: "fork",
+          stopCommands: true,
+          release: false,
+        });
+        const result = {
+          snapshotId: snap.id,
+          snapshotImage: this.currentSnapshotKey(),
+          daemonToken: null,
+        };
+        this.cachedForkSnapshot = result;
+        this.recordPerfEvent("fork.snapshot", performance.now() - start, true, "hotbed");
+        if (this.lastLaunchCtx) {
+          const ctx = this.lastLaunchCtx;
+          this.ctx.waitUntil(this.ensureDaemonRunning(ctx).catch(() => {}));
+        }
+        return result;
+      }
       await this.checkpointSqliteState();
-      const snap = await this.container.snapshotContainer({ name: "fork" });
+      const snap = await this.container!.snapshotContainer({ name: "fork" });
       const result = {
         snapshotId: snap.id,
         snapshotImage: this.currentSnapshotKey(),
@@ -2122,7 +2717,14 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
   }
 
   async precacheForkSnapshot(): Promise<void> {
-    if (!this.container.running || this.busy > 0 || this.cachedForkSnapshot) return;
+    if (!this.isVmRunning() || this.busy > 0 || this.cachedForkSnapshot) return;
+    if (this.isHotbed()) {
+      const wsId = this.readState().hotbed_workspace_id;
+      if (wsId) {
+        await this.hotbed!.prepareSnapshot(wsId).catch(() => {});
+      }
+      return;
+    }
     await this.captureLiveForkSnapshot().catch(() => null);
   }
 
@@ -2131,7 +2733,7 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
     readonly snapshotImage: string;
     readonly daemonToken: string | null;
   } | null> {
-    if (allowCached && this.cachedForkSnapshot && this.container.running) {
+    if (allowCached && this.cachedForkSnapshot && this.isVmRunning()) {
       this.recordPerfEvent("fork.snapshot", 0, true, "cache-hit");
       return this.cachedForkSnapshot;
     }
@@ -2143,8 +2745,8 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
 
   /**
    * Runs inside a dedicated per-repo builder `SandboxVmDO` (`vmIdForRepoBase`) to clone/update
-   * a GitHub repo once, register its exact OrgDO `projectId`, take a base container snapshot,
-   * and immediately destroy the builder container so every new thread forks in ~266ms.
+   * a GitHub repo once, register its exact OrgDO `projectId`, take a base snapshot,
+   * and immediately destroy/release the builder VM so new threads fork fast.
    */
   async buildRepoBaseSnapshot(input: {
     readonly orgId: string;
@@ -2166,6 +2768,7 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
     return this.exclusive(async () => {
       this.busy++;
       try {
+        const prevSnapshotId = this.readState().snapshot_id;
         this.updateState({ environmentId: input.environmentId, workspaceDir: input.workspaceRoot });
         await this.ensureRunningUnlocked();
         const token = await this.ensureDaemonRunningInternal(
@@ -2182,12 +2785,12 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
 
         const hasGit =
           (
-            await (
-              await this.container.exec(["test", "-d", `${input.workspaceRoot}/.git`])
-            ).output()
+            await this.runtimeExec(["test", "-d", `${input.workspaceRoot}/.git`], {
+              timeoutMs: 10_000,
+            })
           ).exitCode === 0;
         const gitEnv: Record<string, string> = {
-          ...BASE_EXEC_ENV,
+          ...this.getBaseExecEnv(),
           GIT_TERMINAL_PROMPT: "0",
           DOCKYARD_BROKER_URL: input.brokerOrigin,
           DOCKYARD_BROKER_TOKEN: input.brokerToken,
@@ -2200,7 +2803,7 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
         }
 
         if (!hasGit) {
-          const cloneProc = await this.container.exec(
+          const cloneOut = await this.runtimeExec(
             [
               "git",
               "clone",
@@ -2210,11 +2813,10 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
               `https://github.com/${input.repoFullName}.git`,
               input.workspaceRoot,
             ],
-            { env: gitEnv },
+            { env: gitEnv, timeoutMs: 120_000 },
           );
-          const cloneOut = await cloneProc.output();
           if (cloneOut.exitCode !== 0) {
-            const retryProc = await this.container.exec(
+            const retryOut = await this.runtimeExec(
               [
                 "git",
                 "clone",
@@ -2222,28 +2824,25 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
                 `https://github.com/${input.repoFullName}.git`,
                 input.workspaceRoot,
               ],
-              { env: gitEnv },
+              { env: gitEnv, timeoutMs: 120_000 },
             );
-            const retryOut = await retryProc.output();
             if (retryOut.exitCode !== 0) {
-              throw new Error(
-                `git clone ${input.repoFullName} failed: ${new TextDecoder().decode(retryOut.stderr).trim()}`,
-              );
+              throw new Error(`git clone ${input.repoFullName} failed: ${retryOut.stderr.trim()}`);
             }
           }
         } else {
-          const pullProc = await this.container.exec(
+          await this.runtimeExec(
             ["git", "-C", input.workspaceRoot, "fetch", "--depth=50", "origin"],
-            { env: gitEnv },
-          );
-          await pullProc.output().catch(() => {});
+            { env: gitEnv, timeoutMs: 60_000 },
+          ).catch(() => {});
         }
 
         // Sync the exact OrgDO projectId into the base snapshot's T3 SQLite DB.
         const internalSecret = await this.computeInternalBrokerSecret();
-        const baseSyncRes = await this.container
-          .getTcpPort(T3_DAEMON_PORT)
-          .fetch("http://container/api/internal/distributed-task/project-sync", {
+        const baseSyncRes = await this.runtimeFetchPort(
+          T3_DAEMON_PORT,
+          "http://container/api/internal/distributed-task/project-sync",
+          {
             method: "POST",
             headers: {
               "content-type": "application/json",
@@ -2255,7 +2854,8 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
               title: input.title,
               workspaceRoot: input.workspaceRoot,
             }),
-          });
+          },
+        );
         if (!baseSyncRes.ok) {
           const body = await baseSyncRes.text().catch(() => "");
           throw new Error(
@@ -2267,22 +2867,55 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
         await this.stopDaemonProcess();
         await this.checkpointSqliteState();
         await this.wipeEphemeralSecrets();
-        const snap = await this.container.snapshotContainer({
-          name: `repo-base-${input.projectId}`,
-        });
+
         const snapshotImage = this.currentSnapshotKey();
-        this.updateState({
-          snapshotId: snap.id,
-          snapshotImage,
-          dirty: false,
-          lastSavedAt: Date.now(),
-        });
+        let snapshotId: string;
+        if (this.isHotbed()) {
+          const wsId = this.requireHotbedWorkspaceId();
+          const snap = await this.hotbed!.snapshotWorkspace({
+            workspaceId: wsId,
+            name: `repo-base-${input.projectId}`,
+            stopCommands: true,
+            release: true,
+          });
+          snapshotId = snap.id;
+          this.hotbedWorkspaceVerified = false;
+          const sessionId = this.readState().hotbed_session_id;
+          if (sessionId) {
+            this.ctx.waitUntil(this.hotbed!.endSession(sessionId).catch(() => {}));
+          }
+          if (prevSnapshotId && prevSnapshotId !== snapshotId) {
+            this.ctx.waitUntil(
+              this.hotbed!.deleteWorkspaceSnapshot(prevSnapshotId).catch(() => {}),
+            );
+          }
+          this.updateState({
+            snapshotId,
+            snapshotImage,
+            hotbedWorkspaceId: null,
+            hotbedServerCmdId: null,
+            hotbedNode: null,
+            dirty: false,
+            lastSavedAt: Date.now(),
+          });
+        } else {
+          const snap = await this.container!.snapshotContainer({
+            name: `repo-base-${input.projectId}`,
+          });
+          snapshotId = snap.id;
+          this.updateState({
+            snapshotId,
+            snapshotImage,
+            dirty: false,
+            lastSavedAt: Date.now(),
+          });
+          await this.container!.destroy("repo-base-complete").catch(() => {});
+        }
         this.daemonStartPromise = null;
         this.daemonVerifiedToken = null;
         this.lastBrokerSyncAt = 0;
         this.activeDaemonCredHash = null;
-        await this.container.destroy("repo-base-complete").catch(() => {});
-        return { snapshotId: snap.id, snapshotImage, daemonToken: "" };
+        return { snapshotId, snapshotImage, daemonToken: "" };
       } finally {
         this.busy--;
       }
@@ -2306,8 +2939,8 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
   }
 
   /**
-   * Calls an authenticated HTTP endpoint on this container's `t3 serve` daemon over localhost:3773,
-   * waking the container + daemon automatically if asleep.
+   * Calls an authenticated HTTP endpoint on this sandbox's `t3 serve` daemon over port 3773,
+   * waking the VM + daemon automatically if asleep.
    */
   async internalDaemonFetch(input: {
     readonly launchCtx: DaemonLaunchContext;
@@ -2320,24 +2953,22 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
       this.computeInternalBrokerSecret(),
     ]);
     this.touchActivity(input.method === "POST");
-    const res = await this.container
-      .getTcpPort(T3_DAEMON_PORT)
-      .fetch(`http://container${input.path}`, {
-        method: input.method ?? "GET",
-        headers: {
-          authorization: `Bearer ${token}`,
-          "x-t3-distributed-internal-secret": internalSecret,
-          ...(input.bodyJson !== undefined ? { "content-type": "application/json" } : {}),
-        },
-        ...(input.bodyJson !== undefined ? { body: input.bodyJson } : {}),
-      });
+    const res = await this.runtimeFetchPort(T3_DAEMON_PORT, `http://container${input.path}`, {
+      method: input.method ?? "GET",
+      headers: {
+        authorization: `Bearer ${token}`,
+        "x-t3-distributed-internal-secret": internalSecret,
+        ...(input.bodyJson !== undefined ? { "content-type": "application/json" } : {}),
+      },
+      ...(input.bodyJson !== undefined ? { body: input.bodyJson } : {}),
+    });
     return { status: res.status, bodyText: await res.text() };
   }
 
   async getPerfDiagnostics(): Promise<SandboxPerfDiagnostics> {
     const status = await this.getPersistenceStatus();
     const perfEvents = this.readPerfEvents(50);
-    if (!this.container.running) {
+    if (!this.isVmRunning()) {
       return { collectedAt: Date.now(), status, perfEvents, container: null };
     }
 
@@ -2406,7 +3037,7 @@ if (fs.existsSync(agyLogDir)) {
     if (agyText) antigravityLogTail += "\\n\\n" + agyText;
   } catch {}
 }
-const traceSummary = run("node " + ${JSON.stringify(T3_BIN)} + " trace summary --base-dir " + ${JSON.stringify(T3_BASE_DIR)} + " --since 60m --limit 35 2>&1");
+const traceSummary = run("node " + ${JSON.stringify(this.getT3Bin())} + " trace summary --base-dir " + ${JSON.stringify(T3_BASE_DIR)} + " --since 60m --limit 35 2>&1");
 console.log(JSON.stringify({
   uptime: run("uptime"),
   cpus: run("nproc"),
@@ -2457,7 +3088,10 @@ console.log(JSON.stringify({
     }
     const daemonReady = await this.isDaemonReachable();
     return {
-      running: this.container.running,
+      backendKind: this.backendKind,
+      hotbedWorkspaceId: state.hotbed_workspace_id,
+      hotbedNode: state.hotbed_node,
+      running: this.isVmRunning(),
       daemonReady,
       snapshotId: state.snapshot_id,
       snapshotImage: state.snapshot_image,
@@ -2494,8 +3128,8 @@ console.log(JSON.stringify({
       this.daemonVerifiedToken = null;
       this.lastBrokerSyncAt = 0;
       this.activeDaemonCredHash = null;
-      if (this.container.running) {
-        await this.container.destroy("manual-snapshot-stop");
+      if (this.isVmRunning()) {
+        await this.runtimeDestroy("manual-snapshot-stop");
       }
       return res;
     });
@@ -2508,8 +3142,8 @@ console.log(JSON.stringify({
       this.daemonVerifiedToken = null;
       this.lastBrokerSyncAt = 0;
       this.activeDaemonCredHash = null;
-      if (this.container.running) {
-        await this.container.destroy("manual-stop");
+      if (this.isVmRunning()) {
+        await this.runtimeDestroy("manual-stop");
       }
     });
   }
@@ -2525,7 +3159,7 @@ console.log(JSON.stringify({
     this.busy++;
     this.touchActivity(true);
     try {
-      await this.files.writeFile(path, content);
+      await this.runtimeWriteFile(path, content);
     } finally {
       this.busy--;
       this.touchActivity(true);
@@ -2536,7 +3170,7 @@ console.log(JSON.stringify({
     await this.ensureRunning();
     this.busy++;
     try {
-      await this.files.remove(path, { force: true });
+      await this.runtimeRemoveFile(path, { force: true });
     } finally {
       this.busy--;
       this.touchActivity(false);
@@ -2548,7 +3182,7 @@ console.log(JSON.stringify({
     this.busy++;
     this.touchActivity(true, path);
     try {
-      await this.files.mkdir(path, { recursive: true });
+      await this.runtimeMkdir(path);
     } finally {
       this.busy--;
       this.touchActivity(true, path);
@@ -2568,26 +3202,13 @@ console.log(JSON.stringify({
     const markDirty = options?.markDirty ?? true;
     this.busy++;
     this.touchActivity(markDirty, options?.cwd);
-    const abort = options?.timeoutMs ? new AbortController() : null;
-    const timer =
-      abort && options?.timeoutMs
-        ? setTimeout(() => abort.abort(new Error("Command timed out")), options.timeoutMs)
-        : null;
     try {
-      const proc = await this.container.exec([...argv], {
+      return await this.runtimeExec(argv, {
         ...(options?.cwd ? { cwd: options.cwd } : {}),
-        env: { ...BASE_EXEC_ENV, ...options?.env },
-        ...(abort ? { signal: abort.signal } : {}),
+        env: { ...this.getBaseExecEnv(), ...options?.env },
+        ...(options?.timeoutMs ? { timeoutMs: options.timeoutMs } : {}),
       });
-      const out = await proc.output();
-      const decoder = new TextDecoder();
-      return {
-        stdout: decoder.decode(out.stdout),
-        stderr: decoder.decode(out.stderr),
-        exitCode: out.exitCode,
-      };
     } finally {
-      if (timer) clearTimeout(timer);
       this.busy--;
       this.touchActivity(markDirty, options?.cwd);
     }

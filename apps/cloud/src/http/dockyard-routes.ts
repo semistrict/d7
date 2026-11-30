@@ -2,6 +2,7 @@ import {
   orgMemberStub,
   orgRegistryStub,
   orgStub,
+  resolveSandboxBackendKind,
   sandboxVmStub,
   userRegistryStub,
   workspaceHubStub,
@@ -568,6 +569,7 @@ export async function handleDockyardRoutes(
       return json(
         {
           mode: "per-thread-distributed",
+          sandboxBackend: resolveSandboxBackendKind(env),
           environmentId,
           registeredThreads,
           sandboxId: null,
@@ -584,6 +586,7 @@ export async function handleDockyardRoutes(
       return json(
         {
           mode: "per-thread-distributed",
+          sandboxBackend: resolveSandboxBackendKind(env),
           environmentId,
           threadId: targetThreadId,
           registeredThreads,

@@ -74,12 +74,17 @@ export default defineConfig({
       APP_DISPLAY_NAME: bindings.text("dockyard 7"),
       BASE_DOMAIN: bindings.text("d7.semistrict.com"),
       PREVIEW_DOMAIN: bindings.text("preview.d7.semistrict.com"),
+      SANDBOX_BACKEND: bindings.text("hotbed"),
+      HOTBED_PROJECT: bindings.text("dockyard7"),
+      HOTBED_ARCH: bindings.text("amd64"),
 
       // Required secrets (set in .dev.vars locally or `cf deploy --secrets-file`)
       SESSION_SECRET: bindings.secret(),
       CREDENTIAL_ENCRYPTION_KEY: bindings.secret(),
       SIGNUP_CODE: bindings.secret(),
       DEV_ALLOW_LOCAL_LOGIN: bindings.secret(),
+      HOTBED_URL: bindings.secret(),
+      HOTBED_TOKEN: bindings.secret(),
     },
     observability: {
       enabled: true,
