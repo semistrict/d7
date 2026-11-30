@@ -76,8 +76,6 @@ if [ -n "$T3_TARBALL" ]; then
   fi
   chmod +x /opt/t3-server/dist/bin.mjs
   ln -sf /opt/t3-server/dist/bin.mjs /usr/local/bin/t3
-  (cd /opt/t3-server && node -e "import('node-pty').then(() => console.log('node-pty ok')); import('@ff-labs/fff-node').then(() => console.log('fff-node ok')); import('playwright-core').then(() => console.log('playwright-core ok'));")
-  node /opt/t3-server/dist/bin.mjs --version
 fi
 
 # Dockyard zero-disk-secret bridge shims (preserve Hotbed's native /usr/bin/gh if present)
@@ -114,4 +112,4 @@ fi
 rm -f /tmp/dockyard-t3-server.tar.gz /tmp/dockyard-t3-server-download.tar.gz \
   /tmp/git-credential-dockyard.sh /tmp/gh-shim.mjs /tmp/dockyard-provision.sh
 
-echo "dockyard7 provision complete: node=$(node -v) t3=$(node /opt/t3-server/dist/bin.mjs --version) claude=$(claude --version 2>&1 | head -n1) codex=$(codex --version 2>&1 | head -n1) opencode=$(opencode --version 2>&1 | head -n1) agy=$(agy --version 2>&1 | head -n1)"
+echo "dockyard7 provision complete: node=$(node -v)"

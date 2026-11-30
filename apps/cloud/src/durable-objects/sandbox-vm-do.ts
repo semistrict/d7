@@ -4,6 +4,7 @@ import { runSqlMigrations, type SqlMigration } from "../db/migrate.ts";
 import {
   orgMemberStub,
   resolveSandboxBackendKind,
+  userRegistryStub,
   type AppEnv,
   type SandboxBackendKind,
   type SandboxVmExports,
@@ -347,6 +348,9 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
   private daemonStartPromise: Promise<string> | null = null;
   private daemonVerifiedToken: string | null = null;
   private hotbedWorkspaceVerified = false;
+  private hotbedRuntimeVerified = false;
+  private readonly linkedHotbedRepos = new Set<string>();
+  private readonly linkedThreadDirs = new Set<string>();
   private lastBrokerSyncAt = 0;
   private activeDaemonCredHash: string | null = null;
   private lastLaunchCtx: DaemonLaunchContext | null = null;
@@ -785,22 +789,69 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
 
   private async ensurePersistentLayoutDirs(): Promise<void> {
     const homeDir = this.getHomeDir();
+    const state = this.readState();
     const rootPrep = this.isHotbed()
       ? `if [ ! -w /workspace ] || [ ! -w /var/lib/dockyard ]; then sudo mkdir -p /workspace /var/lib/dockyard && sudo chown -R "$(id -u):$(id -g)" /workspace /var/lib/dockyard; fi`
       : `mkdir -p /workspace /var/lib/dockyard`;
-    await this.runtimeExec([
-      "/bin/bash",
-      "-lc",
-      [
-        rootPrep,
-        `mkdir -p "${T3_BASE_DIR}/userdata" "${T3_ANTIGRAVITY_ACP_DIR}" "${PERSISTENT_STATE_DIR}/xdg-data/opencode" "${PERSISTENT_STATE_DIR}/xdg-state/opencode" "${PERSISTENT_STATE_DIR}/claude" "${PERSISTENT_STATE_DIR}/codex" "${PERSISTENT_STATE_DIR}/antigravity/antigravity-acp" "${homeDir}/.local/share" "${homeDir}/.local/state" "${homeDir}/.config" /workspace`,
-        `if [ ! -L "${homeDir}/.claude" ] && [ ! -e "${homeDir}/.claude" ]; then ln -s "${PERSISTENT_STATE_DIR}/claude" "${homeDir}/.claude"; fi`,
-        `if [ ! -L "${homeDir}/.codex" ] && [ ! -e "${homeDir}/.codex" ]; then ln -s "${PERSISTENT_STATE_DIR}/codex" "${homeDir}/.codex"; fi`,
-        `if [ ! -L "${homeDir}/.local/share/opencode" ] && [ ! -e "${homeDir}/.local/share/opencode" ]; then ln -s "${PERSISTENT_STATE_DIR}/xdg-data/opencode" "${homeDir}/.local/share/opencode"; fi`,
-        `if [ ! -L "${homeDir}/.local/state/opencode" ] && [ ! -e "${homeDir}/.local/state/opencode" ]; then ln -s "${PERSISTENT_STATE_DIR}/xdg-state/opencode" "${homeDir}/.local/state/opencode"; fi`,
-        `if [ ! -L "${homeDir}/.config/opencode" ] && [ ! -e "${homeDir}/.config/opencode" ]; then ln -s "${PERSISTENT_STATE_DIR}" "${homeDir}/.config/opencode"; fi`,
-      ].join(" && "),
-    ]);
+
+    const settingsPath = `${T3_BASE_DIR}/userdata/settings.json`;
+    const defaultSettingsJson = JSON.stringify(
+      {
+        providerInstances: {
+          opencode: { driver: "opencode", enabled: true },
+          claudeAgent: { driver: "claudeAgent", enabled: true },
+          codex: { driver: "codex", enabled: true },
+          antigravity: { driver: "antigravity", enabled: true },
+        },
+      },
+      null,
+      2,
+    );
+
+    const cmds: Array<string> = [
+      rootPrep,
+      `mkdir -p "${T3_BASE_DIR}/userdata" "${T3_ANTIGRAVITY_ACP_DIR}" "${PERSISTENT_STATE_DIR}/xdg-data/opencode" "${PERSISTENT_STATE_DIR}/xdg-state/opencode" "${PERSISTENT_STATE_DIR}/claude" "${PERSISTENT_STATE_DIR}/codex" "${PERSISTENT_STATE_DIR}/antigravity/antigravity-acp" "${homeDir}/.local/share" "${homeDir}/.local/state" "${homeDir}/.config" /workspace /workspace/threads`,
+      `if [ ! -L "${homeDir}/.claude" ] && [ ! -e "${homeDir}/.claude" ]; then ln -s "${PERSISTENT_STATE_DIR}/claude" "${homeDir}/.claude"; fi`,
+      `if [ ! -L "${homeDir}/.codex" ] && [ ! -e "${homeDir}/.codex" ]; then ln -s "${PERSISTENT_STATE_DIR}/codex" "${homeDir}/.codex"; fi`,
+      `if [ ! -L "${homeDir}/.local/share/opencode" ] && [ ! -e "${homeDir}/.local/share/opencode" ]; then ln -s "${PERSISTENT_STATE_DIR}/xdg-data/opencode" "${homeDir}/.local/share/opencode"; fi`,
+      `if [ ! -L "${homeDir}/.local/state/opencode" ] && [ ! -e "${homeDir}/.local/state/opencode" ]; then ln -s "${PERSISTENT_STATE_DIR}/xdg-state/opencode" "${homeDir}/.local/state/opencode"; fi`,
+      `if [ ! -L "${homeDir}/.config/opencode" ] && [ ! -e "${homeDir}/.config/opencode" ]; then ln -s "${PERSISTENT_STATE_DIR}" "${homeDir}/.config/opencode"; fi`,
+      `if [ ! -f ${shellSingleQuote(settingsPath)} ]; then printf '%s\\n' ${shellSingleQuote(defaultSettingsJson)} > ${shellSingleQuote(settingsPath)}; fi`,
+    ];
+
+    const workspaceDir = state.workspace_dir;
+    const repoDir = state.hotbed_repo_dir;
+    const linkRepo =
+      this.isHotbed() &&
+      Boolean(
+        workspaceDir &&
+        repoDir &&
+        workspaceDir !== repoDir &&
+        isBackupableWorkspaceDir(workspaceDir),
+      );
+    if (linkRepo && workspaceDir && repoDir) {
+      cmds.push(
+        `if [ -d ${shellSingleQuote(`${repoDir}/.git`)} ] && [ ! -d ${shellSingleQuote(`${workspaceDir}/.git`)} ]; then if [ -e ${shellSingleQuote(workspaceDir)} ]; then rm -rf ${shellSingleQuote(workspaceDir)}; fi; mkdir -p "$(dirname ${shellSingleQuote(workspaceDir)})" && ln -sfn ${shellSingleQuote(repoDir)} ${shellSingleQuote(workspaceDir)}; fi`,
+      );
+      cmds.push(
+        `if [ -d ${shellSingleQuote(`${workspaceDir}/.git`)} ]; then echo "__HOTBED_REPO_LINKED__"; fi`,
+      );
+    }
+
+    if (state.thread_id && workspaceDir) {
+      const safeThreadLink = `/workspace/threads/${state.thread_id.replace(/[^a-zA-Z0-9._-]/g, "_")}`;
+      cmds.push(
+        `if [ -e ${shellSingleQuote(workspaceDir)} ]; then ln -sfn ${shellSingleQuote(workspaceDir)} ${shellSingleQuote(safeThreadLink)} && echo "__HOTBED_THREAD_LINKED__"; fi`,
+      );
+    }
+
+    const out = await this.runtimeExec(["/bin/bash", "-lc", cmds.join(" && ")]);
+    if (workspaceDir && out.stdout.includes("__HOTBED_REPO_LINKED__")) {
+      this.linkedHotbedRepos.add(workspaceDir);
+    }
+    if (state.thread_id && out.stdout.includes("__HOTBED_THREAD_LINKED__")) {
+      this.linkedThreadDirs.add(state.thread_id);
+    }
   }
 
   private async seedT3SettingsIfMissing(): Promise<void> {
@@ -832,6 +883,15 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
       const existing = await hotbed.getWorkspace(state.hotbed_workspace_id).catch(() => null);
       if (isHotbedWorkspaceLive(existing)) {
         this.hotbedWorkspaceVerified = true;
+        if (
+          state.workspace_dir &&
+          state.hotbed_repo_dir &&
+          !this.linkedHotbedRepos.has(state.workspace_dir)
+        ) {
+          if (await this.linkHotbedRepoDirIfPresent(state.workspace_dir)) {
+            this.linkedHotbedRepos.add(state.workspace_dir);
+          }
+        }
         if ((await this.ctx.storage.getAlarm()) === null) {
           await this.ctx.storage.setAlarm(Date.now() + CHECK_INTERVAL_MS);
         }
@@ -848,6 +908,9 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
     this.daemonProcess = null;
     this.daemonVerifiedToken = null;
     this.hotbedWorkspaceVerified = false;
+    this.hotbedRuntimeVerified = false;
+    this.linkedHotbedRepos.clear();
+    this.linkedThreadDirs.clear();
     this.lastBrokerSyncAt = 0;
     this.activeDaemonCredHash = null;
 
@@ -926,7 +989,6 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
 
     if (!startedFromSnapshot) {
       await this.ensurePersistentLayoutDirs();
-      await this.seedT3SettingsIfMissing();
     }
 
     if ((await this.ctx.storage.getAlarm()) === null) {
@@ -1184,13 +1246,22 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
     const memberStub = skipUserCreds
       ? null
       : orgMemberStub(this.env, launchCtx.orgId, launchCtx.userId);
-    const [claudeCred, codexCred, agyCred] = !memberStub
-      ? [null, null, null]
+    const [claudeCred, codexCred, agyCred, userRecord] = !memberStub
+      ? [null, null, null, null]
       : await Promise.all([
           memberStub.getFreshProviderCredential("claudeAgent", launchCtx.userId).catch(() => null),
           memberStub.getFreshProviderCredential("codex", launchCtx.userId).catch(() => null),
           memberStub.getFreshProviderCredential("antigravity", launchCtx.userId).catch(() => null),
+          userRegistryStub(this.env)
+            .getUser(launchCtx.userId)
+            .catch(() => null),
         ]);
+
+    const gitUserName = (userRecord?.displayName || userRecord?.githubLogin || "").trim();
+    const gitUserEmail = (
+      userRecord?.email ||
+      (userRecord?.githubLogin ? `${userRecord.githubLogin}@users.noreply.github.com` : "")
+    ).trim();
 
     const brokerBase = launchCtx.brokerOrigin.replace(/\/+$/, "");
     const internalBrokerSecret = await this.computeInternalBrokerSecret();
@@ -1200,6 +1271,10 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
       T3CODE_SERVER_BROWSER_SANDBOX: "0",
       T3CODE_DISTRIBUTED_DELEGATE_URL: `${brokerBase}/_sandbox-broker/orchestrator`,
       T3CODE_DISTRIBUTED_INTERNAL_SECRET: internalBrokerSecret,
+      ...(gitUserName ? { GIT_AUTHOR_NAME: gitUserName, GIT_COMMITTER_NAME: gitUserName } : {}),
+      ...(gitUserEmail
+        ? { GIT_AUTHOR_EMAIL: gitUserEmail, GIT_COMMITTER_EMAIL: gitUserEmail }
+        : {}),
       ...(skipUserCreds
         ? {}
         : {
@@ -1236,6 +1311,21 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
       if (opencodeConfig) {
         writeOps.push(
           this.runtimeWriteFile(`${PERSISTENT_STATE_DIR}/opencode.json`, `${opencodeConfig}\n`),
+        );
+      }
+      if (gitUserName || gitUserEmail) {
+        const gitConfigLines = [
+          "[user]",
+          ...(gitUserName ? [`\tname = ${gitUserName.replace(/[\r\n]+/g, " ")}`] : []),
+          ...(gitUserEmail ? [`\temail = ${gitUserEmail.replace(/[\r\n]+/g, " ")}`] : []),
+          "[init]",
+          "\tdefaultBranch = main",
+          "[safe]",
+          "\tdirectory = *",
+          "",
+        ];
+        writeOps.push(
+          this.runtimeWriteFile(`${this.getHomeDir()}/.gitconfig`, gitConfigLines.join("\n")),
         );
       }
     } else {
@@ -1305,10 +1395,34 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
             ? { instanceId: "antigravity", model: "gemini-3-flash" }
             : { instanceId: "opencode", model: "opencode/beam-free" };
     }
-    if (launchCtx.cachedSettingsJson || tgMissingCreds) {
-      await this.runtimeWriteFile(
-        `${T3_BASE_DIR}/userdata/settings.json`,
-        `${JSON.stringify(effectiveSettingsObj)}\n`,
+    if (agyCred?.authType === "api-key") {
+      const pi = effectiveSettingsObj.providerInstances as Record<string, Record<string, unknown>>;
+      const existingAgy = (pi.antigravity ?? {}) as Record<string, unknown>;
+      const existingCfg = (existingAgy.config as Record<string, unknown> | undefined) ?? {};
+      pi.antigravity = {
+        ...existingAgy,
+        driver: "antigravity",
+        enabled: true,
+        config: {
+          ...existingCfg,
+          authMethod: "gemini-api-key",
+          apiKey: agyCred.accessToken,
+        },
+      };
+    } else if (!agyCred) {
+      const pi = effectiveSettingsObj.providerInstances as Record<string, Record<string, unknown>>;
+      const existingAgy = pi.antigravity as { config?: Record<string, unknown> } | undefined;
+      if (existingAgy?.config?.apiKey) {
+        delete existingAgy.config.apiKey;
+      }
+    }
+
+    if (launchCtx.cachedSettingsJson || tgMissingCreds || agyCred?.authType === "api-key") {
+      writeOps.push(
+        this.runtimeWriteFile(
+          `${T3_BASE_DIR}/userdata/settings.json`,
+          `${JSON.stringify(effectiveSettingsObj)}\n`,
+        ),
       );
     }
     if (launchCtx.cachedKeybindingsJson) {
@@ -1384,15 +1498,6 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
             },
           ).catch(() => {}),
         );
-        // Also mirror API key into T3 settings.json since AntigravityDriver strips GEMINI_API_KEY from env
-        const settingsPath = `${T3_BASE_DIR}/userdata/settings.json`;
-        writeOps.push(
-          this.runtimeExec([
-            "node",
-            "-e",
-            `const fs=require('node:fs');const p=${JSON.stringify(settingsPath)};const s=fs.existsSync(p)?JSON.parse(fs.readFileSync(p,'utf8')):{};s.providerInstances=s.providerInstances||{};s.providerInstances.antigravity={...(s.providerInstances.antigravity||{}),driver:'antigravity',enabled:true,config:{...((s.providerInstances.antigravity&&s.providerInstances.antigravity.config)||{}),authMethod:'gemini-api-key',apiKey:${JSON.stringify(agyCred.accessToken)}}};fs.writeFileSync(p,JSON.stringify(s,null,2)+'\\n');`,
-          ]).then(() => undefined),
-        );
       } else {
         writeOps.push(
           this.runtimeWriteFile(
@@ -1402,7 +1507,6 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
         );
       }
     } else {
-      const settingsPath = `${T3_BASE_DIR}/userdata/settings.json`;
       writeOps.push(
         this.runtimeRemoveFile(`${T3_ANTIGRAVITY_ACP_DIR}/antigravity-oauth-token`, {
           force: true,
@@ -1416,13 +1520,6 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
             force: true,
           },
         ).catch(() => {}),
-        this.runtimeExec([
-          "node",
-          "-e",
-          `const fs=require('node:fs');const p=${JSON.stringify(settingsPath)};if(fs.existsSync(p)){const s=JSON.parse(fs.readFileSync(p,'utf8'));if(s.providerInstances?.antigravity?.config?.apiKey){delete s.providerInstances.antigravity.config.apiKey;fs.writeFileSync(p,JSON.stringify(s,null,2)+'\\n');}}`,
-        ])
-          .then(() => undefined)
-          .catch(() => {}),
       );
     }
 
@@ -1503,7 +1600,7 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
   }
 
   private async ensureHotbedRuntimeInstalled(launchCtx: DaemonLaunchContext): Promise<void> {
-    if (!this.isHotbed()) return;
+    if (!this.isHotbed() || this.hotbedRuntimeVerified) return;
     const check = await this.runtimeExec(
       [
         "/bin/bash",
@@ -1512,7 +1609,10 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
       ],
       { timeoutMs: 15_000 },
     );
-    if (check.exitCode === 0) return;
+    if (check.exitCode === 0) {
+      this.hotbedRuntimeVerified = true;
+      return;
+    }
 
     const brokerBase = launchCtx.brokerOrigin.replace(/\/+$/, "");
     const bootstrapStart = performance.now();
@@ -1548,6 +1648,7 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
         `Failed to bootstrap Dockyard runtime inside Hotbed project ${this.activeHotbedProject()}: ${res.stderr.trim().slice(-500)}`,
       );
     }
+    this.hotbedRuntimeVerified = true;
   }
 
   private async ensureDaemonRunningInternal(
@@ -1560,8 +1661,9 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
       await this.ensureHotbedRuntimeInstalled(launchCtx);
       this.lastLaunchCtx = launchCtx;
 
-      const alreadyUp = await this.isDaemonReachable();
       const state = this.readState();
+      const skipPreProbe = this.isHotbed() && !state.hotbed_server_cmd_id;
+      const alreadyUp = skipPreProbe ? false : await this.isDaemonReachable();
       let token = state.daemon_token;
 
       // Never kill a healthy running daemon on routine HTTP requests or DO wakeups.
@@ -1606,7 +1708,7 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
         token = await this.issueDaemonToken();
       }
 
-      if (!(await this.isDaemonReachable())) {
+      if (skipPreProbe || !(await this.isDaemonReachable())) {
         const bootStart = performance.now();
         const serveArgs = [
           "node",
@@ -2584,8 +2686,12 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
     });
 
     if (!input.skipProjectBootstrap) {
-      // If we didn't inherit the repo from a base snapshot, clone it now into this thread's sandbox.
-      if (input.repoFullName && input.workspaceRoot) {
+      // If we didn't inherit the repo from a base snapshot (or link it during layout init), clone it now.
+      if (
+        input.repoFullName &&
+        input.workspaceRoot &&
+        !this.linkedHotbedRepos.has(input.workspaceRoot)
+      ) {
         await this.cloneAndRegisterRepo({
           orgId: input.orgId,
           userId: input.userId,
@@ -2631,7 +2737,7 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
 
     // Bind a deterministic per-thread workspace symlink (`/workspace/threads/<threadId>`)
     // so `cwd`-based RPCs (Files, Diff/Review, Git, Terminal) self-route unambiguously.
-    if (input.threadId && input.workspaceRoot) {
+    if (input.threadId && input.workspaceRoot && !this.linkedThreadDirs.has(input.threadId)) {
       const safeThreadLink = `/workspace/threads/${input.threadId.replace(/[^a-zA-Z0-9._-]/g, "_")}`;
       await this.runtimeExec(
         [
@@ -2641,6 +2747,7 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
         ],
         { timeoutMs: 10_000 },
       ).catch(() => {});
+      this.linkedThreadDirs.add(input.threadId);
     }
 
     const latest = this.readState();
