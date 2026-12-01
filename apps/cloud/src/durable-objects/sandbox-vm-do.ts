@@ -2710,6 +2710,20 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
 
   private async handleFetchInternal(request: Request): Promise<Response> {
     const url = new URL(request.url);
+    if (this.isHotbed() && request.headers.get("upgrade")?.toLowerCase() === "websocket") {
+      const state = this.readState();
+      if (
+        !state.thread_id &&
+        !state.hotbed_workspace_id &&
+        !state.snapshot_id &&
+        !state.base_snapshot_id
+      ) {
+        return Response.json(
+          { error: "Sandbox has been deleted or not initialized." },
+          { status: 410 },
+        );
+      }
+    }
     const orgId = request.headers.get("x-dockyard-org-id") ?? "";
     const userId = request.headers.get("x-dockyard-user-id") ?? "";
     const orgName = request.headers.get("x-dockyard-org-name") ?? "";

@@ -594,7 +594,21 @@ export async function handleDockyardRoutes(
         ...outcome,
       });
     }
-    return json({ results }, 200);
+    const purgedDeletedSandboxes: Array<string> = [];
+    if (!requestedThreadId) {
+      const deletedSandboxes = await hub.listDeletedOnlySandboxIds();
+      for (const sid of deletedSandboxes) {
+        if (seen.has(sid)) continue;
+        seen.add(sid);
+        const vm = sandboxVmStub(env, sid);
+        const running = await vm.isContainerRunning().catch(() => false);
+        if (running) {
+          await vm.destroyAndPurge().catch(() => {});
+          purgedDeletedSandboxes.push(sid);
+        }
+      }
+    }
+    return json({ results, purgedDeletedSandboxes }, 200);
   }
 
   // Authenticated chronological user activity & error timeline (`GET /api/dockyard/diagnostics/activity`)

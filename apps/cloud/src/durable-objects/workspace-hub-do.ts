@@ -2017,6 +2017,21 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
       }));
   }
 
+  /** Returns sandbox IDs that belong exclusively to deleted threads (for sweeping leaked VMs). */
+  async listDeletedOnlySandboxIds(): Promise<ReadonlyArray<string>> {
+    return this.ctx.storage.sql
+      .exec<{ sandbox_id: string }>(
+        `SELECT DISTINCT sandbox_id FROM thread_registry
+         WHERE deleted_at IS NOT NULL
+           AND sandbox_id NOT IN (
+             SELECT sandbox_id FROM thread_registry WHERE deleted_at IS NULL
+           )
+         ORDER BY deleted_at DESC LIMIT 100`,
+      )
+      .toArray()
+      .map((r) => r.sandbox_id);
+  }
+
   async notifyProjectAdded(project: StoredOrgProject): Promise<void> {
     const sequence = this.bumpShellSeq();
     this.broadcastShellItem({
@@ -2099,6 +2114,17 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
         sandboxId,
         now,
         now,
+      );
+    } else if (
+      existing.prewarmed_only === 1 &&
+      existing.deleted_at === null &&
+      existing.project_id !== input.projectId
+    ) {
+      this.ctx.storage.sql.exec(
+        `UPDATE thread_registry SET project_id = ?, updated_at = ? WHERE thread_id = ?`,
+        input.projectId,
+        now,
+        input.threadId,
       );
     }
 
@@ -3374,6 +3400,14 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
       )
       .toArray()[0];
     if ((remaining?.count ?? 0) > 0) return;
+    for (const c of this.clients) {
+      if (c.activeThreadId) {
+        const activeRow = this.getThreadRow(c.activeThreadId);
+        if (!activeRow || activeRow.deleted_at !== null || activeRow.sandbox_id === sandboxId) {
+          c.activeThreadId = null;
+        }
+      }
+    }
     const up = this.upstreams.get(sandboxId);
     if (up) {
       up.closed = true;
@@ -4555,10 +4589,14 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
     }
 
     if (directThreadId) {
-      if (frame.tag === ORCHESTRATION_V2_WS_METHODS.subscribeThread) {
+      const existing = this.getThreadRow(directThreadId);
+      if (
+        frame.tag === ORCHESTRATION_V2_WS_METHODS.subscribeThread &&
+        existing &&
+        existing.deleted_at === null
+      ) {
         client.activeThreadId = directThreadId;
       }
-      const existing = this.getThreadRow(directThreadId);
       return {
         threadId: directThreadId,
         projectId: existing?.project_id ?? extractStringField(payload, "projectId"),
@@ -4584,12 +4622,16 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
     // 2. Workspace-scoped RPCs (`cwd` / `projectId`) route to the client's active thread (or draft!)
     if (client.activeThreadId) {
       const existing = this.getThreadRow(client.activeThreadId);
-      return {
-        threadId: client.activeThreadId,
-        projectId: existing?.project_id ?? client.activeProjectId,
-        isThreadCreate: false,
-        forkSourceThreadId: null,
-      };
+      if (!existing || existing.deleted_at !== null) {
+        client.activeThreadId = null;
+      } else {
+        return {
+          threadId: client.activeThreadId,
+          projectId: existing.project_id ?? client.activeProjectId,
+          isThreadCreate: false,
+          forkSourceThreadId: null,
+        };
+      }
     }
 
     // 3. Fallback: match by cwd or projectId -> most recent thread in that project
@@ -6119,7 +6161,14 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
 
     const existingRow = this.getThreadRow(target.threadId);
     const isHubUtilityTarget = target.threadId.startsWith("org-util-");
-    if (!target.isThreadCreate && !existingRow && !isHubUtilityTarget) {
+    if (
+      !target.isThreadCreate &&
+      (!existingRow || existingRow.deleted_at !== null) &&
+      !isHubUtilityTarget
+    ) {
+      if (client.activeThreadId === target.threadId) {
+        client.activeThreadId = null;
+      }
       sendRpcFailure(client, id, `Thread '${target.threadId}' was not found.`);
       return;
     }
