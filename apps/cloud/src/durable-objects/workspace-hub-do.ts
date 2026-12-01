@@ -3720,6 +3720,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
   private async fetchAndCacheServerConfig(
     ctx: { readonly orgId: string; readonly userId: string; readonly brokerOrigin: string },
     refreshProviders = false,
+    refreshPayload?: Record<string, unknown> | null,
   ): Promise<Record<string, unknown>> {
     const meta = this.readMeta();
     if (
@@ -3804,10 +3805,15 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
 
       const runConfigProbe = async (conn: UpstreamConnection) => {
         if (refreshProviders) {
-          await this.callUpstreamRpcOnce(conn, WS_METHODS.serverRefreshProviders, {
-            refreshModels: true,
-            reloadSecrets: true,
-          }).catch(() => {});
+          const probePayload =
+            refreshPayload && Object.keys(refreshPayload).length > 0
+              ? refreshPayload
+              : { refreshModels: true, reloadSecrets: true };
+          await this.callUpstreamRpcOnce(
+            conn,
+            WS_METHODS.serverRefreshProviders,
+            probePayload,
+          ).catch(() => {});
         }
         return (await this.callUpstreamRpcOnce(conn, WS_METHODS.serverGetConfig, {})) as Record<
           string,
@@ -4014,7 +4020,6 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
 
     upstreamWs.addEventListener("message", (evt) => {
       if (typeof evt.data !== "string") return;
-      this.touchSandboxHeartbeat(sandboxId);
       let raw = evt.data;
       if (raw.startsWith(PART_PREFIX)) {
         const chunk = raw.slice(PART_PREFIX.length);
@@ -4050,6 +4055,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
       }
       const tag = msg._tag;
       if (tag === "Pong" || tag === "Ping") {
+        // Never touch sandbox idle heartbeat on keepalive frames; otherwise idle VMs never sleep.
         if (tag === "Ping") upstreamWs.send('{"_tag":"Pong"}');
         return;
       }
@@ -4073,6 +4079,13 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
       }
       const entry = conn.upstreamToClient.get(upstreamId);
       if (!entry) return;
+      if (
+        entry.tag !== WS_METHODS.subscribeVcsBranch &&
+        entry.tag !== WS_METHODS.subscribeVcsStatus &&
+        entry.tag !== WS_METHODS.subscribePreviewEvents
+      ) {
+        this.touchSandboxHeartbeat(sandboxId);
+      }
 
       if (entry.onSuccess) {
         if (tag === "Exit") {
@@ -4205,6 +4218,31 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
       );
     } catch {
       conn.previewSubUpstreamId = null;
+    }
+  }
+
+  private pruneUnusedUpstreams(): void {
+    const activeSandboxes = new Set<string>();
+    for (const c of this.clients) {
+      if (c.ws.readyState !== 1 || !c.activeThreadId) continue;
+      const row = this.getThreadRow(c.activeThreadId);
+      if (row) activeSandboxes.add(row.sandbox_id);
+    }
+    for (const [sandboxId, conn] of this.upstreams) {
+      if (conn.closed) {
+        this.upstreams.delete(sandboxId);
+        continue;
+      }
+      if (conn.upstreamToClient.size > 0 || activeSandboxes.has(sandboxId)) {
+        continue;
+      }
+      conn.closed = true;
+      this.upstreams.delete(sandboxId);
+      try {
+        conn.ws.close(1000, "idle");
+      } catch {
+        // ignore
+      }
     }
   }
 
@@ -4453,6 +4491,18 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
   ): Promise<void> {
     const { id, tag, payload } = frame;
 
+    if (
+      tag === ORCHESTRATION_V2_WS_METHODS.subscribeThread &&
+      payload &&
+      typeof payload === "object"
+    ) {
+      const subThreadId = extractStringField(payload as Record<string, unknown>, "threadId");
+      if (subThreadId && client.activeThreadId !== subThreadId) {
+        client.activeThreadId = subThreadId;
+        this.pruneUnusedUpstreams();
+      }
+    }
+
     // ── Control-plane RPCs (0 containers woken!) ────────────────────────────
     if (tag === WS_METHODS.serverProbe) {
       sendRpcSuccess(client, id, { serverTime: new Date().toISOString() });
@@ -4525,7 +4575,29 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
     }
 
     if (tag === WS_METHODS.serverRefreshProviders) {
-      const config = await this.fetchAndCacheServerConfig(client, true);
+      const refreshObj =
+        payload && typeof payload === "object" ? (payload as Record<string, unknown>) : null;
+      const requestedInstanceId = extractStringField(refreshObj, "instanceId");
+      const hasOpenUpstream = [...this.upstreams.values()].some(
+        (u) => !u.closed && u.ws.readyState === 1,
+      );
+      const meta = this.readMeta();
+      // Never spin up a cold config-probe VM on draft page load just for a single-provider auto-probe.
+      if (
+        requestedInstanceId &&
+        !hasOpenUpstream &&
+        refreshObj?.reloadSecrets !== true &&
+        meta.cached_server_config_json
+      ) {
+        try {
+          const cached = JSON.parse(meta.cached_server_config_json) as Record<string, unknown>;
+          sendRpcSuccess(client, id, { providers: cached.providers ?? [] });
+          return;
+        } catch {
+          // fall through to live probe
+        }
+      }
+      const config = await this.fetchAndCacheServerConfig(client, true, refreshObj);
       this.broadcastConfigSnapshot(config);
       sendRpcSuccess(client, id, { providers: config.providers ?? [] });
       return;
@@ -4991,6 +5063,14 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
           });
           return;
         }
+      }
+      if (resource?._tag === "project-favicon") {
+        // Sidebar favicon probes must never wake sleeping thread VMs.
+        sendRpcSuccess(client, id, {
+          relativeUrl: "/api/assets/project-favicon-missing",
+          expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+        });
+        return;
       }
     }
 
@@ -5754,6 +5834,57 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
       }
     }
 
+    // Never wake sleeping thread VMs for passive sidebar/draft VCS or project file probes.
+    if (
+      tag === WS_METHODS.subscribeVcsBranch ||
+      tag === WS_METHODS.subscribeVcsStatus ||
+      tag === WS_METHODS.projectsReadFile ||
+      tag === WS_METHODS.projectsListEntries ||
+      tag === WS_METHODS.projectsSearchEntries
+    ) {
+      const probeObj =
+        payload && typeof payload === "object" ? (payload as Record<string, unknown>) : {};
+      const probeCwd =
+        extractStringField(probeObj, "cwd") ?? extractStringField(probeObj, "workspaceRoot");
+      const probeCwdThreadId = extractThreadIdFromWorkspacePath(probeCwd);
+      const activeRow = client.activeThreadId ? this.getThreadRow(client.activeThreadId) : null;
+      const activeProject = activeRow?.project_id
+        ? await orgStub(this.env, client.orgId).getProject(activeRow.project_id)
+        : null;
+      const matchesActiveThreadWorkspace = Boolean(
+        activeRow &&
+        probeCwd &&
+        activeProject?.workspaceRoot &&
+        (probeCwd === activeProject.workspaceRoot ||
+          probeCwd.startsWith(`${activeProject.workspaceRoot}/`)),
+      );
+      if (!probeCwdThreadId && !matchesActiveThreadWorkspace) {
+        if (tag === WS_METHODS.subscribeVcsBranch) {
+          const project = probeCwd
+            ? await orgStub(this.env, client.orgId).getProjectByWorkspaceRoot(probeCwd)
+            : null;
+          sendRpcChunk(client, id, [
+            {
+              refName: project?.repoFullName ? (project.defaultBranch ?? "main") : null,
+              isRepo: Boolean(project?.repoFullName),
+            },
+          ]);
+          return;
+        }
+        if (tag === WS_METHODS.subscribeVcsStatus) {
+          return;
+        }
+        if (tag === WS_METHODS.projectsReadFile) {
+          sendRpcFailure(client, id, "File not available until a thread sandbox is active.");
+          return;
+        }
+        if (tag === WS_METHODS.projectsListEntries || tag === WS_METHODS.projectsSearchEntries) {
+          sendRpcSuccess(client, id, { entries: [], truncated: false });
+          return;
+        }
+      }
+    }
+
     // ── Per-Thread Container Routing (1 container per thread!) ──────────────
     const target = await this.resolveTargetThreadForRpc(client, frame);
     if (!target) {
@@ -6125,6 +6256,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
                 JSON.stringify({ _tag: "Interrupt", requestId: mapped.upstreamId }),
               );
             }
+            this.pruneUnusedUpstreams();
           }
           return;
         }
@@ -6234,6 +6366,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
           }
         }
         client.clientToUpstream.clear();
+        this.pruneUnusedUpstreams();
       };
       serverWs.addEventListener("close", cleanupClient);
       serverWs.addEventListener("error", cleanupClient);

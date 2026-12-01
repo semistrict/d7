@@ -562,6 +562,41 @@ export async function handleDockyardRoutes(
     }
   }
 
+  // Cleanly snapshot and release one idle thread VM (`?threadId=...`) or all idle thread VMs.
+  if (pathname === "/api/dockyard/diagnostics/sleep" && method === "POST") {
+    const hub = workspaceHubStub(env, hubIdForUserOrg(session.orgId, session.userId));
+    const requestedThreadId = url.searchParams.get("threadId")?.trim();
+    const registered = await hub.listRegisteredThreads();
+    const targets = requestedThreadId
+      ? registered.filter((t) => t.threadId === requestedThreadId)
+      : registered;
+    const seen = new Set<string>();
+    const results: Array<{
+      readonly threadId: string;
+      readonly sandboxId: string;
+      readonly slept: boolean;
+      readonly reason: string;
+      readonly snapshotId: string | null;
+    }> = [];
+    for (const item of targets) {
+      if (seen.has(item.sandboxId)) continue;
+      seen.add(item.sandboxId);
+      const outcome = await sandboxVmStub(env, item.sandboxId)
+        .sleepIfIdle()
+        .catch((err) => ({
+          slept: false,
+          reason: err instanceof Error ? err.message : String(err),
+          snapshotId: null,
+        }));
+      results.push({
+        threadId: item.threadId,
+        sandboxId: item.sandboxId,
+        ...outcome,
+      });
+    }
+    return json({ results }, 200);
+  }
+
   // Authenticated chronological user activity & error timeline (`GET /api/dockyard/diagnostics/activity`)
   if (pathname === "/api/dockyard/diagnostics/activity" && method === "GET") {
     const hub = workspaceHubStub(env, hubIdForUserOrg(session.orgId, session.userId));

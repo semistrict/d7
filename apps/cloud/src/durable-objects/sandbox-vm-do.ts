@@ -16,6 +16,7 @@ import {
   isHotbedProxyUnavailableStatus,
   isHotbedWorkspaceLive,
   isHotbedWorkspaceUnavailableError,
+  isNotFoundError,
   parseHotbedSessionProjectMismatch,
   parseHotbedSnapshotKey,
   resolveHotbedConfig,
@@ -37,8 +38,8 @@ const T3_DAEMON_PORT = 3773;
 const T3_BIN = "/opt/t3-server/dist/bin.mjs";
 const CONTAINER_INSTANCE = "standard-4" as const;
 const CHECK_INTERVAL_MS = 60 * 1000;
-const IDLE_LIMIT_MS = 10 * 60 * 1000;
-const PREWARM_IDLE_LIMIT_MS = 2 * 60 * 1000;
+const IDLE_LIMIT_MS = 5 * 60 * 1000;
+const PREWARM_IDLE_LIMIT_MS = 90 * 1000;
 const CHECKPOINT_INTERVAL_MS = 15 * 60 * 1000;
 const CHECKPOINT_QUIET_MS = 2 * 60 * 1000;
 const BROKER_RESYNC_INTERVAL_MS = 30 * 60 * 1000;
@@ -1065,30 +1066,48 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
     let startedFromSnapshot = false;
     let restoredFrom = "fresh";
     if (candidateSnapshotId) {
-      const snapStart = performance.now();
-      try {
-        ws = await hotbed.createWorkspace({
-          sessionId,
-          fromSnapshot: candidateSnapshotId,
-        });
-        startedFromSnapshot = true;
-        restoredFrom = isBaseFork ? "hotbed-base-snapshot-fork" : "hotbed-snapshot";
-        this.recordPerfEvent(
-          "container.start",
-          performance.now() - snapStart,
-          true,
-          `${restoredFrom}:${ws.node ?? ws.nodeId ?? "hotbed"}`,
-        );
-      } catch (err) {
-        this.recordPerfEvent(
-          "container.start",
-          performance.now() - snapStart,
-          false,
-          `hotbed-snapshot-fallback:${err instanceof Error ? err.message : String(err)}`,
-        );
+      const maxAttempts = isBaseFork ? 1 : 2;
+      let lastSnapErr: unknown = null;
+      for (let snapAttempt = 0; snapAttempt < maxAttempts; snapAttempt++) {
+        const snapStart = performance.now();
+        try {
+          ws = await hotbed.createWorkspace({
+            sessionId,
+            fromSnapshot: candidateSnapshotId,
+          });
+          startedFromSnapshot = true;
+          restoredFrom = isBaseFork ? "hotbed-base-snapshot-fork" : "hotbed-snapshot";
+          this.recordPerfEvent(
+            "container.start",
+            performance.now() - snapStart,
+            true,
+            `${restoredFrom}:${ws.node ?? ws.nodeId ?? "hotbed"}`,
+          );
+          break;
+        } catch (err) {
+          lastSnapErr = err;
+          this.recordPerfEvent(
+            "container.start",
+            performance.now() - snapStart,
+            false,
+            `hotbed-snapshot-attempt-${snapAttempt + 1}:${err instanceof Error ? err.message : String(err)}`,
+          );
+          if (isBaseFork || isNotFoundError(err) || snapAttempt + 1 >= maxAttempts) {
+            break;
+          }
+          await new Promise((r) => setTimeout(r, 1_500));
+        }
+      }
+      if (!ws && !isBaseFork) {
+        // Never silently boot an empty workspace for an existing thread snapshot; doing so
+        // causes ProjectionStoreThreadNotFoundError and risks overwriting the real snapshot.
+        const msg = lastSnapErr instanceof Error ? lastSnapErr.message : String(lastSnapErr);
+        throw new Error(`Failed to restore thread snapshot ${candidateSnapshotId}: ${msg}`);
+      }
+      if (!ws && isBaseFork && lastSnapErr) {
         console.warn(
-          `[SandboxVmDO] Hotbed snapshot restore (${candidateSnapshotId}) failed, falling back to fresh workspace:`,
-          err instanceof Error ? err.message : String(err),
+          `[SandboxVmDO] Hotbed base snapshot fork (${candidateSnapshotId}) failed, falling back to fresh workspace:`,
+          lastSnapErr instanceof Error ? lastSnapErr.message : String(lastSnapErr),
         );
       }
     }
@@ -1106,6 +1125,13 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
     }
 
     this.hotbedWorkspaceVerified = true;
+    if (startedFromSnapshot) {
+      // Snapshots captured by Dockyard already contain /opt/t3-server; skip redundant check RPC.
+      this.hotbedRuntimeVerified = true;
+      if (isBaseFork && state.workspace_dir) {
+        this.linkedHotbedRepos.add(state.workspace_dir);
+      }
+    }
     this.updateState({
       backendKind: "hotbed",
       hotbedSessionId: sessionId,
@@ -1301,6 +1327,38 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
       return;
     }
     await this.exclusive(() => this.ensureRunningUnlocked());
+  }
+
+  private async probeDaemonSession(
+    token: string | null,
+  ): Promise<{ readonly reachable: boolean; readonly tokenValid: boolean }> {
+    if (!this.isVmRunning()) return { reachable: false, tokenValid: false };
+    try {
+      if (token) {
+        const res = await this.runtimeFetchPort(
+          T3_DAEMON_PORT,
+          "http://container/api/auth/session",
+          {
+            headers: { Authorization: `Bearer ${token}` },
+          },
+        );
+        if (res.status === 200) {
+          const parsed = (await res.json().catch(() => null)) as { authenticated?: boolean } | null;
+          return { reachable: true, tokenValid: parsed?.authenticated === true };
+        }
+        if (res.status === 401 || res.status === 403) {
+          return { reachable: true, tokenValid: false };
+        }
+        return { reachable: false, tokenValid: false };
+      }
+      const res = await this.runtimeFetchPort(
+        T3_DAEMON_PORT,
+        "http://container/.well-known/t3/environment",
+      );
+      return { reachable: res.status === 200, tokenValid: false };
+    } catch {
+      return { reachable: false, tokenValid: false };
+    }
   }
 
   private async isDaemonReachable(): Promise<boolean> {
@@ -1881,67 +1939,138 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
         String(T3_DAEMON_PORT),
       ];
 
-      if (this.isHotbed()) {
-        const wsId = this.requireHotbedWorkspaceId();
-        const cmd = await this.hotbed!.runCommand({
-          workspaceId: wsId,
-          args: serveArgs,
-          cwd: "/workspace",
-          env: daemonEnv,
-          kind: "server",
-          port: T3_DAEMON_PORT,
-          description: "t3-serve",
-          tty: "TTY_MODE_OFF",
-        });
-        this.updateState({ hotbedServerCmdId: cmd.id });
-      } else {
-        const proc = await this.container!.exec(serveArgs, {
-          cwd: "/workspace",
-          env: daemonEnv,
-        });
-        this.daemonProcess = proc;
-
-        // Drain stdout/stderr so pipes never fill and surface errors to Cloudflare logs
-        const drain = async (stream: ReadableStream<Uint8Array> | null, label: string) => {
-          if (!stream) return;
-          const reader = stream.getReader();
-          const decoder = new TextDecoder();
-          try {
-            while (true) {
-              const { done, value } = await reader.read();
-              if (done) break;
-              const text = decoder.decode(value, { stream: true }).trim();
-              if (text && label === "stderr") {
-                console.warn(`[t3-daemon:${label}]`, text.slice(0, 600));
-              }
-            }
-          } catch {
-            // ignore
-          } finally {
-            reader.releaseLock();
+      let hotbedServeCmdId: string | null = null;
+      let tokenValidFromBoot = false;
+      const launchDaemonProcess = async (): Promise<void> => {
+        if (this.isHotbed()) {
+          const wsId = this.requireHotbedWorkspaceId();
+          const curState = this.readState();
+          const linkCmds: Array<string> = [];
+          if (curState.workspace_dir && curState.hotbed_repo_dir) {
+            linkCmds.push(
+              `if [ ! -d ${shellSingleQuote(`${curState.workspace_dir}/.git`)} ] && [ -d ${shellSingleQuote(`${curState.hotbed_repo_dir}/.git`)} ]; then mkdir -p "$(dirname ${shellSingleQuote(curState.workspace_dir)})" && rm -rf ${shellSingleQuote(curState.workspace_dir)} && ln -sfn ${shellSingleQuote(curState.hotbed_repo_dir)} ${shellSingleQuote(curState.workspace_dir)}; fi`,
+            );
           }
-        };
-        this.ctx.waitUntil(
-          Promise.all([drain(proc.stdout, "stdout"), drain(proc.stderr, "stderr")]),
-        );
-      }
+          if (curState.thread_id && curState.workspace_dir) {
+            const safeThreadLink = `/workspace/threads/${curState.thread_id.replace(/[^a-zA-Z0-9._-]/g, "_")}`;
+            linkCmds.push(
+              `mkdir -p /workspace/threads ${shellSingleQuote(curState.workspace_dir)} && ln -sfn ${shellSingleQuote(curState.workspace_dir)} ${shellSingleQuote(safeThreadLink)}`,
+            );
+            this.linkedThreadDirs.add(curState.thread_id);
+          }
+          const launchArgs =
+            linkCmds.length > 0
+              ? [
+                  "/bin/bash",
+                  "-lc",
+                  `${linkCmds.join(" && ")} && exec ${serveArgs.map(shellSingleQuote).join(" ")}`,
+                ]
+              : serveArgs;
+          const cmd = await this.hotbed!.runCommand({
+            workspaceId: wsId,
+            args: launchArgs,
+            cwd: "/workspace",
+            env: daemonEnv,
+            kind: "server",
+            port: T3_DAEMON_PORT,
+            description: "t3-serve",
+            tty: "TTY_MODE_OFF",
+          });
+          hotbedServeCmdId = cmd.id;
+          this.updateState({ hotbedServerCmdId: cmd.id });
+        } else {
+          const proc = await this.container!.exec(serveArgs, {
+            cwd: "/workspace",
+            env: daemonEnv,
+          });
+          this.daemonProcess = proc;
 
+          // Drain stdout/stderr so pipes never fill and surface errors to Cloudflare logs
+          const drain = async (stream: ReadableStream<Uint8Array> | null, label: string) => {
+            if (!stream) return;
+            const reader = stream.getReader();
+            const decoder = new TextDecoder();
+            try {
+              while (true) {
+                const { done, value } = await reader.read();
+                if (done) break;
+                const text = decoder.decode(value, { stream: true }).trim();
+                if (text && label === "stderr") {
+                  console.warn(`[t3-daemon:${label}]`, text.slice(0, 600));
+                }
+              }
+            } catch {
+              // ignore
+            } finally {
+              reader.releaseLock();
+            }
+          };
+          this.ctx.waitUntil(
+            Promise.all([drain(proc.stdout, "stdout"), drain(proc.stderr, "stderr")]),
+          );
+        }
+      };
+
+      await launchDaemonProcess();
+
+      let retriedAfterBootstrap = false;
       const deadline = Date.now() + 30_000;
       let ready = false;
+      let pollCount = 0;
+      let crashLogs = "";
       while (Date.now() < deadline && this.isVmRunning()) {
-        if (await this.isDaemonReachable()) {
+        const probe = await this.probeDaemonSession(token);
+        if (probe.reachable) {
           ready = true;
+          tokenValidFromBoot = probe.tokenValid;
           break;
         }
-        await new Promise((r) => setTimeout(r, this.isHotbed() ? 250 : 100));
+        pollCount++;
+        if (this.isHotbed() && hotbedServeCmdId && pollCount % 8 === 0) {
+          const cmdStatus = await this.hotbed!.queryCommandState(hotbedServeCmdId);
+          if (
+            cmdStatus.state === "COMMAND_STATE_FAILED" ||
+            cmdStatus.state === "COMMAND_STATE_SUCCEEDED" ||
+            cmdStatus.state === "COMMAND_STATE_CANCELLED"
+          ) {
+            crashLogs = (await this.hotbed!.getCommandLogs(hotbedServeCmdId, 40)).trim();
+            if (
+              !retriedAfterBootstrap &&
+              /Cannot find module|ENOENT|not found|No such file/i.test(crashLogs)
+            ) {
+              retriedAfterBootstrap = true;
+              this.hotbedRuntimeVerified = false;
+              await this.ensureHotbedRuntimeInstalled(launchCtx);
+              await launchDaemonProcess();
+              pollCount = 0;
+              crashLogs = "";
+              continue;
+            }
+            break;
+          }
+        }
+        await new Promise((r) => setTimeout(r, this.isHotbed() ? 150 : 100));
       }
-      this.recordPerfEvent("daemon.boot", performance.now() - bootStart, ready);
+      this.recordPerfEvent(
+        "daemon.boot",
+        performance.now() - bootStart,
+        ready,
+        ready ? undefined : crashLogs.slice(-240) || undefined,
+      );
       if (!ready) {
-        throw new Error("Timed out waiting for headless T3 Code server on port 3773.");
+        if (this.isHotbed() && hotbedServeCmdId && !crashLogs) {
+          crashLogs = (await this.hotbed!.getCommandLogs(hotbedServeCmdId, 40)).trim();
+        }
+        throw new Error(
+          crashLogs
+            ? `Timed out waiting for headless T3 Code server on port 3773: ${crashLogs.slice(-300)}`
+            : "Timed out waiting for headless T3 Code server on port 3773.",
+        );
       }
-    }
-
-    if (!(await this.isDaemonTokenValid(token))) {
+      if (!tokenValidFromBoot && !(await this.isDaemonTokenValid(token))) {
+        token = await this.issueDaemonToken();
+      }
+    } else if (!(await this.isDaemonTokenValid(token))) {
       token = await this.issueDaemonToken();
     }
 
@@ -2085,14 +2214,44 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
       }
 
       const shouldRelease = options?.stopDaemonFirst === true;
-      await this.stopDaemonProcess();
-      await this.checkpointSqliteState();
-      await this.wipeEphemeralSecrets();
+      // Quiesce daemon, checkpoint SQLite WAL, and wipe ephemeral secrets in one roundtrip
+      // before taking the full-filesystem Hotbed snapshot.
+      this.daemonVerifiedToken = null;
+      if (prev.hotbed_server_cmd_id) {
+        await this.hotbed!.stopCommand(prev.hotbed_server_cmd_id).catch(() => {});
+        this.updateState({ hotbedServerCmdId: null });
+      }
+      const binPattern = this.getT3Bin();
+      await this.runtimeExec(
+        [
+          "/bin/bash",
+          "-lc",
+          [
+            `pkill -TERM -f ${shellSingleQuote(`${binPattern} serve`)} 2>/dev/null || true`,
+            `for i in 1 2 3 4 5 6; do pgrep -f ${shellSingleQuote(`${binPattern} serve`)} >/dev/null 2>&1 || break; sleep 0.25; done`,
+            `pkill -KILL -f ${shellSingleQuote(`${binPattern} serve`)} 2>/dev/null || true`,
+            `for DB in ${shellSingleQuote(`${T3_BASE_DIR}/userdata/statev2.sqlite`)} ${shellSingleQuote(`${PERSISTENT_STATE_DIR}/xdg-data/opencode/opencode.db`)}; do if [ -f "$DB" ] && command -v sqlite3 >/dev/null 2>&1; then sqlite3 "$DB" "PRAGMA wal_checkpoint(TRUNCATE);" >/dev/null 2>&1 || true; fi; done`,
+            `rm -f ${[
+              `${PERSISTENT_STATE_DIR}/codex/auth.json`,
+              `${PERSISTENT_STATE_DIR}/opencode.json`,
+              `${T3_ANTIGRAVITY_ACP_DIR}/antigravity-oauth-token`,
+              `${T3_ANTIGRAVITY_ACP_DIR}/settings.json`,
+              `${PERSISTENT_STATE_DIR}/antigravity/antigravity-acp/acp_token.json`,
+              "/tmp/dockyard-broker.env",
+              "/tmp/dockyard-broker.token",
+            ]
+              .map(shellSingleQuote)
+              .join(" ")}`,
+          ].join("; "),
+        ],
+        { timeoutMs: 20_000 },
+      ).catch(() => {});
 
       let snapshotId = prev.snapshot_id;
       let snapshotImage = prev.snapshot_image;
       let snapshotError: string | null = null;
       let tookNewSnapshot = false;
+      let workspaceVanished = false;
       if (options?.takeSnapshot !== false) {
         try {
           const snap = await this.hotbed!.snapshotWorkspace({
@@ -2106,11 +2265,12 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
           tookNewSnapshot = true;
         } catch (err) {
           snapshotError = err instanceof Error ? err.message : String(err);
+          workspaceVanished = isHotbedWorkspaceUnavailableError(err);
           console.warn("[SandboxVmDO] Hotbed snapshotWorkspace failed:", snapshotError);
         }
       }
 
-      if (tookNewSnapshot && shouldRelease) {
+      if ((tookNewSnapshot || workspaceVanished) && shouldRelease) {
         this.hotbedWorkspaceVerified = false;
         this.daemonStartPromise = null;
         this.daemonVerifiedToken = null;
@@ -2138,10 +2298,10 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
         snapshotId,
         snapshotImage,
         ...(primaryWsDir ? { workspaceDir: primaryWsDir } : {}),
-        ...(tookNewSnapshot && shouldRelease
+        ...((tookNewSnapshot || workspaceVanished) && shouldRelease
           ? { hotbedWorkspaceId: null, hotbedServerCmdId: null, hotbedNode: null }
           : {}),
-        dirty: !tookNewSnapshot,
+        dirty: !tookNewSnapshot && !workspaceVanished,
         lastSavedAt: tookNewSnapshot ? startedAt : prev.last_saved_at,
       });
       this.recordPerfEvent(
@@ -2818,11 +2978,17 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
   }): Promise<{ readonly ready: boolean; readonly restoredFrom: string | null }> {
     const prev = this.readState();
     const savedSnapMeta = prev.snapshot_id ? parseHotbedSnapshotKey(prev.snapshot_image) : null;
+    const baseSnapMeta = input.baseSnapshotId
+      ? parseHotbedSnapshotKey(input.baseSnapshotImage)
+      : null;
     let resolvedHotbedProject =
       prev.hotbed_project ??
       savedSnapMeta?.project ??
+      baseSnapMeta?.project ??
       (prev.hotbed_session_id ? (this.hotbed?.config.project ?? null) : null);
-    let resolvedHotbedRepoDir = prev.hotbed_repo_dir;
+    let resolvedHotbedRepoDir =
+      prev.hotbed_repo_dir ??
+      (baseSnapMeta?.project && input.repoFullName ? `/work/${baseSnapMeta.project}` : null);
     if (
       this.isHotbed() &&
       input.repoFullName &&
@@ -3511,6 +3677,7 @@ console.log(JSON.stringify({
       const res = await this.execOutput(["node", "-e", collectScript], {
         timeoutMs: 15_000,
         markDirty: false,
+        touchActivity: false,
       });
       const parsed = JSON.parse(res.stdout.trim()) as NonNullable<
         SandboxPerfDiagnostics["container"]
@@ -3648,6 +3815,41 @@ console.log(JSON.stringify({
     }
   }
 
+  /** Cleanly snapshots and releases an idle sandbox VM (refuses if an agent turn is active). */
+  async sleepIfIdle(): Promise<{
+    readonly slept: boolean;
+    readonly reason: string;
+    readonly snapshotId: string | null;
+  }> {
+    if (!this.isVmRunning()) {
+      return { slept: false, reason: "already-stopped", snapshotId: this.readState().snapshot_id };
+    }
+    if (this.busy > 0) {
+      return { slept: false, reason: "busy", snapshotId: this.readState().snapshot_id };
+    }
+    if (await this.hasActiveTurns()) {
+      return { slept: false, reason: "active-turn", snapshotId: this.readState().snapshot_id };
+    }
+    const persistResult = await this.exclusive(() =>
+      this.persistStateUnlocked({ takeSnapshot: true, stopDaemonFirst: true }),
+    );
+    if (!persistResult.hasVerifiedCheckpoint) {
+      return {
+        slept: !this.isVmRunning(),
+        reason: persistResult.snapshotError || "checkpoint-failed",
+        snapshotId: persistResult.snapshotId,
+      };
+    }
+    if (this.isVmRunning()) {
+      await this.exclusive(async () => {
+        if (this.isVmRunning() && this.busy === 0) {
+          await this.runtimeDestroy("manual-sleep");
+        }
+      });
+    }
+    return { slept: !this.isVmRunning(), reason: "slept", snapshotId: persistResult.snapshotId };
+  }
+
   async execOutput(
     argv: ReadonlyArray<string>,
     options?: {
@@ -3655,12 +3857,16 @@ console.log(JSON.stringify({
       readonly env?: Record<string, string>;
       readonly timeoutMs?: number;
       readonly markDirty?: boolean;
+      readonly touchActivity?: boolean;
     },
   ): Promise<{ readonly stdout: string; readonly stderr: string; readonly exitCode: number }> {
     await this.ensureRunning();
     const markDirty = options?.markDirty ?? true;
+    const shouldTouch = options?.touchActivity ?? true;
     this.busy++;
-    this.touchActivity(markDirty, options?.cwd);
+    if (shouldTouch) {
+      this.touchActivity(markDirty, options?.cwd);
+    }
     try {
       return await this.runtimeExec(argv, {
         ...(options?.cwd ? { cwd: options.cwd } : {}),
@@ -3669,7 +3875,9 @@ console.log(JSON.stringify({
       });
     } finally {
       this.busy--;
-      this.touchActivity(markDirty, options?.cwd);
+      if (shouldTouch) {
+        this.touchActivity(markDirty, options?.cwd);
+      }
     }
   }
 }

@@ -111,7 +111,7 @@ export class HotbedApiError extends Error {
 }
 
 const PUT_FILE_CLIENT_CHUNK_BYTES = 2 * 1024 * 1024;
-const WORKSPACE_READY_POLL_MS = 300;
+const WORKSPACE_READY_POLL_MS = 200;
 const WORKSPACE_READY_TIMEOUT_MS = 120_000;
 const TERMINAL_COMMAND_STATES = new Set([
   "COMMAND_STATE_SUCCEEDED",
@@ -419,10 +419,7 @@ export class HotbedClient {
     readonly t3codeThreadId?: string | null;
   }): Promise<{ readonly id: string; readonly project: string }> {
     const project = input.project ?? this.config.project;
-    if (project === this.config.project) {
-      await this.ensureProject(project);
-    }
-    return this.rpc("/hotbed.v1.SessionService/StartSession", {
+    const payload = {
       id: input.id,
       agent: "dockyard7",
       project,
@@ -430,7 +427,16 @@ export class HotbedClient {
       ...(input.t3codeThreadId ? { t3codeThreadId: input.t3codeThreadId } : {}),
       omitMemories: true,
       omitSkills: true,
-    });
+    };
+    try {
+      return await this.rpc("/hotbed.v1.SessionService/StartSession", payload);
+    } catch (err) {
+      if (isNotFoundError(err) && project === this.config.project) {
+        await this.ensureProject(project);
+        return await this.rpc("/hotbed.v1.SessionService/StartSession", payload);
+      }
+      throw err;
+    }
   }
 
   async endSession(id: string): Promise<void> {
@@ -545,6 +551,37 @@ export class HotbedClient {
     }
   }
 
+  async queryCommandState(
+    id: string,
+  ): Promise<{ readonly state: string | null; readonly exitCode: number | null }> {
+    try {
+      const res = await this.rpc<QueryOutputResponse>(
+        "/hotbed.v1.WorkspaceService/QueryOutput",
+        { id, wait: false, raw: true, maxLines: 1 },
+        { timeoutMs: 8_000 },
+      );
+      return {
+        state: res.state ?? null,
+        exitCode: typeof res.exitCode === "number" ? res.exitCode : null,
+      };
+    } catch {
+      return { state: null, exitCode: null };
+    }
+  }
+
+  async getCommandLogs(id: string, tail = 80): Promise<string> {
+    try {
+      const logs = await this.rpc<GetLogLinesResponse>(
+        "/hotbed.v1.WorkspaceService/GetLogLines",
+        { id, tail },
+        { timeoutMs: 10_000 },
+      );
+      return (logs.lines ?? []).join("\n");
+    } catch {
+      return "";
+    }
+  }
+
   async execCommand(input: {
     readonly workspaceId: string;
     readonly args: ReadonlyArray<string>;
@@ -566,27 +603,31 @@ export class HotbedClient {
     const timeoutMs = input.timeoutMs ?? 60_000;
     const deadline = Date.now() + timeoutMs;
     let query: QueryOutputResponse | null = null;
-    while (true) {
-      const remainingMs = deadline - Date.now();
-      if (remainingMs <= 0) {
-        await this.stopCommand(cmd.id).catch(() => {});
-        throw new Error(`Hotbed command ${cmd.id} timed out after ${timeoutMs}ms`);
+    try {
+      while (true) {
+        const remainingMs = deadline - Date.now();
+        if (remainingMs <= 0) {
+          throw new Error(`Hotbed command ${cmd.id} timed out after ${timeoutMs}ms`);
+        }
+        const sliceSec = Math.max(1, Math.min(25, Math.ceil(remainingMs / 1000)));
+        query = await this.rpc<QueryOutputResponse>(
+          "/hotbed.v1.WorkspaceService/QueryOutput",
+          {
+            id: cmd.id,
+            wait: true,
+            timeoutSeconds: sliceSec,
+            raw: true,
+            maxLines: 1,
+          },
+          { timeoutMs: (sliceSec + 10) * 1000 },
+        );
+        if (query.state && TERMINAL_COMMAND_STATES.has(query.state)) {
+          break;
+        }
       }
-      const sliceSec = Math.max(1, Math.min(25, Math.ceil(remainingMs / 1000)));
-      query = await this.rpc<QueryOutputResponse>(
-        "/hotbed.v1.WorkspaceService/QueryOutput",
-        {
-          id: cmd.id,
-          wait: true,
-          timeoutSeconds: sliceSec,
-          raw: true,
-          maxLines: 1,
-        },
-        { timeoutMs: (sliceSec + 10) * 1000 },
-      );
-      if (query.state && TERMINAL_COMMAND_STATES.has(query.state)) {
-        break;
-      }
+    } catch (err) {
+      await this.stopCommand(cmd.id).catch(() => {});
+      throw err;
     }
 
     let output = "";

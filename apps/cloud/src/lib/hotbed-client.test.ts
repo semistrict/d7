@@ -439,4 +439,71 @@ describe("Sandbox backend config and Hotbed client", () => {
     expect(isHotbedProxyUnavailableStatus(404)).toBe(false);
     expect(isHotbedProxyUnavailableStatus(200)).toBe(false);
   });
+
+  it("stops orphaned commands when QueryOutput errors or times out", async () => {
+    const stopped: Array<string> = [];
+    const mockFetch: FetchLike = async (input, init) => {
+      const req = input instanceof Request ? input : new Request(input, init);
+      const path = new URL(req.url).pathname;
+      const body = JSON.parse(await req.text()) as Record<string, unknown>;
+      if (path === "/hotbed.v1.WorkspaceService/RunCommand") {
+        return jsonResponse({ id: "cmd-orphan", state: "COMMAND_STATE_QUEUED" });
+      }
+      if (path === "/hotbed.v1.WorkspaceService/QueryOutput") {
+        return jsonResponse({ code: "unavailable", message: "node blip" }, 503);
+      }
+      if (path === "/hotbed.v1.WorkspaceService/StopCommand") {
+        stopped.push(String(body.id));
+        return jsonResponse({});
+      }
+      return jsonResponse({}, 404);
+    };
+
+    const client = new HotbedClient(
+      { baseUrl: "https://hotbed.test", token: "hbu_tok", project: "dockyard7" },
+      mockFetch,
+    );
+
+    await expect(
+      client.execCommand({ workspaceId: "ws-1", args: ["echo", "hi"], timeoutMs: 5_000 }),
+    ).rejects.toThrow(/node blip/);
+    expect(stopped).toEqual(["cmd-orphan"]);
+  });
+
+  it("only calls AddProject lazily if StartSession reports project not_found", async () => {
+    const calls: Array<string> = [];
+    let startAttempts = 0;
+    const mockFetch: FetchLike = async (input, init) => {
+      const req = input instanceof Request ? input : new Request(input, init);
+      const path = new URL(req.url).pathname;
+      calls.push(path);
+      if (path === "/hotbed.v1.SessionService/StartSession") {
+        startAttempts++;
+        if (startAttempts === 1) {
+          return jsonResponse({ code: "not_found", message: "project not found" }, 404);
+        }
+        return jsonResponse({ id: "dy7-1", project: "dockyard7" });
+      }
+      if (path === "/hotbed.v1.ClusterService/AddProject") {
+        return jsonResponse({});
+      }
+      return jsonResponse({}, 404);
+    };
+
+    const client = new HotbedClient(
+      { baseUrl: "https://hotbed.test", token: "hbu_tok", project: "dockyard7" },
+      mockFetch,
+    );
+
+    await client.startSession({ id: "dy7-1" });
+    expect(calls).toEqual([
+      "/hotbed.v1.SessionService/StartSession",
+      "/hotbed.v1.ClusterService/AddProject",
+      "/hotbed.v1.SessionService/StartSession",
+    ]);
+
+    calls.length = 0;
+    await client.startSession({ id: "dy7-2" });
+    expect(calls).toEqual(["/hotbed.v1.SessionService/StartSession"]);
+  });
 });
