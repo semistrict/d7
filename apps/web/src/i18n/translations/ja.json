@@ -2203,7 +2203,6 @@
   "7af7238975f15a8f": "コードを読み込んでいます...",
   "c53cf4b26ec0586d": "マシン、{label}",
   "a8de34bb5eca81d2": "Dockyard 7 environment",
-  "0c01f791ecef34ad": "T3 Code 環境",
   "6ba599e5a409f99d": "このアプリにないマシン",
   "5535e67982c7367c": "クラウド VM",
   "f48912705512b192": "Linux/WSL",
@@ -4242,7 +4241,7 @@
   "0a390286be34ef82": "保存中",
   "aa48b4d278b7fae5": "入力欄で編集中",
   "49414ffb9aed57ab": "キューから削除",
-  "de5c52c3f47ff209": "T3 Code から送信",
+  "696aa9fe7773a870": "Sent by Dockyard 7",
   "ded43a280aed9f20": "スレッドを開く",
   "7635dd64bbbe10ec": "自動化を開く",
   "6327e4ffa0f2366d": "プルリクエストを利用できません",
@@ -4654,7 +4653,6 @@
     },
     " をダウンロード"
   ],
-  "696aa9fe7773a870": "Sent by Dockyard 7",
   "31c5a7eb89641aba": "ここから編集",
   "918cd5477d0c0e9b": "メッセージ全体を表示",
   "513b0929ca7dde1b": "ツールの入力\n{input}",
@@ -6512,7 +6510,6 @@
   "52e7a660ce883609": "接続中です",
   "9a50b20569f2c9e7": "保存された設定を読み込めませんでした。",
   "8eb641c0e81dd6f6": "Dockyard 7 could not confirm this workspace.",
-  "0d22cd9e3b9d94f0": "T3 Code はこのワークスペースを確認できませんでした。",
   "573a9e6b17f4e9e3": "再読み込み",
   "d6c31ff9bb97570e": "スキャンの上限に達しました。一部のプロジェクトや会話が表示されていない可能性があります。",
   "da6f86321113fb7b": "この接続ではプロジェクトやスレッドの履歴をインポートできません。",
@@ -6567,7 +6564,6 @@
   "a506c135c2183ac3": "{count, plural, other {{count} 個のフォルダー}}",
   "efc48b9736a534bc": "たった今",
   "aed206d3644a1576": "Welcome to Dockyard 7",
-  "edf393ff951b533a": "T3 Code へようこそ",
   "3cc77f9daa7eeafd": [
     {
       "t": "span",
@@ -12479,7 +12475,6 @@
   "300a948f90c4d75c": "戻る",
   "2a50e229df85d553": "進む",
   "6a1fae1e467f0ca9": "Dockyard 7 home",
-  "8aa6404c8018ea67": "T3 Code ホーム",
   "8e9626aa27cb188a": "Issue",
   "9d2fc1003e82feb1": "使用量",
   "20283eb1dd6119f9": "{count, plural, other {{count} 個の添付ファイル}}",

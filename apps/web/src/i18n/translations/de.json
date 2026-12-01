@@ -2204,7 +2204,6 @@
   "7af7238975f15a8f": "Code wird geladen...",
   "c53cf4b26ec0586d": "Rechner, {label}",
   "a8de34bb5eca81d2": "Dockyard 7 environment",
-  "0c01f791ecef34ad": "T3-Code-Umgebung",
   "6ba599e5a409f99d": "Rechner nicht in dieser App",
   "5535e67982c7367c": "Cloud-VM",
   "f48912705512b192": "Linux/WSL",
@@ -4256,7 +4255,7 @@
   "0a390286be34ef82": "Wird gespeichert",
   "aa48b4d278b7fae5": "Wird im Eingabefeld bearbeitet",
   "49414ffb9aed57ab": "Aus der Warteschlange entfernen",
-  "de5c52c3f47ff209": "Von T3 Code gesendet",
+  "696aa9fe7773a870": "Sent by Dockyard 7",
   "ded43a280aed9f20": "Thread öffnen",
   "7635dd64bbbe10ec": "Automatisierung öffnen",
   "6327e4ffa0f2366d": "Pull Requests nicht verfügbar",
@@ -4667,7 +4666,6 @@
     },
     " herunterladen"
   ],
-  "696aa9fe7773a870": "Sent by Dockyard 7",
   "31c5a7eb89641aba": "Ab hier bearbeiten",
   "918cd5477d0c0e9b": "Vollständige Nachricht anzeigen",
   "513b0929ca7dde1b": "Tool-Eingabe\n{input}",
@@ -6532,7 +6530,6 @@
   "52e7a660ce883609": "Verbindung wird noch hergestellt",
   "9a50b20569f2c9e7": "Deine gespeicherten Einstellungen konnten nicht geladen werden.",
   "8eb641c0e81dd6f6": "Dockyard 7 could not confirm this workspace.",
-  "0d22cd9e3b9d94f0": "T3 Code konnte diesen Arbeitsbereich nicht bestätigen.",
   "573a9e6b17f4e9e3": "Neu laden",
   "d6c31ff9bb97570e": "Suchlimit erreicht. Einige Projekte oder Unterhaltungen fehlen möglicherweise.",
   "da6f86321113fb7b": "Diese Verbindung kann keine Projekte oder Thread-Verläufe importieren.",
@@ -6587,7 +6584,6 @@
   "a506c135c2183ac3": "{count, plural, one {{count} Ordner} other {{count} Ordner}}",
   "efc48b9736a534bc": "jetzt",
   "aed206d3644a1576": "Welcome to Dockyard 7",
-  "edf393ff951b533a": "Willkommen bei T3 Code",
   "3cc77f9daa7eeafd": [
     {
       "t": "span",
@@ -12531,7 +12527,6 @@
   "300a948f90c4d75c": "Zurück",
   "2a50e229df85d553": "Vorwärts",
   "6a1fae1e467f0ca9": "Dockyard 7 home",
-  "8aa6404c8018ea67": "T3-Code-Startseite",
   "8e9626aa27cb188a": "Issues",
   "9d2fc1003e82feb1": "Nutzung",
   "20283eb1dd6119f9": "{count, plural, one {{count} Anhang} other {{count} Anhänge}}",

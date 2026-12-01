@@ -1,8 +1,11 @@
 import React from "react";
 import ReactDOM from "react-dom/client";
 
+import "@fontsource-variable/archivo";
 import "@fontsource-variable/inter";
+import "@fontsource-variable/martian-mono";
 import "./index.css";
+import "./styles/dockyard-theme.css";
 
 import { trackKeyboardLayout } from "./keyboardLayout";
 import { hasCloudPublicConfig } from "./cloud/publicConfig";

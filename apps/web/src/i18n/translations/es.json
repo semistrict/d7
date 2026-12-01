@@ -2205,7 +2205,6 @@
   "7af7238975f15a8f": "Cargando código...",
   "c53cf4b26ec0586d": "Máquina, {label}",
   "a8de34bb5eca81d2": "Dockyard 7 environment",
-  "0c01f791ecef34ad": "Entorno de T3 Code",
   "6ba599e5a409f99d": "Máquina que no está en esta app",
   "5535e67982c7367c": "VM en la nube",
   "f48912705512b192": "Linux/WSL",
@@ -4252,7 +4251,7 @@
   "0a390286be34ef82": "Guardando",
   "aa48b4d278b7fae5": "Editando en el cuadro de mensaje",
   "49414ffb9aed57ab": "Quitar de la cola",
-  "de5c52c3f47ff209": "Enviado por T3 Code",
+  "696aa9fe7773a870": "Sent by Dockyard 7",
   "ded43a280aed9f20": "Abrir hilo",
   "7635dd64bbbe10ec": "Abrir automatización",
   "6327e4ffa0f2366d": "Pull requests no disponibles",
@@ -4664,7 +4663,6 @@
       "v": "v"
     }
   ],
-  "696aa9fe7773a870": "Sent by Dockyard 7",
   "31c5a7eb89641aba": "Editar desde aquí",
   "918cd5477d0c0e9b": "Mostrar el mensaje completo",
   "513b0929ca7dde1b": "Entrada de la herramienta\n{input}",
@@ -6531,7 +6529,6 @@
   "52e7a660ce883609": "Aún conectando",
   "9a50b20569f2c9e7": "No se pudieron cargar tus ajustes guardados.",
   "8eb641c0e81dd6f6": "Dockyard 7 could not confirm this workspace.",
-  "0d22cd9e3b9d94f0": "T3 Code no pudo confirmar este espacio de trabajo.",
   "573a9e6b17f4e9e3": "Recargar",
   "d6c31ff9bb97570e": "Se alcanzó el límite de escaneo. Puede que falten algunos proyectos o conversaciones.",
   "da6f86321113fb7b": "Esta conexión no puede importar proyectos ni historial de hilos.",
@@ -6586,7 +6583,6 @@
   "a506c135c2183ac3": "{count, plural, one {{count} carpeta} other {{count} carpetas}}",
   "efc48b9736a534bc": "ahora",
   "aed206d3644a1576": "Welcome to Dockyard 7",
-  "edf393ff951b533a": "Te damos la bienvenida a T3 Code",
   "3cc77f9daa7eeafd": [
     "Configurando",
     " ",
@@ -12524,7 +12520,6 @@
   "300a948f90c4d75c": "Atrás",
   "2a50e229df85d553": "Adelante",
   "6a1fae1e467f0ca9": "Dockyard 7 home",
-  "8aa6404c8018ea67": "Inicio de T3 Code",
   "8e9626aa27cb188a": "Issues",
   "9d2fc1003e82feb1": "Uso",
   "20283eb1dd6119f9": "{count, plural, one {{count} adjunto} other {{count} adjuntos}}",

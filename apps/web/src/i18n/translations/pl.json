@@ -2205,7 +2205,6 @@
   "7af7238975f15a8f": "Wczytywanie kodu...",
   "c53cf4b26ec0586d": "Komputer, {label}",
   "a8de34bb5eca81d2": "Środowisko Dockyard 7",
-  "0c01f791ecef34ad": "Środowisko T3 Code",
   "6ba599e5a409f99d": "Komputer nie jest w tej aplikacji",
   "5535e67982c7367c": "VM w chmurze",
   "f48912705512b192": "Linux/WSL",
@@ -4254,7 +4253,7 @@
   "0a390286be34ef82": "Zapisywanie",
   "aa48b4d278b7fae5": "Edytowanie w kompozytorze",
   "49414ffb9aed57ab": "Usuń z kolejki",
-  "de5c52c3f47ff209": "Wysłane przez T3 Code",
+  "696aa9fe7773a870": "Wysłane przez Dockyard 7",
   "ded43a280aed9f20": "Otwórz wątek",
   "7635dd64bbbe10ec": "Otwórz automatyzację",
   "6327e4ffa0f2366d": "Pull requesty niedostępne",
@@ -4666,7 +4665,6 @@
       "v": "v"
     }
   ],
-  "696aa9fe7773a870": "Wysłane przez Dockyard 7",
   "31c5a7eb89641aba": "Edytuj od tego miejsca",
   "918cd5477d0c0e9b": "Pokaż pełną wiadomość",
   "513b0929ca7dde1b": "Wejście narzędzia\n{input}",
@@ -6533,7 +6531,6 @@
   "52e7a660ce883609": "Nadal trwa łączenie",
   "9a50b20569f2c9e7": "Nie udało się wczytać zapisanych ustawień.",
   "8eb641c0e81dd6f6": "Dockyard 7 nie mógł potwierdzić tej przestrzeni roboczej.",
-  "0d22cd9e3b9d94f0": "T3 Code nie mógł potwierdzić tego obszaru roboczego.",
   "573a9e6b17f4e9e3": "Przeładuj",
   "d6c31ff9bb97570e": "Osiągnięto limit skanowania. Niektóre projekty lub rozmowy mogą nie zostać uwzględnione.",
   "da6f86321113fb7b": "To połączenie nie może importować projektów ani historii wątków.",
@@ -6588,7 +6585,6 @@
   "a506c135c2183ac3": "{count, plural, one {{count} folder} few {{count} foldery} many {{count} folderów} other {{count} folderów}}",
   "efc48b9736a534bc": "teraz",
   "aed206d3644a1576": "Witamy w Dockyard 7",
-  "edf393ff951b533a": "Witamy w T3 Code",
   "3cc77f9daa7eeafd": [
     "Konfigurowanie",
     " ",
@@ -12538,7 +12534,6 @@
   "300a948f90c4d75c": "Wstecz",
   "2a50e229df85d553": "Do przodu",
   "6a1fae1e467f0ca9": "Strona główna Dockyard 7",
-  "8aa6404c8018ea67": "Strona główna T3 Code",
   "8e9626aa27cb188a": "Zgłoszenia",
   "9d2fc1003e82feb1": "Użycie",
   "20283eb1dd6119f9": "{count, plural, one {{count} załącznik} few {{count} załączniki} many {{count} załączników} other {{count} załączników}}",

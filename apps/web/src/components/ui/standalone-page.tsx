@@ -1,8 +1,5 @@
 import type { ReactNode } from "react";
 
-import { isDockyardCloud } from "../../cloud/publicConfig";
-import { T3Wordmark } from "../T3Wordmark";
-
 export function StandalonePage({ children }: { readonly children: ReactNode }) {
   return (
     // The page owns scrolling because root cannot scroll; safe centering keeps oversized cards top-aligned.
@@ -24,25 +21,17 @@ export function StandalonePageHeader({
   return (
     <>
       <div className="flex items-baseline justify-between gap-3 text-muted-foreground">
-        {isDockyardCloud() ? (
-          <span
-            className="flex items-center gap-2 font-bold tracking-widest uppercase text-foreground"
-            role="img"
-            // oxlint-disable-next-line t3code/no-untranslated-copy -- product wordmark
-            aria-label="Dockyard 7"
-          >
-            <span className="inline-flex size-5 items-center justify-center rounded-xs bg-primary font-mono text-3xs font-extrabold text-primary-foreground">
-              {"D7"}
-            </span>
-            <span className="text-sm">{"DOCKYARD"}</span>
+        <span
+          className="flex items-center gap-2 font-bold tracking-widest uppercase text-foreground"
+          role="img"
+          // oxlint-disable-next-line t3code/no-untranslated-copy -- product wordmark
+          aria-label="Dockyard 7"
+        >
+          <span className="inline-flex size-5 items-center justify-center rounded-xs bg-primary font-mono text-3xs font-extrabold text-primary-foreground">
+            {"D7"}
           </span>
-        ) : (
-          <span className="flex items-baseline gap-1.5" role="img" aria-label="T3 Code">
-            <T3Wordmark className="h-3 w-auto shrink-0 text-foreground" aria-hidden />
-            {/* oxlint-disable-next-line t3code/no-untranslated-copy -- product wordmark */}
-            <span className="text-lg font-medium tracking-tight">Code</span>
-          </span>
-        )}
+          <span className="text-sm">{"DOCKYARD"}</span>
+        </span>
         {context ? <span className="text-sm">{context}</span> : null}
       </div>
       <h1 className="mt-6 text-xl leading-tight font-semibold">{title}</h1>

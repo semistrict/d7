@@ -7,32 +7,11 @@ import { defineConfig, type Plugin } from "vite";
 const __dirname = NodePath.dirname(NodeURL.fileURLToPath(import.meta.url));
 const WEB_UI_DIST = NodePath.resolve(__dirname, "../web/dist");
 
-const DOCKYARD_HEAD_INJECTION = [
-  `<script>window.__DOCKYARD_CLOUD__=true;</script>`,
-  `<link rel="preconnect" href="https://fonts.googleapis.com">`,
-  `<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>`,
-  `<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@100..125,400..800&family=Martian+Mono:wght@400;500;600&display=swap">`,
-  `<link rel="icon" type="image/svg+xml" href="/_dockyard/favicon.svg">`,
-  `<link rel="stylesheet" href="/_dockyard/theme.css">`,
-].join("\n");
+const DOCKYARD_HEAD_INJECTION = `<script>window.__DOCKYARD_CLOUD__=true;</script>`;
 
 function injectDockyardHead(html: string): string {
-  let out = html
-    .replace(/<title>[^<]*<\/title>/, "<title>dockyard 7</title>")
-    .replace(
-      /<link rel="icon" href="\/favicon\.ico"[^>]*>/,
-      `<link rel="icon" type="image/svg+xml" href="/_dockyard/favicon.svg" />`,
-    )
-    .replace(
-      /<link rel="apple-touch-icon" href="\/apple-touch-icon\.png"[^>]*>/,
-      `<link rel="apple-touch-icon" href="/_dockyard/logo-main.svg" />`,
-    )
-    .replace(
-      `src="/apple-touch-icon.png" alt="T3 Code"`,
-      `src="/_dockyard/logo-main.svg" alt="dockyard 7"`,
-    )
-    .replace(`aria-label="T3 Code splash screen"`, `aria-label="dockyard 7 splash screen"`);
-  if (!out.includes("/_dockyard/theme.css")) {
+  let out = html.replace(/<title>[^<]*<\/title>/, "<title>Dockyard 7</title>");
+  if (!out.includes("__DOCKYARD_CLOUD__")) {
     out = out.replace("</head>", `${DOCKYARD_HEAD_INJECTION}\n</head>`);
   }
   return out;

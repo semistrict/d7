@@ -26,7 +26,6 @@ import { primaryServerConfigAtom, primaryServerWelcomeAtom } from "../../state/s
 import { environmentShell } from "../../state/shell";
 import { environmentThreadShells } from "../../state/threads";
 import { Button } from "../ui/button";
-import { isDockyardCloud } from "../../cloud/publicConfig";
 
 /** Pending blocks all rendering, including EventRouter welcome navigation. */
 
@@ -200,9 +199,7 @@ function FirstRunRecovery({
         <p className="mt-2 text-sm text-muted-foreground">
           {settingsReadFailed
             ? gt("Your saved settings could not be loaded.")
-            : isDockyardCloud()
-              ? gt("Dockyard 7 could not confirm this workspace.")
-              : gt("T3 Code could not confirm this workspace.")}
+            : gt("Dockyard 7 could not confirm this workspace.")}
         </p>
         <Button
           className="mt-5"

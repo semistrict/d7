@@ -2208,7 +2208,6 @@
   "7af7238975f15a8f": "正在加载代码…",
   "c53cf4b26ec0586d": "机器，{label}",
   "a8de34bb5eca81d2": "Dockyard 7 environment",
-  "0c01f791ecef34ad": "T3 Code 环境",
   "6ba599e5a409f99d": "此应用中没有的机器",
   "5535e67982c7367c": "云虚拟机",
   "f48912705512b192": "Linux/WSL",
@@ -4257,7 +4256,7 @@
   "0a390286be34ef82": "正在保存",
   "aa48b4d278b7fae5": "正在输入框中编辑",
   "49414ffb9aed57ab": "从队列中移除",
-  "de5c52c3f47ff209": "由 T3 Code 发送",
+  "696aa9fe7773a870": "Sent by Dockyard 7",
   "ded43a280aed9f20": "打开会话",
   "7635dd64bbbe10ec": "打开自动化",
   "6327e4ffa0f2366d": "PR 不可用",
@@ -4670,7 +4669,6 @@
       "v": "v"
     }
   ],
-  "696aa9fe7773a870": "Sent by Dockyard 7",
   "31c5a7eb89641aba": "从这里编辑",
   "918cd5477d0c0e9b": "显示完整消息",
   "513b0929ca7dde1b": "工具输入\n{input}",
@@ -6537,7 +6535,6 @@
   "52e7a660ce883609": "仍在连接",
   "9a50b20569f2c9e7": "无法加载你保存的设置。",
   "8eb641c0e81dd6f6": "Dockyard 7 could not confirm this workspace.",
-  "0d22cd9e3b9d94f0": "T3 Code 无法确认此工作区。",
   "573a9e6b17f4e9e3": "重新加载",
   "d6c31ff9bb97570e": "已达扫描上限，部分项目或对话可能缺失。",
   "da6f86321113fb7b": "此连接无法导入项目或会话历史。",
@@ -6592,7 +6589,6 @@
   "a506c135c2183ac3": "{count, plural, other {{count} 个文件夹}}",
   "efc48b9736a534bc": "刚刚",
   "aed206d3644a1576": "Welcome to Dockyard 7",
-  "edf393ff951b533a": "欢迎使用 T3 Code",
   "3cc77f9daa7eeafd": [
     "正在设置",
     " ",
@@ -12553,7 +12549,6 @@
   "300a948f90c4d75c": "后退",
   "2a50e229df85d553": "前进",
   "6a1fae1e467f0ca9": "Dockyard 7 home",
-  "8aa6404c8018ea67": "T3 Code 首页",
   "8e9626aa27cb188a": "issue",
   "9d2fc1003e82feb1": "用量",
   "20283eb1dd6119f9": "{count, plural, other {{count} 个附件}}",

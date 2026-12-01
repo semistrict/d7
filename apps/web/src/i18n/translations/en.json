@@ -2205,7 +2205,6 @@
   "7af7238975f15a8f": "Loading code...",
   "c53cf4b26ec0586d": "Machine, {label}",
   "a8de34bb5eca81d2": "Dockyard 7 environment",
-  "0c01f791ecef34ad": "T3 Code environment",
   "6ba599e5a409f99d": "Machine not in this app",
   "5535e67982c7367c": "Cloud VM",
   "f48912705512b192": "Linux/WSL",
@@ -4254,7 +4253,7 @@
   "0a390286be34ef82": "Saving",
   "aa48b4d278b7fae5": "Editing in the composer",
   "49414ffb9aed57ab": "Remove from queue",
-  "de5c52c3f47ff209": "Sent by T3 Code",
+  "696aa9fe7773a870": "Sent by Dockyard 7",
   "ded43a280aed9f20": "Open thread",
   "7635dd64bbbe10ec": "Open automation",
   "6327e4ffa0f2366d": "Pull requests unavailable",
@@ -4666,7 +4665,6 @@
       "v": "v"
     }
   ],
-  "696aa9fe7773a870": "Sent by Dockyard 7",
   "31c5a7eb89641aba": "Edit from here",
   "918cd5477d0c0e9b": "Show full message",
   "513b0929ca7dde1b": "Tool input\n{input}",
@@ -6533,7 +6531,6 @@
   "52e7a660ce883609": "Still connecting",
   "9a50b20569f2c9e7": "Your saved settings could not be loaded.",
   "8eb641c0e81dd6f6": "Dockyard 7 could not confirm this workspace.",
-  "0d22cd9e3b9d94f0": "T3 Code could not confirm this workspace.",
   "573a9e6b17f4e9e3": "Reload",
   "d6c31ff9bb97570e": "Scan limit reached. Some projects or conversations may be missing.",
   "da6f86321113fb7b": "This connection cannot import projects or thread history.",
@@ -6588,7 +6585,6 @@
   "a506c135c2183ac3": "{count, plural, one {{count} folder} other {{count} folders}}",
   "efc48b9736a534bc": "now",
   "aed206d3644a1576": "Welcome to Dockyard 7",
-  "edf393ff951b533a": "Welcome to T3 Code",
   "3cc77f9daa7eeafd": [
     "Setting up",
     " ",
@@ -12538,7 +12534,6 @@
   "300a948f90c4d75c": "Go back",
   "2a50e229df85d553": "Go forward",
   "6a1fae1e467f0ca9": "Dockyard 7 home",
-  "8aa6404c8018ea67": "T3 Code home",
   "8e9626aa27cb188a": "Issues",
   "9d2fc1003e82feb1": "Usage",
   "20283eb1dd6119f9": "{count, plural, one {{count} attachment} other {{count} attachments}}",

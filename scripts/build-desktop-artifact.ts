@@ -2766,18 +2766,20 @@ export function resolveDesktopWebAssetBrand(version: string): WebAssetBrand {
   return resolveWebAssetBrandForChannel(resolveDesktopUpdateChannel(version));
 }
 
+const DOCKYARD_DESKTOP_ICON_PNG = "apps/desktop/resources/dockyard-macos-1024.png";
+
 export function resolveDesktopBuildIconAssets(version: string): DesktopBuildIconAssets {
   if (resolveDesktopUpdateChannel(version) === "nightly") {
     return {
-      macIconPng: BRAND_ASSET_PATHS.nightlyMacIconPng,
-      linuxIconPng: BRAND_ASSET_PATHS.nightlyLinuxIconPng,
+      macIconPng: DOCKYARD_DESKTOP_ICON_PNG,
+      linuxIconPng: DOCKYARD_DESKTOP_ICON_PNG,
       windowsIconIco: BRAND_ASSET_PATHS.nightlyWindowsIconIco,
     };
   }
 
   return {
-    macIconPng: BRAND_ASSET_PATHS.productionMacIconPng,
-    linuxIconPng: BRAND_ASSET_PATHS.productionLinuxIconPng,
+    macIconPng: DOCKYARD_DESKTOP_ICON_PNG,
+    linuxIconPng: DOCKYARD_DESKTOP_ICON_PNG,
     windowsIconIco: BRAND_ASSET_PATHS.productionWindowsIconIco,
   };
 }
@@ -2799,8 +2801,8 @@ export function resolvePackageManagerUserAgent(packageManager: string): string {
 
 export function resolveDesktopProductName(version: string): string {
   return resolveDesktopUpdateChannel(version) === "nightly"
-    ? "T3 Code (Nightly)"
-    : (desktopPackageJson.productName ?? "T3 Code");
+    ? "Dockyard 7 (Nightly)"
+    : (desktopPackageJson.productName ?? "Dockyard 7");
 }
 
 export const createBuildConfig = Effect.fn("createBuildConfig")(function* (

@@ -1,5 +1,4 @@
 import { copySnapshot as copySnapshotToClipboard } from "./copySnapshot";
-import { isDockyardCloud } from "../../cloud/publicConfig";
 import { InlineAudioPreview } from "../files/InlineAudioPreview";
 import { filePreviewKind } from "@t3tools/shared/filePreview";
 import type { MarkdownExtensions } from "~/markdown/wordsHast";
@@ -909,7 +908,7 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
           className="me-1 text-2xs text-muted-foreground/70"
           data-user-message-attribution="t3code"
         >
-          {isDockyardCloud() ? <T>Sent by Dockyard 7</T> : <T>Sent by T3 Code</T>}
+          <T>Sent by Dockyard 7</T>
         </p>
       ) : null}
       {/* The row's heading already names the guest for screen readers. */}

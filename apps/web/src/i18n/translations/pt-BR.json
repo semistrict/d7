@@ -2205,7 +2205,6 @@
   "7af7238975f15a8f": "Carregando código...",
   "c53cf4b26ec0586d": "Máquina, {label}",
   "a8de34bb5eca81d2": "Dockyard 7 environment",
-  "0c01f791ecef34ad": "Ambiente do T3 Code",
   "6ba599e5a409f99d": "Máquina fora deste app",
   "5535e67982c7367c": "VM na nuvem",
   "f48912705512b192": "Linux/WSL",
@@ -4253,7 +4252,7 @@
   "0a390286be34ef82": "Salvando",
   "aa48b4d278b7fae5": "Editando no editor de mensagens",
   "49414ffb9aed57ab": "Remover da fila",
-  "de5c52c3f47ff209": "Enviado pelo T3 Code",
+  "696aa9fe7773a870": "Sent by Dockyard 7",
   "ded43a280aed9f20": "Abrir thread",
   "7635dd64bbbe10ec": "Abrir automação",
   "6327e4ffa0f2366d": "Pull requests indisponíveis",
@@ -4664,7 +4663,6 @@
       "v": "v"
     }
   ],
-  "696aa9fe7773a870": "Sent by Dockyard 7",
   "31c5a7eb89641aba": "Editar a partir daqui",
   "918cd5477d0c0e9b": "Mostrar mensagem completa",
   "513b0929ca7dde1b": "Entrada da ferramenta\n{input}",
@@ -6531,7 +6529,6 @@
   "52e7a660ce883609": "Ainda conectando",
   "9a50b20569f2c9e7": "Não foi possível carregar suas configurações salvas.",
   "8eb641c0e81dd6f6": "Dockyard 7 could not confirm this workspace.",
-  "0d22cd9e3b9d94f0": "O T3 Code não conseguiu confirmar este workspace.",
   "573a9e6b17f4e9e3": "Recarregar",
   "d6c31ff9bb97570e": "Limite de varredura atingido. Alguns projetos ou conversas podem estar faltando.",
   "da6f86321113fb7b": "Esta conexão não pode importar projetos nem histórico de threads.",
@@ -6586,7 +6583,6 @@
   "a506c135c2183ac3": "{count, plural, one {{count} pasta} other {{count} pastas}}",
   "efc48b9736a534bc": "agora",
   "aed206d3644a1576": "Welcome to Dockyard 7",
-  "edf393ff951b533a": "Boas-vindas ao T3 Code",
   "3cc77f9daa7eeafd": [
     "Configurando",
     " ",
@@ -12529,7 +12525,6 @@
   "300a948f90c4d75c": "Voltar",
   "2a50e229df85d553": "Avançar",
   "6a1fae1e467f0ca9": "Dockyard 7 home",
-  "8aa6404c8018ea67": "Início do T3 Code",
   "8e9626aa27cb188a": "Issues",
   "9d2fc1003e82feb1": "Uso",
   "20283eb1dd6119f9": "{count, plural, one {{count} anexo} other {{count} anexos}}",
