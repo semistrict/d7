@@ -4011,10 +4011,23 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
       const upstream = this.upstreams.get(sandboxId);
       if (!upstream || upstream.closed || upstream.ws.readyState !== 1) return;
 
-      const modelSelection =
+      const rawSel =
         shell.modelSelection && typeof shell.modelSelection === "object"
-          ? shell.modelSelection
-          : { driver: "opencode", model: "beam-free", providerInstanceId: "opencode" };
+          ? (shell.modelSelection as Record<string, unknown>)
+          : null;
+      const selInstanceId =
+        extractStringField(rawSel, "instanceId") ??
+        extractStringField(rawSel, "provider") ??
+        extractStringField(rawSel, "providerInstanceId") ??
+        "opencode";
+      const selModel = extractStringField(rawSel, "model") ?? "beam-free";
+      const modelSelection = {
+        instanceId: selInstanceId,
+        model: selModel,
+        ...(rawSel?.options && typeof rawSel.options === "object"
+          ? { options: rawSel.options }
+          : {}),
+      };
       await this.callUpstreamRpcOnce(upstream, ORCHESTRATION_V2_WS_METHODS.dispatchCommand, {
         type: "thread.create",
         commandId: crypto.randomUUID(),
@@ -4041,6 +4054,19 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
         projectId,
         sandboxId,
       });
+    } catch (repairErr) {
+      this.recordActivity({
+        level: "error",
+        event: "dockyard.hub.thread.repair_failed",
+        ok: false,
+        orgId: client.orgId,
+        userId: client.userId,
+        sessionId: client.sessionId,
+        threadId,
+        sandboxId,
+        error: repairErr instanceof Error ? repairErr.message : String(repairErr),
+      });
+      throw repairErr;
     } finally {
       this.repairingThreads.delete(threadId);
     }
@@ -5604,6 +5630,16 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
     if (tag === WS_METHODS.pullRequestsLinkedThreads || tag === WS_METHODS.issuesLinkedThreads) {
       sendRpcSuccess(client, id, { threads: [] });
       return;
+    }
+
+    if (tag === WS_METHODS.pullRequestsListStats) {
+      const hasOpenUpstream = [...this.upstreams.values()].some(
+        (u) => !u.closed && u.ws.readyState === 1,
+      );
+      if (!hasOpenUpstream) {
+        sendRpcSuccess(client, id, { stats: [] });
+        return;
+      }
     }
 
     if (tag === WS_METHODS.pullRequestsReportState) {

@@ -2202,6 +2202,7 @@
   "5ddb7a524b64a923": "Os diffs dos turnos não estão disponíveis porque este projeto não é um repositório git.",
   "bc426d9d8f686f71": "Nenhum turno concluído ainda.",
   "2c7dd1701c1e4878": "O provedor gravou o conteúdo do arquivo sem um diff.",
+  "5bb680451f8df581": "Waking workspace to load changes ({seconds}s)",
   "7af7238975f15a8f": "Carregando código...",
   "c53cf4b26ec0586d": "Máquina, {label}",
   "a8de34bb5eca81d2": "Dockyard 7 environment",
@@ -2680,6 +2681,7 @@
   "e8347ce8761562be": "{count, plural, one {{count} solicitação aguardando} other {{count} solicitações aguardando}} há mais de {thresholdSeconds}s.",
   "16def5c06e932801": "Ocultar solicitações",
   "4d46e9446c062922": "Mostrar solicitações",
+  "bb888ab4e097e1b5": "Workspace is taking longer than usual",
   "2ce2d13c03c0b396": "Algumas solicitações estão lentas",
   "28493cea4aebe7c3": [
     "Iniciado ",
@@ -2801,6 +2803,7 @@
   "5a916ca92d569ef7": "Não foi possível abrir o caminho",
   "77c351e5a0a29bb8": "Não foi possível inicializar o libghostty-vt",
   "27955c5552a789d2": "{message}. Feche e reabra o terminal para tentar novamente.",
+  "a3ae0648bdaf504d": "Waking cloud workspace terminal ({seconds}s)",
   "310d656152b20e71": "Único",
   "1ae13c99cdda574f": "Empilhados",
   "b9509e8462b3be86": "Lado a lado",

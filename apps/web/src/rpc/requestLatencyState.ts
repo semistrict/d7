@@ -1,9 +1,11 @@
 import { WS_METHODS } from "@t3tools/contracts";
 import { Atom } from "effect/reactivity";
 
+import { isDockyardCloud } from "../cloud/publicConfig";
 import { appAtomRegistry } from "./atomRegistry";
 
 const SLOW_RPC_ACK_THRESHOLD_MS = 15_000;
+const CLOUD_SLOW_RPC_ACK_THRESHOLD_MS = 45_000;
 /**
  * Updates wait for package installs; VCS refreshes may wait for background work and network calls.
  * Give these requests longer than the normal 15s warning threshold.
@@ -63,9 +65,12 @@ function shouldTrackRpcAck(method: string): boolean {
 }
 
 function rpcAckThresholdMs(method: string): number {
-  return longRunningRpcAckMethods.has(method)
-    ? Math.max(slowRpcAckThresholdMs, LONG_RUNNING_RPC_ACK_THRESHOLD_MS)
+  const baseThreshold = isDockyardCloud()
+    ? Math.max(slowRpcAckThresholdMs, CLOUD_SLOW_RPC_ACK_THRESHOLD_MS)
     : slowRpcAckThresholdMs;
+  return longRunningRpcAckMethods.has(method)
+    ? Math.max(baseThreshold, LONG_RUNNING_RPC_ACK_THRESHOLD_MS)
+    : baseThreshold;
 }
 
 export function trackRpcRequestSent(requestId: string, method: string, tag = method): void {

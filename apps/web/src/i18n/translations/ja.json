@@ -2200,6 +2200,7 @@
   "5ddb7a524b64a923": "このプロジェクトは git リポジトリではないため、ターンの差分を利用できません。",
   "bc426d9d8f686f71": "完了したターンはまだありません。",
   "2c7dd1701c1e4878": "プロバイダーは差分なしでファイルの内容を記録しました。",
+  "5bb680451f8df581": "Waking workspace to load changes ({seconds}s)",
   "7af7238975f15a8f": "コードを読み込んでいます...",
   "c53cf4b26ec0586d": "マシン、{label}",
   "a8de34bb5eca81d2": "Dockyard 7 environment",
@@ -2678,6 +2679,7 @@
   "e8347ce8761562be": "{count, plural, other {{count} 件のリクエスト}}が {thresholdSeconds} 秒以上待機しています。",
   "16def5c06e932801": "リクエストを非表示",
   "4d46e9446c062922": "リクエストを表示",
+  "bb888ab4e097e1b5": "Workspace is taking longer than usual",
   "2ce2d13c03c0b396": "一部のリクエストが遅延しています",
   "28493cea4aebe7c3": [
     "開始: ",
@@ -2799,6 +2801,7 @@
   "5a916ca92d569ef7": "パスを開けません",
   "77c351e5a0a29bb8": "libghostty-vt を初期化できません",
   "27955c5552a789d2": "{message}。再試行するにはターミナルを閉じて開き直してください。",
+  "a3ae0648bdaf504d": "Waking cloud workspace terminal ({seconds}s)",
   "310d656152b20e71": "単一",
   "1ae13c99cdda574f": "上下に分割",
   "b9509e8462b3be86": "左右に分割",
