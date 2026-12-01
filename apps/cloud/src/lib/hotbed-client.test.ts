@@ -506,4 +506,68 @@ describe("Sandbox backend config and Hotbed client", () => {
     await client.startSession({ id: "dy7-2" });
     expect(calls).toEqual(["/hotbed.v1.SessionService/StartSession"]);
   });
+
+  it("reads command state and queue reason from GetCommand", async () => {
+    const mockFetch: FetchLike = async (input, init) => {
+      const req = input instanceof Request ? input : new Request(input, init);
+      const path = new URL(req.url).pathname;
+      if (path === "/hotbed.v1.WorkspaceService/GetCommand") {
+        return jsonResponse({
+          id: "t3-serve-abc",
+          state: "COMMAND_STATE_QUEUED",
+          reason: "waiting for memory: needs 2.0 GiB",
+        });
+      }
+      return jsonResponse({}, 404);
+    };
+
+    const client = new HotbedClient(
+      { baseUrl: "https://hotbed.test", token: "hbu_tok", project: "dockyard7" },
+      mockFetch,
+    );
+
+    await expect(client.queryCommandState("t3-serve-abc")).resolves.toEqual({
+      state: "COMMAND_STATE_QUEUED",
+      exitCode: null,
+      reason: "waiting for memory: needs 2.0 GiB",
+    });
+  });
+
+  it("releases preparing workspace if createWorkspace times out", async () => {
+    const released: Array<string> = [];
+    const mockFetch: FetchLike = async (input, init) => {
+      const req = input instanceof Request ? input : new Request(input, init);
+      const path = new URL(req.url).pathname;
+      const body = JSON.parse(await req.text()) as Record<string, unknown>;
+      if (path === "/hotbed.v1.WorkspaceService/CreateWorkspace") {
+        return jsonResponse({
+          id: "ws-stuck",
+          state: "WORKSPACE_STATE_PREPARING",
+          reason: "base parked",
+        });
+      }
+      if (path === "/hotbed.v1.WorkspaceService/GetWorkspace") {
+        return jsonResponse({
+          id: "ws-stuck",
+          state: "WORKSPACE_STATE_PREPARING",
+          reason: "base parked",
+        });
+      }
+      if (path === "/hotbed.v1.WorkspaceService/ReleaseWorkspace") {
+        released.push(String(body.id));
+        return jsonResponse({});
+      }
+      return jsonResponse({}, 404);
+    };
+
+    const client = new HotbedClient(
+      { baseUrl: "https://hotbed.test", token: "hbu_tok", project: "dockyard7" },
+      mockFetch,
+    );
+
+    await expect(
+      client.createWorkspace({ sessionId: "dy7-stuck", waitReadyTimeoutMs: 1 }),
+    ).rejects.toThrow(/base parked/);
+    expect(released).toEqual(["ws-stuck"]);
+  });
 });

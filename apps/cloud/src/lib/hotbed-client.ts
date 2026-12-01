@@ -490,6 +490,7 @@ export class HotbedClient {
       throw new Error(`Hotbed workspace ${ws.id} was released before becoming ready.`);
     }
     if (ws.state === "WORKSPACE_STATE_PREPARING") {
+      await this.releaseWorkspace(ws.id).catch(() => {});
       throw new Error(
         `Timed out waiting for Hotbed workspace ${ws.id} to finish preparing: ${ws.reason || "still preparing"}`,
       );
@@ -551,21 +552,49 @@ export class HotbedClient {
     }
   }
 
-  async queryCommandState(
-    id: string,
-  ): Promise<{ readonly state: string | null; readonly exitCode: number | null }> {
+  async getCommand(id: string): Promise<HotbedCommand | null> {
     try {
-      const res = await this.rpc<QueryOutputResponse>(
-        "/hotbed.v1.WorkspaceService/QueryOutput",
-        { id, wait: false, raw: true, maxLines: 1 },
+      return await this.rpc<HotbedCommand>(
+        "/hotbed.v1.WorkspaceService/GetCommand",
+        { id },
         { timeoutMs: 8_000 },
       );
-      return {
-        state: res.state ?? null,
-        exitCode: typeof res.exitCode === "number" ? res.exitCode : null,
-      };
+    } catch (err) {
+      if (isNotFoundError(err)) return null;
+      throw err;
+    }
+  }
+
+  async queryCommandState(id: string): Promise<{
+    readonly state: string | null;
+    readonly exitCode: number | null;
+    readonly reason: string | null;
+  }> {
+    try {
+      const cmd = await this.getCommand(id);
+      if (cmd) {
+        return {
+          state: cmd.state ?? null,
+          exitCode: typeof cmd.exitCode === "number" ? cmd.exitCode : null,
+          reason: typeof cmd.reason === "string" && cmd.reason.trim() ? cmd.reason.trim() : null,
+        };
+      }
+      return { state: null, exitCode: null, reason: null };
     } catch {
-      return { state: null, exitCode: null };
+      try {
+        const res = await this.rpc<QueryOutputResponse>(
+          "/hotbed.v1.WorkspaceService/QueryOutput",
+          { id, wait: false, raw: true, maxLines: 1 },
+          { timeoutMs: 8_000 },
+        );
+        return {
+          state: res.state ?? null,
+          exitCode: typeof res.exitCode === "number" ? res.exitCode : null,
+          reason: null,
+        };
+      } catch {
+        return { state: null, exitCode: null, reason: null };
+      }
     }
   }
 

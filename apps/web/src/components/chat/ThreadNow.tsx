@@ -1,9 +1,10 @@
 import { CircleAlertIcon, RefreshCwIcon } from "lucide-react";
-import type { ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 
+import { isDockyardCloud } from "~/cloud/publicConfig";
 import { threadSyncLabel, type ThreadSyncPhase } from "../../threadSync";
 import { cn } from "~/lib/utils";
-import { useMessages } from "gt-react";
+import { useGT, useMessages } from "gt-react";
 
 /** A line of thread state for the end of the timeline. */
 export interface ThreadNowItem {
@@ -58,8 +59,69 @@ function ThreadNowLine({
   );
 }
 
-function ThreadSyncLine({ phase }: { readonly phase: ThreadSyncPhase }) {
+function summarizeSyncError(
+  raw: string | null | undefined,
+  gt: ReturnType<typeof useGT>,
+): string | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const queuedMatch = /\(queued on Hotbed:\s*([^)]+)\)/i.exec(trimmed);
+  if (queuedMatch?.[1]) {
+    return queuedMatch[1].trim().slice(0, 120);
+  }
+  if (
+    /cladefsd host memory full|waiting for memory|all eligible nodes are currently full/i.test(
+      trimmed,
+    )
+  ) {
+    return gt("Waiting for cluster capacity, retrying automatically.");
+  }
+  if (/Timed out waiting for headless T3 Code server/i.test(trimmed)) {
+    return gt("Workspace startup timed out, retrying automatically.");
+  }
+  return null;
+}
+
+function ThreadSyncLine({
+  phase,
+  errorMessage,
+}: {
+  readonly phase: ThreadSyncPhase;
+  readonly errorMessage: string | null | undefined;
+}) {
   const m = useMessages();
+  const gt = useGT();
+  const isCloud = isDockyardCloud();
+  const isWaiting = isCloud && (phase === "loading" || phase === "syncing");
+  const [waitTicks, setWaitTicks] = useState(0);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- tracks wall-clock elapsed seconds while waking a cloud sandbox
+  useEffect(() => {
+    if (!isWaiting) return;
+    const startedAt = Date.now();
+    const timer = window.setInterval(() => {
+      setWaitTicks(Math.floor((Date.now() - startedAt) / 1000));
+    }, 1000);
+    return () => {
+      window.clearInterval(timer);
+    };
+  }, [isWaiting]);
+
+  const elapsedSeconds = isWaiting ? waitTicks : 0;
+
+  let label = threadSyncLabel(phase, m);
+  if (isWaiting && elapsedSeconds >= 15) {
+    label = gt("Waking cloud workspace, waiting for cluster capacity ({seconds}s)", {
+      seconds: elapsedSeconds,
+    });
+  } else if (isWaiting && elapsedSeconds >= 2) {
+    label = gt("Waking cloud workspace ({seconds}s)", {
+      seconds: elapsedSeconds,
+    });
+  }
+  const errorDetail = phase === "failed" ? summarizeSyncError(errorMessage, gt) : null;
+
   return (
     <div
       className={lineClassName}
@@ -67,7 +129,12 @@ function ThreadSyncLine({ phase }: { readonly phase: ThreadSyncPhase }) {
       data-composer-sync-status={phase}
     >
       {phase === "failed" ? <CircleAlertIcon aria-hidden /> : <RefreshCwIcon aria-hidden />}
-      <span className="truncate">{threadSyncLabel(phase, m)}</span>
+      <span className="truncate">
+        {label}
+        {errorDetail ? (
+          <span className="ms-1 text-muted-foreground/70">({errorDetail})</span>
+        ) : null}
+      </span>
     </div>
   );
 }
@@ -80,19 +147,21 @@ export function ThreadNow({
   attention,
   work,
   syncPhase,
+  syncErrorMessage,
   goal,
 }: {
   /** Something that needs you elsewhere, such as a subagent's question. */
   readonly attention: ThreadNowItem | null;
   readonly work: ThreadNowItem | null;
   readonly syncPhase: ThreadSyncPhase | null;
+  readonly syncErrorMessage?: string | null | undefined;
   readonly goal: ThreadNowItem | null;
 }): ReactNode {
   return (
     <>
       {attention ? <ThreadNowLine item={attention} announce /> : null}
       {work ? <ThreadNowLine item={work} /> : null}
-      {syncPhase ? <ThreadSyncLine phase={syncPhase} /> : null}
+      {syncPhase ? <ThreadSyncLine phase={syncPhase} errorMessage={syncErrorMessage} /> : null}
       {goal ? <ThreadNowLine item={goal} /> : null}
     </>
   );

@@ -3414,6 +3414,7 @@ export default function ChatView(props: ChatViewProps) {
           attention={attentionNow}
           work={workNow}
           syncPhase={shownThreadSyncPhase}
+          syncErrorMessage={threadSyncError}
           goal={goalNow}
         />
         {threadStatusLine}

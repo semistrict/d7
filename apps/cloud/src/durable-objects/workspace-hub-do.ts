@@ -601,6 +601,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
   >();
   private readonly lastHeartbeatBySandbox = new Map<string, number>();
   private readonly forkSnapshotValid = new Set<string>();
+  private readonly repairingThreads = new Set<string>();
   private readonly assetRouteByKey = new Map<
     string,
     { readonly threadId: string; readonly sandboxId: string }
@@ -3824,11 +3825,49 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
       let config: Record<string, unknown>;
       try {
         config = await runConfigProbe(upstream);
-      } catch {
-        this.upstreams.delete(probeSandboxId);
-        upstream = await this.getOrOpenUpstream(probeSandboxId, upstreamCtx);
+      } catch (err) {
+        // Never wake a sleeping thread sandbox back up just because its upstream closed mid-probe.
+        if (
+          existingSandboxId &&
+          meta.cached_server_config_json &&
+          refreshPayload?.reloadSecrets !== true
+        ) {
+          try {
+            return JSON.parse(meta.cached_server_config_json) as Record<string, unknown>;
+          } catch {
+            // fall through to probe sandbox retry
+          }
+        }
+        const retrySandboxId = existingSandboxId
+          ? vmIdForProviderProbe(ctx.orgId, ctx.userId)
+          : probeSandboxId;
+        this.upstreams.delete(retrySandboxId);
+        if (retrySandboxId !== probeSandboxId) {
+          await sandboxVmStub(this.env, retrySandboxId).prepareThreadSandbox({
+            orgId: ctx.orgId,
+            userId: ctx.userId,
+            threadId: "config-probe",
+            environmentId: meta.environment_id,
+            projectId: null,
+            projectTitle: null,
+            repoFullName: null,
+            defaultBranch: null,
+            workspaceRoot: null,
+            githubToken: null,
+            baseSnapshotId: null,
+            baseSnapshotImage: null,
+            cachedSettingsJson: meta.cached_settings_json,
+            cachedKeybindingsJson: meta.keybindings_json,
+            prewarmedOnly: true,
+            brokerOrigin: ctx.brokerOrigin,
+            brokerToken,
+          });
+        }
+        upstream = await this.getOrOpenUpstream(retrySandboxId, upstreamCtx);
         await upstream.ready;
-        config = await runConfigProbe(upstream);
+        config = await runConfigProbe(upstream).catch(() => {
+          throw err;
+        });
       }
       this.ctx.storage.sql.exec(
         `UPDATE hub_meta SET cached_server_config_json = ?, cached_server_config_version = ?, updated_at = ? WHERE id = 'primary'`,
@@ -3917,6 +3956,94 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
         reject(err instanceof Error ? err : new Error(String(err)));
       }
     });
+  }
+
+  /**
+   * Self-heals threads whose sandbox SQLite projection was lost (e.g. after a worker node went
+   * offline before snapshot restore hardening) by re-syncing the project and re-creating the
+   * thread shell inside the sandbox so subscribeThread, Diff, Terminal, and follow-up turns work.
+   */
+  private async repairMissingSandboxThread(
+    sandboxId: string,
+    threadId: string,
+    client: ClientConnection,
+  ): Promise<void> {
+    if (this.repairingThreads.has(threadId)) return;
+    this.repairingThreads.add(threadId);
+    try {
+      const row = this.getThreadRow(threadId);
+      if (!row || row.deleted_at !== null || !row.shell_json) return;
+      let shell: Record<string, unknown>;
+      try {
+        shell = JSON.parse(row.shell_json) as Record<string, unknown>;
+      } catch {
+        return;
+      }
+      const projectId = extractStringField(shell, "projectId") ?? row.project_id;
+      if (!projectId) return;
+      const project = await orgStub(this.env, client.orgId).getProject(projectId);
+      const meta = this.readMeta();
+      const brokerToken = await mintSandboxBrokerToken(this.env, {
+        orgId: client.orgId,
+        userId: client.userId,
+        threadId,
+        repoFullName: project?.repoFullName ?? null,
+      });
+      await sandboxVmStub(this.env, sandboxId).prepareThreadSandbox({
+        orgId: client.orgId,
+        userId: client.userId,
+        threadId,
+        environmentId: meta.environment_id,
+        projectId,
+        projectTitle: project?.title ?? null,
+        repoFullName: project?.repoFullName ?? null,
+        defaultBranch: project?.defaultBranch ?? null,
+        workspaceRoot: project?.workspaceRoot ?? null,
+        githubToken: null,
+        baseSnapshotId: null,
+        baseSnapshotImage: null,
+        cachedSettingsJson: meta.cached_settings_json,
+        cachedKeybindingsJson: meta.keybindings_json,
+        brokerOrigin: client.brokerOrigin,
+        brokerToken,
+      });
+
+      const upstream = this.upstreams.get(sandboxId);
+      if (!upstream || upstream.closed || upstream.ws.readyState !== 1) return;
+
+      const modelSelection =
+        shell.modelSelection && typeof shell.modelSelection === "object"
+          ? shell.modelSelection
+          : { driver: "opencode", model: "beam-free", providerInstanceId: "opencode" };
+      await this.callUpstreamRpcOnce(upstream, ORCHESTRATION_V2_WS_METHODS.dispatchCommand, {
+        type: "thread.create",
+        commandId: crypto.randomUUID(),
+        threadId,
+        projectId,
+        title: extractStringField(shell, "title") ?? "Recovered thread",
+        modelSelection,
+        runtimeMode: extractStringField(shell, "runtimeMode") ?? "full-access",
+        interactionMode: extractStringField(shell, "interactionMode") ?? "default",
+        branch: extractStringField(shell, "branch"),
+        worktreePath: extractStringField(shell, "worktreePath"),
+        createdBy: "user",
+        creationSource: "web",
+      });
+
+      this.recordActivity({
+        level: "info",
+        event: "dockyard.hub.thread.repaired",
+        ok: true,
+        orgId: client.orgId,
+        userId: client.userId,
+        sessionId: client.sessionId,
+        threadId,
+        projectId,
+        sandboxId,
+      });
+    } finally {
+      this.repairingThreads.delete(threadId);
+    }
   }
 
   // ── Upstream Per-Thread WebSocket Pool ────────────────────────────────────
@@ -4150,6 +4277,22 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
             rpcMethod: entry.tag,
             error: failureText,
           });
+          if (
+            entry.tag === ORCHESTRATION_V2_WS_METHODS.subscribeThread &&
+            entry.threadId &&
+            failureText.includes("ProjectionStoreThreadNotFoundError")
+          ) {
+            this.ctx.waitUntil(
+              this.repairMissingSandboxThread(sandboxId, entry.threadId, entry.client).catch(
+                (repairErr) => {
+                  console.warn(
+                    "[WorkspaceHubDO] repairMissingSandboxThread failed:",
+                    repairErr instanceof Error ? repairErr.message : String(repairErr),
+                  );
+                },
+              ),
+            );
+          }
         }
         sendJsonFrame(entry.client, { ...msg, requestId: entry.clientReqId });
       } else {
@@ -4578,13 +4721,20 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
       const refreshObj =
         payload && typeof payload === "object" ? (payload as Record<string, unknown>) : null;
       const requestedInstanceId = extractStringField(refreshObj, "instanceId");
+      const requestedCwd = extractStringField(refreshObj, "cwd");
+      const isBackgroundProbe = Boolean(
+        requestedInstanceId ||
+        requestedCwd ||
+        refreshObj?.modelCatalogOnly === true ||
+        refreshObj?.limitsOnly === true,
+      );
       const hasOpenUpstream = [...this.upstreams.values()].some(
         (u) => !u.closed && u.ws.readyState === 1,
       );
       const meta = this.readMeta();
-      // Never spin up a cold config-probe VM on draft page load just for a single-provider auto-probe.
+      // Never spin up a cold config-probe VM on draft page load or picker open for background probes.
       if (
-        requestedInstanceId &&
+        isBackgroundProbe &&
         !hasOpenUpstream &&
         refreshObj?.reloadSecrets !== true &&
         meta.cached_server_config_json
@@ -5838,6 +5988,8 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
     if (
       tag === WS_METHODS.subscribeVcsBranch ||
       tag === WS_METHODS.subscribeVcsStatus ||
+      tag === WS_METHODS.vcsRefreshBranch ||
+      tag === WS_METHODS.vcsRefreshStatus ||
       tag === WS_METHODS.projectsReadFile ||
       tag === WS_METHODS.projectsListEntries ||
       tag === WS_METHODS.projectsSearchEntries
@@ -5858,7 +6010,17 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
         (probeCwd === activeProject.workspaceRoot ||
           probeCwd.startsWith(`${activeProject.workspaceRoot}/`)),
       );
-      if (!probeCwdThreadId && !matchesActiveThreadWorkspace) {
+      const activeUpstreamOpen = Boolean(
+        activeRow &&
+        this.upstreams.get(activeRow.sandbox_id) &&
+        !this.upstreams.get(activeRow.sandbox_id)!.closed &&
+        this.upstreams.get(activeRow.sandbox_id)!.ws.readyState === 1,
+      );
+      const skipWakeForVcsRefresh =
+        (tag === WS_METHODS.vcsRefreshBranch || tag === WS_METHODS.vcsRefreshStatus) &&
+        !probeCwdThreadId &&
+        (!matchesActiveThreadWorkspace || !activeUpstreamOpen);
+      if ((!probeCwdThreadId && !matchesActiveThreadWorkspace) || skipWakeForVcsRefresh) {
         if (tag === WS_METHODS.subscribeVcsBranch) {
           const project = probeCwd
             ? await orgStub(this.env, client.orgId).getProjectByWorkspaceRoot(probeCwd)
@@ -5872,6 +6034,34 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
           return;
         }
         if (tag === WS_METHODS.subscribeVcsStatus) {
+          return;
+        }
+        if (tag === WS_METHODS.vcsRefreshBranch) {
+          sendRpcSuccess(client, id, undefined);
+          return;
+        }
+        if (tag === WS_METHODS.vcsRefreshStatus) {
+          const project = probeCwd
+            ? await orgStub(this.env, client.orgId).getProjectByWorkspaceRoot(probeCwd)
+            : null;
+          const isRepo = Boolean(project?.repoFullName);
+          sendRpcSuccess(client, id, {
+            isRepo,
+            hasPrimaryRemote: isRepo,
+            isDefaultRef: true,
+            refName: isRepo ? (project?.defaultBranch ?? "main") : null,
+            hasWorkingTreeChanges: false,
+            workingTree: {
+              ...(probeCwd ? { rootPath: probeCwd } : {}),
+              files: [],
+              insertions: 0,
+              deletions: 0,
+            },
+            hasUpstream: isRepo,
+            aheadCount: 0,
+            behindCount: 0,
+            pr: null,
+          });
           return;
         }
         if (tag === WS_METHODS.projectsReadFile) {

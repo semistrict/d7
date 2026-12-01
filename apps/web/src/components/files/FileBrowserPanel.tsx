@@ -16,6 +16,7 @@ import { T, useGT, useMessages } from "gt-react";
 import { ChevronsDownUpIcon, ChevronsUpDownIcon } from "lucide-react";
 import { type Ref, useEffect, useEffectEvent, useRef, useState } from "react";
 
+import { isDockyardCloud } from "~/cloud/publicConfig";
 import { Button } from "~/components/ui/button";
 import { InputGroup, InputGroupInput } from "~/components/ui/input-group";
 import { toastManager } from "~/components/ui/toast";
@@ -728,7 +729,7 @@ export default function FileBrowserPanel({
               : "px-3 py-1 text-xs text-muted-foreground"
           }
         >
-          <T>Loading files…</T>
+          <FilesLoadingStatus />
         </div>
       )}
       {hasNoSearchMatches ? (
@@ -774,4 +775,27 @@ export default function FileBrowserPanel({
       )}
     </div>
   );
+}
+
+function FilesLoadingStatus() {
+  const gt = useGT();
+  const isCloud = isDockyardCloud();
+  const [elapsedSeconds, setElapsedSeconds] = useState(0);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- tracks wall-clock wait while a cloud workspace wakes
+  useEffect(() => {
+    if (!isCloud) return;
+    const startedAt = Date.now();
+    const timer = window.setInterval(() => {
+      setElapsedSeconds(Math.floor((Date.now() - startedAt) / 1000));
+    }, 1000);
+    return () => {
+      window.clearInterval(timer);
+    };
+  }, [isCloud]);
+
+  if (isCloud && elapsedSeconds >= 2) {
+    return <>{gt("Waking workspace to load files… ({seconds}s)", { seconds: elapsedSeconds })}</>;
+  }
+  return <T>Loading files…</T>;
 }

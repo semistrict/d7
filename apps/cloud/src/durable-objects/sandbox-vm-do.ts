@@ -1738,19 +1738,22 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
     if (this.isHotbed()) {
       const state = this.readState();
       if (state.hotbed_server_cmd_id) {
-        await this.hotbed!.stopCommand(state.hotbed_server_cmd_id).catch(() => {});
+        const stopId = state.hotbed_server_cmd_id;
+        await this.hotbed!.stopCommand(stopId).catch(() => {});
+        const stopDeadline = Date.now() + 3_500;
+        while (Date.now() < stopDeadline) {
+          const status = await this.hotbed!.queryCommandState(stopId);
+          if (
+            !status.state ||
+            status.state === "COMMAND_STATE_SUCCEEDED" ||
+            status.state === "COMMAND_STATE_FAILED" ||
+            status.state === "COMMAND_STATE_CANCELLED"
+          ) {
+            break;
+          }
+          await new Promise((r) => setTimeout(r, 200));
+        }
         this.updateState({ hotbedServerCmdId: null });
-      }
-      if (state.hotbed_workspace_id) {
-        const binPattern = this.getT3Bin();
-        await this.runtimeExec(
-          [
-            "/bin/bash",
-            "-lc",
-            `pkill -TERM -f ${shellSingleQuote(`${binPattern} serve`)} 2>/dev/null || true; for i in 1 2 3 4 5 6; do pgrep -f ${shellSingleQuote(`${binPattern} serve`)} >/dev/null 2>&1 || break; sleep 0.3; done; pkill -KILL -f ${shellSingleQuote(`${binPattern} serve`)} 2>/dev/null || true`,
-          ],
-          { timeoutMs: 15_000 },
-        ).catch(() => {});
       }
       return;
     }
@@ -1941,15 +1944,40 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
 
       let hotbedServeCmdId: string | null = null;
       let tokenValidFromBoot = false;
+      const ephemeralSecretPaths = [
+        `${PERSISTENT_STATE_DIR}/codex/auth.json`,
+        `${PERSISTENT_STATE_DIR}/opencode.json`,
+        `${T3_ANTIGRAVITY_ACP_DIR}/antigravity-oauth-token`,
+        `${T3_ANTIGRAVITY_ACP_DIR}/settings.json`,
+        `${PERSISTENT_STATE_DIR}/antigravity/antigravity-acp/acp_token.json`,
+        "/tmp/dockyard-broker.env",
+        "/tmp/dockyard-broker.token",
+      ];
       const launchDaemonProcess = async (): Promise<void> => {
         if (this.isHotbed()) {
           const wsId = this.requireHotbedWorkspaceId();
           const curState = this.readState();
+          // Reuse an already-queued or running t3-serve command instead of piling duplicates onto the node.
+          if (!forceRestart && curState.hotbed_server_cmd_id) {
+            const existingCmd = await this.hotbed!.queryCommandState(curState.hotbed_server_cmd_id);
+            if (
+              existingCmd.state === "COMMAND_STATE_QUEUED" ||
+              existingCmd.state === "COMMAND_STATE_RUNNING"
+            ) {
+              hotbedServeCmdId = curState.hotbed_server_cmd_id;
+              return;
+            }
+          } else if (forceRestart && curState.hotbed_server_cmd_id) {
+            await this.hotbed!.stopCommand(curState.hotbed_server_cmd_id).catch(() => {});
+            this.updateState({ hotbedServerCmdId: null });
+          }
+
           const linkCmds: Array<string> = [];
           if (curState.workspace_dir && curState.hotbed_repo_dir) {
             linkCmds.push(
               `if [ ! -d ${shellSingleQuote(`${curState.workspace_dir}/.git`)} ] && [ -d ${shellSingleQuote(`${curState.hotbed_repo_dir}/.git`)} ]; then mkdir -p "$(dirname ${shellSingleQuote(curState.workspace_dir)})" && rm -rf ${shellSingleQuote(curState.workspace_dir)} && ln -sfn ${shellSingleQuote(curState.hotbed_repo_dir)} ${shellSingleQuote(curState.workspace_dir)}; fi`,
             );
+            this.linkedHotbedRepos.add(curState.workspace_dir);
           }
           if (curState.thread_id && curState.workspace_dir) {
             const safeThreadLink = `/workspace/threads/${curState.thread_id.replace(/[^a-zA-Z0-9._-]/g, "_")}`;
@@ -1958,18 +1986,27 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
             );
             this.linkedThreadDirs.add(curState.thread_id);
           }
-          const launchArgs =
-            linkCmds.length > 0
-              ? [
-                  "/bin/bash",
-                  "-lc",
-                  `${linkCmds.join(" && ")} && exec ${serveArgs.map(shellSingleQuote).join(" ")}`,
-                ]
-              : serveArgs;
+          // Trap SIGTERM/SIGINT inside the already-running t3-serve process so sleep/snapshot can
+          // quiesce SQLite WAL and wipe ephemeral secrets via StopCommand without queuing a new RunCommand.
+          const cleanupBody = [
+            `if [ -n "\${_DY7_PID:-}" ]; then kill -TERM "$_DY7_PID" 2>/dev/null || true; for _i in 1 2 3 4 5 6 7 8; do kill -0 "$_DY7_PID" 2>/dev/null || break; sleep 0.2; done; kill -KILL "$_DY7_PID" 2>/dev/null || true; wait "$_DY7_PID" 2>/dev/null || true; fi`,
+            `for _db in ${shellSingleQuote(`${T3_BASE_DIR}/userdata/statev2.sqlite`)} ${shellSingleQuote(`${PERSISTENT_STATE_DIR}/xdg-data/opencode/opencode.db`)}; do if [ -f "$_db" ] && command -v sqlite3 >/dev/null 2>&1; then sqlite3 "$_db" "PRAGMA wal_checkpoint(TRUNCATE);" >/dev/null 2>&1 || true; fi; done`,
+            `rm -f ${ephemeralSecretPaths.map(shellSingleQuote).join(" ")}`,
+            `exit 0`,
+          ].join("; ");
+          const scriptLines = [
+            ...linkCmds,
+            `_dy7_cleanup() { ${cleanupBody}; }`,
+            `trap _dy7_cleanup TERM INT`,
+            `${serveArgs.map(shellSingleQuote).join(" ")} &`,
+            `_DY7_PID=$!`,
+            `wait "$_DY7_PID"`,
+          ];
           const cmd = await this.hotbed!.runCommand({
             workspaceId: wsId,
-            args: launchArgs,
-            cwd: "/workspace",
+            args: ["/bin/bash", "-lc", scriptLines.join("\n")],
+            // Use /work for Hotbed repos so ReviewService canonical workspace-root checks allow /work/<repo> symlinks.
+            cwd: curState.hotbed_repo_dir ? "/work" : "/workspace",
             env: daemonEnv,
             kind: "server",
             port: T3_DAEMON_PORT,
@@ -2014,10 +2051,14 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
       await launchDaemonProcess();
 
       let retriedAfterBootstrap = false;
-      const deadline = Date.now() + 30_000;
+      const bootStartedAt = Date.now();
+      let deadline = bootStartedAt + 30_000;
+      const maxQueuedDeadline = bootStartedAt + 75_000;
       let ready = false;
       let pollCount = 0;
       let crashLogs = "";
+      let lastCmdState: string | null = null;
+      let lastCmdReason: string | null = null;
       while (Date.now() < deadline && this.isVmRunning()) {
         const probe = await this.probeDaemonSession(token);
         if (probe.reachable) {
@@ -2028,12 +2069,19 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
         pollCount++;
         if (this.isHotbed() && hotbedServeCmdId && pollCount % 8 === 0) {
           const cmdStatus = await this.hotbed!.queryCommandState(hotbedServeCmdId);
-          if (
+          lastCmdState = cmdStatus.state;
+          lastCmdReason = cmdStatus.reason;
+          if (cmdStatus.state === "COMMAND_STATE_QUEUED") {
+            // Give queued commands extra headroom while waiting for Hotbed node memory/capacity,
+            // while still enforcing a 30s boot budget once admitted.
+            deadline = Math.min(maxQueuedDeadline, Date.now() + 25_000);
+          } else if (
             cmdStatus.state === "COMMAND_STATE_FAILED" ||
             cmdStatus.state === "COMMAND_STATE_SUCCEEDED" ||
             cmdStatus.state === "COMMAND_STATE_CANCELLED"
           ) {
             crashLogs = (await this.hotbed!.getCommandLogs(hotbedServeCmdId, 40)).trim();
+            this.updateState({ hotbedServerCmdId: null });
             if (
               !retriedAfterBootstrap &&
               /Cannot find module|ENOENT|not found|No such file/i.test(crashLogs)
@@ -2044,6 +2092,7 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
               await launchDaemonProcess();
               pollCount = 0;
               crashLogs = "";
+              deadline = Date.now() + 30_000;
               continue;
             }
             break;
@@ -2051,20 +2100,35 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
         }
         await new Promise((r) => setTimeout(r, this.isHotbed() ? 150 : 100));
       }
+      const failureDetail =
+        crashLogs.slice(-240) ||
+        (lastCmdState === "COMMAND_STATE_QUEUED"
+          ? `queued on Hotbed: ${lastCmdReason || "waiting for node capacity"}`
+          : lastCmdReason || undefined);
       this.recordPerfEvent(
         "daemon.boot",
         performance.now() - bootStart,
         ready,
-        ready ? undefined : crashLogs.slice(-240) || undefined,
+        ready ? undefined : failureDetail,
       );
       if (!ready) {
-        if (this.isHotbed() && hotbedServeCmdId && !crashLogs) {
-          crashLogs = (await this.hotbed!.getCommandLogs(hotbedServeCmdId, 40)).trim();
+        if (this.isHotbed() && hotbedServeCmdId) {
+          if (!crashLogs) {
+            crashLogs = (await this.hotbed!.getCommandLogs(hotbedServeCmdId, 40)).trim();
+          }
+          // Cancel timed-out queued/stuck t3-serve commands so retries never pile up duplicates on the node.
+          await this.hotbed!.stopCommand(hotbedServeCmdId).catch(() => {});
+          this.updateState({ hotbedServerCmdId: null });
         }
+        const reasonSuffix = crashLogs
+          ? `: ${crashLogs.slice(-300)}`
+          : lastCmdState === "COMMAND_STATE_QUEUED"
+            ? ` (queued on Hotbed: ${lastCmdReason || "waiting for node capacity"})`
+            : lastCmdReason
+              ? `: ${lastCmdReason}`
+              : ".";
         throw new Error(
-          crashLogs
-            ? `Timed out waiting for headless T3 Code server on port 3773: ${crashLogs.slice(-300)}`
-            : "Timed out waiting for headless T3 Code server on port 3773.",
+          `Timed out waiting for headless T3 Code server on port 3773${reasonSuffix}`,
         );
       }
       if (!tokenValidFromBoot && !(await this.isDaemonTokenValid(token))) {
@@ -2188,12 +2252,15 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
             await this.hotbed!.prepareSnapshot(wsId);
             this.recordPerfEvent("hotbed.prepare_snapshot", performance.now() - perfStart, true);
           } catch (err) {
-            snapshotError = err instanceof Error ? err.message : String(err);
+            const msg = err instanceof Error ? err.message : String(err);
+            // EBUSY / already_exists means cladefs is already preparing or has promoted this dataset.
+            const isBenignBusy = /already_exists|EBUSY|dataset is busy/i.test(msg);
+            snapshotError = isBenignBusy ? null : msg;
             this.recordPerfEvent(
               "hotbed.prepare_snapshot",
               performance.now() - perfStart,
-              false,
-              snapshotError,
+              isBenignBusy,
+              msg,
             );
           }
         }
@@ -2214,38 +2281,44 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
       }
 
       const shouldRelease = options?.stopDaemonFirst === true;
-      // Quiesce daemon, checkpoint SQLite WAL, and wipe ephemeral secrets in one roundtrip
-      // before taking the full-filesystem Hotbed snapshot.
+      // Avoid priority-inversion deadlocks on memory-constrained Hotbed nodes: stop the running
+      // t3-serve command via control-plane StopCommand (its SIGTERM trap checkpoints SQLite WAL
+      // and removes ephemeral secrets without queuing a new RunCommand), then guarantee secret
+      // deletion via control-plane DeleteFile RPCs before SnapshotWorkspace.
       this.daemonVerifiedToken = null;
       if (prev.hotbed_server_cmd_id) {
-        await this.hotbed!.stopCommand(prev.hotbed_server_cmd_id).catch(() => {});
+        const stopId = prev.hotbed_server_cmd_id;
+        await this.hotbed!.stopCommand(stopId).catch(() => {});
+        const stopDeadline = Date.now() + 3_500;
+        while (Date.now() < stopDeadline) {
+          const status = await this.hotbed!.queryCommandState(stopId);
+          if (
+            !status.state ||
+            status.state === "COMMAND_STATE_SUCCEEDED" ||
+            status.state === "COMMAND_STATE_FAILED" ||
+            status.state === "COMMAND_STATE_CANCELLED"
+          ) {
+            break;
+          }
+          await new Promise((r) => setTimeout(r, 200));
+        }
         this.updateState({ hotbedServerCmdId: null });
       }
-      const binPattern = this.getT3Bin();
-      await this.runtimeExec(
+      await Promise.all(
         [
-          "/bin/bash",
-          "-lc",
-          [
-            `pkill -TERM -f ${shellSingleQuote(`${binPattern} serve`)} 2>/dev/null || true`,
-            `for i in 1 2 3 4 5 6; do pgrep -f ${shellSingleQuote(`${binPattern} serve`)} >/dev/null 2>&1 || break; sleep 0.25; done`,
-            `pkill -KILL -f ${shellSingleQuote(`${binPattern} serve`)} 2>/dev/null || true`,
-            `for DB in ${shellSingleQuote(`${T3_BASE_DIR}/userdata/statev2.sqlite`)} ${shellSingleQuote(`${PERSISTENT_STATE_DIR}/xdg-data/opencode/opencode.db`)}; do if [ -f "$DB" ] && command -v sqlite3 >/dev/null 2>&1; then sqlite3 "$DB" "PRAGMA wal_checkpoint(TRUNCATE);" >/dev/null 2>&1 || true; fi; done`,
-            `rm -f ${[
-              `${PERSISTENT_STATE_DIR}/codex/auth.json`,
-              `${PERSISTENT_STATE_DIR}/opencode.json`,
-              `${T3_ANTIGRAVITY_ACP_DIR}/antigravity-oauth-token`,
-              `${T3_ANTIGRAVITY_ACP_DIR}/settings.json`,
-              `${PERSISTENT_STATE_DIR}/antigravity/antigravity-acp/acp_token.json`,
-              "/tmp/dockyard-broker.env",
-              "/tmp/dockyard-broker.token",
-            ]
-              .map(shellSingleQuote)
-              .join(" ")}`,
-          ].join("; "),
-        ],
-        { timeoutMs: 20_000 },
-      ).catch(() => {});
+          `${PERSISTENT_STATE_DIR}/codex/auth.json`,
+          `${PERSISTENT_STATE_DIR}/opencode.json`,
+          `${T3_ANTIGRAVITY_ACP_DIR}/antigravity-oauth-token`,
+          `${T3_ANTIGRAVITY_ACP_DIR}/settings.json`,
+          `${PERSISTENT_STATE_DIR}/antigravity/antigravity-acp/acp_token.json`,
+          "/tmp/dockyard-broker.env",
+          "/tmp/dockyard-broker.token",
+        ].map((secretPath) =>
+          this.hotbed!.deleteFile({ workspaceId: wsId, path: secretPath, force: true }).catch(
+            () => {},
+          ),
+        ),
+      );
 
       let snapshotId = prev.snapshot_id;
       let snapshotImage = prev.snapshot_image;
@@ -3675,7 +3748,7 @@ console.log(JSON.stringify({
 
     try {
       const res = await this.execOutput(["node", "-e", collectScript], {
-        timeoutMs: 15_000,
+        timeoutMs: 6_000,
         markDirty: false,
         touchActivity: false,
       });
