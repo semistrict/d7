@@ -4501,6 +4501,7 @@
   "2a61b633ec5035a5": "아직 에이전트 없음",
   "50bf111b9a04b743": "Waking cloud workspace, waiting for cluster capacity ({seconds}s)",
   "6d6497e811a11f6c": "Waking cloud workspace ({seconds}s)",
+  "81242598426dd547": "Cluster node is running a benchmark, retrying automatically.",
   "c5ff3b416fd7aab6": "Waiting for cluster capacity, retrying automatically.",
   "16fce813d90bfb0c": "Workspace startup timed out, retrying automatically.",
   "c206140543c3ed2a": "시작 중",

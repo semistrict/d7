@@ -70,6 +70,9 @@ function summarizeSyncError(
   if (queuedMatch?.[1]) {
     return queuedMatch[1].trim().slice(0, 120);
   }
+  if (/waiting for measurement/i.test(trimmed)) {
+    return gt("Cluster node is running a benchmark, retrying automatically.");
+  }
   if (
     /cladefsd host memory full|waiting for memory|all eligible nodes are currently full/i.test(
       trimmed,

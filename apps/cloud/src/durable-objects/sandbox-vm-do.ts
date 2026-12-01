@@ -350,6 +350,7 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
 
   private queue: Promise<unknown> = Promise.resolve();
   private busy = 0;
+  private destroyed = false;
   private daemonProcess: ExecProcess | null = null;
   private daemonStartPromise: Promise<string> | null = null;
   private daemonVerifiedToken: string | null = null;
@@ -2059,7 +2060,7 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
       let crashLogs = "";
       let lastCmdState: string | null = null;
       let lastCmdReason: string | null = null;
-      while (Date.now() < deadline && this.isVmRunning()) {
+      while (Date.now() < deadline && this.isVmRunning() && !this.destroyed) {
         const probe = await this.probeDaemonSession(token);
         if (probe.reachable) {
           ready = true;
@@ -3063,6 +3064,7 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
     readonly brokerOrigin: string;
     readonly brokerToken: string;
   }): Promise<{ readonly ready: boolean; readonly restoredFrom: string | null }> {
+    this.destroyed = false;
     const prev = this.readState();
     const savedSnapMeta = prev.snapshot_id ? parseHotbedSnapshotKey(prev.snapshot_image) : null;
     const baseSnapMeta = input.baseSnapshotId
@@ -3199,6 +3201,15 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
 
   /** Tears down the per-thread sandbox and deletes its R2 backups/snapshots so deleted threads never leak compute or storage. */
   async destroyAndPurge(): Promise<{ readonly destroyed: boolean; readonly deletedKeys: number }> {
+    this.destroyed = true;
+    // Cancel any queued/running Hotbed t3-serve immediately without waiting on this.exclusive()
+    // so deleting a thread during a 75s node-queue wait aborts promptly.
+    if (this.isHotbed()) {
+      const preState = this.readState();
+      if (preState.hotbed_server_cmd_id) {
+        await this.hotbed!.stopCommand(preState.hotbed_server_cmd_id).catch(() => {});
+      }
+    }
     return this.exclusive(async () => {
       this.cachedForkSnapshot = null;
       await this.stopDaemonProcess().catch(() => {});
@@ -3393,7 +3404,7 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
         const result = {
           snapshotId: snap.id,
           snapshotImage: this.currentSnapshotKey(),
-          daemonToken: null,
+          daemonToken: this.readState().daemon_token,
         };
         this.cachedForkSnapshot = result;
         this.recordPerfEvent("fork.snapshot", performance.now() - start, true, "hotbed");
@@ -3404,7 +3415,7 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
       const result = {
         snapshotId: snap.id,
         snapshotImage: this.currentSnapshotKey(),
-        daemonToken: null,
+        daemonToken: this.readState().daemon_token,
       };
       this.cachedForkSnapshot = result;
       this.recordPerfEvent("fork.snapshot", performance.now() - start, true);
