@@ -138,7 +138,7 @@ export function DiffPanelLoadingState(props: { label: string }) {
       </div>
       <DiffFileHeaderSkeleton titleWidth="short" />
       <DiffFileHeaderSkeleton titleWidth="long" />
-      <span className="sr-only">{cloudWaitLabel ?? props.label}</span>
+      {cloudWaitLabel ? null : <span className="sr-only">{props.label}</span>}
     </div>
   );
 }

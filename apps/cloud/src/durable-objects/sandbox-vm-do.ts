@@ -3350,9 +3350,26 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
       const start = performance.now();
       if (this.isHotbed()) {
         const wsId = this.requireHotbedWorkspaceId();
-        await this.checkpointSqliteState();
-        await this.wipeEphemeralSecrets();
+        // Avoid queuing extra RunCommands before fork: StopCommand triggers t3-serve's SIGTERM trap
+        // (SQLite WAL checkpoint + secret wipe), and control-plane DeleteFile guarantees secrets are
+        // removed before SnapshotWorkspace. Leave the source daemon stopped until needed so the new
+        // forked thread does not fight the source VM for Hotbed node memory.
         await this.stopDaemonProcess();
+        await Promise.all(
+          [
+            `${PERSISTENT_STATE_DIR}/codex/auth.json`,
+            `${PERSISTENT_STATE_DIR}/opencode.json`,
+            `${T3_ANTIGRAVITY_ACP_DIR}/antigravity-oauth-token`,
+            `${T3_ANTIGRAVITY_ACP_DIR}/settings.json`,
+            `${PERSISTENT_STATE_DIR}/antigravity/antigravity-acp/acp_token.json`,
+            "/tmp/dockyard-broker.env",
+            "/tmp/dockyard-broker.token",
+          ].map((secretPath) =>
+            this.hotbed!.deleteFile({ workspaceId: wsId, path: secretPath, force: true }).catch(
+              () => {},
+            ),
+          ),
+        );
         const snap = await this.hotbed!.snapshotWorkspace({
           workspaceId: wsId,
           name: "fork",
@@ -3366,10 +3383,6 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
         };
         this.cachedForkSnapshot = result;
         this.recordPerfEvent("fork.snapshot", performance.now() - start, true, "hotbed");
-        if (this.lastLaunchCtx) {
-          const ctx = this.lastLaunchCtx;
-          this.ctx.waitUntil(this.ensureDaemonRunning(ctx).catch(() => {}));
-        }
         return result;
       }
       await this.checkpointSqliteState();

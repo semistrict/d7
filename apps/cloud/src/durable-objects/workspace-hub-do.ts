@@ -5633,13 +5633,8 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
     }
 
     if (tag === WS_METHODS.pullRequestsListStats) {
-      const hasOpenUpstream = [...this.upstreams.values()].some(
-        (u) => !u.closed && u.ws.readyState === 1,
-      );
-      if (!hasOpenUpstream) {
-        sendRpcSuccess(client, id, { stats: [] });
-        return;
-      }
+      sendRpcSuccess(client, id, { stats: [] });
+      return;
     }
 
     if (tag === WS_METHODS.pullRequestsReportState) {
