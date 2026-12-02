@@ -156,3 +156,13 @@ export const COMPLETE_LEGACY_LOCAL_STORAGE_CHANNEL = "desktop:complete-legacy-lo
 export const RESTART_AUDIO_SERVICE_CHANNEL = "desktop:restart-audio-service";
 
 export const START_FILE_DRAG_CHANNEL = "desktop:start-file-drag";
+
+export const LIVE_VOICE_ORB_SYNC_CHANNEL = "desktop:live-voice-orb-sync";
+export const LIVE_VOICE_ORB_MOVE_CHANNEL = "desktop:live-voice-orb-move";
+export const LIVE_VOICE_ORB_EXPRESS_CHANNEL = "desktop:live-voice-orb-express";
+export const LIVE_VOICE_ORB_ACTION_CHANNEL = "desktop:live-voice-orb-action";
+export const LIVE_VOICE_ORB_SEND_TEXT_CHANNEL = "desktop:live-voice-orb-send-text";
+export const LIVE_VOICE_ORB_DRAG_CHANNEL = "desktop:live-voice-orb-drag";
+export const LIVE_VOICE_ORB_INTERACTIVE_CHANNEL = "desktop:live-voice-orb-interactive";
+export const LIVE_VOICE_ORB_RENDER_STATE_CHANNEL = "desktop:live-voice-orb-render-state";
+export const LIVE_VOICE_ORB_POSITION_CHANNEL = "desktop:live-voice-orb-position";

@@ -124,7 +124,8 @@ export const invalidateSettingsSecrets = Effect.fn("SettingsSecrets.invalidate")
       | "easDeviceHosts"
       | "simlockDeviceHosts"
       | "cloudSpeechCredentials"
-    >,
+    > &
+      Partial<Pick<ServerSettings, "realtimeVoiceCredentials">>,
     E
   >,
 ) {
@@ -137,6 +138,9 @@ export const invalidateSettingsSecrets = Effect.fn("SettingsSecrets.invalidate")
       ),
       ...collectDeviceHostSecretReferences(current),
       ...Object.values(current.cloudSpeechCredentials).filter(isSecretReference),
+      ...(current.realtimeVoiceCredentials
+        ? Object.values(current.realtimeVoiceCredentials).filter(isSecretReference)
+        : []),
     ]),
     Effect.orElseSucceed(() => undefined),
   );

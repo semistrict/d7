@@ -114,6 +114,9 @@ export class CloudSpeech extends Context.Service<
       provider: CloudSpeechProvider,
       key: Redacted.Redacted<string> | SecretReference | null,
     ) => Effect.Effect<void, ServerSettingsError>;
+    readonly resolveKey: (
+      provider: CloudSpeechProvider,
+    ) => Effect.Effect<Redacted.Redacted<string>, CloudSpeechError | ServerSettingsError>;
     readonly transcribe: (
       provider: CloudSpeechProvider,
       pcm: Uint8Array,
@@ -180,6 +183,17 @@ export const layer = Layer.effect(
           [provider]: Redacted.isRedacted(key) ? Redacted.value(key) : (key ?? ""),
         },
       });
+    });
+    const resolveKey = Effect.fn("CloudSpeech.resolveKey")(function* (
+      provider: CloudSpeechProvider,
+    ) {
+      const source = (yield* credentials)[provider];
+      if (!source) return yield* new CloudSpeechError({ provider, reason: "missing-key" });
+      if (isSecretReference(source)) yield* resolver.invalidate([source]);
+      const unreadable = () => new CloudSpeechError({ provider, reason: "unreadable-key" });
+      const key = yield* requireSettingsSecret(resolver, source).pipe(Effect.mapError(unreadable));
+      if (!isApiKey(key)) return yield* unreadable();
+      return Redacted.make(key);
     });
     const transcribe = Effect.fn("CloudSpeech.transcribe")(
       function* (
@@ -256,6 +270,6 @@ export const layer = Layer.effect(
           }),
         ),
     );
-    return CloudSpeech.of({ configured, models, setKey, transcribe });
+    return CloudSpeech.of({ configured, models, setKey, resolveKey, transcribe });
   }),
 );

@@ -65,6 +65,7 @@ import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import { useLocation, useNavigate, useRouter } from "@tanstack/react-router";
 import {
   ArrowLeftIcon,
+  AudioLinesIcon,
   BugIcon,
   ChartNoAxesColumnIcon,
   CheckIcon,
@@ -121,7 +122,9 @@ import {
   copyPromptLink,
   promptLinkRepositoryOf,
 } from "./promptLinks/copyPromptLink";
-import { useClientSettings } from "../hooks/useSettings";
+import { updateClientSettings, useClientSettings } from "../hooks/useSettings";
+import { dispatchLiveVoiceAction } from "./liveVoice/LiveVoiceHost";
+import { useLiveVoiceStore } from "../liveVoice/liveVoiceStore";
 import { useStableCallback } from "../hooks/useStableCallback";
 import { readLocalApi } from "../localApi";
 import { configuredHostedAppUrl } from "../hostedPairing";
@@ -492,6 +495,9 @@ function OpenCommandPaletteDialog(props: {
     setHighlightedItemValue(null);
   }
   const clientSettings = useClientSettings(selectCommandPaletteClientSettings);
+  const liveVoiceOrbVisible = useClientSettings((s) => s.liveVoiceOrbVisible);
+  const liveVoiceDesktopFloat = useClientSettings((s) => s.liveVoiceDesktopFloat);
+  const liveVoicePhase = useLiveVoiceStore((s) => s.phase);
   const createProject = useAtomCommand(projectEnvironment.create, {
     reportFailure: false,
   });
@@ -1910,6 +1916,59 @@ function OpenCommandPaletteDialog(props: {
       shortcutCommand: direction === 1 ? "workspace.focusNext" : "workspace.focusPrevious",
       run: async () => {
         queueWorkspaceFocusFromPalette(direction);
+      },
+    });
+  }
+
+  actionItems.push({
+    kind: "action",
+    value: "action:live-voice-toggle",
+    searchTerms: ["orb", "live", "voice", "siri", "realtime", "audio", "companion"],
+    title:
+      liveVoicePhase === "active" || liveVoicePhase === "connecting"
+        ? gt("Orb: Stop")
+        : gt("Orb: Start"),
+    icon: <AudioLinesIcon className={ITEM_ICON_CLASS} />,
+    shortcutCommand: "liveVoice.toggle",
+    run: async () => {
+      dispatchLiveVoiceAction({ _tag: "ToggleCall" });
+    },
+  });
+
+  actionItems.push({
+    kind: "action",
+    value: "action:live-voice-phone",
+    searchTerms: ["orb", "live", "voice", "expanded", "panel", "realtime"],
+    title: gt("Orb: Open expanded view"),
+    icon: <AudioLinesIcon className={ITEM_ICON_CLASS} />,
+    run: async () => {
+      dispatchLiveVoiceAction({ _tag: "OpenPhoneView" });
+    },
+  });
+
+  actionItems.push({
+    kind: "action",
+    value: "action:live-voice-orb-visibility",
+    searchTerms: ["orb", "live", "voice", "hide", "show", "open", "bubble"],
+    title: liveVoiceOrbVisible ? gt("Orb: Hide") : gt("Orb: Show"),
+    icon: <AudioLinesIcon className={ITEM_ICON_CLASS} />,
+    run: async () => {
+      if (liveVoiceOrbVisible) {
+        dispatchLiveVoiceAction({ _tag: "EndCall" });
+      }
+      await updateClientSettings({ liveVoiceOrbVisible: !liveVoiceOrbVisible });
+    },
+  });
+
+  if (typeof window !== "undefined" && Boolean(window.desktopBridge?.liveVoiceOrb)) {
+    actionItems.push({
+      kind: "action",
+      value: "action:live-voice-desktop-float",
+      searchTerms: ["orb", "live", "voice", "desktop", "float", "escape", "dock", "window"],
+      title: liveVoiceDesktopFloat ? gt("Orb: Dock inside window") : gt("Orb: Float on desktop"),
+      icon: <AudioLinesIcon className={ITEM_ICON_CLASS} />,
+      run: async () => {
+        await updateClientSettings({ liveVoiceDesktopFloat: !liveVoiceDesktopFloat });
       },
     });
   }

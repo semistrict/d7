@@ -126,6 +126,7 @@ const makeWithOptions = Effect.fn("McpSessionRegistry.make")(function* (
       const rawToken = yield* random.randomBytes(32).pipe(Effect.map(tokenFromBytes), Effect.orDie);
       const tokenHash = yield* hashToken(rawToken);
       const browserToolsAvailable = request.browserToolsAvailable ?? true;
+      const isOrbOnlySession = request.capabilities?.has("orb") === true;
       const scope: McpInvocationContext.McpThreadInvocationScope = {
         environmentId,
         requestNamespace: providerSessionId,
@@ -136,13 +137,15 @@ const makeWithOptions = Effect.fn("McpSessionRegistry.make")(function* (
           subagent: request.subagent === true,
         },
         client: undefined,
-        capabilities: new Set<McpInvocationContext.McpCapability>([
-          "orchestration",
-          "worktree",
-          "pull-requests",
-          "issues",
-          ...(request.capabilities ?? (browserToolsAvailable ? (["preview"] as const) : [])),
-        ]),
+        capabilities: isOrbOnlySession
+          ? new Set<McpInvocationContext.McpCapability>(["orb"])
+          : new Set<McpInvocationContext.McpCapability>([
+              "orchestration",
+              "worktree",
+              "pull-requests",
+              "issues",
+              ...(request.capabilities ?? (browserToolsAvailable ? (["preview"] as const) : [])),
+            ]),
         issuedAt: issuedAlive.wallMs,
       };
       yield* SynchronizedRef.update(state, ({ records }) => {

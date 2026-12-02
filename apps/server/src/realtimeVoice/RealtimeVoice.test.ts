@@ -1,0 +1,626 @@
+// @effect-diagnostics globalFetch:off globalFetchInEffect:off - real HTTP boundary test against NodeHttpServer.
+import { it as effectIt } from "@effect/vitest";
+import { expect } from "vite-plus/test";
+import {
+  AuthFilesystemReadScope,
+  AuthOrchestrationOperateScope,
+  AuthOrchestrationReadScope,
+  AuthSessionId,
+  AuthTerminalOperateScope,
+  CloudSpeechError,
+  DEFAULT_SERVER_SETTINGS,
+  EnvironmentAuthenticatedAuth,
+  EnvironmentAuthenticatedPrincipal,
+  EnvironmentRealtimeVoiceHttpApi,
+  type AuthEnvironmentScope,
+} from "@t3tools/contracts";
+import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Redacted from "effect/Redacted";
+import * as Schema from "effect/Schema";
+import { HttpClient, HttpClientResponse } from "effect/http";
+import * as HttpApi from "effect/http-api/HttpApi";
+import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
+import * as HttpRouter from "effect/http/HttpRouter";
+import * as HttpServer from "effect/http/HttpServer";
+import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as FileSystem from "effect/FileSystem";
+import type * as NetAddress from "effect/net/NetAddress";
+
+import * as ServerConfig from "../config.ts";
+import * as ServerSettings from "../serverSettings.ts";
+import * as CloudSpeech from "../speech/CloudSpeech.ts";
+import * as OrbSubagentService from "./OrbSubagentService.ts";
+import * as RealtimeVoiceConversationStore from "./RealtimeVoiceConversationStore.ts";
+import * as RealtimeVoiceService from "./RealtimeVoiceService.ts";
+import * as RealtimeVoiceTools from "./RealtimeVoiceTools.ts";
+import {
+  ORB_SUBAGENT_CLIENT_TOOLS,
+  ORB_SUBAGENT_SERVER_TOOLS,
+  REALTIME_VOICE_TOOLS,
+} from "./RealtimeVoiceToolDefinitions.ts";
+import { realtimeVoiceHttpApiLayer } from "./http.ts";
+
+const decodeSessionId = Schema.decodeUnknownSync(AuthSessionId);
+
+const principal = (...scopes: AuthEnvironmentScope[]) =>
+  Layer.succeed(EnvironmentAuthenticatedAuth, (effect) =>
+    effect.pipe(
+      Effect.provideService(EnvironmentAuthenticatedPrincipal, {
+        sessionId: decodeSessionId("realtime-voice-test"),
+        subject: "test",
+        method: "bearer-access-token",
+        scopes: new Set(scopes),
+      }),
+    ),
+  );
+
+const defaultSettingsLayer = Layer.mock(ServerSettings.ServerSettingsService)({
+  getSettings: Effect.succeed(DEFAULT_SERVER_SETTINGS),
+});
+
+const emptyResolverLayer = Layer.mock(SecretResolver.SecretResolver)({
+  invalidate: () => Effect.void,
+});
+
+const emptyConversationStoreLayer = Layer.mock(
+  RealtimeVoiceConversationStore.RealtimeVoiceConversationStore,
+)({
+  getSnapshot: () =>
+    Effect.succeed({
+      summary: "",
+      compactedUpToSeq: 0,
+      compactedAt: null,
+      totalMessages: 0,
+      messages: [],
+    }),
+  append: () => Effect.void,
+  buildPromptMemory: () => Effect.succeed(""),
+  search: () => Effect.succeed([]),
+  compactIfNeeded: () => Effect.succeed(false),
+});
+
+effectIt.effect("brokers WebRTC SDP offer to OpenAI Realtime calls endpoint", () =>
+  Effect.gen(function* () {
+    let seenAuth = "";
+    let seenUrl = "";
+    let seenSdpField: unknown = null;
+    let seenSessionField: unknown = null;
+    const fakeHttp = Layer.succeed(
+      HttpClient.HttpClient,
+      HttpClient.make((request) =>
+        Effect.sync(() => {
+          seenUrl = request.url;
+          seenAuth = request.headers.authorization ?? "";
+          if (request.body._tag === "FormData") {
+            seenSdpField = request.body.formData.get("sdp");
+            seenSessionField = request.body.formData.get("session");
+          }
+          return HttpClientResponse.fromWeb(
+            request,
+            new Response("v=0\r\na=answer-sdp\r\n", {
+              status: 201,
+              headers: { "content-type": "application/sdp" },
+            }),
+          );
+        }),
+      ),
+    );
+    const fakeCloud = Layer.mock(CloudSpeech.CloudSpeech)({
+      resolveKey: () => Effect.succeed(Redacted.make("sk-test-realtime")),
+    });
+
+    const service = yield* RealtimeVoiceService.RealtimeVoiceService.pipe(
+      Effect.provide(
+        RealtimeVoiceService.layer.pipe(
+          Layer.provide(
+            Layer.mergeAll(
+              fakeHttp,
+              fakeCloud,
+              defaultSettingsLayer,
+              emptyResolverLayer,
+              emptyConversationStoreLayer,
+            ),
+          ),
+        ),
+      ),
+    );
+
+    const result = yield* service.createSession({
+      provider: "openai",
+      sdp: "v=0\r\na=offer-sdp\r\n",
+      model: "gpt-realtime",
+      voice: "marin",
+      speechRate: 1.3,
+      uiContext: "Route: /",
+    });
+    expect(seenUrl).toBe("https://api.openai.com/v1/realtime/calls");
+    expect(seenAuth).toBe("Bearer sk-test-realtime");
+    expect(typeof seenSdpField).toBe("string");
+    expect(String(seenSdpField).endsWith("\r\n")).toBe(true);
+    expect(typeof seenSessionField).toBe("string");
+    const parsedSession = JSON.parse(String(seenSessionField)) as {
+      truncation?: { type?: string; retention_ratio?: number };
+      audio?: { output?: { voice?: string; speed?: number } };
+      tools?: Array<{ name: string }>;
+    };
+    expect(parsedSession.truncation).toEqual({ type: "retention_ratio", retention_ratio: 0.8 });
+    expect(parsedSession.audio?.output?.voice).toBe("marin");
+    expect(parsedSession.audio?.output?.speed).toBe(1.3);
+    expect(parsedSession.tools?.some((tool) => tool.name === "set_speaking_speed")).toBe(true);
+    expect(parsedSession.tools?.some((tool) => tool.name === "set_voice")).toBe(true);
+    expect(parsedSession.tools?.some((tool) => tool.name === "search_orb_history")).toBe(true);
+    expect(result.transport).toBe("webrtc");
+    if (result.transport === "webrtc") {
+      expect(result.answerSdp).toContain("a=answer-sdp");
+      expect(result.model).toBe("gpt-realtime");
+      expect(result.voice).toBe("marin");
+    }
+  }),
+);
+
+effectIt.effect("mints a constrained ephemeral token for Google Gemini 3.8 Live", () =>
+  Effect.gen(function* () {
+    let seenKey = "";
+    let seenUrl = "";
+    const fakeHttp = Layer.succeed(
+      HttpClient.HttpClient,
+      HttpClient.make((request) =>
+        Effect.sync(() => {
+          seenUrl = request.url;
+          seenKey = request.headers["x-goog-api-key"] ?? "";
+          return HttpClientResponse.fromWeb(
+            request,
+            new Response(JSON.stringify({ name: "auth_tokens/ephemeral-gemini-token" }), {
+              status: 200,
+              headers: { "content-type": "application/json" },
+            }),
+          );
+        }),
+      ),
+    );
+    const fakeCloud = Layer.mock(CloudSpeech.CloudSpeech)({});
+    const settingsWithGoogle = Layer.mock(ServerSettings.ServerSettingsService)({
+      getSettings: Effect.succeed({
+        ...DEFAULT_SERVER_SETTINGS,
+        realtimeVoiceCredentials: { google: "AIza-test-gemini-key" },
+      }),
+    });
+
+    const service = yield* RealtimeVoiceService.RealtimeVoiceService.pipe(
+      Effect.provide(
+        RealtimeVoiceService.layer.pipe(
+          Layer.provide(
+            Layer.mergeAll(
+              fakeHttp,
+              fakeCloud,
+              settingsWithGoogle,
+              emptyResolverLayer,
+              emptyConversationStoreLayer,
+            ),
+          ),
+        ),
+      ),
+    );
+
+    const result = yield* service.createSession({
+      provider: "google",
+      model: "gemini-3.8-live",
+      voice: "Puck",
+      speechRate: 1.3,
+      uiContext: "Route: /local/thread-1",
+    });
+    expect(seenUrl).toBe("https://generativelanguage.googleapis.com/v1alpha/auth_tokens");
+    expect(seenKey).toBe("AIza-test-gemini-key");
+    expect(result.transport).toBe("websocket");
+    if (result.transport === "websocket") {
+      expect(result.provider).toBe("google");
+      expect(result.model).toBe("gemini-3.8-live");
+      expect(result.voice).toBe("Puck");
+      expect(result.websocketUrl).toContain("BidiGenerateContentConstrained");
+      expect(result.websocketUrl).toContain("auth_tokens%2Fephemeral-gemini-token");
+      expect(result.setupPayloadJson).toContain("models/gemini-3.8-live");
+      expect(result.setupPayloadJson).toContain("point_to_element");
+      expect(result.setupPayloadJson).toContain("1.3x");
+      expect(result.setupPayloadJson).not.toContain("thinkingConfig");
+      const parsedSetup = JSON.parse(result.setupPayloadJson) as {
+        setup: {
+          contextWindowCompression?: { slidingWindow?: Record<string, unknown> };
+          tools: Array<{
+            functionDeclarations: Array<{
+              name: string;
+              parameters?: { type?: string; properties?: Record<string, { type?: string }> };
+            }>;
+          }>;
+        };
+      };
+      expect(parsedSetup.setup.contextWindowCompression).toEqual({ slidingWindow: {} });
+      const fnNames = new Set(
+        parsedSetup.setup.tools[0]?.functionDeclarations.map((fn) => fn.name) ?? [],
+      );
+      expect(fnNames.has("set_speaking_speed")).toBe(true);
+      expect(fnNames.has("set_voice")).toBe(true);
+      expect(fnNames.has("search_orb_history")).toBe(true);
+      const listProjects = parsedSetup.setup.tools[0]?.functionDeclarations.find(
+        (fn) => fn.name === "list_projects",
+      );
+      expect(listProjects).toBeDefined();
+      expect(listProjects?.parameters).toBeUndefined();
+      const getUiCtx = parsedSetup.setup.tools[0]?.functionDeclarations.find(
+        (fn) => fn.name === "get_ui_context",
+      );
+      expect(getUiCtx).toBeDefined();
+      expect(getUiCtx?.parameters?.type).toBe("OBJECT");
+      expect(getUiCtx?.parameters?.properties?.scope?.type).toBe("STRING");
+    }
+  }),
+);
+
+effectIt.effect("maps missing OpenAI and Google keys to RealtimeVoiceError(missing-key)", () =>
+  Effect.gen(function* () {
+    const fakeHttp = Layer.succeed(
+      HttpClient.HttpClient,
+      HttpClient.make(() => Effect.die("should not call HTTP")),
+    );
+    const fakeCloud = Layer.mock(CloudSpeech.CloudSpeech)({
+      resolveKey: () =>
+        Effect.fail(new CloudSpeechError({ provider: "openai", reason: "missing-key" })),
+    });
+    const service = yield* RealtimeVoiceService.RealtimeVoiceService.pipe(
+      Effect.provide(
+        RealtimeVoiceService.layer.pipe(
+          Layer.provide(
+            Layer.mergeAll(
+              fakeHttp,
+              fakeCloud,
+              defaultSettingsLayer,
+              emptyResolverLayer,
+              emptyConversationStoreLayer,
+            ),
+          ),
+        ),
+      ),
+    );
+
+    const openAiError = yield* Effect.flip(service.createSession({ sdp: "v=0\r\n" }));
+    expect(openAiError._tag).toBe("RealtimeVoiceError");
+    if (openAiError._tag === "RealtimeVoiceError") {
+      expect(openAiError.reason).toBe("missing-key");
+      expect(openAiError.provider).toBe("openai");
+    }
+
+    const googleError = yield* Effect.flip(
+      service.createSession({ provider: "google", model: "gemini-3.8-live" }),
+    );
+    expect(googleError._tag).toBe("RealtimeVoiceError");
+    if (googleError._tag === "RealtimeVoiceError") {
+      expect(googleError.reason).toBe("missing-key");
+      expect(googleError.provider).toBe("google");
+      expect(googleError.message).toContain("Google AI (Gemini)");
+    }
+  }),
+);
+
+effectIt.live("enforces per-tool auth scopes on HTTP tool execution", () =>
+  Effect.gen(function* () {
+    const routes = HttpApiBuilder.layer(
+      HttpApi.make("environment").add(EnvironmentRealtimeVoiceHttpApi),
+    ).pipe(
+      Layer.provide(realtimeVoiceHttpApiLayer),
+      Layer.provide(principal(AuthOrchestrationReadScope)),
+      Layer.provide(
+        Layer.mock(RealtimeVoiceService.RealtimeVoiceService)({
+          configuredKeys: Effect.succeed({ openai: true, google: false }),
+          setGoogleKey: () => Effect.void,
+          createSession: () =>
+            Effect.succeed({
+              transport: "webrtc" as const,
+              provider: "openai" as const,
+              answerSdp: "v=0",
+              model: "gpt-realtime" as const,
+              voice: "marin" as const,
+            }),
+        }),
+      ),
+      Layer.provide(
+        Layer.succeed(RealtimeVoiceTools.RealtimeVoiceTools, {
+          execute: (input) =>
+            Effect.succeed({ ok: true, outputJson: JSON.stringify({ echoed: input.name }) }),
+        }),
+      ),
+      Layer.provide(emptyConversationStoreLayer),
+      Layer.provide(
+        Layer.mock(OrbSubagentService.OrbSubagentService)({
+          startSubagent: () => Effect.die("unused"),
+          cancelSubagent: () => Effect.succeed({ cancelledRunIds: [] }),
+          getStatus: () =>
+            Effect.succeed({
+              state: "idle" as const,
+              activeRun: null,
+              lastRun: null,
+              turnCount: 0,
+              queuedCount: 0,
+              providerName: null,
+              model: null,
+            }),
+          pollEvents: () => Effect.succeed({ latestSeq: 0, activeRuns: [], events: [] }),
+          respondClientTool: () => Effect.void,
+          invokeClientTool: () => Effect.succeed({ ok: true, outputJson: "{}" }),
+        }),
+      ),
+    );
+
+    yield* Effect.gen(function* () {
+      yield* Layer.build(HttpRouter.serve(routes, { disableLogger: true, disableListenLog: true }));
+      const server = yield* HttpServer.HttpServer;
+      const address = server.address as NetAddress.InetAddress;
+      const host = address._tag === "InetAddressV6" ? "[::1]" : "127.0.0.1";
+      const base = `http://${host}:${address.port}`;
+
+      // Allowed with orchestration:read
+      const okRes = yield* Effect.promise(() =>
+        fetch(`${base}/api/voice/realtime/tool`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ name: "list_projects", argumentsJson: "{}" }),
+        }),
+      );
+      expect(okRes.status).toBe(200);
+      expect(yield* Effect.promise(() => okRes.json())).toEqual({
+        ok: true,
+        outputJson: JSON.stringify({ echoed: "list_projects" }),
+      });
+
+      // Direct read_thread redirects Orb to delegate_orb_subagent
+      const redirectRes = yield* Effect.promise(() =>
+        fetch(`${base}/api/voice/realtime/tool`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ name: "read_thread", argumentsJson: '{"threadId":"t-1"}' }),
+        }),
+      );
+      expect(redirectRes.status).toBe(200);
+      const redirectBody = (yield* Effect.promise(() => redirectRes.json())) as {
+        ok: boolean;
+        outputJson: string;
+      };
+      expect(redirectBody.ok).toBe(false);
+      expect(redirectBody.outputJson).toContain("send_to_mini_orb");
+
+      // Rejected without terminal:operate
+      const deniedRes = yield* Effect.promise(() =>
+        fetch(`${base}/api/voice/realtime/tool`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ name: "run_command", argumentsJson: '{"command":"ls"}' }),
+        }),
+      );
+      expect(deniedRes.status).toBe(403);
+
+      // Rejected for unknown tool name
+      const unknownRes = yield* Effect.promise(() =>
+        fetch(`${base}/api/voice/realtime/tool`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ name: "not_a_real_tool", argumentsJson: "{}" }),
+        }),
+      );
+      expect(unknownRes.status).toBe(400);
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(Layer.mergeAll(NodeHttpServer.layerTest, NodeServices.layer)),
+    );
+
+    expect(RealtimeVoiceTools.requiredScopeForRealtimeTool("list_files")).toBe(
+      AuthFilesystemReadScope,
+    );
+    expect(RealtimeVoiceTools.requiredScopeForRealtimeTool("create_thread")).toBe(
+      AuthOrchestrationOperateScope,
+    );
+    expect(RealtimeVoiceTools.requiredScopeForRealtimeTool("run_command")).toBe(
+      AuthTerminalOperateScope,
+    );
+    expect(RealtimeVoiceTools.requiredScopeForRealtimeTool("search_orb_history")).toBe(
+      AuthOrchestrationReadScope,
+    );
+  }),
+);
+
+effectIt.live(
+  "persists a single permanent Orb conversation, compacts older turns, and supports deep search",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const tempDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-orb-convo-" });
+      const fakeServerConfig = ServerConfig.layerTest(tempDir, tempDir);
+      let summaryRequests = 0;
+      const fakeHttp = Layer.succeed(
+        HttpClient.HttpClient,
+        HttpClient.make((request) =>
+          Effect.sync(() => {
+            summaryRequests += 1;
+            return HttpClientResponse.fromWeb(
+              request,
+              new Response(
+                JSON.stringify({
+                  candidates: [
+                    {
+                      content: {
+                        parts: [
+                          {
+                            text: "- User prefers concise answers and named the wormhole project DeepSpace.\n- Decided to keep Orb in one permanent conversation.",
+                          },
+                        ],
+                      },
+                    },
+                  ],
+                }),
+                {
+                  status: 200,
+                  headers: { "content-type": "application/json" },
+                },
+              ),
+            );
+          }),
+        ),
+      );
+      const fakeCloud = Layer.mock(CloudSpeech.CloudSpeech)({
+        resolveKey: () =>
+          Effect.fail(new CloudSpeechError({ provider: "openai", reason: "missing-key" })),
+      });
+      const settingsWithGoogle = Layer.mock(ServerSettings.ServerSettingsService)({
+        getSettings: Effect.succeed({
+          ...DEFAULT_SERVER_SETTINGS,
+          realtimeVoiceCredentials: { google: "AIza-test-compact-key" },
+        }),
+      });
+
+      const makeStoreLayer = () =>
+        RealtimeVoiceConversationStore.layer.pipe(
+          Layer.provide(
+            Layer.mergeAll(
+              fakeServerConfig,
+              fakeHttp,
+              fakeCloud,
+              settingsWithGoogle,
+              emptyResolverLayer,
+            ),
+          ),
+        );
+
+      // 1. Append 22 turns and verify upsert idempotency + compaction
+      yield* Effect.gen(function* () {
+        const store = yield* RealtimeVoiceConversationStore.RealtimeVoiceConversationStore;
+        const baseEpochMs = 1_764_620_000_000;
+        const entries = Array.from({ length: 22 }, (_, index) => ({
+          id: `turn-${index + 1}`,
+          role: (index % 2 === 0 ? "user" : "assistant") as "user" | "assistant",
+          text:
+            index === 0
+              ? "Remember that our wormhole codename is DeepSpaceNine."
+              : `Message number ${index + 1} in Orb's forever conversation.`,
+          createdAt: baseEpochMs + index * 1000,
+          provider: "google" as const,
+        }));
+        yield* store.append(entries);
+        // Upsert existing turn-1 should update in place, not duplicate
+        yield* store.append([
+          {
+            id: "turn-1",
+            role: "user",
+            text: "Remember that our wormhole codename is DeepSpaceNine forever.",
+            createdAt: baseEpochMs,
+            provider: "google",
+          },
+        ]);
+
+        const compacted = yield* store.compactIfNeeded(true);
+        expect(compacted || summaryRequests > 0).toBe(true);
+
+        const snapshot = yield* store.getSnapshot();
+        expect(snapshot.totalMessages).toBe(22);
+        expect(snapshot.compactedUpToSeq).toBe(14);
+        expect(snapshot.summary).toContain("DeepSpace");
+      }).pipe(Effect.provide(makeStoreLayer()));
+
+      // 2. Reload from disk in a fresh store instance and verify memory + deep search
+      yield* Effect.gen(function* () {
+        const reloaded = yield* RealtimeVoiceConversationStore.RealtimeVoiceConversationStore;
+        const snapshot = yield* reloaded.getSnapshot();
+        expect(snapshot.totalMessages).toBe(22);
+        expect(snapshot.compactedUpToSeq).toBe(14);
+
+        const promptMemory = yield* reloaded.buildPromptMemory();
+        expect(promptMemory).toContain("Compacted Long-Term Memory");
+        expect(promptMemory).toContain("DeepSpace");
+        expect(promptMemory).toContain("Message number 22");
+
+        const searchMatches = yield* reloaded.search("DeepSpaceNine");
+        expect(searchMatches.length).toBe(1);
+        expect(searchMatches[0]?.id).toBe("turn-1");
+      }).pipe(Effect.provide(makeStoreLayer()));
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+effectIt.effect("moves advanced creative and code tools from Orb to the Orb subagent toolkit", () =>
+  Effect.sync(() => {
+    const directNames = new Set(REALTIME_VOICE_TOOLS.map((t) => t.name));
+    const subagentNames = new Set(ORB_SUBAGENT_CLIENT_TOOLS.map((t) => t.name));
+    const subagentServerNames = new Set(ORB_SUBAGENT_SERVER_TOOLS.map((t) => t.name));
+
+    expect(directNames.has("send_to_mini_orb")).toBe(true);
+    expect(directNames.has("get_mini_orb_status")).toBe(true);
+    expect(directNames.has("interrupt_mini_orb")).toBe(true);
+    expect(directNames.has("reset_mini_orb")).toBe(true);
+    expect(directNames.has("file_system_issue")).toBe(true);
+    expect(directNames.has("list_system_issues")).toBe(true);
+    expect(directNames.has("show_visual")).toBe(false);
+    expect(directNames.has("draw_on_screen")).toBe(false);
+    expect(directNames.has("express_orb")).toBe(false);
+    expect(directNames.has("whistle_orb")).toBe(false);
+    expect(directNames.has("run_command")).toBe(false);
+
+    expect(subagentNames.has("show_visual")).toBe(true);
+    expect(subagentNames.has("draw_on_screen")).toBe(true);
+    expect(subagentNames.has("preview_drawing")).toBe(true);
+    expect(subagentNames.has("express_orb")).toBe(true);
+    expect(subagentNames.has("whistle_orb")).toBe(true);
+    expect(subagentNames.has("get_ui_context")).toBe(true);
+
+    expect(subagentServerNames.has("list_projects")).toBe(true);
+    expect(subagentServerNames.has("list_threads")).toBe(true);
+    expect(subagentServerNames.has("read_thread")).toBe(true);
+    expect(subagentServerNames.has("search_orb_history")).toBe(true);
+    expect(subagentServerNames.has("file_system_issue")).toBe(true);
+    expect(subagentServerNames.has("list_system_issues")).toBe(true);
+  }),
+);
+
+effectIt.effect(
+  "defaults Orb subagent selection to Claude when available and respects overrides",
+  () =>
+    Effect.sync(() => {
+      const mkProvider = (driver: string, instanceId: string, models: ReadonlyArray<string>) =>
+        ({
+          driver,
+          instanceId,
+          displayName: driver,
+          enabled: true,
+          status: "ready",
+          installed: true,
+          models: models.map((slug) => ({ slug, name: slug })),
+        }) as unknown as import("@t3tools/contracts").ServerProvider;
+
+      const codex = mkProvider("codex", "codex", ["gpt-6-astra", "gpt-5.4"]);
+      const claude = mkProvider("claudeAgent", "claudeAgent", [
+        "claude-haiku-5-5",
+        "claude-sonnet-4-6",
+        "claude-opus-5-5",
+      ]);
+
+      const autoWithClaude = OrbSubagentService.resolveOrbSubagentSelection([codex, claude], null);
+      expect(autoWithClaude?.provider.driver).toBe("claudeAgent");
+      expect(autoWithClaude?.selection.model).toBe("claude-sonnet-4-6");
+
+      const autoWithoutClaude = OrbSubagentService.resolveOrbSubagentSelection([codex], null);
+      expect(autoWithoutClaude?.provider.driver).toBe("codex");
+      expect(autoWithoutClaude?.selection.model).toBe("gpt-6-astra");
+
+      const autoCandidates = OrbSubagentService.resolveOrbSubagentCandidates([codex, claude], null);
+      expect(autoCandidates.map((c) => `${c.provider.driver}:${c.selection.model}`)).toEqual([
+        "claudeAgent:claude-sonnet-4-6",
+        "claudeAgent:claude-opus-5-5",
+        "codex:gpt-6-astra",
+      ]);
+
+      const explicitCodex = OrbSubagentService.resolveOrbSubagentCandidates([codex, claude], {
+        instanceId: codex.instanceId,
+        model: "gpt-5.4",
+      });
+      expect(explicitCodex.map((c) => `${c.provider.driver}:${c.selection.model}`)).toEqual([
+        "codex:gpt-5.4",
+      ]);
+    }),
+);

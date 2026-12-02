@@ -135,3 +135,55 @@ export const runningThreadKeepAliveAtom = createRunningThreadKeepAliveAtom({
   threadsAtom: environmentThreadShells.environmentThreadsAtom,
   stateAtom: environmentThreads.stateAtom,
 });
+
+export function isThreadStatusRunning(status: string): boolean {
+  return isRunning(status);
+}
+
+/** Reactive map of live thread shells across all enabled environments (keyed by threadId). */
+export const liveThreadStatusSnapshotAtom = Atom.make((get) => {
+  const catalog = get(environmentCatalog.catalogValueAtom);
+  const envIds = enabledEnvironmentIds(catalog);
+  const runningSubagentChildIds = new Set<string>();
+  const statusByThreadId = new Map<
+    string,
+    {
+      readonly environmentId: EnvironmentId;
+      readonly threadId: ThreadId;
+      readonly title: string;
+      readonly status: string;
+      readonly isSubagent: boolean;
+    }
+  >();
+
+  let providerSubagentTasks = 0;
+
+  for (const environmentId of envIds) {
+    const threads = get(environmentThreadShells.environmentThreadsAtom(environmentId));
+    for (const thread of threads) {
+      const isSubagent = thread.lineage.relationshipToParent === "subagent";
+      statusByThreadId.set(thread.id, {
+        environmentId,
+        threadId: thread.id,
+        title: thread.title,
+        status: thread.status,
+        isSubagent,
+      });
+      if (isSubagent && isRunning(thread.status)) {
+        runningSubagentChildIds.add(thread.id);
+      }
+    }
+    for (const thread of threads) {
+      for (const task of thread.pendingBackgroundTasks ?? []) {
+        if (task.kind !== "subagent") continue;
+        if (task.childThreadId && runningSubagentChildIds.has(task.childThreadId)) continue;
+        providerSubagentTasks += 1;
+      }
+    }
+  }
+
+  return {
+    activeSubagentCount: runningSubagentChildIds.size + providerSubagentTasks,
+    statusByThreadId,
+  };
+}).pipe(Atom.withLabel("web-live-thread-status-snapshot"));

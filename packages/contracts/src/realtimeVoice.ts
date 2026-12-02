@@ -1,0 +1,422 @@
+import * as Schema from "effect/Schema";
+
+import { ProjectId, ThreadId, TrimmedNonEmptyString } from "./baseSchemas.ts";
+import { ModelSelection } from "./modelSelection.ts";
+
+export const REALTIME_VOICE_PROVIDERS = ["openai", "google"] as const;
+export const RealtimeVoiceProvider = Schema.Literals(REALTIME_VOICE_PROVIDERS);
+export type RealtimeVoiceProvider = typeof RealtimeVoiceProvider.Type;
+export const DEFAULT_REALTIME_VOICE_PROVIDER: RealtimeVoiceProvider = "openai";
+
+export const REALTIME_VOICE_PROVIDER_LABELS: Record<RealtimeVoiceProvider, string> = {
+  openai: "OpenAI Realtime",
+  google: "Google Gemini Live",
+};
+
+const OPENAI_REALTIME_VOICE_MODELS = [
+  "gpt-realtime",
+  "gpt-realtime-2.1",
+  "gpt-realtime-2.1-mini",
+  "gpt-realtime-1.5",
+] as const;
+
+const GOOGLE_REALTIME_VOICE_MODELS = [
+  "gemini-3.8-live",
+  "gemini-3.1-flash-live-preview",
+  "gemini-2.5-flash-native-audio-preview-12-2025",
+] as const;
+
+const REALTIME_VOICE_MODELS = [
+  ...OPENAI_REALTIME_VOICE_MODELS,
+  ...GOOGLE_REALTIME_VOICE_MODELS,
+] as const;
+
+export const RealtimeVoiceModel = Schema.Literals(REALTIME_VOICE_MODELS);
+export type RealtimeVoiceModel = typeof RealtimeVoiceModel.Type;
+export const DEFAULT_REALTIME_VOICE_MODEL: RealtimeVoiceModel = "gpt-realtime";
+const DEFAULT_GOOGLE_REALTIME_VOICE_MODEL: RealtimeVoiceModel = "gemini-3.8-live";
+
+const OPENAI_REALTIME_VOICE_NAMES = [
+  "marin",
+  "cedar",
+  "alloy",
+  "ash",
+  "ballad",
+  "coral",
+  "echo",
+  "sage",
+  "shimmer",
+  "verse",
+] as const;
+
+const GOOGLE_REALTIME_VOICE_NAMES = [
+  "Puck",
+  "Charon",
+  "Kore",
+  "Fenrir",
+  "Aoede",
+  "Leda",
+  "Orus",
+  "Zephyr",
+] as const;
+
+const REALTIME_VOICE_NAMES = [
+  ...OPENAI_REALTIME_VOICE_NAMES,
+  ...GOOGLE_REALTIME_VOICE_NAMES,
+] as const;
+
+export const RealtimeVoiceName = Schema.Literals(REALTIME_VOICE_NAMES);
+export type RealtimeVoiceName = typeof RealtimeVoiceName.Type;
+export const DEFAULT_REALTIME_VOICE_NAME: RealtimeVoiceName = "marin";
+const DEFAULT_GOOGLE_REALTIME_VOICE_NAME: RealtimeVoiceName = "Puck";
+
+export const DEFAULT_REALTIME_VOICE_SPEECH_RATE = 1;
+const MIN_REALTIME_VOICE_SPEECH_RATE = 0.7;
+const MAX_REALTIME_VOICE_SPEECH_RATE = 1.5;
+export const REALTIME_VOICE_SPEECH_RATE_PRESETS = [0.75, 0.85, 1, 1.15, 1.25, 1.4, 1.5] as const;
+
+export function clampRealtimeVoiceSpeechRate(rate: number | undefined): number {
+  if (typeof rate !== "number" || !Number.isFinite(rate)) {
+    return DEFAULT_REALTIME_VOICE_SPEECH_RATE;
+  }
+  const clamped = Math.min(
+    MAX_REALTIME_VOICE_SPEECH_RATE,
+    Math.max(MIN_REALTIME_VOICE_SPEECH_RATE, rate),
+  );
+  return Math.round(clamped * 100) / 100;
+}
+
+export const REALTIME_VOICE_MODEL_LABELS: Record<RealtimeVoiceModel, string> = {
+  "gpt-realtime": "GPT Realtime",
+  "gpt-realtime-2.1": "GPT Realtime 2.1",
+  "gpt-realtime-2.1-mini": "GPT Realtime 2.1 Mini",
+  "gpt-realtime-1.5": "GPT Realtime 1.5",
+  "gemini-3.8-live": "Gemini 3.8 Live",
+  "gemini-3.1-flash-live-preview": "Gemini 3.1 Flash Live",
+  "gemini-2.5-flash-native-audio-preview-12-2025": "Gemini 2.5 Flash Native Audio",
+};
+
+export const REALTIME_VOICE_NAME_LABELS: Record<RealtimeVoiceName, string> = {
+  marin: "Marin",
+  cedar: "Cedar",
+  alloy: "Alloy",
+  ash: "Ash",
+  ballad: "Ballad",
+  coral: "Coral",
+  echo: "Echo",
+  sage: "Sage",
+  shimmer: "Shimmer",
+  verse: "Verse",
+  Puck: "Puck",
+  Charon: "Charon",
+  Kore: "Kore",
+  Fenrir: "Fenrir",
+  Aoede: "Aoede",
+  Leda: "Leda",
+  Orus: "Orus",
+  Zephyr: "Zephyr",
+};
+
+const googleModelSet = new Set<string>(GOOGLE_REALTIME_VOICE_MODELS);
+const googleVoiceSet = new Set<string>(GOOGLE_REALTIME_VOICE_NAMES);
+
+export function realtimeVoiceProviderForModel(model: RealtimeVoiceModel): RealtimeVoiceProvider {
+  return googleModelSet.has(model) ? "google" : "openai";
+}
+
+export function realtimeVoiceModelsForProvider(
+  provider: RealtimeVoiceProvider,
+): ReadonlyArray<RealtimeVoiceModel> {
+  return provider === "google" ? GOOGLE_REALTIME_VOICE_MODELS : OPENAI_REALTIME_VOICE_MODELS;
+}
+
+export function realtimeVoiceNamesForProvider(
+  provider: RealtimeVoiceProvider,
+): ReadonlyArray<RealtimeVoiceName> {
+  return provider === "google" ? GOOGLE_REALTIME_VOICE_NAMES : OPENAI_REALTIME_VOICE_NAMES;
+}
+
+export function normalizeRealtimeVoiceModel(
+  provider: RealtimeVoiceProvider,
+  model?: RealtimeVoiceModel,
+): RealtimeVoiceModel {
+  if (model && realtimeVoiceProviderForModel(model) === provider) return model;
+  return provider === "google" ? DEFAULT_GOOGLE_REALTIME_VOICE_MODEL : DEFAULT_REALTIME_VOICE_MODEL;
+}
+
+export function normalizeRealtimeVoiceName(
+  provider: RealtimeVoiceProvider,
+  voice?: RealtimeVoiceName,
+): RealtimeVoiceName {
+  if (voice) {
+    const isGoogleVoice = googleVoiceSet.has(voice);
+    if ((provider === "google" && isGoogleVoice) || (provider === "openai" && !isGoogleVoice)) {
+      return voice;
+    }
+  }
+  return provider === "google" ? DEFAULT_GOOGLE_REALTIME_VOICE_NAME : DEFAULT_REALTIME_VOICE_NAME;
+}
+
+export const RealtimeVoiceKeys = Schema.Struct({
+  openai: Schema.Boolean,
+  google: Schema.Boolean,
+});
+export type RealtimeVoiceKeys = typeof RealtimeVoiceKeys.Type;
+
+export const RealtimeVoiceSessionRequest = Schema.Struct({
+  provider: Schema.optionalKey(RealtimeVoiceProvider),
+  sdp: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200_000))),
+  model: Schema.optionalKey(RealtimeVoiceModel),
+  voice: Schema.optionalKey(RealtimeVoiceName),
+  speechRate: Schema.optionalKey(Schema.Number),
+  uiContext: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(16_000))),
+});
+export type RealtimeVoiceSessionRequest = typeof RealtimeVoiceSessionRequest.Type;
+
+export const RealtimeVoiceWebRtcSessionResult = Schema.Struct({
+  transport: Schema.Literal("webrtc"),
+  provider: Schema.Literal("openai"),
+  answerSdp: Schema.String,
+  model: RealtimeVoiceModel,
+  voice: RealtimeVoiceName,
+});
+
+export const RealtimeVoiceWebSocketSessionResult = Schema.Struct({
+  transport: Schema.Literal("websocket"),
+  provider: Schema.Literal("google"),
+  websocketUrl: Schema.String,
+  setupPayloadJson: Schema.String,
+  model: RealtimeVoiceModel,
+  voice: RealtimeVoiceName,
+});
+
+export const RealtimeVoiceSessionResult = Schema.Union([
+  RealtimeVoiceWebRtcSessionResult,
+  RealtimeVoiceWebSocketSessionResult,
+]);
+export type RealtimeVoiceSessionResult = typeof RealtimeVoiceSessionResult.Type;
+
+export const RealtimeVoiceToolRequest = Schema.Struct({
+  name: TrimmedNonEmptyString.check(Schema.isMaxLength(120)),
+  argumentsJson: Schema.String.check(Schema.isMaxLength(120_000)),
+  projectId: Schema.optionalKey(ProjectId),
+  threadId: Schema.optionalKey(ThreadId),
+});
+export type RealtimeVoiceToolRequest = typeof RealtimeVoiceToolRequest.Type;
+
+export const RealtimeVoiceToolResult = Schema.Struct({
+  ok: Schema.Boolean,
+  outputJson: Schema.String,
+});
+export type RealtimeVoiceToolResult = typeof RealtimeVoiceToolResult.Type;
+
+export const RealtimeVoiceLogEventRequest = Schema.Struct({
+  level: Schema.Literals(["info", "warn", "error"]),
+  event: TrimmedNonEmptyString,
+  detail: Schema.optionalKey(Schema.String),
+});
+export type RealtimeVoiceLogEventRequest = typeof RealtimeVoiceLogEventRequest.Type;
+
+export const RealtimeVoiceConversationRole = Schema.Literals(["user", "assistant", "tool"]);
+
+export const RealtimeVoiceConversationMessage = Schema.Struct({
+  seq: Schema.Int,
+  id: Schema.String,
+  role: RealtimeVoiceConversationRole,
+  text: Schema.String,
+  toolName: Schema.optionalKey(Schema.String),
+  toolSummary: Schema.optionalKey(Schema.String),
+  toolStatus: Schema.optionalKey(Schema.Literals(["done", "error"])),
+  createdAt: Schema.Number,
+  provider: Schema.optionalKey(RealtimeVoiceProvider),
+});
+export type RealtimeVoiceConversationMessage = typeof RealtimeVoiceConversationMessage.Type;
+
+export const RealtimeVoiceConversationSnapshot = Schema.Struct({
+  summary: Schema.String,
+  compactedUpToSeq: Schema.Int,
+  compactedAt: Schema.NullOr(Schema.String),
+  totalMessages: Schema.Int,
+  messages: Schema.Array(RealtimeVoiceConversationMessage),
+});
+export type RealtimeVoiceConversationSnapshot = typeof RealtimeVoiceConversationSnapshot.Type;
+
+export const RealtimeVoiceConversationAppendEntry = Schema.Struct({
+  id: TrimmedNonEmptyString.check(Schema.isMaxLength(200)),
+  role: RealtimeVoiceConversationRole,
+  text: Schema.String.check(Schema.isMaxLength(20_000)),
+  toolName: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(120))),
+  toolSummary: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(400))),
+  toolStatus: Schema.optionalKey(Schema.Literals(["done", "error"])),
+  createdAt: Schema.Number,
+  provider: Schema.optionalKey(RealtimeVoiceProvider),
+});
+export type RealtimeVoiceConversationAppendEntry = typeof RealtimeVoiceConversationAppendEntry.Type;
+
+export const RealtimeVoiceConversationAppendRequest = Schema.Struct({
+  entries: Schema.Array(RealtimeVoiceConversationAppendEntry).check(
+    Schema.isMinLength(1),
+    Schema.isMaxLength(64),
+  ),
+});
+export type RealtimeVoiceConversationAppendRequest =
+  typeof RealtimeVoiceConversationAppendRequest.Type;
+
+export const RealtimeVoiceErrorReason = Schema.Literals([
+  "missing-key",
+  "unreadable-key",
+  "rejected-key",
+  "rate-limit",
+  "model-unavailable",
+  "invalid-sdp",
+  "unavailable",
+  "tool-failed",
+]);
+export type RealtimeVoiceErrorReason = typeof RealtimeVoiceErrorReason.Type;
+
+export class RealtimeVoiceError extends Schema.TaggedError<RealtimeVoiceError>()(
+  "RealtimeVoiceError",
+  {
+    provider: Schema.optionalKey(RealtimeVoiceProvider),
+    reason: RealtimeVoiceErrorReason,
+  },
+  { httpApiStatus: 422 },
+) {
+  override get message() {
+    const providerName = this.provider === "google" ? "Google AI (Gemini)" : "OpenAI";
+    switch (this.reason) {
+      case "missing-key":
+        return `Add your ${providerName} API key in Settings → Voice to start a Live Voice call.`;
+      case "unreadable-key":
+        return `Couldn’t read the ${providerName} API key. Unlock the vault on this environment or update the key in Settings → Voice.`;
+      case "rejected-key":
+        return `${providerName} rejected this API key for Live Voice. Check its permissions and billing in Settings → Voice.`;
+      case "rate-limit":
+        return `${providerName} Live Voice reached a usage limit. Check your account quota or try again shortly.`;
+      case "model-unavailable":
+        return `The selected Live Voice model isn’t available on your ${providerName} account. Choose another model in Settings → Voice.`;
+      case "invalid-sdp":
+        return "The browser WebRTC offer was rejected. Try starting the call again.";
+      case "unavailable":
+        return `${providerName} Live Voice couldn’t connect right now. Try again shortly.`;
+      case "tool-failed":
+        return "The workspace tool could not complete that request.";
+    }
+  }
+}
+
+export const isRealtimeVoiceError = Schema.is(RealtimeVoiceError);
+
+export const OrbSubagentRunStatus = Schema.Literals([
+  "running",
+  "completed",
+  "failed",
+  "cancelled",
+]);
+export type OrbSubagentRunStatus = typeof OrbSubagentRunStatus.Type;
+
+export const OrbSubagentRunSnapshot = Schema.Struct({
+  runId: Schema.String,
+  label: Schema.String,
+  instanceId: Schema.String,
+  driver: Schema.String,
+  providerName: Schema.String,
+  model: Schema.String,
+  status: OrbSubagentRunStatus,
+  statusText: Schema.String,
+  summary: Schema.optionalKey(Schema.String),
+  error: Schema.optionalKey(Schema.String),
+  startedAt: Schema.Number,
+  finishedAt: Schema.optionalKey(Schema.Number),
+});
+export type OrbSubagentRunSnapshot = typeof OrbSubagentRunSnapshot.Type;
+
+export const OrbSubagentStartRequest = Schema.Struct({
+  clientId: TrimmedNonEmptyString.check(Schema.isMaxLength(120)),
+  task: TrimmedNonEmptyString.check(Schema.isMaxLength(16_000)),
+  label: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(160))),
+  interrupt: Schema.optionalKey(Schema.Boolean),
+  modelSelection: Schema.optionalKey(Schema.NullOr(ModelSelection)),
+  workspaceCwd: Schema.optionalKey(Schema.NullOr(Schema.String.check(Schema.isMaxLength(2000)))),
+  uiContext: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(16_000))),
+});
+export type OrbSubagentStartRequest = typeof OrbSubagentStartRequest.Type;
+
+export const OrbSubagentStartResult = Schema.Struct({
+  run: OrbSubagentRunSnapshot,
+  queued: Schema.optionalKey(Schema.Boolean),
+});
+export type OrbSubagentStartResult = typeof OrbSubagentStartResult.Type;
+
+export const OrbSubagentCancelRequest = Schema.Struct({
+  runId: Schema.optionalKey(TrimmedNonEmptyString.check(Schema.isMaxLength(120))),
+  reset: Schema.optionalKey(Schema.Boolean),
+});
+export type OrbSubagentCancelRequest = typeof OrbSubagentCancelRequest.Type;
+
+export const OrbSubagentCancelResult = Schema.Struct({
+  cancelledRunIds: Schema.Array(Schema.String),
+  reset: Schema.optionalKey(Schema.Boolean),
+});
+export type OrbSubagentCancelResult = typeof OrbSubagentCancelResult.Type;
+
+export const OrbSubagentStatusResult = Schema.Struct({
+  state: Schema.Literals(["idle", "running"]),
+  activeRun: Schema.NullOr(OrbSubagentRunSnapshot),
+  lastRun: Schema.NullOr(OrbSubagentRunSnapshot),
+  turnCount: Schema.Int,
+  queuedCount: Schema.Int,
+  providerName: Schema.NullOr(Schema.String),
+  model: Schema.NullOr(Schema.String),
+});
+export type OrbSubagentStatusResult = typeof OrbSubagentStatusResult.Type;
+
+export const OrbClientToolResponseRequest = Schema.Struct({
+  requestId: TrimmedNonEmptyString.check(Schema.isMaxLength(120)),
+  ok: Schema.Boolean,
+  outputJson: Schema.String.check(Schema.isMaxLength(500_000)),
+  previewImageDataUrl: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(4_000_000))),
+});
+export type OrbClientToolResponseRequest = typeof OrbClientToolResponseRequest.Type;
+
+export const OrbSubagentPollRequest = Schema.Struct({
+  clientId: TrimmedNonEmptyString.check(Schema.isMaxLength(120)),
+  afterSeq: Schema.optionalKey(Schema.Int),
+  waitMs: Schema.optionalKey(Schema.Int),
+});
+export type OrbSubagentPollRequest = typeof OrbSubagentPollRequest.Type;
+
+export const OrbSubagentEvent = Schema.Union([
+  Schema.Struct({
+    seq: Schema.Int,
+    type: Schema.Literal("subagent.started"),
+    run: OrbSubagentRunSnapshot,
+  }),
+  Schema.Struct({
+    seq: Schema.Int,
+    type: Schema.Literal("subagent.status"),
+    runId: Schema.String,
+    statusText: Schema.String,
+  }),
+  Schema.Struct({
+    seq: Schema.Int,
+    type: Schema.Literal("subagent.completed"),
+    run: OrbSubagentRunSnapshot,
+  }),
+  Schema.Struct({
+    seq: Schema.Int,
+    type: Schema.Literal("client_tool.request"),
+    requestId: Schema.String,
+    runId: Schema.String,
+    name: Schema.String,
+    argumentsJson: Schema.String,
+  }),
+]);
+export type OrbSubagentEvent = typeof OrbSubagentEvent.Type;
+
+export const OrbSubagentPollResponse = Schema.Struct({
+  latestSeq: Schema.Int,
+  activeRuns: Schema.Array(OrbSubagentRunSnapshot),
+  events: Schema.Array(OrbSubagentEvent),
+});
+export type OrbSubagentPollResponse = typeof OrbSubagentPollResponse.Type;

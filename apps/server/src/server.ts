@@ -58,6 +58,11 @@ import * as SpeechService from "./speech/SpeechService.ts";
 import * as CloudSpeech from "./speech/CloudSpeech.ts";
 import { speechHttpApiLayer } from "./speech/http.ts";
 import { speechStreamRouteLayer } from "./speech/stream.ts";
+import * as OrbSubagentService from "./realtimeVoice/OrbSubagentService.ts";
+import * as RealtimeVoiceConversationStore from "./realtimeVoice/RealtimeVoiceConversationStore.ts";
+import * as RealtimeVoiceService from "./realtimeVoice/RealtimeVoiceService.ts";
+import * as RealtimeVoiceTools from "./realtimeVoice/RealtimeVoiceTools.ts";
+import { realtimeVoiceHttpApiLayer } from "./realtimeVoice/http.ts";
 import * as PullRequestProviderRegistry from "./pullRequest/PullRequestProviderRegistry.ts";
 import * as PullRequestService from "./pullRequest/PullRequestService.ts";
 import * as IssueService from "./issue/IssueService.ts";
@@ -915,7 +920,15 @@ const layerMakeRoutes = Layer.mergeAll(
       Layer.provide(OrchestrationHttp.layer),
       Layer.provide(PullRequestHttp.layer),
       Layer.provide(ProjectHttp.layer),
-      Layer.provide(speechHttpApiLayer),
+      Layer.provide(
+        Layer.merge(
+          speechHttpApiLayer,
+          realtimeVoiceHttpApiLayer.pipe(
+            Layer.provide(RealtimeVoiceService.layer),
+            Layer.provide(SecretResolver.layer),
+          ),
+        ),
+      ),
       Layer.provide(ServerHttp.layerServerEnvironmentHttpApi),
       Layer.provide(WebhookRoute.layer.pipe(Layer.provide(RelayDeliveryProof.layer))),
       Layer.provide(AuthHttp.layerAuthenticatedAuth),
@@ -966,6 +979,15 @@ const layerMakeRoutes = Layer.mergeAll(
   ),
   // delegate_task to a linked environment, from /mcp and the follower above.
   Layer.provide(RemoteDelegation.layer.pipe(Layer.provide(ProjectionStoreV2.layer))),
+  // Shared between RealtimeVoice HTTP routes and McpHttpServer's orb_* tools.
+  Layer.provide(
+    Layer.mergeAll(
+      OrbSubagentService.layer.pipe(
+        Layer.provide(ProviderAdapterRegistry.layerFromProviderInstanceRegistry),
+      ),
+      RealtimeVoiceTools.layer,
+    ).pipe(Layer.provideMerge(RealtimeVoiceConversationStore.layer)),
+  ),
   // Links agents ask for: shown in a thread from /mcp, answered over WebSocket.
   Layer.provide(PeerLinkRequests.layer),
   // Share the service so HTTP/WS clients single-flight reads and invalidate each other's cached patches.
