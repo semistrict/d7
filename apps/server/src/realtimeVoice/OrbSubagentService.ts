@@ -401,13 +401,13 @@ interface PersistentMiniOrbSession {
 }
 
 function shouldAutoAcceptRuntimeRequest(runtimeMode: RuntimeMode, kind: string): boolean {
-  if (runtimeMode === "full-access" || runtimeMode === "auto") {
+  // Only auto-accept provider escalations when operating in unrestricted full-access.
+  // Under managed "auto", "auto-accept-edits", or "approval-required" ceilings, any pending
+  // runtime_request is an explicit escalation that requires human approval and must be declined.
+  if (runtimeMode === "full-access") {
     return (
       kind === "command" || kind === "file-change" || kind === "file-read" || kind === "permission"
     );
-  }
-  if (runtimeMode === "auto-accept-edits") {
-    return kind === "file-change" || kind === "file-read";
   }
   return false;
 }
@@ -1168,15 +1168,40 @@ const make = Effect.fn("OrbSubagentService.make")(function* () {
   const launchNextQueuedRequestUnlocked = Effect.fn(
     "OrbSubagentService.launchNextQueuedRequestUnlocked",
   )(function* () {
-    let nextReq: OrbSubagentStartRequest | undefined;
-    yield* Ref.update(stateRef, (state) => {
-      if (state.runs.size > 0 || state.queuedRequests.length === 0) return state;
-      const [head, ...rest] = state.queuedRequests;
-      nextReq = head;
-      return { ...state, queuedRequests: rest };
-    });
-    if (nextReq) {
-      yield* startSubagentUnlocked(nextReq).pipe(Effect.ignore);
+    while (true) {
+      let nextReq: OrbSubagentStartRequest | undefined;
+      yield* Ref.update(stateRef, (state) => {
+        if (state.runs.size > 0 || state.queuedRequests.length === 0) return state;
+        const [head, ...rest] = state.queuedRequests;
+        nextReq = head;
+        return { ...state, queuedRequests: rest };
+      });
+      if (!nextReq) return;
+      const startAttempt = yield* startSubagentUnlocked(nextReq).pipe(Effect.result);
+      if (startAttempt._tag === "Success") {
+        return;
+      }
+      const failedAt = yield* Clock.currentTimeMillis;
+      const failedRunId = yield* random.uuidV4();
+      const label =
+        nextReq.label?.trim() ||
+        nextReq.task.trim().replace(/\s+/g, " ").slice(0, 56) ||
+        "Mini-Orb";
+      const failedSnapshot: OrbSubagentRunSnapshot = {
+        runId: failedRunId,
+        label,
+        instanceId: nextReq.modelSelection?.instanceId ?? "unavailable",
+        driver: "unknown",
+        providerName: nextReq.modelSelection?.instanceId ?? "Unavailable",
+        model: nextReq.modelSelection?.model ?? "unavailable",
+        status: "failed",
+        statusText: "Failed",
+        error: startAttempt.failure.message,
+        startedAt: failedAt,
+        finishedAt: failedAt,
+      };
+      yield* Ref.update(stateRef, (state) => ({ ...state, lastRun: failedSnapshot }));
+      yield* pushEvent((seq) => ({ seq, type: "subagent.completed", run: failedSnapshot }));
     }
   });
 

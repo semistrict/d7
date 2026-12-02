@@ -234,6 +234,10 @@ const make = Effect.gen(function* () {
         if (requestedProjectId || (yield* isExistingDir(found.value.workspaceRoot))) {
           return found.value;
         }
+        return null;
+      }
+      if (!requestedProjectId) {
+        return null;
       }
     }
     const snapshot = yield* projects.snapshot.pipe(
@@ -248,6 +252,9 @@ const make = Effect.gen(function* () {
           project.workspaceRoot.toLowerCase().endsWith(`/${lowered}`),
       );
       return byName ?? null;
+    }
+    if (contextProjectId) {
+      return null;
     }
     for (const project of snapshot) {
       if (yield* isExistingDir(project.workspaceRoot)) {
@@ -614,6 +621,11 @@ const make = Effect.gen(function* () {
           .readFile({ cwd: project.workspaceRoot, relativePath })
           .pipe(Effect.result);
         if (Result.isFailure(read)) return errorResult(read.failure.message);
+        if (read.success.truncated) {
+          return errorResult(
+            `Cannot edit "${relativePath}" because it exceeds the 1 MiB preview limit and would be truncated.`,
+          );
+        }
         if (!read.success.contents.includes(target)) {
           return errorResult("Target text was not found in the file.");
         }
@@ -690,10 +702,16 @@ const make = Effect.gen(function* () {
         if (Result.isFailure(output)) {
           return errorResult("Failed to run git diff.");
         }
+        if (output.success.exitCode !== 0) {
+          return errorResult(
+            output.success.stderr.trim() ||
+              `git diff failed with exit code ${output.success.exitCode}.`,
+          );
+        }
         return okResult({
           project: project.title,
           staged,
-          diff: output.success.stdout || output.success.stderr || "(no diff)",
+          diff: output.success.stdout || "(no diff)",
         });
       }
 
@@ -701,12 +719,13 @@ const make = Effect.gen(function* () {
         const command = asString(args.command);
         if (!command) return errorResult("Command is required.");
         const requestedProjectId = asString(args.projectId);
+        const explicitTarget = requestedProjectId ?? input.projectId;
         const project = yield* resolveProject(requestedProjectId, input.projectId);
-        if (requestedProjectId && !project) {
-          return errorResult(`Unknown project "${requestedProjectId}".`);
+        if (explicitTarget && !project) {
+          return errorResult(`Unknown or unavailable project "${explicitTarget}".`);
         }
         const projectExists = project ? yield* isExistingDir(project.workspaceRoot) : false;
-        if (requestedProjectId && project && !projectExists) {
+        if (explicitTarget && project && !projectExists) {
           return errorResult(
             `Workspace directory for project "${project.title}" does not exist on disk.`,
           );
@@ -818,10 +837,19 @@ const make = Effect.gen(function* () {
               yield* fileSystem.writeFileString(tmpJsonlPath, nextJsonl);
               yield* fileSystem.rename(tmpJsonlPath, systemIssuesJsonlPath);
 
-              const nextMd = renderSystemIssuesMarkdown(parsedRecords);
-              const tmpMdPath = `${systemIssuesMarkdownPath}.${uuid.slice(0, 8)}.tmp`;
-              yield* fileSystem.writeFileString(tmpMdPath, nextMd);
-              yield* fileSystem.rename(tmpMdPath, systemIssuesMarkdownPath);
+              // JSONL is authoritative and committed above; treat Markdown refresh as best-effort
+              // so a failed derived view write never causes callers to duplicate the committed record.
+              const mdWrite = yield* Effect.gen(function* () {
+                const nextMd = renderSystemIssuesMarkdown(parsedRecords);
+                const tmpMdPath = `${systemIssuesMarkdownPath}.${uuid.slice(0, 8)}.tmp`;
+                yield* fileSystem.writeFileString(tmpMdPath, nextMd);
+                yield* fileSystem.rename(tmpMdPath, systemIssuesMarkdownPath);
+              }).pipe(Effect.result);
+
+              return {
+                markdownSynced: Result.isSuccess(mdWrite),
+                ...(Result.isFailure(mdWrite) ? { markdownWarning: mdWrite.failure.message } : {}),
+              };
             }),
           )
           .pipe(Effect.result);
@@ -830,12 +858,20 @@ const make = Effect.gen(function* () {
           return errorResult(`Failed to persist system issue: ${persistResult.failure.message}`);
         }
 
+        if (!persistResult.success.markdownSynced) {
+          yield* Effect.logWarning("liveVoice.systemIssue.markdownRefreshFailed", {
+            id,
+            warning: persistResult.success.markdownWarning,
+          });
+        }
+
         yield* Effect.logInfo("liveVoice.systemIssue.filed", {
           id,
           category,
           severity,
           source,
           path: systemIssuesJsonlPath,
+          markdownSynced: persistResult.success.markdownSynced,
         });
 
         return okResult({
@@ -848,6 +884,7 @@ const make = Effect.gen(function* () {
           createdAt,
           jsonlPath: systemIssuesJsonlPath,
           markdownPath: systemIssuesMarkdownPath,
+          markdownSynced: persistResult.success.markdownSynced,
         });
       }
 

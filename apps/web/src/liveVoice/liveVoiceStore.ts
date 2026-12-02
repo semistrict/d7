@@ -228,6 +228,7 @@ function defaultOrbPosition(): LiveVoiceOrbPosition {
 }
 
 export interface LiveVoiceWatchedThread {
+  readonly environmentId: string;
   readonly threadId: string;
   readonly title: string;
   readonly addedAt: number;
@@ -288,9 +289,9 @@ interface LiveVoiceStoreState {
   readonly setMuted: (muted: boolean) => void;
   readonly setBackgroundPaused: (paused: boolean) => void;
   readonly setSpeakerMuted: (muted: boolean) => void;
-  readonly watchThread: (threadId: string, title: string) => void;
-  readonly markWatchedThreadRunning: (threadId: string) => void;
-  readonly unwatchThread: (threadId: string) => void;
+  readonly watchThread: (environmentId: string, threadId: string, title: string) => void;
+  readonly markWatchedThreadRunning: (environmentId: string, threadId: string) => void;
+  readonly unwatchThread: (environmentId: string, threadId: string) => void;
   readonly setActiveOrbSubagents: (runs: ReadonlyArray<OrbSubagentRunSnapshot>) => void;
   readonly upsertOrbSubagent: (run: OrbSubagentRunSnapshot) => void;
   readonly updateOrbSubagentStatus: (runId: string, statusText: string) => void;
@@ -404,12 +405,16 @@ export const useLiveVoiceStore = create<LiveVoiceStoreState>((set) => ({
       };
     }),
   setSpeakerMuted: (speakerMuted) => set({ speakerMuted }),
-  watchThread: (threadId, title) =>
+  watchThread: (environmentId, threadId, title) =>
     set((state) => {
+      const trimmedEnv = environmentId.trim();
       const trimmedId = threadId.trim();
-      if (!trimmedId) return state;
-      const existing = state.watchedThreads.find((t) => t.threadId === trimmedId);
+      if (!trimmedEnv || !trimmedId) return state;
+      const existing = state.watchedThreads.find(
+        (t) => t.environmentId === trimmedEnv && t.threadId === trimmedId,
+      );
       const nextItem: LiveVoiceWatchedThread = {
+        environmentId: trimmedEnv,
         threadId: trimmedId,
         title: title.trim() || existing?.title || trimmedId,
         addedAt: Date.now(),
@@ -417,24 +422,36 @@ export const useLiveVoiceStore = create<LiveVoiceStoreState>((set) => ({
       };
       return {
         watchedThreads: [
-          ...state.watchedThreads.filter((t) => t.threadId !== trimmedId).slice(-15),
+          ...state.watchedThreads
+            .filter((t) => !(t.environmentId === trimmedEnv && t.threadId === trimmedId))
+            .slice(-15),
           nextItem,
         ],
       };
     }),
-  markWatchedThreadRunning: (threadId) =>
+  markWatchedThreadRunning: (environmentId, threadId) =>
     set((state) => {
-      const idx = state.watchedThreads.findIndex((t) => t.threadId === threadId);
+      const idx = state.watchedThreads.findIndex(
+        (t) => t.environmentId === environmentId && t.threadId === threadId,
+      );
       if (idx === -1 || state.watchedThreads[idx]!.sawRunning) return state;
       const next = [...state.watchedThreads];
       next[idx] = { ...next[idx]!, sawRunning: true };
       return { watchedThreads: next };
     }),
-  unwatchThread: (threadId) =>
+  unwatchThread: (environmentId, threadId) =>
     set((state) => {
-      if (!state.watchedThreads.some((t) => t.threadId === threadId)) return state;
+      if (
+        !state.watchedThreads.some(
+          (t) => t.environmentId === environmentId && t.threadId === threadId,
+        )
+      ) {
+        return state;
+      }
       return {
-        watchedThreads: state.watchedThreads.filter((t) => t.threadId !== threadId),
+        watchedThreads: state.watchedThreads.filter(
+          (t) => !(t.environmentId === environmentId && t.threadId === threadId),
+        ),
       };
     }),
   setActiveOrbSubagents: (runs) =>

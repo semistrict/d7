@@ -120,34 +120,64 @@ export interface GeminiLiveCallbacks {
 }
 
 function summarizeGeminiServerMessage(raw: Record<string, unknown>): Record<string, unknown> {
-  const summary: Record<string, unknown> = {};
-  for (const [key, value] of Object.entries(raw)) {
-    if (key === "serverContent" && value !== null && typeof value === "object") {
-      const sc = value as Record<string, unknown>;
-      const scSummary: Record<string, unknown> = {};
-      for (const [scKey, scVal] of Object.entries(sc)) {
-        if (scKey === "modelTurn" && scVal !== null && typeof scVal === "object") {
-          const parts = (scVal as { parts?: ReadonlyArray<Record<string, unknown>> }).parts ?? [];
-          scSummary.modelTurnParts = parts.map((part) => {
-            if (part.inlineData && typeof part.inlineData === "object") {
-              const inline = part.inlineData as { mimeType?: string; data?: string };
-              return {
-                inlineData: {
-                  mimeType: inline.mimeType,
-                  base64Length: inline.data?.length ?? 0,
-                },
-              };
-            }
-            return part;
-          });
-        } else {
-          scSummary[scKey] = scVal;
-        }
-      }
-      summary.serverContent = scSummary;
-    } else {
-      summary[key] = value;
+  const summary: Record<string, unknown> = {
+    keys: Object.keys(raw),
+  };
+  if (raw.setupComplete !== undefined) {
+    summary.setupComplete = true;
+  }
+  if (raw.voiceActivity && typeof raw.voiceActivity === "object") {
+    const type = (raw.voiceActivity as { type?: unknown }).type;
+    if (typeof type === "string") {
+      summary.voiceActivityType = type;
     }
+  }
+  if (raw.toolCall && typeof raw.toolCall === "object") {
+    const calls = (raw.toolCall as { functionCalls?: ReadonlyArray<{ name?: unknown }> })
+      .functionCalls;
+    summary.toolCallCount = Array.isArray(calls) ? calls.length : 0;
+    if (Array.isArray(calls)) {
+      summary.toolNames = calls
+        .map((c) => (typeof c?.name === "string" ? c.name : "unknown"))
+        .slice(0, 16);
+    }
+  }
+  if (raw.toolCallCancellation && typeof raw.toolCallCancellation === "object") {
+    const ids = (raw.toolCallCancellation as { ids?: ReadonlyArray<unknown> }).ids;
+    summary.cancelledToolCount = Array.isArray(ids) ? ids.length : 0;
+  }
+  if (raw.serverContent && typeof raw.serverContent === "object") {
+    const sc = raw.serverContent as Record<string, unknown>;
+    const scSummary: Record<string, unknown> = {
+      keys: Object.keys(sc),
+    };
+    if (typeof sc.turnComplete === "boolean") scSummary.turnComplete = sc.turnComplete;
+    if (typeof sc.generationComplete === "boolean") {
+      scSummary.generationComplete = sc.generationComplete;
+    }
+    if (typeof sc.interrupted === "boolean") scSummary.interrupted = sc.interrupted;
+    if (sc.inputTranscription && typeof sc.inputTranscription === "object") {
+      const text = (sc.inputTranscription as { text?: unknown }).text;
+      scSummary.inputTranscriptionChars = typeof text === "string" ? text.length : 0;
+    }
+    if (sc.outputTranscription && typeof sc.outputTranscription === "object") {
+      const text = (sc.outputTranscription as { text?: unknown }).text;
+      scSummary.outputTranscriptionChars = typeof text === "string" ? text.length : 0;
+    }
+    if (sc.modelTurn && typeof sc.modelTurn === "object") {
+      const parts = (sc.modelTurn as { parts?: ReadonlyArray<Record<string, unknown>> }).parts;
+      if (Array.isArray(parts)) {
+        let audioChunks = 0;
+        let textParts = 0;
+        for (const part of parts) {
+          if (part.inlineData && typeof part.inlineData === "object") audioChunks += 1;
+          if (typeof part.text === "string" && part.text.length > 0) textParts += 1;
+        }
+        scSummary.audioChunks = audioChunks;
+        scSummary.textParts = textParts;
+      }
+    }
+    summary.serverContent = scSummary;
   }
   return summary;
 }
@@ -377,7 +407,7 @@ export class GeminiLiveTransport {
     try {
       message = JSON.parse(raw) as GeminiServerMessage;
     } catch {
-      callbacks.onLog?.("warn", "gemini.ws.unparseableMessage", { preview: raw.slice(0, 300) });
+      callbacks.onLog?.("warn", "gemini.ws.unparseableMessage", { bytes: raw.length });
       return;
     }
 

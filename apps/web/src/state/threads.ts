@@ -140,12 +140,12 @@ export function isThreadStatusRunning(status: string): boolean {
   return isRunning(status);
 }
 
-/** Reactive map of live thread shells across all enabled environments (keyed by threadId). */
+/** Reactive map of live thread shells across all enabled environments (keyed by `${environmentId}:${threadId}`). */
 export const liveThreadStatusSnapshotAtom = Atom.make((get) => {
   const catalog = get(environmentCatalog.catalogValueAtom);
   const envIds = enabledEnvironmentIds(catalog);
   const runningSubagentChildIds = new Set<string>();
-  const statusByThreadId = new Map<
+  const statusByScopedThreadKey = new Map<
     string,
     {
       readonly environmentId: EnvironmentId;
@@ -162,7 +162,8 @@ export const liveThreadStatusSnapshotAtom = Atom.make((get) => {
     const threads = get(environmentThreadShells.environmentThreadsAtom(environmentId));
     for (const thread of threads) {
       const isSubagent = thread.lineage.relationshipToParent === "subagent";
-      statusByThreadId.set(thread.id, {
+      const scopedKey = `${environmentId}:${thread.id}`;
+      statusByScopedThreadKey.set(scopedKey, {
         environmentId,
         threadId: thread.id,
         title: thread.title,
@@ -170,13 +171,18 @@ export const liveThreadStatusSnapshotAtom = Atom.make((get) => {
         isSubagent,
       });
       if (isSubagent && isRunning(thread.status)) {
-        runningSubagentChildIds.add(thread.id);
+        runningSubagentChildIds.add(scopedKey);
       }
     }
     for (const thread of threads) {
       for (const task of thread.pendingBackgroundTasks ?? []) {
         if (task.kind !== "subagent") continue;
-        if (task.childThreadId && runningSubagentChildIds.has(task.childThreadId)) continue;
+        if (
+          task.childThreadId &&
+          runningSubagentChildIds.has(`${environmentId}:${task.childThreadId}`)
+        ) {
+          continue;
+        }
         providerSubagentTasks += 1;
       }
     }
@@ -184,6 +190,6 @@ export const liveThreadStatusSnapshotAtom = Atom.make((get) => {
 
   return {
     activeSubagentCount: runningSubagentChildIds.size + providerSubagentTasks,
-    statusByThreadId,
+    statusByScopedThreadKey,
   };
 }).pipe(Atom.withLabel("web-live-thread-status-snapshot"));

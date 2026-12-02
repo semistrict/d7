@@ -335,6 +335,23 @@ class LiveVoiceSessionController {
     return this.prepared?.environmentId ?? null;
   }
 
+  public getSessionGeneration(): number {
+    return this.sessionToken;
+  }
+
+  public resetTranscriptForEnvironment(environmentId: string | null): void {
+    if (
+      this.hydratedEnvironmentId === environmentId &&
+      useLiveVoiceStore.getState().transcriptEnvironmentId === environmentId
+    ) {
+      return;
+    }
+    this.hydrateGeneration += 1;
+    this.hydratedEnvironmentId = null;
+    this.persistedTextById.clear();
+    useLiveVoiceStore.getState().switchTranscriptEnvironment(environmentId);
+  }
+
   public async hydrateConversation(prepared: PreparedConnection): Promise<void> {
     if (this.hydratedEnvironmentId === prepared.environmentId) return;
     this.hydratedEnvironmentId = prepared.environmentId;
@@ -999,6 +1016,13 @@ class LiveVoiceSessionController {
       for (const track of this.micStream.getAudioTracks()) {
         track.enabled = !effectiveMicMuted;
       }
+    } else if (!effectiveMicMuted && this.pc && this.openAiAudioSender) {
+      const currentToken = this.sessionToken;
+      void this.ensureOpenAiMicCapture(currentToken).catch((error) => {
+        this.logEvent("warn", "openai.micLazyInitFailed", {
+          error: thrownErrorMessage(error) ?? String(error),
+        });
+      });
     }
     if (this.remoteAudioEl) {
       this.remoteAudioEl.muted = effectiveSpeakerMuted;
@@ -2254,8 +2278,10 @@ class LiveVoiceSessionController {
               (typeof parsedArgs.title === "string" && parsedArgs.title) ||
               routeContext.threadTitle ||
               "Thread";
-            if (hasWork && watchedId) {
-              useLiveVoiceStore.getState().watchThread(watchedId, watchedTitle);
+            if (hasWork && watchedId && this.prepared) {
+              useLiveVoiceStore
+                .getState()
+                .watchThread(this.prepared.environmentId, watchedId, watchedTitle);
             }
           } catch {
             // Ignore non-JSON tool output.

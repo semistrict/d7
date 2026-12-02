@@ -95,56 +95,27 @@ interface RawScriptSample {
   readonly sparkRate?: unknown;
 }
 
-function buildSandboxedIframeSrcDoc(
-  scriptBody: string,
-  nonce: string,
-  config: {
-    readonly sampleCount: number;
-    readonly durationSeconds: number;
-    readonly width: number;
-    readonly height: number;
-    readonly start: { readonly x: number; readonly y: number };
-    readonly target: { readonly x: number; readonly y: number } | null;
-    readonly end: { readonly x: number; readonly y: number } | null;
-  },
-): string {
-  // Executed inside an opaque-origin `<iframe sandbox="allow-scripts">` (no `allow-same-origin`)
-  // with CSP `default-src 'none'; connect-src 'none'; worker-src 'none'` so model-authored scripts
-  // have zero access to app storage, cookies, DOM, workers, or network.
-  const safeNonceJson = JSON.stringify(nonce);
-  const safeConfigJson = JSON.stringify(config).replace(/</g, "\\u003c");
-  // oxlint-disable-next-line t3code/no-untranslated-copy -- Sandboxed opaque-origin iframe harness HTML, not user-facing copy
-  return `<!doctype html>
-<html>
-<head>
-<meta charset="utf-8" />
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; connect-src 'none'; img-src 'none'; media-src 'none'; style-src 'none'; font-src 'none'; object-src 'none'; frame-src 'none'; child-src 'none'; worker-src 'none'; form-action 'none';" />
-</head>
-<body>
-<script>
-"use strict";
-(function() {
-  const __nonce = ${safeNonceJson};
-  const __cfg = ${safeConfigJson};
-  const __reply = function(payload) {
-    try {
-      window.parent.postMessage(Object.assign({ __t3OrbExprNonce: __nonce }, payload), "*");
-    } catch (_) {}
+function buildSandboxedWorkerCode(scriptBody: string): string {
+  return `"use strict";
+const __post = self.postMessage.bind(self);
+const __close = self.close.bind(self);
+const __stepFn = (function(
+  fetch, XMLHttpRequest, WebSocket, EventSource, importScripts,
+  Worker, SharedWorker, BroadcastChannel, caches, indexedDB,
+  navigator, location, performance, setTimeout, setInterval,
+  postMessage, close, self, globalThis
+) {
+  return function(ctx) {
+    const { u, t, dt, width, height, start, target, end, center, state } = ctx;
+    ${scriptBody}
   };
+})();
+
+self.onmessage = function(event) {
   try {
-    const __stepFn = (function(
-      window, parent, top, frames, self, globalThis, document, location,
-      navigator, history, localStorage, sessionStorage, indexedDB, caches,
-      fetch, XMLHttpRequest, WebSocket, EventSource, Worker, SharedWorker,
-      BroadcastChannel, setTimeout, setInterval, postMessage, open, close
-    ) {
-      return function(ctx) {
-        const { u, t, dt, width, height, start, target, end, center, state } = ctx;
-        ${scriptBody}
-      };
-    })();
-    const count = Math.max(8, Math.min(400, __cfg.sampleCount | 0));
-    const duration = __cfg.durationSeconds;
+    const cfg = event.data;
+    const count = Math.max(8, Math.min(400, cfg.sampleCount | 0));
+    const duration = cfg.durationSeconds;
     const dt = duration / Math.max(1, count - 1);
     const state = {};
     const out = new Array(count);
@@ -155,12 +126,12 @@ function buildSandboxedIframeSrcDoc(
         u,
         t,
         dt,
-        width: __cfg.width,
-        height: __cfg.height,
-        start: { x: __cfg.start.x, y: __cfg.start.y },
-        target: __cfg.target ? { x: __cfg.target.x, y: __cfg.target.y } : null,
-        end: __cfg.end ? { x: __cfg.end.x, y: __cfg.end.y } : null,
-        center: { x: __cfg.width * 0.5, y: __cfg.height * 0.5 },
+        width: cfg.width,
+        height: cfg.height,
+        start: { x: cfg.start.x, y: cfg.start.y },
+        target: cfg.target ? { x: cfg.target.x, y: cfg.target.y } : null,
+        end: cfg.end ? { x: cfg.end.x, y: cfg.end.y } : null,
+        center: { x: cfg.width * 0.5, y: cfg.height * 0.5 },
         state,
       });
       if (res && typeof res === "object") {
@@ -193,9 +164,94 @@ function buildSandboxedIframeSrcDoc(
         out[i] = {};
       }
     }
-    __reply({ ok: true, samples: out });
+    __post({ ok: true, samples: out });
   } catch (err) {
-    __reply({ ok: false, error: err && err.message ? String(err.message) : "Script error" });
+    __post({ ok: false, error: err && err.message ? String(err.message) : "Script error" });
+  } finally {
+    __close();
+  }
+};`;
+}
+
+function buildSandboxedIframeSrcDoc(
+  scriptBody: string,
+  nonce: string,
+  config: {
+    readonly sampleCount: number;
+    readonly durationSeconds: number;
+    readonly width: number;
+    readonly height: number;
+    readonly start: { readonly x: number; readonly y: number };
+    readonly target: { readonly x: number; readonly y: number } | null;
+    readonly end: { readonly x: number; readonly y: number } | null;
+  },
+): string {
+  // Runs a dedicated Blob Worker INSIDE an opaque-origin `<iframe sandbox="allow-scripts">`
+  // (no `allow-same-origin`) with CSP `connect-src 'none'`: the Worker inherits the opaque
+  // "null" origin and zero network authority while running off the parent UI thread so
+  // non-terminating loops remain immediately preemptible via `worker.terminate()`.
+  const safeNonceJson = JSON.stringify(nonce);
+  const safeConfigJson = JSON.stringify(config).replace(/</g, "\\u003c");
+  const safeWorkerCodeJson = JSON.stringify(buildSandboxedWorkerCode(scriptBody)).replace(
+    /</g,
+    "\\u003c",
+  );
+  // oxlint-disable-next-line t3code/no-untranslated-copy -- Sandboxed opaque-origin iframe harness HTML, not user-facing copy
+  return `<!doctype html>
+<html>
+<head>
+<meta charset="utf-8" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' blob:; worker-src blob:; connect-src 'none'; img-src 'none'; media-src 'none'; style-src 'none'; font-src 'none'; object-src 'none'; frame-src 'none'; form-action 'none';" />
+</head>
+<body>
+<script>
+"use strict";
+(function() {
+  const __nonce = ${safeNonceJson};
+  const __cfg = ${safeConfigJson};
+  const __workerSrc = ${safeWorkerCodeJson};
+  let __settled = false;
+  let __worker = null;
+  let __blobUrl = null;
+  let __timer = null;
+  const __cleanup = function() {
+    if (__timer !== null) {
+      clearTimeout(__timer);
+      __timer = null;
+    }
+    if (__worker) {
+      try { __worker.terminate(); } catch (_) {}
+      __worker = null;
+    }
+    if (__blobUrl) {
+      try { URL.revokeObjectURL(__blobUrl); } catch (_) {}
+      __blobUrl = null;
+    }
+  };
+  const __reply = function(payload) {
+    if (__settled) return;
+    __settled = true;
+    __cleanup();
+    try {
+      window.parent.postMessage(Object.assign({ __t3OrbExprNonce: __nonce }, payload), "*");
+    } catch (_) {}
+  };
+  try {
+    const blob = new Blob([__workerSrc], { type: "application/javascript" });
+    __blobUrl = URL.createObjectURL(blob);
+    __worker = new Worker(__blobUrl);
+    __timer = setTimeout(function() {
+      __reply({ ok: false, error: "Orb expression script timed out (exceeded 260ms)." });
+    }, 220);
+    __worker.onmessage = function(ev) {
+      __reply(ev.data && typeof ev.data === "object" ? ev.data : { ok: false, error: "Invalid worker reply" });
+    };
+    __worker.onerror = function(ev) {
+      __reply({ ok: false, error: (ev && ev.message) ? String(ev.message) : "Script error" });
+    };
+    __worker.postMessage(__cfg);
+  } catch (err) {
+    __reply({ ok: false, error: err && err.message ? String(err.message) : "Sandbox worker error" });
   }
 })();
 </script>

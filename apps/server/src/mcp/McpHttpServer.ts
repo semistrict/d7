@@ -1993,6 +1993,9 @@ const layerDeferredListing = McpServer.visibility(
         if (!isToolAllowedForOrbScope(target, unwrapped)) {
           return false;
         }
+        if (unwrapped?.capabilities.has("orb") === true) {
+          return true;
+        }
         if (method === "tools/call") {
           return true;
         }

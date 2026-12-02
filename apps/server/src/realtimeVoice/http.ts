@@ -151,8 +151,11 @@ export const realtimeVoiceHttpApiLayer = HttpApiBuilder.group(
         "startSubagent",
         Effect.fn("environment.realtimeVoice.startSubagent")(function* (args) {
           yield* annotateEnvironmentRequest(args.endpoint.name);
-          yield* requireEnvironmentScope(AuthOrchestrationOperateScope);
-          return yield* orbSubagents.startSubagent(args.payload);
+          const session = yield* requireEnvironmentScope(AuthOrchestrationOperateScope);
+          return yield* orbSubagents.startSubagent({
+            ...args.payload,
+            clientId: `${session.sessionId}:${args.payload.clientId}`,
+          });
         }),
       )
       .handle(
@@ -175,16 +178,22 @@ export const realtimeVoiceHttpApiLayer = HttpApiBuilder.group(
         "pollSubagentEvents",
         Effect.fn("environment.realtimeVoice.pollSubagentEvents")(function* (args) {
           yield* annotateEnvironmentRequest(args.endpoint.name);
-          yield* requireEnvironmentScope(AuthOrchestrationOperateScope);
-          return yield* orbSubagents.pollEvents(args.payload);
+          const session = yield* requireEnvironmentScope(AuthOrchestrationOperateScope);
+          return yield* orbSubagents.pollEvents({
+            ...args.payload,
+            clientId: `${session.sessionId}:${args.payload.clientId}`,
+          });
         }),
       )
       .handle(
         "respondClientTool",
         Effect.fn("environment.realtimeVoice.respondClientTool")(function* (args) {
           yield* annotateEnvironmentRequest(args.endpoint.name);
-          yield* requireEnvironmentScope(AuthOrchestrationOperateScope);
-          yield* orbSubagents.respondClientTool(args.payload);
+          const session = yield* requireEnvironmentScope(AuthOrchestrationOperateScope);
+          yield* orbSubagents.respondClientTool({
+            ...args.payload,
+            clientId: `${session.sessionId}:${args.payload.clientId}`,
+          });
         }),
       );
   }),

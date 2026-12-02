@@ -11,8 +11,8 @@ import {
   type DesktopLiveVoiceOrbAction,
   type DesktopLiveVoiceOrbState,
   type EnvironmentId,
+  type KeybindingShortcut,
   type ProjectId,
-  type ResolvedKeybindingRule,
   type ThreadId,
 } from "@t3tools/contracts";
 import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
@@ -21,8 +21,10 @@ import { AudioLinesIcon, KeyRoundIcon, XIcon } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { T, useGT } from "gt-react";
 
+import { useComposerDraftStore } from "../../composerDraftStore";
 import { updateClientSettings, useClientSettings } from "../../hooks/useSettings";
 import { useStableCallback } from "../../hooks/useStableCallback";
+import { findEffectiveShortcutForCommand } from "../../keybindings";
 import { liveVoiceController } from "../../liveVoice/realtimeClient";
 import { sampleOrbExpressionTrack } from "../../liveVoice/orbExpressionEngine";
 import {
@@ -70,11 +72,10 @@ const BLACK_HOLE_CAPTURE_RADIUS = 88;
 const BLACK_HOLE_PULL_RADIUS = 176;
 const SWALLOW_DURATION_MS = 340;
 
-function keybindingRuleToElectronAccelerator(
-  rule: ResolvedKeybindingRule | undefined,
+function keybindingShortcutToElectronAccelerator(
+  shortcut: KeybindingShortcut | null,
 ): string | null {
-  if (!rule) return null;
-  const { shortcut } = rule;
+  if (!shortcut) return null;
   const keyRaw = shortcut.key.trim();
   if (!keyRaw) return null;
   const parts: Array<string> = [];
@@ -111,8 +112,9 @@ export function LiveVoiceHost({ hidden = false }: { readonly hidden?: boolean })
   const readThreadProjection = useAtomCommand(threadProjectionRead, {
     reportFailure: false,
   });
-  const liveVoiceToggleRule = keybindings.find((rule) => rule.command === "liveVoice.toggle");
-  const liveVoiceToggleAccelerator = keybindingRuleToElectronAccelerator(liveVoiceToggleRule);
+  const liveVoiceToggleShortcut = findEffectiveShortcutForCommand(keybindings, "liveVoice.toggle");
+  const liveVoiceToggleAccelerator =
+    keybindingShortcutToElectronAccelerator(liveVoiceToggleShortcut);
   const orbVisible = useClientSettings((settings) => settings.liveVoiceOrbVisible);
   const desktopFloatSetting = useClientSettings((settings) => settings.liveVoiceDesktopFloat);
   const configuredProvider = useClientSettings(
@@ -133,12 +135,19 @@ export function LiveVoiceHost({ hidden = false }: { readonly hidden?: boolean })
   const primaryEnvironmentId = usePrimaryEnvironmentId();
 
   const routeTarget = resolveThreadRouteTarget(router.state.matches.at(-1)?.params ?? {});
+  const draftId = routeTarget?.kind === "draft" ? routeTarget.draftId : null;
+  const activeDraftSession = useComposerDraftStore((state) =>
+    draftId ? state.getDraftSession(draftId) : null,
+  );
   const activeEnvironmentId: EnvironmentId | null =
     routeTarget?.kind === "server"
       ? routeTarget.threadRef.environmentId
-      : (primaryEnvironmentId ?? null);
+      : activeDraftSession
+        ? activeDraftSession.environmentId
+        : (primaryEnvironmentId ?? null);
   const activeThreadId: ThreadId | null =
     routeTarget?.kind === "server" ? routeTarget.threadRef.threadId : null;
+  const activeDraftProjectId: ProjectId | null = activeDraftSession?.projectId ?? null;
   const preparedOption = usePreparedConnection(activeEnvironmentId);
   const prepared = Option.getOrNull(preparedOption);
 
@@ -155,7 +164,9 @@ export function LiveVoiceHost({ hidden = false }: { readonly hidden?: boolean })
   const threadStatusSnapshot = useAtomValue(liveThreadStatusSnapshotAtom);
   let extraRunningWatchedCount = 0;
   for (const watched of watchedThreads) {
-    const shell = threadStatusSnapshot.statusByThreadId.get(watched.threadId);
+    const shell = threadStatusSnapshot.statusByScopedThreadKey.get(
+      `${watched.environmentId}:${watched.threadId}`,
+    );
     if (shell && !shell.isSubagent && isThreadStatusRunning(shell.status)) {
       extraRunningWatchedCount += 1;
     }
@@ -449,7 +460,7 @@ export function LiveVoiceHost({ hidden = false }: { readonly hidden?: boolean })
   }, [desktopFloating, stopDragPhysics]);
 
   const getRouteContext = useStableCallback((): LiveVoiceRouteContext => {
-    let projectId: ProjectId | null = null;
+    let projectId: ProjectId | null = activeDraftProjectId;
     let projectTitle: string | null = null;
     let threadTitle: string | null = null;
     if (activeEnvironmentId && activeThreadId) {
@@ -460,6 +471,9 @@ export function LiveVoiceHost({ hidden = false }: { readonly hidden?: boolean })
         const project = readProject(scopeProjectRef(activeEnvironmentId, shell.projectId));
         projectTitle = project?.title ?? null;
       }
+    } else if (activeEnvironmentId && activeDraftProjectId) {
+      const project = readProject(scopeProjectRef(activeEnvironmentId, activeDraftProjectId));
+      projectTitle = project?.title ?? null;
     }
     return {
       pathname,
@@ -472,12 +486,19 @@ export function LiveVoiceHost({ hidden = false }: { readonly hidden?: boolean })
   });
 
   const getActiveWorkspaceCwd = useStableCallback((): string | null => {
-    if (!activeEnvironmentId || !activeThreadId) return null;
-    const shell = readThreadShell(scopeThreadRef(activeEnvironmentId, activeThreadId));
-    if (!shell) return null;
-    if (shell.worktreePath) return shell.worktreePath;
-    const project = readProject(scopeProjectRef(activeEnvironmentId, shell.projectId));
-    return project?.workspaceRoot ?? null;
+    if (!activeEnvironmentId) return null;
+    if (activeThreadId) {
+      const shell = readThreadShell(scopeThreadRef(activeEnvironmentId, activeThreadId));
+      if (!shell) return null;
+      if (shell.worktreePath) return shell.worktreePath;
+      const project = readProject(scopeProjectRef(activeEnvironmentId, shell.projectId));
+      return project?.workspaceRoot ?? null;
+    }
+    if (activeDraftProjectId) {
+      const project = readProject(scopeProjectRef(activeEnvironmentId, activeDraftProjectId));
+      return project?.workspaceRoot ?? null;
+    }
+    return null;
   });
 
   const startSession = useStableCallback(
@@ -898,11 +919,24 @@ export function LiveVoiceHost({ hidden = false }: { readonly hidden?: boolean })
     };
   }, [activeExpression, desktopFloating, desktopOrbBridge]);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- hydrates Orb's permanent conversation history when an environment connection becomes ready
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- flushes/stops any departing call first, clears stale drawer history, then hydrates the active environment
   useEffect(() => {
-    if (!prepared) return;
+    const storePhase = useLiveVoiceStore.getState().phase;
+    const boundEnvId = liveVoiceController.getActiveEnvironmentId();
+    if (
+      (storePhase === "active" || storePhase === "connecting") &&
+      boundEnvId &&
+      activeEnvironmentId &&
+      boundEnvId !== activeEnvironmentId
+    ) {
+      liveVoiceController.stop();
+    }
+    if (!prepared || (activeEnvironmentId && prepared.environmentId !== activeEnvironmentId)) {
+      liveVoiceController.resetTranscriptForEnvironment(activeEnvironmentId);
+      return;
+    }
     void liveVoiceController.hydrateConversation(prepared);
-  }, [prepared]);
+  }, [activeEnvironmentId, prepared]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- pauses Orb mic/responses whenever the web tab loses foreground focus (Electron uses native appBlur/appFocus)
   useEffect(() => {
@@ -925,15 +959,6 @@ export function LiveVoiceHost({ hidden = false }: { readonly hidden?: boolean })
     };
   }, [desktopOrbBridge]);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- stops an active call bound to another environment so tool calls never target a hidden server
-  useEffect(() => {
-    if (phase !== "active" && phase !== "connecting") return;
-    const boundEnvId = liveVoiceController.getActiveEnvironmentId();
-    if (boundEnvId && activeEnvironmentId && boundEnvId !== activeEnvironmentId) {
-      liveVoiceController.stop();
-    }
-  }, [phase, activeEnvironmentId]);
-
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- watches threads Orb launched or messaged and notifies Orb as soon as they finish working
   useEffect(() => {
     if (phase !== "active" || watchedThreads.length === 0) return;
@@ -945,14 +970,17 @@ export function LiveVoiceHost({ hidden = false }: { readonly hidden?: boolean })
       const latestWatched = useLiveVoiceStore.getState().watchedThreads;
 
       for (const entry of latestWatched) {
-        const shell = threadStatusSnapshot.statusByThreadId.get(entry.threadId);
+        const scopedKey = `${entry.environmentId}:${entry.threadId}`;
+        const shell = threadStatusSnapshot.statusByScopedThreadKey.get(scopedKey);
         if (!shell) {
           if (now - entry.addedAt < 10_000) needsRecheck = true;
           continue;
         }
         if (isThreadStatusRunning(shell.status)) {
           if (!entry.sawRunning) {
-            useLiveVoiceStore.getState().markWatchedThreadRunning(entry.threadId);
+            useLiveVoiceStore
+              .getState()
+              .markWatchedThreadRunning(entry.environmentId, entry.threadId);
           }
           continue;
         }
@@ -963,14 +991,15 @@ export function LiveVoiceHost({ hidden = false }: { readonly hidden?: boolean })
           continue;
         }
 
-        if (notifyingThreadIdsRef.current.has(entry.threadId)) continue;
-        notifyingThreadIdsRef.current.add(entry.threadId);
-        useLiveVoiceStore.getState().unwatchThread(entry.threadId);
+        if (notifyingThreadIdsRef.current.has(scopedKey)) continue;
+        notifyingThreadIdsRef.current.add(scopedKey);
+        useLiveVoiceStore.getState().unwatchThread(entry.environmentId, entry.threadId);
 
         const finalTitle = shell.title || entry.title;
         const finalStatus = shell.status;
         const watchedEnvId = shell.environmentId;
         const watchedThreadId = shell.threadId;
+        const originatingSessionGen = liveVoiceController.getSessionGeneration();
 
         void (async () => {
           let summary = "";
@@ -995,6 +1024,12 @@ export function LiveVoiceHost({ hidden = false }: { readonly hidden?: boolean })
           } catch {
             // Fall back to status-only notification if thread projection read fails.
           }
+          if (
+            liveVoiceController.getSessionGeneration() !== originatingSessionGen ||
+            liveVoiceController.getActiveEnvironmentId() !== watchedEnvId
+          ) {
+            return;
+          }
           liveVoiceController.notifyThreadFinished({
             threadId: entry.threadId,
             title: finalTitle,
@@ -1002,7 +1037,7 @@ export function LiveVoiceHost({ hidden = false }: { readonly hidden?: boolean })
             summary,
           });
         })().finally(() => {
-          notifyingThreadIdsRef.current.delete(entry.threadId);
+          notifyingThreadIdsRef.current.delete(scopedKey);
         });
       }
 
