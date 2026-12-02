@@ -366,6 +366,8 @@ interface BufferedOrbEvent {
 interface ActiveRunEntry {
   snapshot: OrbSubagentRunSnapshot;
   readonly clientId: string;
+  readonly sourceProjectId?: ProjectId;
+  readonly sourceThreadId?: ThreadId;
   threadId: ThreadId;
   fiber: Fiber.Fiber<void, never> | null;
 }
@@ -431,6 +433,10 @@ export class OrbSubagentService extends Context.Service<
       readonly name: string;
       readonly argumentsJson: string;
     }) => Effect.Effect<OrbClientToolCallOutcome>;
+    readonly getRunContext: (threadId: ThreadId) => Effect.Effect<{
+      readonly projectId?: ProjectId;
+      readonly threadId?: ThreadId;
+    } | null>;
   }
 >()("t3/realtimeVoice/OrbSubagentService") {}
 
@@ -538,16 +544,21 @@ const make = Effect.fn("OrbSubagentService.make")(function* () {
     const trimmed = statusText.trim();
     if (!trimmed) return;
     let changed = false;
+    let ownerClientId: string | undefined;
     yield* Ref.update(stateRef, (state) => {
       const entry = state.runs.get(runId);
       if (!entry || entry.snapshot.status !== "running") return state;
       if (entry.snapshot.statusText === trimmed) return state;
       entry.snapshot = { ...entry.snapshot, statusText: trimmed };
+      ownerClientId = entry.clientId;
       changed = true;
       return state;
     });
     if (changed) {
-      yield* pushEvent((seq) => ({ seq, type: "subagent.status", runId, statusText: trimmed }));
+      yield* pushEvent(
+        (seq) => ({ seq, type: "subagent.status", runId, statusText: trimmed }),
+        ownerClientId,
+      );
     }
   });
 
@@ -561,11 +572,13 @@ const make = Effect.fn("OrbSubagentService.make")(function* () {
   ) {
     const finishedAt = yield* Clock.currentTimeMillis;
     let finalSnapshot: OrbSubagentRunSnapshot | null = null;
+    let ownerClientId: string | undefined;
     const orphanedTools: Array<PendingClientToolCall> = [];
 
     yield* Ref.update(stateRef, (state) => {
       const entry = state.runs.get(runId);
       if (!entry) return state;
+      ownerClientId = entry.clientId;
       finalSnapshot = {
         ...entry.snapshot,
         status: outcome.status,
@@ -600,7 +613,10 @@ const make = Effect.fn("OrbSubagentService.make")(function* () {
 
     if (finalSnapshot) {
       const snapshot = finalSnapshot;
-      yield* pushEvent((seq) => ({ seq, type: "subagent.completed", run: snapshot }));
+      yield* pushEvent(
+        (seq) => ({ seq, type: "subagent.completed", run: snapshot }),
+        ownerClientId,
+      );
     }
   });
 
@@ -710,7 +726,9 @@ const make = Effect.fn("OrbSubagentService.make")(function* () {
                   (entry.targetClientId === undefined || entry.targetClientId === request.clientId),
               )
               .map((entry) => entry.event);
-      const activeRuns = Array.from(state.runs.values()).map((entry) => entry.snapshot);
+      const activeRuns = Array.from(state.runs.values())
+        .filter((entry) => entry.clientId === request.clientId)
+        .map((entry) => entry.snapshot);
       return {
         latestSeq: state.seq,
         activeRuns,
@@ -764,9 +782,11 @@ const make = Effect.fn("OrbSubagentService.make")(function* () {
     statusText: string,
   ) {
     let updated: OrbSubagentRunSnapshot | null = null;
+    let ownerClientId: string | undefined;
     yield* Ref.update(stateRef, (state) => {
       const entry = state.runs.get(runId);
       if (!entry) return state;
+      ownerClientId = entry.clientId;
       updated = {
         ...entry.snapshot,
         instanceId: candidate.selection.instanceId,
@@ -780,7 +800,7 @@ const make = Effect.fn("OrbSubagentService.make")(function* () {
     });
     if (updated) {
       const snapshot = updated;
-      yield* pushEvent((seq) => ({ seq, type: "subagent.started", run: snapshot }));
+      yield* pushEvent((seq) => ({ seq, type: "subagent.started", run: snapshot }), ownerClientId);
     }
   });
 
@@ -1201,7 +1221,10 @@ const make = Effect.fn("OrbSubagentService.make")(function* () {
         finishedAt: failedAt,
       };
       yield* Ref.update(stateRef, (state) => ({ ...state, lastRun: failedSnapshot }));
-      yield* pushEvent((seq) => ({ seq, type: "subagent.completed", run: failedSnapshot }));
+      yield* pushEvent(
+        (seq) => ({ seq, type: "subagent.completed", run: failedSnapshot }),
+        nextReq.clientId,
+      );
     }
   });
 
@@ -1429,6 +1452,8 @@ const make = Effect.fn("OrbSubagentService.make")(function* () {
     const entry: ActiveRunEntry = {
       snapshot,
       clientId: request.clientId,
+      ...(request.projectId ? { sourceProjectId: request.projectId } : {}),
+      ...(request.threadId ? { sourceThreadId: request.threadId } : {}),
       threadId,
       fiber: null,
     };
@@ -1439,7 +1464,7 @@ const make = Effect.fn("OrbSubagentService.make")(function* () {
       return { ...state, lastActiveClientId: request.clientId };
     });
 
-    yield* pushEvent((seq) => ({ seq, type: "subagent.started", run: snapshot }));
+    yield* pushEvent((seq) => ({ seq, type: "subagent.started", run: snapshot }), request.clientId);
 
     const fiber = runFork(
       runCodingAgentSubagent({
@@ -1484,6 +1509,19 @@ const make = Effect.fn("OrbSubagentService.make")(function* () {
     };
   });
 
+  const getRunContext = Effect.fn("OrbSubagentService.getRunContext")(function* (
+    threadId: ThreadId,
+  ) {
+    const state = yield* Ref.get(stateRef);
+    const runId = state.runIdByThreadId.get(threadId);
+    const entry = runId ? state.runs.get(runId) : undefined;
+    if (!entry) return null;
+    return {
+      ...(entry.sourceProjectId ? { projectId: entry.sourceProjectId } : {}),
+      ...(entry.sourceThreadId ? { threadId: entry.sourceThreadId } : {}),
+    };
+  });
+
   yield* Effect.addFinalizer(() =>
     cancelSubagent({ reset: true }).pipe(Effect.asVoid, Effect.ignore),
   );
@@ -1495,6 +1533,7 @@ const make = Effect.fn("OrbSubagentService.make")(function* () {
     pollEvents,
     respondClientTool,
     invokeClientTool,
+    getRunContext,
   });
 });
 

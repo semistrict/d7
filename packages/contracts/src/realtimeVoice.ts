@@ -337,6 +337,8 @@ export const OrbSubagentStartRequest = Schema.Struct({
   label: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(160))),
   interrupt: Schema.optionalKey(Schema.Boolean),
   modelSelection: Schema.optionalKey(Schema.NullOr(ModelSelection)),
+  projectId: Schema.optionalKey(Schema.NullOr(ProjectId)),
+  threadId: Schema.optionalKey(Schema.NullOr(ThreadId)),
   workspaceCwd: Schema.optionalKey(Schema.NullOr(Schema.String.check(Schema.isMaxLength(2000)))),
   uiContext: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(16_000))),
 });

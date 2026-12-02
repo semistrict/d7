@@ -1174,6 +1174,13 @@ const ORB_SUBAGENT_SERVER_TOOL_NAMES = new Set<string>([
 export const REALTIME_VOICE_TOOLS: ReadonlyArray<RealtimeFunctionToolDefinition> =
   ALL_REALTIME_VOICE_TOOLS.filter((tool) => !DELEGATED_ONLY_TOOL_NAMES.has(tool.name));
 
+/** Server-side tool names offered directly to the Realtime voice model (excludes delegated-only tools). */
+export const DIRECT_REALTIME_SERVER_TOOL_NAMES: ReadonlySet<string> = new Set(
+  REALTIME_VOICE_TOOLS.map((tool) => tool.name).filter((name) =>
+    ORB_SUBAGENT_SERVER_TOOL_NAMES.has(name),
+  ),
+);
+
 /** Full Orb UI, diagramming, drawing, animation, and synth tools exposed to Orb subagents via MCP. */
 export const ORB_SUBAGENT_CLIENT_TOOLS: ReadonlyArray<RealtimeFunctionToolDefinition> =
   ALL_REALTIME_VOICE_TOOLS.filter((tool) => ORB_SUBAGENT_CLIENT_TOOL_NAMES.has(tool.name));

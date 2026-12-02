@@ -348,6 +348,7 @@ effectIt.live("enforces per-tool auth scopes on HTTP tool execution", () =>
           pollEvents: () => Effect.succeed({ latestSeq: 0, activeRuns: [], events: [] }),
           respondClientTool: () => Effect.void,
           invokeClientTool: () => Effect.succeed({ ok: true, outputJson: "{}" }),
+          getRunContext: () => Effect.succeed(null),
         }),
       ),
     );
@@ -389,15 +390,25 @@ effectIt.live("enforces per-tool auth scopes on HTTP tool execution", () =>
       expect(redirectBody.ok).toBe(false);
       expect(redirectBody.outputJson).toContain("send_to_mini_orb");
 
-      // Rejected without terminal:operate
+      // Rejected without orchestration:operate for direct allowlisted tool
       const deniedRes = yield* Effect.promise(() =>
+        fetch(`${base}/api/voice/realtime/tool`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ name: "create_thread", argumentsJson: '{"title":"t"}' }),
+        }),
+      );
+      expect(deniedRes.status).toBe(403);
+
+      // Delegated-only tool rejected at direct HTTP tool boundary
+      const delegatedRes = yield* Effect.promise(() =>
         fetch(`${base}/api/voice/realtime/tool`, {
           method: "POST",
           headers: { "content-type": "application/json" },
           body: JSON.stringify({ name: "run_command", argumentsJson: '{"command":"ls"}' }),
         }),
       );
-      expect(deniedRes.status).toBe(403);
+      expect(delegatedRes.status).toBe(400);
 
       // Rejected for unknown tool name
       const unknownRes = yield* Effect.promise(() =>

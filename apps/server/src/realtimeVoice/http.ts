@@ -18,6 +18,7 @@ import {
 import * as OrbSubagentService from "./OrbSubagentService.ts";
 import * as RealtimeVoiceConversationStore from "./RealtimeVoiceConversationStore.ts";
 import * as RealtimeVoiceService from "./RealtimeVoiceService.ts";
+import { DIRECT_REALTIME_SERVER_TOOL_NAMES } from "./RealtimeVoiceToolDefinitions.ts";
 import * as RealtimeVoiceTools from "./RealtimeVoiceTools.ts";
 
 export const realtimeVoiceHttpApiLayer = HttpApiBuilder.group(
@@ -77,7 +78,11 @@ export const realtimeVoiceHttpApiLayer = HttpApiBuilder.group(
         Effect.fn("environment.realtimeVoice.executeTool")(function* (args) {
           yield* annotateEnvironmentRequest(args.endpoint.name);
           const scope = RealtimeVoiceTools.requiredScopeForRealtimeTool(args.payload.name);
-          if (scope === null) {
+          if (
+            scope === null ||
+            (args.payload.name !== "read_thread" &&
+              !DIRECT_REALTIME_SERVER_TOOL_NAMES.has(args.payload.name))
+          ) {
             return yield* failEnvironmentInvalidRequest("invalid_command");
           }
           yield* requireEnvironmentScope(scope);

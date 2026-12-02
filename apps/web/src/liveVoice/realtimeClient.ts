@@ -88,28 +88,30 @@ function buildFirstInvocationGreetingPrompt(now: number, lastActiveAt: number | 
   return `[System: The user just summoned you ${gapPhrase} (local time is ${localTime}, ${partOfDay}). Give a warm, brief, playful one-sentence greeting tailored to the time of day and invite them to jump in. Do not mention this system note.]`;
 }
 
-const CLIENT_TOOL_NAMES = new Set<string>([
+const DIRECT_CLIENT_TOOL_NAMES = new Set<string>([
   "get_ui_context",
   "move_orb",
   "point_to_element",
   "clear_spotlight",
-  "draw_on_screen",
-  "preview_drawing",
   "clear_drawings",
   "scroll_ui",
   "interact_ui",
   "navigate_ui",
-  "show_visual",
   "dismiss_visual",
   "set_orb_mood",
   "dance_orb",
-  "express_orb",
-  "preview_orb_expression",
-  "whistle_orb",
   "guide_app_tour",
-  "set_speaking_speed",
-  "set_voice",
-  "control_call",
+]);
+
+const DIRECT_SERVER_TOOL_NAMES = new Set<string>([
+  "list_projects",
+  "list_threads",
+  "create_thread",
+  "send_to_thread",
+  "interrupt_thread",
+  "search_orb_history",
+  "file_system_issue",
+  "list_system_issues",
 ]);
 
 const TOOL_STATUS_LABELS: Readonly<Record<string, string>> = {
@@ -2174,6 +2176,8 @@ class LiveVoiceSessionController {
               ...(interrupt ? { interrupt: true } : {}),
               modelSelection: this.subagentModelSelection,
               workspaceCwd,
+              ...(routeContext.projectId ? { projectId: routeContext.projectId } : {}),
+              ...(routeContext.threadId ? { threadId: routeContext.threadId } : {}),
               uiContext,
             }),
           );
@@ -2227,7 +2231,7 @@ class LiveVoiceSessionController {
           cancelledRunIds: res.cancelledRunIds,
           ...(reset ? { reset: true } : {}),
         });
-      } else if (CLIENT_TOOL_NAMES.has(name)) {
+      } else if (DIRECT_CLIENT_TOOL_NAMES.has(name)) {
         if (!this.router || !this.getRouteContext) {
           throw new Error("UI controller unavailable.");
         }
@@ -2238,7 +2242,7 @@ class LiveVoiceSessionController {
         ok = response.ok;
         outputJson = JSON.stringify(response.result);
         previewImage = response.previewImage;
-      } else {
+      } else if (DIRECT_SERVER_TOOL_NAMES.has(name)) {
         if (!this.prepared || !this.getRouteContext) {
           throw new Error("Environment connection unavailable.");
         }
@@ -2287,6 +2291,12 @@ class LiveVoiceSessionController {
             // Ignore non-JSON tool output.
           }
         }
+      } else {
+        ok = false;
+        outputJson = JSON.stringify({
+          // oxlint-disable-next-line t3code/no-untranslated-copy -- tool error payload sent to the Realtime model, not user-facing UI
+          error: `Tool '${name}' is not available directly to Orb; use send_to_mini_orb instead.`,
+        });
       }
     } catch (error) {
       ok = false;

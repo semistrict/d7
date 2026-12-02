@@ -407,7 +407,19 @@ const make = Effect.gen(function* () {
       case "create_thread": {
         const title = asString(args.title) ?? "Voice session task";
         const prompt = asString(args.prompt);
-        const project = yield* resolveProject(asString(args.projectId), input.projectId);
+        const requestedProjectId = asString(args.projectId);
+        if (!requestedProjectId && !input.projectId) {
+          const allProjects = yield* projects.snapshot.pipe(
+            Effect.map((s) => s.projects),
+            Effect.orElseSucceed(() => []),
+          );
+          if (allProjects.length > 1) {
+            return errorResult(
+              "Multiple projects exist and no active project context was provided. Specify projectId explicitly.",
+            );
+          }
+        }
+        const project = yield* resolveProject(requestedProjectId, input.projectId);
         if (!project) return errorResult("No project found to launch a thread in.");
         const modelSelection = yield* pickDefaultModelSelection();
         if (!modelSelection) {

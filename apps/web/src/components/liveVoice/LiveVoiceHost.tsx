@@ -494,6 +494,9 @@ export function LiveVoiceHost({ hidden = false }: { readonly hidden?: boolean })
       const project = readProject(scopeProjectRef(activeEnvironmentId, shell.projectId));
       return project?.workspaceRoot ?? null;
     }
+    if (activeDraftSession?.worktreePath) {
+      return activeDraftSession.worktreePath;
+    }
     if (activeDraftProjectId) {
       const project = readProject(scopeProjectRef(activeEnvironmentId, activeDraftProjectId));
       return project?.workspaceRoot ?? null;

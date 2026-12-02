@@ -39,6 +39,21 @@ function isInsideLiveVoice(el: Element | null): boolean {
   return Boolean(el?.closest("[data-live-voice-root]"));
 }
 
+const HUMAN_ONLY_CONTROL_SELECTOR =
+  "[data-orb-human-only='true'], [data-v2-item-type='approval_request'], [data-v2-item-type='secret_request']";
+
+const HUMAN_ONLY_ERROR_RESULT = {
+  ok: false,
+  result: {
+    error:
+      "Approval and secret controls require direct human interaction and cannot be operated by Orb.",
+  },
+} as const;
+
+function isHumanOnlyControl(el: Element | null): boolean {
+  return Boolean(el?.closest(HUMAN_ONLY_CONTROL_SELECTOR));
+}
+
 function isVisibleElement(el: HTMLElement): boolean {
   if (!el.isConnected || isInsideLiveVoice(el)) return false;
   const style = window.getComputedStyle(el);
@@ -2019,6 +2034,9 @@ export async function executeClientRealtimeTool(
             },
           };
         }
+        if (isHumanOnlyControl(el)) {
+          return HUMAN_ONLY_ERROR_RESULT;
+        }
         // If target points to a wrapper (e.g. composer container), drill into its editable input.
         if (
           !(el instanceof HTMLInputElement) &&
@@ -2030,6 +2048,9 @@ export async function executeClientRealtimeTool(
             "input:not([type='hidden']), textarea, [contenteditable='true']",
           );
           if (innerEditable && isVisibleElement(innerEditable)) {
+            if (isHumanOnlyControl(innerEditable)) {
+              return HUMAN_ONLY_ERROR_RESULT;
+            }
             el = innerEditable;
           }
         }
@@ -2068,6 +2089,9 @@ export async function executeClientRealtimeTool(
           !isInsideLiveVoice(document.activeElement)
             ? document.activeElement
             : document.body);
+        if (isHumanOnlyControl(el) || isHumanOnlyControl(document.activeElement)) {
+          return HUMAN_ONLY_ERROR_RESULT;
+        }
         dispatchKeyOnElement(el, key);
         return {
           ok: true,
@@ -2080,6 +2104,7 @@ export async function executeClientRealtimeTool(
         if (!target) return { ok: false, result: { error: `target is required for ${action}.` } };
         const el = resolveUiElement(target);
         if (!el) return { ok: false, result: { error: `No visible element matches "${target}".` } };
+        if (isHumanOnlyControl(el)) return HUMAN_ONLY_ERROR_RESULT;
         el.scrollIntoView({ behavior: "smooth", block: "nearest" });
         const rect = el.getBoundingClientRect();
         const orbPos = orbPointBesideRect(rect);
@@ -2108,6 +2133,7 @@ export async function executeClientRealtimeTool(
         if (!target) return { ok: false, result: { error: "target is required for select." } };
         const el = resolveUiElement(target);
         if (!el) return { ok: false, result: { error: `No visible element matches "${target}".` } };
+        if (isHumanOnlyControl(el)) return HUMAN_ONLY_ERROR_RESULT;
         el.scrollIntoView({ behavior: "smooth", block: "nearest" });
         const rect = el.getBoundingClientRect();
         const orbPos = orbPointBesideRect(rect);
@@ -2154,6 +2180,7 @@ export async function executeClientRealtimeTool(
         if (!button) {
           return { ok: false, result: { error: `Could not find toggle control for "${panel}".` } };
         }
+        if (isHumanOnlyControl(button)) return HUMAN_ONLY_ERROR_RESULT;
         const rect = button.getBoundingClientRect();
         const orbPos = orbPointBesideRect(rect);
         store.setOrbPosition(orbPos.x, orbPos.y, true);
@@ -2167,6 +2194,7 @@ export async function executeClientRealtimeTool(
         if (!target) return { ok: false, result: { error: "target is required for click." } };
         const el = resolveUiElement(target);
         if (!el) return { ok: false, result: { error: `No visible element matches "${target}".` } };
+        if (isHumanOnlyControl(el)) return HUMAN_ONLY_ERROR_RESULT;
         el.scrollIntoView({ behavior: "smooth", block: "nearest" });
         const rect = el.getBoundingClientRect();
         const orbPos = orbPointBesideRect(rect);

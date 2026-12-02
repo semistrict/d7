@@ -1956,20 +1956,26 @@ const registerOrbTools = Effect.fn("McpHttpServer.registerOrbTools")(function* (
               payloadRecord.source = "mini-orb";
             }
             const argsJson = encodeJsonText(payloadRecord);
-            return realtimeVoiceTools
-              .execute({
-                name: def.name,
-                argumentsJson: argsJson,
-              })
-              .pipe(
-                Effect.map(
-                  (outcome) =>
-                    new McpSchema.CallToolResult({
-                      isError: !outcome.ok,
-                      content: [{ type: "text" as const, text: outcome.outputJson }],
-                    }),
-                ),
-              );
+            const runContextEffect = Option.isSome(orbServiceOption)
+              ? orbServiceOption.value.getRunContext(invocation.thread.threadId)
+              : Effect.succeed(null);
+            return runContextEffect.pipe(
+              Effect.flatMap((runContext) =>
+                realtimeVoiceTools.execute({
+                  name: def.name,
+                  argumentsJson: argsJson,
+                  ...(runContext?.projectId ? { projectId: runContext.projectId } : {}),
+                  ...(runContext?.threadId ? { threadId: runContext.threadId } : {}),
+                }),
+              ),
+              Effect.map(
+                (outcome) =>
+                  new McpSchema.CallToolResult({
+                    isError: !outcome.ok,
+                    content: [{ type: "text" as const, text: outcome.outputJson }],
+                  }),
+              ),
+            );
           }),
       });
     }
