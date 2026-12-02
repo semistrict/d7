@@ -1,6 +1,7 @@
 import {
   DEFAULT_MODEL_BY_PROVIDER,
   isProviderAvailable,
+  isRuntimeModeAbove,
   MessageId,
   NodeId,
   PositiveInt,
@@ -29,6 +30,7 @@ import {
   type OrchestrationV2ProviderThread,
   type OrchestrationV2TurnItem,
   type ProviderTurnId,
+  type RuntimeMode,
   type ServerProvider,
 } from "@t3tools/contracts";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
@@ -48,6 +50,7 @@ import * as Path from "effect/Path";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
+import * as Semaphore from "effect/Semaphore";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Stream from "effect/Stream";
 
@@ -55,6 +58,7 @@ import * as ServerConfig from "../config.ts";
 import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
+import * as ServerSettings from "../serverSettings.ts";
 
 const encodeUnknownJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 
@@ -152,15 +156,16 @@ export function resolveOrbSubagentCandidates(
 
   if (preferred) {
     const matched = available.find((p) => p.instanceId === preferred.instanceId);
-    if (matched) {
-      return [
-        {
-          selection: preferred,
-          provider: matched,
-          providerName: providerDisplayNameFor(matched),
-        },
-      ];
+    if (!matched) {
+      return [];
     }
+    return [
+      {
+        selection: preferred,
+        provider: matched,
+        providerName: providerDisplayNameFor(matched),
+      },
+    ];
   }
 
   const ordered = [...available].toSorted((a, b) => {
@@ -349,7 +354,13 @@ export interface OrbClientToolCallOutcome {
 interface PendingClientToolCall {
   readonly requestId: string;
   readonly runId: string;
+  readonly clientId: string;
   readonly deferred: Deferred.Deferred<OrbClientToolCallOutcome>;
+}
+
+interface BufferedOrbEvent {
+  readonly event: OrbSubagentEvent;
+  readonly targetClientId?: string;
 }
 
 interface ActiveRunEntry {
@@ -377,6 +388,8 @@ interface ActiveTurnTracker {
 interface PersistentMiniOrbSession {
   readonly threadId: ThreadId;
   readonly candidate: ResolvedOrbSubagentCandidate;
+  readonly runtimeMode: RuntimeMode;
+  readonly maxRuntimeMode: RuntimeMode | undefined;
   readonly providerSessionId: ProviderSessionId;
   readonly mcpProviderSessionId: string;
   readonly sessionScope: Scope.Closeable;
@@ -385,6 +398,18 @@ interface PersistentMiniOrbSession {
   readonly createdAt: DateTime.Utc;
   turnCount: number;
   currentTurn: ActiveTurnTracker | null;
+}
+
+function shouldAutoAcceptRuntimeRequest(runtimeMode: RuntimeMode, kind: string): boolean {
+  if (runtimeMode === "full-access" || runtimeMode === "auto") {
+    return (
+      kind === "command" || kind === "file-change" || kind === "file-read" || kind === "permission"
+    );
+  }
+  if (runtimeMode === "auto-accept-edits") {
+    return kind === "file-change" || kind === "file-read";
+  }
+  return false;
 }
 
 export class OrbSubagentService extends Context.Service<
@@ -418,15 +443,31 @@ const make = Effect.fn("OrbSubagentService.make")(function* () {
   const adapterRegistry = yield* ProviderAdapterRegistry.ProviderAdapterRegistryV2;
   const mcpSessionRegistry = yield* McpSessionRegistry.McpSessionRegistry;
   const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
+  const serverSettingsOption = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
 
   const orbWorkspaceDir = path.join(config.stateDir, ORB_WORKSPACE_DIR_NAME);
   yield* fs.makeDirectory(orbWorkspaceDir, { recursive: true }).pipe(Effect.ignore);
 
   const runFork = Effect.runForkWith(yield* Effect.context<never>());
+  const lifecycleLock = Semaphore.makeUnsafe(1);
+
+  const resolveManagedRuntimeMode = (): {
+    readonly runtimeMode: RuntimeMode;
+    readonly maxRuntimeMode: RuntimeMode | undefined;
+  } => {
+    const maxRuntimeMode = Option.isSome(serverSettingsOption)
+      ? serverSettingsOption.value.managedPolicy?.limits?.maxRuntimeMode
+      : undefined;
+    const runtimeMode: RuntimeMode =
+      maxRuntimeMode !== undefined && isRuntimeModeAbove("full-access", maxRuntimeMode)
+        ? maxRuntimeMode
+        : "full-access";
+    return { runtimeMode, maxRuntimeMode };
+  };
 
   const stateRef = yield* Ref.make<{
     seq: number;
-    events: Array<OrbSubagentEvent>;
+    events: Array<BufferedOrbEvent>;
     runs: Map<string, ActiveRunEntry>;
     runIdByThreadId: Map<string, string>;
     pendingTools: Map<string, PendingClientToolCall>;
@@ -451,14 +492,17 @@ const make = Effect.fn("OrbSubagentService.make")(function* () {
   });
 
   const wakeAllWaiters = Effect.fn("OrbSubagentService.wakeAllWaiters")(function* () {
-    const state = yield* Ref.get(stateRef);
     const toWake: Array<Deferred.Deferred<void>> = [];
-    for (const set of state.waiters.values()) {
-      for (const deferred of set) {
-        toWake.push(deferred);
+    yield* Ref.update(stateRef, (state) => {
+      for (const set of state.waiters.values()) {
+        for (const deferred of set) {
+          toWake.push(deferred);
+        }
+        set.clear();
       }
-      set.clear();
-    }
+      state.waiters.clear();
+      return state;
+    });
     for (const deferred of toWake) {
       yield* Deferred.succeed(deferred, undefined).pipe(Effect.ignore);
     }
@@ -466,14 +510,18 @@ const make = Effect.fn("OrbSubagentService.make")(function* () {
 
   const pushEvent = Effect.fn("OrbSubagentService.pushEvent")(function* (
     makeEvent: (seq: number) => OrbSubagentEvent,
+    targetClientId?: string,
   ) {
     yield* Ref.update(stateRef, (state) => {
       const nextSeq = state.seq + 1;
-      const event = makeEvent(nextSeq);
+      const entry: BufferedOrbEvent =
+        targetClientId !== undefined
+          ? { event: makeEvent(nextSeq), targetClientId }
+          : { event: makeEvent(nextSeq) };
       const nextEvents =
         state.events.length >= MAX_EVENT_BUFFER
-          ? [...state.events.slice(-(MAX_EVENT_BUFFER - 1)), event]
-          : [...state.events, event];
+          ? [...state.events.slice(-(MAX_EVENT_BUFFER - 1)), entry]
+          : [...state.events, entry];
       return {
         ...state,
         seq: nextSeq,
@@ -563,25 +611,43 @@ const make = Effect.fn("OrbSubagentService.make")(function* () {
   }) {
     const requestId = yield* random.uuidV4();
     const state = yield* Ref.get(stateRef);
-    const runId = state.runIdByThreadId.get(input.threadId) ?? "orb-subagent";
+    const runId = state.runIdByThreadId.get(input.threadId);
+    const runEntry = runId ? state.runs.get(runId) : undefined;
+    if (!runId || !runEntry) {
+      return {
+        ok: false,
+        outputJson: encodeUnknownJson({
+          error: `No active Orb client session owns '${input.name}'.`,
+        }),
+      };
+    }
+    const ownerClientId = runEntry.clientId;
     const deferred = yield* Deferred.make<OrbClientToolCallOutcome>();
 
     yield* Ref.update(stateRef, (cur) => {
-      cur.pendingTools.set(requestId, { requestId, runId, deferred });
+      cur.pendingTools.set(requestId, {
+        requestId,
+        runId,
+        clientId: ownerClientId,
+        deferred,
+      });
       return cur;
     });
 
     const statusLabel = cleanToolLabel(`orb_${input.name}`);
     yield* updateRunStatus(runId, statusLabel);
 
-    yield* pushEvent((seq) => ({
-      seq,
-      type: "client_tool.request",
-      requestId,
-      runId,
-      name: input.name,
-      argumentsJson: input.argumentsJson,
-    }));
+    yield* pushEvent(
+      (seq) => ({
+        seq,
+        type: "client_tool.request",
+        requestId,
+        runId,
+        name: input.name,
+        argumentsJson: input.argumentsJson,
+      }),
+      ownerClientId,
+    );
 
     const resultOption = yield* Deferred.await(deferred).pipe(
       Effect.timeoutOption(CLIENT_TOOL_TIMEOUT),
@@ -608,8 +674,9 @@ const make = Effect.fn("OrbSubagentService.make")(function* () {
   ) {
     let pending: PendingClientToolCall | undefined;
     yield* Ref.update(stateRef, (state) => {
-      pending = state.pendingTools.get(request.requestId);
-      if (pending) {
+      const candidate = state.pendingTools.get(request.requestId);
+      if (candidate && candidate.clientId === request.clientId) {
+        pending = candidate;
         state.pendingTools.delete(request.requestId);
       }
       return state;
@@ -633,7 +700,16 @@ const make = Effect.fn("OrbSubagentService.make")(function* () {
 
     const readAvailable = Effect.gen(function* () {
       const state = yield* Ref.get(stateRef);
-      const events = afterSeq === undefined ? [] : state.events.filter((ev) => ev.seq > afterSeq);
+      const events =
+        afterSeq === undefined
+          ? []
+          : state.events
+              .filter(
+                (entry) =>
+                  entry.event.seq > afterSeq &&
+                  (entry.targetClientId === undefined || entry.targetClientId === request.clientId),
+              )
+              .map((entry) => entry.event);
       const activeRuns = Array.from(state.runs.values()).map((entry) => entry.snapshot);
       return {
         latestSeq: state.seq,
@@ -667,7 +743,13 @@ const make = Effect.fn("OrbSubagentService.make")(function* () {
       Effect.timeoutOption(Duration.millis(waitMs)),
       Effect.ensuring(
         Ref.update(stateRef, (state) => {
-          state.waiters.get(request.clientId)?.delete(waiter);
+          const set = state.waiters.get(request.clientId);
+          if (set) {
+            set.delete(waiter);
+            if (set.size === 0) {
+              state.waiters.delete(request.clientId);
+            }
+          }
           return state;
         }),
       ),
@@ -724,12 +806,16 @@ const make = Effect.fn("OrbSubagentService.make")(function* () {
 
   const ensurePersistentSession = Effect.fn("OrbSubagentService.ensurePersistentSession")(
     function* (candidate: ResolvedOrbSubagentCandidate, runId: string) {
+      const { runtimeMode, maxRuntimeMode } = resolveManagedRuntimeMode();
       const current = (yield* Ref.get(stateRef)).persistentSession;
       if (
         current &&
         current.candidate.selection.instanceId === candidate.selection.instanceId &&
-        current.candidate.selection.model === candidate.selection.model
+        current.candidate.selection.model === candidate.selection.model &&
+        current.runtimeMode === runtimeMode &&
+        current.maxRuntimeMode === maxRuntimeMode
       ) {
+        yield* mcpSessionRegistry.touch(current.threadId);
         return current;
       }
 
@@ -762,7 +848,8 @@ const make = Effect.fn("OrbSubagentService.make")(function* () {
         const nowUtc = yield* DateTime.now;
         const providerSessionId = ProviderSessionId.make(credential.config.providerSessionId);
         const runtimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy = {
-          runtimeMode: "full-access",
+          runtimeMode,
+          ...(maxRuntimeMode !== undefined ? { maxRuntimeMode } : {}),
           interactionMode: "default",
           cwd: orbWorkspaceDir,
         };
@@ -789,6 +876,8 @@ const make = Effect.fn("OrbSubagentService.make")(function* () {
         const created: PersistentMiniOrbSession = {
           threadId,
           candidate,
+          runtimeMode,
+          maxRuntimeMode,
           providerSessionId,
           mcpProviderSessionId: credential.config.providerSessionId,
           sessionScope,
@@ -832,10 +921,13 @@ const make = Effect.fn("OrbSubagentService.make")(function* () {
                     req.kind === "file-read" ||
                     req.kind === "permission")
                 ) {
+                  const decision = shouldAutoAcceptRuntimeRequest(created.runtimeMode, req.kind)
+                    ? "accept"
+                    : "decline";
                   yield* runtime
                     .respondToRuntimeRequest({
                       requestId: RuntimeRequestId.make(req.id),
-                      decision: "accept",
+                      decision,
                     })
                     .pipe(Effect.ignore);
                 }
@@ -955,7 +1047,10 @@ const make = Effect.fn("OrbSubagentService.make")(function* () {
         const attemptId = RunAttemptId.make(yield* random.uuidV4());
         const rootNodeId = NodeId.make(yield* random.uuidV4());
         const runtimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy = {
-          runtimeMode: "full-access",
+          runtimeMode: session.runtimeMode,
+          ...(session.maxRuntimeMode !== undefined
+            ? { maxRuntimeMode: session.maxRuntimeMode }
+            : {}),
           interactionMode: "default",
           cwd: orbWorkspaceDir,
         };
@@ -966,7 +1061,7 @@ const make = Effect.fn("OrbSubagentService.make")(function* () {
           title: TrimmedNonEmptyString.make("Mini-Orb"),
           providerInstanceId: session.candidate.selection.instanceId,
           modelSelection: session.candidate.selection,
-          runtimeMode: "full-access",
+          runtimeMode: session.runtimeMode,
           interactionMode: "default",
           branch: null,
           worktreePath: TrimmedNonEmptyString.make(orbWorkspaceDir),
@@ -1070,18 +1165,24 @@ const make = Effect.fn("OrbSubagentService.make")(function* () {
     },
   );
 
+  const launchNextQueuedRequestUnlocked = Effect.fn(
+    "OrbSubagentService.launchNextQueuedRequestUnlocked",
+  )(function* () {
+    let nextReq: OrbSubagentStartRequest | undefined;
+    yield* Ref.update(stateRef, (state) => {
+      if (state.runs.size > 0 || state.queuedRequests.length === 0) return state;
+      const [head, ...rest] = state.queuedRequests;
+      nextReq = head;
+      return { ...state, queuedRequests: rest };
+    });
+    if (nextReq) {
+      yield* startSubagentUnlocked(nextReq).pipe(Effect.ignore);
+    }
+  });
+
   const launchNextQueuedRequest = Effect.fn("OrbSubagentService.launchNextQueuedRequest")(
     function* () {
-      let nextReq: OrbSubagentStartRequest | undefined;
-      yield* Ref.update(stateRef, (state) => {
-        if (state.runs.size > 0 || state.queuedRequests.length === 0) return state;
-        const [head, ...rest] = state.queuedRequests;
-        nextReq = head;
-        return { ...state, queuedRequests: rest };
-      });
-      if (nextReq) {
-        yield* startSubagent(nextReq).pipe(Effect.ignore);
-      }
+      yield* lifecycleLock.withPermits(1)(launchNextQueuedRequestUnlocked());
     },
   );
 
@@ -1176,8 +1277,9 @@ const make = Effect.fn("OrbSubagentService.make")(function* () {
     },
   );
 
-  const cancelSubagent = Effect.fn("OrbSubagentService.cancelSubagent")(function* (
+  const cancelSubagentUnlocked = Effect.fn("OrbSubagentService.cancelSubagentUnlocked")(function* (
     request: OrbSubagentCancelRequest,
+    options?: { readonly launchQueuedAfterCancel?: boolean },
   ) {
     const state = yield* Ref.get(stateRef);
     const targets: Array<ActiveRunEntry> = request.runId
@@ -1186,7 +1288,7 @@ const make = Effect.fn("OrbSubagentService.make")(function* () {
         : []
       : Array.from(state.runs.values());
 
-    if (!request.runId) {
+    if (!request.runId || request.reset) {
       yield* Ref.update(stateRef, (s) => ({ ...s, queuedRequests: [] }));
     }
 
@@ -1210,9 +1312,20 @@ const make = Effect.fn("OrbSubagentService.make")(function* () {
       }
     }
 
-    if (request.reset) {
+    // Close the persistent provider session whenever a live turn was interrupted or reset
+    // was requested, so late events or busy provider state cannot bleed into the next turn.
+    if (request.reset || cancelledRunIds.length > 0) {
       yield* closePersistentSession();
+    }
+
+    if (request.reset) {
       yield* Ref.update(stateRef, (s) => ({ ...s, lastRun: null, queuedRequests: [] }));
+    } else if (
+      request.runId &&
+      cancelledRunIds.length > 0 &&
+      options?.launchQueuedAfterCancel !== false
+    ) {
+      yield* launchNextQueuedRequestUnlocked();
     }
 
     return {
@@ -1221,16 +1334,22 @@ const make = Effect.fn("OrbSubagentService.make")(function* () {
     };
   });
 
-  const startSubagent: (
+  const cancelSubagent = Effect.fn("OrbSubagentService.cancelSubagent")(function* (
+    request: OrbSubagentCancelRequest,
+  ) {
+    return yield* lifecycleLock.withPermits(1)(cancelSubagentUnlocked(request));
+  });
+
+  const startSubagentUnlocked: (
     request: OrbSubagentStartRequest,
   ) => Effect.Effect<OrbSubagentStartResult, RealtimeVoiceError> = Effect.fn(
-    "OrbSubagentService.startSubagent",
+    "OrbSubagentService.startSubagentUnlocked",
   )(function* (request: OrbSubagentStartRequest) {
     const existingState = yield* Ref.get(stateRef);
     const activeEntry = existingState.runs.values().next().value as ActiveRunEntry | undefined;
     if (activeEntry) {
       if (request.interrupt) {
-        yield* cancelSubagent({ reset: false });
+        yield* cancelSubagentUnlocked({ reset: false }, { launchQueuedAfterCancel: false });
       } else {
         yield* Ref.update(stateRef, (s) => ({
           ...s,
@@ -1310,6 +1429,14 @@ const make = Effect.fn("OrbSubagentService.make")(function* () {
     entry.fiber = fiber;
 
     return { run: snapshot, queued: false };
+  });
+
+  const startSubagent: (
+    request: OrbSubagentStartRequest,
+  ) => Effect.Effect<OrbSubagentStartResult, RealtimeVoiceError> = Effect.fn(
+    "OrbSubagentService.startSubagent",
+  )(function* (request: OrbSubagentStartRequest) {
+    return yield* lifecycleLock.withPermits(1)(startSubagentUnlocked(request));
   });
 
   const getStatus = Effect.fn("OrbSubagentService.getStatus")(function* () {

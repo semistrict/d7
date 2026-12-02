@@ -12117,6 +12117,7 @@
   "bf7f24afa7084dd7": "Po 15 minutach",
   "590df316b67cc7d5": "Po godzinie",
   "db5541293c86d6f0": "Subagent harness & model",
+  "a1d8277df0f1ebf0": "Selected mini-orb harness ({instanceId}) is currently unavailable. Switch to Auto or choose another available harness.",
   "9b53eefdd03c6f1d": "Auto (defaults to Claude if available, otherwise another available coding agent). Runs Orb's diagrams, drawings, synth, and extended thinking as mini-orbs in an internal Orb directory.",
   "86aa72e02c93e97d": "Coding agent harness and model used for Orb's internal mini-orb subagents (diagrams, drawings, synth, and deep thinking).",
   "5fa84eb86cc0e981": "{rate}× (Normal)",
@@ -12249,6 +12250,7 @@
   "1c2d9ac371d77eea": "Sygnał poprawki",
   "4f6141a8af8dc570": "Fraza, którą mówisz, aby poprawić błąd, na przykład „scratch that”.",
   "a4f43ec3d6dbdef6": "Auto",
+  "298ff7a5cf4e2568": "Unavailable",
   "0dd860338e38dae3": "No coding agent harness available.",
   "f7158c1af1da3afb": [
     "Używanie Twojego pliku z lokalizacji ",

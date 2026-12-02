@@ -1184,6 +1184,7 @@ export const DesktopLiveVoiceOrbStateSchema = Schema.Struct({
   subagentCount: Schema.optionalKey(Schema.Number),
   subagentStatus: Schema.optionalKey(Schema.NullOr(Schema.String)),
   backgroundPaused: Schema.optionalKey(Schema.Boolean),
+  toggleAccelerator: Schema.optionalKey(Schema.NullOr(Schema.String)),
   transcript: Schema.optionalKey(Schema.Array(DesktopLiveVoiceTranscriptItemSchema)),
 });
 export type DesktopLiveVoiceOrbState = typeof DesktopLiveVoiceOrbStateSchema.Type;

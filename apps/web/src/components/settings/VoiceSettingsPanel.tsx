@@ -225,42 +225,53 @@ function OrbSubagentHarnessRow({
     (environmentId ? providersByEnv.get(environmentId) : undefined) ?? EMPTY_SERVER_PROVIDERS;
   const agentProviders = providers.filter((p) => p.driver !== "replay");
   const instanceEntries = deriveProviderInstanceEntries(agentProviders);
-  const effectiveSelection = value ?? resolveAutoOrbSubagentSelection(agentProviders);
-  const modelOptionsByInstance = getCustomModelOptionsByInstance(
-    scopedSettings,
-    agentProviders,
-    effectiveSelection?.instanceId ?? null,
-    effectiveSelection?.model ?? null,
-  );
+  const autoSelection = resolveAutoOrbSubagentSelection(agentProviders);
+  const effectiveSelection = value ?? autoSelection;
   const activeEntry = effectiveSelection
     ? instanceEntries.find((e) => e.instanceId === effectiveSelection.instanceId)
     : undefined;
+  const explicitSelectionUnavailable = value !== null && !activeEntry;
+  const pickerSelection = activeEntry ? effectiveSelection : autoSelection;
+  const pickerEntry = pickerSelection
+    ? instanceEntries.find((e) => e.instanceId === pickerSelection.instanceId)
+    : undefined;
+  const modelOptionsByInstance = getCustomModelOptionsByInstance(
+    scopedSettings,
+    agentProviders,
+    pickerSelection?.instanceId ?? null,
+    pickerSelection?.model ?? null,
+  );
 
   return (
     <SettingsRow
       title={gt("Subagent harness & model")}
       description={
-        value === null
+        explicitSelectionUnavailable
           ? gt(
-              "Auto (defaults to Claude if available, otherwise another available coding agent). Runs Orb's diagrams, drawings, synth, and extended thinking as mini-orbs in an internal Orb directory.",
+              "Selected mini-orb harness ({instanceId}) is currently unavailable. Switch to Auto or choose another available harness.",
+              { instanceId: value.instanceId },
             )
-          : gt(
-              "Coding agent harness and model used for Orb's internal mini-orb subagents (diagrams, drawings, synth, and deep thinking).",
-            )
+          : value === null
+            ? gt(
+                "Auto (defaults to Claude if available, otherwise another available coding agent). Runs Orb's diagrams, drawings, synth, and extended thinking as mini-orbs in an internal Orb directory.",
+              )
+            : gt(
+                "Coding agent harness and model used for Orb's internal mini-orb subagents (diagrams, drawings, synth, and deep thinking).",
+              )
       }
       control={
-        effectiveSelection && activeEntry ? (
+        pickerSelection && pickerEntry ? (
           <div className="flex min-w-0 flex-wrap items-center gap-2 @min-[32rem]/settings-row:justify-end">
             <ProviderModelPicker
               environmentId={environmentId}
-              activeInstanceId={effectiveSelection.instanceId}
-              model={effectiveSelection.model}
+              activeInstanceId={pickerSelection.instanceId}
+              model={pickerSelection.model}
               lockedProvider={null}
               instanceEntries={instanceEntries}
               modelOptionsByInstance={modelOptionsByInstance}
               triggerClassName={SETTINGS_PICKER_TRIGGER_CLASSNAME}
               onInstanceModelChange={(instanceId, model) => {
-                const next = pickModelSelection(effectiveSelection, instanceId, model);
+                const next = pickModelSelection(pickerSelection, instanceId, model);
                 liveVoiceController.setSubagentModelSelection(next);
                 void updateClientSettings({ liveVoiceSubagentModelSelection: next });
               }}
@@ -282,6 +293,23 @@ function OrbSubagentHarnessRow({
                 <T>Auto</T>
               </Badge>
             )}
+          </div>
+        ) : value !== null ? (
+          <div className="flex min-w-0 flex-wrap items-center gap-2 @min-[32rem]/settings-row:justify-end">
+            <span className="text-sm text-muted-foreground">
+              <T>Unavailable</T>
+            </span>
+            <Button
+              type="button"
+              size="xs"
+              variant="ghost"
+              onClick={() => {
+                liveVoiceController.setSubagentModelSelection(null);
+                void updateClientSettings({ liveVoiceSubagentModelSelection: null });
+              }}
+            >
+              <T>Auto</T>
+            </Button>
           </div>
         ) : (
           <span className="text-sm text-muted-foreground">

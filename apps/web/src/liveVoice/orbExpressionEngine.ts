@@ -95,29 +95,56 @@ interface RawScriptSample {
   readonly sparkRate?: unknown;
 }
 
-function buildSandboxedWorkerSource(scriptBody: string): string {
-  // Executed inside a dedicated Blob Web Worker (no DOM, no window, no bridge, no eval).
-  // Shadow network/storage/worker globals so Orb's script only has pure JS + Math + input context.
-  return `"use strict";
-const __post = self.postMessage.bind(self);
-const __close = self.close.bind(self);
-const __stepFn = (function(
-  fetch, XMLHttpRequest, WebSocket, EventSource, importScripts,
-  Worker, SharedWorker, BroadcastChannel, caches, indexedDB,
-  navigator, location, performance, setTimeout, setInterval,
-  postMessage, close, self, globalThis
-) {
-  return function(ctx) {
-    const { u, t, dt, width, height, start, target, end, center, state } = ctx;
-    ${scriptBody}
+function buildSandboxedIframeSrcDoc(
+  scriptBody: string,
+  nonce: string,
+  config: {
+    readonly sampleCount: number;
+    readonly durationSeconds: number;
+    readonly width: number;
+    readonly height: number;
+    readonly start: { readonly x: number; readonly y: number };
+    readonly target: { readonly x: number; readonly y: number } | null;
+    readonly end: { readonly x: number; readonly y: number } | null;
+  },
+): string {
+  // Executed inside an opaque-origin `<iframe sandbox="allow-scripts">` (no `allow-same-origin`)
+  // with CSP `default-src 'none'; connect-src 'none'; worker-src 'none'` so model-authored scripts
+  // have zero access to app storage, cookies, DOM, workers, or network.
+  const safeNonceJson = JSON.stringify(nonce);
+  const safeConfigJson = JSON.stringify(config).replace(/</g, "\\u003c");
+  // oxlint-disable-next-line t3code/no-untranslated-copy -- Sandboxed opaque-origin iframe harness HTML, not user-facing copy
+  return `<!doctype html>
+<html>
+<head>
+<meta charset="utf-8" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; connect-src 'none'; img-src 'none'; media-src 'none'; style-src 'none'; font-src 'none'; object-src 'none'; frame-src 'none'; child-src 'none'; worker-src 'none'; form-action 'none';" />
+</head>
+<body>
+<script>
+"use strict";
+(function() {
+  const __nonce = ${safeNonceJson};
+  const __cfg = ${safeConfigJson};
+  const __reply = function(payload) {
+    try {
+      window.parent.postMessage(Object.assign({ __t3OrbExprNonce: __nonce }, payload), "*");
+    } catch (_) {}
   };
-})();
-
-self.onmessage = function(event) {
   try {
-    const cfg = event.data;
-    const count = Math.max(8, Math.min(400, cfg.sampleCount | 0));
-    const duration = cfg.durationSeconds;
+    const __stepFn = (function(
+      window, parent, top, frames, self, globalThis, document, location,
+      navigator, history, localStorage, sessionStorage, indexedDB, caches,
+      fetch, XMLHttpRequest, WebSocket, EventSource, Worker, SharedWorker,
+      BroadcastChannel, setTimeout, setInterval, postMessage, open, close
+    ) {
+      return function(ctx) {
+        const { u, t, dt, width, height, start, target, end, center, state } = ctx;
+        ${scriptBody}
+      };
+    })();
+    const count = Math.max(8, Math.min(400, __cfg.sampleCount | 0));
+    const duration = __cfg.durationSeconds;
     const dt = duration / Math.max(1, count - 1);
     const state = {};
     const out = new Array(count);
@@ -128,12 +155,12 @@ self.onmessage = function(event) {
         u,
         t,
         dt,
-        width: cfg.width,
-        height: cfg.height,
-        start: { x: cfg.start.x, y: cfg.start.y },
-        target: cfg.target ? { x: cfg.target.x, y: cfg.target.y } : null,
-        end: cfg.end ? { x: cfg.end.x, y: cfg.end.y } : null,
-        center: { x: cfg.width * 0.5, y: cfg.height * 0.5 },
+        width: __cfg.width,
+        height: __cfg.height,
+        start: { x: __cfg.start.x, y: __cfg.start.y },
+        target: __cfg.target ? { x: __cfg.target.x, y: __cfg.target.y } : null,
+        end: __cfg.end ? { x: __cfg.end.x, y: __cfg.end.y } : null,
+        center: { x: __cfg.width * 0.5, y: __cfg.height * 0.5 },
         state,
       });
       if (res && typeof res === "object") {
@@ -166,17 +193,17 @@ self.onmessage = function(event) {
         out[i] = {};
       }
     }
-    __post({ ok: true, samples: out });
+    __reply({ ok: true, samples: out });
   } catch (err) {
-    __post({ ok: false, error: err && err.message ? String(err.message) : "Script error" });
-  } finally {
-    __close();
+    __reply({ ok: false, error: err && err.message ? String(err.message) : "Script error" });
   }
-};
-`;
+})();
+</script>
+</body>
+</html>`;
 }
 
-async function runInIsolatedWorker(
+async function runInIsolatedSandbox(
   scriptBody: string,
   config: {
     readonly sampleCount: number;
@@ -188,27 +215,65 @@ async function runInIsolatedWorker(
     readonly end: { readonly x: number; readonly y: number } | null;
   },
 ): Promise<ReadonlyArray<RawScriptSample>> {
-  if (typeof Worker === "undefined" || typeof URL === "undefined" || typeof Blob === "undefined") {
-    throw new Error("Sandboxed Worker isolate is unavailable in this environment.");
+  if (typeof window === "undefined" || typeof document === "undefined" || !document.body) {
+    throw new Error("Opaque-origin sandbox is unavailable in this environment.");
   }
 
-  const blob = new Blob([buildSandboxedWorkerSource(scriptBody)], {
-    type: "application/javascript",
-  });
-  const url = URL.createObjectURL(blob);
+  const nonce =
+    typeof crypto !== "undefined" && typeof crypto.getRandomValues === "function"
+      ? Array.from(crypto.getRandomValues(new Uint32Array(4)), (n) =>
+          n.toString(16).padStart(8, "0"),
+        ).join("-")
+      : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
 
   return await new Promise<ReadonlyArray<RawScriptSample>>((resolve, reject) => {
     let settled = false;
-    const worker = new Worker(url);
+    const iframe = document.createElement("iframe");
+    iframe.setAttribute("sandbox", "allow-scripts");
+    iframe.setAttribute("aria-hidden", "true");
+    iframe.tabIndex = -1;
+    iframe.style.position = "fixed";
+    iframe.style.width = "0";
+    iframe.style.height = "0";
+    iframe.style.border = "0";
+    iframe.style.opacity = "0";
+    iframe.style.pointerEvents = "none";
+
     const cleanup = () => {
       window.clearTimeout(timer);
-      URL.revokeObjectURL(url);
+      window.removeEventListener("message", onMessage);
       try {
-        worker.terminate();
+        iframe.remove();
       } catch {
-        // Ignore terminate errors.
+        // Ignore removal errors.
       }
     };
+
+    const onMessage = (event: MessageEvent) => {
+      if (settled) return;
+      if (event.source !== iframe.contentWindow || event.origin !== "null") return;
+      const data = event.data as {
+        __t3OrbExprNonce?: unknown;
+        ok?: unknown;
+        samples?: unknown;
+        error?: unknown;
+      } | null;
+      if (!data || data.__t3OrbExprNonce !== nonce) return;
+      settled = true;
+      cleanup();
+      if (data.ok === true && Array.isArray(data.samples)) {
+        resolve(data.samples as RawScriptSample[]);
+      } else {
+        reject(
+          new Error(
+            typeof data.error === "string" && data.error.length > 0
+              ? data.error
+              : "Orb expression script failed.",
+          ),
+        );
+      }
+    };
+
     const timer = window.setTimeout(() => {
       if (settled) return;
       settled = true;
@@ -216,28 +281,9 @@ async function runInIsolatedWorker(
       reject(new Error("Orb expression script timed out (exceeded 260ms)."));
     }, WORKER_TIMEOUT_MS);
 
-    worker.onmessage = (
-      event: MessageEvent<{ ok?: boolean; samples?: RawScriptSample[]; error?: string }>,
-    ) => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      if (event.data?.ok && Array.isArray(event.data.samples)) {
-        resolve(event.data.samples);
-      } else {
-        reject(new Error(event.data?.error ?? "Orb expression script failed."));
-      }
-    };
-
-    worker.onerror = (event) => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      reject(new Error(event.message || "Orb expression script threw an error."));
-    };
-
-    // oxlint-disable-next-line unicorn/require-post-message-target-origin -- Dedicated Web Worker postMessage takes (message) without targetOrigin
-    worker.postMessage(config);
+    window.addEventListener("message", onMessage);
+    iframe.srcdoc = buildSandboxedIframeSrcDoc(scriptBody, nonce, config);
+    document.body.appendChild(iframe);
   });
 }
 
@@ -248,6 +294,9 @@ function normalizeScriptBody(raw: string): string {
   }
   if (trimmed.length > MAX_SCRIPT_CHARS) {
     throw new Error(`Expression script must be at most ${MAX_SCRIPT_CHARS} characters.`);
+  }
+  if (/<\/script/i.test(trimmed) || trimmed.includes("<!--")) {
+    throw new Error("Expression script contains disallowed HTML delimiter sequence.");
   }
   // Allow either an explicit `return { ... }` body or a concise object/expression body like `({ x: ..., hueShift: ... })`.
   if (/\breturn\b/.test(trimmed)) {
@@ -503,7 +552,7 @@ export async function evaluateOrbExpression(
     Math.min(360, Math.round(durationSeconds * SAMPLES_PER_SECOND) + 1),
   );
   const scriptBody = normalizeScriptBody(input.script);
-  const rawSamples = await runInIsolatedWorker(scriptBody, {
+  const rawSamples = await runInIsolatedSandbox(scriptBody, {
     sampleCount,
     durationSeconds,
     width: input.width,

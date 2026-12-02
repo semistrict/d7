@@ -1649,6 +1649,23 @@ const isToolRegistrationEnabled = (
   return enabledWhen(client?.initializePayload ?? enabledWhenFallbackClient);
 };
 
+const isToolAllowedForOrbScope = (
+  toolName: string,
+  invocation: McpInvocationContext.McpInvocationScope | undefined,
+): boolean => {
+  const isOrbTool = toolName.startsWith("orb_");
+  const isOrbSession = invocation?.capabilities.has("orb") === true;
+  return isOrbSession ? isOrbTool : !isOrbTool;
+};
+
+const orbToolAnnotations = Context.make(McpSchema.EnabledWhen, () => {
+  const fiber = Fiber.getCurrent();
+  const invocation = fiber
+    ? Context.getOrUndefined(fiber.context, McpInvocationContext.McpInvocationContext)
+    : undefined;
+  return invocation?.capabilities.has("orb") === true;
+});
+
 const layerToolExposure = Layer.effect(
   McpToolExposure.McpToolExposure,
   Effect.gen(function* () {
@@ -1659,7 +1676,14 @@ const layerToolExposure = Layer.effect(
           name: tool.name,
           description: tool.description ?? "",
           inputSchema: tool.inputSchema,
-          isEnabled: () => isToolRegistrationEnabled(annotations),
+          isEnabled: () => {
+            const fiber = Fiber.getCurrent();
+            const invocation = fiber
+              ? Context.getOrUndefined(fiber.context, McpInvocationContext.McpInvocationContext)
+              : undefined;
+            if (!isToolAllowedForOrbScope(tool.name, invocation)) return false;
+            return isToolRegistrationEnabled(annotations);
+          },
         })),
       () => server.notifications["notifications/tools/list_changed"]({}),
     );
@@ -1722,6 +1746,13 @@ const registerToolCall = Effect.fn("McpHttpServer.registerToolCall")(function* (
         if (name === McpToolExposure.TOOL_CALL || name === McpToolExposure.TOOL_SEARCH) {
           return Effect.fail(
             new McpSchema.InvalidParams({ message: `Cannot invoke '${name}' via tool_call.` }),
+          );
+        }
+        if (!isToolAllowedForOrbScope(name, invocation)) {
+          return Effect.fail(
+            new McpSchema.InvalidParams({
+              message: `Tool '${name}' is not available in this MCP session.`,
+            }),
           );
         }
         const rawArgs = record?.arguments;
@@ -1833,7 +1864,7 @@ const registerOrbTools = Effect.fn("McpHttpServer.registerOrbTools")(function* (
             openWorldHint: false,
           },
         }),
-        annotations: Context.empty(),
+        annotations: orbToolAnnotations,
         handle: (payload) =>
           Effect.withFiber((fiber) => {
             const invocation = Context.getOrUndefined(
@@ -1903,7 +1934,7 @@ const registerOrbTools = Effect.fn("McpHttpServer.registerOrbTools")(function* (
             openWorldHint: false,
           },
         }),
-        annotations: Context.empty(),
+        annotations: orbToolAnnotations,
         handle: (payload) =>
           Effect.withFiber((fiber) => {
             const invocation = Context.getOrUndefined(
@@ -1956,23 +1987,23 @@ const layerDeferredListing = McpServer.visibility(
     const exposure = yield* McpToolExposure.McpToolExposure;
     // Untraced: it runs once per tool on every list request.
     return Effect.fnUntraced(function* ({ method, target, headers }: McpServer.MiddlewareOptions) {
-      if (method !== "tools/list") return true;
-      const scope = yield* Effect.serviceOption(McpInvocationContext.McpInvocationContext);
-      const unwrapped = Option.getOrUndefined(scope);
-      const isOrbTool = target.startsWith("orb_");
-      const isOrbSession = unwrapped?.capabilities.has("orb") === true;
-      if (isOrbSession) {
-        return isOrbTool;
+      if (method === "tools/list" || method === "tools/call") {
+        const scope = yield* Effect.serviceOption(McpInvocationContext.McpInvocationContext);
+        const unwrapped = Option.getOrUndefined(scope);
+        if (!isToolAllowedForOrbScope(target, unwrapped)) {
+          return false;
+        }
+        if (method === "tools/call") {
+          return true;
+        }
+        const providerSessionId = unwrapped?.thread?.providerSessionId;
+        const mode = parseMcpToolExposureMode(headers[MCP_TOOL_EXPOSURE_HEADER]);
+        if (mode === undefined || providerSessionId === undefined) {
+          return target !== McpToolExposure.TOOL_SEARCH && target !== McpToolExposure.TOOL_CALL;
+        }
+        return exposure.isListed(providerSessionId, target, mode);
       }
-      if (isOrbTool) {
-        return false;
-      }
-      const providerSessionId = unwrapped?.thread?.providerSessionId;
-      const mode = parseMcpToolExposureMode(headers[MCP_TOOL_EXPOSURE_HEADER]);
-      if (mode === undefined || providerSessionId === undefined) {
-        return target !== McpToolExposure.TOOL_SEARCH && target !== McpToolExposure.TOOL_CALL;
-      }
-      return exposure.isListed(providerSessionId, target, mode);
+      return true;
     });
   }),
   { global: true },

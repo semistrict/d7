@@ -25,6 +25,7 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
+import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
@@ -80,10 +81,74 @@ function truncateText(value: string, maxChars = MAX_TOOL_OUTPUT_CHARS): string {
 
 function stringifyOutput(value: unknown): string {
   try {
-    return truncateText(JSON.stringify(value));
+    const serialized = JSON.stringify(value);
+    if (serialized.length <= MAX_TOOL_OUTPUT_CHARS) return serialized;
+    return JSON.stringify({
+      truncated: true,
+      originalChars: serialized.length,
+      preview: serialized.slice(0, Math.max(256, MAX_TOOL_OUTPUT_CHARS - 256)),
+    });
   } catch {
     return JSON.stringify({ error: "Could not serialize tool output." });
   }
+}
+
+function collectBoundedStream<E>(
+  stream: Stream.Stream<Uint8Array, E>,
+  maxChars: number,
+): Effect.Effect<string, E> {
+  return stream.pipe(
+    Stream.decodeText(),
+    Stream.runFold(
+      () => ({ text: "", truncatedChars: 0 }),
+      (acc, chunk) => {
+        if (acc.text.length >= maxChars) {
+          return { text: acc.text, truncatedChars: acc.truncatedChars + chunk.length };
+        }
+        const remaining = maxChars - acc.text.length;
+        if (chunk.length <= remaining) {
+          return { text: acc.text + chunk, truncatedChars: acc.truncatedChars };
+        }
+        return {
+          text: acc.text + chunk.slice(0, remaining),
+          truncatedChars: acc.truncatedChars + (chunk.length - remaining),
+        };
+      },
+    ),
+    Effect.map(({ text, truncatedChars }) =>
+      truncatedChars > 0 ? `${text}\n…[truncated ${truncatedChars} chars]` : text,
+    ),
+  );
+}
+
+function isNotFoundPlatformError(error: unknown): boolean {
+  if (typeof error !== "object" || error === null) return false;
+  const reason = (error as { reason?: { _tag?: string } }).reason;
+  if (reason?._tag === "NotFound") return true;
+  const code = (error as { code?: string }).code;
+  return code === "ENOENT";
+}
+
+function renderSystemIssuesMarkdown(records: ReadonlyArray<Record<string, unknown>>): string {
+  const lines = ["# System Issues", ""];
+  for (const record of records) {
+    const id = typeof record.id === "string" ? record.id : "unknown";
+    const title = typeof record.title === "string" ? record.title : "(untitled)";
+    const createdAt = typeof record.createdAt === "string" ? record.createdAt : "";
+    const source = typeof record.source === "string" ? record.source : "orb";
+    const category = typeof record.category === "string" ? record.category : "orb";
+    const severity = typeof record.severity === "string" ? record.severity : "medium";
+    const status = typeof record.status === "string" ? record.status : "open";
+    const description = typeof record.description === "string" ? record.description : "";
+    lines.push(
+      `## [${id}] ${title}`,
+      `- **Filed:** ${createdAt} | **Source:** ${source} | **Category:** ${category} | **Severity:** ${severity} | **Status:** ${status}`,
+      "",
+      description,
+      "",
+    );
+  }
+  return `${lines.join("\n")}\n`;
 }
 
 function parseArgs(raw: string): Record<string, unknown> | null {
@@ -148,6 +213,7 @@ const make = Effect.gen(function* () {
 
   const systemIssuesJsonlPath = path.join(serverConfig.stateDir, "system-issues.jsonl");
   const systemIssuesMarkdownPath = path.join(serverConfig.stateDir, "system-issues.md");
+  const systemIssuesSemaphore = Semaphore.makeUnsafe(1);
 
   const isExistingDir = (dir: string) =>
     fileSystem.stat(dir).pipe(
@@ -181,7 +247,7 @@ const make = Effect.gen(function* () {
           project.title.toLowerCase() === lowered ||
           project.workspaceRoot.toLowerCase().endsWith(`/${lowered}`),
       );
-      if (byName) return byName;
+      return byName ?? null;
     }
     for (const project of snapshot) {
       if (yield* isExistingDir(project.workspaceRoot)) {
@@ -219,16 +285,16 @@ const make = Effect.gen(function* () {
         const handle = yield* spawner.spawn(child);
         const [stdout, stderr, exitCode] = yield* Effect.all(
           [
-            handle.stdout.pipe(Stream.decodeText(), Stream.mkString),
-            handle.stderr.pipe(Stream.decodeText(), Stream.mkString),
+            collectBoundedStream(handle.stdout, 8_000),
+            collectBoundedStream(handle.stderr, 4_000),
             handle.exitCode,
           ],
           { concurrency: "unbounded" },
         );
         return {
           exitCode: Number(exitCode),
-          stdout: truncateText(stdout, 8_000),
-          stderr: truncateText(stderr, 4_000),
+          stdout,
+          stderr,
         };
       }),
     ).pipe(
@@ -579,8 +645,13 @@ const make = Effect.gen(function* () {
       }
 
       case "git_diff": {
-        const project = yield* resolveProject(asString(args.projectId), input.projectId);
-        if (!project) return errorResult("No project found.");
+        const requestedProjectId = asString(args.projectId);
+        const project = yield* resolveProject(requestedProjectId, input.projectId);
+        if (!project) {
+          return errorResult(
+            requestedProjectId ? `Unknown project "${requestedProjectId}".` : "No project found.",
+          );
+        }
         const staged = asBoolean(args.staged) === true;
         const targetPath = asString(args.path);
         const gitArgs = ["diff", "--stat=100", "--patch", "--no-color"];
@@ -596,30 +667,50 @@ const make = Effect.gen(function* () {
             );
             const [stdout, stderr, exitCode] = yield* Effect.all(
               [
-                handle.stdout.pipe(Stream.decodeText(), Stream.mkString),
-                handle.stderr.pipe(Stream.decodeText(), Stream.mkString),
+                collectBoundedStream(handle.stdout, 10_000),
+                collectBoundedStream(handle.stderr, 4_000),
                 handle.exitCode,
               ],
               { concurrency: "unbounded" },
             );
             return { exitCode: Number(exitCode), stdout, stderr };
           }),
-        ).pipe(Effect.result);
+        ).pipe(
+          Effect.timeoutOrElse({
+            duration: COMMAND_TIMEOUT_DURATION,
+            orElse: () =>
+              Effect.succeed({
+                exitCode: 124,
+                stdout: "",
+                stderr: "git diff timed out after 25 seconds.",
+              }),
+          }),
+          Effect.result,
+        );
         if (Result.isFailure(output)) {
           return errorResult("Failed to run git diff.");
         }
         return okResult({
           project: project.title,
           staged,
-          diff: truncateText(output.success.stdout || output.success.stderr || "(no diff)", 10_000),
+          diff: output.success.stdout || output.success.stderr || "(no diff)",
         });
       }
 
       case "run_command": {
         const command = asString(args.command);
         if (!command) return errorResult("Command is required.");
-        const project = yield* resolveProject(asString(args.projectId), input.projectId);
+        const requestedProjectId = asString(args.projectId);
+        const project = yield* resolveProject(requestedProjectId, input.projectId);
+        if (requestedProjectId && !project) {
+          return errorResult(`Unknown project "${requestedProjectId}".`);
+        }
         const projectExists = project ? yield* isExistingDir(project.workspaceRoot) : false;
+        if (requestedProjectId && project && !projectExists) {
+          return errorResult(
+            `Workspace directory for project "${project.title}" does not exist on disk.`,
+          );
+        }
         const cwd = project && projectExists ? project.workspaceRoot : hostCwd;
         const result = yield* runShell(cwd, command).pipe(Effect.result);
         if (Result.isFailure(result)) {
@@ -700,32 +791,47 @@ const make = Effect.gen(function* () {
           ...(recentTurns.length > 0 ? { recentContext: recentTurns } : {}),
         };
 
-        yield* fileSystem
-          .makeDirectory(serverConfig.stateDir, { recursive: true })
-          .pipe(Effect.ignore);
-        const existingJsonl = yield* fileSystem
-          .readFileString(systemIssuesJsonlPath)
-          .pipe(Effect.orElseSucceed(() => ""));
-        const nextJsonl = `${existingJsonl}${encodeJsonLine(record)}\n`;
-        yield* fileSystem.writeFileString(systemIssuesJsonlPath, nextJsonl).pipe(Effect.ignore);
+        const persistResult = yield* systemIssuesSemaphore
+          .withPermits(1)(
+            Effect.gen(function* () {
+              yield* fileSystem.makeDirectory(serverConfig.stateDir, { recursive: true });
+              const existingJsonl = yield* fileSystem
+                .readFileString(systemIssuesJsonlPath)
+                .pipe(Effect.catchIf(isNotFoundPlatformError, () => Effect.succeed("")));
+              const parsedRecords: Array<Record<string, unknown>> = [];
+              for (const line of existingJsonl.split("\n")) {
+                const trimmed = line.trim();
+                if (!trimmed) continue;
+                const decoded = decodeJsonLine(trimmed);
+                if (
+                  Option.isSome(decoded) &&
+                  decoded.value !== null &&
+                  typeof decoded.value === "object" &&
+                  !Array.isArray(decoded.value)
+                ) {
+                  parsedRecords.push(decoded.value as Record<string, unknown>);
+                }
+              }
+              parsedRecords.push(record);
+              const nextJsonl = `${parsedRecords.map((item) => encodeJsonLine(item)).join("\n")}\n`;
+              const tmpJsonlPath = `${systemIssuesJsonlPath}.${uuid.slice(0, 8)}.tmp`;
+              yield* fileSystem.writeFileString(tmpJsonlPath, nextJsonl);
+              yield* fileSystem.rename(tmpJsonlPath, systemIssuesJsonlPath);
 
-        const existingMd = yield* fileSystem
-          .readFileString(systemIssuesMarkdownPath)
-          .pipe(Effect.orElseSucceed(() => "# System Issues\n\n"));
-        const mdEntry = [
-          `## [${id}] ${record.title}`,
-          `- **Filed:** ${createdAt} | **Source:** ${source} | **Category:** ${category} | **Severity:** ${severity} | **Status:** open`,
-          "",
-          record.description,
-          "",
-        ].join("\n");
-        yield* fileSystem
-          .writeFileString(systemIssuesMarkdownPath, `${existingMd}${mdEntry}\n`)
-          .pipe(Effect.ignore);
+              const nextMd = renderSystemIssuesMarkdown(parsedRecords);
+              const tmpMdPath = `${systemIssuesMarkdownPath}.${uuid.slice(0, 8)}.tmp`;
+              yield* fileSystem.writeFileString(tmpMdPath, nextMd);
+              yield* fileSystem.rename(tmpMdPath, systemIssuesMarkdownPath);
+            }),
+          )
+          .pipe(Effect.result);
+
+        if (Result.isFailure(persistResult)) {
+          return errorResult(`Failed to persist system issue: ${persistResult.failure.message}`);
+        }
 
         yield* Effect.logInfo("liveVoice.systemIssue.filed", {
           id,
-          title: record.title,
           category,
           severity,
           source,
@@ -748,9 +854,14 @@ const make = Effect.gen(function* () {
       case "list_system_issues": {
         const limit = Math.max(1, Math.min(50, Math.round(asNumber(args.limit) ?? 20)));
         const categoryFilter = asString(args.category)?.trim().toLowerCase();
-        const raw = yield* fileSystem
-          .readFileString(systemIssuesJsonlPath)
-          .pipe(Effect.orElseSucceed(() => ""));
+        const rawResult = yield* fileSystem.readFileString(systemIssuesJsonlPath).pipe(
+          Effect.catchIf(isNotFoundPlatformError, () => Effect.succeed("")),
+          Effect.result,
+        );
+        if (Result.isFailure(rawResult)) {
+          return errorResult(`Failed to read system issues: ${rawResult.failure.message}`);
+        }
+        const raw = rawResult.success;
         const parsed: Array<Record<string, unknown>> = [];
         for (const line of raw.split("\n")) {
           const trimmed = line.trim();
@@ -767,7 +878,20 @@ const make = Effect.gen(function* () {
             parsed.push(entry);
           }
         }
-        const recent = parsed.slice(-limit).reverse();
+        const recent = parsed
+          .slice(-limit)
+          .reverse()
+          .map((entry) => ({
+            id: entry.id,
+            createdAt: entry.createdAt,
+            status: entry.status,
+            title: typeof entry.title === "string" ? entry.title.slice(0, 160) : "",
+            description:
+              typeof entry.description === "string" ? truncateText(entry.description, 400) : "",
+            category: entry.category,
+            severity: entry.severity,
+            source: entry.source,
+          }));
         return okResult({
           count: recent.length,
           total: parsed.length,

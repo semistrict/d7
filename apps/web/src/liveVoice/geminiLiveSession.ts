@@ -178,6 +178,50 @@ export class GeminiLiveTransport {
   private receivedAudioChunks = 0;
   private callbacks: GeminiLiveCallbacks | null = null;
   private ready = false;
+  private micInitPromise: Promise<void> | null = null;
+
+  private async ensureMicCapture(): Promise<void> {
+    if (this.closed || this.micStream) return;
+    if (this.micInitPromise) {
+      await this.micInitPromise;
+      return;
+    }
+    const task = (async () => {
+      const audioCtx = this.audioContext;
+      if (!audioCtx || this.closed) return;
+      const micStream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+          channelCount: 1,
+        },
+      });
+      if (this.closed) {
+        micStream.getTracks().forEach((track) => track.stop());
+        return;
+      }
+      this.micStream = micStream;
+      for (const track of micStream.getAudioTracks()) {
+        track.enabled = !this.muted;
+      }
+      const inputSource = audioCtx.createMediaStreamSource(micStream);
+      const inputAnalyser = audioCtx.createAnalyser();
+      inputAnalyser.fftSize = 256;
+      inputAnalyser.smoothingTimeConstant = 0.72;
+      inputSource.connect(inputAnalyser);
+      this.inputAnalyser = inputAnalyser;
+      await this.setupMicCapture(audioCtx, inputSource);
+    })();
+    this.micInitPromise = task;
+    try {
+      await task;
+    } finally {
+      if (this.micInitPromise === task) {
+        this.micInitPromise = null;
+      }
+    }
+  }
 
   public async connect(options: {
     readonly websocketUrl: string;
@@ -190,32 +234,11 @@ export class GeminiLiveTransport {
     this.speakerMuted = options.speakerMuted;
     this.callbacks = options.callbacks;
 
-    const micStream = await navigator.mediaDevices.getUserMedia({
-      audio: {
-        echoCancellation: true,
-        noiseSuppression: true,
-        autoGainControl: true,
-        channelCount: 1,
-      },
-    });
-    if (this.closed) {
-      micStream.getTracks().forEach((track) => track.stop());
-      return;
-    }
-    this.micStream = micStream;
-
     const audioCtx = new AudioContext();
     this.audioContext = audioCtx;
     if (audioCtx.state === "suspended") {
-      await audioCtx.resume();
+      await audioCtx.resume().catch(() => undefined);
     }
-
-    const inputSource = audioCtx.createMediaStreamSource(micStream);
-    const inputAnalyser = audioCtx.createAnalyser();
-    inputAnalyser.fftSize = 256;
-    inputAnalyser.smoothingTimeConstant = 0.72;
-    inputSource.connect(inputAnalyser);
-    this.inputAnalyser = inputAnalyser;
 
     const outputGain = audioCtx.createGain();
     outputGain.gain.value = this.speakerMuted ? 0 : 1;
@@ -227,7 +250,10 @@ export class GeminiLiveTransport {
     this.outputGain = outputGain;
     this.outputAnalyser = outputAnalyser;
 
-    await this.setupMicCapture(audioCtx, inputSource);
+    if (!this.muted) {
+      await this.ensureMicCapture();
+      if (this.closed) return;
+    }
 
     const ws = new WebSocket(options.websocketUrl);
     this.ws = ws;
@@ -510,6 +536,12 @@ export class GeminiLiveTransport {
       for (const track of this.micStream.getAudioTracks()) {
         track.enabled = !muted;
       }
+    } else if (!muted && !this.closed) {
+      void this.ensureMicCapture().catch((error) => {
+        this.callbacks?.onLog?.("warn", "gemini.micLazyInitFailed", {
+          error: error instanceof Error ? error.message : String(error),
+        });
+      });
     }
   }
 

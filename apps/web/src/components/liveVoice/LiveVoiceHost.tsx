@@ -12,10 +12,10 @@ import {
   type DesktopLiveVoiceOrbState,
   type EnvironmentId,
   type ProjectId,
+  type ResolvedKeybindingRule,
   type ThreadId,
 } from "@t3tools/contracts";
 import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
-import { executeRealtimeVoiceTool } from "@t3tools/client-runtime/voice-input";
 import * as Option from "effect/Option";
 import { AudioLinesIcon, KeyRoundIcon, XIcon } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
@@ -32,11 +32,13 @@ import {
 } from "../../liveVoice/liveVoiceStore";
 import type { LiveVoiceRouteContext } from "../../liveVoice/uiController";
 import { registerCommands } from "../../shortcuts/dispatcher";
-import { runEnvironmentSpeech } from "../../speech/runEnvironmentSpeech";
 import { readProject, readThreadShell } from "../../state/entities";
 import { usePrimaryEnvironmentId } from "../../state/environments";
+import { threadProjectionRead } from "../../state/orchestration";
+import { primaryServerKeybindingsAtom } from "../../state/server";
 import { usePreparedConnection } from "../../state/session";
 import { isThreadStatusRunning, liveThreadStatusSnapshotAtom } from "../../state/threads";
+import { useAtomCommand } from "../../state/use-atom-command";
 import { resolveThreadRouteTarget } from "../../threadRoutes";
 import { Button } from "../ui/button";
 import { EtherealOrbCanvas } from "./EtherealOrbCanvas";
@@ -68,10 +70,49 @@ const BLACK_HOLE_CAPTURE_RADIUS = 88;
 const BLACK_HOLE_PULL_RADIUS = 176;
 const SWALLOW_DURATION_MS = 340;
 
+function keybindingRuleToElectronAccelerator(
+  rule: ResolvedKeybindingRule | undefined,
+): string | null {
+  if (!rule) return null;
+  const { shortcut } = rule;
+  const keyRaw = shortcut.key.trim();
+  if (!keyRaw) return null;
+  const parts: Array<string> = [];
+  if (shortcut.modKey) parts.push("CommandOrControl");
+  if (shortcut.metaKey && !shortcut.modKey) parts.push("Super");
+  if (shortcut.ctrlKey && !shortcut.modKey) parts.push("Control");
+  if (shortcut.altKey) parts.push("Alt");
+  if (shortcut.shiftKey) parts.push("Shift");
+  if (parts.length === 0) return null;
+  const keyMap: Record<string, string> = {
+    " ": "Space",
+    space: "Space",
+    escape: "Escape",
+    enter: "Return",
+    tab: "Tab",
+    backspace: "Backspace",
+    delete: "Delete",
+    arrowup: "Up",
+    arrowdown: "Down",
+    arrowleft: "Left",
+    arrowright: "Right",
+  };
+  const lowered = keyRaw.toLowerCase();
+  const normalizedKey = keyMap[lowered] ?? (keyRaw.length === 1 ? keyRaw.toUpperCase() : keyRaw);
+  parts.push(normalizedKey);
+  return parts.join("+");
+}
+
 export function LiveVoiceHost({ hidden = false }: { readonly hidden?: boolean }) {
   const gt = useGT();
   const router = useRouter();
   const pathname = useLocation({ select: (location) => location.pathname });
+  const keybindings = useAtomValue(primaryServerKeybindingsAtom);
+  const readThreadProjection = useAtomCommand(threadProjectionRead, {
+    reportFailure: false,
+  });
+  const liveVoiceToggleRule = keybindings.find((rule) => rule.command === "liveVoice.toggle");
+  const liveVoiceToggleAccelerator = keybindingRuleToElectronAccelerator(liveVoiceToggleRule);
   const orbVisible = useClientSettings((settings) => settings.liveVoiceOrbVisible);
   const desktopFloatSetting = useClientSettings((settings) => settings.liveVoiceDesktopFloat);
   const configuredProvider = useClientSettings(
@@ -682,6 +723,7 @@ export function LiveVoiceHost({ hidden = false }: { readonly hidden?: boolean })
       startedAt,
       model,
       statusHint,
+      toggleAccelerator: liveVoiceToggleAccelerator,
       ...(mappedTranscript !== undefined ? { transcript: mappedTranscript } : {}),
       ...(activeDance
         ? {
@@ -713,6 +755,7 @@ export function LiveVoiceHost({ hidden = false }: { readonly hidden?: boolean })
     startedAt,
     model,
     statusHint,
+    liveVoiceToggleAccelerator,
     syncedTranscript,
   ]);
 
@@ -882,6 +925,15 @@ export function LiveVoiceHost({ hidden = false }: { readonly hidden?: boolean })
     };
   }, [desktopOrbBridge]);
 
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- stops an active call bound to another environment so tool calls never target a hidden server
+  useEffect(() => {
+    if (phase !== "active" && phase !== "connecting") return;
+    const boundEnvId = liveVoiceController.getActiveEnvironmentId();
+    if (boundEnvId && activeEnvironmentId && boundEnvId !== activeEnvironmentId) {
+      liveVoiceController.stop();
+    }
+  }, [phase, activeEnvironmentId]);
+
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- watches threads Orb launched or messaged and notifies Orb as soon as they finish working
   useEffect(() => {
     if (phase !== "active" || watchedThreads.length === 0) return;
@@ -917,35 +969,31 @@ export function LiveVoiceHost({ hidden = false }: { readonly hidden?: boolean })
 
         const finalTitle = shell.title || entry.title;
         const finalStatus = shell.status;
-        const targetPrepared = prepared;
+        const watchedEnvId = shell.environmentId;
+        const watchedThreadId = shell.threadId;
 
         void (async () => {
           let summary = "";
-          if (targetPrepared) {
-            try {
-              const res = await runEnvironmentSpeech(
-                executeRealtimeVoiceTool(targetPrepared, {
-                  name: "read_thread",
-                  argumentsJson: JSON.stringify({ threadId: entry.threadId, messageLimit: 2 }),
-                  threadId: entry.threadId as ThreadId,
-                }),
-              );
-              if (res.ok) {
-                const parsed = JSON.parse(res.outputJson) as {
-                  messages?: ReadonlyArray<{ role?: string; text?: string }>;
-                };
-                const lastAssistant = [...(parsed.messages ?? [])]
-                  .reverse()
-                  .find(
-                    (m) => m.role === "assistant" && typeof m.text === "string" && m.text.trim(),
-                  );
-                if (lastAssistant?.text) {
-                  summary = lastAssistant.text.replace(/\s+/g, " ").trim().slice(0, 260);
-                }
+          try {
+            const projectionResult = await readThreadProjection({
+              environmentId: watchedEnvId,
+              input: { threadId: watchedThreadId },
+            });
+            if (projectionResult._tag === "Success") {
+              const lastProjected = [...projectionResult.value.visibleTurnItems]
+                .reverse()
+                .find(
+                  (projected) =>
+                    projected.item.type === "assistant_message" &&
+                    typeof projected.item.text === "string" &&
+                    projected.item.text.trim().length > 0,
+                );
+              if (lastProjected && lastProjected.item.type === "assistant_message") {
+                summary = lastProjected.item.text.replace(/\s+/g, " ").trim().slice(0, 260);
               }
-            } catch {
-              // Fall back to status-only notification if thread read fails.
             }
+          } catch {
+            // Fall back to status-only notification if thread projection read fails.
           }
           liveVoiceController.notifyThreadFinished({
             threadId: entry.threadId,
@@ -969,7 +1017,7 @@ export function LiveVoiceHost({ hidden = false }: { readonly hidden?: boolean })
         window.clearTimeout(recheckTimer);
       }
     };
-  }, [phase, watchedThreads, threadStatusSnapshot, prepared]);
+  }, [phase, watchedThreads, threadStatusSnapshot, readThreadProjection]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- stops listening immediately whenever Orb is not visible on screen (hidden, unmounted, or docked in a hidden/minimized tab or window)
   useEffect(() => {

@@ -171,11 +171,13 @@ const make = Effect.gen(function* () {
   let blackHoleHideFiber: Fiber.Fiber<unknown, never> | null = null;
   let lastBlackHoleBounds: Electron.Rectangle | null = null;
   let lastPanelExpanded = false;
-  let shortcutRegistered = false;
+  let registeredAccelerator: string | null = null;
+  let desiredAccelerator: string | null = SUMMON_ACCELERATOR;
   let disposed = false;
   let watchedMainWindow: Electron.BrowserWindow | null = null;
 
-  let latestState: DesktopLiveVoiceOrbState = {
+  let latestTranscript: DesktopLiveVoiceOrbState["transcript"] = [];
+  let latestState: Omit<DesktopLiveVoiceOrbState, "transcript"> = {
     visible: false,
     phase: "idle",
     mood: "curious",
@@ -263,8 +265,12 @@ const make = Effect.gen(function* () {
     ).catch(() => undefined);
   };
 
-  const pushRenderState = () => {
-    const payload = {
+  const pushRenderState = (options?: {
+    readonly includeTranscript?: boolean;
+    readonly targets?: "all" | "orb" | "panel";
+  }) => {
+    const targets = options?.targets ?? "all";
+    const basePayload = {
       ...latestState,
       dragVx: velX,
       dragVy: velY,
@@ -272,16 +278,30 @@ const make = Effect.gen(function* () {
       suckProgress,
       expression: activeExpressionFrame,
     };
-    if (orbWindow && !orbWindow.isDestroyed() && orbReady) {
+    if (
+      (targets === "all" || targets === "orb") &&
+      orbWindow &&
+      !orbWindow.isDestroyed() &&
+      orbReady
+    ) {
       try {
-        orbWindow.webContents.send(IpcChannels.LIVE_VOICE_ORB_RENDER_STATE_CHANNEL, payload);
+        orbWindow.webContents.send(IpcChannels.LIVE_VOICE_ORB_RENDER_STATE_CHANNEL, basePayload);
       } catch {
         // Ignore sends during window teardown.
       }
     }
-    if (panelWindow && !panelWindow.isDestroyed() && panelReady && latestState.panelOpen) {
+    if (
+      (targets === "all" || targets === "panel") &&
+      panelWindow &&
+      !panelWindow.isDestroyed() &&
+      panelReady &&
+      latestState.panelOpen
+    ) {
+      const panelPayload = options?.includeTranscript
+        ? { ...basePayload, transcript: latestTranscript }
+        : basePayload;
       try {
-        panelWindow.webContents.send(IpcChannels.LIVE_VOICE_ORB_RENDER_STATE_CHANNEL, payload);
+        panelWindow.webContents.send(IpcChannels.LIVE_VOICE_ORB_RENDER_STATE_CHANNEL, panelPayload);
       } catch {
         // Ignore sends during window teardown.
       }
@@ -763,6 +783,52 @@ const make = Effect.gen(function* () {
     void runPromise(forwardActionToMain("stopCall")).catch(() => undefined);
   };
 
+  const destroyAuxiliaryWindows = () => {
+    stopPhysics();
+    activeExpressionTrack = null;
+    activeExpressionFrame = null;
+    swallowing = false;
+    suckProgress = 0;
+    blackHoleProximity = 0;
+    blackHoleCaptured = false;
+    latestTranscript = [];
+    latestState = {
+      ...latestState,
+      visible: false,
+      phase: "idle",
+      activity: "idle",
+      panelOpen: false,
+    };
+    if (orbWindow && !orbWindow.isDestroyed()) {
+      try {
+        orbWindow.destroy();
+      } catch {
+        // Ignore teardown errors.
+      }
+    }
+    orbWindow = null;
+    orbReady = false;
+    if (panelWindow && !panelWindow.isDestroyed()) {
+      try {
+        panelWindow.destroy();
+      } catch {
+        // Ignore teardown errors.
+      }
+    }
+    panelWindow = null;
+    panelReady = false;
+    cancelBlackHoleHide();
+    if (blackHoleWindow && !blackHoleWindow.isDestroyed()) {
+      try {
+        blackHoleWindow.destroy();
+      } catch {
+        // Ignore teardown errors.
+      }
+    }
+    blackHoleWindow = null;
+    blackHoleReady = false;
+  };
+
   const attachMainWindowVisibilityListeners = (win: Electron.BrowserWindow) => {
     if (watchedMainWindow === win || win.isDestroyed()) return;
     if (watchedMainWindow && !watchedMainWindow.isDestroyed()) {
@@ -775,6 +841,7 @@ const make = Effect.gen(function* () {
     win.once("closed", () => {
       if (watchedMainWindow === win) {
         watchedMainWindow = null;
+        destroyAuxiliaryWindows();
       }
     });
   };
@@ -838,17 +905,41 @@ const make = Effect.gen(function* () {
     }
   };
 
-  const registerSummonShortcut = () => {
-    if (disposed || shortcutRegistered) return;
-    attachPowerListeners();
+  const unregisterSummonShortcut = () => {
+    if (!registeredAccelerator) return;
     try {
-      shortcutRegistered = Electron.globalShortcut.register(SUMMON_ACCELERATOR, () => {
+      Electron.globalShortcut.unregister(registeredAccelerator);
+    } catch {
+      // Ignore teardown errors.
+    }
+    registeredAccelerator = null;
+  };
+
+  const syncSummonShortcut = (nextAccelerator: string | null) => {
+    const normalized =
+      nextAccelerator && nextAccelerator.trim().length > 0 ? nextAccelerator.trim() : null;
+    desiredAccelerator = normalized;
+    if (disposed) return;
+    attachPowerListeners();
+    if (!Electron.app || typeof Electron.app.isReady !== "function" || !Electron.app.isReady()) {
+      return;
+    }
+    if (registeredAccelerator === normalized) return;
+    unregisterSummonShortcut();
+    if (!normalized) return;
+    try {
+      const ok = Electron.globalShortcut.register(normalized, () => {
         if (disposed) return;
         void runPromise(forwardActionToMain("toggleCall")).catch(() => undefined);
       });
+      registeredAccelerator = ok ? normalized : null;
     } catch {
-      shortcutRegistered = false;
+      registeredAccelerator = null;
     }
+  };
+
+  const registerSummonShortcut = () => {
+    syncSummonShortcut(desiredAccelerator);
   };
 
   if (Electron.app && typeof Electron.app.isReady === "function") {
@@ -992,7 +1083,7 @@ const make = Effect.gen(function* () {
     win.webContents.once("did-finish-load", () => {
       if (panelWindow !== win || win.isDestroyed()) return;
       panelReady = true;
-      pushRenderState();
+      pushRenderState({ includeTranscript: true, targets: "panel" });
       if (latestState.visible && latestState.panelOpen && !win.isVisible()) {
         win.setBounds(computePanelBounds(Boolean(latestState.panelExpanded)), false);
         win.show();
@@ -1033,48 +1124,22 @@ const make = Effect.gen(function* () {
         Electron.powerMonitor.removeListener("suspend", stopOnPowerEvent);
         powerListenersAttached = false;
       }
-      if (shortcutRegistered) {
-        try {
-          Electron.globalShortcut.unregister(SUMMON_ACCELERATOR);
-        } catch {
-          // Ignore teardown errors.
-        }
-        shortcutRegistered = false;
-      }
-      if (orbWindow && !orbWindow.isDestroyed()) {
-        try {
-          orbWindow.destroy();
-        } catch {
-          // Ignore teardown errors.
-        }
-      }
-      orbWindow = null;
-      if (panelWindow && !panelWindow.isDestroyed()) {
-        try {
-          panelWindow.destroy();
-        } catch {
-          // Ignore teardown errors.
-        }
-      }
-      panelWindow = null;
-      cancelBlackHoleHide();
-      if (blackHoleWindow && !blackHoleWindow.isDestroyed()) {
-        try {
-          blackHoleWindow.destroy();
-        } catch {
-          // Ignore teardown errors.
-        }
-      }
-      blackHoleWindow = null;
+      unregisterSummonShortcut();
+      destroyAuxiliaryWindows();
     }),
   );
 
   return DesktopLiveVoiceOrb.of({
     syncState: Effect.fn("DesktopLiveVoiceOrb.syncState")(function* (state) {
-      latestState =
-        state.transcript === undefined && latestState.transcript !== undefined
-          ? { ...state, transcript: latestState.transcript }
-          : state;
+      const { transcript, ...stateWithoutTranscript } = state;
+      const transcriptUpdated = transcript !== undefined;
+      if (transcriptUpdated) {
+        latestTranscript = transcript;
+      }
+      latestState = stateWithoutTranscript;
+      if (state.toggleAccelerator !== undefined) {
+        syncSummonShortcut(state.toggleAccelerator);
+      }
       const main = yield* electronWindow.main;
       if (Option.isSome(main) && !main.value.isDestroyed()) {
         attachMainWindowVisibilityListeners(main.value);
@@ -1109,7 +1174,7 @@ const make = Effect.gen(function* () {
 
       const win = yield* ensureOrbWindow();
       if (orbReady) {
-        pushRenderState();
+        pushRenderState({ targets: "orb" });
         if (!win.isDestroyed() && !win.isVisible()) {
           win.showInactive();
           emitPositionToMain(true);
@@ -1125,7 +1190,10 @@ const make = Effect.gen(function* () {
             lastPanelExpanded = expanded;
             panel.setBounds(computePanelBounds(expanded), false);
           }
-          pushRenderState();
+          pushRenderState({
+            includeTranscript: transcriptUpdated || wasHidden,
+            targets: "panel",
+          });
           if (wasHidden) {
             panel.show();
           }

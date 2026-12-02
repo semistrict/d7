@@ -148,6 +148,7 @@ export function LiveVoiceVisualCard() {
   const panelMode = useLiveVoiceStore((state) => state.panelMode);
   const { copyToClipboard, isCopied } = useCopyToClipboard();
   const cardRef = useRef<HTMLDivElement | null>(null);
+  const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const [measuredHtmlHeights, setMeasuredHtmlHeights] = useState<Readonly<Record<string, number>>>(
     {},
   );
@@ -155,6 +156,8 @@ export function LiveVoiceVisualCard() {
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to sandboxed visual iframe ResizeObserver postMessage events
   useEffect(() => {
     const onMessage = (event: MessageEvent) => {
+      const activeIframeWindow = iframeRef.current?.contentWindow;
+      if (!activeIframeWindow || event.source !== activeIframeWindow) return;
       const data = event.data as
         | { readonly type?: unknown; readonly visualId?: unknown; readonly height?: unknown }
         | null
@@ -163,6 +166,7 @@ export function LiveVoiceVisualCard() {
         !data ||
         data.type !== VISUAL_RESIZE_MSG_TYPE ||
         typeof data.visualId !== "string" ||
+        data.visualId !== activeVisualId ||
         typeof data.height !== "number" ||
         !Number.isFinite(data.height)
       ) {
@@ -170,13 +174,22 @@ export function LiveVoiceVisualCard() {
       }
       const nextHeight = Math.round(Math.min(1200, Math.max(80, data.height)));
       const id = data.visualId;
-      setMeasuredHtmlHeights((prev) =>
-        prev[id] === nextHeight ? prev : { ...prev, [id]: nextHeight },
-      );
+      const liveIds = new Set(useLiveVoiceStore.getState().visuals.map((v) => v.id));
+      if (!liveIds.has(id)) return;
+      setMeasuredHtmlHeights((prev) => {
+        const hasStale = Object.keys(prev).some((key) => !liveIds.has(key));
+        if (!hasStale && prev[id] === nextHeight) return prev;
+        const next: Record<string, number> = {};
+        for (const [key, value] of Object.entries(prev)) {
+          if (liveIds.has(key)) next[key] = value;
+        }
+        next[id] = nextHeight;
+        return next;
+      });
     };
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
-  }, []);
+  }, [activeVisualId]);
 
   const activeIndex = activeVisualId
     ? visuals.findIndex((visual) => visual.id === activeVisualId)
@@ -341,6 +354,7 @@ export function LiveVoiceVisualCard() {
       <div className="min-h-0 overflow-auto" style={{ height: bodyHeight }}>
         {activeVisual.kind === "html" ? (
           <iframe
+            ref={iframeRef}
             title={activeVisual.title}
             sandbox="allow-scripts"
             srcDoc={buildThemedSrcDoc(activeVisual.html, resolvedTheme, activeVisual.id)}

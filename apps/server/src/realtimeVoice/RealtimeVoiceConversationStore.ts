@@ -154,13 +154,45 @@ function buildCompactionPrompt(
   ].join("\n");
 }
 
+export class RealtimeVoiceConversationPersistenceError extends Schema.TaggedError<RealtimeVoiceConversationPersistenceError>()(
+  "RealtimeVoiceConversationPersistenceError",
+  {
+    operation: Schema.String,
+    detail: Schema.String,
+  },
+) {}
+
+function isNotFoundPlatformError(error: unknown): boolean {
+  if (typeof error !== "object" || error === null) return false;
+  const reason = (error as { reason?: { _tag?: string } }).reason;
+  if (reason?._tag === "NotFound") return true;
+  const code = (error as { code?: string }).code;
+  return code === "ENOENT";
+}
+
+function cloneState(state: MutableConversationState): MutableConversationState {
+  return {
+    version: 1,
+    summary: state.summary,
+    compactedUpToSeq: state.compactedUpToSeq,
+    compactedAt: state.compactedAt,
+    nextSeq: state.nextSeq,
+    messages: [...state.messages],
+  };
+}
+
 export class RealtimeVoiceConversationStore extends Context.Service<
   RealtimeVoiceConversationStore,
   {
-    readonly getSnapshot: (limit?: number) => Effect.Effect<RealtimeVoiceConversationSnapshot>;
+    readonly getSnapshot: (
+      limit?: number,
+    ) => Effect.Effect<
+      RealtimeVoiceConversationSnapshot,
+      RealtimeVoiceConversationPersistenceError
+    >;
     readonly append: (
       entries: ReadonlyArray<RealtimeVoiceConversationAppendEntry>,
-    ) => Effect.Effect<void>;
+    ) => Effect.Effect<void, RealtimeVoiceConversationPersistenceError>;
     readonly buildPromptMemory: () => Effect.Effect<string>;
     readonly search: (
       query: string,
@@ -184,36 +216,59 @@ const make = Effect.gen(function* () {
   let loaded: MutableConversationState | null = null;
   let activeCompaction: Fiber.Fiber<boolean, never> | null = null;
 
-  const ensureLoadedLocked = Effect.fnUntraced(
-    function* (): Effect.fn.Return<MutableConversationState> {
-      if (loaded !== null) return loaded;
-      const raw = yield* fs.readFileString(filePath).pipe(Effect.orElseSucceed(() => null));
-      if (raw === null) {
-        loaded = emptyState();
-        return loaded;
-      }
-      const decoded = yield* decodeStateJson(raw).pipe(Effect.orElseSucceed(() => null));
-      if (decoded === null) {
-        yield* Effect.logWarning("liveVoice.conversation.corruptStateReset", { filePath });
-        loaded = emptyState();
-        return loaded;
-      }
-      const maxSeq = decoded.messages.reduce((max, item) => Math.max(max, item.seq), 0);
-      loaded = {
-        version: 1,
-        summary: decoded.summary,
-        compactedUpToSeq: decoded.compactedUpToSeq,
-        compactedAt: decoded.compactedAt,
-        nextSeq: Math.max(decoded.nextSeq, maxSeq + 1),
-        messages: [...decoded.messages],
-      };
+  const ensureLoadedLocked = Effect.fnUntraced(function* (): Effect.fn.Return<
+    MutableConversationState,
+    RealtimeVoiceConversationPersistenceError
+  > {
+    if (loaded !== null) return loaded;
+    const raw = yield* fs.readFileString(filePath).pipe(
+      Effect.catchIf(isNotFoundPlatformError, () => Effect.succeed(null)),
+      Effect.mapError(
+        (error) =>
+          new RealtimeVoiceConversationPersistenceError({
+            operation: "read",
+            detail: String(error),
+          }),
+      ),
+    );
+    if (raw === null) {
+      loaded = emptyState();
       return loaded;
-    },
-  );
+    }
+    const decoded = yield* decodeStateJson(raw).pipe(
+      Effect.mapError(
+        (error) =>
+          new RealtimeVoiceConversationPersistenceError({
+            operation: "decode",
+            detail: String(error),
+          }),
+      ),
+    );
+    const maxSeq = decoded.messages.reduce((max, item) => Math.max(max, item.seq), 0);
+    loaded = {
+      version: 1,
+      summary: decoded.summary,
+      compactedUpToSeq: decoded.compactedUpToSeq,
+      compactedAt: decoded.compactedAt,
+      nextSeq: Math.max(decoded.nextSeq, maxSeq + 1),
+      messages: [...decoded.messages],
+    };
+    return loaded;
+  });
 
-  const persistLocked = Effect.fnUntraced(function* (state: MutableConversationState) {
+  const persistLocked = Effect.fnUntraced(function* (
+    state: MutableConversationState,
+  ): Effect.fn.Return<void, RealtimeVoiceConversationPersistenceError> {
     const dir = path.dirname(filePath);
-    yield* fs.makeDirectory(dir, { recursive: true }).pipe(Effect.ignore);
+    yield* fs.makeDirectory(dir, { recursive: true }).pipe(
+      Effect.mapError(
+        (error) =>
+          new RealtimeVoiceConversationPersistenceError({
+            operation: "mkdir",
+            detail: String(error),
+          }),
+      ),
+    );
     const tmpPath = `${filePath}.tmp`;
     const serialized = encodeStateJson({
       version: 1,
@@ -225,11 +280,12 @@ const make = Effect.gen(function* () {
     });
     yield* fs.writeFileString(tmpPath, serialized).pipe(
       Effect.andThen(fs.rename(tmpPath, filePath)),
-      Effect.catch((error) =>
-        Effect.logWarning("liveVoice.conversation.persistFailed", {
-          filePath,
-          error: String(error),
-        }),
+      Effect.mapError(
+        (error) =>
+          new RealtimeVoiceConversationPersistenceError({
+            operation: "write",
+            detail: String(error),
+          }),
       ),
     );
   });
@@ -338,9 +394,12 @@ const make = Effect.gen(function* () {
       return yield* summarizeWithOpenAi(key, prompt);
     });
     if (preferredProvider === "google") {
-      return (yield* tryGoogle) ?? (yield* tryOpenAi);
+      return yield* tryGoogle;
     }
-    return (yield* tryOpenAi) ?? (yield* tryGoogle);
+    if (preferredProvider === "openai") {
+      return yield* tryOpenAi;
+    }
+    return null;
   });
 
   const needsCompaction = (state: MutableConversationState): boolean => {
@@ -356,25 +415,34 @@ const make = Effect.gen(function* () {
   const runCompaction = Effect.fn("RealtimeVoiceConversationStore.runCompaction")(function* (
     force: boolean,
   ): Effect.fn.Return<boolean> {
-    const snapshot = yield* lock.withPermits(1)(
-      Effect.gen(function* () {
-        const state = yield* ensureLoadedLocked();
-        if (!force && !needsCompaction(state)) return null;
-        const uncompacted = state.messages.filter(
-          (item) => item.seq > state.compactedUpToSeq && isConversationalTurn(item),
-        );
-        const foldCount = uncompacted.length - KEEP_RECENT_TURNS;
-        if (foldCount < 2) return null;
-        const turnsToFold = uncompacted.slice(0, foldCount);
-        const lastProvider = turnsToFold.at(-1)?.provider;
-        return {
-          existingSummary: state.summary,
-          turnsToFold,
-          targetSeq: turnsToFold.at(-1)!.seq,
-          preferredProvider: lastProvider,
-        };
-      }),
-    );
+    const snapshot = yield* lock
+      .withPermits(1)(
+        Effect.gen(function* () {
+          const state = yield* ensureLoadedLocked();
+          if (!force && !needsCompaction(state)) return null;
+          const uncompacted = state.messages.filter(
+            (item) => item.seq > state.compactedUpToSeq && isConversationalTurn(item),
+          );
+          const foldCount = uncompacted.length - KEEP_RECENT_TURNS;
+          if (foldCount < 2) return null;
+          const turnsToFold = uncompacted.slice(0, foldCount);
+          const lastProvider = turnsToFold.at(-1)?.provider;
+          return {
+            existingSummary: state.summary,
+            turnsToFold,
+            targetSeq: turnsToFold.at(-1)!.seq,
+            preferredProvider: lastProvider,
+          };
+        }),
+      )
+      .pipe(
+        Effect.catch((error) =>
+          Effect.logWarning("liveVoice.conversation.compactionReadFailed", {
+            filePath,
+            error: error.detail,
+          }).pipe(Effect.as(null)),
+        ),
+      );
     if (!snapshot) return false;
 
     const nextSummary = yield* summarizeTurns(
@@ -390,17 +458,31 @@ const make = Effect.gen(function* () {
     }
 
     const nowIso = DateTime.formatIso(yield* DateTime.now);
-    yield* lock.withPermits(1)(
-      Effect.gen(function* () {
-        const state = yield* ensureLoadedLocked();
-        if (snapshot.targetSeq > state.compactedUpToSeq) {
-          state.summary = nextSummary;
-          state.compactedUpToSeq = snapshot.targetSeq;
-          state.compactedAt = nowIso;
-          yield* persistLocked(state);
-        }
-      }),
-    );
+    const persisted = yield* lock
+      .withPermits(1)(
+        Effect.gen(function* () {
+          const state = yield* ensureLoadedLocked();
+          if (snapshot.targetSeq > state.compactedUpToSeq) {
+            const nextState = cloneState(state);
+            nextState.summary = nextSummary;
+            nextState.compactedUpToSeq = snapshot.targetSeq;
+            nextState.compactedAt = nowIso;
+            yield* persistLocked(nextState);
+            loaded = nextState;
+            return true;
+          }
+          return false;
+        }),
+      )
+      .pipe(
+        Effect.catch((error) =>
+          Effect.logWarning("liveVoice.conversation.compactionPersistFailed", {
+            filePath,
+            error: error.detail,
+          }).pipe(Effect.as(false)),
+        ),
+      );
+    if (!persisted) return false;
     yield* Effect.logInfo("liveVoice.conversation.compacted", {
       foldedTurns: snapshot.turnsToFold.length,
       compactedUpToSeq: snapshot.targetSeq,
@@ -438,7 +520,10 @@ const make = Effect.gen(function* () {
 
   const getSnapshot = Effect.fn("RealtimeVoiceConversationStore.getSnapshot")(function* (
     limit = SNAPSHOT_DEFAULT_LIMIT,
-  ): Effect.fn.Return<RealtimeVoiceConversationSnapshot> {
+  ): Effect.fn.Return<
+    RealtimeVoiceConversationSnapshot,
+    RealtimeVoiceConversationPersistenceError
+  > {
     return yield* lock.withPermits(1)(
       Effect.gen(function* () {
         const state = yield* ensureLoadedLocked();
@@ -456,18 +541,19 @@ const make = Effect.gen(function* () {
 
   const append = Effect.fn("RealtimeVoiceConversationStore.append")(function* (
     entries: ReadonlyArray<RealtimeVoiceConversationAppendEntry>,
-  ): Effect.fn.Return<void> {
+  ): Effect.fn.Return<void, RealtimeVoiceConversationPersistenceError> {
     if (entries.length === 0) return;
     const shouldCompact = yield* lock.withPermits(1)(
       Effect.gen(function* () {
-        const state = yield* ensureLoadedLocked();
+        const current = yield* ensureLoadedLocked();
+        const nextState = cloneState(current);
         let mutated = false;
         for (const entry of entries) {
           const text = entry.text.trim();
           if (entry.role !== "tool" && !text) continue;
-          const existingIndex = state.messages.findIndex((item) => item.id === entry.id);
+          const existingIndex = nextState.messages.findIndex((item) => item.id === entry.id);
           if (existingIndex >= 0) {
-            const prev = state.messages[existingIndex]!;
+            const prev = nextState.messages[existingIndex]!;
             const next: RealtimeVoiceConversationMessage = {
               seq: prev.seq,
               id: prev.id,
@@ -500,12 +586,12 @@ const make = Effect.gen(function* () {
               prev.toolStatus !== next.toolStatus ||
               prev.toolSummary !== next.toolSummary
             ) {
-              state.messages[existingIndex] = next;
+              nextState.messages[existingIndex] = next;
               mutated = true;
             }
           } else {
             const created: RealtimeVoiceConversationMessage = {
-              seq: state.nextSeq++,
+              seq: nextState.nextSeq++,
               id: entry.id,
               role: entry.role,
               text,
@@ -515,17 +601,18 @@ const make = Effect.gen(function* () {
               ...(entry.toolStatus !== undefined ? { toolStatus: entry.toolStatus } : {}),
               ...(entry.provider !== undefined ? { provider: entry.provider } : {}),
             };
-            state.messages.push(created);
+            nextState.messages.push(created);
             mutated = true;
           }
         }
         if (mutated) {
-          yield* persistLocked(state);
-          const compactNow = needsCompaction(state);
+          yield* persistLocked(nextState);
+          loaded = nextState;
+          const compactNow = needsCompaction(nextState);
           yield* Effect.logInfo("liveVoice.conversation.appended", {
             entries: entries.length,
-            totalMessages: state.messages.length,
-            compactedUpToSeq: state.compactedUpToSeq,
+            totalMessages: nextState.messages.length,
+            compactedUpToSeq: nextState.compactedUpToSeq,
             shouldCompact: compactNow,
           });
           return compactNow;
@@ -541,41 +628,51 @@ const make = Effect.gen(function* () {
 
   const buildPromptMemory = Effect.fn("RealtimeVoiceConversationStore.buildPromptMemory")(
     function* (): Effect.fn.Return<string> {
-      return yield* lock.withPermits(1)(
-        Effect.gen(function* () {
-          const state = yield* ensureLoadedLocked();
-          const sections: Array<string> = [];
+      return yield* lock
+        .withPermits(1)(
+          Effect.gen(function* () {
+            const state = yield* ensureLoadedLocked();
+            const sections: Array<string> = [];
 
-          if (state.summary.trim().length > 0) {
-            sections.push(
-              `Compacted Long-Term Memory (earlier conversation summary):\n${state.summary.trim().slice(0, PROMPT_SUMMARY_MAX_CHARS)}`,
-            );
-          }
-
-          const turns = state.messages.filter(isConversationalTurn);
-          const uncompacted = turns.filter((item) => item.seq > state.compactedUpToSeq);
-          const recentPool = uncompacted.length > 0 ? uncompacted : turns.slice(-KEEP_RECENT_TURNS);
-          const recentSlice = recentPool.slice(-PROMPT_RECENT_MAX_TURNS);
-
-          if (recentSlice.length > 0) {
-            const lines: Array<string> = [];
-            let charCount = 0;
-            for (let i = recentSlice.length - 1; i >= 0; i--) {
-              const line = formatTurnLine(recentSlice[i]!);
-              if (charCount + line.length + 1 > PROMPT_RECENT_MAX_CHARS && lines.length > 0) {
-                break;
-              }
-              lines.unshift(line);
-              charCount += line.length + 1;
+            if (state.summary.trim().length > 0) {
+              sections.push(
+                `Compacted Long-Term Memory (earlier conversation summary):\n${state.summary.trim().slice(0, PROMPT_SUMMARY_MAX_CHARS)}`,
+              );
             }
-            sections.push(
-              `Recent Turns From Your Continuous Conversation With The User (oldest to newest):\n${lines.join("\n")}`,
-            );
-          }
 
-          return sections.join("\n\n");
-        }),
-      );
+            const turns = state.messages.filter(isConversationalTurn);
+            const uncompacted = turns.filter((item) => item.seq > state.compactedUpToSeq);
+            const recentPool =
+              uncompacted.length > 0 ? uncompacted : turns.slice(-KEEP_RECENT_TURNS);
+            const recentSlice = recentPool.slice(-PROMPT_RECENT_MAX_TURNS);
+
+            if (recentSlice.length > 0) {
+              const lines: Array<string> = [];
+              let charCount = 0;
+              for (let i = recentSlice.length - 1; i >= 0; i--) {
+                const line = formatTurnLine(recentSlice[i]!);
+                if (charCount + line.length + 1 > PROMPT_RECENT_MAX_CHARS && lines.length > 0) {
+                  break;
+                }
+                lines.unshift(line);
+                charCount += line.length + 1;
+              }
+              sections.push(
+                `Recent Turns From Your Continuous Conversation With The User (oldest to newest):\n${lines.join("\n")}`,
+              );
+            }
+
+            return sections.join("\n\n");
+          }),
+        )
+        .pipe(
+          Effect.catch((error) =>
+            Effect.logWarning("liveVoice.conversation.memoryReadFailed", {
+              filePath,
+              error: error.detail,
+            }).pipe(Effect.as("")),
+          ),
+        );
     },
   );
 
@@ -589,31 +686,40 @@ const make = Effect.gen(function* () {
       .map((token) => token.trim())
       .filter((token) => token.length > 0);
     const capped = Math.max(1, Math.min(30, Math.round(limit)));
-    return yield* lock.withPermits(1)(
-      Effect.gen(function* () {
-        const state = yield* ensureLoadedLocked();
-        if (tokens.length === 0) {
-          return state.messages.filter(isConversationalTurn).slice(-capped);
-        }
-        const scored: Array<{
-          readonly message: RealtimeVoiceConversationMessage;
-          readonly score: number;
-        }> = [];
-        for (const message of state.messages) {
-          const haystack =
-            `${message.text} ${message.toolName ?? ""} ${message.toolSummary ?? ""}`.toLowerCase();
-          let hits = 0;
-          for (const token of tokens) {
-            if (haystack.includes(token)) hits += 1;
+    return yield* lock
+      .withPermits(1)(
+        Effect.gen(function* () {
+          const state = yield* ensureLoadedLocked();
+          if (tokens.length === 0) {
+            return state.messages.filter(isConversationalTurn).slice(-capped);
           }
-          if (hits > 0) {
-            scored.push({ message, score: hits });
+          const scored: Array<{
+            readonly message: RealtimeVoiceConversationMessage;
+            readonly score: number;
+          }> = [];
+          for (const message of state.messages) {
+            const haystack =
+              `${message.text} ${message.toolName ?? ""} ${message.toolSummary ?? ""}`.toLowerCase();
+            let hits = 0;
+            for (const token of tokens) {
+              if (haystack.includes(token)) hits += 1;
+            }
+            if (hits > 0) {
+              scored.push({ message, score: hits });
+            }
           }
-        }
-        scored.sort((a, b) => b.score - a.score || b.message.seq - a.message.seq);
-        return scored.slice(0, capped).map((item) => item.message);
-      }),
-    );
+          scored.sort((a, b) => b.score - a.score || b.message.seq - a.message.seq);
+          return scored.slice(0, capped).map((item) => item.message);
+        }),
+      )
+      .pipe(
+        Effect.catch((error) =>
+          Effect.logWarning("liveVoice.conversation.searchReadFailed", {
+            filePath,
+            error: error.detail,
+          }).pipe(Effect.as([] as ReadonlyArray<RealtimeVoiceConversationMessage>)),
+        ),
+      );
   });
 
   return RealtimeVoiceConversationStore.of({

@@ -326,13 +326,24 @@ class LiveVoiceSessionController {
   private subagentPollToken = 0;
   private subagentAfterSeq: number | undefined = undefined;
   private hydratedEnvironmentId: string | null = null;
+  private hydrateGeneration = 0;
   private persistedTextById = new Map<string, string>();
+  private openAiAudioSender: RTCRtpSender | null = null;
+  private openAiMicInitPromise: Promise<void> | null = null;
+
+  public getActiveEnvironmentId(): string | null {
+    return this.prepared?.environmentId ?? null;
+  }
 
   public async hydrateConversation(prepared: PreparedConnection): Promise<void> {
     if (this.hydratedEnvironmentId === prepared.environmentId) return;
     this.hydratedEnvironmentId = prepared.environmentId;
+    const generation = ++this.hydrateGeneration;
+    this.persistedTextById.clear();
+    useLiveVoiceStore.getState().switchTranscriptEnvironment(prepared.environmentId);
     try {
       const snapshot = await runEnvironmentSpeech(getRealtimeVoiceConversation(prepared));
+      if (generation !== this.hydrateGeneration) return;
       for (const message of snapshot.messages) {
         this.persistedTextById.set(
           message.id,
@@ -341,7 +352,7 @@ class LiveVoiceSessionController {
             : message.text,
         );
       }
-      useLiveVoiceStore.getState().hydrateConversation(snapshot);
+      useLiveVoiceStore.getState().hydrateConversation(prepared.environmentId, snapshot);
       this.logEvent("info", "conversation.hydrated", {
         environmentId: prepared.environmentId,
         totalMessages: snapshot.totalMessages,
@@ -350,6 +361,7 @@ class LiveVoiceSessionController {
         summaryChars: snapshot.summary.length,
       });
     } catch (error) {
+      if (generation !== this.hydrateGeneration) return;
       this.hydratedEnvironmentId = null;
       this.logEvent("warn", "conversation.hydrateFailed", {
         environmentId: prepared.environmentId,
@@ -361,6 +373,8 @@ class LiveVoiceSessionController {
   private persistEntries(entries: ReadonlyArray<RealtimeVoiceConversationAppendEntry>): void {
     const prepared = this.prepared;
     if (!prepared || entries.length === 0) return;
+    const storeEnvId = useLiveVoiceStore.getState().transcriptEnvironmentId;
+    if (storeEnvId !== null && storeEnvId !== prepared.environmentId) return;
     const toSend: Array<RealtimeVoiceConversationAppendEntry> = [];
     for (const entry of entries) {
       const fingerprint =
@@ -371,10 +385,13 @@ class LiveVoiceSessionController {
       toSend.push(entry);
     }
     if (toSend.length === 0) return;
+    const boundEnvId = prepared.environmentId;
     void runEnvironmentSpeech(appendRealtimeVoiceConversation(prepared, { entries: toSend })).catch(
       (error) => {
-        for (const entry of toSend) {
-          this.persistedTextById.delete(entry.id);
+        if (this.hydratedEnvironmentId === boundEnvId) {
+          for (const entry of toSend) {
+            this.persistedTextById.delete(entry.id);
+          }
         }
         this.logEvent("warn", "conversation.persistFailed", {
           count: toSend.length,
@@ -499,6 +516,7 @@ class LiveVoiceSessionController {
     store.setBackgroundPaused(initiallyBackgrounded);
 
     this.prepared = options.prepared;
+    useLiveVoiceStore.getState().switchTranscriptEnvironment(options.prepared.environmentId);
     this.activeProvider = provider;
     this.activeModel = model;
     this.activeVoice = voice;
@@ -704,6 +722,53 @@ class LiveVoiceSessionController {
     });
   }
 
+  private async ensureOpenAiMicCapture(token: number): Promise<void> {
+    if (token !== this.sessionToken || this.micStream) return;
+    if (this.openAiMicInitPromise) {
+      await this.openAiMicInitPromise;
+      return;
+    }
+    const task = (async () => {
+      const audioConstraint: MediaTrackConstraints = {
+        echoCancellation: true,
+        noiseSuppression: true,
+        autoGainControl: true,
+      };
+      const micStream = await navigator.mediaDevices.getUserMedia({ audio: audioConstraint });
+      if (token !== this.sessionToken) {
+        micStream.getTracks().forEach((track) => track.stop());
+        return;
+      }
+      this.micStream = micStream;
+      const store = useLiveVoiceStore.getState();
+      const effectiveMuted =
+        !this.openAiSessionSeeded || store.muted || this.backgroundPaused || isOrbWhistlePlaying();
+      const track = micStream.getAudioTracks()[0] ?? null;
+      for (const audioTrack of micStream.getAudioTracks()) {
+        audioTrack.enabled = !effectiveMuted;
+      }
+      if (this.audioContext) {
+        const inputSource = this.audioContext.createMediaStreamSource(micStream);
+        const inputAnalyser = this.audioContext.createAnalyser();
+        inputAnalyser.fftSize = 256;
+        inputAnalyser.smoothingTimeConstant = 0.72;
+        inputSource.connect(inputAnalyser);
+        this.inputAnalyser = inputAnalyser;
+      }
+      if (this.openAiAudioSender && track) {
+        await this.openAiAudioSender.replaceTrack(track);
+      }
+    })();
+    this.openAiMicInitPromise = task;
+    try {
+      await task;
+    } finally {
+      if (this.openAiMicInitPromise === task) {
+        this.openAiMicInitPromise = null;
+      }
+    }
+  }
+
   private async startOpenAiSession(
     token: number,
     options: {
@@ -716,17 +781,21 @@ class LiveVoiceSessionController {
       readonly greetOnReadyPrompt?: string;
     },
   ): Promise<void> {
-    const audioConstraint: MediaTrackConstraints = {
-      echoCancellation: true,
-      noiseSuppression: true,
-      autoGainControl: true,
-    };
-    const micStream = await navigator.mediaDevices.getUserMedia({ audio: audioConstraint });
-    if (token !== this.sessionToken) {
-      micStream.getTracks().forEach((track) => track.stop());
-      return;
+    const startMuted = useLiveVoiceStore.getState().muted || this.backgroundPaused;
+    let micStream: MediaStream | null = null;
+    if (!startMuted) {
+      const audioConstraint: MediaTrackConstraints = {
+        echoCancellation: true,
+        noiseSuppression: true,
+        autoGainControl: true,
+      };
+      micStream = await navigator.mediaDevices.getUserMedia({ audio: audioConstraint });
+      if (token !== this.sessionToken) {
+        micStream.getTracks().forEach((track) => track.stop());
+        return;
+      }
+      this.micStream = micStream;
     }
-    this.micStream = micStream;
 
     const pc = new RTCPeerConnection();
     this.pc = pc;
@@ -740,14 +809,37 @@ class LiveVoiceSessionController {
 
     const audioCtx = new AudioContext();
     this.audioContext = audioCtx;
-    const inputSource = audioCtx.createMediaStreamSource(micStream);
-    const inputAnalyser = audioCtx.createAnalyser();
-    inputAnalyser.fftSize = 256;
-    inputAnalyser.smoothingTimeConstant = 0.72;
-    inputSource.connect(inputAnalyser);
-    this.inputAnalyser = inputAnalyser;
+    if (micStream) {
+      const inputSource = audioCtx.createMediaStreamSource(micStream);
+      const inputAnalyser = audioCtx.createAnalyser();
+      inputAnalyser.fftSize = 256;
+      inputAnalyser.smoothingTimeConstant = 0.72;
+      inputSource.connect(inputAnalyser);
+      this.inputAnalyser = inputAnalyser;
+    }
+
+    let dc: RTCDataChannel | null = null;
+    const disposeLocalAttempt = () => {
+      try {
+        dc?.close();
+      } catch {
+        // Ignore close errors.
+      }
+      try {
+        pc.close();
+      } catch {
+        // Ignore close errors.
+      }
+      if (micStream) {
+        micStream.getTracks().forEach((track) => track.stop());
+      }
+      audioEl.srcObject = null;
+      audioEl.remove();
+      void audioCtx.close().catch(() => undefined);
+    };
 
     pc.ontrack = (event) => {
+      if (token !== this.sessionToken) return;
       const remoteStream = event.streams[0];
       if (!remoteStream) return;
       audioEl.srcObject = remoteStream;
@@ -777,15 +869,20 @@ class LiveVoiceSessionController {
     };
 
     // Keep mic gated until session.created + history seeding complete so stray audio never races setup.
-    for (const track of micStream.getAudioTracks()) {
-      track.enabled = false;
-      pc.addTrack(track, micStream);
+    if (micStream) {
+      for (const track of micStream.getAudioTracks()) {
+        track.enabled = false;
+        this.openAiAudioSender = pc.addTrack(track, micStream);
+      }
+    } else {
+      const transceiver = pc.addTransceiver("audio", { direction: "sendrecv" });
+      this.openAiAudioSender = transceiver.sender;
     }
 
     this.openAiSessionSeeded = false;
     this.openAiPendingGreetPrompt = options.greetOnReadyPrompt ?? null;
 
-    const dc = pc.createDataChannel("oai-events");
+    dc = pc.createDataChannel("oai-events");
     this.dc = dc;
     dc.addEventListener("open", () => {
       if (token !== this.sessionToken) return;
@@ -828,7 +925,7 @@ class LiveVoiceSessionController {
     );
 
     if (token !== this.sessionToken) {
-      this.cleanupResources();
+      disposeLocalAttempt();
       return;
     }
     if (session.transport !== "webrtc") {
@@ -871,6 +968,13 @@ class LiveVoiceSessionController {
       for (const track of this.micStream.getAudioTracks()) {
         track.enabled = !effectiveMuted;
       }
+    } else if (!effectiveMuted && this.pc && this.openAiAudioSender) {
+      const currentToken = this.sessionToken;
+      void this.ensureOpenAiMicCapture(currentToken).catch((error) => {
+        this.logEvent("warn", "openai.micLazyInitFailed", {
+          error: thrownErrorMessage(error) ?? String(error),
+        });
+      });
     }
   }
 
@@ -1052,6 +1156,7 @@ class LiveVoiceSessionController {
     try {
       await runEnvironmentSpeech(
         respondOrbClientTool(prepared, {
+          clientId: this.subagentClientId,
           requestId: request.requestId,
           ok,
           outputJson,
@@ -1429,15 +1534,19 @@ class LiveVoiceSessionController {
   private seedOpenAiHistoryAndEnableMic(token: number): void {
     if (this.openAiSessionSeeded || token !== this.sessionToken) return;
     this.openAiSessionSeeded = true;
-    const recentTurns = useLiveVoiceStore
-      .getState()
-      .transcript.filter(
-        (entry): entry is Extract<typeof entry, { kind: "user" | "assistant" }> =>
-          (entry.kind === "user" || entry.kind === "assistant") &&
-          !entry.id.startsWith("err-") &&
-          entry.text.trim().length > 0,
-      )
-      .slice(-12);
+    const storeState = useLiveVoiceStore.getState();
+    const sameEnvironment =
+      this.prepared !== null && storeState.transcriptEnvironmentId === this.prepared.environmentId;
+    const recentTurns = sameEnvironment
+      ? storeState.transcript
+          .filter(
+            (entry): entry is Extract<typeof entry, { kind: "user" | "assistant" }> =>
+              (entry.kind === "user" || entry.kind === "assistant") &&
+              !entry.id.startsWith("err-") &&
+              entry.text.trim().length > 0,
+          )
+          .slice(-12)
+      : [];
     // Never leave an unanswered user turn dangling at the end of seeded history.
     while (recentTurns.length > 0 && recentTurns[recentTurns.length - 1]?.kind === "user") {
       recentTurns.pop();
@@ -1560,7 +1669,6 @@ class LiveVoiceSessionController {
       const queued = this.pendingOpenAiPreviewImages.splice(0);
       for (const img of queued) {
         this.logEvent("info", "openai.previewImage.sent", {
-          caption: img.caption.slice(0, 120),
           dataUrlChars: img.dataUrl.length,
         });
         this.sendOpenAiEvent({
@@ -1646,7 +1754,7 @@ class LiveVoiceSessionController {
           const text = event.transcript.trim();
           this.logEvent("info", "openai.transcript.user", {
             itemId: event.item_id,
-            text: text.slice(0, 140),
+            chars: text.length,
           });
           const now = Date.now();
           const id = event.item_id ?? `user-${now}`;
@@ -1766,7 +1874,7 @@ class LiveVoiceSessionController {
           const text = event.transcript.trim();
           this.logEvent("info", "openai.transcript.assistant", {
             itemId: event.item_id,
-            text: text.slice(0, 140),
+            chars: text.length,
           });
           const now = Date.now();
           const id = event.item_id ?? `assistant-${now}`;
@@ -1854,7 +1962,13 @@ class LiveVoiceSessionController {
     }
 
     const toolEntryId = `tool-${callId}`;
-    this.logEvent("info", "tool.call", { provider, name, callId, args: parsedArgs });
+    this.logEvent("info", "tool.call", {
+      provider,
+      name,
+      callId,
+      argKeys: Object.keys(parsedArgs),
+      argChars: argumentsJson.length,
+    });
     store.setActivity("tool", TOOL_STATUS_LABELS[name] ?? `Running ${name}…`);
     store.appendTranscript({
       id: toolEntryId,
@@ -1954,7 +2068,7 @@ class LiveVoiceSessionController {
               name,
               callId,
               ok: true,
-              outputPreview: switchedJson,
+              outputChars: switchedJson.length,
             });
             useLiveVoiceStore.getState().updateToolTranscript(toolEntryId, "done", switchedJson);
             this.switchVoice(resolved, { announce: true });
@@ -2017,7 +2131,16 @@ class LiveVoiceSessionController {
               ? parsedArgs.label.trim().slice(0, 120)
               : undefined;
           const interrupt = parsedArgs.interrupt === true;
-          const uiContext = buildUiContextSummary(this.getRouteContext());
+          const routeContext = this.getRouteContext();
+          if (
+            routeContext.environmentId &&
+            routeContext.environmentId !== this.prepared.environmentId
+          ) {
+            throw new Error(
+              "Active environment changed since Orb started. Reconnect Orb on the current environment before running workspace actions.",
+            );
+          }
+          const uiContext = buildUiContextSummary(routeContext);
           const workspaceCwd = this.getActiveWorkspaceCwd?.() ?? null;
           const started = await runEnvironmentSpeech(
             startOrbSubagent(this.prepared, {
@@ -2096,6 +2219,14 @@ class LiveVoiceSessionController {
           throw new Error("Environment connection unavailable.");
         }
         const routeContext = this.getRouteContext();
+        if (
+          routeContext.environmentId &&
+          routeContext.environmentId !== this.prepared.environmentId
+        ) {
+          throw new Error(
+            "Active environment changed since Orb started. Reconnect Orb on the current environment before running workspace actions.",
+          );
+        }
         const response = await runEnvironmentSpeech(
           executeRealtimeVoiceTool(this.prepared, {
             name,
@@ -2146,7 +2277,7 @@ class LiveVoiceSessionController {
       name,
       callId,
       ok,
-      outputPreview: outputJson.slice(0, 300),
+      outputChars: outputJson.length,
     });
 
     useLiveVoiceStore
@@ -2170,7 +2301,6 @@ class LiveVoiceSessionController {
       if (previewImage) {
         this.geminiTransport?.sendPreviewImage(previewImage.dataUrl, previewImage.caption);
         this.logEvent("info", "gemini.previewImage.sent", {
-          caption: previewImage.caption.slice(0, 120),
           dataUrlChars: previewImage.dataUrl.length,
         });
       }
@@ -2303,6 +2433,8 @@ class LiveVoiceSessionController {
       // Ignore close errors.
     }
     this.pc = null;
+    this.openAiAudioSender = null;
+    this.openAiMicInitPromise = null;
     if (this.micStream) {
       for (const track of this.micStream.getAudioTracks()) {
         track.stop();

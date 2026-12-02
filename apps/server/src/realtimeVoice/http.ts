@@ -90,7 +90,7 @@ export const realtimeVoiceHttpApiLayer = HttpApiBuilder.group(
             yield* Effect.logInfo("liveVoice.server.tool", {
               name: args.payload.name,
               ok: result.ok,
-              outputPreview: result.outputJson.slice(0, 300),
+              outputChars: result.outputJson.length,
             });
             return result;
           }
@@ -98,7 +98,7 @@ export const realtimeVoiceHttpApiLayer = HttpApiBuilder.group(
           yield* Effect.logInfo("liveVoice.server.tool", {
             name: args.payload.name,
             ok: result.ok,
-            outputPreview: result.outputJson.slice(0, 300),
+            outputChars: result.outputJson.length,
           });
           return result;
         }),
@@ -126,7 +126,12 @@ export const realtimeVoiceHttpApiLayer = HttpApiBuilder.group(
         Effect.fn("environment.realtimeVoice.getConversation")(function* (args) {
           yield* annotateEnvironmentRequest(args.endpoint.name);
           yield* requireEnvironmentScope(AuthOrchestrationReadScope);
-          return yield* conversationStore.getSnapshot();
+          return yield* conversationStore.getSnapshot().pipe(
+            Effect.catchTags({
+              RealtimeVoiceConversationPersistenceError: (error) =>
+                failEnvironmentInternal("internal_error", error),
+            }),
+          );
         }),
       )
       .handle(
@@ -134,7 +139,12 @@ export const realtimeVoiceHttpApiLayer = HttpApiBuilder.group(
         Effect.fn("environment.realtimeVoice.appendConversation")(function* (args) {
           yield* annotateEnvironmentRequest(args.endpoint.name);
           yield* requireEnvironmentScope(AuthOrchestrationOperateScope);
-          yield* conversationStore.append(args.payload.entries);
+          yield* conversationStore.append(args.payload.entries).pipe(
+            Effect.catchTags({
+              RealtimeVoiceConversationPersistenceError: (error) =>
+                failEnvironmentInternal("internal_error", error),
+            }),
+          );
         }),
       )
       .handle(

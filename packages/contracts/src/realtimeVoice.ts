@@ -372,6 +372,7 @@ export const OrbSubagentStatusResult = Schema.Struct({
 export type OrbSubagentStatusResult = typeof OrbSubagentStatusResult.Type;
 
 export const OrbClientToolResponseRequest = Schema.Struct({
+  clientId: TrimmedNonEmptyString.check(Schema.isMaxLength(120)),
   requestId: TrimmedNonEmptyString.check(Schema.isMaxLength(120)),
   ok: Schema.Boolean,
   outputJson: Schema.String.check(Schema.isMaxLength(500_000)),

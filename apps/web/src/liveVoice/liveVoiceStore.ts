@@ -328,7 +328,12 @@ interface LiveVoiceStoreState {
     status: "done" | "error",
     outputPreview?: string,
   ) => void;
-  readonly hydrateConversation: (snapshot: RealtimeVoiceConversationSnapshot) => void;
+  readonly transcriptEnvironmentId: string | null;
+  readonly switchTranscriptEnvironment: (environmentId: string | null) => void;
+  readonly hydrateConversation: (
+    environmentId: string,
+    snapshot: RealtimeVoiceConversationSnapshot,
+  ) => void;
   readonly resetSession: () => void;
 }
 
@@ -361,6 +366,7 @@ export const useLiveVoiceStore = create<LiveVoiceStoreState>((set) => ({
   activeVisualId: null,
   visualExpanded: false,
   transcript: [],
+  transcriptEnvironmentId: null,
   compactedUpToSeq: 0,
   totalPersistedMessages: 0,
   conversationSummary: "",
@@ -605,7 +611,19 @@ export const useLiveVoiceStore = create<LiveVoiceStoreState>((set) => ({
       return { transcript: next };
     }),
 
-  hydrateConversation: (snapshot) =>
+  switchTranscriptEnvironment: (environmentId) =>
+    set((state) => {
+      if (state.transcriptEnvironmentId === environmentId) return state;
+      return {
+        transcriptEnvironmentId: environmentId,
+        transcript: [],
+        compactedUpToSeq: 0,
+        totalPersistedMessages: 0,
+        conversationSummary: "",
+      };
+    }),
+
+  hydrateConversation: (environmentId, snapshot) =>
     set((state) => {
       const hydrated: Array<LiveVoiceTranscriptEntry> = snapshot.messages.map((item) => {
         if (item.role === "tool") {
@@ -627,9 +645,13 @@ export const useLiveVoiceStore = create<LiveVoiceStoreState>((set) => ({
           createdAt: item.createdAt,
         };
       });
+      const sameEnvironment = state.transcriptEnvironmentId === environmentId;
       const seen = new Set(hydrated.map((entry) => entry.id));
-      const extraLocal = state.transcript.filter((entry) => !seen.has(entry.id));
+      const extraLocal = sameEnvironment
+        ? state.transcript.filter((entry) => !seen.has(entry.id))
+        : [];
       return {
+        transcriptEnvironmentId: environmentId,
         transcript: [...hydrated, ...extraLocal].slice(-80),
         compactedUpToSeq: snapshot.compactedUpToSeq,
         totalPersistedMessages: Math.max(

@@ -622,5 +622,12 @@ effectIt.effect(
       expect(explicitCodex.map((c) => `${c.provider.driver}:${c.selection.model}`)).toEqual([
         "codex:gpt-5.4",
       ]);
+
+      // Unavailable explicit provider must fail closed rather than silently falling through.
+      const unavailableExplicit = OrbSubagentService.resolveOrbSubagentCandidates([codex], {
+        instanceId: claude.instanceId,
+        model: "claude-sonnet-4-6",
+      });
+      expect(unavailableExplicit).toEqual([]);
     }),
 );

@@ -471,7 +471,9 @@ export function createDesktopPanelOverlayHtml(): string {
     speakerOnIcon.style.display = spkMuted ? "none" : "block";
     speakerOffIcon.style.display = spkMuted ? "block" : "none";
 
-    renderTranscript(state.transcript);
+    if (state.transcript !== undefined) {
+      renderTranscript(state.transcript);
+    }
     updateSendEnabled();
   }
 
