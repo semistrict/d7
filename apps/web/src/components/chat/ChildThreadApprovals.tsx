@@ -28,7 +28,7 @@ function ChildApproval({ entry }: { entry: ChildThreadApproval }) {
   const { approval } = entry;
   return (
     <section
-      aria-label={gt("Approval from {title}", { title: entry.title })}
+      aria-label={gt`Approval from ${{ title: entry.title }}`}
       data-orb-human-only="true"
       className="rounded-lg border border-border bg-background p-3 text-xs"
     >
@@ -78,7 +78,7 @@ function ChildApproval({ entry }: { entry: ChildThreadApproval }) {
               setError(
                 failure instanceof Error
                   ? failure.message
-                  : gt("Failed to submit approval decision."),
+                  : gt`Failed to submit approval decision.`,
               );
             }
             setResponding(false);

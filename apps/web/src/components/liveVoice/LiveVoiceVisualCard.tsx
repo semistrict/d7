@@ -285,7 +285,7 @@ export function LiveVoiceVisualCard() {
                 type="button"
                 size="icon-xs"
                 variant="ghost"
-                aria-label={gt("Previous visual")}
+                aria-label={gt`Previous visual`}
                 disabled={activeIndex <= 0}
                 onClick={() => {
                   const prev = visuals[activeIndex - 1];
@@ -301,7 +301,7 @@ export function LiveVoiceVisualCard() {
                 type="button"
                 size="icon-xs"
                 variant="ghost"
-                aria-label={gt("Next visual")}
+                aria-label={gt`Next visual`}
                 disabled={activeIndex >= visuals.length - 1}
                 onClick={() => {
                   const next = visuals[activeIndex + 1];
@@ -318,7 +318,7 @@ export function LiveVoiceVisualCard() {
               type="button"
               size="icon-xs"
               variant="ghost"
-              aria-label={gt("Copy code")}
+              aria-label={gt`Copy code`}
               onClick={() => copyToClipboard(activeVisual.code)}
             >
               {isCopied ? <CheckIcon className="size-3.5" /> : <CopyIcon className="size-3.5" />}
@@ -329,7 +329,7 @@ export function LiveVoiceVisualCard() {
             type="button"
             size="icon-xs"
             variant="ghost"
-            aria-label={visualExpanded ? gt("Collapse visual") : gt("Expand visual")}
+            aria-label={visualExpanded ? gt`Collapse visual` : gt`Expand visual`}
             onClick={() => useLiveVoiceStore.getState().setVisualExpanded(!visualExpanded)}
           >
             {visualExpanded ? (
@@ -343,7 +343,7 @@ export function LiveVoiceVisualCard() {
             type="button"
             size="icon-xs"
             variant="ghost"
-            aria-label={gt("Close visual")}
+            aria-label={gt`Close visual`}
             onClick={() => useLiveVoiceStore.getState().selectVisual(null)}
           >
             <XIcon className="size-3.5" />

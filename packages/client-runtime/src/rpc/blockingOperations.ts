@@ -1,6 +1,6 @@
 import { ORCHESTRATION_V2_WS_METHODS, WS_METHODS } from "@t3tools/contracts";
 import { mFallback, msg } from "gt-i18n";
-import type { MFunctionType } from "gt-i18n/types";
+import type { M, Msg } from "gt-i18n";
 
 import type { EnvironmentRpcRequestObservation } from "./client.ts";
 
@@ -120,50 +120,50 @@ export function classifyBlockingRpcOperation(
   return BLOCKING_METHOD_KINDS[observation.method] ?? null;
 }
 
-const BLOCKING_OPERATION_LABELS: Readonly<Record<BlockingRpcOperationKind, string>> = {
-  "project.create": msg("Adding project…"),
-  "project.update": msg("Updating project…"),
-  "project.delete": msg("Removing project…"),
-  "project.clone": msg("Starting clone…"),
-  "project.cloneCancel": msg("Canceling clone…"),
-  "project.import": msg("Importing threads…"),
-  "filesystem.browse": msg("Loading folders…"),
-  "workspace.addRepository": msg("Adding repository…"),
-  "workspace.approveLayout": msg("Saving layout approval…"),
-  "sourceControl.lookup": msg("Looking up repository…"),
-  "sourceControl.publish": msg("Publishing repository…"),
-  "vcs.switchBranch": msg("Switching branch…"),
-  "vcs.createBranch": msg("Creating branch…"),
-  "vcs.createWorktree": msg("Creating worktree…"),
-  "vcs.removeWorktree": msg("Removing worktree…"),
-  "vcs.pull": msg("Pulling changes…"),
-  "vcs.init": msg("Initializing repository…"),
-  "pullRequest.prepareThread": msg("Opening pull request thread…"),
-  "pullRequest.resolve": msg("Looking up pull request…"),
-  "shell.openInEditor": msg("Opening in editor…"),
-  "thread.start": msg("Starting thread…"),
-  "thread.delete": msg("Deleting thread…"),
-  "thread.archive": msg("Archiving thread…"),
-  "thread.unarchive": msg("Restoring thread…"),
-  "thread.stopSession": msg("Stopping session…"),
-  "thread.revert": msg("Reverting thread…"),
-  "thread.fork": msg("Forking thread…"),
-  "thread.mergeBack": msg("Merging thread…"),
-  "workflow.stop": msg("Stopping workflow…"),
-  "workflow.resume": msg("Resuming workflow…"),
-  "scheduledTask.update": msg("Updating scheduled task…"),
-  "server.cleanup": msg("Cleaning up storage…"),
-  "share.create": msg("Creating share link…"),
-  "environment.link": msg("Updating environment link…"),
-  "org.create": msg("Creating organization…"),
-  "org.switch": msg("Switching organization…"),
-  "org.join": msg("Joining organization…"),
-  "provider.auth": msg("Updating provider…"),
+const BLOCKING_OPERATION_LABELS: Readonly<Record<BlockingRpcOperationKind, Msg | string>> = {
+  "project.create": msg`Adding project…`,
+  "project.update": msg`Updating project…`,
+  "project.delete": msg`Removing project…`,
+  "project.clone": msg`Starting clone…`,
+  "project.cloneCancel": msg`Canceling clone…`,
+  "project.import": msg`Importing threads…`,
+  "filesystem.browse": msg`Loading folders…`,
+  "workspace.addRepository": msg`Adding repository…`,
+  "workspace.approveLayout": msg`Saving layout approval…`,
+  "sourceControl.lookup": msg`Looking up repository…`,
+  "sourceControl.publish": msg`Publishing repository…`,
+  "vcs.switchBranch": msg`Switching branch…`,
+  "vcs.createBranch": msg`Creating branch…`,
+  "vcs.createWorktree": msg`Creating worktree…`,
+  "vcs.removeWorktree": msg`Removing worktree…`,
+  "vcs.pull": msg`Pulling changes…`,
+  "vcs.init": msg`Initializing repository…`,
+  "pullRequest.prepareThread": msg`Opening pull request thread…`,
+  "pullRequest.resolve": msg`Looking up pull request…`,
+  "shell.openInEditor": msg`Opening in editor…`,
+  "thread.start": msg`Starting thread…`,
+  "thread.delete": msg`Deleting thread…`,
+  "thread.archive": msg`Archiving thread…`,
+  "thread.unarchive": msg`Restoring thread…`,
+  "thread.stopSession": msg`Stopping session…`,
+  "thread.revert": msg`Reverting thread…`,
+  "thread.fork": msg`Forking thread…`,
+  "thread.mergeBack": msg`Merging thread…`,
+  "workflow.stop": msg`Stopping workflow…`,
+  "workflow.resume": msg`Resuming workflow…`,
+  "scheduledTask.update": msg`Updating scheduled task…`,
+  "server.cleanup": msg`Cleaning up storage…`,
+  "share.create": msg`Creating share link…`,
+  "environment.link": msg`Updating environment link…`,
+  "org.create": msg`Creating organization…`,
+  "org.switch": msg`Switching organization…`,
+  "org.join": msg`Joining organization…`,
+  "provider.auth": msg`Updating provider…`,
 };
 
 export function blockingOperationLabel(
   kind: BlockingRpcOperationKind,
-  resolve: MFunctionType = mFallback,
+  resolve: M = mFallback,
 ): string {
   return resolve(BLOCKING_OPERATION_LABELS[kind]);
 }
@@ -177,7 +177,7 @@ export interface BlockingOperationEntry {
 
 export function describeBlockingOperations(
   operations: ReadonlyArray<BlockingOperationEntry>,
-  resolve: MFunctionType = mFallback,
+  resolve: M = mFallback,
 ): { readonly title: string; readonly description: string | null } | null {
   const latest = operations.at(-1);
   if (latest === undefined) return null;
@@ -189,19 +189,9 @@ export function describeBlockingOperations(
       description:
         latest.environmentLabel.length > 0
           ? resolve(
-              msg("{environment} · {count, plural, one {+{count} more} other {+{count} more}}", {
-                environment: latest.environmentLabel,
-                count: additionalCount,
-              }),
+              msg`${{ environment: latest.environmentLabel }} · +${{ count: additionalCount }} more`,
             )
-          : resolve(
-              msg(
-                "{count, plural, one {+{count} more in progress} other {+{count} more in progress}}",
-                {
-                  count: additionalCount,
-                },
-              ),
-            ),
+          : resolve(msg`+${{ count: additionalCount }} more in progress`),
     };
   }
   return {

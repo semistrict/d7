@@ -327,6 +327,12 @@ export const RPC_ROUTE_POLICY: Readonly<Record<AllT3RpcMethod, RpcRoutePolicy>> 
   [WS_METHODS.deviceDetail]: "unsupported",
   [WS_METHODS.deviceAction]: "unsupported",
   [WS_METHODS.subscribeDeviceState]: "quiet_stream",
+  [WS_METHODS.subscribeHtmlPreviewTheme]: "quiet_stream",
+  [WS_METHODS.threadHandoffOptions]: "unsupported",
+  [WS_METHODS.threadHandoffStart]: "unsupported",
+  [WS_METHODS.threadHandoffCancel]: "unsupported",
+  [WS_METHODS.threadHandoffAdopt]: "unsupported",
+  [WS_METHODS.threadsMoveWorkspace]: "thread",
 };
 
 export function getRpcRoutePolicy(tag: string): RpcRoutePolicy | null {

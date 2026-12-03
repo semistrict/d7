@@ -137,15 +137,15 @@ if (!isLiveVoiceOrbOverlay && clientPlatform === "darwin") {
   window.addEventListener("resize", syncWindowControlInset);
 }
 
-const syncHtmlFullscreen = () => {
-  const element = document.fullscreenElement;
-  // A preview guest's fullscreen surfaces here as its <webview>, which stays inside the window.
-  void ipcRenderer.invoke(
-    IpcChannels.SYNC_HTML_FULLSCREEN_CHANNEL,
-    element !== null && element.tagName !== "WEBVIEW",
-  );
-};
 if (!isLiveVoiceOrbOverlay) {
+  const syncHtmlFullscreen = () => {
+    const element = document.fullscreenElement;
+    // A preview guest's fullscreen surfaces here as its <webview>, which stays inside the window.
+    void ipcRenderer.invoke(
+      IpcChannels.SYNC_HTML_FULLSCREEN_CHANNEL,
+      element !== null && element.tagName !== "WEBVIEW",
+    );
+  };
   // A reload or renderer crash never reports the old document's exit, so each document reports its start.
   syncHtmlFullscreen();
   document.addEventListener("fullscreenchange", syncHtmlFullscreen);
@@ -188,6 +188,7 @@ function unwrapEnsureSshEnvironmentResult(result: unknown) {
 
 if (!isLiveVoiceOrbOverlay) {
   contextBridge.exposeInMainWorld("desktopBridge", {
+    liveVoiceOrb: liveVoiceOrbBridge,
     getDatabaseMigrationProgress: () =>
       ipcRenderer.invoke(IpcChannels.GET_DATABASE_MIGRATION_PROGRESS_CHANNEL),
     getAppBranding: () => {
@@ -364,7 +365,6 @@ if (!isLiveVoiceOrbOverlay) {
       transcribe: (input: { locale: string; pcm: Uint8Array }) =>
         ipcRenderer.invoke(IpcChannels.APPLE_SPEECH_TRANSCRIBE_CHANNEL, input),
     },
-    liveVoiceOrb: liveVoiceOrbBridge,
     openSystemSettings: (pane: string) =>
       ipcRenderer.invoke(IpcChannels.OPEN_SYSTEM_SETTINGS_CHANNEL, pane),
     probeRemoteEditors: () =>
@@ -600,6 +600,8 @@ if (!isLiveVoiceOrbOverlay) {
         ipcRenderer.invoke(IpcChannels.PREVIEW_REVEAL_ARTIFACT_CHANNEL, { path }),
       copyArtifactToClipboard: (path) =>
         ipcRenderer.invoke(IpcChannels.PREVIEW_COPY_ARTIFACT_CHANNEL, { path }),
+      readArtifact: (artifactId, maxBytes) =>
+        ipcRenderer.invoke(IpcChannels.PREVIEW_READ_ARTIFACT_CHANNEL, { artifactId, maxBytes }),
       pictureInPicture: {
         open: (tabId) =>
           ipcRenderer.invoke(IpcChannels.PREVIEW_PICTURE_IN_PICTURE_OPEN_CHANNEL, { tabId }),

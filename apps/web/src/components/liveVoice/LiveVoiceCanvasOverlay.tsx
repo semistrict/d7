@@ -933,7 +933,7 @@ export function LiveVoiceCanvasOverlay() {
           type="button"
           size="xs"
           variant="outline"
-          aria-label={gt("Clear drawings")}
+          aria-label={gt`Clear drawings`}
           onClick={() => useLiveVoiceStore.getState().clearDrawings()}
         >
           <EraserIcon className="size-3" />

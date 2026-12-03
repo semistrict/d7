@@ -766,7 +766,9 @@ export const layerDistributedSandboxHttp = Layer.mergeAll(
       const projection = yield* threads
         .getThreadProjection(threadId)
         .pipe(Effect.orElseSucceed(() => null));
-      const latestRun = projection ? ThreadManagementService.latestRun(projection) : undefined;
+      const latestRun = projection
+        ? projection.runs.toSorted((left, right) => right.ordinal - left.ordinal)[0]
+        : undefined;
       let summary = "";
       if (projection) {
         const lastAssistant = [...projection.turnItems]

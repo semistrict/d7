@@ -110,7 +110,7 @@ export function DiffPanelLoadingState(props: { label: string }) {
 
   const cloudWaitLabel =
     isCloud && elapsedSeconds >= 2
-      ? gt("Waking workspace to load changes ({seconds}s)", { seconds: elapsedSeconds })
+      ? gt`Waking workspace to load changes (${{ seconds: elapsedSeconds }}s)`
       : null;
 
   return (

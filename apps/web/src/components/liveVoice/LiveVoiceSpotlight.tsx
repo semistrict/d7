@@ -79,7 +79,7 @@ function SpotlightOverlay({ spotlight }: { readonly spotlight: LiveVoiceSpotligh
           type="button"
           size="icon-xs"
           variant="ghost"
-          aria-label={gt("Dismiss highlight")}
+          aria-label={gt`Dismiss highlight`}
           onClick={() => useLiveVoiceStore.getState().setSpotlight(null)}
         >
           <XIcon className="size-3" />

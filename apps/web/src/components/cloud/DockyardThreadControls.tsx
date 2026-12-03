@@ -54,7 +54,7 @@ export function DockyardThreadControls({
     if (!result.ok) {
       toastManager.add({
         type: "error",
-        title: gt("Could not update thread sharing"),
+        title: gt`Could not update thread sharing`,
         description: result.error,
       });
       return;
@@ -64,8 +64,8 @@ export function DockyardThreadControls({
       type: "success",
       title:
         visibility === "org"
-          ? gt("Thread shared read-only with {org}", { org: context.activeOrg.name })
-          : gt("Thread is now private"),
+          ? gt`Thread shared read-only with ${{ org: context.activeOrg.name }}`
+          : gt`Thread is now private`,
     });
   };
 
@@ -74,8 +74,8 @@ export function DockyardThreadControls({
     setBusy(true);
     const progressToast = toastManager.add({
       type: "loading",
-      title: gt("Forking thread..."),
-      description: gt("Creating an isolated copy of this thread"),
+      title: gt`Forking thread...`,
+      description: gt`Creating an isolated copy of this thread`,
       timeout: 0,
     });
     const result = await forkDockyardThread(threadId);
@@ -84,14 +84,14 @@ export function DockyardThreadControls({
     if (!result.ok) {
       toastManager.add({
         type: "error",
-        title: gt("Could not fork thread"),
+        title: gt`Could not fork thread`,
         description: result.error,
       });
       return;
     }
     toastManager.add({
       type: "success",
-      title: gt("Forked thread into your workspace"),
+      title: gt`Forked thread into your workspace`,
     });
     void navigate({
       to: "/$environmentId/$threadId",
@@ -120,11 +120,11 @@ export function DockyardThreadControls({
       <Menu>
         <MenuTrigger
           render={
-            <Button size="xs" variant="outline" disabled={busy} aria-label={gt("Share thread")} />
+            <Button size="xs" variant="outline" disabled={busy} aria-label={gt`Share thread`} />
           }
         >
           {busy ? <Spinner /> : sharing.visibility === "org" ? <GlobeIcon /> : <Share2Icon />}
-          {sharing.visibility === "org" ? gt("Shared") : gt("Share")}
+          {sharing.visibility === "org" ? gt`Shared` : gt`Share`}
         </MenuTrigger>
         <MenuPopup align="end">
           <MenuItem onClick={() => void handleSetVisibility("private")}>

@@ -515,7 +515,7 @@ export function LiveVoiceHost({ hidden = false }: { readonly hidden?: boolean })
       }
       if (!prepared) {
         useLiveVoiceStore.getState().setPhase("error", {
-          errorMessage: gt("Connect to an environment before starting Orb."),
+          errorMessage: gt`Connect to an environment before starting Orb.`,
           errorNeedsOpenAiKey: false,
         });
         return;
@@ -1306,7 +1306,7 @@ export function LiveVoiceHost({ hidden = false }: { readonly hidden?: boolean })
             <button
               type="button"
               data-testid="live-voice-orb"
-              aria-label={isLive ? gt("Open Orb") : gt("Start Orb")}
+              aria-label={isLive ? gt`Open Orb` : gt`Start Orb`}
               onPointerDown={handlePointerDown}
               onPointerMove={handlePointerMove}
               onPointerUp={handlePointerUp}
@@ -1353,7 +1353,7 @@ export function LiveVoiceHost({ hidden = false }: { readonly hidden?: boolean })
                   ) : orbitingSubagentCount === 1 ? (
                     <T>1 subagent</T>
                   ) : (
-                    gt("{count} subagents", { count: orbitingSubagentCount })
+                    gt`${{ count: orbitingSubagentCount }} subagents`
                   )
                 }
               />
@@ -1374,7 +1374,7 @@ export function LiveVoiceHost({ hidden = false }: { readonly hidden?: boolean })
                     type="button"
                     size="icon-xs"
                     variant="ghost"
-                    aria-label={gt("Dismiss")}
+                    aria-label={gt`Dismiss`}
                     onClick={() => useLiveVoiceStore.getState().setPhase("idle")}
                   >
                     <XIcon className="size-3" />
@@ -1423,7 +1423,7 @@ export function LiveVoiceHost({ hidden = false }: { readonly hidden?: boolean })
               type="button"
               size="icon-xs"
               variant="ghost"
-              aria-label={gt("Dismiss")}
+              aria-label={gt`Dismiss`}
               onClick={() => useLiveVoiceStore.getState().setPhase("idle")}
             >
               <XIcon className="size-3" />

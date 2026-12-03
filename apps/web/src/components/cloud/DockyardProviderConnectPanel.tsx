@@ -120,12 +120,12 @@ export function DockyardProviderConnectPanel({
           onChanged?.();
           toastManager.add({
             type: "success",
-            title: gt("Connected {provider}", { provider: "Codex" }),
+            title: gt`Connected ${{ provider: "Codex" }}`,
           });
         } else if (res.data.status === "expired") {
           setCodexDevicePending(null);
           writeStoredJson(codexStorageKey, null);
-          setFormError(gt("ChatGPT device code expired. Please try again."));
+          setFormError(gt`ChatGPT device code expired. Please try again.`);
         }
       });
     }, intervalMs);
@@ -188,7 +188,7 @@ export function DockyardProviderConnectPanel({
     onChanged?.();
     toastManager.add({
       type: "success",
-      title: gt("Connected {provider}", { provider: providerLabel }),
+      title: gt`Connected ${{ provider: providerLabel }}`,
     });
   };
 
@@ -209,7 +209,7 @@ export function DockyardProviderConnectPanel({
     onChanged?.();
     toastManager.add({
       type: "success",
-      title: gt("Saved {provider} credential", { provider: providerLabel }),
+      title: gt`Saved ${{ provider: providerLabel }} credential`,
     });
   };
 
@@ -226,7 +226,7 @@ export function DockyardProviderConnectPanel({
     onChanged?.();
     toastManager.add({
       type: "success",
-      title: gt("Disconnected {provider}", { provider: providerLabel }),
+      title: gt`Disconnected ${{ provider: providerLabel }}`,
     });
   };
 
@@ -275,10 +275,10 @@ export function DockyardProviderConnectPanel({
         >
           {pendingAction === "oauth-start" ? <Spinner /> : <ExternalLinkIcon />}
           {driver === "codex"
-            ? gt("Sign in with ChatGPT (OAuth)")
+            ? gt`Sign in with ChatGPT (OAuth)`
             : driver === "antigravity"
-              ? gt("Sign in with Google (OAuth)")
-              : gt("Sign in with Claude (OAuth)")}
+              ? gt`Sign in with Google (OAuth)`
+              : gt`Sign in with Claude (OAuth)`}
         </Button>
 
         {driver === "codex" && codexDevicePending ? (
@@ -292,7 +292,7 @@ export function DockyardProviderConnectPanel({
               </code>
               <Button size="xs" variant="outline" onClick={handleCopyDeviceCode}>
                 {copiedCode ? <CheckIcon /> : <CopyIcon />}
-                {copiedCode ? gt("Copied") : gt("Copy", { $context: "verb, copy device code" })}
+                {copiedCode ? gt`Copied` : gt({ context: "verb, copy device code" })`Copy`}
               </Button>
             </div>
             <div className="flex items-center gap-2">
@@ -355,8 +355,8 @@ export function DockyardProviderConnectPanel({
             <div className="flex items-center gap-2">
               <Input
                 autoFocus
-                aria-label={gt("OAuth authorization code")}
-                placeholder={gt("Paste callback URL or code")}
+                aria-label={gt`OAuth authorization code`}
+                placeholder={gt`Paste callback URL or code`}
                 value={oauthCodeInput}
                 onChange={(event) => setOauthCodeInput(event.target.value)}
                 onKeyDown={(event) => {
@@ -380,21 +380,17 @@ export function DockyardProviderConnectPanel({
       <div className="flex flex-col gap-2 border-t border-border pt-3">
         <p className="text-xs text-muted-foreground">
           {driver === "codex"
-            ? gt("Or paste an OpenAI API key:")
+            ? gt`Or paste an OpenAI API key:`
             : driver === "antigravity"
-              ? gt("Or paste a Gemini API key:")
-              : gt("Or paste an Anthropic API key or Claude OAuth token:")}
+              ? gt`Or paste a Gemini API key:`
+              : gt`Or paste an Anthropic API key or Claude OAuth token:`}
         </p>
         <div className="flex items-center gap-2">
           <Input
             type="password"
-            aria-label={gt("Provider API key or token")}
+            aria-label={gt`Provider API key or token`}
             placeholder={
-              driver === "codex"
-                ? "sk-..."
-                : driver === "antigravity"
-                  ? gt("AIza...")
-                  : "sk-ant-..."
+              driver === "codex" ? "sk-..." : driver === "antigravity" ? gt`AIza...` : "sk-ant-..."
             }
             value={providerTokenInput}
             onChange={(event) => setProviderTokenInput(event.target.value)}

@@ -45,11 +45,11 @@ export function GoogleRealtimeKeyDialog({
   const saveKey = async () => {
     const trimmed = keyValue.trim();
     if (!trimmed || !isApiKey(trimmed)) {
-      setError(gt("Enter a valid Google AI Studio API key (starts with AIza)."));
+      setError(gt`Enter a valid Google AI Studio API key (starts with AIza).`);
       return;
     }
     if (!prepared) {
-      setError(gt("Reconnect to this environment before saving the key."));
+      setError(gt`Reconnect to this environment before saving the key.`);
       return;
     }
     setBusy(true);
@@ -58,7 +58,7 @@ export function GoogleRealtimeKeyDialog({
       () => ({ ok: true as const }),
       (cause: unknown) => ({
         ok: false as const,
-        message: thrownErrorMessage(cause) ?? gt("Could not save the Google AI API key."),
+        message: thrownErrorMessage(cause) ?? gt`Could not save the Google AI API key.`,
       }),
     );
     setBusy(false);
@@ -68,10 +68,8 @@ export function GoogleRealtimeKeyDialog({
     }
     toastManager.add({
       type: "success",
-      title: gt("Google AI API key saved"),
-      description: gt("Orb is ready to use with Gemini on {label}.", {
-        label: environment.label,
-      }),
+      title: gt`Google AI API key saved`,
+      description: gt`Orb is ready to use with Gemini on ${{ label: environment.label }}.`,
     });
     close();
   };
@@ -84,7 +82,7 @@ export function GoogleRealtimeKeyDialog({
       () => ({ ok: true as const }),
       (cause: unknown) => ({
         ok: false as const,
-        message: thrownErrorMessage(cause) ?? gt("Could not remove the Google AI API key."),
+        message: thrownErrorMessage(cause) ?? gt`Could not remove the Google AI API key.`,
       }),
     );
     setBusy(false);
@@ -94,7 +92,7 @@ export function GoogleRealtimeKeyDialog({
     }
     toastManager.add({
       type: "info",
-      title: gt("Google AI API key removed"),
+      title: gt`Google AI API key removed`,
     });
     close();
   };
@@ -126,7 +124,7 @@ export function GoogleRealtimeKeyDialog({
                 setError(null);
               }}
               placeholder={
-                hasExistingKey ? gt("Enter a new key to replace the saved key") : gt("AIza…")
+                hasExistingKey ? gt`Enter a new key to replace the saved key` : gt`AIza…`
               }
               autoFocus
             />

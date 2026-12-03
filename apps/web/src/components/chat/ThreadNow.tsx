@@ -71,27 +71,32 @@ function summarizeSyncError(
     return queuedMatch[1].trim().slice(0, 120);
   }
   if (/waiting for measurement/i.test(trimmed)) {
-    return gt("Cluster node is running a benchmark, retrying automatically.");
+    return gt`Cluster node is running a benchmark, retrying automatically.`;
   }
   if (
     /cladefsd host memory full|waiting for memory|all eligible nodes are currently full/i.test(
       trimmed,
     )
   ) {
-    return gt("Waiting for cluster capacity, retrying automatically.");
+    return gt`Waiting for cluster capacity, retrying automatically.`;
   }
   if (/Timed out waiting for headless T3 Code server/i.test(trimmed)) {
-    return gt("Workspace startup timed out, retrying automatically.");
+    return gt`Workspace startup timed out, retrying automatically.`;
   }
   return null;
 }
 
-function ThreadSyncLine({
+/**
+ * The sync status, last at the end of the timeline. It comes and goes within a second or two, so
+ * it takes no height: it sits in the gap above the composer instead of moving the whole chat by a
+ * line each time it shows and hides.
+ */
+export function ThreadSyncStatus({
   phase,
   errorMessage,
 }: {
   readonly phase: ThreadSyncPhase;
-  readonly errorMessage: string | null | undefined;
+  readonly errorMessage?: string | null | undefined;
 }) {
   const m = useMessages();
   const gt = useGT();
@@ -115,56 +120,49 @@ function ThreadSyncLine({
 
   let label = threadSyncLabel(phase, m);
   if (isWaiting && elapsedSeconds >= 15) {
-    label = gt("Waking cloud workspace, waiting for cluster capacity ({seconds}s)", {
-      seconds: elapsedSeconds,
-    });
+    label = gt`Waking cloud workspace, waiting for cluster capacity (${{ seconds: elapsedSeconds }}s)`;
   } else if (isWaiting && elapsedSeconds >= 2) {
-    label = gt("Waking cloud workspace ({seconds}s)", {
-      seconds: elapsedSeconds,
-    });
+    label = gt`Waking cloud workspace (${{ seconds: elapsedSeconds }}s)`;
   }
   const errorDetail = phase === "failed" ? summarizeSyncError(errorMessage, gt) : null;
 
   return (
-    <div
-      className={lineClassName}
-      role={phase === "failed" ? "alert" : "status"}
-      data-composer-sync-status={phase}
-    >
-      {phase === "failed" ? <CircleAlertIcon aria-hidden /> : <RefreshCwIcon aria-hidden />}
-      <span className="truncate">
-        {label}
-        {errorDetail ? (
-          <span className="ms-1 text-muted-foreground/70">({errorDetail})</span>
-        ) : null}
-      </span>
+    <div className="relative h-0">
+      <div
+        className={cn(lineClassName, "absolute inset-x-0 top-0 pb-0")}
+        role={phase === "failed" ? "alert" : "status"}
+        data-composer-sync-status={phase}
+      >
+        {phase === "failed" ? <CircleAlertIcon aria-hidden /> : <RefreshCwIcon aria-hidden />}
+        <span className="truncate">
+          {label}
+          {errorDetail ? (
+            <span className="ms-1 text-muted-foreground/70">({errorDetail})</span>
+          ) : null}
+        </span>
+      </div>
     </div>
   );
 }
 
 /**
  * What the thread is doing now, at the end of the timeline: what needs you, background work,
- * the sync status while messages load, then the goal.
+ * then the goal.
  */
 export function ThreadNow({
   attention,
   work,
-  syncPhase,
-  syncErrorMessage,
   goal,
 }: {
   /** Something that needs you elsewhere, such as a subagent's question. */
   readonly attention: ThreadNowItem | null;
   readonly work: ThreadNowItem | null;
-  readonly syncPhase: ThreadSyncPhase | null;
-  readonly syncErrorMessage?: string | null | undefined;
   readonly goal: ThreadNowItem | null;
 }): ReactNode {
   return (
     <>
       {attention ? <ThreadNowLine item={attention} announce /> : null}
       {work ? <ThreadNowLine item={work} /> : null}
-      {syncPhase ? <ThreadSyncLine phase={syncPhase} errorMessage={syncErrorMessage} /> : null}
       {goal ? <ThreadNowLine item={goal} /> : null}
     </>
   );

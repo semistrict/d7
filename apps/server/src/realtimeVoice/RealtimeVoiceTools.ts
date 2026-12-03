@@ -388,7 +388,7 @@ const make = Effect.gen(function* () {
           Math.max(1, Math.floor(asNumber(args.messageLimit) ?? 10)),
           25,
         );
-        const latest = ThreadManagement.latestRun(projection);
+        const latest = projection.runs.toSorted((left, right) => right.ordinal - left.ordinal)[0];
         const messages = projection.messages.slice(-messageLimit).map((message) => ({
           role: message.role,
           text: truncateText(message.text, 1_500),

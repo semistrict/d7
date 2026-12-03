@@ -109,7 +109,7 @@ export function DockyardOrgSwitcher() {
             >
               <RefreshCwIcon className="size-4 shrink-0 text-muted-foreground" />
               <div className="grid min-w-0 flex-1 text-left leading-tight">
-                <span className="truncate text-xs font-medium text-foreground">{gt("Retry")}</span>
+                <span className="truncate text-xs font-medium text-foreground">{gt`Retry`}</span>
                 <span className="truncate text-2xs text-muted-foreground">{contextError}</span>
               </div>
             </SidebarMenuButton>
@@ -246,7 +246,7 @@ function DockyardOrgSwitcherConnected({
       setSwitchingOrgId(null);
       toastManager.add({
         type: "error",
-        title: gt("Could not switch organization"),
+        title: gt`Could not switch organization`,
         description: result.error,
       });
       return;
@@ -259,7 +259,7 @@ function DockyardOrgSwitcherConnected({
     if (!trimmed || busy) return;
     if (!ORG_DNS_NAME_RE.test(trimmed) || trimmed.includes("--") || trimmed.startsWith("xn--")) {
       setFormError(
-        gt("Use lowercase letters, numbers, and single hyphens only (DNS-safe subdomain name)."),
+        gt`Use lowercase letters, numbers, and single hyphens only (DNS-safe subdomain name).`,
       );
       return;
     }
@@ -354,7 +354,7 @@ function DockyardOrgSwitcherConnected({
     }
     toastManager.add({
       type: "success",
-      title: gt("Added repository {repo}", { repo: trimmed }),
+      title: gt`Added repository ${{ repo: trimmed }}`,
     });
     setActiveDialog(null);
   };
@@ -372,7 +372,7 @@ function DockyardOrgSwitcherConnected({
           <Menu>
             <MenuTrigger
               render={
-                <SidebarMenuButton size="lg" aria-label={gt("Account and organization menu")} />
+                <SidebarMenuButton size="lg" aria-label={gt`Account and organization menu`} />
               }
             >
               {showAvatarImage ? (
@@ -473,8 +473,8 @@ function DockyardOrgSwitcherConnected({
             <div className="flex flex-col gap-2">
               <Input
                 autoFocus
-                aria-label={gt("Organization name")}
-                placeholder={gt("e.g. semistrict")}
+                aria-label={gt`Organization name`}
+                placeholder={gt`e.g. semistrict`}
                 value={orgName}
                 onChange={(event) => setOrgName(event.target.value.toLowerCase())}
                 onKeyDown={(event) => {
@@ -530,8 +530,8 @@ function DockyardOrgSwitcherConnected({
             <div className="flex flex-col gap-2">
               <Input
                 autoFocus
-                aria-label={gt("Invite code")}
-                placeholder={gt("DY7-XXXXXXXX")}
+                aria-label={gt`Invite code`}
+                placeholder={gt`DY7-XXXXXXXX`}
                 value={inviteCodeInput}
                 onChange={(event) => setInviteCodeInput(event.target.value)}
                 onKeyDown={(event) => {
@@ -588,15 +588,13 @@ function DockyardOrgSwitcherConnected({
                 <div className="flex items-center gap-2">
                   <Input
                     readOnly
-                    aria-label={gt("Generated invite code")}
+                    aria-label={gt`Generated invite code`}
                     value={generatedInvite}
                     onFocus={(event) => event.currentTarget.select()}
                   />
                   <Button size="sm" variant="outline" onClick={handleCopyInvite}>
                     {copiedInvite ? <CheckIcon /> : <CopyIcon />}
-                    {copiedInvite
-                      ? gt("Copied")
-                      : gt("Copy", { $context: "verb, copy invite code" })}
+                    {copiedInvite ? gt`Copied` : gt({ context: "verb, copy invite code" })`Copy`}
                   </Button>
                 </div>
               ) : (
@@ -623,10 +621,10 @@ function DockyardOrgSwitcherConnected({
             >
               {busy ? <Spinner /> : null}
               {busy
-                ? gt("Generating…")
+                ? gt`Generating…`
                 : generatedInvite
-                  ? gt("Generate another")
-                  : gt("Generate invite code")}
+                  ? gt`Generate another`
+                  : gt`Generate invite code`}
             </Button>
           </DialogFooter>
         </DialogPopup>
@@ -654,8 +652,8 @@ function DockyardOrgSwitcherConnected({
               <div className="flex items-center gap-2">
                 <Input
                   autoFocus
-                  aria-label={gt("GitHub repository")}
-                  placeholder={gt("owner/repo")}
+                  aria-label={gt`GitHub repository`}
+                  placeholder={gt`owner/repo`}
                   value={repoInput}
                   onChange={(event) => setRepoInput(event.target.value)}
                   onKeyDown={(event) => {
@@ -847,7 +845,7 @@ function DockyardOrgSwitcherConnected({
                       value={pairingAppLink}
                       size={184}
                       marginSize={2}
-                      title={gt("Pairing QR code")}
+                      title={gt`Pairing QR code`}
                     />
                   </div>
                   <div className="flex flex-col gap-1.5">
@@ -857,7 +855,7 @@ function DockyardOrgSwitcherConnected({
                     <div className="flex items-center gap-2">
                       <Input
                         readOnly
-                        aria-label={gt("Pairing URL")}
+                        aria-label={gt`Pairing URL`}
                         value={pairingDirectUrl}
                         onFocus={(event) => event.currentTarget.select()}
                       />
@@ -868,8 +866,8 @@ function DockyardOrgSwitcherConnected({
                       >
                         {copiedPairingField === "url" ? <CheckIcon /> : <CopyIcon />}
                         {copiedPairingField === "url"
-                          ? gt("Copied")
-                          : gt("Copy", { $context: "verb, copy pairing link" })}
+                          ? gt`Copied`
+                          : gt({ context: "verb, copy pairing link" })`Copy`}
                       </Button>
                     </div>
                   </div>
@@ -880,7 +878,7 @@ function DockyardOrgSwitcherConnected({
                     <div className="flex items-center gap-2">
                       <Input
                         readOnly
-                        aria-label={gt("One-time pairing code")}
+                        aria-label={gt`One-time pairing code`}
                         value={pairingToken.credential}
                         onFocus={(event) => event.currentTarget.select()}
                       />
@@ -891,8 +889,8 @@ function DockyardOrgSwitcherConnected({
                       >
                         {copiedPairingField === "code" ? <CheckIcon /> : <CopyIcon />}
                         {copiedPairingField === "code"
-                          ? gt("Copied")
-                          : gt("Copy", { $context: "verb, copy pairing code" })}
+                          ? gt`Copied`
+                          : gt({ context: "verb, copy pairing code" })`Copy`}
                       </Button>
                     </div>
                   </div>

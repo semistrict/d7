@@ -137,7 +137,7 @@ export function LiveVoiceCallPanel({
     <div
       data-live-voice-root
       role="dialog"
-      aria-label={gt("Orb")}
+      aria-label={gt`Orb`}
       className="fixed z-96 flex flex-col overflow-hidden rounded-2xl border border-border/80 bg-popover/95 text-popover-foreground shadow-2xl backdrop-blur-xl"
       style={{
         left,
@@ -162,7 +162,7 @@ export function LiveVoiceCallPanel({
             type="button"
             size="icon-xs"
             variant="ghost"
-            aria-label={isPhone ? gt("Compact view") : gt("Expanded view")}
+            aria-label={isPhone ? gt`Compact view` : gt`Expanded view`}
             onClick={() => useLiveVoiceStore.getState().setPanelMode(isPhone ? "drawer" : "phone")}
           >
             {isPhone ? (
@@ -175,7 +175,7 @@ export function LiveVoiceCallPanel({
             type="button"
             size="icon-xs"
             variant="ghost"
-            aria-label={gt("Collapse Orb")}
+            aria-label={gt`Collapse Orb`}
             onClick={() => useLiveVoiceStore.getState().setPanelMode("collapsed")}
           >
             <XIcon className="size-3.5" />
@@ -199,20 +199,20 @@ export function LiveVoiceCallPanel({
           <div className="mt-2 text-xs font-medium text-muted-foreground">
             {statusHint ??
               (phase === "connecting"
-                ? gt("Manifesting...")
+                ? gt`Manifesting...`
                 : muted
-                  ? gt("Microphone muted")
+                  ? gt`Microphone muted`
                   : userSpeaking
                     ? userSpeechConfirmed
-                      ? gt("Speech detected")
-                      : gt("Hearing you…")
+                      ? gt`Speech detected`
+                      : gt`Hearing you…`
                     : activity === "speaking"
-                      ? gt("Speaking…")
+                      ? gt`Speaking…`
                       : activity === "tool"
-                        ? gt("Working in workspace…")
+                        ? gt`Working in workspace…`
                         : activity === "thinking"
-                          ? gt("Thinking…")
-                          : gt("Listening…"))}
+                          ? gt`Thinking…`
+                          : gt`Listening…`)}
           </div>
         </div>
       ) : null}
@@ -238,7 +238,7 @@ export function LiveVoiceCallPanel({
                 type="button"
                 size="icon-xs"
                 variant="ghost"
-                aria-label={gt("Stop mini-orb subagent")}
+                aria-label={gt`Stop mini-orb subagent`}
                 onClick={() => void liveVoiceController.cancelOrbSubagentRun(run.runId)}
               >
                 <SquareIcon className="size-2.5 fill-current" />
@@ -331,14 +331,14 @@ export function LiveVoiceCallPanel({
           size="sm"
           value={draft}
           onChange={(event) => setDraft(event.target.value)}
-          placeholder={gt("Type a note…")}
-          aria-label={gt("Send a text message to Orb")}
+          placeholder={gt`Type a note…`}
+          aria-label={gt`Send a text message to Orb`}
         />
         <Button
           type="submit"
           size="icon-sm"
           variant="ghost"
-          aria-label={gt("Send")}
+          aria-label={gt`Send`}
           disabled={!draft.trim()}
         >
           <CornerDownLeftIcon className="size-3.5" />
@@ -351,24 +351,24 @@ export function LiveVoiceCallPanel({
             type="button"
             size="sm"
             variant={muted ? "destructive" : "secondary"}
-            aria-label={muted ? gt("Unmute microphone") : gt("Mute microphone")}
+            aria-label={muted ? gt`Unmute microphone` : gt`Mute microphone`}
             onClick={() => liveVoiceController.toggleMute()}
           >
             {muted ? <MicOffIcon className="size-3.5" /> : <MicIcon className="size-3.5" />}
-            <span>{muted ? gt("Muted") : gt("Mic")}</span>
+            <span>{muted ? gt`Muted` : gt`Mic`}</span>
             <LiveVoiceMicMeter active={phase === "active"} muted={muted} speaking={userSpeaking} />
           </Button>
           {userSpeaking && !muted ? (
             <span className="flex items-center gap-1 text-2xs font-medium text-success">
               <span className="size-1.5 rounded-full bg-success" />
-              {userSpeechConfirmed ? gt("Heard") : gt("Hearing you")}
+              {userSpeechConfirmed ? gt`Heard` : gt`Hearing you`}
             </span>
           ) : null}
           <Button
             type="button"
             size="icon-sm"
             variant="ghost"
-            aria-label={speakerMuted ? gt("Unmute assistant audio") : gt("Mute assistant audio")}
+            aria-label={speakerMuted ? gt`Unmute assistant audio` : gt`Mute assistant audio`}
             onClick={() => liveVoiceController.toggleSpeakerMuted()}
           >
             {speakerMuted ? (

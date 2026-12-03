@@ -738,10 +738,8 @@ export function LiveVoiceBlackHole(props: {
       <LiveVoicePillLabel
         className="absolute bottom-2 left-1/2 -translate-x-1/2"
         visible={showLabel}
-        label={isCaptured ? gt("Release to remove") : gt("Drag here to remove")}
-        sublabel={
-          isCaptured ? gt("{shortcut} to bring Orb back", { shortcut: shortcutLabel }) : undefined
-        }
+        label={isCaptured ? gt`Release to remove` : gt`Drag here to remove`}
+        sublabel={isCaptured ? gt`${{ shortcut: shortcutLabel }} to bring Orb back` : undefined}
       />
     </div>
   );
