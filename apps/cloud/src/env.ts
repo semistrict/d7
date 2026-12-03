@@ -55,6 +55,7 @@ export interface AppEnv {
   CREDENTIAL_ENCRYPTION_KEY: string;
   SIGNUP_CODE?: string;
   DEV_ALLOW_LOCAL_LOGIN?: string;
+  GEMINI_API_KEY?: string;
 }
 
 export type SandboxBackendKind = "cloudflare" | "hotbed";

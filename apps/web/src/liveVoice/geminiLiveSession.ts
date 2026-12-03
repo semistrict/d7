@@ -74,6 +74,13 @@ interface GeminiFunctionCall {
 
 interface GeminiServerMessage {
   readonly setupComplete?: Record<string, unknown>;
+  readonly sessionResumptionUpdate?: {
+    readonly newHandle?: string;
+    readonly resumable?: boolean;
+  };
+  readonly goAway?: {
+    readonly timeLeft?: string;
+  };
   readonly voiceActivity?: {
     readonly type?: string;
     readonly audioOffset?: string;
@@ -85,6 +92,7 @@ interface GeminiServerMessage {
     readonly outputTranscription?: { readonly text?: string };
     readonly modelTurn?: {
       readonly parts?: ReadonlyArray<{
+        readonly thought?: boolean;
         readonly text?: string;
         readonly inlineData?: {
           readonly mimeType?: string;
@@ -446,6 +454,18 @@ export class GeminiLiveTransport {
       return;
     }
 
+    if (message.sessionResumptionUpdate?.newHandle) {
+      callbacks.onLog?.("info", "gemini.sessionResumption.updated", {
+        resumable: message.sessionResumptionUpdate.resumable === true,
+      });
+    }
+
+    if (message.goAway) {
+      callbacks.onLog?.("warn", "gemini.goAway", {
+        timeLeft: message.goAway.timeLeft ?? null,
+      });
+    }
+
     if (message.serverContent?.interrupted) {
       this.clearPlaybackQueue();
       callbacks.onTurnComplete();
@@ -472,6 +492,7 @@ export class GeminiLiveTransport {
     const parts = message.serverContent?.modelTurn?.parts;
     if (parts) {
       for (const part of parts) {
+        if (part.thought) continue;
         const inline = part.inlineData;
         if (inline?.data && inline.mimeType?.startsWith("audio/pcm")) {
           this.receivedAudioChunks += 1;

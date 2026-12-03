@@ -53,6 +53,7 @@ import {
 } from "../lib/session.ts";
 import { parseRequestOrgHost } from "../lib/org-host.ts";
 import { buildAuthSessionState } from "../lib/t3-builders.ts";
+import { handleRealtimeVoiceRoutes } from "./realtime-voice-routes.ts";
 
 const encodeDescriptor = Schema.encodeSync(Schema.toCodecJson(ExecutionEnvironmentDescriptor));
 const encodeSessionState = Schema.encodeSync(Schema.toCodecJson(AuthSessionState));
@@ -1304,6 +1305,18 @@ async function handleT3HttpRoutesInner(
         return new Response(method === "HEAD" ? null : obj.body, { status: 200, headers });
       }
     }
+  }
+
+  // 1c. Realtime voice (Orb / Gemini 4 Live) -> edge + WorkspaceHubDO (zero containers woken)
+  const realtimeVoiceRes = await handleRealtimeVoiceRoutes({
+    request,
+    pathname,
+    env,
+    session: activeSession,
+    hub,
+  });
+  if (realtimeVoiceRes) {
+    return realtimeVoiceRes;
   }
 
   // 1. Control-plane & multiplexed RPC WebSocket routes -> WorkspaceHubDO (zero containers woken)

@@ -205,6 +205,31 @@ const MIGRATIONS: ReadonlyArray<SqlMigration> = [
       `CREATE INDEX IF NOT EXISTS idx_hub_activity_log_ts ON hub_activity_log(ts DESC)`,
     ],
   },
+  {
+    id: "008_orb_realtime_voice",
+    statements: [
+      `CREATE TABLE IF NOT EXISTS orb_conversation_messages (
+        seq INTEGER PRIMARY KEY AUTOINCREMENT,
+        id TEXT NOT NULL UNIQUE,
+        role TEXT NOT NULL,
+        text TEXT NOT NULL,
+        tool_name TEXT,
+        tool_summary TEXT,
+        tool_status TEXT,
+        created_at INTEGER NOT NULL,
+        provider TEXT
+      )`,
+      `CREATE TABLE IF NOT EXISTS orb_system_issues (
+        id TEXT PRIMARY KEY NOT NULL,
+        title TEXT NOT NULL,
+        description TEXT NOT NULL,
+        category TEXT NOT NULL,
+        severity TEXT NOT NULL,
+        context TEXT,
+        created_at TEXT NOT NULL
+      )`,
+    ],
+  },
 ];
 
 const MAX_PENDING_PART_BYTES = 16 * 1024 * 1024;
@@ -2939,6 +2964,302 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
       }
     }
     return { shells };
+  }
+
+  async getOrbConversationSnapshot(): Promise<{
+    readonly summary: string;
+    readonly compactedUpToSeq: number;
+    readonly compactedAt: string | null;
+    readonly totalMessages: number;
+    readonly messages: ReadonlyArray<{
+      readonly seq: number;
+      readonly id: string;
+      readonly role: "user" | "assistant" | "tool";
+      readonly text: string;
+      readonly toolName?: string;
+      readonly toolSummary?: string;
+      readonly toolStatus?: "done" | "error";
+      readonly createdAt: number;
+      readonly provider?: "openai" | "google";
+    }>;
+  }> {
+    const countRow = this.ctx.storage.sql
+      .exec<{ readonly cnt: number }>(`SELECT COUNT(*) AS cnt FROM orb_conversation_messages`)
+      .toArray()[0];
+    const totalMessages = Number(countRow?.cnt ?? 0);
+    const rows = this.ctx.storage.sql
+      .exec<{
+        readonly seq: number;
+        readonly id: string;
+        readonly role: string;
+        readonly text: string;
+        readonly tool_name: string | null;
+        readonly tool_summary: string | null;
+        readonly tool_status: string | null;
+        readonly created_at: number;
+        readonly provider: string | null;
+      }>(
+        `SELECT seq, id, role, text, tool_name, tool_summary, tool_status, created_at, provider
+         FROM orb_conversation_messages
+         ORDER BY seq DESC
+         LIMIT 200`,
+      )
+      .toArray()
+      .reverse();
+    return {
+      summary: "",
+      compactedUpToSeq: 0,
+      compactedAt: null,
+      totalMessages,
+      messages: rows.map((row) => ({
+        seq: Number(row.seq),
+        id: row.id,
+        role:
+          row.role === "user" || row.role === "assistant" || row.role === "tool"
+            ? row.role
+            : "assistant",
+        text: row.text,
+        ...(row.tool_name ? { toolName: row.tool_name } : {}),
+        ...(row.tool_summary ? { toolSummary: row.tool_summary } : {}),
+        ...(row.tool_status === "done" || row.tool_status === "error"
+          ? { toolStatus: row.tool_status }
+          : {}),
+        createdAt: Number(row.created_at),
+        ...(row.provider === "openai" || row.provider === "google"
+          ? { provider: row.provider }
+          : {}),
+      })),
+    };
+  }
+
+  async appendOrbConversation(
+    entries: ReadonlyArray<{
+      readonly id: string;
+      readonly role: "user" | "assistant" | "tool";
+      readonly text: string;
+      readonly toolName?: string;
+      readonly toolSummary?: string;
+      readonly toolStatus?: "done" | "error";
+      readonly createdAt?: number;
+      readonly provider?: "openai" | "google";
+    }>,
+  ): Promise<void> {
+    const now = Date.now();
+    for (const entry of entries) {
+      this.ctx.storage.sql.exec(
+        `INSERT INTO orb_conversation_messages (
+           id, role, text, tool_name, tool_summary, tool_status, created_at, provider
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           text = excluded.text,
+           tool_name = COALESCE(excluded.tool_name, orb_conversation_messages.tool_name),
+           tool_summary = COALESCE(excluded.tool_summary, orb_conversation_messages.tool_summary),
+           tool_status = COALESCE(excluded.tool_status, orb_conversation_messages.tool_status),
+           provider = COALESCE(excluded.provider, orb_conversation_messages.provider)`,
+        entry.id,
+        entry.role,
+        entry.text.slice(0, 20_000),
+        entry.toolName ?? null,
+        entry.toolSummary ?? null,
+        entry.toolStatus ?? null,
+        entry.createdAt ?? now,
+        entry.provider ?? null,
+      );
+    }
+    this.ctx.storage.sql.exec(
+      `DELETE FROM orb_conversation_messages
+       WHERE seq NOT IN (
+         SELECT seq FROM orb_conversation_messages ORDER BY seq DESC LIMIT 2000
+       )`,
+    );
+  }
+
+  async searchOrbConversation(
+    query: string,
+    limit = 12,
+  ): Promise<
+    ReadonlyArray<{
+      readonly seq: number;
+      readonly role: string;
+      readonly text: string;
+      readonly toolName: string | null;
+      readonly createdAt: number;
+    }>
+  > {
+    const trimmed = query.trim();
+    const bounded = Math.max(1, Math.min(30, Math.floor(limit)));
+    if (!trimmed) {
+      return this.ctx.storage.sql
+        .exec<{
+          readonly seq: number;
+          readonly role: string;
+          readonly text: string;
+          readonly tool_name: string | null;
+          readonly created_at: number;
+        }>(
+          `SELECT seq, role, text, tool_name, created_at
+           FROM orb_conversation_messages
+           ORDER BY seq DESC
+           LIMIT ?`,
+          bounded,
+        )
+        .toArray()
+        .map((row) => ({
+          seq: Number(row.seq),
+          role: row.role,
+          text: row.text.slice(0, 500),
+          toolName: row.tool_name,
+          createdAt: Number(row.created_at),
+        }));
+    }
+    const pattern = `%${trimmed.toLowerCase()}%`;
+    return this.ctx.storage.sql
+      .exec<{
+        readonly seq: number;
+        readonly role: string;
+        readonly text: string;
+        readonly tool_name: string | null;
+        readonly created_at: number;
+      }>(
+        `SELECT seq, role, text, tool_name, created_at
+         FROM orb_conversation_messages
+         WHERE LOWER(text) LIKE ? OR LOWER(COALESCE(tool_name, '')) LIKE ?
+         ORDER BY seq DESC
+         LIMIT ?`,
+        pattern,
+        pattern,
+        bounded,
+      )
+      .toArray()
+      .map((row) => ({
+        seq: Number(row.seq),
+        role: row.role,
+        text: row.text.slice(0, 500),
+        toolName: row.tool_name,
+        createdAt: Number(row.created_at),
+      }));
+  }
+
+  async buildOrbPromptMemory(): Promise<string> {
+    const rows = this.ctx.storage.sql
+      .exec<{
+        readonly role: string;
+        readonly text: string;
+        readonly tool_name: string | null;
+        readonly created_at: number;
+      }>(
+        `SELECT role, text, tool_name, created_at
+         FROM orb_conversation_messages
+         WHERE role IN ('user', 'assistant') AND LENGTH(TRIM(text)) > 0
+         ORDER BY seq DESC
+         LIMIT 24`,
+      )
+      .toArray()
+      .reverse();
+    if (rows.length === 0) return "";
+    const lines = rows.map((row) => {
+      const speaker = row.role === "user" ? "User" : "Orb";
+      return `${speaker}: ${row.text.replace(/\s+/g, " ").trim().slice(0, 320)}`;
+    });
+    return ["Recent conversation history with this user:", ...lines].join("\n").slice(0, 6000);
+  }
+
+  async fileOrbSystemIssue(input: {
+    readonly title: string;
+    readonly description: string;
+    readonly category: string;
+    readonly severity: string;
+    readonly context?: string | null;
+  }): Promise<{
+    readonly id: string;
+    readonly title: string;
+    readonly category: string;
+    readonly severity: string;
+    readonly createdAt: string;
+  }> {
+    const id = `iss-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+    const createdAt = new Date().toISOString();
+    this.ctx.storage.sql.exec(
+      `INSERT INTO orb_system_issues (id, title, description, category, severity, context, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      id,
+      input.title.slice(0, 200),
+      input.description.slice(0, 4000),
+      input.category.slice(0, 60),
+      input.severity.slice(0, 40),
+      input.context ? input.context.slice(0, 2000) : null,
+      createdAt,
+    );
+    return {
+      id,
+      title: input.title,
+      category: input.category,
+      severity: input.severity,
+      createdAt,
+    };
+  }
+
+  async listOrbSystemIssues(
+    limit = 20,
+    category?: string | null,
+  ): Promise<
+    ReadonlyArray<{
+      readonly id: string;
+      readonly title: string;
+      readonly description: string;
+      readonly category: string;
+      readonly severity: string;
+      readonly context: string | null;
+      readonly createdAt: string;
+    }>
+  > {
+    const bounded = Math.max(1, Math.min(50, Math.floor(limit)));
+    const rows = category
+      ? this.ctx.storage.sql
+          .exec<{
+            readonly id: string;
+            readonly title: string;
+            readonly description: string;
+            readonly category: string;
+            readonly severity: string;
+            readonly context: string | null;
+            readonly created_at: string;
+          }>(
+            `SELECT id, title, description, category, severity, context, created_at
+             FROM orb_system_issues
+             WHERE category = ?
+             ORDER BY created_at DESC
+             LIMIT ?`,
+            category,
+            bounded,
+          )
+          .toArray()
+      : this.ctx.storage.sql
+          .exec<{
+            readonly id: string;
+            readonly title: string;
+            readonly description: string;
+            readonly category: string;
+            readonly severity: string;
+            readonly context: string | null;
+            readonly created_at: string;
+          }>(
+            `SELECT id, title, description, category, severity, context, created_at
+             FROM orb_system_issues
+             ORDER BY created_at DESC
+             LIMIT ?`,
+            bounded,
+          )
+          .toArray();
+    return rows.map((row) => ({
+      id: row.id,
+      title: row.title,
+      description: row.description,
+      category: row.category,
+      severity: row.severity,
+      context: row.context,
+      createdAt: row.created_at,
+    }));
   }
 
   async listDistributedProjects(input: {

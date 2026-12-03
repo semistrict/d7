@@ -7,6 +7,10 @@
       "types": "./src/png.ts",
       "import": "./src/png.ts"
     },
+    "./realtimeVoiceTools": {
+      "types": "./src/realtimeVoiceTools.ts",
+      "import": "./src/realtimeVoiceTools.ts"
+    },
     "./pullRequestAnchor": {
       "types": "./src/pullRequestAnchor.ts",
       "import": "./src/pullRequestAnchor.ts"

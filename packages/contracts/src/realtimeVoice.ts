@@ -21,6 +21,8 @@ const OPENAI_REALTIME_VOICE_MODELS = [
 ] as const;
 
 const GOOGLE_REALTIME_VOICE_MODELS = [
+  "gemini-4-live",
+  "gemini-4-live-translate",
   "gemini-3.8-live",
   "gemini-3.1-flash-live-preview",
   "gemini-2.5-flash-native-audio-preview-12-2025",
@@ -34,7 +36,19 @@ const REALTIME_VOICE_MODELS = [
 export const RealtimeVoiceModel = Schema.Literals(REALTIME_VOICE_MODELS);
 export type RealtimeVoiceModel = typeof RealtimeVoiceModel.Type;
 export const DEFAULT_REALTIME_VOICE_MODEL: RealtimeVoiceModel = "gpt-realtime";
-const DEFAULT_GOOGLE_REALTIME_VOICE_MODEL: RealtimeVoiceModel = "gemini-3.8-live";
+const DEFAULT_GOOGLE_REALTIME_VOICE_MODEL: RealtimeVoiceModel = "gemini-4-live";
+
+export const REALTIME_VOICE_THINKING_LEVELS = ["minimal", "low", "medium", "high"] as const;
+export const RealtimeVoiceThinkingLevel = Schema.Literals(REALTIME_VOICE_THINKING_LEVELS);
+export type RealtimeVoiceThinkingLevel = typeof RealtimeVoiceThinkingLevel.Type;
+export const DEFAULT_REALTIME_VOICE_THINKING_LEVEL: RealtimeVoiceThinkingLevel = "low";
+
+export const REALTIME_VOICE_THINKING_LEVEL_LABELS: Record<RealtimeVoiceThinkingLevel, string> = {
+  minimal: "Minimal (fastest)",
+  low: "Low (balanced)",
+  medium: "Medium",
+  high: "High (deep reasoning)",
+};
 
 const OPENAI_REALTIME_VOICE_NAMES = [
   "marin",
@@ -91,6 +105,8 @@ export const REALTIME_VOICE_MODEL_LABELS: Record<RealtimeVoiceModel, string> = {
   "gpt-realtime-2.1": "GPT Realtime 2.1",
   "gpt-realtime-2.1-mini": "GPT Realtime 2.1 Mini",
   "gpt-realtime-1.5": "GPT Realtime 1.5",
+  "gemini-4-live": "Gemini 4 Live",
+  "gemini-4-live-translate": "Gemini 4 Live Translate",
   "gemini-3.8-live": "Gemini 3.8 Live",
   "gemini-3.1-flash-live-preview": "Gemini 3.1 Flash Live",
   "gemini-2.5-flash-native-audio-preview-12-2025": "Gemini 2.5 Flash Native Audio",
@@ -160,6 +176,7 @@ export function normalizeRealtimeVoiceName(
 export const RealtimeVoiceKeys = Schema.Struct({
   openai: Schema.Boolean,
   google: Schema.Boolean,
+  googleManaged: Schema.optionalKey(Schema.Boolean),
 });
 export type RealtimeVoiceKeys = typeof RealtimeVoiceKeys.Type;
 
@@ -169,6 +186,7 @@ export const RealtimeVoiceSessionRequest = Schema.Struct({
   model: Schema.optionalKey(RealtimeVoiceModel),
   voice: Schema.optionalKey(RealtimeVoiceName),
   speechRate: Schema.optionalKey(Schema.Number),
+  thinkingLevel: Schema.optionalKey(RealtimeVoiceThinkingLevel),
   uiContext: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(16_000))),
 });
 export type RealtimeVoiceSessionRequest = typeof RealtimeVoiceSessionRequest.Type;

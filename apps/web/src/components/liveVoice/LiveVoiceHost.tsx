@@ -6,6 +6,7 @@ import {
   DEFAULT_REALTIME_VOICE_NAME,
   DEFAULT_REALTIME_VOICE_PROVIDER,
   DEFAULT_REALTIME_VOICE_SPEECH_RATE,
+  DEFAULT_REALTIME_VOICE_THINKING_LEVEL,
   normalizeRealtimeVoiceModel,
   normalizeRealtimeVoiceName,
   type DesktopLiveVoiceOrbAction,
@@ -21,6 +22,7 @@ import { AudioLinesIcon, KeyRoundIcon, XIcon } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { T, useGT } from "gt-react";
 
+import { isDockyardCloud } from "../../cloud/publicConfig";
 import { useComposerDraftStore } from "../../composerDraftStore";
 import { updateClientSettings, useClientSettings } from "../../hooks/useSettings";
 import { useStableCallback } from "../../hooks/useStableCallback";
@@ -129,6 +131,10 @@ export function LiveVoiceHost({ hidden = false }: { readonly hidden?: boolean })
   const configuredSpeechRate = useClientSettings(
     (settings) => settings.liveVoiceSpeechRate ?? DEFAULT_REALTIME_VOICE_SPEECH_RATE,
   );
+  const configuredThinkingLevel = useClientSettings(
+    (settings) => settings.liveVoiceThinkingLevel ?? DEFAULT_REALTIME_VOICE_THINKING_LEVEL,
+  );
+  const effectiveProvider = isDockyardCloud() ? "google" : configuredProvider;
   const configuredSubagentModelSelection = useClientSettings(
     (settings) => settings.liveVoiceSubagentModelSelection ?? null,
   );
@@ -522,10 +528,11 @@ export function LiveVoiceHost({ hidden = false }: { readonly hidden?: boolean })
       }
       void liveVoiceController.start({
         prepared,
-        provider: configuredProvider,
-        model: normalizeRealtimeVoiceModel(configuredProvider, configuredModel),
-        voice: normalizeRealtimeVoiceName(configuredProvider, configuredVoice),
+        provider: effectiveProvider,
+        model: normalizeRealtimeVoiceModel(effectiveProvider, configuredModel),
+        voice: normalizeRealtimeVoiceName(effectiveProvider, configuredVoice),
         speechRate: clampRealtimeVoiceSpeechRate(configuredSpeechRate),
+        thinkingLevel: configuredThinkingLevel,
         subagentModelSelection: configuredSubagentModelSelection,
         router,
         getRouteContext,

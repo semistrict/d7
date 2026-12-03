@@ -25,6 +25,7 @@ import {
   DEFAULT_REALTIME_VOICE_NAME,
   DEFAULT_REALTIME_VOICE_PROVIDER,
   DEFAULT_REALTIME_VOICE_SPEECH_RATE,
+  DEFAULT_REALTIME_VOICE_THINKING_LEVEL,
   DEFAULT_SPEECH_POST_PROCESSING_PROMPT,
   isProviderAvailable,
   normalizeRealtimeVoiceModel,
@@ -34,6 +35,8 @@ import {
   REALTIME_VOICE_PROVIDER_LABELS,
   REALTIME_VOICE_PROVIDERS,
   REALTIME_VOICE_SPEECH_RATE_PRESETS,
+  REALTIME_VOICE_THINKING_LEVEL_LABELS,
+  REALTIME_VOICE_THINKING_LEVELS,
   realtimeVoiceModelsForProvider,
   realtimeVoiceNamesForProvider,
   type EnvironmentId,
@@ -45,6 +48,7 @@ import {
   type RealtimeVoiceModel,
   type RealtimeVoiceName,
   type RealtimeVoiceProvider,
+  type RealtimeVoiceThinkingLevel,
   type ServerProvider,
   type SpeechAcceleration,
   type SpeechBenchmarkTier,
@@ -101,6 +105,7 @@ import {
   chooseTranscriptCleanup,
   useCleanupGrant,
 } from "../../speech/voiceConsent";
+import { isDockyardCloud } from "../../cloud/publicConfig";
 import { updateClientSettings, useClientSettings } from "../../hooks/useSettings";
 import { liveVoiceController } from "../../liveVoice/realtimeClient";
 import { runEnvironmentSpeech } from "../../speech/runEnvironmentSpeech";
@@ -1753,179 +1758,216 @@ export function VoiceSettingsPanel() {
             }
           />
         ) : null}
-        <SettingsRow
-          title={gt`Provider`}
-          description={gt`Choose between OpenAI Realtime (WebRTC) and Google Gemini Live.`}
-          control={
-            <Select
-              value={settings.liveVoiceProvider ?? DEFAULT_REALTIME_VOICE_PROVIDER}
-              onValueChange={(value) => {
-                if (!value) return;
-                const nextProvider = value as RealtimeVoiceProvider;
-                void updateClientSettings({
-                  liveVoiceProvider: nextProvider,
-                  liveVoiceModel: normalizeRealtimeVoiceModel(
-                    nextProvider,
-                    settings.liveVoiceModel,
-                  ),
-                  liveVoiceVoice: normalizeRealtimeVoiceName(nextProvider, settings.liveVoiceVoice),
-                });
-              }}
-            >
-              <SelectTrigger size="sm" aria-label={gt`Orb provider`}>
-                <SelectValue>
-                  {
-                    REALTIME_VOICE_PROVIDER_LABELS[
-                      settings.liveVoiceProvider ?? DEFAULT_REALTIME_VOICE_PROVIDER
-                    ]
+        {(() => {
+          const isCloudManagedOrb = isDockyardCloud();
+          const effectiveOrbProvider: RealtimeVoiceProvider = isCloudManagedOrb
+            ? "google"
+            : (settings.liveVoiceProvider ?? DEFAULT_REALTIME_VOICE_PROVIDER);
+          const effectiveOrbModel = normalizeRealtimeVoiceModel(
+            effectiveOrbProvider,
+            settings.liveVoiceModel ?? DEFAULT_REALTIME_VOICE_MODEL,
+          );
+          const effectiveOrbVoice = normalizeRealtimeVoiceName(
+            effectiveOrbProvider,
+            settings.liveVoiceVoice ?? DEFAULT_REALTIME_VOICE_NAME,
+          );
+          const effectiveThinkingLevel =
+            settings.liveVoiceThinkingLevel ?? DEFAULT_REALTIME_VOICE_THINKING_LEVEL;
+
+          return (
+            <>
+              {isCloudManagedOrb ? (
+                <SettingsRow
+                  title={gt`Provider`}
+                  description={gt`Powered by Google Gemini 4 Live via Dockyard 7. No personal API key required.`}
+                  control={
+                    <Badge variant="success" size="sm">
+                      <T>Included with Dockyard 7</T>
+                    </Badge>
                   }
-                </SelectValue>
-              </SelectTrigger>
-              <SelectPopup align="end" alignItemWithTrigger={false}>
-                {REALTIME_VOICE_PROVIDERS.map((providerId) => (
-                  <SelectItem key={providerId} value={providerId}>
-                    {REALTIME_VOICE_PROVIDER_LABELS[providerId]}
-                  </SelectItem>
-                ))}
-              </SelectPopup>
-            </Select>
-          }
-        />
-        <SettingsRow
-          title={gt`Realtime model`}
-          description={gt`Model used for Orb.`}
-          control={
-            <Select
-              value={normalizeRealtimeVoiceModel(
-                settings.liveVoiceProvider ?? DEFAULT_REALTIME_VOICE_PROVIDER,
-                settings.liveVoiceModel ?? DEFAULT_REALTIME_VOICE_MODEL,
+                />
+              ) : (
+                <SettingsRow
+                  title={gt`Provider`}
+                  description={gt`Choose between OpenAI Realtime (WebRTC) and Google Gemini Live.`}
+                  control={
+                    <Select
+                      value={effectiveOrbProvider}
+                      onValueChange={(value) => {
+                        if (!value) return;
+                        const nextProvider = value as RealtimeVoiceProvider;
+                        void updateClientSettings({
+                          liveVoiceProvider: nextProvider,
+                          liveVoiceModel: normalizeRealtimeVoiceModel(
+                            nextProvider,
+                            settings.liveVoiceModel,
+                          ),
+                          liveVoiceVoice: normalizeRealtimeVoiceName(
+                            nextProvider,
+                            settings.liveVoiceVoice,
+                          ),
+                        });
+                      }}
+                    >
+                      <SelectTrigger size="sm" aria-label={gt`Orb provider`}>
+                        <SelectValue>
+                          {REALTIME_VOICE_PROVIDER_LABELS[effectiveOrbProvider]}
+                        </SelectValue>
+                      </SelectTrigger>
+                      <SelectPopup align="end" alignItemWithTrigger={false}>
+                        {REALTIME_VOICE_PROVIDERS.map((providerId) => (
+                          <SelectItem key={providerId} value={providerId}>
+                            {REALTIME_VOICE_PROVIDER_LABELS[providerId]}
+                          </SelectItem>
+                        ))}
+                      </SelectPopup>
+                    </Select>
+                  }
+                />
               )}
-              onValueChange={(value) => {
-                if (value) {
-                  void updateClientSettings({ liveVoiceModel: value as RealtimeVoiceModel });
+              <SettingsRow
+                title={gt`Realtime model`}
+                description={gt`Model used for Orb.`}
+                control={
+                  <Select
+                    value={effectiveOrbModel}
+                    onValueChange={(value) => {
+                      if (value) {
+                        void updateClientSettings({ liveVoiceModel: value as RealtimeVoiceModel });
+                      }
+                    }}
+                  >
+                    <SelectTrigger size="sm" aria-label={gt`Realtime model`}>
+                      <SelectValue>{REALTIME_VOICE_MODEL_LABELS[effectiveOrbModel]}</SelectValue>
+                    </SelectTrigger>
+                    <SelectPopup align="end" alignItemWithTrigger={false}>
+                      {realtimeVoiceModelsForProvider(effectiveOrbProvider).map((modelId) => (
+                        <SelectItem key={modelId} value={modelId}>
+                          {REALTIME_VOICE_MODEL_LABELS[modelId]}
+                        </SelectItem>
+                      ))}
+                    </SelectPopup>
+                  </Select>
                 }
-              }}
-            >
-              <SelectTrigger size="sm" aria-label={gt`Realtime model`}>
-                <SelectValue>
-                  {
-                    REALTIME_VOICE_MODEL_LABELS[
-                      normalizeRealtimeVoiceModel(
-                        settings.liveVoiceProvider ?? DEFAULT_REALTIME_VOICE_PROVIDER,
-                        settings.liveVoiceModel ?? DEFAULT_REALTIME_VOICE_MODEL,
-                      )
-                    ]
+              />
+              {effectiveOrbModel === "gemini-4-live" ? (
+                <SettingsRow
+                  title={gt`Thinking level`}
+                  description={gt`Controls Gemini 4 Live background reasoning depth for multi-step tools and answers.`}
+                  control={
+                    <Select
+                      value={effectiveThinkingLevel}
+                      onValueChange={(value) => {
+                        if (value) {
+                          void updateClientSettings({
+                            liveVoiceThinkingLevel: value as RealtimeVoiceThinkingLevel,
+                          });
+                        }
+                      }}
+                    >
+                      <SelectTrigger size="sm" aria-label={gt`Orb thinking level`}>
+                        <SelectValue>
+                          {REALTIME_VOICE_THINKING_LEVEL_LABELS[effectiveThinkingLevel]}
+                        </SelectValue>
+                      </SelectTrigger>
+                      <SelectPopup align="end" alignItemWithTrigger={false}>
+                        {REALTIME_VOICE_THINKING_LEVELS.map((level) => (
+                          <SelectItem key={level} value={level}>
+                            {REALTIME_VOICE_THINKING_LEVEL_LABELS[level]}
+                          </SelectItem>
+                        ))}
+                      </SelectPopup>
+                    </Select>
                   }
-                </SelectValue>
-              </SelectTrigger>
-              <SelectPopup align="end" alignItemWithTrigger={false}>
-                {realtimeVoiceModelsForProvider(
-                  settings.liveVoiceProvider ?? DEFAULT_REALTIME_VOICE_PROVIDER,
-                ).map((modelId) => (
-                  <SelectItem key={modelId} value={modelId}>
-                    {REALTIME_VOICE_MODEL_LABELS[modelId]}
-                  </SelectItem>
-                ))}
-              </SelectPopup>
-            </Select>
-          }
-        />
-        <SettingsRow
-          title={gt`Voice`}
-          description={gt`Spoken voice for Orb.`}
-          control={
-            <Select
-              value={normalizeRealtimeVoiceName(
-                settings.liveVoiceProvider ?? DEFAULT_REALTIME_VOICE_PROVIDER,
-                settings.liveVoiceVoice ?? DEFAULT_REALTIME_VOICE_NAME,
-              )}
-              onValueChange={(value) => {
-                if (value) {
-                  const nextVoice = value as RealtimeVoiceName;
-                  void updateClientSettings({ liveVoiceVoice: nextVoice });
-                  liveVoiceController.switchVoice(nextVoice);
+                />
+              ) : null}
+              <SettingsRow
+                title={gt`Voice`}
+                description={gt`Spoken voice for Orb.`}
+                control={
+                  <Select
+                    value={effectiveOrbVoice}
+                    onValueChange={(value) => {
+                      if (value) {
+                        const nextVoice = value as RealtimeVoiceName;
+                        void updateClientSettings({ liveVoiceVoice: nextVoice });
+                        liveVoiceController.switchVoice(nextVoice);
+                      }
+                    }}
+                  >
+                    <SelectTrigger size="sm" aria-label={gt`Orb voice`}>
+                      <SelectValue>{REALTIME_VOICE_NAME_LABELS[effectiveOrbVoice]}</SelectValue>
+                    </SelectTrigger>
+                    <SelectPopup align="end" alignItemWithTrigger={false}>
+                      {realtimeVoiceNamesForProvider(effectiveOrbProvider).map((voiceName) => (
+                        <SelectItem key={voiceName} value={voiceName}>
+                          {REALTIME_VOICE_NAME_LABELS[voiceName]}
+                        </SelectItem>
+                      ))}
+                    </SelectPopup>
+                  </Select>
                 }
-              }}
-            >
-              <SelectTrigger size="sm" aria-label={gt`Orb voice`}>
-                <SelectValue>
-                  {
-                    REALTIME_VOICE_NAME_LABELS[
-                      normalizeRealtimeVoiceName(
-                        settings.liveVoiceProvider ?? DEFAULT_REALTIME_VOICE_PROVIDER,
-                        settings.liveVoiceVoice ?? DEFAULT_REALTIME_VOICE_NAME,
-                      )
-                    ]
-                  }
-                </SelectValue>
-              </SelectTrigger>
-              <SelectPopup align="end" alignItemWithTrigger={false}>
-                {realtimeVoiceNamesForProvider(
-                  settings.liveVoiceProvider ?? DEFAULT_REALTIME_VOICE_PROVIDER,
-                ).map((voiceName) => (
-                  <SelectItem key={voiceName} value={voiceName}>
-                    {REALTIME_VOICE_NAME_LABELS[voiceName]}
-                  </SelectItem>
-                ))}
-              </SelectPopup>
-            </Select>
-          }
-        />
-        <SettingsRow
-          title={gt`Speaking speed`}
-          description={gt`How fast Orb speaks. You can also ask Orb to speed up or slow down.`}
-          control={<OrbSpeechRateSelect value={settings.liveVoiceSpeechRate} />}
-        />
-        <OrbSubagentHarnessRow
-          environmentId={(chosenEnvironment ?? environments[0])?.environmentId ?? null}
-          value={settings.liveVoiceSubagentModelSelection ?? null}
-        />
-        {environments[0] ? (
-          (settings.liveVoiceProvider ?? DEFAULT_REALTIME_VOICE_PROVIDER) === "google" ? (
-            <SettingsRow
-              title={gt`Google AI API key`}
-              description={gt`Gemini API key from Google AI Studio (AIza…). Stored encrypted on your environment.`}
-              control={
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  onClick={() =>
-                    setGoogleRealtimeKeyEnvId((chosenEnvironment ?? environments[0])!.environmentId)
-                  }
-                >
-                  <KeyRoundIcon aria-hidden className="size-3.5" />
-                  <span>
-                    <T>Configure Google AI key</T>
-                  </span>
-                </Button>
-              }
-            />
-          ) : (
-            <SettingsRow
-              title={gt`OpenAI API key`}
-              description={gt`Orb reuses the OpenAI API key stored securely on your environment.`}
-              control={
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  onClick={() =>
-                    setPendingCloud({
-                      provider: "openai",
-                      environmentId: (chosenEnvironment ?? environments[0])!.environmentId,
-                    })
-                  }
-                >
-                  <KeyRoundIcon aria-hidden className="size-3.5" />
-                  <span>
-                    <T>Configure OpenAI key</T>
-                  </span>
-                </Button>
-              }
-            />
-          )
-        ) : null}
+              />
+              <SettingsRow
+                title={gt`Speaking speed`}
+                description={gt`How fast Orb speaks. You can also ask Orb to speed up or slow down.`}
+                control={<OrbSpeechRateSelect value={settings.liveVoiceSpeechRate} />}
+              />
+              <OrbSubagentHarnessRow
+                environmentId={(chosenEnvironment ?? environments[0])?.environmentId ?? null}
+                value={settings.liveVoiceSubagentModelSelection ?? null}
+              />
+              {!isCloudManagedOrb && environments[0] ? (
+                effectiveOrbProvider === "google" ? (
+                  <SettingsRow
+                    title={gt`Google AI API key`}
+                    description={gt`Gemini API key from Google AI Studio (AIza…). Stored encrypted on your environment.`}
+                    control={
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        onClick={() =>
+                          setGoogleRealtimeKeyEnvId(
+                            (chosenEnvironment ?? environments[0])!.environmentId,
+                          )
+                        }
+                      >
+                        <KeyRoundIcon aria-hidden className="size-3.5" />
+                        <span>
+                          <T>Configure Google AI key</T>
+                        </span>
+                      </Button>
+                    }
+                  />
+                ) : (
+                  <SettingsRow
+                    title={gt`OpenAI API key`}
+                    description={gt`Orb reuses the OpenAI API key stored securely on your environment.`}
+                    control={
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        onClick={() =>
+                          setPendingCloud({
+                            provider: "openai",
+                            environmentId: (chosenEnvironment ?? environments[0])!.environmentId,
+                          })
+                        }
+                      >
+                        <KeyRoundIcon aria-hidden className="size-3.5" />
+                        <span>
+                          <T>Configure OpenAI key</T>
+                        </span>
+                      </Button>
+                    }
+                  />
+                )
+              ) : null}
+            </>
+          );
+        })()}
         {googleRealtimeKeyEnvId
           ? (() => {
               const targetEnv = environments.find(

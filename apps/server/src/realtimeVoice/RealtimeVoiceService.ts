@@ -260,12 +260,25 @@ const make = Effect.gen(function* () {
     const expireTime = DateTime.formatIso(DateTime.add(now, { minutes: 30 }));
     const newSessionExpireTime = DateTime.formatIso(DateTime.add(now, { minutes: 2 }));
 
+    const speechRate = clampRealtimeVoiceSpeechRate(input.speechRate);
+    const memoryContext = yield* conversationStore.buildPromptMemory();
+    yield* Effect.forkDetach(conversationStore.compactIfNeeded(false).pipe(Effect.ignore));
+    const setupPayload = buildGeminiLiveSetupPayload({
+      model,
+      voice,
+      speechRate,
+      ...(input.thinkingLevel ? { thinkingLevel: input.thinkingLevel } : {}),
+      ...(memoryContext ? { memoryContext } : {}),
+      ...(input.uiContext ? { uiContext: input.uiContext } : {}),
+    });
+
     const request = HttpClientRequest.post(GOOGLE_AUTH_TOKENS_URL).pipe(
       HttpClientRequest.setHeader("x-goog-api-key", Redacted.value(key)),
       HttpClientRequest.bodyJsonUnsafe({
         uses: 1,
         expireTime,
         newSessionExpireTime,
+        bidiGenerateContentSetup: setupPayload.setup,
       }),
     );
 
@@ -310,17 +323,6 @@ const make = Effect.gen(function* () {
     if (!token.name.trim()) {
       return yield* new RealtimeVoiceError({ provider: "google", reason: "unavailable" });
     }
-
-    const speechRate = clampRealtimeVoiceSpeechRate(input.speechRate);
-    const memoryContext = yield* conversationStore.buildPromptMemory();
-    yield* Effect.forkDetach(conversationStore.compactIfNeeded(false).pipe(Effect.ignore));
-    const setupPayload = buildGeminiLiveSetupPayload({
-      model,
-      voice,
-      speechRate,
-      ...(memoryContext ? { memoryContext } : {}),
-      ...(input.uiContext ? { uiContext: input.uiContext } : {}),
-    });
 
     yield* Effect.logInfo("liveVoice.session.created", {
       provider: "google",

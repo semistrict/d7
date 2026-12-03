@@ -85,6 +85,7 @@ export default defineConfig({
       DEV_ALLOW_LOCAL_LOGIN: bindings.secret(),
       HOTBED_URL: bindings.secret(),
       HOTBED_TOKEN: bindings.secret(),
+      GEMINI_API_KEY: bindings.secret(),
     },
     observability: {
       enabled: true,

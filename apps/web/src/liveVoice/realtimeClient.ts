@@ -16,6 +16,7 @@ import {
 import {
   clampRealtimeVoiceSpeechRate,
   DEFAULT_REALTIME_VOICE_SPEECH_RATE,
+  DEFAULT_REALTIME_VOICE_THINKING_LEVEL,
   isRealtimeVoiceError,
   normalizeRealtimeVoiceModel,
   normalizeRealtimeVoiceName,
@@ -26,8 +27,10 @@ import {
   type RealtimeVoiceModel,
   type RealtimeVoiceName,
   type RealtimeVoiceProvider,
+  type RealtimeVoiceThinkingLevel,
 } from "@t3tools/contracts";
 
+import { isDockyardCloud } from "../cloud/publicConfig";
 import { updateClientSettings } from "../hooks/useSettings";
 import { runEnvironmentSpeech } from "../speech/runEnvironmentSpeech";
 import { GeminiLiveTransport } from "./geminiLiveSession";
@@ -320,6 +323,7 @@ class LiveVoiceSessionController {
   private activeModel: RealtimeVoiceModel | null = null;
   private activeVoice: RealtimeVoiceName | null = null;
   private speechRate: number = DEFAULT_REALTIME_VOICE_SPEECH_RATE;
+  private thinkingLevel: RealtimeVoiceThinkingLevel = DEFAULT_REALTIME_VOICE_THINKING_LEVEL;
   private router: AnyRouter | null = null;
   private getRouteContext: (() => LiveVoiceRouteContext) | null = null;
   private getActiveWorkspaceCwd: (() => string | null) | null = null;
@@ -458,6 +462,7 @@ class LiveVoiceSessionController {
     readonly model: RealtimeVoiceModel;
     readonly voice: RealtimeVoiceName;
     readonly speechRate?: number;
+    readonly thinkingLevel?: RealtimeVoiceThinkingLevel;
     readonly router: AnyRouter;
     readonly getRouteContext: () => LiveVoiceRouteContext;
     readonly getActiveWorkspaceCwd?: () => string | null;
@@ -524,6 +529,7 @@ class LiveVoiceSessionController {
     const model = normalizeRealtimeVoiceModel(provider, options.model);
     const voice = normalizeRealtimeVoiceName(provider, options.voice);
     const speechRate = clampRealtimeVoiceSpeechRate(options.speechRate ?? this.speechRate);
+    const thinkingLevel = options.thinkingLevel ?? this.thinkingLevel;
 
     const hasDesktopOrb =
       typeof window !== "undefined" && Boolean(window.desktopBridge?.liveVoiceOrb);
@@ -540,6 +546,7 @@ class LiveVoiceSessionController {
     this.activeModel = model;
     this.activeVoice = voice;
     this.speechRate = speechRate;
+    this.thinkingLevel = thinkingLevel;
     this.router = options.router;
     this.getRouteContext = options.getRouteContext;
     if (options.getActiveWorkspaceCwd !== undefined) {
@@ -589,6 +596,7 @@ class LiveVoiceSessionController {
           model,
           voice,
           speechRate,
+          thinkingLevel,
           getRouteContext: options.getRouteContext,
           ...(options.resumeNote ? { resumeNote: options.resumeNote } : {}),
           ...(greetOnReadyPrompt ? { greetOnReadyPrompt } : {}),
@@ -637,6 +645,7 @@ class LiveVoiceSessionController {
       readonly model: RealtimeVoiceModel;
       readonly voice: RealtimeVoiceName;
       readonly speechRate: number;
+      readonly thinkingLevel: RealtimeVoiceThinkingLevel;
       readonly getRouteContext: () => LiveVoiceRouteContext;
       readonly resumeNote?: string;
       readonly greetOnReadyPrompt?: string;
@@ -649,6 +658,7 @@ class LiveVoiceSessionController {
         model: options.model,
         voice: options.voice,
         speechRate: options.speechRate,
+        thinkingLevel: options.thinkingLevel,
         uiContext,
       }),
     );
@@ -1067,6 +1077,7 @@ class LiveVoiceSessionController {
   }
 
   private startOrbSubagentPollLoop(token: number): void {
+    if (isDockyardCloud()) return;
     const pollToken = ++this.subagentPollToken;
     this.subagentAfterSeq = undefined;
 
@@ -1074,6 +1085,7 @@ class LiveVoiceSessionController {
       while (token === this.sessionToken && pollToken === this.subagentPollToken) {
         const prepared = this.prepared;
         if (!prepared) return;
+        const pollStartedAt = Date.now();
         try {
           const response = await runEnvironmentSpeech(
             pollOrbSubagentEvents(prepared, {
@@ -1107,6 +1119,11 @@ class LiveVoiceSessionController {
                 argumentsJson: event.argumentsJson,
               });
             }
+          }
+          if (!initialSync && response.events.length === 0 && Date.now() - pollStartedAt < 1000) {
+            await new Promise<void>((resolve) => {
+              window.setTimeout(resolve, 10_000);
+            });
           }
         } catch {
           if (token !== this.sessionToken || pollToken !== this.subagentPollToken) return;
@@ -1383,6 +1400,7 @@ class LiveVoiceSessionController {
       model: this.activeModel ?? normalizeRealtimeVoiceModel(this.activeProvider, undefined),
       voice: normalized,
       speechRate: this.speechRate,
+      thinkingLevel: this.thinkingLevel,
       router: this.router,
       getRouteContext: this.getRouteContext,
       resumeNote,

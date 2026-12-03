@@ -68,9 +68,11 @@ import {
   DEFAULT_REALTIME_VOICE_NAME,
   DEFAULT_REALTIME_VOICE_PROVIDER,
   DEFAULT_REALTIME_VOICE_SPEECH_RATE,
+  DEFAULT_REALTIME_VOICE_THINKING_LEVEL,
   RealtimeVoiceModel,
   RealtimeVoiceName,
   RealtimeVoiceProvider,
+  RealtimeVoiceThinkingLevel,
 } from "./realtimeVoice.ts";
 import {
   DisabledSkills,
@@ -638,6 +640,9 @@ export const ClientSettingsSchema = Schema.Struct({
   ),
   liveVoiceSpeechRate: Schema.Number.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_REALTIME_VOICE_SPEECH_RATE)),
+  ),
+  liveVoiceThinkingLevel: RealtimeVoiceThinkingLevel.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_REALTIME_VOICE_THINKING_LEVEL)),
   ),
   liveVoiceSubagentModelSelection: Schema.NullOr(ModelSelection).pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),
@@ -2293,6 +2298,7 @@ export const ClientSettingsPatch = Schema.Struct({
   liveVoiceModel: Schema.optionalKey(RealtimeVoiceModel),
   liveVoiceVoice: Schema.optionalKey(RealtimeVoiceName),
   liveVoiceSpeechRate: Schema.optionalKey(Schema.Number),
+  liveVoiceThinkingLevel: Schema.optionalKey(RealtimeVoiceThinkingLevel),
   liveVoiceSubagentModelSelection: Schema.optionalKey(Schema.NullOr(ModelSelection)),
   language: Schema.optionalKey(Schema.String),
   snapShotEnabled: Schema.optionalKey(Schema.Boolean),
