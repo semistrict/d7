@@ -3,15 +3,12 @@ import type { PreparedConnection } from "@t3tools/client-runtime/connection";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import {
   appendRealtimeVoiceConversation,
-  cancelOrbSubagent,
   createRealtimeVoiceSession,
   executeRealtimeVoiceTool,
-  getOrbSubagentStatus,
   getRealtimeVoiceConversation,
   logRealtimeVoiceEvent,
   pollOrbSubagentEvents,
   respondOrbClientTool,
-  startOrbSubagent,
 } from "@t3tools/client-runtime/voice-input";
 import {
   clampRealtimeVoiceSpeechRate,
@@ -30,7 +27,6 @@ import {
   type RealtimeVoiceThinkingLevel,
 } from "@t3tools/contracts";
 
-import { isDockyardCloud } from "../cloud/publicConfig";
 import { updateClientSettings } from "../hooks/useSettings";
 import { runEnvironmentSpeech } from "../speech/runEnvironmentSpeech";
 import { GeminiLiveTransport } from "./geminiLiveSession";
@@ -151,14 +147,40 @@ const TOOL_STATUS_LABELS: Readonly<Record<string, string>> = {
   run_command: "Running command…",
   search_orb_history: "Searching memory…",
   send_to_mini_orb: "Messaging mini-orb…",
-  get_mini_orb_status: "Checking mini-orb…",
-  interrupt_mini_orb: "Interrupting mini-orb…",
-  reset_mini_orb: "Resetting mini-orb…",
+  read_mini_orb: "Reading mini-orb…",
   file_system_issue: "Filing system issue…",
   list_system_issues: "Reading system issues…",
-  delegate_orb_subagent: "Launching mini-orb…",
-  cancel_orb_subagent: "Stopping mini-orb…",
 };
+
+export interface MiniOrbThreadBridge {
+  readonly sendMessage: (input: {
+    readonly message: string;
+    readonly label?: string | undefined;
+    readonly uiContext?: string | undefined;
+    readonly activeProjectId?: string | null | undefined;
+    readonly activeThreadId?: string | null | undefined;
+    readonly workspaceCwd?: string | null | undefined;
+  }) => Promise<{
+    readonly threadId: string;
+    readonly label: string;
+    readonly providerName: string;
+    readonly model: string;
+    readonly created: boolean;
+  }>;
+  readonly readResponses: (input: { readonly limit?: number | undefined }) => Promise<{
+    readonly exists: boolean;
+    readonly threadId: string;
+    readonly status: "running" | "idle";
+    readonly latestRunStatus: string | null;
+    readonly turnCount: number;
+    readonly messages: ReadonlyArray<{
+      readonly role: "user" | "assistant" | "system";
+      readonly text: string;
+      readonly createdAt: string;
+    }>;
+  }>;
+  readonly interruptActiveRun: () => Promise<void>;
+}
 
 interface RealtimeServerEvent {
   readonly type: string;
@@ -327,9 +349,11 @@ class LiveVoiceSessionController {
   private router: AnyRouter | null = null;
   private getRouteContext: (() => LiveVoiceRouteContext) | null = null;
   private getActiveWorkspaceCwd: (() => string | null) | null = null;
+  private miniOrbBridge: MiniOrbThreadBridge | null = null;
   private subagentModelSelection: ModelSelection | null = null;
   private subagentClientId = `orb-client-${Math.random().toString(36).slice(2, 10)}`;
   private subagentPollToken = 0;
+  private subagentPollActive = false;
   private subagentAfterSeq: number | undefined = undefined;
   private hydratedEnvironmentId: string | null = null;
   private hydrateGeneration = 0;
@@ -466,6 +490,7 @@ class LiveVoiceSessionController {
     readonly router: AnyRouter;
     readonly getRouteContext: () => LiveVoiceRouteContext;
     readonly getActiveWorkspaceCwd?: () => string | null;
+    readonly miniOrbBridge?: MiniOrbThreadBridge;
     readonly subagentModelSelection?: ModelSelection | null;
     readonly resumeNote?: string;
     readonly greetOnReadyPrompt?: string;
@@ -551,6 +576,9 @@ class LiveVoiceSessionController {
     this.getRouteContext = options.getRouteContext;
     if (options.getActiveWorkspaceCwd !== undefined) {
       this.getActiveWorkspaceCwd = options.getActiveWorkspaceCwd;
+    }
+    if (options.miniOrbBridge !== undefined) {
+      this.miniOrbBridge = options.miniOrbBridge;
     }
     if (options.subagentModelSelection !== undefined) {
       this.subagentModelSelection = options.subagentModelSelection;
@@ -684,7 +712,6 @@ class LiveVoiceSessionController {
             voice: session.voice,
           });
           useLiveVoiceStore.getState().setActivity("listening", null);
-          this.startOrbSubagentPollLoop(token);
           if (this.pendingUserTextMessages.length > 0) {
             const queued = this.pendingUserTextMessages.splice(0);
             for (const msg of queued) {
@@ -1063,73 +1090,89 @@ class LiveVoiceSessionController {
   }
 
   public async cancelOrbSubagentRun(runId?: string): Promise<void> {
-    if (!this.prepared) return;
     try {
-      const res = await runEnvironmentSpeech(
-        cancelOrbSubagent(this.prepared, runId ? { runId } : {}),
-      );
-      for (const cancelledId of res.cancelledRunIds) {
-        useLiveVoiceStore.getState().removeOrbSubagent(cancelledId);
+      await this.miniOrbBridge?.interruptActiveRun();
+      if (runId) {
+        useLiveVoiceStore.getState().removeOrbSubagent(runId);
+      } else {
+        useLiveVoiceStore.getState().setActiveOrbSubagents([]);
       }
     } catch {
-      // Ignore cancel errors when disconnected.
+      // Ignore interrupt errors when disconnected.
     }
   }
 
-  private startOrbSubagentPollLoop(token: number): void {
-    if (isDockyardCloud()) return;
+  public notifyMiniOrbRunFinished(run: OrbSubagentRunSnapshot): void {
+    this.subagentPollActive = false;
+    this.notifyOrbSubagentFinished(run);
+  }
+
+  private ensureClientToolPollRunning(token: number): void {
+    if (this.subagentPollActive && token === this.sessionToken) return;
+    this.subagentPollActive = true;
     const pollToken = ++this.subagentPollToken;
     this.subagentAfterSeq = undefined;
 
     const runLoop = async () => {
-      while (token === this.sessionToken && pollToken === this.subagentPollToken) {
-        const prepared = this.prepared;
-        if (!prepared) return;
-        const pollStartedAt = Date.now();
-        try {
-          const response = await runEnvironmentSpeech(
-            pollOrbSubagentEvents(prepared, {
-              clientId: this.subagentClientId,
-              ...(this.subagentAfterSeq !== undefined
-                ? { afterSeq: this.subagentAfterSeq, waitMs: 20_000 }
-                : { waitMs: 0 }),
-            }),
-          );
-          if (token !== this.sessionToken || pollToken !== this.subagentPollToken) return;
+      try {
+        while (
+          token === this.sessionToken &&
+          pollToken === this.subagentPollToken &&
+          this.subagentPollActive
+        ) {
+          const prepared = this.prepared;
+          if (!prepared) return;
+          const pollStartedAt = Date.now();
+          try {
+            const response = await runEnvironmentSpeech(
+              pollOrbSubagentEvents(prepared, {
+                clientId: this.subagentClientId,
+                ...(this.subagentAfterSeq !== undefined
+                  ? { afterSeq: this.subagentAfterSeq, waitMs: 20_000 }
+                  : { waitMs: 0 }),
+              }),
+            );
+            if (
+              token !== this.sessionToken ||
+              pollToken !== this.subagentPollToken ||
+              !this.subagentPollActive
+            ) {
+              return;
+            }
 
-          const initialSync = this.subagentAfterSeq === undefined;
-          this.subagentAfterSeq = response.latestSeq;
-          const store = useLiveVoiceStore.getState();
-          if (initialSync) {
-            store.setActiveOrbSubagents(response.activeRuns);
-          }
+            const initialSync = this.subagentAfterSeq === undefined;
+            this.subagentAfterSeq = response.latestSeq;
 
-          for (const event of response.events) {
-            if (event.type === "subagent.started") {
-              store.upsertOrbSubagent(event.run);
-            } else if (event.type === "subagent.status") {
-              store.updateOrbSubagentStatus(event.runId, event.statusText);
-            } else if (event.type === "subagent.completed") {
-              store.removeOrbSubagent(event.run.runId);
-              this.notifyOrbSubagentFinished(event.run);
-            } else if (event.type === "client_tool.request") {
-              void this.handleOrbSubagentClientTool(token, {
-                requestId: event.requestId,
-                name: event.name,
-                argumentsJson: event.argumentsJson,
+            for (const event of response.events) {
+              if (event.type === "client_tool.request") {
+                void this.handleOrbSubagentClientTool(token, {
+                  requestId: event.requestId,
+                  name: event.name,
+                  argumentsJson: event.argumentsJson,
+                });
+              }
+            }
+            if (!initialSync && response.events.length === 0 && Date.now() - pollStartedAt < 1000) {
+              await new Promise<void>((resolve) => {
+                window.setTimeout(resolve, 1500);
               });
             }
-          }
-          if (!initialSync && response.events.length === 0 && Date.now() - pollStartedAt < 1000) {
+          } catch {
+            if (
+              token !== this.sessionToken ||
+              pollToken !== this.subagentPollToken ||
+              !this.subagentPollActive
+            ) {
+              return;
+            }
             await new Promise<void>((resolve) => {
-              window.setTimeout(resolve, 10_000);
+              window.setTimeout(resolve, 1500);
             });
           }
-        } catch {
-          if (token !== this.sessionToken || pollToken !== this.subagentPollToken) return;
-          await new Promise<void>((resolve) => {
-            window.setTimeout(resolve, 1500);
-          });
+        }
+      } finally {
+        if (pollToken === this.subagentPollToken) {
+          this.subagentPollActive = false;
         }
       }
     };
@@ -1646,7 +1689,6 @@ class LiveVoiceSessionController {
     });
     store.setActivity("listening", null);
     this.startTelemetryLoop(token);
-    this.startOrbSubagentPollLoop(token);
     const greet = this.openAiPendingGreetPrompt;
     this.openAiPendingGreetPrompt = null;
     if (this.pendingUserTextMessages.length > 0) {
@@ -2155,17 +2197,15 @@ class LiveVoiceSessionController {
             error: "action must be mute, end_call, hide_orb, float_desktop, or dock_window.",
           });
         }
-      } else if (name === "send_to_mini_orb" || name === "delegate_orb_subagent") {
-        if (!this.prepared || !this.getRouteContext) {
+      } else if (name === "send_to_mini_orb") {
+        if (!this.prepared || !this.getRouteContext || !this.miniOrbBridge) {
           throw new Error("Environment connection unavailable.");
         }
-        const task =
+        const message =
           typeof parsedArgs.message === "string" && parsedArgs.message.trim().length > 0
             ? parsedArgs.message.trim()
-            : typeof parsedArgs.task === "string"
-              ? parsedArgs.task.trim()
-              : "";
-        if (!task) {
+            : "";
+        if (!message) {
           ok = false;
           // oxlint-disable-next-line t3code/no-untranslated-copy -- tool error JSON sent to Realtime model
           outputJson = JSON.stringify({ error: "message is required." });
@@ -2174,7 +2214,6 @@ class LiveVoiceSessionController {
             typeof parsedArgs.label === "string" && parsedArgs.label.trim().length > 0
               ? parsedArgs.label.trim().slice(0, 120)
               : undefined;
-          const interrupt = parsedArgs.interrupt === true;
           const routeContext = this.getRouteContext();
           if (
             routeContext.environmentId &&
@@ -2186,69 +2225,38 @@ class LiveVoiceSessionController {
           }
           const uiContext = buildUiContextSummary(routeContext);
           const workspaceCwd = this.getActiveWorkspaceCwd?.() ?? null;
-          const started = await runEnvironmentSpeech(
-            startOrbSubagent(this.prepared, {
-              clientId: this.subagentClientId,
-              task,
-              ...(label ? { label } : {}),
-              ...(interrupt ? { interrupt: true } : {}),
-              modelSelection: this.subagentModelSelection,
-              workspaceCwd,
-              ...(routeContext.projectId ? { projectId: routeContext.projectId } : {}),
-              ...(routeContext.threadId ? { threadId: routeContext.threadId } : {}),
-              uiContext,
-            }),
-          );
-          useLiveVoiceStore.getState().upsertOrbSubagent(started.run);
+          this.ensureClientToolPollRunning(token);
+          const sent = await this.miniOrbBridge.sendMessage({
+            message,
+            ...(label ? { label } : {}),
+            uiContext,
+            activeProjectId: routeContext.projectId,
+            activeThreadId: routeContext.threadId,
+            workspaceCwd,
+          });
           useLiveVoiceStore.getState().setMood("excited");
           ok = true;
           outputJson = JSON.stringify({
             ok: true,
-            runId: started.run.runId,
-            label: started.run.label,
-            provider: started.run.providerName,
-            model: started.run.model,
-            status: started.queued ? "queued" : "running",
-            note: started.queued
-              ? "Mini-orb is currently finishing a previous turn; your follow-up is queued right behind it on the same persistent thread."
-              : "Mini-orb is now running in the background and orbiting you. Give the user a quick 1-sentence heads-up; you will automatically be notified when it finishes.",
+            threadId: sent.threadId,
+            label: sent.label,
+            provider: sent.providerName,
+            model: sent.model,
+            status: "running",
+            note: "Message delivered to your single persistent mini-orb thread (steered if busy). Give the user a quick 1-sentence heads-up; you will automatically be notified when mini-orb finishes, or call read_mini_orb anytime.",
           });
         }
-      } else if (name === "get_mini_orb_status") {
-        if (!this.prepared) {
+      } else if (name === "read_mini_orb") {
+        if (!this.prepared || !this.miniOrbBridge) {
           throw new Error("Environment connection unavailable.");
         }
-        const status = await runEnvironmentSpeech(getOrbSubagentStatus(this.prepared));
-        ok = true;
-        outputJson = JSON.stringify(status);
-      } else if (
-        name === "interrupt_mini_orb" ||
-        name === "reset_mini_orb" ||
-        name === "cancel_orb_subagent"
-      ) {
-        if (!this.prepared) {
-          throw new Error("Environment connection unavailable.");
-        }
-        const runId =
-          typeof parsedArgs.runId === "string" && parsedArgs.runId.trim().length > 0
-            ? parsedArgs.runId.trim()
+        const limit =
+          typeof parsedArgs.limit === "number" && Number.isFinite(parsedArgs.limit)
+            ? parsedArgs.limit
             : undefined;
-        const reset = name === "reset_mini_orb";
-        const res = await runEnvironmentSpeech(
-          cancelOrbSubagent(this.prepared, {
-            ...(runId ? { runId } : {}),
-            ...(reset ? { reset: true } : {}),
-          }),
-        );
-        for (const cancelledId of res.cancelledRunIds) {
-          useLiveVoiceStore.getState().removeOrbSubagent(cancelledId);
-        }
+        const result = await this.miniOrbBridge.readResponses({ limit });
         ok = true;
-        outputJson = JSON.stringify({
-          ok: true,
-          cancelledRunIds: res.cancelledRunIds,
-          ...(reset ? { reset: true } : {}),
-        });
+        outputJson = JSON.stringify(result);
       } else if (DIRECT_CLIENT_TOOL_NAMES.has(name)) {
         if (!this.router || !this.getRouteContext) {
           throw new Error("UI controller unavailable.");
@@ -2459,6 +2467,7 @@ class LiveVoiceSessionController {
     this.openAiNeedsResponseCreate = false;
     this.pendingOpenAiPreviewImages = [];
     this.pendingThreadNotifications = [];
+    this.subagentPollActive = false;
     this.backgroundPaused = false;
     this.subagentPollToken += 1;
     this.subagentAfterSeq = undefined;

@@ -14,6 +14,7 @@ import type {
 import {
   isListedThreadLineage,
   isLiveSubagentShell,
+  isMiniOrbThreadId,
   isOlderSettledThreadShell,
   OrchestrationProjectShell as ProjectShellSchema,
   OrchestrationV2ThreadShell as ThreadShellSchema,
@@ -556,6 +557,9 @@ export function shouldPublishShellApplicationEvent(
 ): boolean {
   if ("aggregateKind" in stored) return true;
   const { event } = stored;
+  if (isMiniOrbThreadId(event.threadId)) {
+    return false;
+  }
   if (event.type === "thread.created") {
     if (event.payload.lineage.relationshipToParent === "subagent") {
       subagentThreadIds.add(event.threadId);

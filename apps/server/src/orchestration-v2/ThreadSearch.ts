@@ -1,4 +1,5 @@
 import {
+  isMiniOrbThreadId,
   IsoDateTime,
   MessageId,
   OrchestrationThreadSearchSource,
@@ -633,6 +634,7 @@ export const make = Effect.gen(function* () {
     const hitCount = (threadId: ThreadId) => hitCounts.get(threadId) ?? 1;
     const matchMessage = messageMatcher(input.query);
     for (const row of rows) {
+      if (isMiniOrbThreadId(row.threadId)) continue;
       // A thread shows a link as its text, so messages are matched as they read. Webhook URL
       // tokens are withheld before matching, so a snippet cut inside the URL has none.
       const text = withoutWebhookUrlToken(row.text.replace(MARKDOWN_LINK, "$2"));
@@ -698,7 +700,9 @@ export const make = Effect.gen(function* () {
     const now = DateTime.toEpochMillis(yield* DateTime.now);
     // Agents call this rarely, and a project has hundreds of threads, not
     // millions, so ranking every active thread in memory stays cheap.
-    const candidates = yield* read(titleCandidates({ projectId: input.projectId ?? null }));
+    const candidates = (yield* read(
+      titleCandidates({ projectId: input.projectId ?? null }),
+    )).filter((row) => !isMiniOrbThreadId(row.thread.id));
     const subjectById = new Map(
       candidates.map((row): [ThreadId, ThreadSearchSubject] => [
         row.thread.id,

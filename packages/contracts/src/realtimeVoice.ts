@@ -325,6 +325,13 @@ export class RealtimeVoiceError extends Schema.TaggedError<RealtimeVoiceError>()
 
 export const isRealtimeVoiceError = Schema.is(RealtimeVoiceError);
 
+/** Deterministic thread ID for the single persistent, hidden, immortal Mini-Orb thread. */
+export const MINI_ORB_THREAD_ID = ThreadId.make("orb-mini-orb");
+
+export function isMiniOrbThreadId(threadId: string | null | undefined): boolean {
+  return threadId === MINI_ORB_THREAD_ID;
+}
+
 export const OrbSubagentRunStatus = Schema.Literals([
   "running",
   "completed",

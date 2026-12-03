@@ -1314,6 +1314,7 @@ async function handleT3HttpRoutesInner(
     env,
     session: activeSession,
     hub,
+    brokerOrigin,
   });
   if (realtimeVoiceRes) {
     return realtimeVoiceRes;

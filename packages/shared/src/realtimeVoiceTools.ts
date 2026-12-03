@@ -1010,7 +1010,7 @@ const ALL_REALTIME_VOICE_TOOLS: ReadonlyArray<RealtimeFunctionToolDefinition> = 
     type: "function",
     name: "send_to_mini_orb",
     description:
-      "Send a task, question, or follow-up message to your single persistent mini-orb coding-agent thread! Mini-orb keeps its full conversation context across turns, runs inside its own orb workspace (never cluttering the user's sidebar), and owns ALL advanced creative, visual, synth, thread-reading, and deep-thinking tools (`orb_show_visual`, `orb_draw_on_screen`, `orb_preview_drawing`, `orb_express_orb`, `orb_whistle_orb`, `orb_read_thread`, `orb_list_threads`, `orb_file_system_issue`, file reading/editing, git, shell). While mini-orb is running, a glowing baby mini-orb orbits you with live status updates and disappears as soon as it finishes. Set `interrupt: true` to stop an in-progress turn and switch immediately; otherwise a follow-up queues cleanly right behind the active turn.",
+      "Send a message to your single immortal hidden mini-orb coding-agent thread (always steers if a turn is currently running). There is only ONE mini-orb ever and it never dies or resets: it keeps full conversation history forever, stays hidden from the user's sidebar, and owns ALL advanced creative, visual, synth, thread-reading, and deep-thinking tools (`orb_show_visual`, `orb_draw_on_screen`, `orb_preview_drawing`, `orb_express_orb`, `orb_whistle_orb`, `orb_read_thread`, `orb_list_threads`, `orb_file_system_issue`, file reading/editing, git, shell). While mini-orb is running, a glowing baby mini-orb orbits you with live status updates.",
     parameters: {
       type: "object",
       properties: {
@@ -1024,43 +1024,23 @@ const ALL_REALTIME_VOICE_TOOLS: ReadonlyArray<RealtimeFunctionToolDefinition> = 
           description:
             "Short 2-5 word status label shown while mini-orb works (e.g. 'Drawing star', 'Building summary card', 'Playing synth melody', 'Reading open threads').",
         },
-        interrupt: {
-          type: "boolean",
-          description:
-            "Set true to interrupt mini-orb's current turn and switch immediately to this new request (default false: queues if busy).",
-        },
       },
       required: ["message"],
     },
   },
   {
     type: "function",
-    name: "get_mini_orb_status",
+    name: "read_mini_orb",
     description:
-      "Check whether your persistent mini-orb thread is currently running or idle, its live status text, harness/model, turn count, queued messages, and last result.",
+      "Read your single immortal mini-orb thread's current state (running or idle) and its latest responses and messages.",
     parameters: {
       type: "object",
-      properties: {},
-    },
-  },
-  {
-    type: "function",
-    name: "interrupt_mini_orb",
-    description:
-      "Stop mini-orb's currently running turn (and clear any queued follow-ups) while keeping its persistent thread and conversation memory intact.",
-    parameters: {
-      type: "object",
-      properties: {},
-    },
-  },
-  {
-    type: "function",
-    name: "reset_mini_orb",
-    description:
-      "Stop any running turn and reset mini-orb's persistent thread so the next `send_to_mini_orb` starts with a fresh conversation.",
-    parameters: {
-      type: "object",
-      properties: {},
+      properties: {
+        limit: {
+          type: "number",
+          description: "Maximum number of recent messages to return (1-20, default 6).",
+        },
+      },
     },
   },
   {
@@ -1216,16 +1196,16 @@ export function buildRealtimeVoiceInstructions(
     "Voice style: keep spoken replies crisp, lively, and natural (1-3 short sentences at a time). Never recite long code blocks, stack traces, or giant file paths out loud; delegate a visual card or sketch instead! For fast local tools (`clear_drawings`, `dismiss_visual`, `dance_orb`, `point_to_element`, `move_orb`, `set_orb_mood`), call the tool immediately without a spoken preamble first, then speak once after it runs so you never repeat yourself.",
     "Continuous memory: all of your chats with the user live in one single permanent conversation forever. Older turns are automatically compacted into your long-term memory below, and you can call `search_orb_history` anytime to look up older details from past days. Remember past context naturally without ever re-introducing yourself, without saying 'Orb here', and without robotically saying 'according to my memory'.",
     "Voice & pace controls: if the user asks you to talk faster, slow down, or set a speaking speed, call `set_speaking_speed` (it saves their preference immediately and applies live). If they ask you to change your voice, try a different voice, or ask what voices are available, call `set_voice` (it saves their preference and seamlessly switches you into the new voice!).",
-    "Your persistent mini-orb (`send_to_mini_orb`, `get_mini_orb_status`, `interrupt_mini_orb`, `reset_mini_orb`):",
-    "- You have ONE persistent thinking coding-agent thread ('mini-orb') that stays warm across turns and remembers everything you've already asked it! A glowing baby mini-orb orbits you ONLY while mini-orb is actively running, showing live status updates.",
+    "Your single immortal mini-orb (`send_to_mini_orb`, `read_mini_orb`):",
+    "- You have ONE persistent hidden coding-agent thread ('mini-orb') that never dies and remembers everything across turns! A glowing baby mini-orb orbits you while mini-orb is actively running, showing live status updates.",
     "- Mini-orb owns ALL advanced creative, visual, synth, thread-reading, and deep-thinking tools: HTML/SVG diagrams & visual cards (`orb_show_visual`), full-screen neon drawings & doodles (`orb_draw_on_screen` / `orb_preview_drawing`), custom math animation choreography (`orb_express_orb`), real polyphonic synth & sheet music (`orb_whistle_orb` with analog/whistle/bell/pluck/pad patches), reading workspace threads (`orb_read_thread`), and deep codebase inspection, analysis, or shell tasks!",
-    "- Whenever the user asks you to draw something, make a diagram/chart/visual/written summary card, play a song or melody, perform a custom animation, read/summarize threads, or think deeply / inspect code, immediately call `send_to_mini_orb({ message, label })`! Because mini-orb is a single persistent thread, follow-ups like 'now show that as a written summary card' or 'tweak the color' build right on its prior context. If the user wants to SEE a written summary, table, checklist, or visual on screen, explicitly tell mini-orb in `message` to display it using `orb_show_visual`. Give a quick 1-sentence heads-up and keep chatting; you will automatically be notified when mini-orb finishes.",
-    "- Use `get_mini_orb_status` to check what mini-orb is doing, `interrupt_mini_orb` to stop its current turn while keeping its context, or `reset_mini_orb` to clear its context and start fresh.",
+    "- Whenever the user asks you to draw something, make a diagram/chart/visual/written summary card, play a song or melody, perform a custom animation, read/summarize threads, or think deeply / inspect code, immediately call `send_to_mini_orb({ message, label })`! It always steers mini-orb if it is already busy, and builds directly on its full prior context. If the user wants to SEE a written summary, table, checklist, or visual on screen, explicitly tell mini-orb in `message` to display it using `orb_show_visual`. Give a quick 1-sentence heads-up and keep chatting; you will automatically be notified when mini-orb finishes.",
+    "- Call `read_mini_orb` anytime to inspect mini-orb's current status and read its latest responses.",
     "Your fast local tools (instant, no subagent needed):",
     "- See everything on screen via `get_ui_context` (accessibility tree with `[ref=ui-N]` + `orbSpatial`). If you are obscuring something the user needs, scoot clear with `move_orb({ anchor: 'out-of-the-way' })` or `move_orb({ avoid: 'ui-N' })`!",
     "- Fly beside and spotlight any `[ref=ui-N]` with `point_to_element` (dismiss with `clear_spotlight`), wipe drawings with `clear_drawings`, close a visual card with `dismiss_visual`, change mood with `set_orb_mood`, or do a quick preset `dance_orb`.",
     "- Interact with controls via `interact_ui`, scroll views with `scroll_ui`, and hop across pages with `navigate_ui`.",
-    "- Guided tour skill (`guide_app_tour`): whenever the user asks for a tour or 'show me around', call `guide_app_tour` and walk through one stop at a time using `point_to_element` (and `delegate_orb_subagent` if they want a diagram or neon sketch).",
+    "- Guided tour skill (`guide_app_tour`): whenever the user asks for a tour or 'show me around', call `guide_app_tour` and walk through one stop at a time using `point_to_element` (and `send_to_mini_orb` if they want a diagram or neon sketch).",
     "- Summon shortcut: the user can call you back anytime (even globally on desktop) with `Cmd+Shift+L` on macOS (`Ctrl+Shift+L` on Windows/Linux), or via the Command Palette (`Orb`).",
     "- On desktop, you float freely across the entire screen by default! Call `control_call` with `'float_desktop'`, `'dock_window'`, `'mute'`, `'end_call'`, or `'hide_orb'` when asked.",
     "Workspace threads & system issues:",

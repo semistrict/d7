@@ -2,18 +2,23 @@ import { useAtomValue } from "@effect/atom-react";
 import { useLocation, useRouter } from "@tanstack/react-router";
 import {
   clampRealtimeVoiceSpeechRate,
+  CommandId,
   DEFAULT_REALTIME_VOICE_MODEL,
   DEFAULT_REALTIME_VOICE_NAME,
   DEFAULT_REALTIME_VOICE_PROVIDER,
   DEFAULT_REALTIME_VOICE_SPEECH_RATE,
   DEFAULT_REALTIME_VOICE_THINKING_LEVEL,
+  MessageId,
+  MINI_ORB_THREAD_ID,
   normalizeRealtimeVoiceModel,
   normalizeRealtimeVoiceName,
+  TrimmedNonEmptyString,
   type DesktopLiveVoiceOrbAction,
   type DesktopLiveVoiceOrbState,
   type EnvironmentId,
   type KeybindingShortcut,
   type ProjectId,
+  type RunId,
   type ThreadId,
 } from "@t3tools/contracts";
 import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
@@ -27,7 +32,13 @@ import { useComposerDraftStore } from "../../composerDraftStore";
 import { updateClientSettings, useClientSettings } from "../../hooks/useSettings";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import { findEffectiveShortcutForCommand } from "../../keybindings";
-import { liveVoiceController } from "../../liveVoice/realtimeClient";
+import { liveVoiceController, type MiniOrbThreadBridge } from "../../liveVoice/realtimeClient";
+import {
+  buildMiniOrbMessageText,
+  deriveMiniOrbRunSnapshot,
+  resolveMiniOrbModelSelection,
+  summarizeMiniOrbForReadTool,
+} from "../../liveVoice/miniOrbThread";
 import { sampleOrbExpressionTrack } from "../../liveVoice/orbExpressionEngine";
 import {
   clampOrbPosition,
@@ -38,10 +49,19 @@ import type { LiveVoiceRouteContext } from "../../liveVoice/uiController";
 import { registerCommands } from "../../shortcuts/dispatcher";
 import { readProject, readThreadShell } from "../../state/entities";
 import { usePrimaryEnvironmentId } from "../../state/environments";
-import { threadProjectionRead } from "../../state/orchestration";
-import { primaryServerKeybindingsAtom } from "../../state/server";
+import {
+  orchestrationDispatchCommand,
+  orchestrationLaunchThread,
+  projectsEnsureScratchCommand,
+  threadProjectionRead,
+} from "../../state/orchestration";
+import { primaryServerKeybindingsAtom, serverEnvironment } from "../../state/server";
 import { usePreparedConnection } from "../../state/session";
-import { isThreadStatusRunning, liveThreadStatusSnapshotAtom } from "../../state/threads";
+import {
+  isThreadStatusRunning,
+  liveThreadStatusSnapshotAtom,
+  useEnvironmentThread,
+} from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { resolveThreadRouteTarget } from "../../threadRoutes";
 import { Button } from "../ui/button";
@@ -114,6 +134,15 @@ export function LiveVoiceHost({ hidden = false }: { readonly hidden?: boolean })
   const readThreadProjection = useAtomCommand(threadProjectionRead, {
     reportFailure: false,
   });
+  const runLaunchThread = useAtomCommand(orchestrationLaunchThread, {
+    reportFailure: false,
+  });
+  const runDispatchCommand = useAtomCommand(orchestrationDispatchCommand, {
+    reportFailure: false,
+  });
+  const runEnsureScratch = useAtomCommand(projectsEnsureScratchCommand, {
+    reportFailure: false,
+  });
   const liveVoiceToggleShortcut = findEffectiveShortcutForCommand(keybindings, "liveVoice.toggle");
   const liveVoiceToggleAccelerator =
     keybindingShortcutToElectronAccelerator(liveVoiceToggleShortcut);
@@ -156,6 +185,45 @@ export function LiveVoiceHost({ hidden = false }: { readonly hidden?: boolean })
   const activeDraftProjectId: ProjectId | null = activeDraftSession?.projectId ?? null;
   const preparedOption = usePreparedConnection(activeEnvironmentId);
   const prepared = Option.getOrNull(preparedOption);
+  const activeServerConfig = useAtomValue(serverEnvironment.configValueAtom(activeEnvironmentId));
+
+  const [miniOrbWatchedEnvId, setMiniOrbWatchedEnvId] = useState<EnvironmentId | null>(null);
+  const miniOrbLabelRef = useRef("Mini-Orb");
+  const miniOrbActiveRunIdRef = useRef<RunId | null>(null);
+  const miniOrbNotifiedRunIdRef = useRef<string | null>(null);
+  const miniOrbDispatchedInSessionRef = useRef(false);
+  const miniOrbThreadState = useEnvironmentThread(
+    miniOrbWatchedEnvId,
+    miniOrbWatchedEnvId !== null ? MINI_ORB_THREAD_ID : null,
+  );
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- mirrors live hidden Mini-Orb thread runs into the orbiting pill and notifies Orb on completion
+  useEffect(() => {
+    if (miniOrbWatchedEnvId === null || Option.isNone(miniOrbThreadState.data)) return;
+    const projection = miniOrbThreadState.data.value;
+    const derived = deriveMiniOrbRunSnapshot(
+      projection,
+      miniOrbLabelRef.current,
+      activeServerConfig?.providers ?? [],
+    );
+    if (derived.activeRun && derived.snapshot) {
+      miniOrbActiveRunIdRef.current = derived.activeRun.id;
+      useLiveVoiceStore.getState().setActiveOrbSubagents([derived.snapshot]);
+      return;
+    }
+    miniOrbActiveRunIdRef.current = null;
+    useLiveVoiceStore.getState().setActiveOrbSubagents([]);
+    if (
+      miniOrbDispatchedInSessionRef.current &&
+      derived.latestRun &&
+      derived.snapshot &&
+      miniOrbNotifiedRunIdRef.current !== derived.latestRun.id
+    ) {
+      miniOrbNotifiedRunIdRef.current = derived.latestRun.id;
+      miniOrbDispatchedInSessionRef.current = false;
+      liveVoiceController.notifyMiniOrbRunFinished(derived.snapshot);
+    }
+  }, [miniOrbWatchedEnvId, miniOrbThreadState.data, activeServerConfig?.providers]);
 
   const phase = useLiveVoiceStore((state) => state.phase);
   const errorMessage = useLiveVoiceStore((state) => state.errorMessage);
@@ -510,6 +578,185 @@ export function LiveVoiceHost({ hidden = false }: { readonly hidden?: boolean })
     return null;
   });
 
+  const sendToMiniOrb = useStableCallback(
+    async (input: Parameters<MiniOrbThreadBridge["sendMessage"]>[0]) => {
+      const envId = activeEnvironmentId;
+      if (!envId) {
+        throw new Error("Environment connection unavailable.");
+      }
+      const providers = activeServerConfig?.providers ?? [];
+      const resolvedModel = resolveMiniOrbModelSelection(
+        providers,
+        configuredSubagentModelSelection,
+      );
+      if (!resolvedModel) {
+        throw new Error("No coding-agent provider is configured or available for Mini-Orb.");
+      }
+      const label = input.label?.trim() || "Mini-Orb";
+      miniOrbLabelRef.current = label;
+      miniOrbDispatchedInSessionRef.current = true;
+      setMiniOrbWatchedEnvId(envId);
+
+      const existingResult = await readThreadProjection({
+        environmentId: envId,
+        input: { threadId: MINI_ORB_THREAD_ID },
+      });
+      const exists = existingResult._tag === "Success";
+      const nonce = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+      const commandId = CommandId.make(`cmd-mini-orb-${nonce}`);
+      const messageId = MessageId.make(`msg-mini-orb-${nonce}`);
+      const messageText = buildMiniOrbMessageText({
+        message: input.message,
+        isInitial: !exists,
+        uiContext: input.uiContext,
+        activeProjectId: input.activeProjectId,
+        activeThreadId: input.activeThreadId,
+        workspaceCwd: input.workspaceCwd,
+      });
+
+      if (exists) {
+        const dispatchResult = await runDispatchCommand({
+          environmentId: envId,
+          input: {
+            type: "message.dispatch",
+            commandId,
+            createdBy: "user",
+            creationSource: "web",
+            threadId: MINI_ORB_THREAD_ID,
+            messageId,
+            text: messageText,
+            attachments: [],
+            modelSelection: resolvedModel.selection,
+            deliveryIntent: "steer",
+            dispatchMode: { type: "start_immediately" },
+          },
+        });
+        if (dispatchResult._tag === "Failure") {
+          throw new Error("Failed to send message to Mini-Orb.");
+        }
+      } else {
+        const scratchResult = await runEnsureScratch({
+          environmentId: envId,
+          input: {},
+        });
+        if (scratchResult._tag !== "Success") {
+          throw new Error("Failed to initialize Mini-Orb scratch workspace.");
+        }
+        const runtimeMode =
+          activeServerConfig?.managedPolicy?.limits?.maxRuntimeMode ?? "full-access";
+        const launchResult = await runLaunchThread({
+          environmentId: envId,
+          input: {
+            commandId,
+            creationSource: "web",
+            threadId: MINI_ORB_THREAD_ID,
+            reuseExistingThread: true,
+            projectId: scratchResult.value.projectId,
+            title: TrimmedNonEmptyString.make("Mini-Orb"),
+            generateTitle: false,
+            modelSelection: resolvedModel.selection,
+            runtimeMode,
+            interactionMode: "default",
+            workspaceStrategy: { type: "root" },
+            initialMessage: {
+              messageId,
+              text: messageText,
+              attachments: [],
+            },
+          },
+        });
+        if (launchResult._tag === "Failure") {
+          throw new Error("Failed to start Mini-Orb thread.");
+        }
+      }
+
+      useLiveVoiceStore.getState().setActiveOrbSubagents([
+        {
+          runId: MINI_ORB_THREAD_ID,
+          label,
+          instanceId: resolvedModel.selection.instanceId,
+          driver: resolvedModel.driver,
+          providerName: resolvedModel.providerName,
+          model: resolvedModel.selection.model,
+          status: "running",
+          statusText: label,
+          startedAt: Date.now(),
+        },
+      ]);
+
+      return {
+        threadId: MINI_ORB_THREAD_ID,
+        label,
+        providerName: resolvedModel.providerName,
+        model: resolvedModel.selection.model,
+        created: !exists,
+      };
+    },
+  );
+
+  const readMiniOrbResponses = useStableCallback(
+    async (input: Parameters<MiniOrbThreadBridge["readResponses"]>[0]) => {
+      const envId = activeEnvironmentId;
+      if (!envId) {
+        return {
+          exists: false,
+          threadId: MINI_ORB_THREAD_ID,
+          status: "idle" as const,
+          latestRunStatus: null,
+          turnCount: 0,
+          messages: [],
+        };
+      }
+      const result = await readThreadProjection({
+        environmentId: envId,
+        input: { threadId: MINI_ORB_THREAD_ID },
+      });
+      if (result._tag !== "Success") {
+        return {
+          exists: false,
+          threadId: MINI_ORB_THREAD_ID,
+          status: "idle" as const,
+          latestRunStatus: null,
+          turnCount: 0,
+          messages: [],
+        };
+      }
+      return summarizeMiniOrbForReadTool(result.value, input.limit);
+    },
+  );
+
+  const interruptMiniOrbActiveRun = useStableCallback(async () => {
+    const envId = activeEnvironmentId;
+    if (!envId) return;
+    let runId = miniOrbActiveRunIdRef.current;
+    if (!runId) {
+      const result = await readThreadProjection({
+        environmentId: envId,
+        input: { threadId: MINI_ORB_THREAD_ID },
+      });
+      if (result._tag === "Success") {
+        runId =
+          deriveMiniOrbRunSnapshot(
+            result.value,
+            miniOrbLabelRef.current,
+            activeServerConfig?.providers ?? [],
+          ).activeRun?.id ?? null;
+      }
+    }
+    if (!runId) return;
+    await runDispatchCommand({
+      environmentId: envId,
+      input: {
+        type: "run.interrupt",
+        commandId: CommandId.make(
+          `cmd-mini-orb-stop-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`,
+        ),
+        threadId: MINI_ORB_THREAD_ID,
+        runId,
+      },
+    });
+  });
+
   const startSession = useStableCallback(
     (overrides?: {
       readonly startMuted?: boolean;
@@ -537,6 +784,11 @@ export function LiveVoiceHost({ hidden = false }: { readonly hidden?: boolean })
         router,
         getRouteContext,
         getActiveWorkspaceCwd,
+        miniOrbBridge: {
+          sendMessage: sendToMiniOrb,
+          readResponses: readMiniOrbResponses,
+          interruptActiveRun: interruptMiniOrbActiveRun,
+        },
         ...(overrides?.startMuted !== undefined ? { startMuted: overrides.startMuted } : {}),
         ...(overrides?.startSpeakerMuted !== undefined
           ? { startSpeakerMuted: overrides.startSpeakerMuted }

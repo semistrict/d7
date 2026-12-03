@@ -1,8 +1,10 @@
 import {
   DEFAULT_MODEL_BY_PROVIDER,
+  isMiniOrbThreadId,
   isProviderAvailable,
   isRuntimeModeAbove,
   MessageId,
+  MINI_ORB_THREAD_ID,
   NodeId,
   PositiveInt,
   ProjectId,
@@ -627,9 +629,17 @@ const make = Effect.fn("OrbSubagentService.make")(function* () {
   }) {
     const requestId = yield* random.uuidV4();
     const state = yield* Ref.get(stateRef);
-    const runId = state.runIdByThreadId.get(input.threadId);
-    const runEntry = runId ? state.runs.get(runId) : undefined;
-    if (!runId || !runEntry) {
+    const mappedRunId = state.runIdByThreadId.get(input.threadId);
+    const runEntry = mappedRunId ? state.runs.get(mappedRunId) : undefined;
+    const isPersistentMiniOrbThread = isMiniOrbThreadId(input.threadId);
+    const runId = runEntry
+      ? mappedRunId
+      : isPersistentMiniOrbThread
+        ? MINI_ORB_THREAD_ID
+        : undefined;
+    const ownerClientId =
+      runEntry?.clientId ?? (isPersistentMiniOrbThread ? state.lastActiveClientId : null);
+    if (!runId || !ownerClientId) {
       return {
         ok: false,
         outputJson: encodeUnknownJson({
@@ -637,7 +647,6 @@ const make = Effect.fn("OrbSubagentService.make")(function* () {
         }),
       };
     }
-    const ownerClientId = runEntry.clientId;
     const deferred = yield* Deferred.make<OrbClientToolCallOutcome>();
 
     yield* Ref.update(stateRef, (cur) => {

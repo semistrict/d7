@@ -1687,9 +1687,8 @@ const isToolAllowedForOrbScope = (
   toolName: string,
   invocation: McpInvocationContext.McpInvocationScope | undefined,
 ): boolean => {
-  const isOrbTool = toolName.startsWith("orb_");
-  const isOrbSession = invocation?.capabilities.has("orb") === true;
-  return isOrbSession ? isOrbTool : !isOrbTool;
+  if (!toolName.startsWith("orb_")) return true;
+  return invocation?.capabilities.has("orb") === true;
 };
 
 const orbToolAnnotations = Context.make(McpSchema.EnabledWhen, () => {
@@ -2032,7 +2031,7 @@ const layerDeferredListing = McpServer.visibility(
         if (!isToolAllowedForOrbScope(target, unwrapped)) {
           return false;
         }
-        if (unwrapped?.capabilities.has("orb") === true) {
+        if (target.startsWith("orb_") && unwrapped?.capabilities.has("orb") === true) {
           return true;
         }
         if (method === "tools/call") {

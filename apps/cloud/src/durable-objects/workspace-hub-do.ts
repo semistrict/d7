@@ -4,10 +4,12 @@ import {
   AuthSessionState,
   DEFAULT_SERVER_SETTINGS,
   ExecutionEnvironmentDescriptor,
+  isMiniOrbThreadId,
   type KeybindingRule,
   type KeybindingShortcut,
   type KeybindingWhenNode,
   MAX_KEYBINDINGS_COUNT,
+  MINI_ORB_THREAD_ID,
   ORCHESTRATION_V2_WS_METHODS,
   PROVIDER_SEND_TURN_MAX_FILE_BYTES,
   PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
@@ -1010,7 +1012,9 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
       .exec<ThreadRegistryRow>(
         `SELECT * FROM thread_registry
          WHERE deleted_at IS NULL AND archived_at IS NULL AND prewarmed_only = 0 AND shell_json IS NOT NULL
+           AND thread_id != ?
          ORDER BY updated_at DESC`,
+        MINI_ORB_THREAD_ID,
       )
       .toArray();
   }
@@ -1020,7 +1024,9 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
       .exec<ThreadRegistryRow>(
         `SELECT * FROM thread_registry
          WHERE deleted_at IS NULL AND archived_at IS NOT NULL AND prewarmed_only = 0 AND shell_json IS NOT NULL
+           AND thread_id != ?
          ORDER BY updated_at DESC`,
+        MINI_ORB_THREAD_ID,
       )
       .toArray();
   }
@@ -1270,9 +1276,10 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
         const recentForProject = this.ctx.storage.sql
           .exec<ThreadRegistryRow>(
             `SELECT * FROM thread_registry
-             WHERE project_id = ? AND deleted_at IS NULL
+             WHERE project_id = ? AND deleted_at IS NULL AND thread_id != ?
              ORDER BY prewarmed_only ASC, updated_at DESC LIMIT 1`,
             project.id,
+            MINI_ORB_THREAD_ID,
           )
           .toArray()[0];
         if (recentForProject) {
@@ -1297,8 +1304,9 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
     const latest = this.ctx.storage.sql
       .exec<ThreadRegistryRow>(
         `SELECT * FROM thread_registry
-         WHERE deleted_at IS NULL
+         WHERE deleted_at IS NULL AND thread_id != ?
          ORDER BY prewarmed_only ASC, updated_at DESC LIMIT 1`,
+        MINI_ORB_THREAD_ID,
       )
       .toArray()[0];
     if (latest) {
@@ -1307,7 +1315,27 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
     return null;
   }
 
+  async getActiveMiniOrbSandbox(): Promise<{
+    readonly threadId: string;
+    readonly sandboxId: string;
+  } | null> {
+    const row = this.getThreadRow(MINI_ORB_THREAD_ID);
+    if (!row || row.deleted_at !== null) return null;
+    const upstream = this.upstreams.get(row.sandbox_id);
+    if (!upstream || upstream.closed || upstream.ws.readyState !== 1) return null;
+    return { threadId: row.thread_id, sandboxId: row.sandbox_id };
+  }
+
   private broadcastShellItem(item: Record<string, unknown>): void {
+    const itemThreadId =
+      typeof item.threadId === "string"
+        ? item.threadId
+        : item.thread && typeof item.thread === "object"
+          ? extractStringField(item.thread as Record<string, unknown>, "id")
+          : null;
+    if (isMiniOrbThreadId(itemThreadId)) {
+      return;
+    }
     for (const client of this.clients) {
       for (const reqId of client.shellSubReqIds) {
         sendRpcChunk(client, reqId, [item]);
@@ -1708,6 +1736,12 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
   ): boolean {
     const row = this.getThreadRow(threadId);
     if (!row || !row.shell_json) return false;
+    if (
+      isMiniOrbThreadId(threadId) &&
+      (cmdType === "thread.delete" || cmdType === "thread.archive")
+    ) {
+      return true;
+    }
     let shell: Record<string, unknown>;
     try {
       shell = JSON.parse(row.shell_json) as Record<string, unknown>;
@@ -4914,7 +4948,8 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
       if (
         frame.tag === ORCHESTRATION_V2_WS_METHODS.subscribeThread &&
         existing &&
-        existing.deleted_at === null
+        existing.deleted_at === null &&
+        !isMiniOrbThreadId(directThreadId)
       ) {
         client.activeThreadId = directThreadId;
       }
@@ -4966,9 +5001,10 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
       const recent = this.ctx.storage.sql
         .exec<ThreadRegistryRow>(
           `SELECT * FROM thread_registry
-           WHERE project_id = ? AND deleted_at IS NULL
+           WHERE project_id = ? AND deleted_at IS NULL AND thread_id != ?
            ORDER BY prewarmed_only ASC, updated_at DESC LIMIT 1`,
           resolvedProject.id,
+          MINI_ORB_THREAD_ID,
         )
         .toArray()[0];
       if (recent) {
@@ -6342,6 +6378,17 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
       const cmdObj = payload as Record<string, unknown>;
       const cmdType = extractStringField(cmdObj, "type") ?? "";
       const cmdThreadId = extractStringField(cmdObj, "threadId");
+      if (
+        cmdThreadId &&
+        isMiniOrbThreadId(cmdThreadId) &&
+        (cmdType === "thread.delete" || cmdType === "thread.archive")
+      ) {
+        sendRpcSuccess(client, id, {
+          commandId: extractStringField(cmdObj, "commandId") ?? crypto.randomUUID(),
+          sequence: this.readMeta().shell_seq,
+        });
+        return;
+      }
       if (cmdThreadId && this.applyHubThreadOrganization(cmdThreadId, cmdType, cmdObj)) {
         const existingRow = this.getThreadRow(cmdThreadId);
         const sandboxId = existingRow?.sandbox_id ?? null;

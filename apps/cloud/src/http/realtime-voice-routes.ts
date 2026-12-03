@@ -23,8 +23,10 @@ import {
   DIRECT_REALTIME_SERVER_TOOL_NAMES,
 } from "@t3tools/shared/realtimeVoiceTools";
 import type { WorkspaceHubDO } from "../durable-objects/workspace-hub-do.ts";
-import type { AppEnv } from "../env.ts";
+import { sandboxVmStub, type AppEnv } from "../env.ts";
 import { emitLog } from "../lib/observability.ts";
+import { mintSandboxBrokerToken } from "../lib/sandbox-broker.ts";
+import { vmIdForThread } from "../lib/sandbox-runner.ts";
 import type { CloudSession } from "../lib/session.ts";
 
 const GOOGLE_AUTH_TOKENS_URL = "https://generativelanguage.googleapis.com/v1alpha/auth_tokens";
@@ -208,14 +210,55 @@ async function mintGeminiEphemeralToken(input: {
   return { ok: true, tokenName: parsed.name.trim() };
 }
 
+async function forwardToActiveMiniOrb(input: {
+  readonly request: Request;
+  readonly method: string;
+  readonly body: BodyInit | null;
+  readonly env: AppEnv;
+  readonly session: CloudSession;
+  readonly hub: DurableObjectStub<WorkspaceHubDO>;
+  readonly brokerOrigin: string;
+}): Promise<Response | null> {
+  const activeMiniOrb = await input.hub.getActiveMiniOrbSandbox().catch(() => null);
+  if (!activeMiniOrb) return null;
+  const [environmentId, brokerToken] = await Promise.all([
+    input.hub.getEnvironmentId(),
+    mintSandboxBrokerToken(input.env, {
+      orgId: input.session.orgId,
+      userId: input.session.userId,
+      threadId: activeMiniOrb.threadId,
+      repoFullName: null,
+    }),
+  ]);
+  const forwardHeaders = new Headers(input.request.headers);
+  forwardHeaders.set("x-dockyard-org-id", input.session.orgId);
+  forwardHeaders.set("x-dockyard-user-id", input.session.userId);
+  forwardHeaders.set("x-dockyard-org-name", input.session.orgName);
+  forwardHeaders.set("x-dockyard-environment-id", environmentId);
+  forwardHeaders.set("x-dockyard-thread-id", activeMiniOrb.threadId);
+  forwardHeaders.set("x-dockyard-broker-origin", input.brokerOrigin);
+  forwardHeaders.set("x-dockyard-broker-token", brokerToken);
+  const forwarded = new Request(input.request.url, {
+    method: input.method,
+    headers: forwardHeaders,
+    ...(input.body !== null ? { body: input.body } : {}),
+  });
+  return sandboxVmStub(
+    input.env,
+    activeMiniOrb.sandboxId ||
+      vmIdForThread(input.session.orgId, input.session.userId, activeMiniOrb.threadId),
+  ).fetch(forwarded);
+}
+
 export async function handleRealtimeVoiceRoutes(input: {
   readonly request: Request;
   readonly pathname: string;
   readonly env: AppEnv;
   readonly session: CloudSession;
   readonly hub: DurableObjectStub<WorkspaceHubDO>;
+  readonly brokerOrigin: string;
 }): Promise<Response | null> {
-  const { request, pathname, env, session, hub } = input;
+  const { request, pathname, env, session, hub, brokerOrigin } = input;
   if (!pathname.startsWith("/api/voice/realtime/")) {
     return null;
   }
@@ -505,9 +548,24 @@ export async function handleRealtimeVoiceRoutes(input: {
   if (pathname === "/api/voice/realtime/subagents/poll" && method === "POST") {
     const scopeErr = requireScope(session, AuthOrchestrationOperateScope);
     if (scopeErr) return scopeErr;
-    const body = await readJsonBody(request);
-    const afterSeq =
-      typeof body?.afterSeq === "number" && Number.isFinite(body.afterSeq) ? body.afterSeq : 0;
+    const rawBody = await request.text();
+    const proxied = await forwardToActiveMiniOrb({
+      request,
+      method,
+      body: rawBody,
+      env,
+      session,
+      hub,
+      brokerOrigin,
+    });
+    if (proxied) return proxied;
+    let afterSeq = 0;
+    try {
+      const parsed = JSON.parse(rawBody) as Record<string, unknown>;
+      if (typeof parsed?.afterSeq === "number" && Number.isFinite(parsed.afterSeq)) {
+        afterSeq = parsed.afterSeq;
+      }
+    } catch {}
     const poll: OrbSubagentPollResponse = {
       latestSeq: afterSeq,
       activeRuns: [],
@@ -526,6 +584,16 @@ export async function handleRealtimeVoiceRoutes(input: {
   if (pathname === "/api/voice/realtime/subagents/client-tool-result" && method === "POST") {
     const scopeErr = requireScope(session, AuthOrchestrationOperateScope);
     if (scopeErr) return scopeErr;
+    const proxied = await forwardToActiveMiniOrb({
+      request,
+      method,
+      body: request.body,
+      env,
+      session,
+      hub,
+      brokerOrigin,
+    });
+    if (proxied) return proxied;
     return new Response(null, { status: 204 });
   }
 

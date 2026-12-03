@@ -562,9 +562,10 @@ effectIt.effect("moves advanced creative and code tools from Orb to the Orb suba
     const subagentServerNames = new Set(ORB_SUBAGENT_SERVER_TOOLS.map((t) => t.name));
 
     expect(directNames.has("send_to_mini_orb")).toBe(true);
-    expect(directNames.has("get_mini_orb_status")).toBe(true);
-    expect(directNames.has("interrupt_mini_orb")).toBe(true);
-    expect(directNames.has("reset_mini_orb")).toBe(true);
+    expect(directNames.has("read_mini_orb")).toBe(true);
+    expect(directNames.has("get_mini_orb_status")).toBe(false);
+    expect(directNames.has("interrupt_mini_orb")).toBe(false);
+    expect(directNames.has("reset_mini_orb")).toBe(false);
     expect(directNames.has("file_system_issue")).toBe(true);
     expect(directNames.has("list_system_issues")).toBe(true);
     expect(directNames.has("show_visual")).toBe(false);
