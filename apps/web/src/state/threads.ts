@@ -135,3 +135,61 @@ export const runningThreadKeepAliveAtom = createRunningThreadKeepAliveAtom({
   threadsAtom: environmentThreadShells.environmentThreadsAtom,
   stateAtom: environmentThreads.stateAtom,
 });
+
+export function isThreadStatusRunning(status: string): boolean {
+  return isRunning(status);
+}
+
+/** Reactive map of live thread shells across all enabled environments (keyed by `${environmentId}:${threadId}`). */
+export const liveThreadStatusSnapshotAtom = Atom.make((get) => {
+  const catalog = get(environmentCatalog.catalogValueAtom);
+  const envIds = enabledEnvironmentIds(catalog);
+  const runningSubagentChildIds = new Set<string>();
+  const statusByScopedThreadKey = new Map<
+    string,
+    {
+      readonly environmentId: EnvironmentId;
+      readonly threadId: ThreadId;
+      readonly title: string;
+      readonly status: string;
+      readonly isSubagent: boolean;
+    }
+  >();
+
+  let providerSubagentTasks = 0;
+
+  for (const environmentId of envIds) {
+    const threads = get(environmentThreadShells.environmentThreadsAtom(environmentId));
+    for (const thread of threads) {
+      const isSubagent = thread.lineage.relationshipToParent === "subagent";
+      const scopedKey = `${environmentId}:${thread.id}`;
+      statusByScopedThreadKey.set(scopedKey, {
+        environmentId,
+        threadId: thread.id,
+        title: thread.title,
+        status: thread.status,
+        isSubagent,
+      });
+      if (isSubagent && isRunning(thread.status)) {
+        runningSubagentChildIds.add(scopedKey);
+      }
+    }
+    for (const thread of threads) {
+      for (const task of thread.pendingBackgroundTasks ?? []) {
+        if (task.kind !== "subagent") continue;
+        if (
+          task.childThreadId &&
+          runningSubagentChildIds.has(`${environmentId}:${task.childThreadId}`)
+        ) {
+          continue;
+        }
+        providerSubagentTasks += 1;
+      }
+    }
+  }
+
+  return {
+    activeSubagentCount: runningSubagentChildIds.size + providerSubagentTasks,
+    statusByScopedThreadKey,
+  };
+}).pipe(Atom.withLabel("web-live-thread-status-snapshot"));

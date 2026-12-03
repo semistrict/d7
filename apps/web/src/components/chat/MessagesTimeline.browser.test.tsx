@@ -3186,9 +3186,9 @@ it("keeps concurrent approvals actionable outside collapsed work and restores se
   await expect.element(page.getByRole("menuitem", { name: "Cancel", exact: true })).toBeVisible();
   await page.getByRole("menuitem", { name: "Always allow this session" }).click();
   expect(onRespondToApproval).toHaveBeenLastCalledWith(commandRequest, "acceptForSession");
-  await click(screen.button("Decline"));
+  await screen.getByRole("button", { name: "Decline", exact: true }).click();
   expect(onRespondToApproval).toHaveBeenLastCalledWith(commandRequest, "decline");
-  await click(screen.button("Allow once"));
+  await screen.getByRole("button", { name: "Allow once", exact: true }).click();
   expect(onRespondToApproval).toHaveBeenLastCalledWith(appRequest, "accept");
   for (const timelineEntries of [entries(), []]) {
     await screen.rerender(
@@ -3207,9 +3207,12 @@ it("keeps concurrent approvals actionable outside collapsed work and restores se
   }
   await screen.rerender(ui({ timelineEntries: [], isWorking: false }));
   await expect.element(screen.getByRole("group", { name: "Command approval" })).toBeVisible();
+  const callCountBeforeSyntheticClick = onRespondToApproval.mock.calls.length;
   await click(screen.button("Approve"));
+  expect(onRespondToApproval).toHaveBeenCalledTimes(callCountBeforeSyntheticClick);
+  await screen.getByRole("button", { name: "Approve", exact: true }).click();
   expect(onRespondToApproval).toHaveBeenLastCalledWith(commandRequest, "accept");
-  await click(screen.button("Deny"));
+  await screen.getByRole("button", { name: "Deny", exact: true }).click();
   expect(onRespondToApproval).toHaveBeenLastCalledWith(appRequest, "decline");
   await screen.rerender(
     ui({

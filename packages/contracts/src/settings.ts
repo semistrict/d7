@@ -64,6 +64,15 @@ import {
   SpeechPostProcessingPromptSettings,
 } from "./speech.ts";
 import {
+  DEFAULT_REALTIME_VOICE_MODEL,
+  DEFAULT_REALTIME_VOICE_NAME,
+  DEFAULT_REALTIME_VOICE_PROVIDER,
+  DEFAULT_REALTIME_VOICE_SPEECH_RATE,
+  RealtimeVoiceModel,
+  RealtimeVoiceName,
+  RealtimeVoiceProvider,
+} from "./realtimeVoice.ts";
+import {
   DisabledSkills,
   DisabledSkillsProjectOverride,
   McpServerConfig,
@@ -616,6 +625,23 @@ export const ClientSettingsSchema = Schema.Struct({
     ),
   ),
   speechCorrectionWord: SpeechCorrectionCue.pipe(Schema.withDecodingDefault(Effect.succeed(""))),
+  liveVoiceOrbVisible: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+  liveVoiceDesktopFloat: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+  liveVoiceProvider: RealtimeVoiceProvider.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_REALTIME_VOICE_PROVIDER)),
+  ),
+  liveVoiceModel: RealtimeVoiceModel.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_REALTIME_VOICE_MODEL)),
+  ),
+  liveVoiceVoice: RealtimeVoiceName.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_REALTIME_VOICE_NAME)),
+  ),
+  liveVoiceSpeechRate: Schema.Number.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_REALTIME_VOICE_SPEECH_RATE)),
+  ),
+  liveVoiceSubagentModelSelection: Schema.NullOr(ModelSelection).pipe(
+    Schema.withDecodingDefault(Effect.succeed(null)),
+  ),
   // A locale code or "system". Open string so new locales and downgrades need no migration.
   language: Schema.String.pipe(Schema.withDecodingDefault(Effect.succeed("en"))),
   snapShotEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
@@ -1430,6 +1456,10 @@ export const CloudSpeechCredentials = Schema.Struct({
   openrouter: CloudSpeechCredential,
 });
 
+export const RealtimeVoiceCredentials = Schema.Struct({
+  google: CloudSpeechCredential,
+});
+
 export const ServerSettings = Schema.Struct({
   // Null means unmigrated; empty is authoritative and must not resurrect cleared preferences.
   favorites: Schema.NullOr(ModelFavorites).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
@@ -1470,6 +1500,9 @@ export const ServerSettings = Schema.Struct({
   enablePreviewTunnel: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
   cloudSpeechCredentials: CloudSpeechCredentials.pipe(
     Schema.withDecodingDefault(Effect.succeed({ openai: "", xai: "", openrouter: "" })),
+  ),
+  realtimeVoiceCredentials: RealtimeVoiceCredentials.pipe(
+    Schema.withDecodingDefault(Effect.succeed({ google: "" })),
   ),
   speechModelId: Schema.String.pipe(
     Schema.withDecodingDefault(Effect.succeed("handy-computer/parakeet-unified-en-0.6b-gguf")),
@@ -1949,6 +1982,11 @@ export const ServerSettingsPatch = Schema.Struct({
       openrouter: Schema.optionalKey(SettingsSecretValue),
     }),
   ),
+  realtimeVoiceCredentials: Schema.optionalKey(
+    Schema.Struct({
+      google: Schema.optionalKey(SettingsSecretValue),
+    }),
+  ),
   speechModelId: Schema.optionalKey(Schema.String),
   speechAcceleration: Schema.optionalKey(SpeechAcceleration),
   speechModelUnloadTimeout: Schema.optionalKey(SpeechModelUnloadTimeout),
@@ -2247,6 +2285,13 @@ export const ClientSettingsPatch = Schema.Struct({
   speechRemoveFillerWords: Schema.optionalKey(Schema.Boolean),
   speechPostProcessingPrompt: Schema.optionalKey(SpeechPostProcessingPromptSettings),
   speechCorrectionWord: Schema.optionalKey(SpeechCorrectionCue),
+  liveVoiceOrbVisible: Schema.optionalKey(Schema.Boolean),
+  liveVoiceDesktopFloat: Schema.optionalKey(Schema.Boolean),
+  liveVoiceProvider: Schema.optionalKey(RealtimeVoiceProvider),
+  liveVoiceModel: Schema.optionalKey(RealtimeVoiceModel),
+  liveVoiceVoice: Schema.optionalKey(RealtimeVoiceName),
+  liveVoiceSpeechRate: Schema.optionalKey(Schema.Number),
+  liveVoiceSubagentModelSelection: Schema.optionalKey(Schema.NullOr(ModelSelection)),
   language: Schema.optionalKey(Schema.String),
   snapShotEnabled: Schema.optionalKey(Schema.Boolean),
   snapShotIncludeAccessibility: Schema.optionalKey(Schema.Boolean),

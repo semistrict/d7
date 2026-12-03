@@ -2733,3 +2733,93 @@ code {
 .messages-timeline-scroll:focus-visible {
   outline: none;
 }
+
+@keyframes live-voice-ripple-burst {
+  0% {
+    opacity: 0.9;
+    transform: translate(-50%, -50%) scale(0.45);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-50%, -50%) scale(2.15);
+  }
+}
+
+.live-voice-ripple {
+  animation: live-voice-ripple-burst 520ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.live-voice-spotlight-ring {
+  box-shadow: 0 0 28px color-mix(in srgb, var(--primary) 42%, transparent);
+}
+
+@keyframes live-voice-sketch-draw {
+  0% {
+    stroke-dashoffset: 1;
+    opacity: 0;
+  }
+  8% {
+    opacity: 1;
+  }
+  100% {
+    stroke-dashoffset: 0;
+    opacity: 1;
+  }
+}
+
+@keyframes live-voice-sparkle-burst {
+  0% {
+    opacity: 0;
+    transform: scale(0.15) rotate(-35deg);
+  }
+  55% {
+    opacity: 1;
+    transform: scale(1.25) rotate(8deg);
+  }
+  100% {
+    opacity: 0.88;
+    transform: scale(1) rotate(0deg);
+  }
+}
+
+@keyframes live-voice-neon-fill-in {
+  0% {
+    opacity: 0;
+  }
+  100% {
+    opacity: 1;
+  }
+}
+
+@keyframes live-voice-sketch-pop {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, -50%) scale(0.9);
+  }
+  100% {
+    opacity: 1;
+    transform: translate(-50%, -50%) scale(1);
+  }
+}
+
+.live-voice-sketch-path {
+  stroke-dasharray: 1;
+  stroke-dashoffset: 1;
+  opacity: 0;
+  animation: live-voice-sketch-draw 540ms linear both;
+}
+
+.live-voice-sparkle {
+  opacity: 0;
+  animation: live-voice-sparkle-burst 420ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.live-voice-neon-fill {
+  opacity: 0;
+  animation: live-voice-neon-fill-in 380ms ease-out both;
+}
+
+.live-voice-sketch-label {
+  opacity: 0;
+  animation: live-voice-sketch-pop 320ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}

@@ -121,6 +121,12 @@ import * as MessageHandlers from "./toolkits/message/handlers.ts";
 import { HtmlPreviewTool, HtmlPreviewToolkit, HtmlRenderToolkit } from "./toolkits/html/tools.ts";
 import { MCP_HTTP_PATH } from "../httpCors.ts";
 import { requestUrl } from "../requestUrl.ts";
+import * as OrbSubagentService from "../realtimeVoice/OrbSubagentService.ts";
+import {
+  ORB_SUBAGENT_CLIENT_TOOLS,
+  ORB_SUBAGENT_SERVER_TOOLS,
+} from "../realtimeVoice/RealtimeVoiceToolDefinitions.ts";
+import * as RealtimeVoiceTools from "../realtimeVoice/RealtimeVoiceTools.ts";
 import { routineSpan } from "@t3tools/shared/observability";
 
 const mcpResourceMetadataUrl = (request: HttpServerRequest.HttpServerRequest) =>
@@ -1643,6 +1649,23 @@ const isToolRegistrationEnabled = (
   return enabledWhen(client?.initializePayload ?? enabledWhenFallbackClient);
 };
 
+const isToolAllowedForOrbScope = (
+  toolName: string,
+  invocation: McpInvocationContext.McpInvocationScope | undefined,
+): boolean => {
+  const isOrbTool = toolName.startsWith("orb_");
+  const isOrbSession = invocation?.capabilities.has("orb") === true;
+  return isOrbSession ? isOrbTool : !isOrbTool;
+};
+
+const orbToolAnnotations = Context.make(McpSchema.EnabledWhen, () => {
+  const fiber = Fiber.getCurrent();
+  const invocation = fiber
+    ? Context.getOrUndefined(fiber.context, McpInvocationContext.McpInvocationContext)
+    : undefined;
+  return invocation?.capabilities.has("orb") === true;
+});
+
 const layerToolExposure = Layer.effect(
   McpToolExposure.McpToolExposure,
   Effect.gen(function* () {
@@ -1653,7 +1676,14 @@ const layerToolExposure = Layer.effect(
           name: tool.name,
           description: tool.description ?? "",
           inputSchema: tool.inputSchema,
-          isEnabled: () => isToolRegistrationEnabled(annotations),
+          isEnabled: () => {
+            const fiber = Fiber.getCurrent();
+            const invocation = fiber
+              ? Context.getOrUndefined(fiber.context, McpInvocationContext.McpInvocationContext)
+              : undefined;
+            if (!isToolAllowedForOrbScope(tool.name, invocation)) return false;
+            return isToolRegistrationEnabled(annotations);
+          },
         })),
       () => server.notifications["notifications/tools/list_changed"]({}),
     );
@@ -1716,6 +1746,13 @@ const registerToolCall = Effect.fn("McpHttpServer.registerToolCall")(function* (
         if (name === McpToolExposure.TOOL_CALL || name === McpToolExposure.TOOL_SEARCH) {
           return Effect.fail(
             new McpSchema.InvalidParams({ message: `Cannot invoke '${name}' via tool_call.` }),
+          );
+        }
+        if (!isToolAllowedForOrbScope(name, invocation)) {
+          return Effect.fail(
+            new McpSchema.InvalidParams({
+              message: `Tool '${name}' is not available in this MCP session.`,
+            }),
           );
         }
         const rawArgs = record?.arguments;
@@ -1790,24 +1827,192 @@ const registerToolCall = Effect.fn("McpHttpServer.registerToolCall")(function* (
   });
 });
 
+const parseDataUrlImage = (
+  dataUrl: string,
+): { readonly mimeType: string; readonly data: string } | null => {
+  const match = /^data:(image\/[a-zA-Z0-9.+-]+);base64,([A-Za-z0-9+/=]+)$/.exec(dataUrl.trim());
+  if (!match) return null;
+  const mimeType = match[1]!;
+  const data = match[2]!;
+  if (data.length > MAX_TOOL_OUTPUT_IMAGE_BASE64_LENGTH) return null;
+  return { mimeType, data };
+};
+
 /**
- * A provider session sending `MCP_TOOL_EXPOSURE_HEADER` (`deferred` or `deferred-proxy`)
- * lists only its core set (plus any tools dynamically loaded in `deferred` mode).
- * Calls are never gated, and every other client lists everything except `tool_search`/`tool_call`.
+ * Registers Orb's live browser UI, diagramming, neon drawing, animation, and polyphonic synth
+ * tools (`orb_*`) exclusively for internal Orb subagent MCP sessions (`capabilities.has("orb")`).
+ */
+const registerOrbTools = Effect.fn("McpHttpServer.registerOrbTools")(function* () {
+  const server = yield* McpServer.McpServer;
+  const orbServiceOption = yield* Effect.serviceOption(OrbSubagentService.OrbSubagentService);
+  const realtimeVoiceToolsOption = yield* Effect.serviceOption(
+    RealtimeVoiceTools.RealtimeVoiceTools,
+  );
+  if (Option.isNone(orbServiceOption) && Option.isNone(realtimeVoiceToolsOption)) return;
+
+  if (Option.isSome(orbServiceOption)) {
+    const orbService = orbServiceOption.value;
+    for (const def of ORB_SUBAGENT_CLIENT_TOOLS) {
+      const mcpToolName = `orb_${def.name}`;
+      yield* server.addTool({
+        tool: new McpSchema.Tool({
+          name: mcpToolName,
+          description: def.description,
+          inputSchema: def.parameters as Record<string, unknown>,
+          annotations: {
+            readOnlyHint: def.name === "get_ui_context" || def.name.startsWith("preview_"),
+            openWorldHint: false,
+          },
+        }),
+        annotations: orbToolAnnotations,
+        handle: (payload) =>
+          Effect.withFiber((fiber) => {
+            const invocation = Context.getOrUndefined(
+              fiber.context,
+              McpInvocationContext.McpInvocationContext,
+            );
+            if (!invocation?.capabilities.has("orb") || !invocation.thread) {
+              return Effect.fail(
+                new McpSchema.InvalidParams({
+                  message: `${mcpToolName} is only available inside an Orb subagent session.`,
+                }),
+              );
+            }
+            const payloadRecord =
+              payload !== null && typeof payload === "object" && !Array.isArray(payload)
+                ? { ...(payload as Record<string, unknown>) }
+                : {};
+            if (def.name === "file_system_issue" && typeof payloadRecord.source !== "string") {
+              payloadRecord.source = "mini-orb";
+            }
+            const argsJson = encodeJsonText(payloadRecord);
+            return orbService
+              .invokeClientTool({
+                threadId: invocation.thread.threadId,
+                name: def.name,
+                argumentsJson: argsJson,
+              })
+              .pipe(
+                Effect.map((outcome) => {
+                  const parsed = outcome.previewImageDataUrl
+                    ? parseDataUrlImage(outcome.previewImageDataUrl)
+                    : null;
+                  return new McpSchema.CallToolResult({
+                    isError: !outcome.ok,
+                    content: parsed
+                      ? [
+                          { type: "text" as const, text: outcome.outputJson },
+                          {
+                            type: "image" as const,
+                            data: new Uint8Array(Buffer.from(parsed.data, "base64")),
+                            mimeType: parsed.mimeType,
+                          },
+                        ]
+                      : [{ type: "text" as const, text: outcome.outputJson }],
+                  });
+                }),
+              );
+          }),
+      });
+    }
+  }
+
+  if (Option.isSome(realtimeVoiceToolsOption)) {
+    const realtimeVoiceTools = realtimeVoiceToolsOption.value;
+    for (const def of ORB_SUBAGENT_SERVER_TOOLS) {
+      const mcpToolName = `orb_${def.name}`;
+      yield* server.addTool({
+        tool: new McpSchema.Tool({
+          name: mcpToolName,
+          description: def.description,
+          inputSchema: def.parameters as Record<string, unknown>,
+          annotations: {
+            readOnlyHint:
+              def.name.startsWith("list_") ||
+              def.name.startsWith("read_") ||
+              def.name.startsWith("search_"),
+            openWorldHint: false,
+          },
+        }),
+        annotations: orbToolAnnotations,
+        handle: (payload) =>
+          Effect.withFiber((fiber) => {
+            const invocation = Context.getOrUndefined(
+              fiber.context,
+              McpInvocationContext.McpInvocationContext,
+            );
+            if (!invocation?.capabilities.has("orb") || !invocation.thread) {
+              return Effect.fail(
+                new McpSchema.InvalidParams({
+                  message: `${mcpToolName} is only available inside an Orb subagent session.`,
+                }),
+              );
+            }
+            const payloadRecord =
+              payload !== null && typeof payload === "object" && !Array.isArray(payload)
+                ? { ...(payload as Record<string, unknown>) }
+                : {};
+            if (def.name === "file_system_issue" && typeof payloadRecord.source !== "string") {
+              payloadRecord.source = "mini-orb";
+            }
+            const argsJson = encodeJsonText(payloadRecord);
+            const runContextEffect = Option.isSome(orbServiceOption)
+              ? orbServiceOption.value.getRunContext(invocation.thread.threadId)
+              : Effect.succeed(null);
+            return runContextEffect.pipe(
+              Effect.flatMap((runContext) =>
+                realtimeVoiceTools.execute({
+                  name: def.name,
+                  argumentsJson: argsJson,
+                  ...(runContext?.projectId ? { projectId: runContext.projectId } : {}),
+                  ...(runContext?.threadId ? { threadId: runContext.threadId } : {}),
+                }),
+              ),
+              Effect.map(
+                (outcome) =>
+                  new McpSchema.CallToolResult({
+                    isError: !outcome.ok,
+                    content: [{ type: "text" as const, text: outcome.outputJson }],
+                  }),
+              ),
+            );
+          }),
+      });
+    }
+  }
+});
+
+const layerOrbTools = Layer.effectDiscard(registerOrbTools());
+
+/**
+ * Lists core/loaded tools under deferred modes, hides `tool_search`/`tool_call` elsewhere,
+ * and scopes `orb_*` tools exclusively to sessions carrying the `"orb"` capability.
  */
 const layerDeferredListing = McpServer.visibility(
   Effect.gen(function* () {
     const exposure = yield* McpToolExposure.McpToolExposure;
     // Untraced: it runs once per tool on every list request.
     return Effect.fnUntraced(function* ({ method, target, headers }: McpServer.MiddlewareOptions) {
-      if (method !== "tools/list") return true;
-      const scope = yield* Effect.serviceOption(McpInvocationContext.McpInvocationContext);
-      const providerSessionId = Option.getOrUndefined(scope)?.thread?.providerSessionId;
-      const mode = parseMcpToolExposureMode(headers[MCP_TOOL_EXPOSURE_HEADER]);
-      if (mode === undefined || providerSessionId === undefined) {
-        return target !== McpToolExposure.TOOL_SEARCH && target !== McpToolExposure.TOOL_CALL;
+      if (method === "tools/list" || method === "tools/call") {
+        const scope = yield* Effect.serviceOption(McpInvocationContext.McpInvocationContext);
+        const unwrapped = Option.getOrUndefined(scope);
+        if (!isToolAllowedForOrbScope(target, unwrapped)) {
+          return false;
+        }
+        if (unwrapped?.capabilities.has("orb") === true) {
+          return true;
+        }
+        if (method === "tools/call") {
+          return true;
+        }
+        const providerSessionId = unwrapped?.thread?.providerSessionId;
+        const mode = parseMcpToolExposureMode(headers[MCP_TOOL_EXPOSURE_HEADER]);
+        if (mode === undefined || providerSessionId === undefined) {
+          return target !== McpToolExposure.TOOL_SEARCH && target !== McpToolExposure.TOOL_CALL;
+        }
+        return exposure.isListed(providerSessionId, target, mode);
       }
-      return exposure.isListed(providerSessionId, target, mode);
+      return true;
     });
   }),
   { global: true },
@@ -1882,5 +2087,5 @@ export const layerMilestoneEvents = Layer.effectDiscard(
 );
 
 export const layer = layerMcpTransport(
-  Layer.mergeAll(layerTools, layerToolSearch, layerMilestoneEvents),
+  Layer.mergeAll(layerTools, layerToolSearch, layerOrbTools, layerMilestoneEvents),
 );

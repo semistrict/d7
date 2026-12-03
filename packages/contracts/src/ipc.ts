@@ -1113,6 +1113,148 @@ export const DesktopAppleSpeechTranscribeInputSchema = Schema.Struct({
   pcm: Schema.Uint8Array,
 });
 
+export const DesktopLiveVoiceOrbActionSchema = Schema.Literals([
+  "toggleCall",
+  "startCall",
+  "stopCall",
+  "toggleMute",
+  "toggleSpeakerMute",
+  "openDrawer",
+  "openPhone",
+  "togglePanelExpanded",
+  "closePanel",
+  "removeOrb",
+  "dock",
+  "revealMain",
+  "appBlur",
+  "appFocus",
+]);
+export type DesktopLiveVoiceOrbAction = typeof DesktopLiveVoiceOrbActionSchema.Type;
+
+export const DesktopLiveVoiceTranscriptItemSchema = Schema.Union([
+  Schema.Struct({
+    id: Schema.String,
+    kind: Schema.Literals(["user", "assistant"]),
+    text: Schema.String,
+    streaming: Schema.optionalKey(Schema.Boolean),
+  }),
+  Schema.Struct({
+    id: Schema.String,
+    kind: Schema.Literal("tool"),
+    name: Schema.String,
+    summary: Schema.String,
+    status: Schema.Literals(["running", "done", "error"]),
+    outputPreview: Schema.optionalKey(Schema.String),
+  }),
+]);
+export type DesktopLiveVoiceTranscriptItem = typeof DesktopLiveVoiceTranscriptItemSchema.Type;
+
+export const DesktopLiveVoiceOrbStateSchema = Schema.Struct({
+  visible: Schema.Boolean,
+  phase: Schema.Literals(["idle", "connecting", "active", "error"]),
+  mood: Schema.Literals([
+    "curious",
+    "excited",
+    "thinking",
+    "happy",
+    "focused",
+    "celebrating",
+    "calm",
+  ]),
+  activity: Schema.Literals(["idle", "listening", "thinking", "speaking", "tool"]),
+  muted: Schema.Boolean,
+  speakerMuted: Schema.optionalKey(Schema.Boolean),
+  userSpeaking: Schema.Boolean,
+  userSpeechConfirmed: Schema.Boolean,
+  inputLevel: Schema.Number,
+  outputLevel: Schema.Number,
+  bass: Schema.Number,
+  mid: Schema.Number,
+  treble: Schema.Number,
+  danceId: Schema.optionalKey(Schema.String),
+  danceKind: Schema.optionalKey(
+    Schema.Literals(["bounce", "pulsate", "spin", "wiggle", "orbit", "celebrate"]),
+  ),
+  danceDurationMs: Schema.optionalKey(Schema.Number),
+  panelOpen: Schema.optionalKey(Schema.Boolean),
+  panelExpanded: Schema.optionalKey(Schema.Boolean),
+  startedAt: Schema.optionalKey(Schema.NullOr(Schema.Number)),
+  model: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  statusHint: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  subagentCount: Schema.optionalKey(Schema.Number),
+  subagentStatus: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  backgroundPaused: Schema.optionalKey(Schema.Boolean),
+  toggleAccelerator: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  transcript: Schema.optionalKey(Schema.Array(DesktopLiveVoiceTranscriptItemSchema)),
+});
+export type DesktopLiveVoiceOrbState = typeof DesktopLiveVoiceOrbStateSchema.Type;
+
+export const DesktopLiveVoiceOrbMoveInputSchema = Schema.Struct({
+  x: Schema.Number,
+  y: Schema.Number,
+  animated: Schema.optionalKey(Schema.Boolean),
+  space: Schema.optionalKey(Schema.Literals(["screen", "viewport"])),
+});
+export type DesktopLiveVoiceOrbMoveInput = typeof DesktopLiveVoiceOrbMoveInputSchema.Type;
+
+export const DesktopLiveVoiceOrbExpressionFrameSchema = Schema.Struct({
+  hueShift: Schema.Number,
+  accentHueShift: Schema.Number,
+  saturation: Schema.Number,
+  glow: Schema.Number,
+  scale: Schema.Number,
+  stretchX: Schema.Number,
+  stretchY: Schema.Number,
+  tilt: Schema.Number,
+  lobes: Schema.Number,
+  lobeDepth: Schema.Number,
+  lobeSpin: Schema.Number,
+  puffSpread: Schema.Number,
+  turbulence: Schema.Number,
+  coreScale: Schema.Number,
+  ringCount: Schema.Number,
+  ringOpacity: Schema.Number,
+  ringTilt: Schema.Number,
+  sparkRate: Schema.Number,
+});
+export type DesktopLiveVoiceOrbExpressionFrame =
+  typeof DesktopLiveVoiceOrbExpressionFrameSchema.Type;
+
+export const DesktopLiveVoiceOrbExpressionPointSchema = Schema.Struct({
+  u: Schema.Number,
+  x: Schema.Number,
+  y: Schema.Number,
+  expr: DesktopLiveVoiceOrbExpressionFrameSchema,
+});
+export type DesktopLiveVoiceOrbExpressionPoint =
+  typeof DesktopLiveVoiceOrbExpressionPointSchema.Type;
+
+export const DesktopLiveVoiceOrbExpressionTrackSchema = Schema.Struct({
+  id: Schema.String,
+  durationMs: Schema.Number,
+  space: Schema.Literals(["screen", "viewport"]),
+  frames: Schema.Array(DesktopLiveVoiceOrbExpressionPointSchema),
+});
+export type DesktopLiveVoiceOrbExpressionTrack =
+  typeof DesktopLiveVoiceOrbExpressionTrackSchema.Type;
+
+export const DesktopLiveVoiceOrbPositionSchema = Schema.Struct({
+  viewportX: Schema.Number,
+  viewportY: Schema.Number,
+  screenX: Schema.Number,
+  screenY: Schema.Number,
+  overMainWindow: Schema.Boolean,
+  dragging: Schema.Boolean,
+});
+export type DesktopLiveVoiceOrbPosition = typeof DesktopLiveVoiceOrbPositionSchema.Type;
+
+export const DesktopLiveVoiceOrbDragInputSchema = Schema.Struct({
+  phase: Schema.Literals(["start", "move", "end"]),
+  screenX: Schema.Number,
+  screenY: Schema.Number,
+});
+export type DesktopLiveVoiceOrbDragInput = typeof DesktopLiveVoiceOrbDragInputSchema.Type;
+
 export const SystemSettingsPaneSchema = Schema.Literals(["full-disk-access"]);
 export type SystemSettingsPane = typeof SystemSettingsPaneSchema.Type;
 
@@ -1260,6 +1402,31 @@ export interface DesktopBridge {
     supportedLocales: () => Promise<readonly string[]>;
     prepare: (locale: string) => Promise<DesktopAppleSpeechResult>;
     transcribe: (input: { locale: string; pcm: Uint8Array }) => Promise<DesktopAppleSpeechResult>;
+  };
+  /** Frameless transparent always-on-top desktop orb & panel windows; desktop-only. */
+  liveVoiceOrb?: {
+    syncState: (state: DesktopLiveVoiceOrbState) => Promise<void>;
+    moveTo: (input: DesktopLiveVoiceOrbMoveInput) => Promise<void>;
+    express: (track: DesktopLiveVoiceOrbExpressionTrack) => Promise<void>;
+    onAction: (listener: (action: DesktopLiveVoiceOrbAction) => void) => () => void;
+    onSendText: (listener: (text: string) => void) => () => void;
+    onPosition: (listener: (position: DesktopLiveVoiceOrbPosition) => void) => () => void;
+    /** Internal hooks used by the floating orb & panel overlay windows. */
+    emitAction: (action: DesktopLiveVoiceOrbAction) => void;
+    sendText: (text: string) => void;
+    sendDrag: (input: DesktopLiveVoiceOrbDragInput) => void;
+    setInteractive: (interactive: boolean) => void;
+    onRenderState: (
+      listener: (
+        state: DesktopLiveVoiceOrbState & {
+          dragVx: number;
+          dragVy: number;
+          suckProgress?: number;
+          blackHolePull?: number;
+          expression?: DesktopLiveVoiceOrbExpressionFrame | null;
+        },
+      ) => void,
+    ) => () => void;
   };
 }
 

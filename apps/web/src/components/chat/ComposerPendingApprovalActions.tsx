@@ -66,7 +66,9 @@ export const ComposerPendingApprovalActions = memo(function ComposerPendingAppro
         const buttonProps = {
           disabled: disabled || isResponding || !canRespond,
           "aria-description": option.warning,
-          onClick: () => {
+          "data-orb-human-only": "true",
+          onClick: (event: { readonly isTrusted: boolean }) => {
+            if (!event.isTrusted) return;
             if (!disabled && !isResponding && canRespond) {
               void onRespondToApproval(requestId, option.decision);
             }
@@ -109,11 +111,21 @@ export const ComposerPendingApprovalActions = memo(function ComposerPendingAppro
         <Menu>
           <MenuTrigger
             disabled={disabled || isResponding || !canRespond}
+            data-orb-human-only="true"
             render={
               presentation === "inline" ? (
-                <InlineButton tone="muted" aria-label={gt("More approval options")} />
+                <InlineButton
+                  tone="muted"
+                  data-orb-human-only="true"
+                  aria-label={gt("More approval options")}
+                />
               ) : (
-                <Button size="icon-xs" variant="outline" aria-label={gt("More approval options")} />
+                <Button
+                  size="icon-xs"
+                  variant="outline"
+                  data-orb-human-only="true"
+                  aria-label={gt("More approval options")}
+                />
               )
             }
           >
@@ -123,14 +135,22 @@ export const ComposerPendingApprovalActions = memo(function ComposerPendingAppro
               <EllipsisIcon />
             )}
           </MenuTrigger>
-          <MenuPopup {...composerFloatingLayerProps} side="top" align="end" width="content">
+          <MenuPopup
+            {...composerFloatingLayerProps}
+            data-orb-human-only="true"
+            side="top"
+            align="end"
+            width="content"
+          >
             {moreOptions.map((option) => {
               const item = (
                 <MenuItem
                   key={option.decision}
                   disabled={disabled || isResponding || !canRespond}
                   aria-description={option.warning}
-                  onClick={() => {
+                  data-orb-human-only="true"
+                  onClick={(event) => {
+                    if (!event.isTrusted) return;
                     if (!disabled && !isResponding && canRespond)
                       void onRespondToApproval(requestId, option.decision);
                   }}

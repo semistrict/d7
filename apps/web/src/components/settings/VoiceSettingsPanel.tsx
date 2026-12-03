@@ -16,14 +16,35 @@ import { openRouterIcon } from "@t3tools/client-runtime/provider-clients";
 import {
   AuthFilesystemReadScope,
   AuthSettingsWriteScope,
+  clampRealtimeVoiceSpeechRate,
   CLOUD_SPEECH_LABELS,
   CloudSpeechProvider,
+  DEFAULT_MODEL_BY_PROVIDER,
+  DEFAULT_REALTIME_VOICE_MODEL,
+  DEFAULT_REALTIME_VOICE_NAME,
+  DEFAULT_REALTIME_VOICE_PROVIDER,
+  DEFAULT_REALTIME_VOICE_SPEECH_RATE,
   DEFAULT_SPEECH_POST_PROCESSING_PROMPT,
+  isProviderAvailable,
+  normalizeRealtimeVoiceModel,
+  normalizeRealtimeVoiceName,
+  REALTIME_VOICE_MODEL_LABELS,
+  REALTIME_VOICE_NAME_LABELS,
+  REALTIME_VOICE_PROVIDER_LABELS,
+  REALTIME_VOICE_PROVIDERS,
+  REALTIME_VOICE_SPEECH_RATE_PRESETS,
+  realtimeVoiceModelsForProvider,
+  realtimeVoiceNamesForProvider,
   type EnvironmentId,
   type EnvironmentSpeechModel,
   type EnvironmentSpeechStatus,
+  type ModelSelection,
   type ProjectId,
   ProviderDriverKind,
+  type RealtimeVoiceModel,
+  type RealtimeVoiceName,
+  type RealtimeVoiceProvider,
+  type ServerProvider,
   type SpeechAcceleration,
   type SpeechBenchmarkTier,
   type SpeechCustomWords,
@@ -80,11 +101,14 @@ import {
   useCleanupGrant,
 } from "../../speech/voiceConsent";
 import { updateClientSettings, useClientSettings } from "../../hooks/useSettings";
+import { liveVoiceController } from "../../liveVoice/realtimeClient";
 import { runEnvironmentSpeech } from "../../speech/runEnvironmentSpeech";
 import {
+  getCustomModelOptionsByInstance,
   getTextGenerationModelOptionsByInstance,
   resolveAppModelSelectionState,
 } from "../../modelSelection";
+import { deriveProviderInstanceEntries } from "../../providerInstances";
 import { useTextGenerationTargets } from "../../textGenerators";
 import { useEnvironmentProviders, useEnvironments } from "../../state/environments";
 import { useEnvironmentScope } from "../../state/session";
@@ -133,6 +157,7 @@ import { toastManager } from "../ui/toast";
 import { MicrophoneOrderList } from "./MicrophoneOrderList";
 import { MicrophoneTest } from "./MicrophoneTest";
 import { CloudVoiceConfiguration } from "./CloudVoiceConfiguration";
+import { GoogleRealtimeKeyDialog } from "./GoogleRealtimeKeyDialog";
 import { ModelBenchmarks, orderSpeechLanguages } from "./SpeechModelComparison";
 import { languageLabel, SpeechLanguageSelect } from "./SpeechLanguageSelect";
 import { filterSpeechModels, type SpeechModelSort } from "./speechModelBrowser";
@@ -149,6 +174,187 @@ import { useOptionalSettingsScope, useSettingsScope } from "./SettingsScopeConte
 import { useScopedModelDisabledReason } from "./useScopedModelAvailability";
 import { useScopedSettings, useUpdateScopedSettings } from "./useScopedSettings";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
+
+const ORB_SUBAGENT_AUTO_DRIVER_ORDER: ReadonlyArray<string> = [
+  "claudeAgent",
+  "codex",
+  "antigravity",
+  "cursor",
+  "opencode",
+  "pi",
+  "grok",
+  "kiro",
+  "muse",
+];
+
+function resolveAutoOrbSubagentSelection(
+  providers: ReadonlyArray<ServerProvider>,
+): ModelSelection | null {
+  const available = providers.filter(
+    (p) => p.enabled && isProviderAvailable(p) && p.driver !== "replay",
+  );
+  if (available.length === 0) return null;
+  const ordered = [...available].toSorted((a, b) => {
+    const rankA = ORB_SUBAGENT_AUTO_DRIVER_ORDER.indexOf(a.driver);
+    const rankB = ORB_SUBAGENT_AUTO_DRIVER_ORDER.indexOf(b.driver);
+    return (rankA === -1 ? 999 : rankA) - (rankB === -1 ? 999 : rankB);
+  });
+  const chosen = ordered[0]!;
+  const preferredModel =
+    (chosen.driver === "claudeAgent"
+      ? chosen.models.find((m) => /sonnet/i.test(m.slug))?.slug
+      : undefined) ??
+    DEFAULT_MODEL_BY_PROVIDER[ProviderDriverKind.make(chosen.driver)] ??
+    chosen.models.find((m) => !/haiku|mini|nano|flash-lite/i.test(m.slug))?.slug ??
+    chosen.models[0]?.slug ??
+    "default";
+  return { instanceId: chosen.instanceId, model: preferredModel };
+}
+
+function OrbSubagentHarnessRow({
+  environmentId,
+  value,
+}: {
+  readonly environmentId: EnvironmentId | null;
+  readonly value: ModelSelection | null;
+}) {
+  const gt = useGT();
+  const scopedSettings = useScopedSettings();
+  const providersByEnv = useEnvironmentProviders();
+  const providers =
+    (environmentId ? providersByEnv.get(environmentId) : undefined) ?? EMPTY_SERVER_PROVIDERS;
+  const agentProviders = providers.filter((p) => p.driver !== "replay");
+  const instanceEntries = deriveProviderInstanceEntries(agentProviders);
+  const autoSelection = resolveAutoOrbSubagentSelection(agentProviders);
+  const effectiveSelection = value ?? autoSelection;
+  const activeEntry = effectiveSelection
+    ? instanceEntries.find((e) => e.instanceId === effectiveSelection.instanceId)
+    : undefined;
+  const explicitSelectionUnavailable = value !== null && !activeEntry;
+  const pickerSelection = activeEntry ? effectiveSelection : autoSelection;
+  const pickerEntry = pickerSelection
+    ? instanceEntries.find((e) => e.instanceId === pickerSelection.instanceId)
+    : undefined;
+  const modelOptionsByInstance = getCustomModelOptionsByInstance(
+    scopedSettings,
+    agentProviders,
+    pickerSelection?.instanceId ?? null,
+    pickerSelection?.model ?? null,
+  );
+
+  return (
+    <SettingsRow
+      title={gt("Subagent harness & model")}
+      description={
+        explicitSelectionUnavailable
+          ? gt(
+              "Selected mini-orb harness ({instanceId}) is currently unavailable. Switch to Auto or choose another available harness.",
+              { instanceId: value.instanceId },
+            )
+          : value === null
+            ? gt(
+                "Auto (defaults to Claude if available, otherwise another available coding agent). Runs Orb's diagrams, drawings, synth, and extended thinking as mini-orbs in an internal Orb directory.",
+              )
+            : gt(
+                "Coding agent harness and model used for Orb's internal mini-orb subagents (diagrams, drawings, synth, and deep thinking).",
+              )
+      }
+      control={
+        pickerSelection && pickerEntry ? (
+          <div className="flex min-w-0 flex-wrap items-center gap-2 @min-[32rem]/settings-row:justify-end">
+            <ProviderModelPicker
+              environmentId={environmentId}
+              activeInstanceId={pickerSelection.instanceId}
+              model={pickerSelection.model}
+              lockedProvider={null}
+              instanceEntries={instanceEntries}
+              modelOptionsByInstance={modelOptionsByInstance}
+              triggerClassName={SETTINGS_PICKER_TRIGGER_CLASSNAME}
+              onInstanceModelChange={(instanceId, model) => {
+                const next = pickModelSelection(pickerSelection, instanceId, model);
+                liveVoiceController.setSubagentModelSelection(next);
+                void updateClientSettings({ liveVoiceSubagentModelSelection: next });
+              }}
+            />
+            {value !== null ? (
+              <Button
+                type="button"
+                size="xs"
+                variant="ghost"
+                onClick={() => {
+                  liveVoiceController.setSubagentModelSelection(null);
+                  void updateClientSettings({ liveVoiceSubagentModelSelection: null });
+                }}
+              >
+                <T>Auto</T>
+              </Button>
+            ) : (
+              <Badge variant="outline">
+                <T>Auto</T>
+              </Badge>
+            )}
+          </div>
+        ) : value !== null ? (
+          <div className="flex min-w-0 flex-wrap items-center gap-2 @min-[32rem]/settings-row:justify-end">
+            <span className="text-sm text-muted-foreground">
+              <T>Unavailable</T>
+            </span>
+            <Button
+              type="button"
+              size="xs"
+              variant="ghost"
+              onClick={() => {
+                liveVoiceController.setSubagentModelSelection(null);
+                void updateClientSettings({ liveVoiceSubagentModelSelection: null });
+              }}
+            >
+              <T>Auto</T>
+            </Button>
+          </div>
+        ) : (
+          <span className="text-sm text-muted-foreground">
+            <T>No coding agent harness available.</T>
+          </span>
+        )
+      }
+    />
+  );
+}
+
+function OrbSpeechRateSelect({ value }: { readonly value: number | undefined }) {
+  const gt = useGT();
+  const currentRate = clampRealtimeVoiceSpeechRate(value ?? DEFAULT_REALTIME_VOICE_SPEECH_RATE);
+  const rateOptions = REALTIME_VOICE_SPEECH_RATE_PRESETS.some((preset) => preset === currentRate)
+    ? [...REALTIME_VOICE_SPEECH_RATE_PRESETS]
+    : [...REALTIME_VOICE_SPEECH_RATE_PRESETS, currentRate].toSorted((a, b) => a - b);
+  const formatRateLabel = (rate: number) =>
+    rate === 1
+      ? gt("{rate}× (Normal)", { rate: String(rate) })
+      : gt("{rate}×", { rate: String(rate) });
+  return (
+    <Select
+      value={String(currentRate)}
+      onValueChange={(nextValue) => {
+        if (!nextValue) return;
+        const parsed = Number(nextValue);
+        if (!Number.isFinite(parsed)) return;
+        const applied = liveVoiceController.setSpeechRate(parsed);
+        void updateClientSettings({ liveVoiceSpeechRate: applied });
+      }}
+    >
+      <SelectTrigger size="sm" aria-label={gt("Orb speaking speed")}>
+        <SelectValue>{formatRateLabel(currentRate)}</SelectValue>
+      </SelectTrigger>
+      <SelectPopup align="end" alignItemWithTrigger={false}>
+        {rateOptions.map((rate) => (
+          <SelectItem key={rate} value={String(rate)}>
+            {formatRateLabel(rate)}
+          </SelectItem>
+        ))}
+      </SelectPopup>
+    </Select>
+  );
+}
 
 const OFF = "off";
 const DEVICE = "device";
@@ -1361,6 +1567,7 @@ export function VoiceSettingsPanel() {
     provider: CloudSpeechProvider;
     environmentId: EnvironmentId;
   } | null>(null);
+  const [googleRealtimeKeyEnvId, setGoogleRealtimeKeyEnvId] = useState<EnvironmentId | null>(null);
   const { environments } = useEnvironments();
   const [microphones, setMicrophones] = useState<BrowserMicrophone[]>([]);
   const prepared = destination.cloudProvider ? null : destination.prepared;
@@ -1524,6 +1731,232 @@ export function VoiceSettingsPanel() {
             </Select>
           }
         />
+      </SettingsSection>
+
+      <SettingsSection id="live-voice" title={gt("Orb")}>
+        <SettingsRow
+          title={gt("Show Orb")}
+          description={gt(
+            "Show Orb for real-time voice sessions, spatial pointing, diagrams, and direct workspace actions.",
+          )}
+          control={
+            <Switch
+              aria-label={gt("Show Orb")}
+              checked={settings.liveVoiceOrbVisible}
+              onCheckedChange={(checked) => {
+                if (!checked) {
+                  liveVoiceController.stop();
+                }
+                void updateClientSettings({ liveVoiceOrbVisible: checked });
+              }}
+            />
+          }
+        />
+        {typeof window !== "undefined" && Boolean(window.desktopBridge?.liveVoiceOrb) ? (
+          <SettingsRow
+            title={gt("Float on desktop")}
+            description={gt(
+              "Let Orb float freely outside the window across your desktop and apps.",
+            )}
+            control={
+              <Switch
+                aria-label={gt("Float on desktop")}
+                checked={settings.liveVoiceDesktopFloat}
+                onCheckedChange={(checked) =>
+                  void updateClientSettings({ liveVoiceDesktopFloat: checked })
+                }
+              />
+            }
+          />
+        ) : null}
+        <SettingsRow
+          title={gt("Provider")}
+          description={gt("Choose between OpenAI Realtime (WebRTC) and Google Gemini Live.")}
+          control={
+            <Select
+              value={settings.liveVoiceProvider ?? DEFAULT_REALTIME_VOICE_PROVIDER}
+              onValueChange={(value) => {
+                if (!value) return;
+                const nextProvider = value as RealtimeVoiceProvider;
+                void updateClientSettings({
+                  liveVoiceProvider: nextProvider,
+                  liveVoiceModel: normalizeRealtimeVoiceModel(
+                    nextProvider,
+                    settings.liveVoiceModel,
+                  ),
+                  liveVoiceVoice: normalizeRealtimeVoiceName(nextProvider, settings.liveVoiceVoice),
+                });
+              }}
+            >
+              <SelectTrigger size="sm" aria-label={gt("Orb provider")}>
+                <SelectValue>
+                  {
+                    REALTIME_VOICE_PROVIDER_LABELS[
+                      settings.liveVoiceProvider ?? DEFAULT_REALTIME_VOICE_PROVIDER
+                    ]
+                  }
+                </SelectValue>
+              </SelectTrigger>
+              <SelectPopup align="end" alignItemWithTrigger={false}>
+                {REALTIME_VOICE_PROVIDERS.map((providerId) => (
+                  <SelectItem key={providerId} value={providerId}>
+                    {REALTIME_VOICE_PROVIDER_LABELS[providerId]}
+                  </SelectItem>
+                ))}
+              </SelectPopup>
+            </Select>
+          }
+        />
+        <SettingsRow
+          title={gt("Realtime model")}
+          description={gt("Model used for Orb.")}
+          control={
+            <Select
+              value={normalizeRealtimeVoiceModel(
+                settings.liveVoiceProvider ?? DEFAULT_REALTIME_VOICE_PROVIDER,
+                settings.liveVoiceModel ?? DEFAULT_REALTIME_VOICE_MODEL,
+              )}
+              onValueChange={(value) => {
+                if (value) {
+                  void updateClientSettings({ liveVoiceModel: value as RealtimeVoiceModel });
+                }
+              }}
+            >
+              <SelectTrigger size="sm" aria-label={gt("Realtime model")}>
+                <SelectValue>
+                  {
+                    REALTIME_VOICE_MODEL_LABELS[
+                      normalizeRealtimeVoiceModel(
+                        settings.liveVoiceProvider ?? DEFAULT_REALTIME_VOICE_PROVIDER,
+                        settings.liveVoiceModel ?? DEFAULT_REALTIME_VOICE_MODEL,
+                      )
+                    ]
+                  }
+                </SelectValue>
+              </SelectTrigger>
+              <SelectPopup align="end" alignItemWithTrigger={false}>
+                {realtimeVoiceModelsForProvider(
+                  settings.liveVoiceProvider ?? DEFAULT_REALTIME_VOICE_PROVIDER,
+                ).map((modelId) => (
+                  <SelectItem key={modelId} value={modelId}>
+                    {REALTIME_VOICE_MODEL_LABELS[modelId]}
+                  </SelectItem>
+                ))}
+              </SelectPopup>
+            </Select>
+          }
+        />
+        <SettingsRow
+          title={gt("Voice")}
+          description={gt("Spoken voice for Orb.")}
+          control={
+            <Select
+              value={normalizeRealtimeVoiceName(
+                settings.liveVoiceProvider ?? DEFAULT_REALTIME_VOICE_PROVIDER,
+                settings.liveVoiceVoice ?? DEFAULT_REALTIME_VOICE_NAME,
+              )}
+              onValueChange={(value) => {
+                if (value) {
+                  const nextVoice = value as RealtimeVoiceName;
+                  void updateClientSettings({ liveVoiceVoice: nextVoice });
+                  liveVoiceController.switchVoice(nextVoice);
+                }
+              }}
+            >
+              <SelectTrigger size="sm" aria-label={gt("Orb voice")}>
+                <SelectValue>
+                  {
+                    REALTIME_VOICE_NAME_LABELS[
+                      normalizeRealtimeVoiceName(
+                        settings.liveVoiceProvider ?? DEFAULT_REALTIME_VOICE_PROVIDER,
+                        settings.liveVoiceVoice ?? DEFAULT_REALTIME_VOICE_NAME,
+                      )
+                    ]
+                  }
+                </SelectValue>
+              </SelectTrigger>
+              <SelectPopup align="end" alignItemWithTrigger={false}>
+                {realtimeVoiceNamesForProvider(
+                  settings.liveVoiceProvider ?? DEFAULT_REALTIME_VOICE_PROVIDER,
+                ).map((voiceName) => (
+                  <SelectItem key={voiceName} value={voiceName}>
+                    {REALTIME_VOICE_NAME_LABELS[voiceName]}
+                  </SelectItem>
+                ))}
+              </SelectPopup>
+            </Select>
+          }
+        />
+        <SettingsRow
+          title={gt("Speaking speed")}
+          description={gt("How fast Orb speaks. You can also ask Orb to speed up or slow down.")}
+          control={<OrbSpeechRateSelect value={settings.liveVoiceSpeechRate} />}
+        />
+        <OrbSubagentHarnessRow
+          environmentId={(chosenEnvironment ?? environments[0])?.environmentId ?? null}
+          value={settings.liveVoiceSubagentModelSelection ?? null}
+        />
+        {environments[0] ? (
+          (settings.liveVoiceProvider ?? DEFAULT_REALTIME_VOICE_PROVIDER) === "google" ? (
+            <SettingsRow
+              title={gt("Google AI API key")}
+              description={gt(
+                "Gemini API key from Google AI Studio (AIza…). Stored encrypted on your environment.",
+              )}
+              control={
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() =>
+                    setGoogleRealtimeKeyEnvId((chosenEnvironment ?? environments[0])!.environmentId)
+                  }
+                >
+                  <KeyRoundIcon aria-hidden className="size-3.5" />
+                  <span>
+                    <T>Configure Google AI key</T>
+                  </span>
+                </Button>
+              }
+            />
+          ) : (
+            <SettingsRow
+              title={gt("OpenAI API key")}
+              description={gt("Orb reuses the OpenAI API key stored securely on your environment.")}
+              control={
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() =>
+                    setPendingCloud({
+                      provider: "openai",
+                      environmentId: (chosenEnvironment ?? environments[0])!.environmentId,
+                    })
+                  }
+                >
+                  <KeyRoundIcon aria-hidden className="size-3.5" />
+                  <span>
+                    <T>Configure OpenAI key</T>
+                  </span>
+                </Button>
+              }
+            />
+          )
+        ) : null}
+        {googleRealtimeKeyEnvId
+          ? (() => {
+              const targetEnv = environments.find(
+                (env) => env.environmentId === googleRealtimeKeyEnvId,
+              );
+              return targetEnv ? (
+                <GoogleRealtimeKeyDialog
+                  environment={targetEnv}
+                  close={() => setGoogleRealtimeKeyEnvId(null)}
+                />
+              ) : null;
+            })()
+          : null}
       </SettingsSection>
 
       <SettingsSection id="voice-transcription" title={gt("Transcription")}>

@@ -26,6 +26,7 @@ type SecretUseSettings = Pick<
   | "easDeviceHosts"
   | "simlockDeviceHosts"
   | "cloudSpeechCredentials"
+  | "realtimeVoiceCredentials"
 >;
 
 interface SecretProviderUse {
@@ -126,5 +127,14 @@ export function secretProviderUses(
           ]
         : [];
     }),
+    ...(isSecretReference(settings.realtimeVoiceCredentials?.google) &&
+    settings.realtimeVoiceCredentials.google.provider === providerId
+      ? [
+          {
+            id: "realtimeVoice:google",
+            label: resolve(msg("Orb · Google AI")),
+          },
+        ]
+      : []),
   ];
 }

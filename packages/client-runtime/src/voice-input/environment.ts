@@ -7,6 +7,14 @@ import type {
   CloudSpeechModelId,
   CloudSpeechProvider,
   EnvironmentSpeechModelDownload,
+  OrbClientToolResponseRequest,
+  OrbSubagentCancelRequest,
+  OrbSubagentPollRequest,
+  OrbSubagentStartRequest,
+  RealtimeVoiceConversationAppendRequest,
+  RealtimeVoiceLogEventRequest,
+  RealtimeVoiceSessionRequest,
+  RealtimeVoiceToolRequest,
   SettingsSecretValue,
   SpeechAcceleration,
   SpeechModelUnloadTimeout,
@@ -26,14 +34,14 @@ import { VoiceTranscriptionError } from "./transcription.ts";
 
 const INFERENCE_OR_DOWNLOAD_TIMEOUT_MS = 30 * 60_000;
 const isCloudSpeechError = Schema.is(CloudSpeechError);
-type EnvironmentApiClient<G extends "voice" | "auth"> = Effect.Success<
+type EnvironmentApiClient<G extends "voice" | "realtimeVoice" | "auth"> = Effect.Success<
   ReturnType<typeof makeEnvironmentHttpApiGroupClient<G>>
 >;
 
 const request = Effect.fn("clientRuntime.voiceInput.environmentRequest")(function* <
   A,
   E,
-  G extends "voice" | "auth",
+  G extends "voice" | "realtimeVoice" | "auth",
 >(input: {
   readonly group: G;
   readonly prepared: PreparedConnection;
@@ -330,4 +338,141 @@ export const removeEnvironmentSpeechModel = (prepared: PreparedConnection, model
     method: "POST",
     path: (urls) => urls.removeModel(),
     run: ({ client, headers }) => client.removeModel({ headers, payload: { modelId } }),
+  });
+
+export const setGoogleRealtimeVoiceKey = (
+  prepared: PreparedConnection,
+  key: SettingsSecretValue | null,
+) =>
+  request({
+    group: "realtimeVoice",
+    prepared,
+    method: "POST",
+    path: (urls) => urls.setGoogleKey(),
+    run: ({ client, headers }) =>
+      client.setGoogleKey({
+        headers,
+        payload: { key: typeof key === "string" ? Redacted.make(key) : key },
+      }),
+  });
+
+export const createRealtimeVoiceSession = (
+  prepared: PreparedConnection,
+  payload: RealtimeVoiceSessionRequest,
+) =>
+  request({
+    group: "realtimeVoice",
+    prepared,
+    method: "POST",
+    timeoutMs: 30_000,
+    path: (urls) => urls.createSession(),
+    run: ({ client, headers }) => client.createSession({ headers, payload }),
+  });
+
+export const executeRealtimeVoiceTool = (
+  prepared: PreparedConnection,
+  payload: RealtimeVoiceToolRequest,
+) =>
+  request({
+    group: "realtimeVoice",
+    prepared,
+    method: "POST",
+    timeoutMs: 60_000,
+    path: (urls) => urls.executeTool(),
+    run: ({ client, headers }) => client.executeTool({ headers, payload }),
+  });
+
+export const logRealtimeVoiceEvent = (
+  prepared: PreparedConnection,
+  payload: RealtimeVoiceLogEventRequest,
+) =>
+  request({
+    group: "realtimeVoice",
+    prepared,
+    method: "POST",
+    timeoutMs: 5_000,
+    path: (urls) => urls.logEvent(),
+    run: ({ client, headers }) => client.logEvent({ headers, payload }),
+  });
+
+export const getRealtimeVoiceConversation = (prepared: PreparedConnection) =>
+  request({
+    group: "realtimeVoice",
+    prepared,
+    method: "GET",
+    timeoutMs: 10_000,
+    path: (urls) => urls.getConversation(),
+    run: ({ client, headers }) => client.getConversation({ headers }),
+  });
+
+export const appendRealtimeVoiceConversation = (
+  prepared: PreparedConnection,
+  payload: RealtimeVoiceConversationAppendRequest,
+) =>
+  request({
+    group: "realtimeVoice",
+    prepared,
+    method: "POST",
+    timeoutMs: 10_000,
+    path: (urls) => urls.appendConversation(),
+    run: ({ client, headers }) => client.appendConversation({ headers, payload }),
+  });
+
+export const startOrbSubagent = (prepared: PreparedConnection, payload: OrbSubagentStartRequest) =>
+  request({
+    group: "realtimeVoice",
+    prepared,
+    method: "POST",
+    timeoutMs: 30_000,
+    path: (urls) => urls.startSubagent(),
+    run: ({ client, headers }) => client.startSubagent({ headers, payload }),
+  });
+
+export const cancelOrbSubagent = (
+  prepared: PreparedConnection,
+  payload: OrbSubagentCancelRequest = {},
+) =>
+  request({
+    group: "realtimeVoice",
+    prepared,
+    method: "POST",
+    timeoutMs: 10_000,
+    path: (urls) => urls.cancelSubagent(),
+    run: ({ client, headers }) => client.cancelSubagent({ headers, payload }),
+  });
+
+export const getOrbSubagentStatus = (prepared: PreparedConnection) =>
+  request({
+    group: "realtimeVoice",
+    prepared,
+    method: "GET",
+    timeoutMs: 10_000,
+    path: (urls) => urls.getSubagentStatus(),
+    run: ({ client, headers }) => client.getSubagentStatus({ headers }),
+  });
+
+export const pollOrbSubagentEvents = (
+  prepared: PreparedConnection,
+  payload: OrbSubagentPollRequest,
+) =>
+  request({
+    group: "realtimeVoice",
+    prepared,
+    method: "POST",
+    timeoutMs: Math.max(10_000, (payload.waitMs ?? 20_000) + 10_000),
+    path: (urls) => urls.pollSubagentEvents(),
+    run: ({ client, headers }) => client.pollSubagentEvents({ headers, payload }),
+  });
+
+export const respondOrbClientTool = (
+  prepared: PreparedConnection,
+  payload: OrbClientToolResponseRequest,
+) =>
+  request({
+    group: "realtimeVoice",
+    prepared,
+    method: "POST",
+    timeoutMs: 15_000,
+    path: (urls) => urls.respondClientTool(),
+    run: ({ client, headers }) => client.respondClientTool({ headers, payload }),
   });

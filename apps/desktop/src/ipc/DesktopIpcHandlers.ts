@@ -7,6 +7,12 @@ import {
   appleSpeechPrepare,
   appleSpeechTranscribe,
 } from "./methods/appleSpeech.ts";
+import {
+  expressLiveVoiceOrb,
+  installLiveVoiceOrbOverlayListeners,
+  moveLiveVoiceOrb,
+  syncLiveVoiceOrbState,
+} from "./methods/liveVoiceOrb.ts";
 import * as DesktopIpc from "./DesktopIpc.ts";
 import { installNotificationBadge } from "./methods/notificationBadge.ts";
 import { getClientSettings, setClientSettings } from "./methods/clientSettings.ts";
@@ -173,6 +179,10 @@ export const installDesktopIpcHandlers = Effect.fn("desktop.ipc.installHandlers"
   yield* ipc.handle(appleSpeechAvailable);
   yield* ipc.handle(appleSpeechPrepare);
   yield* ipc.handle(appleSpeechTranscribe);
+  yield* ipc.handle(syncLiveVoiceOrbState);
+  yield* ipc.handle(moveLiveVoiceOrb);
+  yield* ipc.handle(expressLiveVoiceOrb);
+  yield* installLiveVoiceOrbOverlayListeners();
   yield* ipc.handle(pasteAsText);
   yield* ipc.handle(revealWindow);
   yield* ipc.handle(syncHtmlFullscreen);

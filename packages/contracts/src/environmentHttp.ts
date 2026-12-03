@@ -71,6 +71,25 @@ import {
   EnvironmentSpeechStatus,
   EnvironmentSpeechTranscriptionResult,
 } from "./speech.ts";
+import {
+  OrbClientToolResponseRequest,
+  OrbSubagentCancelRequest,
+  OrbSubagentCancelResult,
+  OrbSubagentPollRequest,
+  OrbSubagentPollResponse,
+  OrbSubagentStartRequest,
+  OrbSubagentStartResult,
+  OrbSubagentStatusResult,
+  RealtimeVoiceConversationAppendRequest,
+  RealtimeVoiceConversationSnapshot,
+  RealtimeVoiceError,
+  RealtimeVoiceKeys,
+  RealtimeVoiceLogEventRequest,
+  RealtimeVoiceSessionRequest,
+  RealtimeVoiceSessionResult,
+  RealtimeVoiceToolRequest,
+  RealtimeVoiceToolResult,
+} from "./realtimeVoice.ts";
 import { PeerLinkClientPairingCredential, PeerLinkClientPairingRequest } from "./peerLink.ts";
 import { SecretReference } from "./secretReference.ts";
 import {
@@ -993,6 +1012,117 @@ export class EnvironmentVoiceHttpApi extends HttpApiGroup.make("voice")
     }).middleware(EnvironmentAuthenticatedAuth),
   ) {}
 
+export class EnvironmentRealtimeVoiceHttpApi extends HttpApiGroup.make("realtimeVoice")
+  .add(
+    HttpApiEndpoint.get("keys", "/api/voice/realtime/keys", {
+      headers: OptionalBearerHeaders,
+      success: RealtimeVoiceKeys,
+      error: EnvironmentScopedOperationErrors,
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.post("setGoogleKey", "/api/voice/realtime/google/key", {
+      headers: OptionalBearerHeaders,
+      payload: Schema.Struct({
+        key: Schema.NullOr(
+          Schema.Union([Schema.RedactedFromValue(CloudSpeechApiKey), SecretReference]),
+        ),
+      }),
+      success: HttpApiSchema.NoContent,
+      error: EnvironmentScopedOperationErrors,
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.post("createSession", "/api/voice/realtime/session", {
+      headers: OptionalBearerHeaders,
+      payload: RealtimeVoiceSessionRequest,
+      success: RealtimeVoiceSessionResult,
+      error: [
+        ...EnvironmentScopedOperationErrors,
+        EnvironmentRequestInvalidError,
+        RealtimeVoiceError,
+      ],
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.post("executeTool", "/api/voice/realtime/tool", {
+      headers: OptionalBearerHeaders,
+      payload: RealtimeVoiceToolRequest,
+      success: RealtimeVoiceToolResult,
+      error: [
+        ...EnvironmentScopedOperationErrors,
+        EnvironmentRequestInvalidError,
+        RealtimeVoiceError,
+      ],
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.post("logEvent", "/api/voice/realtime/log", {
+      headers: OptionalBearerHeaders,
+      payload: RealtimeVoiceLogEventRequest,
+      success: HttpApiSchema.NoContent,
+      error: EnvironmentScopedOperationErrors,
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.get("getConversation", "/api/voice/realtime/conversation", {
+      headers: OptionalBearerHeaders,
+      success: RealtimeVoiceConversationSnapshot,
+      error: EnvironmentScopedOperationErrors,
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.post("appendConversation", "/api/voice/realtime/conversation", {
+      headers: OptionalBearerHeaders,
+      payload: RealtimeVoiceConversationAppendRequest,
+      success: HttpApiSchema.NoContent,
+      error: EnvironmentScopedOperationErrors,
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.post("startSubagent", "/api/voice/realtime/subagents/start", {
+      headers: OptionalBearerHeaders,
+      payload: OrbSubagentStartRequest,
+      success: OrbSubagentStartResult,
+      error: [
+        ...EnvironmentScopedOperationErrors,
+        EnvironmentRequestInvalidError,
+        RealtimeVoiceError,
+      ],
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.post("cancelSubagent", "/api/voice/realtime/subagents/cancel", {
+      headers: OptionalBearerHeaders,
+      payload: OrbSubagentCancelRequest,
+      success: OrbSubagentCancelResult,
+      error: EnvironmentScopedOperationErrors,
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.get("getSubagentStatus", "/api/voice/realtime/subagents/status", {
+      headers: OptionalBearerHeaders,
+      success: OrbSubagentStatusResult,
+      error: EnvironmentScopedOperationErrors,
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.post("pollSubagentEvents", "/api/voice/realtime/subagents/poll", {
+      headers: OptionalBearerHeaders,
+      payload: OrbSubagentPollRequest,
+      success: OrbSubagentPollResponse,
+      error: EnvironmentScopedOperationErrors,
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.post("respondClientTool", "/api/voice/realtime/subagents/client-tool-result", {
+      headers: OptionalBearerHeaders,
+      payload: OrbClientToolResponseRequest,
+      success: HttpApiSchema.NoContent,
+      error: EnvironmentScopedOperationErrors,
+    }).middleware(EnvironmentAuthenticatedAuth),
+  ) {}
+
 class EnvironmentConnectHttpApi extends HttpApiGroup.make("connect")
   .add(
     HttpApiEndpoint.post("linkProof", "/api/connect/link-proof", {
@@ -1108,6 +1238,7 @@ export class EnvironmentHttpApi extends HttpApi.make("environment")
   .add(EnvironmentPullRequestsHttpApi)
   .add(EnvironmentProjectsHttpApi)
   .add(EnvironmentVoiceHttpApi)
+  .add(EnvironmentRealtimeVoiceHttpApi)
   .add(EnvironmentConnectHttpApi)
   .add(EnvironmentWebhooksHttpApi)
   .add(EnvironmentPeerLinkHttpApi) {}
