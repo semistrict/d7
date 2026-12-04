@@ -1078,6 +1078,8 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
     const environmentId = client.overrideEnvironmentId ?? envObj.environmentId;
     return {
       ...config,
+      // Always stamp fresh edge wall-clock time so cached configs never skew client timers.
+      serverTime: new Date().toISOString(),
       environment: {
         ...envObj,
         environmentId,
@@ -4229,7 +4231,8 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
               }
             } catch {}
           }
-          return cached;
+          const piProvider = await buildDurablePiServerProvider({});
+          return mergeDurablePiProviderIntoServerConfig(cached, piProvider);
         } catch {
           // fall through to rebuild at the edge
         }
@@ -4282,7 +4285,8 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
             }
           } catch {}
         }
-        return cached;
+        const piProvider = await buildDurablePiServerProvider({});
+        return mergeDurablePiProviderIntoServerConfig(cached, piProvider);
       } catch {
         // fall through to re-fetch
       }
@@ -5363,7 +5367,9 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
       ) {
         try {
           const cached = JSON.parse(meta.cached_server_config_json) as Record<string, unknown>;
-          sendRpcSuccess(client, id, { providers: cached.providers ?? [] });
+          const piProvider = await buildDurablePiServerProvider({});
+          const merged = mergeDurablePiProviderIntoServerConfig(cached, piProvider);
+          sendRpcSuccess(client, id, { providers: merged.providers ?? [] });
           return;
         } catch {
           // fall through to live probe
@@ -5379,7 +5385,11 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
       const meta = this.readMeta();
       if (meta.cached_settings_json) {
         try {
-          sendRpcSuccess(client, id, JSON.parse(meta.cached_settings_json));
+          sendRpcSuccess(
+            client,
+            id,
+            ensureDurablePiEnabledInSettingsRecord(JSON.parse(meta.cached_settings_json)),
+          );
           return;
         } catch {
           // fall through

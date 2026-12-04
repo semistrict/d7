@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vite-plus/test";
 import {
+  latestProviderTurnForAttempt,
   OrchestrationV2ThreadProjection,
   OrchestrationV2ThreadShell,
   ProviderInstanceId,
@@ -190,6 +191,8 @@ describe("durable-pi hybrid bash routing", () => {
     );
     expect(isExcludedSyncPath("node_modules/pkg/index.js")).toBe(true);
     expect(isExcludedSyncPath("apps/web/dist/main.js")).toBe(true);
+    expect(isExcludedSyncPath("build/go/current/bin/go")).toBe(true);
+    expect(isExcludedSyncPath("vendor/github.com/pkg/errors/errors.go")).toBe(true);
     expect(isExcludedSyncPath("src/index.ts")).toBe(false);
   });
 
@@ -373,8 +376,26 @@ describe("durable-pi protocol translation", () => {
     const decodedShell = decodeShell(built.encodedShell);
 
     expect(decodedProjection.thread.id).toBe("thr_pi_1");
+    expect(decodedProjection.thread.activeProviderThreadId).toBe("pthread_thr_pi_1");
     expect(decodedProjection.runs).toHaveLength(1);
-    expect(decodedProjection.runs[0]!.status).toBe("running");
+    const activeRun = decodedProjection.runs[0]!;
+    expect(activeRun.status).toBe("running");
+    expect(activeRun.activeAttemptId).toBe("att_thr_pi_1_1");
+    expect(activeRun.providerThreadId).toBe("pthread_thr_pi_1");
+    expect(decodedProjection.providerSessions).toHaveLength(1);
+    expect(decodedProjection.providerSessions[0]!.status).toBe("running");
+    expect(decodedProjection.providerSessions[0]!.driver).toBe("pi");
+    expect(decodedProjection.providerThreads).toHaveLength(1);
+    expect(decodedProjection.providerThreads[0]!.status).toBe("active");
+    expect(decodedProjection.attempts).toHaveLength(1);
+    expect(decodedProjection.attempts[0]!.status).toBe("running");
+    expect(decodedProjection.providerTurns).toHaveLength(1);
+    const activeTurn = latestProviderTurnForAttempt(
+      decodedProjection.providerTurns,
+      activeRun.activeAttemptId,
+    );
+    // Ensures client-runtime's summarizeThreadRun never falls back to "Starting Pi" while running.
+    expect(activeTurn?.status).toBe("running");
 
     const itemTypes = decodedProjection.turnItems.map((i) => i.type);
     expect(itemTypes).toContain("user_message");
@@ -385,7 +406,20 @@ describe("durable-pi protocol translation", () => {
     expect(itemTypes).toContain("assistant_message");
 
     expect(decodedShell.status).toBe("running");
+    expect(decodedShell.activeProviderThreadId).toBe("pthread_thr_pi_1");
     expect(decodedShell.latestVisibleMessage?.text).toContain("Tests passed");
+
+    // Settled/idle projections report a ready session and completed turn
+    const settled = buildDurablePiProjectionAndShell({
+      meta: baseMeta,
+      entries,
+      live: null,
+    });
+    const decodedSettled = decodeProjection(settled.encodedProjection);
+    expect(decodedSettled.providerSessions[0]!.status).toBe("ready");
+    expect(decodedSettled.providerThreads[0]!.status).toBe("idle");
+    expect(decodedSettled.runs[0]!.status).toBe("completed");
+    expect(decodedSettled.providerTurns[0]!.status).toBe("completed");
 
     const fakeView = {
       docs: { "pi.live": live },

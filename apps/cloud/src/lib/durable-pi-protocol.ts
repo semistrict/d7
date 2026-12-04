@@ -15,14 +15,24 @@ import {
   OrchestrationV2ThreadProjection,
   OrchestrationV2ThreadShell,
   ProjectId,
+  ProviderDriverKind,
   ProviderInstanceId,
+  ProviderSessionId,
+  ProviderThreadId,
+  ProviderTurnId,
+  RunAttemptId,
   RunId,
   ThreadId,
   TurnItemId,
   type OrchestrationV2AppThread,
   type OrchestrationV2ConversationMessage,
   type OrchestrationV2ProjectedTurnItem,
+  type OrchestrationV2ProviderCapabilities,
+  type OrchestrationV2ProviderSession,
+  type OrchestrationV2ProviderThread,
+  type OrchestrationV2ProviderTurn,
   type OrchestrationV2Run,
+  type OrchestrationV2RunAttempt,
   type OrchestrationV2TurnItem,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
@@ -46,6 +56,7 @@ export interface DurablePiThreadMeta {
   readonly interactionMode: "default" | "plan";
   readonly branch: string | null;
   readonly worktreePath: string | null;
+  readonly workspaceDir?: string | null;
   readonly createdAt: number;
   readonly updatedAt: number;
   readonly archivedAt: number | null;
@@ -122,11 +133,107 @@ function extractAssistantParts(msg: AssistantMessage): {
   };
 }
 
+const DURABLE_PI_PROVIDER_CAPABILITIES: OrchestrationV2ProviderCapabilities = {
+  sessions: {
+    supportsMultipleProviderThreadsPerSession: false,
+    supportsModelSwitchInSession: true,
+    supportsProviderSwitchingViaHandoff: false,
+    supportsRuntimeModeSwitchInSession: true,
+    pendingRequestsSurviveRestart: false,
+  },
+  threads: {
+    canCreateEmptyThread: true,
+    canReadThreadSnapshot: true,
+    canRollbackThread: false,
+    canForkThread: false,
+    canForkFromTurn: false,
+    canForkFromSubagentThread: false,
+    exposesNativeThreadId: false,
+  },
+  turns: {
+    exposesNativeTurnId: false,
+    emitsTurnStarted: true,
+    emitsTurnCompleted: true,
+    supportsInterrupt: true,
+    supportsActiveSteering: true,
+    supportsSteeringByInterruptRestart: false,
+    supportsQueuedMessages: true,
+    terminalStatusQuality: "strong",
+  },
+  streaming: {
+    streamsAssistantText: true,
+    streamsReasoning: true,
+    streamsToolOutput: true,
+    streamsPlanText: false,
+    emitsMessageCompleted: true,
+  },
+  tools: {
+    exposesToolItemIds: true,
+    emitsToolStarted: true,
+    emitsToolCompleted: true,
+    emitsToolOutput: true,
+    supportsMcpTools: false,
+    supportsDynamicToolCallbacks: false,
+  },
+  approvals: {
+    supportsCommandApproval: false,
+    supportsFileReadApproval: false,
+    supportsFileChangeApproval: false,
+    supportsApplyPatchApproval: false,
+    approvalsHaveNativeRequestIds: false,
+    approvalCallbacksAreLiveOnly: true,
+    approvalsCanOriginateFromSubagents: false,
+  },
+  planning: {
+    emitsPlanUpdated: false,
+    emitsTodoList: false,
+    emitsProposedPlan: false,
+    supportsStructuredQuestions: false,
+    planDeltasHaveItemIds: false,
+  },
+  subagents: {
+    supportsSubagents: false,
+    exposesSubagentThreadIds: false,
+    emitsSubagentLifecycle: false,
+    canWaitForSubagents: false,
+    canCloseSubagents: false,
+    canForkSubagentThread: false,
+  },
+  context: {
+    acceptsSystemContext: true,
+    acceptsDeveloperContext: false,
+    acceptsSyntheticUserContext: true,
+    canGenerateSummaries: false,
+    canConsumeHandoffSummaries: false,
+    supportsDeltaHandoff: false,
+    supportsFullThreadHandoff: false,
+    maxRecommendedHandoffChars: null,
+  },
+  checkpointing: {
+    appCanCheckpointFilesystem: false,
+    supportsNestedCheckpointScopes: false,
+    providerCanRollbackConversation: false,
+    providerRollbackReturnsSnapshot: false,
+    providerCanReadConversationSnapshot: false,
+  },
+  identity: {
+    nativeThreadIds: "none",
+    nativeTurnIds: "none",
+    nativeItemIds: "none",
+    nativeRequestIds: "none",
+  },
+  runtimePolicy: {
+    enforcement: "client-boundary",
+  },
+};
+
 function buildToolTurnItem(input: {
   readonly itemId: string;
   readonly threadId: ThreadId;
   readonly runId: RunId;
   readonly nodeId: NodeId;
+  readonly providerThreadId: ProviderThreadId;
+  readonly providerTurnId: ProviderTurnId;
   readonly ordinal: number;
   readonly call: ParsedToolCallBlock;
   readonly status: OrchestrationV2TurnItem["status"];
@@ -142,8 +249,8 @@ function buildToolTurnItem(input: {
     threadId: input.threadId,
     runId: input.runId,
     nodeId: input.nodeId,
-    providerThreadId: null,
-    providerTurnId: null,
+    providerThreadId: input.providerThreadId,
+    providerTurnId: input.providerTurnId,
     nativeItemRef: null,
     parentItemId: null,
     ordinal: input.ordinal,
@@ -276,20 +383,32 @@ export function buildDurablePiProjectionAndShell(input: {
     }
   }
 
+  const providerSessionId = ProviderSessionId.make(`psess_${meta.threadId}`);
+  const providerThreadId = ProviderThreadId.make(`pthread_${meta.threadId}`);
+  const providerDriver = ProviderDriverKind.make("pi");
+
   const runs: Array<OrchestrationV2Run> = [];
+  const attempts: Array<OrchestrationV2RunAttempt> = [];
+  const providerTurns: Array<OrchestrationV2ProviderTurn> = [];
   const messages: Array<OrchestrationV2ConversationMessage> = [];
   const turnItems: Array<OrchestrationV2TurnItem> = [];
 
   let currentRunId: RunId | null = null;
+  let currentProviderTurnId: ProviderTurnId | null = null;
   let currentRunOrdinal = 0;
   let currentRunIndex = -1;
   let latestUserMessageAt: DateTime.Utc | null = null;
   let latestUserAuthoredMessageAt: DateTime.Utc | null = null;
   let latestUpdatedMs = meta.updatedAt;
 
-  const ensureRun = (userMsgId: MessageId, requestedAtMs: number): RunId => {
+  const ensureRun = (
+    userMsgId: MessageId,
+    requestedAtMs: number,
+  ): { readonly runId: RunId; readonly providerTurnId: ProviderTurnId } => {
     currentRunOrdinal += 1;
     const runId = RunId.make(`run_${meta.threadId}_${currentRunOrdinal}`);
+    const attemptId = RunAttemptId.make(`att_${meta.threadId}_${currentRunOrdinal}`);
+    const providerTurnId = ProviderTurnId.make(`pturn_${meta.threadId}_${currentRunOrdinal}`);
     const rootNodeId = NodeId.make(`node_${meta.threadId}_${currentRunOrdinal}`);
     const reqUtc = toUtc(requestedAtMs);
     runs.push({
@@ -298,10 +417,10 @@ export function buildDurablePiProjectionAndShell(input: {
       ordinal: currentRunOrdinal,
       providerInstanceId,
       modelSelection,
-      providerThreadId: null,
+      providerThreadId,
       userMessageId: userMsgId,
       rootNodeId,
-      activeAttemptId: null,
+      activeAttemptId: attemptId,
       status: "completed",
       requestedAt: reqUtc,
       startedAt: reqUtc,
@@ -309,9 +428,35 @@ export function buildDurablePiProjectionAndShell(input: {
       checkpointId: null,
       contextHandoffId: null,
     });
+    attempts.push({
+      id: attemptId,
+      runId,
+      attemptOrdinal: 1,
+      rootNodeId,
+      providerInstanceId,
+      providerThreadId,
+      providerTurnId,
+      reason: "initial",
+      status: "completed",
+      startedAt: reqUtc,
+      completedAt: reqUtc,
+    });
+    providerTurns.push({
+      id: providerTurnId,
+      providerThreadId,
+      nodeId: rootNodeId,
+      runAttemptId: attemptId,
+      nativeTurnRef: null,
+      ordinal: currentRunOrdinal,
+      status: "completed",
+      startedAt: reqUtc,
+      completedAt: reqUtc,
+      model: modelSlug,
+    });
     currentRunId = runId;
+    currentProviderTurnId = providerTurnId;
     currentRunIndex = runs.length - 1;
-    return runId;
+    return { runId, providerTurnId };
   };
 
   for (const entry of entries) {
@@ -331,7 +476,7 @@ export function buildDurablePiProjectionAndShell(input: {
       if (!userModelMsg) continue;
       const text = extractUserText(userModelMsg);
       const messageId = MessageId.make(`msg_u_${entry.id}`);
-      const runId = ensureRun(messageId, entryTs);
+      const { runId, providerTurnId } = ensureRun(messageId, entryTs);
       const nodeId = NodeId.make(`node_u_${entry.id}`);
       latestUserMessageAt = entryUtc;
       latestUserAuthoredMessageAt = entryUtc;
@@ -356,8 +501,8 @@ export function buildDurablePiProjectionAndShell(input: {
         threadId,
         runId,
         nodeId,
-        providerThreadId: null,
-        providerTurnId: null,
+        providerThreadId,
+        providerTurnId,
         nativeItemRef: null,
         parentItemId: null,
         ordinal: turnItems.length,
@@ -382,7 +527,11 @@ export function buildDurablePiProjectionAndShell(input: {
         | AssistantMessage
         | undefined;
       if (!asstMsg) continue;
-      const runId = currentRunId ?? ensureRun(MessageId.make(`msg_sys_${entry.id}`), entryTs);
+      const runInfo =
+        currentRunId && currentProviderTurnId
+          ? { runId: currentRunId, providerTurnId: currentProviderTurnId }
+          : ensureRun(MessageId.make(`msg_sys_${entry.id}`), entryTs);
+      const { runId, providerTurnId } = runInfo;
       const parts = extractAssistantParts(asstMsg);
 
       if (parts.thinking.trim()) {
@@ -391,8 +540,8 @@ export function buildDurablePiProjectionAndShell(input: {
           threadId,
           runId,
           nodeId: NodeId.make(`node_r_${entry.id}`),
-          providerThreadId: null,
-          providerTurnId: null,
+          providerThreadId,
+          providerTurnId,
           nativeItemRef: null,
           parentItemId: null,
           ordinal: turnItems.length,
@@ -429,8 +578,8 @@ export function buildDurablePiProjectionAndShell(input: {
           threadId,
           runId,
           nodeId,
-          providerThreadId: null,
-          providerTurnId: null,
+          providerThreadId,
+          providerTurnId,
           nativeItemRef: null,
           parentItemId: null,
           ordinal: turnItems.length,
@@ -467,6 +616,8 @@ export function buildDurablePiProjectionAndShell(input: {
             threadId,
             runId,
             nodeId: NodeId.make(`node_tc_${tc.id}`),
+            providerThreadId,
+            providerTurnId,
             ordinal: turnItems.length,
             call: tc,
             status: itemStatus,
@@ -492,6 +643,18 @@ export function buildDurablePiProjectionAndShell(input: {
           ...prevRun,
           completedAt: entryUtc,
         };
+        if (attempts[currentRunIndex]) {
+          attempts[currentRunIndex] = {
+            ...attempts[currentRunIndex]!,
+            completedAt: entryUtc,
+          };
+        }
+        if (providerTurns[currentRunIndex]) {
+          providerTurns[currentRunIndex] = {
+            ...providerTurns[currentRunIndex]!,
+            completedAt: entryUtc,
+          };
+        }
       }
     }
   }
@@ -501,11 +664,26 @@ export function buildDurablePiProjectionAndShell(input: {
   let lastError: string | null = null;
   if (isLiveBusy && currentRunIndex >= 0 && runs[currentRunIndex]) {
     const prevRun = runs[currentRunIndex]!;
+    const activeTurnId = providerTurns[currentRunIndex]?.id ?? null;
     runs[currentRunIndex] = {
       ...prevRun,
       status: "running",
       completedAt: null,
     };
+    if (attempts[currentRunIndex]) {
+      attempts[currentRunIndex] = {
+        ...attempts[currentRunIndex]!,
+        status: "running",
+        completedAt: null,
+      };
+    }
+    if (providerTurns[currentRunIndex]) {
+      providerTurns[currentRunIndex] = {
+        ...providerTurns[currentRunIndex]!,
+        status: "running",
+        completedAt: null,
+      };
+    }
 
     const partial = live?.generation?.message as AssistantMessage | undefined;
     if (partial) {
@@ -517,8 +695,8 @@ export function buildDurablePiProjectionAndShell(input: {
           threadId,
           runId: prevRun.id,
           nodeId: NodeId.make(`node_live_r_${prevRun.id}`),
-          providerThreadId: null,
-          providerTurnId: null,
+          providerThreadId,
+          providerTurnId: activeTurnId,
           nativeItemRef: null,
           parentItemId: null,
           ordinal: turnItems.length,
@@ -554,8 +732,8 @@ export function buildDurablePiProjectionAndShell(input: {
           threadId,
           runId: prevRun.id,
           nodeId,
-          providerThreadId: null,
-          providerTurnId: null,
+          providerThreadId,
+          providerTurnId: activeTurnId,
           nativeItemRef: null,
           parentItemId: null,
           ordinal: turnItems.length,
@@ -574,30 +752,47 @@ export function buildDurablePiProjectionAndShell(input: {
     }
   } else if (live?.runFailure && currentRunIndex >= 0 && runs[currentRunIndex]) {
     const prevRun = runs[currentRunIndex]!;
+    const activeTurnId = providerTurns[currentRunIndex]?.id ?? null;
     const reason = live.runFailure.reason;
     const isAborted = reason === "aborted";
+    const terminalStatus = isAborted ? ("interrupted" as const) : ("failed" as const);
+    const failedUtc = toUtc(nowMs);
     lastError = live.runFailure.detail || `Run ended (${reason})`;
     runs[currentRunIndex] = {
       ...prevRun,
-      status: isAborted ? "interrupted" : "failed",
-      completedAt: toUtc(nowMs),
+      status: terminalStatus,
+      completedAt: failedUtc,
     };
+    if (attempts[currentRunIndex]) {
+      attempts[currentRunIndex] = {
+        ...attempts[currentRunIndex]!,
+        status: terminalStatus,
+        completedAt: failedUtc,
+      };
+    }
+    if (providerTurns[currentRunIndex]) {
+      providerTurns[currentRunIndex] = {
+        ...providerTurns[currentRunIndex]!,
+        status: terminalStatus,
+        completedAt: failedUtc,
+      };
+    }
     if (!isAborted && lastError) {
       turnItems.push({
         id: TurnItemId.make(`item_err_${prevRun.id}`),
         threadId,
         runId: prevRun.id,
         nodeId: NodeId.make(`node_err_${prevRun.id}`),
-        providerThreadId: null,
-        providerTurnId: null,
+        providerThreadId,
+        providerTurnId: activeTurnId,
         nativeItemRef: null,
         parentItemId: null,
         ordinal: turnItems.length,
         status: "failed",
         title: "Error",
-        startedAt: prevRun.startedAt ?? toUtc(nowMs),
-        completedAt: toUtc(nowMs),
-        updatedAt: toUtc(nowMs),
+        startedAt: prevRun.startedAt ?? failedUtc,
+        completedAt: failedUtc,
+        updatedAt: failedUtc,
         type: "error",
         failure: {
           class: "provider_error",
@@ -627,6 +822,42 @@ export function buildDurablePiProjectionAndShell(input: {
     rootThreadId: threadId,
   };
 
+  const providerSession: OrchestrationV2ProviderSession = {
+    id: providerSessionId,
+    driver: providerDriver,
+    providerInstanceId,
+    status: isLiveBusy ? "running" : "ready",
+    cwd: meta.workspaceDir?.trim() || "/workspace/scratch",
+    model: modelSlug,
+    capabilities: DURABLE_PI_PROVIDER_CAPABILITIES,
+    extensionStatuses: [],
+    createdAt: createdUtc,
+    updatedAt: updatedUtc,
+    lastError,
+  };
+
+  const providerThread: OrchestrationV2ProviderThread = {
+    id: providerThreadId,
+    driver: providerDriver,
+    providerInstanceId,
+    providerSessionId,
+    appThreadId: threadId,
+    ownerNodeId: null,
+    nativeThreadRef: null,
+    nativeConversationHeadRef: null,
+    status: isLiveBusy ? "active" : "idle",
+    firstRunOrdinal: runs.length > 0 ? 1 : null,
+    lastRunOrdinal: runs.length > 0 ? runs.length : null,
+    handoffIds: [],
+    forkedFrom: null,
+    pendingBackgroundTasks: [],
+    contextUsage: null,
+    nativeMetadata: null,
+    goal: null,
+    createdAt: createdUtc,
+    updatedAt: updatedUtc,
+  };
+
   const appThread: OrchestrationV2AppThread = {
     createdBy,
     creationSource,
@@ -639,7 +870,7 @@ export function buildDurablePiProjectionAndShell(input: {
     interactionMode: meta.interactionMode,
     branch: meta.branch,
     worktreePath: meta.worktreePath,
-    activeProviderThreadId: null,
+    activeProviderThreadId: providerThreadId,
     lineage,
     forkedFrom: null,
     createdAt: createdUtc,
@@ -655,12 +886,12 @@ export function buildDurablePiProjectionAndShell(input: {
   const projection: OrchestrationV2ThreadProjection = {
     thread: appThread,
     runs,
-    attempts: [],
+    attempts,
     nodes: [],
     subagents: [],
-    providerSessions: [],
-    providerThreads: [],
-    providerTurns: [],
+    providerSessions: [providerSession],
+    providerThreads: [providerThread],
+    providerTurns,
     runtimeRequests: [],
     messages,
     plans: [],
@@ -691,7 +922,7 @@ export function buildDurablePiProjectionAndShell(input: {
     worktreePath: meta.worktreePath,
     lineage,
     forkedFrom: null,
-    activeProviderThreadId: null,
+    activeProviderThreadId: providerThreadId,
     latestRunId: latestRun?.id ?? null,
     latestRunRequestedAt: latestRun?.requestedAt ?? null,
     latestRunStartedAt: latestRun?.startedAt ?? null,

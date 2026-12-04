@@ -47,7 +47,16 @@ const DEFAULT_SCRATCH_WORKSPACE_DIR = "/workspace/scratch";
 const CONTAINER_INSTANCE = "standard-4" as const;
 const CONTAINER_IDLE_LIMIT_MS = 5 * 60 * 1000;
 const CONTAINER_INACTIVITY_TIMEOUT_MS = 5 * 60 * 1000;
+const DEFAULT_CONTAINER_EXEC_TIMEOUT_MS = 120 * 1000;
+const MAX_CONTAINER_EXEC_TIMEOUT_MS = 10 * 60 * 1000;
+const CONTAINER_SYNC_TIMEOUT_MS = 15 * 1000;
 const MAX_SYNC_FILE_BYTES = 8 * 1024 * 1024;
+const MAX_CONTAINER_SYNC_FILES = 200;
+const MAX_CONTAINER_SYNC_TOTAL_BYTES = 16 * 1024 * 1024;
+const MAX_GIT_SYNC_TOTAL_BYTES = 16 * 1024 * 1024;
+const MAX_GIT_SYNC_FILES = 400;
+const SYNC_BATCH_CONCURRENCY = 8;
+const CONTAINER_READ_BATCH_BYTES = 2 * 1024 * 1024;
 const WATCH_PUSH_MIN_INTERVAL_MS = 120;
 
 const MIGRATIONS: ReadonlyArray<SqlMigration> = [
@@ -222,6 +231,8 @@ export class DurablePiThreadDO extends DurableObject<AppEnv> {
   private watchAbort: AbortController | null = null;
   private watchRunning = false;
   private lastWatchBroadcastAt = 0;
+  private pendingWatchView: ConversationView | null = null;
+  private watchFlushTimer: ReturnType<typeof setTimeout> | null = null;
   private lastShellSyncSignature = "";
   private repoClonePromise: Promise<void> | null = null;
   private containerSyncLock: Promise<unknown> = Promise.resolve();
@@ -485,6 +496,7 @@ export class DurablePiThreadDO extends DurableObject<AppEnv> {
       interactionMode: normalizeInteractionMode(row.interaction_mode),
       branch: row.branch,
       worktreePath: row.worktree_path,
+      workspaceDir: row.workspace_dir || DEFAULT_SCRATCH_WORKSPACE_DIR,
       createdAt: row.created_at || Date.now(),
       updatedAt: row.updated_at || Date.now(),
       archivedAt: row.archived_at,
@@ -668,41 +680,71 @@ export class DurablePiThreadDO extends DurableObject<AppEnv> {
       return;
     }
     await (await container.exec(["mkdir", "-p", root])).output();
+    const excludeGlobs = [...WORKSPACE_SYNC_EXCLUDES].map((dir) => `${dir}/**`);
     const entries = await this.workspace.fs.find(root, undefined, {
       limit: 5_000,
-      exclude: [
-        "node_modules/**",
-        "target/**",
-        ".venv/**",
-        "__pycache__/**",
-        ".next/**",
-        "dist/**",
-        ".git/objects/**",
-      ],
+      exclude: excludeGlobs,
     });
     const currentPaths = new Set<string>();
+    const pendingWrites: Array<{
+      readonly absPath: string;
+      readonly bytes: Uint8Array;
+      readonly hash: string;
+      readonly executable: boolean;
+    }> = [];
+    let gitSyncedFiles = 0;
+    let gitSyncedBytes = 0;
+
     for (const entry of entries) {
       if (entry.type !== "file") continue;
       const rel = entry.path.startsWith(`${root}/`)
         ? entry.path.slice(root.length + 1)
         : entry.path.replace(/^\/+/, "");
       if (!rel || isExcludedSyncPath(rel)) continue;
+      const isGitFile = rel === ".git" || rel.startsWith(".git/");
+      if (isGitFile && gitSyncedFiles >= MAX_GIT_SYNC_FILES) continue;
       const absPath = entry.path.startsWith("/") ? entry.path : `${root}/${rel}`;
       currentPaths.add(absPath);
 
       const stat = await this.workspaceStatOrNull(absPath);
       if (!stat || !stat.isFile || stat.size > MAX_SYNC_FILE_BYTES) continue;
+      if (isGitFile) {
+        if (gitSyncedBytes + stat.size > MAX_GIT_SYNC_TOTAL_BYTES) continue;
+        gitSyncedFiles += 1;
+        gitSyncedBytes += stat.size;
+      }
       const stream = await this.workspace.fs.readFile(absPath);
       const bytes = new Uint8Array(await new Response(stream).arrayBuffer());
       const hash = await this.hashBytes(bytes);
       if (this.syncedContainerHashes.get(absPath) === hash) continue;
 
-      const parent = absPath.slice(0, absPath.lastIndexOf("/")) || "/";
-      if (parent !== "/") {
-        await files.mkdir(parent, { recursive: true }).catch(() => {});
-      }
-      await files.writeFile(absPath, bytes);
-      this.syncedContainerHashes.set(absPath, hash);
+      const hasShebang = bytes.length >= 2 && bytes[0] === 0x23 && bytes[1] === 0x21;
+      const executable = !isGitFile && (((stat.mode ?? 0) & 0o111) !== 0 || hasShebang);
+      pendingWrites.push({ absPath, bytes, hash, executable });
+    }
+
+    const createdDirs = new Set<string>([root]);
+    const executablePaths: Array<string> = [];
+    for (let i = 0; i < pendingWrites.length; i += SYNC_BATCH_CONCURRENCY) {
+      const chunk = pendingWrites.slice(i, i + SYNC_BATCH_CONCURRENCY);
+      await Promise.all(
+        chunk.map(async (item) => {
+          const parent = item.absPath.slice(0, item.absPath.lastIndexOf("/")) || "/";
+          if (parent !== "/" && !createdDirs.has(parent)) {
+            createdDirs.add(parent);
+            await files.mkdir(parent, { recursive: true }).catch(() => {});
+          }
+          await files.writeFile(item.absPath, item.bytes);
+          this.syncedContainerHashes.set(item.absPath, item.hash);
+          if (item.executable) {
+            executablePaths.push(item.absPath);
+          }
+        }),
+      );
+    }
+
+    if (executablePaths.length > 0) {
+      await (await container.exec(["chmod", "+x", ...executablePaths])).output().catch(() => {});
     }
 
     for (const oldPath of this.syncedContainerHashes.keys()) {
@@ -715,17 +757,26 @@ export class DurablePiThreadDO extends DurableObject<AppEnv> {
   }
 
   private async syncContainerToWorkspace(container: Container, root: string): Promise<void> {
-    const scanScript = `
+    const syncAbort = new AbortController();
+    const syncTimer = setTimeout(
+      () => syncAbort.abort(new Error("Container sync timed out")),
+      CONTAINER_SYNC_TIMEOUT_MS,
+    );
+    try {
+      const scanScript = `
 const fs = require("node:fs");
 const path = require("node:path");
 const crypto = require("node:crypto");
 const root = ${JSON.stringify(root)};
 const excludes = new Set(${JSON.stringify([...WORKSPACE_SYNC_EXCLUDES, ".git"])});
 const out = {};
+let count = 0;
 function walk(dir) {
+  if (count >= 5000) return;
   let entries;
   try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
   for (const e of entries) {
+    if (count >= 5000) return;
     if (excludes.has(e.name)) continue;
     const full = path.join(dir, e.name);
     if (e.isDirectory()) walk(full);
@@ -734,7 +785,12 @@ function walk(dir) {
         const st = fs.statSync(full);
         if (st.size > ${MAX_SYNC_FILE_BYTES}) continue;
         const buf = fs.readFileSync(full);
-        out[full] = crypto.createHash("sha256").update(buf).digest("hex").slice(0, 24);
+        out[full] = {
+          h: crypto.createHash("sha256").update(buf).digest("hex").slice(0, 24),
+          s: st.size,
+          x: (st.mode & 0o111) !== 0,
+        };
+        count += 1;
       } catch {}
     }
   }
@@ -742,39 +798,109 @@ function walk(dir) {
 walk(root);
 process.stdout.write(JSON.stringify(out));
 `;
-    const scanProc = await container.exec(["node", "-e", scanScript]);
-    const scanOut = await scanProc.output();
-    if (scanOut.exitCode !== 0) return;
+      const scanProc = await container.exec(["node", "-e", scanScript], {
+        signal: syncAbort.signal,
+      });
+      const scanOut = await scanProc.output();
+      if (scanOut.exitCode !== 0) return;
 
-    let remoteHashes: Record<string, string> = {};
-    try {
-      remoteHashes = JSON.parse(new TextDecoder().decode(scanOut.stdout)) as Record<string, string>;
-    } catch {
-      return;
-    }
-
-    for (const [absPath, hash] of Object.entries(remoteHashes)) {
-      if (this.syncedContainerHashes.get(absPath) === hash) continue;
-      const readProc = await container.exec(["cat", absPath]);
-      const readOut = await readProc.output();
-      if (readOut.exitCode !== 0) continue;
-      const bytes = new Uint8Array(readOut.stdout);
-      const parent = absPath.slice(0, absPath.lastIndexOf("/")) || "/";
-      if (parent !== "/") {
-        await this.workspace.fs.mkdir(parent, { recursive: true }).catch(() => {});
+      let remoteMeta: Record<
+        string,
+        { readonly h: string; readonly s: number; readonly x?: boolean }
+      > = {};
+      try {
+        remoteMeta = JSON.parse(new TextDecoder().decode(scanOut.stdout)) as Record<
+          string,
+          { readonly h: string; readonly s: number; readonly x?: boolean }
+        >;
+      } catch {
+        return;
       }
-      await this.workspace.fs.writeFile(absPath, bytes);
-      this.syncedContainerHashes.set(absPath, hash);
-    }
 
-    for (const oldPath of this.syncedContainerHashes.keys()) {
-      if (oldPath.includes("/.git/")) continue;
-      if (!(oldPath in remoteHashes)) {
-        await this.workspace.fs.rm(oldPath, { force: true }).catch(() => {});
-        this.syncedContainerHashes.delete(oldPath);
+      const changed: Array<{
+        readonly absPath: string;
+        readonly hash: string;
+        readonly size: number;
+        readonly exec: boolean;
+      }> = [];
+      let plannedBytes = 0;
+      for (const [absPath, info] of Object.entries(remoteMeta)) {
+        if (this.syncedContainerHashes.get(absPath) === info.h) continue;
+        if (changed.length >= MAX_CONTAINER_SYNC_FILES) break;
+        if (plannedBytes + info.s > MAX_CONTAINER_SYNC_TOTAL_BYTES) continue;
+        plannedBytes += info.s;
+        changed.push({ absPath, hash: info.h, size: info.s, exec: Boolean(info.x) });
       }
+
+      // Read changed files in batched node executions instead of one container.exec per file.
+      let idx = 0;
+      while (idx < changed.length) {
+        const batch: typeof changed = [];
+        let batchBytes = 0;
+        while (idx < changed.length) {
+          const item = changed[idx]!;
+          if (batch.length > 0 && batchBytes + item.size > CONTAINER_READ_BATCH_BYTES) break;
+          batch.push(item);
+          batchBytes += item.size;
+          idx += 1;
+        }
+        const paths = batch.map((b) => b.absPath);
+        const readScript = `
+const fs = require("node:fs");
+const paths = ${JSON.stringify(paths)};
+const out = {};
+for (const p of paths) {
+  try { out[p] = fs.readFileSync(p).toString("base64"); } catch {}
+}
+process.stdout.write(JSON.stringify(out));
+`;
+        const readProc = await container.exec(["node", "-e", readScript], {
+          signal: syncAbort.signal,
+        });
+        const readOut = await readProc.output();
+        if (readOut.exitCode !== 0) continue;
+        let payload: Record<string, string> = {};
+        try {
+          payload = JSON.parse(new TextDecoder().decode(readOut.stdout)) as Record<string, string>;
+        } catch {
+          continue;
+        }
+        for (const item of batch) {
+          const b64 = payload[item.absPath];
+          if (typeof b64 !== "string") continue;
+          const binary = atob(b64);
+          const bytes = new Uint8Array(binary.length);
+          for (let j = 0; j < binary.length; j += 1) {
+            bytes[j] = binary.charCodeAt(j);
+          }
+          const parent = item.absPath.slice(0, item.absPath.lastIndexOf("/")) || "/";
+          if (parent !== "/") {
+            await this.workspace.fs.mkdir(parent, { recursive: true }).catch(() => {});
+          }
+          await this.workspace.fs.writeFile(item.absPath, bytes);
+          if (item.exec) {
+            await this.workspace.fs.chmod(item.absPath, 0o755).catch(() => {});
+          }
+          this.syncedContainerHashes.set(item.absPath, item.hash);
+        }
+      }
+
+      for (const oldPath of this.syncedContainerHashes.keys()) {
+        if (oldPath.includes("/.git/") || oldPath.endsWith("/.git")) continue;
+        if (!(oldPath in remoteMeta)) {
+          await this.workspace.fs.rm(oldPath, { force: true }).catch(() => {});
+          this.syncedContainerHashes.delete(oldPath);
+        }
+      }
+      this.lastSyncedToContainerAt = Date.now();
+    } catch (err) {
+      emitLog("warn", "dockyard.durable_pi.container_sync_skipped", {
+        doId: this.ctx.id.toString().slice(0, 16),
+        error: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      clearTimeout(syncTimer);
     }
-    this.lastSyncedToContainerAt = Date.now();
   }
 
   private execInEscalatedContainer(input: {
@@ -795,11 +921,15 @@ process.stdout.write(JSON.stringify(out));
         ...(state.broker_origin ? { DOCKYARD_BROKER_URL: state.broker_origin } : {}),
         ...(state.broker_token ? { DOCKYARD_BROKER_TOKEN: state.broker_token } : {}),
       };
-      const abort = input.timeoutMs ? new AbortController() : null;
-      const timer =
-        abort && input.timeoutMs
-          ? setTimeout(() => abort.abort(new Error("Container command timed out")), input.timeoutMs)
-          : null;
+      const effectiveTimeoutMs = Math.min(
+        Math.max(1_000, input.timeoutMs ?? DEFAULT_CONTAINER_EXEC_TIMEOUT_MS),
+        MAX_CONTAINER_EXEC_TIMEOUT_MS,
+      );
+      const abort = new AbortController();
+      const timer = setTimeout(
+        () => abort.abort(new Error(`Container command timed out after ${effectiveTimeoutMs}ms`)),
+        effectiveTimeoutMs,
+      );
       try {
         const proc = await container.exec(
           [
@@ -809,7 +939,7 @@ process.stdout.write(JSON.stringify(out));
           ],
           {
             env,
-            ...(abort ? { signal: abort.signal } : {}),
+            signal: abort.signal,
           },
         );
         const out = await proc.output();
@@ -820,8 +950,17 @@ process.stdout.write(JSON.stringify(out));
           stderr: decoder.decode(out.stderr),
           exitCode: out.exitCode,
         };
+      } catch (err) {
+        if (abort.signal.aborted) {
+          return {
+            stdout: "",
+            stderr: `Command timed out after ${Math.round(effectiveTimeoutMs / 1000)}s.`,
+            exitCode: 124,
+          };
+        }
+        throw err;
       } finally {
-        if (timer) clearTimeout(timer);
+        clearTimeout(timer);
       }
     });
     this.containerSyncLock = run.catch(() => {});
@@ -928,6 +1067,14 @@ process.stdout.write(JSON.stringify(out));
     );
   }
 
+  private clearPendingWatchFlush(): void {
+    if (this.watchFlushTimer) {
+      clearTimeout(this.watchFlushTimer);
+      this.watchFlushTimer = null;
+    }
+    this.pendingWatchView = null;
+  }
+
   private ensureSessionWatchRunning(): void {
     if (this.watchRunning) return;
     this.watchRunning = true;
@@ -941,6 +1088,7 @@ process.stdout.write(JSON.stringify(out));
           await this.harness.root();
           const handle = await this.harness.session(ROOT_SESSION).watch({ min: 200, max: 400 });
           const onAbort = () => {
+            this.clearPendingWatchFlush();
             void handle.stop().catch(() => {});
           };
           abort.signal.addEventListener("abort", onAbort, { once: true });
@@ -951,9 +1099,28 @@ process.stdout.write(JSON.stringify(out));
               const now = Date.now();
               const live = extractLiveStateFromView(currentView);
               const isSettled = !live?.run;
-              if (isSettled || now - this.lastWatchBroadcastAt >= WATCH_PUSH_MIN_INTERVAL_MS) {
+              const elapsed = now - this.lastWatchBroadcastAt;
+              if (isSettled || elapsed >= WATCH_PUSH_MIN_INTERVAL_MS) {
+                this.clearPendingWatchFlush();
                 this.lastWatchBroadcastAt = now;
                 await this.broadcastProjectionFromView(currentView);
+              } else {
+                // Schedule a trailing flush so tool-call transitions right after a token chunk are never dropped.
+                this.pendingWatchView = currentView;
+                if (!this.watchFlushTimer) {
+                  this.watchFlushTimer = setTimeout(
+                    () => {
+                      this.watchFlushTimer = null;
+                      const viewToFlush = this.pendingWatchView;
+                      this.pendingWatchView = null;
+                      if (!abort.signal.aborted && viewToFlush) {
+                        this.lastWatchBroadcastAt = Date.now();
+                        void this.broadcastProjectionFromView(viewToFlush);
+                      }
+                    },
+                    Math.max(10, WATCH_PUSH_MIN_INTERVAL_MS - elapsed),
+                  );
+                }
               }
               if (this.wsClients.size === 0 && isSettled) {
                 await handle.stop().catch(() => {});
@@ -961,6 +1128,7 @@ process.stdout.write(JSON.stringify(out));
             });
             await handle.closed;
           } finally {
+            this.clearPendingWatchFlush();
             abort.signal.removeEventListener("abort", onAbort);
             await handle.stop().catch(() => {});
           }
@@ -970,6 +1138,7 @@ process.stdout.write(JSON.stringify(out));
             error: err instanceof Error ? err.message : String(err),
           });
         } finally {
+          this.clearPendingWatchFlush();
           this.watchRunning = false;
           if (this.watchAbort === abort) {
             this.watchAbort = null;
@@ -1627,6 +1796,10 @@ process.stdout.write(JSON.stringify(out));
     }
     if (tag === WS_METHODS.previewList) {
       sendRpcSuccess(client.ws, requestId, { sessions: [] });
+      return;
+    }
+    if (tag === WS_METHODS.previewReportProfiles || tag === WS_METHODS.previewReportStatus) {
+      sendRpcSuccess(client.ws, requestId, undefined);
       return;
     }
     if (tag === WS_METHODS.subscribeTerminalMetadata) {
