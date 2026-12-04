@@ -57,6 +57,7 @@ export interface DurablePiThreadMeta {
   readonly branch: string | null;
   readonly worktreePath: string | null;
   readonly workspaceDir?: string | null;
+  readonly userMessageIds?: ReadonlyArray<string>;
   readonly createdAt: number;
   readonly updatedAt: number;
   readonly archivedAt: number | null;
@@ -397,6 +398,7 @@ export function buildDurablePiProjectionAndShell(input: {
   let currentProviderTurnId: ProviderTurnId | null = null;
   let currentRunOrdinal = 0;
   let currentRunIndex = -1;
+  let userEntryIndex = 0;
   let latestUserMessageAt: DateTime.Utc | null = null;
   let latestUserAuthoredMessageAt: DateTime.Utc | null = null;
   let latestUpdatedMs = meta.updatedAt;
@@ -475,7 +477,9 @@ export function buildDurablePiProjectionAndShell(input: {
       const userModelMsg = entry.model.find((m) => m.role === "user") as UserMessage | undefined;
       if (!userModelMsg) continue;
       const text = extractUserText(userModelMsg);
-      const messageId = MessageId.make(`msg_u_${entry.id}`);
+      const clientMessageId = meta.userMessageIds?.[userEntryIndex]?.trim();
+      userEntryIndex += 1;
+      const messageId = MessageId.make(clientMessageId || `msg_u_${entry.id}`);
       const { runId, providerTurnId } = ensureRun(messageId, entryTs);
       const nodeId = NodeId.make(`node_u_${entry.id}`);
       latestUserMessageAt = entryUtc;

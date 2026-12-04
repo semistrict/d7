@@ -411,7 +411,7 @@ describe("durable-pi protocol translation", () => {
 
     // Settled/idle projections report a ready session and completed turn
     const settled = buildDurablePiProjectionAndShell({
-      meta: baseMeta,
+      meta: { ...baseMeta, userMessageIds: ["msg_client_turn_1"] },
       entries,
       live: null,
     });
@@ -420,6 +420,13 @@ describe("durable-pi protocol translation", () => {
     expect(decodedSettled.providerThreads[0]!.status).toBe("idle");
     expect(decodedSettled.runs[0]!.status).toBe("completed");
     expect(decodedSettled.providerTurns[0]!.status).toBe("completed");
+    // Preserving client-supplied messageIds lets optimistic user messages reconcile without duplicates.
+    expect(decodedSettled.runs[0]!.userMessageId).toBe("msg_client_turn_1");
+    expect(decodedSettled.messages[0]!.id).toBe("msg_client_turn_1");
+    const firstUserTurnItem = decodedSettled.turnItems.find((i) => i.type === "user_message");
+    expect(firstUserTurnItem?.type === "user_message" ? firstUserTurnItem.messageId : null).toBe(
+      "msg_client_turn_1",
+    );
 
     const fakeView = {
       docs: { "pi.live": live },

@@ -107,6 +107,15 @@ const MIGRATIONS: ReadonlyArray<SqlMigration> = [
       )`,
     ],
   },
+  {
+    id: "002_durable_pi_user_message_ids",
+    statements: [
+      `CREATE TABLE IF NOT EXISTS durable_pi_user_message_ids (
+        seq INTEGER PRIMARY KEY AUTOINCREMENT,
+        message_id TEXT NOT NULL UNIQUE
+      )`,
+    ],
+  },
 ];
 
 type DurablePiStateRow = {
@@ -486,6 +495,40 @@ export class DurablePiThreadDO extends DurableObject<AppEnv> {
       }));
   }
 
+  private recordClientUserMessageId(messageId: string | undefined): void {
+    const trimmed = messageId?.trim();
+    if (!trimmed) return;
+    try {
+      this.ctx.storage.sql.exec(
+        `INSERT OR IGNORE INTO durable_pi_user_message_ids (message_id) VALUES (?)`,
+        trimmed,
+      );
+    } catch {
+      // ignore duplicate or storage error
+    }
+  }
+
+  private clearClientUserMessageIds(): void {
+    try {
+      this.ctx.storage.sql.exec(`DELETE FROM durable_pi_user_message_ids`);
+    } catch {
+      // ignore
+    }
+  }
+
+  private readClientUserMessageIds(): Array<string> {
+    try {
+      return this.ctx.storage.sql
+        .exec<{ message_id: string }>(
+          `SELECT message_id FROM durable_pi_user_message_ids ORDER BY seq ASC`,
+        )
+        .toArray()
+        .map((row) => row.message_id);
+    } catch {
+      return [];
+    }
+  }
+
   private toThreadMeta(row = this.readState()): DurablePiThreadMeta {
     return {
       threadId: row.thread_id ?? `thr_${this.ctx.id.toString().slice(0, 16)}`,
@@ -497,6 +540,7 @@ export class DurablePiThreadDO extends DurableObject<AppEnv> {
       branch: row.branch,
       worktreePath: row.worktree_path,
       workspaceDir: row.workspace_dir || DEFAULT_SCRATCH_WORKSPACE_DIR,
+      userMessageIds: this.readClientUserMessageIds(),
       createdAt: row.created_at || Date.now(),
       updatedAt: row.updated_at || Date.now(),
       archivedAt: row.archived_at,
@@ -1394,12 +1438,16 @@ process.stdout.write(JSON.stringify(out));
           ? (obj.initialMessage as Record<string, unknown>)
           : null;
       if (initialMessage && typeof initialMessage.text === "string" && initialMessage.text.trim()) {
-        const opId =
+        const clientMsgId =
           typeof initialMessage.messageId === "string" && initialMessage.messageId.trim()
             ? initialMessage.messageId.trim()
-            : typeof obj.commandId === "string" && obj.commandId.trim()
-              ? obj.commandId.trim()
-              : undefined;
+            : undefined;
+        const opId =
+          clientMsgId ??
+          (typeof obj.commandId === "string" && obj.commandId.trim()
+            ? obj.commandId.trim()
+            : undefined);
+        this.recordClientUserMessageId(clientMsgId);
         await this.harness
           .session(ROOT_SESSION)
           .submit(initialMessage.text, opId ? { operationId: opId } : undefined);
@@ -1461,11 +1509,14 @@ process.stdout.write(JSON.stringify(out));
           typeof initialMessage.text === "string" &&
           initialMessage.text.trim()
         ) {
-          const opId =
-            typeof initialMessage.messageId === "string" ? initialMessage.messageId : undefined;
+          const clientMsgId =
+            typeof initialMessage.messageId === "string" && initialMessage.messageId.trim()
+              ? initialMessage.messageId.trim()
+              : undefined;
+          this.recordClientUserMessageId(clientMsgId);
           await this.harness
             .session(ROOT_SESSION)
-            .submit(initialMessage.text, opId ? { operationId: opId } : undefined);
+            .submit(initialMessage.text, clientMsgId ? { operationId: clientMsgId } : undefined);
           this.ensureSessionWatchRunning();
         }
         await this.broadcastProjectionFromView();
@@ -1484,6 +1535,7 @@ process.stdout.write(JSON.stringify(out));
         await this.ensureWorkspaceDirAndRepo();
 
         if (obj.freshContext === true) {
+          this.clearClientUserMessageIds();
           await this.harness.session(ROOT_SESSION).reset();
         }
 
@@ -1495,12 +1547,15 @@ process.stdout.write(JSON.stringify(out));
           dispatchMode === "steer_active" || obj.deliveryIntent === "steer"
             ? ("steer" as const)
             : ("followUp" as const);
-        const opId =
+        const clientMsgId =
           typeof obj.messageId === "string" && obj.messageId.trim()
             ? obj.messageId.trim()
-            : typeof obj.commandId === "string" && obj.commandId.trim()
-              ? obj.commandId.trim()
-              : undefined;
+            : undefined;
+        const opId =
+          clientMsgId ??
+          (typeof obj.commandId === "string" && obj.commandId.trim()
+            ? obj.commandId.trim()
+            : undefined);
 
         const curTitle = this.readState().title;
         if ((!curTitle || curTitle === "New thread") && text.trim()) {
@@ -1508,6 +1563,7 @@ process.stdout.write(JSON.stringify(out));
           if (derivedTitle) this.updateState({ title: derivedTitle });
         }
 
+        this.recordClientUserMessageId(clientMsgId);
         await this.harness.session(ROOT_SESSION).submit(text, {
           ...(opId ? { operationId: opId } : {}),
           whenBusy,
@@ -1714,6 +1770,29 @@ process.stdout.write(JSON.stringify(out));
     }
     if (tag === WS_METHODS.projectsSearchContents) {
       sendRpcSuccess(client.ws, requestId, await this.handleProjectsSearchContents(obj));
+      return;
+    }
+    if (tag === WS_METHODS.filesystemGetMetadata) {
+      await this.ensureWorkspaceDirAndRepo();
+      const root = this.readState().workspace_dir || DEFAULT_SCRATCH_WORKSPACE_DIR;
+      const rawPaths = Array.isArray(obj.paths) ? obj.paths : [];
+      const entries = await Promise.all(
+        rawPaths.map(async (rawPath) => {
+          if (typeof rawPath !== "string" || !rawPath.trim()) return null;
+          let absPath: string;
+          try {
+            absPath = resolveWorkspacePath(root, rawPath);
+          } catch {
+            return null;
+          }
+          const stat = await this.workspaceStatOrNull(absPath);
+          if (!stat) return null;
+          if (stat.isDirectory) return { kind: "directory" as const };
+          if (stat.isFile) return { kind: "file" as const, byteLength: Number(stat.size) };
+          return { kind: "other" as const };
+        }),
+      );
+      sendRpcSuccess(client.ws, requestId, { entries });
       return;
     }
 
