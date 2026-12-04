@@ -30,7 +30,7 @@ import * as RealtimeVoiceConversationStore from "./RealtimeVoiceConversationStor
 import {
   buildGeminiLiveSetupPayload,
   buildRealtimeVoiceInstructions,
-  REALTIME_VOICE_TOOLS,
+  realtimeVoiceToolsForMode,
 } from "./RealtimeVoiceToolDefinitions.ts";
 
 const OPENAI_REALTIME_CALLS_URL = "https://api.openai.com/v1/realtime/calls";
@@ -139,13 +139,17 @@ const make = Effect.gen(function* () {
     );
 
     const speechRate = clampRealtimeVoiceSpeechRate(input.speechRate);
+    const miniOrbEnabled = input.miniOrbEnabled !== false;
+    const sessionTools = realtimeVoiceToolsForMode(miniOrbEnabled);
     const memoryContext = yield* conversationStore.buildPromptMemory();
     yield* Effect.forkDetach(conversationStore.compactIfNeeded(false).pipe(Effect.ignore));
     const sessionConfig = {
       type: "realtime",
       model,
       output_modalities: ["audio"],
-      instructions: buildRealtimeVoiceInstructions(input.uiContext, speechRate, memoryContext),
+      instructions: buildRealtimeVoiceInstructions(input.uiContext, speechRate, memoryContext, {
+        miniOrbEnabled,
+      }),
       truncation: {
         type: "retention_ratio",
         retention_ratio: 0.8,
@@ -172,7 +176,7 @@ const make = Effect.gen(function* () {
           speed: speechRate,
         },
       },
-      tools: REALTIME_VOICE_TOOLS,
+      tools: sessionTools,
       tool_choice: "auto",
     };
 
@@ -237,9 +241,10 @@ const make = Effect.gen(function* () {
       model,
       voice,
       speechRate,
+      miniOrbEnabled,
       memoryChars: memoryContext.length,
       uiContextChars: input.uiContext?.length ?? 0,
-      toolCount: REALTIME_VOICE_TOOLS.length,
+      toolCount: sessionTools.length,
     });
     return {
       transport: "webrtc",
@@ -261,12 +266,15 @@ const make = Effect.gen(function* () {
     const newSessionExpireTime = DateTime.formatIso(DateTime.add(now, { minutes: 2 }));
 
     const speechRate = clampRealtimeVoiceSpeechRate(input.speechRate);
+    const miniOrbEnabled = input.miniOrbEnabled !== false;
+    const sessionTools = realtimeVoiceToolsForMode(miniOrbEnabled);
     const memoryContext = yield* conversationStore.buildPromptMemory();
     yield* Effect.forkDetach(conversationStore.compactIfNeeded(false).pipe(Effect.ignore));
     const setupPayload = buildGeminiLiveSetupPayload({
       model,
       voice,
       speechRate,
+      miniOrbEnabled,
       ...(input.thinkingLevel ? { thinkingLevel: input.thinkingLevel } : {}),
       ...(memoryContext ? { memoryContext } : {}),
       ...(input.uiContext ? { uiContext: input.uiContext } : {}),
@@ -354,9 +362,10 @@ const make = Effect.gen(function* () {
       model,
       voice,
       speechRate,
+      miniOrbEnabled,
       memoryChars: memoryContext.length,
       uiContextChars: input.uiContext?.length ?? 0,
-      toolCount: REALTIME_VOICE_TOOLS.length,
+      toolCount: sessionTools.length,
     });
 
     return {

@@ -37,9 +37,11 @@ import * as RealtimeVoiceConversationStore from "./RealtimeVoiceConversationStor
 import * as RealtimeVoiceService from "./RealtimeVoiceService.ts";
 import * as RealtimeVoiceTools from "./RealtimeVoiceTools.ts";
 import {
+  buildGeminiLiveSetupPayload,
   ORB_SUBAGENT_CLIENT_TOOLS,
   ORB_SUBAGENT_SERVER_TOOLS,
   REALTIME_VOICE_TOOLS,
+  realtimeVoiceToolsForMode,
 } from "./RealtimeVoiceToolDefinitions.ts";
 import { realtimeVoiceHttpApiLayer } from "./http.ts";
 
@@ -452,7 +454,7 @@ effectIt.live("enforces per-tool auth scopes on HTTP tool execution", () =>
       );
       expect(deniedRes.status).toBe(403);
 
-      // Delegated-only tool rejected at direct HTTP tool boundary
+      // Delegated-only tool rejected at direct HTTP tool boundary when Mini-Orb is enabled
       const delegatedRes = yield* Effect.promise(() =>
         fetch(`${base}/api/voice/realtime/tool`, {
           method: "POST",
@@ -461,6 +463,38 @@ effectIt.live("enforces per-tool auth scopes on HTTP tool execution", () =>
         }),
       );
       expect(delegatedRes.status).toBe(400);
+
+      // With miniOrbEnabled: false, read_thread executes directly under orchestration:read
+      const directReadThreadRes = yield* Effect.promise(() =>
+        fetch(`${base}/api/voice/realtime/tool`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            name: "read_thread",
+            argumentsJson: '{"threadId":"t-1"}',
+            miniOrbEnabled: false,
+          }),
+        }),
+      );
+      expect(directReadThreadRes.status).toBe(200);
+      expect(yield* Effect.promise(() => directReadThreadRes.json())).toEqual({
+        ok: true,
+        outputJson: JSON.stringify({ echoed: "read_thread" }),
+      });
+
+      // With miniOrbEnabled: false, delegated server tools require their exact scope (403, not 400)
+      const directRunCommandRes = yield* Effect.promise(() =>
+        fetch(`${base}/api/voice/realtime/tool`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            name: "run_command",
+            argumentsJson: '{"command":"ls"}',
+            miniOrbEnabled: false,
+          }),
+        }),
+      );
+      expect(directRunCommandRes.status).toBe(403);
 
       // Rejected for unknown tool name
       const unknownRes = yield* Effect.promise(() =>
@@ -640,6 +674,69 @@ effectIt.effect("moves advanced creative and code tools from Orb to the Orb suba
     expect(subagentServerNames.has("file_system_issue")).toBe(true);
     expect(subagentServerNames.has("list_system_issues")).toBe(true);
   }),
+);
+
+effectIt.effect(
+  "gives all Mini-Orb tools directly to Orb and removes delegation tools when Mini-Orb is disabled",
+  () =>
+    Effect.sync(() => {
+      const directAll = realtimeVoiceToolsForMode(false);
+      const names = new Set(directAll.map((t) => t.name));
+
+      expect(names.has("send_to_mini_orb")).toBe(false);
+      expect(names.has("read_mini_orb")).toBe(false);
+
+      for (const expectedTool of [
+        "show_visual",
+        "draw_on_screen",
+        "preview_drawing",
+        "express_orb",
+        "preview_orb_expression",
+        "whistle_orb",
+        "read_thread",
+        "list_files",
+        "read_file",
+        "search_code",
+        "write_file",
+        "edit_file",
+        "git_status",
+        "git_diff",
+        "run_command",
+      ]) {
+        expect(names.has(expectedTool)).toBe(true);
+      }
+
+      const setupPayload = buildGeminiLiveSetupPayload({
+        model: "gemini-4-live",
+        voice: "Puck",
+        thinkingLevel: "high",
+        miniOrbEnabled: false,
+      }) as {
+        setup: {
+          generationConfig: { thinkingConfig?: { thinkingLevel?: string } };
+          systemInstruction: { parts: Array<{ text: string }> };
+          tools: Array<{ functionDeclarations?: Array<{ name: string; behavior?: string }> }>;
+        };
+      };
+
+      expect(setupPayload.setup.generationConfig.thinkingConfig?.thinkingLevel).toBe("HIGH");
+      const decls = setupPayload.setup.tools[0]?.functionDeclarations ?? [];
+      const declNames = new Set(decls.map((d) => d.name));
+      expect(declNames.has("send_to_mini_orb")).toBe(false);
+      expect(declNames.has("read_mini_orb")).toBe(false);
+      expect(declNames.has("show_visual")).toBe(true);
+      expect(declNames.has("draw_on_screen")).toBe(true);
+      expect(declNames.has("whistle_orb")).toBe(true);
+      expect(declNames.has("run_command")).toBe(true);
+      expect(declNames.has("read_thread")).toBe(true);
+      expect(decls.every((d) => d.behavior === "NON_BLOCKING")).toBe(true);
+
+      const instructionText = setupPayload.setup.systemInstruction.parts[0]?.text ?? "";
+      expect(instructionText).not.toContain("send_to_mini_orb");
+      expect(instructionText).toContain("show_visual");
+      expect(instructionText).toContain("draw_on_screen");
+      expect(instructionText).toContain("read_thread");
+    }),
 );
 
 effectIt.effect(

@@ -132,6 +132,7 @@ import { TraitsPicker } from "../chat/TraitsPicker";
 import { VoiceInputSetup } from "../chat/VoiceInputSetup";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
+import { Checkbox } from "../ui/checkbox";
 import { Skeleton } from "../ui/skeleton";
 import { Input } from "../ui/input";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "../ui/input-group";
@@ -1773,6 +1774,11 @@ export function VoiceSettingsPanel() {
           );
           const effectiveThinkingLevel =
             settings.liveVoiceThinkingLevel ?? DEFAULT_REALTIME_VOICE_THINKING_LEVEL;
+          const miniOrbEnabled = settings.liveVoiceMiniOrbEnabled ?? true;
+          const formatThinkingLevelLabel = (level: RealtimeVoiceThinkingLevel) =>
+            !miniOrbEnabled && level === "high"
+              ? gt`High (deep reasoning · recommended)`
+              : REALTIME_VOICE_THINKING_LEVEL_LABELS[level];
 
           return (
             <>
@@ -1853,31 +1859,49 @@ export function VoiceSettingsPanel() {
               {effectiveOrbModel === "gemini-4-live" ? (
                 <SettingsRow
                   title={gt`Thinking level`}
-                  description={gt`Controls Gemini 4 Live background reasoning depth for multi-step tools and answers.`}
+                  description={
+                    miniOrbEnabled
+                      ? gt`Controls Gemini 4 Live background reasoning depth for multi-step tools and answers.`
+                      : gt`Controls Gemini 4 Live reasoning depth. High is recommended while Mini-Orb is disabled so Orb can handle diagrams, code, and multi-step tools directly.`
+                  }
                   control={
-                    <Select
-                      value={effectiveThinkingLevel}
-                      onValueChange={(value) => {
-                        if (value) {
-                          void updateClientSettings({
-                            liveVoiceThinkingLevel: value as RealtimeVoiceThinkingLevel,
-                          });
-                        }
-                      }}
-                    >
-                      <SelectTrigger size="sm" aria-label={gt`Orb thinking level`}>
-                        <SelectValue>
-                          {REALTIME_VOICE_THINKING_LEVEL_LABELS[effectiveThinkingLevel]}
-                        </SelectValue>
-                      </SelectTrigger>
-                      <SelectPopup align="end" alignItemWithTrigger={false}>
-                        {REALTIME_VOICE_THINKING_LEVELS.map((level) => (
-                          <SelectItem key={level} value={level}>
-                            {REALTIME_VOICE_THINKING_LEVEL_LABELS[level]}
-                          </SelectItem>
-                        ))}
-                      </SelectPopup>
-                    </Select>
+                    <div className="flex min-w-0 flex-wrap items-center gap-2 @min-[32rem]/settings-row:justify-end">
+                      {!miniOrbEnabled && effectiveThinkingLevel !== "high" ? (
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="outline"
+                          onClick={() => {
+                            void updateClientSettings({ liveVoiceThinkingLevel: "high" });
+                          }}
+                        >
+                          <T>Set High (Recommended)</T>
+                        </Button>
+                      ) : null}
+                      <Select
+                        value={effectiveThinkingLevel}
+                        onValueChange={(value) => {
+                          if (value) {
+                            void updateClientSettings({
+                              liveVoiceThinkingLevel: value as RealtimeVoiceThinkingLevel,
+                            });
+                          }
+                        }}
+                      >
+                        <SelectTrigger size="sm" aria-label={gt`Orb thinking level`}>
+                          <SelectValue>
+                            {formatThinkingLevelLabel(effectiveThinkingLevel)}
+                          </SelectValue>
+                        </SelectTrigger>
+                        <SelectPopup align="end" alignItemWithTrigger={false}>
+                          {REALTIME_VOICE_THINKING_LEVELS.map((level) => (
+                            <SelectItem key={level} value={level}>
+                              {formatThinkingLevelLabel(level)}
+                            </SelectItem>
+                          ))}
+                        </SelectPopup>
+                      </Select>
+                    </div>
                   }
                 />
               ) : null}
@@ -1913,10 +1937,31 @@ export function VoiceSettingsPanel() {
                 description={gt`How fast Orb speaks. You can also ask Orb to speed up or slow down.`}
                 control={<OrbSpeechRateSelect value={settings.liveVoiceSpeechRate} />}
               />
-              <OrbSubagentHarnessRow
-                environmentId={(chosenEnvironment ?? environments[0])?.environmentId ?? null}
-                value={settings.liveVoiceSubagentModelSelection ?? null}
+              <SettingsRow
+                title={gt`Use Mini-Orb`}
+                description={
+                  miniOrbEnabled
+                    ? gt`Delegate diagrams, drawings, synth, thread reading, and codebase tasks to a hidden coding-agent Mini-Orb.`
+                    : gt`Disabled. Orb runs visual cards, drawings, synth, thread reading, and codebase tools directly. High reasoning is recommended.`
+                }
+                control={
+                  <Checkbox
+                    aria-label={gt`Use Mini-Orb`}
+                    checked={miniOrbEnabled}
+                    onCheckedChange={(checked) => {
+                      const next = checked === true;
+                      liveVoiceController.setMiniOrbEnabled(next);
+                      void updateClientSettings({ liveVoiceMiniOrbEnabled: next });
+                    }}
+                  />
+                }
               />
+              {miniOrbEnabled ? (
+                <OrbSubagentHarnessRow
+                  environmentId={(chosenEnvironment ?? environments[0])?.environmentId ?? null}
+                  value={settings.liveVoiceSubagentModelSelection ?? null}
+                />
+              ) : null}
               {!isCloudManagedOrb && environments[0] ? (
                 effectiveOrbProvider === "google" ? (
                   <SettingsRow

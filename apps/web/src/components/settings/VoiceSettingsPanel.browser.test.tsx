@@ -990,3 +990,41 @@ it("keeps a newer microphone list when an older refresh finishes last", async ()
   await act(async () => olderScan.resolve([usb, internal]));
   expect(row.element()).toHaveTextContent("1USB microphoneNot connected");
 });
+
+it("toggles Mini-Orb with a checkbox and recommends High reasoning when disabled", async () => {
+  const previous = getClientSettings();
+  using cleanup = new DisposableStack();
+  cleanup.defer(() => __setClientSettingsForTests(previous));
+  __setClientSettingsForTests({
+    ...previous,
+    liveVoiceProvider: "google",
+    liveVoiceModel: "gemini-4-live",
+    liveVoiceThinkingLevel: "minimal",
+    liveVoiceMiniOrbEnabled: true,
+  });
+
+  await using screen = await render(
+    <SettingsScopeProvider search={{}} onChange={() => {}}>
+      <VoiceSettingsPanel />
+    </SettingsScopeProvider>,
+  );
+
+  const miniOrbCheckbox = screen.getByRole("checkbox", { name: "Use Mini-Orb" });
+  await expect.element(miniOrbCheckbox).toBeChecked();
+  await expect.element(screen.getByText("Subagent harness & model")).toBeVisible();
+  await expect
+    .element(screen.getByRole("button", { name: "Set High (Recommended)" }))
+    .not.toBeInTheDocument();
+
+  await userEvent.click(miniOrbCheckbox);
+  await vi.waitFor(() => expect(readBrowserClientSettings()?.liveVoiceMiniOrbEnabled).toBe(false));
+  await expect.element(miniOrbCheckbox).not.toBeChecked();
+  await expect.element(screen.getByText("Subagent harness & model")).not.toBeInTheDocument();
+
+  const setHighButton = screen.getByRole("button", { name: "Set High (Recommended)" });
+  await expect.element(setHighButton).toBeVisible();
+
+  await userEvent.click(setHighButton);
+  await vi.waitFor(() => expect(readBrowserClientSettings()?.liveVoiceThinkingLevel).toBe("high"));
+  await expect.element(setHighButton).not.toBeInTheDocument();
+});

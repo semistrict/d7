@@ -27,6 +27,12 @@ import {
   type RealtimeVoiceThinkingLevel,
 } from "@t3tools/contracts";
 
+import {
+  ALL_REALTIME_SERVER_TOOL_NAMES,
+  DELEGATED_CLIENT_TOOL_NAMES,
+  DIRECT_REALTIME_SERVER_TOOL_NAMES,
+} from "@t3tools/shared/realtimeVoiceTools";
+
 import { updateClientSettings } from "../hooks/useSettings";
 import { runEnvironmentSpeech } from "../speech/runEnvironmentSpeech";
 import {
@@ -107,16 +113,9 @@ const DIRECT_CLIENT_TOOL_NAMES = new Set<string>([
   "guide_app_tour",
 ]);
 
-const DIRECT_SERVER_TOOL_NAMES = new Set<string>([
-  "list_projects",
-  "list_threads",
-  "create_thread",
-  "send_to_thread",
-  "interrupt_thread",
-  "search_orb_history",
-  "file_system_issue",
-  "list_system_issues",
-]);
+const DIRECT_SERVER_TOOL_NAMES = new Set<string>(
+  [...DIRECT_REALTIME_SERVER_TOOL_NAMES].filter((name) => name !== "read_thread"),
+);
 
 const TOOL_STATUS_LABELS: Readonly<Record<string, string>> = {
   get_ui_context: "Looking around…",
@@ -352,6 +351,7 @@ class LiveVoiceSessionController {
   private activeVoice: RealtimeVoiceName | null = null;
   private speechRate: number = DEFAULT_REALTIME_VOICE_SPEECH_RATE;
   private thinkingLevel: RealtimeVoiceThinkingLevel = DEFAULT_REALTIME_VOICE_THINKING_LEVEL;
+  private miniOrbEnabled = true;
   private router: AnyRouter | null = null;
   private getRouteContext: (() => LiveVoiceRouteContext) | null = null;
   private getActiveWorkspaceCwd: (() => string | null) | null = null;
@@ -507,6 +507,7 @@ class LiveVoiceSessionController {
     readonly voice: RealtimeVoiceName;
     readonly speechRate?: number;
     readonly thinkingLevel?: RealtimeVoiceThinkingLevel;
+    readonly miniOrbEnabled?: boolean;
     readonly router: AnyRouter;
     readonly getRouteContext: () => LiveVoiceRouteContext;
     readonly getActiveWorkspaceCwd?: () => string | null;
@@ -575,6 +576,7 @@ class LiveVoiceSessionController {
     const voice = normalizeRealtimeVoiceName(provider, options.voice);
     const speechRate = clampRealtimeVoiceSpeechRate(options.speechRate ?? this.speechRate);
     const thinkingLevel = options.thinkingLevel ?? this.thinkingLevel;
+    const miniOrbEnabled = options.miniOrbEnabled ?? this.miniOrbEnabled;
 
     const hasDesktopOrb =
       typeof window !== "undefined" && Boolean(window.desktopBridge?.liveVoiceOrb);
@@ -592,6 +594,7 @@ class LiveVoiceSessionController {
     this.activeVoice = voice;
     this.speechRate = speechRate;
     this.thinkingLevel = thinkingLevel;
+    this.miniOrbEnabled = miniOrbEnabled;
     this.router = options.router;
     this.getRouteContext = options.getRouteContext;
     if (options.getActiveWorkspaceCwd !== undefined) {
@@ -808,6 +811,7 @@ class LiveVoiceSessionController {
         voice: options.voice,
         speechRate: options.speechRate,
         thinkingLevel: options.thinkingLevel,
+        miniOrbEnabled: this.miniOrbEnabled,
         uiContext,
         ...(options.resumptionHandle ? { resumptionHandle: options.resumptionHandle } : {}),
         ...(initialHistoryTurns.length > 0 ? { seedInitialHistory: true } : {}),
@@ -1132,6 +1136,7 @@ class LiveVoiceSessionController {
         model: options.model,
         voice: options.voice,
         speechRate: options.speechRate,
+        miniOrbEnabled: this.miniOrbEnabled,
         uiContext,
       }),
     );
@@ -1243,6 +1248,10 @@ class LiveVoiceSessionController {
 
   public setSubagentModelSelection(selection: ModelSelection | null): void {
     this.subagentModelSelection = selection;
+  }
+
+  public setMiniOrbEnabled(enabled: boolean): void {
+    this.miniOrbEnabled = enabled;
   }
 
   public async cancelOrbSubagentRun(runId?: string): Promise<void> {
@@ -1600,6 +1609,7 @@ class LiveVoiceSessionController {
       voice: normalized,
       speechRate: this.speechRate,
       thinkingLevel: this.thinkingLevel,
+      miniOrbEnabled: this.miniOrbEnabled,
       router: this.router,
       getRouteContext: this.getRouteContext,
       resumeNote,
@@ -2414,66 +2424,83 @@ class LiveVoiceSessionController {
           });
         }
       } else if (name === "send_to_mini_orb") {
-        if (!this.prepared || !this.getRouteContext || !this.miniOrbBridge) {
-          throw new Error("Environment connection unavailable.");
-        }
-        const message =
-          typeof parsedArgs.message === "string" && parsedArgs.message.trim().length > 0
-            ? parsedArgs.message.trim()
-            : "";
-        if (!message) {
+        if (!this.miniOrbEnabled) {
           ok = false;
-          // oxlint-disable-next-line t3code/no-untranslated-copy -- tool error JSON sent to Realtime model
-          outputJson = JSON.stringify({ error: "message is required." });
-        } else {
-          const label =
-            typeof parsedArgs.label === "string" && parsedArgs.label.trim().length > 0
-              ? parsedArgs.label.trim().slice(0, 120)
-              : undefined;
-          const routeContext = this.getRouteContext();
-          if (
-            routeContext.environmentId &&
-            routeContext.environmentId !== this.prepared.environmentId
-          ) {
-            throw new Error(
-              "Active environment changed since Orb started. Reconnect Orb on the current environment before running workspace actions.",
-            );
-          }
-          const uiContext = buildUiContextSummary(routeContext);
-          const workspaceCwd = this.getActiveWorkspaceCwd?.() ?? null;
-          this.ensureClientToolPollRunning(token);
-          const sent = await this.miniOrbBridge.sendMessage({
-            message,
-            ...(label ? { label } : {}),
-            uiContext,
-            activeProjectId: routeContext.projectId,
-            activeThreadId: routeContext.threadId,
-            workspaceCwd,
-          });
-          useLiveVoiceStore.getState().setMood("excited");
-          ok = true;
           outputJson = JSON.stringify({
-            ok: true,
-            threadId: sent.threadId,
-            label: sent.label,
-            provider: sent.providerName,
-            model: sent.model,
-            status: "running",
-            note: "Message delivered to your single persistent mini-orb thread (steered if busy). Give the user a quick 1-sentence heads-up; you will automatically be notified when mini-orb finishes, or call read_mini_orb anytime.",
+            // oxlint-disable-next-line t3code/no-untranslated-copy -- tool error JSON sent to Realtime model
+            error: "Mini-Orb is disabled in Settings → Voice. Call your direct tools instead.",
           });
+        } else if (!this.prepared || !this.getRouteContext || !this.miniOrbBridge) {
+          throw new Error("Environment connection unavailable.");
+        } else {
+          const message =
+            typeof parsedArgs.message === "string" && parsedArgs.message.trim().length > 0
+              ? parsedArgs.message.trim()
+              : "";
+          if (!message) {
+            ok = false;
+            // oxlint-disable-next-line t3code/no-untranslated-copy -- tool error JSON sent to Realtime model
+            outputJson = JSON.stringify({ error: "message is required." });
+          } else {
+            const label =
+              typeof parsedArgs.label === "string" && parsedArgs.label.trim().length > 0
+                ? parsedArgs.label.trim().slice(0, 120)
+                : undefined;
+            const routeContext = this.getRouteContext();
+            if (
+              routeContext.environmentId &&
+              routeContext.environmentId !== this.prepared.environmentId
+            ) {
+              throw new Error(
+                "Active environment changed since Orb started. Reconnect Orb on the current environment before running workspace actions.",
+              );
+            }
+            const uiContext = buildUiContextSummary(routeContext);
+            const workspaceCwd = this.getActiveWorkspaceCwd?.() ?? null;
+            this.ensureClientToolPollRunning(token);
+            const sent = await this.miniOrbBridge.sendMessage({
+              message,
+              ...(label ? { label } : {}),
+              uiContext,
+              activeProjectId: routeContext.projectId,
+              activeThreadId: routeContext.threadId,
+              workspaceCwd,
+            });
+            useLiveVoiceStore.getState().setMood("excited");
+            ok = true;
+            outputJson = JSON.stringify({
+              ok: true,
+              threadId: sent.threadId,
+              label: sent.label,
+              provider: sent.providerName,
+              model: sent.model,
+              status: "running",
+              note: "Message delivered to your single persistent mini-orb thread (steered if busy). Give the user a quick 1-sentence heads-up; you will automatically be notified when mini-orb finishes, or call read_mini_orb anytime.",
+            });
+          }
         }
       } else if (name === "read_mini_orb") {
-        if (!this.prepared || !this.miniOrbBridge) {
+        if (!this.miniOrbEnabled) {
+          ok = false;
+          outputJson = JSON.stringify({
+            // oxlint-disable-next-line t3code/no-untranslated-copy -- tool error JSON sent to Realtime model
+            error: "Mini-Orb is disabled in Settings → Voice. Call your direct tools instead.",
+          });
+        } else if (!this.prepared || !this.miniOrbBridge) {
           throw new Error("Environment connection unavailable.");
+        } else {
+          const limit =
+            typeof parsedArgs.limit === "number" && Number.isFinite(parsedArgs.limit)
+              ? parsedArgs.limit
+              : undefined;
+          const result = await this.miniOrbBridge.readResponses({ limit });
+          ok = true;
+          outputJson = JSON.stringify(result);
         }
-        const limit =
-          typeof parsedArgs.limit === "number" && Number.isFinite(parsedArgs.limit)
-            ? parsedArgs.limit
-            : undefined;
-        const result = await this.miniOrbBridge.readResponses({ limit });
-        ok = true;
-        outputJson = JSON.stringify(result);
-      } else if (DIRECT_CLIENT_TOOL_NAMES.has(name)) {
+      } else if (
+        DIRECT_CLIENT_TOOL_NAMES.has(name) ||
+        (!this.miniOrbEnabled && DELEGATED_CLIENT_TOOL_NAMES.has(name))
+      ) {
         if (!this.router || !this.getRouteContext) {
           throw new Error("UI controller unavailable.");
         }
@@ -2484,7 +2511,10 @@ class LiveVoiceSessionController {
         ok = response.ok;
         outputJson = JSON.stringify(response.result);
         previewImage = response.previewImage;
-      } else if (DIRECT_SERVER_TOOL_NAMES.has(name)) {
+      } else if (
+        DIRECT_SERVER_TOOL_NAMES.has(name) ||
+        (!this.miniOrbEnabled && ALL_REALTIME_SERVER_TOOL_NAMES.has(name))
+      ) {
         if (!this.prepared || !this.getRouteContext) {
           throw new Error("Environment connection unavailable.");
         }
@@ -2501,6 +2531,7 @@ class LiveVoiceSessionController {
           executeRealtimeVoiceTool(this.prepared, {
             name,
             argumentsJson,
+            miniOrbEnabled: this.miniOrbEnabled,
             ...(routeContext.projectId ? { projectId: routeContext.projectId } : {}),
             ...(routeContext.threadId ? { threadId: routeContext.threadId } : {}),
           }),

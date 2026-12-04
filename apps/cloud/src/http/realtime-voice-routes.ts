@@ -1,8 +1,11 @@
 import {
+  AuthFilesystemReadScope,
+  AuthFilesystemWriteScope,
   AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
   AuthSettingsWriteScope,
   AuthStandardClientScopes,
+  AuthTerminalOperateScope,
   authScopeRequiredResponse,
   clampRealtimeVoiceSpeechRate,
   DEFAULT_REALTIME_VOICE_THINKING_LEVEL,
@@ -20,6 +23,7 @@ import {
   type RealtimeVoiceThinkingLevel,
 } from "@t3tools/contracts";
 import {
+  ALL_REALTIME_SERVER_TOOL_NAMES,
   buildGeminiLiveSetupPayload,
   DIRECT_REALTIME_SERVER_TOOL_NAMES,
 } from "@t3tools/shared/realtimeVoiceTools";
@@ -34,13 +38,25 @@ const GOOGLE_AUTH_TOKENS_URL = "https://generativelanguage.googleapis.com/v1beta
 const GOOGLE_LIVE_CONSTRAINED_WS_BASE =
   "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContentConstrained";
 
-const READ_ONLY_VOICE_TOOLS = new Set<string>([
-  "list_projects",
-  "list_threads",
-  "read_thread",
-  "search_orb_history",
-  "list_system_issues",
-]);
+const CLOUD_VOICE_TOOL_SCOPES: Readonly<Record<string, AuthEnvironmentScope>> = {
+  list_projects: AuthOrchestrationReadScope,
+  list_threads: AuthOrchestrationReadScope,
+  read_thread: AuthOrchestrationReadScope,
+  create_thread: AuthOrchestrationOperateScope,
+  send_to_thread: AuthOrchestrationOperateScope,
+  interrupt_thread: AuthOrchestrationOperateScope,
+  list_files: AuthFilesystemReadScope,
+  read_file: AuthFilesystemReadScope,
+  search_code: AuthFilesystemReadScope,
+  git_status: AuthFilesystemReadScope,
+  git_diff: AuthFilesystemReadScope,
+  write_file: AuthFilesystemWriteScope,
+  edit_file: AuthFilesystemWriteScope,
+  run_command: AuthTerminalOperateScope,
+  search_orb_history: AuthOrchestrationReadScope,
+  file_system_issue: AuthOrchestrationOperateScope,
+  list_system_issues: AuthOrchestrationReadScope,
+};
 
 function json(data: unknown, status = 200): Response {
   return new Response(JSON.stringify(data), {
@@ -211,6 +227,45 @@ async function mintGeminiEphemeralToken(input: {
   return { ok: true, tokenName: parsed.name.trim() };
 }
 
+async function forwardToSandboxTarget(input: {
+  readonly request: Request;
+  readonly method: string;
+  readonly body: BodyInit | null;
+  readonly env: AppEnv;
+  readonly session: CloudSession;
+  readonly hub: DurableObjectStub<WorkspaceHubDO>;
+  readonly brokerOrigin: string;
+  readonly target: { readonly threadId: string; readonly sandboxId: string };
+}): Promise<Response> {
+  const [environmentId, brokerToken] = await Promise.all([
+    input.hub.getEnvironmentId(),
+    mintSandboxBrokerToken(input.env, {
+      orgId: input.session.orgId,
+      userId: input.session.userId,
+      threadId: input.target.threadId,
+      repoFullName: null,
+    }),
+  ]);
+  const forwardHeaders = new Headers(input.request.headers);
+  forwardHeaders.set("x-dockyard-org-id", input.session.orgId);
+  forwardHeaders.set("x-dockyard-user-id", input.session.userId);
+  forwardHeaders.set("x-dockyard-org-name", input.session.orgName);
+  forwardHeaders.set("x-dockyard-environment-id", environmentId);
+  forwardHeaders.set("x-dockyard-thread-id", input.target.threadId);
+  forwardHeaders.set("x-dockyard-broker-origin", input.brokerOrigin);
+  forwardHeaders.set("x-dockyard-broker-token", brokerToken);
+  const forwarded = new Request(input.request.url, {
+    method: input.method,
+    headers: forwardHeaders,
+    ...(input.body !== null ? { body: input.body } : {}),
+  });
+  return sandboxVmStub(
+    input.env,
+    input.target.sandboxId ||
+      vmIdForThread(input.session.orgId, input.session.userId, input.target.threadId),
+  ).fetch(forwarded);
+}
+
 async function forwardToActiveMiniOrb(input: {
   readonly request: Request;
   readonly method: string;
@@ -222,33 +277,7 @@ async function forwardToActiveMiniOrb(input: {
 }): Promise<Response | null> {
   const activeMiniOrb = await input.hub.getActiveMiniOrbSandbox().catch(() => null);
   if (!activeMiniOrb) return null;
-  const [environmentId, brokerToken] = await Promise.all([
-    input.hub.getEnvironmentId(),
-    mintSandboxBrokerToken(input.env, {
-      orgId: input.session.orgId,
-      userId: input.session.userId,
-      threadId: activeMiniOrb.threadId,
-      repoFullName: null,
-    }),
-  ]);
-  const forwardHeaders = new Headers(input.request.headers);
-  forwardHeaders.set("x-dockyard-org-id", input.session.orgId);
-  forwardHeaders.set("x-dockyard-user-id", input.session.userId);
-  forwardHeaders.set("x-dockyard-org-name", input.session.orgName);
-  forwardHeaders.set("x-dockyard-environment-id", environmentId);
-  forwardHeaders.set("x-dockyard-thread-id", activeMiniOrb.threadId);
-  forwardHeaders.set("x-dockyard-broker-origin", input.brokerOrigin);
-  forwardHeaders.set("x-dockyard-broker-token", brokerToken);
-  const forwarded = new Request(input.request.url, {
-    method: input.method,
-    headers: forwardHeaders,
-    ...(input.body !== null ? { body: input.body } : {}),
-  });
-  return sandboxVmStub(
-    input.env,
-    activeMiniOrb.sandboxId ||
-      vmIdForThread(input.session.orgId, input.session.userId, activeMiniOrb.threadId),
-  ).fetch(forwarded);
+  return forwardToSandboxTarget({ ...input, target: activeMiniOrb });
 }
 
 export async function handleRealtimeVoiceRoutes(input: {
@@ -301,6 +330,7 @@ export async function handleRealtimeVoiceRoutes(input: {
       parseThinkingLevel(body.thinkingLevel) ?? DEFAULT_REALTIME_VOICE_THINKING_LEVEL;
     const uiContext =
       typeof body.uiContext === "string" ? body.uiContext.slice(0, 16_000) : undefined;
+    const miniOrbEnabled = body.miniOrbEnabled !== false;
     const resumptionHandle = asString(body.resumptionHandle)?.slice(0, 2048);
     const seedInitialHistory = body.seedInitialHistory === true;
 
@@ -310,6 +340,7 @@ export async function handleRealtimeVoiceRoutes(input: {
       voice,
       speechRate,
       thinkingLevel,
+      miniOrbEnabled,
       ...(memoryContext ? { memoryContext } : {}),
       ...(uiContext ? { uiContext } : {}),
       ...(resumptionHandle ? { resumptionHandle } : {}),
@@ -335,6 +366,7 @@ export async function handleRealtimeVoiceRoutes(input: {
       voice,
       speechRate,
       thinkingLevel,
+      miniOrbEnabled,
       memoryChars: memoryContext.length,
       uiContextChars: uiContext?.length ?? 0,
     });
@@ -417,16 +449,18 @@ export async function handleRealtimeVoiceRoutes(input: {
     const body = await readJsonBody(request);
     const name = asString(body?.name);
     const argumentsJson = typeof body?.argumentsJson === "string" ? body.argumentsJson : "{}";
-    if (!name || (name !== "read_thread" && !DIRECT_REALTIME_SERVER_TOOL_NAMES.has(name))) {
+    const miniOrbEnabled = body?.miniOrbEnabled !== false;
+    const allowedToolNames = miniOrbEnabled
+      ? DIRECT_REALTIME_SERVER_TOOL_NAMES
+      : ALL_REALTIME_SERVER_TOOL_NAMES;
+    if (!name || (name !== "read_thread" && !allowedToolNames.has(name))) {
       return invalidRequestResponse("invalid_command");
     }
-    const requiredScope = READ_ONLY_VOICE_TOOLS.has(name)
-      ? AuthOrchestrationReadScope
-      : AuthOrchestrationOperateScope;
+    const requiredScope = CLOUD_VOICE_TOOL_SCOPES[name] ?? AuthOrchestrationOperateScope;
     const scopeErr = requireScope(session, requiredScope);
     if (scopeErr) return scopeErr;
 
-    if (name === "read_thread") {
+    if (miniOrbEnabled && name === "read_thread") {
       return json({
         ok: false,
         outputJson: JSON.stringify({
@@ -525,6 +559,37 @@ export async function handleRealtimeVoiceRoutes(input: {
       return json({
         ok: true,
         outputJson: JSON.stringify({ issues }),
+      });
+    }
+
+    if (!miniOrbEnabled) {
+      const targetThreadId = asString(args.threadId) ?? asString(body?.threadId) ?? null;
+      const sandboxTarget = await hub
+        .resolveHttpSandboxTarget({
+          orgId: session.orgId,
+          threadId: targetThreadId,
+          assetTokenPrefix: null,
+          attachmentId: null,
+          workspaceRoot: null,
+        })
+        .catch(() => null);
+      if (sandboxTarget) {
+        return forwardToSandboxTarget({
+          request,
+          method,
+          body: JSON.stringify(body),
+          env,
+          session,
+          hub,
+          brokerOrigin,
+          target: sandboxTarget,
+        });
+      }
+      return json({
+        ok: false,
+        outputJson: JSON.stringify({
+          error: `No active workspace sandbox is available for '${name}'. Open a thread first to run workspace or thread tools directly.`,
+        }),
       });
     }
 

@@ -188,6 +188,7 @@ export const RealtimeVoiceSessionRequest = Schema.Struct({
   speechRate: Schema.optionalKey(Schema.Number),
   thinkingLevel: Schema.optionalKey(RealtimeVoiceThinkingLevel),
   uiContext: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(16_000))),
+  miniOrbEnabled: Schema.optionalKey(Schema.Boolean),
   resumptionHandle: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(2048))),
   seedInitialHistory: Schema.optionalKey(Schema.Boolean),
 });
@@ -221,6 +222,7 @@ export const RealtimeVoiceToolRequest = Schema.Struct({
   argumentsJson: Schema.String.check(Schema.isMaxLength(120_000)),
   projectId: Schema.optionalKey(ProjectId),
   threadId: Schema.optionalKey(ThreadId),
+  miniOrbEnabled: Schema.optionalKey(Schema.Boolean),
 });
 export type RealtimeVoiceToolRequest = typeof RealtimeVoiceToolRequest.Type;
 

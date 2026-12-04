@@ -644,6 +644,7 @@ export const ClientSettingsSchema = Schema.Struct({
   liveVoiceThinkingLevel: RealtimeVoiceThinkingLevel.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_REALTIME_VOICE_THINKING_LEVEL)),
   ),
+  liveVoiceMiniOrbEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
   liveVoiceSubagentModelSelection: Schema.NullOr(ModelSelection).pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),
   ),
@@ -2299,6 +2300,7 @@ export const ClientSettingsPatch = Schema.Struct({
   liveVoiceVoice: Schema.optionalKey(RealtimeVoiceName),
   liveVoiceSpeechRate: Schema.optionalKey(Schema.Number),
   liveVoiceThinkingLevel: Schema.optionalKey(RealtimeVoiceThinkingLevel),
+  liveVoiceMiniOrbEnabled: Schema.optionalKey(Schema.Boolean),
   liveVoiceSubagentModelSelection: Schema.optionalKey(Schema.NullOr(ModelSelection)),
   language: Schema.optionalKey(Schema.String),
   snapShotEnabled: Schema.optionalKey(Schema.Boolean),

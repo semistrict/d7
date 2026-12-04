@@ -163,6 +163,7 @@ export function LiveVoiceHost({ hidden = false }: { readonly hidden?: boolean })
   const configuredThinkingLevel = useClientSettings(
     (settings) => settings.liveVoiceThinkingLevel ?? DEFAULT_REALTIME_VOICE_THINKING_LEVEL,
   );
+  const miniOrbEnabled = useClientSettings((settings) => settings.liveVoiceMiniOrbEnabled ?? true);
   const effectiveProvider = isDockyardCloud() ? "google" : configuredProvider;
   const configuredSubagentModelSelection = useClientSettings(
     (settings) => settings.liveVoiceSubagentModelSelection ?? null,
@@ -780,15 +781,20 @@ export function LiveVoiceHost({ hidden = false }: { readonly hidden?: boolean })
         voice: normalizeRealtimeVoiceName(effectiveProvider, configuredVoice),
         speechRate: clampRealtimeVoiceSpeechRate(configuredSpeechRate),
         thinkingLevel: configuredThinkingLevel,
+        miniOrbEnabled,
         subagentModelSelection: configuredSubagentModelSelection,
         router,
         getRouteContext,
         getActiveWorkspaceCwd,
-        miniOrbBridge: {
-          sendMessage: sendToMiniOrb,
-          readResponses: readMiniOrbResponses,
-          interruptActiveRun: interruptMiniOrbActiveRun,
-        },
+        ...(miniOrbEnabled
+          ? {
+              miniOrbBridge: {
+                sendMessage: sendToMiniOrb,
+                readResponses: readMiniOrbResponses,
+                interruptActiveRun: interruptMiniOrbActiveRun,
+              },
+            }
+          : {}),
         ...(overrides?.startMuted !== undefined ? { startMuted: overrides.startMuted } : {}),
         ...(overrides?.startSpeakerMuted !== undefined
           ? { startSpeakerMuted: overrides.startSpeakerMuted }

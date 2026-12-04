@@ -77,16 +77,18 @@ export const realtimeVoiceHttpApiLayer = HttpApiBuilder.group(
         "executeTool",
         Effect.fn("environment.realtimeVoice.executeTool")(function* (args) {
           yield* annotateEnvironmentRequest(args.endpoint.name);
+          const miniOrbEnabled = args.payload.miniOrbEnabled !== false;
           const scope = RealtimeVoiceTools.requiredScopeForRealtimeTool(args.payload.name);
           if (
             scope === null ||
-            (args.payload.name !== "read_thread" &&
+            (miniOrbEnabled &&
+              args.payload.name !== "read_thread" &&
               !DIRECT_REALTIME_SERVER_TOOL_NAMES.has(args.payload.name))
           ) {
             return yield* failEnvironmentInvalidRequest("invalid_command");
           }
           yield* requireEnvironmentScope(scope);
-          if (args.payload.name === "read_thread") {
+          if (miniOrbEnabled && args.payload.name === "read_thread") {
             const result = {
               ok: false,
               outputJson:

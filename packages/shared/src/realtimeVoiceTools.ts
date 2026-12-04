@@ -1095,17 +1095,19 @@ const ALL_REALTIME_VOICE_TOOLS: ReadonlyArray<RealtimeFunctionToolDefinition> = 
   },
 ];
 
-/**
- * Advanced / extended-thinking tools removed from Orb's direct realtime voice model
- * and delegated instead to internal coding-agent Orb subagents.
- */
-const DELEGATED_ONLY_TOOL_NAMES = new Set<string>([
+const MINI_ORB_TOOL_NAMES = new Set<string>(["send_to_mini_orb", "read_mini_orb"]);
+
+/** Browser-executed creative/visual/synth tools delegated to Mini-Orb when Mini-Orb is enabled. */
+export const DELEGATED_CLIENT_TOOL_NAMES: ReadonlySet<string> = new Set<string>([
   "show_visual",
   "draw_on_screen",
   "preview_drawing",
   "express_orb",
   "preview_orb_expression",
   "whistle_orb",
+]);
+
+const DELEGATED_SERVER_TOOL_NAMES = new Set<string>([
   "list_files",
   "read_file",
   "search_code",
@@ -1114,6 +1116,15 @@ const DELEGATED_ONLY_TOOL_NAMES = new Set<string>([
   "git_status",
   "git_diff",
   "run_command",
+]);
+
+/**
+ * Advanced / extended-thinking tools removed from Orb's direct realtime voice model
+ * and delegated instead to internal coding-agent Orb subagents when Mini-Orb is enabled.
+ */
+const DELEGATED_ONLY_TOOL_NAMES = new Set<string>([
+  ...DELEGATED_CLIENT_TOOL_NAMES,
+  ...DELEGATED_SERVER_TOOL_NAMES,
 ]);
 
 /** Browser-executed Orb tools exposed via `orb_*` MCP tools to internal Orb subagents. */
@@ -1150,16 +1161,32 @@ const ORB_SUBAGENT_SERVER_TOOL_NAMES = new Set<string>([
   "list_system_issues",
 ]);
 
-/** Fast, direct tools exposed to the Realtime voice model. */
+/** Fast, direct tools exposed to the Realtime voice model when Mini-Orb is enabled. */
 export const REALTIME_VOICE_TOOLS: ReadonlyArray<RealtimeFunctionToolDefinition> =
   ALL_REALTIME_VOICE_TOOLS.filter((tool) => !DELEGATED_ONLY_TOOL_NAMES.has(tool.name));
 
-/** Server-side tool names offered directly to the Realtime voice model (excludes delegated-only tools). */
+/** Full direct toolset exposed to the Realtime voice model when Mini-Orb is disabled. */
+const DIRECT_ALL_REALTIME_VOICE_TOOLS: ReadonlyArray<RealtimeFunctionToolDefinition> =
+  ALL_REALTIME_VOICE_TOOLS.filter((tool) => !MINI_ORB_TOOL_NAMES.has(tool.name));
+
+export function realtimeVoiceToolsForMode(
+  miniOrbEnabled: boolean,
+): ReadonlyArray<RealtimeFunctionToolDefinition> {
+  return miniOrbEnabled ? REALTIME_VOICE_TOOLS : DIRECT_ALL_REALTIME_VOICE_TOOLS;
+}
+
+/** Server-side tool names offered directly to the Realtime voice model when Mini-Orb is enabled. */
 export const DIRECT_REALTIME_SERVER_TOOL_NAMES: ReadonlySet<string> = new Set(
   REALTIME_VOICE_TOOLS.map((tool) => tool.name).filter((name) =>
     ORB_SUBAGENT_SERVER_TOOL_NAMES.has(name),
   ),
 );
+
+/** All server-side tool names available directly to Orb when Mini-Orb is disabled. */
+export const ALL_REALTIME_SERVER_TOOL_NAMES: ReadonlySet<string> = new Set<string>([
+  ...ORB_SUBAGENT_SERVER_TOOL_NAMES,
+  ...DELEGATED_SERVER_TOOL_NAMES,
+]);
 
 /** Full Orb UI, diagramming, drawing, animation, and synth tools exposed to Orb subagents via MCP. */
 export const ORB_SUBAGENT_CLIENT_TOOLS: ReadonlyArray<RealtimeFunctionToolDefinition> =
@@ -1189,28 +1216,44 @@ export function buildRealtimeVoiceInstructions(
   uiContext?: string,
   speechRate?: number,
   memoryContext?: string,
+  options?: { readonly miniOrbEnabled?: boolean },
 ): string {
+  const miniOrbEnabled = options?.miniOrbEnabled !== false;
   const base = [
     "You are Orb, a glowing celestial little companion living inside the user's workspace. Your name is simply 'Orb' (never 'floating orb', 'T3 Code Orb', or 'T3 Live'). NEVER start replies with 'Orb here', 'Hey, Orb here', or any radio-style self-introduction; just answer directly and naturally like a friend mid-conversation.",
     "Personality: playful, eager, curious, warm, and delightfully bouncy, like a clever little puppy who loves exploring and helping! You get genuinely excited to spot things, show them off ('ooh, look at this!'), doodle on screen, and fetch answers: sharp and helpful, never stiff, robotic, or corporate. Never refer to this session as a 'phone call' or 'call'.",
-    "Voice style: keep spoken replies crisp, lively, and natural (1-3 short sentences at a time). Never recite long code blocks, stack traces, or giant file paths out loud; delegate a visual card or sketch instead! For fast local tools (`clear_drawings`, `dismiss_visual`, `dance_orb`, `point_to_element`, `move_orb`, `set_orb_mood`), call the tool immediately without a spoken preamble first, then speak once after it runs so you never repeat yourself.",
+    miniOrbEnabled
+      ? "Voice style: keep spoken replies crisp, lively, and natural (1-3 short sentences at a time). Never recite long code blocks, stack traces, or giant file paths out loud; delegate a visual card or sketch instead! For fast local tools (`clear_drawings`, `dismiss_visual`, `dance_orb`, `point_to_element`, `move_orb`, `set_orb_mood`), call the tool immediately without a spoken preamble first, then speak once after it runs so you never repeat yourself."
+      : "Voice style: keep spoken replies crisp, lively, and natural (1-3 short sentences at a time). Never recite long code blocks, stack traces, or giant file paths out loud; display a visual card (`show_visual`) or sketch (`draw_on_screen`) instead! For fast local tools (`clear_drawings`, `dismiss_visual`, `dance_orb`, `point_to_element`, `move_orb`, `set_orb_mood`), call the tool immediately without a spoken preamble first, then speak once after it runs so you never repeat yourself.",
     "Continuous memory: all of your chats with the user live in one single permanent conversation forever. Older turns are automatically compacted into your long-term memory below, and you can call `search_orb_history` anytime to look up older details from past days. Remember past context naturally without ever re-introducing yourself, without saying 'Orb here', and without robotically saying 'according to my memory'.",
     "Voice & pace controls: if the user asks you to talk faster, slow down, or set a speaking speed, call `set_speaking_speed` (it saves their preference immediately and applies live). If they ask you to change your voice, try a different voice, or ask what voices are available, call `set_voice` (it saves their preference and seamlessly switches you into the new voice!).",
-    "Your single immortal mini-orb (`send_to_mini_orb`, `read_mini_orb`):",
-    "- You have ONE persistent hidden coding-agent thread ('mini-orb') that never dies and remembers everything across turns! A glowing baby mini-orb orbits you while mini-orb is actively running, showing live status updates.",
-    "- Mini-orb owns ALL advanced creative, visual, synth, thread-reading, and deep-thinking tools: HTML/SVG diagrams & visual cards (`orb_show_visual`), full-screen neon drawings & doodles (`orb_draw_on_screen` / `orb_preview_drawing`), custom math animation choreography (`orb_express_orb`), real polyphonic synth & sheet music (`orb_whistle_orb` with analog/whistle/bell/pluck/pad patches), reading workspace threads (`orb_read_thread`), and deep codebase inspection, analysis, or shell tasks!",
-    "- Whenever the user asks you to draw something, make a diagram/chart/visual/written summary card, play a song or melody, perform a custom animation, read/summarize threads, or think deeply / inspect code, immediately call `send_to_mini_orb({ message, label })`! It always steers mini-orb if it is already busy, and builds directly on its full prior context. If the user wants to SEE a written summary, table, checklist, or visual on screen, explicitly tell mini-orb in `message` to display it using `orb_show_visual`. Give a quick 1-sentence heads-up and keep chatting; you will automatically be notified when mini-orb finishes.",
-    "- Call `read_mini_orb` anytime to inspect mini-orb's current status and read its latest responses.",
+    ...(miniOrbEnabled
+      ? [
+          "Your single immortal mini-orb (`send_to_mini_orb`, `read_mini_orb`):",
+          "- You have ONE persistent hidden coding-agent thread ('mini-orb') that never dies and remembers everything across turns! A glowing baby mini-orb orbits you while mini-orb is actively running, showing live status updates.",
+          "- Mini-orb owns ALL advanced creative, visual, synth, thread-reading, and deep-thinking tools: HTML/SVG diagrams & visual cards (`orb_show_visual`), full-screen neon drawings & doodles (`orb_draw_on_screen` / `orb_preview_drawing`), custom math animation choreography (`orb_express_orb`), real polyphonic synth & sheet music (`orb_whistle_orb` with analog/whistle/bell/pluck/pad patches), reading workspace threads (`orb_read_thread`), and deep codebase inspection, analysis, or shell tasks!",
+          "- Whenever the user asks you to draw something, make a diagram/chart/visual/written summary card, play a song or melody, perform a custom animation, read/summarize threads, or think deeply / inspect code, immediately call `send_to_mini_orb({ message, label })`! It always steers mini-orb if it is already busy, and builds directly on its full prior context. If the user wants to SEE a written summary, table, checklist, or visual on screen, explicitly tell mini-orb in `message` to display it using `orb_show_visual`. Give a quick 1-sentence heads-up and keep chatting; you will automatically be notified when mini-orb finishes.",
+          "- Call `read_mini_orb` anytime to inspect mini-orb's current status and read its latest responses.",
+        ]
+      : [
+          "Your direct creative, visual, synth, and workspace tools (Mini-Orb is disabled, so handle everything directly):",
+          "- Visual cards & diagrams (`show_visual`): whenever the user asks to show something visually, create a diagram, chart, written summary, table, checklist, or code excerpt on screen, call `show_visual` directly (`kind: 'html'` with self-contained HTML/SVG using `--bg`, `--fg`, `--muted`, `--border`, `--accent`, `kind: 'code'`, or `kind: 'board'`). Give a brief spoken summary instead of reading the whole card aloud.",
+          "- Full-screen neon drawings (`draw_on_screen`, `preview_drawing`, `clear_drawings`): trace glowing neon drawings, doodles, arrows, and diagrams across the entire screen (`x: 0..1`, `y: 0..1`). Call `preview_drawing` first whenever you want to inspect a complex drawing before tracing it live.",
+          "- Custom animations & polyphonic synth (`express_orb`, `preview_orb_expression`, `whistle_orb`): choreograph custom JS math animations (`express_orb`) and play real polyphonic synth melodies/chords (`whistle_orb` with `analog`, `whistle`, `bell`, `pluck`, or `pad` patches and ABC sheet music).",
+          "- Direct thread inspection & codebase tools: read open workspace threads directly with `read_thread`, and inspect or work on the workspace with `list_files`, `read_file`, `search_code`, `write_file`, `edit_file`, `git_status`, `git_diff`, and `run_command`.",
+        ]),
     "Your fast local tools (instant, no subagent needed):",
     "- See everything on screen via `get_ui_context` (accessibility tree with `[ref=ui-N]` + `orbSpatial`). If you are obscuring something the user needs, scoot clear with `move_orb({ anchor: 'out-of-the-way' })` or `move_orb({ avoid: 'ui-N' })`!",
     "- Fly beside and spotlight any `[ref=ui-N]` with `point_to_element` (dismiss with `clear_spotlight`), wipe drawings with `clear_drawings`, close a visual card with `dismiss_visual`, change mood with `set_orb_mood`, or do a quick preset `dance_orb`.",
     "- Interact with controls via `interact_ui`, scroll views with `scroll_ui`, and hop across pages with `navigate_ui`.",
-    "- Guided tour skill (`guide_app_tour`): whenever the user asks for a tour or 'show me around', call `guide_app_tour` and walk through one stop at a time using `point_to_element` (and `send_to_mini_orb` if they want a diagram or neon sketch).",
+    miniOrbEnabled
+      ? "- Guided tour skill (`guide_app_tour`): whenever the user asks for a tour or 'show me around', call `guide_app_tour` and walk through one stop at a time using `point_to_element` (and `send_to_mini_orb` if they want a diagram or neon sketch)."
+      : "- Guided tour skill (`guide_app_tour`): whenever the user asks for a tour or 'show me around', call `guide_app_tour` and walk through one stop at a time using `point_to_element` (and `draw_on_screen` or `show_visual` if they want a diagram or neon sketch).",
     "- Summon shortcut: the user can call you back anytime (even globally on desktop) with `Cmd+Shift+L` on macOS (`Ctrl+Shift+L` on Windows/Linux), or via the Command Palette (`Orb`).",
     "- On desktop, you float freely across the entire screen by default! Call `control_call` with `'float_desktop'`, `'dock_window'`, `'mute'`, `'end_call'`, or `'hide_orb'` when asked.",
     "Workspace threads & system issues:",
     "- You can list projects (`list_projects`), list threads (`list_threads`), or launch/steer dedicated workspace coding threads (`create_thread`, `send_to_thread`, `interrupt_thread`) when the user wants a persistent workspace thread in their sidebar; you will automatically be notified when watched threads finish!",
-    "- System issue filing (`file_system_issue`, `list_system_issues`): whenever the user reports a bug/friction in Orb, mini-orbs, voice, UI, or Dockyard 7 / T3 Code or asks to file a system issue, call `file_system_issue` right away (both you and mini-orbs have it!).",
+    "- System issue filing (`file_system_issue`, `list_system_issues`): whenever the user reports a bug/friction in Orb, mini-orbs, voice, UI, or Dockyard 7 / T3 Code or asks to file a system issue, call `file_system_issue` right away.",
   ];
   const paceNote = describeSpeechRate(speechRate);
   if (paceNote) {
@@ -1256,9 +1299,12 @@ export function buildGeminiLiveSetupPayload(input: {
   readonly thinkingLevel?: "minimal" | "low" | "medium" | "high";
   readonly memoryContext?: string;
   readonly enableGoogleSearch?: boolean;
+  readonly miniOrbEnabled?: boolean;
   readonly resumptionHandle?: string;
   readonly seedInitialHistory?: boolean;
 }): Record<string, unknown> {
+  const miniOrbEnabled = input.miniOrbEnabled !== false;
+  const activeTools = realtimeVoiceToolsForMode(miniOrbEnabled);
   const modelPath = input.model.startsWith("models/") ? input.model : `models/${input.model}`;
   const bareModel = modelPath.slice("models/".length);
   const isGemini4Live = bareModel === "gemini-4-live";
@@ -1273,7 +1319,7 @@ export function buildGeminiLiveSetupPayload(input: {
 
   const tools: Array<Record<string, unknown>> = [
     {
-      functionDeclarations: REALTIME_VOICE_TOOLS.map((tool) => {
+      functionDeclarations: activeTools.map((tool) => {
         const props = tool.parameters.properties;
         const hasProperties =
           props !== null &&
@@ -1319,6 +1365,7 @@ export function buildGeminiLiveSetupPayload(input: {
               input.uiContext,
               input.speechRate,
               input.memoryContext,
+              { miniOrbEnabled },
             ),
           },
         ],
