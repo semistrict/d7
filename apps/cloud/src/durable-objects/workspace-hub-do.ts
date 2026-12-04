@@ -51,7 +51,12 @@ import {
   signHubUploadToken,
 } from "../lib/hub-attachments.ts";
 import { OPENCODE_CATALOG_VERSION } from "../lib/cloudflare-models.ts";
-import { buildDurablePiServerConfig } from "../lib/durable-pi-models.ts";
+import {
+  buildDurablePiServerConfig,
+  buildDurablePiServerProvider,
+  DURABLE_PI_DEFAULT_MODEL_SLUG,
+  mergeDurablePiProviderIntoServerConfig,
+} from "../lib/durable-pi-models.ts";
 import { syncHotbedProjectsForOrg } from "../lib/hotbed-project-sync.ts";
 import {
   buildCloudSourceControlDiscovery,
@@ -3522,7 +3527,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
                 provider: "pi",
                 providerInstanceId: "pi",
                 instanceId: "pi",
-                model: "cloudflare/@cf/zai-org/glm-4.7-flash",
+                model: DURABLE_PI_DEFAULT_MODEL_SLUG,
               }
             : {
                 provider: "opencode",
@@ -4175,14 +4180,16 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
 
   // ── Cached ServerConfig Bootstrap ─────────────────────────────────────────
 
-  private buildFallbackServerConfig(meta: HubMetaRow): Record<string, unknown> {
+  private async buildFallbackServerConfig(meta: HubMetaRow): Promise<Record<string, unknown>> {
     const appName = this.env.APP_DISPLAY_NAME ?? "dockyard 7";
-    return buildEdgeFallbackServerConfig({
+    const base = buildEdgeFallbackServerConfig({
       environmentId: meta.environment_id,
       label: appName,
       cachedSettingsJson: meta.cached_settings_json,
       keybindingsJson: meta.keybindings_json,
     });
+    const piProvider = await buildDurablePiServerProvider({});
+    return mergeDurablePiProviderIntoServerConfig(base, piProvider);
   }
 
   private async fetchAndCacheServerConfig(
@@ -4192,7 +4199,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
   ): Promise<Record<string, unknown>> {
     const meta = this.readMeta();
     const orgBackend = await resolveOrgSandboxBackend(this.env, ctx.orgId).catch(() => null);
-    const configVersionKey = `${OPENCODE_CATALOG_VERSION}:${orgBackend?.backend ?? "vm"}`;
+    const configVersionKey = `${OPENCODE_CATALOG_VERSION}:pi-kimi-k3.1:${orgBackend?.backend ?? "vm"}`;
 
     if (orgBackend?.backend === "durable-pi") {
       if (
@@ -4277,10 +4284,11 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
         return this.configBootstrapPromise as Promise<Record<string, unknown>>;
       }
       const probe = (async () => {
-        // Prefer an already-open healthy thread sandbox; otherwise use a short-lived probe sandbox.
+        // Prefer an already-open healthy VM thread sandbox (skip Durable Pi DOs which only know Pi);
+        // otherwise use a short-lived probe sandbox.
         let existingSandboxId: string | null = null;
         for (const [sid, conn] of this.upstreams) {
-          if (!conn.closed && conn.ws.readyState === 1) {
+          if (!isDurablePiSandboxId(sid) && !conn.closed && conn.ws.readyState === 1) {
             existingSandboxId = sid;
             break;
           }
@@ -4354,7 +4362,9 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
             refreshPayload?.reloadSecrets !== true
           ) {
             try {
-              return JSON.parse(meta.cached_server_config_json) as Record<string, unknown>;
+              const parsed = JSON.parse(meta.cached_server_config_json) as Record<string, unknown>;
+              const piProvider = await buildDurablePiServerProvider({});
+              return mergeDurablePiProviderIntoServerConfig(parsed, piProvider);
             } catch {
               // fall through to probe sandbox retry
             }
@@ -4390,6 +4400,8 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
             throw err;
           });
         }
+        const piProvider = await buildDurablePiServerProvider({});
+        config = mergeDurablePiProviderIntoServerConfig(config, piProvider);
         this.ctx.storage.sql.exec(
           `UPDATE hub_meta SET cached_server_config_json = ?, cached_server_config_version = ?, updated_at = ? WHERE id = 'primary'`,
           JSON.stringify(config),
@@ -4433,7 +4445,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
           error: err instanceof Error ? err.message : String(err),
         });
       });
-      return this.buildFallbackServerConfig(meta);
+      return await this.buildFallbackServerConfig(meta);
     } catch (err) {
       emitLog("warn", "dockyard.hub.config_probe_fallback", {
         orgId: ctx.orgId,
@@ -4442,12 +4454,14 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
       });
       if (meta.cached_server_config_json) {
         try {
-          return JSON.parse(meta.cached_server_config_json) as Record<string, unknown>;
+          const parsed = JSON.parse(meta.cached_server_config_json) as Record<string, unknown>;
+          const piProvider = await buildDurablePiServerProvider({});
+          return mergeDurablePiProviderIntoServerConfig(parsed, piProvider);
         } catch {
           // fall through to edge fallback
         }
       }
-      return this.buildFallbackServerConfig(meta);
+      return await this.buildFallbackServerConfig(meta);
     }
   }
 
@@ -6718,16 +6732,18 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
       sendRpcFailure(client, id, `Thread '${target.threadId}' was not found.`);
       return;
     }
-    const sandboxId =
+    const payloadModelSelection =
+      payload && typeof payload === "object" && "modelSelection" in payload
+        ? (payload as Record<string, unknown>).modelSelection
+        : undefined;
+    let sandboxId =
       existingRow?.sandbox_id ??
       target.coLocateSandboxId ??
       (await this.resolveSandboxIdForNewThread(
         client.orgId,
         client.userId,
         target.threadId,
-        payload && typeof payload === "object" && "modelSelection" in payload
-          ? (payload as Record<string, unknown>).modelSelection
-          : undefined,
+        payloadModelSelection,
       ));
 
     if (target.isThreadCreate) {
@@ -6736,6 +6752,29 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
         client.activeProjectId = target.projectId;
       }
       const now = Date.now();
+      // If a draft thread was prewarmed on a VM sandbox before the user picked Pi (Durable) (or vice versa),
+      // swap it cleanly to the matching compute DO and release the unused prewarmed sandbox.
+      if (existingRow?.prewarmed_only === 1 && !target.coLocateSandboxId) {
+        const desiredSandboxId = await this.resolveSandboxIdForNewThread(
+          client.orgId,
+          client.userId,
+          target.threadId,
+          payloadModelSelection,
+        );
+        if (
+          isDurablePiSandboxId(desiredSandboxId) !== isDurablePiSandboxId(existingRow.sandbox_id)
+        ) {
+          const oldSandboxId = existingRow.sandbox_id;
+          sandboxId = desiredSandboxId;
+          this.ctx.storage.sql.exec(
+            `UPDATE thread_registry SET sandbox_id = ?, prewarmed_only = 0, updated_at = ? WHERE thread_id = ?`,
+            sandboxId,
+            now,
+            target.threadId,
+          );
+          this.purgeSandboxIfUnused(oldSandboxId);
+        }
+      }
       let forkSnapshot: {
         readonly snapshotId: string;
         readonly snapshotImage: string;

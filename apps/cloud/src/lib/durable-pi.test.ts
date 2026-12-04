@@ -13,8 +13,10 @@ import * as Schema from "effect/Schema";
 import { isHotbedSystemOrg, resolveDefaultNewOrgBackendKind, type AppEnv } from "../env.ts";
 import {
   buildDurablePiServerConfig,
+  buildDurablePiServerProvider,
   DURABLE_PI_DEFAULT_MODEL_ID,
   DURABLE_PI_DEFAULT_MODEL_SLUG,
+  mergeDurablePiProviderIntoServerConfig,
   parseDurablePiModelSlug,
 } from "./durable-pi-models.ts";
 import {
@@ -80,62 +82,25 @@ describe("per-org backend routing & sandbox IDs", () => {
 });
 
 describe("durable-pi model routing & ServerConfig", () => {
-  it("parses provider-prefixed and bare model slugs accurately", () => {
-    expect(parseDurablePiModelSlug(null)).toEqual({
+  it("forces Cloudflare Workers AI Kimi K3.1 Pro for Durable Pi threads", () => {
+    const expected = {
       provider: "cloudflare",
-      id: DURABLE_PI_DEFAULT_MODEL_ID,
-      slug: DURABLE_PI_DEFAULT_MODEL_SLUG,
-    });
-    expect(parseDurablePiModelSlug("@cf/zai-org/glm-4.7-flash")).toEqual({
-      provider: "cloudflare",
-      id: "@cf/zai-org/glm-4.7-flash",
-      slug: "cloudflare/@cf/zai-org/glm-4.7-flash",
-    });
-    expect(parseDurablePiModelSlug("anthropic/claude-sonnet-4-5")).toEqual({
-      provider: "anthropic",
-      id: "claude-sonnet-4-5",
-      slug: "anthropic/claude-sonnet-4-5",
-    });
-    expect(parseDurablePiModelSlug("claude-opus-4-6")).toEqual({
-      provider: "anthropic",
-      id: "claude-opus-4-6",
-      slug: "anthropic/claude-opus-4-6",
-    });
-    expect(parseDurablePiModelSlug("openai-codex/gpt-5.3-codex")).toEqual({
-      provider: "openai-codex",
-      id: "gpt-5.3-codex",
-      slug: "openai-codex/gpt-5.3-codex",
-    });
-    expect(parseDurablePiModelSlug("gemini-2.5-pro")).toEqual({
-      provider: "google",
-      id: "gemini-2.5-pro",
-      slug: "google/gemini-2.5-pro",
-    });
+      id: "moonshotai/kimi-k3.1-pro",
+      slug: "cloudflare/moonshotai/kimi-k3.1-pro",
+    };
+    expect(DURABLE_PI_DEFAULT_MODEL_ID).toBe("moonshotai/kimi-k3.1-pro");
+    expect(DURABLE_PI_DEFAULT_MODEL_SLUG).toBe("cloudflare/moonshotai/kimi-k3.1-pro");
+    expect(parseDurablePiModelSlug(null)).toEqual(expected);
+    expect(parseDurablePiModelSlug("anthropic/claude-sonnet-4-5")).toEqual(expected);
+    expect(parseDurablePiModelSlug("openai-codex/gpt-5.3-codex")).toEqual(expected);
+    expect(parseDurablePiModelSlug("cloudflare/@cf/zai-org/glm-4.7-flash")).toEqual(expected);
   });
 
-  it("builds a schema-valid ServerConfig at the edge for Durable Pi orgs", async () => {
-    const fixedNow = 1_750_000_000_000;
+  it("builds a schema-valid ServerConfig at the edge and merges Pi Durable into VM org configs", async () => {
     const raw = await buildDurablePiServerConfig({
       environmentId: "env_test_pi",
       label: "Dockyard 7",
-      connectedCredentials: [
-        {
-          instanceId: "claudeAgent",
-          driver: "claudeAgent",
-          connected: true,
-          authType: "api-key",
-          accountLabel: "Anthropic Key",
-          updatedAt: fixedNow,
-        },
-        {
-          instanceId: "codex",
-          driver: "codex",
-          connected: true,
-          authType: "oauth",
-          accountLabel: "ChatGPT OAuth",
-          updatedAt: fixedNow,
-        },
-      ],
+      connectedCredentials: [],
     });
 
     const decoded = decodeServerConfig(raw);
@@ -144,9 +109,28 @@ describe("durable-pi model routing & ServerConfig", () => {
     expect(pi.instanceId).toBe("pi");
     expect(pi.driver).toBe("pi");
     expect(pi.status).toBe("ready");
-    expect(pi.models.some((m) => m.slug.startsWith("cloudflare/@cf/"))).toBe(true);
-    expect(pi.models.some((m) => m.slug.startsWith("anthropic/"))).toBe(true);
-    expect(pi.models.some((m) => m.slug.startsWith("openai-codex/"))).toBe(true);
+    expect(pi.models).toHaveLength(1);
+    expect(pi.models[0]!.slug).toBe("cloudflare/moonshotai/kimi-k3.1-pro");
+    expect(pi.models[0]!.isDefault).toBe(true);
+
+    // Merging into a Hotbed/VM ServerConfig replaces any unready CLI pi entry and keeps other providers
+    const piProvider = await buildDurablePiServerProvider({});
+    const merged = mergeDurablePiProviderIntoServerConfig(
+      {
+        ...raw,
+        providers: [
+          { instanceId: "claudeAgent", driver: "claudeAgent", status: "ready" },
+          { instanceId: "pi", driver: "pi", status: "error", installed: false },
+          { instanceId: "codex", driver: "codex", status: "ready" },
+        ],
+      },
+      piProvider,
+    );
+    const mergedProviders = merged.providers as Array<Record<string, unknown>>;
+    expect(mergedProviders).toHaveLength(3);
+    expect(mergedProviders.map((p) => p.instanceId)).toEqual(["claudeAgent", "pi", "codex"]);
+    expect(mergedProviders[1]!.status).toBe("ready");
+    expect(mergedProviders[1]!.installed).toBe(true);
   });
 });
 

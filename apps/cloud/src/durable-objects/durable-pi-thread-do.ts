@@ -841,16 +841,12 @@ process.stdout.write(JSON.stringify(out));
     let entries: ReadonlyArray<EntryRecord> = [];
     let live: LiveState | null = null;
     try {
-      entries = await session.messages();
-      const busy = await session.busy();
-      if (busy) {
-        const handle = await session.watch({ min: 200, max: 400 });
-        try {
-          live = extractLiveStateFromView(handle.value);
-          entries = handle.value.entries;
-        } finally {
-          await handle.stop().catch(() => {});
-        }
+      const handle = await session.watch({ min: 200, max: 400 });
+      try {
+        live = extractLiveStateFromView(handle.value);
+        entries = handle.value.entries;
+      } finally {
+        await handle.stop().catch(() => {});
       }
     } catch {
       // root session may not be created yet

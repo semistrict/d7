@@ -1,8 +1,10 @@
 import {
   createModels,
+  type Api,
   type Credential,
   type CredentialInfo,
   type CredentialStore,
+  type Model,
   type Models,
   type MutableModels,
 } from "@earendil-works/pi-ai";
@@ -16,8 +18,8 @@ import {
   ProviderDriverKind,
   ProviderInstanceId,
   ServerConfig,
+  ServerProvider,
   type KeybindingRule,
-  type ServerProvider,
   type ServerProviderModel,
   type ServerSettings,
 } from "@t3tools/contracts";
@@ -26,19 +28,34 @@ import {
   compileResolvedKeybindingsConfig,
   mergeWithDefaultKeybindings,
 } from "@t3tools/shared/keybindings";
-import { CLOUDFLARE_PROVIDER_ID, createAI, type AI } from "agents/models/pi-ai";
+import { CLOUDFLARE_AI_API, CLOUDFLARE_PROVIDER_ID, createAI, type AI } from "agents/models/pi-ai";
 import * as Schema from "effect/Schema";
 import { orgMemberStub, type AppEnv } from "../env.ts";
-import { loadCloudflareAiModels } from "./cloudflare-models.ts";
 import { SESSION_COOKIE_NAME } from "./session.ts";
 import type { ProviderCredentialStatus } from "./t3-builders.ts";
 
 const encodeDescriptor = Schema.encodeSync(Schema.toCodecJson(ExecutionEnvironmentDescriptor));
 const encodeServerConfig = Schema.encodeSync(Schema.toCodecJson(ServerConfig));
+const encodeServerProvider = Schema.encodeSync(Schema.toCodecJson(ServerProvider));
 
 export const DURABLE_PI_PROVIDER_INSTANCE_ID = "pi";
-export const DURABLE_PI_DEFAULT_MODEL_ID = "@cf/zai-org/glm-4.7-flash";
+export const DURABLE_PI_DEFAULT_MODEL_ID = "moonshotai/kimi-k3.1-pro";
 export const DURABLE_PI_DEFAULT_MODEL_SLUG = `${CLOUDFLARE_PROVIDER_ID}/${DURABLE_PI_DEFAULT_MODEL_ID}`;
+
+const EXTRA_WORKERS_AI_MODELS: ReadonlyArray<Model<Api>> = [
+  {
+    api: CLOUDFLARE_AI_API,
+    baseUrl: "",
+    provider: CLOUDFLARE_PROVIDER_ID,
+    id: DURABLE_PI_DEFAULT_MODEL_ID,
+    name: "Kimi K3.1 Pro (Workers AI)",
+    reasoning: true,
+    input: ["text"],
+    contextWindow: 1_048_576,
+    maxTokens: 32_768,
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+  },
+];
 
 export interface ResolvedPiModelTarget {
   readonly provider: string;
@@ -47,85 +64,17 @@ export interface ResolvedPiModelTarget {
 }
 
 /**
- * Parses a T3 model slug (e.g. `cloudflare/@cf/zai-org/glm-4.7-flash`, `anthropic/claude-sonnet-4-5`,
- * `openai/gpt-5.4`, `openai-codex/gpt-5.4`, `google/gemini-2.5-pro`, or bare `@cf/...`) into a
- * Pi `Models` `{ provider, id }` target.
+ * Resolves a T3 model slug into a Pi `Models` `{ provider, id }` target.
+ * Forced to Cloudflare Workers AI Kimi K3.1 Pro for now across all Durable Pi threads.
  */
 export function parseDurablePiModelSlug(
-  rawModel: string | null | undefined,
-  availableModels?: Models,
+  _rawModel: string | null | undefined,
+  _availableModels?: Models,
 ): ResolvedPiModelTarget {
-  const trimmed = (rawModel ?? "").trim();
-  if (!trimmed) {
-    return {
-      provider: CLOUDFLARE_PROVIDER_ID,
-      id: DURABLE_PI_DEFAULT_MODEL_ID,
-      slug: DURABLE_PI_DEFAULT_MODEL_SLUG,
-    };
-  }
-
-  // Workers AI ids passed directly or with legacy `workers-ai/` prefix
-  if (trimmed.startsWith("@cf/")) {
-    return {
-      provider: CLOUDFLARE_PROVIDER_ID,
-      id: trimmed,
-      slug: `${CLOUDFLARE_PROVIDER_ID}/${trimmed}`,
-    };
-  }
-  if (trimmed.startsWith("workers-ai/")) {
-    const rest = trimmed.slice("workers-ai/".length);
-    return {
-      provider: CLOUDFLARE_PROVIDER_ID,
-      id: rest,
-      slug: `${CLOUDFLARE_PROVIDER_ID}/${rest}`,
-    };
-  }
-
-  const slashIdx = trimmed.indexOf("/");
-  if (slashIdx > 0) {
-    const prefix = trimmed.slice(0, slashIdx);
-    const id = trimmed.slice(slashIdx + 1);
-    if (
-      prefix === CLOUDFLARE_PROVIDER_ID ||
-      prefix === "anthropic" ||
-      prefix === "openai" ||
-      prefix === "openai-codex" ||
-      prefix === "google"
-    ) {
-      return { provider: prefix, id, slug: `${prefix}/${id}` };
-    }
-  }
-
-  // Fallback: match against known providers in the Pi Models registry
-  if (availableModels) {
-    for (const providerId of [
-      "anthropic",
-      "openai-codex",
-      "openai",
-      "google",
-      CLOUDFLARE_PROVIDER_ID,
-    ]) {
-      const hit = availableModels.getModel(providerId, trimmed);
-      if (hit) {
-        return { provider: hit.provider, id: hit.id, slug: `${hit.provider}/${hit.id}` };
-      }
-    }
-  }
-
-  if (trimmed.startsWith("claude-")) {
-    return { provider: "anthropic", id: trimmed, slug: `anthropic/${trimmed}` };
-  }
-  if (trimmed.startsWith("gemini-")) {
-    return { provider: "google", id: trimmed, slug: `google/${trimmed}` };
-  }
-  if (trimmed.startsWith("gpt-") || trimmed.startsWith("o3") || trimmed.startsWith("o4")) {
-    return { provider: "openai", id: trimmed, slug: `openai/${trimmed}` };
-  }
-
   return {
     provider: CLOUDFLARE_PROVIDER_ID,
-    id: trimmed,
-    slug: `${CLOUDFLARE_PROVIDER_ID}/${trimmed}`,
+    id: DURABLE_PI_DEFAULT_MODEL_ID,
+    slug: DURABLE_PI_DEFAULT_MODEL_SLUG,
   };
 }
 
@@ -238,7 +187,24 @@ export function createDurablePiModels(
   let ai: AI | null = null;
   if (env.AI) {
     ai = createAI({ binding: env.AI as unknown as Ai });
-    models.setProvider(ai.provider);
+    const baseProvider = ai.provider;
+    models.setProvider({
+      ...baseProvider,
+      getModels: () => {
+        const base = baseProvider.getModels();
+        const seen = new Set(base.map((m) => m.id));
+        return [...EXTRA_WORKERS_AI_MODELS.filter((m) => !seen.has(m.id)), ...base];
+      },
+      ...(baseProvider.getAllModels
+        ? {
+            getAllModels: () => {
+              const base = baseProvider.getAllModels!();
+              const seen = new Set(base.map((m) => m.id));
+              return [...EXTRA_WORKERS_AI_MODELS.filter((m) => !seen.has(m.id)), ...base];
+            },
+          }
+        : {}),
+    });
   }
   models.setProvider(anthropicProvider());
   models.setProvider(openaiProvider());
@@ -248,176 +214,40 @@ export function createDurablePiModels(
   return { models, ai };
 }
 
-const STATIC_CLOUD_PI_EXTERNAL_MODELS: Readonly<
-  Record<
-    "claudeAgent" | "codex-api" | "codex-oauth" | "google-api",
-    ReadonlyArray<{
-      readonly slug: string;
-      readonly name: string;
-      readonly shortName: string;
-      readonly subProvider: string;
-      readonly reasoning: boolean;
-    }>
-  >
-> = {
-  claudeAgent: [
-    {
-      slug: "anthropic/claude-sonnet-4-5",
-      name: "Claude Sonnet 4.5",
-      shortName: "Sonnet 4.5",
-      subProvider: "Anthropic",
-      reasoning: true,
-    },
-    {
-      slug: "anthropic/claude-opus-4-6",
-      name: "Claude Opus 4.6",
-      shortName: "Opus 4.6",
-      subProvider: "Anthropic",
-      reasoning: true,
-    },
-    {
-      slug: "anthropic/claude-haiku-4-5",
-      name: "Claude Haiku 4.5",
-      shortName: "Haiku 4.5",
-      subProvider: "Anthropic",
-      reasoning: true,
-    },
-  ],
-  "codex-api": [
-    {
-      slug: "openai/gpt-5.4",
-      name: "GPT-5.4",
-      shortName: "GPT-5.4",
-      subProvider: "OpenAI",
-      reasoning: true,
-    },
-    {
-      slug: "openai/gpt-5.4-mini",
-      name: "GPT-5.4 Mini",
-      shortName: "GPT-5.4 Mini",
-      subProvider: "OpenAI",
-      reasoning: true,
-    },
-  ],
-  "codex-oauth": [
-    {
-      slug: "openai-codex/gpt-5.4",
-      name: "GPT-5.4 (ChatGPT OAuth)",
-      shortName: "GPT-5.4",
-      subProvider: "OpenAI Codex",
-      reasoning: true,
-    },
-    {
-      slug: "openai-codex/gpt-5.4-mini",
-      name: "GPT-5.4 Mini (ChatGPT OAuth)",
-      shortName: "GPT-5.4 Mini",
-      subProvider: "OpenAI Codex",
-      reasoning: true,
-    },
-  ],
-  "google-api": [
-    {
-      slug: "google/gemini-2.5-pro",
-      name: "Gemini 2.5 Pro",
-      shortName: "Gemini 2.5 Pro",
-      subProvider: "Google",
-      reasoning: true,
-    },
-    {
-      slug: "google/gemini-2.5-flash",
-      name: "Gemini 2.5 Flash",
-      shortName: "Gemini 2.5 Flash",
-      subProvider: "Google",
-      reasoning: true,
-    },
-  ],
-};
-
 /**
  * Builds the `ServerProvider` descriptor for the Durable Object-native Pi harness.
- * Always includes ready Cloudflare Workers AI models plus any connected org-member credentials.
+ * Always enabled across all orgs and forced to Cloudflare Workers AI Kimi K3.1 Pro for now.
  */
 export async function buildDurablePiServerProvider(input: {
-  readonly connectedCredentials: ReadonlyArray<ProviderCredentialStatus>;
+  readonly connectedCredentials?: ReadonlyArray<ProviderCredentialStatus>;
   readonly nowIso?: string;
 }): Promise<ServerProvider> {
   const nowIso = input.nowIso ?? new Date().toISOString();
-  const cfCatalog = await loadCloudflareAiModels().catch(() => []);
-  const models: Array<ServerProviderModel> = [];
-  const subProviderNames = new Set<string>();
-
-  const reasoningCapabilities = (reasoning: boolean): ServerProviderModel["capabilities"] =>
-    reasoning
-      ? {
-          optionDescriptors: [
-            {
-              id: "reasoningEffort",
-              label: "Reasoning",
-              type: "select",
-              role: "reasoning",
-              options: [
-                { id: "low", label: "Low" },
-                { id: "medium", label: "Medium", isDefault: true },
-                { id: "high", label: "High" },
-              ],
-            },
-          ],
-        }
-      : {};
-
-  for (const m of cfCatalog) {
-    const slug = m.slug.startsWith("@cf/") ? `${CLOUDFLARE_PROVIDER_ID}/${m.slug}` : m.slug;
-    const shortName = m.name.replace(/\s*\([^)]*\)\s*$/, "").trim() || m.name;
-    subProviderNames.add("Cloudflare Workers AI");
-    models.push({
-      slug,
-      name: m.name,
-      shortName,
-      subProvider: "Cloudflare Workers AI",
-      isCustom: false,
-      isDefault: m.slug === DURABLE_PI_DEFAULT_MODEL_ID,
-      capabilities: reasoningCapabilities(m.reasoning),
-    });
-  }
-
-  if (models.length === 0) {
-    subProviderNames.add("Cloudflare Workers AI");
-    models.push({
+  const models: Array<ServerProviderModel> = [
+    {
       slug: DURABLE_PI_DEFAULT_MODEL_SLUG,
-      name: "GLM 4.7 Flash (Workers AI)",
-      shortName: "GLM 4.7 Flash",
+      name: "Kimi K3.1 Pro (Workers AI)",
+      shortName: "Kimi K3.1 Pro",
       subProvider: "Cloudflare Workers AI",
       isCustom: false,
       isDefault: true,
-      capabilities: reasoningCapabilities(true),
-    });
-  }
-
-  const pushExternal = (key: keyof typeof STATIC_CLOUD_PI_EXTERNAL_MODELS) => {
-    for (const item of STATIC_CLOUD_PI_EXTERNAL_MODELS[key]) {
-      subProviderNames.add(item.subProvider);
-      models.push({
-        slug: item.slug,
-        name: item.name,
-        shortName: item.shortName,
-        subProvider: item.subProvider,
-        isCustom: false,
-        isDefault: false,
-        capabilities: reasoningCapabilities(item.reasoning),
-      });
-    }
-  };
-
-  for (const cred of input.connectedCredentials) {
-    if (!cred.connected) continue;
-    if (cred.driver === "claudeAgent") {
-      pushExternal("claudeAgent");
-    } else if (cred.driver === "codex") {
-      pushExternal(cred.authType === "oauth" ? "codex-oauth" : "codex-api");
-    } else if (cred.driver === "antigravity" && cred.authType === "api-key") {
-      pushExternal("google-api");
-    }
-  }
+      capabilities: {
+        optionDescriptors: [
+          {
+            id: "reasoningEffort",
+            label: "Reasoning",
+            type: "select",
+            role: "reasoning",
+            options: [
+              { id: "low", label: "Low" },
+              { id: "medium", label: "Medium", isDefault: true },
+              { id: "high", label: "High" },
+            ],
+          },
+        ],
+      },
+    },
+  ];
 
   return {
     instanceId: ProviderInstanceId.make(DURABLE_PI_PROVIDER_INSTANCE_ID),
@@ -435,14 +265,47 @@ export async function buildDurablePiServerProvider(input: {
     status: "ready",
     auth: {
       status: "authenticated",
-      label: "Cloudflare Durable Pi",
+      label: "Cloudflare Workers AI (Kimi K3.1)",
     },
     checkedAt: nowIso as ServerProvider["checkedAt"],
     availability: "available",
     models,
-    subProviders: [...subProviderNames].map((name) => ({ name })),
+    subProviders: [{ name: "Cloudflare Workers AI" }],
     slashCommands: [],
     skills: [],
+  };
+}
+
+/**
+ * Ensures the Durable Pi harness is always present and ready in any `ServerConfig` JSON payload
+ * (including Hotbed and Cloudflare Container orgs), replacing any unconfigured CLI `pi` entry.
+ */
+export function mergeDurablePiProviderIntoServerConfig(
+  config: Record<string, unknown>,
+  piProvider: ServerProvider,
+): Record<string, unknown> {
+  const encodedPi = encodeServerProvider(piProvider) as Record<string, unknown>;
+  const existing = Array.isArray(config.providers)
+    ? (config.providers as Array<Record<string, unknown>>)
+    : [];
+  let replaced = false;
+  const nextProviders = existing.map((entry) => {
+    if (
+      entry &&
+      typeof entry === "object" &&
+      entry.instanceId === DURABLE_PI_PROVIDER_INSTANCE_ID
+    ) {
+      replaced = true;
+      return encodedPi;
+    }
+    return entry;
+  });
+  if (!replaced) {
+    nextProviders.push(encodedPi);
+  }
+  return {
+    ...config,
+    providers: nextProviders,
   };
 }
 
