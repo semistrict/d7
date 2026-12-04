@@ -1,7 +1,6 @@
 import { DurableObject } from "cloudflare:workers";
 import { runSqlMigrations, type SqlMigration } from "../db/migrate.ts";
 import type { AppEnv } from "../env.ts";
-import { randomToken, sha256Hex } from "../lib/crypto.ts";
 import { normalizePersonalOrgSlug, randomDnsSuffix, validateOrgDnsName } from "../lib/org-host.ts";
 
 export interface OrgRecord {
@@ -10,19 +9,9 @@ export interface OrgRecord {
   readonly name: string;
   readonly isPersonal: boolean;
   readonly ownerUserId: string;
+  readonly bouncerManaged?: boolean;
   readonly createdAt: number;
   readonly updatedAt: number;
-}
-
-export interface OrgInviteRecord {
-  readonly inviteId: string;
-  readonly orgId: string;
-  readonly role: "admin" | "member";
-  readonly createdByUserId: string;
-  readonly maxUses: number;
-  readonly uses: number;
-  readonly expiresAt: number;
-  readonly createdAt: number;
 }
 
 const MIGRATIONS: ReadonlyArray<SqlMigration> = [
@@ -38,19 +27,11 @@ const MIGRATIONS: ReadonlyArray<SqlMigration> = [
         created_at INTEGER NOT NULL,
         updated_at INTEGER NOT NULL
       )`,
-      `CREATE TABLE IF NOT EXISTS invite_codes (
-        invite_id TEXT PRIMARY KEY NOT NULL,
-        code_hash TEXT UNIQUE NOT NULL,
-        org_id TEXT NOT NULL,
-        role TEXT NOT NULL DEFAULT 'member',
-        created_by_user_id TEXT NOT NULL,
-        max_uses INTEGER NOT NULL DEFAULT 25,
-        uses INTEGER NOT NULL DEFAULT 0,
-        expires_at INTEGER NOT NULL,
-        created_at INTEGER NOT NULL
-      )`,
-      `CREATE INDEX IF NOT EXISTS idx_invite_codes_org_id ON invite_codes (org_id)`,
     ],
+  },
+  {
+    id: "002_bouncer_managed",
+    statements: [`ALTER TABLE orgs ADD COLUMN bouncer_managed INTEGER NOT NULL DEFAULT 0`],
   },
 ];
 
@@ -60,6 +41,7 @@ function mapOrgRow(row: {
   name: string;
   is_personal: number;
   owner_user_id: string;
+  bouncer_managed?: number;
   created_at: number;
   updated_at: number;
 }): OrgRecord {
@@ -69,14 +51,16 @@ function mapOrgRow(row: {
     name: row.name,
     isPersonal: row.is_personal === 1,
     ownerUserId: row.owner_user_id,
+    bouncerManaged: row.bouncer_managed === 1,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
 }
 
 /**
- * Global SQLite Durable Object registry for organizations and org invite codes.
- * Accessed exclusively via Workers RPC (never on the chat hot path).
+ * Global SQLite Durable Object mapping Bouncer organization IDs (`org_...`)
+ * to unique DNS-safe Dockyard 7 subdomain slugs (`<slug>.d7.semistrict.com`).
+ * Authoritative org/membership/RBAC/invitation state lives in Bouncer.
  */
 export class OrgRegistryDO extends DurableObject<AppEnv> {
   constructor(ctx: DurableObjectState, env: AppEnv) {
@@ -86,6 +70,111 @@ export class OrgRegistryDO extends DurableObject<AppEnv> {
     });
   }
 
+  private allocateUniqueSlug(preferredBase: string): string {
+    const baseSlug = normalizePersonalOrgSlug(preferredBase);
+    for (let suffix = 0; suffix < 20; suffix++) {
+      const candidate = suffix === 0 ? baseSlug : `${baseSlug}-${suffix + 1}`;
+      const taken = this.ctx.storage.sql
+        .exec<{ org_id: string }>("SELECT org_id FROM orgs WHERE slug = ?", candidate)
+        .toArray();
+      if (taken.length === 0) {
+        return candidate;
+      }
+    }
+    return `${baseSlug.slice(0, 34)}-${randomDnsSuffix(4)}`;
+  }
+
+  /**
+   * Ensures a Bouncer organization (`orgId`) has a unique DNS-safe subdomain slug in Dockyard 7.
+   * When `claimLegacySlug` is true, an unclaimed pre-Bouncer row (`bouncer_managed = 0`) holding
+   * the exact requested slug is replaced so existing org names (e.g. `semistrict`) migrate cleanly.
+   */
+  async upsertOrgMapping(input: {
+    readonly orgId: string;
+    readonly name: string;
+    readonly preferredSlug?: string;
+    readonly isPersonal?: boolean;
+    readonly ownerUserId?: string;
+    readonly bouncerManaged?: boolean;
+    readonly claimLegacySlug?: boolean;
+  }): Promise<OrgRecord> {
+    const now = Date.now();
+    const bouncerManaged = input.bouncerManaged !== false;
+    const existing = await this.getOrg(input.orgId);
+    if (existing) {
+      const nextName = input.name.trim() || existing.name;
+      if (nextName !== existing.name || (bouncerManaged && !existing.bouncerManaged)) {
+        this.ctx.storage.sql.exec(
+          "UPDATE orgs SET name = ?, bouncer_managed = ?, updated_at = ? WHERE org_id = ?",
+          nextName,
+          bouncerManaged ? 1 : existing.bouncerManaged ? 1 : 0,
+          now,
+          input.orgId,
+        );
+      }
+      return {
+        ...existing,
+        name: nextName,
+        bouncerManaged: bouncerManaged || Boolean(existing.bouncerManaged),
+        updatedAt: now,
+      };
+    }
+
+    const rawPreferred = (input.preferredSlug ?? input.name).trim().toLowerCase();
+    const exactCheck = validateOrgDnsName(rawPreferred);
+    let slug: string;
+    if (exactCheck.ok) {
+      const existingBySlug = this.ctx.storage.sql
+        .exec<{ org_id: string; bouncer_managed: number }>(
+          "SELECT org_id, bouncer_managed FROM orgs WHERE slug = ? LIMIT 1",
+          exactCheck.slug,
+        )
+        .toArray()[0];
+      if (!existingBySlug) {
+        slug = exactCheck.slug;
+      } else if (input.claimLegacySlug && existingBySlug.bouncer_managed === 0) {
+        this.ctx.storage.sql.exec(
+          "DELETE FROM orgs WHERE org_id = ? AND bouncer_managed = 0",
+          existingBySlug.org_id,
+        );
+        slug = exactCheck.slug;
+      } else {
+        slug = this.allocateUniqueSlug(exactCheck.slug);
+      }
+    } else {
+      slug = this.allocateUniqueSlug(rawPreferred);
+    }
+
+    const displayName = input.name.trim() || slug;
+    const ownerUserId = input.ownerUserId ?? "";
+    this.ctx.storage.sql.exec(
+      `INSERT INTO orgs (org_id, slug, name, is_personal, owner_user_id, bouncer_managed, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      input.orgId,
+      slug,
+      displayName,
+      input.isPersonal ? 1 : 0,
+      ownerUserId,
+      bouncerManaged ? 1 : 0,
+      now,
+      now,
+    );
+
+    return {
+      orgId: input.orgId,
+      slug,
+      name: displayName,
+      isPersonal: Boolean(input.isPersonal),
+      ownerUserId,
+      bouncerManaged,
+      createdAt: now,
+      updatedAt: now,
+    };
+  }
+
+  /**
+   * Reserves/creates a strict DNS-safe organization slug (used by local dev login).
+   */
   async createOrg(input: {
     readonly orgId?: string;
     readonly name: string;
@@ -97,21 +186,7 @@ export class OrgRegistryDO extends DurableObject<AppEnv> {
     const orgId = input.orgId ?? `org_${crypto.randomUUID().replaceAll("-", "").slice(0, 16)}`;
     let slug: string;
     if (input.isPersonal) {
-      const baseSlug = normalizePersonalOrgSlug(input.slug ?? input.name);
-      slug = baseSlug;
-      for (let suffix = 0; suffix < 20; suffix++) {
-        const candidate = suffix === 0 ? baseSlug : `${baseSlug}-${suffix + 1}`;
-        const taken = this.ctx.storage.sql
-          .exec<{ org_id: string }>("SELECT org_id FROM orgs WHERE slug = ?", candidate)
-          .toArray();
-        if (taken.length === 0) {
-          slug = candidate;
-          break;
-        }
-        if (suffix === 19) {
-          slug = `${baseSlug}-${randomDnsSuffix(4)}`;
-        }
-      }
+      slug = this.allocateUniqueSlug(input.slug ?? input.name);
     } else {
       const checked = validateOrgDnsName(input.slug ?? input.name);
       if (!checked.ok) {
@@ -127,8 +202,8 @@ export class OrgRegistryDO extends DurableObject<AppEnv> {
     }
 
     this.ctx.storage.sql.exec(
-      `INSERT INTO orgs (org_id, slug, name, is_personal, owner_user_id, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO orgs (org_id, slug, name, is_personal, owner_user_id, bouncer_managed, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, 0, ?, ?)`,
       orgId,
       slug,
       slug,
@@ -144,9 +219,32 @@ export class OrgRegistryDO extends DurableObject<AppEnv> {
       name: slug,
       isPersonal: Boolean(input.isPersonal),
       ownerUserId: input.ownerUserId,
+      bouncerManaged: false,
       createdAt: now,
       updatedAt: now,
     };
+  }
+
+  /**
+   * Returns true if no Bouncer-managed org currently holds `slug`.
+   * Pre-Bouncer legacy rows (`bouncer_managed = 0`) remain claimable when creating a Bouncer org.
+   */
+  async isSlugAvailable(slug: string): Promise<boolean> {
+    const taken = this.ctx.storage.sql
+      .exec<{ org_id: string; bouncer_managed: number }>(
+        "SELECT org_id, bouncer_managed FROM orgs WHERE slug = ? LIMIT 1",
+        slug.trim().toLowerCase(),
+      )
+      .toArray()[0];
+    if (!taken) return true;
+    return taken.bouncer_managed === 0;
+  }
+
+  async deleteOrgMapping(orgId: string): Promise<{ readonly deletedSlug: string | null }> {
+    const existing = await this.getOrg(orgId);
+    if (!existing) return { deletedSlug: null };
+    this.ctx.storage.sql.exec("DELETE FROM orgs WHERE org_id = ?", orgId);
+    return { deletedSlug: existing.slug };
   }
 
   async getOrg(orgId: string): Promise<OrgRecord | null> {
@@ -157,6 +255,7 @@ export class OrgRegistryDO extends DurableObject<AppEnv> {
         name: string;
         is_personal: number;
         owner_user_id: string;
+        bouncer_managed: number;
         created_at: number;
         updated_at: number;
       }>("SELECT * FROM orgs WHERE org_id = ?", orgId)
@@ -172,6 +271,7 @@ export class OrgRegistryDO extends DurableObject<AppEnv> {
         name: string;
         is_personal: number;
         owner_user_id: string;
+        bouncer_managed: number;
         created_at: number;
         updated_at: number;
       }>("SELECT * FROM orgs WHERE slug = ?", slug.trim().toLowerCase())
@@ -187,74 +287,5 @@ export class OrgRegistryDO extends DurableObject<AppEnv> {
       if (org) results.push(org);
     }
     return results;
-  }
-
-  async createInviteCode(input: {
-    readonly orgId: string;
-    readonly createdByUserId: string;
-    readonly role?: "admin" | "member";
-    readonly maxUses?: number;
-    readonly ttlMs?: number;
-  }): Promise<{ readonly inviteId: string; readonly code: string; readonly expiresAt: number }> {
-    const now = Date.now();
-    const inviteId = `inv_${crypto.randomUUID().replaceAll("-", "").slice(0, 12)}`;
-    const rawCode = `DY7-${randomToken(6)
-      .replace(/[^A-Za-z0-9]/g, "")
-      .slice(0, 8)
-      .toUpperCase()}`;
-    const codeHash = await sha256Hex(rawCode);
-    const expiresAt = now + (input.ttlMs ?? 7 * 24 * 60 * 60 * 1000);
-
-    this.ctx.storage.sql.exec(
-      `INSERT INTO invite_codes (invite_id, code_hash, org_id, role, created_by_user_id, max_uses, uses, expires_at, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?)`,
-      inviteId,
-      codeHash,
-      input.orgId,
-      input.role ?? "member",
-      input.createdByUserId,
-      input.maxUses ?? 25,
-      expiresAt,
-      now,
-    );
-
-    return { inviteId, code: rawCode, expiresAt };
-  }
-
-  async redeemInviteCode(
-    rawCode: string,
-  ): Promise<{ readonly org: OrgRecord; readonly role: "admin" | "member" } | null> {
-    const normalized = rawCode.trim().toUpperCase();
-    if (!normalized) return null;
-    const codeHash = await sha256Hex(normalized);
-    const now = Date.now();
-
-    const rows = this.ctx.storage.sql
-      .exec<{
-        invite_id: string;
-        org_id: string;
-        role: string;
-        max_uses: number;
-        uses: number;
-        expires_at: number;
-      }>("SELECT * FROM invite_codes WHERE code_hash = ?", codeHash)
-      .toArray();
-    const row = rows[0];
-    if (!row || row.expires_at <= now || row.uses >= row.max_uses) {
-      return null;
-    }
-
-    const org = await this.getOrg(row.org_id);
-    if (!org) return null;
-
-    this.ctx.storage.sql.exec(
-      "UPDATE invite_codes SET uses = uses + 1 WHERE invite_id = ?",
-      row.invite_id,
-    );
-
-    return {
-      org,
-      role: row.role === "admin" ? "admin" : "member",
-    };
   }
 }

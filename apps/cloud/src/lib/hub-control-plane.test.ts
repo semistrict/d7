@@ -4,6 +4,7 @@ import {
   ORCHESTRATION_V2_WS_METHODS,
   PullRequestListResult,
   ScheduledTask,
+  ServerConfig,
   WS_METHODS,
 } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
@@ -20,7 +21,7 @@ import {
   verifyHubAssetToken,
   verifyHubUploadToken,
 } from "./hub-attachments.ts";
-import { renderGitHubLoginPage } from "./auth-pages.ts";
+import { renderBouncerLoginPage } from "./auth-pages.ts";
 import {
   buildCloudSourceControlDiscovery,
   fetchGitHubIssuesForProjects,
@@ -49,7 +50,7 @@ import {
   WS_TICKET_PREFIX,
   type CloudSession,
 } from "./session.ts";
-import { buildAuthSessionState } from "./t3-builders.ts";
+import { buildAuthSessionState, buildEdgeFallbackServerConfig } from "./t3-builders.ts";
 import type { AppEnv } from "../env.ts";
 
 const decodeScheduledTask = Schema.decodeUnknownSync(Schema.toCodecJson(ScheduledTask));
@@ -223,9 +224,11 @@ describe("Dockyard 7 per-user control plane", () => {
     ).toThrow(/webhook/i);
   });
 
-  it("escapes returnTo in login page without raw script tag interpolation", async () => {
-    const html = await renderGitHubLoginPage({
+  it("escapes returnTo in Bouncer login page without raw script tag interpolation", async () => {
+    const html = await renderBouncerLoginPage({
       returnTo: "/chat?x=</script><script>alert(1)</script>",
+      startHref: "/api/auth/login?start=1&returnTo=%2Fchat",
+      issuerHost: "bouncer.semistrict.com",
       devLocalLoginEnabled: false,
       error: null,
     }).text();
@@ -233,6 +236,7 @@ describe("Dockyard 7 per-user control plane", () => {
     expect(html).toContain(
       'data-return-to="/chat?x=&lt;/script&gt;&lt;script&gt;alert(1)&lt;/script&gt;"',
     );
+    expect(html).toContain("Continue with Bouncer");
   });
 
   it("produces schema-valid PullRequestListResult and IssueListResult entries from GitHub API responses", async () => {
@@ -341,10 +345,14 @@ describe("Dockyard 7 per-user control plane", () => {
         orgSlug: "personal",
         orgName: "Personal",
         role: "admin",
+        roles: ["admin"],
+        permissions: ["org:manage", "org:members:manage", "org:roles:manage"],
+        isAdmin: true,
         githubLogin: "ramon",
         displayName: "Ramon",
         avatarUrl: null,
         email: null,
+        authProvider: "bouncer",
         issuedAt: fixedNow,
         expiresAt: fixedNow + 60_000,
         sessionMethod: "bearer-access-token",
@@ -424,5 +432,23 @@ describe("Dockyard 7 per-user control plane", () => {
     expect(buildOrgOrigin(new URL("http://localhost:8795/"), prodEnv, "acme-labs")).toBe(
       "http://acme-labs.localhost:8795",
     );
+  });
+
+  it("builds a schema-valid edge fallback ServerConfig when sandbox config is unavailable", () => {
+    const decodeServerConfig = Schema.decodeUnknownSync(Schema.toCodecJson(ServerConfig));
+    const raw = buildEdgeFallbackServerConfig({
+      environmentId: "dy7_semistrict.d7.semistrict.com",
+      label: "semistrict",
+      cachedSettingsJson: JSON.stringify({ idleCompaction: "beforeCacheExpires" }),
+      keybindingsJson: null,
+      nowIso: "2026-12-03T12:00:00.000Z",
+    });
+    const decoded = decodeServerConfig(raw);
+    expect(decoded.environment.environmentId).toBe("dy7_semistrict.d7.semistrict.com");
+    expect(decoded.environment.label).toBe("semistrict");
+    expect(decoded.providers).toEqual([]);
+    expect(decoded.settings.idleCompaction).toBe("beforeCacheExpires");
+    expect(decoded.keybindings.length).toBeGreaterThan(0);
+    expect(decoded.serverTime).toBe("2026-12-03T12:00:00.000Z");
   });
 });

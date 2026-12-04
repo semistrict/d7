@@ -82,6 +82,7 @@ import {
 import type { CloudSession } from "../lib/session.ts";
 import {
   buildAuthSessionState,
+  buildEdgeFallbackServerConfig,
   type StoredOrgProject,
   type StoredThreadSummary,
 } from "../lib/t3-builders.ts";
@@ -4107,6 +4108,16 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
 
   // ── Cached ServerConfig Bootstrap ─────────────────────────────────────────
 
+  private buildFallbackServerConfig(meta: HubMetaRow): Record<string, unknown> {
+    const appName = this.env.APP_DISPLAY_NAME ?? "dockyard 7";
+    return buildEdgeFallbackServerConfig({
+      environmentId: meta.environment_id,
+      label: appName,
+      cachedSettingsJson: meta.cached_settings_json,
+      keybindingsJson: meta.keybindings_json,
+    });
+  }
+
   private async fetchAndCacheServerConfig(
     ctx: { readonly orgId: string; readonly userId: string; readonly brokerOrigin: string },
     refreshProviders = false,
@@ -4140,99 +4151,30 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
         // fall through to re-fetch
       }
     }
-    if (!refreshProviders && this.configBootstrapPromise) {
-      return (await this.configBootstrapPromise) as Record<string, unknown>;
-    }
 
-    const work = (async () => {
-      // Prefer an already-open healthy thread sandbox; otherwise use a short-lived probe sandbox.
-      let existingSandboxId: string | null = null;
-      for (const [sid, conn] of this.upstreams) {
-        if (!conn.closed && conn.ws.readyState === 1) {
-          existingSandboxId = sid;
-          break;
-        }
+    const startOrReuseProbe = (): Promise<Record<string, unknown>> => {
+      if (!refreshProviders && this.configBootstrapPromise) {
+        return this.configBootstrapPromise as Promise<Record<string, unknown>>;
       }
-      const probeSandboxId = existingSandboxId ?? vmIdForProviderProbe(ctx.orgId, ctx.userId);
-      const brokerToken = await mintSandboxBrokerToken(this.env, {
-        orgId: ctx.orgId,
-        userId: ctx.userId,
-        threadId: "config-probe",
-        repoFullName: null,
-      });
-
-      if (!existingSandboxId) {
-        await sandboxVmStub(this.env, probeSandboxId).prepareThreadSandbox({
+      const probe = (async () => {
+        // Prefer an already-open healthy thread sandbox; otherwise use a short-lived probe sandbox.
+        let existingSandboxId: string | null = null;
+        for (const [sid, conn] of this.upstreams) {
+          if (!conn.closed && conn.ws.readyState === 1) {
+            existingSandboxId = sid;
+            break;
+          }
+        }
+        const probeSandboxId = existingSandboxId ?? vmIdForProviderProbe(ctx.orgId, ctx.userId);
+        const brokerToken = await mintSandboxBrokerToken(this.env, {
           orgId: ctx.orgId,
           userId: ctx.userId,
           threadId: "config-probe",
-          environmentId: meta.environment_id,
-          projectId: null,
-          projectTitle: null,
           repoFullName: null,
-          defaultBranch: null,
-          workspaceRoot: null,
-          githubToken: null,
-          baseSnapshotId: null,
-          baseSnapshotImage: null,
-          cachedSettingsJson: meta.cached_settings_json,
-          cachedKeybindingsJson: meta.keybindings_json,
-          prewarmedOnly: true,
-          brokerOrigin: ctx.brokerOrigin,
-          brokerToken,
         });
-      }
 
-      const upstreamCtx = {
-        orgId: ctx.orgId,
-        userId: ctx.userId,
-        brokerOrigin: ctx.brokerOrigin,
-        brokerToken,
-        threadId: null,
-      };
-      let upstream = await this.getOrOpenUpstream(probeSandboxId, upstreamCtx);
-      await upstream.ready;
-
-      const runConfigProbe = async (conn: UpstreamConnection) => {
-        if (refreshProviders) {
-          const probePayload =
-            refreshPayload && Object.keys(refreshPayload).length > 0
-              ? refreshPayload
-              : { refreshModels: true, reloadSecrets: true };
-          await this.callUpstreamRpcOnce(
-            conn,
-            WS_METHODS.serverRefreshProviders,
-            probePayload,
-          ).catch(() => {});
-        }
-        return (await this.callUpstreamRpcOnce(conn, WS_METHODS.serverGetConfig, {})) as Record<
-          string,
-          unknown
-        >;
-      };
-
-      let config: Record<string, unknown>;
-      try {
-        config = await runConfigProbe(upstream);
-      } catch (err) {
-        // Never wake a sleeping thread sandbox back up just because its upstream closed mid-probe.
-        if (
-          existingSandboxId &&
-          meta.cached_server_config_json &&
-          refreshPayload?.reloadSecrets !== true
-        ) {
-          try {
-            return JSON.parse(meta.cached_server_config_json) as Record<string, unknown>;
-          } catch {
-            // fall through to probe sandbox retry
-          }
-        }
-        const retrySandboxId = existingSandboxId
-          ? vmIdForProviderProbe(ctx.orgId, ctx.userId)
-          : probeSandboxId;
-        this.upstreams.delete(retrySandboxId);
-        if (retrySandboxId !== probeSandboxId) {
-          await sandboxVmStub(this.env, retrySandboxId).prepareThreadSandbox({
+        if (!existingSandboxId) {
+          await sandboxVmStub(this.env, probeSandboxId).prepareThreadSandbox({
             orgId: ctx.orgId,
             userId: ctx.userId,
             threadId: "config-probe",
@@ -4252,29 +4194,141 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
             brokerToken,
           });
         }
-        upstream = await this.getOrOpenUpstream(retrySandboxId, upstreamCtx);
+
+        const upstreamCtx = {
+          orgId: ctx.orgId,
+          userId: ctx.userId,
+          brokerOrigin: ctx.brokerOrigin,
+          brokerToken,
+          threadId: null,
+        };
+        let upstream = await this.getOrOpenUpstream(probeSandboxId, upstreamCtx);
         await upstream.ready;
-        config = await runConfigProbe(upstream).catch(() => {
-          throw err;
+
+        const runConfigProbe = async (conn: UpstreamConnection) => {
+          if (refreshProviders) {
+            const probePayload =
+              refreshPayload && Object.keys(refreshPayload).length > 0
+                ? refreshPayload
+                : { refreshModels: true, reloadSecrets: true };
+            await this.callUpstreamRpcOnce(
+              conn,
+              WS_METHODS.serverRefreshProviders,
+              probePayload,
+            ).catch(() => {});
+          }
+          return (await this.callUpstreamRpcOnce(conn, WS_METHODS.serverGetConfig, {})) as Record<
+            string,
+            unknown
+          >;
+        };
+
+        let config: Record<string, unknown>;
+        try {
+          config = await runConfigProbe(upstream);
+        } catch (err) {
+          // Never wake a sleeping thread sandbox back up just because its upstream closed mid-probe.
+          if (
+            existingSandboxId &&
+            meta.cached_server_config_json &&
+            refreshPayload?.reloadSecrets !== true
+          ) {
+            try {
+              return JSON.parse(meta.cached_server_config_json) as Record<string, unknown>;
+            } catch {
+              // fall through to probe sandbox retry
+            }
+          }
+          const retrySandboxId = existingSandboxId
+            ? vmIdForProviderProbe(ctx.orgId, ctx.userId)
+            : probeSandboxId;
+          this.upstreams.delete(retrySandboxId);
+          if (retrySandboxId !== probeSandboxId) {
+            await sandboxVmStub(this.env, retrySandboxId).prepareThreadSandbox({
+              orgId: ctx.orgId,
+              userId: ctx.userId,
+              threadId: "config-probe",
+              environmentId: meta.environment_id,
+              projectId: null,
+              projectTitle: null,
+              repoFullName: null,
+              defaultBranch: null,
+              workspaceRoot: null,
+              githubToken: null,
+              baseSnapshotId: null,
+              baseSnapshotImage: null,
+              cachedSettingsJson: meta.cached_settings_json,
+              cachedKeybindingsJson: meta.keybindings_json,
+              prewarmedOnly: true,
+              brokerOrigin: ctx.brokerOrigin,
+              brokerToken,
+            });
+          }
+          upstream = await this.getOrOpenUpstream(retrySandboxId, upstreamCtx);
+          await upstream.ready;
+          config = await runConfigProbe(upstream).catch(() => {
+            throw err;
+          });
+        }
+        this.ctx.storage.sql.exec(
+          `UPDATE hub_meta SET cached_server_config_json = ?, cached_server_config_version = ?, updated_at = ? WHERE id = 'primary'`,
+          JSON.stringify(config),
+          OPENCODE_CATALOG_VERSION,
+          Date.now(),
+        );
+        this.broadcastConfigSnapshot(config);
+        return config;
+      })();
+
+      if (!refreshProviders) {
+        this.configBootstrapPromise = probe.finally(() => {
+          if (this.configBootstrapPromise === probe) {
+            this.configBootstrapPromise = null;
+          }
         });
       }
-      this.ctx.storage.sql.exec(
-        `UPDATE hub_meta SET cached_server_config_json = ?, cached_server_config_version = ?, updated_at = ? WHERE id = 'primary'`,
-        JSON.stringify(config),
-        OPENCODE_CATALOG_VERSION,
-        Date.now(),
-      );
-      return config;
-    })();
+      return probe;
+    };
 
-    if (!refreshProviders) {
-      this.configBootstrapPromise = work.finally(() => {
-        if (this.configBootstrapPromise === work) {
-          this.configBootstrapPromise = null;
-        }
+    const probePromise = startOrReuseProbe();
+
+    // Prevent cold or unhealthy sandbox probes from stalling FirstRunGate (4s timeout).
+    // Do not persist the fallback in SQLite so the real config replaces it once a VM boots.
+    const fallbackTimeoutMs = refreshProviders ? 15_000 : 2_000;
+    try {
+      const winner = await Promise.race([
+        probePromise.then((config) => ({ kind: "ok" as const, config })),
+        new Promise<{ kind: "timeout" }>((resolve) =>
+          setTimeout(() => resolve({ kind: "timeout" }), fallbackTimeoutMs),
+        ),
+      ]);
+      if (winner.kind === "ok") {
+        return winner.config;
+      }
+      // Keep the probe running in the background; attach catch so unhandled rejections never crash the DO.
+      probePromise.catch((err) => {
+        emitLog("warn", "dockyard.hub.config_probe_failed", {
+          orgId: ctx.orgId,
+          userId: ctx.userId,
+          error: err instanceof Error ? err.message : String(err),
+        });
       });
+      return this.buildFallbackServerConfig(meta);
+    } catch (err) {
+      emitLog("warn", "dockyard.hub.config_probe_fallback", {
+        orgId: ctx.orgId,
+        userId: ctx.userId,
+        error: err instanceof Error ? err.message : String(err),
+      });
+      if (meta.cached_server_config_json) {
+        try {
+          return JSON.parse(meta.cached_server_config_json) as Record<string, unknown>;
+        } catch {
+          // fall through to edge fallback
+        }
+      }
+      return this.buildFallbackServerConfig(meta);
     }
-    return work;
   }
 
   private callUpstreamRpcOnce(
@@ -7013,5 +7067,334 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
     }
 
     return Response.json({ error: "Not handled by WorkspaceHubDO" }, { status: 404 });
+  }
+
+  async exportHubSnapshot(): Promise<{
+    readonly meta: {
+      readonly shellSeq: number;
+      readonly cachedSettingsJson: string | null;
+      readonly keybindingsJson: string | null;
+    };
+    readonly threads: Array<ThreadRegistryRow>;
+    readonly distributedTasks: Array<{
+      readonly child_thread_id: string;
+      readonly parent_thread_id: string;
+      readonly parent_run_id: string | null;
+      readonly task_id: string | null;
+      readonly child_run_id: string | null;
+      readonly status: string;
+      readonly summary: string | null;
+      readonly executed_model: string | null;
+      readonly settled_delivered: number;
+      readonly client_request_id: string | null;
+      readonly created_at: number;
+      readonly updated_at: number;
+    }>;
+    readonly attachments: Array<HubAttachmentRow>;
+    readonly scheduledTasks: Array<ScheduledTaskRow>;
+    readonly orbMessages: Array<{
+      readonly id: string;
+      readonly role: string;
+      readonly text: string;
+      readonly tool_name: string | null;
+      readonly tool_summary: string | null;
+      readonly tool_status: string | null;
+      readonly created_at: number;
+      readonly provider: string | null;
+    }>;
+    readonly orbIssues: Array<{
+      readonly id: string;
+      readonly title: string;
+      readonly description: string;
+      readonly category: string;
+      readonly severity: string;
+      readonly context: string | null;
+      readonly created_at: string;
+    }>;
+  }> {
+    const meta = this.readMeta();
+    const threads = this.ctx.storage.sql
+      .exec<ThreadRegistryRow>("SELECT * FROM thread_registry")
+      .toArray();
+    const distributedTasks = this.ctx.storage.sql
+      .exec<{
+        child_thread_id: string;
+        parent_thread_id: string;
+        parent_run_id: string | null;
+        task_id: string | null;
+        child_run_id: string | null;
+        status: string;
+        summary: string | null;
+        executed_model: string | null;
+        settled_delivered: number;
+        client_request_id: string | null;
+        created_at: number;
+        updated_at: number;
+      }>(
+        `SELECT child_thread_id, parent_thread_id, parent_run_id, task_id, child_run_id, status,
+                summary, executed_model, settled_delivered, client_request_id, created_at, updated_at
+         FROM distributed_tasks`,
+      )
+      .toArray();
+    const attachments = this.ctx.storage.sql
+      .exec<HubAttachmentRow>("SELECT * FROM hub_attachments")
+      .toArray();
+    const scheduledTasks = this.ctx.storage.sql
+      .exec<ScheduledTaskRow>("SELECT * FROM scheduled_tasks")
+      .toArray();
+    const orbMessages = this.ctx.storage.sql
+      .exec<{
+        id: string;
+        role: string;
+        text: string;
+        tool_name: string | null;
+        tool_summary: string | null;
+        tool_status: string | null;
+        created_at: number;
+        provider: string | null;
+      }>(
+        `SELECT id, role, text, tool_name, tool_summary, tool_status, created_at, provider
+         FROM orb_conversation_messages ORDER BY seq ASC`,
+      )
+      .toArray();
+    const orbIssues = this.ctx.storage.sql
+      .exec<{
+        id: string;
+        title: string;
+        description: string;
+        category: string;
+        severity: string;
+        context: string | null;
+        created_at: string;
+      }>(
+        `SELECT id, title, description, category, severity, context, created_at
+         FROM orb_system_issues`,
+      )
+      .toArray();
+
+    return {
+      meta: {
+        shellSeq: meta.shell_seq,
+        cachedSettingsJson: meta.cached_settings_json,
+        keybindingsJson: meta.keybindings_json,
+      },
+      threads,
+      distributedTasks,
+      attachments,
+      scheduledTasks,
+      orbMessages,
+      orbIssues,
+    };
+  }
+
+  async importHubSnapshot(input: {
+    readonly meta: {
+      readonly shellSeq: number;
+      readonly cachedSettingsJson: string | null;
+      readonly keybindingsJson: string | null;
+    };
+    readonly threads: ReadonlyArray<ThreadRegistryRow>;
+    readonly distributedTasks: ReadonlyArray<{
+      readonly child_thread_id: string;
+      readonly parent_thread_id: string;
+      readonly parent_run_id: string | null;
+      readonly task_id: string | null;
+      readonly child_run_id: string | null;
+      readonly status: string;
+      readonly summary: string | null;
+      readonly executed_model: string | null;
+      readonly settled_delivered: number;
+      readonly client_request_id: string | null;
+      readonly created_at: number;
+      readonly updated_at: number;
+    }>;
+    readonly attachments: ReadonlyArray<HubAttachmentRow>;
+    readonly scheduledTasks: ReadonlyArray<ScheduledTaskRow>;
+    readonly orbMessages: ReadonlyArray<{
+      readonly id: string;
+      readonly role: string;
+      readonly text: string;
+      readonly tool_name: string | null;
+      readonly tool_summary: string | null;
+      readonly tool_status: string | null;
+      readonly created_at: number;
+      readonly provider: string | null;
+    }>;
+    readonly orbIssues: ReadonlyArray<{
+      readonly id: string;
+      readonly title: string;
+      readonly description: string;
+      readonly category: string;
+      readonly severity: string;
+      readonly context: string | null;
+      readonly created_at: string;
+    }>;
+  }): Promise<{
+    readonly threadsImported: number;
+    readonly attachmentsImported: number;
+    readonly scheduledTasksImported: number;
+    readonly orbMessagesImported: number;
+  }> {
+    const meta = this.readMeta();
+    const nextSeq = Math.max(meta.shell_seq, input.meta.shellSeq) + 1;
+    this.ctx.storage.sql.exec(
+      `UPDATE hub_meta
+       SET shell_seq = ?,
+           cached_settings_json = COALESCE(cached_settings_json, ?),
+           keybindings_json = COALESCE(keybindings_json, ?),
+           cached_server_config_json = NULL,
+           cached_server_config_version = NULL,
+           updated_at = ?
+       WHERE id = 'primary'`,
+      nextSeq,
+      input.meta.cachedSettingsJson,
+      input.meta.keybindingsJson,
+      Date.now(),
+    );
+
+    let threadsImported = 0;
+    for (const t of input.threads) {
+      const exists = this.ctx.storage.sql
+        .exec<{ thread_id: string }>(
+          "SELECT thread_id FROM thread_registry WHERE thread_id = ? LIMIT 1",
+          t.thread_id,
+        )
+        .toArray()[0];
+      if (!exists) threadsImported += 1;
+      this.ctx.storage.sql.exec(
+        `INSERT OR IGNORE INTO thread_registry (
+           thread_id, project_id, sandbox_id, shell_json, parent_thread_id, root_thread_id,
+           prewarmed_only, archived_at, search_text, usage_json, usage_tz, pending_org_ops_json,
+           deleted_at, created_at, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        t.thread_id,
+        t.project_id,
+        t.sandbox_id,
+        t.shell_json,
+        t.parent_thread_id,
+        t.root_thread_id,
+        t.prewarmed_only,
+        t.archived_at,
+        t.search_text,
+        t.usage_json,
+        t.usage_tz,
+        t.pending_org_ops_json,
+        t.deleted_at,
+        t.created_at,
+        t.updated_at,
+      );
+    }
+
+    for (const d of input.distributedTasks) {
+      this.ctx.storage.sql.exec(
+        `INSERT OR IGNORE INTO distributed_tasks (
+           child_thread_id, parent_thread_id, parent_run_id, task_id, child_run_id, status,
+           summary, executed_model, settled_delivered, client_request_id, created_at, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        d.child_thread_id,
+        d.parent_thread_id,
+        d.parent_run_id,
+        d.task_id,
+        d.child_run_id,
+        d.status,
+        d.summary,
+        d.executed_model,
+        d.settled_delivered,
+        d.client_request_id,
+        d.created_at,
+        d.updated_at,
+      );
+    }
+
+    let attachmentsImported = 0;
+    for (const a of input.attachments) {
+      const exists = this.ctx.storage.sql
+        .exec<{ attachment_id: string }>(
+          "SELECT attachment_id FROM hub_attachments WHERE attachment_id = ? LIMIT 1",
+          a.attachment_id,
+        )
+        .toArray()[0];
+      if (!exists) attachmentsImported += 1;
+      this.ctx.storage.sql.exec(
+        `INSERT OR IGNORE INTO hub_attachments (
+           attachment_id, uuid, thread_id, r2_key, file_name, mime_type, size_bytes, ext, kind,
+           created_at, uploaded_at, deleted_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        a.attachment_id,
+        a.uuid,
+        a.thread_id,
+        a.r2_key,
+        a.file_name,
+        a.mime_type,
+        a.size_bytes,
+        a.ext,
+        a.kind,
+        a.created_at,
+        a.uploaded_at,
+        a.deleted_at,
+      );
+    }
+
+    let scheduledTasksImported = 0;
+    for (const st of input.scheduledTasks) {
+      const exists = this.ctx.storage.sql
+        .exec<{ id: string }>("SELECT id FROM scheduled_tasks WHERE id = ? LIMIT 1", st.id)
+        .toArray()[0];
+      if (!exists) scheduledTasksImported += 1;
+      this.ctx.storage.sql.exec(
+        `INSERT OR IGNORE INTO scheduled_tasks (id, task_json, enabled, next_run_at, updated_at)
+         VALUES (?, ?, ?, ?, ?)`,
+        st.id,
+        st.task_json,
+        st.enabled,
+        st.next_run_at,
+        st.updated_at,
+      );
+    }
+
+    let orbMessagesImported = 0;
+    for (const m of input.orbMessages) {
+      const exists = this.ctx.storage.sql
+        .exec<{ id: string }>("SELECT id FROM orb_conversation_messages WHERE id = ? LIMIT 1", m.id)
+        .toArray()[0];
+      if (!exists) orbMessagesImported += 1;
+      this.ctx.storage.sql.exec(
+        `INSERT OR IGNORE INTO orb_conversation_messages (
+           id, role, text, tool_name, tool_summary, tool_status, created_at, provider
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        m.id,
+        m.role,
+        m.text,
+        m.tool_name,
+        m.tool_summary,
+        m.tool_status,
+        m.created_at,
+        m.provider,
+      );
+    }
+
+    for (const iss of input.orbIssues) {
+      this.ctx.storage.sql.exec(
+        `INSERT OR IGNORE INTO orb_system_issues (
+           id, title, description, category, severity, context, created_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        iss.id,
+        iss.title,
+        iss.description,
+        iss.category,
+        iss.severity,
+        iss.context,
+        iss.created_at,
+      );
+    }
+
+    await this.recomputeScheduledTaskAlarm();
+    this.broadcastScheduledTasks();
+    return {
+      threadsImported,
+      attachmentsImported,
+      scheduledTasksImported,
+      orbMessagesImported,
+    };
   }
 }

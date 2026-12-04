@@ -69,7 +69,10 @@ export default defineConfig({
         exportName: "SandboxVmDO",
       }),
 
-      // Non-secret defaults (Hotbed public GitHub OAuth App client ID, Device Flow + refreshable tokens)
+      // Non-secret defaults (Bouncer OIDC issuer + Hotbed GitHub App client ID for optional repo integration)
+      BOUNCER_ISSUER: bindings.text("https://bouncer.semistrict.com"),
+      BOUNCER_WAITLIST: bindings.text("false"),
+      BOUNCER_ADMINS: bindings.text(""),
       GITHUB_CLIENT_ID: bindings.text("Ov23li2OfqK7WCZDH6qU"),
       APP_DISPLAY_NAME: bindings.text("dockyard 7"),
       BASE_DOMAIN: bindings.text("d7.semistrict.com"),
@@ -81,7 +84,6 @@ export default defineConfig({
       // Required secrets (set in .dev.vars locally or `cf deploy --secrets-file`)
       SESSION_SECRET: bindings.secret(),
       CREDENTIAL_ENCRYPTION_KEY: bindings.secret(),
-      SIGNUP_CODE: bindings.secret(),
       DEV_ALLOW_LOCAL_LOGIN: bindings.secret(),
       HOTBED_URL: bindings.secret(),
       HOTBED_TOKEN: bindings.secret(),

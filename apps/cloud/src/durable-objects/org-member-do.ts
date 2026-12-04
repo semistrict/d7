@@ -4,8 +4,11 @@ import { userProfileStub, type AppEnv } from "../env.ts";
 import { decryptJson, encryptJson } from "../lib/crypto.ts";
 import {
   GITHUB_OAUTH_REFRESH_LEAD_MS,
+  fetchGitHubUser,
+  pollGitHubDeviceToken,
   refreshGitHubOAuthToken,
   resolveGitHubClientId,
+  startGitHubDeviceFlow,
 } from "../lib/github.ts";
 import {
   buildHarnessAuthorizeUrl,
@@ -228,6 +231,79 @@ export class OrgMemberDO extends DurableObject<AppEnv> {
     }
 
     return { token: secret.accessToken, githubLogin: row.github_login };
+  }
+
+  async startGitHubDeviceLogin(): Promise<{
+    readonly stateId: string;
+    readonly userCode: string;
+    readonly verificationUri: string;
+    readonly intervalSeconds: number;
+  }> {
+    const clientId = resolveGitHubClientId(this.env.GITHUB_CLIENT_ID);
+    const challenge = await startGitHubDeviceFlow(clientId);
+    const stateId = `ghdev_${crypto.randomUUID().replaceAll("-", "")}`;
+    const now = Date.now();
+    this.ctx.storage.sql.exec("DELETE FROM provider_oauth_states WHERE expires_at < ?", now);
+    this.ctx.storage.sql.exec(
+      `INSERT INTO provider_oauth_states (state_id, driver, code_verifier, expires_at, created_at)
+       VALUES (?, 'github-device', ?, ?, ?)`,
+      stateId,
+      challenge.deviceCode,
+      now + challenge.expiresIn * 1000,
+      now,
+    );
+    return {
+      stateId,
+      userCode: challenge.userCode,
+      verificationUri: challenge.verificationUri,
+      intervalSeconds: challenge.interval,
+    };
+  }
+
+  async pollGitHubDeviceLogin(stateId: string): Promise<
+    | { readonly status: "pending"; readonly slowDown: boolean }
+    | { readonly status: "expired"; readonly error?: string }
+    | {
+        readonly status: "connected";
+        readonly githubLogin: string;
+        readonly avatarUrl: string | null;
+      }
+  > {
+    const row = this.ctx.storage.sql
+      .exec<{ code_verifier: string; expires_at: number }>(
+        "SELECT code_verifier, expires_at FROM provider_oauth_states WHERE state_id = ? AND driver = 'github-device'",
+        stateId,
+      )
+      .toArray()[0];
+    if (!row || row.expires_at <= Date.now()) {
+      this.ctx.storage.sql.exec("DELETE FROM provider_oauth_states WHERE state_id = ?", stateId);
+      return { status: "expired", error: "GitHub device code expired. Please try again." };
+    }
+    const clientId = resolveGitHubClientId(this.env.GITHUB_CLIENT_ID);
+    const polled = await pollGitHubDeviceToken(clientId, row.code_verifier);
+    if (polled.status === "authorization_pending") {
+      return { status: "pending", slowDown: false };
+    }
+    if (polled.status === "slow_down") {
+      return { status: "pending", slowDown: true };
+    }
+    this.ctx.storage.sql.exec("DELETE FROM provider_oauth_states WHERE state_id = ?", stateId);
+    if (polled.status !== "authorized" || !polled.accessToken) {
+      return { status: "expired", error: polled.error ?? "GitHub authorization failed." };
+    }
+    const ghUser = await fetchGitHubUser(polled.accessToken);
+    const now = Date.now();
+    await this.storeGitHubOAuth({
+      githubLogin: ghUser.login,
+      accessToken: polled.accessToken,
+      refreshToken: polled.refreshToken ?? null,
+      expiresAt: polled.expiresIn ? now + polled.expiresIn * 1000 : 0,
+    });
+    return {
+      status: "connected",
+      githubLogin: ghUser.login,
+      avatarUrl: ghUser.avatarUrl,
+    };
   }
 
   async storeProviderCredential(input: {
@@ -545,5 +621,133 @@ export class OrgMemberDO extends DurableObject<AppEnv> {
       idToken: existing.secret.idToken ?? null,
       accountId: existing.secret.accountId ?? null,
     };
+  }
+
+  async exportMemberCredentialsSnapshot(legacyUserId?: string): Promise<{
+    readonly providerCredentials: Array<{
+      readonly instanceId: string;
+      readonly driver: string;
+      readonly authType: string;
+      readonly accountLabel: string | null;
+      readonly encryptedBlob: string;
+      readonly expiresAt: number;
+      readonly updatedAt: number;
+    }>;
+    readonly githubOAuth: {
+      readonly githubLogin: string;
+      readonly encryptedBlob: string;
+      readonly expiresAt: number;
+      readonly updatedAt: number;
+    } | null;
+  }> {
+    await this.ensureMigratedFromLegacy(legacyUserId);
+    const creds = this.ctx.storage.sql
+      .exec<{
+        instance_id: string;
+        driver: string;
+        auth_type: string;
+        account_label: string | null;
+        encrypted_blob: string;
+        expires_at: number;
+        updated_at: number;
+      }>(
+        `SELECT instance_id, driver, auth_type, account_label, encrypted_blob, expires_at, updated_at
+         FROM provider_credentials`,
+      )
+      .toArray();
+    const gh = this.ctx.storage.sql
+      .exec<{
+        github_login: string;
+        encrypted_blob: string;
+        expires_at: number;
+        updated_at: number;
+      }>(
+        "SELECT github_login, encrypted_blob, expires_at, updated_at FROM github_oauth WHERE id = 'primary' LIMIT 1",
+      )
+      .toArray()[0];
+    return {
+      providerCredentials: creds.map((c) => ({
+        instanceId: c.instance_id,
+        driver: c.driver,
+        authType: c.auth_type,
+        accountLabel: c.account_label,
+        encryptedBlob: c.encrypted_blob,
+        expiresAt: c.expires_at,
+        updatedAt: c.updated_at,
+      })),
+      githubOAuth: gh
+        ? {
+            githubLogin: gh.github_login,
+            encryptedBlob: gh.encrypted_blob,
+            expiresAt: gh.expires_at,
+            updatedAt: gh.updated_at,
+          }
+        : null,
+    };
+  }
+
+  async importMemberCredentialsSnapshot(input: {
+    readonly providerCredentials: ReadonlyArray<{
+      readonly instanceId: string;
+      readonly driver: string;
+      readonly authType: string;
+      readonly accountLabel: string | null;
+      readonly encryptedBlob: string;
+      readonly expiresAt: number;
+      readonly updatedAt: number;
+    }>;
+    readonly githubOAuth: {
+      readonly githubLogin: string;
+      readonly encryptedBlob: string;
+      readonly expiresAt: number;
+      readonly updatedAt: number;
+    } | null;
+  }): Promise<{
+    readonly providersImported: number;
+    readonly githubImported: boolean;
+    readonly githubLogin: string | null;
+  }> {
+    let providersImported = 0;
+    for (const c of input.providerCredentials) {
+      const exists = this.ctx.storage.sql
+        .exec<{ instance_id: string }>(
+          "SELECT instance_id FROM provider_credentials WHERE instance_id = ? LIMIT 1",
+          c.instanceId,
+        )
+        .toArray()[0];
+      if (!exists) providersImported += 1;
+      this.ctx.storage.sql.exec(
+        `INSERT OR IGNORE INTO provider_credentials (
+           instance_id, driver, auth_type, account_label, encrypted_blob, expires_at, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        c.instanceId,
+        c.driver,
+        c.authType,
+        c.accountLabel,
+        c.encryptedBlob,
+        c.expiresAt,
+        c.updatedAt,
+      );
+    }
+
+    let githubImported = false;
+    let githubLogin: string | null = null;
+    if (input.githubOAuth) {
+      const exists = this.ctx.storage.sql
+        .exec<{ id: string }>("SELECT id FROM github_oauth WHERE id = 'primary' LIMIT 1")
+        .toArray()[0];
+      if (!exists) githubImported = true;
+      githubLogin = input.githubOAuth.githubLogin;
+      this.ctx.storage.sql.exec(
+        `INSERT OR IGNORE INTO github_oauth (id, github_login, encrypted_blob, expires_at, updated_at)
+         VALUES ('primary', ?, ?, ?, ?)`,
+        input.githubOAuth.githubLogin,
+        input.githubOAuth.encryptedBlob,
+        input.githubOAuth.expiresAt,
+        input.githubOAuth.updatedAt,
+      );
+    }
+    this.setLegacyMigrated();
+    return { providersImported, githubImported, githubLogin };
   }
 }

@@ -5,13 +5,15 @@ import { orgStub, type AppEnv } from "../env.ts";
 import { decryptJson, encryptJson, randomToken } from "./crypto.ts";
 
 export const SESSION_COOKIE_NAME = "dockyard7_session";
-export const PENDING_SIGNUP_COOKIE_NAME = "dockyard7_pending_signup";
+export const OIDC_STATE_COOKIE_NAME = "dockyard7_oidc_state";
+export const ONBOARDING_COOKIE_NAME = "dockyard7_onboarding";
 export const REMOTE_ACCESS_TOKEN_PREFIX = "d7s1.";
 export const WS_TICKET_PREFIX = "d7t1.";
 export const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 export const DPOP_ACCESS_TOKEN_TTL_MS = 60 * 60 * 1000;
 export const WS_TICKET_TTL_MS = 60 * 1000;
-const PENDING_SIGNUP_TTL_MS = 15 * 60 * 1000;
+const OIDC_STATE_TTL_MS = 10 * 60 * 1000;
+const ONBOARDING_TTL_MS = 30 * 60 * 1000;
 
 export function publicCloudEnvironmentId(origin: string): string {
   try {
@@ -25,15 +27,26 @@ export function publicCloudEnvironmentId(origin: string): string {
 
 export interface CloudSession {
   readonly sessionId: string;
+  /** Bouncer pairwise user subject (`usr_...`), or `usr_dev_*` in local dev quick-login. */
   readonly userId: string;
+  /** Bouncer organization ID (`org_...`). */
   readonly orgId: string;
   readonly orgSlug: string;
   readonly orgName: string;
-  readonly role: "admin" | "member";
+  /** Primary Bouncer role slug (e.g. "admin", "developer", "member", "viewer", "org-*"). */
+  readonly role: string;
+  /** All assigned Bouncer role slugs for this organization. */
+  readonly roles: ReadonlyArray<string>;
+  /** Flattened Bouncer permission slugs resolved from `roles`. */
+  readonly permissions: ReadonlyArray<string>;
+  readonly isAdmin: boolean;
+  /** Optional linked GitHub handle for repository integration (empty if not connected). */
   readonly githubLogin: string;
   readonly displayName: string;
   readonly avatarUrl: string | null;
+  /** Always null for Bouncer sessions (privacy-first; Bouncer never shares raw emails). */
   readonly email: string | null;
+  readonly authProvider?: "bouncer" | "dev";
   readonly issuedAt: number;
   readonly expiresAt: number;
   readonly sessionMethod?: ServerAuthSessionMethod;
@@ -50,16 +63,21 @@ export interface WsTicketPayload {
   readonly exp: number;
 }
 
-export interface PendingSignupSession {
-  readonly githubUserId: number;
-  readonly githubLogin: string;
-  readonly displayName: string;
-  readonly email: string | null;
-  readonly avatarUrl: string | null;
-  readonly githubAccessToken: string;
-  readonly githubRefreshToken: string | null;
-  readonly githubTokenExpiresAt: number;
+export interface OidcLoginState {
+  readonly state: string;
+  readonly codeVerifier: string;
+  readonly bouncerOrigin: string;
   readonly returnTo: string;
+  readonly requestedOrgSlug: string | null;
+  readonly expiresAt: number;
+}
+
+export interface PendingOrgOnboarding {
+  readonly sessionId: string;
+  readonly userId: string;
+  readonly bouncerOrigin: string;
+  readonly returnTo: string;
+  readonly requestedOrgSlug: string | null;
   readonly expiresAt: number;
 }
 
@@ -105,21 +123,46 @@ function serializeCookie(
   return parts.join("; ");
 }
 
+function normalizeLegacySessionFields(
+  session: Omit<CloudSession, "issuedAt" | "expiresAt" | "roles" | "permissions" | "isAdmin"> & {
+    readonly roles?: ReadonlyArray<string>;
+    readonly permissions?: ReadonlyArray<string>;
+    readonly isAdmin?: boolean;
+    readonly issuedAt?: number;
+    readonly expiresAt?: number;
+  },
+): CloudSession {
+  const now = Date.now();
+  const role = session.role || "member";
+  const roles = session.roles && session.roles.length > 0 ? session.roles : [role];
+  const permissions = session.permissions ?? [];
+  const isAdmin =
+    session.isAdmin ??
+    (role === "admin" || roles.includes("admin") || permissions.includes("org:manage"));
+  return {
+    ...session,
+    role,
+    roles,
+    permissions,
+    isAdmin,
+    issuedAt: session.issuedAt ?? now,
+    expiresAt: session.expiresAt ?? now + SESSION_TTL_MS,
+  };
+}
+
 export async function sealSessionCookie(
   env: AppEnv,
-  session: Omit<CloudSession, "issuedAt" | "expiresAt"> & {
+  session: Omit<CloudSession, "issuedAt" | "expiresAt" | "roles" | "permissions" | "isAdmin"> & {
+    readonly roles?: ReadonlyArray<string>;
+    readonly permissions?: ReadonlyArray<string>;
+    readonly isAdmin?: boolean;
     readonly issuedAt?: number;
     readonly expiresAt?: number;
   },
   secure: boolean,
   cookieDomain?: string | null,
 ): Promise<{ readonly cookie: string; readonly session: CloudSession }> {
-  const now = Date.now();
-  const full: CloudSession = {
-    ...session,
-    issuedAt: session.issuedAt ?? now,
-    expiresAt: session.expiresAt ?? now + SESSION_TTL_MS,
-  };
+  const full = normalizeLegacySessionFields(session);
   const sealed = await encryptJson(env.SESSION_SECRET, "dockyard7-session", full);
   return {
     cookie: serializeCookie(SESSION_COOKIE_NAME, sealed, {
@@ -184,7 +227,7 @@ export async function unsealRemoteAccessToken(
   );
   if (!decoded || !decoded.userId || !decoded.orgId || !decoded.sessionId) return null;
   if (decoded.expiresAt <= Date.now()) return null;
-  return decoded;
+  return normalizeLegacySessionFields(decoded);
 }
 
 export async function sealWebSocketTicket(
@@ -245,6 +288,9 @@ export async function readSessionFromRequest(
       ...decoded,
       ...(hostOrg ? { orgSlug: hostOrg.slug, orgName: hostOrg.name } : {}),
       role: check.role,
+      roles: check.roles,
+      permissions: check.permissions,
+      isAdmin: check.isAdmin,
       sessionMethod: "dpop-access-token",
       overrideEnvironmentId: decoded.overrideEnvironmentId ?? publicCloudEnvironmentId(url.origin),
     };
@@ -267,6 +313,9 @@ export async function readSessionFromRequest(
         ...decoded,
         ...(hostOrg ? { orgSlug: hostOrg.slug, orgName: hostOrg.name } : {}),
         role: check.role,
+        roles: check.roles,
+        permissions: check.permissions,
+        isAdmin: check.isAdmin,
         sessionMethod: "bearer-access-token",
         overrideEnvironmentId:
           decoded.overrideEnvironmentId ?? publicCloudEnvironmentId(url.origin),
@@ -295,7 +344,7 @@ export async function readSessionFromRequest(
     if (isMediaPath && !isRpcWsPath && payload.use !== "media" && payload.use !== "any") {
       return null;
     }
-    const decoded = payload.session;
+    const decoded = payload.session ? normalizeLegacySessionFields(payload.session) : null;
     if (!decoded || decoded.expiresAt <= Date.now()) return null;
     if (hostOrg && decoded.orgId !== hostOrg.orgId) return null;
     if (isRpcWsPath && decoded.proofKeyThumbprint) {
@@ -321,6 +370,9 @@ export async function readSessionFromRequest(
       ...decoded,
       ...(hostOrg ? { orgSlug: hostOrg.slug, orgName: hostOrg.name } : {}),
       role: check.role,
+      roles: check.roles,
+      permissions: check.permissions,
+      isAdmin: check.isAdmin,
       overrideEnvironmentId: decoded.overrideEnvironmentId ?? publicCloudEnvironmentId(url.origin),
     };
   }
@@ -329,8 +381,9 @@ export async function readSessionFromRequest(
   const cookies = parseCookies(request.headers.get("Cookie"));
   const raw = cookies[SESSION_COOKIE_NAME];
   if (!raw) return null;
-  const decoded = await decryptJson<CloudSession>(env.SESSION_SECRET, "dockyard7-session", raw);
-  if (!decoded) return null;
+  const rawDecoded = await decryptJson<CloudSession>(env.SESSION_SECRET, "dockyard7-session", raw);
+  if (!rawDecoded) return null;
+  const decoded = normalizeLegacySessionFields(rawDecoded);
   if (decoded.expiresAt <= Date.now()) return null;
   if (!decoded.userId || !decoded.orgId || !decoded.sessionId) return null;
   const effectiveOrgId = hostOrg?.orgId ?? decoded.orgId;
@@ -345,48 +398,98 @@ export async function readSessionFromRequest(
     orgSlug: hostOrg?.slug ?? decoded.orgSlug,
     orgName: hostOrg?.name ?? decoded.orgName,
     role: check.role,
+    roles: check.roles,
+    permissions: check.permissions,
+    isAdmin: check.isAdmin,
     sessionMethod: "browser-session-cookie",
   };
 }
 
-export async function sealPendingSignupCookie(
+export async function sealOidcStateCookie(
   env: AppEnv,
-  payload: Omit<PendingSignupSession, "expiresAt">,
+  payload: Omit<OidcLoginState, "expiresAt">,
   secure: boolean,
   cookieDomain?: string | null,
 ): Promise<string> {
-  const sealed = await encryptJson(env.SESSION_SECRET, "dockyard7-pending-signup", {
+  const sealed = await encryptJson(env.SESSION_SECRET, "dockyard7-oidc-state", {
     ...payload,
-    expiresAt: Date.now() + PENDING_SIGNUP_TTL_MS,
-  } satisfies PendingSignupSession);
-  return serializeCookie(PENDING_SIGNUP_COOKIE_NAME, sealed, {
-    maxAgeSeconds: Math.floor(PENDING_SIGNUP_TTL_MS / 1000),
+    expiresAt: Date.now() + OIDC_STATE_TTL_MS,
+  } satisfies OidcLoginState);
+  return serializeCookie(OIDC_STATE_COOKIE_NAME, sealed, {
+    maxAgeSeconds: Math.floor(OIDC_STATE_TTL_MS / 1000),
     secure,
     domain: cookieDomain ?? null,
   });
 }
 
-export async function readPendingSignupCookie(
+export async function readOidcStateCookie(
   request: Request,
   env: AppEnv,
-): Promise<PendingSignupSession | null> {
+): Promise<OidcLoginState | null> {
   const cookies = parseCookies(request.headers.get("Cookie"));
-  const raw = cookies[PENDING_SIGNUP_COOKIE_NAME];
+  const raw = cookies[OIDC_STATE_COOKIE_NAME];
   if (!raw) return null;
-  const decoded = await decryptJson<PendingSignupSession>(
+  const decoded = await decryptJson<OidcLoginState>(
     env.SESSION_SECRET,
-    "dockyard7-pending-signup",
+    "dockyard7-oidc-state",
     raw,
   );
   if (!decoded || decoded.expiresAt <= Date.now()) return null;
   return decoded;
 }
 
-export function clearPendingSignupCookies(secure: boolean, cookieDomain?: string | null): string[] {
-  const out = [serializeCookie(PENDING_SIGNUP_COOKIE_NAME, "", { maxAgeSeconds: 0, secure })];
+export function clearOidcStateCookies(secure: boolean, cookieDomain?: string | null): string[] {
+  const out = [serializeCookie(OIDC_STATE_COOKIE_NAME, "", { maxAgeSeconds: 0, secure })];
   if (cookieDomain) {
     out.push(
-      serializeCookie(PENDING_SIGNUP_COOKIE_NAME, "", {
+      serializeCookie(OIDC_STATE_COOKIE_NAME, "", {
+        maxAgeSeconds: 0,
+        secure,
+        domain: cookieDomain,
+      }),
+    );
+  }
+  return out;
+}
+
+export async function sealOnboardingCookie(
+  env: AppEnv,
+  payload: Omit<PendingOrgOnboarding, "expiresAt">,
+  secure: boolean,
+  cookieDomain?: string | null,
+): Promise<string> {
+  const sealed = await encryptJson(env.SESSION_SECRET, "dockyard7-onboarding", {
+    ...payload,
+    expiresAt: Date.now() + ONBOARDING_TTL_MS,
+  } satisfies PendingOrgOnboarding);
+  return serializeCookie(ONBOARDING_COOKIE_NAME, sealed, {
+    maxAgeSeconds: Math.floor(ONBOARDING_TTL_MS / 1000),
+    secure,
+    domain: cookieDomain ?? null,
+  });
+}
+
+export async function readOnboardingCookie(
+  request: Request,
+  env: AppEnv,
+): Promise<PendingOrgOnboarding | null> {
+  const cookies = parseCookies(request.headers.get("Cookie"));
+  const raw = cookies[ONBOARDING_COOKIE_NAME];
+  if (!raw) return null;
+  const decoded = await decryptJson<PendingOrgOnboarding>(
+    env.SESSION_SECRET,
+    "dockyard7-onboarding",
+    raw,
+  );
+  if (!decoded || decoded.expiresAt <= Date.now()) return null;
+  return decoded;
+}
+
+export function clearOnboardingCookies(secure: boolean, cookieDomain?: string | null): string[] {
+  const out = [serializeCookie(ONBOARDING_COOKIE_NAME, "", { maxAgeSeconds: 0, secure })];
+  if (cookieDomain) {
+    out.push(
+      serializeCookie(ONBOARDING_COOKIE_NAME, "", {
         maxAgeSeconds: 0,
         secure,
         domain: cookieDomain,

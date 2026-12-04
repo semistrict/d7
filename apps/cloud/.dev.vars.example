@@ -1,13 +1,18 @@
 # Copy to .dev.vars for local `cf dev` (never commit .dev.vars)
-# Uses Hotbed's GitHub App client ID (Iv23li5qE6N9l4g7P3hW) by default via cloudflare.config.ts
+# Auth, Organizations, RBAC & Invitations are backed by Bouncer (https://bouncer.semistrict.com) — zero client secrets required.
 SESSION_SECRET=dev-session-secret-change-me-at-least-32-chars
 CREDENTIAL_ENCRYPTION_KEY=dev-credential-encryption-key-32-chars-minimum
-SIGNUP_CODE=DOCKYARD7
 
-# Optional: enable browser OAuth code flow if you also have a GitHub OAuth client secret
+# Bouncer OIDC & policy settings (defaults to https://bouncer.semistrict.com and open access)
+# BOUNCER_ISSUER=https://bouncer.semistrict.com
+# BOUNCER_ORIGIN=http://localhost:8795
+# BOUNCER_WAITLIST=false
+# BOUNCER_ADMINS=owner@example.com
+
+# Optional: enable GitHub OAuth client secret for repo integration refresh (public Hotbed GitHub App client ID is set in cloudflare.config.ts)
 # GITHUB_CLIENT_SECRET=
 
-# Local development only: enables instant local user switching at /api/auth/dev-login
+# Local development only: enables instant local user switching at /api/auth/dev-login alongside Bouncer login
 DEV_ALLOW_LOCAL_LOGIN=true
 
 # Optional: switch sandbox compute backend from "cloudflare" (default) to "hotbed"

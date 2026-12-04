@@ -4,11 +4,13 @@ import { m } from "~/i18n/messages";
 import { trackBlockingOperation } from "~/rpc/blockingOperationState";
 
 export interface DockyardUser {
+  /** Pairwise Bouncer subject (`usr_...`). Bouncer never exposes raw user emails. */
   readonly userId: string;
+  /** Optional connected GitHub handle for repository integration (empty if not linked). */
   readonly githubLogin: string;
   readonly displayName: string;
   readonly avatarUrl: string | null;
-  readonly email: string | null;
+  readonly githubConnected?: boolean;
 }
 
 export interface DockyardOrgSummary {
@@ -16,7 +18,58 @@ export interface DockyardOrgSummary {
   readonly slug: string;
   readonly name: string;
   readonly isPersonal?: boolean;
-  readonly role: "admin" | "member";
+  readonly role: string;
+  readonly roles: ReadonlyArray<string>;
+  readonly permissions: ReadonlyArray<string>;
+  readonly isAdmin: boolean;
+  readonly domains?: ReadonlyArray<string>;
+  readonly autoJoinDomains?: boolean;
+}
+
+export interface DockyardOrgMember {
+  readonly object: "organization_membership";
+  readonly id: string;
+  readonly organization_id: string;
+  /** Pairwise anonymous subject (`usr_...`), or null if invited user hasn't signed up yet. */
+  readonly user_sub: string | null;
+  readonly status: "active" | "inactive" | "pending";
+  readonly role: { readonly slug: string };
+  readonly roles: ReadonlyArray<{ readonly slug: string }>;
+  readonly permissions: ReadonlyArray<string>;
+  readonly custom_attributes: Record<string, string | number | boolean | null>;
+  readonly created_at: number;
+  readonly updated_at: number;
+}
+
+export interface DockyardOrgRole {
+  readonly object: "role";
+  readonly slug: string;
+  readonly name: string;
+  readonly description?: string | null;
+  readonly type: "environment" | "organization";
+  readonly is_default?: boolean;
+  readonly permissions: ReadonlyArray<string>;
+}
+
+export interface DockyardOrgRolesList {
+  readonly default_role: string;
+  readonly multiple_roles: boolean;
+  readonly roles: ReadonlyArray<DockyardOrgRole>;
+}
+
+export interface DockyardOrgInvitation {
+  readonly object: "invitation";
+  readonly id: string;
+  readonly organization_id: string;
+  /** Privacy-preserving masked email hint (e.g. `a***@acme.com`). */
+  readonly invited_hint: string;
+  readonly role_slug: string;
+  readonly role_slugs: ReadonlyArray<string>;
+  readonly state: "pending" | "accepted" | "revoked" | "expired";
+  readonly accept_invitation_url?: string;
+  readonly expires_at: number;
+  readonly created_at: number;
+  readonly accepted_at: number | null;
 }
 
 export type DockyardAuthDriver = "claudeAgent" | "codex" | "antigravity";
@@ -34,6 +87,10 @@ export interface DockyardContext {
   readonly user: DockyardUser;
   readonly activeOrg: DockyardOrgSummary;
   readonly orgs: ReadonlyArray<DockyardOrgSummary>;
+  readonly members?: ReadonlyArray<DockyardOrgMember>;
+  readonly roles?: DockyardOrgRolesList;
+  readonly invitations?: ReadonlyArray<DockyardOrgInvitation>;
+  readonly availablePermissions?: ReadonlyArray<string>;
   readonly providers?: ReadonlyArray<DockyardProviderStatus>;
 }
 
@@ -57,6 +114,15 @@ export interface DockyardThreadSharing {
 export type DockyardApiResult<T> =
   | { readonly ok: true; readonly data: T }
   | { readonly ok: false; readonly error: string; readonly status?: number };
+
+export function hasDockyardOrgPermission(
+  org: Pick<DockyardOrgSummary, "role" | "roles" | "permissions" | "isAdmin">,
+  permission: string,
+): boolean {
+  if (org.isAdmin || org.role === "admin" || org.roles?.includes("admin")) return true;
+  if (org.permissions?.includes("org:manage")) return true;
+  return Boolean(org.permissions?.includes(permission));
+}
 
 let cachedContext: DockyardContext | null = null;
 let contextError: string | null = null;
@@ -178,12 +244,19 @@ export function getDockyardContextError(): string | null {
 
 export function createDockyardOrg(
   name: string,
+  options?: { readonly domains?: ReadonlyArray<string>; readonly autoJoinDomains?: boolean },
 ): Promise<DockyardApiResult<{ readonly org: DockyardOrgSummary; readonly redirectUrl?: string }>> {
   return fetchJson(
     "/api/dockyard/orgs",
     {
       method: "POST",
-      body: JSON.stringify({ name }),
+      body: JSON.stringify({
+        name,
+        ...(options?.domains && options.domains.length > 0 ? { domains: options.domains } : {}),
+        ...(options?.autoJoinDomains !== undefined
+          ? { autoJoinDomains: options.autoJoinDomains }
+          : {}),
+      }),
     },
     "org.create",
   );
@@ -202,34 +275,123 @@ export function switchDockyardOrg(
   );
 }
 
-export function createDockyardOrgInvite(
-  role: "admin" | "member" = "member",
-): Promise<DockyardApiResult<{ readonly code: string; readonly expiresAt: number }>> {
+export function deleteDockyardCurrentOrg(): Promise<
+  DockyardApiResult<{ readonly deleted: true; readonly redirectUrl?: string }>
+> {
+  return fetchJson("/api/dockyard/orgs/current", { method: "DELETE" }, "org.switch");
+}
+
+export function listDockyardOrgMembers(): Promise<
+  DockyardApiResult<{ readonly members: ReadonlyArray<DockyardOrgMember> }>
+> {
+  return fetchJson("/api/dockyard/orgs/members");
+}
+
+export function updateDockyardOrgMember(
+  memberId: string,
+  input: {
+    readonly roleSlug?: string;
+    readonly roleSlugs?: ReadonlyArray<string>;
+    readonly status?: "active" | "inactive" | "pending";
+  },
+): Promise<DockyardApiResult<{ readonly member: DockyardOrgMember }>> {
+  return fetchJson(`/api/dockyard/orgs/members/${encodeURIComponent(memberId)}`, {
+    method: "PATCH",
+    body: JSON.stringify(input),
+  });
+}
+
+export function removeDockyardOrgMember(
+  memberId: string,
+  userSub?: string | null,
+): Promise<DockyardApiResult<{ readonly deleted: true; readonly id: string }>> {
+  const qs = userSub ? `?userSub=${encodeURIComponent(userSub)}` : "";
+  return fetchJson(`/api/dockyard/orgs/members/${encodeURIComponent(memberId)}${qs}`, {
+    method: "DELETE",
+  });
+}
+
+export function listDockyardOrgRoles(): Promise<DockyardApiResult<DockyardOrgRolesList>> {
+  return fetchJson("/api/dockyard/orgs/roles");
+}
+
+export function upsertDockyardOrgRole(input: {
+  readonly slug: string;
+  readonly name?: string;
+  readonly description?: string | null;
+  readonly permissions: ReadonlyArray<string>;
+}): Promise<DockyardApiResult<{ readonly role: DockyardOrgRole }>> {
+  return fetchJson("/api/dockyard/orgs/roles", {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+}
+
+export function deleteDockyardOrgRole(
+  slug: string,
+): Promise<DockyardApiResult<{ readonly deleted: true; readonly slug: string }>> {
+  return fetchJson(`/api/dockyard/orgs/roles/${encodeURIComponent(slug)}`, {
+    method: "DELETE",
+  });
+}
+
+export function listDockyardOrgInvitations(): Promise<
+  DockyardApiResult<{ readonly invitations: ReadonlyArray<DockyardOrgInvitation> }>
+> {
+  return fetchJson("/api/dockyard/orgs/invitations");
+}
+
+export function createDockyardOrgInvitation(input: {
+  readonly email: string;
+  readonly roleSlugs?: ReadonlyArray<string>;
+  readonly roleSlug?: string;
+  readonly expiresInDays?: number;
+  readonly sendEmail?: boolean;
+}): Promise<DockyardApiResult<{ readonly invitation: DockyardOrgInvitation }>> {
   return fetchJson(
-    "/api/dockyard/orgs/invites",
+    "/api/dockyard/orgs/invitations",
     {
       method: "POST",
-      body: JSON.stringify({ role }),
+      body: JSON.stringify(input),
     },
     "share.create",
   );
 }
 
-export function joinDockyardOrg(code: string): Promise<
+export function revokeDockyardOrgInvitation(
+  invitationId: string,
+): Promise<DockyardApiResult<{ readonly revoked: true; readonly id: string }>> {
+  return fetchJson(`/api/dockyard/orgs/invitations/${encodeURIComponent(invitationId)}`, {
+    method: "DELETE",
+  });
+}
+
+export function startDockyardGitHubDeviceLogin(): Promise<
   DockyardApiResult<{
-    readonly org: DockyardOrgSummary;
-    readonly role: string;
-    readonly redirectUrl?: string;
+    readonly stateId: string;
+    readonly userCode: string;
+    readonly verificationUri: string;
+    readonly intervalSeconds: number;
   }>
 > {
-  return fetchJson(
-    "/api/dockyard/orgs/join",
-    {
-      method: "POST",
-      body: JSON.stringify({ code }),
-    },
-    "org.join",
-  );
+  return fetchJson("/api/dockyard/github/device/start", { method: "POST" });
+}
+
+export function pollDockyardGitHubDeviceLogin(stateId: string): Promise<
+  DockyardApiResult<
+    | { readonly status: "pending"; readonly slowDown: boolean }
+    | { readonly status: "expired"; readonly error?: string }
+    | {
+        readonly status: "connected";
+        readonly githubLogin: string;
+        readonly avatarUrl: string | null;
+      }
+  >
+> {
+  return fetchJson("/api/dockyard/github/device/poll", {
+    method: "POST",
+    body: JSON.stringify({ stateId }),
+  });
 }
 
 export function listDockyardGitHubRepos(): Promise<
@@ -417,12 +579,17 @@ async function clearDockyardBrowserCache(): Promise<void> {
   }
 }
 
-export async function reloadDockyardWorkspace(redirectOrigin?: string): Promise<void> {
-  if (redirectOrigin && redirectOrigin !== window.location.origin) {
-    window.location.assign(`${redirectOrigin}/`);
-    return;
-  }
+export async function reloadDockyardWorkspace(redirectUrl?: string): Promise<void> {
   await clearDockyardBrowserCache();
+  if (redirectUrl) {
+    try {
+      const target = new URL(redirectUrl, window.location.origin);
+      window.location.assign(target.toString());
+      return;
+    } catch {
+      // fall through to root reload
+    }
+  }
   window.location.assign("/");
 }
 

@@ -17,7 +17,25 @@ import {
   type CloudHarnessDriver,
   type PkceHarnessDriver,
 } from "../lib/harness-oauth.ts";
+import { BouncerError, type BouncerUser } from "../lib/bouncer/index.ts";
+import { createDockyardBouncerClient } from "../lib/bouncer-config.ts";
 import type { ProviderCredentialStatus } from "../lib/t3-builders.ts";
+
+export interface StoredBouncerTokenRecord {
+  readonly accessToken: string;
+  readonly refreshToken: string | null;
+  readonly accessExpiresAt: number;
+  readonly origin: string;
+  readonly user: BouncerUser;
+}
+
+export interface FreshBouncerSessionResult {
+  readonly accessToken: string;
+  readonly accessExpiresAt: number;
+  readonly origin: string;
+  readonly user: BouncerUser;
+  readonly refreshed: boolean;
+}
 
 export interface LegacyUserProfileSnapshot {
   readonly providerCredentials: ReadonlyArray<{
@@ -86,6 +104,16 @@ const MIGRATIONS: ReadonlyArray<SqlMigration> = [
       )`,
     ],
   },
+  {
+    id: "003_bouncer_sessions",
+    statements: [
+      `CREATE TABLE IF NOT EXISTS bouncer_sessions (
+        session_id TEXT PRIMARY KEY NOT NULL,
+        encrypted_blob TEXT NOT NULL,
+        updated_at INTEGER NOT NULL
+      )`,
+    ],
+  },
 ];
 
 /**
@@ -102,11 +130,184 @@ function normalizeStoredDriver(raw: string): CloudHarnessDriver {
 }
 
 export class UserProfileDO extends DurableObject<AppEnv> {
+  private readonly bouncerRefreshLocks = new Map<
+    string,
+    Promise<FreshBouncerSessionResult | null>
+  >();
+
   constructor(ctx: DurableObjectState, env: AppEnv) {
     super(ctx, env);
     ctx.blockConcurrencyWhile(async () => {
       runSqlMigrations(this.ctx.storage.sql, MIGRATIONS);
     });
+  }
+
+  async storeBouncerSession(input: {
+    readonly sessionId: string;
+    readonly accessToken: string;
+    readonly refreshToken: string | null;
+    readonly expiresInSeconds: number;
+    readonly origin: string;
+    readonly user: BouncerUser;
+  }): Promise<void> {
+    const now = Date.now();
+    const record: StoredBouncerTokenRecord = {
+      accessToken: input.accessToken,
+      refreshToken: input.refreshToken,
+      accessExpiresAt: now + Math.max(60, input.expiresInSeconds) * 1000,
+      origin: input.origin,
+      user: input.user,
+    };
+    const encrypted = await encryptJson(
+      this.env.CREDENTIAL_ENCRYPTION_KEY,
+      `dockyard7-bouncer-session:${input.sessionId}`,
+      record,
+    );
+    this.ctx.storage.sql.exec(
+      `INSERT INTO bouncer_sessions (session_id, encrypted_blob, updated_at)
+       VALUES (?, ?, ?)
+       ON CONFLICT(session_id) DO UPDATE SET
+         encrypted_blob = excluded.encrypted_blob,
+         updated_at = excluded.updated_at`,
+      input.sessionId,
+      encrypted,
+      now,
+    );
+  }
+
+  private async readBouncerRecord(sessionId: string): Promise<StoredBouncerTokenRecord | null> {
+    const row = this.ctx.storage.sql
+      .exec<{ encrypted_blob: string }>(
+        "SELECT encrypted_blob FROM bouncer_sessions WHERE session_id = ? LIMIT 1",
+        sessionId,
+      )
+      .toArray()[0];
+    if (!row) return null;
+    return decryptJson<StoredBouncerTokenRecord>(
+      this.env.CREDENTIAL_ENCRYPTION_KEY,
+      `dockyard7-bouncer-session:${sessionId}`,
+      row.encrypted_blob,
+    );
+  }
+
+  /**
+   * Returns a fresh Bouncer access token + verified user claims for `sessionId`,
+   * serializing single-use refresh token rotations per session inside the DO.
+   */
+  async getFreshBouncerSession(input: {
+    readonly sessionId: string;
+    readonly organizationId?: string;
+    readonly forceRefresh?: boolean;
+  }): Promise<FreshBouncerSessionResult | null> {
+    const existingLock = this.bouncerRefreshLocks.get(input.sessionId);
+    if (existingLock) {
+      await existingLock.catch(() => null);
+    }
+
+    const work = this.runFreshBouncerSession(input);
+    this.bouncerRefreshLocks.set(input.sessionId, work);
+    try {
+      return await work;
+    } finally {
+      if (this.bouncerRefreshLocks.get(input.sessionId) === work) {
+        this.bouncerRefreshLocks.delete(input.sessionId);
+      }
+    }
+  }
+
+  private async runFreshBouncerSession(input: {
+    readonly sessionId: string;
+    readonly organizationId?: string;
+    readonly forceRefresh?: boolean;
+  }): Promise<FreshBouncerSessionResult | null> {
+    const stored = await this.readBouncerRecord(input.sessionId);
+    if (!stored) return null;
+
+    const now = Date.now();
+    const orgSwitchRequested =
+      Boolean(input.organizationId) && input.organizationId !== stored.user.orgId;
+    const accessTokenExpiring = stored.accessExpiresAt <= now + 2 * 60 * 1000;
+
+    if (!input.forceRefresh && !orgSwitchRequested && !accessTokenExpiring) {
+      return {
+        accessToken: stored.accessToken,
+        accessExpiresAt: stored.accessExpiresAt,
+        origin: stored.origin,
+        user: stored.user,
+        refreshed: false,
+      };
+    }
+
+    if (!stored.refreshToken) {
+      if (!orgSwitchRequested && stored.accessExpiresAt > now) {
+        return {
+          accessToken: stored.accessToken,
+          accessExpiresAt: stored.accessExpiresAt,
+          origin: stored.origin,
+          user: stored.user,
+          refreshed: false,
+        };
+      }
+      return null;
+    }
+
+    const bouncer = createDockyardBouncerClient({
+      origin: stored.origin,
+      env: this.env,
+    });
+    try {
+      const next = await bouncer.refresh({
+        refreshToken: stored.refreshToken,
+        ...(input.organizationId ? { organizationId: input.organizationId } : {}),
+      });
+      await this.storeBouncerSession({
+        sessionId: input.sessionId,
+        accessToken: next.accessToken,
+        refreshToken: next.refreshToken ?? null,
+        expiresInSeconds: next.expiresIn,
+        origin: stored.origin,
+        user: next.user,
+      });
+      return {
+        accessToken: next.accessToken,
+        accessExpiresAt: Date.now() + Math.max(60, next.expiresIn) * 1000,
+        origin: stored.origin,
+        user: next.user,
+        refreshed: true,
+      };
+    } catch (err) {
+      if (
+        err instanceof BouncerError &&
+        (err.code === "invalid_grant" ||
+          err.code === "access_denied" ||
+          err.status === 400 ||
+          err.status === 401 ||
+          err.status === 403)
+      ) {
+        if (!orgSwitchRequested) {
+          this.ctx.storage.sql.exec(
+            "DELETE FROM bouncer_sessions WHERE session_id = ?",
+            input.sessionId,
+          );
+          return null;
+        }
+      }
+      throw err;
+    }
+  }
+
+  async revokeBouncerSession(sessionId: string): Promise<void> {
+    const stored = await this.readBouncerRecord(sessionId);
+    this.ctx.storage.sql.exec("DELETE FROM bouncer_sessions WHERE session_id = ?", sessionId);
+    if (!stored) return;
+    const bouncer = createDockyardBouncerClient({
+      origin: stored.origin,
+      env: this.env,
+    });
+    await Promise.allSettled([
+      stored.refreshToken ? bouncer.revokeToken(stored.refreshToken) : Promise.resolve(),
+      bouncer.revokeToken(stored.accessToken),
+    ]);
   }
 
   async storeGitHubOAuth(input: {

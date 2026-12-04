@@ -4,7 +4,6 @@ import { runSqlMigrations, type SqlMigration } from "../db/migrate.ts";
 import {
   orgMemberStub,
   resolveSandboxBackendKind,
-  userRegistryStub,
   type AppEnv,
   type SandboxBackendKind,
   type SandboxVmExports,
@@ -1435,22 +1434,19 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
     const memberStub = skipUserCreds
       ? null
       : orgMemberStub(this.env, launchCtx.orgId, launchCtx.userId);
-    const [claudeCred, codexCred, agyCred, userRecord] = !memberStub
+    const [claudeCred, codexCred, agyCred, githubAuth] = !memberStub
       ? [null, null, null, null]
       : await Promise.all([
           memberStub.getFreshProviderCredential("claudeAgent", launchCtx.userId).catch(() => null),
           memberStub.getFreshProviderCredential("codex", launchCtx.userId).catch(() => null),
           memberStub.getFreshProviderCredential("antigravity", launchCtx.userId).catch(() => null),
-          userRegistryStub(this.env)
-            .getUser(launchCtx.userId)
-            .catch(() => null),
+          memberStub.getFreshGitHubToken(launchCtx.userId).catch(() => null),
         ]);
 
-    const gitUserName = (userRecord?.displayName || userRecord?.githubLogin || "").trim();
-    const gitUserEmail = (
-      userRecord?.email ||
-      (userRecord?.githubLogin ? `${userRecord.githubLogin}@users.noreply.github.com` : "")
-    ).trim();
+    const gitUserName = (githubAuth?.githubLogin || launchCtx.userId).trim();
+    const gitUserEmail = githubAuth?.githubLogin
+      ? `${githubAuth.githubLogin}@users.noreply.github.com`
+      : `${launchCtx.userId}@users.noreply.d7.semistrict.com`;
 
     const brokerBase = launchCtx.brokerOrigin.replace(/\/+$/, "");
     const internalBrokerSecret = await this.computeInternalBrokerSecret();

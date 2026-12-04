@@ -20,9 +20,18 @@ export interface OrgMemberRecord {
   readonly displayName: string;
   readonly avatarUrl: string | null;
   readonly email: string | null;
-  readonly role: "admin" | "member";
-  readonly status: "active" | "removed";
+  readonly role: string;
+  readonly roles: ReadonlyArray<string>;
+  readonly permissions: ReadonlyArray<string>;
+  readonly status: "active" | "inactive" | "pending" | "removed";
   readonly updatedAt: number;
+}
+
+export interface ActiveMemberAccess {
+  readonly role: string;
+  readonly roles: ReadonlyArray<string>;
+  readonly permissions: ReadonlyArray<string>;
+  readonly isAdmin: boolean;
 }
 
 export interface OrgGitCredentialSummary {
@@ -235,6 +244,13 @@ const MIGRATIONS: ReadonlyArray<SqlMigration> = [
       )`,
     ],
   },
+  {
+    id: "006_bouncer_rbac",
+    statements: [
+      `ALTER TABLE org_members ADD COLUMN roles_json TEXT NOT NULL DEFAULT '["member"]'`,
+      `ALTER TABLE org_members ADD COLUMN permissions_json TEXT NOT NULL DEFAULT '[]'`,
+    ],
+  },
 ];
 
 function matchRepoScore(patterns: ReadonlyArray<string>, repoFullName: string): number {
@@ -297,40 +313,60 @@ export class OrgDO extends DurableObject<AppEnv> {
 
   async upsertMember(input: {
     readonly userId: string;
-    readonly githubLogin: string;
-    readonly displayName: string;
-    readonly avatarUrl: string | null;
-    readonly email: string | null;
-    readonly role: "admin" | "member";
+    readonly githubLogin?: string;
+    readonly displayName?: string;
+    readonly avatarUrl?: string | null;
+    readonly email?: string | null;
+    readonly role: string;
+    readonly roles?: ReadonlyArray<string>;
+    readonly permissions?: ReadonlyArray<string>;
+    readonly status?: "active" | "inactive" | "pending" | "removed";
   }): Promise<void> {
     const now = Date.now();
+    const role = input.role.trim() || "member";
+    const roles = input.roles && input.roles.length > 0 ? [...input.roles] : [role];
+    const permissions = input.permissions ? [...input.permissions] : [];
+    const status = input.status ?? "active";
     this.ctx.storage.sql.exec(
-      `INSERT INTO org_members (user_id, github_login, display_name, avatar_url, email, role, status, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, 'active', ?)
+      `INSERT INTO org_members (user_id, github_login, display_name, avatar_url, email, role, roles_json, permissions_json, status, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(user_id) DO UPDATE SET
-         github_login = excluded.github_login,
-         display_name = excluded.display_name,
-         avatar_url = excluded.avatar_url,
-         email = excluded.email,
+         github_login = CASE WHEN excluded.github_login != '' THEN excluded.github_login ELSE org_members.github_login END,
+         display_name = CASE WHEN excluded.display_name != '' THEN excluded.display_name ELSE org_members.display_name END,
+         avatar_url = COALESCE(excluded.avatar_url, org_members.avatar_url),
+         email = COALESCE(excluded.email, org_members.email),
          role = excluded.role,
-         status = 'active',
+         roles_json = excluded.roles_json,
+         permissions_json = excluded.permissions_json,
+         status = excluded.status,
          updated_at = excluded.updated_at`,
       input.userId,
-      input.githubLogin,
-      input.displayName,
-      input.avatarUrl,
-      input.email,
-      input.role,
+      input.githubLogin ?? "",
+      input.displayName ?? "",
+      input.avatarUrl ?? null,
+      input.email ?? null,
+      role,
+      JSON.stringify(roles),
+      JSON.stringify(permissions),
+      status,
       now,
     );
   }
 
-  async removeMember(userId: string): Promise<void> {
+  async setMemberStatus(
+    userId: string,
+    status: "active" | "inactive" | "pending" | "removed",
+  ): Promise<void> {
     this.ctx.storage.sql.exec(
-      "UPDATE org_members SET status = 'removed', updated_at = ? WHERE user_id = ?",
+      "UPDATE org_members SET status = ?, updated_at = ? WHERE user_id = ?",
+      status,
       Date.now(),
       userId,
     );
+  }
+
+  async removeMember(userId: string): Promise<void> {
+    await this.setMemberStatus(userId, "removed");
   }
 
   async isActiveMember(userId: string): Promise<boolean> {
@@ -349,20 +385,30 @@ export class OrgDO extends DurableObject<AppEnv> {
         avatar_url: string | null;
         email: string | null;
         role: string;
+        roles_json: string | null;
+        permissions_json: string | null;
         status: string;
         updated_at: number;
-      }>("SELECT * FROM org_members WHERE status = 'active' ORDER BY github_login ASC")
+      }>("SELECT * FROM org_members WHERE status = 'active' ORDER BY display_name ASC, user_id ASC")
       .toArray()
-      .map((row) => ({
-        userId: row.user_id,
-        githubLogin: row.github_login,
-        displayName: row.display_name,
-        avatarUrl: row.avatar_url,
-        email: row.email,
-        role: row.role === "admin" ? "admin" : "member",
-        status: "active",
-        updatedAt: row.updated_at,
-      }));
+      .map((row) => {
+        const role = row.role || "member";
+        const parsedRoles = row.roles_json ? parseScopesJson(row.roles_json) : [];
+        const roles = parsedRoles.length > 0 ? parsedRoles : [role];
+        const permissions = row.permissions_json ? parseScopesJson(row.permissions_json) : [];
+        return {
+          userId: row.user_id,
+          githubLogin: row.github_login,
+          displayName: row.display_name,
+          avatarUrl: row.avatar_url,
+          email: row.email,
+          role,
+          roles,
+          permissions,
+          status: "active" as const,
+          updatedAt: row.updated_at,
+        };
+      });
   }
 
   // ── Projects (GitHub Repositories) ────────────────────────────────────
@@ -1046,15 +1092,31 @@ export class OrgDO extends DurableObject<AppEnv> {
     return rows.length > 0;
   }
 
-  async getActiveMemberRole(userId: string): Promise<"admin" | "member" | null> {
+  async getActiveMemberAccess(userId: string): Promise<ActiveMemberAccess | null> {
     const member = this.ctx.storage.sql
-      .exec<{ role: string; status: string }>(
-        `SELECT role, status FROM org_members WHERE user_id = ? LIMIT 1`,
+      .exec<{
+        role: string;
+        roles_json: string | null;
+        permissions_json: string | null;
+        status: string;
+      }>(
+        `SELECT role, roles_json, permissions_json, status FROM org_members WHERE user_id = ? LIMIT 1`,
         userId,
       )
       .toArray()[0];
     if (!member || member.status !== "active") return null;
-    return member.role === "admin" ? "admin" : "member";
+    const role = member.role || "member";
+    const parsedRoles = member.roles_json ? parseScopesJson(member.roles_json) : [];
+    const roles = parsedRoles.length > 0 ? parsedRoles : [role];
+    const permissions = member.permissions_json ? parseScopesJson(member.permissions_json) : [];
+    const isAdmin =
+      role === "admin" || roles.includes("admin") || permissions.includes("org:manage");
+    return { role, roles, permissions, isAdmin };
+  }
+
+  async getActiveMemberRole(userId: string): Promise<string | null> {
+    const access = await this.getActiveMemberAccess(userId);
+    return access?.role ?? null;
   }
 
   async revokeSession(sessionId: string, userId: string): Promise<void> {
@@ -1069,9 +1131,7 @@ export class OrgDO extends DurableObject<AppEnv> {
   async validateActiveSession(input: {
     readonly sessionId: string;
     readonly userId: string;
-  }): Promise<
-    { readonly valid: true; readonly role: "admin" | "member" } | { readonly valid: false }
-  > {
+  }): Promise<({ readonly valid: true } & ActiveMemberAccess) | { readonly valid: false }> {
     const revoked = this.ctx.storage.sql
       .exec<{ session_id: string }>(
         `SELECT session_id FROM revoked_sessions WHERE session_id = ? LIMIT 1`,
@@ -1093,9 +1153,9 @@ export class OrgDO extends DurableObject<AppEnv> {
     ) {
       return { valid: false };
     }
-    const role = await this.getActiveMemberRole(input.userId);
-    if (!role) return { valid: false };
-    return { valid: true, role };
+    const access = await this.getActiveMemberAccess(input.userId);
+    if (!access) return { valid: false };
+    return { valid: true, ...access };
   }
 
   async createPairingLink(input: {
@@ -1470,5 +1530,307 @@ export class OrgDO extends DurableObject<AppEnv> {
       expiresAt,
     );
     return true;
+  }
+
+  async exportLegacyOrgSnapshot(): Promise<{
+    readonly profile: {
+      readonly orgId: string;
+      readonly slug: string;
+      readonly name: string;
+      readonly isPersonal: boolean;
+    } | null;
+    readonly members: Array<{
+      readonly userId: string;
+      readonly githubLogin: string;
+      readonly displayName: string;
+      readonly role: string;
+      readonly status: string;
+    }>;
+    readonly projects: Array<{
+      readonly id: string;
+      readonly title: string;
+      readonly repoFullName: string | null;
+      readonly defaultBranch: string;
+      readonly workspaceRoot: string;
+      readonly scriptsJson: string;
+      readonly metadataJson: string;
+      readonly baseSnapshotId: string | null;
+      readonly baseSnapshotImage: string | null;
+      readonly baseSnapshotDaemonToken: string | null;
+      readonly baseSnapshotAt: number | null;
+      readonly createdAt: number;
+      readonly updatedAt: number;
+      readonly deletedAt: number | null;
+    }>;
+    readonly gitCredentials: Array<{
+      readonly name: string;
+      readonly host: string;
+      readonly reposJson: string;
+      readonly username: string;
+      readonly refreshable: number;
+      readonly expiresAt: number;
+      readonly encryptedSecret: string;
+      readonly updatedAt: number;
+    }>;
+    readonly sharedThreads: Array<{
+      readonly threadId: string;
+      readonly ownerUserId: string;
+      readonly ownerGithubLogin: string;
+      readonly projectId: string;
+      readonly title: string;
+      readonly visibility: string;
+      readonly summaryJson: string;
+      readonly updatedAt: number;
+    }>;
+  }> {
+    const profileRow = this.ctx.storage.sql
+      .exec<{
+        org_id: string;
+        slug: string;
+        name: string;
+        is_personal: number;
+      }>("SELECT org_id, slug, name, is_personal FROM org_profile WHERE id = 'org' LIMIT 1")
+      .toArray()[0];
+    const memberRows = this.ctx.storage.sql
+      .exec<{
+        user_id: string;
+        github_login: string;
+        display_name: string;
+        role: string;
+        status: string;
+      }>("SELECT user_id, github_login, display_name, role, status FROM org_members")
+      .toArray();
+    const projectRows = this.ctx.storage.sql
+      .exec<{
+        id: string;
+        title: string;
+        repo_full_name: string | null;
+        default_branch: string;
+        workspace_root: string;
+        scripts_json: string;
+        metadata_json: string;
+        base_snapshot_id: string | null;
+        base_snapshot_image: string | null;
+        base_snapshot_daemon_token: string | null;
+        base_snapshot_at: number | null;
+        created_at: number;
+        updated_at: number;
+        deleted_at: number | null;
+      }>(
+        `SELECT id, title, repo_full_name, default_branch, workspace_root, scripts_json, metadata_json,
+                base_snapshot_id, base_snapshot_image, base_snapshot_daemon_token, base_snapshot_at,
+                created_at, updated_at, deleted_at
+         FROM org_projects`,
+      )
+      .toArray();
+    const gitCredRows = this.ctx.storage.sql
+      .exec<{
+        name: string;
+        host: string;
+        repos_json: string;
+        username: string;
+        refreshable: number;
+        expires_at: number;
+        encrypted_secret: string;
+        updated_at: number;
+      }>(
+        `SELECT name, host, repos_json, username, refreshable, expires_at, encrypted_secret, updated_at
+         FROM org_git_credentials`,
+      )
+      .toArray();
+    const sharedRows = this.ctx.storage.sql
+      .exec<{
+        thread_id: string;
+        owner_user_id: string;
+        owner_github_login: string;
+        project_id: string;
+        title: string;
+        visibility: string;
+        summary_json: string;
+        updated_at: number;
+      }>(
+        `SELECT thread_id, owner_user_id, owner_github_login, project_id, title, visibility, summary_json, updated_at
+         FROM org_shared_threads`,
+      )
+      .toArray();
+
+    return {
+      profile: profileRow
+        ? {
+            orgId: profileRow.org_id,
+            slug: profileRow.slug,
+            name: profileRow.name,
+            isPersonal: profileRow.is_personal === 1,
+          }
+        : null,
+      members: memberRows.map((m) => ({
+        userId: m.user_id,
+        githubLogin: m.github_login,
+        displayName: m.display_name,
+        role: m.role,
+        status: m.status,
+      })),
+      projects: projectRows.map((p) => ({
+        id: p.id,
+        title: p.title,
+        repoFullName: p.repo_full_name,
+        defaultBranch: p.default_branch,
+        workspaceRoot: p.workspace_root,
+        scriptsJson: p.scripts_json,
+        metadataJson: p.metadata_json,
+        baseSnapshotId: p.base_snapshot_id,
+        baseSnapshotImage: p.base_snapshot_image,
+        baseSnapshotDaemonToken: p.base_snapshot_daemon_token,
+        baseSnapshotAt: p.base_snapshot_at,
+        createdAt: p.created_at,
+        updatedAt: p.updated_at,
+        deletedAt: p.deleted_at,
+      })),
+      gitCredentials: gitCredRows.map((c) => ({
+        name: c.name,
+        host: c.host,
+        reposJson: c.repos_json,
+        username: c.username,
+        refreshable: c.refreshable,
+        expiresAt: c.expires_at,
+        encryptedSecret: c.encrypted_secret,
+        updatedAt: c.updated_at,
+      })),
+      sharedThreads: sharedRows.map((s) => ({
+        threadId: s.thread_id,
+        ownerUserId: s.owner_user_id,
+        ownerGithubLogin: s.owner_github_login,
+        projectId: s.project_id,
+        title: s.title,
+        visibility: s.visibility,
+        summaryJson: s.summary_json,
+        updatedAt: s.updated_at,
+      })),
+    };
+  }
+
+  async importLegacyOrgSnapshot(input: {
+    readonly projects: ReadonlyArray<{
+      readonly id: string;
+      readonly title: string;
+      readonly repoFullName: string | null;
+      readonly defaultBranch: string;
+      readonly workspaceRoot: string;
+      readonly scriptsJson: string;
+      readonly metadataJson: string;
+      readonly baseSnapshotId: string | null;
+      readonly baseSnapshotImage: string | null;
+      readonly baseSnapshotDaemonToken: string | null;
+      readonly baseSnapshotAt: number | null;
+      readonly createdAt: number;
+      readonly updatedAt: number;
+      readonly deletedAt: number | null;
+    }>;
+    readonly gitCredentials: ReadonlyArray<{
+      readonly name: string;
+      readonly host: string;
+      readonly reposJson: string;
+      readonly username: string;
+      readonly refreshable: number;
+      readonly expiresAt: number;
+      readonly encryptedSecret: string;
+      readonly updatedAt: number;
+    }>;
+    readonly sharedThreads: ReadonlyArray<{
+      readonly threadId: string;
+      readonly ownerUserId: string;
+      readonly ownerGithubLogin: string;
+      readonly projectId: string;
+      readonly title: string;
+      readonly visibility: string;
+      readonly summaryJson: string;
+      readonly updatedAt: number;
+    }>;
+    readonly legacyUserId: string;
+    readonly targetUserId: string;
+  }): Promise<{
+    readonly projectsImported: number;
+    readonly gitCredentialsImported: number;
+    readonly sharedThreadsImported: number;
+  }> {
+    let projectsImported = 0;
+    for (const p of input.projects) {
+      const exists = this.ctx.storage.sql
+        .exec<{ id: string }>("SELECT id FROM org_projects WHERE id = ? LIMIT 1", p.id)
+        .toArray()[0];
+      if (!exists) projectsImported += 1;
+      this.ctx.storage.sql.exec(
+        `INSERT OR IGNORE INTO org_projects (
+           id, title, repo_full_name, default_branch, workspace_root, scripts_json, metadata_json,
+           base_snapshot_id, base_snapshot_image, base_snapshot_daemon_token, base_snapshot_at,
+           created_at, updated_at, deleted_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        p.id,
+        p.title,
+        p.repoFullName,
+        p.defaultBranch,
+        p.workspaceRoot,
+        p.scriptsJson,
+        p.metadataJson,
+        p.baseSnapshotId,
+        p.baseSnapshotImage,
+        p.baseSnapshotDaemonToken,
+        p.baseSnapshotAt,
+        p.createdAt,
+        p.updatedAt,
+        p.deletedAt,
+      );
+    }
+
+    let gitCredentialsImported = 0;
+    for (const c of input.gitCredentials) {
+      const exists = this.ctx.storage.sql
+        .exec<{ name: string }>(
+          "SELECT name FROM org_git_credentials WHERE name = ? LIMIT 1",
+          c.name,
+        )
+        .toArray()[0];
+      if (!exists) gitCredentialsImported += 1;
+      this.ctx.storage.sql.exec(
+        `INSERT OR IGNORE INTO org_git_credentials (
+           name, host, repos_json, username, refreshable, expires_at, encrypted_secret, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        c.name,
+        c.host,
+        c.reposJson,
+        c.username,
+        c.refreshable,
+        c.expiresAt,
+        c.encryptedSecret,
+        c.updatedAt,
+      );
+    }
+
+    let sharedThreadsImported = 0;
+    for (const s of input.sharedThreads) {
+      const exists = this.ctx.storage.sql
+        .exec<{ thread_id: string }>(
+          "SELECT thread_id FROM org_shared_threads WHERE thread_id = ? LIMIT 1",
+          s.threadId,
+        )
+        .toArray()[0];
+      if (!exists) sharedThreadsImported += 1;
+      const ownerUserId = s.ownerUserId === input.legacyUserId ? input.targetUserId : s.ownerUserId;
+      this.ctx.storage.sql.exec(
+        `INSERT OR IGNORE INTO org_shared_threads (
+           thread_id, owner_user_id, owner_github_login, project_id, title, visibility, summary_json, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        s.threadId,
+        ownerUserId,
+        s.ownerGithubLogin,
+        s.projectId,
+        s.title,
+        s.visibility,
+        s.summaryJson,
+        s.updatedAt,
+      );
+    }
+
+    return { projectsImported, gitCredentialsImported, sharedThreadsImported };
   }
 }

@@ -199,6 +199,10 @@ export function primeOrgSlugCache(org: OrgRecord): void {
   });
 }
 
+export function evictOrgSlugCache(slug: string): void {
+  orgSlugCache.delete(slug.trim().toLowerCase());
+}
+
 export async function resolveOrgBySlug(env: AppEnv, slug: string): Promise<OrgRecord | null> {
   const key = slug.trim().toLowerCase();
   const now = Date.now();

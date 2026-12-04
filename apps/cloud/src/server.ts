@@ -6,7 +6,7 @@ import { SandboxVmDO } from "./durable-objects/sandbox-vm-do.ts";
 import { UserProfileDO } from "./durable-objects/user-profile-do.ts";
 import { UserRegistryDO } from "./durable-objects/user-registry-do.ts";
 import { WorkspaceHubDO } from "./durable-objects/workspace-hub-do.ts";
-import { workspaceHubStub, type AppEnv } from "./env.ts";
+import { orgStub, userProfileStub, workspaceHubStub, type AppEnv } from "./env.ts";
 import { handleAuthRoutes } from "./http/auth-routes.ts";
 import { handleDockyardRoutes } from "./http/dockyard-routes.ts";
 import { handleSandboxBrokerRoutes } from "./http/sandbox-broker-routes.ts";
@@ -16,11 +16,15 @@ import { emitLog, extractThreadIdFromPathname } from "./lib/observability.ts";
 import { buildOrgOrigin, parseRequestOrgHost, resolveOrgBySlug } from "./lib/org-host.ts";
 import { hubIdForUserOrg } from "./lib/sandbox-runner.ts";
 import {
+  SESSION_COOKIE_NAME,
   isSecureRequest,
+  parseCookies,
   readSessionFromRequest,
   sealSessionCookie,
   type CloudSession,
 } from "./lib/session.ts";
+import { decryptJson } from "./lib/crypto.ts";
+import { formatPairwiseUserLabel } from "./lib/bouncer-config.ts";
 
 export {
   DirectoryBackupGateway,
@@ -184,12 +188,68 @@ export default {
         );
       }
 
-      // 4. Plain GitHub login, signup-code gate, logout, and local dev quick-login
+      // 4. Bouncer OIDC login/callback, logout, and local dev quick-login
       const authRes = await handleAuthRoutes(request, env, hostOrg);
       if (authRes) return finalize(authRes);
 
       // 5. Verify session (DPoP / Bearer / WS ticket / browser cookie), bound to hostOrg on org subdomains
-      const session = await readSessionFromRequest(request, env, hostOrg);
+      let session = await readSessionFromRequest(request, env, hostOrg);
+
+      // 5a. If an authenticated Bouncer browser user visits another org's subdomain (e.g. after accepting
+      // an invitation in Bouncer), seamlessly switch org context via refresh-token org switching.
+      if (!session && hostOrg) {
+        const rawCookie = parseCookies(request.headers.get("Cookie"))[SESSION_COOKIE_NAME];
+        if (rawCookie) {
+          const cookieSession = await decryptJson<CloudSession>(
+            env.SESSION_SECRET,
+            "dockyard7-session",
+            rawCookie,
+          );
+          if (
+            cookieSession &&
+            cookieSession.expiresAt > Date.now() &&
+            cookieSession.authProvider !== "dev" &&
+            cookieSession.userId &&
+            cookieSession.sessionId
+          ) {
+            const switched = await userProfileStub(env, cookieSession.userId)
+              .getFreshBouncerSession({
+                sessionId: cookieSession.sessionId,
+                organizationId: hostOrg.orgId,
+                forceRefresh: true,
+              })
+              .catch(() => null);
+            if (switched && switched.user.orgId === hostOrg.orgId) {
+              const org = orgStub(env, hostOrg.orgId);
+              await org.ensureOrg({
+                orgId: hostOrg.orgId,
+                slug: hostOrg.slug,
+                name: hostOrg.name,
+                isPersonal: hostOrg.isPersonal,
+              });
+              await org.upsertMember({
+                userId: switched.user.sub,
+                displayName: formatPairwiseUserLabel(switched.user.sub),
+                role: switched.user.role,
+                roles: switched.user.roles,
+                permissions: switched.user.permissions,
+                status: "active",
+              });
+              session = {
+                ...cookieSession,
+                orgId: hostOrg.orgId,
+                orgSlug: hostOrg.slug,
+                orgName: hostOrg.name,
+                role: switched.user.role,
+                roles: switched.user.roles,
+                permissions: switched.user.permissions,
+                isAdmin: switched.user.isAdmin,
+                sessionMethod: "browser-session-cookie",
+              };
+            }
+          }
+        }
+      }
       activeSession = session;
 
       // 5b. Redirect authenticated browser visits on apex (`d7.semistrict.com`) to `<org>.d7.semistrict.com`,
@@ -229,7 +289,7 @@ export default {
       const t3Res = await handleT3HttpRoutes(request, env, session, hostOrg, ctx);
       if (t3Res) return finalize(t3Res);
 
-      // 8. Redirect unauthenticated HTML browser visits straight to GitHub login
+      // 8. Redirect unauthenticated HTML browser visits straight to Bouncer login
       if (!session && isNav) {
         const returnTo = encodeURIComponent(`${url.pathname}${url.search}`);
         return finalize(

@@ -1,12 +1,26 @@
 import {
   AuthSessionId,
   AuthStandardClientScopes,
+  DEFAULT_SERVER_SETTINGS,
+  ExecutionEnvironmentDescriptor,
+  ServerConfig,
   authScopeResponse,
   type AuthSessionState,
+  type KeybindingRule,
+  type ServerSettings,
 } from "@t3tools/contracts";
+import {
+  DEFAULT_RESOLVED_KEYBINDINGS,
+  compileResolvedKeybindingsConfig,
+  mergeWithDefaultKeybindings,
+} from "@t3tools/shared/keybindings";
 import * as DateTime from "effect/DateTime";
+import * as Schema from "effect/Schema";
 import type { CloudHarnessDriver } from "./harness-oauth.ts";
 import { SESSION_COOKIE_NAME, type CloudSession } from "./session.ts";
+
+const encodeDescriptor = Schema.encodeSync(Schema.toCodecJson(ExecutionEnvironmentDescriptor));
+const encodeServerConfig = Schema.encodeSync(Schema.toCodecJson(ServerConfig));
 
 export const WORKERS_AI_OPENCODE_MODELS = [
   {
@@ -156,5 +170,85 @@ export function buildAuthSessionState(session: CloudSession | null): AuthSession
     sessionMethod: session.sessionMethod ?? "browser-session-cookie",
     sessionId: AuthSessionId.make(session.sessionId),
     expiresAt: DateTime.makeUnsafe(session.expiresAt),
+  };
+}
+
+/**
+ * Builds a schema-valid edge fallback `ServerConfig` so brand-new organizations render
+ * immediately (including Orb and settings) even while sandbox/Hotbed VMs are cold or unhealthy.
+ */
+export function buildEdgeFallbackServerConfig(input: {
+  readonly environmentId: string;
+  readonly label: string;
+  readonly cachedSettingsJson?: string | null;
+  readonly keybindingsJson?: string | null;
+  readonly nowIso?: string;
+}): Record<string, unknown> {
+  let settings: ServerSettings = DEFAULT_SERVER_SETTINGS;
+  if (input.cachedSettingsJson) {
+    try {
+      const parsed = JSON.parse(input.cachedSettingsJson) as Partial<ServerSettings>;
+      if (parsed && typeof parsed === "object") {
+        settings = { ...DEFAULT_SERVER_SETTINGS, ...parsed };
+      }
+    } catch {
+      // keep defaults
+    }
+  }
+
+  let keybindings = DEFAULT_RESOLVED_KEYBINDINGS;
+  if (input.keybindingsJson) {
+    try {
+      const rawRules = JSON.parse(input.keybindingsJson) as ReadonlyArray<KeybindingRule>;
+      if (Array.isArray(rawRules)) {
+        keybindings = mergeWithDefaultKeybindings(compileResolvedKeybindingsConfig(rawRules));
+      }
+    } catch {
+      // keep defaults
+    }
+  }
+
+  const environment = {
+    environmentId: input.environmentId as ExecutionEnvironmentDescriptor["environmentId"],
+    label: input.label,
+    platform: { os: "linux" as const, arch: "x64" as const, machine: "cloud" as const },
+    serverVersion: "0.1.12-dockyard7",
+    orchestrationProtocolVersion: 2 as const,
+    capabilities: {
+      repositoryIdentity: true,
+      connectionProbe: true,
+      accessTokenRenewal: true,
+      attachmentUploads: true,
+    },
+  };
+
+  // Validate against contract schema to guarantee clients can always decode the fallback snapshot.
+  const encoded = encodeServerConfig({
+    environment,
+    auth: {
+      policy: "remote-reachable",
+      bootstrapMethods: ["one-time-token"],
+      sessionMethods: ["browser-session-cookie", "bearer-access-token", "dpop-access-token"],
+      sessionCookieName: SESSION_COOKIE_NAME,
+    },
+    cwd: "/workspace",
+    keybindingsConfigPath: "/var/lib/dockyard/keybindings.json",
+    keybindings,
+    issues: [],
+    providers: [],
+    availableEditors: [],
+    observability: {
+      logsDirectoryPath: "/var/lib/dockyard/logs",
+      localTracingEnabled: false,
+      otlpTracesEnabled: false,
+      otlpMetricsEnabled: false,
+      otlpLogsEnabled: false,
+    },
+    settings,
+    serverTime: input.nowIso ?? new Date().toISOString(),
+  });
+  return {
+    ...(encoded as Record<string, unknown>),
+    environment: encodeDescriptor(environment),
   };
 }

@@ -28,6 +28,15 @@ export interface AppEnv {
   WORKSPACE_HUB_DO: DurableObjectNamespace<WorkspaceHubDO>;
   SANDBOX_VM_DO: DurableObjectNamespace<SandboxVmDO>;
 
+  /** Bouncer OIDC issuer URL (default: "https://bouncer.semistrict.com"). */
+  BOUNCER_ISSUER?: string;
+  /** Optional explicit OIDC client_id / origin override (defaults to canonical apex origin). */
+  BOUNCER_ORIGIN?: string;
+  /** Set "true" to require admin approval in Bouncer before issuing tokens. */
+  BOUNCER_WAITLIST?: string;
+  /** Optional comma-separated admin emails (hashed locally with origin-salted SHA-256 into bouncer_policy). */
+  BOUNCER_ADMINS?: string;
+
   GITHUB_CLIENT_ID?: string;
   GITHUB_CLIENT_SECRET?: string;
   APP_DISPLAY_NAME?: string;
@@ -53,7 +62,6 @@ export interface AppEnv {
 
   SESSION_SECRET: string;
   CREDENTIAL_ENCRYPTION_KEY: string;
-  SIGNUP_CODE?: string;
   DEV_ALLOW_LOCAL_LOGIN?: string;
   GEMINI_API_KEY?: string;
 }

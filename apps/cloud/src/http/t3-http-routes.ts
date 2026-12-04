@@ -190,6 +190,7 @@ function isHeadlessT3Route(pathname: string): boolean {
     if (
       pathname === "/api/auth/login" ||
       pathname === "/api/auth/callback" ||
+      pathname === "/api/auth/onboarding" ||
       pathname === "/api/auth/logout" ||
       pathname === "/api/auth/dev-login"
     ) {
@@ -606,6 +607,9 @@ async function handleT3HttpRoutesInner(
         const nextSession: CloudSession = {
           ...existing,
           role: check.role,
+          roles: check.roles,
+          permissions: check.permissions,
+          isAdmin: check.isAdmin,
           expiresAt,
           sessionMethod: "dpop-access-token",
           scopes,
@@ -647,8 +651,8 @@ async function handleT3HttpRoutesInner(
       if (!link) {
         return authInvalid("invalid_credential");
       }
-      const memberRole = await org.getActiveMemberRole(link.userId);
-      if (!memberRole) {
+      const memberAccess = await org.getActiveMemberAccess(link.userId);
+      if (!memberAccess) {
         return authInvalid("session_revoked");
       }
       const grantedScopes = (
@@ -694,7 +698,10 @@ async function handleT3HttpRoutesInner(
         orgId: link.orgId,
         orgSlug: link.orgSlug,
         orgName: link.orgName,
-        role: memberRole,
+        role: memberAccess.role,
+        roles: memberAccess.roles,
+        permissions: memberAccess.permissions,
+        isAdmin: memberAccess.isAdmin,
         githubLogin: link.githubLogin,
         displayName: link.displayName,
         avatarUrl: link.avatarUrl,
@@ -747,8 +754,8 @@ async function handleT3HttpRoutesInner(
     if (!(await timingSafeStringEqual(derivedChallenge, stored.codeChallenge))) {
       return json({ error: "invalid_grant" }, 400);
     }
-    const memberships = await userRegistryStub(env).listUserMemberships(stored.userId);
-    if (!memberships.some((m) => m.orgId === stored.orgId && m.status === "active")) {
+    const memberAccess = await orgStub(env, stored.orgId).getActiveMemberAccess(stored.userId);
+    if (!memberAccess) {
       return json({ error: "access_denied" }, 403);
     }
     const claims: DockyardMcpOAuthClaims = {
@@ -809,8 +816,8 @@ async function handleT3HttpRoutesInner(
         401,
       );
     }
-    const memberRole = await org.getActiveMemberRole(link.userId);
-    if (!memberRole) {
+    const memberAccess = await org.getActiveMemberAccess(link.userId);
+    if (!memberAccess) {
       return json(
         {
           _tag: "EnvironmentAuthInvalidError",
@@ -833,7 +840,10 @@ async function handleT3HttpRoutesInner(
         orgId: link.orgId,
         orgSlug: link.orgSlug,
         orgName: link.orgName,
-        role: memberRole,
+        role: memberAccess.role,
+        roles: memberAccess.roles,
+        permissions: memberAccess.permissions,
+        isAdmin: memberAccess.isAdmin,
         githubLogin: link.githubLogin,
         displayName: link.displayName,
         avatarUrl: link.avatarUrl,
@@ -879,18 +889,18 @@ async function handleT3HttpRoutesInner(
         bearer.slice(DOCKYARD_MCP_TOKEN_PREFIX.length),
       );
       if (claims && claims.v === 1 && claims.exp > Date.now() && claims.userId && claims.orgId) {
-        const memberships = await userRegistryStub(env).listUserMemberships(claims.userId);
-        const membership = memberships.find(
-          (m) => m.orgId === claims.orgId && m.status === "active",
-        );
-        if (membership) {
+        const memberAccess = await orgStub(env, claims.orgId).getActiveMemberAccess(claims.userId);
+        if (memberAccess) {
           effectiveSession = {
             sessionId: "mcp-oauth",
             userId: claims.userId,
             orgId: claims.orgId,
             orgSlug: claims.orgId,
             orgName: claims.orgId,
-            role: membership.role,
+            role: memberAccess.role,
+            roles: memberAccess.roles,
+            permissions: memberAccess.permissions,
+            isAdmin: memberAccess.isAdmin,
             githubLogin: "",
             displayName: "",
             avatarUrl: null,

@@ -6,6 +6,7 @@ import { useEffect, useState } from "react";
 import {
   forkDockyardThread,
   getDockyardThreadSharing,
+  hasDockyardOrgPermission,
   updateDockyardThreadSharing,
   type DockyardThreadSharing,
 } from "~/lib/dockyardApi";
@@ -45,6 +46,10 @@ export function DockyardThreadControls({
   if (!context || !sharing) return null;
 
   const isOwner = sharing.ownerUserId === context.user.userId;
+  const canShareThread = hasDockyardOrgPermission(context.activeOrg, "threads:share");
+  const ownerLabel = sharing.ownerGithubLogin
+    ? `@${sharing.ownerGithubLogin}`
+    : sharing.ownerUserId.slice(0, 14);
 
   const handleSetVisibility = async (visibility: "private" | "org") => {
     if (busy || sharing.visibility === visibility) return;
@@ -104,7 +109,7 @@ export function DockyardThreadControls({
       <div className="flex shrink-0 items-center gap-1.5" data-dockyard-thread-readonly="true">
         <Badge variant="secondary" size="sm">
           <T>
-            Read-only · <Var>@{sharing.ownerGithubLogin}</Var>
+            Read-only · <Var>{ownerLabel}</Var>
           </T>
         </Badge>
         <Button size="xs" variant="default" disabled={busy} onClick={() => void handleFork()}>
@@ -113,6 +118,10 @@ export function DockyardThreadControls({
         </Button>
       </div>
     );
+  }
+
+  if (!canShareThread) {
+    return null;
   }
 
   return (

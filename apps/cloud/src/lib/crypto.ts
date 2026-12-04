@@ -96,23 +96,3 @@ export async function decryptJson<T>(
     return null;
   }
 }
-
-export async function verifySignupCode(
-  submitted: string,
-  configuredSecret: string | undefined,
-): Promise<boolean> {
-  if (!configuredSecret || configuredSecret.trim().length === 0) return true;
-  const normalizedSubmitted = submitted.trim().toUpperCase();
-  if (!normalizedSubmitted) return false;
-  const candidates = configuredSecret
-    .split(",")
-    .map((entry) => entry.trim().toUpperCase())
-    .filter((entry) => entry.length > 0);
-  let matched = false;
-  for (const candidate of candidates) {
-    if (await timingSafeStringEqual(normalizedSubmitted, candidate)) {
-      matched = true;
-    }
-  }
-  return matched;
-}

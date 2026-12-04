@@ -133,74 +133,6 @@ const SHARED_STYLES = `
     background: var(--surface);
     border-color: var(--border-strong);
   }
-  input[type="text"], input[type="password"] {
-    width: 100%;
-    padding: 10px 12px;
-    border-radius: 3px;
-    border: 1px solid var(--border);
-    background: var(--surface);
-    color: var(--text);
-    font-family: var(--font-mono);
-    font-size: 14px;
-    letter-spacing: 0.06em;
-  }
-  input[type="text"]:focus, input[type="password"]:focus {
-    outline: 2px solid var(--accent);
-    outline-offset: -1px;
-  }
-  .code-box {
-    margin: 16px 0;
-    padding: 16px;
-    border-radius: 3px;
-    border: 1px solid var(--border);
-    background: var(--surface);
-    text-align: center;
-  }
-  .code-row {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    gap: 12px;
-  }
-  .user-code {
-    font-family: var(--font-mono);
-    font-size: 26px;
-    font-weight: 700;
-    letter-spacing: 0.16em;
-    color: var(--accent);
-    user-select: all;
-  }
-  .copy-btn {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    padding: 6px 10px;
-    border-radius: 3px;
-    border: 1px solid var(--border);
-    background: var(--card);
-    color: var(--text);
-    font-family: var(--font-mono);
-    font-size: 11px;
-    font-weight: 600;
-    letter-spacing: 0.04em;
-    text-transform: uppercase;
-    cursor: pointer;
-    flex-shrink: 0;
-  }
-  .copy-btn:hover {
-    border-color: var(--border-strong);
-    background: var(--bg);
-  }
-  .copy-btn.copied {
-    border-color: var(--accent);
-    color: var(--accent);
-  }
-  .status {
-    margin-top: 12px;
-    font-size: 13px;
-    color: var(--muted);
-    text-align: center;
-  }
   .error {
     margin-bottom: 16px;
     padding: 10px 12px;
@@ -209,6 +141,12 @@ const SHARED_STYLES = `
     background: var(--danger-bg);
     color: var(--danger);
     font-size: 13px;
+  }
+  .note {
+    margin-top: 14px;
+    margin-bottom: 0;
+    font-size: 12px;
+    color: var(--muted);
   }
   .dev-box {
     margin-top: 22px;
@@ -232,20 +170,58 @@ const SHARED_STYLES = `
   .dev-row .btn-secondary {
     margin-top: 0;
   }
+  label.field-label {
+    display: block;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--text);
+    margin-bottom: 6px;
+  }
+  input[type="text"] {
+    width: 100%;
+    padding: 10px 12px;
+    border-radius: 3px;
+    border: 1px solid var(--border);
+    background: var(--surface);
+    color: var(--text);
+    font-family: var(--font-mono);
+    font-size: 14px;
+  }
+  input[type="text"]:focus {
+    outline: 2px solid var(--accent);
+    outline-offset: -1px;
+  }
+  .field-hint {
+    margin: 6px 0 14px;
+    font-size: 12px;
+    color: var(--muted);
+  }
+  .check-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin: 0 0 16px;
+    font-size: 12.5px;
+    color: var(--muted);
+  }
 `;
 
-export function renderGitHubLoginPage(params: {
+export function renderBouncerLoginPage(params: {
   readonly returnTo: string;
+  readonly startHref: string;
+  readonly issuerHost: string;
   readonly devLocalLoginEnabled: boolean;
   readonly error?: string | null;
 }): Response {
   const returnToEsc = escapeHtml(params.returnTo);
+  const startHrefEsc = escapeHtml(params.startHref);
+  const issuerHostEsc = escapeHtml(params.issuerHost);
   const html = `<!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>dockyard 7: Sign in with GitHub</title>
+  <title>dockyard 7: Sign in with Bouncer</title>
   <link rel="icon" type="image/svg+xml" href="/_dockyard/favicon.svg" />
   ${FONT_LINKS}
   <style>${SHARED_STYLES}</style>
@@ -253,27 +229,11 @@ export function renderGitHubLoginPage(params: {
 <body>
   <div id="login-card" class="card" data-return-to="${returnToEsc}">
     <div class="brand">DOCKYARD <span class="badge">7</span></div>
-    <h1>Sign in with GitHub</h1>
-    <p>Authenticate with GitHub to access your cloud coding workspaces, organization repositories, and shared threads.</p>
+    <h1>Sign in to Dockyard 7</h1>
+    <p>Passwordless sign-in via <strong>${issuerHostEsc}</strong> with anonymous pairwise IDs, organizations, and role-based access control.</p>
     ${params.error ? `<div class="error">${escapeHtml(params.error)}</div>` : ""}
-    <div id="start-view">
-      <button id="start-btn" class="btn" type="button">Continue with GitHub</button>
-    </div>
-    <div id="device-view" style="display:none">
-      <div class="code-box">
-        <div style="font-size:12px;color:var(--muted);margin-bottom:8px">Enter this code on GitHub</div>
-        <div class="code-row">
-          <div id="user-code" class="user-code">----</div>
-          <button id="copy-btn" class="copy-btn" type="button" aria-label="Copy device code">
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="square" stroke-linejoin="miter" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="1"></rect><path d="M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1"></path></svg>
-            <span id="copy-label">Copy</span>
-          </button>
-        </div>
-      </div>
-      <a id="verify-link" class="btn" href="https://github.com/login/device" target="_blank" rel="noopener noreferrer">Open GitHub Verification</a>
-      <div id="poll-status" class="status">Waiting for GitHub authorization...</div>
-    </div>
-    <div id="err-box" class="error" style="display:none"></div>
+    <a id="start-btn" class="btn" href="${startHrefEsc}">Continue with Bouncer</a>
+    <p class="note">Your email address is never shared with Dockyard 7. You can connect GitHub repositories after signing in.</p>
     ${
       params.devLocalLoginEnabled
         ? `<div class="dev-box">
@@ -296,97 +256,6 @@ export function renderGitHubLoginPage(params: {
         : ""
     }
   </div>
-  <script>
-    const returnTo = document.getElementById("login-card")?.getAttribute("data-return-to") || "/";
-    const startBtn = document.getElementById("start-btn");
-    const startView = document.getElementById("start-view");
-    const deviceView = document.getElementById("device-view");
-    const userCodeEl = document.getElementById("user-code");
-    const copyBtn = document.getElementById("copy-btn");
-    const copyLabel = document.getElementById("copy-label");
-    const verifyLink = document.getElementById("verify-link");
-    const pollStatus = document.getElementById("poll-status");
-    const errBox = document.getElementById("err-box");
-    let copyTimer = null;
-
-    async function copyCode() {
-      const code = (userCodeEl.textContent || "").trim();
-      if (!code || code === "----") return;
-      try {
-        await navigator.clipboard.writeText(code);
-      } catch {
-        const ta = document.createElement("textarea");
-        ta.value = code;
-        ta.style.position = "fixed";
-        ta.style.opacity = "0";
-        document.body.appendChild(ta);
-        ta.select();
-        document.execCommand("copy");
-        document.body.removeChild(ta);
-      }
-      copyBtn.classList.add("copied");
-      copyLabel.textContent = "Copied";
-      if (copyTimer) clearTimeout(copyTimer);
-      copyTimer = setTimeout(() => {
-        copyBtn.classList.remove("copied");
-        copyLabel.textContent = "Copy";
-      }, 2000);
-    }
-
-    copyBtn.addEventListener("click", () => {
-      void copyCode();
-    });
-
-    function showError(msg) {
-      errBox.textContent = msg;
-      errBox.style.display = "block";
-    }
-
-    startBtn.addEventListener("click", async () => {
-      startBtn.disabled = true;
-      startBtn.textContent = "Starting GitHub login...";
-      errBox.style.display = "none";
-      try {
-        const res = await fetch("/api/auth/github/device/start", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ returnTo }),
-        });
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.error || "Failed to start GitHub login");
-        userCodeEl.textContent = data.userCode;
-        verifyLink.href = data.verificationUri;
-        startView.style.display = "none";
-        deviceView.style.display = "block";
-
-        let intervalMs = (data.interval || 5) * 1000;
-        const poll = async () => {
-          const pr = await fetch("/api/auth/github/device/poll", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ stateId: data.stateId }),
-          });
-          const pdata = await pr.json();
-          if (pdata.status === "authenticated" || pdata.status === "signup_required") {
-            window.location.href = pdata.redirectTo || "/";
-            return;
-          }
-          if (pdata.status === "pending") {
-            if (pdata.slowDown) intervalMs += 5000;
-            setTimeout(poll, intervalMs);
-            return;
-          }
-          showError(pdata.error || "GitHub authorization failed.");
-          pollStatus.textContent = "Reload to try again.";
-        };
-        setTimeout(poll, intervalMs);
-      } catch (err) {
-        showError(err instanceof Error ? err.message : String(err));
-        startBtn.disabled = false;
-        startBtn.textContent = "Continue with GitHub";
-      }
-    });
-  </script>
 </body>
 </html>`;
 
@@ -399,17 +268,22 @@ export function renderGitHubLoginPage(params: {
   });
 }
 
-export function renderSignupCodePage(params: {
-  readonly githubLogin: string;
+export function renderOrgOnboardingPage(params: {
+  readonly userLabel: string;
+  readonly suggestedSlug: string;
+  readonly baseDomain: string;
   readonly error?: string | null;
   readonly status?: number;
 }): Response {
+  const userLabelEsc = escapeHtml(params.userLabel);
+  const suggestedSlugEsc = escapeHtml(params.suggestedSlug);
+  const baseDomainEsc = escapeHtml(params.baseDomain);
   const html = `<!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>dockyard 7: Enter Invite Code</title>
+  <title>dockyard 7: Create Organization</title>
   <link rel="icon" type="image/svg+xml" href="/_dockyard/favicon.svg" />
   ${FONT_LINKS}
   <style>${SHARED_STYLES}</style>
@@ -417,13 +291,39 @@ export function renderSignupCodePage(params: {
 <body>
   <div class="card">
     <div class="brand">DOCKYARD <span class="badge">7</span></div>
-    <h1>Enter Invite Code</h1>
-    <p>Signed in as <strong>@${escapeHtml(params.githubLogin)}</strong>. New accounts require a signup or organization invite code.</p>
+    <h1>Create your organization</h1>
+    <p>Signed in via Bouncer as <strong>${userLabelEsc}</strong>. Pick a lowercase organization name for your Dockyard 7 workspace.</p>
     ${params.error ? `<div class="error">${escapeHtml(params.error)}</div>` : ""}
-    <form method="POST" action="/api/auth/signup-code">
-      <input type="text" name="code" placeholder="ENTER CODE" autocomplete="off" required autofocus />
-      <button class="btn" style="margin-top:14px" type="submit">Continue to Dockyard 7</button>
+    <form method="POST" action="/api/auth/onboarding">
+      <label class="field-label" for="org-slug">Organization name</label>
+      <input
+        id="org-slug"
+        type="text"
+        name="slug"
+        value="${suggestedSlugEsc}"
+        placeholder="e.g. semistrict"
+        pattern="[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?"
+        autocomplete="off"
+        required
+        autofocus
+      />
+      <div class="field-hint">Your workspace will be hosted at <code>&lt;name&gt;.${baseDomainEsc}</code> (lowercase letters, numbers, and single hyphens).</div>
+      <label class="field-label" for="org-domains">Auto-join email domains (optional)</label>
+      <input
+        id="org-domains"
+        type="text"
+        name="domains"
+        placeholder="e.g. acme.com"
+        autocomplete="off"
+      />
+      <div class="field-hint">Optional comma-separated email domains for teammates.</div>
+      <label class="check-row">
+        <input type="checkbox" name="autoJoinDomains" value="1" />
+        <span>Automatically add teammates signing in with these email domains</span>
+      </label>
+      <button class="btn" type="submit">Create &amp; continue</button>
     </form>
+    <a class="btn btn-secondary" href="/api/auth/onboarding?recheck=1">Already accepted an invite? Continue</a>
     <a class="btn btn-secondary" href="/api/auth/logout">Sign out</a>
   </div>
 </body>
