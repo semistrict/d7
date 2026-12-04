@@ -1,4 +1,5 @@
 import { DirectoryBackupGateway } from "@cloudflare/sandbox";
+import { DurablePiThreadDO } from "./durable-objects/durable-pi-thread-do.ts";
 import { OrgDO } from "./durable-objects/org-do.ts";
 import { OrgMemberDO } from "./durable-objects/org-member-do.ts";
 import { OrgRegistryDO } from "./durable-objects/org-registry-do.ts";
@@ -28,6 +29,7 @@ import { formatPairwiseUserLabel } from "./lib/bouncer-config.ts";
 
 export {
   DirectoryBackupGateway,
+  DurablePiThreadDO,
   OrgDO,
   OrgMemberDO,
   OrgRegistryDO,

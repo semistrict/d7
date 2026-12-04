@@ -10,9 +10,11 @@ packages:
 # true = allowed to run build scripts; false mirrors the pnpm 10 behavior
 # where anything outside onlyBuiltDependencies was silently not built.
 allowBuilds:
+  "@mongodb-js/zstd": false
   browser-tabs-lock: false
   bufferutil: false
   core-js: false
+  core-js-pure: false
   # No install script since Electron 44; ensure:electron runs install.js.
   # Keep the key: pnpm fails installs that still record a removed `true`.
   electron: false
@@ -20,9 +22,11 @@ allowBuilds:
   esbuild: true
   # Ships prebuilds; its host-architecture probe triggers source builds during cross-packaging.
   koffi: false
+  node-liblzma: false
   node-pty: true
   # Ships N-API prebuilds; its install script only rebuilds from source.
   objc-js: false
+  protobufjs: false
   "react-native-enriched-markdown@file:apps/mobile/deps/react-native-enriched-markdown-1.2.0-t3.20-f770272a.tgz": true
   sharp: true
   utf-8-validate: false
@@ -414,3 +418,5 @@ minimumReleaseAgeExclude:
   - gt-react-native@12.0.0-samsara.15
   - gt-react@12.0.0-samsara.15
   - gt@3.0.0-samsara.16
+  - agents@0.35.0
+  - isomorphic-git@1.45.1

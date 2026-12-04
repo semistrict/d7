@@ -1,6 +1,7 @@
-import { orgStub, resolveSandboxBackendKind, type AppEnv } from "../env.ts";
+import { orgStub, type AppEnv } from "../env.ts";
 import { normalizeRepoFullName } from "./github.ts";
-import { HotbedClient, parseGitHubRepoFromHotbed, resolveHotbedConfig } from "./hotbed-client.ts";
+import { HotbedClient, parseGitHubRepoFromHotbed } from "./hotbed-client.ts";
+import { resolveOrgSandboxBackend } from "./org-sandbox-config.ts";
 
 const SYNC_TTL_MS = 60_000;
 const lastSyncByOrg = new Map<string, number>();
@@ -13,10 +14,12 @@ const lastSyncByOrg = new Map<string, number>();
 export async function syncHotbedProjectsForOrg(
   env: AppEnv,
   orgId: string,
-  options?: { readonly force?: boolean },
+  options?: { readonly force?: boolean; readonly orgSlug?: string | null },
 ): Promise<void> {
-  if (resolveSandboxBackendKind(env) !== "hotbed") return;
-  if (!env.HOTBED_URL?.trim() || !env.HOTBED_TOKEN?.trim()) return;
+  const resolved = await resolveOrgSandboxBackend(env, orgId, options?.orgSlug);
+  if (resolved.backend !== "hotbed" || !resolved.syncHotbedProjects || !resolved.hotbedConfig) {
+    return;
+  }
 
   const now = Date.now();
   if (!options?.force) {
@@ -26,7 +29,7 @@ export async function syncHotbedProjectsForOrg(
   lastSyncByOrg.set(orgId, now);
 
   try {
-    const hotbed = new HotbedClient(resolveHotbedConfig(env));
+    const hotbed = new HotbedClient(resolved.hotbedConfig);
     const org = orgStub(env, orgId);
     const [hotbedProjects, hotbedRepos, orgProjects] = await Promise.all([
       hotbed.listProjects(),
@@ -103,14 +106,16 @@ export async function syncHotbedProjectsForOrg(
 export async function syncSingleRepoToHotbed(
   env: AppEnv,
   input: {
+    readonly orgId: string;
+    readonly orgSlug?: string | null;
     readonly repoFullName: string;
     readonly defaultBranch?: string | null;
     readonly title?: string | null;
   },
 ): Promise<void> {
-  if (resolveSandboxBackendKind(env) !== "hotbed") return;
-  if (!env.HOTBED_URL?.trim() || !env.HOTBED_TOKEN?.trim()) return;
-  const hotbed = new HotbedClient(resolveHotbedConfig(env));
+  const resolved = await resolveOrgSandboxBackend(env, input.orgId, input.orgSlug);
+  if (resolved.backend !== "hotbed" || !resolved.hotbedConfig) return;
+  const hotbed = new HotbedClient(resolved.hotbedConfig);
   await hotbed.ensureRepoProject({
     repoFullName: input.repoFullName,
     defaultBranch: input.defaultBranch ?? null,

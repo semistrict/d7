@@ -1,4 +1,5 @@
 import type { DirectoryBackupGatewayBinding } from "@cloudflare/sandbox";
+import type { DurablePiThreadDO } from "./durable-objects/durable-pi-thread-do.ts";
 import type { OrgDO } from "./durable-objects/org-do.ts";
 import type { OrgMemberDO } from "./durable-objects/org-member-do.ts";
 import type { OrgRegistryDO } from "./durable-objects/org-registry-do.ts";
@@ -27,6 +28,7 @@ export interface AppEnv {
   ORG_DO: DurableObjectNamespace<OrgDO>;
   WORKSPACE_HUB_DO: DurableObjectNamespace<WorkspaceHubDO>;
   SANDBOX_VM_DO: DurableObjectNamespace<SandboxVmDO>;
+  DURABLE_PI_THREAD_DO?: DurableObjectNamespace<DurablePiThreadDO>;
 
   /** Bouncer OIDC issuer URL (default: "https://bouncer.semistrict.com"). */
   BOUNCER_ISSUER?: string;
@@ -43,8 +45,12 @@ export interface AppEnv {
   BASE_DOMAIN?: string;
   PREVIEW_DOMAIN?: string;
 
-  /** Sandbox compute backend: "cloudflare" (default) or "hotbed". */
+  /** Legacy/system sandbox compute backend: "cloudflare" (default) or "hotbed". */
   SANDBOX_BACKEND?: string;
+  /** Default sandbox backend for new orgs: "durable-pi" (default), "cloudflare", or "hotbed". */
+  DEFAULT_NEW_ORG_BACKEND?: string;
+  /** Comma-separated org slugs or orgIds allowed to use the worker's global Hotbed cluster. */
+  HOTBED_SYSTEM_ORGS?: string;
   /** Hotbed controller base URL (required when SANDBOX_BACKEND="hotbed"). */
   HOTBED_URL?: string;
   /** Hotbed API/owner bearer token (required when SANDBOX_BACKEND="hotbed"). */
@@ -67,6 +73,45 @@ export interface AppEnv {
 }
 
 export type SandboxBackendKind = "cloudflare" | "hotbed";
+export type OrgSandboxBackendKind = "durable-pi" | "cloudflare" | "hotbed";
+
+export function resolveDefaultNewOrgBackendKind(
+  env: Pick<AppEnv, "DEFAULT_NEW_ORG_BACKEND">,
+): OrgSandboxBackendKind {
+  const raw = (env.DEFAULT_NEW_ORG_BACKEND ?? "").trim().toLowerCase();
+  if (!raw || raw === "durable-pi" || raw === "pi") {
+    return "durable-pi";
+  }
+  if (raw === "cloudflare") {
+    return "cloudflare";
+  }
+  if (raw === "hotbed") {
+    return "hotbed";
+  }
+  throw new Error(
+    `Unsupported DEFAULT_NEW_ORG_BACKEND "${env.DEFAULT_NEW_ORG_BACKEND}" (expected "durable-pi", "cloudflare", or "hotbed").`,
+  );
+}
+
+export function isHotbedSystemOrg(
+  env: Pick<AppEnv, "HOTBED_SYSTEM_ORGS" | "SANDBOX_BACKEND" | "HOTBED_URL" | "HOTBED_TOKEN">,
+  org: { readonly orgId?: string | null; readonly slug?: string | null },
+): boolean {
+  if (resolveSandboxBackendKind(env) !== "hotbed") return false;
+  if (!env.HOTBED_URL?.trim() || !env.HOTBED_TOKEN?.trim()) return false;
+  const rawList = (env.HOTBED_SYSTEM_ORGS ?? "").trim();
+  if (!rawList) return false;
+  const allowed = new Set(
+    rawList
+      .split(/[,\s]+/)
+      .map((entry) => entry.trim().toLowerCase())
+      .filter(Boolean),
+  );
+  if (allowed.has("*")) return true;
+  const slug = org.slug?.trim().toLowerCase();
+  const orgId = org.orgId?.trim().toLowerCase();
+  return Boolean((slug && allowed.has(slug)) || (orgId && allowed.has(orgId)));
+}
 
 export function resolveSandboxBackendKind(
   env: Pick<AppEnv, "SANDBOX_BACKEND">,
@@ -122,5 +167,25 @@ export function workspaceHubStub(env: AppEnv, hubId: string): DurableObjectStub<
 }
 
 export function sandboxVmStub(env: AppEnv, sandboxId: string): DurableObjectStub<SandboxVmDO> {
+  return env.SANDBOX_VM_DO.getByName(sandboxId);
+}
+
+export function durablePiThreadStub(
+  env: AppEnv,
+  sandboxId: string,
+): DurableObjectStub<DurablePiThreadDO> {
+  if (!env.DURABLE_PI_THREAD_DO) {
+    throw new Error("DURABLE_PI_THREAD_DO binding is not configured.");
+  }
+  return env.DURABLE_PI_THREAD_DO.getByName(sandboxId);
+}
+
+export function threadComputeStub(
+  env: AppEnv,
+  sandboxId: string,
+): DurableObjectStub<SandboxVmDO> | DurableObjectStub<DurablePiThreadDO> {
+  if (sandboxId.startsWith("dy7-pi-") && env.DURABLE_PI_THREAD_DO) {
+    return env.DURABLE_PI_THREAD_DO.getByName(sandboxId);
+  }
   return env.SANDBOX_VM_DO.getByName(sandboxId);
 }

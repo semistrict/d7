@@ -1,8 +1,9 @@
 import { PAIRING_CODE_ALPHABET, PAIRING_CODE_LENGTH } from "@t3tools/contracts";
 import { DurableObject } from "cloudflare:workers";
 import { runSqlMigrations, type SqlMigration } from "../db/migrate.ts";
-import { orgMemberStub, type AppEnv } from "../env.ts";
+import { orgMemberStub, type AppEnv, type OrgSandboxBackendKind } from "../env.ts";
 import { decryptJson, encryptJson, randomToken, sha256Hex } from "../lib/crypto.ts";
+import type { StoredOrgSandboxConfig } from "../lib/org-sandbox-config.ts";
 import {
   GITHUB_OAUTH_REFRESH_LEAD_MS,
   GITHUB_TOKEN_LEASE_TTL_MS,
@@ -249,6 +250,21 @@ const MIGRATIONS: ReadonlyArray<SqlMigration> = [
     statements: [
       `ALTER TABLE org_members ADD COLUMN roles_json TEXT NOT NULL DEFAULT '["member"]'`,
       `ALTER TABLE org_members ADD COLUMN permissions_json TEXT NOT NULL DEFAULT '[]'`,
+    ],
+  },
+  {
+    id: "007_org_sandbox_config",
+    statements: [
+      `CREATE TABLE IF NOT EXISTS org_sandbox_config (
+        id TEXT PRIMARY KEY NOT NULL,
+        backend TEXT NOT NULL,
+        hotbed_url TEXT,
+        encrypted_hotbed_token TEXT,
+        hotbed_project TEXT,
+        hotbed_arch TEXT,
+        sync_hotbed_projects INTEGER NOT NULL DEFAULT 0,
+        updated_at INTEGER NOT NULL
+      )`,
     ],
   },
 ];
@@ -1832,5 +1848,107 @@ export class OrgDO extends DurableObject<AppEnv> {
     }
 
     return { projectsImported, gitCredentialsImported, sharedThreadsImported };
+  }
+
+  async getSandboxConfig(): Promise<StoredOrgSandboxConfig | null> {
+    const row = this.ctx.storage.sql
+      .exec<{
+        backend: string;
+        hotbed_url: string | null;
+        encrypted_hotbed_token: string | null;
+        hotbed_project: string | null;
+        hotbed_arch: string | null;
+        sync_hotbed_projects: number;
+        updated_at: number;
+      }>(
+        `SELECT backend, hotbed_url, encrypted_hotbed_token, hotbed_project, hotbed_arch, sync_hotbed_projects, updated_at
+         FROM org_sandbox_config WHERE id = 'default' LIMIT 1`,
+      )
+      .toArray()[0];
+    if (!row) return null;
+    const backend: OrgSandboxBackendKind =
+      row.backend === "hotbed" || row.backend === "cloudflare" || row.backend === "durable-pi"
+        ? row.backend
+        : "durable-pi";
+    let hotbedToken: string | null = null;
+    if (row.encrypted_hotbed_token) {
+      try {
+        const decrypted = await decryptJson<{ token: string }>(
+          this.env.CREDENTIAL_ENCRYPTION_KEY,
+          "dockyard7-org-sandbox-hotbed",
+          row.encrypted_hotbed_token,
+        );
+        hotbedToken = decrypted?.token || null;
+      } catch {
+        hotbedToken = null;
+      }
+    }
+    return {
+      backend,
+      hotbedUrl: row.hotbed_url,
+      hotbedToken,
+      hotbedProject: row.hotbed_project,
+      hotbedArch: row.hotbed_arch,
+      syncHotbedProjects: row.sync_hotbed_projects === 1,
+      updatedAt: row.updated_at,
+    };
+  }
+
+  async setSandboxConfig(input: {
+    readonly backend: OrgSandboxBackendKind;
+    readonly hotbedUrl?: string | null;
+    readonly hotbedToken?: string | null;
+    readonly hotbedProject?: string | null;
+    readonly hotbedArch?: string | null;
+    readonly syncHotbedProjects?: boolean;
+  }): Promise<StoredOrgSandboxConfig> {
+    const now = Date.now();
+    const existing = this.ctx.storage.sql
+      .exec<{ encrypted_hotbed_token: string | null }>(
+        "SELECT encrypted_hotbed_token FROM org_sandbox_config WHERE id = 'default' LIMIT 1",
+      )
+      .toArray()[0];
+
+    let encryptedToken: string | null = existing?.encrypted_hotbed_token ?? null;
+    if (input.hotbedToken !== undefined) {
+      const trimmed = input.hotbedToken?.trim() ?? "";
+      encryptedToken = trimmed
+        ? await encryptJson(this.env.CREDENTIAL_ENCRYPTION_KEY, "dockyard7-org-sandbox-hotbed", {
+            token: trimmed,
+          })
+        : null;
+    }
+
+    const hotbedUrl = input.hotbedUrl?.trim() ? input.hotbedUrl.trim().replace(/\/+$/, "") : null;
+    const hotbedProject = input.hotbedProject?.trim() || null;
+    const hotbedArch = input.hotbedArch?.trim() || null;
+    const syncHotbedProjects = input.syncHotbedProjects ? 1 : 0;
+
+    this.ctx.storage.sql.exec(
+      `INSERT INTO org_sandbox_config (
+         id, backend, hotbed_url, encrypted_hotbed_token, hotbed_project, hotbed_arch, sync_hotbed_projects, updated_at
+       ) VALUES ('default', ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(id) DO UPDATE SET
+         backend = excluded.backend,
+         hotbed_url = excluded.hotbed_url,
+         encrypted_hotbed_token = excluded.encrypted_hotbed_token,
+         hotbed_project = excluded.hotbed_project,
+         hotbed_arch = excluded.hotbed_arch,
+         sync_hotbed_projects = excluded.sync_hotbed_projects,
+         updated_at = excluded.updated_at`,
+      input.backend,
+      hotbedUrl,
+      encryptedToken,
+      hotbedProject,
+      hotbedArch,
+      syncHotbedProjects,
+      now,
+    );
+
+    return (await this.getSandboxConfig())!;
+  }
+
+  async clearSandboxConfig(): Promise<void> {
+    this.ctx.storage.sql.exec("DELETE FROM org_sandbox_config WHERE id = 'default'");
   }
 }

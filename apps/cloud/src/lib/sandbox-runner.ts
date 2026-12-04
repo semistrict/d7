@@ -2,10 +2,12 @@ import {
   type SandboxPersistenceStatus,
   type SandboxPersistResult,
 } from "../durable-objects/sandbox-vm-do.ts";
-import { sandboxVmStub, type AppEnv } from "../env.ts";
+import { sandboxVmStub, threadComputeStub, type AppEnv } from "../env.ts";
 
 export {
   hubIdForUserOrg,
+  isDurablePiSandboxId,
+  vmIdForDurablePiThread,
   vmIdForProviderProbe,
   vmIdForRepoBase,
   vmIdForThread,
@@ -17,7 +19,7 @@ export async function persistSandboxState(
   sandboxId: string,
   workspaceDir?: string,
 ): Promise<SandboxPersistResult> {
-  return sandboxVmStub(env, sandboxId).persistState({
+  return threadComputeStub(env, sandboxId).persistState({
     ...(workspaceDir ? { workspaceDir } : {}),
     takeSnapshot: true,
   });
@@ -27,7 +29,7 @@ export async function getSandboxPersistenceStatus(
   env: AppEnv,
   sandboxId: string,
 ): Promise<SandboxPersistenceStatus> {
-  return sandboxVmStub(env, sandboxId).getPersistenceStatus();
+  return threadComputeStub(env, sandboxId).getPersistenceStatus();
 }
 
 export async function forceSnapshotAndDestroySandbox(
@@ -35,17 +37,17 @@ export async function forceSnapshotAndDestroySandbox(
   sandboxId: string,
   workspaceDir?: string,
 ): Promise<SandboxPersistResult> {
-  return sandboxVmStub(env, sandboxId).forceSnapshotAndDestroy(
+  return threadComputeStub(env, sandboxId).forceSnapshotAndDestroy(
     workspaceDir ? { workspaceDir } : undefined,
   );
 }
 
 export async function forceDestroySandboxOnly(env: AppEnv, sandboxId: string): Promise<void> {
-  await sandboxVmStub(env, sandboxId).forceDestroyOnly();
+  await threadComputeStub(env, sandboxId).forceDestroyOnly();
 }
 
 export async function clearSandboxSnapshotOnly(env: AppEnv, sandboxId: string): Promise<void> {
-  await sandboxVmStub(env, sandboxId).clearSnapshotOnly();
+  await threadComputeStub(env, sandboxId).clearSnapshotOnly();
 }
 
 export async function runSandboxExec(
@@ -58,7 +60,7 @@ export async function runSandboxExec(
     readonly timeout?: number;
   },
 ): Promise<{ readonly stdout: string; readonly stderr: string; readonly exitCode: number }> {
-  return sandboxVmStub(env, sandboxId).execOutput(argv, {
+  return threadComputeStub(env, sandboxId).execOutput(argv, {
     ...(options?.cwd ? { cwd: options.cwd } : {}),
     ...(options?.env ? { env: options.env } : {}),
     ...(options?.timeout ? { timeoutMs: options.timeout } : {}),

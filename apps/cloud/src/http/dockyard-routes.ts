@@ -2,11 +2,11 @@ import {
   orgMemberStub,
   orgRegistryStub,
   orgStub,
-  resolveSandboxBackendKind,
-  sandboxVmStub,
+  threadComputeStub,
   userProfileStub,
   workspaceHubStub,
   type AppEnv,
+  type OrgSandboxBackendKind,
 } from "../env.ts";
 import { syncBouncerOrgsForUser } from "./auth-routes.ts";
 import {
@@ -25,6 +25,7 @@ import {
 } from "../lib/bouncer-config.ts";
 import { listGitHubUserRepos, normalizeRepoFullName } from "../lib/github.ts";
 import { syncHotbedProjectsForOrg, syncSingleRepoToHotbed } from "../lib/hotbed-project-sync.ts";
+import { getOrgPublicSandboxConfig, resolveOrgSandboxBackend } from "../lib/org-sandbox-config.ts";
 import { mintSandboxBrokerToken, resolveContainerBrokerOrigin } from "../lib/sandbox-broker.ts";
 import {
   clearSandboxSnapshotOnly,
@@ -170,15 +171,16 @@ export async function handleDockyardRoutes(
   const hostInfo = parseRequestOrgHost(url, env);
 
   if (pathname === "/api/dockyard/context" && method === "GET") {
-    await syncHotbedProjectsForOrg(env, session.orgId);
+    await syncHotbedProjectsForOrg(env, session.orgId, { orgSlug: session.orgSlug });
 
-    const [projects, gitCredentials, providers, linkedGitHub] = await Promise.all([
+    const [projects, gitCredentials, providers, linkedGitHub, sandbox] = await Promise.all([
       orgStub(env, session.orgId).listProjects(false),
       orgStub(env, session.orgId).listGitCredentials(),
       orgMemberStub(env, session.orgId, session.userId).listProviderStatuses(session.userId),
       orgMemberStub(env, session.orgId, session.userId)
         .getFreshGitHubToken(session.userId)
         .catch(() => null),
+      getOrgPublicSandboxConfig(env, session.orgId, session.orgSlug),
     ]);
 
     const githubLogin = linkedGitHub?.githubLogin || session.githubLogin || "";
@@ -348,7 +350,57 @@ export async function handleDockyardRoutes(
       })),
       gitCredentials,
       providers,
+      sandbox,
     });
+  }
+
+  // GET / PUT / DELETE /api/dockyard/orgs/sandbox — inspect or configure per-org compute backend
+  if (pathname === "/api/dockyard/orgs/sandbox" && method === "GET") {
+    const sandbox = await getOrgPublicSandboxConfig(env, session.orgId, session.orgSlug);
+    return json({ sandbox }, 200);
+  }
+
+  if (pathname === "/api/dockyard/orgs/sandbox" && method === "PUT") {
+    if (!hasDockyardPermission(session, "org:manage")) {
+      return json({ error: "Missing required permission: org:manage" }, 403);
+    }
+    const body = (await request.json().catch(() => ({}))) as {
+      backend?: string;
+      hotbedUrl?: string | null;
+      hotbedToken?: string | null;
+      hotbedProject?: string | null;
+      hotbedArch?: string | null;
+      syncHotbedProjects?: boolean;
+    };
+    const backend = body.backend?.trim();
+    if (backend !== "durable-pi" && backend !== "cloudflare" && backend !== "hotbed") {
+      return json({ error: "backend must be one of 'durable-pi', 'cloudflare', or 'hotbed'" }, 400);
+    }
+    await orgStub(env, session.orgId).setSandboxConfig({
+      backend: backend as OrgSandboxBackendKind,
+      ...(body.hotbedUrl !== undefined ? { hotbedUrl: body.hotbedUrl } : {}),
+      ...(body.hotbedToken !== undefined ? { hotbedToken: body.hotbedToken } : {}),
+      ...(body.hotbedProject !== undefined ? { hotbedProject: body.hotbedProject } : {}),
+      ...(body.hotbedArch !== undefined ? { hotbedArch: body.hotbedArch } : {}),
+      ...(body.syncHotbedProjects !== undefined
+        ? { syncHotbedProjects: Boolean(body.syncHotbedProjects) }
+        : {}),
+    });
+    const hub = workspaceHubStub(env, hubIdForUserOrg(session.orgId, session.userId));
+    await hub.invalidateConfigCache().catch(() => {});
+    const sandbox = await getOrgPublicSandboxConfig(env, session.orgId, session.orgSlug);
+    return json({ sandbox }, 200);
+  }
+
+  if (pathname === "/api/dockyard/orgs/sandbox" && method === "DELETE") {
+    if (!hasDockyardPermission(session, "org:manage")) {
+      return json({ error: "Missing required permission: org:manage" }, 403);
+    }
+    await orgStub(env, session.orgId).clearSandboxConfig();
+    const hub = workspaceHubStub(env, hubIdForUserOrg(session.orgId, session.userId));
+    await hub.invalidateConfigCache().catch(() => {});
+    const sandbox = await getOrgPublicSandboxConfig(env, session.orgId, session.orgSlug);
+    return json({ sandbox }, 200);
   }
 
   // POST /api/dockyard/orgs — create a new Bouncer org (strict lowercase DNS-safe slug) and switch to it
@@ -1114,6 +1166,8 @@ export async function handleDockyardRoutes(
     });
 
     await syncSingleRepoToHotbed(env, {
+      orgId: session.orgId,
+      orgSlug: session.orgSlug,
       repoFullName: normalized,
       defaultBranch: project.defaultBranch,
       title: project.title,
@@ -1341,7 +1395,7 @@ export async function handleDockyardRoutes(
     if (!sandboxId) {
       return json({ error: "Thread sandbox not found." }, 404);
     }
-    const stub = sandboxVmStub(env, sandboxId);
+    const stub = threadComputeStub(env, sandboxId);
     try {
       const upgradeInstance = url.searchParams.get("upgrade") === "1";
       const persisted = await stub.persistState({ takeSnapshot: !upgradeInstance });
@@ -1386,7 +1440,7 @@ export async function handleDockyardRoutes(
     for (const item of targets) {
       if (seen.has(item.sandboxId)) continue;
       seen.add(item.sandboxId);
-      const outcome = await sandboxVmStub(env, item.sandboxId)
+      const outcome = await threadComputeStub(env, item.sandboxId)
         .sleepIfIdle()
         .catch((err) => ({
           slept: false,
@@ -1405,7 +1459,7 @@ export async function handleDockyardRoutes(
       for (const sid of deletedSandboxes) {
         if (seen.has(sid)) continue;
         seen.add(sid);
-        const vm = sandboxVmStub(env, sid);
+        const vm = threadComputeStub(env, sid);
         const running = await vm.isContainerRunning().catch(() => false);
         if (running) {
           await vm.destroyAndPurge().catch(() => {});
@@ -1471,9 +1525,10 @@ export async function handleDockyardRoutes(
   // Authenticated perf & trace diagnostics across per-thread sandboxes (`?threadId=...` inspects a thread VM)
   if (pathname === "/api/dockyard/diagnostics/perf" && method === "GET") {
     const hub = workspaceHubStub(env, hubIdForUserOrg(session.orgId, session.userId));
-    const [environmentId, registeredThreads] = await Promise.all([
+    const [environmentId, registeredThreads, orgBackend] = await Promise.all([
       hub.getEnvironmentId(),
       hub.listRegisteredThreads(),
+      resolveOrgSandboxBackend(env, session.orgId, session.orgSlug),
     ]);
     const requestedThreadId = url.searchParams.get("threadId")?.trim();
     const targetThreadId =
@@ -1488,7 +1543,7 @@ export async function handleDockyardRoutes(
       return json(
         {
           mode: "per-thread-distributed",
-          sandboxBackend: resolveSandboxBackendKind(env),
+          sandboxBackend: orgBackend.backend,
           environmentId,
           registeredThreads,
           sandboxId: null,
@@ -1499,13 +1554,13 @@ export async function handleDockyardRoutes(
         200,
       );
     }
-    const stub = sandboxVmStub(env, sandboxId);
+    const stub = threadComputeStub(env, sandboxId);
     try {
       const diagnostics = await stub.getPerfDiagnostics();
       return json(
         {
           mode: "per-thread-distributed",
-          sandboxBackend: resolveSandboxBackendKind(env),
+          sandboxBackend: orgBackend.backend,
           environmentId,
           threadId: targetThreadId,
           registeredThreads,

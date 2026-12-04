@@ -119,7 +119,14 @@
         "sandbox-bridge/runner.ts",
         "sandbox-bridge/gh-shim.mjs",
       ],
-      "ignoreDependencies": ["@cloudflare/workers-types", "vite-plus"],
+      // diff, isomorphic-git, and @platformatic/vfs are dynamically imported by @cloudflare/computer/git.
+      "ignoreDependencies": [
+        "@cloudflare/workers-types",
+        "@platformatic/vfs",
+        "diff",
+        "isomorphic-git",
+        "vite-plus",
+      ],
     },
     "apps/docs": {
       // The blume CLI loads its config by file name.

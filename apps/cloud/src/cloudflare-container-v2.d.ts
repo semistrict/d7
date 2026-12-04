@@ -44,6 +44,8 @@ interface ContainerInfo {
 
 interface ContainerStartupOptions {
   image?: string;
+  containerSnapshot?: ContainerSnapshot;
+  enableInternet?: boolean;
   instance?:
     | "lite"
     | "basic"

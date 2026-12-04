@@ -21,6 +21,7 @@ import {
   resolveHotbedConfig,
 } from "../lib/hotbed-client.ts";
 import { emitLog } from "../lib/observability.ts";
+import { resolveOrgSandboxBackend } from "../lib/org-sandbox-config.ts";
 import { mintSandboxBrokerToken } from "../lib/sandbox-broker.ts";
 
 export const PERSISTENT_STATE_DIR = "/var/lib/dockyard/state";
@@ -341,11 +342,12 @@ async function sha256Hex(input: string): Promise<string> {
  * Cloudflare Containers (`schedulingPolicy: "durable-object"`) or a Hotbed VM fleet.
  */
 export class SandboxVmDO extends DurableObject<AppEnv> {
-  private readonly backendKind: SandboxBackendKind;
+  private backendKind: SandboxBackendKind;
   private readonly container: Container | null;
-  private readonly files: Files | null;
-  private readonly backups: DirectoryBackup | null;
-  private readonly hotbed: HotbedClient | null;
+  private files: Files | null;
+  private backups: DirectoryBackup | null;
+  private hotbed: HotbedClient | null;
+  private resolvedOrgBackendFor: string | null = null;
 
   private queue: Promise<unknown> = Promise.resolve();
   private busy = 0;
@@ -411,6 +413,40 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
 
   private isHotbed(): boolean {
     return this.backendKind === "hotbed";
+  }
+
+  private ensureCloudflareHelpers(): void {
+    if (!this.container) {
+      throw new Error("SandboxVmDO has no container configured.");
+    }
+    if (!this.files) {
+      this.files = new Files(this.container);
+    }
+    if (!this.backups) {
+      const exportsObj = (this.ctx as unknown as { exports: SandboxVmExports }).exports;
+      this.backups = new DirectoryBackup(this.container, exportsObj.DirectoryBackupGateway, {
+        binding: "BACKUPS",
+        prefix: "dockyard7/",
+      });
+    }
+  }
+
+  private async configureBackendForOrg(orgId: string | null | undefined): Promise<void> {
+    const trimmed = orgId?.trim() ?? "";
+    if (!trimmed || this.resolvedOrgBackendFor === trimmed) return;
+    const resolved = await resolveOrgSandboxBackend(this.env, trimmed).catch(() => null);
+    this.resolvedOrgBackendFor = trimmed;
+    if (!resolved) return;
+    if (resolved.backend === "hotbed" && resolved.hotbedConfig) {
+      this.backendKind = "hotbed";
+      this.hotbed = new HotbedClient(resolved.hotbedConfig);
+      return;
+    }
+    if (this.container) {
+      this.backendKind = "cloudflare";
+      this.hotbed = null;
+      this.ensureCloudflareHelpers();
+    }
   }
 
   private getHomeDir(): string {
@@ -2706,6 +2742,7 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
   }
 
   private async handleFetchInternal(request: Request): Promise<Response> {
+    await this.configureBackendForOrg(request.headers.get("x-dockyard-org-id"));
     const url = new URL(request.url);
     if (this.isHotbed() && request.headers.get("upgrade")?.toLowerCase() === "websocket") {
       const state = this.readState();
@@ -3061,6 +3098,7 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
     readonly brokerToken: string;
   }): Promise<{ readonly ready: boolean; readonly restoredFrom: string | null }> {
     this.destroyed = false;
+    await this.configureBackendForOrg(input.orgId);
     const prev = this.readState();
     const savedSnapMeta = prev.snapshot_id ? parseHotbedSnapshotKey(prev.snapshot_image) : null;
     const baseSnapMeta = input.baseSnapshotId
@@ -3474,6 +3512,7 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
     readonly snapshotImage: string;
     readonly daemonToken: string;
   }> {
+    await this.configureBackendForOrg(input.orgId);
     return this.exclusive(async () => {
       this.busy++;
       try {
