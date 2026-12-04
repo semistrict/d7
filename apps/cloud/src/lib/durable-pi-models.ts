@@ -1,10 +1,8 @@
 import {
   createModels,
-  type Api,
   type Credential,
   type CredentialInfo,
   type CredentialStore,
-  type Model,
   type Models,
   type MutableModels,
 } from "@earendil-works/pi-ai";
@@ -28,7 +26,7 @@ import {
   compileResolvedKeybindingsConfig,
   mergeWithDefaultKeybindings,
 } from "@t3tools/shared/keybindings";
-import { CLOUDFLARE_AI_API, CLOUDFLARE_PROVIDER_ID, createAI, type AI } from "agents/models/pi-ai";
+import { CLOUDFLARE_PROVIDER_ID, createAI, type AI } from "agents/models/pi-ai";
 import * as Schema from "effect/Schema";
 import { orgMemberStub, type AppEnv } from "../env.ts";
 import { SESSION_COOKIE_NAME } from "./session.ts";
@@ -39,23 +37,8 @@ const encodeServerConfig = Schema.encodeSync(Schema.toCodecJson(ServerConfig));
 const encodeServerProvider = Schema.encodeSync(Schema.toCodecJson(ServerProvider));
 
 export const DURABLE_PI_PROVIDER_INSTANCE_ID = "pi";
-export const DURABLE_PI_DEFAULT_MODEL_ID = "moonshotai/kimi-k3.1-pro";
+export const DURABLE_PI_DEFAULT_MODEL_ID = "@cf/deepseek-ai/deepseek-v4.1-flash-1017";
 export const DURABLE_PI_DEFAULT_MODEL_SLUG = `${CLOUDFLARE_PROVIDER_ID}/${DURABLE_PI_DEFAULT_MODEL_ID}`;
-
-const EXTRA_WORKERS_AI_MODELS: ReadonlyArray<Model<Api>> = [
-  {
-    api: CLOUDFLARE_AI_API,
-    baseUrl: "",
-    provider: CLOUDFLARE_PROVIDER_ID,
-    id: DURABLE_PI_DEFAULT_MODEL_ID,
-    name: "Kimi K3.1 Pro (Workers AI)",
-    reasoning: true,
-    input: ["text"],
-    contextWindow: 1_048_576,
-    maxTokens: 32_768,
-    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-  },
-];
 
 export interface ResolvedPiModelTarget {
   readonly provider: string;
@@ -65,7 +48,7 @@ export interface ResolvedPiModelTarget {
 
 /**
  * Resolves a T3 model slug into a Pi `Models` `{ provider, id }` target.
- * Forced to Cloudflare Workers AI Kimi K3.1 Pro for now across all Durable Pi threads.
+ * Forced to Cloudflare Workers AI DeepSeek V4.1 Flash for now across all Durable Pi threads.
  */
 export function parseDurablePiModelSlug(
   _rawModel: string | null | undefined,
@@ -187,24 +170,7 @@ export function createDurablePiModels(
   let ai: AI | null = null;
   if (env.AI) {
     ai = createAI({ binding: env.AI as unknown as Ai });
-    const baseProvider = ai.provider;
-    models.setProvider({
-      ...baseProvider,
-      getModels: () => {
-        const base = baseProvider.getModels();
-        const seen = new Set(base.map((m) => m.id));
-        return [...EXTRA_WORKERS_AI_MODELS.filter((m) => !seen.has(m.id)), ...base];
-      },
-      ...(baseProvider.getAllModels
-        ? {
-            getAllModels: () => {
-              const base = baseProvider.getAllModels!();
-              const seen = new Set(base.map((m) => m.id));
-              return [...EXTRA_WORKERS_AI_MODELS.filter((m) => !seen.has(m.id)), ...base];
-            },
-          }
-        : {}),
-    });
+    models.setProvider(ai.provider);
   }
   models.setProvider(anthropicProvider());
   models.setProvider(openaiProvider());
@@ -216,7 +182,7 @@ export function createDurablePiModels(
 
 /**
  * Builds the `ServerProvider` descriptor for the Durable Object-native Pi harness.
- * Always enabled across all orgs and forced to Cloudflare Workers AI Kimi K3.1 Pro for now.
+ * Always enabled across all orgs and forced to Cloudflare Workers AI DeepSeek V4.1 Flash for now.
  */
 export async function buildDurablePiServerProvider(input: {
   readonly connectedCredentials?: ReadonlyArray<ProviderCredentialStatus>;
@@ -226,8 +192,8 @@ export async function buildDurablePiServerProvider(input: {
   const models: Array<ServerProviderModel> = [
     {
       slug: DURABLE_PI_DEFAULT_MODEL_SLUG,
-      name: "Kimi K3.1 Pro (Workers AI)",
-      shortName: "Kimi K3.1 Pro",
+      name: "DeepSeek V4.1 Flash (Workers AI)",
+      shortName: "DeepSeek V4.1 Flash",
       subProvider: "Cloudflare Workers AI",
       isCustom: false,
       isDefault: true,
@@ -265,7 +231,7 @@ export async function buildDurablePiServerProvider(input: {
     status: "ready",
     auth: {
       status: "authenticated",
-      label: "Cloudflare Workers AI (Kimi K3.1)",
+      label: "Cloudflare Workers AI (DeepSeek V4.1 Flash)",
     },
     checkedAt: nowIso as ServerProvider["checkedAt"],
     availability: "available",

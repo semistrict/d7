@@ -87,14 +87,16 @@ describe("per-org backend routing & sandbox IDs", () => {
 });
 
 describe("durable-pi model routing & ServerConfig", () => {
-  it("forces Cloudflare Workers AI Kimi K3.1 Pro for Durable Pi threads", () => {
+  it("forces Cloudflare Workers AI DeepSeek V4.1 Flash for Durable Pi threads", () => {
     const expected = {
       provider: "cloudflare",
-      id: "moonshotai/kimi-k3.1-pro",
-      slug: "cloudflare/moonshotai/kimi-k3.1-pro",
+      id: "@cf/deepseek-ai/deepseek-v4.1-flash-1017",
+      slug: "cloudflare/@cf/deepseek-ai/deepseek-v4.1-flash-1017",
     };
-    expect(DURABLE_PI_DEFAULT_MODEL_ID).toBe("moonshotai/kimi-k3.1-pro");
-    expect(DURABLE_PI_DEFAULT_MODEL_SLUG).toBe("cloudflare/moonshotai/kimi-k3.1-pro");
+    expect(DURABLE_PI_DEFAULT_MODEL_ID).toBe("@cf/deepseek-ai/deepseek-v4.1-flash-1017");
+    expect(DURABLE_PI_DEFAULT_MODEL_SLUG).toBe(
+      "cloudflare/@cf/deepseek-ai/deepseek-v4.1-flash-1017",
+    );
     expect(parseDurablePiModelSlug(null)).toEqual(expected);
     expect(parseDurablePiModelSlug("anthropic/claude-sonnet-4-5")).toEqual(expected);
     expect(parseDurablePiModelSlug("openai-codex/gpt-5.3-codex")).toEqual(expected);
@@ -115,7 +117,7 @@ describe("durable-pi model routing & ServerConfig", () => {
     expect(pi.driver).toBe("pi");
     expect(pi.status).toBe("ready");
     expect(pi.models).toHaveLength(1);
-    expect(pi.models[0]!.slug).toBe("cloudflare/moonshotai/kimi-k3.1-pro");
+    expect(pi.models[0]!.slug).toBe("cloudflare/@cf/deepseek-ai/deepseek-v4.1-flash-1017");
     expect(pi.models[0]!.isDefault).toBe(true);
     expect(
       resolveProjectProviderInstanceEnabled(decoded.settings, null, ProviderInstanceId.make("pi")),

@@ -4200,7 +4200,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
   ): Promise<Record<string, unknown>> {
     const meta = this.readMeta();
     const orgBackend = await resolveOrgSandboxBackend(this.env, ctx.orgId).catch(() => null);
-    const configVersionKey = `${OPENCODE_CATALOG_VERSION}:pi-kimi-k3.1-v2:${orgBackend?.backend ?? "vm"}`;
+    const configVersionKey = `${OPENCODE_CATALOG_VERSION}:pi-deepseek-v4.1-flash:${orgBackend?.backend ?? "vm"}`;
 
     if (orgBackend?.backend === "durable-pi") {
       if (
