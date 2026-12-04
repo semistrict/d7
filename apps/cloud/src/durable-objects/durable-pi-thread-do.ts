@@ -2324,6 +2324,7 @@ process.stdout.write(JSON.stringify(out));
   async execOutput(
     argv: readonly [string, ...string[]],
     options?: {
+      readonly orgId?: string;
       readonly cwd?: string;
       readonly env?: Record<string, string>;
       readonly timeoutMs?: number;

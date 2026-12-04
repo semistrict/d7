@@ -267,6 +267,15 @@ const MIGRATIONS: ReadonlyArray<SqlMigration> = [
       )`,
     ],
   },
+  {
+    id: "008_org_maintenance",
+    statements: [
+      `CREATE TABLE IF NOT EXISTS org_maintenance (
+        key TEXT PRIMARY KEY NOT NULL,
+        completed_at INTEGER NOT NULL
+      )`,
+    ],
+  },
 ];
 
 function matchRepoScore(patterns: ReadonlyArray<string>, repoFullName: string): number {
@@ -1950,5 +1959,73 @@ export class OrgDO extends DurableObject<AppEnv> {
 
   async clearSandboxConfig(): Promise<void> {
     this.ctx.storage.sql.exec("DELETE FROM org_sandbox_config WHERE id = 'default'");
+  }
+
+  async hasCompletedMaintenance(key: string): Promise<boolean> {
+    const row = this.ctx.storage.sql
+      .exec<{ key: string }>("SELECT key FROM org_maintenance WHERE key = ? LIMIT 1", key)
+      .toArray()[0];
+    return Boolean(row);
+  }
+
+  async pruneLeakedSystemHotbedProjects(input: {
+    readonly repoFullNames: ReadonlyArray<string>;
+    readonly createdBeforeMs: number;
+    readonly maintenanceKey?: string;
+  }): Promise<{ readonly prunedCount: number; readonly clearedBaseSnapshots: number }> {
+    const maintenanceKey = input.maintenanceKey ?? "hotbed_leak_pruned_v1";
+    if (await this.hasCompletedMaintenance(maintenanceKey)) {
+      return { prunedCount: 0, clearedBaseSnapshots: 0 };
+    }
+    const now = Date.now();
+    const repoSet = new Set(input.repoFullNames.map((r) => r.trim().toLowerCase()).filter(Boolean));
+    const activeProjects = this.ctx.storage.sql
+      .exec<{
+        id: string;
+        repo_full_name: string | null;
+        base_snapshot_image: string | null;
+        created_at: number;
+      }>(
+        "SELECT id, repo_full_name, base_snapshot_image, created_at FROM org_projects WHERE deleted_at IS NULL",
+      )
+      .toArray();
+
+    let prunedCount = 0;
+    let clearedBaseSnapshots = 0;
+    for (const row of activeProjects) {
+      const repoLower = row.repo_full_name?.trim().toLowerCase() ?? "";
+      const hasHotbedSnapshot = Boolean(row.base_snapshot_image?.startsWith("hotbed:"));
+      if (
+        repoLower &&
+        repoSet.has(repoLower) &&
+        (row.created_at < input.createdBeforeMs || hasHotbedSnapshot)
+      ) {
+        this.ctx.storage.sql.exec(
+          "UPDATE org_projects SET deleted_at = ?, updated_at = ? WHERE id = ? AND deleted_at IS NULL",
+          now,
+          now,
+          row.id,
+        );
+        prunedCount++;
+        continue;
+      }
+      if (hasHotbedSnapshot) {
+        this.ctx.storage.sql.exec(
+          `UPDATE org_projects
+           SET base_snapshot_id = NULL, base_snapshot_image = NULL, base_snapshot_daemon_token = NULL, base_snapshot_at = NULL, updated_at = ?
+           WHERE id = ?`,
+          now,
+          row.id,
+        );
+        clearedBaseSnapshots++;
+      }
+    }
+
+    this.ctx.storage.sql.exec(
+      "INSERT OR REPLACE INTO org_maintenance (key, completed_at) VALUES (?, ?)",
+      maintenanceKey,
+      now,
+    );
+    return { prunedCount, clearedBaseSnapshots };
   }
 }

@@ -35,6 +35,7 @@ import { runSqlMigrations, type SqlMigration } from "../db/migrate.ts";
 import {
   orgMemberStub,
   orgStub,
+  resolveDefaultNewOrgBackendKind,
   sandboxVmStub,
   threadComputeStub,
   workspaceHubStub,
@@ -2073,7 +2074,8 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
       return vmIdForDurablePiThread(orgId, userId, threadId);
     }
     const resolved = await resolveOrgSandboxBackend(this.env, orgId).catch(() => null);
-    if (resolved?.backend === "durable-pi" && this.env.DURABLE_PI_THREAD_DO) {
+    const effectiveBackend = resolved?.backend ?? resolveDefaultNewOrgBackendKind(this.env);
+    if (effectiveBackend === "durable-pi" && this.env.DURABLE_PI_THREAD_DO) {
       return vmIdForDurablePiThread(orgId, userId, threadId);
     }
     return vmIdForThread(orgId, userId, threadId);

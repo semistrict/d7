@@ -17,6 +17,7 @@ import {
 } from "@earendil-works/pi-durable";
 import * as Schema from "effect/Schema";
 import { isHotbedSystemOrg, resolveDefaultNewOrgBackendKind, type AppEnv } from "../env.ts";
+import { HOTBED_ISOLATION_CUTOFF_MS, syncHotbedProjectsForOrg } from "./hotbed-project-sync.ts";
 import {
   buildDurablePiServerConfig,
   buildDurablePiServerProvider,
@@ -432,5 +433,72 @@ describe("durable-pi protocol translation", () => {
       docs: { "pi.live": live },
     } as unknown as ConversationView;
     expect(extractLiveStateFromView(fakeView)).toEqual(live);
+  });
+
+  it("prunes pre-isolation leaked global Hotbed projects once on non-system orgs", async () => {
+    const prunedCalls: Array<{
+      readonly repoFullNames: ReadonlyArray<string>;
+      readonly createdBeforeMs: number;
+      readonly maintenanceKey?: string;
+    }> = [];
+    const completedKeys = new Set<string>();
+    const fakeOrgStub = {
+      getSandboxConfig: async () => null,
+      hasCompletedMaintenance: async (key: string) => completedKeys.has(key),
+      pruneLeakedSystemHotbedProjects: async (input: {
+        readonly repoFullNames: ReadonlyArray<string>;
+        readonly createdBeforeMs: number;
+        readonly maintenanceKey?: string;
+      }) => {
+        prunedCalls.push(input);
+        completedKeys.add(input.maintenanceKey ?? "hotbed_leak_pruned_v1");
+        return { prunedCount: 2, clearedBaseSnapshots: 0 };
+      },
+    };
+    const fakeEnv = {
+      SANDBOX_BACKEND: "hotbed",
+      DEFAULT_NEW_ORG_BACKEND: "durable-pi",
+      HOTBED_SYSTEM_ORGS: "semistrict",
+      HOTBED_URL: "https://hotbed.example.test",
+      HOTBED_TOKEN: "hbu_test_secret",
+      ORG_DO: { getByName: () => fakeOrgStub },
+      ORG_REGISTRY_DO: {
+        getByName: () => ({
+          getOrg: async () => ({ orgId: "org_work_1", slug: "langchain", name: "langchain" }),
+        }),
+      },
+    } as unknown as AppEnv;
+
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (url.endsWith("/ListProjects")) {
+        return Response.json({
+          projects: [
+            { name: "d7", repos: ["github.com/semistrict/d7"] },
+            { name: "unkernel", repos: ["github.com/pithings/unkernel"] },
+          ],
+        });
+      }
+      if (url.endsWith("/ListRepos")) {
+        return Response.json({
+          repos: [{ id: "r1", url: "https://github.com/semistrict/omnigent.git", branch: "main" }],
+        });
+      }
+      return Response.json({}, { status: 404 });
+    }) as typeof fetch;
+
+    try {
+      await syncHotbedProjectsForOrg(fakeEnv, "org_work_1", { orgSlug: "langchain" });
+      await syncHotbedProjectsForOrg(fakeEnv, "org_work_1", { orgSlug: "langchain" });
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+
+    expect(prunedCalls).toHaveLength(1);
+    expect(prunedCalls[0]!.createdBeforeMs).toBe(HOTBED_ISOLATION_CUTOFF_MS);
+    expect(new Set(prunedCalls[0]!.repoFullNames)).toEqual(
+      new Set(["semistrict/d7", "pithings/unkernel", "semistrict/omnigent"]),
+    );
   });
 });
