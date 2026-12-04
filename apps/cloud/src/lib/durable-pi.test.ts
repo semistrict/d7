@@ -1,6 +1,11 @@
 import { describe, expect, it, vi } from "vite-plus/test";
-import { ServerConfig } from "@t3tools/contracts";
-import { OrchestrationV2ThreadProjection, OrchestrationV2ThreadShell } from "@t3tools/contracts";
+import {
+  OrchestrationV2ThreadProjection,
+  OrchestrationV2ThreadShell,
+  ProviderInstanceId,
+  resolveProjectProviderInstanceEnabled,
+  ServerConfig,
+} from "@t3tools/contracts";
 import {
   AssistantEntry,
   ToolResultEntry,
@@ -112,12 +117,16 @@ describe("durable-pi model routing & ServerConfig", () => {
     expect(pi.models).toHaveLength(1);
     expect(pi.models[0]!.slug).toBe("cloudflare/moonshotai/kimi-k3.1-pro");
     expect(pi.models[0]!.isDefault).toBe(true);
+    expect(
+      resolveProjectProviderInstanceEnabled(decoded.settings, null, ProviderInstanceId.make("pi")),
+    ).toBe(true);
 
-    // Merging into a Hotbed/VM ServerConfig replaces any unready CLI pi entry and keeps other providers
+    // Merging into a Hotbed/VM ServerConfig replaces any unready CLI pi entry, enables pi in settings, and keeps other providers
     const piProvider = await buildDurablePiServerProvider({});
     const merged = mergeDurablePiProviderIntoServerConfig(
       {
         ...raw,
+        settings: { ...(raw.settings as Record<string, unknown>), providerInstances: {} },
         providers: [
           { instanceId: "claudeAgent", driver: "claudeAgent", status: "ready" },
           { instanceId: "pi", driver: "pi", status: "error", installed: false },
@@ -131,6 +140,14 @@ describe("durable-pi model routing & ServerConfig", () => {
     expect(mergedProviders.map((p) => p.instanceId)).toEqual(["claudeAgent", "pi", "codex"]);
     expect(mergedProviders[1]!.status).toBe("ready");
     expect(mergedProviders[1]!.installed).toBe(true);
+    const decodedMerged = decodeServerConfig(merged);
+    expect(
+      resolveProjectProviderInstanceEnabled(
+        decodedMerged.settings,
+        null,
+        ProviderInstanceId.make("pi"),
+      ),
+    ).toBe(true);
   });
 });
 

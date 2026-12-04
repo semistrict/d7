@@ -55,6 +55,7 @@ import {
   buildDurablePiServerConfig,
   buildDurablePiServerProvider,
   DURABLE_PI_DEFAULT_MODEL_SLUG,
+  ensureDurablePiEnabledInSettingsRecord,
   mergeDurablePiProviderIntoServerConfig,
 } from "../lib/durable-pi-models.ts";
 import { syncHotbedProjectsForOrg } from "../lib/hotbed-project-sync.ts";
@@ -4199,7 +4200,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
   ): Promise<Record<string, unknown>> {
     const meta = this.readMeta();
     const orgBackend = await resolveOrgSandboxBackend(this.env, ctx.orgId).catch(() => null);
-    const configVersionKey = `${OPENCODE_CATALOG_VERSION}:pi-kimi-k3.1:${orgBackend?.backend ?? "vm"}`;
+    const configVersionKey = `${OPENCODE_CATALOG_VERSION}:pi-kimi-k3.1-v2:${orgBackend?.backend ?? "vm"}`;
 
     if (orgBackend?.backend === "durable-pi") {
       if (
@@ -4211,8 +4212,12 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
           const cached = JSON.parse(meta.cached_server_config_json) as Record<string, unknown>;
           if (meta.cached_settings_json) {
             try {
-              cached.settings = JSON.parse(meta.cached_settings_json);
+              cached.settings = ensureDurablePiEnabledInSettingsRecord(
+                JSON.parse(meta.cached_settings_json),
+              );
             } catch {}
+          } else if (cached.settings !== undefined) {
+            cached.settings = ensureDurablePiEnabledInSettingsRecord(cached.settings);
           }
           if (meta.keybindings_json) {
             try {
@@ -4260,8 +4265,12 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
         const cached = JSON.parse(meta.cached_server_config_json) as Record<string, unknown>;
         if (meta.cached_settings_json) {
           try {
-            cached.settings = JSON.parse(meta.cached_settings_json);
+            cached.settings = ensureDurablePiEnabledInSettingsRecord(
+              JSON.parse(meta.cached_settings_json),
+            );
           } catch {}
+        } else if (cached.settings !== undefined) {
+          cached.settings = ensureDurablePiEnabledInSettingsRecord(cached.settings);
         }
         if (meta.keybindings_json) {
           try {
@@ -5419,7 +5428,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
       }
       const baseSettings = {
         ...DEFAULT_SERVER_SETTINGS,
-        ...currentRaw,
+        ...ensureDurablePiEnabledInSettingsRecord(currentRaw),
       } as ServerSettings;
       let updatedSettings = applyServerSettingsPatch(baseSettings, patch);
       if (providerMutation) {

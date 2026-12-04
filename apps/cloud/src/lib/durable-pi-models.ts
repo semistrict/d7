@@ -277,8 +277,81 @@ export async function buildDurablePiServerProvider(input: {
 }
 
 /**
+ * Ensures `settings.providerInstances.pi` is explicitly enabled so client surfaces
+ * (`resolveProjectProviderInstanceEnabled`, onboarding, and model picker) treat
+ * Pi (Durable) as enabled by default on every org.
+ */
+export function ensureDurablePiEnabledInSettings(settings: ServerSettings): ServerSettings {
+  const piId = ProviderInstanceId.make(DURABLE_PI_PROVIDER_INSTANCE_ID);
+  const existing = settings.providerInstances[piId];
+  const existingConfig =
+    existing?.config && typeof existing.config === "object" && !Array.isArray(existing.config)
+      ? (existing.config as Record<string, unknown>)
+      : {};
+  if (existing && existing.enabled === true && existingConfig.enabled !== false) {
+    return settings;
+  }
+  return {
+    ...settings,
+    providerInstances: {
+      ...settings.providerInstances,
+      [piId]: {
+        ...existing,
+        driver: ProviderDriverKind.make("pi"),
+        enabled: true,
+        config: {
+          ...existingConfig,
+          enabled: true,
+        },
+      },
+    },
+  };
+}
+
+export function ensureDurablePiEnabledInSettingsRecord(
+  rawSettings: unknown,
+): Record<string, unknown> {
+  const base =
+    rawSettings && typeof rawSettings === "object" && !Array.isArray(rawSettings)
+      ? (rawSettings as Record<string, unknown>)
+      : {};
+  const existingInstances =
+    base.providerInstances &&
+    typeof base.providerInstances === "object" &&
+    !Array.isArray(base.providerInstances)
+      ? (base.providerInstances as Record<string, unknown>)
+      : {};
+  const existingPi =
+    existingInstances[DURABLE_PI_PROVIDER_INSTANCE_ID] &&
+    typeof existingInstances[DURABLE_PI_PROVIDER_INSTANCE_ID] === "object" &&
+    !Array.isArray(existingInstances[DURABLE_PI_PROVIDER_INSTANCE_ID])
+      ? (existingInstances[DURABLE_PI_PROVIDER_INSTANCE_ID] as Record<string, unknown>)
+      : {};
+  const existingPiConfig =
+    existingPi.config && typeof existingPi.config === "object" && !Array.isArray(existingPi.config)
+      ? (existingPi.config as Record<string, unknown>)
+      : {};
+  return {
+    ...base,
+    providerInstances: {
+      ...existingInstances,
+      [DURABLE_PI_PROVIDER_INSTANCE_ID]: {
+        ...existingPi,
+        driver: "pi",
+        enabled: true,
+        config: {
+          ...existingPiConfig,
+          enabled: true,
+        },
+      },
+    },
+  };
+}
+
+/**
  * Ensures the Durable Pi harness is always present and ready in any `ServerConfig` JSON payload
- * (including Hotbed and Cloudflare Container orgs), replacing any unconfigured CLI `pi` entry.
+ * (including Hotbed and Cloudflare Container orgs), replacing any unconfigured CLI `pi` entry
+ * and enabling `settings.providerInstances.pi`.
  */
 export function mergeDurablePiProviderIntoServerConfig(
   config: Record<string, unknown>,
@@ -306,6 +379,9 @@ export function mergeDurablePiProviderIntoServerConfig(
   return {
     ...config,
     providers: nextProviders,
+    ...(config.settings !== undefined
+      ? { settings: ensureDurablePiEnabledInSettingsRecord(config.settings) }
+      : {}),
   };
 }
 
@@ -333,6 +409,7 @@ export async function buildDurablePiServerConfig(input: {
       // keep defaults
     }
   }
+  settings = ensureDurablePiEnabledInSettings(settings);
 
   let keybindings = DEFAULT_RESOLVED_KEYBINDINGS;
   if (input.keybindingsJson) {
