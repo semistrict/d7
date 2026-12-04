@@ -34,6 +34,7 @@ import {
   type DurablePiToolHost,
 } from "../lib/durable-pi-tools.ts";
 import { emitLog } from "../lib/observability.ts";
+import { mintSandboxBrokerToken } from "../lib/sandbox-broker.ts";
 import { hubIdForUserOrg } from "../lib/sandbox-ids.ts";
 import type {
   DaemonLaunchContext,
@@ -159,6 +160,21 @@ interface ConnectedWsClient {
   readonly vcsBranchSubReqIds: Map<number, string>;
 }
 
+interface PendingBrowserSandboxCall {
+  readonly resolve: (value: unknown) => void;
+  readonly reject: (error: Error) => void;
+  readonly timer: ReturnType<typeof setTimeout>;
+}
+
+interface AttachedBrowserSandboxRunner {
+  readonly ws: WebSocket;
+  runnerId: string;
+  cellId: string;
+  workspaceDir: string;
+  ready: boolean;
+  readonly attachedAt: number;
+}
+
 function normalizeRuntimeMode(
   raw: unknown,
 ): "approval-required" | "auto-accept-edits" | "auto" | "full-access" {
@@ -236,6 +252,8 @@ export class DurablePiThreadDO extends DurableObject<AppEnv> {
   private readonly harness: PiHarness;
   private readonly lifecycle: Lifecycle<AppEnv>;
   private readonly wsClients = new Set<ConnectedWsClient>();
+  private browserSandboxRunner: AttachedBrowserSandboxRunner | null = null;
+  private readonly pendingBrowserCalls = new Map<string, PendingBrowserSandboxCall>();
   private readonly syncedContainerHashes = new Map<string, string>();
   private watchAbort: AbortController | null = null;
   private watchRunning = false;
@@ -277,6 +295,12 @@ export class DurablePiThreadDO extends DurableObject<AppEnv> {
         };
       },
       hasContainerBackend: () => Boolean(this.container && this.containerFiles),
+      hasBrowserSandbox: () => this.hasAttachedBrowserSandbox(),
+      callBrowserSandbox: <T = unknown>(
+        tool: string,
+        args: Record<string, unknown>,
+        timeoutMs?: number,
+      ) => this.callBrowserSandbox<T>(tool, args, timeoutMs),
       execInContainer: (input) => this.execInEscalatedContainer(input),
       onWorkspaceMutated: () => {
         this.lastWorkspaceMutationAt = Date.now();
@@ -601,7 +625,149 @@ export class DurablePiThreadDO extends DurableObject<AppEnv> {
     }
   }
 
+  private hasAttachedBrowserSandbox(): boolean {
+    return Boolean(
+      this.browserSandboxRunner &&
+      this.browserSandboxRunner.ready &&
+      this.browserSandboxRunner.ws.readyState === 1,
+    );
+  }
+
+  private rejectAllPendingBrowserCalls(reason: string): void {
+    for (const [callId, pending] of this.pendingBrowserCalls.entries()) {
+      clearTimeout(pending.timer);
+      pending.reject(new Error(reason));
+      this.pendingBrowserCalls.delete(callId);
+    }
+  }
+
+  private callBrowserSandbox<T>(
+    tool: string,
+    args: Record<string, unknown>,
+    timeoutMs = 120_000,
+  ): Promise<T> {
+    const runner = this.browserSandboxRunner;
+    if (!runner || !runner.ready || runner.ws.readyState !== 1) {
+      return Promise.reject(new Error("Browser unkernel sandbox is not attached."));
+    }
+    const callId = `bs_${crypto.randomUUID().replaceAll("-", "").slice(0, 16)}`;
+    const clampedTimeout = Math.min(Math.max(2_000, timeoutMs), MAX_CONTAINER_EXEC_TIMEOUT_MS);
+    return new Promise<T>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.pendingBrowserCalls.delete(callId);
+        reject(
+          new Error(
+            `Browser sandbox tool '${tool}' timed out after ${Math.round(clampedTimeout / 1000)}s.`,
+          ),
+        );
+      }, clampedTimeout);
+      this.pendingBrowserCalls.set(callId, {
+        resolve: (value) => resolve(value as T),
+        reject,
+        timer,
+      });
+      try {
+        runner.ws.send(JSON.stringify({ type: "tool.call", callId, tool, args }));
+      } catch (err) {
+        clearTimeout(timer);
+        this.pendingBrowserCalls.delete(callId);
+        reject(err instanceof Error ? err : new Error(String(err)));
+      }
+    });
+  }
+
+  private handleBrowserSandboxWsUpgrade(): Response {
+    const pair = new WebSocketPair();
+    const [clientSocket, serverSocket] = Object.values(pair) as [WebSocket, WebSocket];
+    serverSocket.accept();
+
+    if (this.browserSandboxRunner && this.browserSandboxRunner.ws !== serverSocket) {
+      try {
+        this.browserSandboxRunner.ws.close(1000, "superseded");
+      } catch {
+        // ignore
+      }
+      this.rejectAllPendingBrowserCalls("Browser sandbox session superseded by a newer tab.");
+    }
+
+    const s = this.readState();
+    const runner: AttachedBrowserSandboxRunner = {
+      ws: serverSocket,
+      runnerId: `runner_${crypto.randomUUID().slice(0, 8)}`,
+      cellId: s.thread_id ? `thread:${s.thread_id}` : "",
+      workspaceDir: s.workspace_dir || DEFAULT_SCRATCH_WORKSPACE_DIR,
+      ready: false,
+      attachedAt: Date.now(),
+    };
+    this.browserSandboxRunner = runner;
+
+    sendWsJson(serverSocket, {
+      type: "ack",
+      threadId: s.thread_id,
+      workspaceDir: runner.workspaceDir,
+      repoFullName: s.repo_full_name,
+      defaultBranch: s.default_branch || "main",
+    });
+
+    serverSocket.addEventListener("message", (evt) => {
+      if (typeof evt.data !== "string") return;
+      let msg: Record<string, unknown>;
+      try {
+        msg = JSON.parse(evt.data) as Record<string, unknown>;
+      } catch {
+        return;
+      }
+      const msgType = typeof msg.type === "string" ? msg.type : "";
+      if (msgType === "ready") {
+        runner.ready = true;
+        if (typeof msg.runnerId === "string" && msg.runnerId) runner.runnerId = msg.runnerId;
+        if (typeof msg.cellId === "string" && msg.cellId) runner.cellId = msg.cellId;
+        if (typeof msg.workspaceDir === "string" && msg.workspaceDir) {
+          runner.workspaceDir = msg.workspaceDir;
+        }
+        emitLog("info", "dockyard.durable_pi.browser_sandbox_attached", {
+          threadId: this.readState().thread_id,
+          runnerId: runner.runnerId,
+          cellId: runner.cellId,
+        });
+        return;
+      }
+      if (msgType === "ping") {
+        sendWsJson(serverSocket, { type: "pong" });
+        return;
+      }
+      if (msgType === "tool.result") {
+        const callId = typeof msg.callId === "string" ? msg.callId : "";
+        const pending = this.pendingBrowserCalls.get(callId);
+        if (!pending) return;
+        this.pendingBrowserCalls.delete(callId);
+        clearTimeout(pending.timer);
+        if (msg.ok === true) {
+          pending.resolve(msg.result);
+        } else {
+          pending.reject(
+            new Error(typeof msg.error === "string" ? msg.error : "Browser sandbox tool failed."),
+          );
+        }
+      }
+    });
+
+    const onDisconnect = () => {
+      if (this.browserSandboxRunner === runner) {
+        this.browserSandboxRunner = null;
+        this.rejectAllPendingBrowserCalls("Browser unkernel sandbox disconnected.");
+      }
+    };
+    serverSocket.addEventListener("close", onDisconnect);
+    serverSocket.addEventListener("error", onDisconnect);
+
+    return new Response(null, { status: 101, webSocket: clientSocket });
+  }
+
   private async ensureWorkspaceDirAndRepo(): Promise<void> {
+    if (this.hasAttachedBrowserSandbox()) {
+      return;
+    }
     const state = this.readState();
     const root = state.workspace_dir || DEFAULT_SCRATCH_WORKSPACE_DIR;
     await this.workspace.fs.mkdir(root, { recursive: true }).catch(() => {});
@@ -958,12 +1124,26 @@ process.stdout.write(JSON.stringify(out));
       const { container, files } = await this.ensureEscalatedContainerRunning();
       await this.syncWorkspaceToContainer(container, files, root);
 
+      const freshBrokerToken =
+        state.org_id && state.user_id
+          ? await mintSandboxBrokerToken(
+              this.env,
+              {
+                orgId: state.org_id,
+                userId: state.user_id,
+                threadId: state.thread_id || "durable-pi",
+                repoFullName: state.repo_full_name ?? null,
+              },
+              15 * 60 * 1000,
+            ).catch(() => state.broker_token)
+          : state.broker_token;
       const env: Record<string, string> = {
         HOME: "/root",
         LANG: "C.UTF-8",
         IS_SANDBOX: "1",
         ...(state.broker_origin ? { DOCKYARD_BROKER_URL: state.broker_origin } : {}),
-        ...(state.broker_token ? { DOCKYARD_BROKER_TOKEN: state.broker_token } : {}),
+        ...(freshBrokerToken ? { DOCKYARD_BROKER_TOKEN: freshBrokerToken } : {}),
+        ...(state.repo_full_name ? { DOCKYARD_REPO: state.repo_full_name } : {}),
       };
       const effectiveTimeoutMs = Math.min(
         Math.max(1_000, input.timeoutMs ?? DEFAULT_CONTAINER_EXEC_TIMEOUT_MS),
@@ -1207,6 +1387,11 @@ process.stdout.write(JSON.stringify(out));
   // ── Workspace File & Git RPC Helpers (Zero Container!) ───────────────────
 
   private async handleProjectsListEntries(payload: Record<string, unknown>): Promise<unknown> {
+    if (this.hasAttachedBrowserSandbox()) {
+      const root = this.readState().workspace_dir || DEFAULT_SCRATCH_WORKSPACE_DIR;
+      const sub = typeof payload.directoryPath === "string" ? payload.directoryPath.trim() : "";
+      return this.callBrowserSandbox("projects.listEntries", { root, directoryPath: sub }, 30_000);
+    }
     await this.ensureWorkspaceDirAndRepo();
     const root = this.readState().workspace_dir || DEFAULT_SCRATCH_WORKSPACE_DIR;
     const sub = typeof payload.directoryPath === "string" ? payload.directoryPath.trim() : "";
@@ -1226,6 +1411,18 @@ process.stdout.write(JSON.stringify(out));
   }
 
   private async handleProjectsReadFile(payload: Record<string, unknown>): Promise<unknown> {
+    if (this.hasAttachedBrowserSandbox()) {
+      const root = this.readState().workspace_dir || DEFAULT_SCRATCH_WORKSPACE_DIR;
+      return this.callBrowserSandbox(
+        "projects.readFile",
+        {
+          root,
+          relativePath: String(payload.relativePath ?? ""),
+          allowMissing: Boolean(payload.allowMissing),
+        },
+        30_000,
+      );
+    }
     await this.ensureWorkspaceDirAndRepo();
     const root = this.readState().workspace_dir || DEFAULT_SCRATCH_WORKSPACE_DIR;
     const relPath = String(payload.relativePath ?? "");
@@ -1256,6 +1453,20 @@ process.stdout.write(JSON.stringify(out));
   }
 
   private async handleProjectsWriteFile(payload: Record<string, unknown>): Promise<unknown> {
+    if (this.hasAttachedBrowserSandbox()) {
+      const root = this.readState().workspace_dir || DEFAULT_SCRATCH_WORKSPACE_DIR;
+      const res = await this.callBrowserSandbox(
+        "projects.writeFile",
+        {
+          root,
+          relativePath: String(payload.relativePath ?? ""),
+          contents: String(payload.contents ?? ""),
+        },
+        30_000,
+      );
+      this.lastWorkspaceMutationAt = Date.now();
+      return res;
+    }
     await this.ensureWorkspaceDirAndRepo();
     const root = this.readState().workspace_dir || DEFAULT_SCRATCH_WORKSPACE_DIR;
     const relPath = String(payload.relativePath ?? "");
@@ -1271,6 +1482,18 @@ process.stdout.write(JSON.stringify(out));
   }
 
   private async handleProjectsSearchEntries(payload: Record<string, unknown>): Promise<unknown> {
+    if (this.hasAttachedBrowserSandbox()) {
+      const root = this.readState().workspace_dir || DEFAULT_SCRATCH_WORKSPACE_DIR;
+      return this.callBrowserSandbox(
+        "projects.searchEntries",
+        {
+          root,
+          query: String(payload.query ?? ""),
+          limit: typeof payload.limit === "number" ? Math.min(payload.limit, 200) : 100,
+        },
+        30_000,
+      );
+    }
     await this.ensureWorkspaceDirAndRepo();
     const root = this.readState().workspace_dir || DEFAULT_SCRATCH_WORKSPACE_DIR;
     const query = String(payload.query ?? "")
@@ -1294,6 +1517,20 @@ process.stdout.write(JSON.stringify(out));
   }
 
   private async handleProjectsSearchContents(payload: Record<string, unknown>): Promise<unknown> {
+    if (this.hasAttachedBrowserSandbox()) {
+      const root = this.readState().workspace_dir || DEFAULT_SCRATCH_WORKSPACE_DIR;
+      return this.callBrowserSandbox(
+        "projects.searchContents",
+        {
+          root,
+          query: String(payload.query ?? ""),
+          caseSensitive: Boolean(payload.caseSensitive),
+          useRegex: Boolean(payload.useRegex),
+          limit: typeof payload.limit === "number" ? Math.min(payload.limit, 200) : 100,
+        },
+        30_000,
+      );
+    }
     await this.ensureWorkspaceDirAndRepo();
     const root = this.readState().workspace_dir || DEFAULT_SCRATCH_WORKSPACE_DIR;
     const query = String(payload.query ?? "");
@@ -1321,6 +1558,23 @@ process.stdout.write(JSON.stringify(out));
   }
 
   private async computeVcsLocalStatus(): Promise<Record<string, unknown>> {
+    if (this.hasAttachedBrowserSandbox()) {
+      const state = this.readState();
+      const root = state.workspace_dir || DEFAULT_SCRATCH_WORKSPACE_DIR;
+      try {
+        return await this.callBrowserSandbox<Record<string, unknown>>(
+          "vcs.localStatus",
+          {
+            root,
+            defaultBranch: state.default_branch || "main",
+            hasPrimaryRemote: Boolean(state.repo_full_name),
+          },
+          30_000,
+        );
+      } catch {
+        // Fall through to DO state on transient disconnect
+      }
+    }
     await this.ensureWorkspaceDirAndRepo();
     const state = this.readState();
     const root = state.workspace_dir || DEFAULT_SCRATCH_WORKSPACE_DIR;
@@ -1848,6 +2102,14 @@ process.stdout.write(JSON.stringify(out));
       return;
     }
     if (tag === WS_METHODS.reviewGetDiffPreview) {
+      if (this.hasAttachedBrowserSandbox()) {
+        const root = this.readState().workspace_dir || DEFAULT_SCRATCH_WORKSPACE_DIR;
+        const diff = await this.callBrowserSandbox<string>("vcs.diff", { root }, 30_000).catch(
+          () => "",
+        );
+        sendRpcSuccess(client.ws, requestId, { diff, files: [] });
+        return;
+      }
       await this.ensureWorkspaceDirAndRepo();
       const root = this.readState().workspace_dir || DEFAULT_SCRATCH_WORKSPACE_DIR;
       const diff = await this.workspace.git.diff({ dir: root }).catch(() => "");
@@ -1939,6 +2201,9 @@ process.stdout.write(JSON.stringify(out));
     }
 
     if (request.headers.get("upgrade")?.toLowerCase() === "websocket") {
+      if (url.pathname === "/_browser-sandbox/ws") {
+        return this.handleBrowserSandboxWsUpgrade();
+      }
       const pair = new WebSocketPair();
       const [clientSocket, serverSocket] = Object.values(pair) as [WebSocket, WebSocket];
       serverSocket.accept();

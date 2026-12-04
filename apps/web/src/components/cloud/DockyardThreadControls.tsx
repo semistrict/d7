@@ -1,8 +1,14 @@
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { useNavigate } from "@tanstack/react-router";
 import { T, useGT, Var } from "gt-react";
-import { CheckIcon, GitForkIcon, GlobeIcon, LockIcon, Share2Icon } from "lucide-react";
+import { CheckIcon, CpuIcon, GitForkIcon, GlobeIcon, LockIcon, Share2Icon } from "lucide-react";
 import { useEffect, useState } from "react";
+import {
+  attachBrowserUnkernelToThread,
+  detachBrowserUnkernel,
+  flushBrowserUnkernelNow,
+  useBrowserUnkernelState,
+} from "~/lib/browserUnkernelManager";
 import {
   forkDockyardThread,
   getDockyardThreadSharing,
@@ -29,6 +35,11 @@ export function DockyardThreadControls({
   const navigate = useNavigate();
   const [sharing, setSharing] = useState<DockyardThreadSharing | null>(null);
   const [busy, setBusy] = useState(false);
+  const browserVm = useBrowserUnkernelState(threadId);
+  const isOwner = Boolean(context && sharing && sharing.ownerUserId === context.user.userId);
+  const wantsBrowserUnkernel = Boolean(
+    context && isOwner && context.sandbox?.backend === "browser-unkernel",
+  );
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- loads Dockyard thread sharing metadata from the cloud API when the active thread changes
   useEffect(() => {
@@ -43,9 +54,17 @@ export function DockyardThreadControls({
     };
   }, [context, threadId]);
 
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- synchronizes browser-side unkernel Web Worker lifecycle with the active Dockyard thread
+  useEffect(() => {
+    if (!wantsBrowserUnkernel) return;
+    attachBrowserUnkernelToThread(threadId);
+    return () => {
+      detachBrowserUnkernel();
+    };
+  }, [threadId, wantsBrowserUnkernel]);
+
   if (!context || !sharing) return null;
 
-  const isOwner = sharing.ownerUserId === context.user.userId;
   const canShareThread = hasDockyardOrgPermission(context.activeOrg, "threads:share");
   const ownerLabel = sharing.ownerGithubLogin
     ? `@${sharing.ownerGithubLogin}`
@@ -120,12 +139,52 @@ export function DockyardThreadControls({
     );
   }
 
+  const browserVmBadge = wantsBrowserUnkernel ? (
+    <Button
+      size="xs"
+      variant={
+        browserVm.phase === "error" || browserVm.phase === "unsupported" ? "destructive" : "outline"
+      }
+      title={browserVm.detail || gt`Browser unkernel + cladefs`}
+      onClick={() => {
+        if (browserVm.phase === "ready") {
+          flushBrowserUnkernelNow();
+        } else {
+          attachBrowserUnkernelToThread(threadId);
+        }
+      }}
+      data-dockyard-browser-unkernel={browserVm.phase}
+    >
+      {browserVm.phase === "booting" ||
+      browserVm.phase === "connecting" ||
+      browserVm.sync?.state === "syncing" ? (
+        <Spinner className="size-3" />
+      ) : (
+        <CpuIcon />
+      )}
+      {browserVm.phase === "ready"
+        ? browserVm.sync?.state === "syncing"
+          ? gt`Syncing cladefs…`
+          : gt`Browser VM · v${{ version: browserVm.sync?.version ?? 0 }}`
+        : browserVm.phase === "booting" || browserVm.phase === "connecting"
+          ? gt`Booting VM…`
+          : browserVm.phase === "unsupported"
+            ? gt`VM unsupported`
+            : browserVm.phase === "error"
+              ? gt`VM error`
+              : gt`Browser VM`}
+    </Button>
+  ) : null;
+
   if (!canShareThread) {
-    return null;
+    return browserVmBadge ? (
+      <div className="flex shrink-0 items-center gap-1.5">{browserVmBadge}</div>
+    ) : null;
   }
 
   return (
     <div className="flex shrink-0 items-center gap-1.5" data-dockyard-thread-share="true">
+      {browserVmBadge}
       <Menu>
         <MenuTrigger
           render={

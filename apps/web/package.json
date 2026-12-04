@@ -89,6 +89,7 @@
     "sql.js": "1.15.0",
     "tailwind-merge": "^3.4.0",
     "tiff": "7.1.3",
+    "unkernel-web": "file:deps/unkernel-web-0.3.0-semistrict.1-be89ba1d.tgz",
     "use-sync-external-store": "^1.6.0",
     "zustand": "^5.0.11"
   },

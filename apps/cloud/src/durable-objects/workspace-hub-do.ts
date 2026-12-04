@@ -2075,7 +2075,10 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
     }
     const resolved = await resolveOrgSandboxBackend(this.env, orgId).catch(() => null);
     const effectiveBackend = resolved?.backend ?? resolveDefaultNewOrgBackendKind(this.env);
-    if (effectiveBackend === "durable-pi" && this.env.DURABLE_PI_THREAD_DO) {
+    if (
+      (effectiveBackend === "durable-pi" || effectiveBackend === "browser-unkernel") &&
+      this.env.DURABLE_PI_THREAD_DO
+    ) {
       return vmIdForDurablePiThread(orgId, userId, threadId);
     }
     return vmIdForThread(orgId, userId, threadId);
@@ -2089,6 +2092,36 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
     const row = this.getThreadRow(threadId);
     if (!row || row.deleted_at !== null) return null;
     return row.sandbox_id;
+  }
+
+  async getThreadProjectMeta(threadId: string): Promise<{
+    readonly projectId: string;
+    readonly repoFullName: string | null;
+    readonly defaultBranch: string;
+    readonly workspaceDir: string;
+  } | null> {
+    const row = this.getThreadRow(threadId);
+    if (!row || row.deleted_at !== null) return null;
+    const meta = this.readMeta();
+    const orgId = meta.owner_org_id;
+    if (!orgId) {
+      return {
+        projectId: row.project_id,
+        repoFullName: null,
+        defaultBranch: "main",
+        workspaceDir: "/workspace/scratch",
+      };
+    }
+    const projects = await orgStub(this.env, orgId)
+      .listProjects(true)
+      .catch(() => []);
+    const project = projects.find((p) => p.id === row.project_id) ?? null;
+    return {
+      projectId: row.project_id,
+      repoFullName: project?.repoFullName ?? null,
+      defaultBranch: project?.defaultBranch ?? "main",
+      workspaceDir: project?.workspaceRoot ?? "/workspace/scratch",
+    };
   }
 
   async listRegisteredThreads(): Promise<

@@ -24,6 +24,7 @@ import {
   isDockyardOrgAdmin,
 } from "../lib/bouncer-config.ts";
 import { listGitHubUserRepos, normalizeRepoFullName } from "../lib/github.ts";
+import { cladefsThreadCellId } from "../lib/cladefs.ts";
 import { syncHotbedProjectsForOrg, syncSingleRepoToHotbed } from "../lib/hotbed-project-sync.ts";
 import { getOrgPublicSandboxConfig, resolveOrgSandboxBackend } from "../lib/org-sandbox-config.ts";
 import { mintSandboxBrokerToken, resolveContainerBrokerOrigin } from "../lib/sandbox-broker.ts";
@@ -373,8 +374,19 @@ export async function handleDockyardRoutes(
       syncHotbedProjects?: boolean;
     };
     const backend = body.backend?.trim();
-    if (backend !== "durable-pi" && backend !== "cloudflare" && backend !== "hotbed") {
-      return json({ error: "backend must be one of 'durable-pi', 'cloudflare', or 'hotbed'" }, 400);
+    if (
+      backend !== "durable-pi" &&
+      backend !== "browser-unkernel" &&
+      backend !== "cloudflare" &&
+      backend !== "hotbed"
+    ) {
+      return json(
+        {
+          error:
+            "backend must be one of 'durable-pi', 'browser-unkernel', 'cloudflare', or 'hotbed'",
+        },
+        400,
+      );
     }
     await orgStub(env, session.orgId).setSandboxConfig({
       backend: backend as OrgSandboxBackendKind,
@@ -1715,6 +1727,13 @@ export async function handleDockyardRoutes(
       sourceOwnerUserId,
       brokerOrigin: resolveContainerBrokerOrigin(url.origin),
     });
+    // O(1) COW fork the browser unkernel cladefs cell if the source thread has one.
+    await org
+      .forkCladefsCellIfExists({
+        sourceCellId: cladefsThreadCellId(sourceThreadId),
+        targetCellId: cladefsThreadCellId(forked.threadId),
+      })
+      .catch(() => {});
     return json({ threadId: forked.threadId }, 200);
   }
 

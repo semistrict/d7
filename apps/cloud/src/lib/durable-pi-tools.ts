@@ -276,7 +276,7 @@ export interface HybridBashResult {
   readonly stdout: string;
   readonly stderr: string;
   readonly exitCode: number;
-  readonly backend: "just-bash" | "container";
+  readonly backend: "just-bash" | "container" | "browser-unkernel";
   readonly escalated: boolean;
   readonly escalationReason: string | null;
 }
@@ -286,6 +286,12 @@ export interface DurablePiToolHost {
   getWorkspaceRoot(): string;
   getRepoInfo(): { readonly repoFullName: string | null; readonly defaultBranch: string };
   hasContainerBackend(): boolean;
+  hasBrowserSandbox?(): boolean;
+  callBrowserSandbox?<T = unknown>(
+    tool: string,
+    args: Record<string, unknown>,
+    timeoutMs?: number,
+  ): Promise<T>;
   execInContainer(input: {
     readonly command: string;
     readonly cwd: string;
@@ -324,6 +330,38 @@ export async function runHybridBash(
   const root = host.getWorkspaceRoot();
   const cwd = input.cwd ? resolveWorkspacePath(root, input.cwd) : root;
   const preference = input.runtime ?? "auto";
+
+  // Browser unkernel + cladefs fast path: full Linux VM running in the user's browser tab.
+  if (
+    preference !== "just-bash" &&
+    preference !== "container" &&
+    host.hasBrowserSandbox?.() &&
+    host.callBrowserSandbox
+  ) {
+    const res = await host.callBrowserSandbox<{
+      readonly stdout: string;
+      readonly stderr: string;
+      readonly exitCode: number;
+    }>(
+      "bash",
+      {
+        command: input.command,
+        cwd,
+        ...(input.timeoutMs ? { timeoutMs: input.timeoutMs } : {}),
+      },
+      input.timeoutMs ? input.timeoutMs + 10_000 : 130_000,
+    );
+    host.onWorkspaceMutated();
+    return {
+      stdout: res.stdout,
+      stderr: res.stderr,
+      exitCode: res.exitCode,
+      backend: "browser-unkernel",
+      escalated: false,
+      escalationReason: null,
+    };
+  }
+
   const decision = shouldEscalateBashToContainer(input.command, preference);
 
   if (decision.escalate && host.hasContainerBackend()) {
@@ -476,8 +514,35 @@ export function createDurablePiExtension(host: DurablePiToolHost): Extension {
       ),
     }),
     async execute(args) {
-      const ws = host.getWorkspace();
       const absPath = resolveWorkspacePath(host.getWorkspaceRoot(), args.path);
+      if (host.hasBrowserSandbox?.() && host.callBrowserSandbox) {
+        try {
+          const res = await host.callBrowserSandbox<{
+            readonly text: string;
+            readonly totalLines: number;
+          }>("read", {
+            path: absPath,
+            ...(args.offset !== undefined ? { offset: args.offset } : {}),
+            ...(args.limit !== undefined ? { limit: args.limit } : {}),
+          });
+          const { text } = truncateToolOutput(res.text);
+          return {
+            output: [{ type: "text", text }],
+            details: { path: absPath, totalLines: res.totalLines },
+          };
+        } catch (err) {
+          return {
+            output: [
+              {
+                type: "text",
+                text: `Failed to read ${absPath}: ${err instanceof Error ? err.message : String(err)}`,
+              },
+            ],
+            isError: true,
+          };
+        }
+      }
+      const ws = host.getWorkspace();
       try {
         const content = await ws.fs.readFile(absPath, "utf8");
         const lines = content.split("\n");
@@ -518,8 +583,32 @@ export function createDurablePiExtension(host: DurablePiToolHost): Extension {
       content: str({ description: "Complete UTF-8 file contents to write." }),
     }),
     async execute(args) {
-      const ws = host.getWorkspace();
       const absPath = resolveWorkspacePath(host.getWorkspaceRoot(), args.path);
+      if (host.hasBrowserSandbox?.() && host.callBrowserSandbox) {
+        const res = await host.callBrowserSandbox<{
+          readonly bytes: number;
+          readonly lines: number;
+          readonly additions: number;
+          readonly deletions: number;
+          readonly created: boolean;
+        }>("write", { path: absPath, content: args.content });
+        host.onWorkspaceMutated();
+        return {
+          output: [
+            {
+              type: "text",
+              text: `Wrote ${absPath} (${res.bytes} bytes, ${res.lines} lines).`,
+            },
+          ],
+          details: {
+            path: absPath,
+            additions: res.additions,
+            deletions: res.deletions,
+            created: res.created,
+          },
+        };
+      }
+      const ws = host.getWorkspace();
       const parent = absPath.slice(0, absPath.lastIndexOf("/")) || "/";
       if (parent !== "/") {
         await ws.fs.mkdir(parent, { recursive: true });
@@ -565,8 +654,43 @@ export function createDurablePiExtension(host: DurablePiToolHost): Extension {
       ),
     }),
     async execute(args) {
-      const ws = host.getWorkspace();
       const absPath = resolveWorkspacePath(host.getWorkspaceRoot(), args.path);
+      if (host.hasBrowserSandbox?.() && host.callBrowserSandbox) {
+        try {
+          const res = await host.callBrowserSandbox<{
+            readonly replacements: number;
+            readonly additions: number;
+            readonly deletions: number;
+          }>("edit", {
+            path: absPath,
+            oldText: args.oldText,
+            newText: args.newText,
+            ...(args.replaceAll !== undefined ? { replaceAll: args.replaceAll } : {}),
+          });
+          host.onWorkspaceMutated();
+          return {
+            output: [
+              {
+                type: "text",
+                text: `Updated ${absPath} (${res.replacements} replacement${res.replacements === 1 ? "" : "s"}).`,
+              },
+            ],
+            details: {
+              path: absPath,
+              oldStr: args.oldText,
+              newStr: args.newText,
+              additions: res.additions,
+              deletions: res.deletions,
+            },
+          };
+        } catch (err) {
+          return {
+            output: [{ type: "text", text: err instanceof Error ? err.message : String(err) }],
+            isError: true,
+          };
+        }
+      }
+      const ws = host.getWorkspace();
       const existing = await ws.fs.readFile(absPath, "utf8").catch(() => null);
       if (existing === null) {
         return {
@@ -625,8 +749,30 @@ export function createDurablePiExtension(host: DurablePiToolHost): Extension {
       path: opt(str({ description: "Directory path (defaults to workspace root)." })),
     }),
     async execute(args) {
-      const ws = host.getWorkspace();
       const absPath = resolveWorkspacePath(host.getWorkspaceRoot(), args.path ?? ".");
+      if (host.hasBrowserSandbox?.() && host.callBrowserSandbox) {
+        try {
+          const res = await host.callBrowserSandbox<{
+            readonly text: string;
+            readonly count: number;
+          }>("ls", { path: absPath });
+          return {
+            output: [{ type: "text", text: res.text || "(empty directory)" }],
+            details: { path: absPath, count: res.count },
+          };
+        } catch (err) {
+          return {
+            output: [
+              {
+                type: "text",
+                text: `Failed to list ${absPath}: ${err instanceof Error ? err.message : String(err)}`,
+              },
+            ],
+            isError: true,
+          };
+        }
+      }
+      const ws = host.getWorkspace();
       try {
         const entries = await ws.fs.readdir(absPath);
         const lines = entries
@@ -661,8 +807,26 @@ export function createDurablePiExtension(host: DurablePiToolHost): Extension {
       limit: opt(int({ description: "Maximum entries to return (default: 100).", minimum: 1 })),
     }),
     async execute(args) {
-      const ws = host.getWorkspace();
       const absPath = resolveWorkspacePath(host.getWorkspaceRoot(), args.path ?? ".");
+      if (host.hasBrowserSandbox?.() && host.callBrowserSandbox) {
+        const res = await host.callBrowserSandbox<{
+          readonly text: string;
+          readonly count: number;
+        }>("find", {
+          path: absPath,
+          ...(args.pattern ? { pattern: args.pattern } : {}),
+          ...(args.limit !== undefined ? { limit: args.limit } : {}),
+        });
+        return {
+          output: [{ type: "text", text: res.text || "(no matches)" }],
+          details: {
+            path: absPath,
+            pattern: args.pattern ?? null,
+            count: res.count,
+          },
+        };
+      }
+      const ws = host.getWorkspace();
       const found = await ws.fs.find(absPath, args.pattern, {
         limit: Math.min(args.limit ?? 100, 500),
         exclude: [".git/**", "node_modules/**", "target/**", ".venv/**", "dist/**"],
@@ -690,8 +854,29 @@ export function createDurablePiExtension(host: DurablePiToolHost): Extension {
       limit: opt(int({ description: "Maximum matches to return (default: 80).", minimum: 1 })),
     }),
     async execute(args) {
-      const ws = host.getWorkspace();
       const absPath = resolveWorkspacePath(host.getWorkspaceRoot(), args.path ?? ".");
+      if (host.hasBrowserSandbox?.() && host.callBrowserSandbox) {
+        const res = await host.callBrowserSandbox<{
+          readonly text: string;
+          readonly matchCount: number;
+        }>("grep", {
+          pattern: args.pattern,
+          path: absPath,
+          ...(args.regex !== undefined ? { regex: args.regex } : {}),
+          ...(args.ignoreCase !== undefined ? { ignoreCase: args.ignoreCase } : {}),
+          ...(args.limit !== undefined ? { limit: args.limit } : {}),
+        });
+        const { text } = truncateToolOutput(res.text || "(no matches)");
+        return {
+          output: [{ type: "text", text }],
+          details: {
+            pattern: args.pattern,
+            path: absPath,
+            matchCount: res.matchCount,
+          },
+        };
+      }
+      const ws = host.getWorkspace();
       const matches = await ws.fs.grep(args.pattern, absPath, {
         ...(args.regex !== undefined ? { regex: args.regex } : {}),
         ...(args.ignoreCase !== undefined ? { ignoreCase: args.ignoreCase } : {}),
@@ -762,14 +947,19 @@ export function createDurablePiExtension(host: DurablePiToolHost): Extension {
   const workspaceSection = section("workspace", () => {
     const root = host.getWorkspaceRoot();
     const repo = host.getRepoInfo();
+    const usingBrowserUnkernel = Boolean(host.hasBrowserSandbox?.());
     const lines = [
-      "You are a coding agent running inside Dockyard 7 (T3 Code Cloud) on a Cloudflare Durable Object powered by Pi Durable and @cloudflare/computer.",
+      usingBrowserUnkernel
+        ? "You are a coding agent running inside Dockyard 7 (T3 Code Cloud) backed by a live browser-side unkernel Linux VM with cladefs persistent storage."
+        : "You are a coding agent running inside Dockyard 7 (T3 Code Cloud) on a Cloudflare Durable Object powered by Pi Durable and @cloudflare/computer.",
       `Workspace root: ${root}`,
       ...(repo.repoFullName
         ? [`GitHub repository: ${repo.repoFullName} (default branch: ${repo.defaultBranch})`]
         : ["Workspace mode: scratch workspace (no remote repository configured yet)."]),
       "Prefer the structured file tools (read, write, edit, ls, find, grep) for inspecting and editing files.",
-      "The bash tool runs lightweight Unix utilities and git directly inside the Durable Object via just-bash, and automatically escalates to an on-demand Linux container when you run native toolchains (node, npm, pnpm, python, cargo, compilers, test runners).",
+      usingBrowserUnkernel
+        ? "The bash tool runs inside the user's browser unkernel Linux VM (with persistent ext4 /workspace synced to cladefs, outbound TCP via Wisp, and zero-secret `gh` + `git` auth via Dockyard broker host commands)."
+        : "The bash tool runs lightweight Unix utilities and git directly inside the Durable Object via just-bash, and automatically escalates to an on-demand Linux container when you run native toolchains (node, npm, pnpm, python, cargo, compilers, test runners).",
     ];
     return lines.join("\n");
   });

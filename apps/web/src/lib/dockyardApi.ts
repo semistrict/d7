@@ -83,6 +83,19 @@ export interface DockyardProviderStatus {
   readonly updatedAt: number;
 }
 
+export type DockyardOrgSandboxBackend = "durable-pi" | "browser-unkernel" | "cloudflare" | "hotbed";
+
+export interface DockyardOrgSandboxConfig {
+  readonly backend: DockyardOrgSandboxBackend;
+  readonly source: "org" | "system-allowlist" | "default";
+  readonly hotbedUrl: string | null;
+  readonly hasHotbedToken: boolean;
+  readonly hotbedProject: string | null;
+  readonly hotbedArch: string | null;
+  readonly syncHotbedProjects: boolean;
+  readonly updatedAt: number | null;
+}
+
 export interface DockyardContext {
   readonly user: DockyardUser;
   readonly activeOrg: DockyardOrgSummary;
@@ -92,6 +105,7 @@ export interface DockyardContext {
   readonly invitations?: ReadonlyArray<DockyardOrgInvitation>;
   readonly availablePermissions?: ReadonlyArray<string>;
   readonly providers?: ReadonlyArray<DockyardProviderStatus>;
+  readonly sandbox?: DockyardOrgSandboxConfig;
 }
 
 export interface DockyardGitHubRepo {
@@ -515,6 +529,15 @@ export function disconnectDockyardProvider(
 
 export async function refreshDockyardContextNow(): Promise<DockyardContext | null> {
   return refreshDockyardContext();
+}
+
+export function updateDockyardOrgSandbox(input: {
+  readonly backend: DockyardOrgSandboxBackend;
+}): Promise<DockyardApiResult<{ readonly sandbox: DockyardOrgSandboxConfig }>> {
+  return fetchJson("/api/dockyard/orgs/sandbox", {
+    method: "PUT",
+    body: JSON.stringify(input),
+  });
 }
 
 export function forkDockyardThread(

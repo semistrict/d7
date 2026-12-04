@@ -1,0 +1,261 @@
+import { orgStub, type AppEnv } from "../env.ts";
+import {
+  CLADEFS_MAX_EXTENT_UPLOAD_BYTES,
+  cladefsExtentR2Key,
+  isValidCladefsCellId,
+  isValidCladefsHash,
+} from "../lib/cladefs.ts";
+import type { CloudSession } from "../lib/session.ts";
+
+function json(data: unknown, status = 200): Response {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: {
+      "Content-Type": "application/json; charset=utf-8",
+      "Cache-Control": "no-store",
+    },
+  });
+}
+
+async function sha256Hex(bytes: Uint8Array): Promise<string> {
+  const buf = bytes.buffer.slice(
+    bytes.byteOffset,
+    bytes.byteOffset + bytes.byteLength,
+  ) as ArrayBuffer;
+  const digest = await crypto.subtle.digest("SHA-256", buf);
+  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+async function gunzipBytes(compressed: Uint8Array): Promise<Uint8Array> {
+  const ds = new DecompressionStream("gzip");
+  const writer = ds.writable.getWriter();
+  const writePromise = writer
+    .write(compressed as unknown as BufferSource)
+    .then(() => writer.close());
+  const outBuf = await new Response(ds.readable).arrayBuffer();
+  await writePromise;
+  return new Uint8Array(outBuf);
+}
+
+async function gzipBytes(raw: Uint8Array): Promise<Uint8Array> {
+  const cs = new CompressionStream("gzip");
+  const writer = cs.writable.getWriter();
+  const writePromise = writer.write(raw as unknown as BufferSource).then(() => writer.close());
+  const outBuf = await new Response(cs.readable).arrayBuffer();
+  await writePromise;
+  return new Uint8Array(outBuf);
+}
+
+/**
+ * Org-scoped cladefs extent CAS & lease-fenced cell manifest API (`/api/dockyard/cladefs/*`).
+ */
+export async function handleCladefsRoutes(
+  request: Request,
+  env: AppEnv,
+  session: CloudSession | null,
+): Promise<Response | null> {
+  const url = new URL(request.url);
+  const { pathname } = url;
+  if (!pathname.startsWith("/api/dockyard/cladefs/")) return null;
+  if (!session) {
+    return json({ error: "Authentication required" }, 401);
+  }
+  const method = request.method.toUpperCase();
+
+  // Extent CAS: HEAD / GET / PUT /api/dockyard/cladefs/extents/:hash
+  const extentMatch = /^\/api\/dockyard\/cladefs\/extents\/([a-f0-9]{64})$/.exec(pathname);
+  if (extentMatch?.[1]) {
+    const hash = extentMatch[1];
+    if (!isValidCladefsHash(hash)) {
+      return json({ error: "Invalid extent hash" }, 400);
+    }
+    const r2Key = cladefsExtentR2Key(session.orgId, hash);
+
+    if (method === "HEAD") {
+      const head = await env.BACKUPS.head(r2Key);
+      if (!head) {
+        return new Response(null, { status: 404 });
+      }
+      return new Response(null, {
+        status: 200,
+        headers: {
+          "Content-Length": String(head.size),
+          "Cache-Control": "private, max-age=31536000, immutable",
+          "Cross-Origin-Resource-Policy": "same-origin",
+        },
+      });
+    }
+
+    if (method === "GET") {
+      const obj = await env.BACKUPS.get(r2Key);
+      if (!obj) {
+        return json({ error: "Extent not found" }, 404);
+      }
+      return new Response(obj.body, {
+        status: 200,
+        headers: {
+          "Content-Type": "application/octet-stream",
+          "X-Cladefs-Encoding": "gzip",
+          "Cache-Control": "private, max-age=31536000, immutable",
+          "Cross-Origin-Resource-Policy": "same-origin",
+        },
+      });
+    }
+
+    if (method === "PUT") {
+      const existing = await env.BACKUPS.head(r2Key);
+      if (existing) {
+        return json({ hash, deduplicated: true, size: existing.size }, 200);
+      }
+      const buf = new Uint8Array(await request.arrayBuffer());
+      if (buf.byteLength === 0 || buf.byteLength > CLADEFS_MAX_EXTENT_UPLOAD_BYTES) {
+        return json(
+          {
+            error: `Extent payload must be between 1 and ${CLADEFS_MAX_EXTENT_UPLOAD_BYTES} bytes`,
+          },
+          400,
+        );
+      }
+      const encodingHeader = (request.headers.get("X-Cladefs-Encoding") ?? "gzip").toLowerCase();
+      let rawBytes: Uint8Array;
+      let storedGzip: Uint8Array;
+      try {
+        if (encodingHeader === "identity" || encodingHeader === "raw") {
+          rawBytes = buf;
+          storedGzip = await gzipBytes(rawBytes);
+        } else {
+          rawBytes = await gunzipBytes(buf);
+          storedGzip = buf;
+        }
+      } catch {
+        return json({ error: "Malformed gzip extent payload" }, 400);
+      }
+      const actualHash = await sha256Hex(rawBytes);
+      if (actualHash !== hash) {
+        return json(
+          { error: `Extent SHA-256 mismatch (expected ${hash}, got ${actualHash})` },
+          400,
+        );
+      }
+      await env.BACKUPS.put(r2Key, storedGzip, {
+        httpMetadata: { contentType: "application/octet-stream" },
+        customMetadata: {
+          orgId: session.orgId,
+          rawBytes: String(rawBytes.byteLength),
+          encoding: "gzip",
+        },
+      });
+      return json({ hash, deduplicated: false, size: storedGzip.byteLength }, 201);
+    }
+
+    return json({ error: "Method Not Allowed" }, 405);
+  }
+
+  // POST /api/dockyard/cladefs/cells/open — create, open, or O(1)-fork a cell and acquire a fenced lease
+  if (pathname === "/api/dockyard/cladefs/cells/open" && method === "POST") {
+    const body = (await request.json().catch(() => ({}))) as {
+      cellId?: string;
+      parentCellId?: string | null;
+      diskSize?: number;
+      blockSize?: number;
+      extentSize?: number;
+      leaseTtlMs?: number;
+    };
+    const cellId = body.cellId?.trim() ?? "";
+    if (!isValidCladefsCellId(cellId)) {
+      return json({ error: "Invalid cellId" }, 400);
+    }
+    const parentCellId = body.parentCellId?.trim() || null;
+    if (parentCellId && !isValidCladefsCellId(parentCellId)) {
+      return json({ error: "Invalid parentCellId" }, 400);
+    }
+    const opened = await orgStub(env, session.orgId).openOrForkCladefsCell({
+      cellId,
+      parentCellId,
+      ...(typeof body.diskSize === "number" ? { diskSize: body.diskSize } : {}),
+      ...(typeof body.blockSize === "number" ? { blockSize: body.blockSize } : {}),
+      ...(typeof body.extentSize === "number" ? { extentSize: body.extentSize } : {}),
+      userId: session.userId,
+      ...(typeof body.leaseTtlMs === "number" ? { leaseTtlMs: body.leaseTtlMs } : {}),
+    });
+    return json(opened, 200);
+  }
+
+  // GET /api/dockyard/cladefs/cells/:cellId
+  const cellMatch = /^\/api\/dockyard\/cladefs\/cells\/([^/]+)$/.exec(pathname);
+  if (cellMatch?.[1] && method === "GET") {
+    const cellId = decodeURIComponent(cellMatch[1]);
+    if (!isValidCladefsCellId(cellId)) {
+      return json({ error: "Invalid cellId" }, 400);
+    }
+    const cell = await orgStub(env, session.orgId).getCladefsCell(cellId);
+    if (!cell) {
+      return json({ error: "Cell not found" }, 404);
+    }
+    return json({ cell }, 200);
+  }
+
+  // POST /api/dockyard/cladefs/cells/:cellId/lease — renew lease
+  const leaseMatch = /^\/api\/dockyard\/cladefs\/cells\/([^/]+)\/lease$/.exec(pathname);
+  if (leaseMatch?.[1] && method === "POST") {
+    const cellId = decodeURIComponent(leaseMatch[1]);
+    if (!isValidCladefsCellId(cellId)) {
+      return json({ error: "Invalid cellId" }, 400);
+    }
+    const body = (await request.json().catch(() => ({}))) as {
+      leaseId?: string;
+      leaseTtlMs?: number;
+    };
+    if (!body.leaseId?.trim()) {
+      return json({ error: "leaseId is required" }, 400);
+    }
+    const renewed = await orgStub(env, session.orgId).renewCladefsLease({
+      cellId,
+      leaseId: body.leaseId.trim(),
+      userId: session.userId,
+      ...(typeof body.leaseTtlMs === "number" ? { leaseTtlMs: body.leaseTtlMs } : {}),
+    });
+    if (!renewed.ok) {
+      return json({ error: renewed.error, code: renewed.code }, 409);
+    }
+    return json(renewed, 200);
+  }
+
+  // POST /api/dockyard/cladefs/cells/:cellId/commit — lease-fenced CAS manifest commit
+  const commitMatch = /^\/api\/dockyard\/cladefs\/cells\/([^/]+)\/commit$/.exec(pathname);
+  if (commitMatch?.[1] && method === "POST") {
+    const cellId = decodeURIComponent(commitMatch[1]);
+    if (!isValidCladefsCellId(cellId)) {
+      return json({ error: "Invalid cellId" }, 400);
+    }
+    const body = (await request.json().catch(() => ({}))) as {
+      leaseId?: string;
+      expectedEpoch?: number;
+      expectedVersion?: number;
+      puts?: Record<string, string>;
+      deletes?: ReadonlyArray<string | number>;
+    };
+    if (!body.leaseId?.trim()) {
+      return json({ error: "leaseId is required" }, 400);
+    }
+    if (typeof body.expectedEpoch !== "number" || typeof body.expectedVersion !== "number") {
+      return json({ error: "expectedEpoch and expectedVersion are required" }, 400);
+    }
+    const result = await orgStub(env, session.orgId).commitCladefsCell({
+      cellId,
+      leaseId: body.leaseId.trim(),
+      expectedEpoch: body.expectedEpoch,
+      expectedVersion: body.expectedVersion,
+      ...(body.puts ? { puts: body.puts } : {}),
+      ...(body.deletes ? { deletes: body.deletes } : {}),
+    });
+    if (!result.ok) {
+      const status =
+        result.code === "not_found" ? 404 : result.code === "invalid_delta" ? 400 : 409;
+      return json(result, status);
+    }
+    return json(result, 200);
+  }
+
+  return json({ error: "Not Found" }, 404);
+}

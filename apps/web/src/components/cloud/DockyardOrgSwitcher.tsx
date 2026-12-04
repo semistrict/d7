@@ -7,6 +7,7 @@ import {
   CheckIcon,
   ChevronsUpDownIcon,
   CopyIcon,
+  CpuIcon,
   ExternalLinkIcon,
   FolderGit2Icon,
   KeyRoundIcon,
@@ -46,11 +47,13 @@ import {
   subscribeDockyardContext,
   switchDockyardOrg,
   updateDockyardOrgMember,
+  updateDockyardOrgSandbox,
   upsertDockyardOrgRole,
   type DockyardGitHubRepo,
   type DockyardOrgInvitation,
   type DockyardOrgMember,
   type DockyardOrgRolesList,
+  type DockyardOrgSandboxBackend,
   type DockyardPairingToken,
 } from "~/lib/dockyardApi";
 import { DockyardProviderConnectPanel } from "./DockyardProviderConnectPanel";
@@ -81,7 +84,14 @@ import { SidebarMenu, SidebarMenuButton, SidebarMenuItem } from "../ui/sidebar";
 import { Spinner } from "../ui/spinner";
 import { toastManager } from "../ui/toast";
 
-type ActiveDialog = "create-org" | "team" | "add-repo" | "providers" | "pair-device" | null;
+type ActiveDialog =
+  | "create-org"
+  | "team"
+  | "add-repo"
+  | "providers"
+  | "pair-device"
+  | "sandbox"
+  | null;
 
 type TeamTab = "invitations" | "members" | "roles";
 
@@ -202,6 +212,9 @@ function DockyardOrgSwitcherConnected({
   const [providerDriver, setProviderDriver] = useState<"claudeAgent" | "codex" | "antigravity">(
     "claudeAgent",
   );
+  const [selectedSandboxBackend, setSelectedSandboxBackend] = useState<DockyardOrgSandboxBackend>(
+    context.sandbox?.backend ?? "durable-pi",
+  );
 
   const canManageOrg = hasDockyardOrgPermission(context.activeOrg, "org:manage");
   const canManageMembers = hasDockyardOrgPermission(context.activeOrg, "org:members:manage");
@@ -248,6 +261,10 @@ function DockyardOrgSwitcherConnected({
       void loadTeamData();
     }
     if (next === "providers") {
+      void refreshDockyardContextNow();
+    }
+    if (next === "sandbox") {
+      setSelectedSandboxBackend(context.sandbox?.backend ?? "durable-pi");
       void refreshDockyardContextNow();
     }
     if (next === "pair-device") {
@@ -687,6 +704,12 @@ function DockyardOrgSwitcherConnected({
                 <UsersIcon />
                 <T>Team, roles &amp; invites</T>
               </MenuItem>
+              {canManageOrg ? (
+                <MenuItem onClick={() => openDialog("sandbox")}>
+                  <CpuIcon />
+                  <T>Sandbox compute</T>
+                </MenuItem>
+              ) : null}
               <MenuSeparator />
               <MenuItem onClick={() => void logoutDockyardSession()}>
                 <LogOutIcon />
@@ -1541,6 +1564,108 @@ function DockyardOrgSwitcherConnected({
             >
               {busy ? <Spinner /> : null}
               <T>New code</T>
+            </Button>
+          </DialogFooter>
+        </DialogPopup>
+      </Dialog>
+
+      <Dialog
+        open={activeDialog === "sandbox"}
+        onOpenChange={(open) => {
+          if (!open && !busy) setActiveDialog(null);
+        }}
+      >
+        <DialogPopup className="max-w-lg">
+          <DialogHeader>
+            <DialogTitle>
+              <T>
+                Sandbox compute · <Var>{context.activeOrg.name}</Var>
+              </T>
+            </DialogTitle>
+            <DialogDescription>
+              <T>Choose where new threads execute shell commands and persist workspace files.</T>
+            </DialogDescription>
+          </DialogHeader>
+          <DialogPanel>
+            <div className="flex flex-col gap-2">
+              {(
+                [
+                  {
+                    id: "browser-unkernel",
+                    title: gt`Browser (unkernel + cladefs)`,
+                    desc: gt`Runs a full Linux VM in your browser tab with OPFS + R2 cladefs extent sync, Wisp networking, and zero-secret gh/git.`,
+                  },
+                  {
+                    id: "durable-pi",
+                    title: gt`Durable Pi (Edge DO + Container)`,
+                    desc: gt`Instant Cloudflare Durable Object shell with on-demand Linux container escalation.`,
+                  },
+                  {
+                    id: "cloudflare",
+                    title: gt`Cloudflare Container VM`,
+                    desc: gt`Dedicated per-thread Cloudflare Container running the T3 Code server.`,
+                  },
+                  {
+                    id: "hotbed",
+                    title: gt`Hotbed Cluster`,
+                    desc: gt`Firecracker / HVF microVMs on a configured Hotbed cluster.`,
+                  },
+                ] as const
+              ).map((option) => {
+                const active = selectedSandboxBackend === option.id;
+                return (
+                  <button
+                    key={option.id}
+                    type="button"
+                    onClick={() => setSelectedSandboxBackend(option.id)}
+                    className={`flex flex-col items-start gap-0.5 rounded-md border px-3 py-2 text-left transition-colors ${
+                      active ? "border-primary bg-primary/10" : "border-border hover:bg-muted/40"
+                    }`}
+                  >
+                    <div className="flex w-full items-center justify-between gap-2">
+                      <span className="text-xs font-medium text-foreground">{option.title}</span>
+                      {active ? <CheckIcon className="size-3.5 text-primary" /> : null}
+                    </div>
+                    <span className="text-2xs text-muted-foreground">{option.desc}</span>
+                  </button>
+                );
+              })}
+              {formError ? (
+                <p role="alert" className="text-xs text-destructive">
+                  {formError}
+                </p>
+              ) : null}
+            </div>
+          </DialogPanel>
+          <DialogFooter>
+            <Button size="sm" variant="ghost" disabled={busy} onClick={() => setActiveDialog(null)}>
+              <T>Cancel</T>
+            </Button>
+            <Button
+              size="sm"
+              disabled={busy}
+              aria-busy={busy}
+              onClick={() => {
+                void (async () => {
+                  setBusy(true);
+                  setFormError(null);
+                  const res = await updateDockyardOrgSandbox({ backend: selectedSandboxBackend });
+                  setBusy(false);
+                  if (!res.ok) {
+                    setFormError(res.error);
+                    return;
+                  }
+                  await refreshDockyardContextNow();
+                  toastManager.add({
+                    type: "success",
+                    title: gt`Sandbox backend updated`,
+                  });
+                  setActiveDialog(null);
+                })();
+              }}
+            >
+              {busy ? <Spinner /> : null}
+              <T>Save</T>
             </Button>
           </DialogFooter>
         </DialogPopup>
