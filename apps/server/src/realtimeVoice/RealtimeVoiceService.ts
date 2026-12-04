@@ -34,9 +34,9 @@ import {
 } from "./RealtimeVoiceToolDefinitions.ts";
 
 const OPENAI_REALTIME_CALLS_URL = "https://api.openai.com/v1/realtime/calls";
-const GOOGLE_AUTH_TOKENS_URL = "https://generativelanguage.googleapis.com/v1alpha/auth_tokens";
+const GOOGLE_AUTH_TOKENS_URL = "https://generativelanguage.googleapis.com/v1beta/auth_tokens";
 const GOOGLE_LIVE_CONSTRAINED_WS_BASE =
-  "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1alpha.GenerativeService.BidiGenerateContentConstrained";
+  "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContentConstrained";
 
 const isApiKey = Schema.is(CloudSpeechApiKey);
 const encodeUnknownJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
@@ -270,32 +270,57 @@ const make = Effect.gen(function* () {
       ...(input.thinkingLevel ? { thinkingLevel: input.thinkingLevel } : {}),
       ...(memoryContext ? { memoryContext } : {}),
       ...(input.uiContext ? { uiContext: input.uiContext } : {}),
+      ...(input.resumptionHandle ? { resumptionHandle: input.resumptionHandle } : {}),
+      ...(input.seedInitialHistory !== undefined
+        ? { seedInitialHistory: input.seedInitialHistory }
+        : {}),
     });
 
-    const request = HttpClientRequest.post(GOOGLE_AUTH_TOKENS_URL).pipe(
-      HttpClientRequest.setHeader("x-goog-api-key", Redacted.value(key)),
-      HttpClientRequest.bodyJsonUnsafe({
+    const executeAuthTokenRequest = (payload: Record<string, unknown>) => {
+      const request = HttpClientRequest.post(GOOGLE_AUTH_TOKENS_URL).pipe(
+        HttpClientRequest.setHeader("x-goog-api-key", Redacted.value(key)),
+        HttpClientRequest.bodyJsonUnsafe(payload),
+      );
+      return http.execute(request).pipe(
+        Effect.provideService(FetchHttpClient.RequestInit, { redirect: "error" }),
+        Effect.provideService(HttpClient.TracerPropagationEnabled, false),
+        Effect.timeoutOrElse({
+          duration: "25 seconds",
+          orElse: () =>
+            Effect.fail(new RealtimeVoiceError({ provider: "google", reason: "unavailable" })),
+        }),
+        Effect.mapError((error) =>
+          isRealtimeVoiceError(error)
+            ? error
+            : new RealtimeVoiceError({ provider: "google", reason: "unavailable" }),
+        ),
+      );
+    };
+
+    let response = yield* executeAuthTokenRequest({
+      uses: 1,
+      expireTime,
+      newSessionExpireTime,
+      bidiGenerateContentSetup: setupPayload.setup,
+    });
+
+    if (response.status === 400) {
+      const firstError = yield* response.text.pipe(Effect.orElseSucceed(() => ""));
+      if (/API_KEY_INVALID|API key not valid/i.test(firstError)) {
+        return yield* new RealtimeVoiceError({ provider: "google", reason: "rejected-key" });
+      }
+      yield* Effect.logWarning("liveVoice.google.authTokenConstraintFallback", {
+        status: response.status,
+        model,
+        voice,
+        body: firstError.slice(0, 500),
+      });
+      response = yield* executeAuthTokenRequest({
         uses: 1,
         expireTime,
         newSessionExpireTime,
-        bidiGenerateContentSetup: setupPayload.setup,
-      }),
-    );
-
-    const response = yield* http.execute(request).pipe(
-      Effect.provideService(FetchHttpClient.RequestInit, { redirect: "error" }),
-      Effect.provideService(HttpClient.TracerPropagationEnabled, false),
-      Effect.timeoutOrElse({
-        duration: "25 seconds",
-        orElse: () =>
-          Effect.fail(new RealtimeVoiceError({ provider: "google", reason: "unavailable" })),
-      }),
-      Effect.mapError((error) =>
-        isRealtimeVoiceError(error)
-          ? error
-          : new RealtimeVoiceError({ provider: "google", reason: "unavailable" }),
-      ),
-    );
+      });
+    }
 
     if (response.status < 200 || response.status >= 300) {
       const errorBody = yield* response.text.pipe(Effect.orElseSucceed(() => ""));

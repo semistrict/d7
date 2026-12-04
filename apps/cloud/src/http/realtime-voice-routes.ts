@@ -5,6 +5,7 @@ import {
   AuthStandardClientScopes,
   authScopeRequiredResponse,
   clampRealtimeVoiceSpeechRate,
+  DEFAULT_REALTIME_VOICE_THINKING_LEVEL,
   normalizeRealtimeVoiceModel,
   normalizeRealtimeVoiceName,
   type AuthEnvironmentScope,
@@ -29,9 +30,9 @@ import { mintSandboxBrokerToken } from "../lib/sandbox-broker.ts";
 import { vmIdForThread } from "../lib/sandbox-runner.ts";
 import type { CloudSession } from "../lib/session.ts";
 
-const GOOGLE_AUTH_TOKENS_URL = "https://generativelanguage.googleapis.com/v1alpha/auth_tokens";
+const GOOGLE_AUTH_TOKENS_URL = "https://generativelanguage.googleapis.com/v1beta/auth_tokens";
 const GOOGLE_LIVE_CONSTRAINED_WS_BASE =
-  "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1alpha.GenerativeService.BidiGenerateContentConstrained";
+  "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContentConstrained";
 
 const READ_ONLY_VOICE_TOOLS = new Set<string>([
   "list_projects",
@@ -296,9 +297,12 @@ export async function handleRealtimeVoiceRoutes(input: {
     const model = normalizeRealtimeVoiceModel("google", requestedModel);
     const voice = normalizeRealtimeVoiceName("google", requestedVoice);
     const speechRate = clampRealtimeVoiceSpeechRate(asNumber(body.speechRate));
-    const thinkingLevel = parseThinkingLevel(body.thinkingLevel) ?? "low";
+    const thinkingLevel =
+      parseThinkingLevel(body.thinkingLevel) ?? DEFAULT_REALTIME_VOICE_THINKING_LEVEL;
     const uiContext =
       typeof body.uiContext === "string" ? body.uiContext.slice(0, 16_000) : undefined;
+    const resumptionHandle = asString(body.resumptionHandle)?.slice(0, 2048);
+    const seedInitialHistory = body.seedInitialHistory === true;
 
     const memoryContext = await hub.buildOrbPromptMemory().catch(() => "");
     const setupPayload = buildGeminiLiveSetupPayload({
@@ -308,6 +312,8 @@ export async function handleRealtimeVoiceRoutes(input: {
       thinkingLevel,
       ...(memoryContext ? { memoryContext } : {}),
       ...(uiContext ? { uiContext } : {}),
+      ...(resumptionHandle ? { resumptionHandle } : {}),
+      ...(seedInitialHistory ? { seedInitialHistory } : {}),
     });
 
     const minted = await mintGeminiEphemeralToken({

@@ -212,14 +212,16 @@ effectIt.effect("mints a constrained ephemeral token for Google Gemini 3.8 Live"
       speechRate: 1.3,
       uiContext: "Route: /local/thread-1",
     });
-    expect(seenUrl).toBe("https://generativelanguage.googleapis.com/v1alpha/auth_tokens");
+    expect(seenUrl).toBe("https://generativelanguage.googleapis.com/v1beta/auth_tokens");
     expect(seenKey).toBe("AIza-test-gemini-key");
     expect(result.transport).toBe("websocket");
     if (result.transport === "websocket") {
       expect(result.provider).toBe("google");
       expect(result.model).toBe("gemini-3.8-live");
       expect(result.voice).toBe("Puck");
-      expect(result.websocketUrl).toContain("BidiGenerateContentConstrained");
+      expect(result.websocketUrl).toContain(
+        "v1beta.GenerativeService.BidiGenerateContentConstrained",
+      );
       expect(result.websocketUrl).toContain("auth_tokens%2Fephemeral-gemini-token");
       expect(result.setupPayloadJson).toContain("models/gemini-3.8-live");
       expect(result.setupPayloadJson).toContain("point_to_element");
@@ -231,6 +233,7 @@ effectIt.effect("mints a constrained ephemeral token for Google Gemini 3.8 Live"
           tools: Array<{
             functionDeclarations: Array<{
               name: string;
+              behavior?: string;
               parameters?: { type?: string; properties?: Record<string, { type?: string }> };
             }>;
           }>;
@@ -247,6 +250,7 @@ effectIt.effect("mints a constrained ephemeral token for Google Gemini 3.8 Live"
         (fn) => fn.name === "list_projects",
       );
       expect(listProjects).toBeDefined();
+      expect(listProjects?.behavior).toBe("BLOCKING");
       expect(listProjects?.parameters).toBeUndefined();
       const getUiCtx = parsedSetup.setup.tools[0]?.functionDeclarations.find(
         (fn) => fn.name === "get_ui_context",
@@ -254,6 +258,54 @@ effectIt.effect("mints a constrained ephemeral token for Google Gemini 3.8 Live"
       expect(getUiCtx).toBeDefined();
       expect(getUiCtx?.parameters?.type).toBe("OBJECT");
       expect(getUiCtx?.parameters?.properties?.scope?.type).toBe("STRING");
+    }
+
+    // Verify Gemini 4 Live minimal vs low thinking, historyConfig, and sessionResumption handle
+    const g4Minimal = yield* service.createSession({
+      provider: "google",
+      model: "gemini-4-live",
+      voice: "Puck",
+      thinkingLevel: "minimal",
+      seedInitialHistory: true,
+    });
+    expect(g4Minimal.transport).toBe("websocket");
+    if (g4Minimal.transport === "websocket") {
+      const parsed = JSON.parse(g4Minimal.setupPayloadJson) as {
+        setup: {
+          generationConfig?: { thinkingConfig?: { thinkingLevel?: string } };
+          historyConfig?: { initialHistoryInClientContent?: boolean };
+          sessionResumption?: { handle?: string };
+          tools: Array<{ functionDeclarations?: Array<{ behavior?: string }> }>;
+        };
+      };
+      expect(parsed.setup.generationConfig?.thinkingConfig).toBeUndefined();
+      expect(parsed.setup.historyConfig).toEqual({ initialHistoryInClientContent: true });
+      expect(parsed.setup.sessionResumption).toEqual({});
+      expect(parsed.setup.tools[0]?.functionDeclarations?.[0]?.behavior).toBe("BLOCKING");
+    }
+
+    const g4ResumedDeep = yield* service.createSession({
+      provider: "google",
+      model: "gemini-4-live",
+      voice: "Puck",
+      thinkingLevel: "low",
+      resumptionHandle: "resume-handle-99",
+      seedInitialHistory: true,
+    });
+    expect(g4ResumedDeep.transport).toBe("websocket");
+    if (g4ResumedDeep.transport === "websocket") {
+      const parsed = JSON.parse(g4ResumedDeep.setupPayloadJson) as {
+        setup: {
+          generationConfig?: { thinkingConfig?: { thinkingLevel?: string } };
+          historyConfig?: { initialHistoryInClientContent?: boolean };
+          sessionResumption?: { handle?: string };
+          tools: Array<{ functionDeclarations?: Array<{ behavior?: string }> }>;
+        };
+      };
+      expect(parsed.setup.generationConfig?.thinkingConfig).toEqual({ thinkingLevel: "LOW" });
+      expect(parsed.setup.historyConfig).toBeUndefined();
+      expect(parsed.setup.sessionResumption).toEqual({ handle: "resume-handle-99" });
+      expect(parsed.setup.tools[0]?.functionDeclarations?.[0]?.behavior).toBe("NON_BLOCKING");
     }
   }),
 );

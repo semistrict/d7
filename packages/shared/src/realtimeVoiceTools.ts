@@ -1256,15 +1256,20 @@ export function buildGeminiLiveSetupPayload(input: {
   readonly thinkingLevel?: "minimal" | "low" | "medium" | "high";
   readonly memoryContext?: string;
   readonly enableGoogleSearch?: boolean;
+  readonly resumptionHandle?: string;
+  readonly seedInitialHistory?: boolean;
 }): Record<string, unknown> {
   const modelPath = input.model.startsWith("models/") ? input.model : `models/${input.model}`;
   const bareModel = modelPath.slice("models/".length);
   const isGemini4Live = bareModel === "gemini-4-live";
-  const supportsNonBlockingTools = isGemini4Live || bareModel.startsWith("gemini-3.8-live");
-  const thinkingLevelUpper =
-    isGemini4Live && input.thinkingLevel && input.thinkingLevel !== "minimal"
-      ? input.thinkingLevel.toUpperCase()
-      : null;
+  const defaultsToNonBlocking = isGemini4Live || bareModel.startsWith("gemini-3.8-live");
+  const isDeepThinking =
+    isGemini4Live && Boolean(input.thinkingLevel) && input.thinkingLevel !== "minimal";
+  const thinkingLevelUpper = isDeepThinking ? input.thinkingLevel!.toUpperCase() : null;
+  const toolBehavior = isDeepThinking ? "NON_BLOCKING" : defaultsToNonBlocking ? "BLOCKING" : null;
+  const resumptionHandle = input.resumptionHandle?.trim() || null;
+  const useInitialHistory =
+    input.seedInitialHistory === true && !resumptionHandle && !bareModel.includes("2.5");
 
   const tools: Array<Record<string, unknown>> = [
     {
@@ -1277,7 +1282,7 @@ export function buildGeminiLiveSetupPayload(input: {
         return {
           name: tool.name,
           description: tool.description,
-          ...(supportsNonBlockingTools ? { behavior: "NON_BLOCKING" } : {}),
+          ...(toolBehavior ? { behavior: toolBehavior } : {}),
           ...(hasProperties ? { parameters: toGeminiSchema(tool.parameters) } : {}),
         };
       }),
@@ -1318,10 +1323,20 @@ export function buildGeminiLiveSetupPayload(input: {
           },
         ],
       },
+      realtimeInputConfig: {
+        turnCoverage: "TURN_INCLUDES_AUDIO_ACTIVITY_AND_ALL_VIDEO",
+      },
       contextWindowCompression: {
         slidingWindow: {},
       },
-      sessionResumption: {},
+      sessionResumption: resumptionHandle ? { handle: resumptionHandle } : {},
+      ...(useInitialHistory
+        ? {
+            historyConfig: {
+              initialHistoryInClientContent: true,
+            },
+          }
+        : {}),
       inputAudioTranscription: {},
       outputAudioTranscription: {},
       tools,

@@ -29,7 +29,12 @@ import {
 
 import { updateClientSettings } from "../hooks/useSettings";
 import { runEnvironmentSpeech } from "../speech/runEnvironmentSpeech";
-import { GeminiLiveTransport } from "./geminiLiveSession";
+import {
+  GeminiLiveTransport,
+  type GeminiLiveHistoryTurn,
+  type GeminiLiveToolCall,
+} from "./geminiLiveSession";
+import { OpenAiResponseSequencer } from "./openAiResponseSequencer";
 import {
   liveVoiceAudioTelemetry,
   resetLiveVoiceAudioTelemetry,
@@ -315,16 +320,17 @@ class LiveVoiceSessionController {
   private outputAnalyser: AnalyserNode | null = null;
   private analyserFrameId: number | null = null;
   private geminiTransport: GeminiLiveTransport | null = null;
+  private geminiResumptionHandle: string | null = null;
+  private geminiResumptionReconnectAttempts = 0;
+  private geminiReconnecting = false;
   private pendingEndAction: { readonly hideOrb: boolean; sawSpeech: boolean } | null = null;
   private pendingEndTimer: number | null = null;
-  private openAiResponseActive = false;
-  private openAiAudioBufferActive = false;
+  private readonly openAiSequencer = new OpenAiResponseSequencer();
   private openAiAudioWaitTimer: number | null = null;
   private openAiSessionSeeded = false;
   private openAiPendingGreetPrompt: string | null = null;
   private pendingUserTextMessages: Array<string> = [];
   private openAiPendingToolCalls = 0;
-  private openAiNeedsResponseCreate = false;
   private pendingOpenAiPreviewImages: Array<{
     readonly dataUrl: string;
     readonly caption: string;
@@ -417,11 +423,13 @@ class LiveVoiceSessionController {
     }
   }
 
-  private persistEntries(entries: ReadonlyArray<RealtimeVoiceConversationAppendEntry>): void {
+  private persistEntries(
+    entries: ReadonlyArray<RealtimeVoiceConversationAppendEntry>,
+  ): Promise<void> {
     const prepared = this.prepared;
-    if (!prepared || entries.length === 0) return;
+    if (!prepared || entries.length === 0) return Promise.resolve();
     const storeEnvId = useLiveVoiceStore.getState().transcriptEnvironmentId;
-    if (storeEnvId !== null && storeEnvId !== prepared.environmentId) return;
+    if (storeEnvId !== null && storeEnvId !== prepared.environmentId) return Promise.resolve();
     const toSend: Array<RealtimeVoiceConversationAppendEntry> = [];
     for (const entry of entries) {
       const fingerprint =
@@ -431,9 +439,12 @@ class LiveVoiceSessionController {
       this.persistedTextById.set(entry.id, fingerprint);
       toSend.push(entry);
     }
-    if (toSend.length === 0) return;
+    if (toSend.length === 0) return Promise.resolve();
     const boundEnvId = prepared.environmentId;
-    void runEnvironmentSpeech(appendRealtimeVoiceConversation(prepared, { entries: toSend })).catch(
+    return runEnvironmentSpeech(
+      appendRealtimeVoiceConversation(prepared, { entries: toSend }),
+    ).then(
+      () => undefined,
       (error) => {
         if (this.hydratedEnvironmentId === boundEnvId) {
           for (const entry of toSend) {
@@ -448,8 +459,8 @@ class LiveVoiceSessionController {
     );
   }
 
-  private flushPendingTranscriptToServer(): void {
-    if (!this.prepared) return;
+  private flushPendingTranscriptToServer(): Promise<void> {
+    if (!this.prepared) return Promise.resolve();
     const entries: Array<RealtimeVoiceConversationAppendEntry> = [];
     for (const item of useLiveVoiceStore.getState().transcript) {
       if (item.kind === "tool") {
@@ -477,7 +488,16 @@ class LiveVoiceSessionController {
         });
       }
     }
-    this.persistEntries(entries);
+    return this.persistEntries(entries);
+  }
+
+  private async flushPendingTranscriptBounded(timeoutMs = 1500): Promise<void> {
+    await Promise.race([
+      this.flushPendingTranscriptToServer(),
+      new Promise<void>((resolve) => {
+        window.setTimeout(resolve, timeoutMs);
+      }),
+    ]);
   }
 
   public async start(options: {
@@ -618,6 +638,14 @@ class LiveVoiceSessionController {
     );
 
     try {
+      if (this.hydratedEnvironmentId !== options.prepared.environmentId) {
+        await this.hydrateConversation(options.prepared);
+        if (token !== this.sessionToken) return;
+      }
+      if (options.resumeNote) {
+        await this.flushPendingTranscriptBounded();
+        if (token !== this.sessionToken) return;
+      }
       if (provider === "google") {
         await this.startGoogleSession(token, {
           prepared: options.prepared,
@@ -666,6 +694,93 @@ class LiveVoiceSessionController {
     return `${base}\n\n${resumeNote}`;
   }
 
+  private buildGeminiInitialHistoryTurns(model: RealtimeVoiceModel): Array<GeminiLiveHistoryTurn> {
+    if (model.includes("2.5")) return [];
+    const storeState = useLiveVoiceStore.getState();
+    const sameEnvironment =
+      this.prepared !== null && storeState.transcriptEnvironmentId === this.prepared.environmentId;
+    if (!sameEnvironment) return [];
+    const recentTurns = storeState.transcript
+      .filter(
+        (entry): entry is Extract<typeof entry, { kind: "user" | "assistant" }> =>
+          (entry.kind === "user" || entry.kind === "assistant") &&
+          !entry.id.startsWith("err-") &&
+          entry.text.trim().length > 0,
+      )
+      .slice(-12);
+    // Never leave an unanswered user turn dangling at the end of seeded history.
+    while (recentTurns.length > 0 && recentTurns[recentTurns.length - 1]?.kind === "user") {
+      recentTurns.pop();
+    }
+    return recentTurns.map((entry) => ({
+      role: entry.kind === "user" ? "user" : "model",
+      text: entry.text.trim().slice(0, 800),
+    }));
+  }
+
+  private async resumeGoogleSessionTransparently(
+    token: number,
+    trigger: "goAway" | "close",
+    detail: string | null,
+  ): Promise<void> {
+    if (
+      this.geminiReconnecting ||
+      token !== this.sessionToken ||
+      !this.prepared ||
+      !this.getRouteContext ||
+      !this.activeModel ||
+      !this.activeVoice ||
+      !this.geminiResumptionHandle
+    ) {
+      return;
+    }
+    if (this.geminiResumptionReconnectAttempts >= 3) {
+      this.logEvent("warn", "gemini.sessionResumption.exhausted", { trigger, detail });
+      if (trigger === "close") {
+        this.stop();
+      }
+      return;
+    }
+    this.geminiReconnecting = true;
+    this.geminiResumptionReconnectAttempts += 1;
+    const handle = this.geminiResumptionHandle;
+    const previousTransport = this.geminiTransport;
+    this.logEvent("info", "gemini.sessionResumption.reconnecting", {
+      trigger,
+      detail,
+      attempt: this.geminiResumptionReconnectAttempts,
+    });
+    try {
+      await this.flushPendingTranscriptBounded();
+      if (token !== this.sessionToken) return;
+      await this.startGoogleSession(token, {
+        prepared: this.prepared,
+        model: this.activeModel,
+        voice: this.activeVoice,
+        speechRate: this.speechRate,
+        thinkingLevel: this.thinkingLevel,
+        getRouteContext: this.getRouteContext,
+        resumptionHandle: handle,
+        isTransparentResume: true,
+        previousTransport,
+      });
+    } catch (error) {
+      if (token !== this.sessionToken) return;
+      this.logEvent("warn", "gemini.sessionResumption.failed", {
+        trigger,
+        error: thrownErrorMessage(error) ?? String(error),
+      });
+      this.geminiResumptionHandle = null;
+      if (trigger === "close") {
+        this.stop("Google Gemini Live connection closed.");
+      }
+    } finally {
+      if (token === this.sessionToken) {
+        this.geminiReconnecting = false;
+      }
+    }
+  }
+
   private async startGoogleSession(
     token: number,
     options: {
@@ -677,9 +792,15 @@ class LiveVoiceSessionController {
       readonly getRouteContext: () => LiveVoiceRouteContext;
       readonly resumeNote?: string;
       readonly greetOnReadyPrompt?: string;
+      readonly resumptionHandle?: string;
+      readonly isTransparentResume?: boolean;
+      readonly previousTransport?: GeminiLiveTransport | null;
     },
   ): Promise<void> {
     const uiContext = this.buildSessionContext(options.getRouteContext, options.resumeNote);
+    const initialHistoryTurns = options.resumptionHandle
+      ? []
+      : this.buildGeminiInitialHistoryTurns(options.model);
     const session = await runEnvironmentSpeech(
       createRealtimeVoiceSession(options.prepared, {
         provider: "google",
@@ -688,6 +809,8 @@ class LiveVoiceSessionController {
         speechRate: options.speechRate,
         thinkingLevel: options.thinkingLevel,
         uiContext,
+        ...(options.resumptionHandle ? { resumptionHandle: options.resumptionHandle } : {}),
+        ...(initialHistoryTurns.length > 0 ? { seedInitialHistory: true } : {}),
       }),
     );
     if (token !== this.sessionToken) return;
@@ -697,15 +820,19 @@ class LiveVoiceSessionController {
 
     const transport = new GeminiLiveTransport();
     this.geminiTransport = transport;
+    if (options.previousTransport && options.previousTransport !== transport) {
+      options.previousTransport.close();
+    }
     const state = useLiveVoiceStore.getState();
     await transport.connect({
       websocketUrl: session.websocketUrl,
       setupPayloadJson: session.setupPayloadJson,
       muted: state.muted || this.backgroundPaused,
       speakerMuted: state.speakerMuted || this.backgroundPaused,
+      ...(initialHistoryTurns.length > 0 ? { initialHistoryTurns } : {}),
       callbacks: {
         onReady: () => {
-          if (token !== this.sessionToken) return;
+          if (token !== this.sessionToken || this.geminiTransport !== transport) return;
           recordOrbActiveAt();
           useLiveVoiceStore.getState().setPhase("active", {
             model: session.model,
@@ -717,31 +844,56 @@ class LiveVoiceSessionController {
             for (const msg of queued) {
               this.sendTextMessage(msg);
             }
-          } else if (options.greetOnReadyPrompt && !this.backgroundPaused) {
+          } else if (
+            !options.isTransparentResume &&
+            options.greetOnReadyPrompt &&
+            !this.backgroundPaused
+          ) {
             transport.sendTextMessage(options.greetOnReadyPrompt);
           }
         },
         onError: (message) => {
-          if (token !== this.sessionToken) return;
+          if (token !== this.sessionToken || this.geminiTransport !== transport) return;
           this.stop(message);
         },
-        onClose: () => {
-          if (token !== this.sessionToken) return;
-          if (useLiveVoiceStore.getState().phase === "active") {
+        onClose: (detail) => {
+          if (token !== this.sessionToken || this.geminiTransport !== transport) return;
+          if (useLiveVoiceStore.getState().phase !== "active") return;
+          const isFatalProtocolClose = detail?.code === 1007 || detail?.code === 1008;
+          if (
+            !isFatalProtocolClose &&
+            this.geminiResumptionHandle &&
+            this.geminiResumptionReconnectAttempts < 3
+          ) {
+            void this.resumeGoogleSessionTransparently(token, "close", detail?.reason ?? null);
+          } else {
             this.stop();
           }
         },
+        onSessionResumptionUpdate: ({ handle, resumable }) => {
+          if (token !== this.sessionToken || this.geminiTransport !== transport) return;
+          if (resumable && handle) {
+            this.geminiResumptionHandle = handle;
+            this.geminiResumptionReconnectAttempts = 0;
+          }
+        },
+        onGoAway: (timeLeft) => {
+          if (token !== this.sessionToken || this.geminiTransport !== transport) return;
+          if (this.geminiResumptionHandle) {
+            void this.resumeGoogleSessionTransparently(token, "goAway", timeLeft);
+          }
+        },
         onSpeakingStart: () => {
-          if (token !== this.sessionToken) return;
+          if (token !== this.sessionToken || this.geminiTransport !== transport) return;
           useLiveVoiceStore.getState().setActivity("speaking", null);
-          this.flushPendingTranscriptToServer();
+          void this.flushPendingTranscriptToServer();
           if (this.pendingEndAction) {
             this.extendPendingEndWhileSpeaking(token);
           }
         },
         onTurnComplete: () => {
-          if (token !== this.sessionToken) return;
-          this.flushPendingTranscriptToServer();
+          if (token !== this.sessionToken || this.geminiTransport !== transport) return;
+          void this.flushPendingTranscriptToServer();
           if (this.pendingEndAction) {
             const remainingMs = this.geminiTransport?.getRemainingPlaybackMs() ?? 0;
             this.finishPendingEndAfter(token, Math.max(380, remainingMs + 420));
@@ -753,22 +905,26 @@ class LiveVoiceSessionController {
           }
         },
         onUserSpeechChange: (speaking, confirmed) => {
-          if (token !== this.sessionToken) return;
+          if (token !== this.sessionToken || this.geminiTransport !== transport) return;
           useLiveVoiceStore.getState().setUserSpeaking(speaking, confirmed);
         },
         onUserTranscriptDelta: (turnId, delta) => {
-          if (token !== this.sessionToken) return;
+          if (token !== this.sessionToken || this.geminiTransport !== transport) return;
           useLiveVoiceStore.getState().upsertStreamingTranscript(turnId, "user", delta, "delta");
         },
         onAssistantTranscriptDelta: (turnId, delta) => {
-          if (token !== this.sessionToken) return;
+          if (token !== this.sessionToken || this.geminiTransport !== transport) return;
           useLiveVoiceStore
             .getState()
             .upsertStreamingTranscript(turnId, "assistant", delta, "delta");
         },
-        onToolCall: (call) => {
-          if (token !== this.sessionToken) return;
-          void this.runToolCall(token, call.id, call.name, JSON.stringify(call.args), "google");
+        onToolCalls: (calls) => {
+          if (token !== this.sessionToken || this.geminiTransport !== transport) return;
+          void this.runGeminiToolCallBatch(token, transport, calls);
+        },
+        onToolCallCancellation: (ids) => {
+          if (token !== this.sessionToken || this.geminiTransport !== transport) return;
+          this.logEvent("info", "gemini.toolCall.cancelled", { count: ids.length, ids });
         },
         onLog: (level, event, detail) => {
           if (token !== this.sessionToken) return;
@@ -1070,10 +1226,10 @@ class LiveVoiceSessionController {
     if (paused) {
       stopOrbWhistle();
       this.openAiPendingGreetPrompt = null;
-      this.openAiNeedsResponseCreate = false;
+      this.openAiSequencer.clearQueuedCreate();
       if (this.dc && this.dc.readyState === "open") {
         this.sendOpenAiEvent({ type: "input_audio_buffer.clear" });
-        if (this.openAiResponseActive) {
+        if (this.openAiSequencer.isResponseActive) {
           this.sendOpenAiEvent({ type: "response.cancel" });
         }
       }
@@ -1212,7 +1368,7 @@ class LiveVoiceSessionController {
         const waitDeadline = performance.now() + 4_500;
         while (
           token === this.sessionToken &&
-          (this.openAiAudioBufferActive || this.openAiResponseActive) &&
+          (this.openAiSequencer.isAudioBufferActive || this.openAiSequencer.isResponseActive) &&
           performance.now() < waitDeadline
         ) {
           await new Promise<void>((resolve) => {
@@ -1363,7 +1519,7 @@ class LiveVoiceSessionController {
         content: [{ type: "input_text", text: prompt }],
       },
     });
-    this.openAiNeedsResponseCreate = true;
+    this.openAiSequencer.requestCreate("notification");
     this.maybeSendOpenAiResponseCreate();
   }
 
@@ -1584,7 +1740,7 @@ class LiveVoiceSessionController {
         content: [{ type: "input_text", text: trimmed }],
       },
     });
-    this.openAiNeedsResponseCreate = true;
+    this.openAiSequencer.requestCreate("user_text");
     this.maybeSendOpenAiResponseCreate();
     return true;
   }
@@ -1705,7 +1861,7 @@ class LiveVoiceSessionController {
           content: [{ type: "input_text", text: greet }],
         },
       });
-      this.openAiNeedsResponseCreate = true;
+      this.openAiSequencer.requestCreate("greeting");
       this.maybeSendOpenAiResponseCreate();
     }
   }
@@ -1718,31 +1874,33 @@ class LiveVoiceSessionController {
   }
 
   private maybeSendOpenAiResponseCreate(): void {
-    if (!this.openAiNeedsResponseCreate || this.backgroundPaused || isOrbWhistlePlaying()) return;
-    if (
-      this.openAiResponseActive ||
-      this.openAiPendingToolCalls > 0 ||
-      this.openAiAudioBufferActive
-    ) {
+    if (!this.openAiSequencer.hasQueuedCreate || this.backgroundPaused || isOrbWhistlePlaying()) {
+      return;
+    }
+    const dispatched = this.openAiSequencer.tryDispatch({
+      pendingTools: this.openAiPendingToolCalls,
+      blocked: this.backgroundPaused || isOrbWhistlePlaying(),
+    });
+    if (!dispatched) {
       this.logEvent("info", "openai.responseCreate.deferred", {
-        responseActive: this.openAiResponseActive,
+        responseActive: this.openAiSequencer.isResponseActive,
         pendingTools: this.openAiPendingToolCalls,
-        audioBufferActive: this.openAiAudioBufferActive,
+        audioBufferActive: this.openAiSequencer.isAudioBufferActive,
       });
       // Safety fallback if output_audio_buffer.stopped is ever missed while waiting to speak post-tool.
       if (
-        !this.openAiResponseActive &&
+        !this.openAiSequencer.isResponseActive &&
         this.openAiPendingToolCalls === 0 &&
-        this.openAiAudioBufferActive &&
+        this.openAiSequencer.isAudioBufferActive &&
         this.openAiAudioWaitTimer === null
       ) {
         const expectedToken = this.sessionToken;
         this.openAiAudioWaitTimer = window.setTimeout(() => {
           this.openAiAudioWaitTimer = null;
           if (expectedToken !== this.sessionToken) return;
-          if (this.openAiAudioBufferActive) {
+          if (this.openAiSequencer.isAudioBufferActive) {
             this.logEvent("warn", "openai.audioBuffer.waitTimeout");
-            this.openAiAudioBufferActive = false;
+            this.openAiSequencer.onAudioBufferStopped();
             this.maybeSendOpenAiResponseCreate();
           }
         }, 6_000);
@@ -1770,10 +1928,11 @@ class LiveVoiceSessionController {
         });
       }
     }
-    this.openAiNeedsResponseCreate = false;
-    this.openAiResponseActive = true;
-    this.logEvent("info", "openai.responseCreate.sent");
-    this.sendOpenAiEvent({ type: "response.create" });
+    this.logEvent("info", "openai.responseCreate.sent", {
+      eventId: dispatched.eventId,
+      reason: dispatched.reason,
+    });
+    this.sendOpenAiEvent({ type: "response.create", event_id: dispatched.eventId });
   }
 
   private handleOpenAiEvent(token: number, raw: string): void {
@@ -1809,11 +1968,19 @@ class LiveVoiceSessionController {
         break;
       }
       case "input_audio_buffer.speech_started": {
+        const truncate = this.openAiSequencer.onSpeechStarted(performance.now());
+        if (truncate) {
+          this.sendOpenAiEvent({
+            type: "conversation.item.truncate",
+            ...truncate,
+          });
+        }
         this.logEvent("info", "openai.vad.speechStarted", {
           itemId: event.item_id,
           audioStartMs: event.audio_start_ms,
-          responseActive: this.openAiResponseActive,
-          audioBufferActive: this.openAiAudioBufferActive,
+          responseActive: this.openAiSequencer.isResponseActive,
+          audioBufferActive: this.openAiSequencer.isAudioBufferActive,
+          truncatedMs: truncate?.audio_end_ms ?? null,
         });
         store.setUserSpeaking(true, true);
         store.setActivity("listening", null);
@@ -1863,7 +2030,7 @@ class LiveVoiceSessionController {
         break;
       }
       case "output_audio_buffer.started": {
-        this.openAiAudioBufferActive = true;
+        this.openAiSequencer.onAudioBufferStarted(performance.now());
         this.logEvent("info", "openai.audioBuffer.started", { responseId: event.response_id });
         store.setActivity("speaking", null);
         if (this.pendingEndAction) {
@@ -1872,6 +2039,7 @@ class LiveVoiceSessionController {
         break;
       }
       case "response.output_audio.delta": {
+        this.openAiSequencer.onAssistantItemActivity(event.item_id);
         store.setActivity("speaking", null);
         if (this.pendingEndAction) {
           this.extendPendingEndWhileSpeaking(token);
@@ -1880,7 +2048,7 @@ class LiveVoiceSessionController {
       }
       case "output_audio_buffer.cleared":
       case "output_audio_buffer.stopped": {
-        this.openAiAudioBufferActive = false;
+        this.openAiSequencer.onAudioBufferStopped();
         this.clearOpenAiAudioWaitTimer();
         this.logEvent(
           "info",
@@ -1893,7 +2061,7 @@ class LiveVoiceSessionController {
           this.finishPendingEndAfter(token, 420);
           break;
         }
-        if (this.openAiNeedsResponseCreate) {
+        if (this.openAiSequencer.hasQueuedCreate) {
           this.maybeSendOpenAiResponseCreate();
           break;
         }
@@ -1903,7 +2071,7 @@ class LiveVoiceSessionController {
         break;
       }
       case "response.created": {
-        this.openAiResponseActive = true;
+        this.openAiSequencer.onResponseCreated();
         this.logEvent("info", "openai.response.created", {
           responseId: event.response?.id,
           status: event.response?.status,
@@ -1911,7 +2079,7 @@ class LiveVoiceSessionController {
         break;
       }
       case "response.done": {
-        this.openAiResponseActive = false;
+        this.openAiSequencer.onResponseDone();
         const outputTypes = Array.isArray(event.response?.output)
           ? event.response.output.map((o) => (o.name ? `${o.type}:${o.name}` : o.type))
           : [];
@@ -1920,7 +2088,7 @@ class LiveVoiceSessionController {
           status: event.response?.status,
           statusDetails: event.response?.status_details,
           outputTypes,
-          audioBufferActive: this.openAiAudioBufferActive,
+          audioBufferActive: this.openAiSequencer.isAudioBufferActive,
           pendingTools: this.openAiPendingToolCalls,
         });
         if (this.pendingEndAction) {
@@ -1932,12 +2100,12 @@ class LiveVoiceSessionController {
           }
           break;
         }
-        if (this.openAiNeedsResponseCreate) {
+        if (this.openAiSequencer.hasQueuedCreate) {
           this.maybeSendOpenAiResponseCreate();
           break;
         }
         if (
-          !this.openAiAudioBufferActive &&
+          !this.openAiSequencer.isAudioBufferActive &&
           (store.activity === "speaking" || store.activity === "thinking")
         ) {
           store.setActivity("listening", null);
@@ -1945,6 +2113,7 @@ class LiveVoiceSessionController {
         break;
       }
       case "response.output_audio_transcript.delta": {
+        this.openAiSequencer.onAssistantItemActivity(event.item_id);
         if (event.delta) {
           store.upsertStreamingTranscript(
             event.item_id ?? "assistant-current",
@@ -2003,9 +2172,12 @@ class LiveVoiceSessionController {
           code === "conversation_already_has_active_response" ||
           (message && /already has an active response/i.test(message))
         ) {
-          this.openAiResponseActive = true;
-          this.openAiNeedsResponseCreate = true;
-          this.logEvent("warn", "openai.responseRaceDeferred", { code, message });
+          const deferred = this.openAiSequencer.onAlreadyActiveResponseError(event.error?.event_id);
+          this.logEvent("warn", "openai.responseRaceDeferred", {
+            code,
+            message,
+            deferred,
+          });
           break;
         }
         if (message) {
@@ -2029,13 +2201,57 @@ class LiveVoiceSessionController {
     }
   }
 
+  private async runGeminiToolCallBatch(
+    token: number,
+    transport: GeminiLiveTransport,
+    calls: ReadonlyArray<GeminiLiveToolCall>,
+  ): Promise<void> {
+    const settled = await Promise.all(
+      calls.map((call) =>
+        this.runToolCall(token, call.id, call.name, JSON.stringify(call.args), "google", {
+          deferGeminiResponse: true,
+        }),
+      ),
+    );
+    if (token !== this.sessionToken || this.geminiTransport !== transport) return;
+    const responses: Array<{
+      readonly id: string;
+      readonly name: string;
+      readonly outputJson: string;
+    }> = [];
+    for (const item of settled) {
+      if (!item) continue;
+      if (transport.isToolCallCancelled(item.callId)) continue;
+      if (item.previewImage) {
+        transport.sendPreviewImage(item.previewImage.dataUrl, item.previewImage.caption);
+        this.logEvent("info", "gemini.previewImage.sent", {
+          dataUrlChars: item.previewImage.dataUrl.length,
+        });
+      }
+      responses.push({
+        id: item.callId,
+        name: item.name,
+        outputJson: item.outputJson,
+      });
+    }
+    if (responses.length > 0) {
+      transport.sendToolResponses(responses);
+    }
+  }
+
   private async runToolCall(
     token: number,
     callId: string,
     name: string,
     argumentsJson: string,
     provider: RealtimeVoiceProvider,
-  ): Promise<void> {
+    options?: { readonly deferGeminiResponse?: boolean },
+  ): Promise<{
+    readonly callId: string;
+    readonly name: string;
+    readonly outputJson: string;
+    readonly previewImage?: { readonly dataUrl: string; readonly caption: string };
+  } | null> {
     const store = useLiveVoiceStore.getState();
     let parsedArgs: Record<string, unknown> = {};
     try {
@@ -2158,7 +2374,7 @@ class LiveVoiceSessionController {
             });
             useLiveVoiceStore.getState().updateToolTranscript(toolEntryId, "done", switchedJson);
             this.switchVoice(resolved, { announce: true });
-            return;
+            return null;
           }
         }
       } else if (name === "control_call") {
@@ -2332,7 +2548,7 @@ class LiveVoiceSessionController {
       });
     }
 
-    if (token !== this.sessionToken) return;
+    if (token !== this.sessionToken) return null;
 
     this.logEvent(ok ? "info" : "warn", "tool.result", {
       provider,
@@ -2345,7 +2561,7 @@ class LiveVoiceSessionController {
     useLiveVoiceStore
       .getState()
       .updateToolTranscript(toolEntryId, ok ? "done" : "error", outputJson.slice(0, 420));
-    this.persistEntries([
+    void this.persistEntries([
       {
         id: toolEntryId,
         role: "tool",
@@ -2360,6 +2576,14 @@ class LiveVoiceSessionController {
     useLiveVoiceStore.getState().setActivity("thinking", null);
 
     if (provider === "google") {
+      if (options?.deferGeminiResponse) {
+        return {
+          callId,
+          name,
+          outputJson,
+          ...(previewImage ? { previewImage } : {}),
+        };
+      }
       if (previewImage) {
         this.geminiTransport?.sendPreviewImage(previewImage.dataUrl, previewImage.caption);
         this.logEvent("info", "gemini.previewImage.sent", {
@@ -2371,20 +2595,21 @@ class LiveVoiceSessionController {
         name,
         outputJson,
       });
-    } else {
-      this.sendOpenAiEvent({
-        type: "conversation.item.create",
-        item: {
-          type: "function_call_output",
-          call_id: callId,
-          output: outputJson,
-        },
-      });
-      if (previewImage) {
-        this.pendingOpenAiPreviewImages.push(previewImage);
-      }
-      this.openAiNeedsResponseCreate = true;
+      return null;
     }
+    this.sendOpenAiEvent({
+      type: "conversation.item.create",
+      item: {
+        type: "function_call_output",
+        call_id: callId,
+        output: outputJson,
+      },
+    });
+    if (previewImage) {
+      this.pendingOpenAiPreviewImages.push(previewImage);
+    }
+    this.openAiSequencer.requestCreate("tool_output");
+    return null;
   }
 
   private startTelemetryLoop(token: number): void {
@@ -2458,15 +2683,16 @@ class LiveVoiceSessionController {
       this.unsubscribeWhistleState = null;
     }
     this.pendingEndAction = null;
-    this.openAiResponseActive = false;
-    this.openAiAudioBufferActive = false;
+    this.openAiSequencer.reset();
     this.openAiSessionSeeded = false;
     this.openAiPendingGreetPrompt = null;
     this.pendingUserTextMessages = [];
     this.openAiPendingToolCalls = 0;
-    this.openAiNeedsResponseCreate = false;
     this.pendingOpenAiPreviewImages = [];
     this.pendingThreadNotifications = [];
+    this.geminiResumptionHandle = null;
+    this.geminiResumptionReconnectAttempts = 0;
+    this.geminiReconnecting = false;
     this.subagentPollActive = false;
     this.backgroundPaused = false;
     this.subagentPollToken += 1;

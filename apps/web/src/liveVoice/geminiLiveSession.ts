@@ -3,6 +3,7 @@ import { liveVoiceAudioTelemetry, resetLiveVoiceAudioTelemetry } from "./liveVoi
 
 const GEMINI_INPUT_SAMPLE_RATE = 16_000;
 const GEMINI_OUTPUT_SAMPLE_RATE = 24_000;
+const DEFERRED_TURN_WATCHDOG_MS = 30_000;
 
 const PCM_CAPTURE_WORKLET_SOURCE = `
 class Pcm16CaptureProcessor extends AudioWorkletProcessor {
@@ -16,12 +17,23 @@ class Pcm16CaptureProcessor extends AudioWorkletProcessor {
     const input = inputs[0];
     if (!input || !input[0]) return true;
     const channel = input[0];
-    const ratio = sampleRate / this._targetRate;
-    const outLength = Math.floor(channel.length / ratio);
-    for (let i = 0; i < outLength; i++) {
-      const idx = Math.min(channel.length - 1, Math.floor(i * ratio));
-      const s = Math.max(-1, Math.min(1, channel[idx]));
-      this._buffer.push(s < 0 ? Math.round(s * 32768) : Math.round(s * 32767));
+    if (sampleRate === this._targetRate) {
+      for (let i = 0; i < channel.length; i++) {
+        const s = Math.max(-1, Math.min(1, channel[i]));
+        this._buffer.push(s < 0 ? Math.round(s * 32768) : Math.round(s * 32767));
+      }
+    } else {
+      const ratio = sampleRate / this._targetRate;
+      const outLength = Math.floor(channel.length / ratio);
+      for (let i = 0; i < outLength; i++) {
+        const pos = i * ratio;
+        const idx = Math.floor(pos);
+        const frac = pos - idx;
+        const a = channel[Math.min(channel.length - 1, idx)];
+        const b = channel[Math.min(channel.length - 1, idx + 1)];
+        const s = Math.max(-1, Math.min(1, a + (b - a) * frac));
+        this._buffer.push(s < 0 ? Math.round(s * 32768) : Math.round(s * 32767));
+      }
     }
     while (this._buffer.length >= this._chunkSamples) {
       const slice = this._buffer.splice(0, this._chunkSamples);
@@ -55,21 +67,46 @@ function base64ToInt16Array(base64: string): Int16Array {
 }
 
 function downsampleToInt16(samples: Float32Array, sourceRate: number): ArrayBuffer {
+  if (sourceRate === GEMINI_INPUT_SAMPLE_RATE) {
+    const out = new Int16Array(samples.length);
+    for (let i = 0; i < samples.length; i++) {
+      const s = Math.max(-1, Math.min(1, samples[i] ?? 0));
+      out[i] = s < 0 ? Math.round(s * 32768) : Math.round(s * 32767);
+    }
+    return out.buffer;
+  }
   const ratio = sourceRate / GEMINI_INPUT_SAMPLE_RATE;
   const outLength = Math.max(1, Math.floor(samples.length / ratio));
   const out = new Int16Array(outLength);
   for (let i = 0; i < outLength; i++) {
-    const idx = Math.min(samples.length - 1, Math.floor(i * ratio));
-    const s = Math.max(-1, Math.min(1, samples[idx] ?? 0));
+    const pos = i * ratio;
+    const idx = Math.floor(pos);
+    const frac = pos - idx;
+    const a = samples[Math.min(samples.length - 1, idx)] ?? 0;
+    const b = samples[Math.min(samples.length - 1, idx + 1)] ?? 0;
+    const s = Math.max(-1, Math.min(1, a + (b - a) * frac));
     out[i] = s < 0 ? Math.round(s * 32768) : Math.round(s * 32767);
   }
   return out.buffer;
+}
+
+function createPreferredAudioContext(sampleRate: number): AudioContext {
+  try {
+    return new AudioContext({ sampleRate });
+  } catch {
+    return new AudioContext();
+  }
 }
 
 interface GeminiFunctionCall {
   readonly id?: string;
   readonly name?: string;
   readonly args?: Record<string, unknown>;
+}
+
+interface GeminiTranscription {
+  readonly text?: string;
+  readonly finished?: boolean;
 }
 
 interface GeminiServerMessage {
@@ -88,8 +125,11 @@ interface GeminiServerMessage {
   readonly serverContent?: {
     readonly interrupted?: boolean;
     readonly turnComplete?: boolean;
-    readonly inputTranscription?: { readonly text?: string };
-    readonly outputTranscription?: { readonly text?: string };
+    readonly generationComplete?: boolean;
+    readonly interactionStatus?: string;
+    readonly interaction_status?: string;
+    readonly inputTranscription?: GeminiTranscription;
+    readonly outputTranscription?: GeminiTranscription;
     readonly modelTurn?: {
       readonly parts?: ReadonlyArray<{
         readonly thought?: boolean;
@@ -104,27 +144,55 @@ interface GeminiServerMessage {
   readonly toolCall?: {
     readonly functionCalls?: ReadonlyArray<GeminiFunctionCall>;
   };
+  readonly toolCallCancellation?: {
+    readonly ids?: ReadonlyArray<string>;
+  };
+}
+
+export interface GeminiLiveToolCall {
+  readonly id: string;
+  readonly name: string;
+  readonly args: Record<string, unknown>;
+}
+
+export interface GeminiLiveHistoryTurn {
+  readonly role: "user" | "model";
+  readonly text: string;
 }
 
 export interface GeminiLiveCallbacks {
   readonly onReady: () => void;
   readonly onError: (message: string) => void;
-  readonly onClose: () => void;
+  readonly onClose: (detail?: { readonly code: number; readonly reason: string }) => void;
   readonly onSpeakingStart: () => void;
   readonly onTurnComplete: () => void;
   readonly onUserSpeechChange: (speaking: boolean, confirmed?: boolean) => void;
   readonly onUserTranscriptDelta: (turnId: string, delta: string) => void;
   readonly onAssistantTranscriptDelta: (turnId: string, delta: string) => void;
-  readonly onToolCall: (call: {
-    readonly id: string;
-    readonly name: string;
-    readonly args: Record<string, unknown>;
+  readonly onToolCalls: (calls: ReadonlyArray<GeminiLiveToolCall>) => void;
+  readonly onToolCallCancellation?: (ids: ReadonlyArray<string>) => void;
+  readonly onSessionResumptionUpdate?: (update: {
+    readonly handle: string;
+    readonly resumable: boolean;
   }) => void;
+  readonly onGoAway?: (timeLeft: string | null) => void;
   readonly onLog?: (
     level: "info" | "warn" | "error",
     event: string,
     detail?: Record<string, unknown>,
   ) => void;
+}
+
+function readInteractionIdle(
+  serverContent: GeminiServerMessage["serverContent"] | undefined,
+): boolean | null {
+  if (!serverContent) return null;
+  const status = serverContent.interactionStatus ?? serverContent.interaction_status;
+  if (typeof status !== "string") return null;
+  const upper = status.toUpperCase();
+  if (upper === "IDLE" || upper === "REQUIRES_ACTION") return true;
+  if (upper === "IN_PROGRESS") return false;
+  return null;
 }
 
 function summarizeGeminiServerMessage(raw: Record<string, unknown>): Record<string, unknown> {
@@ -164,6 +232,10 @@ function summarizeGeminiServerMessage(raw: Record<string, unknown>): Record<stri
       scSummary.generationComplete = sc.generationComplete;
     }
     if (typeof sc.interrupted === "boolean") scSummary.interrupted = sc.interrupted;
+    const interactionStatus = sc.interactionStatus ?? sc.interaction_status;
+    if (typeof interactionStatus === "string") {
+      scSummary.interactionStatus = interactionStatus;
+    }
     if (sc.inputTranscription && typeof sc.inputTranscription === "object") {
       const text = (sc.inputTranscription as { text?: unknown }).text;
       scSummary.inputTranscriptionChars = typeof text === "string" ? text.length : 0;
@@ -193,7 +265,8 @@ function summarizeGeminiServerMessage(raw: Record<string, unknown>): Record<stri
 export class GeminiLiveTransport {
   private ws: WebSocket | null = null;
   private micStream: MediaStream | null = null;
-  private audioContext: AudioContext | null = null;
+  private captureAudioContext: AudioContext | null = null;
+  private outputAudioContext: AudioContext | null = null;
   private inputAnalyser: AnalyserNode | null = null;
   private outputAnalyser: AnalyserNode | null = null;
   private outputGain: GainNode | null = null;
@@ -209,14 +282,20 @@ export class GeminiLiveTransport {
   private readonly sessionKey = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
   private assistantTurnCounter = 0;
   private currentAssistantTurnId = `gemini-turn-${this.sessionKey}-0`;
+  private hasAssistantContentInTurn = false;
   private userTurnCounter = 0;
   private currentUserTurnId = `gemini-user-${this.sessionKey}-0`;
   private hasUserTranscriptInTurn = false;
   private sentAudioChunks = 0;
+  private sentAudioChunksSinceStreamStart = 0;
   private receivedAudioChunks = 0;
   private callbacks: GeminiLiveCallbacks | null = null;
   private ready = false;
   private micInitPromise: Promise<void> | null = null;
+  private initialHistoryTurns: ReadonlyArray<GeminiLiveHistoryTurn> = [];
+  private cancelledToolCallIds = new Set<string>();
+  private deferredTurnComplete = false;
+  private deferredTurnTimer: ReturnType<typeof setTimeout> | null = null;
 
   private async ensureMicCapture(): Promise<void> {
     if (this.closed || this.micStream) return;
@@ -225,10 +304,16 @@ export class GeminiLiveTransport {
       return;
     }
     const task = (async () => {
-      const audioCtx = this.audioContext;
-      if (!audioCtx || this.closed) return;
+      const audioCtx =
+        this.captureAudioContext ?? createPreferredAudioContext(GEMINI_INPUT_SAMPLE_RATE);
+      this.captureAudioContext = audioCtx;
+      if (audioCtx.state === "suspended") {
+        await audioCtx.resume().catch(() => undefined);
+      }
+      if (this.closed) return;
       const micStream = await navigator.mediaDevices.getUserMedia({
         audio: {
+          sampleRate: GEMINI_INPUT_SAMPLE_RATE,
           echoCancellation: true,
           noiseSuppression: true,
           autoGainControl: true,
@@ -266,25 +351,27 @@ export class GeminiLiveTransport {
     readonly setupPayloadJson: string;
     readonly muted: boolean;
     readonly speakerMuted: boolean;
+    readonly initialHistoryTurns?: ReadonlyArray<GeminiLiveHistoryTurn>;
     readonly callbacks: GeminiLiveCallbacks;
   }): Promise<void> {
     this.muted = options.muted;
     this.speakerMuted = options.speakerMuted;
     this.callbacks = options.callbacks;
+    this.initialHistoryTurns = options.initialHistoryTurns ?? [];
 
-    const audioCtx = new AudioContext();
-    this.audioContext = audioCtx;
-    if (audioCtx.state === "suspended") {
-      await audioCtx.resume().catch(() => undefined);
+    const outputCtx = createPreferredAudioContext(GEMINI_OUTPUT_SAMPLE_RATE);
+    this.outputAudioContext = outputCtx;
+    if (outputCtx.state === "suspended") {
+      await outputCtx.resume().catch(() => undefined);
     }
 
-    const outputGain = audioCtx.createGain();
+    const outputGain = outputCtx.createGain();
     outputGain.gain.value = this.speakerMuted ? 0 : 1;
-    const outputAnalyser = audioCtx.createAnalyser();
+    const outputAnalyser = outputCtx.createAnalyser();
     outputAnalyser.fftSize = 256;
     outputAnalyser.smoothingTimeConstant = 0.68;
     outputGain.connect(outputAnalyser);
-    outputAnalyser.connect(audioCtx.destination);
+    outputAnalyser.connect(outputCtx.destination);
     this.outputGain = outputGain;
     this.outputAnalyser = outputAnalyser;
 
@@ -299,8 +386,10 @@ export class GeminiLiveTransport {
     ws.addEventListener("open", () => {
       if (this.closed) return;
       options.callbacks.onLog?.("info", "gemini.ws.open", {
-        audioSampleRate: audioCtx.sampleRate,
+        captureSampleRate: this.captureAudioContext?.sampleRate ?? null,
+        outputSampleRate: outputCtx.sampleRate,
         setupBytes: options.setupPayloadJson.length,
+        initialHistoryTurns: this.initialHistoryTurns.length,
       });
       ws.send(options.setupPayloadJson);
     });
@@ -337,7 +426,7 @@ export class GeminiLiveTransport {
           event.reason || "Google Gemini Live closed before the session became ready.",
         );
       } else {
-        options.callbacks.onClose();
+        options.callbacks.onClose({ code: event.code, reason: event.reason });
       }
     });
   }
@@ -357,6 +446,7 @@ export class GeminiLiveTransport {
         return;
       }
       this.sentAudioChunks += 1;
+      this.sentAudioChunksSinceStreamStart += 1;
       if (this.sentAudioChunks === 1) {
         this.callbacks?.onLog?.("info", "gemini.audio.firstChunkSent", {
           bytes: buffer.byteLength,
@@ -410,6 +500,43 @@ export class GeminiLiveTransport {
     this.scriptProcessor = processor;
   }
 
+  private clearDeferredTurnTimer(): void {
+    if (this.deferredTurnTimer !== null) {
+      clearTimeout(this.deferredTurnTimer);
+      this.deferredTurnTimer = null;
+    }
+  }
+
+  private armDeferredTurnTimer(callbacks: GeminiLiveCallbacks): void {
+    this.clearDeferredTurnTimer();
+    this.deferredTurnTimer = setTimeout(() => {
+      this.deferredTurnTimer = null;
+      if (this.closed || !this.deferredTurnComplete) return;
+      callbacks.onLog?.("warn", "gemini.deferredTurnComplete.timeout");
+      this.finalizeAssistantTurn(callbacks);
+    }, DEFERRED_TURN_WATCHDOG_MS);
+  }
+
+  private rotateAssistantTurn(): void {
+    this.hasAssistantContentInTurn = false;
+    this.assistantTurnCounter += 1;
+    this.currentAssistantTurnId = `gemini-turn-${this.sessionKey}-${this.assistantTurnCounter}`;
+  }
+
+  private rotateUserTurn(): void {
+    if (!this.hasUserTranscriptInTurn) return;
+    this.hasUserTranscriptInTurn = false;
+    this.userTurnCounter += 1;
+    this.currentUserTurnId = `gemini-user-${this.sessionKey}-${this.userTurnCounter}`;
+  }
+
+  private finalizeAssistantTurn(callbacks: GeminiLiveCallbacks): void {
+    this.deferredTurnComplete = false;
+    this.clearDeferredTurnTimer();
+    this.rotateAssistantTurn();
+    callbacks.onTurnComplete();
+  }
+
   private handleMessage(raw: string, callbacks: GeminiLiveCallbacks): void {
     let message: GeminiServerMessage;
     try {
@@ -432,13 +559,20 @@ export class GeminiLiveTransport {
       partsForAudioOnlyCheck!.every((part) => Boolean(part.inlineData?.data) && !part.text) &&
       !message.setupComplete &&
       !message.toolCall &&
+      !message.toolCallCancellation &&
       !message.voiceActivity &&
       !message.serverContent?.interrupted &&
       !message.serverContent?.turnComplete &&
+      !message.serverContent?.interactionStatus &&
+      !message.serverContent?.interaction_status &&
       !message.serverContent?.inputTranscription &&
       !message.serverContent?.outputTranscription;
     if (!isPureAudioFrame && !isEmptyKeepalive) {
       callbacks.onLog?.("info", "gemini.ws.message", summarizeGeminiServerMessage(rawObj));
+    }
+
+    if (this.deferredTurnComplete) {
+      this.armDeferredTurnTimer(callbacks);
     }
 
     if (message.voiceActivity?.type === "ACTIVITY_START") {
@@ -448,6 +582,24 @@ export class GeminiLiveTransport {
     }
 
     if (message.setupComplete && !this.ready) {
+      // In historyConfig.initialHistoryInClientContent mode, seed prior turns and
+      // transition into live realtime input before exposing the session as ready.
+      if (this.initialHistoryTurns.length > 0 && this.ws && this.ws.readyState === WebSocket.OPEN) {
+        const turns = this.initialHistoryTurns.map((turn) => ({
+          role: turn.role,
+          parts: [{ text: turn.text }],
+        }));
+        this.ws.send(
+          JSON.stringify({
+            clientContent: {
+              turns,
+              turnComplete: true,
+            },
+          }),
+        );
+        this.ws.send(JSON.stringify({ realtimeInput: { audioStreamEnd: true } }));
+        callbacks.onLog?.("info", "gemini.seededHistory", { count: turns.length });
+      }
       this.ready = true;
       this.startTelemetryLoop();
       callbacks.onReady();
@@ -455,41 +607,68 @@ export class GeminiLiveTransport {
     }
 
     if (message.sessionResumptionUpdate?.newHandle) {
-      callbacks.onLog?.("info", "gemini.sessionResumption.updated", {
-        resumable: message.sessionResumptionUpdate.resumable === true,
+      const resumable = message.sessionResumptionUpdate.resumable === true;
+      callbacks.onLog?.("info", "gemini.sessionResumption.updated", { resumable });
+      callbacks.onSessionResumptionUpdate?.({
+        handle: message.sessionResumptionUpdate.newHandle,
+        resumable,
       });
     }
 
     if (message.goAway) {
-      callbacks.onLog?.("warn", "gemini.goAway", {
-        timeLeft: message.goAway.timeLeft ?? null,
-      });
+      const timeLeft = message.goAway.timeLeft ?? null;
+      callbacks.onLog?.("warn", "gemini.goAway", { timeLeft });
+      callbacks.onGoAway?.(timeLeft);
     }
 
-    if (message.serverContent?.interrupted) {
+    if (message.toolCallCancellation?.ids && message.toolCallCancellation.ids.length > 0) {
+      const cancelledIds = message.toolCallCancellation.ids.filter(
+        (id): id is string => typeof id === "string" && id.length > 0,
+      );
+      for (const id of cancelledIds) {
+        this.cancelledToolCallIds.add(id);
+      }
+      if (cancelledIds.length > 0) {
+        callbacks.onToolCallCancellation?.(cancelledIds);
+      }
+    }
+
+    const sc = message.serverContent;
+    const interactionIdle = readInteractionIdle(sc);
+
+    if (sc?.interrupted) {
       this.clearPlaybackQueue();
+      this.deferredTurnComplete = false;
+      this.clearDeferredTurnTimer();
+      if (this.hasAssistantContentInTurn) {
+        this.rotateAssistantTurn();
+      }
       callbacks.onTurnComplete();
     }
 
-    const inputText = message.serverContent?.inputTranscription?.text;
-    if (inputText && inputText.length > 0) {
-      this.hasUserTranscriptInTurn = true;
-      callbacks.onUserSpeechChange(true, true);
-      callbacks.onUserTranscriptDelta(this.currentUserTurnId, inputText);
-    }
-
-    const outputText = message.serverContent?.outputTranscription?.text;
-    if (outputText) {
-      if (this.hasUserTranscriptInTurn) {
-        this.hasUserTranscriptInTurn = false;
-        this.userTurnCounter += 1;
-        this.currentUserTurnId = `gemini-user-${this.sessionKey}-${this.userTurnCounter}`;
+    if (sc?.inputTranscription) {
+      const inputText = sc.inputTranscription.text;
+      if (inputText && inputText.length > 0) {
+        this.hasUserTranscriptInTurn = true;
+        callbacks.onUserSpeechChange(true, true);
+        callbacks.onUserTranscriptDelta(this.currentUserTurnId, inputText);
       }
-      callbacks.onUserSpeechChange(false, false);
-      callbacks.onAssistantTranscriptDelta(this.currentAssistantTurnId, outputText);
+      if (sc.inputTranscription.finished) {
+        this.rotateUserTurn();
+      }
     }
 
-    const parts = message.serverContent?.modelTurn?.parts;
+    if (sc?.outputTranscription) {
+      const outputText = sc.outputTranscription.text;
+      if (outputText && outputText.length > 0) {
+        this.rotateUserTurn();
+        callbacks.onUserSpeechChange(false, false);
+        this.hasAssistantContentInTurn = true;
+        callbacks.onAssistantTranscriptDelta(this.currentAssistantTurnId, outputText);
+      }
+    }
+
+    const parts = sc?.modelTurn?.parts;
     if (parts) {
       for (const part of parts) {
         if (part.thought) continue;
@@ -502,39 +681,51 @@ export class GeminiLiveTransport {
               base64Length: inline.data.length,
             });
           }
-          if (this.hasUserTranscriptInTurn) {
-            this.hasUserTranscriptInTurn = false;
-            this.userTurnCounter += 1;
-            this.currentUserTurnId = `gemini-user-${this.sessionKey}-${this.userTurnCounter}`;
-          }
+          this.rotateUserTurn();
           callbacks.onUserSpeechChange(false, false);
+          this.hasAssistantContentInTurn = true;
           callbacks.onSpeakingStart();
           this.schedulePcm24Playback(inline.data);
         }
       }
     }
 
-    if (message.serverContent?.turnComplete) {
-      this.assistantTurnCounter += 1;
-      this.currentAssistantTurnId = `gemini-turn-${this.sessionKey}-${this.assistantTurnCounter}`;
-      callbacks.onTurnComplete();
+    if (sc?.turnComplete) {
+      if (interactionIdle === false) {
+        // Gemini 4 Live background reasoning emits intermediate turnComplete frames
+        // while interactionStatus is still IN_PROGRESS; hold the turn open until IDLE.
+        this.deferredTurnComplete = true;
+        this.armDeferredTurnTimer(callbacks);
+      } else {
+        this.finalizeAssistantTurn(callbacks);
+      }
     }
 
     const calls = message.toolCall?.functionCalls;
-    if (calls) {
+    if (calls && calls.length > 0) {
+      const normalizedCalls: Array<GeminiLiveToolCall> = [];
       for (const call of calls) {
         if (!call.name) continue;
-        callbacks.onToolCall({
-          id: call.id ?? `gemini-call-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        const id = call.id ?? `gemini-call-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+        this.cancelledToolCallIds.delete(id);
+        normalizedCalls.push({
+          id,
           name: call.name,
           args: call.args ?? {},
         });
       }
+      if (normalizedCalls.length > 0) {
+        callbacks.onToolCalls(normalizedCalls);
+      }
+    }
+
+    if (interactionIdle === true && this.deferredTurnComplete) {
+      this.finalizeAssistantTurn(callbacks);
     }
   }
 
   private schedulePcm24Playback(base64Pcm: string): void {
-    const audioCtx = this.audioContext;
+    const audioCtx = this.outputAudioContext;
     const outputGain = this.outputGain;
     if (!audioCtx || !outputGain) return;
     if (audioCtx.state === "suspended") {
@@ -577,11 +768,15 @@ export class GeminiLiveTransport {
   }
 
   public getRemainingPlaybackMs(): number {
-    if (!this.audioContext || this.activeSources.size === 0) return 0;
-    return Math.max(0, Math.ceil((this.nextPlaybackTime - this.audioContext.currentTime) * 1000));
+    if (!this.outputAudioContext || this.activeSources.size === 0) return 0;
+    return Math.max(
+      0,
+      Math.ceil((this.nextPlaybackTime - this.outputAudioContext.currentTime) * 1000),
+    );
   }
 
   public setMuted(muted: boolean): void {
+    const wasMuted = this.muted;
     this.muted = muted;
     if (this.micStream) {
       for (const track of this.micStream.getAudioTracks()) {
@@ -593,6 +788,18 @@ export class GeminiLiveTransport {
           error: error instanceof Error ? error.message : String(error),
         });
       });
+    }
+    // Flush Gemini's server VAD audio buffer when muting so partial audio never bleeds across pauses.
+    if (
+      !wasMuted &&
+      muted &&
+      this.ready &&
+      this.sentAudioChunksSinceStreamStart > 0 &&
+      this.ws &&
+      this.ws.readyState === WebSocket.OPEN
+    ) {
+      this.sentAudioChunksSinceStreamStart = 0;
+      this.ws.send(JSON.stringify({ realtimeInput: { audioStreamEnd: true } }));
     }
   }
 
@@ -607,16 +814,15 @@ export class GeminiLiveTransport {
     if (this.closed || !this.ws || this.ws.readyState !== WebSocket.OPEN) return false;
     this.ws.send(
       JSON.stringify({
-        clientContent: {
-          turns: [{ role: "user", parts: [{ text }] }],
-          turnComplete: true,
+        realtimeInput: {
+          text,
         },
       }),
     );
     return true;
   }
 
-  public sendPreviewImage(dataUrl: string, caption: string): boolean {
+  public sendPreviewImage(dataUrl: string, _caption: string): boolean {
     if (this.closed || !this.ws || this.ws.readyState !== WebSocket.OPEN) return false;
     const match = /^data:([^;]+);base64,(.+)$/.exec(dataUrl);
     if (!match) return false;
@@ -624,18 +830,74 @@ export class GeminiLiveTransport {
     const data = match[2]!;
     this.ws.send(
       JSON.stringify({
-        clientContent: {
-          turns: [
-            {
-              role: "user",
-              parts: [{ text: caption }, { inlineData: { mimeType, data } }],
-            },
-          ],
-          turnComplete: false,
+        realtimeInput: {
+          video: { mimeType, data },
         },
       }),
     );
     return true;
+  }
+
+  public sendContextUpdate(systemInstruction: string): boolean {
+    if (this.closed || !this.ws || this.ws.readyState !== WebSocket.OPEN) return false;
+    this.ws.send(
+      JSON.stringify({
+        contextUpdate: {
+          systemInstruction: {
+            parts: [{ text: systemInstruction }],
+          },
+        },
+      }),
+    );
+    return true;
+  }
+
+  public isToolCallCancelled(id: string): boolean {
+    return this.cancelledToolCallIds.has(id);
+  }
+
+  public sendToolResponses(
+    responses: ReadonlyArray<{
+      readonly id: string;
+      readonly name: string;
+      readonly outputJson: string;
+    }>,
+  ): void {
+    if (this.closed || !this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+    const functionResponses: Array<{
+      readonly id: string;
+      readonly name: string;
+      readonly response: Record<string, unknown>;
+    }> = [];
+    for (const input of responses) {
+      if (this.cancelledToolCallIds.has(input.id)) {
+        this.cancelledToolCallIds.delete(input.id);
+        continue;
+      }
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(input.outputJson);
+      } catch {
+        parsed = { output: input.outputJson };
+      }
+      const responsePayload: Record<string, unknown> =
+        parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)
+          ? (parsed as Record<string, unknown>)
+          : { result: parsed };
+      functionResponses.push({
+        id: input.id,
+        name: input.name,
+        response: responsePayload,
+      });
+    }
+    if (functionResponses.length === 0) return;
+    this.ws.send(
+      JSON.stringify({
+        toolResponse: {
+          functionResponses,
+        },
+      }),
+    );
   }
 
   public sendToolResponse(input: {
@@ -643,30 +905,7 @@ export class GeminiLiveTransport {
     readonly name: string;
     readonly outputJson: string;
   }): void {
-    if (this.closed || !this.ws || this.ws.readyState !== WebSocket.OPEN) return;
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(input.outputJson);
-    } catch {
-      parsed = { output: input.outputJson };
-    }
-    const responsePayload =
-      parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)
-        ? parsed
-        : { result: parsed };
-    this.ws.send(
-      JSON.stringify({
-        toolResponse: {
-          functionResponses: [
-            {
-              id: input.id,
-              name: input.name,
-              response: responsePayload,
-            },
-          ],
-        },
-      }),
-    );
+    this.sendToolResponses([input]);
   }
 
   private startTelemetryLoop(): void {
@@ -733,6 +972,9 @@ export class GeminiLiveTransport {
   public close(): void {
     this.closed = true;
     this.ready = false;
+    this.deferredTurnComplete = false;
+    this.clearDeferredTurnTimer();
+    this.cancelledToolCallIds.clear();
     if (this.analyserFrameId !== null) {
       window.cancelAnimationFrame(this.analyserFrameId);
       this.analyserFrameId = null;
@@ -766,9 +1008,13 @@ export class GeminiLiveTransport {
       }
       this.micStream = null;
     }
-    if (this.audioContext) {
-      void this.audioContext.close().catch(() => undefined);
-      this.audioContext = null;
+    if (this.captureAudioContext) {
+      void this.captureAudioContext.close().catch(() => undefined);
+      this.captureAudioContext = null;
+    }
+    if (this.outputAudioContext) {
+      void this.outputAudioContext.close().catch(() => undefined);
+      this.outputAudioContext = null;
     }
     this.inputAnalyser = null;
     this.outputAnalyser = null;

@@ -41,7 +41,7 @@ const DEFAULT_GOOGLE_REALTIME_VOICE_MODEL: RealtimeVoiceModel = "gemini-4-live";
 export const REALTIME_VOICE_THINKING_LEVELS = ["minimal", "low", "medium", "high"] as const;
 export const RealtimeVoiceThinkingLevel = Schema.Literals(REALTIME_VOICE_THINKING_LEVELS);
 export type RealtimeVoiceThinkingLevel = typeof RealtimeVoiceThinkingLevel.Type;
-export const DEFAULT_REALTIME_VOICE_THINKING_LEVEL: RealtimeVoiceThinkingLevel = "low";
+export const DEFAULT_REALTIME_VOICE_THINKING_LEVEL: RealtimeVoiceThinkingLevel = "minimal";
 
 export const REALTIME_VOICE_THINKING_LEVEL_LABELS: Record<RealtimeVoiceThinkingLevel, string> = {
   minimal: "Minimal (fastest)",
@@ -188,6 +188,8 @@ export const RealtimeVoiceSessionRequest = Schema.Struct({
   speechRate: Schema.optionalKey(Schema.Number),
   thinkingLevel: Schema.optionalKey(RealtimeVoiceThinkingLevel),
   uiContext: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(16_000))),
+  resumptionHandle: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(2048))),
+  seedInitialHistory: Schema.optionalKey(Schema.Boolean),
 });
 export type RealtimeVoiceSessionRequest = typeof RealtimeVoiceSessionRequest.Type;
 
