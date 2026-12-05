@@ -210,6 +210,11 @@ export const make = Effect.gen(function* () {
         ...outputSchema,
         clientRequestId: requestId,
       });
+      if (sent.runId === null) {
+        return yield* new WorkflowAgentError({
+          reason: `Sending to thread ${sent.threadId} did not create a run.`,
+        });
+      }
       return { threadId: sent.threadId, turnId: sent.runId, environment };
     }
     if (input.project === undefined) {

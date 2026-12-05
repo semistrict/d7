@@ -4096,6 +4096,50 @@ const make = Effect.gen(function* () {
         requestKey: key,
         operation: "thread-send",
       });
+      if (mode === "on_next_turn") {
+        if (input.freshContext === true || input.outputSchema !== undefined) {
+          return yield* failure(
+            "invalid_request",
+            "`mode: 'on_next_turn'` cannot be combined with `freshContext` or `outputSchema`.",
+          );
+        }
+        const staged = yield* threadManagement
+          .enqueueNextTurnMessage({
+            projectId: target.thread.projectId,
+            commandId: stableCommandId({
+              scope,
+              requestKey: key,
+              operation: "thread-send",
+            }),
+            threadId: input.threadId,
+            ...(parent === undefined ? {} : { senderThreadId: parent.thread.id }),
+            ...(parent === undefined && scope.client?.senderThread !== undefined
+              ? { linkedSender: scope.client.senderThread }
+              : {}),
+            messageId,
+            text: input.message,
+            createdBy: "agent",
+            creationSource: "mcp",
+          })
+          .pipe(
+            Effect.mapError((error) =>
+              isThreadManagementError(error)
+                ? threadManagementFailure(error)
+                : failure(
+                    "orchestration_error",
+                    `Unable to queue next-turn message on thread ${input.threadId}: ${userFacingDispatchErrorMessage(error) ?? errorMessage(error)}`,
+                  ),
+            ),
+          );
+        return {
+          threadId: input.threadId,
+          link: threadLinkFor(scope, input.threadId, target.thread.title),
+          messageId: staged.nextTurnMessage.id,
+          runId: null,
+          status: "pending",
+          delivery: "on_next_turn",
+        } satisfies OrchestratorMcpThreadSendResult;
+      }
       const result = yield* threadManagement
         .sendToThread({
           projectId: target.thread.projectId,

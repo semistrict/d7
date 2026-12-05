@@ -558,7 +558,7 @@ export const OrchestratorMcpThreadSendInput = Schema.Struct({
   environmentId: OrchestratorMcpEnvironmentTarget,
   threadId: ThreadId,
   message: OrchestratorMcpPrompt,
-  mode: Schema.optional(Schema.Literals(["auto", "queue", "steer", "restart"])),
+  mode: Schema.optional(Schema.Literals(["auto", "queue", "steer", "restart", "on_next_turn"])),
   freshContext: Schema.optional(
     Schema.Boolean.annotate({
       description:
@@ -579,10 +579,10 @@ export const OrchestratorMcpThreadSendResult = Schema.Struct({
   threadId: ThreadId,
   link: Schema.optional(Schema.String),
   messageId: MessageId,
-  runId: RunId,
+  runId: Schema.NullOr(RunId),
   taskId: Schema.optional(NodeId),
-  status: OrchestrationV2RunStatus,
-  delivery: Schema.Literals(["started", "queued", "steered", "restarted"]),
+  status: Schema.Union([OrchestrationV2RunStatus, Schema.Literal("pending")]),
+  delivery: Schema.Literals(["started", "queued", "steered", "restarted", "on_next_turn"]),
 });
 export type OrchestratorMcpThreadSendResult = typeof OrchestratorMcpThreadSendResult.Type;
 

@@ -40,6 +40,7 @@ import type {
   OrchestrationV2PendingRuntimeRequestSummary,
   PlanId,
   OrchestrationV2ConversationMessage,
+  OrchestrationV2NextTurnMessage,
   OrchestrationV2ContextTransfer,
   OrchestrationV2DomainEvent,
   OrchestrationV2OlderSettledCount,
@@ -70,6 +71,7 @@ import {
   OrchestrationV2ContextHandoffJson as OrchestrationV2ContextHandoffJsonSchema,
   OrchestrationV2ContextTransferJson as OrchestrationV2ContextTransferJsonSchema,
   OrchestrationV2ConversationMessageJson as OrchestrationV2ConversationMessageJsonSchema,
+  OrchestrationV2NextTurnMessageJson as OrchestrationV2NextTurnMessageJsonSchema,
   OrchestrationV2ExecutionNodeJson as OrchestrationV2ExecutionNodeJsonSchema,
   OrchestrationV2PlanArtifact as OrchestrationV2PlanArtifactSchema,
   OrchestrationV2ProviderSessionJson as OrchestrationV2ProviderSessionJsonSchema,
@@ -409,6 +411,7 @@ export interface ProjectionRecordFilter {
   readonly turnItemRunId?: RunId;
   readonly messageIds?: ReadonlyArray<MessageId>;
   readonly messageRunIds?: ReadonlyArray<RunId>;
+  readonly nextTurnMessageStatuses?: ReadonlyArray<OrchestrationV2NextTurnMessage["status"]>;
   readonly turnItemRunIds?: ReadonlyArray<RunId | null>;
   readonly turnItemNodeIds?: ReadonlyArray<NodeId>;
   readonly runIds?: ReadonlyArray<RunId>;
@@ -756,6 +759,7 @@ export interface ProjectionStoreV2Shape {
       | "providerThreads"
       | "providerTurns"
       | "messages"
+      | "nextTurnMessages"
       | "checkpointScopes"
       | "contextHandoffs"
       | "contextTransfers"
@@ -1057,6 +1061,7 @@ export function emptyProjection(
     providerTurns: [],
     runtimeRequests: [],
     messages: [],
+    nextTurnMessages: [],
     plans: [],
     turnItems: [],
     checkpointScopes: [],
@@ -1265,6 +1270,11 @@ export function applyToProjection(
         ...base,
         contextTransfers: upsertById(base.contextTransfers, event.payload),
       };
+    case "next-turn-message.updated":
+      return {
+        ...base,
+        nextTurnMessages: upsertById(base.nextTurnMessages ?? [], event.payload),
+      };
   }
 }
 
@@ -1447,6 +1457,9 @@ const encodeContextHandoffPayload = Schema.encodeEffect(
 const encodeContextTransferPayload = Schema.encodeEffect(
   Schema.fromJsonString(OrchestrationV2ContextTransferJsonSchema),
 );
+const encodeNextTurnMessagePayload = Schema.encodeEffect(
+  Schema.fromJsonString(OrchestrationV2NextTurnMessageJsonSchema),
+);
 
 const PullRequestThread = OrchestrationV2AppThreadJsonSchema.mapFields(
   ({
@@ -1537,6 +1550,9 @@ const decodeContextHandoffPayload = Schema.decodeUnknownEffect(
 );
 const decodeContextTransferPayload = Schema.decodeUnknownEffect(
   Schema.fromJsonString(OrchestrationV2ContextTransferJsonSchema),
+);
+const decodeNextTurnMessagePayload = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(OrchestrationV2NextTurnMessageJsonSchema),
 );
 
 const isProjectionStoreThreadNotFoundError = Schema.is(ProjectionStoreThreadNotFoundError);
@@ -3468,6 +3484,40 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             `;
               break;
             }
+            case "next-turn-message.updated": {
+              const payloadJson = yield* encodeNextTurnMessagePayload(event.payload);
+              const createdAt = yield* encodePayloadTimestamp(event.payload.createdAt);
+              const updatedAt = yield* encodePayloadTimestamp(event.payload.updatedAt);
+              yield* sql`
+              INSERT INTO orchestration_v2_projection_next_turn_messages (
+                message_id,
+                thread_id,
+                status,
+                position,
+                created_at,
+                updated_at,
+                payload_json
+              )
+              VALUES (
+                ${event.payload.id},
+                ${event.payload.threadId},
+                ${event.payload.status},
+                ${event.payload.position},
+                ${createdAt},
+                ${updatedAt},
+                ${payloadJson}
+              )
+              ON CONFLICT(message_id)
+              DO UPDATE SET
+                thread_id = excluded.thread_id,
+                status = excluded.status,
+                position = excluded.position,
+                created_at = excluded.created_at,
+                updated_at = excluded.updated_at,
+                payload_json = excluded.payload_json
+            `;
+              break;
+            }
           }
 
           if (
@@ -4276,6 +4326,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           checkpointRows,
           contextHandoffRows,
           contextTransferRows,
+          nextTurnMessageRows,
         ] = yield* Effect.all([
           decodeThreadPayload(threadRow.payload_json),
           (fields !== undefined && !fields.includes("runs")) ||
@@ -4814,6 +4865,28 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                   (SELECT value FROM json_each(${cohortHandoffIds})))
             ORDER BY rowid ASC
           `,
+          (fields !== undefined && !fields.includes("nextTurnMessages")) ||
+          (window === undefined && matchesNothing(filter?.nextTurnMessageStatuses))
+            ? Effect.succeed([])
+            : window === undefined
+              ? sql<PayloadRow>`
+            SELECT payload_json
+            FROM orchestration_v2_projection_next_turn_messages
+            WHERE thread_id = ${threadId}
+              ${
+                filter?.nextTurnMessageStatuses === undefined
+                  ? sql``
+                  : sql`AND status IN (SELECT value FROM json_each(${encodeIdList(filter.nextTurnMessageStatuses)}))`
+              }
+            ORDER BY position ASC, created_at ASC, message_id ASC
+          `
+              : sql<PayloadRow>`
+            SELECT payload_json
+            FROM orchestration_v2_projection_next_turn_messages
+            WHERE thread_id = ${threadId}
+              AND status = 'pending'
+            ORDER BY position ASC, created_at ASC, message_id ASC
+          `,
         ]);
 
         const [
@@ -4831,6 +4904,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           checkpoints,
           contextHandoffs,
           contextTransfers,
+          nextTurnMessages,
         ] = yield* Effect.all([
           decodeRows(decodeRunPayload, threadId)(runRows),
           decodeRows(decodeRunAttemptPayload, threadId)(attemptRows),
@@ -4846,6 +4920,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           decodeRows(decodeCheckpointPayload, threadId)(checkpointRows),
           decodeRows(decodeContextHandoffPayload, threadId)(contextHandoffRows),
           decodeRows(decodeContextTransferPayload, threadId)(contextTransferRows),
+          decodeRows(decodeNextTurnMessagePayload, threadId)(nextTurnMessageRows),
         ]);
         const turnItems =
           promptRuns === null || (fields !== undefined && !fields.includes("turnItems"))
@@ -4903,6 +4978,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           providerTurns,
           runtimeRequests,
           messages: orderedMessages,
+          ...(window !== undefined && nextTurnMessages.length === 0 ? {} : { nextTurnMessages }),
           plans,
           turnItems,
           checkpointScopes,
@@ -5578,6 +5654,11 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             id: "context_transfer_id",
             decode: (payload) => decodeContextTransferPayload(payload),
           },
+          {
+            name: "next_turn_messages",
+            id: "message_id",
+            decode: (payload) => decodeNextTurnMessagePayload(payload),
+          },
         ];
         const pageSize = 500;
         for (const table of tables) {
@@ -5690,6 +5771,11 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               SELECT payload_json FROM orchestration_v2_projection_context_handoffs
               WHERE thread_id = ${threadId} ORDER BY rowid ASC
             `.pipe(Effect.flatMap(decodeRows(decodeContextHandoffPayload, threadId)));
+            const nextTurnMessages = yield* sql<PayloadRow>`
+              SELECT payload_json FROM orchestration_v2_projection_next_turn_messages
+              WHERE thread_id = ${threadId} AND status = 'pending'
+              ORDER BY position ASC, created_at ASC, message_id ASC
+            `.pipe(Effect.flatMap(decodeRows(decodeNextTurnMessagePayload, threadId)));
             // The fork into this thread and the transfers its handoffs came from, not the thousands of delegated results.
             const contextTransfers = yield* sql<PayloadRow>`
               SELECT payload_json FROM orchestration_v2_projection_context_transfers
@@ -5753,6 +5839,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               providerThreads,
               providerTurns,
               messages,
+              nextTurnMessages,
               checkpointScopes,
               contextHandoffs,
               contextTransfers,

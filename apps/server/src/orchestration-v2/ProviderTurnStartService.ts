@@ -13,6 +13,7 @@ import {
   type OrchestrationV2DomainEvent,
   type OrchestrationV2ContextHandoff,
   type OrchestrationV2ExecutionNode,
+  type OrchestrationV2NextTurnMessage,
   type OrchestrationV2ProviderThread,
   type OrchestrationV2Run,
   type OrchestrationV2RunAttempt,
@@ -74,6 +75,10 @@ import {
   isSlashCommandMessage,
   withInlineContext,
 } from "./ContextHandoffDelivery.ts";
+import {
+  formatPendingNextTurnMessages,
+  pendingNextTurnMessagesInOrder,
+} from "./NextTurnMessageDelivery.ts";
 import { isProviderCommand, outputInstructions } from "./runOutput.ts";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
@@ -757,6 +762,7 @@ export const layer: Layer.Layer<
           isPendingForRun(handoff, true),
       );
       const sideChatHandoff = run.freshContext === true ? undefined : carriedSideChatHandoffs[0];
+      const pendingNextTurnMessages = pendingNextTurnMessagesInOrder(projection.nextTurnMessages);
       const nativeForkTransfer = projection.contextTransfers.find(
         (transfer) =>
           transfer.type === "fork" &&
@@ -1580,7 +1586,13 @@ export const layer: Layer.Layer<
             return handoffBudget({
               tokenCap,
               modelContextWindow,
-              userText: restartNote === "" ? userText : `${restartNote}\n\n${userText}`,
+              userText: [
+                restartNote,
+                slashCommand ? "" : formatPendingNextTurnMessages(pendingNextTurnMessages),
+                userText,
+              ]
+                .filter((part) => part !== "")
+                .join("\n\n"),
               attachments: providerMessage.attachments,
               providerThread: budgetProviderThread,
               nativeContextEstimate:
@@ -2301,6 +2313,7 @@ export const layer: Layer.Layer<
         retryHandoff.attachments.length > 0 ||
         sideChatHandoff !== undefined ||
         restartNote !== "" ||
+        (!slashCommand && pendingNextTurnMessages.length > 0) ||
         noteContinuation;
       // Pending context turns the resume into a prompted turn, which needs no native resume.
       if (
@@ -2492,7 +2505,32 @@ export const layer: Layer.Layer<
           ],
         });
       });
+      const persistDeliveredNextTurnMessages = Effect.fn(
+        "ProviderTurnStartService.persistDeliveredNextTurnMessages",
+      )(function* (messages: ReadonlyArray<OrchestrationV2NextTurnMessage>) {
+        if (messages.length === 0) return;
+        const deliveredAt = yield* DateTime.now;
+        const events = yield* Effect.forEach(messages, (nextMessage) =>
+          Effect.map(idAllocator.allocate.event({ threadId: projection.thread.id }), (id) => ({
+            id,
+            type: "next-turn-message.updated" as const,
+            threadId: projection.thread.id,
+            runId: run.id,
+            providerInstanceId: run.providerInstanceId,
+            occurredAt: deliveredAt,
+            payload: {
+              ...nextMessage,
+              status: "delivered" as const,
+              deliveredByRunId: run.id,
+              deliveredAt,
+              updatedAt: deliveredAt,
+            },
+          })),
+        );
+        yield* eventSink.write({ events });
+      });
       let inlineDeliveredHandoffs: ReadonlyArray<OrchestrationV2ContextHandoff> = [];
+      let inlineDeliveredNextTurnMessages: ReadonlyArray<OrchestrationV2NextTurnMessage> = [];
       let promptDroppedOnTerminal = false;
       const inlineDeliveryLock = yield* Semaphore.make(1);
       // A turn recovered in a fresh native session delivers to that session instead.
@@ -2530,6 +2568,8 @@ export const layer: Layer.Layer<
             sideChatHandoff === undefined || compact || slashCommand
               ? ""
               : sideChatHandoff.summaryText;
+          const activeNextTurnMessages = compact || slashCommand ? [] : pendingNextTurnMessages;
+          const nextTurnContext = formatPendingNextTurnMessages(activeNextTurnMessages);
           // Record inline handoffs before startTurn so an immediate dropped terminal can restore them.
           inlineDeliveredHandoffs = [
             ...delivery.inlineHandoffs.map((handoff) =>
@@ -2539,7 +2579,8 @@ export const layer: Layer.Layer<
             ),
             ...(sideChatContext === "" || sideChatHandoff === undefined ? [] : [sideChatHandoff]),
           ];
-          const context = [delivery.context, sideChatContext, restartNote]
+          inlineDeliveredNextTurnMessages = activeNextTurnMessages;
+          const context = [delivery.context, sideChatContext, restartNote, nextTurnContext]
             .filter((part) => part !== "")
             .join("\n\n");
           const { restartContinuationOfRunId: _resumedRunId, ...promptedInput } = turnInput;
@@ -2615,6 +2656,9 @@ export const layer: Layer.Layer<
                           delivery: { nativeThreadId, status: "inline" as const, itemIds: [] },
                         }),
                       ]),
+                  ...(activeNextTurnMessages.length === 0
+                    ? []
+                    : [persistDeliveredNextTurnMessages(activeNextTurnMessages)]),
                 ],
                 (record) =>
                   record.pipe(
@@ -2799,6 +2843,13 @@ export const layer: Layer.Layer<
             Effect.sync(() => {
               promptDroppedOnTerminal = true;
               return inlineDeliveredHandoffs;
+            }),
+          ),
+        loadDroppedNextTurnMessages: () =>
+          inlineDeliveryLock.withPermits(1)(
+            Effect.sync(() => {
+              promptDroppedOnTerminal = true;
+              return inlineDeliveredNextTurnMessages;
             }),
           ),
         loadUnsettledWork: runControls.loadUnsettledWork,

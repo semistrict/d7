@@ -147,6 +147,7 @@ function shouldPublishAgentAwarenessEvent(
     case "context-handoff.updated":
     case "context-transfer.created":
     case "context-transfer.updated":
+    case "next-turn-message.updated":
       return false;
   }
 }

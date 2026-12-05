@@ -16,6 +16,7 @@ import {
   OrchestratorMcpFailure,
   OrchestrationV2DispatchCommandResult,
   ThreadId,
+  MessageId,
   RunId,
   NonNegativeInt,
   ProjectId,
@@ -77,7 +78,9 @@ const commandTool = {
   ],
 };
 const queueEntry = Schema.Struct({
-  queuedRunId: RunId,
+  queuedRunId: Schema.optional(RunId),
+  messageId: Schema.optional(MessageId),
+  delivery: Schema.optional(Schema.Literals(["queue", "on_next_turn"])),
   text: Schema.String,
   truncated: Schema.Boolean,
 });
@@ -85,7 +88,7 @@ const QUEUE_READ_ACTIONS = ["list", "read"] as const;
 const QueueTool = Tool.make("t3_queue", {
   ...commandTool,
   description:
-    "Manage a thread's queued messages. Omit `threadId` for this thread. list: send order, paged by `cursor` and `limit`. read: up to 16,000 chars of one. edit: replace its `text`; attachments stay. cancel. reorder: before `beforeRunId`, or to the end with null. promote_to_steer: send it now as steering to active `targetRunId`. Writes fail once the run is no longer queued.",
+    "Manage a thread's queued turns (`queuedRunId`) and dormant `on_next_turn` messages (`messageId`). Omit `threadId` for this thread. list: delivery order, paged by `cursor` and `limit`. read: up to 16,000 chars of one. edit: replace its `text`; attachments stay on queued turns. cancel. reorder: before `beforeRunId` (or `beforeMessageId` for `on_next_turn`), or to the end with null. promote_to_steer: send a queued turn now as steering to active `targetRunId`. Writes fail once no longer queued/pending.",
   parameters: Schema.Struct({
     action: Schema.Literals([
       ...QUEUE_READ_ACTIONS,
@@ -97,8 +100,10 @@ const QueueTool = Tool.make("t3_queue", {
     environmentId: OrchestratorMcpEnvironmentTarget,
     threadId: Schema.optional(ThreadId),
     queuedRunId: Schema.optional(RunId),
+    messageId: Schema.optional(MessageId),
     text: Schema.optional(Schema.String.check(Schema.isMaxLength(100000))),
     beforeRunId: Schema.optional(Schema.NullOr(RunId)),
+    beforeMessageId: Schema.optional(Schema.NullOr(MessageId)),
     targetRunId: Schema.optional(RunId),
     cursor: Schema.optional(NonNegativeInt),
     limit: Schema.optional(clampedPositiveInt(100)),

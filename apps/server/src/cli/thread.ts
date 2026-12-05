@@ -1082,6 +1082,11 @@ const threadSendCommand = Command.make("send", {
   thread: threadArgument,
   message: messageArgument,
   outputSchema: outputSchemaFlag,
+  onNextTurn: Flag.Boolean("on-next-turn").pipe(
+    Flag.withDescription(
+      "Hold the message dormant without starting a turn; inject it into the next turn's prompt.",
+    ),
+  ),
   wait: waitFlag,
   json: jsonFlag,
 }).pipe(
@@ -1093,6 +1098,16 @@ const threadSendCommand = Command.make("send", {
       const threadId = yield* decodeThreadId(flags.thread);
       const message = yield* readMessageArgument(flags.message);
       const output = yield* readOutputSchema(flags.outputSchema);
+      if (flags.onNextTurn && flags.wait) {
+        return yield* new ThreadUsageError({
+          detail: "`--on-next-turn` cannot be combined with `--wait`.",
+        });
+      }
+      if (flags.onNextTurn && output.outputSchema !== undefined) {
+        return yield* new ThreadUsageError({
+          detail: "`--on-next-turn` cannot be combined with `--output-schema`.",
+        });
+      }
       yield* withThreadTools(
         flags,
         Effect.fn("cli.thread.send")(function* (tools) {
@@ -1100,10 +1115,15 @@ const threadSendCommand = Command.make("send", {
           const followWakes = flags.wait ? yield* threadIsIdle(tools, threadId) : false;
           const sent = yield* tools.call(
             "t3_thread_send",
-            { threadId, message, mode: "queue", ...output },
+            {
+              threadId,
+              message,
+              mode: flags.onNextTurn ? "on_next_turn" : "queue",
+              ...output,
+            },
             OrchestratorMcpThreadSendResult,
           );
-          if (flags.wait) {
+          if (flags.wait && sent.runId !== null) {
             return yield* finishRun(tools, {
               threadId,
               runId: sent.runId,
@@ -1113,7 +1133,13 @@ const threadSendCommand = Command.make("send", {
           }
           yield* flags.json
             ? printJson(sent)
-            : Console.log(sent.delivery === "queued" ? "Queued." : "Sent.");
+            : Console.log(
+                sent.delivery === "on_next_turn"
+                  ? "Queued for next turn."
+                  : sent.delivery === "queued"
+                    ? "Queued."
+                    : "Sent.",
+              );
         }),
       );
     }).pipe(reportThreadErrors),

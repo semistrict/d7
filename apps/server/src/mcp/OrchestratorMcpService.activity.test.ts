@@ -1304,6 +1304,10 @@ it("readThread and sendToThread reach threads in other projects", async () => {
               run: { id: "run-foreign", status: "queued" },
               delivery: "started",
             } as unknown as ThreadManagementService.ThreadManagementSendResult),
+          enqueueNextTurnMessage: (input) =>
+            Effect.succeed({
+              nextTurnMessage: { id: input.messageId, status: "pending" },
+            } as unknown as ThreadManagementService.ThreadManagementEnqueueNextTurnMessageResult),
         } satisfies Partial<ThreadManagementService.ThreadManagementService["Service"]>),
         ServerSettings.layerTest(),
         Layer.mock(ProviderRegistry.ProviderRegistry)({
@@ -1345,6 +1349,28 @@ it("readThread and sendToThread reach threads in other projects", async () => {
       message: "hi",
     });
     expect(sent.threadId).toBe(foreignThreadId);
+
+    const staged = yield* service.sendToThread(makeScope(), {
+      threadId: foreignThreadId,
+      message: "remember for next turn",
+      mode: "on_next_turn",
+      clientRequestId: "stage-1",
+    });
+    expect(staged).toMatchObject({
+      threadId: foreignThreadId,
+      runId: null,
+      status: "pending",
+      delivery: "on_next_turn",
+    });
+    const invalidFresh = yield* service
+      .sendToThread(makeScope(), {
+        threadId: foreignThreadId,
+        message: "remember for next turn",
+        mode: "on_next_turn",
+        freshContext: true,
+      })
+      .pipe(Effect.flip);
+    expect(invalidFresh.code).toBe("invalid_request");
 
     parentRuns = [];
     yield* service.readThread(makeScope(), { threadId: foreignThreadId });
