@@ -1,25 +1,7 @@
-import { connect } from "cloudflare:sockets";
 import { durablePiThreadStub, orgStub, workspaceHubStub, type AppEnv } from "../env.ts";
-import { emitLog } from "../lib/observability.ts";
 import { mintSandboxBrokerToken, resolveContainerBrokerOrigin } from "../lib/sandbox-broker.ts";
 import { hubIdForUserOrg } from "../lib/sandbox-ids.ts";
 import type { CloudSession } from "../lib/session.ts";
-import {
-  WISP_CLOSE,
-  WISP_CLOSE_BLOCKED,
-  WISP_CLOSE_INVALID,
-  WISP_CLOSE_NETWORK,
-  WISP_CLOSE_NORMAL,
-  WISP_CLOSE_REFUSED,
-  WISP_CONNECT,
-  WISP_DATA,
-  WISP_SOCK_TCP,
-  decodeWispPacket,
-  encodeWispClose,
-  encodeWispContinue,
-  encodeWispData,
-  isBlockedWispTarget,
-} from "../lib/wisp-v1.ts";
 
 const DEFAULT_UNKERNEL_MIRROR_BASE =
   "https://unkernel.semistrict.com/_mirror/github/pithings/unkernel/releases/download/v0.3.0-261202-b033dc7";
@@ -31,10 +13,6 @@ const ALLOWED_DISTROS: Readonly<
   "debian.erofs": { filename: "debian.erofs", contentType: "application/octet-stream" },
   "distros.json": { filename: "distros.json", contentType: "application/json; charset=utf-8" },
 };
-
-const WISP_INITIAL_BUFFER = 128;
-const WISP_MAX_STREAMS = 64;
-const WISP_CHUNK_SIZE = 16_384;
 
 function json(data: unknown, status = 200): Response {
   return new Response(JSON.stringify(data), {
@@ -199,173 +177,9 @@ export async function handleUnkernelAssetRoutes(
   return new Response("Not Found", { status: 404 });
 }
 
-interface WispStreamState {
-  readonly streamId: number;
-  readonly socket: Socket;
-  readonly writer: WritableStreamDefaultWriter<Uint8Array>;
-  closed: boolean;
-  pendingCredit: number;
-}
-
-function handleWispUpgrade(session: CloudSession): Response {
-  const pair = new WebSocketPair();
-  const [clientSocket, serverSocket] = Object.values(pair) as [WebSocket, WebSocket];
-  serverSocket.accept();
-
-  const streams = new Map<number, WispStreamState>();
-
-  const sendBinary = (payload: Uint8Array) => {
-    if (serverSocket.readyState !== 1) return;
-    try {
-      serverSocket.send(payload);
-    } catch {
-      // socket closed
-    }
-  };
-
-  const closeStream = (streamId: number, reason: number, notifyClient: boolean) => {
-    const st = streams.get(streamId);
-    if (st && !st.closed) {
-      st.closed = true;
-      streams.delete(streamId);
-      void st.writer.close().catch(() => {});
-      void st.socket.close().catch(() => {});
-    }
-    if (notifyClient) {
-      sendBinary(encodeWispClose(streamId, reason));
-    }
-  };
-
-  const closeAll = () => {
-    for (const st of streams.values()) {
-      closeStream(st.streamId, WISP_CLOSE_NORMAL, false);
-    }
-  };
-
-  // Wisp v1 server greeting: stream 0 CONTINUE with initial per-stream packet buffer size.
-  sendBinary(encodeWispContinue(0, WISP_INITIAL_BUFFER));
-
-  serverSocket.addEventListener("message", (evt) => {
-    let raw: Uint8Array | null = null;
-    if (evt.data instanceof ArrayBuffer) {
-      raw = new Uint8Array(evt.data);
-    } else if (ArrayBuffer.isView(evt.data)) {
-      raw = new Uint8Array(evt.data.buffer, evt.data.byteOffset, evt.data.byteLength);
-    }
-    if (!raw) return;
-
-    const pkt = decodeWispPacket(raw);
-    if (!pkt) return;
-
-    if (pkt.type === WISP_CONNECT) {
-      if (pkt.streamId === 0 || streams.has(pkt.streamId)) {
-        sendBinary(encodeWispClose(pkt.streamId, WISP_CLOSE_INVALID));
-        return;
-      }
-      if (streams.size >= WISP_MAX_STREAMS) {
-        sendBinary(encodeWispClose(pkt.streamId, WISP_CLOSE_REFUSED));
-        return;
-      }
-      if (pkt.sockType !== WISP_SOCK_TCP) {
-        sendBinary(encodeWispClose(pkt.streamId, WISP_CLOSE_REFUSED));
-        return;
-      }
-      const blockedReason = isBlockedWispTarget(pkt.hostname, pkt.port);
-      if (blockedReason) {
-        emitLog("warn", "dockyard.unkernel.wisp_blocked", {
-          orgId: session.orgId,
-          userId: session.userId,
-          hostname: pkt.hostname,
-          port: pkt.port,
-          reason: blockedReason,
-        });
-        sendBinary(encodeWispClose(pkt.streamId, WISP_CLOSE_BLOCKED));
-        return;
-      }
-
-      let socket: Socket;
-      try {
-        socket = connect({ hostname: pkt.hostname, port: pkt.port });
-      } catch {
-        sendBinary(encodeWispClose(pkt.streamId, WISP_CLOSE_NETWORK));
-        return;
-      }
-
-      const writer = socket.writable.getWriter();
-      const st: WispStreamState = {
-        streamId: pkt.streamId,
-        socket,
-        writer,
-        closed: false,
-        pendingCredit: WISP_INITIAL_BUFFER,
-      };
-      streams.set(pkt.streamId, st);
-
-      void (async () => {
-        const reader = socket.readable.getReader();
-        try {
-          while (!st.closed) {
-            const { value, done } = await reader.read();
-            if (done) break;
-            if (!value || value.byteLength === 0) continue;
-            for (let off = 0; off < value.byteLength; off += WISP_CHUNK_SIZE) {
-              if (st.closed) break;
-              const slice = value.subarray(off, Math.min(value.byteLength, off + WISP_CHUNK_SIZE));
-              sendBinary(encodeWispData(pkt.streamId, slice));
-            }
-          }
-          if (!st.closed) {
-            closeStream(pkt.streamId, WISP_CLOSE_NORMAL, true);
-          }
-        } catch {
-          if (!st.closed) {
-            closeStream(pkt.streamId, WISP_CLOSE_NETWORK, true);
-          }
-        } finally {
-          reader.releaseLock();
-        }
-      })();
-      return;
-    }
-
-    if (pkt.type === WISP_DATA) {
-      const st = streams.get(pkt.streamId);
-      if (!st || st.closed) return;
-      st.pendingCredit = Math.max(0, st.pendingCredit - 1);
-      void st.writer
-        .write(pkt.data)
-        .then(() => {
-          if (st.closed) return;
-          st.pendingCredit = Math.min(WISP_INITIAL_BUFFER, st.pendingCredit + 1);
-          if (
-            st.pendingCredit <= WISP_INITIAL_BUFFER / 2 ||
-            st.pendingCredit === WISP_INITIAL_BUFFER
-          ) {
-            sendBinary(encodeWispContinue(pkt.streamId, st.pendingCredit));
-          }
-        })
-        .catch(() => {
-          closeStream(pkt.streamId, WISP_CLOSE_NETWORK, true);
-        });
-      return;
-    }
-
-    if (pkt.type === WISP_CLOSE) {
-      closeStream(pkt.streamId, pkt.reason, false);
-    }
-  });
-
-  serverSocket.addEventListener("close", closeAll);
-  serverSocket.addEventListener("error", closeAll);
-
-  return new Response(null, { status: 101, webSocket: clientSocket });
-}
-
 /**
- * Authenticated unkernel runtime endpoints:
- * - `GET /api/dockyard/unkernel/wisp` — Wisp v1 WebSocket-to-TCP proxy via `cloudflare:sockets`
- * - `POST /api/dockyard/unkernel/broker-token` — short-lived repo-scoped broker token for `gh`/`git-credential`
- * - `GET /api/dockyard/threads/:threadId/browser-sandbox/ws` — attach browser unkernel runner to `DurablePiThreadDO`
+ * Authenticated unkernel runtime endpoints (DO-hosted Wisp TCP tunnel, repo tarball bootstrap,
+ * zero-secret broker token minting, and browser-sandbox runner WebSocket).
  */
 export async function handleUnkernelApiRoutes(
   request: Request,
@@ -383,7 +197,85 @@ export async function handleUnkernelApiRoutes(
     if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") {
       return json({ error: "Expected WebSocket upgrade" }, 426);
     }
-    return handleWispUpgrade(session);
+    const threadId = url.searchParams.get("threadId")?.trim() || "";
+    const headers = new Headers(request.headers);
+    headers.set("x-dockyard-org-id", session.orgId);
+    headers.set("x-dockyard-user-id", session.userId);
+    if (threadId) {
+      headers.set("x-dockyard-thread-id", threadId);
+      const hub = workspaceHubStub(env, hubIdForUserOrg(session.orgId, session.userId));
+      const sandboxId = await hub.getThreadSandboxId(session.orgId, threadId).catch(() => null);
+      if (sandboxId && sandboxId.startsWith("dy7-pi-")) {
+        const internalReq = new Request("https://sandbox.internal/_unkernel/wisp", {
+          method: "GET",
+          headers,
+        });
+        return durablePiThreadStub(env, sandboxId).fetch(internalReq);
+      }
+    }
+    const hub = workspaceHubStub(env, hubIdForUserOrg(session.orgId, session.userId));
+    const internalReq = new Request("https://hub.internal/_unkernel/wisp", {
+      method: "GET",
+      headers,
+    });
+    return hub.fetch(internalReq);
+  }
+
+  if (pathname === "/api/dockyard/unkernel/repo-tarball" && method === "GET") {
+    if (!session) {
+      return json({ error: "Authentication required" }, 401);
+    }
+    const threadId = url.searchParams.get("threadId")?.trim() ?? "";
+    if (!threadId) {
+      return json({ error: "threadId is required" }, 400);
+    }
+    const hub = workspaceHubStub(env, hubIdForUserOrg(session.orgId, session.userId));
+    const owns = await hub.ownsThread(threadId);
+    if (!owns) {
+      return json({ error: "Thread not found or not owned by caller" }, 403);
+    }
+    const threadProject = await hub.getThreadProjectMeta(threadId).catch(() => null);
+    const repoFullName = threadProject?.repoFullName?.trim() ?? "";
+    if (!repoFullName || !/^[^/]+\/[^/]+$/.test(repoFullName)) {
+      return json({ error: "Thread is not linked to a GitHub repository." }, 404);
+    }
+    const branch = url.searchParams.get("ref")?.trim() || threadProject?.defaultBranch || "main";
+    const minted = await orgStub(env, session.orgId)
+      .mintGitToken({ repoFullName, fallbackUserId: session.userId })
+      .catch(() => null);
+
+    const reqHeaders = new Headers({
+      Accept: "application/vnd.github+json",
+      "User-Agent": "dockyard7-unkernel-bootstrap",
+    });
+    if (minted?.token) {
+      reqHeaders.set("Authorization", `Bearer ${minted.token}`);
+    }
+    const tarballUrl = `https://api.github.com/repos/${repoFullName}/tarball/${encodeURIComponent(branch)}`;
+    let ghRes = await fetch(tarballUrl, { headers: reqHeaders, redirect: "follow" });
+    if (ghRes.status === 404 && branch !== "HEAD") {
+      ghRes = await fetch(`https://api.github.com/repos/${repoFullName}/tarball`, {
+        headers: reqHeaders,
+        redirect: "follow",
+      });
+    }
+    if (!ghRes.ok || !ghRes.body) {
+      const detail = await ghRes.text().catch(() => `HTTP ${ghRes.status}`);
+      return json(
+        { error: `Failed to fetch repository tarball (${ghRes.status}): ${detail.slice(0, 300)}` },
+        502,
+      );
+    }
+    const resHeaders = new Headers({
+      "Content-Type": "application/gzip",
+      "Cache-Control": "no-store",
+      "Cross-Origin-Resource-Policy": "same-origin",
+    });
+    const contentLength = ghRes.headers.get("Content-Length");
+    if (contentLength) {
+      resHeaders.set("Content-Length", contentLength);
+    }
+    return new Response(ghRes.body, { status: 200, headers: resHeaders });
   }
 
   if (pathname === "/api/dockyard/unkernel/broker-token" && method === "POST") {

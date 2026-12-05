@@ -8,7 +8,11 @@ import {
   type EntryRecord,
   type LiveState,
 } from "@earendil-works/pi-durable";
-import { ORCHESTRATION_V2_WS_METHODS, WS_METHODS } from "@t3tools/contracts";
+import {
+  ORCHESTRATION_V2_WS_METHODS,
+  retainedTerminalHistory,
+  WS_METHODS,
+} from "@t3tools/contracts";
 import { PiHarness, ROOT_SESSION } from "agents/harness/pi";
 import { Lifecycle } from "agents/lifecycle";
 import { DurableObject } from "cloudflare:workers";
@@ -36,6 +40,7 @@ import {
 import { emitLog } from "../lib/observability.ts";
 import { mintSandboxBrokerToken } from "../lib/sandbox-broker.ts";
 import { hubIdForUserOrg } from "../lib/sandbox-ids.ts";
+import { handleWispWebSocketUpgrade } from "../lib/wisp-server.ts";
 import type {
   DaemonLaunchContext,
   SandboxPerfDiagnostics,
@@ -158,6 +163,25 @@ interface ConnectedWsClient {
   readonly threadSubReqIds: Set<number>;
   readonly vcsStatusSubReqIds: Map<number, string>;
   readonly vcsBranchSubReqIds: Map<number, string>;
+  readonly terminalAttachSubReqIds: Map<number, string>;
+  readonly terminalMetaSubReqIds: Set<number>;
+}
+
+interface BrowserTerminalSessionState {
+  readonly threadId: string;
+  readonly terminalId: string;
+  cwd: string;
+  cols: number;
+  rows: number;
+  status: "starting" | "running" | "exited" | "error";
+  pid: number | null;
+  history: string;
+  sequence: number;
+  exitCode: number | null;
+  exitSignal: number | null;
+  label: string;
+  updatedAt: string;
+  error?: string;
 }
 
 interface PendingBrowserSandboxCall {
@@ -209,7 +233,7 @@ function sendRpcSuccess(ws: WebSocket, requestId: number, value: unknown): void 
   sendWsJson(ws, {
     _tag: "Exit",
     requestId,
-    exit: { _tag: "Success", value },
+    exit: { _tag: "Success", value: value === undefined ? null : value },
   });
 }
 
@@ -256,7 +280,9 @@ export class DurablePiThreadDO extends DurableObject<AppEnv> {
   private readonly lifecycle: Lifecycle<AppEnv>;
   private readonly wsClients = new Set<ConnectedWsClient>();
   private browserSandboxRunner: AttachedBrowserSandboxRunner | null = null;
+  private readonly browserAttachWaiters: Array<(runner: AttachedBrowserSandboxRunner) => void> = [];
   private readonly pendingBrowserCalls = new Map<string, PendingBrowserSandboxCall>();
+  private readonly browserTerminals = new Map<string, BrowserTerminalSessionState>();
   private readonly syncedContainerHashes = new Map<string, string>();
   private watchAbort: AbortController | null = null;
   private watchRunning = false;
@@ -632,9 +658,29 @@ export class DurablePiThreadDO extends DurableObject<AppEnv> {
     return Boolean(this.browserSandboxRunner && this.browserSandboxRunner.ws.readyState === 1);
   }
 
+  private async waitForBrowserRunnerAttachment(
+    maxWaitMs = 15_000,
+  ): Promise<AttachedBrowserSandboxRunner | null> {
+    if (this.browserSandboxRunner && this.browserSandboxRunner.ws.readyState === 1) {
+      return this.browserSandboxRunner;
+    }
+    return new Promise<AttachedBrowserSandboxRunner | null>((resolve) => {
+      const onAttach = (runner: AttachedBrowserSandboxRunner) => {
+        clearTimeout(timer);
+        resolve(runner);
+      };
+      const timer = setTimeout(() => {
+        const idx = this.browserAttachWaiters.indexOf(onAttach);
+        if (idx >= 0) this.browserAttachWaiters.splice(idx, 1);
+        resolve(null);
+      }, maxWaitMs);
+      this.browserAttachWaiters.push(onAttach);
+    });
+  }
+
   private async waitForBrowserSandboxReady(
     runner: AttachedBrowserSandboxRunner,
-    maxWaitMs = 30_000,
+    maxWaitMs = 90_000,
   ): Promise<void> {
     if (runner.ready) return;
     let timer: ReturnType<typeof setTimeout> | null = null;
@@ -661,6 +707,192 @@ export class DurablePiThreadDO extends DurableObject<AppEnv> {
     }
   }
 
+  private buildBrowserTerminalSnapshot(term: BrowserTerminalSessionState) {
+    return {
+      threadId: term.threadId,
+      terminalId: term.terminalId,
+      cwd: term.cwd,
+      worktreePath: null,
+      status: term.status,
+      pid: term.pid,
+      history: term.history,
+      exitCode: term.exitCode,
+      exitSignal: term.exitSignal,
+      label: term.label,
+      updatedAt: term.updatedAt,
+      sequence: term.sequence,
+      cols: term.cols,
+      rows: term.rows,
+      ...(term.error ? { error: term.error } : {}),
+    };
+  }
+
+  private buildBrowserTerminalSummary(term: BrowserTerminalSessionState) {
+    return {
+      threadId: term.threadId,
+      terminalId: term.terminalId,
+      cwd: term.cwd,
+      worktreePath: null,
+      status: term.status,
+      pid: term.pid,
+      exitCode: term.exitCode,
+      exitSignal: term.exitSignal,
+      hasRunningSubprocess: false,
+      label: term.label,
+      updatedAt: term.updatedAt,
+    };
+  }
+
+  private listBrowserTerminalSummaries() {
+    return [...this.browserTerminals.values()].map((t) => this.buildBrowserTerminalSummary(t));
+  }
+
+  private broadcastBrowserTerminalEvent(terminalId: string, event: Record<string, unknown>): void {
+    for (const client of this.wsClients) {
+      if (client.ws.readyState !== 1) continue;
+      for (const [reqId, subTerminalId] of client.terminalAttachSubReqIds.entries()) {
+        if (subTerminalId === terminalId) {
+          sendRpcChunk(client.ws, reqId, [event]);
+        }
+      }
+    }
+  }
+
+  private broadcastBrowserTerminalMetadata(event: Record<string, unknown>): void {
+    for (const client of this.wsClients) {
+      if (client.ws.readyState !== 1) continue;
+      for (const reqId of client.terminalMetaSubReqIds) {
+        sendRpcChunk(client.ws, reqId, [event]);
+      }
+    }
+  }
+
+  private handleBrowserTerminalWorkerEvent(msg: Record<string, unknown>): void {
+    const terminalId = typeof msg.terminalId === "string" ? msg.terminalId : "";
+    const kind = typeof msg.kind === "string" ? msg.kind : "";
+    if (!terminalId || !kind) return;
+    const term = this.browserTerminals.get(terminalId);
+    if (!term) return;
+
+    term.sequence += 1;
+    term.updatedAt = new Date().toISOString();
+
+    if (kind === "output") {
+      const data = typeof msg.data === "string" ? msg.data : "";
+      if (!data) return;
+      term.history = retainedTerminalHistory(term.history + data, 256 * 1024);
+      this.broadcastBrowserTerminalEvent(terminalId, {
+        type: "output",
+        threadId: term.threadId,
+        terminalId: term.terminalId,
+        sequence: term.sequence,
+        data,
+      });
+      return;
+    }
+
+    if (kind === "exited") {
+      term.status = "exited";
+      term.exitCode = typeof msg.exitCode === "number" ? msg.exitCode : 0;
+      term.exitSignal = typeof msg.exitSignal === "number" ? msg.exitSignal : null;
+      this.broadcastBrowserTerminalEvent(terminalId, {
+        type: "exited",
+        threadId: term.threadId,
+        terminalId: term.terminalId,
+        sequence: term.sequence,
+        exitCode: term.exitCode,
+        exitSignal: term.exitSignal,
+      });
+      this.broadcastBrowserTerminalMetadata({
+        type: "upsert",
+        terminal: this.buildBrowserTerminalSummary(term),
+      });
+    }
+  }
+
+  private async ensureBrowserTerminal(input: {
+    readonly threadId: string;
+    readonly terminalId: string;
+    readonly cwd?: string;
+    readonly cols?: number;
+    readonly rows?: number;
+    readonly restartIfNotRunning?: boolean;
+  }): Promise<BrowserTerminalSessionState> {
+    const existing = this.browserTerminals.get(input.terminalId);
+    if (
+      existing &&
+      existing.status === "running" &&
+      this.browserSandboxRunner?.ready &&
+      this.browserSandboxRunner.ws.readyState === 1
+    ) {
+      if (
+        typeof input.cols === "number" &&
+        typeof input.rows === "number" &&
+        (existing.cols !== input.cols || existing.rows !== input.rows)
+      ) {
+        existing.cols = input.cols;
+        existing.rows = input.rows;
+        void this.callBrowserSandbox("terminal.resize", {
+          terminalId: input.terminalId,
+          cols: input.cols,
+          rows: input.rows,
+        }).catch(() => {});
+      }
+      return existing;
+    }
+    if (existing && existing.status === "exited" && !input.restartIfNotRunning) {
+      return existing;
+    }
+
+    const runner = await this.waitForBrowserRunnerAttachment(15_000);
+    if (!runner) {
+      throw new Error(
+        "No browser unkernel VM is attached to this thread (switch org sandbox backend to Browser Unkernel, Cloudflare Container, or Hotbed for interactive terminals).",
+      );
+    }
+    await this.waitForBrowserSandboxReady(runner, 90_000);
+
+    const state = this.readState();
+    const cwd = input.cwd || state.workspace_dir || DEFAULT_SCRATCH_WORKSPACE_DIR;
+    const cols = typeof input.cols === "number" && input.cols > 0 ? input.cols : 80;
+    const rows = typeof input.rows === "number" && input.rows > 0 ? input.rows : 24;
+
+    const spawned = await this.callBrowserSandbox<{
+      readonly pid: number;
+      readonly cols: number;
+      readonly rows: number;
+      readonly cwd: string;
+      readonly label?: string;
+    }>("terminal.open", {
+      terminalId: input.terminalId,
+      cwd,
+      cols,
+      rows,
+    });
+
+    const term: BrowserTerminalSessionState = {
+      threadId: input.threadId || state.thread_id || "thread",
+      terminalId: input.terminalId,
+      cwd: spawned.cwd || cwd,
+      cols: spawned.cols || cols,
+      rows: spawned.rows || rows,
+      status: "running",
+      pid: typeof spawned.pid === "number" && spawned.pid > 0 ? spawned.pid : 1,
+      history: existing?.history ?? "",
+      sequence: (existing?.sequence ?? 0) + 1,
+      exitCode: null,
+      exitSignal: null,
+      label: spawned.label || "sh",
+      updatedAt: new Date().toISOString(),
+    };
+    this.browserTerminals.set(input.terminalId, term);
+    this.broadcastBrowserTerminalMetadata({
+      type: "upsert",
+      terminal: this.buildBrowserTerminalSummary(term),
+    });
+    return term;
+  }
+
   private async callBrowserSandbox<T>(
     tool: string,
     args: Record<string, unknown>,
@@ -671,7 +903,7 @@ export class DurablePiThreadDO extends DurableObject<AppEnv> {
       throw new Error("Browser unkernel sandbox is not attached.");
     }
     if (!runner.ready) {
-      await this.waitForBrowserSandboxReady(runner, 30_000);
+      await this.waitForBrowserSandboxReady(runner, 90_000);
     }
     if (this.browserSandboxRunner !== runner || !runner.ready || runner.ws.readyState !== 1) {
       throw new Error("Browser unkernel sandbox disconnected before becoming ready.");
@@ -740,6 +972,9 @@ export class DurablePiThreadDO extends DurableObject<AppEnv> {
       attachedAt: Date.now(),
     };
     this.browserSandboxRunner = runner;
+    for (const waiter of this.browserAttachWaiters.splice(0)) {
+      waiter(runner);
+    }
 
     sendWsJson(serverSocket, {
       type: "ack",
@@ -777,6 +1012,10 @@ export class DurablePiThreadDO extends DurableObject<AppEnv> {
         sendWsJson(serverSocket, { type: "pong" });
         return;
       }
+      if (msgType === "terminal.event") {
+        this.handleBrowserTerminalWorkerEvent(msg);
+        return;
+      }
       if (msgType === "tool.result") {
         const callId = typeof msg.callId === "string" ? msg.callId : "";
         const pending = this.pendingBrowserCalls.get(callId);
@@ -798,6 +1037,21 @@ export class DurablePiThreadDO extends DurableObject<AppEnv> {
       if (this.browserSandboxRunner === runner) {
         this.browserSandboxRunner = null;
         this.rejectAllPendingBrowserCalls("Browser unkernel sandbox disconnected.");
+        for (const term of this.browserTerminals.values()) {
+          if (term.status === "running") {
+            term.status = "exited";
+            term.sequence += 1;
+            term.updatedAt = new Date().toISOString();
+            this.broadcastBrowserTerminalEvent(term.terminalId, {
+              type: "exited",
+              threadId: term.threadId,
+              terminalId: term.terminalId,
+              sequence: term.sequence,
+              exitCode: null,
+              exitSignal: null,
+            });
+          }
+        }
       }
     };
     serverSocket.addEventListener("close", onDisconnect);
@@ -2186,7 +2440,157 @@ process.stdout.write(JSON.stringify(out));
       return;
     }
     if (tag === WS_METHODS.subscribeTerminalMetadata) {
-      sendRpcChunk(client.ws, requestId, [{ terminals: [] }]);
+      client.terminalMetaSubReqIds.add(requestId);
+      sendRpcChunk(client.ws, requestId, [
+        { type: "snapshot", terminals: this.listBrowserTerminalSummaries() },
+      ]);
+      return;
+    }
+
+    if (tag === WS_METHODS.terminalOpen) {
+      const obj = (payload ?? {}) as Record<string, unknown>;
+      const terminalId =
+        typeof obj.terminalId === "string" && obj.terminalId ? obj.terminalId : "term-1";
+      const threadId =
+        typeof obj.threadId === "string" && obj.threadId
+          ? obj.threadId
+          : (this.readState().thread_id ?? "thread");
+      const term = await this.ensureBrowserTerminal({
+        threadId,
+        terminalId,
+        ...(typeof obj.cwd === "string" && obj.cwd ? { cwd: obj.cwd } : {}),
+        ...(typeof obj.cols === "number" ? { cols: obj.cols } : {}),
+        ...(typeof obj.rows === "number" ? { rows: obj.rows } : {}),
+        restartIfNotRunning: true,
+      });
+      sendRpcSuccess(client.ws, requestId, this.buildBrowserTerminalSnapshot(term));
+      return;
+    }
+
+    if (tag === WS_METHODS.terminalAttach || tag === WS_METHODS.terminalObserve) {
+      const obj = (payload ?? {}) as Record<string, unknown>;
+      const terminalId =
+        typeof obj.terminalId === "string" && obj.terminalId ? obj.terminalId : "term-1";
+      const threadId =
+        typeof obj.threadId === "string" && obj.threadId
+          ? obj.threadId
+          : (this.readState().thread_id ?? "thread");
+      client.terminalAttachSubReqIds.set(requestId, terminalId);
+      try {
+        const existing = this.browserTerminals.get(terminalId);
+        const term =
+          tag === WS_METHODS.terminalObserve && existing
+            ? existing
+            : await this.ensureBrowserTerminal({
+                threadId,
+                terminalId,
+                ...(typeof obj.cwd === "string" && obj.cwd ? { cwd: obj.cwd } : {}),
+                ...(typeof obj.cols === "number" ? { cols: obj.cols } : {}),
+                ...(typeof obj.rows === "number" ? { rows: obj.rows } : {}),
+                restartIfNotRunning: Boolean(obj.restartIfNotRunning ?? true),
+              });
+        const maxHistoryBytes =
+          typeof obj.maxHistoryBytes === "number" && obj.maxHistoryBytes >= 0
+            ? obj.maxHistoryBytes
+            : 256 * 1024;
+        const snap = this.buildBrowserTerminalSnapshot(term);
+        sendRpcChunk(client.ws, requestId, [
+          {
+            type: "snapshot",
+            snapshot: {
+              ...snap,
+              history: retainedTerminalHistory(snap.history, maxHistoryBytes),
+            },
+          },
+        ]);
+      } catch (err) {
+        client.terminalAttachSubReqIds.delete(requestId);
+        sendRpcFailure(client.ws, requestId, err instanceof Error ? err.message : String(err));
+      }
+      return;
+    }
+
+    if (tag === WS_METHODS.terminalWrite) {
+      const obj = (payload ?? {}) as Record<string, unknown>;
+      const terminalId = typeof obj.terminalId === "string" ? obj.terminalId : "";
+      const data = typeof obj.data === "string" ? obj.data : "";
+      if (terminalId && data.length > 0 && this.browserSandboxRunner?.ready) {
+        await this.callBrowserSandbox("terminal.write", {
+          terminalId,
+          data,
+          binary: Boolean(obj.binary),
+        });
+      }
+      sendRpcSuccess(client.ws, requestId, undefined);
+      return;
+    }
+
+    if (tag === WS_METHODS.terminalResize) {
+      const obj = (payload ?? {}) as Record<string, unknown>;
+      const terminalId = typeof obj.terminalId === "string" ? obj.terminalId : "";
+      const cols = typeof obj.cols === "number" ? obj.cols : 80;
+      const rows = typeof obj.rows === "number" ? obj.rows : 24;
+      const term = this.browserTerminals.get(terminalId);
+      if (term) {
+        term.cols = cols;
+        term.rows = rows;
+      }
+      if (terminalId && this.browserSandboxRunner?.ready) {
+        await this.callBrowserSandbox("terminal.resize", { terminalId, cols, rows }).catch(
+          () => {},
+        );
+      }
+      sendRpcSuccess(client.ws, requestId, undefined);
+      return;
+    }
+
+    if (tag === WS_METHODS.terminalClear) {
+      const obj = (payload ?? {}) as Record<string, unknown>;
+      const terminalId = typeof obj.terminalId === "string" ? obj.terminalId : "";
+      const term = this.browserTerminals.get(terminalId);
+      if (term) {
+        term.history = "";
+        term.sequence += 1;
+        term.updatedAt = new Date().toISOString();
+        this.broadcastBrowserTerminalEvent(terminalId, {
+          type: "cleared",
+          threadId: term.threadId,
+          terminalId: term.terminalId,
+          sequence: term.sequence,
+        });
+      }
+      sendRpcSuccess(client.ws, requestId, undefined);
+      return;
+    }
+
+    if (tag === WS_METHODS.terminalClose) {
+      const obj = (payload ?? {}) as Record<string, unknown>;
+      const terminalId = typeof obj.terminalId === "string" ? obj.terminalId : "";
+      const targets = terminalId
+        ? [this.browserTerminals.get(terminalId)].filter((t): t is BrowserTerminalSessionState =>
+            Boolean(t),
+          )
+        : [...this.browserTerminals.values()];
+      for (const term of targets) {
+        this.browserTerminals.delete(term.terminalId);
+        if (this.browserSandboxRunner?.ready) {
+          await this.callBrowserSandbox("terminal.close", { terminalId: term.terminalId }).catch(
+            () => {},
+          );
+        }
+        this.broadcastBrowserTerminalEvent(term.terminalId, {
+          type: "closed",
+          threadId: term.threadId,
+          terminalId: term.terminalId,
+          sequence: term.sequence + 1,
+        });
+        this.broadcastBrowserTerminalMetadata({
+          type: "remove",
+          threadId: term.threadId,
+          terminalId: term.terminalId,
+        });
+      }
+      sendRpcSuccess(client.ws, requestId, undefined);
       return;
     }
 
@@ -2243,6 +2647,15 @@ process.stdout.write(JSON.stringify(out));
     }
 
     if (request.headers.get("upgrade")?.toLowerCase() === "websocket") {
+      if (url.pathname === "/_unkernel/wisp") {
+        const s = this.readState();
+        const resolvedThreadId = threadId || s.thread_id || "";
+        return handleWispWebSocketUpgrade({
+          orgId: orgId ?? s.org_id ?? "",
+          userId: userId ?? s.user_id ?? "",
+          ...(resolvedThreadId ? { threadId: resolvedThreadId } : {}),
+        });
+      }
       if (url.pathname === "/_browser-sandbox/ws") {
         return this.handleBrowserSandboxWsUpgrade();
       }
@@ -2255,6 +2668,8 @@ process.stdout.write(JSON.stringify(out));
         threadSubReqIds: new Set(),
         vcsStatusSubReqIds: new Map(),
         vcsBranchSubReqIds: new Map(),
+        terminalAttachSubReqIds: new Map(),
+        terminalMetaSubReqIds: new Set(),
       };
       this.wsClients.add(client);
 
@@ -2279,6 +2694,8 @@ process.stdout.write(JSON.stringify(out));
           client.threadSubReqIds.delete(reqId);
           client.vcsStatusSubReqIds.delete(reqId);
           client.vcsBranchSubReqIds.delete(reqId);
+          client.terminalAttachSubReqIds.delete(reqId);
+          client.terminalMetaSubReqIds.delete(reqId);
           return;
         }
         if (tag === "Request") {

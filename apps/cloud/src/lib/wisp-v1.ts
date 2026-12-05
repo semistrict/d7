@@ -12,7 +12,8 @@ export const WISP_CLOSE_INVALID = 0x41;
 export const WISP_CLOSE_UNREACHABLE = 0x42;
 export const WISP_CLOSE_TIMEOUT = 0x43;
 export const WISP_CLOSE_REFUSED = 0x44;
-export const WISP_CLOSE_BLOCKED = 0x47;
+export const WISP_CLOSE_TRANSFER_TIMEOUT = 0x47;
+export const WISP_CLOSE_BLOCKED = 0x48;
 
 export type WispPacket =
   | {

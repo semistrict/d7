@@ -32,6 +32,7 @@ import { applyServerSettingsPatch } from "@t3tools/shared/serverSettings";
 import { DurableObject } from "cloudflare:workers";
 import * as Schema from "effect/Schema";
 import { runSqlMigrations, type SqlMigration } from "../db/migrate.ts";
+import { handleWispWebSocketUpgrade } from "../lib/wisp-server.ts";
 import {
   orgMemberStub,
   orgStub,
@@ -7008,6 +7009,14 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
     const url = new URL(request.url);
     const orgId = request.headers.get("x-dockyard-org-id") ?? "";
     const userId = request.headers.get("x-dockyard-user-id") ?? "";
+
+    if (
+      url.pathname === "/_unkernel/wisp" &&
+      request.headers.get("upgrade")?.toLowerCase() === "websocket"
+    ) {
+      return handleWispWebSocketUpgrade({ orgId, userId });
+    }
+
     const orgName = request.headers.get("x-dockyard-org-name") ?? "";
     const sessionId = request.headers.get("x-dockyard-session-id") ?? "";
     const sessionJson = request.headers.get("x-dockyard-session-json");

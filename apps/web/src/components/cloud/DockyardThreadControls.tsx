@@ -5,8 +5,8 @@ import { CheckIcon, CpuIcon, GitForkIcon, GlobeIcon, LockIcon, Share2Icon } from
 import { useEffect, useState } from "react";
 import {
   attachBrowserUnkernelToThread,
-  detachBrowserUnkernel,
   flushBrowserUnkernelNow,
+  scheduleDetachBrowserUnkernel,
   useBrowserUnkernelState,
 } from "~/lib/browserUnkernelManager";
 import {
@@ -41,25 +41,29 @@ export function DockyardThreadControls({
     context && isOwner && context.sandbox?.backend === "browser-unkernel",
   );
 
+  const activeOrgId = context?.activeOrg.orgId ?? null;
+
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- loads Dockyard thread sharing metadata from the cloud API when the active thread changes
   useEffect(() => {
-    if (!context) return;
+    if (!activeOrgId) return;
     let cancelled = false;
     void getDockyardThreadSharing(threadId).then((result) => {
       if (cancelled) return;
-      setSharing(result.ok ? result.data : null);
+      if (result.ok) {
+        setSharing(result.data);
+      }
     });
     return () => {
       cancelled = true;
     };
-  }, [context, threadId]);
+  }, [activeOrgId, threadId]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- synchronizes browser-side unkernel Web Worker lifecycle with the active Dockyard thread
   useEffect(() => {
     if (!wantsBrowserUnkernel) return;
     attachBrowserUnkernelToThread(threadId);
     return () => {
-      detachBrowserUnkernel();
+      scheduleDetachBrowserUnkernel(threadId);
     };
   }, [threadId, wantsBrowserUnkernel]);
 
@@ -152,8 +156,8 @@ export function DockyardThreadControls({
         onClick={() => {
           if (browserVm.phase === "ready") {
             flushBrowserUnkernelNow();
-          } else {
-            attachBrowserUnkernelToThread(threadId);
+          } else if (browserVm.phase === "error" || browserVm.phase === "unsupported") {
+            attachBrowserUnkernelToThread(threadId, { forceRestart: true });
           }
         }}
         data-dockyard-browser-unkernel={browserVm.phase}
@@ -170,7 +174,9 @@ export function DockyardThreadControls({
             ? gt`Syncing cladefs…`
             : gt`Browser VM · v${{ version: browserVm.sync?.version ?? 0 }}`
           : browserVm.phase === "booting" || browserVm.phase === "connecting"
-            ? gt`Booting VM…`
+            ? browserVm.stage === "cloning-repo"
+              ? gt`Syncing repo…`
+              : gt`Booting VM…`
             : browserVm.phase === "unsupported"
               ? gt`VM unsupported`
               : browserVm.phase === "error"

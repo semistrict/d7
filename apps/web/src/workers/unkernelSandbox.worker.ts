@@ -86,11 +86,73 @@ export type UnkernelWorkerResponse =
       readonly error: string;
     }
   | {
+      readonly type: "terminal.event";
+      readonly terminalId: string;
+      readonly kind: "output" | "exited";
+      readonly data?: string;
+      readonly exitCode?: number | null;
+      readonly exitSignal?: number | null;
+    }
+  | {
       readonly type: "flushed";
       readonly reqId?: string;
       readonly ok: boolean;
       readonly error?: string;
     };
+
+interface KernelPtyHandle {
+  readonly pid: number;
+  readonly cols: number;
+  readonly rows: number;
+  readonly output: ReadableStream<Uint8Array>;
+  write(data: Uint8Array | string): Promise<void>;
+  resize(cols: number, rows: number): void;
+  close(): Promise<void>;
+  readonly ended: Promise<
+    | { readonly type: "exit"; readonly code: number }
+    | { readonly type: "signal"; readonly signal: number; readonly coreDumped: boolean }
+    | { readonly type: "closed" }
+    | { readonly type: "lost" }
+  >;
+}
+
+interface KernelSubprocessHandle {
+  readonly pid: number;
+  readonly stdin: WritableStream<Uint8Array | string>;
+  readonly stdout: ReadableStream<Uint8Array>;
+  readonly stderr: ReadableStream<Uint8Array>;
+  close(): Promise<void>;
+  readonly ended: Promise<
+    | { readonly type: "exit"; readonly code: number }
+    | { readonly type: "signal"; readonly signal: number; readonly coreDumped: boolean }
+    | { readonly type: "closed" }
+    | { readonly type: "lost" }
+  >;
+}
+
+interface KernelWithPty extends KernelInstance {
+  spawn(
+    file: string,
+    args: readonly string[] | undefined,
+    opts: {
+      readonly pty: false;
+      readonly cwd?: string;
+      readonly env?: Record<string, string>;
+      readonly user?: string | number;
+    },
+  ): Promise<KernelSubprocessHandle>;
+  spawn(
+    file?: string,
+    args?: readonly string[],
+    opts?: {
+      readonly cwd?: string;
+      readonly cols?: number;
+      readonly rows?: number;
+      readonly env?: Record<string, string>;
+      readonly user?: string | number;
+    },
+  ): Promise<KernelPtyHandle>;
+}
 
 let kernel: KernelInstance | null = null;
 let disk: CladefsBlockDevice | null = null;
@@ -100,6 +162,7 @@ let activeWorkspaceDir = "/workspace/scratch";
 let activeRepoFullName: string | null = null;
 let cachedBrokerToken: BrokerTokenSnapshot | null = null;
 let flushTimer: ReturnType<typeof setTimeout> | null = null;
+const activePtys = new Map<string, KernelPtyHandle>();
 
 function post(msg: UnkernelWorkerResponse): void {
   // oxlint-disable-next-line unicorn/require-post-message-target-origin -- DedicatedWorkerGlobalScope.postMessage takes no targetOrigin
@@ -159,17 +222,23 @@ async function syncAndFlushDisk(): Promise<void> {
 
 async function execGuest(
   command: string,
-  options?: { readonly cwd?: string; readonly timeoutMs?: number },
+  options?: {
+    readonly cwd?: string;
+    readonly timeoutMs?: number;
+    readonly input?: Uint8Array | string;
+  },
 ): Promise<{ readonly stdout: string; readonly stderr: string; readonly exitCode: number }> {
   if (!kernel) {
     throw new Error("Browser unkernel VM is not running.");
   }
   const cwd = options?.cwd || activeWorkspaceDir;
+  const timeoutMs = options?.timeoutMs ?? 120_000;
   const fullCmd = `mkdir -p ${shellQuote(cwd)} && cd ${shellQuote(cwd)} && ${command}`;
   const res = await kernel.exec("/bin/sh", ["-lc", fullCmd], {
     user: "root",
-    timeout: 60_000,
-    signal: AbortSignal.timeout(options?.timeoutMs ?? 120_000),
+    timeout: timeoutMs,
+    signal: AbortSignal.timeout(timeoutMs),
+    ...(options?.input !== undefined ? { input: options.input } : {}),
     env: {
       HOME: "/root",
       PATH: "/run/kw/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
@@ -182,6 +251,12 @@ async function execGuest(
     stderr: res.stderr,
     exitCode: res.exitCode ?? (res.signal ? 128 + res.signal : 1),
   };
+}
+
+async function closeAllPtys(): Promise<void> {
+  const entries = [...activePtys.entries()];
+  activePtys.clear();
+  await Promise.all(entries.map(([, pty]) => pty.close().catch(() => {})));
 }
 
 async function handleToolCall(tool: string, args: Record<string, unknown>): Promise<unknown> {
@@ -482,7 +557,157 @@ async function handleToolCall(tool: string, args: Record<string, unknown>): Prom
     return res.stdout;
   }
 
+  if (tool === "terminal.open") {
+    const terminalId = String(args.terminalId ?? "term-1");
+    const cwd = typeof args.cwd === "string" && args.cwd ? args.cwd : activeWorkspaceDir;
+    const cols = typeof args.cols === "number" && args.cols > 0 ? args.cols : 80;
+    const rows = typeof args.rows === "number" && args.rows > 0 ? args.rows : 24;
+    const prev = activePtys.get(terminalId);
+    if (prev) {
+      activePtys.delete(terminalId);
+      await prev.close().catch(() => {});
+    }
+    await execGuest(`mkdir -p ${shellQuote(cwd)}`, { cwd: "/" });
+    const k = kernel as KernelWithPty;
+    const pty = await k.spawn("/bin/sh", ["-l"], {
+      cwd,
+      cols,
+      rows,
+      user: "root",
+      env: {
+        HOME: "/root",
+        TERM: "xterm-256color",
+        LANG: "C.UTF-8",
+        PATH: "/run/kw/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+        ...(activeRepoFullName ? { DOCKYARD_REPO: activeRepoFullName } : {}),
+      },
+    });
+    activePtys.set(terminalId, pty);
+
+    void (async () => {
+      const reader = pty.output.getReader();
+      const decoder = new TextDecoder("utf-8", { fatal: false });
+      try {
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          if (!value || value.byteLength === 0) continue;
+          const text = decoder.decode(value, { stream: true });
+          if (text) {
+            post({ type: "terminal.event", terminalId, kind: "output", data: text });
+          }
+        }
+        const tail = decoder.decode();
+        if (tail) {
+          post({ type: "terminal.event", terminalId, kind: "output", data: tail });
+        }
+      } catch {
+        // pty stream closed
+      } finally {
+        reader.releaseLock();
+      }
+      const end = await pty.ended.catch(() => ({ type: "lost" as const }));
+      if (activePtys.get(terminalId) === pty) {
+        activePtys.delete(terminalId);
+      }
+      if (end.type !== "closed") {
+        post({
+          type: "terminal.event",
+          terminalId,
+          kind: "exited",
+          exitCode: end.type === "exit" ? end.code : null,
+          exitSignal: end.type === "signal" ? end.signal : null,
+        });
+      }
+      scheduleCladefsFlush();
+    })();
+
+    return {
+      pid: pty.pid,
+      cols: pty.cols,
+      rows: pty.rows,
+      cwd,
+      label: "sh",
+    };
+  }
+
+  if (tool === "terminal.write") {
+    const terminalId = String(args.terminalId ?? "");
+    const data = String(args.data ?? "");
+    const pty = activePtys.get(terminalId);
+    if (!pty) {
+      throw new Error(`Terminal '${terminalId}' is not running.`);
+    }
+    if (args.binary) {
+      const bytes = new Uint8Array(data.length);
+      for (let i = 0; i < data.length; i++) {
+        bytes[i] = data.charCodeAt(i) & 0xff;
+      }
+      await pty.write(bytes);
+    } else {
+      await pty.write(data);
+    }
+    scheduleCladefsFlush();
+    return { ok: true };
+  }
+
+  if (tool === "terminal.resize") {
+    const terminalId = String(args.terminalId ?? "");
+    const cols = typeof args.cols === "number" && args.cols > 0 ? args.cols : 80;
+    const rows = typeof args.rows === "number" && args.rows > 0 ? args.rows : 24;
+    const pty = activePtys.get(terminalId);
+    if (pty) {
+      pty.resize(cols, rows);
+    }
+    return { ok: true };
+  }
+
+  if (tool === "terminal.close") {
+    const terminalId = String(args.terminalId ?? "");
+    const pty = activePtys.get(terminalId);
+    if (pty) {
+      activePtys.delete(terminalId);
+      await pty.close().catch(() => {});
+    }
+    return { ok: true };
+  }
+
   throw new Error(`Unsupported browser sandbox tool: ${tool}`);
+}
+
+async function hydrateGitMetadataInBackground(
+  repoFullName: string,
+  workspaceDir: string,
+  defaultBranch: string,
+): Promise<void> {
+  const k = kernel;
+  if (!k) return;
+  try {
+    await execGuest(
+      `if ! command -v git >/dev/null 2>&1; then apk add --no-cache git ca-certificates >/dev/null 2>&1 || true; fi`,
+      { cwd: "/", timeoutMs: 120_000 },
+    );
+    if (kernel !== k) return;
+    const hasGit = await execGuest(`test -d ${shellQuote(`${workspaceDir}/.git`)}`, { cwd: "/" });
+    if (hasGit.exitCode === 0) return;
+    const cloneUrl = `https://github.com/${repoFullName}.git`;
+    const branch = defaultBranch || "main";
+    // Non-destructively attach .git metadata without touching files already unpacked or edited.
+    await execGuest(
+      `if command -v git >/dev/null 2>&1; then ` +
+        `git init -b ${shellQuote(branch)} >/dev/null 2>&1 && ` +
+        `git remote add origin ${shellQuote(cloneUrl)} >/dev/null 2>&1 && ` +
+        `git fetch --depth 1 origin ${shellQuote(branch)} >/dev/null 2>&1 && ` +
+        `git read-tree FETCH_HEAD >/dev/null 2>&1 && ` +
+        `git update-ref HEAD FETCH_HEAD >/dev/null 2>&1 || true; fi`,
+      { cwd: workspaceDir, timeoutMs: 180_000 },
+    );
+    if (kernel === k) {
+      scheduleCladefsFlush();
+    }
+  } catch {
+    // Non-fatal: working tree files are already present via tarball bootstrap.
+  }
 }
 
 async function bootVm(req: BootWorkerRequest): Promise<void> {
@@ -498,6 +723,7 @@ async function bootVm(req: BootWorkerRequest): Promise<void> {
   }
 
   if (kernel) {
+    await closeAllPtys();
     await syncAndFlushDisk().catch(() => {});
     await kernel.stop().catch(() => {});
     kernel = null;
@@ -515,6 +741,13 @@ async function bootVm(req: BootWorkerRequest): Promise<void> {
 
   post({ type: "status", phase: "booting", stage: "loading-kernel" });
 
+  const repoBaseCellId = req.repoFullName
+    ? `repo-base:${req.repoFullName.replace(/[^a-zA-Z0-9._-]/g, "_")}:${(req.defaultBranch || "main").replace(/[^a-zA-Z0-9._-]/g, "_")}`.slice(
+        0,
+        120,
+      )
+    : null;
+
   const transport = createHttpCladefsTransport(req.origin);
   const [wasmModule, openedDisk] = await Promise.all([
     fetch(req.kernelUrl, { credentials: "same-origin" }).then(async (res) => {
@@ -526,6 +759,7 @@ async function bootVm(req: BootWorkerRequest): Promise<void> {
     CladefsBlockDevice.open({
       transport,
       cellId: req.cellId,
+      parentCellId: repoBaseCellId,
       onSyncState: (stats) => post({ type: "sync", stats }),
     }),
   ]);
@@ -590,32 +824,118 @@ async function bootVm(req: BootWorkerRequest): Promise<void> {
     { cwd: "/" },
   );
 
-  // Clone repository on first boot if configured and not yet present on the cladefs disk.
+  // Fast repo bootstrap on first boot: stream GitHub tarball through native browser
+  // DecompressionStream("gzip") straight into `tar -xf -` (zero Wasm gunzip CPU bottleneck).
+  let needsBackgroundGit = false;
+  let freshlyUnpackedRepo = false;
   if (activeRepoFullName) {
-    const hasGitDir = await execGuest(`test -d ${shellQuote(`${activeWorkspaceDir}/.git`)}`, {
-      cwd: "/",
-    });
-    if (hasGitDir.exitCode !== 0) {
+    // Recover from any interrupted legacy `.d7_unpack` staging dir inside the workspace root.
+    const recovered = await execGuest(
+      `if [ -d ${shellQuote(`${activeWorkspaceDir}/.d7_unpack`)} ]; then ` +
+        `root=$(find ${shellQuote(`${activeWorkspaceDir}/.d7_unpack`)} -mindepth 1 -maxdepth 1 -type d | head -n 1); ` +
+        `if [ -n "$root" ] && [ -z "$(ls -A -- ${shellQuote(activeWorkspaceDir)} | grep -v '^\\.d7_unpack$' | head -n 1)" ]; then ` +
+        `for entry in "$root"/* "$root"/.[!.]* "$root"/..?*; do ` +
+        `[ -e "$entry" ] || [ -L "$entry" ] || continue; ` +
+        `mv "$entry" ${shellQuote(activeWorkspaceDir)}/; ` +
+        `done; echo PROMOTED; fi; ` +
+        `rm -rf ${shellQuote(`${activeWorkspaceDir}/.d7_unpack`)}; fi`,
+      { cwd: "/", timeoutMs: 60_000 },
+    ).catch(() => null);
+    if (recovered?.stdout.includes("PROMOTED")) {
+      freshlyUnpackedRepo = true;
+    }
+
+    const hasFiles = await execGuest(
+      `[ -n "$(ls -A -- ${shellQuote(activeWorkspaceDir)} 2>/dev/null | head -n 1)" ]`,
+      { cwd: "/" },
+    );
+    if (hasFiles.exitCode !== 0) {
       post({
         type: "status",
         phase: "booting",
         stage: "cloning-repo",
         info: activeRepoFullName,
       });
-      await execGuest(
-        `if ! command -v git >/dev/null 2>&1; then apk add --no-cache git ca-certificates >/dev/null 2>&1 || true; fi`,
-        { cwd: "/", timeoutMs: 120_000 },
-      );
-      const cloneUrl = `https://github.com/${activeRepoFullName}.git`;
-      await execGuest(
-        `if command -v git >/dev/null 2>&1; then git clone --depth 1 --branch ${shellQuote(req.defaultBranch || "main")} ${shellQuote(cloneUrl)} ${shellQuote(activeWorkspaceDir)} || git clone --depth 1 ${shellQuote(cloneUrl)} ${shellQuote(activeWorkspaceDir)}; fi`,
-        { cwd: "/workspace", timeoutMs: 180_000 },
-      );
+      const tarballUrl = `${activeOrigin}/api/dockyard/unkernel/repo-tarball?threadId=${encodeURIComponent(req.threadId)}&ref=${encodeURIComponent(req.defaultBranch || "main")}`;
+      let unpackedViaTarball = false;
+      const unpackDir = "/workspace/.d7_unpack";
+      try {
+        const res = await fetch(tarballUrl, { credentials: "same-origin" });
+        if (res.ok && res.body) {
+          await execGuest(
+            `mkdir -p ${shellQuote(activeWorkspaceDir)} && rm -rf ${shellQuote(unpackDir)} && mkdir -p ${shellQuote(unpackDir)}`,
+            { cwd: "/" },
+          );
+          const k = kernel as KernelWithPty;
+          const canNativeGunzip = typeof DecompressionStream === "function";
+          const tarHasExclude =
+            (await execGuest("tar --help 2>&1 | grep -q -- --exclude", { cwd: "/" })).exitCode ===
+            0;
+          const tarArgs = [
+            canNativeGunzip ? "-xf" : "-xzf",
+            "-",
+            "-C",
+            unpackDir,
+            ...(tarHasExclude ? ["--exclude=*/.repos/*"] : []),
+          ];
+          const proc = await k.spawn("/bin/tar", tarArgs, {
+            pty: false,
+            cwd: "/",
+            user: "root",
+          });
+          // Drain stdout/stderr concurrently so kwtty backpressure never stalls stdin.
+          void proc.stdout.cancel().catch(() => {});
+          void proc.stderr.cancel().catch(() => {});
+          const stream = canNativeGunzip
+            ? res.body.pipeThrough(new DecompressionStream("gzip"))
+            : res.body;
+          await stream.pipeTo(proc.stdin);
+          const end = await proc.ended;
+          if (end.type === "exit" && end.code === 0) {
+            const moved = await execGuest(
+              `root=$(find ${shellQuote(unpackDir)} -mindepth 1 -maxdepth 1 -type d | head -n 1) && ` +
+                `if [ -n "$root" ]; then ` +
+                `for entry in "$root"/* "$root"/.[!.]* "$root"/..?*; do ` +
+                `[ -e "$entry" ] || [ -L "$entry" ] || continue; ` +
+                `mv "$entry" ${shellQuote(activeWorkspaceDir)}/; ` +
+                `done; fi && ` +
+                `rm -rf ${shellQuote(unpackDir)}`,
+              { cwd: "/", timeoutMs: 60_000 },
+            );
+            unpackedViaTarball = moved.exitCode === 0;
+          } else {
+            await execGuest(`rm -rf ${shellQuote(unpackDir)}`, { cwd: "/" }).catch(() => {});
+          }
+        }
+      } catch {
+        unpackedViaTarball = false;
+        await execGuest(`rm -rf ${shellQuote(unpackDir)}`, { cwd: "/" }).catch(() => {});
+      }
+
+      if (unpackedViaTarball) {
+        needsBackgroundGit = true;
+        freshlyUnpackedRepo = true;
+      } else {
+        // Fallback: clone directly over Wisp TCP if tarball proxy is unavailable.
+        await execGuest(
+          `if ! command -v git >/dev/null 2>&1; then apk add --no-cache git ca-certificates >/dev/null 2>&1 || true; fi`,
+          { cwd: "/", timeoutMs: 120_000 },
+        );
+        const cloneUrl = `https://github.com/${activeRepoFullName}.git`;
+        await execGuest(
+          `if command -v git >/dev/null 2>&1; then git clone --depth 1 --branch ${shellQuote(req.defaultBranch || "main")} ${shellQuote(cloneUrl)} ${shellQuote(activeWorkspaceDir)} || git clone --depth 1 ${shellQuote(cloneUrl)} ${shellQuote(activeWorkspaceDir)}; fi`,
+          { cwd: "/workspace", timeoutMs: 180_000 },
+        );
+      }
+    } else {
+      const hasGitDir = await execGuest(`test -d ${shellQuote(`${activeWorkspaceDir}/.git`)}`, {
+        cwd: "/",
+      });
+      needsBackgroundGit = hasGitDir.exitCode !== 0;
     }
   }
 
-  await syncAndFlushDisk().catch(() => {});
-
+  // Emit ready immediately; flush dirty cladefs extents asynchronously so the agent is not blocked.
   post({
     type: "status",
     phase: "ready",
@@ -623,6 +943,25 @@ async function bootVm(req: BootWorkerRequest): Promise<void> {
     cellId: req.cellId,
     workspaceDir: activeWorkspaceDir,
   });
+
+  void syncAndFlushDisk()
+    .then(async () => {
+      // Seed the org-wide repo base cladefs cell once so future threads O(1)-fork in <100ms.
+      if (freshlyUnpackedRepo && repoBaseCellId) {
+        await transport
+          .openCell({ cellId: repoBaseCellId, parentCellId: req.cellId })
+          .catch(() => {});
+      }
+    })
+    .catch(() => {});
+
+  if (needsBackgroundGit && activeRepoFullName) {
+    void hydrateGitMetadataInBackground(
+      activeRepoFullName,
+      activeWorkspaceDir,
+      req.defaultBranch || "main",
+    );
+  }
 }
 
 self.addEventListener("message", (evt: MessageEvent<UnkernelWorkerRequest>) => {
@@ -677,8 +1016,8 @@ self.addEventListener("message", (evt: MessageEvent<UnkernelWorkerRequest>) => {
       clearTimeout(flushTimer);
       flushTimer = null;
     }
-    void syncAndFlushDisk()
-      .catch(() => {})
+    void closeAllPtys()
+      .then(() => syncAndFlushDisk().catch(() => {}))
       .finally(() => {
         const k = kernel;
         kernel = null;
