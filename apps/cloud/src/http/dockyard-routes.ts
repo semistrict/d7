@@ -1209,11 +1209,29 @@ export async function handleDockyardRoutes(
     const body = (await request.json().catch(() => ({}))) as {
       threadId?: string;
       projectId?: string;
+      backend?: string;
     };
     const threadId = body.threadId?.trim();
     const projectId = body.projectId?.trim();
     if (!threadId || !projectId) {
       return json({ error: "threadId and projectId are required" }, 400);
+    }
+    const rawBackend = body.backend?.trim();
+    const backend =
+      rawBackend === "browser-unkernel" ||
+      rawBackend === "durable-pi" ||
+      rawBackend === "cloudflare" ||
+      rawBackend === "hotbed"
+        ? rawBackend
+        : undefined;
+    if (rawBackend && !backend) {
+      return json(
+        {
+          error:
+            "backend must be one of 'browser-unkernel', 'durable-pi', 'cloudflare', or 'hotbed'",
+        },
+        400,
+      );
     }
     const brokerOrigin = resolveContainerBrokerOrigin(url.origin);
     const hub = workspaceHubStub(env, hubIdForUserOrg(session.orgId, session.userId));
@@ -1223,6 +1241,7 @@ export async function handleDockyardRoutes(
       threadId,
       projectId,
       brokerOrigin,
+      ...(backend ? { backend } : {}),
     });
     return json({ ok: true, threadId, projectId, ...result }, 202);
   }
@@ -1608,16 +1627,19 @@ export async function handleDockyardRoutes(
     const org = orgStub(env, session.orgId);
 
     if (method === "GET") {
-      const existing = await org.getSharedThread(threadId);
+      const [existing, threadBackend] = await Promise.all([
+        org.getSharedThread(threadId),
+        hub.getThreadBackend(threadId).catch(() => null),
+      ]);
       if (existing) {
         if (existing.ownerUserId !== session.userId) {
           const canRead = await org.hasReadAccessToSharedThread(threadId, session.userId);
           if (!canRead) {
             return json({ error: "Forbidden" }, 403);
           }
-          return json({ ...existing, granteeUserIds: [] }, 200);
+          return json({ ...existing, granteeUserIds: [], backend: threadBackend }, 200);
         }
-        return json(existing, 200);
+        return json({ ...existing, backend: threadBackend }, 200);
       }
       const owned = await hub.ownsThread(threadId);
       if (!owned) {
@@ -1630,6 +1652,7 @@ export async function handleDockyardRoutes(
           ownerGithubLogin: session.githubLogin,
           visibility: "private",
           granteeUserIds: [],
+          backend: threadBackend,
         },
         200,
       );

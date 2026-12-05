@@ -886,7 +886,12 @@ export async function fetchSystemSnapshotManifest(input: {
 export async function loadSystemSnapshotBytes(input: {
   readonly origin: string;
   readonly manifest: CladefsSystemSnapshotManifest;
-  readonly onProgress?: (done: number, total: number, downloadedCount: number) => void;
+  readonly onProgress?: (progress: {
+    readonly done: number;
+    readonly total: number;
+    readonly downloadedCount: number;
+    readonly downloadedBytes: number;
+  }) => void;
 }): Promise<Uint8Array> {
   const base = input.origin.replace(/\/+$/, "");
   const { manifest } = input;
@@ -896,6 +901,7 @@ export async function loadSystemSnapshotBytes(input: {
   let cursor = 0;
   let completed = 0;
   let downloadedCount = 0;
+  let downloadedBytes = 0;
 
   const worker = async (): Promise<void> => {
     while (true) {
@@ -912,6 +918,7 @@ export async function loadSystemSnapshotBytes(input: {
           throw new Error(`Failed to fetch snapshot chunk ${i}/${total} (HTTP ${res.status})`);
         }
         compressed = new Uint8Array(await res.arrayBuffer());
+        downloadedBytes += compressed.byteLength;
         if (opfs) {
           void opfs.put(hash, compressed);
         }
@@ -921,8 +928,8 @@ export async function loadSystemSnapshotBytes(input: {
       const expectedLen = Math.min(manifest.chunkSize, manifest.rawBytes - offset);
       out.set(raw.subarray(0, expectedLen), offset);
       completed++;
-      if (completed % 32 === 0 || completed === total) {
-        input.onProgress?.(completed, total, downloadedCount);
+      if (completed % 24 === 0 || completed === total) {
+        input.onProgress?.({ done: completed, total, downloadedCount, downloadedBytes });
       }
     }
   };

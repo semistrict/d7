@@ -103,6 +103,13 @@ export type UnkernelWorkerStage =
   | "disk-error"
   | "boot-error";
 
+export type BrowserUnkernelBootMode = "warm-snapshot" | "cold-boot";
+export type BrowserUnkernelColdBootReason =
+  | "existing-disk"
+  | "low-memory"
+  | "no-snapshot"
+  | "restore-failed";
+
 export type UnkernelWorkerResponse =
   | {
       readonly type: "status";
@@ -112,6 +119,11 @@ export type UnkernelWorkerResponse =
       readonly cellId?: string;
       readonly workspaceDir?: string;
       readonly warmDaemonToken?: string;
+      readonly bootMode?: BrowserUnkernelBootMode;
+      readonly coldBootReason?: BrowserUnkernelColdBootReason;
+      readonly progressPct?: number;
+      readonly snapshotDownloading?: boolean;
+      readonly repoFullName?: string | null;
     }
   | {
       readonly type: "sync";
@@ -652,16 +664,28 @@ async function bootVm(req: BootWorkerRequest): Promise<void> {
   };
 
   let restoredWarmDaemonToken: string | undefined;
+  let bootMode: BrowserUnkernelBootMode = "cold-boot";
+  let coldBootReason: BrowserUnkernelColdBootReason | undefined;
   const availableMemMiB = autoMemoryMiB().mib;
-  const canTryWarmRestore =
-    dataDisk.isEmpty &&
-    warmSnapshotManifest !== null &&
-    warmSnapshotManifest.rootfsCellId === req.rootfsCellId &&
-    availableMemMiB >= warmSnapshotManifest.memoryMiB;
+  if (!dataDisk.isEmpty) {
+    coldBootReason = "existing-disk";
+  } else if (!warmSnapshotManifest || warmSnapshotManifest.rootfsCellId !== req.rootfsCellId) {
+    coldBootReason = "no-snapshot";
+  } else if (availableMemMiB < warmSnapshotManifest.memoryMiB) {
+    coldBootReason = "low-memory";
+  }
+  const canTryWarmRestore = coldBootReason === undefined && warmSnapshotManifest !== null;
 
   if (canTryWarmRestore && warmSnapshotManifest) {
     try {
-      post({ type: "status", phase: "booting", stage: "restoring-snapshot" });
+      post({
+        type: "status",
+        phase: "booting",
+        stage: "restoring-snapshot",
+        bootMode: "warm-snapshot",
+        progressPct: 0,
+        repoFullName: activeRepoFullName,
+      });
       const [, rawSnapBytes] = await Promise.all([
         dataDisk.seedFromSystemCell({
           origin: req.origin,
@@ -672,20 +696,35 @@ async function bootVm(req: BootWorkerRequest): Promise<void> {
         loadSystemSnapshotBytes({
           origin: req.origin,
           manifest: warmSnapshotManifest,
-          onProgress: (done, total, downloadedCount) => {
+          onProgress: ({ done, total, downloadedCount, downloadedBytes }) => {
             const pct = Math.round((done / Math.max(1, total)) * 100);
+            const isDownloading = downloadedCount > 0;
+            const mb = (downloadedBytes / 1_048_576).toFixed(1);
             post({
               type: "status",
               phase: "booting",
               stage: "restoring-snapshot",
-              info:
-                downloadedCount === 0
-                  ? `Restoring cached VM snapshot (${pct}%)…`
-                  : `Downloading warm VM snapshot (${pct}%)…`,
+              bootMode: "warm-snapshot",
+              progressPct: pct,
+              snapshotDownloading: isDownloading,
+              repoFullName: activeRepoFullName,
+              info: isDownloading
+                ? `Downloading warm VM snapshot (${pct}% · ${mb} MB). Cached in your browser for future threads.`
+                : `Restoring cached VM snapshot from browser storage (${pct}%)…`,
             });
           },
         }),
       ]);
+      post({
+        type: "status",
+        phase: "booting",
+        stage: "restoring-snapshot",
+        bootMode: "warm-snapshot",
+        progressPct: 100,
+        snapshotDownloading: false,
+        repoFullName: activeRepoFullName,
+        info: "Resuming pre-warmed Linux + t3-server memory snapshot…",
+      });
       const decodeSnapshotFn = (
         UnkernelWeb as unknown as { readonly decodeSnapshot?: (bytes: Uint8Array) => unknown }
       ).decodeSnapshot;
@@ -714,12 +753,16 @@ async function bootVm(req: BootWorkerRequest): Promise<void> {
         .catch(() => null);
       if (healthRes?.ok) {
         restoredWarmDaemonToken = warmSnapshotManifest.daemonToken;
+        bootMode = "warm-snapshot";
+      } else {
+        coldBootReason = "restore-failed";
       }
     } catch (err) {
       console.warn(
         "[browser-unkernel] warm snapshot restore failed; falling back to cold boot:",
         err,
       );
+      coldBootReason = "restore-failed";
       if (kernel) {
         await kernel.stop().catch(() => {});
         kernel = null;
@@ -735,16 +778,31 @@ async function bootVm(req: BootWorkerRequest): Promise<void> {
   }
 
   if (!kernel) {
+    bootMode = "cold-boot";
     // Seed empty per-thread cladefs data cells from the bundled ext4 `kwdata` template.
     if (dataDisk.isEmpty) {
       const bundled = bundledBoot(wasmModule);
       if (bundled.datadisk) {
-        post({ type: "status", phase: "booting", stage: "init-disk" });
+        post({
+          type: "status",
+          phase: "booting",
+          stage: "init-disk",
+          bootMode,
+          ...(coldBootReason ? { coldBootReason } : {}),
+          repoFullName: activeRepoFullName,
+        });
         await dataDisk.seedFromKwsparse(bundled.datadisk);
       }
     }
 
-    post({ type: "status", phase: "booting", stage: "booting-linux" });
+    post({
+      type: "status",
+      phase: "booting",
+      stage: "booting-linux",
+      bootMode,
+      ...(coldBootReason ? { coldBootReason } : {}),
+      repoFullName: activeRepoFullName,
+    });
 
     kernel = (await createKernel({
       worker: false,
@@ -759,7 +817,14 @@ async function bootVm(req: BootWorkerRequest): Promise<void> {
       memoryMiB: Math.min(availableMemMiB, 1536),
       onProgress: (p) => {
         if (p.stage === "start") {
-          post({ type: "status", phase: "booting", stage: "starting-init" });
+          post({
+            type: "status",
+            phase: "booting",
+            stage: "starting-init",
+            bootMode,
+            ...(coldBootReason ? { coldBootReason } : {}),
+            repoFullName: activeRepoFullName,
+          });
         }
       },
       onDiskError,
@@ -827,7 +892,31 @@ async function bootVm(req: BootWorkerRequest): Promise<void> {
           const stream = canNativeGunzip
             ? res.body.pipeThrough(new DecompressionStream("gzip"))
             : res.body;
-          await stream.pipeTo(proc.stdin);
+          let extractedBytes = 0;
+          let lastProgressAt = 0;
+          const progressStream = stream.pipeThrough(
+            new TransformStream<Uint8Array, Uint8Array>({
+              transform(chunk, controller) {
+                extractedBytes += chunk.byteLength;
+                const now = Date.now();
+                if (now - lastProgressAt >= 400) {
+                  lastProgressAt = now;
+                  const mb = (extractedBytes / 1_048_576).toFixed(1);
+                  post({
+                    type: "status",
+                    phase: "booting",
+                    stage: "cloning-repo",
+                    bootMode,
+                    ...(coldBootReason ? { coldBootReason } : {}),
+                    repoFullName: activeRepoFullName,
+                    info: `Extracting ${activeRepoFullName} into browser VM disk (${mb} MB unpacked)…`,
+                  });
+                }
+                controller.enqueue(chunk);
+              },
+            }),
+          );
+          await progressStream.pipeTo(proc.stdin);
           const end = await proc.ended;
           if (end.type === "exit" && end.code === 0) {
             const moved = await execShell(
@@ -874,6 +963,9 @@ async function bootVm(req: BootWorkerRequest): Promise<void> {
     stage: "starting-server",
     cellId: req.cellId,
     workspaceDir: activeWorkspaceDir,
+    bootMode,
+    ...(coldBootReason ? { coldBootReason } : {}),
+    repoFullName: activeRepoFullName,
     ...(restoredWarmDaemonToken ? { warmDaemonToken: restoredWarmDaemonToken } : {}),
   });
 

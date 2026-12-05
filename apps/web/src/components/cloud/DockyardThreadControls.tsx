@@ -15,14 +15,17 @@ import {
   hasDockyardOrgPermission,
   prewarmDockyardDraftThread,
   updateDockyardThreadSharing,
+  type DockyardOrgSandboxBackend,
   type DockyardThreadSharing,
 } from "~/lib/dockyardApi";
+import { useDraftRuntime } from "~/lib/dockyardRuntimeStore";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
 import { Spinner } from "../ui/spinner";
 import { toastManager } from "../ui/toast";
 import { useDockyardContext } from "./DockyardOrgSwitcher";
+import { DockyardRuntimeIcon, useDockyardRuntimeLabel } from "./DockyardRuntimePicker";
 
 export function DockyardThreadControls({
   environmentId,
@@ -41,14 +44,17 @@ export function DockyardThreadControls({
   const [sharing, setSharing] = useState<DockyardThreadSharing | null>(null);
   const [busy, setBusy] = useState(false);
   const effectiveSharing = isServerThread ? sharing : null;
+  const draftRuntime = useDraftRuntime(threadId, context?.sandbox?.backend);
+  const threadRuntime: DockyardOrgSandboxBackend = isServerThread
+    ? (effectiveSharing?.backend ?? context?.sandbox?.backend ?? "durable-pi")
+    : draftRuntime;
+  const threadRuntimeLabel = useDockyardRuntimeLabel(threadRuntime);
   const browserVm = useBrowserUnkernelState(threadId);
   const isOwner = Boolean(
     context &&
     (!isServerThread || (effectiveSharing && effectiveSharing.ownerUserId === context.user.userId)),
   );
-  const wantsBrowserUnkernel = Boolean(
-    context && isOwner && context.sandbox?.backend === "browser-unkernel",
-  );
+  const wantsBrowserUnkernel = Boolean(context && isOwner && threadRuntime === "browser-unkernel");
 
   const activeOrgId = context?.activeOrg.orgId ?? null;
 
@@ -74,7 +80,11 @@ export function DockyardThreadControls({
     if (!isServerThread && projectId) {
       // Register the draft thread before opening the runner WebSocket so the browser VM starts
       // booting `unkernel` + `t3-server` while the user composes their first prompt.
-      void prewarmDockyardDraftThread({ threadId, projectId }).finally(() => {
+      void prewarmDockyardDraftThread({
+        threadId,
+        projectId,
+        backend: "browser-unkernel",
+      }).finally(() => {
         if (!cancelled) {
           attachBrowserUnkernelToThread(threadId);
         }
@@ -166,7 +176,7 @@ export function DockyardThreadControls({
     );
   }
 
-  const browserVmBadge =
+  const runtimeHeaderIndicator =
     wantsBrowserUnkernel && browserVm.phase !== "idle" ? (
       <Button
         size="xs"
@@ -184,6 +194,7 @@ export function DockyardThreadControls({
           }
         }}
         data-dockyard-browser-unkernel={browserVm.phase}
+        data-dockyard-thread-runtime={threadRuntime}
       >
         {browserVm.phase === "booting" ||
         browserVm.phase === "connecting" ||
@@ -199,26 +210,42 @@ export function DockyardThreadControls({
           : browserVm.phase === "booting" || browserVm.phase === "connecting"
             ? browserVm.stage === "cloning-repo"
               ? gt`Syncing repo…`
-              : browserVm.stage === "starting-server"
-                ? gt`Starting t3-server…`
-                : gt`Booting VM…`
+              : browserVm.stage === "restoring-snapshot"
+                ? browserVm.progressPct !== null
+                  ? browserVm.snapshotDownloading
+                    ? gt`Downloading VM (${{ pct: browserVm.progressPct }}%)…`
+                    : gt`Restoring VM (${{ pct: browserVm.progressPct }}%)…`
+                  : gt`Restoring VM…`
+                : browserVm.stage === "starting-server"
+                  ? gt`Starting t3-server…`
+                  : gt`Booting VM…`
             : browserVm.phase === "unsupported"
               ? gt`VM unsupported`
               : browserVm.phase === "error"
                 ? gt`VM error`
                 : gt`Browser VM`}
       </Button>
+    ) : isServerThread ? (
+      <Badge
+        variant="outline"
+        size="sm"
+        title={gt`Thread runtime: ${{ runtime: threadRuntimeLabel }}`}
+        data-dockyard-thread-runtime={threadRuntime}
+      >
+        <DockyardRuntimeIcon backend={threadRuntime} className="size-3" />
+        {threadRuntimeLabel}
+      </Badge>
     ) : null;
 
   if (!isServerThread || !effectiveSharing || !canShareThread) {
-    return browserVmBadge ? (
-      <div className="flex shrink-0 items-center gap-1.5">{browserVmBadge}</div>
+    return runtimeHeaderIndicator ? (
+      <div className="flex shrink-0 items-center gap-1.5">{runtimeHeaderIndicator}</div>
     ) : null;
   }
 
   return (
     <div className="flex shrink-0 items-center gap-1.5" data-dockyard-thread-share="true">
-      {browserVmBadge}
+      {runtimeHeaderIndicator}
       <Menu>
         <MenuTrigger
           render={

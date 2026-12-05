@@ -123,6 +123,7 @@ export interface DockyardThreadSharing {
   readonly ownerGithubLogin: string;
   readonly visibility: "private" | "org" | "members";
   readonly granteeUserIds: ReadonlyArray<string>;
+  readonly backend?: DockyardOrgSandboxBackend | null;
 }
 
 export type DockyardApiResult<T> =
@@ -531,15 +532,6 @@ export async function refreshDockyardContextNow(): Promise<DockyardContext | nul
   return refreshDockyardContext();
 }
 
-export function updateDockyardOrgSandbox(input: {
-  readonly backend: DockyardOrgSandboxBackend;
-}): Promise<DockyardApiResult<{ readonly sandbox: DockyardOrgSandboxConfig }>> {
-  return fetchJson("/api/dockyard/orgs/sandbox", {
-    method: "PUT",
-    body: JSON.stringify(input),
-  });
-}
-
 export function forkDockyardThread(
   threadId: string,
 ): Promise<DockyardApiResult<{ readonly threadId: string }>> {
@@ -551,8 +543,13 @@ export function forkDockyardThread(
 export function prewarmDockyardDraftThread(input: {
   readonly threadId: string;
   readonly projectId: string;
+  readonly backend?: DockyardOrgSandboxBackend;
 }): Promise<
-  DockyardApiResult<{ readonly sandboxId: string; readonly alreadyRegistered: boolean }>
+  DockyardApiResult<{
+    readonly sandboxId: string;
+    readonly alreadyRegistered: boolean;
+    readonly backend?: DockyardOrgSandboxBackend;
+  }>
 > {
   return fetchJson("/api/dockyard/threads/prewarm", {
     method: "POST",

@@ -3,6 +3,8 @@ import { useSyncExternalStore } from "react";
 import { m } from "~/i18n/messages";
 import type { CladefsSyncStats } from "./cladefsBlockDevice";
 import type {
+  BrowserUnkernelBootMode,
+  BrowserUnkernelColdBootReason,
   UnkernelWorkerRequest,
   UnkernelWorkerResponse,
   UnkernelWorkerStage,
@@ -26,7 +28,10 @@ function formatWorkerStageDetail(stage: UnkernelWorkerStage, info?: string): str
     case "configuring-git":
       return m(msg("Configuring git & zero-secret gh…"));
     case "cloning-repo":
-      return m(msg("Cloning repository into cladefs…"));
+      if (info && info.includes(" ")) return info;
+      return info
+        ? m(msg("Unpacking repository into browser VM…")) + ` (${info})`
+        : m(msg("Cloning repository into cladefs…"));
     case "starting-server":
       return m(msg("Starting t3-server inside browser VM…"));
     case "ready":
@@ -55,6 +60,14 @@ export interface BrowserUnkernelState {
   readonly detail: string;
   readonly cellId: string | null;
   readonly sync: CladefsSyncStats | null;
+  readonly bootStartedAt: number | null;
+  readonly stageStartedAt: number | null;
+  readonly syncStartedAt: number | null;
+  readonly bootMode: BrowserUnkernelBootMode | null;
+  readonly coldBootReason: BrowserUnkernelColdBootReason | null;
+  readonly progressPct: number | null;
+  readonly snapshotDownloading: boolean;
+  readonly repoFullName: string | null;
 }
 
 const IDLE_STATE: BrowserUnkernelState = {
@@ -64,6 +77,14 @@ const IDLE_STATE: BrowserUnkernelState = {
   detail: "",
   cellId: null,
   sync: null,
+  bootStartedAt: null,
+  stageStartedAt: null,
+  syncStartedAt: null,
+  bootMode: null,
+  coldBootReason: null,
+  progressPct: null,
+  snapshotDownloading: false,
+  repoFullName: null,
 };
 
 let currentState: BrowserUnkernelState = IDLE_STATE;
@@ -86,7 +107,32 @@ function notify(): void {
 }
 
 function setState(patch: Partial<BrowserUnkernelState>): void {
-  currentState = { ...currentState, ...patch };
+  const now = Date.now();
+  const nextStage = patch.stage !== undefined ? patch.stage : currentState.stage;
+  const nextPhase = patch.phase !== undefined ? patch.phase : currentState.phase;
+  const nextSync = patch.sync !== undefined ? patch.sync : currentState.sync;
+  const stageChanged = nextStage !== currentState.stage;
+  const enteringBoot =
+    (nextPhase === "connecting" || nextPhase === "booting") && currentState.bootStartedAt === null;
+  const leavingBoot =
+    nextPhase !== "connecting" && nextPhase !== "booting" && currentState.bootStartedAt !== null;
+  const syncStartedAt = nextSync?.state === "syncing" ? (currentState.syncStartedAt ?? now) : null;
+  currentState = {
+    ...currentState,
+    ...patch,
+    bootStartedAt: leavingBoot
+      ? null
+      : enteringBoot
+        ? now
+        : (patch.bootStartedAt ?? currentState.bootStartedAt),
+    stageStartedAt:
+      nextStage === null || nextStage === "ready"
+        ? null
+        : stageChanged
+          ? now
+          : (patch.stageStartedAt ?? currentState.stageStartedAt),
+    syncStartedAt,
+  };
   notify();
 }
 
@@ -131,7 +177,7 @@ function clearTimers(): void {
   }
 }
 
-function detachBrowserUnkernel(): void {
+export function detachBrowserUnkernel(): void {
   clearTimers();
   activeThreadId = null;
   activeRunnerId = null;
@@ -276,6 +322,11 @@ export function attachBrowserUnkernelToThread(
         stage: effectiveStage,
         detail: formatWorkerStageDetail(effectiveStage, data.info),
         ...(data.cellId ? { cellId: data.cellId } : {}),
+        ...(data.bootMode ? { bootMode: data.bootMode } : {}),
+        ...(data.coldBootReason ? { coldBootReason: data.coldBootReason } : {}),
+        progressPct: data.progressPct ?? null,
+        snapshotDownloading: data.snapshotDownloading ?? false,
+        ...(data.repoFullName !== undefined ? { repoFullName: data.repoFullName } : {}),
       });
       if (data.phase === "ready") {
         workerReady = true;

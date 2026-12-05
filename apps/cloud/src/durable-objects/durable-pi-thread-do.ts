@@ -2760,6 +2760,7 @@ process.stdout.write(JSON.stringify(out));
     readonly cachedKeybindingsJson?: string | null;
     readonly skipProjectBootstrap?: boolean;
     readonly prewarmedOnly?: boolean;
+    readonly backend?: string | null;
     readonly brokerOrigin: string;
     readonly brokerToken: string;
   }): Promise<{ readonly ready: boolean; readonly restoredFrom: string | null }> {

@@ -7,6 +7,7 @@ import {
   orgRegistryStub,
   orgStub,
   type AppEnv,
+  type OrgSandboxBackendKind,
   type SandboxBackendKind,
   type SandboxVmExports,
 } from "../env.ts";
@@ -499,7 +500,10 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
     }
   }
 
-  private async configureBackendForOrg(orgId: string | null | undefined): Promise<void> {
+  private async configureBackendForOrg(
+    orgId: string | null | undefined,
+    preferredBackend?: OrgSandboxBackendKind | null,
+  ): Promise<void> {
     const state = this.readState();
     const trimmed = orgId?.trim() || state.org_id?.trim() || "";
     if (trimmed && state.org_id !== trimmed) {
@@ -513,21 +517,45 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
       }
       return;
     }
+    const hasCommittedRuntimeData = Boolean(
+      state.snapshot_id ||
+      state.t3_backup_json ||
+      state.hotbed_session_id ||
+      state.hotbed_workspace_id,
+    );
+    const desiredOverride =
+      preferredBackend && preferredBackend !== "durable-pi" && !hasCommittedRuntimeData
+        ? preferredBackend
+        : null;
+    if (desiredOverride && state.backend_kind !== desiredOverride) {
+      this.resolvedOrgBackendFor = null;
+    }
     if (this.resolvedOrgBackendFor === trimmed) return;
     const resolved = await resolveOrgSandboxBackend(this.env, trimmed).catch(() => null);
-    if (resolved?.backend === "hotbed" && resolved.hotbedConfig) {
+    const effectiveDesired =
+      desiredOverride ??
+      (state.backend_kind as OrgSandboxBackendKind | null) ??
+      resolved?.backend ??
+      null;
+
+    if (effectiveDesired === "hotbed" && resolved?.hotbedConfig) {
       this.resolvedOrgBackendFor = trimmed;
       this.backendKind = "hotbed";
       this.hotbed = new HotbedClient(resolved.hotbedConfig);
+      if (state.backend_kind !== "hotbed") {
+        this.updateState({ backendKind: "hotbed" });
+      }
       return;
     }
-    // Preserve Hotbed for existing Hotbed-backed threads even after an org changes its default
-    // new-thread backend (e.g. to browser-unkernel or durable-pi) so existing threads never cold-boot
-    // onto an unrelated Cloudflare Container.
-    const existingHotbedThread = Boolean(
-      state.backend_kind === "hotbed" || state.hotbed_session_id || state.hotbed_workspace_id,
+    // Preserve Hotbed for existing or explicitly requested Hotbed-backed threads even when
+    // the org default is set to another runtime.
+    const wantsHotbed = Boolean(
+      effectiveDesired === "hotbed" ||
+      state.backend_kind === "hotbed" ||
+      state.hotbed_session_id ||
+      state.hotbed_workspace_id,
     );
-    if (existingHotbedThread) {
+    if (wantsHotbed) {
       const [stored, orgRec] = await Promise.all([
         orgStub(this.env, trimmed)
           .getSandboxConfig()
@@ -547,25 +575,28 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
           project: stored?.hotbedProject?.trim() || "dockyard7",
           ...(stored?.hotbedArch?.trim() ? { arch: stored.hotbedArch.trim() } : {}),
         });
+        if (state.backend_kind !== "hotbed") {
+          this.updateState({ backendKind: "hotbed" });
+        }
         return;
       }
       if (isHotbedSystemOrg(this.env, { orgId: trimmed, slug: orgRec?.slug ?? null })) {
         this.resolvedOrgBackendFor = trimmed;
         this.backendKind = "hotbed";
         this.hotbed = new HotbedClient(resolveHotbedConfig(this.env));
+        if (state.backend_kind !== "hotbed") {
+          this.updateState({ backendKind: "hotbed" });
+        }
         return;
       }
     }
-    if (resolved) {
+    if (resolved || desiredOverride) {
       this.resolvedOrgBackendFor = trimmed;
     }
     const existingCloudflareThread = Boolean(
       state.backend_kind === "cloudflare" && (state.snapshot_id || state.t3_backup_json),
     );
-    if (
-      (resolved?.backend === "browser-unkernel" && !existingCloudflareThread) ||
-      state.backend_kind === "browser-unkernel"
-    ) {
+    if (effectiveDesired === "browser-unkernel" && !existingCloudflareThread) {
       this.backendKind = "browser-unkernel";
       this.hotbed = null;
       if (state.backend_kind !== "browser-unkernel") {
@@ -577,6 +608,9 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
       this.backendKind = "cloudflare";
       this.hotbed = null;
       this.ensureCloudflareHelpers();
+      if (desiredOverride === "cloudflare" && state.backend_kind !== "cloudflare") {
+        this.updateState({ backendKind: "cloudflare" });
+      }
     }
   }
 
@@ -4005,11 +4039,12 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
     readonly cachedKeybindingsJson?: string | null;
     readonly skipProjectBootstrap?: boolean;
     readonly prewarmedOnly?: boolean;
+    readonly backend?: OrgSandboxBackendKind | null;
     readonly brokerOrigin: string;
     readonly brokerToken: string;
   }): Promise<{ readonly ready: boolean; readonly restoredFrom: string | null }> {
     this.destroyed = false;
-    await this.configureBackendForOrg(input.orgId);
+    await this.configureBackendForOrg(input.orgId, input.backend);
     const prev = this.readState();
     const savedSnapMeta = prev.snapshot_id ? parseHotbedSnapshotKey(prev.snapshot_image) : null;
     const baseSnapMeta = input.baseSnapshotId

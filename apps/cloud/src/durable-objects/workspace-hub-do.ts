@@ -41,6 +41,7 @@ import {
   threadComputeStub,
   workspaceHubStub,
   type AppEnv,
+  type OrgSandboxBackendKind,
 } from "../env.ts";
 import {
   createHubPendingAttachmentId,
@@ -245,6 +246,10 @@ const MIGRATIONS: ReadonlyArray<SqlMigration> = [
       )`,
     ],
   },
+  {
+    id: "009_thread_registry_backend_kind",
+    statements: [`ALTER TABLE thread_registry ADD COLUMN backend_kind TEXT`],
+  },
 ];
 
 const MAX_PENDING_PART_BYTES = 16 * 1024 * 1024;
@@ -391,6 +396,7 @@ type ThreadRegistryRow = {
   readonly parent_thread_id: string | null;
   readonly root_thread_id: string | null;
   readonly prewarmed_only: number;
+  readonly backend_kind?: string | null;
   readonly archived_at: number | null;
   readonly search_text: string | null;
   readonly usage_json: string | null;
@@ -2062,29 +2068,60 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
     userId: string,
     threadId: string,
     modelSelection?: unknown,
+    preferredBackend?: OrgSandboxBackendKind | null,
   ): Promise<string> {
-    const resolved = await resolveOrgSandboxBackend(this.env, orgId).catch(() => null);
-    const effectiveBackend = resolved?.backend ?? resolveDefaultNewOrgBackendKind(this.env);
+    const resolved = preferredBackend
+      ? null
+      : await resolveOrgSandboxBackend(this.env, orgId).catch(() => null);
+    const effectiveBackend =
+      preferredBackend ?? resolved?.backend ?? resolveDefaultNewOrgBackendKind(this.env);
     // Browser Unkernel runs full headless `t3 serve` (including native Pi, Claude, Codex, OpenCode,
     // and Antigravity) inside `SandboxVmDO`, so all new threads use `vmIdForThread`.
     if (effectiveBackend === "browser-unkernel") {
       return vmIdForThread(orgId, userId, threadId);
     }
-    const selObj =
-      modelSelection && typeof modelSelection === "object"
-        ? (modelSelection as Record<string, unknown>)
-        : null;
-    const selProvider =
-      extractStringField(selObj, "instanceId") ??
-      extractStringField(selObj, "provider") ??
-      extractStringField(selObj, "providerInstanceId");
-    if (selProvider === "pi" && this.env.DURABLE_PI_THREAD_DO) {
-      return vmIdForDurablePiThread(orgId, userId, threadId);
-    }
     if (effectiveBackend === "durable-pi" && this.env.DURABLE_PI_THREAD_DO) {
       return vmIdForDurablePiThread(orgId, userId, threadId);
     }
+    if (!preferredBackend) {
+      const selObj =
+        modelSelection && typeof modelSelection === "object"
+          ? (modelSelection as Record<string, unknown>)
+          : null;
+      const selProvider =
+        extractStringField(selObj, "instanceId") ??
+        extractStringField(selObj, "provider") ??
+        extractStringField(selObj, "providerInstanceId");
+      if (selProvider === "pi" && this.env.DURABLE_PI_THREAD_DO) {
+        return vmIdForDurablePiThread(orgId, userId, threadId);
+      }
+    }
     return vmIdForThread(orgId, userId, threadId);
+  }
+
+  async getThreadBackend(threadId: string): Promise<OrgSandboxBackendKind | null> {
+    const row = this.getThreadRow(threadId);
+    if (!row || row.deleted_at !== null) return null;
+    const stored = row.backend_kind;
+    if (
+      stored === "browser-unkernel" ||
+      stored === "durable-pi" ||
+      stored === "cloudflare" ||
+      stored === "hotbed"
+    ) {
+      return stored;
+    }
+    if (isDurablePiSandboxId(row.sandbox_id)) {
+      return "durable-pi";
+    }
+    const meta = this.readMeta();
+    if (meta.owner_org_id) {
+      const resolved = await resolveOrgSandboxBackend(this.env, meta.owner_org_id).catch(
+        () => null,
+      );
+      return resolved?.backend ?? resolveDefaultNewOrgBackendKind(this.env);
+    }
+    return null;
   }
 
   async getEnvironmentId(): Promise<string> {
@@ -2235,33 +2272,74 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
     readonly threadId: string;
     readonly projectId: string;
     readonly brokerOrigin: string;
-  }): Promise<{ readonly sandboxId: string; readonly alreadyRegistered: boolean }> {
+    readonly backend?: OrgSandboxBackendKind | null;
+  }): Promise<{
+    readonly sandboxId: string;
+    readonly alreadyRegistered: boolean;
+    readonly backend: OrgSandboxBackendKind;
+  }> {
     const existing = this.getThreadRow(input.threadId);
-    const sandboxId =
+    const resolvedOrg = input.backend
+      ? null
+      : await resolveOrgSandboxBackend(this.env, input.orgId).catch(() => null);
+    const effectiveBackend: OrgSandboxBackendKind =
+      input.backend ??
+      (existing?.backend_kind as OrgSandboxBackendKind | null | undefined) ??
+      resolvedOrg?.backend ??
+      resolveDefaultNewOrgBackendKind(this.env);
+    let sandboxId =
       existing?.sandbox_id ??
-      (await this.resolveSandboxIdForNewThread(input.orgId, input.userId, input.threadId));
+      (await this.resolveSandboxIdForNewThread(
+        input.orgId,
+        input.userId,
+        input.threadId,
+        undefined,
+        effectiveBackend,
+      ));
     const now = Date.now();
     if (!existing) {
       this.ctx.storage.sql.exec(
-        `INSERT INTO thread_registry (thread_id, project_id, sandbox_id, prewarmed_only, created_at, updated_at)
-         VALUES (?, ?, ?, 1, ?, ?)`,
+        `INSERT INTO thread_registry (thread_id, project_id, sandbox_id, prewarmed_only, backend_kind, created_at, updated_at)
+         VALUES (?, ?, ?, 1, ?, ?, ?)`,
         input.threadId,
         input.projectId,
         sandboxId,
+        effectiveBackend,
         now,
         now,
       );
-    } else if (
-      existing.prewarmed_only === 1 &&
-      existing.deleted_at === null &&
-      existing.project_id !== input.projectId
-    ) {
-      this.ctx.storage.sql.exec(
-        `UPDATE thread_registry SET project_id = ?, updated_at = ? WHERE thread_id = ?`,
-        input.projectId,
-        now,
+    } else if (existing.prewarmed_only === 1 && existing.deleted_at === null) {
+      const desiredSandboxId = await this.resolveSandboxIdForNewThread(
+        input.orgId,
+        input.userId,
         input.threadId,
+        undefined,
+        effectiveBackend,
       );
+      if (desiredSandboxId !== existing.sandbox_id) {
+        const oldSandboxId = existing.sandbox_id;
+        sandboxId = desiredSandboxId;
+        this.ctx.storage.sql.exec(
+          `UPDATE thread_registry SET project_id = ?, sandbox_id = ?, backend_kind = ?, updated_at = ? WHERE thread_id = ?`,
+          input.projectId,
+          sandboxId,
+          effectiveBackend,
+          now,
+          input.threadId,
+        );
+        this.purgeSandboxIfUnused(oldSandboxId);
+      } else if (
+        existing.project_id !== input.projectId ||
+        existing.backend_kind !== effectiveBackend
+      ) {
+        this.ctx.storage.sql.exec(
+          `UPDATE thread_registry SET project_id = ?, backend_kind = ?, updated_at = ? WHERE thread_id = ?`,
+          input.projectId,
+          effectiveBackend,
+          now,
+          input.threadId,
+        );
+      }
     }
 
     this.ctx.waitUntil(
@@ -2273,6 +2351,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
         sandboxId,
         brokerOrigin: input.brokerOrigin,
         prewarmedOnly: existing ? existing.prewarmed_only === 1 : true,
+        backend: effectiveBackend,
       }).catch((err) => {
         console.warn(
           `[WorkspaceHubDO] prewarmDraftThread(${input.threadId}) failed:`,
@@ -2281,7 +2360,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
       }),
     );
 
-    return { sandboxId, alreadyRegistered: existing !== null };
+    return { sandboxId, alreadyRegistered: existing !== null, backend: effectiveBackend };
   }
 
   private async ensureThreadSandboxReady(input: {
@@ -2292,6 +2371,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
     readonly sandboxId: string;
     readonly brokerOrigin: string;
     readonly prewarmedOnly: boolean;
+    readonly backend?: OrgSandboxBackendKind | null;
     readonly forkSnapshot?: {
       readonly snapshotId: string;
       readonly snapshotImage: string;
@@ -2325,6 +2405,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
     readonly sandboxId: string;
     readonly brokerOrigin: string;
     readonly prewarmedOnly: boolean;
+    readonly backend?: OrgSandboxBackendKind | null;
     readonly forkSnapshot?: {
       readonly snapshotId: string;
       readonly snapshotImage: string;
@@ -2337,10 +2418,16 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
       : null;
 
     const isDurablePi = isDurablePiSandboxId(input.sandboxId);
-    const orgBackend = isDurablePi
-      ? null
-      : await resolveOrgSandboxBackend(this.env, input.orgId).catch(() => null);
-    const backendKind = orgBackend?.backend ?? "cloudflare";
+    const threadRow = this.getThreadRow(input.threadId);
+    const explicitBackend =
+      input.backend ??
+      (threadRow?.backend_kind as OrgSandboxBackendKind | null | undefined) ??
+      null;
+    const orgBackend =
+      isDurablePi || explicitBackend
+        ? null
+        : await resolveOrgSandboxBackend(this.env, input.orgId).catch(() => null);
+    const backendKind = explicitBackend ?? orgBackend?.backend ?? "cloudflare";
     const projectBaseMatchesBackend =
       !isDurablePi &&
       Boolean(
@@ -2409,6 +2496,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
       cachedKeybindingsJson: meta.keybindings_json,
       skipProjectBootstrap: Boolean(input.forkSnapshot),
       prewarmedOnly: input.prewarmedOnly,
+      ...(explicitBackend ? { backend: explicitBackend } : {}),
       brokerOrigin: input.brokerOrigin,
       brokerToken,
     });
@@ -6910,8 +6998,13 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
       }
       const now = Date.now();
       // If a draft thread was prewarmed on a VM sandbox before the user picked Pi (Durable) (or vice versa),
-      // swap it cleanly to the matching compute DO and release the unused prewarmed sandbox.
-      if (existingRow?.prewarmed_only === 1 && !target.coLocateSandboxId) {
+      // swap it cleanly to the matching compute DO and release the unused prewarmed sandbox — unless the user
+      // explicitly picked a backend for this draft via the composer runtime selector.
+      if (
+        existingRow?.prewarmed_only === 1 &&
+        !target.coLocateSandboxId &&
+        !existingRow.backend_kind
+      ) {
         const desiredSandboxId = await this.resolveSandboxIdForNewThread(
           client.orgId,
           client.userId,
