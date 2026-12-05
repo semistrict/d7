@@ -368,7 +368,7 @@ describe("Dockyard 7 Bouncer authentication, organizations & RBAC", () => {
   it("enforces RBAC permission helpers and generates DNS-safe pairwise labels/slugs", () => {
     expect(
       hasDockyardPermission(
-        { role: "viewer", roles: ["viewer"], permissions: ["threads:read"], isAdmin: false },
+        { role: "viewer", roles: ["viewer"], permissions: ["threads:read"] },
         "projects:manage",
       ),
     ).toBe(false);
@@ -378,7 +378,6 @@ describe("Dockyard 7 Bouncer authentication, organizations & RBAC", () => {
           role: "developer",
           roles: ["developer"],
           permissions: ["projects:manage", "threads:read"],
-          isAdmin: false,
         },
         "projects:manage",
       ),
@@ -388,9 +387,11 @@ describe("Dockyard 7 Bouncer authentication, organizations & RBAC", () => {
         role: "org-owner",
         roles: ["org-owner"],
         permissions: ["org:manage"],
-        isAdmin: false,
       }),
     ).toBe(true);
+    expect(
+      hasDockyardPermission({ role: "member", roles: ["member"], permissions: [] }, "org:manage"),
+    ).toBe(false);
 
     expect(formatPairwiseUserLabel("usr_9f8e7d6c5b4a3210")).toBe("usr_9f8e7d6c");
   });

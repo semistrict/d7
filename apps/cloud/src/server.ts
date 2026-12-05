@@ -256,7 +256,6 @@ export default {
                 role: switched.user.role,
                 roles: switched.user.roles,
                 permissions: switched.user.permissions,
-                isAdmin: switched.user.isAdmin,
                 sessionMethod: "browser-session-cookie",
               };
               const sealed = await sealSessionCookie(
@@ -323,7 +322,6 @@ export default {
                   role: switched.user.role,
                   roles: switched.user.roles,
                   permissions: switched.user.permissions,
-                  isAdmin: switched.user.isAdmin,
                 };
               }
             }

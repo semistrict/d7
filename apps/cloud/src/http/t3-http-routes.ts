@@ -849,7 +849,6 @@ async function handleT3HttpRoutesInner(
         role: memberAccess.role,
         roles: memberAccess.roles,
         permissions: memberAccess.permissions,
-        isAdmin: memberAccess.isAdmin,
         githubLogin: link.githubLogin,
         displayName: link.displayName,
         avatarUrl: link.avatarUrl,

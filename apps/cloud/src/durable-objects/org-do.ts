@@ -3,6 +3,7 @@ import { DurableObject } from "cloudflare:workers";
 import { runSqlMigrations, type SqlMigration } from "../db/migrate.ts";
 import { orgMemberStub, type AppEnv, type OrgSandboxBackendKind } from "../env.ts";
 import { decryptJson, encryptJson, randomToken, sha256Hex } from "../lib/crypto.ts";
+import { isDockyardOrgAdmin } from "../lib/bouncer-config.ts";
 import type { StoredOrgSandboxConfig } from "../lib/org-sandbox-config.ts";
 import {
   GITHUB_OAUTH_REFRESH_LEAD_MS,
@@ -1134,9 +1135,7 @@ export class OrgDO extends DurableObject<AppEnv> {
     const parsedRoles = member.roles_json ? parseScopesJson(member.roles_json) : [];
     const roles = parsedRoles.length > 0 ? parsedRoles : [role];
     const permissions = member.permissions_json ? parseScopesJson(member.permissions_json) : [];
-    const isAdmin =
-      role === "admin" || roles.includes("admin") || permissions.includes("org:manage");
-    return { role, roles, permissions, isAdmin };
+    return { role, roles, permissions, isAdmin: isDockyardOrgAdmin({ role, roles, permissions }) };
   }
 
   async getActiveMemberRole(userId: string): Promise<string | null> {

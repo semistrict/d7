@@ -127,36 +127,29 @@ export async function serveBouncerWellKnown(
   return createDockyardBouncerClient({ origin, env, overrides }).handleWellKnownRequest(request);
 }
 
-export function hasDockyardPermission(
-  session: {
-    readonly role: string;
-    readonly roles?: ReadonlyArray<string>;
-    readonly permissions?: ReadonlyArray<string>;
-    readonly isAdmin?: boolean;
-  },
-  permission: DockyardPermission,
-): boolean {
-  if (session.isAdmin || session.role === "admin" || session.roles?.includes("admin")) {
-    return true;
-  }
-  if (session.permissions?.includes("org:manage")) {
-    return true;
-  }
-  return Boolean(session.permissions?.includes(permission));
-}
-
-export function isDockyardOrgAdmin(session: {
+interface DockyardOrgRoles {
   readonly role: string;
   readonly roles?: ReadonlyArray<string>;
   readonly permissions?: ReadonlyArray<string>;
-  readonly isAdmin?: boolean;
-}): boolean {
+}
+
+/**
+ * Org admin in the active org, from its org role and permissions only. Bouncer's `isAdmin` is
+ * app-level (`app_role`) and must not grant org rights.
+ */
+export function isDockyardOrgAdmin(member: DockyardOrgRoles): boolean {
   return (
-    Boolean(session.isAdmin) ||
-    session.role === "admin" ||
-    Boolean(session.roles?.includes("admin")) ||
-    Boolean(session.permissions?.includes("org:manage"))
+    member.role === "admin" ||
+    Boolean(member.roles?.includes("admin")) ||
+    Boolean(member.permissions?.includes("org:manage"))
   );
+}
+
+export function hasDockyardPermission(
+  member: DockyardOrgRoles,
+  permission: DockyardPermission,
+): boolean {
+  return isDockyardOrgAdmin(member) || Boolean(member.permissions?.includes(permission));
 }
 
 /**

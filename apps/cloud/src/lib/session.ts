@@ -3,6 +3,7 @@ import { verifyDpopProof, type DpopVerificationResult } from "@t3tools/shared/dp
 import type { OrgRecord } from "../durable-objects/org-registry-do.ts";
 import { orgStub, type AppEnv } from "../env.ts";
 import { decryptJson, encryptJson, randomToken } from "./crypto.ts";
+import { isDockyardOrgAdmin } from "./bouncer-config.ts";
 
 export const SESSION_COOKIE_NAME = "dockyard7_session";
 export const OIDC_STATE_COOKIE_NAME = "dockyard7_oidc_state";
@@ -127,7 +128,6 @@ function normalizeLegacySessionFields(
   session: Omit<CloudSession, "issuedAt" | "expiresAt" | "roles" | "permissions" | "isAdmin"> & {
     readonly roles?: ReadonlyArray<string>;
     readonly permissions?: ReadonlyArray<string>;
-    readonly isAdmin?: boolean;
     readonly issuedAt?: number;
     readonly expiresAt?: number;
   },
@@ -136,15 +136,12 @@ function normalizeLegacySessionFields(
   const role = session.role || "member";
   const roles = session.roles && session.roles.length > 0 ? session.roles : [role];
   const permissions = session.permissions ?? [];
-  const isAdmin =
-    session.isAdmin ??
-    (role === "admin" || roles.includes("admin") || permissions.includes("org:manage"));
   return {
     ...session,
     role,
     roles,
     permissions,
-    isAdmin,
+    isAdmin: isDockyardOrgAdmin({ role, roles, permissions }),
     issuedAt: session.issuedAt ?? now,
     expiresAt: session.expiresAt ?? now + SESSION_TTL_MS,
   };
@@ -155,7 +152,6 @@ export async function sealSessionCookie(
   session: Omit<CloudSession, "issuedAt" | "expiresAt" | "roles" | "permissions" | "isAdmin"> & {
     readonly roles?: ReadonlyArray<string>;
     readonly permissions?: ReadonlyArray<string>;
-    readonly isAdmin?: boolean;
     readonly issuedAt?: number;
     readonly expiresAt?: number;
   },
