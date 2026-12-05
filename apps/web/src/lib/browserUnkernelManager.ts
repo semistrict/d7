@@ -9,11 +9,14 @@ import type {
 } from "../workers/unkernelSandbox.worker";
 
 const DEFAULT_ROOTFS_CELL_ID = "dockyard-arm64-v1";
+const DEFAULT_WARM_SNAPSHOT_ID = "dockyard-arm64-v1-warm-v1";
 
 function formatWorkerStageDetail(stage: UnkernelWorkerStage, info?: string): string {
   switch (stage) {
     case "loading-kernel":
       return m(msg("Loading unkernel Wasm & cladefs disks…"));
+    case "restoring-snapshot":
+      return info || m(msg("Restoring warm VM snapshot…"));
     case "init-disk":
       return m(msg("Initializing ext4 cladefs disk…"));
     case "booting-linux":
@@ -246,6 +249,7 @@ export function attachBrowserUnkernelToThread(
   let workerReady = false;
   let workerFailed = false;
   let serverReady = false;
+  let warmDaemonToken: string | undefined;
 
   const announceReady = () => {
     sendWs({
@@ -254,6 +258,7 @@ export function attachBrowserUnkernelToThread(
       cellId: activeCellId ?? cellId,
       workspaceDir: activeWorkspaceDir,
       mode: "full-stack",
+      ...(warmDaemonToken ? { warmDaemonToken } : {}),
     });
   };
 
@@ -263,6 +268,7 @@ export function attachBrowserUnkernelToThread(
     if (data.type === "status") {
       if (data.cellId) activeCellId = data.cellId;
       if (data.workspaceDir) activeWorkspaceDir = data.workspaceDir;
+      if (data.warmDaemonToken) warmDaemonToken = data.warmDaemonToken;
       const effectiveStage: UnkernelWorkerStage =
         data.phase === "ready" && serverReady ? "ready" : data.stage;
       setState({
@@ -335,6 +341,10 @@ export function attachBrowserUnkernelToThread(
             typeof frame.rootfsCellId === "string" && frame.rootfsCellId
               ? frame.rootfsCellId
               : DEFAULT_ROOTFS_CELL_ID;
+          const warmSnapshotId =
+            typeof frame.warmSnapshotId === "string" && frame.warmSnapshotId
+              ? frame.warmSnapshotId
+              : DEFAULT_WARM_SNAPSHOT_ID;
           setState({
             phase: "booting",
             stage: "loading-kernel",
@@ -346,6 +356,7 @@ export function attachBrowserUnkernelToThread(
             threadId,
             cellId,
             rootfsCellId,
+            warmSnapshotId,
             workspaceDir: activeWorkspaceDir,
             repoFullName: typeof frame.repoFullName === "string" ? frame.repoFullName : null,
             defaultBranch:

@@ -1,15 +1,20 @@
+import * as UnkernelWeb from "unkernel-web";
 import {
   autoMemoryMiB,
   bundledBoot,
   checkSupport,
   createKernel,
   wispBackend,
+  type CreateKernelOptions,
   type KernelInstance,
 } from "unkernel-web";
 import {
   CladefsBlockDevice,
   createHttpCladefsTransport,
+  fetchSystemSnapshotManifest,
+  loadSystemSnapshotBytes,
   type CladefsSyncStats,
+  type CladefsSystemSnapshotManifest,
 } from "../lib/cladefsBlockDevice";
 import {
   openGuestWebSocket,
@@ -24,6 +29,7 @@ export interface BootWorkerRequest {
   readonly threadId: string;
   readonly cellId: string;
   readonly rootfsCellId: string;
+  readonly warmSnapshotId?: string | null;
   readonly workspaceDir: string;
   readonly repoFullName: string | null;
   readonly defaultBranch: string;
@@ -85,6 +91,7 @@ export type UnkernelWorkerRequest =
 
 export type UnkernelWorkerStage =
   | "loading-kernel"
+  | "restoring-snapshot"
   | "init-disk"
   | "booting-linux"
   | "starting-init"
@@ -104,6 +111,7 @@ export type UnkernelWorkerResponse =
       readonly info?: string;
       readonly cellId?: string;
       readonly workspaceDir?: string;
+      readonly warmDaemonToken?: string;
     }
   | {
       readonly type: "sync";
@@ -599,7 +607,7 @@ async function bootVm(req: BootWorkerRequest): Promise<void> {
     : null;
 
   const transport = createHttpCladefsTransport(req.origin);
-  const [wasmModule, openedRootfs, openedData] = await Promise.all([
+  const [wasmModule, openedRootfs, openedData, warmSnapshotManifest] = await Promise.all([
     fetch(req.kernelUrl, { credentials: "same-origin" }).then(async (res) => {
       if (!res.ok) throw new Error(`Failed to fetch kernel.wasm (HTTP ${res.status})`);
       return typeof WebAssembly.compileStreaming === "function"
@@ -613,56 +621,150 @@ async function bootVm(req: BootWorkerRequest): Promise<void> {
     CladefsBlockDevice.open({
       transport,
       cellId: req.cellId,
-      parentCellId: repoBaseCellId,
+      // When a warm VM snapshot is configured, keep brand-new cells empty so they restore in <1s
+      // instead of pre-forking repoBaseCellId (which forces a ~40s cold t3-server boot).
+      parentCellId: req.warmSnapshotId ? null : repoBaseCellId,
       onSyncState: (stats) => post({ type: "sync", stats }),
     }),
+    req.warmSnapshotId
+      ? fetchSystemSnapshotManifest({
+          origin: req.origin,
+          snapshotId: req.warmSnapshotId,
+        }).catch(() => null)
+      : Promise.resolve<CladefsSystemSnapshotManifest | null>(null),
   ]);
 
   rootfsDisk = openedRootfs;
   dataDisk = openedData;
-
-  // Seed empty per-thread cladefs data cells from the bundled ext4 `kwdata` template.
-  if (dataDisk.isEmpty) {
-    const bundled = bundledBoot(wasmModule);
-    if (bundled.datadisk) {
-      post({ type: "status", phase: "booting", stage: "init-disk" });
-      await dataDisk.seedFromKwsparse(bundled.datadisk);
-    }
-  }
-
-  post({ type: "status", phase: "booting", stage: "booting-linux" });
 
   const hostCommands = createDockyardHostCommands({
     getBrokerToken: fetchBrokerToken,
     getDefaultRepo: () => activeRepoFullName,
   });
 
-  const cpus = Math.max(1, Math.min(2, self.navigator?.hardwareConcurrency || 2));
-  kernel = (await createKernel({
-    worker: false,
-    kernel: wasmModule,
-    distro: rootfsDisk,
-    disks: [dataDisk],
-    net: wispBackend(req.wispUrl),
-    commands: hostCommands,
-    vsock: true,
-    jit: true,
-    cpus,
-    memoryMiB: Math.min(autoMemoryMiB().mib, 1536),
-    onProgress: (p) => {
-      if (p.stage === "start") {
-        post({ type: "status", phase: "booting", stage: "starting-init" });
+  const onDiskError = (_idx: number, err: unknown) => {
+    post({
+      type: "status",
+      phase: "error",
+      stage: "disk-error",
+      info: err instanceof Error ? err.message : String(err),
+    });
+  };
+
+  let restoredWarmDaemonToken: string | undefined;
+  const availableMemMiB = autoMemoryMiB().mib;
+  const canTryWarmRestore =
+    dataDisk.isEmpty &&
+    warmSnapshotManifest !== null &&
+    warmSnapshotManifest.rootfsCellId === req.rootfsCellId &&
+    availableMemMiB >= warmSnapshotManifest.memoryMiB;
+
+  if (canTryWarmRestore && warmSnapshotManifest) {
+    try {
+      post({ type: "status", phase: "booting", stage: "restoring-snapshot" });
+      const [, rawSnapBytes] = await Promise.all([
+        dataDisk.seedFromSystemCell({
+          origin: req.origin,
+          systemCellId: warmSnapshotManifest.dataCellId,
+          snapshotIdentity: warmSnapshotManifest.dataDiskIdentity,
+          snapshotGen: warmSnapshotManifest.dataDiskGen,
+        }),
+        loadSystemSnapshotBytes({
+          origin: req.origin,
+          manifest: warmSnapshotManifest,
+          onProgress: (done, total, downloadedCount) => {
+            const pct = Math.round((done / Math.max(1, total)) * 100);
+            post({
+              type: "status",
+              phase: "booting",
+              stage: "restoring-snapshot",
+              info:
+                downloadedCount === 0
+                  ? `Restoring cached VM snapshot (${pct}%)…`
+                  : `Downloading warm VM snapshot (${pct}%)…`,
+            });
+          },
+        }),
+      ]);
+      const decodeSnapshotFn = (
+        UnkernelWeb as unknown as { readonly decodeSnapshot?: (bytes: Uint8Array) => unknown }
+      ).decodeSnapshot;
+      if (typeof decodeSnapshotFn !== "function") {
+        throw new Error("unkernel-web build does not export decodeSnapshot");
       }
-    },
-    onDiskError: (_idx, err) => {
-      post({
-        type: "status",
-        phase: "error",
-        stage: "disk-error",
-        info: err instanceof Error ? err.message : String(err),
+      const decodedSnapshot = decodeSnapshotFn(rawSnapBytes);
+      const restoreOpts = {
+        worker: false as const,
+        kernel: wasmModule,
+        distro: rootfsDisk,
+        disks: [dataDisk],
+        net: wispBackend(req.wispUrl),
+        commands: hostCommands,
+        vsock: true,
+        jit: true,
+        cpus: warmSnapshotManifest.cpus,
+        restore: decodedSnapshot,
+        onDiskError,
+      } as CreateKernelOptions;
+      kernel = (await createKernel(restoreOpts)) as FullKernelInstance;
+      const healthRes = await kernel
+        .fetch("http://127.0.0.1:3773/.well-known/t3/environment", {
+          signal: AbortSignal.timeout(5_000),
+        })
+        .catch(() => null);
+      if (healthRes?.ok) {
+        restoredWarmDaemonToken = warmSnapshotManifest.daemonToken;
+      }
+    } catch (err) {
+      console.warn(
+        "[browser-unkernel] warm snapshot restore failed; falling back to cold boot:",
+        err,
+      );
+      if (kernel) {
+        await kernel.stop().catch(() => {});
+        kernel = null;
+      }
+      dataDisk.close();
+      dataDisk = await CladefsBlockDevice.open({
+        transport,
+        cellId: req.cellId,
+        parentCellId: repoBaseCellId,
+        onSyncState: (stats) => post({ type: "sync", stats }),
       });
-    },
-  })) as FullKernelInstance;
+    }
+  }
+
+  if (!kernel) {
+    // Seed empty per-thread cladefs data cells from the bundled ext4 `kwdata` template.
+    if (dataDisk.isEmpty) {
+      const bundled = bundledBoot(wasmModule);
+      if (bundled.datadisk) {
+        post({ type: "status", phase: "booting", stage: "init-disk" });
+        await dataDisk.seedFromKwsparse(bundled.datadisk);
+      }
+    }
+
+    post({ type: "status", phase: "booting", stage: "booting-linux" });
+
+    kernel = (await createKernel({
+      worker: false,
+      kernel: wasmModule,
+      distro: rootfsDisk,
+      disks: [dataDisk],
+      net: wispBackend(req.wispUrl),
+      commands: hostCommands,
+      vsock: true,
+      jit: true,
+      cpus: 1,
+      memoryMiB: Math.min(availableMemMiB, 1536),
+      onProgress: (p) => {
+        if (p.stage === "start") {
+          post({ type: "status", phase: "booting", stage: "starting-init" });
+        }
+      },
+      onDiskError,
+    })) as FullKernelInstance;
+  }
 
   // Configure zero-secret git credential helper + workspace directory inside the guest.
   post({ type: "status", phase: "booting", stage: "configuring-git" });
@@ -772,6 +874,7 @@ async function bootVm(req: BootWorkerRequest): Promise<void> {
     stage: "starting-server",
     cellId: req.cellId,
     workspaceDir: activeWorkspaceDir,
+    ...(restoredWarmDaemonToken ? { warmDaemonToken: restoredWarmDaemonToken } : {}),
   });
 
   void syncAndFlushDisk()

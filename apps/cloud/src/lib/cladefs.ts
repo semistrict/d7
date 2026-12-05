@@ -6,6 +6,22 @@ export const CLADEFS_MAX_EXTENT_UPLOAD_BYTES = 192 * 1024;
 export const CLADEFS_SYSTEM_MAX_EXTENT_UPLOAD_BYTES = 1024 * 1024;
 export const CLADEFS_MAX_MANIFEST_EXTENTS = 65_536;
 export const CLADEFS_DEFAULT_ROOTFS_CELL_ID = "dockyard-arm64-v1";
+export const CLADEFS_DEFAULT_WARM_SNAPSHOT_ID = "dockyard-arm64-v1-warm-v1";
+
+export interface CladefsSystemSnapshotManifest {
+  readonly snapshotId: string;
+  readonly rootfsCellId: string;
+  readonly dataCellId: string;
+  readonly dataDiskIdentity: string;
+  readonly dataDiskGen: number;
+  readonly memoryMiB: number;
+  readonly cpus: number;
+  readonly daemonToken: string;
+  readonly rawBytes: number;
+  readonly chunkSize: number;
+  readonly chunks: ReadonlyArray<string>;
+  readonly updatedAt: number;
+}
 
 export const CLADEFS_EXTENT_HASH_RE = /^[a-f0-9]{64}$/;
 export const CLADEFS_CELL_ID_RE = /^[a-zA-Z0-9._:-]{1,128}$/;
@@ -74,6 +90,10 @@ export function cladefsSystemExtentR2Key(hash: string): string {
 
 export function cladefsSystemCellR2Key(cellId: string): string {
   return `cladefs/system/cells/${cellId}.json`;
+}
+
+export function cladefsSystemSnapshotR2Key(snapshotId: string): string {
+  return `cladefs/system/snapshots/${snapshotId}.json`;
 }
 
 export function applyCladefsExtentDelta(input: {

@@ -6,7 +6,23 @@ import {
   decodeKwsparse,
   isZeroBlock,
   type BlockDevice,
+  type DiskSnapshotState,
 } from "unkernel-web";
+
+export interface CladefsSystemSnapshotManifest {
+  readonly snapshotId: string;
+  readonly rootfsCellId: string;
+  readonly dataCellId: string;
+  readonly dataDiskIdentity: string;
+  readonly dataDiskGen: number;
+  readonly memoryMiB: number;
+  readonly cpus: number;
+  readonly daemonToken: string;
+  readonly rawBytes: number;
+  readonly chunkSize: number;
+  readonly chunks: ReadonlyArray<string>;
+  readonly updatedAt: number;
+}
 
 export const CLADEFS_EXTENT_SIZE = 65_536;
 const CLADEFS_BLOCK_SIZE = 4_096;
@@ -250,6 +266,9 @@ export class CladefsBlockDevice implements BlockDevice {
   private fenced = false;
   private lastSyncedAt: number | null = null;
   private lastError: string | null = null;
+  private snapshotName: string;
+  private snapshotIdentity: string;
+  private snapshotGen = 0;
 
   private constructor(input: {
     readonly transport: CladefsTransport;
@@ -271,6 +290,10 @@ export class CladefsBlockDevice implements BlockDevice {
     this.size = input.opened.cell.diskSize;
     this.blockSize = input.opened.cell.blockSize;
     this.extentSize = input.opened.cell.extentSize;
+    this.snapshotName = this.cellId;
+    this.snapshotIdentity = this.readOnly
+      ? `cladefs-ro:${this.cellId}`
+      : `cladefs-rw:${this.cellId}`;
 
     for (const [k, hash] of Object.entries(input.opened.cell.extents)) {
       const idx = Number(k);
@@ -454,6 +477,106 @@ export class CladefsBlockDevice implements BlockDevice {
     this.emitState("idle");
   }
 
+  /**
+   * Seeds a brand-new empty cell from a shared system cell (e.g. a golden warm `kwdata` cell)
+   * using the OPFS extent cache, and sets the disk's snapshot identity/generation so `unkernel`
+   * accepts it when restoring the paired VM memory snapshot.
+   */
+  async seedFromSystemCell(input: {
+    readonly origin: string;
+    readonly systemCellId: string;
+    readonly snapshotIdentity: string;
+    readonly snapshotGen: number;
+  }): Promise<void> {
+    if (!this.isEmpty) return;
+    const base = input.origin.replace(/\/+$/, "");
+    const manifestRes = await fetch(
+      `${base}/api/dockyard/cladefs/system/${encodeURIComponent(input.systemCellId)}`,
+      { credentials: "same-origin" },
+    );
+    if (!manifestRes.ok) {
+      throw new Error(
+        `Failed to fetch system data cell '${input.systemCellId}' (HTTP ${manifestRes.status})`,
+      );
+    }
+    const manifest = (await manifestRes.json()) as {
+      readonly diskSize: number;
+      readonly extentSize: number;
+      readonly extents: Record<string, string>;
+    };
+    if (manifest.extentSize !== this.extentSize) {
+      throw new Error(
+        `System data cell '${input.systemCellId}' extentSize ${manifest.extentSize} does not match ${this.extentSize}`,
+      );
+    }
+    const entries = Object.entries(manifest.extents);
+    const uniqueHashes = [...new Set(entries.map(([, hash]) => hash))];
+    const hashData = new Map<string, Uint8Array>();
+
+    let cursor = 0;
+    const worker = async (): Promise<void> => {
+      while (true) {
+        const i = cursor++;
+        if (i >= uniqueHashes.length) return;
+        const hash = uniqueHashes[i]!;
+        let compressed = this.opfs ? await this.opfs.get(hash) : null;
+        if (!compressed) {
+          const res = await fetch(`${base}/api/dockyard/cladefs/system-extents/${hash}`, {
+            credentials: "same-origin",
+          });
+          if (!res.ok) {
+            throw new Error(`Failed to fetch system extent ${hash} (HTTP ${res.status})`);
+          }
+          compressed = new Uint8Array(await res.arrayBuffer());
+          if (this.opfs) {
+            void this.opfs.put(hash, compressed);
+          }
+        }
+        const raw = await gunzipBytes(compressed);
+        if (raw.byteLength === this.extentSize) {
+          hashData.set(hash, raw);
+        } else {
+          const normalized = new Uint8Array(this.extentSize);
+          normalized.set(raw.subarray(0, Math.min(raw.byteLength, this.extentSize)));
+          hashData.set(hash, normalized);
+        }
+      }
+    };
+    await Promise.all(
+      Array.from({ length: Math.min(12, Math.max(1, uniqueHashes.length)) }, worker),
+    );
+
+    for (const [k, hash] of entries) {
+      const extIdx = Number(k);
+      const raw = hashData.get(hash);
+      if (Number.isInteger(extIdx) && extIdx >= 0 && raw) {
+        this.dirtyExtents.set(extIdx, raw.slice());
+      }
+    }
+    this.snapshotName = input.systemCellId;
+    this.snapshotIdentity = input.snapshotIdentity;
+    this.snapshotGen = input.snapshotGen;
+    this.emitState("idle");
+  }
+
+  snapshotState(): DiskSnapshotState {
+    const gen = this.readOnly ? 0 : this.snapshotGen;
+    // unkernel-web's runtime checks `gen`, while its bundled .d.mts declares `generation`.
+    return {
+      name: this.snapshotName,
+      identity: this.snapshotIdentity,
+      gen,
+      generation: gen,
+    } as DiskSnapshotState;
+  }
+
+  snapshotSeal(): { state: DiskSnapshotState; done: Promise<void> } {
+    if (this.readOnly) {
+      return { state: this.snapshotState(), done: Promise.resolve() };
+    }
+    return { state: this.snapshotState(), done: this.flush() };
+  }
+
   private cacheCleanExtent(extIdx: number, data: Uint8Array): void {
     if (this.cleanCache.has(extIdx)) {
       this.cleanCache.delete(extIdx);
@@ -536,6 +659,7 @@ export class CladefsBlockDevice implements BlockDevice {
     if (this.fenced) {
       throw new Error("cladefs disk is fenced by a newer session");
     }
+    this.snapshotGen++;
     // Snapshot views synchronously before any async RMW awaits (BlockDevice contract).
     const copies = views.map((v) => v.slice());
     let curOff = off;
@@ -565,6 +689,7 @@ export class CladefsBlockDevice implements BlockDevice {
 
   async discard(off: number, len: number): Promise<void> {
     if (this.fenced || len <= 0) return;
+    this.snapshotGen++;
     let curOff = off;
     let remaining = len;
     while (remaining > 0) {
@@ -738,4 +863,70 @@ function bytesEqual(a: Uint8Array, b: Uint8Array): boolean {
     if (a[i] !== b[i]) return false;
   }
   return true;
+}
+
+export async function fetchSystemSnapshotManifest(input: {
+  readonly origin: string;
+  readonly snapshotId: string;
+}): Promise<CladefsSystemSnapshotManifest | null> {
+  const base = input.origin.replace(/\/+$/, "");
+  const res = await fetch(
+    `${base}/api/dockyard/cladefs/system-snapshots/${encodeURIComponent(input.snapshotId)}`,
+    { credentials: "same-origin" },
+  );
+  if (res.status === 404) return null;
+  if (!res.ok) {
+    throw new Error(
+      `Failed to fetch VM snapshot manifest '${input.snapshotId}' (HTTP ${res.status})`,
+    );
+  }
+  return (await res.json()) as CladefsSystemSnapshotManifest;
+}
+
+export async function loadSystemSnapshotBytes(input: {
+  readonly origin: string;
+  readonly manifest: CladefsSystemSnapshotManifest;
+  readonly onProgress?: (done: number, total: number, downloadedCount: number) => void;
+}): Promise<Uint8Array> {
+  const base = input.origin.replace(/\/+$/, "");
+  const { manifest } = input;
+  const opfs = await tryOpenOpfsCache();
+  const out = new Uint8Array(manifest.rawBytes);
+  const total = manifest.chunks.length;
+  let cursor = 0;
+  let completed = 0;
+  let downloadedCount = 0;
+
+  const worker = async (): Promise<void> => {
+    while (true) {
+      const i = cursor++;
+      if (i >= total) return;
+      const hash = manifest.chunks[i]!;
+      let compressed = opfs ? await opfs.get(hash) : null;
+      if (!compressed) {
+        downloadedCount++;
+        const res = await fetch(`${base}/api/dockyard/cladefs/system-extents/${hash}`, {
+          credentials: "same-origin",
+        });
+        if (!res.ok) {
+          throw new Error(`Failed to fetch snapshot chunk ${i}/${total} (HTTP ${res.status})`);
+        }
+        compressed = new Uint8Array(await res.arrayBuffer());
+        if (opfs) {
+          void opfs.put(hash, compressed);
+        }
+      }
+      const raw = await gunzipBytes(compressed);
+      const offset = i * manifest.chunkSize;
+      const expectedLen = Math.min(manifest.chunkSize, manifest.rawBytes - offset);
+      out.set(raw.subarray(0, expectedLen), offset);
+      completed++;
+      if (completed % 32 === 0 || completed === total) {
+        input.onProgress?.(completed, total, downloadedCount);
+      }
+    }
+  };
+
+  await Promise.all(Array.from({ length: Math.min(12, Math.max(1, total)) }, worker));
+  return out;
 }

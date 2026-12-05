@@ -5,9 +5,11 @@ import {
   cladefsExtentR2Key,
   cladefsSystemCellR2Key,
   cladefsSystemExtentR2Key,
+  cladefsSystemSnapshotR2Key,
   isValidCladefsCellId,
   isValidCladefsHash,
   type CladefsSystemCellManifest,
+  type CladefsSystemSnapshotManifest,
 } from "../lib/cladefs.ts";
 import type { CloudSession } from "../lib/session.ts";
 
@@ -222,6 +224,79 @@ export async function handleCladefsRoutes(
           extentCount: Object.keys(manifest.extents).length,
           diskSize: manifest.diskSize,
           extentSize: manifest.extentSize,
+        },
+        200,
+      );
+    }
+    return json({ error: "Method Not Allowed" }, 405);
+  }
+
+  // Shared warm VM snapshot manifests (`GET/PUT /api/dockyard/cladefs/system-snapshots/:snapshotId`)
+  const sysSnapshotMatch = /^\/api\/dockyard\/cladefs\/system-snapshots\/([^/]+)$/.exec(pathname);
+  if (sysSnapshotMatch?.[1]) {
+    const snapshotId = decodeURIComponent(sysSnapshotMatch[1]);
+    if (!isValidCladefsCellId(snapshotId)) {
+      return json({ error: "Invalid snapshotId" }, 400);
+    }
+    const r2Key = cladefsSystemSnapshotR2Key(snapshotId);
+    if (method === "GET") {
+      if (!session && !hasSystemPublishAuth(request, env, session)) {
+        return json({ error: "Authentication required" }, 401);
+      }
+      const obj = await env.BACKUPS.get(r2Key);
+      if (!obj) return json({ error: "System VM snapshot not found" }, 404);
+      return new Response(obj.body, {
+        status: 200,
+        headers: {
+          "Content-Type": "application/json; charset=utf-8",
+          "Cache-Control": "private, max-age=300",
+          "Cross-Origin-Resource-Policy": "same-origin",
+        },
+      });
+    }
+    if (method === "PUT") {
+      if (!hasSystemPublishAuth(request, env, session)) {
+        return json({ error: "Admin or publish token required" }, 403);
+      }
+      const manifest = (await request
+        .json()
+        .catch(() => null)) as CladefsSystemSnapshotManifest | null;
+      if (
+        !manifest ||
+        manifest.snapshotId !== snapshotId ||
+        !isValidCladefsCellId(manifest.rootfsCellId) ||
+        !isValidCladefsCellId(manifest.dataCellId) ||
+        typeof manifest.dataDiskIdentity !== "string" ||
+        !manifest.dataDiskIdentity ||
+        !Number.isInteger(manifest.dataDiskGen) ||
+        manifest.dataDiskGen < 0 ||
+        !Number.isInteger(manifest.memoryMiB) ||
+        manifest.memoryMiB < 128 ||
+        !Number.isInteger(manifest.cpus) ||
+        manifest.cpus < 1 ||
+        typeof manifest.daemonToken !== "string" ||
+        manifest.daemonToken.length < 32 ||
+        !Number.isInteger(manifest.rawBytes) ||
+        manifest.rawBytes <= 0 ||
+        !Number.isInteger(manifest.chunkSize) ||
+        manifest.chunkSize <= 0 ||
+        !Array.isArray(manifest.chunks) ||
+        manifest.chunks.length === 0 ||
+        manifest.chunks.some((h) => typeof h !== "string" || !isValidCladefsHash(h))
+      ) {
+        return json({ error: "Invalid system VM snapshot manifest" }, 400);
+      }
+      await env.BACKUPS.put(r2Key, JSON.stringify(manifest), {
+        httpMetadata: { contentType: "application/json; charset=utf-8" },
+      });
+      return json(
+        {
+          ok: true,
+          snapshotId,
+          chunkCount: manifest.chunks.length,
+          rawBytes: manifest.rawBytes,
+          memoryMiB: manifest.memoryMiB,
+          cpus: manifest.cpus,
         },
         200,
       );

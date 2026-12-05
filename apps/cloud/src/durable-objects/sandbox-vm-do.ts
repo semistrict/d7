@@ -23,7 +23,10 @@ import {
   resolveHotbedConfig,
 } from "../lib/hotbed-client.ts";
 import { emitLog } from "../lib/observability.ts";
-import { CLADEFS_DEFAULT_ROOTFS_CELL_ID } from "../lib/cladefs.ts";
+import {
+  CLADEFS_DEFAULT_ROOTFS_CELL_ID,
+  CLADEFS_DEFAULT_WARM_SNAPSHOT_ID,
+} from "../lib/cladefs.ts";
 import { resolveOrgSandboxBackend } from "../lib/org-sandbox-config.ts";
 import { mintSandboxBrokerToken } from "../lib/sandbox-broker.ts";
 import { handleWispWebSocketUpgrade } from "../lib/wisp-server.ts";
@@ -860,6 +863,7 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
       repoFullName: reqRepo,
       defaultBranch: reqBranch,
       rootfsCellId: CLADEFS_DEFAULT_ROOTFS_CELL_ID,
+      warmSnapshotId: CLADEFS_DEFAULT_WARM_SNAPSHOT_ID,
     });
 
     serverSocket.addEventListener("message", (evt) => {
@@ -877,6 +881,9 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
         if (typeof msg.cellId === "string" && msg.cellId) runner.cellId = msg.cellId;
         if (typeof msg.workspaceDir === "string" && msg.workspaceDir) {
           runner.workspaceDir = msg.workspaceDir;
+        }
+        if (typeof msg.warmDaemonToken === "string" && msg.warmDaemonToken.length >= 32) {
+          this.updateState({ daemonToken: msg.warmDaemonToken });
         }
         runner.resolveReady();
         emitLog("info", "dockyard.vm.browser_unkernel_attached", {
@@ -2308,7 +2315,90 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
       }
     }
 
-    if (launchCtx.cachedSettingsJson || tgMissingCreds || agyCred?.authType === "api-key") {
+    if (this.isBrowserUnkernel()) {
+      const pi = effectiveSettingsObj.providerInstances as Record<string, Record<string, unknown>>;
+      const setProviderEnv = (
+        instanceId: string,
+        driver: string,
+        managedNames: ReadonlyArray<string>,
+        nextVars: ReadonlyArray<{
+          readonly name: string;
+          readonly value: string;
+          readonly sensitive: boolean;
+        }>,
+      ) => {
+        const existing = (pi[instanceId] ?? { driver, enabled: true }) as Record<string, unknown>;
+        const prevEnv = Array.isArray(existing.environment)
+          ? (
+              existing.environment as ReadonlyArray<{
+                name?: string;
+                value?: unknown;
+                sensitive?: boolean;
+              }>
+            ).filter((v) => typeof v?.name === "string" && !managedNames.includes(v.name))
+          : [];
+        pi[instanceId] = {
+          ...existing,
+          driver: typeof existing.driver === "string" ? existing.driver : driver,
+          enabled: existing.enabled !== false,
+          environment: [...prevEnv, ...nextVars],
+        };
+      };
+      setProviderEnv(
+        "claudeAgent",
+        "claudeAgent",
+        ["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"],
+        claudeCred
+          ? [
+              {
+                name:
+                  claudeCred.authType === "api-key"
+                    ? "ANTHROPIC_API_KEY"
+                    : "CLAUDE_CODE_OAUTH_TOKEN",
+                value: claudeCred.accessToken,
+                sensitive: true,
+              },
+            ]
+          : [],
+      );
+      setProviderEnv(
+        "codex",
+        "codex",
+        ["OPENAI_API_KEY"],
+        codexCred?.authType === "api-key"
+          ? [{ name: "OPENAI_API_KEY", value: codexCred.accessToken, sensitive: true }]
+          : [],
+      );
+      setProviderEnv(
+        "antigravity",
+        "antigravity",
+        ["GEMINI_API_KEY"],
+        agyCred?.authType === "api-key"
+          ? [{ name: "GEMINI_API_KEY", value: agyCred.accessToken, sensitive: true }]
+          : [],
+      );
+      setProviderEnv(
+        "opencode",
+        "opencode",
+        ["OPENCODE_CONFIG"],
+        opencodeConfig
+          ? [
+              {
+                name: "OPENCODE_CONFIG",
+                value: `${PERSISTENT_STATE_DIR}/opencode.json`,
+                sensitive: false,
+              },
+            ]
+          : [],
+      );
+    }
+
+    if (
+      this.isBrowserUnkernel() ||
+      launchCtx.cachedSettingsJson ||
+      tgMissingCreds ||
+      agyCred?.authType === "api-key"
+    ) {
       writeOps.push(
         this.runtimeWriteFile(
           `${T3_BASE_DIR}/userdata/settings.json`,
@@ -2646,6 +2736,20 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
     this.lastBrokerSyncAt = Date.now();
 
     if (forceRestart && alreadyUp) {
+      // Browser unkernel syncs all provider credentials live via settings.json + auth files;
+      // avoid killing an already-warm t3-server (which costs ~40s to cold-boot in Wasm).
+      if (this.isBrowserUnkernel() && token && (await this.isDaemonTokenValid(token))) {
+        this.daemonVerifiedToken = token;
+        this.activeDaemonCredHash = credHash;
+        this.updateState({ credHash });
+        if (this.browserRunner && this.browserRunner.ws.readyState === 1) {
+          this.sendBrowserRunnerJson(this.browserRunner.ws, {
+            type: "daemon.stage",
+            stage: "server-ready",
+          });
+        }
+        return token;
+      }
       await this.stopDaemonProcess();
     }
 

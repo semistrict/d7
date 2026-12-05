@@ -8257,6 +8257,7 @@
   "b22224bfce87b5d0": "添付ファイルをアップロード中です",
   "7ab0d7609f0957f2": "添付ファイルをアップロード中です",
   "fb80fdeb853c342c": "Loading unkernel Wasm & cladefs disks…",
+  "27b0ba042e6a5045": "Restoring warm VM snapshot…",
   "f669553ffff4357c": "Initializing ext4 cladefs disk…",
   "b33c59c9cae26874": "Booting Linux in browser…",
   "71c8f4d1583c7778": "Starting guest init…",
