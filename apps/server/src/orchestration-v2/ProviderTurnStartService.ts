@@ -2568,43 +2568,32 @@ export const layer: Layer.Layer<
         "ProviderTurnStartService.persistDeliveredNextTurnMessages",
       )(function* (messages: ReadonlyArray<OrchestrationV2NextTurnMessage>) {
         if (messages.length === 0) return;
-        // Re-check current pending revisions so edits, coalesces, or cancellations made while the
-        // provider was starting are preserved instead of overwritten as delivered.
-        const currentPending = yield* projectionStore
-          .getThreadRecords(projection.thread.id, ["nextTurnMessages"], {
-            nextTurnMessageStatuses: ["pending"],
-          })
-          .pipe(Effect.map((records) => records.nextTurnMessages ?? []));
-        const currentById = new Map(currentPending.map((entry) => [entry.id, entry]));
-        const unchanged = messages.filter((sent) => {
-          const latest = currentById.get(sent.id);
-          return (
-            latest !== undefined &&
-            latest.status === "pending" &&
-            DateTime.toEpochMillis(latest.updatedAt) === DateTime.toEpochMillis(sent.updatedAt) &&
-            latest.text === sent.text
-          );
-        });
-        if (unchanged.length === 0) return;
+        // Compare-and-swap each row inside the writer transaction so edits, coalesces, or
+        // cancellations committed while the provider was starting are never overwritten.
         const deliveredAt = yield* DateTime.now;
-        const events = yield* Effect.forEach(unchanged, (nextMessage) =>
-          Effect.map(idAllocator.allocate.event({ threadId: projection.thread.id }), (id) => ({
-            id,
-            type: "next-turn-message.updated" as const,
-            threadId: projection.thread.id,
-            runId: run.id,
-            providerInstanceId: run.providerInstanceId,
-            occurredAt: deliveredAt,
-            payload: {
-              ...nextMessage,
-              status: "delivered" as const,
-              deliveredByRunId: run.id,
-              deliveredAt,
-              updatedAt: deliveredAt,
-            },
-          })),
-        );
-        yield* eventSink.write({ events });
+        for (const nextMessage of messages) {
+          const eventId = yield* idAllocator.allocate.event({ threadId: projection.thread.id });
+          yield* eventSink.writeIfNextTurnMessageUnchanged({
+            expected: nextMessage,
+            events: [
+              {
+                id: eventId,
+                type: "next-turn-message.updated" as const,
+                threadId: projection.thread.id,
+                runId: run.id,
+                providerInstanceId: run.providerInstanceId,
+                occurredAt: deliveredAt,
+                payload: {
+                  ...nextMessage,
+                  status: "delivered" as const,
+                  deliveredByRunId: run.id,
+                  deliveredAt,
+                  updatedAt: deliveredAt,
+                },
+              },
+            ],
+          });
+        }
       });
       let inlineDeliveredHandoffs: ReadonlyArray<OrchestrationV2ContextHandoff> = [];
       let inlineDeliveredNextTurnMessages: ReadonlyArray<OrchestrationV2NextTurnMessage> = [];
@@ -2950,12 +2939,14 @@ export const layer: Layer.Layer<
                   Effect.map((records) => records.nextTurnMessages ?? []),
                   Effect.catchCause(() => Effect.succeed(null)),
                 );
-              if (current === null) return inlineDeliveredNextTurnMessages;
+              // Never restore from unverified snapshots if the projection read failed,
+              // since rows may have been cancelled or edited concurrently.
+              if (current === null) return [];
               const currentById = new Map(current.map((entry) => [entry.id, entry]));
               const pendingCoalesceKeys = new Set(
                 current.flatMap((entry) =>
                   entry.status === "pending" && entry.coalesceKey !== undefined
-                    ? [entry.coalesceKey]
+                    ? [`${entry.createdBy}:${entry.coalesceKey}`]
                     : [],
                 ),
               );
@@ -2967,7 +2958,8 @@ export const layer: Layer.Layer<
                   return false;
                 }
                 return !(
-                  latest.coalesceKey !== undefined && pendingCoalesceKeys.has(latest.coalesceKey)
+                  latest.coalesceKey !== undefined &&
+                  pendingCoalesceKeys.has(`${latest.createdBy}:${latest.coalesceKey}`)
                 );
               });
             }),

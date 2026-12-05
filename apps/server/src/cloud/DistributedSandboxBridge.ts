@@ -19,6 +19,7 @@ import {
   type OrchestratorMcpDelegateTaskInput,
   type OrchestratorMcpTaskCancelResult,
   type OrchestratorMcpThreadRun,
+  type PersistentThreadIdentity,
 } from "@t3tools/contracts";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
@@ -859,14 +860,17 @@ export const organizeDistributedThread = Effect.fn(
           message: cause instanceof Error ? cause.message : String(cause),
         }),
     ),
-  )) as { ok?: boolean; error?: string };
+  )) as { ok?: boolean; error?: string; persistentIdentity?: PersistentThreadIdentity | null };
   if (!raw.ok) {
     return yield* new OrchestratorMcpFailure({
       code: "thread_not_found",
       message: raw.error ?? `Thread ${input.threadId} was not found.`,
     });
   }
-  return { sequence: 1 };
+  return {
+    sequence: 1,
+    ...(raw.persistentIdentity !== undefined ? { persistentIdentity: raw.persistentIdentity } : {}),
+  };
 });
 
 export const launchDistributedThread = Effect.fn(

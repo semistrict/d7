@@ -625,15 +625,17 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
             payload,
           });
           const resolvedIdentity =
-            input.clear === true
-              ? null
-              : input.name !== undefined && input.description !== undefined
-                ? {
-                    name: input.name,
-                    description: input.description,
-                    ...(input.avatarSeed === undefined ? {} : { avatarSeed: input.avatarSeed }),
-                  }
-                : null;
+            distributed.persistentIdentity !== undefined
+              ? distributed.persistentIdentity
+              : input.clear === true
+                ? null
+                : input.name !== undefined && input.description !== undefined
+                  ? {
+                      name: input.name,
+                      description: input.description,
+                      ...(input.avatarSeed === undefined ? {} : { avatarSeed: input.avatarSeed }),
+                    }
+                  : null;
           return {
             sequence: distributed.sequence,
             threadId: input.threadId,

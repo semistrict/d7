@@ -1889,6 +1889,9 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
         break;
       }
       case "thread.delete": {
+        if (payload.onlyIfUnused === true) {
+          return false;
+        }
         deletedAt = nowMs;
         shell.deletedAt = nowIso;
         break;
@@ -2855,6 +2858,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
           location: wasArchived ? "archived" : "active",
           threadId: input.threadId,
         });
+        this.purgeSandboxIfUnused(sandboxId);
       } else if (archivedAt !== null && !wasArchived) {
         const seqRemove = this.bumpShellSeq();
         this.broadcastShellItem({
@@ -3480,7 +3484,15 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
     readonly threadId: string;
     readonly commandType: string;
     readonly payload?: Record<string, unknown>;
-  }): Promise<{ readonly ok: boolean; readonly error?: string }> {
+  }): Promise<{
+    readonly ok: boolean;
+    readonly error?: string;
+    readonly persistentIdentity?: {
+      readonly name: string;
+      readonly description: string;
+      readonly avatarSeed?: string;
+    } | null;
+  }> {
     const row = this.getThreadRow(input.threadId);
     if (!row || row.deleted_at !== null) {
       return { ok: false, error: `Thread ${input.threadId} was not found.` };
@@ -3489,6 +3501,38 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
     const applied = this.applyHubThreadOrganization(input.threadId, input.commandType, payload);
     if (!applied) {
       return { ok: false, error: `Unsupported organize command '${input.commandType}'.` };
+    }
+    let resolvedPersistentIdentity:
+      | {
+          readonly name: string;
+          readonly description: string;
+          readonly avatarSeed?: string;
+        }
+      | null
+      | undefined;
+    if (input.commandType === "thread.persistent-identity.set") {
+      const updatedRow = this.getThreadRow(input.threadId);
+      if (updatedRow?.shell_json) {
+        try {
+          const parsedShell = JSON.parse(updatedRow.shell_json) as Record<string, unknown>;
+          const rawId = parsedShell.persistentIdentity;
+          resolvedPersistentIdentity =
+            rawId &&
+            typeof rawId === "object" &&
+            typeof (rawId as Record<string, unknown>).name === "string" &&
+            typeof (rawId as Record<string, unknown>).description === "string"
+              ? {
+                  name: (rawId as Record<string, unknown>).name as string,
+                  description: (rawId as Record<string, unknown>).description as string,
+                  ...(typeof (rawId as Record<string, unknown>).avatarSeed === "string"
+                    ? { avatarSeed: (rawId as Record<string, unknown>).avatarSeed as string }
+                    : {}),
+                }
+              : null;
+        } catch {
+          resolvedPersistentIdentity = null;
+        }
+      }
     }
     const openUpstream = this.upstreams.get(row.sandbox_id);
     if (openUpstream && !openUpstream.closed && openUpstream.ws.readyState === 1) {
@@ -3518,7 +3562,12 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
     if (input.commandType === "thread.delete") {
       this.purgeSandboxIfUnused(row.sandbox_id);
     }
-    return { ok: true };
+    return {
+      ok: true,
+      ...(resolvedPersistentIdentity !== undefined
+        ? { persistentIdentity: resolvedPersistentIdentity }
+        : {}),
+    };
   }
 
   async launchDistributedThread(input: {
@@ -6685,6 +6734,28 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
         });
         return;
       }
+      if (cmdThreadId && cmdType === "thread.delete" && cmdObj.onlyIfUnused === true) {
+        const existingRow = this.getThreadRow(cmdThreadId);
+        if (existingRow?.shell_json) {
+          try {
+            const shell = JSON.parse(existingRow.shell_json) as Record<string, unknown>;
+            const knownInUse =
+              shell.persistentIdentity != null ||
+              Number(shell.itemCount ?? 0) > 0 ||
+              shell.latestRunId != null ||
+              shell.status === "running";
+            if (knownInUse) {
+              sendRpcSuccess(client, id, {
+                commandId: extractStringField(cmdObj, "commandId") ?? crypto.randomUUID(),
+                sequence: this.readMeta().shell_seq,
+              });
+              return;
+            }
+          } catch {
+            // Fall through to the authoritative thread store.
+          }
+        }
+      }
       if (cmdThreadId && this.applyHubThreadOrganization(cmdThreadId, cmdType, cmdObj)) {
         const existingRow = this.getThreadRow(cmdThreadId);
         const sandboxId = existingRow?.sandbox_id ?? null;
@@ -6987,7 +7058,12 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
 
     if (
       tag === ORCHESTRATION_V2_WS_METHODS.dispatchCommand &&
-      extractStringField(payload, "type") === "thread.delete"
+      extractStringField(payload, "type") === "thread.delete" &&
+      !(
+        payload &&
+        typeof payload === "object" &&
+        (payload as Record<string, unknown>).onlyIfUnused === true
+      )
     ) {
       const now = Date.now();
       this.ctx.storage.sql.exec(

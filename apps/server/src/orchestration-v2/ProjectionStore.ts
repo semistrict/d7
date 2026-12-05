@@ -1487,7 +1487,7 @@ const encodeContextHandoffPayload = Schema.encodeEffect(
 const encodeContextTransferPayload = Schema.encodeEffect(
   Schema.fromJsonString(OrchestrationV2ContextTransferJsonSchema),
 );
-const encodeNextTurnMessagePayload = Schema.encodeEffect(
+export const encodeNextTurnMessagePayload = Schema.encodeEffect(
   Schema.fromJsonString(OrchestrationV2NextTurnMessageJsonSchema),
 );
 
@@ -9685,6 +9685,10 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             WHERE thread_id = ${threadId}
               AND json_valid(payload_json)
               AND json_extract(payload_json, '$.coalesceKey') LIKE 'persistent-agent:%'
+          ) OR EXISTS(
+            SELECT 1
+            FROM orchestration_v2_events
+            WHERE event_type = 'thread.persistent-identity-updated'
           ) AS present
         `.pipe(
           Effect.map((rows) => (rows[0]?.present ?? 0) !== 0),

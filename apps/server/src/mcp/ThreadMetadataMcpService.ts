@@ -17,8 +17,10 @@ import * as Layer from "effect/Layer";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as DistributedSandboxBridge from "../cloud/DistributedSandboxBridge.ts";
 import { firstLineTitle } from "./firstLineTitle.ts";
+import { assertNotLinked } from "./linkOrigin.ts";
+import * as McpInvocationContext from "./McpInvocationContext.ts";
 import type { McpInvocationScope } from "./McpInvocationContext.ts";
-import { threadNotFound } from "./threadAccess.ts";
+import { assertBroadestAccess, type Caller, threadNotFound } from "./threadAccess.ts";
 
 export class ThreadMetadataMcpService extends Context.Service<
   ThreadMetadataMcpService,
@@ -180,6 +182,34 @@ const make = Effect.gen(function* () {
         threadId,
         `Thread ${threadId} was not found.`,
       );
+    }
+    if (input.action === "rename" && shell.persistentIdentity != null) {
+      if (scope.client?.access === "read-only") {
+        return yield* failure(
+          "capability_denied",
+          "This tool changes the environment, and this MCP client was approved for read-only access.",
+        );
+      }
+      const callerShell =
+        scope.thread === undefined
+          ? null
+          : yield* threadManagement
+              .getThreadShell(scope.thread.threadId)
+              .pipe(Effect.orElseSucceed(() => null));
+      const callerContext: Caller = {
+        scope,
+        threads: threadManagement,
+        caller: callerShell ?? undefined,
+        limits:
+          callerShell !== null
+            ? {
+                runtimeMode: callerShell.runtimeMode,
+                interactionMode: callerShell.interactionMode,
+              }
+            : McpInvocationContext.clientModeCeiling(scope.client),
+      };
+      yield* assertNotLinked(callerContext, "rename a persistent agent thread");
+      yield* assertBroadestAccess(callerContext, "rename a persistent agent thread");
     }
     const requestKey =
       input.clientRequestId === undefined ? yield* random.uuidV4() : input.clientRequestId;

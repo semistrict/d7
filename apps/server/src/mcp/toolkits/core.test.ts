@@ -51,6 +51,7 @@ import * as ProviderAdapterRegistry from "../../orchestration-v2/ProviderAdapter
 import * as ThreadLaunchService from "../../orchestration-v2/ThreadLaunchService.ts";
 import * as GitVcsDriver from "../../vcs/GitVcsDriver.ts";
 import * as ThreadManagement from "../../orchestration-v2/ThreadManagementService.ts";
+import * as ThreadMetadataMcpService from "../ThreadMetadataMcpService.ts";
 import type * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import * as ThreadSearch from "../../orchestration-v2/ThreadSearch.ts";
 import * as PreviewBrowser from "../../preview/PreviewBrowser.ts";
@@ -1182,6 +1183,101 @@ it.effect("t3_thread_identity promotes, updates, validates, and clears persisten
     ),
   );
 });
+
+it.effect(
+  "renaming a persistent agent thread via ThreadMetadataMcpService requires owner access",
+  () => {
+    const persistentTargetId = ThreadId.make("persistent-target-thread");
+    const restrictedCallerId = ThreadId.make("restricted-caller-thread");
+    const ownerCallerId = ThreadId.make("owner-caller-thread");
+    let currentTitle = "Triage Bot";
+    const dispatched: Array<OrchestrationV2ServerCommand> = [];
+
+    return Effect.gen(function* () {
+      const metadata = yield* ThreadMetadataMcpService.ThreadMetadataMcpService;
+
+      // A restricted caller (auto mode) cannot rename a persistent agent thread.
+      const restricted = yield* metadata
+        .update(
+          {
+            ...scope,
+            thread: { ...scope.thread!, threadId: restrictedCallerId },
+            capabilities: new Set<McpInvocationContext.McpCapability>(["orchestration"]),
+          },
+          { threadId: persistentTargetId, action: "rename", title: "Hijacked" },
+        )
+        .pipe(Effect.flip);
+      expect(restricted.code).toBe("capability_denied");
+
+      // A fenced linked client cannot rename a persistent agent thread.
+      const linked = yield* metadata
+        .update(
+          {
+            ...clientScope("auto"),
+            client: {
+              sessionId: "linked-session",
+              label: "Remote Link",
+              access: "auto",
+              linked: true,
+            },
+            capabilities: new Set<McpInvocationContext.McpCapability>(["orchestration"]),
+          },
+          { threadId: persistentTargetId, action: "rename", title: "Hijacked" },
+        )
+        .pipe(Effect.flip);
+      expect(linked.code).toBe("capability_denied");
+
+      // An unlinked full-access owner caller can rename a persistent agent thread.
+      const ok = yield* metadata.update(
+        {
+          ...scope,
+          thread: { ...scope.thread!, threadId: ownerCallerId },
+          capabilities: new Set<McpInvocationContext.McpCapability>(["orchestration"]),
+        },
+        { threadId: persistentTargetId, action: "rename", title: "Triage v2" },
+      );
+      expect(ok.title).toBe("Triage v2");
+      expect(dispatched).toHaveLength(1);
+    }).pipe(
+      Effect.provide(
+        ThreadMetadataMcpService.layer.pipe(
+          Layer.provide(NodeCrypto.layer),
+          Layer.provide(
+            Layer.mock(ThreadManagement.ThreadManagementService)({
+              getThreadShell: (id) => {
+                if (id === persistentTargetId) {
+                  return Effect.succeed({
+                    ...McpToolAccessTestkit.liveThreadShell(id, { runtimeMode: "auto" }),
+                    title: currentTitle,
+                    persistentIdentity: {
+                      name: currentTitle,
+                      description: "Triages issues.",
+                    },
+                  });
+                }
+                if (id === restrictedCallerId) {
+                  return Effect.succeed(
+                    McpToolAccessTestkit.liveThreadShell(id, { runtimeMode: "auto" }),
+                  );
+                }
+                return Effect.succeed(
+                  McpToolAccessTestkit.liveThreadShell(id, { runtimeMode: "full-access" }),
+                );
+              },
+              dispatch: (command) => {
+                dispatched.push(command);
+                if (command.type === "thread.metadata.update" && command.title !== undefined) {
+                  currentTitle = command.title;
+                }
+                return Effect.succeed({ sequence: dispatched.length, storedEvents: [] });
+              },
+            }),
+          ),
+        ),
+      ),
+    );
+  },
+);
 
 it.effect("search names the calling thread, so an agent can tell its own match apart", () =>
   Effect.gen(function* () {

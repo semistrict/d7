@@ -1,9 +1,12 @@
 import { Workspace, type DurableObjectStorageLike } from "@cloudflare/computer";
 import { createGitClient } from "@cloudflare/computer/git";
 import { Files } from "@cloudflare/sandbox";
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import {
   createRegistry,
   Harness,
+  ROOT_CONVERSATION_ID,
+  UserEntry,
   type ConversationView,
   type EntryRecord,
   type LiveState,
@@ -11,6 +14,7 @@ import {
 import {
   MessageId,
   ORCHESTRATION_V2_WS_METHODS,
+  OrchestrationV2LinkedSender,
   PersistentThreadIdentity,
   PersistentThreadIdentityPatch,
   ThreadId,
@@ -143,12 +147,101 @@ const MIGRATIONS: ReadonlyArray<SqlMigration> = [
       )`,
     ],
   },
+  {
+    id: "004_durable_pi_next_turn_v2",
+    statements: [
+      `ALTER TABLE durable_pi_next_turn_messages ADD COLUMN command_id TEXT`,
+      `ALTER TABLE durable_pi_next_turn_messages ADD COLUMN sender_thread_id TEXT`,
+      `ALTER TABLE durable_pi_next_turn_messages ADD COLUMN linked_sender_json TEXT`,
+      `ALTER TABLE durable_pi_next_turn_messages ADD COLUMN delivered_operation_id TEXT`,
+      `CREATE TABLE IF NOT EXISTS durable_pi_user_prompt_display (
+        submitted_text TEXT PRIMARY KEY NOT NULL,
+        display_text TEXT NOT NULL,
+        created_at INTEGER NOT NULL
+      )`,
+    ],
+  },
 ];
 
 const decodePersistentIdentityOption = Schema.decodeUnknownOption(PersistentThreadIdentity);
 const decodePersistentIdentityPatchOption = Schema.decodeUnknownOption(
   PersistentThreadIdentityPatch,
 );
+const decodeLinkedSenderOption = Schema.decodeUnknownOption(OrchestrationV2LinkedSender);
+
+function formatDurablePiSenderNote(
+  text: string,
+  senderThreadId: string | null,
+  linkedSender: OrchestrationV2LinkedSender | null,
+): string {
+  if (linkedSender) {
+    const label = linkedSender.title.trim() || linkedSender.threadId;
+    return `[Message from another T3 thread "${label}" (threadId: ${linkedSender.threadId})]\n${text}`;
+  }
+  if (senderThreadId) {
+    return `[Message from another T3 thread (threadId: ${senderThreadId})]\n${text}`;
+  }
+  return text;
+}
+
+function buildDurablePiSelfIdentityStartup(
+  identity: PersistentThreadIdentity,
+  threadId: string,
+): string {
+  return [
+    "<your_persistent_identity>",
+    `You are the persistent agent "${identity.name}" (threadId: ${threadId}).`,
+    `Role: ${identity.description}`,
+    "</your_persistent_identity>",
+  ].join("\n");
+}
+
+function buildDurablePiSelfIdentityUpdate(
+  update:
+    | {
+        readonly kind: "upsert";
+        readonly identity: PersistentThreadIdentity;
+        readonly threadId: string;
+      }
+    | { readonly kind: "cleared"; readonly previousName?: string },
+): string {
+  if (update.kind === "upsert") {
+    return [
+      "<your_persistent_identity_update>",
+      `Your persistent agent identity is now "${update.identity.name}" (threadId: ${update.threadId}).`,
+      `Role: ${update.identity.description}`,
+      "</your_persistent_identity_update>",
+    ].join("\n");
+  }
+  const label = update.previousName ? ` ("${update.previousName}")` : "";
+  return [
+    "<your_persistent_identity_update>",
+    `Your persistent agent identity${label} has been cleared. You are now a normal thread.`,
+    "</your_persistent_identity_update>",
+  ].join("\n");
+}
+
+function isCallerAuthorizedForOwnerPersistentRename(
+  callerScope: Record<string, unknown> | undefined,
+): boolean {
+  if (!callerScope || typeof callerScope !== "object") return false;
+  const caps = Array.isArray(callerScope.capabilities) ? callerScope.capabilities : [];
+  if (!caps.includes("orchestration")) return false;
+  const client =
+    callerScope.client && typeof callerScope.client === "object"
+      ? (callerScope.client as Record<string, unknown>)
+      : null;
+  if (!client) return false;
+  if (client.access === "read-only") return false;
+  if (client.linked === true && client.access !== "full-access") return false;
+  const narrowed =
+    client.narrowedTo && typeof client.narrowedTo === "object"
+      ? (client.narrowedTo as Record<string, unknown>)
+      : null;
+  const runtimeMode = narrowed?.runtimeMode ?? client.access;
+  const interactionMode = narrowed?.interactionMode ?? "default";
+  return runtimeMode === "full-access" && interactionMode === "default";
+}
 
 type DurablePiNextTurnRow = {
   message_id: string;
@@ -160,6 +253,10 @@ type DurablePiNextTurnRow = {
   position: number;
   created_at: number;
   updated_at: number;
+  command_id: string | null;
+  sender_thread_id: string | null;
+  linked_sender_json: string | null;
+  delivered_operation_id: string | null;
 };
 
 type DurablePiStateRow = {
@@ -591,6 +688,7 @@ export class DurablePiThreadDO extends DurableObject<AppEnv> {
       worktreePath: row.worktree_path,
       workspaceDir: row.workspace_dir || DEFAULT_SCRATCH_WORKSPACE_DIR,
       userMessageIds: this.readClientUserMessageIds(),
+      userDisplayTextByPrompt: this.readUserDisplayTextByPrompt(),
       createdAt: row.created_at || Date.now(),
       updatedAt: row.updated_at || Date.now(),
       archivedAt: row.archived_at,
@@ -617,6 +715,235 @@ export class DurablePiThreadDO extends DurableObject<AppEnv> {
     }
   }
 
+  private parseLinkedSender(raw: string | null): OrchestrationV2LinkedSender | null {
+    if (!raw) return null;
+    try {
+      const decoded = decodeLinkedSenderOption(JSON.parse(raw));
+      return decoded._tag === "Some" ? decoded.value : null;
+    } catch {
+      return null;
+    }
+  }
+
+  private recordUserPromptDisplayText(submittedText: string, displayText: string): void {
+    if (submittedText === displayText) return;
+    try {
+      this.ctx.storage.sql.exec(
+        `INSERT OR REPLACE INTO durable_pi_user_prompt_display (submitted_text, display_text, created_at)
+         VALUES (?, ?, ?)`,
+        submittedText,
+        displayText,
+        Date.now(),
+      );
+    } catch {
+      // ignore storage error
+    }
+  }
+
+  private readUserDisplayTextByPrompt(): ReadonlyMap<string, string> {
+    const map = new Map<string, string>();
+    try {
+      const rows = this.ctx.storage.sql
+        .exec<{ submitted_text: string; display_text: string }>(
+          `SELECT submitted_text, display_text FROM durable_pi_user_prompt_display`,
+        )
+        .toArray();
+      for (const row of rows) {
+        map.set(row.submitted_text, row.display_text);
+      }
+    } catch {
+      // ignore
+    }
+    return map;
+  }
+
+  private async hasPriorUserTurns(): Promise<boolean> {
+    try {
+      await this.lifecycle.start();
+      const entries = await this.harness.session(ROOT_SESSION).messages();
+      if (entries.some((entry) => UserEntry.is(entry))) return true;
+    } catch {
+      // root session may not exist yet
+    }
+    return this.readClientUserMessageIds().length > 0;
+  }
+
+  private async reconcileUnansweredNextTurnMessages(): Promise<void> {
+    const delivered = this.ctx.storage.sql
+      .exec<DurablePiNextTurnRow>(
+        `SELECT * FROM durable_pi_next_turn_messages
+         WHERE status = 'delivered' AND delivered_operation_id IS NOT NULL`,
+      )
+      .toArray();
+    if (delivered.length === 0) return;
+    await this.lifecycle.start();
+    const storage = await this.harness.storage();
+    const nowMs = Date.now();
+    const pendingKeys = new Set(
+      this.ctx.storage.sql
+        .exec<{ created_by: string; coalesce_key: string }>(
+          `SELECT created_by, coalesce_key FROM durable_pi_next_turn_messages
+           WHERE status = 'pending' AND coalesce_key IS NOT NULL`,
+        )
+        .toArray()
+        .map((r) => `${r.created_by}:${r.coalesce_key}`),
+    );
+    for (const row of delivered) {
+      const opId = row.delivered_operation_id;
+      if (!opId) continue;
+      const record = await storage
+        .submissionByRequest(ROOT_CONVERSATION_ID, opId, BACKGROUND_CONTEXT)
+        .catch(() => undefined);
+      if (!record) continue;
+      if (record.status === "done") {
+        this.ctx.storage.sql.exec(
+          `UPDATE durable_pi_next_turn_messages SET delivered_operation_id = NULL WHERE message_id = ?`,
+          row.message_id,
+        );
+      } else if (record.status === "unanswered") {
+        const key = row.coalesce_key ? `${row.created_by}:${row.coalesce_key}` : null;
+        if (key && pendingKeys.has(key)) {
+          this.ctx.storage.sql.exec(
+            `UPDATE durable_pi_next_turn_messages SET delivered_operation_id = NULL WHERE message_id = ?`,
+            row.message_id,
+          );
+        } else {
+          this.ctx.storage.sql.exec(
+            `UPDATE durable_pi_next_turn_messages
+             SET status = 'pending', delivered_operation_id = NULL, updated_at = ?
+             WHERE message_id = ? AND status = 'delivered' AND delivered_operation_id = ?`,
+            nowMs,
+            row.message_id,
+            opId,
+          );
+          if (key) pendingKeys.add(key);
+        }
+      }
+    }
+  }
+
+  private enqueueNextTurnMessageInternal(input: {
+    readonly commandId?: string | null;
+    readonly messageId: string;
+    readonly text: string;
+    readonly createdBy: "user" | "agent" | "system";
+    readonly creationSource: "web" | "mobile" | "mcp" | "provider" | "server";
+    readonly coalesceKey?: string | null;
+    readonly senderThreadId?: string | null;
+    readonly linkedSender?: OrchestrationV2LinkedSender | null;
+  }):
+    | { readonly ok: true; readonly messageId: string; readonly sequence: number }
+    | { readonly ok: false; readonly error: string } {
+    const msgId = input.messageId.trim();
+    const text = input.text;
+    const coalesceKey = input.coalesceKey?.trim() || null;
+    const commandId = input.commandId?.trim() || null;
+    if (!msgId || !text.trim()) {
+      return { ok: false, error: "Next-turn message cannot be empty." };
+    }
+    if (input.createdBy !== "system" && coalesceKey?.startsWith("persistent-agent:")) {
+      return { ok: false, error: "Reserved coalesceKey." };
+    }
+    if (commandId) {
+      const existingByCmd = this.ctx.storage.sql
+        .exec<DurablePiNextTurnRow>(
+          `SELECT * FROM durable_pi_next_turn_messages WHERE command_id = ? LIMIT 1`,
+          commandId,
+        )
+        .toArray()[0];
+      if (existingByCmd) {
+        return { ok: true, messageId: existingByCmd.message_id, sequence: this.readState().seq };
+      }
+    }
+    const existingById = this.ctx.storage.sql
+      .exec<DurablePiNextTurnRow>(
+        `SELECT * FROM durable_pi_next_turn_messages WHERE message_id = ? LIMIT 1`,
+        msgId,
+      )
+      .toArray()[0];
+    if (existingById) {
+      if (
+        existingById.text === text &&
+        existingById.created_by === input.createdBy &&
+        (existingById.coalesce_key ?? null) === coalesceKey
+      ) {
+        return { ok: true, messageId: existingById.message_id, sequence: this.readState().seq };
+      }
+      return { ok: false, error: `Next-turn message ${msgId} already exists.` };
+    }
+    const nowMs = Date.now();
+    const senderThreadId = input.senderThreadId?.trim() || null;
+    const linkedSenderJson = input.linkedSender ? JSON.stringify(input.linkedSender) : null;
+    if (coalesceKey) {
+      const existing = this.ctx.storage.sql
+        .exec<DurablePiNextTurnRow>(
+          `SELECT * FROM durable_pi_next_turn_messages WHERE status = 'pending' AND coalesce_key = ? AND created_by = ? LIMIT 1`,
+          coalesceKey,
+          input.createdBy,
+        )
+        .toArray()[0];
+      if (existing) {
+        this.ctx.storage.sql.exec(
+          `UPDATE durable_pi_next_turn_messages
+           SET text = ?, command_id = COALESCE(?, command_id), sender_thread_id = ?, linked_sender_json = ?, updated_at = ?
+           WHERE message_id = ?`,
+          text,
+          commandId,
+          senderThreadId,
+          linkedSenderJson,
+          nowMs,
+          existing.message_id,
+        );
+        return { ok: true, messageId: existing.message_id, sequence: this.bumpSeq() };
+      }
+    }
+    const maxPos =
+      this.ctx.storage.sql
+        .exec<{ max_pos: number }>(
+          `SELECT COALESCE(MAX(position), 0) AS max_pos FROM durable_pi_next_turn_messages`,
+        )
+        .toArray()[0]?.max_pos ?? 0;
+    this.ctx.storage.sql.exec(
+      `INSERT INTO durable_pi_next_turn_messages
+        (message_id, text, coalesce_key, created_by, creation_source, status, position, created_at, updated_at, command_id, sender_thread_id, linked_sender_json)
+       VALUES (?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?)`,
+      msgId,
+      text,
+      coalesceKey,
+      input.createdBy,
+      input.creationSource,
+      maxPos + 1,
+      nowMs,
+      nowMs,
+      commandId,
+      senderThreadId,
+      linkedSenderJson,
+    );
+    return { ok: true, messageId: msgId, sequence: this.bumpSeq() };
+  }
+
+  private async stageSelfIdentityUpdateIfStarted(
+    nextIdentity: PersistentThreadIdentity | null,
+    previousName?: string,
+  ): Promise<void> {
+    if (!(await this.hasPriorUserTurns())) return;
+    const threadId = this.readState().thread_id || "durable-pi-thread";
+    const text =
+      nextIdentity !== null
+        ? buildDurablePiSelfIdentityUpdate({ kind: "upsert", identity: nextIdentity, threadId })
+        : buildDurablePiSelfIdentityUpdate({
+            kind: "cleared",
+            ...(previousName ? { previousName } : {}),
+          });
+    this.enqueueNextTurnMessageInternal({
+      messageId: `ntm:persistent-agent:self:${Date.now()}:${crypto.randomUUID().slice(0, 8)}`,
+      text,
+      createdBy: "system",
+      creationSource: "server",
+      coalesceKey: "persistent-agent:self",
+    });
+  }
+
   private readPendingNextTurnMessages(
     threadIdStr: string,
   ): ReadonlyArray<OrchestrationV2NextTurnMessage> {
@@ -628,27 +955,32 @@ export class DurablePiThreadDO extends DurableObject<AppEnv> {
       )
       .toArray();
     const threadId = ThreadId.make(threadIdStr);
-    return rows.map((row) => ({
-      id: MessageId.make(row.message_id),
-      threadId,
-      text: row.text,
-      ...(row.coalesce_key ? { coalesceKey: row.coalesce_key } : {}),
-      createdBy:
-        row.created_by === "agent" || row.created_by === "system" ? row.created_by : "user",
-      creationSource:
-        row.creation_source === "mobile" ||
-        row.creation_source === "mcp" ||
-        row.creation_source === "provider" ||
-        row.creation_source === "server"
-          ? row.creation_source
-          : "web",
-      status: "pending",
-      position: row.position,
-      deliveredByRunId: null,
-      deliveredAt: null,
-      createdAt: DateTime.makeUnsafe(row.created_at),
-      updatedAt: DateTime.makeUnsafe(row.updated_at),
-    }));
+    return rows.map((row) => {
+      const linkedSender = this.parseLinkedSender(row.linked_sender_json);
+      return {
+        id: MessageId.make(row.message_id),
+        threadId,
+        text: row.text,
+        ...(row.coalesce_key ? { coalesceKey: row.coalesce_key } : {}),
+        createdBy:
+          row.created_by === "agent" || row.created_by === "system" ? row.created_by : "user",
+        creationSource:
+          row.creation_source === "mobile" ||
+          row.creation_source === "mcp" ||
+          row.creation_source === "provider" ||
+          row.creation_source === "server"
+            ? row.creation_source
+            : "web",
+        status: "pending",
+        position: row.position,
+        ...(row.sender_thread_id ? { senderThreadId: ThreadId.make(row.sender_thread_id) } : {}),
+        ...(linkedSender ? { linkedSender } : {}),
+        deliveredByRunId: null,
+        deliveredAt: null,
+        createdAt: DateTime.makeUnsafe(row.created_at),
+        updatedAt: DateTime.makeUnsafe(row.updated_at),
+      };
+    });
   }
 
   // ── Git Auth & Workspace Repo Bootstrap ──────────────────────────────────
@@ -1116,6 +1448,7 @@ process.stdout.write(JSON.stringify(out));
     readonly entries: ReadonlyArray<EntryRecord>;
   }> {
     await this.lifecycle.start();
+    await this.reconcileUnansweredNextTurnMessages();
     const session = this.harness.session(ROOT_SESSION);
     let entries: ReadonlyArray<EntryRecord> = [];
     let live: LiveState | null = null;
@@ -1188,6 +1521,8 @@ process.stdout.write(JSON.stringify(out));
       encodedShell.itemCount,
       encodedShell.title,
       encodedShell.latestRunId,
+      encodedShell.deletedAt ?? null,
+      encodedShell.persistentIdentity ?? null,
       Boolean(live?.run),
     ]);
     if (sig === this.lastShellSyncSignature) return;
@@ -1664,18 +1999,44 @@ process.stdout.write(JSON.stringify(out));
           if (derivedTitle) this.updateState({ title: derivedTitle });
         }
 
-        const pendingNextTurn = this.ctx.storage.sql
-          .exec<DurablePiNextTurnRow>(
-            `SELECT * FROM durable_pi_next_turn_messages
-             WHERE status = 'pending'
-             ORDER BY position ASC, created_at ASC, message_id ASC`,
-          )
-          .toArray();
+        await this.reconcileUnansweredNextTurnMessages();
+        const isSlash = text.trimStart().startsWith("/");
+        const canConsumeNextTurn = whenBusy !== "steer" && !isSlash;
+        const pendingNextTurn = canConsumeNextTurn
+          ? this.ctx.storage.sql
+              .exec<DurablePiNextTurnRow>(
+                `SELECT * FROM durable_pi_next_turn_messages
+                 WHERE status = 'pending'
+                 ORDER BY position ASC, created_at ASC, message_id ASC`,
+              )
+              .toArray()
+          : [];
+        const hasPriorTurns = canConsumeNextTurn ? await this.hasPriorUserTurns() : true;
+        const selfIdentity = this.parsePersistentIdentity(curState.persistent_identity_json);
         let promptText = text;
-        if (pendingNextTurn.length > 0 && !text.trimStart().startsWith("/")) {
-          const sys = pendingNextTurn.filter((m) => m.created_by === "system").map((m) => m.text);
-          const usr = pendingNextTurn.filter((m) => m.created_by !== "system").map((m) => m.text);
+        if (canConsumeNextTurn) {
           const sections: Array<string> = [];
+          if (!hasPriorTurns && selfIdentity) {
+            sections.push(
+              buildDurablePiSelfIdentityStartup(
+                selfIdentity,
+                curState.thread_id || "durable-pi-thread",
+              ),
+            );
+          }
+          const formattedPending = !hasPriorTurns
+            ? pendingNextTurn.filter((m) => !m.coalesce_key?.startsWith("persistent-agent:"))
+            : pendingNextTurn;
+          const sys = formattedPending.filter((m) => m.created_by === "system").map((m) => m.text);
+          const usr = formattedPending
+            .filter((m) => m.created_by !== "system")
+            .map((m) =>
+              formatDurablePiSenderNote(
+                m.text,
+                m.sender_thread_id,
+                this.parseLinkedSender(m.linked_sender_json),
+              ),
+            );
           if (sys.length > 0) sections.push(sys.join("\n\n"));
           if (usr.length === 1) sections.push(`Queued context for this turn:\n${usr[0]!}`);
           else if (usr.length > 1) {
@@ -1687,23 +2048,29 @@ process.stdout.write(JSON.stringify(out));
           }
           if (sections.length > 0) {
             promptText = `${sections.join("\n\n")}\n\nUser message:\n${text}`;
+            this.recordUserPromptDisplayText(promptText, text);
           }
         }
 
-        this.recordClientUserMessageId(clientMsgId);
-        await this.harness.session(ROOT_SESSION).submit(promptText, {
+        const receipt = await this.harness.session(ROOT_SESSION).submit(promptText, {
           ...(opId ? { operationId: opId } : {}),
           whenBusy,
         });
-        if (pendingNextTurn.length > 0 && !text.trimStart().startsWith("/")) {
-          const nowMs = Date.now();
-          for (const row of pendingNextTurn) {
-            this.ctx.storage.sql.exec(
-              `UPDATE durable_pi_next_turn_messages SET status = 'delivered', updated_at = ? WHERE message_id = ? AND status = 'pending' AND updated_at = ?`,
-              nowMs,
-              row.message_id,
-              row.updated_at,
-            );
+        if (receipt.accepted !== false) {
+          this.recordClientUserMessageId(clientMsgId);
+          if (pendingNextTurn.length > 0 && canConsumeNextTurn) {
+            const nowMs = Date.now();
+            for (const row of pendingNextTurn) {
+              this.ctx.storage.sql.exec(
+                `UPDATE durable_pi_next_turn_messages
+                 SET status = 'delivered', delivered_operation_id = ?, updated_at = ?
+                 WHERE message_id = ? AND status = 'pending' AND updated_at = ?`,
+                receipt.operationId,
+                nowMs,
+                row.message_id,
+                row.updated_at,
+              );
+            }
           }
         }
         this.ensureSessionWatchRunning();
@@ -1714,18 +2081,39 @@ process.stdout.write(JSON.stringify(out));
 
       if (cmdType === "thread.stop") {
         await this.harness.session(ROOT_SESSION).abort();
+        await this.reconcileUnansweredNextTurnMessages();
         await this.broadcastProjectionFromView();
         sendRpcSuccess(client.ws, requestId, { sequence: this.readState().seq });
         return;
       }
 
       if (cmdType === "thread.delete") {
+        if (obj.onlyIfUnused === true) {
+          await this.reconcileUnansweredNextTurnMessages();
+          const curState = this.readState();
+          const hasIdentity =
+            this.parsePersistentIdentity(curState.persistent_identity_json) !== null;
+          const hasPendingNextTurn =
+            this.readPendingNextTurnMessages(curState.thread_id || "durable-pi-thread").length > 0;
+          const snap = await this.computeCurrentSnapshot();
+          const hasActivity =
+            hasIdentity ||
+            hasPendingNextTurn ||
+            snap.entries.length > 0 ||
+            snap.live?.run != null ||
+            this.readClientUserMessageIds().length > 0;
+          if (hasActivity) {
+            sendRpcSuccess(client.ws, requestId, { sequence: curState.seq });
+            return;
+          }
+        }
         await this.harness
           .session(ROOT_SESSION)
           .abort()
           .catch(() => {});
         this.updateState({ deletedAt: Date.now() });
-        sendRpcSuccess(client.ws, requestId, { sequence: this.bumpSeq() });
+        await this.broadcastProjectionFromView();
+        sendRpcSuccess(client.ws, requestId, { sequence: this.readState().seq });
         return;
       }
 
@@ -1784,20 +2172,23 @@ process.stdout.write(JSON.stringify(out));
         const existingIdentity = this.parsePersistentIdentity(
           this.readState().persistent_identity_json,
         );
-        const syncedIdentityJson =
+        const syncedIdentity =
           nextTitle && existingIdentity
-            ? JSON.stringify({
+            ? {
                 ...existingIdentity,
                 name: nextTitle.slice(0, 80) || existingIdentity.name,
-              })
-            : undefined;
+              }
+            : null;
         this.updateState({
           ...(nextTitle ? { title: nextTitle } : {}),
           ...(nextBranch !== undefined ? { branch: nextBranch } : {}),
-          ...(syncedIdentityJson !== undefined
-            ? { persistentIdentityJson: syncedIdentityJson }
+          ...(syncedIdentity !== null
+            ? { persistentIdentityJson: JSON.stringify(syncedIdentity) }
             : {}),
         });
+        if (syncedIdentity !== null && syncedIdentity.name !== existingIdentity?.name) {
+          await this.stageSelfIdentityUpdateIfStarted(syncedIdentity, existingIdentity?.name);
+        }
         await this.broadcastProjectionFromView();
         sendRpcSuccess(client.ws, requestId, { sequence: this.readState().seq });
         return;
@@ -1847,6 +2238,12 @@ process.stdout.write(JSON.stringify(out));
           persistentIdentityJson: nextIdentity ? JSON.stringify(nextIdentity) : null,
           ...(nextIdentity ? { title: nextIdentity.name } : {}),
         });
+        if (
+          JSON.stringify(existing) !== JSON.stringify(nextIdentity) &&
+          (existing !== null || nextIdentity !== null)
+        ) {
+          await this.stageSelfIdentityUpdateIfStarted(nextIdentity, existing?.name);
+        }
         await this.broadcastProjectionFromView();
         sendRpcSuccess(client.ws, requestId, { sequence: this.readState().seq });
         return;
@@ -1855,63 +2252,44 @@ process.stdout.write(JSON.stringify(out));
       if (cmdType === "next-turn-message.enqueue") {
         const msgId = typeof obj.messageId === "string" ? obj.messageId.trim() : "";
         const text = typeof obj.text === "string" ? obj.text : "";
+        const commandId = typeof obj.commandId === "string" ? obj.commandId.trim() : null;
         const createdBy =
           obj.createdBy === "agent" || obj.createdBy === "system" ? obj.createdBy : "user";
-        const creationSource = typeof obj.creationSource === "string" ? obj.creationSource : "web";
+        const creationSource =
+          obj.creationSource === "mobile" ||
+          obj.creationSource === "mcp" ||
+          obj.creationSource === "provider" ||
+          obj.creationSource === "server"
+            ? obj.creationSource
+            : "web";
         const coalesceKey =
           typeof obj.coalesceKey === "string" && obj.coalesceKey.trim()
             ? obj.coalesceKey.trim()
             : null;
-        if (!msgId || !text.trim()) {
-          sendRpcFailure(client.ws, requestId, "Next-turn message cannot be empty.");
-          return;
-        }
-        if (createdBy !== "system" && coalesceKey?.startsWith("persistent-agent:")) {
-          sendRpcFailure(client.ws, requestId, "Reserved coalesceKey.");
-          return;
-        }
-        const nowMs = Date.now();
-        if (coalesceKey) {
-          const existing = this.ctx.storage.sql
-            .exec<DurablePiNextTurnRow>(
-              `SELECT * FROM durable_pi_next_turn_messages WHERE status = 'pending' AND coalesce_key = ? AND created_by = ? LIMIT 1`,
-              coalesceKey,
-              createdBy,
-            )
-            .toArray()[0];
-          if (existing) {
-            this.ctx.storage.sql.exec(
-              `UPDATE durable_pi_next_turn_messages SET text = ?, updated_at = ? WHERE message_id = ?`,
-              text,
-              nowMs,
-              existing.message_id,
-            );
-            await this.broadcastProjectionFromView();
-            sendRpcSuccess(client.ws, requestId, { sequence: this.bumpSeq() });
-            return;
-          }
-        }
-        const maxPos =
-          this.ctx.storage.sql
-            .exec<{ max_pos: number }>(
-              `SELECT COALESCE(MAX(position), 0) AS max_pos FROM durable_pi_next_turn_messages`,
-            )
-            .toArray()[0]?.max_pos ?? 0;
-        this.ctx.storage.sql.exec(
-          `INSERT INTO durable_pi_next_turn_messages
-            (message_id, text, coalesce_key, created_by, creation_source, status, position, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, 'pending', ?, ?, ?)`,
-          msgId,
+        const senderThreadId =
+          typeof obj.senderThreadId === "string" && obj.senderThreadId.trim()
+            ? obj.senderThreadId.trim()
+            : null;
+        const linkedSenderDecoded =
+          obj.linkedSender !== undefined
+            ? decodeLinkedSenderOption(obj.linkedSender)
+            : { _tag: "None" as const };
+        const result = this.enqueueNextTurnMessageInternal({
+          commandId,
+          messageId: msgId,
           text,
-          coalesceKey,
           createdBy,
           creationSource,
-          maxPos + 1,
-          nowMs,
-          nowMs,
-        );
+          coalesceKey,
+          senderThreadId,
+          linkedSender: linkedSenderDecoded._tag === "Some" ? linkedSenderDecoded.value : null,
+        });
+        if (!result.ok) {
+          sendRpcFailure(client.ws, requestId, result.error);
+          return;
+        }
         await this.broadcastProjectionFromView();
-        sendRpcSuccess(client.ws, requestId, { sequence: this.bumpSeq() });
+        sendRpcSuccess(client.ws, requestId, { sequence: result.sequence });
         return;
       }
 
@@ -2054,6 +2432,7 @@ process.stdout.write(JSON.stringify(out));
     if (tag === ORCHESTRATION_V2_WS_METHODS.forceStopThread) {
       await this.lifecycle.start();
       await this.harness.session(ROOT_SESSION).abort();
+      await this.reconcileUnansweredNextTurnMessages();
       await this.broadcastProjectionFromView();
       sendRpcSuccess(client.ws, requestId, { stopped: true });
       return;
@@ -2660,13 +3039,275 @@ process.stdout.write(JSON.stringify(out));
 
     if (input.path === "/api/internal/distributed-task/cancel") {
       await this.harness.session(ROOT_SESSION).abort();
+      await this.reconcileUnansweredNextTurnMessages();
       await this.broadcastProjectionFromView();
       return { status: 200, bodyText: JSON.stringify({ ok: true }) };
     }
 
+    if (input.path === "/api/internal/distributed-mcp/invoke" && input.bodyJson) {
+      const body = JSON.parse(input.bodyJson) as {
+        method?: string;
+        input?: Record<string, unknown>;
+        senderThread?: unknown;
+        callerThreadId?: string;
+        callerScope?: Record<string, unknown>;
+      };
+      const method = body.method ?? "";
+      const rpcInput = body.input && typeof body.input === "object" ? body.input : {};
+      const state = this.readState();
+      const threadId = state.thread_id || input.launchCtx.threadId || "durable-pi-thread";
+      const decodedSender =
+        body.senderThread !== undefined
+          ? decodeLinkedSenderOption(body.senderThread)
+          : { _tag: "None" as const };
+      const linkedSender = decodedSender._tag === "Some" ? decodedSender.value : null;
+      const senderThreadId = linkedSender?.threadId ?? body.callerThreadId ?? null;
+      const callerClient =
+        body.callerScope?.client && typeof body.callerScope.client === "object"
+          ? (body.callerScope.client as Record<string, unknown>)
+          : null;
+
+      if (method === "sendToThread") {
+        if (callerClient?.access === "read-only") {
+          return {
+            status: 200,
+            bodyText: JSON.stringify({
+              code: "capability_denied",
+              error: "This MCP client was approved for read-only access.",
+            }),
+          };
+        }
+        const message = typeof rpcInput.message === "string" ? rpcInput.message : "";
+        if (!message.trim()) {
+          return {
+            status: 200,
+            bodyText: JSON.stringify({
+              code: "invalid_request",
+              error: "Message cannot be empty.",
+            }),
+          };
+        }
+        const deliveryMode =
+          typeof rpcInput.deliveryMode === "string" ? rpcInput.deliveryMode : "queue";
+        const clientReqId =
+          typeof rpcInput.clientRequestId === "string" && rpcInput.clientRequestId.trim()
+            ? rpcInput.clientRequestId.trim()
+            : crypto.randomUUID();
+        const messageId = `msg:mcp:${clientReqId}`;
+        if (deliveryMode === "on_next_turn") {
+          const enqueued = this.enqueueNextTurnMessageInternal({
+            commandId: `cmd:mcp:ntm:${clientReqId}`,
+            messageId,
+            text: message,
+            createdBy: "agent",
+            creationSource: "mcp",
+            senderThreadId,
+            linkedSender,
+          });
+          if (!enqueued.ok) {
+            return {
+              status: 200,
+              bodyText: JSON.stringify({ code: "invalid_request", error: enqueued.error }),
+            };
+          }
+          await this.broadcastProjectionFromView();
+          return {
+            status: 200,
+            bodyText: JSON.stringify({
+              threadId,
+              deliveryMode: "on_next_turn",
+              messageId: enqueued.messageId,
+              sequence: enqueued.sequence,
+            }),
+          };
+        }
+        await this.ensureWorkspaceDirAndRepo();
+        await this.reconcileUnansweredNextTurnMessages();
+        const whenBusy = deliveryMode === "steer" ? ("steer" as const) : ("followUp" as const);
+        const isSlash = message.trimStart().startsWith("/");
+        const canConsumeNextTurn = whenBusy !== "steer" && !isSlash;
+        const pendingNextTurn = canConsumeNextTurn
+          ? this.ctx.storage.sql
+              .exec<DurablePiNextTurnRow>(
+                `SELECT * FROM durable_pi_next_turn_messages
+                 WHERE status = 'pending'
+                 ORDER BY position ASC, created_at ASC, message_id ASC`,
+              )
+              .toArray()
+          : [];
+        const hasPriorTurns = canConsumeNextTurn ? await this.hasPriorUserTurns() : true;
+        const selfIdentity = this.parsePersistentIdentity(state.persistent_identity_json);
+        const attributedMessage = formatDurablePiSenderNote(message, senderThreadId, linkedSender);
+        let promptText = attributedMessage;
+        if (canConsumeNextTurn) {
+          const sections: Array<string> = [];
+          if (!hasPriorTurns && selfIdentity) {
+            sections.push(buildDurablePiSelfIdentityStartup(selfIdentity, threadId));
+          }
+          const formattedPending = !hasPriorTurns
+            ? pendingNextTurn.filter((m) => !m.coalesce_key?.startsWith("persistent-agent:"))
+            : pendingNextTurn;
+          const sys = formattedPending.filter((m) => m.created_by === "system").map((m) => m.text);
+          const usr = formattedPending
+            .filter((m) => m.created_by !== "system")
+            .map((m) =>
+              formatDurablePiSenderNote(
+                m.text,
+                m.sender_thread_id,
+                this.parseLinkedSender(m.linked_sender_json),
+              ),
+            );
+          if (sys.length > 0) sections.push(sys.join("\n\n"));
+          if (usr.length === 1) sections.push(`Queued context for this turn:\n${usr[0]!}`);
+          else if (usr.length > 1) {
+            sections.push(
+              ["Queued context for this turn:", ...usr.map((t, i) => `[${i + 1}]\n${t}`)].join(
+                "\n\n",
+              ),
+            );
+          }
+          if (sections.length > 0) {
+            promptText = `${sections.join("\n\n")}\n\nUser message:\n${attributedMessage}`;
+          }
+        }
+        if (promptText !== message) {
+          this.recordUserPromptDisplayText(promptText, message);
+        }
+        const receipt = await this.harness.session(ROOT_SESSION).submit(promptText, {
+          operationId: messageId,
+          whenBusy,
+        });
+        if (receipt.accepted !== false) {
+          this.recordClientUserMessageId(messageId);
+          if (pendingNextTurn.length > 0 && canConsumeNextTurn) {
+            const nowMs = Date.now();
+            for (const row of pendingNextTurn) {
+              this.ctx.storage.sql.exec(
+                `UPDATE durable_pi_next_turn_messages
+                 SET status = 'delivered', delivered_operation_id = ?, updated_at = ?
+                 WHERE message_id = ? AND status = 'pending' AND updated_at = ?`,
+                receipt.operationId,
+                nowMs,
+                row.message_id,
+                row.updated_at,
+              );
+            }
+          }
+        }
+        this.ensureSessionWatchRunning();
+        await this.broadcastProjectionFromView();
+        return {
+          status: 200,
+          bodyText: JSON.stringify({
+            threadId,
+            deliveryMode,
+            messageId,
+            sequence: this.readState().seq,
+          }),
+        };
+      }
+
+      if (method === "interruptThread") {
+        if (callerClient?.access === "read-only") {
+          return {
+            status: 200,
+            bodyText: JSON.stringify({
+              code: "capability_denied",
+              error: "This MCP client was approved for read-only access.",
+            }),
+          };
+        }
+        await this.harness.session(ROOT_SESSION).abort();
+        await this.reconcileUnansweredNextTurnMessages();
+        await this.broadcastProjectionFromView();
+        return {
+          status: 200,
+          bodyText: JSON.stringify({ threadId, sequence: this.readState().seq }),
+        };
+      }
+
+      if (method === "readThread") {
+        const snap = await this.computeCurrentSnapshot();
+        return {
+          status: 200,
+          bodyText: JSON.stringify({
+            threadId,
+            title: state.title || "New thread",
+            messages: snap.encodedProjection.messages ?? [],
+            status: snap.encodedShell.status ?? "idle",
+          }),
+        };
+      }
+
+      if (method === "updateThreadMetadata") {
+        if (callerClient?.access === "read-only") {
+          return {
+            status: 200,
+            bodyText: JSON.stringify({
+              code: "capability_denied",
+              error: "This MCP client was approved for read-only access.",
+            }),
+          };
+        }
+        const action = rpcInput.action === "regenerate_title" ? "regenerate_title" : "rename";
+        const existingIdentity = this.parsePersistentIdentity(state.persistent_identity_json);
+        if (action === "rename" && existingIdentity !== null) {
+          if (!isCallerAuthorizedForOwnerPersistentRename(body.callerScope)) {
+            return {
+              status: 200,
+              bodyText: JSON.stringify({
+                code: "capability_denied",
+                error: "Only a full-access unlinked caller can rename a persistent agent thread.",
+              }),
+            };
+          }
+        }
+        const nextTitle =
+          action === "rename" && typeof rpcInput.title === "string" && rpcInput.title.trim()
+            ? rpcInput.title.trim().split("\n")[0]!.trim()
+            : undefined;
+        const syncedIdentity =
+          nextTitle && existingIdentity
+            ? { ...existingIdentity, name: nextTitle.slice(0, 80) || existingIdentity.name }
+            : null;
+        const updated = this.updateState({
+          ...(nextTitle ? { title: nextTitle } : {}),
+          ...(syncedIdentity ? { persistentIdentityJson: JSON.stringify(syncedIdentity) } : {}),
+        });
+        if (syncedIdentity !== null && syncedIdentity.name !== existingIdentity?.name) {
+          await this.stageSelfIdentityUpdateIfStarted(syncedIdentity, existingIdentity?.name);
+        }
+        await this.broadcastProjectionFromView();
+        return {
+          status: 200,
+          bodyText: JSON.stringify({
+            threadId,
+            action,
+            commandId: `cmd:mcp:meta:${crypto.randomUUID()}`,
+            sequence: updated.seq,
+            title: updated.title,
+            titleRegeneration: null,
+            linkedPullRequest: null,
+            updatedAt: new Date(updated.updated_at).toISOString(),
+          }),
+        };
+      }
+
+      return {
+        status: 200,
+        bodyText: JSON.stringify({
+          code: "invalid_request",
+          error: `Unsupported distributed MCP method '${method}' for Durable Pi.`,
+        }),
+      };
+    }
+
     return {
-      status: 200,
-      bodyText: JSON.stringify({ ok: true }),
+      status: 404,
+      bodyText: JSON.stringify({
+        code: "not_found",
+        error: `Unsupported internal path: ${input.path}`,
+      }),
     };
   }
 

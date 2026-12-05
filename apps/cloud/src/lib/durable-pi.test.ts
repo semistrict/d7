@@ -501,4 +501,60 @@ describe("durable-pi protocol translation", () => {
       new Set(["semistrict/d7", "pithings/unkernel", "semistrict/omnigent"]),
     );
   });
+
+  it("strips injected startup identity and queued context from projected user messages", () => {
+    const rawSubmitted = [
+      "<your_persistent_identity>",
+      'You are the persistent agent "Triage" (threadId: thr_pi_1).',
+      "Role: Triages issues.",
+      "</your_persistent_identity>",
+      "",
+      "Queued context for this turn:",
+      '[Message from another T3 thread "Builder" (threadId: thr_2)]\nHeads up on CI.',
+      "",
+      "User message:",
+      "Check the latest failures.",
+    ].join("\n");
+    const entries: Array<EntryRecord> = [
+      {
+        id: 1 as EntryRecord["id"],
+        conversationId: 1 as EntryRecord["conversationId"],
+        kind: UserEntry.kind,
+        model: [
+          {
+            role: "user",
+            content: rawSubmitted,
+            timestamp: 1_750_000_001_000,
+          },
+        ],
+      },
+    ];
+    const built = buildDurablePiProjectionAndShell({
+      meta: {
+        threadId: "thr_pi_1",
+        projectId: "proj_1",
+        title: "Triage",
+        modelSlug: DURABLE_PI_DEFAULT_MODEL_SLUG,
+        runtimeMode: "auto-accept-edits",
+        interactionMode: "default",
+        branch: "main",
+        worktreePath: "/workspace/repo",
+        createdAt: 1_750_000_000_000,
+        updatedAt: 1_750_000_010_000,
+        archivedAt: null,
+        deletedAt: null,
+        pinnedAt: null,
+        settledOverride: null,
+        settledAt: null,
+        lastVisitedAt: null,
+        userDisplayTextByPrompt: new Map([[rawSubmitted, "Check the latest failures."]]),
+      },
+      entries,
+    });
+    expect(built.projection.messages[0]?.text).toBe("Check the latest failures.");
+    const userItem = built.projection.turnItems.find((item) => item.type === "user_message");
+    expect(userItem?.type === "user_message" ? userItem.text : null).toBe(
+      "Check the latest failures.",
+    );
+  });
 });

@@ -1,5 +1,6 @@
 import {
   CommandId,
+  type OrchestrationV2NextTurnMessage,
   type OrchestrationV2Run,
   OrchestrationV2DomainEvent,
   type OrchestrationV2ProviderThread,
@@ -200,6 +201,17 @@ export interface EventSinkV2Shape {
   /** Commits only if the stored subagent still equals expected. */
   readonly writeIfSubagentUnchanged: (input: {
     readonly expected: OrchestrationV2Subagent;
+    readonly events: ReadonlyArray<OrchestrationV2DomainEvent>;
+  }) => Effect.Effect<
+    {
+      readonly committed: boolean;
+      readonly storedEvents: ReadonlyArray<OrchestrationV2StoredEvent>;
+    },
+    EventSinkV2Error
+  >;
+  /** Commits only if the stored next-turn message still equals expected. */
+  readonly writeIfNextTurnMessageUnchanged: (input: {
+    readonly expected: OrchestrationV2NextTurnMessage;
     readonly events: ReadonlyArray<OrchestrationV2DomainEvent>;
   }) => Effect.Effect<
     {
@@ -782,6 +794,27 @@ const layerBase: Layer.Layer<
       );
     });
 
+    const writeIfNextTurnMessageUnchangedEffect = Effect.fn(
+      "orchestrationV2.EventSink.writeIfNextTurnMessageUnchanged",
+    )(function* (input: Parameters<EventSinkV2Shape["writeIfNextTurnMessageUnchanged"]>[0]) {
+      yield* Effect.annotateCurrentSpan({
+        "orchestration_v2.event_count": input.events.length,
+        "orchestration_v2.next_turn_message_id": input.expected.id,
+      });
+      const expectedJson = yield* ProjectionStore.encodeNextTurnMessagePayload(input.expected);
+      return yield* writeIfStoredPayloadMatches(
+        sql<{ readonly payload_json: string }>`
+          SELECT payload_json
+          FROM orchestration_v2_projection_next_turn_messages
+          WHERE thread_id = ${input.expected.threadId}
+            AND message_id = ${input.expected.id}
+          LIMIT 1
+        `,
+        expectedJson,
+        input.events,
+      );
+    });
+
     const existingCommandResult =
       /* This helper runs for individual orchestration events; the enclosing operation owns the span. */
       Effect.fnUntraced(function* (commandId: CommandId) {
@@ -1255,6 +1288,12 @@ const layerBase: Layer.Layer<
         ),
       writeIfSubagentUnchanged: (input) =>
         writeIfSubagentUnchangedEffect(input).pipe(
+          Effect.mapError(
+            (cause) => new EventSinkWriteError({ eventCount: input.events.length, cause }),
+          ),
+        ),
+      writeIfNextTurnMessageUnchanged: (input) =>
+        writeIfNextTurnMessageUnchangedEffect(input).pipe(
           Effect.mapError(
             (cause) => new EventSinkWriteError({ eventCount: input.events.length, cause }),
           ),

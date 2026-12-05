@@ -492,6 +492,36 @@ it.effect(
             onlyIfUnused: true,
           });
           assert.isNull((yield* orchestrator.getThreadProjection(triageB)).thread.deletedAt);
+
+          // Archive unstartedA (which saw triageB at startup, with zero next_turn_messages rows),
+          // clear the last remaining persistent agent (triageB), and unarchive unstartedA:
+          // it must still receive an empty-roster reconcile so its native session drops triageB.
+          yield* orchestrator.dispatch({
+            type: "thread.archive",
+            commandId: CommandId.make("cmd:archive-unstarted-a"),
+            threadId: unstartedA,
+          });
+          yield* orchestrator.dispatch({
+            type: "thread.persistent-identity.set",
+            commandId: CommandId.make("cmd:clear-triage-b"),
+            threadId: triageB,
+            persistentIdentity: null,
+          });
+          yield* worker.drain();
+          yield* orchestrator.dispatch({
+            type: "thread.unarchive",
+            commandId: CommandId.make("cmd:unarchive-unstarted-a"),
+            threadId: unstartedA,
+          });
+          yield* worker.drain();
+          const reconciledPending = (yield* orchestrator.getThreadProjection(
+            unstartedA,
+          )).nextTurnMessages?.filter((m) => m.status === "pending" && m.createdBy === "system");
+          assert.isTrue(
+            reconciledPending?.some((m) =>
+              m.text.includes("no other persistent agents are currently active."),
+            ),
+          );
         }).pipe(Effect.provide(harness.layerTest));
       }),
     ),

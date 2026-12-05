@@ -60,6 +60,7 @@ export interface DurablePiThreadMeta {
   readonly worktreePath: string | null;
   readonly workspaceDir?: string | null;
   readonly userMessageIds?: ReadonlyArray<string>;
+  readonly userDisplayTextByPrompt?: ReadonlyMap<string, string>;
   readonly createdAt: number;
   readonly updatedAt: number;
   readonly archivedAt: number | null;
@@ -480,7 +481,8 @@ export function buildDurablePiProjectionAndShell(input: {
     if (UserEntry.is(entry) && entry.model) {
       const userModelMsg = entry.model.find((m) => m.role === "user") as UserMessage | undefined;
       if (!userModelMsg) continue;
-      const text = extractUserText(userModelMsg);
+      const rawPromptText = extractUserText(userModelMsg);
+      const text = meta.userDisplayTextByPrompt?.get(rawPromptText) ?? rawPromptText;
       const clientMessageId = meta.userMessageIds?.[userEntryIndex]?.trim();
       userEntryIndex += 1;
       const messageId = MessageId.make(clientMessageId || `msg_u_${entry.id}`);
