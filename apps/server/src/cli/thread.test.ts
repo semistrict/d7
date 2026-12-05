@@ -555,6 +555,43 @@ it.effect("start sends each --option as a typed model option", () =>
   }),
 );
 
+it.effect("send --on-next-turn rejects --wait and --output-schema before reaching the server", () =>
+  Effect.gen(function* () {
+    const withWait = yield* Command.runWith(threadCommand, { version: "0.0.0" })([
+      "send",
+      "thread-1",
+      "note for later",
+      "--on-next-turn",
+      "--wait",
+    ]).pipe(Effect.flip);
+    assert.strictEqual(withWait.message, "`--on-next-turn` cannot be combined with `--wait`.");
+
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const dir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-thread-on-next-turn-" });
+    const schemaPath = path.join(dir, "schema.json");
+    yield* fs.writeFileString(schemaPath, '{"type":"object"}');
+
+    const withSchema = yield* Command.runWith(threadCommand, { version: "0.0.0" })([
+      "send",
+      "thread-1",
+      "note for later",
+      "--on-next-turn",
+      "--output-schema",
+      schemaPath,
+    ]).pipe(Effect.flip);
+    assert.strictEqual(
+      withSchema.message,
+      "`--on-next-turn` cannot be combined with `--output-schema`.",
+    );
+  }).pipe(
+    Effect.scoped,
+    Effect.provide(
+      Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, NetService.layer, TestConsole.layer),
+    ),
+  ),
+);
+
 it.effect("start rejects a repeated --option before reaching the server", () =>
   Effect.gen(function* () {
     const error = yield* Command.runWith(threadCommand, { version: "0.0.0" })([

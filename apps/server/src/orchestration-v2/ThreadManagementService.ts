@@ -27,6 +27,7 @@ import {
   type OrchestrationV2GetTurnItemResult,
   type OrchestrationV2ServerCommand,
   type OrchestrationV2ConversationMessage,
+  type OrchestrationV2NextTurnMessage,
   type OrchestrationV2CreationSource,
   type OrchestrationV2LinkedSender,
   type OrchestrationV2Run,
@@ -104,6 +105,7 @@ export function withCreationProvenance(
       return { ...rest, ...provenance };
     }
     case "message.dispatch":
+    case "next-turn-message.enqueue":
     case "thread.fork":
     case "thread.merge_back":
     case "delegated_task.request":
@@ -184,6 +186,23 @@ export interface ThreadManagementSendResult {
   readonly run: OrchestrationV2Run;
   readonly turnItem: Extract<OrchestrationV2TurnItem, { readonly type: "user_message" }> | null;
   readonly delivery: "started" | "queued" | "steered" | "restarted";
+}
+
+export interface ThreadManagementEnqueueNextTurnMessageInput {
+  readonly projectId: ProjectId;
+  readonly commandId: CommandId;
+  readonly threadId: ThreadId;
+  readonly messageId: MessageId;
+  readonly senderThreadId?: ThreadId;
+  readonly linkedSender?: OrchestrationV2LinkedSender;
+  readonly text: string;
+  readonly createdBy: OrchestrationV2Actor;
+  readonly creationSource: OrchestrationV2CreationSource;
+}
+
+export interface ThreadManagementEnqueueNextTurnMessageResult {
+  readonly dispatch: Orchestrator.OrchestratorV2DispatchResult;
+  readonly nextTurnMessage: OrchestrationV2NextTurnMessage;
 }
 
 export interface ThreadManagementWaitInput {
@@ -497,6 +516,9 @@ export interface ThreadManagementServiceShape {
   readonly sendToThread: (
     input: ThreadManagementSendInput,
   ) => Effect.Effect<ThreadManagementSendResult, ThreadManagementFailure>;
+  readonly enqueueNextTurnMessage: (
+    input: ThreadManagementEnqueueNextTurnMessageInput,
+  ) => Effect.Effect<ThreadManagementEnqueueNextTurnMessageResult, ThreadManagementFailure>;
   /** Stores what the thread's running turn returns, once it fits the schema that turn declared. */
   readonly submitRunOutput: (input: {
     readonly threadId: ThreadId;
@@ -1029,6 +1051,39 @@ const make = Effect.gen(function* () {
             ? "restarted"
             : "steered";
     return { dispatch: dispatched, projection, message, run, turnItem, delivery };
+  });
+
+  const enqueueNextTurnMessage: ThreadManagementServiceShape["enqueueNextTurnMessage"] = Effect.fn(
+    "ThreadManagementService.enqueueNextTurnMessage",
+  )(function* (input) {
+    const target = yield* getProjectThreadRecords(input, []);
+    if (target.thread.archivedAt !== null) {
+      return yield* new ThreadManagementThreadArchivedError({
+        threadId: input.threadId,
+      });
+    }
+    const dispatched = yield* dispatch({
+      type: "next-turn-message.enqueue",
+      commandId: input.commandId,
+      threadId: input.threadId,
+      messageId: input.messageId,
+      text: input.text,
+      ...(input.senderThreadId === undefined ? {} : { senderThreadId: input.senderThreadId }),
+      ...(input.linkedSender === undefined ? {} : { linkedSender: input.linkedSender }),
+      createdBy: input.createdBy,
+      creationSource: input.creationSource,
+    });
+    const projection = yield* getProjectThreadRecords(input, ["nextTurnMessages"]);
+    const nextTurnMessage = (projection.nextTurnMessages ?? []).find(
+      (candidate) => candidate.id === input.messageId,
+    );
+    if (nextTurnMessage === undefined) {
+      return yield* new ThreadManagementDurableRunProjectionError({
+        threadId: input.threadId,
+        messageId: input.messageId,
+      });
+    }
+    return { dispatch: dispatched, nextTurnMessage };
   });
 
   const submitRunOutput: ThreadManagementServiceShape["submitRunOutput"] = Effect.fn(
@@ -2028,6 +2083,7 @@ const make = Effect.gen(function* () {
     getThreadLinkMetadata: orchestrator.getThreadLinkMetadata,
     listProjectThreads,
     sendToThread,
+    enqueueNextTurnMessage,
     submitRunOutput,
     assertProviderInstanceEnabled,
     isProviderInstanceEnabledForProject,

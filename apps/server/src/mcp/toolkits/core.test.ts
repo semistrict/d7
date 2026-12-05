@@ -590,6 +590,124 @@ it.effect("t3_queue list and read load only the queued runs and their messages",
   );
 });
 
+it.effect("t3_queue lists, reads, edits, reorders, and cancels on_next_turn messages", () => {
+  const dispatched: Array<unknown> = [];
+  const nextTurnMessages = [
+    {
+      id: "msg:nt-1",
+      threadId,
+      text: "First dormant note",
+      createdBy: "agent",
+      creationSource: "mcp",
+      status: "pending",
+      position: 1,
+      deliveredByRunId: null,
+      deliveredAt: null,
+      createdAt: DateTime.makeUnsafe(0),
+      updatedAt: DateTime.makeUnsafe(0),
+    },
+    {
+      id: "msg:nt-2",
+      threadId,
+      text: "Second dormant note",
+      createdBy: "agent",
+      creationSource: "mcp",
+      status: "pending",
+      position: 2,
+      deliveredByRunId: null,
+      deliveredAt: null,
+      createdAt: DateTime.makeUnsafe(0),
+      updatedAt: DateTime.makeUnsafe(0),
+    },
+  ];
+  return Effect.gen(function* () {
+    const server = yield* McpServer.McpServer;
+    const call = (args: Record<string, unknown>) =>
+      server
+        .callTool({ name: "t3_queue", arguments: args })
+        .pipe(
+          Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
+          Effect.provideService(McpSchema.McpServerClient, client),
+        );
+    const listed = yield* call({ action: "list" });
+    expect(listed.structuredContent).toEqual({
+      items: [
+        {
+          messageId: "msg:nt-1",
+          delivery: "on_next_turn",
+          text: "First dormant note",
+          truncated: false,
+        },
+        {
+          messageId: "msg:nt-2",
+          delivery: "on_next_turn",
+          text: "Second dormant note",
+          truncated: false,
+        },
+      ],
+      nextCursor: null,
+    });
+    const read = yield* call({ action: "read", messageId: "msg:nt-2" });
+    expect(read.structuredContent).toEqual({
+      messageId: "msg:nt-2",
+      delivery: "on_next_turn",
+      text: "Second dormant note",
+      truncated: false,
+    });
+    yield* call({ action: "edit", messageId: "msg:nt-1", text: "Updated note" });
+    yield* call({ action: "reorder", messageId: "msg:nt-2", beforeMessageId: "msg:nt-1" });
+    yield* call({ action: "cancel", messageId: "msg:nt-1" });
+    const steerAttempt = yield* call({
+      action: "promote_to_steer",
+      messageId: "msg:nt-2",
+      targetRunId: "run:active",
+    });
+    expect(steerAttempt.isError).toBe(true);
+    expect(dispatched).toMatchObject([
+      { type: "next-turn-message.edit", threadId, messageId: "msg:nt-1", text: "Updated note" },
+      {
+        type: "next-turn-message.reorder",
+        threadId,
+        messageId: "msg:nt-2",
+        beforeMessageId: "msg:nt-1",
+      },
+      { type: "next-turn-message.cancel", threadId, messageId: "msg:nt-1" },
+    ]);
+  }).pipe(
+    Effect.provide(
+      layerThreadToolkit.pipe(
+        Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+        Layer.provide(NodeCrypto.layer),
+        Layer.provide(
+          Layer.mock(ThreadManagement.ThreadManagementService)({
+            getThreadShell: (id) => Effect.succeed(McpToolAccessTestkit.liveThreadShell(id)),
+            getProjectThreadRecords: () =>
+              Effect.succeed({
+                ...McpToolAccessTestkit.idleThreadProjection(
+                  McpToolAccessTestkit.liveThreadShell(threadId),
+                ),
+                nextTurnMessages,
+              } as never),
+            getThreadRecords: () =>
+              Effect.succeed({
+                ...McpToolAccessTestkit.idleThreadProjection(
+                  McpToolAccessTestkit.liveThreadShell(threadId),
+                ),
+                nextTurnMessages,
+              } as never),
+            getMessagesById: () => Effect.succeed(new Map() as never),
+            hasReceipt: () => Effect.succeed(false),
+            dispatch: (command) =>
+              Effect.sync(() => {
+                dispatched.push(command);
+              }).pipe(Effect.as({ sequence: 1 } as never)),
+          }),
+        ),
+      ),
+    ),
+  );
+});
+
 it.effect("handoff analytics read only the caller's active run and its message", () => {
   const reads: Array<string> = [];
   const attachments = [{ type: "image", id: "shot", name: "shot.png" }];

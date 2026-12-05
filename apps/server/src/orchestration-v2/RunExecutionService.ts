@@ -12,6 +12,7 @@ import {
   type OrchestrationV2ContextHandoff,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2ExecutionNode,
+  type OrchestrationV2NextTurnMessage,
   type OrchestrationV2ProviderFailure,
   type OrchestrationV2ProviderThread,
   type OrchestrationV2ProviderTurn,
@@ -668,6 +669,11 @@ export interface RunExecutionServiceV2StartRootRunInput {
     ReadonlyArray<OrchestrationV2ContextHandoff>,
     never
   >;
+  /** Restores inline next-turn messages if the provider drops this turn's prompt before persisting it. */
+  readonly loadDroppedNextTurnMessages?: () => Effect.Effect<
+    ReadonlyArray<OrchestrationV2NextTurnMessage>,
+    never
+  >;
   /**
    * Stored rows of a thread's unsettled work. Work a dead runtime left is ended from these, since
    * Stop may have settled it after the snapshots this run holds.
@@ -758,6 +764,7 @@ export const layer: Layer.Layer<
         // Stored root tool calls still open when the provider runtime was lost; nothing else ends them.
         readonly lostToolCalls?: ReadonlyArray<OrchestrationV2TurnItem>;
         readonly restoredHandoffs?: ReadonlyArray<OrchestrationV2ContextHandoff>;
+        readonly restoredNextTurnMessages?: ReadonlyArray<OrchestrationV2NextTurnMessage>;
         readonly terminal: ProviderTerminalEvent;
         readonly completedAt?: DateTime.Utc;
         readonly failureItemPersisted: boolean;
@@ -775,22 +782,47 @@ export const layer: Layer.Layer<
           completedAt,
         };
         const allocateEventId = () => idAllocator.allocate.event({ threadId: input.run.threadId });
-        const buildRestoredHandoffEvents = () =>
-          input.terminal.promptDropped === true &&
-          input.restoredHandoffs !== undefined &&
-          input.restoredHandoffs.length > 0
-            ? Effect.forEach(input.restoredHandoffs, (handoff) =>
-                Effect.map(allocateEventId(), (id) => ({
-                  id,
-                  type: "context-handoff.updated" as const,
-                  threadId: input.run.threadId,
-                  runId: input.run.id,
-                  providerInstanceId: input.run.providerInstanceId,
-                  occurredAt: completedAt,
-                  payload: { ...handoff, updatedAt: completedAt },
-                })),
-              )
-            : Effect.succeed([]);
+        // Covered by the enclosing writeFinalRunEvents span.
+        const buildRestoredHandoffEvents = Effect.fnUntraced(function* () {
+          if (input.terminal.promptDropped !== true) return [];
+          const restored: Array<OrchestrationV2DomainEvent> = [];
+          if (input.restoredHandoffs !== undefined && input.restoredHandoffs.length > 0) {
+            for (const handoff of input.restoredHandoffs) {
+              restored.push({
+                id: yield* allocateEventId(),
+                type: "context-handoff.updated" as const,
+                threadId: input.run.threadId,
+                runId: input.run.id,
+                providerInstanceId: input.run.providerInstanceId,
+                occurredAt: completedAt,
+                payload: { ...handoff, updatedAt: completedAt },
+              });
+            }
+          }
+          if (
+            input.restoredNextTurnMessages !== undefined &&
+            input.restoredNextTurnMessages.length > 0
+          ) {
+            for (const nextMessage of input.restoredNextTurnMessages) {
+              restored.push({
+                id: yield* allocateEventId(),
+                type: "next-turn-message.updated" as const,
+                threadId: input.run.threadId,
+                runId: input.run.id,
+                providerInstanceId: input.run.providerInstanceId,
+                occurredAt: completedAt,
+                payload: {
+                  ...nextMessage,
+                  status: "pending" as const,
+                  deliveredByRunId: null,
+                  deliveredAt: null,
+                  updatedAt: completedAt,
+                },
+              });
+            }
+          }
+          return restored;
+        });
         const shouldFinalizeRun =
           input.shouldFinalizeRun === undefined ? true : yield* input.shouldFinalizeRun();
         if (!shouldFinalizeRun) {
@@ -1335,6 +1367,11 @@ export const layer: Layer.Layer<
                 input.loadDroppedInlineHandoffs !== undefined
                   ? yield* input.loadDroppedInlineHandoffs()
                   : undefined;
+              const restoredNextTurnMessages =
+                settledTerminal.promptDropped === true &&
+                input.loadDroppedNextTurnMessages !== undefined
+                  ? yield* input.loadDroppedNextTurnMessages()
+                  : undefined;
               return yield* writeFinalRunEvents({
                 run: input.run,
                 rootNode: input.rootNode,
@@ -1365,6 +1402,7 @@ export const layer: Layer.Layer<
                 openRunOwnedSubagentsTerminal: terminal,
                 ...(abandonedProviderTurn === undefined ? {} : { abandonedProviderTurn }),
                 ...(restoredHandoffs === undefined ? {} : { restoredHandoffs }),
+                ...(restoredNextTurnMessages === undefined ? {} : { restoredNextTurnMessages }),
                 terminal: settledTerminal,
                 failureItemPersisted: settledTerminal.status === "failed",
                 refreshAfterTurn,
@@ -2187,6 +2225,10 @@ export const layer: Layer.Layer<
                     droppedPrompt && input.loadDroppedInlineHandoffs !== undefined
                       ? yield* input.loadDroppedInlineHandoffs()
                       : undefined;
+                  const recoveredNextTurnMessages =
+                    droppedPrompt && input.loadDroppedNextTurnMessages !== undefined
+                      ? yield* input.loadDroppedNextTurnMessages()
+                      : undefined;
                   const lostToolCalls = runtimeLost
                     ? yield* loadLostRootToolCalls.pipe(
                         Effect.catchCauseIf(
@@ -2215,6 +2257,9 @@ export const layer: Layer.Layer<
                     ...(recoveredHandoffs === undefined
                       ? {}
                       : { restoredHandoffs: recoveredHandoffs }),
+                    ...(recoveredNextTurnMessages === undefined
+                      ? {}
+                      : { restoredNextTurnMessages: recoveredNextTurnMessages }),
                     lostToolCalls,
                     completedAt,
                     terminal: {

@@ -214,7 +214,7 @@ export interface StartThreadTurnInput extends ThreadCommandInput {
   readonly interactionMode: ProviderInteractionMode;
   readonly bootstrap?: StartThreadBootstrap;
   readonly sourceProposedPlan?: { readonly threadId: ThreadId; readonly planId: PlanId };
-  readonly dispatchMode?: "auto" | "queue" | "steer" | "restart" | "start";
+  readonly dispatchMode?: "auto" | "queue" | "steer" | "restart" | "start" | "on_next_turn";
   /** Start a new provider session; needs the server's `freshContext` capability. */
   readonly freshContext?: boolean;
   /** Defaults to true. Callers with their own retry queue opt out so a dead socket fails fast. */
@@ -282,6 +282,27 @@ export interface PromoteQueuedRunInput extends ThreadCommandInput {
 
 export interface CancelQueuedRunInput extends ThreadCommandInput {
   readonly runId: RunId;
+}
+
+export interface EnqueueNextTurnMessageInput extends ThreadCommandInput {
+  readonly messageId: MessageId;
+  readonly text: string;
+  readonly creationSource?: OrchestrationV2CreationSource;
+  readonly resendAfterSocketLoss?: boolean;
+}
+
+export interface EditNextTurnMessageInput extends ThreadCommandInput {
+  readonly messageId: MessageId;
+  readonly text: string;
+}
+
+export interface CancelNextTurnMessageInput extends ThreadCommandInput {
+  readonly messageId: MessageId;
+}
+
+export interface ReorderNextTurnMessageInput extends ThreadCommandInput {
+  readonly messageId: MessageId;
+  readonly beforeMessageId: MessageId | null;
 }
 
 export interface RetryWorkspacePreparationInput extends ThreadCommandInput {
@@ -888,6 +909,18 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
   }
 
   const requestedMode = input.dispatchMode ?? "auto";
+  if (requestedMode === "on_next_turn") {
+    const enqueue = dispatch({
+      type: "next-turn-message.enqueue",
+      commandId,
+      createdBy: "user",
+      creationSource: input.creationSource ?? "web",
+      threadId: input.threadId,
+      messageId: input.message.messageId,
+      text: input.message.text,
+    });
+    return yield* resend ? resendAfterSocketLoss(enqueue) : enqueue;
+  }
   if (requestedMode === "start") {
     return yield* dispatchMessage(
       {
@@ -1285,6 +1318,56 @@ export const editQueuedRun = Effect.fn("EnvironmentCommands.editQueuedRun")(func
       : {}),
   });
 });
+
+export const enqueueNextTurnMessage = Effect.fn("EnvironmentCommands.enqueueNextTurnMessage")(
+  function* (input: EnqueueNextTurnMessageInput) {
+    const enqueue = dispatch({
+      type: "next-turn-message.enqueue",
+      commandId: yield* allocateCommandId(input),
+      createdBy: "user",
+      creationSource: input.creationSource ?? "web",
+      threadId: input.threadId,
+      messageId: input.messageId,
+      text: input.text,
+    });
+    return yield* (input.resendAfterSocketLoss ?? true) ? resendAfterSocketLoss(enqueue) : enqueue;
+  },
+);
+
+export const editNextTurnMessage = Effect.fn("EnvironmentCommands.editNextTurnMessage")(function* (
+  input: EditNextTurnMessageInput,
+) {
+  return yield* dispatch({
+    type: "next-turn-message.edit",
+    commandId: yield* allocateCommandId(input),
+    threadId: input.threadId,
+    messageId: input.messageId,
+    text: input.text,
+  });
+});
+
+export const cancelNextTurnMessage = Effect.fn("EnvironmentCommands.cancelNextTurnMessage")(
+  function* (input: CancelNextTurnMessageInput) {
+    return yield* dispatch({
+      type: "next-turn-message.cancel",
+      commandId: yield* allocateCommandId(input),
+      threadId: input.threadId,
+      messageId: input.messageId,
+    });
+  },
+);
+
+export const reorderNextTurnMessage = Effect.fn("EnvironmentCommands.reorderNextTurnMessage")(
+  function* (input: ReorderNextTurnMessageInput) {
+    return yield* dispatch({
+      type: "next-turn-message.reorder",
+      commandId: yield* allocateCommandId(input),
+      threadId: input.threadId,
+      messageId: input.messageId,
+      beforeMessageId: input.beforeMessageId,
+    });
+  },
+);
 
 export type LinkThreadPullRequestInput = Omit<
   Extract<OrchestrationV2Command, { type: "thread.pull-request.link" }>,

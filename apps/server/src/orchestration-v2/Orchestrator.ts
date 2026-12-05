@@ -39,6 +39,7 @@ import {
   OrchestrationV2Command,
   type OrchestrationV2InternalCommand,
   type OrchestrationV2LimitRecoveryUpdate,
+  type OrchestrationV2NextTurnMessage,
   type OrchestrationV2Notification,
   type OrchestrationV2ServerCommand,
   type ThreadPullRequestLink,
@@ -94,6 +95,7 @@ import { threadToolOverridesEqual } from "@t3tools/shared/agentTools";
 import { modelSelectionsEqual } from "@t3tools/shared/model";
 import { expandAssistantCitationsForProvider } from "@t3tools/shared/assistantCitations";
 import { modelSwitchSince } from "./modelSwitch.ts";
+import { pendingNextTurnMessagesInOrder } from "./NextTurnMessageDelivery.ts";
 import {
   contextBoundaryOrdinal,
   isScheduledFreshRun,
@@ -738,6 +740,10 @@ function commandThreadId(command: OrchestrationV2ServerCommand): ThreadId {
     case "queued-run.reorder":
     case "queued-run.cancel":
     case "queued-run.edit":
+    case "next-turn-message.enqueue":
+    case "next-turn-message.edit":
+    case "next-turn-message.cancel":
+    case "next-turn-message.reorder":
     case "runtime-request.respond":
     case "runtime-request.delivery.fail":
     case "thread.user-input.dismiss":
@@ -13047,6 +13053,208 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     });
   });
 
+  const dispatchNextTurnMessageEnqueue = Effect.fn("Orchestrator.dispatchNextTurnMessageEnqueue")(
+    function* (
+      command: Extract<OrchestrationV2Command, { readonly type: "next-turn-message.enqueue" }>,
+      events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
+    ) {
+      if (command.text.trim().length === 0) {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: "Next-turn message cannot be empty.",
+        });
+      }
+      const projection = yield* loadProjectionForCommand(command, ["nextTurnMessages"]);
+      if (projection.thread.deletedAt !== null) {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: `Thread ${command.threadId} is deleted.`,
+        });
+      }
+      if (projection.thread.archivedAt !== null) {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: `Thread ${command.threadId} is archived.`,
+        });
+      }
+      const existing = projection.nextTurnMessages ?? [];
+      if (existing.some((candidate) => candidate.id === command.messageId)) {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: `Next-turn message ${command.messageId} already exists.`,
+        });
+      }
+      const position = Math.max(0, ...existing.map((candidate) => candidate.position)) + 1;
+      const now = yield* DateTime.now;
+      const nextMessage: OrchestrationV2NextTurnMessage = {
+        id: command.messageId,
+        threadId: command.threadId,
+        text: command.text,
+        createdBy: command.createdBy,
+        creationSource: command.creationSource,
+        ...(command.senderThreadId === undefined ? {} : { senderThreadId: command.senderThreadId }),
+        ...(command.linkedSender === undefined ? {} : { linkedSender: command.linkedSender }),
+        status: "pending",
+        position,
+        deliveredByRunId: null,
+        deliveredAt: null,
+        createdAt: now,
+        updatedAt: now,
+      };
+      yield* emit(
+        events,
+        command,
+      )({
+        type: "next-turn-message.updated",
+        threadId: command.threadId,
+        occurredAt: now,
+        payload: nextMessage,
+      });
+    },
+  );
+
+  const dispatchNextTurnMessageEdit = Effect.fn("Orchestrator.dispatchNextTurnMessageEdit")(
+    function* (
+      command: Extract<OrchestrationV2Command, { readonly type: "next-turn-message.edit" }>,
+      events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
+    ) {
+      if (command.text.trim().length === 0) {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: `Next-turn message ${command.messageId} cannot be edited to an empty message.`,
+        });
+      }
+      const projection = yield* loadProjectionForCommand(command, ["nextTurnMessages"], {
+        nextTurnMessageStatuses: ["pending"],
+      });
+      const existing = (projection.nextTurnMessages ?? []).find(
+        (candidate) => candidate.id === command.messageId && candidate.status === "pending",
+      );
+      if (existing === undefined) {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: `Next-turn message ${command.messageId} is not pending.`,
+        });
+      }
+      const now = yield* DateTime.now;
+      yield* emit(
+        events,
+        command,
+      )({
+        type: "next-turn-message.updated",
+        threadId: command.threadId,
+        occurredAt: now,
+        payload: {
+          ...existing,
+          text: command.text,
+          updatedAt: now,
+        },
+      });
+    },
+  );
+
+  const dispatchNextTurnMessageCancel = Effect.fn("Orchestrator.dispatchNextTurnMessageCancel")(
+    function* (
+      command: Extract<OrchestrationV2Command, { readonly type: "next-turn-message.cancel" }>,
+      events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
+    ) {
+      const projection = yield* loadProjectionForCommand(command, ["nextTurnMessages"], {
+        nextTurnMessageStatuses: ["pending"],
+      });
+      const existing = (projection.nextTurnMessages ?? []).find(
+        (candidate) => candidate.id === command.messageId && candidate.status === "pending",
+      );
+      if (existing === undefined) {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: `Next-turn message ${command.messageId} is not pending.`,
+        });
+      }
+      const now = yield* DateTime.now;
+      yield* emit(
+        events,
+        command,
+      )({
+        type: "next-turn-message.updated",
+        threadId: command.threadId,
+        occurredAt: now,
+        payload: {
+          ...existing,
+          status: "cancelled",
+          updatedAt: now,
+        },
+      });
+    },
+  );
+
+  const dispatchNextTurnMessageReorder = Effect.fn("Orchestrator.dispatchNextTurnMessageReorder")(
+    function* (
+      command: Extract<OrchestrationV2Command, { readonly type: "next-turn-message.reorder" }>,
+      events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
+    ) {
+      const projection = yield* loadProjectionForCommand(command, ["nextTurnMessages"], {
+        nextTurnMessageStatuses: ["pending"],
+      });
+      const pending = pendingNextTurnMessagesInOrder(projection.nextTurnMessages);
+      const moving = pending.find((candidate) => candidate.id === command.messageId);
+      if (moving === undefined) {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: `Next-turn message ${command.messageId} is not pending.`,
+        });
+      }
+      const withoutMoving = pending.filter((candidate) => candidate.id !== command.messageId);
+      const beforeIndex =
+        command.beforeMessageId === null
+          ? withoutMoving.length
+          : withoutMoving.findIndex((candidate) => candidate.id === command.beforeMessageId);
+      if (beforeIndex === -1) {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: `Queue target ${command.beforeMessageId} is not pending.`,
+        });
+      }
+      const slots = pending.map((candidate) => candidate.position).toSorted((a, b) => a - b);
+      const reordered = [
+        ...withoutMoving.slice(0, beforeIndex),
+        moving,
+        ...withoutMoving.slice(beforeIndex),
+      ];
+      const now = yield* DateTime.now;
+      const emitEvent = emit(events, command);
+      yield* Effect.forEach(
+        reordered,
+        (message, index) =>
+          Effect.gen(function* () {
+            const position = slots[index] ?? index + 1;
+            if (message.position === position) {
+              return;
+            }
+            yield* emitEvent({
+              type: "next-turn-message.updated",
+              threadId: command.threadId,
+              occurredAt: now,
+              payload: {
+                ...message,
+                position,
+                updatedAt: now,
+              },
+            });
+          }),
+        { concurrency: 1 },
+      );
+    },
+  );
+
   const dispatchQueuedRunReorder = Effect.fn("Orchestrator.dispatchQueuedRunReorder")(function* (
     command: Extract<OrchestrationV2Command, { readonly type: "queued-run.reorder" }>,
     events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
@@ -17245,6 +17453,18 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         break;
       case "queued-run.edit":
         yield* dispatchQueuedRunEdit(command, events, effects);
+        break;
+      case "next-turn-message.enqueue":
+        yield* dispatchNextTurnMessageEnqueue(command, events);
+        break;
+      case "next-turn-message.edit":
+        yield* dispatchNextTurnMessageEdit(command, events);
+        break;
+      case "next-turn-message.cancel":
+        yield* dispatchNextTurnMessageCancel(command, events);
+        break;
+      case "next-turn-message.reorder":
+        yield* dispatchNextTurnMessageReorder(command, events);
         break;
       case "run.output.submit":
         yield* dispatchRunOutputSubmit(command, events);

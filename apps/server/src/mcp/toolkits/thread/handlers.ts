@@ -1,7 +1,9 @@
 import {
   type CommandId,
+  type MessageId,
   type RuntimeRequestId,
   ThreadId,
+  type OrchestrationV2NextTurnMessage,
   type OrchestrationV2ThreadProjection,
   type RunId,
   OrchestratorMcpFailure,
@@ -29,6 +31,7 @@ import * as ThreadSearch from "../../../orchestration-v2/ThreadSearch.ts";
 import * as ScheduledTasks from "../../../scheduledTasks/ScheduledTaskService.ts";
 import * as DistributedSandboxBridge from "../../../cloud/DistributedSandboxBridge.ts";
 import { queuedRunsInDeliveryOrder } from "../../../orchestration-v2/QueuedRunOrder.ts";
+import { pendingNextTurnMessagesInOrder } from "../../../orchestration-v2/NextTurnMessageDelivery.ts";
 import { rejectionText } from "../../../orchestration-v2/runOutput.ts";
 import { ThreadToolkit } from "./tools.ts";
 
@@ -43,6 +46,24 @@ function queueEntry(
   const characters = Array.from(message.text);
   return {
     queuedRunId: run.id,
+    delivery: "queue" as const,
+    text: characters.slice(0, limit).join(""),
+    truncated: characters.length > limit,
+  };
+}
+function nextTurnQueueEntry(
+  messages: ReadonlyArray<OrchestrationV2NextTurnMessage>,
+  messageId: MessageId,
+  limit: number,
+) {
+  const message = messages.find(
+    (candidate) => candidate.id === messageId && candidate.status === "pending",
+  );
+  if (message === undefined) return undefined;
+  const characters = Array.from(message.text);
+  return {
+    messageId: message.id,
+    delivery: "on_next_turn" as const,
     text: characters.slice(0, limit).join(""),
     truncated: characters.length > limit,
   };
@@ -347,26 +368,51 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
     (input) => input.action === "list" || input.action === "read",
     McpToolAccess.reads((input) =>
       Effect.gen(function* () {
-        const { threads, projection: queued } = yield* readThread(input.threadId, ["runs"], {
-          runStatuses: ["queued"],
-        });
-        const messages = yield* threads
-          .getMessagesById(
-            queued.thread.id,
-            queued.runs.map((run) => run.userMessageId),
-          )
-          .pipe(Effect.mapError(unavailable));
+        const { threads, projection: queued } = yield* readThread(
+          input.threadId,
+          ["runs", "nextTurnMessages"],
+          {
+            runStatuses: ["queued"],
+            nextTurnMessageStatuses: ["pending"],
+          },
+        );
+        const pendingNextTurn = pendingNextTurnMessagesInOrder(queued.nextTurnMessages);
+        if (input.action === "read" && input.messageId !== undefined) {
+          return (
+            nextTurnQueueEntry(pendingNextTurn, input.messageId, 16000) ??
+            (yield* new OrchestratorMcpFailure({
+              code: "invalid_request",
+              message: "The queued message was not found.",
+            }))
+          );
+        }
+        const messages =
+          queued.runs.length === 0
+            ? new Map()
+            : yield* threads
+                .getMessagesById(
+                  queued.thread.id,
+                  queued.runs.map((run) => run.userMessageId),
+                )
+                .pipe(Effect.mapError(unavailable));
         const projection = { runs: queued.runs, messages: [...messages.values()] };
         if (input.action === "list") {
           const runs = queuedRunsInDeliveryOrder(projection);
-          const cursor = input.cursor ?? 0;
-          const end = cursor + (input.limit ?? 20);
-          return {
-            items: runs.slice(cursor, end).flatMap((run) => {
+          const allItems = [
+            ...pendingNextTurn.flatMap((message) => {
+              const entry = nextTurnQueueEntry(pendingNextTurn, message.id, 1000);
+              return entry === undefined ? [] : [entry];
+            }),
+            ...runs.flatMap((run) => {
               const entry = queueEntry(projection, run.id, 1000);
               return entry === undefined ? [] : [entry];
             }),
-            nextCursor: end < runs.length ? end : null,
+          ];
+          const cursor = input.cursor ?? 0;
+          const end = cursor + (input.limit ?? 20);
+          return {
+            items: allItems.slice(cursor, end),
+            nextCursor: end < allItems.length ? end : null,
           };
         }
         const queuedRunId = yield* required(input.queuedRunId, "queuedRunId");
@@ -381,6 +427,40 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
     ),
     writesThread((input) =>
       Effect.gen(function* () {
+        if (input.messageId !== undefined) {
+          const messageId = input.messageId;
+          switch (input.action) {
+            case "edit": {
+              const text = yield* required(input.text, "text");
+              return yield* dispatch(input.threadId, (common) => ({
+                ...common,
+                type: "next-turn-message.edit",
+                messageId,
+                text,
+              }));
+            }
+            case "reorder": {
+              const beforeMessageId = yield* required(input.beforeMessageId, "beforeMessageId");
+              return yield* dispatch(input.threadId, (common) => ({
+                ...common,
+                type: "next-turn-message.reorder",
+                messageId,
+                beforeMessageId,
+              }));
+            }
+            case "promote_to_steer":
+              return yield* new OrchestratorMcpFailure({
+                code: "invalid_request",
+                message: "`promote_to_steer` only applies to queued turns (`queuedRunId`).",
+              });
+            default:
+              return yield* dispatch(input.threadId, (common) => ({
+                ...common,
+                type: "next-turn-message.cancel",
+                messageId,
+              }));
+          }
+        }
         const runId = yield* required(input.queuedRunId, "queuedRunId");
         switch (input.action) {
           case "edit": {

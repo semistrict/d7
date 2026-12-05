@@ -185,6 +185,10 @@ function commandThreadIds(command: OrchestrationV2Command): ReadonlyArray<Thread
     case "queued-run.reorder":
     case "queued-run.cancel":
     case "queued-run.edit":
+    case "next-turn-message.enqueue":
+    case "next-turn-message.edit":
+    case "next-turn-message.cancel":
+    case "next-turn-message.reorder":
     case "runtime-request.respond":
     case "thread.user-input.dismiss":
     case "checkpoint.rollback":

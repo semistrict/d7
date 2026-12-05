@@ -497,5 +497,10 @@ export function applyOrchestrationV2ProjectionEvent(
     case "context-transfer.created":
     case "context-transfer.updated":
       return { ...base, contextTransfers: upsertEntity(base.contextTransfers, event.payload) };
+    case "next-turn-message.updated":
+      return {
+        ...base,
+        nextTurnMessages: upsertEntity(base.nextTurnMessages ?? [], event.payload),
+      };
   }
 }

@@ -1640,6 +1640,29 @@ export const OrchestrationV2ConversationMessage = Schema.Struct({
 });
 export type OrchestrationV2ConversationMessage = typeof OrchestrationV2ConversationMessage.Type;
 
+export const OrchestrationV2NextTurnMessageStatus = Schema.Literals([
+  "pending",
+  "delivered",
+  "cancelled",
+]);
+export type OrchestrationV2NextTurnMessageStatus = typeof OrchestrationV2NextTurnMessageStatus.Type;
+
+export const OrchestrationV2NextTurnMessage = Schema.Struct({
+  ...OrchestrationV2CreationFields,
+  id: MessageId,
+  threadId: ThreadId,
+  text: Schema.String,
+  senderThreadId: Schema.optional(ThreadId),
+  linkedSender: Schema.optional(OrchestrationV2LinkedSender),
+  status: OrchestrationV2NextTurnMessageStatus,
+  position: PositiveInt,
+  deliveredByRunId: Schema.NullOr(RunId),
+  deliveredAt: Schema.NullOr(Schema.DateTimeUtc),
+  createdAt: Schema.DateTimeUtc,
+  updatedAt: Schema.DateTimeUtc,
+});
+export type OrchestrationV2NextTurnMessage = typeof OrchestrationV2NextTurnMessage.Type;
+
 export const OrchestrationV2PlanStep = Schema.Struct({
   id: TrimmedNonEmptyString,
   text: TrimmedNonEmptyString,
@@ -2456,6 +2479,11 @@ export const OrchestrationV2DomainEvent = Schema.Union([
     type: Schema.Literal("context-transfer.updated"),
     payload: OrchestrationV2ContextTransfer,
   }),
+  Schema.Struct({
+    ...OrchestrationV2EventBase.fields,
+    type: Schema.Literal("next-turn-message.updated"),
+    payload: OrchestrationV2NextTurnMessage,
+  }),
 ]);
 export type OrchestrationV2DomainEvent = typeof OrchestrationV2DomainEvent.Type;
 
@@ -2470,6 +2498,7 @@ export const OrchestrationV2ThreadProjection = Schema.Struct({
   providerTurns: Schema.Array(OrchestrationV2ProviderTurn),
   runtimeRequests: Schema.Array(OrchestrationV2RuntimeRequest),
   messages: Schema.Array(OrchestrationV2ConversationMessage),
+  nextTurnMessages: Schema.optional(Schema.Array(OrchestrationV2NextTurnMessage)),
   plans: Schema.Array(OrchestrationV2PlanArtifact),
   turnItems: turnItemArray(OrchestrationV2TurnItem),
   checkpointScopes: Schema.Array(OrchestrationV2CheckpointScope),
@@ -2886,6 +2915,16 @@ export const OrchestrationV2ContextTransferJson = OrchestrationV2ContextTransfer
 );
 export type OrchestrationV2ContextTransferJson = typeof OrchestrationV2ContextTransferJson.Type;
 
+export const OrchestrationV2NextTurnMessageJson = OrchestrationV2NextTurnMessage.mapFields(
+  (fields) => ({
+    ...fields,
+    deliveredAt: Schema.NullOr(Schema.DateTimeUtcFromString),
+    createdAt: Schema.DateTimeUtcFromString,
+    updatedAt: Schema.DateTimeUtcFromString,
+  }),
+);
+export type OrchestrationV2NextTurnMessageJson = typeof OrchestrationV2NextTurnMessageJson.Type;
+
 export const OrchestrationV2ProviderTurnJson = OrchestrationV2ProviderTurn.mapFields((fields) => ({
   ...fields,
   startedAt: Schema.NullOr(Schema.DateTimeUtcFromString),
@@ -3187,6 +3226,7 @@ export const OrchestrationV2ThreadProjectionJson = OrchestrationV2ThreadProjecti
     providerTurns: Schema.Array(OrchestrationV2ProviderTurnJson),
     runtimeRequests: Schema.Array(OrchestrationV2RuntimeRequestJson),
     messages: Schema.Array(OrchestrationV2ConversationMessageJson),
+    nextTurnMessages: Schema.optional(Schema.Array(OrchestrationV2NextTurnMessageJson)),
     plans: Schema.Array(OrchestrationV2PlanArtifact),
     turnItems: turnItemArray(OrchestrationV2TurnItemJson),
     checkpointScopes: Schema.Array(OrchestrationV2CheckpointScopeJson),
@@ -3430,6 +3470,11 @@ export const OrchestrationV2DomainEventJson = Schema.Union([
     ...OrchestrationV2JsonEventBaseFields,
     type: Schema.Literal("context-transfer.updated"),
     payload: OrchestrationV2ContextTransferJson,
+  }),
+  Schema.Struct({
+    ...OrchestrationV2JsonEventBaseFields,
+    type: Schema.Literal("next-turn-message.updated"),
+    payload: OrchestrationV2NextTurnMessageJson,
   }),
 ]);
 export type OrchestrationV2DomainEventJson = typeof OrchestrationV2DomainEventJson.Type;
@@ -3884,6 +3929,36 @@ export const OrchestrationV2Command = Schema.Union([
     text: Schema.String,
     // Replaces all attachments; absent preserves them for older clients editing text.
     attachments: Schema.optional(Schema.Array(ChatAttachment)),
+  }),
+  Schema.Struct({
+    type: Schema.Literal("next-turn-message.enqueue"),
+    ...OrchestrationV2CreationFields,
+    commandId: CommandId,
+    threadId: ThreadId,
+    messageId: MessageId,
+    text: Schema.String,
+    senderThreadId: Schema.optional(ThreadId),
+    linkedSender: Schema.optional(OrchestrationV2LinkedSender),
+  }),
+  Schema.Struct({
+    type: Schema.Literal("next-turn-message.edit"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    messageId: MessageId,
+    text: Schema.String,
+  }),
+  Schema.Struct({
+    type: Schema.Literal("next-turn-message.cancel"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    messageId: MessageId,
+  }),
+  Schema.Struct({
+    type: Schema.Literal("next-turn-message.reorder"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    messageId: MessageId,
+    beforeMessageId: Schema.NullOr(MessageId),
   }),
   Schema.Struct({
     type: Schema.Literal("runtime-request.respond"),

@@ -46,9 +46,13 @@ import type { WsRpcProtocolClient } from "../rpc/protocol.ts";
 import { v2Now, v2Projection, v2ThreadId } from "../state/orchestrationV2TestFixtures.ts";
 import {
   archiveThread,
+  cancelNextTurnMessage,
+  editNextTurnMessage,
+  enqueueNextTurnMessage,
   forkSideChat,
   interruptThreadTurn,
   promoteQueuedRun,
+  reorderNextTurnMessage,
   revertThreadCheckpoint,
   resumeThreadQueue,
   startThreadTurn,
@@ -169,6 +173,89 @@ describe("V2 environment commands", () => {
       expect(commands).toEqual([
         { type: "queued-run.start", commandId: "send-selected", threadId, runId: "selected" },
         { type: "queue.resume", commandId: "resume-queue", threadId },
+      ]);
+    }).pipe(Effect.provide(layerTestRandom)),
+  );
+
+  it.effect("dispatches next-turn message enqueue, edit, reorder, and cancel commands", () =>
+    Effect.gen(function* () {
+      const commands: OrchestrationV2Command[] = [];
+      const supervisor = yield* makeSupervisor({ commands, projects: [] });
+      const threadId = ThreadId.make("thread-1");
+      const m1 = MessageId.make("msg-next-1");
+      const m2 = MessageId.make("msg-next-2");
+
+      yield* startThreadTurn({
+        commandId: CommandId.make("cmd-stage-via-start"),
+        threadId,
+        message: { messageId: m1, role: "user", text: "Hold for next turn", attachments: [] },
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        dispatchMode: "on_next_turn",
+      }).pipe(Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor));
+      yield* enqueueNextTurnMessage({
+        commandId: CommandId.make("cmd-enqueue"),
+        threadId,
+        messageId: m2,
+        text: "Second note",
+      }).pipe(Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor));
+      yield* editNextTurnMessage({
+        commandId: CommandId.make("cmd-edit"),
+        threadId,
+        messageId: m1,
+        text: "Edited note",
+      }).pipe(Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor));
+      yield* reorderNextTurnMessage({
+        commandId: CommandId.make("cmd-reorder"),
+        threadId,
+        messageId: m2,
+        beforeMessageId: m1,
+      }).pipe(Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor));
+      yield* cancelNextTurnMessage({
+        commandId: CommandId.make("cmd-cancel"),
+        threadId,
+        messageId: m1,
+      }).pipe(Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor));
+
+      expect(commands).toEqual([
+        {
+          type: "next-turn-message.enqueue",
+          commandId: "cmd-stage-via-start",
+          createdBy: "user",
+          creationSource: "web",
+          threadId,
+          messageId: m1,
+          text: "Hold for next turn",
+        },
+        {
+          type: "next-turn-message.enqueue",
+          commandId: "cmd-enqueue",
+          createdBy: "user",
+          creationSource: "web",
+          threadId,
+          messageId: m2,
+          text: "Second note",
+        },
+        {
+          type: "next-turn-message.edit",
+          commandId: "cmd-edit",
+          threadId,
+          messageId: m1,
+          text: "Edited note",
+        },
+        {
+          type: "next-turn-message.reorder",
+          commandId: "cmd-reorder",
+          threadId,
+          messageId: m2,
+          beforeMessageId: m1,
+        },
+        {
+          type: "next-turn-message.cancel",
+          commandId: "cmd-cancel",
+          threadId,
+          messageId: m1,
+        },
       ]);
     }).pipe(Effect.provide(layerTestRandom)),
   );
