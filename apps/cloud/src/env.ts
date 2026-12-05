@@ -38,6 +38,8 @@ export interface AppEnv {
   BOUNCER_WAITLIST?: string;
   /** Optional comma-separated admin emails, registered with Bouncer via POST /oauth/config. */
   BOUNCER_ADMINS?: string;
+  /** ML-DSA-65 origin key seed (`bqs_...`) published as `/.well-known/bouncer.json`. */
+  BOUNCER_ORIGIN_SEED?: string;
 
   GITHUB_CLIENT_ID?: string;
   GITHUB_CLIENT_SECRET?: string;

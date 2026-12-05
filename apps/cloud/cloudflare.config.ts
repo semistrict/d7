@@ -104,6 +104,7 @@ export default defineConfig({
       // Required secrets (set in .dev.vars locally or `cf deploy --secrets-file`)
       SESSION_SECRET: bindings.secret(),
       CREDENTIAL_ENCRYPTION_KEY: bindings.secret(),
+      BOUNCER_ORIGIN_SEED: bindings.secret(),
       DEV_ALLOW_LOCAL_LOGIN: bindings.secret(),
       HOTBED_URL: bindings.secret(),
       HOTBED_TOKEN: bindings.secret(),

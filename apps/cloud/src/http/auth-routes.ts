@@ -15,6 +15,7 @@ import {
   formatPairwiseUserLabel,
   resolveBouncerIssuer,
   resolveBouncerOrigin,
+  serveBouncerWellKnown,
 } from "../lib/bouncer-config.ts";
 import { randomToken } from "../lib/crypto.ts";
 import {
@@ -335,6 +336,10 @@ export async function handleAuthRoutes(
     }
     return returnTo;
   };
+
+  if (pathname === "/.well-known/bouncer.json" && method === "GET") {
+    return serveBouncerWellKnown(url, env);
+  }
 
   // GET /api/auth/login — initiate Bouncer OIDC PKCE S256 login (or render dev-login / error page)
   if (pathname === "/api/auth/login" && method === "GET") {

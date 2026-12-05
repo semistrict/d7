@@ -3,6 +3,7 @@ import {
   BouncerError,
   base64UrlEncode,
   createBouncerClientCache,
+  generateOriginKeyPair,
   type JwksDocument,
   verifyIdTokenWithJwks,
 } from "@bouncer/client";
@@ -16,6 +17,7 @@ import {
   hasDockyardPermission,
   isDockyardOrgAdmin,
   resolveBouncerOrigin,
+  serveBouncerWellKnown,
 } from "./bouncer-config.ts";
 import { renderOrgOnboardingPage } from "./auth-pages.ts";
 import {
@@ -477,5 +479,51 @@ describe("Dockyard 7 Bouncer authentication, organizations & RBAC", () => {
     expect(html).toContain("usr_abc&lt;script&gt;");
     expect(html).toContain("Slug &lt;b&gt;taken&lt;/b&gt;");
     expect(html).toContain("Create your organization");
+  });
+});
+
+describe("GET /.well-known/bouncer.json", () => {
+  const prodEnv = { BASE_DOMAIN: "d7.semistrict.com" };
+
+  it("publishes the apex origin's ML-DSA-65 key from BOUNCER_ORIGIN_SEED", async () => {
+    const { seed, wellKnownKey } = await generateOriginKeyPair();
+    const res = await serveBouncerWellKnown(
+      new URL("https://d7.semistrict.com/.well-known/bouncer.json"),
+      { ...prodEnv, BOUNCER_ORIGIN_SEED: seed },
+    );
+
+    expect(res.status).toBe(200);
+    expect(res.headers.get("Content-Type")).toBe("application/json");
+    expect(res.headers.get("Cache-Control")).toBe("public, max-age=300");
+    expect(wellKnownKey.alg).toBe("ML-DSA-65");
+    expect(await res.json()).toEqual({
+      origin: "https://d7.semistrict.com",
+      orgs: true,
+      waitlist: false,
+      waitlist_mode: "bouncer",
+      default_role: "member",
+      multiple_roles: true,
+      roles: DOCKYARD_BOUNCER_ROLES,
+      keys: [wellKnownKey],
+    });
+  });
+
+  it("is not served on org subdomains", async () => {
+    const { seed } = await generateOriginKeyPair();
+    const res = await serveBouncerWellKnown(
+      new URL("https://acme.d7.semistrict.com/.well-known/bouncer.json"),
+      { ...prodEnv, BOUNCER_ORIGIN_SEED: seed },
+    );
+
+    expect(res.status).toBe(404);
+  });
+
+  it("is not served without an origin seed", async () => {
+    const res = await serveBouncerWellKnown(
+      new URL("https://d7.semistrict.com/.well-known/bouncer.json"),
+      prodEnv,
+    );
+
+    expect(res.status).toBe(404);
   });
 });

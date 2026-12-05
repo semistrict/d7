@@ -68,10 +68,14 @@ export function resolveBouncerOrigin(
 
 export function createDockyardBouncerClient(params: {
   readonly origin: string;
-  readonly env: Pick<AppEnv, "BOUNCER_ISSUER" | "BOUNCER_WAITLIST" | "BOUNCER_ADMINS">;
+  readonly env: Pick<
+    AppEnv,
+    "BOUNCER_ISSUER" | "BOUNCER_WAITLIST" | "BOUNCER_ADMINS" | "BOUNCER_ORIGIN_SEED"
+  >;
   readonly overrides?: Pick<BouncerClientConfig, "fetch" | "cache">;
 }): BouncerClient {
   const origin = new URL(params.origin).origin;
+  const seed = params.env.BOUNCER_ORIGIN_SEED?.trim();
   return new BouncerClient({
     origin,
     redirectUri: `${origin}/api/auth/callback`,
@@ -83,7 +87,31 @@ export function createDockyardBouncerClient(params: {
     multipleRoles: true,
     roles: DOCKYARD_BOUNCER_ROLES,
     offlineAccess: true,
+    ...(seed ? { originKey: { seed } } : {}),
     ...params.overrides,
+  });
+}
+
+/** Publishes the ML-DSA-65 origin key(s) Bouncer authenticates this app with, on the apex origin only. */
+export async function serveBouncerWellKnown(
+  url: URL,
+  env: Pick<
+    AppEnv,
+    | "BOUNCER_ISSUER"
+    | "BOUNCER_WAITLIST"
+    | "BOUNCER_ADMINS"
+    | "BOUNCER_ORIGIN_SEED"
+    | "BOUNCER_ORIGIN"
+    | "BASE_DOMAIN"
+  >,
+): Promise<Response> {
+  const origin = resolveBouncerOrigin(url, env);
+  const bouncer = createDockyardBouncerClient({ origin, env });
+  if (url.origin !== origin || !bouncer.originKey) {
+    return Response.json({ error: "Not found." }, { status: 404 });
+  }
+  return Response.json(await bouncer.getWellKnownBouncerJson(), {
+    headers: { "Cache-Control": "public, max-age=300" },
   });
 }
 
