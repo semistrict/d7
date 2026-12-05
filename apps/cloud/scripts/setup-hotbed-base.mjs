@@ -104,7 +104,7 @@ async function putFileChunked(workspaceId, path, bytes, mode = 0o644) {
   }
 }
 
-async function waitWorkspaceReady(wsId, timeoutMs = 180_000) {
+async function waitWorkspaceReady(wsId, timeoutMs = 300_000) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     const ws = await rpc("/hotbed.v1.WorkspaceService/GetWorkspace", { id: wsId });
@@ -122,12 +122,18 @@ async function waitWorkspaceReady(wsId, timeoutMs = 180_000) {
   throw new Error(`Timed out waiting for workspace ${wsId} to become ready`);
 }
 
-async function execAndWait(workspaceId, argsList, { timeoutMs = 600_000, env = {} } = {}) {
+async function execAndWait(
+  workspaceId,
+  argsList,
+  { timeoutMs = 600_000, env = {}, kind, noCapture } = {},
+) {
   const envList = Object.entries(env).map(([k, v]) => `${k}=${v}`);
   const started = await rpc("/hotbed.v1.WorkspaceService/RunCommand", {
     workspaceId,
     args: argsList,
     tty: "TTY_MODE_OFF",
+    ...(kind ? { kind } : {}),
+    ...(noCapture !== undefined ? { noCapture } : {}),
     ...(envList.length > 0 ? { env: envList } : {}),
   });
   const deadline = Date.now() + timeoutMs;
@@ -174,14 +180,21 @@ function stageAndPackServer() {
     NodeOS.tmpdir(),
     `dockyard-t3-server-${NodeCrypto.randomUUID().slice(0, 8)}.tar.gz`,
   );
-  const tarRes = NodeChildProcess.spawnSync(
-    "tar",
-    ["-czf", tmpTar, "-C", NodePath.join(cloudDir, ".t3-server-stage"), "package.json", "dist"],
-    {
-      env: { ...process.env, COPYFILE_DISABLE: "1" },
-      stdio: "inherit",
-    },
-  );
+  const tarVer = NodeChildProcess.spawnSync("tar", ["--version"], { encoding: "utf8" });
+  const isBsdTar = /bsdtar/i.test(`${tarVer.stdout ?? ""}${tarVer.stderr ?? ""}`);
+  const tarArgs = [
+    ...(isBsdTar ? ["--no-xattrs", "--no-mac-metadata"] : []),
+    "-czf",
+    tmpTar,
+    "-C",
+    NodePath.join(cloudDir, ".t3-server-stage"),
+    "package.json",
+    "dist",
+  ];
+  const tarRes = NodeChildProcess.spawnSync("tar", tarArgs, {
+    env: { ...process.env, COPYFILE_DISABLE: "1" },
+    stdio: "inherit",
+  });
   if (tarRes.status !== 0) process.exit(tarRes.status ?? 1);
   return tmpTar;
 }
@@ -305,6 +318,8 @@ async function buildAndCaptureBase() {
     const startMs = Date.now();
     const res = await execAndWait(wsId, ["sudo", "bash", "/tmp/dockyard-provision.sh"], {
       timeoutMs: 600_000,
+      kind: "build",
+      noCapture: false,
     });
     console.log(res.output);
     if (res.exitCode !== 0) {

@@ -9,11 +9,9 @@ import { UserRegistryDO } from "./durable-objects/user-registry-do.ts";
 import { WorkspaceHubDO } from "./durable-objects/workspace-hub-do.ts";
 import { orgStub, userProfileStub, workspaceHubStub, type AppEnv } from "./env.ts";
 import { handleAuthRoutes, syncBouncerOrgsForUser } from "./http/auth-routes.ts";
-import { handleCladefsRoutes } from "./http/cladefs-routes.ts";
 import { handleDockyardRoutes } from "./http/dockyard-routes.ts";
 import { handleSandboxBrokerRoutes } from "./http/sandbox-broker-routes.ts";
 import { handleT3HttpRoutes } from "./http/t3-http-routes.ts";
-import { handleUnkernelApiRoutes, handleUnkernelAssetRoutes } from "./http/unkernel-routes.ts";
 import { DOCKYARD_HEAD_INJECTION, handleDockyardThemeAsset } from "./lib/dockyard-theme.ts";
 import { emitLog, extractThreadIdFromPathname } from "./lib/observability.ts";
 import { buildOrgOrigin, parseRequestOrgHost, resolveOrgBySlug } from "./lib/org-host.ts";
@@ -58,7 +56,6 @@ function isSpaHtmlNavigation(request: Request, url: URL): boolean {
     !url.pathname.startsWith("/api/") &&
     !url.pathname.startsWith("/ws") &&
     !url.pathname.startsWith("/_dockyard/") &&
-    !url.pathname.startsWith("/_unkernel/") &&
     !url.pathname.startsWith("/.well-known/") &&
     !url.pathname.startsWith("/assets/")
   );
@@ -72,9 +69,7 @@ function shouldLogHttpRequest(request: Request, url: URL, status: number, isNav:
     url.pathname === "/api/observability/v1/traces" ||
     url.pathname === "/_sandbox-broker/orchestrator/shell-sync" ||
     url.pathname.startsWith("/assets/") ||
-    url.pathname.startsWith("/_dockyard/") ||
-    url.pathname.startsWith("/_unkernel/") ||
-    url.pathname.startsWith("/api/dockyard/cladefs/extents/")
+    url.pathname.startsWith("/_dockyard/")
   ) {
     return false;
   }
@@ -181,10 +176,6 @@ export default {
       // 3. Dockyard 7 static theme & SVG brand assets
       const themeRes = handleDockyardThemeAsset(request);
       if (themeRes) return themeRes;
-
-      // 3a. Browser unkernel static Wasm kernel & distro images (`/_unkernel/*`)
-      const unkernelAssetRes = await handleUnkernelAssetRoutes(request, env);
-      if (unkernelAssetRes) return unkernelAssetRes;
 
       // 3b. Resolve per-org subdomain (`<org>.d7.semistrict.com` or `<org>.localhost`)
       const hostInfo = parseRequestOrgHost(url, env);
@@ -368,13 +359,6 @@ export default {
         }
       }
 
-      // 5c. Cladefs extent/cell storage API & browser unkernel Wisp/runner routes
-      const cladefsRes = await handleCladefsRoutes(request, env, session);
-      if (cladefsRes) return finalize(cladefsRes);
-
-      const unkernelApiRes = await handleUnkernelApiRoutes(request, env, session);
-      if (unkernelApiRes) return finalize(unkernelApiRes);
-
       // 6. Dockyard 7 multi-org / repo-picker / read-only sharing API (`/api/dockyard/*`)
       const dockyardRes = await handleDockyardRoutes(request, env, session);
       if (dockyardRes) return finalize(dockyardRes);
@@ -400,9 +384,6 @@ export default {
           const headers = new Headers(assetRes.headers);
           headers.delete("Content-Length");
           headers.set("Cache-Control", "no-cache");
-          // Enable cross-origin isolation (SharedArrayBuffer / unkernel workers) without blocking cross-origin avatars.
-          headers.set("Cross-Origin-Opener-Policy", "same-origin");
-          headers.set("Cross-Origin-Embedder-Policy", "credentialless");
           return finalize(
             new Response(html, {
               status: assetRes.status,

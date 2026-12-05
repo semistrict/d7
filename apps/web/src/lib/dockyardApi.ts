@@ -83,19 +83,6 @@ export interface DockyardProviderStatus {
   readonly updatedAt: number;
 }
 
-export type DockyardOrgSandboxBackend = "durable-pi" | "browser-unkernel" | "cloudflare" | "hotbed";
-
-export interface DockyardOrgSandboxConfig {
-  readonly backend: DockyardOrgSandboxBackend;
-  readonly source: "org" | "system-allowlist" | "default";
-  readonly hotbedUrl: string | null;
-  readonly hasHotbedToken: boolean;
-  readonly hotbedProject: string | null;
-  readonly hotbedArch: string | null;
-  readonly syncHotbedProjects: boolean;
-  readonly updatedAt: number | null;
-}
-
 export interface DockyardContext {
   readonly user: DockyardUser;
   readonly activeOrg: DockyardOrgSummary;
@@ -105,7 +92,6 @@ export interface DockyardContext {
   readonly invitations?: ReadonlyArray<DockyardOrgInvitation>;
   readonly availablePermissions?: ReadonlyArray<string>;
   readonly providers?: ReadonlyArray<DockyardProviderStatus>;
-  readonly sandbox?: DockyardOrgSandboxConfig;
 }
 
 export interface DockyardGitHubRepo {
@@ -123,7 +109,6 @@ export interface DockyardThreadSharing {
   readonly ownerGithubLogin: string;
   readonly visibility: "private" | "org" | "members";
   readonly granteeUserIds: ReadonlyArray<string>;
-  readonly backend?: DockyardOrgSandboxBackend | null;
 }
 
 export type DockyardApiResult<T> =
@@ -543,13 +528,8 @@ export function forkDockyardThread(
 export function prewarmDockyardDraftThread(input: {
   readonly threadId: string;
   readonly projectId: string;
-  readonly backend?: DockyardOrgSandboxBackend;
 }): Promise<
-  DockyardApiResult<{
-    readonly sandboxId: string;
-    readonly alreadyRegistered: boolean;
-    readonly backend?: DockyardOrgSandboxBackend;
-  }>
+  DockyardApiResult<{ readonly sandboxId: string; readonly alreadyRegistered: boolean }>
 > {
   return fetchJson("/api/dockyard/threads/prewarm", {
     method: "POST",

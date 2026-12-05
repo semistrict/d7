@@ -65,8 +65,6 @@ export interface AppEnv {
   HOTBED_VM_MEM_MB?: string;
   /** Optional override for the T3 server entrypoint inside Hotbed VMs. */
   HOTBED_T3_BIN?: string;
-  /** Optional bearer token for publishing shared read-only unkernel cladefs system rootfs cells. */
-  DOCKYARD_PUBLISH_TOKEN?: string;
 
   SESSION_SECRET: string;
   CREDENTIAL_ENCRYPTION_KEY: string;
@@ -75,7 +73,7 @@ export interface AppEnv {
 }
 
 export type SandboxBackendKind = "cloudflare" | "hotbed";
-export type OrgSandboxBackendKind = "durable-pi" | "browser-unkernel" | "cloudflare" | "hotbed";
+export type OrgSandboxBackendKind = "durable-pi" | "cloudflare" | "hotbed";
 
 export function resolveDefaultNewOrgBackendKind(
   env: Pick<AppEnv, "DEFAULT_NEW_ORG_BACKEND">,
@@ -84,9 +82,6 @@ export function resolveDefaultNewOrgBackendKind(
   if (!raw || raw === "durable-pi" || raw === "pi") {
     return "durable-pi";
   }
-  if (raw === "browser-unkernel" || raw === "unkernel") {
-    return "browser-unkernel";
-  }
   if (raw === "cloudflare") {
     return "cloudflare";
   }
@@ -94,7 +89,7 @@ export function resolveDefaultNewOrgBackendKind(
     return "hotbed";
   }
   throw new Error(
-    `Unsupported DEFAULT_NEW_ORG_BACKEND "${env.DEFAULT_NEW_ORG_BACKEND}" (expected "durable-pi", "browser-unkernel", "cloudflare", or "hotbed").`,
+    `Unsupported DEFAULT_NEW_ORG_BACKEND "${env.DEFAULT_NEW_ORG_BACKEND}" (expected "durable-pi", "cloudflare", or "hotbed").`,
   );
 }
 

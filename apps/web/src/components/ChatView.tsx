@@ -265,8 +265,6 @@ import { useRememberedWorktreeRepositories } from "../worktreeRepositoryChoiceSt
 import { useOpenPanelPullRequestUrl } from "../hooks/useOpenPanelPullRequestUrl";
 import { useDockyardDraftPrewarm } from "./cloud/useDockyardDraftPrewarm";
 import { useDockyardContext } from "./cloud/DockyardOrgSwitcher";
-import { DockyardRuntimePicker } from "./cloud/DockyardRuntimePicker";
-import { useDockyardSandboxBanner } from "./cloud/useDockyardSandboxBanner";
 import { isPreviewFocused } from "../lib/previewFocus";
 import { getTerminalFocusOwner } from "../lib/terminalFocus";
 import { draftModelSelectionApplies, threadHasStarted } from "../lib/chatThreadActions";
@@ -1370,7 +1368,6 @@ export default function ChatView(props: ChatViewProps) {
   const activeProjectScripts = activeProject ? resolveProjectScripts(settings, activeProject) : [];
   const { projectCloneBannerItem, projectCloneSendBlockReason } =
     useProjectCloneBanner(activeProjectRef);
-  const dockyardSandboxBannerItem = useDockyardSandboxBanner(activeThread?.id ?? null);
   const activeProjectDefaultModelSelection =
     !isServerThread && draftFallback
       ? draftFallback.selection
@@ -3000,8 +2997,6 @@ export default function ChatView(props: ChatViewProps) {
     const extensionStatusItems = extensionStatusBanner === null ? [] : [extensionStatusBanner];
     const usageLimitsItems = usageLimitsBanner === null ? [] : [usageLimitsBanner];
     const projectCloneItems = projectCloneBannerItem === null ? [] : [projectCloneBannerItem];
-    const dockyardSandboxItems =
-      dockyardSandboxBannerItem === null ? [] : [dockyardSandboxBannerItem];
     // An approval's feedback goes to that approval; the armed session waits for the next message.
     const freshSessionItems =
       freshSessionPending && activePendingApproval === null
@@ -3023,7 +3018,6 @@ export default function ChatView(props: ChatViewProps) {
         ...extensionStatusItems,
         ...usageLimitsItems,
         ...projectCloneItems,
-        ...dockyardSandboxItems,
         ...freshSessionItems,
         ...heldSendItems,
         ...systemComposerBannerItems,
@@ -4284,27 +4278,21 @@ export default function ChatView(props: ChatViewProps) {
                                     ? {}
                                     : {
                                         trailing: (
-                                          <div className="ms-auto flex min-w-0 shrink-0 items-center gap-1">
-                                            <DockyardRuntimePicker
-                                              threadId={activeThread.id}
-                                              projectId={activeThread.projectId}
-                                            />
-                                            <ComposerContextPermissions
-                                              environmentId={environmentId}
-                                              runtimeMode={runtimeMode}
-                                              supportedRuntimeModes={draftSupportedRuntimeModes(
-                                                activeProviderStatus?.supportedRuntimeModes,
-                                                multipleModelSelections,
-                                                providerStatuses,
-                                              )}
-                                              instanceId={draftRuntimeModeLimitsInstance(
-                                                activeProviderStatus?.instanceId,
-                                                multipleModelSelections,
-                                              )}
-                                              cwd={gitCwd}
-                                              onRuntimeModeChange={handleRuntimeModeChangeStable}
-                                            />
-                                          </div>
+                                          <ComposerContextPermissions
+                                            environmentId={environmentId}
+                                            runtimeMode={runtimeMode}
+                                            supportedRuntimeModes={draftSupportedRuntimeModes(
+                                              activeProviderStatus?.supportedRuntimeModes,
+                                              multipleModelSelections,
+                                              providerStatuses,
+                                            )}
+                                            instanceId={draftRuntimeModeLimitsInstance(
+                                              activeProviderStatus?.instanceId,
+                                              multipleModelSelections,
+                                            )}
+                                            cwd={gitCwd}
+                                            onRuntimeModeChange={handleRuntimeModeChangeStable}
+                                          />
                                         ),
                                       })}
                                 />

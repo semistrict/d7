@@ -24,7 +24,6 @@ import {
   isDockyardOrgAdmin,
 } from "../lib/bouncer-config.ts";
 import { listGitHubUserRepos, normalizeRepoFullName } from "../lib/github.ts";
-import { cladefsThreadCellId } from "../lib/cladefs.ts";
 import { syncHotbedProjectsForOrg, syncSingleRepoToHotbed } from "../lib/hotbed-project-sync.ts";
 import { getOrgPublicSandboxConfig, resolveOrgSandboxBackend } from "../lib/org-sandbox-config.ts";
 import { mintSandboxBrokerToken, resolveContainerBrokerOrigin } from "../lib/sandbox-broker.ts";
@@ -374,19 +373,8 @@ export async function handleDockyardRoutes(
       syncHotbedProjects?: boolean;
     };
     const backend = body.backend?.trim();
-    if (
-      backend !== "durable-pi" &&
-      backend !== "browser-unkernel" &&
-      backend !== "cloudflare" &&
-      backend !== "hotbed"
-    ) {
-      return json(
-        {
-          error:
-            "backend must be one of 'durable-pi', 'browser-unkernel', 'cloudflare', or 'hotbed'",
-        },
-        400,
-      );
+    if (backend !== "durable-pi" && backend !== "cloudflare" && backend !== "hotbed") {
+      return json({ error: "backend must be one of 'durable-pi', 'cloudflare', or 'hotbed'" }, 400);
     }
     await orgStub(env, session.orgId).setSandboxConfig({
       backend: backend as OrgSandboxBackendKind,
@@ -1209,29 +1197,11 @@ export async function handleDockyardRoutes(
     const body = (await request.json().catch(() => ({}))) as {
       threadId?: string;
       projectId?: string;
-      backend?: string;
     };
     const threadId = body.threadId?.trim();
     const projectId = body.projectId?.trim();
     if (!threadId || !projectId) {
       return json({ error: "threadId and projectId are required" }, 400);
-    }
-    const rawBackend = body.backend?.trim();
-    const backend =
-      rawBackend === "browser-unkernel" ||
-      rawBackend === "durable-pi" ||
-      rawBackend === "cloudflare" ||
-      rawBackend === "hotbed"
-        ? rawBackend
-        : undefined;
-    if (rawBackend && !backend) {
-      return json(
-        {
-          error:
-            "backend must be one of 'browser-unkernel', 'durable-pi', 'cloudflare', or 'hotbed'",
-        },
-        400,
-      );
     }
     const brokerOrigin = resolveContainerBrokerOrigin(url.origin);
     const hub = workspaceHubStub(env, hubIdForUserOrg(session.orgId, session.userId));
@@ -1241,7 +1211,6 @@ export async function handleDockyardRoutes(
       threadId,
       projectId,
       brokerOrigin,
-      ...(backend ? { backend } : {}),
     });
     return json({ ok: true, threadId, projectId, ...result }, 202);
   }
@@ -1627,19 +1596,16 @@ export async function handleDockyardRoutes(
     const org = orgStub(env, session.orgId);
 
     if (method === "GET") {
-      const [existing, threadBackend] = await Promise.all([
-        org.getSharedThread(threadId),
-        hub.getThreadBackend(threadId).catch(() => null),
-      ]);
+      const existing = await org.getSharedThread(threadId);
       if (existing) {
         if (existing.ownerUserId !== session.userId) {
           const canRead = await org.hasReadAccessToSharedThread(threadId, session.userId);
           if (!canRead) {
             return json({ error: "Forbidden" }, 403);
           }
-          return json({ ...existing, granteeUserIds: [], backend: threadBackend }, 200);
+          return json({ ...existing, granteeUserIds: [] }, 200);
         }
-        return json({ ...existing, backend: threadBackend }, 200);
+        return json(existing, 200);
       }
       const owned = await hub.ownsThread(threadId);
       if (!owned) {
@@ -1652,7 +1618,6 @@ export async function handleDockyardRoutes(
           ownerGithubLogin: session.githubLogin,
           visibility: "private",
           granteeUserIds: [],
-          backend: threadBackend,
         },
         200,
       );
@@ -1750,13 +1715,6 @@ export async function handleDockyardRoutes(
       sourceOwnerUserId,
       brokerOrigin: resolveContainerBrokerOrigin(url.origin),
     });
-    // O(1) COW fork the browser unkernel cladefs cell if the source thread has one.
-    await org
-      .forkCladefsCellIfExists({
-        sourceCellId: cladefsThreadCellId(sourceThreadId),
-        targetCellId: cladefsThreadCellId(forked.threadId),
-      })
-      .catch(() => {});
     return json({ threadId: forked.threadId }, 200);
   }
 

@@ -32,7 +32,6 @@ import { applyServerSettingsPatch } from "@t3tools/shared/serverSettings";
 import { DurableObject } from "cloudflare:workers";
 import * as Schema from "effect/Schema";
 import { runSqlMigrations, type SqlMigration } from "../db/migrate.ts";
-import { handleWispWebSocketUpgrade } from "../lib/wisp-server.ts";
 import {
   orgMemberStub,
   orgStub,
@@ -41,7 +40,6 @@ import {
   threadComputeStub,
   workspaceHubStub,
   type AppEnv,
-  type OrgSandboxBackendKind,
 } from "../env.ts";
 import {
   createHubPendingAttachmentId,
@@ -246,10 +244,6 @@ const MIGRATIONS: ReadonlyArray<SqlMigration> = [
       )`,
     ],
   },
-  {
-    id: "009_thread_registry_backend_kind",
-    statements: [`ALTER TABLE thread_registry ADD COLUMN backend_kind TEXT`],
-  },
 ];
 
 const MAX_PENDING_PART_BYTES = 16 * 1024 * 1024;
@@ -396,7 +390,6 @@ type ThreadRegistryRow = {
   readonly parent_thread_id: string | null;
   readonly root_thread_id: string | null;
   readonly prewarmed_only: number;
-  readonly backend_kind?: string | null;
   readonly archived_at: number | null;
   readonly search_text: string | null;
   readonly usage_json: string | null;
@@ -2068,60 +2061,24 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
     userId: string,
     threadId: string,
     modelSelection?: unknown,
-    preferredBackend?: OrgSandboxBackendKind | null,
   ): Promise<string> {
-    const resolved = preferredBackend
-      ? null
-      : await resolveOrgSandboxBackend(this.env, orgId).catch(() => null);
-    const effectiveBackend =
-      preferredBackend ?? resolved?.backend ?? resolveDefaultNewOrgBackendKind(this.env);
-    // Browser Unkernel runs full headless `t3 serve` (including native Pi, Claude, Codex, OpenCode,
-    // and Antigravity) inside `SandboxVmDO`, so all new threads use `vmIdForThread`.
-    if (effectiveBackend === "browser-unkernel") {
-      return vmIdForThread(orgId, userId, threadId);
+    const selObj =
+      modelSelection && typeof modelSelection === "object"
+        ? (modelSelection as Record<string, unknown>)
+        : null;
+    const selProvider =
+      extractStringField(selObj, "instanceId") ??
+      extractStringField(selObj, "provider") ??
+      extractStringField(selObj, "providerInstanceId");
+    if (selProvider === "pi" && this.env.DURABLE_PI_THREAD_DO) {
+      return vmIdForDurablePiThread(orgId, userId, threadId);
     }
+    const resolved = await resolveOrgSandboxBackend(this.env, orgId).catch(() => null);
+    const effectiveBackend = resolved?.backend ?? resolveDefaultNewOrgBackendKind(this.env);
     if (effectiveBackend === "durable-pi" && this.env.DURABLE_PI_THREAD_DO) {
       return vmIdForDurablePiThread(orgId, userId, threadId);
     }
-    if (!preferredBackend) {
-      const selObj =
-        modelSelection && typeof modelSelection === "object"
-          ? (modelSelection as Record<string, unknown>)
-          : null;
-      const selProvider =
-        extractStringField(selObj, "instanceId") ??
-        extractStringField(selObj, "provider") ??
-        extractStringField(selObj, "providerInstanceId");
-      if (selProvider === "pi" && this.env.DURABLE_PI_THREAD_DO) {
-        return vmIdForDurablePiThread(orgId, userId, threadId);
-      }
-    }
     return vmIdForThread(orgId, userId, threadId);
-  }
-
-  async getThreadBackend(threadId: string): Promise<OrgSandboxBackendKind | null> {
-    const row = this.getThreadRow(threadId);
-    if (!row || row.deleted_at !== null) return null;
-    const stored = row.backend_kind;
-    if (
-      stored === "browser-unkernel" ||
-      stored === "durable-pi" ||
-      stored === "cloudflare" ||
-      stored === "hotbed"
-    ) {
-      return stored;
-    }
-    if (isDurablePiSandboxId(row.sandbox_id)) {
-      return "durable-pi";
-    }
-    const meta = this.readMeta();
-    if (meta.owner_org_id) {
-      const resolved = await resolveOrgSandboxBackend(this.env, meta.owner_org_id).catch(
-        () => null,
-      );
-      return resolved?.backend ?? resolveDefaultNewOrgBackendKind(this.env);
-    }
-    return null;
   }
 
   async getEnvironmentId(): Promise<string> {
@@ -2132,36 +2089,6 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
     const row = this.getThreadRow(threadId);
     if (!row || row.deleted_at !== null) return null;
     return row.sandbox_id;
-  }
-
-  async getThreadProjectMeta(threadId: string): Promise<{
-    readonly projectId: string;
-    readonly repoFullName: string | null;
-    readonly defaultBranch: string;
-    readonly workspaceDir: string;
-  } | null> {
-    const row = this.getThreadRow(threadId);
-    if (!row || row.deleted_at !== null) return null;
-    const meta = this.readMeta();
-    const orgId = meta.owner_org_id;
-    if (!orgId) {
-      return {
-        projectId: row.project_id,
-        repoFullName: null,
-        defaultBranch: "main",
-        workspaceDir: "/workspace/scratch",
-      };
-    }
-    const projects = await orgStub(this.env, orgId)
-      .listProjects(true)
-      .catch(() => []);
-    const project = projects.find((p) => p.id === row.project_id) ?? null;
-    return {
-      projectId: row.project_id,
-      repoFullName: project?.repoFullName ?? null,
-      defaultBranch: project?.defaultBranch ?? "main",
-      workspaceDir: project?.workspaceRoot ?? "/workspace/scratch",
-    };
   }
 
   async listRegisteredThreads(): Promise<
@@ -2272,74 +2199,33 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
     readonly threadId: string;
     readonly projectId: string;
     readonly brokerOrigin: string;
-    readonly backend?: OrgSandboxBackendKind | null;
-  }): Promise<{
-    readonly sandboxId: string;
-    readonly alreadyRegistered: boolean;
-    readonly backend: OrgSandboxBackendKind;
-  }> {
+  }): Promise<{ readonly sandboxId: string; readonly alreadyRegistered: boolean }> {
     const existing = this.getThreadRow(input.threadId);
-    const resolvedOrg = input.backend
-      ? null
-      : await resolveOrgSandboxBackend(this.env, input.orgId).catch(() => null);
-    const effectiveBackend: OrgSandboxBackendKind =
-      input.backend ??
-      (existing?.backend_kind as OrgSandboxBackendKind | null | undefined) ??
-      resolvedOrg?.backend ??
-      resolveDefaultNewOrgBackendKind(this.env);
-    let sandboxId =
+    const sandboxId =
       existing?.sandbox_id ??
-      (await this.resolveSandboxIdForNewThread(
-        input.orgId,
-        input.userId,
-        input.threadId,
-        undefined,
-        effectiveBackend,
-      ));
+      (await this.resolveSandboxIdForNewThread(input.orgId, input.userId, input.threadId));
     const now = Date.now();
     if (!existing) {
       this.ctx.storage.sql.exec(
-        `INSERT INTO thread_registry (thread_id, project_id, sandbox_id, prewarmed_only, backend_kind, created_at, updated_at)
-         VALUES (?, ?, ?, 1, ?, ?, ?)`,
+        `INSERT INTO thread_registry (thread_id, project_id, sandbox_id, prewarmed_only, created_at, updated_at)
+         VALUES (?, ?, ?, 1, ?, ?)`,
         input.threadId,
         input.projectId,
         sandboxId,
-        effectiveBackend,
         now,
         now,
       );
-    } else if (existing.prewarmed_only === 1 && existing.deleted_at === null) {
-      const desiredSandboxId = await this.resolveSandboxIdForNewThread(
-        input.orgId,
-        input.userId,
+    } else if (
+      existing.prewarmed_only === 1 &&
+      existing.deleted_at === null &&
+      existing.project_id !== input.projectId
+    ) {
+      this.ctx.storage.sql.exec(
+        `UPDATE thread_registry SET project_id = ?, updated_at = ? WHERE thread_id = ?`,
+        input.projectId,
+        now,
         input.threadId,
-        undefined,
-        effectiveBackend,
       );
-      if (desiredSandboxId !== existing.sandbox_id) {
-        const oldSandboxId = existing.sandbox_id;
-        sandboxId = desiredSandboxId;
-        this.ctx.storage.sql.exec(
-          `UPDATE thread_registry SET project_id = ?, sandbox_id = ?, backend_kind = ?, updated_at = ? WHERE thread_id = ?`,
-          input.projectId,
-          sandboxId,
-          effectiveBackend,
-          now,
-          input.threadId,
-        );
-        this.purgeSandboxIfUnused(oldSandboxId);
-      } else if (
-        existing.project_id !== input.projectId ||
-        existing.backend_kind !== effectiveBackend
-      ) {
-        this.ctx.storage.sql.exec(
-          `UPDATE thread_registry SET project_id = ?, backend_kind = ?, updated_at = ? WHERE thread_id = ?`,
-          input.projectId,
-          effectiveBackend,
-          now,
-          input.threadId,
-        );
-      }
     }
 
     this.ctx.waitUntil(
@@ -2351,7 +2237,6 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
         sandboxId,
         brokerOrigin: input.brokerOrigin,
         prewarmedOnly: existing ? existing.prewarmed_only === 1 : true,
-        backend: effectiveBackend,
       }).catch((err) => {
         console.warn(
           `[WorkspaceHubDO] prewarmDraftThread(${input.threadId}) failed:`,
@@ -2360,7 +2245,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
       }),
     );
 
-    return { sandboxId, alreadyRegistered: existing !== null, backend: effectiveBackend };
+    return { sandboxId, alreadyRegistered: existing !== null };
   }
 
   private async ensureThreadSandboxReady(input: {
@@ -2371,7 +2256,6 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
     readonly sandboxId: string;
     readonly brokerOrigin: string;
     readonly prewarmedOnly: boolean;
-    readonly backend?: OrgSandboxBackendKind | null;
     readonly forkSnapshot?: {
       readonly snapshotId: string;
       readonly snapshotImage: string;
@@ -2405,7 +2289,6 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
     readonly sandboxId: string;
     readonly brokerOrigin: string;
     readonly prewarmedOnly: boolean;
-    readonly backend?: OrgSandboxBackendKind | null;
     readonly forkSnapshot?: {
       readonly snapshotId: string;
       readonly snapshotImage: string;
@@ -2418,16 +2301,10 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
       : null;
 
     const isDurablePi = isDurablePiSandboxId(input.sandboxId);
-    const threadRow = this.getThreadRow(input.threadId);
-    const explicitBackend =
-      input.backend ??
-      (threadRow?.backend_kind as OrgSandboxBackendKind | null | undefined) ??
-      null;
-    const orgBackend =
-      isDurablePi || explicitBackend
-        ? null
-        : await resolveOrgSandboxBackend(this.env, input.orgId).catch(() => null);
-    const backendKind = explicitBackend ?? orgBackend?.backend ?? "cloudflare";
+    const orgBackend = isDurablePi
+      ? null
+      : await resolveOrgSandboxBackend(this.env, input.orgId).catch(() => null);
+    const backendKind = orgBackend?.backend ?? "cloudflare";
     const projectBaseMatchesBackend =
       !isDurablePi &&
       Boolean(
@@ -2496,7 +2373,6 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
       cachedKeybindingsJson: meta.keybindings_json,
       skipProjectBootstrap: Boolean(input.forkSnapshot),
       prewarmedOnly: input.prewarmedOnly,
-      ...(explicitBackend ? { backend: explicitBackend } : {}),
       brokerOrigin: input.brokerOrigin,
       brokerToken,
     });
@@ -2540,9 +2416,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
   }): Promise<{ readonly snapshotId: string; readonly snapshotImage: string } | null> {
     if (!input.project.repoFullName) return null;
     const orgBackend = await resolveOrgSandboxBackend(this.env, input.orgId).catch(() => null);
-    if (orgBackend?.backend === "durable-pi" || orgBackend?.backend === "browser-unkernel") {
-      return null;
-    }
+    if (orgBackend?.backend === "durable-pi") return null;
     const envId = this.readMeta().environment_id;
     let githubToken: string | null = null;
     try {
@@ -4330,7 +4204,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
   ): Promise<Record<string, unknown>> {
     const meta = this.readMeta();
     const orgBackend = await resolveOrgSandboxBackend(this.env, ctx.orgId).catch(() => null);
-    const configVersionKey = `${OPENCODE_CATALOG_VERSION}:fullstack-v3:${orgBackend?.backend ?? "vm"}`;
+    const configVersionKey = `${OPENCODE_CATALOG_VERSION}:pi-deepseek-v4.1-flash:${orgBackend?.backend ?? "vm"}`;
 
     if (orgBackend?.backend === "durable-pi") {
       if (
@@ -4413,58 +4287,10 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
             }
           } catch {}
         }
-        if (orgBackend?.backend !== "browser-unkernel") {
-          const piProvider = await buildDurablePiServerProvider({});
-          return mergeDurablePiProviderIntoServerConfig(cached, piProvider);
-        }
-        return cached;
+        const piProvider = await buildDurablePiServerProvider({});
+        return mergeDurablePiProviderIntoServerConfig(cached, piProvider);
       } catch {
         // fall through to re-fetch
-      }
-    }
-
-    if (orgBackend?.backend === "browser-unkernel") {
-      // Browser Unkernel boots inside the user's browser tab, so never spin up a headless
-      // Cloudflare probe container when no browser VM upstream is attached yet.
-      let liveSandboxId: string | null = null;
-      for (const [sid, conn] of this.upstreams) {
-        if (!isDurablePiSandboxId(sid) && !conn.closed && conn.ws.readyState === 1) {
-          liveSandboxId = sid;
-          break;
-        }
-      }
-      if (!liveSandboxId) {
-        if (meta.cached_server_config_json) {
-          try {
-            const cached = JSON.parse(meta.cached_server_config_json) as Record<string, unknown>;
-            const providers = Array.isArray(cached.providers) ? cached.providers : [];
-            if (providers.length > 1) {
-              if (meta.cached_settings_json) {
-                try {
-                  cached.settings = ensureDurablePiEnabledInSettingsRecord(
-                    JSON.parse(meta.cached_settings_json),
-                  );
-                } catch {}
-              }
-              if (meta.keybindings_json) {
-                try {
-                  const rawRules = JSON.parse(
-                    meta.keybindings_json,
-                  ) as ReadonlyArray<KeybindingRule>;
-                  if (Array.isArray(rawRules)) {
-                    cached.keybindings = mergeWithDefaultKeybindings(
-                      compileResolvedKeybindingsConfig(rawRules),
-                    );
-                  }
-                } catch {}
-              }
-              return cached;
-            }
-          } catch {
-            // fall through to fallback config
-          }
-        }
-        return await this.buildFallbackServerConfig(meta);
       }
     }
 
@@ -4534,39 +4360,16 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
               probePayload,
             ).catch(() => {});
           }
-          let result = (await this.callUpstreamRpcOnce(
-            conn,
-            WS_METHODS.serverGetConfig,
-            {},
-          )) as Record<string, unknown>;
-          if (orgBackend?.backend === "browser-unkernel" && !refreshProviders) {
-            const providers = Array.isArray(result.providers)
-              ? (result.providers as ReadonlyArray<Record<string, unknown>>)
-              : [];
-            const hasAnyReady = providers.some((p) => p?.status === "ready");
-            if (!hasAnyReady) {
-              // Cold OPFS paging on first boot can cause parallel CLI health probes to time out;
-              // retry once now that the provider binaries are warm in OPFS.
-              await this.callUpstreamRpcOnce(conn, WS_METHODS.serverRefreshProviders, {
-                refreshModels: true,
-              }).catch(() => {});
-              result = (await this.callUpstreamRpcOnce(
-                conn,
-                WS_METHODS.serverGetConfig,
-                {},
-              )) as Record<string, unknown>;
-            }
-          }
-          return result;
+          return (await this.callUpstreamRpcOnce(conn, WS_METHODS.serverGetConfig, {})) as Record<
+            string,
+            unknown
+          >;
         };
 
         let config: Record<string, unknown>;
         try {
           config = await runConfigProbe(upstream);
         } catch (err) {
-          if (orgBackend?.backend === "browser-unkernel") {
-            throw err;
-          }
           // Never wake a sleeping thread sandbox back up just because its upstream closed mid-probe.
           if (
             existingSandboxId &&
@@ -4612,24 +4415,14 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
             throw err;
           });
         }
-        if (orgBackend?.backend !== "browser-unkernel") {
-          const piProvider = await buildDurablePiServerProvider({});
-          config = mergeDurablePiProviderIntoServerConfig(config, piProvider);
-        }
-        const providers = Array.isArray(config.providers)
-          ? (config.providers as ReadonlyArray<Record<string, unknown>>)
-          : [];
-        const shouldPersistConfig =
-          orgBackend?.backend !== "browser-unkernel" ||
-          providers.some((p) => p?.status === "ready");
-        if (shouldPersistConfig) {
-          this.ctx.storage.sql.exec(
-            `UPDATE hub_meta SET cached_server_config_json = ?, cached_server_config_version = ?, updated_at = ? WHERE id = 'primary'`,
-            JSON.stringify(config),
-            configVersionKey,
-            Date.now(),
-          );
-        }
+        const piProvider = await buildDurablePiServerProvider({});
+        config = mergeDurablePiProviderIntoServerConfig(config, piProvider);
+        this.ctx.storage.sql.exec(
+          `UPDATE hub_meta SET cached_server_config_json = ?, cached_server_config_version = ?, updated_at = ? WHERE id = 'primary'`,
+          JSON.stringify(config),
+          configVersionKey,
+          Date.now(),
+        );
         this.broadcastConfigSnapshot(config);
         return config;
       })();
@@ -4969,23 +4762,6 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
       upstreamToClient: new Map(),
     };
     this.upstreams.set(sandboxId, conn);
-
-    if (!isDurablePiSandboxId(sandboxId)) {
-      const meta = this.readMeta();
-      const expectedVersion = `${OPENCODE_CATALOG_VERSION}:fullstack-v3:browser-unkernel`;
-      if (meta.cached_server_config_version !== expectedVersion) {
-        this.ctx.waitUntil(
-          resolveOrgSandboxBackend(this.env, ctx.orgId)
-            .then((orgBackend) => {
-              if (orgBackend?.backend === "browser-unkernel") {
-                return this.fetchAndCacheServerConfig(ctx, false);
-              }
-              return null;
-            })
-            .catch(() => {}),
-        );
-      }
-    }
 
     upstreamWs.addEventListener("message", (evt) => {
       if (typeof evt.data !== "string") return;
@@ -6998,13 +6774,8 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
       }
       const now = Date.now();
       // If a draft thread was prewarmed on a VM sandbox before the user picked Pi (Durable) (or vice versa),
-      // swap it cleanly to the matching compute DO and release the unused prewarmed sandbox — unless the user
-      // explicitly picked a backend for this draft via the composer runtime selector.
-      if (
-        existingRow?.prewarmed_only === 1 &&
-        !target.coLocateSandboxId &&
-        !existingRow.backend_kind
-      ) {
+      // swap it cleanly to the matching compute DO and release the unused prewarmed sandbox.
+      if (existingRow?.prewarmed_only === 1 && !target.coLocateSandboxId) {
         const desiredSandboxId = await this.resolveSandboxIdForNewThread(
           client.orgId,
           client.userId,
@@ -7202,14 +6973,6 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
     const url = new URL(request.url);
     const orgId = request.headers.get("x-dockyard-org-id") ?? "";
     const userId = request.headers.get("x-dockyard-user-id") ?? "";
-
-    if (
-      url.pathname === "/_unkernel/wisp" &&
-      request.headers.get("upgrade")?.toLowerCase() === "websocket"
-    ) {
-      return handleWispWebSocketUpgrade({ orgId, userId });
-    }
-
     const orgName = request.headers.get("x-dockyard-org-name") ?? "";
     const sessionId = request.headers.get("x-dockyard-session-id") ?? "";
     const sessionJson = request.headers.get("x-dockyard-session-json");

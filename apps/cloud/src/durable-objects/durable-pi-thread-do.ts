@@ -8,11 +8,7 @@ import {
   type EntryRecord,
   type LiveState,
 } from "@earendil-works/pi-durable";
-import {
-  ORCHESTRATION_V2_WS_METHODS,
-  retainedTerminalHistory,
-  WS_METHODS,
-} from "@t3tools/contracts";
+import { ORCHESTRATION_V2_WS_METHODS, WS_METHODS } from "@t3tools/contracts";
 import { PiHarness, ROOT_SESSION } from "agents/harness/pi";
 import { Lifecycle } from "agents/lifecycle";
 import { DurableObject } from "cloudflare:workers";
@@ -38,9 +34,7 @@ import {
   type DurablePiToolHost,
 } from "../lib/durable-pi-tools.ts";
 import { emitLog } from "../lib/observability.ts";
-import { mintSandboxBrokerToken } from "../lib/sandbox-broker.ts";
 import { hubIdForUserOrg } from "../lib/sandbox-ids.ts";
-import { handleWispWebSocketUpgrade } from "../lib/wisp-server.ts";
 import type {
   DaemonLaunchContext,
   SandboxPerfDiagnostics,
@@ -163,43 +157,6 @@ interface ConnectedWsClient {
   readonly threadSubReqIds: Set<number>;
   readonly vcsStatusSubReqIds: Map<number, string>;
   readonly vcsBranchSubReqIds: Map<number, string>;
-  readonly terminalAttachSubReqIds: Map<number, string>;
-  readonly terminalMetaSubReqIds: Set<number>;
-}
-
-interface BrowserTerminalSessionState {
-  readonly threadId: string;
-  readonly terminalId: string;
-  cwd: string;
-  cols: number;
-  rows: number;
-  status: "starting" | "running" | "exited" | "error";
-  pid: number | null;
-  history: string;
-  sequence: number;
-  exitCode: number | null;
-  exitSignal: number | null;
-  label: string;
-  updatedAt: string;
-  error?: string;
-}
-
-interface PendingBrowserSandboxCall {
-  readonly resolve: (value: unknown) => void;
-  readonly reject: (error: Error) => void;
-  readonly timer: ReturnType<typeof setTimeout>;
-}
-
-interface AttachedBrowserSandboxRunner {
-  readonly ws: WebSocket;
-  runnerId: string;
-  cellId: string;
-  workspaceDir: string;
-  ready: boolean;
-  readonly readyPromise: Promise<void>;
-  readonly resolveReady: () => void;
-  readonly rejectReady: (err: Error) => void;
-  readonly attachedAt: number;
 }
 
 function normalizeRuntimeMode(
@@ -233,7 +190,7 @@ function sendRpcSuccess(ws: WebSocket, requestId: number, value: unknown): void 
   sendWsJson(ws, {
     _tag: "Exit",
     requestId,
-    exit: { _tag: "Success", value: value === undefined ? null : value },
+    exit: { _tag: "Success", value },
   });
 }
 
@@ -279,10 +236,6 @@ export class DurablePiThreadDO extends DurableObject<AppEnv> {
   private readonly harness: PiHarness;
   private readonly lifecycle: Lifecycle<AppEnv>;
   private readonly wsClients = new Set<ConnectedWsClient>();
-  private browserSandboxRunner: AttachedBrowserSandboxRunner | null = null;
-  private readonly browserAttachWaiters: Array<(runner: AttachedBrowserSandboxRunner) => void> = [];
-  private readonly pendingBrowserCalls = new Map<string, PendingBrowserSandboxCall>();
-  private readonly browserTerminals = new Map<string, BrowserTerminalSessionState>();
   private readonly syncedContainerHashes = new Map<string, string>();
   private watchAbort: AbortController | null = null;
   private watchRunning = false;
@@ -324,12 +277,6 @@ export class DurablePiThreadDO extends DurableObject<AppEnv> {
         };
       },
       hasContainerBackend: () => Boolean(this.container && this.containerFiles),
-      hasBrowserSandbox: () => this.hasAttachedBrowserSandbox(),
-      callBrowserSandbox: <T = unknown>(
-        tool: string,
-        args: Record<string, unknown>,
-        timeoutMs?: number,
-      ) => this.callBrowserSandbox<T>(tool, args, timeoutMs),
       execInContainer: (input) => this.execInEscalatedContainer(input),
       onWorkspaceMutated: () => {
         this.lastWorkspaceMutationAt = Date.now();
@@ -654,416 +601,7 @@ export class DurablePiThreadDO extends DurableObject<AppEnv> {
     }
   }
 
-  private hasAttachedBrowserSandbox(): boolean {
-    return Boolean(this.browserSandboxRunner && this.browserSandboxRunner.ws.readyState === 1);
-  }
-
-  private async waitForBrowserRunnerAttachment(
-    maxWaitMs = 15_000,
-  ): Promise<AttachedBrowserSandboxRunner | null> {
-    if (this.browserSandboxRunner && this.browserSandboxRunner.ws.readyState === 1) {
-      return this.browserSandboxRunner;
-    }
-    return new Promise<AttachedBrowserSandboxRunner | null>((resolve) => {
-      const onAttach = (runner: AttachedBrowserSandboxRunner) => {
-        clearTimeout(timer);
-        resolve(runner);
-      };
-      const timer = setTimeout(() => {
-        const idx = this.browserAttachWaiters.indexOf(onAttach);
-        if (idx >= 0) this.browserAttachWaiters.splice(idx, 1);
-        resolve(null);
-      }, maxWaitMs);
-      this.browserAttachWaiters.push(onAttach);
-    });
-  }
-
-  private async waitForBrowserSandboxReady(
-    runner: AttachedBrowserSandboxRunner,
-    maxWaitMs = 90_000,
-  ): Promise<void> {
-    if (runner.ready) return;
-    let timer: ReturnType<typeof setTimeout> | null = null;
-    try {
-      await Promise.race([
-        runner.readyPromise,
-        new Promise<never>((_, reject) => {
-          timer = setTimeout(
-            () => reject(new Error("Timed out waiting for browser unkernel VM to finish booting.")),
-            maxWaitMs,
-          );
-        }),
-      ]);
-    } finally {
-      if (timer !== null) clearTimeout(timer);
-    }
-  }
-
-  private rejectAllPendingBrowserCalls(reason: string): void {
-    for (const [callId, pending] of this.pendingBrowserCalls.entries()) {
-      clearTimeout(pending.timer);
-      pending.reject(new Error(reason));
-      this.pendingBrowserCalls.delete(callId);
-    }
-  }
-
-  private buildBrowserTerminalSnapshot(term: BrowserTerminalSessionState) {
-    return {
-      threadId: term.threadId,
-      terminalId: term.terminalId,
-      cwd: term.cwd,
-      worktreePath: null,
-      status: term.status,
-      pid: term.pid,
-      history: term.history,
-      exitCode: term.exitCode,
-      exitSignal: term.exitSignal,
-      label: term.label,
-      updatedAt: term.updatedAt,
-      sequence: term.sequence,
-      cols: term.cols,
-      rows: term.rows,
-      ...(term.error ? { error: term.error } : {}),
-    };
-  }
-
-  private buildBrowserTerminalSummary(term: BrowserTerminalSessionState) {
-    return {
-      threadId: term.threadId,
-      terminalId: term.terminalId,
-      cwd: term.cwd,
-      worktreePath: null,
-      status: term.status,
-      pid: term.pid,
-      exitCode: term.exitCode,
-      exitSignal: term.exitSignal,
-      hasRunningSubprocess: false,
-      label: term.label,
-      updatedAt: term.updatedAt,
-    };
-  }
-
-  private listBrowserTerminalSummaries() {
-    return [...this.browserTerminals.values()].map((t) => this.buildBrowserTerminalSummary(t));
-  }
-
-  private broadcastBrowserTerminalEvent(terminalId: string, event: Record<string, unknown>): void {
-    for (const client of this.wsClients) {
-      if (client.ws.readyState !== 1) continue;
-      for (const [reqId, subTerminalId] of client.terminalAttachSubReqIds.entries()) {
-        if (subTerminalId === terminalId) {
-          sendRpcChunk(client.ws, reqId, [event]);
-        }
-      }
-    }
-  }
-
-  private broadcastBrowserTerminalMetadata(event: Record<string, unknown>): void {
-    for (const client of this.wsClients) {
-      if (client.ws.readyState !== 1) continue;
-      for (const reqId of client.terminalMetaSubReqIds) {
-        sendRpcChunk(client.ws, reqId, [event]);
-      }
-    }
-  }
-
-  private handleBrowserTerminalWorkerEvent(msg: Record<string, unknown>): void {
-    const terminalId = typeof msg.terminalId === "string" ? msg.terminalId : "";
-    const kind = typeof msg.kind === "string" ? msg.kind : "";
-    if (!terminalId || !kind) return;
-    const term = this.browserTerminals.get(terminalId);
-    if (!term) return;
-
-    term.sequence += 1;
-    term.updatedAt = new Date().toISOString();
-
-    if (kind === "output") {
-      const data = typeof msg.data === "string" ? msg.data : "";
-      if (!data) return;
-      term.history = retainedTerminalHistory(term.history + data, 256 * 1024);
-      this.broadcastBrowserTerminalEvent(terminalId, {
-        type: "output",
-        threadId: term.threadId,
-        terminalId: term.terminalId,
-        sequence: term.sequence,
-        data,
-      });
-      return;
-    }
-
-    if (kind === "exited") {
-      term.status = "exited";
-      term.exitCode = typeof msg.exitCode === "number" ? msg.exitCode : 0;
-      term.exitSignal = typeof msg.exitSignal === "number" ? msg.exitSignal : null;
-      this.broadcastBrowserTerminalEvent(terminalId, {
-        type: "exited",
-        threadId: term.threadId,
-        terminalId: term.terminalId,
-        sequence: term.sequence,
-        exitCode: term.exitCode,
-        exitSignal: term.exitSignal,
-      });
-      this.broadcastBrowserTerminalMetadata({
-        type: "upsert",
-        terminal: this.buildBrowserTerminalSummary(term),
-      });
-    }
-  }
-
-  private async ensureBrowserTerminal(input: {
-    readonly threadId: string;
-    readonly terminalId: string;
-    readonly cwd?: string;
-    readonly cols?: number;
-    readonly rows?: number;
-    readonly restartIfNotRunning?: boolean;
-  }): Promise<BrowserTerminalSessionState> {
-    const existing = this.browserTerminals.get(input.terminalId);
-    if (
-      existing &&
-      existing.status === "running" &&
-      this.browserSandboxRunner?.ready &&
-      this.browserSandboxRunner.ws.readyState === 1
-    ) {
-      if (
-        typeof input.cols === "number" &&
-        typeof input.rows === "number" &&
-        (existing.cols !== input.cols || existing.rows !== input.rows)
-      ) {
-        existing.cols = input.cols;
-        existing.rows = input.rows;
-        void this.callBrowserSandbox("terminal.resize", {
-          terminalId: input.terminalId,
-          cols: input.cols,
-          rows: input.rows,
-        }).catch(() => {});
-      }
-      return existing;
-    }
-    if (existing && existing.status === "exited" && !input.restartIfNotRunning) {
-      return existing;
-    }
-
-    const runner = await this.waitForBrowserRunnerAttachment(15_000);
-    if (!runner) {
-      throw new Error(
-        "No browser unkernel VM is attached to this thread (switch org sandbox backend to Browser Unkernel, Cloudflare Container, or Hotbed for interactive terminals).",
-      );
-    }
-    await this.waitForBrowserSandboxReady(runner, 90_000);
-
-    const state = this.readState();
-    const cwd = input.cwd || state.workspace_dir || DEFAULT_SCRATCH_WORKSPACE_DIR;
-    const cols = typeof input.cols === "number" && input.cols > 0 ? input.cols : 80;
-    const rows = typeof input.rows === "number" && input.rows > 0 ? input.rows : 24;
-
-    const spawned = await this.callBrowserSandbox<{
-      readonly pid: number;
-      readonly cols: number;
-      readonly rows: number;
-      readonly cwd: string;
-      readonly label?: string;
-    }>("terminal.open", {
-      terminalId: input.terminalId,
-      cwd,
-      cols,
-      rows,
-    });
-
-    const term: BrowserTerminalSessionState = {
-      threadId: input.threadId || state.thread_id || "thread",
-      terminalId: input.terminalId,
-      cwd: spawned.cwd || cwd,
-      cols: spawned.cols || cols,
-      rows: spawned.rows || rows,
-      status: "running",
-      pid: typeof spawned.pid === "number" && spawned.pid > 0 ? spawned.pid : 1,
-      history: existing?.history ?? "",
-      sequence: (existing?.sequence ?? 0) + 1,
-      exitCode: null,
-      exitSignal: null,
-      label: spawned.label || "sh",
-      updatedAt: new Date().toISOString(),
-    };
-    this.browserTerminals.set(input.terminalId, term);
-    this.broadcastBrowserTerminalMetadata({
-      type: "upsert",
-      terminal: this.buildBrowserTerminalSummary(term),
-    });
-    return term;
-  }
-
-  private async callBrowserSandbox<T>(
-    tool: string,
-    args: Record<string, unknown>,
-    timeoutMs = 120_000,
-  ): Promise<T> {
-    const runner = this.browserSandboxRunner;
-    if (!runner || runner.ws.readyState !== 1) {
-      throw new Error("Browser unkernel sandbox is not attached.");
-    }
-    if (!runner.ready) {
-      await this.waitForBrowserSandboxReady(runner, 90_000);
-    }
-    if (this.browserSandboxRunner !== runner || !runner.ready || runner.ws.readyState !== 1) {
-      throw new Error("Browser unkernel sandbox disconnected before becoming ready.");
-    }
-    const callId = `bs_${crypto.randomUUID().replaceAll("-", "").slice(0, 16)}`;
-    const clampedTimeout = Math.min(Math.max(2_000, timeoutMs), MAX_CONTAINER_EXEC_TIMEOUT_MS);
-    return new Promise<T>((resolve, reject) => {
-      const timer = setTimeout(() => {
-        this.pendingBrowserCalls.delete(callId);
-        reject(
-          new Error(
-            `Browser sandbox tool '${tool}' timed out after ${Math.round(clampedTimeout / 1000)}s.`,
-          ),
-        );
-      }, clampedTimeout);
-      this.pendingBrowserCalls.set(callId, {
-        resolve: (value) => resolve(value as T),
-        reject,
-        timer,
-      });
-      try {
-        runner.ws.send(JSON.stringify({ type: "tool.call", callId, tool, args }));
-      } catch (err) {
-        clearTimeout(timer);
-        this.pendingBrowserCalls.delete(callId);
-        reject(err instanceof Error ? err : new Error(String(err)));
-      }
-    });
-  }
-
-  private handleBrowserSandboxWsUpgrade(): Response {
-    const pair = new WebSocketPair();
-    const [clientSocket, serverSocket] = Object.values(pair) as [WebSocket, WebSocket];
-    serverSocket.accept();
-
-    if (this.browserSandboxRunner && this.browserSandboxRunner.ws !== serverSocket) {
-      this.browserSandboxRunner.rejectReady(
-        new Error("Browser sandbox session superseded by a newer tab."),
-      );
-      try {
-        this.browserSandboxRunner.ws.close(1000, "superseded");
-      } catch {
-        // ignore
-      }
-      this.rejectAllPendingBrowserCalls("Browser sandbox session superseded by a newer tab.");
-    }
-
-    const s = this.readState();
-    let resolveReady!: () => void;
-    let rejectReady!: (err: Error) => void;
-    const readyPromise = new Promise<void>((resolve, reject) => {
-      resolveReady = resolve;
-      rejectReady = reject;
-    });
-    readyPromise.catch(() => {});
-
-    const runner: AttachedBrowserSandboxRunner = {
-      ws: serverSocket,
-      runnerId: `runner_${crypto.randomUUID().slice(0, 8)}`,
-      cellId: s.thread_id ? `thread:${s.thread_id}` : "",
-      workspaceDir: s.workspace_dir || DEFAULT_SCRATCH_WORKSPACE_DIR,
-      ready: false,
-      readyPromise,
-      resolveReady,
-      rejectReady,
-      attachedAt: Date.now(),
-    };
-    this.browserSandboxRunner = runner;
-    for (const waiter of this.browserAttachWaiters.splice(0)) {
-      waiter(runner);
-    }
-
-    sendWsJson(serverSocket, {
-      type: "ack",
-      threadId: s.thread_id,
-      workspaceDir: runner.workspaceDir,
-      repoFullName: s.repo_full_name,
-      defaultBranch: s.default_branch || "main",
-    });
-
-    serverSocket.addEventListener("message", (evt) => {
-      if (typeof evt.data !== "string") return;
-      let msg: Record<string, unknown>;
-      try {
-        msg = JSON.parse(evt.data) as Record<string, unknown>;
-      } catch {
-        return;
-      }
-      const msgType = typeof msg.type === "string" ? msg.type : "";
-      if (msgType === "ready") {
-        runner.ready = true;
-        if (typeof msg.runnerId === "string" && msg.runnerId) runner.runnerId = msg.runnerId;
-        if (typeof msg.cellId === "string" && msg.cellId) runner.cellId = msg.cellId;
-        if (typeof msg.workspaceDir === "string" && msg.workspaceDir) {
-          runner.workspaceDir = msg.workspaceDir;
-        }
-        runner.resolveReady();
-        emitLog("info", "dockyard.durable_pi.browser_sandbox_attached", {
-          threadId: this.readState().thread_id,
-          runnerId: runner.runnerId,
-          cellId: runner.cellId,
-        });
-        return;
-      }
-      if (msgType === "ping") {
-        sendWsJson(serverSocket, { type: "pong" });
-        return;
-      }
-      if (msgType === "terminal.event") {
-        this.handleBrowserTerminalWorkerEvent(msg);
-        return;
-      }
-      if (msgType === "tool.result") {
-        const callId = typeof msg.callId === "string" ? msg.callId : "";
-        const pending = this.pendingBrowserCalls.get(callId);
-        if (!pending) return;
-        this.pendingBrowserCalls.delete(callId);
-        clearTimeout(pending.timer);
-        if (msg.ok === true) {
-          pending.resolve(msg.result);
-        } else {
-          pending.reject(
-            new Error(typeof msg.error === "string" ? msg.error : "Browser sandbox tool failed."),
-          );
-        }
-      }
-    });
-
-    const onDisconnect = () => {
-      runner.rejectReady(new Error("Browser unkernel sandbox disconnected."));
-      if (this.browserSandboxRunner === runner) {
-        this.browserSandboxRunner = null;
-        this.rejectAllPendingBrowserCalls("Browser unkernel sandbox disconnected.");
-        for (const term of this.browserTerminals.values()) {
-          if (term.status === "running") {
-            term.status = "exited";
-            term.sequence += 1;
-            term.updatedAt = new Date().toISOString();
-            this.broadcastBrowserTerminalEvent(term.terminalId, {
-              type: "exited",
-              threadId: term.threadId,
-              terminalId: term.terminalId,
-              sequence: term.sequence,
-              exitCode: null,
-              exitSignal: null,
-            });
-          }
-        }
-      }
-    };
-    serverSocket.addEventListener("close", onDisconnect);
-    serverSocket.addEventListener("error", onDisconnect);
-
-    return new Response(null, { status: 101, webSocket: clientSocket });
-  }
-
   private async ensureWorkspaceDirAndRepo(): Promise<void> {
-    if (this.hasAttachedBrowserSandbox()) {
-      return;
-    }
     const state = this.readState();
     const root = state.workspace_dir || DEFAULT_SCRATCH_WORKSPACE_DIR;
     await this.workspace.fs.mkdir(root, { recursive: true }).catch(() => {});
@@ -1420,26 +958,12 @@ process.stdout.write(JSON.stringify(out));
       const { container, files } = await this.ensureEscalatedContainerRunning();
       await this.syncWorkspaceToContainer(container, files, root);
 
-      const freshBrokerToken =
-        state.org_id && state.user_id
-          ? await mintSandboxBrokerToken(
-              this.env,
-              {
-                orgId: state.org_id,
-                userId: state.user_id,
-                threadId: state.thread_id || "durable-pi",
-                repoFullName: state.repo_full_name ?? null,
-              },
-              15 * 60 * 1000,
-            ).catch(() => state.broker_token)
-          : state.broker_token;
       const env: Record<string, string> = {
         HOME: "/root",
         LANG: "C.UTF-8",
         IS_SANDBOX: "1",
         ...(state.broker_origin ? { DOCKYARD_BROKER_URL: state.broker_origin } : {}),
-        ...(freshBrokerToken ? { DOCKYARD_BROKER_TOKEN: freshBrokerToken } : {}),
-        ...(state.repo_full_name ? { DOCKYARD_REPO: state.repo_full_name } : {}),
+        ...(state.broker_token ? { DOCKYARD_BROKER_TOKEN: state.broker_token } : {}),
       };
       const effectiveTimeoutMs = Math.min(
         Math.max(1_000, input.timeoutMs ?? DEFAULT_CONTAINER_EXEC_TIMEOUT_MS),
@@ -1683,11 +1207,6 @@ process.stdout.write(JSON.stringify(out));
   // ── Workspace File & Git RPC Helpers (Zero Container!) ───────────────────
 
   private async handleProjectsListEntries(payload: Record<string, unknown>): Promise<unknown> {
-    if (this.hasAttachedBrowserSandbox()) {
-      const root = this.readState().workspace_dir || DEFAULT_SCRATCH_WORKSPACE_DIR;
-      const sub = typeof payload.directoryPath === "string" ? payload.directoryPath.trim() : "";
-      return this.callBrowserSandbox("projects.listEntries", { root, directoryPath: sub }, 30_000);
-    }
     await this.ensureWorkspaceDirAndRepo();
     const root = this.readState().workspace_dir || DEFAULT_SCRATCH_WORKSPACE_DIR;
     const sub = typeof payload.directoryPath === "string" ? payload.directoryPath.trim() : "";
@@ -1707,18 +1226,6 @@ process.stdout.write(JSON.stringify(out));
   }
 
   private async handleProjectsReadFile(payload: Record<string, unknown>): Promise<unknown> {
-    if (this.hasAttachedBrowserSandbox()) {
-      const root = this.readState().workspace_dir || DEFAULT_SCRATCH_WORKSPACE_DIR;
-      return this.callBrowserSandbox(
-        "projects.readFile",
-        {
-          root,
-          relativePath: String(payload.relativePath ?? ""),
-          allowMissing: Boolean(payload.allowMissing),
-        },
-        30_000,
-      );
-    }
     await this.ensureWorkspaceDirAndRepo();
     const root = this.readState().workspace_dir || DEFAULT_SCRATCH_WORKSPACE_DIR;
     const relPath = String(payload.relativePath ?? "");
@@ -1749,20 +1256,6 @@ process.stdout.write(JSON.stringify(out));
   }
 
   private async handleProjectsWriteFile(payload: Record<string, unknown>): Promise<unknown> {
-    if (this.hasAttachedBrowserSandbox()) {
-      const root = this.readState().workspace_dir || DEFAULT_SCRATCH_WORKSPACE_DIR;
-      const res = await this.callBrowserSandbox(
-        "projects.writeFile",
-        {
-          root,
-          relativePath: String(payload.relativePath ?? ""),
-          contents: String(payload.contents ?? ""),
-        },
-        30_000,
-      );
-      this.lastWorkspaceMutationAt = Date.now();
-      return res;
-    }
     await this.ensureWorkspaceDirAndRepo();
     const root = this.readState().workspace_dir || DEFAULT_SCRATCH_WORKSPACE_DIR;
     const relPath = String(payload.relativePath ?? "");
@@ -1778,18 +1271,6 @@ process.stdout.write(JSON.stringify(out));
   }
 
   private async handleProjectsSearchEntries(payload: Record<string, unknown>): Promise<unknown> {
-    if (this.hasAttachedBrowserSandbox()) {
-      const root = this.readState().workspace_dir || DEFAULT_SCRATCH_WORKSPACE_DIR;
-      return this.callBrowserSandbox(
-        "projects.searchEntries",
-        {
-          root,
-          query: String(payload.query ?? ""),
-          limit: typeof payload.limit === "number" ? Math.min(payload.limit, 200) : 100,
-        },
-        30_000,
-      );
-    }
     await this.ensureWorkspaceDirAndRepo();
     const root = this.readState().workspace_dir || DEFAULT_SCRATCH_WORKSPACE_DIR;
     const query = String(payload.query ?? "")
@@ -1813,20 +1294,6 @@ process.stdout.write(JSON.stringify(out));
   }
 
   private async handleProjectsSearchContents(payload: Record<string, unknown>): Promise<unknown> {
-    if (this.hasAttachedBrowserSandbox()) {
-      const root = this.readState().workspace_dir || DEFAULT_SCRATCH_WORKSPACE_DIR;
-      return this.callBrowserSandbox(
-        "projects.searchContents",
-        {
-          root,
-          query: String(payload.query ?? ""),
-          caseSensitive: Boolean(payload.caseSensitive),
-          useRegex: Boolean(payload.useRegex),
-          limit: typeof payload.limit === "number" ? Math.min(payload.limit, 200) : 100,
-        },
-        30_000,
-      );
-    }
     await this.ensureWorkspaceDirAndRepo();
     const root = this.readState().workspace_dir || DEFAULT_SCRATCH_WORKSPACE_DIR;
     const query = String(payload.query ?? "");
@@ -1854,23 +1321,6 @@ process.stdout.write(JSON.stringify(out));
   }
 
   private async computeVcsLocalStatus(): Promise<Record<string, unknown>> {
-    if (this.hasAttachedBrowserSandbox()) {
-      const state = this.readState();
-      const root = state.workspace_dir || DEFAULT_SCRATCH_WORKSPACE_DIR;
-      try {
-        return await this.callBrowserSandbox<Record<string, unknown>>(
-          "vcs.localStatus",
-          {
-            root,
-            defaultBranch: state.default_branch || "main",
-            hasPrimaryRemote: Boolean(state.repo_full_name),
-          },
-          30_000,
-        );
-      } catch {
-        // Fall through to DO state on transient disconnect
-      }
-    }
     await this.ensureWorkspaceDirAndRepo();
     const state = this.readState();
     const root = state.workspace_dir || DEFAULT_SCRATCH_WORKSPACE_DIR;
@@ -2398,14 +1848,6 @@ process.stdout.write(JSON.stringify(out));
       return;
     }
     if (tag === WS_METHODS.reviewGetDiffPreview) {
-      if (this.hasAttachedBrowserSandbox()) {
-        const root = this.readState().workspace_dir || DEFAULT_SCRATCH_WORKSPACE_DIR;
-        const diff = await this.callBrowserSandbox<string>("vcs.diff", { root }, 30_000).catch(
-          () => "",
-        );
-        sendRpcSuccess(client.ws, requestId, { diff, files: [] });
-        return;
-      }
       await this.ensureWorkspaceDirAndRepo();
       const root = this.readState().workspace_dir || DEFAULT_SCRATCH_WORKSPACE_DIR;
       const diff = await this.workspace.git.diff({ dir: root }).catch(() => "");
@@ -2440,157 +1882,7 @@ process.stdout.write(JSON.stringify(out));
       return;
     }
     if (tag === WS_METHODS.subscribeTerminalMetadata) {
-      client.terminalMetaSubReqIds.add(requestId);
-      sendRpcChunk(client.ws, requestId, [
-        { type: "snapshot", terminals: this.listBrowserTerminalSummaries() },
-      ]);
-      return;
-    }
-
-    if (tag === WS_METHODS.terminalOpen) {
-      const obj = (payload ?? {}) as Record<string, unknown>;
-      const terminalId =
-        typeof obj.terminalId === "string" && obj.terminalId ? obj.terminalId : "term-1";
-      const threadId =
-        typeof obj.threadId === "string" && obj.threadId
-          ? obj.threadId
-          : (this.readState().thread_id ?? "thread");
-      const term = await this.ensureBrowserTerminal({
-        threadId,
-        terminalId,
-        ...(typeof obj.cwd === "string" && obj.cwd ? { cwd: obj.cwd } : {}),
-        ...(typeof obj.cols === "number" ? { cols: obj.cols } : {}),
-        ...(typeof obj.rows === "number" ? { rows: obj.rows } : {}),
-        restartIfNotRunning: true,
-      });
-      sendRpcSuccess(client.ws, requestId, this.buildBrowserTerminalSnapshot(term));
-      return;
-    }
-
-    if (tag === WS_METHODS.terminalAttach || tag === WS_METHODS.terminalObserve) {
-      const obj = (payload ?? {}) as Record<string, unknown>;
-      const terminalId =
-        typeof obj.terminalId === "string" && obj.terminalId ? obj.terminalId : "term-1";
-      const threadId =
-        typeof obj.threadId === "string" && obj.threadId
-          ? obj.threadId
-          : (this.readState().thread_id ?? "thread");
-      client.terminalAttachSubReqIds.set(requestId, terminalId);
-      try {
-        const existing = this.browserTerminals.get(terminalId);
-        const term =
-          tag === WS_METHODS.terminalObserve && existing
-            ? existing
-            : await this.ensureBrowserTerminal({
-                threadId,
-                terminalId,
-                ...(typeof obj.cwd === "string" && obj.cwd ? { cwd: obj.cwd } : {}),
-                ...(typeof obj.cols === "number" ? { cols: obj.cols } : {}),
-                ...(typeof obj.rows === "number" ? { rows: obj.rows } : {}),
-                restartIfNotRunning: Boolean(obj.restartIfNotRunning ?? true),
-              });
-        const maxHistoryBytes =
-          typeof obj.maxHistoryBytes === "number" && obj.maxHistoryBytes >= 0
-            ? obj.maxHistoryBytes
-            : 256 * 1024;
-        const snap = this.buildBrowserTerminalSnapshot(term);
-        sendRpcChunk(client.ws, requestId, [
-          {
-            type: "snapshot",
-            snapshot: {
-              ...snap,
-              history: retainedTerminalHistory(snap.history, maxHistoryBytes),
-            },
-          },
-        ]);
-      } catch (err) {
-        client.terminalAttachSubReqIds.delete(requestId);
-        sendRpcFailure(client.ws, requestId, err instanceof Error ? err.message : String(err));
-      }
-      return;
-    }
-
-    if (tag === WS_METHODS.terminalWrite) {
-      const obj = (payload ?? {}) as Record<string, unknown>;
-      const terminalId = typeof obj.terminalId === "string" ? obj.terminalId : "";
-      const data = typeof obj.data === "string" ? obj.data : "";
-      if (terminalId && data.length > 0 && this.browserSandboxRunner?.ready) {
-        await this.callBrowserSandbox("terminal.write", {
-          terminalId,
-          data,
-          binary: Boolean(obj.binary),
-        });
-      }
-      sendRpcSuccess(client.ws, requestId, undefined);
-      return;
-    }
-
-    if (tag === WS_METHODS.terminalResize) {
-      const obj = (payload ?? {}) as Record<string, unknown>;
-      const terminalId = typeof obj.terminalId === "string" ? obj.terminalId : "";
-      const cols = typeof obj.cols === "number" ? obj.cols : 80;
-      const rows = typeof obj.rows === "number" ? obj.rows : 24;
-      const term = this.browserTerminals.get(terminalId);
-      if (term) {
-        term.cols = cols;
-        term.rows = rows;
-      }
-      if (terminalId && this.browserSandboxRunner?.ready) {
-        await this.callBrowserSandbox("terminal.resize", { terminalId, cols, rows }).catch(
-          () => {},
-        );
-      }
-      sendRpcSuccess(client.ws, requestId, undefined);
-      return;
-    }
-
-    if (tag === WS_METHODS.terminalClear) {
-      const obj = (payload ?? {}) as Record<string, unknown>;
-      const terminalId = typeof obj.terminalId === "string" ? obj.terminalId : "";
-      const term = this.browserTerminals.get(terminalId);
-      if (term) {
-        term.history = "";
-        term.sequence += 1;
-        term.updatedAt = new Date().toISOString();
-        this.broadcastBrowserTerminalEvent(terminalId, {
-          type: "cleared",
-          threadId: term.threadId,
-          terminalId: term.terminalId,
-          sequence: term.sequence,
-        });
-      }
-      sendRpcSuccess(client.ws, requestId, undefined);
-      return;
-    }
-
-    if (tag === WS_METHODS.terminalClose) {
-      const obj = (payload ?? {}) as Record<string, unknown>;
-      const terminalId = typeof obj.terminalId === "string" ? obj.terminalId : "";
-      const targets = terminalId
-        ? [this.browserTerminals.get(terminalId)].filter((t): t is BrowserTerminalSessionState =>
-            Boolean(t),
-          )
-        : [...this.browserTerminals.values()];
-      for (const term of targets) {
-        this.browserTerminals.delete(term.terminalId);
-        if (this.browserSandboxRunner?.ready) {
-          await this.callBrowserSandbox("terminal.close", { terminalId: term.terminalId }).catch(
-            () => {},
-          );
-        }
-        this.broadcastBrowserTerminalEvent(term.terminalId, {
-          type: "closed",
-          threadId: term.threadId,
-          terminalId: term.terminalId,
-          sequence: term.sequence + 1,
-        });
-        this.broadcastBrowserTerminalMetadata({
-          type: "remove",
-          threadId: term.threadId,
-          terminalId: term.terminalId,
-        });
-      }
-      sendRpcSuccess(client.ws, requestId, undefined);
+      sendRpcChunk(client.ws, requestId, [{ terminals: [] }]);
       return;
     }
 
@@ -2647,18 +1939,6 @@ process.stdout.write(JSON.stringify(out));
     }
 
     if (request.headers.get("upgrade")?.toLowerCase() === "websocket") {
-      if (url.pathname === "/_unkernel/wisp") {
-        const s = this.readState();
-        const resolvedThreadId = threadId || s.thread_id || "";
-        return handleWispWebSocketUpgrade({
-          orgId: orgId ?? s.org_id ?? "",
-          userId: userId ?? s.user_id ?? "",
-          ...(resolvedThreadId ? { threadId: resolvedThreadId } : {}),
-        });
-      }
-      if (url.pathname === "/_browser-sandbox/ws") {
-        return this.handleBrowserSandboxWsUpgrade();
-      }
       const pair = new WebSocketPair();
       const [clientSocket, serverSocket] = Object.values(pair) as [WebSocket, WebSocket];
       serverSocket.accept();
@@ -2668,8 +1948,6 @@ process.stdout.write(JSON.stringify(out));
         threadSubReqIds: new Set(),
         vcsStatusSubReqIds: new Map(),
         vcsBranchSubReqIds: new Map(),
-        terminalAttachSubReqIds: new Map(),
-        terminalMetaSubReqIds: new Set(),
       };
       this.wsClients.add(client);
 
@@ -2694,8 +1972,6 @@ process.stdout.write(JSON.stringify(out));
           client.threadSubReqIds.delete(reqId);
           client.vcsStatusSubReqIds.delete(reqId);
           client.vcsBranchSubReqIds.delete(reqId);
-          client.terminalAttachSubReqIds.delete(reqId);
-          client.terminalMetaSubReqIds.delete(reqId);
           return;
         }
         if (tag === "Request") {
@@ -2760,7 +2036,6 @@ process.stdout.write(JSON.stringify(out));
     readonly cachedKeybindingsJson?: string | null;
     readonly skipProjectBootstrap?: boolean;
     readonly prewarmedOnly?: boolean;
-    readonly backend?: string | null;
     readonly brokerOrigin: string;
     readonly brokerToken: string;
   }): Promise<{ readonly ready: boolean; readonly restoredFrom: string | null }> {

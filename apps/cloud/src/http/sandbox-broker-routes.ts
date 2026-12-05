@@ -1,4 +1,4 @@
-import { orgMemberStub, orgStub, workspaceHubStub, type AppEnv } from "../env.ts";
+import { orgStub, workspaceHubStub, type AppEnv } from "../env.ts";
 import { loadCloudflareAiModels } from "../lib/cloudflare-models.ts";
 import { normalizeRepoFullName } from "../lib/github.ts";
 import { resolveContainerBrokerOrigin, verifySandboxBrokerToken } from "../lib/sandbox-broker.ts";
@@ -405,20 +405,12 @@ export async function handleSandboxBrokerRoutes(
 
   // GET /_sandbox-broker/gh-auth-status — credential metadata without ever exposing tokens
   if (url.pathname === "/_sandbox-broker/gh-auth-status" && method === "GET") {
-    const [creds, userGh] = await Promise.all([
-      orgStub(env, claims.orgId).listGitCredentials(),
-      orgMemberStub(env, claims.orgId, claims.userId)
-        .getFreshGitHubToken(claims.userId)
-        .catch(() => null),
-    ]);
-    const hasOrgCred = creds.length > 0;
-    const hasUserGh = Boolean(userGh?.token);
+    const creds = await orgStub(env, claims.orgId).listGitCredentials();
     return json({
-      authenticated: hasOrgCred || hasUserGh,
+      authenticated: true,
       repo: claims.repoFullName,
-      githubLogin: userGh?.githubLogin ?? null,
       orgCredentials: creds,
-      source: hasOrgCred ? `org:${creds[0]!.name}` : hasUserGh ? "user:github-oauth" : "none",
+      source: creds.length > 0 ? `org:${creds[0]!.name}` : "user:github-oauth",
     });
   }
 

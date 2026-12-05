@@ -2,12 +2,8 @@ import { DirectoryBackup, Files, type DirectoryBackupRecord } from "@cloudflare/
 import { DurableObject } from "cloudflare:workers";
 import { runSqlMigrations, type SqlMigration } from "../db/migrate.ts";
 import {
-  isHotbedSystemOrg,
   orgMemberStub,
-  orgRegistryStub,
-  orgStub,
   type AppEnv,
-  type OrgSandboxBackendKind,
   type SandboxBackendKind,
   type SandboxVmExports,
 } from "../env.ts";
@@ -24,13 +20,8 @@ import {
   resolveHotbedConfig,
 } from "../lib/hotbed-client.ts";
 import { emitLog } from "../lib/observability.ts";
-import {
-  CLADEFS_DEFAULT_ROOTFS_CELL_ID,
-  CLADEFS_DEFAULT_WARM_SNAPSHOT_ID,
-} from "../lib/cladefs.ts";
 import { resolveOrgSandboxBackend } from "../lib/org-sandbox-config.ts";
 import { mintSandboxBrokerToken } from "../lib/sandbox-broker.ts";
-import { handleWispWebSocketUpgrade } from "../lib/wisp-server.ts";
 
 export const PERSISTENT_STATE_DIR = "/var/lib/dockyard/state";
 export const T3_BASE_DIR = "/var/lib/dockyard/t3";
@@ -180,10 +171,8 @@ type VmStateRow = {
   updated_at: number;
 };
 
-export type VmBackendKind = SandboxBackendKind | "browser-unkernel";
-
 export interface SandboxPersistenceStatus {
-  readonly backendKind: VmBackendKind;
+  readonly backendKind: SandboxBackendKind;
   readonly hotbedProject: string | null;
   readonly hotbedRepoDir: string | null;
   readonly hotbedWorkspaceId: string | null;
@@ -352,68 +341,17 @@ async function sha256Hex(input: string): Promise<string> {
   return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-interface AttachedBrowserUnkernelRunner {
-  readonly ws: WebSocket;
-  runnerId: string;
-  cellId: string;
-  workspaceDir: string;
-  ready: boolean;
-  readonly readyPromise: Promise<void>;
-  readonly resolveReady: () => void;
-  readonly rejectReady: (err: Error) => void;
-  readonly attachedAt: number;
-}
-
-interface PendingBrowserUnkernelCall {
-  readonly resolve: (value: unknown) => void;
-  readonly reject: (err: Error) => void;
-  readonly timer: ReturnType<typeof setTimeout>;
-}
-
-interface ActiveBrowserWsTunnel {
-  readonly serverWs: WebSocket;
-  opened: boolean;
-  closed: boolean;
-  readonly pendingFrames: Array<{ readonly kind: "text" | "bin"; readonly data: string }>;
-}
-
-function bytesToBase64(bytes: Uint8Array): string {
-  let binary = "";
-  const chunk = 0x8000;
-  for (let i = 0; i < bytes.byteLength; i += chunk) {
-    const sub = bytes.subarray(i, Math.min(bytes.byteLength, i + chunk));
-    binary += String.fromCharCode(...sub);
-  }
-  return btoa(binary);
-}
-
-function base64ToBytes(b64: string): Uint8Array {
-  if (!b64) return new Uint8Array(0);
-  const bin = atob(b64);
-  const out = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) {
-    out[i] = bin.charCodeAt(i);
-  }
-  return out;
-}
-
 /**
- * Persistent headless T3 Code VM: runs real `t3 serve` on :3773 on Cloudflare Containers,
- * Hotbed, or a browser-hosted `unkernel` + `cladefs` Linux VM via reverse WebSocket tunnel.
+ * Persistent headless T3 Code VM: runs real `t3 serve` on :3773 on either
+ * Cloudflare Containers (`schedulingPolicy: "durable-object"`) or a Hotbed VM fleet.
  */
 export class SandboxVmDO extends DurableObject<AppEnv> {
-  private backendKind: VmBackendKind;
+  private backendKind: SandboxBackendKind;
   private readonly container: Container | null;
   private files: Files | null;
   private backups: DirectoryBackup | null;
   private hotbed: HotbedClient | null;
   private resolvedOrgBackendFor: string | null = null;
-  private browserRunner: AttachedBrowserUnkernelRunner | null = null;
-  private readonly browserAttachWaiters: Array<(runner: AttachedBrowserUnkernelRunner) => void> =
-    [];
-  private readonly pendingBrowserRpc = new Map<string, PendingBrowserUnkernelCall>();
-  private readonly browserWsTunnels = new Map<string, ActiveBrowserWsTunnel>();
-  private browserLayoutReady = false;
 
   private queue: Promise<unknown> = Promise.resolve();
   private busy = 0;
@@ -480,10 +418,6 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
     return this.backendKind === "hotbed" && this.hotbed !== null;
   }
 
-  private isBrowserUnkernel(): boolean {
-    return this.backendKind === "browser-unkernel";
-  }
-
   private ensureCloudflareHelpers(): void {
     if (!this.container) {
       throw new Error("SandboxVmDO has no container configured.");
@@ -500,16 +434,28 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
     }
   }
 
-  private async configureBackendForOrg(
-    orgId: string | null | undefined,
-    preferredBackend?: OrgSandboxBackendKind | null,
-  ): Promise<void> {
+  private async configureBackendForOrg(orgId: string | null | undefined): Promise<void> {
     const state = this.readState();
     const trimmed = orgId?.trim() || state.org_id?.trim() || "";
+    const existingHotbedThread =
+      state.backend_kind === "hotbed" ||
+      Boolean(
+        state.hotbed_workspace_id ||
+        state.hotbed_session_id ||
+        state.hotbed_project ||
+        state.snapshot_image?.startsWith("hotbed:"),
+      );
     if (trimmed && state.org_id !== trimmed) {
       this.updateState({ orgId: trimmed });
     }
     if (!trimmed) {
+      if (existingHotbedThread) {
+        if (!this.hotbed && this.env.HOTBED_URL?.trim() && this.env.HOTBED_TOKEN?.trim()) {
+          this.backendKind = "hotbed";
+          this.hotbed = new HotbedClient(resolveHotbedConfig(this.env));
+        }
+        return;
+      }
       if (this.container) {
         this.backendKind = "cloudflare";
         this.hotbed = null;
@@ -517,100 +463,30 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
       }
       return;
     }
-    const hasCommittedRuntimeData = Boolean(
-      state.snapshot_id ||
-      state.t3_backup_json ||
-      state.hotbed_session_id ||
-      state.hotbed_workspace_id,
-    );
-    const desiredOverride =
-      preferredBackend && preferredBackend !== "durable-pi" && !hasCommittedRuntimeData
-        ? preferredBackend
-        : null;
-    if (desiredOverride && state.backend_kind !== desiredOverride) {
-      this.resolvedOrgBackendFor = null;
-    }
     if (this.resolvedOrgBackendFor === trimmed) return;
     const resolved = await resolveOrgSandboxBackend(this.env, trimmed).catch(() => null);
-    const effectiveDesired =
-      desiredOverride ??
-      (state.backend_kind as OrgSandboxBackendKind | null) ??
-      resolved?.backend ??
-      null;
-
-    if (effectiveDesired === "hotbed" && resolved?.hotbedConfig) {
+    if (resolved?.backend === "hotbed" && resolved.hotbedConfig) {
       this.resolvedOrgBackendFor = trimmed;
       this.backendKind = "hotbed";
       this.hotbed = new HotbedClient(resolved.hotbedConfig);
-      if (state.backend_kind !== "hotbed") {
-        this.updateState({ backendKind: "hotbed" });
-      }
       return;
     }
-    // Preserve Hotbed for existing or explicitly requested Hotbed-backed threads even when
-    // the org default is set to another runtime.
-    const wantsHotbed = Boolean(
-      effectiveDesired === "hotbed" ||
-      state.backend_kind === "hotbed" ||
-      state.hotbed_session_id ||
-      state.hotbed_workspace_id,
-    );
-    if (wantsHotbed) {
-      const [stored, orgRec] = await Promise.all([
-        orgStub(this.env, trimmed)
-          .getSandboxConfig()
-          .catch(() => null),
-        orgRegistryStub(this.env)
-          .getOrg(trimmed)
-          .catch(() => null),
-      ]);
-      const customUrl = stored?.hotbedUrl?.trim() ?? "";
-      const customToken = stored?.hotbedToken?.trim() ?? "";
-      if (customUrl && customToken) {
-        this.resolvedOrgBackendFor = trimmed;
-        this.backendKind = "hotbed";
-        this.hotbed = new HotbedClient({
-          baseUrl: customUrl.replace(/\/+$/, ""),
-          token: customToken,
-          project: stored?.hotbedProject?.trim() || "dockyard7",
-          ...(stored?.hotbedArch?.trim() ? { arch: stored.hotbedArch.trim() } : {}),
-        });
-        if (state.backend_kind !== "hotbed") {
-          this.updateState({ backendKind: "hotbed" });
-        }
-        return;
-      }
-      if (isHotbedSystemOrg(this.env, { orgId: trimmed, slug: orgRec?.slug ?? null })) {
-        this.resolvedOrgBackendFor = trimmed;
+    // Preserve Hotbed for existing Hotbed-backed threads so transient org lookup failures
+    // or org backend changes never silently boot an empty Cloudflare container.
+    if (existingHotbedThread) {
+      if (!this.hotbed && this.env.HOTBED_URL?.trim() && this.env.HOTBED_TOKEN?.trim()) {
         this.backendKind = "hotbed";
         this.hotbed = new HotbedClient(resolveHotbedConfig(this.env));
-        if (state.backend_kind !== "hotbed") {
-          this.updateState({ backendKind: "hotbed" });
-        }
-        return;
-      }
-    }
-    if (resolved || desiredOverride) {
-      this.resolvedOrgBackendFor = trimmed;
-    }
-    const existingCloudflareThread = Boolean(
-      state.backend_kind === "cloudflare" && (state.snapshot_id || state.t3_backup_json),
-    );
-    if (effectiveDesired === "browser-unkernel" && !existingCloudflareThread) {
-      this.backendKind = "browser-unkernel";
-      this.hotbed = null;
-      if (state.backend_kind !== "browser-unkernel") {
-        this.updateState({ backendKind: "browser-unkernel" });
       }
       return;
+    }
+    if (resolved) {
+      this.resolvedOrgBackendFor = trimmed;
     }
     if (this.container) {
       this.backendKind = "cloudflare";
       this.hotbed = null;
       this.ensureCloudflareHelpers();
-      if (desiredOverride === "cloudflare" && state.backend_kind !== "cloudflare") {
-        this.updateState({ backendKind: "cloudflare" });
-      }
     }
   }
 
@@ -630,424 +506,10 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
   }
 
   private isVmRunning(): boolean {
-    if (this.isBrowserUnkernel()) {
-      return Boolean(
-        this.browserRunner && this.browserRunner.ready && this.browserRunner.ws.readyState === 1,
-      );
-    }
     if (this.isHotbed()) {
       return Boolean(this.readState().hotbed_workspace_id);
     }
     return Boolean(this.container?.running);
-  }
-
-  private sendBrowserRunnerJson(ws: WebSocket, payload: unknown): void {
-    if (ws.readyState !== 1) return;
-    try {
-      ws.send(JSON.stringify(payload));
-    } catch {
-      // socket closed
-    }
-  }
-
-  private rejectAllPendingBrowserRpc(reason: string): void {
-    for (const [callId, pending] of this.pendingBrowserRpc.entries()) {
-      clearTimeout(pending.timer);
-      pending.reject(new Error(reason));
-      this.pendingBrowserRpc.delete(callId);
-    }
-  }
-
-  private closeAllBrowserWsTunnels(reason: string): void {
-    for (const [tunnelId, tunnel] of this.browserWsTunnels.entries()) {
-      tunnel.closed = true;
-      this.browserWsTunnels.delete(tunnelId);
-      try {
-        tunnel.serverWs.close(1011, reason.slice(0, 120));
-      } catch {
-        // ignore
-      }
-    }
-  }
-
-  private async waitForBrowserUnkernelAttachment(
-    maxWaitMs = 25_000,
-  ): Promise<AttachedBrowserUnkernelRunner> {
-    if (this.browserRunner && this.browserRunner.ws.readyState === 1) {
-      return this.browserRunner;
-    }
-    return new Promise<AttachedBrowserUnkernelRunner>((resolve, reject) => {
-      const onAttach = (runner: AttachedBrowserUnkernelRunner) => {
-        clearTimeout(timer);
-        resolve(runner);
-      };
-      const timer = setTimeout(() => {
-        const idx = this.browserAttachWaiters.indexOf(onAttach);
-        if (idx >= 0) this.browserAttachWaiters.splice(idx, 1);
-        reject(
-          new Error(
-            "Waiting for browser unkernel VM tab to attach (keep the thread open in a browser supporting WebAssembly JSPI).",
-          ),
-        );
-      }, maxWaitMs);
-      this.browserAttachWaiters.push(onAttach);
-    });
-  }
-
-  private async waitForBrowserUnkernelReady(
-    runner: AttachedBrowserUnkernelRunner,
-    maxWaitMs = 120_000,
-  ): Promise<void> {
-    if (runner.ready) return;
-    let timer: ReturnType<typeof setTimeout> | null = null;
-    try {
-      await Promise.race([
-        runner.readyPromise,
-        new Promise<never>((_, reject) => {
-          timer = setTimeout(
-            () => reject(new Error("Timed out waiting for browser unkernel VM to finish booting.")),
-            maxWaitMs,
-          );
-        }),
-      ]);
-    } finally {
-      if (timer !== null) clearTimeout(timer);
-    }
-  }
-
-  private async browserUnkernelRpc<T>(
-    op: string,
-    args: Record<string, unknown>,
-    timeoutMs = 120_000,
-  ): Promise<T> {
-    const runner = await this.waitForBrowserUnkernelAttachment(25_000);
-    if (!runner.ready) {
-      await this.waitForBrowserUnkernelReady(runner, 120_000);
-    }
-    if (this.browserRunner !== runner || !runner.ready || runner.ws.readyState !== 1) {
-      throw new Error("Browser unkernel VM disconnected.");
-    }
-    const callId = `bu_${crypto.randomUUID().replaceAll("-", "").slice(0, 16)}`;
-    const clamped = Math.min(Math.max(2_000, timeoutMs), 300_000);
-    return new Promise<T>((resolve, reject) => {
-      const timer = setTimeout(() => {
-        this.pendingBrowserRpc.delete(callId);
-        reject(new Error(`Browser VM RPC '${op}' timed out after ${Math.round(clamped / 1000)}s.`));
-      }, clamped);
-      this.pendingBrowserRpc.set(callId, {
-        resolve: (value) => resolve(value as T),
-        reject,
-        timer,
-      });
-      try {
-        runner.ws.send(JSON.stringify({ type: "rpc.call", callId, op, args }));
-      } catch (err) {
-        clearTimeout(timer);
-        this.pendingBrowserRpc.delete(callId);
-        reject(err instanceof Error ? err : new Error(String(err)));
-      }
-    });
-  }
-
-  private openBrowserUnkernelWsTunnel(port: number, req: Request): Response {
-    const runner = this.browserRunner;
-    if (!runner || !runner.ready || runner.ws.readyState !== 1) {
-      return Response.json({ error: "Browser unkernel VM is not connected." }, { status: 503 });
-    }
-    const pair = new WebSocketPair();
-    const [clientWs, serverWs] = Object.values(pair) as [WebSocket, WebSocket];
-    serverWs.accept();
-    serverWs.binaryType = "arraybuffer";
-
-    const tunnelId = `wt_${crypto.randomUUID().replaceAll("-", "").slice(0, 14)}`;
-    const tunnel: ActiveBrowserWsTunnel = {
-      serverWs,
-      opened: false,
-      closed: false,
-      pendingFrames: [],
-    };
-    this.browserWsTunnels.set(tunnelId, tunnel);
-
-    const url = new URL(req.url);
-    const headers: Record<string, string> = {};
-    for (const [k, v] of req.headers.entries()) {
-      const lower = k.toLowerCase();
-      if (
-        lower === "authorization" ||
-        lower === "x-forwarded-host" ||
-        lower === "x-forwarded-proto" ||
-        lower === "sec-websocket-protocol"
-      ) {
-        headers[k] = v;
-      }
-    }
-
-    this.sendBrowserRunnerJson(runner.ws, {
-      type: "ws.open",
-      tunnelId,
-      port,
-      path: `${url.pathname}${url.search}`,
-      headers,
-    });
-
-    serverWs.addEventListener("message", (evt) => {
-      if (tunnel.closed || this.browserRunner !== runner) return;
-      let frame: { readonly kind: "text" | "bin"; readonly data: string } | null = null;
-      if (typeof evt.data === "string") {
-        frame = { kind: "text", data: evt.data };
-      } else if (evt.data instanceof ArrayBuffer) {
-        frame = { kind: "bin", data: bytesToBase64(new Uint8Array(evt.data)) };
-      } else if (ArrayBuffer.isView(evt.data)) {
-        frame = {
-          kind: "bin",
-          data: bytesToBase64(
-            new Uint8Array(evt.data.buffer, evt.data.byteOffset, evt.data.byteLength),
-          ),
-        };
-      }
-      if (!frame) return;
-      if (!tunnel.opened) {
-        tunnel.pendingFrames.push(frame);
-        return;
-      }
-      this.sendBrowserRunnerJson(runner.ws, {
-        type: "ws.msg",
-        tunnelId,
-        kind: frame.kind,
-        data: frame.data,
-      });
-    });
-
-    const onLocalClose = (code = 1000, reason = "") => {
-      if (tunnel.closed) return;
-      tunnel.closed = true;
-      this.browserWsTunnels.delete(tunnelId);
-      if (this.browserRunner === runner) {
-        this.sendBrowserRunnerJson(runner.ws, { type: "ws.close", tunnelId, code, reason });
-      }
-    };
-    serverWs.addEventListener("close", (e) => onLocalClose(e.code || 1000, e.reason || ""));
-    serverWs.addEventListener("error", () => onLocalClose(1006, "upstream error"));
-
-    return new Response(null, { status: 101, webSocket: clientWs });
-  }
-
-  private handleBrowserUnkernelWsUpgrade(request: Request): Response {
-    const pair = new WebSocketPair();
-    const [clientSocket, serverSocket] = Object.values(pair) as [WebSocket, WebSocket];
-    serverSocket.accept();
-
-    if (this.browserRunner && this.browserRunner.ws !== serverSocket) {
-      this.browserRunner.rejectReady(
-        new Error("Browser unkernel session superseded by a newer tab."),
-      );
-      try {
-        this.browserRunner.ws.close(1000, "superseded");
-      } catch {
-        // ignore
-      }
-      this.rejectAllPendingBrowserRpc("Browser unkernel session superseded by a newer tab.");
-      this.closeAllBrowserWsTunnels("superseded");
-    }
-
-    const s = this.readState();
-    const reqOrgId = request.headers.get("x-dockyard-org-id") || s.org_id || "";
-    const reqUserId = request.headers.get("x-dockyard-user-id") || "";
-    const reqThreadId = request.headers.get("x-dockyard-thread-id") || s.thread_id || "";
-    const reqEnvId = request.headers.get("x-dockyard-environment-id") || s.environment_id || "";
-    const reqBrokerOrigin = request.headers.get("x-dockyard-broker-origin") || "";
-    const reqRepo = request.headers.get("x-dockyard-repo-full-name") || null;
-    const reqBranch = request.headers.get("x-dockyard-default-branch") || "main";
-    const reqWorkspaceDir =
-      request.headers.get("x-dockyard-workspace-dir") ||
-      s.workspace_dir ||
-      DEFAULT_SCRATCH_WORKSPACE_DIR;
-
-    let resolveReady!: () => void;
-    let rejectReady!: (err: Error) => void;
-    const readyPromise = new Promise<void>((resolve, reject) => {
-      resolveReady = resolve;
-      rejectReady = reject;
-    });
-    readyPromise.catch(() => {});
-
-    const runner: AttachedBrowserUnkernelRunner = {
-      ws: serverSocket,
-      runnerId: `bu_${crypto.randomUUID().slice(0, 8)}`,
-      cellId: s.thread_id ? `thread:${s.thread_id}` : "",
-      workspaceDir: reqWorkspaceDir,
-      ready: false,
-      readyPromise,
-      resolveReady,
-      rejectReady,
-      attachedAt: Date.now(),
-    };
-    this.browserRunner = runner;
-    this.browserLayoutReady = false;
-    this.daemonVerifiedToken = null;
-    for (const waiter of this.browserAttachWaiters.splice(0)) {
-      waiter(runner);
-    }
-
-    this.sendBrowserRunnerJson(serverSocket, {
-      type: "ack",
-      mode: "full-stack",
-      threadId: s.thread_id,
-      workspaceDir: runner.workspaceDir,
-      repoFullName: reqRepo,
-      defaultBranch: reqBranch,
-      rootfsCellId: CLADEFS_DEFAULT_ROOTFS_CELL_ID,
-      warmSnapshotId: CLADEFS_DEFAULT_WARM_SNAPSHOT_ID,
-    });
-
-    serverSocket.addEventListener("message", (evt) => {
-      if (typeof evt.data !== "string") return;
-      let msg: Record<string, unknown>;
-      try {
-        msg = JSON.parse(evt.data) as Record<string, unknown>;
-      } catch {
-        return;
-      }
-      const msgType = typeof msg.type === "string" ? msg.type : "";
-      if (msgType === "ready") {
-        runner.ready = true;
-        if (typeof msg.runnerId === "string" && msg.runnerId) runner.runnerId = msg.runnerId;
-        if (typeof msg.cellId === "string" && msg.cellId) runner.cellId = msg.cellId;
-        if (typeof msg.workspaceDir === "string" && msg.workspaceDir) {
-          runner.workspaceDir = msg.workspaceDir;
-        }
-        if (typeof msg.warmDaemonToken === "string" && msg.warmDaemonToken.length >= 32) {
-          this.updateState({ daemonToken: msg.warmDaemonToken });
-        }
-        runner.resolveReady();
-        emitLog("info", "dockyard.vm.browser_unkernel_attached", {
-          ...this.vmLogContext(),
-          runnerId: runner.runnerId,
-          cellId: runner.cellId,
-        });
-        // Eagerly start headless `t3 serve` inside the attached browser VM so the daemon is already
-        // warming while the user composes their first prompt or opens the thread.
-        if (reqOrgId && reqUserId && reqBrokerOrigin && !this.destroyed) {
-          this.ctx.waitUntil(
-            (async () => {
-              const brokerToken = await mintSandboxBrokerToken(this.env, {
-                orgId: reqOrgId,
-                userId: reqUserId,
-                threadId: reqThreadId || "vm-daemon",
-                repoFullName: reqRepo,
-              });
-              await this.ensureDaemonRunning({
-                orgId: reqOrgId,
-                userId: reqUserId,
-                ...(reqEnvId ? { environmentId: reqEnvId } : {}),
-                ...(reqThreadId ? { threadId: reqThreadId } : {}),
-                brokerOrigin: reqBrokerOrigin,
-                brokerToken,
-              });
-            })().catch((err) => {
-              const message = err instanceof Error ? err.message : String(err);
-              emitLog("warn", "dockyard.vm.browser_unkernel_prewarm_failed", {
-                ...this.vmLogContext(),
-                error: message,
-              });
-              if (this.browserRunner === runner && runner.ws.readyState === 1) {
-                this.sendBrowserRunnerJson(runner.ws, {
-                  type: "daemon.stage",
-                  stage: "error",
-                  error: message,
-                });
-              }
-            }),
-          );
-        }
-        return;
-      }
-      if (msgType === "ping") {
-        this.sendBrowserRunnerJson(serverSocket, { type: "pong" });
-        return;
-      }
-      if (msgType === "rpc.result") {
-        const callId = typeof msg.callId === "string" ? msg.callId : "";
-        const pending = this.pendingBrowserRpc.get(callId);
-        if (!pending) return;
-        this.pendingBrowserRpc.delete(callId);
-        clearTimeout(pending.timer);
-        if (msg.ok === true) {
-          pending.resolve(msg.result);
-        } else {
-          pending.reject(
-            new Error(typeof msg.error === "string" ? msg.error : "Browser VM RPC failed."),
-          );
-        }
-        return;
-      }
-      if (msgType === "ws.opened") {
-        const tunnelId = typeof msg.tunnelId === "string" ? msg.tunnelId : "";
-        const tunnel = this.browserWsTunnels.get(tunnelId);
-        if (!tunnel || tunnel.closed) return;
-        tunnel.opened = true;
-        for (const frame of tunnel.pendingFrames.splice(0)) {
-          this.sendBrowserRunnerJson(serverSocket, {
-            type: "ws.msg",
-            tunnelId,
-            kind: frame.kind,
-            data: frame.data,
-          });
-        }
-        return;
-      }
-      if (msgType === "ws.msg") {
-        const tunnelId = typeof msg.tunnelId === "string" ? msg.tunnelId : "";
-        const tunnel = this.browserWsTunnels.get(tunnelId);
-        if (!tunnel || tunnel.closed || tunnel.serverWs.readyState !== 1) return;
-        const kind = msg.kind === "bin" ? "bin" : "text";
-        const data = typeof msg.data === "string" ? msg.data : "";
-        try {
-          if (kind === "bin") {
-            tunnel.serverWs.send(base64ToBytes(data));
-          } else {
-            tunnel.serverWs.send(data);
-          }
-        } catch {
-          // tunnel closed
-        }
-        return;
-      }
-      if (msgType === "ws.close" || msgType === "ws.error") {
-        const tunnelId = typeof msg.tunnelId === "string" ? msg.tunnelId : "";
-        const tunnel = this.browserWsTunnels.get(tunnelId);
-        if (!tunnel || tunnel.closed) return;
-        tunnel.closed = true;
-        this.browserWsTunnels.delete(tunnelId);
-        const code = typeof msg.code === "number" && msg.code >= 1000 ? msg.code : 1006;
-        const reason =
-          typeof msg.reason === "string"
-            ? msg.reason
-            : typeof msg.error === "string"
-              ? msg.error
-              : "";
-        try {
-          tunnel.serverWs.close(code, reason.slice(0, 120));
-        } catch {
-          // ignore
-        }
-      }
-    });
-
-    const onDisconnect = () => {
-      runner.rejectReady(new Error("Browser unkernel VM disconnected."));
-      if (this.browserRunner === runner) {
-        this.browserRunner = null;
-        this.browserLayoutReady = false;
-        this.daemonVerifiedToken = null;
-        this.rejectAllPendingBrowserRpc("Browser unkernel VM disconnected.");
-        this.closeAllBrowserWsTunnels("browser VM disconnected");
-      }
-    };
-    serverSocket.addEventListener("close", onDisconnect);
-    serverSocket.addEventListener("error", onDisconnect);
-
-    return new Response(null, { status: 101, webSocket: clientSocket });
   }
 
   private requireHotbedWorkspaceId(): string {
@@ -1059,7 +521,7 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
   }
 
   private async runtimeKeepAlive(): Promise<void> {
-    if (!this.isHotbed() && !this.isBrowserUnkernel() && this.container?.running) {
+    if (!this.isHotbed() && this.container?.running) {
       await this.container.setInactivityTimeout(INACTIVITY_TIMEOUT_MS).catch(() => {});
     }
   }
@@ -1073,22 +535,6 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
       readonly signal?: AbortSignal;
     },
   ): Promise<{ readonly stdout: string; readonly stderr: string; readonly exitCode: number }> {
-    if (this.isBrowserUnkernel()) {
-      return this.browserUnkernelRpc<{
-        readonly stdout: string;
-        readonly stderr: string;
-        readonly exitCode: number;
-      }>(
-        "exec",
-        {
-          argv: [...argv],
-          ...(options?.cwd ? { cwd: options.cwd } : {}),
-          ...(options?.env ? { env: options.env } : {}),
-          ...(options?.timeoutMs ? { timeoutMs: options.timeoutMs } : {}),
-        },
-        options?.timeoutMs ?? 120_000,
-      );
-    }
     if (this.isHotbed()) {
       const wsId = this.requireHotbedWorkspaceId();
       return this.hotbed!.execCommand({
@@ -1124,14 +570,6 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
   }
 
   private async runtimeWriteFile(path: string, content: string | Uint8Array): Promise<void> {
-    if (this.isBrowserUnkernel()) {
-      const bytes = typeof content === "string" ? new TextEncoder().encode(content) : content;
-      await this.browserUnkernelRpc("writeFile", {
-        path,
-        dataBase64: bytesToBase64(bytes),
-      });
-      return;
-    }
     if (this.isHotbed()) {
       const wsId = this.requireHotbedWorkspaceId();
       await this.hotbed!.putFile({
@@ -1149,14 +587,6 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
     path: string,
     options?: { readonly recursive?: boolean; readonly force?: boolean },
   ): Promise<void> {
-    if (this.isBrowserUnkernel()) {
-      await this.browserUnkernelRpc("removeFile", {
-        path,
-        recursive: options?.recursive ?? false,
-        force: options?.force ?? true,
-      });
-      return;
-    }
     if (this.isHotbed()) {
       const wsId = this.requireHotbedWorkspaceId();
       await this.hotbed!.deleteFile({
@@ -1171,10 +601,6 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
   }
 
   private async runtimeMkdir(path: string): Promise<void> {
-    if (this.isBrowserUnkernel()) {
-      await this.browserUnkernelRpc("mkdir", { path });
-      return;
-    }
     if (this.isHotbed()) {
       const out = await this.runtimeExec(["mkdir", "-p", path], { timeoutMs: 15_000 });
       if (out.exitCode !== 0) {
@@ -1190,65 +616,15 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
     input: string | Request,
     init?: RequestInit,
   ): Promise<Response> {
-    if (this.isBrowserUnkernel()) {
-      const req = typeof input === "string" ? new Request(input, init) : input;
-      if (req.headers.get("upgrade")?.toLowerCase() === "websocket") {
-        return this.openBrowserUnkernelWsTunnel(port, req);
-      }
-      const url = new URL(req.url);
-      const headers: Record<string, string> = {};
-      for (const [k, v] of req.headers.entries()) {
-        headers[k] = v;
-      }
-      const method = req.method.toUpperCase();
-      let bodyBase64: string | null = null;
-      if (method !== "GET" && method !== "HEAD" && req.body !== null) {
-        const buf = new Uint8Array(await req.arrayBuffer());
-        if (buf.byteLength > 0) bodyBase64 = bytesToBase64(buf);
-      }
-      const res = await this.browserUnkernelRpc<{
-        readonly status: number;
-        readonly headers: Record<string, string>;
-        readonly bodyBase64: string;
-      }>("http", {
-        port,
-        method,
-        path: `${url.pathname}${url.search}`,
-        headers,
-        bodyBase64,
-      });
-      const outHeaders = new Headers(res.headers);
-      outHeaders.delete("content-encoding");
-      outHeaders.delete("transfer-encoding");
-      const outBytes = base64ToBytes(res.bodyBase64);
-      if (res.status === 204 || res.status === 304) {
-        return new Response(null, { status: res.status, headers: outHeaders });
-      }
-      const outBuf = outBytes.buffer.slice(
-        outBytes.byteOffset,
-        outBytes.byteOffset + outBytes.byteLength,
-      ) as ArrayBuffer;
-      return new Response(outBuf, { status: res.status, headers: outHeaders });
-    }
     if (this.isHotbed()) {
       const wsId = this.requireHotbedWorkspaceId();
       const req = typeof input === "string" ? new Request(input, init) : input;
-      return this.hotbed!.fetchProxy(wsId, port, req);
+      return this.hotbed!.fetchProxy(wsId, port, req, init?.signal ?? req.signal);
     }
     return this.container!.getTcpPort(port).fetch(input, init);
   }
 
   private async runtimeDestroy(reason: string): Promise<void> {
-    if (this.isBrowserUnkernel()) {
-      this.browserLayoutReady = false;
-      this.daemonVerifiedToken = null;
-      this.daemonStartPromise = null;
-      this.closeAllBrowserWsTunnels(reason);
-      if (this.browserRunner) {
-        this.sendBrowserRunnerJson(this.browserRunner.ws, { type: "flush" });
-      }
-      return;
-    }
     if (this.isHotbed()) {
       const state = this.readState();
       this.hotbedWorkspaceVerified = false;
@@ -1438,7 +814,7 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
     readonly prewarmedOnly?: boolean;
     readonly baseSnapshotId?: string | null;
     readonly baseSnapshotImage?: string | null;
-    readonly backendKind?: VmBackendKind | null;
+    readonly backendKind?: SandboxBackendKind | null;
     readonly hotbedSessionId?: string | null;
     readonly hotbedWorkspaceId?: string | null;
     readonly hotbedServerCmdId?: string | null;
@@ -1564,7 +940,6 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
           claudeAgent: { driver: "claudeAgent", enabled: true },
           codex: { driver: "codex", enabled: true },
           antigravity: { driver: "antigravity", enabled: true },
-          pi: { driver: "pi", enabled: true },
         },
       },
       null,
@@ -1819,15 +1194,37 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
     }
 
     if (!ws) {
-      const freshStart = performance.now();
-      ws = await hotbed.createWorkspace({ sessionId });
-      this.recordPerfEvent(
-        "container.start",
-        performance.now() - freshStart,
-        true,
-        `hotbed-fresh:${ws.node ?? ws.nodeId ?? "hotbed"}`,
-      );
-      restoredFrom = "hotbed-fresh";
+      const maxFreshAttempts = 2;
+      let lastFreshErr: unknown = null;
+      for (let freshAttempt = 0; freshAttempt < maxFreshAttempts; freshAttempt++) {
+        const freshStart = performance.now();
+        try {
+          ws = await hotbed.createWorkspace({ sessionId });
+          this.recordPerfEvent(
+            "container.start",
+            performance.now() - freshStart,
+            true,
+            `hotbed-fresh:${ws.node ?? ws.nodeId ?? "hotbed"}`,
+          );
+          restoredFrom = "hotbed-fresh";
+          break;
+        } catch (err) {
+          lastFreshErr = err;
+          this.recordPerfEvent(
+            "container.start",
+            performance.now() - freshStart,
+            false,
+            `hotbed-fresh-attempt-${freshAttempt + 1}:${err instanceof Error ? err.message : String(err)}`,
+          );
+          if (freshAttempt + 1 >= maxFreshAttempts) {
+            throw lastFreshErr;
+          }
+          await new Promise((r) => setTimeout(r, 1_500));
+        }
+      }
+      if (!ws) {
+        throw lastFreshErr ?? new Error("Failed to create fresh Hotbed workspace.");
+      }
     }
 
     this.hotbedWorkspaceVerified = true;
@@ -1859,22 +1256,6 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
   }
 
   private async ensureRunningUnlocked(): Promise<void> {
-    if (this.isBrowserUnkernel()) {
-      const runner = await this.waitForBrowserUnkernelAttachment(60_000);
-      await this.waitForBrowserUnkernelReady(runner, 120_000);
-      if (!this.browserLayoutReady) {
-        await this.ensurePersistentLayoutDirs();
-        this.browserLayoutReady = true;
-      }
-      this.updateState({
-        backendKind: "browser-unkernel",
-        lastRestoredFrom: "cladefs",
-      });
-      if ((await this.ctx.storage.getAlarm()) === null) {
-        await this.ctx.storage.setAlarm(Date.now() + CHECK_INTERVAL_MS);
-      }
-      return;
-    }
     if (this.isHotbed()) {
       await this.ensureHotbedRunningUnlocked();
       return;
@@ -2031,13 +1412,6 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
   }
 
   private async ensureRunning(): Promise<void> {
-    if (this.isBrowserUnkernel()) {
-      if (this.browserLayoutReady && this.isVmRunning()) {
-        return;
-      }
-      await this.exclusive(() => this.ensureRunningUnlocked());
-      return;
-    }
     if (this.isHotbed()) {
       if (this.hotbedWorkspaceVerified && this.isVmRunning()) {
         if ((await this.ctx.storage.getAlarm()) === null) {
@@ -2069,6 +1443,7 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
           "http://container/api/auth/session",
           {
             headers: { Authorization: `Bearer ${token}` },
+            signal: AbortSignal.timeout(4_000),
           },
         );
         if (res.status === 200) {
@@ -2083,6 +1458,7 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
       const res = await this.runtimeFetchPort(
         T3_DAEMON_PORT,
         "http://container/.well-known/t3/environment",
+        { signal: AbortSignal.timeout(4_000) },
       );
       return { reachable: res.status === 200, tokenValid: false };
     } catch {
@@ -2096,6 +1472,7 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
       const res = await this.runtimeFetchPort(
         T3_DAEMON_PORT,
         "http://container/.well-known/t3/environment",
+        { signal: AbortSignal.timeout(4_000) },
       );
       return res.status === 200;
     } catch {
@@ -2107,6 +1484,7 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
     try {
       const res = await this.runtimeFetchPort(T3_DAEMON_PORT, "http://container/api/auth/session", {
         headers: { Authorization: `Bearer ${token}` },
+        signal: AbortSignal.timeout(4_000),
       });
       if (!res.ok) return false;
       const parsed = (await res.json()) as { authenticated?: boolean };
@@ -2132,15 +1510,7 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
         "dockyard7-edge-proxy",
         "--token-only",
       ],
-      {
-        env: {
-          ...this.getBaseExecEnv(),
-          ...(this.isBrowserUnkernel()
-            ? { NODE_COMPILE_CACHE: "/opt/t3-server/.compile-cache" }
-            : {}),
-        },
-        timeoutMs: this.isBrowserUnkernel() ? 90_000 : 20_000,
-      },
+      { env: this.getBaseExecEnv(), timeoutMs: 20_000 },
     );
     const token = out.stdout.trim().split("\n").at(-1)?.trim() ?? "";
     if (out.exitCode !== 0 || !token) {
@@ -2210,16 +1580,6 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
       AGY_ACP_FORCE_FILE_STORAGE: "1",
       AGY_CLI_DISABLE_AUTO_UPDATE: "true",
       GEMINI_HOME: `${PERSISTENT_STATE_DIR}/antigravity`,
-      ...(this.isBrowserUnkernel()
-        ? {
-            NODE_COMPILE_CACHE: "/opt/t3-server/.compile-cache",
-            T3CODE_CLAUDE_PROBE_TIMEOUT_MS: "90000",
-            T3CODE_CODEX_PROBE_TIMEOUT_MS: "90000",
-            T3CODE_OPENCODE_PROBE_TIMEOUT_MS: "90000",
-            T3CODE_ANTIGRAVITY_PROBE_TIMEOUT_MS: "90000",
-            T3CODE_PI_PROBE_TIMEOUT_MS: "90000",
-          }
-        : {}),
     };
 
     const state = this.readState();
@@ -2349,90 +1709,7 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
       }
     }
 
-    if (this.isBrowserUnkernel()) {
-      const pi = effectiveSettingsObj.providerInstances as Record<string, Record<string, unknown>>;
-      const setProviderEnv = (
-        instanceId: string,
-        driver: string,
-        managedNames: ReadonlyArray<string>,
-        nextVars: ReadonlyArray<{
-          readonly name: string;
-          readonly value: string;
-          readonly sensitive: boolean;
-        }>,
-      ) => {
-        const existing = (pi[instanceId] ?? { driver, enabled: true }) as Record<string, unknown>;
-        const prevEnv = Array.isArray(existing.environment)
-          ? (
-              existing.environment as ReadonlyArray<{
-                name?: string;
-                value?: unknown;
-                sensitive?: boolean;
-              }>
-            ).filter((v) => typeof v?.name === "string" && !managedNames.includes(v.name))
-          : [];
-        pi[instanceId] = {
-          ...existing,
-          driver: typeof existing.driver === "string" ? existing.driver : driver,
-          enabled: existing.enabled !== false,
-          environment: [...prevEnv, ...nextVars],
-        };
-      };
-      setProviderEnv(
-        "claudeAgent",
-        "claudeAgent",
-        ["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"],
-        claudeCred
-          ? [
-              {
-                name:
-                  claudeCred.authType === "api-key"
-                    ? "ANTHROPIC_API_KEY"
-                    : "CLAUDE_CODE_OAUTH_TOKEN",
-                value: claudeCred.accessToken,
-                sensitive: true,
-              },
-            ]
-          : [],
-      );
-      setProviderEnv(
-        "codex",
-        "codex",
-        ["OPENAI_API_KEY"],
-        codexCred?.authType === "api-key"
-          ? [{ name: "OPENAI_API_KEY", value: codexCred.accessToken, sensitive: true }]
-          : [],
-      );
-      setProviderEnv(
-        "antigravity",
-        "antigravity",
-        ["GEMINI_API_KEY"],
-        agyCred?.authType === "api-key"
-          ? [{ name: "GEMINI_API_KEY", value: agyCred.accessToken, sensitive: true }]
-          : [],
-      );
-      setProviderEnv(
-        "opencode",
-        "opencode",
-        ["OPENCODE_CONFIG"],
-        opencodeConfig
-          ? [
-              {
-                name: "OPENCODE_CONFIG",
-                value: `${PERSISTENT_STATE_DIR}/opencode.json`,
-                sensitive: false,
-              },
-            ]
-          : [],
-      );
-    }
-
-    if (
-      this.isBrowserUnkernel() ||
-      launchCtx.cachedSettingsJson ||
-      tgMissingCreds ||
-      agyCred?.authType === "api-key"
-    ) {
+    if (launchCtx.cachedSettingsJson || tgMissingCreds || agyCred?.authType === "api-key") {
       writeOps.push(
         this.runtimeWriteFile(
           `${T3_BASE_DIR}/userdata/settings.json`,
@@ -2561,19 +1838,6 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
         // ignore
       }
       this.daemonProcess = null;
-    }
-    if (this.isBrowserUnkernel()) {
-      if (this.browserRunner?.ready && this.browserRunner.ws.readyState === 1) {
-        await this.runtimeExec(
-          [
-            "/bin/bash",
-            "-lc",
-            `pkill -TERM -f '/opt/t3-server/dist/bin.mjs serve' 2>/dev/null || true; for i in 1 2 3 4 5; do pgrep -f '/opt/t3-server/dist/bin.mjs serve' >/dev/null 2>&1 || break; sleep 0.2; done; pkill -KILL -f '/opt/t3-server/dist/bin.mjs serve' 2>/dev/null || true`,
-          ],
-          { timeoutMs: 10_000 },
-        ).catch(() => {});
-      }
-      return;
     }
     if (this.isHotbed()) {
       const state = this.readState();
@@ -2745,16 +2009,6 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
         this.lastBrokerSyncAt = Date.now();
         this.updateState({ credHash });
       }
-      if (
-        this.isBrowserUnkernel() &&
-        this.browserRunner &&
-        this.browserRunner.ws.readyState === 1
-      ) {
-        this.sendBrowserRunnerJson(this.browserRunner.ws, {
-          type: "daemon.stage",
-          stage: "server-ready",
-        });
-      }
       return token;
     }
 
@@ -2770,38 +2024,12 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
     this.lastBrokerSyncAt = Date.now();
 
     if (forceRestart && alreadyUp) {
-      // Browser unkernel syncs all provider credentials live via settings.json + auth files;
-      // avoid killing an already-warm t3-server (which costs ~40s to cold-boot in Wasm).
-      if (this.isBrowserUnkernel() && token && (await this.isDaemonTokenValid(token))) {
-        this.daemonVerifiedToken = token;
-        this.activeDaemonCredHash = credHash;
-        this.updateState({ credHash });
-        if (this.browserRunner && this.browserRunner.ws.readyState === 1) {
-          this.sendBrowserRunnerJson(this.browserRunner.ws, {
-            type: "daemon.stage",
-            stage: "server-ready",
-          });
-        }
-        return token;
-      }
       await this.stopDaemonProcess();
     }
 
-    // For Browser Unkernel, avoid spawning a second ~40s Node process for `t3 auth session issue`;
-    // generate a per-sandbox 256-bit bearer token locally and pass it via `T3CODE_DEV_AUTH_TOKEN`.
+    // Issue bearer token before starting serve (fast local SQLite write) if missing
     if (!token) {
-      if (this.isBrowserUnkernel()) {
-        const bytes = new Uint8Array(32);
-        crypto.getRandomValues(bytes);
-        token = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
-        this.updateState({ daemonToken: token });
-      } else {
-        token = await this.issueDaemonToken();
-      }
-    }
-
-    if (this.isBrowserUnkernel()) {
-      daemonEnv.T3CODE_DEV_AUTH_TOKEN = token;
+      token = await this.issueDaemonToken();
     }
 
     if (skipPreProbe || !(await this.isDaemonReachable())) {
@@ -2816,9 +2044,6 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
         "0.0.0.0",
         "--port",
         String(T3_DAEMON_PORT),
-        ...(this.isBrowserUnkernel()
-          ? ["--mode", "web", "--dev-url", `http://127.0.0.1:${T3_DAEMON_PORT}`, "--no-browser"]
-          : []),
       ];
 
       let hotbedServeCmdId: string | null = null;
@@ -2833,19 +2058,7 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
         "/tmp/dockyard-broker.token",
       ];
       const launchDaemonProcess = async (): Promise<void> => {
-        if (this.isBrowserUnkernel()) {
-          if (this.browserRunner && this.browserRunner.ws.readyState === 1) {
-            this.sendBrowserRunnerJson(this.browserRunner.ws, {
-              type: "daemon.stage",
-              stage: "starting-server",
-            });
-          }
-          await this.browserUnkernelRpc("daemon.start", {
-            args: serveArgs,
-            cwd: "/workspace",
-            env: daemonEnv,
-          });
-        } else if (this.isHotbed()) {
+        if (this.isHotbed()) {
           const wsId = this.requireHotbedWorkspaceId();
           const curState = this.readState();
           // Reuse an already-queued or running t3-serve command instead of piling duplicates onto the node.
@@ -2943,8 +2156,9 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
 
       let retriedAfterBootstrap = false;
       const bootStartedAt = Date.now();
-      let deadline = bootStartedAt + (this.isBrowserUnkernel() ? 120_000 : 30_000);
-      const maxQueuedDeadline = bootStartedAt + 75_000;
+      const bootBudgetMs = this.isHotbed() ? 45_000 : 30_000;
+      let deadline = bootStartedAt + bootBudgetMs;
+      const maxQueuedDeadline = bootStartedAt + 90_000;
       let ready = false;
       let pollCount = 0;
       let crashLogs = "";
@@ -2983,15 +2197,13 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
               await launchDaemonProcess();
               pollCount = 0;
               crashLogs = "";
-              deadline = Date.now() + 30_000;
+              deadline = Date.now() + bootBudgetMs;
               continue;
             }
             break;
           }
         }
-        await new Promise((r) =>
-          setTimeout(r, this.isBrowserUnkernel() ? 1_000 : this.isHotbed() ? 150 : 100),
-        );
+        await new Promise((r) => setTimeout(r, this.isHotbed() ? 150 : 100));
       }
       const failureDetail =
         crashLogs.slice(-240) ||
@@ -3005,19 +2217,6 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
         ready ? undefined : failureDetail,
       );
       if (!ready) {
-        if (this.isBrowserUnkernel() && this.isVmRunning()) {
-          const logOut = await this.runtimeExec(
-            [
-              "/bin/bash",
-              "-c",
-              `ps -ef | grep -E 'bin\\.mjs|node' | grep -v grep; echo "---"; tail -n 25 /tmp/t3-server.log 2>&1 || true`,
-            ],
-            { timeoutMs: 8_000 },
-          ).catch(() => null);
-          if (logOut) {
-            crashLogs = `${logOut.stdout}\n${logOut.stderr}`.trim();
-          }
-        }
         if (this.isHotbed() && hotbedServeCmdId) {
           if (!crashLogs) {
             crashLogs = (await this.hotbed!.getCommandLogs(hotbedServeCmdId, 40)).trim();
@@ -3047,12 +2246,6 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
     this.daemonVerifiedToken = token;
     this.activeDaemonCredHash = credHash;
     this.updateState({ credHash, lastActivityAt: Date.now() });
-    if (this.isBrowserUnkernel() && this.browserRunner && this.browserRunner.ws.readyState === 1) {
-      this.sendBrowserRunnerJson(this.browserRunner.ws, {
-        type: "daemon.stage",
-        stage: "server-ready",
-      });
-    }
     return token;
   }
 
@@ -3314,25 +2507,6 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
       };
     }
 
-    if (this.isBrowserUnkernel()) {
-      if (this.browserRunner && this.browserRunner.ws.readyState === 1) {
-        this.sendBrowserRunnerJson(this.browserRunner.ws, { type: "flush" });
-      }
-      const now = Date.now();
-      this.updateState({ dirty: false, lastSavedAt: now });
-      return {
-        snapshotId: null,
-        snapshotError: null,
-        backupErrors: [],
-        hasVerifiedCheckpoint: true,
-        t3Backup: null,
-        stateBackup: null,
-        workspaceBackup: null,
-        workspaceBackups: {},
-        savedAt: now,
-      };
-    }
-
     const backups = this.backups!;
     const prevT3Backup = parseBackupRecord(prev.t3_backup_json);
     const prevStateBackup = parseBackupRecord(prev.state_backup_json);
@@ -3501,6 +2675,7 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
         new Request("http://container/api/orchestration/shell", {
           headers: { authorization: `Bearer ${token}` },
         }),
+        { signal: AbortSignal.timeout(5_000) },
       );
       if (!res.ok) return false;
       const data = (await res.json()) as {
@@ -3543,14 +2718,6 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
       } catch {
         // retry on next alarm
       }
-    }
-
-    if (this.isBrowserUnkernel()) {
-      if (this.browserRunner && this.browserRunner.ws.readyState === 1) {
-        this.sendBrowserRunnerJson(this.browserRunner.ws, { type: "flush" });
-        await this.ctx.storage.setAlarm(Date.now() + CHECK_INTERVAL_MS);
-      }
-      return;
     }
 
     const quietMs = now - state.last_activity_at;
@@ -3650,37 +2817,8 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
   }
 
   private async handleFetchInternal(request: Request): Promise<Response> {
+    await this.configureBackendForOrg(request.headers.get("x-dockyard-org-id"));
     const url = new URL(request.url);
-    const reqOrgId = request.headers.get("x-dockyard-org-id");
-    const reqUserId = request.headers.get("x-dockyard-user-id");
-    const reqThreadId = request.headers.get("x-dockyard-thread-id");
-    const reqEnvId = request.headers.get("x-dockyard-environment-id");
-
-    if (request.headers.get("upgrade")?.toLowerCase() === "websocket") {
-      if (url.pathname === "/_unkernel/wisp") {
-        const s = this.readState();
-        const resolvedThreadId = reqThreadId || s.thread_id || "";
-        return handleWispWebSocketUpgrade({
-          orgId: reqOrgId ?? s.org_id ?? "",
-          userId: reqUserId ?? "",
-          ...(resolvedThreadId ? { threadId: resolvedThreadId } : {}),
-        });
-      }
-      if (url.pathname === "/_browser-sandbox/ws") {
-        this.updateState({
-          ...(reqOrgId ? { orgId: reqOrgId } : {}),
-          ...(reqThreadId ? { threadId: reqThreadId } : {}),
-          ...(reqEnvId ? { environmentId: reqEnvId } : {}),
-          backendKind: "browser-unkernel",
-        });
-        this.backendKind = "browser-unkernel";
-        this.hotbed = null;
-        if (reqOrgId) this.resolvedOrgBackendFor = reqOrgId;
-        return this.handleBrowserUnkernelWsUpgrade(request);
-      }
-    }
-
-    await this.configureBackendForOrg(reqOrgId);
     if (this.isHotbed() && request.headers.get("upgrade")?.toLowerCase() === "websocket") {
       const state = this.readState();
       if (
@@ -3792,9 +2930,26 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
     }
     if (this.isHotbed() && isHotbedProxyUnavailableStatus(response.status) && isReplaySafe) {
       const errBody = await response.text().catch(() => "");
-      this.invalidateHotbedWorkspace(
-        `Hotbed proxy HTTP ${response.status}: ${errBody.slice(0, 300)}`,
-      );
+      const currentWsId = this.readState().hotbed_workspace_id;
+      const liveWs = currentWsId
+        ? await this.hotbed!.getWorkspace(currentWsId).catch(() => null)
+        : null;
+      if (isHotbedWorkspaceLive(liveWs)) {
+        // Workspace VM is still alive; only t3-serve needs to be checked/restarted in place
+        // without destroying the VM or losing uncommitted workspace edits.
+        this.daemonVerifiedToken = null;
+        this.updateState({ hotbedServerCmdId: null });
+        emitLog("warn", "dockyard.vm.lifecycle", {
+          ...this.vmLogContext(),
+          phase: "hotbed.proxy_daemon_restart",
+          status: response.status,
+          detail: errBody.slice(0, 300),
+        });
+      } else {
+        this.invalidateHotbedWorkspace(
+          `Hotbed proxy HTTP ${response.status}: ${errBody.slice(0, 300)}`,
+        );
+      }
       token = await this.ensureDaemonRunning(launchCtx);
       response = await this.runtimeFetchPort(T3_DAEMON_PORT, buildProxiedRequest(token));
     }
@@ -3969,15 +3124,7 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
               "--base-dir",
               T3_BASE_DIR,
             ],
-            {
-              env: {
-                ...this.getBaseExecEnv(),
-                ...(this.isBrowserUnkernel()
-                  ? { NODE_COMPILE_CACHE: "/opt/t3-server/.compile-cache" }
-                  : {}),
-              },
-              timeoutMs: this.isBrowserUnkernel() ? 90_000 : 20_000,
-            },
+            { env: this.getBaseExecEnv(), timeoutMs: 20_000 },
           );
           if (addOut.exitCode !== 0) {
             const stderr = addOut.stderr.trim();
@@ -4039,12 +3186,11 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
     readonly cachedKeybindingsJson?: string | null;
     readonly skipProjectBootstrap?: boolean;
     readonly prewarmedOnly?: boolean;
-    readonly backend?: OrgSandboxBackendKind | null;
     readonly brokerOrigin: string;
     readonly brokerToken: string;
   }): Promise<{ readonly ready: boolean; readonly restoredFrom: string | null }> {
     this.destroyed = false;
-    await this.configureBackendForOrg(input.orgId, input.backend);
+    await this.configureBackendForOrg(input.orgId);
     const prev = this.readState();
     const savedSnapMeta = prev.snapshot_id ? parseHotbedSnapshotKey(prev.snapshot_image) : null;
     const baseSnapMeta = input.baseSnapshotId
@@ -4095,12 +3241,6 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
       lastActivityAt: Date.now(),
     });
 
-    if (this.isBrowserUnkernel() && input.prewarmedOnly) {
-      // Browser-side unkernel attaches after the draft thread is registered in WorkspaceHubDO;
-      // return immediately so the browser tab can connect `/_browser-sandbox/ws` and start booting.
-      return { ready: true, restoredFrom: "cladefs" };
-    }
-
     const token = await this.ensureDaemonRunning({
       orgId: input.orgId,
       userId: input.userId,
@@ -4114,9 +3254,7 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
 
     if (!input.skipProjectBootstrap) {
       // If we didn't inherit the repo from a base snapshot (or link it during layout init), clone it now.
-      // Browser unkernel syncs the repository into its cladefs kwdata disk directly on boot.
       if (
-        !this.isBrowserUnkernel() &&
         input.repoFullName &&
         input.workspaceRoot &&
         !this.linkedHotbedRepos.has(input.workspaceRoot)
@@ -4244,21 +3382,6 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
         );
       }
 
-      if (this.isBrowserUnkernel()) {
-        await this.runtimeDestroy("purge");
-        if (this.browserRunner) {
-          try {
-            this.browserRunner.ws.close(1000, "purged");
-          } catch {
-            // ignore
-          }
-          this.browserRunner = null;
-        }
-        this.ctx.storage.sql.exec(`DELETE FROM vm_state WHERE id = 'primary'`);
-        await this.ctx.storage.deleteAlarm().catch(() => {});
-        return { destroyed: true, deletedKeys: 0 };
-      }
-
       const container = this.container!;
       const backups = this.backups!;
       let destroyed = false;
@@ -4377,12 +3500,6 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
         return null;
       }
       const start = performance.now();
-      if (this.isBrowserUnkernel()) {
-        if (this.browserRunner && this.browserRunner.ws.readyState === 1) {
-          this.sendBrowserRunnerJson(this.browserRunner.ws, { type: "flush" });
-        }
-        return null;
-      }
       if (this.isHotbed()) {
         const wsId = this.requireHotbedWorkspaceId();
         // Avoid queuing extra RunCommands before fork: StopCommand triggers t3-serve's SIGTERM trap
