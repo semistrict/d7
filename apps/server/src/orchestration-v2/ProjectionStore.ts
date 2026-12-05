@@ -9687,7 +9687,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               AND json_extract(payload_json, '$.coalesceKey') LIKE 'persistent-agent:%'
           ) OR EXISTS(
             SELECT 1
-            FROM orchestration_v2_events
+            FROM orchestration_events
             WHERE event_type = 'thread.persistent-identity-updated'
           ) AS present
         `.pipe(

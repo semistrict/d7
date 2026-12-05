@@ -3,6 +3,7 @@ import {
   latestProviderTurnForAttempt,
   OrchestrationV2ThreadProjection,
   OrchestrationV2ThreadShell,
+  OrchestratorMcpThreadReadResult,
   ProviderInstanceId,
   resolveProjectProviderInstanceEnabled,
   ServerConfig,
@@ -27,6 +28,8 @@ import {
   parseDurablePiModelSlug,
 } from "./durable-pi-models.ts";
 import {
+  authorizeDurablePiDistributedMutation,
+  buildDurablePiMcpThreadReadResult,
   buildDurablePiProjectionAndShell,
   extractLiveStateFromView,
   type DurablePiThreadMeta,
@@ -556,5 +559,92 @@ describe("durable-pi protocol translation", () => {
     expect(userItem?.type === "user_message" ? userItem.text : null).toBe(
       "Check the latest failures.",
     );
+
+    const readResult = buildDurablePiMcpThreadReadResult({
+      projection: built.projection,
+      shell: built.shell,
+    });
+    const decodeReadResult = Schema.decodeUnknownSync(
+      Schema.toCodecJson(OrchestratorMcpThreadReadResult),
+    );
+    const decodedRead = decodeReadResult(readResult);
+    expect(decodedRead.thread.threadId).toBe("thr_pi_1");
+    expect(decodedRead.items).toHaveLength(1);
+    expect(decodedRead.items[0]?.text).toBe("Check the latest failures.");
+  });
+
+  it("enforces mode, interaction-mode, link, and owner checks for distributed Pi mutations", () => {
+    // Restricted runtime mode cannot mutate a broader target thread.
+    expect(
+      authorizeDurablePiDistributedMutation({
+        callerScope: {
+          capabilities: ["orchestration"],
+          client: {
+            access: "auto",
+            narrowedTo: { runtimeMode: "auto", interactionMode: "default" },
+          },
+        },
+        targetRuntimeMode: "full-access",
+        targetInteractionMode: "default",
+      }),
+    ).toMatchObject({ ok: false, code: "runtime_mode_escalation_denied" });
+
+    // Plan caller cannot mutate a default-interaction target thread.
+    expect(
+      authorizeDurablePiDistributedMutation({
+        callerScope: {
+          capabilities: ["orchestration"],
+          client: {
+            access: "full-access",
+            narrowedTo: { runtimeMode: "full-access", interactionMode: "plan" },
+          },
+        },
+        targetRuntimeMode: "auto",
+        targetInteractionMode: "default",
+      }),
+    ).toMatchObject({ ok: false, code: "interaction_mode_escalation_denied" });
+
+    // Fenced linked caller cannot mutate a Durable Pi thread.
+    expect(
+      authorizeDurablePiDistributedMutation({
+        callerScope: {
+          capabilities: ["orchestration"],
+          client: { access: "auto", linked: true },
+        },
+        targetRuntimeMode: "auto",
+        targetInteractionMode: "default",
+      }),
+    ).toMatchObject({ ok: false, code: "capability_denied" });
+
+    // Equal or broader unlinked caller succeeds for normal mutations.
+    expect(
+      authorizeDurablePiDistributedMutation({
+        callerScope: {
+          capabilities: ["orchestration"],
+          client: {
+            access: "auto",
+            narrowedTo: { runtimeMode: "auto", interactionMode: "default" },
+          },
+        },
+        targetRuntimeMode: "auto-accept-edits",
+        targetInteractionMode: "default",
+      }),
+    ).toEqual({ ok: true });
+
+    // Owner-only persistent rename requires full-access/default.
+    expect(
+      authorizeDurablePiDistributedMutation({
+        callerScope: {
+          capabilities: ["orchestration"],
+          client: {
+            access: "auto",
+            narrowedTo: { runtimeMode: "auto", interactionMode: "default" },
+          },
+        },
+        targetRuntimeMode: "auto",
+        targetInteractionMode: "default",
+        ownerOnly: true,
+      }),
+    ).toMatchObject({ ok: false, code: "capability_denied" });
   });
 });

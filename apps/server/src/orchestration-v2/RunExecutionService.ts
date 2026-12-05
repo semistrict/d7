@@ -672,7 +672,7 @@ export interface RunExecutionServiceV2StartRootRunInput {
   /** Restores inline next-turn messages if the provider drops this turn's prompt before persisting it. */
   readonly loadDroppedNextTurnMessages?: () => Effect.Effect<
     ReadonlyArray<OrchestrationV2NextTurnMessage>,
-    never
+    ProjectionStoreV2Error
   >;
   /**
    * Stored rows of a thread's unsettled work. Work a dead runtime left is ended from these, since
@@ -2225,10 +2225,6 @@ export const layer: Layer.Layer<
                     droppedPrompt && input.loadDroppedInlineHandoffs !== undefined
                       ? yield* input.loadDroppedInlineHandoffs()
                       : undefined;
-                  const recoveredNextTurnMessages =
-                    droppedPrompt && input.loadDroppedNextTurnMessages !== undefined
-                      ? yield* input.loadDroppedNextTurnMessages()
-                      : undefined;
                   const lostToolCalls = runtimeLost
                     ? yield* loadLostRootToolCalls.pipe(
                         Effect.catchCauseIf(
@@ -2242,41 +2238,47 @@ export const layer: Layer.Layer<
                       )
                     : [];
                   let nextRetryWarningAt = completedAt;
-                  yield* writeFinalRunEvents({
-                    run: input.run,
-                    rootNode: input.rootNode,
-                    checkpointScope: input.checkpointScope,
-                    providerThread,
-                    attempt: input.attempt,
-                    writeIfRunCurrent: {
-                      activeAttemptId: input.attempt.id,
-                      expectedStatus: "running",
-                    },
-                    openRunOwnedSubagents: openSubagents,
-                    ...(abandonedProviderTurn === null ? {} : { abandonedProviderTurn }),
-                    ...(recoveredHandoffs === undefined
-                      ? {}
-                      : { restoredHandoffs: recoveredHandoffs }),
-                    ...(recoveredNextTurnMessages === undefined
-                      ? {}
-                      : { restoredNextTurnMessages: recoveredNextTurnMessages }),
-                    lostToolCalls,
-                    completedAt,
-                    terminal: {
-                      ...makeFailedTerminalEvent(
-                        makeProviderFailure({
-                          cause: squashed,
-                          message:
-                            knownProviderFailureMessage(squashed) ??
-                            userFacingDatabaseErrorMessage(squashed),
-                          class: "unknown",
-                        }),
-                        latestItemOrdinal + 1,
-                      ),
-                      ...(droppedPrompt ? { promptDropped: true as const } : {}),
-                    },
-                    failureItemPersisted: false,
-                    refreshAfterTurn,
+                  yield* Effect.gen(function* () {
+                    const recoveredNextTurnMessages =
+                      droppedPrompt && input.loadDroppedNextTurnMessages !== undefined
+                        ? yield* input.loadDroppedNextTurnMessages()
+                        : undefined;
+                    return yield* writeFinalRunEvents({
+                      run: input.run,
+                      rootNode: input.rootNode,
+                      checkpointScope: input.checkpointScope,
+                      providerThread,
+                      attempt: input.attempt,
+                      writeIfRunCurrent: {
+                        activeAttemptId: input.attempt.id,
+                        expectedStatus: "running",
+                      },
+                      openRunOwnedSubagents: openSubagents,
+                      ...(abandonedProviderTurn === null ? {} : { abandonedProviderTurn }),
+                      ...(recoveredHandoffs === undefined
+                        ? {}
+                        : { restoredHandoffs: recoveredHandoffs }),
+                      ...(recoveredNextTurnMessages === undefined
+                        ? {}
+                        : { restoredNextTurnMessages: recoveredNextTurnMessages }),
+                      lostToolCalls,
+                      completedAt,
+                      terminal: {
+                        ...makeFailedTerminalEvent(
+                          makeProviderFailure({
+                            cause: squashed,
+                            message:
+                              knownProviderFailureMessage(squashed) ??
+                              userFacingDatabaseErrorMessage(squashed),
+                            class: "unknown",
+                          }),
+                          latestItemOrdinal + 1,
+                        ),
+                        ...(droppedPrompt ? { promptDropped: true as const } : {}),
+                      },
+                      failureItemPersisted: false,
+                      refreshAfterTurn,
+                    });
                   }).pipe(
                     // Storage failures can be defects; retry both failure channels.
                     Effect.catchCause((writeCause) =>

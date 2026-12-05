@@ -494,8 +494,9 @@ it.effect(
           assert.isNull((yield* orchestrator.getThreadProjection(triageB)).thread.deletedAt);
 
           // Archive unstartedA (which saw triageB at startup, with zero next_turn_messages rows),
-          // clear the last remaining persistent agent (triageB), and unarchive unstartedA:
-          // it must still receive an empty-roster reconcile so its native session drops triageB.
+          // clear ALL remaining persistent identities (both triageB and archived releaseB) so zero
+          // projection rows carry persistentIdentity, and unarchive unstartedA:
+          // it must still receive an empty-roster reconcile via orchestration_events history.
           yield* orchestrator.dispatch({
             type: "thread.archive",
             commandId: CommandId.make("cmd:archive-unstarted-a"),
@@ -505,6 +506,12 @@ it.effect(
             type: "thread.persistent-identity.set",
             commandId: CommandId.make("cmd:clear-triage-b"),
             threadId: triageB,
+            persistentIdentity: null,
+          });
+          yield* orchestrator.dispatch({
+            type: "thread.persistent-identity.set",
+            commandId: CommandId.make("cmd:clear-release-b"),
+            threadId: releaseB,
             persistentIdentity: null,
           });
           yield* worker.drain();

@@ -2935,13 +2935,7 @@ export const layer: Layer.Layer<
               if (inlineDeliveredNextTurnMessages.length === 0) return [];
               const current = yield* projectionStore
                 .getThreadRecords(projection.thread.id, ["nextTurnMessages"])
-                .pipe(
-                  Effect.map((records) => records.nextTurnMessages ?? []),
-                  Effect.catchCause(() => Effect.succeed(null)),
-                );
-              // Never restore from unverified snapshots if the projection read failed,
-              // since rows may have been cancelled or edited concurrently.
-              if (current === null) return [];
+                .pipe(Effect.map((records) => records.nextTurnMessages ?? []));
               const currentById = new Map(current.map((entry) => [entry.id, entry]));
               const pendingCoalesceKeys = new Set(
                 current.flatMap((entry) =>

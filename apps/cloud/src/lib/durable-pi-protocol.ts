@@ -10,10 +10,14 @@ import {
 } from "@earendil-works/pi-durable";
 import {
   CommandId,
+  isRuntimeModeAbove,
   MessageId,
   NodeId,
   OrchestrationV2ThreadProjection,
   OrchestrationV2ThreadShell,
+  OrchestratorMcpThreadInterruptResult,
+  OrchestratorMcpThreadReadResult,
+  OrchestratorMcpThreadSendResult,
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
@@ -36,6 +40,8 @@ import {
   type OrchestrationV2Run,
   type OrchestrationV2RunAttempt,
   type OrchestrationV2TurnItem,
+  type ProviderInteractionMode,
+  type RuntimeMode,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
@@ -48,6 +54,15 @@ const encodeThreadProjection = Schema.encodeSync(
   Schema.toCodecJson(OrchestrationV2ThreadProjection),
 );
 const encodeThreadShell = Schema.encodeSync(Schema.toCodecJson(OrchestrationV2ThreadShell));
+export const encodeDurablePiMcpThreadReadResult = Schema.encodeSync(
+  Schema.toCodecJson(OrchestratorMcpThreadReadResult),
+);
+export const encodeDurablePiMcpThreadSendResult = Schema.encodeSync(
+  Schema.toCodecJson(OrchestratorMcpThreadSendResult),
+);
+export const encodeDurablePiMcpThreadInterruptResult = Schema.encodeSync(
+  Schema.toCodecJson(OrchestratorMcpThreadInterruptResult),
+);
 
 export interface DurablePiThreadMeta {
   readonly threadId: string;
@@ -1003,4 +1018,253 @@ export function extractLiveStateFromView(
 
 export function makeCommandId(): CommandId {
   return CommandId.make(`cmd_${crypto.randomUUID().replaceAll("-", "").slice(0, 16)}`);
+}
+
+const VALID_RUNTIME_MODES = new Set<RuntimeMode>([
+  "approval-required",
+  "auto-accept-edits",
+  "auto",
+  "full-access",
+]);
+
+const VALID_INTERACTION_MODES = new Set<ProviderInteractionMode>(["plan", "default"]);
+
+export function authorizeDurablePiDistributedMutation(input: {
+  readonly callerScope: Record<string, unknown> | undefined;
+  readonly targetRuntimeMode: RuntimeMode;
+  readonly targetInteractionMode: ProviderInteractionMode;
+  readonly ownerOnly?: boolean;
+}): { readonly ok: true } | { readonly ok: false; readonly code: string; readonly error: string } {
+  const scope = input.callerScope;
+  if (!scope || typeof scope !== "object") {
+    return {
+      ok: false,
+      code: "capability_denied",
+      error: "Valid callerScope is required for distributed MCP mutations.",
+    };
+  }
+  const caps = Array.isArray(scope.capabilities) ? scope.capabilities : [];
+  if (!caps.includes("orchestration")) {
+    return {
+      ok: false,
+      code: "capability_denied",
+      error: "This MCP credential does not grant orchestration capabilities.",
+    };
+  }
+  const client =
+    scope.client && typeof scope.client === "object"
+      ? (scope.client as Record<string, unknown>)
+      : null;
+  if (!client) {
+    return {
+      ok: false,
+      code: "capability_denied",
+      error: "Valid caller authority is required for distributed MCP mutations.",
+    };
+  }
+  if (client.access === "read-only") {
+    return {
+      ok: false,
+      code: "capability_denied",
+      error: "This MCP client was approved for read-only access.",
+    };
+  }
+  if (client.linked === true && client.access !== "full-access") {
+    return {
+      ok: false,
+      code: "capability_denied",
+      error: "A fenced linked caller cannot mutate this Durable Pi thread.",
+    };
+  }
+  const narrowed =
+    client.narrowedTo && typeof client.narrowedTo === "object"
+      ? (client.narrowedTo as Record<string, unknown>)
+      : null;
+  const rawRuntime = narrowed?.runtimeMode ?? client.access;
+  const rawInteraction = narrowed?.interactionMode ?? "default";
+  if (
+    typeof rawRuntime !== "string" ||
+    !VALID_RUNTIME_MODES.has(rawRuntime as RuntimeMode) ||
+    typeof rawInteraction !== "string" ||
+    !VALID_INTERACTION_MODES.has(rawInteraction as ProviderInteractionMode)
+  ) {
+    return {
+      ok: false,
+      code: "capability_denied",
+      error: "Caller authority modes are invalid.",
+    };
+  }
+  const callerRuntimeMode = rawRuntime as RuntimeMode;
+  const callerInteractionMode = rawInteraction as ProviderInteractionMode;
+  if (input.ownerOnly === true) {
+    if (callerRuntimeMode !== "full-access" || callerInteractionMode !== "default") {
+      return {
+        ok: false,
+        code: "capability_denied",
+        error: "Only a full-access unlinked caller can rename a persistent agent thread.",
+      };
+    }
+    return { ok: true };
+  }
+  if (isRuntimeModeAbove(input.targetRuntimeMode, callerRuntimeMode)) {
+    return {
+      ok: false,
+      code: "runtime_mode_escalation_denied",
+      error: `Target thread runs in ${input.targetRuntimeMode} mode, above caller's ${callerRuntimeMode} limit.`,
+    };
+  }
+  if (callerInteractionMode === "plan" && input.targetInteractionMode !== "plan") {
+    return {
+      ok: false,
+      code: "interaction_mode_escalation_denied",
+      error: `Target thread runs in ${input.targetInteractionMode} interaction mode, above caller's plan limit.`,
+    };
+  }
+  return { ok: true };
+}
+
+function summarizeTurnItemText(item: OrchestrationV2TurnItem): string | null {
+  switch (item.type) {
+    case "user_message":
+    case "assistant_message":
+    case "reasoning":
+      return item.text;
+    case "proposed_plan":
+      return item.markdown;
+    case "command_execution":
+      return item.output ?? item.input ?? null;
+    case "dynamic_tool":
+      return typeof item.output === "string" ? item.output : null;
+    case "error":
+      return "text" in item && typeof item.text === "string" ? item.text : (item.title ?? null);
+    default:
+      return null;
+  }
+}
+
+export function buildDurablePiMcpThreadReadResult(input: {
+  readonly projection: OrchestrationV2ThreadProjection;
+  readonly shell: OrchestrationV2ThreadShell;
+  readonly rpcInput?: Record<string, unknown>;
+}): Record<string, unknown> {
+  const { projection, shell } = input;
+  const view = input.rpcInput?.view === "activity" ? "activity" : "messages";
+  const maxChars =
+    typeof input.rpcInput?.maxCharsPerItem === "number" && input.rpcInput.maxCharsPerItem > 0
+      ? Math.min(20_000, Math.floor(input.rpcInput.maxCharsPerItem))
+      : 4_000;
+  const limit =
+    typeof input.rpcInput?.limit === "number" && input.rpcInput.limit > 0
+      ? Math.min(100, Math.floor(input.rpcInput.limit))
+      : 50;
+  const runLimit =
+    typeof input.rpcInput?.runLimit === "number" && input.rpcInput.runLimit > 0
+      ? Math.min(50, Math.floor(input.rpcInput.runLimit))
+      : 10;
+
+  const filteredItems =
+    view === "messages"
+      ? projection.turnItems.filter(
+          (item) => item.type === "user_message" || item.type === "assistant_message",
+        )
+      : projection.turnItems;
+
+  const indexed = filteredItems.map((item, position) => ({ item, position }));
+  const afterPos =
+    typeof input.rpcInput?.afterPosition === "number" ? input.rpcInput.afterPosition : undefined;
+  const beforePos =
+    typeof input.rpcInput?.beforePosition === "number" ? input.rpcInput.beforePosition : undefined;
+  let windowed = indexed;
+  if (afterPos !== undefined) {
+    windowed = windowed.filter((entry) => entry.position > afterPos);
+  }
+  if (beforePos !== undefined) {
+    windowed = windowed.filter((entry) => entry.position < beforePos);
+  }
+  const hasMore = windowed.length > limit;
+  const page =
+    afterPos !== undefined
+      ? windowed.slice(0, limit)
+      : windowed.slice(Math.max(0, windowed.length - limit));
+
+  const items = page.map(({ item, position }) => {
+    const rawText = summarizeTurnItemText(item);
+    const textTruncated = rawText !== null && rawText.length > maxChars;
+    const text = rawText === null ? null : textTruncated ? rawText.slice(0, maxChars) : rawText;
+    return {
+      position,
+      visibility: "local" as const,
+      sourceThreadId: projection.thread.id,
+      itemId: item.id,
+      runId: item.runId,
+      messageId:
+        item.type === "user_message" || item.type === "assistant_message" ? item.messageId : null,
+      createdBy: "createdBy" in item ? (item.createdBy ?? null) : null,
+      creationSource: "creationSource" in item ? (item.creationSource ?? null) : null,
+      type: item.type,
+      status: item.status,
+      title: item.title,
+      text,
+      textTruncated,
+      updatedAt: DateTime.formatIso(item.updatedAt),
+    };
+  });
+
+  const recentRuns = projection.runs.slice(-runLimit).map((run) => ({
+    runId: run.id,
+    ordinal: run.ordinal,
+    status: run.status,
+    providerInstanceId: run.providerInstanceId,
+    model: run.modelSelection.model,
+    requestedAt: DateTime.formatIso(run.requestedAt),
+    startedAt: run.startedAt ? DateTime.formatIso(run.startedAt) : null,
+    completedAt: run.completedAt ? DateTime.formatIso(run.completedAt) : null,
+  }));
+
+  const threadDetail = {
+    threadId: shell.id,
+    projectId: shell.projectId,
+    title: shell.title,
+    createdBy: shell.createdBy,
+    creationSource: shell.creationSource,
+    status: shell.status,
+    latestRunId: shell.latestRunId,
+    activeRunId: shell.activeRunId,
+    providerInstanceId: shell.providerInstanceId,
+    model: shell.modelSelection.model,
+    runtimeMode: shell.runtimeMode,
+    interactionMode: shell.interactionMode,
+    linkedPullRequest: null,
+    titleRegeneration: null,
+    branch: shell.branch,
+    worktreePath: shell.worktreePath,
+    parentThreadId: null,
+    relationshipToParent: null,
+    runCount: projection.runs.length,
+    itemCount: shell.itemCount,
+    pendingRequestCount: 0,
+    archived: shell.archivedAt !== null,
+    settled: shell.settledAt !== null,
+    settledAt: shell.settledAt ? DateTime.formatIso(shell.settledAt) : null,
+    snoozed: false,
+    snoozedUntil: null,
+    pinned: shell.pinnedAt != null,
+    persistentIdentity: shell.persistentIdentity ?? null,
+    createdAt: DateTime.formatIso(shell.createdAt),
+    updatedAt: DateTime.formatIso(shell.updatedAt),
+  };
+
+  const firstPos = page[0]?.position;
+  const lastPos = page.at(-1)?.position;
+  const earlierPosition = firstPos !== undefined && firstPos > 0 ? firstPos : null;
+  const nextPosition = lastPos !== undefined ? lastPos : null;
+
+  return encodeDurablePiMcpThreadReadResult({
+    thread: threadDetail,
+    recentRuns,
+    items,
+    nextPosition,
+    hasMore,
+    earlierPosition,
+  }) as Record<string, unknown>;
 }
