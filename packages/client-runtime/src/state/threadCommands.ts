@@ -59,6 +59,7 @@ import {
   setThreadInteractionMode,
   setThreadRuntimeMode,
   setThreadToolOverrides,
+  setThreadPersistentIdentity,
   pinThread,
   reorderPinnedThread,
   reorderActiveThread,
@@ -432,6 +433,12 @@ export function createThreadEnvironmentAtoms<R, E>(
     setToolOverrides: createEnvironmentCommand(runtime, {
       label: "environment-data:commands:thread:set-tool-overrides",
       execute: setThreadToolOverrides,
+      scheduler,
+      concurrency,
+    }),
+    setPersistentIdentity: createEnvironmentCommand(runtime, {
+      label: "environment-data:commands:thread:set-persistent-identity",
+      execute: setThreadPersistentIdentity,
       scheduler,
       concurrency,
     }),

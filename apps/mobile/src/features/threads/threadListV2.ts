@@ -806,6 +806,7 @@ export function buildThreadListV2Items(input: {
 
   const workingShelfEnabled = input.workingShelfEnabled === true;
   const pinned: EnvironmentThreadShell[] = [];
+  const persistent: EnvironmentThreadShell[] = [];
   const active: EnvironmentThreadShell[] = [];
   const working: EnvironmentThreadShell[] = [];
   const settled: EnvironmentThreadShell[] = [];
@@ -842,6 +843,11 @@ export function buildThreadListV2Items(input: {
       });
       if (input.matchedThreadKeys?.has(key) !== true) continue;
       contentOnlyThreadKeys.add(key);
+    }
+    if (thread.persistentIdentity != null) {
+      if (thread.pinnedAt != null) pinned.push(thread);
+      else persistent.push(thread);
+      continue;
     }
     const supportsSettlement = input.settlementEnvironmentIds?.has(thread.environmentId) ?? true;
     const supportsSnooze = input.snoozeEnvironmentIds?.has(thread.environmentId) ?? true;
@@ -955,6 +961,14 @@ export function buildThreadListV2Items(input: {
           (thread) => `${thread.environmentId}:${thread.id}` === selectedThreadKey,
         );
 
+  const orderedPersistent = [...persistent].sort(
+    (left, right) =>
+      (left.persistentIdentity?.name ?? left.title).localeCompare(
+        right.persistentIdentity?.name ?? right.title,
+        undefined,
+        { sensitivity: "base" },
+      ) || left.id.localeCompare(right.id),
+  );
   const items: ThreadListV2Item[] = [];
   for (const thread of applyPendingThreadOrder(
     sortPinnedThreadsByOrderKey(pinned),
@@ -966,6 +980,16 @@ export function buildThreadListV2Items(input: {
       variant: "card",
       snoozed: false,
       pinned: true,
+      wokeAt: resolveThreadListV2WokeAt(thread, { now }),
+      isLast: false,
+    });
+  }
+  for (const thread of orderedPersistent) {
+    items.push({
+      thread,
+      variant: "card",
+      snoozed: false,
+      pinned: false,
       wokeAt: resolveThreadListV2WokeAt(thread, { now }),
       isLast: false,
     });

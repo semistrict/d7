@@ -236,6 +236,21 @@ export const planThreadDeletion = Effect.fn("ThreadDeletion.planThreadDeletion")
       request: { type: "attachment.cleanup", attachmentIds },
     });
   }
+  if (
+    projection.thread.deletedAt === null &&
+    projection.thread.archivedAt === null &&
+    projection.thread.persistentIdentity != null
+  ) {
+    effects.push({
+      id: `effect:${command.commandId}:persistent-agent.broadcast`,
+      commandId: command.commandId,
+      threadId: command.threadId,
+      request: {
+        type: "persistent-agent.broadcast",
+        previousName: projection.thread.persistentIdentity.name,
+      },
+    });
+  }
   effects.push({
     id: `effect:${command.commandId}:thread-content.purge`,
     commandId: command.commandId,

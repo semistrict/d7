@@ -77,8 +77,10 @@ import {
 } from "./ContextHandoffDelivery.ts";
 import {
   formatPendingNextTurnMessages,
+  isPersistentAgentNextTurnMessage,
   pendingNextTurnMessagesInOrder,
 } from "./NextTurnMessageDelivery.ts";
+import { buildPersistentAgentStartupContext } from "@t3tools/provider-core/server/persistentAgentInstructions";
 import { isProviderCommand, outputInstructions } from "./runOutput.ts";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
@@ -2307,12 +2309,31 @@ export const layer: Layer.Layer<
         budget,
       } = handoffContext;
       const retryHandoff = resumedRetryHandoff ?? (yield* prepareRetryHandoff(handoffContext));
+      const nativeThreadHasTurns =
+        nativeInputRunIds.size > 0 ||
+        (legacyInputRunIds.size > 0 &&
+          sameNativeThread &&
+          !acceptedAttempts.some((source) => source.nativeThreadId !== undefined));
+      const loadPersistentAgentsStartupContext = Effect.fn(
+        "ProviderTurnStartService.loadPersistentAgentsStartupContext",
+      )(function* () {
+        if (slashCommand) return "";
+        const agents = yield* projectionStore.listActivePersistentAgents();
+        return buildPersistentAgentStartupContext({
+          currentThreadId: projection.thread.id,
+          agents,
+        });
+      });
+      const persistentAgentsStartupContext = nativeThreadHasTurns
+        ? ""
+        : yield* loadPersistentAgentsStartupContext();
       const carriesPendingContext =
         effectiveHandoffs.length > 0 ||
         retryHandoff.handoffs.length > 0 ||
         retryHandoff.attachments.length > 0 ||
         sideChatHandoff !== undefined ||
         restartNote !== "" ||
+        persistentAgentsStartupContext !== "" ||
         (!slashCommand && pendingNextTurnMessages.length > 0) ||
         noteContinuation;
       // Pending context turns the resume into a prompted turn, which needs no native resume.
@@ -2539,6 +2560,8 @@ export const layer: Layer.Layer<
         budget,
         deliveredItemIds,
         retryHandoff,
+        freshNativeThread: !nativeThreadHasTurns,
+        persistentAgentsStartupContext,
       };
       const startWithHandoffs = Effect.fn("ProviderTurnStartService.startWithHandoffs")(
         function* (turnInput: Parameters<typeof session.startTurn>[0], compact = false) {
@@ -2568,8 +2591,15 @@ export const layer: Layer.Layer<
             sideChatHandoff === undefined || compact || slashCommand
               ? ""
               : sideChatHandoff.summaryText;
+          const startupPersistentAgents =
+            compact || slashCommand ? "" : deliveryTarget.persistentAgentsStartupContext;
           const activeNextTurnMessages = compact || slashCommand ? [] : pendingNextTurnMessages;
-          const nextTurnContext = formatPendingNextTurnMessages(activeNextTurnMessages);
+          const formattedNextTurnMessages = deliveryTarget.freshNativeThread
+            ? activeNextTurnMessages.filter(
+                (nextMessage) => !isPersistentAgentNextTurnMessage(nextMessage),
+              )
+            : activeNextTurnMessages;
+          const nextTurnContext = formatPendingNextTurnMessages(formattedNextTurnMessages);
           // Record inline handoffs before startTurn so an immediate dropped terminal can restore them.
           inlineDeliveredHandoffs = [
             ...delivery.inlineHandoffs.map((handoff) =>
@@ -2580,7 +2610,13 @@ export const layer: Layer.Layer<
             ...(sideChatContext === "" || sideChatHandoff === undefined ? [] : [sideChatHandoff]),
           ];
           inlineDeliveredNextTurnMessages = activeNextTurnMessages;
-          const context = [delivery.context, sideChatContext, restartNote, nextTurnContext]
+          const context = [
+            delivery.context,
+            sideChatContext,
+            restartNote,
+            startupPersistentAgents,
+            nextTurnContext,
+          ]
             .filter((part) => part !== "")
             .join("\n\n");
           const { restartContinuationOfRunId: _resumedRunId, ...promptedInput } = turnInput;
@@ -2776,11 +2812,17 @@ export const layer: Layer.Layer<
           if (!recoveryWrite.committed) return undefined;
           resumeFellBack = true;
           effectiveHandoffs = withRecoveryHandoff(handoff);
+          const recoveredPersistentAgentsStartupContext =
+            persistentAgentsStartupContext !== ""
+              ? persistentAgentsStartupContext
+              : yield* loadPersistentAgentsStartupContext();
           deliveryTarget = {
             providerThread: recoveredThread,
             budget: freshContext.budget,
             deliveredItemIds: freshContext.deliveredItemIds,
             retryHandoff: yield* prepareRetryHandoff(freshContext),
+            freshNativeThread: true,
+            persistentAgentsStartupContext: recoveredPersistentAgentsStartupContext,
           };
           yield* startWithHandoffs({ ...turnInput, providerThread: recoveredThread });
           return recoveredThread;
@@ -2828,11 +2870,7 @@ export const layer: Layer.Layer<
               .map((turn) => turn.ordinal),
           ) + 1,
         resume: manualResume && unsentResumeMessage === undefined,
-        nativeThreadHasTurns:
-          nativeInputRunIds.size > 0 ||
-          (legacyInputRunIds.size > 0 &&
-            sameNativeThread &&
-            !acceptedAttempts.some((source) => source.nativeThreadId !== undefined)),
+        nativeThreadHasTurns,
         shouldStartProviderTurn: runControls.shouldStartProviderTurn,
         shouldFinalizeRun: runControls.shouldFinalizeRun,
         hasUnpairedRunInterruptRequest: runControls.hasUnpairedRunInterruptRequest,

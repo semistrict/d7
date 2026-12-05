@@ -283,6 +283,7 @@ function omitOlderSettledShellsWith(
     (thread) =>
       !isOlderSettledThreadShell(thread, beforeMs) ||
       thread.pinnedAt != null ||
+      thread.persistentIdentity != null ||
       (thread.snoozedUntil != null && DateTime.toEpochMillis(thread.snoozedUntil) > nowMs) ||
       isLiveSubagentShell(thread) ||
       ancestorIds.has(thread.id) ||
@@ -398,6 +399,7 @@ function shellSubscriberThreadIds(
           beforeMs === undefined ||
           !isOlderSettledThreadShell(entry, beforeMs) ||
           entry.pinnedAt != null ||
+          entry.hasPersistentIdentity === true ||
           entry.snoozedUntil != null ||
           entry.mayBeLive ||
           entry.hasRemoteTasks ||
@@ -546,6 +548,7 @@ const ACKNOWLEDGED_THREAD_EVENTS: ReadonlySet<string> = new Set<
   "thread.unpinned",
   "thread.pin-reordered",
   "thread.active-reordered",
+  "thread.persistent-identity-updated",
   "thread.model-selection-updated",
   "thread.provider-switched",
 ]);

@@ -1,4 +1,5 @@
 import { formatProviderSkillDisplayName } from "@t3tools/shared/inlineSkills";
+import { resolvePersistentAgentAvatarSeed } from "@t3tools/shared/persistentAgentAvatar";
 import type { ComposerPathSearchTarget } from "@t3tools/client-runtime/state/threads";
 import {
   resolveProviderSkillSourceKind,
@@ -7,6 +8,7 @@ import {
 import {
   type EnvironmentId,
   type EnvironmentMachineKind,
+  type PersistentThreadIdentity,
   type ProjectEntry,
   type ProviderDriverKind,
   type ProviderInstanceId,
@@ -33,6 +35,7 @@ import { Badge } from "../ui/badge";
 import { Command, CommandGroup, CommandItem, CommandList } from "../ui/command";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { EnvironmentMachineIcon } from "../EnvironmentMachineIcon";
+import { PersistentAgentAvatar } from "../PersistentAgentAvatar";
 import { PierreEntryIcon } from "./PierreEntryIcon";
 import { ProviderInstanceIcon } from "./ProviderInstanceIcon";
 import { ComposerBanner } from "./ComposerBanner";
@@ -84,6 +87,7 @@ export type ComposerCommandItem =
       thread: ScopedThreadRef;
       label: string;
       description: string;
+      persistentIdentity?: PersistentThreadIdentity | null;
     }
   | {
       id: string;
@@ -325,7 +329,17 @@ const ComposerCommandMenuItem = memo(function ComposerCommandMenuItem(props: {
         />
       ) : null}
       {props.item.type === "thread" ? (
-        <MessagesSquareIcon aria-hidden="true" className="size-4 shrink-0 text-secondary-label" />
+        props.item.persistentIdentity != null ? (
+          <PersistentAgentAvatar
+            seed={resolvePersistentAgentAvatarSeed({
+              id: props.item.thread.threadId,
+              persistentIdentity: props.item.persistentIdentity,
+            })}
+            size={16}
+          />
+        ) : (
+          <MessagesSquareIcon aria-hidden="true" className="size-4 shrink-0 text-secondary-label" />
+        )
       ) : null}
       {props.item.type === "environment" ? (
         <EnvironmentMachineIcon

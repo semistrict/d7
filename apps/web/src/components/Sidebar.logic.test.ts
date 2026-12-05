@@ -37,6 +37,7 @@ import {
   type SidebarListMarker,
   type SidebarSection,
   resolveSidebarDropVerb,
+  resolveSidebarThreadSection,
   groupSidebarThreadsByProject,
   resolveSidebarFolderDot,
   sidebarFolderExpansionKeys,
@@ -1950,5 +1951,42 @@ describe("filterSidebarV2VisibleThreads", () => {
     expect(
       filterSidebarV2VisibleThreads([left, archived], null, new Set()).map((entry) => entry.id),
     ).toEqual(["thread-left"]);
+  });
+});
+
+describe("resolveSidebarThreadSection with persistent identity threads", () => {
+  it("places persistent identity threads below pins regardless of settled or snoozed status", () => {
+    expect(
+      resolveSidebarThreadSection({
+        pinned: false,
+        persistent: true,
+        settled: false,
+        snoozed: false,
+      }),
+    ).toBe("persistent");
+    expect(
+      resolveSidebarThreadSection({
+        pinned: false,
+        persistent: true,
+        settled: true,
+        snoozed: false,
+      }),
+    ).toBe("persistent");
+    expect(
+      resolveSidebarThreadSection({
+        pinned: false,
+        persistent: true,
+        settled: false,
+        snoozed: true,
+      }),
+    ).toBe("persistent");
+    expect(
+      resolveSidebarThreadSection({
+        pinned: true,
+        persistent: true,
+        settled: true,
+        snoozed: true,
+      }),
+    ).toBe("pinned");
   });
 });

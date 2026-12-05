@@ -49,6 +49,8 @@ import { SymbolView, type AppSymbolName } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
 import { Menu } from "../../components/ui/Menu";
 import { EnvironmentMachineSymbol } from "../../components/EnvironmentMachineSymbol";
+import { resolvePersistentAgentAvatarSeed } from "@t3tools/shared/persistentAgentAvatar";
+import { PersistentAgentAvatar } from "../../components/PersistentAgentAvatar";
 import { ProjectFavicon } from "../../components/ProjectFavicon";
 import {
   ProviderIcon,
@@ -1223,7 +1225,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
       },
       ...buildThreadTitleRegenerationMenuItems(
         {
-          supported: props.titleRegenerationSupported,
+          supported: props.titleRegenerationSupported && thread.persistentIdentity == null,
           isRegenerating: isRegeneratingTitle,
         },
         m,
@@ -1248,6 +1250,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
       m,
       props.titleRegenerationSupported,
       thread.latestRun,
+      thread.persistentIdentity,
       thread.runtime,
       isRegeneratingTitle,
     ],
@@ -1564,7 +1567,9 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
 
   const rowItemContent: ThreadRowItemContent = {
     environmentId: thread.environmentId,
-    title: thread.title,
+    title: thread.persistentIdentity?.name ?? thread.title,
+    persistentAvatarSeed:
+      thread.persistentIdentity != null ? resolvePersistentAgentAvatarSeed(thread) : null,
     titleClassName: cn(
       "text-base",
       !recede && "font-t3-medium",
@@ -1746,7 +1751,12 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
             sidebarPane && "px-3",
           )}
         >
-          {props.project ? (
+          {thread.persistentIdentity != null ? (
+            <PersistentAgentAvatar
+              seed={resolvePersistentAgentAvatarSeed(thread)}
+              size={metrics.projectIconSize}
+            />
+          ) : props.project ? (
             <View className="opacity-40">
               <ProjectFavicon
                 environmentId={thread.environmentId}
@@ -1892,6 +1902,7 @@ export function useThreadRowMetrics() {
 export interface ThreadRowItemContent {
   readonly environmentId: EnvironmentId;
   readonly title: string;
+  readonly persistentAvatarSeed?: string | null;
   readonly titleClassName: string;
   readonly project:
     | (Pick<
@@ -1936,7 +1947,21 @@ export function threadRowItemNode(
   const { metrics, tone, project, pr, agents } = content;
   switch (token.id) {
     case "title":
-      return (
+      return content.persistentAvatarSeed ? (
+        <View className="min-w-0 flex-1 flex-row items-center gap-1.5">
+          <PersistentAgentAvatar
+            seed={content.persistentAvatarSeed}
+            size={Math.round(metrics.projectIconSize)}
+          />
+          <Text
+            className={cn("min-w-0 flex-1", content.titleClassName)}
+            numberOfLines={token.form === "truncate" ? 1 : 2}
+            onTextLayout={metrics.onTitleTextLayout}
+          >
+            {content.title}
+          </Text>
+        </View>
+      ) : (
         <Text
           className={content.titleClassName}
           numberOfLines={token.form === "truncate" ? 1 : 2}

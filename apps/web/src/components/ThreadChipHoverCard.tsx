@@ -1,5 +1,6 @@
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import { resolveProviderInstanceDisplayName } from "@t3tools/client-runtime/state/provider-instance-display";
+import { resolvePersistentAgentAvatarSeed } from "@t3tools/shared/persistentAgentAvatar";
 import { CircleAlertIcon, GitBranchIcon } from "lucide-react";
 import { useGT } from "gt-react";
 
@@ -8,6 +9,7 @@ import type { useProject } from "~/state/entities";
 import { useEnvironmentProviders } from "~/state/environments";
 import { getTriggerDisplayModelName } from "./chat/providerIconUtils";
 import { ProviderInstanceIcon } from "./chat/ProviderInstanceIcon";
+import { PersistentAgentAvatar } from "./PersistentAgentAvatar";
 import { ProjectFavicon } from "./ProjectFavicon";
 import { ThreadHoverCard } from "./ThreadHoverCard";
 import { ThreadPullRequestsMiniList } from "./ThreadStatusIndicators";
@@ -44,6 +46,15 @@ export function ThreadChipHoverCard(props: {
   return (
     <ThreadHoverCard
       title={props.title}
+      leading={
+        shell?.persistentIdentity != null ? (
+          <PersistentAgentAvatar
+            seed={resolvePersistentAgentAvatarSeed(shell)}
+            name={shell.persistentIdentity.name}
+            size={24}
+          />
+        ) : undefined
+      }
       footer={
         supportsMultiplePullRequests && shell && shell.pullRequests.length > 0 ? (
           <div className="border-t border-border/60 pt-2 pl-0.5 text-xs text-muted-foreground">
@@ -56,6 +67,11 @@ export function ThreadChipHoverCard(props: {
         ) : null
       }
     >
+      {shell?.persistentIdentity?.description ? (
+        <p className="line-clamp-4 wrap-break-word text-xs leading-relaxed text-foreground/85">
+          {shell.persistentIdentity.description}
+        </p>
+      ) : null}
       {props.project ? (
         <div className="flex min-w-0 items-center gap-2">
           <ProjectFavicon project={props.project} className="size-3 shrink-0" />

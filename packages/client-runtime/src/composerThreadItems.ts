@@ -2,6 +2,7 @@ import {
   isListedThreadLineage,
   type EnvironmentId,
   type EnvironmentMachineKind,
+  type PersistentThreadIdentity,
   type ScopedThreadRef,
   type ThreadId,
 } from "@t3tools/contracts";
@@ -46,7 +47,7 @@ export function matchComposerProjectItems(input: {
 }
 
 export type ComposerThreadCandidate = ThreadSearchShell &
-  Pick<EnvironmentThreadShell, "archivedAt" | "lineage">;
+  Pick<EnvironmentThreadShell, "archivedAt" | "lineage" | "persistentIdentity">;
 
 export interface ComposerThreadItem {
   readonly id: string;
@@ -54,6 +55,7 @@ export interface ComposerThreadItem {
   readonly thread: ScopedThreadRef;
   readonly label: string;
   readonly description: string;
+  readonly persistentIdentity?: PersistentThreadIdentity | null;
 }
 
 /**
@@ -91,28 +93,45 @@ export function matchComposerThreadItems(
       shell.archivedAt === null &&
       (isListedThreadLineage(shell.lineage) || isOwnSideChat(shell)),
   );
-  return rankSearchItems(candidates, (shell, options) =>
-    scoreThreadSearch(query, threadSearchSubject(shell, null), input.now, {
+  return rankSearchItems(candidates, (shell, options) => {
+    const base = scoreThreadSearch(query, threadSearchSubject(shell, null), input.now, {
       ...options,
       picks: false,
-    }),
-  )
+    });
+    if (base !== null) return base;
+    // Also match persistent agents by their description so `@triage` finds an agent whose role mentions triage.
+    const identity = shell.persistentIdentity;
+    if (identity != null && foldSearchQuery(identity.description).includes(query)) {
+      return scoreThreadSearch(
+        foldSearchQuery(identity.name),
+        threadSearchSubject(shell, null),
+        input.now,
+        { ...options, picks: false },
+      );
+    }
+    return null;
+  })
     .slice(0, COMPOSER_THREAD_RESULT_LIMIT)
     .map(({ item: shell }) => {
       const machine =
         shell.environmentId === input.environmentId
           ? undefined
           : input.linkedEnvironments.get(shell.environmentId);
+      const identity = shell.persistentIdentity ?? null;
       return {
         id: `thread:${shell.environmentId}:${shell.id}`,
         type: "thread",
         thread: { environmentId: shell.environmentId, threadId: shell.id },
-        label: shell.title,
-        description: isOwnSideChat(shell)
-          ? resolve(msg("Side chat"))
-          : machine === undefined
-            ? resolve(msg({ context: "noun, search result type" })`Thread`)
-            : resolve(msg`Thread on ${{ machine }}`),
+        label: identity?.name ?? shell.title,
+        description:
+          identity !== null
+            ? identity.description
+            : isOwnSideChat(shell)
+              ? resolve(msg("Side chat"))
+              : machine === undefined
+                ? resolve(msg({ context: "noun, search result type" })`Thread`)
+                : resolve(msg`Thread on ${{ machine }}`),
+        ...(identity !== null ? { persistentIdentity: identity } : {}),
       };
     });
 }

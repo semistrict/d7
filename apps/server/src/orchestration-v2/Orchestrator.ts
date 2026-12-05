@@ -706,6 +706,7 @@ function commandThreadId(command: OrchestrationV2ServerCommand): ThreadId {
     case "thread.active.reorder":
     case "thread.tag.set":
     case "thread.tool-overrides.set":
+    case "thread.persistent-identity.set":
     case "thread.visit":
     case "thread.mark-unread":
     case "thread.metadata.update":
@@ -810,7 +811,7 @@ function hasTitleSetBeforeFirstMessage(
   thread: OrchestrationV2AppThread,
   titleSeed: string | undefined,
 ): boolean {
-  if (thread.titleRenamed === true) return true;
+  if (thread.titleRenamed === true || thread.persistentIdentity != null) return true;
   const title = thread.title.trim();
   return (
     thread.forkedFrom === null &&
@@ -4668,6 +4669,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           | "thread.pin.reorder"
           | "thread.tag.set"
           | "thread.tool-overrides.set"
+          | "thread.persistent-identity.set"
           | "thread.active.reorder"
           | "thread.mark-unread"
           | "thread.metadata.update"
@@ -5466,6 +5468,17 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         }
         case "thread.tool-overrides.set":
           return { ...thread, toolOverrides: command.toolOverrides };
+        case "thread.persistent-identity.set":
+          return command.persistentIdentity === null
+            ? { ...thread, persistentIdentity: null, updatedAt: now }
+            : {
+                ...thread,
+                persistentIdentity: command.persistentIdentity,
+                title: command.persistentIdentity.name,
+                titleRenamed: true,
+                titleRegeneration: null,
+                updatedAt: now,
+              };
         case "thread.tag.set": {
           const current = thread.tags ?? [];
           return {
@@ -5517,7 +5530,20 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                   };
           return {
             ...thread,
-            ...(command.title === undefined ? {} : { title: command.title, titleRenamed: true }),
+            ...(command.title === undefined
+              ? {}
+              : {
+                  title: command.title,
+                  titleRenamed: true,
+                  ...(thread.persistentIdentity == null
+                    ? {}
+                    : {
+                        persistentIdentity: {
+                          ...thread.persistentIdentity,
+                          name: command.title.trim().slice(0, 80) || thread.persistentIdentity.name,
+                        },
+                      }),
+                }),
             ...(command.limitRecovery === undefined ? {} : { limitRecovery }),
             ...(command.limitRecovery !== undefined &&
             limitRecovery?.snooze === true &&
@@ -5563,7 +5589,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                       : []),
                   ],
                 }),
-            ...(command.regenerateTitle === true
+            ...(command.regenerateTitle === true && thread.persistentIdentity == null
               ? { titleRegeneration: { requestId: command.commandId, startedAt: now } }
               : command.regenerateTitle === false || command.title !== undefined
                 ? { titleRegeneration: null }
@@ -5995,6 +6021,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           return "thread.tags-updated" as const;
         case "thread.tool-overrides.set":
           return "thread.tool-overrides-updated" as const;
+        case "thread.persistent-identity.set":
+          return "thread.persistent-identity-updated" as const;
         case "thread.mark-unread":
           return "thread.marked-unread" as const;
         case "thread.workspace.move":
@@ -6097,6 +6125,46 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         pendingThreadTitleGenerationEffect(command.commandId, command.threadId, {
           type: "regenerate",
         }),
+      ]);
+    }
+
+    const persistentAgentChanged =
+      (command.type === "thread.persistent-identity.set" &&
+        updatedThread.archivedAt === null &&
+        ((thread.persistentIdentity == null) !== (updatedThread.persistentIdentity == null) ||
+          thread.persistentIdentity?.name !== updatedThread.persistentIdentity?.name ||
+          thread.persistentIdentity?.description !==
+            updatedThread.persistentIdentity?.description)) ||
+      (command.type === "thread.metadata.update" &&
+        updatedThread.archivedAt === null &&
+        updatedThread.persistentIdentity != null &&
+        updatedThread.persistentIdentity.name !== thread.persistentIdentity?.name) ||
+      (command.type === "thread.workspace.move" &&
+        updatedThread.archivedAt === null &&
+        updatedThread.persistentIdentity != null &&
+        updatedThread.projectId !== thread.projectId) ||
+      (command.type === "thread.archive" &&
+        thread.archivedAt === null &&
+        thread.persistentIdentity != null) ||
+      (command.type === "thread.unarchive" &&
+        thread.archivedAt !== null &&
+        updatedThread.persistentIdentity != null);
+    if (persistentAgentChanged) {
+      const previousName =
+        updatedThread.archivedAt !== null || updatedThread.persistentIdentity == null
+          ? thread.persistentIdentity?.name
+          : undefined;
+      yield* Ref.update(effects, (existing) => [
+        ...existing,
+        {
+          id: `effect:${command.commandId}:persistent-agent.broadcast`,
+          commandId: command.commandId,
+          threadId: command.threadId,
+          request: {
+            type: "persistent-agent.broadcast",
+            ...(previousName === undefined ? {} : { previousName }),
+          },
+        } satisfies PendingOrchestrationEffectV2,
       ]);
     }
 
@@ -7975,6 +8043,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         (command.createdBy === "user" &&
           // A draft opened by `/compact` is titled after it, so only a chosen title stays here.
           projection.thread.titleRenamed !== true &&
+          projection.thread.persistentIdentity == null &&
           (yield* onlyMaintenanceHistory)))
     ) {
       const now = yield* DateTime.now;
@@ -13081,6 +13150,30 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         });
       }
       const existing = projection.nextTurnMessages ?? [];
+      const coalesced =
+        command.coalesceKey === undefined
+          ? undefined
+          : existing.find(
+              (candidate) =>
+                candidate.status === "pending" && candidate.coalesceKey === command.coalesceKey,
+            );
+      if (coalesced !== undefined) {
+        const now = yield* DateTime.now;
+        yield* emit(
+          events,
+          command,
+        )({
+          type: "next-turn-message.updated",
+          threadId: command.threadId,
+          occurredAt: now,
+          payload: {
+            ...coalesced,
+            text: command.text,
+            updatedAt: now,
+          },
+        });
+        return;
+      }
       if (existing.some((candidate) => candidate.id === command.messageId)) {
         return yield* new OrchestratorDispatchError({
           commandId: command.commandId,
@@ -13094,6 +13187,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         id: command.messageId,
         threadId: command.threadId,
         text: command.text,
+        ...(command.coalesceKey === undefined ? {} : { coalesceKey: command.coalesceKey }),
         createdBy: command.createdBy,
         creationSource: command.creationSource,
         ...(command.senderThreadId === undefined ? {} : { senderThreadId: command.senderThreadId }),
@@ -13142,6 +13236,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           cause: `Next-turn message ${command.messageId} is not pending.`,
         });
       }
+      if (existing.createdBy === "system") {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: `System next-turn message ${command.messageId} cannot be edited.`,
+        });
+      }
       const now = yield* DateTime.now;
       yield* emit(
         events,
@@ -13175,6 +13276,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           commandId: command.commandId,
           commandType: command.type,
           cause: `Next-turn message ${command.messageId} is not pending.`,
+        });
+      }
+      if (existing.createdBy === "system") {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: `System next-turn message ${command.messageId} cannot be cancelled.`,
         });
       }
       const now = yield* DateTime.now;
@@ -13211,7 +13319,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           cause: `Next-turn message ${command.messageId} is not pending.`,
         });
       }
-      const withoutMoving = pending.filter((candidate) => candidate.id !== command.messageId);
+      if (moving.createdBy === "system") {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: `System next-turn message ${command.messageId} cannot be reordered.`,
+        });
+      }
+      const reorderable = pending.filter((candidate) => candidate.createdBy !== "system");
+      const withoutMoving = reorderable.filter((candidate) => candidate.id !== command.messageId);
       const beforeIndex =
         command.beforeMessageId === null
           ? withoutMoving.length
@@ -13223,7 +13339,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           cause: `Queue target ${command.beforeMessageId} is not pending.`,
         });
       }
-      const slots = pending.map((candidate) => candidate.position).toSorted((a, b) => a - b);
+      const slots = reorderable.map((candidate) => candidate.position).toSorted((a, b) => a - b);
       const reordered = [
         ...withoutMoving.slice(0, beforeIndex),
         moving,
@@ -17187,6 +17303,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       case "thread.active.reorder":
       case "thread.tag.set":
       case "thread.tool-overrides.set":
+      case "thread.persistent-identity.set":
       case "thread.mark-unread":
       case "thread.pull-request.link":
       case "thread.pull-request.unlink":

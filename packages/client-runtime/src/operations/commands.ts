@@ -175,6 +175,10 @@ export interface SetThreadToolOverridesInput extends ThreadCommandInput {
   readonly toolOverrides: ThreadToolOverrides;
 }
 
+export interface SetThreadPersistentIdentityInput extends ThreadCommandInput {
+  readonly persistentIdentity: import("@t3tools/contracts").PersistentThreadIdentity | null;
+}
+
 interface StartThreadBootstrap {
   readonly createThread?: {
     readonly projectId: ProjectId;
@@ -836,6 +840,17 @@ export const setThreadToolOverrides = Effect.fn("EnvironmentCommands.setThreadTo
     });
   },
 );
+
+export const setThreadPersistentIdentity = Effect.fn(
+  "EnvironmentCommands.setThreadPersistentIdentity",
+)(function* (input: SetThreadPersistentIdentityInput) {
+  return yield* dispatch({
+    type: "thread.persistent-identity.set",
+    commandId: yield* allocateCommandId(input),
+    threadId: input.threadId,
+    persistentIdentity: input.persistentIdentity,
+  });
+});
 // Servers without native resume dispatch command.text verbatim; newer ones clear
 // it when manualContinuationOfRunId is set.
 const MANUAL_CONTINUATION_FALLBACK_TEXT = "Continue where you left off.";

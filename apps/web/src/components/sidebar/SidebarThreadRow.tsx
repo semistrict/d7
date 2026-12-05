@@ -1,3 +1,4 @@
+import { resolvePersistentAgentAvatarSeed } from "@t3tools/shared/persistentAgentAvatar";
 import { useSharedThreadPullRequestBadge } from "~/state/pullRequests";
 import { useAtomMount, useAtomValue } from "@effect/atom-react";
 import { asLaunchingThread } from "@t3tools/client-runtime/state/thread-inbox";
@@ -129,6 +130,7 @@ import {
 import { pickSnoozePreset, resolveSnoozePresets, type SnoozePreset } from "../Sidebar.snooze";
 import { useThreadShell } from "../../state/entities";
 import { ProjectFavicon, type ProjectFaviconProject } from "../ProjectFavicon";
+import { PersistentAgentAvatar } from "../PersistentAgentAvatar";
 import { ThreadSearchMatchExcerpt } from "../ThreadSearchMatch";
 import { makeWorkspaceFileDropHandlers } from "../chat/workspaceFileDrop";
 import { ProviderInstanceIcon } from "../chat/ProviderInstanceIcon";
@@ -346,7 +348,16 @@ function SidebarThreadTooltip({
   return (
     <>
       <ThreadHoverCard
-        title={thread.title}
+        title={thread.persistentIdentity?.name ?? thread.title}
+        leading={
+          thread.persistentIdentity != null ? (
+            <PersistentAgentAvatar
+              seed={resolvePersistentAgentAvatarSeed(thread)}
+              name={thread.persistentIdentity.name}
+              size={28}
+            />
+          ) : undefined
+        }
         footer={
           supportsMultiplePullRequests && thread.pullRequests.length > 0 ? (
             <div className="border-t border-border/60 pt-2 pl-0.5 text-xs text-muted-foreground">
@@ -359,6 +370,11 @@ function SidebarThreadTooltip({
           ) : null
         }
       >
+        {thread.persistentIdentity?.description ? (
+          <p className="line-clamp-4 wrap-break-word text-xs leading-relaxed text-foreground/85">
+            {thread.persistentIdentity.description}
+          </p>
+        ) : null}
         {projectDisplayName ? (
           <div className="flex min-w-0 items-center gap-2">
             {project ? <ProjectFavicon project={project} className="size-3 shrink-0" /> : null}
@@ -1609,6 +1625,13 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
       case "title":
         return (
           <>
+            {thread.persistentIdentity != null ? (
+              <PersistentAgentAvatar
+                seed={resolvePersistentAgentAvatarSeed(thread)}
+                name={thread.persistentIdentity.name}
+                size={18}
+              />
+            ) : null}
             {title}
             {isRegeneratingTitle ? (
               <span role="status" className="sr-only">
@@ -1765,7 +1788,13 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
         >
           {/* `contents` keeps one-line rows a single flex row. */}
           <div className={multiline ? "flex h-6 min-w-0 items-center gap-2.5" : "contents"}>
-            {inFolder ? null : (
+            {inFolder ? null : thread.persistentIdentity != null ? (
+              <PersistentAgentAvatar
+                seed={resolvePersistentAgentAvatarSeed(thread)}
+                name={thread.persistentIdentity.name}
+                size={16}
+              />
+            ) : (
               <span
                 className={cn(
                   "flex shrink-0 items-center transition-opacity",
@@ -2312,7 +2341,13 @@ export const SidebarSearchResultRow = memo(function SidebarSearchResultRow(props
           />
         }
       >
-        {props.project ? (
+        {thread.persistentIdentity != null ? (
+          <PersistentAgentAvatar
+            seed={resolvePersistentAgentAvatarSeed(thread)}
+            name={thread.persistentIdentity.name}
+            size={16}
+          />
+        ) : props.project ? (
           <ProjectFavicon
             project={props.project}
             className={cn(

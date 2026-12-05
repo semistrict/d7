@@ -193,6 +193,7 @@ export interface ThreadManagementEnqueueNextTurnMessageInput {
   readonly commandId: CommandId;
   readonly threadId: ThreadId;
   readonly messageId: MessageId;
+  readonly coalesceKey?: string;
   readonly senderThreadId?: ThreadId;
   readonly linkedSender?: OrchestrationV2LinkedSender;
   readonly text: string;
@@ -1068,6 +1069,7 @@ const make = Effect.gen(function* () {
       threadId: input.threadId,
       messageId: input.messageId,
       text: input.text,
+      ...(input.coalesceKey === undefined ? {} : { coalesceKey: input.coalesceKey }),
       ...(input.senderThreadId === undefined ? {} : { senderThreadId: input.senderThreadId }),
       ...(input.linkedSender === undefined ? {} : { linkedSender: input.linkedSender }),
       createdBy: input.createdBy,
@@ -1075,7 +1077,11 @@ const make = Effect.gen(function* () {
     });
     const projection = yield* getProjectThreadRecords(input, ["nextTurnMessages"]);
     const nextTurnMessage = (projection.nextTurnMessages ?? []).find(
-      (candidate) => candidate.id === input.messageId,
+      (candidate) =>
+        candidate.id === input.messageId ||
+        (input.coalesceKey !== undefined &&
+          candidate.status === "pending" &&
+          candidate.coalesceKey === input.coalesceKey),
     );
     if (nextTurnMessage === undefined) {
       return yield* new ThreadManagementDurableRunProjectionError({

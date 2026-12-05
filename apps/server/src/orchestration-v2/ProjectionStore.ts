@@ -1,4 +1,9 @@
 import type { ProjectThreadAwarenessV2Input } from "@t3tools/shared/agentAwareness";
+import type { PersistentAgentContextEntry } from "@t3tools/provider-core/server/persistentAgentInstructions";
+import {
+  listActivePersistentAgents as loadActivePersistentAgents,
+  listStartedActiveThreads as loadStartedActiveThreads,
+} from "./PersistentAgentContext.ts";
 import {
   applyOrchestrationV2ThreadVisit,
   MINI_ORB_THREAD_ID,
@@ -539,6 +544,8 @@ export interface ActiveShellIndexEntry extends Pick<
   readonly mayBeLive: boolean;
   /** Whether it delegated a task to a linked environment, whose clients nest that task under it. */
   readonly hasRemoteTasks: boolean;
+  /** Persistent agent threads stay in the active shell list even when settled. */
+  readonly hasPersistentIdentity?: boolean;
 }
 
 /** What thread listings filter and order an active thread by, without building its shell. */
@@ -742,6 +749,14 @@ export interface ProjectionStoreV2Shape {
    */
   readonly getOpenRemoteDelegatedTasks: Effect.Effect<
     ReadonlyArray<{ readonly parentThreadId: ThreadId; readonly taskId: NodeId }>,
+    ProjectionStoreV2Error
+  >;
+  readonly listActivePersistentAgents: () => Effect.Effect<
+    ReadonlyArray<PersistentAgentContextEntry>,
+    ProjectionStoreV2Error
+  >;
+  readonly listStartedActiveThreads: () => Effect.Effect<
+    ReadonlyArray<ThreadId>,
     ProjectionStoreV2Error
   >;
   readonly getTurnStartContext: (
@@ -1110,6 +1125,7 @@ export function applyToProjection(
     case "thread.model-selection-updated":
     case "thread.provider-switched":
     case "thread.guest-share-updated":
+    case "thread.persistent-identity-updated":
       return {
         ...base,
         thread: event.payload,
@@ -2109,6 +2125,9 @@ export function threadShellFromProjection(
     ...(projection.thread.toolOverrides === undefined
       ? {}
       : { toolOverrides: projection.thread.toolOverrides }),
+    ...(projection.thread.persistentIdentity === undefined
+      ? {}
+      : { persistentIdentity: projection.thread.persistentIdentity }),
     lastVisitedAt: projection.thread.lastVisitedAt,
     opens: projection.thread.opens ?? null,
     titleRegeneration: projection.thread.titleRegeneration ?? null,
@@ -2418,6 +2437,9 @@ function shellFromState(input: {
     ...(input.state.thread.toolOverrides === undefined
       ? {}
       : { toolOverrides: input.state.thread.toolOverrides }),
+    ...(input.state.thread.persistentIdentity === undefined
+      ? {}
+      : { persistentIdentity: input.state.thread.persistentIdentity }),
     lastVisitedAt: input.state.thread.lastVisitedAt,
     opens: input.state.thread.opens ?? null,
     titleRegeneration: input.state.thread.titleRegeneration ?? null,
@@ -2627,6 +2649,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             case "thread.active-reordered":
             case "thread.tags-updated":
             case "thread.tool-overrides-updated":
+            case "thread.persistent-identity-updated":
             case "thread.visited":
             case "thread.marked-unread":
             case "thread.metadata-updated":
@@ -3536,6 +3559,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             event.type !== "thread.active-reordered" &&
             event.type !== "thread.tags-updated" &&
             event.type !== "thread.tool-overrides-updated" &&
+            event.type !== "thread.persistent-identity-updated" &&
             event.type !== "thread.visited" &&
             event.type !== "thread.visit-recorded" &&
             event.type !== "thread.marked-unread" &&
@@ -9582,6 +9606,16 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       Effect.mapError((cause) => new ProjectionStoreSetupError({ cause })),
     );
 
+    const listActivePersistentAgents: ProjectionStoreV2Shape["listActivePersistentAgents"] = () =>
+      loadActivePersistentAgents(sql).pipe(
+        Effect.mapError((cause) => new ProjectionStoreSetupError({ cause })),
+      );
+
+    const listStartedActiveThreads: ProjectionStoreV2Shape["listStartedActiveThreads"] = () =>
+      loadStartedActiveThreads(sql).pipe(
+        Effect.mapError((cause) => new ProjectionStoreSetupError({ cause })),
+      );
+
     // The minute sweeps reread mostly unchanged rows; reuse a thread's decode while its payload digest matches.
     const textEncoder = new TextEncoder();
     const decodedPullRequestThreads = new Map<
@@ -10169,6 +10203,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         readonly snoozed_until: string | null;
         readonly may_be_live: number;
         readonly has_remote_tasks: number;
+        readonly has_persistent_identity: number;
       }>`
         SELECT
           t.thread_id,
@@ -10231,7 +10266,10 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             WHERE subagent.origin = 'app_owned'
               AND subagent.child_thread_id IS NULL
               AND json_type(subagent.payload_json, '$.remoteChild') = 'object'
-          ) AS has_remote_tasks
+          ) AS has_remote_tasks,
+          CASE WHEN json_valid(t.payload_json)
+            THEN json_type(t.payload_json, '$.persistentIdentity') = 'object'
+            ELSE 0 END AS has_persistent_identity
         FROM orchestration_v2_projection_threads t
         WHERE t.deleted_at IS NULL
           AND t.archived_at IS NULL
@@ -10261,6 +10299,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         snoozedUntil: row.snoozed_until === null ? null : DateTime.makeUnsafe(row.snoozed_until),
         mayBeLive: row.may_be_live === 1,
         hasRemoteTasks: row.has_remote_tasks === 1,
+        hasPersistentIdentity: row.has_persistent_identity === 1,
       }));
     }, Effect.mapError(shellSnapshotReadError));
 
@@ -10537,6 +10576,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       getThreadLinkMetadata: readOnReader(getThreadLinkMetadata),
       getThreadWorktreePaths: readOnReader(getThreadWorktreePaths),
       getOpenRemoteDelegatedTasks: getOpenRemoteDelegatedTasks.pipe(NodeSqliteClient.readOnly),
+      listActivePersistentAgents: readOnReader(listActivePersistentAgents),
+      listStartedActiveThreads: readOnReader(listStartedActiveThreads),
       getThreadProjection: readOnReader(getThreadProjection),
       getTurnStartContext: readOnReader(getTurnStartContext),
       getTurnStartHistory: readOnReader(getTurnStartHistory),

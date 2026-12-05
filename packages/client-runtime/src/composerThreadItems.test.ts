@@ -230,3 +230,37 @@ describe("matchComposerEnvironmentItems", () => {
     ).toEqual(["cloud"]);
   });
 });
+
+it("matches persistent identity threads by name and description and exposes their identity", () => {
+  const items = matchComposerThreadItems({
+    shells: [
+      shell("agent-triage", "Triage Bot", {
+        persistentIdentity: {
+          name: "Triage Bot",
+          description: "Handles incoming dependency issues for Project B.",
+          avatarSeed: "triage-seed",
+        },
+      }),
+      shell("normal-thread", "Unrelated work"),
+    ],
+    environmentId,
+    linkedEnvironments: new Map(),
+    excludeThreadId: null,
+    query: "dependency",
+    now: Date.parse("2026-10-23T00:00:00.000Z"),
+  });
+  expect(items).toEqual([
+    {
+      id: `thread:${environmentId}:agent-triage`,
+      type: "thread",
+      thread: { environmentId, threadId: ThreadId.make("agent-triage") },
+      label: "Triage Bot",
+      description: "Handles incoming dependency issues for Project B.",
+      persistentIdentity: {
+        name: "Triage Bot",
+        description: "Handles incoming dependency issues for Project B.",
+        avatarSeed: "triage-seed",
+      },
+    },
+  ]);
+});

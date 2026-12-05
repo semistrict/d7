@@ -1,0 +1,443 @@
+import { assert, it } from "@effect/vitest";
+import {
+  CommandId,
+  MessageId,
+  ProjectId,
+  ProviderDriverKind,
+  ProviderInstanceId,
+  ProviderThreadId,
+  ProviderTurnId,
+  ThreadId,
+  type OrchestrationV2DomainEvent,
+} from "@t3tools/contracts";
+import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import { checkpointWorkspace } from "@t3tools/provider-testing/replayWorkspace";
+import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
+import * as Layer from "effect/Layer";
+import * as Queue from "effect/Queue";
+import * as SqlClient from "effect/sql/SqlClient";
+import * as Stream from "effect/Stream";
+
+import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as ServerSettings from "../serverSettings.ts";
+import { ClaudeProviderCapabilitiesV2 } from "./Adapters/ClaudeAdapterV2.ts";
+import * as CommandReceiptStore from "./CommandReceiptStore.ts";
+import * as EffectWorker from "./EffectWorker.ts";
+import * as Orchestrator from "./Orchestrator.ts";
+import { listActivePersistentAgents, listStartedActiveThreads } from "./PersistentAgentContext.ts";
+import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
+import * as ThreadManagementService from "./ThreadManagementService.ts";
+import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
+
+const instanceId = ProviderInstanceId.make("claudeAgent");
+const driver = ProviderDriverKind.make("claudeAgent");
+const modelSelection = { instanceId, model: "claude-sonnet-4-6" };
+
+interface RecordedTurn {
+  readonly turn: ProviderAdapter.ProviderAdapterV2TurnInput;
+  readonly events: Queue.Queue<ProviderAdapter.ProviderAdapterV2Event>;
+}
+
+const withHarness = (name: string) =>
+  Effect.gen(function* () {
+    const cwd = yield* checkpointWorkspace(name);
+    const turns: Array<RecordedTurn> = [];
+    const adapter: ProviderAdapter.ProviderAdapterV2["Service"] = {
+      instanceId,
+      driver,
+      getCapabilities: () => Effect.succeed(ClaudeProviderCapabilitiesV2),
+      planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" }),
+      openSession: (session) =>
+        Effect.gen(function* () {
+          const now = yield* DateTime.now;
+          const events = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterV2Event>();
+          return {
+            instanceId,
+            driver,
+            providerSessionId: session.providerSessionId,
+            providerSession: {
+              id: session.providerSessionId,
+              driver,
+              providerInstanceId: instanceId,
+              status: "ready",
+              cwd,
+              model: modelSelection.model,
+              capabilities: ClaudeProviderCapabilitiesV2,
+              createdAt: now,
+              updatedAt: now,
+              lastError: null,
+            },
+            events: Stream.fromQueue(events),
+            ensureThread: ({ threadId }) =>
+              Effect.succeed({
+                id: ProviderThreadId.make(`provider-thread:${threadId}`),
+                driver,
+                providerInstanceId: instanceId,
+                providerSessionId: session.providerSessionId,
+                appThreadId: threadId,
+                ownerNodeId: null,
+                nativeThreadRef: { driver, nativeId: `native:${threadId}`, strength: "strong" },
+                nativeConversationHeadRef: null,
+                status: "idle",
+                firstRunOrdinal: null,
+                lastRunOrdinal: null,
+                handoffIds: [],
+                forkedFrom: null,
+                createdAt: now,
+                updatedAt: now,
+              }),
+            resumeThread: ({ providerThread }) => Effect.succeed(providerThread),
+            startTurn: (turn) =>
+              Effect.gen(function* () {
+                turns.push({ turn, events });
+                yield* Queue.offer(events, {
+                  type: "provider_turn.updated",
+                  driver,
+                  providerTurn: {
+                    id: ProviderTurnId.make(`provider-turn:${turn.attemptId}`),
+                    providerThreadId: turn.providerThread.id,
+                    nodeId: turn.rootNodeId,
+                    runAttemptId: turn.attemptId,
+                    nativeTurnRef: null,
+                    ordinal: turn.providerTurnOrdinal,
+                    status: "running",
+                    startedAt: now,
+                    completedAt: null,
+                  },
+                });
+              }),
+            steerTurn: () => Effect.void,
+            interruptTurn: () => Effect.void,
+            respondToRuntimeRequest: () => Effect.die("unused"),
+            readThreadSnapshot: () => Effect.die("unused"),
+            rollbackThread: () => Effect.die("unused"),
+            forkThread: () => Effect.die("unused"),
+          };
+        }),
+    };
+
+    const layerDatabase = SqlitePersistence.layerMemory;
+    const layerTest = ThreadManagementService.layer.pipe(
+      Layer.provideMerge(
+        Layer.mergeAll(
+          layerDatabase,
+          ProviderReplayHarness.layerWithRegistry(
+            { name },
+            ProviderAdapterRegistry.layerSingle(adapter),
+            { databaseLayer: layerDatabase, runEffectWorker: false, runContinuationWorker: true },
+          ),
+        ),
+      ),
+      Layer.provideMerge(ServerSettings.layerTest()),
+      Layer.provideMerge(CommandReceiptStore.layer.pipe(Layer.provide(layerDatabase))),
+    );
+
+    return { cwd, turns, layerTest };
+  });
+
+const completeTurn = (
+  orchestrator: Orchestrator.OrchestratorV2["Service"],
+  threadId: ThreadId,
+  recorded: RecordedTurn,
+) =>
+  Effect.gen(function* () {
+    const projection = yield* orchestrator.getThreadProjection(threadId);
+    const providerTurn = projection.providerTurns.find(
+      (candidate) => candidate.runAttemptId === recorded.turn.attemptId,
+    )!;
+    const run = projection.runs.find((candidate) => candidate.id === recorded.turn.runId)!;
+    const now = yield* DateTime.now;
+    const runEnded = yield* orchestrator.streamDomainEvents.pipe(
+      Stream.filter(
+        (event): event is Extract<OrchestrationV2DomainEvent, { readonly type: "run.updated" }> =>
+          event.type === "run.updated" &&
+          event.payload.id === run.id &&
+          event.payload.status === "completed",
+      ),
+      Stream.take(1),
+      Stream.runDrain,
+      Effect.forkScoped,
+    );
+    yield* Queue.offer(recorded.events, {
+      type: "provider_turn.updated",
+      driver,
+      providerTurn: { ...providerTurn, status: "completed", completedAt: now },
+    });
+    yield* Queue.offer(recorded.events, {
+      type: "turn.terminal",
+      driver,
+      providerThreadId: providerTurn.providerThreadId,
+      providerTurnId: providerTurn.id,
+      runOrdinal: run.ordinal,
+      status: "completed",
+      failure: null,
+      threadDisposition: "reusable",
+    });
+    yield* Fiber.join(runEnded);
+  });
+
+const seedProject = (
+  sql: SqlClient.SqlClient,
+  projectId: ProjectId,
+  title: string,
+  workspaceRoot: string,
+) => sql`
+  INSERT OR IGNORE INTO projection_projects
+    (project_id, title, workspace_root, default_model_selection_json, scripts_json, created_at, updated_at)
+  VALUES
+    (${projectId}, ${title}, ${workspaceRoot}, NULL, '[]', '2026-01-01', '2026-01-01')
+`;
+
+it.effect(
+  "injects persistent agents once at startup and delivers updates once on next turn with coalescing",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const harness = yield* withHarness("persistent-agent-delivery");
+        const projectA = ProjectId.make("project-a");
+        const projectB = ProjectId.make("project-b");
+        const threadA = ThreadId.make("thread-a");
+        const unstartedA = ThreadId.make("thread-a-unstarted");
+        const triageB = ThreadId.make("thread-b-triage");
+        const releaseB = ThreadId.make("thread-b-release");
+
+        yield* Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+
+          yield* seedProject(sql, projectA, "Project A", harness.cwd);
+          yield* seedProject(sql, projectB, "Project B", "/work/project-b");
+
+          const create = (threadId: ThreadId, projectId: ProjectId, title: string) =>
+            orchestrator.dispatch({
+              type: "thread.create",
+              commandId: CommandId.make(`create:${threadId}`),
+              threadId,
+              projectId,
+              title,
+              modelSelection,
+              runtimeMode: "full-access",
+              interactionMode: "default",
+              branch: null,
+              worktreePath: harness.cwd,
+              createdBy: "user",
+              creationSource: "web",
+            });
+
+          yield* create(threadA, projectA, "Fix dep bug");
+          yield* create(unstartedA, projectA, "Draft thread");
+          yield* create(triageB, projectB, "Project B thread");
+          yield* create(releaseB, projectB, "Release thread");
+
+          // Promote triageB BEFORE threadA starts its first turn.
+          yield* orchestrator.dispatch({
+            type: "thread.persistent-identity.set",
+            commandId: CommandId.make("cmd:promote-triage"),
+            threadId: triageB,
+            persistentIdentity: {
+              name: "Project B Triage",
+              description: "Triages dependency bugs in Project B.",
+            },
+          });
+          yield* worker.drain();
+
+          const activeAgents = yield* listActivePersistentAgents(sql);
+          assert.equal(activeAgents.length, 1);
+          assert.equal(activeAgents[0]!.threadId, triageB);
+          // No thread has started a turn yet, so no fan-out messages were queued.
+          assert.deepEqual(yield* listStartedActiveThreads(sql), []);
+          assert.equal(
+            (yield* orchestrator.getThreadProjection(threadA)).nextTurnMessages?.length ?? 0,
+            0,
+          );
+
+          const startTurnAndAwaitRunning = (
+            threadId: ThreadId,
+            commandId: string,
+            messageId: string,
+            text: string,
+            expectedOrdinal: number,
+          ) =>
+            Effect.gen(function* () {
+              const running = yield* orchestrator.streamDomainEvents.pipe(
+                Stream.filter(
+                  (event) =>
+                    event.type === "provider-turn.updated" &&
+                    event.threadId === threadId &&
+                    event.payload.status === "running" &&
+                    event.payload.ordinal === expectedOrdinal,
+                ),
+                Stream.take(1),
+                Stream.runDrain,
+                Effect.forkScoped,
+              );
+              yield* Effect.yieldNow;
+              yield* orchestrator.dispatch({
+                type: "message.dispatch",
+                commandId: CommandId.make(commandId),
+                threadId,
+                messageId: MessageId.make(messageId),
+                text,
+                attachments: [],
+                dispatchMode: { type: "start_immediately" },
+                createdBy: "user",
+                creationSource: "web",
+              });
+              yield* worker.drain();
+              yield* Fiber.join(running);
+            });
+
+          // Turn 1 on threadA: receives the full startup <persistent_agents> block once.
+          yield* startTurnAndAwaitRunning(
+            threadA,
+            "cmd:a-turn-1",
+            "msg:a-1",
+            "Check the dependency crash.",
+            1,
+          );
+          assert.equal(harness.turns.length, 1);
+          const turn1Text = harness.turns[0]!.turn.message.text;
+          assert.include(turn1Text, "<persistent_agents>");
+          assert.include(turn1Text, "Project B Triage");
+          assert.include(turn1Text, triageB);
+          assert.include(turn1Text, "Project B (/work/project-b)");
+          assert.include(turn1Text, "Check the dependency crash.");
+
+          // While threadA is STILL RUNNING Turn 1, promote releaseB and update it twice.
+          yield* orchestrator.dispatch({
+            type: "thread.persistent-identity.set",
+            commandId: CommandId.make("cmd:promote-release-1"),
+            threadId: releaseB,
+            persistentIdentity: {
+              name: "Release Bot",
+              description: "First draft description.",
+            },
+          });
+          yield* orchestrator.dispatch({
+            type: "thread.persistent-identity.set",
+            commandId: CommandId.make("cmd:promote-release-2"),
+            threadId: releaseB,
+            persistentIdentity: {
+              name: "Release Bot",
+              description: "Final release coordination description.",
+            },
+          });
+          yield* worker.drain();
+
+          // Repeated updates coalesced into ONE pending system next-turn message on threadA,
+          // while unstartedA and releaseB itself received none.
+          const pendingOnA =
+            (yield* orchestrator.getThreadProjection(threadA)).nextTurnMessages ?? [];
+          assert.equal(pendingOnA.length, 1);
+          assert.equal(pendingOnA[0]!.status, "pending");
+          assert.equal(pendingOnA[0]!.createdBy, "system");
+          assert.include(pendingOnA[0]!.text, "Final release coordination description.");
+          assert.notInclude(pendingOnA[0]!.text, "First draft description.");
+          // Orchestrator protects system-staged next-turn messages from edit/cancel.
+          const editSystem = yield* Effect.exit(
+            orchestrator.dispatch({
+              type: "next-turn-message.edit",
+              commandId: CommandId.make("cmd:edit-system-ntm"),
+              threadId: threadA,
+              messageId: pendingOnA[0]!.id,
+              text: "Tampered",
+            }),
+          );
+          assert.isTrue(Exit.isFailure(editSystem));
+          const cancelSystem = yield* Effect.exit(
+            orchestrator.dispatch({
+              type: "next-turn-message.cancel",
+              commandId: CommandId.make("cmd:cancel-system-ntm"),
+              threadId: threadA,
+              messageId: pendingOnA[0]!.id,
+            }),
+          );
+          assert.isTrue(Exit.isFailure(cancelSystem));
+          assert.equal(
+            (yield* orchestrator.getThreadProjection(unstartedA)).nextTurnMessages?.length ?? 0,
+            0,
+          );
+          assert.equal(
+            (yield* orchestrator.getThreadProjection(releaseB)).nextTurnMessages?.length ?? 0,
+            0,
+          );
+
+          // Complete Turn 1 cleanly; threadA stays idle without being woken by the broadcast.
+          yield* completeTurn(orchestrator, threadA, harness.turns[0]!);
+          yield* worker.drain();
+          assert.equal(harness.turns.length, 1);
+
+          // Turn 2 on threadA: receives ONLY the coalesced <persistent_agents_update> (NOT the full startup block).
+          yield* startTurnAndAwaitRunning(
+            threadA,
+            "cmd:a-turn-2",
+            "msg:a-2",
+            "Follow up on the crash.",
+            2,
+          );
+          assert.equal(harness.turns.length, 2);
+          const turn2Text = harness.turns[1]!.turn.message.text;
+          assert.notInclude(turn2Text, "<persistent_agents>");
+          assert.include(turn2Text, "<persistent_agents_update>");
+          assert.include(turn2Text, "Release Bot");
+          assert.include(turn2Text, "Final release coordination description.");
+          assert.notInclude(turn2Text, "Queued context for this turn:");
+          assert.include(turn2Text, "Follow up on the crash.");
+          yield* completeTurn(orchestrator, threadA, harness.turns[1]!);
+          yield* worker.drain();
+
+          // Turn 3 on threadA with no further changes: receives ZERO persistent-agent context.
+          yield* startTurnAndAwaitRunning(
+            threadA,
+            "cmd:a-turn-3",
+            "msg:a-3",
+            "One more question.",
+            3,
+          );
+          assert.equal(harness.turns.length, 3);
+          assert.equal(harness.turns[2]!.turn.message.text, "One more question.");
+          yield* completeTurn(orchestrator, threadA, harness.turns[2]!);
+          yield* worker.drain();
+
+          // Archiving releaseB queues a removal update on threadA for its next turn.
+          yield* orchestrator.dispatch({
+            type: "thread.archive",
+            commandId: CommandId.make("cmd:archive-release"),
+            threadId: releaseB,
+          });
+          yield* worker.drain();
+          assert.equal(harness.turns.length, 3);
+
+          yield* startTurnAndAwaitRunning(threadA, "cmd:a-turn-4", "msg:a-4", "Ship it?", 4);
+          assert.equal(harness.turns.length, 4);
+          const turn4Text = harness.turns[3]!.turn.message.text;
+          assert.include(turn4Text, "<persistent_agents_update>");
+          assert.include(turn4Text, "no longer active");
+          assert.include(turn4Text, "Release Bot");
+          assert.include(turn4Text, "Ship it?");
+          yield* completeTurn(orchestrator, threadA, harness.turns[3]!);
+          yield* worker.drain();
+
+          // Now unstartedA starts Turn 1: it receives only currently active triageB (not archived releaseB).
+          yield* startTurnAndAwaitRunning(
+            unstartedA,
+            "cmd:unstarted-turn-1",
+            "msg:unstarted-1",
+            "Hello fresh thread.",
+            1,
+          );
+          assert.equal(harness.turns.length, 5);
+          const unstartedTurn1Text = harness.turns[4]!.turn.message.text;
+          assert.include(unstartedTurn1Text, "<persistent_agents>");
+          assert.include(unstartedTurn1Text, "Project B Triage");
+          assert.notInclude(unstartedTurn1Text, "Release Bot");
+          yield* completeTurn(orchestrator, unstartedA, harness.turns[4]!);
+          yield* worker.drain();
+        }).pipe(Effect.provide(harness.layerTest));
+      }),
+    ),
+);

@@ -42,16 +42,20 @@ import {
 } from "../WorkspaceBreadcrumb";
 import { observeResize } from "~/lib/observeResize";
 import { cn } from "~/lib/utils";
+import { resolvePersistentAgentAvatarSeed } from "@t3tools/shared/persistentAgentAvatar";
+import type { PersistentThreadIdentity } from "@t3tools/contracts";
 import { textDirection } from "~/textDirection";
 import { useClientSettings } from "../../hooks/useSettings";
 import { GuestShareIndicator } from "./GuestShareControls";
 import { DockyardThreadControls } from "../cloud/DockyardThreadControls";
+import { PersistentAgentAvatar } from "../PersistentAgentAvatar";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
 interface ChatHeaderProps {
   activeThreadEnvironmentId: EnvironmentId;
   activeThreadId: ThreadId;
   activeThreadTitle: string;
+  activeThreadPersistentIdentity?: PersistentThreadIdentity | null | undefined;
   activeThreadLinkOrigin?: string | null | undefined;
   isServerThread: boolean;
   activeProject: EnvironmentProject | null;
@@ -77,6 +81,7 @@ export const ChatHeader = memo(function ChatHeader({
   activeThreadEnvironmentId,
   activeThreadId,
   activeThreadTitle,
+  activeThreadPersistentIdentity,
   activeThreadLinkOrigin,
   isServerThread,
   activeProject,
@@ -368,8 +373,31 @@ export const ChatHeader = memo(function ChatHeader({
                   className="group/thread-title inline-flex min-w-0 max-w-full cursor-pointer items-center gap-1 rounded-sm text-left focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
                 />
               }
-              label={activeThreadTitle}
+              label={
+                activeThreadPersistentIdentity?.description ? (
+                  <div className="flex max-w-80 flex-col gap-1">
+                    <span className="font-medium text-foreground">
+                      {activeThreadPersistentIdentity.name}
+                    </span>
+                    <span className="text-xs leading-relaxed text-muted-foreground">
+                      {activeThreadPersistentIdentity.description}
+                    </span>
+                  </div>
+                ) : (
+                  activeThreadTitle
+                )
+              }
             >
+              {activeThreadPersistentIdentity != null ? (
+                <PersistentAgentAvatar
+                  seed={resolvePersistentAgentAvatarSeed({
+                    id: activeThreadId,
+                    persistentIdentity: activeThreadPersistentIdentity,
+                  })}
+                  name={activeThreadPersistentIdentity.name}
+                  size={20}
+                />
+              ) : null}
               <h2 className="min-w-0" dir={textDirection(activeThreadTitle)}>
                 <WorkspaceBreadcrumbText>{activeThreadTitle}</WorkspaceBreadcrumbText>
               </h2>

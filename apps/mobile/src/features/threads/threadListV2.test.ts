@@ -2005,3 +2005,58 @@ describe("queued messages keep a settled thread active", () => {
     expect(layout.settledCount).toBe(1);
   });
 });
+
+describe("persistent identity threads appear below pins regardless of status", () => {
+  it("renders settled and snoozed persistent agents right after pins and above active threads", () => {
+    const threads = [
+      makeThread({ id: ThreadId.make("active"), title: "Normal active" }),
+      makeThread({
+        id: ThreadId.make("pinned"),
+        title: "Pinned",
+        pinnedAt: "2026-06-01T12:00:00.000Z",
+      }),
+      makeThread({
+        id: ThreadId.make("agent-settled"),
+        title: "Beta Triage",
+        settledOverride: "settled",
+        settledAt: "2026-06-01T10:00:00.000Z",
+        persistentIdentity: {
+          name: "Beta Triage",
+          description: "Triages issues in Project B",
+        },
+      }),
+      makeThread({
+        id: ThreadId.make("agent-snoozed"),
+        title: "Alpha Steward",
+        snoozedUntil: "2026-06-05T00:00:00.000Z",
+        snoozedAt: "2026-06-01T10:00:00.000Z",
+        persistentIdentity: {
+          name: "Alpha Steward",
+          description: "Stewards Project A",
+        },
+      }),
+      makeThread({
+        id: ThreadId.make("normal-settled"),
+        title: "Normal settled",
+        settledOverride: "settled",
+      }),
+    ];
+
+    const layout = buildThreadListV2Items({
+      threads,
+      environmentId: null,
+      searchQuery: "",
+      now: NOW,
+    });
+
+    expect(layout.items.map((item) => [item.thread.id, item.variant] as const)).toEqual([
+      ["pinned", "card"],
+      ["agent-snoozed", "card"],
+      ["agent-settled", "card"],
+      ["active", "card"],
+      ["normal-settled", "slim"],
+    ]);
+    expect(layout.settledCount).toBe(1);
+    expect(layout.snoozedCount).toBe(0);
+  });
+});

@@ -376,7 +376,9 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
             nextTurnMessageStatuses: ["pending"],
           },
         );
-        const pendingNextTurn = pendingNextTurnMessagesInOrder(queued.nextTurnMessages);
+        const pendingNextTurn = pendingNextTurnMessagesInOrder(queued.nextTurnMessages).filter(
+          (message) => message.createdBy !== "system",
+        );
         if (input.action === "read" && input.messageId !== undefined) {
           return (
             nextTurnQueueEntry(pendingNextTurn, input.messageId, 16000) ??
@@ -429,6 +431,18 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
       Effect.gen(function* () {
         if (input.messageId !== undefined) {
           const messageId = input.messageId;
+          const { projection: pending } = yield* readThread(input.threadId, ["nextTurnMessages"], {
+            nextTurnMessageStatuses: ["pending"],
+          });
+          const target = (pending.nextTurnMessages ?? []).find(
+            (candidate) => candidate.id === messageId && candidate.status === "pending",
+          );
+          if (target?.createdBy === "system") {
+            return yield* new OrchestratorMcpFailure({
+              code: "invalid_request",
+              message: "System-staged next-turn updates cannot be modified.",
+            });
+          }
           switch (input.action) {
             case "edit": {
               const text = yield* required(input.text, "text");
@@ -566,6 +580,78 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
       }
       const result = yield* threads.dispatch(command).pipe(Effect.mapError(dispatchFailure));
       return { sequence: result.sequence };
+    }),
+  ),
+  t3_thread_identity: writesThread((input) =>
+    Effect.gen(function* () {
+      if (DistributedSandboxBridge.isDistributedSandboxMode() && input.threadId !== undefined) {
+        const localAttempt = yield* readThread(input.threadId).pipe(Effect.option);
+        if (localAttempt._tag === "None") {
+          const persistentIdentity =
+            input.clear === true
+              ? null
+              : input.name !== undefined && input.description !== undefined
+                ? {
+                    name: input.name,
+                    description: input.description,
+                    ...(input.avatarSeed === undefined ? {} : { avatarSeed: input.avatarSeed }),
+                  }
+                : undefined;
+          if (persistentIdentity === undefined) {
+            return yield* new OrchestratorMcpFailure({
+              code: "invalid_request",
+              message:
+                "Setting a persistent agent identity requires both `name` and `description` (or pass `clear: true` to remove it).",
+            });
+          }
+          const distributed = yield* DistributedSandboxBridge.organizeDistributedThread({
+            threadId: input.threadId,
+            commandType: "thread.persistent-identity.set",
+            payload: { persistentIdentity },
+          });
+          return {
+            sequence: distributed.sequence,
+            threadId: input.threadId,
+            persistentIdentity,
+          };
+        }
+      }
+      const { threads, projection } = yield* readThread(input.threadId);
+      const threadId = projection.thread.id;
+      const existing = projection.thread.persistentIdentity ?? null;
+      let persistentIdentity: typeof existing;
+      if (input.clear === true) {
+        persistentIdentity = null;
+      } else {
+        const name = input.name ?? existing?.name;
+        const description = input.description ?? existing?.description;
+        if (name === undefined || description === undefined) {
+          return yield* new OrchestratorMcpFailure({
+            code: "invalid_request",
+            message:
+              "Setting a persistent agent identity requires both `name` and `description` (or pass `clear: true` to remove it).",
+          });
+        }
+        const avatarSeed = input.avatarSeed ?? existing?.avatarSeed;
+        persistentIdentity = {
+          name,
+          description,
+          ...(avatarSeed === undefined ? {} : { avatarSeed }),
+        };
+      }
+      const result = yield* threads
+        .dispatch({
+          commandId: yield* newCommandId(),
+          type: "thread.persistent-identity.set",
+          threadId,
+          persistentIdentity,
+        })
+        .pipe(Effect.mapError(dispatchFailure));
+      return {
+        sequence: result.sequence,
+        threadId,
+        persistentIdentity,
+      };
     }),
   ),
 });

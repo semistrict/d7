@@ -561,6 +561,21 @@ export function missingWorkspacePath(message: string | null | undefined): string
     : cwd;
 }
 
+export const PERSISTENT_THREAD_NAME_MAX_LENGTH = 80;
+export const PERSISTENT_THREAD_DESCRIPTION_MAX_LENGTH = 1_000;
+export const PERSISTENT_THREAD_AVATAR_SEED_MAX_LENGTH = 120;
+
+export const PersistentThreadIdentity = Schema.Struct({
+  name: TrimmedNonEmptyString.check(Schema.isMaxLength(PERSISTENT_THREAD_NAME_MAX_LENGTH)),
+  description: TrimmedNonEmptyString.check(
+    Schema.isMaxLength(PERSISTENT_THREAD_DESCRIPTION_MAX_LENGTH),
+  ),
+  avatarSeed: Schema.optional(
+    TrimmedNonEmptyString.check(Schema.isMaxLength(PERSISTENT_THREAD_AVATAR_SEED_MAX_LENGTH)),
+  ),
+});
+export type PersistentThreadIdentity = typeof PersistentThreadIdentity.Type;
+
 export const OrchestrationV2AppThread = Schema.Struct({
   ...OrchestrationV2CreationFields,
   id: ThreadId,
@@ -618,6 +633,8 @@ export const OrchestrationV2AppThread = Schema.Struct({
   tags: Schema.optional(StoredThreadTags),
   /** MCP servers and skills this thread switches on or off. Absent: tools follow settings. */
   toolOverrides: Schema.optional(ThreadToolOverrides),
+  /** Persistent agent identity (name, description, avatar seed) injected into all other threads. */
+  persistentIdentity: Schema.optional(Schema.NullOr(PersistentThreadIdentity)),
   lastVisitedAt: Schema.NullOr(Schema.DateTimeUtc).pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),
   ),
@@ -1652,6 +1669,8 @@ export const OrchestrationV2NextTurnMessage = Schema.Struct({
   id: MessageId,
   threadId: ThreadId,
   text: Schema.String,
+  /** Optional replacement key: enqueuing with the same key replaces an existing pending message. */
+  coalesceKey: Schema.optional(TrimmedNonEmptyString),
   senderThreadId: Schema.optional(ThreadId),
   linkedSender: Schema.optional(OrchestrationV2LinkedSender),
   status: OrchestrationV2NextTurnMessageStatus,
@@ -2346,6 +2365,7 @@ export const OrchestrationV2DomainEvent = Schema.Union([
       "thread.active-reordered",
       "thread.tags-updated",
       "thread.tool-overrides-updated",
+      "thread.persistent-identity-updated",
       "thread.visited",
       "thread.marked-unread",
       "thread.metadata-updated",
@@ -2627,6 +2647,8 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
   tags: Schema.optional(StoredThreadTags),
   /** MCP servers and skills this thread switches on or off. Absent: tools follow settings. */
   toolOverrides: Schema.optional(ThreadToolOverrides),
+  /** Persistent agent identity (name, description, avatar seed) injected into all other threads. */
+  persistentIdentity: Schema.optional(Schema.NullOr(PersistentThreadIdentity)),
   lastVisitedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   opens: Schema.optional(LenientThreadOpens),
   titleRegeneration: Schema.optional(
@@ -3338,6 +3360,7 @@ export const OrchestrationV2DomainEventJson = Schema.Union([
       "thread.active-reordered",
       "thread.tags-updated",
       "thread.tool-overrides-updated",
+      "thread.persistent-identity-updated",
       "thread.visited",
       "thread.marked-unread",
       "thread.pull-request-synced",
@@ -3632,6 +3655,13 @@ export const OrchestrationV2Command = Schema.Union([
     commandId: CommandId,
     threadId: ThreadId,
     toolOverrides: ThreadToolOverrides,
+  }),
+  Schema.Struct({
+    /** Gives a thread a persistent agent identity, updates it, or clears it with null. */
+    type: Schema.Literal("thread.persistent-identity.set"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    persistentIdentity: Schema.NullOr(PersistentThreadIdentity),
   }),
   Schema.Struct({
     type: Schema.Literal("thread.pin.reorder"),
@@ -3937,6 +3967,7 @@ export const OrchestrationV2Command = Schema.Union([
     threadId: ThreadId,
     messageId: MessageId,
     text: Schema.String,
+    coalesceKey: Schema.optional(TrimmedNonEmptyString),
     senderThreadId: Schema.optional(ThreadId),
     linkedSender: Schema.optional(OrchestrationV2LinkedSender),
   }),

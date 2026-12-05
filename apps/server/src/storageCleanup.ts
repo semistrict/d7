@@ -278,7 +278,8 @@ function worktreeSettlementChain(
     if (
       current.lineage.relationshipToParent !== "subagent" ||
       current.settledOverride === "active" ||
-      current.pinnedAt != null
+      current.pinnedAt != null ||
+      current.persistentIdentity != null
     )
       return [];
     const parent = byId.get(current.lineage.parentThreadId!);

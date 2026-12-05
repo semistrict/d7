@@ -99,6 +99,10 @@
       "types": "./src/server/orchestrationInstructions.ts",
       "import": "./src/server/orchestrationInstructions.ts"
     },
+    "./server/persistentAgentInstructions": {
+      "types": "./src/server/persistentAgentInstructions.ts",
+      "import": "./src/server/persistentAgentInstructions.ts"
+    },
     "./server/pathExpansion": {
       "types": "./src/server/pathExpansion.ts",
       "import": "./src/server/pathExpansion.ts"

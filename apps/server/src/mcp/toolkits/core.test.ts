@@ -10,6 +10,7 @@ import {
   EnvironmentId,
   NodeId,
   OrchestratorMcpThreadReadResult,
+  type PersistentThreadIdentity,
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
@@ -619,6 +620,20 @@ it.effect("t3_queue lists, reads, edits, reorders, and cancels on_next_turn mess
       createdAt: DateTime.makeUnsafe(0),
       updatedAt: DateTime.makeUnsafe(0),
     },
+    {
+      id: "msg:nt-system",
+      threadId,
+      text: "<persistent_agents_update>internal</persistent_agents_update>",
+      coalesceKey: "persistent-agent:thread-other",
+      createdBy: "system",
+      creationSource: "server",
+      status: "pending",
+      position: 3,
+      deliveredByRunId: null,
+      deliveredAt: null,
+      createdAt: DateTime.makeUnsafe(0),
+      updatedAt: DateTime.makeUnsafe(0),
+    },
   ];
   return Effect.gen(function* () {
     const server = yield* McpServer.McpServer;
@@ -654,6 +669,16 @@ it.effect("t3_queue lists, reads, edits, reorders, and cancels on_next_turn mess
       text: "Second dormant note",
       truncated: false,
     });
+    const readSystem = yield* call({ action: "read", messageId: "msg:nt-system" });
+    expect(readSystem.isError).toBe(true);
+    const editSystem = yield* call({
+      action: "edit",
+      messageId: "msg:nt-system",
+      text: "Tamper",
+    });
+    expect(editSystem.isError).toBe(true);
+    const cancelSystem = yield* call({ action: "cancel", messageId: "msg:nt-system" });
+    expect(cancelSystem.isError).toBe(true);
     yield* call({ action: "edit", messageId: "msg:nt-1", text: "Updated note" });
     yield* call({ action: "reorder", messageId: "msg:nt-2", beforeMessageId: "msg:nt-1" });
     yield* call({ action: "cancel", messageId: "msg:nt-1" });
@@ -1025,6 +1050,94 @@ it.effect("an MCP pin lands above every existing pin, as a client pin does", () 
               ]),
             dispatch: (command) => {
               dispatched.push(command);
+              return Effect.succeed({ sequence: dispatched.length, storedEvents: [] });
+            },
+          }),
+        ),
+      ),
+    ),
+  );
+});
+
+it.effect("t3_thread_identity promotes, updates, validates, and clears persistent identity", () => {
+  const dispatched: Array<OrchestrationV2ServerCommand> = [];
+  let currentIdentity: PersistentThreadIdentity | null = null;
+  return Effect.gen(function* () {
+    const server = yield* McpServer.McpServer;
+    const callIdentity = (args: Record<string, unknown>) =>
+      server
+        .callTool({ name: "t3_thread_identity", arguments: args })
+        .pipe(
+          Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
+          Effect.provideService(McpSchema.McpServerClient, client),
+        );
+
+    // Promoting without description fails clearly.
+    const missingDesc = yield* callIdentity({ name: "Triage Bot" });
+    expect(missingDesc.isError).toBe(true);
+    expect(declaredFailure(missingDesc)).toMatchObject({ code: "invalid_request" });
+
+    // Promoting with name + description succeeds and dispatches thread.persistent-identity.set.
+    const promoted = yield* callIdentity({
+      name: "Triage Bot",
+      description: "Triages bugs in Project B.",
+      avatarSeed: "neon-bot",
+    });
+    expect(promoted.isError).toBe(false);
+    expect(dispatched.at(-1)).toMatchObject({
+      type: "thread.persistent-identity.set",
+      threadId,
+      persistentIdentity: {
+        name: "Triage Bot",
+        description: "Triages bugs in Project B.",
+        avatarSeed: "neon-bot",
+      },
+    });
+
+    // Updating description preserves existing name and avatarSeed.
+    const updated = yield* callIdentity({ description: "Triages all Project B issues and PRs." });
+    expect(updated.isError).toBe(false);
+    expect(dispatched.at(-1)).toMatchObject({
+      type: "thread.persistent-identity.set",
+      threadId,
+      persistentIdentity: {
+        name: "Triage Bot",
+        description: "Triages all Project B issues and PRs.",
+        avatarSeed: "neon-bot",
+      },
+    });
+
+    // Clearing removes persistent identity.
+    const cleared = yield* callIdentity({ clear: true });
+    expect(cleared.isError).toBe(false);
+    expect(dispatched.at(-1)).toMatchObject({
+      type: "thread.persistent-identity.set",
+      threadId,
+      persistentIdentity: null,
+    });
+  }).pipe(
+    Effect.provide(
+      layerThreadToolkit.pipe(
+        Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+        Layer.provide(NodeCrypto.layer),
+        Layer.provide(
+          Layer.mock(ThreadManagement.ThreadManagementService)({
+            getThreadShell: (id) =>
+              Effect.succeed(McpToolAccessTestkit.liveThreadShell(id, { runtimeMode: "auto" })),
+            getProjectThreadRecords: ({ threadId: id }) => {
+              const projection = McpToolAccessTestkit.idleThreadProjection(
+                McpToolAccessTestkit.liveThreadShell(id, { runtimeMode: "auto" }),
+              );
+              return Effect.succeed({
+                ...projection,
+                thread: { ...projection.thread, persistentIdentity: currentIdentity },
+              });
+            },
+            dispatch: (command) => {
+              dispatched.push(command);
+              if (command.type === "thread.persistent-identity.set") {
+                currentIdentity = command.persistentIdentity;
+              }
               return Effect.succeed({ sequence: dispatched.length, storedEvents: [] });
             },
           }),

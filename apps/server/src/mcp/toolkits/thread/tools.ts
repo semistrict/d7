@@ -15,6 +15,10 @@ import {
   IsoDateTime,
   OrchestratorMcpFailure,
   OrchestrationV2DispatchCommandResult,
+  PERSISTENT_THREAD_AVATAR_SEED_MAX_LENGTH,
+  PERSISTENT_THREAD_DESCRIPTION_MAX_LENGTH,
+  PERSISTENT_THREAD_NAME_MAX_LENGTH,
+  PersistentThreadIdentity,
   ThreadId,
   MessageId,
   RunId,
@@ -261,12 +265,47 @@ const SubmitOutputTool = Tool.make("t3_submit_output", {
   .annotate(Tool.Destructive, false)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
+const ThreadIdentityTool = Tool.make("t3_thread_identity", {
+  description:
+    "Give a thread a persistent agent identity with a name and description (injected into all other threads across every project like skills so agents can route work to it with `t3_thread_send`), update it, or remove it with `clear: true`. ONLY invoke this when the user explicitly asks to make, update, or remove a persistent agent. Omit `threadId` for this thread. Optional `avatarSeed` customizes its profile picture.",
+  parameters: Schema.Struct({
+    environmentId: OrchestratorMcpEnvironmentTarget,
+    threadId: Schema.optional(ThreadId),
+    name: Schema.optional(
+      TrimmedNonEmptyString.check(Schema.isMaxLength(PERSISTENT_THREAD_NAME_MAX_LENGTH)),
+    ),
+    description: Schema.optional(
+      TrimmedNonEmptyString.check(Schema.isMaxLength(PERSISTENT_THREAD_DESCRIPTION_MAX_LENGTH)),
+    ),
+    avatarSeed: Schema.optional(
+      TrimmedNonEmptyString.check(Schema.isMaxLength(PERSISTENT_THREAD_AVATAR_SEED_MAX_LENGTH)),
+    ),
+    clear: Schema.optional(Schema.Boolean),
+  }),
+  success: Schema.Struct({
+    sequence: NonNegativeInt,
+    threadId: ThreadId,
+    persistentIdentity: Schema.NullOr(PersistentThreadIdentity),
+  }),
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: [
+    McpInvocationContext.McpInvocationContext,
+    ThreadManagementService.ThreadManagementService,
+    SecureRandom.SecureRandom,
+  ],
+})
+  .annotate(Tool.Title, "Set persistent agent identity")
+  .annotate(Tool.Strict, true)
+  .annotate(Tool.Destructive, true);
+
 export const ThreadToolkit = Toolkit.make(
   ScheduledTaskRunTool,
   ThreadSearchTool,
   ThreadConfigureTool,
   ThreadTransferTool,
   ThreadOrganizeTool,
+  ThreadIdentityTool,
   PendingRequestTool,
   QueueTool,
   SubmitOutputTool,

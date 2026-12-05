@@ -7,6 +7,10 @@
       "types": "./src/png.ts",
       "import": "./src/png.ts"
     },
+    "./persistentAgentAvatar": {
+      "types": "./src/persistentAgentAvatar.ts",
+      "import": "./src/persistentAgentAvatar.ts"
+    },
     "./realtimeVoiceTools": {
       "types": "./src/realtimeVoiceTools.ts",
       "import": "./src/realtimeVoiceTools.ts"

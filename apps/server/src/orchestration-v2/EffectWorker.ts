@@ -1,4 +1,5 @@
-import { CommandId, type RunId } from "@t3tools/contracts";
+import { CommandId, MessageId, type RunId } from "@t3tools/contracts";
+import { buildPersistentAgentUpdateMessage } from "@t3tools/provider-core/server/persistentAgentInstructions";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -33,6 +34,7 @@ import * as ThreadTitleRegenerationService from "./ThreadTitleRegenerationServic
 import * as ThreadManagementService from "./ThreadManagementService.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { continueRestartedRun } from "./RestartContinuation.ts";
+import { PERSISTENT_AGENT_COALESCE_KEY_PREFIX } from "./NextTurnMessageDelivery.ts";
 
 const isProviderTurnControlError = Schema.is(ProviderTurnControlService.ProviderTurnControlError);
 
@@ -762,6 +764,62 @@ export const layerExecutor: Layer.Layer<
                     }),
                 ),
               );
+          case "persistent-agent.broadcast": {
+            const previousName = effect.request.previousName;
+            return Effect.gen(function* () {
+              const [activeAgents, startedThreads] = yield* Effect.all([
+                projectionStore.listActivePersistentAgents(),
+                projectionStore.listStartedActiveThreads(),
+              ]);
+              const agent = activeAgents.find((entry) => entry.threadId === effect.threadId);
+              const text =
+                agent !== undefined
+                  ? buildPersistentAgentUpdateMessage({ kind: "upsert", agent })
+                  : buildPersistentAgentUpdateMessage({
+                      kind: "removed",
+                      threadId: effect.threadId,
+                      ...(previousName === undefined ? {} : { name: previousName }),
+                    });
+              const coalesceKey = `${PERSISTENT_AGENT_COALESCE_KEY_PREFIX}${effect.threadId}`;
+              for (const targetThreadId of startedThreads) {
+                if (targetThreadId === effect.threadId) continue;
+                yield* threads
+                  .dispatch({
+                    type: "next-turn-message.enqueue",
+                    threadId: targetThreadId,
+                    commandId: CommandId.make(
+                      `command:persistent-agent-broadcast:${effect.commandId}:${targetThreadId}`,
+                    ),
+                    messageId: MessageId.make(
+                      `ntm:persistent-agent:${effect.commandId}:${targetThreadId}`,
+                    ),
+                    coalesceKey,
+                    text,
+                    createdBy: "system",
+                    creationSource: "server",
+                  })
+                  .pipe(
+                    Effect.catch((error) =>
+                      Effect.logDebug("orchestration-v2.persistent-agent-broadcast.skipped", {
+                        effectId: effect.id,
+                        sourceThreadId: effect.threadId,
+                        targetThreadId,
+                        error,
+                      }),
+                    ),
+                  );
+              }
+            }).pipe(
+              Effect.mapError(
+                (cause) =>
+                  new OrchestrationEffectExecutionError({
+                    effectId: effect.id,
+                    effectType: effect.request.type,
+                    cause,
+                  }),
+              ),
+            );
+          }
         }
       }),
     });

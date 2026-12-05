@@ -221,6 +221,7 @@ function startWithMissingWorktree(
         }),
         Layer.mock(ProjectionStore.ProjectionStoreV2)({
           getForkSourceRunIds: () => Effect.succeed(projection.runs.map((run) => run.id)),
+          listActivePersistentAgents: () => Effect.succeed([]),
           getThreadRecords: () => {
             projectionReadCount += 1;
             return Effect.succeed(projection);
@@ -1603,6 +1604,7 @@ function makeLocalCommandHarness(input: {
         }),
         Layer.mock(ProjectionStore.ProjectionStoreV2)({
           getForkSourceRunIds: () => Effect.succeed(parentRecords.runs.map((run) => run.id)),
+          listActivePersistentAgents: () => Effect.succeed([]),
           getThreadRecords,
           getTurnStartContext,
           getTurnItem: () => Effect.succeed(null),

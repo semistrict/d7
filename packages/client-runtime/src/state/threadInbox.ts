@@ -117,6 +117,7 @@ type TrackedInboxThread = WorkingThreadInput &
       | "archivedAt"
       | "deletedAt"
       | "pinnedAt"
+      | "persistentIdentity"
       | "settledOverride"
       | "settledAt"
       | "snoozedAt"
@@ -225,6 +226,7 @@ export function createInboxReturnTracker() {
                 thread.archivedAt,
                 thread.deletedAt,
                 thread.pinnedAt,
+                thread.persistentIdentity != null,
                 thread.settledOverride,
                 thread.settledAt,
                 thread.snoozedAt,
@@ -245,6 +247,7 @@ export function createInboxReturnTracker() {
           thread.archivedAt != null ||
           thread.deletedAt != null ||
           thread.pinnedAt != null ||
+          thread.persistentIdentity != null ||
           thread.settledOverride === "settled" ||
           effectiveSnoozed(thread, { now: observedAt });
         // Only shelf placement is held: execution state and attention requests stay authoritative.

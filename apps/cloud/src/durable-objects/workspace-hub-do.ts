@@ -1805,6 +1805,30 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
         shell.pinnedAt = null;
         break;
       }
+      case "thread.persistent-identity.set": {
+        const identity = payload.persistentIdentity;
+        if (identity === null) {
+          shell.persistentIdentity = null;
+        } else if (
+          identity &&
+          typeof identity === "object" &&
+          typeof (identity as Record<string, unknown>).name === "string" &&
+          typeof (identity as Record<string, unknown>).description === "string"
+        ) {
+          const idObj = identity as Record<string, unknown>;
+          const name = String(idObj.name).trim();
+          const description = String(idObj.description).trim();
+          shell.persistentIdentity = {
+            name,
+            description,
+            ...(typeof idObj.avatarSeed === "string" && idObj.avatarSeed.trim()
+              ? { avatarSeed: idObj.avatarSeed.trim() }
+              : {}),
+          };
+          shell.title = name;
+        }
+        break;
+      }
       case "thread.snooze": {
         shell.snoozedUntil =
           typeof payload.snoozedUntil === "string"
@@ -1966,6 +1990,30 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
         case "thread.unpin":
           next.pinnedAt = null;
           break;
+        case "thread.persistent-identity.set": {
+          const identity = op.payload.persistentIdentity;
+          if (identity === null) {
+            next.persistentIdentity = null;
+          } else if (
+            identity &&
+            typeof identity === "object" &&
+            typeof (identity as Record<string, unknown>).name === "string" &&
+            typeof (identity as Record<string, unknown>).description === "string"
+          ) {
+            const idObj = identity as Record<string, unknown>;
+            const name = String(idObj.name).trim();
+            const description = String(idObj.description).trim();
+            next.persistentIdentity = {
+              name,
+              description,
+              ...(typeof idObj.avatarSeed === "string" && idObj.avatarSeed.trim()
+                ? { avatarSeed: idObj.avatarSeed.trim() }
+                : {}),
+            };
+            next.title = name;
+          }
+          break;
+        }
         case "thread.snooze":
           next.snoozedUntil =
             typeof op.payload.snoozedUntil === "string"
