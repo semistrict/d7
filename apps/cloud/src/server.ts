@@ -1,4 +1,5 @@
 import { DirectoryBackupGateway } from "@cloudflare/sandbox";
+import { DurablePiThreadDO } from "./durable-objects/durable-pi-thread-do.ts";
 import { OrgDO } from "./durable-objects/org-do.ts";
 import { OrgMemberDO } from "./durable-objects/org-member-do.ts";
 import { OrgRegistryDO } from "./durable-objects/org-registry-do.ts";
@@ -7,7 +8,7 @@ import { UserProfileDO } from "./durable-objects/user-profile-do.ts";
 import { UserRegistryDO } from "./durable-objects/user-registry-do.ts";
 import { WorkspaceHubDO } from "./durable-objects/workspace-hub-do.ts";
 import { orgStub, userProfileStub, workspaceHubStub, type AppEnv } from "./env.ts";
-import { handleAuthRoutes } from "./http/auth-routes.ts";
+import { handleAuthRoutes, syncBouncerOrgsForUser } from "./http/auth-routes.ts";
 import { handleDockyardRoutes } from "./http/dockyard-routes.ts";
 import { handleSandboxBrokerRoutes } from "./http/sandbox-broker-routes.ts";
 import { handleT3HttpRoutes } from "./http/t3-http-routes.ts";
@@ -17,6 +18,7 @@ import { buildOrgOrigin, parseRequestOrgHost, resolveOrgBySlug } from "./lib/org
 import { hubIdForUserOrg } from "./lib/sandbox-runner.ts";
 import {
   SESSION_COOKIE_NAME,
+  clearSessionCookies,
   isSecureRequest,
   parseCookies,
   readSessionFromRequest,
@@ -24,10 +26,11 @@ import {
   type CloudSession,
 } from "./lib/session.ts";
 import { decryptJson } from "./lib/crypto.ts";
-import { formatPairwiseUserLabel } from "./lib/bouncer-config.ts";
+import { createDockyardBouncerClient, formatPairwiseUserLabel } from "./lib/bouncer-config.ts";
 
 export {
   DirectoryBackupGateway,
+  DurablePiThreadDO,
   OrgDO,
   OrgMemberDO,
   OrgRegistryDO,
@@ -86,8 +89,18 @@ export default {
     const isNav = isSpaHtmlNavigation(request, url);
     let activeSession: CloudSession | null = null;
     let resolvedOrgSlug: string | null = null;
+    let pendingSetCookie: string | null = null;
 
     const finalize = (res: Response): Response => {
+      if (pendingSetCookie && res.status !== 101) {
+        const headers = new Headers(res.headers);
+        headers.append("Set-Cookie", pendingSetCookie);
+        res = new Response(res.body, {
+          status: res.status,
+          statusText: res.statusText,
+          headers,
+        });
+      }
       const status = res.status;
       if (shouldLogHttpRequest(request, url, status, isNav)) {
         const durationMs = Math.round(performance.now() - startedAt);
@@ -246,6 +259,13 @@ export default {
                 isAdmin: switched.user.isAdmin,
                 sessionMethod: "browser-session-cookie",
               };
+              const sealed = await sealSessionCookie(
+                env,
+                session,
+                isSecureRequest(request),
+                hostInfo.cookieDomain,
+              );
+              pendingSetCookie = sealed.cookie;
             }
           }
         }
@@ -253,7 +273,7 @@ export default {
       activeSession = session;
 
       // 5b. Redirect authenticated browser visits on apex (`d7.semistrict.com`) to `<org>.d7.semistrict.com`,
-      // upgrading legacy host-only cookies to `.d7.semistrict.com` automatically.
+      // verifying the org slug still exists so stale/deleted org cookies never trap users in a 404 loop.
       if (
         hostInfo.kind === "apex" &&
         hostInfo.cookieDomain &&
@@ -261,12 +281,70 @@ export default {
         session.sessionMethod === "browser-session-cookie" &&
         isNav
       ) {
-        const targetOrigin = buildOrgOrigin(url, env, session.orgSlug);
+        const secure = isSecureRequest(request);
+        let targetSession = session;
+        let targetOrg = await resolveOrgBySlug(env, session.orgSlug);
+
+        if (!targetOrg && session.authProvider !== "dev" && session.userId && session.sessionId) {
+          const fresh = await userProfileStub(env, session.userId)
+            .getFreshBouncerSession({ sessionId: session.sessionId })
+            .catch(() => null);
+          if (fresh) {
+            const bouncer = createDockyardBouncerClient({ origin: fresh.origin, env });
+            const entries = await bouncer.listOrgs(fresh.accessToken).catch(() => []);
+            const activeEntries = entries.filter((e) => e.membership.status === "active");
+            if (activeEntries.length > 0) {
+              const mapped = await syncBouncerOrgsForUser({
+                env,
+                userId: session.userId,
+                displayName: formatPairwiseUserLabel(session.userId),
+                githubLogin: session.githubLogin,
+                avatarUrl: session.avatarUrl,
+                entries,
+              });
+              const preferred =
+                activeEntries.find((e) => e.organization.id === fresh.user.orgId) ??
+                activeEntries[0]!;
+              const switched = await userProfileStub(env, session.userId)
+                .getFreshBouncerSession({
+                  sessionId: session.sessionId,
+                  organizationId: preferred.organization.id,
+                  forceRefresh: true,
+                })
+                .catch(() => null);
+              const recoveredOrg = mapped.get(preferred.organization.id) ?? null;
+              if (switched && recoveredOrg) {
+                targetOrg = recoveredOrg;
+                targetSession = {
+                  ...session,
+                  orgId: recoveredOrg.orgId,
+                  orgSlug: recoveredOrg.slug,
+                  orgName: recoveredOrg.name,
+                  role: switched.user.role,
+                  roles: switched.user.roles,
+                  permissions: switched.user.permissions,
+                  isAdmin: switched.user.isAdmin,
+                };
+              }
+            }
+          }
+        }
+
+        if (!targetOrg) {
+          const headers = new Headers();
+          for (const c of clearSessionCookies(secure, hostInfo.cookieDomain)) {
+            headers.append("Set-Cookie", c);
+          }
+          headers.set("Location", `${url.origin}/api/auth/login`);
+          return finalize(new Response(null, { status: 302, headers }));
+        }
+
+        const targetOrigin = buildOrgOrigin(url, env, targetOrg.slug);
         if (targetOrigin !== url.origin) {
           const { cookie } = await sealSessionCookie(
             env,
-            session,
-            isSecureRequest(request),
+            targetSession,
+            secure,
             hostInfo.cookieDomain,
           );
           return finalize(

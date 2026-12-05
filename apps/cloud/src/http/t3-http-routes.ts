@@ -18,7 +18,13 @@ import type { DpopVerificationFailureCode } from "@t3tools/shared/dpop";
 import { encodeOAuthScope, parseOAuthScope } from "@t3tools/shared/oauthScope";
 import * as Schema from "effect/Schema";
 import type { OrgRecord } from "../durable-objects/org-registry-do.ts";
-import { orgStub, sandboxVmStub, userRegistryStub, workspaceHubStub, type AppEnv } from "../env.ts";
+import {
+  orgStub,
+  threadComputeStub,
+  userRegistryStub,
+  workspaceHubStub,
+  type AppEnv,
+} from "../env.ts";
 import {
   decryptJson,
   encryptJson,
@@ -1395,7 +1401,7 @@ async function handleT3HttpRoutesInner(
     headers: forwardHeaders,
     ...(hasBody ? { body: request.body } : {}),
   });
-  return sandboxVmStub(
+  return threadComputeStub(
     env,
     resolved.sandboxId ||
       vmIdForThread(activeSession.orgId, activeSession.userId, resolved.threadId),

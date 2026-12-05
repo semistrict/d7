@@ -28,7 +28,7 @@ import {
   DIRECT_REALTIME_SERVER_TOOL_NAMES,
 } from "@t3tools/shared/realtimeVoiceTools";
 import type { WorkspaceHubDO } from "../durable-objects/workspace-hub-do.ts";
-import { sandboxVmStub, type AppEnv } from "../env.ts";
+import { threadComputeStub, type AppEnv } from "../env.ts";
 import { emitLog } from "../lib/observability.ts";
 import { mintSandboxBrokerToken } from "../lib/sandbox-broker.ts";
 import { vmIdForThread } from "../lib/sandbox-runner.ts";
@@ -259,7 +259,7 @@ async function forwardToSandboxTarget(input: {
     headers: forwardHeaders,
     ...(input.body !== null ? { body: input.body } : {}),
   });
-  return sandboxVmStub(
+  return threadComputeStub(
     input.env,
     input.target.sandboxId ||
       vmIdForThread(input.session.orgId, input.session.userId, input.target.threadId),

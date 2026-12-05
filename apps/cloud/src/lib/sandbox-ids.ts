@@ -17,6 +17,17 @@ export function vmIdForThread(orgId: string, userId: string, threadId: string): 
   return `dy7-t-${cleanOrg}-${ownerHash}-${cleanThread}`.toLowerCase();
 }
 
+export function vmIdForDurablePiThread(orgId: string, userId: string, threadId: string): string {
+  const cleanOrg = orgId.replace(/[^a-zA-Z0-9-]/g, "").slice(-10);
+  const ownerHash = shortStableHash(`${orgId}:${userId}:${threadId}`);
+  const cleanThread = threadId.replace(/[^a-zA-Z0-9-]/g, "").slice(-16);
+  return `dy7-pi-${cleanOrg}-${ownerHash}-${cleanThread}`.toLowerCase();
+}
+
+export function isDurablePiSandboxId(sandboxId: string | null | undefined): boolean {
+  return typeof sandboxId === "string" && sandboxId.startsWith("dy7-pi-");
+}
+
 export function vmIdForRepoBase(orgId: string, projectId: string): string {
   const cleanOrg = orgId.replace(/[^a-zA-Z0-9-]/g, "").slice(-12);
   const cleanProj = projectId.replace(/[^a-zA-Z0-9-]/g, "").slice(-24);

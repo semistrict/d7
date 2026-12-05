@@ -10,6 +10,16 @@ const sandboxVmContainer = defineContainer({
   },
 });
 
+const durablePiContainer = defineContainer({
+  name: "dockyard7-pi-vm",
+  schedulingPolicy: "durable-object",
+  images: {
+    workspace: {
+      dockerfile: "./Dockerfile",
+    },
+  },
+});
+
 export default defineConfig({
   worker: {
     name: "dockyard7",
@@ -32,6 +42,10 @@ export default defineConfig({
       SandboxVmDO: cfExports.durableObject({
         storage: "sqlite",
         container: sandboxVmContainer,
+      }),
+      DurablePiThreadDO: cfExports.durableObject({
+        storage: "sqlite",
+        container: durablePiContainer,
       }),
       DirectoryBackupGateway: cfExports.worker(),
     },
@@ -68,6 +82,10 @@ export default defineConfig({
         worker: "dockyard7",
         exportName: "SandboxVmDO",
       }),
+      DURABLE_PI_THREAD_DO: bindings.durableObject({
+        worker: "dockyard7",
+        exportName: "DurablePiThreadDO",
+      }),
 
       // Non-secret defaults (Bouncer OIDC issuer + Hotbed GitHub App client ID for optional repo integration)
       BOUNCER_ISSUER: bindings.text("https://bouncer.semistrict.com"),
@@ -78,6 +96,8 @@ export default defineConfig({
       BASE_DOMAIN: bindings.text("d7.semistrict.com"),
       PREVIEW_DOMAIN: bindings.text("preview.d7.semistrict.com"),
       SANDBOX_BACKEND: bindings.text("hotbed"),
+      DEFAULT_NEW_ORG_BACKEND: bindings.text("durable-pi"),
+      HOTBED_SYSTEM_ORGS: bindings.text("semistrict"),
       HOTBED_PROJECT: bindings.text("dockyard7"),
       HOTBED_ARCH: bindings.text("amd64"),
 
@@ -93,5 +113,5 @@ export default defineConfig({
       enabled: true,
     },
   },
-  containers: [sandboxVmContainer],
+  containers: [sandboxVmContainer, durablePiContainer],
 });

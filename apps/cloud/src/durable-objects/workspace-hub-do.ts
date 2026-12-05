@@ -35,8 +35,9 @@ import { runSqlMigrations, type SqlMigration } from "../db/migrate.ts";
 import {
   orgMemberStub,
   orgStub,
-  resolveSandboxBackendKind,
+  resolveDefaultNewOrgBackendKind,
   sandboxVmStub,
+  threadComputeStub,
   workspaceHubStub,
   type AppEnv,
 } from "../env.ts";
@@ -51,6 +52,13 @@ import {
   signHubUploadToken,
 } from "../lib/hub-attachments.ts";
 import { OPENCODE_CATALOG_VERSION } from "../lib/cloudflare-models.ts";
+import {
+  buildDurablePiServerConfig,
+  buildDurablePiServerProvider,
+  DURABLE_PI_DEFAULT_MODEL_SLUG,
+  ensureDurablePiEnabledInSettingsRecord,
+  mergeDurablePiProviderIntoServerConfig,
+} from "../lib/durable-pi-models.ts";
 import { syncHotbedProjectsForOrg } from "../lib/hotbed-project-sync.ts";
 import {
   buildCloudSourceControlDiscovery,
@@ -72,9 +80,12 @@ import {
   type LogLevel,
 } from "../lib/observability.ts";
 import { extractThreadIdFromWorkspacePath, getRpcRoutePolicy } from "../lib/rpc-router.ts";
+import { resolveOrgSandboxBackend } from "../lib/org-sandbox-config.ts";
 import { mintSandboxBrokerToken, resolveContainerBrokerOrigin } from "../lib/sandbox-broker.ts";
 import {
   hubIdForUserOrg,
+  isDurablePiSandboxId,
+  vmIdForDurablePiThread,
   vmIdForProviderProbe,
   vmIdForRepoBase,
   vmIdForThread,
@@ -1068,6 +1079,8 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
     const environmentId = client.overrideEnvironmentId ?? envObj.environmentId;
     return {
       ...config,
+      // Always stamp fresh edge wall-clock time so cached configs never skew client timers.
+      serverTime: new Date().toISOString(),
       environment: {
         ...envObj,
         environmentId,
@@ -1460,7 +1473,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
       );
     }
     if (items.length === 0) return;
-    const res = await sandboxVmStub(this.env, sandboxId).materializeR2Attachments(items);
+    const res = await threadComputeStub(this.env, sandboxId).materializeR2Attachments(items);
     if (res.materialized < items.length) {
       throw new Error(
         `Failed to materialize ${items.length - res.materialized} of ${items.length} attachments into sandbox ${sandboxId}.`,
@@ -1559,7 +1572,8 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
         task.threadMode !== "new_thread" && task.threadId ? task.threadId : crypto.randomUUID();
       const existingRow = this.getThreadRow(targetThreadId);
       const sandboxId =
-        existingRow?.sandbox_id ?? vmIdForThread(ctx.orgId, ctx.userId, targetThreadId);
+        existingRow?.sandbox_id ??
+        (await this.resolveSandboxIdForNewThread(ctx.orgId, ctx.userId, targetThreadId));
 
       if (!existingRow) {
         this.ctx.storage.sql.exec(
@@ -2036,10 +2050,35 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
     if (now - last < 60_000) return;
     this.lastHeartbeatBySandbox.set(sandboxId, now);
     this.ctx.waitUntil(
-      sandboxVmStub(this.env, sandboxId)
+      threadComputeStub(this.env, sandboxId)
         .heartbeatActivity()
         .catch(() => {}),
     );
+  }
+
+  private async resolveSandboxIdForNewThread(
+    orgId: string,
+    userId: string,
+    threadId: string,
+    modelSelection?: unknown,
+  ): Promise<string> {
+    const selObj =
+      modelSelection && typeof modelSelection === "object"
+        ? (modelSelection as Record<string, unknown>)
+        : null;
+    const selProvider =
+      extractStringField(selObj, "instanceId") ??
+      extractStringField(selObj, "provider") ??
+      extractStringField(selObj, "providerInstanceId");
+    if (selProvider === "pi" && this.env.DURABLE_PI_THREAD_DO) {
+      return vmIdForDurablePiThread(orgId, userId, threadId);
+    }
+    const resolved = await resolveOrgSandboxBackend(this.env, orgId).catch(() => null);
+    const effectiveBackend = resolved?.backend ?? resolveDefaultNewOrgBackendKind(this.env);
+    if (effectiveBackend === "durable-pi" && this.env.DURABLE_PI_THREAD_DO) {
+      return vmIdForDurablePiThread(orgId, userId, threadId);
+    }
+    return vmIdForThread(orgId, userId, threadId);
   }
 
   async getEnvironmentId(): Promise<string> {
@@ -2133,7 +2172,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
     });
     await Promise.all(
       [...activeSandboxIds].map((sandboxId) =>
-        sandboxVmStub(this.env, sandboxId)
+        threadComputeStub(this.env, sandboxId)
           .syncCredentialsAndRestart({
             orgId: input.orgId,
             userId: input.userId,
@@ -2163,7 +2202,8 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
   }): Promise<{ readonly sandboxId: string; readonly alreadyRegistered: boolean }> {
     const existing = this.getThreadRow(input.threadId);
     const sandboxId =
-      existing?.sandbox_id ?? vmIdForThread(input.orgId, input.userId, input.threadId);
+      existing?.sandbox_id ??
+      (await this.resolveSandboxIdForNewThread(input.orgId, input.userId, input.threadId));
     const now = Date.now();
     if (!existing) {
       this.ctx.storage.sql.exec(
@@ -2226,7 +2266,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
     if (existing) {
       await existing;
       if (!input.prewarmedOnly) {
-        await sandboxVmStub(this.env, input.sandboxId)
+        await threadComputeStub(this.env, input.sandboxId)
           .claimForThread()
           .catch(() => {});
       }
@@ -2260,14 +2300,20 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
       ? await orgStub(this.env, input.orgId).getProject(input.projectId)
       : null;
 
-    const backendKind = resolveSandboxBackendKind(this.env);
-    const projectBaseMatchesBackend = Boolean(
-      project?.baseSnapshotId &&
-      (backendKind === "hotbed"
-        ? project.baseSnapshotImage?.startsWith("hotbed:") &&
-          project.baseSnapshotImage.split(":").length >= 3
-        : !project.baseSnapshotImage?.startsWith("hotbed:")),
-    );
+    const isDurablePi = isDurablePiSandboxId(input.sandboxId);
+    const orgBackend = isDurablePi
+      ? null
+      : await resolveOrgSandboxBackend(this.env, input.orgId).catch(() => null);
+    const backendKind = orgBackend?.backend ?? "cloudflare";
+    const projectBaseMatchesBackend =
+      !isDurablePi &&
+      Boolean(
+        project?.baseSnapshotId &&
+        (backendKind === "hotbed"
+          ? project.baseSnapshotImage?.startsWith("hotbed:") &&
+            project.baseSnapshotImage.split(":").length >= 3
+          : !project.baseSnapshotImage?.startsWith("hotbed:")),
+      );
     const usableProjectBaseId = projectBaseMatchesBackend
       ? (project?.baseSnapshotId ?? null)
       : null;
@@ -2275,16 +2321,21 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
       ? (project?.baseSnapshotImage ?? null)
       : null;
 
-    const baseSnapshotId = input.forkSnapshot?.snapshotId ?? usableProjectBaseId;
-    const baseSnapshotImage = input.forkSnapshot?.snapshotImage ?? usableProjectBaseImage;
-    const baseDaemonToken =
-      input.forkSnapshot?.daemonToken ??
-      (input.forkSnapshot || !projectBaseMatchesBackend
-        ? null
-        : (project?.baseSnapshotDaemonToken ?? null));
+    const baseSnapshotId = isDurablePi
+      ? null
+      : (input.forkSnapshot?.snapshotId ?? usableProjectBaseId);
+    const baseSnapshotImage = isDurablePi
+      ? null
+      : (input.forkSnapshot?.snapshotImage ?? usableProjectBaseImage);
+    const baseDaemonToken = isDurablePi
+      ? null
+      : (input.forkSnapshot?.daemonToken ??
+        (input.forkSnapshot || !projectBaseMatchesBackend
+          ? null
+          : (project?.baseSnapshotDaemonToken ?? null)));
 
     let githubToken: string | null = null;
-    if (project?.repoFullName && !baseSnapshotId) {
+    if (project?.repoFullName && (!baseSnapshotId || isDurablePi)) {
       try {
         const leased = await orgStub(this.env, input.orgId).mintGitToken({
           repoFullName: project.repoFullName,
@@ -2304,7 +2355,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
     });
 
     const meta = this.readMeta();
-    await sandboxVmStub(this.env, input.sandboxId).prepareThreadSandbox({
+    await threadComputeStub(this.env, input.sandboxId).prepareThreadSandbox({
       orgId: input.orgId,
       userId: input.userId,
       threadId: input.threadId,
@@ -2326,9 +2377,9 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
       brokerToken,
     });
 
-    // If this project doesn't have a reusable repo base snapshot for the active backend yet,
+    // If this project doesn't have a reusable repo base snapshot for the active VM backend yet,
     // build one asynchronously in the dedicated RepoBase builder sandbox.
-    if (project?.repoFullName && !usableProjectBaseId && !input.forkSnapshot) {
+    if (!isDurablePi && project?.repoFullName && !usableProjectBaseId && !input.forkSnapshot) {
       this.ctx.waitUntil(
         this.ensureRepoBaseSnapshot({
           orgId: input.orgId,
@@ -2364,6 +2415,8 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
     readonly brokerOrigin: string;
   }): Promise<{ readonly snapshotId: string; readonly snapshotImage: string } | null> {
     if (!input.project.repoFullName) return null;
+    const orgBackend = await resolveOrgSandboxBackend(this.env, input.orgId).catch(() => null);
+    if (orgBackend?.backend === "durable-pi") return null;
     const envId = this.readMeta().environment_id;
     let githubToken: string | null = null;
     try {
@@ -2467,7 +2520,12 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
       // Shared isolation runs inside the parent's sandbox checkout so edits are mutually visible.
       const childSandboxId = isSharedCheckout
         ? parentRow.sandbox_id
-        : vmIdForThread(input.orgId, input.userId, childThreadId);
+        : await this.resolveSandboxIdForNewThread(
+            input.orgId,
+            input.userId,
+            childThreadId,
+            input.modelSelection,
+          );
       const now = Date.now();
       const rootThreadId = parentRow.root_thread_id ?? input.parentThreadId;
 
@@ -2508,7 +2566,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
           repoFullName: null,
         });
 
-        const launchRes = await sandboxVmStub(this.env, childSandboxId).internalDaemonFetch({
+        const launchRes = await threadComputeStub(this.env, childSandboxId).internalDaemonFetch({
           launchCtx: {
             orgId: input.orgId,
             userId: input.userId,
@@ -2664,7 +2722,8 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
       const deletedAt = effectiveShell.deletedAt ? now : null;
       const archivedAt = effectiveShell.archivedAt ? now : null;
       const sandboxId =
-        prevRow?.sandbox_id ?? vmIdForThread(input.orgId, input.userId, input.threadId);
+        prevRow?.sandbox_id ??
+        (await this.resolveSandboxIdForNewThread(input.orgId, input.userId, input.threadId));
       const lineage =
         effectiveShell.lineage && typeof effectiveShell.lineage === "object"
           ? (effectiveShell.lineage as Record<string, unknown>)
@@ -2776,7 +2835,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
       if (settledSandboxId) {
         this.forkSnapshotValid.add(settledSandboxId);
         this.ctx.waitUntil(
-          sandboxVmStub(this.env, settledSandboxId)
+          threadComputeStub(this.env, settledSandboxId)
             .precacheForkSnapshot()
             .catch(() => {}),
         );
@@ -2840,7 +2899,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
       threadId: input.task.parent_thread_id,
       repoFullName: null,
     });
-    const res = await sandboxVmStub(this.env, parentSandboxId).internalDaemonFetch({
+    const res = await threadComputeStub(this.env, parentSandboxId).internalDaemonFetch({
       launchCtx: {
         orgId: input.orgId,
         userId: input.userId,
@@ -2894,7 +2953,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
       threadId: input.childThreadId,
       repoFullName: null,
     });
-    const res = await sandboxVmStub(this.env, childSandboxId).internalDaemonFetch({
+    const res = await threadComputeStub(this.env, childSandboxId).internalDaemonFetch({
       launchCtx: {
         orgId: input.orgId,
         userId: input.userId,
@@ -2949,7 +3008,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
       repoFullName: null,
     });
     try {
-      const res = await sandboxVmStub(this.env, childSandboxId).internalDaemonFetch({
+      const res = await threadComputeStub(this.env, childSandboxId).internalDaemonFetch({
         launchCtx: {
           orgId: input.orgId,
           userId: input.userId,
@@ -3421,7 +3480,12 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
   }> {
     const envId = this.readMeta().environment_id;
     const threadId = crypto.randomUUID();
-    const sandboxId = vmIdForThread(input.orgId, input.userId, threadId);
+    const sandboxId = await this.resolveSandboxIdForNewThread(
+      input.orgId,
+      input.userId,
+      threadId,
+      input.modelSelection,
+    );
     const now = Date.now();
     this.ctx.storage.sql.exec(
       `INSERT INTO thread_registry (thread_id, project_id, sandbox_id, prewarmed_only, created_at, updated_at)
@@ -3461,11 +3525,20 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
         threadId,
         projectId: input.projectId,
         title: input.title,
-        modelSelection: input.modelSelection ?? {
-          provider: "opencode",
-          providerInstanceId: "opencode",
-          model: "workers-ai/@cf/zai-org/glm-4.7-flash",
-        },
+        modelSelection:
+          input.modelSelection ??
+          (isDurablePiSandboxId(sandboxId)
+            ? {
+                provider: "pi",
+                providerInstanceId: "pi",
+                instanceId: "pi",
+                model: DURABLE_PI_DEFAULT_MODEL_SLUG,
+              }
+            : {
+                provider: "opencode",
+                providerInstanceId: "opencode",
+                model: "workers-ai/@cf/zai-org/glm-4.7-flash",
+              }),
         runtimeMode: input.runtimeMode ?? "auto",
         interactionMode: input.interactionMode ?? "default",
         workspaceStrategy: input.workspaceStrategy ?? { type: "root" },
@@ -3551,7 +3624,11 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
   }): Promise<{ readonly threadId: string }> {
     const isCrossUser = input.sourceOwnerUserId !== input.userId;
     const newThreadId = crypto.randomUUID();
-    const newSandboxId = vmIdForThread(input.orgId, input.userId, newThreadId);
+    const newSandboxId = await this.resolveSandboxIdForNewThread(
+      input.orgId,
+      input.userId,
+      newThreadId,
+    );
     const now = Date.now();
 
     if (isCrossUser) {
@@ -3646,7 +3723,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
       throw new Error(`Source thread ${input.sourceThreadId} was not found.`);
     }
     const sourceSandboxId = sourceRow.sandbox_id;
-    const forkSnapshot = await sandboxVmStub(this.env, sourceSandboxId).snapshotForFork(
+    const forkSnapshot = await threadComputeStub(this.env, sourceSandboxId).snapshotForFork(
       this.forkSnapshotValid.has(sourceSandboxId),
     );
     const projectId = sourceRow.project_id;
@@ -3719,7 +3796,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
     brokerOrigin: string,
     brokerToken: string,
   ): Promise<void> {
-    const shellRes = await sandboxVmStub(this.env, sandboxId).fetch(
+    const shellRes = await threadComputeStub(this.env, sandboxId).fetch(
       new Request("https://sandbox.internal/api/orchestration/shell", {
         headers: {
           "x-dockyard-org-id": orgId,
@@ -3776,7 +3853,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
     }
     this.forkSnapshotValid.delete(sandboxId);
     this.ctx.waitUntil(
-      sandboxVmStub(this.env, sandboxId)
+      threadComputeStub(this.env, sandboxId)
         .destroyAndPurge()
         .catch(() => {}),
     );
@@ -4066,7 +4143,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
     ) {
       this.forkSnapshotValid.delete(targetSandboxId);
       this.ctx.waitUntil(
-        sandboxVmStub(this.env, targetSandboxId)
+        threadComputeStub(this.env, targetSandboxId)
           .invalidateForkSnapshot()
           .catch(() => {}),
       );
@@ -4077,7 +4154,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
       threadId: input.targetThreadId,
       repoFullName: null,
     });
-    const res = await sandboxVmStub(this.env, targetSandboxId).internalDaemonFetch({
+    const res = await threadComputeStub(this.env, targetSandboxId).internalDaemonFetch({
       launchCtx: {
         orgId: input.orgId,
         userId: input.userId,
@@ -4108,14 +4185,16 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
 
   // ── Cached ServerConfig Bootstrap ─────────────────────────────────────────
 
-  private buildFallbackServerConfig(meta: HubMetaRow): Record<string, unknown> {
+  private async buildFallbackServerConfig(meta: HubMetaRow): Promise<Record<string, unknown>> {
     const appName = this.env.APP_DISPLAY_NAME ?? "dockyard 7";
-    return buildEdgeFallbackServerConfig({
+    const base = buildEdgeFallbackServerConfig({
       environmentId: meta.environment_id,
       label: appName,
       cachedSettingsJson: meta.cached_settings_json,
       keybindingsJson: meta.keybindings_json,
     });
+    const piProvider = await buildDurablePiServerProvider({});
+    return mergeDurablePiProviderIntoServerConfig(base, piProvider);
   }
 
   private async fetchAndCacheServerConfig(
@@ -4124,17 +4203,79 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
     refreshPayload?: Record<string, unknown> | null,
   ): Promise<Record<string, unknown>> {
     const meta = this.readMeta();
+    const orgBackend = await resolveOrgSandboxBackend(this.env, ctx.orgId).catch(() => null);
+    const configVersionKey = `${OPENCODE_CATALOG_VERSION}:pi-deepseek-v4.1-flash:${orgBackend?.backend ?? "vm"}`;
+
+    if (orgBackend?.backend === "durable-pi") {
+      if (
+        !refreshProviders &&
+        meta.cached_server_config_json &&
+        meta.cached_server_config_version === configVersionKey
+      ) {
+        try {
+          const cached = JSON.parse(meta.cached_server_config_json) as Record<string, unknown>;
+          if (meta.cached_settings_json) {
+            try {
+              cached.settings = ensureDurablePiEnabledInSettingsRecord(
+                JSON.parse(meta.cached_settings_json),
+              );
+            } catch {}
+          } else if (cached.settings !== undefined) {
+            cached.settings = ensureDurablePiEnabledInSettingsRecord(cached.settings);
+          }
+          if (meta.keybindings_json) {
+            try {
+              const rawRules = JSON.parse(meta.keybindings_json) as ReadonlyArray<KeybindingRule>;
+              if (Array.isArray(rawRules)) {
+                cached.keybindings = mergeWithDefaultKeybindings(
+                  compileResolvedKeybindingsConfig(rawRules),
+                );
+              }
+            } catch {}
+          }
+          const piProvider = await buildDurablePiServerProvider({});
+          return mergeDurablePiProviderIntoServerConfig(cached, piProvider);
+        } catch {
+          // fall through to rebuild at the edge
+        }
+      }
+      const connectedCredentials = await orgMemberStub(this.env, ctx.orgId, ctx.userId)
+        .listProviderStatuses(ctx.userId)
+        .catch(() => []);
+      const config = await buildDurablePiServerConfig({
+        environmentId: meta.environment_id,
+        label: this.env.APP_DISPLAY_NAME ?? "dockyard 7",
+        connectedCredentials,
+        cachedSettingsJson: meta.cached_settings_json,
+        keybindingsJson: meta.keybindings_json,
+      });
+      this.ctx.storage.sql.exec(
+        `UPDATE hub_meta SET cached_server_config_json = ?, cached_server_config_version = ?, updated_at = ? WHERE id = 'primary'`,
+        JSON.stringify(config),
+        configVersionKey,
+        Date.now(),
+      );
+      if (refreshProviders) {
+        this.broadcastConfigSnapshot(config);
+      }
+      return config;
+    }
+
     if (
       !refreshProviders &&
       meta.cached_server_config_json &&
-      meta.cached_server_config_version === OPENCODE_CATALOG_VERSION
+      meta.cached_server_config_version === configVersionKey
     ) {
       try {
         const cached = JSON.parse(meta.cached_server_config_json) as Record<string, unknown>;
         if (meta.cached_settings_json) {
           try {
-            cached.settings = JSON.parse(meta.cached_settings_json);
+            cached.settings = ensureDurablePiEnabledInSettingsRecord(
+              JSON.parse(meta.cached_settings_json),
+            );
           } catch {}
+        } else if (cached.settings !== undefined) {
+          cached.settings = ensureDurablePiEnabledInSettingsRecord(cached.settings);
         }
         if (meta.keybindings_json) {
           try {
@@ -4146,7 +4287,8 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
             }
           } catch {}
         }
-        return cached;
+        const piProvider = await buildDurablePiServerProvider({});
+        return mergeDurablePiProviderIntoServerConfig(cached, piProvider);
       } catch {
         // fall through to re-fetch
       }
@@ -4157,10 +4299,11 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
         return this.configBootstrapPromise as Promise<Record<string, unknown>>;
       }
       const probe = (async () => {
-        // Prefer an already-open healthy thread sandbox; otherwise use a short-lived probe sandbox.
+        // Prefer an already-open healthy VM thread sandbox (skip Durable Pi DOs which only know Pi);
+        // otherwise use a short-lived probe sandbox.
         let existingSandboxId: string | null = null;
         for (const [sid, conn] of this.upstreams) {
-          if (!conn.closed && conn.ws.readyState === 1) {
+          if (!isDurablePiSandboxId(sid) && !conn.closed && conn.ws.readyState === 1) {
             existingSandboxId = sid;
             break;
           }
@@ -4234,7 +4377,9 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
             refreshPayload?.reloadSecrets !== true
           ) {
             try {
-              return JSON.parse(meta.cached_server_config_json) as Record<string, unknown>;
+              const parsed = JSON.parse(meta.cached_server_config_json) as Record<string, unknown>;
+              const piProvider = await buildDurablePiServerProvider({});
+              return mergeDurablePiProviderIntoServerConfig(parsed, piProvider);
             } catch {
               // fall through to probe sandbox retry
             }
@@ -4270,10 +4415,12 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
             throw err;
           });
         }
+        const piProvider = await buildDurablePiServerProvider({});
+        config = mergeDurablePiProviderIntoServerConfig(config, piProvider);
         this.ctx.storage.sql.exec(
           `UPDATE hub_meta SET cached_server_config_json = ?, cached_server_config_version = ?, updated_at = ? WHERE id = 'primary'`,
           JSON.stringify(config),
-          OPENCODE_CATALOG_VERSION,
+          configVersionKey,
           Date.now(),
         );
         this.broadcastConfigSnapshot(config);
@@ -4313,7 +4460,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
           error: err instanceof Error ? err.message : String(err),
         });
       });
-      return this.buildFallbackServerConfig(meta);
+      return await this.buildFallbackServerConfig(meta);
     } catch (err) {
       emitLog("warn", "dockyard.hub.config_probe_fallback", {
         orgId: ctx.orgId,
@@ -4322,12 +4469,14 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
       });
       if (meta.cached_server_config_json) {
         try {
-          return JSON.parse(meta.cached_server_config_json) as Record<string, unknown>;
+          const parsed = JSON.parse(meta.cached_server_config_json) as Record<string, unknown>;
+          const piProvider = await buildDurablePiServerProvider({});
+          return mergeDurablePiProviderIntoServerConfig(parsed, piProvider);
         } catch {
           // fall through to edge fallback
         }
       }
-      return this.buildFallbackServerConfig(meta);
+      return await this.buildFallbackServerConfig(meta);
     }
   }
 
@@ -4432,7 +4581,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
         threadId,
         repoFullName: project?.repoFullName ?? null,
       });
-      await sandboxVmStub(this.env, sandboxId).prepareThreadSandbox({
+      await threadComputeStub(this.env, sandboxId).prepareThreadSandbox({
         orgId: client.orgId,
         userId: client.userId,
         threadId,
@@ -4559,7 +4708,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
   ): Promise<UpstreamConnection> {
     const openStartedAt = performance.now();
     const envId = this.readMeta().environment_id;
-    const stub = sandboxVmStub(this.env, sandboxId);
+    const stub = threadComputeStub(this.env, sandboxId);
     const wsRes = await stub.fetch(
       new Request("https://sandbox.internal/ws?orchestrationProtocol=2&frameParts=1", {
         headers: {
@@ -5220,7 +5369,9 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
       ) {
         try {
           const cached = JSON.parse(meta.cached_server_config_json) as Record<string, unknown>;
-          sendRpcSuccess(client, id, { providers: cached.providers ?? [] });
+          const piProvider = await buildDurablePiServerProvider({});
+          const merged = mergeDurablePiProviderIntoServerConfig(cached, piProvider);
+          sendRpcSuccess(client, id, { providers: merged.providers ?? [] });
           return;
         } catch {
           // fall through to live probe
@@ -5236,7 +5387,11 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
       const meta = this.readMeta();
       if (meta.cached_settings_json) {
         try {
-          sendRpcSuccess(client, id, JSON.parse(meta.cached_settings_json));
+          sendRpcSuccess(
+            client,
+            id,
+            ensureDurablePiEnabledInSettingsRecord(JSON.parse(meta.cached_settings_json)),
+          );
           return;
         } catch {
           // fall through
@@ -5285,7 +5440,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
       }
       const baseSettings = {
         ...DEFAULT_SERVER_SETTINGS,
-        ...currentRaw,
+        ...ensureDurablePiEnabledInSettingsRecord(currentRaw),
       } as ServerSettings;
       let updatedSettings = applyServerSettingsPatch(baseSettings, patch);
       if (providerMutation) {
@@ -6498,12 +6653,15 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
       const activeProject = activeRow?.project_id
         ? await orgStub(this.env, client.orgId).getProject(activeRow.project_id)
         : null;
+      const isActiveDurablePi = Boolean(activeRow && isDurablePiSandboxId(activeRow.sandbox_id));
       const matchesActiveThreadWorkspace = Boolean(
         activeRow &&
         probeCwd &&
-        activeProject?.workspaceRoot &&
-        (probeCwd === activeProject.workspaceRoot ||
-          probeCwd.startsWith(`${activeProject.workspaceRoot}/`)),
+        ((activeProject?.workspaceRoot &&
+          (probeCwd === activeProject.workspaceRoot ||
+            probeCwd.startsWith(`${activeProject.workspaceRoot}/`))) ||
+          (isActiveDurablePi &&
+            (probeCwd === "/workspace/scratch" || probeCwd.startsWith("/workspace/scratch/")))),
       );
       const activeUpstreamOpen = Boolean(
         activeRow &&
@@ -6512,6 +6670,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
         this.upstreams.get(activeRow.sandbox_id)!.ws.readyState === 1,
       );
       const skipWakeForVcsRefresh =
+        !isActiveDurablePi &&
         (tag === WS_METHODS.vcsRefreshBranch || tag === WS_METHODS.vcsRefreshStatus) &&
         !probeCwdThreadId &&
         (!matchesActiveThreadWorkspace || !activeUpstreamOpen);
@@ -6594,10 +6753,19 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
       sendRpcFailure(client, id, `Thread '${target.threadId}' was not found.`);
       return;
     }
-    const sandboxId =
+    const payloadModelSelection =
+      payload && typeof payload === "object" && "modelSelection" in payload
+        ? (payload as Record<string, unknown>).modelSelection
+        : undefined;
+    let sandboxId =
       existingRow?.sandbox_id ??
       target.coLocateSandboxId ??
-      vmIdForThread(client.orgId, client.userId, target.threadId);
+      (await this.resolveSandboxIdForNewThread(
+        client.orgId,
+        client.userId,
+        target.threadId,
+        payloadModelSelection,
+      ));
 
     if (target.isThreadCreate) {
       if (!target.coLocateSandboxId) {
@@ -6605,6 +6773,29 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
         client.activeProjectId = target.projectId;
       }
       const now = Date.now();
+      // If a draft thread was prewarmed on a VM sandbox before the user picked Pi (Durable) (or vice versa),
+      // swap it cleanly to the matching compute DO and release the unused prewarmed sandbox.
+      if (existingRow?.prewarmed_only === 1 && !target.coLocateSandboxId) {
+        const desiredSandboxId = await this.resolveSandboxIdForNewThread(
+          client.orgId,
+          client.userId,
+          target.threadId,
+          payloadModelSelection,
+        );
+        if (
+          isDurablePiSandboxId(desiredSandboxId) !== isDurablePiSandboxId(existingRow.sandbox_id)
+        ) {
+          const oldSandboxId = existingRow.sandbox_id;
+          sandboxId = desiredSandboxId;
+          this.ctx.storage.sql.exec(
+            `UPDATE thread_registry SET sandbox_id = ?, prewarmed_only = 0, updated_at = ? WHERE thread_id = ?`,
+            sandboxId,
+            now,
+            target.threadId,
+          );
+          this.purgeSandboxIfUnused(oldSandboxId);
+        }
+      }
       let forkSnapshot: {
         readonly snapshotId: string;
         readonly snapshotImage: string;
@@ -6620,7 +6811,9 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
           return;
         }
         const allowCached = this.forkSnapshotValid.has(sourceSandboxId);
-        forkSnapshot = await sandboxVmStub(this.env, sourceSandboxId).snapshotForFork(allowCached);
+        forkSnapshot = await threadComputeStub(this.env, sourceSandboxId).snapshotForFork(
+          allowCached,
+        );
       }
 
       if (!existingRow) {
@@ -6642,7 +6835,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
           now,
           target.threadId,
         );
-        await sandboxVmStub(this.env, sandboxId)
+        await threadComputeStub(this.env, sandboxId)
           .claimForThread()
           .catch(() => {});
       }
@@ -6697,7 +6890,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
     ) {
       if (this.forkSnapshotValid.delete(sandboxId)) {
         this.ctx.waitUntil(
-          sandboxVmStub(this.env, sandboxId)
+          threadComputeStub(this.env, sandboxId)
             .invalidateForkSnapshot()
             .catch(() => {}),
         );

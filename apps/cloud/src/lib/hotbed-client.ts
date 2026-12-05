@@ -255,7 +255,33 @@ export function isNotFoundError(err: unknown): boolean {
   return err instanceof HotbedApiError && (err.code === "not_found" || err.status === 404);
 }
 
+const TRANSIENT_RPC_STATUSES = new Set([429, 502, 503, 504]);
+const TRANSIENT_RPC_RE =
+  /controller restarted|durable object reset|temporarily unavailable|connection reset|econnreset|etimedout|upstream connect error/i;
+
+export function isTransientHotbedRpcError(
+  err: unknown,
+  mode: "all" | "transient-http" = "all",
+): boolean {
+  if (err instanceof HotbedApiError) {
+    if (TRANSIENT_RPC_STATUSES.has(err.status) || err.code === "unavailable") {
+      return true;
+    }
+    return TRANSIENT_RPC_RE.test(err.message);
+  }
+  if (mode === "transient-http") {
+    return false;
+  }
+  if (err instanceof Error) {
+    if (err.name === "AbortError" || err.name === "TimeoutError") return false;
+    return err instanceof TypeError || TRANSIENT_RPC_RE.test(err.message);
+  }
+  return false;
+}
+
 export type FetchLike = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
+
+const RPC_RETRY_DELAYS_MS = [250, 750] as const;
 
 export class HotbedClient {
   readonly config: HotbedConfig;
@@ -269,49 +295,77 @@ export class HotbedClient {
   private async rpc<TResp>(
     procedure: string,
     payload: Record<string, unknown>,
-    options?: { readonly timeoutMs?: number },
+    options?: {
+      readonly timeoutMs?: number;
+      readonly retry?: "all" | "transient-http" | "none";
+    },
   ): Promise<TResp> {
     const url = `${this.config.baseUrl}${procedure}`;
-    const abort = options?.timeoutMs ? new AbortController() : null;
-    const timer =
-      abort && options?.timeoutMs
-        ? setTimeout(
-            () => abort.abort(new Error(`Hotbed ${procedure} timed out`)),
-            options.timeoutMs,
-          )
-        : null;
-    try {
-      const res = await this.fetchImpl(url, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "Connect-Protocol-Version": "1",
-          Authorization: `Bearer ${this.config.token}`,
-          "X-Hotbed-Host": "dockyard7",
-        },
-        body: JSON.stringify(payload),
-        ...(abort ? { signal: abort.signal } : {}),
-      });
-      const text = await res.text();
-      if (!res.ok) {
-        let code = "";
-        let message = text.trim() || `HTTP ${res.status}`;
-        try {
-          const parsed = JSON.parse(text) as { code?: string; message?: string };
-          if (typeof parsed.code === "string") code = parsed.code;
-          if (typeof parsed.message === "string" && parsed.message) message = parsed.message;
-        } catch {
-          // keep raw error body
+    const bodyText = JSON.stringify(payload);
+    const retryMode = options?.retry ?? "all";
+    const maxAttempts = retryMode === "none" ? 1 : RPC_RETRY_DELAYS_MS.length + 1;
+    const overallDeadline = options?.timeoutMs ? Date.now() + options.timeoutMs : null;
+
+    let lastErr: unknown = null;
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      const remainingMs = overallDeadline ? overallDeadline - Date.now() : null;
+      if (remainingMs !== null && remainingMs <= 0) {
+        throw lastErr ?? new Error(`Hotbed ${procedure} timed out`);
+      }
+      const abort = remainingMs !== null ? new AbortController() : null;
+      const timer =
+        abort && remainingMs !== null
+          ? setTimeout(() => abort.abort(new Error(`Hotbed ${procedure} timed out`)), remainingMs)
+          : null;
+      try {
+        const res = await this.fetchImpl(url, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "Connect-Protocol-Version": "1",
+            Authorization: `Bearer ${this.config.token}`,
+            "X-Hotbed-Host": "dockyard7",
+          },
+          body: bodyText,
+          ...(abort ? { signal: abort.signal } : {}),
+        });
+        const text = await res.text();
+        if (!res.ok) {
+          let code = "";
+          let message = text.trim() || `HTTP ${res.status}`;
+          try {
+            const parsed = JSON.parse(text) as { code?: string; message?: string };
+            if (typeof parsed.code === "string") code = parsed.code;
+            if (typeof parsed.message === "string" && parsed.message) message = parsed.message;
+          } catch {
+            // keep raw error body
+          }
+          throw new HotbedApiError(procedure, res.status, code, message);
         }
-        throw new HotbedApiError(procedure, res.status, code, message);
+        if (!text.trim()) {
+          return {} as TResp;
+        }
+        return JSON.parse(text) as TResp;
+      } catch (err) {
+        lastErr = err;
+        const canRetry =
+          retryMode !== "none" &&
+          attempt + 1 < maxAttempts &&
+          !abort?.signal.aborted &&
+          isTransientHotbedRpcError(err, retryMode);
+        if (!canRetry) {
+          throw err;
+        }
+        const delayMs = RPC_RETRY_DELAYS_MS[attempt] ?? 750;
+        if (overallDeadline && Date.now() + delayMs >= overallDeadline) {
+          throw err;
+        }
+        await new Promise((r) => setTimeout(r, delayMs));
+      } finally {
+        if (timer) clearTimeout(timer);
       }
-      if (!text.trim()) {
-        return {} as TResp;
-      }
-      return JSON.parse(text) as TResp;
-    } finally {
-      if (timer) clearTimeout(timer);
     }
+    throw lastErr ?? new Error(`Hotbed ${procedure} failed`);
   }
 
   async ensureProject(name = this.config.project): Promise<void> {
@@ -470,7 +524,7 @@ export class HotbedClient {
         ...(input.fromSnapshot ? { fromSnapshot: input.fromSnapshot } : {}),
         placement,
       },
-      { timeoutMs: 120_000 },
+      { timeoutMs: 120_000, retry: "transient-http" },
     );
 
     const deadline = Date.now() + (input.waitReadyTimeoutMs ?? WORKSPACE_READY_TIMEOUT_MS);
@@ -529,18 +583,22 @@ export class HotbedClient {
     const args = input.cwd
       ? ["/bin/bash", "-c", 'cd "$1" && shift && exec "$@"', "_", input.cwd, ...input.args]
       : [...input.args];
-    return this.rpc<HotbedCommand>("/hotbed.v1.WorkspaceService/RunCommand", {
-      workspaceId: input.workspaceId,
-      args,
-      env: formatEnvList(input.env),
-      kind: input.kind ?? (input.port ? "server" : "shell"),
-      ...(input.port ? { port: input.port } : {}),
-      ...(input.description ? { description: input.description } : {}),
-      tty: input.tty ?? "TTY_MODE_OFF",
-      noCapture: true,
-      ...(this.config.vmCpus ? { vmCpus: this.config.vmCpus } : {}),
-      ...(this.config.vmMemoryBytes ? { vmMemoryBytes: String(this.config.vmMemoryBytes) } : {}),
-    });
+    return this.rpc<HotbedCommand>(
+      "/hotbed.v1.WorkspaceService/RunCommand",
+      {
+        workspaceId: input.workspaceId,
+        args,
+        env: formatEnvList(input.env),
+        kind: input.kind ?? (input.port ? "server" : "shell"),
+        ...(input.port ? { port: input.port } : {}),
+        ...(input.description ? { description: input.description } : {}),
+        tty: input.tty ?? "TTY_MODE_OFF",
+        noCapture: true,
+        ...(this.config.vmCpus ? { vmCpus: this.config.vmCpus } : {}),
+        ...(this.config.vmMemoryBytes ? { vmMemoryBytes: String(this.config.vmMemoryBytes) } : {}),
+      },
+      { retry: "transient-http" },
+    );
   }
 
   async stopCommand(id: string): Promise<void> {
@@ -768,7 +826,12 @@ export class HotbedClient {
     }
   }
 
-  async fetchProxy(workspaceId: string, port: number, request: Request): Promise<Response> {
+  async fetchProxy(
+    workspaceId: string,
+    port: number,
+    request: Request,
+    signal?: AbortSignal | null,
+  ): Promise<Response> {
     const srcUrl = new URL(request.url);
     const proxyPath = `/proxy/${encodeURIComponent(workspaceId)}/${port}${srcUrl.pathname}${srcUrl.search}`;
     const targetUrl = `${this.config.baseUrl}${proxyPath}`;
@@ -777,6 +840,7 @@ export class HotbedClient {
     const isWs = headers.get("upgrade")?.toLowerCase() === "websocket";
     const hasBody =
       !isWs && request.method !== "GET" && request.method !== "HEAD" && request.body !== null;
+    const effectiveSignal = signal ?? request.signal ?? undefined;
 
     return this.fetchImpl(
       new Request(targetUrl, {
@@ -784,6 +848,7 @@ export class HotbedClient {
         headers,
         ...(hasBody ? { body: request.body } : {}),
       }),
+      effectiveSignal ? { signal: effectiveSignal } : undefined,
     );
   }
 }

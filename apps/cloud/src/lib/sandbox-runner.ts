@@ -2,10 +2,12 @@ import {
   type SandboxPersistenceStatus,
   type SandboxPersistResult,
 } from "../durable-objects/sandbox-vm-do.ts";
-import { sandboxVmStub, type AppEnv } from "../env.ts";
+import { sandboxVmStub, threadComputeStub, type AppEnv } from "../env.ts";
 
 export {
   hubIdForUserOrg,
+  isDurablePiSandboxId,
+  vmIdForDurablePiThread,
   vmIdForProviderProbe,
   vmIdForRepoBase,
   vmIdForThread,
@@ -17,7 +19,7 @@ export async function persistSandboxState(
   sandboxId: string,
   workspaceDir?: string,
 ): Promise<SandboxPersistResult> {
-  return sandboxVmStub(env, sandboxId).persistState({
+  return threadComputeStub(env, sandboxId).persistState({
     ...(workspaceDir ? { workspaceDir } : {}),
     takeSnapshot: true,
   });
@@ -27,7 +29,7 @@ export async function getSandboxPersistenceStatus(
   env: AppEnv,
   sandboxId: string,
 ): Promise<SandboxPersistenceStatus> {
-  return sandboxVmStub(env, sandboxId).getPersistenceStatus();
+  return threadComputeStub(env, sandboxId).getPersistenceStatus();
 }
 
 export async function forceSnapshotAndDestroySandbox(
@@ -35,17 +37,17 @@ export async function forceSnapshotAndDestroySandbox(
   sandboxId: string,
   workspaceDir?: string,
 ): Promise<SandboxPersistResult> {
-  return sandboxVmStub(env, sandboxId).forceSnapshotAndDestroy(
+  return threadComputeStub(env, sandboxId).forceSnapshotAndDestroy(
     workspaceDir ? { workspaceDir } : undefined,
   );
 }
 
 export async function forceDestroySandboxOnly(env: AppEnv, sandboxId: string): Promise<void> {
-  await sandboxVmStub(env, sandboxId).forceDestroyOnly();
+  await threadComputeStub(env, sandboxId).forceDestroyOnly();
 }
 
 export async function clearSandboxSnapshotOnly(env: AppEnv, sandboxId: string): Promise<void> {
-  await sandboxVmStub(env, sandboxId).clearSnapshotOnly();
+  await threadComputeStub(env, sandboxId).clearSnapshotOnly();
 }
 
 export async function runSandboxExec(
@@ -53,12 +55,14 @@ export async function runSandboxExec(
   sandboxId: string,
   argv: readonly [string, ...string[]],
   options?: {
+    readonly orgId?: string;
     readonly cwd?: string;
     readonly env?: Record<string, string>;
     readonly timeout?: number;
   },
 ): Promise<{ readonly stdout: string; readonly stderr: string; readonly exitCode: number }> {
-  return sandboxVmStub(env, sandboxId).execOutput(argv, {
+  return threadComputeStub(env, sandboxId).execOutput(argv, {
+    ...(options?.orgId ? { orgId: options.orgId } : {}),
     ...(options?.cwd ? { cwd: options.cwd } : {}),
     ...(options?.env ? { env: options.env } : {}),
     ...(options?.timeout ? { timeoutMs: options.timeout } : {}),
@@ -167,12 +171,12 @@ export async function startAntigravityOAuthInSandbox(params: {
   const loginDir = `/tmp/${stateId}`;
   const helperPath = "/tmp/dockyard7-agy-login.cjs";
 
-  await vm.writeFile(helperPath, ANTIGRAVITY_LOGIN_HELPER_JS);
-  await vm.mkdir(loginDir);
+  await vm.writeFile(helperPath, ANTIGRAVITY_LOGIN_HELPER_JS, { orgId: params.orgId });
+  await vm.mkdir(loginDir, { orgId: params.orgId });
 
   await vm.execOutput(
     ["/bin/bash", "-lc", `nohup node "${helperPath}" "${loginDir}" >/dev/null 2>&1 &`],
-    { timeoutMs: 15_000, markDirty: false },
+    { orgId: params.orgId, timeoutMs: 15_000, markDirty: false },
   );
 
   const deadline = Date.now() + 45_000;
@@ -185,7 +189,7 @@ export async function startAntigravityOAuthInSandbox(params: {
         "-lc",
         `if [ -f "${loginDir}/url.txt" ]; then cat "${loginDir}/url.txt"; elif [ -f "${loginDir}/done.json" ]; then echo "DONE:$(cat "${loginDir}/done.json")"; fi`,
       ],
-      { timeout: 10_000 },
+      { orgId: params.orgId, timeout: 10_000 },
     );
     const out = check.stdout.trim();
     if (out.startsWith("https://accounts.google.com/")) {
@@ -214,7 +218,7 @@ export async function completeAntigravityOAuthInSandbox(params: {
   const vm = sandboxVmStub(params.env, sandboxId);
   const loginDir = `/tmp/${params.stateId}`;
 
-  await vm.writeFile(`${loginDir}/code.txt`, `${params.code.trim()}\n`);
+  await vm.writeFile(`${loginDir}/code.txt`, `${params.code.trim()}\n`, { orgId: params.orgId });
 
   const deadline = Date.now() + 30_000;
   try {
@@ -227,7 +231,7 @@ export async function completeAntigravityOAuthInSandbox(params: {
           "-lc",
           `if [ -f "${loginDir}/done.json" ]; then cat "${loginDir}/done.json"; fi`,
         ],
-        { timeout: 10_000 },
+        { orgId: params.orgId, timeout: 10_000 },
       );
       const out = check.stdout.trim();
       if (out) {
@@ -240,7 +244,7 @@ export async function completeAntigravityOAuthInSandbox(params: {
           params.env,
           sandboxId,
           ["cat", `${loginDir}/antigravity-acp/${tokenFile}`],
-          { timeout: 10_000 },
+          { orgId: params.orgId, timeout: 10_000 },
         );
         const tokenJson = tokenRes.stdout.trim();
         if (!tokenJson) {
@@ -261,6 +265,8 @@ export async function completeAntigravityOAuthInSandbox(params: {
     }
     throw new Error("Timed out verifying Google sign-in code with Antigravity.");
   } finally {
-    await vm.execOutput(["rm", "-rf", loginDir], { markDirty: false }).catch(() => {});
+    await vm
+      .execOutput(["rm", "-rf", loginDir], { orgId: params.orgId, markDirty: false })
+      .catch(() => {});
   }
 }

@@ -1,9 +1,82 @@
-import { orgStub, resolveSandboxBackendKind, type AppEnv } from "../env.ts";
+import { orgStub, type AppEnv } from "../env.ts";
 import { normalizeRepoFullName } from "./github.ts";
 import { HotbedClient, parseGitHubRepoFromHotbed, resolveHotbedConfig } from "./hotbed-client.ts";
+import { resolveOrgSandboxBackend } from "./org-sandbox-config.ts";
 
 const SYNC_TTL_MS = 60_000;
+const SYSTEM_HOTBED_REPOS_CACHE_TTL_MS = 5 * 60_000;
+const HOTBED_LEAK_PRUNE_KEY = "hotbed_leak_pruned_v1";
+// Commit 8d05427af9 (per-org Hotbed isolation) deployed ~2026-12-04T20:25Z; orgs created earlier
+// had the global Hotbed project catalog imported into their OrgDO.
+export const HOTBED_ISOLATION_CUTOFF_MS = Date.parse("2026-12-04T21:00:00Z");
+
 const lastSyncByOrg = new Map<string, number>();
+const prunedOrgsInMemory = new Set<string>();
+let cachedSystemHotbedRepos: {
+  readonly repos: ReadonlyArray<string>;
+  readonly expiresAt: number;
+} | null = null;
+
+async function listSystemHotbedRepoFullNames(env: AppEnv): Promise<ReadonlyArray<string> | null> {
+  if (!env.HOTBED_URL?.trim() || !env.HOTBED_TOKEN?.trim()) return null;
+  const now = Date.now();
+  if (cachedSystemHotbedRepos && cachedSystemHotbedRepos.expiresAt > now) {
+    return cachedSystemHotbedRepos.repos;
+  }
+  try {
+    const hotbed = new HotbedClient(resolveHotbedConfig(env));
+    const [hotbedProjects, hotbedRepos] = await Promise.all([
+      hotbed.listProjects(),
+      hotbed.listRepos(),
+    ]);
+    const repos = new Set<string>();
+    for (const hp of hotbedProjects) {
+      for (const r of hp.repos ?? []) {
+        const gh = parseGitHubRepoFromHotbed(r);
+        const normalized = gh ? normalizeRepoFullName(gh) : null;
+        if (normalized) repos.add(normalized);
+      }
+    }
+    for (const r of hotbedRepos) {
+      const gh = parseGitHubRepoFromHotbed(r.url);
+      const normalized = gh ? normalizeRepoFullName(gh) : null;
+      if (normalized) repos.add(normalized);
+    }
+    const list = [...repos];
+    cachedSystemHotbedRepos = { repos: list, expiresAt: now + SYSTEM_HOTBED_REPOS_CACHE_TTL_MS };
+    return list;
+  } catch {
+    return null;
+  }
+}
+
+async function pruneLeakedHotbedProjectsIfNeeded(env: AppEnv, orgId: string): Promise<void> {
+  if (prunedOrgsInMemory.has(orgId)) return;
+  if (!env.HOTBED_URL?.trim() || !env.HOTBED_TOKEN?.trim()) {
+    prunedOrgsInMemory.add(orgId);
+    return;
+  }
+  try {
+    const org = orgStub(env, orgId);
+    if (await org.hasCompletedMaintenance(HOTBED_LEAK_PRUNE_KEY)) {
+      prunedOrgsInMemory.add(orgId);
+      return;
+    }
+    const systemRepos = await listSystemHotbedRepoFullNames(env);
+    if (!systemRepos) return;
+    await org.pruneLeakedSystemHotbedProjects({
+      repoFullNames: systemRepos,
+      createdBeforeMs: HOTBED_ISOLATION_CUTOFF_MS,
+      maintenanceKey: HOTBED_LEAK_PRUNE_KEY,
+    });
+    prunedOrgsInMemory.add(orgId);
+  } catch (err) {
+    console.warn(
+      "[dockyard/hotbed-sync] Leaked project prune warning:",
+      err instanceof Error ? err.message : String(err),
+    );
+  }
+}
 
 /**
  * Two-way project sync between Dockyard 7 (`OrgDO`) and Hotbed (`ClusterService`):
@@ -13,10 +86,15 @@ const lastSyncByOrg = new Map<string, number>();
 export async function syncHotbedProjectsForOrg(
   env: AppEnv,
   orgId: string,
-  options?: { readonly force?: boolean },
+  options?: { readonly force?: boolean; readonly orgSlug?: string | null },
 ): Promise<void> {
-  if (resolveSandboxBackendKind(env) !== "hotbed") return;
-  if (!env.HOTBED_URL?.trim() || !env.HOTBED_TOKEN?.trim()) return;
+  const resolved = await resolveOrgSandboxBackend(env, orgId, options?.orgSlug);
+  if (resolved.backend !== "hotbed" || !resolved.syncHotbedProjects || !resolved.hotbedConfig) {
+    if (resolved.backend !== "hotbed") {
+      await pruneLeakedHotbedProjectsIfNeeded(env, orgId);
+    }
+    return;
+  }
 
   const now = Date.now();
   if (!options?.force) {
@@ -26,7 +104,7 @@ export async function syncHotbedProjectsForOrg(
   lastSyncByOrg.set(orgId, now);
 
   try {
-    const hotbed = new HotbedClient(resolveHotbedConfig(env));
+    const hotbed = new HotbedClient(resolved.hotbedConfig);
     const org = orgStub(env, orgId);
     const [hotbedProjects, hotbedRepos, orgProjects] = await Promise.all([
       hotbed.listProjects(),
@@ -103,14 +181,16 @@ export async function syncHotbedProjectsForOrg(
 export async function syncSingleRepoToHotbed(
   env: AppEnv,
   input: {
+    readonly orgId: string;
+    readonly orgSlug?: string | null;
     readonly repoFullName: string;
     readonly defaultBranch?: string | null;
     readonly title?: string | null;
   },
 ): Promise<void> {
-  if (resolveSandboxBackendKind(env) !== "hotbed") return;
-  if (!env.HOTBED_URL?.trim() || !env.HOTBED_TOKEN?.trim()) return;
-  const hotbed = new HotbedClient(resolveHotbedConfig(env));
+  const resolved = await resolveOrgSandboxBackend(env, input.orgId, input.orgSlug);
+  if (resolved.backend !== "hotbed" || !resolved.hotbedConfig) return;
+  const hotbed = new HotbedClient(resolved.hotbedConfig);
   await hotbed.ensureRepoProject({
     repoFullName: input.repoFullName,
     defaultBranch: input.defaultBranch ?? null,

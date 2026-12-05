@@ -7,6 +7,7 @@ import {
   isHotbedProxyUnavailableStatus,
   isHotbedWorkspaceLive,
   isHotbedWorkspaceUnavailableError,
+  isTransientHotbedRpcError,
   parseGitHubRepoFromHotbed,
   parseHotbedSessionProjectMismatch,
   parseHotbedSnapshotKey,
@@ -569,5 +570,58 @@ describe("Sandbox backend config and Hotbed client", () => {
       client.createWorkspace({ sessionId: "dy7-stuck", waitReadyTimeoutMs: 1 }),
     ).rejects.toThrow(/base parked/);
     expect(released).toEqual(["ws-stuck"]);
+  });
+
+  it("retries transient Hotbed controller resets and forwards AbortSignal in fetchProxy", async () => {
+    let attempts = 0;
+    let proxySignal: AbortSignal | undefined;
+    const mockFetch: FetchLike = async (input, init) => {
+      const req = input instanceof Request ? input : new Request(input, init);
+      const path = new URL(req.url).pathname;
+      if (path === "/hotbed.v1.WorkspaceService/GetWorkspace") {
+        attempts++;
+        if (attempts < 3) {
+          return jsonResponse(
+            { code: "unavailable", message: "controller restarted: Durable Object reset" },
+            503,
+          );
+        }
+        return jsonResponse({ id: "ws-retry", state: "WORKSPACE_STATE_IDLE" });
+      }
+      if (path === "/hotbed.v1.ClusterService/ListProjects") {
+        return jsonResponse({ code: "permission_denied", message: "forbidden" }, 403);
+      }
+      if (path.startsWith("/proxy/")) {
+        proxySignal = init?.signal ?? undefined;
+        return jsonResponse({ ok: true });
+      }
+      return jsonResponse({}, 404);
+    };
+
+    const client = new HotbedClient(
+      { baseUrl: "https://hotbed.test", token: "hbu_tok", project: "dockyard7" },
+      mockFetch,
+    );
+
+    const ws = await client.getWorkspace("ws-retry");
+    expect(ws?.id).toBe("ws-retry");
+    expect(attempts).toBe(3);
+
+    await expect(client.listProjects()).rejects.toThrow(/forbidden/);
+    expect(isTransientHotbedRpcError(new HotbedApiError("/p", 503, "unavailable", "reset"))).toBe(
+      true,
+    );
+    expect(
+      isTransientHotbedRpcError(new HotbedApiError("/p", 403, "permission_denied", "no")),
+    ).toBe(false);
+
+    const controller = new AbortController();
+    await client.fetchProxy(
+      "ws-retry",
+      3773,
+      new Request("http://container/.well-known/t3/environment"),
+      controller.signal,
+    );
+    expect(proxySignal).toBe(controller.signal);
   });
 });

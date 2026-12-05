@@ -18,9 +18,10 @@
 
 ## Durable Object Boundaries
 
-- **Per-org (`OrgDO`, key: `orgId`)**: cached member roles/permissions, projects, git credentials, shared threads, pairing links, paired sessions, revoked sessions, and consumed WS tickets.
+- **Per-org (`OrgDO`, key: `orgId`)**: cached member roles/permissions, projects, git credentials, sandbox backend config, shared threads, pairing links, paired sessions, revoked sessions, and consumed WS tickets.
 - **Per-user (`UserProfileDO`, key: `userId` = Bouncer pairwise `sub`)**: encrypted Bouncer OAuth access/refresh tokens with serialized single-use refresh token rotation.
 - **Per-(org, user) credentials (`OrgMemberDO`, key: `${orgId}:${userId}`)**: AI provider credentials and optional GitHub OAuth tokens—never shared across orgs.
 - **Per-(org, user) control plane (`WorkspaceHubDO`, key: `dy7-hub-<org>-<user>`)**: WebSocket multiplexer, thread cache, settings, keybindings, scheduled tasks.
-- **Per-thread compute (`SandboxVmDO`, key: `dy7-t-<org>-<hash>-<thread>`)**: isolated Cloudflare Container / Hotbed VM running headless `t3`.
+- **Per-thread compute (`DurablePiThreadDO`, key: `dy7-pi-<org>-<hash>-<thread>`)**: default for new orgs; DO-native `PiHarness` + `@cloudflare/computer` SQLite VFS + `just-bash` fast path with lazy Cloudflare Container (`dockyard7-pi-vm`) escalation.
+- **Per-thread VM (`SandboxVmDO`, key: `dy7-t-<org>-<hash>-<thread>`)**: isolated Cloudflare Container / Hotbed VM running headless `t3` (for Hotbed allowlist orgs or orgs configured for VM backends).
 - **Global singletons (`OrgRegistryDO`, `UserRegistryDO`)**: cold path only (Bouncer `org_id` <-> DNS-safe subdomain slug index, MCP OAuth PKCE codes)—never on steady-state chat or auth validation.

@@ -876,24 +876,16 @@ export const BranchToolbar = memo(function BranchToolbar({
           offersBaseBranch={!showBranchControls}
         />
       ) : null}
-      {!showGitControls ? null : !showBranchControls ? (
-        startsNewWorktree ? (
-          <span
-            className="min-w-0 flex-initial truncate px-1.75 @xl/composer-surface:ml-auto"
-            data-composer-context-control
-          >
-            {plainProjectBaseBranch === ""
-              ? m(msg("Each repository starts from its own default branch"))
-              : m(
-                  msg`Repositories start from ${{ branch: plainProjectBaseBranch }} where they have it`,
-                )}
-          </span>
-        ) : null
-      ) : (
+      {showBranchControls ? (
         <BranchToolbarBranchSelector
           forceNewWorktree={forceNewWorktree}
           ref={branchSelectorRef}
-          className="min-w-0 flex-initial justify-end @xl/composer-surface:ml-auto"
+          className={cn(
+            "min-w-0 flex-initial",
+            showGitControls || showEnvironmentIndicator
+              ? "justify-end @xl/composer-surface:ml-auto"
+              : "justify-start",
+          )}
           environmentId={environmentId}
           threadId={threadId}
           {...(draftId ? { draftId } : {})}
@@ -906,7 +898,18 @@ export const BranchToolbar = memo(function BranchToolbar({
           {...(onCheckoutPullRequestRequest ? { onCheckoutPullRequestRequest } : {})}
           {...(onComposerFocusRequest ? { onComposerFocusRequest } : {})}
         />
-      )}
+      ) : showGitControls && startsNewWorktree ? (
+        <span
+          className="min-w-0 flex-initial truncate px-1.75 @xl/composer-surface:ml-auto"
+          data-composer-context-control
+        >
+          {plainProjectBaseBranch === ""
+            ? m(msg("Each repository starts from its own default branch"))
+            : m(
+                msg`Repositories start from ${{ branch: plainProjectBaseBranch }} where they have it`,
+              )}
+        </span>
+      ) : null}
       {trailing}
     </ComposerSurface.ContextStrip>
   );

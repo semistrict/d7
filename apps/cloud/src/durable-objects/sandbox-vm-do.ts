@@ -3,7 +3,6 @@ import { DurableObject } from "cloudflare:workers";
 import { runSqlMigrations, type SqlMigration } from "../db/migrate.ts";
 import {
   orgMemberStub,
-  resolveSandboxBackendKind,
   type AppEnv,
   type SandboxBackendKind,
   type SandboxVmExports,
@@ -21,6 +20,7 @@ import {
   resolveHotbedConfig,
 } from "../lib/hotbed-client.ts";
 import { emitLog } from "../lib/observability.ts";
+import { resolveOrgSandboxBackend } from "../lib/org-sandbox-config.ts";
 import { mintSandboxBrokerToken } from "../lib/sandbox-broker.ts";
 
 export const PERSISTENT_STATE_DIR = "/var/lib/dockyard/state";
@@ -135,9 +135,14 @@ const MIGRATIONS: ReadonlyArray<SqlMigration> = [
       `ALTER TABLE vm_state ADD COLUMN hotbed_repo_dir TEXT`,
     ],
   },
+  {
+    id: "007_sandbox_org_id",
+    statements: [`ALTER TABLE vm_state ADD COLUMN org_id TEXT`],
+  },
 ];
 
 type VmStateRow = {
+  org_id: string | null;
   snapshot_id: string | null;
   snapshot_image: string | null;
   state_backup_json: string | null;
@@ -341,11 +346,12 @@ async function sha256Hex(input: string): Promise<string> {
  * Cloudflare Containers (`schedulingPolicy: "durable-object"`) or a Hotbed VM fleet.
  */
 export class SandboxVmDO extends DurableObject<AppEnv> {
-  private readonly backendKind: SandboxBackendKind;
+  private backendKind: SandboxBackendKind;
   private readonly container: Container | null;
-  private readonly files: Files | null;
-  private readonly backups: DirectoryBackup | null;
-  private readonly hotbed: HotbedClient | null;
+  private files: Files | null;
+  private backups: DirectoryBackup | null;
+  private hotbed: HotbedClient | null;
+  private resolvedOrgBackendFor: string | null = null;
 
   private queue: Promise<unknown> = Promise.resolve();
   private busy = 0;
@@ -377,29 +383,28 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
 
   constructor(ctx: DurableObjectState, env: AppEnv) {
     super(ctx, env);
-    this.backendKind = resolveSandboxBackendKind(env);
-    if (this.backendKind === "hotbed") {
-      this.hotbed = new HotbedClient(resolveHotbedConfig(env));
-      this.container = ctx.container ?? null;
-      this.files = null;
-      this.backups = null;
-    } else {
-      const container = ctx.container;
-      if (!container) {
-        throw new Error("SandboxVmDO has no container configured.");
-      }
-      this.hotbed = null;
-      this.container = container;
-      this.files = new Files(container);
+    // Always default to isolated per-DO Cloudflare Containers; Hotbed is only enabled
+    // explicitly per org inside configureBackendForOrg() after allowlist/BYO verification.
+    this.backendKind = "cloudflare";
+    this.hotbed = null;
+    this.container = ctx.container ?? null;
+    this.files = this.container ? new Files(this.container) : null;
+    if (this.container) {
       const exportsObj = (ctx as unknown as { exports: SandboxVmExports }).exports;
-      this.backups = new DirectoryBackup(container, exportsObj.DirectoryBackupGateway, {
+      this.backups = new DirectoryBackup(this.container, exportsObj.DirectoryBackupGateway, {
         binding: "BACKUPS",
         prefix: "dockyard7/",
       });
+    } else {
+      this.backups = null;
     }
 
     ctx.blockConcurrencyWhile(async () => {
       runSqlMigrations(this.ctx.storage.sql, MIGRATIONS);
+      const savedOrgId = this.readState().org_id;
+      if (savedOrgId) {
+        await this.configureBackendForOrg(savedOrgId);
+      }
       if (this.isVmRunning()) {
         await this.runtimeKeepAlive();
         if ((await this.ctx.storage.getAlarm()) === null) {
@@ -410,7 +415,79 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
   }
 
   private isHotbed(): boolean {
-    return this.backendKind === "hotbed";
+    return this.backendKind === "hotbed" && this.hotbed !== null;
+  }
+
+  private ensureCloudflareHelpers(): void {
+    if (!this.container) {
+      throw new Error("SandboxVmDO has no container configured.");
+    }
+    if (!this.files) {
+      this.files = new Files(this.container);
+    }
+    if (!this.backups) {
+      const exportsObj = (this.ctx as unknown as { exports: SandboxVmExports }).exports;
+      this.backups = new DirectoryBackup(this.container, exportsObj.DirectoryBackupGateway, {
+        binding: "BACKUPS",
+        prefix: "dockyard7/",
+      });
+    }
+  }
+
+  private async configureBackendForOrg(orgId: string | null | undefined): Promise<void> {
+    const state = this.readState();
+    const trimmed = orgId?.trim() || state.org_id?.trim() || "";
+    const existingHotbedThread =
+      state.backend_kind === "hotbed" ||
+      Boolean(
+        state.hotbed_workspace_id ||
+        state.hotbed_session_id ||
+        state.hotbed_project ||
+        state.snapshot_image?.startsWith("hotbed:"),
+      );
+    if (trimmed && state.org_id !== trimmed) {
+      this.updateState({ orgId: trimmed });
+    }
+    if (!trimmed) {
+      if (existingHotbedThread) {
+        if (!this.hotbed && this.env.HOTBED_URL?.trim() && this.env.HOTBED_TOKEN?.trim()) {
+          this.backendKind = "hotbed";
+          this.hotbed = new HotbedClient(resolveHotbedConfig(this.env));
+        }
+        return;
+      }
+      if (this.container) {
+        this.backendKind = "cloudflare";
+        this.hotbed = null;
+        this.ensureCloudflareHelpers();
+      }
+      return;
+    }
+    if (this.resolvedOrgBackendFor === trimmed) return;
+    const resolved = await resolveOrgSandboxBackend(this.env, trimmed).catch(() => null);
+    if (resolved?.backend === "hotbed" && resolved.hotbedConfig) {
+      this.resolvedOrgBackendFor = trimmed;
+      this.backendKind = "hotbed";
+      this.hotbed = new HotbedClient(resolved.hotbedConfig);
+      return;
+    }
+    // Preserve Hotbed for existing Hotbed-backed threads so transient org lookup failures
+    // or org backend changes never silently boot an empty Cloudflare container.
+    if (existingHotbedThread) {
+      if (!this.hotbed && this.env.HOTBED_URL?.trim() && this.env.HOTBED_TOKEN?.trim()) {
+        this.backendKind = "hotbed";
+        this.hotbed = new HotbedClient(resolveHotbedConfig(this.env));
+      }
+      return;
+    }
+    if (resolved) {
+      this.resolvedOrgBackendFor = trimmed;
+    }
+    if (this.container) {
+      this.backendKind = "cloudflare";
+      this.hotbed = null;
+      this.ensureCloudflareHelpers();
+    }
   }
 
   private getHomeDir(): string {
@@ -542,7 +619,7 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
     if (this.isHotbed()) {
       const wsId = this.requireHotbedWorkspaceId();
       const req = typeof input === "string" ? new Request(input, init) : input;
-      return this.hotbed!.fetchProxy(wsId, port, req);
+      return this.hotbed!.fetchProxy(wsId, port, req, init?.signal ?? req.signal);
     }
     return this.container!.getTcpPort(port).fetch(input, init);
   }
@@ -691,6 +768,7 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
       now,
     );
     return {
+      org_id: null,
       snapshot_id: null,
       snapshot_image: null,
       state_backup_json: null,
@@ -721,6 +799,7 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
   }
 
   private updateState(patch: {
+    readonly orgId?: string | null;
     readonly snapshotId?: string | null;
     readonly snapshotImage?: string | null;
     readonly stateBackup?: DirectoryBackupRecord | null;
@@ -751,6 +830,7 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
     const now = Date.now();
     this.ctx.storage.sql.exec(
       `UPDATE vm_state SET
+         org_id = ?,
          snapshot_id = ?,
          snapshot_image = ?,
          state_backup_json = ?,
@@ -778,6 +858,7 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
          last_restored_from = ?,
          updated_at = ?
        WHERE id = 'primary'`,
+      patch.orgId !== undefined ? patch.orgId : prev.org_id,
       patch.snapshotId !== undefined ? patch.snapshotId : prev.snapshot_id,
       patch.snapshotImage !== undefined ? patch.snapshotImage : prev.snapshot_image,
       patch.stateBackup !== undefined
@@ -1113,15 +1194,37 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
     }
 
     if (!ws) {
-      const freshStart = performance.now();
-      ws = await hotbed.createWorkspace({ sessionId });
-      this.recordPerfEvent(
-        "container.start",
-        performance.now() - freshStart,
-        true,
-        `hotbed-fresh:${ws.node ?? ws.nodeId ?? "hotbed"}`,
-      );
-      restoredFrom = "hotbed-fresh";
+      const maxFreshAttempts = 2;
+      let lastFreshErr: unknown = null;
+      for (let freshAttempt = 0; freshAttempt < maxFreshAttempts; freshAttempt++) {
+        const freshStart = performance.now();
+        try {
+          ws = await hotbed.createWorkspace({ sessionId });
+          this.recordPerfEvent(
+            "container.start",
+            performance.now() - freshStart,
+            true,
+            `hotbed-fresh:${ws.node ?? ws.nodeId ?? "hotbed"}`,
+          );
+          restoredFrom = "hotbed-fresh";
+          break;
+        } catch (err) {
+          lastFreshErr = err;
+          this.recordPerfEvent(
+            "container.start",
+            performance.now() - freshStart,
+            false,
+            `hotbed-fresh-attempt-${freshAttempt + 1}:${err instanceof Error ? err.message : String(err)}`,
+          );
+          if (freshAttempt + 1 >= maxFreshAttempts) {
+            throw lastFreshErr;
+          }
+          await new Promise((r) => setTimeout(r, 1_500));
+        }
+      }
+      if (!ws) {
+        throw lastFreshErr ?? new Error("Failed to create fresh Hotbed workspace.");
+      }
     }
 
     this.hotbedWorkspaceVerified = true;
@@ -1340,6 +1443,7 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
           "http://container/api/auth/session",
           {
             headers: { Authorization: `Bearer ${token}` },
+            signal: AbortSignal.timeout(4_000),
           },
         );
         if (res.status === 200) {
@@ -1354,6 +1458,7 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
       const res = await this.runtimeFetchPort(
         T3_DAEMON_PORT,
         "http://container/.well-known/t3/environment",
+        { signal: AbortSignal.timeout(4_000) },
       );
       return { reachable: res.status === 200, tokenValid: false };
     } catch {
@@ -1367,6 +1472,7 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
       const res = await this.runtimeFetchPort(
         T3_DAEMON_PORT,
         "http://container/.well-known/t3/environment",
+        { signal: AbortSignal.timeout(4_000) },
       );
       return res.status === 200;
     } catch {
@@ -1378,6 +1484,7 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
     try {
       const res = await this.runtimeFetchPort(T3_DAEMON_PORT, "http://container/api/auth/session", {
         headers: { Authorization: `Bearer ${token}` },
+        signal: AbortSignal.timeout(4_000),
       });
       if (!res.ok) return false;
       const parsed = (await res.json()) as { authenticated?: boolean };
@@ -2049,8 +2156,9 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
 
       let retriedAfterBootstrap = false;
       const bootStartedAt = Date.now();
-      let deadline = bootStartedAt + 30_000;
-      const maxQueuedDeadline = bootStartedAt + 75_000;
+      const bootBudgetMs = this.isHotbed() ? 45_000 : 30_000;
+      let deadline = bootStartedAt + bootBudgetMs;
+      const maxQueuedDeadline = bootStartedAt + 90_000;
       let ready = false;
       let pollCount = 0;
       let crashLogs = "";
@@ -2089,7 +2197,7 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
               await launchDaemonProcess();
               pollCount = 0;
               crashLogs = "";
-              deadline = Date.now() + 30_000;
+              deadline = Date.now() + bootBudgetMs;
               continue;
             }
             break;
@@ -2145,6 +2253,7 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
     launchCtx: DaemonLaunchContext,
     forceRestart = false,
   ): Promise<string> {
+    await this.configureBackendForOrg(launchCtx.orgId);
     if (!forceRestart && this.isVmRunning() && this.daemonVerifiedToken) {
       this.lastLaunchCtx = launchCtx;
       if (Date.now() - this.lastBrokerSyncAt > BROKER_RESYNC_INTERVAL_MS) {
@@ -2566,6 +2675,7 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
         new Request("http://container/api/orchestration/shell", {
           headers: { authorization: `Bearer ${token}` },
         }),
+        { signal: AbortSignal.timeout(5_000) },
       );
       if (!res.ok) return false;
       const data = (await res.json()) as {
@@ -2582,6 +2692,7 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
   }
 
   override async alarm(): Promise<void> {
+    await this.configureBackendForOrg(null);
     if (!this.isVmRunning()) {
       return;
     }
@@ -2706,6 +2817,7 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
   }
 
   private async handleFetchInternal(request: Request): Promise<Response> {
+    await this.configureBackendForOrg(request.headers.get("x-dockyard-org-id"));
     const url = new URL(request.url);
     if (this.isHotbed() && request.headers.get("upgrade")?.toLowerCase() === "websocket") {
       const state = this.readState();
@@ -2818,9 +2930,26 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
     }
     if (this.isHotbed() && isHotbedProxyUnavailableStatus(response.status) && isReplaySafe) {
       const errBody = await response.text().catch(() => "");
-      this.invalidateHotbedWorkspace(
-        `Hotbed proxy HTTP ${response.status}: ${errBody.slice(0, 300)}`,
-      );
+      const currentWsId = this.readState().hotbed_workspace_id;
+      const liveWs = currentWsId
+        ? await this.hotbed!.getWorkspace(currentWsId).catch(() => null)
+        : null;
+      if (isHotbedWorkspaceLive(liveWs)) {
+        // Workspace VM is still alive; only t3-serve needs to be checked/restarted in place
+        // without destroying the VM or losing uncommitted workspace edits.
+        this.daemonVerifiedToken = null;
+        this.updateState({ hotbedServerCmdId: null });
+        emitLog("warn", "dockyard.vm.lifecycle", {
+          ...this.vmLogContext(),
+          phase: "hotbed.proxy_daemon_restart",
+          status: response.status,
+          detail: errBody.slice(0, 300),
+        });
+      } else {
+        this.invalidateHotbedWorkspace(
+          `Hotbed proxy HTTP ${response.status}: ${errBody.slice(0, 300)}`,
+        );
+      }
       token = await this.ensureDaemonRunning(launchCtx);
       response = await this.runtimeFetchPort(T3_DAEMON_PORT, buildProxiedRequest(token));
     }
@@ -3061,6 +3190,7 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
     readonly brokerToken: string;
   }): Promise<{ readonly ready: boolean; readonly restoredFrom: string | null }> {
     this.destroyed = false;
+    await this.configureBackendForOrg(input.orgId);
     const prev = this.readState();
     const savedSnapMeta = prev.snapshot_id ? parseHotbedSnapshotKey(prev.snapshot_image) : null;
     const baseSnapMeta = input.baseSnapshotId
@@ -3198,6 +3328,7 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
   /** Tears down the per-thread sandbox and deletes its R2 backups/snapshots so deleted threads never leak compute or storage. */
   async destroyAndPurge(): Promise<{ readonly destroyed: boolean; readonly deletedKeys: number }> {
     this.destroyed = true;
+    await this.configureBackendForOrg(null);
     // Cancel any queued/running Hotbed t3-serve immediately without waiting on this.exclusive()
     // so deleting a thread during a 75s node-queue wait aborts promptly.
     if (this.isHotbed()) {
@@ -3474,6 +3605,7 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
     readonly snapshotImage: string;
     readonly daemonToken: string;
   }> {
+    await this.configureBackendForOrg(input.orgId);
     return this.exclusive(async () => {
       this.busy++;
       try {
@@ -3810,6 +3942,7 @@ console.log(JSON.stringify({
   }
 
   async getPersistenceStatus(): Promise<SandboxPersistenceStatus> {
+    await this.configureBackendForOrg(null);
     const state = this.readState();
     let currentImage: string | null = null;
     try {
@@ -3845,12 +3978,14 @@ console.log(JSON.stringify({
     readonly workspaceDir?: string;
     readonly takeSnapshot?: boolean;
   }): Promise<SandboxPersistResult> {
+    await this.configureBackendForOrg(null);
     return this.exclusive(() => this.persistStateUnlocked(options));
   }
 
   async forceSnapshotAndDestroy(options?: {
     readonly workspaceDir?: string;
   }): Promise<SandboxPersistResult> {
+    await this.configureBackendForOrg(null);
     return this.exclusive(async () => {
       const res = await this.persistStateUnlocked({
         ...(options?.workspaceDir ? { workspaceDir: options.workspaceDir } : {}),
@@ -3869,6 +4004,7 @@ console.log(JSON.stringify({
   }
 
   async forceDestroyOnly(): Promise<void> {
+    await this.configureBackendForOrg(null);
     await this.exclusive(async () => {
       await this.stopDaemonProcess();
       this.daemonStartPromise = null;
@@ -3887,7 +4023,12 @@ console.log(JSON.stringify({
     });
   }
 
-  async writeFile(path: string, content: string): Promise<void> {
+  async writeFile(
+    path: string,
+    content: string,
+    options?: { readonly orgId?: string },
+  ): Promise<void> {
+    await this.configureBackendForOrg(options?.orgId);
     await this.ensureRunning();
     this.busy++;
     this.touchActivity(true);
@@ -3899,7 +4040,8 @@ console.log(JSON.stringify({
     }
   }
 
-  async removeFile(path: string): Promise<void> {
+  async removeFile(path: string, options?: { readonly orgId?: string }): Promise<void> {
+    await this.configureBackendForOrg(options?.orgId);
     await this.ensureRunning();
     this.busy++;
     try {
@@ -3910,7 +4052,8 @@ console.log(JSON.stringify({
     }
   }
 
-  async mkdir(path: string): Promise<void> {
+  async mkdir(path: string, options?: { readonly orgId?: string }): Promise<void> {
+    await this.configureBackendForOrg(options?.orgId);
     await this.ensureRunning();
     this.busy++;
     this.touchActivity(true, path);
@@ -3928,6 +4071,7 @@ console.log(JSON.stringify({
     readonly reason: string;
     readonly snapshotId: string | null;
   }> {
+    await this.configureBackendForOrg(null);
     if (!this.isVmRunning()) {
       return { slept: false, reason: "already-stopped", snapshotId: this.readState().snapshot_id };
     }
@@ -3960,6 +4104,7 @@ console.log(JSON.stringify({
   async execOutput(
     argv: ReadonlyArray<string>,
     options?: {
+      readonly orgId?: string;
       readonly cwd?: string;
       readonly env?: Record<string, string>;
       readonly timeoutMs?: number;
@@ -3967,6 +4112,7 @@ console.log(JSON.stringify({
       readonly touchActivity?: boolean;
     },
   ): Promise<{ readonly stdout: string; readonly stderr: string; readonly exitCode: number }> {
+    await this.configureBackendForOrg(options?.orgId);
     await this.ensureRunning();
     const markDirty = options?.markDirty ?? true;
     const shouldTouch = options?.touchActivity ?? true;
