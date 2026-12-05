@@ -8,7 +8,8 @@ CREDENTIAL_ENCRYPTION_KEY=dev-credential-encryption-key-32-chars-minimum
 # BOUNCER_ORIGIN=http://localhost:8795
 # BOUNCER_WAITLIST=false
 # BOUNCER_ADMINS=owner@example.com
-# ML-DSA-65 origin key seed served as /.well-known/bouncer.json (generate with generateOriginKeyPair() from @bouncer/client)
+# Required for Bouncer login: ML-DSA-65 origin key seed (generate with generateOriginKeyPair() from @bouncer/client).
+# Loopback origins only work against a Bouncer in DEV_MODE (e.g. BOUNCER_ISSUER=http://localhost:3000).
 # BOUNCER_ORIGIN_SEED=bqs_...
 
 # Optional: enable GitHub OAuth client secret for repo integration refresh (public Hotbed GitHub App client ID is set in cloudflare.config.ts)

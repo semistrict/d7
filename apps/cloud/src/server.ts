@@ -291,7 +291,7 @@ export default {
             .catch(() => null);
           if (fresh) {
             const bouncer = createDockyardBouncerClient({ origin: fresh.origin, env });
-            const entries = await bouncer.listOrgs(fresh.accessToken).catch(() => []);
+            const entries = await bouncer.listOrgs({ actSub: fresh.user.sub }).catch(() => []);
             const activeEntries = entries.filter((e) => e.membership.status === "active");
             if (activeEntries.length > 0) {
               const mapped = await syncBouncerOrgsForUser({

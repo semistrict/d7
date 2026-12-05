@@ -156,7 +156,7 @@ async function finalizeBouncerLogin(params: {
   const sessionId = params.existingSessionId ?? `ses_${randomToken(12)}`;
 
   const bouncerOrgs = await bouncer
-    .listOrgs(auth.accessToken)
+    .listOrgs({ actSub: auth.user.sub })
     .catch(() => [] as BouncerUserOrgEntry[]);
   const activeEntries = bouncerOrgs.filter((entry) => entry.membership.status === "active");
 
@@ -236,7 +236,7 @@ async function finalizeBouncerLogin(params: {
 
   let orgRecord = mappedById.get(targetOrgId);
   if (!orgRecord) {
-    const fetchedOrg = await bouncer.getOrg(auth.accessToken, targetOrgId);
+    const fetchedOrg = await bouncer.getOrg(targetOrgId, { actSub: auth.user.sub });
     orgRecord = await orgRegistryStub(params.env).upsertOrgMapping({
       orgId: fetchedOrg.id,
       name: fetchedOrg.name,
@@ -337,9 +337,8 @@ export async function handleAuthRoutes(
     return returnTo;
   };
 
-  if (pathname === "/.well-known/bouncer.json" && method === "GET") {
-    return serveBouncerWellKnown(url, env);
-  }
+  const wellKnown = await serveBouncerWellKnown(request, env);
+  if (wellKnown) return wellKnown;
 
   // GET /api/auth/login — initiate Bouncer OIDC PKCE S256 login (or render dev-login / error page)
   if (pathname === "/api/auth/login" && method === "GET") {
@@ -407,7 +406,7 @@ export async function handleAuthRoutes(
     });
   }
 
-  // GET /api/auth/callback — verify state, exchange PKCE code, verify ML-DSA-65 JWKS + config_id
+  // GET /api/auth/callback — verify state, exchange PKCE code (signed client assertion), verify the ML-DSA-65 id_token
   if (pathname === "/api/auth/callback" && method === "GET") {
     const oauthError = url.searchParams.get("error");
     const oauthErrorDesc = url.searchParams.get("error_description");
@@ -508,7 +507,7 @@ export async function handleAuthRoutes(
 
     const bouncer = createDockyardBouncerClient({ origin: pending.bouncerOrigin, env });
     if (url.searchParams.get("recheck") === "1") {
-      const bouncerOrgs = await bouncer.listOrgs(fresh.accessToken).catch(() => []);
+      const bouncerOrgs = await bouncer.listOrgs({ actSub: fresh.user.sub }).catch(() => []);
       const activeOrg = bouncerOrgs.find((entry) => entry.membership.status === "active");
       if (activeOrg) {
         const switched = await userProfileStub(env, pending.userId).getFreshBouncerSession({
@@ -629,12 +628,15 @@ export async function handleAuthRoutes(
         .split(/[,\s]+/)
         .map((d) => d.trim().toLowerCase())
         .filter(Boolean);
-      const created = await bouncer.createOrg(fresh.accessToken, {
-        name: validated.slug,
-        slug: validated.slug,
-        ...(domains.length > 0 ? { domains } : {}),
-        ...(autoJoinDomains ? { auto_join_domains: true } : {}),
-      });
+      const created = await bouncer.createOrg(
+        {
+          name: validated.slug,
+          slug: validated.slug,
+          ...(domains.length > 0 ? { domains } : {}),
+          ...(autoJoinDomains ? { auto_join_domains: true } : {}),
+        },
+        { actSub: fresh.user.sub },
+      );
 
       const orgRecord = await orgRegistryStub(env).upsertOrgMapping({
         orgId: created.id,

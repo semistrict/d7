@@ -1,5 +1,10 @@
 import type { AppEnv } from "../env.ts";
-import { BouncerClient, type BouncerClientConfig, DEFAULT_BOUNCER_ISSUER } from "@bouncer/client";
+import {
+  BouncerClient,
+  type BouncerClientConfig,
+  DEFAULT_BOUNCER_ISSUER,
+  WELL_KNOWN_BOUNCER_PATH,
+} from "@bouncer/client";
 import { parseRequestOrgHost } from "./org-host.ts";
 
 export const DOCKYARD_BOUNCER_DEFAULT_ROLE = "member";
@@ -66,20 +71,36 @@ export function resolveBouncerOrigin(
   return hostInfo.baseOrigin;
 }
 
+type DockyardBouncerEnv = Pick<
+  AppEnv,
+  | "BOUNCER_ISSUER"
+  | "BOUNCER_WAITLIST"
+  | "BOUNCER_ADMINS"
+  | "BOUNCER_ORIGIN_SEED"
+  | "APP_DISPLAY_NAME"
+>;
+
+/**
+ * Dockyard 7's Bouncer client. The SDK seals this policy into `/.well-known/bouncer.json` and
+ * signs every token request with the origin key, so the seed is required.
+ */
 export function createDockyardBouncerClient(params: {
   readonly origin: string;
-  readonly env: Pick<
-    AppEnv,
-    "BOUNCER_ISSUER" | "BOUNCER_WAITLIST" | "BOUNCER_ADMINS" | "BOUNCER_ORIGIN_SEED"
-  >;
-  readonly overrides?: Pick<BouncerClientConfig, "fetch" | "cache">;
+  readonly env: DockyardBouncerEnv;
+  readonly overrides?: Pick<BouncerClientConfig, "fetch" | "cache"> | undefined;
 }): BouncerClient {
   const origin = new URL(params.origin).origin;
   const seed = params.env.BOUNCER_ORIGIN_SEED?.trim();
+  if (!seed) {
+    throw new Error("BOUNCER_ORIGIN_SEED is not configured.");
+  }
+  const name = params.env.APP_DISPLAY_NAME?.trim();
   return new BouncerClient({
     origin,
+    originKey: { seed },
     redirectUri: `${origin}/api/auth/callback`,
     issuer: resolveBouncerIssuer(params.env),
+    ...(name ? { name } : {}),
     waitlist: isBouncerWaitlistEnabled(params.env),
     admins: parseBouncerAdmins(params.env.BOUNCER_ADMINS),
     orgs: true,
@@ -87,32 +108,23 @@ export function createDockyardBouncerClient(params: {
     multipleRoles: true,
     roles: DOCKYARD_BOUNCER_ROLES,
     offlineAccess: true,
-    ...(seed ? { originKey: { seed } } : {}),
     ...params.overrides,
   });
 }
 
-/** Publishes the ML-DSA-65 origin key(s) Bouncer authenticates this app with, on the apex origin only. */
+/** Serves `/.well-known/bouncer.json` on the apex origin only; `null` for any other path. */
 export async function serveBouncerWellKnown(
-  url: URL,
-  env: Pick<
-    AppEnv,
-    | "BOUNCER_ISSUER"
-    | "BOUNCER_WAITLIST"
-    | "BOUNCER_ADMINS"
-    | "BOUNCER_ORIGIN_SEED"
-    | "BOUNCER_ORIGIN"
-    | "BASE_DOMAIN"
-  >,
-): Promise<Response> {
+  request: Request,
+  env: DockyardBouncerEnv & Pick<AppEnv, "BOUNCER_ORIGIN" | "BASE_DOMAIN">,
+  overrides?: Pick<BouncerClientConfig, "fetch" | "cache">,
+): Promise<Response | null> {
+  const url = new URL(request.url);
+  if (url.pathname !== WELL_KNOWN_BOUNCER_PATH) return null;
   const origin = resolveBouncerOrigin(url, env);
-  const bouncer = createDockyardBouncerClient({ origin, env });
-  if (url.origin !== origin || !bouncer.originKey) {
+  if (url.origin !== origin) {
     return Response.json({ error: "Not found." }, { status: 404 });
   }
-  return Response.json(await bouncer.getWellKnownBouncerJson(), {
-    headers: { "Cache-Control": "public, max-age=300" },
-  });
+  return createDockyardBouncerClient({ origin, env, overrides }).handleWellKnownRequest(request);
 }
 
 export function hasDockyardPermission(

@@ -2,11 +2,12 @@
 
 ## Authentication, Organizations & RBAC (Bouncer)
 
-- Primary user authentication, organizations, memberships, RBAC roles/permissions, and email invitations are backed by **Bouncer** (`https://bouncer.semistrict.com`) through the `@bouncer/client` SDK (zero client secrets, PKCE S256, ML-DSA-65 JWKS + `config_id` verification). The `@bouncer` scope resolves from Bouncer's own registry via the root `.npmrc`; on npmjs.org that scope belongs to someone else.
+- Primary user authentication, organizations, memberships, RBAC roles/permissions, and email invitations are backed by **Bouncer** (`https://bouncer.semistrict.com`) through the `@bouncer/client` SDK (zero client secrets, PKCE S256, ML-DSA-65 client assertions and ID tokens). The `@bouncer` scope resolves from Bouncer's own registry via the root `.npmrc`; on npmjs.org that scope belongs to someone else.
 - `client_id` / `origin` is always the canonical apex origin (`https://<BASE_DOMAIN>` in production, `http://localhost:<port>` in local dev, or `BOUNCER_ORIGIN` if overridden) so pairwise user subjects (`usr_...`) and organizations share one unified namespace across all `*.d7.semistrict.com` subdomains.
-- Bouncer reads the app's ML-DSA-65 origin key from `/.well-known/bouncer.json` on that apex origin only, derived from the `BOUNCER_ORIGIN_SEED` secret; without the secret the route 404s.
+- The `BOUNCER_ORIGIN_SEED` secret is the app's identity: the SDK derives the ML-DSA-65 origin key from it, publishes it with the policy in `/.well-known/bouncer.json` (apex origin only), and signs every token request with it. Without it no Bouncer client can be built. A local-dev `http://localhost` origin only works against a Bouncer in `DEV_MODE`.
 - Bouncer never shares raw user emails with Dockyard 7: users are keyed by pairwise `sub` (`usr_...`), org member listings return `user_sub`, and invitation listings return masked `invited_hint`.
-- Access control (`BOUNCER_WAITLIST`, `BOUNCER_ADMINS`) and environment roles (`admin`, `developer`, `member`, `viewer`) are registered with Bouncer (`POST /oauth/config`) and every ID token must carry the resulting `config_id`. Orgs may also define custom `org-*` roles via Bouncer's REST API.
+- Access control (`BOUNCER_WAITLIST`, `BOUNCER_ADMINS`) and environment roles (`admin`, `developer`, `member`, `viewer`) are the policy sealed into `bouncer.json`; Bouncer reads it only from Dockyard's own origin. Orgs may also define custom `org-*` roles via Bouncer's REST API.
+- Management API calls (orgs, members, roles, invitations) use the SDK's app token and act for the signed-in user with `{ actSub: user.sub }`; Bouncer rejects user access tokens there. Stored user tokens are only for refresh (org switching) and revocation.
 - Switching organizations uses Bouncer's rotating refresh-token org switching (`POST /oauth/token` with `grant_type=refresh_token` + `organization_id`), serialized per user inside `UserProfileDO`.
 - GitHub OAuth is decoupled from user login and is used strictly as an optional per-org repository / git credential integration (`/api/dockyard/github/device/*`, stored in `OrgMemberDO`).
 

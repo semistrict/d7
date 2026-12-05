@@ -30,7 +30,6 @@ export interface StoredBouncerTokenRecord {
 }
 
 export interface FreshBouncerSessionResult {
-  readonly accessToken: string;
   readonly accessExpiresAt: number;
   readonly origin: string;
   readonly user: BouncerUser;
@@ -191,7 +190,7 @@ export class UserProfileDO extends DurableObject<AppEnv> {
   }
 
   /**
-   * Returns a fresh Bouncer access token + verified user claims for `sessionId`,
+   * Returns the verified Bouncer user for `sessionId`, refreshing (or switching org) when needed and
    * serializing single-use refresh token rotations per session inside the DO.
    */
   async getFreshBouncerSession(input: {
@@ -230,7 +229,6 @@ export class UserProfileDO extends DurableObject<AppEnv> {
 
     if (!input.forceRefresh && !orgSwitchRequested && !accessTokenExpiring) {
       return {
-        accessToken: stored.accessToken,
         accessExpiresAt: stored.accessExpiresAt,
         origin: stored.origin,
         user: stored.user,
@@ -241,7 +239,6 @@ export class UserProfileDO extends DurableObject<AppEnv> {
     if (!stored.refreshToken) {
       if (!orgSwitchRequested && stored.accessExpiresAt > now) {
         return {
-          accessToken: stored.accessToken,
           accessExpiresAt: stored.accessExpiresAt,
           origin: stored.origin,
           user: stored.user,
@@ -269,7 +266,6 @@ export class UserProfileDO extends DurableObject<AppEnv> {
         user: next.user,
       });
       return {
-        accessToken: next.accessToken,
         accessExpiresAt: Date.now() + Math.max(60, next.expiresIn) * 1000,
         origin: stored.origin,
         user: next.user,

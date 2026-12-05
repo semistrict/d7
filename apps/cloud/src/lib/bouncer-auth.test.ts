@@ -1,13 +1,17 @@
 import {
   BouncerClient,
   BouncerError,
+  CLIENT_ASSERTION_TYPE,
+  base64UrlDecode,
   base64UrlEncode,
   createBouncerClientCache,
+  decodeBase64UrlJson,
   generateOriginKeyPair,
   type JwksDocument,
   verifyIdTokenWithJwks,
 } from "@bouncer/client";
 import { ml_dsa65 } from "@noble/post-quantum/ml-dsa.js";
+import { ml_kem768 } from "@noble/post-quantum/ml-kem.js";
 import { describe, expect, it, vi } from "vite-plus/test";
 import type { AppEnv } from "../env.ts";
 import {
@@ -84,67 +88,14 @@ describe("Dockyard 7 Bouncer authentication, organizations & RBAC", () => {
     ).toBe("https://custom.d7.example");
   });
 
-  it("registers Dockyard's waitlist, admins, and RBAC roles with Bouncer as one cached config", async () => {
-    const configBodies: unknown[] = [];
-    const bouncer = createDockyardBouncerClient({
-      origin: "https://d7.semistrict.com/some/path",
-      env: {
-        BOUNCER_ISSUER: "https://bouncer.semistrict.com/",
-        BOUNCER_WAITLIST: "yes",
-        BOUNCER_ADMINS: " Owner@Semistrict.com ,not-an-email\nsecond@semistrict.com",
-      },
-      overrides: {
-        cache: createBouncerClientCache(),
-        fetch: async (input, init) => {
-          expect(requestUrl(input)).toBe("https://bouncer.semistrict.com/oauth/config");
-          expect(init?.method).toBe("POST");
-          configBodies.push(JSON.parse(String(init?.body)));
-          return Response.json({ config_id: "cfg_dockyard" });
-        },
-      },
-    });
-
-    expect(await bouncer.getConfigId()).toBe("cfg_dockyard");
-    expect(await bouncer.getConfigId()).toBe("cfg_dockyard");
-    expect(configBodies).toEqual([
-      {
-        origin: "https://d7.semistrict.com",
-        waitlist: true,
-        admins: ["owner@semistrict.com", "second@semistrict.com"],
-        orgs: true,
-        multiple_roles: true,
-        roles: DOCKYARD_BOUNCER_ROLES,
-      },
-    ]);
+  it("refuses to build a Bouncer client without BOUNCER_ORIGIN_SEED", () => {
+    expect(() =>
+      createDockyardBouncerClient({ origin: "https://d7.semistrict.com", env: {} }),
+    ).toThrow(new Error("BOUNCER_ORIGIN_SEED is not configured."));
   });
 
-  it("shares the registered config_id across per-request clients in an isolate", async () => {
-    const configCalls: string[] = [];
-    vi.stubGlobal("fetch", async (input: RequestInfo | URL) => {
-      configCalls.push(requestUrl(input));
-      return Response.json({ config_id: "cfg_shared" });
-    });
-    try {
-      const env = {
-        BOUNCER_ISSUER: "https://bouncer.semistrict.com",
-        BOUNCER_WAITLIST: "false",
-        BOUNCER_ADMINS: "",
-      };
-      const origin = "https://shared-cache.d7.example";
-      const first = createDockyardBouncerClient({ origin, env });
-      const second = createDockyardBouncerClient({ origin, env });
-      expect(second).not.toBe(first);
-      expect(await first.getConfigId()).toBe("cfg_shared");
-      expect(await second.getConfigId()).toBe("cfg_shared");
-      expect(configCalls).toEqual(["https://bouncer.semistrict.com/oauth/config"]);
-    } finally {
-      vi.unstubAllGlobals();
-    }
-  });
-
-  it("verifies ML-DSA-65 ID tokens and rejects a mismatched config_id or foreign signature", async () => {
-    const fixedNowMs = Date.parse("2026-12-03T12:00:00.000Z");
-    const nowSec = Math.floor(fixedNowMs / 1000);
+  it("verifies ML-DSA-65 ID tokens and rejects a foreign signature", async () => {
+    const nowSec = Math.floor(Date.parse("2026-12-03T12:00:00.000Z") / 1000);
     const { secretKey, jwks, kid } = createTestMlDsa65KeyPair();
     const issuer = "https://bouncer.semistrict.com";
     const origin = "https://d7.semistrict.com";
@@ -159,9 +110,8 @@ describe("Dockyard 7 Bouncer authentication, organizations & RBAC", () => {
       permissions: DOCKYARD_BOUNCER_ROLES.admin,
       org_id: "org_semistrict",
       org_name: "semistrict",
-      config_id: "cfg_dockyard",
     };
-    const options = { issuer, audience: origin, expectedConfigId: "cfg_dockyard", nowSec };
+    const options = { issuer, audience: origin, nowSec };
 
     const verified = await verifyIdTokenWithJwks(
       signTestIdToken(secretKey, kid, claims),
@@ -172,19 +122,13 @@ describe("Dockyard 7 Bouncer authentication, organizations & RBAC", () => {
     expect(verified.org_id).toBe("org_semistrict");
     expect(verified.role).toBe("admin");
 
-    const otherConfigJwt = signTestIdToken(secretKey, kid, { ...claims, config_id: "cfg_other" });
-    await expect(verifyIdTokenWithJwks(otherConfigJwt, jwks, options)).rejects.toMatchObject({
-      name: "BouncerError",
-      code: "config_mismatch",
-    });
-
     const forgedJwt = signTestIdToken(createTestMlDsa65KeyPair(kid).secretKey, kid, claims);
     await expect(verifyIdTokenWithJwks(forgedJwt, jwks, options)).rejects.toThrow(
       new BouncerError("invalid_signature", "ID token signature verification failed"),
     );
   });
 
-  it("performs PKCE authorization URL, code exchange, refresh-token org switching, and org REST calls", async () => {
+  it("signs token requests with the origin key and makes org REST calls with the app token for the user", async () => {
     const fixedNowMs = Date.parse("2026-12-03T12:00:00.000Z");
     const nowSec = Math.floor(fixedNowMs / 1000);
     vi.useFakeTimers();
@@ -193,8 +137,13 @@ describe("Dockyard 7 Bouncer authentication, organizations & RBAC", () => {
       const { secretKey, jwks, kid } = createTestMlDsa65KeyPair();
       const issuer = "https://bouncer.semistrict.com";
       const origin = "https://d7.semistrict.com";
-      const configId = "cfg_dockyard";
-      const seenRequests: Array<{ method: string; url: string; body: string | null }> = [];
+      const originKey = await generateOriginKeyPair();
+      const seenRequests: Array<{
+        method: string;
+        url: string;
+        body: string | null;
+        headers: Headers;
+      }> = [];
 
       const bouncer: BouncerClient = createDockyardBouncerClient({
         origin,
@@ -202,6 +151,7 @@ describe("Dockyard 7 Bouncer authentication, organizations & RBAC", () => {
           BOUNCER_ISSUER: issuer,
           BOUNCER_WAITLIST: "false",
           BOUNCER_ADMINS: "owner@semistrict.com",
+          BOUNCER_ORIGIN_SEED: originKey.seed,
         },
         overrides: {
           cache: createBouncerClientCache(),
@@ -209,17 +159,36 @@ describe("Dockyard 7 Bouncer authentication, organizations & RBAC", () => {
             const reqUrl = requestUrl(input);
             const method = init?.method ?? "GET";
             const body = typeof init?.body === "string" ? init.body : null;
-            seenRequests.push({ method, url: reqUrl, body });
-
-            if (reqUrl.endsWith("/oauth/config") && method === "POST") {
-              return Response.json({ config_id: configId });
-            }
+            seenRequests.push({ method, url: reqUrl, body, headers: new Headers(init?.headers) });
             if (reqUrl.endsWith("/.well-known/jwks.json")) {
               return Response.json(jwks);
             }
             if (reqUrl.endsWith("/oauth/token")) {
               const form = new URLSearchParams(body ?? "");
+              expect(form.get("client_id")).toBe(origin);
+              expect(form.get("client_assertion_type")).toBe(CLIENT_ASSERTION_TYPE);
+              const [assertionHeader, assertionPayload] = (
+                form.get("client_assertion") ?? ""
+              ).split(".");
+              expect(decodeBase64UrlJson(assertionHeader ?? "")).toEqual({
+                alg: "ML-DSA-65",
+                typ: "JWT",
+                kid: originKey.kid,
+              });
+              expect(decodeBase64UrlJson(assertionPayload ?? "")).toMatchObject({
+                iss: origin,
+                sub: origin,
+                aud: `${issuer}/oauth/token`,
+                iat: nowSec,
+              });
               const grantType = form.get("grant_type");
+              if (grantType === "client_credentials") {
+                return Response.json({
+                  access_token: "bat_app",
+                  token_type: "Bearer",
+                  expires_in: 600,
+                });
+              }
               if (grantType === "authorization_code") {
                 const idToken = signTestIdToken(secretKey, kid, {
                   iss: issuer,
@@ -232,7 +201,6 @@ describe("Dockyard 7 Bouncer authentication, organizations & RBAC", () => {
                   permissions: DOCKYARD_BOUNCER_ROLES.admin,
                   org_id: "org_alpha",
                   org_name: "alpha",
-                  config_id: configId,
                 });
                 return Response.json({
                   access_token: "at_1",
@@ -245,7 +213,6 @@ describe("Dockyard 7 Bouncer authentication, organizations & RBAC", () => {
               }
               if (grantType === "refresh_token") {
                 expect(form.get("refresh_token")).toBe("rt_1");
-                expect(form.get("config_id")).toBe(configId);
                 const switchedOrgId = form.get("organization_id") || "org_alpha";
                 const idToken = signTestIdToken(secretKey, kid, {
                   iss: issuer,
@@ -263,7 +230,6 @@ describe("Dockyard 7 Bouncer authentication, organizations & RBAC", () => {
                   ],
                   org_id: switchedOrgId,
                   org_name: "beta",
-                  config_id: configId,
                 });
                 return Response.json({
                   access_token: "at_2",
@@ -337,8 +303,6 @@ describe("Dockyard 7 Bouncer authentication, organizations & RBAC", () => {
       expect(parsedAuthz.searchParams.get("code_challenge_method")).toBe("S256");
       expect(parsedAuthz.searchParams.get("scope")).toBe("openid offline_access");
       expect(parsedAuthz.searchParams.get("organization_id")).toBe("org_alpha");
-      expect(parsedAuthz.searchParams.get("config_id")).toBe(configId);
-      expect(authz.configId).toBe(configId);
 
       const exchanged = await bouncer.exchangeCode({
         code: "code_abc",
@@ -358,20 +322,44 @@ describe("Dockyard 7 Bouncer authentication, organizations & RBAC", () => {
       expect(switched.user.roles).toEqual(["developer", "org-reviewer"]);
       expect(switched.refreshToken).toBe("rt_2");
 
-      const orgs = await bouncer.listOrgs(switched.accessToken);
+      const actor = { actSub: switched.user.sub };
+      const orgs = await bouncer.listOrgs(actor);
       expect(orgs).toHaveLength(1);
       expect(orgs[0]?.organization.slug).toBe("beta");
 
-      const inv = await bouncer.createOrgInvitation(switched.accessToken, "org_beta", {
-        email: "teammate@beta.dev",
-        role_slugs: ["developer"],
-      });
+      const inv = await bouncer.createOrgInvitation(
+        "org_beta",
+        { email: "teammate@beta.dev", role_slugs: ["developer"] },
+        actor,
+      );
       expect(inv.invited_hint).toBe("te***@beta.dev");
       expect(inv.accept_invitation_url).toContain("https://bouncer.semistrict.com/invite?token=");
 
+      const apiCalls = seenRequests.filter((r) => r.url.includes("/api/v1/"));
+      expect(
+        apiCalls.map((r) => [
+          r.method,
+          r.url,
+          r.headers.get("Authorization"),
+          r.headers.get("Bouncer-Act-Sub"),
+        ]),
+      ).toEqual([
+        ["GET", `${issuer}/api/v1/orgs`, "Bearer bat_app", "usr_pairwise_999"],
+        [
+          "POST",
+          `${issuer}/api/v1/orgs/org_beta/invitations`,
+          "Bearer bat_app",
+          "usr_pairwise_999",
+        ],
+      ]);
+      expect(
+        seenRequests
+          .filter((r) => r.url.endsWith("/oauth/token"))
+          .map((r) => new URLSearchParams(r.body ?? "").get("grant_type")),
+      ).toEqual(["authorization_code", "refresh_token", "client_credentials"]);
+
       await bouncer.revokeToken(switched.refreshToken!);
       expect(seenRequests.some((r) => r.url.endsWith("/oauth/revoke"))).toBe(true);
-      expect(seenRequests.filter((r) => r.url.endsWith("/oauth/config"))).toHaveLength(1);
     } finally {
       vi.useRealTimers();
     }
@@ -483,47 +471,118 @@ describe("Dockyard 7 Bouncer authentication, organizations & RBAC", () => {
 });
 
 describe("GET /.well-known/bouncer.json", () => {
-  const prodEnv = { BASE_DOMAIN: "d7.semistrict.com" };
+  const issuer = "https://bouncer.semistrict.com";
+  const apex = "https://d7.semistrict.com";
+  const policyKey = ml_kem768.keygen();
+  const bouncerJwks = {
+    keys: [
+      {
+        kty: "AKP",
+        alg: "ML-KEM-768",
+        use: "enc",
+        kid: "kem_test",
+        pub: base64UrlEncode(policyKey.publicKey),
+      },
+    ],
+  };
+  const overrides = {
+    cache: createBouncerClientCache(),
+    fetch: async (input: RequestInfo | URL) => {
+      expect(requestUrl(input)).toBe(`${issuer}/.well-known/jwks.json`);
+      return Response.json(bouncerJwks);
+    },
+  };
+  const env = (seed: string) => ({
+    BASE_DOMAIN: "d7.semistrict.com",
+    BOUNCER_ISSUER: issuer,
+    BOUNCER_WAITLIST: "yes",
+    BOUNCER_ADMINS: " Owner@Semistrict.com ,not-an-email\nsecond@semistrict.com",
+    BOUNCER_ORIGIN_SEED: seed,
+    APP_DISPLAY_NAME: "dockyard 7",
+  });
 
-  it("publishes the apex origin's ML-DSA-65 key from BOUNCER_ORIGIN_SEED", async () => {
+  /** Opens a policy sealed per docs/app-protocol.md, as Bouncer does. */
+  async function openSealedPolicy(sealed: {
+    ek: string;
+    iv: string;
+    ct: string;
+  }): Promise<unknown> {
+    const sharedSecret = ml_kem768.decapsulate(base64UrlDecode(sealed.ek), policyKey.secretKey);
+    const ikm = await crypto.subtle.importKey("raw", sharedSecret, "HKDF", false, ["deriveKey"]);
+    const key = await crypto.subtle.deriveKey(
+      {
+        name: "HKDF",
+        hash: "SHA-256",
+        salt: new Uint8Array(),
+        info: new TextEncoder().encode(`bouncer-policy-v1:${apex}`),
+      },
+      ikm,
+      { name: "AES-GCM", length: 256 },
+      false,
+      ["decrypt"],
+    );
+    const plaintext = await crypto.subtle.decrypt(
+      {
+        name: "AES-GCM",
+        iv: base64UrlDecode(sealed.iv),
+        additionalData: new TextEncoder().encode(apex),
+      },
+      key,
+      base64UrlDecode(sealed.ct),
+    );
+    return JSON.parse(new TextDecoder().decode(plaintext));
+  }
+
+  it("publishes the apex origin key and Dockyard's policy sealed to Bouncer", async () => {
     const { seed, wellKnownKey } = await generateOriginKeyPair();
     const res = await serveBouncerWellKnown(
-      new URL("https://d7.semistrict.com/.well-known/bouncer.json"),
-      { ...prodEnv, BOUNCER_ORIGIN_SEED: seed },
+      new Request(`${apex}/.well-known/bouncer.json`),
+      env(seed),
+      overrides,
     );
 
-    expect(res.status).toBe(200);
-    expect(res.headers.get("Content-Type")).toBe("application/json");
-    expect(res.headers.get("Cache-Control")).toBe("public, max-age=300");
+    expect(res?.status).toBe(200);
+    expect(res?.headers.get("Content-Type")).toBe("application/json");
+    expect(res?.headers.get("Cache-Control")).toBe("public, max-age=300");
+    const doc = (await res?.json()) as {
+      origin: string;
+      keys: unknown[];
+      policy: { alg: string; kid: string; ek: string; iv: string; ct: string };
+    };
     expect(wellKnownKey.alg).toBe("ML-DSA-65");
-    expect(await res.json()).toEqual({
-      origin: "https://d7.semistrict.com",
+    expect(doc.origin).toBe(apex);
+    expect(doc.keys).toEqual([wellKnownKey]);
+    expect(doc.policy).toMatchObject({ alg: "ML-KEM-768+A256GCM", kid: "kem_test" });
+    expect(await openSealedPolicy(doc.policy)).toEqual({
+      v: 1,
+      name: "dockyard 7",
+      waitlist: true,
+      admins: ["owner@semistrict.com", "second@semistrict.com"],
       orgs: true,
-      waitlist: false,
-      waitlist_mode: "bouncer",
-      default_role: "member",
       multiple_roles: true,
       roles: DOCKYARD_BOUNCER_ROLES,
-      keys: [wellKnownKey],
     });
   });
 
   it("is not served on org subdomains", async () => {
     const { seed } = await generateOriginKeyPair();
     const res = await serveBouncerWellKnown(
-      new URL("https://acme.d7.semistrict.com/.well-known/bouncer.json"),
-      { ...prodEnv, BOUNCER_ORIGIN_SEED: seed },
+      new Request("https://acme.d7.semistrict.com/.well-known/bouncer.json"),
+      env(seed),
+      overrides,
     );
 
-    expect(res.status).toBe(404);
+    expect(res?.status).toBe(404);
   });
 
-  it("is not served without an origin seed", async () => {
+  it("leaves other paths to the rest of the router", async () => {
+    const { seed } = await generateOriginKeyPair();
     const res = await serveBouncerWellKnown(
-      new URL("https://d7.semistrict.com/.well-known/bouncer.json"),
-      prodEnv,
+      new Request(`${apex}/api/auth/login`),
+      env(seed),
+      overrides,
     );
 
-    expect(res.status).toBe(404);
+    expect(res).toBeNull();
   });
 });

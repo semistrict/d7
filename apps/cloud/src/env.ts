@@ -36,9 +36,9 @@ export interface AppEnv {
   BOUNCER_ORIGIN?: string;
   /** Set "true" to require admin approval in Bouncer before issuing tokens. */
   BOUNCER_WAITLIST?: string;
-  /** Optional comma-separated admin emails, registered with Bouncer via POST /oauth/config. */
+  /** Optional comma-separated admin emails, sealed into `/.well-known/bouncer.json`. */
   BOUNCER_ADMINS?: string;
-  /** ML-DSA-65 origin key seed (`bqs_...`) published as `/.well-known/bouncer.json`. */
+  /** ML-DSA-65 origin key seed (`bqs_...`): publishes `/.well-known/bouncer.json` and signs token requests. */
   BOUNCER_ORIGIN_SEED?: string;
 
   GITHUB_CLIENT_ID?: string;
