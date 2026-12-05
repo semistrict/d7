@@ -14,7 +14,7 @@ import {
   type BouncerOrgInvitation,
   type BouncerOrgMember,
   type BouncerOrgRolesList,
-} from "../lib/bouncer/index.ts";
+} from "@bouncer/client";
 import {
   DOCKYARD_BOUNCER_PERMISSIONS,
   DOCKYARD_BOUNCER_ROLES,

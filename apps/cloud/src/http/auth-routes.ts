@@ -8,11 +8,7 @@ import {
   type AppEnv,
 } from "../env.ts";
 import { renderBouncerLoginPage, renderOrgOnboardingPage } from "../lib/auth-pages.ts";
-import {
-  BouncerError,
-  type BouncerAuthResult,
-  type BouncerUserOrgEntry,
-} from "../lib/bouncer/index.ts";
+import { BouncerError, type BouncerAuthResult, type BouncerUserOrgEntry } from "@bouncer/client";
 import {
   DOCKYARD_BOUNCER_ROLES,
   createDockyardBouncerClient,
@@ -406,7 +402,7 @@ export async function handleAuthRoutes(
     });
   }
 
-  // GET /api/auth/callback — verify state, exchange PKCE code, verify ES256 JWKS + policy_hash
+  // GET /api/auth/callback — verify state, exchange PKCE code, verify ML-DSA-65 JWKS + config_id
   if (pathname === "/api/auth/callback" && method === "GET") {
     const oauthError = url.searchParams.get("error");
     const oauthErrorDesc = url.searchParams.get("error_description");

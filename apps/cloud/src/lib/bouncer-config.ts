@@ -1,5 +1,5 @@
 import type { AppEnv } from "../env.ts";
-import { BouncerClient, DEFAULT_BOUNCER_ISSUER } from "./bouncer/index.ts";
+import { BouncerClient, DEFAULT_BOUNCER_ISSUER } from "@bouncer/client";
 import { parseRequestOrgHost } from "./org-host.ts";
 
 export const DOCKYARD_BOUNCER_DEFAULT_ROLE = "member";
@@ -66,25 +66,42 @@ export function resolveBouncerOrigin(
   return hostInfo.baseOrigin;
 }
 
+// The client caches its registered config_id (POST /oauth/config) and JWKS, so reuse one per
+// configuration within an isolate instead of paying that round trip on every login and refresh.
+const dockyardBouncerClients = new Map<string, BouncerClient>();
+
 export function createDockyardBouncerClient(params: {
   readonly origin: string;
   readonly env: Pick<AppEnv, "BOUNCER_ISSUER" | "BOUNCER_WAITLIST" | "BOUNCER_ADMINS">;
   readonly fetchImpl?: typeof fetch;
 }): BouncerClient {
   const origin = new URL(params.origin).origin;
-  return new BouncerClient({
-    origin,
-    redirectUri: `${origin}/api/auth/callback`,
-    issuer: resolveBouncerIssuer(params.env),
-    waitlist: isBouncerWaitlistEnabled(params.env),
-    admins: parseBouncerAdmins(params.env.BOUNCER_ADMINS),
-    orgs: true,
-    defaultRole: DOCKYARD_BOUNCER_DEFAULT_ROLE,
-    multipleRoles: true,
-    roles: DOCKYARD_BOUNCER_ROLES,
-    offlineAccess: true,
-    ...(params.fetchImpl ? { fetch: params.fetchImpl } : {}),
-  });
+  const issuer = resolveBouncerIssuer(params.env);
+  const waitlist = isBouncerWaitlistEnabled(params.env);
+  const admins = parseBouncerAdmins(params.env.BOUNCER_ADMINS);
+  const create = () =>
+    new BouncerClient({
+      origin,
+      redirectUri: `${origin}/api/auth/callback`,
+      issuer,
+      waitlist,
+      admins,
+      orgs: true,
+      defaultRole: DOCKYARD_BOUNCER_DEFAULT_ROLE,
+      multipleRoles: true,
+      roles: DOCKYARD_BOUNCER_ROLES,
+      offlineAccess: true,
+      ...(params.fetchImpl ? { fetch: params.fetchImpl } : {}),
+    });
+  if (params.fetchImpl) return create();
+
+  const key = JSON.stringify([origin, issuer, waitlist, admins]);
+  let client = dockyardBouncerClients.get(key);
+  if (!client) {
+    client = create();
+    dockyardBouncerClients.set(key, client);
+  }
+  return client;
 }
 
 export function hasDockyardPermission(

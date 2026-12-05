@@ -17,7 +17,7 @@ import {
   type CloudHarnessDriver,
   type PkceHarnessDriver,
 } from "../lib/harness-oauth.ts";
-import { BouncerError, type BouncerUser } from "../lib/bouncer/index.ts";
+import { BouncerError, type BouncerUser } from "@bouncer/client";
 import { createDockyardBouncerClient } from "../lib/bouncer-config.ts";
 import type { ProviderCredentialStatus } from "../lib/t3-builders.ts";
 

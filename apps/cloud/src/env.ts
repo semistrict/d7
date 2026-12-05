@@ -36,7 +36,7 @@ export interface AppEnv {
   BOUNCER_ORIGIN?: string;
   /** Set "true" to require admin approval in Bouncer before issuing tokens. */
   BOUNCER_WAITLIST?: string;
-  /** Optional comma-separated admin emails (hashed locally with origin-salted SHA-256 into bouncer_policy). */
+  /** Optional comma-separated admin emails, registered with Bouncer via POST /oauth/config. */
   BOUNCER_ADMINS?: string;
 
   GITHUB_CLIENT_ID?: string;

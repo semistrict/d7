@@ -420,3 +420,4 @@ minimumReleaseAgeExclude:
   - gt@3.0.0-samsara.16
   - agents@0.35.0
   - isomorphic-git@1.45.1
+  - "@bouncer/client"

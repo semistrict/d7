@@ -2,10 +2,10 @@
 
 ## Authentication, Organizations & RBAC (Bouncer)
 
-- Primary user authentication, organizations, memberships, RBAC roles/permissions, and email invitations are backed by **Bouncer** (`https://bouncer.semistrict.com`, zero client secrets, PKCE S256, ES256 JWKS + `policy_hash` verification).
+- Primary user authentication, organizations, memberships, RBAC roles/permissions, and email invitations are backed by **Bouncer** (`https://bouncer.semistrict.com`) through the `@bouncer/client` SDK (zero client secrets, PKCE S256, ML-DSA-65 JWKS + `config_id` verification). The `@bouncer` scope resolves from Bouncer's own registry via the root `.npmrc`; on npmjs.org that scope belongs to someone else.
 - `client_id` / `origin` is always the canonical apex origin (`https://<BASE_DOMAIN>` in production, `http://localhost:<port>` in local dev, or `BOUNCER_ORIGIN` if overridden) so pairwise user subjects (`usr_...`) and organizations share one unified namespace across all `*.d7.semistrict.com` subdomains.
 - Bouncer never shares raw user emails with Dockyard 7: users are keyed by pairwise `sub` (`usr_...`), org member listings return `user_sub`, and invitation listings return masked `invited_hint`.
-- Access control (`BOUNCER_WAITLIST`, `BOUNCER_ADMINS`) and environment roles (`admin`, `developer`, `member`, `viewer`) are cryptographically committed in `bouncer_policy` / `policy_hash`. Orgs may also define custom `org-*` roles via Bouncer's REST API.
+- Access control (`BOUNCER_WAITLIST`, `BOUNCER_ADMINS`) and environment roles (`admin`, `developer`, `member`, `viewer`) are registered with Bouncer (`POST /oauth/config`) and every ID token must carry the resulting `config_id`. Orgs may also define custom `org-*` roles via Bouncer's REST API.
 - Switching organizations uses Bouncer's rotating refresh-token org switching (`POST /oauth/token` with `grant_type=refresh_token` + `organization_id`), serialized per user inside `UserProfileDO`.
 - GitHub OAuth is decoupled from user login and is used strictly as an optional per-org repository / git credential integration (`/api/dockyard/github/device/*`, stored in `OrgMemberDO`).
 
