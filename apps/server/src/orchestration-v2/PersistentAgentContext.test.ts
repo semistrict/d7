@@ -437,6 +437,61 @@ it.effect(
           assert.notInclude(unstartedTurn1Text, "Release Bot");
           yield* completeTurn(orchestrator, unstartedA, harness.turns[4]!);
           yield* worker.drain();
+
+          // Non-system callers cannot use reserved persistent-agent coalesce keys.
+          const reservedAttempt = yield* Effect.exit(
+            orchestrator.dispatch({
+              type: "next-turn-message.enqueue",
+              commandId: CommandId.make("cmd:reserved-coalesce"),
+              threadId: threadA,
+              messageId: MessageId.make("msg:reserved-1"),
+              coalesceKey: "persistent-agent:spoof",
+              text: "spoofed",
+              createdBy: "user",
+              creationSource: "web",
+            }),
+          );
+          assert.isTrue(Exit.isFailure(reservedAttempt));
+
+          // Reusing the same messageId in two different threads keeps both rows isolated.
+          const sharedMsgId = MessageId.make("msg:shared-id");
+          yield* orchestrator.dispatch({
+            type: "next-turn-message.enqueue",
+            commandId: CommandId.make("cmd:shared-a"),
+            threadId: threadA,
+            messageId: sharedMsgId,
+            text: "Note for A",
+            createdBy: "user",
+            creationSource: "web",
+          });
+          yield* orchestrator.dispatch({
+            type: "next-turn-message.enqueue",
+            commandId: CommandId.make("cmd:shared-u"),
+            threadId: unstartedA,
+            messageId: sharedMsgId,
+            text: "Note for unstartedA",
+            createdBy: "user",
+            creationSource: "web",
+          });
+          const pendingA = (yield* orchestrator.getThreadProjection(
+            threadA,
+          )).nextTurnMessages?.filter((m) => m.status === "pending");
+          const pendingU = (yield* orchestrator.getThreadProjection(
+            unstartedA,
+          )).nextTurnMessages?.filter((m) => m.status === "pending");
+          assert.isTrue(pendingA?.some((m) => m.id === sharedMsgId && m.text === "Note for A"));
+          assert.isTrue(
+            pendingU?.some((m) => m.id === sharedMsgId && m.text === "Note for unstartedA"),
+          );
+
+          // onlyIfUnused refuses to delete a thread that has a persistent identity or pending next-turn note.
+          yield* orchestrator.dispatch({
+            type: "thread.delete",
+            commandId: CommandId.make("cmd:delete-unused-triage"),
+            threadId: triageB,
+            onlyIfUnused: true,
+          });
+          assert.isNull((yield* orchestrator.getThreadProjection(triageB)).thread.deletedAt);
         }).pipe(Effect.provide(harness.layerTest));
       }),
     ),

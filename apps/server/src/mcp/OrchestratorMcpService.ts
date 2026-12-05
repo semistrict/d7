@@ -4138,7 +4138,7 @@ const make = Effect.gen(function* () {
           link: threadLinkFor(scope, input.threadId, target.thread.title),
           messageId: staged.nextTurnMessage.id,
           runId: null,
-          status: "pending",
+          status: staged.nextTurnMessage.status,
           delivery: "on_next_turn",
         } satisfies OrchestratorMcpThreadSendResult;
       }

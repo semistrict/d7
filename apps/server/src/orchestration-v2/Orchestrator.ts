@@ -95,7 +95,10 @@ import { threadToolOverridesEqual } from "@t3tools/shared/agentTools";
 import { modelSelectionsEqual } from "@t3tools/shared/model";
 import { expandAssistantCitationsForProvider } from "@t3tools/shared/assistantCitations";
 import { modelSwitchSince } from "./modelSwitch.ts";
-import { pendingNextTurnMessagesInOrder } from "./NextTurnMessageDelivery.ts";
+import {
+  isReservedCoalesceKey,
+  pendingNextTurnMessagesInOrder,
+} from "./NextTurnMessageDelivery.ts";
 import {
   contextBoundaryOrdinal,
   isScheduledFreshRun,
@@ -5343,6 +5346,36 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       }
       markUnreadVisitedAt = DateTime.subtract(latestRunCompletedAt, { milliseconds: 1 });
     }
+    let resolvedPersistentIdentity: OrchestrationV2AppThread["persistentIdentity"] = undefined;
+    if (command.type === "thread.persistent-identity.set") {
+      if (command.persistentIdentity !== undefined) {
+        resolvedPersistentIdentity = command.persistentIdentity;
+      } else if (command.patch !== undefined) {
+        const existing = thread.persistentIdentity ?? null;
+        const name = command.patch.name ?? existing?.name;
+        const description = command.patch.description ?? existing?.description;
+        if (name === undefined || description === undefined) {
+          return yield* new OrchestratorDispatchError({
+            commandId: command.commandId,
+            commandType: command.type,
+            cause:
+              "Setting a persistent agent identity requires both name and description (or persistentIdentity: null to clear it).",
+          });
+        }
+        const avatarSeed = command.patch.avatarSeed ?? existing?.avatarSeed;
+        resolvedPersistentIdentity = {
+          name,
+          description,
+          ...(avatarSeed === undefined ? {} : { avatarSeed }),
+        };
+      } else {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: "thread.persistent-identity.set requires persistentIdentity or patch.",
+        });
+      }
+    }
     const updatedThread: OrchestrationV2AppThread = (() => {
       switch (command.type) {
         case "thread.archive":
@@ -5469,12 +5502,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         case "thread.tool-overrides.set":
           return { ...thread, toolOverrides: command.toolOverrides };
         case "thread.persistent-identity.set":
-          return command.persistentIdentity === null
+          return resolvedPersistentIdentity == null
             ? { ...thread, persistentIdentity: null, updatedAt: now }
             : {
                 ...thread,
-                persistentIdentity: command.persistentIdentity,
-                title: command.persistentIdentity.name,
+                persistentIdentity: resolvedPersistentIdentity,
+                title: resolvedPersistentIdentity.name,
                 titleRenamed: true,
                 titleRegeneration: null,
                 updatedAt: now,
@@ -6164,6 +6197,17 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             type: "persistent-agent.broadcast",
             ...(previousName === undefined ? {} : { previousName }),
           },
+        } satisfies PendingOrchestrationEffectV2,
+      ]);
+    }
+    if (command.type === "thread.unarchive" && thread.archivedAt !== null) {
+      yield* Ref.update(effects, (existing) => [
+        ...existing,
+        {
+          id: `effect:${command.commandId}:persistent-agent.reconcile`,
+          commandId: command.commandId,
+          threadId: command.threadId,
+          request: { type: "persistent-agent.reconcile" },
         } satisfies PendingOrchestrationEffectV2,
       ]);
     }
@@ -13134,7 +13178,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           cause: "Next-turn message cannot be empty.",
         });
       }
-      const projection = yield* loadProjectionForCommand(command, ["nextTurnMessages"]);
+      if (command.createdBy !== "system" && isReservedCoalesceKey(command.coalesceKey)) {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: `Coalesce key ${command.coalesceKey} is reserved for system messages.`,
+        });
+      }
+      const projection = yield* loadProjectionForCommand(command, ["nextTurnMessages"], {
+        nextTurnMessageStatuses: ["pending"],
+      });
       if (projection.thread.deletedAt !== null) {
         return yield* new OrchestratorDispatchError({
           commandId: command.commandId,
@@ -13149,13 +13202,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           cause: `Thread ${command.threadId} is archived.`,
         });
       }
-      const existing = projection.nextTurnMessages ?? [];
+      const pending = projection.nextTurnMessages ?? [];
       const coalesced =
         command.coalesceKey === undefined
           ? undefined
-          : existing.find(
+          : pending.find(
               (candidate) =>
-                candidate.status === "pending" && candidate.coalesceKey === command.coalesceKey,
+                candidate.status === "pending" &&
+                candidate.coalesceKey === command.coalesceKey &&
+                candidate.createdBy === command.createdBy,
             );
       if (coalesced !== undefined) {
         const now = yield* DateTime.now;
@@ -13174,14 +13229,17 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         });
         return;
       }
-      if (existing.some((candidate) => candidate.id === command.messageId)) {
+      const enqueueInfo = yield* projectionStore
+        .getNextTurnMessageEnqueueInfo(command.threadId, command.messageId)
+        .pipe(mapDispatchError(command));
+      if (enqueueInfo.exists) {
         return yield* new OrchestratorDispatchError({
           commandId: command.commandId,
           commandType: command.type,
           cause: `Next-turn message ${command.messageId} already exists.`,
         });
       }
-      const position = Math.max(0, ...existing.map((candidate) => candidate.position)) + 1;
+      const position = enqueueInfo.maxPosition + 1;
       const now = yield* DateTime.now;
       const nextMessage: OrchestrationV2NextTurnMessage = {
         id: command.messageId,
@@ -17224,13 +17282,20 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         // Checked under the thread lock: a message sent since the client looked keeps the thread.
         if (command.onlyIfUnused === true) {
           const usage = yield* projectionStore
-            .getThreadRecords(command.threadId, ["runs", "messages"])
+            .getThreadRecords(command.threadId, ["runs", "messages", "nextTurnMessages"], {
+              nextTurnMessageStatuses: ["pending"],
+            })
             .pipe(
               Effect.mapError(
                 (cause) => new OrchestratorProjectionError({ threadId: command.threadId, cause }),
               ),
             );
-          if (usage.runs.length > 0 || usage.messages.length > 0) {
+          if (
+            usage.runs.length > 0 ||
+            usage.messages.length > 0 ||
+            (usage.nextTurnMessages?.length ?? 0) > 0 ||
+            usage.thread.persistentIdentity != null
+          ) {
             return { events: [], effects: [] };
           }
         }

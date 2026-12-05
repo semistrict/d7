@@ -39,6 +39,7 @@ import * as Effect from "effect/Effect";
 import * as Context from "effect/Context";
 import * as Exit from "effect/Exit";
 import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 
@@ -855,10 +856,46 @@ export const setThreadPersistentIdentity = Effect.fn(
 // it when manualContinuationOfRunId is set.
 const MANUAL_CONTINUATION_FALLBACK_TEXT = "Continue where you left off.";
 
+export class NextTurnMessageUnsupportedInputError extends Schema.TaggedError<NextTurnMessageUnsupportedInputError>()(
+  "NextTurnMessageUnsupportedInputError",
+  { reason: Schema.String },
+) {
+  override get message(): string {
+    return this.reason;
+  }
+}
+
 export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(function* (
   input: StartThreadTurnInput,
 ) {
   const commandId = yield* allocateCommandId(input);
+  const resend = input.resendAfterSocketLoss ?? true;
+  const bootstrap = input.bootstrap?.createThread;
+  const prepareWorktree = input.bootstrap?.prepareWorktree;
+  const requestedMode = input.dispatchMode ?? "auto";
+  if (requestedMode === "on_next_turn") {
+    if (bootstrap !== undefined || prepareWorktree !== undefined) {
+      return yield* new NextTurnMessageUnsupportedInputError({
+        reason: "on_next_turn cannot be combined with thread bootstrap or worktree preparation.",
+      });
+    }
+    if (input.message.attachments.length > 0 || (input.message.context?.records.length ?? 0) > 0) {
+      return yield* new NextTurnMessageUnsupportedInputError({
+        reason:
+          "on_next_turn messages currently support plain text only (no attachments or context references).",
+      });
+    }
+    const enqueue = dispatch({
+      type: "next-turn-message.enqueue",
+      commandId,
+      createdBy: "user",
+      creationSource: input.creationSource ?? "web",
+      threadId: input.threadId,
+      messageId: input.message.messageId,
+      text: input.message.text,
+    });
+    return yield* resend ? resendAfterSocketLoss(enqueue) : enqueue;
+  }
   const attachments = yield* persistAttachments(
     input.threadId,
     input.message.messageId,
@@ -869,9 +906,6 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
     input.message.attachments,
     attachments,
   );
-  const resend = input.resendAfterSocketLoss ?? true;
-  const bootstrap = input.bootstrap?.createThread;
-  const prepareWorktree = input.bootstrap?.prepareWorktree;
   if (bootstrap !== undefined || prepareWorktree !== undefined) {
     const existingProjection =
       bootstrap === undefined ? yield* getProjection(input.threadId) : null;
@@ -923,19 +957,6 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
     return yield* resend ? resendAfterSocketLoss(launch) : launch;
   }
 
-  const requestedMode = input.dispatchMode ?? "auto";
-  if (requestedMode === "on_next_turn") {
-    const enqueue = dispatch({
-      type: "next-turn-message.enqueue",
-      commandId,
-      createdBy: "user",
-      creationSource: input.creationSource ?? "web",
-      threadId: input.threadId,
-      messageId: input.message.messageId,
-      text: input.message.text,
-    });
-    return yield* resend ? resendAfterSocketLoss(enqueue) : enqueue;
-  }
   if (requestedMode === "start") {
     return yield* dispatchMessage(
       {

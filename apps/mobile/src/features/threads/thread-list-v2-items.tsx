@@ -28,7 +28,11 @@ import {
 import { type EnvironmentId, type EnvironmentMachineKind } from "@t3tools/contracts";
 import { toServerClock } from "@t3tools/client-runtime/clock";
 import type { SnoozePresetSetting } from "@t3tools/contracts/settings";
-import { canSnooze, type SnoozePreset } from "@t3tools/client-runtime/state/thread-settled";
+import {
+  canSnooze,
+  effectiveSnoozed,
+  type SnoozePreset,
+} from "@t3tools/client-runtime/state/thread-settled";
 import { threadChipCopyTarget } from "@t3tools/client-runtime/thread-reference";
 import type { MenuAction } from "@react-native-menu/menu";
 import { useNavigation } from "@react-navigation/native";
@@ -1115,7 +1119,8 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
   const handleMoveDown = useCallback(() => onMoveThread?.(thread, "down"), [onMoveThread, thread]);
   const handleArchive = useCallback(() => onArchiveThread(thread), [onArchiveThread, thread]);
 
-  const canUnsettle = variant === "slim";
+  const canUnsettle =
+    variant === "slim" || (props.settlementSupported && thread.settledOverride === "settled");
   // The gate's only time-dependent edge is the queued-turn grace window, so its
   // expiry is known without a clock: evaluate at the message's own timestamp.
   // A gate held by runtime status has no expiry, and no clock tick opens it.
@@ -1125,12 +1130,14 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
   // The window is inclusive, so wake just past it.
   const snoozeGateNowMs = useNowAfter(snoozeGateExpiryMs === null ? null : snoozeGateExpiryMs + 1);
   const snoozeGateNow = new Date(snoozeGateNowMs).toISOString();
+  const isActuallySnoozed =
+    snoozedRow || (props.snoozeSupported && effectiveSnoozed(thread, { now: snoozeGateNow }));
   const swipeActions = resolveThreadListV2SwipeActions({
     variant,
     settlementSupported: props.settlementSupported,
     snoozeSupported: props.snoozeSupported,
     snoozable: canSnooze(thread, { now: snoozeGateNow }),
-    snoozed: snoozedRow,
+    snoozed: isActuallySnoozed,
   });
   const snoozePresets =
     swipeActions.secondary === "snooze" && props.snoozePresetMinute && props.resolvedSnoozePresets
@@ -1298,7 +1305,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
           ]
         : []),
     ];
-    if (snoozedRow) {
+    if (isActuallySnoozed) {
       return layoutThreadListV2RowMenuActions(
         {
           nested,
@@ -1385,7 +1392,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
     props.settlementSupported,
     reorderMenuItems,
     snoozePresetActions,
-    snoozedRow,
+    isActuallySnoozed,
     gt,
     m,
     swipeActions.secondary,

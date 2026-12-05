@@ -35,6 +35,31 @@ import { pendingNextTurnMessagesInOrder } from "../../../orchestration-v2/NextTu
 import { rejectionText } from "../../../orchestration-v2/runOutput.ts";
 import { ThreadToolkit } from "./tools.ts";
 
+function formatQueueText(text: string, limit: number) {
+  const characters = Array.from(text);
+  return {
+    text: characters.slice(0, limit).join(""),
+    truncated: characters.length > limit,
+  };
+}
+function formatQueuedRunEntry(
+  run: OrchestrationV2ThreadProjection["runs"][number],
+  message: OrchestrationV2ThreadProjection["messages"][number],
+  limit: number,
+) {
+  return {
+    queuedRunId: run.id,
+    delivery: "queue" as const,
+    ...formatQueueText(message.text, limit),
+  };
+}
+function formatNextTurnEntry(message: OrchestrationV2NextTurnMessage, limit: number) {
+  return {
+    messageId: message.id,
+    delivery: "on_next_turn" as const,
+    ...formatQueueText(message.text, limit),
+  };
+}
 function queueEntry(
   projection: Pick<OrchestrationV2ThreadProjection, "runs" | "messages">,
   runId: RunId,
@@ -43,13 +68,7 @@ function queueEntry(
   const run = projection.runs.find((run) => run.id === runId && run.status === "queued");
   const message = projection.messages.find((message) => message.id === run?.userMessageId);
   if (run === undefined || message === undefined) return undefined;
-  const characters = Array.from(message.text);
-  return {
-    queuedRunId: run.id,
-    delivery: "queue" as const,
-    text: characters.slice(0, limit).join(""),
-    truncated: characters.length > limit,
-  };
+  return formatQueuedRunEntry(run, message, limit);
 }
 function nextTurnQueueEntry(
   messages: ReadonlyArray<OrchestrationV2NextTurnMessage>,
@@ -60,13 +79,7 @@ function nextTurnQueueEntry(
     (candidate) => candidate.id === messageId && candidate.status === "pending",
   );
   if (message === undefined) return undefined;
-  const characters = Array.from(message.text);
-  return {
-    messageId: message.id,
-    delivery: "on_next_turn" as const,
-    text: characters.slice(0, limit).join(""),
-    truncated: characters.length > limit,
-  };
+  return formatNextTurnEntry(message, limit);
 }
 const dispatch = Effect.fn("mcp.dispatchThreadCommand")(function* (
   threadId: ThreadId | undefined,
@@ -399,22 +412,25 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
                 .pipe(Effect.mapError(unavailable));
         const projection = { runs: queued.runs, messages: [...messages.values()] };
         if (input.action === "list") {
-          const runs = queuedRunsInDeliveryOrder(projection);
-          const allItems = [
-            ...pendingNextTurn.flatMap((message) => {
-              const entry = nextTurnQueueEntry(pendingNextTurn, message.id, 1000);
-              return entry === undefined ? [] : [entry];
-            }),
-            ...runs.flatMap((run) => {
-              const entry = queueEntry(projection, run.id, 1000);
-              return entry === undefined ? [] : [entry];
-            }),
+          const runs = queuedRunsInDeliveryOrder(projection).flatMap((run) => {
+            const message = messages.get(run.userMessageId);
+            return message === undefined ? [] : [{ kind: "run" as const, run, message }];
+          });
+          const ordered = [
+            ...pendingNextTurn.map((message) => ({ kind: "next_turn" as const, message })),
+            ...runs,
           ];
           const cursor = input.cursor ?? 0;
           const end = cursor + (input.limit ?? 20);
           return {
-            items: allItems.slice(cursor, end),
-            nextCursor: end < allItems.length ? end : null,
+            items: ordered
+              .slice(cursor, end)
+              .map((entry) =>
+                entry.kind === "next_turn"
+                  ? formatNextTurnEntry(entry.message, 1000)
+                  : formatQueuedRunEntry(entry.run, entry.message, 1000),
+              ),
+            nextCursor: end < ordered.length ? end : null,
           };
         }
         const queuedRunId = yield* required(input.queuedRunId, "queuedRunId");
@@ -582,12 +598,33 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
       return { sequence: result.sequence };
     }),
   ),
-  t3_thread_identity: writesThread((input) =>
+  t3_thread_identity: McpToolAccess.writesOwnerWork("change persistent agent identities", (input) =>
     Effect.gen(function* () {
+      const patch =
+        input.clear === true
+          ? undefined
+          : {
+              ...(input.name === undefined ? {} : { name: input.name }),
+              ...(input.description === undefined ? {} : { description: input.description }),
+              ...(input.avatarSeed === undefined ? {} : { avatarSeed: input.avatarSeed }),
+            };
+      if (input.clear !== true && (patch === undefined || Object.keys(patch).length === 0)) {
+        return yield* new OrchestratorMcpFailure({
+          code: "invalid_request",
+          message:
+            "Provide `name` and `description` (or fields to update), or pass `clear: true` to remove persistent identity.",
+        });
+      }
       if (DistributedSandboxBridge.isDistributedSandboxMode() && input.threadId !== undefined) {
         const localAttempt = yield* readThread(input.threadId).pipe(Effect.option);
         if (localAttempt._tag === "None") {
-          const persistentIdentity =
+          const payload = input.clear === true ? { persistentIdentity: null } : { patch };
+          const distributed = yield* DistributedSandboxBridge.organizeDistributedThread({
+            threadId: input.threadId,
+            commandType: "thread.persistent-identity.set",
+            payload,
+          });
+          const resolvedIdentity =
             input.clear === true
               ? null
               : input.name !== undefined && input.description !== undefined
@@ -596,61 +633,29 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
                     description: input.description,
                     ...(input.avatarSeed === undefined ? {} : { avatarSeed: input.avatarSeed }),
                   }
-                : undefined;
-          if (persistentIdentity === undefined) {
-            return yield* new OrchestratorMcpFailure({
-              code: "invalid_request",
-              message:
-                "Setting a persistent agent identity requires both `name` and `description` (or pass `clear: true` to remove it).",
-            });
-          }
-          const distributed = yield* DistributedSandboxBridge.organizeDistributedThread({
-            threadId: input.threadId,
-            commandType: "thread.persistent-identity.set",
-            payload: { persistentIdentity },
-          });
+                : null;
           return {
             sequence: distributed.sequence,
             threadId: input.threadId,
-            persistentIdentity,
+            persistentIdentity: resolvedIdentity,
           };
         }
       }
       const { threads, projection } = yield* readThread(input.threadId);
       const threadId = projection.thread.id;
-      const existing = projection.thread.persistentIdentity ?? null;
-      let persistentIdentity: typeof existing;
-      if (input.clear === true) {
-        persistentIdentity = null;
-      } else {
-        const name = input.name ?? existing?.name;
-        const description = input.description ?? existing?.description;
-        if (name === undefined || description === undefined) {
-          return yield* new OrchestratorMcpFailure({
-            code: "invalid_request",
-            message:
-              "Setting a persistent agent identity requires both `name` and `description` (or pass `clear: true` to remove it).",
-          });
-        }
-        const avatarSeed = input.avatarSeed ?? existing?.avatarSeed;
-        persistentIdentity = {
-          name,
-          description,
-          ...(avatarSeed === undefined ? {} : { avatarSeed }),
-        };
-      }
       const result = yield* threads
         .dispatch({
           commandId: yield* newCommandId(),
           type: "thread.persistent-identity.set",
           threadId,
-          persistentIdentity,
+          ...(input.clear === true ? { persistentIdentity: null } : { patch }),
         })
         .pipe(Effect.mapError(dispatchFailure));
+      const updated = yield* readThread(threadId);
       return {
         sequence: result.sequence,
         threadId,
-        persistentIdentity,
+        persistentIdentity: updated.projection.thread.persistentIdentity ?? null,
       };
     }),
   ),

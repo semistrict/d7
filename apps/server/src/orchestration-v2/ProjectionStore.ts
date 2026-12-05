@@ -759,6 +759,20 @@ export interface ProjectionStoreV2Shape {
     ReadonlyArray<ThreadId>,
     ProjectionStoreV2Error
   >;
+  readonly getNextTurnMessageEnqueueInfo: (
+    threadId: ThreadId,
+    messageId: MessageId,
+  ) => Effect.Effect<
+    { readonly exists: boolean; readonly maxPosition: number },
+    ProjectionStoreV2Error
+  >;
+  readonly getNextTurnMessage: (
+    threadId: ThreadId,
+    messageId: MessageId,
+  ) => Effect.Effect<OrchestrationV2NextTurnMessage | null, ProjectionStoreV2Error>;
+  readonly threadHasPersistentAgentHistory: (
+    threadId: ThreadId,
+  ) => Effect.Effect<boolean, ProjectionStoreV2Error>;
   readonly getTurnStartContext: (
     threadId: ThreadId,
     runId: RunId,
@@ -3530,9 +3544,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 ${updatedAt},
                 ${payloadJson}
               )
-              ON CONFLICT(message_id)
+              ON CONFLICT(thread_id, message_id)
               DO UPDATE SET
-                thread_id = excluded.thread_id,
                 status = excluded.status,
                 position = excluded.position,
                 created_at = excluded.created_at,
@@ -9616,6 +9629,68 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         Effect.mapError((cause) => new ProjectionStoreSetupError({ cause })),
       );
 
+    const getNextTurnMessageEnqueueInfo: ProjectionStoreV2Shape["getNextTurnMessageEnqueueInfo"] = (
+      threadId,
+      messageId,
+    ) =>
+      sql<{ readonly exists_flag: number; readonly max_position: number }>`
+        SELECT
+          EXISTS(
+            SELECT 1
+            FROM orchestration_v2_projection_next_turn_messages
+            WHERE thread_id = ${threadId} AND message_id = ${messageId}
+          ) AS exists_flag,
+          COALESCE(
+            (
+              SELECT MAX(position)
+              FROM orchestration_v2_projection_next_turn_messages
+              WHERE thread_id = ${threadId}
+            ),
+            0
+          ) AS max_position
+      `.pipe(
+        Effect.map((rows) => ({
+          exists: (rows[0]?.exists_flag ?? 0) !== 0,
+          maxPosition: rows[0]?.max_position ?? 0,
+        })),
+        Effect.mapError((cause) => new ProjectionStoreReadError({ threadId, cause })),
+      );
+
+    const getNextTurnMessage: ProjectionStoreV2Shape["getNextTurnMessage"] = (
+      threadId,
+      messageId,
+    ) =>
+      sql<PayloadRow>`
+        SELECT payload_json
+        FROM orchestration_v2_projection_next_turn_messages
+        WHERE thread_id = ${threadId} AND message_id = ${messageId}
+        LIMIT 1
+      `.pipe(
+        Effect.flatMap(decodeRows(decodeNextTurnMessagePayload, threadId)),
+        Effect.map((rows) => rows[0] ?? null),
+        Effect.mapError((cause) => new ProjectionStoreReadError({ threadId, cause })),
+      );
+
+    const threadHasPersistentAgentHistory: ProjectionStoreV2Shape["threadHasPersistentAgentHistory"] =
+      (threadId) =>
+        sql<{ readonly present: number }>`
+          SELECT EXISTS(
+            SELECT 1
+            FROM orchestration_v2_projection_threads
+            WHERE json_valid(payload_json)
+              AND json_type(payload_json, '$.persistentIdentity') = 'object'
+          ) OR EXISTS(
+            SELECT 1
+            FROM orchestration_v2_projection_next_turn_messages
+            WHERE thread_id = ${threadId}
+              AND json_valid(payload_json)
+              AND json_extract(payload_json, '$.coalesceKey') LIKE 'persistent-agent:%'
+          ) AS present
+        `.pipe(
+          Effect.map((rows) => (rows[0]?.present ?? 0) !== 0),
+          Effect.mapError((cause) => new ProjectionStoreReadError({ threadId, cause })),
+        );
+
     // The minute sweeps reread mostly unchanged rows; reuse a thread's decode while its payload digest matches.
     const textEncoder = new TextEncoder();
     const decodedPullRequestThreads = new Map<
@@ -10578,6 +10653,9 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       getOpenRemoteDelegatedTasks: getOpenRemoteDelegatedTasks.pipe(NodeSqliteClient.readOnly),
       listActivePersistentAgents: readOnReader(listActivePersistentAgents),
       listStartedActiveThreads: readOnReader(listStartedActiveThreads),
+      getNextTurnMessageEnqueueInfo: readOnReader(getNextTurnMessageEnqueueInfo),
+      getNextTurnMessage: readOnReader(getNextTurnMessage),
+      threadHasPersistentAgentHistory: readOnReader(threadHasPersistentAgentHistory),
       getThreadProjection: readOnReader(getThreadProjection),
       getTurnStartContext: readOnReader(getTurnStartContext),
       getTurnStartHistory: readOnReader(getTurnStartHistory),

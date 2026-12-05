@@ -8,7 +8,17 @@ import {
   type EntryRecord,
   type LiveState,
 } from "@earendil-works/pi-durable";
-import { ORCHESTRATION_V2_WS_METHODS, WS_METHODS } from "@t3tools/contracts";
+import {
+  MessageId,
+  ORCHESTRATION_V2_WS_METHODS,
+  PersistentThreadIdentity,
+  PersistentThreadIdentityPatch,
+  ThreadId,
+  WS_METHODS,
+  type OrchestrationV2NextTurnMessage,
+} from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
+import * as Schema from "effect/Schema";
 import { PiHarness, ROOT_SESSION } from "agents/harness/pi";
 import { Lifecycle } from "agents/lifecycle";
 import { DurableObject } from "cloudflare:workers";
@@ -116,7 +126,41 @@ const MIGRATIONS: ReadonlyArray<SqlMigration> = [
       )`,
     ],
   },
+  {
+    id: "003_durable_pi_identity_and_next_turn",
+    statements: [
+      `ALTER TABLE durable_pi_thread_state ADD COLUMN persistent_identity_json TEXT`,
+      `CREATE TABLE IF NOT EXISTS durable_pi_next_turn_messages (
+        message_id TEXT PRIMARY KEY NOT NULL,
+        text TEXT NOT NULL,
+        coalesce_key TEXT,
+        created_by TEXT NOT NULL,
+        creation_source TEXT NOT NULL,
+        status TEXT NOT NULL,
+        position INTEGER NOT NULL,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      )`,
+    ],
+  },
 ];
+
+const decodePersistentIdentityOption = Schema.decodeUnknownOption(PersistentThreadIdentity);
+const decodePersistentIdentityPatchOption = Schema.decodeUnknownOption(
+  PersistentThreadIdentityPatch,
+);
+
+type DurablePiNextTurnRow = {
+  message_id: string;
+  text: string;
+  coalesce_key: string | null;
+  created_by: string;
+  creation_source: string;
+  status: string;
+  position: number;
+  created_at: number;
+  updated_at: number;
+};
 
 type DurablePiStateRow = {
   org_id: string | null;
@@ -150,6 +194,7 @@ type DurablePiStateRow = {
   settled_at: number | null;
   settled_override: string | null;
   last_visited_at: number | null;
+  persistent_identity_json: string | null;
 };
 
 interface ConnectedWsClient {
@@ -364,6 +409,7 @@ export class DurablePiThreadDO extends DurableObject<AppEnv> {
     readonly settledAt?: number | null;
     readonly settledOverride?: "settled" | "active" | null;
     readonly lastVisitedAt?: number | null;
+    readonly persistentIdentityJson?: string | null;
   }): DurablePiStateRow {
     const prev = this.readState();
     const now = patch.updatedAt ?? Date.now();
@@ -398,7 +444,8 @@ export class DurablePiThreadDO extends DurableObject<AppEnv> {
          pinned_at = ?,
          settled_at = ?,
          settled_override = ?,
-         last_visited_at = ?
+         last_visited_at = ?,
+         persistent_identity_json = ?
        WHERE id = 'primary'`,
       patch.orgId !== undefined ? patch.orgId : prev.org_id,
       patch.userId !== undefined ? patch.userId : prev.user_id,
@@ -434,6 +481,9 @@ export class DurablePiThreadDO extends DurableObject<AppEnv> {
       patch.settledAt !== undefined ? patch.settledAt : prev.settled_at,
       patch.settledOverride !== undefined ? patch.settledOverride : prev.settled_override,
       patch.lastVisitedAt !== undefined ? patch.lastVisitedAt : prev.last_visited_at,
+      patch.persistentIdentityJson !== undefined
+        ? patch.persistentIdentityJson
+        : prev.persistent_identity_json,
     );
     return this.readState();
   }
@@ -552,7 +602,53 @@ export class DurablePiThreadDO extends DurableObject<AppEnv> {
           ? row.settled_override
           : null,
       lastVisitedAt: row.last_visited_at,
+      persistentIdentity: this.parsePersistentIdentity(row.persistent_identity_json),
+      nextTurnMessages: this.readPendingNextTurnMessages(row.thread_id || "durable-pi-thread"),
     };
+  }
+
+  private parsePersistentIdentity(raw: string | null): PersistentThreadIdentity | null {
+    if (!raw) return null;
+    try {
+      const decoded = decodePersistentIdentityOption(JSON.parse(raw));
+      return decoded._tag === "Some" ? decoded.value : null;
+    } catch {
+      return null;
+    }
+  }
+
+  private readPendingNextTurnMessages(
+    threadIdStr: string,
+  ): ReadonlyArray<OrchestrationV2NextTurnMessage> {
+    const rows = this.ctx.storage.sql
+      .exec<DurablePiNextTurnRow>(
+        `SELECT * FROM durable_pi_next_turn_messages
+         WHERE status = 'pending'
+         ORDER BY position ASC, created_at ASC, message_id ASC`,
+      )
+      .toArray();
+    const threadId = ThreadId.make(threadIdStr);
+    return rows.map((row) => ({
+      id: MessageId.make(row.message_id),
+      threadId,
+      text: row.text,
+      ...(row.coalesce_key ? { coalesceKey: row.coalesce_key } : {}),
+      createdBy:
+        row.created_by === "agent" || row.created_by === "system" ? row.created_by : "user",
+      creationSource:
+        row.creation_source === "mobile" ||
+        row.creation_source === "mcp" ||
+        row.creation_source === "provider" ||
+        row.creation_source === "server"
+          ? row.creation_source
+          : "web",
+      status: "pending",
+      position: row.position,
+      deliveredByRunId: null,
+      deliveredAt: null,
+      createdAt: DateTime.makeUnsafe(row.created_at),
+      updatedAt: DateTime.makeUnsafe(row.updated_at),
+    }));
   }
 
   // ── Git Auth & Workspace Repo Bootstrap ──────────────────────────────────
@@ -1557,17 +1653,59 @@ process.stdout.write(JSON.stringify(out));
             ? obj.commandId.trim()
             : undefined);
 
-        const curTitle = this.readState().title;
-        if ((!curTitle || curTitle === "New thread") && text.trim()) {
+        const curState = this.readState();
+        const curTitle = curState.title;
+        if (
+          !this.parsePersistentIdentity(curState.persistent_identity_json) &&
+          (!curTitle || curTitle === "New thread") &&
+          text.trim()
+        ) {
           const derivedTitle = text.trim().split("\n")[0]!.slice(0, 60);
           if (derivedTitle) this.updateState({ title: derivedTitle });
         }
 
+        const pendingNextTurn = this.ctx.storage.sql
+          .exec<DurablePiNextTurnRow>(
+            `SELECT * FROM durable_pi_next_turn_messages
+             WHERE status = 'pending'
+             ORDER BY position ASC, created_at ASC, message_id ASC`,
+          )
+          .toArray();
+        let promptText = text;
+        if (pendingNextTurn.length > 0 && !text.trimStart().startsWith("/")) {
+          const sys = pendingNextTurn.filter((m) => m.created_by === "system").map((m) => m.text);
+          const usr = pendingNextTurn.filter((m) => m.created_by !== "system").map((m) => m.text);
+          const sections: Array<string> = [];
+          if (sys.length > 0) sections.push(sys.join("\n\n"));
+          if (usr.length === 1) sections.push(`Queued context for this turn:\n${usr[0]!}`);
+          else if (usr.length > 1) {
+            sections.push(
+              ["Queued context for this turn:", ...usr.map((t, i) => `[${i + 1}]\n${t}`)].join(
+                "\n\n",
+              ),
+            );
+          }
+          if (sections.length > 0) {
+            promptText = `${sections.join("\n\n")}\n\nUser message:\n${text}`;
+          }
+        }
+
         this.recordClientUserMessageId(clientMsgId);
-        await this.harness.session(ROOT_SESSION).submit(text, {
+        await this.harness.session(ROOT_SESSION).submit(promptText, {
           ...(opId ? { operationId: opId } : {}),
           whenBusy,
         });
+        if (pendingNextTurn.length > 0 && !text.trimStart().startsWith("/")) {
+          const nowMs = Date.now();
+          for (const row of pendingNextTurn) {
+            this.ctx.storage.sql.exec(
+              `UPDATE durable_pi_next_turn_messages SET status = 'delivered', updated_at = ? WHERE message_id = ? AND status = 'pending' AND updated_at = ?`,
+              nowMs,
+              row.message_id,
+              row.updated_at,
+            );
+          }
+        }
         this.ensureSessionWatchRunning();
         await this.broadcastProjectionFromView();
         sendRpcSuccess(client.ws, requestId, { sequence: this.readState().seq });
@@ -1643,12 +1781,223 @@ process.stdout.write(JSON.stringify(out));
         const nextTitle =
           typeof obj.title === "string" && obj.title.trim() ? obj.title.trim() : undefined;
         const nextBranch = typeof obj.branch === "string" ? obj.branch : undefined;
+        const existingIdentity = this.parsePersistentIdentity(
+          this.readState().persistent_identity_json,
+        );
+        const syncedIdentityJson =
+          nextTitle && existingIdentity
+            ? JSON.stringify({
+                ...existingIdentity,
+                name: nextTitle.slice(0, 80) || existingIdentity.name,
+              })
+            : undefined;
         this.updateState({
           ...(nextTitle ? { title: nextTitle } : {}),
           ...(nextBranch !== undefined ? { branch: nextBranch } : {}),
+          ...(syncedIdentityJson !== undefined
+            ? { persistentIdentityJson: syncedIdentityJson }
+            : {}),
         });
         await this.broadcastProjectionFromView();
         sendRpcSuccess(client.ws, requestId, { sequence: this.readState().seq });
+        return;
+      }
+
+      if (cmdType === "thread.persistent-identity.set") {
+        const existing = this.parsePersistentIdentity(this.readState().persistent_identity_json);
+        let nextIdentity: PersistentThreadIdentity | null | undefined;
+        if ("persistentIdentity" in obj && obj.persistentIdentity !== undefined) {
+          if (obj.persistentIdentity === null) {
+            nextIdentity = null;
+          } else {
+            const decoded = decodePersistentIdentityOption(obj.persistentIdentity);
+            if (decoded._tag === "None") {
+              sendRpcFailure(client.ws, requestId, "Invalid persistentIdentity payload.");
+              return;
+            }
+            nextIdentity = decoded.value;
+          }
+        } else if ("patch" in obj && obj.patch !== undefined) {
+          const decodedPatch = decodePersistentIdentityPatchOption(obj.patch);
+          if (decodedPatch._tag === "None") {
+            sendRpcFailure(client.ws, requestId, "Invalid persistentIdentity patch.");
+            return;
+          }
+          const name = decodedPatch.value.name ?? existing?.name;
+          const description = decodedPatch.value.description ?? existing?.description;
+          if (!name || !description) {
+            sendRpcFailure(
+              client.ws,
+              requestId,
+              "Setting a persistent agent identity requires both name and description.",
+            );
+            return;
+          }
+          const avatarSeed = decodedPatch.value.avatarSeed ?? existing?.avatarSeed;
+          nextIdentity = {
+            name,
+            description,
+            ...(avatarSeed === undefined ? {} : { avatarSeed }),
+          };
+        } else {
+          sendRpcFailure(client.ws, requestId, "persistentIdentity or patch is required.");
+          return;
+        }
+        this.updateState({
+          persistentIdentityJson: nextIdentity ? JSON.stringify(nextIdentity) : null,
+          ...(nextIdentity ? { title: nextIdentity.name } : {}),
+        });
+        await this.broadcastProjectionFromView();
+        sendRpcSuccess(client.ws, requestId, { sequence: this.readState().seq });
+        return;
+      }
+
+      if (cmdType === "next-turn-message.enqueue") {
+        const msgId = typeof obj.messageId === "string" ? obj.messageId.trim() : "";
+        const text = typeof obj.text === "string" ? obj.text : "";
+        const createdBy =
+          obj.createdBy === "agent" || obj.createdBy === "system" ? obj.createdBy : "user";
+        const creationSource = typeof obj.creationSource === "string" ? obj.creationSource : "web";
+        const coalesceKey =
+          typeof obj.coalesceKey === "string" && obj.coalesceKey.trim()
+            ? obj.coalesceKey.trim()
+            : null;
+        if (!msgId || !text.trim()) {
+          sendRpcFailure(client.ws, requestId, "Next-turn message cannot be empty.");
+          return;
+        }
+        if (createdBy !== "system" && coalesceKey?.startsWith("persistent-agent:")) {
+          sendRpcFailure(client.ws, requestId, "Reserved coalesceKey.");
+          return;
+        }
+        const nowMs = Date.now();
+        if (coalesceKey) {
+          const existing = this.ctx.storage.sql
+            .exec<DurablePiNextTurnRow>(
+              `SELECT * FROM durable_pi_next_turn_messages WHERE status = 'pending' AND coalesce_key = ? AND created_by = ? LIMIT 1`,
+              coalesceKey,
+              createdBy,
+            )
+            .toArray()[0];
+          if (existing) {
+            this.ctx.storage.sql.exec(
+              `UPDATE durable_pi_next_turn_messages SET text = ?, updated_at = ? WHERE message_id = ?`,
+              text,
+              nowMs,
+              existing.message_id,
+            );
+            await this.broadcastProjectionFromView();
+            sendRpcSuccess(client.ws, requestId, { sequence: this.bumpSeq() });
+            return;
+          }
+        }
+        const maxPos =
+          this.ctx.storage.sql
+            .exec<{ max_pos: number }>(
+              `SELECT COALESCE(MAX(position), 0) AS max_pos FROM durable_pi_next_turn_messages`,
+            )
+            .toArray()[0]?.max_pos ?? 0;
+        this.ctx.storage.sql.exec(
+          `INSERT INTO durable_pi_next_turn_messages
+            (message_id, text, coalesce_key, created_by, creation_source, status, position, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, 'pending', ?, ?, ?)`,
+          msgId,
+          text,
+          coalesceKey,
+          createdBy,
+          creationSource,
+          maxPos + 1,
+          nowMs,
+          nowMs,
+        );
+        await this.broadcastProjectionFromView();
+        sendRpcSuccess(client.ws, requestId, { sequence: this.bumpSeq() });
+        return;
+      }
+
+      if (cmdType === "next-turn-message.edit") {
+        const msgId = typeof obj.messageId === "string" ? obj.messageId.trim() : "";
+        const text = typeof obj.text === "string" ? obj.text : "";
+        const row = this.ctx.storage.sql
+          .exec<DurablePiNextTurnRow>(
+            `SELECT * FROM durable_pi_next_turn_messages WHERE message_id = ? AND status = 'pending' LIMIT 1`,
+            msgId,
+          )
+          .toArray()[0];
+        if (!row || !text.trim() || row.created_by === "system") {
+          sendRpcFailure(client.ws, requestId, "Cannot edit next-turn message.");
+          return;
+        }
+        this.ctx.storage.sql.exec(
+          `UPDATE durable_pi_next_turn_messages SET text = ?, updated_at = ? WHERE message_id = ?`,
+          text,
+          Date.now(),
+          msgId,
+        );
+        await this.broadcastProjectionFromView();
+        sendRpcSuccess(client.ws, requestId, { sequence: this.bumpSeq() });
+        return;
+      }
+
+      if (cmdType === "next-turn-message.cancel") {
+        const msgId = typeof obj.messageId === "string" ? obj.messageId.trim() : "";
+        const row = this.ctx.storage.sql
+          .exec<DurablePiNextTurnRow>(
+            `SELECT * FROM durable_pi_next_turn_messages WHERE message_id = ? AND status = 'pending' LIMIT 1`,
+            msgId,
+          )
+          .toArray()[0];
+        if (!row || row.created_by === "system") {
+          sendRpcFailure(client.ws, requestId, "Cannot cancel next-turn message.");
+          return;
+        }
+        this.ctx.storage.sql.exec(
+          `UPDATE durable_pi_next_turn_messages SET status = 'cancelled', updated_at = ? WHERE message_id = ?`,
+          Date.now(),
+          msgId,
+        );
+        await this.broadcastProjectionFromView();
+        sendRpcSuccess(client.ws, requestId, { sequence: this.bumpSeq() });
+        return;
+      }
+
+      if (cmdType === "next-turn-message.reorder") {
+        const msgId = typeof obj.messageId === "string" ? obj.messageId.trim() : "";
+        const beforeId =
+          typeof obj.beforeMessageId === "string" ? obj.beforeMessageId.trim() : null;
+        const rows = this.ctx.storage.sql
+          .exec<DurablePiNextTurnRow>(
+            `SELECT * FROM durable_pi_next_turn_messages WHERE status = 'pending' AND created_by <> 'system' ORDER BY position ASC, created_at ASC, message_id ASC`,
+          )
+          .toArray();
+        const moving = rows.find((r) => r.message_id === msgId);
+        if (!moving) {
+          sendRpcFailure(client.ws, requestId, "Cannot reorder next-turn message.");
+          return;
+        }
+        const rest = rows.filter((r) => r.message_id !== msgId);
+        const idx =
+          beforeId === null ? rest.length : rest.findIndex((r) => r.message_id === beforeId);
+        if (idx === -1) {
+          sendRpcFailure(client.ws, requestId, "Queue reorder target is not pending.");
+          return;
+        }
+        const slots = rows.map((r) => r.position).sort((a, b) => a - b);
+        const reordered = [...rest.slice(0, idx), moving, ...rest.slice(idx)];
+        const nowMs = Date.now();
+        reordered.forEach((r, i) => {
+          const pos = slots[i] ?? i + 1;
+          if (r.position !== pos) {
+            this.ctx.storage.sql.exec(
+              `UPDATE durable_pi_next_turn_messages SET position = ?, updated_at = ? WHERE message_id = ?`,
+              pos,
+              nowMs,
+              r.message_id,
+            );
+          }
+        });
+        await this.broadcastProjectionFromView();
+        sendRpcSuccess(client.ws, requestId, { sequence: this.bumpSeq() });
         return;
       }
 

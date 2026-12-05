@@ -1075,14 +1075,23 @@ const make = Effect.gen(function* () {
       createdBy: input.createdBy,
       creationSource: input.creationSource,
     });
-    const projection = yield* getProjectThreadRecords(input, ["nextTurnMessages"]);
-    const nextTurnMessage = (projection.nextTurnMessages ?? []).find(
-      (candidate) =>
-        candidate.id === input.messageId ||
-        (input.coalesceKey !== undefined &&
-          candidate.status === "pending" &&
-          candidate.coalesceKey === input.coalesceKey),
-    );
+    const pendingProjection = yield* getProjectThreadRecords(input, ["nextTurnMessages"], {
+      nextTurnMessageStatuses: ["pending"],
+    });
+    const findMatch = (messages: ReadonlyArray<OrchestrationV2NextTurnMessage> | undefined) =>
+      (messages ?? []).find(
+        (candidate) =>
+          candidate.id === input.messageId ||
+          (input.coalesceKey !== undefined &&
+            candidate.status === "pending" &&
+            candidate.coalesceKey === input.coalesceKey),
+      );
+    let nextTurnMessage = findMatch(pendingProjection.nextTurnMessages);
+    if (nextTurnMessage === undefined) {
+      // Idempotent retry after the original message was delivered or cancelled.
+      const fullProjection = yield* getProjectThreadRecords(input, ["nextTurnMessages"]);
+      nextTurnMessage = findMatch(fullProjection.nextTurnMessages);
+    }
     if (nextTurnMessage === undefined) {
       return yield* new ThreadManagementDurableRunProjectionError({
         threadId: input.threadId,

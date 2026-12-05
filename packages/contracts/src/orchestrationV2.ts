@@ -576,6 +576,19 @@ export const PersistentThreadIdentity = Schema.Struct({
 });
 export type PersistentThreadIdentity = typeof PersistentThreadIdentity.Type;
 
+export const PersistentThreadIdentityPatch = Schema.Struct({
+  name: Schema.optional(
+    TrimmedNonEmptyString.check(Schema.isMaxLength(PERSISTENT_THREAD_NAME_MAX_LENGTH)),
+  ),
+  description: Schema.optional(
+    TrimmedNonEmptyString.check(Schema.isMaxLength(PERSISTENT_THREAD_DESCRIPTION_MAX_LENGTH)),
+  ),
+  avatarSeed: Schema.optional(
+    TrimmedNonEmptyString.check(Schema.isMaxLength(PERSISTENT_THREAD_AVATAR_SEED_MAX_LENGTH)),
+  ),
+});
+export type PersistentThreadIdentityPatch = typeof PersistentThreadIdentityPatch.Type;
+
 export const OrchestrationV2AppThread = Schema.Struct({
   ...OrchestrationV2CreationFields,
   id: ThreadId,
@@ -3657,11 +3670,12 @@ export const OrchestrationV2Command = Schema.Union([
     toolOverrides: ThreadToolOverrides,
   }),
   Schema.Struct({
-    /** Gives a thread a persistent agent identity, updates it, or clears it with null. */
+    /** Gives a thread a persistent agent identity, patches/updates it, or clears it with null. */
     type: Schema.Literal("thread.persistent-identity.set"),
     commandId: CommandId,
     threadId: ThreadId,
-    persistentIdentity: Schema.NullOr(PersistentThreadIdentity),
+    persistentIdentity: Schema.optional(Schema.NullOr(PersistentThreadIdentity)),
+    patch: Schema.optional(PersistentThreadIdentityPatch),
   }),
   Schema.Struct({
     type: Schema.Literal("thread.pin.reorder"),

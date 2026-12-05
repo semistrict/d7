@@ -358,7 +358,7 @@ it.effect(
           assert.lengthOf(harness.turns, 1);
           assert.equal(
             harness.turns[0]!.turn.message.text,
-            "Queued context for this turn:\n\n[1]\nSecond note (edited)\n\n[2]\nFirst note\n\nUser message:\nDo the work",
+            "Queued context for this turn:\n\n[1]\n[T3 Code: this message came through T3 Code's tools, not from the user typing in this chat.]\n\nSecond note (edited)\n\n[2]\n[T3 Code: this message came through T3 Code's tools, not from the user typing in this chat.]\n\nFirst note\n\nUser message:\nDo the work",
           );
           assert.equal(
             harness.turns[0]!.turn.inlineContextLength,
@@ -510,7 +510,7 @@ it.effect(
 
           assert.equal(
             harness.turns[1]!.turn.message.text,
-            "Queued context for this turn:\nKeep this until a real prompt succeeds\n\nUser message:\nAttempt 1",
+            "Queued context for this turn:\n[T3 Code: this message came through T3 Code's tools, not from the user typing in this chat.]\n\nKeep this until a real prompt succeeds\n\nUser message:\nAttempt 1",
           );
 
           // Staging another message while a turn is running neither steers nor starts a turn.
@@ -567,7 +567,7 @@ it.effect(
 
           assert.isTrue(
             harness.turns[2]!.turn.message.text.endsWith(
-              "Queued context for this turn:\n\n[1]\nKeep this until a real prompt succeeds\n\n[2]\nArrived mid-turn\n\nUser message:\nAttempt 2",
+              "Queued context for this turn:\n\n[1]\n[T3 Code: this message came through T3 Code's tools, not from the user typing in this chat.]\n\nKeep this until a real prompt succeeds\n\n[2]\n[T3 Code: this message came through T3 Code's tools, not from the user typing in this chat.]\n\nArrived mid-turn\n\nUser message:\nAttempt 2",
             ),
           );
         }).pipe(Effect.provide(harness.layerTest));

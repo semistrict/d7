@@ -11,6 +11,8 @@ import {
   MAX_KEYBINDINGS_COUNT,
   MINI_ORB_THREAD_ID,
   ORCHESTRATION_V2_WS_METHODS,
+  PersistentThreadIdentity,
+  PersistentThreadIdentityPatch,
   PROVIDER_SEND_TURN_MAX_FILE_BYTES,
   PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
   type ProviderInstanceMutation,
@@ -622,6 +624,55 @@ function extractStringField(obj: unknown, key: string): string | null {
  * Per-(org, user) SQLite edge control plane and Effect-RPC WebSocket multiplexer.
  * Serves sidebar/shell RPCs with zero containers and routes thread RPCs to per-thread `SandboxVmDO`s.
  */
+const decodePersistentThreadIdentityOption = Schema.decodeUnknownOption(PersistentThreadIdentity);
+const decodePersistentThreadIdentityPatchOption = Schema.decodeUnknownOption(
+  PersistentThreadIdentityPatch,
+);
+
+function resolveHubPersistentIdentity(
+  current: unknown,
+  payload: Record<string, unknown>,
+):
+  | { readonly ok: true; readonly identity: PersistentThreadIdentity | null }
+  | { readonly ok: false } {
+  const existing = decodePersistentThreadIdentityOption(current);
+  const existingValue = existing._tag === "Some" ? existing.value : null;
+  if ("persistentIdentity" in payload && payload.persistentIdentity !== undefined) {
+    if (payload.persistentIdentity === null) return { ok: true, identity: null };
+    const decoded = decodePersistentThreadIdentityOption(payload.persistentIdentity);
+    return decoded._tag === "Some" ? { ok: true, identity: decoded.value } : { ok: false };
+  }
+  if ("patch" in payload && payload.patch !== undefined) {
+    const decodedPatch = decodePersistentThreadIdentityPatchOption(payload.patch);
+    if (decodedPatch._tag === "None") return { ok: false };
+    const patch = decodedPatch.value;
+    const name = patch.name ?? existingValue?.name;
+    const description = patch.description ?? existingValue?.description;
+    if (name === undefined || description === undefined) return { ok: false };
+    const avatarSeed = patch.avatarSeed ?? existingValue?.avatarSeed;
+    return {
+      ok: true,
+      identity: {
+        name,
+        description,
+        ...(avatarSeed === undefined ? {} : { avatarSeed }),
+      },
+    };
+  }
+  return { ok: false };
+}
+
+function syncHubShellRename(shell: Record<string, unknown>, rawTitle: unknown): void {
+  if (typeof rawTitle !== "string" || !rawTitle.trim()) return;
+  const trimmed = rawTitle.trim();
+  shell.title = trimmed;
+  const existing = decodePersistentThreadIdentityOption(shell.persistentIdentity);
+  if (existing._tag === "Some") {
+    const syncedName = trimmed.slice(0, 80) || existing.value.name;
+    shell.persistentIdentity = { ...existing.value, name: syncedName };
+  }
+}
+
 export class WorkspaceHubDO extends DurableObject<AppEnv> {
   private readonly clients = new Set<ClientConnection>();
   private readonly upstreams = new Map<string, UpstreamConnection>();
@@ -1772,9 +1823,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
     switch (cmdType) {
       case "thread.meta.update":
       case "thread.metadata.update": {
-        if (typeof payload.title === "string" && payload.title.trim()) {
-          shell.title = payload.title.trim();
-        }
+        syncHubShellRename(shell, payload.title);
         break;
       }
       case "thread.archive": {
@@ -1806,26 +1855,11 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
         break;
       }
       case "thread.persistent-identity.set": {
-        const identity = payload.persistentIdentity;
-        if (identity === null) {
-          shell.persistentIdentity = null;
-        } else if (
-          identity &&
-          typeof identity === "object" &&
-          typeof (identity as Record<string, unknown>).name === "string" &&
-          typeof (identity as Record<string, unknown>).description === "string"
-        ) {
-          const idObj = identity as Record<string, unknown>;
-          const name = String(idObj.name).trim();
-          const description = String(idObj.description).trim();
-          shell.persistentIdentity = {
-            name,
-            description,
-            ...(typeof idObj.avatarSeed === "string" && idObj.avatarSeed.trim()
-              ? { avatarSeed: idObj.avatarSeed.trim() }
-              : {}),
-          };
-          shell.title = name;
+        const resolved = resolveHubPersistentIdentity(shell.persistentIdentity, payload);
+        if (!resolved.ok) return false;
+        shell.persistentIdentity = resolved.identity;
+        if (resolved.identity !== null) {
+          shell.title = resolved.identity.name;
         }
         break;
       }
@@ -1966,9 +2000,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
       switch (op.commandType) {
         case "thread.meta.update":
         case "thread.metadata.update":
-          if (typeof op.payload.title === "string" && op.payload.title.trim()) {
-            next.title = op.payload.title.trim();
-          }
+          syncHubShellRename(next, op.payload.title);
           break;
         case "thread.archive":
           next.archivedAt = next.archivedAt ?? nowIso;
@@ -1991,26 +2023,12 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
           next.pinnedAt = null;
           break;
         case "thread.persistent-identity.set": {
-          const identity = op.payload.persistentIdentity;
-          if (identity === null) {
-            next.persistentIdentity = null;
-          } else if (
-            identity &&
-            typeof identity === "object" &&
-            typeof (identity as Record<string, unknown>).name === "string" &&
-            typeof (identity as Record<string, unknown>).description === "string"
-          ) {
-            const idObj = identity as Record<string, unknown>;
-            const name = String(idObj.name).trim();
-            const description = String(idObj.description).trim();
-            next.persistentIdentity = {
-              name,
-              description,
-              ...(typeof idObj.avatarSeed === "string" && idObj.avatarSeed.trim()
-                ? { avatarSeed: idObj.avatarSeed.trim() }
-                : {}),
-            };
-            next.title = name;
+          const resolved = resolveHubPersistentIdentity(next.persistentIdentity, op.payload);
+          if (resolved.ok) {
+            next.persistentIdentity = resolved.identity;
+            if (resolved.identity !== null) {
+              next.title = resolved.identity.name;
+            }
           }
           break;
         }

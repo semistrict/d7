@@ -26,6 +26,8 @@ import {
   TurnItemId,
   type OrchestrationV2AppThread,
   type OrchestrationV2ConversationMessage,
+  type OrchestrationV2NextTurnMessage,
+  type PersistentThreadIdentity,
   type OrchestrationV2ProjectedTurnItem,
   type OrchestrationV2ProviderCapabilities,
   type OrchestrationV2ProviderSession,
@@ -66,6 +68,8 @@ export interface DurablePiThreadMeta {
   readonly settledAt: number | null;
   readonly settledOverride: "settled" | "active" | null;
   readonly lastVisitedAt: number | null;
+  readonly persistentIdentity?: PersistentThreadIdentity | null;
+  readonly nextTurnMessages?: ReadonlyArray<OrchestrationV2NextTurnMessage>;
   readonly createdBy?: "user" | "agent" | "system";
   readonly creationSource?: "web" | "mobile" | "mcp" | "provider" | "server";
 }
@@ -883,6 +887,9 @@ export function buildDurablePiProjectionAndShell(input: {
     settledOverride: meta.settledOverride,
     settledAt: meta.settledAt ? toUtc(meta.settledAt) : null,
     ...(meta.pinnedAt ? { pinnedAt: toUtc(meta.pinnedAt) } : {}),
+    ...(meta.persistentIdentity !== undefined
+      ? { persistentIdentity: meta.persistentIdentity }
+      : {}),
     lastVisitedAt: meta.lastVisitedAt ? toUtc(meta.lastVisitedAt) : null,
     deletedAt: meta.deletedAt ? toUtc(meta.deletedAt) : null,
   };
@@ -904,6 +911,9 @@ export function buildDurablePiProjectionAndShell(input: {
     checkpoints: [],
     contextHandoffs: [],
     contextTransfers: [],
+    ...(meta.nextTurnMessages !== undefined
+      ? { nextTurnMessages: [...meta.nextTurnMessages] }
+      : {}),
     visibleTurnItems,
     updatedAt: updatedUtc,
   };
@@ -963,6 +973,9 @@ export function buildDurablePiProjectionAndShell(input: {
     settledOverride: appThread.settledOverride,
     settledAt: appThread.settledAt,
     ...(appThread.pinnedAt ? { pinnedAt: appThread.pinnedAt } : {}),
+    ...(appThread.persistentIdentity !== undefined
+      ? { persistentIdentity: appThread.persistentIdentity }
+      : {}),
   };
 
   return {

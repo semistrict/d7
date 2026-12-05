@@ -5,13 +5,14 @@ export default Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   yield* sql`
     CREATE TABLE orchestration_v2_projection_next_turn_messages (
-      message_id TEXT PRIMARY KEY,
+      message_id TEXT NOT NULL,
       thread_id TEXT NOT NULL,
       status TEXT NOT NULL,
       position INTEGER NOT NULL,
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL,
-      payload_json TEXT NOT NULL
+      payload_json TEXT NOT NULL,
+      PRIMARY KEY (thread_id, message_id)
     )
   `;
   yield* sql`

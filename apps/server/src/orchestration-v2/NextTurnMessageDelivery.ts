@@ -1,4 +1,4 @@
-import type { OrchestrationV2NextTurnMessage } from "@t3tools/contracts";
+import { withMessageSenderNote, type OrchestrationV2NextTurnMessage } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 
 export const PERSISTENT_AGENT_COALESCE_KEY_PREFIX = "persistent-agent:";
@@ -7,6 +7,10 @@ export function isPersistentAgentNextTurnMessage(
   message: Pick<OrchestrationV2NextTurnMessage, "coalesceKey">,
 ): boolean {
   return message.coalesceKey?.startsWith(PERSISTENT_AGENT_COALESCE_KEY_PREFIX) === true;
+}
+
+export function isReservedCoalesceKey(coalesceKey: string | undefined): boolean {
+  return coalesceKey !== undefined && coalesceKey.startsWith(PERSISTENT_AGENT_COALESCE_KEY_PREFIX);
 }
 
 function compareNextTurnMessages(
@@ -39,13 +43,16 @@ export function formatPendingNextTurnMessages(
   if (systemMessages.length > 0) {
     parts.push(systemMessages.map((message) => message.text).join("\n\n"));
   }
-  if (queuedMessages.length === 1) {
-    parts.push(`Queued context for this turn:\n${queuedMessages[0]!.text}`);
-  } else if (queuedMessages.length > 1) {
+  const formattedQueued = queuedMessages.map((message) =>
+    withMessageSenderNote(message, message.text),
+  );
+  if (formattedQueued.length === 1) {
+    parts.push(`Queued context for this turn:\n${formattedQueued[0]!}`);
+  } else if (formattedQueued.length > 1) {
     parts.push(
       [
         "Queued context for this turn:",
-        ...queuedMessages.map((message, index) => `[${index + 1}]\n${message.text}`),
+        ...formattedQueued.map((text, index) => `[${index + 1}]\n${text}`),
       ].join("\n\n"),
     );
   }

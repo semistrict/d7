@@ -430,6 +430,10 @@ export function getThreadListV2OrderedSection(input: {
   const queuedThreadKeys = input.queuedThreadKeys?.size ? input.queuedThreadKeys : undefined;
   const threads = input.threads.filter((thread) => {
     if (thread.archivedAt !== null || !isListedThreadLineage(thread.lineage)) return false;
+    if (thread.persistentIdentity != null) {
+      // Unpinned persistent agents have their own alphabetical band below pins; pinned ones stay pinned regardless of status.
+      return input.section === "pinned" && thread.pinnedAt != null;
+    }
     if (
       (input.settlementEnvironmentIds?.has(thread.environmentId) ?? true) &&
       thread.settledOverride === "settled" &&

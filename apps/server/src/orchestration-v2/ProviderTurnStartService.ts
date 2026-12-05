@@ -1564,6 +1564,30 @@ export const layer: Layer.Layer<
           ...loadedProviderThread,
           contextUsage: handoffUsage,
         };
+        const isDeferredCommandRun = (runIdToCheck: RunId) => {
+          const priorRun = projection.runs.find((candidate) => candidate.id === runIdToCheck);
+          if (priorRun === undefined) return false;
+          const priorMessage = projection.messages.find(
+            (candidate) => candidate.id === priorRun.userMessageId,
+          );
+          if (priorMessage === undefined) return false;
+          return (
+            isSlashCommandMessage(priorMessage) ||
+            (priorMessage.text.trim().toLowerCase() === "/compact" &&
+              priorMessage.attachments.length === 0)
+          );
+        };
+        const nativePromptedInputRunIds = new Set(
+          [...nativeInputRunIds].filter((candidateRunId) => !isDeferredCommandRun(candidateRunId)),
+        );
+        const legacyPromptedInputRunIds = new Set(
+          [...legacyInputRunIds].filter((candidateRunId) => !isDeferredCommandRun(candidateRunId)),
+        );
+        const nativeThreadHasPromptedTurns =
+          nativePromptedInputRunIds.size > 0 ||
+          (legacyPromptedInputRunIds.size > 0 &&
+            sameNativeThread &&
+            !acceptedAttempts.some((source) => source.nativeThreadId !== undefined));
         const missedRuns = projection.runs.filter(
           (source) =>
             source.ordinal < run.ordinal &&
@@ -1582,17 +1606,30 @@ export const layer: Layer.Layer<
           acceptedAttempts,
           nativeInputRunIds,
           legacyInputRunIds,
+          nativeThreadHasPromptedTurns,
           missedRuns,
           missedRunIds,
           budget: Effect.gen(function* () {
+            const startupPersistentAgents =
+              slashCommand || nativeThreadHasPromptedTurns
+                ? ""
+                : buildPersistentAgentStartupContext({
+                    currentThreadId: projection.thread.id,
+                    agents: yield* projectionStore.listActivePersistentAgents(),
+                  });
+            const formattedNextTurn = slashCommand
+              ? ""
+              : formatPendingNextTurnMessages(
+                  nativeThreadHasPromptedTurns
+                    ? pendingNextTurnMessages
+                    : pendingNextTurnMessages.filter(
+                        (nextMessage) => !isPersistentAgentNextTurnMessage(nextMessage),
+                      ),
+                );
             return handoffBudget({
               tokenCap,
               modelContextWindow,
-              userText: [
-                restartNote,
-                slashCommand ? "" : formatPendingNextTurnMessages(pendingNextTurnMessages),
-                userText,
-              ]
+              userText: [restartNote, startupPersistentAgents, formattedNextTurn, userText]
                 .filter((part) => part !== "")
                 .join("\n\n"),
               attachments: providerMessage.attachments,
@@ -2306,6 +2343,7 @@ export const layer: Layer.Layer<
         acceptedAttempts,
         nativeInputRunIds,
         legacyInputRunIds,
+        nativeThreadHasPromptedTurns,
         budget,
       } = handoffContext;
       const retryHandoff = resumedRetryHandoff ?? (yield* prepareRetryHandoff(handoffContext));
@@ -2324,7 +2362,7 @@ export const layer: Layer.Layer<
           agents,
         });
       });
-      const persistentAgentsStartupContext = nativeThreadHasTurns
+      const persistentAgentsStartupContext = nativeThreadHasPromptedTurns
         ? ""
         : yield* loadPersistentAgentsStartupContext();
       const carriesPendingContext =
@@ -2530,8 +2568,26 @@ export const layer: Layer.Layer<
         "ProviderTurnStartService.persistDeliveredNextTurnMessages",
       )(function* (messages: ReadonlyArray<OrchestrationV2NextTurnMessage>) {
         if (messages.length === 0) return;
+        // Re-check current pending revisions so edits, coalesces, or cancellations made while the
+        // provider was starting are preserved instead of overwritten as delivered.
+        const currentPending = yield* projectionStore
+          .getThreadRecords(projection.thread.id, ["nextTurnMessages"], {
+            nextTurnMessageStatuses: ["pending"],
+          })
+          .pipe(Effect.map((records) => records.nextTurnMessages ?? []));
+        const currentById = new Map(currentPending.map((entry) => [entry.id, entry]));
+        const unchanged = messages.filter((sent) => {
+          const latest = currentById.get(sent.id);
+          return (
+            latest !== undefined &&
+            latest.status === "pending" &&
+            DateTime.toEpochMillis(latest.updatedAt) === DateTime.toEpochMillis(sent.updatedAt) &&
+            latest.text === sent.text
+          );
+        });
+        if (unchanged.length === 0) return;
         const deliveredAt = yield* DateTime.now;
-        const events = yield* Effect.forEach(messages, (nextMessage) =>
+        const events = yield* Effect.forEach(unchanged, (nextMessage) =>
           Effect.map(idAllocator.allocate.event({ threadId: projection.thread.id }), (id) => ({
             id,
             type: "next-turn-message.updated" as const,
@@ -2560,7 +2616,7 @@ export const layer: Layer.Layer<
         budget,
         deliveredItemIds,
         retryHandoff,
-        freshNativeThread: !nativeThreadHasTurns,
+        freshNativeThread: !nativeThreadHasPromptedTurns,
         persistentAgentsStartupContext,
       };
       const startWithHandoffs = Effect.fn("ProviderTurnStartService.startWithHandoffs")(
@@ -2885,9 +2941,35 @@ export const layer: Layer.Layer<
           ),
         loadDroppedNextTurnMessages: () =>
           inlineDeliveryLock.withPermits(1)(
-            Effect.sync(() => {
+            Effect.gen(function* () {
               promptDroppedOnTerminal = true;
-              return inlineDeliveredNextTurnMessages;
+              if (inlineDeliveredNextTurnMessages.length === 0) return [];
+              const current = yield* projectionStore
+                .getThreadRecords(projection.thread.id, ["nextTurnMessages"])
+                .pipe(
+                  Effect.map((records) => records.nextTurnMessages ?? []),
+                  Effect.catchCause(() => Effect.succeed(null)),
+                );
+              if (current === null) return inlineDeliveredNextTurnMessages;
+              const currentById = new Map(current.map((entry) => [entry.id, entry]));
+              const pendingCoalesceKeys = new Set(
+                current.flatMap((entry) =>
+                  entry.status === "pending" && entry.coalesceKey !== undefined
+                    ? [entry.coalesceKey]
+                    : [],
+                ),
+              );
+              return inlineDeliveredNextTurnMessages.filter((message) => {
+                const latest = currentById.get(message.id);
+                if (latest === undefined) return false;
+                // Only reopen rows actually marked delivered by this run; skip if superseded by a newer pending revision.
+                if (latest.status !== "delivered" || latest.deliveredByRunId !== run.id) {
+                  return false;
+                }
+                return !(
+                  latest.coalesceKey !== undefined && pendingCoalesceKeys.has(latest.coalesceKey)
+                );
+              });
             }),
           ),
         loadUnsettledWork: runControls.loadUnsettledWork,

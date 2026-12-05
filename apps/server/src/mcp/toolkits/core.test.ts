@@ -1062,22 +1062,37 @@ it.effect("an MCP pin lands above every existing pin, as a client pin does", () 
 it.effect("t3_thread_identity promotes, updates, validates, and clears persistent identity", () => {
   const dispatched: Array<OrchestrationV2ServerCommand> = [];
   let currentIdentity: PersistentThreadIdentity | null = null;
+  const fullAccessScope: McpInvocationContext.McpInvocationScope = {
+    ...scope,
+    capabilities: new Set<McpInvocationContext.McpCapability>(["orchestration"]),
+  };
   return Effect.gen(function* () {
     const server = yield* McpServer.McpServer;
-    const callIdentity = (args: Record<string, unknown>) =>
+    const callIdentity = (
+      args: Record<string, unknown>,
+      invocation: McpInvocationContext.McpInvocationScope = fullAccessScope,
+    ) =>
       server
         .callTool({ name: "t3_thread_identity", arguments: args })
         .pipe(
-          Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
+          Effect.provideService(McpInvocationContext.McpInvocationContext, invocation),
           Effect.provideService(McpSchema.McpServerClient, client),
         );
 
-    // Promoting without description fails clearly.
-    const missingDesc = yield* callIdentity({ name: "Triage Bot" });
-    expect(missingDesc.isError).toBe(true);
-    expect(declaredFailure(missingDesc)).toMatchObject({ code: "invalid_request" });
+    // Caller without orchestration capability is denied.
+    const denied = yield* callIdentity(
+      { name: "Triage Bot", description: "Should fail without orchestration capability." },
+      { ...scope, capabilities: new Set() },
+    );
+    expect(denied.isError).toBe(true);
+    expect(declaredFailure(denied)).toMatchObject({ code: "capability_denied" });
 
-    // Promoting with name + description succeeds and dispatches thread.persistent-identity.set.
+    // Empty request fails clearly.
+    const emptyReq = yield* callIdentity({});
+    expect(emptyReq.isError).toBe(true);
+    expect(declaredFailure(emptyReq)).toMatchObject({ code: "invalid_request" });
+
+    // Promoting with name + description succeeds and dispatches patch under thread lock.
     const promoted = yield* callIdentity({
       name: "Triage Bot",
       description: "Triages bugs in Project B.",
@@ -1087,18 +1102,24 @@ it.effect("t3_thread_identity promotes, updates, validates, and clears persisten
     expect(dispatched.at(-1)).toMatchObject({
       type: "thread.persistent-identity.set",
       threadId,
-      persistentIdentity: {
+      patch: {
         name: "Triage Bot",
         description: "Triages bugs in Project B.",
         avatarSeed: "neon-bot",
       },
     });
 
-    // Updating description preserves existing name and avatarSeed.
+    // Updating description dispatches atomic partial patch and preserves existing name and avatarSeed.
     const updated = yield* callIdentity({ description: "Triages all Project B issues and PRs." });
     expect(updated.isError).toBe(false);
     expect(dispatched.at(-1)).toMatchObject({
       type: "thread.persistent-identity.set",
+      threadId,
+      patch: {
+        description: "Triages all Project B issues and PRs.",
+      },
+    });
+    expect(updated.structuredContent).toMatchObject({
       threadId,
       persistentIdentity: {
         name: "Triage Bot",
@@ -1123,10 +1144,12 @@ it.effect("t3_thread_identity promotes, updates, validates, and clears persisten
         Layer.provide(
           Layer.mock(ThreadManagement.ThreadManagementService)({
             getThreadShell: (id) =>
-              Effect.succeed(McpToolAccessTestkit.liveThreadShell(id, { runtimeMode: "auto" })),
+              Effect.succeed(
+                McpToolAccessTestkit.liveThreadShell(id, { runtimeMode: "full-access" }),
+              ),
             getProjectThreadRecords: ({ threadId: id }) => {
               const projection = McpToolAccessTestkit.idleThreadProjection(
-                McpToolAccessTestkit.liveThreadShell(id, { runtimeMode: "auto" }),
+                McpToolAccessTestkit.liveThreadShell(id, { runtimeMode: "full-access" }),
               );
               return Effect.succeed({
                 ...projection,
@@ -1136,7 +1159,20 @@ it.effect("t3_thread_identity promotes, updates, validates, and clears persisten
             dispatch: (command) => {
               dispatched.push(command);
               if (command.type === "thread.persistent-identity.set") {
-                currentIdentity = command.persistentIdentity;
+                if (command.persistentIdentity !== undefined) {
+                  currentIdentity = command.persistentIdentity;
+                } else if (command.patch !== undefined) {
+                  const name = command.patch.name ?? currentIdentity?.name;
+                  const description = command.patch.description ?? currentIdentity?.description;
+                  const avatarSeed = command.patch.avatarSeed ?? currentIdentity?.avatarSeed;
+                  if (name !== undefined && description !== undefined) {
+                    currentIdentity = {
+                      name,
+                      description,
+                      ...(avatarSeed === undefined ? {} : { avatarSeed }),
+                    };
+                  }
+                }
               }
               return Effect.succeed({ sequence: dispatched.length, storedEvents: [] });
             },

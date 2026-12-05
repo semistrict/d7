@@ -576,6 +576,12 @@ const make = Effect.gen(function* () {
         Stream.map((item): ReadonlyArray<GuestStreamEvent> => {
           if (item.kind !== "event") return [];
           if (endsShare(item.event)) return [ended];
+          if (
+            item.event.type === "next-turn-message.updated" &&
+            item.event.payload.createdBy === "system"
+          ) {
+            return [];
+          }
           if (item.event.type === "turn-item.updated") rememberSent(share.id, [item.event.payload]);
           const shown =
             item.event.type === "turn-item.updated"
@@ -602,6 +608,13 @@ const make = Effect.gen(function* () {
       snapshotSequence: snapshot.snapshotSequence,
       projection: {
         ...snapshot.projection,
+        ...(snapshot.projection.nextTurnMessages === undefined
+          ? {}
+          : {
+              nextTurnMessages: snapshot.projection.nextTurnMessages.filter(
+                (message) => message.createdBy !== "system",
+              ),
+            }),
         turnItems: snapshot.projection.turnItems.map(withoutFileText),
         visibleTurnItems: snapshot.projection.visibleTurnItems.map(rowWithoutFileText),
       },

@@ -584,7 +584,10 @@ export const OrchestratorMcpThreadSendResult = Schema.Struct({
   messageId: MessageId,
   runId: Schema.NullOr(RunId),
   taskId: Schema.optional(NodeId),
-  status: Schema.Union([OrchestrationV2RunStatus, Schema.Literal("pending")]),
+  status: Schema.Union([
+    OrchestrationV2RunStatus,
+    Schema.Literals(["pending", "delivered", "cancelled"]),
+  ]),
   delivery: Schema.Literals(["started", "queued", "steered", "restarted", "on_next_turn"]),
 });
 export type OrchestratorMcpThreadSendResult = typeof OrchestratorMcpThreadSendResult.Type;
