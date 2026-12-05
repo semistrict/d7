@@ -13,7 +13,7 @@
     "typecheck": "effect-tsgo tsrs --noEmit"
   },
   "dependencies": {
-    "@bouncer/client": "^0.2.0",
+    "@bouncer/client": "^0.3.0",
     "@cloudflare/computer": "0.11.5",
     "@cloudflare/sandbox": "^1.0.3",
     "@earendil-works/chord": "1.8.0",
