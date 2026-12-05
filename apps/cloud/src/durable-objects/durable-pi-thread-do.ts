@@ -857,6 +857,9 @@ export class DurablePiThreadDO extends DurableObject<AppEnv> {
   }):
     | { readonly ok: true; readonly messageId: string; readonly sequence: number }
     | { readonly ok: false; readonly error: string } {
+    if (this.readState().deleted_at !== null) {
+      return { ok: false, error: "Thread is deleted." };
+    }
     const msgId = input.messageId.trim();
     const text = input.text;
     const coalesceKey = input.coalesceKey?.trim() || null;
@@ -2007,11 +2010,6 @@ process.stdout.write(JSON.stringify(out));
         }
         await this.ensureWorkspaceDirAndRepo();
 
-        if (obj.freshContext === true) {
-          this.clearClientUserMessageIds();
-          await this.harness.session(ROOT_SESSION).reset();
-        }
-
         const dispatchMode =
           obj.dispatchMode && typeof obj.dispatchMode === "object"
             ? (obj.dispatchMode as Record<string, unknown>).type
@@ -2030,20 +2028,34 @@ process.stdout.write(JSON.stringify(out));
             ? obj.commandId.trim()
             : undefined);
 
-        const curState = this.readState();
-        const curTitle = curState.title;
-        if (
-          !this.parsePersistentIdentity(curState.persistent_identity_json) &&
-          (!curTitle || curTitle === "New thread") &&
-          text.trim()
-        ) {
-          const derivedTitle = text.trim().split("\n")[0]!.slice(0, 60);
-          if (derivedTitle) this.updateState({ title: derivedTitle });
-        }
-
-        await this.withMutationLock(async () => {
+        const dispatchError = await this.withMutationLock(async () => {
+          if (this.readState().deleted_at !== null) {
+            return "Thread is deleted.";
+          }
           await this.reconcileUnansweredNextTurnMessages();
+          if (obj.freshContext === true) {
+            const storage = await this.harness.storage();
+            const existingSub = opId
+              ? await storage
+                  .submissionByRequest(ROOT_CONVERSATION_ID, opId, BACKGROUND_CONTEXT)
+                  .catch(() => undefined)
+              : undefined;
+            if (!existingSub) {
+              this.clearClientUserMessageIds();
+              await this.harness.session(ROOT_SESSION).reset();
+              this.updateState({ selfIdentityDelivered: false });
+            }
+          }
           const latestState = this.readState();
+          const curTitle = latestState.title;
+          if (
+            !this.parsePersistentIdentity(latestState.persistent_identity_json) &&
+            (!curTitle || curTitle === "New thread") &&
+            text.trim()
+          ) {
+            const derivedTitle = text.trim().split("\n")[0]!.slice(0, 60);
+            if (derivedTitle) this.updateState({ title: derivedTitle });
+          }
           const isSlash = text.trimStart().startsWith("/");
           const canConsumeNextTurn = whenBusy !== "steer" && !isSlash;
           const pendingNextTurn = canConsumeNextTurn
@@ -2125,7 +2137,12 @@ process.stdout.write(JSON.stringify(out));
               }
             }
           }
+          return null;
         });
+        if (dispatchError) {
+          sendRpcFailure(client.ws, requestId, dispatchError);
+          return;
+        }
         this.ensureSessionWatchRunning();
         await this.broadcastProjectionFromView();
         sendRpcSuccess(client.ws, requestId, { sequence: this.readState().seq });
@@ -2133,6 +2150,13 @@ process.stdout.write(JSON.stringify(out));
       }
 
       if (cmdType === "thread.stop") {
+        const pendingOps = await this.harness.pending({ session: ROOT_SESSION }).catch(() => []);
+        for (const op of pendingOps) {
+          await this.harness
+            .session(ROOT_SESSION)
+            .abort(op.operationId)
+            .catch(() => {});
+        }
         await this.harness.session(ROOT_SESSION).abort();
         await this.reconcileUnansweredNextTurnMessages();
         await this.broadcastProjectionFromView();
@@ -2249,7 +2273,10 @@ process.stdout.write(JSON.stringify(out));
                 name: nextTitle.slice(0, 80) || existingIdentity.name,
               }
             : null;
-        await this.withMutationLock(async () => {
+        const metaError = await this.withMutationLock(async () => {
+          if (this.readState().deleted_at !== null) {
+            return "Thread is deleted.";
+          }
           this.updateState({
             ...(nextTitle ? { title: nextTitle } : {}),
             ...(nextBranch !== undefined ? { branch: nextBranch } : {}),
@@ -2260,7 +2287,12 @@ process.stdout.write(JSON.stringify(out));
           if (syncedIdentity !== null && syncedIdentity.name !== existingIdentity?.name) {
             this.stageSelfIdentityUpdateIfDelivered(syncedIdentity, existingIdentity?.name);
           }
+          return null;
         });
+        if (metaError) {
+          sendRpcFailure(client.ws, requestId, metaError);
+          return;
+        }
         await this.broadcastProjectionFromView();
         sendRpcSuccess(client.ws, requestId, { sequence: this.readState().seq });
         return;
@@ -2306,7 +2338,10 @@ process.stdout.write(JSON.stringify(out));
           sendRpcFailure(client.ws, requestId, "persistentIdentity or patch is required.");
           return;
         }
-        await this.withMutationLock(async () => {
+        const identityError = await this.withMutationLock(async () => {
+          if (this.readState().deleted_at !== null) {
+            return "Thread is deleted.";
+          }
           this.updateState({
             persistentIdentityJson: nextIdentity ? JSON.stringify(nextIdentity) : null,
             ...(nextIdentity ? { title: nextIdentity.name } : {}),
@@ -2317,7 +2352,12 @@ process.stdout.write(JSON.stringify(out));
           ) {
             this.stageSelfIdentityUpdateIfDelivered(nextIdentity, existing?.name);
           }
+          return null;
         });
+        if (identityError) {
+          sendRpcFailure(client.ws, requestId, identityError);
+          return;
+        }
         await this.broadcastProjectionFromView();
         sendRpcSuccess(client.ws, requestId, { sequence: this.readState().seq });
         return;
@@ -3253,10 +3293,20 @@ process.stdout.write(JSON.stringify(out));
         }
         await this.ensureWorkspaceDirAndRepo();
         const sendOutcome = await this.withMutationLock(async () => {
+          if (this.readState().deleted_at !== null) {
+            return { error: "Thread is deleted." as const };
+          }
           await this.reconcileUnansweredNextTurnMessages();
           if (freshContext) {
-            await this.harness.session(ROOT_SESSION).reset();
-            this.updateState({ selfIdentityDelivered: false });
+            const storage = await this.harness.storage();
+            const existingSub = await storage
+              .submissionByRequest(ROOT_CONVERSATION_ID, messageId, BACKGROUND_CONTEXT)
+              .catch(() => undefined);
+            if (!existingSub) {
+              this.clearClientUserMessageIds();
+              await this.harness.session(ROOT_SESSION).reset();
+              this.updateState({ selfIdentityDelivered: false });
+            }
           }
           const latestState = this.readState();
           const wasBusy = await this.harness
@@ -3325,6 +3375,7 @@ process.stdout.write(JSON.stringify(out));
           const receipt = await this.harness.session(ROOT_SESSION).submit(promptText, {
             operationId: messageId,
             whenBusy,
+            ...(whenBusy === "followUp" ? { onAbort: "keep" as const } : {}),
           });
           if (receipt.accepted !== false) {
             this.recordClientUserMessageId(messageId);
@@ -3346,26 +3397,37 @@ process.stdout.write(JSON.stringify(out));
               }
             }
           }
-          return { wasBusy, whenBusy };
+          return { error: null, wasBusy, whenBusy };
         });
+        if (sendOutcome.error) {
+          return {
+            status: 200,
+            bodyText: JSON.stringify({ code: "thread_not_found", error: sendOutcome.error }),
+          };
+        }
         this.ensureSessionWatchRunning();
         await this.broadcastProjectionFromView();
         const snap = await this.computeCurrentSnapshot();
-        const latestRun = snap.projection.runs.at(-1) ?? null;
         const delivery =
           sendOutcome.whenBusy === "steer" && sendOutcome.wasBusy
             ? ("steered" as const)
             : sendOutcome.wasBusy
               ? ("queued" as const)
               : ("started" as const);
+        const boundRun =
+          delivery === "queued"
+            ? null
+            : delivery === "steered"
+              ? (snap.projection.runs.find((r) => r.status === "running") ?? null)
+              : (snap.projection.runs.find((r) => r.userMessageId === messageId) ?? null);
         return {
           status: 200,
           bodyText: JSON.stringify(
             encodeDurablePiMcpThreadSendResult({
               threadId,
               messageId,
-              runId: latestRun ? latestRun.id : null,
-              status: sendOutcome.wasBusy && delivery === "queued" ? "queued" : "running",
+              runId: boundRun ? boundRun.id : null,
+              status: delivery === "queued" ? "queued" : "running",
               delivery,
             }),
           ),
@@ -3391,41 +3453,50 @@ process.stdout.write(JSON.stringify(out));
             : undefined;
         const snap = await this.computeCurrentSnapshot();
         const activeRun = snap.projection.runs.find((r) => r.status === "running") ?? null;
-        if (!stopThread) {
-          if (requestedRunId !== undefined) {
-            const matchedRun = snap.projection.runs.find((r) => r.id === requestedRunId);
-            if (
-              matchedRun &&
-              (matchedRun.status === "completed" ||
-                matchedRun.status === "failed" ||
-                matchedRun.status === "cancelled" ||
-                matchedRun.status === "interrupted" ||
-                matchedRun.status === "rolled_back")
-            ) {
-              return {
-                status: 200,
-                bodyText: JSON.stringify(
-                  encodeDurablePiMcpThreadInterruptResult({
-                    threadId,
-                    runId: matchedRun.id,
-                    status: matchedRun.status,
-                  }),
-                ),
-              };
-            }
-            if (!activeRun || activeRun.id !== requestedRunId) {
-              return {
-                status: 200,
-                bodyText: JSON.stringify(
-                  encodeDurablePiMcpThreadInterruptResult({
-                    threadId,
-                    runId: null,
-                    status: "no_active_run",
-                  }),
-                ),
-              };
-            }
-          } else if (!activeRun && !snap.live?.run) {
+        if (stopThread) {
+          const pendingOps = await this.harness.pending({ session: ROOT_SESSION }).catch(() => []);
+          for (const op of pendingOps) {
+            await this.harness
+              .session(ROOT_SESSION)
+              .abort(op.operationId)
+              .catch(() => {});
+          }
+          await this.harness.session(ROOT_SESSION).abort();
+          await this.reconcileUnansweredNextTurnMessages();
+          await this.broadcastProjectionFromView();
+          return {
+            status: 200,
+            bodyText: JSON.stringify(
+              encodeDurablePiMcpThreadInterruptResult({
+                threadId,
+                runId: activeRun ? activeRun.id : null,
+                status: "interrupt_requested",
+              }),
+            ),
+          };
+        }
+        if (requestedRunId !== undefined) {
+          const matchedRun = snap.projection.runs.find((r) => r.id === requestedRunId);
+          if (
+            matchedRun &&
+            (matchedRun.status === "completed" ||
+              matchedRun.status === "failed" ||
+              matchedRun.status === "cancelled" ||
+              matchedRun.status === "interrupted" ||
+              matchedRun.status === "rolled_back")
+          ) {
+            return {
+              status: 200,
+              bodyText: JSON.stringify(
+                encodeDurablePiMcpThreadInterruptResult({
+                  threadId,
+                  runId: matchedRun.id,
+                  status: matchedRun.status,
+                }),
+              ),
+            };
+          }
+          if (!activeRun || activeRun.id !== requestedRunId) {
             return {
               status: 200,
               bodyText: JSON.stringify(
@@ -3437,8 +3508,47 @@ process.stdout.write(JSON.stringify(out));
               ),
             };
           }
+          // Abort only the operation bound to requestedRunId; if it already settled, Pi returns false
+          // without interrupting a newer run, and independent follow-ups submitted with onAbort:"keep" survive.
+          const aborted = await this.harness
+            .session(ROOT_SESSION)
+            .abort(activeRun.userMessageId)
+            .catch(() => false);
+          await this.reconcileUnansweredNextTurnMessages();
+          await this.broadcastProjectionFromView();
+          return {
+            status: 200,
+            bodyText: JSON.stringify(
+              encodeDurablePiMcpThreadInterruptResult({
+                threadId,
+                runId: aborted ? activeRun.id : null,
+                status: aborted ? "interrupt_requested" : "no_active_run",
+              }),
+            ),
+          };
         }
-        await this.harness.session(ROOT_SESSION).abort();
+        if (!activeRun && !snap.live?.run) {
+          return {
+            status: 200,
+            bodyText: JSON.stringify(
+              encodeDurablePiMcpThreadInterruptResult({
+                threadId,
+                runId: null,
+                status: "no_active_run",
+              }),
+            ),
+          };
+        }
+        const aborted = activeRun
+          ? await this.harness
+              .session(ROOT_SESSION)
+              .abort(activeRun.userMessageId)
+              .catch(() => false)
+          : await this.harness
+              .session(ROOT_SESSION)
+              .abort()
+              .then(() => true)
+              .catch(() => false);
         await this.reconcileUnansweredNextTurnMessages();
         await this.broadcastProjectionFromView();
         return {
@@ -3446,9 +3556,8 @@ process.stdout.write(JSON.stringify(out));
           bodyText: JSON.stringify(
             encodeDurablePiMcpThreadInterruptResult({
               threadId,
-              runId: activeRun ? activeRun.id : null,
-              status:
-                activeRun || snap.live?.run || stopThread ? "interrupt_requested" : "no_active_run",
+              runId: aborted && activeRun ? activeRun.id : null,
+              status: aborted ? "interrupt_requested" : "no_active_run",
             }),
           ),
         };
@@ -3492,6 +3601,9 @@ process.stdout.write(JSON.stringify(out));
             ? { ...existingIdentity, name: nextTitle.slice(0, 80) || existingIdentity.name }
             : null;
         const updated = await this.withMutationLock(async () => {
+          if (this.readState().deleted_at !== null) {
+            return null;
+          }
           const nextState = this.updateState({
             ...(nextTitle ? { title: nextTitle } : {}),
             ...(syncedIdentity ? { persistentIdentityJson: JSON.stringify(syncedIdentity) } : {}),
@@ -3501,6 +3613,12 @@ process.stdout.write(JSON.stringify(out));
           }
           return nextState;
         });
+        if (!updated) {
+          return {
+            status: 200,
+            bodyText: JSON.stringify({ code: "thread_not_found", error: "Thread is deleted." }),
+          };
+        }
         await this.broadcastProjectionFromView();
         return {
           status: 200,

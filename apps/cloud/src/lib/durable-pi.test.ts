@@ -646,5 +646,21 @@ describe("durable-pi protocol translation", () => {
         ownerOnly: true,
       }),
     ).toMatchObject({ ok: false, code: "capability_denied" });
+
+    // narrowedTo cannot escalate above client.access grant.
+    expect(
+      authorizeDurablePiDistributedMutation({
+        callerScope: {
+          capabilities: ["orchestration"],
+          client: {
+            access: "auto",
+            narrowedTo: { runtimeMode: "full-access", interactionMode: "default" },
+          },
+        },
+        targetRuntimeMode: "auto",
+        targetInteractionMode: "default",
+        ownerOnly: true,
+      }),
+    ).toMatchObject({ ok: false, code: "capability_denied" });
   });
 });

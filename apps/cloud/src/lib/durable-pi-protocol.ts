@@ -1080,11 +1080,11 @@ export function authorizeDurablePiDistributedMutation(input: {
     client.narrowedTo && typeof client.narrowedTo === "object"
       ? (client.narrowedTo as Record<string, unknown>)
       : null;
-  const rawRuntime = narrowed?.runtimeMode ?? client.access;
+  const grantAccess = client.access;
   const rawInteraction = narrowed?.interactionMode ?? "default";
   if (
-    typeof rawRuntime !== "string" ||
-    !VALID_RUNTIME_MODES.has(rawRuntime as RuntimeMode) ||
+    typeof grantAccess !== "string" ||
+    !VALID_RUNTIME_MODES.has(grantAccess as RuntimeMode) ||
     typeof rawInteraction !== "string" ||
     !VALID_INTERACTION_MODES.has(rawInteraction as ProviderInteractionMode)
   ) {
@@ -1094,7 +1094,24 @@ export function authorizeDurablePiDistributedMutation(input: {
       error: "Caller authority modes are invalid.",
     };
   }
-  const callerRuntimeMode = rawRuntime as RuntimeMode;
+  let callerRuntimeMode = grantAccess as RuntimeMode;
+  if (narrowed?.runtimeMode !== undefined) {
+    if (
+      typeof narrowed.runtimeMode !== "string" ||
+      !VALID_RUNTIME_MODES.has(narrowed.runtimeMode as RuntimeMode)
+    ) {
+      return {
+        ok: false,
+        code: "capability_denied",
+        error: "Caller authority modes are invalid.",
+      };
+    }
+    const narrowedRuntime = narrowed.runtimeMode as RuntimeMode;
+    // Never allow narrowedTo to escalate past the approved client grant.
+    if (isRuntimeModeAbove(callerRuntimeMode, narrowedRuntime)) {
+      callerRuntimeMode = narrowedRuntime;
+    }
+  }
   const callerInteractionMode = rawInteraction as ProviderInteractionMode;
   if (input.ownerOnly === true) {
     if (callerRuntimeMode !== "full-access" || callerInteractionMode !== "default") {
