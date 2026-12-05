@@ -140,17 +140,55 @@ function resolveTargetRepo(
   );
 }
 
+async function readStreamText(stream: ReadableStream<Uint8Array>): Promise<string> {
+  const reader = stream.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      if (value && value.byteLength > 0) {
+        chunks.push(value);
+        total += value.byteLength;
+      }
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const merged = new Uint8Array(total);
+  let off = 0;
+  for (const c of chunks) {
+    merged.set(c, off);
+    off += c.byteLength;
+  }
+  return new TextDecoder().decode(merged);
+}
+
+async function writeStreamText(
+  stream: WritableStream<Uint8Array | string>,
+  text: string,
+): Promise<void> {
+  if (!text) return;
+  const writer = stream.getWriter();
+  try {
+    await writer.write(text);
+  } finally {
+    writer.releaseLock();
+  }
+}
+
 /**
  * Creates `unkernel` host commands (`gh` and `git-credential-dockyard`) mounted at `/run/kw/bin/*`
  * so git and GitHub CLI work inside the browser VM with zero GitHub tokens ever touching guest memory or disk.
  */
 export function createDockyardHostCommands(opts: DockyardHostCommandsOptions): CommandsOption {
   const gitCredentialDockyard = async (ctx: HostCommandContext): Promise<number> => {
-    const action = ctx.argv[0] ?? "get";
+    const action = ctx.args[0] ?? "get";
     if (action !== "get") {
       return 0;
     }
-    const stdinText = await ctx.text();
+    const stdinText = await readStreamText(ctx.stdin);
     const broker = await opts.getBrokerToken();
     const res = await fetch(`${broker.brokerOrigin}/_sandbox-broker/git-credential`, {
       method: "POST",
@@ -166,27 +204,29 @@ export function createDockyardHostCommands(opts: DockyardHostCommandsOptions): C
     }
     if (!res.ok) {
       const errText = await res.text().catch(() => `HTTP ${res.status}`);
-      await ctx.writeErr(`git-credential-dockyard: ${errText}\n`);
+      await writeStreamText(ctx.stderr, `git-credential-dockyard: ${errText}\n`);
       return 1;
     }
     const credText = await res.text();
     if (credText) {
-      await ctx.write(credText);
+      await writeStreamText(ctx.stdout, credText);
     }
     return 0;
   };
 
   const ghCommand = async (ctx: HostCommandContext): Promise<number> => {
-    const argv = ctx.argv;
+    const argv = ctx.args;
+    const out = (text: string) => writeStreamText(ctx.stdout, text);
+    const errOut = (text: string) => writeStreamText(ctx.stderr, text);
     if (argv.length === 0 || argv[0] === "--help" || argv[0] === "-h" || argv[0] === "help") {
-      await ctx.write(
+      await out(
         "Dockyard 7 zero-secret gh (unkernel host command)\n" +
           "Supported: gh auth status | gh api <path> | gh repo view | gh pr <list|view|diff|checks|create> | gh issue <list|view|create|comment> | gh run <list|view>\n",
       );
       return 0;
     }
     if (argv[0] === "--version" || argv[0] === "version") {
-      await ctx.write("gh version 2.65.0-dockyard-unkernel\n");
+      await out("gh version 2.65.0-dockyard-unkernel\n");
       return 0;
     }
 
@@ -213,16 +253,16 @@ export function createDockyardHostCommands(opts: DockyardHostCommandsOptions): C
             error?: string;
           };
           if (!res.ok) {
-            await ctx.writeErr(`gh auth status failed: ${data.error ?? `HTTP ${res.status}`}\n`);
+            await errOut(`gh auth status failed: ${data.error ?? `HTTP ${res.status}`}\n`);
             return 1;
           }
           if (!data.authenticated) {
-            await ctx.writeErr(
+            await errOut(
               "Not logged in to GitHub. Connect GitHub in Dockyard 7 (Add GitHub repository or org settings).\n",
             );
             return 1;
           }
-          await ctx.write(
+          await out(
             `github.com\n` +
               `  ✓ Logged in via Dockyard zero-secret broker (${data.source ?? "broker"})\n` +
               (data.githubLogin ? `  - Account: @${data.githubLogin}\n` : "") +
@@ -231,14 +271,14 @@ export function createDockyardHostCommands(opts: DockyardHostCommandsOptions): C
           );
           return 0;
         }
-        await ctx.writeErr(`gh auth ${sub}: managed automatically by Dockyard 7 broker.\n`);
+        await errOut(`gh auth ${sub}: managed automatically by Dockyard 7 broker.\n`);
         return 1;
       }
 
       if (group === "api") {
         const endpoint = positionals[0];
         if (!endpoint) {
-          await ctx.writeErr("Usage: gh api <endpoint> [-X METHOD] [-H Header:Val] [-f k=v]\n");
+          await errOut("Usage: gh api <endpoint> [-X METHOD] [-H Header:Val] [-f k=v]\n");
           return 1;
         }
         const repo = resolveTargetRepo(flags, ctx, defaultRepo);
@@ -285,14 +325,14 @@ export function createDockyardHostCommands(opts: DockyardHostCommandsOptions): C
           ...(body !== undefined ? { body } : {}),
         });
         if (res.body) {
-          await ctx.write(res.body.endsWith("\n") ? res.body : `${res.body}\n`);
+          await out(res.body.endsWith("\n") ? res.body : `${res.body}\n`);
         }
         return res.status >= 200 && res.status < 300 ? 0 : 1;
       }
 
       const repo = resolveTargetRepo(flags, ctx, defaultRepo);
       if (!repo) {
-        await ctx.writeErr("Could not determine GitHub repository (pass -R owner/repo).\n");
+        await errOut("Could not determine GitHub repository (pass -R owner/repo).\n");
         return 1;
       }
 
@@ -300,11 +340,11 @@ export function createDockyardHostCommands(opts: DockyardHostCommandsOptions): C
         const target = positionals[0] || repo;
         const res = await callGhApi(broker, { path: `/repos/${target}`, repo: target });
         if (res.status >= 400) {
-          await ctx.writeErr(`${res.body}\n`);
+          await errOut(`${res.body}\n`);
           return 1;
         }
         if (flags.has("--json")) {
-          await ctx.write(`${res.body}\n`);
+          await out(`${res.body}\n`);
           return 0;
         }
         const data = JSON.parse(res.body) as {
@@ -314,7 +354,7 @@ export function createDockyardHostCommands(opts: DockyardHostCommandsOptions): C
           private?: boolean;
           html_url?: string;
         };
-        await ctx.write(
+        await out(
           `${data.full_name ?? target} (${data.private ? "private" : "public"})\n` +
             `default branch: ${data.default_branch ?? "main"}\n` +
             (data.description ? `${data.description}\n` : "") +
@@ -332,11 +372,11 @@ export function createDockyardHostCommands(opts: DockyardHostCommandsOptions): C
             repo,
           });
           if (res.status >= 400) {
-            await ctx.writeErr(`${res.body}\n`);
+            await errOut(`${res.body}\n`);
             return 1;
           }
           if (flags.has("--json")) {
-            await ctx.write(`${res.body}\n`);
+            await out(`${res.body}\n`);
             return 0;
           }
           const items = JSON.parse(res.body) as Array<{
@@ -350,18 +390,18 @@ export function createDockyardHostCommands(opts: DockyardHostCommandsOptions): C
             (pr) =>
               `#${pr.number}\t${pr.title}\t${pr.head?.ref ?? ""}\t${pr.state.toUpperCase()}\t@${pr.user?.login ?? ""}`,
           );
-          await ctx.write(lines.length ? `${lines.join("\n")}\n` : "No pull requests match.\n");
+          await out(lines.length ? `${lines.join("\n")}\n` : "No pull requests match.\n");
           return 0;
         }
         if (sub === "view" && positionals[0]) {
           const num = positionals[0].replace(/^#/, "");
           const res = await callGhApi(broker, { path: `/repos/${repo}/pulls/${num}`, repo });
           if (res.status >= 400) {
-            await ctx.writeErr(`${res.body}\n`);
+            await errOut(`${res.body}\n`);
             return 1;
           }
           if (flags.has("--json")) {
-            await ctx.write(`${res.body}\n`);
+            await out(`${res.body}\n`);
             return 0;
           }
           const pr = JSON.parse(res.body) as {
@@ -374,7 +414,7 @@ export function createDockyardHostCommands(opts: DockyardHostCommandsOptions): C
             head?: { ref?: string };
             base?: { ref?: string };
           };
-          await ctx.write(
+          await out(
             `#${pr.number} ${pr.title}\n` +
               `${pr.state.toUpperCase()} · @${pr.user?.login ?? ""} · ${pr.head?.ref ?? ""} -> ${pr.base?.ref ?? ""}\n` +
               (pr.html_url ? `${pr.html_url}\n` : "") +
@@ -389,20 +429,20 @@ export function createDockyardHostCommands(opts: DockyardHostCommandsOptions): C
             repo,
             headers: ["Accept: application/vnd.github.v3.diff"],
           });
-          await ctx.write(res.body);
+          await out(res.body);
           return res.status < 400 ? 0 : 1;
         }
         if (sub === "checks" && positionals[0]) {
           const num = positionals[0].replace(/^#/, "");
           const prRes = await callGhApi(broker, { path: `/repos/${repo}/pulls/${num}`, repo });
           if (prRes.status >= 400) {
-            await ctx.writeErr(`${prRes.body}\n`);
+            await errOut(`${prRes.body}\n`);
             return 1;
           }
           const pr = JSON.parse(prRes.body) as { head?: { sha?: string } };
           const sha = pr.head?.sha;
           if (!sha) {
-            await ctx.writeErr("PR head SHA not found.\n");
+            await errOut("PR head SHA not found.\n");
             return 1;
           }
           const chkRes = await callGhApi(broker, {
@@ -410,7 +450,7 @@ export function createDockyardHostCommands(opts: DockyardHostCommandsOptions): C
             repo,
           });
           if (flags.has("--json")) {
-            await ctx.write(`${chkRes.body}\n`);
+            await out(`${chkRes.body}\n`);
             return chkRes.status < 400 ? 0 : 1;
           }
           const parsed = JSON.parse(chkRes.body) as {
@@ -419,7 +459,7 @@ export function createDockyardHostCommands(opts: DockyardHostCommandsOptions): C
           const lines = (parsed.check_runs ?? []).map(
             (c) => `${c.name}\t${c.conclusion ?? c.status}`,
           );
-          await ctx.write(lines.length ? `${lines.join("\n")}\n` : "No check runs reported.\n");
+          await out(lines.length ? `${lines.join("\n")}\n` : "No check runs reported.\n");
           return 0;
         }
         if (sub === "create") {
@@ -428,7 +468,7 @@ export function createDockyardHostCommands(opts: DockyardHostCommandsOptions): C
           const base = firstFlag(flags, "--base", "-B") ?? "main";
           const head = firstFlag(flags, "--head");
           if (!title || !head) {
-            await ctx.writeErr(
+            await errOut(
               "Usage: gh pr create --title <title> --head <branch> [--base main] [--body <text>]\n",
             );
             return 1;
@@ -440,11 +480,11 @@ export function createDockyardHostCommands(opts: DockyardHostCommandsOptions): C
             body: JSON.stringify({ title, body, base, head }),
           });
           if (res.status >= 400) {
-            await ctx.writeErr(`${res.body}\n`);
+            await errOut(`${res.body}\n`);
             return 1;
           }
           const created = JSON.parse(res.body) as { html_url?: string };
-          await ctx.write(`${created.html_url ?? res.body}\n`);
+          await out(`${created.html_url ?? res.body}\n`);
           return 0;
         }
       }
@@ -458,11 +498,11 @@ export function createDockyardHostCommands(opts: DockyardHostCommandsOptions): C
             repo,
           });
           if (res.status >= 400) {
-            await ctx.writeErr(`${res.body}\n`);
+            await errOut(`${res.body}\n`);
             return 1;
           }
           if (flags.has("--json")) {
-            await ctx.write(`${res.body}\n`);
+            await out(`${res.body}\n`);
             return 0;
           }
           const items = (
@@ -474,18 +514,18 @@ export function createDockyardHostCommands(opts: DockyardHostCommandsOptions): C
             }>
           ).filter((i) => !i.pull_request);
           const lines = items.map((i) => `#${i.number}\t${i.title}\t${i.state.toUpperCase()}`);
-          await ctx.write(lines.length ? `${lines.join("\n")}\n` : "No issues match.\n");
+          await out(lines.length ? `${lines.join("\n")}\n` : "No issues match.\n");
           return 0;
         }
         if (sub === "view" && positionals[0]) {
           const num = positionals[0].replace(/^#/, "");
           const res = await callGhApi(broker, { path: `/repos/${repo}/issues/${num}`, repo });
           if (res.status >= 400) {
-            await ctx.writeErr(`${res.body}\n`);
+            await errOut(`${res.body}\n`);
             return 1;
           }
           if (flags.has("--json")) {
-            await ctx.write(`${res.body}\n`);
+            await out(`${res.body}\n`);
             return 0;
           }
           const issue = JSON.parse(res.body) as {
@@ -495,7 +535,7 @@ export function createDockyardHostCommands(opts: DockyardHostCommandsOptions): C
             html_url?: string;
             body?: string | null;
           };
-          await ctx.write(
+          await out(
             `#${issue.number} ${issue.title}\n${issue.state.toUpperCase()}\n` +
               (issue.html_url ? `${issue.html_url}\n` : "") +
               (issue.body ? `\n${issue.body}\n` : ""),
@@ -506,7 +546,7 @@ export function createDockyardHostCommands(opts: DockyardHostCommandsOptions): C
           const title = firstFlag(flags, "--title", "-t");
           const body = firstFlag(flags, "--body", "-b") ?? "";
           if (!title) {
-            await ctx.writeErr("Usage: gh issue create --title <title> [--body <text>]\n");
+            await errOut("Usage: gh issue create --title <title> [--body <text>]\n");
             return 1;
           }
           const res = await callGhApi(broker, {
@@ -516,18 +556,18 @@ export function createDockyardHostCommands(opts: DockyardHostCommandsOptions): C
             body: JSON.stringify({ title, body }),
           });
           if (res.status >= 400) {
-            await ctx.writeErr(`${res.body}\n`);
+            await errOut(`${res.body}\n`);
             return 1;
           }
           const created = JSON.parse(res.body) as { html_url?: string };
-          await ctx.write(`${created.html_url ?? res.body}\n`);
+          await out(`${created.html_url ?? res.body}\n`);
           return 0;
         }
         if (sub === "comment" && positionals[0]) {
           const num = positionals[0].replace(/^#/, "");
           const body = firstFlag(flags, "--body", "-b");
           if (!body) {
-            await ctx.writeErr("Usage: gh issue comment <number> --body <text>\n");
+            await errOut("Usage: gh issue comment <number> --body <text>\n");
             return 1;
           }
           const res = await callGhApi(broker, {
@@ -537,11 +577,11 @@ export function createDockyardHostCommands(opts: DockyardHostCommandsOptions): C
             body: JSON.stringify({ body }),
           });
           if (res.status >= 400) {
-            await ctx.writeErr(`${res.body}\n`);
+            await errOut(`${res.body}\n`);
             return 1;
           }
           const created = JSON.parse(res.body) as { html_url?: string };
-          await ctx.write(`${created.html_url ?? res.body}\n`);
+          await out(`${created.html_url ?? res.body}\n`);
           return 0;
         }
       }
@@ -554,11 +594,11 @@ export function createDockyardHostCommands(opts: DockyardHostCommandsOptions): C
             repo,
           });
           if (res.status >= 400) {
-            await ctx.writeErr(`${res.body}\n`);
+            await errOut(`${res.body}\n`);
             return 1;
           }
           if (flags.has("--json")) {
-            await ctx.write(`${res.body}\n`);
+            await out(`${res.body}\n`);
             return 0;
           }
           const data = JSON.parse(res.body) as {
@@ -573,7 +613,7 @@ export function createDockyardHostCommands(opts: DockyardHostCommandsOptions): C
           const lines = (data.workflow_runs ?? []).map(
             (r) => `${r.id}\t${r.name}\t${r.head_branch}\t${r.conclusion ?? r.status}`,
           );
-          await ctx.write(lines.length ? `${lines.join("\n")}\n` : "No workflow runs found.\n");
+          await out(lines.length ? `${lines.join("\n")}\n` : "No workflow runs found.\n");
           return 0;
         }
         if (sub === "view" && positionals[0]) {
@@ -581,17 +621,17 @@ export function createDockyardHostCommands(opts: DockyardHostCommandsOptions): C
             path: `/repos/${repo}/actions/runs/${positionals[0]}`,
             repo,
           });
-          await ctx.write(`${res.body}\n`);
+          await out(`${res.body}\n`);
           return res.status < 400 ? 0 : 1;
         }
       }
 
-      await ctx.writeErr(
+      await errOut(
         `Unsupported gh subcommand: gh ${argv.join(" ")}\nTip: use \`gh api <path>\` for any GitHub REST endpoint.\n`,
       );
       return 1;
     } catch (err) {
-      await ctx.writeErr(`gh error: ${err instanceof Error ? err.message : String(err)}\n`);
+      await errOut(`gh error: ${err instanceof Error ? err.message : String(err)}\n`);
       return 1;
     }
   };

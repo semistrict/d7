@@ -166,8 +166,10 @@ async function execGuest(
   }
   const cwd = options?.cwd || activeWorkspaceDir;
   const fullCmd = `mkdir -p ${shellQuote(cwd)} && cd ${shellQuote(cwd)} && ${command}`;
-  const res = await kernel.exec(["/bin/sh", "-lc", fullCmd], {
-    timeout: options?.timeoutMs ?? 120_000,
+  const res = await kernel.exec("/bin/sh", ["-lc", fullCmd], {
+    user: "root",
+    timeout: 60_000,
+    signal: AbortSignal.timeout(options?.timeoutMs ?? 120_000),
     env: {
       HOME: "/root",
       PATH: "/run/kw/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
@@ -178,7 +180,7 @@ async function execGuest(
   return {
     stdout: res.stdout,
     stderr: res.stderr,
-    exitCode: res.code,
+    exitCode: res.exitCode ?? (res.signal ? 128 + res.signal : 1),
   };
 }
 
@@ -484,13 +486,13 @@ async function handleToolCall(tool: string, args: Record<string, unknown>): Prom
 }
 
 async function bootVm(req: BootWorkerRequest): Promise<void> {
-  const support = checkSupport();
+  const support = await checkSupport();
   if (!support.ok) {
     post({
       type: "status",
       phase: "unsupported",
       stage: "unsupported",
-      ...(support.reason ? { info: support.reason } : {}),
+      ...(support.problems.length > 0 ? { info: support.problems.join("; ") } : {}),
     });
     return;
   }
@@ -555,7 +557,7 @@ async function bootVm(req: BootWorkerRequest): Promise<void> {
     commands: hostCommands,
     jit: true,
     cpus: 1,
-    memoryMiB: Math.min(autoMemoryMiB(), 1024),
+    memoryMiB: Math.min(autoMemoryMiB().mib, 1024),
     onProgress: (p) => {
       if (p.stage === "start") {
         post({ type: "status", phase: "booting", stage: "starting-init" });

@@ -15346,7 +15346,7 @@ packages:
         optional: true
 
   unkernel-web@file:apps/web/deps/unkernel-web-0.3.0-semistrict.1-be89ba1d.tgz:
-    resolution: {integrity: sha512-lkjOAcjHs3Uq4YeMRIbOVp77HqUvxMXn9CcH2WCjBVD+/MNIzG/XUAHFswtw4TS8mbT7VhofyWh3/JuN/2eGbg==, tarball: file:apps/web/deps/unkernel-web-0.3.0-semistrict.1-be89ba1d.tgz}
+    resolution: {integrity: sha512-p9bppn4fvV4wWtdO22FmW90UhSKXli1plvmI+OrRF8PA7EwR+FkLGsC6CkhZjRO9KDnjiC39R32fxjzBD7mEQg==, tarball: file:apps/web/deps/unkernel-web-0.3.0-semistrict.1-be89ba1d.tgz}
     version: 0.3.0-semistrict.1
 
   unpipe@1.0.0:

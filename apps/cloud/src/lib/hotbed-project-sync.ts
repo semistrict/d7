@@ -1,4 +1,4 @@
-import { orgStub, type AppEnv } from "../env.ts";
+import { isHotbedSystemOrg, orgRegistryStub, orgStub, type AppEnv } from "../env.ts";
 import { normalizeRepoFullName } from "./github.ts";
 import { HotbedClient, parseGitHubRepoFromHotbed, resolveHotbedConfig } from "./hotbed-client.ts";
 import { resolveOrgSandboxBackend } from "./org-sandbox-config.ts";
@@ -88,9 +88,23 @@ export async function syncHotbedProjectsForOrg(
   orgId: string,
   options?: { readonly force?: boolean; readonly orgSlug?: string | null },
 ): Promise<void> {
-  const resolved = await resolveOrgSandboxBackend(env, orgId, options?.orgSlug);
+  const effectiveSlug =
+    options?.orgSlug ??
+    (await orgRegistryStub(env)
+      .getOrg(orgId)
+      .then((r) => r?.slug ?? null)
+      .catch(() => null));
+  const systemHotbedOrg = isHotbedSystemOrg(env, { orgId, slug: effectiveSlug });
+
+  if (systemHotbedOrg) {
+    await orgStub(env, orgId)
+      .restoreSystemHotbedProjectsIfPruned(HOTBED_LEAK_PRUNE_KEY)
+      .catch(() => {});
+  }
+
+  const resolved = await resolveOrgSandboxBackend(env, orgId, effectiveSlug);
   if (resolved.backend !== "hotbed" || !resolved.syncHotbedProjects || !resolved.hotbedConfig) {
-    if (resolved.backend !== "hotbed") {
+    if (resolved.backend !== "hotbed" && !systemHotbedOrg) {
       await pruneLeakedHotbedProjectsIfNeeded(env, orgId);
     }
     return;

@@ -186,6 +186,7 @@ export function attachBrowserUnkernelToThread(threadId: string): void {
   activeWs = ws;
 
   let booted = false;
+  let workerFailed = false;
 
   worker.addEventListener("message", (evt: MessageEvent<UnkernelWorkerResponse>) => {
     if (activeWorker !== worker) return;
@@ -218,6 +219,7 @@ export function attachBrowserUnkernelToThread(threadId: string): void {
 
   worker.addEventListener("error", (err) => {
     if (activeWorker !== worker) return;
+    workerFailed = true;
     setState({
       phase: "error",
       detail: err.message || m(msg("Browser unkernel worker crashed.")),
@@ -233,7 +235,7 @@ export function attachBrowserUnkernelToThread(threadId: string): void {
       return;
     }
     const type = typeof frame.type === "string" ? frame.type : "";
-    if (type === "ack" && !booted) {
+    if (type === "ack" && !booted && !workerFailed) {
       booted = true;
       setState({ phase: "booting", detail: m(msg("Starting unkernel VM…")) });
       postToWorker({

@@ -332,12 +332,8 @@ export async function runHybridBash(
   const preference = input.runtime ?? "auto";
 
   // Browser unkernel + cladefs fast path: full Linux VM running in the user's browser tab.
-  if (
-    preference !== "just-bash" &&
-    preference !== "container" &&
-    host.hasBrowserSandbox?.() &&
-    host.callBrowserSandbox
-  ) {
+  // Handles both "auto" and "container" so bash and structured file tools never split across two VMs.
+  if (preference !== "just-bash" && host.hasBrowserSandbox?.() && host.callBrowserSandbox) {
     const res = await host.callBrowserSandbox<{
       readonly stdout: string;
       readonly stderr: string;

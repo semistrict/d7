@@ -139,42 +139,45 @@ export function DockyardThreadControls({
     );
   }
 
-  const browserVmBadge = wantsBrowserUnkernel ? (
-    <Button
-      size="xs"
-      variant={
-        browserVm.phase === "error" || browserVm.phase === "unsupported" ? "destructive" : "outline"
-      }
-      title={browserVm.detail || gt`Browser unkernel + cladefs`}
-      onClick={() => {
-        if (browserVm.phase === "ready") {
-          flushBrowserUnkernelNow();
-        } else {
-          attachBrowserUnkernelToThread(threadId);
+  const browserVmBadge =
+    wantsBrowserUnkernel && browserVm.phase !== "idle" ? (
+      <Button
+        size="xs"
+        variant={
+          browserVm.phase === "error" || browserVm.phase === "unsupported"
+            ? "destructive"
+            : "outline"
         }
-      }}
-      data-dockyard-browser-unkernel={browserVm.phase}
-    >
-      {browserVm.phase === "booting" ||
-      browserVm.phase === "connecting" ||
-      browserVm.sync?.state === "syncing" ? (
-        <Spinner className="size-3" />
-      ) : (
-        <CpuIcon />
-      )}
-      {browserVm.phase === "ready"
-        ? browserVm.sync?.state === "syncing"
-          ? gt`Syncing cladefs…`
-          : gt`Browser VM · v${{ version: browserVm.sync?.version ?? 0 }}`
-        : browserVm.phase === "booting" || browserVm.phase === "connecting"
-          ? gt`Booting VM…`
-          : browserVm.phase === "unsupported"
-            ? gt`VM unsupported`
-            : browserVm.phase === "error"
-              ? gt`VM error`
-              : gt`Browser VM`}
-    </Button>
-  ) : null;
+        title={browserVm.detail || gt`Browser unkernel + cladefs`}
+        onClick={() => {
+          if (browserVm.phase === "ready") {
+            flushBrowserUnkernelNow();
+          } else {
+            attachBrowserUnkernelToThread(threadId);
+          }
+        }}
+        data-dockyard-browser-unkernel={browserVm.phase}
+      >
+        {browserVm.phase === "booting" ||
+        browserVm.phase === "connecting" ||
+        browserVm.sync?.state === "syncing" ? (
+          <Spinner className="size-3" />
+        ) : (
+          <CpuIcon />
+        )}
+        {browserVm.phase === "ready"
+          ? browserVm.sync?.state === "syncing"
+            ? gt`Syncing cladefs…`
+            : gt`Browser VM · v${{ version: browserVm.sync?.version ?? 0 }}`
+          : browserVm.phase === "booting" || browserVm.phase === "connecting"
+            ? gt`Booting VM…`
+            : browserVm.phase === "unsupported"
+              ? gt`VM unsupported`
+              : browserVm.phase === "error"
+                ? gt`VM error`
+                : gt`Browser VM`}
+      </Button>
+    ) : null;
 
   if (!canShareThread) {
     return browserVmBadge ? (

@@ -2449,7 +2449,9 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
   }): Promise<{ readonly snapshotId: string; readonly snapshotImage: string } | null> {
     if (!input.project.repoFullName) return null;
     const orgBackend = await resolveOrgSandboxBackend(this.env, input.orgId).catch(() => null);
-    if (orgBackend?.backend === "durable-pi") return null;
+    if (orgBackend?.backend === "durable-pi" || orgBackend?.backend === "browser-unkernel") {
+      return null;
+    }
     const envId = this.readMeta().environment_id;
     let githubToken: string | null = null;
     try {
@@ -4239,7 +4241,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
     const orgBackend = await resolveOrgSandboxBackend(this.env, ctx.orgId).catch(() => null);
     const configVersionKey = `${OPENCODE_CATALOG_VERSION}:pi-deepseek-v4.1-flash:${orgBackend?.backend ?? "vm"}`;
 
-    if (orgBackend?.backend === "durable-pi") {
+    if (orgBackend?.backend === "durable-pi" || orgBackend?.backend === "browser-unkernel") {
       if (
         !refreshProviders &&
         meta.cached_server_config_json &&

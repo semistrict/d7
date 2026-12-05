@@ -1906,7 +1906,10 @@ export class OrgDO extends DurableObject<AppEnv> {
       .toArray()[0];
     if (!row) return null;
     const backend: OrgSandboxBackendKind =
-      row.backend === "hotbed" || row.backend === "cloudflare" || row.backend === "durable-pi"
+      row.backend === "hotbed" ||
+      row.backend === "cloudflare" ||
+      row.backend === "durable-pi" ||
+      row.backend === "browser-unkernel"
         ? row.backend
         : "durable-pi";
     let hotbedToken: string | null = null;
@@ -2057,6 +2060,37 @@ export class OrgDO extends DurableObject<AppEnv> {
       now,
     );
     return { prunedCount, clearedBaseSnapshots };
+  }
+
+  /**
+   * Restores projects erroneously soft-deleted if a system Hotbed org temporarily switched
+   * its default new-thread backend and triggered `hotbed_leak_pruned_v1`.
+   */
+  async restoreSystemHotbedProjectsIfPruned(
+    maintenanceKey = "hotbed_leak_pruned_v1",
+  ): Promise<{ readonly restoredCount: number }> {
+    const marker = this.ctx.storage.sql
+      .exec<{ completed_at: number }>(
+        "SELECT completed_at FROM org_maintenance WHERE key = ? LIMIT 1",
+        maintenanceKey,
+      )
+      .toArray()[0];
+    if (!marker) {
+      return { restoredCount: 0 };
+    }
+    const now = Date.now();
+    const prunedRows = this.ctx.storage.sql
+      .exec<{ id: string }>("SELECT id FROM org_projects WHERE deleted_at = ?", marker.completed_at)
+      .toArray();
+    for (const row of prunedRows) {
+      this.ctx.storage.sql.exec(
+        "UPDATE org_projects SET deleted_at = NULL, updated_at = ? WHERE id = ?",
+        now,
+        row.id,
+      );
+    }
+    this.ctx.storage.sql.exec("DELETE FROM org_maintenance WHERE key = ?", maintenanceKey);
+    return { restoredCount: prunedRows.length };
   }
 
   private parseCladefsCellRow(row: {

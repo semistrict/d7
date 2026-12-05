@@ -2,7 +2,10 @@ import { DirectoryBackup, Files, type DirectoryBackupRecord } from "@cloudflare/
 import { DurableObject } from "cloudflare:workers";
 import { runSqlMigrations, type SqlMigration } from "../db/migrate.ts";
 import {
+  isHotbedSystemOrg,
   orgMemberStub,
+  orgRegistryStub,
+  orgStub,
   type AppEnv,
   type SandboxBackendKind,
   type SandboxVmExports,
@@ -17,6 +20,7 @@ import {
   isNotFoundError,
   parseHotbedSessionProjectMismatch,
   parseHotbedSnapshotKey,
+  resolveHotbedConfig,
 } from "../lib/hotbed-client.ts";
 import { emitLog } from "../lib/observability.ts";
 import { resolveOrgSandboxBackend } from "../lib/org-sandbox-config.ts";
@@ -454,6 +458,41 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
       this.backendKind = "hotbed";
       this.hotbed = new HotbedClient(resolved.hotbedConfig);
       return;
+    }
+    // Preserve Hotbed for existing Hotbed-backed threads even after an org changes its default
+    // new-thread backend (e.g. to browser-unkernel or durable-pi) so existing threads never cold-boot
+    // onto an unrelated Cloudflare Container.
+    const existingHotbedThread = Boolean(
+      state.backend_kind === "hotbed" || state.hotbed_session_id || state.hotbed_workspace_id,
+    );
+    if (existingHotbedThread) {
+      const [stored, orgRec] = await Promise.all([
+        orgStub(this.env, trimmed)
+          .getSandboxConfig()
+          .catch(() => null),
+        orgRegistryStub(this.env)
+          .getOrg(trimmed)
+          .catch(() => null),
+      ]);
+      const customUrl = stored?.hotbedUrl?.trim() ?? "";
+      const customToken = stored?.hotbedToken?.trim() ?? "";
+      if (customUrl && customToken) {
+        this.resolvedOrgBackendFor = trimmed;
+        this.backendKind = "hotbed";
+        this.hotbed = new HotbedClient({
+          baseUrl: customUrl.replace(/\/+$/, ""),
+          token: customToken,
+          project: stored?.hotbedProject?.trim() || "dockyard7",
+          ...(stored?.hotbedArch?.trim() ? { arch: stored.hotbedArch.trim() } : {}),
+        });
+        return;
+      }
+      if (isHotbedSystemOrg(this.env, { orgId: trimmed, slug: orgRec?.slug ?? null })) {
+        this.resolvedOrgBackendFor = trimmed;
+        this.backendKind = "hotbed";
+        this.hotbed = new HotbedClient(resolveHotbedConfig(this.env));
+        return;
+      }
     }
     if (resolved) {
       this.resolvedOrgBackendFor = trimmed;

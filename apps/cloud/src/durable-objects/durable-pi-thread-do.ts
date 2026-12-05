@@ -172,6 +172,9 @@ interface AttachedBrowserSandboxRunner {
   cellId: string;
   workspaceDir: string;
   ready: boolean;
+  readonly readyPromise: Promise<void>;
+  readonly resolveReady: () => void;
+  readonly rejectReady: (err: Error) => void;
   readonly attachedAt: number;
 }
 
@@ -626,11 +629,28 @@ export class DurablePiThreadDO extends DurableObject<AppEnv> {
   }
 
   private hasAttachedBrowserSandbox(): boolean {
-    return Boolean(
-      this.browserSandboxRunner &&
-      this.browserSandboxRunner.ready &&
-      this.browserSandboxRunner.ws.readyState === 1,
-    );
+    return Boolean(this.browserSandboxRunner && this.browserSandboxRunner.ws.readyState === 1);
+  }
+
+  private async waitForBrowserSandboxReady(
+    runner: AttachedBrowserSandboxRunner,
+    maxWaitMs = 30_000,
+  ): Promise<void> {
+    if (runner.ready) return;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    try {
+      await Promise.race([
+        runner.readyPromise,
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(
+            () => reject(new Error("Timed out waiting for browser unkernel VM to finish booting.")),
+            maxWaitMs,
+          );
+        }),
+      ]);
+    } finally {
+      if (timer !== null) clearTimeout(timer);
+    }
   }
 
   private rejectAllPendingBrowserCalls(reason: string): void {
@@ -641,14 +661,20 @@ export class DurablePiThreadDO extends DurableObject<AppEnv> {
     }
   }
 
-  private callBrowserSandbox<T>(
+  private async callBrowserSandbox<T>(
     tool: string,
     args: Record<string, unknown>,
     timeoutMs = 120_000,
   ): Promise<T> {
     const runner = this.browserSandboxRunner;
-    if (!runner || !runner.ready || runner.ws.readyState !== 1) {
-      return Promise.reject(new Error("Browser unkernel sandbox is not attached."));
+    if (!runner || runner.ws.readyState !== 1) {
+      throw new Error("Browser unkernel sandbox is not attached.");
+    }
+    if (!runner.ready) {
+      await this.waitForBrowserSandboxReady(runner, 30_000);
+    }
+    if (this.browserSandboxRunner !== runner || !runner.ready || runner.ws.readyState !== 1) {
+      throw new Error("Browser unkernel sandbox disconnected before becoming ready.");
     }
     const callId = `bs_${crypto.randomUUID().replaceAll("-", "").slice(0, 16)}`;
     const clampedTimeout = Math.min(Math.max(2_000, timeoutMs), MAX_CONTAINER_EXEC_TIMEOUT_MS);
@@ -682,6 +708,9 @@ export class DurablePiThreadDO extends DurableObject<AppEnv> {
     serverSocket.accept();
 
     if (this.browserSandboxRunner && this.browserSandboxRunner.ws !== serverSocket) {
+      this.browserSandboxRunner.rejectReady(
+        new Error("Browser sandbox session superseded by a newer tab."),
+      );
       try {
         this.browserSandboxRunner.ws.close(1000, "superseded");
       } catch {
@@ -691,12 +720,23 @@ export class DurablePiThreadDO extends DurableObject<AppEnv> {
     }
 
     const s = this.readState();
+    let resolveReady!: () => void;
+    let rejectReady!: (err: Error) => void;
+    const readyPromise = new Promise<void>((resolve, reject) => {
+      resolveReady = resolve;
+      rejectReady = reject;
+    });
+    readyPromise.catch(() => {});
+
     const runner: AttachedBrowserSandboxRunner = {
       ws: serverSocket,
       runnerId: `runner_${crypto.randomUUID().slice(0, 8)}`,
       cellId: s.thread_id ? `thread:${s.thread_id}` : "",
       workspaceDir: s.workspace_dir || DEFAULT_SCRATCH_WORKSPACE_DIR,
       ready: false,
+      readyPromise,
+      resolveReady,
+      rejectReady,
       attachedAt: Date.now(),
     };
     this.browserSandboxRunner = runner;
@@ -725,6 +765,7 @@ export class DurablePiThreadDO extends DurableObject<AppEnv> {
         if (typeof msg.workspaceDir === "string" && msg.workspaceDir) {
           runner.workspaceDir = msg.workspaceDir;
         }
+        runner.resolveReady();
         emitLog("info", "dockyard.durable_pi.browser_sandbox_attached", {
           threadId: this.readState().thread_id,
           runnerId: runner.runnerId,
@@ -753,6 +794,7 @@ export class DurablePiThreadDO extends DurableObject<AppEnv> {
     });
 
     const onDisconnect = () => {
+      runner.rejectReady(new Error("Browser unkernel sandbox disconnected."));
       if (this.browserSandboxRunner === runner) {
         this.browserSandboxRunner = null;
         this.rejectAllPendingBrowserCalls("Browser unkernel sandbox disconnected.");
