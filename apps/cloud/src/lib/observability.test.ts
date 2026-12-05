@@ -27,9 +27,13 @@ describe("Dockyard 7 observability helpers", () => {
     expect(JSON.stringify(summary)).not.toContain("ghp_secret");
   });
 
-  it("filters heartbeat RPCs while logging user-meaningful actions", () => {
+  it("filters heartbeat and high-frequency terminal RPCs while logging user-meaningful actions", () => {
     expect(shouldLogRpcSuccess("server.probe", null)).toBe(false);
     expect(shouldLogRpcSuccess("server.subscribeResourceTelemetry", null)).toBe(false);
+    expect(shouldLogRpcSuccess("terminal.write", null)).toBe(false);
+    expect(shouldLogRpcSuccess("terminal.resize", null)).toBe(false);
+    expect(shouldLogRpcSuccess("terminal.open", null)).toBe(true);
+    expect(shouldLogRpcSuccess("terminal.attach", null)).toBe(true);
     expect(shouldLogRpcSuccess("orchestration.subscribeThread", null)).toBe(true);
     expect(shouldLogRpcSuccess("orchestration.dispatchCommand", "thread.turn.start")).toBe(true);
     expect(shouldLogRpcSuccess("vcs.refreshBranch", null)).toBe(true);

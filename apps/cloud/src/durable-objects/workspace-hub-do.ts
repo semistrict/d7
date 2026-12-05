@@ -4666,13 +4666,21 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
 
   // ── Upstream Per-Thread WebSocket Pool ────────────────────────────────────
 
+  private getOpenUpstream(sandboxId: string): UpstreamConnection | null {
+    const existing = this.upstreams.get(sandboxId);
+    if (existing && !existing.closed && existing.ws.readyState === 1) {
+      return existing;
+    }
+    return null;
+  }
+
   private async getOrOpenUpstream(
     sandboxId: string,
     ctx: {
       readonly orgId: string;
       readonly userId: string;
       readonly brokerOrigin: string;
-      readonly brokerToken: string;
+      readonly brokerToken?: string;
       readonly threadId: string | null;
     },
   ): Promise<UpstreamConnection> {
@@ -4702,12 +4710,20 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
       readonly orgId: string;
       readonly userId: string;
       readonly brokerOrigin: string;
-      readonly brokerToken: string;
+      readonly brokerToken?: string;
       readonly threadId: string | null;
     },
   ): Promise<UpstreamConnection> {
     const openStartedAt = performance.now();
     const envId = this.readMeta().environment_id;
+    const brokerToken =
+      ctx.brokerToken ??
+      (await mintSandboxBrokerToken(this.env, {
+        orgId: ctx.orgId,
+        userId: ctx.userId,
+        threadId: ctx.threadId ?? "vm-daemon",
+        repoFullName: null,
+      }));
     const stub = threadComputeStub(this.env, sandboxId);
     const wsRes = await stub.fetch(
       new Request("https://sandbox.internal/ws?orchestrationProtocol=2&frameParts=1", {
@@ -4718,7 +4734,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
           "x-dockyard-environment-id": envId,
           ...(ctx.threadId ? { "x-dockyard-thread-id": ctx.threadId } : {}),
           "x-dockyard-broker-origin": ctx.brokerOrigin,
-          "x-dockyard-broker-token": ctx.brokerToken,
+          "x-dockyard-broker-token": brokerToken,
         },
       }),
     );
@@ -5035,6 +5051,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
     readonly forkSourceThreadId: string | null;
     readonly coLocateSandboxId?: string | null;
     readonly parentThreadId?: string | null;
+    readonly existingRow?: ThreadRegistryRow | null;
   } | null> {
     const payload =
       frame.payload && typeof frame.payload === "object"
@@ -5109,6 +5126,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
           projectId: projectId ?? existing?.project_id ?? null,
           isThreadCreate: false,
           forkSourceThreadId: null,
+          existingRow: existing,
         };
       }
       const parentThreadId = extractStringField(payload, "parentThreadId");
@@ -5161,6 +5179,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
         projectId: existing?.project_id ?? extractStringField(payload, "projectId"),
         isThreadCreate: false,
         forkSourceThreadId: null,
+        existingRow: existing,
       };
     }
 
@@ -5175,6 +5194,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
         projectId: existing?.project_id ?? extractStringField(payload, "projectId"),
         isThreadCreate: false,
         forkSourceThreadId: null,
+        existingRow: existing,
       };
     }
 
@@ -5189,6 +5209,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
           projectId: existing.project_id ?? client.activeProjectId,
           isThreadCreate: false,
           forkSourceThreadId: null,
+          existingRow: existing,
         };
       }
     }
@@ -6740,7 +6761,8 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
       return;
     }
 
-    const existingRow = this.getThreadRow(target.threadId);
+    const existingRow =
+      target.existingRow !== undefined ? target.existingRow : this.getThreadRow(target.threadId);
     const isHubUtilityTarget = target.threadId.startsWith("org-util-");
     if (
       !target.isThreadCreate &&
@@ -6917,21 +6939,17 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
       });
     }
 
-    const brokerToken = await mintSandboxBrokerToken(this.env, {
-      orgId: client.orgId,
-      userId: client.userId,
-      threadId: target.threadId,
-      repoFullName: null,
-    });
     const upstreamCtx = {
       orgId: client.orgId,
       userId: client.userId,
       brokerOrigin: client.brokerOrigin,
-      brokerToken,
       threadId: target.threadId,
     };
-    let upstream = await this.getOrOpenUpstream(sandboxId, upstreamCtx);
-    await upstream.ready;
+    let upstream = this.getOpenUpstream(sandboxId);
+    if (!upstream) {
+      upstream = await this.getOrOpenUpstream(sandboxId, upstreamCtx);
+      await upstream.ready;
+    }
 
     // Materialize R2-backed attachments AFTER upstream.ready so sleeping VMs are guaranteed awake.
     if (
@@ -7148,15 +7166,15 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
         if (mTag === "Request") {
           const reqFrame = msg as unknown as RpcRequestFrame;
           const rpcStartedAt = performance.now();
-          const summary = summarizeRpcForLog(reqFrame.tag, reqFrame.payload);
           this.handleClientRpcRequest(client, reqFrame)
             .then(() => {
               const durationMs = performance.now() - rpcStartedAt;
               const handledErr = client.failedReqErrors?.get(reqFrame.id);
               client.failedReqErrors?.delete(reqFrame.id);
-              const resolvedThreadId = summary.threadId ?? client.activeThreadId;
-              const resolvedProjectId = summary.projectId ?? client.activeProjectId;
               if (handledErr !== undefined) {
+                const summary = summarizeRpcForLog(reqFrame.tag, reqFrame.payload);
+                const resolvedThreadId = summary.threadId ?? client.activeThreadId;
+                const resolvedProjectId = summary.projectId ?? client.activeProjectId;
                 this.recordActivity({
                   level: "error",
                   event: "dockyard.hub.rpc.error",
@@ -7172,30 +7190,39 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
                   error: handledErr,
                   detail: summary.detail,
                 });
-              } else if (
-                shouldLogRpcSuccess(reqFrame.tag, summary.commandType) ||
-                durationMs >= 1500
-              ) {
-                this.recordActivity({
-                  level: "info",
-                  event: "dockyard.hub.rpc",
-                  ok: true,
-                  orgId: client.orgId,
-                  userId: client.userId,
-                  sessionId: client.sessionId,
-                  threadId: resolvedThreadId,
-                  projectId: resolvedProjectId,
-                  rpcMethod: reqFrame.tag,
-                  commandType: summary.commandType,
-                  durationMs,
-                  detail: summary.detail,
-                });
+              } else {
+                const commandType =
+                  reqFrame.tag === "orchestration.dispatchCommand" &&
+                  reqFrame.payload &&
+                  typeof reqFrame.payload === "object"
+                    ? extractStringField(reqFrame.payload as Record<string, unknown>, "type")
+                    : null;
+                if (shouldLogRpcSuccess(reqFrame.tag, commandType) || durationMs >= 1500) {
+                  const summary = summarizeRpcForLog(reqFrame.tag, reqFrame.payload);
+                  const resolvedThreadId = summary.threadId ?? client.activeThreadId;
+                  const resolvedProjectId = summary.projectId ?? client.activeProjectId;
+                  this.recordActivity({
+                    level: "info",
+                    event: "dockyard.hub.rpc",
+                    ok: true,
+                    orgId: client.orgId,
+                    userId: client.userId,
+                    sessionId: client.sessionId,
+                    threadId: resolvedThreadId,
+                    projectId: resolvedProjectId,
+                    rpcMethod: reqFrame.tag,
+                    commandType: summary.commandType,
+                    durationMs,
+                    detail: summary.detail,
+                  });
+                }
               }
             })
             .catch((err) => {
               client.failedReqErrors?.delete(reqFrame.id);
               const message = err instanceof Error ? err.message : String(err);
               const durationMs = performance.now() - rpcStartedAt;
+              const summary = summarizeRpcForLog(reqFrame.tag, reqFrame.payload);
               const resolvedThreadId = summary.threadId ?? client.activeThreadId;
               const resolvedProjectId = summary.projectId ?? client.activeProjectId;
               this.recordActivity({

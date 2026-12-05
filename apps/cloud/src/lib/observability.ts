@@ -36,6 +36,8 @@ const SILENT_RPC_METHODS = new Set([
   "server.probe",
   "server.subscribeResourceTelemetry",
   "subscribeResourceTelemetry",
+  "terminal.write",
+  "terminal.resize",
 ]);
 
 const MAX_LOG_STRING_LEN = 1800;
