@@ -2,6 +2,7 @@ import {
   BouncerClient,
   BouncerError,
   base64UrlEncode,
+  createBouncerClientCache,
   type JwksDocument,
   verifyIdTokenWithJwks,
 } from "@bouncer/client";
@@ -90,11 +91,14 @@ describe("Dockyard 7 Bouncer authentication, organizations & RBAC", () => {
         BOUNCER_WAITLIST: "yes",
         BOUNCER_ADMINS: " Owner@Semistrict.com ,not-an-email\nsecond@semistrict.com",
       },
-      fetchImpl: async (input, init) => {
-        expect(requestUrl(input)).toBe("https://bouncer.semistrict.com/oauth/config");
-        expect(init?.method).toBe("POST");
-        configBodies.push(JSON.parse(String(init?.body)));
-        return Response.json({ config_id: "cfg_dockyard" });
+      overrides: {
+        cache: createBouncerClientCache(),
+        fetch: async (input, init) => {
+          expect(requestUrl(input)).toBe("https://bouncer.semistrict.com/oauth/config");
+          expect(init?.method).toBe("POST");
+          configBodies.push(JSON.parse(String(init?.body)));
+          return Response.json({ config_id: "cfg_dockyard" });
+        },
       },
     });
 
@@ -112,21 +116,28 @@ describe("Dockyard 7 Bouncer authentication, organizations & RBAC", () => {
     ]);
   });
 
-  it("reuses one Bouncer client per configuration so config_id and JWKS caches survive requests", () => {
-    const env = {
-      BOUNCER_ISSUER: "https://bouncer.semistrict.com",
-      BOUNCER_WAITLIST: "false",
-      BOUNCER_ADMINS: "owner@semistrict.com",
-    };
-    const first = createDockyardBouncerClient({ origin: "https://d7.semistrict.com", env });
-    expect(createDockyardBouncerClient({ origin: "https://d7.semistrict.com/", env })).toBe(first);
-    expect(
-      createDockyardBouncerClient({
-        origin: "https://d7.semistrict.com",
-        env: { ...env, BOUNCER_ADMINS: "other@semistrict.com" },
-      }),
-    ).not.toBe(first);
-    expect(createDockyardBouncerClient({ origin: "http://localhost:8795", env })).not.toBe(first);
+  it("shares the registered config_id across per-request clients in an isolate", async () => {
+    const configCalls: string[] = [];
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL) => {
+      configCalls.push(requestUrl(input));
+      return Response.json({ config_id: "cfg_shared" });
+    });
+    try {
+      const env = {
+        BOUNCER_ISSUER: "https://bouncer.semistrict.com",
+        BOUNCER_WAITLIST: "false",
+        BOUNCER_ADMINS: "",
+      };
+      const origin = "https://shared-cache.d7.example";
+      const first = createDockyardBouncerClient({ origin, env });
+      const second = createDockyardBouncerClient({ origin, env });
+      expect(second).not.toBe(first);
+      expect(await first.getConfigId()).toBe("cfg_shared");
+      expect(await second.getConfigId()).toBe("cfg_shared");
+      expect(configCalls).toEqual(["https://bouncer.semistrict.com/oauth/config"]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("verifies ML-DSA-65 ID tokens and rejects a mismatched config_id or foreign signature", async () => {
@@ -190,121 +201,129 @@ describe("Dockyard 7 Bouncer authentication, organizations & RBAC", () => {
           BOUNCER_WAITLIST: "false",
           BOUNCER_ADMINS: "owner@semistrict.com",
         },
-        fetchImpl: async (input, init) => {
-          const reqUrl = requestUrl(input);
-          const method = init?.method ?? "GET";
-          const body = typeof init?.body === "string" ? init.body : null;
-          seenRequests.push({ method, url: reqUrl, body });
+        overrides: {
+          cache: createBouncerClientCache(),
+          fetch: async (input, init) => {
+            const reqUrl = requestUrl(input);
+            const method = init?.method ?? "GET";
+            const body = typeof init?.body === "string" ? init.body : null;
+            seenRequests.push({ method, url: reqUrl, body });
 
-          if (reqUrl.endsWith("/oauth/config") && method === "POST") {
-            return Response.json({ config_id: configId });
-          }
-          if (reqUrl.endsWith("/.well-known/jwks.json")) {
-            return Response.json(jwks);
-          }
-          if (reqUrl.endsWith("/oauth/token")) {
-            const form = new URLSearchParams(body ?? "");
-            const grantType = form.get("grant_type");
-            if (grantType === "authorization_code") {
-              const idToken = signTestIdToken(secretKey, kid, {
-                iss: issuer,
-                sub: "usr_pairwise_999",
-                aud: origin,
-                iat: nowSec,
-                exp: nowSec + 3600,
-                role: "admin",
-                roles: ["admin"],
-                permissions: DOCKYARD_BOUNCER_ROLES.admin,
-                org_id: "org_alpha",
-                org_name: "alpha",
-                config_id: configId,
-              });
+            if (reqUrl.endsWith("/oauth/config") && method === "POST") {
+              return Response.json({ config_id: configId });
+            }
+            if (reqUrl.endsWith("/.well-known/jwks.json")) {
+              return Response.json(jwks);
+            }
+            if (reqUrl.endsWith("/oauth/token")) {
+              const form = new URLSearchParams(body ?? "");
+              const grantType = form.get("grant_type");
+              if (grantType === "authorization_code") {
+                const idToken = signTestIdToken(secretKey, kid, {
+                  iss: issuer,
+                  sub: "usr_pairwise_999",
+                  aud: origin,
+                  iat: nowSec,
+                  exp: nowSec + 3600,
+                  role: "admin",
+                  roles: ["admin"],
+                  permissions: DOCKYARD_BOUNCER_ROLES.admin,
+                  org_id: "org_alpha",
+                  org_name: "alpha",
+                  config_id: configId,
+                });
+                return Response.json({
+                  access_token: "at_1",
+                  token_type: "Bearer",
+                  expires_in: 3600,
+                  scope: "openid offline_access",
+                  id_token: idToken,
+                  refresh_token: "rt_1",
+                });
+              }
+              if (grantType === "refresh_token") {
+                expect(form.get("refresh_token")).toBe("rt_1");
+                expect(form.get("config_id")).toBe(configId);
+                const switchedOrgId = form.get("organization_id") || "org_alpha";
+                const idToken = signTestIdToken(secretKey, kid, {
+                  iss: issuer,
+                  sub: "usr_pairwise_999",
+                  aud: origin,
+                  iat: nowSec,
+                  exp: nowSec + 3600,
+                  role: "developer",
+                  roles: ["developer", "org-reviewer"],
+                  permissions: [
+                    "projects:manage",
+                    "threads:read",
+                    "threads:share",
+                    "threads:write",
+                  ],
+                  org_id: switchedOrgId,
+                  org_name: "beta",
+                  config_id: configId,
+                });
+                return Response.json({
+                  access_token: "at_2",
+                  token_type: "Bearer",
+                  expires_in: 3600,
+                  scope: "openid offline_access",
+                  id_token: idToken,
+                  refresh_token: "rt_2",
+                });
+              }
+            }
+            if (reqUrl.endsWith("/api/v1/orgs") && method === "GET") {
               return Response.json({
-                access_token: "at_1",
-                token_type: "Bearer",
-                expires_in: 3600,
-                scope: "openid offline_access",
-                id_token: idToken,
-                refresh_token: "rt_1",
+                data: [
+                  {
+                    organization: {
+                      object: "organization",
+                      id: "org_beta",
+                      name: "beta",
+                      slug: "beta",
+                      domains: ["beta.dev"],
+                      auto_join_domains: true,
+                      metadata: {},
+                      created_at: 1,
+                      updated_at: 1,
+                    },
+                    membership: {
+                      object: "organization_membership",
+                      id: "mem_1",
+                      organization_id: "org_beta",
+                      status: "active",
+                      role: { slug: "developer" },
+                      roles: [{ slug: "developer" }, { slug: "org-reviewer" }],
+                      permissions: ["projects:manage", "threads:read"],
+                    },
+                  },
+                ],
               });
             }
-            if (grantType === "refresh_token") {
-              expect(form.get("refresh_token")).toBe("rt_1");
-              expect(form.get("config_id")).toBe(configId);
-              const switchedOrgId = form.get("organization_id") || "org_alpha";
-              const idToken = signTestIdToken(secretKey, kid, {
-                iss: issuer,
-                sub: "usr_pairwise_999",
-                aud: origin,
-                iat: nowSec,
-                exp: nowSec + 3600,
-                role: "developer",
-                roles: ["developer", "org-reviewer"],
-                permissions: ["projects:manage", "threads:read", "threads:share", "threads:write"],
-                org_id: switchedOrgId,
-                org_name: "beta",
-                config_id: configId,
-              });
-              return Response.json({
-                access_token: "at_2",
-                token_type: "Bearer",
-                expires_in: 3600,
-                scope: "openid offline_access",
-                id_token: idToken,
-                refresh_token: "rt_2",
-              });
-            }
-          }
-          if (reqUrl.endsWith("/api/v1/orgs") && method === "GET") {
-            return Response.json({
-              data: [
+            if (reqUrl.endsWith("/api/v1/orgs/org_beta/invitations") && method === "POST") {
+              return Response.json(
                 {
-                  organization: {
-                    object: "organization",
-                    id: "org_beta",
-                    name: "beta",
-                    slug: "beta",
-                    domains: ["beta.dev"],
-                    auto_join_domains: true,
-                    metadata: {},
-                    created_at: 1,
-                    updated_at: 1,
-                  },
-                  membership: {
-                    object: "organization_membership",
-                    id: "mem_1",
-                    organization_id: "org_beta",
-                    status: "active",
-                    role: { slug: "developer" },
-                    roles: [{ slug: "developer" }, { slug: "org-reviewer" }],
-                    permissions: ["projects:manage", "threads:read"],
-                  },
+                  object: "invitation",
+                  id: "inv_1",
+                  organization_id: "org_beta",
+                  invited_hint: "te***@beta.dev",
+                  role_slug: "developer",
+                  role_slugs: ["developer"],
+                  state: "pending",
+                  accept_invitation_url: "https://bouncer.semistrict.com/invite?token=tok_123",
+                  expires_at: fixedNowMs + 86_400_000,
+                  created_at: fixedNowMs,
+                  accepted_at: null,
                 },
-              ],
-            });
-          }
-          if (reqUrl.endsWith("/api/v1/orgs/org_beta/invitations") && method === "POST") {
-            return Response.json(
-              {
-                object: "invitation",
-                id: "inv_1",
-                organization_id: "org_beta",
-                invited_hint: "te***@beta.dev",
-                role_slug: "developer",
-                role_slugs: ["developer"],
-                state: "pending",
-                accept_invitation_url: "https://bouncer.semistrict.com/invite?token=tok_123",
-                expires_at: fixedNowMs + 86_400_000,
-                created_at: fixedNowMs,
-                accepted_at: null,
-              },
-              { status: 201 },
-            );
-          }
-          if (reqUrl.endsWith("/oauth/revoke") && method === "POST") {
-            return new Response(null, { status: 200 });
-          }
-          return new Response("Not Found", { status: 404 });
+                { status: 201 },
+              );
+            }
+            if (reqUrl.endsWith("/oauth/revoke") && method === "POST") {
+              return new Response(null, { status: 200 });
+            }
+            return new Response("Not Found", { status: 404 });
+          },
         },
       });
 
