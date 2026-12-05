@@ -3,10 +3,22 @@ export const CLADEFS_DEFAULT_BLOCK_SIZE = 4096;
 export const CLADEFS_DEFAULT_EXTENT_SIZE = 65536; // 64 KiB
 export const CLADEFS_DEFAULT_LEASE_TTL_MS = 90_000;
 export const CLADEFS_MAX_EXTENT_UPLOAD_BYTES = 192 * 1024;
+export const CLADEFS_SYSTEM_MAX_EXTENT_UPLOAD_BYTES = 1024 * 1024;
 export const CLADEFS_MAX_MANIFEST_EXTENTS = 65_536;
+export const CLADEFS_DEFAULT_ROOTFS_CELL_ID = "dockyard-arm64-v1";
 
 export const CLADEFS_EXTENT_HASH_RE = /^[a-f0-9]{64}$/;
 export const CLADEFS_CELL_ID_RE = /^[a-zA-Z0-9._:-]{1,128}$/;
+
+export interface CladefsSystemCellManifest {
+  readonly cellId: string;
+  readonly diskSize: number;
+  readonly blockSize: number;
+  readonly extentSize: number;
+  readonly extents: Record<string, string>;
+  readonly version: number;
+  readonly updatedAt: number;
+}
 
 export interface CladefsCellRecord {
   readonly cellId: string;
@@ -54,6 +66,14 @@ export function cladefsThreadCellId(threadId: string): string {
 
 export function cladefsExtentR2Key(orgId: string, hash: string): string {
   return `cladefs/${orgId}/extents/${hash}.gz`;
+}
+
+export function cladefsSystemExtentR2Key(hash: string): string {
+  return `cladefs/system/extents/${hash}.gz`;
+}
+
+export function cladefsSystemCellR2Key(cellId: string): string {
+  return `cladefs/system/cells/${cellId}.json`;
 }
 
 export function applyCladefsExtentDelta(input: {

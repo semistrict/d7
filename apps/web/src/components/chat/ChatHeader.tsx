@@ -412,12 +412,12 @@ export const ChatHeader = memo(function ChatHeader({
           ) : null}
         </WorkspaceBreadcrumbItem>
       </WorkspaceBreadcrumb>
-      {isServerThread ? (
-        <DockyardThreadControls
-          environmentId={activeThreadEnvironmentId}
-          threadId={activeThreadId}
-        />
-      ) : null}
+      <DockyardThreadControls
+        environmentId={activeThreadEnvironmentId}
+        threadId={activeThreadId}
+        isServerThread={isServerThread}
+        projectId={activeProject?.id ?? null}
+      />
       {isServerThread ? <GuestShareIndicator threadRef={activeThreadRef} /> : null}
     </div>
   );

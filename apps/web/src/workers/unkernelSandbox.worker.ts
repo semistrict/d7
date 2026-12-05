@@ -11,6 +11,11 @@ import {
   createHttpCladefsTransport,
   type CladefsSyncStats,
 } from "../lib/cladefsBlockDevice";
+import {
+  openGuestWebSocket,
+  type GuestSocketLike,
+  type GuestWebSocketHandle,
+} from "../lib/guestWebSocketClient";
 import { createDockyardHostCommands, type BrokerTokenSnapshot } from "../lib/unkernelHostCommands";
 
 export interface BootWorkerRequest {
@@ -18,24 +23,50 @@ export interface BootWorkerRequest {
   readonly origin: string;
   readonly threadId: string;
   readonly cellId: string;
+  readonly rootfsCellId: string;
   readonly workspaceDir: string;
   readonly repoFullName: string | null;
   readonly defaultBranch: string;
   readonly kernelUrl: string;
-  readonly distroUrl: string;
   readonly wispUrl: string;
 }
 
-export interface ToolCallWorkerRequest {
-  readonly type: "tool.call";
+export interface RpcCallWorkerRequest {
+  readonly type: "rpc.call";
   readonly callId: string;
-  readonly tool: string;
-  readonly args: Record<string, unknown>;
+  readonly method: string;
+  readonly params: Record<string, unknown>;
+}
+
+export interface WsOpenWorkerRequest {
+  readonly type: "ws.open";
+  readonly tunnelId: string;
+  readonly port: number;
+  readonly path: string;
+  readonly headers: Record<string, string>;
+}
+
+export interface WsMsgWorkerRequest {
+  readonly type: "ws.msg";
+  readonly tunnelId: string;
+  readonly kind: "text" | "bin";
+  readonly data: string;
+}
+
+export interface WsCloseWorkerRequest {
+  readonly type: "ws.close";
+  readonly tunnelId: string;
+  readonly code?: number;
+  readonly reason?: string;
 }
 
 export interface FlushWorkerRequest {
   readonly type: "flush";
   readonly reqId?: string;
+}
+
+export interface ServerReadyWorkerRequest {
+  readonly type: "server.ready";
 }
 
 export interface StopWorkerRequest {
@@ -44,8 +75,12 @@ export interface StopWorkerRequest {
 
 export type UnkernelWorkerRequest =
   | BootWorkerRequest
-  | ToolCallWorkerRequest
+  | RpcCallWorkerRequest
+  | WsOpenWorkerRequest
+  | WsMsgWorkerRequest
+  | WsCloseWorkerRequest
   | FlushWorkerRequest
+  | ServerReadyWorkerRequest
   | StopWorkerRequest;
 
 export type UnkernelWorkerStage =
@@ -55,6 +90,7 @@ export type UnkernelWorkerStage =
   | "starting-init"
   | "configuring-git"
   | "cloning-repo"
+  | "starting-server"
   | "ready"
   | "unsupported"
   | "disk-error"
@@ -74,24 +110,37 @@ export type UnkernelWorkerResponse =
       readonly stats: CladefsSyncStats;
     }
   | {
-      readonly type: "tool.result";
+      readonly type: "rpc.result";
       readonly callId: string;
       readonly ok: true;
       readonly result: unknown;
     }
   | {
-      readonly type: "tool.result";
+      readonly type: "rpc.result";
       readonly callId: string;
       readonly ok: false;
       readonly error: string;
     }
   | {
-      readonly type: "terminal.event";
-      readonly terminalId: string;
-      readonly kind: "output" | "exited";
-      readonly data?: string;
-      readonly exitCode?: number | null;
-      readonly exitSignal?: number | null;
+      readonly type: "ws.opened";
+      readonly tunnelId: string;
+    }
+  | {
+      readonly type: "ws.msg";
+      readonly tunnelId: string;
+      readonly kind: "text" | "bin";
+      readonly data: string;
+    }
+  | {
+      readonly type: "ws.close";
+      readonly tunnelId: string;
+      readonly code: number;
+      readonly reason: string;
+    }
+  | {
+      readonly type: "ws.error";
+      readonly tunnelId: string;
+      readonly error: string;
     }
   | {
       readonly type: "flushed";
@@ -99,22 +148,6 @@ export type UnkernelWorkerResponse =
       readonly ok: boolean;
       readonly error?: string;
     };
-
-interface KernelPtyHandle {
-  readonly pid: number;
-  readonly cols: number;
-  readonly rows: number;
-  readonly output: ReadableStream<Uint8Array>;
-  write(data: Uint8Array | string): Promise<void>;
-  resize(cols: number, rows: number): void;
-  close(): Promise<void>;
-  readonly ended: Promise<
-    | { readonly type: "exit"; readonly code: number }
-    | { readonly type: "signal"; readonly signal: number; readonly coreDumped: boolean }
-    | { readonly type: "closed" }
-    | { readonly type: "lost" }
-  >;
-}
 
 interface KernelSubprocessHandle {
   readonly pid: number;
@@ -130,7 +163,7 @@ interface KernelSubprocessHandle {
   >;
 }
 
-interface KernelWithPty extends KernelInstance {
+interface FullKernelInstance extends KernelInstance {
   spawn(
     file: string,
     args: readonly string[] | undefined,
@@ -141,28 +174,25 @@ interface KernelWithPty extends KernelInstance {
       readonly user?: string | number;
     },
   ): Promise<KernelSubprocessHandle>;
-  spawn(
-    file?: string,
-    args?: readonly string[],
-    opts?: {
-      readonly cwd?: string;
-      readonly cols?: number;
-      readonly rows?: number;
-      readonly env?: Record<string, string>;
-      readonly user?: string | number;
-    },
-  ): Promise<KernelPtyHandle>;
+  connect(port: number): Promise<GuestSocketLike>;
+  fetch(input: string | Request, init?: RequestInit): Promise<Response>;
 }
 
-let kernel: KernelInstance | null = null;
-let disk: CladefsBlockDevice | null = null;
+let kernel: FullKernelInstance | null = null;
+let rootfsDisk: CladefsBlockDevice | null = null;
+let dataDisk: CladefsBlockDevice | null = null;
 let activeOrigin = "";
 let activeThreadId = "";
 let activeWorkspaceDir = "/workspace/scratch";
 let activeRepoFullName: string | null = null;
 let cachedBrokerToken: BrokerTokenSnapshot | null = null;
 let flushTimer: ReturnType<typeof setTimeout> | null = null;
-const activePtys = new Map<string, KernelPtyHandle>();
+let pendingGitHydration: {
+  readonly repoFullName: string;
+  readonly workspaceDir: string;
+  readonly branch: string;
+} | null = null;
+const wsTunnels = new Map<string, GuestWebSocketHandle>();
 
 function post(msg: UnkernelWorkerResponse): void {
   // oxlint-disable-next-line unicorn/require-post-message-target-origin -- DedicatedWorkerGlobalScope.postMessage takes no targetOrigin
@@ -173,13 +203,26 @@ function shellQuote(value: string): string {
   return `'${value.replaceAll("'", "'\\''")}'`;
 }
 
-function toBase64(text: string): string {
-  const bytes = new TextEncoder().encode(text);
+function bytesToBase64(bytes: Uint8Array): string {
   let binary = "";
-  for (let i = 0; i < bytes.byteLength; i++) {
-    binary += String.fromCharCode(bytes[i]!);
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.byteLength; i += chunk) {
+    const slice = bytes.subarray(i, Math.min(i + chunk, bytes.byteLength));
+    for (let j = 0; j < slice.byteLength; j++) {
+      binary += String.fromCharCode(slice[j]!);
+    }
   }
   return btoa(binary);
+}
+
+function base64ToBytes(b64: string): Uint8Array {
+  if (!b64) return new Uint8Array(0);
+  const bin = atob(b64);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) {
+    out[i] = bin.charCodeAt(i);
+  }
+  return out;
 }
 
 async function fetchBrokerToken(): Promise<BrokerTokenSnapshot> {
@@ -211,21 +254,35 @@ function scheduleCladefsFlush(): void {
   flushTimer = setTimeout(() => {
     flushTimer = null;
     void syncAndFlushDisk().catch(() => {});
-  }, 1_200);
+  }, 1_500);
 }
 
 async function syncAndFlushDisk(): Promise<void> {
-  if (!kernel || !disk) return;
+  if (!kernel || !dataDisk) return;
   await kernel.requestSync().catch(() => {});
-  await disk.flush();
+  await dataDisk.flush();
 }
 
-async function execGuest(
+function closeAllWsTunnels(reason = "vm stopped"): void {
+  for (const [, handle] of wsTunnels) {
+    try {
+      handle.close(1001, reason);
+    } catch {
+      // ignore
+    }
+  }
+  wsTunnels.clear();
+}
+
+const DEFAULT_PATH = "/run/kw/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
+
+async function execShell(
   command: string,
   options?: {
     readonly cwd?: string;
     readonly timeoutMs?: number;
     readonly input?: Uint8Array | string;
+    readonly env?: Record<string, string>;
   },
 ): Promise<{ readonly stdout: string; readonly stderr: string; readonly exitCode: number }> {
   if (!kernel) {
@@ -234,16 +291,17 @@ async function execGuest(
   const cwd = options?.cwd || activeWorkspaceDir;
   const timeoutMs = options?.timeoutMs ?? 120_000;
   const fullCmd = `mkdir -p ${shellQuote(cwd)} && cd ${shellQuote(cwd)} && ${command}`;
-  const res = await kernel.exec("/bin/sh", ["-lc", fullCmd], {
+  const res = await kernel.exec("/bin/bash", ["-lc", fullCmd], {
     user: "root",
     timeout: timeoutMs,
     signal: AbortSignal.timeout(timeoutMs),
     ...(options?.input !== undefined ? { input: options.input } : {}),
     env: {
       HOME: "/root",
-      PATH: "/run/kw/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+      PATH: DEFAULT_PATH,
       LANG: "C.UTF-8",
       ...(activeRepoFullName ? { DOCKYARD_REPO: activeRepoFullName } : {}),
+      ...options?.env,
     },
   });
   return {
@@ -253,450 +311,238 @@ async function execGuest(
   };
 }
 
-async function closeAllPtys(): Promise<void> {
-  const entries = [...activePtys.entries()];
-  activePtys.clear();
-  await Promise.all(entries.map(([, pty]) => pty.close().catch(() => {})));
-}
-
-async function handleToolCall(tool: string, args: Record<string, unknown>): Promise<unknown> {
+async function handleRpcCall(method: string, params: Record<string, unknown>): Promise<unknown> {
   if (!kernel) {
     throw new Error("Browser unkernel VM is not booted.");
   }
 
-  if (tool === "bash") {
-    const command = String(args.command ?? "");
-    const cwd = typeof args.cwd === "string" && args.cwd ? args.cwd : activeWorkspaceDir;
-    const timeoutMs = typeof args.timeoutMs === "number" ? args.timeoutMs : 120_000;
-    const res = await execGuest(command, { cwd, timeoutMs });
-    scheduleCladefsFlush();
-    return res;
-  }
-
-  if (tool === "read") {
-    const absPath = String(args.path ?? "");
-    const offset = typeof args.offset === "number" ? Math.max(1, args.offset) : 1;
-    const limit = typeof args.limit === "number" ? Math.max(1, args.limit) : 200;
-    const res = await execGuest(`cat -- ${shellQuote(absPath)}`, { cwd: "/" });
-    if (res.exitCode !== 0) {
-      throw new Error(res.stderr.trim() || `File not found: ${absPath}`);
+  if (method === "exec") {
+    const argv = Array.isArray(params.argv) ? params.argv.map(String) : [];
+    if (argv.length === 0) {
+      throw new Error("exec requires non-empty argv.");
     }
-    const lines = res.stdout.split("\n");
-    const startIdx = offset - 1;
-    const slice = lines.slice(startIdx, startIdx + limit);
-    const numbered = slice.map((line, i) => `${startIdx + i + 1}: ${line}`).join("\n");
-    const header = `File: ${absPath} (lines ${startIdx + 1}-${startIdx + slice.length} of ${lines.length})`;
-    return {
-      text: `${header}\n${numbered}`,
-      totalLines: lines.length,
-    };
-  }
-
-  if (tool === "write") {
-    const absPath = String(args.path ?? "");
-    const content = String(args.content ?? "");
-    const prevRes = await execGuest(`cat -- ${shellQuote(absPath)}`, { cwd: "/" });
-    const prev = prevRes.exitCode === 0 ? prevRes.stdout : null;
-    const b64 = toBase64(content);
-    const parent = absPath.slice(0, absPath.lastIndexOf("/")) || "/";
-    const writeRes = await execGuest(
-      `mkdir -p ${shellQuote(parent)} && printf '%s' ${shellQuote(b64)} | base64 -d > ${shellQuote(absPath)}`,
-      { cwd: "/" },
-    );
-    if (writeRes.exitCode !== 0) {
-      throw new Error(writeRes.stderr.trim() || `Failed to write ${absPath}`);
-    }
-    scheduleCladefsFlush();
-    const newLines = content.split("\n").length;
-    const prevLines = prev === null ? 0 : prev.split("\n").length;
-    return {
-      bytes: new TextEncoder().encode(content).byteLength,
-      lines: newLines,
-      additions: Math.max(0, newLines - prevLines),
-      deletions: Math.max(0, prevLines - newLines),
-      created: prev === null,
-    };
-  }
-
-  if (tool === "edit") {
-    const absPath = String(args.path ?? "");
-    const oldText = String(args.oldText ?? "");
-    const newText = String(args.newText ?? "");
-    const replaceAll = Boolean(args.replaceAll);
-    const readRes = await execGuest(`cat -- ${shellQuote(absPath)}`, { cwd: "/" });
-    if (readRes.exitCode !== 0) {
-      throw new Error(`File not found: ${absPath}`);
-    }
-    const existing = readRes.stdout;
-    if (!existing.includes(oldText)) {
-      throw new Error(`Target text not found in ${absPath}.`);
-    }
-    const occurrences = existing.split(oldText).length - 1;
-    if (!replaceAll && occurrences > 1) {
-      throw new Error(
-        `Target text appears ${occurrences} times in ${absPath}. Provide more surrounding context or set replaceAll=true.`,
-      );
-    }
-    const next = replaceAll
-      ? existing.replaceAll(oldText, newText)
-      : existing.replace(oldText, newText);
-    const b64 = toBase64(next);
-    const writeRes = await execGuest(
-      `printf '%s' ${shellQuote(b64)} | base64 -d > ${shellQuote(absPath)}`,
-      { cwd: "/" },
-    );
-    if (writeRes.exitCode !== 0) {
-      throw new Error(writeRes.stderr.trim() || `Failed to write ${absPath}`);
-    }
-    scheduleCladefsFlush();
-    return {
-      replacements: replaceAll ? occurrences : 1,
-      additions: newText.split("\n").length,
-      deletions: oldText.split("\n").length,
-    };
-  }
-
-  if (tool === "ls") {
-    const absPath = String(args.path ?? activeWorkspaceDir);
-    const res = await execGuest(
-      `for f in $(ls -A -- ${shellQuote(absPath)}); do [ "$f" = ".git" ] && continue; p=${shellQuote(absPath)}/"$f"; if [ -L "$p" ]; then echo "l $f"; elif [ -d "$p" ]; then echo "d $f"; else echo "- $f"; fi; done | sort`,
-      { cwd: "/" },
-    );
-    if (res.exitCode !== 0) {
-      throw new Error(res.stderr.trim() || `Failed to list ${absPath}`);
-    }
-    const lines = res.stdout.trim() ? res.stdout.trim().split("\n") : [];
-    return { text: lines.join("\n"), count: lines.length };
-  }
-
-  if (tool === "find") {
-    const absPath = String(args.path ?? activeWorkspaceDir);
-    const pattern = typeof args.pattern === "string" && args.pattern ? args.pattern : null;
-    const limit = typeof args.limit === "number" ? Math.min(args.limit, 500) : 100;
-    const nameFilter = pattern ? `-name ${shellQuote(pattern.replace(/^\*\*\//, ""))}` : "";
-    const res = await execGuest(
-      `find ${shellQuote(absPath)} \\( -name .git -o -name node_modules -o -name target -o -name .venv -o -name dist \\) -prune -o ${nameFilter} -print | head -n ${limit + 1}`,
-      { cwd: "/" },
-    );
-    const rawLines = res.stdout
-      .split("\n")
-      .map((l) => l.trim())
-      .filter((l) => l && l !== absPath)
-      .slice(0, limit);
-    return { text: rawLines.join("\n"), count: rawLines.length };
-  }
-
-  if (tool === "grep") {
-    const pattern = String(args.pattern ?? "");
-    const absPath = String(args.path ?? activeWorkspaceDir);
-    const ignoreCase = Boolean(args.ignoreCase);
-    const regex = Boolean(args.regex);
-    const limit = typeof args.limit === "number" ? Math.min(args.limit, 300) : 80;
-    const flags = `${regex ? "-E" : "-F"} ${ignoreCase ? "-i" : ""} -rn --exclude-dir=.git --exclude-dir=node_modules --exclude-dir=target --exclude-dir=.venv --exclude-dir=dist`;
-    const res = await execGuest(
-      `grep ${flags} -- ${shellQuote(pattern)} ${shellQuote(absPath)} | head -n ${limit}`,
-      { cwd: "/" },
-    );
-    const lines = res.stdout
-      .split("\n")
-      .map((l) => l.trimEnd())
-      .filter(Boolean);
-    return { text: lines.join("\n"), matchCount: lines.length };
-  }
-
-  if (tool === "projects.listEntries") {
-    const root = String(args.root ?? activeWorkspaceDir);
-    const sub = String(args.directoryPath ?? "").trim();
-    const targetDir = sub ? `${root.replace(/\/+$/, "")}/${sub.replace(/^\/+/, "")}` : root;
-    const res = await execGuest(
-      `for f in $(ls -A -- ${shellQuote(targetDir)} 2>/dev/null); do [ "$f" = ".git" ] && continue; p=${shellQuote(targetDir)}/"$f"; if [ -d "$p" ]; then printf 'd\t%s\n' "$f"; else printf 'f\t%s\n' "$f"; fi; done | sort`,
-      { cwd: "/" },
-    );
-    const entries = res.stdout
-      .split("\n")
-      .filter(Boolean)
-      .map((line) => {
-        const [kind, name] = line.split("\t");
-        const rel = sub ? `${sub.replace(/\/+$/, "")}/${name}` : (name ?? "");
-        return { path: rel, kind: kind === "d" ? ("directory" as const) : ("file" as const) };
-      });
-    return { entries, truncated: false };
-  }
-
-  if (tool === "projects.readFile") {
-    const root = String(args.root ?? activeWorkspaceDir);
-    const relPath = String(args.relativePath ?? "");
-    const allowMissing = Boolean(args.allowMissing);
-    const absPath = relPath.startsWith("/") ? relPath : `${root.replace(/\/+$/, "")}/${relPath}`;
-    const res = await execGuest(`cat -- ${shellQuote(absPath)}`, { cwd: "/" });
-    if (res.exitCode !== 0) {
-      if (allowMissing) {
-        return {
-          relativePath: relPath,
-          contents: "",
-          byteLength: 0,
-          truncated: false,
-          exists: false,
-        };
-      }
-      throw new Error(`File not found: ${relPath}`);
-    }
-    return {
-      relativePath: relPath,
-      contents: res.stdout,
-      byteLength: new TextEncoder().encode(res.stdout).byteLength,
-      truncated: false,
-      exists: true,
-    };
-  }
-
-  if (tool === "projects.writeFile") {
-    const root = String(args.root ?? activeWorkspaceDir);
-    const relPath = String(args.relativePath ?? "");
-    const contents = String(args.contents ?? "");
-    const absPath = relPath.startsWith("/") ? relPath : `${root.replace(/\/+$/, "")}/${relPath}`;
-    await handleToolCall("write", { path: absPath, content: contents });
-    return { relativePath: relPath };
-  }
-
-  if (tool === "projects.searchEntries") {
-    const root = String(args.root ?? activeWorkspaceDir);
-    const query = String(args.query ?? "")
-      .trim()
-      .toLowerCase();
-    const limit = typeof args.limit === "number" ? Math.min(args.limit, 200) : 100;
-    const res = await execGuest(
-      `find ${shellQuote(root)} \\( -name .git -o -name node_modules -o -name target -o -name .venv -o -name dist \\) -prune -o -print | head -n 1000`,
-      { cwd: "/" },
-    );
-    const matched = res.stdout
-      .split("\n")
-      .map((p) => p.trim())
-      .filter((p) => p && p !== root)
-      .map((p) => {
-        const rel = p.startsWith(`${root}/`) ? p.slice(root.length + 1) : p;
-        return { path: rel, kind: "file" as const };
-      })
-      .filter((e) => !query || e.path.toLowerCase().includes(query));
-    return { entries: matched.slice(0, limit), truncated: matched.length > limit };
-  }
-
-  if (tool === "projects.searchContents") {
-    const root = String(args.root ?? activeWorkspaceDir);
-    const query = String(args.query ?? "");
-    const limit = typeof args.limit === "number" ? Math.min(args.limit, 200) : 100;
-    const res = (await handleToolCall("grep", {
-      pattern: query,
-      path: root,
-      ignoreCase: !args.caseSensitive,
-      regex: Boolean(args.useRegex),
-      limit: limit + 1,
-    })) as { readonly text: string };
-    const lines = res.text ? res.text.split("\n") : [];
-    const truncated = lines.length > limit;
-    const matches = lines.slice(0, limit).flatMap((line) => {
-      const m = /^([^:]+):(\d+):(.*)$/.exec(line);
-      if (!m) return [];
-      const abs = m[1]!;
-      const rel = abs.startsWith(`${root}/`) ? abs.slice(root.length + 1) : abs;
-      const lineContent = m[3] ?? "";
-      const idx = lineContent.toLowerCase().indexOf(query.toLowerCase());
-      return [
-        {
-          path: rel,
-          lineNumber: Math.max(1, Number(m[2])),
-          lineContent,
-          matchRanges: idx >= 0 ? [{ start: idx, end: idx + query.length }] : [],
-        },
-      ];
-    });
-    return { matches, truncated };
-  }
-
-  if (tool === "vcs.localStatus") {
-    const root = String(args.root ?? activeWorkspaceDir);
-    const defaultBranch = String(args.defaultBranch ?? "main");
-    const hasPrimaryRemote = Boolean(args.hasPrimaryRemote);
-    const check = await execGuest(`test -d ${shellQuote(`${root}/.git`)}`, { cwd: "/" });
-    if (check.exitCode !== 0) {
-      return {
-        isRepo: false,
-        hasPrimaryRemote: false,
-        isDefaultRef: true,
-        refName: null,
-        hasWorkingTreeChanges: false,
-        workingTree: { rootPath: root, files: [], insertions: 0, deletions: 0 },
-      };
-    }
-    const [branchRes, statusRes] = await Promise.all([
-      execGuest("git rev-parse --abbrev-ref HEAD 2>/dev/null || echo main", { cwd: root }),
-      execGuest("git status --porcelain=v1 2>/dev/null", { cwd: root }),
-    ]);
-    const refName = branchRes.stdout.trim() || defaultBranch;
-    const files = statusRes.stdout
-      .split("\n")
-      .filter((l) => l.length > 3)
-      .map((l) => ({
-        path: l.slice(3).trim(),
-        insertions: 0,
-        deletions: 0,
-      }));
-    return {
-      isRepo: true,
-      hasPrimaryRemote,
-      isDefaultRef: refName === defaultBranch,
-      refName,
-      hasWorkingTreeChanges: files.length > 0,
-      workingTree: { rootPath: root, files, insertions: 0, deletions: 0 },
-    };
-  }
-
-  if (tool === "vcs.diff") {
-    const root = String(args.root ?? activeWorkspaceDir);
-    const res = await execGuest("git diff 2>/dev/null", { cwd: root });
-    return res.stdout;
-  }
-
-  if (tool === "terminal.open") {
-    const terminalId = String(args.terminalId ?? "term-1");
-    const cwd = typeof args.cwd === "string" && args.cwd ? args.cwd : activeWorkspaceDir;
-    const cols = typeof args.cols === "number" && args.cols > 0 ? args.cols : 80;
-    const rows = typeof args.rows === "number" && args.rows > 0 ? args.rows : 24;
-    const prev = activePtys.get(terminalId);
-    if (prev) {
-      activePtys.delete(terminalId);
-      await prev.close().catch(() => {});
-    }
-    await execGuest(`mkdir -p ${shellQuote(cwd)}`, { cwd: "/" });
-    const k = kernel as KernelWithPty;
-    const pty = await k.spawn("/bin/sh", ["-l"], {
+    const cwd = typeof params.cwd === "string" && params.cwd ? params.cwd : "/workspace";
+    const env =
+      params.env && typeof params.env === "object"
+        ? (params.env as Record<string, string>)
+        : undefined;
+    const timeoutMs =
+      typeof params.timeoutMs === "number" && params.timeoutMs > 0 ? params.timeoutMs : 120_000;
+    const res = await kernel.exec(argv[0]!, argv.slice(1), {
       cwd,
-      cols,
-      rows,
       user: "root",
+      timeout: timeoutMs,
+      signal: AbortSignal.timeout(timeoutMs),
       env: {
         HOME: "/root",
-        TERM: "xterm-256color",
+        PATH: DEFAULT_PATH,
         LANG: "C.UTF-8",
-        PATH: "/run/kw/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
-        ...(activeRepoFullName ? { DOCKYARD_REPO: activeRepoFullName } : {}),
+        ...env,
       },
     });
-    activePtys.set(terminalId, pty);
-
-    void (async () => {
-      const reader = pty.output.getReader();
-      const decoder = new TextDecoder("utf-8", { fatal: false });
-      try {
-        while (true) {
-          const { value, done } = await reader.read();
-          if (done) break;
-          if (!value || value.byteLength === 0) continue;
-          const text = decoder.decode(value, { stream: true });
-          if (text) {
-            post({ type: "terminal.event", terminalId, kind: "output", data: text });
-          }
-        }
-        const tail = decoder.decode();
-        if (tail) {
-          post({ type: "terminal.event", terminalId, kind: "output", data: tail });
-        }
-      } catch {
-        // pty stream closed
-      } finally {
-        reader.releaseLock();
-      }
-      const end = await pty.ended.catch(() => ({ type: "lost" as const }));
-      if (activePtys.get(terminalId) === pty) {
-        activePtys.delete(terminalId);
-      }
-      if (end.type !== "closed") {
-        post({
-          type: "terminal.event",
-          terminalId,
-          kind: "exited",
-          exitCode: end.type === "exit" ? end.code : null,
-          exitSignal: end.type === "signal" ? end.signal : null,
-        });
-      }
-      scheduleCladefsFlush();
-    })();
-
+    scheduleCladefsFlush();
     return {
-      pid: pty.pid,
-      cols: pty.cols,
-      rows: pty.rows,
-      cwd,
-      label: "sh",
+      stdout: res.stdout,
+      stderr: res.stderr,
+      exitCode: res.exitCode ?? (res.signal ? 128 + res.signal : 1),
     };
   }
 
-  if (tool === "terminal.write") {
-    const terminalId = String(args.terminalId ?? "");
-    const data = String(args.data ?? "");
-    const pty = activePtys.get(terminalId);
-    if (!pty) {
-      throw new Error(`Terminal '${terminalId}' is not running.`);
-    }
-    if (args.binary) {
-      const bytes = new Uint8Array(data.length);
-      for (let i = 0; i < data.length; i++) {
-        bytes[i] = data.charCodeAt(i) & 0xff;
-      }
-      await pty.write(bytes);
-    } else {
-      await pty.write(data);
+  if (method === "writeFile") {
+    const targetPath = String(params.path ?? "");
+    if (!targetPath) throw new Error("writeFile requires path.");
+    const data = base64ToBytes(String(params.dataBase64 ?? ""));
+    const parent = targetPath.slice(0, targetPath.lastIndexOf("/")) || "/";
+    const res = await kernel.exec(
+      "/bin/bash",
+      ["-c", `mkdir -p ${shellQuote(parent)} && cat > ${shellQuote(targetPath)}`],
+      {
+        cwd: "/",
+        user: "root",
+        input: data,
+        timeout: 30_000,
+        signal: AbortSignal.timeout(30_000),
+      },
+    );
+    if ((res.exitCode ?? 1) !== 0) {
+      throw new Error(res.stderr.trim() || `writeFile failed for ${targetPath}`);
     }
     scheduleCladefsFlush();
     return { ok: true };
   }
 
-  if (tool === "terminal.resize") {
-    const terminalId = String(args.terminalId ?? "");
-    const cols = typeof args.cols === "number" && args.cols > 0 ? args.cols : 80;
-    const rows = typeof args.rows === "number" && args.rows > 0 ? args.rows : 24;
-    const pty = activePtys.get(terminalId);
-    if (pty) {
-      pty.resize(cols, rows);
+  if (method === "removeFile") {
+    const targetPath = String(params.path ?? "");
+    if (!targetPath) throw new Error("removeFile requires path.");
+    const recursive = params.recursive === true;
+    const force = params.force !== false;
+    const flags = `${recursive ? "r" : ""}${force ? "f" : ""}`;
+    const args = flags ? [`-${flags}`, "--", targetPath] : ["--", targetPath];
+    const res = await kernel.exec("/bin/rm", args, {
+      cwd: "/",
+      user: "root",
+      timeout: 15_000,
+      signal: AbortSignal.timeout(15_000),
+    });
+    if ((res.exitCode ?? 1) !== 0 && !force) {
+      throw new Error(res.stderr.trim() || `removeFile failed for ${targetPath}`);
     }
+    scheduleCladefsFlush();
     return { ok: true };
   }
 
-  if (tool === "terminal.close") {
-    const terminalId = String(args.terminalId ?? "");
-    const pty = activePtys.get(terminalId);
-    if (pty) {
-      activePtys.delete(terminalId);
-      await pty.close().catch(() => {});
+  if (method === "mkdir") {
+    const targetPath = String(params.path ?? "");
+    if (!targetPath) throw new Error("mkdir requires path.");
+    const res = await kernel.exec("/bin/mkdir", ["-p", targetPath], {
+      cwd: "/",
+      user: "root",
+      timeout: 15_000,
+      signal: AbortSignal.timeout(15_000),
+    });
+    if ((res.exitCode ?? 1) !== 0) {
+      throw new Error(res.stderr.trim() || `mkdir failed for ${targetPath}`);
     }
+    scheduleCladefsFlush();
     return { ok: true };
   }
 
-  throw new Error(`Unsupported browser sandbox tool: ${tool}`);
+  if (method === "daemon.start") {
+    const args = Array.isArray(params.args) ? params.args.map(String) : [];
+    if (args.length === 0) throw new Error("daemon.start requires args.");
+    const cwd = typeof params.cwd === "string" && params.cwd ? params.cwd : "/workspace";
+    const env =
+      params.env && typeof params.env === "object" ? (params.env as Record<string, string>) : {};
+    const cmdLine = args.map(shellQuote).join(" ");
+    // Launch detached with closed stdio so `kernel.exec` returns immediately while `t3 serve` runs.
+    // Use a PID file instead of `pgrep -f` so the `/bin/bash -c` command line never matches itself.
+    const script = [
+      `mkdir -p ${shellQuote(cwd)} /var/lib/dockyard/t3/userdata`,
+      `if [ -f /tmp/t3-server.pid ] && kill -0 "$(cat /tmp/t3-server.pid 2>/dev/null)" 2>/dev/null; then exit 0; fi`,
+      `rm -f /var/lib/dockyard/t3/userdata/server-owner.sqlite /var/lib/dockyard/t3/userdata/server-owner.sqlite-wal /var/lib/dockyard/t3/userdata/server-owner.sqlite-shm`,
+      `setsid ${cmdLine} >/tmp/t3-server.log 2>&1 </dev/null &`,
+      `echo $! > /tmp/t3-server.pid`,
+    ].join("\n");
+    const res = await kernel.exec("/bin/bash", ["-c", script], {
+      cwd,
+      user: "root",
+      timeout: 15_000,
+      signal: AbortSignal.timeout(15_000),
+      env: {
+        HOME: "/root",
+        PATH: DEFAULT_PATH,
+        LANG: "C.UTF-8",
+        ...env,
+      },
+    });
+    if ((res.exitCode ?? 1) !== 0) {
+      throw new Error(res.stderr.trim() || `daemon.start failed (${res.exitCode})`);
+    }
+    scheduleCladefsFlush();
+    return { ok: true };
+  }
+
+  if (method === "http") {
+    const port = Number(params.port ?? 3773);
+    const httpMethod = String(params.method ?? "GET").toUpperCase();
+    const rawPath = String(params.path ?? "/");
+    const path = rawPath.startsWith("/") ? rawPath : `/${rawPath}`;
+    const headers =
+      params.headers && typeof params.headers === "object"
+        ? (params.headers as Record<string, string>)
+        : {};
+    const bodyBase64 = typeof params.bodyBase64 === "string" ? params.bodyBase64 : null;
+    const reqHeaders = new Headers();
+    for (const [k, v] of Object.entries(headers)) {
+      const lower = k.toLowerCase();
+      if (lower === "host" || lower === "content-length" || lower === "connection") continue;
+      reqHeaders.set(k, v);
+    }
+    let bodyInit: ArrayBuffer | undefined;
+    if (bodyBase64 && httpMethod !== "GET" && httpMethod !== "HEAD") {
+      const raw = base64ToBytes(bodyBase64);
+      bodyInit = raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength) as ArrayBuffer;
+    }
+    const res = await kernel.fetch(`http://127.0.0.1:${port}${path}`, {
+      method: httpMethod,
+      headers: reqHeaders,
+      ...(bodyInit !== undefined ? { body: bodyInit } : {}),
+    });
+    const outHeaders: Record<string, string> = {};
+    res.headers.forEach((v, k) => {
+      outHeaders[k] = v;
+    });
+    const outBytes = new Uint8Array(await res.arrayBuffer());
+    return {
+      status: res.status,
+      headers: outHeaders,
+      bodyBase64: bytesToBase64(outBytes),
+    };
+  }
+
+  throw new Error(`Unsupported browser unkernel RPC method: ${method}`);
+}
+
+async function handleWsOpen(req: WsOpenWorkerRequest): Promise<void> {
+  if (!kernel) {
+    post({ type: "ws.error", tunnelId: req.tunnelId, error: "vm_not_booted" });
+    return;
+  }
+  try {
+    const socket = await kernel.connect(req.port);
+    const handle = openGuestWebSocket({
+      socket,
+      host: `127.0.0.1:${req.port}`,
+      path: req.path,
+      headers: req.headers,
+      callbacks: {
+        onOpen: () => {
+          post({ type: "ws.opened", tunnelId: req.tunnelId });
+        },
+        onMessage: (data) => {
+          if (typeof data === "string") {
+            post({ type: "ws.msg", tunnelId: req.tunnelId, kind: "text", data });
+          } else {
+            post({
+              type: "ws.msg",
+              tunnelId: req.tunnelId,
+              kind: "bin",
+              data: bytesToBase64(data),
+            });
+          }
+        },
+        onClose: (code, reason) => {
+          wsTunnels.delete(req.tunnelId);
+          post({ type: "ws.close", tunnelId: req.tunnelId, code, reason });
+        },
+        onError: (err) => {
+          post({ type: "ws.error", tunnelId: req.tunnelId, error: err.message });
+        },
+      },
+    });
+    wsTunnels.set(req.tunnelId, handle);
+  } catch (err) {
+    post({
+      type: "ws.error",
+      tunnelId: req.tunnelId,
+      error: err instanceof Error ? err.message : String(err),
+    });
+  }
 }
 
 async function hydrateGitMetadataInBackground(
   repoFullName: string,
   workspaceDir: string,
-  defaultBranch: string,
+  branch: string,
 ): Promise<void> {
   const k = kernel;
   if (!k) return;
   try {
-    await execGuest(
-      `if ! command -v git >/dev/null 2>&1; then apk add --no-cache git ca-certificates >/dev/null 2>&1 || true; fi`,
-      { cwd: "/", timeoutMs: 120_000 },
-    );
-    if (kernel !== k) return;
-    const hasGit = await execGuest(`test -d ${shellQuote(`${workspaceDir}/.git`)}`, { cwd: "/" });
-    if (hasGit.exitCode === 0) return;
     const cloneUrl = `https://github.com/${repoFullName}.git`;
-    const branch = defaultBranch || "main";
-    // Non-destructively attach .git metadata without touching files already unpacked or edited.
-    await execGuest(
-      `if command -v git >/dev/null 2>&1; then ` +
-        `git init -b ${shellQuote(branch)} >/dev/null 2>&1 && ` +
-        `git remote add origin ${shellQuote(cloneUrl)} >/dev/null 2>&1 && ` +
+    await execShell(
+      `if [ ! -d .git ]; then ` +
+        `git init -q -b ${shellQuote(branch)} && ` +
+        `git remote add origin ${shellQuote(cloneUrl)} 2>/dev/null || true && ` +
         `git fetch --depth 1 origin ${shellQuote(branch)} >/dev/null 2>&1 && ` +
         `git read-tree FETCH_HEAD >/dev/null 2>&1 && ` +
         `git update-ref HEAD FETCH_HEAD >/dev/null 2>&1 || true; fi`,
@@ -722,15 +568,19 @@ async function bootVm(req: BootWorkerRequest): Promise<void> {
     return;
   }
 
+  closeAllWsTunnels("rebooting");
   if (kernel) {
-    await closeAllPtys();
     await syncAndFlushDisk().catch(() => {});
     await kernel.stop().catch(() => {});
     kernel = null;
   }
-  if (disk) {
-    disk.close();
-    disk = null;
+  if (dataDisk) {
+    dataDisk.close();
+    dataDisk = null;
+  }
+  if (rootfsDisk) {
+    rootfsDisk.close();
+    rootfsDisk = null;
   }
 
   activeOrigin = req.origin;
@@ -749,12 +599,16 @@ async function bootVm(req: BootWorkerRequest): Promise<void> {
     : null;
 
   const transport = createHttpCladefsTransport(req.origin);
-  const [wasmModule, openedDisk] = await Promise.all([
+  const [wasmModule, openedRootfs, openedData] = await Promise.all([
     fetch(req.kernelUrl, { credentials: "same-origin" }).then(async (res) => {
       if (!res.ok) throw new Error(`Failed to fetch kernel.wasm (HTTP ${res.status})`);
       return typeof WebAssembly.compileStreaming === "function"
         ? WebAssembly.compileStreaming(res)
         : WebAssembly.compile(await res.arrayBuffer());
+    }),
+    CladefsBlockDevice.openReadOnly({
+      origin: req.origin,
+      systemCellId: req.rootfsCellId,
     }),
     CladefsBlockDevice.open({
       transport,
@@ -764,14 +618,15 @@ async function bootVm(req: BootWorkerRequest): Promise<void> {
     }),
   ]);
 
-  disk = openedDisk;
+  rootfsDisk = openedRootfs;
+  dataDisk = openedData;
 
-  // Seed empty cladefs cells from the bundled ext4 `kwdata` sparse template.
-  if (disk.isEmpty) {
+  // Seed empty per-thread cladefs data cells from the bundled ext4 `kwdata` template.
+  if (dataDisk.isEmpty) {
     const bundled = bundledBoot(wasmModule);
     if (bundled.datadisk) {
       post({ type: "status", phase: "booting", stage: "init-disk" });
-      await disk.seedFromKwsparse(bundled.datadisk);
+      await dataDisk.seedFromKwsparse(bundled.datadisk);
     }
   }
 
@@ -782,16 +637,18 @@ async function bootVm(req: BootWorkerRequest): Promise<void> {
     getDefaultRepo: () => activeRepoFullName,
   });
 
-  kernel = await createKernel({
+  const cpus = Math.max(1, Math.min(2, self.navigator?.hardwareConcurrency || 2));
+  kernel = (await createKernel({
     worker: false,
     kernel: wasmModule,
-    distro: req.distroUrl,
-    disks: [disk],
+    distro: rootfsDisk,
+    disks: [dataDisk],
     net: wispBackend(req.wispUrl),
     commands: hostCommands,
+    vsock: true,
     jit: true,
-    cpus: 1,
-    memoryMiB: Math.min(autoMemoryMiB().mib, 1024),
+    cpus,
+    memoryMiB: Math.min(autoMemoryMiB().mib, 1536),
     onProgress: (p) => {
       if (p.stage === "start") {
         post({ type: "status", phase: "booting", stage: "starting-init" });
@@ -805,12 +662,12 @@ async function bootVm(req: BootWorkerRequest): Promise<void> {
         info: err instanceof Error ? err.message : String(err),
       });
     },
-  });
+  })) as FullKernelInstance;
 
   // Configure zero-secret git credential helper + workspace directory inside the guest.
   post({ type: "status", phase: "booting", stage: "configuring-git" });
-  await execGuest(
-    `mkdir -p ${shellQuote(activeWorkspaceDir)} /etc && ` +
+  await execShell(
+    `mkdir -p ${shellQuote(activeWorkspaceDir)} /var/lib/dockyard/t3/userdata /etc && ` +
       `cat > /etc/gitconfig <<'EOF'\n` +
       `[user]\n` +
       `\tname = Dockyard 7\n` +
@@ -829,23 +686,7 @@ async function bootVm(req: BootWorkerRequest): Promise<void> {
   let needsBackgroundGit = false;
   let freshlyUnpackedRepo = false;
   if (activeRepoFullName) {
-    // Recover from any interrupted legacy `.d7_unpack` staging dir inside the workspace root.
-    const recovered = await execGuest(
-      `if [ -d ${shellQuote(`${activeWorkspaceDir}/.d7_unpack`)} ]; then ` +
-        `root=$(find ${shellQuote(`${activeWorkspaceDir}/.d7_unpack`)} -mindepth 1 -maxdepth 1 -type d | head -n 1); ` +
-        `if [ -n "$root" ] && [ -z "$(ls -A -- ${shellQuote(activeWorkspaceDir)} | grep -v '^\\.d7_unpack$' | head -n 1)" ]; then ` +
-        `for entry in "$root"/* "$root"/.[!.]* "$root"/..?*; do ` +
-        `[ -e "$entry" ] || [ -L "$entry" ] || continue; ` +
-        `mv "$entry" ${shellQuote(activeWorkspaceDir)}/; ` +
-        `done; echo PROMOTED; fi; ` +
-        `rm -rf ${shellQuote(`${activeWorkspaceDir}/.d7_unpack`)}; fi`,
-      { cwd: "/", timeoutMs: 60_000 },
-    ).catch(() => null);
-    if (recovered?.stdout.includes("PROMOTED")) {
-      freshlyUnpackedRepo = true;
-    }
-
-    const hasFiles = await execGuest(
+    const hasFiles = await execShell(
       `[ -n "$(ls -A -- ${shellQuote(activeWorkspaceDir)} 2>/dev/null | head -n 1)" ]`,
       { cwd: "/" },
     );
@@ -862,28 +703,23 @@ async function bootVm(req: BootWorkerRequest): Promise<void> {
       try {
         const res = await fetch(tarballUrl, { credentials: "same-origin" });
         if (res.ok && res.body) {
-          await execGuest(
+          await execShell(
             `mkdir -p ${shellQuote(activeWorkspaceDir)} && rm -rf ${shellQuote(unpackDir)} && mkdir -p ${shellQuote(unpackDir)}`,
             { cwd: "/" },
           );
-          const k = kernel as KernelWithPty;
           const canNativeGunzip = typeof DecompressionStream === "function";
-          const tarHasExclude =
-            (await execGuest("tar --help 2>&1 | grep -q -- --exclude", { cwd: "/" })).exitCode ===
-            0;
           const tarArgs = [
             canNativeGunzip ? "-xf" : "-xzf",
             "-",
             "-C",
             unpackDir,
-            ...(tarHasExclude ? ["--exclude=*/.repos/*"] : []),
+            "--exclude=*/.repos/*",
           ];
-          const proc = await k.spawn("/bin/tar", tarArgs, {
+          const proc = await kernel.spawn("/usr/bin/tar", tarArgs, {
             pty: false,
             cwd: "/",
             user: "root",
           });
-          // Drain stdout/stderr concurrently so kwtty backpressure never stalls stdin.
           void proc.stdout.cancel().catch(() => {});
           void proc.stderr.cancel().catch(() => {});
           const stream = canNativeGunzip
@@ -892,7 +728,7 @@ async function bootVm(req: BootWorkerRequest): Promise<void> {
           await stream.pipeTo(proc.stdin);
           const end = await proc.ended;
           if (end.type === "exit" && end.code === 0) {
-            const moved = await execGuest(
+            const moved = await execShell(
               `root=$(find ${shellQuote(unpackDir)} -mindepth 1 -maxdepth 1 -type d | head -n 1) && ` +
                 `if [ -n "$root" ]; then ` +
                 `for entry in "$root"/* "$root"/.[!.]* "$root"/..?*; do ` +
@@ -904,42 +740,36 @@ async function bootVm(req: BootWorkerRequest): Promise<void> {
             );
             unpackedViaTarball = moved.exitCode === 0;
           } else {
-            await execGuest(`rm -rf ${shellQuote(unpackDir)}`, { cwd: "/" }).catch(() => {});
+            await execShell(`rm -rf ${shellQuote(unpackDir)}`, { cwd: "/" }).catch(() => {});
           }
         }
       } catch {
         unpackedViaTarball = false;
-        await execGuest(`rm -rf ${shellQuote(unpackDir)}`, { cwd: "/" }).catch(() => {});
+        await execShell(`rm -rf ${shellQuote(unpackDir)}`, { cwd: "/" }).catch(() => {});
       }
 
       if (unpackedViaTarball) {
         needsBackgroundGit = true;
         freshlyUnpackedRepo = true;
       } else {
-        // Fallback: clone directly over Wisp TCP if tarball proxy is unavailable.
-        await execGuest(
-          `if ! command -v git >/dev/null 2>&1; then apk add --no-cache git ca-certificates >/dev/null 2>&1 || true; fi`,
-          { cwd: "/", timeoutMs: 120_000 },
-        );
         const cloneUrl = `https://github.com/${activeRepoFullName}.git`;
-        await execGuest(
-          `if command -v git >/dev/null 2>&1; then git clone --depth 1 --branch ${shellQuote(req.defaultBranch || "main")} ${shellQuote(cloneUrl)} ${shellQuote(activeWorkspaceDir)} || git clone --depth 1 ${shellQuote(cloneUrl)} ${shellQuote(activeWorkspaceDir)}; fi`,
+        await execShell(
+          `git clone --depth 1 --branch ${shellQuote(req.defaultBranch || "main")} ${shellQuote(cloneUrl)} ${shellQuote(activeWorkspaceDir)} || git clone --depth 1 ${shellQuote(cloneUrl)} ${shellQuote(activeWorkspaceDir)}`,
           { cwd: "/workspace", timeoutMs: 180_000 },
         );
       }
     } else {
-      const hasGitDir = await execGuest(`test -d ${shellQuote(`${activeWorkspaceDir}/.git`)}`, {
+      const hasGitDir = await execShell(`test -d ${shellQuote(`${activeWorkspaceDir}/.git`)}`, {
         cwd: "/",
       });
       needsBackgroundGit = hasGitDir.exitCode !== 0;
     }
   }
 
-  // Emit ready immediately; flush dirty cladefs extents asynchronously so the agent is not blocked.
   post({
     type: "status",
     phase: "ready",
-    stage: "ready",
+    stage: "starting-server",
     cellId: req.cellId,
     workspaceDir: activeWorkspaceDir,
   });
@@ -956,11 +786,14 @@ async function bootVm(req: BootWorkerRequest): Promise<void> {
     .catch(() => {});
 
   if (needsBackgroundGit && activeRepoFullName) {
-    void hydrateGitMetadataInBackground(
-      activeRepoFullName,
-      activeWorkspaceDir,
-      req.defaultBranch || "main",
-    );
+    // Defer background `git fetch` until `t3-server` finishes booting so Node gets 100% of guest CPU.
+    pendingGitHydration = {
+      repoFullName: activeRepoFullName,
+      workspaceDir: activeWorkspaceDir,
+      branch: req.defaultBranch || "main",
+    };
+  } else {
+    pendingGitHydration = null;
   }
 }
 
@@ -980,20 +813,45 @@ self.addEventListener("message", (evt: MessageEvent<UnkernelWorkerRequest>) => {
     return;
   }
 
-  if (msg.type === "tool.call") {
-    void handleToolCall(msg.tool, msg.args).then(
+  if (msg.type === "rpc.call") {
+    void handleRpcCall(msg.method, msg.params).then(
       (result) => {
-        post({ type: "tool.result", callId: msg.callId, ok: true, result });
+        post({ type: "rpc.result", callId: msg.callId, ok: true, result });
       },
       (err) => {
         post({
-          type: "tool.result",
+          type: "rpc.result",
           callId: msg.callId,
           ok: false,
           error: err instanceof Error ? err.message : String(err),
         });
       },
     );
+    return;
+  }
+
+  if (msg.type === "ws.open") {
+    void handleWsOpen(msg);
+    return;
+  }
+
+  if (msg.type === "ws.msg") {
+    const handle = wsTunnels.get(msg.tunnelId);
+    if (!handle) return;
+    if (msg.kind === "bin") {
+      handle.sendBinary(base64ToBytes(msg.data));
+    } else {
+      handle.sendText(msg.data);
+    }
+    return;
+  }
+
+  if (msg.type === "ws.close") {
+    const handle = wsTunnels.get(msg.tunnelId);
+    if (handle) {
+      wsTunnels.delete(msg.tunnelId);
+      handle.close(msg.code ?? 1000, msg.reason ?? "");
+    }
     return;
   }
 
@@ -1011,19 +869,33 @@ self.addEventListener("message", (evt: MessageEvent<UnkernelWorkerRequest>) => {
     return;
   }
 
+  if (msg.type === "server.ready") {
+    const task = pendingGitHydration;
+    pendingGitHydration = null;
+    if (task) {
+      void hydrateGitMetadataInBackground(task.repoFullName, task.workspaceDir, task.branch);
+    }
+    return;
+  }
+
   if (msg.type === "stop") {
     if (flushTimer !== null) {
       clearTimeout(flushTimer);
       flushTimer = null;
     }
-    void closeAllPtys()
-      .then(() => syncAndFlushDisk().catch(() => {}))
+    closeAllWsTunnels("stopped");
+    void syncAndFlushDisk()
+      .catch(() => {})
       .finally(() => {
         const k = kernel;
         kernel = null;
-        if (disk) {
-          disk.close();
-          disk = null;
+        if (dataDisk) {
+          dataDisk.close();
+          dataDisk = null;
+        }
+        if (rootfsDisk) {
+          rootfsDisk.close();
+          rootfsDisk = null;
         }
         if (k) {
           void k.stop().catch(() => {});

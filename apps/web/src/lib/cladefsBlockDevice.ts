@@ -1,6 +1,7 @@
 import {
   F_DISCARD,
   F_FLUSH,
+  F_RO,
   F_WRITE_ZEROES,
   decodeKwsparse,
   isZeroBlock,
@@ -219,8 +220,9 @@ export class CladefsBlockDevice implements BlockDevice {
   readonly size: number;
   readonly blockSize: number;
   readonly extentSize: number;
-  readonly flags = F_FLUSH | F_DISCARD | F_WRITE_ZEROES;
-  readonly persistent = true;
+  readonly flags: number;
+  readonly readOnly: boolean;
+  readonly persistent: boolean;
 
   private readonly transport: CladefsTransport;
   private readonly opfs: OpfsExtentCache | null;
@@ -253,11 +255,15 @@ export class CladefsBlockDevice implements BlockDevice {
     readonly transport: CladefsTransport;
     readonly opfs: OpfsExtentCache | null;
     readonly opened: CladefsOpenResponse;
+    readonly readOnly?: boolean;
     readonly onSyncState?: ((stats: CladefsSyncStats) => void) | undefined;
   }) {
     this.transport = input.transport;
     this.opfs = input.opfs;
     this.onSyncState = input.onSyncState;
+    this.readOnly = Boolean(input.readOnly);
+    this.flags = this.readOnly ? F_RO : F_FLUSH | F_DISCARD | F_WRITE_ZEROES;
+    this.persistent = !this.readOnly;
     this.cellId = input.opened.cell.cellId;
     this.leaseId = input.opened.leaseId;
     this.epoch = input.opened.epoch;
@@ -274,16 +280,85 @@ export class CladefsBlockDevice implements BlockDevice {
       }
     }
 
-    this.leaseTimer = setInterval(() => {
-      if (this.fenced) return;
-      void this.transport.renewLease(this.cellId, this.leaseId).then((res) => {
+    if (!this.readOnly) {
+      this.leaseTimer = setInterval(() => {
+        if (this.fenced) return;
+        void this.transport.renewLease(this.cellId, this.leaseId).then((res) => {
+          if (!res.ok) {
+            this.fenced = true;
+            this.lastError = "Cell lease fenced by another tab or device.";
+            this.emitState("fenced");
+          }
+        });
+      }, LEASE_RENEW_INTERVAL_MS);
+    }
+  }
+
+  /**
+   * Opens a shared read-only `cladefs` system rootfs cell (e.g. `dockyard-arm64-v1`)
+   * with OPFS extent caching and zero lease traffic.
+   */
+  static async openReadOnly(input: {
+    readonly origin: string;
+    readonly systemCellId: string;
+    readonly useOpfs?: boolean;
+  }): Promise<CladefsBlockDevice> {
+    const base = input.origin.replace(/\/+$/, "");
+    const [manifestRes, opfs] = await Promise.all([
+      fetch(`${base}/api/dockyard/cladefs/system/${encodeURIComponent(input.systemCellId)}`, {
+        credentials: "same-origin",
+      }),
+      input.useOpfs === false ? Promise.resolve(null) : tryOpenOpfsCache(),
+    ]);
+    if (!manifestRes.ok) {
+      const text = await manifestRes.text().catch(() => `HTTP ${manifestRes.status}`);
+      throw new Error(`Failed to open system cladefs cell (${manifestRes.status}): ${text}`);
+    }
+    const manifest = (await manifestRes.json()) as {
+      readonly cellId: string;
+      readonly diskSize: number;
+      readonly blockSize: number;
+      readonly extentSize: number;
+      readonly extents: Record<string, string>;
+      readonly version: number;
+    };
+    const roTransport: CladefsTransport = {
+      openCell: () => Promise.reject(new Error("Read-only system cell")),
+      renewLease: () => Promise.resolve({ ok: true }),
+      commitCell: () => Promise.reject(new Error("Read-only system cell")),
+      putExtent: () => Promise.reject(new Error("Read-only system cell")),
+      async getExtent(hash: string): Promise<Uint8Array> {
+        const res = await fetch(
+          `${base}/api/dockyard/cladefs/system-extents/${encodeURIComponent(hash)}`,
+          { credentials: "same-origin" },
+        );
         if (!res.ok) {
-          this.fenced = true;
-          this.lastError = "Cell lease fenced by another tab or device.";
-          this.emitState("fenced");
+          throw new Error(`system cladefs getExtent(${hash}) failed (${res.status})`);
         }
-      });
-    }, LEASE_RENEW_INTERVAL_MS);
+        return new Uint8Array(await res.arrayBuffer());
+      },
+    };
+    return new CladefsBlockDevice({
+      transport: roTransport,
+      opfs,
+      readOnly: true,
+      opened: {
+        cell: {
+          cellId: manifest.cellId,
+          parentCellId: null,
+          version: manifest.version,
+          epoch: 1,
+          diskSize: manifest.diskSize,
+          blockSize: manifest.blockSize,
+          extentSize: manifest.extentSize,
+          extents: manifest.extents,
+          leaseExpiresAt: Number.MAX_SAFE_INTEGER,
+        },
+        leaseId: "ro",
+        epoch: 1,
+        leaseExpiresAt: Number.MAX_SAFE_INTEGER,
+      },
+    });
   }
 
   static async open(input: {

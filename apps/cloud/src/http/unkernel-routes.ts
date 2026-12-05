@@ -1,4 +1,11 @@
-import { durablePiThreadStub, orgStub, workspaceHubStub, type AppEnv } from "../env.ts";
+import {
+  durablePiThreadStub,
+  orgStub,
+  sandboxVmStub,
+  threadComputeStub,
+  workspaceHubStub,
+  type AppEnv,
+} from "../env.ts";
 import { mintSandboxBrokerToken, resolveContainerBrokerOrigin } from "../lib/sandbox-broker.ts";
 import { hubIdForUserOrg } from "../lib/sandbox-ids.ts";
 import type { CloudSession } from "../lib/session.ts";
@@ -205,12 +212,12 @@ export async function handleUnkernelApiRoutes(
       headers.set("x-dockyard-thread-id", threadId);
       const hub = workspaceHubStub(env, hubIdForUserOrg(session.orgId, session.userId));
       const sandboxId = await hub.getThreadSandboxId(session.orgId, threadId).catch(() => null);
-      if (sandboxId && sandboxId.startsWith("dy7-pi-")) {
+      if (sandboxId) {
         const internalReq = new Request("https://sandbox.internal/_unkernel/wisp", {
           method: "GET",
           headers,
         });
-        return durablePiThreadStub(env, sandboxId).fetch(internalReq);
+        return threadComputeStub(env, sandboxId).fetch(internalReq);
       }
     }
     const hub = workspaceHubStub(env, hubIdForUserOrg(session.orgId, session.userId));
@@ -338,20 +345,37 @@ export async function handleUnkernelApiRoutes(
     }
     const threadId = decodeURIComponent(runnerWsMatch[1]);
     const hub = workspaceHubStub(env, hubIdForUserOrg(session.orgId, session.userId));
-    const sandboxId = await hub.getThreadSandboxId(session.orgId, threadId);
-    if (!sandboxId || !sandboxId.startsWith("dy7-pi-")) {
-      return json({ error: "Thread does not use a Durable Pi / Browser Unkernel sandbox." }, 409);
+    const [sandboxId, threadProject, environmentId] = await Promise.all([
+      hub.getThreadSandboxId(session.orgId, threadId),
+      hub.getThreadProjectMeta(threadId).catch(() => null),
+      hub.getEnvironmentId().catch(() => null),
+    ]);
+    if (!sandboxId) {
+      return json({ error: "Thread not found or not owned by caller." }, 404);
     }
     const headers = new Headers(request.headers);
     headers.set("x-dockyard-org-id", session.orgId);
     headers.set("x-dockyard-user-id", session.userId);
     headers.set("x-dockyard-thread-id", threadId);
     headers.set("x-dockyard-broker-origin", resolveContainerBrokerOrigin(url.origin));
+    if (environmentId) headers.set("x-dockyard-environment-id", environmentId);
+    if (threadProject?.repoFullName) {
+      headers.set("x-dockyard-repo-full-name", threadProject.repoFullName);
+    }
+    if (threadProject?.defaultBranch) {
+      headers.set("x-dockyard-default-branch", threadProject.defaultBranch);
+    }
+    if (threadProject?.workspaceDir) {
+      headers.set("x-dockyard-workspace-dir", threadProject.workspaceDir);
+    }
     const internalReq = new Request("https://sandbox.internal/_browser-sandbox/ws", {
       method: "GET",
       headers,
     });
-    return durablePiThreadStub(env, sandboxId).fetch(internalReq);
+    if (sandboxId.startsWith("dy7-pi-")) {
+      return durablePiThreadStub(env, sandboxId).fetch(internalReq);
+    }
+    return sandboxVmStub(env, sandboxId).fetch(internalReq);
   }
 
   return null;

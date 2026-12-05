@@ -7,6 +7,7 @@
     "build:web": "pnpm --dir ../.. --filter @t3tools/web build",
     "stage:server": "node scripts/stage-t3-server.mjs",
     "hotbed:setup": "node scripts/setup-hotbed-base.mjs",
+    "unkernel:publish-rootfs": "node scripts/publish-unkernel-rootfs.mjs",
     "dev": "pnpm run build:web && node scripts/stage-t3-server.mjs && cf dev",
     "build": "pnpm run build:web && node scripts/stage-t3-server.mjs && cf build",
     "deploy": "pnpm run build:web && node scripts/stage-t3-server.mjs && cf deploy",

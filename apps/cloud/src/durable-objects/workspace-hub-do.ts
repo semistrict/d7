@@ -2063,6 +2063,13 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
     threadId: string,
     modelSelection?: unknown,
   ): Promise<string> {
+    const resolved = await resolveOrgSandboxBackend(this.env, orgId).catch(() => null);
+    const effectiveBackend = resolved?.backend ?? resolveDefaultNewOrgBackendKind(this.env);
+    // Browser Unkernel runs full headless `t3 serve` (including native Pi, Claude, Codex, OpenCode,
+    // and Antigravity) inside `SandboxVmDO`, so all new threads use `vmIdForThread`.
+    if (effectiveBackend === "browser-unkernel") {
+      return vmIdForThread(orgId, userId, threadId);
+    }
     const selObj =
       modelSelection && typeof modelSelection === "object"
         ? (modelSelection as Record<string, unknown>)
@@ -2074,12 +2081,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
     if (selProvider === "pi" && this.env.DURABLE_PI_THREAD_DO) {
       return vmIdForDurablePiThread(orgId, userId, threadId);
     }
-    const resolved = await resolveOrgSandboxBackend(this.env, orgId).catch(() => null);
-    const effectiveBackend = resolved?.backend ?? resolveDefaultNewOrgBackendKind(this.env);
-    if (
-      (effectiveBackend === "durable-pi" || effectiveBackend === "browser-unkernel") &&
-      this.env.DURABLE_PI_THREAD_DO
-    ) {
+    if (effectiveBackend === "durable-pi" && this.env.DURABLE_PI_THREAD_DO) {
       return vmIdForDurablePiThread(orgId, userId, threadId);
     }
     return vmIdForThread(orgId, userId, threadId);
@@ -4240,9 +4242,9 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
   ): Promise<Record<string, unknown>> {
     const meta = this.readMeta();
     const orgBackend = await resolveOrgSandboxBackend(this.env, ctx.orgId).catch(() => null);
-    const configVersionKey = `${OPENCODE_CATALOG_VERSION}:pi-deepseek-v4.1-flash:${orgBackend?.backend ?? "vm"}`;
+    const configVersionKey = `${OPENCODE_CATALOG_VERSION}:fullstack-v3:${orgBackend?.backend ?? "vm"}`;
 
-    if (orgBackend?.backend === "durable-pi" || orgBackend?.backend === "browser-unkernel") {
+    if (orgBackend?.backend === "durable-pi") {
       if (
         !refreshProviders &&
         meta.cached_server_config_json &&
@@ -4323,10 +4325,58 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
             }
           } catch {}
         }
-        const piProvider = await buildDurablePiServerProvider({});
-        return mergeDurablePiProviderIntoServerConfig(cached, piProvider);
+        if (orgBackend?.backend !== "browser-unkernel") {
+          const piProvider = await buildDurablePiServerProvider({});
+          return mergeDurablePiProviderIntoServerConfig(cached, piProvider);
+        }
+        return cached;
       } catch {
         // fall through to re-fetch
+      }
+    }
+
+    if (orgBackend?.backend === "browser-unkernel") {
+      // Browser Unkernel boots inside the user's browser tab, so never spin up a headless
+      // Cloudflare probe container when no browser VM upstream is attached yet.
+      let liveSandboxId: string | null = null;
+      for (const [sid, conn] of this.upstreams) {
+        if (!isDurablePiSandboxId(sid) && !conn.closed && conn.ws.readyState === 1) {
+          liveSandboxId = sid;
+          break;
+        }
+      }
+      if (!liveSandboxId) {
+        if (meta.cached_server_config_json) {
+          try {
+            const cached = JSON.parse(meta.cached_server_config_json) as Record<string, unknown>;
+            const providers = Array.isArray(cached.providers) ? cached.providers : [];
+            if (providers.length > 1) {
+              if (meta.cached_settings_json) {
+                try {
+                  cached.settings = ensureDurablePiEnabledInSettingsRecord(
+                    JSON.parse(meta.cached_settings_json),
+                  );
+                } catch {}
+              }
+              if (meta.keybindings_json) {
+                try {
+                  const rawRules = JSON.parse(
+                    meta.keybindings_json,
+                  ) as ReadonlyArray<KeybindingRule>;
+                  if (Array.isArray(rawRules)) {
+                    cached.keybindings = mergeWithDefaultKeybindings(
+                      compileResolvedKeybindingsConfig(rawRules),
+                    );
+                  }
+                } catch {}
+              }
+              return cached;
+            }
+          } catch {
+            // fall through to fallback config
+          }
+        }
+        return await this.buildFallbackServerConfig(meta);
       }
     }
 
@@ -4396,16 +4446,39 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
               probePayload,
             ).catch(() => {});
           }
-          return (await this.callUpstreamRpcOnce(conn, WS_METHODS.serverGetConfig, {})) as Record<
-            string,
-            unknown
-          >;
+          let result = (await this.callUpstreamRpcOnce(
+            conn,
+            WS_METHODS.serverGetConfig,
+            {},
+          )) as Record<string, unknown>;
+          if (orgBackend?.backend === "browser-unkernel" && !refreshProviders) {
+            const providers = Array.isArray(result.providers)
+              ? (result.providers as ReadonlyArray<Record<string, unknown>>)
+              : [];
+            const hasAnyReady = providers.some((p) => p?.status === "ready");
+            if (!hasAnyReady) {
+              // Cold OPFS paging on first boot can cause parallel CLI health probes to time out;
+              // retry once now that the provider binaries are warm in OPFS.
+              await this.callUpstreamRpcOnce(conn, WS_METHODS.serverRefreshProviders, {
+                refreshModels: true,
+              }).catch(() => {});
+              result = (await this.callUpstreamRpcOnce(
+                conn,
+                WS_METHODS.serverGetConfig,
+                {},
+              )) as Record<string, unknown>;
+            }
+          }
+          return result;
         };
 
         let config: Record<string, unknown>;
         try {
           config = await runConfigProbe(upstream);
         } catch (err) {
+          if (orgBackend?.backend === "browser-unkernel") {
+            throw err;
+          }
           // Never wake a sleeping thread sandbox back up just because its upstream closed mid-probe.
           if (
             existingSandboxId &&
@@ -4451,14 +4524,24 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
             throw err;
           });
         }
-        const piProvider = await buildDurablePiServerProvider({});
-        config = mergeDurablePiProviderIntoServerConfig(config, piProvider);
-        this.ctx.storage.sql.exec(
-          `UPDATE hub_meta SET cached_server_config_json = ?, cached_server_config_version = ?, updated_at = ? WHERE id = 'primary'`,
-          JSON.stringify(config),
-          configVersionKey,
-          Date.now(),
-        );
+        if (orgBackend?.backend !== "browser-unkernel") {
+          const piProvider = await buildDurablePiServerProvider({});
+          config = mergeDurablePiProviderIntoServerConfig(config, piProvider);
+        }
+        const providers = Array.isArray(config.providers)
+          ? (config.providers as ReadonlyArray<Record<string, unknown>>)
+          : [];
+        const shouldPersistConfig =
+          orgBackend?.backend !== "browser-unkernel" ||
+          providers.some((p) => p?.status === "ready");
+        if (shouldPersistConfig) {
+          this.ctx.storage.sql.exec(
+            `UPDATE hub_meta SET cached_server_config_json = ?, cached_server_config_version = ?, updated_at = ? WHERE id = 'primary'`,
+            JSON.stringify(config),
+            configVersionKey,
+            Date.now(),
+          );
+        }
         this.broadcastConfigSnapshot(config);
         return config;
       })();
@@ -4798,6 +4881,23 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
       upstreamToClient: new Map(),
     };
     this.upstreams.set(sandboxId, conn);
+
+    if (!isDurablePiSandboxId(sandboxId)) {
+      const meta = this.readMeta();
+      const expectedVersion = `${OPENCODE_CATALOG_VERSION}:fullstack-v3:browser-unkernel`;
+      if (meta.cached_server_config_version !== expectedVersion) {
+        this.ctx.waitUntil(
+          resolveOrgSandboxBackend(this.env, ctx.orgId)
+            .then((orgBackend) => {
+              if (orgBackend?.backend === "browser-unkernel") {
+                return this.fetchAndCacheServerConfig(ctx, false);
+              }
+              return null;
+            })
+            .catch(() => {}),
+        );
+      }
+    }
 
     upstreamWs.addEventListener("message", (evt) => {
       if (typeof evt.data !== "string") return;

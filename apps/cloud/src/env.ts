@@ -65,6 +65,8 @@ export interface AppEnv {
   HOTBED_VM_MEM_MB?: string;
   /** Optional override for the T3 server entrypoint inside Hotbed VMs. */
   HOTBED_T3_BIN?: string;
+  /** Optional bearer token for publishing shared read-only unkernel cladefs system rootfs cells. */
+  DOCKYARD_PUBLISH_TOKEN?: string;
 
   SESSION_SECRET: string;
   CREDENTIAL_ENCRYPTION_KEY: string;

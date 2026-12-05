@@ -8,10 +8,12 @@ import type {
   UnkernelWorkerStage,
 } from "../workers/unkernelSandbox.worker";
 
+const DEFAULT_ROOTFS_CELL_ID = "dockyard-arm64-v1";
+
 function formatWorkerStageDetail(stage: UnkernelWorkerStage, info?: string): string {
   switch (stage) {
     case "loading-kernel":
-      return m(msg("Loading unkernel Wasm & cladefs disk…"));
+      return m(msg("Loading unkernel Wasm & cladefs disks…"));
     case "init-disk":
       return m(msg("Initializing ext4 cladefs disk…"));
     case "booting-linux":
@@ -22,6 +24,8 @@ function formatWorkerStageDetail(stage: UnkernelWorkerStage, info?: string): str
       return m(msg("Configuring git & zero-secret gh…"));
     case "cloning-repo":
       return m(msg("Cloning repository into cladefs…"));
+    case "starting-server":
+      return m(msg("Starting t3-server inside browser VM…"));
     case "ready":
       return m(msg("Browser unkernel + cladefs ready"));
     case "unsupported":
@@ -83,9 +87,9 @@ function setState(patch: Partial<BrowserUnkernelState>): void {
   notify();
 }
 
-function postToWorker(msg: UnkernelWorkerRequest): void {
+function postToWorker(payload: UnkernelWorkerRequest): void {
   // oxlint-disable-next-line unicorn/require-post-message-target-origin -- Worker.postMessage takes no targetOrigin
-  activeWorker?.postMessage(msg);
+  activeWorker?.postMessage(payload);
 }
 
 function sendWs(payload: unknown): void {
@@ -179,8 +183,8 @@ function randomRunnerId(): string {
 }
 
 /**
- * Attaches a dedicated browser-side `unkernel` + `cladefs` Web Worker to a Dockyard thread
- * over `/api/dockyard/threads/:threadId/browser-sandbox/ws`.
+ * Attaches a dedicated browser-side full-stack `unkernel` + `cladefs` Web Worker to a Dockyard
+ * thread over `/api/dockyard/threads/:threadId/browser-sandbox/ws`.
  */
 export function attachBrowserUnkernelToThread(
   threadId: string,
@@ -241,6 +245,7 @@ export function attachBrowserUnkernelToThread(
   let booted = false;
   let workerReady = false;
   let workerFailed = false;
+  let serverReady = false;
 
   const announceReady = () => {
     sendWs({
@@ -248,45 +253,42 @@ export function attachBrowserUnkernelToThread(
       runnerId: activeRunnerId,
       cellId: activeCellId ?? cellId,
       workspaceDir: activeWorkspaceDir,
-      capabilities: [
-        "bash",
-        "read",
-        "write",
-        "edit",
-        "ls",
-        "find",
-        "grep",
-        "gh",
-        "git",
-        "terminal",
-      ],
+      mode: "full-stack",
     });
   };
 
   worker.addEventListener("message", (evt: MessageEvent<UnkernelWorkerResponse>) => {
     if (activeWorker !== worker) return;
-    const msg = evt.data;
-    if (msg.type === "status") {
-      if (msg.cellId) activeCellId = msg.cellId;
-      if (msg.workspaceDir) activeWorkspaceDir = msg.workspaceDir;
+    const data = evt.data;
+    if (data.type === "status") {
+      if (data.cellId) activeCellId = data.cellId;
+      if (data.workspaceDir) activeWorkspaceDir = data.workspaceDir;
+      const effectiveStage: UnkernelWorkerStage =
+        data.phase === "ready" && serverReady ? "ready" : data.stage;
       setState({
-        phase: msg.phase,
-        stage: msg.stage,
-        detail: formatWorkerStageDetail(msg.stage, msg.info),
-        ...(msg.cellId ? { cellId: msg.cellId } : {}),
+        phase: data.phase === "ready" && !serverReady ? "booting" : data.phase,
+        stage: effectiveStage,
+        detail: formatWorkerStageDetail(effectiveStage, data.info),
+        ...(data.cellId ? { cellId: data.cellId } : {}),
       });
-      if (msg.phase === "ready") {
+      if (data.phase === "ready") {
         workerReady = true;
         announceReady();
       }
       return;
     }
-    if (msg.type === "sync") {
-      setState({ sync: msg.stats });
+    if (data.type === "sync") {
+      setState({ sync: data.stats });
       return;
     }
-    if (msg.type === "tool.result" || msg.type === "terminal.event") {
-      sendWs(msg);
+    if (
+      data.type === "rpc.result" ||
+      data.type === "ws.opened" ||
+      data.type === "ws.msg" ||
+      data.type === "ws.close" ||
+      data.type === "ws.error"
+    ) {
+      sendWs(data);
     }
   });
 
@@ -329,6 +331,10 @@ export function attachBrowserUnkernelToThread(
         }
         if (!booted && !workerFailed) {
           booted = true;
+          const rootfsCellId =
+            typeof frame.rootfsCellId === "string" && frame.rootfsCellId
+              ? frame.rootfsCellId
+              : DEFAULT_ROOTFS_CELL_ID;
           setState({
             phase: "booting",
             stage: "loading-kernel",
@@ -339,6 +345,7 @@ export function attachBrowserUnkernelToThread(
             origin: window.location.origin,
             threadId,
             cellId,
+            rootfsCellId,
             workspaceDir: activeWorkspaceDir,
             repoFullName: typeof frame.repoFullName === "string" ? frame.repoFullName : null,
             defaultBranch:
@@ -346,7 +353,6 @@ export function attachBrowserUnkernelToThread(
                 ? frame.defaultBranch
                 : "main",
             kernelUrl: `${window.location.origin}/_unkernel/kernel.wasm`,
-            distroUrl: `${window.location.origin}/_unkernel/distros/alpine.erofs`,
             wispUrl,
           });
         }
@@ -356,19 +362,95 @@ export function attachBrowserUnkernelToThread(
         sendWs({ type: "pong" });
         return;
       }
+      if (type === "flush") {
+        postToWorker({ type: "flush" });
+        return;
+      }
+      if (type === "daemon.stage") {
+        const stage = typeof frame.stage === "string" ? frame.stage : "";
+        if (stage === "starting-server") {
+          setState({
+            phase: "booting",
+            stage: "starting-server",
+            detail: formatWorkerStageDetail("starting-server"),
+          });
+        } else if (stage === "server-ready") {
+          serverReady = true;
+          postToWorker({ type: "server.ready" });
+          setState({
+            phase: "ready",
+            stage: "ready",
+            detail: formatWorkerStageDetail("ready"),
+          });
+        } else if (stage === "error") {
+          setState({
+            phase: "error",
+            stage: "boot-error",
+            detail:
+              typeof frame.error === "string" && frame.error
+                ? frame.error
+                : formatWorkerStageDetail("boot-error"),
+          });
+        }
+        return;
+      }
+      if (type === "rpc.call" && typeof frame.callId === "string") {
+        const method =
+          typeof frame.op === "string"
+            ? frame.op
+            : typeof frame.method === "string"
+              ? frame.method
+              : "";
+        if (method) {
+          const rawParams = frame.args ?? frame.params;
+          postToWorker({
+            type: "rpc.call",
+            callId: frame.callId,
+            method,
+            params:
+              rawParams && typeof rawParams === "object"
+                ? (rawParams as Record<string, unknown>)
+                : {},
+          });
+        }
+        return;
+      }
       if (
-        type === "tool.call" &&
-        typeof frame.callId === "string" &&
-        typeof frame.tool === "string"
+        type === "ws.open" &&
+        typeof frame.tunnelId === "string" &&
+        typeof frame.port === "number"
       ) {
         postToWorker({
-          type: "tool.call",
-          callId: frame.callId,
-          tool: frame.tool,
-          args:
-            frame.args && typeof frame.args === "object"
-              ? (frame.args as Record<string, unknown>)
+          type: "ws.open",
+          tunnelId: frame.tunnelId,
+          port: frame.port,
+          path: typeof frame.path === "string" ? frame.path : "/ws",
+          headers:
+            frame.headers && typeof frame.headers === "object"
+              ? (frame.headers as Record<string, string>)
               : {},
+        });
+        return;
+      }
+      if (
+        type === "ws.msg" &&
+        typeof frame.tunnelId === "string" &&
+        typeof frame.data === "string"
+      ) {
+        postToWorker({
+          type: "ws.msg",
+          tunnelId: frame.tunnelId,
+          kind: frame.kind === "bin" ? "bin" : "text",
+          data: frame.data,
+        });
+        return;
+      }
+      if (type === "ws.close" && typeof frame.tunnelId === "string") {
+        postToWorker({
+          type: "ws.close",
+          tunnelId: frame.tunnelId,
+          ...(typeof frame.code === "number" ? { code: frame.code } : {}),
+          ...(typeof frame.reason === "string" ? { reason: frame.reason } : {}),
         });
       }
     });
@@ -380,16 +462,17 @@ export function attachBrowserUnkernelToThread(
       if (evt.code === 1000 && evt.reason === "superseded") {
         return;
       }
-      if (!booted && currentState.phase === "connecting") {
+      // If the thread is still being registered (e.g. draft prewarm in flight), retry briefly
+      // before giving up; once booted, keep the Linux VM alive and quietly reconnect forever.
+      if (!booted && reconnectAttempt >= 8) {
         setState({
           phase: "idle",
           stage: null,
-          detail: m(msg("Thread does not use a Durable Pi / Browser Unkernel sandbox.")),
+          detail: m(msg("Thread does not use a Browser Unkernel sandbox.")),
         });
         return;
       }
-      // Keep the booted Linux VM alive and quietly reconnect the runner WebSocket.
-      const delayMs = Math.min(5_000, 500 * Math.pow(2, reconnectAttempt));
+      const delayMs = Math.min(5_000, 400 * Math.pow(2, reconnectAttempt));
       reconnectAttempt += 1;
       reconnectTimer = setTimeout(() => {
         reconnectTimer = null;

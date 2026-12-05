@@ -1,0 +1,83 @@
+# Full-stack Dockyard 7 linux/arm64 Debian rootfs for browser unkernel + cladefs.
+# Boots as a standard cladefs ext4 rootfs (LABEL=kwroot) under unkernel's initramfs,
+# running the real headless T3 Code server + native arm64 coding agent harnesses.
+FROM --platform=linux/arm64 node:24-trixie-slim
+
+USER root
+ENV DEBIAN_FRONTEND=noninteractive
+
+# Core developer tools, git, ripgrep, sqlite3, tmux, util-linux (setsid), and build tools for native node modules
+RUN apt-get update \
+  && apt-get install -y --no-install-recommends \
+    bash ca-certificates curl git jq procps ripgrep sqlite3 tmux util-linux \
+    iproute2 openssh-client python3 make g++ \
+  && apt-get clean \
+  && rm -rf /var/lib/apt/lists/* /usr/share/doc/* /usr/share/man/*
+
+# Install native arm64 coding agent harnesses (with required postinstall scripts enabled)
+RUN npm install -g --no-audit --no-fund \
+    --allow-scripts=@anthropic-ai/claude-code \
+    @anthropic-ai/claude-code \
+  && npm install -g --no-audit --no-fund \
+    --allow-scripts=@openai/codex \
+    @openai/codex \
+  && npm install -g --no-audit --no-fund \
+    --allow-scripts=opencode-ai \
+    opencode-ai \
+  && npm install -g --no-audit --no-fund \
+    @mariozechner/pi-coding-agent \
+  && claude --version \
+  && codex --version \
+  && opencode --version \
+  && pi --version \
+  && rm -rf /root/.npm /tmp/*
+
+# Install official Google Antigravity CLI (linux_arm64)
+RUN URL="$(curl -fsSL "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/linux_arm64.json" | jq -r '.url')" \
+  && curl -fsSL "$URL" | tar -xz -C /usr/local/bin \
+  && chmod +x /usr/local/bin/antigravity \
+  && ln -sf /usr/local/bin/antigravity /usr/local/bin/agy \
+  && rm -rf /tmp/*
+
+# Install headless T3 Code server runtime externals (node-pty + fff-node prebuilds for linux-arm64)
+WORKDIR /opt/t3-server
+COPY .t3-server-stage/package.json /opt/t3-server/package.json
+RUN printf 'allow-scripts=node-pty\n' > /opt/t3-server/.npmrc \
+  && npm install --omit=dev --no-audit --no-fund \
+  && node -e "import('node-pty').then(() => console.log('node-pty ok')); import('@ff-labs/fff-node').then(() => console.log('fff-node ok'));" \
+  && rm -rf /root/.npm /tmp/*
+
+# Copy bundled headless T3 Code server (apps/server/dist/*.mjs) and pre-warm V8 compile cache
+COPY .t3-server-stage/dist /opt/t3-server/dist
+RUN chmod +x /opt/t3-server/dist/bin.mjs \
+  && ln -sf /opt/t3-server/dist/bin.mjs /usr/local/bin/t3 \
+  && mkdir -p /opt/t3-server/.compile-cache /tmp/t3-warmup \
+  && NODE_COMPILE_CACHE=/opt/t3-server/.compile-cache node /opt/t3-server/dist/bin.mjs --version \
+  && NODE_COMPILE_CACHE=/opt/t3-server/.compile-cache node /opt/t3-server/dist/bin.mjs serve \
+       --base-dir /tmp/t3-warmup --host 127.0.0.1 --port 3779 >/tmp/t3-warmup.log 2>&1 & \
+     WARM_PID=$!; \
+     for _ in $(seq 1 60); do \
+       if curl -fsS http://127.0.0.1:3779/.well-known/t3/environment >/dev/null 2>&1; then break; fi; \
+       sleep 0.25; \
+     done; \
+     kill -TERM "$WARM_PID" 2>/dev/null || true; \
+     wait "$WARM_PID" 2>/dev/null || true; \
+     rm -rf /tmp/t3-warmup /tmp/t3-warmup.log \
+  && ls -la /opt/t3-server/.compile-cache
+
+# Zero-disk-secret git credential helper & gh CLI shim
+COPY sandbox-bridge/git-credential-dockyard.sh /usr/local/bin/git-credential-dockyard
+COPY sandbox-bridge/gh-shim.mjs /usr/local/bin/gh
+RUN chmod +x /usr/local/bin/git-credential-dockyard /usr/local/bin/gh \
+  && printf '[credential]\n\thelper =\n[credential "https://github.com"]\n\thelper = /usr/local/bin/git-credential-dockyard\n\tuseHttpPath = true\n[safe]\n\tdirectory = *\n' > /etc/gitconfig
+
+# unkernel Debian PID 1 init (kw-init -> kwbox tty serve + DHCP net, no systemd)
+COPY unkernel-rootfs/ /
+RUN chmod +x /usr/local/sbin/kw-init /usr/local/sbin/halt /usr/local/sbin/poweroff /usr/local/sbin/reboot /usr/sbin/runlevel \
+  && ln -sf /usr/local/sbin/kw-init /usr/sbin/init \
+  && mkdir -p /usr/lib /workspace /var/lib/dockyard/t3 /var/lib/dockyard/state /data \
+  && printf 'dockyard\n' > /usr/lib/kw-distro \
+  && printf 'dockyard-arm64-v1\n' > /usr/lib/kw-image
+
+WORKDIR /workspace
+CMD ["/bin/bash"]

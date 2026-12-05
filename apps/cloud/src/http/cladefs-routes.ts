@@ -1,9 +1,13 @@
 import { orgStub, type AppEnv } from "../env.ts";
 import {
   CLADEFS_MAX_EXTENT_UPLOAD_BYTES,
+  CLADEFS_SYSTEM_MAX_EXTENT_UPLOAD_BYTES,
   cladefsExtentR2Key,
+  cladefsSystemCellR2Key,
+  cladefsSystemExtentR2Key,
   isValidCladefsCellId,
   isValidCladefsHash,
+  type CladefsSystemCellManifest,
 } from "../lib/cladefs.ts";
 import type { CloudSession } from "../lib/session.ts";
 
@@ -46,8 +50,34 @@ async function gzipBytes(raw: Uint8Array): Promise<Uint8Array> {
   return new Uint8Array(outBuf);
 }
 
+function constantTimeEqual(a: string, b: string): boolean {
+  if (!a || !b || a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) {
+    diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  }
+  return diff === 0;
+}
+
+function hasSystemPublishAuth(
+  request: Request,
+  env: AppEnv,
+  session: CloudSession | null,
+): boolean {
+  if (session?.isAdmin) return true;
+  const auth = request.headers.get("Authorization") ?? "";
+  if (!auth.startsWith("Bearer ")) return false;
+  const provided = auth.slice(7).trim();
+  const candidates = [
+    env.DOCKYARD_PUBLISH_TOKEN?.trim() ?? "",
+    env.HOTBED_TOKEN?.trim() ?? "",
+    env.SESSION_SECRET?.trim() ?? "",
+  ].filter(Boolean);
+  return candidates.some((expected) => constantTimeEqual(provided, expected));
+}
+
 /**
- * Org-scoped cladefs extent CAS & lease-fenced cell manifest API (`/api/dockyard/cladefs/*`).
+ * Org-scoped cladefs extent CAS, lease-fenced cell manifests, and shared read-only system rootfs cells.
  */
 export async function handleCladefsRoutes(
   request: Request,
@@ -57,10 +87,151 @@ export async function handleCladefsRoutes(
   const url = new URL(request.url);
   const { pathname } = url;
   if (!pathname.startsWith("/api/dockyard/cladefs/")) return null;
+  const method = request.method.toUpperCase();
+
+  // Shared read-only system rootfs extents (`GET/HEAD/PUT /api/dockyard/cladefs/system-extents/:hash`)
+  const sysExtentMatch = /^\/api\/dockyard\/cladefs\/system-extents\/([a-f0-9]{64})$/.exec(
+    pathname,
+  );
+  if (sysExtentMatch?.[1]) {
+    const hash = sysExtentMatch[1];
+    if (!isValidCladefsHash(hash)) {
+      return json({ error: "Invalid extent hash" }, 400);
+    }
+    const r2Key = cladefsSystemExtentR2Key(hash);
+    if (method === "HEAD") {
+      if (!session && !hasSystemPublishAuth(request, env, session)) {
+        return json({ error: "Authentication required" }, 401);
+      }
+      const head = await env.BACKUPS.head(r2Key);
+      if (!head) return new Response(null, { status: 404 });
+      return new Response(null, {
+        status: 200,
+        headers: {
+          "Content-Length": String(head.size),
+          "Cache-Control": "public, max-age=31536000, immutable",
+          "Cross-Origin-Resource-Policy": "same-origin",
+        },
+      });
+    }
+    if (method === "GET") {
+      if (!session && !hasSystemPublishAuth(request, env, session)) {
+        return json({ error: "Authentication required" }, 401);
+      }
+      const obj = await env.BACKUPS.get(r2Key);
+      if (!obj) return json({ error: "System extent not found" }, 404);
+      return new Response(obj.body, {
+        status: 200,
+        headers: {
+          "Content-Type": "application/octet-stream",
+          "X-Cladefs-Encoding": "gzip",
+          "Cache-Control": "public, max-age=31536000, immutable",
+          "Cross-Origin-Resource-Policy": "same-origin",
+        },
+      });
+    }
+    if (method === "PUT") {
+      if (!hasSystemPublishAuth(request, env, session)) {
+        return json({ error: "Admin or publish token required" }, 403);
+      }
+      const existing = await env.BACKUPS.head(r2Key);
+      if (existing) {
+        return json({ hash, deduplicated: true, size: existing.size }, 200);
+      }
+      const buf = new Uint8Array(await request.arrayBuffer());
+      if (buf.byteLength === 0 || buf.byteLength > CLADEFS_SYSTEM_MAX_EXTENT_UPLOAD_BYTES) {
+        return json(
+          {
+            error: `System extent payload must be between 1 and ${CLADEFS_SYSTEM_MAX_EXTENT_UPLOAD_BYTES} bytes`,
+          },
+          400,
+        );
+      }
+      let rawBytes: Uint8Array;
+      try {
+        rawBytes = await gunzipBytes(buf);
+      } catch {
+        return json({ error: "Malformed gzip extent payload" }, 400);
+      }
+      const actualHash = await sha256Hex(rawBytes);
+      if (actualHash !== hash) {
+        return json(
+          { error: `Extent SHA-256 mismatch (expected ${hash}, got ${actualHash})` },
+          400,
+        );
+      }
+      await env.BACKUPS.put(r2Key, buf, {
+        httpMetadata: { contentType: "application/octet-stream" },
+        customMetadata: {
+          scope: "system",
+          rawBytes: String(rawBytes.byteLength),
+          encoding: "gzip",
+        },
+      });
+      return json({ hash, deduplicated: false, size: buf.byteLength }, 201);
+    }
+    return json({ error: "Method Not Allowed" }, 405);
+  }
+
+  // Shared read-only system rootfs manifests (`GET/PUT /api/dockyard/cladefs/system/:cellId`)
+  const sysCellMatch = /^\/api\/dockyard\/cladefs\/system\/([^/]+)$/.exec(pathname);
+  if (sysCellMatch?.[1]) {
+    const cellId = decodeURIComponent(sysCellMatch[1]);
+    if (!isValidCladefsCellId(cellId)) {
+      return json({ error: "Invalid cellId" }, 400);
+    }
+    const r2Key = cladefsSystemCellR2Key(cellId);
+    if (method === "GET") {
+      if (!session && !hasSystemPublishAuth(request, env, session)) {
+        return json({ error: "Authentication required" }, 401);
+      }
+      const obj = await env.BACKUPS.get(r2Key);
+      if (!obj) return json({ error: "System rootfs cell not found" }, 404);
+      return new Response(obj.body, {
+        status: 200,
+        headers: {
+          "Content-Type": "application/json; charset=utf-8",
+          "Cache-Control": "private, max-age=300",
+          "Cross-Origin-Resource-Policy": "same-origin",
+        },
+      });
+    }
+    if (method === "PUT") {
+      if (!hasSystemPublishAuth(request, env, session)) {
+        return json({ error: "Admin or publish token required" }, 403);
+      }
+      const manifest = (await request.json().catch(() => null)) as CladefsSystemCellManifest | null;
+      if (
+        !manifest ||
+        manifest.cellId !== cellId ||
+        !Number.isInteger(manifest.diskSize) ||
+        !Number.isInteger(manifest.blockSize) ||
+        !Number.isInteger(manifest.extentSize) ||
+        !manifest.extents ||
+        typeof manifest.extents !== "object"
+      ) {
+        return json({ error: "Invalid system rootfs manifest" }, 400);
+      }
+      await env.BACKUPS.put(r2Key, JSON.stringify(manifest), {
+        httpMetadata: { contentType: "application/json; charset=utf-8" },
+      });
+      return json(
+        {
+          ok: true,
+          cellId,
+          extentCount: Object.keys(manifest.extents).length,
+          diskSize: manifest.diskSize,
+          extentSize: manifest.extentSize,
+        },
+        200,
+      );
+    }
+    return json({ error: "Method Not Allowed" }, 405);
+  }
+
   if (!session) {
     return json({ error: "Authentication required" }, 401);
   }
-  const method = request.method.toUpperCase();
 
   // Extent CAS: HEAD / GET / PUT /api/dockyard/cladefs/extents/:hash
   const extentMatch = /^\/api\/dockyard\/cladefs\/extents\/([a-f0-9]{64})$/.exec(pathname);

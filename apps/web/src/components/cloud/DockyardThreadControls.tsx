@@ -13,6 +13,7 @@ import {
   forkDockyardThread,
   getDockyardThreadSharing,
   hasDockyardOrgPermission,
+  prewarmDockyardDraftThread,
   updateDockyardThreadSharing,
   type DockyardThreadSharing,
 } from "~/lib/dockyardApi";
@@ -26,17 +27,25 @@ import { useDockyardContext } from "./DockyardOrgSwitcher";
 export function DockyardThreadControls({
   environmentId,
   threadId,
+  isServerThread = true,
+  projectId = null,
 }: {
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;
+  readonly isServerThread?: boolean;
+  readonly projectId?: string | null;
 }) {
   const context = useDockyardContext();
   const gt = useGT();
   const navigate = useNavigate();
   const [sharing, setSharing] = useState<DockyardThreadSharing | null>(null);
   const [busy, setBusy] = useState(false);
+  const effectiveSharing = isServerThread ? sharing : null;
   const browserVm = useBrowserUnkernelState(threadId);
-  const isOwner = Boolean(context && sharing && sharing.ownerUserId === context.user.userId);
+  const isOwner = Boolean(
+    context &&
+    (!isServerThread || (effectiveSharing && effectiveSharing.ownerUserId === context.user.userId)),
+  );
   const wantsBrowserUnkernel = Boolean(
     context && isOwner && context.sandbox?.backend === "browser-unkernel",
   );
@@ -45,7 +54,7 @@ export function DockyardThreadControls({
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- loads Dockyard thread sharing metadata from the cloud API when the active thread changes
   useEffect(() => {
-    if (!activeOrgId) return;
+    if (!activeOrgId || !isServerThread) return;
     let cancelled = false;
     void getDockyardThreadSharing(threadId).then((result) => {
       if (cancelled) return;
@@ -56,26 +65,40 @@ export function DockyardThreadControls({
     return () => {
       cancelled = true;
     };
-  }, [activeOrgId, threadId]);
+  }, [activeOrgId, isServerThread, threadId]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- synchronizes browser-side unkernel Web Worker lifecycle with the active Dockyard thread
   useEffect(() => {
     if (!wantsBrowserUnkernel) return;
-    attachBrowserUnkernelToThread(threadId);
+    let cancelled = false;
+    if (!isServerThread && projectId) {
+      // Register the draft thread before opening the runner WebSocket so the browser VM starts
+      // booting `unkernel` + `t3-server` while the user composes their first prompt.
+      void prewarmDockyardDraftThread({ threadId, projectId }).finally(() => {
+        if (!cancelled) {
+          attachBrowserUnkernelToThread(threadId);
+        }
+      });
+    } else {
+      attachBrowserUnkernelToThread(threadId);
+    }
     return () => {
+      cancelled = true;
       scheduleDetachBrowserUnkernel(threadId);
     };
-  }, [threadId, wantsBrowserUnkernel]);
+  }, [isServerThread, projectId, threadId, wantsBrowserUnkernel]);
 
-  if (!context || !sharing) return null;
+  if (!context) return null;
+  if (!isServerThread && !wantsBrowserUnkernel) return null;
+  if (isServerThread && !effectiveSharing) return null;
 
   const canShareThread = hasDockyardOrgPermission(context.activeOrg, "threads:share");
-  const ownerLabel = sharing.ownerGithubLogin
-    ? `@${sharing.ownerGithubLogin}`
-    : sharing.ownerUserId.slice(0, 14);
+  const ownerLabel = effectiveSharing?.ownerGithubLogin
+    ? `@${effectiveSharing.ownerGithubLogin}`
+    : (effectiveSharing?.ownerUserId.slice(0, 14) ?? "");
 
   const handleSetVisibility = async (visibility: "private" | "org") => {
-    if (busy || sharing.visibility === visibility) return;
+    if (busy || !effectiveSharing || effectiveSharing.visibility === visibility) return;
     setBusy(true);
     const result = await updateDockyardThreadSharing(threadId, visibility);
     setBusy(false);
@@ -176,7 +199,9 @@ export function DockyardThreadControls({
           : browserVm.phase === "booting" || browserVm.phase === "connecting"
             ? browserVm.stage === "cloning-repo"
               ? gt`Syncing repo…`
-              : gt`Booting VM…`
+              : browserVm.stage === "starting-server"
+                ? gt`Starting t3-server…`
+                : gt`Booting VM…`
             : browserVm.phase === "unsupported"
               ? gt`VM unsupported`
               : browserVm.phase === "error"
@@ -185,7 +210,7 @@ export function DockyardThreadControls({
       </Button>
     ) : null;
 
-  if (!canShareThread) {
+  if (!isServerThread || !effectiveSharing || !canShareThread) {
     return browserVmBadge ? (
       <div className="flex shrink-0 items-center gap-1.5">{browserVmBadge}</div>
     ) : null;
@@ -200,8 +225,14 @@ export function DockyardThreadControls({
             <Button size="xs" variant="outline" disabled={busy} aria-label={gt`Share thread`} />
           }
         >
-          {busy ? <Spinner /> : sharing.visibility === "org" ? <GlobeIcon /> : <Share2Icon />}
-          {sharing.visibility === "org" ? gt`Shared` : gt`Share`}
+          {busy ? (
+            <Spinner />
+          ) : effectiveSharing.visibility === "org" ? (
+            <GlobeIcon />
+          ) : (
+            <Share2Icon />
+          )}
+          {effectiveSharing.visibility === "org" ? gt`Shared` : gt`Share`}
         </MenuTrigger>
         <MenuPopup align="end">
           <MenuItem onClick={() => void handleSetVisibility("private")}>
@@ -209,14 +240,14 @@ export function DockyardThreadControls({
             <span className="flex-1">
               <T>Private</T>
             </span>
-            {sharing.visibility === "private" ? <CheckIcon /> : null}
+            {effectiveSharing.visibility === "private" ? <CheckIcon /> : null}
           </MenuItem>
           <MenuItem onClick={() => void handleSetVisibility("org")}>
             <GlobeIcon />
             <span className="flex-1">
               <T>Share with org (read-only)</T>
             </span>
-            {sharing.visibility === "org" ? <CheckIcon /> : null}
+            {effectiveSharing.visibility === "org" ? <CheckIcon /> : null}
           </MenuItem>
         </MenuPopup>
       </Menu>
