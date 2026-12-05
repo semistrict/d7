@@ -264,6 +264,7 @@ import { useWorktreeRepositoryChoices } from "../hooks/useWorktreeRepositoryChoi
 import { useRememberedWorktreeRepositories } from "../worktreeRepositoryChoiceStore";
 import { useOpenPanelPullRequestUrl } from "../hooks/useOpenPanelPullRequestUrl";
 import { useDockyardDraftPrewarm } from "./cloud/useDockyardDraftPrewarm";
+import { useDockyardContext } from "./cloud/DockyardOrgSwitcher";
 import { DockyardRuntimePicker } from "./cloud/DockyardRuntimePicker";
 import { useDockyardSandboxBanner } from "./cloud/useDockyardSandboxBanner";
 import { isPreviewFocused } from "../lib/previewFocus";
@@ -2556,12 +2557,17 @@ export default function ChatView(props: ChatViewProps) {
       ? (pendingServerThreadStartFromOriginByThreadId[activeThread?.id ?? ""] ??
         activeProjectSettings.settings.newWorktreesStartFromOrigin)
       : false;
+  const isDockyardMode = useDockyardContext() !== null;
   const worktreeRepositoryChoices = useWorktreeRepositoryChoices(activeProject);
-  const workspaceModesOffered = offersWorkspaceModes({
-    isScratchProject: activeProjectIsScratch,
-    isGitRepo,
-    tracksGitRepositories: worktreeRepositoryChoices.tracksGitRepositories,
-  });
+  // Every Dockyard thread already has its own isolated VM/disk, so the local-vs-worktree
+  // ("Current checkout") selector is redundant in Dockyard mode.
+  const workspaceModesOffered =
+    !isDockyardMode &&
+    offersWorkspaceModes({
+      isScratchProject: activeProjectIsScratch,
+      isGitRepo,
+      tracksGitRepositories: worktreeRepositoryChoices.tracksGitRepositories,
+    });
   const rememberedWorktreeRepositories = useRememberedWorktreeRepositories(activeProject ?? null);
   const sendEnvMode = resolveSendEnvMode({
     requestedEnvMode: envMode,
