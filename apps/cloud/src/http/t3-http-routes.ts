@@ -195,7 +195,7 @@ function isHeadlessT3Route(pathname: string): boolean {
     if (pathname.startsWith("/api/dockyard/")) return false;
     if (
       pathname === "/api/auth/login" ||
-      pathname === "/api/auth/callback" ||
+      pathname === "/api/auth/landing" ||
       pathname === "/api/auth/onboarding" ||
       pathname === "/api/auth/logout" ||
       pathname === "/api/auth/dev-login"

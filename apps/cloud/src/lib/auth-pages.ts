@@ -272,9 +272,12 @@ export function renderOrgOnboardingPage(params: {
   readonly userLabel: string;
   readonly suggestedSlug: string;
   readonly baseDomain: string;
+  /** `returnTo` / `org` query string carried by the form and the recheck link. */
+  readonly query: string;
   readonly error?: string | null;
   readonly status?: number;
 }): Response {
+  const queryEsc = escapeHtml(params.query);
   const userLabelEsc = escapeHtml(params.userLabel);
   const suggestedSlugEsc = escapeHtml(params.suggestedSlug);
   const baseDomainEsc = escapeHtml(params.baseDomain);
@@ -294,7 +297,7 @@ export function renderOrgOnboardingPage(params: {
     <h1>Create your organization</h1>
     <p>Signed in via Bouncer as <strong>${userLabelEsc}</strong>. Pick a lowercase organization name for your Dockyard 7 workspace.</p>
     ${params.error ? `<div class="error">${escapeHtml(params.error)}</div>` : ""}
-    <form method="POST" action="/api/auth/onboarding">
+    <form method="POST" action="/api/auth/onboarding?${queryEsc}">
       <label class="field-label" for="org-slug">Organization name</label>
       <input
         id="org-slug"
@@ -323,7 +326,7 @@ export function renderOrgOnboardingPage(params: {
       </label>
       <button class="btn" type="submit">Create &amp; continue</button>
     </form>
-    <a class="btn btn-secondary" href="/api/auth/onboarding?recheck=1">Already accepted an invite? Continue</a>
+    <a class="btn btn-secondary" href="/api/auth/onboarding?recheck=1&amp;${queryEsc}">Already accepted an invite? Continue</a>
     <a class="btn btn-secondary" href="/api/auth/logout">Sign out</a>
   </div>
 </body>

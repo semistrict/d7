@@ -3,12 +3,10 @@ import {
   orgRegistryStub,
   orgStub,
   threadComputeStub,
-  userProfileStub,
   workspaceHubStub,
   type AppEnv,
   type OrgSandboxBackendKind,
 } from "../env.ts";
-import { syncBouncerOrgsForUser } from "./auth-routes.ts";
 import {
   BouncerError,
   type BouncerOrgInvitation,
@@ -22,7 +20,14 @@ import {
   formatPairwiseUserLabel,
   hasDockyardPermission,
   isDockyardOrgAdmin,
+  resolveBouncerOrigin,
 } from "../lib/bouncer-config.ts";
+import {
+  enterBouncerOrg,
+  membershipRoles,
+  syncBouncerOrgs,
+  type ActiveBouncerOrg,
+} from "../lib/bouncer-orgs.ts";
 import { listGitHubUserRepos, normalizeRepoFullName } from "../lib/github.ts";
 import { syncHotbedProjectsForOrg, syncSingleRepoToHotbed } from "../lib/hotbed-project-sync.ts";
 import { getOrgPublicSandboxConfig, resolveOrgSandboxBackend } from "../lib/org-sandbox-config.ts";
@@ -46,13 +51,7 @@ import {
   primeOrgSlugCache,
   validateOrgDnsName,
 } from "../lib/org-host.ts";
-import {
-  clearSessionCookies,
-  isSecureRequest,
-  sealOnboardingCookie,
-  sealSessionCookie,
-  type CloudSession,
-} from "../lib/session.ts";
+import { clearSessionCookies, isSecureRequest, type CloudSession } from "../lib/session.ts";
 
 function json(data: unknown, status = 200, headers?: HeadersInit): Response {
   const h = new Headers(headers);
@@ -94,57 +93,32 @@ function bouncerErrorResponse(err: unknown, fallback: string): Response {
   return json({ error: err instanceof Error ? err.message : fallback }, 500);
 }
 
-async function requireBouncerAccess(
+/** Management calls act for the signed-in Bouncer user with the app token. */
+function requireBouncerAccess(
   env: AppEnv,
   session: CloudSession,
-  options?: { readonly organizationId?: string; readonly forceRefresh?: boolean },
-): Promise<
+  url: URL,
+):
   | {
       readonly ok: true;
-      readonly origin: string;
-      readonly user: {
-        readonly sub: string;
-        readonly role: string;
-        readonly roles: ReadonlyArray<string>;
-        readonly permissions: ReadonlyArray<string>;
-        readonly isAdmin: boolean;
-        readonly orgId?: string;
-        readonly orgName?: string;
-      };
       readonly bouncer: ReturnType<typeof createDockyardBouncerClient>;
+      readonly actor: { readonly actSub: string };
     }
-  | { readonly ok: false; readonly response: Response }
-> {
-  try {
-    const fresh = await userProfileStub(env, session.userId).getFreshBouncerSession({
-      sessionId: session.sessionId,
-      ...(options?.organizationId ? { organizationId: options.organizationId } : {}),
-      ...(options?.forceRefresh ? { forceRefresh: true } : {}),
-    });
-    if (!fresh) {
-      return {
-        ok: false,
-        response: json(
-          {
-            error: "Your Bouncer session has expired. Please sign in again.",
-            code: "session_expired",
-          },
-          401,
-        ),
-      };
-    }
-    return {
-      ok: true,
-      origin: fresh.origin,
-      user: fresh.user,
-      bouncer: createDockyardBouncerClient({ origin: fresh.origin, env }),
-    };
-  } catch (err) {
+  | { readonly ok: false; readonly response: Response } {
+  if (session.authProvider !== "bouncer") {
     return {
       ok: false,
-      response: bouncerErrorResponse(err, "Bouncer authentication failed"),
+      response: json(
+        { error: "This session is not signed in with Bouncer.", code: "bouncer_required" },
+        400,
+      ),
     };
   }
+  return {
+    ok: true,
+    bouncer: createDockyardBouncerClient(url, env),
+    actor: { actSub: session.userId },
+  };
 }
 
 /**
@@ -167,6 +141,48 @@ export async function handleDockyardRoutes(
   const method = request.method.toUpperCase();
   const secure = isSecureRequest(request);
   const hostInfo = parseRequestOrgHost(url, env);
+
+  /** Re-seals this browser's Dockyard session in `target` and tells the client where it now lives. */
+  const enterOrgResponse = async (
+    target: ActiveBouncerOrg,
+    status: number,
+    extra: Record<string, unknown> = {},
+  ): Promise<Response> => {
+    if (!session) throw new Error("enterOrgResponse needs a session");
+    const { cookie, session: entered } = await enterBouncerOrg({
+      env,
+      userId: session.userId,
+      sessionId: session.sessionId,
+      target,
+      secure,
+      cookieDomain: hostInfo.cookieDomain,
+    });
+    const redirectUrl = hostInfo.cookieDomain ? buildOrgOrigin(url, env, target.org.slug) : null;
+    return json(
+      {
+        ...extra,
+        org: {
+          orgId: entered.orgId,
+          slug: entered.orgSlug,
+          name: entered.orgName,
+          role: entered.role,
+          roles: entered.roles,
+          permissions: entered.permissions,
+          isAdmin: entered.isAdmin,
+        },
+        ...(redirectUrl ? { redirectUrl } : {}),
+      },
+      status,
+      { "Set-Cookie": cookie },
+    );
+  };
+  const clearSessionCookieHeaders = (): Headers => {
+    const headers = new Headers();
+    for (const c of clearSessionCookies(secure, hostInfo.cookieDomain)) {
+      headers.append("Set-Cookie", c);
+    }
+    return headers;
+  };
 
   if (pathname === "/api/dockyard/context" && method === "GET") {
     await syncHotbedProjectsForOrg(env, session.orgId, { orgSlug: session.orgSlug });
@@ -219,63 +235,37 @@ export async function handleDockyardRoutes(
     let activeDomains: ReadonlyArray<string> = [];
     let activeAutoJoinDomains = false;
 
-    const freshBouncer =
-      session.authProvider !== "dev"
-        ? await userProfileStub(env, session.userId)
-            .getFreshBouncerSession({ sessionId: session.sessionId })
-            .catch(() => null)
-        : null;
+    if (session.authProvider === "bouncer") {
+      const bouncer = createDockyardBouncerClient(url, env);
+      const actor = { actSub: session.userId };
+      const { active } = await syncBouncerOrgs({ env, bouncer, userId: session.userId }).catch(
+        () => ({ active: [] }),
+      );
 
-    if (freshBouncer) {
-      const bouncer = createDockyardBouncerClient({ origin: freshBouncer.origin, env });
-      const bouncerOrgs = await bouncer.listOrgs({ actSub: freshBouncer.user.sub }).catch(() => []);
-      const mappedById = await syncBouncerOrgsForUser({
-        env,
-        userId: session.userId,
-        displayName,
-        githubLogin,
-        avatarUrl: session.avatarUrl,
-        entries: bouncerOrgs,
+      orgsList = active.map(({ entry, org }) => {
+        const roles = membershipRoles(entry);
+        if (org.orgId === session.orgId) {
+          activeDomains = entry.organization.domains;
+          activeAutoJoinDomains = entry.organization.auto_join_domains;
+        }
+        return {
+          orgId: org.orgId,
+          slug: org.slug,
+          name: entry.organization.name,
+          isPersonal: Boolean(entry.organization.metadata?.personal),
+          ...roles,
+          isAdmin: isDockyardOrgAdmin(roles),
+          domains: entry.organization.domains,
+          autoJoinDomains: entry.organization.auto_join_domains,
+        };
       });
-
-      orgsList = bouncerOrgs
-        .filter((entry) => entry.membership.status === "active")
-        .map((entry) => {
-          const mapped = mappedById.get(entry.organization.id);
-          const roleSlugs = entry.membership.roles.map((r) => r.slug);
-          const perms = entry.membership.permissions ?? [];
-          const primaryRole = entry.membership.role.slug;
-          if (entry.organization.id === session.orgId) {
-            activeDomains = entry.organization.domains;
-            activeAutoJoinDomains = entry.organization.auto_join_domains;
-          }
-          return {
-            orgId: entry.organization.id,
-            slug: mapped?.slug ?? entry.organization.slug,
-            name: entry.organization.name,
-            isPersonal: Boolean(entry.organization.metadata?.personal),
-            role: primaryRole,
-            roles: roleSlugs.length > 0 ? roleSlugs : [primaryRole],
-            permissions: perms,
-            isAdmin:
-              primaryRole === "admin" ||
-              roleSlugs.includes("admin") ||
-              perms.includes("org:manage"),
-            domains: entry.organization.domains,
-            autoJoinDomains: entry.organization.auto_join_domains,
-          };
-        });
 
       const canManageMembers = hasDockyardPermission(session, "org:members:manage");
       const [fetchedMembers, fetchedRoles, fetchedInvitations] = await Promise.all([
-        bouncer.listOrgMembers(session.orgId, { actSub: freshBouncer.user.sub }).catch(() => []),
-        bouncer
-          .listOrgRoles(session.orgId, { actSub: freshBouncer.user.sub })
-          .catch(() => rolesList),
+        bouncer.listOrgMembers(session.orgId, actor).catch(() => []),
+        bouncer.listOrgRoles(session.orgId, actor).catch(() => rolesList),
         canManageMembers
-          ? bouncer
-              .listOrgInvitations(session.orgId, { actSub: freshBouncer.user.sub })
-              .catch(() => [])
+          ? bouncer.listOrgInvitations(session.orgId, actor).catch(() => [])
           : Promise.resolve([]),
       ]);
       members = fetchedMembers;
@@ -421,7 +411,7 @@ export async function handleDockyardRoutes(
       return json({ error: `Organization "${validated.slug}" already exists.` }, 409);
     }
 
-    const authCtx = await requireBouncerAccess(env, session);
+    const authCtx = requireBouncerAccess(env, session, url);
     if (!authCtx.ok) return authCtx.response;
 
     try {
@@ -437,7 +427,7 @@ export async function handleDockyardRoutes(
             ? { auto_join_domains: Boolean(body.autoJoinDomains) }
             : {}),
         },
-        { actSub: authCtx.user.sub },
+        authCtx.actor,
       );
 
       const orgRecord = await orgRegistryStub(env).upsertOrgMapping({
@@ -451,74 +441,16 @@ export async function handleDockyardRoutes(
       });
       primeOrgSlugCache(orgRecord);
 
-      // Switch Bouncer refresh-token context to the newly created organization
-      const switched = await userProfileStub(env, session.userId).getFreshBouncerSession({
-        sessionId: session.sessionId,
-        organizationId: bouncerOrg.id,
-        forceRefresh: true,
-      });
-      const verifiedUser = switched?.user ?? {
-        sub: session.userId,
-        role: "admin",
-        roles: ["admin"],
-        permissions: DOCKYARD_BOUNCER_ROLES.admin ?? [],
-        orgId: bouncerOrg.id,
-        orgName: bouncerOrg.name,
-      };
-
-      const org = orgStub(env, orgRecord.orgId);
-      await org.ensureOrg({
-        orgId: orgRecord.orgId,
-        slug: orgRecord.slug,
-        name: orgRecord.name,
-        isPersonal: false,
-      });
-      await org.upsertMember({
-        userId: session.userId,
-        githubLogin: "",
-        displayName: formatPairwiseUserLabel(session.userId),
-        avatarUrl: null,
-        email: null,
-        role: verifiedUser.role,
-        roles: verifiedUser.roles,
-        permissions: verifiedUser.permissions,
-        status: "active",
-      });
-      await orgMemberStub(env, orgRecord.orgId, session.userId).markInitialized();
-
-      const { cookie } = await sealSessionCookie(
+      const { active } = await syncBouncerOrgs({
         env,
-        {
-          ...session,
-          orgId: orgRecord.orgId,
-          orgSlug: orgRecord.slug,
-          orgName: orgRecord.name,
-          role: verifiedUser.role,
-          roles: verifiedUser.roles,
-          permissions: verifiedUser.permissions,
-          githubLogin: "",
-          displayName: formatPairwiseUserLabel(session.userId),
-        },
-        secure,
-        hostInfo.cookieDomain,
-      );
-      const redirectUrl = hostInfo.cookieDomain ? buildOrgOrigin(url, env, orgRecord.slug) : null;
-      return json(
-        {
-          org: {
-            orgId: orgRecord.orgId,
-            slug: orgRecord.slug,
-            name: orgRecord.name,
-            role: verifiedUser.role,
-            roles: verifiedUser.roles,
-            permissions: verifiedUser.permissions,
-            isAdmin: isDockyardOrgAdmin(verifiedUser),
-          },
-          ...(redirectUrl ? { redirectUrl } : {}),
-        },
-        201,
-        { "Set-Cookie": cookie },
-      );
+        bouncer: authCtx.bouncer,
+        userId: session.userId,
+      });
+      const target = active.find(({ org }) => org.orgId === bouncerOrg.id);
+      if (!target) {
+        return json({ error: "The new organization is not active for this account yet." }, 409);
+      }
+      return await enterOrgResponse(target, 201);
     } catch (err) {
       return bouncerErrorResponse(err, "Could not create organization");
     }
@@ -534,7 +466,7 @@ export async function handleDockyardRoutes(
       autoJoinDomains?: boolean;
       metadata?: Record<string, string | number | boolean | null>;
     };
-    const authCtx = await requireBouncerAccess(env, session);
+    const authCtx = requireBouncerAccess(env, session, url);
     if (!authCtx.ok) return authCtx.response;
     try {
       const updated = await authCtx.bouncer.updateOrg(
@@ -548,7 +480,7 @@ export async function handleDockyardRoutes(
             : {}),
           ...(body.metadata ? { metadata: body.metadata } : {}),
         },
-        { actSub: authCtx.user.sub },
+        authCtx.actor,
       );
       return json({ org: updated }, 200);
     } catch (err) {
@@ -561,104 +493,25 @@ export async function handleDockyardRoutes(
     if (!hasDockyardPermission(session, "org:manage")) {
       return json({ error: "Missing required permission: org:manage" }, 403);
     }
-    const authCtx = await requireBouncerAccess(env, session);
+    const authCtx = requireBouncerAccess(env, session, url);
     if (!authCtx.ok) return authCtx.response;
     try {
-      await authCtx.bouncer.deleteOrg(session.orgId, { actSub: authCtx.user.sub });
+      await authCtx.bouncer.deleteOrg(session.orgId, authCtx.actor);
       const { deletedSlug } = await orgRegistryStub(env).deleteOrgMapping(session.orgId);
       if (deletedSlug) evictOrgSlugCache(deletedSlug);
       evictOrgSlugCache(session.orgSlug);
 
-      const remaining = (
-        await authCtx.bouncer.listOrgs({ actSub: authCtx.user.sub }).catch(() => [])
-      ).filter(
-        (entry) => entry.membership.status === "active" && entry.organization.id !== session.orgId,
-      );
-
-      const headers = new Headers();
-      if (remaining.length > 0) {
-        const nextOrg = remaining[0]!.organization;
-        const switched = await userProfileStub(env, session.userId).getFreshBouncerSession({
-          sessionId: session.sessionId,
-          organizationId: nextOrg.id,
-          forceRefresh: true,
-        });
-        const orgRecord = await orgRegistryStub(env).upsertOrgMapping({
-          orgId: nextOrg.id,
-          name: nextOrg.name,
-          preferredSlug: nextOrg.slug || nextOrg.name,
-          isPersonal: Boolean(nextOrg.metadata?.personal),
-          ownerUserId: session.userId,
-          bouncerManaged: true,
-        });
-        primeOrgSlugCache(orgRecord);
-        const verified = switched?.user ?? {
-          sub: session.userId,
-          role: remaining[0]!.membership.role.slug,
-          roles: remaining[0]!.membership.roles.map((r) => r.slug),
-          permissions: remaining[0]!.membership.permissions ?? [],
-          isAdmin: remaining[0]!.membership.role.slug === "admin",
-        };
-        const nextOrgStub = orgStub(env, orgRecord.orgId);
-        await nextOrgStub.ensureOrg({
-          orgId: orgRecord.orgId,
-          slug: orgRecord.slug,
-          name: orgRecord.name,
-          isPersonal: orgRecord.isPersonal,
-        });
-        await nextOrgStub.upsertMember({
-          userId: session.userId,
-          githubLogin: session.githubLogin,
-          displayName: session.displayName,
-          avatarUrl: session.avatarUrl,
-          email: null,
-          role: verified.role,
-          roles: verified.roles,
-          permissions: verified.permissions,
-          status: "active",
-        });
-        await orgMemberStub(env, orgRecord.orgId, session.userId).markInitialized();
-        const { cookie } = await sealSessionCookie(
-          env,
-          {
-            ...session,
-            orgId: orgRecord.orgId,
-            orgSlug: orgRecord.slug,
-            orgName: orgRecord.name,
-            role: verified.role,
-            roles: verified.roles,
-            permissions: verified.permissions,
-          },
-          secure,
-          hostInfo.cookieDomain,
-        );
-        headers.append("Set-Cookie", cookie);
-        const redirectUrl = hostInfo.cookieDomain
-          ? buildOrgOrigin(url, env, orgRecord.slug)
-          : url.origin;
-        return json({ deleted: true, redirectUrl }, 200, headers);
-      }
-
-      for (const c of clearSessionCookies(secure, hostInfo.cookieDomain)) {
-        headers.append("Set-Cookie", c);
-      }
-      const onboardingCookie = await sealOnboardingCookie(
+      const { active } = await syncBouncerOrgs({
         env,
-        {
-          sessionId: session.sessionId,
-          userId: session.userId,
-          bouncerOrigin: authCtx.origin,
-          returnTo: "/",
-          requestedOrgSlug: null,
-        },
-        secure,
-        hostInfo.cookieDomain,
-      );
-      headers.append("Set-Cookie", onboardingCookie);
+        bouncer: authCtx.bouncer,
+        userId: session.userId,
+      });
+      const next = active.find(({ org }) => org.orgId !== session.orgId);
+      if (next) return await enterOrgResponse(next, 200, { deleted: true });
       return json(
-        { deleted: true, redirectUrl: `${authCtx.origin}/api/auth/onboarding` },
+        { deleted: true, redirectUrl: `${resolveBouncerOrigin(url, env)}/api/auth/onboarding` },
         200,
-        headers,
+        clearSessionCookieHeaders(),
       );
     } catch (err) {
       return bouncerErrorResponse(err, "Could not delete organization");
@@ -763,82 +616,19 @@ export async function handleDockyardRoutes(
     const targetOrgId = body.orgId?.trim();
     if (!targetOrgId) return json({ error: "orgId is required" }, 400);
 
-    const authCtx = await requireBouncerAccess(env, session, {
-      organizationId: targetOrgId,
-      forceRefresh: true,
-    });
+    const authCtx = requireBouncerAccess(env, session, url);
     if (!authCtx.ok) return authCtx.response;
 
     try {
-      const verified = authCtx.user;
-      const bouncerOrg = await authCtx.bouncer.getOrg(targetOrgId, { actSub: authCtx.user.sub });
-      const orgRecord = await orgRegistryStub(env).upsertOrgMapping({
-        orgId: bouncerOrg.id,
-        name: bouncerOrg.name,
-        preferredSlug: bouncerOrg.slug || bouncerOrg.name,
-        isPersonal: Boolean(bouncerOrg.metadata?.personal),
-        ownerUserId: session.userId,
-      });
-      primeOrgSlugCache(orgRecord);
-
-      const linkedGitHub = await orgMemberStub(env, orgRecord.orgId, session.userId)
-        .getFreshGitHubToken()
-        .catch(() => null);
-      const githubLogin = linkedGitHub?.githubLogin ?? "";
-      const displayName = githubLogin ? `@${githubLogin}` : formatPairwiseUserLabel(session.userId);
-
-      const org = orgStub(env, orgRecord.orgId);
-      await org.ensureOrg({
-        orgId: orgRecord.orgId,
-        slug: orgRecord.slug,
-        name: orgRecord.name,
-        isPersonal: orgRecord.isPersonal,
-      });
-      await org.upsertMember({
-        userId: session.userId,
-        githubLogin,
-        displayName,
-        avatarUrl: null,
-        email: null,
-        role: verified.role,
-        roles: verified.roles,
-        permissions: verified.permissions,
-        status: "active",
-      });
-
-      const { cookie } = await sealSessionCookie(
+      const { active } = await syncBouncerOrgs({
         env,
-        {
-          ...session,
-          orgId: orgRecord.orgId,
-          orgSlug: orgRecord.slug,
-          orgName: orgRecord.name,
-          role: verified.role,
-          roles: verified.roles,
-          permissions: verified.permissions,
-          githubLogin,
-          displayName,
-        },
-        secure,
-        hostInfo.cookieDomain,
-      );
-      const redirectUrl = hostInfo.cookieDomain ? buildOrgOrigin(url, env, orgRecord.slug) : null;
-      return json(
-        {
-          org: {
-            orgId: orgRecord.orgId,
-            slug: orgRecord.slug,
-            name: orgRecord.name,
-            role: verified.role,
-            roles: verified.roles,
-            permissions: verified.permissions,
-            isAdmin: isDockyardOrgAdmin(verified),
-          },
-          ...(redirectUrl ? { redirectUrl } : {}),
-        },
-        200,
-        { "Set-Cookie": cookie },
-      );
+        bouncer: authCtx.bouncer,
+        userId: session.userId,
+      });
+      const target = active.find(({ org }) => org.orgId === targetOrgId);
+      if (!target)
+        return json({ error: "You are not an active member of that organization." }, 403);
+      return await enterOrgResponse(target, 200);
     } catch (err) {
       return bouncerErrorResponse(err, "Could not switch organization");
     }
@@ -846,12 +636,10 @@ export async function handleDockyardRoutes(
 
   // ── Bouncer Organization Members API (`/api/dockyard/orgs/members`) ──────
   if (pathname === "/api/dockyard/orgs/members" && method === "GET") {
-    const authCtx = await requireBouncerAccess(env, session);
+    const authCtx = requireBouncerAccess(env, session, url);
     if (!authCtx.ok) return authCtx.response;
     try {
-      const members = await authCtx.bouncer.listOrgMembers(session.orgId, {
-        actSub: authCtx.user.sub,
-      });
+      const members = await authCtx.bouncer.listOrgMembers(session.orgId, authCtx.actor);
       return json({ members }, 200);
     } catch (err) {
       return bouncerErrorResponse(err, "Could not list organization members");
@@ -871,7 +659,7 @@ export async function handleDockyardRoutes(
     };
     const email = body.email?.trim() ?? "";
     if (!email) return json({ error: "email is required" }, 400);
-    const authCtx = await requireBouncerAccess(env, session);
+    const authCtx = requireBouncerAccess(env, session, url);
     if (!authCtx.ok) return authCtx.response;
     try {
       const member = await authCtx.bouncer.addOrgMember(
@@ -885,7 +673,7 @@ export async function handleDockyardRoutes(
           ...(body.status ? { status: body.status } : {}),
           ...(body.customAttributes ? { custom_attributes: body.customAttributes } : {}),
         },
-        { actSub: authCtx.user.sub },
+        authCtx.actor,
       );
       if (member.user_sub) {
         await orgStub(env, session.orgId).upsertMember({
@@ -909,7 +697,7 @@ export async function handleDockyardRoutes(
       return json({ error: "Missing required permission: org:members:manage" }, 403);
     }
     const memberId = decodeURIComponent(memberItemMatch[1]);
-    const authCtx = await requireBouncerAccess(env, session);
+    const authCtx = requireBouncerAccess(env, session, url);
     if (!authCtx.ok) return authCtx.response;
 
     if (method === "PATCH") {
@@ -931,7 +719,7 @@ export async function handleDockyardRoutes(
             ...(body.status ? { status: body.status } : {}),
             ...(body.customAttributes ? { custom_attributes: body.customAttributes } : {}),
           },
-          { actSub: authCtx.user.sub },
+          authCtx.actor,
         );
         if (updated.user_sub) {
           await orgStub(env, session.orgId).upsertMember({
@@ -951,9 +739,11 @@ export async function handleDockyardRoutes(
     if (method === "DELETE") {
       const targetUserSub = url.searchParams.get("userSub")?.trim() || null;
       try {
-        const result = await authCtx.bouncer.removeOrgMember(session.orgId, memberId, {
-          actSub: authCtx.user.sub,
-        });
+        const result = await authCtx.bouncer.removeOrgMember(
+          session.orgId,
+          memberId,
+          authCtx.actor,
+        );
         if (targetUserSub) {
           await orgStub(env, session.orgId).removeMember(targetUserSub);
         }
@@ -966,10 +756,10 @@ export async function handleDockyardRoutes(
 
   // ── Bouncer Organization Roles (RBAC) API (`/api/dockyard/orgs/roles`) ───
   if (pathname === "/api/dockyard/orgs/roles" && method === "GET") {
-    const authCtx = await requireBouncerAccess(env, session);
+    const authCtx = requireBouncerAccess(env, session, url);
     if (!authCtx.ok) return authCtx.response;
     try {
-      const roles = await authCtx.bouncer.listOrgRoles(session.orgId, { actSub: authCtx.user.sub });
+      const roles = await authCtx.bouncer.listOrgRoles(session.orgId, authCtx.actor);
       return json(roles, 200);
     } catch (err) {
       return bouncerErrorResponse(err, "Could not list organization roles");
@@ -991,7 +781,7 @@ export async function handleDockyardRoutes(
     if (!Array.isArray(body.permissions)) {
       return json({ error: "permissions array is required" }, 400);
     }
-    const authCtx = await requireBouncerAccess(env, session);
+    const authCtx = requireBouncerAccess(env, session, url);
     if (!authCtx.ok) return authCtx.response;
     try {
       const role = await authCtx.bouncer.upsertOrgRole(
@@ -1002,7 +792,7 @@ export async function handleDockyardRoutes(
           ...(body.description !== undefined ? { description: body.description } : {}),
           permissions: body.permissions.filter((p): p is string => typeof p === "string"),
         },
-        { actSub: authCtx.user.sub },
+        authCtx.actor,
       );
       return json({ role }, 201);
     } catch (err) {
@@ -1016,12 +806,10 @@ export async function handleDockyardRoutes(
       return json({ error: "Missing required permission: org:roles:manage" }, 403);
     }
     const slug = decodeURIComponent(roleItemMatch[1]);
-    const authCtx = await requireBouncerAccess(env, session);
+    const authCtx = requireBouncerAccess(env, session, url);
     if (!authCtx.ok) return authCtx.response;
     try {
-      const result = await authCtx.bouncer.deleteOrgRole(session.orgId, slug, {
-        actSub: authCtx.user.sub,
-      });
+      const result = await authCtx.bouncer.deleteOrgRole(session.orgId, slug, authCtx.actor);
       return json(result, 200);
     } catch (err) {
       return bouncerErrorResponse(err, "Could not delete organization role");
@@ -1033,12 +821,10 @@ export async function handleDockyardRoutes(
     if (!hasDockyardPermission(session, "org:members:manage")) {
       return json({ error: "Missing required permission: org:members:manage" }, 403);
     }
-    const authCtx = await requireBouncerAccess(env, session);
+    const authCtx = requireBouncerAccess(env, session, url);
     if (!authCtx.ok) return authCtx.response;
     try {
-      const invitations = await authCtx.bouncer.listOrgInvitations(session.orgId, {
-        actSub: authCtx.user.sub,
-      });
+      const invitations = await authCtx.bouncer.listOrgInvitations(session.orgId, authCtx.actor);
       return json({ invitations }, 200);
     } catch (err) {
       return bouncerErrorResponse(err, "Could not list organization invitations");
@@ -1058,7 +844,7 @@ export async function handleDockyardRoutes(
     };
     const email = body.email?.trim() ?? "";
     if (!email) return json({ error: "email is required" }, 400);
-    const authCtx = await requireBouncerAccess(env, session);
+    const authCtx = requireBouncerAccess(env, session, url);
     if (!authCtx.ok) return authCtx.response;
     try {
       const invitation = await authCtx.bouncer.createOrgInvitation(
@@ -1074,7 +860,7 @@ export async function handleDockyardRoutes(
             : {}),
           ...(body.sendEmail !== undefined ? { send_email: Boolean(body.sendEmail) } : {}),
         },
-        { actSub: authCtx.user.sub },
+        authCtx.actor,
       );
       return json({ invitation }, 201);
     } catch (err) {
@@ -1088,12 +874,14 @@ export async function handleDockyardRoutes(
       return json({ error: "Missing required permission: org:members:manage" }, 403);
     }
     const invitationId = decodeURIComponent(invitationItemMatch[1]);
-    const authCtx = await requireBouncerAccess(env, session);
+    const authCtx = requireBouncerAccess(env, session, url);
     if (!authCtx.ok) return authCtx.response;
     try {
-      const result = await authCtx.bouncer.revokeOrgInvitation(session.orgId, invitationId, {
-        actSub: authCtx.user.sub,
-      });
+      const result = await authCtx.bouncer.revokeOrgInvitation(
+        session.orgId,
+        invitationId,
+        authCtx.actor,
+      );
       return json(result, 200);
     } catch (err) {
       return bouncerErrorResponse(err, "Could not revoke organization invitation");

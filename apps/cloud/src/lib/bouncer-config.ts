@@ -71,60 +71,74 @@ export function resolveBouncerOrigin(
   return hostInfo.baseOrigin;
 }
 
-type DockyardBouncerEnv = Pick<
+export type DockyardBouncerEnv = Pick<
   AppEnv,
   | "BOUNCER_ISSUER"
   | "BOUNCER_WAITLIST"
   | "BOUNCER_ADMINS"
   | "BOUNCER_ORIGIN_SEED"
+  | "BOUNCER_ORIGIN"
   | "APP_DISPLAY_NAME"
+  | "BASE_DOMAIN"
 >;
 
+/** The SDK's sign-in, session, and logout routes. `/api/auth/*` belongs to T3 Code's own auth API. */
+export const BOUNCER_ROUTES_PATH = "/api/bouncer";
+
 /**
- * Dockyard 7's Bouncer client. The SDK seals this policy into `/.well-known/bouncer.json` and
- * signs every token request with the origin key, so the seed is required.
+ * Dockyard 7's Bouncer client for a request: always the apex origin, whose session cookie every
+ * org subdomain shares. The SDK seals this policy into `/.well-known/bouncer.json` and derives
+ * the origin key and session keys from the seed, so the seed is required.
  */
-export function createDockyardBouncerClient(params: {
-  readonly origin: string;
-  readonly env: DockyardBouncerEnv;
-  readonly overrides?: Pick<BouncerClientConfig, "fetch" | "cache"> | undefined;
-}): BouncerClient {
-  const origin = new URL(params.origin).origin;
-  const seed = params.env.BOUNCER_ORIGIN_SEED?.trim();
+export function createDockyardBouncerClient(
+  url: URL,
+  env: DockyardBouncerEnv,
+  overrides?: Pick<BouncerClientConfig, "fetch" | "cache">,
+): BouncerClient {
+  const origin = resolveBouncerOrigin(url, env);
+  const seed = env.BOUNCER_ORIGIN_SEED?.trim();
   if (!seed) {
     throw new Error("BOUNCER_ORIGIN_SEED is not configured.");
   }
-  const name = params.env.APP_DISPLAY_NAME?.trim();
+  const name = env.APP_DISPLAY_NAME?.trim();
+  const apex = new URL(origin);
   return new BouncerClient({
     origin,
     originKey: { seed },
-    redirectUri: `${origin}/api/auth/callback`,
-    issuer: resolveBouncerIssuer(params.env),
+    issuer: resolveBouncerIssuer(env),
     ...(name ? { name } : {}),
-    waitlist: isBouncerWaitlistEnabled(params.env),
-    admins: parseBouncerAdmins(params.env.BOUNCER_ADMINS),
+    waitlist: isBouncerWaitlistEnabled(env),
+    admins: parseBouncerAdmins(env.BOUNCER_ADMINS),
     orgs: true,
     defaultRole: DOCKYARD_BOUNCER_DEFAULT_ROLE,
     multipleRoles: true,
     roles: DOCKYARD_BOUNCER_ROLES,
     offlineAccess: true,
-    ...params.overrides,
+    web: {
+      basePath: BOUNCER_ROUTES_PATH,
+      // Local dev runs on one http host; https deployments share the session with org subdomains.
+      ...(apex.protocol === "https:" ? { cookieDomain: apex.hostname } : {}),
+    },
+    ...overrides,
   });
 }
 
-/** Serves `/.well-known/bouncer.json` on the apex origin only; `null` for any other path. */
-export async function serveBouncerWellKnown(
+/**
+ * Serves `/.well-known/bouncer.json` (apex origin only) and the SDK routes under
+ * `BOUNCER_ROUTES_PATH`; `null` for anything else, without touching the seed.
+ */
+export async function serveBouncerRoutes(
   request: Request,
-  env: DockyardBouncerEnv & Pick<AppEnv, "BOUNCER_ORIGIN" | "BASE_DOMAIN">,
+  env: DockyardBouncerEnv,
   overrides?: Pick<BouncerClientConfig, "fetch" | "cache">,
 ): Promise<Response | null> {
   const url = new URL(request.url);
-  if (url.pathname !== WELL_KNOWN_BOUNCER_PATH) return null;
-  const origin = resolveBouncerOrigin(url, env);
-  if (url.origin !== origin) {
+  const isWellKnown = url.pathname === WELL_KNOWN_BOUNCER_PATH;
+  if (!isWellKnown && !url.pathname.startsWith(`${BOUNCER_ROUTES_PATH}/`)) return null;
+  if (isWellKnown && url.origin !== resolveBouncerOrigin(url, env)) {
     return Response.json({ error: "Not found." }, { status: 404 });
   }
-  return createDockyardBouncerClient({ origin, env, overrides }).handleWellKnownRequest(request);
+  return createDockyardBouncerClient(url, env, overrides).handleRequest(request);
 }
 
 interface DockyardOrgRoles {

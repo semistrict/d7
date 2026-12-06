@@ -6,15 +6,11 @@ import { decryptJson, encryptJson, randomToken } from "./crypto.ts";
 import { isDockyardOrgAdmin } from "./bouncer-config.ts";
 
 export const SESSION_COOKIE_NAME = "dockyard7_session";
-export const OIDC_STATE_COOKIE_NAME = "dockyard7_oidc_state";
-export const ONBOARDING_COOKIE_NAME = "dockyard7_onboarding";
 export const REMOTE_ACCESS_TOKEN_PREFIX = "d7s1.";
 export const WS_TICKET_PREFIX = "d7t1.";
 export const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 export const DPOP_ACCESS_TOKEN_TTL_MS = 60 * 60 * 1000;
 export const WS_TICKET_TTL_MS = 60 * 1000;
-const OIDC_STATE_TTL_MS = 10 * 60 * 1000;
-const ONBOARDING_TTL_MS = 30 * 60 * 1000;
 
 export function publicCloudEnvironmentId(origin: string): string {
   try {
@@ -62,24 +58,6 @@ export interface WsTicketPayload {
   readonly use: "rpc" | "media" | "any";
   readonly session: CloudSession;
   readonly exp: number;
-}
-
-export interface OidcLoginState {
-  readonly state: string;
-  readonly codeVerifier: string;
-  readonly bouncerOrigin: string;
-  readonly returnTo: string;
-  readonly requestedOrgSlug: string | null;
-  readonly expiresAt: number;
-}
-
-export interface PendingOrgOnboarding {
-  readonly sessionId: string;
-  readonly userId: string;
-  readonly bouncerOrigin: string;
-  readonly returnTo: string;
-  readonly requestedOrgSlug: string | null;
-  readonly expiresAt: number;
 }
 
 export function parseCookies(cookieHeader: string | null): Record<string, string> {
@@ -399,98 +377,4 @@ export async function readSessionFromRequest(
     isAdmin: check.isAdmin,
     sessionMethod: "browser-session-cookie",
   };
-}
-
-export async function sealOidcStateCookie(
-  env: AppEnv,
-  payload: Omit<OidcLoginState, "expiresAt">,
-  secure: boolean,
-  cookieDomain?: string | null,
-): Promise<string> {
-  const sealed = await encryptJson(env.SESSION_SECRET, "dockyard7-oidc-state", {
-    ...payload,
-    expiresAt: Date.now() + OIDC_STATE_TTL_MS,
-  } satisfies OidcLoginState);
-  return serializeCookie(OIDC_STATE_COOKIE_NAME, sealed, {
-    maxAgeSeconds: Math.floor(OIDC_STATE_TTL_MS / 1000),
-    secure,
-    domain: cookieDomain ?? null,
-  });
-}
-
-export async function readOidcStateCookie(
-  request: Request,
-  env: AppEnv,
-): Promise<OidcLoginState | null> {
-  const cookies = parseCookies(request.headers.get("Cookie"));
-  const raw = cookies[OIDC_STATE_COOKIE_NAME];
-  if (!raw) return null;
-  const decoded = await decryptJson<OidcLoginState>(
-    env.SESSION_SECRET,
-    "dockyard7-oidc-state",
-    raw,
-  );
-  if (!decoded || decoded.expiresAt <= Date.now()) return null;
-  return decoded;
-}
-
-export function clearOidcStateCookies(secure: boolean, cookieDomain?: string | null): string[] {
-  const out = [serializeCookie(OIDC_STATE_COOKIE_NAME, "", { maxAgeSeconds: 0, secure })];
-  if (cookieDomain) {
-    out.push(
-      serializeCookie(OIDC_STATE_COOKIE_NAME, "", {
-        maxAgeSeconds: 0,
-        secure,
-        domain: cookieDomain,
-      }),
-    );
-  }
-  return out;
-}
-
-export async function sealOnboardingCookie(
-  env: AppEnv,
-  payload: Omit<PendingOrgOnboarding, "expiresAt">,
-  secure: boolean,
-  cookieDomain?: string | null,
-): Promise<string> {
-  const sealed = await encryptJson(env.SESSION_SECRET, "dockyard7-onboarding", {
-    ...payload,
-    expiresAt: Date.now() + ONBOARDING_TTL_MS,
-  } satisfies PendingOrgOnboarding);
-  return serializeCookie(ONBOARDING_COOKIE_NAME, sealed, {
-    maxAgeSeconds: Math.floor(ONBOARDING_TTL_MS / 1000),
-    secure,
-    domain: cookieDomain ?? null,
-  });
-}
-
-export async function readOnboardingCookie(
-  request: Request,
-  env: AppEnv,
-): Promise<PendingOrgOnboarding | null> {
-  const cookies = parseCookies(request.headers.get("Cookie"));
-  const raw = cookies[ONBOARDING_COOKIE_NAME];
-  if (!raw) return null;
-  const decoded = await decryptJson<PendingOrgOnboarding>(
-    env.SESSION_SECRET,
-    "dockyard7-onboarding",
-    raw,
-  );
-  if (!decoded || decoded.expiresAt <= Date.now()) return null;
-  return decoded;
-}
-
-export function clearOnboardingCookies(secure: boolean, cookieDomain?: string | null): string[] {
-  const out = [serializeCookie(ONBOARDING_COOKIE_NAME, "", { maxAgeSeconds: 0, secure })];
-  if (cookieDomain) {
-    out.push(
-      serializeCookie(ONBOARDING_COOKIE_NAME, "", {
-        maxAgeSeconds: 0,
-        secure,
-        domain: cookieDomain,
-      }),
-    );
-  }
-  return out;
 }
