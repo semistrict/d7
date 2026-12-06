@@ -7,8 +7,8 @@ import { SandboxVmDO } from "./durable-objects/sandbox-vm-do.ts";
 import { UserProfileDO } from "./durable-objects/user-profile-do.ts";
 import { UserRegistryDO } from "./durable-objects/user-registry-do.ts";
 import { WorkspaceHubDO } from "./durable-objects/workspace-hub-do.ts";
-import { workspaceHubStub, type AppEnv } from "./env.ts";
-import { handleAuthRoutes } from "./http/auth-routes.ts";
+import { orgStub, workspaceHubStub, type AppEnv } from "./env.ts";
+import { endDockyardSession, handleAuthRoutes } from "./http/auth-routes.ts";
 import { handleDockyardRoutes } from "./http/dockyard-routes.ts";
 import { handleSandboxBrokerRoutes } from "./http/sandbox-broker-routes.ts";
 import { handleT3HttpRoutes } from "./http/t3-http-routes.ts";
@@ -22,6 +22,7 @@ import {
   isSecureRequest,
   parseCookies,
   readSessionFromRequest,
+  requestCredential,
   type CloudSession,
 } from "./lib/session.ts";
 import { createDockyardBouncerClient } from "./lib/bouncer-config.ts";
@@ -96,8 +97,14 @@ export default {
 
     const finalize = (res: Response): Response => {
       if (pendingSetCookies.length > 0 && res.status !== 101) {
-        const headers = new Headers(res.headers);
+        // The handler's own cookies go last so an explicit org switch or sign-out wins over
+        // the session entered or refreshed on the way in.
+        const headers = new Headers();
         for (const cookie of pendingSetCookies) headers.append("Set-Cookie", cookie);
+        for (const [name, value] of res.headers) {
+          if (name !== "set-cookie") headers.append(name, value);
+        }
+        for (const cookie of res.headers.getSetCookie()) headers.append("Set-Cookie", cookie);
         res = new Response(res.body, {
           status: res.status,
           statusText: res.statusText,
@@ -210,50 +217,78 @@ export default {
 
       // 5. Verify session (DPoP / Bearer / WS ticket / browser cookie), bound to hostOrg on org subdomains
       let session = await readSessionFromRequest(request, env, hostOrg);
+      const cookieSession = requestCredential(request).kind === "cookie" ? session : null;
       const hasBrowserCookie = Boolean(
         parseCookies(request.headers.get("Cookie"))[SESSION_COOKIE_NAME],
       );
 
-      // A Bouncer browser session lives only as long as the SDK's Bouncer session, which the SDK
-      // refreshes (and Bouncer can end) every few minutes. A WebSocket upgrade cannot set cookies.
-      const bouncerUser =
-        hasBrowserCookie && (session ? session.authProvider === "bouncer" : hostOrg)
+      // A Bouncer browser session lives only as long as the SDK session it was opened in (same
+      // user, same SDK `sessionId`), which the SDK refreshes and Bouncer can end every few
+      // minutes. `null` means Bouncer was unreachable. A WebSocket upgrade cannot set cookies.
+      const bouncerSession =
+        hasBrowserCookie && (cookieSession ? cookieSession.authProvider === "bouncer" : !session)
           ? await createDockyardBouncerClient(url, env)
               .getSession(request, isWebSocketUpgrade(request) ? { refresh: false } : {})
-              .then(({ user, setCookie }) => {
-                pendingSetCookies.push(...setCookie);
-                return user;
+              .then((result) => {
+                pendingSetCookies.push(...result.setCookie);
+                return result;
               })
               .catch((err: unknown) => {
                 emitLog("warn", "dockyard.bouncer.session_unavailable", { error: String(err) });
                 return null;
               })
           : null;
-      if (session?.authProvider === "bouncer" && session.userId !== bouncerUser?.sub) {
-        session = null;
+      if (cookieSession?.authProvider === "bouncer") {
+        const live =
+          bouncerSession?.user?.sub === cookieSession.userId &&
+          bouncerSession.sessionId === cookieSession.sessionId;
+        if (!live) {
+          session = null;
+          // Bouncer ended the SDK session, or the browser now holds another one: revoke this
+          // Dockyard session and cut its open hub connections, which authenticated once at
+          // upgrade. Not when claims merely aged out of a no-refresh read (WebSocket upgrades):
+          // revocation keys on the SDK sessionId, which then lives on.
+          if (bouncerSession?.ended || bouncerSession?.user) {
+            const ending = endDockyardSession(env, cookieSession);
+            if (ctx) ctx.waitUntil(ending);
+          }
+        }
       }
 
       // 5a. A Bouncer user on an org subdomain Dockyard has not seen them join yet (e.g. right after
-      // accepting an invitation): sync their Bouncer orgs and enter this one.
-      if (!session && hostOrg && bouncerUser) {
+      // accepting an invitation): sync their Bouncer orgs and enter this one in the same session.
+      const bouncerUser = bouncerSession?.user;
+      if (!session && hostOrg && bouncerUser && bouncerSession.sessionId) {
         const previous = await readSessionFromRequest(request, env, null);
-        const { active } = await syncBouncerOrgs({
-          env,
-          bouncer: createDockyardBouncerClient(url, env),
-          userId: bouncerUser.sub,
-        });
-        const target = active.find(({ org }) => org.orgId === hostOrg.orgId);
-        if (target && previous?.userId === bouncerUser.sub) {
-          const entered = await enterBouncerOrg({
+        if (
+          previous?.authProvider === "bouncer" &&
+          previous.userId === bouncerUser.sub &&
+          previous.sessionId === bouncerSession.sessionId
+        ) {
+          const { active } = await syncBouncerOrgs({
             env,
+            bouncer: createDockyardBouncerClient(url, env),
             userId: bouncerUser.sub,
-            sessionId: previous.sessionId,
-            target,
-            secure: isSecureRequest(request),
-            cookieDomain: hostInfo.cookieDomain,
           });
-          pendingSetCookies.push(entered.cookie);
-          session = { ...entered.session, sessionMethod: "browser-session-cookie" };
+          const target = active.find(({ org }) => org.orgId === hostOrg.orgId);
+          const access = target
+            ? await orgStub(env, hostOrg.orgId).validateActiveSession({
+                sessionId: previous.sessionId,
+                userId: bouncerUser.sub,
+              })
+            : null;
+          if (target && access?.valid) {
+            const entered = await enterBouncerOrg({
+              env,
+              userId: bouncerUser.sub,
+              sessionId: previous.sessionId,
+              target,
+              secure: isSecureRequest(request),
+              cookieDomain: hostInfo.cookieDomain,
+            });
+            pendingSetCookies.push(entered.cookie);
+            session = { ...entered.session, sessionMethod: "browser-session-cookie" };
+          }
         }
       }
       activeSession = session;

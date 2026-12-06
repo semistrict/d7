@@ -68,7 +68,9 @@ export function resolveBouncerOrigin(
     return new URL(configured).origin;
   }
   const hostInfo = parseRequestOrgHost(url, env);
-  return hostInfo.baseOrigin;
+  // Hosts that are neither the apex nor an org (reserved or multi-label subdomains) never become
+  // an origin of their own: they would publish bouncer.json as a second app with Dockyard's key.
+  return hostInfo.kind === "other" ? `https://${hostInfo.baseDomain}` : hostInfo.baseOrigin;
 }
 
 export type DockyardBouncerEnv = Pick<

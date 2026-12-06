@@ -594,9 +594,8 @@ export async function reloadDockyardWorkspace(redirectUrl?: string): Promise<voi
 }
 
 export async function logoutDockyardSession(): Promise<void> {
-  await fetch("/api/auth/logout", { method: "POST", credentials: "same-origin" }).catch(
-    () => undefined,
-  );
   await clearDockyardBrowserCache();
-  window.location.assign("/api/auth/login");
+  // A top-level navigation, so the chain reaches Bouncer with its own cookie and ends that
+  // session too, then comes back to Dockyard's sign-in.
+  window.location.assign("/api/auth/logout");
 }

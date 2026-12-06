@@ -23,6 +23,8 @@ import {
   serveBouncerRoutes,
 } from "./bouncer-config.ts";
 import { renderOrgOnboardingPage } from "./auth-pages.ts";
+import { fromOwnPage, sanitizeReturnTo } from "./auth-request.ts";
+import { requestCredential } from "./session.ts";
 
 function createTestMlDsa65KeyPair(kid = "test-kid-1"): {
   readonly secretKey: Uint8Array;
@@ -75,6 +77,47 @@ describe("Dockyard 7 Bouncer authentication, organizations & RBAC", () => {
         BOUNCER_ORIGIN: "https://custom.d7.example/ignored",
       }),
     ).toBe("https://custom.d7.example");
+    // Reserved and multi-label hosts never become an app origin of their own.
+    expect(resolveBouncerOrigin(new URL("https://www.d7.semistrict.com/"), prodEnv)).toBe(
+      "https://d7.semistrict.com",
+    );
+    expect(resolveBouncerOrigin(new URL("https://a.b.d7.semistrict.com/"), prodEnv)).toBe(
+      "https://d7.semistrict.com",
+    );
+  });
+
+  it("keeps returnTo on the origin, including dot segments that normalize to //host", () => {
+    const origin = "https://acme.d7.semistrict.com";
+    expect(sanitizeReturnTo("/threads?x=1#h", origin)).toBe("/threads?x=1#h");
+    expect(sanitizeReturnTo("/a/..//evil.example/x", origin)).toBe("/");
+    expect(sanitizeReturnTo("//evil.example", origin)).toBe("/");
+    expect(sanitizeReturnTo("https://evil.example/", origin)).toBe("/");
+  });
+
+  it("tells a WebSocket ticket (a copy of the browser session) apart from the cookie itself", () => {
+    const at = (path: string, headers: Record<string, string> = {}) =>
+      requestCredential(new Request(`https://acme.d7.semistrict.com${path}`, { headers }));
+    const cookie = { Cookie: "dockyard7_session=sealed" };
+    expect(at("/ws?wsTicket=d7t1.abc", cookie)).toEqual({ kind: "ws-ticket", ticket: "d7t1.abc" });
+    expect(at("/api/dockyard/context", cookie)).toEqual({ kind: "cookie" });
+    expect(at("/api/x", { Authorization: "Bearer d7s1.tok" })).toEqual({
+      kind: "bearer",
+      token: "d7s1.tok",
+    });
+    expect(at("/api/x", { Authorization: "Bearer d7m1.tok" })).toEqual({ kind: "none" });
+    expect(at("/mcp", { ...cookie, Authorization: "Bearer d7m1.tok" })).toEqual({
+      kind: "cookie",
+    });
+  });
+
+  it("accepts sign-in state changes only from the origin's own pages", () => {
+    const from = (headers: Record<string, string>) =>
+      new Request("https://d7.semistrict.com/api/auth/onboarding", { headers });
+    expect(fromOwnPage(from({ Origin: "https://d7.semistrict.com" }), false)).toBe(true);
+    expect(fromOwnPage(from({ Origin: "https://acme.d7.semistrict.com" }), false)).toBe(false);
+    expect(fromOwnPage(from({ "Sec-Fetch-Site": "same-site" }), true)).toBe(false);
+    expect(fromOwnPage(from({ "Sec-Fetch-Site": "none" }), true)).toBe(true);
+    expect(fromOwnPage(from({ "Sec-Fetch-Site": "none" }), false)).toBe(false);
   });
 
   it("refuses to build a Bouncer client without BOUNCER_ORIGIN_SEED", () => {
@@ -524,6 +567,17 @@ describe("GET /.well-known/bouncer.json", () => {
       multiple_roles: true,
       roles: DOCKYARD_BOUNCER_ROLES,
     });
+  });
+
+  it("is not served on reserved subdomains", async () => {
+    const { seed } = await generateOriginKeyPair();
+    const res = await serveBouncerRoutes(
+      new Request("https://www.d7.semistrict.com/.well-known/bouncer.json"),
+      env(seed),
+      overrides,
+    );
+
+    expect(res?.status).toBe(404);
   });
 
   it("is not served on org subdomains", async () => {

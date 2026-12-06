@@ -1,7 +1,7 @@
 import type { OrgRecord } from "../durable-objects/org-registry-do.ts";
 import { orgMemberStub, orgRegistryStub, orgStub, workspaceHubStub, type AppEnv } from "../env.ts";
 import { renderBouncerLoginPage, renderOrgOnboardingPage } from "../lib/auth-pages.ts";
-import { BouncerError } from "@bouncer/client";
+import { BouncerError, type BouncerClient, type BouncerUser } from "@bouncer/client";
 import {
   BOUNCER_ROUTES_PATH,
   DOCKYARD_BOUNCER_ROLES,
@@ -19,13 +19,22 @@ import {
   primeOrgSlugCache,
   validateOrgDnsName,
 } from "../lib/org-host.ts";
+import { fromOwnPage, sanitizeReturnTo } from "../lib/auth-request.ts";
 import { hubIdForUserOrg } from "../lib/sandbox-runner.ts";
 import {
   clearSessionCookies,
   isSecureRequest,
   readSessionFromRequest,
   sealSessionCookie,
+  type CloudSession,
 } from "../lib/session.ts";
+
+/** A signed-in SDK session: Dockyard keys its own session on the SDK's stable `sessionId`. */
+interface BouncerSignedIn {
+  readonly bouncer: BouncerClient;
+  readonly user: BouncerUser;
+  readonly sessionId: string;
+}
 
 /** Bouncer's `return_to` after sign-in: Dockyard picks the org and opens its own session here. */
 const LANDING_PATH = "/api/auth/landing";
@@ -43,16 +52,21 @@ function redirect(location: string, cookies: ReadonlyArray<string> = [], status 
   return new Response(null, { status, headers });
 }
 
-export function sanitizeReturnTo(raw: string | null | undefined, origin: string): string {
-  if (!raw || !raw.startsWith("/") || raw.startsWith("//") || raw.includes("\\")) return "/";
-  if (/[\u0000-\u001f\u007f]/.test(raw)) return "/";
-  try {
-    const parsed = new URL(raw, origin);
-    if (parsed.origin !== origin) return "/";
-    return `${parsed.pathname}${parsed.search}${parsed.hash}`;
-  } catch {
-    return "/";
-  }
+function withCookies(res: Response, cookies: ReadonlyArray<string>): Response {
+  if (cookies.length === 0) return res;
+  const headers = new Headers(res.headers);
+  for (const cookie of cookies) headers.append("Set-Cookie", cookie);
+  return new Response(res.body, { status: res.status, statusText: res.statusText, headers });
+}
+
+/** Revokes a Dockyard session in its org and closes its open hub connections. */
+export async function endDockyardSession(env: AppEnv, session: CloudSession): Promise<void> {
+  await Promise.allSettled([
+    orgStub(env, session.orgId).revokeSession(session.sessionId, session.userId),
+    workspaceHubStub(env, hubIdForUserOrg(session.orgId, session.userId)).closeClientSessions(
+      session.sessionId,
+    ),
+  ]);
 }
 
 function isDevLocalLoginEnabled(env: AppEnv): boolean {
@@ -119,18 +133,24 @@ export async function handleAuthRoutes(
     return path;
   };
 
-  /** The signed-in Bouncer user (refreshed by the SDK when due) and the cookies to pass on. */
-  const bouncerSession = async () => {
+  /**
+   * Runs `handle` for the signed-in Bouncer user, or `signedOut`, and passes the SDK's refreshed
+   * (or cleared) session cookie on with whatever response comes back.
+   */
+  const withBouncerSession = async (
+    handle: (signedIn: BouncerSignedIn) => Promise<Response>,
+    signedOut: () => Response,
+  ): Promise<Response> => {
     const bouncer = createDockyardBouncerClient(url, env);
-    const { user, setCookie } = await bouncer.getSession(request);
-    return { bouncer, user, setCookie };
+    const { user, sessionId, setCookie } = await bouncer.getSession(request);
+    const res = user && sessionId ? await handle({ bouncer, user, sessionId }) : signedOut();
+    return withCookies(res, setCookie);
   };
 
   /** Opens Dockyard's session in the requested org (else the first), or sends the user to onboarding. */
   const openDockyardSession = async (
-    userId: string,
+    { user, sessionId }: BouncerSignedIn,
     active: ReadonlyArray<ActiveBouncerOrg>,
-    setCookie: ReadonlyArray<string>,
   ): Promise<Response> => {
     const target =
       active.find(
@@ -138,16 +158,17 @@ export async function handleAuthRoutes(
           org.slug === requestedOrgSlug || entry.organization.slug === requestedOrgSlug,
       ) ?? active[0];
     if (!target) {
-      return redirect(`/api/auth/onboarding?${signInQuery()}`, setCookie);
+      return redirect(`/api/auth/onboarding?${signInQuery()}`);
     }
     const { cookie } = await enterBouncerOrg({
       env,
-      userId,
+      userId: user.sub,
+      sessionId,
       target,
       secure,
       cookieDomain: hostInfo.cookieDomain,
     });
-    return redirect(postLoginLocation(target.org.slug, returnTo), [...setCookie, cookie]);
+    return redirect(postLoginLocation(target.org.slug, returnTo), [cookie]);
   };
 
   const onboardingPage = (
@@ -192,111 +213,124 @@ export async function handleAuthRoutes(
   if (pathname === LANDING_PATH && method === "GET") {
     const bouncerError = url.searchParams.get("bouncer_error");
     if (bouncerError) return loginPage(`Sign-in failed (${bouncerError}).`, 400);
-    const { bouncer, user, setCookie } = await bouncerSession();
-    if (!user) return loginPage("Sign-in did not complete. Please try again.", 400);
-    try {
-      const { active } = await syncBouncerOrgs({ env, bouncer, userId: user.sub });
-      return await openDockyardSession(user.sub, active, setCookie);
-    } catch (err) {
-      return loginPage(errorMessage(err, "Could not load your organizations."), 502);
-    }
+    return withBouncerSession(
+      async (signedIn) => {
+        try {
+          const { active } = await syncBouncerOrgs({
+            env,
+            bouncer: signedIn.bouncer,
+            userId: signedIn.user.sub,
+          });
+          return await openDockyardSession(signedIn, active);
+        } catch (err) {
+          return loginPage(errorMessage(err, "Could not load your organizations."), 502);
+        }
+      },
+      () => loginPage("Sign-in did not complete. Please try again.", 400),
+    );
   }
 
   // GET /api/auth/onboarding — org creation for a signed-in Bouncer user with no organization
   if (pathname === "/api/auth/onboarding" && method === "GET") {
-    const { bouncer, user, setCookie } = await bouncerSession();
-    if (!user) return redirect(`/api/auth/login?${signInQuery()}`, setCookie);
-
-    if (url.searchParams.get("recheck") === "1") {
-      const { active } = await syncBouncerOrgs({ env, bouncer, userId: user.sub });
-      if (active.length > 0) return openDockyardSession(user.sub, active, setCookie);
-      return onboardingPage(
-        user.sub,
-        requestedOrgSlug ?? "",
-        "No organization membership found yet. Accept your invitation email or create an organization below.",
-      );
-    }
-
-    let suggestedSlug = "";
-    if (requestedOrgSlug) {
-      const check = validateOrgDnsName(requestedOrgSlug);
-      if (check.ok && (await orgRegistryStub(env).isSlugAvailable(check.slug))) {
-        suggestedSlug = check.slug;
-      }
-    }
-    return onboardingPage(user.sub, suggestedSlug);
+    return withBouncerSession(
+      async (signedIn) => {
+        if (url.searchParams.get("recheck") === "1") {
+          const { active } = await syncBouncerOrgs({
+            env,
+            bouncer: signedIn.bouncer,
+            userId: signedIn.user.sub,
+          });
+          if (active.length > 0) return openDockyardSession(signedIn, active);
+          return onboardingPage(
+            signedIn.user.sub,
+            requestedOrgSlug ?? "",
+            "No organization membership found yet. Accept your invitation email or create an organization below.",
+          );
+        }
+        let suggestedSlug = "";
+        if (requestedOrgSlug) {
+          const check = validateOrgDnsName(requestedOrgSlug);
+          if (check.ok && (await orgRegistryStub(env).isSlugAvailable(check.slug))) {
+            suggestedSlug = check.slug;
+          }
+        }
+        return onboardingPage(signedIn.user.sub, suggestedSlug);
+      },
+      () => redirect(`/api/auth/login?${signInQuery()}`),
+    );
   }
 
   // POST /api/auth/onboarding — create the chosen Bouncer org (claiming an unclaimed legacy slug) and enter it
   if (pathname === "/api/auth/onboarding" && method === "POST") {
-    const { bouncer, user, setCookie } = await bouncerSession();
-    if (!user) return redirect(`/api/auth/login?${signInQuery()}`, setCookie, 303);
-    const form = await request.formData();
-    const rawSlug = String(form.get("slug") ?? "")
-      .trim()
-      .toLowerCase();
-    const domains = String(form.get("domains") ?? "")
-      .split(/[,\s]+/)
-      .map((d) => d.trim().toLowerCase())
-      .filter(Boolean);
-    const autoJoinDomains = form.get("autoJoinDomains") === "1";
+    if (!fromOwnPage(request, false)) return json({ error: "forbidden" }, 403);
+    return withBouncerSession(
+      async (signedIn) => {
+        const userId = signedIn.user.sub;
+        const form = await request.formData();
+        const rawSlug = String(form.get("slug") ?? "")
+          .trim()
+          .toLowerCase();
+        const domains = String(form.get("domains") ?? "")
+          .split(/[,\s]+/)
+          .map((d) => d.trim().toLowerCase())
+          .filter(Boolean);
+        const autoJoinDomains = form.get("autoJoinDomains") === "1";
 
-    const validated = validateOrgDnsName(rawSlug);
-    if (!validated.ok) return onboardingPage(user.sub, rawSlug, validated.error, 400);
-    if (!(await orgRegistryStub(env).isSlugAvailable(validated.slug))) {
-      return onboardingPage(
-        user.sub,
-        rawSlug,
-        `Organization "${validated.slug}" already exists. Choose another name or ask an admin for an invite.`,
-        409,
-      );
-    }
+        const validated = validateOrgDnsName(rawSlug);
+        if (!validated.ok) return onboardingPage(userId, rawSlug, validated.error, 400);
+        if (!(await orgRegistryStub(env).isSlugAvailable(validated.slug))) {
+          return onboardingPage(
+            userId,
+            rawSlug,
+            `Organization "${validated.slug}" already exists. Choose another name or ask an admin for an invite.`,
+            409,
+          );
+        }
 
-    try {
-      const created = await bouncer.createOrg(
-        {
-          name: validated.slug,
-          slug: validated.slug,
-          ...(domains.length > 0 ? { domains } : {}),
-          ...(autoJoinDomains ? { auto_join_domains: true } : {}),
-        },
-        { actSub: user.sub },
-      );
-      primeOrgSlugCache(
-        await orgRegistryStub(env).upsertOrgMapping({
-          orgId: created.id,
-          name: created.name,
-          preferredSlug: validated.slug,
-          isPersonal: false,
-          ownerUserId: user.sub,
-          bouncerManaged: true,
-          claimLegacySlug: true,
-        }),
-      );
-      const { active } = await syncBouncerOrgs({ env, bouncer, userId: user.sub });
-      const createdOrg = active.filter(({ org }) => org.orgId === created.id);
-      return await openDockyardSession(user.sub, createdOrg, setCookie);
-    } catch (err) {
-      return onboardingPage(
-        user.sub,
-        rawSlug,
-        errorMessage(err, "Could not create organization."),
-        400,
-      );
-    }
+        try {
+          const created = await signedIn.bouncer.createOrg(
+            {
+              name: validated.slug,
+              slug: validated.slug,
+              ...(domains.length > 0 ? { domains } : {}),
+              ...(autoJoinDomains ? { auto_join_domains: true } : {}),
+            },
+            { actSub: userId },
+          );
+          primeOrgSlugCache(
+            await orgRegistryStub(env).upsertOrgMapping({
+              orgId: created.id,
+              name: created.name,
+              preferredSlug: validated.slug,
+              isPersonal: false,
+              ownerUserId: userId,
+              bouncerManaged: true,
+              claimLegacySlug: true,
+            }),
+          );
+          const { active } = await syncBouncerOrgs({ env, bouncer: signedIn.bouncer, userId });
+          return await openDockyardSession(
+            signedIn,
+            active.filter(({ org }) => org.orgId === created.id),
+          );
+        } catch (err) {
+          return onboardingPage(
+            userId,
+            rawSlug,
+            errorMessage(err, "Could not create organization."),
+            400,
+          );
+        }
+      },
+      () => redirect(`/api/auth/login?${signInQuery()}`, [], 303),
+    );
   }
 
   // GET / POST /api/auth/logout — end Dockyard's session, then the SDK revokes Bouncer's
   if (pathname === "/api/auth/logout" && (method === "GET" || method === "POST")) {
+    if (!fromOwnPage(request, method === "GET")) return json({ error: "forbidden" }, 403);
     const current = await readSessionFromRequest(request, env, hostOrg).catch(() => null);
-    if (current) {
-      await Promise.allSettled([
-        orgStub(env, current.orgId).revokeSession(current.sessionId, current.userId),
-        workspaceHubStub(env, hubIdForUserOrg(current.orgId, current.userId)).closeClientSessions(
-          current.sessionId,
-        ),
-      ]);
-    }
+    if (current) await endDockyardSession(env, current);
     const next =
       current?.authProvider === "dev" ? "/api/auth/login" : `${BOUNCER_ROUTES_PATH}/logout`;
     return redirect(next, clearSessionCookies(secure, hostInfo.cookieDomain), 303);

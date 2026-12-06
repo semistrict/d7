@@ -500,22 +500,23 @@ export async function handleDockyardRoutes(
       const { deletedSlug } = await orgRegistryStub(env).deleteOrgMapping(session.orgId);
       if (deletedSlug) evictOrgSlugCache(deletedSlug);
       evictOrgSlugCache(session.orgSlug);
-
-      const { active } = await syncBouncerOrgs({
-        env,
-        bouncer: authCtx.bouncer,
-        userId: session.userId,
-      });
-      const next = active.find(({ org }) => org.orgId !== session.orgId);
-      if (next) return await enterOrgResponse(next, 200, { deleted: true });
-      return json(
-        { deleted: true, redirectUrl: `${resolveBouncerOrigin(url, env)}/api/auth/onboarding` },
-        200,
-        clearSessionCookieHeaders(),
-      );
     } catch (err) {
       return bouncerErrorResponse(err, "Could not delete organization");
     }
+    // The org is gone. Move to the next one, or let sign-in landing pick (or onboard) if there
+    // is none or the membership sync fails.
+    const next = await syncBouncerOrgs({ env, bouncer: authCtx.bouncer, userId: session.userId })
+      .then(({ active }) => active.find(({ org }) => org.orgId !== session.orgId))
+      .catch(() => undefined);
+    if (next) {
+      const entered = await enterOrgResponse(next, 200, { deleted: true }).catch(() => null);
+      if (entered) return entered;
+    }
+    return json(
+      { deleted: true, redirectUrl: `${resolveBouncerOrigin(url, env)}/api/auth/landing` },
+      200,
+      clearSessionCookieHeaders(),
+    );
   }
 
   // POST /api/dockyard/orgs/import-legacy — migrate projects, threads, and credentials from a claimed pre-Bouncer org

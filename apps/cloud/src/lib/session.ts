@@ -234,17 +234,47 @@ function isMediaTicketPath(pathname: string): boolean {
   );
 }
 
+export type RequestCredential =
+  | { readonly kind: "dpop"; readonly token: string }
+  | { readonly kind: "bearer"; readonly token: string }
+  | { readonly kind: "ws-ticket"; readonly ticket: string }
+  | { readonly kind: "cookie" }
+  | { readonly kind: "none" };
+
+/**
+ * The one credential `readSessionFromRequest` authenticates a request with, in precedence
+ * order. A WebSocket ticket carries a copy of the browser session it was minted from, so only
+ * this (not `sessionMethod`) says whether the cookie itself is in play.
+ */
+export function requestCredential(request: Request): RequestCredential {
+  const url = new URL(request.url);
+  const authHeader = request.headers.get("Authorization")?.trim() ?? "";
+  if (/^DPoP\s+/i.test(authHeader)) {
+    return { kind: "dpop", token: authHeader.replace(/^DPoP\s+/i, "").trim() };
+  }
+  if (/^Bearer\s+/i.test(authHeader)) {
+    const token = authHeader.replace(/^Bearer\s+/i, "").trim();
+    if (token.startsWith(REMOTE_ACCESS_TOKEN_PREFIX)) return { kind: "bearer", token };
+    // Leave external MCP OAuth bearer tokens (`d7m1.*`) on `/mcp` for t3-http-routes.ts.
+    if (!(url.pathname === "/mcp" || url.pathname.startsWith("/mcp/"))) return { kind: "none" };
+  }
+  const ticket = url.searchParams.get("wsTicket")?.trim() ?? "";
+  if (ticket) return { kind: "ws-ticket", ticket };
+  return { kind: "cookie" };
+}
+
 export async function readSessionFromRequest(
   request: Request,
   env: AppEnv,
   hostOrg?: OrgRecord | null,
 ): Promise<CloudSession | null> {
   const url = new URL(request.url);
-  const authHeader = request.headers.get("Authorization")?.trim() ?? "";
+  const credential = requestCredential(request);
+  if (credential.kind === "none") return null;
 
   // 1. DPoP-bound remote access token (`Authorization: DPoP d7s1.*` + `DPoP` header)
-  if (/^DPoP\s+/i.test(authHeader)) {
-    const rawToken = authHeader.replace(/^DPoP\s+/i, "").trim();
+  if (credential.kind === "dpop") {
+    const rawToken = credential.token;
     const decoded = await unsealRemoteAccessToken(env, rawToken);
     if (!decoded || !decoded.proofKeyThumbprint) return null;
     if (hostOrg && decoded.orgId !== hostOrg.orgId) return null;
@@ -271,39 +301,32 @@ export async function readSessionFromRequest(
   }
 
   // 2. Plain Bearer remote access token (`Authorization: Bearer d7s1.*`)
-  if (/^Bearer\s+/i.test(authHeader)) {
-    const rawToken = authHeader.replace(/^Bearer\s+/i, "").trim();
-    if (rawToken.startsWith(REMOTE_ACCESS_TOKEN_PREFIX)) {
-      const decoded = await unsealRemoteAccessToken(env, rawToken);
-      // DPoP-bound tokens must never authenticate as plain Bearer tokens.
-      if (!decoded || decoded.proofKeyThumbprint) return null;
-      if (hostOrg && decoded.orgId !== hostOrg.orgId) return null;
-      const check = await orgStub(env, decoded.orgId).validateActiveSession({
-        sessionId: decoded.sessionId,
-        userId: decoded.userId,
-      });
-      if (!check.valid) return null;
-      return {
-        ...decoded,
-        ...(hostOrg ? { orgSlug: hostOrg.slug, orgName: hostOrg.name } : {}),
-        role: check.role,
-        roles: check.roles,
-        permissions: check.permissions,
-        isAdmin: check.isAdmin,
-        sessionMethod: "bearer-access-token",
-        overrideEnvironmentId:
-          decoded.overrideEnvironmentId ?? publicCloudEnvironmentId(url.origin),
-      };
-    }
-    // Leave external MCP OAuth bearer tokens (`d7m1.*`) on `/mcp` for t3-http-routes.ts.
-    if (!(url.pathname === "/mcp" || url.pathname.startsWith("/mcp/"))) {
-      return null;
-    }
+  if (credential.kind === "bearer") {
+    const rawToken = credential.token;
+    const decoded = await unsealRemoteAccessToken(env, rawToken);
+    // DPoP-bound tokens must never authenticate as plain Bearer tokens.
+    if (!decoded || decoded.proofKeyThumbprint) return null;
+    if (hostOrg && decoded.orgId !== hostOrg.orgId) return null;
+    const check = await orgStub(env, decoded.orgId).validateActiveSession({
+      sessionId: decoded.sessionId,
+      userId: decoded.userId,
+    });
+    if (!check.valid) return null;
+    return {
+      ...decoded,
+      ...(hostOrg ? { orgSlug: hostOrg.slug, orgName: hostOrg.name } : {}),
+      role: check.role,
+      roles: check.roles,
+      permissions: check.permissions,
+      isAdmin: check.isAdmin,
+      sessionMethod: "bearer-access-token",
+      overrideEnvironmentId: decoded.overrideEnvironmentId ?? publicCloudEnvironmentId(url.origin),
+    };
   }
 
   // 3. Short-lived WebSocket / media ticket (`?wsTicket=d7t1.*`)
-  const rawWsTicket = url.searchParams.get("wsTicket")?.trim() ?? "";
-  if (rawWsTicket) {
+  if (credential.kind === "ws-ticket") {
+    const rawWsTicket = credential.ticket;
     const isRpcWsPath = url.pathname === "/ws" || url.pathname.startsWith("/ws/");
     const isMediaPath = isMediaTicketPath(url.pathname);
     if (!isRpcWsPath && !isMediaPath) return null;
