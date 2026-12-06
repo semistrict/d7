@@ -292,6 +292,8 @@ export async function handleDockyardRoutes(
         id: `mem_${m.userId}`,
         organization_id: session.orgId,
         user_sub: m.userId,
+        username: null,
+        name: null,
         status: m.status === "removed" ? "inactive" : m.status,
         role: { slug: m.role },
         roles: m.roles.map((slug) => ({ slug })),

@@ -470,8 +470,8 @@ importers:
   apps/cloud:
     dependencies:
       '@bouncer/client':
-        specifier: ^0.6.0
-        version: 0.6.0
+        specifier: ^0.12.0
+        version: 0.12.0
       '@cloudflare/computer':
         specifier: 0.11.5
         version: 0.11.5(@cloudflare/workers-types@4.20260702.1)(@platformatic/vfs@0.5.0)(@voidzero-dev/vite-plus-core@8.3.8001(@types/node@24.12.4)(@volar/typescript@2.4.28(typescript@5.9.3))(esbuild@0.28.2)(jiti@2.7.0)(terser@5.48.0)(typescript@5.9.3)(unrun@0.2.39)(yaml@2.9.0))(ai@7.0.187(zod@4.6.7))(just-bash@3.6.2(supports-color@10.2.2))(zod@4.6.7)
@@ -3822,8 +3822,8 @@ packages:
   '@borewit/text-codec@0.2.3':
     resolution: {integrity: sha512-49CycTz1aAZmvFcwkeFyhud1HUmRIB5Tabf7ALV+VA4Iu85MTfz2cUwzPagMFAdVBvrWdkCxG67I30tUwwpKsw==}
 
-  '@bouncer/client@0.6.0':
-    resolution: {integrity: sha512-tpUwgMbz3sIWR5JljJprujNalqTEaYwixEuZa0YRlIFW4FCfBXKDmf2FUplhNdIWPFzcXuRfh9G/Dli735cqJw==}
+  '@bouncer/client@0.12.0':
+    resolution: {integrity: sha512-C1uRvGvqkr6nrSK2oWLf5yzI9RacpvK1tZdK3y0ID7wOiMdQ3w+Ti+3KsJRE0s04KdBt3C3WwFC6Mgm2lpWv2Q==}
 
   '@braintree/sanitize-url@7.1.2':
     resolution: {integrity: sha512-jigsZK+sMF/cuiB7sERuo9V7N9jx+dhmHHnQyDSVdpZwVutaBu7WvNYqMDLSgFgfB30n452TP3vjDAvFC973mA==}
@@ -17260,7 +17260,7 @@ snapshots:
 
   '@borewit/text-codec@0.2.3': {}
 
-  '@bouncer/client@0.6.0':
+  '@bouncer/client@0.12.0':
     dependencies:
       '@noble/post-quantum': 0.7.1
 

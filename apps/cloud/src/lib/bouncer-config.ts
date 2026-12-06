@@ -112,6 +112,8 @@ export function createDockyardBouncerClient(
     waitlist: isBouncerWaitlistEnabled(env),
     admins: parseBouncerAdmins(env.BOUNCER_ADMINS),
     orgs: true,
+    // Orgs are created on Dockyard's onboarding page, never per work email domain by Bouncer.
+    autoDomainOrgs: false,
     defaultRole: DOCKYARD_BOUNCER_DEFAULT_ROLE,
     multipleRoles: true,
     roles: DOCKYARD_BOUNCER_ROLES,
