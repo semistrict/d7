@@ -217,18 +217,25 @@ export default {
 
       // 5. Verify session (DPoP / Bearer / WS ticket / browser cookie), bound to hostOrg on org subdomains
       let session = await readSessionFromRequest(request, env, hostOrg);
-      const cookieSession = requestCredential(request).kind === "cookie" ? session : null;
+      const viaCookie = requestCredential(request).kind === "cookie";
+      const cookieSession = viaCookie ? session : null;
       const hasBrowserCookie = Boolean(
         parseCookies(request.headers.get("Cookie"))[SESSION_COOKIE_NAME],
       );
+      const upgrade = isWebSocketUpgrade(request);
 
       // A Bouncer browser session lives only as long as the SDK session it was opened in (same
       // user, same SDK `sessionId`), which the SDK refreshes and Bouncer can end every few
-      // minutes. `null` means Bouncer was unreachable. A WebSocket upgrade cannot set cookies.
+      // minutes. Only the SDK cookie is read here: an `Authorization` header on the same request
+      // (e.g. on /mcp) may carry some other session. `null` means Bouncer was unreachable.
       const bouncerSession =
-        hasBrowserCookie && (cookieSession ? cookieSession.authProvider === "bouncer" : !session)
+        viaCookie && hasBrowserCookie && (session ? session.authProvider === "bouncer" : true)
           ? await createDockyardBouncerClient(url, env)
-              .getSession(request, isWebSocketUpgrade(request) ? { refresh: false } : {})
+              .getSession(
+                new Request(url, { headers: { Cookie: request.headers.get("Cookie") ?? "" } }),
+                // A WebSocket upgrade cannot set cookies, so it never refreshes.
+                upgrade ? { refresh: false } : {},
+              )
               .then((result) => {
                 pendingSetCookies.push(...result.setCookie);
                 return result;
@@ -244,11 +251,11 @@ export default {
           bouncerSession.sessionId === cookieSession.sessionId;
         if (!live) {
           session = null;
-          // Bouncer ended the SDK session, or the browser now holds another one: revoke this
-          // Dockyard session and cut its open hub connections, which authenticated once at
-          // upgrade. Not when claims merely aged out of a no-refresh read (WebSocket upgrades):
-          // revocation keys on the SDK sessionId, which then lives on.
-          if (bouncerSession?.ended || bouncerSession?.user) {
+          // A refreshing read that does not return this SDK session is final: Bouncer ended it,
+          // the SDK cookie is gone, or another session replaced it. Revoke the Dockyard session
+          // and cut its open hub connections, which authenticated once at upgrade. Not on a
+          // no-refresh upgrade read, whose claims may merely have aged out of a live session.
+          if (bouncerSession && (bouncerSession.user || bouncerSession.ended || !upgrade)) {
             const ending = endDockyardSession(env, cookieSession);
             if (ctx) ctx.waitUntil(ending);
           }

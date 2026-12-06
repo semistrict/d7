@@ -143,7 +143,12 @@ export async function handleAuthRoutes(
   ): Promise<Response> => {
     const bouncer = createDockyardBouncerClient(url, env);
     const { user, sessionId, setCookie } = await bouncer.getSession(request);
-    const res = user && sessionId ? await handle({ bouncer, user, sessionId }) : signedOut();
+    // The SDK may have just rotated the refresh token: its cookie must reach the browser even
+    // when the handler fails.
+    const res = await (async () =>
+      user && sessionId ? handle({ bouncer, user, sessionId }) : signedOut())().catch(
+      (err: unknown) => loginPage(errorMessage(err, "Sign-in failed."), 502),
+    );
     return withCookies(res, setCookie);
   };
 
