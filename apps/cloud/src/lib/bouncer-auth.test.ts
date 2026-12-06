@@ -216,7 +216,7 @@ describe("Dockyard 7 Bouncer authentication, organizations & RBAC", () => {
             const grantType = form.get("grant_type");
             if (grantType === "client_credentials") {
               return Response.json({
-                access_token: "bat_app",
+                access_token: "bapp_app",
                 token_type: "Bearer",
                 expires_in: 600,
               });
@@ -392,11 +392,11 @@ describe("Dockyard 7 Bouncer authentication, organizations & RBAC", () => {
           r.headers.get("Bouncer-Act-Sub"),
         ]),
       ).toEqual([
-        ["GET", `${issuer}/api/v1/orgs`, "Bearer bat_app", "usr_pairwise_999"],
+        ["GET", `${issuer}/api/v1/orgs`, "Bearer bapp_app", "usr_pairwise_999"],
         [
           "POST",
           `${issuer}/api/v1/orgs/org_beta/invitations`,
-          "Bearer bat_app",
+          "Bearer bapp_app",
           "usr_pairwise_999",
         ],
       ]);

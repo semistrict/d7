@@ -13,7 +13,7 @@
     "typecheck": "effect-tsgo tsrs --noEmit"
   },
   "dependencies": {
-    "@bouncer/client": "file:/Users/ramon/.t3/worktrees/d7/bouncer-sdk-pack/bouncer-client-0.5.0.tgz",
+    "@bouncer/client": "^0.6.0",
     "@cloudflare/computer": "0.11.5",
     "@cloudflare/sandbox": "^1.0.3",
     "@earendil-works/chord": "1.8.0",
