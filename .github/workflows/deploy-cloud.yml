@@ -1,0 +1,84 @@
+name: Deploy Dockyard 7
+
+# Every push to main that touches what the dockyard7 Worker bundles (apps/cloud, the
+# web client, the headless t3 server staged into its container image, and the shared
+# packages) is built and deployed to d7.semistrict.com (apps/cloud/cloudflare.config.ts).
+# Run it by hand from the Actions tab to redeploy main.
+on:
+  push:
+    branches: [main]
+    paths:
+      - apps/cloud/**
+      - apps/web/**
+      - apps/server/**
+      - packages/**
+      - package.json
+      - pnpm-lock.yaml
+      - pnpm-workspace.yaml
+      - .npmrc
+      - .github/actions/setup-ci-deps/**
+      - .github/workflows/deploy-cloud.yml
+  workflow_dispatch:
+    inputs:
+      force:
+        description: Deploy even if the live Worker was changed outside this workflow (e.g. a local `pnpm run deploy`).
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+# One deploy at a time, in push order; a running deploy is never cancelled halfway.
+concurrency:
+  group: deploy-dockyard7
+  cancel-in-progress: false
+
+env:
+  CF_SEND_TELEMETRY: "false"
+
+jobs:
+  deploy:
+    name: Deploy dockyard7
+    # Fork-only: upstream (pingdotgg/t3code) has no dockyard7 Worker. A manual run from
+    # another branch would deploy that branch to production.
+    if: github.repository == 'semistrict/d7' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    environment:
+      name: production
+      url: https://d7.semistrict.com
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          sparse-checkout: |
+            /*
+            !/.repos/
+            !/apps/mobile/modules/t3-terminal/Vendor/**/*.a
+          sparse-checkout-cone-mode: false
+
+      - name: Setup Vite+
+        uses: ./.github/actions/setup-ci-deps
+        with:
+          install-args: --filter=@t3tools/cloud... --filter=@t3tools/web... --filter=t3...
+
+      # Builds the web client and the headless t3 server bundle, then `cf deploy` builds both
+      # container images from apps/cloud/Dockerfile (Docker is on the runner) and uploads the
+      # Worker. Secrets stay as they are: a deploy without --secrets-file keeps the deployed
+      # values. Without --force, a deploy stops if the Worker was changed outside this workflow.
+      - name: Deploy
+        working-directory: apps/cloud
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          DEPLOY_MESSAGE: ${{ github.event.head_commit.message || 'manual redeploy' }}
+          SHORT_SHA: ${{ github.sha }}
+          FORCE: ${{ inputs.force && '--force' || '' }}
+        run: |
+          set -euo pipefail
+          pnpm run build:web
+          node scripts/stage-t3-server.mjs
+          first_line="${DEPLOY_MESSAGE%%$'\n'*}"
+          # Same "<subject> (<sha>)" message shape as local deploys.
+          # shellcheck disable=SC2086 # FORCE is empty or a single flag.
+          pnpm exec cf deploy $FORCE --message "${first_line:0:88} (${SHORT_SHA:0:10})"
