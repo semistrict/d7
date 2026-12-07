@@ -89,7 +89,7 @@ export default defineConfig({
 
       // Non-secret defaults (Bouncer OIDC issuer + Hotbed GitHub App client ID for optional repo integration)
       BOUNCER_ISSUER: bindings.text("https://bouncer.semistrict.com"),
-      BOUNCER_WAITLIST: bindings.text("false"),
+      BOUNCER_WAITLIST: bindings.text("true"),
       BOUNCER_ADMINS: bindings.text(""),
       GITHUB_CLIENT_ID: bindings.text("Ov23li2OfqK7WCZDH6qU"),
       APP_DISPLAY_NAME: bindings.text("dockyard 7"),
