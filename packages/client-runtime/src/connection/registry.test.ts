@@ -262,7 +262,8 @@ const makeHarness = Effect.fn("TestEnvironmentRegistry.makeHarness")(function* (
     remove: (environmentId, removeOptions) =>
       Effect.gen(function* () {
         yield* options?.beforeRegistrationRemove?.(environmentId) ?? Effect.void;
-        yield* Ref.update(storedRemoved, (current) => new Set(current).add(environmentId));
+        if (removeOptions?.recordRemoval !== false)
+          yield* Ref.update(storedRemoved, (current) => new Set(current).add(environmentId));
         const removed = (yield* Ref.get(storedTargets)).filter(
           (target) => target.environmentId === environmentId,
         );
@@ -966,7 +967,7 @@ describe("EnvironmentRegistry", () => {
               Effect.map((entries) => entries.get(environmentId)),
             );
           const subscribed = yield* Deferred.make<void>();
-          yield* adoptDiscoveredEnvironments().pipe(
+          yield* adoptDiscoveredEnvironments(true).pipe(
             Effect.provideService(
               RelayEnvironmentDiscovery.RelayEnvironmentDiscovery,
               RelayEnvironmentDiscovery.RelayEnvironmentDiscovery.of({
@@ -989,6 +990,14 @@ describe("EnvironmentRegistry", () => {
           );
           // A machine saved over another route gets no T3 Connect route, and an unchecked one waits.
           expect(connectionRoutes((yield* entry(BEARER_TARGET.environmentId))!)).toHaveLength(1);
+          expect(yield* entry(second)).toBeUndefined();
+
+          yield* list(discovered(second));
+          yield* saved(second);
+          expect(yield* entry(first)).toBeUndefined();
+          expect(yield* entry(BEARER_TARGET.environmentId)).toBeDefined();
+          yield* list(discovered(first));
+          yield* saved(first);
           expect(yield* entry(second)).toBeUndefined();
 
           yield* registry.remove(first);

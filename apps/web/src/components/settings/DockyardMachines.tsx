@@ -41,8 +41,6 @@ async function request<T>(query = "", body = ""): Promise<T> {
 }
 async function unlink(id: string) {
   await request("?action=unlink&id=" + encodeURIComponent(id));
-  const { stopDockyardRelay } = await import("~/cloud/dockyardRelay");
-  await stopDockyardRelay();
   window.location.reload();
 }
 function Unlink({ label, onUnlink }: { label: string; onUnlink: () => Promise<void> }) {

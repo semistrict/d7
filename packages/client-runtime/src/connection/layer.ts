@@ -125,7 +125,7 @@ export const wakeBackedOffDiscoveredEnvironments = Effect.fn(
  * listing still in memory does not undo the sign-out cleanup.
  */
 export const adoptDiscoveredEnvironments = Effect.fn("connection.adoptDiscoveredEnvironments")(
-  function* () {
+  function* (authoritative = false) {
     const registry = yield* EnvironmentRegistry.EnvironmentRegistry;
     const discovery = yield* RelayEnvironmentDiscovery.RelayEnvironmentDiscovery;
     // Unset until a listing starts here: what discovery already holds may predate a sign-out.
@@ -153,6 +153,20 @@ export const adoptDiscoveredEnvironments = Effect.fn("connection.adoptDiscovered
       Stream.runForEach(
         Effect.fnUntraced(function* ({ current, generation }) {
           if (!current.listed || generation === undefined) return;
+          if (
+            authoritative &&
+            !current.refreshing &&
+            !current.offline &&
+            Option.isNone(current.error)
+          ) {
+            yield* registry
+              .removeRelayEnvironments({ generation, keep: current.environments })
+              .pipe(
+                Effect.catch((error) =>
+                  Effect.logWarning("Could not remove a disconnected machine.", { error }),
+                ),
+              );
+          }
           const saved = yield* SubscriptionRef.get(registry.entries);
           for (const { environment, availability, status } of current.environments.values()) {
             const environmentId = environment.environmentId;
@@ -192,6 +206,7 @@ export const adoptDiscoveredEnvironments = Effect.fn("connection.adoptDiscovered
 export type ConnectionLayerOptions = RpcSession.RpcSessionOptions &
   RemoteEnvironmentAuthorization.RemoteEnvironmentAuthorizationOptions & {
     readonly routeOrder?: ConnectionDriver.RouteOrder;
+    readonly authoritativeRelayDirectory?: boolean;
   };
 
 export function layerWithOptions(options: ConnectionLayerOptions) {
@@ -235,7 +250,7 @@ export function layerWithOptions(options: ConnectionLayerOptions) {
       );
       yield* Deferred.await(platformApplied).pipe(
         Effect.timeoutOption("10 seconds"),
-        Effect.andThen(adoptDiscoveredEnvironments()),
+        Effect.andThen(adoptDiscoveredEnvironments(options.authoritativeRelayDirectory)),
         Effect.forkScoped,
       );
     }).pipe(Effect.withSpan("clientRuntime.connection.application.start")),

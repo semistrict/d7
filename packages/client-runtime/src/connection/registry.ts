@@ -97,6 +97,11 @@ export class PlatformEnvironmentRemovalError extends Schema.TaggedError<Platform
   }
 }
 
+interface RelayDirectory {
+  readonly generation: number;
+  readonly keep: ReadonlyMap<string, unknown>;
+}
+
 interface RegistrationOptions {
   readonly knownAddressOnly?: boolean;
   readonly sshTunnelClaim?: string;
@@ -175,7 +180,9 @@ export class EnvironmentRegistry extends Context.Service<
       Option.Option<ConnectionCatalogEntry>,
       Persistence.ConnectionPersistenceError
     >;
-    readonly removeRelayEnvironments: () => Effect.Effect<
+    readonly removeRelayEnvironments: (
+      directory?: RelayDirectory,
+    ) => Effect.Effect<
       void,
       | Persistence.ConnectionPersistenceError
       | ConnectionAttemptError
@@ -939,6 +946,7 @@ export const make = Effect.gen(function* () {
   /** Callers hold its lease lock. */
   const removeLocked = Effect.fn("EnvironmentRegistry.removeLocked")(function* (
     environmentId: EnvironmentId,
+    fromDirectory = false,
   ) {
     if ((yield* Ref.get(platformEnvironmentIds)).has(environmentId)) {
       return yield* new PlatformEnvironmentRemovalError({
@@ -948,7 +956,10 @@ export const make = Effect.gen(function* () {
     const entry = yield* getEntry(environmentId);
 
     yield* pullRequestRoutingPermissions.forget(environmentId);
-    yield* registrations.remove(environmentId);
+    yield* registrations.remove(
+      environmentId,
+      fromDirectory ? { recordRemoval: false } : undefined,
+    );
     yield* Ref.update(persistedEnvironmentIds, (current) => {
       const next = new Set(current);
       next.delete(environmentId);
@@ -1152,10 +1163,13 @@ export const make = Effect.gen(function* () {
   });
 
   const removeRelayEnvironments = Effect.fn("EnvironmentRegistry.removeRelayEnvironments")(
-    function* () {
-      yield* Ref.update(relayGeneration, (current) => current + 1);
+    function* (directory?: RelayDirectory) {
+      if (directory) {
+        if (directory.generation !== (yield* Ref.get(relayGeneration))) return;
+      } else yield* Ref.update(relayGeneration, (current) => current + 1);
       const relayEnvironmentIds = [...(yield* SubscriptionRef.get(entries)).values()]
         .filter((entry) => {
+          if (directory?.keep.has(entry.target.environmentId)) return false;
           const routes = connectionRoutes(entry);
           return routesAfterSignOut(routes).length !== routes.length;
         })
@@ -1169,7 +1183,8 @@ export const make = Effect.gen(function* () {
             Effect.gen(function* () {
               const entry = yield* userEntry(environmentId);
               const remaining = routesAfterSignOut(connectionRoutes(entry));
-              if (remaining.length === 0) return yield* removeLocked(environmentId);
+              if (remaining.length === 0)
+                return yield* removeLocked(environmentId, directory !== undefined);
               yield* replaceRoutesLocked(entry, remaining);
             }),
           ).pipe(Effect.catchTags({ EnvironmentNotRegisteredError: () => Effect.void })),
@@ -1179,7 +1194,7 @@ export const make = Effect.gen(function* () {
         },
       );
       // The next sign-in adds every account environment again, removed ones included.
-      if ((yield* storage.listRemoved).length > 0) yield* registrations.forgetRemoved;
+      if (!directory && (yield* storage.listRemoved).length > 0) yield* registrations.forgetRemoved;
     },
     (cleanup) => relayAdoptionLock.withPermits(1)(cleanup),
   );

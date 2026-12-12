@@ -213,6 +213,10 @@ describe("ConnectionCatalogDocument", () => {
       registration,
     );
 
+    expect(
+      removeConnectionFromCatalog(registered, ENVIRONMENT_ID, { recordRemoval: false })
+        .removedEnvironmentIds,
+    ).toEqual([]);
     const removed = removeConnectionFromCatalog(registered, ENVIRONMENT_ID);
     expect(removed).toEqual({
       ...EMPTY_CONNECTION_CATALOG_DOCUMENT,
