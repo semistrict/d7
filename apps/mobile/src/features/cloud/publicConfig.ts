@@ -1,3 +1,4 @@
+import { UPSTREAM_CONNECT_ENABLED } from "@t3tools/contracts/relay";
 import Constants from "expo-constants";
 import { relayClerkTokenOptions } from "@t3tools/shared/relayAuth";
 import { normalizeSecureRelayUrl } from "@t3tools/shared/relayUrl";
@@ -57,6 +58,7 @@ function normalizeSecureUrl(value: unknown): string | null {
 }
 
 export function resolveCloudPublicConfig(extra: ExpoExtra = Constants.expoConfig?.extra) {
+  if (!UPSTREAM_CONNECT_ENABLED) extra = undefined;
   return {
     clerk: {
       publishableKey: trimNonEmpty(extra?.clerk?.publishableKey),

@@ -7161,14 +7161,10 @@
     ", um dich zu verbinden."
   ],
   "061db4286660c980": "Dieses Gerät ist offline",
-  "7ada273df5553bca": "Dieses Gerät lädt noch seine T3-Connect-Anmeldung",
   "bc1e9f13486ec3a5": [["host"], " wartet darauf, dass jemand dieses Gerät genehmigt"],
   "48914c27b7c236c1": [["host"], " verwendet eine ältere T3-Code-Version"],
   "1264a8595d7f54c0": "Die Uhr dieses Geräts geht falsch",
-  "7f1fbbeca06af652": [["host"], " ist nicht mit deinem T3-Connect-Konto verknüpft"],
-  "a74cb03733de05dd": "T3 Connect hat einen Fehler zurückgegeben",
   "9cb566bb725d2984": ["Der Tunnel von ", ["host"], " wird noch eingerichtet"],
-  "57dea97fc7fb406f": ["T3 Connect ist für ", ["host"], " nicht aktiviert"],
   "ec84381209552a7a": ["Der Tunnel von ", ["host"], " ist offline"],
   "ff7dd3aab2eb7853": [
     "Der Tunnel funktioniert, aber T3 Code auf ",
@@ -7181,10 +7177,7 @@
   "89afd6fd3f7e1da0": ["Der Tunnel von ", ["host"], " hat die Verbindung abgelehnt"],
   "b55a208cde6310e5": [["host"], " hat nicht rechtzeitig geantwortet"],
   "0e7c41f9168ff3d4": "Dieses Gerät konnte die Verbindung nicht vorbereiten",
-  "232d79ff914c910d": "T3 Connect hat die Anmeldung dieses Geräts nicht akzeptiert",
-  "c987a6d0235cc6c4": "Dieses Gerät kann T3 Connect nicht erreichen",
   "8f820ec6dbabefd2": ["Dieses Gerät kann den Tunnel von ", ["host"], " nicht erreichen"],
-  "5ec39810fe974f5c": ["T3 Connect konnte den Tunnel von ", ["host"], " nicht erreichen"],
   "51ae508ed80acee6": ["T3 Code auf ", ["host"], " hat dieses Gerät nicht akzeptiert"],
   "0bdc021cb93821d7": ["T3 Code auf ", ["host"], " hat nicht geantwortet"],
   "bb54c41bcdcd711b": [
@@ -7220,12 +7213,6 @@
     ["host"],
     " und versuche es dann erneut."
   ],
-  "959db46811a67482": "Prüfe, ob dieses Gerät beim selben T3-Connect-Konto angemeldet ist wie der Host.",
-  "08623649139481e8": [
-    "Öffne auf ",
-    ["host"],
-    " Einstellungen > Freigabe & Zugriff und aktiviere T3 Connect."
-  ],
   "5aa542d96a0586e4": "Warte eine Minute. T3 Code versucht es von selbst erneut.",
   "da20a85d67fc4a71": "Warte ein paar Minuten. T3 Code versucht es von selbst erneut.",
   "e3f82d69d5f4af68": "Wenn es weiter fehlschlägt, kopiere die Diagnosedaten und melde den Fehler.",
@@ -7243,9 +7230,7 @@
     ["host"],
     " von diesem Gerät und füge es erneut hinzu."
   ],
-  "a300aff809415eee": "Melde dich bei T3 Connect ab und wieder an.",
   "e074b845dd506894": "Prüfe die Internetverbindung dieses Geräts.",
-  "886730f4461ac81a": "Ein VPN, eine Firewall oder ein Werbeblocker auf diesem Gerät kann T3 Connect blockieren.",
   "78e71c35396e1200": "Ein VPN, eine Firewall oder ein DNS-Filter auf diesem Gerät kann den Tunnel blockieren.",
   "1a91e028fcc66d25": "Versuche ein anderes Netzwerk oder füge eine direkte Route hinzu, etwa eine Tailscale-Adresse.",
   "a13e24621d73dee1": [
@@ -13621,18 +13606,12 @@
   "4b3c32488aeb6888": ["Die Sitzung dieses Geräts auf ", ["host"], " ist abgelaufen"],
   "4f999b756625e3c9": ["Der Zugriff dieses Geräts auf ", ["host"], " wurde widerrufen"],
   "2c0262f6931c8c4d": ["T3 Code auf ", ["host"], " hat die Anmeldung dieses Geräts nicht erhalten"],
-  "96b19540d3b0d48b": "T3 Connect hat den Anmeldenachweis dieses Geräts abgelehnt",
   "133b5b6c6db541b9": [
     "T3 Code auf ",
     ["host"],
     " hat den Anmeldenachweis dieses Geräts abgelehnt"
   ],
   "99764ff16fb386f2": ["Dieses Gerät hat keine Berechtigung für den Zugriff auf ", ["host"]],
-  "f121312ffb55e385": [
-    "Die Sitzung dieses Geräts auf ",
-    ["host"],
-    " ist abgelaufen. Versuche es erneut oder melde dich bei T3 Connect ab und wieder an."
-  ],
   "296de0abdaad2844": [
     "Die Sitzung dieses Geräts auf ",
     ["host"],
@@ -13661,16 +13640,10 @@
     ["host"],
     "."
   ],
-  "2e7dc4607c528a79": "Versuche es erneut. Wenn es weiterhin fehlschlägt, melde dich bei T3 Connect ab und wieder an.",
   "f6b8265f592c9ff9": [
     "Versuche es erneut. Wenn es weiterhin fehlschlägt, prüfe eventuelle Proxys zwischen diesem Gerät und ",
     ["host"],
     " oder kopple dieses Gerät erneut."
-  ],
-  "cfce15ec99663778": [
-    "Die Anmeldung dieses Geräts bei ",
-    ["host"],
-    " gewährt nicht den erforderlichen Zugriff. Versuche es erneut oder melde dich bei T3 Connect ab und wieder an."
   ],
   "be9c037310085460": [
     "Die Anmeldung dieses Geräts bei ",
@@ -13678,11 +13651,6 @@
     " gewährt nicht den erforderlichen Zugriff. Kopple es erneut mit einem Kopplungslink von ",
     ["host"],
     ", der die benötigten Berechtigungen enthält."
-  ],
-  "a424fe10a4cfed9d": [
-    "T3 Code auf ",
-    ["host"],
-    " hat die Anmeldung dieses Geräts nicht akzeptiert. Versuche es erneut oder melde dich bei T3 Connect ab und wieder an."
   ],
   "57b997ea239b01eb": "Die Umgebung hat keine Zugangsdaten für diese Anfrage erhalten.",
   "4e35f20768655e8d": "Die Umgebungssitzung ist abgelaufen.",
@@ -14156,6 +14124,77 @@
   "c868b348e6b2f4b0": "Aus Warteschlange entfernen",
   "a8edc9a3b31cf829": "Aus Warteschlange entfernen?",
   "eaf3beb8101eccd9": "Nichts ausgewählt",
+  "b54b6d69e5b54ff7": "Dieses Gerät lädt noch seine T3-Connect-Anmeldung",
+  "9920c7fba24fc932": "D7 hat den Anmeldenachweis dieses Geräts abgelehnt",
+  "f4f0cc8bd84f23d5": [["host"], " ist nicht mit deinem T3-Connect-Konto verknüpft"],
+  "26ce07257b8423e0": "D7 hat einen Fehler zurückgegeben",
+  "6146a42867bedc55": ["D7 ist für ", ["host"], " nicht aktiviert"],
+  "11c8bc7aa7874106": "D7 hat die Anmeldung dieses Geräts nicht akzeptiert",
+  "e4f580d4c375e661": "Dieses Gerät kann D7 nicht erreichen",
+  "1909a50dd8177a1f": ["D7 konnte den Tunnel von ", ["host"], " nicht erreichen"],
+  "0c012e262b46fa72": [
+    "Die Sitzung dieses Geräts auf ",
+    ["host"],
+    " ist abgelaufen. Versuche es erneut oder melde dich bei D7 ab und wieder an."
+  ],
+  "b0abd7c9eea4f282": "Versuche es erneut. Wenn es weiterhin fehlschlägt, melde dich bei D7 ab und wieder an.",
+  "7dd5202042196953": "Prüfe, ob dieses Gerät beim selben T3-Connect-Konto angemeldet ist wie der Host.",
+  "898cd0cbf2bb11db": [
+    "Öffne auf ",
+    ["host"],
+    " Einstellungen > Freigabe & Zugriff und aktiviere D7."
+  ],
+  "411a57a2c8488117": "Melde dich bei D7 ab und wieder an.",
+  "0032d77cb88325eb": "Ein VPN, eine Firewall oder ein Werbeblocker auf diesem Gerät kann D7 blockieren.",
+  "c59af6b62c8869a6": [
+    "Die Anmeldung dieses Geräts bei ",
+    ["host"],
+    " gewährt nicht den erforderlichen Zugriff. Versuche es erneut oder melde dich bei D7 ab und wieder an."
+  ],
+  "e01570d3c16a9765": [
+    "T3 Code auf ",
+    ["host"],
+    " hat die Anmeldung dieses Geräts nicht akzeptiert. Versuche es erneut oder melde dich bei D7 ab und wieder an."
+  ],
+  "4ea38dec3a0f1b65": "Adding project…",
+  "2dc56b9c87b7e4b8": "Updating project…",
+  "5b227eeeba976a27": "Removing project…",
+  "c3a54f8b20e2388a": "Canceling clone…",
+  "d68e21c32837e3b3": "Importing threads…",
+  "04f2e951064db98f": "Loading folders…",
+  "fd3d84308d60a4b1": "Adding repository…",
+  "b7ee9fe921b2aafa": "Saving layout approval…",
+  "4435a91af55429a2": "Looking up repository…",
+  "0a4a9cfa3a20d11c": "Publishing repository…",
+  "d91aa7e6931eaf93": "Switching branch…",
+  "b6540f8c11d4786d": "Creating branch…",
+  "b273f126a3282c55": "Creating worktree…",
+  "b1332e35db7b40af": "Removing worktree…",
+  "cfac6f07754e607c": "Pulling changes…",
+  "664bcba9d1517a2e": "Initializing repository…",
+  "ff903eb582ac63cd": "Opening pull request thread…",
+  "361faf6e0f68eae2": "Looking up pull request…",
+  "c33e089772064ba2": "Opening in editor…",
+  "c0b9e576404fb99d": "Starting thread…",
+  "e0fd4baa206cf640": "Deleting thread…",
+  "78cb1a88dfe983e8": "Archiving thread…",
+  "a3ce3e22cd9ed1d9": "Restoring thread…",
+  "340504ca7b41564c": "Stopping session…",
+  "c342ab14cff44487": "Reverting thread…",
+  "3fcb723951f2cb4e": "Forking thread…",
+  "e93aff0f87d43c40": "Merging thread…",
+  "90fa0b7cf3c0910e": "Stopping workflow…",
+  "a13e5af3ce98d6dc": "Resuming workflow…",
+  "d69572f2046799fc": "Updating scheduled task…",
+  "31274bda011a1670": "Cleaning up storage…",
+  "db7cdbfb5e112ae5": "Creating share link…",
+  "2995cf27a437c3cd": "Updating environment link…",
+  "5c357cfc1a631aa7": "Creating organization…",
+  "9afaa25f69193195": "Switching organization…",
+  "35d1ea6461f7b998": "Joining organization…",
+  "110d08cbe7745719": "Updating provider…",
+  "bd788a6ec3cb43ef": [["environment"], " · +", ["count"], " weitere"],
+  "5a2a24127f1f2666": ["+", ["count"], " weitere in Arbeit"],
   "4bcfa3b976a421cf": "Nebenchat",
   "23be753133ae6950": "Thread",
   "0001ae5846061bb6": "Thread auf {machine}",

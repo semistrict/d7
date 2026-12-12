@@ -1,3 +1,4 @@
+import { UPSTREAM_CONNECT_ENABLED } from "@t3tools/contracts/relay";
 import { msg } from "gt-i18n";
 import { ScrollView, ScrollViewContent, Text, useRootContext, View } from "nitro-ui-renderer";
 
@@ -68,10 +69,12 @@ export function WelcomeScreen(props: {
             textAlign="center"
             layout={{ marginTop: 12, maxWidth: 246 }}
           >
-            {m(msg("Sign in once to connect to all your computers."))}
+            {UPSTREAM_CONNECT_ENABLED
+              ? m(msg("Sign in once to connect to all your computers."))
+              : m(msg("Pair with a QR code or address"))}
           </Text>
           <Pressable
-            onPress={props.onSignIn}
+            onPress={UPSTREAM_CONNECT_ENABLED ? props.onSignIn : props.onPair}
             layout={{
               marginTop: 36,
               ...buttonLayout,
@@ -86,18 +89,22 @@ export function WelcomeScreen(props: {
               textAlign="center"
               layout={{ flexShrink: 1 }}
             >
-              {m(msg`Sign in to ${{ product: "T3 Connect" }}`)}
+              {UPSTREAM_CONNECT_ENABLED
+                ? m(msg`Sign in to ${{ product: "T3 Connect" }}`)
+                : m(msg("Add environment"))}
             </Text>
             <Icon name="arrow.right" size={17} color="#000000" />
           </Pressable>
-          <Pressable onPress={props.onPair} layout={{ ...buttonLayout, marginTop: 6 }}>
-            <View layout={{ maxWidth: "100%" }}>
-              <Text fontSize={15} color="#aaa9b2" numberOfLines={0} textAlign="center">
-                {m(msg("Connect locally instead"))}
-              </Text>
-              <View layout={{ height: 1 }} style={{ background: "#626168" }} />
-            </View>
-          </Pressable>
+          {UPSTREAM_CONNECT_ENABLED ? (
+            <Pressable onPress={props.onPair} layout={{ ...buttonLayout, marginTop: 6 }}>
+              <View layout={{ maxWidth: "100%" }}>
+                <Text fontSize={15} color="#aaa9b2" numberOfLines={0} textAlign="center">
+                  {m(msg("Connect locally instead"))}
+                </Text>
+                <View layout={{ height: 1 }} style={{ background: "#626168" }} />
+              </View>
+            </Pressable>
+          ) : null}
         </WelcomeIntro>
       </ScrollViewContent>
     </ScrollView>

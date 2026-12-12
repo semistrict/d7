@@ -1462,3 +1462,6 @@ export const RelayApi = HttpApi.make("RelayApi")
     "Control-plane API for linking T3 environments, connecting authorized clients, and publishing agent activity.",
   );
 export type RelayApi = typeof RelayApi;
+
+// D7 only uses the relay wire contract. Bundled upstream keys must never activate a second account.
+export const UPSTREAM_CONNECT_ENABLED: boolean = false;

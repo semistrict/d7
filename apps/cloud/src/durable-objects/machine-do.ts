@@ -1,6 +1,6 @@
 import { randomToken } from "../lib/crypto.ts";
 import { DurableObject } from "cloudflare:workers";
-import type { AppEnv } from "../env.ts";
+import { userProfileStub, type AppEnv } from "../env.ts";
 import { runSqlMigrations } from "../db/migrate.ts";
 
 type Reply = {
@@ -17,6 +17,10 @@ export class MachineDO extends DurableObject<AppEnv> {
   constructor(ctx: DurableObjectState, env: AppEnv) {
     super(ctx, env);
     runSqlMigrations(ctx.storage.sql, [
+      {
+        id: "002_pairing",
+        statements: ["CREATE TABLE IF NOT EXISTS claimed (id INTEGER PRIMARY KEY)"],
+      },
       {
         id: "001_machine",
         statements: [
@@ -37,10 +41,26 @@ export class MachineDO extends DurableObject<AppEnv> {
   }
 
   enroll(owner: string) {
-    return (
-      this.ctx.storage.sql.exec("INSERT OR IGNORE INTO machine(id,owner) VALUES(1,?)", owner)
-        .rowsWritten === 1
-    );
+    const sql = this.ctx.storage.sql;
+    return this.ctx.storage.transactionSync(() => {
+      if (
+        this.machine ||
+        !sql.exec("INSERT OR IGNORE INTO claimed VALUES(1) RETURNING id").toArray().length
+      )
+        return false;
+      sql.exec("INSERT INTO machine(id,owner) VALUES(1,?)", owner);
+      return true;
+    });
+  }
+  linked(environmentId: string) {
+    const current = this.machine;
+    return Boolean(current && (!current.environmentId || current.environmentId === environmentId));
+  }
+  async disconnect(id: string) {
+    const current = this.machine;
+    if (!current) return;
+    await userProfileStub(this.env, current.owner).removeMachine(id);
+    this.revoke(current.owner);
   }
   describe(owner: string) {
     const machine = this.machine;
@@ -50,7 +70,7 @@ export class MachineDO extends DurableObject<AppEnv> {
   }
   revoke(owner: string) {
     if (this.machine?.owner !== owner) return;
-    for (const ws of this.ctx.getWebSockets()) ws.close(1000, "Unlinked");
+    for (const ws of this.ctx.getWebSockets()) ws.close(4003, "Unlinked");
     this.ctx.storage.transactionSync(() => {
       this.ctx.storage.sql.exec("DELETE FROM machine");
       this.ctx.storage.sql.exec("DELETE FROM history");

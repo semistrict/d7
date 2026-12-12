@@ -7128,14 +7128,10 @@
     " för att ansluta."
   ],
   "061db4286660c980": "Den här enheten är offline",
-  "7ada273df5553bca": "Den här enheten läser fortfarande in sin T3 Connect-inloggning",
   "bc1e9f13486ec3a5": [["host"], " väntar på att någon ska godkänna den här enheten"],
   "48914c27b7c236c1": [["host"], " kör en äldre T3 Code"],
   "1264a8595d7f54c0": "Den här enhetens klocka går fel",
-  "7f1fbbeca06af652": [["host"], " är inte länkad till ditt T3 Connect-konto"],
-  "a74cb03733de05dd": "T3 Connect returnerade ett fel",
   "9cb566bb725d2984": ["Tunneln för ", ["host"], " håller fortfarande på att konfigureras"],
-  "57dea97fc7fb406f": ["T3 Connect är inte aktiverat för ", ["host"]],
   "ec84381209552a7a": ["Tunneln för ", ["host"], " är offline"],
   "ff7dd3aab2eb7853": ["Tunneln fungerar, men T3 Code på ", ["host"], " svarade inte"],
   "d5e292bd317ce0f5": ["T3 Code på ", ["host"], " skickade ett oväntat svar"],
@@ -7144,10 +7140,7 @@
   "89afd6fd3f7e1da0": ["Tunneln för ", ["host"], " nekade anslutningen"],
   "b55a208cde6310e5": [["host"], " svarade inte i tid"],
   "0e7c41f9168ff3d4": "Den här enheten kunde inte förbereda anslutningen",
-  "232d79ff914c910d": "T3 Connect godtog inte den här enhetens inloggning",
-  "c987a6d0235cc6c4": "Den här enheten når inte T3 Connect",
   "8f820ec6dbabefd2": ["Den här enheten når inte tunneln för ", ["host"]],
-  "5ec39810fe974f5c": ["T3 Connect kunde inte nå tunneln för ", ["host"]],
   "51ae508ed80acee6": ["T3 Code på ", ["host"], " godtog inte den här enheten"],
   "0bdc021cb93821d7": ["T3 Code på ", ["host"], " svarade inte"],
   "bb54c41bcdcd711b": [
@@ -7183,12 +7176,6 @@
     ["host"],
     " och försök sedan igen."
   ],
-  "959db46811a67482": "Kontrollera att den här enheten är inloggad på samma T3 Connect-konto som värden.",
-  "08623649139481e8": [
-    "Öppna Inställningar > Delning och åtkomst på ",
-    ["host"],
-    " och aktivera T3 Connect."
-  ],
   "5aa542d96a0586e4": "Vänta en minut. T3 Code försöker igen av sig själv.",
   "da20a85d67fc4a71": "Vänta några minuter. T3 Code försöker igen av sig själv.",
   "e3f82d69d5f4af68": "Om det fortsätter att misslyckas, kopiera diagnostiken och rapportera det.",
@@ -7206,9 +7193,7 @@
     ["host"],
     " från den här enheten och lägg till den igen."
   ],
-  "a300aff809415eee": "Logga ut från T3 Connect och logga in igen.",
   "e074b845dd506894": "Kontrollera den här enhetens internetanslutning.",
-  "886730f4461ac81a": "Ett VPN, en brandvägg eller en annonsblockerare på den här enheten kan blockera T3 Connect.",
   "78e71c35396e1200": "Ett VPN, en brandvägg eller ett DNS-filter på den här enheten kan blockera tunneln.",
   "1a91e028fcc66d25": "Prova ett annat nätverk eller lägg till en direkt rutt, till exempel en Tailscale-adress.",
   "a13e24621d73dee1": [
@@ -13457,14 +13442,8 @@
   "4b3c32488aeb6888": ["Den här enhetens session på ", ["host"], " har gått ut"],
   "4f999b756625e3c9": ["Den här enhetens åtkomst till ", ["host"], " har återkallats"],
   "2c0262f6931c8c4d": ["T3 Code på ", ["host"], " tog inte emot den här enhetens inloggning"],
-  "96b19540d3b0d48b": "T3 Connect avvisade den här enhetens inloggningsbevis",
   "133b5b6c6db541b9": ["T3 Code på ", ["host"], " avvisade den här enhetens inloggningsbevis"],
   "99764ff16fb386f2": ["Den här enheten har inte behörighet att komma åt ", ["host"]],
-  "f121312ffb55e385": [
-    "Den här enhetens session på ",
-    ["host"],
-    " har gått ut. Försök igen, eller logga ut från T3 Connect och logga in igen."
-  ],
   "296de0abdaad2844": [
     "Den här enhetens session på ",
     ["host"],
@@ -13493,16 +13472,10 @@
     ["host"],
     "."
   ],
-  "2e7dc4607c528a79": "Försök igen. Om det fortsätter att misslyckas, logga ut från T3 Connect och logga in igen.",
   "f6b8265f592c9ff9": [
     "Försök igen. Om det fortsätter att misslyckas, kontrollera eventuella proxys mellan den här enheten och ",
     ["host"],
     ", eller parkoppla den här enheten igen."
-  ],
-  "cfce15ec99663778": [
-    "Den här enhetens inloggning till ",
-    ["host"],
-    " ger inte den åtkomst som krävs. Försök igen, eller logga ut från T3 Connect och logga in igen."
   ],
   "be9c037310085460": [
     "Den här enhetens inloggning till ",
@@ -13510,11 +13483,6 @@
     " ger inte den åtkomst som krävs. Parkoppla den igen med en parkopplingslänk från ",
     ["host"],
     " som ger de behörigheter som behövs."
-  ],
-  "a424fe10a4cfed9d": [
-    "T3 Code på ",
-    ["host"],
-    " godtog inte den här enhetens inloggning. Försök igen, eller logga ut från T3 Connect och logga in igen."
   ],
   "57b997ea239b01eb": "Miljön tog inte emot några autentiseringsuppgifter för den här begäran.",
   "4e35f20768655e8d": "Miljösessionen har gått ut.",
@@ -13976,6 +13944,77 @@
   "c868b348e6b2f4b0": "Ta bort från kön",
   "a8edc9a3b31cf829": "Ta bort från kön?",
   "eaf3beb8101eccd9": "Inget valt",
+  "b54b6d69e5b54ff7": "Den här enheten läser fortfarande in sin D7-inloggning",
+  "9920c7fba24fc932": "D7 avvisade den här enhetens inloggningsbevis",
+  "f4f0cc8bd84f23d5": [["host"], " är inte länkad till ditt D7-konto"],
+  "26ce07257b8423e0": "D7 returnerade ett fel",
+  "6146a42867bedc55": ["D7 är inte aktiverat för ", ["host"]],
+  "11c8bc7aa7874106": "D7 godtog inte den här enhetens inloggning",
+  "e4f580d4c375e661": "Den här enheten når inte D7",
+  "1909a50dd8177a1f": ["D7 kunde inte nå tunneln för ", ["host"]],
+  "0c012e262b46fa72": [
+    "Den här enhetens session på ",
+    ["host"],
+    " har gått ut. Försök igen, eller logga ut från D7 och logga in igen."
+  ],
+  "b0abd7c9eea4f282": "Försök igen. Om det fortsätter att misslyckas, logga ut från D7 och logga in igen.",
+  "7dd5202042196953": "Kontrollera att den här enheten är inloggad på samma D7-konto som värden.",
+  "898cd0cbf2bb11db": [
+    "Öppna Inställningar > Delning och åtkomst på ",
+    ["host"],
+    " och aktivera D7."
+  ],
+  "411a57a2c8488117": "Logga ut från D7 och logga in igen.",
+  "0032d77cb88325eb": "Ett VPN, en brandvägg eller en annonsblockerare på den här enheten kan blockera D7.",
+  "c59af6b62c8869a6": [
+    "Den här enhetens inloggning till ",
+    ["host"],
+    " ger inte den åtkomst som krävs. Försök igen, eller logga ut från D7 och logga in igen."
+  ],
+  "e01570d3c16a9765": [
+    "T3 Code på ",
+    ["host"],
+    " godtog inte den här enhetens inloggning. Försök igen, eller logga ut från D7 och logga in igen."
+  ],
+  "4ea38dec3a0f1b65": "Adding project…",
+  "2dc56b9c87b7e4b8": "Updating project…",
+  "5b227eeeba976a27": "Removing project…",
+  "c3a54f8b20e2388a": "Canceling clone…",
+  "d68e21c32837e3b3": "Importing threads…",
+  "04f2e951064db98f": "Loading folders…",
+  "fd3d84308d60a4b1": "Adding repository…",
+  "b7ee9fe921b2aafa": "Saving layout approval…",
+  "4435a91af55429a2": "Looking up repository…",
+  "0a4a9cfa3a20d11c": "Publishing repository…",
+  "d91aa7e6931eaf93": "Switching branch…",
+  "b6540f8c11d4786d": "Creating branch…",
+  "b273f126a3282c55": "Creating worktree…",
+  "b1332e35db7b40af": "Removing worktree…",
+  "cfac6f07754e607c": "Pulling changes…",
+  "664bcba9d1517a2e": "Initializing repository…",
+  "ff903eb582ac63cd": "Opening pull request thread…",
+  "361faf6e0f68eae2": "Looking up pull request…",
+  "c33e089772064ba2": "Opening in editor…",
+  "c0b9e576404fb99d": "Starting thread…",
+  "e0fd4baa206cf640": "Deleting thread…",
+  "78cb1a88dfe983e8": "Archiving thread…",
+  "a3ce3e22cd9ed1d9": "Restoring thread…",
+  "340504ca7b41564c": "Stopping session…",
+  "c342ab14cff44487": "Reverting thread…",
+  "3fcb723951f2cb4e": "Forking thread…",
+  "e93aff0f87d43c40": "Merging thread…",
+  "90fa0b7cf3c0910e": "Stopping workflow…",
+  "a13e5af3ce98d6dc": "Resuming workflow…",
+  "d69572f2046799fc": "Updating scheduled task…",
+  "31274bda011a1670": "Cleaning up storage…",
+  "db7cdbfb5e112ae5": "Creating share link…",
+  "2995cf27a437c3cd": "Updating environment link…",
+  "5c357cfc1a631aa7": "Creating organization…",
+  "9afaa25f69193195": "Switching organization…",
+  "35d1ea6461f7b998": "Joining organization…",
+  "110d08cbe7745719": "Updating provider…",
+  "bd788a6ec3cb43ef": [["environment"], " · ytterligare ", ["count"]],
+  "5a2a24127f1f2666": ["Ytterligare ", ["count"], " pågår"],
   "4bcfa3b976a421cf": "Sidochatt",
   "23be753133ae6950": "Tråd",
   "0001ae5846061bb6": "Tråd på {machine}",

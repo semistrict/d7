@@ -1,3 +1,4 @@
+import { UPSTREAM_CONNECT_ENABLED } from "@t3tools/contracts/relay";
 import {
   clerkFrontendApiHostnameFromPublishableKey,
   relayClerkTokenOptions,
@@ -80,7 +81,7 @@ function resolveConnectConfig() {
 }
 
 export function resolveCloudPublicConfig(): CloudPublicConfig {
-  if (isDockyardCloud()) {
+  if (!UPSTREAM_CONNECT_ENABLED || isDockyardCloud()) {
     return {
       clerkPublishableKey: null,
       clerkJwtTemplate: null,
@@ -118,7 +119,7 @@ export function setServerRelayTelemetry(allowed: boolean | null): void {
 
 export function relayTelemetryEnabled(): boolean | null {
   if (typeof window === "undefined") return true;
-  if (isDockyardCloud()) return false;
+  if (!UPSTREAM_CONNECT_ENABLED || isDockyardCloud()) return false;
   if (window.desktopBridge) {
     desktopRelayTelemetry ??= window.desktopBridge.getRelayTelemetryEnabled();
     return desktopRelayTelemetry;
@@ -142,7 +143,7 @@ export function resolveRelayTracingConfig() {
 }
 
 export function hasCloudPublicConfig(config = resolveCloudPublicConfig()): boolean {
-  if (isDockyardCloud()) {
+  if (!UPSTREAM_CONNECT_ENABLED || isDockyardCloud()) {
     return false;
   }
   if (!config.clerkPublishableKey || !config.clerkJwtTemplate || !config.relayUrl) {

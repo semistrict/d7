@@ -3366,14 +3366,10 @@
     ", aby się połączyć."
   ],
   "061db4286660c980": "To urządzenie jest offline",
-  "7ada273df5553bca": "To urządzenie nadal ładuje logowanie T3 Connect",
   "bc1e9f13486ec3a5": [["host"], " czeka na zatwierdzenie tego urządzenia"],
   "48914c27b7c236c1": [["host"], " ma starszą wersję T3 Code"],
   "1264a8595d7f54c0": "Zegar tego urządzenia jest źle ustawiony",
-  "7f1fbbeca06af652": [["host"], " nie jest powiązany z Twoim kontem T3 Connect"],
-  "a74cb03733de05dd": "T3 Connect zwróciło błąd",
   "9cb566bb725d2984": ["Tunel hosta ", ["host"], " jest jeszcze konfigurowany"],
-  "57dea97fc7fb406f": ["T3 Connect nie jest włączone na ", ["host"]],
   "ec84381209552a7a": ["Tunel hosta ", ["host"], " jest offline"],
   "ff7dd3aab2eb7853": ["Tunel działa, ale T3 Code na ", ["host"], " nie odpowiedział"],
   "d5e292bd317ce0f5": ["T3 Code na ", ["host"], " wysłał nieoczekiwaną odpowiedź"],
@@ -3382,10 +3378,7 @@
   "89afd6fd3f7e1da0": ["Tunel hosta ", ["host"], " odmówił połączenia"],
   "b55a208cde6310e5": [["host"], " nie odpowiedział na czas"],
   "0e7c41f9168ff3d4": "To urządzenie nie mogło przygotować połączenia",
-  "232d79ff914c910d": "T3 Connect nie zaakceptowało logowania tego urządzenia",
-  "c987a6d0235cc6c4": "To urządzenie nie może połączyć się z T3 Connect",
   "8f820ec6dbabefd2": ["To urządzenie nie może połączyć się z tunelem hosta ", ["host"]],
-  "5ec39810fe974f5c": ["T3 Connect nie mogło połączyć się z tunelem hosta ", ["host"]],
   "51ae508ed80acee6": ["T3 Code na ", ["host"], " nie zaakceptował tego urządzenia"],
   "0bdc021cb93821d7": ["T3 Code na ", ["host"], " nie odpowiedział"],
   "bb54c41bcdcd711b": [
@@ -3421,12 +3414,6 @@
     ["host"],
     ", a następnie spróbuj ponownie."
   ],
-  "959db46811a67482": "Sprawdź, czy to urządzenie jest zalogowane na to samo konto T3 Connect co host.",
-  "08623649139481e8": [
-    "Na ",
-    ["host"],
-    " otwórz Ustawienia > Udostępnianie i dostęp i włącz T3 Connect."
-  ],
   "5aa542d96a0586e4": "Odczekaj minutę. T3 Code spróbuje ponownie samodzielnie.",
   "da20a85d67fc4a71": "Odczekaj kilka minut. T3 Code spróbuje ponownie samodzielnie.",
   "e3f82d69d5f4af68": "Jeśli nadal się nie udaje, skopiuj diagnostykę i zgłoś to.",
@@ -3444,9 +3431,7 @@
     ["host"],
     " z tego urządzenia i dodaj go ponownie."
   ],
-  "a300aff809415eee": "Wyloguj się z T3 Connect i zaloguj ponownie.",
   "e074b845dd506894": "Sprawdź połączenie z internetem na tym urządzeniu.",
-  "886730f4461ac81a": "VPN, zapora sieciowa lub blokada reklam na tym urządzeniu może blokować T3 Connect.",
   "78e71c35396e1200": "VPN, zapora sieciowa lub filtr DNS na tym urządzeniu może blokować tunel.",
   "1a91e028fcc66d25": "Spróbuj innej sieci lub dodaj bezpośrednią trasę, na przykład adres Tailscale.",
   "a13e24621d73dee1": [
@@ -9593,8 +9578,6 @@
     ["appVersion"],
     ", a następnie ponów."
   ],
-  "c491de1edb2de01a": "Zaloguj się do T3 Connect, aby połączyć to środowisko.",
-  "1ffd2114f5398807": "Sesja T3 Connect jest niedostępna.",
   "584160a2f4e6cbc8": ["Nie udało się wczytać podstawowego poświadczenia desktopa: ", ["cause"]],
   "a35015b99f6767d7": "Środowiska SSH są dostępne tylko w aplikacji desktopowej.",
   "56bf3393b6277ba5": ["Nie udało się rozłączyć środowiska SSH: ", ["cause"]],
@@ -12861,17 +12844,9 @@
   "a781423e2493c002": "Powiąż środowisko z jego lokalnych Ustawień, aby było dostępne przez T3 Connect.",
   "48beca36dbecf6fa": "Nie udało się rozpocząć powiązania",
   "242daa80a976a113": "Nie udało się odwiązać T3 Chat",
-  "afae21a9147c094f": "Trasa T3 Connect dodana",
   "3012aa4f77a3c1cb": "Środowisko dodane",
-  "156c6b6e6375a621": [
-    ["environment"],
-    " przechodzi na T3 Connect, gdy jego pozostałe trasy są nieosiągalne."
-  ],
-  "a6a6f858f8f062a2": ["Łączenie z ", ["environment"], " przez T3 Connect."],
-  "a66adbf37d8ff53b": "Nie udało się połączyć środowiska T3 Connect.",
   "2b8428279389cdb2": "Nie udało się połączyć środowiska",
   "a96f5ab812199261": "Wygląda na to, że jesteś offline.",
-  "8085d385a04ac120": "Zapisano bez T3 Connect",
   "3f8d665962f5a2a4": "Nie dodano",
   "129078f5268de503": "Relay online",
   "05ef30f104d234b1": "Relay offline",
@@ -13936,7 +13911,6 @@
   "e97ae06dbdd1bb66": "Dostęp",
   "11940688ec3a7047": "Połącz",
   "f5ccb1b5c018dcf4": "Najpierw połącz się ze środowiskiem.",
-  "035b7343f23df8b2": "T3 Connect nie jest dostępne w tej kompilacji.",
   "3086b6040d9dca6a": "Co może aplikacja?",
   "b3ef59c48894e675": ["Co może ", ["app"], "?"],
   "d3be0244005cb3ff": "Uruchamia polecenia i edytuje pliki bez pytania",
@@ -14048,7 +14022,6 @@
   "aad799ddb3be5d22": "Skopiowano adres URL",
   "066001599b487d19": ["Skopiuj wiadomość i otwórz ", ["app"]],
   "f4b1dbf0f214c2f8": "Skopiowano wiadomość",
-  "1049e069e412a33c": "Nie udało się połączyć z T3 Connect.",
   "78a3e2dfa09aa9e0": "Te multimedia są niedostępne. Spróbuj ponownie otworzyć podgląd.",
   "8d312dd412580772": "Połącz się ponownie z tym środowiskiem i spróbuj ponownie.",
   "8a46b319e4725444": "Kopiowanie obrazów jest niedostępne. Użyj bezpiecznego połączenia przeglądarki lub zapisz obraz.",
@@ -17014,8 +16987,6 @@
   "b9ef8b708adba03c": "Użyj lokalnej konfiguracji SSH, agenta i tuneli dla backendu.",
   "e147ee6a5a38e6cd": "Host",
   "5e11277c0af743da": "Wklej tutaj pełny adres URL parowania, aby wypełnić oba pola automatycznie.",
-  "4573320c3e8ab4b7": "Ten komputer jest na Twoim koncie T3 Connect. Użyj go jako trasy zapasowej.",
-  "7a790e431eace2aa": "Dodaj T3 Connect",
   "5cb52026e1ff75f1": "Host SSH lub alias",
   "41f365a84e96f8ec": "Wczytywanie hostów…",
   "1c39480bc32ff60c": [
@@ -17749,7 +17720,6 @@
   "c4e68ca143d1cb28": "Zmień konto",
   "d356add77d113720": "Rozłącz",
   "ad6392ce4488c5dc": "Użyj istniejącego CLI",
-  "a7c971fa72a5be93": "Urządzenia T3 Connect",
   "9cadf972da80c2d7": ["Unieważnić ", ["name"], "?"],
   "495adccdce09ec07": "Nie udało się unieważnić urządzenia",
   "485d8d60c22f0aaa": [
@@ -17780,7 +17750,6 @@
       "v": "v"
     }
   ],
-  "220872060b083701": "Żadne urządzenie nie połączyło się jeszcze przez T3 Connect.",
   "4de11659532e840c": "Niepowodzenie",
   "1bd6cbce8aeaade3": "Nie sprawdzono",
   "7c40c7c6662797ee": "API schowka jest niedostępne podczas kopiowania diagnostyki połączenia.",
@@ -17916,7 +17885,6 @@
   "320abbac2c297ca3": "Włączyć dostęp do sieci?",
   "e3f8e8aa11137a18": "Wyłączyć dostęp do sieci?",
   "3b8f7de77090e308": "Pozwól swoim innym urządzeniom łączyć się z T3 Code przez sieć. Sparuj urządzenia, aby nadać im dostęp. T3 Code uruchomi się ponownie.",
-  "c54e82dfb776c756": "Urządzenia połączone przez sieć lokalną zostaną rozłączone. Istniejące tunele, takie jak T3 Connect czy Tailscale HTTPS, będą nadal działać. T3 Code uruchomi się ponownie.",
   "cbe80eca0e698d0a": "Uruchom ponownie i włącz",
   "2628614d596fcd69": "Uruchom ponownie i wyłącz",
   "a2d5eb6f5a1d67ea": "Wyłączyć WSL i przełączyć z powrotem na Windows?",
@@ -18380,11 +18348,6 @@
         "other": [0, " powiązań przychodzących"]
       }
     ]
-  ],
-  "63227b6956602b1e": [
-    ["label"],
-    ", na Twoim koncie T3 Connect, niedodany do tej aplikacji. ",
-    ["status"]
   ],
   "386326d53cb75a3d": [["status"], ". Powiązania nieznane"],
   "c2879fcb4586a015": ["Powiąż ", ["label"], " z innym komputerem"],
@@ -19973,7 +19936,6 @@
   ],
   "e3f32bcf2e8f7f4e": "Bajty logiczne według operacji",
   "1f9cf5bf4b81c465": "Natywne liczniki wskazują, który proces odczytuje lub zapisuje. Te liczniki na poziomie aplikacji wskazują znane operacje T3, dzięki czemu skoki procesów można powiązać z konkretnymi ścieżkami trwałości i logowania.",
-  "e3349eb2353ee27c": "Zatwierdzanie nowych urządzeń jest wyłączone, więc odwołane urządzenie zalogowane do Twojego konta T3 Connect może połączyć się ponownie samodzielnie.",
   "080160002915c666": "Wymagaj zatwierdzenia nowych urządzeń",
   "73dd0f86f5363431": "Urządzenie musi zostać tu zatwierdzone, zanim będzie mogło połączyć się ponownie.",
   "7df42b68a7c35187": ["Ponowne łączenie: ", ["error"]],
@@ -24639,14 +24601,8 @@
   "4b3c32488aeb6888": ["Sesja tego urządzenia na ", ["host"], " wygasła"],
   "4f999b756625e3c9": ["Dostęp tego urządzenia do ", ["host"], " został odwołany"],
   "2c0262f6931c8c4d": ["T3 Code na ", ["host"], " nie otrzymał logowania tego urządzenia"],
-  "96b19540d3b0d48b": "T3 Connect odrzuciło dowód logowania tego urządzenia",
   "133b5b6c6db541b9": ["T3 Code na ", ["host"], " odrzucił dowód logowania tego urządzenia"],
   "99764ff16fb386f2": ["To urządzenie nie ma uprawnień do dostępu do ", ["host"]],
-  "f121312ffb55e385": [
-    "Sesja tego urządzenia na ",
-    ["host"],
-    " wygasła. Spróbuj ponownie albo wyloguj się z T3 Connect i zaloguj się ponownie."
-  ],
   "296de0abdaad2844": [
     "Sesja tego urządzenia na ",
     ["host"],
@@ -24675,16 +24631,10 @@
     ["host"],
     "."
   ],
-  "2e7dc4607c528a79": "Spróbuj ponownie. Jeśli błąd nadal występuje, wyloguj się z T3 Connect i zaloguj się ponownie.",
   "f6b8265f592c9ff9": [
     "Spróbuj ponownie. Jeśli błąd nadal występuje, sprawdź ewentualne proxy między tym urządzeniem a ",
     ["host"],
     " albo sparuj to urządzenie ponownie."
-  ],
-  "cfce15ec99663778": [
-    "Logowanie tego urządzenia do ",
-    ["host"],
-    " nie przyznaje wymaganego dostępu. Spróbuj ponownie albo wyloguj się z T3 Connect i zaloguj się ponownie."
   ],
   "be9c037310085460": [
     "Logowanie tego urządzenia do ",
@@ -24692,11 +24642,6 @@
     " nie przyznaje wymaganego dostępu. Sparuj je ponownie za pomocą linku parowania z ",
     ["host"],
     ", który przyznaje potrzebne uprawnienia."
-  ],
-  "a424fe10a4cfed9d": [
-    "T3 Code na ",
-    ["host"],
-    " nie zaakceptował logowania tego urządzenia. Spróbuj ponownie albo wyloguj się z T3 Connect i zaloguj się ponownie."
   ],
   "57b997ea239b01eb": "Środowisko nie otrzymało poświadczeń dla tego żądania.",
   "4e35f20768655e8d": "Sesja środowiska wygasła.",
@@ -24887,12 +24832,10 @@
   "2f27f3ecb9bf8c15": ["Środowisko nie mogło wydać kodu parowania: ", ["cause"]],
   "fdf05ae83a79abfe": "To środowisko nie jest już zapisane.",
   "515cd49a93147b17": "To urządzenie nie mogło podpisać żądania parowania.",
-  "1ed563e1ec14a8ef": "Sparuj ten adres, aby działał także bez T3 Connect. Host pokaże to urządzenie w sekcji Udostępnianie i dostęp.",
   "621b9cb6cfa5b290": "Sparuj bezpośrednio",
   "4d46008614db6682": "Połącz się z tym środowiskiem przez T3 Connect przed bezpośrednim parowaniem.",
   "392aee0f679754d8": "Wylogowano z T3 Connect podczas parowania.",
   "7277ba8fdbec9bf4": "sparowano bezpośrednio",
-  "cae9a2562d292fb2": "Usuwane po wylogowaniu z T3 Connect lub zmianie konta.",
   "d26940b4c84bc412": "Nie udało się sparować bezpośrednio",
   "cf60d69dc03bf548": "Podczas parowania ta trasa została zmieniona lub usunięta.",
   "7fb949a3145125c8": "Parowanie…",
@@ -25350,7 +25293,6 @@
   "77fad3af84d65f85": "No items to display.",
   "2299c50b43a5705f": "Dockyard 7 could not confirm this workspace.",
   "c62eb53bc22caf3d": ["Sign in: ", ["agent"]],
-  "aed206d3644a1576": "Witamy w Dockyard 7",
   "046da822f1671051": "Enter a valid Google AI Studio API key (starts with AIza).",
   "2adbec2b14bc33cb": "Reconnect to this environment before saving the key.",
   "903f5721bee5b369": "Could not save the Google AI API key.",
@@ -25418,6 +25360,68 @@
   "9f70b11e5a98a38a": "Configure OpenAI key",
   "99153c7cf93a6b86": "Dockyard 7 home",
   "b700919b0b439148": "Online",
-  "524518be10fced99": "Odłączyć ten komputer i usunąć jego historię z D7? Dane lokalne pozostaną na komputerze.",
-  "e995ebe5fd53b99e": "Uruchom node scripts/d7-link.mjs w katalogu D7, wklej klucz i uruchom serwer ponownie. Twoje konto umożliwia sterowanie komputerem i odczyt zsynchronizowanej historii."
+  "b54b6d69e5b54ff7": "To urządzenie nadal ładuje logowanie D7",
+  "9920c7fba24fc932": "D7 odrzuciło dowód logowania tego urządzenia",
+  "f4f0cc8bd84f23d5": [["host"], " nie jest powiązany z Twoim kontem D7"],
+  "26ce07257b8423e0": "D7 zwróciło błąd",
+  "6146a42867bedc55": ["D7 nie jest włączone na ", ["host"]],
+  "11c8bc7aa7874106": "D7 nie zaakceptowało logowania tego urządzenia",
+  "e4f580d4c375e661": "To urządzenie nie może połączyć się z D7",
+  "1909a50dd8177a1f": ["D7 nie mogło połączyć się z tunelem hosta ", ["host"]],
+  "0c012e262b46fa72": [
+    "Sesja tego urządzenia na ",
+    ["host"],
+    " wygasła. Spróbuj ponownie albo wyloguj się z D7 i zaloguj się ponownie."
+  ],
+  "b0abd7c9eea4f282": "Spróbuj ponownie. Jeśli błąd nadal występuje, wyloguj się z D7 i zaloguj się ponownie.",
+  "7dd5202042196953": "Sprawdź, czy to urządzenie jest zalogowane na to samo konto D7 co host.",
+  "898cd0cbf2bb11db": ["Na ", ["host"], " otwórz Ustawienia > Udostępnianie i dostęp i włącz D7."],
+  "411a57a2c8488117": "Wyloguj się z D7 i zaloguj ponownie.",
+  "0032d77cb88325eb": "VPN, zapora sieciowa lub blokada reklam na tym urządzeniu może blokować D7.",
+  "c59af6b62c8869a6": [
+    "Logowanie tego urządzenia do ",
+    ["host"],
+    " nie przyznaje wymaganego dostępu. Spróbuj ponownie albo wyloguj się z D7 i zaloguj się ponownie."
+  ],
+  "e01570d3c16a9765": [
+    "T3 Code na ",
+    ["host"],
+    " nie zaakceptował logowania tego urządzenia. Spróbuj ponownie albo wyloguj się z D7 i zaloguj się ponownie."
+  ],
+  "4f8b3b94cbf1c5b1": "Zaloguj się do D7, aby połączyć to środowisko.",
+  "458b391ebcd35ae9": "Sesja D7 jest niedostępna.",
+  "c6c08afe6f4376b8": "Trasa D7 dodana",
+  "ebe509c52f440d17": [
+    ["environment"],
+    " przechodzi na D7, gdy jego pozostałe trasy są nieosiągalne."
+  ],
+  "208777efe8f7012d": ["Łączenie z ", ["environment"], " przez D7."],
+  "292b0f48c2005688": "Nie udało się połączyć środowiska D7.",
+  "ffd62f27d05154f2": "Zapisano bez D7",
+  "83a0095a2c838415": "Nie udało się wczytać środowisk D7",
+  "976094409b62d3d4": "Ta funkcja jest niedostępna.",
+  "d37fc94e04d27c59": "Nie udało się połączyć z D7.",
+  "edf393ff951b533a": "Witamy w T3 Code",
+  "9619bbb0a8da8ce3": "Ten komputer jest na Twoim koncie D7. Użyj go jako trasy zapasowej.",
+  "dbccfad8ad20bf0f": "Dodaj D7",
+  "a9c6bd90569631c2": "Urządzenia D7",
+  "5d1f6bbcbea8955d": "Żadne urządzenie nie połączyło się jeszcze przez D7.",
+  "d56e60dcdc872739": "Urządzenia połączone przez sieć lokalną zostaną rozłączone. Istniejące tunele, takie jak Tailscale HTTPS, będą nadal działać. T3 Code uruchomi się ponownie.",
+  "052f6af7cd0e4f3e": [
+    "Odłączyć ",
+    ["label"],
+    " i usunąć historię z D7? Dane lokalne pozostaną na urządzeniu."
+  ],
+  "919c266386b5879b": "Łącz tylko własne urządzenia. Sprawdź, czy kod jest zgodny z kodem w lokalnej aplikacji. To konto umożliwi uruchamianie wątków i odczytywanie zsynchronizowanej historii.",
+  "83e7fe6401f0176f": "Powiąż",
+  "58b778f86e127213": "Nie udało się połączyć. Spróbuj ponownie.",
+  "b82fc7303060e848": "Na urządzeniu otwórz Ustawienia → Środowiska i wybierz Połącz z D7.",
+  "10fbf7fc60232092": "Połącz z D7",
+  "2f10652a23e9f2bb": "Potwierdź ten kod w przeglądarce.",
+  "ef2c9b58fc30b942": "Synchronizuj historię wątków i szczegóły projektu z kontem Bouncer. Pliki i wykonywanie pozostają na tym urządzeniu.",
+  "79f436fbe930513b": "Usuwane po wylogowaniu z D7 lub zmianie konta.",
+  "280f3f48b71ec210": "Sparuj ten adres, aby działał także bez D7. Host pokaże to urządzenie w sekcji Udostępnianie i dostęp.",
+  "dacf4fa39dc2fab3": [["label"], ", na Twoim koncie D7, niedodany do tej aplikacji. ", ["status"]],
+  "9dc06c79b9f283e9": "Zatwierdzanie nowych urządzeń jest wyłączone, więc odwołane urządzenie zalogowane do Twojego konta D7 może połączyć się ponownie samodzielnie.",
+  "84f46bbfb6d142e3": "Pole wejściowe"
 }

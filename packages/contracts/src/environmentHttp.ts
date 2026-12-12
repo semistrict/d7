@@ -1284,7 +1284,23 @@ export class EnvironmentRealtimeVoiceHttpApi extends HttpApiGroup.make("realtime
     }).middleware(EnvironmentAuthenticatedAuth),
   ) {}
 
+export const DockyardLinkAction = Schema.Literals(["status", "start", "unlink"]);
+export type DockyardLinkAction = typeof DockyardLinkAction.Type;
+export const DockyardLinkState = Schema.Struct({
+  status: Schema.Literals(["idle", "waiting", "linked", "disabled"]),
+  code: Schema.optionalKey(Schema.String),
+  token: Schema.optionalKey(Schema.String),
+});
+export type DockyardLinkState = typeof DockyardLinkState.Type;
 class EnvironmentConnectHttpApi extends HttpApiGroup.make("connect")
+  .add(
+    HttpApiEndpoint.post("dockyardLink", "/api/connect/dockyard", {
+      headers: OptionalBearerHeaders,
+      payload: Schema.Struct({ action: DockyardLinkAction }),
+      success: DockyardLinkState,
+      error: EnvironmentHttpCloudErrors,
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
   .add(
     HttpApiEndpoint.post("linkProof", "/api/connect/link-proof", {
       headers: OptionalBearerHeaders,

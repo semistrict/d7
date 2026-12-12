@@ -1,3 +1,4 @@
+import { UPSTREAM_CONNECT_ENABLED } from "@t3tools/contracts/relay";
 import type {
   DesktopBridge,
   DesktopLiveVoiceOrbAction,
@@ -194,7 +195,7 @@ let cachedLocalEnvironmentEnabled: boolean | undefined;
 if (!isLiveVoiceOrbOverlay) {
   contextBridge.exposeInMainWorld("desktopBridge", {
     liveVoiceOrb: liveVoiceOrbBridge,
-    connectConfig: __T3CODE_BUILD_CONNECT_CONFIG__,
+    connectConfig: UPSTREAM_CONNECT_ENABLED ? __T3CODE_BUILD_CONNECT_CONFIG__ : null,
     isCustomFrontend: () => ipcRenderer.sendSync(IpcChannels.IS_CUSTOM_FRONTEND_CHANNEL) === true,
     restoreBundledFrontend: () => ipcRenderer.invoke(IpcChannels.RESTORE_BUNDLED_FRONTEND_CHANNEL),
     chooseCustomFrontend: () => ipcRenderer.invoke(IpcChannels.CHOOSE_CUSTOM_FRONTEND_CHANNEL),

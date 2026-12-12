@@ -7157,14 +7157,10 @@
     " para se conectar."
   ],
   "061db4286660c980": "Este dispositivo está offline",
-  "7ada273df5553bca": "Este dispositivo ainda está carregando o login do T3 Connect",
   "bc1e9f13486ec3a5": [["host"], " está aguardando alguém aprovar este dispositivo"],
   "48914c27b7c236c1": [["host"], " usa uma versão antiga do T3 Code"],
   "1264a8595d7f54c0": "O relógio deste dispositivo está errado",
-  "7f1fbbeca06af652": [["host"], " não está vinculado à sua conta do T3 Connect"],
-  "a74cb03733de05dd": "O T3 Connect retornou um erro",
   "9cb566bb725d2984": ["O túnel de ", ["host"], " ainda está sendo configurado"],
-  "57dea97fc7fb406f": ["O T3 Connect não está ativado em ", ["host"]],
   "ec84381209552a7a": ["O túnel de ", ["host"], " está offline"],
   "ff7dd3aab2eb7853": ["O túnel funciona, mas o T3 Code em ", ["host"], " não respondeu"],
   "d5e292bd317ce0f5": ["O T3 Code em ", ["host"], " enviou uma resposta inesperada"],
@@ -7173,10 +7169,7 @@
   "89afd6fd3f7e1da0": ["O túnel de ", ["host"], " recusou a conexão"],
   "b55a208cde6310e5": [["host"], " não respondeu a tempo"],
   "0e7c41f9168ff3d4": "Este dispositivo não conseguiu preparar a conexão",
-  "232d79ff914c910d": "O T3 Connect não aceitou o login deste dispositivo",
-  "c987a6d0235cc6c4": "Este dispositivo não consegue acessar o T3 Connect",
   "8f820ec6dbabefd2": ["Este dispositivo não consegue acessar o túnel de ", ["host"]],
-  "5ec39810fe974f5c": ["O T3 Connect não conseguiu acessar o túnel de ", ["host"]],
   "51ae508ed80acee6": ["O T3 Code em ", ["host"], " não aceitou este dispositivo"],
   "0bdc021cb93821d7": ["O T3 Code em ", ["host"], " não respondeu"],
   "bb54c41bcdcd711b": [
@@ -7212,12 +7205,6 @@
     ["host"],
     " e tente novamente."
   ],
-  "959db46811a67482": "Verifique se este dispositivo está conectado à mesma conta do T3 Connect que o host.",
-  "08623649139481e8": [
-    "Em ",
-    ["host"],
-    ", abra Configurações > Compartilhamento e acesso e ative o T3 Connect."
-  ],
   "5aa542d96a0586e4": "Aguarde um minuto. O T3 Code tenta novamente sozinho.",
   "da20a85d67fc4a71": "Aguarde alguns minutos. O T3 Code tenta novamente sozinho.",
   "e3f82d69d5f4af68": "Se continuar falhando, copie o diagnóstico e relate o problema.",
@@ -7235,9 +7222,7 @@
     ["host"],
     " deste dispositivo e adicione-o novamente."
   ],
-  "a300aff809415eee": "Saia do T3 Connect e entre novamente.",
   "e074b845dd506894": "Verifique a conexão com a internet deste dispositivo.",
-  "886730f4461ac81a": "Uma VPN, um firewall ou um bloqueador de anúncios neste dispositivo pode bloquear o T3 Connect.",
   "78e71c35396e1200": "Uma VPN, um firewall ou um filtro de DNS neste dispositivo pode bloquear o túnel.",
   "1a91e028fcc66d25": "Tente outra rede ou adicione uma rota direta, como um endereço do Tailscale.",
   "a13e24621d73dee1": [
@@ -13572,14 +13557,8 @@
   "4b3c32488aeb6888": ["A sessão deste dispositivo em ", ["host"], " expirou"],
   "4f999b756625e3c9": ["O acesso deste dispositivo a ", ["host"], " foi revogado"],
   "2c0262f6931c8c4d": ["O T3 Code em ", ["host"], " não recebeu o login deste dispositivo"],
-  "96b19540d3b0d48b": "O T3 Connect rejeitou a prova de login deste dispositivo",
   "133b5b6c6db541b9": ["O T3 Code em ", ["host"], " rejeitou a prova de login deste dispositivo"],
   "99764ff16fb386f2": ["Este dispositivo não tem permissão para acessar ", ["host"]],
-  "f121312ffb55e385": [
-    "A sessão deste dispositivo em ",
-    ["host"],
-    " expirou. Tente novamente ou saia do T3 Connect e faça login novamente."
-  ],
   "296de0abdaad2844": [
     "A sessão deste dispositivo em ",
     ["host"],
@@ -13608,16 +13587,10 @@
     ["host"],
     "."
   ],
-  "2e7dc4607c528a79": "Tente novamente. Se continuar falhando, saia do T3 Connect e faça login novamente.",
   "f6b8265f592c9ff9": [
     "Tente novamente. Se continuar falhando, verifique qualquer proxy entre este dispositivo e ",
     ["host"],
     " ou pareie este dispositivo novamente."
-  ],
-  "cfce15ec99663778": [
-    "O login deste dispositivo em ",
-    ["host"],
-    " não concede o acesso necessário. Tente novamente ou saia do T3 Connect e faça login novamente."
   ],
   "be9c037310085460": [
     "O login deste dispositivo em ",
@@ -13625,11 +13598,6 @@
     " não concede o acesso necessário. Pareie-o novamente com um link de pareamento de ",
     ["host"],
     " que conceda as permissões necessárias."
-  ],
-  "a424fe10a4cfed9d": [
-    "O T3 Code em ",
-    ["host"],
-    " não aceitou o login deste dispositivo. Tente novamente ou saia do T3 Connect e faça login novamente."
   ],
   "57b997ea239b01eb": "O ambiente não recebeu credenciais para esta solicitação.",
   "4e35f20768655e8d": "A sessão do ambiente expirou.",
@@ -14099,6 +14067,77 @@
   "c868b348e6b2f4b0": "Remover da fila",
   "a8edc9a3b31cf829": "Remover da fila?",
   "eaf3beb8101eccd9": "Nenhuma opção selecionada",
+  "b54b6d69e5b54ff7": "Este dispositivo ainda está carregando o login do D7",
+  "9920c7fba24fc932": "O D7 rejeitou a prova de login deste dispositivo",
+  "f4f0cc8bd84f23d5": [["host"], " não está vinculado à sua conta do D7"],
+  "26ce07257b8423e0": "O D7 retornou um erro",
+  "6146a42867bedc55": ["O D7 não está ativado em ", ["host"]],
+  "11c8bc7aa7874106": "O D7 não aceitou o login deste dispositivo",
+  "e4f580d4c375e661": "Este dispositivo não consegue acessar o D7",
+  "1909a50dd8177a1f": ["O D7 não conseguiu acessar o túnel de ", ["host"]],
+  "0c012e262b46fa72": [
+    "A sessão deste dispositivo em ",
+    ["host"],
+    " expirou. Tente novamente ou saia do D7 e faça login novamente."
+  ],
+  "b0abd7c9eea4f282": "Tente novamente. Se continuar falhando, saia do D7 e faça login novamente.",
+  "7dd5202042196953": "Verifique se este dispositivo está conectado à mesma conta do D7 que o host.",
+  "898cd0cbf2bb11db": [
+    "Em ",
+    ["host"],
+    ", abra Configurações > Compartilhamento e acesso e ative o D7."
+  ],
+  "411a57a2c8488117": "Saia do D7 e entre novamente.",
+  "0032d77cb88325eb": "Uma VPN, um firewall ou um bloqueador de anúncios neste dispositivo pode bloquear o D7.",
+  "c59af6b62c8869a6": [
+    "O login deste dispositivo em ",
+    ["host"],
+    " não concede o acesso necessário. Tente novamente ou saia do D7 e faça login novamente."
+  ],
+  "e01570d3c16a9765": [
+    "O T3 Code em ",
+    ["host"],
+    " não aceitou o login deste dispositivo. Tente novamente ou saia do D7 e faça login novamente."
+  ],
+  "4ea38dec3a0f1b65": "Adding project…",
+  "2dc56b9c87b7e4b8": "Updating project…",
+  "5b227eeeba976a27": "Removing project…",
+  "c3a54f8b20e2388a": "Canceling clone…",
+  "d68e21c32837e3b3": "Importing threads…",
+  "04f2e951064db98f": "Loading folders…",
+  "fd3d84308d60a4b1": "Adding repository…",
+  "b7ee9fe921b2aafa": "Saving layout approval…",
+  "4435a91af55429a2": "Looking up repository…",
+  "0a4a9cfa3a20d11c": "Publishing repository…",
+  "d91aa7e6931eaf93": "Switching branch…",
+  "b6540f8c11d4786d": "Creating branch…",
+  "b273f126a3282c55": "Creating worktree…",
+  "b1332e35db7b40af": "Removing worktree…",
+  "cfac6f07754e607c": "Pulling changes…",
+  "664bcba9d1517a2e": "Initializing repository…",
+  "ff903eb582ac63cd": "Opening pull request thread…",
+  "361faf6e0f68eae2": "Looking up pull request…",
+  "c33e089772064ba2": "Opening in editor…",
+  "c0b9e576404fb99d": "Starting thread…",
+  "e0fd4baa206cf640": "Deleting thread…",
+  "78cb1a88dfe983e8": "Archiving thread…",
+  "a3ce3e22cd9ed1d9": "Restoring thread…",
+  "340504ca7b41564c": "Stopping session…",
+  "c342ab14cff44487": "Reverting thread…",
+  "3fcb723951f2cb4e": "Forking thread…",
+  "e93aff0f87d43c40": "Merging thread…",
+  "90fa0b7cf3c0910e": "Stopping workflow…",
+  "a13e5af3ce98d6dc": "Resuming workflow…",
+  "d69572f2046799fc": "Updating scheduled task…",
+  "31274bda011a1670": "Cleaning up storage…",
+  "db7cdbfb5e112ae5": "Creating share link…",
+  "2995cf27a437c3cd": "Updating environment link…",
+  "5c357cfc1a631aa7": "Creating organization…",
+  "9afaa25f69193195": "Switching organization…",
+  "35d1ea6461f7b998": "Joining organization…",
+  "110d08cbe7745719": "Updating provider…",
+  "bd788a6ec3cb43ef": [["environment"], " · mais ", ["count"]],
+  "5a2a24127f1f2666": ["Mais ", ["count"], " em andamento"],
   "4bcfa3b976a421cf": "Chat paralelo",
   "23be753133ae6950": "Thread",
   "0001ae5846061bb6": "Thread em {machine}",

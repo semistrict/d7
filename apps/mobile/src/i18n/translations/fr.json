@@ -7196,14 +7196,10 @@
     " pour vous connecter."
   ],
   "061db4286660c980": "Cet appareil est hors ligne",
-  "7ada273df5553bca": "Cet appareil charge encore sa connexion T3 Connect",
   "bc1e9f13486ec3a5": [["host"], " attend que quelqu’un approuve cet appareil"],
   "48914c27b7c236c1": [["host"], " utilise une ancienne version de T3 Code"],
   "1264a8595d7f54c0": "L’horloge de cet appareil est décalée",
-  "7f1fbbeca06af652": [["host"], " n’est pas associé à votre compte T3 Connect"],
-  "a74cb03733de05dd": "T3 Connect a renvoyé une erreur",
   "9cb566bb725d2984": ["Le tunnel de ", ["host"], " est encore en cours de configuration"],
-  "57dea97fc7fb406f": ["T3 Connect n’est pas activé sur ", ["host"]],
   "ec84381209552a7a": ["Le tunnel de ", ["host"], " est hors ligne"],
   "ff7dd3aab2eb7853": ["Le tunnel fonctionne, mais T3 Code sur ", ["host"], " n’a pas répondu"],
   "d5e292bd317ce0f5": ["T3 Code sur ", ["host"], " a envoyé une réponse inattendue"],
@@ -7212,10 +7208,7 @@
   "89afd6fd3f7e1da0": ["Le tunnel de ", ["host"], " a refusé la connexion"],
   "b55a208cde6310e5": [["host"], " n’a pas répondu à temps"],
   "0e7c41f9168ff3d4": "Cet appareil n’a pas pu préparer la connexion",
-  "232d79ff914c910d": "T3 Connect n’a pas accepté la connexion de cet appareil",
-  "c987a6d0235cc6c4": "Cet appareil ne parvient pas à joindre T3 Connect",
   "8f820ec6dbabefd2": ["Cet appareil ne parvient pas à joindre le tunnel de ", ["host"]],
-  "5ec39810fe974f5c": ["T3 Connect n’a pas pu joindre le tunnel de ", ["host"]],
   "51ae508ed80acee6": ["T3 Code sur ", ["host"], " n’a pas accepté cet appareil"],
   "0bdc021cb93821d7": ["T3 Code sur ", ["host"], " n’a pas répondu"],
   "bb54c41bcdcd711b": [
@@ -7251,12 +7244,6 @@
     ["host"],
     ", puis réessayez."
   ],
-  "959db46811a67482": "Vérifiez que cet appareil est connecté au même compte T3 Connect que l’hôte.",
-  "08623649139481e8": [
-    "Sur ",
-    ["host"],
-    ", ouvrez Paramètres > Partage et accès et activez T3 Connect."
-  ],
   "5aa542d96a0586e4": "Patientez une minute. T3 Code réessaie tout seul.",
   "da20a85d67fc4a71": "Patientez quelques minutes. T3 Code réessaie tout seul.",
   "e3f82d69d5f4af68": "Si l’échec persiste, copiez les diagnostics et signalez-le.",
@@ -7274,9 +7261,7 @@
     ["host"],
     " de cet appareil puis ajoutez-le à nouveau."
   ],
-  "a300aff809415eee": "Déconnectez-vous de T3 Connect, puis reconnectez-vous.",
   "e074b845dd506894": "Vérifiez la connexion Internet de cet appareil.",
-  "886730f4461ac81a": "Un VPN, un pare-feu ou un bloqueur de publicités sur cet appareil peut bloquer T3 Connect.",
   "78e71c35396e1200": "Un VPN, un pare-feu ou un filtre DNS sur cet appareil peut bloquer le tunnel.",
   "1a91e028fcc66d25": "Essayez un autre réseau, ou ajoutez une route directe comme une adresse Tailscale.",
   "a13e24621d73dee1": [
@@ -13625,18 +13610,12 @@
   "4b3c32488aeb6888": ["La session de cet appareil sur ", ["host"], " a expiré"],
   "4f999b756625e3c9": ["L’accès de cet appareil à ", ["host"], " a été révoqué"],
   "2c0262f6931c8c4d": ["T3 Code sur ", ["host"], " n’a pas reçu la connexion de cet appareil"],
-  "96b19540d3b0d48b": "T3 Connect a rejeté la preuve de connexion de cet appareil",
   "133b5b6c6db541b9": [
     "T3 Code sur ",
     ["host"],
     " a rejeté la preuve de connexion de cet appareil"
   ],
   "99764ff16fb386f2": ["Cet appareil n’a pas la permission d’accéder à ", ["host"]],
-  "f121312ffb55e385": [
-    "La session de cet appareil sur ",
-    ["host"],
-    " a expiré. Réessayez, ou déconnectez-vous de T3 Connect puis reconnectez-vous."
-  ],
   "296de0abdaad2844": [
     "La session de cet appareil sur ",
     ["host"],
@@ -13665,16 +13644,10 @@
     ["host"],
     "."
   ],
-  "2e7dc4607c528a79": "Réessayez. Si l’échec persiste, déconnectez-vous de T3 Connect puis reconnectez-vous.",
   "f6b8265f592c9ff9": [
     "Réessayez. Si l’échec persiste, vérifiez tout proxy entre cet appareil et ",
     ["host"],
     ", ou appairez cet appareil à nouveau."
-  ],
-  "cfce15ec99663778": [
-    "La connexion de cet appareil à ",
-    ["host"],
-    " n’accorde pas l’accès requis. Réessayez, ou déconnectez-vous de T3 Connect puis reconnectez-vous."
   ],
   "be9c037310085460": [
     "La connexion de cet appareil à ",
@@ -13682,11 +13655,6 @@
     " n’accorde pas l’accès requis. Appairez-le à nouveau avec un lien d’appairage depuis ",
     ["host"],
     " qui accorde les permissions nécessaires."
-  ],
-  "a424fe10a4cfed9d": [
-    "T3 Code sur ",
-    ["host"],
-    " n’a pas accepté la connexion de cet appareil. Réessayez, ou déconnectez-vous de T3 Connect puis reconnectez-vous."
   ],
   "57b997ea239b01eb": "L’environnement n’a reçu aucun identifiant pour cette requête.",
   "4e35f20768655e8d": "La session de l’environnement a expiré.",
@@ -14160,6 +14128,73 @@
   "c868b348e6b2f4b0": "Retirer de la file d’attente",
   "a8edc9a3b31cf829": "Retirer de la file d’attente ?",
   "eaf3beb8101eccd9": "Aucune sélection",
+  "b54b6d69e5b54ff7": "Cet appareil charge encore sa connexion D7",
+  "9920c7fba24fc932": "D7 a rejeté la preuve de connexion de cet appareil",
+  "f4f0cc8bd84f23d5": [["host"], " n’est pas associé à votre compte D7"],
+  "26ce07257b8423e0": "D7 a renvoyé une erreur",
+  "6146a42867bedc55": ["D7 n’est pas activé sur ", ["host"]],
+  "11c8bc7aa7874106": "D7 n’a pas accepté la connexion de cet appareil",
+  "e4f580d4c375e661": "Cet appareil ne parvient pas à joindre D7",
+  "1909a50dd8177a1f": ["D7 n’a pas pu joindre le tunnel de ", ["host"]],
+  "0c012e262b46fa72": [
+    "La session de cet appareil sur ",
+    ["host"],
+    " a expiré. Réessayez, ou déconnectez-vous de D7 puis reconnectez-vous."
+  ],
+  "b0abd7c9eea4f282": "Réessayez. Si l’échec persiste, déconnectez-vous de D7 puis reconnectez-vous.",
+  "7dd5202042196953": "Vérifiez que cet appareil est connecté au même compte D7 que l’hôte.",
+  "898cd0cbf2bb11db": ["Sur ", ["host"], ", ouvrez Paramètres > Partage et accès et activez D7."],
+  "411a57a2c8488117": "Déconnectez-vous de D7, puis reconnectez-vous.",
+  "0032d77cb88325eb": "Un VPN, un pare-feu ou un bloqueur de publicités sur cet appareil peut bloquer D7.",
+  "c59af6b62c8869a6": [
+    "La connexion de cet appareil à ",
+    ["host"],
+    " n’accorde pas l’accès requis. Réessayez, ou déconnectez-vous de D7 puis reconnectez-vous."
+  ],
+  "e01570d3c16a9765": [
+    "T3 Code sur ",
+    ["host"],
+    " n’a pas accepté la connexion de cet appareil. Réessayez, ou déconnectez-vous de D7 puis reconnectez-vous."
+  ],
+  "4ea38dec3a0f1b65": "Adding project…",
+  "2dc56b9c87b7e4b8": "Updating project…",
+  "5b227eeeba976a27": "Removing project…",
+  "c3a54f8b20e2388a": "Canceling clone…",
+  "d68e21c32837e3b3": "Importing threads…",
+  "04f2e951064db98f": "Loading folders…",
+  "fd3d84308d60a4b1": "Adding repository…",
+  "b7ee9fe921b2aafa": "Saving layout approval…",
+  "4435a91af55429a2": "Looking up repository…",
+  "0a4a9cfa3a20d11c": "Publishing repository…",
+  "d91aa7e6931eaf93": "Switching branch…",
+  "b6540f8c11d4786d": "Creating branch…",
+  "b273f126a3282c55": "Creating worktree…",
+  "b1332e35db7b40af": "Removing worktree…",
+  "cfac6f07754e607c": "Pulling changes…",
+  "664bcba9d1517a2e": "Initializing repository…",
+  "ff903eb582ac63cd": "Opening pull request thread…",
+  "361faf6e0f68eae2": "Looking up pull request…",
+  "c33e089772064ba2": "Opening in editor…",
+  "c0b9e576404fb99d": "Starting thread…",
+  "e0fd4baa206cf640": "Deleting thread…",
+  "78cb1a88dfe983e8": "Archiving thread…",
+  "a3ce3e22cd9ed1d9": "Restoring thread…",
+  "340504ca7b41564c": "Stopping session…",
+  "c342ab14cff44487": "Reverting thread…",
+  "3fcb723951f2cb4e": "Forking thread…",
+  "e93aff0f87d43c40": "Merging thread…",
+  "90fa0b7cf3c0910e": "Stopping workflow…",
+  "a13e5af3ce98d6dc": "Resuming workflow…",
+  "d69572f2046799fc": "Updating scheduled task…",
+  "31274bda011a1670": "Cleaning up storage…",
+  "db7cdbfb5e112ae5": "Creating share link…",
+  "2995cf27a437c3cd": "Updating environment link…",
+  "5c357cfc1a631aa7": "Creating organization…",
+  "9afaa25f69193195": "Switching organization…",
+  "35d1ea6461f7b998": "Joining organization…",
+  "110d08cbe7745719": "Updating provider…",
+  "bd788a6ec3cb43ef": [["environment"], " · +", ["count"], " autres"],
+  "5a2a24127f1f2666": ["+", ["count"], " autres en cours"],
   "4bcfa3b976a421cf": "Discussion annexe",
   "23be753133ae6950": "Fil",
   "0001ae5846061bb6": "Fil sur {machine}",

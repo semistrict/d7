@@ -178,11 +178,11 @@ export function CloudEnvironmentConnectRows({
       toastManager.add({
         type: "success",
         title: savedWithoutRelay.has(environment.environmentId)
-          ? gt`T3 Connect route added`
+          ? gt`D7 route added`
           : gt`Environment added`,
         description: savedWithoutRelay.has(environment.environmentId)
-          ? gt`${{ environment: environment.label }} falls back to T3 Connect when its other routes are unreachable.`
-          : gt`Connecting to ${{ environment: environment.label }} through T3 Connect.`,
+          ? gt`${{ environment: environment.label }} falls back to D7 when its other routes are unreachable.`
+          : gt`Connecting to ${{ environment: environment.label }} through D7.`,
       });
       return true;
     }
@@ -190,8 +190,7 @@ export function CloudEnvironmentConnectRows({
       return false;
     }
     const cause = squashAtomCommandFailure(result);
-    const message =
-      thrownErrorMessage(cause, m) ?? gt`Could not connect the T3 Connect environment.`;
+    const message = thrownErrorMessage(cause, m) ?? gt`Could not connect the D7 environment.`;
     const traceId = findErrorTraceId(cause);
     console.error("[t3-connect] Could not connect environment", { message, traceId, cause });
     toastManager.add({
@@ -282,7 +281,7 @@ export function CloudEnvironmentConnectRows({
       return (
         <div className={ITEM_ROW_CLASSNAME}>
           <p className="text-sm font-medium text-destructive">
-            <T>Could not load T3 Connect environments</T>
+            <T>Could not load D7 environments</T>
           </p>
           <p className="mt-1 text-xs text-muted-foreground">{discoveryProblem}</p>
           <Button
@@ -345,23 +344,23 @@ export function CloudEnvironmentConnectRows({
             ? "bg-warning"
             : "bg-muted-foreground/35";
     const notAdded = savedWithoutRelay.has(environment.environmentId)
-      ? gt`Saved without T3 Connect`
+      ? gt`Saved without D7`
       : gt`Not added`;
     const statusText =
       unsupported && !savedEnvironment
-        ? `T3 Connect · ${notAdded} · ${gt`Client not supported`}`
+        ? `D7 · ${notAdded} · ${gt`Client not supported`}`
         : offlineReason !== null
           ? offlineReason
           : savedConnection
             ? savedConnection.statusText
             : availability === "online"
-              ? `T3 Connect · ${notAdded} · ${gt`Relay online`}`
+              ? `D7 · ${notAdded} · ${gt`Relay online`}`
               : availability === "offline"
-                ? `T3 Connect · ${notAdded} · ${gt`Relay offline`}`
+                ? `D7 · ${notAdded} · ${gt`Relay offline`}`
                 : availability === "checking"
-                  ? `T3 Connect · ${notAdded} · ${gt`Checking relay status…`}`
+                  ? `D7 · ${notAdded} · ${gt`Checking relay status…`}`
                   : (errorDisplayMessage(Option.getOrNull(error), m) ??
-                    `T3 Connect · ${notAdded} · ${gt`Relay status unavailable`}`);
+                    `D7 · ${notAdded} · ${gt`Relay status unavailable`}`);
     if (selection) {
       return (
         <label

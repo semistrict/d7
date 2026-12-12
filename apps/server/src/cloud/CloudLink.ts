@@ -1,3 +1,4 @@
+import { UPSTREAM_CONNECT_ENABLED } from "@t3tools/contracts/relay";
 import {
   type EnvironmentCloudLinkStateResult,
   type EnvironmentCloudPreferencesRequest,
@@ -529,7 +530,7 @@ export class CloudLink extends Context.Service<
   }
 >()("t3/cloud/CloudLink") {}
 
-const make = Effect.gen(function* () {
+const make = Effect.fn("CloudLink.make")(function* (enabled: boolean) {
   const secrets = yield* ServerSecretStore.ServerSecretStore;
   const environment = yield* ServerEnvironment.ServerEnvironment;
   const endpointRuntime = yield* ManagedEndpointRuntime.CloudManagedEndpointRuntime;
@@ -1459,7 +1460,10 @@ const make = Effect.gen(function* () {
           yield* setCliDesiredCloudLink(false).pipe(withSecrets);
           return {
             hostRequest,
-            result: { ok: true, endpointRuntimeStatus } satisfies EnvironmentCloudRelayConfigResult,
+            result: {
+              ok: true,
+              endpointRuntimeStatus,
+            } satisfies EnvironmentCloudRelayConfigResult,
           };
         }),
       );
@@ -1794,14 +1798,17 @@ const make = Effect.gen(function* () {
     Effect.catchIf(ServerSecretStore.isSecretStoreError, internalError("issue-credential")),
   );
 
-  if (!ManagedLimits.allowsConnect(managedPolicy)) {
+  if (!enabled || !ManagedLimits.allowsConnect(managedPolicy)) {
     // Reading state and unlinking stay available so clients can show and leave the old link.
-    yield* unlink().pipe(
-      Effect.tap(() => Effect.logInfo("T3 Connect is off by managed policy; unlinked.")),
-      Effect.catch((cause) =>
-        Effect.logWarning("Failed to unlink T3 Connect turned off by managed policy", { cause }),
-      ),
-    );
+    if (enabled)
+      yield* unlink().pipe(
+        Effect.tap(() => Effect.logInfo("T3 Connect is off by managed policy; unlinked.")),
+        Effect.catch((cause) =>
+          Effect.logWarning("Failed to unlink T3 Connect turned off by managed policy", {
+            cause,
+          }),
+        ),
+      );
     const refused = Effect.fn("CloudLink.refusedByPolicy")(function* () {
       return yield* ManagedLimits.refuseConnect(managedPolicy);
     });
@@ -1813,7 +1820,17 @@ const make = Effect.gen(function* () {
     return CloudLink.of({
       linkProof: refused,
       applyRelayConfig: refused,
-      linkState,
+      linkState: enabled
+        ? linkState
+        : Effect.fn("CloudLink.disabled")(() =>
+            Effect.succeed({
+              linked: false,
+              cloudUserId: null,
+              relayUrl: null,
+              relayIssuer: null,
+              publishAgentActivity: false,
+            } as const),
+          ),
       unlink,
       updatePreferences: refused,
       updateLiveActivityPreference: refused,
@@ -1846,4 +1863,5 @@ const make = Effect.gen(function* () {
   });
 });
 
-export const layer = Layer.effect(CloudLink, make);
+export const layer = Layer.effect(CloudLink, make(UPSTREAM_CONNECT_ENABLED));
+export const layerTest = Layer.effect(CloudLink, make(true));

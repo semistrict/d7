@@ -4,8 +4,7 @@ import {
   ThreadId,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
-import * as FileSystem from "effect/FileSystem";
-import * as Path from "effect/Path";
+import { DockyardLink, makeLink, origin } from "./DockyardLink.ts";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import * as DateTime from "effect/DateTime";
@@ -20,11 +19,9 @@ import { ProjectStoreV2 } from "../orchestration-v2/ProjectStore.ts";
 import { OrchestrationEventStore } from "../persistence/OrchestrationEventStore.ts";
 import { ManagedPolicy } from "../policy/ManagedPolicy.ts";
 import { allowsConnect } from "../policy/managedLimits.ts";
-import { forkParked } from "../serverActivation.ts";
 
 const encodeShell = Schema.encodeEffect(OrchestrationV2ShellSnapshotJson);
 const encodeProjection = Schema.encodeEffect(OrchestrationV2ThreadProjectionJson);
-const origin = "https://d7.semistrict.com";
 
 type HttpCall = {
   path: string;
@@ -180,17 +177,16 @@ function bridge(
   });
 }
 
-export const layer = Layer.effectDiscard(
+export const layer = Layer.effect(
+  DockyardLink,
   Effect.gen(function* () {
-    if (!allowsConnect(yield* ManagedPolicy)) return;
+    if (!allowsConnect(yield* ManagedPolicy))
+      return DockyardLink.of({
+        command: Effect.fn("DockyardLink.disabled")(() =>
+          Effect.succeed({ status: "disabled" as const }),
+        ),
+      });
     const config = yield* ServerConfig;
-    const fs = yield* FileSystem.FileSystem;
-    const path = yield* Path.Path;
-    if (path.basename(config.stateDir) === "dev") return;
-    const key = (yield* fs
-      .readFileString(path.join(config.baseDir, "d7-machine"))
-      .pipe(Effect.orElseSucceed(() => ""))).trim();
-    if (!/^[\w-]{43}$/.test(key)) return;
     const auth = yield* EnvironmentAuth;
     const settings = yield* ServerSettingsService;
     const environment = yield* ServerEnvironment;
@@ -220,98 +216,102 @@ export const layer = Layer.effectDiscard(
         projection: yield* encodeProjection(snapshot.projection),
       };
     });
-    yield* forkParked(
-      Effect.gen(function* () {
-        const descriptor = yield* environment.getDescriptor;
-        const url = new URL("/_d7/host", origin);
-        url.searchParams.set("id", descriptor.environmentId);
-        url.searchParams.set("label", descriptor.label);
-        const hash = yield* Effect.promise(() =>
-          crypto.subtle.digest("SHA-256", new TextEncoder().encode(key)),
-        );
-        const host = "m-" + Buffer.from(hash).toString("hex").slice(0, 48) + ".d7.semistrict.com";
-        const ws = new URL(url);
-        ws.protocol = "wss:";
-        const dirty = new Set<ThreadId>();
-        yield* Effect.forkScoped(
-          Stream.runForEach(threads.streamDomainEvents, (e) =>
-            Effect.sync(() => {
-              dirty.add(e.threadId);
-            }),
-          ),
-        );
-        const run = Effect.runPromiseWith(yield* Effect.context<never>());
-        const sync = async (signal: AbortSignal) => {
-          const headers = { Authorization: "Bearer " + key };
-          const requestSignal = () => AbortSignal.any([signal, AbortSignal.timeout(60000)]);
-          const res = await fetch(url, { headers, signal: requestSignal() });
-          if (!res.ok) throw new Error("Could not read machine revisions");
-          const revisions = (await res.json()) as Record<string, string>;
-          const put = async (name: string, revision: string, payload: unknown) => {
-            const target = new URL(url);
-            target.searchParams.set("name", name);
-            target.searchParams.set("revision", revision);
-            const response = await fetch(target, {
-              method: "PUT",
-              headers,
-              body: JSON.stringify(payload),
-              signal: requestSignal(),
-            });
-            if (!response.ok) throw new Error("Could not sync machine history");
-            await response.text();
-            revisions[name] = revision;
-          };
-          let last = -1;
-          while (!signal.aborted) {
-            const sequence = await run(events.latestApplicationSequence, { signal });
-            if (last !== sequence || dirty.size) {
-              const changed = new Set(dirty);
-              dirty.clear();
-              try {
-                const shell = await run(readShell(), { signal });
-                await put("shell", String(sequence), shell);
-                for (const thread of [...shell.threads, ...shell.archivedThreads]) {
-                  const name = "thread:" + thread.id;
-                  const revision = String(thread.updatedAt);
-                  if (!changed.has(ThreadId.make(thread.id)) && revisions[name] === revision)
-                    continue;
-                  try {
-                    const snapshot = await run(readThread(ThreadId.make(thread.id)), { signal });
-                    await put(name, revision, snapshot);
-                  } catch (error) {
-                    if (signal.aborted) throw error;
-                    dirty.add(ThreadId.make(thread.id));
-                    await run(
-                      Effect.logWarning("D7 will retry a thread snapshot", { threadId: thread.id }),
-                    );
-                  }
-                }
-                last = sequence;
-              } catch (error) {
-                for (const id of changed) dirty.add(id);
-                if (signal.aborted) throw error;
-                await run(Effect.logWarning("D7 will retry the machine snapshot"));
-              }
-            }
-            await run(Effect.sleep("5 seconds"), { signal });
-          }
-        };
-        return yield* Effect.forever(
-          Effect.promise((signal) =>
-            bridge(
-              {
-                url: ws,
-                key,
-                port: config.port,
-                host,
-                mint: (thumbprint) => run(mint(thumbprint)),
-                sync,
-              },
-              signal,
+    return yield* makeLink((key) =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const descriptor = yield* environment.getDescriptor;
+          const url = new URL("/_d7/host", origin);
+          url.searchParams.set("id", descriptor.environmentId);
+          url.searchParams.set("label", descriptor.label);
+          const hash = yield* Effect.promise(() =>
+            crypto.subtle.digest("SHA-256", new TextEncoder().encode(key)),
+          );
+          const host = "m-" + Buffer.from(hash).toString("hex").slice(0, 48) + ".d7.semistrict.com";
+          const ws = new URL(url);
+          ws.protocol = "wss:";
+          const dirty = new Set<ThreadId>();
+          yield* Effect.forkScoped(
+            Stream.runForEach(threads.streamDomainEvents, (e) =>
+              Effect.sync(() => {
+                dirty.add(e.threadId);
+              }),
             ),
-          ).pipe(Effect.andThen(Effect.sleep("10 seconds"))),
-        );
-      }).pipe(Effect.ignoreCause({ log: true })),
+          );
+          const run = Effect.runPromiseWith(yield* Effect.context<never>());
+          const sync = async (signal: AbortSignal) => {
+            const headers = { Authorization: "Bearer " + key };
+            const requestSignal = () => AbortSignal.any([signal, AbortSignal.timeout(60000)]);
+            const res = await fetch(url, { headers, signal: requestSignal() });
+            if (!res.ok) throw new Error("Could not read machine revisions");
+            const revisions = (await res.json()) as Record<string, string>;
+            const put = async (name: string, revision: string, payload: unknown) => {
+              const target = new URL(url);
+              target.searchParams.set("name", name);
+              target.searchParams.set("revision", revision);
+              const response = await fetch(target, {
+                method: "PUT",
+                headers,
+                body: JSON.stringify(payload),
+                signal: requestSignal(),
+              });
+              if (!response.ok) throw new Error("Could not sync machine history");
+              await response.text();
+              revisions[name] = revision;
+            };
+            let last = -1;
+            while (!signal.aborted) {
+              const sequence = await run(events.latestApplicationSequence, { signal });
+              if (last !== sequence || dirty.size) {
+                const changed = new Set(dirty);
+                dirty.clear();
+                try {
+                  const shell = await run(readShell(), { signal });
+                  await put("shell", String(sequence), shell);
+                  for (const thread of [...shell.threads, ...shell.archivedThreads]) {
+                    const name = "thread:" + thread.id;
+                    const revision = String(thread.updatedAt);
+                    if (!changed.has(ThreadId.make(thread.id)) && revisions[name] === revision)
+                      continue;
+                    try {
+                      const snapshot = await run(readThread(ThreadId.make(thread.id)), { signal });
+                      await put(name, revision, snapshot);
+                    } catch (error) {
+                      if (signal.aborted) throw error;
+                      dirty.add(ThreadId.make(thread.id));
+                      await run(
+                        Effect.logWarning("D7 will retry a thread snapshot", {
+                          threadId: thread.id,
+                        }),
+                      );
+                    }
+                  }
+                  last = sequence;
+                } catch (error) {
+                  for (const id of changed) dirty.add(id);
+                  if (signal.aborted) throw error;
+                  await run(Effect.logWarning("D7 will retry the machine snapshot"));
+                }
+              }
+              await run(Effect.sleep("5 seconds"), { signal });
+            }
+          };
+          return yield* Effect.forever(
+            Effect.promise((signal) =>
+              bridge(
+                {
+                  url: ws,
+                  key,
+                  port: config.port,
+                  host,
+                  mint: (thumbprint) => run(mint(thumbprint)),
+                  sync,
+                },
+                signal,
+              ),
+            ).pipe(Effect.andThen(Effect.sleep("10 seconds"))),
+          );
+        }).pipe(Effect.ignoreCause({ log: true })),
+      ),
     );
   }),
 );

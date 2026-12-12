@@ -182,7 +182,7 @@ const withService = <A, E>(
       });
     }).pipe(
       Effect.provide(
-        CloudLink.layer.pipe(
+        CloudLink.layerTest.pipe(
           // The mocked secret store cannot create a key pair, and no test reads the signature.
           Layer.provide(
             Layer.mock(EnvironmentKeys.EnvironmentSigningKey)({
@@ -313,7 +313,7 @@ it.effect("unlinks on startup and refuses to link when the policy turns Connect 
       assert.equal(mintError._tag, "ManagedPolicyRefusedError");
     }).pipe(
       Effect.provide(
-        CloudLink.layer.pipe(
+        CloudLink.layerTest.pipe(
           // These tests never sign proofs; the mocked secret store cannot create a key pair.
           Layer.provide(Layer.mock(EnvironmentKeys.EnvironmentSigningKey)({ publicKey: "" })),
           Layer.provide(layerDependencies),

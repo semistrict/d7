@@ -7069,14 +7069,10 @@
     " to connect."
   ],
   "061db4286660c980": "This device is offline",
-  "7ada273df5553bca": "This device is still loading its T3 Connect sign-in",
   "bc1e9f13486ec3a5": [["host"], " is waiting for someone to approve this device"],
   "48914c27b7c236c1": [["host"], " runs an older T3 Code"],
   "1264a8595d7f54c0": "This device's clock is off",
-  "7f1fbbeca06af652": [["host"], " is not linked to your T3 Connect account"],
-  "a74cb03733de05dd": "T3 Connect returned an error",
   "9cb566bb725d2984": [["host"], "'s tunnel is still being set up"],
-  "57dea97fc7fb406f": ["T3 Connect is not turned on for ", ["host"]],
   "ec84381209552a7a": [["host"], "'s tunnel is offline"],
   "ff7dd3aab2eb7853": ["Tunnel works, but T3 Code on ", ["host"], " did not answer"],
   "d5e292bd317ce0f5": ["T3 Code on ", ["host"], " sent an unexpected answer"],
@@ -7085,10 +7081,7 @@
   "89afd6fd3f7e1da0": [["host"], "'s tunnel refused the connection"],
   "b55a208cde6310e5": [["host"], " did not answer in time"],
   "0e7c41f9168ff3d4": "This device could not prepare the connection",
-  "232d79ff914c910d": "T3 Connect did not accept this device's sign-in",
-  "c987a6d0235cc6c4": "This device can't reach T3 Connect",
   "8f820ec6dbabefd2": ["This device can't reach ", ["host"], "'s tunnel"],
-  "5ec39810fe974f5c": ["T3 Connect could not reach ", ["host"], "'s tunnel"],
   "51ae508ed80acee6": ["T3 Code on ", ["host"], " did not accept this device"],
   "0bdc021cb93821d7": ["T3 Code on ", ["host"], " did not answer"],
   "bb54c41bcdcd711b": [
@@ -7118,12 +7111,6 @@
     ["host"],
     ", then retry."
   ],
-  "959db46811a67482": "Check that this device is signed in to the same T3 Connect account as the host.",
-  "08623649139481e8": [
-    "On ",
-    ["host"],
-    ", open Settings > Sharing & access and turn T3 Connect on."
-  ],
   "5aa542d96a0586e4": "Wait a minute. T3 Code retries on its own.",
   "da20a85d67fc4a71": "Wait a few minutes. T3 Code retries on its own.",
   "e3f82d69d5f4af68": "If it keeps failing, copy the diagnostics and report it.",
@@ -7141,9 +7128,7 @@
     ["host"],
     " from this device and add it again."
   ],
-  "a300aff809415eee": "Sign out of T3 Connect and sign in again.",
   "e074b845dd506894": "Check this device's internet connection.",
-  "886730f4461ac81a": "A VPN, firewall, or ad blocker on this device can block T3 Connect.",
   "78e71c35396e1200": "A VPN, firewall, or DNS filter on this device can block the tunnel.",
   "1a91e028fcc66d25": "Try another network, or add a direct route such as a Tailscale address.",
   "a13e24621d73dee1": [
@@ -13365,14 +13350,8 @@
   "4b3c32488aeb6888": ["This device's session on ", ["host"], " expired"],
   "4f999b756625e3c9": ["This device's access to ", ["host"], " was revoked"],
   "2c0262f6931c8c4d": ["T3 Code on ", ["host"], " did not receive this device's sign-in"],
-  "96b19540d3b0d48b": "T3 Connect rejected this device's sign-in proof",
   "133b5b6c6db541b9": ["T3 Code on ", ["host"], " rejected this device's sign-in proof"],
   "99764ff16fb386f2": ["This device does not have permission to access ", ["host"]],
-  "f121312ffb55e385": [
-    "This device's session on ",
-    ["host"],
-    " expired. Retry, or sign out of T3 Connect and sign in again."
-  ],
   "296de0abdaad2844": [
     "This device's session on ",
     ["host"],
@@ -13401,16 +13380,10 @@
     ["host"],
     "."
   ],
-  "2e7dc4607c528a79": "Retry. If it keeps failing, sign out of T3 Connect and sign in again.",
   "f6b8265f592c9ff9": [
     "Retry. If it keeps failing, check any proxy between this device and ",
     ["host"],
     ", or pair this device again."
-  ],
-  "cfce15ec99663778": [
-    "This device's sign-in to ",
-    ["host"],
-    " does not grant the required access. Retry, or sign out of T3 Connect and sign in again."
   ],
   "be9c037310085460": [
     "This device's sign-in to ",
@@ -13418,11 +13391,6 @@
     " does not grant the required access. Pair it again with a pairing link from ",
     ["host"],
     " that grants the needed permissions."
-  ],
-  "a424fe10a4cfed9d": [
-    "T3 Code on ",
-    ["host"],
-    " did not accept this device's sign-in. Retry, or sign out of T3 Connect and sign in again."
   ],
   "57b997ea239b01eb": "The environment did not receive credentials for this request.",
   "4e35f20768655e8d": "The environment session has expired.",
@@ -13892,6 +13860,73 @@
   "c868b348e6b2f4b0": "Remove from queue",
   "a8edc9a3b31cf829": "Remove from queue?",
   "eaf3beb8101eccd9": "None selected",
+  "b54b6d69e5b54ff7": "This device is still loading its D7 sign-in",
+  "9920c7fba24fc932": "D7 rejected this device's sign-in proof",
+  "f4f0cc8bd84f23d5": [["host"], " is not linked to your D7 account"],
+  "26ce07257b8423e0": "D7 returned an error",
+  "6146a42867bedc55": ["D7 is not turned on for ", ["host"]],
+  "11c8bc7aa7874106": "D7 did not accept this device's sign-in",
+  "e4f580d4c375e661": "This device can't reach D7",
+  "1909a50dd8177a1f": ["D7 could not reach ", ["host"], "'s tunnel"],
+  "0c012e262b46fa72": [
+    "This device's session on ",
+    ["host"],
+    " expired. Retry, or sign out of D7 and sign in again."
+  ],
+  "b0abd7c9eea4f282": "Retry. If it keeps failing, sign out of D7 and sign in again.",
+  "7dd5202042196953": "Check that this device is signed in to the same D7 account as the host.",
+  "898cd0cbf2bb11db": ["On ", ["host"], ", open Settings > Sharing & access and turn D7 on."],
+  "411a57a2c8488117": "Sign out of D7 and sign in again.",
+  "0032d77cb88325eb": "A VPN, firewall, or ad blocker on this device can block D7.",
+  "c59af6b62c8869a6": [
+    "This device's sign-in to ",
+    ["host"],
+    " does not grant the required access. Retry, or sign out of D7 and sign in again."
+  ],
+  "e01570d3c16a9765": [
+    "T3 Code on ",
+    ["host"],
+    " did not accept this device's sign-in. Retry, or sign out of D7 and sign in again."
+  ],
+  "4ea38dec3a0f1b65": "Adding project…",
+  "2dc56b9c87b7e4b8": "Updating project…",
+  "5b227eeeba976a27": "Removing project…",
+  "c3a54f8b20e2388a": "Canceling clone…",
+  "d68e21c32837e3b3": "Importing threads…",
+  "04f2e951064db98f": "Loading folders…",
+  "fd3d84308d60a4b1": "Adding repository…",
+  "b7ee9fe921b2aafa": "Saving layout approval…",
+  "4435a91af55429a2": "Looking up repository…",
+  "0a4a9cfa3a20d11c": "Publishing repository…",
+  "d91aa7e6931eaf93": "Switching branch…",
+  "b6540f8c11d4786d": "Creating branch…",
+  "b273f126a3282c55": "Creating worktree…",
+  "b1332e35db7b40af": "Removing worktree…",
+  "cfac6f07754e607c": "Pulling changes…",
+  "664bcba9d1517a2e": "Initializing repository…",
+  "ff903eb582ac63cd": "Opening pull request thread…",
+  "361faf6e0f68eae2": "Looking up pull request…",
+  "c33e089772064ba2": "Opening in editor…",
+  "c0b9e576404fb99d": "Starting thread…",
+  "e0fd4baa206cf640": "Deleting thread…",
+  "78cb1a88dfe983e8": "Archiving thread…",
+  "a3ce3e22cd9ed1d9": "Restoring thread…",
+  "340504ca7b41564c": "Stopping session…",
+  "c342ab14cff44487": "Reverting thread…",
+  "3fcb723951f2cb4e": "Forking thread…",
+  "e93aff0f87d43c40": "Merging thread…",
+  "90fa0b7cf3c0910e": "Stopping workflow…",
+  "a13e5af3ce98d6dc": "Resuming workflow…",
+  "d69572f2046799fc": "Updating scheduled task…",
+  "31274bda011a1670": "Cleaning up storage…",
+  "db7cdbfb5e112ae5": "Creating share link…",
+  "2995cf27a437c3cd": "Updating environment link…",
+  "5c357cfc1a631aa7": "Creating organization…",
+  "9afaa25f69193195": "Switching organization…",
+  "35d1ea6461f7b998": "Joining organization…",
+  "110d08cbe7745719": "Updating provider…",
+  "bd788a6ec3cb43ef": [["environment"], " · +", ["count"], " more"],
+  "5a2a24127f1f2666": ["+", ["count"], " more in progress"],
   "4bcfa3b976a421cf": "Side chat",
   "23be753133ae6950": "Thread",
   "0001ae5846061bb6": "Thread on {machine}",

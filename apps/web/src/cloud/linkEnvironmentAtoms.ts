@@ -5,6 +5,7 @@ import {
 
 import { connectionAtomRuntime } from "../connection/runtime";
 import {
+  dockyardLinkRequest,
   checkCloudReachability,
   linkEnvironmentToCloud,
   readCloudLinkState,
@@ -19,6 +20,16 @@ const cloudLinkConcurrency = {
   mode: "serial" as const,
   key: (input: { readonly target: CloudLinkTarget }) => input.target.environmentId,
 };
+
+export const dockyardLink = createRuntimeCommand(connectionAtomRuntime, {
+  label: "web:cloud:dockyard-link",
+  scheduler: cloudLinkScheduler,
+  concurrency: cloudLinkConcurrency,
+  execute: (input: {
+    target: CloudLinkTarget;
+    action: Parameters<typeof dockyardLinkRequest>[1];
+  }) => dockyardLinkRequest(input.target, input.action),
+});
 
 export const linkEnvironment = createRuntimeCommand(connectionAtomRuntime, {
   label: "web:cloud:link-environment",

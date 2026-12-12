@@ -18,6 +18,7 @@ import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 import { requireEnvironmentScope } from "../auth/http.ts";
 import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
 import * as ManagedLimits from "../policy/managedLimits.ts";
+import { DockyardLink } from "./DockyardLink.ts";
 import * as CloudLink from "./CloudLink.ts";
 import * as ConnectReachability from "./ConnectReachability.ts";
 import type { RelayRequestError } from "./relayResponse.ts";
@@ -112,9 +113,27 @@ export const layer = HttpApiBuilder.group(
   EnvironmentHttpApi,
   "connect",
   Effect.fnUntraced(function* (handlers) {
+    const service = yield* Effect.serviceOption(DockyardLink);
     const cloudLink = yield* CloudLink.CloudLink;
     const reachability = yield* ConnectReachability.ConnectReachability;
     return handlers
+      .handle("dockyardLink", ({ payload }) =>
+        Effect.gen(function* () {
+          const principal = yield* requireEnvironmentScope(AuthRelayConfigureScope);
+          yield* requireEnvironmentScope(AuthRelayWriteScope);
+
+          if (service._tag === "None" || principal.proofKeyThumbprint)
+            return { status: "disabled" as const };
+          yield* appendCloudCredentialResponseHeaders;
+          return yield* service.value
+            .command(payload.action)
+            .pipe(
+              Effect.catch((cause) =>
+                internalServerError({ message: "D7 is unavailable." }, cause),
+              ),
+            );
+        }),
+      )
       .handle("linkProof", ({ payload }) =>
         Effect.gen(function* () {
           yield* requireEnvironmentScope(AuthRelayConfigureScope);

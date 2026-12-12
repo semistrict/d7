@@ -6,6 +6,7 @@ import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import type { HttpClient } from "effect/http";
 import {
+  type DockyardLinkAction,
   EnvironmentCloudEndpointUnavailableError,
   type EnvironmentCloudLinkStateResult,
   type EnvironmentConnectReachability,
@@ -259,6 +260,21 @@ const preparedEndpoint = (target: CloudLinkTarget) =>
   );
 
 type CloudLinkServices = EnvironmentRegistry.EnvironmentRegistry | HttpClient.HttpClient;
+
+export const dockyardLinkRequest = (target: CloudLinkTarget, action: DockyardLinkAction) =>
+  connectRequest(
+    target,
+    {
+      method: "POST",
+      url: (urls) => urls.dockyardLink(),
+      request: ({ client, headers }) => client.dockyardLink({ headers, payload: { action } }),
+    },
+    {
+      message: msg("Could not read environment cloud link state."),
+      withDetail: ({ detail }: { detail: string }) =>
+        msg`Could not read environment cloud link state: ${{ detail }}`,
+    },
+  );
 
 export const readCloudLinkState: (input: {
   readonly target: CloudLinkTarget;

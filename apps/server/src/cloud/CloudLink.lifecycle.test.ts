@@ -167,7 +167,7 @@ describe("releaseManagedTunnelOnShutdown", () => {
     <A, E, R>(effect: Effect.Effect<A, E, R>) =>
       effect.pipe(
         Effect.provide(
-          CloudLink.layer.pipe(
+          CloudLink.layerTest.pipe(
             Layer.provide(EnvironmentKeys.layer),
             Layer.provide(ManagedPolicy.layerTest()),
             Layer.provide(ServerSettings.ServerSettingsService.layerTest()),

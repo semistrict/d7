@@ -54,8 +54,7 @@ const layerCliRuntime = Layer.mergeAll(
   FetchHttpClient.layer,
 );
 
-const connectPublicConfigMissingMessage =
-  "T3 Connect commands are unavailable: this build is missing T3 Connect public configuration.";
+const connectPublicConfigMissingMessage = "Use Settings → Environments to connect to D7.";
 
 class ConnectPublicConfigMissingError extends CliError.UserError {
   override get message() {
@@ -66,7 +65,7 @@ class ConnectPublicConfigMissingError extends CliError.UserError {
 const connectUnavailableCommand = Command.make("connect", {
   command: Argument.String("command").pipe(Argument.variadic),
 }).pipe(
-  Command.withDescription("T3 Connect is unavailable in builds without public configuration."),
+  Command.withDescription("Use Settings → Environments to connect to D7."),
   Command.unlisted,
   Command.withHandler(() =>
     Effect.fail(

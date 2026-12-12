@@ -4,19 +4,17 @@ Deployment and client configuration for T3 Connect. See [T3 Connect](../internal
 
 ## Dockyard 7
 
-Sign in with Bouncer at [D7](https://d7.semistrict.com), open Settings → Connections and choose Add under D7.
-Copy the key. In a checkout of this fork on the machine you want to link, run
-`node scripts/d7-link.mjs` and paste the key at the hidden prompt. Only use a key from your own account.
-Set `T3CODE_HOME` if your server uses a custom base directory. Restart the server from this fork
-and refresh Connections. Use a separate key for each machine.
+In the local app built from this fork, open Settings → Environments → Connect to D7.
+Sign in with Bouncer in the browser. Verify that the machine name and code match the local app
+and choose Link. The local app saves the connection automatically. Repeat on each machine.
 
-D7 stores thread history, project metadata and browser preferences under your account across
-organizations. Messages and tool results can include code and other sensitive text. The machine must
-be online to run turns and access files. When offline, the last uploaded history is available.
+[D7](https://d7.semistrict.com) stores thread history, project metadata and browser preferences
+under your account across organizations. Messages and tool results can include code and other
+sensitive text. The machine must be online to run turns or access files. When it is offline you
+can read the last uploaded history. Choose Unlink in Settings → Environments to disconnect
+and delete that machine’s cloud history. Local data stays on the machine.
 
-Unlink in Connections to revoke access and delete the machine’s cloud history. Run
-`node scripts/d7-link.mjs --unlink` locally and restart the server to stop reconnecting.
-Removing the local key alone leaves history in D7.
+The following upstream configuration is disabled in this fork.
 
 ## Public application configuration
 

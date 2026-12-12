@@ -2733,14 +2733,10 @@
     ", um dich zu verbinden."
   ],
   "061db4286660c980": "Dieses Gerät ist offline",
-  "7ada273df5553bca": "Dieses Gerät lädt noch seine T3-Connect-Anmeldung",
   "bc1e9f13486ec3a5": [["host"], " wartet darauf, dass jemand dieses Gerät genehmigt"],
   "48914c27b7c236c1": [["host"], " verwendet eine ältere T3-Code-Version"],
   "1264a8595d7f54c0": "Die Uhr dieses Geräts geht falsch",
-  "7f1fbbeca06af652": [["host"], " ist nicht mit deinem T3-Connect-Konto verknüpft"],
-  "a74cb03733de05dd": "T3 Connect hat einen Fehler zurückgegeben",
   "9cb566bb725d2984": ["Der Tunnel von ", ["host"], " wird noch eingerichtet"],
-  "57dea97fc7fb406f": ["T3 Connect ist für ", ["host"], " nicht aktiviert"],
   "ec84381209552a7a": ["Der Tunnel von ", ["host"], " ist offline"],
   "ff7dd3aab2eb7853": [
     "Der Tunnel funktioniert, aber T3 Code auf ",
@@ -2753,10 +2749,7 @@
   "89afd6fd3f7e1da0": ["Der Tunnel von ", ["host"], " hat die Verbindung abgelehnt"],
   "b55a208cde6310e5": [["host"], " hat nicht rechtzeitig geantwortet"],
   "0e7c41f9168ff3d4": "Dieses Gerät konnte die Verbindung nicht vorbereiten",
-  "232d79ff914c910d": "T3 Connect hat die Anmeldung dieses Geräts nicht akzeptiert",
-  "c987a6d0235cc6c4": "Dieses Gerät kann T3 Connect nicht erreichen",
   "8f820ec6dbabefd2": ["Dieses Gerät kann den Tunnel von ", ["host"], " nicht erreichen"],
-  "5ec39810fe974f5c": ["T3 Connect konnte den Tunnel von ", ["host"], " nicht erreichen"],
   "51ae508ed80acee6": ["T3 Code auf ", ["host"], " hat dieses Gerät nicht akzeptiert"],
   "0bdc021cb93821d7": ["T3 Code auf ", ["host"], " hat nicht geantwortet"],
   "bb54c41bcdcd711b": [
@@ -2792,12 +2785,6 @@
     ["host"],
     " und versuche es dann erneut."
   ],
-  "959db46811a67482": "Prüfe, ob dieses Gerät beim selben T3-Connect-Konto angemeldet ist wie der Host.",
-  "08623649139481e8": [
-    "Öffne auf ",
-    ["host"],
-    " Einstellungen > Freigabe & Zugriff und aktiviere T3 Connect."
-  ],
   "5aa542d96a0586e4": "Warte eine Minute. T3 Code versucht es von selbst erneut.",
   "da20a85d67fc4a71": "Warte ein paar Minuten. T3 Code versucht es von selbst erneut.",
   "e3f82d69d5f4af68": "Wenn es weiter fehlschlägt, kopiere die Diagnosedaten und melde den Fehler.",
@@ -2815,9 +2802,7 @@
     ["host"],
     " von diesem Gerät und füge es erneut hinzu."
   ],
-  "a300aff809415eee": "Melde dich bei T3 Connect ab und wieder an.",
   "e074b845dd506894": "Prüfe die Internetverbindung dieses Geräts.",
-  "886730f4461ac81a": "Ein VPN, eine Firewall oder ein Werbeblocker auf diesem Gerät kann T3 Connect blockieren.",
   "78e71c35396e1200": "Ein VPN, eine Firewall oder ein DNS-Filter auf diesem Gerät kann den Tunnel blockieren.",
   "1a91e028fcc66d25": "Versuche ein anderes Netzwerk oder füge eine direkte Route hinzu, etwa eine Tailscale-Adresse.",
   "a13e24621d73dee1": [
@@ -8738,8 +8723,6 @@
     ["appVersion"],
     " verwendet, und versuche es dann erneut."
   ],
-  "c491de1edb2de01a": "Melde dich bei T3 Connect an, um diese Umgebung zu verbinden.",
-  "1ffd2114f5398807": "Die T3-Connect-Sitzung ist nicht verfügbar.",
   "584160a2f4e6cbc8": [
     "Die primären Anmeldedaten des Desktops konnten nicht geladen werden: ",
     ["cause"]
@@ -11938,17 +11921,9 @@
   "a781423e2493c002": "Verknüpfe eine Umgebung in ihren lokalen Einstellungen, um sie über T3 Connect verfügbar zu machen.",
   "48beca36dbecf6fa": "Verknüpfung konnte nicht gestartet werden",
   "242daa80a976a113": "Verknüpfung mit T3 Chat konnte nicht gelöst werden",
-  "afae21a9147c094f": "T3-Connect-Route hinzugefügt",
   "3012aa4f77a3c1cb": "Umgebung hinzugefügt",
-  "156c6b6e6375a621": [
-    ["environment"],
-    " weicht auf T3 Connect aus, wenn die anderen Routen nicht erreichbar sind."
-  ],
-  "a6a6f858f8f062a2": ["Verbindung mit ", ["environment"], " über T3 Connect."],
-  "a66adbf37d8ff53b": "Die T3-Connect-Umgebung konnte nicht verbunden werden.",
   "2b8428279389cdb2": "Umgebung konnte nicht verbunden werden",
   "a96f5ab812199261": "Du scheinst offline zu sein.",
-  "8085d385a04ac120": "Ohne T3 Connect gespeichert",
   "3f8d665962f5a2a4": "Nicht hinzugefügt",
   "129078f5268de503": "Relay online",
   "05ef30f104d234b1": "Relay offline",
@@ -12981,7 +12956,6 @@
   "e97ae06dbdd1bb66": "Zugriff",
   "11940688ec3a7047": "Verbinden",
   "f5ccb1b5c018dcf4": "Verbinde dich zuerst mit einer Umgebung.",
-  "035b7343f23df8b2": "T3 Connect ist in diesem Build nicht verfügbar.",
   "3086b6040d9dca6a": "Was kann die App?",
   "b3ef59c48894e675": ["Was darf ", ["app"], " tun?"],
   "d3be0244005cb3ff": "Führt Befehle aus und bearbeitet Dateien, ohne zu fragen",
@@ -13101,7 +13075,6 @@
   "aad799ddb3be5d22": "URL kopiert",
   "066001599b487d19": ["Nachricht kopieren und ", ["app"], " öffnen"],
   "f4b1dbf0f214c2f8": "Nachricht kopiert",
-  "1049e069e412a33c": "T3 Connect ist nicht erreichbar.",
   "78a3e2dfa09aa9e0": "Dieses Medium ist nicht verfügbar. Öffne die Vorschau erneut.",
   "8d312dd412580772": "Verbinde dich erneut mit dieser Umgebung und versuche es noch einmal.",
   "8a46b319e4725444": "Bilder können nicht kopiert werden. Verwende eine sichere Browserverbindung oder speichere das Bild.",
@@ -15731,8 +15704,6 @@
   "b9ef8b708adba03c": "Lokale SSH-Konfiguration, Agent und Tunnel für das Backend verwenden.",
   "e147ee6a5a38e6cd": "Host",
   "5e11277c0af743da": "Füge hier eine vollständige Kopplungs-URL ein, um beide Felder automatisch auszufüllen.",
-  "4573320c3e8ab4b7": "Dieser Rechner ist in deinem T3-Connect-Konto. Verwende ihn als Ausweichroute.",
-  "7a790e431eace2aa": "T3 Connect hinzufügen",
   "5cb52026e1ff75f1": "SSH-Host oder Alias",
   "41f365a84e96f8ec": "Hosts werden geladen…",
   "1c39480bc32ff60c": [
@@ -16440,7 +16411,6 @@
   "c4e68ca143d1cb28": "Konto wechseln",
   "d356add77d113720": "Trennen",
   "ad6392ce4488c5dc": "Vorhandene CLI verwenden",
-  "a7c971fa72a5be93": "T3-Connect-Geräte",
   "9cadf972da80c2d7": [["name"], " widerrufen?"],
   "495adccdce09ec07": "Das Gerät konnte nicht widerrufen werden",
   "485d8d60c22f0aaa": [
@@ -16471,7 +16441,6 @@
       "v": "v"
     }
   ],
-  "220872060b083701": "Noch kein Gerät hat sich über T3 Connect verbunden.",
   "4de11659532e840c": "Fehlgeschlagen",
   "1bd6cbce8aeaade3": "Nicht geprüft",
   "7c40c7c6662797ee": "Die Zwischenablage-API ist beim Kopieren der Verbindungsdiagnose nicht verfügbar.",
@@ -16603,7 +16572,6 @@
   "320abbac2c297ca3": "Netzwerkzugriff aktivieren?",
   "e3f8e8aa11137a18": "Netzwerkzugriff deaktivieren?",
   "3b8f7de77090e308": "Lass deine anderen Geräte sich über das Netzwerk mit T3 Code verbinden. Kopple Geräte, um ihnen Zugriff zu geben. T3 Code wird neu gestartet.",
-  "c54e82dfb776c756": "Über dein lokales Netzwerk verbundene Geräte werden getrennt. Bestehende Tunnel wie T3 Connect oder Tailscale HTTPS funktionieren weiter. T3 Code wird neu gestartet.",
   "cbe80eca0e698d0a": "Neu starten und aktivieren",
   "2628614d596fcd69": "Neu starten und deaktivieren",
   "a2d5eb6f5a1d67ea": "WSL deaktivieren und zu Windows zurückwechseln?",
@@ -17061,11 +17029,6 @@
         "other": [0, " eingehende Verknüpfungen"]
       }
     ]
-  ],
-  "63227b6956602b1e": [
-    ["label"],
-    ", in deinem T3-Connect-Konto, dieser App nicht hinzugefügt. ",
-    ["status"]
   ],
   "386326d53cb75a3d": [["status"], ". Verknüpfungen unbekannt"],
   "c2879fcb4586a015": [["label"], " mit einem anderen Rechner verknüpfen"],
@@ -18601,7 +18564,6 @@
   ],
   "e3f32bcf2e8f7f4e": "Logische Bytes nach Vorgang",
   "1f9cf5bf4b81c465": "Native Zähler zeigen, welcher Prozess liest oder schreibt. Diese Zähler auf Anwendungsebene identifizieren bekannte T3-Vorgänge, sodass sich Prozessspitzen bestimmten Persistenz- und Logging-Pfaden zuordnen lassen.",
-  "e3349eb2353ee27c": "Die Genehmigung neuer Geräte ist aus, daher kann sich ein widerrufenes Gerät, das bei deinem T3-Connect-Konto angemeldet ist, von selbst wieder verbinden.",
   "080160002915c666": "Genehmigung für neue Geräte verlangen",
   "73dd0f86f5363431": "Das Gerät muss hier genehmigt werden, bevor es sich erneut verbinden kann.",
   "7df42b68a7c35187": ["Verbindung wird wiederhergestellt: ", ["error"]],
@@ -23066,18 +23028,12 @@
   "4b3c32488aeb6888": ["Die Sitzung dieses Geräts auf ", ["host"], " ist abgelaufen"],
   "4f999b756625e3c9": ["Der Zugriff dieses Geräts auf ", ["host"], " wurde widerrufen"],
   "2c0262f6931c8c4d": ["T3 Code auf ", ["host"], " hat die Anmeldung dieses Geräts nicht erhalten"],
-  "96b19540d3b0d48b": "T3 Connect hat den Anmeldenachweis dieses Geräts abgelehnt",
   "133b5b6c6db541b9": [
     "T3 Code auf ",
     ["host"],
     " hat den Anmeldenachweis dieses Geräts abgelehnt"
   ],
   "99764ff16fb386f2": ["Dieses Gerät hat keine Berechtigung für den Zugriff auf ", ["host"]],
-  "f121312ffb55e385": [
-    "Die Sitzung dieses Geräts auf ",
-    ["host"],
-    " ist abgelaufen. Versuche es erneut oder melde dich bei T3 Connect ab und wieder an."
-  ],
   "296de0abdaad2844": [
     "Die Sitzung dieses Geräts auf ",
     ["host"],
@@ -23106,16 +23062,10 @@
     ["host"],
     "."
   ],
-  "2e7dc4607c528a79": "Versuche es erneut. Wenn es weiterhin fehlschlägt, melde dich bei T3 Connect ab und wieder an.",
   "f6b8265f592c9ff9": [
     "Versuche es erneut. Wenn es weiterhin fehlschlägt, prüfe eventuelle Proxys zwischen diesem Gerät und ",
     ["host"],
     " oder kopple dieses Gerät erneut."
-  ],
-  "cfce15ec99663778": [
-    "Die Anmeldung dieses Geräts bei ",
-    ["host"],
-    " gewährt nicht den erforderlichen Zugriff. Versuche es erneut oder melde dich bei T3 Connect ab und wieder an."
   ],
   "be9c037310085460": [
     "Die Anmeldung dieses Geräts bei ",
@@ -23123,11 +23073,6 @@
     " gewährt nicht den erforderlichen Zugriff. Kopple es erneut mit einem Kopplungslink von ",
     ["host"],
     ", der die benötigten Berechtigungen enthält."
-  ],
-  "a424fe10a4cfed9d": [
-    "T3 Code auf ",
-    ["host"],
-    " hat die Anmeldung dieses Geräts nicht akzeptiert. Versuche es erneut oder melde dich bei T3 Connect ab und wieder an."
   ],
   "57b997ea239b01eb": "Die Umgebung hat keine Zugangsdaten für diese Anfrage erhalten.",
   "4e35f20768655e8d": "Die Umgebungssitzung ist abgelaufen.",
@@ -23317,12 +23262,10 @@
   "2f27f3ecb9bf8c15": ["Die Umgebung konnte keinen Kopplungscode ausstellen: ", ["cause"]],
   "fdf05ae83a79abfe": "Diese Umgebung ist nicht mehr gespeichert.",
   "515cd49a93147b17": "Dieses Gerät konnte die Kopplungsanfrage nicht signieren.",
-  "1ed563e1ec14a8ef": "Kopple diese Adresse, damit sie ohne T3 Connect weiter funktioniert. Der Host listet dieses Gerät unter „Freigabe & Zugriff“.",
   "621b9cb6cfa5b290": "Direkt koppeln",
   "4d46008614db6682": "Verbinde dich über T3 Connect mit dieser Umgebung, bevor du direkt koppelst.",
   "392aee0f679754d8": "Du hast dich während der Kopplung von T3 Connect abgemeldet.",
   "7277ba8fdbec9bf4": "direkt gekoppelt",
-  "cae9a2562d292fb2": "Wird entfernt, wenn du dich von T3 Connect abmeldest oder das Konto wechselst.",
   "d26940b4c84bc412": "Direkte Kopplung fehlgeschlagen",
   "cf60d69dc03bf548": "Diese Route wurde während der Kopplung geändert oder entfernt.",
   "7fb949a3145125c8": "Wird gekoppelt…",
@@ -23778,7 +23721,6 @@
   "77fad3af84d65f85": "No items to display.",
   "2299c50b43a5705f": "Dockyard 7 could not confirm this workspace.",
   "c62eb53bc22caf3d": ["Sign in: ", ["agent"]],
-  "aed206d3644a1576": "Welcome to Dockyard 7",
   "046da822f1671051": "Enter a valid Google AI Studio API key (starts with AIza).",
   "2adbec2b14bc33cb": "Reconnect to this environment before saving the key.",
   "903f5721bee5b369": "Could not save the Google AI API key.",
@@ -23846,6 +23788,75 @@
   "9f70b11e5a98a38a": "Configure OpenAI key",
   "99153c7cf93a6b86": "Dockyard 7 home",
   "b700919b0b439148": "Online",
-  "524518be10fced99": "Diesen Rechner trennen und seinen Verlauf aus D7 löschen? Die lokalen Daten bleiben erhalten.",
-  "e995ebe5fd53b99e": "Führe node scripts/d7-link.mjs in deinem D7-Checkout aus, füge den Schlüssel ein und starte den Server neu. Dein Konto kann den Rechner steuern und den synchronisierten Verlauf lesen."
+  "b54b6d69e5b54ff7": "Dieses Gerät lädt noch seine T3-Connect-Anmeldung",
+  "9920c7fba24fc932": "D7 hat den Anmeldenachweis dieses Geräts abgelehnt",
+  "f4f0cc8bd84f23d5": [["host"], " ist nicht mit deinem T3-Connect-Konto verknüpft"],
+  "26ce07257b8423e0": "D7 hat einen Fehler zurückgegeben",
+  "6146a42867bedc55": ["D7 ist für ", ["host"], " nicht aktiviert"],
+  "11c8bc7aa7874106": "D7 hat die Anmeldung dieses Geräts nicht akzeptiert",
+  "e4f580d4c375e661": "Dieses Gerät kann D7 nicht erreichen",
+  "1909a50dd8177a1f": ["D7 konnte den Tunnel von ", ["host"], " nicht erreichen"],
+  "0c012e262b46fa72": [
+    "Die Sitzung dieses Geräts auf ",
+    ["host"],
+    " ist abgelaufen. Versuche es erneut oder melde dich bei D7 ab und wieder an."
+  ],
+  "b0abd7c9eea4f282": "Versuche es erneut. Wenn es weiterhin fehlschlägt, melde dich bei D7 ab und wieder an.",
+  "7dd5202042196953": "Prüfe, ob dieses Gerät beim selben T3-Connect-Konto angemeldet ist wie der Host.",
+  "898cd0cbf2bb11db": [
+    "Öffne auf ",
+    ["host"],
+    " Einstellungen > Freigabe & Zugriff und aktiviere D7."
+  ],
+  "411a57a2c8488117": "Melde dich bei D7 ab und wieder an.",
+  "0032d77cb88325eb": "Ein VPN, eine Firewall oder ein Werbeblocker auf diesem Gerät kann D7 blockieren.",
+  "c59af6b62c8869a6": [
+    "Die Anmeldung dieses Geräts bei ",
+    ["host"],
+    " gewährt nicht den erforderlichen Zugriff. Versuche es erneut oder melde dich bei D7 ab und wieder an."
+  ],
+  "e01570d3c16a9765": [
+    "T3 Code auf ",
+    ["host"],
+    " hat die Anmeldung dieses Geräts nicht akzeptiert. Versuche es erneut oder melde dich bei D7 ab und wieder an."
+  ],
+  "4f8b3b94cbf1c5b1": "Melde dich bei D7 an, um diese Umgebung zu verbinden.",
+  "458b391ebcd35ae9": "Die T3-Connect-Sitzung ist nicht verfügbar.",
+  "c6c08afe6f4376b8": "T3-Connect-Route hinzugefügt",
+  "ebe509c52f440d17": [
+    ["environment"],
+    " weicht auf D7 aus, wenn die anderen Routen nicht erreichbar sind."
+  ],
+  "208777efe8f7012d": ["Verbindung mit ", ["environment"], " über D7."],
+  "292b0f48c2005688": "Die T3-Connect-Umgebung konnte nicht verbunden werden.",
+  "ffd62f27d05154f2": "Ohne D7 gespeichert",
+  "83a0095a2c838415": "T3-Connect-Umgebungen konnten nicht geladen werden",
+  "976094409b62d3d4": "Diese Funktion ist nicht verfügbar.",
+  "d37fc94e04d27c59": "D7 ist nicht erreichbar.",
+  "edf393ff951b533a": "Willkommen bei T3 Code",
+  "9619bbb0a8da8ce3": "Dieser Rechner ist in deinem T3-Connect-Konto. Verwende ihn als Ausweichroute.",
+  "dbccfad8ad20bf0f": "D7 hinzufügen",
+  "a9c6bd90569631c2": "T3-Connect-Geräte",
+  "5d1f6bbcbea8955d": "Noch kein Gerät hat sich über D7 verbunden.",
+  "d56e60dcdc872739": "Über dein lokales Netzwerk verbundene Geräte werden getrennt. Bestehende Tunnel wie Tailscale HTTPS funktionieren weiter. T3 Code wird neu gestartet.",
+  "052f6af7cd0e4f3e": [
+    ["label"],
+    " trennen und den Verlauf aus D7 löschen? Lokale Daten bleiben erhalten."
+  ],
+  "919c266386b5879b": "Verknüpfe nur eigene Rechner. Vergleiche den Code mit der lokalen App. Dieses Konto kann Threads ausführen und den synchronisierten Verlauf lesen.",
+  "83e7fe6401f0176f": "Verknüpfen",
+  "58b778f86e127213": "Verbindung fehlgeschlagen. Versuche es erneut.",
+  "b82fc7303060e848": "Öffne auf dem Rechner Einstellungen → Umgebungen und wähle „Mit D7 verbinden“.",
+  "10fbf7fc60232092": "Mit D7 verbinden",
+  "2f10652a23e9f2bb": "Bestätige diesen Code im Browser.",
+  "ef2c9b58fc30b942": "Synchronisiere Threadverlauf und Projektdetails mit deinem Bouncer-Konto. Dateien und Ausführung bleiben lokal.",
+  "79f436fbe930513b": "Wird entfernt, wenn du dich von D7 abmeldest oder das Konto wechselst.",
+  "280f3f48b71ec210": "Kopple diese Adresse, damit sie ohne D7 weiter funktioniert. Der Host listet dieses Gerät unter „Freigabe & Zugriff“.",
+  "dacf4fa39dc2fab3": [
+    ["label"],
+    ", in deinem T3-Connect-Konto, dieser App nicht hinzugefügt. ",
+    ["status"]
+  ],
+  "9dc06c79b9f283e9": "Die Genehmigung neuer Geräte ist aus, daher kann sich ein widerrufenes Gerät, das bei deinem T3-Connect-Konto angemeldet ist, von selbst wieder verbinden.",
+  "84f46bbfb6d142e3": "Eingabe"
 }
