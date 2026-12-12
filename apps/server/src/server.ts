@@ -131,6 +131,8 @@ import * as McpGateway from "./mcp/McpGateway.ts";
 import * as AgentMcpServers from "./mcp/AgentMcpServers.ts";
 import * as McpServerIcons from "./mcp/McpServerIcons.ts";
 import * as McpSignInNotices from "./mcp/McpSignInNotices.ts";
+import * as McpEventSubscriptions from "./mcp/McpEventSubscriptions.ts";
+import * as McpEventClient from "./mcp/McpEventClient.ts";
 import * as McpGatewayHttp from "./mcp/McpGatewayHttp.ts";
 import * as PreviewAutomationBroker from "./mcp/PreviewAutomationBroker.ts";
 import * as DeviceService from "./device/DeviceService.ts";
@@ -1016,6 +1018,7 @@ const layerMakeRoutes = Layer.mergeAll(
       ),
     ),
   ),
+  McpEventSubscriptions.layerWorker,
   DistributedSandboxBridge.layerDistributedShellPublisher,
   Layer.merge(
     McpHttpServer.layer,
@@ -1041,7 +1044,10 @@ const layerMakeRoutes = Layer.mergeAll(
   ),
 ).pipe(
   Layer.provide(
-    PullRequestReviewGuideService.layer.pipe(Layer.provide(PullRequestReviewGuides.layer)),
+    Layer.merge(
+      McpEventClient.layer,
+      PullRequestReviewGuideService.layer.pipe(Layer.provide(PullRequestReviewGuides.layer)),
+    ),
   ),
   // delegate_task to a linked environment, from /mcp and the follower above.
   Layer.provide(RemoteDelegation.layer.pipe(Layer.provide(ProjectionStoreV2.layer))),

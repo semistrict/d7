@@ -15,6 +15,7 @@ import {
   ORCHESTRATION_V2_WS_METHODS,
   OrchestrationV2LinkedSender,
   PersistentThreadIdentity,
+  patchPersistentThreadIdentity,
   PersistentThreadIdentityPatch,
   RunId,
   ThreadId,
@@ -2318,9 +2319,8 @@ process.stdout.write(JSON.stringify(out));
             sendRpcFailure(client.ws, requestId, "Invalid persistentIdentity patch.");
             return;
           }
-          const name = decodedPatch.value.name ?? existing?.name;
-          const description = decodedPatch.value.description ?? existing?.description;
-          if (!name || !description) {
+          nextIdentity = patchPersistentThreadIdentity(existing, decodedPatch.value);
+          if (nextIdentity === undefined) {
             sendRpcFailure(
               client.ws,
               requestId,
@@ -2328,12 +2328,6 @@ process.stdout.write(JSON.stringify(out));
             );
             return;
           }
-          const avatarSeed = decodedPatch.value.avatarSeed ?? existing?.avatarSeed;
-          nextIdentity = {
-            name,
-            description,
-            ...(avatarSeed === undefined ? {} : { avatarSeed }),
-          };
         } else {
           sendRpcFailure(client.ws, requestId, "persistentIdentity or patch is required.");
           return;

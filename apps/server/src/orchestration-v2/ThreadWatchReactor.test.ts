@@ -1,3 +1,7 @@
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as ServerConfig from "../config.ts";
+import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
+import * as Schema from "effect/Schema";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { assert, it } from "@effect/vitest";
 import {
@@ -23,6 +27,10 @@ import * as Layer from "effect/Layer";
 import * as Scope from "effect/Scope";
 import * as TestClock from "effect/testing/TestClock";
 
+import { FetchHttpClient } from "effect/http";
+import * as McpEventSubscriptions from "../mcp/McpEventSubscriptions.ts";
+import * as McpEventClient from "../mcp/McpEventClient.ts";
+import * as McpClientOAuth from "../mcp/McpClientOAuth.ts";
 import type { McpInvocationScope } from "../mcp/McpInvocationContext.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -41,6 +49,10 @@ import * as ThreadWatchReactor from "./ThreadWatchReactor.ts";
 import * as ThreadWatchService from "./ThreadWatchService.ts";
 import * as ProjectionReplay from "./testkit/ProjectionReplay.ts";
 import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
+
+const decodeEventCall = Schema.decodeUnknownSync(
+  Schema.Struct({ method: Schema.String, params: Schema.Record(Schema.String, Schema.Json) }),
+);
 
 const modelSelection = {
   instanceId: ProviderInstanceId.make("codex"),
@@ -347,6 +359,195 @@ const monitorWakesFor = (watcherId: ThreadId) =>
   });
 
 it.layer(layerTest)("ThreadWatchReactor and ThreadWatchService", (it) => {
+  it.effect(
+    "delivers MCP events once, transfers the role cursor, and leaves personal watches behind",
+    () =>
+      Effect.gen(function* () {
+        const engine = yield* Orchestrator.OrchestratorV2;
+        const project = yield* ensureProject;
+        const source = yield* createThread(project, "mcp-source", "Source");
+        const target = yield* createThread(project, "mcp-target", "Target");
+        const spec = { server: "issues", event: "issue.created", arguments: { repo: "app" } };
+        const requests: Array<Record<string, unknown>> = [];
+        let eventId = "";
+        const client = McpEventClient.layer.pipe(
+          Layer.provide(
+            Layer.mergeAll(
+              ServerSettings.ServerSettingsService.layerTest({
+                mcpGatewayEnabled: true,
+                mcpServers: {
+                  issues: {
+                    enabled: true,
+                    transport: {
+                      type: "http",
+                      url: "https://issues.example/mcp",
+                      headers: [
+                        { name: "Authorization", value: "Bearer test-token", sensitive: true },
+                      ],
+                    },
+                  },
+                },
+              }),
+              McpClientOAuth.layer.pipe(
+                Layer.provide(ServerSecretStore.layer),
+                Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "mcp-event-test-" })),
+                Layer.provide(Layer.merge(NodeServices.layer, FetchHttpClient.layer)),
+              ),
+              FetchHttpClient.layer,
+            ),
+          ),
+        );
+        const serve: typeof fetch = async (_url, init) => {
+          const { method, params } = decodeEventCall(
+            await new Request("https://issues.example/mcp", init).json(),
+          );
+          const headers = new Headers(init?.headers);
+          assert.equal(headers.get("mcp-method"), method);
+          assert.equal(headers.get("authorization"), "Bearer test-token");
+          if (method === "events/list")
+            return Response.json({
+              jsonrpc: "2.0",
+              id: 1,
+              result: {
+                events: [
+                  { name: spec.event, delivery: ["poll"], inputSchema: {}, payloadSchema: {} },
+                ],
+              },
+            });
+          assert.equal(headers.get("mcp-name"), params.name);
+          requests.push(params);
+          const result = {
+            events: eventId
+              ? [
+                  {
+                    name: params.name,
+                    eventId,
+                    timestamp: "2026-12-12T01:02:03Z",
+                    data: { issue: 42 },
+                  },
+                ]
+              : [],
+            cursor: "position-" + eventId,
+            hasMore: false,
+            truncated: false,
+            nextPollMs: 5000,
+          };
+          return new Response(`data: ${JSON.stringify({ jsonrpc: "2.0", id: 1, result })}\n\n`, {
+            headers: { "content-type": "text/event-stream" },
+          });
+        };
+        const layer = McpEventSubscriptions.layer.pipe(Layer.provide(client));
+        const watches = (id: ThreadId) =>
+          engine.getThreadRecords(id, []).pipe(Effect.map((r) => r.thread.mcpEventWatches ?? []));
+        yield* Effect.gen(function* () {
+          const service = yield* McpEventSubscriptions.McpEventSubscriptions;
+          assert.lengthOf(
+            (yield* service.manage(source, { action: "discover", server: spec.server })).events!,
+            1,
+          );
+          const personal = {
+            server: "issues",
+            event: "issue.closed",
+            once: true,
+            action: "subscribe" as const,
+          };
+          yield* service.manage(source, personal);
+          yield* service.manage(source, personal);
+          assert.lengthOf(requests, 1);
+          assert.isNull(requests[0]!.cursor);
+          const shell = yield* engine.getThreadShell(source);
+          assert.equal(shell?.pendingBackgroundTasks?.[0]?.awaited, true);
+          yield* engine.dispatch({
+            type: "thread.persistent-identity.set",
+            threadId: source,
+            commandId: CommandId.make(nextId("assign")),
+            patch: { name: "Triage", description: "Handles issues", eventSubscriptions: [spec] },
+          });
+          const role = (yield* watches(source)).find((w) => w.owner === "identity")!;
+          eventId = "one";
+          yield* service.poll(source, role);
+          assert.deepEqual(requests.at(-1)?.arguments, spec.arguments);
+          assert.include((yield* monitorWakesFor(source))[0]!.text, '"issue":42');
+          yield* engine.dispatch({
+            type: "thread.persistent-identity.set",
+            threadId: source,
+            commandId: CommandId.make(nextId("edit")),
+            patch: { description: "Updated" },
+          });
+          const before = (yield* watches(source)).find((w) => w.owner === "identity")!;
+          assert.equal(before.cursor, "position-one");
+          eventId = "";
+          const overlap = yield* service.manage(target, { action: "subscribe", ...spec });
+          const rejected = yield* engine
+            .dispatch({
+              type: "thread.persistent-identity.assume",
+              sourceThreadId: source,
+              threadId: target,
+              commandId: CommandId.make(nextId("overlap")),
+            })
+            .pipe(Effect.flip);
+          assert.equal(rejected._tag, "OrchestratorDispatchError");
+          assert.deepEqual(
+            (yield* watches(source)).find((w) => w.owner === "identity"),
+            before,
+          );
+          yield* service.manage(target, {
+            action: "unsubscribe",
+            id: overlap.subscriptions![0]!.id,
+          });
+          eventId = "one";
+          yield* engine.dispatch({
+            type: "thread.persistent-identity.assume",
+            sourceThreadId: source,
+            threadId: target,
+            commandId: CommandId.make(nextId("takeover")),
+          });
+          assert.isNull((yield* engine.getThreadRecords(source, [])).thread.persistentIdentity);
+          assert.deepEqual(yield* watches(target), [before]);
+          assert.lengthOf(yield* watches(source), 1);
+          yield* service.poll(source, before);
+          yield* service.poll(target, before);
+          assert.equal(requests.at(-1)?.cursor, "position-one");
+          assert.lengthOf(yield* monitorWakesFor(target), 0);
+          eventId = "two";
+          // A fresh worker must pick up both durable subscriptions without a new agent turn.
+          const sweep = yield* McpEventSubscriptions.makeSweep;
+          yield* sweep();
+          assert.lengthOf(yield* monitorWakesFor(target), 1);
+          assert.lengthOf(yield* watches(source), 0);
+          assert.lengthOf(yield* monitorWakesFor(source), 2);
+          yield* engine.dispatch({
+            type: "thread.persistent-identity.set",
+            threadId: target,
+            commandId: CommandId.make(nextId("clear")),
+            persistentIdentity: null,
+          });
+          assert.lengthOf(yield* watches(target), 0);
+          eventId = "";
+          yield* service.manage(source, { ...personal, once: false });
+          const [cancel] = yield* watches(source);
+          yield* service.manage(source, { action: "unsubscribe", id: cancel!.id });
+          const stale = yield* engine
+            .dispatch({
+              type: "thread.mcp-events.sync",
+              commandId: CommandId.make(nextId("late")),
+              threadId: source,
+              expected: cancel!,
+              next: null,
+              wake: {
+                messageId: MessageId.make("stale-mcp-wake"),
+                summary: "stale",
+                text: "stale",
+              },
+            })
+            .pipe(Effect.flip);
+          assert.equal(stale._tag, "OrchestratorDispatchError");
+          assert.lengthOf(yield* monitorWakesFor(source), 2);
+          assert.lengthOf(yield* watches(source), 0);
+        }).pipe(Effect.provide(layer), Effect.provideService(FetchHttpClient.Fetch, serve));
+      }),
+  );
+
   it.effect(
     "wakes on run failure with error code/summary and surfaces active watch in pendingBackgroundTasks",
     () =>

@@ -2261,6 +2261,7 @@ export function threadShellFromProjection(
     runs,
     pullRequests: projection.thread.pullRequests,
     threadWatches: projection.thread.threadWatches,
+    mcpEventWatches: projection.thread.mcpEventWatches,
   });
   const runningSubagentCount = deriveRunningSubagentCount({
     latestRun,
@@ -11404,6 +11405,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                     hasActiveRun: false,
                     pullRequests: thread.pullRequests,
                     threadWatches: thread.threadWatches,
+                    mcpEventWatches: thread.mcpEventWatches,
                   }),
                 } satisfies ProjectionSettlementCandidate;
               }),
@@ -11774,6 +11776,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             hasActiveRun: row.active_run_id !== null,
             pullRequests: thread.pullRequests,
             threadWatches: thread.threadWatches,
+            mcpEventWatches: thread.mcpEventWatches,
           }),
         ];
         const runningSubagentCount = deriveRunningSubagentCount({
@@ -12085,6 +12088,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         )
         ELSE 0 END
       OR ${indexedField("$.threadWatches[0]", "json_type")} IS NOT NULL
+      OR ${indexedField("$.mcpEventWatches[0]", "json_type")} IS NOT NULL
     `;
 
     const getAgentAwarenessSnapshot = Effect.fn("ProjectionStore.getAgentAwarenessSnapshot")(

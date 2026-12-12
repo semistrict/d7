@@ -12,6 +12,7 @@ import {
   MINI_ORB_THREAD_ID,
   ORCHESTRATION_V2_WS_METHODS,
   PersistentThreadIdentity,
+  patchPersistentThreadIdentity,
   PersistentThreadIdentityPatch,
   PROVIDER_SEND_TURN_MAX_FILE_BYTES,
   PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
@@ -645,19 +646,8 @@ function resolveHubPersistentIdentity(
   if ("patch" in payload && payload.patch !== undefined) {
     const decodedPatch = decodePersistentThreadIdentityPatchOption(payload.patch);
     if (decodedPatch._tag === "None") return { ok: false };
-    const patch = decodedPatch.value;
-    const name = patch.name ?? existingValue?.name;
-    const description = patch.description ?? existingValue?.description;
-    if (name === undefined || description === undefined) return { ok: false };
-    const avatarSeed = patch.avatarSeed ?? existingValue?.avatarSeed;
-    return {
-      ok: true,
-      identity: {
-        name,
-        description,
-        ...(avatarSeed === undefined ? {} : { avatarSeed }),
-      },
-    };
+    const identity = patchPersistentThreadIdentity(existingValue, decodedPatch.value);
+    return identity === undefined ? { ok: false } : { ok: true, identity };
   }
   return { ok: false };
 }
@@ -3487,11 +3477,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
   }): Promise<{
     readonly ok: boolean;
     readonly error?: string;
-    readonly persistentIdentity?: {
-      readonly name: string;
-      readonly description: string;
-      readonly avatarSeed?: string;
-    } | null;
+    readonly persistentIdentity?: PersistentThreadIdentity | null;
   }> {
     const row = this.getThreadRow(input.threadId);
     if (!row || row.deleted_at !== null) {
@@ -3502,33 +3488,14 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
     if (!applied) {
       return { ok: false, error: `Unsupported organize command '${input.commandType}'.` };
     }
-    let resolvedPersistentIdentity:
-      | {
-          readonly name: string;
-          readonly description: string;
-          readonly avatarSeed?: string;
-        }
-      | null
-      | undefined;
+    let resolvedPersistentIdentity: PersistentThreadIdentity | null | undefined;
     if (input.commandType === "thread.persistent-identity.set") {
       const updatedRow = this.getThreadRow(input.threadId);
       if (updatedRow?.shell_json) {
         try {
           const parsedShell = JSON.parse(updatedRow.shell_json) as Record<string, unknown>;
-          const rawId = parsedShell.persistentIdentity;
-          resolvedPersistentIdentity =
-            rawId &&
-            typeof rawId === "object" &&
-            typeof (rawId as Record<string, unknown>).name === "string" &&
-            typeof (rawId as Record<string, unknown>).description === "string"
-              ? {
-                  name: (rawId as Record<string, unknown>).name as string,
-                  description: (rawId as Record<string, unknown>).description as string,
-                  ...(typeof (rawId as Record<string, unknown>).avatarSeed === "string"
-                    ? { avatarSeed: (rawId as Record<string, unknown>).avatarSeed as string }
-                    : {}),
-                }
-              : null;
+          const decoded = decodePersistentThreadIdentityOption(parsedShell.persistentIdentity);
+          resolvedPersistentIdentity = decoded._tag === "Some" ? decoded.value : null;
         } catch {
           resolvedPersistentIdentity = null;
         }

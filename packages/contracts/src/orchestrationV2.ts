@@ -54,7 +54,7 @@ import { ThreadGuestShare } from "./guestShare.ts";
 import { StoredThreadTags, ThreadTag } from "./threadTags.ts";
 import { ThreadWatch } from "./threadWatch.ts";
 import { ThreadTitleRegenerationOutcome } from "./threadTitle.ts";
-import { ThreadToolOverrides } from "./agentTools.ts";
+import { McpServerName, ThreadToolOverrides } from "./agentTools.ts";
 import {
   OrchestrationSearchThreadsInput,
   OrchestrationSearchThreadsResult,
@@ -576,7 +576,36 @@ export const PERSISTENT_THREAD_NAME_MAX_LENGTH = 80;
 export const PERSISTENT_THREAD_DESCRIPTION_MAX_LENGTH = 1_000;
 export const PERSISTENT_THREAD_AVATAR_SEED_MAX_LENGTH = 120;
 
+export const McpEventSubscription = Schema.Struct({
+  server: McpServerName,
+  event: TrimmedNonEmptyString.check(Schema.isMaxLength(256), Schema.isPattern(/^[!-~]+$/)),
+  arguments: Schema.optional(
+    Schema.Record(Schema.String, Schema.Json).check(
+      Schema.makeFilter(
+        (value) =>
+          JSON.stringify(value).length <= 4096 || "Event arguments exceed 4096 characters.",
+      ),
+    ),
+  ),
+});
+export type McpEventSubscription = typeof McpEventSubscription.Type;
+
+export const McpEventDefinitions = Schema.Array(McpEventSubscription).check(Schema.isMaxLength(16));
+
+export const McpEventWatch = Schema.Struct({
+  id: TrimmedNonEmptyString,
+  subscription: McpEventSubscription,
+  owner: Schema.Literals(["thread", "identity"]),
+  once: Schema.Boolean,
+  since: NonNegativeInt,
+  cursor: Schema.optional(Schema.NullOr(Schema.String)),
+  recent: Schema.Array(Schema.String),
+  error: Schema.optional(Schema.String),
+});
+export type McpEventWatch = typeof McpEventWatch.Type;
+
 export const PersistentThreadIdentity = Schema.Struct({
+  eventSubscriptions: Schema.optional(McpEventDefinitions),
   name: TrimmedNonEmptyString.check(Schema.isMaxLength(PERSISTENT_THREAD_NAME_MAX_LENGTH)),
   description: TrimmedNonEmptyString.check(
     Schema.isMaxLength(PERSISTENT_THREAD_DESCRIPTION_MAX_LENGTH),
@@ -588,6 +617,7 @@ export const PersistentThreadIdentity = Schema.Struct({
 export type PersistentThreadIdentity = typeof PersistentThreadIdentity.Type;
 
 export const PersistentThreadIdentityPatch = Schema.Struct({
+  eventSubscriptions: Schema.optional(McpEventDefinitions),
   name: Schema.optional(
     TrimmedNonEmptyString.check(Schema.isMaxLength(PERSISTENT_THREAD_NAME_MAX_LENGTH)),
   ),
@@ -599,6 +629,23 @@ export const PersistentThreadIdentityPatch = Schema.Struct({
   ),
 });
 export type PersistentThreadIdentityPatch = typeof PersistentThreadIdentityPatch.Type;
+
+export function patchPersistentThreadIdentity(
+  current: PersistentThreadIdentity | null | undefined,
+  patch: PersistentThreadIdentityPatch,
+): PersistentThreadIdentity | undefined {
+  const name = patch.name ?? current?.name;
+  const description = patch.description ?? current?.description;
+  if (name === undefined || description === undefined) return undefined;
+  const avatarSeed = patch.avatarSeed ?? current?.avatarSeed;
+  const eventSubscriptions = patch.eventSubscriptions ?? current?.eventSubscriptions;
+  return {
+    name,
+    description,
+    ...(avatarSeed === undefined ? {} : { avatarSeed }),
+    ...(eventSubscriptions === undefined ? {} : { eventSubscriptions }),
+  };
+}
 
 // A group is joined across environments by id. A name alone can collide on unrelated machines.
 export const ThreadGroup = Schema.Struct({
@@ -621,6 +668,7 @@ export const OrchestrationV2AppThread = Schema.Struct({
   linkedPullRequest: Schema.optional(Schema.NullOr(ThreadLinkedPullRequest)),
   pullRequests: Schema.optional(Schema.Array(ThreadPullRequestLink)),
   threadWatches: Schema.optional(Schema.Array(ThreadWatch)),
+  mcpEventWatches: Schema.optional(Schema.Array(McpEventWatch)),
   branchPullRequest: Schema.optional(Schema.NullOr(ThreadLinkedPullRequest)),
   /** Issues linked to this thread; optional so pre-linking servers still decode. */
   issues: Schema.optional(Schema.Array(ThreadIssueLink)),
@@ -4391,6 +4439,22 @@ export type OrchestrationV2Command = typeof OrchestrationV2Command.Type;
 
 // Excluded from dispatchCommand so only the server can send these.
 const OrchestrationV2InternalCommand = Schema.Union([
+  Schema.Struct({
+    type: Schema.Literal("thread.persistent-identity.assume"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    sourceThreadId: ThreadId,
+  }),
+  Schema.Struct({
+    type: Schema.Literal("thread.mcp-events.sync"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    expected: Schema.NullOr(McpEventWatch),
+    next: Schema.NullOr(McpEventWatch),
+    wake: Schema.optional(
+      Schema.Struct({ messageId: MessageId, text: Schema.String, summary: Schema.String }),
+    ),
+  }),
   // The server issues this after checking the value against the run's declared schema.
   Schema.Struct({
     type: Schema.Literal("run.output.submit"),

@@ -16,6 +16,7 @@ import * as Schema from "effect/Schema";
 import { modelSelectionCommandType } from "@t3tools/shared/model";
 import { topOfPinnedRunOrderKey } from "@t3tools/shared/pinOrderKey";
 
+import * as McpEventSubscriptions from "../../McpEventSubscriptions.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import {
@@ -682,6 +683,16 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
       return { sequence: result.sequence };
     }),
   ),
+  t3_mcp_events: McpToolAccess.actsAsCaller((input) =>
+    Effect.gen(function* () {
+      const scope = yield* McpInvocationContext.McpInvocationContext;
+      if (!scope.thread || scope.thread.subagent) return yield* unavailable();
+      return yield* (yield* McpEventSubscriptions.McpEventSubscriptions).manage(
+        scope.thread.threadId,
+        input,
+      );
+    }),
+  ),
   t3_thread_identity: McpToolAccess.writesOwnerWork("change persistent agent identities", (input) =>
     Effect.gen(function* () {
       const patch =
@@ -691,7 +702,34 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
               ...(input.name === undefined ? {} : { name: input.name }),
               ...(input.description === undefined ? {} : { description: input.description }),
               ...(input.avatarSeed === undefined ? {} : { avatarSeed: input.avatarSeed }),
+              ...(input.eventSubscriptions === undefined
+                ? {}
+                : { eventSubscriptions: input.eventSubscriptions }),
             };
+      if (input.assumeFromThreadId !== undefined) {
+        if (input.clear || (patch && Object.keys(patch).length))
+          return yield* new OrchestratorMcpFailure({
+            code: "invalid_request",
+            message: "Assume an identity separately from editing it.",
+          });
+        const { threads, projection } = yield* readThread(input.threadId);
+        const source = yield* readThread(input.assumeFromThreadId);
+        const threadId = projection.thread.id;
+        const result = yield* threads
+          .dispatch({
+            type: "thread.persistent-identity.assume",
+            commandId: yield* newCommandId(),
+            threadId,
+            sourceThreadId: source.projection.thread.id,
+          })
+          .pipe(Effect.mapError(dispatchFailure));
+        return {
+          sequence: result.sequence,
+          threadId,
+          persistentIdentity:
+            (yield* readThread(threadId)).projection.thread.persistentIdentity ?? null,
+        };
+      }
       if (input.clear !== true && (patch === undefined || Object.keys(patch).length === 0)) {
         return yield* new OrchestratorMcpFailure({
           code: "invalid_request",
@@ -718,6 +756,9 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
                       name: input.name,
                       description: input.description,
                       ...(input.avatarSeed === undefined ? {} : { avatarSeed: input.avatarSeed }),
+                      ...(input.eventSubscriptions === undefined
+                        ? {}
+                        : { eventSubscriptions: input.eventSubscriptions }),
                     }
                   : null;
           return {

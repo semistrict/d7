@@ -35,6 +35,7 @@ import {
   isDelegatedAppThread,
   isOrchestrationV2WorkActive,
   isProviderNativeSubagentThread,
+  patchPersistentThreadIdentity,
   MessageId,
   type NodeId,
   type ModelSelection,
@@ -172,6 +173,13 @@ import {
   visibleConversationItems,
   visibleDeltaRunOrdinals,
 } from "./ContextHandoffService.ts";
+import {
+  acceptsMcpEvents,
+  subscriptionKey,
+  withEventWatches,
+  withIdentitySubscriptions,
+} from "./mcpEventWatch.ts";
+import { stableStringify } from "@t3tools/shared/relaySigning";
 import { notificationTurnItem } from "@t3tools/provider-core/server/notification";
 import {
   cancelledBeforeStart,
@@ -767,6 +775,8 @@ function commandThreadId(command: OrchestrationV2ServerCommand): ThreadId {
     case "thread.pull-request-watch.sync":
     case "thread.pull-request-watch.checks-reopen":
     case "thread.watch.set":
+    case "thread.mcp-events.sync":
+    case "thread.persistent-identity.assume":
     case "thread.watch.sync":
     case "thread.pull-request.sync":
     case "thread.title.regeneration.complete":
@@ -4735,6 +4745,67 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     },
   );
 
+  const dispatchMcpEvents = Effect.fn("orchestrationV2.dispatch.mcpEvents")(function* (
+    command: Extract<OrchestrationV2ServerCommand, { type: "thread.mcp-events.sync" }>,
+    events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
+    effects: Ref.Ref<Array<PendingOrchestrationEffectV2>>,
+  ) {
+    const { threadId, expected, next, wake } = command;
+    const thread = yield* projectionStore.getThread(threadId).pipe(mapDispatchError(command));
+    const current = thread.mcpEventWatches ?? [];
+    const previous = current.find((w) => w.id === expected?.id);
+    if (
+      !acceptsMcpEvents(thread) ||
+      (expected !== null && (!previous || stableStringify(previous) !== stableStringify(expected)))
+    ) {
+      return yield* new OrchestratorDispatchError({
+        commandId: command.commandId,
+        commandType: command.type,
+        cause: "The subscription or its thread changed. List subscriptions again.",
+      });
+    }
+    const others = current.filter((w) => w !== previous);
+    if (
+      next &&
+      !expected &&
+      (others.filter((w) => w.owner === "thread").length >= 16 ||
+        others.some((w) => subscriptionKey(w.subscription) === subscriptionKey(next.subscription)))
+    ) {
+      return yield* new OrchestratorDispatchError({
+        commandId: command.commandId,
+        commandType: command.type,
+        cause: "Subscription already exists or the thread has 16 subscriptions.",
+      });
+    }
+    yield* emit(
+      events,
+      command,
+    )({
+      type: "thread.watch-updated",
+      threadId,
+      providerInstanceId: thread.providerInstanceId,
+      occurredAt: yield* DateTime.now,
+      payload: withEventWatches(thread, next ? [...others, next] : others),
+    });
+    if (wake)
+      yield* dispatchMessage(
+        {
+          type: "message.dispatch",
+          commandId: command.commandId,
+          threadId,
+          messageId: wake.messageId,
+          text: wake.text,
+          notification: { source: { kind: "monitor" }, outcome: "updated", summary: wake.summary },
+          attachments: [],
+          dispatchMode: { type: "queue_after_active" },
+          createdBy: "agent",
+          creationSource: "server",
+        },
+        events,
+        effects,
+      );
+  });
+
   const dispatchThreadWatchSync = Effect.fn("orchestrationV2.dispatch.threadWatchSync")(function* (
     command: Extract<OrchestrationV2ServerCommand, { readonly type: "thread.watch.sync" }>,
     events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
@@ -4966,6 +5037,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     >,
     events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
     effects: Ref.Ref<Array<PendingOrchestrationEffectV2>>,
+    inherited?: OrchestrationV2AppThread["mcpEventWatches"],
   ) {
     const thread = yield* projectionStore.getThread(command.threadId).pipe(
       Effect.mapError(
@@ -5697,10 +5769,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       if (command.persistentIdentity !== undefined) {
         resolvedPersistentIdentity = command.persistentIdentity;
       } else if (command.patch !== undefined) {
-        const existing = thread.persistentIdentity ?? null;
-        const name = command.patch.name ?? existing?.name;
-        const description = command.patch.description ?? existing?.description;
-        if (name === undefined || description === undefined) {
+        resolvedPersistentIdentity = patchPersistentThreadIdentity(
+          thread.persistentIdentity,
+          command.patch,
+        );
+        if (resolvedPersistentIdentity === undefined) {
           return yield* new OrchestratorDispatchError({
             commandId: command.commandId,
             commandType: command.type,
@@ -5708,18 +5781,28 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               "Setting a persistent agent identity requires both name and description (or persistentIdentity: null to clear it).",
           });
         }
-        const avatarSeed = command.patch.avatarSeed ?? existing?.avatarSeed;
-        resolvedPersistentIdentity = {
-          name,
-          description,
-          ...(avatarSeed === undefined ? {} : { avatarSeed }),
-        };
       } else {
         return yield* new OrchestratorDispatchError({
           commandId: command.commandId,
           commandType: command.type,
           cause: "thread.persistent-identity.set requires persistentIdentity or patch.",
         });
+      }
+      const subscriptions = resolvedPersistentIdentity?.eventSubscriptions;
+      if (subscriptions?.length) {
+        const keys = new Set(subscriptions.map(subscriptionKey));
+        if (
+          thread.mcpEventWatches?.some(
+            (w) => w.owner === "thread" && keys.has(subscriptionKey(w.subscription)),
+          )
+        ) {
+          return yield* new OrchestratorDispatchError({
+            commandId: command.commandId,
+            commandType: command.type,
+            cause:
+              "Remove the matching personal subscription before assigning the role to avoid duplicate notifications.",
+          });
+        }
       }
     }
     const updatedThread: OrchestrationV2AppThread = (() => {
@@ -5852,17 +5935,25 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         }
         case "thread.tool-overrides.set":
           return { ...thread, toolOverrides: command.toolOverrides };
-        case "thread.persistent-identity.set":
+        case "thread.persistent-identity.set": {
+          const assigned = withIdentitySubscriptions(
+            thread,
+            resolvedPersistentIdentity,
+            command.commandId,
+            DateTime.toEpochMillis(now),
+            inherited,
+          );
           return resolvedPersistentIdentity == null
-            ? { ...thread, persistentIdentity: null, updatedAt: now }
+            ? { ...assigned, persistentIdentity: null, updatedAt: now }
             : {
-                ...thread,
+                ...assigned,
                 persistentIdentity: resolvedPersistentIdentity,
                 title: resolvedPersistentIdentity.name,
                 titleRenamed: true,
                 titleRegeneration: null,
                 updatedAt: now,
               };
+        }
         case "thread.group.set":
           return groupSnoozedUntil === null
             ? { ...thread, group: command.group }
@@ -18430,6 +18521,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           );
         if (
           thread.settledOverride !== null ||
+          (thread.mcpEventWatches?.length ?? 0) > 0 ||
           DateTime.toEpochMillis(thread.updatedAt) > DateTime.toEpochMillis(command.snapshotAt)
         ) {
           return yield* new OrchestratorDispatchError({
@@ -18695,6 +18787,52 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       case "thread.pull-request-watch.sync":
         yield* dispatchPullRequestWatchSync(command, events, effects);
         break;
+      case "thread.mcp-events.sync":
+        yield* dispatchMcpEvents(command, events, effects);
+        break;
+      case "thread.persistent-identity.assume": {
+        const source = yield* findThread(command.sourceThreadId);
+        const target = yield* findThread(command.threadId);
+        if (
+          !source?.persistentIdentity ||
+          !target ||
+          target.persistentIdentity ||
+          !acceptsMcpEvents(target) ||
+          source.deletedAt !== null ||
+          source.handoff?.state === "departing" ||
+          source.handoff?.state === "departed" ||
+          source.lineage.parentThreadId ||
+          target.lineage.parentThreadId
+        ) {
+          return yield* new OrchestratorDispatchError({
+            commandId: command.commandId,
+            commandType: command.type,
+            cause: "Move an existing identity to an active, unassigned top-level thread.",
+          });
+        }
+        yield* dispatchThreadMutation(
+          {
+            type: "thread.persistent-identity.set",
+            commandId: CommandId.make(`${command.commandId}:release`),
+            threadId: source.id,
+            persistentIdentity: null,
+          },
+          events,
+          effects,
+        );
+        yield* dispatchThreadMutation(
+          {
+            type: "thread.persistent-identity.set",
+            commandId: command.commandId,
+            threadId: target.id,
+            persistentIdentity: source.persistentIdentity,
+          },
+          events,
+          effects,
+          source.mcpEventWatches ?? [],
+        );
+        break;
+      }
       case "thread.watch.sync":
         yield* dispatchThreadWatchSync(command, events, effects);
         break;
@@ -19447,6 +19585,22 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         command.dispatchMode.type === "queue_after_active")
     ) {
       yield* ensureLaunchWorktree(command);
+    }
+    if (
+      command.type === "thread.persistent-identity.assume" &&
+      command.sourceThreadId !== command.threadId
+    ) {
+      // Only unrelated root threads may exchange an identity. Order their locks across simultaneous moves.
+      const source = yield* findThread(command.sourceThreadId);
+      const target = yield* findThread(command.threadId);
+      if (!source?.lineage.parentThreadId && !target?.lineage.parentThreadId) {
+        return yield* [command.threadId, command.sourceThreadId]
+          .toSorted()
+          .reduceRight(
+            (work, id) => threadDispatch.withLock(id, work),
+            dispatchWithReceiptEffect(command),
+          );
+      }
     }
     const dispatch = threadDispatch.withLock(
       commandThreadId(command),

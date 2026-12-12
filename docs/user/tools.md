@@ -80,6 +80,27 @@ T3 Code signed in to through the MCP gateway. OpenCode 1.x gets
 them only when T3 Code starts the OpenCode server, not on one set by URL. Muse Code and Pi aren't
 supported yet.
 
+## Subscribe to MCP events
+
+With **Settings → Labs → MCP gateway** enabled, ask a thread to discover events on a
+configured HTTP MCP server. The server needs to support polling through the MCP Events
+extension. For example, ask “Wake me once when issue 42 closes” or “Watch for new issues
+in this repository until I ask you to stop.” The available events and filters depend on
+the server.
+
+The thread can finish its turn. The environment checks for events and starts a turn when
+one arrives, or queues the notification behind work in progress. Ask the thread to list
+its subscriptions, check delivery errors, or stop a subscription. Archiving or settling
+the thread pauses delivery. After a restart or pause, catch-up depends on the history
+the server keeps.
+
+For a persistent agent, ask to put recurring subscriptions on its identity. When another
+unassigned top-level thread in the same environment takes over that identity, it inherits
+the subscriptions and their saved positions. Personal subscriptions stay with the original
+thread. If the new thread already has an identical personal subscription, remove that
+subscription before the handoff to avoid duplicate notifications. Clearing the identity
+removes its subscriptions. Forks start without subscriptions.
+
 ## Skills
 
 `"disabledSkills": ["grill-me"]` hides those skills from agents on the environment. Use each skill's

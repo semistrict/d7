@@ -1,4 +1,5 @@
 import type {
+  McpEventWatch,
   OrchestrationV2PendingBackgroundTask,
   OrchestrationV2ProviderThread,
   OrchestrationV2Run,
@@ -293,6 +294,7 @@ export function derivePendingBackgroundWork(input: {
   /** Excludes rolled-back runs; optional only when the caller already filtered them, as SQL shell reads do. */
   readonly runs?: ReadonlyArray<PendingBackgroundWorkRun>;
   readonly pullRequests?: ReadonlyArray<PendingBackgroundWorkPullRequest> | undefined;
+  readonly mcpEventWatches?: ReadonlyArray<McpEventWatch> | undefined;
   readonly threadWatches?: ReadonlyArray<Pick<ThreadWatch, "target">> | undefined;
 }): ReadonlyArray<PendingBackgroundWorkTask> {
   const hasActiveRun =
@@ -304,9 +306,19 @@ export function derivePendingBackgroundWork(input: {
   if (hasActiveRun) {
     return [];
   }
-  // A rewind leaves the thread's pull request and thread watches in place.
+  const watches = [
+    ...pullRequestWatchTasks(input.pullRequests),
+    ...threadWatchTasks(input.threadWatches),
+    ...(input.mcpEventWatches ?? []).map((watch): PendingBackgroundWorkTask => ({
+      taskId: `${THREAD_WATCH_TASK_ID}mcp:${watch.id}`,
+      description: `${watch.subscription.server} · ${watch.subscription.event}${watch.error ? " · " + watch.error : ""}`,
+      kind: "monitor",
+      ...(watch.once ? { awaited: true } : {}),
+    })),
+  ];
+  // Rewinding a run leaves subscriptions in place.
   if (input.latestRun == null || input.latestRun.status === "rolled_back") {
-    return [...pullRequestWatchTasks(input.pullRequests), ...threadWatchTasks(input.threadWatches)];
+    return watches;
   }
   if (!isLatestRunSettledForBackgroundWait(input.latestRun)) {
     return [];
@@ -345,8 +357,7 @@ export function derivePendingBackgroundWork(input: {
     byTaskId.set(taskId, pendingTaskFromTurnItem(taskId, item));
   }
 
-  for (const task of pullRequestWatchTasks(input.pullRequests)) byTaskId.set(task.taskId, task);
-  for (const task of threadWatchTasks(input.threadWatches)) byTaskId.set(task.taskId, task);
+  for (const task of watches) byTaskId.set(task.taskId, task);
 
   // Follow-up tasks can share a child thread; the pending list counts agents, not messages.
   const childThreadIds = new Set<ThreadId>();

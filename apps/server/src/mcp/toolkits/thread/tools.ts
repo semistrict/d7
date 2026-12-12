@@ -24,6 +24,7 @@ import {
   PERSISTENT_THREAD_DESCRIPTION_MAX_LENGTH,
   PERSISTENT_THREAD_NAME_MAX_LENGTH,
   PersistentThreadIdentity,
+  McpEventDefinitions,
   ThreadGroup,
   ThreadId,
   MessageId,
@@ -41,6 +42,7 @@ import * as ThreadWatchService from "../../../orchestration-v2/ThreadWatchServic
 import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
 import * as ScheduledTaskService from "../../../scheduledTasks/ScheduledTaskService.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
+import * as McpEventSubscriptions from "../../McpEventSubscriptions.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 
 const ThreadOrganizeTool = Tool.make("t3_thread_organize", {
@@ -289,9 +291,27 @@ const SubmitOutputTool = Tool.make("t3_submit_output", {
   .annotate(Tool.Destructive, false)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
+const McpEventsTool = Tool.make("t3_mcp_events", {
+  description:
+    "Manage this thread's MCP event subscriptions. discover by server, then subscribe with server, event and optional arguments. End your turn to be woken on delivery. once stops after one event. replayMs includes recent history. list shows subscriptions and errors. unsubscribe by id.",
+  parameters: McpEventSubscriptions.Input,
+  success: McpEventSubscriptions.Output,
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: [
+    McpInvocationContext.McpInvocationContext,
+    ThreadManagementService.ThreadManagementService,
+    McpEventSubscriptions.McpEventSubscriptions,
+  ],
+})
+  .annotate(Tool.Title, "Manage MCP event subscriptions")
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.OpenWorld, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
 const ThreadIdentityTool = Tool.make("t3_thread_identity", {
   description:
-    "Give a thread a persistent agent identity with a name and description (injected into all other threads across every project like skills so agents can route work to it with `t3_thread_send`), update it, or remove it with `clear: true`. ONLY invoke this when the user explicitly asks to make, update, or remove a persistent agent. Omit `threadId` for this thread. Optional `avatarSeed` customizes its profile picture.",
+    "Give a thread a persistent agent identity with a name and description (injected into all other threads across every project like skills so agents can route work to it with `t3_thread_send`), update it, or remove it with `clear: true`. ONLY invoke this when the user explicitly asks to make, update, or remove a persistent agent. Omit `threadId` for this thread. Optional `avatarSeed` customizes its profile picture. `eventSubscriptions` replaces the role’s recurring MCP events ([] clears). `assumeFromThreadId` moves the identity and subscriptions to an unassigned thread in this environment.",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     threadId: Schema.optional(ThreadId),
@@ -304,6 +324,8 @@ const ThreadIdentityTool = Tool.make("t3_thread_identity", {
     avatarSeed: Schema.optional(
       TrimmedNonEmptyString.check(Schema.isMaxLength(PERSISTENT_THREAD_AVATAR_SEED_MAX_LENGTH)),
     ),
+    eventSubscriptions: Schema.optional(McpEventDefinitions),
+    assumeFromThreadId: Schema.optional(ThreadId),
     clear: Schema.optional(Schema.Boolean),
   }),
   success: Schema.Struct({
@@ -370,6 +392,7 @@ export const ThreadToolkit = Toolkit.make(
   ThreadTransferTool,
   ThreadOrganizeTool,
   ThreadIdentityTool,
+  McpEventsTool,
   ThreadGroupTool,
   ThreadWatchTool,
   ThreadUnwatchTool,
