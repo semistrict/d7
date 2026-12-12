@@ -20,6 +20,8 @@ import { contextBridge, ipcRenderer, webFrame, webUtils } from "electron";
 import * as IpcChannels from "./ipc/channels.ts";
 import { mergeLegacyLocalStorage } from "./legacyLocalStorageMerge.ts";
 
+declare const __T3CODE_BUILD_CONNECT_CONFIG__: NonNullable<DesktopBridge["connectConfig"]> | null;
+
 const isLiveVoiceOrbOverlay = process.argv.includes("--t3-live-voice-orb");
 
 const liveVoiceOrbBridge: NonNullable<DesktopBridge["liveVoiceOrb"]> = {
@@ -186,9 +188,16 @@ function unwrapEnsureSshEnvironmentResult(result: unknown) {
   return result as Awaited<ReturnType<DesktopBridge["ensureSshEnvironment"]>>;
 }
 
+// Toggling this setting relaunches the app; cache per window to avoid repeated sync IPC.
+let cachedLocalEnvironmentEnabled: boolean | undefined;
+
 if (!isLiveVoiceOrbOverlay) {
   contextBridge.exposeInMainWorld("desktopBridge", {
     liveVoiceOrb: liveVoiceOrbBridge,
+    connectConfig: __T3CODE_BUILD_CONNECT_CONFIG__,
+    isCustomFrontend: () => ipcRenderer.sendSync(IpcChannels.IS_CUSTOM_FRONTEND_CHANNEL) === true,
+    restoreBundledFrontend: () => ipcRenderer.invoke(IpcChannels.RESTORE_BUNDLED_FRONTEND_CHANNEL),
+    chooseCustomFrontend: () => ipcRenderer.invoke(IpcChannels.CHOOSE_CUSTOM_FRONTEND_CHANNEL),
     getDatabaseMigrationProgress: () =>
       ipcRenderer.invoke(IpcChannels.GET_DATABASE_MIGRATION_PROGRESS_CHANNEL),
     getAppBranding: () => {
@@ -223,6 +232,9 @@ if (!isLiveVoiceOrbOverlay) {
       return () => ipcRenderer.removeListener(IpcChannels.TRACKPAD_SCROLL_END_CHANNEL, handler);
     },
     revealWindow: () => ipcRenderer.invoke(IpcChannels.REVEAL_WINDOW_CHANNEL),
+    allowThreadPopout: (name) => ipcRenderer.invoke(IpcChannels.ALLOW_THREAD_POPOUT_CHANNEL, name),
+    revealThreadPopout: (name) =>
+      ipcRenderer.invoke(IpcChannels.REVEAL_THREAD_POPOUT_CHANNEL, name),
     getPrimaryPasteEnabled: () => primaryPasteEnabled,
     getSystemLocale: () => {
       const result = ipcRenderer.sendSync(IpcChannels.GET_SYSTEM_LOCALE_CHANNEL);
@@ -243,10 +255,15 @@ if (!isLiveVoiceOrbOverlay) {
     },
     getLocalEnvironmentBearerToken: () =>
       ipcRenderer.invoke(IpcChannels.GET_LOCAL_ENVIRONMENT_BEARER_TOKEN_CHANNEL),
-    getLocalEnvironmentEnabled: () =>
-      ipcRenderer.sendSync(IpcChannels.GET_LOCAL_ENVIRONMENT_ENABLED_CHANNEL) !== false,
-    setLocalEnvironmentEnabled: (enabled) =>
-      ipcRenderer.invoke(IpcChannels.SET_LOCAL_ENVIRONMENT_ENABLED_CHANNEL, enabled),
+    getLocalEnvironmentEnabled: () => {
+      cachedLocalEnvironmentEnabled ??=
+        ipcRenderer.sendSync(IpcChannels.GET_LOCAL_ENVIRONMENT_ENABLED_CHANNEL) !== false;
+      return cachedLocalEnvironmentEnabled;
+    },
+    setLocalEnvironmentEnabled: (enabled) => {
+      cachedLocalEnvironmentEnabled = undefined;
+      return ipcRenderer.invoke(IpcChannels.SET_LOCAL_ENVIRONMENT_ENABLED_CHANNEL, enabled);
+    },
     getHostEnvironmentId: () => ipcRenderer.invoke(IpcChannels.GET_HOST_ENVIRONMENT_ID_CHANNEL),
     getClientSettings: () => ipcRenderer.invoke(IpcChannels.GET_CLIENT_SETTINGS_CHANNEL),
     setClientSettings: (settings) =>
@@ -355,6 +372,8 @@ if (!isLiveVoiceOrbOverlay) {
     startFileDrag: (input) => ipcRenderer.invoke(IpcChannels.START_FILE_DRAG_CHANNEL, input),
     openExternal: (url: string) => ipcRenderer.invoke(IpcChannels.OPEN_EXTERNAL_CHANNEL, url),
     readMedia: (url: string) => ipcRenderer.invoke(IpcChannels.READ_MEDIA_CHANNEL, url),
+    writeClipboardPng: (png: Uint8Array) =>
+      ipcRenderer.invoke(IpcChannels.WRITE_CLIPBOARD_PNG_CHANNEL, png),
     checkSystemPermission: (pane: string) =>
       ipcRenderer.invoke(IpcChannels.CHECK_SYSTEM_PERMISSION_CHANNEL, pane),
     appleSpeech: {
@@ -369,7 +388,8 @@ if (!isLiveVoiceOrbOverlay) {
       ipcRenderer.invoke(IpcChannels.OPEN_SYSTEM_SETTINGS_CHANNEL, pane),
     probeRemoteEditors: () =>
       ipcRenderer.invoke(IpcChannels.PROBE_REMOTE_EDITORS_CHANNEL, undefined),
-    pasteAsText: () => ipcRenderer.invoke(IpcChannels.PASTE_AS_TEXT_CHANNEL, undefined),
+    pasteAsText: (threadPopoutName) =>
+      ipcRenderer.invoke(IpcChannels.PASTE_AS_TEXT_CHANNEL, threadPopoutName),
     onMenuAction: (listener) => {
       const wrappedListener = (_event: Electron.IpcRendererEvent, action: unknown) => {
         if (typeof action !== "string") return;
@@ -416,9 +436,13 @@ if (!isLiveVoiceOrbOverlay) {
     getWindowFullscreenState: () =>
       ipcRenderer.sendSync(IpcChannels.GET_WINDOW_FULLSCREEN_STATE_CHANNEL) === true,
     getWindowZoomFactor: () => webFrame.getZoomFactor(),
-    onWindowFullscreenStateChange: (listener) => {
-      const wrappedListener = (_event: Electron.IpcRendererEvent, fullscreen: unknown) => {
-        if (typeof fullscreen !== "boolean") return;
+    onWindowFullscreenStateChange: (listener, threadPopoutName) => {
+      const wrappedListener = (
+        _event: Electron.IpcRendererEvent,
+        fullscreen: unknown,
+        frameName: unknown,
+      ) => {
+        if (typeof fullscreen !== "boolean" || frameName !== threadPopoutName) return;
         listener(fullscreen);
       };
 

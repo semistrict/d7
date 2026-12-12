@@ -1,7 +1,8 @@
 import { CircleAlertIcon, RefreshCwIcon } from "lucide-react";
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 
 import { isDockyardCloud } from "~/cloud/publicConfig";
+import { observeResize } from "~/lib/observeResize";
 import { threadSyncLabel, type ThreadSyncPhase } from "../../threadSync";
 import { cn } from "~/lib/utils";
 import { useGT, useMessages } from "gt-react";
@@ -32,6 +33,16 @@ function ThreadNowLine({
   /** Announces the line when it appears; only for something that needs the user. */
   readonly announce?: boolean;
 }) {
+  const textRef = useRef<HTMLSpanElement>(null);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- only layout knows whether the text fits, and new text can overflow without a resize; actions that only repeat the text show when it does not fit
+  useLayoutEffect(() => {
+    const text = textRef.current;
+    if (!text) return;
+    const measure = () =>
+      text.parentElement?.toggleAttribute("data-text-cut-off", text.scrollWidth > text.clientWidth);
+    measure();
+    return observeResize(text, measure);
+  });
   return (
     <div
       role={announce ? "alert" : undefined}
@@ -41,7 +52,7 @@ function ThreadNowLine({
       <span aria-hidden className="flex size-3.5 shrink-0 self-center items-center justify-center">
         {item.icon}
       </span>
-      <span className="min-w-0 truncate">
+      <span ref={textRef} className="min-w-0 truncate">
         {item.title}
         {item.description ? (
           <>
@@ -127,20 +138,18 @@ export function ThreadSyncStatus({
   const errorDetail = phase === "failed" ? summarizeSyncError(errorMessage, gt) : null;
 
   return (
-    <div className="relative h-0">
-      <div
-        className={cn(lineClassName, "absolute inset-x-0 top-0 pb-0")}
-        role={phase === "failed" ? "alert" : "status"}
-        data-composer-sync-status={phase}
-      >
-        {phase === "failed" ? <CircleAlertIcon aria-hidden /> : <RefreshCwIcon aria-hidden />}
-        <span className="truncate">
-          {label}
-          {errorDetail ? (
-            <span className="ms-1 text-muted-foreground/70">({errorDetail})</span>
-          ) : null}
-        </span>
-      </div>
+    <div
+      className={cn(lineClassName, "pb-0")}
+      role={phase === "failed" ? "alert" : "status"}
+      data-composer-sync-status={phase}
+    >
+      {phase === "failed" ? <CircleAlertIcon aria-hidden /> : <RefreshCwIcon aria-hidden />}
+      <span className="truncate">
+        {label}
+        {errorDetail ? (
+          <span className="ms-1 text-muted-foreground/70">({errorDetail})</span>
+        ) : null}
+      </span>
     </div>
   );
 }

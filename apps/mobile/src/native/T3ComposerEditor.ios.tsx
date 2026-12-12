@@ -27,6 +27,7 @@ import {
   contextChipPresentation,
   contextRecordFileName,
 } from "../lib/composerChipPresentation";
+import { useFormattingLocale } from "../i18n/formattingLocale";
 import { contextChipIconUri, modelChipIcon, modelChipIconUri } from "../lib/contextChipIconSource";
 import { useUniwindTheme } from "../lib/useUniwindTheme";
 import { createNativeComposerTheme } from "../lib/nativeComposerTheme";
@@ -95,6 +96,7 @@ interface NativeComposerEditorProps extends ViewProps {
   readonly clipboardFragment: string;
   readonly themeJson: string;
   readonly placeholder: string;
+  readonly placeholderHint: string;
   readonly fontFamily: string;
   readonly fontSize: number;
   readonly lineHeight: number;
@@ -160,6 +162,7 @@ export function ComposerEditor({
 }: ComposerEditorProps) {
   const gt = useGT();
   const messages = useMessages();
+  const locale = useFormattingLocale();
   const nativeRef = useRef<NativeComposerEditorRef>(null);
   const mostRecentEventCountRef = useRef(0);
   const [mostRecentEventCount, setMostRecentEventCount] = useState(0);
@@ -225,7 +228,7 @@ export function ComposerEditor({
                   : token.type === "citation"
                     ? token.value
                     : fileDisplayName(token.value),
-          detail: token.type === "context" ? composerChipSizeSuffix(record, messages) : "",
+          detail: token.type === "context" ? composerChipSizeSuffix(record, messages, locale) : "",
           iconUri: model ? modelChipIconUri(model) : contextChipIconUri(icon),
           tintsIcon: model ? modelChipIcon(model).tintsIcon : icon.kind === "chip",
         };
@@ -241,6 +244,7 @@ export function ComposerEditor({
     theme,
     chipTextColor,
     messages,
+    locale,
   ]);
   // Every render resolves against the snapshot history, so a render whose
   // (value, selection) lags the acknowledged native state is stamped behind
@@ -358,6 +362,7 @@ export function ComposerEditor({
       clipboardFragment={props.clipboardFragment ?? ""}
       themeJson={themeJson}
       placeholder={props.placeholder ?? ""}
+      placeholderHint={props.placeholderHint ?? ""}
       fontFamily={
         typeof resolvedTextStyle.fontFamily === "string" ? resolvedTextStyle.fontFamily : fontFamily
       }

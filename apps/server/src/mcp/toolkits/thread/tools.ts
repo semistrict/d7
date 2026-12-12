@@ -14,11 +14,13 @@ import {
   ProviderUserInputAnswers,
   IsoDateTime,
   OrchestratorMcpFailure,
+  OrchestratorMcpModelSelection,
   OrchestrationV2DispatchCommandResult,
   PERSISTENT_THREAD_AVATAR_SEED_MAX_LENGTH,
   PERSISTENT_THREAD_DESCRIPTION_MAX_LENGTH,
   PERSISTENT_THREAD_NAME_MAX_LENGTH,
   PersistentThreadIdentity,
+  ThreadGroup,
   ThreadId,
   MessageId,
   RunId,
@@ -81,6 +83,23 @@ const commandTool = {
     SecureRandom.SecureRandom,
   ],
 };
+// Its own tool, so a machine with Labs → Thread groups off advertises nothing about groups.
+const ThreadGroupTool = Tool.make("t3_thread_group", {
+  ...commandTool,
+  description:
+    "Put a thread in a group, or take it out. Omit `threadId` for this thread. `group` needs `group` {id, name}: threads that share an id form one group across projects and machines. Reuse a group that `t3_thread_list` shows, or use a new UUID and a short topic name. To organize loose threads, list with `allProjects` and group only threads that have no group. A thread in another group needs `ungroup` first.",
+  parameters: Schema.Struct({
+    environmentId: OrchestratorMcpEnvironmentTarget,
+    threadId: Schema.optional(ThreadId),
+    action: Schema.Literals(["group", "ungroup"]),
+    group: Schema.optional(ThreadGroup),
+  }),
+})
+  .annotate(Tool.Title, "Group a thread")
+  .annotate(Tool.Strict, true)
+  .annotate(Tool.Destructive, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenWhileThreadGroupsOff);
+
 const queueEntry = Schema.Struct({
   queuedRunId: Schema.optional(RunId),
   messageId: Schema.optional(MessageId),
@@ -106,8 +125,8 @@ const QueueTool = Tool.make("t3_queue", {
     queuedRunId: Schema.optional(RunId),
     messageId: Schema.optional(MessageId),
     text: Schema.optional(Schema.String.check(Schema.isMaxLength(100000))),
-    beforeRunId: Schema.optional(Schema.NullOr(RunId)),
-    beforeMessageId: Schema.optional(Schema.NullOr(MessageId)),
+    beforeRunId: Schema.optional(Schema.NullOr(RunId)).annotateKey({ advertiseNull: true }),
+    beforeMessageId: Schema.optional(Schema.NullOr(MessageId)).annotateKey({ advertiseNull: true }),
     targetRunId: Schema.optional(RunId),
     cursor: Schema.optional(NonNegativeInt),
     limit: Schema.optional(clampedPositiveInt(100)),
@@ -169,7 +188,7 @@ const ThreadConfigureTool = Tool.make("t3_thread_configure", {
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     threadId: Schema.optional(ThreadId),
-    modelSelection: Schema.optional(ModelSelection),
+    modelSelection: Schema.optional(OrchestratorMcpModelSelection),
   }),
   success: Schema.Union([threadConfiguration, OrchestrationV2DispatchCommandResult]),
   dependencies: [...commandTool.dependencies, ProviderRegistry.ProviderRegistry],
@@ -306,6 +325,7 @@ export const ThreadToolkit = Toolkit.make(
   ThreadTransferTool,
   ThreadOrganizeTool,
   ThreadIdentityTool,
+  ThreadGroupTool,
   PendingRequestTool,
   QueueTool,
   SubmitOutputTool,

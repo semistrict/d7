@@ -2,7 +2,11 @@ import type { EnvironmentId, PullRequestLinkedThreadsResult } from "@t3tools/con
 
 import { isDockyardCloud } from "./cloud/publicConfig";
 import type { DraftId } from "./composerDraftStore";
-import { dispatchCommandPalette, isCommandPaletteMounted } from "./commandPaletteStore";
+import {
+  dispatchCommandPalette,
+  isCommandPaletteMounted,
+  isCommandPalettePopupMounted,
+} from "./commandPaletteStore";
 
 export const DOCKYARD_OPEN_ADD_REPO_EVENT = "dockyard:open-add-repo";
 
@@ -51,9 +55,10 @@ export function openCommandPalette(detail: CommandPaletteOpenDetail = {}): void 
   }
 }
 
-/** True while the palette popup is on screen, including its closing animation. */
-export function isCommandPaletteOpen(): boolean {
-  return (
-    typeof document !== "undefined" && document.querySelector("[data-command-palette]") !== null
-  );
+/**
+ * True while the palette popup is on screen, including its closing animation. The palette opens
+ * in the main window only, so it never covers `view` when that is a thread pop-out.
+ */
+export function isCommandPaletteOpen(view?: Window): boolean {
+  return (view === undefined || view === window) && isCommandPalettePopupMounted();
 }

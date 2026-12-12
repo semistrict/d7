@@ -127,7 +127,7 @@ const withHarness = (name: string) =>
           ProviderReplayHarness.layerWithRegistry(
             { name },
             ProviderAdapterRegistry.layerSingle(adapter),
-            { databaseLayer: layerDatabase, runEffectWorker: false, runContinuationWorker: true },
+            { databaseLayer: layerDatabase, runEffectWorker: false },
           ),
         ),
       ),

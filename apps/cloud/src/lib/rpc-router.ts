@@ -85,6 +85,12 @@ export const RPC_ROUTE_POLICY: Readonly<Record<AllT3RpcMethod, RpcRoutePolicy>> 
   [WS_METHODS.mcpAppsReadResource]: "thread",
   [WS_METHODS.mcpAppsUpdateModelContext]: "thread",
   [WS_METHODS.toolsList]: "thread_or_hub",
+  [WS_METHODS.toolsAgentMcpServers]: "thread_or_hub",
+  [WS_METHODS.mcpGatewayServers]: "hub",
+  [WS_METHODS.mcpServerIcons]: "hub",
+  [WS_METHODS.mcpGatewaySignInStart]: "hub",
+  [WS_METHODS.mcpGatewaySignInComplete]: "hub",
+  [WS_METHODS.mcpGatewaySignOut]: "hub",
   [WS_METHODS.agentSessionsScan]: "thread_or_hub",
   [WS_METHODS.agentSessionsImport]: "thread",
 
