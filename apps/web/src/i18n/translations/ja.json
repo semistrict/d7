@@ -22740,5 +22740,8 @@
   "b333b8226228830b": "Set High (Recommended)",
   "fc118e9f667bfa31": "Configure Google AI key",
   "9f70b11e5a98a38a": "Configure OpenAI key",
-  "99153c7cf93a6b86": "Dockyard 7 home"
+  "99153c7cf93a6b86": "Dockyard 7 home",
+  "b700919b0b439148": "オンライン",
+  "524518be10fced99": "このマシンの連携を解除し、D7 から履歴を削除しますか？ローカルデータは残ります。",
+  "e995ebe5fd53b99e": "D7 の作業ディレクトリで node scripts/d7-link.mjs を実行し、キーを貼り付けてサーバーを再起動します。アカウントからマシンを操作し、同期された履歴を読めます。"
 }

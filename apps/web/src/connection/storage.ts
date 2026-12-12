@@ -42,6 +42,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import * as Queue from "effect/Queue";
+import { connectionDatabaseName, dockyardRelay } from "../cloud/publicConfig";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
@@ -49,7 +50,7 @@ import { m } from "../i18n/messages";
 import { projectFaviconCache } from "../assets/projectFaviconCache";
 import { browserThreadTriageOutboxStore } from "./threadTriageOutboxStore";
 
-const DATABASE_NAME = "t3code:connection-runtime";
+const DATABASE_NAME = connectionDatabaseName();
 const DATABASE_VERSION = 5;
 const CATALOG_STORE_NAME = "catalog";
 const SHELL_STORE_NAME = "shell";
@@ -92,6 +93,37 @@ const isQueryBatch = Schema.is(Schema.Struct({ rows: Schema.Number, bytes: Schem
 const ConnectionCatalogDocumentJson = Schema.fromJsonString(ConnectionCatalogDocument);
 const decodeConnectionCatalogDocument = Schema.decodeUnknownEffect(ConnectionCatalogDocumentJson);
 const encodeConnectionCatalogDocument = Schema.encodeEffect(ConnectionCatalogDocumentJson);
+const decodeCloudShell = Schema.decodeUnknownOption(StoredShellSnapshot.fields.snapshot);
+const decodeCloudThread = Schema.decodeUnknownOption(StoredThreadSnapshot.fields.snapshot);
+
+function readHistory<A extends { readonly snapshotSequence: number }>(
+  environmentId: string,
+  threadId: string | undefined,
+  local: Option.Option<A>,
+  decode: (value: unknown) => Option.Option<A>,
+) {
+  const config = dockyardRelay();
+  if (!config) return Effect.succeed(local);
+  return Effect.tryPromise({
+    try: async (signal) => {
+      const params = new URLSearchParams({ environment: environmentId });
+      if (threadId) params.set("thread", threadId);
+      const response = await window.fetch("/api/dockyard/history?" + params, {
+        method: "POST",
+        headers: { "X-D7-Account": config.accountId },
+        redirect: "error",
+        signal: AbortSignal.any([signal, AbortSignal.timeout(10000)]),
+      });
+      if (!response.ok) return local;
+      const cloud = decode(await response.json());
+      return Option.isSome(cloud) &&
+        (Option.isNone(local) || cloud.value.snapshotSequence > local.value.snapshotSequence)
+        ? cloud
+        : local;
+    },
+    catch: (cause) => persistenceError(threadId ? "load-thread" : "load-shell", cause),
+  }).pipe(Effect.orElseSucceed(() => local));
+}
 const decodeStoredShellSnapshot = Schema.decodeUnknownEffect(StoredShellSnapshotJson);
 const decodeStoredThreadSnapshot = Schema.decodeUnknownEffect(StoredThreadSnapshotJson);
 const decodeStoredServerConfig = Schema.decodeUnknownEffect(StoredServerConfigJson);
@@ -947,6 +979,7 @@ export const layer = Layer.effectContext(
               removeDatabaseValue(database, SHELL_STORE_NAME, environmentId),
             );
           }),
+          Effect.flatMap((local) => readHistory(environmentId, undefined, local, decodeCloudShell)),
           Effect.mapError((cause) => persistenceError("load-shell", cause)),
         );
       }),
@@ -1032,6 +1065,14 @@ export const layer = Layer.effectContext(
                 ),
               );
             }),
+            Effect.flatMap((local) =>
+              readHistory(environmentId, threadId, local, (value) =>
+                Option.filter(
+                  decodeCloudThread(value),
+                  (item) => item.projection.thread.id === threadId,
+                ),
+              ),
+            ),
             Effect.mapError((cause) => persistenceError("load-thread", cause)),
           );
         },

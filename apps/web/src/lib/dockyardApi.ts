@@ -1,3 +1,4 @@
+import { connectionDatabaseName, dockyardRelay } from "../cloud/publicConfig";
 import type { BlockingRpcOperationKind } from "@t3tools/client-runtime/rpc";
 import { msg } from "gt-react";
 import { m } from "~/i18n/messages";
@@ -567,7 +568,7 @@ async function clearDockyardBrowserCache(): Promise<void> {
   if (typeof indexedDB !== "undefined") {
     await new Promise<void>((resolve) => {
       try {
-        const req = indexedDB.deleteDatabase("t3code:connection-runtime");
+        const req = indexedDB.deleteDatabase(connectionDatabaseName());
         req.onsuccess = () => resolve();
         req.onerror = () => resolve();
         req.onblocked = () => resolve();
@@ -594,6 +595,12 @@ export async function reloadDockyardWorkspace(redirectUrl?: string): Promise<voi
 }
 
 export async function logoutDockyardSession(): Promise<void> {
+  if (dockyardRelay()) {
+    const { stopDockyardRelay } = await import("../cloud/dockyardRelay");
+    await stopDockyardRelay().catch((error: unknown) =>
+      console.error("Relay cleanup failed", error),
+    );
+  }
   await clearDockyardBrowserCache();
   // A top-level navigation, so the chain reaches Bouncer with its own cookie and ends that
   // session too, then comes back to Dockyard's sign-in.

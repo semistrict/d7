@@ -3,6 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "d7:link": "node scripts/d7-link.mjs",
     "prepare": "vp config --no-agent",
     "dev": "node scripts/dev-runner.ts dev",
     "profile:startup": "node scripts/profile-startup.mjs",

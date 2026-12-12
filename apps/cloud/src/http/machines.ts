@@ -1,0 +1,277 @@
+import * as DateTime from "effect/DateTime";
+import {
+  RelayAccessTokenType,
+  RelayWebClientId,
+  RelayEnvironmentConnectScope,
+  RelayEnvironmentStatusScope,
+} from "@t3tools/contracts/relay";
+import { type AppEnv, userProfileStub } from "../env.ts";
+import { decryptJson, encryptJson, randomToken, sha256Hex } from "../lib/crypto.ts";
+import { resolveBaseDomain } from "../lib/org-host.ts";
+import { verifyRequestDpop } from "../lib/session.ts";
+
+const denied = () => new Response(null, { status: 403 });
+const missing = () => new Response(null, { status: 404 });
+const json = (data: unknown) =>
+  Response.json(data, { headers: { "Cache-Control": "private, no-store" } });
+const machineId = async (key: string) => (await sha256Hex(key)).slice(0, 48);
+type Grant = { owner: string; origin: string; expires: number; proof?: string; scope?: string };
+
+async function machines(env: AppEnv, owner: string) {
+  const rows = await userProfileStub(env, owner).machineList();
+  return Promise.all(
+    rows.map(async (row) => {
+      const machine = await env.MACHINE_DO.getByName(row.id).describe(owner);
+      const host = `m-${row.id}.${resolveBaseDomain(env)}`;
+      return {
+        id: row.id,
+        online: machine?.online ?? false,
+        environmentId: machine?.environmentId,
+        label: machine?.label,
+        linkedAt: row.linked_at,
+        endpoint: {
+          httpBaseUrl: `https://${host}`,
+          wsBaseUrl: `wss://${host}`,
+          providerKind: "t3_relay",
+        },
+      };
+    }),
+  );
+}
+
+export async function machineAccount(request: Request, env: AppEnv, owner: string) {
+  const url = new URL(request.url);
+  if (
+    !["/api/dockyard/relay-session", "/api/dockyard/machines", "/api/dockyard/history"].includes(
+      url.pathname,
+    )
+  )
+    return null;
+  if (
+    request.headers.get("X-D7-Account") !== owner ||
+    request.method !== "POST" ||
+    request.headers.get("Origin") !== url.origin
+  )
+    return denied();
+  if (url.pathname.endsWith("/relay-session")) {
+    const token = await encryptJson(env.SESSION_SECRET, "d7-relay", {
+      owner,
+      origin: url.origin,
+      expires: DateTime.nowUnsafe().epochMilliseconds + 120000,
+    });
+    return new Response(token, { headers: { "Cache-Control": "private, no-store" } });
+  }
+  const profile = userProfileStub(env, owner);
+  if (url.pathname.endsWith("/history")) {
+    const machine = (await machines(env, owner)).find(
+      (item) => item.environmentId === url.searchParams.get("environment"),
+    );
+    if (!machine) return missing();
+    const thread = url.searchParams.get("thread");
+    const data = await env.MACHINE_DO.getByName(machine.id).history(
+      owner,
+      thread ? "thread:" + thread : "shell",
+    );
+    return data
+      ? new Response(data, {
+          headers: { "Cache-Control": "private, no-store", "Content-Type": "application/json" },
+        })
+      : missing();
+  }
+  const action = url.searchParams.get("action");
+  if (action === "create") {
+    const key = randomToken(32);
+    const id = await machineId(key);
+    if (!(await profile.addMachine(id))) return new Response(null, { status: 409 });
+    const host = env.MACHINE_DO.getByName(id);
+    if (!(await host.enroll(owner))) {
+      await profile.removeMachine(id);
+      return denied();
+    }
+    return json({ key });
+  }
+  if (action === "unlink") {
+    const id = url.searchParams.get("id");
+    if (!id || !(await profile.machineList()).some((row) => row.id === id)) return missing();
+    await env.MACHINE_DO.getByName(id).revoke(owner);
+    await profile.removeMachine(id);
+  }
+  return json(await machines(env, owner));
+}
+
+async function relay(request: Request, env: AppEnv, url: URL) {
+  const header = request.headers.get("Authorization") ?? "";
+  const exchange = url.pathname === "/v1/client/dpop-token";
+  const list = url.pathname === "/v1/environments";
+  const form = exchange ? new URLSearchParams(await request.text()) : null;
+  const token = form?.get("subject_token") ?? header.slice(header.indexOf(" ") + 1);
+  const grant = await decryptJson<Grant>(env.SESSION_SECRET, "d7-relay", token);
+  if (
+    !grant ||
+    grant.expires <= DateTime.nowUnsafe().epochMilliseconds ||
+    grant.origin !== url.origin
+  )
+    return denied();
+  if (list && request.method === "GET" && header.startsWith("Bearer ") && !grant.proof) {
+    const environments = (await machines(env, grant.owner)).filter((item) => item.environmentId);
+    return json({ environments });
+  }
+  if (request.method !== "POST") return denied();
+  const proof = verifyRequestDpop(
+    request,
+    exchange ? {} : { expectedThumbprint: grant.proof ?? "", expectedAccessToken: token },
+  );
+  if (
+    !proof.ok ||
+    !(await userProfileStub(env, grant.owner).useRelayProof(proof.thumbprint + ":" + proof.jti))
+  )
+    return denied();
+  if (form) {
+    const scope = form.get("scope") ?? "";
+    if (
+      grant.proof ||
+      form.get("client_id") !== RelayWebClientId ||
+      form.get("resource") !== url.origin ||
+      !scope
+        .split(" ")
+        .every((s) => s === RelayEnvironmentConnectScope || s === RelayEnvironmentStatusScope)
+    )
+      return denied();
+    const access = await encryptJson(env.SESSION_SECRET, "d7-relay", {
+      ...grant,
+      scope,
+      proof: proof.thumbprint,
+    });
+    return json({
+      access_token: access,
+      token_type: "DPoP",
+      issued_token_type: RelayAccessTokenType,
+      expires_in: Math.max(
+        1,
+        Math.floor((grant.expires - DateTime.nowUnsafe().epochMilliseconds) / 1000),
+      ),
+      scope,
+    });
+  }
+  const match = /^\/v1\/environments\/([^/]+)\/(connect|status)$/.exec(url.pathname);
+  if (
+    !match ||
+    !header.startsWith("DPoP ") ||
+    !grant.proof ||
+    !grant.scope?.split(" ").includes("environment:" + match[2])
+  )
+    return denied();
+  const environmentId = decodeURIComponent(match[1]!);
+  const machine = (await machines(env, grant.owner)).find((m) => m.environmentId === environmentId);
+  if (!machine) return missing();
+  const endpoint = machine.endpoint;
+  if (match[2] === "status")
+    return json({
+      environmentId,
+      endpoint,
+      status: machine.online ? "online" : "offline",
+      checkedAt: DateTime.formatIso(DateTime.nowUnsafe()),
+    });
+  const reply = await env.MACHINE_DO.getByName(machine.id).issueCredential(
+    grant.owner,
+    proof.thumbprint,
+  );
+  if (!reply?.credential) return new Response(null, { status: 503 });
+  return json({
+    environmentId,
+    endpoint,
+    credential: reply.credential,
+    expiresAt: reply.expiresAt,
+  });
+}
+
+export async function machineTransport(request: Request, env: AppEnv, url: URL) {
+  const base = resolveBaseDomain(env);
+  const id = /^m-([a-f0-9]{48})\./.exec(url.hostname)?.[1];
+  if (id && url.hostname === `m-${id}.${base}`) {
+    if (!["GET", "POST", "OPTIONS"].includes(request.method)) return denied();
+    if (
+      url.pathname !== "/.well-known/t3/environment" &&
+      url.pathname !== "/oauth/token" &&
+      url.pathname !== "/ws" &&
+      !url.pathname.startsWith("/api/")
+    )
+      return missing();
+    const headers = new Headers({
+      "Access-Control-Allow-Origin": "*",
+      "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+      "Access-Control-Allow-Headers":
+        "authorization, content-type, content-encoding, dpop, if-none-match, if-modified-since, x-t3-orchestration-protocol, traceparent, b3",
+      "Access-Control-Expose-Headers": "etag",
+      "Content-Security-Policy": "default-src 'none'; sandbox",
+      "X-Content-Type-Options": "nosniff",
+    });
+    if (request.method === "OPTIONS") return new Response(null, { status: 204, headers });
+    if (
+      url.pathname === "/ws" &&
+      (!url.searchParams.has("wsTicket") || !url.searchParams.has("dpop"))
+    )
+      return denied();
+    if (
+      (url.pathname.startsWith("/api/") || url.pathname === "/oauth/token") &&
+      !request.headers.has("DPoP")
+    )
+      return denied();
+    if (request.headers.get("Sec-Fetch-Mode") === "navigate") return denied();
+    if (
+      url.pathname.startsWith("/api/") &&
+      !request.headers.get("Authorization")?.startsWith("DPoP ")
+    )
+      return denied();
+    const forwarded = new Request(request);
+    forwarded.headers.delete("Cookie");
+    const response = await env.MACHINE_DO.getByName(id).fetch(forwarded);
+    if (response.webSocket) return response;
+    for (const key of ["content-type", "etag", "cache-control", "www-authenticate"]) {
+      const value = response.headers.get(key);
+      if (value) headers.set(key, value);
+    }
+    return new Response(response.body, { status: response.status, headers });
+  }
+  if (url.pathname === "/_d7/host" && url.hostname === base) {
+    const key = request.headers.get("Authorization")?.match(/^Bearer ([\w-]{43})$/)?.[1];
+    const environmentId = url.searchParams.get("id");
+    if (!key || !environmentId) return denied();
+    const machine = env.MACHINE_DO.getByName(await machineId(key));
+    if (request.headers.get("Upgrade")?.toLowerCase() === "websocket") {
+      return machine.fetch("https://host.internal/" + url.search, {
+        headers: { Upgrade: "websocket" },
+      });
+    }
+    if (request.method === "GET") return json(await machine.revisions(environmentId));
+    if (request.method !== "PUT") return denied();
+    const name = url.searchParams.get("name");
+    if (!name || (name !== "shell" && !name.startsWith("thread:"))) return denied();
+    const body = await request.arrayBuffer();
+    const shell =
+      name === "shell"
+        ? (JSON.parse(new TextDecoder().decode(body)) as {
+            threads: { id: string }[];
+            archivedThreads: { id: string }[];
+          })
+        : null;
+    const keep = shell
+      ? [...shell.threads, ...shell.archivedThreads].map((thread) => "thread:" + thread.id)
+      : undefined;
+    const saved = await machine.save(
+      environmentId,
+      name,
+      url.searchParams.get("revision") ?? "",
+      body,
+      keep,
+    );
+    return saved ? json({ ok: true }) : denied();
+  }
+  if (
+    url.pathname === "/v1/environments" ||
+    url.pathname === "/v1/client/dpop-token" ||
+    url.pathname.startsWith("/v1/environments/")
+  )
+    return relay(request, env, url);
+  return null;
+}

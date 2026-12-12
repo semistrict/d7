@@ -9,6 +9,8 @@ import { UserRegistryDO } from "./durable-objects/user-registry-do.ts";
 import { WorkspaceHubDO } from "./durable-objects/workspace-hub-do.ts";
 import { orgStub, workspaceHubStub, type AppEnv } from "./env.ts";
 import { endDockyardSession, handleAuthRoutes } from "./http/auth-routes.ts";
+import { machineTransport, machineAccount } from "./http/machines.ts";
+import { MachineDO } from "./durable-objects/machine-do.ts";
 import { handleDockyardRoutes } from "./http/dockyard-routes.ts";
 import { handleSandboxBrokerRoutes } from "./http/sandbox-broker-routes.ts";
 import { handleT3HttpRoutes } from "./http/t3-http-routes.ts";
@@ -31,6 +33,7 @@ import { enterBouncerOrg, syncBouncerOrgs } from "./lib/bouncer-orgs.ts";
 export {
   DirectoryBackupGateway,
   DurablePiThreadDO,
+  MachineDO,
   OrgDO,
   OrgMemberDO,
   OrgRegistryDO,
@@ -66,6 +69,15 @@ function isSpaHtmlNavigation(request: Request, url: URL): boolean {
 }
 
 function shouldLogHttpRequest(request: Request, url: URL, status: number, isNav: boolean): boolean {
+  if (
+    [
+      "/api/dockyard/history",
+      "/api/dockyard/preferences",
+      "/api/dockyard/relay-session",
+      "/api/dockyard/machines",
+    ].includes(url.pathname)
+  )
+    return false;
   if (status >= 400) return true;
   if (isNav) return true;
   if (
@@ -174,6 +186,8 @@ export default {
     };
 
     try {
+      const machine = await machineTransport(request, env, url);
+      if (machine) return machine;
       // 1. Health check
       if (url.pathname === "/health" && request.method === "GET") {
         return Response.json({ status: "ok", service: "dockyard7" });
@@ -344,6 +358,14 @@ export default {
       }
 
       // 6. Dockyard 7 multi-org / repo-picker / read-only sharing API (`/api/dockyard/*`)
+      if (
+        session &&
+        session.authProvider === "bouncer" &&
+        session.sessionMethod === "browser-session-cookie"
+      ) {
+        const response = await machineAccount(request, env, session.userId);
+        if (response) return finalize(response);
+      }
       const dockyardRes = await handleDockyardRoutes(request, env, session);
       if (dockyardRes) return finalize(dockyardRes);
 
@@ -364,10 +386,24 @@ export default {
         const assetRes = await env.ASSETS.fetch(request);
         const contentType = assetRes.headers.get("Content-Type") ?? "";
         if (contentType.includes("text/html")) {
-          const html = injectDockyardHead(await assetRes.text());
+          let html = injectDockyardHead(await assetRes.text());
+          if (
+            session?.authProvider === "bouncer" &&
+            session.sessionMethod === "browser-session-cookie"
+          ) {
+            const config = JSON.stringify({
+              relayUrl: url.origin,
+              accountId: session.userId,
+            }).replaceAll("<", "\\u003c");
+            html = html.replace(
+              "</head>",
+              () => `<script>window.__D7_RELAY__=${config};</script></head>`,
+            );
+          }
           const headers = new Headers(assetRes.headers);
           headers.delete("Content-Length");
-          headers.set("Cache-Control", "no-cache");
+          headers.delete("ETag");
+          headers.set("Cache-Control", "private, no-store");
           return finalize(
             new Response(html, {
               status: assetRes.status,

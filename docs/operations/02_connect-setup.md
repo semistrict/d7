@@ -2,6 +2,22 @@
 
 Deployment and client configuration for T3 Connect. See [T3 Connect](../internals/06_t3-connect.md) for trust boundaries and [infra/relay/README.md](../../infra/relay/README.md#deployment) for relay provisioning.
 
+## Dockyard 7
+
+Sign in with Bouncer at [D7](https://d7.semistrict.com), open Settings → Connections and choose Add under D7.
+Copy the key. In a checkout of this fork on the machine you want to link, run
+`node scripts/d7-link.mjs` and paste the key at the hidden prompt. Only use a key from your own account.
+Set `T3CODE_HOME` if your server uses a custom base directory. Restart the server from this fork
+and refresh Connections. Use a separate key for each machine.
+
+D7 stores thread history, project metadata and browser preferences under your account across
+organizations. Messages and tool results can include code and other sensitive text. The machine must
+be online to run turns and access files. When offline, the last uploaded history is available.
+
+Unlink in Connections to revoke access and delete the machine’s cloud history. Run
+`node scripts/d7-link.mjs --unlink` locally and restart the server to stop reconnecting.
+Removing the local key alone leaves history in D7.
+
 ## Public application configuration
 
 T3 Connect is disabled in a fresh clone. Copy `.env.example` to `.env` for production, or set these public identifiers in `.env` / `.env.local` (process env > `.env.local` > `.env`):

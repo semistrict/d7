@@ -71,7 +71,7 @@ import {
 } from "./useAvailableSettingsSearchItems";
 import { handleSettingsSectionKeyDown } from "./settingsSectionNavigation";
 import { workspaceAreaProps } from "../../lib/workspaceFocus";
-import { isDockyardCloud } from "../../cloud/publicConfig";
+import { dockyardRelay, isDockyardCloud } from "../../cloud/publicConfig";
 import { DockyardOrgSwitcher } from "../cloud/DockyardOrgSwitcher";
 
 const SnapShotIcon = createLucideIcon("snap-shot", [
@@ -168,7 +168,9 @@ export function SettingsSidebarNav({ pathname }: { pathname: string }) {
         .map((group) => ({
           ...group,
           paths: group.paths.filter(
-            (path) => path !== "/settings/connections" && path !== "/settings/access",
+            (path) =>
+              (path !== "/settings/connections" || dockyardRelay() !== null) &&
+              path !== "/settings/access",
           ),
         }))
         .filter((group) => group.paths.length > 0)

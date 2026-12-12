@@ -86,6 +86,12 @@ See [00_development.md](docs/operations/00_development.md) for setup, ports, see
 
 `evals/` checks how real models behave with T3 Code's model-facing text: agent instructions, MCP tool descriptions and schemas, and generated titles. Before changing that text, read [evals/README.md](evals/README.md) and run the evals it names. When fixing a model behavior bug, add a case that fails before the fix.
 
+## Dockyard 7 delivery
+
+For this project (`semistrict/d7`), push completed changes to `origin/main` and deploy by default.
+Verify the production deployment of the pushed commit before handing back. Never force-push over
+someone else's work. If the user asks for discussion or a different delivery path, follow that request.
+
 ## Pull requests
 
 - Never make a PR unless the developer explicitly asks you to do so.

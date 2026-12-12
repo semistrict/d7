@@ -25416,5 +25416,8 @@
   "b333b8226228830b": "Set High (Recommended)",
   "fc118e9f667bfa31": "Configure Google AI key",
   "9f70b11e5a98a38a": "Configure OpenAI key",
-  "99153c7cf93a6b86": "Dockyard 7 home"
+  "99153c7cf93a6b86": "Dockyard 7 home",
+  "b700919b0b439148": "Online",
+  "524518be10fced99": "Odłączyć ten komputer i usunąć jego historię z D7? Dane lokalne pozostaną na komputerze.",
+  "e995ebe5fd53b99e": "Uruchom node scripts/d7-link.mjs w katalogu D7, wklej klucz i uruchom serwer ponownie. Twoje konto umożliwia sterowanie komputerem i odczyt zsynchronizowanej historii."
 }

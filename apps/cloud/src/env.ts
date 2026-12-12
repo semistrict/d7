@@ -1,5 +1,6 @@
 import type { DirectoryBackupGatewayBinding } from "@cloudflare/sandbox";
 import type { DurablePiThreadDO } from "./durable-objects/durable-pi-thread-do.ts";
+import type { MachineDO } from "./durable-objects/machine-do.ts";
 import type { OrgDO } from "./durable-objects/org-do.ts";
 import type { OrgMemberDO } from "./durable-objects/org-member-do.ts";
 import type { OrgRegistryDO } from "./durable-objects/org-registry-do.ts";
@@ -25,6 +26,7 @@ export interface AppEnv {
   USER_REGISTRY_DO: DurableObjectNamespace<UserRegistryDO>;
   USER_PROFILE_DO: DurableObjectNamespace<UserProfileDO>;
   ORG_MEMBER_DO: DurableObjectNamespace<OrgMemberDO>;
+  MACHINE_DO: DurableObjectNamespace<MachineDO>;
   ORG_DO: DurableObjectNamespace<OrgDO>;
   WORKSPACE_HUB_DO: DurableObjectNamespace<WorkspaceHubDO>;
   SANDBOX_VM_DO: DurableObjectNamespace<SandboxVmDO>;

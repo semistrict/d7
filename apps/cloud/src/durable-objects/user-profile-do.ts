@@ -1,7 +1,8 @@
+import * as DateTime from "effect/DateTime";
 import { DurableObject } from "cloudflare:workers";
 import { runSqlMigrations, type SqlMigration } from "../db/migrate.ts";
 import type { AppEnv } from "../env.ts";
-import { decryptJson, encryptJson } from "../lib/crypto.ts";
+import { decryptJson, encryptJson, randomToken } from "../lib/crypto.ts";
 import {
   GITHUB_OAUTH_REFRESH_LEAD_MS,
   refreshGitHubOAuthToken,
@@ -101,6 +102,17 @@ const MIGRATIONS: ReadonlyArray<SqlMigration> = [
     id: "004_drop_bouncer_sessions",
     statements: [`DROP TABLE IF EXISTS bouncer_sessions`],
   },
+  {
+    id: "005_client_preferences",
+    statements: [
+      `CREATE TABLE IF NOT EXISTS client_preferences (
+      name TEXT PRIMARY KEY NOT NULL,
+      value_json TEXT NOT NULL
+    )`,
+      `CREATE TABLE IF NOT EXISTS machines (id TEXT PRIMARY KEY, linked_at TEXT NOT NULL)`,
+      `CREATE TABLE IF NOT EXISTS relay_proofs (id TEXT PRIMARY KEY, expires INTEGER NOT NULL)`,
+    ],
+  },
 ];
 
 /**
@@ -124,13 +136,65 @@ export class UserProfileDO extends DurableObject<AppEnv> {
     });
   }
 
+  useRelayProof(id: string) {
+    const now = DateTime.nowUnsafe().epochMilliseconds;
+    const sql = this.ctx.storage.sql;
+    sql.exec("DELETE FROM relay_proofs WHERE expires < ?", now);
+    return (
+      sql
+        .exec("INSERT OR IGNORE INTO relay_proofs VALUES (?,?) RETURNING id", id, now + 600000)
+        .toArray().length === 1
+    );
+  }
+
+  machineList() {
+    return this.ctx.storage.sql
+      .exec<{ id: string; linked_at: string }>("SELECT * FROM machines ORDER BY linked_at")
+      .toArray();
+  }
+
+  addMachine(id: string) {
+    if (this.machineList().length >= 32) return false;
+    this.ctx.storage.sql.exec(
+      "INSERT OR IGNORE INTO machines VALUES (?,?)",
+      id,
+      DateTime.formatIso(DateTime.nowUnsafe()),
+    );
+    return true;
+  }
+
+  removeMachine(id: string) {
+    this.ctx.storage.sql.exec("DELETE FROM machines WHERE id = ?", id);
+  }
+
+  clientPreferences(patch: Record<string, unknown>) {
+    const sql = this.ctx.storage.sql;
+    return this.ctx.storage.transactionSync(() => {
+      for (const [key, value] of Object.entries(patch)) {
+        sql.exec(
+          "INSERT OR REPLACE INTO client_preferences VALUES (?, ?)",
+          key,
+          JSON.stringify(value),
+        );
+      }
+      return Object.fromEntries(
+        sql
+          .exec<{ name: string; value_json: string }>(
+            "SELECT name, value_json FROM client_preferences",
+          )
+          .toArray()
+          .map((row) => [row.name, JSON.parse(row.value_json) as unknown]),
+      );
+    });
+  }
+
   async storeGitHubOAuth(input: {
     readonly githubLogin: string;
     readonly accessToken: string;
     readonly refreshToken: string | null;
     readonly expiresAt: number;
   }): Promise<void> {
-    const now = Date.now();
+    const now = DateTime.nowUnsafe().epochMilliseconds;
     const secret: StoredGitHubUserSecret = {
       accessToken: input.accessToken,
       refreshToken: input.refreshToken,
@@ -178,7 +242,7 @@ export class UserProfileDO extends DurableObject<AppEnv> {
     );
     if (!secret?.accessToken) return null;
 
-    const now = Date.now();
+    const now = DateTime.nowUnsafe().epochMilliseconds;
     if (
       secret.refreshToken &&
       secret.expiresAt > 0 &&
@@ -208,7 +272,7 @@ export class UserProfileDO extends DurableObject<AppEnv> {
     readonly accountLabel: string | null;
     readonly secret: StoredProviderSecret;
   }): Promise<ProviderCredentialStatus> {
-    const now = Date.now();
+    const now = DateTime.nowUnsafe().epochMilliseconds;
     const encrypted = await encryptJson(
       this.env.CREDENTIAL_ENCRYPTION_KEY,
       `dockyard7-provider:${input.instanceId}`,
@@ -306,8 +370,8 @@ export class UserProfileDO extends DurableObject<AppEnv> {
     readonly authorizeUrl: string;
   }> {
     const { codeVerifier, codeChallenge } = await generatePkcePair();
-    const stateId = `pstate_${crypto.randomUUID().replaceAll("-", "")}`;
-    const now = Date.now();
+    const stateId = `pstate_${randomToken()}`;
+    const now = DateTime.nowUnsafe().epochMilliseconds;
     this.ctx.storage.sql.exec("DELETE FROM provider_oauth_states WHERE expires_at < ?", now);
     this.ctx.storage.sql.exec(
       `INSERT INTO provider_oauth_states (state_id, driver, code_verifier, expires_at, created_at)
@@ -342,7 +406,7 @@ export class UserProfileDO extends DurableObject<AppEnv> {
       )
       .toArray();
     const row = rows[0];
-    if (!row || row.expires_at <= Date.now()) {
+    if (!row || row.expires_at <= DateTime.nowUnsafe().epochMilliseconds) {
       throw new Error("OAuth sign-in state expired or not found. Please start again.");
     }
     const driver: PkceHarnessDriver = row.driver === "codex" ? "codex" : "claudeAgent";
@@ -378,8 +442,8 @@ export class UserProfileDO extends DurableObject<AppEnv> {
     readonly intervalSeconds: number;
   }> {
     const challenge = await startCodexDeviceAuth();
-    const stateId = `cdev_${crypto.randomUUID().replaceAll("-", "")}`;
-    const now = Date.now();
+    const stateId = `cdev_${randomToken()}`;
+    const now = DateTime.nowUnsafe().epochMilliseconds;
     this.ctx.storage.sql.exec("DELETE FROM provider_oauth_states WHERE expires_at < ?", now);
     this.ctx.storage.sql.exec(
       `INSERT INTO provider_oauth_states (state_id, driver, code_verifier, expires_at, created_at)
@@ -413,7 +477,7 @@ export class UserProfileDO extends DurableObject<AppEnv> {
         stateId,
       )
       .toArray()[0];
-    if (!row || row.expires_at <= Date.now()) {
+    if (!row || row.expires_at <= DateTime.nowUnsafe().epochMilliseconds) {
       this.ctx.storage.sql.exec("DELETE FROM provider_oauth_states WHERE state_id = ?", stateId);
       return { status: "expired" };
     }
@@ -452,7 +516,7 @@ export class UserProfileDO extends DurableObject<AppEnv> {
     const existing = await this.getDecryptedProviderCredential(driver);
     if (!existing) return null;
 
-    const now = Date.now();
+    const now = DateTime.nowUnsafe().epochMilliseconds;
     const needsRefresh =
       existing.authType === "oauth" &&
       Boolean(existing.secret.refreshToken) &&

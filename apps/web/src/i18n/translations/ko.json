@@ -22573,5 +22573,8 @@
   "b333b8226228830b": "Set High (Recommended)",
   "fc118e9f667bfa31": "Configure Google AI key",
   "9f70b11e5a98a38a": "Configure OpenAI key",
-  "99153c7cf93a6b86": "Dockyard 7 home"
+  "99153c7cf93a6b86": "Dockyard 7 home",
+  "b700919b0b439148": "온라인",
+  "524518be10fced99": "이 기기의 연결을 해제하고 D7에서 기록을 삭제할까요? 로컬 데이터는 유지됩니다.",
+  "e995ebe5fd53b99e": "D7 저장소에서 node scripts/d7-link.mjs 명령을 실행하고 키를 붙여넣은 다음 서버를 다시 시작하세요. 계정에서 기기를 제어하고 동기화된 기록을 읽을 수 있습니다."
 }

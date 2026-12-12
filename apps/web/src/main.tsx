@@ -8,7 +8,11 @@ import "./index.css";
 import "./styles/dockyard-theme.css";
 
 import { trackKeyboardLayout } from "./keyboardLayout";
-import { hasCloudPublicConfig, resolveCloudPublicConfig } from "./cloud/publicConfig";
+import {
+  dockyardRelay,
+  hasCloudPublicConfig,
+  resolveCloudPublicConfig,
+} from "./cloud/publicConfig";
 import { isElectron } from "./env";
 import { startAppServices } from "./appInit";
 import { AppRoot } from "./AppRoot";
@@ -32,7 +36,13 @@ const managedAuthShellModule = hasCloudPublicConfig(cloudConfig)
     : import("./components/clerk/BrowserManagedAuthShell")
   : null;
 
-const initialRouteLoad = router.load();
+const dockyard = dockyardRelay();
+const initialRouteLoad = dockyard
+  ? import("./cloud/dockyardRelay").then(async ({ startDockyardRelay }) => {
+      await startDockyardRelay(dockyard);
+      await router.load();
+    })
+  : router.load();
 if (isElectron) {
   // Preload the /_chat route chunk while Electron's root auth check waits on the local server.
   const chatRoute = router.routesById["/_chat"];

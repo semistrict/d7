@@ -49,6 +49,23 @@ export function isDockyardCloud(): boolean {
   );
 }
 
+export function dockyardRelay() {
+  if (!isDockyardCloud()) return null;
+  const config = (window as { __D7_RELAY__?: { relayUrl: string; accountId: string } })
+    .__D7_RELAY__;
+  const relayUrl = normalizeSecureRelayUrl(config?.relayUrl ?? "");
+  return relayUrl && config?.accountId ? { relayUrl, accountId: config.accountId } : null;
+}
+
+export function connectionDatabaseName() {
+  const account = dockyardRelay()?.accountId;
+  return account ? "d7:connection-runtime:" + account : "t3code:connection-runtime";
+}
+
+export function hasRelayDiscovery() {
+  return dockyardRelay() !== null || hasCloudPublicConfig();
+}
+
 function resolveConnectConfig() {
   const clerkPublishableKey = trimNonEmpty(import.meta.env.VITE_CLERK_PUBLISHABLE_KEY);
   const clerkJwtTemplate = trimNonEmpty(import.meta.env.VITE_CLERK_JWT_TEMPLATE);
@@ -67,7 +84,7 @@ export function resolveCloudPublicConfig(): CloudPublicConfig {
     return {
       clerkPublishableKey: null,
       clerkJwtTemplate: null,
-      relayUrl: null,
+      relayUrl: dockyardRelay()?.relayUrl ?? null,
       relayTracing: {
         tracesUrl: null,
         tracesDataset: null,

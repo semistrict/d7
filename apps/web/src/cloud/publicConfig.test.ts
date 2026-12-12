@@ -8,6 +8,18 @@ afterEach(() => {
 });
 
 describe("hasCloudPublicConfig", () => {
+  it("keeps Dockyard discovery separate from the bundled Clerk deployment", () => {
+    vi.stubEnv("VITE_T3CODE_RELAY_URL", "https://other.example.test");
+    vi.stubGlobal("window", { __DOCKYARD_CLOUD__: true });
+    expect(resolveCloudPublicConfig().relayUrl).toBeNull();
+    vi.stubGlobal("window", {
+      __DOCKYARD_CLOUD__: true,
+      __D7_RELAY__: { relayUrl: "https://relay.example.test/", accountId: "usr_owner" },
+    });
+    expect(resolveCloudPublicConfig().relayUrl).toBe("https://relay.example.test");
+    expect(hasCloudPublicConfig()).toBe(false);
+  });
+
   it("uses desktop defaults only when the frontend has no Connect deployment", () => {
     const connectConfig = {
       clerkPublishableKey: `pk_live_${btoa("clerk.example.com$")}`,

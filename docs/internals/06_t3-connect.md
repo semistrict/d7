@@ -1,5 +1,13 @@
 # T3 Connect
 
+On Dockyard 7, Bouncer supplies the account identity. D7 implements the client relay contract
+inside the existing Worker. Each host opens an outbound WebSocket to a SQLite Durable Object.
+The machine hostname must survive the local hop because the browser signs it in DPoP proofs.
+The account owns the machine directory and preferences across organizations. Each machine owns
+its snapshots. A link key grants permission to publish as that machine, never to list the account.
+
+## Upstream deployment
+
 T3 Connect uses Clerk for cloud identity. The relay manages environment links, bootstrap
 credentials, and managed tunnel allocations. Regular HTTP and WebSocket traffic goes directly from
 clients to the environment's tunnel hostname—the relay Worker is not in the data path.

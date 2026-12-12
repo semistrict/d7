@@ -218,6 +218,7 @@ import {
 import * as EnvironmentAuth from "./auth/EnvironmentAuth.ts";
 import * as EnvironmentAuthPolicy from "./auth/EnvironmentAuthPolicy.ts";
 import * as CloudHttp from "./cloud/http.ts";
+import * as DockyardMachine from "./cloud/DockyardMachine.ts";
 import * as DistributedSandboxBridge from "./cloud/DistributedSandboxBridge.ts";
 import * as DistributedMcpHttp from "./mcp/DistributedMcpHttp.ts";
 import * as GuestHttp from "./guest/http.ts";
@@ -1007,6 +1008,7 @@ const layerMakeRoutes = Layer.mergeAll(
     ),
   ),
   DistributedSandboxBridge.layerDistributedShellPublisher,
+  DockyardMachine.layer,
   Layer.merge(
     McpHttpServer.layer,
     Layer.unwrap(

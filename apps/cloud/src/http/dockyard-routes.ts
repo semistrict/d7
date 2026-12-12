@@ -1,4 +1,8 @@
+import { emitLog } from "../lib/observability.ts";
+import { ClientSettingsPatch } from "@t3tools/contracts/settings";
+import * as Schema from "effect/Schema";
 import {
+  userProfileStub,
   orgMemberStub,
   orgRegistryStub,
   orgStub,
@@ -52,6 +56,8 @@ import {
   validateOrgDnsName,
 } from "../lib/org-host.ts";
 import { clearSessionCookies, isSecureRequest, type CloudSession } from "../lib/session.ts";
+
+const decodePatch = Schema.decodeOption(Schema.fromJsonString(ClientSettingsPatch));
 
 function json(data: unknown, status = 200, headers?: HeadersInit): Response {
   const h = new Headers(headers);
@@ -141,6 +147,24 @@ export async function handleDockyardRoutes(
   const method = request.method.toUpperCase();
   const secure = isSecureRequest(request);
   const hostInfo = parseRequestOrgHost(url, env);
+
+  if (pathname === "/api/dockyard/preferences") {
+    if (
+      session.authProvider !== "bouncer" ||
+      session.sessionMethod !== "browser-session-cookie" ||
+      request.headers.get("X-D7-Account") !== session.userId ||
+      method !== "POST" ||
+      request.headers.get("Origin") !== url.origin
+    ) {
+      return new Response(null, { status: 403 });
+    }
+    const body = await request.text();
+    if (body.length > 512_000) return new Response(null, { status: 413 });
+    const patch = decodePatch(body);
+    if (patch._tag === "None") return new Response(null, { status: 400 });
+    const preferences = await userProfileStub(env, session.userId).clientPreferences(patch.value);
+    return Response.json(preferences, { headers: { "Cache-Control": "private, no-store" } });
+  }
 
   /** Re-seals this browser's Dockyard session in `target` and tells the client where it now lives. */
   const enterOrgResponse = async (
@@ -975,10 +999,10 @@ export async function handleDockyardRoutes(
       defaultBranch: project.defaultBranch,
       title: project.title,
     }).catch((err) => {
-      console.warn(
-        `[dockyard/projects] Hotbed project sync warning for ${normalized}:`,
-        err instanceof Error ? err.message : String(err),
-      );
+      emitLog("warn", "dockyard.projects.sync", {
+        repo: normalized,
+        error: err instanceof Error ? err.message : String(err),
+      });
     });
 
     const brokerOrigin = resolveContainerBrokerOrigin(url.origin);
@@ -1375,7 +1399,7 @@ export async function handleDockyardRoutes(
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       const stack = err instanceof Error ? err.stack : undefined;
-      console.error("[dockyard/diagnostics/perf] failed:", message, stack);
+      emitLog("error", "dockyard.diagnostics.perf", { message, stack });
       return json(
         {
           mode: "per-thread-distributed",

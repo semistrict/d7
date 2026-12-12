@@ -20,3 +20,38 @@ describe("IndexedDB query cache", () => {
     }).pipe(Effect.provide(ConnectionStorage.layer)),
   );
 });
+
+it.effect("loads a linked machine's shell from D7 and retains newer local history", () =>
+  Effect.gen(function* () {
+    const store = yield* Persistence.EnvironmentCacheStore;
+    const id = EnvironmentId.make("d7-offline");
+    const shell = {
+      schemaVersion: 1,
+      snapshotSequence: 4,
+      threads: [],
+      archivedThreads: [],
+      projects: [],
+    };
+    const original = window.fetch;
+    Object.assign(window, {
+      __DOCKYARD_CLOUD__: true,
+      __D7_RELAY__: { accountId: "owner", relayUrl: "https://d7.example" },
+    });
+    window.fetch = async (url, init) => {
+      expect(String(url)).toBe("/api/dockyard/history?environment=d7-offline");
+      expect(new Headers(init?.headers).get("X-D7-Account")).toBe("owner");
+      return Response.json(shell);
+    };
+    try {
+      expect(yield* store.loadShell(id)).toEqual(Option.some(shell));
+      const newer = { ...shell, snapshotSequence: 5 };
+      yield* store.saveShell(id, newer);
+      expect(yield* store.loadShell(id)).toEqual(Option.some(newer));
+    } finally {
+      window.fetch = original;
+      Reflect.deleteProperty(window, "__DOCKYARD_CLOUD__");
+      Reflect.deleteProperty(window, "__D7_RELAY__");
+      yield* store.clear(id);
+    }
+  }).pipe(Effect.provide(ConnectionStorage.layer)),
+);

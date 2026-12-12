@@ -23774,5 +23774,8 @@
   "b333b8226228830b": "Set High (Recommended)",
   "fc118e9f667bfa31": "Configure Google AI key",
   "9f70b11e5a98a38a": "Configure OpenAI key",
-  "99153c7cf93a6b86": "Dockyard 7 home"
+  "99153c7cf93a6b86": "Dockyard 7 home",
+  "b700919b0b439148": "En línea",
+  "524518be10fced99": "¿Desvincular este equipo y borrar su historial de D7? Los datos locales se conservarán.",
+  "e995ebe5fd53b99e": "Ejecuta node scripts/d7-link.mjs en tu copia de D7, pega la clave y reinicia el servidor. Tu cuenta puede controlar el equipo y leer su historial sincronizado."
 }
