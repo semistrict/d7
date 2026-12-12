@@ -55,7 +55,7 @@ it.layer(layerTest)("t3 uninstall command", (it) => {
                 ? {}
                 : { installedBaseDir: input.installedBaseDir }),
               ...(++reads >= input.otherFromRead ? { otherBaseDir: "/home/me/.t3" } : {}),
-              unitPath: "/home/me/.config/systemd/user/t3code.service",
+              unitPath: "/home/me/.config/systemd/user/dockyard7.service",
               logPath: "/home/me/.t3/userdata/logs/boot-service.log",
             })),
             withStopped: (operation) => operation,
@@ -105,7 +105,7 @@ it.layer(layerTest)("t3 uninstall command", (it) => {
           yield* fs.writeFileString(executable, "", { mode: 0o755 });
         }
         const binDir = path.join(home, ".local/bin");
-        const launcher = path.join(binDir, "t3");
+        const launcher = path.join(binDir, "d7");
         yield* fs.makeDirectory(binDir, { recursive: true });
         yield* fs.symlink(installed, launcher);
         vi.spyOn(BootService, "layer").mockReturnValue(
@@ -116,7 +116,7 @@ it.layer(layerTest)("t3 uninstall command", (it) => {
                 supported: true,
                 installed: false,
                 current: false,
-                unitPath: path.join(home, "t3code.service"),
+                unitPath: path.join(home, "dockyard7.service"),
                 logPath: path.join(home, "boot-service.log"),
               }),
               withStopped: (operation) => operation,
@@ -162,8 +162,8 @@ it.layer(NodeServices.layer)("t3 uninstall launcher", (it) => {
         yield* fs.makeDirectory(path.dirname(file), { recursive: true });
         yield* fs.writeFileString(file, "");
       }
-      const ours = path.join(root, "bin/t3");
-      const theirs = path.join(root, "other/bin/t3");
+      const ours = path.join(root, "bin/d7");
+      const theirs = path.join(root, "other/bin/d7");
       yield* fs.makeDirectory(path.dirname(ours), { recursive: true });
       yield* fs.makeDirectory(path.dirname(theirs), { recursive: true });
       yield* fs.symlink(exe, ours);
@@ -175,7 +175,7 @@ it.layer(NodeServices.layer)("t3 uninstall launcher", (it) => {
       assert.isUndefined(yield* findOwnedLauncher({ launchedAs: undefined, versionsDir }));
       // A script launcher execs by absolute path, so argv0 names the executable.
       const scriptDir = path.join(root, "script-bin");
-      const script = path.join(scriptDir, "t3");
+      const script = path.join(scriptDir, "d7");
       yield* fs.makeDirectory(scriptDir);
       yield* fs.writeFileString(script, posixLauncherScript(exe), { mode: 0o755 });
       assert.equal(
@@ -189,7 +189,7 @@ it.layer(NodeServices.layer)("t3 uninstall launcher", (it) => {
 
       // On Windows, only the shim exactly as written is ours; a user's wrapper stays.
       const shimDir = path.join(root, "win-bin");
-      const shim = path.join(shimDir, "t3.cmd");
+      const shim = path.join(shimDir, "d7.cmd");
       yield* fs.makeDirectory(shimDir);
       const windowsOwner = (contents: string) =>
         fs
@@ -251,8 +251,8 @@ it.layer(NodeServices.layer)("t3 uninstall launcher", (it) => {
         ]);
       }
 
-      // On Windows only an unedited t3.cmd is ours; a hand-edited wrapper belongs to the user.
-      const cmd = path.join(root, "bin/t3.cmd");
+      // On Windows only an unedited d7.cmd is ours; a hand-edited wrapper belongs to the user.
+      const cmd = path.join(root, "bin/d7.cmd");
       const edited = path.join(root, "bin/edited.cmd");
       // A shim written through a junctioned home names the junction, not the real path.
       const cmdThroughAlias = path.join(root, "bin/t3-alias.cmd");

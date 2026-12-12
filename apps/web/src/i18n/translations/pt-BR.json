@@ -16199,15 +16199,15 @@
       "v": "v"
     }
   ],
-  "e2965944edd98775": "Não foi possível instalar o t3",
-  "53d25c6a8148e181": "Não foi possível remover o t3",
-  "c5e4d388ae5d901d": "Não foi possível adicionar o t3 ao PATH",
-  "c194e14b8355cfd1": [
-    "Outro t3 em ",
+  "b351323a42660202": "Não foi possível instalar o d7",
+  "9f9b3d34ca69dbce": "Não foi possível remover o d7",
+  "7fa74f613916c614": "Não foi possível adicionar o d7 ao PATH",
+  "5461c7aa6ba0e365": [
+    "Outro d7 em ",
     ["path"],
-    " roda primeiro em um novo terminal. Remova-o para usar o do T3 Code."
+    " roda primeiro em um novo terminal. Remova-o para usar o do Dockyard 7."
   ],
-  "003d296d65c98d09": "Execute o CLI do T3 Code como `t3` em qualquer terminal.",
+  "f1bc8093acf60e15": "Execute o CLI do Dockyard 7 como `d7` em qualquer terminal.",
   "497204e7b2dfae2d": ["Instalado em ", ["path"], ". Abra um novo terminal para usá-lo."],
   "08a21c563e58a6e1": [
     "Instalado em ",
@@ -16217,13 +16217,13 @@
     ". Abra um novo terminal para usá-lo."
   ],
   "0f4950bf5da43e32": ["Instalado em ", ["path"], ", que ainda não está no seu PATH."],
-  "06d1d1d6663b2bf2": [
+  "ae97d6c63828be9b": [
     "Instalado em ",
     ["path"],
-    ", que ainda não está no seu PATH. Adicione a pasta dele ao PATH para executar `t3`."
+    ", que ainda não está no seu PATH. Adicione a pasta dele ao PATH para executar `d7`."
   ],
-  "9fcba6ab75be131d": "Remover",
-  "5a7141d30e272792": "Instalar",
+  "3570dc7077d3627c": "Remover",
+  "6227694c24c129c8": "Instalar",
   "73076e4b1abe7154": "Modelo do OpenRouter",
   "3dd684fce2f7fd48": "Pesquisar modelos de transcrição",
   "d6a83a50104ff552": "Não foi possível salvar esta alteração. Verifique sua conexão e tente novamente.",
@@ -21191,7 +21191,7 @@
   "d503b7b5c884e329": "títulos gerados de threads prompt estilo personalizado nomenclatura renomear gerar novamente",
   "4a586e2689f2d497": "sobre verificar atualizações baixar instalar atualizar versão",
   "44d8a71d6a8af6ff": "canal de versões estável latest nightly pré-lançamento",
-  "57e546f4a6e5972e": "Comando t3",
+  "305377d3bca8d303": "Comando d7",
   "53950e7deed2d40e": "cli terminal shell path instalar linha de comando",
   "91b2507cf21becbe": "App móvel",
   "9fd00997254ee3c0": "celular tablet iPhone iPad iOS Android App Store Google Play QR",

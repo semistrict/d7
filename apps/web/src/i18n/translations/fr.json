@@ -16244,15 +16244,15 @@
       "v": "v"
     }
   ],
-  "e2965944edd98775": "Impossible d’installer t3",
-  "53d25c6a8148e181": "Impossible de supprimer t3",
-  "c5e4d388ae5d901d": "Impossible d’ajouter t3 au PATH",
-  "c194e14b8355cfd1": [
-    "Un autre t3 situé à ",
+  "b351323a42660202": "Impossible d’installer d7",
+  "9f9b3d34ca69dbce": "Impossible de supprimer d7",
+  "7fa74f613916c614": "Impossible d’ajouter d7 au PATH",
+  "5461c7aa6ba0e365": [
+    "Un autre d7 situé à ",
     ["path"],
-    " passe en premier dans un nouveau terminal. Supprimez-le pour utiliser celui de T3 Code."
+    " passe en premier dans un nouveau terminal. Supprimez-le pour utiliser celui de Dockyard 7."
   ],
-  "003d296d65c98d09": "Exécutez la CLI de T3 Code sous le nom `t3` depuis n’importe quel terminal.",
+  "f1bc8093acf60e15": "Exécutez la CLI de Dockyard 7 sous le nom `d7` depuis n’importe quel terminal.",
   "497204e7b2dfae2d": ["Installé dans ", ["path"], ". Ouvrez un nouveau terminal pour l’utiliser."],
   "08a21c563e58a6e1": [
     "Installé dans ",
@@ -16262,13 +16262,13 @@
     ". Ouvrez un nouveau terminal pour l’utiliser."
   ],
   "0f4950bf5da43e32": ["Installé dans ", ["path"], ", qui n’est pas encore dans votre PATH."],
-  "06d1d1d6663b2bf2": [
+  "ae97d6c63828be9b": [
     "Installé dans ",
     ["path"],
-    ", qui n’est pas encore dans votre PATH. Ajoutez son dossier à votre PATH pour exécuter `t3`."
+    ", qui n’est pas encore dans votre PATH. Ajoutez son dossier à votre PATH pour exécuter `d7`."
   ],
-  "9fcba6ab75be131d": "Supprimer",
-  "5a7141d30e272792": "Installer",
+  "3570dc7077d3627c": "Supprimer",
+  "6227694c24c129c8": "Installer",
   "73076e4b1abe7154": "Modèle OpenRouter",
   "3dd684fce2f7fd48": "Rechercher des modèles de transcription",
   "d6a83a50104ff552": "Impossible d’enregistrer cette modification. Vérifiez votre connexion et réessayez.",
@@ -21283,7 +21283,7 @@
   "d503b7b5c884e329": "titres de fils générés prompt style personnalisé nommage renommer régénérer",
   "4a586e2689f2d497": "à propos rechercher des mises à jour télécharger installer mettre à niveau version",
   "44d8a71d6a8af6ff": "canal de publication stable latest nightly préversion",
-  "57e546f4a6e5972e": "Commande t3",
+  "305377d3bca8d303": "Commande d7",
   "53950e7deed2d40e": "cli terminal shell chemin installer ligne de commande",
   "91b2507cf21becbe": "App mobile",
   "9fd00997254ee3c0": "téléphone tablette iPhone iPad iOS Android App Store Google Play QR",

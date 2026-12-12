@@ -17540,15 +17540,15 @@
       "v": "v"
     }
   ],
-  "e2965944edd98775": "Nie udało się zainstalować t3",
-  "53d25c6a8148e181": "Nie udało się usunąć t3",
-  "c5e4d388ae5d901d": "Nie udało się dodać t3 do PATH",
-  "c194e14b8355cfd1": [
-    "Inne t3 w ",
+  "b351323a42660202": "Nie udało się zainstalować d7",
+  "9f9b3d34ca69dbce": "Nie udało się usunąć d7",
+  "7fa74f613916c614": "Nie udało się dodać d7 do PATH",
+  "5461c7aa6ba0e365": [
+    "Inne d7 w ",
     ["path"],
-    " uruchamia się pierwsze w nowym terminalu. Usuń je, aby korzystać z wersji T3 Code."
+    " uruchamia się pierwsze w nowym terminalu. Usuń je, aby korzystać z wersji Dockyard 7."
   ],
-  "003d296d65c98d09": "Uruchamiaj CLI T3 Code jako `t3` z dowolnego terminala.",
+  "f1bc8093acf60e15": "Uruchamiaj CLI Dockyard 7 jako `d7` z dowolnego terminala.",
   "497204e7b2dfae2d": [
     "Zainstalowano w ",
     ["path"],
@@ -17566,13 +17566,13 @@
     ["path"],
     ", ale ten katalog nie jest jeszcze w Twoim PATH."
   ],
-  "06d1d1d6663b2bf2": [
+  "ae97d6c63828be9b": [
     "Zainstalowano w ",
     ["path"],
-    ", ale ten katalog nie jest jeszcze w Twoim PATH. Dodaj jego folder do PATH, aby uruchamiać `t3`."
+    ", ale ten katalog nie jest jeszcze w Twoim PATH. Dodaj jego folder do PATH, aby uruchamiać `d7`."
   ],
-  "9fcba6ab75be131d": "Usuń",
-  "5a7141d30e272792": "Zainstaluj",
+  "3570dc7077d3627c": "Usuń",
+  "6227694c24c129c8": "Zainstaluj",
   "73076e4b1abe7154": "Model OpenRouter",
   "3dd684fce2f7fd48": "Wyszukaj modele transkrypcji",
   "d6a83a50104ff552": "Nie udało się zapisać tej zmiany. Sprawdź połączenie i spróbuj ponownie.",
@@ -22673,7 +22673,7 @@
   "d503b7b5c884e329": "generowane tytuły wątków prompt własny styl nazewnictwo zmień nazwę wygeneruj ponownie",
   "4a586e2689f2d497": "o programie sprawdź aktualizacje pobierz zainstaluj uaktualnij wydanie",
   "44d8a71d6a8af6ff": "kanał wydań stable najnowszy nightly przedpremierowy",
-  "57e546f4a6e5972e": "komenda t3",
+  "305377d3bca8d303": "komenda d7",
   "53950e7deed2d40e": "cli terminal shell ścieżka instalacja wiersz poleceń",
   "91b2507cf21becbe": "Aplikacja mobilna",
   "9fd00997254ee3c0": "telefon tablet iPhone iPad iOS Android App Store Google Play QR",

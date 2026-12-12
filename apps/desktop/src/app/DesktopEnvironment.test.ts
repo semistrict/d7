@@ -66,10 +66,14 @@ describe("DesktopEnvironment", () => {
         {},
         { VITE_DEV_SERVER_URL: "http://localhost:5173" },
       );
-      const production = yield* makeEnvironment();
+      const production = yield* makeEnvironment(
+        { isPackaged: true },
+        { T3CODE_HOME: "/Users/alice/.t3", T3CODE_PORT: "3773" },
+      );
+      assert.equal(production.configuredBackendPort._tag, "None");
 
-      assert.equal(development.stateDir, "/Users/alice/.t3/dev");
-      assert.equal(production.stateDir, "/Users/alice/.t3/userdata");
+      assert.equal(development.stateDir, "/Users/alice/.d7/dev");
+      assert.equal(production.stateDir, "/Users/alice/.d7/userdata");
     }),
   );
 });
