@@ -658,7 +658,7 @@ describe("DesktopWindow", () => {
         const state = yield* DesktopState.DesktopState;
         yield* Ref.set(state.quitting, true);
 
-        yield* windows.showConnectingSplash;
+        yield* windows.showConnectingSplash();
         yield* windows.handleBackendReady(new URL("http://127.0.0.1:3773"));
         yield* windows.activate;
         yield* windows.dispatchMenuAction("open-settings");

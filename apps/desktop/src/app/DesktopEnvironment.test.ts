@@ -74,6 +74,9 @@ describe("DesktopEnvironment", () => {
         { isPackaged: true },
         { D7_HOME: "/tmp/isolated", T3CODE_HOME: "/Users/alice/.t3" },
       );
+      assert.isUndefined(development.threadImportDirectory);
+      assert.isUndefined(isolated.threadImportDirectory);
+      assert.equal(production.threadImportDirectory, "/Users/alice/.t3/userdata");
       assert.equal(isolated.stateDir, "/tmp/isolated/userdata");
       assert.equal(isolated.appDataDirectory, "/tmp/isolated");
       assert.equal(production.configuredBackendPort._tag, "None");

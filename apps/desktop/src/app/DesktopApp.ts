@@ -28,6 +28,7 @@ import * as DesktopBackendPool from "../backend/DesktopBackendPool.ts";
 import * as DesktopHomeOwner from "../backend/DesktopHomeOwner.ts";
 import * as DesktopLocalEnvironmentAuth from "../backend/DesktopLocalEnvironmentAuth.ts";
 import * as DesktopEnvironment from "./DesktopEnvironment.ts";
+import { offerThreadMove } from "./DesktopThreadMove.ts";
 import * as DesktopLifecycle from "./DesktopLifecycle.ts";
 import * as DesktopLinuxUrlHandler from "./DesktopLinuxUrlHandler.ts";
 import * as DesktopObservability from "./DesktopObservability.ts";
@@ -290,7 +291,10 @@ const startLocalBackend = Effect.gen(function* () {
     return false;
   }
   if (settings.wslOnly === true && settings.wslBackendEnabled === true) {
-    yield* desktopWindow.showConnectingSplash;
+    yield* desktopWindow.showConnectingSplash();
+  } else {
+    yield* offerThreadMove();
+    if (yield* Ref.get(state.quitting)) return false;
   }
   yield* primaryBackend.start;
   yield* logBootstrapInfo("bootstrap backend start requested");

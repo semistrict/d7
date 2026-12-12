@@ -38,6 +38,7 @@ export const DesktopConfig = Config.all({
   xdgConfigHome: trimmedString("XDG_CONFIG_HOME"),
   xdgDataHome: trimmedString("XDG_DATA_HOME"),
   t3Home: trimmedString("T3CODE_HOME"),
+  importT3Home: trimmedString("D7_IMPORT_T3_HOME"),
   dockyardHome: trimmedString("D7_HOME"),
   dockyardPort: Config.Port("D7_PORT").pipe(Config.option),
   devServerUrl: Config.URL("VITE_DEV_SERVER_URL").pipe(Config.option),

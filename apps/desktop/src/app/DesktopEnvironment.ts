@@ -46,6 +46,7 @@ export class DesktopEnvironment extends Context.Service<
     readonly appDataDirectory: string;
     readonly baseDir: string;
     readonly stateDir: string;
+    readonly threadImportDirectory?: string;
     readonly desktopSettingsPath: string;
     readonly clientSettingsPath: string;
     readonly savedEnvironmentRegistryPath: string;
@@ -202,6 +203,11 @@ const make = Effect.fn("desktop.environment.make")(function* (
     appDataDirectory: Option.getOrElse(config.dockyardHome, () => appDataDirectory),
     baseDir,
     stateDir,
+    ...(!isDevelopment && Option.isSome(config.importT3Home)
+      ? { threadImportDirectory: path.join(config.importT3Home.value, "userdata") }
+      : input.isPackaged && Option.isNone(config.dockyardHome)
+        ? { threadImportDirectory: path.join(homeDirectory, ".t3", "userdata") }
+        : {}),
     desktopSettingsPath: path.join(stateDir, "desktop-settings.json"),
     clientSettingsPath: path.join(stateDir, "client-settings.json"),
     savedEnvironmentRegistryPath: path.join(stateDir, "saved-environments.json"),
