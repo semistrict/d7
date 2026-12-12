@@ -113,12 +113,20 @@ try {
     if (!(await page.evaluate(() => "desktopBridge" in window))) {
       throw new Error("The sandboxed preload did not expose the desktop bridge.");
     }
+    const deferSignIn = page.getByRole("dialog").getByRole("button", { name: "Not now" });
+    await page.addLocatorHandler(deferSignIn, () => deferSignIn.click());
     step = `finding "${THREAD_TITLE}" in the sidebar`;
     const thread = page.locator("li[data-thread-item]", { hasText: THREAD_TITLE });
     await thread.waitFor({ timeout: STEP_TIMEOUT_MS });
     step = "opening the thread";
     await thread.click();
     await page.getByText(THREAD_MESSAGE).waitFor({ timeout: STEP_TIMEOUT_MS });
+    step = "checking that the thread accepts a draft";
+    await page.getByRole("textbox", { name: `Message ${THREAD_TITLE}` }).click();
+    await page.keyboard.type("Local draft check");
+    await page
+      .getByText("Local draft check", { exact: true })
+      .waitFor({ timeout: STEP_TIMEOUT_MS });
     NodeFS.mkdirSync(artifactsDir, { recursive: true });
     await page.screenshot({ path: NodePath.join(artifactsDir, "thread.png"), timeout: 10_000 });
   } catch (error) {
