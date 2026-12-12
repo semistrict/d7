@@ -23782,16 +23782,19 @@
     ["label"],
     " e excluir seu histórico do D7? Os dados locais serão mantidos."
   ],
-  "919c266386b5879b": "Vincule apenas suas próprias máquinas. Confira se o código corresponde ao do aplicativo local. Esta conta poderá executar conversas e ler o histórico sincronizado.",
-  "83e7fe6401f0176f": "Vincular",
   "58b778f86e127213": "Não foi possível conectar. Tente novamente.",
-  "b82fc7303060e848": "Na máquina que deseja vincular, abra Configurações → Ambientes e escolha Conectar ao D7.",
-  "10fbf7fc60232092": "Conectar ao D7",
   "2f10652a23e9f2bb": "Confirme este código no navegador.",
   "ef2c9b58fc30b942": "Sincronize o histórico de conversas e os detalhes do projeto com sua conta Bouncer. Os arquivos e a execução ficam nesta máquina.",
   "79f436fbe930513b": "Removido quando você sai do D7 ou troca de conta.",
   "280f3f48b71ec210": "Pareie este endereço para que ele continue funcionando sem o D7. O host lista este dispositivo em Compartilhamento e acesso.",
   "dacf4fa39dc2fab3": [["label"], ", na sua conta do D7, não adicionada a este app. ", ["status"]],
   "9dc06c79b9f283e9": "A aprovação de novos dispositivos está desativada, então um dispositivo revogado conectado à sua conta D7 pode se conectar novamente sozinho.",
-  "84f46bbfb6d142e3": "Campo de entrada"
+  "84f46bbfb6d142e3": "Campo de entrada",
+  "699c5dc2b29da963": "Entrar no D7",
+  "34398209da47fcc5": "Confira o código no aplicativo local. Após o login, esta conta poderá executar conversas nesta máquina e ler o histórico sincronizado.",
+  "c215b89432bde83b": "Entre com o Bouncer ao abrir o D7 em um computador. Suas conversas e projetos serão sincronizados automaticamente.",
+  "9145a516edab8a43": "Agora não",
+  "71bf98f802894d5b": "Entrar com o Bouncer",
+  "85e1d7cf35860c1e": "Sair interrompe o acesso remoto e a sincronização. Seu histórico fica no D7.",
+  "505a2a9deaa8fa0e": "Sair"
 }

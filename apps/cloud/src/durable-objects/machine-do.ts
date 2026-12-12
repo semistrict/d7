@@ -18,6 +18,12 @@ export class MachineDO extends DurableObject<AppEnv> {
     super(ctx, env);
     runSqlMigrations(ctx.storage.sql, [
       {
+        id: "003_sign_in",
+        statements: [
+          "CREATE TABLE IF NOT EXISTS sign_in (id INTEGER PRIMARY KEY, challenge TEXT NOT NULL)",
+        ],
+      },
+      {
         id: "002_pairing",
         statements: ["CREATE TABLE IF NOT EXISTS claimed (id INTEGER PRIMARY KEY)"],
       },
@@ -52,7 +58,18 @@ export class MachineDO extends DurableObject<AppEnv> {
       return true;
     });
   }
-  linked(environmentId: string) {
+  resume(owner: string, challenge: string) {
+    if (this.machine?.owner !== owner) return false;
+    this.ctx.storage.sql.exec("INSERT OR REPLACE INTO sign_in VALUES(1, ?)", challenge);
+    return true;
+  }
+  linked(environmentId: string, challenge?: string) {
+    if (
+      challenge &&
+      !this.ctx.storage.sql.exec("SELECT 1 FROM sign_in WHERE challenge=?", challenge).toArray()
+        .length
+    )
+      return false;
     const current = this.machine;
     return Boolean(current && (!current.environmentId || current.environmentId === environmentId));
   }
@@ -72,6 +89,7 @@ export class MachineDO extends DurableObject<AppEnv> {
     if (this.machine?.owner !== owner) return;
     for (const ws of this.ctx.getWebSockets()) ws.close(4003, "Unlinked");
     this.ctx.storage.transactionSync(() => {
+      this.ctx.storage.sql.exec("DELETE FROM sign_in");
       this.ctx.storage.sql.exec("DELETE FROM machine");
       this.ctx.storage.sql.exec("DELETE FROM history");
       this.ctx.storage.sql.exec("DELETE FROM revisions");

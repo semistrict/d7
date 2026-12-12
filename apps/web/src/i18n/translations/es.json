@@ -23774,16 +23774,19 @@
     ["label"],
     " y borrar su historial de D7? Los datos locales se conservarán."
   ],
-  "919c266386b5879b": "Vincula solo equipos propios. Comprueba que el código coincida con el de la aplicación local. Esta cuenta podrá ejecutar hilos y leer el historial sincronizado.",
-  "83e7fe6401f0176f": "Vincular",
   "58b778f86e127213": "No se pudo conectar. Inténtalo de nuevo.",
-  "b82fc7303060e848": "En el equipo que quieras vincular, abre Ajustes → Entornos y elige Conectar a D7.",
-  "10fbf7fc60232092": "Conectar a D7",
   "2f10652a23e9f2bb": "Confirma este código en el navegador.",
   "ef2c9b58fc30b942": "Sincroniza el historial de hilos y los detalles del proyecto con tu cuenta de Bouncer. Los archivos y la ejecución se quedan en este equipo.",
   "79f436fbe930513b": "Se elimina cuando cierras sesión en D7 o cambias de cuenta.",
   "280f3f48b71ec210": "Empareja esta dirección para que siga funcionando sin D7. El host muestra este dispositivo en Compartir y acceso.",
   "dacf4fa39dc2fab3": [["label"], ", en tu cuenta de D7, no añadida a esta app. ", ["status"]],
   "9dc06c79b9f283e9": "La aprobación de nuevos dispositivos está desactivada, así que un dispositivo revocado con sesión iniciada en tu cuenta de D7 puede volver a conectarse por sí solo.",
-  "84f46bbfb6d142e3": "Entrada"
+  "84f46bbfb6d142e3": "Entrada",
+  "699c5dc2b29da963": "Iniciar sesión en D7",
+  "34398209da47fcc5": "Comprueba el código en la aplicación local. Al iniciar sesión, esta cuenta podrá ejecutar hilos en este equipo y leer el historial sincronizado.",
+  "c215b89432bde83b": "Inicia sesión con Bouncer al abrir D7 en un equipo. Tus hilos y proyectos se sincronizan automáticamente.",
+  "9145a516edab8a43": "Ahora no",
+  "71bf98f802894d5b": "Iniciar sesión con Bouncer",
+  "85e1d7cf35860c1e": "Al cerrar sesión se detienen el acceso remoto y la sincronización. El historial se conserva en D7.",
+  "505a2a9deaa8fa0e": "Cerrar sesión"
 }

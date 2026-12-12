@@ -23877,16 +23877,19 @@
     ["label"],
     " et supprimer son historique de D7 ? Les données locales seront conservées."
   ],
-  "919c266386b5879b": "Associez uniquement vos propres machines. Vérifiez que le code correspond à celui de l’application locale. Ce compte pourra exécuter des fils et lire l’historique synchronisé.",
-  "83e7fe6401f0176f": "Associer",
   "58b778f86e127213": "Connexion impossible. Réessayez.",
-  "b82fc7303060e848": "Sur la machine à associer, ouvrez Paramètres → Environnements et choisissez Se connecter à D7.",
-  "10fbf7fc60232092": "Se connecter à D7",
   "2f10652a23e9f2bb": "Confirmez ce code dans votre navigateur.",
   "ef2c9b58fc30b942": "Synchronisez l’historique des fils et les détails du projet avec votre compte Bouncer. Les fichiers et l’exécution restent sur cette machine.",
   "79f436fbe930513b": "Supprimé lorsque vous vous déconnectez de D7 ou changez de compte.",
   "280f3f48b71ec210": "Associez cette adresse pour qu’elle continue de fonctionner sans D7. L’hôte affiche cet appareil dans Partage et accès.",
   "dacf4fa39dc2fab3": [["label"], ", sur votre compte D7, non ajoutée à cette app. ", ["status"]],
   "9dc06c79b9f283e9": "L’approbation des nouveaux appareils est désactivée : un appareil révoqué connecté à votre compte D7 peut donc se reconnecter de lui-même.",
-  "84f46bbfb6d142e3": "Champ de saisie"
+  "84f46bbfb6d142e3": "Champ de saisie",
+  "699c5dc2b29da963": "Se connecter à D7",
+  "34398209da47fcc5": "Vérifiez le code dans l’application locale. Une fois connecté, ce compte pourra exécuter des fils sur cette machine et lire son historique synchronisé.",
+  "c215b89432bde83b": "Connectez-vous avec Bouncer en ouvrant D7 sur un ordinateur. Vos fils et projets se synchronisent automatiquement.",
+  "9145a516edab8a43": "Pas maintenant",
+  "71bf98f802894d5b": "Se connecter avec Bouncer",
+  "85e1d7cf35860c1e": "La déconnexion arrête l’accès à distance et la synchronisation. Votre historique reste dans D7.",
+  "505a2a9deaa8fa0e": "Se déconnecter"
 }

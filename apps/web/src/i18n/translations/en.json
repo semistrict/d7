@@ -23467,16 +23467,19 @@
     ["label"],
     " and delete its history from D7? Local data will stay on the machine."
   ],
-  "919c266386b5879b": "Only link your own machine. Check that the code matches the one in the local app. This account will be able to run threads and read synced history.",
-  "83e7fe6401f0176f": "Link",
   "58b778f86e127213": "Could not connect. Try again.",
-  "b82fc7303060e848": "On the machine you want to link, open Settings → Environments and choose Connect to D7.",
-  "10fbf7fc60232092": "Connect to D7",
   "2f10652a23e9f2bb": "Confirm this code in your browser.",
   "ef2c9b58fc30b942": "Sync thread history and project details with your Bouncer account. Files and execution stay on this machine.",
   "79f436fbe930513b": "Removed when you sign out of D7 or switch accounts.",
   "280f3f48b71ec210": "Pair this address so it keeps working without D7. The host lists this device under Sharing & access.",
   "dacf4fa39dc2fab3": [["label"], ", on your D7 account, not added to this app. ", ["status"]],
   "9dc06c79b9f283e9": "Approval for new devices is off, so a revoked device signed in to your D7 account can connect again on its own.",
-  "84f46bbfb6d142e3": "Input"
+  "84f46bbfb6d142e3": "Input",
+  "699c5dc2b29da963": "Sign in to D7",
+  "34398209da47fcc5": "Check the code in your local app. Signing in lets this account run threads on this machine and read its synced history.",
+  "c215b89432bde83b": "Sign in with Bouncer when you open D7 on a computer. Your threads and projects sync automatically.",
+  "9145a516edab8a43": "Not now",
+  "71bf98f802894d5b": "Sign in with Bouncer",
+  "85e1d7cf35860c1e": "Signing out stops remote access and sync. Your history stays in D7.",
+  "505a2a9deaa8fa0e": "Sign out"
 }

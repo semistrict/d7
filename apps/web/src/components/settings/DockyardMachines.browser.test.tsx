@@ -14,7 +14,7 @@ it("offers linking from the local app and identifies offline machines for remova
     await expect.element(screen.getByText("Office Mac")).toBeVisible();
     await expect.element(screen.getByText("Offline")).toBeVisible();
     await expect.element(screen.getByRole("button", { name: "Unlink" })).toBeVisible();
-    await expect.element(screen.getByText(/choose Connect to D7/)).toBeVisible();
+    await expect.element(screen.getByText(/sync automatically/)).toBeVisible();
     expect(request).toHaveBeenCalledWith(
       "/api/dockyard/machines",
       expect.objectContaining({ method: "POST", headers: { "X-D7-Account": "owner" } }),

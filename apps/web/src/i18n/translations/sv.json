@@ -23615,16 +23615,19 @@
     ["label"],
     " och radera historiken från D7? Lokala data finns kvar på datorn."
   ],
-  "919c266386b5879b": "Länka bara egna datorer. Kontrollera att koden stämmer med den i den lokala appen. Kontot kan köra trådar och läsa synkroniserad historik.",
-  "83e7fe6401f0176f": "Länka",
   "58b778f86e127213": "Det gick inte att ansluta. Försök igen.",
-  "b82fc7303060e848": "Öppna Inställningar → Miljöer på datorn du vill länka och välj Anslut till D7.",
-  "10fbf7fc60232092": "Anslut till D7",
   "2f10652a23e9f2bb": "Bekräfta koden i webbläsaren.",
   "ef2c9b58fc30b942": "Synkronisera trådhistorik och projektuppgifter med ditt Bouncer-konto. Filer och körning finns kvar på datorn.",
   "79f436fbe930513b": "Tas bort när du loggar ut från D7 eller byter konto.",
   "280f3f48b71ec210": "Parkoppla adressen så att den fortsätter fungera utan D7. Värden listar enheten under Delning och åtkomst.",
   "dacf4fa39dc2fab3": [["label"], ", på ditt D7-konto, inte tillagd i den här appen. ", ["status"]],
   "9dc06c79b9f283e9": "Godkännande för nya enheter är avstängt, så en återkallad enhet som är inloggad på ditt D7-konto kan ansluta igen på egen hand.",
-  "84f46bbfb6d142e3": "Inmatning"
+  "84f46bbfb6d142e3": "Inmatning",
+  "699c5dc2b29da963": "Logga in på D7",
+  "34398209da47fcc5": "Kontrollera koden i den lokala appen. Efter inloggning kan kontot köra trådar på datorn och läsa den synkroniserade historiken.",
+  "c215b89432bde83b": "Logga in med Bouncer när du öppnar D7 på en dator. Dina trådar och projekt synkroniseras automatiskt.",
+  "9145a516edab8a43": "Inte nu",
+  "71bf98f802894d5b": "Logga in med Bouncer",
+  "85e1d7cf35860c1e": "Utloggning stoppar fjärråtkomst och synkronisering. Historiken finns kvar i D7.",
+  "505a2a9deaa8fa0e": "Logga ut"
 }

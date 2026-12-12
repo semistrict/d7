@@ -1284,10 +1284,16 @@ export class EnvironmentRealtimeVoiceHttpApi extends HttpApiGroup.make("realtime
     }).middleware(EnvironmentAuthenticatedAuth),
   ) {}
 
-export const DockyardLinkAction = Schema.Literals(["status", "start", "unlink"]);
+export const DockyardLinkAction = Schema.Literals([
+  "status",
+  "startup",
+  "start",
+  "signOut",
+  "unlink",
+]);
 export type DockyardLinkAction = typeof DockyardLinkAction.Type;
 export const DockyardLinkState = Schema.Struct({
-  status: Schema.Literals(["idle", "waiting", "linked", "disabled"]),
+  status: Schema.Literals(["idle", "waiting", "linked", "disabled", "signedOut"]),
   code: Schema.optionalKey(Schema.String),
   token: Schema.optionalKey(Schema.String),
 });

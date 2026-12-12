@@ -81,15 +81,17 @@ export async function machineAccount(request: Request, env: AppEnv, owner: strin
   const action = url.searchParams.get("action");
   if (action === "inspect" || action === "approve") {
     const token = await request.text();
-    const grant = await decryptJson<{ id: string; label: string; expires: number }>(
-      env.SESSION_SECRET,
-      "d7-device",
-      token,
-    );
+    const grant = await decryptJson<{
+      id: string;
+      label: string;
+      expires: number;
+      challenge?: string;
+    }>(env.SESSION_SECRET, "d7-device", token);
     if (!grant || grant.expires <= DateTime.nowUnsafe().epochMilliseconds) return denied();
-    const { id, label } = grant;
-    if (action === "inspect") return json({ label, code: id.slice(0, 8) });
+    const { id, label, challenge } = grant;
+    if (action === "inspect") return json({ label, code: (challenge ?? id).slice(0, 8) });
     const host = env.MACHINE_DO.getByName(id);
+    if (challenge) return (await host.resume(owner, challenge)) ? json({ ok: true }) : denied();
     if (!(await host.enroll(owner))) return denied();
     if (!(await profile.addMachine(id))) {
       await host.revoke(owner);
@@ -259,18 +261,26 @@ export async function machineTransport(request: Request, env: AppEnv, url: URL) 
     const machine = env.MACHINE_DO.getByName(id);
     if (request.method === "POST") {
       const label = (url.searchParams.get("label") || environmentId).slice(0, 120);
+      const challenge = (await machine.linked(environmentId)) ? randomToken() : undefined;
       const token = await encryptJson(env.SESSION_SECRET, "d7-device", {
+        challenge,
         id,
         label,
         expires: DateTime.nowUnsafe().epochMilliseconds + 600000,
       });
-      return json({ token, code: id.slice(0, 8) });
+      return json({ token, challenge, code: (challenge ?? id).slice(0, 8) });
     }
     if (request.method === "DELETE") {
       await machine.disconnect(id);
       return json({ ok: true });
     }
-    if (url.searchParams.has("check")) return json({ linked: await machine.linked(environmentId) });
+    if (url.searchParams.has("check"))
+      return json({
+        linked: await machine.linked(
+          environmentId,
+          request.headers.get("X-D7-Challenge") ?? undefined,
+        ),
+      });
     if (request.headers.get("Upgrade")?.toLowerCase() === "websocket") {
       return machine.fetch("https://host.internal/" + url.search, {
         headers: { Upgrade: "websocket" },

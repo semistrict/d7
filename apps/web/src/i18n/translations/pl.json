@@ -25412,16 +25412,19 @@
     ["label"],
     " i usunąć historię z D7? Dane lokalne pozostaną na urządzeniu."
   ],
-  "919c266386b5879b": "Łącz tylko własne urządzenia. Sprawdź, czy kod jest zgodny z kodem w lokalnej aplikacji. To konto umożliwi uruchamianie wątków i odczytywanie zsynchronizowanej historii.",
-  "83e7fe6401f0176f": "Powiąż",
   "58b778f86e127213": "Nie udało się połączyć. Spróbuj ponownie.",
-  "b82fc7303060e848": "Na urządzeniu otwórz Ustawienia → Środowiska i wybierz Połącz z D7.",
-  "10fbf7fc60232092": "Połącz z D7",
   "2f10652a23e9f2bb": "Potwierdź ten kod w przeglądarce.",
   "ef2c9b58fc30b942": "Synchronizuj historię wątków i szczegóły projektu z kontem Bouncer. Pliki i wykonywanie pozostają na tym urządzeniu.",
   "79f436fbe930513b": "Usuwane po wylogowaniu z D7 lub zmianie konta.",
   "280f3f48b71ec210": "Sparuj ten adres, aby działał także bez D7. Host pokaże to urządzenie w sekcji Udostępnianie i dostęp.",
   "dacf4fa39dc2fab3": [["label"], ", na Twoim koncie D7, niedodany do tej aplikacji. ", ["status"]],
   "9dc06c79b9f283e9": "Zatwierdzanie nowych urządzeń jest wyłączone, więc odwołane urządzenie zalogowane do Twojego konta D7 może połączyć się ponownie samodzielnie.",
-  "84f46bbfb6d142e3": "Pole wejściowe"
+  "84f46bbfb6d142e3": "Pole wejściowe",
+  "699c5dc2b29da963": "Zaloguj się do D7",
+  "34398209da47fcc5": "Sprawdź kod w lokalnej aplikacji. Po zalogowaniu to konto umożliwi uruchamianie wątków na tym komputerze i odczytywanie zsynchronizowanej historii.",
+  "c215b89432bde83b": "Po otwarciu D7 na komputerze zaloguj się przez Bouncer. Wątki i projekty synchronizują się automatycznie.",
+  "9145a516edab8a43": "Nie teraz",
+  "71bf98f802894d5b": "Zaloguj się przez Bouncer",
+  "85e1d7cf35860c1e": "Wylogowanie zatrzymuje dostęp zdalny i synchronizację. Historia pozostaje w D7.",
+  "505a2a9deaa8fa0e": "Wyloguj się"
 }

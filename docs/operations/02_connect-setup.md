@@ -4,9 +4,11 @@ Deployment and client configuration for T3 Connect. See [T3 Connect](../internal
 
 ## Dockyard 7
 
-In the local app built from this fork, open Settings → Environments → Connect to D7.
-Sign in with Bouncer in the browser. Verify that the machine name and code match the local app
-and choose Link. The local app saves the connection automatically. Repeat on each machine.
+Open Dockyard 7 on each computer and sign in with Bouncer. Check the machine name and
+code in the browser against the local app. Sign-in registers the machine and starts sync.
+The server reconnects automatically on restart. You can keep working offline.
+In Settings → Environments, Sign out stops sync and remote access while keeping history.
+Sign back in with the same account to resume.
 
 [D7](https://d7.semistrict.com) stores thread history, project metadata and browser preferences
 under your account across organizations. Messages and tool results can include code and other

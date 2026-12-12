@@ -23843,11 +23843,7 @@
     ["label"],
     " trennen und den Verlauf aus D7 löschen? Lokale Daten bleiben erhalten."
   ],
-  "919c266386b5879b": "Verknüpfe nur eigene Rechner. Vergleiche den Code mit der lokalen App. Dieses Konto kann Threads ausführen und den synchronisierten Verlauf lesen.",
-  "83e7fe6401f0176f": "Verknüpfen",
   "58b778f86e127213": "Verbindung fehlgeschlagen. Versuche es erneut.",
-  "b82fc7303060e848": "Öffne auf dem Rechner Einstellungen → Umgebungen und wähle „Mit D7 verbinden“.",
-  "10fbf7fc60232092": "Mit D7 verbinden",
   "2f10652a23e9f2bb": "Bestätige diesen Code im Browser.",
   "ef2c9b58fc30b942": "Synchronisiere Threadverlauf und Projektdetails mit deinem Bouncer-Konto. Dateien und Ausführung bleiben lokal.",
   "79f436fbe930513b": "Wird entfernt, wenn du dich von D7 abmeldest oder das Konto wechselst.",
@@ -23858,5 +23854,12 @@
     ["status"]
   ],
   "9dc06c79b9f283e9": "Die Genehmigung neuer Geräte ist aus, daher kann sich ein widerrufenes Gerät, das bei deinem T3-Connect-Konto angemeldet ist, von selbst wieder verbinden.",
-  "84f46bbfb6d142e3": "Eingabe"
+  "84f46bbfb6d142e3": "Eingabe",
+  "699c5dc2b29da963": "Bei D7 anmelden",
+  "34398209da47fcc5": "Prüfe den Code in der lokalen App. Nach der Anmeldung kann dieses Konto Threads auf diesem Rechner ausführen und den synchronisierten Verlauf lesen.",
+  "c215b89432bde83b": "Melde dich beim Öffnen von D7 auf einem Rechner mit Bouncer an. Threads und Projekte werden automatisch synchronisiert.",
+  "9145a516edab8a43": "Nicht jetzt",
+  "71bf98f802894d5b": "Mit Bouncer anmelden",
+  "85e1d7cf35860c1e": "Die Abmeldung beendet Fernzugriff und Synchronisierung. Dein Verlauf bleibt in D7.",
+  "505a2a9deaa8fa0e": "Abmelden"
 }
