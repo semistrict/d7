@@ -614,6 +614,7 @@ const SETTINGS_SEARCH_ITEMS = [
   },
   {
     id: "guest-links",
+    cloudOnly: true,
     title: msg("Guest links"),
     to: "/settings/labs",
     scope: "environment-defaults",
