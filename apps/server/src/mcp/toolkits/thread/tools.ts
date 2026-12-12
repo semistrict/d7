@@ -15,6 +15,10 @@ import {
   IsoDateTime,
   OrchestratorMcpFailure,
   OrchestratorMcpModelSelection,
+  OrchestratorMcpThreadUnwatchInput,
+  OrchestratorMcpThreadUnwatchResult,
+  OrchestratorMcpThreadWatchInput,
+  OrchestratorMcpThreadWatchResult,
   OrchestrationV2DispatchCommandResult,
   PERSISTENT_THREAD_AVATAR_SEED_MAX_LENGTH,
   PERSISTENT_THREAD_DESCRIPTION_MAX_LENGTH,
@@ -33,6 +37,7 @@ import * as Schema from "effect/Schema";
 import { McpSchema, Tool, Toolkit } from "effect/ai";
 
 import * as ThreadSearch from "../../../orchestration-v2/ThreadSearch.ts";
+import * as ThreadWatchService from "../../../orchestration-v2/ThreadWatchService.ts";
 import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
 import * as ScheduledTaskService from "../../../scheduledTasks/ScheduledTaskService.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
@@ -318,6 +323,46 @@ const ThreadIdentityTool = Tool.make("t3_thread_identity", {
   .annotate(Tool.Strict, true)
   .annotate(Tool.Destructive, true);
 
+const ThreadWatchTool = Tool.make("t3_thread_watch", {
+  description:
+    "Watch and monitor one or more other T3 threads (or a thread group) reactively across turns. T3 wakes this thread on run failures/errors/interrupts, completions, pending user questions/approvals, newly linked PRs, and optional stall timeouts (`stallAfterMinutes`). Prefer this over polling with `schedule_task` or `t3_thread_wait` loops. After calling this, end your turn; watches stay on until unwatched.",
+  parameters: OrchestratorMcpThreadWatchInput,
+  success: OrchestratorMcpThreadWatchResult,
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: [
+    McpInvocationContext.McpInvocationContext,
+    ThreadManagementService.ThreadManagementService,
+    ThreadWatchService.ThreadWatchService,
+  ],
+})
+  .annotate(Tool.Title, "Watch T3 threads")
+  .annotate(Tool.Readonly, false)
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.Idempotent, true)
+  .annotate(Tool.OpenWorld, false)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromSubagents);
+
+const ThreadUnwatchTool = Tool.make("t3_thread_unwatch", {
+  description:
+    "Stop watching one or more T3 threads, a group, or all watched threads (`all: true`). Call before handing work back to the user.",
+  parameters: OrchestratorMcpThreadUnwatchInput,
+  success: OrchestratorMcpThreadUnwatchResult,
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: [
+    McpInvocationContext.McpInvocationContext,
+    ThreadManagementService.ThreadManagementService,
+    ThreadWatchService.ThreadWatchService,
+  ],
+})
+  .annotate(Tool.Title, "Stop watching T3 threads")
+  .annotate(Tool.Readonly, false)
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.Idempotent, true)
+  .annotate(Tool.OpenWorld, false)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromSubagents);
+
 export const ThreadToolkit = Toolkit.make(
   ScheduledTaskRunTool,
   ThreadSearchTool,
@@ -326,6 +371,8 @@ export const ThreadToolkit = Toolkit.make(
   ThreadOrganizeTool,
   ThreadIdentityTool,
   ThreadGroupTool,
+  ThreadWatchTool,
+  ThreadUnwatchTool,
   PendingRequestTool,
   QueueTool,
   SubmitOutputTool,

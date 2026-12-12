@@ -4,6 +4,7 @@ import {
   backgroundWorkHoldsCompletion,
   derivePendingBackgroundWork,
   deriveRunningSubagentCount,
+  isThreadWatchTask,
   monitorHoldsWakeCompletion,
 } from "./orchestrationV2PendingBackgroundWork.ts";
 
@@ -623,5 +624,45 @@ describe("deriveRunningSubagentCount", () => {
         ],
       }),
     ).toBe(1);
+  });
+
+  describe("thread watches", () => {
+    it("surfaces thread and group watches as awaited monitors that survive rewind and do not block wake completion", () => {
+      const tasks = derivePendingBackgroundWork({
+        latestRun: { id: "run-2" as never, ordinal: 2, status: "rolled_back" },
+        providerThreads: [],
+        turnItems: [],
+        threadWatches: [
+          {
+            target: { kind: "thread", threadId: "thread-a" as never, title: "Fix auth" },
+          },
+          {
+            target: { kind: "group", groupId: "sprint-1", groupName: "Sprint 1" },
+          },
+        ],
+      });
+      expect(tasks).toEqual([
+        {
+          taskId: "thread-watch:thread:thread-a",
+          description: "Watching thread Fix auth",
+          kind: "monitor",
+          awaited: true,
+        },
+        {
+          taskId: "thread-watch:group:sprint-1",
+          description: "Watching group Sprint 1",
+          kind: "monitor",
+          awaited: true,
+        },
+      ]);
+      expect(tasks.every(isThreadWatchTask)).toBe(true);
+      expect(backgroundWorkHoldsCompletion(tasks)).toBe(true);
+      expect(
+        monitorHoldsWakeCompletion({
+          latestRunBackgroundWake: true,
+          pendingBackgroundTasks: tasks,
+        }),
+      ).toBe(false);
+    });
   });
 });

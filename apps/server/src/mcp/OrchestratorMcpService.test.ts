@@ -23,6 +23,7 @@ import {
   ProviderThreadId,
   ProviderTurnId,
   RunId,
+  RuntimeRequestId,
   ThreadId,
   type OrchestrationV2ServerCommand,
   type OrchestrationV2StoredEvent,
@@ -4346,6 +4347,15 @@ describe("OrchestratorMcpService thread list", () => {
       pendingBackgroundTasks: [
         { taskId: "sleep-600", kind: "command" as const, awaited: true as const },
       ],
+      group: { id: "sprint-batch", name: "Sprint Batch" },
+      lastError: "Safety filter aborted response",
+      lastErrorClass: "provider_error" as const,
+      lastErrorCode: "safety_filter",
+      pendingRuntimeRequest: {
+        id: RuntimeRequestId.make("req:c-awaiting"),
+        kind: "user_input" as const,
+        createdAt: DateTime.makeUnsafe("2026-01-02T00:30:00Z"),
+      },
     },
   ];
   const shellRequests: Array<ReadonlyArray<ThreadId>> = [];
@@ -4376,6 +4386,28 @@ describe("OrchestratorMcpService thread list", () => {
               threads: shells.filter((thread) => threadIds.includes(thread.id)),
             } as never);
           },
+          getThreadRecords: ((threadId: ThreadId) =>
+            Effect.succeed({
+              messages:
+                threadId === ThreadId.make("thread:c-awaiting-command")
+                  ? [
+                      {
+                        id: MessageId.make("msg:c-latest"),
+                        threadId,
+                        runId: null,
+                        nodeId: null,
+                        role: "assistant" as const,
+                        text: "Stopped after safety filter.",
+                        attachments: [],
+                        streaming: false,
+                        createdBy: "agent" as const,
+                        creationSource: "server" as const,
+                        createdAt: DateTime.makeUnsafe("2026-01-02T01:00:00Z"),
+                        updatedAt: DateTime.makeUnsafe("2026-01-02T01:00:00Z"),
+                      },
+                    ]
+                  : [],
+            })) as ThreadManagementService.ThreadManagementService["Service"]["getThreadRecords"],
         }),
         ServerSettings.layerTest(),
         Layer.mock(ProviderRegistry.ProviderRegistry)({ getProviders: Effect.succeed([]) }),
@@ -4473,6 +4505,41 @@ describe("OrchestratorMcpService thread list", () => {
       );
       assert.deepStrictEqual(shellRequests, [[ThreadId.make("thread:a-snoozed")]]);
     }).pipe(Effect.provide(service)),
+  );
+
+  it.effect(
+    "filters by threadIds and groupId with error, pendingRequest, and optional latestMessage",
+    () =>
+      Effect.gen(function* () {
+        const mcp = yield* OrchestratorMcpService.OrchestratorMcpService;
+        const byGroup = yield* mcp.listThreads(
+          { ...client, threadGroups: true },
+          { groupId: "sprint-batch", includeLatestMessage: true },
+        );
+        assert.equal(byGroup.total, 1);
+        const item = byGroup.threads[0]!;
+        assert.equal(item.threadId, ThreadId.make("thread:c-awaiting-command"));
+        assert.equal(item.lastError, "Safety filter aborted response");
+        assert.equal(item.lastErrorClass, "provider_error");
+        assert.equal(item.lastErrorCode, "safety_filter");
+        assert.equal(item.waitingForInput, true);
+        assert.deepStrictEqual(item.pendingRequest, {
+          requestId: RuntimeRequestId.make("req:c-awaiting"),
+          kind: "user_input",
+        });
+        assert.deepStrictEqual(item.latestMessage, {
+          role: "assistant",
+          text: "Stopped after safety filter.",
+          updatedAt: "2026-01-02T01:00:00.000Z",
+        });
+
+        const byIds = yield* mcp.listThreads(client, {
+          threadIds: [ThreadId.make("thread:c-awaiting-command")],
+          includeLatestMessage: false,
+        });
+        assert.equal(byIds.total, 1);
+        assert.isUndefined(byIds.threads[0]!.latestMessage);
+      }).pipe(Effect.provide(service)),
   );
 });
 

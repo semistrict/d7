@@ -29,6 +29,7 @@ const workEvents: ReadonlySet<OrchestrationV2DomainEvent["type"]> = new Set([
   "run.updated",
   "thread.pull-request-synced",
   "thread.pull-request-link-updated",
+  "thread.watch-updated",
   // Carries a pull request unlink made through `thread.metadata.update`.
   "thread.metadata-updated",
   "thread.archived",

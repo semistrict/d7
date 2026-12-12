@@ -413,6 +413,11 @@ const T3_MCP_TOOLS: Readonly<Record<string, T3McpToolDefinition>> = {
   t3_thread_transfers: tool(["Read", "Reading", "Read", "thread transfers"], "thread-transfers"),
   t3_thread_organize: tool(["Organize", "Organizing", "Organized", "a thread"], "thread-organize"),
   t3_thread_identity: tool(["Set", "Setting", "Set", "persistent agent identity"], "thread-update"),
+  t3_thread_watch: tool(["Watch", "Watching", "Watching", "T3 threads"], "thread-wait"),
+  t3_thread_unwatch: tool(
+    ["Stop watching", "Unwatching", "Stopped watching", "T3 threads"],
+    "thread-wait",
+  ),
   t3_thread_update: tool(["Update", "Updating", "Updated", "T3 thread metadata"], "thread-update"),
   t3_worktree_list: tool(["List", "Listing", "Listed", "workspace branches"], "worktree-list"),
   t3_preview_list: tool(["List", "Listing", "Listed", "preview tabs"], "browser", "browser"),

@@ -1,0 +1,769 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import { assert, it } from "@effect/vitest";
+import {
+  CommandId,
+  EnvironmentId,
+  EventId,
+  MessageId,
+  type ModelSelection,
+  ProjectId,
+  ProviderDriverKind,
+  ProviderInstanceId,
+  ProviderSessionId,
+  ProviderThreadId,
+  RuntimeRequestId,
+  ThreadId,
+  TurnItemId,
+} from "@t3tools/contracts";
+import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import * as Clock from "effect/Clock";
+import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Scope from "effect/Scope";
+import * as TestClock from "effect/testing/TestClock";
+
+import type { McpInvocationScope } from "../mcp/McpInvocationContext.ts";
+import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as ServerSettings from "../serverSettings.ts";
+import { CodexProviderCapabilitiesV2 } from "./Adapters/CodexAdapterV2.ts";
+import * as CommandReceiptStore from "./CommandReceiptStore.ts";
+import * as EventSink from "./EventSink.ts";
+import * as EventStore from "./EventStore.ts";
+import * as Orchestrator from "./Orchestrator.ts";
+import * as ProjectStore from "./ProjectStore.ts";
+import * as ProjectionStore from "./ProjectionStore.ts";
+import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
+import * as RuntimeLayer from "./runtimeLayer.ts";
+import * as ThreadManagementService from "./ThreadManagementService.ts";
+import * as ThreadSettlementService from "./ThreadSettlementService.ts";
+import * as ThreadWatchReactor from "./ThreadWatchReactor.ts";
+import * as ThreadWatchService from "./ThreadWatchService.ts";
+import * as ProjectionReplay from "./testkit/ProjectionReplay.ts";
+import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
+
+const modelSelection = {
+  instanceId: ProviderInstanceId.make("codex"),
+  model: "gpt-5.4",
+} satisfies ModelSelection;
+
+const driver = ProviderDriverKind.make("codex");
+const orchestrationAdapter = {
+  instanceId: modelSelection.instanceId,
+  driver,
+  getCapabilities: () => Effect.succeed(CodexProviderCapabilitiesV2),
+  planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" }),
+  openSession: () => Effect.die("sessions are not used by thread watch tests"),
+} as ProviderAdapter.ProviderAdapterV2["Service"];
+
+const layerDatabase = SqlitePersistence.layerMemory;
+const layerProjectionReplayTest = ProjectionReplay.layer.pipe(
+  Layer.provide(
+    Layer.merge(
+      EventStore.layerFromOrchestrationEventStore.pipe(
+        Layer.provide(RuntimeLayer.layerEventInfrastructure),
+      ),
+      ProjectionStore.layer,
+    ),
+  ),
+  Layer.provide(layerDatabase),
+);
+
+const layerBase = Layer.mergeAll(
+  layerDatabase,
+  ProviderReplayHarness.layerWithRegistry(
+    { name: "thread-watch-reactor" },
+    ProviderAdapterRegistry.layerFromAdapters([orchestrationAdapter]),
+    {
+      databaseLayer: layerDatabase,
+      runEffectWorker: false,
+      threadGroupsEnabled: true,
+      settings: {
+        providerInstances: {
+          [modelSelection.instanceId]: { driver, enabled: true },
+        },
+      },
+    },
+  ),
+  ProjectStore.layer.pipe(Layer.provide(layerDatabase)),
+  ProjectionStore.layer.pipe(Layer.provide(layerDatabase)),
+  layerProjectionReplayTest,
+).pipe(Layer.provide(NodeCrypto.layer));
+
+const layerOrchestration = ThreadManagementService.layer.pipe(
+  Layer.provide(CommandReceiptStore.layer.pipe(Layer.provide(layerDatabase))),
+  Layer.provideMerge(
+    Layer.merge(layerBase, ServerSettings.layerTest({ threadGroupsEnabled: true })),
+  ),
+);
+
+const layerTest = Layer.mergeAll(
+  layerOrchestration,
+  ThreadWatchService.layer.pipe(Layer.provide(layerOrchestration)),
+).pipe(Layer.provideMerge(NodeCrypto.layer));
+
+const envId = EnvironmentId.make("environment:test");
+let counter = 0;
+const nextId = (prefix: string) => `${prefix}:${++counter}`;
+
+const scopeFor = (
+  threadId: ThreadId,
+  options?: { readonly threadGroups?: boolean; readonly subagent?: boolean },
+): McpInvocationScope => ({
+  environmentId: envId,
+  requestNamespace: `session:${threadId}`,
+  thread: {
+    threadId,
+    providerSessionId: `session:${threadId}`,
+    providerInstanceId: modelSelection.instanceId,
+    ...(options?.subagent === true ? { subagent: true } : {}),
+  },
+  client: undefined,
+  capabilities: new Set(["orchestration"]),
+  issuedAt: 0,
+  threadGroups: options?.threadGroups ?? true,
+});
+
+const ensureProject = Effect.gen(function* () {
+  const projects = yield* ProjectStore.ProjectStoreV2;
+  const projectId = ProjectId.make("project:thread-watch");
+  const existing = yield* projects.get(projectId);
+  if (existing !== null) return projectId;
+  const createdAt = DateTime.formatIso(yield* DateTime.now);
+  yield* projects.apply({
+    sequence: 0,
+    eventId: EventId.make(`seed:${projectId}`),
+    aggregateKind: "project",
+    aggregateId: projectId,
+    occurredAt: createdAt,
+    commandId: null,
+    causationEventId: null,
+    correlationId: null,
+    metadata: {},
+    type: "project.created",
+    payload: {
+      projectId,
+      title: "Watch Test Project",
+      workspaceRoot: "/workspace/thread-watch",
+      defaultModelSelection: modelSelection,
+      scripts: [],
+      createdAt,
+      updatedAt: createdAt,
+    },
+  });
+  return projectId;
+});
+
+const createThread = (projectId: ProjectId, id: string, title: string) =>
+  Effect.gen(function* () {
+    yield* TestClock.adjust("1 second");
+    const engine = yield* Orchestrator.OrchestratorV2;
+    const threadId = ThreadId.make(id);
+    yield* engine.dispatch({
+      type: "thread.create",
+      commandId: CommandId.make(nextId(`create:${id}`)),
+      threadId,
+      projectId,
+      title,
+      modelSelection,
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      branch: null,
+      worktreePath: null,
+      createdBy: "user",
+      creationSource: "web",
+    });
+    return threadId;
+  });
+
+const startRunningTurn = (threadId: ThreadId, prompt = "Work on task") =>
+  Effect.gen(function* () {
+    yield* TestClock.adjust("1 second");
+    const engine = yield* Orchestrator.OrchestratorV2;
+    const sink = yield* EventSink.EventSinkV2;
+    const msgId = MessageId.make(nextId(`msg:${threadId}`));
+    yield* engine.dispatch({
+      type: "message.dispatch",
+      commandId: CommandId.make(nextId(`dispatch:${threadId}`)),
+      threadId,
+      messageId: msgId,
+      text: prompt,
+      attachments: [],
+      dispatchMode: { type: "start_immediately" },
+      createdBy: "user",
+      creationSource: "web",
+    });
+    const projection = yield* engine.getThreadProjection(threadId);
+    const run = projection.runs.at(-1)!;
+    const now = yield* DateTime.now;
+    const providerThreadId = ProviderThreadId.make(nextId(`pt:${threadId}`));
+    yield* sink.write({
+      events: [
+        {
+          id: EventId.make(nextId("evt")),
+          type: "run.updated",
+          threadId,
+          runId: run.id,
+          providerInstanceId: modelSelection.instanceId,
+          occurredAt: now,
+          payload: {
+            ...run,
+            status: "running",
+            startedAt: now,
+            providerThreadId,
+          },
+        },
+      ],
+    });
+    return { run, providerThreadId };
+  });
+
+const finishRun = (
+  threadId: ThreadId,
+  status: "completed" | "failed" | "interrupted" | "cancelled",
+  options?: {
+    readonly error?: string;
+    readonly errorCode?: string;
+    readonly assistantText?: string;
+  },
+) =>
+  Effect.gen(function* () {
+    yield* TestClock.adjust("1 second");
+    const engine = yield* Orchestrator.OrchestratorV2;
+    const sink = yield* EventSink.EventSinkV2;
+    const projection = yield* engine.getThreadProjection(threadId);
+    const run = projection.runs.at(-1)!;
+    const now = yield* DateTime.now;
+    const events: Array<Parameters<typeof sink.write>[0]["events"][number]> = [];
+    if (options?.assistantText !== undefined) {
+      const assistantMessageId = MessageId.make(nextId(`assistant-msg:${threadId}`));
+      const itemId = TurnItemId.make(nextId(`item:${threadId}`));
+      events.push({
+        id: EventId.make(nextId("evt")),
+        type: "message.updated",
+        threadId,
+        runId: run.id,
+        providerInstanceId: modelSelection.instanceId,
+        occurredAt: now,
+        payload: {
+          id: assistantMessageId,
+          threadId,
+          runId: run.id,
+          nodeId: run.rootNodeId,
+          role: "assistant",
+          text: options.assistantText,
+          attachments: [],
+          streaming: false,
+          createdBy: "agent",
+          creationSource: "server",
+          createdAt: now,
+          updatedAt: now,
+        },
+      });
+      events.push({
+        id: EventId.make(nextId("evt")),
+        type: "turn-item.updated",
+        threadId,
+        runId: run.id,
+        providerInstanceId: modelSelection.instanceId,
+        occurredAt: now,
+        payload: {
+          id: itemId,
+          threadId,
+          runId: run.id,
+          nodeId: run.rootNodeId,
+          providerThreadId: run.providerThreadId,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal: projection.turnItems.length + 1,
+          type: "assistant_message",
+          messageId: assistantMessageId,
+          status: "completed",
+          title: null,
+          text: options.assistantText,
+          streaming: false,
+          startedAt: now,
+          completedAt: now,
+          updatedAt: now,
+        },
+      });
+    }
+    if (options?.error !== undefined) {
+      const errItemId = TurnItemId.make(nextId(`err:${threadId}`));
+      events.push({
+        id: EventId.make(nextId("evt")),
+        type: "turn-item.updated",
+        threadId,
+        runId: run.id,
+        providerInstanceId: modelSelection.instanceId,
+        occurredAt: now,
+        payload: {
+          id: errItemId,
+          threadId,
+          runId: run.id,
+          nodeId: run.rootNodeId,
+          providerThreadId: run.providerThreadId,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal: projection.turnItems.length + 2,
+          type: "error",
+          status: "failed",
+          title: null,
+          failure: {
+            class: "provider_error",
+            message: options.error,
+            code: options.errorCode ?? null,
+            retryable: false,
+          },
+          startedAt: now,
+          completedAt: now,
+          updatedAt: now,
+        },
+      });
+    }
+    events.push({
+      id: EventId.make(nextId("evt")),
+      type: "run.updated",
+      threadId,
+      runId: run.id,
+      providerInstanceId: modelSelection.instanceId,
+      occurredAt: now,
+      payload: {
+        ...run,
+        status,
+        completedAt: now,
+      },
+    });
+    yield* sink.write({ events });
+  });
+
+const monitorWakesFor = (watcherId: ThreadId) =>
+  Effect.gen(function* () {
+    const engine = yield* Orchestrator.OrchestratorV2;
+    const projection = yield* engine.getThreadProjection(watcherId);
+    return projection.messages.filter((message) => message.notification?.source.kind === "monitor");
+  });
+
+it.layer(layerTest)("ThreadWatchReactor and ThreadWatchService", (it) => {
+  it.effect(
+    "wakes on run failure with error code/summary and surfaces active watch in pendingBackgroundTasks",
+    () =>
+      Effect.gen(function* () {
+        const projectId = yield* ensureProject;
+        const watches = yield* ThreadWatchService.ThreadWatchService;
+        const projections = yield* ProjectionStore.ProjectionStoreV2;
+
+        const watcher = yield* createThread(projectId, "tw-watcher-fail", "Coordinator");
+        const worker = yield* createThread(projectId, "tw-worker-fail", "Fix auth");
+        yield* startRunningTurn(worker, "Fix auth bug");
+
+        const started = yield* watches.watch(scopeFor(watcher), { threadId: worker });
+        assert.equal(started.watchingCount, 1);
+        assert.equal(started.targets.length, 1);
+        assert.equal(started.targets[0]!.status, "running");
+
+        // Active watch appears in pendingBackgroundTasks and blocks auto-settlement.
+        const shell = yield* projections.getThreadShell(watcher);
+        assert.isNotNull(shell);
+        assert.isTrue(
+          (shell!.pendingBackgroundTasks ?? []).some(
+            (task) => task.taskId === `thread-watch:thread:${worker}` && task.kind === "monitor",
+          ),
+        );
+        const candidates = yield* projections.getSettlementCandidates(watcher);
+        const nowMs = yield* Clock.currentTimeMillis;
+        assert.isFalse(
+          candidates.some((candidate) =>
+            ThreadSettlementService.isAutoSettlementCandidate(candidate, nowMs),
+          ),
+        );
+
+        // Build reactor and run sweep after worker fails.
+        const reactor = yield* ThreadWatchReactor.ThreadWatchReactor.pipe(
+          Effect.provide(ThreadWatchReactor.layer),
+        );
+        yield* finishRun(worker, "failed", {
+          error: "Content blocked by safety filter",
+          errorCode: "safety_filter",
+          assistantText: "Halfway through auth refactor",
+        });
+        yield* reactor.evaluateWatcher(watcher);
+
+        const wakes = yield* monitorWakesFor(watcher);
+        assert.equal(wakes.length, 1);
+        assert.equal(wakes[0]!.notification?.outcome, "failed");
+        assert.include(wakes[0]!.text, "Fix auth");
+        assert.include(wakes[0]!.text, "[safety_filter]");
+        assert.include(wakes[0]!.text, "Content blocked by safety filter");
+        assert.include(wakes[0]!.text, "Halfway through auth refactor");
+
+        // Re-evaluating with no new changes does not send a duplicate wake.
+        yield* reactor.evaluateWatcher(watcher);
+        assert.equal((yield* monitorWakesFor(watcher)).length, 1);
+
+        // Unwatching removes it from pendingBackgroundTasks.
+        const unwatched = yield* watches.unwatch(scopeFor(watcher), { threadId: worker });
+        assert.equal(unwatched.removedCount, 1);
+        assert.equal(unwatched.remainingCount, 0);
+        const shellAfter = yield* projections.getThreadShell(watcher);
+        assert.deepEqual(shellAfter?.pendingBackgroundTasks ?? [], []);
+      }),
+  );
+
+  it.effect("wakes on completion, pending runtime request, PR link, and stall timeout", () =>
+    Effect.gen(function* () {
+      const projectId = yield* ensureProject;
+      const watches = yield* ThreadWatchService.ThreadWatchService;
+      const engine = yield* Orchestrator.OrchestratorV2;
+      const sink = yield* EventSink.EventSinkV2;
+
+      const watcher = yield* createThread(projectId, "tw-watcher-events", "Supervisor");
+      const worker = yield* createThread(projectId, "tw-worker-events", "Implement feature");
+      const { run } = yield* startRunningTurn(worker, "Build feature");
+
+      yield* watches.watch(scopeFor(watcher), {
+        threadId: worker,
+        stallAfterMinutes: 5,
+      });
+
+      const reactor = yield* ThreadWatchReactor.ThreadWatchReactor.pipe(
+        Effect.provide(ThreadWatchReactor.layer),
+      );
+
+      // 1. Pending runtime request wakes watcher.
+      const now = yield* DateTime.now;
+      const requestId = RuntimeRequestId.make(nextId("req"));
+      const sessionId = ProviderSessionId.make(nextId("ps"));
+      yield* sink.write({
+        events: [
+          {
+            id: EventId.make(nextId("evt")),
+            type: "runtime-request.updated",
+            threadId: worker,
+            runId: run.id,
+            providerInstanceId: modelSelection.instanceId,
+            occurredAt: now,
+            payload: {
+              id: requestId,
+              nodeId: run.rootNodeId!,
+              providerTurnId: null,
+              nativeRequestRef: null,
+              kind: "user_input",
+              status: "pending",
+              responseCapability: { type: "live", providerSessionId: sessionId },
+              createdAt: now,
+              resolvedAt: null,
+            },
+          },
+        ],
+      });
+      yield* reactor.evaluateWatcher(watcher);
+      let wakes = yield* monitorWakesFor(watcher);
+      assert.equal(wakes.length, 1);
+      assert.include(wakes[0]!.text, "Blocked on question");
+      assert.include(wakes[0]!.text, requestId);
+
+      // Resolve request so stall detection can activate.
+      yield* sink.write({
+        events: [
+          {
+            id: EventId.make(nextId("evt")),
+            type: "runtime-request.updated",
+            threadId: worker,
+            runId: run.id,
+            providerInstanceId: modelSelection.instanceId,
+            occurredAt: now,
+            payload: {
+              id: requestId,
+              nodeId: run.rootNodeId!,
+              providerTurnId: null,
+              nativeRequestRef: null,
+              kind: "user_input",
+              status: "resolved",
+              responseCapability: { type: "live", providerSessionId: sessionId },
+              createdAt: now,
+              resolvedAt: now,
+            },
+          },
+        ],
+      });
+      yield* reactor.evaluateWatcher(watcher);
+      assert.equal((yield* monitorWakesFor(watcher)).length, 1);
+
+      // 2. Stall threshold fires after 6 minutes of inactivity.
+      yield* TestClock.adjust("6 minutes");
+      yield* reactor.sweep;
+      wakes = yield* monitorWakesFor(watcher);
+      assert.equal(wakes.length, 2);
+      assert.include(wakes[1]!.text, "No updates for");
+
+      // 3. Linking a PR wakes watcher.
+      yield* TestClock.adjust("1 second");
+      yield* engine.dispatch({
+        type: "thread.pull-request.link",
+        commandId: CommandId.make(nextId("link-pr")),
+        threadId: worker,
+        host: "github.com",
+        repository: "semistrict/d7",
+        number: 123,
+        url: "https://github.com/semistrict/d7/pull/123",
+        source: "agent",
+      });
+      yield* reactor.evaluateWatcher(watcher);
+      wakes = yield* monitorWakesFor(watcher);
+      assert.equal(wakes.length, 3);
+      assert.include(wakes[2]!.text, "#123");
+
+      // 4. Clean completion wakes watcher.
+      yield* TestClock.adjust("1 second");
+      yield* finishRun(worker, "completed", { assistantText: "Feature shipped and tests pass." });
+      yield* reactor.evaluateWatcher(watcher);
+      wakes = yield* monitorWakesFor(watcher);
+      assert.equal(wakes.length, 4);
+      assert.equal(wakes[3]!.notification?.outcome, "completed");
+      assert.include(wakes[3]!.text, "Run completed");
+      assert.include(wakes[3]!.text, "Feature shipped and tests pass.");
+    }),
+  );
+
+  it.effect(
+    "watches a thread group (excluding self), coalesces rapid multi-thread events, and survives reactor restart",
+    () =>
+      Effect.gen(function* () {
+        const projectId = yield* ensureProject;
+        const watches = yield* ThreadWatchService.ThreadWatchService;
+        const engine = yield* Orchestrator.OrchestratorV2;
+
+        const group = { id: "group-parallel-6", name: "Parallel Sprint" };
+        const coordinator = yield* createThread(projectId, "tw-coord-group", "Coordinator");
+        const workerA = yield* createThread(projectId, "tw-group-a", "Worker A");
+        const workerB = yield* createThread(projectId, "tw-group-b", "Worker B");
+
+        for (const threadId of [coordinator, workerA, workerB]) {
+          yield* engine.dispatch({
+            type: "thread.group.set",
+            commandId: CommandId.make(nextId("set-group")),
+            threadId,
+            group,
+          });
+        }
+        yield* startRunningTurn(workerA, "Task A");
+        yield* startRunningTurn(workerB, "Task B");
+
+        // Coordinator watches its own group — self is excluded automatically.
+        const res = yield* watches.watch(scopeFor(coordinator), { groupId: group.id });
+        assert.equal(res.watchingCount, 1);
+        assert.deepEqual(
+          res.targets.map((t) => t.threadId).toSorted(),
+          [workerA, workerB].toSorted(),
+        );
+
+        // Start reactor with debounce and emit two rapid transitions; they coalesce into ONE wake.
+        const scope = yield* Scope.make();
+        const reactor = yield* ThreadWatchReactor.ThreadWatchReactor.pipe(
+          Effect.provide(ThreadWatchReactor.layer),
+          Effect.provideService(ThreadWatchReactor.ThreadWatchDebounceMs, 1_500),
+        );
+        yield* reactor.start().pipe(Scope.provide(scope));
+
+        yield* finishRun(workerA, "completed", { assistantText: "Done A" });
+        yield* finishRun(workerB, "failed", { error: "OOM", errorCode: "oom" });
+
+        // Advance test clock past the 1500ms coalesce window.
+        yield* TestClock.adjust("2 seconds");
+        yield* Effect.yieldNow;
+        yield* Scope.close(scope, { _tag: "Success", value: undefined } as never);
+
+        // Even if async fiber hadn't flushed yet, one explicit sweep verifies exact coalescing.
+        yield* reactor.sweep;
+        const wakes = yield* monitorWakesFor(coordinator);
+        assert.equal(wakes.length, 1);
+        assert.equal(wakes[0]!.notification?.outcome, "failed");
+        assert.include(wakes[0]!.text, "Worker B");
+        assert.include(wakes[0]!.text, "Worker A");
+        // Failure appears before completion.
+        assert.isBelow(wakes[0]!.text.indexOf("Worker B"), wakes[0]!.text.indexOf("Worker A"));
+
+        // Simulate server restart: a fresh reactor instance reads persisted watches from SQLite,
+        // does NOT re-wake for already-reported runs, and DOES catch a new transition.
+        const restarted = yield* ThreadWatchReactor.ThreadWatchReactor.pipe(
+          Effect.provide(ThreadWatchReactor.layer),
+        );
+        yield* restarted.sweep;
+        assert.equal((yield* monitorWakesFor(coordinator)).length, 1);
+
+        // Worker B starts a new run and completes while reactor is offline, then restarted sweep catches it.
+        yield* startRunningTurn(workerB, "Retry B");
+        yield* finishRun(workerB, "completed", { assistantText: "Recovered B" });
+        yield* restarted.sweep;
+        const wakesAfterRestart = yield* monitorWakesFor(coordinator);
+        assert.equal(wakesAfterRestart.length, 2);
+        assert.include(wakesAfterRestart[1]!.text, "Recovered B");
+
+        // Unwatch by groupId clears the group watch.
+        const unwatched = yield* watches.unwatch(scopeFor(coordinator), { groupId: group.id });
+        assert.equal(unwatched.removedCount, 1);
+        assert.equal(unwatched.remainingCount, 0);
+      }),
+  );
+
+  it.effect(
+    "enforces self-watch, subagent, missing/archived target guards, and cleans up on archive/stop",
+    () =>
+      Effect.gen(function* () {
+        const projectId = yield* ensureProject;
+        const watches = yield* ThreadWatchService.ThreadWatchService;
+        const engine = yield* Orchestrator.OrchestratorV2;
+
+        const watcher = yield* createThread(projectId, "tw-guards-watcher", "Watcher");
+        const target = yield* createThread(projectId, "tw-guards-target", "Target");
+
+        // Self-watch rejected.
+        const selfErr = yield* watches
+          .watch(scopeFor(watcher), { threadId: watcher })
+          .pipe(Effect.flip);
+        assert.equal(selfErr.code, "invalid_request");
+        assert.include(selfErr.message, "watch itself");
+
+        // Missing target rejected.
+        const missingErr = yield* watches
+          .watch(scopeFor(watcher), { threadId: ThreadId.make("thread:does-not-exist") })
+          .pipe(Effect.flip);
+        assert.equal(missingErr.code, "thread_not_found");
+
+        // Archived target rejected.
+        const archived = yield* createThread(projectId, "tw-guards-archived", "Archived");
+        yield* engine.dispatch({
+          type: "thread.archive",
+          commandId: CommandId.make(nextId("archive")),
+          threadId: archived,
+        });
+        const archivedErr = yield* watches
+          .watch(scopeFor(watcher), { threadId: archived })
+          .pipe(Effect.flip);
+        assert.equal(archivedErr.code, "invalid_request");
+        assert.include(archivedErr.message, "archived");
+
+        // Watch target, then archive target -> reactor cleans up watch and notifies watcher.
+        yield* watches.watch(scopeFor(watcher), { threadId: target });
+        yield* engine.dispatch({
+          type: "thread.archive",
+          commandId: CommandId.make(nextId("archive-target")),
+          threadId: target,
+        });
+        const reactor = yield* ThreadWatchReactor.ThreadWatchReactor.pipe(
+          Effect.provide(ThreadWatchReactor.layer),
+        );
+        yield* reactor.evaluateWatcher(watcher);
+        const wakes = yield* monitorWakesFor(watcher);
+        assert.equal(wakes.length, 1);
+        assert.include(wakes[0]!.text, "archived");
+        const watcherRecord = yield* engine.getThreadRecords(watcher, []);
+        assert.deepEqual(watcherRecord.thread.threadWatches ?? [], []);
+
+        // Archiving the watching thread clears its watches atomically.
+        const target2 = yield* createThread(projectId, "tw-guards-target2", "Target 2");
+        yield* watches.watch(scopeFor(watcher), { threadId: target2 });
+        yield* engine.dispatch({
+          type: "thread.archive",
+          commandId: CommandId.make(nextId("archive-watcher")),
+          threadId: watcher,
+        });
+        const archivedWatcher = yield* engine.getThreadRecords(watcher, []);
+        assert.deepEqual(archivedWatcher.thread.threadWatches ?? [], []);
+
+        // thread.stop and thread.settle clear watches, and unwatch(all: true) clears multiple.
+        const watcher2 = yield* createThread(projectId, "tw-guards-watcher2", "Watcher 2");
+        const target3 = yield* createThread(projectId, "tw-guards-target3", "Target 3");
+        yield* watches.watch(scopeFor(watcher2), { threadIds: [target2, target3] });
+        const unwatchedAll = yield* watches.unwatch(scopeFor(watcher2), { all: true });
+        assert.equal(unwatchedAll.removedCount, 2);
+        assert.equal(unwatchedAll.remainingCount, 0);
+
+        yield* watches.watch(scopeFor(watcher2), { threadId: target2 });
+        yield* engine.dispatch({
+          type: "thread.stop",
+          commandId: CommandId.make(nextId("stop-watcher2")),
+          threadId: watcher2,
+        });
+        assert.deepEqual(
+          (yield* engine.getThreadRecords(watcher2, [])).thread.threadWatches ?? [],
+          [],
+        );
+
+        yield* watches.watch(scopeFor(watcher2), { threadId: target3 });
+        yield* engine.dispatch({
+          type: "thread.settle",
+          commandId: CommandId.make(nextId("settle-watcher2")),
+          threadId: watcher2,
+        });
+        assert.deepEqual(
+          (yield* engine.getThreadRecords(watcher2, [])).thread.threadWatches ?? [],
+          [],
+        );
+
+        // Group watch is refused when threadGroups labs flag is off.
+        const groupOffErr = yield* watches
+          .watch(scopeFor(watcher2, { threadGroups: false }), { groupId: "group-off" })
+          .pipe(Effect.flip);
+        assert.equal(groupOffErr.code, "invalid_request");
+        assert.include(groupOffErr.message, "Thread groups is off");
+
+        // Subagent callers cannot watch other threads.
+        const subagentScopeErr = yield* watches
+          .watch(scopeFor(watcher2, { subagent: true }), { threadId: target2 })
+          .pipe(Effect.flip);
+        assert.equal(subagentScopeErr.code, "invalid_request");
+        assert.include(subagentScopeErr.message, "subagent");
+
+        const subagent = ThreadId.make("tw-guards-subagent");
+        const now = yield* DateTime.now;
+        const sink = yield* EventSink.EventSinkV2;
+        yield* sink.write({
+          events: [
+            {
+              id: EventId.make(nextId("evt-subagent")),
+              type: "thread.created",
+              threadId: subagent,
+              providerInstanceId: modelSelection.instanceId,
+              occurredAt: now,
+              payload: {
+                id: subagent,
+                projectId,
+                title: "Subagent",
+                providerInstanceId: modelSelection.instanceId,
+                modelSelection,
+                runtimeMode: "full-access",
+                interactionMode: "default",
+                branch: null,
+                worktreePath: null,
+                activeProviderThreadId: null,
+                forkedFrom: null,
+                lineage: {
+                  rootThreadId: watcher2,
+                  parentThreadId: watcher2,
+                  relationshipToParent: "subagent",
+                },
+                createdBy: "agent",
+                creationSource: "mcp",
+                createdAt: now,
+                updatedAt: now,
+                archivedAt: null,
+                deletedAt: null,
+                settledOverride: null,
+                settledAt: null,
+                lastVisitedAt: null,
+              },
+            },
+          ],
+        });
+        const subagentErr = yield* watches
+          .watch(scopeFor(subagent), { threadId: target2 })
+          .pipe(Effect.flip);
+        assert.equal(subagentErr.code, "invalid_request");
+        assert.include(subagentErr.message, "subagent");
+      }),
+  );
+});

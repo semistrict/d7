@@ -31,6 +31,7 @@ import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
 import type * as ThreadManagement from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as ThreadMessageIntake from "../../../orchestration-v2/ThreadMessageIntake.ts";
 import * as ThreadSearch from "../../../orchestration-v2/ThreadSearch.ts";
+import * as ThreadWatchService from "../../../orchestration-v2/ThreadWatchService.ts";
 import * as ScheduledTasks from "../../../scheduledTasks/ScheduledTaskService.ts";
 import * as DistributedSandboxBridge from "../../../cloud/DistributedSandboxBridge.ts";
 import { queuedRunsInDeliveryOrder } from "../../../orchestration-v2/QueuedRunOrder.ts";
@@ -772,5 +773,23 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
         .pipe(Effect.mapError(dispatchFailure));
       return { sequence: result.sequence };
     }),
+  ),
+  t3_thread_watch: McpToolAccess.writesThreads(
+    (input) => [input.watcherThreadId],
+    (input) =>
+      Effect.gen(function* () {
+        const scope = yield* McpInvocationContext.McpInvocationContext;
+        const service = yield* ThreadWatchService.ThreadWatchService;
+        return yield* service.watch(scope, input);
+      }),
+  ),
+  t3_thread_unwatch: McpToolAccess.writesThreads(
+    (input) => [input.watcherThreadId],
+    (input) =>
+      Effect.gen(function* () {
+        const scope = yield* McpInvocationContext.McpInvocationContext;
+        const service = yield* ThreadWatchService.ThreadWatchService;
+        return yield* service.unwatch(scope, input);
+      }),
   ),
 });

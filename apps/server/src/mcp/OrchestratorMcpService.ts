@@ -122,6 +122,7 @@ import {
 } from "../orchestration-v2/RestartBackgroundNote.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import { placeholderThreadTitle } from "../orchestration-v2/placeholderThreadTitle.ts";
+import { truncateSnippet } from "../orchestration-v2/threadWatch.ts";
 import { firstLineTitle } from "./firstLineTitle.ts";
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
@@ -1102,11 +1103,28 @@ const LIVE_LISTED_THREAD_STATUSES: ReadonlySet<OrchestratorMcpThreadListItem["st
   "waiting",
 ]);
 
+type ListedLatestMessage = NonNullable<OrchestratorMcpThreadListItem["latestMessage"]>;
+
 function listItemFromShell(
   scope: McpInvocationScope,
   shell: OrchestrationV2ThreadShell,
   nowMs: number,
+  options?: {
+    readonly includeLatestMessage?: boolean;
+    readonly latestMessage?: ListedLatestMessage;
+  },
 ): OrchestratorMcpThreadListItem {
+  const latestMessage =
+    options?.includeLatestMessage !== true
+      ? undefined
+      : (options.latestMessage ??
+        (shell.latestVisibleMessage !== null && shell.latestVisibleMessage.text.trim().length > 0
+          ? {
+              role: shell.latestVisibleMessage.role,
+              text: truncateSnippet(shell.latestVisibleMessage.text, 300),
+              updatedAt: DateTime.formatIso(shell.latestVisibleMessage.updatedAt),
+            }
+          : undefined));
   return {
     threadId: shell.id,
     projectId: shell.projectId,
@@ -1129,6 +1147,24 @@ function listItemFromShell(
     ...(scope.threadGroups === true && shell.group ? { group: shell.group } : {}),
     ...threadBackgroundWork(shell),
     waitingForInput: shell.pendingRuntimeRequest !== null,
+    ...(shell.pendingRuntimeRequest === null
+      ? {}
+      : {
+          pendingRequest: {
+            requestId: shell.pendingRuntimeRequest.id,
+            kind: shell.pendingRuntimeRequest.kind,
+            ...(shell.pendingRuntimeRequest.blocking === undefined
+              ? {}
+              : { blocking: shell.pendingRuntimeRequest.blocking }),
+            ...(shell.pendingRuntimeRequest.userOnly === undefined
+              ? {}
+              : { userOnly: shell.pendingRuntimeRequest.userOnly }),
+          },
+        }),
+    ...(shell.lastError ? { lastError: truncateSnippet(shell.lastError, 500) } : {}),
+    ...(shell.lastErrorClass ? { lastErrorClass: shell.lastErrorClass } : {}),
+    ...(shell.lastErrorCode ? { lastErrorCode: shell.lastErrorCode } : {}),
+    ...(latestMessage === undefined ? {} : { latestMessage }),
     parentThreadId: shell.lineage.parentThreadId,
     relationshipToParent: shell.lineage.relationshipToParent,
     ...orchestratorMcpThreadReadOnly(shell),
@@ -3920,8 +3956,19 @@ const make = Effect.gen(function* () {
       },
     ),
     listThreads: Effect.fn("OrchestratorMcpService.listThreads")(function* (scope, input) {
+      if (input.groupId !== undefined && scope.threadGroups !== true) {
+        return yield* failure(
+          "invalid_request",
+          "Thread groups is off on this machine. Turn it on in its Settings → Labs.",
+        );
+      }
       const { parent } = yield* loadCaller(scope, []);
-      const projectId = input.allProjects
+      const crossProjectFilter =
+        input.allProjects === true ||
+        (input.projectId === undefined &&
+          (input.groupId !== undefined ||
+            (input.threadIds !== undefined && input.threadIds.length > 0)));
+      const projectId = crossProjectFilter
         ? null
         : yield* resolveProjectTarget(
             parent,
@@ -3933,9 +3980,49 @@ const make = Effect.gen(function* () {
         input.statuses === undefined || input.statuses.length === 0
           ? null
           : new Set(input.statuses);
+      const requestedIds =
+        input.threadIds === undefined || input.threadIds.length === 0
+          ? null
+          : new Set(input.threadIds);
       const titleContains = input.titleContains?.toLocaleLowerCase();
       const cursor = input.cursor ?? 0;
       const limit = input.limit ?? DEFAULT_THREAD_LIST_LIMIT;
+      const includeLatestMessage = input.includeLatestMessage === true;
+      const toListedItems = (page: ReadonlyArray<OrchestrationV2ThreadShell>) =>
+        !includeLatestMessage
+          ? Effect.succeed(page.map((shell) => listItemFromShell(scope, shell, nowMs)))
+          : Effect.forEach(
+              page,
+              (shell) =>
+                (shell.latestVisibleMessage !== null &&
+                shell.latestVisibleMessage.text.trim().length > 0
+                  ? Effect.succeed<ListedLatestMessage | undefined>(undefined)
+                  : threadManagement
+                      .getThreadRecords(shell.id, ["messages"], { recentMessageLimit: 1 })
+                      .pipe(
+                        Effect.map(({ messages }): ListedLatestMessage | undefined => {
+                          const latest = messages.at(-1);
+                          if (latest === undefined || latest.text.trim().length === 0) {
+                            return undefined;
+                          }
+                          return {
+                            role: latest.role,
+                            text: truncateSnippet(latest.text, 300),
+                            updatedAt: DateTime.formatIso(latest.updatedAt),
+                          };
+                        }),
+                        Effect.orElseSucceed(() => undefined),
+                      )
+                ).pipe(
+                  Effect.map((latestMessage) =>
+                    listItemFromShell(scope, shell, nowMs, {
+                      includeLatestMessage: true,
+                      ...(latestMessage === undefined ? {} : { latestMessage }),
+                    }),
+                  ),
+                ),
+              { concurrency: 4 },
+            );
 
       if (DistributedSandboxBridge.isDistributedSandboxMode()) {
         const [hubShells, localSnapshot] = yield* Effect.all([
@@ -3957,6 +4044,8 @@ const make = Effect.gen(function* () {
         }
         const includeSubagents = input.includeSubagents !== false;
         const filtered = [...merged.values()]
+          .filter((shell) => requestedIds === null || requestedIds.has(shell.id))
+          .filter((shell) => input.groupId === undefined || shell.group?.id === input.groupId)
           .filter(
             (shell) =>
               includeSubagents ||
@@ -3985,17 +4074,59 @@ const make = Effect.gen(function* () {
         return {
           projectId,
           currentThreadId: parent?.thread.id ?? null,
-          threads: page.map((shell) => listItemFromShell(scope, shell, nowMs)),
+          threads: yield* toListedItems(page),
           nextCursor,
           total,
         } satisfies OrchestratorMcpThreadListResult;
       }
 
-      if (!input.allProjects && input.projectId !== undefined) {
+      if (!crossProjectFilter && input.projectId !== undefined) {
         yield* requireProject(input.projectId);
       }
       const listFailure = (error: unknown) =>
         failure("orchestration_error", `Unable to list threads: ${errorMessage(error)}`);
+      if (requestedIds !== null) {
+        const snapshot = yield* threadManagement
+          .getShellSnapshot({ location: "active", threadIds: [...requestedIds] })
+          .pipe(Effect.mapError(listFailure));
+        const includeSubagents = input.includeSubagents !== false;
+        const filtered = snapshot.threads
+          .filter((shell) => projectId === null || shell.projectId === projectId)
+          .filter((shell) => input.groupId === undefined || shell.group?.id === input.groupId)
+          .filter(
+            (shell) =>
+              includeSubagents ||
+              (shell.lineage.relationshipToParent !== "subagent" && shell.delegatedFrom == null),
+          )
+          .filter(
+            (shell) =>
+              input.settled === undefined || threadSettlement(shell).settled === input.settled,
+          )
+          .filter(
+            (shell) =>
+              titleContains === undefined ||
+              shell.title.normalize("NFC").toLocaleLowerCase().includes(titleContains),
+          )
+          .filter((shell) => statuses === null || statuses.has(threadStatus(shell)))
+          .filter(
+            (shell) => input.snoozed === undefined || isSnoozed(shell, nowMs) === input.snoozed,
+          )
+          .toSorted(
+            (left, right) =>
+              DateTime.toEpochMillis(right.updatedAt) - DateTime.toEpochMillis(left.updatedAt) ||
+              right.id.localeCompare(left.id),
+          );
+        const total = filtered.length;
+        const page = filtered.slice(cursor, cursor + limit);
+        const nextCursor = cursor + limit < total ? cursor + limit : null;
+        return {
+          projectId,
+          currentThreadId: parent?.thread.id ?? null,
+          threads: yield* toListedItems(page),
+          nextCursor,
+          total,
+        } satisfies OrchestratorMcpThreadListResult;
+      }
       const projectThreads = yield* threadManagement
         .listProjectThreads({
           projectId: projectId ?? undefined,
@@ -4016,6 +4147,7 @@ const make = Effect.gen(function* () {
             )
           : null;
       const candidates = projectThreads
+        .filter((thread) => input.groupId === undefined || thread.group?.id === input.groupId)
         .filter((thread) => mayBeLiveIds === null || mayBeLiveIds.has(thread.id))
         .filter(
           (thread) =>
@@ -4064,7 +4196,7 @@ const make = Effect.gen(function* () {
       return {
         projectId,
         currentThreadId: parent?.thread.id ?? null,
-        threads: page.map((shell) => listItemFromShell(scope, shell, nowMs)),
+        threads: yield* toListedItems(page),
         nextCursor,
         total,
       } satisfies OrchestratorMcpThreadListResult;

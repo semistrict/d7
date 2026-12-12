@@ -253,6 +253,19 @@ export type ProjectionThreadPullRequests = Pick<
   "id" | "projectId" | "lineage" | "settledOverride" | "settledAt" | "pullRequests" | "handoff"
 >;
 
+export type ProjectionThreadWatches = Pick<
+  OrchestrationV2AppThread,
+  | "id"
+  | "projectId"
+  | "creationSource"
+  | "lineage"
+  | "settledOverride"
+  | "settledAt"
+  | "archivedAt"
+  | "handoff"
+  | "threadWatches"
+>;
+
 export type ProjectionSettlementCandidate = Pick<
   OrchestrationV2ThreadShell,
   | "id"
@@ -687,6 +700,7 @@ export type ActiveThreadListEntry = Pick<
   | "title"
   | "lineage"
   | "delegatedFrom"
+  | "group"
   | "settledOverride"
   | "settledAt"
   | "snoozedUntil"
@@ -870,6 +884,10 @@ export interface ProjectionStoreV2Shape {
     threadId?: ThreadId,
     options?: { readonly includeArchived?: boolean },
   ) => Effect.Effect<ReadonlyArray<ProjectionThreadPullRequests>, ProjectionStoreV2Error>;
+  readonly getThreadsWithThreadWatches: (
+    threadId?: ThreadId,
+    options?: { readonly includeArchived?: boolean },
+  ) => Effect.Effect<ReadonlyArray<ProjectionThreadWatches>, ProjectionStoreV2Error>;
   /** Titles of the given threads that exist, archived ones included. */
   readonly getThreadLinkMetadata: (
     threadIds: ReadonlyArray<ThreadId>,
@@ -1323,6 +1341,7 @@ export function applyToProjection(
     case "thread.tags-updated":
     case "thread.tool-overrides-updated":
     case "thread.pull-request-synced":
+    case "thread.watch-updated":
     case "thread.issue-synced":
       return {
         ...base,
@@ -2241,6 +2260,7 @@ export function threadShellFromProjection(
     activeProviderThreadId: projection.thread.activeProviderThreadId,
     runs,
     pullRequests: projection.thread.pullRequests,
+    threadWatches: projection.thread.threadWatches,
   });
   const runningSubagentCount = deriveRunningSubagentCount({
     latestRun,
@@ -2970,6 +2990,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             case "thread.marked-unread":
             case "thread.metadata-updated":
             case "thread.pull-request-synced":
+            case "thread.watch-updated":
             case "thread.issue-synced":
             case "thread.runtime-mode-updated":
             case "thread.interaction-mode-updated":
@@ -3901,6 +3922,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             event.type !== "thread.marked-unread" &&
             event.type !== "thread.metadata-updated" &&
             event.type !== "thread.pull-request-synced" &&
+            event.type !== "thread.watch-updated" &&
             event.type !== "thread.issue-synced" &&
             event.type !== "thread.pull-request-link-updated" &&
             event.type !== "thread.runtime-mode-updated" &&
@@ -11381,6 +11403,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                     activeProviderThreadId: thread.activeProviderThreadId,
                     hasActiveRun: false,
                     pullRequests: thread.pullRequests,
+                    threadWatches: thread.threadWatches,
                   }),
                 } satisfies ProjectionSettlementCandidate;
               }),
@@ -11565,6 +11588,37 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         Effect.mapError((cause) => new ProjectionStoreSetupError({ cause })),
       );
 
+    const getThreadsWithThreadWatches: ProjectionStoreV2Shape["getThreadsWithThreadWatches"] =
+      Effect.fn("ProjectionStore.getThreadsWithThreadWatches")(
+        function* (threadId, options) {
+          // Keep the WHERE identical to migration 137 so sweeps walk that partial index.
+          const rows = yield* sql<PayloadRow & { readonly thread_id: string }>`
+            SELECT thread_id, payload_json
+            FROM orchestration_v2_projection_threads
+            WHERE deleted_at IS NULL${threadId === undefined ? sql`` : sql` AND thread_id = ${threadId}`}
+              ${options?.includeArchived === true ? sql`` : sql`AND archived_at IS NULL`}
+              AND (CASE WHEN json_valid(payload_json) THEN json_type(payload_json, '$.threadWatches[0]') END) IS NOT NULL
+            ORDER BY updated_at ASC, thread_id ASC
+          `;
+          return yield* Effect.forEach(rows, (row) =>
+            decodeThreadPayload(row.payload_json).pipe(
+              Effect.map((thread): ProjectionThreadWatches => ({
+                id: thread.id,
+                projectId: thread.projectId,
+                creationSource: thread.creationSource,
+                lineage: thread.lineage,
+                settledOverride: thread.settledOverride,
+                settledAt: thread.settledAt,
+                archivedAt: thread.archivedAt,
+                ...(thread.handoff === undefined ? {} : { handoff: thread.handoff }),
+                threadWatches: thread.threadWatches ?? [],
+              })),
+            ),
+          );
+        },
+        Effect.mapError((cause) => new ProjectionStoreSetupError({ cause })),
+      );
+
     const getThreadWorktreePaths: ProjectionStoreV2Shape["getThreadWorktreePaths"] = (options) =>
       sql<{ readonly thread_id: string; readonly worktree_path: string }>`
         SELECT thread_id, json_extract(payload_json, '$.worktreePath') AS worktree_path
@@ -11719,6 +11773,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             activeProviderThreadId: thread.activeProviderThreadId,
             hasActiveRun: row.active_run_id !== null,
             pullRequests: thread.pullRequests,
+            threadWatches: thread.threadWatches,
           }),
         ];
         const runningSubagentCount = deriveRunningSubagentCount({
@@ -12029,6 +12084,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           WHERE json_type(link.value, '$.watch') IS NOT NULL
         )
         ELSE 0 END
+      OR ${indexedField("$.threadWatches[0]", "json_type")} IS NOT NULL
     `;
 
     const getAgentAwarenessSnapshot = Effect.fn("ProjectionStore.getAgentAwarenessSnapshot")(
@@ -12314,6 +12370,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         readonly delegated_from_environment_id: string | null;
         readonly delegated_from_thread_id: string | null;
         readonly delegated_from_title: string | null;
+        readonly group_id: string | null;
+        readonly group_name: string | null;
         readonly settled_override: string | null;
         readonly settled_at: string | null;
         readonly snoozed_until: string | null;
@@ -12331,6 +12389,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           json_extract(t.payload_json, '$.delegatedFrom.environmentId') AS delegated_from_environment_id,
           json_extract(t.payload_json, '$.delegatedFrom.threadId') AS delegated_from_thread_id,
           json_extract(t.payload_json, '$.delegatedFrom.title') AS delegated_from_title,
+          json_extract(t.payload_json, '$.group.id') AS group_id,
+          json_extract(t.payload_json, '$.group.name') AS group_name,
           json_extract(t.payload_json, '$.settledOverride') AS settled_override,
           json_extract(t.payload_json, '$.settledAt') AS settled_at,
           json_extract(t.payload_json, '$.snoozedUntil') AS snoozed_until
@@ -12355,6 +12415,9 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 title: row.delegated_from_title ?? "",
               },
             }),
+        ...(row.group_id === null || row.group_name === null
+          ? {}
+          : { group: { id: row.group_id, name: row.group_name } }),
         settledOverride:
           row.settled_override === "settled" || row.settled_override === "active"
             ? row.settled_override
@@ -12567,6 +12630,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       findThread: readOnReader(findThread),
       getSettlementCandidates: readOnReader(getSettlementCandidates),
       getThreadsWithPullRequests: readOnReader(getThreadsWithPullRequests),
+      getThreadsWithThreadWatches: readOnReader(getThreadsWithThreadWatches),
       getThreadTitles: readOnReader(getThreadTitles),
       getThreadLinkMetadata: readOnReader(getThreadLinkMetadata),
       getThreadWorktreePaths: readOnReader(getThreadWorktreePaths),

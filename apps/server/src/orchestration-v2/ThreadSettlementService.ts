@@ -1,6 +1,7 @@
 import {
   backgroundWorkHoldsCompletion,
   isPullRequestWatchTask,
+  isThreadWatchTask,
   turnItemUpdateCanEndBackgroundWork,
 } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { resolveProjectScripts, settleProjectScript } from "@t3tools/shared/projectScripts";
@@ -194,8 +195,10 @@ export function isAutoSettlementCandidate(
   if (thread.activityRunStatus != null) return false;
   const pendingTasks = thread.pendingBackgroundTasks ?? [];
   if (backgroundWorkHoldsCompletion(pendingTasks)) return false;
-  // Settling ends a watch, which would silently drop a reviewer's later comments.
-  if (pendingTasks.some(isPullRequestWatchTask)) return false;
+  // Settling ends watches, which would silently drop later PR or thread updates.
+  if (pendingTasks.some((task) => isPullRequestWatchTask(task) || isThreadWatchTask(task))) {
+    return false;
+  }
   return !threadHasQueuedTurnStart(thread, nowMs);
 }
 
@@ -912,6 +915,7 @@ export const make = Effect.gen(function* () {
         return enqueueFullSweep();
       case "thread.pull-request-link-updated":
       case "thread.pull-request-synced":
+      case "thread.watch-updated":
       case "thread.issue-synced":
       case "provider-session.detached":
       case "run.background-work-cancelled":

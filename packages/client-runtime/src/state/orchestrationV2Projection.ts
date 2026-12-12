@@ -355,6 +355,7 @@ export function applyOrchestrationV2ProjectionEvent(
     // Reordering and PR refreshes keep the orchestrator's activity time, as the server does.
     case "thread.active-reordered":
     case "thread.pull-request-synced":
+    case "thread.watch-updated":
     case "thread.issue-synced":
       return { ...base, thread: event.payload, updatedAt: event.payload.updatedAt };
     // Visited tracking, tags and tool overrides are not activity: skip the updatedAt bump.

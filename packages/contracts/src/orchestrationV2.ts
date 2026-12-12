@@ -52,6 +52,7 @@ import { AuthMcpClientAccess } from "./auth.ts";
 import { ChatAttachment } from "./chatAttachment.ts";
 import { ThreadGuestShare } from "./guestShare.ts";
 import { StoredThreadTags, ThreadTag } from "./threadTags.ts";
+import { ThreadWatch } from "./threadWatch.ts";
 import { ThreadTitleRegenerationOutcome } from "./threadTitle.ts";
 import { ThreadToolOverrides } from "./agentTools.ts";
 import {
@@ -619,6 +620,7 @@ export const OrchestrationV2AppThread = Schema.Struct({
   worktreePath: Schema.NullOr(TrimmedNonEmptyString),
   linkedPullRequest: Schema.optional(Schema.NullOr(ThreadLinkedPullRequest)),
   pullRequests: Schema.optional(Schema.Array(ThreadPullRequestLink)),
+  threadWatches: Schema.optional(Schema.Array(ThreadWatch)),
   branchPullRequest: Schema.optional(Schema.NullOr(ThreadLinkedPullRequest)),
   /** Issues linked to this thread; optional so pre-linking servers still decode. */
   issues: Schema.optional(Schema.Array(ThreadIssueLink)),
@@ -1629,6 +1631,11 @@ const MonitorPullRequestStamp = Schema.Struct({
   section: Schema.optional(PullRequestWakeSection),
 });
 
+const MonitorThreadWatchStamp = Schema.Struct({
+  watchedThreadIds: Schema.Array(ThreadId),
+  watchStartedAt: IsoDateTime,
+});
+
 /** Encode legacy background_command/background_task shapes first so older clients accept command/subagent sources. */
 export const OrchestrationV2NotificationSource = kindUnionWithFallback(
   [
@@ -1663,6 +1670,7 @@ export const OrchestrationV2NotificationSource = kindUnionWithFallback(
       pullRequest: Schema.optional(MonitorPullRequestStamp),
       /** The other pull requests one wake covers; outdated ones leave it before it starts. */
       otherPullRequests: Schema.optional(Schema.Array(MonitorPullRequestStamp)),
+      threadWatch: Schema.optional(MonitorThreadWatchStamp),
     }),
     Schema.Struct({ kind: Schema.Literal("background_task") }),
     Schema.Struct({ kind: Schema.Literal("system") }),
@@ -2493,6 +2501,7 @@ export const OrchestrationV2DomainEvent = Schema.Union([
       "thread.marked-unread",
       "thread.metadata-updated",
       "thread.pull-request-synced",
+      "thread.watch-updated",
       "thread.issue-synced",
       "thread.runtime-mode-updated",
       "thread.interaction-mode-updated",
@@ -3630,6 +3639,7 @@ export const OrchestrationV2DomainEventJson = Schema.Union([
       "thread.visited",
       "thread.marked-unread",
       "thread.pull-request-synced",
+      "thread.watch-updated",
       "thread.issue-synced",
       "thread.metadata-updated",
       "thread.runtime-mode-updated",
@@ -4051,6 +4061,14 @@ export const OrchestrationV2Command = Schema.Union([
     ),
   }),
   Schema.Struct({
+    type: Schema.Literal("thread.watch.set"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    upsert: Schema.optional(Schema.Array(ThreadWatch)),
+    removeTargetKeys: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
+    clearAll: Schema.optional(Schema.Boolean),
+  }),
+  Schema.Struct({
     type: Schema.Literal("thread.pull-request.sync"),
     commandId: CommandId,
     threadId: ThreadId,
@@ -4467,6 +4485,27 @@ const OrchestrationV2InternalCommand = Schema.Union([
         includesRemarks: Schema.optional(Schema.Boolean),
         /** With `others`, each pull request's own part, in the same order. */
         sections: Schema.optional(Schema.Array(PullRequestWakeSection)),
+      }),
+    ),
+  }),
+  Schema.Struct({
+    type: Schema.Literal("thread.watch.sync"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    expectedWatches: Schema.Array(
+      Schema.Struct({
+        targetKey: TrimmedNonEmptyString,
+        startedAt: IsoDateTime,
+      }),
+    ),
+    watches: Schema.Array(ThreadWatch),
+    wake: Schema.optional(
+      Schema.Struct({
+        messageId: MessageId,
+        text: Schema.String,
+        notification: OrchestrationV2Notification,
+        watchedThreadIds: Schema.Array(ThreadId),
+        watchStartedAt: IsoDateTime,
       }),
     ),
   }),

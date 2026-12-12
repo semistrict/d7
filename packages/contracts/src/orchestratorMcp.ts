@@ -39,13 +39,17 @@ import { LastThreadTitleRegeneration, ThreadTitleRegeneration } from "./threadTi
 import {
   ThreadGroup,
   OrchestrationV2Actor,
+  OrchestrationV2ConversationMessage,
   OrchestrationV2CreationSource,
   OrchestrationV2DelegatedFrom,
+  OrchestrationV2ProviderFailureClass,
   OrchestrationV2RunStatus,
+  OrchestrationV2RuntimeRequest,
   PersistentThreadIdentity,
   OrchestrationV2TurnItemStatus,
   isProviderNativeSubagentThread,
 } from "./orchestrationV2.ts";
+import { THREAD_WATCH_MAX_PER_THREAD, THREAD_WATCH_MAX_STALL_MINUTES } from "./threadWatch.ts";
 import {
   ProviderOptionSelection,
   ProviderOptionSelections,
@@ -415,6 +419,10 @@ export const OrchestratorMcpThreadListInput = Schema.Struct({
   environmentId: OrchestratorMcpEnvironmentTarget,
   projectId: OrchestratorMcpProjectTarget,
   allProjects: Schema.optional(Schema.Boolean),
+  threadIds: Schema.optional(
+    Schema.Array(ThreadId).check(Schema.isMinLength(1), Schema.isMaxLength(100)),
+  ),
+  groupId: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(128))),
   statuses: Schema.optional(
     Schema.Array(OrchestratorMcpThreadStatus).check(Schema.isMaxLength(10)),
   ),
@@ -422,6 +430,7 @@ export const OrchestratorMcpThreadListInput = Schema.Struct({
   settled: Schema.optional(Schema.Boolean),
   snoozed: Schema.optional(Schema.Boolean),
   includeSubagents: Schema.optional(Schema.Boolean),
+  includeLatestMessage: Schema.optional(Schema.Boolean),
   cursor: Schema.optional(NonNegativeInt),
   limit: Schema.optional(clampedPositiveInt(100)),
 });
@@ -481,6 +490,24 @@ export const OrchestratorMcpThreadListItem = Schema.Struct({
   pendingBackgroundTasks: Schema.optional(Schema.Array(OrchestratorMcpThreadBackgroundTask)),
   /** A question or approval waits on an answer. Absent from linked environments that predate it. */
   waitingForInput: Schema.optional(Schema.Boolean),
+  pendingRequest: Schema.optional(
+    Schema.Struct({
+      requestId: RuntimeRequestId,
+      kind: OrchestrationV2RuntimeRequest.fields.kind,
+      blocking: Schema.optional(Schema.Boolean),
+      userOnly: Schema.optional(Schema.Boolean),
+    }),
+  ),
+  lastError: Schema.optional(Schema.String),
+  lastErrorClass: Schema.optional(OrchestrationV2ProviderFailureClass),
+  lastErrorCode: Schema.optional(Schema.String),
+  latestMessage: Schema.optional(
+    Schema.Struct({
+      role: OrchestrationV2ConversationMessage.fields.role,
+      text: Schema.String,
+      updatedAt: IsoDateTime,
+    }),
+  ),
   parentThreadId: Schema.NullOr(ThreadId),
   relationshipToParent: Schema.NullOr(Schema.Literals(["fork", "subagent"])),
   readOnly: OrchestratorMcpThreadReadOnly,
@@ -1160,6 +1187,106 @@ export const OrchestratorMcpEnvironmentUnlinkResult = Schema.Struct({
 });
 export type OrchestratorMcpEnvironmentUnlinkResult =
   typeof OrchestratorMcpEnvironmentUnlinkResult.Type;
+
+export const OrchestratorMcpThreadWatchInput = Schema.Struct({
+  environmentId: OrchestratorMcpEnvironmentTarget,
+  watcherThreadId: Schema.optional(
+    ThreadId.annotate({ description: "Thread to wake. Default: this thread." }),
+  ),
+  threadId: Schema.optional(ThreadId.annotate({ description: "Single thread to watch." })),
+  threadIds: Schema.optional(
+    Schema.Array(ThreadId)
+      .check(Schema.isMinLength(1), Schema.isMaxLength(THREAD_WATCH_MAX_PER_THREAD))
+      .annotate({ description: "Multiple threads to watch." }),
+  ),
+  groupId: Schema.optional(
+    TrimmedNonEmptyString.check(Schema.isMaxLength(128)).annotate({
+      description: "Watch all active threads in this group (excluding the watching thread).",
+    }),
+  ),
+  stallAfterMinutes: Schema.optional(
+    PositiveInt.check(Schema.isLessThanOrEqualTo(THREAD_WATCH_MAX_STALL_MINUTES)).annotate({
+      description: "Wake if a running watched thread has no updates for this many minutes.",
+    }),
+  ),
+});
+export type OrchestratorMcpThreadWatchInput = typeof OrchestratorMcpThreadWatchInput.Type;
+
+export const OrchestratorMcpThreadWatchTargetStatus = Schema.Struct({
+  threadId: ThreadId,
+  title: Schema.String,
+  link: Schema.optional(Schema.String),
+  status: OrchestratorMcpThreadStatus,
+  latestRunId: Schema.NullOr(RunId),
+  waitingForInput: Schema.Boolean,
+  pendingRequest: Schema.optional(
+    Schema.Struct({
+      requestId: RuntimeRequestId,
+      kind: OrchestrationV2RuntimeRequest.fields.kind,
+      blocking: Schema.optional(Schema.Boolean),
+      userOnly: Schema.optional(Schema.Boolean),
+    }),
+  ),
+  lastError: Schema.optional(Schema.String),
+  lastErrorClass: Schema.optional(OrchestrationV2ProviderFailureClass),
+  lastErrorCode: Schema.optional(Schema.String),
+  pullRequests: Schema.optional(Schema.Array(OrchestratorMcpThreadPullRequest)),
+  latestMessage: Schema.optional(
+    Schema.Struct({
+      role: OrchestrationV2ConversationMessage.fields.role,
+      text: Schema.String,
+      updatedAt: IsoDateTime,
+    }),
+  ),
+  alreadyWatching: Schema.Boolean,
+});
+export type OrchestratorMcpThreadWatchTargetStatus =
+  typeof OrchestratorMcpThreadWatchTargetStatus.Type;
+
+export const OrchestratorMcpThreadWatchResult = Schema.Struct({
+  watcherThreadId: ThreadId,
+  watchingCount: NonNegativeInt,
+  targets: Schema.Array(OrchestratorMcpThreadWatchTargetStatus),
+  watchedGroups: Schema.optional(
+    Schema.Array(
+      Schema.Struct({
+        groupId: TrimmedNonEmptyString,
+        groupName: Schema.optional(TrimmedNonEmptyString),
+        threadCount: NonNegativeInt,
+      }),
+    ),
+  ),
+  next: Schema.optional(Schema.String),
+});
+export type OrchestratorMcpThreadWatchResult = typeof OrchestratorMcpThreadWatchResult.Type;
+
+export const OrchestratorMcpThreadUnwatchInput = Schema.Struct({
+  environmentId: OrchestratorMcpEnvironmentTarget,
+  watcherThreadId: Schema.optional(
+    ThreadId.annotate({ description: "Watching thread. Default: this thread." }),
+  ),
+  threadId: Schema.optional(ThreadId),
+  threadIds: Schema.optional(
+    Schema.Array(ThreadId).check(
+      Schema.isMinLength(1),
+      Schema.isMaxLength(THREAD_WATCH_MAX_PER_THREAD),
+    ),
+  ),
+  groupId: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(128))),
+  all: Schema.optional(
+    Schema.Boolean.annotate({ description: "Stop watching all threads and groups." }),
+  ),
+});
+export type OrchestratorMcpThreadUnwatchInput = typeof OrchestratorMcpThreadUnwatchInput.Type;
+
+export const OrchestratorMcpThreadUnwatchResult = Schema.Struct({
+  watcherThreadId: ThreadId,
+  removedCount: NonNegativeInt,
+  remainingCount: NonNegativeInt,
+  snoozedUntil: Schema.optional(Schema.String),
+  next: Schema.optional(Schema.String),
+});
+export type OrchestratorMcpThreadUnwatchResult = typeof OrchestratorMcpThreadUnwatchResult.Type;
 
 export const OrchestratorMcpDeleteScheduledTaskInput = Schema.Struct({
   environmentId: OrchestratorMcpEnvironmentTarget,
