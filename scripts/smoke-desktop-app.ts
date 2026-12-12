@@ -33,8 +33,9 @@ if (!executable)
 const artifactsDir = NodePath.resolve(values["artifacts-dir"] ?? "desktop-launch-check");
 
 const home = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-desktop-launch-"));
-const t3Home = NodePath.join(home, "t3");
+const t3Home = NodePath.join(home, "d7");
 NodeFS.mkdirSync(NodePath.join(t3Home, "userdata"), { recursive: true });
+NodeFS.writeFileSync(NodePath.join(t3Home, "userdata/cli-command-first-launch"), "");
 NodeFS.copyFileSync(FIXTURE_DB, NodePath.join(t3Home, "userdata/statev2.sqlite"));
 
 // Packaged builds turn off Electron's Node inspector fuse, so Playwright's `_electron.launch`
@@ -78,19 +79,20 @@ try {
     executable,
     [
       ...(values.app ? [NodePath.resolve(values.app)] : []),
-      // Linux CI runners do not allow the Chromium sandbox's user namespaces.
-      "--no-sandbox",
+      // oxlint-disable-next-line t3code/no-global-process-runtime -- Only Linux CI runners need the sandbox exception in this standalone launch test.
+      ...(process.platform === "linux" ? ["--no-sandbox"] : []),
       "--remote-debugging-port=0",
     ],
     {
       stdio: ["ignore", "inherit", "pipe"],
       // HOME stays real: on macOS a fake HOME has no login keychain, and safeStorage blocks the
-      // main process on a keychain dialog. macOS keeps its Electron profile in the runner's HOME.
+      // main process on a keychain dialog. D7_HOME isolates the Electron profile and server state.
       env: {
         ...process.env,
         XDG_CONFIG_HOME: NodePath.join(home, ".config"),
         XDG_DATA_HOME: NodePath.join(home, ".local/share"),
-        T3CODE_HOME: t3Home,
+        D7_HOME: t3Home,
+        ELECTRON_RUN_AS_NODE: undefined,
         T3CODE_TELEMETRY_ENABLED: "false",
         T3CODE_DISABLE_AUTO_UPDATE: "true",
       },
@@ -106,12 +108,19 @@ try {
   const page =
     context.pages()[0] ?? (await context.waitForEvent("page", { timeout: STEP_TIMEOUT_MS }));
   try {
+    step = "checking the packaged desktop bridge";
+    await page.waitForURL(/^dockyard7:\/\/app\//, { timeout: STEP_TIMEOUT_MS });
+    if (!(await page.evaluate(() => "desktopBridge" in window))) {
+      throw new Error("The sandboxed preload did not expose the desktop bridge.");
+    }
     step = `finding "${THREAD_TITLE}" in the sidebar`;
     const thread = page.locator("li[data-thread-item]", { hasText: THREAD_TITLE });
     await thread.waitFor({ timeout: STEP_TIMEOUT_MS });
     step = "opening the thread";
     await thread.click();
     await page.getByText(THREAD_MESSAGE).waitFor({ timeout: STEP_TIMEOUT_MS });
+    NodeFS.mkdirSync(artifactsDir, { recursive: true });
+    await page.screenshot({ path: NodePath.join(artifactsDir, "thread.png"), timeout: 10_000 });
   } catch (error) {
     try {
       NodeFS.mkdirSync(artifactsDir, { recursive: true });
