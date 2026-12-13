@@ -881,20 +881,25 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     );
   }
 
-  // Android: the bar floats below the list.
+  // Android: the bar floats below the list. On web, render the header at the top.
   return (
     <View testID="thread-navigation-sidebar" className="flex-1 bg-header">
+      {Platform.OS === "web" ? header : null}
       <View
         ref={bindContainer}
         className="flex-1"
-        style={{
-          marginHorizontal: 4,
-          paddingBottom: insets.bottom,
-          backgroundColor: drawerColor,
-          borderTopLeftRadius: 28,
-          borderTopRightRadius: 28,
-          overflow: "hidden",
-        }}
+        style={
+          Platform.OS === "web"
+            ? { backgroundColor: drawerColor, overflow: "hidden" }
+            : {
+                marginHorizontal: 4,
+                paddingBottom: insets.bottom,
+                backgroundColor: drawerColor,
+                borderTopLeftRadius: 28,
+                borderTopRightRadius: 28,
+                overflow: "hidden",
+              }
+        }
       >
         {listItems.length === 0 ? (
           <View className="flex-1 items-center justify-center">{listEmpty}</View>
@@ -935,7 +940,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
           </SwipeableScrollGateProvider>
         )}
       </View>
-      {header}
+      {Platform.OS === "web" ? null : header}
       <ThreadUndoNotice
         visible={props.visible}
         onOpenThread={props.onOpenThread}

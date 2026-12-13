@@ -1,4 +1,12 @@
-import { useEffect, useMemo, useRef, useState, type ComponentType, type ReactNode } from "react";
+import {
+  useEffect,
+  useMemo,
+  useReducer,
+  useRef,
+  useState,
+  type ComponentType,
+  type ReactNode,
+} from "react";
 import { Image, ScrollView, Text, View, type StyleProp, type ViewStyle } from "react-native";
 
 export interface SharedValue<T> {
@@ -72,18 +80,26 @@ export function cubicBezier(_x1: number, _y1: number, _x2: number, _y2: number) 
   return (t: number) => t;
 }
 
+let activeTracker: Set<SharedValue<unknown>> | null = null;
+let nextSubscriptionId = 1;
+
 export function makeMutable<T>(initialValue: T): SharedValue<T> {
   const listeners = new Map<number, (v: T) => void>();
   let current = initialValue;
   const shared: SharedValue<T> = {
     get value() {
+      activeTracker?.add(shared as SharedValue<unknown>);
       return current;
     },
     set value(next: T) {
+      if (Object.is(current, next)) return;
       current = next;
       for (const cb of listeners.values()) cb(next);
     },
-    get: () => current,
+    get: () => {
+      activeTracker?.add(shared as SharedValue<unknown>);
+      return current;
+    },
     set: (next) => {
       shared.value = typeof next === "function" ? (next as (prev: T) => T)(current) : next;
     },
@@ -95,6 +111,60 @@ export function makeMutable<T>(initialValue: T): SharedValue<T> {
     },
   };
   return shared;
+}
+
+function trackReads<T>(fn: () => T): {
+  readonly value: T;
+  readonly reads: ReadonlySet<SharedValue<unknown>>;
+} {
+  const reads = new Set<SharedValue<unknown>>();
+  const prev = activeTracker;
+  activeTracker = reads;
+  try {
+    return { value: fn(), reads };
+  } finally {
+    activeTracker = prev;
+  }
+}
+
+function useTrackSharedValues<T>(updater: () => T, fallback: T): T {
+  const [, bump] = useReducer((n: number) => n + 1, 0);
+  const trackedRef = useRef<ReadonlySet<SharedValue<unknown>>>(new Set());
+  const [subscriptionId] = useState(() => nextSubscriptionId++);
+
+  let computed = fallback;
+  let reads: ReadonlySet<SharedValue<unknown>> = new Set();
+  try {
+    const result = trackReads(updater);
+    computed = result.value;
+    reads = result.reads;
+  } catch {
+    computed = fallback;
+  }
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes web Reanimated derived/style hooks to SharedValues read during render
+  useEffect(() => {
+    const prev = trackedRef.current;
+    for (const shared of prev) {
+      if (!reads.has(shared)) shared.removeListener?.(subscriptionId);
+    }
+    for (const shared of reads) {
+      shared.addListener?.(subscriptionId, bump);
+    }
+    trackedRef.current = reads;
+  });
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- cleans up SharedValue listeners on unmount
+  useEffect(() => {
+    return () => {
+      for (const shared of trackedRef.current) {
+        shared.removeListener?.(subscriptionId);
+      }
+      trackedRef.current = new Set();
+    };
+  }, [subscriptionId]);
+
+  return computed;
 }
 
 export function useSharedValue<T>(initialValue: T): SharedValue<T> {
@@ -110,11 +180,12 @@ export function useScrollViewOffset(
 }
 
 export function useDerivedValue<T>(updater: () => T, _deps?: unknown[]): SharedValue<T> {
-  const shared = useSharedValue<T>(updater());
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- synchronizes web Reanimated derived SharedValue with updater output
+  const computed = useTrackSharedValues(updater, undefined as T);
+  const shared = useSharedValue<T>(computed);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- synchronizes web Reanimated derived SharedValue with tracked output
   useEffect(() => {
-    shared.set?.(updater());
-  });
+    shared.set?.(computed);
+  }, [shared, computed]);
   return shared;
 }
 
@@ -122,26 +193,14 @@ export function useAnimatedStyle<T extends StyleProp<ViewStyle>>(
   updater: () => T,
   _deps?: unknown[],
 ): T {
-  return useMemo(() => {
-    try {
-      return updater();
-    } catch {
-      return {} as T;
-    }
-  }, [updater]);
+  return useTrackSharedValues(updater, {} as T);
 }
 
 export function useAnimatedProps<T extends Record<string, unknown>>(
   updater: () => T,
   _deps?: unknown[],
 ): T {
-  return useMemo(() => {
-    try {
-      return updater();
-    } catch {
-      return {} as T;
-    }
-  }, [updater]);
+  return useTrackSharedValues(updater, {} as T);
 }
 
 export function useAnimatedReaction<T>(
@@ -150,14 +209,15 @@ export function useAnimatedReaction<T>(
   _deps?: unknown[],
 ): void {
   const prevRef = useRef<T | null>(null);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- runs Reanimated reaction callback on web when prepared value changes
+  const next = useTrackSharedValues(prepare, undefined as T);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- runs Reanimated reaction callback on web when tracked value changes
   useEffect(() => {
-    const next = prepare();
-    if (next !== prevRef.current) {
-      react(next, prevRef.current);
+    if (!Object.is(next, prevRef.current)) {
+      const previous = prevRef.current;
       prevRef.current = next;
+      react(next, previous);
     }
-  });
+  }, [next, react]);
 }
 
 export function withTiming<T>(
