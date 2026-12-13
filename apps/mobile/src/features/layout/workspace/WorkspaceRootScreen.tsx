@@ -9,7 +9,7 @@ import { Toolbar } from "../../../components/ui/Toolbar";
 import { useNavigation } from "@react-navigation/native";
 import { useGT, useMessages } from "gt-react-native";
 import { use } from "react";
-import { View, useWindowDimensions } from "react-native";
+import { Platform, View, useWindowDimensions } from "react-native";
 import { useKeyboardState } from "react-native-keyboard-controller";
 import { SafeAreaInsetsContext, useSafeAreaInsets } from "react-native-safe-area-context";
 
@@ -153,7 +153,9 @@ function WorkspaceRootContent() {
         separateBackground
       />
     ) : undefined;
-  const context = { ...controls, bottomClearance };
+  const isWeb = Platform.OS === "web";
+  const webSearching = isWeb && tab.searchMode !== "resting";
+  const context = { ...controls, bottomClearance: isWeb ? 16 : bottomClearance };
 
   return (
     <WorkspaceTabsContext value={context}>
@@ -165,6 +167,7 @@ function WorkspaceRootContent() {
             width,
             sidebarNavigation,
             enabled.length,
+            webSearching,
           ]}
           options={{
             title: settingsOpen
@@ -184,32 +187,38 @@ function WorkspaceRootContent() {
             unstable_headerLeftItems: () => [],
             // Beside a detail column the tab bar names the tab and the detail header the page,
             // so the sidebar keeps the brand.
-            headerTitle:
-              sidebarNavigation || (!settingsOpen && workspaceUsesColumns(state.selectedTab))
-                ? renderHeaderTitle
-                : undefined,
+            ...(webSearching
+              ? {}
+              : {
+                  headerTitle:
+                    sidebarNavigation || (!settingsOpen && workspaceUsesColumns(state.selectedTab))
+                      ? renderHeaderTitle
+                      : undefined,
+                }),
           }}
         />
-        <SafeAreaInsetsContext value={compactTabs ? { ...insets, bottom: 0 } : insets}>
-          {/* Usage draws its own header, and skips its body itself. */}
-          {headerOnly && (settingsOpen || state.selectedTab !== "usage") ? null : settingsOpen ? (
-            <WorkspaceSettingsList />
-          ) : enabled.length === 0 ? (
-            <WorkspaceNoTabs />
-          ) : state.selectedTab === "threads" ? (
-            <HomeRouteScreen />
-          ) : state.selectedTab === "pullRequests" ? (
-            <PullRequestsScreen />
-          ) : state.selectedTab === "issues" ? (
-            <IssuesScreen />
-          ) : (
-            <WorkspaceExtraTab
-              tab={state.selectedTab}
-              headerTrailing={state.selectedTab === "usage" ? usageComposeButton : undefined}
-            />
-          )}
-        </SafeAreaInsetsContext>
-        {deviceType !== "pad" && deviceType !== "phone" && sidebarPicker ? (
+        <View className="flex-1">
+          <SafeAreaInsetsContext value={compactTabs ? { ...insets, bottom: 0 } : insets}>
+            {/* Usage draws its own header, and skips its body itself. */}
+            {headerOnly && (settingsOpen || state.selectedTab !== "usage") ? null : settingsOpen ? (
+              <WorkspaceSettingsList />
+            ) : enabled.length === 0 ? (
+              <WorkspaceNoTabs />
+            ) : state.selectedTab === "threads" ? (
+              <HomeRouteScreen />
+            ) : state.selectedTab === "pullRequests" ? (
+              <PullRequestsScreen />
+            ) : state.selectedTab === "issues" ? (
+              <IssuesScreen />
+            ) : (
+              <WorkspaceExtraTab
+                tab={state.selectedTab}
+                headerTrailing={state.selectedTab === "usage" ? usageComposeButton : undefined}
+              />
+            )}
+          </SafeAreaInsetsContext>
+        </View>
+        {isWeb || (deviceType !== "pad" && deviceType !== "phone" && sidebarPicker) ? (
           <WorkspaceTabDock placement="column" />
         ) : null}
         {enabled.length === 0 && !settingsOpen ? null : settingsOpen ||

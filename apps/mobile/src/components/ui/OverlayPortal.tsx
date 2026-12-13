@@ -1,5 +1,5 @@
 import { type ReactNode, useEffect, useState, useSyncExternalStore } from "react";
-import { View } from "react-native";
+import { Platform, View } from "react-native";
 
 // RN Modals move native window focus and close the keyboard. Keep composer menus in-window.
 type Entries = ReadonlyMap<number, ReactNode>;
@@ -65,7 +65,15 @@ export function OverlayPortalHost() {
     return null;
   }
   return (
-    <View pointerEvents="box-none" className="absolute inset-0">
+    <View
+      pointerEvents="box-none"
+      className="absolute inset-0"
+      style={
+        Platform.OS === "web"
+          ? ({ position: "fixed", top: 0, right: 0, bottom: 0, left: 0, zIndex: 1200 } as never)
+          : undefined
+      }
+    >
       {[...current.entries()].map(([key, node]) => (
         <View key={key} pointerEvents="box-none" className="absolute inset-0">
           {node}

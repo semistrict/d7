@@ -1,5 +1,6 @@
 import type { MenuAction } from "@react-native-menu/menu";
-import { cloneElement, isValidElement, useState, type ReactElement } from "react";
+import { useGT } from "gt-react-native";
+import { cloneElement, isValidElement, useEffect, useState, type ReactElement } from "react";
 import { Pressable, ScrollView, View } from "react-native";
 
 import { AppText } from "./AppText";
@@ -40,6 +41,7 @@ function flattenActions(actions: readonly MenuAction[]): FlatMenuAction[] {
 }
 
 export function Menu(props: MenuProps) {
+  const gt = useGT();
   const [open, setOpen] = useState(false);
 
   const openMenu = () => {
@@ -52,30 +54,55 @@ export function Menu(props: MenuProps) {
     props.onCloseMenu?.();
   };
 
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- dismisses open web menu on Escape key
+  useEffect(() => {
+    if (!open || typeof window === "undefined") return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        closeMenu();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [open, closeMenu]);
+
+  const childDisabled =
+    isValidElement(props.children) &&
+    Boolean((props.children.props as { readonly disabled?: boolean }).disabled);
+
   const trigger =
     props.shouldOpenOnLongPress && isValidElement(props.children) ? (
-      cloneElement(
-        props.children as ReactElement<{
-          onLongPress?: () => void;
-          onContextMenu?: (e: { preventDefault(): void }) => void;
-        }>,
-        {
-          onLongPress: openMenu,
+      <View
+        className={props.className}
+        style={props.style}
+        {...({
           onContextMenu: (event: { preventDefault(): void }) => {
             event.preventDefault();
             openMenu();
           },
-        },
-      )
+        } as object)}
+      >
+        {cloneElement(
+          props.children as ReactElement<{
+            onLongPress?: () => void;
+          }>,
+          {
+            onLongPress: openMenu,
+          },
+        )}
+      </View>
     ) : (
       <Pressable
         accessibilityRole="button"
         accessibilityLabel={props.accessibilityLabel ?? props.title}
+        disabled={childDisabled}
         onPress={openMenu}
         className={props.className}
         style={props.style}
       >
-        {props.children}
+        {/* Prevent nested Pressable children from swallowing clicks meant to open this Menu. */}
+        <View pointerEvents="none">{props.children}</View>
       </Pressable>
     );
 
@@ -91,6 +118,7 @@ export function Menu(props: MenuProps) {
             style={{ backgroundColor: "rgba(0,0,0,0.45)", zIndex: 1400 }}
           >
             <Pressable
+              accessibilityLabel={gt`Close menu`}
               onPress={closeMenu}
               style={{ position: "absolute", top: 0, right: 0, bottom: 0, left: 0 }}
             />
@@ -106,6 +134,7 @@ export function Menu(props: MenuProps) {
                 {items.map((item) => (
                   <Pressable
                     key={item.id}
+                    accessibilityRole="button"
                     disabled={item.disabled}
                     onPress={() => {
                       closeMenu();

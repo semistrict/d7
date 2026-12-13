@@ -158,7 +158,7 @@ export default defineConfig({
     }),
     tailwindcss(),
     { ...gtCompiler(), apply: "build" },
-    react(),
+    react({ compiler: true }),
   ],
   define: {
     __DEV__: JSON.stringify(process.env.NODE_ENV !== "production"),

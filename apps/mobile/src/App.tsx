@@ -143,15 +143,22 @@ function stripWebBasePath(path: string): string {
 
 function withWebBasePath(path: string): string {
   if (Platform.OS !== "web") return path;
-  if (path === "" || path === "/") return WEB_BASE_PATH;
+  // Draft thread params carry an in-memory object that serializes as `?draft=[object Object]`.
+  const cleaned = path.replace(/([?&])draft=%5Bobject%20Object%5D(&|$)/gi, (_m, sep, tail) =>
+    tail ? sep : "",
+  );
+  const normalized = cleaned.endsWith("?") ? cleaned.slice(0, -1) : cleaned;
+  if (normalized === "" || normalized === "/") return WEB_BASE_PATH;
   if (
-    path === WEB_BASE_PATH ||
-    path.startsWith(`${WEB_BASE_PATH}/`) ||
-    path.startsWith(`${WEB_BASE_PATH}?`)
+    normalized === WEB_BASE_PATH ||
+    normalized.startsWith(`${WEB_BASE_PATH}/`) ||
+    normalized.startsWith(`${WEB_BASE_PATH}?`)
   ) {
-    return path;
+    return normalized;
   }
-  return path.startsWith("/") ? `${WEB_BASE_PATH}${path}` : `${WEB_BASE_PATH}/${path}`;
+  return normalized.startsWith("/")
+    ? `${WEB_BASE_PATH}${normalized}`
+    : `${WEB_BASE_PATH}/${normalized}`;
 }
 
 function getAppStateFromPath(path: string, options: Parameters<typeof getStateFromPath>[1]) {

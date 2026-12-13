@@ -12,7 +12,7 @@ import {
   NativeWorkspaceTabActivityContext,
   WorkspaceSlotOptionsContext,
 } from "./v5-workspace-context";
-import type { ColorValue } from "react-native";
+import { Platform, type ColorValue } from "react-native";
 
 export {
   nativeHeaderScrollEdgeEffects,
@@ -58,6 +58,11 @@ function normalizeScreenOptions(
 
   if (normalized.headerTintColor !== undefined) {
     normalized.headerTintColor = String(normalized.headerTintColor);
+  }
+
+  // @react-navigation/native-stack renders a non-interactive web Search button for headerSearchBarOptions.
+  if (Platform.OS === "web" && "headerSearchBarOptions" in normalized) {
+    normalized.headerSearchBarOptions = undefined;
   }
 
   return normalized as NativeStackNavigationOptions;

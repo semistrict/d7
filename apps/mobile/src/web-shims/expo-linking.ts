@@ -2,8 +2,8 @@ import { useMemo } from "react";
 
 export function createURL(path: string): string {
   const normalized = path.startsWith("/") ? path : `/${path}`;
-  if (typeof window === "undefined") return `/mobile${normalized}`;
-  return `${window.location.origin}/mobile${normalized === "/" ? "" : normalized}`;
+  if (typeof window === "undefined") return normalized;
+  return `${window.location.origin}${normalized}`;
 }
 
 export async function getInitialURL(): Promise<string | null> {
