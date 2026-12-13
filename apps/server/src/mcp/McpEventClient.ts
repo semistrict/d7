@@ -3,19 +3,21 @@ import {
   NonNegativeInt,
   OrchestratorMcpFailure,
   type McpEventWatch,
+  type McpStdioTransport,
   type OrchestrationV2AppThread,
 } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
-import { responsePayloads } from "@t3tools/shared/mcpResponsePayloads";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as RcMap from "effect/RcMap";
 import * as Schema from "effect/Schema";
-import * as Stream from "effect/Stream";
-import { McpSchema } from "effect/ai";
-import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http";
+import * as Struct from "effect/Struct";
+import * as ChildProcess from "effect/process/ChildProcess";
+import { McpSchema, McpProtocol, McpClient } from "effect/ai";
+import { FetchHttpClient, HttpClient } from "effect/http";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import { readLoginShellVariables } from "../os-jank.ts";
@@ -26,7 +28,8 @@ import {
   expandEnvironmentReferences,
 } from "./mcpEnvironmentReferences.ts";
 import { parseCredentialDestination } from "./mcpUpstreamDestination.ts";
-import { gatewayCandidate } from "./mcpGatewayPolicy.ts";
+import { gatewayServer } from "./mcpGatewayPolicy.ts";
+import { ProjectStoreV2 } from "../orchestration-v2/ProjectStore.ts";
 
 const Cursor = Schema.String.check(Schema.isMaxLength(4096));
 const Catalog = Schema.Struct({
@@ -42,11 +45,15 @@ const Page = Schema.Struct({
 });
 const decodePage = Schema.decodeUnknownEffect(Page);
 const decodeCatalog = Schema.decodeUnknownEffect(Catalog);
-const ResponseEnvelope = Schema.Struct({
-  jsonrpc: Schema.Literal("2.0"),
-  id: Schema.Literal(1),
-  result: Schema.optional(Schema.Unknown),
-});
+const protocol = McpProtocol.v2026_07_28;
+const limits = { protocol, maxMessageBytes: 1024 * 1024 };
+const meta = {
+  "io.modelcontextprotocol/protocolVersion": protocol.protocolVersion,
+  "io.modelcontextprotocol/clientCapabilities": {
+    extensions: { "io.modelcontextprotocol/events": {} },
+  },
+  "io.modelcontextprotocol/clientInfo": { name: "T3 Code", version: "1.0.0" },
+};
 const invalid = (message: string) =>
   new OrchestratorMcpFailure({ code: "invalid_request", message });
 const failed = () =>
@@ -71,7 +78,43 @@ const make = Effect.gen(function* () {
   const settings = yield* ServerSettings.ServerSettingsService;
   const oauth = yield* McpClientOAuth.McpClientOAuth;
   const client = yield* HttpClient.HttpClient;
-  const spawner = yield* Effect.serviceOption(ChildProcessSpawner.ChildProcessSpawner);
+  const projects = yield* ProjectStoreV2;
+  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+  const env = yield* HostProcess.Environment;
+  // Keep the configured process warm across polls, including concurrent watches in the same checkout.
+  const processes = yield* RcMap.make({
+    idleTimeToLive: "1 minute",
+    lookup: ({ transport, cwd }: { transport: McpStdioTransport; cwd: string }) =>
+      McpClient.stdio({
+        ...limits,
+        command: ChildProcess.make(transport.command, transport.args, {
+          cwd,
+          env: {
+            ...Struct.pick(env, [
+              "HOME",
+              "PATH",
+              "USER",
+              "LOGNAME",
+              "SHELL",
+              "LANG",
+              "TMPDIR",
+              "TEMP",
+              "TMP",
+              "APPDATA",
+              "LOCALAPPDATA",
+              "USERPROFILE",
+              "SystemRoot",
+              "SYSTEMROOT",
+              "PATHEXT",
+            ]),
+            ...mcpServerVariableRecord(transport.env),
+          },
+          extendEnv: false,
+          forceKillAfter: "1 second",
+        }),
+      }).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner)),
+  });
+  let sequence = 0;
   const request = Effect.fn("McpEventClient.request")(function* (
     thread: OrchestrationV2AppThread,
     name: string,
@@ -81,27 +124,49 @@ const make = Effect.gen(function* () {
     const config = yield* settings.getSettings.pipe(Effect.mapError(failed));
     if (!config.mcpGatewayEnabled)
       return yield* invalid("Enable MCP gateway in Settings → Labs first.");
-    const configured = gatewayCandidate(config, thread, name);
+    const configured = gatewayServer(config, thread, name);
     if (!configured)
-      return yield* invalid("Choose an enabled HTTP MCP server available to this thread.");
-    const env = yield* HostProcess.Environment;
+      return yield* invalid("Choose an enabled MCP server available to this thread.");
     const missing = environmentReferenceNames([configured]).filter((key) => env[key] === undefined);
-    const shell: Partial<Record<string, string>> =
-      !missing.length || Option.isNone(spawner)
-        ? {}
-        : yield* readLoginShellVariables(missing).pipe(
-            Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner.value),
-            Effect.mapError(failed),
-          );
+    const shell: Partial<Record<string, string>> = !missing.length
+      ? {}
+      : yield* readLoginShellVariables(missing).pipe(
+          Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+          Effect.mapError(failed),
+        );
     const [server] = expandEnvironmentReferences(
       [configured],
       (key) => env[key] ?? shell[key],
     ).servers;
-    if (server?.transport.type !== "http" || !parseCredentialDestination(server.transport.url))
-      return yield* invalid(
-        "Check the server address and its environment variables. Use HTTPS or local HTTP.",
-      );
+    if (!server) return yield* invalid("Check the MCP server’s environment variables.");
+    const message: McpSchema.JsonRpcRequest = {
+      jsonrpc: "2.0",
+      id: ++sequence,
+      method,
+      params: { ...params, _meta: meta },
+    };
+    const exchange = (connection: McpClient.Transport) => connection.request(message);
     const transport = server.transport;
+    if (transport.type === "stdio") {
+      const project =
+        thread.worktreePath === null
+          ? yield* projects.get(thread.projectId).pipe(Effect.mapError(failed))
+          : Option.none();
+      const cwd = thread.worktreePath ?? Option.getOrUndefined(project)?.workspaceRoot;
+      if (!cwd) return yield* invalid("The thread has no workspace for this MCP server.");
+      const key = { transport, cwd };
+      const reply = yield* RcMap.get(processes, key).pipe(
+        Effect.flatMap(exchange),
+        Effect.scoped,
+        Effect.timeout("15 seconds"),
+        Effect.onError(() => RcMap.invalidate(processes, key)),
+        Effect.mapError(failed),
+      );
+      if ("error" in reply) return yield* failed();
+      return reply.result;
+    }
+    if (!parseCredentialDestination(transport.url))
+      return yield* invalid("Check the server address. Use HTTPS or local HTTP.");
     const token = yield* oauth.accessToken(server);
     if (
       token === undefined &&
@@ -111,62 +176,24 @@ const make = Effect.gen(function* () {
     }
     const send = Effect.fn("McpEventClient.send")(
       function* (accessToken: string | undefined) {
-        const version = "2026-07-28";
-        const outgoing = HttpClientRequest.post(transport.url).pipe(
-          HttpClientRequest.setHeaders(mcpServerVariableRecord(transport.headers)),
-          HttpClientRequest.setHeaders({
-            accept: "application/json, text/event-stream",
-            "mcp-protocol-version": version,
-            "mcp-method": method,
+        const connection = yield* McpClient.http({
+          ...limits,
+          url: transport.url,
+          headers: {
+            ...mcpServerVariableRecord(transport.headers),
+            ...(accessToken === undefined ? {} : { authorization: "Bearer " + accessToken }),
             ...(typeof params.name === "string" ? { "mcp-name": params.name } : {}),
-          }),
-          HttpClientRequest.bodyJsonUnsafe({
-            jsonrpc: "2.0",
-            id: 1,
-            method,
-            params: {
-              ...params,
-              _meta: {
-                "io.modelcontextprotocol/protocolVersion": version,
-                "io.modelcontextprotocol/clientCapabilities": {
-                  extensions: { "io.modelcontextprotocol/events": {} },
-                },
-                "io.modelcontextprotocol/clientInfo": { name: "T3 Code", version: "1.0.0" },
-              },
-            },
-          }),
-        );
-        const response = yield* HttpClient.withScope(client)
-          .execute(
-            accessToken === undefined
-              ? outgoing
-              : HttpClientRequest.bearerToken(outgoing, accessToken),
-          )
-          .pipe(
-            Effect.provideService(FetchHttpClient.RequestInit, { redirect: "manual" }),
-            Effect.provideService(HttpClient.TracerPropagationEnabled, false),
-            Effect.provideService(HttpClient.TracerDisabledWhen, () => true),
-            Effect.mapError(failed),
-          );
-        if (response.status === 401) return undefined;
-        if (response.status !== 200) return yield* failed();
-        let bytes = 0;
-        const body = yield* Stream.toReadableStreamEffect(
-          response.stream.pipe(
-            Stream.mapEffect((chunk) => {
-              bytes += chunk.byteLength;
-              return bytes > 1024 * 1024 ? Effect.fail(failed()) : Effect.succeed(chunk);
-            }),
+          },
+        }).pipe(Effect.provideService(HttpClient.HttpClient, client));
+        return yield* exchange(connection).pipe(
+          Effect.provideService(FetchHttpClient.RequestInit, { redirect: "manual" }),
+          Effect.provideService(HttpClient.TracerPropagationEnabled, false),
+          Effect.provideService(HttpClient.TracerDisabledWhen, () => true),
+          Effect.catchIf(
+            (error) => error.reason._tag === "HttpError" && error.reason.status === 401,
+            () => Effect.undefined,
           ),
         );
-        const payload = yield* responsePayloads(
-          new Response(body, {
-            headers: { "content-type": response.headers["content-type"] ?? "" },
-          }),
-          failed,
-        ).pipe(Stream.filter(Schema.is(ResponseEnvelope)), Stream.runHead);
-        if (Option.isNone(payload) || payload.value.result === undefined) return yield* failed();
-        return payload.value;
       },
       Effect.scoped,
       Effect.timeout("15 seconds"),
@@ -178,6 +205,7 @@ const make = Effect.gen(function* () {
       if (fresh && fresh !== token) reply = yield* send(fresh);
     }
     if (!reply) return yield* invalid("Sign in to the MCP server first.");
+    if ("error" in reply) return yield* failed();
     return reply.result;
   });
   return McpEventClient.of({

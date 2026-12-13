@@ -51,7 +51,11 @@ import * as ProjectionReplay from "./testkit/ProjectionReplay.ts";
 import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
 
 const decodeEventCall = Schema.decodeUnknownSync(
-  Schema.Struct({ method: Schema.String, params: Schema.Record(Schema.String, Schema.Json) }),
+  Schema.Struct({
+    id: Schema.Number,
+    method: Schema.String,
+    params: Schema.Record(Schema.String, Schema.Json),
+  }),
 );
 
 const modelSelection = {
@@ -358,7 +362,92 @@ const monitorWakesFor = (watcherId: ThreadId) =>
     return projection.messages.filter((message) => message.notification?.source.kind === "monitor");
   });
 
+const eventClient = McpEventClient.layer.pipe(
+  Layer.provide(
+    Layer.mergeAll(
+      ServerSettings.ServerSettingsService.layerTest({
+        mcpGatewayEnabled: true,
+        mcpServers: {
+          local: {
+            enabled: true,
+            transport: {
+              type: "stdio",
+              command: process.execPath,
+              args: [
+                "-e",
+                `
+                        let position = 0;
+                        require("node:readline").createInterface({input: process.stdin}).on("line", line => {
+                          const { id, method, params } = JSON.parse(line);
+                          const name = process.env.TEST_EVENT;
+                          const result = method === "events/list"
+                            ? {events: [{name, delivery:["poll"], inputSchema:{}, payloadSchema:{}}]}
+                            : { events: [{name, eventId: String(++position), timestamp:"2026-12-12T01:02:03Z", data:params.arguments}],
+                                cursor: String(position), truncated:false, hasMore:false, nextPollMs: 5000 };
+                          console.log(JSON.stringify({jsonrpc:"2.0", id, result}));
+                        });
+                      `,
+              ],
+              env: [{ name: "TEST_EVENT", value: "issue.created", sensitive: false }],
+            },
+          },
+          issues: {
+            enabled: true,
+            transport: {
+              type: "http",
+              url: "https://issues.example/mcp",
+              headers: [{ name: "Authorization", value: "Bearer test-token", sensitive: true }],
+            },
+          },
+        },
+      }),
+      McpClientOAuth.layer.pipe(
+        Layer.provide(ServerSecretStore.layer),
+        Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "mcp-event-test-" })),
+        Layer.provide(Layer.merge(NodeServices.layer, FetchHttpClient.layer)),
+      ),
+      FetchHttpClient.layer,
+      NodeServices.layer,
+    ),
+  ),
+);
+
 it.layer(layerTest)("ThreadWatchReactor and ThreadWatchService", (it) => {
+  it.effect("correlates concurrent event polls over one configured stdio process", () =>
+    Effect.gen(function* () {
+      const engine = yield* Orchestrator.OrchestratorV2;
+      const id = yield* createThread(yield* ensureProject, "stdio", "Stdio");
+      const thread = {
+        ...(yield* engine.getThreadRecords(id, [])).thread,
+        worktreePath: process.cwd(),
+      };
+      const client = yield* McpEventClient.McpEventClient;
+      const { events } = yield* client.discover(thread, "local");
+      assert.equal(events[0]?.name, "issue.created");
+      const pages = yield* Effect.forEach(
+        [1, 2],
+        (issue) =>
+          client.poll(thread, {
+            id: String(issue),
+            owner: "thread",
+            once: false,
+            since: 0,
+            recent: [],
+            cursor: null,
+            subscription: { server: "local", event: "issue.created", arguments: { issue } },
+          }),
+        { concurrency: 2 },
+      );
+      assert.deepEqual(
+        pages.map((p) => p.events[0]?.data),
+        [{ issue: 1 }, { issue: 2 }],
+      );
+      assert.sameMembers(
+        pages.map((p) => p.cursor),
+        ["1", "2"],
+      );
+    }).pipe(Effect.provide(eventClient)),
+  );
   it.effect(
     "delivers MCP events once, transfers the role cursor, and leaves personal watches behind",
     () =>
@@ -370,35 +459,8 @@ it.layer(layerTest)("ThreadWatchReactor and ThreadWatchService", (it) => {
         const spec = { server: "issues", event: "issue.created", arguments: { repo: "app" } };
         const requests: Array<Record<string, unknown>> = [];
         let eventId = "";
-        const client = McpEventClient.layer.pipe(
-          Layer.provide(
-            Layer.mergeAll(
-              ServerSettings.ServerSettingsService.layerTest({
-                mcpGatewayEnabled: true,
-                mcpServers: {
-                  issues: {
-                    enabled: true,
-                    transport: {
-                      type: "http",
-                      url: "https://issues.example/mcp",
-                      headers: [
-                        { name: "Authorization", value: "Bearer test-token", sensitive: true },
-                      ],
-                    },
-                  },
-                },
-              }),
-              McpClientOAuth.layer.pipe(
-                Layer.provide(ServerSecretStore.layer),
-                Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "mcp-event-test-" })),
-                Layer.provide(Layer.merge(NodeServices.layer, FetchHttpClient.layer)),
-              ),
-              FetchHttpClient.layer,
-            ),
-          ),
-        );
         const serve: typeof fetch = async (_url, init) => {
-          const { method, params } = decodeEventCall(
+          const { id, method, params } = decodeEventCall(
             await new Request("https://issues.example/mcp", init).json(),
           );
           const headers = new Headers(init?.headers);
@@ -407,7 +469,7 @@ it.layer(layerTest)("ThreadWatchReactor and ThreadWatchService", (it) => {
           if (method === "events/list")
             return Response.json({
               jsonrpc: "2.0",
-              id: 1,
+              id,
               result: {
                 events: [
                   { name: spec.event, delivery: ["poll"], inputSchema: {}, payloadSchema: {} },
@@ -432,11 +494,11 @@ it.layer(layerTest)("ThreadWatchReactor and ThreadWatchService", (it) => {
             truncated: false,
             nextPollMs: 5000,
           };
-          return new Response(`data: ${JSON.stringify({ jsonrpc: "2.0", id: 1, result })}\n\n`, {
+          return new Response(`data: ${JSON.stringify({ jsonrpc: "2.0", id, result })}\n\n`, {
             headers: { "content-type": "text/event-stream" },
           });
         };
-        const layer = McpEventSubscriptions.layer.pipe(Layer.provide(client));
+        const layer = McpEventSubscriptions.layer.pipe(Layer.provide(eventClient));
         const watches = (id: ThreadId) =>
           engine.getThreadRecords(id, []).pipe(Effect.map((r) => r.thread.mcpEventWatches ?? []));
         yield* Effect.gen(function* () {

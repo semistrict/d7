@@ -1045,7 +1045,7 @@ const layerMakeRoutes = Layer.mergeAll(
 ).pipe(
   Layer.provide(
     Layer.merge(
-      McpEventClient.layer,
+      McpEventClient.layer.pipe(Layer.provide(ProjectStore.layer)),
       PullRequestReviewGuideService.layer.pipe(Layer.provide(PullRequestReviewGuides.layer)),
     ),
   ),

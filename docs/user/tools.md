@@ -83,7 +83,7 @@ supported yet.
 ## Subscribe to MCP events
 
 With **Settings → Labs → MCP gateway** enabled, ask a thread to discover events on a
-configured HTTP MCP server. The server needs to support polling through the MCP Events
+configured stdio or HTTP MCP server. The server needs to support polling through the MCP Events
 extension. For example, ask “Wake me once when issue 42 closes” or “Watch for new issues
 in this repository until I ask you to stop.” The available events and filters depend on
 the server.
