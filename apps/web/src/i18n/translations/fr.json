@@ -4,6 +4,7 @@
   "ee478f4526b4ca8f": "Fil",
   "e059497cb4d3306a": ["Fil sur ", ["machine"]],
   "921d084f1108785b": "Machine",
+  "d168aa43f84324d6": "Vérifier le projet et la branche de base",
   "246f4ced8ab2303e": "Récupérer la branche de base",
   "3086508951da85a5": "Extraire les fichiers",
   "fcf990eb937638a9": "Initialiser les sous-modules",
@@ -6725,6 +6726,7 @@
   "518bcedca1107e81": "Épingler le projet",
   "48ac658eee08010e": "Paramètres du projet",
   "7bb1f03cc97c271a": "Échec de l’ajout du projet",
+  "49bebc42afdc9546": "Le nom de ce dossier se termine par un caractère d’espacement, que les chemins de projet ne peuvent pas conserver. Renommez le dossier, puis sélectionnez-le de nouveau.",
   "26e917e1e9996511": "Les chemins de style Windows ne sont pris en charge que sous Windows.",
   "2f2d2f8df1924538": "Les chemins relatifs nécessitent un projet actif.",
   "d147f1131d17866e": "Échec du désarchivage du projet",
@@ -11094,6 +11096,16 @@
   "3a02a2fef4bc8115": "Activité",
   "2e3883e61e916493": "image",
   "ba2e438fdf4bed98": "Appels d’outils",
+  "63765670d612e2c0": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " agent actif"],
+        "other": [["count"], " agents actifs"]
+      }
+    ]
+  ],
   "f4863adc6ba72b82": "Script de configuration",
   "573cc24c455d486e": [
     "La configuration en arrière-plan est toujours en cours : ",
@@ -14620,17 +14632,8 @@
   "0bfeccb3889fefd7": "Commenter",
   "c92c71007261fb79": "Revue soumise",
   "1549a5d96bbb3b25": "Approuver",
-  "30f9faf608c0b074": [
-    [
-      "term",
-      "select",
-      {
-        "cr": "Demande de modification approuvée",
-        "mr": "Merge request approuvée",
-        "other": "Pull request approuvée"
-      }
-    ]
-  ],
+  "f398801cdffd7c63": "Vous avez approuvé",
+  "7a05b13179a956f4": "Sans accès en écriture, votre approbation est visible mais ne compte pas pour les revues requises.",
   "0521b5748d7f17ca": "Demander des modifications",
   "3b15f9504d621ef8": "Impossible de soumettre la revue",
   "796008d45d7ae861": "L’hôte a refusé la revue. Votre brouillon est toujours là pour réessayer.",
@@ -16244,15 +16247,6 @@
       "v": "v"
     }
   ],
-  "b351323a42660202": "Impossible d’installer d7",
-  "9f9b3d34ca69dbce": "Impossible de supprimer d7",
-  "7fa74f613916c614": "Impossible d’ajouter d7 au PATH",
-  "5461c7aa6ba0e365": [
-    "Un autre d7 situé à ",
-    ["path"],
-    " passe en premier dans un nouveau terminal. Supprimez-le pour utiliser celui de Dockyard 7."
-  ],
-  "f1bc8093acf60e15": "Exécutez la CLI de Dockyard 7 sous le nom `d7` depuis n’importe quel terminal.",
   "497204e7b2dfae2d": ["Installé dans ", ["path"], ". Ouvrez un nouveau terminal pour l’utiliser."],
   "08a21c563e58a6e1": [
     "Installé dans ",
@@ -16262,13 +16256,6 @@
     ". Ouvrez un nouveau terminal pour l’utiliser."
   ],
   "0f4950bf5da43e32": ["Installé dans ", ["path"], ", qui n’est pas encore dans votre PATH."],
-  "ae97d6c63828be9b": [
-    "Installé dans ",
-    ["path"],
-    ", qui n’est pas encore dans votre PATH. Ajoutez son dossier à votre PATH pour exécuter `d7`."
-  ],
-  "3570dc7077d3627c": "Supprimer",
-  "6227694c24c129c8": "Installer",
   "73076e4b1abe7154": "Modèle OpenRouter",
   "3dd684fce2f7fd48": "Rechercher des modèles de transcription",
   "d6a83a50104ff552": "Impossible d’enregistrer cette modification. Vérifiez votre connexion et réessayez.",
@@ -19917,6 +19904,7 @@
   "2cc1ee6977e4b43a": "Approuvez l’app sur GitHub pour terminer la connexion.",
   "7979a498bb621ce5": "Une limite de débit de l’API GitHub bien plus élevée qu’avec un jeton personnel ou gh login.",
   "f3884f4e29e50718": "Se connecter avec GitHub",
+  "edf393ff951b533a": "Bienvenue dans T3 Code",
   "f932a5c20cca3fa7": "Connectez-vous ci-dessous pour une expérience optimale",
   "4ce0ed431793c08c": "Se connecter avec Google",
   "ac1c9d60f51adb0b": "Se connecter par e-mail",
@@ -20715,8 +20703,21 @@
   "e63d54d19bfab6c5": [["server"], " retiré"],
   "3945df5ce3096fc9": ["Se déconnecter de ", ["server"]],
   "ca1bdac0c5379462": ["Revérifier ", ["server"]],
-  "4f9386d0bebc066a": ["Plus d’options pour ", ["server"]],
   "68175de4e6df4d1d": ["Retirer ", ["server"], " ?"],
+  "88159ef0732ea254": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " serveur MCP requiert votre attention"],
+        "other": [["count"], " serveurs MCP requièrent votre attention"]
+      }
+    ]
+  ],
+  "7acaee18e3a7470e": ["Connexion requise pour ", ["provider"]],
+  "30a9a76e5bc07697": ["Échec du démarrage dans ", ["provider"]],
+  "961326a902d7b9df": ["Retirer ", ["server"], " de T3 Code"],
+  "84f36e855a325b37": "Les agents de T3 Code ne chargeront plus ce serveur. La configuration d’origine est conservée. Vous pouvez le réactiver dans « Trouvés dans vos agents ».",
   "ed16b7112186fcee": "Trouvés dans vos agents",
   "ac0e43322ffe0fa7": "Afficher les serveurs de",
   "79a8700babd53540": "Déjà dans T3 Code.",
@@ -20751,7 +20752,7 @@
   "09699211838572a5": "Connexion requise",
   "4cfc9c05b5b568d7": "Autres serveurs",
   "ce3e67b64d87bb9c": "Déconnexion…",
-  "b8754f7527d78d38": "Les agents ne le reçoivent plus de T3 Code, et T3 Code s’y déconnecte.",
+  "1982fcdabf3508e7": "T3 Code vous déconnecte sauf si une autre configuration utilise cette connexion.",
   "e1c877654d08f0ac": "Les agents ne le reçoivent plus de T3 Code.",
   "871c4d2ef9412bb1": "Serveurs issus des propres configurations de vos agents. En ajouter un le copie dans T3 Code sans modifier leurs fichiers.",
   "7d15dc75ec276b91": "Lecture des configurations de vos agents…",
@@ -21283,7 +21284,6 @@
   "d503b7b5c884e329": "titres de fils générés prompt style personnalisé nommage renommer régénérer",
   "4a586e2689f2d497": "à propos rechercher des mises à jour télécharger installer mettre à niveau version",
   "44d8a71d6a8af6ff": "canal de publication stable latest nightly préversion",
-  "305377d3bca8d303": "Commande d7",
   "53950e7deed2d40e": "cli terminal shell chemin installer ligne de commande",
   "91b2507cf21becbe": "App mobile",
   "9fd00997254ee3c0": "téléphone tablette iPhone iPad iOS Android App Store Google Play QR",
@@ -23481,6 +23481,29 @@
   "4dfea773d58f15a8": ["Entrée : ", ["tokens"]],
   "a9de1f058a7e1f55": ["Sortie : ", ["tokens"]],
   "eaf3beb8101eccd9": "Aucune sélection",
+  "6a1d62b29c4562f0": "Les fonctionnalités Labs ne sont pas stables",
+  "d35a2f7b216acf35": "Tout ce qui se trouve dans Labs est encore en cours de développement. Ces fonctionnalités peuvent changer, cesser de fonctionner ou disparaître à chaque mise à jour, et certaines agissent sur vos fils et vos machines.",
+  "66825eec862c9c1c": "N’activez que ce que vous voulez essayer. Vous pourrez les désactiver ici plus tard.",
+  "454bb336dd9f898e": "Retour",
+  "0cba1f5dd57f69fe": "J’ai compris",
+  "7fb7ec3e37bcad13": "Impossible d’enregistrer. Réessayez.",
+  "b351323a42660202": "Impossible d’installer d7",
+  "9f9b3d34ca69dbce": "Impossible de supprimer d7",
+  "7fa74f613916c614": "Impossible d’ajouter d7 au PATH",
+  "5461c7aa6ba0e365": [
+    "Un autre d7 situé à ",
+    ["path"],
+    " passe en premier dans un nouveau terminal. Supprimez-le pour utiliser celui de Dockyard 7."
+  ],
+  "f1bc8093acf60e15": "Exécutez la CLI de Dockyard 7 sous le nom `d7` depuis n’importe quel terminal.",
+  "ae97d6c63828be9b": [
+    "Installé dans ",
+    ["path"],
+    ", qui n’est pas encore dans votre PATH. Ajoutez son dossier à votre PATH pour exécuter `d7`."
+  ],
+  "3570dc7077d3627c": "Supprimer",
+  "6227694c24c129c8": "Installer",
+  "305377d3bca8d303": "Commande d7",
   "4ea38dec3a0f1b65": "Adding project…",
   "2dc56b9c87b7e4b8": "Updating project…",
   "5b227eeeba976a27": "Removing project…",
@@ -23866,7 +23889,6 @@
   "83a0095a2c838415": "Impossible de charger les environnements D7",
   "976094409b62d3d4": "Cette fonctionnalité est indisponible.",
   "d37fc94e04d27c59": "Impossible de joindre D7.",
-  "edf393ff951b533a": "Bienvenue dans T3 Code",
   "9619bbb0a8da8ce3": "Cette machine est sur votre compte D7. Utilisez-la comme route de secours.",
   "dbccfad8ad20bf0f": "Ajouter D7",
   "a9c6bd90569631c2": "Appareils D7",

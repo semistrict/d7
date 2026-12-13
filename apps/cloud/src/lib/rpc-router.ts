@@ -286,6 +286,7 @@ export const RPC_ROUTE_POLICY: Readonly<Record<AllT3RpcMethod, RpcRoutePolicy>> 
 
   // ── Issues & Trackers ───────────────────────────────────────────────────
   [WS_METHODS.issuesList]: "thread_or_hub",
+  [WS_METHODS.issuesSummaries]: "thread_or_hub",
   [WS_METHODS.issuesDetail]: "thread_or_hub",
   [WS_METHODS.issuesComments]: "thread_or_hub",
   [WS_METHODS.issuesTemplates]: "thread_or_hub",

@@ -16,7 +16,7 @@ import {
 } from "../attachmentStore.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ServerOwnership from "../serverOwnership.ts";
-import { BUILD_MIGRATION_HEAD } from "./databaseMigrationHead.ts";
+import { BUILD_MIGRATION_HEAD } from "./Migrations.ts";
 import { initializeV2Database } from "./initializeV2Database.ts";
 import * as Sqlite from "./Sqlite.ts";
 
