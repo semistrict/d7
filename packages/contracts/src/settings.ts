@@ -1489,6 +1489,28 @@ export const RealtimeVoiceCredentials = Schema.Struct({
   google: CloudSpeechCredential,
 });
 
+const McpHook = Schema.Struct({
+  type: Schema.Literal("mcp_tool"),
+  server: McpServerName,
+  tool: TrimmedNonEmptyString,
+  input: Schema.optionalKey(Schema.Record(Schema.String, Schema.Json)),
+  timeout: Schema.optionalKey(
+    Schema.Number.check(Schema.isGreaterThan(0), Schema.isLessThanOrEqualTo(600)),
+  ),
+  onFailure: Schema.optionalKey(Schema.Literals(["continue", "block"])),
+});
+const McpHookGroups = Schema.Array(
+  Schema.Struct({
+    matcher: Schema.optionalKey(Schema.String),
+    hooks: Schema.Array(McpHook),
+  }),
+);
+const SessionHooks = Schema.Struct({
+  SessionStart: Schema.optionalKey(McpHookGroups),
+  TurnStart: Schema.optionalKey(McpHookGroups),
+  SessionEnd: Schema.optionalKey(McpHookGroups),
+});
+
 export const ServerSettings = Schema.Struct({
   // Null means unmigrated; empty is authoritative and must not resurrect cleared preferences.
   favorites: Schema.NullOr(ModelFavorites).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
@@ -1766,6 +1788,7 @@ export const ServerSettings = Schema.Struct({
 
   /** Sent by the Usage tab with each summary request to this environment; edit in settings.json. Invalid values are ignored. */
   usageModelFilter: ForwardCompatibleOptional(UsageModelFilter),
+  hooks: Schema.optionalKey(SessionHooks),
   /** MCP servers T3 adds to every provider session, keyed by server name. */
   mcpServers: McpServers.pipe(Schema.withDecodingDefault(Effect.succeed({}))),
   /** Skill names hidden from every agent on this environment. */
@@ -2432,6 +2455,7 @@ export const ServerSettingsPatch = Schema.Struct({
   usageModelAliases: Schema.optionalKey(
     Schema.Record(TrimmedNonEmptyString, Schema.NullOr(TrimmedNonEmptyString)),
   ),
+  hooks: Schema.optionalKey(SessionHooks),
   /**
    * Each entry replaces one server; `null` removes it. A sensitive variable
    * sent back with `valueRedacted` and no value keeps its stored secret.
@@ -2477,7 +2501,8 @@ export function requiredScopesForServerSettingsPatch(
       key === "usageLimitSources" ||
       key === "textGenerators" ||
       key === "secretProviders" ||
-      // A server is a command T3 runs for every agent, like a provider binary.
+      // Both configuring a server and choosing a tool to run automatically require provider authority.
+      key === "hooks" ||
       key === "mcpServers"
     ) {
       changesProviders = true;

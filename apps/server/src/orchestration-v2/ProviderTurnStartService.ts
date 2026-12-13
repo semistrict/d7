@@ -95,7 +95,7 @@ import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import { restartSteerPrompt } from "./restartSteerPrompt.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import { unsentManualContinuationSource } from "@t3tools/shared/orchestrationV2ManualContinuation";
-import * as HotbedSessions from "./HotbedSessions.ts";
+import * as SessionHooks from "./SessionHooks.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 import {
   ContextHandoffBackgroundWorkError,
@@ -478,7 +478,7 @@ export const layer: Layer.Layer<
     const setupScripts = yield* ProjectSetupScriptRunner.ProjectSetupScriptRunner;
     const providerAuth = yield* ProviderAuthService.ProviderAuthService;
     const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
-    const hotbed = yield* HotbedSessions.HotbedSessions;
+    const hooks = yield* SessionHooks.SessionHooks;
     const providerSessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
     const runExecution = yield* RunExecutionService.RunExecutionServiceV2;
     const runtimePolicy = yield* RuntimePolicy.RuntimePolicyV2;
@@ -1508,10 +1508,9 @@ export const layer: Layer.Layer<
       });
       const brokenNativeThread = providerThread.status === "error";
       // Opened without the broken native id, a session that was not live starts fresh.
+      const wasLive = yield* providerSessions.isLive(providerSessionId);
       const opensFreshSession =
-        brokenNativeThread &&
-        providerThread.nativeThreadRef !== null &&
-        !(yield* providerSessions.isLive(providerSessionId));
+        brokenNativeThread && providerThread.nativeThreadRef !== null && !wasLive;
       const sessionResult = yield* Effect.result(
         providerSessions.open({
           threadId: projection.thread.id,
@@ -1752,14 +1751,30 @@ export const layer: Layer.Layer<
       let effectiveHandoffs = handoffs;
       let resumeFellBack = false;
       const slashCommand = isSlashCommandMessage(providerMessage);
-      const hotbedBriefing =
-        slashCommand || isCompactionCommandMessage(providerMessage) || !resolvedRuntimePolicy.cwd
-          ? ""
-          : yield* hotbed.start({
-              threadId: input.threadId,
-              cwd: resolvedRuntimePolicy.cwd,
-              model: run.modelSelection.model,
-            });
+      let hookContext = "";
+      if (
+        !slashCommand &&
+        !isCompactionCommandMessage(providerMessage) &&
+        resolvedRuntimePolicy.cwd
+      ) {
+        const output = yield* hooks.start({
+          thread: projection.thread,
+          cwd: resolvedRuntimePolicy.cwd,
+          model: run.modelSelection.model,
+          source:
+            projection.providerTurns.length === 0 ? "startup" : wasLive ? "continue" : "resume",
+        });
+        if (output.blocked) {
+          yield* settleStartFailure({
+            signal: "session-hook-blocked",
+            title: "Hook stopped the turn",
+            error: output.blocked,
+          });
+          return;
+        }
+        hookContext = output.context;
+        if (!(yield* isCurrentAttemptInStatus("starting"))) return;
+      }
       const goalDriver =
         session.driver === "codex" ||
         session.driver === "claudeAgent" ||
@@ -2021,7 +2036,7 @@ export const layer: Layer.Layer<
               modelContextWindow,
               userText: [
                 restartNote,
-                nativeThreadHasPromptedTurns ? "" : hotbedBriefing,
+                hookContext,
                 startupPersistentAgents,
                 formattedNextTurn,
                 userText,
@@ -2828,7 +2843,7 @@ export const layer: Layer.Layer<
         retryHandoff.attachments.length > 0 ||
         sideChatHandoff !== undefined ||
         restartNote !== "" ||
-        (!nativeThreadHasPromptedTurns && hotbedBriefing !== "") ||
+        hookContext !== "" ||
         persistentAgentsStartupContext !== "" ||
         (!slashCommand && pendingNextTurnMessages.length > 0) ||
         noteContinuation;
@@ -3162,7 +3177,7 @@ export const layer: Layer.Layer<
             delivery.context,
             sideChatContext,
             restartNote,
-            deliveryTarget.freshNativeThread && !compact ? hotbedBriefing : "",
+            hookContext,
             startupPersistentAgents,
             nextTurnContext,
           ]

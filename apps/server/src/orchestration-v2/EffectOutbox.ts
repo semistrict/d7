@@ -119,7 +119,10 @@ export const OrchestrationEffectRequestV2 = Schema.Union([
   Schema.Struct({
     type: Schema.Literal("scheduled-tasks.cleanup"),
   }),
-  Schema.Struct({ type: Schema.Literal("hotbed-session.end") }),
+  Schema.Struct({
+    type: Schema.Literal("session-hook.end"),
+    reason: Schema.Literals(["settled", "archived", "deleted", "other"]),
+  }),
   Schema.Struct({
     type: Schema.Literal("terminal.cleanup"),
   }),
@@ -161,7 +164,7 @@ export const REPLAY_SAFE_EFFECT_TYPES_AFTER_PROCESS_LOSS = [
   "provider-thread.rollback",
   "checkpoint.capture",
   "scheduled-tasks.cleanup",
-  "hotbed-session.end",
+  "session-hook.end",
   "terminal.cleanup",
   "preview.cleanup",
   "attachment.cleanup",
@@ -323,8 +326,13 @@ const decodeRequest = Schema.decodeUnknownEffect(
   Schema.fromJsonString(OrchestrationEffectRequestV2),
 );
 
+// Upgrade cleanup queued by the earlier CLI integration at the persistence boundary.
+const legacySessionEnd = "hotbed-session.end";
 const rowToEffect = (row: EffectRow) =>
-  decodeRequest(row.payload_json).pipe(
+  (row.effect_type === legacySessionEnd
+    ? Effect.succeed<OrchestrationEffectRequestV2>({ type: "session-hook.end", reason: "other" })
+    : decodeRequest(row.payload_json)
+  ).pipe(
     Effect.map((request): OrchestrationEffectV2 => ({
       id: row.effect_id,
       commandId: CommandId.make(row.command_id),
@@ -647,7 +655,7 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
             updated_at = ${now},
             last_error = 'Requeued after the previous server process ended.'
           WHERE status = 'running'
-            AND effect_type IN ${sql.in(REPLAY_SAFE_EFFECT_TYPES_AFTER_PROCESS_LOSS)}
+            AND effect_type IN ${sql.in([...REPLAY_SAFE_EFFECT_TYPES_AFTER_PROCESS_LOSS, legacySessionEnd])}
           RETURNING effect_id
         `;
         if (requeuedRows.length > 0) yield* notifyAvailable(requeuedRows.length);

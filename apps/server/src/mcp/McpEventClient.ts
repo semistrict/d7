@@ -1,12 +1,10 @@
 import {
-  mcpServerVariableRecord,
   NonNegativeInt,
   OrchestratorMcpFailure,
   type McpEventWatch,
   type McpStdioTransport,
   type OrchestrationV2AppThread,
 } from "@t3tools/contracts";
-import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -14,20 +12,9 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as RcMap from "effect/RcMap";
 import * as Schema from "effect/Schema";
-import * as Struct from "effect/Struct";
-import * as ChildProcess from "effect/process/ChildProcess";
-import { McpSchema, McpProtocol, McpClient } from "effect/ai";
-import { FetchHttpClient, HttpClient } from "effect/http";
-import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
-
-import { readLoginShellVariables } from "../os-jank.ts";
+import { McpSchema, McpProtocol, type McpClient } from "effect/ai";
 import * as ServerSettings from "../serverSettings.ts";
-import * as McpClientOAuth from "./McpClientOAuth.ts";
-import {
-  environmentReferenceNames,
-  expandEnvironmentReferences,
-} from "./mcpEnvironmentReferences.ts";
-import { parseCredentialDestination } from "./mcpUpstreamDestination.ts";
+import { makeMcpConnections } from "./McpConnections.ts";
 import { gatewayServer } from "./mcpGatewayPolicy.ts";
 import { ProjectStoreV2 } from "../orchestration-v2/ProjectStore.ts";
 
@@ -46,7 +33,6 @@ const Page = Schema.Struct({
 const decodePage = Schema.decodeUnknownEffect(Page);
 const decodeCatalog = Schema.decodeUnknownEffect(Catalog);
 const protocol = McpProtocol.v2026_07_28;
-const limits = { protocol, maxMessageBytes: 1024 * 1024 };
 const meta = {
   "io.modelcontextprotocol/protocolVersion": protocol.protocolVersion,
   "io.modelcontextprotocol/clientCapabilities": {
@@ -76,43 +62,13 @@ export class McpEventClient extends Context.Service<
 
 const make = Effect.gen(function* () {
   const settings = yield* ServerSettings.ServerSettingsService;
-  const oauth = yield* McpClientOAuth.McpClientOAuth;
-  const client = yield* HttpClient.HttpClient;
   const projects = yield* ProjectStoreV2;
-  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-  const env = yield* HostProcess.Environment;
+  const connections = yield* makeMcpConnections(protocol);
   // Keep the configured process warm across polls, including concurrent watches in the same checkout.
   const processes = yield* RcMap.make({
     idleTimeToLive: "1 minute",
     lookup: ({ transport, cwd }: { transport: McpStdioTransport; cwd: string }) =>
-      McpClient.stdio({
-        ...limits,
-        command: ChildProcess.make(transport.command, transport.args, {
-          cwd,
-          env: {
-            ...Struct.pick(env, [
-              "HOME",
-              "PATH",
-              "USER",
-              "LOGNAME",
-              "SHELL",
-              "LANG",
-              "TMPDIR",
-              "TEMP",
-              "TMP",
-              "APPDATA",
-              "LOCALAPPDATA",
-              "USERPROFILE",
-              "SystemRoot",
-              "SYSTEMROOT",
-              "PATHEXT",
-            ]),
-            ...mcpServerVariableRecord(transport.env),
-          },
-          extendEnv: false,
-          forceKillAfter: "1 second",
-        }),
-      }).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner)),
+      connections.stdio(transport, cwd),
   });
   let sequence = 0;
   const request = Effect.fn("McpEventClient.request")(function* (
@@ -127,18 +83,7 @@ const make = Effect.gen(function* () {
     const configured = gatewayServer(config, thread, name);
     if (!configured)
       return yield* invalid("Choose an enabled MCP server available to this thread.");
-    const missing = environmentReferenceNames([configured]).filter((key) => env[key] === undefined);
-    const shell: Partial<Record<string, string>> = !missing.length
-      ? {}
-      : yield* readLoginShellVariables(missing).pipe(
-          Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
-          Effect.mapError(failed),
-        );
-    const [server] = expandEnvironmentReferences(
-      [configured],
-      (key) => env[key] ?? shell[key],
-    ).servers;
-    if (!server) return yield* invalid("Check the MCP server’s environment variables.");
+    const server = yield* connections.expand(configured);
     const message: McpSchema.JsonRpcRequest = {
       jsonrpc: "2.0",
       id: ++sequence,
@@ -165,46 +110,12 @@ const make = Effect.gen(function* () {
       if ("error" in reply) return yield* failed();
       return reply.result;
     }
-    if (!parseCredentialDestination(transport.url))
-      return yield* invalid("Check the server address. Use HTTPS or local HTTP.");
-    const token = yield* oauth.accessToken(server);
-    if (
-      token === undefined &&
-      (transport.oauth !== undefined || (yield* oauth.holdsToken(server)))
-    ) {
-      return yield* invalid("Sign in to the MCP server first.");
-    }
-    const send = Effect.fn("McpEventClient.send")(
-      function* (accessToken: string | undefined) {
-        const connection = yield* McpClient.http({
-          ...limits,
-          url: transport.url,
-          headers: {
-            ...mcpServerVariableRecord(transport.headers),
-            ...(accessToken === undefined ? {} : { authorization: "Bearer " + accessToken }),
-            ...(typeof params.name === "string" ? { "mcp-name": params.name } : {}),
-          },
-        }).pipe(Effect.provideService(HttpClient.HttpClient, client));
-        return yield* exchange(connection).pipe(
-          Effect.provideService(FetchHttpClient.RequestInit, { redirect: "manual" }),
-          Effect.provideService(HttpClient.TracerPropagationEnabled, false),
-          Effect.provideService(HttpClient.TracerDisabledWhen, () => true),
-          Effect.catchIf(
-            (error) => error.reason._tag === "HttpError" && error.reason.status === 401,
-            () => Effect.undefined,
-          ),
-        );
-      },
-      Effect.scoped,
-      Effect.timeout("15 seconds"),
-      Effect.mapError(failed),
+    const reply = yield* connections.http(
+      server,
+      true,
+      typeof params.name === "string" ? { "mcp-name": params.name } : {},
+      exchange,
     );
-    let reply = yield* send(token);
-    if (!reply && token) {
-      const fresh = yield* oauth.accessToken(server, token);
-      if (fresh && fresh !== token) reply = yield* send(fresh);
-    }
-    if (!reply) return yield* invalid("Sign in to the MCP server first.");
     if ("error" in reply) return yield* failed();
     return reply.result;
   });

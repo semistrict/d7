@@ -1,3 +1,13 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as FileSystem from "effect/FileSystem";
+import { FetchHttpClient } from "effect/http";
+import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
+import * as ServerConfig from "../config.ts";
+import * as McpClientOAuth from "../mcp/McpClientOAuth.ts";
+import * as ProjectStore from "./ProjectStore.ts";
+import * as ProjectionStore from "./ProjectionStore.ts";
+import * as SessionHooks from "./SessionHooks.ts";
 import { assert, it } from "@effect/vitest";
 import {
   CommandId,
@@ -191,6 +201,44 @@ const seedProject = (
     (${projectId}, ${title}, ${workspaceRoot}, NULL, '[]', '2026-01-01', '2026-01-01')
 `;
 
+const startTurnAndAwaitRunning = (
+  threadId: ThreadId,
+  commandId: string,
+  messageId: string,
+  text: string,
+  expectedOrdinal: number,
+) =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+    const running = yield* orchestrator.streamDomainEvents.pipe(
+      Stream.filter(
+        (event) =>
+          event.type === "provider-turn.updated" &&
+          event.threadId === threadId &&
+          event.payload.status === "running" &&
+          event.payload.ordinal === expectedOrdinal,
+      ),
+      Stream.take(1),
+      Stream.runDrain,
+      Effect.forkScoped,
+    );
+    yield* Effect.yieldNow;
+    yield* orchestrator.dispatch({
+      type: "message.dispatch",
+      commandId: CommandId.make(commandId),
+      threadId,
+      messageId: MessageId.make(messageId),
+      text,
+      attachments: [],
+      dispatchMode: { type: "start_immediately" },
+      createdBy: "user",
+      creationSource: "web",
+    });
+    yield* worker.drain();
+    yield* Fiber.join(running);
+  });
+
 it.effect(
   "injects persistent agents once at startup and delivers updates once on next turn with coalescing",
   () =>
@@ -254,42 +302,6 @@ it.effect(
             (yield* orchestrator.getThreadProjection(threadA)).nextTurnMessages?.length ?? 0,
             0,
           );
-
-          const startTurnAndAwaitRunning = (
-            threadId: ThreadId,
-            commandId: string,
-            messageId: string,
-            text: string,
-            expectedOrdinal: number,
-          ) =>
-            Effect.gen(function* () {
-              const running = yield* orchestrator.streamDomainEvents.pipe(
-                Stream.filter(
-                  (event) =>
-                    event.type === "provider-turn.updated" &&
-                    event.threadId === threadId &&
-                    event.payload.status === "running" &&
-                    event.payload.ordinal === expectedOrdinal,
-                ),
-                Stream.take(1),
-                Stream.runDrain,
-                Effect.forkScoped,
-              );
-              yield* Effect.yieldNow;
-              yield* orchestrator.dispatch({
-                type: "message.dispatch",
-                commandId: CommandId.make(commandId),
-                threadId,
-                messageId: MessageId.make(messageId),
-                text,
-                attachments: [],
-                dispatchMode: { type: "start_immediately" },
-                createdBy: "user",
-                creationSource: "web",
-              });
-              yield* worker.drain();
-              yield* Fiber.join(running);
-            });
 
           // Turn 1 on threadA: receives the full startup <persistent_agents> block once.
           yield* startTurnAndAwaitRunning(
@@ -532,4 +544,136 @@ it.effect(
         }).pipe(Effect.provide(harness.layerTest));
       }),
     ),
+);
+
+const hookServer = `
+  const fs = require("node:fs");
+  require("node:readline").createInterface({input: process.stdin}).on("line", line => {
+    const {id, method, params} = JSON.parse(line);
+    if (id == null) return;
+    const send = result => console.log(JSON.stringify({jsonrpc: "2.0", id, result}));
+    if (method === "initialize") return send({
+      protocolVersion: params.protocolVersion, capabilities: {tools: {}},
+      serverInfo: {name: "fixture", version: "1"}
+    });
+    if (method !== "tools/call" || params.name !== "observe") process.exit(1);
+    const event = process.env.T3CODE_HOOK_EVENT;
+    const args = params.arguments;
+    fs.appendFileSync("calls", event + ":" + (args.source ?? args.reason ?? args.nested.id) + "\\n");
+    const output = {hookSpecificOutput: {
+      hookEventName: event, additionalContext: args.nested?.value ?? "welcome-" + args.session_id
+    }};
+    send(event === "TurnStart" ? {structuredContent: output, content: []}
+      : {content: [{type: "text", text: JSON.stringify(output)}]});
+  });
+`;
+
+it.live("dispatches configured MCP hooks across turns and closes the session on settlement", () =>
+  Effect.gen(function* () {
+    const harness = yield* withHarness("mcp-session-hooks");
+    const fs = yield* FileSystem.FileSystem;
+    const threadId = ThreadId.make("hooks-thread");
+    const projectId = ProjectId.make("hooks-project");
+    const handler = {
+      type: "mcp_tool",
+      server: "fixture",
+      tool: "observe",
+      onFailure: "block",
+    } as const;
+    const hooks = SessionHooks.layer.pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          ProjectStore.layer.pipe(Layer.provide(SqlitePersistence.layerMemory)),
+          ProjectionStore.layer.pipe(Layer.provide(SqlitePersistence.layerMemory)),
+          McpClientOAuth.layer.pipe(
+            Layer.provide(ServerSecretStore.layer),
+            Layer.provide(ServerConfig.layerTest(harness.cwd, { prefix: "session-hook-test-" })),
+          ),
+          ServerSettings.layerTest({
+            hooks: {
+              SessionStart: [{ matcher: "startup|resume", hooks: [handler] }],
+              TurnStart: [
+                {
+                  matcher: "continue",
+                  hooks: [
+                    {
+                      ...handler,
+                      input: { nested: { id: "${session_id}", value: "model=${model}" } },
+                    },
+                  ],
+                },
+                { matcher: "never", hooks: [{ ...handler, server: "missing" }] },
+              ],
+              SessionEnd: [{ hooks: [handler] }],
+            },
+            mcpServers: {
+              fixture: {
+                enabled: true,
+                transport: {
+                  type: "stdio",
+                  command: process.execPath,
+                  env: [],
+                  args: ["-e", hookServer],
+                },
+              },
+            },
+          }),
+        ),
+      ),
+      Layer.provide(FetchHttpClient.layer),
+    );
+    yield* Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+      yield* seedProject(sql, projectId, "Hooks", harness.cwd);
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make("create-hooks"),
+        threadId,
+        projectId,
+        title: "Hooks",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: harness.cwd,
+        createdBy: "user",
+        creationSource: "web",
+      });
+      for (const ordinal of [1, 2]) {
+        yield* startTurnAndAwaitRunning(
+          threadId,
+          `start-${ordinal}`,
+          `msg-${ordinal}`,
+          `hello ${ordinal}`,
+          ordinal,
+        );
+        const recorded = harness.turns[ordinal - 1]!;
+        assert.include(
+          recorded.turn.message.text,
+          ordinal === 1 ? "welcome-hooks-thread" : "model=" + modelSelection.model,
+        );
+        if (ordinal === 2) assert.notInclude(recorded.turn.message.text, "welcome-hooks-thread");
+        yield* completeTurn(orchestrator, threadId, recorded);
+        yield* worker.drain();
+      }
+      yield* orchestrator.dispatch({
+        type: "thread.settle",
+        threadId,
+        commandId: CommandId.make("settle-hooks"),
+      });
+      yield* worker.drain();
+      yield* orchestrator.dispatch({
+        type: "thread.archive",
+        threadId,
+        commandId: CommandId.make("archive-hooks"),
+      });
+      yield* worker.drain();
+      assert.equal(
+        yield* fs.readFileString(harness.cwd + "/calls"),
+        "SessionStart:startup\nTurnStart:hooks-thread\nSessionEnd:settled\n",
+      );
+    }).pipe(Effect.provide(harness.layerTest.pipe(Layer.provide(hooks))));
+  }).pipe(Effect.scoped, Effect.provide(Layer.merge(NodeServices.layer, NodeCrypto.layer))),
 );

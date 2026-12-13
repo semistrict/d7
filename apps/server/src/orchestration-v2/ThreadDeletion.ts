@@ -209,12 +209,18 @@ export const planThreadDeletion = Effect.fn("ThreadDeletion.planThreadDeletion")
       },
     });
   }
-  effects.push({
-    id: `effect:${command.commandId}:hotbed-session.end`,
-    commandId: command.commandId,
-    threadId: command.threadId,
-    request: { type: "hotbed-session.end" },
-  });
+  if (
+    projection.thread.archivedAt === null &&
+    projection.thread.settledOverride !== "settled" &&
+    projection.providerSessions.length > 0
+  ) {
+    effects.push({
+      id: `effect:${command.commandId}:session-hook.end`,
+      commandId: command.commandId,
+      threadId: command.threadId,
+      request: { type: "session-hook.end", reason: "deleted" },
+    });
+  }
   effects.push({
     id: `effect:${command.commandId}:scheduled-tasks.cleanup`,
     commandId: command.commandId,

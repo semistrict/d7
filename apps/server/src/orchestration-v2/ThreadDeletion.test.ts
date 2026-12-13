@@ -298,7 +298,7 @@ it.effect("queues provider and resource cleanup and preserves an earlier deletio
           detail: "Thread deleted.",
           revokeMcpCredential: true,
         },
-        { type: "hotbed-session.end" },
+        { type: "session-hook.end", reason: "deleted" },
         { type: "scheduled-tasks.cleanup" },
         { type: "terminal.cleanup" },
         { type: "preview.cleanup" },

@@ -6928,14 +6928,22 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       );
     }
 
-    if (command.type === "thread.archive" || command.type === "thread.settle") {
+    if (
+      (command.type === "thread.archive" || command.type === "thread.settle") &&
+      thread.archivedAt === null &&
+      thread.settledOverride !== "settled" &&
+      detachSessionIds.size > 0
+    ) {
       yield* Ref.update(effects, (existing) => [
         ...existing,
         {
-          id: `effect:${command.commandId}:hotbed-session.end`,
+          id: `effect:${command.commandId}:session-hook.end`,
           commandId: command.commandId,
           threadId: command.threadId,
-          request: { type: "hotbed-session.end" },
+          request: {
+            type: "session-hook.end",
+            reason: command.type === "thread.archive" ? "archived" : "settled",
+          },
         } satisfies PendingOrchestrationEffectV2,
       ]);
     }

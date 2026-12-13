@@ -80,6 +80,58 @@ T3 Code signed in to through the MCP gateway. OpenCode 1.x gets
 them only when T3 Code starts the OpenCode server, not on one set by URL. Muse Code and Pi aren't
 supported yet.
 
+## MCP tool hooks
+
+An environment can call an MCP tool automatically before the agent sees a prompt or when a thread closes. Add `hooks` alongside `mcpServers` in the environment's settings. Use an enabled server from T3 Code's list. The thread's and project's server switches apply. The server must support MCP 2025-11-25 over stdio or Streamable HTTP. For servers that require OAuth, enable the MCP gateway and sign in first.
+
+For example, this configuration uses the standalone Hotbed adapter from a T3 source checkout. Install the checkout's dependencies and make sure the environment can run Node and the Hotbed CLI. Replace the script path with its absolute path on that machine.
+
+```json
+{
+  "mcpServers": {
+    "hotbed-hooks": {
+      "command": "node",
+      "args": ["/path/to/t3/apps/server/scripts/hotbed-hooks.ts"]
+    }
+  },
+  "hooks": {
+    "TurnStart": [
+      { "hooks": [{ "type": "mcp_tool", "server": "hotbed-hooks", "tool": "session_hook" }] }
+    ],
+    "SessionEnd": [
+      { "hooks": [{ "type": "mcp_tool", "server": "hotbed-hooks", "tool": "session_hook" }] }
+    ]
+  }
+}
+```
+
+In a Git checkout this starts or reuses the thread's Hotbed session. The first prompt and a resumed session get the Hotbed briefing, including skill and memory summaries. Subsequent turns renew the binding. Ending a managed session stops its commands and releases its workspaces. The adapter leaves manually started sessions open.
+
+| Event          | When it runs                                                 | Optional `matcher` values        |
+| -------------- | ------------------------------------------------------------ | -------------------------------- |
+| `SessionStart` | Before the first prompt or when reopening a provider session | `startup`, `resume`              |
+| `TurnStart`    | Before each prompted turn, after any session start hooks     | `startup`, `resume`, `continue`  |
+| `SessionEnd`   | When the thread settles, is archived or is deleted           | `settled`, `archived`, `deleted` |
+
+Place a regular expression such as `"matcher": "startup|resume"` beside the inner `hooks` array. Omit it to match every value. Slash commands and compaction skip start hooks. End handlers should tolerate retries after a server restart.
+
+The tool receives the event as its arguments. Every event has `hook_event_name`, `session_id` (the T3 thread ID) and `cwd`. Start events include `source` and `model`. End events include `reason`. To pass selected fields instead, add an `input` object to the handler, for example `"input": { "thread": "${session_id}" }`. Keep secrets in the server's environment or headers.
+
+Return a JSON object as a single MCP text item or as `structuredContent`. Return `{}` for no action. To add context to the current prompt, return the matching event name and text.
+
+```json
+{
+  "hookSpecificOutput": {
+    "hookEventName": "TurnStart",
+    "additionalContext": "The project is using staging data."
+  }
+}
+```
+
+Handlers run in order. Start handlers can stop a turn with `{"continue": false, "stopReason": "Workspace unavailable"}`. Errors and timeouts let the turn proceed by default. Set `"onFailure": "block"` to stop it instead. The default `timeout` is 10 seconds per handler. End hooks cannot prevent cleanup. Remove the hook groups to turn them off.
+
+Hosted VM threads run hooks inside their own environment. Use an MCP server reachable from the VM. Dockyard manages VM snapshots and release independently, even if no hooks are configured.
+
 ## Subscribe to MCP events
 
 With **Settings → Labs → MCP gateway** enabled, ask a thread to discover events on a
