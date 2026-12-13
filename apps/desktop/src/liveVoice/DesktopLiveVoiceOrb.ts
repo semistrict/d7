@@ -1,5 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Resolves preload.cjs beside the bundled Electron main entrypoint.
-
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Resolves preload.cjs beside the bundled Electron main entrypoint.
 import * as NodePath from "node:path";
 
 import type {

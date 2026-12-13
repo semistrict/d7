@@ -420,42 +420,53 @@ describe("Sandbox backend config and Hotbed client", () => {
     expect(parseHotbedSnapshotKey("registry.cf/img#standard-4")).toBeNull();
     expect(parseHotbedSnapshotKey(null)).toBeNull();
 
-    const mismatchErr = new HotbedApiError(
-      "/hotbed.v1.SessionService/StartSession",
-      409,
-      "already_exists",
-      "session dy7-9e95b5866a112284137c71de-9c82db6429198e50 works on project dockyard7, not d7",
-    );
+    const mismatchErr = new HotbedApiError({
+      procedure: "/hotbed.v1.SessionService/StartSession",
+      status: 409,
+      code: "already_exists",
+      detail:
+        "session dy7-9e95b5866a112284137c71de-9c82db6429198e50 works on project dockyard7, not d7",
+    });
     expect(parseHotbedSessionProjectMismatch(mismatchErr)).toEqual({
       existingProject: "dockyard7",
       requestedProject: "d7",
     });
     expect(
       parseHotbedSessionProjectMismatch(
-        new HotbedApiError("/hotbed.v1.SessionService/StartSession", 500, "internal", "boom"),
+        new HotbedApiError({
+          procedure: "/hotbed.v1.SessionService/StartSession",
+          status: 500,
+          code: "internal",
+          detail: "boom",
+        }),
       ),
     ).toBeNull();
 
-    const offlineErr = new HotbedApiError(
-      "/hotbed.v1.WorkspaceService/RunCommand",
-      503,
-      "unavailable",
-      "vultr-ams-9926 is offline",
-    );
+    const offlineErr = new HotbedApiError({
+      procedure: "/hotbed.v1.WorkspaceService/RunCommand",
+      status: 503,
+      code: "unavailable",
+      detail: "vultr-ams-9926 is offline",
+    });
     expect(isHotbedWorkspaceUnavailableError(offlineErr)).toBe(true);
     expect(
       isHotbedWorkspaceUnavailableError(
-        new HotbedApiError("/hotbed.v1.WorkspaceService/RunCommand", 404, "not_found", "gone"),
+        new HotbedApiError({
+          procedure: "/hotbed.v1.WorkspaceService/RunCommand",
+          status: 404,
+          code: "not_found",
+          detail: "gone",
+        }),
       ),
     ).toBe(true);
     expect(
       isHotbedWorkspaceUnavailableError(
-        new HotbedApiError(
-          "/hotbed.v1.SessionService/StartSession",
-          403,
-          "permission_denied",
-          "no",
-        ),
+        new HotbedApiError({
+          procedure: "/hotbed.v1.SessionService/StartSession",
+          status: 403,
+          code: "permission_denied",
+          detail: "no",
+        }),
       ),
     ).toBe(false);
 
@@ -633,11 +644,20 @@ describe("Sandbox backend config and Hotbed client", () => {
     expect(attempts).toBe(3);
 
     await expect(client.listProjects()).rejects.toThrow(/forbidden/);
-    expect(isTransientHotbedRpcError(new HotbedApiError("/p", 503, "unavailable", "reset"))).toBe(
-      true,
-    );
     expect(
-      isTransientHotbedRpcError(new HotbedApiError("/p", 403, "permission_denied", "no")),
+      isTransientHotbedRpcError(
+        new HotbedApiError({ procedure: "/p", status: 503, code: "unavailable", detail: "reset" }),
+      ),
+    ).toBe(true);
+    expect(
+      isTransientHotbedRpcError(
+        new HotbedApiError({
+          procedure: "/p",
+          status: 403,
+          code: "permission_denied",
+          detail: "no",
+        }),
+      ),
     ).toBe(false);
 
     const controller = new AbortController();

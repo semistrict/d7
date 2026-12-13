@@ -1,4 +1,5 @@
 import { isLiveSubagentShell, type OrchestrationV2ThreadShell } from "@t3tools/contracts";
+import * as Schema from "effect/Schema";
 import type { AppEnv } from "../env.ts";
 
 export interface HotbedConfig {
@@ -97,19 +98,18 @@ interface GetLogLinesResponse {
   readonly cut?: boolean;
 }
 
-export class HotbedApiError extends Error {
-  readonly status: number;
-  readonly code: string;
-  readonly procedure: string;
-
-  constructor(procedure: string, status: number, code: string, message: string) {
-    super(`Hotbed ${procedure} failed (${code || status}): ${message}`);
-    this.name = "HotbedApiError";
-    this.procedure = procedure;
-    this.status = status;
-    this.code = code;
+export class HotbedApiError extends Schema.TaggedError<HotbedApiError>()("HotbedApiError", {
+  status: Schema.Number,
+  code: Schema.String,
+  procedure: Schema.String,
+  detail: Schema.String,
+}) {
+  override get message() {
+    return `Hotbed ${this.procedure} failed (${this.code || this.status}): ${this.detail}`;
   }
 }
+
+const isHotbedApiError = Schema.is(HotbedApiError);
 
 const PUT_FILE_CLIENT_CHUNK_BYTES = 2 * 1024 * 1024;
 const WORKSPACE_READY_POLL_MS = 200;
@@ -212,7 +212,7 @@ export function parseHotbedSnapshotKey(
 export function parseHotbedSessionProjectMismatch(
   err: unknown,
 ): { readonly existingProject: string; readonly requestedProject: string } | null {
-  if (!(err instanceof HotbedApiError)) return null;
+  if (!isHotbedApiError(err)) return null;
   if (err.code !== "already_exists" && err.status !== 409) return null;
   const match = /works on project\s+([^\s,]+),?\s+not\s+([^\s,]+)/i.exec(err.message);
   if (!match?.[1] || !match[2]) return null;
@@ -220,7 +220,7 @@ export function parseHotbedSessionProjectMismatch(
 }
 
 export function isHotbedWorkspaceUnavailableError(err: unknown): boolean {
-  if (!(err instanceof HotbedApiError)) return false;
+  if (!isHotbedApiError(err)) return false;
   if (err.code === "unavailable" || err.status === 503) return true;
   if (
     err.procedure.startsWith("/hotbed.v1.WorkspaceService/") &&
@@ -278,7 +278,7 @@ export function isHotbedWorkspaceLive(ws: HotbedWorkspace | null | undefined): b
 }
 
 export function isNotFoundError(err: unknown): boolean {
-  return err instanceof HotbedApiError && (err.code === "not_found" || err.status === 404);
+  return isHotbedApiError(err) && (err.code === "not_found" || err.status === 404);
 }
 
 const TRANSIENT_RPC_STATUSES = new Set([429, 502, 503, 504]);
@@ -289,7 +289,7 @@ export function isTransientHotbedRpcError(
   err: unknown,
   mode: "all" | "transient-http" = "all",
 ): boolean {
-  if (err instanceof HotbedApiError) {
+  if (isHotbedApiError(err)) {
     if (TRANSIENT_RPC_STATUSES.has(err.status) || err.code === "unavailable") {
       return true;
     }
@@ -366,7 +366,7 @@ export class HotbedClient {
           } catch {
             // keep raw error body
           }
-          throw new HotbedApiError(procedure, res.status, code, message);
+          throw new HotbedApiError({ procedure, status: res.status, code, detail: message });
         }
         if (!text.trim()) {
           return {} as TResp;

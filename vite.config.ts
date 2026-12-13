@@ -549,8 +549,8 @@ export default defineConfig({
         rules: Object.fromEntries(Object.keys(EFFECT_RULES).map((rule) => [rule, "off" as const])),
       },
       {
-        // The clients have no Effect platform layer to supply these.
-        files: ["apps/web/**", "apps/mobile/**", "apps/mobile-nitro/**"],
+        // Clients and Cloudflare Workers use their runtime’s native platform APIs.
+        files: ["apps/web/**", "apps/mobile/**", "apps/mobile-nitro/**", "apps/cloud/**"],
         rules: {
           "effecttsgo/global-console": "off",
           "effecttsgo/global-date": "off",
@@ -558,6 +558,10 @@ export default defineConfig({
           "effecttsgo/global-random": "off",
           "effecttsgo/global-timers": "off",
         },
+      },
+      {
+        files: ["apps/cloud/**"],
+        rules: { "effecttsgo/crypto-random-uuid": "off" },
       },
       {
         files: [

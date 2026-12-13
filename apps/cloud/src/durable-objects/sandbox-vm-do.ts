@@ -2689,7 +2689,6 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
   }
 
   private scheduleCheck(delayMs = CHECK_INTERVAL_MS): Promise<void> {
-    // oxlint-disable-next-line effecttsgo/global-date -- Durable Object alarms require an absolute wall-clock timestamp.
     return this.ctx.storage.setAlarm(Date.now() + delayMs);
   }
 

@@ -150,6 +150,10 @@
       // Expo loads plugins and the fingerprint config by string; Metro embeds the browser entry in the native WebView.
       "entry": [
         "index.ts!",
+        "index.web.tsx!",
+        "vite.web.config.ts",
+        "src/web-shims/*.{ts,tsx}!",
+        "src/lib/materialYouTheme.android.ts!",
         "fingerprint.config.js",
         "plugins/*.cjs",
         "scripts/generate-device-stream.mts",
@@ -159,6 +163,8 @@
       // Fonts are configured as asset paths; Expo autolinks the native packages.
       "ignoreDependencies": [
         "@expo-google-fonts/dm-sans",
+        "@fontsource-variable/inter",
+        "@fontsource-variable/martian-mono",
         "@t3tools/mobile-review-diff-native",
         "@t3tools/mobile-terminal-native",
       ],

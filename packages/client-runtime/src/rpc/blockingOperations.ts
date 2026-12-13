@@ -245,7 +245,7 @@ export function createBlockingOperationTracker(options?: {
     if (delayMs <= 0) {
       reveal();
     } else {
-      // @effect-diagnostics-next-line globalTimers:off -- UI delay outside Effect runtime
+      // oxlint-disable-next-line effecttsgo/global-timers -- UI delay outside Effect runtime
       pendingTimers.set(entry.id, setTimeout(reveal, delayMs));
     }
 

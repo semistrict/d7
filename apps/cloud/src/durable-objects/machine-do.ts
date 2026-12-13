@@ -152,7 +152,6 @@ export class MachineDO extends DurableObject<AppEnv> {
         this.pending.delete(id);
         resolve(value);
       };
-      // oxlint-disable-next-line effecttsgo/global-timers -- Worker socket callbacks own the pending request.
       const timer = setTimeout(() => finish({ status: 504 }), 30000);
       this.pending.set(id, finish);
       try {

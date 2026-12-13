@@ -231,6 +231,12 @@ const make = Effect.gen(function* () {
     }
 
     const answerSdp = yield* response.text.pipe(
+      Effect.tapError((error) =>
+        Effect.logWarning("liveVoice.openai.responseFailed", {
+          status: response.status,
+          reason: error._tag,
+        }),
+      ),
       Effect.mapError(() => new RealtimeVoiceError({ provider: "openai", reason: "unavailable" })),
     );
     if (!answerSdp.trim()) {
@@ -351,6 +357,12 @@ const make = Effect.gen(function* () {
     }
 
     const token = yield* HttpClientResponse.schemaBodyJson(GoogleAuthTokenResponse)(response).pipe(
+      Effect.tapError((error) =>
+        Effect.logWarning("liveVoice.google.responseFailed", {
+          status: response.status,
+          reason: error._tag,
+        }),
+      ),
       Effect.mapError(() => new RealtimeVoiceError({ provider: "google", reason: "unavailable" })),
     );
     if (!token.name.trim()) {

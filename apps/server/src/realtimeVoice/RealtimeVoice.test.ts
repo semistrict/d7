@@ -1,4 +1,4 @@
-// @effect-diagnostics globalFetch:off globalFetchInEffect:off - real HTTP boundary test against NodeHttpServer.
+// oxlint-disable effecttsgo/global-fetch-in-effect -- Exercise the real HTTP boundary against NodeHttpServer.
 import { it as effectIt } from "@effect/vitest";
 import { expect } from "vite-plus/test";
 import {
@@ -7,8 +7,6 @@ import {
   AuthOrchestrationReadScope,
   AuthSessionId,
   AuthTerminalOperateScope,
-  CloudSpeechError,
-  DEFAULT_SERVER_SETTINGS,
   EnvironmentAuthenticatedAuth,
   EnvironmentAuthenticatedPrincipal,
   EnvironmentRealtimeVoiceHttpApi,
@@ -17,7 +15,6 @@ import {
 import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
-import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import { HttpClient, HttpClientResponse } from "effect/http";
 import * as HttpApi from "effect/http-api/HttpApi";
@@ -25,6 +22,7 @@ import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 import * as HttpRouter from "effect/http/HttpRouter";
 import * as HttpServer from "effect/http/HttpServer";
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as FileSystem from "effect/FileSystem";
 import type * as NetAddress from "effect/net/NetAddress";
@@ -59,30 +57,39 @@ const principal = (...scopes: AuthEnvironmentScope[]) =>
     ),
   );
 
-const defaultSettingsLayer = Layer.mock(ServerSettings.ServerSettingsService)({
-  getSettings: Effect.succeed(DEFAULT_SERVER_SETTINGS),
-});
+const speechLayer = (
+  http: Layer.Layer<HttpClient.HttpClient>,
+  settings: Parameters<typeof ServerSettings.layerTest>[0] = {},
+) =>
+  CloudSpeech.layer.pipe(
+    Layer.provideMerge(
+      Layer.mergeAll(
+        http,
+        ServerSettings.layerTest(settings),
+        SecretResolver.layer({ drivers: [], secretProviders: Effect.succeed({}) }).pipe(
+          Layer.provide(Layer.merge(NodeServices.layer, NodeCrypto.layer)),
+        ),
+      ),
+    ),
+  );
 
-const emptyResolverLayer = Layer.mock(SecretResolver.SecretResolver)({
-  invalidate: () => Effect.void,
-});
-
-const emptyConversationStoreLayer = Layer.mock(
+const emptyConversationStoreLayer = Layer.succeed(
   RealtimeVoiceConversationStore.RealtimeVoiceConversationStore,
-)({
-  getSnapshot: () =>
-    Effect.succeed({
-      summary: "",
-      compactedUpToSeq: 0,
-      compactedAt: null,
-      totalMessages: 0,
-      messages: [],
-    }),
-  append: () => Effect.void,
-  buildPromptMemory: () => Effect.succeed(""),
-  search: () => Effect.succeed([]),
-  compactIfNeeded: () => Effect.succeed(false),
-});
+  {
+    getSnapshot: () =>
+      Effect.succeed({
+        summary: "",
+        compactedUpToSeq: 0,
+        compactedAt: null,
+        totalMessages: 0,
+        messages: [],
+      }),
+    append: () => Effect.void,
+    buildPromptMemory: () => Effect.succeed(""),
+    search: () => Effect.succeed([]),
+    compactIfNeeded: () => Effect.succeed(false),
+  },
+);
 
 effectIt.effect("brokers WebRTC SDP offer to OpenAI Realtime calls endpoint", () =>
   Effect.gen(function* () {
@@ -110,22 +117,13 @@ effectIt.effect("brokers WebRTC SDP offer to OpenAI Realtime calls endpoint", ()
         }),
       ),
     );
-    const fakeCloud = Layer.mock(CloudSpeech.CloudSpeech)({
-      resolveKey: () => Effect.succeed(Redacted.make("sk-test-realtime")),
-    });
-
     const service = yield* RealtimeVoiceService.RealtimeVoiceService.pipe(
       Effect.provide(
         RealtimeVoiceService.layer.pipe(
           Layer.provide(
-            Layer.mergeAll(
-              fakeHttp,
-              fakeCloud,
-              defaultSettingsLayer,
-              emptyResolverLayer,
-              emptyConversationStoreLayer,
-            ),
+            speechLayer(fakeHttp, { cloudSpeechCredentials: { openai: "sk-test-realtime" } }),
           ),
+          Layer.provide(emptyConversationStoreLayer),
         ),
       ),
     );
@@ -183,26 +181,13 @@ effectIt.effect("mints a constrained ephemeral token for Google Gemini 3.8 Live"
         }),
       ),
     );
-    const fakeCloud = Layer.mock(CloudSpeech.CloudSpeech)({});
-    const settingsWithGoogle = Layer.mock(ServerSettings.ServerSettingsService)({
-      getSettings: Effect.succeed({
-        ...DEFAULT_SERVER_SETTINGS,
-        realtimeVoiceCredentials: { google: "AIza-test-gemini-key" },
-      }),
-    });
-
     const service = yield* RealtimeVoiceService.RealtimeVoiceService.pipe(
       Effect.provide(
         RealtimeVoiceService.layer.pipe(
           Layer.provide(
-            Layer.mergeAll(
-              fakeHttp,
-              fakeCloud,
-              settingsWithGoogle,
-              emptyResolverLayer,
-              emptyConversationStoreLayer,
-            ),
+            speechLayer(fakeHttp, { realtimeVoiceCredentials: { google: "AIza-test-gemini-key" } }),
           ),
+          Layer.provide(emptyConversationStoreLayer),
         ),
       ),
     );
@@ -318,22 +303,11 @@ effectIt.effect("maps missing OpenAI and Google keys to RealtimeVoiceError(missi
       HttpClient.HttpClient,
       HttpClient.make(() => Effect.die("should not call HTTP")),
     );
-    const fakeCloud = Layer.mock(CloudSpeech.CloudSpeech)({
-      resolveKey: () =>
-        Effect.fail(new CloudSpeechError({ provider: "openai", reason: "missing-key" })),
-    });
     const service = yield* RealtimeVoiceService.RealtimeVoiceService.pipe(
       Effect.provide(
         RealtimeVoiceService.layer.pipe(
-          Layer.provide(
-            Layer.mergeAll(
-              fakeHttp,
-              fakeCloud,
-              defaultSettingsLayer,
-              emptyResolverLayer,
-              emptyConversationStoreLayer,
-            ),
-          ),
+          Layer.provide(speechLayer(fakeHttp)),
+          Layer.provide(emptyConversationStoreLayer),
         ),
       ),
     );
@@ -365,7 +339,7 @@ effectIt.live("enforces per-tool auth scopes on HTTP tool execution", () =>
       Layer.provide(realtimeVoiceHttpApiLayer),
       Layer.provide(principal(AuthOrchestrationReadScope)),
       Layer.provide(
-        Layer.mock(RealtimeVoiceService.RealtimeVoiceService)({
+        Layer.succeed(RealtimeVoiceService.RealtimeVoiceService, {
           configuredKeys: Effect.succeed({ openai: true, google: false }),
           setGoogleKey: () => Effect.void,
           createSession: () =>
@@ -386,7 +360,7 @@ effectIt.live("enforces per-tool auth scopes on HTTP tool execution", () =>
       ),
       Layer.provide(emptyConversationStoreLayer),
       Layer.provide(
-        Layer.mock(OrbSubagentService.OrbSubagentService)({
+        Layer.succeed(OrbSubagentService.OrbSubagentService, {
           startSubagent: () => Effect.die("unused"),
           cancelSubagent: () => Effect.succeed({ cancelledRunIds: [] }),
           getStatus: () =>
@@ -563,27 +537,13 @@ effectIt.live(
           }),
         ),
       );
-      const fakeCloud = Layer.mock(CloudSpeech.CloudSpeech)({
-        resolveKey: () =>
-          Effect.fail(new CloudSpeechError({ provider: "openai", reason: "missing-key" })),
-      });
-      const settingsWithGoogle = Layer.mock(ServerSettings.ServerSettingsService)({
-        getSettings: Effect.succeed({
-          ...DEFAULT_SERVER_SETTINGS,
-          realtimeVoiceCredentials: { google: "AIza-test-compact-key" },
-        }),
-      });
-
       const makeStoreLayer = () =>
         RealtimeVoiceConversationStore.layer.pipe(
+          Layer.provide(fakeServerConfig),
           Layer.provide(
-            Layer.mergeAll(
-              fakeServerConfig,
-              fakeHttp,
-              fakeCloud,
-              settingsWithGoogle,
-              emptyResolverLayer,
-            ),
+            speechLayer(fakeHttp, {
+              realtimeVoiceCredentials: { google: "AIza-test-compact-key" },
+            }),
           ),
         );
 
