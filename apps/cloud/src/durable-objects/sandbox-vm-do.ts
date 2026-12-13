@@ -1258,12 +1258,8 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
     }
 
     this.hotbedWorkspaceVerified = true;
-    if (startedFromSnapshot) {
-      // Snapshots captured by Dockyard already contain /opt/t3-server; skip redundant check RPC.
-      this.hotbedRuntimeVerified = true;
-      if (isBaseFork && state.workspace_dir) {
-        this.linkedHotbedRepos.add(state.workspace_dir);
-      }
+    if (startedFromSnapshot && isBaseFork && state.workspace_dir) {
+      this.linkedHotbedRepos.add(state.workspace_dir);
     }
     this.updateState({
       backendKind: "hotbed",
@@ -1921,15 +1917,21 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
 
   private async ensureHotbedRuntimeInstalled(launchCtx: DaemonLaunchContext): Promise<void> {
     if (!this.isHotbed() || this.hotbedRuntimeVerified) return;
+    // A restored snapshot can predate the deployed server. Only update between daemon runs.
+    if (this.readState().hotbed_server_cmd_id) return;
+    const bin = this.getT3Bin();
+    const runtime =
+      bin === T3_BIN ? await this.env.BACKUPS.head("system/hotbed-runtime/t3-server.tar.gz") : null;
     const check = await this.runtimeExec(
       [
         "/bin/bash",
         "-lc",
-        `command -v node >/dev/null 2>&1 && test -x ${shellSingleQuote(this.getT3Bin())}`,
+        `command -v node >/dev/null 2>&1 && test -x ${shellSingleQuote(bin)}` +
+          (runtime ? " && cat /opt/t3-server/dist/.runtime-etag 2>/dev/null" : ""),
       ],
       { timeoutMs: 15_000 },
     );
-    if (check.exitCode === 0) {
+    if (check.exitCode === 0 && (!runtime || check.stdout.trim() === runtime.etag)) {
       this.hotbedRuntimeVerified = true;
       return;
     }
@@ -1947,6 +1949,11 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
           'curl -fsSL -H "Authorization: Bearer $DOCKYARD_BROKER_TOKEN" "$DOCKYARD_BROKER_URL/_sandbox-broker/runtime-assets/git-credential-dockyard.sh" -o /tmp/git-credential-dockyard.sh',
           'curl -fsSL -H "Authorization: Bearer $DOCKYARD_BROKER_TOKEN" "$DOCKYARD_BROKER_URL/_sandbox-broker/runtime-assets/gh-shim.mjs" -o /tmp/gh-shim.mjs',
           "sudo bash /tmp/dockyard-provision.sh",
+          ...(runtime
+            ? [
+                `echo ${shellSingleQuote(runtime.etag)} | sudo tee /opt/t3-server/dist/.runtime-etag >/dev/null`,
+              ]
+            : []),
         ].join(" && "),
       ],
       {

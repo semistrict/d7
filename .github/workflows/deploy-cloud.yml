@@ -79,7 +79,8 @@ jobs:
           set -euo pipefail
           pnpm run build:web
           pnpm run build:mobile
-          node scripts/stage-t3-server.mjs
+          # Stage once for both container images and publish the same server for Hotbed VMs.
+          node scripts/setup-hotbed-base.mjs --upload-r2-only
           first_line="${DEPLOY_MESSAGE%%$'\n'*}"
           # Same "<subject> (<sha>)" message shape as local deploys.
           # shellcheck disable=SC2086 # FORCE is empty or a single flag.

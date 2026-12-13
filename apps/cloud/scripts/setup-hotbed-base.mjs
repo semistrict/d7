@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Usage: node apps/cloud/scripts/setup-hotbed-base.mjs [--skip-build] [--fresh] [--verify] [--verify-only]
+// Usage: node apps/cloud/scripts/setup-hotbed-base.mjs [--skip-build] [--fresh] [--verify] [--verify-only] [--upload-r2-only]
 
 import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
@@ -41,7 +41,7 @@ const hotbedToken = process.env.HOTBED_TOKEN || devVars.HOTBED_TOKEN || "";
 const project = process.env.HOTBED_PROJECT || devVars.HOTBED_PROJECT || "dockyard7";
 const arch = process.env.HOTBED_ARCH || devVars.HOTBED_ARCH || "amd64";
 
-if (!hotbedUrl || !hotbedToken) {
+if ((!uploadR2Only || runVerify) && (!hotbedUrl || !hotbedToken)) {
   console.error("Missing HOTBED_URL or HOTBED_TOKEN (set in env or apps/cloud/.dev.vars)");
   process.exit(1);
 }
@@ -202,7 +202,6 @@ function stageAndPackServer() {
 function uploadRuntimeAssetsToR2(tarPath) {
   const bucket = process.env.DOCKYARD_R2_BUCKET || "dockyard7-backups";
   const uploads = [
-    ["t3-server.tar.gz", tarPath, "application/gzip"],
     ["provision.sh", NodePath.join(cloudDir, "hotbed/provision.sh"), "text/plain; charset=utf-8"],
     [
       "git-credential-dockyard.sh",
@@ -214,12 +213,15 @@ function uploadRuntimeAssetsToR2(tarPath) {
       NodePath.join(cloudDir, "sandbox-bridge/gh-shim.mjs"),
       "text/plain; charset=utf-8",
     ],
+    // Publish the server last. Its ETag tells cold VMs when to install the new runtime.
+    ["t3-server.tar.gz", tarPath, "application/gzip"],
   ];
   console.log(`[setup-hotbed] Uploading runtime assets to R2 bucket ${bucket}...`);
   for (const [name, filePath, contentType] of uploads) {
     const res = NodeChildProcess.spawnSync(
-      "npx",
+      "pnpm",
       [
+        "exec",
         "cf",
         "r2",
         "objects",
