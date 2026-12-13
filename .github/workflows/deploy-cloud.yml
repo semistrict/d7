@@ -10,6 +10,7 @@ on:
     paths:
       - apps/cloud/**
       - apps/web/**
+      - apps/mobile/**
       - apps/server/**
       - packages/**
       - package.json
@@ -60,9 +61,9 @@ jobs:
       - name: Setup Vite+
         uses: ./.github/actions/setup-ci-deps
         with:
-          install-args: --filter=@t3tools/cloud... --filter=@t3tools/web... --filter=t3...
+          install-args: --filter=@t3tools/cloud... --filter=@t3tools/web... --filter=@t3tools/mobile... --filter=t3...
 
-      # Builds the web client and the headless t3 server bundle, then `cf deploy` builds both
+      # Builds the web client, mobile web client, and the headless t3 server bundle, then `cf deploy` builds both
       # container images from apps/cloud/Dockerfile (Docker is on the runner) and uploads the
       # Worker. Secrets stay as they are: a deploy without --secrets-file keeps the deployed
       # values. Without --force, a deploy stops if the Worker was changed outside this workflow.
@@ -77,6 +78,7 @@ jobs:
         run: |
           set -euo pipefail
           pnpm run build:web
+          pnpm run build:mobile
           node scripts/stage-t3-server.mjs
           first_line="${DEPLOY_MESSAGE%%$'\n'*}"
           # Same "<subject> (<sha>)" message shape as local deploys.

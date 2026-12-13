@@ -30,7 +30,7 @@ export default defineConfig({
     triggers: [triggers.fetch({ pattern: "*.d7.semistrict.com/*", zone: "semistrict.com" })],
     assets: {
       notFoundHandling: "single-page-application",
-      runWorkerFirst: ["/*", "!/assets/*"],
+      runWorkerFirst: ["/*", "!/assets/*", "!/mobile/assets/*"],
     },
     exports: {
       OrgRegistryDO: cfExports.durableObject({ storage: "sqlite" }),

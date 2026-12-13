@@ -64,7 +64,8 @@ function isSpaHtmlNavigation(request: Request, url: URL): boolean {
     !url.pathname.startsWith("/ws") &&
     !url.pathname.startsWith("/_dockyard/") &&
     !url.pathname.startsWith("/.well-known/") &&
-    !url.pathname.startsWith("/assets/")
+    !url.pathname.startsWith("/assets/") &&
+    !url.pathname.startsWith("/mobile/assets/")
   );
 }
 
@@ -85,6 +86,7 @@ function shouldLogHttpRequest(request: Request, url: URL, status: number, isNav:
     url.pathname === "/api/observability/v1/traces" ||
     url.pathname === "/_sandbox-broker/orchestrator/shell-sync" ||
     url.pathname.startsWith("/assets/") ||
+    url.pathname.startsWith("/mobile/assets/") ||
     url.pathname.startsWith("/_dockyard/")
   ) {
     return false;
@@ -381,9 +383,21 @@ export default {
         );
       }
 
-      // 9. Serve the real T3 Code web SPA from Cloudflare Static Assets (injecting Dockyard 7 head tags on HTML)
+      // 9. Serve the React Native Web mobile SPA at `/mobile` or the desktop web SPA from Cloudflare Static Assets
       if (env.ASSETS) {
-        const assetRes = await env.ASSETS.fetch(request);
+        const isMobileRoute = url.pathname === "/mobile" || url.pathname.startsWith("/mobile/");
+        const lastSegment = url.pathname.slice(url.pathname.lastIndexOf("/") + 1);
+        const isMobileStaticFile =
+          url.pathname.startsWith("/mobile/assets/") ||
+          (isMobileRoute && url.pathname !== "/mobile" && /\.[a-z0-9]+$/i.test(lastSegment));
+        const assetRequest =
+          isMobileRoute && !isMobileStaticFile
+            ? new Request(new URL("/mobile/index.html", url.origin), {
+                method: request.method,
+                headers: request.headers,
+              })
+            : request;
+        const assetRes = await env.ASSETS.fetch(assetRequest);
         const contentType = assetRes.headers.get("Content-Type") ?? "";
         if (contentType.includes("text/html")) {
           let html = injectDockyardHead(await assetRes.text());

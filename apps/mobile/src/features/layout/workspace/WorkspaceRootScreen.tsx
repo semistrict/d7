@@ -43,6 +43,7 @@ import {
   WORKSPACE_DOCK,
   workspaceDockBottomClearance,
   workspaceUsesColumns,
+  type WorkspaceTab,
 } from "./workspace-tabs-state";
 import { WorkspaceTabDock } from "./WorkspaceTabDock";
 import {
@@ -56,24 +57,25 @@ const TAB_TITLES = WORKSPACE_TAB_LABELS;
 
 function WorkspaceRootTitle(props: {
   readonly columnWidth: number;
+  readonly selectedTab: WorkspaceTab;
+  readonly settingsOpen: boolean;
   readonly onOpenEnvironments: () => void;
 }) {
   const gt = useGT();
   const m = useMessages();
-  const { state, settingsOpen } = useWorkspaceTabs()!;
   const maxWidth = Math.max(0, props.columnWidth - (use(HeaderItemsWidthContext) ?? 160));
   const enabled = useEnabledNavigationTabs();
-  const tabTitle = settingsOpen
+  const tabTitle = props.settingsOpen
     ? gt`Settings`
     : enabled.length
-      ? m(TAB_TITLES[state.selectedTab])
+      ? m(TAB_TITLES[props.selectedTab])
       : gt({ context: "screen title when every navigation tab is hidden" })`Navigation`;
   return (
     <View style={{ width: maxWidth, minHeight: 32, justifyContent: "center" }}>
       <WorkspaceConnectionTitle
         brand={
-          !settingsOpen && isSharedSlotTab(state.selectedTab) ? (
-            <SharedSlotTitle tab={state.selectedTab} />
+          !props.settingsOpen && isSharedSlotTab(props.selectedTab) ? (
+            <SharedSlotTitle tab={props.selectedTab} />
           ) : (
             <CompactBrandTitle
               accessibilityLabel={gt`${{ product: "T3 Code" }}, ${{ title: tabTitle }}`}
@@ -120,6 +122,8 @@ function WorkspaceRootContent() {
   const renderHeaderTitle = () => (
     <WorkspaceRootTitle
       columnWidth={width}
+      selectedTab={state.selectedTab}
+      settingsOpen={settingsOpen}
       onOpenEnvironments={() => openSettings(navigation, "SettingsEnvironments")}
     />
   );

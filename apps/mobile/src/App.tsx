@@ -15,6 +15,7 @@ import {
   createPathConfigForStaticNavigation,
   createStaticNavigation,
   getActionFromState,
+  getPathFromState,
   getStateFromPath,
   type NavigationAction,
   type NavigationState,
@@ -130,10 +131,34 @@ const linkingConfig = {
   screens: createPathConfigForStaticNavigation(RootStack, { initialRouteName: "Home" }) ?? {},
 } as const;
 
+const WEB_BASE_PATH = "/mobile";
+
+function stripWebBasePath(path: string): string {
+  if (Platform.OS !== "web") return path;
+  if (path === WEB_BASE_PATH || path === `${WEB_BASE_PATH}/`) return "/";
+  if (path.startsWith(`${WEB_BASE_PATH}/`)) return path.slice(WEB_BASE_PATH.length);
+  if (path.startsWith(`${WEB_BASE_PATH}?`)) return `/${path.slice(WEB_BASE_PATH.length)}`;
+  return path;
+}
+
+function withWebBasePath(path: string): string {
+  if (Platform.OS !== "web") return path;
+  if (path === "" || path === "/") return WEB_BASE_PATH;
+  if (
+    path === WEB_BASE_PATH ||
+    path.startsWith(`${WEB_BASE_PATH}/`) ||
+    path.startsWith(`${WEB_BASE_PATH}?`)
+  ) {
+    return path;
+  }
+  return path.startsWith("/") ? `${WEB_BASE_PATH}${path}` : `${WEB_BASE_PATH}/${path}`;
+}
+
 function getAppStateFromPath(path: string, options: Parameters<typeof getStateFromPath>[1]) {
+  const normalizedPath = stripWebBasePath(path);
   return pipe(
-    getStateFromPath(path, options),
-    (state) => restoreDraftLinkState(state, path),
+    getStateFromPath(normalizedPath, options),
+    (state) => restoreDraftLinkState(state, normalizedPath),
     (state) => restoreSettingsLinkState(state, settingsLinkPage()),
     takeThreadPromptLink,
     takeNewTaskPromptLink,
@@ -178,6 +203,10 @@ const appLinking = {
     );
   },
   getStateFromPath: getAppStateFromPath,
+  getPathFromState: (
+    state: Parameters<typeof getPathFromState>[0],
+    options: Parameters<typeof getPathFromState>[1],
+  ) => withWebBasePath(getPathFromState(state, options)),
 };
 
 function appLinkAction(href: string): NavigationAction {
