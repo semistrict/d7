@@ -1,19 +1,8 @@
-import { createElement, useEffect, useState, type ComponentType } from "react";
-import { createRoot } from "react-dom/client";
-
+import "./src/web-polyfills";
 import "./web-fonts.css";
 
-// React Native libraries expect __DEV__ and process.env on globalThis.
-const g = globalThis as unknown as {
-  __DEV__?: boolean;
-  process?: { env?: Record<string, string | undefined> };
-};
-if (typeof g.__DEV__ === "undefined") {
-  g.__DEV__ = process.env.NODE_ENV !== "production";
-}
-if (!g.process) {
-  g.process = { env: {} };
-}
+import { createElement, useEffect, useState, type ComponentType } from "react";
+import { createRoot } from "react-dom/client";
 
 import { waitForEarlyStartup } from "./src/startup";
 import App from "./src/App";
