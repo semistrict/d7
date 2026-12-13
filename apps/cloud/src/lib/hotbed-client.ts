@@ -1,3 +1,4 @@
+import { isLiveSubagentShell, type OrchestrationV2ThreadShell } from "@t3tools/contracts";
 import type { AppEnv } from "../env.ts";
 
 export interface HotbedConfig {
@@ -247,6 +248,31 @@ export function formatEnvList(env?: Record<string, string>): Array<string> {
   return out;
 }
 
+type ThreadActivity = Pick<
+  OrchestrationV2ThreadShell,
+  | "status"
+  | "activityRunStatus"
+  | "activeRunId"
+  | "pendingRuntimeRequest"
+  | "pendingBackgroundTasks"
+  | "runningSubagentCount"
+  | "settledOverride"
+  | "archivedAt"
+>;
+
+export function canReleaseSandbox(
+  threads: readonly ThreadActivity[],
+  requireSettled: boolean,
+): boolean {
+  return threads.every(
+    (thread) =>
+      !thread.activeRunId &&
+      !isLiveSubagentShell(thread) &&
+      !thread.runningSubagentCount &&
+      (!requireSettled || thread.archivedAt != null || thread.settledOverride === "settled"),
+  );
+}
+
 export function isHotbedWorkspaceLive(ws: HotbedWorkspace | null | undefined): boolean {
   return Boolean(ws && ws.id && ws.state && LIVE_WORKSPACE_STATES.has(ws.state));
 }
@@ -481,6 +507,7 @@ export class HotbedClient {
       ...(input.t3codeThreadId ? { t3codeThreadId: input.t3codeThreadId } : {}),
       omitMemories: true,
       omitSkills: true,
+      omitAgents: true,
     };
     try {
       return await this.rpc("/hotbed.v1.SessionService/StartSession", payload);
@@ -495,7 +522,7 @@ export class HotbedClient {
 
   async endSession(id: string): Promise<void> {
     try {
-      await this.rpc("/hotbed.v1.SessionService/EndSession", { id });
+      await this.rpc("/hotbed.v1.SessionService/EndSession", { id }, { timeoutMs: 15_000 });
     } catch (err) {
       if (isNotFoundError(err)) return;
       throw err;

@@ -95,6 +95,7 @@ import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import { restartSteerPrompt } from "./restartSteerPrompt.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import { unsentManualContinuationSource } from "@t3tools/shared/orchestrationV2ManualContinuation";
+import * as HotbedSessions from "./HotbedSessions.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 import {
   ContextHandoffBackgroundWorkError,
@@ -477,6 +478,7 @@ export const layer: Layer.Layer<
     const setupScripts = yield* ProjectSetupScriptRunner.ProjectSetupScriptRunner;
     const providerAuth = yield* ProviderAuthService.ProviderAuthService;
     const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
+    const hotbed = yield* HotbedSessions.HotbedSessions;
     const providerSessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
     const runExecution = yield* RunExecutionService.RunExecutionServiceV2;
     const runtimePolicy = yield* RuntimePolicy.RuntimePolicyV2;
@@ -1750,6 +1752,14 @@ export const layer: Layer.Layer<
       let effectiveHandoffs = handoffs;
       let resumeFellBack = false;
       const slashCommand = isSlashCommandMessage(providerMessage);
+      const hotbedBriefing =
+        slashCommand || isCompactionCommandMessage(providerMessage) || !resolvedRuntimePolicy.cwd
+          ? ""
+          : yield* hotbed.start({
+              threadId: input.threadId,
+              cwd: resolvedRuntimePolicy.cwd,
+              model: run.modelSelection.model,
+            });
       const goalDriver =
         session.driver === "codex" ||
         session.driver === "claudeAgent" ||
@@ -2009,7 +2019,13 @@ export const layer: Layer.Layer<
             return handoffBudget({
               tokenCap,
               modelContextWindow,
-              userText: [restartNote, startupPersistentAgents, formattedNextTurn, userText]
+              userText: [
+                restartNote,
+                nativeThreadHasPromptedTurns ? "" : hotbedBriefing,
+                startupPersistentAgents,
+                formattedNextTurn,
+                userText,
+              ]
                 .filter((part) => part !== "")
                 .join("\n\n"),
               attachments: promptAttachments,
@@ -2812,6 +2828,7 @@ export const layer: Layer.Layer<
         retryHandoff.attachments.length > 0 ||
         sideChatHandoff !== undefined ||
         restartNote !== "" ||
+        (!nativeThreadHasPromptedTurns && hotbedBriefing !== "") ||
         persistentAgentsStartupContext !== "" ||
         (!slashCommand && pendingNextTurnMessages.length > 0) ||
         noteContinuation;
@@ -3145,6 +3162,7 @@ export const layer: Layer.Layer<
             delivery.context,
             sideChatContext,
             restartNote,
+            deliveryTarget.freshNativeThread && !compact ? hotbedBriefing : "",
             startupPersistentAgents,
             nextTurnContext,
           ]

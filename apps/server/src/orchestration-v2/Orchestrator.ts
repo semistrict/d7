@@ -6928,6 +6928,17 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       );
     }
 
+    if (command.type === "thread.archive" || command.type === "thread.settle") {
+      yield* Ref.update(effects, (existing) => [
+        ...existing,
+        {
+          id: `effect:${command.commandId}:hotbed-session.end`,
+          commandId: command.commandId,
+          threadId: command.threadId,
+          request: { type: "hotbed-session.end" },
+        } satisfies PendingOrchestrationEffectV2,
+      ]);
+    }
     if (command.type === "thread.archive") {
       yield* Ref.update(effects, (existing) => [
         ...existing,

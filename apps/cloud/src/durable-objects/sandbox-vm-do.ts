@@ -1,4 +1,9 @@
 import { DirectoryBackup, Files, type DirectoryBackupRecord } from "@cloudflare/sandbox";
+import {
+  ORCHESTRATION_PROTOCOL_HEADER,
+  ORCHESTRATION_PROTOCOL_VERSION_TEXT,
+  type OrchestrationV2ThreadShell,
+} from "@t3tools/contracts";
 import { DurableObject } from "cloudflare:workers";
 import { runSqlMigrations, type SqlMigration } from "../db/migrate.ts";
 import {
@@ -9,6 +14,7 @@ import {
 } from "../env.ts";
 import { loadCloudflareAiModels, OPENCODE_CATALOG_VERSION } from "../lib/cloudflare-models.ts";
 import {
+  canReleaseSandbox,
   formatHotbedSessionId,
   HotbedClient,
   isHotbedProxyUnavailableStatus,
@@ -359,6 +365,7 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
   private daemonProcess: ExecProcess | null = null;
   private daemonStartPromise: Promise<string> | null = null;
   private daemonVerifiedToken: string | null = null;
+  private hotbedSleepRequested = false;
   private hotbedWorkspaceVerified = false;
   private hotbedRuntimeVerified = false;
   private readonly linkedHotbedRepos = new Set<string>();
@@ -408,7 +415,7 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
       if (this.isVmRunning()) {
         await this.runtimeKeepAlive();
         if ((await this.ctx.storage.getAlarm()) === null) {
-          await this.ctx.storage.setAlarm(Date.now() + CHECK_INTERVAL_MS);
+          await this.scheduleCheck();
         }
       }
     });
@@ -624,17 +631,29 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
     return this.container!.getTcpPort(port).fetch(input, init);
   }
 
+  // Run inside exclusive(). A detached EndSession can arrive after the next wake resumes this ID.
+  private async finishHotbedSession(id: string): Promise<void> {
+    try {
+      await this.hotbed!.endSession(id);
+    } catch {
+      emitLog("warn", "dockyard.vm.lifecycle", {
+        ...this.vmLogContext(),
+        phase: "hotbed.end_failed",
+      });
+      await this.scheduleCheck();
+    }
+  }
+
   private async runtimeDestroy(reason: string): Promise<void> {
     if (this.isHotbed()) {
       const state = this.readState();
       this.hotbedWorkspaceVerified = false;
       this.daemonVerifiedToken = null;
       this.daemonStartPromise = null;
-      if (state.hotbed_workspace_id) {
-        await this.hotbed!.releaseWorkspace(state.hotbed_workspace_id).catch(() => {});
-      }
       if (state.hotbed_session_id) {
-        await this.hotbed!.endSession(state.hotbed_session_id).catch(() => {});
+        await this.hotbed!.endSession(state.hotbed_session_id);
+      } else if (state.hotbed_workspace_id) {
+        await this.hotbed!.releaseWorkspace(state.hotbed_workspace_id);
       }
       this.updateState({
         hotbedWorkspaceId: null,
@@ -661,6 +680,17 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
       hotbedNode: state.hotbed_node,
       workspaceDir: state.workspace_dir,
     };
+  }
+
+  private async hotbedWorkspaceGone(err: unknown, workspaceId: string): Promise<boolean> {
+    if (!isHotbedWorkspaceUnavailableError(err)) return false;
+    // A controller outage or an offline node says nothing about the workspace's contents.
+    const current = await this.hotbed!.getWorkspace(workspaceId);
+    return (
+      current === null ||
+      current.state === "WORKSPACE_STATE_RELEASED" ||
+      current.state === "WORKSPACE_STATE_FAILED"
+    );
   }
 
   private invalidateHotbedWorkspace(reason: string): void {
@@ -1014,11 +1044,11 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
     if (state.hotbed_workspace_id) {
       if (this.hotbedWorkspaceVerified) {
         if ((await this.ctx.storage.getAlarm()) === null) {
-          await this.ctx.storage.setAlarm(Date.now() + CHECK_INTERVAL_MS);
+          await this.scheduleCheck();
         }
         return;
       }
-      const existing = await hotbed.getWorkspace(state.hotbed_workspace_id).catch(() => null);
+      const existing = await hotbed.getWorkspace(state.hotbed_workspace_id);
       if (isHotbedWorkspaceLive(existing)) {
         this.hotbedWorkspaceVerified = true;
         if (
@@ -1031,7 +1061,7 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
           }
         }
         if ((await this.ctx.storage.getAlarm()) === null) {
-          await this.ctx.storage.setAlarm(Date.now() + CHECK_INTERVAL_MS);
+          await this.scheduleCheck();
         }
         return;
       }
@@ -1131,8 +1161,6 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
           requestedProject: hotbedProject,
         });
         sessionId = nextSessionId;
-        this.updateState({ hotbedSessionId: sessionId });
-        state = this.readState();
       }
       await hotbed.startSession({
         id: sessionId,
@@ -1141,6 +1169,8 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
       });
     }
 
+    this.updateState({ hotbedSessionId: sessionId });
+    if ((await this.ctx.storage.getAlarm()) === null) await this.scheduleCheck();
     const { candidateSnapshotId, isBaseFork } = resolveCandidateSnapshot();
 
     let ws = null;
@@ -1183,6 +1213,7 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
         // Never silently boot an empty workspace for an existing thread snapshot; doing so
         // causes ProjectionStoreThreadNotFoundError and risks overwriting the real snapshot.
         const msg = lastSnapErr instanceof Error ? lastSnapErr.message : String(lastSnapErr);
+        await this.finishHotbedSession(sessionId);
         throw new Error(`Failed to restore thread snapshot ${candidateSnapshotId}: ${msg}`);
       }
       if (!ws && isBaseFork && lastSnapErr) {
@@ -1216,13 +1247,12 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
             false,
             `hotbed-fresh-attempt-${freshAttempt + 1}:${err instanceof Error ? err.message : String(err)}`,
           );
-          if (freshAttempt + 1 >= maxFreshAttempts) {
-            throw lastFreshErr;
-          }
+          if (freshAttempt + 1 >= maxFreshAttempts) break;
           await new Promise((r) => setTimeout(r, 1_500));
         }
       }
       if (!ws) {
+        await this.finishHotbedSession(sessionId);
         throw lastFreshErr ?? new Error("Failed to create fresh Hotbed workspace.");
       }
     }
@@ -1237,7 +1267,6 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
     }
     this.updateState({
       backendKind: "hotbed",
-      hotbedSessionId: sessionId,
       hotbedWorkspaceId: ws.id,
       hotbedServerCmdId: null,
       hotbedNode: ws.node ?? ws.nodeId ?? null,
@@ -1248,10 +1277,6 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
 
     if (!startedFromSnapshot) {
       await this.ensurePersistentLayoutDirs();
-    }
-
-    if ((await this.ctx.storage.getAlarm()) === null) {
-      await this.ctx.storage.setAlarm(Date.now() + CHECK_INTERVAL_MS);
     }
   }
 
@@ -1407,7 +1432,7 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
 
     await this.runtimeKeepAlive();
     if ((await this.ctx.storage.getAlarm()) === null) {
-      await this.ctx.storage.setAlarm(Date.now() + CHECK_INTERVAL_MS);
+      await this.scheduleCheck();
     }
   }
 
@@ -1415,7 +1440,7 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
     if (this.isHotbed()) {
       if (this.hotbedWorkspaceVerified && this.isVmRunning()) {
         if ((await this.ctx.storage.getAlarm()) === null) {
-          await this.ctx.storage.setAlarm(Date.now() + CHECK_INTERVAL_MS);
+          await this.scheduleCheck();
         }
         return;
       }
@@ -1425,7 +1450,7 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
     if (this.container?.running) {
       await this.runtimeKeepAlive();
       if ((await this.ctx.storage.getAlarm()) === null) {
-        await this.ctx.storage.setAlarm(Date.now() + CHECK_INTERVAL_MS);
+        await this.scheduleCheck();
       }
       return;
     }
@@ -1954,16 +1979,15 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
     try {
       let attempt = 0;
       while (true) {
-        const hadExistingHotbedWorkspace =
-          this.isHotbed() && Boolean(this.readState().hotbed_workspace_id);
+        const existingWorkspaceId = this.isHotbed() ? this.readState().hotbed_workspace_id : null;
         try {
           return await this.ensureDaemonRunningAttempt(launchCtx, forceRestart);
         } catch (err) {
           if (
             attempt === 0 &&
-            this.isHotbed() &&
-            hadExistingHotbedWorkspace &&
-            isHotbedWorkspaceUnavailableError(err)
+            existingWorkspaceId &&
+            (await this.hotbedWorkspaceGone(err, existingWorkspaceId)) &&
+            this.readState().hotbed_workspace_id === existingWorkspaceId
           ) {
             attempt++;
             this.invalidateHotbedWorkspace(err instanceof Error ? err.message : String(err));
@@ -2444,20 +2468,18 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
           tookNewSnapshot = true;
         } catch (err) {
           snapshotError = err instanceof Error ? err.message : String(err);
-          workspaceVanished = isHotbedWorkspaceUnavailableError(err);
+          workspaceVanished = await this.hotbedWorkspaceGone(err, wsId).catch(() => false);
           console.warn("[SandboxVmDO] Hotbed snapshotWorkspace failed:", snapshotError);
         }
       }
 
-      if ((tookNewSnapshot || workspaceVanished) && shouldRelease) {
+      const released = (tookNewSnapshot || workspaceVanished) && shouldRelease;
+      if (released) {
         this.hotbedWorkspaceVerified = false;
         this.daemonStartPromise = null;
         this.daemonVerifiedToken = null;
         this.lastBrokerSyncAt = 0;
         this.activeDaemonCredHash = null;
-        if (prev.hotbed_session_id) {
-          this.ctx.waitUntil(this.hotbed!.endSession(prev.hotbed_session_id).catch(() => {}));
-        }
       }
       if (
         tookNewSnapshot &&
@@ -2477,12 +2499,13 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
         snapshotId,
         snapshotImage,
         ...(primaryWsDir ? { workspaceDir: primaryWsDir } : {}),
-        ...((tookNewSnapshot || workspaceVanished) && shouldRelease
-          ? { hotbedWorkspaceId: null, hotbedServerCmdId: null, hotbedNode: null }
-          : {}),
+        ...(released ? { hotbedWorkspaceId: null, hotbedServerCmdId: null, hotbedNode: null } : {}),
         dirty: !tookNewSnapshot && !workspaceVanished,
         lastSavedAt: tookNewSnapshot ? startedAt : prev.last_saved_at,
       });
+      if (released && prev.hotbed_session_id) {
+        await this.finishHotbedSession(prev.hotbed_session_id);
+      }
       this.recordPerfEvent(
         "vm.persist",
         performance.now() - perfStart,
@@ -2665,35 +2688,57 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
     this.touchActivity(markDirty);
   }
 
-  private async hasActiveTurns(): Promise<boolean> {
+  private scheduleCheck(delayMs = CHECK_INTERVAL_MS): Promise<void> {
+    // oxlint-disable-next-line effecttsgo/global-date -- Durable Object alarms require an absolute wall-clock timestamp.
+    return this.ctx.storage.setAlarm(Date.now() + delayMs);
+  }
+
+  async requestHotbedSleep(): Promise<void> {
+    if (!this.isHotbed() || !this.isVmRunning() || this.hotbedSleepRequested) return;
+    // Allow the final command, shell sync and provider detach to drain before checking the VM.
+    this.hotbedSleepRequested = true;
+    await this.scheduleCheck(10_000);
+  }
+
+  private async hasActiveTurns(requireSettled = false): Promise<boolean> {
     if (!this.isVmRunning()) return false;
     const token = this.daemonVerifiedToken ?? this.readState().daemon_token;
-    if (!token) return false;
+    if (!token) return requireSettled;
     try {
       const res = await this.runtimeFetchPort(
         T3_DAEMON_PORT,
         new Request("http://container/api/orchestration/shell", {
-          headers: { authorization: `Bearer ${token}` },
+          headers: {
+            authorization: `Bearer ${token}`,
+            [ORCHESTRATION_PROTOCOL_HEADER]: ORCHESTRATION_PROTOCOL_VERSION_TEXT,
+          },
         }),
         { signal: AbortSignal.timeout(5_000) },
       );
-      if (!res.ok) return false;
+      if (!res.ok) return requireSettled;
       const data = (await res.json()) as {
-        threads?: ReadonlyArray<{ status?: string; activeRunId?: string | null }>;
+        threads: readonly OrchestrationV2ThreadShell[];
+        archivedThreads: readonly OrchestrationV2ThreadShell[];
       };
-      return (data.threads ?? []).some((t) =>
-        t.activeRunId !== null && t.activeRunId !== undefined
-          ? true
-          : t.status === "running" || t.status === "preparing",
-      );
+      return !canReleaseSandbox([...data.threads, ...data.archivedThreads], requireSettled);
     } catch {
-      return false;
+      return requireSettled;
     }
   }
 
   override async alarm(): Promise<void> {
     await this.configureBackendForOrg(null);
+    const requested = this.hotbedSleepRequested;
+    this.hotbedSleepRequested = false;
     if (!this.isVmRunning()) {
+      if (this.isHotbed()) {
+        await this.exclusive(async () => {
+          const current = this.readState();
+          if (!current.hotbed_workspace_id && current.hotbed_session_id) {
+            await this.finishHotbedSession(current.hotbed_session_id);
+          }
+        });
+      }
       return;
     }
 
@@ -2739,24 +2784,30 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
       quietMs >= CHECKPOINT_QUIET_MS &&
       now - state.last_saved_at > CHECKPOINT_INTERVAL_MS;
 
-    if (isIdle) {
-      // Never evict a container while an agent turn is actively running.
-      if (await this.hasActiveTurns()) {
-        this.touchActivity(false);
+    if (isIdle || (requested && this.busy === 0)) {
+      if (await this.hasActiveTurns(!isIdle)) {
+        if (isIdle) this.touchActivity(false);
         await this.runtimeKeepAlive();
-        await this.ctx.storage.setAlarm(Date.now() + CHECK_INTERVAL_MS);
+        await this.scheduleCheck();
         return;
       }
 
-      let persistResult: SandboxPersistResult;
+      let persistResult: SandboxPersistResult | null;
       try {
-        persistResult = await this.exclusive(() =>
-          this.persistStateUnlocked({ takeSnapshot: true, stopDaemonFirst: true }),
-        );
+        persistResult = await this.exclusive(async () => {
+          if (this.busy > 0 || this.readState().last_activity_at !== state.last_activity_at) {
+            return null;
+          }
+          return this.persistStateUnlocked({ takeSnapshot: true, stopDaemonFirst: true });
+        });
+        if (!persistResult) {
+          await this.scheduleCheck();
+          return;
+        }
       } catch (err) {
         console.error("[SandboxVmDO] Alarm idle persistence save failed:", err);
         await this.runtimeKeepAlive();
-        await this.ctx.storage.setAlarm(Date.now() + CHECK_INTERVAL_MS);
+        await this.scheduleCheck();
         return;
       }
 
@@ -2766,10 +2817,12 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
           backupErrors: persistResult.backupErrors,
         });
         await this.runtimeKeepAlive();
-        await this.ctx.storage.setAlarm(Date.now() + CHECK_INTERVAL_MS);
+        await this.scheduleCheck();
         return;
       }
 
+      // Hotbed releases atomically with the snapshot. A queued wake may already own a new VM.
+      if (this.isHotbed()) return;
       const latest = this.readState();
       if (this.busy === 0 && latest.last_activity_at === state.last_activity_at) {
         await this.exclusive(async () => {
@@ -2794,7 +2847,7 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
     }
 
     await this.runtimeKeepAlive();
-    await this.ctx.storage.setAlarm(Date.now() + CHECK_INTERVAL_MS);
+    await this.scheduleCheck();
   }
 
   override async fetch(request: Request): Promise<Response> {
@@ -2917,7 +2970,11 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
     try {
       response = await this.runtimeFetchPort(T3_DAEMON_PORT, buildProxiedRequest(token));
     } catch (err) {
-      const hotbedDead = this.isHotbed() && isHotbedWorkspaceUnavailableError(err);
+      const workspaceId = this.isHotbed() ? this.readState().hotbed_workspace_id : null;
+      const hotbedDead =
+        workspaceId &&
+        (await this.hotbedWorkspaceGone(err, workspaceId)) &&
+        this.readState().hotbed_workspace_id === workspaceId;
       if ((!usedCachedToken && !hotbedDead) || !isReplaySafe) throw err;
       if (hotbedDead) {
         this.invalidateHotbedWorkspace(err instanceof Error ? err.message : String(err));
@@ -2931,9 +2988,7 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
     if (this.isHotbed() && isHotbedProxyUnavailableStatus(response.status) && isReplaySafe) {
       const errBody = await response.text().catch(() => "");
       const currentWsId = this.readState().hotbed_workspace_id;
-      const liveWs = currentWsId
-        ? await this.hotbed!.getWorkspace(currentWsId).catch(() => null)
-        : null;
+      const liveWs = currentWsId ? await this.hotbed!.getWorkspace(currentWsId) : null;
       if (isHotbedWorkspaceLive(liveWs)) {
         // Workspace VM is still alive; only t3-serve needs to be checked/restarted in place
         // without destroying the VM or losing uncommitted workspace edits.
@@ -3743,9 +3798,6 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
           snapshotId = snap.id;
           this.hotbedWorkspaceVerified = false;
           const sessionId = this.readState().hotbed_session_id;
-          if (sessionId) {
-            this.ctx.waitUntil(this.hotbed!.endSession(sessionId).catch(() => {}));
-          }
           if (prevSnapshotId && prevSnapshotId !== snapshotId) {
             this.ctx.waitUntil(
               this.hotbed!.deleteWorkspaceSnapshot(prevSnapshotId).catch(() => {}),
@@ -3760,6 +3812,7 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
             dirty: false,
             lastSavedAt: Date.now(),
           });
+          if (sessionId) await this.finishHotbedSession(sessionId);
         } else {
           const snap = await this.container!.snapshotContainer({
             name: `repo-base-${input.projectId}`,
@@ -3996,7 +4049,7 @@ console.log(JSON.stringify({
       this.daemonVerifiedToken = null;
       this.lastBrokerSyncAt = 0;
       this.activeDaemonCredHash = null;
-      if (this.isVmRunning()) {
+      if (res.hasVerifiedCheckpoint && this.isVmRunning() && this.busy === 0) {
         await this.runtimeDestroy("manual-snapshot-stop");
       }
       return res;
@@ -4091,7 +4144,7 @@ console.log(JSON.stringify({
         snapshotId: persistResult.snapshotId,
       };
     }
-    if (this.isVmRunning()) {
+    if (!this.isHotbed() && this.isVmRunning()) {
       await this.exclusive(async () => {
         if (this.isVmRunning() && this.busy === 0) {
           await this.runtimeDestroy("manual-sleep");

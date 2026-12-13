@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
 import { resolveSandboxBackendKind } from "../env.ts";
 import {
+  canReleaseSandbox,
   formatHotbedSessionId,
   HotbedApiError,
   HotbedClient,
@@ -72,6 +73,23 @@ describe("Sandbox backend config and Hotbed client", () => {
     expect(formatHotbedSessionId("thread-a")).not.toBe(formatHotbedSessionId("thread-b"));
   });
 
+  it("keeps a shared VM until every thread settles and all work drains", () => {
+    const settled = {
+      status: "completed",
+      settledOverride: "settled",
+      archivedAt: null,
+      pendingRuntimeRequest: null,
+      activeRunId: null,
+      pendingBackgroundTasks: [],
+    } as const;
+    const open = { ...settled, settledOverride: null };
+    expect(canReleaseSandbox([settled, open], true)).toBe(false);
+    expect(canReleaseSandbox([settled, open], false)).toBe(true);
+    expect(canReleaseSandbox([settled, { ...settled, runningSubagentCount: 1 }], true)).toBe(false);
+    expect(canReleaseSandbox([settled, { ...open, status: "waiting" }], false)).toBe(false);
+    expect(canReleaseSandbox([settled], true)).toBe(true);
+  });
+
   it("creates workspaces from snapshots, polls PREPARING -> IDLE, and runs snapshot lifecycle", async () => {
     const calls: Array<{ url: string; body: Record<string, unknown>; auth: string | null }> = [];
     let getWsCount = 0;
@@ -128,6 +146,13 @@ describe("Sandbox backend config and Hotbed client", () => {
       t3codeThreadId: "thread-1",
     });
     expect(session).toEqual({ id: "dy7-thread-1", project: "dockyard7" });
+    expect(calls.find((c) => c.url.endsWith("/StartSession"))?.body).toMatchObject({
+      t3codeThreadId: "thread-1",
+      resume: true,
+      omitSkills: true,
+      omitMemories: true,
+      omitAgents: true,
+    });
 
     const ws = await client.createWorkspace({
       sessionId: session.id,

@@ -1900,6 +1900,9 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
       threadId,
     );
 
+    if (cmdType === "thread.settle" || cmdType === "thread.archive") {
+      this.requestHotbedSleep(row.sandbox_id);
+    }
     if (deletedAt !== null) {
       const seq = this.bumpShellSeq();
       this.broadcastShellItem({
@@ -2831,6 +2834,9 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
       );
 
       if (deletedAt === null) {
+        if (archivedAt !== null || effectiveShell.settledOverride === "settled") {
+          this.requestHotbedSleep(sandboxId);
+        }
         const status = extractStringField(effectiveShell, "status");
         if (status === "completed" || status === "failed") {
           const openUp = this.upstreams.get(sandboxId);
@@ -3905,6 +3911,17 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
         shell: forkedShell,
       });
     }
+  }
+
+  private requestHotbedSleep(sandboxId: string): void {
+    if (isDurablePiSandboxId(sandboxId)) return;
+    this.ctx.waitUntil(
+      sandboxVmStub(this.env, sandboxId)
+        .requestHotbedSleep()
+        .catch(() => {
+          emitLog("warn", "dockyard.hub.hotbed_sleep_request_failed", { sandboxId });
+        }),
+    );
   }
 
   private purgeSandboxIfUnused(sandboxId: string): void {

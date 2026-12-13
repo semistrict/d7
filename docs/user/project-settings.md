@@ -46,6 +46,14 @@ Enable automatic cleanup in **Settings → Worktrees → Cleanup** (off by defau
 - **Manual run**: Click **Delete now** to run rules immediately and inspect what was removed, kept, or orphaned (untracked folders are listed but never auto-deleted).
 - **Captures and logs**: Browser captures and rotated logs have separate machine-wide retention periods.
 
+## Hotbed sessions
+
+If the server has the Hotbed CLI on its PATH and the `hotbed-session-start` skill in `~/.agents/skills`, sending a message in a Git checkout starts or reuses a Hotbed session for that thread. The agent receives the Hotbed briefing, including skill and memory summaries, when it starts a new conversation. You can run `hotbed session status` from the thread terminal to see the binding.
+
+The session stays available between turns until Hotbed expires it or the thread settles, is archived, or is deleted. Closing a managed session stops its commands and releases its workspaces. T3 leaves manually started sessions alone. Set `T3CODE_HOTBED=0` on the server to disable this integration or `T3CODE_HOTBED=1` to enable it without the skill. Restart the server after changing this setting.
+
+Dockyard manages hosted Hotbed workspaces separately. Once all threads sharing a VM settle or are archived and their work finishes, Dockyard saves a snapshot and releases the VM. Returning to the thread restores the snapshot.
+
 ## Keep the default branch current
 
 Enable **Settings → Source control & issues → Automatically pull** to fast-forward clean default-branch checkouts from their configured upstream. Skips checkouts with local changes, untracked files, local commits, other branches, or no upstream.
