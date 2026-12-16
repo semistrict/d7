@@ -7517,9 +7517,12 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         }),
     );
 
-    it.effect.each([["recursive", true]] as const)(
-      "finishes a slow submodule checkout (%s, progress: %s)",
-      ([submodules, progress]) =>
+    it.effect.each([
+      ["recursive", true, "remote"],
+      ["recursive", true, "checkout"],
+    ] as const)(
+      "finishes a slow submodule checkout (%s, progress: %s, from %s)",
+      ([submodules, progress, source]) =>
         Effect.gen(function* () {
           const fileSystem = yield* FileSystem.FileSystem;
           const pathService = yield* Path.Path;
@@ -7544,6 +7547,13 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
           const recordedHead = yield* git(submoduleRepo, ["rev-parse", "HEAD"]);
           yield* writeTextFile(submoduleRepo, "SHARED.md", "# newer remote default\n");
           yield* git(submoduleRepo, ["commit", "-am", "advance remote default"]);
+          if (source === "remote") {
+            // With no checkout holding a clone to copy, the remote sends the whole history.
+            yield* git(cwd, ["submodule", "deinit", "--force", "--", "shared"]);
+          } else {
+            // The checkout's clone then holds everything, so the remote has nothing to send.
+            yield* git(pathService.join(cwd, "shared"), ["fetch", "origin"]);
+          }
 
           const updateStarted = yield* Deferred.make<void>();
           const releaseUpdate = yield* Deferred.make<void>();
@@ -7617,10 +7627,21 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
             "",
           );
           if (progress) {
-            assert.isTrue(
+            assert.equal(
               (yield* Ref.get(lines)).some((line) => line.startsWith("Receiving objects")),
+              source === "remote",
             );
           }
+          const submoduleGitDir = yield* git(pathService.join(worktreePath, "shared"), [
+            "rev-parse",
+            "--absolute-git-dir",
+          ]);
+          assert.equal(
+            yield* fileSystem.exists(
+              pathService.join(submoduleGitDir, "objects", "info", "alternates"),
+            ),
+            false,
+          );
         }).pipe(withGitFileProtocol),
     );
 

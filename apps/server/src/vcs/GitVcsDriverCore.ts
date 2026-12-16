@@ -8834,23 +8834,17 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         yield* progress.onSubmodulesStarted();
       }
       const onSubmoduleLine = progress?.onSubmoduleLine;
-      const updateSubmodules = (paths: readonly string[], cwd = worktreePath) =>
+      const submoduleUpdate = (operation: string, cwd: string, args: readonly string[]) =>
         runGit(
-          "GitVcsDriver.createWorktree.updateSubmodules",
+          operation,
           cwd,
           [
             "submodule",
             "update",
             "--init",
-            ...(submoduleMode.value === "recursive" ? ["--recursive"] : []),
             // Git reports transfer progress to a pipe only when forced.
             ...(onSubmoduleLine ? ["--progress"] : []),
-            // A clone left by a failed update already has HEAD at the gitlink, so Git would skip it.
-            // Literal, so `lib[1]` cannot also match a populated `lib1` and discard its edits.
-            // --checkout, since a configured merge or rebase would not fill an existing clone.
-            ...(paths.length > 0
-              ? ["--force", "--checkout", "--", ...paths.map((path) => `:(literal)${path}`)]
-              : []),
+            ...args,
           ],
           {
             // Cloning scales with remote size; let it finish or be cancelled, like worktree add.
@@ -8866,6 +8860,115 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
               : {}),
           },
         );
+      const updateSubmodules = (paths: readonly string[], cwd = worktreePath) =>
+        submoduleUpdate("GitVcsDriver.createWorktree.updateSubmodules", cwd, [
+          ...(submoduleMode.value === "recursive" ? ["--recursive"] : []),
+          // A clone left by a failed update already has HEAD at the gitlink, so Git would skip it.
+          // Literal, so `lib[1]` cannot also match a populated `lib1` and discard its edits.
+          // --checkout, since a configured merge or rebase would not fill an existing clone.
+          ...(paths.length > 0
+            ? ["--force", "--checkout", "--", ...paths.map((path) => `:(literal)${path}`)]
+            : []),
+        ]);
+      const readSubmoduleStates = Effect.fn("GitVcsDriver.createWorktree.readSubmoduleStates")(
+        function* (repositoryPath: string) {
+          if (!(yield* hasGitmodules(repositoryPath))) return [];
+          const listInput = {
+            operation: "GitVcsDriver.createWorktree.listSubmodules",
+            cwd: repositoryPath,
+            // HEAD, not the working tree: sparse patterns can leave .gitmodules out.
+            args: [
+              "config",
+              "-z",
+              "--blob",
+              "HEAD:.gitmodules",
+              "--get-regexp",
+              "^submodule\\..*\\.path$",
+            ],
+          };
+          const listed = yield* executeGit(listInput.operation, listInput.cwd, listInput.args, {
+            allowNonZeroExit: true,
+          });
+          // Exit 1 means no submodule declares a path.
+          if (listed.exitCode !== 0 && listed.exitCode !== 1) {
+            const reason = classifyGitFailure(listed.stderr);
+            return yield* new GitCommandError({
+              ...gitCommandContext(listInput),
+              ...(reason === null ? {} : { reason }),
+              detail: gitFailureDetail(reason),
+              exitCode: listed.exitCode,
+              stdoutLength: listed.stdout.length,
+              stderrLength: listed.stderr.length,
+            });
+          }
+          // Records are "submodule.<name>.path\n<path>".
+          const declaredPaths = splitNullSeparatedPaths(
+            listed.exitCode === 0 ? listed.stdout : "",
+            false,
+          ).flatMap((record) => {
+            const newline = record.indexOf("\n");
+            if (newline === -1) return [];
+            // .gitmodules paths use "/"; keep only those that resolve strictly inside the repository.
+            const declared = record.slice(newline + 1);
+            const segments: string[] = [];
+            for (const segment of declared.split("/")) {
+              if (segment === "" || segment === ".") continue;
+              if (segment !== "..") segments.push(segment);
+              else if (segments.pop() === undefined) return [];
+            }
+            return declared.startsWith("/") || segments.length === 0 ? [] : [segments.join("/")];
+          });
+          // .gitmodules is only a declaration; a path that is not a gitlink in HEAD (the repository
+          // itself, a folder, a symlink) would recurse into what is already being checked.
+          const submodulePaths =
+            declaredPaths.length === 0
+              ? []
+              : splitNullSeparatedPaths(
+                  yield* runGitStdout("GitVcsDriver.createWorktree.listGitlinks", repositoryPath, [
+                    "--literal-pathspecs",
+                    "ls-tree",
+                    "-z",
+                    "HEAD",
+                    "--",
+                    ...declaredPaths,
+                  ]),
+                  false,
+                ).flatMap((entry) => {
+                  // Entries are "<mode> <type> <object>\t<path>".
+                  const tab = entry.indexOf("\t");
+                  const entryPath = entry.slice(tab + 1);
+                  return tab !== -1 &&
+                    entry.startsWith("160000 ") &&
+                    declaredPaths.includes(entryPath)
+                    ? [entryPath]
+                    : [];
+                });
+          const states = yield* Effect.forEach(submodulePaths, (submodulePath) => {
+            const submoduleDir = path.join(repositoryPath, submodulePath);
+            return fileSystem.exists(path.join(submoduleDir, ".git")).pipe(
+              Effect.orElseSucceed(() => false),
+              Effect.flatMap((cloned) =>
+                cloned
+                  ? runGitStdout("GitVcsDriver.createWorktree.findSubmoduleIndex", submoduleDir, [
+                      "rev-parse",
+                      "--git-path",
+                      "index",
+                    ]).pipe(
+                      Effect.flatMap((index) =>
+                        fileSystem
+                          .exists(path.resolve(submoduleDir, index.trim()))
+                          .pipe(Effect.orElseSucceed(() => false)),
+                      ),
+                      Effect.map((hasIndex) => (hasIndex ? "checkedOut" : "unchecked")),
+                    )
+                  : Effect.succeed("absent" as const),
+              ),
+              Effect.map((state) => ({ submodulePath, submoduleDir, state })),
+            );
+          });
+          return states;
+        },
+      );
       // Git clones a submodule before checking it out, and a failed clone elsewhere or a stopped
       // update can leave a clone that was never checked out. Its HEAD already matches the gitlink,
       // so Git skips it unless forced; a clone with no index has no checkout whose edits to lose.
@@ -8875,100 +8978,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       ) => Effect.Effect<void, GitCommandError> = Effect.fn(
         "GitVcsDriver.createWorktree.checkOutUncheckedSubmodules",
       )(function* (repositoryPath) {
-        if (!(yield* hasGitmodules(repositoryPath))) return;
-        const listInput = {
-          operation: "GitVcsDriver.createWorktree.listSubmodules",
-          cwd: repositoryPath,
-          // HEAD, not the working tree: sparse patterns can leave .gitmodules out.
-          args: [
-            "config",
-            "-z",
-            "--blob",
-            "HEAD:.gitmodules",
-            "--get-regexp",
-            "^submodule\\..*\\.path$",
-          ],
-        };
-        const listed = yield* executeGit(listInput.operation, listInput.cwd, listInput.args, {
-          allowNonZeroExit: true,
-        });
-        // Exit 1 means no submodule declares a path.
-        if (listed.exitCode !== 0 && listed.exitCode !== 1) {
-          const reason = classifyGitFailure(listed.stderr);
-          return yield* new GitCommandError({
-            ...gitCommandContext(listInput),
-            ...(reason === null ? {} : { reason }),
-            detail: gitFailureDetail(reason),
-            exitCode: listed.exitCode,
-            stdoutLength: listed.stdout.length,
-            stderrLength: listed.stderr.length,
-          });
-        }
-        // Records are "submodule.<name>.path\n<path>".
-        const declaredPaths = splitNullSeparatedPaths(
-          listed.exitCode === 0 ? listed.stdout : "",
-          false,
-        ).flatMap((record) => {
-          const newline = record.indexOf("\n");
-          if (newline === -1) return [];
-          // .gitmodules paths use "/"; keep only those that resolve strictly inside the repository.
-          const declared = record.slice(newline + 1);
-          const segments: string[] = [];
-          for (const segment of declared.split("/")) {
-            if (segment === "" || segment === ".") continue;
-            if (segment !== "..") segments.push(segment);
-            else if (segments.pop() === undefined) return [];
-          }
-          return declared.startsWith("/") || segments.length === 0 ? [] : [segments.join("/")];
-        });
-        // .gitmodules is only a declaration; a path that is not a gitlink in HEAD (the repository
-        // itself, a folder, a symlink) would recurse into what is already being checked.
-        const submodulePaths =
-          declaredPaths.length === 0
-            ? []
-            : splitNullSeparatedPaths(
-                yield* runGitStdout("GitVcsDriver.createWorktree.listGitlinks", repositoryPath, [
-                  "--literal-pathspecs",
-                  "ls-tree",
-                  "-z",
-                  "HEAD",
-                  "--",
-                  ...declaredPaths,
-                ]),
-                false,
-              ).flatMap((entry) => {
-                // Entries are "<mode> <type> <object>\t<path>".
-                const tab = entry.indexOf("\t");
-                const entryPath = entry.slice(tab + 1);
-                return tab !== -1 &&
-                  entry.startsWith("160000 ") &&
-                  declaredPaths.includes(entryPath)
-                  ? [entryPath]
-                  : [];
-              });
-        const states = yield* Effect.forEach(submodulePaths, (submodulePath) => {
-          const submoduleDir = path.join(repositoryPath, submodulePath);
-          return fileSystem.exists(path.join(submoduleDir, ".git")).pipe(
-            Effect.orElseSucceed(() => false),
-            Effect.flatMap((cloned) =>
-              cloned
-                ? runGitStdout("GitVcsDriver.createWorktree.findSubmoduleIndex", submoduleDir, [
-                    "rev-parse",
-                    "--git-path",
-                    "index",
-                  ]).pipe(
-                    Effect.flatMap((index) =>
-                      fileSystem
-                        .exists(path.resolve(submoduleDir, index.trim()))
-                        .pipe(Effect.orElseSucceed(() => false)),
-                    ),
-                    Effect.map((hasIndex) => (hasIndex ? "checkedOut" : "unchecked")),
-                  )
-                : Effect.succeed("absent" as const),
-            ),
-            Effect.map((state) => ({ submodulePath, submoduleDir, state })),
-          );
-        });
+        const states = yield* readSubmoduleStates(repositoryPath);
         const uncheckedPaths = states
           .filter(({ state }) => state === "unchecked")
           .map(({ submodulePath }) => submodulePath);
@@ -8983,6 +8993,49 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
           );
         }
       });
+      // Git keeps each worktree's submodule clones apart, so a plain update downloads every
+      // submodule's whole history again. Copying another checkout's clone instead fetches only
+      // what it lacks; --dissociate keeps the copy whole when that checkout is removed.
+      const cloneSubmodulesFromCheckouts = Effect.fn(
+        "GitVcsDriver.createWorktree.cloneSubmodulesFromCheckouts",
+      )(function* () {
+        const absent = (yield* readSubmoduleStates(worktreePath)).filter(
+          ({ state }) => state === "absent",
+        );
+        if (absent.length === 0) return;
+        const commonDir = yield* readGitCommonDir(worktreePath);
+        const checkouts =
+          commonDir === null ? null : yield* Cache.get(worktreeBranchPathsCache, commonDir);
+        if (checkouts === null) return;
+        for (const { submodulePath } of absent) {
+          for (const checkout of checkouts.paths.values()) {
+            const clone = path.join(checkout, submodulePath);
+            const cloned = yield* fileSystem
+              .exists(path.join(clone, ".git"))
+              .pipe(Effect.orElseSucceed(() => false));
+            if (!cloned) continue;
+            const gitDir = yield* runGitStdout(
+              "GitVcsDriver.createWorktree.findSubmoduleClone",
+              clone,
+              ["rev-parse", "--absolute-git-dir"],
+            );
+            yield* submoduleUpdate(
+              "GitVcsDriver.createWorktree.cloneSubmoduleFromCheckout",
+              worktreePath,
+              ["--reference", gitDir.trim(), "--dissociate", "--", `:(literal)${submodulePath}`],
+            ).pipe(
+              Effect.catch((cause) =>
+                Effect.logWarning("could not copy a submodule from another checkout", {
+                  worktreePath,
+                  submodulePath,
+                  cause,
+                }),
+              ),
+            );
+            break;
+          }
+        }
+      });
       // Registering submodule URLs writes the shared config; the clones that follow do not.
       yield* runGit(
         "GitVcsDriver.createWorktree.initSubmodules",
@@ -8991,6 +9044,16 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         { writesSharedConfig: true },
       ).pipe(
         Effect.andThen(checkOutUncheckedSubmodules(worktreePath)),
+        Effect.andThen(
+          cloneSubmodulesFromCheckouts().pipe(
+            Effect.catch((cause) =>
+              Effect.logWarning("could not look for submodule clones in other checkouts", {
+                worktreePath,
+                cause,
+              }),
+            ),
+          ),
+        ),
         Effect.andThen(updateSubmodules([])),
         Effect.matchEffect({
           onFailure: (cause) =>
