@@ -8841,7 +8841,6 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
           [
             "submodule",
             "update",
-            "--init",
             // Git reports transfer progress to a pipe only when forced.
             ...(onSubmoduleLine ? ["--progress"] : []),
             ...args,
@@ -8862,6 +8861,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         );
       const updateSubmodules = (paths: readonly string[], cwd = worktreePath) =>
         submoduleUpdate("GitVcsDriver.createWorktree.updateSubmodules", cwd, [
+          "--init",
           ...(submoduleMode.value === "recursive" ? ["--recursive"] : []),
           // A clone left by a failed update already has HEAD at the gitlink, so Git would skip it.
           // Literal, so `lib[1]` cannot also match a populated `lib1` and discard its edits.
@@ -8995,7 +8995,8 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       });
       // Git keeps each worktree's submodule clones apart, so a plain update downloads every
       // submodule's whole history again. Copying another checkout's clone instead fetches only
-      // what it lacks; --dissociate keeps the copy whole when that checkout is removed.
+      // what it lacks; --dissociate keeps the copy whole when that checkout is removed. No
+      // --init: naming a path would activate a submodule that submodule.active leaves out.
       const cloneSubmodulesFromCheckouts = Effect.fn(
         "GitVcsDriver.createWorktree.cloneSubmodulesFromCheckouts",
       )(function* () {
@@ -9043,7 +9044,6 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         ["submodule", "init"],
         { writesSharedConfig: true },
       ).pipe(
-        Effect.andThen(checkOutUncheckedSubmodules(worktreePath)),
         Effect.andThen(
           cloneSubmodulesFromCheckouts().pipe(
             Effect.catch((cause) =>
@@ -9054,6 +9054,8 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
             ),
           ),
         ),
+        // After the copies, so that a copy whose checkout failed is checked out again, or fails.
+        Effect.andThen(checkOutUncheckedSubmodules(worktreePath)),
         Effect.andThen(updateSubmodules([])),
         Effect.matchEffect({
           onFailure: (cause) =>
