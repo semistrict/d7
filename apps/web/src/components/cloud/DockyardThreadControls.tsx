@@ -8,13 +8,18 @@ import { Button } from "../ui/button";
 import { Spinner } from "../ui/spinner";
 import { toastManager } from "../ui/toast";
 import { useDockyardContext } from "./DockyardOrgSwitcher";
+import { DockyardThreadHeaderWorkstreamExtras } from "./workstreams/DockyardThreadPresence";
 
 export function DockyardThreadControls({
   environmentId,
   threadId,
+  projectId = null,
+  branch = null,
 }: {
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;
+  readonly projectId?: string | null | undefined;
+  readonly branch?: string | null | undefined;
 }) {
   const context = useDockyardContext();
   const gt = useGT();
@@ -55,6 +60,12 @@ export function DockyardThreadControls({
 
   return (
     <div className="flex shrink-0 items-center gap-1.5" data-dockyard-thread-controls="true">
+      <DockyardThreadHeaderWorkstreamExtras
+        environmentId={environmentId}
+        threadId={threadId}
+        projectId={projectId}
+        branch={branch}
+      />
       <Button
         size="xs"
         variant="outline"

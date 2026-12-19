@@ -1,0 +1,1571 @@
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import { useNavigate } from "@tanstack/react-router";
+import { msg, T, useGT, useMessages, Var } from "gt-react";
+import {
+  AlertTriangleIcon,
+  ArrowLeftIcon,
+  ArrowUpRightIcon,
+  BotIcon,
+  CheckCircle2Icon,
+  CircleDotIcon,
+  CircleIcon,
+  FileTextIcon,
+  FolderGit2Icon,
+  GitBranchIcon,
+  LayersIcon,
+  ListChecksIcon,
+  MessageSquareTextIcon,
+  PlayIcon,
+  PlusIcon,
+  RefreshCwIcon,
+  ShieldCheckIcon,
+  Trash2Icon,
+  UnlinkIcon,
+  XCircleIcon,
+} from "lucide-react";
+import { useEffect, useState } from "react";
+import { isElectron } from "~/env";
+import {
+  createWorkstreamItem,
+  createWorkstreamTrack,
+  deleteWorkstream,
+  deleteWorkstreamItem,
+  linkWorkstreamTrack,
+  updateWorkstream,
+  updateWorkstreamItem,
+  type WorkstreamCheckStatus,
+  type WorkstreamItemRecord,
+  type WorkstreamRecord,
+  type WorkstreamStatus,
+  type WorkstreamTaskStatus,
+  type WorkstreamTrackRole,
+  type WorkstreamTrackSummary,
+} from "~/lib/workstreamsApi";
+import { workspaceAreaProps } from "~/lib/workspaceFocus";
+import { useProjects } from "~/state/entities";
+import { useConnectedEnvironmentIds, usePrimaryEnvironmentId } from "~/state/environments";
+import { DockyardMemberAvatar } from "../DockyardMemberAvatar";
+import { Badge } from "../../ui/badge";
+import { Button } from "../../ui/button";
+import {
+  Dialog,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogPanel,
+  DialogPopup,
+  DialogTitle,
+} from "../../ui/dialog";
+import { Input } from "../../ui/input";
+import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../../ui/select";
+import { SidebarInset } from "../../ui/sidebar";
+import { Spinner } from "../../ui/spinner";
+import { Textarea } from "../../ui/textarea";
+import { toastManager } from "../../ui/toast";
+import { WorkspacePageHeader } from "../../WorkspacePageHeader";
+import { WorkstreamPeerAvatarStack } from "./WorkstreamPeerAvatarStack";
+import {
+  applyWorkstreamDeleted,
+  applyWorkstreamItemDeleted,
+  applyWorkstreamItemUpsert,
+  applyWorkstreamRecord,
+  applyWorkstreamTrackAdded,
+  setActivePresence,
+  useBranchCollisions,
+  useThreadViewers,
+  useWorkstreamDetail,
+  useWorkstreamViewers,
+} from "./workstreamsLiveStore";
+
+type ArtifactTab = "brief" | "tasks" | "checks" | "notes";
+
+const STATUS_OPTIONS: ReadonlyArray<{ readonly value: WorkstreamStatus; readonly label: string }> =
+  [
+    { value: "active", label: msg("Active") },
+    { value: "paused", label: msg("Paused") },
+    { value: "completed", label: msg("Completed") },
+    { value: "archived", label: msg("Archived") },
+  ];
+
+const ROLE_OPTIONS: ReadonlyArray<{ readonly value: WorkstreamTrackRole; readonly label: string }> =
+  [
+    { value: "worker", label: msg("Worker") },
+    { value: "orchestrator", label: msg("Orchestrator") },
+    { value: "validator", label: msg("Validator") },
+    { value: "research", label: msg("Research") },
+  ];
+
+const TASK_STATUS_CYCLE: ReadonlyArray<WorkstreamTaskStatus> = [
+  "todo",
+  "in_progress",
+  "review",
+  "done",
+];
+
+const CHECK_STATUS_CYCLE: ReadonlyArray<WorkstreamCheckStatus> = ["pending", "passing", "failing"];
+
+function nextTaskStatus(current: string): WorkstreamTaskStatus {
+  const index = TASK_STATUS_CYCLE.indexOf(current as WorkstreamTaskStatus);
+  return TASK_STATUS_CYCLE[(index + 1) % TASK_STATUS_CYCLE.length]!;
+}
+
+function nextCheckStatus(current: string): WorkstreamCheckStatus {
+  const index = CHECK_STATUS_CYCLE.indexOf(current as WorkstreamCheckStatus);
+  return CHECK_STATUS_CYCLE[(index + 1) % CHECK_STATUS_CYCLE.length]!;
+}
+
+function renderTextWithMentions(text: string) {
+  const parts = text.split(/(@[a-zA-Z0-9._-]+)/g);
+  const segments: Array<{
+    readonly key: string;
+    readonly value: string;
+    readonly mention: boolean;
+  }> = [];
+  let offset = 0;
+  for (const segment of parts) {
+    segments.push({
+      key: `${offset}:${segment}`,
+      value: segment,
+      mention: segment.startsWith("@") && segment.length > 1,
+    });
+    offset += segment.length;
+  }
+  return segments.map((segment) =>
+    segment.mention ? (
+      <span
+        key={segment.key}
+        className="rounded-sm bg-info/12 px-1 font-medium text-info-foreground"
+      >
+        {segment.value}
+      </span>
+    ) : (
+      <span key={segment.key}>{segment.value}</span>
+    ),
+  );
+}
+
+function TrackCard({
+  track,
+  onOpenTrack,
+  onUnlinkTrack,
+}: {
+  readonly track: WorkstreamTrackSummary;
+  readonly onOpenTrack: (threadId: string) => void;
+  readonly onUnlinkTrack: (track: WorkstreamTrackSummary) => void;
+}) {
+  const gt = useGT();
+  const viewers = useThreadViewers(track.threadId);
+  const collisions = useBranchCollisions(track.projectId, track.branch, track.threadId);
+
+  const statusLower = track.status.toLowerCase();
+  const dotClass = track.needsHuman
+    ? "size-2 shrink-0 rounded-full bg-warning"
+    : statusLower === "running" || statusLower === "active"
+      ? "size-2 shrink-0 rounded-full bg-success"
+      : statusLower === "error" || statusLower === "failed"
+        ? "size-2 shrink-0 rounded-full bg-destructive"
+        : "size-2 shrink-0 rounded-full bg-muted-foreground/50";
+
+  return (
+    <div
+      role="button"
+      tabIndex={0}
+      onClick={() => onOpenTrack(track.threadId)}
+      onKeyDown={(event) => {
+        if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault();
+          onOpenTrack(track.threadId);
+        }
+      }}
+      className="group flex cursor-pointer flex-col gap-2 rounded-lg border border-border bg-card p-3 text-left transition-colors hover:border-ring/50 hover:bg-accent/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+    >
+      <div className="flex items-start justify-between gap-2">
+        <div className="flex min-w-0 items-center gap-2">
+          <span aria-hidden="true" className={dotClass} />
+          <span className="truncate text-sm font-medium text-foreground">{track.title}</span>
+        </div>
+        <div className="flex shrink-0 items-center gap-1">
+          <WorkstreamPeerAvatarStack peers={viewers} size="xs" maxVisible={3} />
+          <Button
+            size="icon-micro"
+            variant="ghost-muted"
+            aria-label={gt`Unlink track from workstream`}
+            onClick={(event) => {
+              event.stopPropagation();
+              onUnlinkTrack(track);
+            }}
+          >
+            <UnlinkIcon />
+          </Button>
+          <ArrowUpRightIcon className="size-3.5 text-muted-foreground opacity-60 transition-opacity group-hover:opacity-100" />
+        </div>
+      </div>
+
+      <div className="flex flex-wrap items-center gap-1.5">
+        {track.branch ? (
+          <Badge variant="outline" size="sm">
+            <GitBranchIcon />
+            <span className="max-w-36 truncate font-mono">{track.branch}</span>
+          </Badge>
+        ) : null}
+        {track.needsHuman ? (
+          <Badge variant="warning" size="sm">
+            <AlertTriangleIcon />
+            <T>Needs Human</T>
+          </Badge>
+        ) : null}
+        {collisions.length > 0 ? (
+          <Badge
+            variant="warning"
+            size="sm"
+            title={gt`Shares branch with ${{ title: collisions[0]!.title }}`}
+          >
+            <AlertTriangleIcon />
+            <T>Branch collision</T>
+          </Badge>
+        ) : null}
+        {track.createdByName ? (
+          <span className="ml-auto truncate text-xs text-muted-foreground">
+            {track.createdByName}
+          </span>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
+function BriefEditorPane({ workstream }: { readonly workstream: WorkstreamRecord }) {
+  const gt = useGT();
+  const [editedGoal, setEditedGoal] = useState<string | null>(null);
+  const [editedBrief, setEditedBrief] = useState<string | null>(null);
+  const [editedBaseUpdatedAt, setEditedBaseUpdatedAt] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+
+  const goalDraft = editedGoal ?? workstream.goal;
+  const briefDraft = editedBrief ?? workstream.brief;
+  const isDirty =
+    (editedGoal !== null && editedGoal !== workstream.goal) ||
+    (editedBrief !== null && editedBrief !== workstream.brief);
+  const hasRemoteUpdate =
+    isDirty && editedBaseUpdatedAt !== null && editedBaseUpdatedAt !== workstream.updatedAt;
+
+  const handleSave = async () => {
+    if (saving) return;
+    setSaving(true);
+    const result = await updateWorkstream(workstream.id, {
+      goal: goalDraft.trim(),
+      brief: briefDraft,
+    });
+    setSaving(false);
+    if (!result.ok) {
+      toastManager.add({
+        type: "error",
+        title: gt`Could not save brief`,
+        description: result.error,
+      });
+      return;
+    }
+    applyWorkstreamRecord(result.data.workstream);
+    setEditedGoal(null);
+    setEditedBrief(null);
+    setEditedBaseUpdatedAt(null);
+    toastManager.add({
+      type: "success",
+      title: gt`Brief saved`,
+    });
+  };
+
+  return (
+    <div className="flex flex-col gap-4">
+      {hasRemoteUpdate ? (
+        <div className="flex items-center justify-between gap-2 rounded-lg border border-info/30 bg-info/8 px-3 py-2 text-xs text-info-foreground">
+          <span>
+            <T>A teammate or agent updated this brief.</T>
+          </span>
+          <Button
+            size="xs"
+            variant="outline"
+            onClick={() => {
+              setEditedGoal(null);
+              setEditedBrief(null);
+              setEditedBaseUpdatedAt(null);
+            }}
+          >
+            <T>Load latest</T>
+          </Button>
+        </div>
+      ) : null}
+
+      <div className="space-y-1.5">
+        <label
+          htmlFor="workstream-goal-input"
+          className="block text-xs font-medium text-muted-foreground"
+        >
+          <T>Goal</T>
+        </label>
+        <Input
+          id="workstream-goal-input"
+          size="sm"
+          value={goalDraft}
+          onChange={(event) => {
+            if (editedBaseUpdatedAt === null) setEditedBaseUpdatedAt(workstream.updatedAt);
+            setEditedGoal(event.target.value);
+          }}
+          placeholder={gt`Clear outcome statement for this workstream`}
+        />
+      </div>
+
+      <div className="space-y-1.5">
+        <label
+          htmlFor="workstream-brief-textarea"
+          className="block text-xs font-medium text-muted-foreground"
+        >
+          <T>Shared Brief</T>
+        </label>
+        <Textarea
+          id="workstream-brief-textarea"
+          rows={12}
+          value={briefDraft}
+          onChange={(event) => {
+            if (editedBaseUpdatedAt === null) setEditedBaseUpdatedAt(workstream.updatedAt);
+            setEditedBrief(event.target.value);
+          }}
+          placeholder={gt`Architecture notes, constraints, links, and shared context for humans and agents…`}
+        />
+      </div>
+
+      <div className="flex items-center justify-between">
+        <span className="text-xs text-muted-foreground">
+          {isDirty ? <T>Unsaved changes</T> : <T>Synced with team and agent fleet</T>}
+        </span>
+        <Button size="sm" onClick={() => void handleSave()} disabled={saving || !isDirty}>
+          {saving ? <Spinner size="xs" /> : null}
+          <T>Save Brief</T>
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+function AuthorTag({ author }: { readonly author: WorkstreamItemRecord["author"] }) {
+  const gt = useGT();
+  if (!author) return null;
+  if (author.kind === "agent") {
+    return (
+      <Badge variant="info" size="sm">
+        <BotIcon />
+        <span>{author.displayName || gt`Agent`}</span>
+      </Badge>
+    );
+  }
+  return (
+    <span className="inline-flex items-center gap-1 text-xs text-muted-foreground">
+      <DockyardMemberAvatar
+        displayName={author.displayName}
+        avatarUrl={author.avatarUrl}
+        size="xs"
+      />
+      <span className="max-w-28 truncate">{author.displayName}</span>
+    </span>
+  );
+}
+
+function TasksPane({
+  workstream,
+  tasks,
+  onOpenTrack,
+  onLaunchTaskTrack,
+  launchingTaskId,
+}: {
+  readonly workstream: WorkstreamRecord;
+  readonly tasks: ReadonlyArray<WorkstreamItemRecord>;
+  readonly onOpenTrack: (threadId: string) => void;
+  readonly onLaunchTaskTrack: (task: WorkstreamItemRecord) => void;
+  readonly launchingTaskId: string | null;
+}) {
+  const gt = useGT();
+  const [newTitle, setNewTitle] = useState("");
+  const [adding, setAdding] = useState(false);
+
+  const handleAddTask = async () => {
+    const trimmed = newTitle.trim();
+    if (!trimmed || adding) return;
+    setAdding(true);
+    const result = await createWorkstreamItem(workstream.id, {
+      kind: "task",
+      title: trimmed,
+      status: "todo",
+    });
+    setAdding(false);
+    if (!result.ok) {
+      toastManager.add({
+        type: "error",
+        title: gt`Could not add task`,
+        description: result.error,
+      });
+      return;
+    }
+    applyWorkstreamItemUpsert(workstream.id, result.data.item);
+    setNewTitle("");
+  };
+
+  const handleCycleStatus = async (item: WorkstreamItemRecord) => {
+    const nextStatus = nextTaskStatus(item.status);
+    const result = await updateWorkstreamItem(workstream.id, item.id, { status: nextStatus });
+    if (!result.ok) {
+      toastManager.add({
+        type: "error",
+        title: gt`Could not update task`,
+        description: result.error,
+      });
+      return;
+    }
+    applyWorkstreamItemUpsert(workstream.id, result.data.item);
+  };
+
+  const handleDelete = async (item: WorkstreamItemRecord) => {
+    const result = await deleteWorkstreamItem(workstream.id, item.id);
+    if (!result.ok) {
+      toastManager.add({
+        type: "error",
+        title: gt`Could not delete task`,
+        description: result.error,
+      });
+      return;
+    }
+    applyWorkstreamItemDeleted(workstream.id, item.id);
+  };
+
+  return (
+    <div className="flex flex-col gap-3">
+      <div className="flex items-center gap-2">
+        <Input
+          size="sm"
+          value={newTitle}
+          onChange={(event) => setNewTitle(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === "Enter") {
+              event.preventDefault();
+              void handleAddTask();
+            }
+          }}
+          placeholder={gt`Add a task to the plan…`}
+        />
+        <Button
+          size="sm"
+          onClick={() => void handleAddTask()}
+          disabled={adding || !newTitle.trim()}
+        >
+          {adding ? <Spinner size="xs" /> : <PlusIcon />}
+          <T>Add</T>
+        </Button>
+      </div>
+
+      {tasks.length === 0 ? (
+        <div className="rounded-lg border border-dashed border-border p-6 text-center text-xs text-muted-foreground">
+          <T>No tasks yet. Add tasks above or run the Orchestrator to generate a plan.</T>
+        </div>
+      ) : (
+        <div className="space-y-2">
+          {tasks.map((task) => {
+            const statusVariant =
+              task.status === "done"
+                ? "success"
+                : task.status === "in_progress"
+                  ? "info"
+                  : task.status === "review"
+                    ? "warning"
+                    : "outline";
+            const statusLabel =
+              task.status === "done"
+                ? gt`Done`
+                : task.status === "in_progress"
+                  ? gt`In Progress`
+                  : task.status === "review"
+                    ? gt`Review`
+                    : gt`To Do`;
+            return (
+              <div
+                key={task.id}
+                className="flex flex-col gap-2 rounded-lg border border-border bg-card p-3"
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div className="flex min-w-0 items-start gap-2">
+                    <button
+                      type="button"
+                      onClick={() => void handleCycleStatus(task)}
+                      aria-label={gt`Advance status for ${{ title: task.title }}`}
+                      className="mt-0.5 shrink-0 cursor-pointer text-muted-foreground transition-colors hover:text-foreground"
+                    >
+                      {task.status === "done" ? (
+                        <CheckCircle2Icon className="size-4 text-success-foreground" />
+                      ) : task.status === "in_progress" || task.status === "review" ? (
+                        <CircleDotIcon className="size-4 text-info-foreground" />
+                      ) : (
+                        <CircleIcon className="size-4" />
+                      )}
+                    </button>
+                    <div className="min-w-0">
+                      <div
+                        className={
+                          task.status === "done"
+                            ? "text-sm font-medium text-muted-foreground line-through"
+                            : "text-sm font-medium text-foreground"
+                        }
+                      >
+                        {task.title}
+                      </div>
+                      {task.body ? (
+                        <p className="mt-0.5 whitespace-pre-wrap text-xs text-muted-foreground">
+                          {task.body}
+                        </p>
+                      ) : null}
+                    </div>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-1">
+                    <Badge
+                      variant={statusVariant}
+                      size="sm"
+                      render={<button type="button" onClick={() => void handleCycleStatus(task)} />}
+                    >
+                      {statusLabel}
+                    </Badge>
+                    <Button
+                      size="icon-xs"
+                      variant="ghost-muted"
+                      aria-label={gt`Delete task`}
+                      onClick={() => void handleDelete(task)}
+                    >
+                      <Trash2Icon />
+                    </Button>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-2 pl-6">
+                  <div className="flex items-center gap-2">
+                    <AuthorTag author={task.author} />
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    {task.threadId ? (
+                      <Button
+                        size="xs"
+                        variant="outline"
+                        onClick={() => onOpenTrack(task.threadId!)}
+                      >
+                        <ArrowUpRightIcon />
+                        <T>Open Track</T>
+                      </Button>
+                    ) : (
+                      <Button
+                        size="xs"
+                        variant="secondary"
+                        disabled={launchingTaskId === task.id}
+                        onClick={() => onLaunchTaskTrack(task)}
+                      >
+                        {launchingTaskId === task.id ? <Spinner size="xs" /> : <PlayIcon />}
+                        <T>Launch Track</T>
+                      </Button>
+                    )}
+                  </div>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function ChecksPane({
+  workstream,
+  checks,
+}: {
+  readonly workstream: WorkstreamRecord;
+  readonly checks: ReadonlyArray<WorkstreamItemRecord>;
+}) {
+  const gt = useGT();
+  const [newTitle, setNewTitle] = useState("");
+  const [adding, setAdding] = useState(false);
+  const [editingEvidenceId, setEditingEvidenceId] = useState<string | null>(null);
+  const [evidenceDraft, setEvidenceDraft] = useState("");
+
+  const handleAddCheck = async () => {
+    const trimmed = newTitle.trim();
+    if (!trimmed || adding) return;
+    setAdding(true);
+    const result = await createWorkstreamItem(workstream.id, {
+      kind: "check",
+      title: trimmed,
+      status: "pending",
+    });
+    setAdding(false);
+    if (!result.ok) {
+      toastManager.add({
+        type: "error",
+        title: gt`Could not add validation check`,
+        description: result.error,
+      });
+      return;
+    }
+    applyWorkstreamItemUpsert(workstream.id, result.data.item);
+    setNewTitle("");
+  };
+
+  const handleCycleStatus = async (item: WorkstreamItemRecord) => {
+    const nextStatus = nextCheckStatus(item.status);
+    const result = await updateWorkstreamItem(workstream.id, item.id, { status: nextStatus });
+    if (!result.ok) {
+      toastManager.add({
+        type: "error",
+        title: gt`Could not update check`,
+        description: result.error,
+      });
+      return;
+    }
+    applyWorkstreamItemUpsert(workstream.id, result.data.item);
+  };
+
+  const handleSaveEvidence = async (item: WorkstreamItemRecord) => {
+    const result = await updateWorkstreamItem(workstream.id, item.id, {
+      evidence: evidenceDraft.trim() || null,
+    });
+    if (!result.ok) {
+      toastManager.add({
+        type: "error",
+        title: gt`Could not save evidence`,
+        description: result.error,
+      });
+      return;
+    }
+    applyWorkstreamItemUpsert(workstream.id, result.data.item);
+    setEditingEvidenceId(null);
+  };
+
+  const handleDelete = async (item: WorkstreamItemRecord) => {
+    const result = await deleteWorkstreamItem(workstream.id, item.id);
+    if (!result.ok) {
+      toastManager.add({
+        type: "error",
+        title: gt`Could not delete check`,
+        description: result.error,
+      });
+      return;
+    }
+    applyWorkstreamItemDeleted(workstream.id, item.id);
+  };
+
+  return (
+    <div className="flex flex-col gap-3">
+      <div className="flex items-center gap-2">
+        <Input
+          size="sm"
+          value={newTitle}
+          onChange={(event) => setNewTitle(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === "Enter") {
+              event.preventDefault();
+              void handleAddCheck();
+            }
+          }}
+          placeholder={gt`Add an acceptance criterion or verification check…`}
+        />
+        <Button
+          size="sm"
+          onClick={() => void handleAddCheck()}
+          disabled={adding || !newTitle.trim()}
+        >
+          {adding ? <Spinner size="xs" /> : <PlusIcon />}
+          <T>Add</T>
+        </Button>
+      </div>
+
+      {checks.length === 0 ? (
+        <div className="rounded-lg border border-dashed border-border p-6 text-center text-xs text-muted-foreground">
+          <T>
+            No validation checks yet. Define acceptance criteria that agents and teammates verify
+            independently.
+          </T>
+        </div>
+      ) : (
+        <div className="space-y-2">
+          {checks.map((check) => {
+            const statusVariant =
+              check.status === "passing"
+                ? "success"
+                : check.status === "failing"
+                  ? "error"
+                  : "outline";
+            const statusLabel =
+              check.status === "passing"
+                ? gt`Passing`
+                : check.status === "failing"
+                  ? gt`Failing`
+                  : gt`Pending`;
+            const isEditingEvidence = editingEvidenceId === check.id;
+            return (
+              <div
+                key={check.id}
+                className="flex flex-col gap-2 rounded-lg border border-border bg-card p-3"
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div className="flex min-w-0 items-start gap-2">
+                    <button
+                      type="button"
+                      onClick={() => void handleCycleStatus(check)}
+                      aria-label={gt`Toggle check status for ${{ title: check.title }}`}
+                      className="mt-0.5 shrink-0 cursor-pointer text-muted-foreground hover:text-foreground"
+                    >
+                      {check.status === "passing" ? (
+                        <CheckCircle2Icon className="size-4 text-success-foreground" />
+                      ) : check.status === "failing" ? (
+                        <XCircleIcon className="size-4 text-destructive-foreground" />
+                      ) : (
+                        <CircleIcon className="size-4" />
+                      )}
+                    </button>
+                    <div className="min-w-0">
+                      <div className="text-sm font-medium text-foreground">{check.title}</div>
+                      {check.body ? (
+                        <p className="mt-0.5 whitespace-pre-wrap text-xs text-muted-foreground">
+                          {check.body}
+                        </p>
+                      ) : null}
+                    </div>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-1">
+                    <Badge
+                      variant={statusVariant}
+                      size="sm"
+                      render={
+                        <button type="button" onClick={() => void handleCycleStatus(check)} />
+                      }
+                    >
+                      {statusLabel}
+                    </Badge>
+                    <Button
+                      size="icon-xs"
+                      variant="ghost-muted"
+                      aria-label={gt`Delete check`}
+                      onClick={() => void handleDelete(check)}
+                    >
+                      <Trash2Icon />
+                    </Button>
+                  </div>
+                </div>
+
+                {isEditingEvidence ? (
+                  <div className="flex flex-col gap-2 pl-6">
+                    <Textarea
+                      size="sm"
+                      rows={2}
+                      value={evidenceDraft}
+                      onChange={(event) => setEvidenceDraft(event.target.value)}
+                      placeholder={gt`Paste command output, test summary, or verification link…`}
+                    />
+                    <div className="flex items-center gap-1.5">
+                      <Button size="xs" onClick={() => void handleSaveEvidence(check)}>
+                        <T>Save Evidence</T>
+                      </Button>
+                      <Button size="xs" variant="ghost" onClick={() => setEditingEvidenceId(null)}>
+                        <T>Cancel</T>
+                      </Button>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="flex flex-wrap items-center justify-between gap-2 pl-6">
+                    {check.evidence ? (
+                      <div className="min-w-0 flex-1 rounded-md bg-muted/60 px-2 py-1 font-mono text-xs text-muted-foreground">
+                        {check.evidence}
+                      </div>
+                    ) : (
+                      <span className="text-xs text-muted-foreground">
+                        <T>No evidence recorded</T>
+                      </span>
+                    )}
+                    <Button
+                      size="xs"
+                      variant="ghost-muted"
+                      onClick={() => {
+                        setEditingEvidenceId(check.id);
+                        setEvidenceDraft(check.evidence ?? "");
+                      }}
+                    >
+                      {check.evidence ? <T>Edit evidence</T> : <T>Add evidence</T>}
+                    </Button>
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function NotesPane({
+  workstream,
+  notes,
+}: {
+  readonly workstream: WorkstreamRecord;
+  readonly notes: ReadonlyArray<WorkstreamItemRecord>;
+}) {
+  const gt = useGT();
+  const [title, setTitle] = useState("");
+  const [body, setBody] = useState("");
+  const [adding, setAdding] = useState(false);
+
+  const handleAddNote = async () => {
+    const trimmedTitle = title.trim();
+    const trimmedBody = body.trim();
+    if ((!trimmedTitle && !trimmedBody) || adding) return;
+    setAdding(true);
+    const result = await createWorkstreamItem(workstream.id, {
+      kind: "note",
+      title: trimmedTitle || trimmedBody.slice(0, 80),
+      body: trimmedBody,
+      status: "open",
+    });
+    setAdding(false);
+    if (!result.ok) {
+      toastManager.add({
+        type: "error",
+        title: gt`Could not post note`,
+        description: result.error,
+      });
+      return;
+    }
+    applyWorkstreamItemUpsert(workstream.id, result.data.item);
+    setTitle("");
+    setBody("");
+  };
+
+  const handleDelete = async (item: WorkstreamItemRecord) => {
+    const result = await deleteWorkstreamItem(workstream.id, item.id);
+    if (!result.ok) {
+      toastManager.add({
+        type: "error",
+        title: gt`Could not delete note`,
+        description: result.error,
+      });
+      return;
+    }
+    applyWorkstreamItemDeleted(workstream.id, item.id);
+  };
+
+  return (
+    <div className="flex flex-col gap-3">
+      <div className="space-y-2 rounded-lg border border-border bg-card p-3">
+        <Input
+          size="compact"
+          value={title}
+          onChange={(event) => setTitle(event.target.value)}
+          placeholder={gt`Decision or finding title (optional)`}
+        />
+        <Textarea
+          size="sm"
+          rows={2}
+          value={body}
+          onChange={(event) => setBody(event.target.value)}
+          placeholder={gt`Record a decision, handoff note, or @mention a teammate…`}
+        />
+        <div className="flex justify-end">
+          <Button
+            size="xs"
+            onClick={() => void handleAddNote()}
+            disabled={adding || (!title.trim() && !body.trim())}
+          >
+            {adding ? <Spinner size="xs" /> : <PlusIcon />}
+            <T>Post Note</T>
+          </Button>
+        </div>
+      </div>
+
+      {notes.length === 0 ? (
+        <div className="rounded-lg border border-dashed border-border p-6 text-center text-xs text-muted-foreground">
+          <T>No notes or decisions yet. Share findings and decisions with teammates and agents.</T>
+        </div>
+      ) : (
+        <div className="space-y-2">
+          {notes.map((note) => (
+            <div
+              key={note.id}
+              className="flex flex-col gap-2 rounded-lg border border-border bg-card p-3"
+            >
+              <div className="flex items-start justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="text-sm font-medium text-foreground">
+                    {renderTextWithMentions(note.title)}
+                  </div>
+                </div>
+                <div className="flex shrink-0 items-center gap-1.5">
+                  <AuthorTag author={note.author} />
+                  <Button
+                    size="icon-xs"
+                    variant="ghost-muted"
+                    aria-label={gt`Delete note`}
+                    onClick={() => void handleDelete(note)}
+                  >
+                    <Trash2Icon />
+                  </Button>
+                </div>
+              </div>
+              {note.body ? (
+                <p className="whitespace-pre-wrap text-xs leading-relaxed text-muted-foreground">
+                  {renderTextWithMentions(note.body)}
+                </p>
+              ) : null}
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamId: string }) {
+  const gt = useGT();
+  const m = useMessages();
+  const navigate = useNavigate();
+  const projects = useProjects();
+  const primaryEnvironmentId = usePrimaryEnvironmentId();
+  const connectedEnvironmentIds = useConnectedEnvironmentIds();
+
+  const { detail, loading, error, reload } = useWorkstreamDetail(workstreamId);
+  const viewers = useWorkstreamViewers(workstreamId);
+
+  const [activeTab, setActiveTab] = useState<ArtifactTab>("tasks");
+  const [newTrackOpen, setNewTrackOpen] = useState(false);
+  const [trackTitle, setTrackTitle] = useState("");
+  const [trackRole, setTrackRole] = useState<WorkstreamTrackRole>("worker");
+  const [trackBranch, setTrackBranch] = useState("");
+  const [trackPrompt, setTrackPrompt] = useState("");
+  const [creatingTrack, setCreatingTrack] = useState(false);
+  const [launchingOrchestrator, setLaunchingOrchestrator] = useState(false);
+  const [launchingTaskId, setLaunchingTaskId] = useState<string | null>(null);
+  const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
+  const [deletingWorkstream, setDeletingWorkstream] = useState(false);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- reports active workstream presence to the live multiplayer WebSocket while mounted
+  useEffect(() => {
+    setActivePresence({ workstreamId, threadId: null });
+    return () => {
+      setActivePresence({ workstreamId: null, threadId: null });
+    };
+  }, [workstreamId]);
+
+  const workstream = detail?.workstream ?? null;
+  const project = workstream?.projectId
+    ? (projects.find((entry) => entry.id === workstream.projectId) ?? null)
+    : null;
+  const targetEnvironmentId: EnvironmentId | null =
+    project?.environmentId ?? primaryEnvironmentId ?? connectedEnvironmentIds[0] ?? null;
+
+  const openThread = (threadId: string) => {
+    if (!targetEnvironmentId) {
+      toastManager.add({
+        type: "error",
+        title: gt`No connected environment available`,
+      });
+      return;
+    }
+    void navigate({
+      to: "/$environmentId/$threadId",
+      params: {
+        environmentId: targetEnvironmentId,
+        threadId: threadId as ThreadId,
+      },
+    });
+  };
+
+  const handleStatusChange = async (nextStatus: WorkstreamStatus) => {
+    if (!workstream) return;
+    const result = await updateWorkstream(workstream.id, { status: nextStatus });
+    if (!result.ok) {
+      toastManager.add({
+        type: "error",
+        title: gt`Could not update status`,
+        description: result.error,
+      });
+      return;
+    }
+    applyWorkstreamRecord(result.data.workstream);
+  };
+
+  const handleCreateTrack = async (openAfter: boolean) => {
+    if (!workstream || creatingTrack) return;
+    setCreatingTrack(true);
+    const trimmedTitle = trackTitle.trim();
+    const trimmedPrompt = trackPrompt.trim();
+    const result = await createWorkstreamTrack(workstream.id, {
+      ...(trimmedTitle ? { title: trimmedTitle } : {}),
+      role: trackRole,
+      projectId: workstream.projectId,
+      branch: trackBranch.trim() || workstream.defaultBranch,
+      ...(trimmedPrompt ? { prompt: trimmedPrompt } : {}),
+    });
+    setCreatingTrack(false);
+    if (!result.ok) {
+      toastManager.add({
+        type: "error",
+        title: gt`Could not launch agent track`,
+        description: result.error,
+      });
+      return;
+    }
+    applyWorkstreamTrackAdded(workstream.id, result.data.track);
+    setNewTrackOpen(false);
+    setTrackTitle("");
+    setTrackBranch("");
+    setTrackPrompt("");
+    setTrackRole("worker");
+    toastManager.add({
+      type: "success",
+      title: gt`Launched agent track`,
+    });
+    if (openAfter) {
+      openThread(result.data.threadId);
+    }
+  };
+
+  const handleRunOrchestrator = async () => {
+    if (!workstream || launchingOrchestrator) return;
+    setLaunchingOrchestrator(true);
+    const orchestratorPrompt = [
+      `You are the Orchestrator for workstream "${workstream.title}".`,
+      workstream.goal ? `Goal: ${workstream.goal}` : "",
+      "Use the native workstream_* tools to review the Brief, refine Plan tasks and Validation Contract checks, and spawn parallel worker tracks for independent tasks.",
+    ]
+      .filter(Boolean)
+      .join("\n\n");
+    const result = await createWorkstreamTrack(workstream.id, {
+      title: gt`${{ title: workstream.title }} · Orchestrator`,
+      role: "orchestrator",
+      projectId: workstream.projectId,
+      branch: workstream.defaultBranch,
+      prompt: orchestratorPrompt,
+    });
+    setLaunchingOrchestrator(false);
+    if (!result.ok) {
+      toastManager.add({
+        type: "error",
+        title: gt`Could not start orchestrator`,
+        description: result.error,
+      });
+      return;
+    }
+    applyWorkstreamTrackAdded(workstream.id, result.data.track);
+    toastManager.add({
+      type: "success",
+      title: gt`Orchestrator track started`,
+    });
+    openThread(result.data.threadId);
+  };
+
+  const handleLaunchTaskTrack = async (task: WorkstreamItemRecord) => {
+    if (!workstream || launchingTaskId) return;
+    setLaunchingTaskId(task.id);
+    const taskPrompt = [
+      `Workstream: ${workstream.title}`,
+      `Task: ${task.title}`,
+      task.body ? `Details:\n${task.body}` : "",
+      "Use workstream_* tools to keep task status, validation checks, and notes up to date.",
+    ]
+      .filter(Boolean)
+      .join("\n\n");
+    const result = await createWorkstreamTrack(workstream.id, {
+      title: task.title,
+      role: "worker",
+      taskId: task.id,
+      projectId: workstream.projectId,
+      branch: workstream.defaultBranch,
+      prompt: taskPrompt,
+    });
+    setLaunchingTaskId(null);
+    if (!result.ok) {
+      toastManager.add({
+        type: "error",
+        title: gt`Could not launch track for task`,
+        description: result.error,
+      });
+      return;
+    }
+    applyWorkstreamTrackAdded(workstream.id, result.data.track);
+    applyWorkstreamItemUpsert(workstream.id, {
+      ...task,
+      threadId: result.data.threadId,
+      status: task.status === "todo" ? "in_progress" : task.status,
+    });
+    openThread(result.data.threadId);
+  };
+
+  const handleUnlinkTrack = async (track: WorkstreamTrackSummary) => {
+    const result = await linkWorkstreamTrack(track.workstreamId, track.threadId, null);
+    if (!result.ok) {
+      toastManager.add({
+        type: "error",
+        title: gt`Could not unlink track`,
+        description: result.error,
+      });
+      return;
+    }
+    reload();
+  };
+
+  const handleDeleteWorkstream = async () => {
+    if (!workstream || deletingWorkstream) return;
+    setDeletingWorkstream(true);
+    const result = await deleteWorkstream(workstream.id);
+    setDeletingWorkstream(false);
+    if (!result.ok) {
+      toastManager.add({
+        type: "error",
+        title: gt`Could not delete workstream`,
+        description: result.error,
+      });
+      return;
+    }
+    applyWorkstreamDeleted(workstream.id);
+    setDeleteDialogOpen(false);
+    void navigate({ to: "/" });
+  };
+
+  const items = detail?.items ?? [];
+  const tracks = detail?.tracks ?? [];
+  const tasks = items.filter((item) => item.kind === "task");
+  const checks = items.filter((item) => item.kind === "check");
+  const notes = items.filter((item) => item.kind === "note");
+  const needsHumanCount = tracks.filter((track) => track.needsHuman).length;
+  const doneTaskCount = tasks.filter((task) => task.status === "done").length;
+  const passingCheckCount = checks.filter((check) => check.status === "passing").length;
+
+  const currentStatusLabel = workstream
+    ? m(
+        STATUS_OPTIONS.find((option) => option.value === workstream.status)?.label ??
+          STATUS_OPTIONS[0]!.label,
+      )
+    : "";
+  const selectedRoleLabel = m(
+    ROLE_OPTIONS.find((option) => option.value === trackRole)?.label ?? ROLE_OPTIONS[0]!.label,
+  );
+
+  return (
+    <SidebarInset
+      {...workspaceAreaProps("workstream", 1)}
+      className="h-dvh min-h-0 overflow-hidden overscroll-y-none"
+    >
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-background">
+        <WorkspacePageHeader electron={isElectron} className="justify-between border-b">
+          <div className="flex min-w-0 items-center gap-2">
+            <Button
+              size="icon-xs"
+              variant="ghost-muted"
+              aria-label={gt`Back to workspace`}
+              onClick={() => void navigate({ to: "/" })}
+            >
+              <ArrowLeftIcon />
+            </Button>
+            <LayersIcon className="size-4 shrink-0 text-muted-foreground" />
+            <h1 className="truncate text-sm font-semibold text-foreground">
+              {workstream ? workstream.title : gt`Workstream`}
+            </h1>
+            {workstream ? (
+              <div className="w-28 shrink-0">
+                <Select
+                  value={workstream.status}
+                  onValueChange={(value) => {
+                    if (typeof value === "string") {
+                      void handleStatusChange(value as WorkstreamStatus);
+                    }
+                  }}
+                >
+                  <SelectTrigger size="xs">
+                    <SelectValue>{currentStatusLabel}</SelectValue>
+                  </SelectTrigger>
+                  <SelectPopup>
+                    {STATUS_OPTIONS.map((option) => (
+                      <SelectItem key={option.value} value={option.value}>
+                        {m(option.label)}
+                      </SelectItem>
+                    ))}
+                  </SelectPopup>
+                </Select>
+              </div>
+            ) : null}
+            {project ? (
+              <Badge variant="outline" size="sm">
+                <FolderGit2Icon />
+                <span className="max-w-32 truncate">{project.title}</span>
+              </Badge>
+            ) : null}
+            {workstream?.defaultBranch ? (
+              <Badge variant="outline" size="sm">
+                <GitBranchIcon />
+                <span className="max-w-28 truncate font-mono">{workstream.defaultBranch}</span>
+              </Badge>
+            ) : null}
+            {needsHumanCount > 0 ? (
+              <Badge variant="warning" size="sm">
+                <AlertTriangleIcon />
+                <T>
+                  <Var>{needsHumanCount}</Var> Needs Human
+                </T>
+              </Badge>
+            ) : null}
+          </div>
+
+          <div className="flex shrink-0 items-center gap-2">
+            <WorkstreamPeerAvatarStack peers={viewers} size="sm" />
+            <Button
+              size="xs"
+              variant="outline"
+              disabled={!workstream}
+              onClick={() => {
+                setTrackBranch(workstream?.defaultBranch ?? "");
+                setNewTrackOpen(true);
+              }}
+            >
+              <PlusIcon />
+              <T>New Track</T>
+            </Button>
+            <Button
+              size="xs"
+              disabled={!workstream || launchingOrchestrator}
+              onClick={() => void handleRunOrchestrator()}
+            >
+              {launchingOrchestrator ? <Spinner size="xs" /> : <BotIcon />}
+              <T>Run Orchestrator</T>
+            </Button>
+            {workstream ? (
+              <Button
+                size="icon-xs"
+                variant="ghost-destructive"
+                aria-label={gt`Delete workstream`}
+                onClick={() => setDeleteDialogOpen(true)}
+              >
+                <Trash2Icon />
+              </Button>
+            ) : null}
+          </div>
+        </WorkspacePageHeader>
+
+        {loading && !detail ? (
+          <div className="flex flex-1 items-center justify-center gap-2 text-sm text-muted-foreground">
+            <Spinner size="sm" tone="muted" />
+            <T>Loading workstream…</T>
+          </div>
+        ) : error && !detail ? (
+          <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
+            <p className="text-sm text-destructive-foreground">{error}</p>
+            <Button size="sm" variant="outline" onClick={reload}>
+              <RefreshCwIcon />
+              <T>Retry</T>
+            </Button>
+          </div>
+        ) : workstream ? (
+          <div className="grid min-h-0 flex-1 grid-cols-1 divide-y divide-border overflow-hidden lg:grid-cols-12 lg:divide-x lg:divide-y-0">
+            {/* Left Pane — Parallel Agent Fleet */}
+            <section
+              aria-label={gt`Parallel Agent Fleet`}
+              className="flex min-h-0 flex-col overflow-hidden lg:col-span-5"
+            >
+              <div className="flex items-center justify-between border-b border-border px-4 py-2.5">
+                <div className="flex items-center gap-2">
+                  <span className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                    <T>Parallel Agent Fleet</T>
+                  </span>
+                  <Badge variant="secondary" size="sm">
+                    {tracks.length}
+                  </Badge>
+                </div>
+                <Button
+                  size="icon-xs"
+                  variant="ghost-muted"
+                  aria-label={gt`Refresh`}
+                  onClick={reload}
+                >
+                  <RefreshCwIcon />
+                </Button>
+              </div>
+
+              <div className="min-h-0 flex-1 space-y-2 overflow-y-auto p-4">
+                {tracks.length === 0 ? (
+                  <div className="flex flex-col items-center justify-center gap-3 rounded-lg border border-dashed border-border p-8 text-center">
+                    <BotIcon className="size-6 text-muted-foreground" />
+                    <div className="space-y-1">
+                      <p className="text-sm font-medium text-foreground">
+                        <T>No agent tracks running yet</T>
+                      </p>
+                      <p className="text-xs text-muted-foreground">
+                        <T>
+                          Start an individual worker track or launch the Orchestrator to fan out
+                          tasks in parallel.
+                        </T>
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center justify-center gap-2">
+                      <Button
+                        size="xs"
+                        variant="outline"
+                        onClick={() => {
+                          setTrackBranch(workstream.defaultBranch ?? "");
+                          setNewTrackOpen(true);
+                        }}
+                      >
+                        <PlusIcon />
+                        <T>Launch first agent track</T>
+                      </Button>
+                      <Button
+                        size="xs"
+                        disabled={launchingOrchestrator}
+                        onClick={() => void handleRunOrchestrator()}
+                      >
+                        {launchingOrchestrator ? <Spinner size="xs" /> : <BotIcon />}
+                        <T>Run Orchestrator</T>
+                      </Button>
+                    </div>
+                  </div>
+                ) : (
+                  tracks.map((track) => (
+                    <TrackCard
+                      key={track.threadId}
+                      track={track}
+                      onOpenTrack={openThread}
+                      onUnlinkTrack={(target) => void handleUnlinkTrack(target)}
+                    />
+                  ))
+                )}
+              </div>
+            </section>
+
+            {/* Right Pane — Shared Living Artifacts */}
+            <section
+              aria-label={gt`Shared Living Artifacts`}
+              className="flex min-h-0 flex-col overflow-hidden lg:col-span-7"
+            >
+              <div
+                role="tablist"
+                aria-label={gt`Workstream artifacts`}
+                className="flex items-center gap-1 border-b border-border px-4 py-2"
+              >
+                <Button
+                  role="tab"
+                  aria-selected={activeTab === "brief"}
+                  size="xs"
+                  variant={activeTab === "brief" ? "secondary" : "ghost-muted"}
+                  onClick={() => setActiveTab("brief")}
+                >
+                  <FileTextIcon />
+                  <T>Brief</T>
+                </Button>
+                <Button
+                  role="tab"
+                  aria-selected={activeTab === "tasks"}
+                  size="xs"
+                  variant={activeTab === "tasks" ? "secondary" : "ghost-muted"}
+                  onClick={() => setActiveTab("tasks")}
+                >
+                  <ListChecksIcon />
+                  <T>Plan &amp; Tasks</T>
+                  <Badge variant="outline" size="sm">
+                    {doneTaskCount}/{tasks.length}
+                  </Badge>
+                </Button>
+                <Button
+                  role="tab"
+                  aria-selected={activeTab === "checks"}
+                  size="xs"
+                  variant={activeTab === "checks" ? "secondary" : "ghost-muted"}
+                  onClick={() => setActiveTab("checks")}
+                >
+                  <ShieldCheckIcon />
+                  <T>Validation</T>
+                  <Badge variant="outline" size="sm">
+                    {passingCheckCount}/{checks.length}
+                  </Badge>
+                </Button>
+                <Button
+                  role="tab"
+                  aria-selected={activeTab === "notes"}
+                  size="xs"
+                  variant={activeTab === "notes" ? "secondary" : "ghost-muted"}
+                  onClick={() => setActiveTab("notes")}
+                >
+                  <MessageSquareTextIcon />
+                  <T>Notes &amp; Decisions</T>
+                  {notes.length > 0 ? (
+                    <Badge variant="outline" size="sm">
+                      {notes.length}
+                    </Badge>
+                  ) : null}
+                </Button>
+              </div>
+
+              <div className="min-h-0 flex-1 overflow-y-auto p-4">
+                {activeTab === "brief" ? <BriefEditorPane workstream={workstream} /> : null}
+                {activeTab === "tasks" ? (
+                  <TasksPane
+                    workstream={workstream}
+                    tasks={tasks}
+                    onOpenTrack={openThread}
+                    onLaunchTaskTrack={(task) => void handleLaunchTaskTrack(task)}
+                    launchingTaskId={launchingTaskId}
+                  />
+                ) : null}
+                {activeTab === "checks" ? (
+                  <ChecksPane workstream={workstream} checks={checks} />
+                ) : null}
+                {activeTab === "notes" ? <NotesPane workstream={workstream} notes={notes} /> : null}
+              </div>
+            </section>
+          </div>
+        ) : null}
+      </div>
+
+      <Dialog open={newTrackOpen} onOpenChange={setNewTrackOpen}>
+        <DialogPopup className="max-w-lg">
+          <DialogHeader>
+            <DialogTitle>
+              <T>Launch Agent Track</T>
+            </DialogTitle>
+            <DialogDescription>
+              <T>Spawn a new thread linked to this workstream.</T>
+            </DialogDescription>
+          </DialogHeader>
+
+          <DialogPanel>
+            <div className="space-y-3">
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="new-track-title"
+                  className="block text-xs font-medium text-muted-foreground"
+                >
+                  <T>Track Title</T>
+                </label>
+                <Input
+                  id="new-track-title"
+                  size="sm"
+                  value={trackTitle}
+                  onChange={(event) => setTrackTitle(event.target.value)}
+                  placeholder={gt`e.g. Implement OAuth callback handler`}
+                  autoFocus
+                />
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div className="space-y-1.5">
+                  <div className="text-xs font-medium text-muted-foreground">
+                    <T>Role</T>
+                  </div>
+                  <Select
+                    value={trackRole}
+                    onValueChange={(value) => {
+                      if (typeof value === "string") setTrackRole(value as WorkstreamTrackRole);
+                    }}
+                  >
+                    <SelectTrigger size="sm">
+                      <SelectValue>{selectedRoleLabel}</SelectValue>
+                    </SelectTrigger>
+                    <SelectPopup>
+                      {ROLE_OPTIONS.map((option) => (
+                        <SelectItem key={option.value} value={option.value}>
+                          {m(option.label)}
+                        </SelectItem>
+                      ))}
+                    </SelectPopup>
+                  </Select>
+                </div>
+
+                <div className="space-y-1.5">
+                  <label
+                    htmlFor="new-track-branch"
+                    className="block text-xs font-medium text-muted-foreground"
+                  >
+                    <T>Branch</T>
+                  </label>
+                  <Input
+                    id="new-track-branch"
+                    size="sm"
+                    font="mono"
+                    value={trackBranch}
+                    onChange={(event) => setTrackBranch(event.target.value)}
+                    placeholder={workstream?.defaultBranch ?? "main"}
+                  />
+                </div>
+              </div>
+
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="new-track-prompt"
+                  className="block text-xs font-medium text-muted-foreground"
+                >
+                  <T>Initial Prompt</T>
+                </label>
+                <Textarea
+                  id="new-track-prompt"
+                  size="sm"
+                  rows={4}
+                  value={trackPrompt}
+                  onChange={(event) => setTrackPrompt(event.target.value)}
+                  placeholder={gt`Instructions for this agent track…`}
+                />
+              </div>
+            </div>
+          </DialogPanel>
+
+          <DialogFooter>
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={creatingTrack}
+              onClick={() => void handleCreateTrack(false)}
+            >
+              {creatingTrack ? <Spinner size="xs" /> : null}
+              <T>Launch in Fleet</T>
+            </Button>
+            <Button size="sm" disabled={creatingTrack} onClick={() => void handleCreateTrack(true)}>
+              {creatingTrack ? <Spinner size="xs" /> : null}
+              <T>Launch &amp; Open</T>
+            </Button>
+          </DialogFooter>
+        </DialogPopup>
+      </Dialog>
+
+      <Dialog open={deleteDialogOpen} onOpenChange={setDeleteDialogOpen}>
+        <DialogPopup className="max-w-md">
+          <DialogHeader>
+            <DialogTitle>
+              <T>Delete Workstream</T>
+            </DialogTitle>
+            <DialogDescription>
+              <T>
+                Remove this workstream and its shared plan, validation checks, and notes. Linked
+                agent threads stay accessible in your workspace.
+              </T>
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={deletingWorkstream}
+              onClick={() => setDeleteDialogOpen(false)}
+            >
+              <T>Cancel</T>
+            </Button>
+            <Button
+              size="sm"
+              variant="destructive"
+              disabled={deletingWorkstream}
+              onClick={() => void handleDeleteWorkstream()}
+            >
+              {deletingWorkstream ? <Spinner size="xs" /> : null}
+              <T>Delete Workstream</T>
+            </Button>
+          </DialogFooter>
+        </DialogPopup>
+      </Dialog>
+    </SidebarInset>
+  );
+}
