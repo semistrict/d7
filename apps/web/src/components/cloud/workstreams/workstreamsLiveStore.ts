@@ -1,6 +1,7 @@
 import { useEffect, useSyncExternalStore } from "react";
 import { getDockyardContextSnapshot, isDockyardCloudMode } from "~/lib/dockyardApi";
 import {
+  getThreadAccess,
   getWorkstreamDetail,
   listWorkstreams,
   type OrgPresencePeer,
@@ -22,6 +23,7 @@ export interface WorkstreamDetailEntry {
 export interface WorkstreamsLiveState {
   readonly connected: boolean;
   readonly hydrated: boolean;
+  readonly threadAccessHydrated: boolean;
   readonly meUserId: string | null;
   readonly workstreams: ReadonlyArray<WorkstreamSummary>;
   readonly tracks: ReadonlyArray<WorkstreamTrackSummary>;
@@ -166,6 +168,7 @@ export function createInitialWorkstreamsLiveState(): WorkstreamsLiveState {
   return {
     connected: false,
     hydrated: false,
+    threadAccessHydrated: false,
     meUserId: null,
     workstreams: EMPTY_WORKSTREAMS,
     tracks: EMPTY_TRACKS,
@@ -287,17 +290,33 @@ export function reduceWorkstreamsLiveFrame(
     case "snapshot": {
       const nextMeUserId = extractMeUserId(frame.me) ?? state.meUserId;
       const nextWorkstreams = sortWorkstreams(frame.workstreams);
+      const nextThreadAccessHydrated =
+        state.threadAccessHydrated || frame.threadAccess !== undefined;
       let nextThreadAccessById: Readonly<Record<string, ThreadAccessSummary>> =
         state.threadAccessById;
       if (frame.threadAccess !== undefined) {
+        const prevKeysCount = Object.keys(state.threadAccessById).length;
         if (frame.threadAccess.length === 0) {
-          nextThreadAccessById = EMPTY_THREAD_ACCESS_BY_ID;
+          nextThreadAccessById =
+            prevKeysCount === 0 ? state.threadAccessById : EMPTY_THREAD_ACCESS_BY_ID;
         } else {
           const map: Record<string, ThreadAccessSummary> = {};
+          let changed = false;
+          let uniqueCount = 0;
           for (const entry of frame.threadAccess) {
-            map[entry.threadId] = entry;
+            if (!(entry.threadId in map)) {
+              uniqueCount += 1;
+            }
+            const prev = state.threadAccessById[entry.threadId];
+            if (threadAccessEqual(prev, entry)) {
+              map[entry.threadId] = prev!;
+            } else {
+              map[entry.threadId] = entry;
+              changed = true;
+            }
           }
-          nextThreadAccessById = map;
+          nextThreadAccessById =
+            !changed && uniqueCount === prevKeysCount ? state.threadAccessById : map;
         }
       }
       const nextDetailsById: Record<string, WorkstreamDetailEntry> = {};
@@ -320,6 +339,7 @@ export function reduceWorkstreamsLiveFrame(
       return {
         ...state,
         hydrated: true,
+        threadAccessHydrated: nextThreadAccessHydrated,
         meUserId: nextMeUserId,
         workstreams: nextWorkstreams,
         tracks: frame.tracks,
@@ -489,10 +509,7 @@ export function reduceWorkstreamsLiveFrame(
 
     case "threadAccess.updated": {
       const { access } = frame;
-      const nextThreadAccessById = {
-        ...state.threadAccessById,
-        [access.threadId]: access,
-      };
+      const accessChanged = !threadAccessEqual(state.threadAccessById[access.threadId], access);
       let tracksChanged = false;
       const mappedTracks = state.tracks.map((track) => {
         if (
@@ -535,9 +552,17 @@ export function reduceWorkstreamsLiveFrame(
           nextDetailsById[id] = entry;
         }
       }
+      if (!accessChanged && !tracksChanged && !detailsChanged) {
+        return state;
+      }
       return {
         ...state,
-        threadAccessById: nextThreadAccessById,
+        threadAccessById: accessChanged
+          ? {
+              ...state.threadAccessById,
+              [access.threadId]: access,
+            }
+          : state.threadAccessById,
         tracks: tracksChanged ? mappedTracks : state.tracks,
         detailsById: detailsChanged ? nextDetailsById : state.detailsById,
       };
@@ -657,6 +682,27 @@ export function reduceStartFollowingPeer(
 export function reduceStopFollowingPeer(state: WorkstreamsLiveState): WorkstreamsLiveState {
   if (state.followingUserId === null) return state;
   return { ...state, followingUserId: null };
+}
+
+function threadAccessEqual(a: ThreadAccessSummary | undefined, b: ThreadAccessSummary): boolean {
+  if (!a) return false;
+  if (a === b) return true;
+  if (
+    a.threadId !== b.threadId ||
+    a.ownerUserId !== b.ownerUserId ||
+    a.ownerDisplayName !== b.ownerDisplayName ||
+    a.accessMode !== b.accessMode ||
+    a.myRole !== b.myRole ||
+    a.collaboratorUserIds.length !== b.collaboratorUserIds.length
+  ) {
+    return false;
+  }
+  for (let i = 0; i < a.collaboratorUserIds.length; i += 1) {
+    if (a.collaboratorUserIds[i] !== b.collaboratorUserIds[i]) {
+      return false;
+    }
+  }
+  return true;
 }
 
 function peersListEqual(
@@ -1083,14 +1129,13 @@ async function hydrateFromHttp(): Promise<void> {
 }
 
 function subscribe(listener: () => void): () => void {
+  if (!isDockyardCloudMode()) return () => {};
   listeners.add(listener);
   if (disconnectGraceTimer !== null) {
     clearTimeout(disconnectGraceTimer);
     disconnectGraceTimer = null;
   }
-  if (isDockyardCloudMode()) {
-    openSocket();
-  }
+  openSocket();
   return () => {
     listeners.delete(listener);
     if (listeners.size === 0 && disconnectGraceTimer === null) {
@@ -1105,6 +1150,20 @@ function subscribe(listener: () => void): () => void {
 }
 
 const inflightDetailFetches = new Map<string, Promise<WorkstreamDetail | null>>();
+const inflightThreadAccessFetches = new Set<string>();
+
+export function ensureThreadAccessLoaded(threadId: string): void {
+  if (!threadId || !isDockyardCloudMode()) return;
+  if (threadId in state.threadAccessById) return;
+  if (!state.threadAccessHydrated && !state.hydrated) return;
+  if (inflightThreadAccessFetches.has(threadId)) return;
+  inflightThreadAccessFetches.add(threadId);
+  void getThreadAccess(threadId).then((result) => {
+    inflightThreadAccessFetches.delete(threadId);
+    if (!result.ok) return;
+    applyThreadAccessUpdated(result.data.access);
+  });
+}
 
 function fetchWorkstreamDetail(
   workstreamId: string,
@@ -1165,6 +1224,18 @@ export function applyWorkstreamTracksUpdated(
 
 export function applyThreadAccessUpdated(access: ThreadAccessSummary): void {
   setState(reduceWorkstreamsLiveFrame(state, { type: "threadAccess.updated", access }));
+}
+
+export function isDockyardPrimaryEnvironment(
+  environmentId: string | null | undefined,
+  primaryEnvironmentId: string | null | undefined,
+): boolean {
+  return (
+    isDockyardCloudMode() &&
+    Boolean(environmentId) &&
+    Boolean(primaryEnvironmentId) &&
+    environmentId === primaryEnvironmentId
+  );
 }
 
 export function isDockyardNonOwnerRole(role: ThreadAccessRole | null | undefined): boolean {
@@ -1401,6 +1472,22 @@ export function useFollowingPeer(): OrgPresencePeer | null {
       return state.peers.find((peer) => peer.userId === state.followingUserId) ?? null;
     },
     () => null,
+  );
+}
+
+export function useThreadAccessHydrated(): boolean {
+  return useSyncExternalStore(
+    subscribe,
+    () => (isDockyardCloudMode() ? state.threadAccessHydrated : false),
+    () => false,
+  );
+}
+
+export function useWorkstreamsHydrated(): boolean {
+  return useSyncExternalStore(
+    subscribe,
+    () => (isDockyardCloudMode() ? state.hydrated : false),
+    () => false,
   );
 }
 

@@ -3,8 +3,9 @@ import { useNavigate } from "@tanstack/react-router";
 import { T, useGT, Var } from "gt-react";
 import { AlertTriangleIcon, LayersIcon, PlusIcon } from "lucide-react";
 import { use, useEffect, useId, useState } from "react";
-import { isDockyardCloudMode } from "~/lib/dockyardApi";
+import { hasDockyardOrgPermission, isDockyardCloudMode } from "~/lib/dockyardApi";
 import { linkThreadToWorkstream, type WorkstreamSummary } from "~/lib/workstreamsApi";
+import { usePrimaryEnvironmentId } from "~/state/environments";
 import { useDockyardContext } from "../DockyardOrgSwitcher";
 import { BackgroundThreadContext, HiddenThreadContext } from "../../chat/backgroundThread";
 import { Badge } from "../../ui/badge";
@@ -16,6 +17,7 @@ import { toastManager } from "../../ui/toast";
 import { WorkstreamPeerAvatarStack } from "./WorkstreamPeerAvatarStack";
 import {
   applyWorkstreamTracksUpdated,
+  isDockyardPrimaryEnvironment,
   popActivePresence,
   pushActivePresence,
   useBranchCollisions,
@@ -70,7 +72,9 @@ function DockyardThreadHeaderWorkstreamExtrasInner({
 
   const dockyardContext = useDockyardContext();
   const threadRole = useThreadRole(threadId);
-  const canWriteThreads = dockyardContext?.activeOrg.permissions.includes("threads:write") ?? false;
+  const canWriteThreads = dockyardContext
+    ? hasDockyardOrgPermission(dockyardContext.activeOrg, "threads:write")
+    : false;
   const linkableWorkstreams = workstreams.filter((entry) => entry.status !== "archived");
   const canLinkWorkstream =
     canWriteThreads &&
@@ -243,7 +247,8 @@ export function DockyardThreadHeaderWorkstreamExtras(props: {
   readonly projectId: string | null;
   readonly branch: string | null;
 }) {
-  if (!isDockyardCloudMode()) return null;
+  const primaryEnvironmentId = usePrimaryEnvironmentId();
+  if (!isDockyardPrimaryEnvironment(props.environmentId, primaryEnvironmentId)) return null;
   return <DockyardThreadHeaderWorkstreamExtrasInner key={props.threadId} {...props} />;
 }
 

@@ -1,4 +1,5 @@
 import {
+  AuthOrchestrationOperateScope,
   CommandId,
   MessageId,
   TrimmedNonEmptyString,
@@ -6,6 +7,7 @@ import {
   type ModelSelection,
   type ProjectId,
   type ServerConfig,
+  type ServerProvider,
   type ThreadId,
 } from "@t3tools/contracts";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
@@ -21,14 +23,20 @@ import {
   RefreshCwIcon,
   TerminalIcon,
 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { writeTextToClipboard } from "~/hooks/useCopyToClipboard";
 import { randomUUID } from "~/lib/utils";
 import { getThreadForkContext, type ThreadForkContext } from "~/lib/workstreamsApi";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { useProjects } from "~/state/entities";
-import { useConnectedEnvironmentIds, useEnvironments } from "~/state/environments";
+import {
+  readEnvironmentProviders,
+  useConnectedEnvironmentIds,
+  useEnvironments,
+} from "~/state/environments";
 import { orchestrationLaunchThread, projectsEnsureScratchCommand } from "~/state/orchestration";
 import { environmentServerConfigsAtom } from "~/state/server";
+import { readEnvironmentScope } from "~/state/session";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
@@ -46,12 +54,12 @@ import { Spinner } from "../ui/spinner";
 import { toastManager } from "../ui/toast";
 
 function resolveLaunchModelSelection(
+  providers: ReadonlyArray<ServerProvider>,
   config: ServerConfig | null | undefined,
 ): ModelSelection | null {
-  if (!config) return null;
-  const preferred = config.settings.defaultModelSelection;
+  const preferred = config?.settings.defaultModelSelection;
   if (preferred) {
-    const provider = config.providers.find(
+    const provider = providers.find(
       (entry) =>
         entry.instanceId === preferred.instanceId && entry.enabled && entry.status === "ready",
     );
@@ -59,10 +67,9 @@ function resolveLaunchModelSelection(
       return preferred;
     }
   }
-  const readyProvider =
-    config.providers.find(
-      (entry) => entry.enabled && entry.status === "ready" && entry.models.length > 0,
-    ) ?? config.providers.find((entry) => entry.enabled && entry.models.length > 0);
+  const readyProvider = providers.find(
+    (entry) => entry.enabled && entry.status === "ready" && entry.models.length > 0,
+  );
   const firstModel = readyProvider?.models[0];
   if (!readyProvider || !firstModel) return null;
   return createModelSelection(readyProvider.instanceId, firstModel.slug);
@@ -73,15 +80,6 @@ function formatGitCheckoutCommand(branch: string): string {
     ? branch
     : `'${branch.replace(/'/g, "'\\''")}'`;
   return `git fetch origin && git checkout ${safeBranch}`;
-}
-
-function buildHandoffPromptText(context: ThreadForkContext): string {
-  const summary = context.summaryPrompt.trim();
-  const transcript = context.transcriptMarkdown.trim();
-  if (!transcript) return summary;
-  if (!summary) return transcript;
-  if (summary.includes(transcript)) return summary;
-  return `${summary}\n\n---\n\n${transcript}`;
 }
 
 function findMatchingLocalProjectId(
@@ -118,14 +116,10 @@ interface ForkContextFetchState {
 function DockyardForkLocallyDialogContent({
   sourceEnvironmentId,
   threadId,
-  launchingEnvId,
-  onLaunchingEnvIdChange,
   onClose,
 }: {
   readonly sourceEnvironmentId: EnvironmentId;
   readonly threadId: ThreadId;
-  readonly launchingEnvId: EnvironmentId | null;
-  readonly onLaunchingEnvIdChange: (envId: EnvironmentId | null) => void;
   readonly onClose: () => void;
 }) {
   const gt = useGT();
@@ -145,11 +139,28 @@ function DockyardForkLocallyDialogContent({
     data: null,
     error: null,
   });
+  const [retryNonce, setRetryNonce] = useState(0);
+  const [launchingEnvId, setLaunchingEnvId] = useState<EnvironmentId | null>(null);
   const [selectedProjectByEnv, setSelectedProjectByEnv] = useState<Record<string, ProjectId>>({});
   const [copiedField, setCopiedField] = useState<"checkout" | "prompt" | null>(null);
+  const mountedRef = useRef(true);
+  const copyResetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- loads fork context from Dockyard when the dialog content mounts
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- tracks mount state and clears the copied-state timer on unmount
   useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (copyResetTimerRef.current !== null) {
+        clearTimeout(copyResetTimerRef.current);
+        copyResetTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- loads fork context from Dockyard when mounted or retried
+  useEffect(() => {
+    if (retryNonce < 0) return;
     let cancelled = false;
     void getThreadForkContext(threadId).then((result) => {
       if (cancelled) return;
@@ -162,39 +173,37 @@ function DockyardForkLocallyDialogContent({
     return () => {
       cancelled = true;
     };
-  }, [threadId]);
-
-  const handleRetry = async () => {
-    setFetchState({ status: "loading", data: null, error: null });
-    const result = await getThreadForkContext(threadId);
-    if (!result.ok) {
-      setFetchState({ status: "error", data: null, error: result.error });
-      return;
-    }
-    setFetchState({ status: "ready", data: result.data, error: null });
-  };
+  }, [retryNonce, threadId]);
 
   const forkContext = fetchState.data;
   const connectedIdSet = new Set(connectedEnvironmentIds);
   const otherConnectedEnvironments = environments.filter(
-    (env) => env.environmentId !== sourceEnvironmentId && connectedIdSet.has(env.environmentId),
+    (env) =>
+      env.environmentId !== sourceEnvironmentId &&
+      connectedIdSet.has(env.environmentId) &&
+      readEnvironmentScope(env.environmentId, AuthOrchestrationOperateScope),
   );
 
   const checkoutCommand = forkContext?.branch ? formatGitCheckoutCommand(forkContext.branch) : null;
-  const fullHandoffPrompt = forkContext ? buildHandoffPromptText(forkContext) : "";
+  const handoffPrompt = forkContext
+    ? forkContext.summaryPrompt.trim() || forkContext.transcriptMarkdown.trim()
+    : "";
 
   const handleCopy = (field: "checkout" | "prompt", text: string) => {
     if (!text) return;
-    if (typeof navigator === "undefined" || !navigator.clipboard) {
-      toastManager.add({
-        type: "error",
-        title: gt`Clipboard unavailable`,
-      });
-      return;
-    }
-    void navigator.clipboard.writeText(text).then(
-      () => {
+    void writeTextToClipboard(text).then(
+      (didCopy) => {
+        if (!didCopy || !mountedRef.current) return;
+        if (copyResetTimerRef.current !== null) {
+          clearTimeout(copyResetTimerRef.current);
+        }
         setCopiedField(field);
+        copyResetTimerRef.current = setTimeout(() => {
+          copyResetTimerRef.current = null;
+          if (mountedRef.current) {
+            setCopiedField(null);
+          }
+        }, 2000);
         toastManager.add({
           type: "success",
           title:
@@ -203,19 +212,26 @@ function DockyardForkLocallyDialogContent({
               : gt`Copied handoff prompt to clipboard`,
         });
       },
-      () => {
+      (error: unknown) => {
         toastManager.add({
           type: "error",
           title: gt`Could not copy to clipboard`,
+          description: error instanceof Error ? error.message : undefined,
         });
       },
     );
   };
 
-  const handleLaunchOnEnvironment = async (targetEnvironmentId: EnvironmentId, label: string) => {
+  const handleLaunchOnEnvironment = async (
+    targetEnvironmentId: EnvironmentId,
+    label: string,
+    chosenProjectId: ProjectId | null,
+  ) => {
     if (!forkContext || launchingEnvId !== null) return;
     const serverConfig = appAtomRegistry.get(environmentServerConfigsAtom).get(targetEnvironmentId);
-    const modelSelection = resolveLaunchModelSelection(serverConfig);
+    const providers =
+      readEnvironmentProviders(targetEnvironmentId) ?? serverConfig?.providers ?? [];
+    const modelSelection = resolveLaunchModelSelection(providers, serverConfig);
     if (!modelSelection) {
       toastManager.add({
         type: "error",
@@ -225,13 +241,8 @@ function DockyardForkLocallyDialogContent({
       return;
     }
 
-    onLaunchingEnvIdChange(targetEnvironmentId);
-    const envProjects = allProjects.filter(
-      (project) => project.environmentId === targetEnvironmentId && !project.isScratch,
-    );
-    let targetProjectId: ProjectId | null =
-      selectedProjectByEnv[targetEnvironmentId] ??
-      findMatchingLocalProjectId(envProjects, forkContext);
+    setLaunchingEnvId(targetEnvironmentId);
+    let targetProjectId = chosenProjectId;
 
     if (!targetProjectId) {
       const scratchResult = await runEnsureScratch({
@@ -239,7 +250,9 @@ function DockyardForkLocallyDialogContent({
         input: {},
       });
       if (scratchResult._tag !== "Success") {
-        onLaunchingEnvIdChange(null);
+        if (mountedRef.current) {
+          setLaunchingEnvId(null);
+        }
         const err = squashAtomCommandFailure(scratchResult);
         toastManager.add({
           type: "error",
@@ -266,12 +279,14 @@ function DockyardForkLocallyDialogContent({
         workspaceStrategy: { type: "root" },
         initialMessage: {
           messageId: MessageId.make(randomUUID()),
-          text: forkContext.summaryPrompt.trim() || fullHandoffPrompt,
+          text: handoffPrompt,
           attachments: [],
         },
       },
     });
-    onLaunchingEnvIdChange(null);
+    if (mountedRef.current) {
+      setLaunchingEnvId(null);
+    }
 
     if (launchResult._tag !== "Success") {
       const err = squashAtomCommandFailure(launchResult);
@@ -287,6 +302,7 @@ function DockyardForkLocallyDialogContent({
       type: "success",
       title: gt`Launched forked thread on ${{ environment: label }}`,
     });
+    if (!mountedRef.current) return;
     onClose();
     void navigate({
       to: "/$environmentId/$threadId",
@@ -298,169 +314,191 @@ function DockyardForkLocallyDialogContent({
   };
 
   return (
-    <DialogPanel>
-      {fetchState.status === "loading" ? (
-        <div className="flex items-center justify-center gap-2 py-8 text-sm text-muted-foreground">
-          <Spinner size="sm" tone="muted" />
-          <T>Preparing local handoff…</T>
-        </div>
-      ) : fetchState.status === "error" ? (
-        <div className="flex flex-col items-center justify-center gap-3 py-6 text-center">
-          <p className="text-sm text-destructive-foreground">{fetchState.error}</p>
-          <Button size="sm" variant="outline" onClick={() => void handleRetry()}>
-            <RefreshCwIcon />
-            <T>Retry</T>
-          </Button>
-        </div>
-      ) : forkContext ? (
-        <div className="space-y-4">
-          {forkContext.repoFullName || forkContext.branch ? (
-            <div className="flex flex-wrap items-center gap-1.5">
-              {forkContext.repoFullName ? (
-                <Badge variant="outline" size="sm">
-                  <FolderGit2Icon />
-                  <span className="max-w-64 truncate font-mono">{forkContext.repoFullName}</span>
-                </Badge>
-              ) : null}
-              {forkContext.branch ? (
-                <Badge variant="outline" size="sm">
-                  <GitBranchIcon />
-                  <span className="max-w-52 truncate font-mono">{forkContext.branch}</span>
-                </Badge>
-              ) : null}
-            </div>
-          ) : null}
-
-          {otherConnectedEnvironments.length > 0 ? (
-            <div className="space-y-2">
-              <div className="text-xs font-medium text-muted-foreground">
-                <T>Connected local environments</T>
+    <>
+      <DialogPanel>
+        {fetchState.status === "loading" ? (
+          <div className="flex items-center justify-center gap-2 py-8 text-sm text-muted-foreground">
+            <Spinner size="sm" tone="muted" />
+            <T>Preparing local handoff…</T>
+          </div>
+        ) : fetchState.status === "error" ? (
+          <div className="flex flex-col items-center justify-center gap-3 py-6 text-center">
+            <p className="text-sm text-destructive-foreground">{fetchState.error}</p>
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => {
+                setFetchState({ status: "loading", data: null, error: null });
+                setRetryNonce((count) => count + 1);
+              }}
+            >
+              <RefreshCwIcon />
+              <T>Retry</T>
+            </Button>
+          </div>
+        ) : forkContext ? (
+          <div className="space-y-4">
+            {forkContext.repoFullName || forkContext.branch ? (
+              <div className="flex flex-wrap items-center gap-1.5">
+                {forkContext.repoFullName ? (
+                  <Badge variant="outline" size="sm">
+                    <FolderGit2Icon />
+                    <span className="max-w-64 truncate font-mono">{forkContext.repoFullName}</span>
+                  </Badge>
+                ) : null}
+                {forkContext.branch ? (
+                  <Badge variant="outline" size="sm">
+                    <GitBranchIcon />
+                    <span className="max-w-52 truncate font-mono">{forkContext.branch}</span>
+                  </Badge>
+                ) : null}
               </div>
+            ) : null}
+
+            {otherConnectedEnvironments.length > 0 ? (
               <div className="space-y-2">
-                {otherConnectedEnvironments.map((env) => {
-                  const envProjects = allProjects.filter(
-                    (project) => project.environmentId === env.environmentId && !project.isScratch,
-                  );
-                  const chosenProjectId =
-                    selectedProjectByEnv[env.environmentId] ??
-                    findMatchingLocalProjectId(envProjects, forkContext);
-                  const chosenProjectLabel =
-                    envProjects.find((project) => project.id === chosenProjectId)?.title ??
-                    gt`No project`;
-                  const isLaunching = launchingEnvId === env.environmentId;
-                  return (
-                    <div
-                      key={env.environmentId}
-                      className="flex flex-col gap-2 rounded-lg border border-border bg-card p-3 sm:flex-row sm:items-center sm:justify-between"
-                    >
-                      <div className="min-w-0 flex-1 space-y-1">
-                        <div className="flex items-center gap-1.5 text-sm font-medium text-foreground">
-                          <LaptopIcon className="size-3.5 shrink-0 text-muted-foreground" />
-                          <span className="truncate">{env.label}</span>
-                        </div>
-                        {envProjects.length > 1 ? (
-                          <div className="max-w-60">
-                            <Select
-                              value={chosenProjectId ?? ""}
-                              onValueChange={(value) => {
-                                if (typeof value === "string" && value) {
-                                  setSelectedProjectByEnv((prev) => ({
-                                    ...prev,
-                                    [env.environmentId]: value as ProjectId,
-                                  }));
-                                }
-                              }}
-                            >
-                              <SelectTrigger size="xs">
-                                <SelectValue>{chosenProjectLabel}</SelectValue>
-                              </SelectTrigger>
-                              <SelectPopup>
-                                {envProjects.map((project) => (
-                                  <SelectItem key={project.id} value={project.id}>
-                                    {project.title}
-                                  </SelectItem>
-                                ))}
-                              </SelectPopup>
-                            </Select>
-                          </div>
-                        ) : envProjects.length === 1 ? (
-                          <p className="truncate text-xs text-muted-foreground">
-                            {envProjects[0]!.title}
-                          </p>
-                        ) : (
-                          <p className="text-xs text-muted-foreground">
-                            <T>Starts in scratch workspace</T>
-                          </p>
-                        )}
-                      </div>
-                      <Button
-                        size="xs"
-                        disabled={launchingEnvId !== null}
-                        onClick={() => void handleLaunchOnEnvironment(env.environmentId, env.label)}
+                <div className="text-xs font-medium text-muted-foreground">
+                  <T>Connected local environments</T>
+                </div>
+                <div className="space-y-2">
+                  {otherConnectedEnvironments.map((env) => {
+                    const envProjects = allProjects.filter(
+                      (project) =>
+                        project.environmentId === env.environmentId && !project.isScratch,
+                    );
+                    const chosenProjectId =
+                      selectedProjectByEnv[env.environmentId] ??
+                      findMatchingLocalProjectId(envProjects, forkContext);
+                    const chosenProjectLabel =
+                      envProjects.find((project) => project.id === chosenProjectId)?.title ??
+                      gt`No project`;
+                    const isLaunching = launchingEnvId === env.environmentId;
+                    return (
+                      <div
+                        key={env.environmentId}
+                        className="flex flex-col gap-2 rounded-lg border border-border bg-card p-3 sm:flex-row sm:items-center sm:justify-between"
                       >
-                        {isLaunching ? <Spinner size="xs" /> : <LaptopIcon />}
-                        <T>
-                          Launch on <Var>{env.label}</Var>
-                        </T>
-                      </Button>
-                    </div>
-                  );
-                })}
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <div className="flex items-center gap-1.5 text-sm font-medium text-foreground">
+                            <LaptopIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                            <span className="truncate">{env.label}</span>
+                          </div>
+                          {envProjects.length > 1 ? (
+                            <div className="max-w-60">
+                              <Select
+                                value={chosenProjectId ?? ""}
+                                onValueChange={(value) => {
+                                  if (typeof value === "string" && value) {
+                                    setSelectedProjectByEnv((prev) => ({
+                                      ...prev,
+                                      [env.environmentId]: value as ProjectId,
+                                    }));
+                                  }
+                                }}
+                              >
+                                <SelectTrigger size="xs">
+                                  <SelectValue>{chosenProjectLabel}</SelectValue>
+                                </SelectTrigger>
+                                <SelectPopup>
+                                  {envProjects.map((project) => (
+                                    <SelectItem key={project.id} value={project.id}>
+                                      {project.title}
+                                    </SelectItem>
+                                  ))}
+                                </SelectPopup>
+                              </Select>
+                            </div>
+                          ) : envProjects.length === 1 ? (
+                            <p className="truncate text-xs text-muted-foreground">
+                              {envProjects[0]!.title}
+                            </p>
+                          ) : (
+                            <p className="text-xs text-muted-foreground">
+                              <T>Starts in scratch workspace</T>
+                            </p>
+                          )}
+                        </div>
+                        <Button
+                          size="xs"
+                          disabled={launchingEnvId !== null}
+                          onClick={() =>
+                            void handleLaunchOnEnvironment(
+                              env.environmentId,
+                              env.label,
+                              chosenProjectId,
+                            )
+                          }
+                        >
+                          {isLaunching ? <Spinner size="xs" /> : <LaptopIcon />}
+                          <T>
+                            Launch on <Var>{env.label}</Var>
+                          </T>
+                        </Button>
+                      </div>
+                    );
+                  })}
+                </div>
               </div>
-            </div>
-          ) : (
-            <div className="rounded-lg border border-dashed border-border p-3 text-xs text-muted-foreground">
-              <T>
-                No local machine connected right now. Copy the commands below to continue in your
-                local terminal or editor.
-              </T>
-            </div>
-          )}
+            ) : (
+              <div className="rounded-lg border border-dashed border-border p-3 text-xs text-muted-foreground">
+                <T>
+                  No local machine connected right now. Copy the commands below to continue in your
+                  local terminal or editor.
+                </T>
+              </div>
+            )}
 
-          {checkoutCommand ? (
+            {checkoutCommand ? (
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
+                    <TerminalIcon className="size-3.5" />
+                    <T>Git checkout</T>
+                  </span>
+                  <Button
+                    size="xs"
+                    variant="outline"
+                    onClick={() => handleCopy("checkout", checkoutCommand)}
+                  >
+                    {copiedField === "checkout" ? <CheckIcon /> : <CopyIcon />}
+                    <T>Copy git checkout command</T>
+                  </Button>
+                </div>
+                <pre className="overflow-x-auto rounded-md border border-border bg-muted/40 px-3 py-2 font-mono text-xs text-foreground">
+                  {checkoutCommand}
+                </pre>
+              </div>
+            ) : null}
+
             <div className="space-y-1.5">
               <div className="flex items-center justify-between gap-2">
-                <span className="inline-flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
-                  <TerminalIcon className="size-3.5" />
-                  <T>Git checkout</T>
+                <span className="text-xs font-medium text-muted-foreground">
+                  <T>Handoff prompt</T>
                 </span>
                 <Button
                   size="xs"
                   variant="outline"
-                  onClick={() => handleCopy("checkout", checkoutCommand)}
+                  disabled={!handoffPrompt}
+                  onClick={() => handleCopy("prompt", handoffPrompt)}
                 >
-                  {copiedField === "checkout" ? <CheckIcon /> : <CopyIcon />}
-                  <T>Copy git checkout command</T>
+                  {copiedField === "prompt" ? <CheckIcon /> : <CopyIcon />}
+                  <T>Copy handoff prompt</T>
                 </Button>
               </div>
-              <pre className="overflow-x-auto rounded-md border border-border bg-muted/40 px-3 py-2 font-mono text-xs text-foreground">
-                {checkoutCommand}
+              <pre className="max-h-48 overflow-y-auto whitespace-pre-wrap rounded-md border border-border bg-muted/40 px-3 py-2 font-mono text-xs leading-relaxed text-muted-foreground">
+                {handoffPrompt}
               </pre>
             </div>
-          ) : null}
-
-          <div className="space-y-1.5">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-medium text-muted-foreground">
-                <T>Handoff prompt</T>
-              </span>
-              <Button
-                size="xs"
-                variant="outline"
-                disabled={!fullHandoffPrompt}
-                onClick={() => handleCopy("prompt", fullHandoffPrompt)}
-              >
-                {copiedField === "prompt" ? <CheckIcon /> : <CopyIcon />}
-                <T>Copy handoff prompt</T>
-              </Button>
-            </div>
-            <pre className="max-h-48 overflow-y-auto whitespace-pre-wrap rounded-md border border-border bg-muted/40 px-3 py-2 font-mono text-xs leading-relaxed text-muted-foreground">
-              {forkContext.summaryPrompt || fullHandoffPrompt}
-            </pre>
           </div>
-        </div>
-      ) : null}
-    </DialogPanel>
+        ) : null}
+      </DialogPanel>
+
+      <DialogFooter>
+        <Button size="sm" variant="outline" disabled={launchingEnvId !== null} onClick={onClose}>
+          <T>Close</T>
+        </Button>
+      </DialogFooter>
+    </>
   );
 }
 
@@ -475,17 +513,8 @@ export function DockyardForkLocallyDialog({
   readonly sourceEnvironmentId: EnvironmentId;
   readonly threadId: ThreadId;
 }) {
-  const [launchingEnvId, setLaunchingEnvId] = useState<EnvironmentId | null>(null);
-
   return (
-    <Dialog
-      open={open}
-      onOpenChange={(nextOpen) => {
-        if (!nextOpen && launchingEnvId === null) {
-          onOpenChange(false);
-        }
-      }}
-    >
+    <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogPopup className="max-w-xl">
         <DialogHeader>
           <DialogTitle>
@@ -507,22 +536,9 @@ export function DockyardForkLocallyDialog({
             key={threadId}
             sourceEnvironmentId={sourceEnvironmentId}
             threadId={threadId}
-            launchingEnvId={launchingEnvId}
-            onLaunchingEnvIdChange={setLaunchingEnvId}
             onClose={() => onOpenChange(false)}
           />
         ) : null}
-
-        <DialogFooter>
-          <Button
-            size="sm"
-            variant="outline"
-            disabled={launchingEnvId !== null}
-            onClick={() => onOpenChange(false)}
-          >
-            <T>Close</T>
-          </Button>
-        </DialogFooter>
       </DialogPopup>
     </Dialog>
   );

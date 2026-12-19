@@ -55,7 +55,12 @@ import { textDirection } from "~/textDirection";
 import { useClientSettings } from "../../hooks/useSettings";
 import { GuestShareIndicator } from "./GuestShareControls";
 import { DockyardThreadControls } from "../cloud/DockyardThreadControls";
-import { isDockyardNonOwnerRole, useThreadRole } from "../cloud/workstreams/workstreamsLiveStore";
+import {
+  isDockyardNonOwnerRole,
+  isDockyardPrimaryEnvironment,
+  useThreadRole,
+} from "../cloud/workstreams/workstreamsLiveStore";
+import { usePrimaryEnvironmentId } from "../../state/environments";
 import { PersistentAgentAvatar } from "../PersistentAgentAvatar";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
@@ -120,7 +125,12 @@ export const ChatHeader = memo(function ChatHeader({
     activeThreadEnvironmentId,
     AuthOrchestrationOperateScope,
   );
-  const dockyardThreadRole = useThreadRole(isServerThread ? activeThreadId : null);
+  const primaryEnvironmentId = usePrimaryEnvironmentId();
+  const dockyardThreadRole = useThreadRole(
+    isServerThread && isDockyardPrimaryEnvironment(activeThreadEnvironmentId, primaryEnvironmentId)
+      ? activeThreadId
+      : null,
+  );
   const isOwnerEditable = canOperateThread && !isDockyardNonOwnerRole(dockyardThreadRole);
   const canShareWithGuest = useAtomValue(canShareWithGuestAtom(activeThreadEnvironmentId));
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);

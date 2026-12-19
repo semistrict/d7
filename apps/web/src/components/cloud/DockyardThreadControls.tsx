@@ -12,11 +12,11 @@ import {
   UsersIcon,
   XIcon,
 } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   forkDockyardThread,
-  isDockyardCloudMode,
-  listDockyardOrgMembers,
+  hasDockyardOrgPermission,
+  refreshDockyardContextNow,
   type DockyardOrgMember,
 } from "~/lib/dockyardApi";
 import {
@@ -24,6 +24,7 @@ import {
   type ThreadAccessMode,
   type ThreadAccessSummary,
 } from "~/lib/workstreamsApi";
+import { usePrimaryEnvironmentId } from "~/state/environments";
 import { ReadOnlyComposerBar, ReadOnlyComposerLead } from "../chat/ReadOnlyComposerBar";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
@@ -39,7 +40,11 @@ import {
 } from "./DockyardMemberAvatar";
 import { useDockyardContext } from "./DockyardOrgSwitcher";
 import { DockyardThreadHeaderWorkstreamExtras } from "./workstreams/DockyardThreadPresence";
-import { applyThreadAccessUpdated, useThreadAccess } from "./workstreams/workstreamsLiveStore";
+import {
+  applyThreadAccessUpdated,
+  isDockyardPrimaryEnvironment,
+  useThreadAccess,
+} from "./workstreams/workstreamsLiveStore";
 
 function isEligibleCollaborator(
   member: DockyardOrgMember,
@@ -63,24 +68,112 @@ function isEligibleCollaborator(
   );
 }
 
+function useDockyardForkAction(environmentId: EnvironmentId, threadId: ThreadId) {
+  const gt = useGT();
+  const navigate = useNavigate();
+  const [forking, setForking] = useState(false);
+  const activeThreadIdRef = useRef<ThreadId | null>(threadId);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- tracks mounted threadId so post-await fork navigation skips unmounted or switched threads
+  useEffect(() => {
+    activeThreadIdRef.current = threadId;
+    return () => {
+      activeThreadIdRef.current = null;
+    };
+  }, [threadId]);
+
+  const forkInDockyard = async () => {
+    if (forking) return;
+    const startedThreadId = threadId;
+    setForking(true);
+    const progressToast = toastManager.add({
+      type: "loading",
+      title: gt`Forking thread...`,
+      description: gt`Creating your own copy of this thread`,
+      timeout: 0,
+    });
+    const result = await forkDockyardThread(startedThreadId, { preserveWorkstream: true });
+    toastManager.close(progressToast);
+    if (activeThreadIdRef.current === startedThreadId) {
+      setForking(false);
+    }
+    if (!result.ok) {
+      toastManager.add({
+        type: "error",
+        title: gt`Could not fork thread`,
+        description: result.error,
+      });
+      return;
+    }
+    toastManager.add({
+      type: "success",
+      title: gt`Forked thread into your workspace`,
+    });
+    if (activeThreadIdRef.current !== startedThreadId) return;
+    void navigate({
+      to: "/$environmentId/$threadId",
+      params: { environmentId, threadId: result.data.threadId as ThreadId },
+    });
+  };
+
+  return { forking, forkInDockyard };
+}
+
+function renderRoleBadge(access: ThreadAccessSummary) {
+  if (access.myRole === "view") {
+    return (
+      <Badge variant="outline" size="sm">
+        <EyeIcon />
+        {access.ownerDisplayName ? (
+          <T>
+            View only · <Var>{access.ownerDisplayName}</Var>
+          </T>
+        ) : (
+          <T>View only</T>
+        )}
+      </Badge>
+    );
+  }
+  if (access.myRole === "collaborate") {
+    return (
+      <Badge variant="info" size="sm">
+        <UsersIcon />
+        {access.ownerDisplayName ? (
+          <T>
+            Collaborator · <Var>{access.ownerDisplayName}</Var>
+          </T>
+        ) : (
+          <T>Collaborator</T>
+        )}
+      </Badge>
+    );
+  }
+  if (access.myRole === "none") {
+    return (
+      <Badge variant="outline" size="sm">
+        <LockIcon />
+        <T>Private</T>
+      </Badge>
+    );
+  }
+  return null;
+}
+
 function OwnerAccessPopover({
   threadId,
   access,
   selfUserId,
-  contextMembers,
+  members,
 }: {
   readonly threadId: ThreadId;
   readonly access: ThreadAccessSummary;
   readonly selfUserId: string;
-  readonly contextMembers: ReadonlyArray<DockyardOrgMember> | undefined;
+  readonly members: ReadonlyArray<DockyardOrgMember>;
 }) {
   const gt = useGT();
   const [open, setOpen] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [loadedMembers, setLoadedMembers] = useState<ReadonlyArray<DockyardOrgMember> | null>(null);
-  const [loadingMembers, setLoadingMembers] = useState(false);
 
-  const members = contextMembers ?? loadedMembers ?? [];
   const memberBySub = new Map<string, DockyardOrgMember>();
   for (const member of members) {
     if (member.user_sub) {
@@ -95,54 +188,26 @@ function OwnerAccessPopover({
 
   const handleOpenChange = (nextOpen: boolean) => {
     setOpen(nextOpen);
-    if (nextOpen && contextMembers === undefined && loadedMembers === null && !loadingMembers) {
-      setLoadingMembers(true);
-      void listDockyardOrgMembers().then((result) => {
-        setLoadingMembers(false);
-        if (result.ok) {
-          setLoadedMembers(result.data.members);
-        }
-      });
+    if (nextOpen && members.length === 0) {
+      void refreshDockyardContextNow();
     }
   };
 
-  const handleSetAccessMode = async (nextMode: ThreadAccessMode) => {
-    if (saving || access.accessMode === nextMode) return;
-    setSaving(true);
-    const result = await updateThreadAccess(threadId, { accessMode: nextMode });
-    setSaving(false);
-    if (!result.ok) {
-      toastManager.add({
-        type: "error",
-        title: gt`Could not update thread access`,
-        description: result.error,
-      });
-      return;
-    }
-    applyThreadAccessUpdated(result.data.access);
-    toastManager.add({
-      type: "success",
-      title:
-        nextMode === "private"
-          ? gt`Thread set to Private`
-          : nextMode === "org_collaborate"
-            ? gt`Thread open for org collaboration`
-            : gt`Thread set to Org: View only`,
-    });
-  };
-
-  const handleAddCollaborator = async (userId: string, label: string) => {
+  const saveAccess = async (
+    patch: {
+      readonly accessMode?: ThreadAccessMode;
+      readonly collaboratorUserIds?: ReadonlyArray<string>;
+    },
+    messages: { readonly errorTitle: string; readonly successTitle: string },
+  ) => {
     if (saving) return;
-    const nextCollaborators = [...access.collaboratorUserIds, userId];
     setSaving(true);
-    const result = await updateThreadAccess(threadId, {
-      collaboratorUserIds: nextCollaborators,
-    });
+    const result = await updateThreadAccess(threadId, patch);
     setSaving(false);
     if (!result.ok) {
       toastManager.add({
         type: "error",
-        title: gt`Could not add collaborator`,
+        title: messages.errorTitle,
         description: result.error,
       });
       return;
@@ -150,30 +215,7 @@ function OwnerAccessPopover({
     applyThreadAccessUpdated(result.data.access);
     toastManager.add({
       type: "success",
-      title: gt`Added ${{ name: label }} as collaborator`,
-    });
-  };
-
-  const handleRemoveCollaborator = async (userId: string, label: string) => {
-    if (saving) return;
-    const nextCollaborators = access.collaboratorUserIds.filter((entry) => entry !== userId);
-    setSaving(true);
-    const result = await updateThreadAccess(threadId, {
-      collaboratorUserIds: nextCollaborators,
-    });
-    setSaving(false);
-    if (!result.ok) {
-      toastManager.add({
-        type: "error",
-        title: gt`Could not remove collaborator`,
-        description: result.error,
-      });
-      return;
-    }
-    applyThreadAccessUpdated(result.data.access);
-    toastManager.add({
-      type: "success",
-      title: gt`Removed ${{ name: label }} from collaborators`,
+      title: messages.successTitle,
     });
   };
 
@@ -206,24 +248,28 @@ function OwnerAccessPopover({
     readonly icon: typeof LockIcon;
     readonly title: string;
     readonly description: string;
+    readonly successTitle: string;
   }> = [
     {
       mode: "private",
       icon: LockIcon,
       title: gt`Private`,
       description: gt`Only you can see and prompt this thread`,
+      successTitle: gt`Thread set to Private`,
     },
     {
       mode: "org_view",
       icon: EyeIcon,
       title: gt`Org: View only`,
       description: gt`Default: teammates can watch and fork`,
+      successTitle: gt`Thread set to Org: View only`,
     },
     {
       mode: "org_collaborate",
       icon: UsersIcon,
       title: gt`Org: Collaborate`,
       description: gt`Any org writer can prompt this thread`,
+      successTitle: gt`Thread open for org collaboration`,
     },
   ];
 
@@ -257,7 +303,16 @@ function OwnerAccessPopover({
                     key={option.mode}
                     type="button"
                     disabled={saving}
-                    onClick={() => void handleSetAccessMode(option.mode)}
+                    onClick={() => {
+                      if (active) return;
+                      void saveAccess(
+                        { accessMode: option.mode },
+                        {
+                          errorTitle: gt`Could not update thread access`,
+                          successTitle: option.successTitle,
+                        },
+                      );
+                    }}
                     className={
                       active
                         ? "flex w-full cursor-pointer items-start gap-2 rounded-md bg-accent px-2 py-1.5 text-left text-accent-foreground transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
@@ -280,7 +335,11 @@ function OwnerAccessPopover({
             </div>
           </div>
 
-          {access.accessMode !== "private" ? (
+          {access.accessMode === "org_collaborate" ? (
+            <p className="border-t border-border px-1.5 pt-2.5 text-2xs leading-relaxed text-muted-foreground">
+              <T>All organization members with write access can already collaborate.</T>
+            </p>
+          ) : access.accessMode === "org_view" ? (
             <div className="space-y-2 border-t border-border pt-2.5">
               <div className="px-1.5 text-2xs font-semibold uppercase tracking-wide text-muted-foreground">
                 <T>Collaborators</T>
@@ -315,7 +374,19 @@ function OwnerAccessPopover({
                           variant="ghost-muted"
                           disabled={saving}
                           aria-label={gt`Remove ${{ name: label }} from collaborators`}
-                          onClick={() => void handleRemoveCollaborator(userId, label)}
+                          onClick={() =>
+                            void saveAccess(
+                              {
+                                collaboratorUserIds: access.collaboratorUserIds.filter(
+                                  (entry) => entry !== userId,
+                                ),
+                              },
+                              {
+                                errorTitle: gt`Could not remove collaborator`,
+                                successTitle: gt`Removed ${{ name: label }} from collaborators`,
+                              },
+                            )
+                          }
                         >
                           <XIcon />
                         </Button>
@@ -325,12 +396,7 @@ function OwnerAccessPopover({
                 </ul>
               ) : null}
 
-              {loadingMembers ? (
-                <div className="flex items-center gap-1.5 px-1.5 py-1 text-xs text-muted-foreground">
-                  <Spinner size="xs" tone="muted" />
-                  <T>Loading teammates…</T>
-                </div>
-              ) : addableMembers.length > 0 ? (
+              {addableMembers.length > 0 ? (
                 <div className="max-h-36 space-y-0.5 overflow-y-auto">
                   {addableMembers.map((member) => {
                     const label = formatDockyardMemberLabel({
@@ -343,7 +409,17 @@ function OwnerAccessPopover({
                         key={member.user_sub}
                         type="button"
                         disabled={saving}
-                        onClick={() => void handleAddCollaborator(member.user_sub, label)}
+                        onClick={() =>
+                          void saveAccess(
+                            {
+                              collaboratorUserIds: [...access.collaboratorUserIds, member.user_sub],
+                            },
+                            {
+                              errorTitle: gt`Could not add collaborator`,
+                              successTitle: gt`Added ${{ name: label }} as collaborator`,
+                            },
+                          )
+                        }
                         className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-md px-1.5 py-1 text-left text-xs text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-60"
                       >
                         <span className="flex min-w-0 items-center gap-1.5">
@@ -393,41 +469,12 @@ function DockyardThreadControlsInner({
   const context = useDockyardContext();
   const access = useThreadAccess(threadId);
   const gt = useGT();
-  const navigate = useNavigate();
-  const [busy, setBusy] = useState(false);
+  const { forking, forkInDockyard } = useDockyardForkAction(environmentId, threadId);
   const [forkLocallyOpen, setForkLocallyOpen] = useState(false);
 
   if (!context) return null;
 
-  const handleForkInDockyard = async () => {
-    if (busy) return;
-    setBusy(true);
-    const progressToast = toastManager.add({
-      type: "loading",
-      title: gt`Forking thread...`,
-      description: gt`Creating your own copy of this thread`,
-      timeout: 0,
-    });
-    const result = await forkDockyardThread(threadId, { preserveWorkstream: true });
-    toastManager.close(progressToast);
-    setBusy(false);
-    if (!result.ok) {
-      toastManager.add({
-        type: "error",
-        title: gt`Could not fork thread`,
-        description: result.error,
-      });
-      return;
-    }
-    toastManager.add({
-      type: "success",
-      title: gt`Forked thread into your workspace`,
-    });
-    void navigate({
-      to: "/$environmentId/$threadId",
-      params: { environmentId, threadId: result.data.threadId as ThreadId },
-    });
-  };
+  const canForkInDockyard = hasDockyardOrgPermission(context.activeOrg, "threads:write");
 
   return (
     <div className="flex shrink-0 items-center gap-1.5" data-dockyard-thread-controls="true">
@@ -443,53 +490,30 @@ function DockyardThreadControlsInner({
           threadId={threadId}
           access={access}
           selfUserId={context.user.userId}
-          contextMembers={context.members}
+          members={context.members ?? []}
         />
-      ) : access?.myRole === "view" ? (
-        <Badge variant="outline" size="sm">
-          <EyeIcon />
-          {access.ownerDisplayName ? (
-            <T>
-              View only · <Var>{access.ownerDisplayName}</Var>
-            </T>
-          ) : (
-            <T>View only</T>
-          )}
-        </Badge>
-      ) : access?.myRole === "collaborate" ? (
-        <Badge variant="info" size="sm">
-          <UsersIcon />
-          {access.ownerDisplayName ? (
-            <T>
-              Collaborator · <Var>{access.ownerDisplayName}</Var>
-            </T>
-          ) : (
-            <T>Collaborator</T>
-          )}
-        </Badge>
-      ) : access?.myRole === "none" ? (
-        <Badge variant="outline" size="sm">
-          <LockIcon />
-          <T>Private</T>
-        </Badge>
+      ) : access ? (
+        renderRoleBadge(access)
       ) : null}
 
       {access?.myRole !== "none" ? (
         <Menu>
           <MenuTrigger
             render={
-              <Button size="xs" variant="outline" disabled={busy} aria-label={gt`Fork thread`} />
+              <Button size="xs" variant="outline" disabled={forking} aria-label={gt`Fork thread`} />
             }
           >
-            {busy ? <Spinner size="xs" /> : <GitForkIcon />}
-            {busy ? <T>Forking…</T> : <T>Fork</T>}
+            {forking ? <Spinner size="xs" /> : <GitForkIcon />}
+            {forking ? <T>Forking…</T> : <T>Fork</T>}
             <ChevronDownIcon />
           </MenuTrigger>
           <MenuPopup align="end">
-            <MenuItem disabled={busy} onClick={() => void handleForkInDockyard()}>
-              <GitForkIcon />
-              <T>Fork in Dockyard</T>
-            </MenuItem>
+            {canForkInDockyard ? (
+              <MenuItem disabled={forking} onClick={() => void forkInDockyard()}>
+                <GitForkIcon />
+                <T>Fork in Dockyard</T>
+              </MenuItem>
+            ) : null}
             <MenuItem onClick={() => setForkLocallyOpen(true)}>
               <LaptopIcon />
               <T>Fork locally</T>
@@ -514,8 +538,9 @@ export function DockyardThreadControls(props: {
   readonly projectId?: string | null | undefined;
   readonly branch?: string | null | undefined;
 }) {
-  if (!isDockyardCloudMode()) return null;
-  return <DockyardThreadControlsInner {...props} />;
+  const primaryEnvironmentId = usePrimaryEnvironmentId();
+  if (!isDockyardPrimaryEnvironment(props.environmentId, primaryEnvironmentId)) return null;
+  return <DockyardThreadControlsInner key={props.threadId} {...props} />;
 }
 
 export function DockyardReadOnlyThreadBar({
@@ -527,42 +552,14 @@ export function DockyardReadOnlyThreadBar({
   readonly threadId: ThreadId;
   readonly access: ThreadAccessSummary;
 }) {
-  const gt = useGT();
-  const navigate = useNavigate();
-  const [forking, setForking] = useState(false);
+  const context = useDockyardContext();
+  const { forking, forkInDockyard } = useDockyardForkAction(environmentId, threadId);
   const [forkLocallyOpen, setForkLocallyOpen] = useState(false);
 
   const isPrivate = access.myRole === "none";
-
-  const handleForkInDockyard = async () => {
-    if (forking) return;
-    setForking(true);
-    const progressToast = toastManager.add({
-      type: "loading",
-      title: gt`Forking thread...`,
-      description: gt`Creating your own copy of this thread`,
-      timeout: 0,
-    });
-    const result = await forkDockyardThread(threadId, { preserveWorkstream: true });
-    toastManager.close(progressToast);
-    setForking(false);
-    if (!result.ok) {
-      toastManager.add({
-        type: "error",
-        title: gt`Could not fork thread`,
-        description: result.error,
-      });
-      return;
-    }
-    toastManager.add({
-      type: "success",
-      title: gt`Forked thread into your workspace`,
-    });
-    void navigate({
-      to: "/$environmentId/$threadId",
-      params: { environmentId, threadId: result.data.threadId as ThreadId },
-    });
-  };
+  const canForkInDockyard = context
+    ? hasDockyardOrgPermission(context.activeOrg, "threads:write")
+    : false;
 
   return (
     <>
@@ -570,15 +567,17 @@ export function DockyardReadOnlyThreadBar({
         actions={
           isPrivate ? undefined : (
             <div className="flex shrink-0 items-center gap-1.5">
-              <Button
-                size="xs"
-                variant="outline"
-                disabled={forking}
-                onClick={() => void handleForkInDockyard()}
-              >
-                {forking ? <Spinner size="xs" /> : <GitForkIcon />}
-                <T>Fork in Dockyard</T>
-              </Button>
+              {canForkInDockyard ? (
+                <Button
+                  size="xs"
+                  variant="outline"
+                  disabled={forking}
+                  onClick={() => void forkInDockyard()}
+                >
+                  {forking ? <Spinner size="xs" /> : <GitForkIcon />}
+                  <T>Fork in Dockyard</T>
+                </Button>
+              ) : null}
               <Button size="xs" variant="secondary" onClick={() => setForkLocallyOpen(true)}>
                 <LaptopIcon />
                 <T>Fork locally</T>

@@ -27,7 +27,7 @@ import {
 } from "lucide-react";
 import { useEffect, useId, useState } from "react";
 import { isElectron } from "~/env";
-import { forkDockyardThread } from "~/lib/dockyardApi";
+import { forkDockyardThread, hasDockyardOrgPermission } from "~/lib/dockyardApi";
 import { useDockyardContext } from "../DockyardOrgSwitcher";
 import {
   createWorkstreamItem,
@@ -250,7 +250,7 @@ function TrackCard({
 
         <div className="flex shrink-0 items-center gap-1">
           <WorkstreamPeerAvatarStack peers={viewers} size="xs" maxVisible={3} />
-          {isReadOnlyTrack ? (
+          {isReadOnlyTrack && canWriteThreads ? (
             <Button
               size="icon-micro"
               variant="ghost-muted"
@@ -1004,7 +1004,9 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
   const presenceSourceId = useId();
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
   const [deletingWorkstream, setDeletingWorkstream] = useState(false);
-  const canWriteThreads = dockyardContext?.activeOrg.permissions.includes("threads:write") ?? false;
+  const canWriteThreads = dockyardContext
+    ? hasDockyardOrgPermission(dockyardContext.activeOrg, "threads:write")
+    : false;
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- reports active workstream presence on a reference-counted stack while mounted
   useEffect(() => {

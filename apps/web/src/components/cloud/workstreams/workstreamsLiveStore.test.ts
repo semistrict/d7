@@ -605,4 +605,121 @@ describe("workstreamsLiveStore reducers", () => {
     expect(state.threadAccessById.thr_1).toBeUndefined();
     expect(state.threadAccessById.thr_2).toEqual(access2);
   });
+
+  it("tracks threadAccessHydrated transitions and preserves referential stability on duplicate threadAccess frames", () => {
+    const initial = createInitialWorkstreamsLiveState();
+    expect(initial.threadAccessHydrated).toBe(false);
+
+    // Snapshot omitting threadAccess hydrates workstreams but leaves threadAccessHydrated false.
+    const withoutAccess = reduceWorkstreamsLiveFrame(initial, {
+      type: "snapshot",
+      me: "usr_bob",
+      workstreams: [makeWorkstream({ id: "ws_1" })],
+      tracks: [makeTrack({ threadId: "thr_1", accessMode: "org_view", myRole: "view" })],
+      peers: [],
+    });
+    expect(withoutAccess.hydrated).toBe(true);
+    expect(withoutAccess.threadAccessHydrated).toBe(false);
+
+    // Snapshot including threadAccess (even empty) marks threadAccessHydrated true.
+    const emptyAccessSnapshot = reduceWorkstreamsLiveFrame(withoutAccess, {
+      type: "snapshot",
+      me: "usr_bob",
+      workstreams: [],
+      tracks: [],
+      peers: [],
+      threadAccess: [],
+    });
+    expect(emptyAccessSnapshot.threadAccessHydrated).toBe(true);
+    expect(emptyAccessSnapshot.threadAccessById).toBe(withoutAccess.threadAccessById);
+
+    const access1 = makeThreadAccess({
+      threadId: "thr_1",
+      accessMode: "org_view",
+      collaboratorUserIds: ["usr_carol"],
+      myRole: "view",
+    });
+    const access2 = makeThreadAccess({
+      threadId: "thr_2",
+      ownerUserId: "usr_bob",
+      ownerDisplayName: "Bob",
+      accessMode: "private",
+      myRole: "owner",
+    });
+    const hydrated = reduceWorkstreamsLiveFrame(withoutAccess, {
+      type: "snapshot",
+      me: "usr_bob",
+      workstreams: [makeWorkstream({ id: "ws_1" })],
+      tracks: [makeTrack({ threadId: "thr_1", accessMode: "org_view", myRole: "view" })],
+      peers: [],
+      threadAccess: [access1, access2],
+    });
+    expect(hydrated.threadAccessHydrated).toBe(true);
+
+    // Duplicate threadAccess.updated (e.g. WS echo after optimistic apply) is a referential no-op.
+    const echoed = reduceWorkstreamsLiveFrame(hydrated, {
+      type: "threadAccess.updated",
+      access: makeThreadAccess({
+        threadId: "thr_1",
+        accessMode: "org_view",
+        collaboratorUserIds: ["usr_carol"],
+        myRole: "view",
+      }),
+    });
+    expect(echoed).toBe(hydrated);
+
+    // Subsequent snapshot with identical threadAccess reuses the map and entry references.
+    const sameSnapshot = reduceWorkstreamsLiveFrame(hydrated, {
+      type: "snapshot",
+      me: "usr_bob",
+      workstreams: [makeWorkstream({ id: "ws_1" })],
+      tracks: [makeTrack({ threadId: "thr_1", accessMode: "org_view", myRole: "view" })],
+      peers: [],
+      threadAccess: [
+        makeThreadAccess({
+          threadId: "thr_1",
+          accessMode: "org_view",
+          collaboratorUserIds: ["usr_carol"],
+          myRole: "view",
+        }),
+        makeThreadAccess({
+          threadId: "thr_2",
+          ownerUserId: "usr_bob",
+          ownerDisplayName: "Bob",
+          accessMode: "private",
+          myRole: "owner",
+        }),
+      ],
+    });
+    expect(sameSnapshot.threadAccessById).toBe(hydrated.threadAccessById);
+    expect(sameSnapshot.threadAccessById.thr_1).toBe(hydrated.threadAccessById.thr_1);
+
+    // Snapshot changing only thr_1 reuses thr_2's entry reference.
+    const partialSnapshot = reduceWorkstreamsLiveFrame(hydrated, {
+      type: "snapshot",
+      me: "usr_bob",
+      workstreams: [makeWorkstream({ id: "ws_1" })],
+      tracks: [
+        makeTrack({ threadId: "thr_1", accessMode: "org_collaborate", myRole: "collaborate" }),
+      ],
+      peers: [],
+      threadAccess: [
+        makeThreadAccess({
+          threadId: "thr_1",
+          accessMode: "org_collaborate",
+          collaboratorUserIds: ["usr_carol"],
+          myRole: "collaborate",
+        }),
+        makeThreadAccess({
+          threadId: "thr_2",
+          ownerUserId: "usr_bob",
+          ownerDisplayName: "Bob",
+          accessMode: "private",
+          myRole: "owner",
+        }),
+      ],
+    });
+    expect(partialSnapshot.threadAccessById).not.toBe(hydrated.threadAccessById);
+    expect(partialSnapshot.threadAccessById.thr_2).toBe(hydrated.threadAccessById.thr_2);
+  });
 });

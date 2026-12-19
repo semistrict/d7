@@ -15,9 +15,9 @@ import {
   runtimeModeDenial,
 } from "./runtimeModeConfig";
 import { isLocalEnvironmentDisabled } from "../../localEnvironment";
-import { isDockyardCloudMode } from "~/lib/dockyardApi";
 import {
   clearComposerTyping,
+  isDockyardPrimaryEnvironment,
   reportComposerTyping,
 } from "../cloud/workstreams/workstreamsLiveStore";
 import { usePrimaryEnvironmentId } from "../../state/environments";
@@ -1975,7 +1975,12 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       return;
     }
     onTypingGuardDraftChange();
-    if (textChanged && routeKind === "server" && activeThreadId && isDockyardCloudMode()) {
+    if (
+      textChanged &&
+      routeKind === "server" &&
+      activeThreadId &&
+      isDockyardPrimaryEnvironment(environmentId, primaryEnvironmentId)
+    ) {
       if (nextPrompt.trim().length > 0) {
         reportComposerTyping(activeThreadId);
       } else {
@@ -2864,7 +2869,10 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     });
     setComposerSubmissionError(submission.validationMessage);
     if (!submission.didDispatch) return false;
-    if (routeKind === "server" && isDockyardCloudMode()) {
+    if (
+      routeKind === "server" &&
+      isDockyardPrimaryEnvironment(environmentId, primaryEnvironmentId)
+    ) {
       clearComposerTyping(activeThreadId);
     }
     onTypingGuardSend();
@@ -3296,7 +3304,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
             variant: "warning",
             icon: <BuildingIcon />,
             title: runtimeModeCeilingDenial,
-            ...(runtimeModeCeilingFallback === undefined
+            ...(runtimeModeCeilingFallback === undefined || isCollaborator
               ? {}
               : {
                   actions: (
@@ -4148,7 +4156,12 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       },
       openModelPicker: openModelPickerStable,
       stepReasoningEffort: (direction) => {
-        if (noProviderAvailable || pendingUserInputs.length > 0 || isEditingQueuedMessage) {
+        if (
+          isCollaborator ||
+          noProviderAvailable ||
+          pendingUserInputs.length > 0 ||
+          isEditingQueuedMessage
+        ) {
           return;
         }
         const change = getComposerReasoningStep({
@@ -4511,7 +4524,10 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         ) {
           pendingPromptHistoryRef.current = null;
           onTypingGuardBlur();
-          if (routeKind === "server" && isDockyardCloudMode()) {
+          if (
+            routeKind === "server" &&
+            isDockyardPrimaryEnvironment(environmentId, primaryEnvironmentId)
+          ) {
             clearComposerTyping(activeThreadId);
           }
         }
