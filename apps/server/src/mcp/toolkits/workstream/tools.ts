@@ -33,6 +33,13 @@ const WorkstreamInitialCheckInput = Schema.Union([
   }),
 ]);
 
+const ClearableString = Schema.optional(Schema.NullOr(Schema.String)).annotateKey({
+  advertiseNull: true,
+});
+const TitleOnCreate = Schema.optional(
+  Schema.String.annotate({ description: "Required when creating." }),
+);
+
 const WorkstreamSplitEntry = Schema.Struct({
   title: Schema.String,
   goal: Schema.optional(Schema.String),
@@ -44,7 +51,9 @@ const WorkstreamSplitEntry = Schema.Struct({
   threadIds: Schema.optional(Schema.Array(Schema.String)),
   initialTasks: Schema.optional(Schema.Array(WorkstreamInitialTaskInput)),
   initialChecks: Schema.optional(Schema.Array(WorkstreamInitialCheckInput)),
-  keepInSource: Schema.optional(Schema.Boolean),
+  keepInSource: Schema.optional(
+    Schema.Boolean.annotate({ description: "Copy instead of moving items/threads." }),
+  ),
 });
 
 const WorkstreamSourcePatch = Schema.Struct({
@@ -97,11 +106,13 @@ const WorkstreamCreateTool = Tool.make("workstream_create", {
     goal: Schema.optional(Schema.String),
     brief: Schema.optional(Schema.String),
     template: Schema.optional(WorkstreamTemplate),
-    defaultBranch: Schema.optional(Schema.NullOr(Schema.String)),
-    projectId: Schema.optional(Schema.NullOr(Schema.String)),
+    defaultBranch: ClearableString,
+    projectId: ClearableString,
     initialTasks: Schema.optional(Schema.Array(WorkstreamInitialTaskInput)),
     initialChecks: Schema.optional(Schema.Array(WorkstreamInitialCheckInput)),
-    attachCurrentThread: Schema.optional(Schema.Boolean),
+    attachCurrentThread: Schema.optional(
+      Schema.Boolean.annotate({ description: "Attach current thread (default true)." }),
+    ),
   }),
 })
   .annotate(Tool.Destructive, false)
@@ -118,9 +129,11 @@ const WorkstreamUpdateTool = Tool.make("workstream_update", {
     brief: Schema.optional(Schema.String),
     status: Schema.optional(WorkstreamStatus),
     template: Schema.optional(WorkstreamTemplate),
-    defaultBranch: Schema.optional(Schema.NullOr(Schema.String)),
-    projectId: Schema.optional(Schema.NullOr(Schema.String)),
-    deleteItemIds: Schema.optional(Schema.Array(Schema.String)),
+    defaultBranch: ClearableString,
+    projectId: ClearableString,
+    deleteItemIds: Schema.optional(
+      Schema.Array(Schema.String).annotate({ description: "Task/check/note IDs to delete." }),
+    ),
   }),
 })
   .annotate(Tool.Destructive, false)
@@ -131,8 +144,10 @@ const WorkstreamAttachThreadTool = Tool.make("workstream_attach_thread", {
   description:
     "Add or move this thread (or another authorized thread) into an existing Workstream, or pass workstreamId: null to detach it.",
   parameters: Schema.Struct({
-    workstreamId: Schema.NullOr(Schema.String),
-    threadId: Schema.optional(Schema.NullOr(Schema.String)),
+    workstreamId: Schema.NullOr(Schema.String)
+      .annotate({ description: "Target Workstream ID, or null to detach." })
+      .annotateKey({ advertiseNull: true }),
+    threadId: ClearableString,
   }),
 })
   .annotate(Tool.Destructive, false)
@@ -145,11 +160,11 @@ const WorkstreamUpsertTaskTool = Tool.make("workstream_upsert_task", {
   parameters: Schema.Struct({
     workstreamId: Schema.optional(Schema.String),
     id: Schema.optional(Schema.String),
-    title: Schema.optional(Schema.String),
+    title: TitleOnCreate,
     body: Schema.optional(Schema.String),
     status: Schema.optional(WorkstreamTaskStatus),
-    evidence: Schema.optional(Schema.NullOr(Schema.String)),
-    threadId: Schema.optional(Schema.NullOr(Schema.String)),
+    evidence: ClearableString,
+    threadId: ClearableString,
     linkCurrentThread: Schema.optional(Schema.Boolean),
   }),
 })
@@ -163,10 +178,10 @@ const WorkstreamUpsertCheckTool = Tool.make("workstream_upsert_check", {
   parameters: Schema.Struct({
     workstreamId: Schema.optional(Schema.String),
     id: Schema.optional(Schema.String),
-    title: Schema.optional(Schema.String),
+    title: TitleOnCreate,
     body: Schema.optional(Schema.String),
     status: Schema.optional(WorkstreamCheckStatus),
-    evidence: Schema.optional(Schema.NullOr(Schema.String)),
+    evidence: ClearableString,
   }),
 })
   .annotate(Tool.Destructive, false)
@@ -179,9 +194,9 @@ const WorkstreamAddNoteTool = Tool.make("workstream_add_note", {
   parameters: Schema.Struct({
     workstreamId: Schema.optional(Schema.String),
     id: Schema.optional(Schema.String),
-    title: Schema.optional(Schema.String),
+    title: TitleOnCreate,
     body: Schema.optional(Schema.String),
-    evidence: Schema.optional(Schema.NullOr(Schema.String)),
+    evidence: ClearableString,
   }),
 })
   .annotate(Tool.Destructive, false)
@@ -208,8 +223,15 @@ const WorkstreamSplitTool = Tool.make("workstream_split", {
     "Break up an existing Workstream into 1-8 new Workstreams atomically: moves (or copies) selected tasks/checks/notes and authorized threads into the new Workstreams and optionally updates or archives the source Workstream.",
   parameters: Schema.Struct({
     sourceWorkstreamId: Schema.optional(Schema.String),
+    workstreamId: Schema.optional(
+      Schema.String.annotate({ description: "Alias for sourceWorkstreamId." }),
+    ),
     splits: Schema.Array(WorkstreamSplitEntry).check(Schema.isMinLength(1), Schema.isMaxLength(8)),
-    sourcePatch: Schema.optional(WorkstreamSourcePatch),
+    sourcePatch: Schema.optional(
+      WorkstreamSourcePatch.annotate({
+        description: "Update source Workstream (e.g. status: 'archived').",
+      }),
+    ),
     note: Schema.optional(Schema.String),
   }),
 })

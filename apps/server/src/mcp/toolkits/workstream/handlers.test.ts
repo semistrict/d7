@@ -34,19 +34,33 @@ const WORKSTREAM_TOOL_NAMES = [
 
 const environmentId = EnvironmentId.make("env-workstream-test");
 const threadId = ThreadId.make("thread-workstream-test");
+const planThreadId = ThreadId.make("thread-workstream-plan");
+const narrowedThreadId = ThreadId.make("thread-workstream-narrowed");
 
-const threadScope: McpInvocationContext.McpThreadInvocationScope = {
+const makeThreadScope = (id: ThreadId): McpInvocationContext.McpThreadInvocationScope => ({
   environmentId,
-  requestNamespace: "workstream-session",
+  requestNamespace: `workstream-session:${id}`,
   thread: {
-    threadId,
-    providerSessionId: "workstream-session",
+    threadId: id,
+    providerSessionId: `workstream-session:${id}`,
     providerInstanceId: ProviderInstanceId.make("codex"),
   },
   client: undefined,
   capabilities: new Set(["orchestration"]),
   issuedAt: 1,
-};
+});
+
+const threadScope = makeThreadScope(threadId);
+const planThreadScope = makeThreadScope(planThreadId);
+const narrowedThreadScope = makeThreadScope(narrowedThreadId);
+
+const workstreamTestThreadsLayer = McpToolAccessTestkit.liveThreadsLayerWith((id) =>
+  id === planThreadId
+    ? McpToolAccessTestkit.liveThreadShell(id, { interactionMode: "plan" })
+    : id === narrowedThreadId
+      ? McpToolAccessTestkit.liveThreadShell(id, { runtimeMode: "auto" })
+      : McpToolAccessTestkit.liveThreadShell(id),
+);
 
 const readOnlyClientScope: McpInvocationContext.McpInvocationScope = {
   environmentId,
@@ -250,7 +264,10 @@ it.effect(
               readonly tools: ReadonlyArray<{
                 readonly name: string;
                 readonly description: string;
-                readonly inputSchema?: unknown;
+                readonly inputSchema?: {
+                  readonly type?: string;
+                  readonly properties?: Record<string, unknown>;
+                };
               }>;
             };
             expect(payload.tools.map((tool) => tool.name).sort()).toEqual([
@@ -261,6 +278,49 @@ it.effect(
             }
             const totalBytes = Buffer.byteLength(JSON.stringify(payload), "utf8");
             expect(totalBytes).toBeLessThanOrEqual(8_000);
+
+            const byName = new Map(payload.tools.map((tool) => [tool.name, tool]));
+            const nullableString = { anyOf: [{ type: "string" }, { type: "null" }] };
+            expect(byName.get("workstream_create")?.inputSchema?.properties).toMatchObject({
+              defaultBranch: nullableString,
+              projectId: nullableString,
+              attachCurrentThread: { type: "boolean", description: expect.any(String) },
+            });
+            expect(byName.get("workstream_update")?.inputSchema?.properties).toMatchObject({
+              defaultBranch: nullableString,
+              projectId: nullableString,
+              deleteItemIds: { type: "array", description: expect.any(String) },
+            });
+            expect(byName.get("workstream_attach_thread")?.inputSchema?.properties).toMatchObject({
+              workstreamId: { ...nullableString, description: expect.any(String) },
+              threadId: nullableString,
+            });
+            expect(byName.get("workstream_upsert_task")?.inputSchema?.properties).toMatchObject({
+              title: { type: "string", description: expect.any(String) },
+              evidence: nullableString,
+              threadId: nullableString,
+            });
+            expect(byName.get("workstream_upsert_check")?.inputSchema?.properties).toMatchObject({
+              title: { type: "string", description: expect.any(String) },
+              evidence: nullableString,
+            });
+            expect(byName.get("workstream_add_note")?.inputSchema?.properties).toMatchObject({
+              title: { type: "string", description: expect.any(String) },
+              evidence: nullableString,
+            });
+            expect(byName.get("workstream_split")?.inputSchema?.properties).toMatchObject({
+              sourceWorkstreamId: { type: "string" },
+              workstreamId: { type: "string", description: expect.any(String) },
+              sourcePatch: { type: "object", description: expect.any(String) },
+              splits: {
+                type: "array",
+                items: {
+                  properties: {
+                    keepInSource: { type: "boolean", description: expect.any(String) },
+                  },
+                },
+              },
+            });
           }),
         );
       }),
@@ -415,7 +475,7 @@ it.effect(
           })).isError,
         ).toBe(false);
 
-        // 10. workstream_split
+        // 10. workstream_split (sourceWorkstreamId, then workstreamId alias)
         expect(
           (yield* call("workstream_split", {
             sourceWorkstreamId: "ws-1",
@@ -431,29 +491,35 @@ it.effect(
             note: "Split by subsystem",
           })).isError,
         ).toBe(false);
+        expect(
+          (yield* call("workstream_split", {
+            workstreamId: "ws-alias",
+            splits: [{ title: "Frontend slice" }],
+          })).isError,
+        ).toBe(false);
 
         expect(requests).toEqual([
           {
             method: "GET",
-            url: "/_sandbox-broker/orchestrator/workstreams",
+            url: `/_sandbox-broker/orchestrator/workstreams?callerThreadId=${threadId}`,
             authorization: "Bearer broker-secret-token",
             body: undefined,
           },
           {
             method: "GET",
-            url: "/_sandbox-broker/orchestrator/workstreams?status=active",
+            url: `/_sandbox-broker/orchestrator/workstreams?status=active&callerThreadId=${threadId}`,
             authorization: "Bearer broker-secret-token",
             body: undefined,
           },
           {
             method: "GET",
-            url: "/_sandbox-broker/orchestrator/workstream",
+            url: `/_sandbox-broker/orchestrator/workstream?callerThreadId=${threadId}`,
             authorization: "Bearer broker-secret-token",
             body: undefined,
           },
           {
             method: "GET",
-            url: "/_sandbox-broker/orchestrator/workstream?workstreamId=ws%2F2",
+            url: `/_sandbox-broker/orchestrator/workstream?workstreamId=ws%2F2&callerThreadId=${threadId}`,
             authorization: "Bearer broker-secret-token",
             body: undefined,
           },
@@ -469,6 +535,7 @@ it.effect(
               initialTasks: ["Wire tools", { title: "Add tests", status: "in_progress" }],
               initialChecks: ["Check passes", { title: "Zero warnings", body: "vp run check" }],
               attachCurrentThread: true,
+              callerThreadId: threadId,
             },
           },
           {
@@ -478,6 +545,7 @@ it.effect(
             body: {
               title: "Detached Stream",
               attachCurrentThread: false,
+              callerThreadId: threadId,
             },
           },
           {
@@ -489,6 +557,7 @@ it.effect(
               status: "paused",
               defaultBranch: "main",
               deleteItemIds: ["item-1", "item-2"],
+              callerThreadId: threadId,
             },
           },
           {
@@ -498,6 +567,7 @@ it.effect(
             body: {
               workstreamId: null,
               threadId: "t-9",
+              callerThreadId: threadId,
             },
           },
           {
@@ -511,6 +581,7 @@ it.effect(
               status: "done",
               evidence: "tests green",
               linkCurrentThread: true,
+              callerThreadId: threadId,
             },
           },
           {
@@ -521,6 +592,7 @@ it.effect(
               title: "Schema budget",
               status: "passing",
               evidence: "under 8KB",
+              callerThreadId: threadId,
             },
           },
           {
@@ -532,6 +604,7 @@ it.effect(
               title: "Handoff",
               body: "Ready for review",
               evidence: null,
+              callerThreadId: threadId,
             },
           },
           {
@@ -544,6 +617,7 @@ it.effect(
               prompt: "Update docs",
               branch: "feat/docs",
               taskId: "task-2",
+              callerThreadId: threadId,
             },
           },
           {
@@ -562,6 +636,18 @@ it.effect(
               ],
               sourcePatch: { status: "archived" },
               note: "Split by subsystem",
+              callerThreadId: threadId,
+            },
+          },
+          {
+            method: "POST",
+            url: "/_sandbox-broker/orchestrator/workstream/split",
+            authorization: "Bearer broker-secret-token",
+            body: {
+              workstreamId: "ws-alias",
+              sourceWorkstreamId: "ws-alias",
+              splits: [{ title: "Frontend slice" }],
+              callerThreadId: threadId,
             },
           },
         ]);
@@ -594,10 +680,11 @@ it.effect(
           message: "This thread is not part of a Workstream.",
         });
 
-        // Read-only client may read workstreams, but write tools are refused before hitting broker.
+        // Read-only client may read workstreams (without callerThreadId), but writes are refused.
         nextReply = { status: 200, body: { workstreams: [] } };
         const roRead = yield* call("workstream_list", {}, readOnlyClientScope);
         expect(roRead.isError).toBe(false);
+        expect(requests.at(-1)?.url).toBe("/_sandbox-broker/orchestrator/workstreams");
         const countBeforeWrite = requests.length;
         const roWrite = yield* call("workstream_create", { title: "Blocked" }, readOnlyClientScope);
         expect(roWrite.isError).toBe(true);
@@ -606,12 +693,27 @@ it.effect(
           code: "capability_denied",
         });
         expect(requests.length).toBe(countBeforeWrite);
+
+        // Plan-mode and narrowed threads cannot bypass mode limits via workstream_spawn_track.
+        for (const restrictedScope of [planThreadScope, narrowedThreadScope]) {
+          const deniedSpawn = yield* call(
+            "workstream_spawn_track",
+            { title: "Bypass track", prompt: "Run shell" },
+            restrictedScope,
+          );
+          expect(deniedSpawn.isError).toBe(true);
+          expect(parseToolResultJson(deniedSpawn)).toMatchObject({
+            _tag: "OrchestratorMcpFailure",
+            code: "capability_denied",
+          });
+        }
+        expect(requests.length).toBe(countBeforeWrite);
       }),
     ).pipe(
       Effect.provide(
         McpHttpServer.layerWorkstreamToolkit.pipe(
           Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
-          Layer.provide(McpToolAccessTestkit.liveThreadsLayer),
+          Layer.provide(workstreamTestThreadsLayer),
           Layer.provideMerge(NodeHttpServer.layerTest),
         ),
       ),

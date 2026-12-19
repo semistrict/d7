@@ -30,6 +30,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
+import type { Tool } from "effect/ai";
 import {
   FetchHttpClient,
   HttpClient,
@@ -41,6 +42,7 @@ import {
 
 import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
 import type { ClientModes, McpInvocationScope } from "../mcp/McpInvocationContext.ts";
+import type { WorkstreamToolkit } from "../mcp/toolkits/workstream/tools.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import { forkParked } from "../serverActivation.ts";
@@ -969,23 +971,11 @@ export const registerDistributedProject = Effect.fn(
   );
 });
 
-type WorkstreamStatus = "active" | "paused" | "completed" | "archived";
-type WorkstreamTemplate = "feature" | "migration" | "bug_sweep" | "research" | "custom";
-type WorkstreamTaskStatus = "todo" | "in_progress" | "review" | "done";
-type WorkstreamCheckStatus = "pending" | "passing" | "failing";
-type WorkstreamInitialTask =
-  | string
-  | {
-      readonly title: string;
-      readonly body?: string | undefined;
-      readonly status?: WorkstreamTaskStatus | undefined;
-    };
-type WorkstreamInitialCheck =
-  | string
-  | {
-      readonly title: string;
-      readonly body?: string | undefined;
-    };
+type WorkstreamToolInput<K extends keyof typeof WorkstreamToolkit.tools> = Tool.Parameters<
+  (typeof WorkstreamToolkit.tools)[K]
+> & {
+  readonly callerThreadId?: string | undefined;
+};
 
 function mapWorkstreamBrokerError(cause: unknown): OrchestratorMcpFailure {
   if (isDistributedBrokerError(cause)) {
@@ -1004,6 +994,15 @@ function mapWorkstreamBrokerError(cause: unknown): OrchestratorMcpFailure {
     code: "orchestration_error",
     message: cause instanceof Error ? cause.message : String(cause),
   });
+}
+
+function workstreamQuery(entries: ReadonlyArray<readonly [string, string | undefined]>): string {
+  const parts: Array<string> = [];
+  for (const [key, raw] of entries) {
+    const value = raw?.trim();
+    if (value) parts.push(`${key}=${encodeURIComponent(value)}`);
+  }
+  return parts.length > 0 ? `?${parts.join("&")}` : "";
 }
 
 // Helpers below share the enclosing workstream* operation span.
@@ -1028,188 +1027,106 @@ const unwrapWorkstreamResponse = Effect.fnUntraced(function* (raw: unknown) {
   return raw;
 });
 
-export const workstreamList = Effect.fn("DistributedSandboxBridge.workstreamList")(
-  function* (input?: {
-    readonly status?: WorkstreamStatus | undefined;
-  }): Effect.fn.Return<unknown, OrchestratorMcpFailure, never> {
-    const baseUrl = yield* requireWorkstreamBaseUrl();
-    const query = input?.status ? `?status=${encodeURIComponent(input.status)}` : "";
-    const raw = yield* brokerGetJson(`${baseUrl}/workstreams${query}`).pipe(
-      Effect.mapError(mapWorkstreamBrokerError),
-    );
-    return yield* unwrapWorkstreamResponse(raw);
-  },
-);
+const workstreamBrokerGet = Effect.fnUntraced(function* (path: string) {
+  const baseUrl = yield* requireWorkstreamBaseUrl();
+  const raw = yield* brokerGetJson(`${baseUrl}${path}`).pipe(
+    Effect.mapError(mapWorkstreamBrokerError),
+  );
+  return yield* unwrapWorkstreamResponse(raw);
+});
 
-export const workstreamGet = Effect.fn("DistributedSandboxBridge.workstreamGet")(
-  function* (input?: {
-    readonly workstreamId?: string | undefined;
-  }): Effect.fn.Return<unknown, OrchestratorMcpFailure, never> {
-    const baseUrl = yield* requireWorkstreamBaseUrl();
-    const workstreamId = input?.workstreamId?.trim();
-    const query = workstreamId ? `?workstreamId=${encodeURIComponent(workstreamId)}` : "";
-    const raw = yield* brokerGetJson(`${baseUrl}/workstream${query}`).pipe(
-      Effect.mapError(mapWorkstreamBrokerError),
-    );
-    return yield* unwrapWorkstreamResponse(raw);
-  },
-);
+const workstreamBrokerPost = Effect.fnUntraced(function* (path: string, body: unknown) {
+  const baseUrl = yield* requireWorkstreamBaseUrl();
+  const raw = yield* brokerPostJson(`${baseUrl}${path}`, body).pipe(
+    Effect.mapError(mapWorkstreamBrokerError),
+  );
+  return yield* unwrapWorkstreamResponse(raw);
+});
 
-export const workstreamCreate = Effect.fn("DistributedSandboxBridge.workstreamCreate")(
-  function* (input: {
-    readonly title: string;
-    readonly goal?: string | undefined;
-    readonly brief?: string | undefined;
-    readonly template?: WorkstreamTemplate | undefined;
-    readonly defaultBranch?: string | null | undefined;
-    readonly projectId?: string | null | undefined;
-    readonly initialTasks?: ReadonlyArray<WorkstreamInitialTask> | undefined;
-    readonly initialChecks?: ReadonlyArray<WorkstreamInitialCheck> | undefined;
-    readonly attachCurrentThread?: boolean | undefined;
-  }): Effect.fn.Return<unknown, OrchestratorMcpFailure, never> {
-    const baseUrl = yield* requireWorkstreamBaseUrl();
-    const raw = yield* brokerPostJson(`${baseUrl}/workstream/create`, {
-      ...input,
-      attachCurrentThread: input.attachCurrentThread ?? true,
-    }).pipe(Effect.mapError(mapWorkstreamBrokerError));
-    return yield* unwrapWorkstreamResponse(raw);
-  },
-);
+export const workstreamList = Effect.fn("DistributedSandboxBridge.workstreamList")(function* (
+  input?: WorkstreamToolInput<"workstream_list">,
+): Effect.fn.Return<unknown, OrchestratorMcpFailure, never> {
+  return yield* workstreamBrokerGet(
+    `/workstreams${workstreamQuery([
+      ["status", input?.status],
+      ["callerThreadId", input?.callerThreadId],
+    ])}`,
+  );
+});
 
-export const workstreamUpdate = Effect.fn("DistributedSandboxBridge.workstreamUpdate")(
-  function* (input: {
-    readonly workstreamId?: string | undefined;
-    readonly title?: string | undefined;
-    readonly goal?: string | undefined;
-    readonly brief?: string | undefined;
-    readonly status?: WorkstreamStatus | undefined;
-    readonly template?: WorkstreamTemplate | undefined;
-    readonly defaultBranch?: string | null | undefined;
-    readonly projectId?: string | null | undefined;
-    readonly deleteItemIds?: ReadonlyArray<string> | undefined;
-  }): Effect.fn.Return<unknown, OrchestratorMcpFailure, never> {
-    const baseUrl = yield* requireWorkstreamBaseUrl();
-    const raw = yield* brokerPostJson(`${baseUrl}/workstream/update`, input).pipe(
-      Effect.mapError(mapWorkstreamBrokerError),
-    );
-    return yield* unwrapWorkstreamResponse(raw);
-  },
-);
+export const workstreamGet = Effect.fn("DistributedSandboxBridge.workstreamGet")(function* (
+  input?: WorkstreamToolInput<"workstream_get">,
+): Effect.fn.Return<unknown, OrchestratorMcpFailure, never> {
+  return yield* workstreamBrokerGet(
+    `/workstream${workstreamQuery([
+      ["workstreamId", input?.workstreamId],
+      ["callerThreadId", input?.callerThreadId],
+    ])}`,
+  );
+});
+
+export const workstreamCreate = Effect.fn("DistributedSandboxBridge.workstreamCreate")(function* (
+  input: WorkstreamToolInput<"workstream_create">,
+): Effect.fn.Return<unknown, OrchestratorMcpFailure, never> {
+  return yield* workstreamBrokerPost("/workstream/create", {
+    ...input,
+    attachCurrentThread: input.attachCurrentThread ?? true,
+  });
+});
+
+export const workstreamUpdate = Effect.fn("DistributedSandboxBridge.workstreamUpdate")(function* (
+  input: WorkstreamToolInput<"workstream_update">,
+): Effect.fn.Return<unknown, OrchestratorMcpFailure, never> {
+  return yield* workstreamBrokerPost("/workstream/update", input);
+});
 
 export const workstreamAttachThread = Effect.fn("DistributedSandboxBridge.workstreamAttachThread")(
-  function* (input: {
-    readonly workstreamId: string | null;
-    readonly threadId?: string | null | undefined;
-  }): Effect.fn.Return<unknown, OrchestratorMcpFailure, never> {
-    const baseUrl = yield* requireWorkstreamBaseUrl();
-    const raw = yield* brokerPostJson(`${baseUrl}/workstream/attach-thread`, input).pipe(
-      Effect.mapError(mapWorkstreamBrokerError),
-    );
-    return yield* unwrapWorkstreamResponse(raw);
+  function* (
+    input: WorkstreamToolInput<"workstream_attach_thread">,
+  ): Effect.fn.Return<unknown, OrchestratorMcpFailure, never> {
+    return yield* workstreamBrokerPost("/workstream/attach-thread", input);
   },
 );
 
 export const workstreamUpsertTask = Effect.fn("DistributedSandboxBridge.workstreamUpsertTask")(
-  function* (input: {
-    readonly workstreamId?: string | undefined;
-    readonly id?: string | undefined;
-    readonly title?: string | undefined;
-    readonly body?: string | undefined;
-    readonly status?: WorkstreamTaskStatus | undefined;
-    readonly evidence?: string | null | undefined;
-    readonly threadId?: string | null | undefined;
-    readonly linkCurrentThread?: boolean | undefined;
-  }): Effect.fn.Return<unknown, OrchestratorMcpFailure, never> {
-    const baseUrl = yield* requireWorkstreamBaseUrl();
-    const raw = yield* brokerPostJson(`${baseUrl}/workstream/task`, input).pipe(
-      Effect.mapError(mapWorkstreamBrokerError),
-    );
-    return yield* unwrapWorkstreamResponse(raw);
+  function* (
+    input: WorkstreamToolInput<"workstream_upsert_task">,
+  ): Effect.fn.Return<unknown, OrchestratorMcpFailure, never> {
+    return yield* workstreamBrokerPost("/workstream/task", input);
   },
 );
 
 export const workstreamUpsertCheck = Effect.fn("DistributedSandboxBridge.workstreamUpsertCheck")(
-  function* (input: {
-    readonly workstreamId?: string | undefined;
-    readonly id?: string | undefined;
-    readonly title?: string | undefined;
-    readonly body?: string | undefined;
-    readonly status?: WorkstreamCheckStatus | undefined;
-    readonly evidence?: string | null | undefined;
-  }): Effect.fn.Return<unknown, OrchestratorMcpFailure, never> {
-    const baseUrl = yield* requireWorkstreamBaseUrl();
-    const raw = yield* brokerPostJson(`${baseUrl}/workstream/check`, input).pipe(
-      Effect.mapError(mapWorkstreamBrokerError),
-    );
-    return yield* unwrapWorkstreamResponse(raw);
+  function* (
+    input: WorkstreamToolInput<"workstream_upsert_check">,
+  ): Effect.fn.Return<unknown, OrchestratorMcpFailure, never> {
+    return yield* workstreamBrokerPost("/workstream/check", input);
   },
 );
 
-export const workstreamAddNote = Effect.fn("DistributedSandboxBridge.workstreamAddNote")(
-  function* (input: {
-    readonly workstreamId?: string | undefined;
-    readonly id?: string | undefined;
-    readonly title?: string | undefined;
-    readonly body?: string | undefined;
-    readonly evidence?: string | null | undefined;
-  }): Effect.fn.Return<unknown, OrchestratorMcpFailure, never> {
-    const baseUrl = yield* requireWorkstreamBaseUrl();
-    const raw = yield* brokerPostJson(`${baseUrl}/workstream/note`, input).pipe(
-      Effect.mapError(mapWorkstreamBrokerError),
-    );
-    return yield* unwrapWorkstreamResponse(raw);
-  },
-);
+export const workstreamAddNote = Effect.fn("DistributedSandboxBridge.workstreamAddNote")(function* (
+  input: WorkstreamToolInput<"workstream_add_note">,
+): Effect.fn.Return<unknown, OrchestratorMcpFailure, never> {
+  return yield* workstreamBrokerPost("/workstream/note", input);
+});
 
 export const workstreamSpawnTrack = Effect.fn("DistributedSandboxBridge.workstreamSpawnTrack")(
-  function* (input: {
-    readonly workstreamId?: string | undefined;
-    readonly title: string;
-    readonly prompt: string;
-    readonly branch?: string | null | undefined;
-    readonly taskId?: string | null | undefined;
-  }): Effect.fn.Return<unknown, OrchestratorMcpFailure, never> {
-    const baseUrl = yield* requireWorkstreamBaseUrl();
-    const raw = yield* brokerPostJson(`${baseUrl}/workstream/spawn-track`, input).pipe(
-      Effect.mapError(mapWorkstreamBrokerError),
-    );
-    return yield* unwrapWorkstreamResponse(raw);
+  function* (
+    input: WorkstreamToolInput<"workstream_spawn_track">,
+  ): Effect.fn.Return<unknown, OrchestratorMcpFailure, never> {
+    return yield* workstreamBrokerPost("/workstream/spawn-track", input);
   },
 );
 
-export const workstreamSplit = Effect.fn("DistributedSandboxBridge.workstreamSplit")(
-  function* (input: {
-    readonly sourceWorkstreamId?: string | undefined;
-    readonly splits: ReadonlyArray<{
-      readonly title: string;
-      readonly goal?: string | undefined;
-      readonly brief?: string | undefined;
-      readonly template?: WorkstreamTemplate | undefined;
-      readonly defaultBranch?: string | null | undefined;
-      readonly projectId?: string | null | undefined;
-      readonly itemIds?: ReadonlyArray<string> | undefined;
-      readonly threadIds?: ReadonlyArray<string> | undefined;
-      readonly initialTasks?: ReadonlyArray<WorkstreamInitialTask> | undefined;
-      readonly initialChecks?: ReadonlyArray<WorkstreamInitialCheck> | undefined;
-      readonly keepInSource?: boolean | undefined;
-    }>;
-    readonly sourcePatch?:
-      | {
-          readonly title?: string | undefined;
-          readonly goal?: string | undefined;
-          readonly brief?: string | undefined;
-          readonly status?: WorkstreamStatus | undefined;
-        }
-      | undefined;
-    readonly note?: string | undefined;
-  }): Effect.fn.Return<unknown, OrchestratorMcpFailure, never> {
-    const baseUrl = yield* requireWorkstreamBaseUrl();
-    const raw = yield* brokerPostJson(`${baseUrl}/workstream/split`, input).pipe(
-      Effect.mapError(mapWorkstreamBrokerError),
-    );
-    return yield* unwrapWorkstreamResponse(raw);
-  },
-);
+export const workstreamSplit = Effect.fn("DistributedSandboxBridge.workstreamSplit")(function* (
+  input: WorkstreamToolInput<"workstream_split">,
+): Effect.fn.Return<unknown, OrchestratorMcpFailure, never> {
+  const sourceWorkstreamId = input.sourceWorkstreamId?.trim() || input.workstreamId?.trim();
+  return yield* workstreamBrokerPost("/workstream/split", {
+    ...input,
+    ...(sourceWorkstreamId ? { sourceWorkstreamId } : {}),
+  });
+});
 
 const SHELL_SYNC_NON_THREAD_EVENT_TYPES = new Set([
   "run.created",
