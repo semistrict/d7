@@ -1299,7 +1299,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     }
     lastDockyardSharedUpdatedRef.current = next;
     if (changed) {
-      void refreshDockyardSharedThreads({ minIntervalMs: 3_000 });
+      void refreshDockyardSharedThreads({ force: true });
     }
   }, [dockyardSharedThreadTimestampsKey]);
   const promotingDraftThreadKeys = usePromotingDraftThreadKeys();

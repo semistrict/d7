@@ -1783,7 +1783,7 @@ export async function handleDockyardRoutes(
           parsedShellForPush = null;
         }
       }
-      const shellForPush =
+      const baseShellForPush =
         parsedShellForPush ??
         synthesizeSharedThreadShell({
           threadId,
@@ -1793,6 +1793,11 @@ export async function handleDockyardRoutes(
           liveStatus,
           updatedAt: Date.now(),
         });
+      // Stamp a fresh updatedAt so already-open teammate browsers immediately detect role/ACL changes via shell sync.
+      const shellForPush: Record<string, unknown> = {
+        ...baseShellForPush,
+        updatedAt: new Date().toISOString(),
+      };
 
       await Promise.allSettled([
         ...removedAudience.map((uid) =>
