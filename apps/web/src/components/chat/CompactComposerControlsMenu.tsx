@@ -12,6 +12,7 @@ export const CompactComposerControlsMenu = memo(function CompactComposerControls
   runtimeMode: RuntimeMode;
   runtimeModeOptions: ReadonlyArray<RuntimeModeOption>;
   showPermissions: boolean;
+  disabled?: boolean;
   size?: "sm" | "xs";
   /** Close the portaled popup when its trigger hides. */
   hidden?: boolean;
@@ -20,20 +21,25 @@ export const CompactComposerControlsMenu = memo(function CompactComposerControls
   const gt = useGT();
   const composerFloatingLayerProps = useComposerMenuProps();
   const size = props.size ?? "sm";
-  const [open, setOpen] = useComposerMenuState(props.hidden);
+  const [open, setOpen] = useComposerMenuState(props.hidden || props.disabled);
   const triggerRef = useRef<HTMLButtonElement>(null);
 
   return (
     <Menu
       open={open}
-      onOpenChange={setOpen}
+      onOpenChange={(nextOpen) => {
+        if (props.disabled && nextOpen) return;
+        setOpen(nextOpen);
+      }}
       onOpenChangeComplete={(isOpen) => focusRequestedPermission(isOpen, triggerRef.current)}
     >
       <MenuTrigger
+        disabled={props.disabled}
         render={
           <ComposerControl
             ref={triggerRef}
             size={size}
+            disabled={props.disabled}
             className="shrink-0"
             aria-label={gt`More composer controls`}
             data-composer-shortcut={props.showPermissions ? "composer.mode" : undefined}

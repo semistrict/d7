@@ -2,6 +2,7 @@ import type { EnvironmentId } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 import type {
   OrgPresencePeer,
+  ThreadAccessSummary,
   WorkstreamDetail,
   WorkstreamItemRecord,
   WorkstreamSummary,
@@ -106,6 +107,18 @@ function makePeer(overrides: Partial<OrgPresencePeer> = {}): OrgPresencePeer {
     threadId: "thr_1",
     typingThreadId: null,
     updatedAt: 1_700_000_000_000,
+    ...overrides,
+  };
+}
+
+function makeThreadAccess(overrides: Partial<ThreadAccessSummary> = {}): ThreadAccessSummary {
+  return {
+    threadId: "thr_1",
+    ownerUserId: "usr_alice",
+    ownerDisplayName: "Alice",
+    accessMode: "org_view",
+    collaboratorUserIds: [],
+    myRole: "view",
     ...overrides,
   };
 }
@@ -524,5 +537,72 @@ describe("workstreamsLiveStore reducers", () => {
         peerTarget: targetC,
       }),
     ).toEqual({ type: "stop" });
+  });
+
+  it("hydrates threadAccess from snapshot, applies live view -> collaborate -> none transitions, and removes entries", () => {
+    const access1 = makeThreadAccess({ threadId: "thr_1", accessMode: "org_view", myRole: "view" });
+    const access2 = makeThreadAccess({
+      threadId: "thr_2",
+      ownerUserId: "usr_bob",
+      ownerDisplayName: "Bob",
+      accessMode: "private",
+      myRole: "owner",
+    });
+
+    let state = reduceWorkstreamsLiveFrame(createInitialWorkstreamsLiveState(), {
+      type: "snapshot",
+      me: { userId: "usr_bob" },
+      workstreams: [makeWorkstream({ id: "ws_1" })],
+      tracks: [makeTrack({ threadId: "thr_1", accessMode: "org_view", myRole: "view" })],
+      peers: [],
+      threadAccess: [access1, access2],
+    });
+
+    expect(state.threadAccessById.thr_1).toEqual(access1);
+    expect(state.threadAccessById.thr_2).toEqual(access2);
+
+    // Owner grants Bob collaborator access live: view -> collaborate
+    const collabAccess = makeThreadAccess({
+      threadId: "thr_1",
+      accessMode: "org_view",
+      collaboratorUserIds: ["usr_bob"],
+      myRole: "collaborate",
+    });
+    state = reduceWorkstreamsLiveFrame(state, {
+      type: "threadAccess.updated",
+      access: collabAccess,
+    });
+    expect(state.threadAccessById.thr_1).toEqual(collabAccess);
+    expect(state.tracks[0]?.myRole).toBe("collaborate");
+
+    // Owner switches thread to private: collaborate -> none
+    const privateAccess = makeThreadAccess({
+      threadId: "thr_1",
+      accessMode: "private",
+      collaboratorUserIds: [],
+      myRole: "none",
+    });
+    state = reduceWorkstreamsLiveFrame(state, {
+      type: "threadAccess.updated",
+      access: privateAccess,
+    });
+    expect(state.threadAccessById.thr_1).toEqual(privateAccess);
+    expect(state.tracks[0]?.accessMode).toBe("private");
+    expect(state.tracks[0]?.myRole).toBe("none");
+
+    // Removing unknown threadId is a referential no-op
+    const unchanged = reduceWorkstreamsLiveFrame(state, {
+      type: "threadAccess.removed",
+      threadId: "thr_missing",
+    });
+    expect(unchanged).toBe(state);
+
+    // Removing existing threadId deletes it from threadAccessById
+    state = reduceWorkstreamsLiveFrame(state, {
+      type: "threadAccess.removed",
+      threadId: "thr_1",
+    });
+    expect(state.threadAccessById.thr_1).toBeUndefined();
+    expect(state.threadAccessById.thr_2).toEqual(access2);
   });
 });

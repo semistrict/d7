@@ -4,6 +4,8 @@ import {
   getWorkstreamDetail,
   listWorkstreams,
   type OrgPresencePeer,
+  type ThreadAccessRole,
+  type ThreadAccessSummary,
   type WorkstreamDetail,
   type WorkstreamItemRecord,
   type WorkstreamRecord,
@@ -24,6 +26,7 @@ export interface WorkstreamsLiveState {
   readonly workstreams: ReadonlyArray<WorkstreamSummary>;
   readonly tracks: ReadonlyArray<WorkstreamTrackSummary>;
   readonly peers: ReadonlyArray<OrgPresencePeer>;
+  readonly threadAccessById: Readonly<Record<string, ThreadAccessSummary>>;
   readonly detailsById: Readonly<Record<string, WorkstreamDetailEntry>>;
   readonly followingUserId: string | null;
 }
@@ -38,6 +41,7 @@ export type WorkstreamsLiveServerFrame =
       readonly workstreams: ReadonlyArray<WorkstreamSummary>;
       readonly tracks: ReadonlyArray<WorkstreamTrackSummary>;
       readonly peers: ReadonlyArray<OrgPresencePeer>;
+      readonly threadAccess?: ReadonlyArray<ThreadAccessSummary>;
     }
   | {
       readonly type: "workstream.upserted";
@@ -68,11 +72,22 @@ export type WorkstreamsLiveServerFrame =
   | {
       readonly type: "peers.updated";
       readonly peers: ReadonlyArray<OrgPresencePeer>;
+    }
+  | {
+      readonly type: "threadAccess.updated";
+      readonly access: ThreadAccessSummary;
+    }
+  | {
+      readonly type: "threadAccess.removed";
+      readonly threadId: string;
     };
+
+export type WorkstreamLiveServerEvent = WorkstreamsLiveServerFrame;
 
 const EMPTY_WORKSTREAMS: ReadonlyArray<WorkstreamSummary> = Object.freeze([]);
 const EMPTY_TRACKS: ReadonlyArray<WorkstreamTrackSummary> = Object.freeze([]);
 const EMPTY_PEERS: ReadonlyArray<OrgPresencePeer> = Object.freeze([]);
+const EMPTY_THREAD_ACCESS_BY_ID: Readonly<Record<string, ThreadAccessSummary>> = Object.freeze({});
 const EMPTY_DETAIL_ENTRY: WorkstreamDetailEntry = Object.freeze({
   detail: null,
   loading: false,
@@ -155,6 +170,7 @@ export function createInitialWorkstreamsLiveState(): WorkstreamsLiveState {
     workstreams: EMPTY_WORKSTREAMS,
     tracks: EMPTY_TRACKS,
     peers: EMPTY_PEERS,
+    threadAccessById: EMPTY_THREAD_ACCESS_BY_ID,
     detailsById: {},
     followingUserId: null,
   };
@@ -271,6 +287,19 @@ export function reduceWorkstreamsLiveFrame(
     case "snapshot": {
       const nextMeUserId = extractMeUserId(frame.me) ?? state.meUserId;
       const nextWorkstreams = sortWorkstreams(frame.workstreams);
+      let nextThreadAccessById: Readonly<Record<string, ThreadAccessSummary>> =
+        state.threadAccessById;
+      if (frame.threadAccess !== undefined) {
+        if (frame.threadAccess.length === 0) {
+          nextThreadAccessById = EMPTY_THREAD_ACCESS_BY_ID;
+        } else {
+          const map: Record<string, ThreadAccessSummary> = {};
+          for (const entry of frame.threadAccess) {
+            map[entry.threadId] = entry;
+          }
+          nextThreadAccessById = map;
+        }
+      }
       const nextDetailsById: Record<string, WorkstreamDetailEntry> = {};
       for (const [id, entry] of Object.entries(state.detailsById)) {
         const ws = nextWorkstreams.find((item) => item.id === id);
@@ -295,6 +324,7 @@ export function reduceWorkstreamsLiveFrame(
         workstreams: nextWorkstreams,
         tracks: frame.tracks,
         peers: frame.peers,
+        threadAccessById: nextThreadAccessById,
         detailsById: nextDetailsById,
         followingUserId: resolveFollowingUserId(state.followingUserId, frame.peers, nextMeUserId),
       };
@@ -456,6 +486,72 @@ export function reduceWorkstreamsLiveFrame(
         followingUserId: resolveFollowingUserId(state.followingUserId, frame.peers, state.meUserId),
       };
     }
+
+    case "threadAccess.updated": {
+      const { access } = frame;
+      const nextThreadAccessById = {
+        ...state.threadAccessById,
+        [access.threadId]: access,
+      };
+      let tracksChanged = false;
+      const mappedTracks = state.tracks.map((track) => {
+        if (
+          track.threadId === access.threadId &&
+          (track.accessMode !== access.accessMode || track.myRole !== access.myRole)
+        ) {
+          tracksChanged = true;
+          return {
+            ...track,
+            accessMode: access.accessMode,
+            myRole: access.myRole,
+          };
+        }
+        return track;
+      });
+      let detailsChanged = false;
+      const nextDetailsById: Record<string, WorkstreamDetailEntry> = {};
+      for (const [id, entry] of Object.entries(state.detailsById)) {
+        if (
+          entry.detail &&
+          entry.detail.tracks.some(
+            (track) =>
+              track.threadId === access.threadId &&
+              (track.accessMode !== access.accessMode || track.myRole !== access.myRole),
+          )
+        ) {
+          detailsChanged = true;
+          nextDetailsById[id] = {
+            ...entry,
+            detail: {
+              ...entry.detail,
+              tracks: entry.detail.tracks.map((track) =>
+                track.threadId === access.threadId
+                  ? { ...track, accessMode: access.accessMode, myRole: access.myRole }
+                  : track,
+              ),
+            },
+          };
+        } else {
+          nextDetailsById[id] = entry;
+        }
+      }
+      return {
+        ...state,
+        threadAccessById: nextThreadAccessById,
+        tracks: tracksChanged ? mappedTracks : state.tracks,
+        detailsById: detailsChanged ? nextDetailsById : state.detailsById,
+      };
+    }
+
+    case "threadAccess.removed": {
+      if (!(frame.threadId in state.threadAccessById)) return state;
+      const nextThreadAccessById = { ...state.threadAccessById };
+      delete nextThreadAccessById[frame.threadId];
+      return {
+        ...state,
+        threadAccessById: nextThreadAccessById,
+      };
+    }
   }
 }
 
@@ -601,7 +697,9 @@ function tracksListEqual(
       left.status !== right.status ||
       left.branch !== right.branch ||
       left.needsHuman !== right.needsHuman ||
-      left.updatedAt !== right.updatedAt
+      left.updatedAt !== right.updatedAt ||
+      left.accessMode !== right.accessMode ||
+      left.myRole !== right.myRole
     ) {
       return false;
     }
@@ -979,6 +1077,7 @@ async function hydrateFromHttp(): Promise<void> {
       workstreams: result.data.workstreams,
       tracks: result.data.tracks,
       peers: result.data.peers ?? state.peers,
+      ...(result.data.threadAccess ? { threadAccess: result.data.threadAccess } : {}),
     }),
   );
 }
@@ -1062,6 +1161,23 @@ export function applyWorkstreamTracksUpdated(
       ...(workstream ? { workstream } : {}),
     }),
   );
+}
+
+export function applyThreadAccessUpdated(access: ThreadAccessSummary): void {
+  setState(reduceWorkstreamsLiveFrame(state, { type: "threadAccess.updated", access }));
+}
+
+export function isDockyardNonOwnerRole(role: ThreadAccessRole | null | undefined): boolean {
+  return role === "view" || role === "collaborate" || role === "none";
+}
+
+export function readThreadAccess(threadId: string | null | undefined): ThreadAccessSummary | null {
+  if (!threadId || !isDockyardCloudMode()) return null;
+  return state.threadAccessById[threadId] ?? null;
+}
+
+export function readThreadRole(threadId: string | null | undefined): ThreadAccessRole | null {
+  return readThreadAccess(threadId)?.myRole ?? null;
 }
 
 export function pushActivePresence(
@@ -1285,5 +1401,30 @@ export function useFollowingPeer(): OrgPresencePeer | null {
       return state.peers.find((peer) => peer.userId === state.followingUserId) ?? null;
     },
     () => null,
+  );
+}
+
+export function useThreadAccess(threadId: string | null | undefined): ThreadAccessSummary | null {
+  return useSyncExternalStore(
+    subscribe,
+    () => (threadId && isDockyardCloudMode() ? (state.threadAccessById[threadId] ?? null) : null),
+    () => null,
+  );
+}
+
+export function useThreadRole(threadId: string | null | undefined): ThreadAccessRole | null {
+  return useSyncExternalStore(
+    subscribe,
+    () =>
+      threadId && isDockyardCloudMode() ? (state.threadAccessById[threadId]?.myRole ?? null) : null,
+    () => null,
+  );
+}
+
+export function useThreadAccessMap(): Readonly<Record<string, ThreadAccessSummary>> {
+  return useSyncExternalStore(
+    subscribe,
+    () => (isDockyardCloudMode() ? state.threadAccessById : EMPTY_THREAD_ACCESS_BY_ID),
+    () => EMPTY_THREAD_ACCESS_BY_ID,
   );
 }

@@ -12,6 +12,7 @@ import {
   FileTextIcon,
   FolderGit2Icon,
   GitBranchIcon,
+  GitForkIcon,
   LayersIcon,
   ListChecksIcon,
   MessageSquareTextIcon,
@@ -21,10 +22,13 @@ import {
   ShieldCheckIcon,
   Trash2Icon,
   UnlinkIcon,
+  UsersIcon,
   XCircleIcon,
 } from "lucide-react";
 import { useEffect, useId, useState } from "react";
 import { isElectron } from "~/env";
+import { forkDockyardThread } from "~/lib/dockyardApi";
+import { useDockyardContext } from "../DockyardOrgSwitcher";
 import {
   createWorkstreamItem,
   createWorkstreamTrack,
@@ -73,6 +77,8 @@ import {
   popActivePresence,
   pushActivePresence,
   useBranchCollisions,
+  useThreadAccess,
+  useThreadAccessMap,
   useThreadViewers,
   useWorkstreamDetail,
   useWorkstreamViewers,
@@ -90,9 +96,9 @@ const STATUS_OPTIONS: ReadonlyArray<{ readonly value: WorkstreamStatus; readonly
 
 const ROLE_OPTIONS: ReadonlyArray<{ readonly value: WorkstreamTrackRole; readonly label: string }> =
   [
-    { value: "worker", label: msg("Worker") },
-    { value: "orchestrator", label: msg("Orchestrator") },
-    { value: "validator", label: msg("Validator") },
+    { value: "worker", label: msg("Implementation") },
+    { value: "orchestrator", label: msg("Coordinator") },
+    { value: "validator", label: msg("Validation") },
     { value: "research", label: msg("Research") },
   ];
 
@@ -147,16 +153,32 @@ function renderTextWithMentions(text: string) {
 
 function TrackCard({
   track,
+  canWriteThreads,
+  forkingThreadId,
   onOpenTrack,
+  onForkTrack,
   onUnlinkTrack,
 }: {
   readonly track: WorkstreamTrackSummary;
+  readonly canWriteThreads: boolean;
+  readonly forkingThreadId: string | null;
   readonly onOpenTrack: (threadId: string) => void;
+  readonly onForkTrack: (track: WorkstreamTrackSummary) => void;
   readonly onUnlinkTrack: (track: WorkstreamTrackSummary) => void;
 }) {
   const gt = useGT();
   const viewers = useThreadViewers(track.threadId);
   const collisions = useBranchCollisions(track.projectId, track.branch, track.threadId);
+  const liveAccess = useThreadAccess(track.threadId);
+
+  const effectiveRole = liveAccess?.myRole ?? track.myRole;
+  const ownerLabel = track.createdByName ?? liveAccess?.ownerDisplayName ?? null;
+  const isReadOnlyTrack = effectiveRole === "view";
+  const canUnlink =
+    effectiveRole === "owner" ||
+    effectiveRole === "collaborate" ||
+    (effectiveRole === undefined && canWriteThreads);
+  const isForking = forkingThreadId === track.threadId;
 
   const statusLower = track.status.toLowerCase();
   const dotClass = track.needsHuman
@@ -185,6 +207,19 @@ function TrackCard({
           </div>
 
           <div className="flex w-full flex-wrap items-center gap-1.5">
+            {effectiveRole === "owner" ? (
+              <Badge variant="secondary" size="sm">
+                <T>Yours</T>
+              </Badge>
+            ) : effectiveRole === "collaborate" ? (
+              <Badge variant="info" size="sm">
+                <T>Collaborator</T>
+              </Badge>
+            ) : effectiveRole === "view" ? (
+              <Badge variant="outline" size="sm">
+                <T>View only</T>
+              </Badge>
+            ) : null}
             {track.branch ? (
               <Badge variant="outline" size="sm">
                 <GitBranchIcon />
@@ -207,24 +242,35 @@ function TrackCard({
                 <T>Branch collision</T>
               </Badge>
             ) : null}
-            {track.createdByName ? (
-              <span className="ml-auto truncate text-xs text-muted-foreground">
-                {track.createdByName}
-              </span>
+            {ownerLabel ? (
+              <span className="ml-auto truncate text-xs text-muted-foreground">{ownerLabel}</span>
             ) : null}
           </div>
         </button>
 
         <div className="flex shrink-0 items-center gap-1">
           <WorkstreamPeerAvatarStack peers={viewers} size="xs" maxVisible={3} />
-          <Button
-            size="icon-micro"
-            variant="ghost-muted"
-            aria-label={gt`Unlink track from workstream`}
-            onClick={() => onUnlinkTrack(track)}
-          >
-            <UnlinkIcon />
-          </Button>
+          {isReadOnlyTrack ? (
+            <Button
+              size="icon-micro"
+              variant="ghost-muted"
+              disabled={forkingThreadId !== null}
+              aria-label={gt`Fork thread into this workstream`}
+              onClick={() => onForkTrack(track)}
+            >
+              {isForking ? <Spinner size="xs" /> : <GitForkIcon />}
+            </Button>
+          ) : null}
+          {canUnlink ? (
+            <Button
+              size="icon-micro"
+              variant="ghost-muted"
+              aria-label={gt`Unlink thread from workstream`}
+              onClick={() => onUnlinkTrack(track)}
+            >
+              <UnlinkIcon />
+            </Button>
+          ) : null}
         </div>
       </div>
     </div>
@@ -344,7 +390,7 @@ function BriefEditorPane({ workstream }: { readonly workstream: WorkstreamRecord
 
       <div className="flex items-center justify-between">
         <span className="text-xs text-muted-foreground">
-          {isDirty ? <T>Unsaved changes</T> : <T>Synced with team and agent fleet</T>}
+          {isDirty ? <T>Unsaved changes</T> : <T>Synced with your team</T>}
         </span>
         <Button size="sm" onClick={() => void handleSave()} disabled={saving || !isDirty}>
           {saving ? <Spinner size="xs" /> : null}
@@ -471,7 +517,7 @@ function TasksPane({
 
       {tasks.length === 0 ? (
         <div className="rounded-lg border border-dashed border-border p-6 text-center text-xs text-muted-foreground">
-          <T>No tasks yet. Add tasks above or run the Orchestrator to generate a plan.</T>
+          <T>No tasks yet. Add tasks above or start a coordinator to break down the plan.</T>
         </div>
       ) : (
         <div className="space-y-2">
@@ -561,7 +607,7 @@ function TasksPane({
                         onClick={() => onOpenTrack(task.threadId!)}
                       >
                         <ArrowUpRightIcon />
-                        <T>Open Track</T>
+                        <T>Open Thread</T>
                       </Button>
                     ) : (
                       <Button
@@ -571,7 +617,7 @@ function TasksPane({
                         onClick={() => onLaunchTaskTrack(task)}
                       >
                         {launchingTaskId === task.id ? <Spinner size="xs" /> : <PlayIcon />}
-                        <T>Launch Track</T>
+                        <T>Claim &amp; start</T>
                       </Button>
                     )}
                   </div>
@@ -939,6 +985,8 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
   const projects = useProjects();
   const primaryEnvironmentId = usePrimaryEnvironmentId();
   const connectedEnvironmentIds = useConnectedEnvironmentIds();
+  const dockyardContext = useDockyardContext();
+  const threadAccessById = useThreadAccessMap();
 
   const { detail, loading, error, reload } = useWorkstreamDetail(workstreamId);
   const viewers = useWorkstreamViewers(workstreamId);
@@ -950,11 +998,13 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
   const [trackBranch, setTrackBranch] = useState("");
   const [trackPrompt, setTrackPrompt] = useState("");
   const [creatingTrack, setCreatingTrack] = useState(false);
-  const [launchingOrchestrator, setLaunchingOrchestrator] = useState(false);
+  const [launchingCoordinator, setLaunchingCoordinator] = useState(false);
   const [launchingTaskId, setLaunchingTaskId] = useState<string | null>(null);
+  const [forkingThreadId, setForkingThreadId] = useState<string | null>(null);
   const presenceSourceId = useId();
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
   const [deletingWorkstream, setDeletingWorkstream] = useState(false);
+  const canWriteThreads = dockyardContext?.activeOrg.permissions.includes("threads:write") ?? false;
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- reports active workstream presence on a reference-counted stack while mounted
   useEffect(() => {
@@ -1018,7 +1068,7 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
     if (!result.ok) {
       toastManager.add({
         type: "error",
-        title: gt`Could not launch agent track`,
+        title: gt`Could not start thread`,
         description: result.error,
       });
       return;
@@ -1031,35 +1081,35 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
     setTrackRole("worker");
     toastManager.add({
       type: "success",
-      title: gt`Launched agent track`,
+      title: gt`Started your thread in this workstream`,
     });
     if (openAfter) {
       openThread(result.data.threadId);
     }
   };
 
-  const handleRunOrchestrator = async () => {
-    if (!workstream || launchingOrchestrator) return;
-    setLaunchingOrchestrator(true);
-    const orchestratorPrompt = [
-      `You are the Orchestrator for workstream "${workstream.title}".`,
+  const handleStartCoordinator = async () => {
+    if (!workstream || launchingCoordinator) return;
+    setLaunchingCoordinator(true);
+    const coordinatorPrompt = [
+      `You are helping coordinate workstream "${workstream.title}".`,
       workstream.goal ? `Goal: ${workstream.goal}` : "",
-      "Use the native workstream_* tools to review the Brief, refine Plan tasks and Validation Contract checks, and spawn parallel worker tracks for independent tasks.",
+      "Use the native workstream_* tools to review the shared Brief, refine Plan tasks and Validation checks, and help the team break down work.",
     ]
       .filter(Boolean)
       .join("\n\n");
     const result = await createWorkstreamTrack(workstream.id, {
-      title: gt`${{ title: workstream.title }} · Orchestrator`,
+      title: gt`${{ title: workstream.title }} · Coordinator`,
       role: "orchestrator",
       projectId: workstream.projectId,
       branch: workstream.defaultBranch,
-      prompt: orchestratorPrompt,
+      prompt: coordinatorPrompt,
     });
-    setLaunchingOrchestrator(false);
+    setLaunchingCoordinator(false);
     if (!result.ok) {
       toastManager.add({
         type: "error",
-        title: gt`Could not start orchestrator`,
+        title: gt`Could not start coordinator`,
         description: result.error,
       });
       return;
@@ -1067,7 +1117,27 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
     applyWorkstreamTracksUpdated(workstream.id, result.data.tracks, result.data.workstream);
     toastManager.add({
       type: "success",
-      title: gt`Orchestrator track started`,
+      title: gt`Coordinator thread started`,
+    });
+    openThread(result.data.threadId);
+  };
+
+  const handleForkTrack = async (track: WorkstreamTrackSummary) => {
+    if (forkingThreadId !== null) return;
+    setForkingThreadId(track.threadId);
+    const result = await forkDockyardThread(track.threadId, { preserveWorkstream: true });
+    setForkingThreadId(null);
+    if (!result.ok) {
+      toastManager.add({
+        type: "error",
+        title: gt`Could not fork thread`,
+        description: result.error,
+      });
+      return;
+    }
+    toastManager.add({
+      type: "success",
+      title: gt`Forked thread into this workstream`,
     });
     openThread(result.data.threadId);
   };
@@ -1095,7 +1165,7 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
     if (!result.ok) {
       toastManager.add({
         type: "error",
-        title: gt`Could not launch track for task`,
+        title: gt`Could not start thread for task`,
         description: result.error,
       });
       return;
@@ -1114,7 +1184,7 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
     if (!result.ok) {
       toastManager.add({
         type: "error",
-        title: gt`Could not unlink track`,
+        title: gt`Could not unlink thread`,
         description: result.error,
       });
       return;
@@ -1145,7 +1215,11 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
   const tasks = items.filter((item) => item.kind === "task");
   const checks = items.filter((item) => item.kind === "check");
   const notes = items.filter((item) => item.kind === "note");
-  const needsHumanCount = tracks.filter((track) => track.needsHuman).length;
+  const needsHumanCount = tracks.filter((track) => {
+    if (!track.needsHuman) return false;
+    const role = threadAccessById[track.threadId]?.myRole ?? track.myRole;
+    return role === undefined || role === "owner" || role === "collaborate";
+  }).length;
   const doneTaskCount = tasks.filter((task) => task.status === "done").length;
   const passingCheckCount = checks.filter((check) => check.status === "passing").length;
 
@@ -1229,6 +1303,14 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
             <Button
               size="xs"
               variant="outline"
+              disabled={!workstream || launchingCoordinator}
+              onClick={() => void handleStartCoordinator()}
+            >
+              {launchingCoordinator ? <Spinner size="xs" /> : <BotIcon />}
+              <T>Start coordinator</T>
+            </Button>
+            <Button
+              size="xs"
               disabled={!workstream}
               onClick={() => {
                 setTrackBranch(workstream?.defaultBranch ?? "");
@@ -1236,15 +1318,7 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
               }}
             >
               <PlusIcon />
-              <T>New Track</T>
-            </Button>
-            <Button
-              size="xs"
-              disabled={!workstream || launchingOrchestrator}
-              onClick={() => void handleRunOrchestrator()}
-            >
-              {launchingOrchestrator ? <Spinner size="xs" /> : <BotIcon />}
-              <T>Run Orchestrator</T>
+              <T>Start my thread</T>
             </Button>
             {workstream ? (
               <Button
@@ -1274,15 +1348,15 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
           </div>
         ) : workstream ? (
           <div className="grid min-h-0 flex-1 grid-cols-1 divide-y divide-border overflow-hidden lg:grid-cols-12 lg:divide-x lg:divide-y-0">
-            {/* Left Pane — Parallel Agent Fleet */}
+            {/* Left Pane — Team Threads */}
             <section
-              aria-label={gt`Parallel Agent Fleet`}
+              aria-label={gt`Team Threads`}
               className="flex min-h-0 flex-col overflow-hidden lg:col-span-5"
             >
               <div className="flex items-center justify-between border-b border-border px-4 py-2.5">
                 <div className="flex items-center gap-2">
                   <span className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-                    <T>Parallel Agent Fleet</T>
+                    <T>Team Threads</T>
                   </span>
                   <Badge variant="secondary" size="sm">
                     {tracks.length}
@@ -1301,37 +1375,37 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
               <div className="min-h-0 flex-1 space-y-2 overflow-y-auto p-4">
                 {tracks.length === 0 ? (
                   <div className="flex flex-col items-center justify-center gap-3 rounded-lg border border-dashed border-border p-8 text-center">
-                    <BotIcon className="size-6 text-muted-foreground" />
+                    <UsersIcon className="size-6 text-muted-foreground" />
                     <div className="space-y-1">
                       <p className="text-sm font-medium text-foreground">
-                        <T>No agent tracks running yet</T>
+                        <T>No team threads yet</T>
                       </p>
                       <p className="text-xs text-muted-foreground">
                         <T>
-                          Start an individual worker track or launch the Orchestrator to fan out
-                          tasks in parallel.
+                          Start your own thread in this workstream, or attach an existing thread
+                          from its header. Teammates see your thread read-only by default.
                         </T>
                       </p>
                     </div>
                     <div className="flex flex-wrap items-center justify-center gap-2">
                       <Button
                         size="xs"
-                        variant="outline"
                         onClick={() => {
                           setTrackBranch(workstream.defaultBranch ?? "");
                           setNewTrackOpen(true);
                         }}
                       >
                         <PlusIcon />
-                        <T>Launch first agent track</T>
+                        <T>Start my thread</T>
                       </Button>
                       <Button
                         size="xs"
-                        disabled={launchingOrchestrator}
-                        onClick={() => void handleRunOrchestrator()}
+                        variant="outline"
+                        disabled={launchingCoordinator}
+                        onClick={() => void handleStartCoordinator()}
                       >
-                        {launchingOrchestrator ? <Spinner size="xs" /> : <BotIcon />}
-                        <T>Run Orchestrator</T>
+                        {launchingCoordinator ? <Spinner size="xs" /> : <BotIcon />}
+                        <T>Start coordinator</T>
                       </Button>
                     </div>
                   </div>
@@ -1340,7 +1414,10 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
                     <TrackCard
                       key={track.threadId}
                       track={track}
+                      canWriteThreads={canWriteThreads}
+                      forkingThreadId={forkingThreadId}
                       onOpenTrack={openThread}
+                      onForkTrack={(target) => void handleForkTrack(target)}
                       onUnlinkTrack={(target) => void handleUnlinkTrack(target)}
                     />
                   ))
@@ -1451,10 +1528,13 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
         <DialogPopup className="max-w-lg">
           <DialogHeader>
             <DialogTitle>
-              <T>Launch Agent Track</T>
+              <T>Start my thread</T>
             </DialogTitle>
             <DialogDescription>
-              <T>Spawn a new thread linked to this workstream.</T>
+              <T>
+                Start a thread owned by you in this workstream. Teammates see it read-only by
+                default.
+              </T>
             </DialogDescription>
           </DialogHeader>
 
@@ -1465,7 +1545,7 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
                   htmlFor="new-track-title"
                   className="block text-xs font-medium text-muted-foreground"
                 >
-                  <T>Track Title</T>
+                  <T>Thread Title</T>
                 </label>
                 <Input
                   id="new-track-title"
@@ -1480,7 +1560,7 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <div className="space-y-1.5">
                   <div className="text-xs font-medium text-muted-foreground">
-                    <T>Role</T>
+                    <T>Focus</T>
                   </div>
                   <Select
                     value={trackRole}
@@ -1532,7 +1612,7 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
                   rows={4}
                   value={trackPrompt}
                   onChange={(event) => setTrackPrompt(event.target.value)}
-                  placeholder={gt`Instructions for this agent track…`}
+                  placeholder={gt`Instructions for your thread…`}
                 />
               </div>
             </div>
@@ -1546,11 +1626,11 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
               onClick={() => void handleCreateTrack(false)}
             >
               {creatingTrack ? <Spinner size="xs" /> : null}
-              <T>Launch in Fleet</T>
+              <T>Start in workstream</T>
             </Button>
             <Button size="sm" disabled={creatingTrack} onClick={() => void handleCreateTrack(true)}>
               {creatingTrack ? <Spinner size="xs" /> : null}
-              <T>Launch &amp; Open</T>
+              <T>Start &amp; Open</T>
             </Button>
           </DialogFooter>
         </DialogPopup>

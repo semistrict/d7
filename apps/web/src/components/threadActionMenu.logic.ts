@@ -103,6 +103,8 @@ export function buildDraftActionMenuItems(
 
 export interface ThreadActionMenuState {
   readonly canOperate: boolean;
+  /** False for non-owner Dockyard threads; disables owner-only lifecycle/triage/share mutations. */
+  readonly isOwner?: boolean;
   /** Settle, snooze and their undo stay available until the host denies the operate scope. */
   readonly canTriage?: boolean;
   readonly canFind?: boolean;
@@ -372,6 +374,10 @@ export function buildSidebarThreadMenuItems(
   state: SidebarThreadMenuState,
   resolve: MessageResolver = m,
 ): ReadonlyArray<ContextMenuItem<ThreadActionMenuId>> {
+  const isOwner = state.isOwner !== false;
+  const effectiveCanShareWithGuest = isOwner && state.canShareWithGuest === true;
+  const effectiveCanOperate = isOwner && state.canOperate;
+  const effectiveCanTriage = isOwner && state.canTriage === true;
   const status: ReadonlyArray<ContextMenuItem<ThreadActionMenuId>> = [
     ...(state.supports.pinning
       ? [
@@ -457,7 +463,7 @@ export function buildSidebarThreadMenuItems(
           },
         ]
       : []),
-    ...(state.canShareWithGuest
+    ...(effectiveCanShareWithGuest
       ? [{ id: "share-guest" as const, label: resolve(msg("Share with guest…")) }]
       : []),
   ];
@@ -528,13 +534,17 @@ export function buildSidebarThreadMenuItems(
     ],
   ]);
   const items = withShortcutDetails(groupedItems, state.shortcutLabel);
-  return state.canOperate ? items : lockForReadOnly(items, state.canTriage === true);
+  return effectiveCanOperate ? items : lockForReadOnly(items, effectiveCanTriage);
 }
 
 export function buildThreadActionMenuItems(
   state: ThreadActionMenuState,
   resolve: MessageResolver = m,
 ): ReadonlyArray<ContextMenuItem<ThreadActionMenuId>> {
+  const isOwner = state.isOwner !== false;
+  const effectiveCanShareWithGuest = isOwner && state.canShareWithGuest === true;
+  const effectiveCanOperate = isOwner && state.canOperate;
+  const effectiveCanTriage = isOwner && state.canTriage === true;
   const menuItems: ReadonlyArray<ContextMenuItem<ThreadActionMenuId>> = [
     // The way back leads a popped-out thread's menu.
     ...(state.canPopout && state.isPoppedOut
@@ -623,7 +633,7 @@ export function buildThreadActionMenuItems(
     ...(state.hasCompletedRun && !state.isRunning
       ? [{ id: "mark-unread" as const, label: resolve(msg("Mark unread")), icon: "mail-open" }]
       : []),
-    ...(state.canShareWithGuest
+    ...(effectiveCanShareWithGuest
       ? [{ id: "share-guest" as const, label: resolve(msg("Share with guest")), icon: "user-plus" }]
       : []),
     ...(state.canMoveWorkspace
@@ -701,5 +711,5 @@ export function buildThreadActionMenuItems(
     },
   ];
   const items = withShortcutDetails(menuItems, state.shortcutLabel);
-  return state.canOperate ? items : lockForReadOnly(items, state.canTriage === true);
+  return effectiveCanOperate ? items : lockForReadOnly(items, effectiveCanTriage);
 }

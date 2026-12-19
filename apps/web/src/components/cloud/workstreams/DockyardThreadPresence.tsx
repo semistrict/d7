@@ -19,6 +19,7 @@ import {
   popActivePresence,
   pushActivePresence,
   useBranchCollisions,
+  useThreadRole,
   useThreadTypists,
   useThreadViewers,
   useWorkstreamForThread,
@@ -68,9 +69,15 @@ function DockyardThreadHeaderWorkstreamExtrasInner({
   }, [background, hidden, presenceSourceId, threadId, workstreamId]);
 
   const dockyardContext = useDockyardContext();
+  const threadRole = useThreadRole(threadId);
   const canWriteThreads = dockyardContext?.activeOrg.permissions.includes("threads:write") ?? false;
   const linkableWorkstreams = workstreams.filter((entry) => entry.status !== "archived");
-  const canLinkWorkstream = canWriteThreads && !workstream && linkableWorkstreams.length > 0;
+  const canLinkWorkstream =
+    canWriteThreads &&
+    threadRole !== "view" &&
+    threadRole !== "none" &&
+    !workstream &&
+    linkableWorkstreams.length > 0;
   const firstCollision = collisions[0] ?? null;
 
   const handleLinkWorkstream = async (target: WorkstreamSummary) => {
