@@ -15,6 +15,23 @@ function json(data: unknown, status = 200): Response {
   });
 }
 
+function workstreamBrokerErrorStatus(message: string): number {
+  if (/not found|not attached to a workstream/i.test(message)) return 404;
+  if (/limit \(\d+\) reached/i.test(message)) return 409;
+  if (/permission|forbidden|revoked|no longer has active/i.test(message)) return 403;
+  return 400;
+}
+
+function workstreamBrokerResponse<T extends object>(
+  result: T | { readonly error: string },
+  successStatus = 200,
+): Response {
+  if ("error" in result && typeof result.error === "string") {
+    return json({ error: result.error }, workstreamBrokerErrorStatus(result.error));
+  }
+  return json(result, successStatus);
+}
+
 function parseGitCredentialInput(raw: string): Record<string, string> {
   const attrs: Record<string, string> = {};
   for (const line of raw.split("\n")) {
@@ -682,6 +699,83 @@ export async function handleSandboxBrokerRoutes(
         ...(body.workspaceStrategy ? { workspaceStrategy: body.workspaceStrategy } : {}),
       });
       return json(launched, 200);
+    }
+
+    if (url.pathname === "/_sandbox-broker/orchestrator/workstream" && method === "GET") {
+      const result = await hub.agentWorkstreamGet(claims.threadId);
+      return workstreamBrokerResponse(result, 200);
+    }
+
+    if (url.pathname === "/_sandbox-broker/orchestrator/workstream/task" && method === "POST") {
+      const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
+      if (!body || typeof body !== "object" || Array.isArray(body)) {
+        return json({ error: "Invalid JSON body" }, 400);
+      }
+      const id = typeof body.id === "string" ? body.id : body.id === null ? null : undefined;
+      const result = await hub.agentWorkstreamUpsertTask(claims.threadId, {
+        ...(id !== undefined ? { id } : {}),
+        ...(typeof body.title === "string" || body.title === null ? { title: body.title } : {}),
+        ...(typeof body.body === "string" || body.body === null ? { body: body.body } : {}),
+        ...(typeof body.status === "string" || body.status === null ? { status: body.status } : {}),
+        ...(typeof body.evidence === "string" || body.evidence === null
+          ? { evidence: body.evidence }
+          : {}),
+        ...(typeof body.linkCurrentThread === "boolean"
+          ? { linkCurrentThread: body.linkCurrentThread }
+          : {}),
+      });
+      return workstreamBrokerResponse(result, id?.trim() ? 200 : 201);
+    }
+
+    if (url.pathname === "/_sandbox-broker/orchestrator/workstream/check" && method === "POST") {
+      const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
+      if (!body || typeof body !== "object" || Array.isArray(body)) {
+        return json({ error: "Invalid JSON body" }, 400);
+      }
+      const id = typeof body.id === "string" ? body.id : body.id === null ? null : undefined;
+      const result = await hub.agentWorkstreamUpsertCheck(claims.threadId, {
+        ...(id !== undefined ? { id } : {}),
+        ...(typeof body.title === "string" || body.title === null ? { title: body.title } : {}),
+        ...(typeof body.body === "string" || body.body === null ? { body: body.body } : {}),
+        ...(typeof body.status === "string" || body.status === null ? { status: body.status } : {}),
+        ...(typeof body.evidence === "string" || body.evidence === null
+          ? { evidence: body.evidence }
+          : {}),
+      });
+      return workstreamBrokerResponse(result, id?.trim() ? 200 : 201);
+    }
+
+    if (url.pathname === "/_sandbox-broker/orchestrator/workstream/note" && method === "POST") {
+      const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
+      if (!body || typeof body !== "object" || Array.isArray(body)) {
+        return json({ error: "Invalid JSON body" }, 400);
+      }
+      const result = await hub.agentWorkstreamAddNote(claims.threadId, {
+        title: typeof body.title === "string" ? body.title : "",
+        ...(typeof body.body === "string" || body.body === null ? { body: body.body } : {}),
+        ...(typeof body.evidence === "string" || body.evidence === null
+          ? { evidence: body.evidence }
+          : {}),
+      });
+      return workstreamBrokerResponse(result, 201);
+    }
+
+    if (
+      url.pathname === "/_sandbox-broker/orchestrator/workstream/spawn-track" &&
+      method === "POST"
+    ) {
+      const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
+      if (!body || typeof body !== "object" || Array.isArray(body)) {
+        return json({ error: "Invalid JSON body" }, 400);
+      }
+      const result = await hub.agentWorkstreamSpawnTrack(claims.threadId, {
+        title: typeof body.title === "string" ? body.title : "",
+        prompt: typeof body.prompt === "string" ? body.prompt : "",
+        ...(typeof body.branch === "string" || body.branch === null ? { branch: body.branch } : {}),
+        ...(typeof body.taskId === "string" || body.taskId === null ? { taskId: body.taskId } : {}),
+        brokerOrigin,
+      });
+      return workstreamBrokerResponse(result, 201);
     }
 
     if (url.pathname === "/_sandbox-broker/orchestrator/create-project" && method === "POST") {
