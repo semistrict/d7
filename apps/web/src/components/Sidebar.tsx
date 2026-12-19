@@ -301,12 +301,6 @@ import {
   SidebarSectionHeader,
   SidebarSectionPlaceholder,
 } from "./sidebar/SidebarListMarkers";
-import type { DockyardSharedThreadEntry } from "~/lib/dockyardApi";
-import { useDockyardContext } from "./cloud/DockyardOrgSwitcher";
-import {
-  refreshDockyardSharedThreads,
-  useDockyardSharedThreadsMap,
-} from "./cloud/dockyardSharingStore";
 
 declare module "@tanstack/react-router" {
   interface HistoryState {
@@ -409,7 +403,6 @@ const REVEAL_ROW_CLASS_NAME =
 const SETTLED_SHELF_EXPANDED_KEY = "t3code:sidebar:settled-expanded";
 const SNOOZED_SHELF_EXPANDED_KEY = "t3code:sidebar:snoozed-expanded";
 const WORKING_SHELF_EXPANDED_KEY = "t3code:sidebar:working-expanded";
-const TEAM_SHELF_EXPANDED_KEY = "t3code:sidebar:team-expanded";
 
 const inboxReturns = createInboxReturnTracker();
 
@@ -489,8 +482,6 @@ function useSidebarThreads(input: {
   readonly folderGroups: readonly SidebarProjectSnapshot[] | null;
   // Keeps folders with no active threads, so a project the user filtered to or pinned can start one.
   readonly keepEmptyFolders: (group: SidebarProjectSnapshot) => boolean;
-  readonly dockyardSharedThreads: ReadonlyMap<string, DockyardSharedThreadEntry>;
-  readonly dockyardCurrentUserId: string | null;
 }) {
   const {
     projectScopeKey,
@@ -504,8 +495,6 @@ function useSidebarThreads(input: {
     departingThreadKey,
     folderGroups,
     keepEmptyFolders: keepEmpty,
-    dockyardSharedThreads,
-    dockyardCurrentUserId,
   } = input;
   const shelfRouteThreadKey = routeRowThreadKey === departingThreadKey ? null : routeRowThreadKey;
   // Folders already separate the work, so boring mode has no Working shelf.
@@ -533,11 +522,6 @@ function useSidebarThreads(input: {
     false,
     Schema.Boolean,
   );
-  const [teamShelfExpanded, setTeamShelfExpanded] = useLocalStorage(
-    TEAM_SHELF_EXPANDED_KEY,
-    true,
-    Schema.Boolean,
-  );
   // Shared with the old per-project sidebar, so folders keep their open state.
   const projectExpandedById = useUiStateStore((store) => store.projectExpandedById);
   const setProjectExpanded = useUiStateStore((store) => store.setProjectExpanded);
@@ -554,40 +538,8 @@ function useSidebarThreads(input: {
       ? settledTail.count
       : THREAD_LIST_SETTLED_INITIAL_COUNT;
 
-  const isTeamSharedThread = (thread: EnvironmentThreadShell): boolean => {
-    if (dockyardCurrentUserId === null) return false;
-    const shared = dockyardSharedThreads.get(thread.id);
-    return shared !== undefined && shared.ownerUserId !== dockyardCurrentUserId;
-  };
-  const ownThreads =
-    dockyardCurrentUserId === null || dockyardSharedThreads.size === 0
-      ? threads
-      : threads.filter((thread) => !isTeamSharedThread(thread));
-  const teamThreads =
-    dockyardCurrentUserId === null || dockyardSharedThreads.size === 0
-      ? EMPTY_THREADS
-      : threads
-          .filter(
-            (thread) =>
-              isTeamSharedThread(thread) &&
-              thread.archivedAt === null &&
-              !delegatedUnderParent.has(threadShellKey(thread)) &&
-              (scopedProjectKeys === null ||
-                scopedProjectKeys.has(`${thread.environmentId}:${thread.projectId}`)),
-          )
-          .toSorted((left, right) => {
-            const rightUpdated =
-              dockyardSharedThreads.get(right.id)?.updatedAt ?? Date.parse(right.updatedAt);
-            const leftUpdated =
-              dockyardSharedThreads.get(left.id)?.updatedAt ?? Date.parse(left.updatedAt);
-            return rightUpdated - leftUpdated;
-          });
-  const visibleTeamThreads = teamShelfExpanded
-    ? teamThreads
-    : routeThreadOnly(teamThreads, routeRowThreadKey);
-
   const partition = partitionSidebarThreads({
-    threads: ownThreads,
+    threads,
     scopedProjectKeys,
     delegatedUnderParent,
     serverConfigs,
@@ -669,7 +621,6 @@ function useSidebarThreads(input: {
     ...(projectFolders === null
       ? activeThreads
       : projectFolders.flatMap((folder) => folder.threads)),
-    ...visibleTeamThreads,
     ...visibleWorkingThreads,
     ...visibleSnoozedThreads,
     ...renderedSettledThreads,
@@ -679,7 +630,6 @@ function useSidebarThreads(input: {
     [pinnedThreads, "pinned"],
     [persistentThreads, "persistent"],
     [activeThreads, "active"],
-    [teamThreads, "team"],
     [workingThreads, "working"],
     [snoozedThreads, "snoozed"],
     [settledThreads, "settled"],
@@ -689,15 +639,10 @@ function useSidebarThreads(input: {
   return {
     ...partition,
     threads,
-    teamThreads,
-    visibleTeamThreads,
-    teamShelfExpanded,
-    toggleTeamShelf: () => setTeamShelfExpanded((value) => !value),
     searchableThreads: [
       ...pinnedThreads,
       ...persistentThreads,
       ...activeThreads,
-      ...teamThreads,
       ...workingThreads,
       ...snoozedThreads,
       ...settledThreads,
@@ -1257,51 +1202,6 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   });
   const isSearchingThreads = threadSearchQuery.trim().length > 0;
   const threads = useQuietThreadShells(isSearchingThreads);
-  const dockyardContext = useDockyardContext();
-  const dockyardSharedThreads = useDockyardSharedThreadsMap();
-  const dockyardCurrentUserId = dockyardContext?.user.userId ?? null;
-  const dockyardThreadIdsKey = dockyardContext
-    ? `${threads.length}:${threads.map((thread) => thread.id).join(",")}`
-    : null;
-  const dockyardSharedThreadTimestampsKey = dockyardContext
-    ? threads
-        .filter((thread) => dockyardSharedThreads.has(thread.id))
-        .map((thread) => `${thread.id}@${thread.updatedAt}`)
-        .join(",")
-    : null;
-  const lastDockyardSharedUpdatedRef = useRef<Map<string, string>>(new Map());
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- refreshes Dockyard shared thread metadata whenever the thread list membership or length changes (including clearing to 0 threads)
-  useEffect(() => {
-    if (dockyardThreadIdsKey === null) return;
-    void refreshDockyardSharedThreads();
-  }, [dockyardThreadIdsKey]);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- refreshes Dockyard shared thread metadata when a shared thread shell updates in cloud mode
-  useEffect(() => {
-    if (dockyardSharedThreadTimestampsKey === null) {
-      lastDockyardSharedUpdatedRef.current.clear();
-      return;
-    }
-    const prev = lastDockyardSharedUpdatedRef.current;
-    const next = new Map<string, string>();
-    let changed = false;
-    if (dockyardSharedThreadTimestampsKey.length > 0) {
-      for (const entry of dockyardSharedThreadTimestampsKey.split(",")) {
-        const sep = entry.indexOf("@");
-        if (sep <= 0) continue;
-        const id = entry.slice(0, sep);
-        const updatedAt = entry.slice(sep + 1);
-        next.set(id, updatedAt);
-        const prevUpdatedAt = prev.get(id);
-        if (prevUpdatedAt !== undefined && prevUpdatedAt !== updatedAt) {
-          changed = true;
-        }
-      }
-    }
-    lastDockyardSharedUpdatedRef.current = next;
-    if (changed) {
-      void refreshDockyardSharedThreads({ force: true });
-    }
-  }, [dockyardSharedThreadTimestampsKey]);
   const promotingDraftThreadKeys = usePromotingDraftThreadKeys();
   const listedThreads =
     promotingDraftThreadKeys.length === 0
@@ -1481,10 +1381,6 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     persistentThreads,
     draggableThreadKeys,
     activeThreads,
-    teamThreads,
-    visibleTeamThreads,
-    teamShelfExpanded,
-    toggleTeamShelf,
     workingThreads,
     snoozedThreads,
     settledThreads,
@@ -1534,8 +1430,6 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       : null,
     keepEmptyFolders: (group) =>
       scopedProjectGroups.length > 0 || (group.pinned && !group.archived),
-    dockyardSharedThreads,
-    dockyardCurrentUserId,
   });
 
   const setThreadGroups = useSetThreadGroups();
@@ -2403,7 +2297,6 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     pinnedThreads.length +
       persistentThreads.length +
       activeThreads.length +
-      teamThreads.length +
       workingThreads.length +
       snoozedThreads.length ===
       0 &&
@@ -2458,7 +2351,6 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       pinnedThreads.length +
         persistentThreads.length +
         activeThreads.length +
-        teamThreads.length +
         workingThreads.length +
         snoozedThreads.length +
         settledCount ===
@@ -2475,10 +2367,6 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     const activeRows = rowsOf(activeThreads, "active");
     items.push({ kind: "marker", marker: "active-placeholder" });
     items.push(...activeRows);
-    if (teamThreads.length > 0) {
-      items.push({ kind: "marker", marker: "team-header" });
-      items.push(...rowsOf(visibleTeamThreads, "team"));
-    }
     if (workingThreads.length > 0) {
       items.push({ kind: "marker", marker: "working-header" });
       items.push(...rowsOf(visibleWorkingThreads, "working"));
@@ -2541,7 +2429,6 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   // Cache on both fields so layout-key changes trigger the effect even when animate is unchanged.
   const listMotionPass = { layoutKey: listMotionLayoutKey, animate: listMotionAnimate };
   const shelfLayoutKey = [
-    teamShelfExpanded,
     workingShelfExpanded,
     snoozedShelfExpanded,
     settledShelfExpanded,
@@ -2993,42 +2880,32 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         selectedThreads[0]!.environmentId,
       );
       const groups = joinableGroups(selectedThreads);
-      const canMutateSelection = (
-        targets: ReadonlyArray<Pick<SidebarThreadSummary, "id" | "environmentId">>,
-        triage = false,
-      ): boolean =>
-        canOperateThreads(targets, triage) &&
-        (dockyardCurrentUserId === null ||
-          targets.every((candidate) => {
-            const shared = dockyardSharedThreads.get(candidate.id);
-            return shared === undefined || shared.ownerUserId === dockyardCurrentUserId;
-          }));
       const clicked = await settlePromise(() =>
         api.contextMenu.show(
           // Same groups as the single-thread menu: status, edit and organize, remove.
           joinMenuGroups([
             [
               ...(unpinMenuItem
-                ? [{ ...unpinMenuItem, disabled: !canMutateSelection(pinnedSelectedThreads) }]
+                ? [{ ...unpinMenuItem, disabled: !canOperateThreads(pinnedSelectedThreads) }]
                 : []),
               ...(canSnoozeSelection
                 ? [
                     {
                       id: "snooze",
                       label: gt`Snooze (${{ count }})`,
-                      disabled: !canMutateSelection(selectedThreads, true),
+                      disabled: !canOperateThreads(selectedThreads, true),
                       children: [
                         ...snoozePresets.map((preset) => ({
                           id: `snooze:${preset.id}`,
                           label: preset.label,
                           detail: preset.whenLabel,
-                          disabled: !canMutateSelection(selectedThreads, true),
+                          disabled: !canOperateThreads(selectedThreads, true),
                         })),
                         {
                           id: "snooze:custom",
                           label: gt`Custom…`,
                           separatorBefore: snoozePresets.length > 0,
-                          disabled: !canMutateSelection(selectedThreads, true),
+                          disabled: !canOperateThreads(selectedThreads, true),
                         },
                       ],
                     },
@@ -3037,8 +2914,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
               {
                 id: "settle",
                 label: gt`Settle (${{ count: settlingThreads.length }})`,
-                disabled:
-                  settlingThreads.length === 0 || !canMutateSelection(settlingThreads, true),
+                disabled: settlingThreads.length === 0 || !canOperateThreads(settlingThreads, true),
               },
               ...(markUnreadThreads.length > 0
                 ? [
@@ -3056,7 +2932,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                       ...titleRegenerationMenuItem,
                       disabled:
                         titleRegenerationMenuItem.disabled ||
-                        !canMutateSelection(regeneratableTitleThreads),
+                        !canOperateThreads(regeneratableTitleThreads),
                     },
                   ]
                 : []),
@@ -3064,7 +2940,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                 ? buildGroupMenuItems({
                     grouped: selectedThreads.some((thread) => thread.group),
                     groups,
-                    disabled: !canMutateSelection(selectedThreads),
+                    disabled: !canOperateThreads(selectedThreads),
                   })
                 : []),
             ],
@@ -3073,7 +2949,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                 id: "delete",
                 label: gt`Delete (${{ count }})`,
                 destructive: true,
-                disabled: !canMutateSelection(selectedThreads),
+                disabled: !canOperateThreads(selectedThreads),
               },
             ],
           ]),
@@ -3098,8 +2974,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       if (clicked.value === "settle" && actionTargets.length === 0) return;
       if (
         clicked.value !== "mark-unread" &&
-        (!canMutateSelection(actionTargets, isThreadTriageAction(clicked.value)) ||
-          !checkThreadOperations(actionTargets, isThreadTriageAction(clicked.value)))
+        !checkThreadOperations(actionTargets, isThreadTriageAction(clicked.value))
       )
         return;
       // Read again: a group can be renamed or removed while the menu is open.
@@ -3319,11 +3194,6 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         );
         // The menu item the user reads decides the action, also when the pop-out closes meanwhile.
         const wasPoppedOut = isThreadPoppedOut(threadRef);
-        const sharedEntry = dockyardSharedThreads.get(thread.id);
-        const isTeamSharedThread =
-          dockyardCurrentUserId !== null &&
-          sharedEntry !== undefined &&
-          sharedEntry.ownerUserId !== dockyardCurrentUserId;
         const clicked = await settlePromise(() =>
           api.contextMenu.show(
             buildSidebarThreadMenuItems({
@@ -3332,7 +3202,6 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                 AuthOrchestrationOperateScope,
               ),
               canTriage: threadTriagePermitted(threadRef.environmentId),
-              disableOwnerMutations: isTeamSharedThread,
               ...(readEnvironmentThreadGroupsEnabled(thread.environmentId)
                 ? { grouped: !!thread.group }
                 : {}),
@@ -3375,8 +3244,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         if (clicked._tag === "Failure" || clicked.value === null) return;
         if (
           threadActionRequiresOperate(clicked.value) &&
-          (isTeamSharedThread ||
-            !checkThreadOperations([thread], isThreadTriageAction(clicked.value)))
+          !checkThreadOperations([thread], isThreadTriageAction(clicked.value))
         )
           return;
         if (clicked.value?.startsWith("snooze:")) {
@@ -3904,7 +3772,6 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                         section === "active" ||
                         section === "pinned" ||
                         section === "persistent" ||
-                        section === "team" ||
                         section === "working";
                       const outline = outlines.get(threadKey);
                       const rowVariant = outline
@@ -3923,7 +3790,6 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                           contextDrag={isContextDrag}
                           sortableDisabled={
                             section === "persistent" ||
-                            section === "team" ||
                             renamingThreadKey === threadKey ||
                             !draggableThreadKeys.has(threadKey) ||
                             optimisticDrop !== null
@@ -3946,10 +3812,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                           navigationParent={
                             outline?.id ??
                             folderRow ??
-                            (section === "team" ||
-                            section === "working" ||
-                            section === "snoozed" ||
-                            section === "settled"
+                            (section === "working" || section === "snoozed" || section === "settled"
                               ? `shelf:${section}`
                               : undefined)
                           }
@@ -3960,15 +3823,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                                 ? "unsettle"
                                 : "settle"
                           }
-                          settlementSupported={
-                            section !== "team" && serverConfigs.has(thread.environmentId)
-                          }
-                          snoozeSupported={
-                            section !== "team" && serverConfigs.has(thread.environmentId)
-                          }
-                          pinningSupported={
-                            section !== "team" && serverConfigs.has(thread.environmentId)
-                          }
+                          settlementSupported={serverConfigs.has(thread.environmentId)}
+                          snoozeSupported={serverConfigs.has(thread.environmentId)}
+                          pinningSupported={serverConfigs.has(thread.environmentId)}
                           multiplePullRequestsSupported={serverConfigs.has(thread.environmentId)}
                           isPinned={thread.pinnedAt != null}
                           dropVerb={
@@ -4034,8 +3891,6 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                           onUnpin={attemptUnpin}
                           onAcknowledgeWoke={acknowledgeWoke}
                           onFileDropThreads={handleThreadFileDrop}
-                          dockyardSharedEntry={dockyardSharedThreads.get(thread.id)}
-                          dockyardCurrentUserId={dockyardCurrentUserId}
                         />
                       );
                     };
@@ -4240,20 +4095,6 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                                     dragTargetSection !== "active"))
                               }
                               isDropTarget={dragTargetSection === "active"}
-                            />,
-                          );
-                          break;
-                        case "team-header":
-                          items.push(
-                            <SidebarSectionHeader
-                              key="team-shelf-header"
-                              marker="team-header"
-                              label={gt({ context: "sidebar section" })`Team threads`}
-                              count={teamThreads.length}
-                              toggle={{
-                                expanded: teamShelfExpanded,
-                                onToggle: toggleTeamShelf,
-                              }}
                             />,
                           );
                           break;

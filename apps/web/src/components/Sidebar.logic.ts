@@ -207,7 +207,7 @@ export const animateSidebarLayoutChanges: AnimateLayoutChanges = (args) =>
 
 // Snoozed rows cannot accept drops without a wake time. Working rows only drag out as chat context.
 
-export type SidebarSection = ThreadListSection | "persistent" | "team";
+export type SidebarSection = ThreadListSection | "persistent";
 
 export function resolveSidebarThreadSection(input: {
   readonly snoozed: boolean;
@@ -229,7 +229,6 @@ export type SidebarListMarker =
   | "active-placeholder"
   | "settled-placeholder"
   | "pinned-divider"
-  | "team-header"
   | "working-header"
   | "snoozed-header"
   | "settled-header";
@@ -268,7 +267,6 @@ function sectionAtSidebarSlot(items: readonly SidebarListItem[], index: number):
     const item = items[i]!;
     if (item.kind !== "marker") continue;
     if (item.marker === "pinned-divider") section = "active";
-    else if (item.marker === "team-header") section = "team";
     else if (item.marker === "working-header") section = "working";
     else if (item.marker === "snoozed-header") section = "snoozed";
     else if (item.marker === "settled-header") section = "settled";
@@ -319,7 +317,7 @@ export function resolveSidebarDropTarget(
   const active = items[activeIndex];
   const over = items[overIndex];
   if (!active || !over || active.kind === "marker") return null;
-  if (active.section === "persistent" || active.section === "team") return null;
+  if (active.section === "persistent") return null;
   let end = activeIndex + 1;
   if (active.kind === "group") while (inGroup(items[end], active.group)) end += 1;
   const block = items.slice(activeIndex, end);
@@ -345,13 +343,7 @@ export function resolveSidebarDropTarget(
   }
   const moved = [...rest.slice(0, at), ...block, ...rest.slice(at)];
   const section = sectionAtSidebarSlot(moved, at);
-  if (
-    section === "working" ||
-    section === "snoozed" ||
-    section === "persistent" ||
-    section === "team"
-  )
-    return null;
+  if (section === "working" || section === "snoozed" || section === "persistent") return null;
   if (active.kind === "group" && (section !== active.section || section === "settled")) return null;
   const pinnedOrder: string[] = [];
   const activeOrder: string[] = [];
@@ -363,7 +355,6 @@ export function resolveSidebarDropTarget(
     if (item.kind === "marker") {
       if (item.marker === "pinned-divider") currentSection = "active";
       else if (
-        item.marker === "team-header" ||
         item.marker === "working-header" ||
         item.marker === "snoozed-header" ||
         item.marker === "settled-header"
@@ -371,7 +362,7 @@ export function resolveSidebarDropTarget(
         break;
       continue;
     }
-    if (item.section === "persistent" || item.section === "team") continue;
+    if (item.section === "persistent") continue;
     (currentSection === "pinned" ? pinnedRows : activeRows).push(item.key);
     if (item.kind === "thread")
       (currentSection === "pinned" ? pinnedOrder : activeOrder).push(item.key);

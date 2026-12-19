@@ -26,7 +26,6 @@ import {
 } from "lucide-react";
 
 import { useThreadActionMenu } from "../hooks/useThreadActionMenu";
-import { isDockyardNonOwnerRole, useDockyardThreadRole } from "./cloud/dockyardSharingStore";
 import {
   ADDON_ICON_CLASS,
   ITEM_ICON_CLASS,
@@ -71,12 +70,7 @@ export function useCommandPaletteThreadActions(input: {
   readonly threadRef: ScopedThreadRef | null;
   readonly projectCwd: string | null;
 }): Array<CommandPaletteActionItem | CommandPaletteSubmenuItem> {
-  const dockyardThreadRole = useDockyardThreadRole(input.threadRef?.threadId ?? null);
-  const { readMenu } = useThreadActionMenu({
-    ...input,
-    canShareWithGuest: false,
-    disableOwnerMutations: isDockyardNonOwnerRole(dockyardThreadRole),
-  });
+  const { readMenu } = useThreadActionMenu({ ...input, canShareWithGuest: false });
   const menu = readMenu();
   if (!menu) return [];
 

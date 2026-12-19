@@ -512,7 +512,6 @@ export interface ChatComposerProps {
 
   runtimeMode: RuntimeMode;
   defaultRuntimeMode?: RuntimeMode;
-  isForeignCollaborator?: boolean;
 
   lockedProvider: ProviderDriverKind | null;
   providerStatuses: ServerProvider[];
@@ -723,7 +722,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     activePendingIsResponding: incomingPendingIsResponding,
     respondingRequestIds,
     runtimeMode,
-    isForeignCollaborator = false,
     lockedProvider,
     providerStatuses,
     providerCatalogKnown,
@@ -3208,7 +3206,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         onModelPickerOpenChange={setIsComposerModelPickerOpen}
         modelPickerIconClassName={composerProviderState.modelPickerIconClassName}
         getModelDisabledReason={getModelDisabledReason}
-        isForeignCollaborator={isForeignCollaborator}
       />
     </RuntimeModeLimitsTargetContext>
   );
@@ -3604,12 +3601,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       insertLocalFileFallbackPaths: insertLocalFileFallbackPathsStable,
     });
 
-  const foreignAttachmentsUnsupportedMessage = gt`Attachments are not supported on shared threads yet.`;
   const addComposerAttachmentsAndFocus = (files: File[]) => {
-    if (isForeignCollaborator) {
-      if (files.length > 0) setThreadError(activeThreadId, foreignAttachmentsUnsupportedMessage);
-      return;
-    }
     const draftKey = attachmentTargetKeyRef.current;
     // Inserting a chip refocuses the editor after the draft renders. Intake can finish after a
     // switch to another chat; leave that chat's focus alone.
@@ -3753,11 +3745,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       event.stopPropagation();
       setThreadError(
         activeThreadId,
-        isForeignCollaborator
-          ? foreignAttachmentsUnsupportedMessage
-          : resolveMessage(
-              msg("The pasted image has not finished copying. Paste again in a moment."),
-            ),
+        resolveMessage(msg("The pasted image has not finished copying. Paste again in a moment.")),
       );
       return;
     }
@@ -3786,10 +3774,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     ) {
       event.preventDefault();
       event.stopPropagation();
-      if (isForeignCollaborator) {
-        setThreadError(activeThreadId, foreignAttachmentsUnsupportedMessage);
-        return;
-      }
       if (folders.length > 0) addComposerFoldersStable(folders);
       if (files.length > 0) {
         void addComposerAttachments(files, { skipImageInlineChip: bypassAutoAttachment });
@@ -3798,20 +3782,18 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     }
 
     if (pastedContextHasFiles) return;
-    if (!isForeignCollaborator) {
-      const imagesBesideText = imagesToAttachBesidePastedText({
-        files,
-        plainText,
-        bypassAutoAttachment,
-        // Text that resolved to chips is the message, not the URL a Copy Image puts beside its <img>.
-        htmlHasImageAndText:
-          htmlImageContent === "image-and-text" ||
-          (pastedContext && htmlImageContent === "only-image"),
-      });
-      if (imagesBesideText.length > 0) void addComposerAttachments(imagesBesideText);
-    }
+    const imagesBesideText = imagesToAttachBesidePastedText({
+      files,
+      plainText,
+      bypassAutoAttachment,
+      // Text that resolved to chips is the message, not the URL a Copy Image puts beside its <img>.
+      htmlHasImageAndText:
+        htmlImageContent === "image-and-text" ||
+        (pastedContext && htmlImageContent === "only-image"),
+    });
+    if (imagesBesideText.length > 0) void addComposerAttachments(imagesBesideText);
     if (pastedContext) return;
-    if (isForeignCollaborator || !foldPastedText(paste.text, bypassAutoAttachment)) {
+    if (!foldPastedText(paste.text, bypassAutoAttachment)) {
       return;
     }
 
@@ -3861,9 +3843,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     },
   });
 
-  const attachDroppedThreadFile = useEffectEvent((file: File) =>
-    isForeignCollaborator ? Promise.resolve(false) : addComposerAttachments([file]),
-  );
+  const attachDroppedThreadFile = useEffectEvent((file: File) => addComposerAttachments([file]));
   const importDroppedThread = useEffectEvent(
     async (ref: ScopedThreadRef, isActive: () => boolean) => {
       const targetKey = attachmentTargetKey;
@@ -4049,7 +4029,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   }, []);
 
   const openModelPicker = () => {
-    if (isForeignCollaborator) return;
     if (composerControlsHidden) {
       if (composerBlurFrameRef.current !== null) {
         window.cancelAnimationFrame(composerBlurFrameRef.current);
@@ -4076,7 +4055,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       addDroppedFiles: addComposerAttachmentsAndFocus,
       attachFilesToThread: (threadRef, files, options) => {
         if (!composerBelongsToThread(threadRef)) return null;
-        if (isForeignCollaborator) return Promise.resolve(false);
         const draftKey = attachmentTargetKeyRef.current;
         return stageComposerAttachments(files, options).then(({ inserted, staged }) => {
           // Intake can finish after a switch to another chat; leave that chat's caret alone.
@@ -4089,9 +4067,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       getAttachmentTargetKey: () => attachmentTargetKeyRef.current,
       attachmentLimitFor: (threadRef, file) => {
         if (!composerBelongsToThread(threadRef)) return null;
-        if (isForeignCollaborator) {
-          return { error: foreignAttachmentsUnsupportedMessage };
-        }
         // Images are compressed during intake, so only the app ceiling applies before reading.
         if (classifyComposerAttachmentFile(file) !== "file") {
           return { maxBytes: PROVIDER_SEND_TURN_MAX_FILE_BYTES };
@@ -4108,14 +4083,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
           originTargetKey: attachmentTargetKeyRef.current,
         }).then(({ insertedCount }) => insertedCount > 0);
       },
-      addDroppedFolders: (folders) => {
-        if (isForeignCollaborator) {
-          if (folders.length > 0)
-            setThreadError(activeThreadId, foreignAttachmentsUnsupportedMessage);
-          return;
-        }
-        addComposerFoldersStable(folders);
-      },
+      addDroppedFolders: addComposerFoldersStable,
       hasPendingAttachments: () =>
         countPreparingComposerImages(attachmentTargetKey) > 0 ||
         pendingDraftWork.has(attachmentTargetKey),
@@ -4134,7 +4102,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         }
         const promptLength = promptRef.current.length;
         if (
-          !isForeignCollaborator &&
           foldPastedText(paste.text, bypassAutoAttachment, {
             start: promptLength,
             end: promptLength,
@@ -4461,8 +4428,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     <ComposerAttachButton
       onOpenPicker={() => composerAttachInputRef.current?.click()}
       onPickFolder={canPickLocalFolder ? pickComposerFolderStable : undefined}
-      disabled={isForeignCollaborator}
-      disabledTooltip={isForeignCollaborator ? foreignAttachmentsUnsupportedMessage : undefined}
     />
   ) : null;
   // Resolved outside the footer's JSX: inline, the prompt becomes a dependency of the whole footer and every typed character rebuilds it.
@@ -4590,7 +4555,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
           onToggleMenu={toggleStashMenuStable}
         />
       </ComposerBanner.Dock>
-      {showComposerAttachAction && !isForeignCollaborator ? (
+      {showComposerAttachAction ? (
         <ComposerAttachInput
           ref={composerAttachInputRef}
           onPickFiles={addComposerAttachmentsAndFocus}

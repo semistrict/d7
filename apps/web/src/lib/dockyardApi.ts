@@ -107,52 +107,6 @@ export interface DockyardGitHubRepo {
   readonly description: string | null;
 }
 
-export type DockyardThreadRole = "owner" | "collaborate" | "view" | "none";
-export type DockyardThreadOrgRole = "none" | "view" | "collaborate";
-export type DockyardThreadGrantRole = "view" | "collaborate";
-
-export interface DockyardThreadGrant {
-  readonly userId: string;
-  readonly role: DockyardThreadGrantRole;
-}
-
-export interface DockyardThreadSharing {
-  readonly threadId: string;
-  readonly ownerUserId: string;
-  readonly ownerGithubLogin: string;
-  readonly ownerDisplayName?: string;
-  readonly ownerAvatarUrl?: string | null;
-  readonly visibility: "private" | "org" | "members";
-  readonly orgRole: DockyardThreadOrgRole;
-  readonly myRole: DockyardThreadRole;
-  readonly granteeUserIds: ReadonlyArray<string>;
-  readonly grants: ReadonlyArray<DockyardThreadGrant>;
-}
-
-export interface UpdateDockyardThreadSharingInput {
-  readonly orgRole: DockyardThreadOrgRole;
-  readonly grants: ReadonlyArray<DockyardThreadGrant>;
-  readonly visibility: "private" | "org" | "members";
-  readonly granteeUserIds: ReadonlyArray<string>;
-}
-
-export interface DockyardSharedThreadEntry {
-  readonly threadId: string;
-  readonly ownerUserId: string;
-  readonly ownerGithubLogin: string;
-  readonly ownerDisplayName: string;
-  readonly ownerAvatarUrl: string | null;
-  readonly projectId: string;
-  readonly title: string;
-  readonly branch: string | null;
-  readonly orgRole: DockyardThreadOrgRole;
-  readonly myRole: "owner" | "collaborate" | "view";
-  readonly visibility: "org" | "members";
-  readonly liveStatus: string;
-  readonly grantCount: number;
-  readonly updatedAt: number;
-}
-
 export interface DockyardProfileUpdateResult {
   readonly userId: string;
   readonly displayName: string;
@@ -467,12 +421,6 @@ export function addDockyardProject(input: {
   );
 }
 
-export function listDockyardSharedThreads(): Promise<
-  DockyardApiResult<{ readonly threads: ReadonlyArray<DockyardSharedThreadEntry> }>
-> {
-  return fetchJson("/api/dockyard/shared-threads");
-}
-
 export async function updateDockyardProfile(
   displayName: string,
 ): Promise<DockyardApiResult<DockyardProfileUpdateResult>> {
@@ -505,26 +453,6 @@ export async function updateDockyardProfile(
     notifyListeners();
   }
   return result;
-}
-
-export function getDockyardThreadSharing(
-  threadId: string,
-): Promise<DockyardApiResult<DockyardThreadSharing>> {
-  return fetchJson(`/api/dockyard/threads/${encodeURIComponent(threadId)}/sharing`);
-}
-
-export function updateDockyardThreadSharing(
-  threadId: string,
-  input: UpdateDockyardThreadSharingInput,
-): Promise<DockyardApiResult<DockyardThreadSharing>> {
-  return fetchJson(
-    `/api/dockyard/threads/${encodeURIComponent(threadId)}/sharing`,
-    {
-      method: "PUT",
-      body: JSON.stringify(input),
-    },
-    "share.create",
-  );
 }
 
 export function startDockyardProviderOAuth(

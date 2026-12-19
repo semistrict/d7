@@ -155,8 +155,6 @@ export type SidebarThreadMenuState = Omit<
   readonly supports: Omit<ThreadActionMenuState["supports"], "autoSettleOptOut">;
   /** Delete asks first only while the confirm setting is on, so only then does it read Delete…. */
   readonly confirmsDelete: boolean;
-  /** True on another teammate's Dockyard shared thread: hides owner-only mutation entries. */
-  readonly disableOwnerMutations?: boolean;
 };
 
 /**
@@ -374,9 +372,8 @@ export function buildSidebarThreadMenuItems(
   state: SidebarThreadMenuState,
   resolve: MessageResolver = m,
 ): ReadonlyArray<ContextMenuItem<ThreadActionMenuId>> {
-  const ownerMutationsAllowed = state.disableOwnerMutations !== true;
   const status: ReadonlyArray<ContextMenuItem<ThreadActionMenuId>> = [
-    ...(ownerMutationsAllowed && state.supports.pinning
+    ...(state.supports.pinning
       ? [
           state.isPinned
             ? {
@@ -386,7 +383,7 @@ export function buildSidebarThreadMenuItems(
             : { id: "pin" as const, label: resolve(msg({ context: "verb, pin the thread" })`Pin`) },
         ]
       : []),
-    ...(ownerMutationsAllowed && state.supports.snooze
+    ...(state.supports.snooze
       ? [
           state.isSnoozed
             ? {
@@ -401,7 +398,7 @@ export function buildSidebarThreadMenuItems(
               },
         ]
       : []),
-    ...(ownerMutationsAllowed && state.supports.settlement
+    ...(state.supports.settlement
       ? [
           state.isSettled
             ? {
@@ -418,104 +415,79 @@ export function buildSidebarThreadMenuItems(
       ? [{ id: "mark-unread" as const, label: resolve(msg("Mark unread")) }]
       : []),
   ];
-  const organize: ReadonlyArray<ContextMenuItem<ThreadActionMenuId>> = ownerMutationsAllowed
-    ? [
-        ...(state.grouped !== undefined
-          ? [
-              {
-                id: "group" as const,
-                label: state.grouped
-                  ? resolve(msg("Move to group…"))
-                  : resolve(msg("Add to group…")),
-              },
-              ...(state.grouped
-                ? [{ id: "ungroup" as const, label: resolve(msg("Remove from group")) }]
-                : []),
-            ]
-          : []),
-        ...(state.canMoveWorkspace
-          ? [
-              {
-                id: "move-workspace" as const,
-                label: resolve(msg("Move to project…")),
-                disabled: state.isRunning,
-              },
-            ]
-          : []),
-        ...(state.canTurnIntoProject
-          ? [
-              {
-                id: "turn-into-project" as const,
-                label: resolve(msg("Turn into project")),
-                disabled: state.isRunning,
-              },
-            ]
-          : []),
-      ]
-    : [];
-  const handOff: ReadonlyArray<ContextMenuItem<ThreadActionMenuId>> = ownerMutationsAllowed
-    ? [
-        ...(state.canContinueElsewhere
-          ? [
-              {
-                id: "continue-elsewhere" as const,
-                label: resolve(msg("Continue on another machine…")),
-                // A move waits for nothing: the server refuses one while a turn runs.
-                disabled: state.isRunning,
-              },
-            ]
-          : []),
-        ...(state.canShareWithGuest
-          ? [{ id: "share-guest" as const, label: resolve(msg("Share with guest…")) }]
-          : []),
-      ]
-    : [];
-  const editAndOrganize: ReadonlyArray<ContextMenuItem<ThreadActionMenuId>> = ownerMutationsAllowed
-    ? [
-        {
-          id: "rename",
-          label: resolve(msg("Rename…")),
-          disabled: state.canRename === false,
-        },
-        ...(state.supports.titleRegeneration
-          ? [
-              {
-                id: "regenerate-title" as const,
-                label: state.isRegeneratingTitle
-                  ? resolve(msg("Regenerating…"))
-                  : resolve(msg("Regenerate title")),
-                disabled: state.isRegeneratingTitle,
-              },
-            ]
-          : []),
-        ...submenuOrSingle(
+  const organize: ReadonlyArray<ContextMenuItem<ThreadActionMenuId>> = [
+    ...(state.grouped !== undefined
+      ? [
           {
-            id: "organize",
-            label: resolve(msg({ context: "submenu, organize the thread" })`Organize`),
+            id: "group" as const,
+            label: state.grouped ? resolve(msg("Move to group…")) : resolve(msg("Add to group…")),
           },
-          organize,
-        ),
-      ]
-    : [];
-  const remove: ReadonlyArray<ContextMenuItem<ThreadActionMenuId>> = ownerMutationsAllowed
-    ? [
-        {
-          id: "archive",
-          label: resolve(msg({ context: "verb, archive the thread" })`Archive`),
-          disabled: state.isRunning,
-        },
-        {
-          id: "delete",
-          label: state.confirmsDelete
-            ? resolve(msg({ context: "verb, delete the thread" })`Delete…`)
-            : resolve(msg({ context: "verb, delete the thread" })`Delete`),
-          destructive: true,
-        },
-      ]
-    : [];
+          ...(state.grouped
+            ? [{ id: "ungroup" as const, label: resolve(msg("Remove from group")) }]
+            : []),
+        ]
+      : []),
+    ...(state.canMoveWorkspace
+      ? [
+          {
+            id: "move-workspace" as const,
+            label: resolve(msg("Move to project…")),
+            disabled: state.isRunning,
+          },
+        ]
+      : []),
+    ...(state.canTurnIntoProject
+      ? [
+          {
+            id: "turn-into-project" as const,
+            label: resolve(msg("Turn into project")),
+            disabled: state.isRunning,
+          },
+        ]
+      : []),
+  ];
+  const handOff: ReadonlyArray<ContextMenuItem<ThreadActionMenuId>> = [
+    ...(state.canContinueElsewhere
+      ? [
+          {
+            id: "continue-elsewhere" as const,
+            label: resolve(msg("Continue on another machine…")),
+            // A move waits for nothing: the server refuses one while a turn runs.
+            disabled: state.isRunning,
+          },
+        ]
+      : []),
+    ...(state.canShareWithGuest
+      ? [{ id: "share-guest" as const, label: resolve(msg("Share with guest…")) }]
+      : []),
+  ];
   const groupedItems = joinMenuGroups([
     status,
-    editAndOrganize,
+    [
+      {
+        id: "rename",
+        label: resolve(msg("Rename…")),
+        disabled: state.canRename === false,
+      },
+      ...(state.supports.titleRegeneration
+        ? [
+            {
+              id: "regenerate-title" as const,
+              label: state.isRegeneratingTitle
+                ? resolve(msg("Regenerating…"))
+                : resolve(msg("Regenerate title")),
+              disabled: state.isRegeneratingTitle,
+            },
+          ]
+        : []),
+      ...submenuOrSingle(
+        {
+          id: "organize",
+          label: resolve(msg({ context: "submenu, organize the thread" })`Organize`),
+        },
+        organize,
+      ),
+    ],
     [
       ...(state.canPopout
         ? [
@@ -540,12 +512,23 @@ export function buildSidebarThreadMenuItems(
         children: copyChildren(state.branch, resolve).map(({ icon: _icon, ...child }) => child),
       },
     ],
-    remove,
+    [
+      {
+        id: "archive",
+        label: resolve(msg({ context: "verb, archive the thread" })`Archive`),
+        disabled: state.isRunning,
+      },
+      {
+        id: "delete",
+        label: state.confirmsDelete
+          ? resolve(msg({ context: "verb, delete the thread" })`Delete…`)
+          : resolve(msg({ context: "verb, delete the thread" })`Delete`),
+        destructive: true,
+      },
+    ],
   ]);
   const items = withShortcutDetails(groupedItems, state.shortcutLabel);
-  return state.canOperate && ownerMutationsAllowed
-    ? items
-    : lockForReadOnly(items, ownerMutationsAllowed && state.canTriage === true);
+  return state.canOperate ? items : lockForReadOnly(items, state.canTriage === true);
 }
 
 export function buildThreadActionMenuItems(

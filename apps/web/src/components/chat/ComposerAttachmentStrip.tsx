@@ -772,28 +772,14 @@ export function ComposerAttachInput({
 export function ComposerAttachButton({
   onOpenPicker,
   onPickFolder,
-  disabled = false,
-  disabledTooltip,
 }: {
   readonly onOpenPicker: () => void;
   /** Present when a folder can be attached; the button then opens a Files / Folder menu. */
   readonly onPickFolder?: (() => void) | undefined;
-  readonly disabled?: boolean | undefined;
-  readonly disabledTooltip?: string | undefined;
 }) {
   const gt = useGT();
   // The clip's weight sits in its upper loop; 1px down reads as centered on the row.
   const icon = <PaperclipIcon className="translate-y-px" />;
-  if (disabled) {
-    const label = disabledTooltip ?? gt`Attach files`;
-    return (
-      <SharedTooltipTrigger render={<span className="inline-flex" />} label={label}>
-        <Button type="button" variant="ghost" size="icon-sm" disabled aria-label={label}>
-          {icon}
-        </Button>
-      </SharedTooltipTrigger>
-    );
-  }
   if (onPickFolder === undefined) {
     return (
       <SharedTooltipTrigger

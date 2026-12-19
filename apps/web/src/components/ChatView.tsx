@@ -361,18 +361,8 @@ import type { AssistantCitationRequest } from "./chat/AssistantCitationSource";
 import { useCitedHistory } from "./chat/citationProcedure";
 import type { MessagesTimelineHistoryControls } from "./chat/MessagesTimeline";
 import { ThreadTimeline } from "./chat/ThreadTimeline";
-import { UsersIcon } from "lucide-react";
 import { NativeChildWorkDialog } from "./chat/NativeChildWorkDialog";
 import { ProviderSubagentBar } from "./chat/ProviderSubagentBar";
-import { DockyardReadOnlyThreadBar } from "./cloud/DockyardThreadControls";
-import {
-  formatDockyardOwnerLabel,
-  invalidateDockyardThreadSharing,
-  isDockyardAccessErrorMessage,
-  useDockyardSharedThreadsMap,
-  useDockyardThreadRole,
-  useDockyardThreadSharing,
-} from "./cloud/dockyardSharingStore";
 import { getTriggerDisplayModelName } from "./chat/providerIconUtils";
 import { resolveScrollToEndClearance } from "./composerFooterLayout";
 import { ChatHeader } from "./chat/ChatHeader";
@@ -1701,11 +1691,6 @@ export default function ChatView(props: ChatViewProps) {
         : null,
     setLocalServerErrorsByThreadKey,
     setLocalDraftErrorsByDraftId,
-    onServerError: (targetThreadId, message) => {
-      if (dockyardContext !== null && isDockyardAccessErrorMessage(message)) {
-        void invalidateDockyardThreadSharing(targetThreadId);
-      }
-    },
   });
   const {
     pendingApprovals,
@@ -2150,27 +2135,9 @@ export default function ChatView(props: ChatViewProps) {
     isGitRepo ||
     (activeProject?.trackedFolders?.length ?? 0) > 0 ||
     turnDiffSummaries.some((summary) => summary.repositories !== undefined);
-  const dockyardServerThreadId = isServerThread ? activeThreadId : null;
-  const dockyardThreadSharing = useDockyardThreadSharing(dockyardServerThreadId);
-  const dockyardThreadRole = useDockyardThreadRole(dockyardServerThreadId);
-  const dockyardSharedThreads = useDockyardSharedThreadsMap();
-  const dockyardSharedEntry = dockyardServerThreadId
-    ? dockyardSharedThreads.get(dockyardServerThreadId)
-    : undefined;
-  const dockyardOwnerLabel = dockyardThreadSharing
-    ? formatDockyardOwnerLabel(dockyardThreadSharing)
-    : dockyardSharedEntry
-      ? formatDockyardOwnerLabel(dockyardSharedEntry)
-      : gt`Teammate`;
-  const isDockyardViewOnly = dockyardServerThreadId !== null && dockyardThreadRole === "view";
-  const isDockyardRevoked = dockyardServerThreadId !== null && dockyardThreadRole === "none";
-  const isForeignCollaborator =
-    dockyardServerThreadId !== null && dockyardThreadRole === "collaborate";
   // Provider-native subagents cannot take messages; approvals and questions go to the top-level parent.
   const showProviderSubagentBar = isProviderSubagent;
-  const showDockyardReadOnlyBar =
-    (isDockyardViewOnly || isDockyardRevoked) && !showProviderSubagentBar;
-  const composerMounted = !showProviderSubagentBar && !showDockyardReadOnlyBar;
+  const composerMounted = !showProviderSubagentBar;
   const providerSubagentModels = selectedProviderEntry?.models ?? EMPTY_PROVIDER_MODELS;
   // Providers can report dated model ids or aliases.
   const providerSubagentModelSlug = selectedProviderEntry
@@ -2199,8 +2166,7 @@ export default function ChatView(props: ChatViewProps) {
     shouldShowComposerContextStrip({
       isDraftHeroState,
       persistInActiveThreads: settings.persistComposerContextStrip,
-      hasActiveProject:
-        activeProject !== null && !showProviderSubagentBar && !showDockyardReadOnlyBar,
+      hasActiveProject: activeProject !== null && !showProviderSubagentBar,
       isGitRepo,
       showEnvironmentIndicator: showComposerEnvironmentIndicator,
     });
@@ -3190,19 +3156,8 @@ export default function ChatView(props: ChatViewProps) {
           ),
         ]
       : [];
-    const dockyardCollaboratorItems: ComposerBannerStackItem[] = isForeignCollaborator
-      ? [
-          {
-            id: "dockyard-collaborating",
-            variant: "info",
-            icon: <UsersIcon />,
-            title: gt`Collaborating in ${{ owner: dockyardOwnerLabel }}'s live thread. Your messages are attributed to you.`,
-          },
-        ]
-      : [];
     if (!localCheckoutBranchMismatch || !showBranchMismatchBanner || !activeBranchMismatchKey) {
       return [
-        ...dockyardCollaboratorItems,
         ...feedbackBannerItems,
         ...fallbackItems,
         ...limitRecoveryItems,
@@ -3216,7 +3171,6 @@ export default function ChatView(props: ChatViewProps) {
       ];
     }
     return [
-      ...dockyardCollaboratorItems,
       ...feedbackBannerItems,
       ...fallbackItems,
       ...limitRecoveryItems,
@@ -3680,7 +3634,6 @@ export default function ChatView(props: ChatViewProps) {
     canOperateThread &&
     supportsAttachmentUploads &&
     !isProviderSubagent &&
-    !isForeignCollaborator &&
     activeThreadRef !== null;
   const onAttachPreviewFile = useStableCallback(async (readFile: () => Promise<File>) => {
     const draftKey = composerRef.current?.getAttachmentTargetKey();
@@ -4032,7 +3985,7 @@ export default function ChatView(props: ChatViewProps) {
     </WorkspaceTitlebarControls>
   );
   const workspaceFileDropHandlers = makeWorkspaceFileDropHandlers({
-    setDragActive: (active) => setIsWorkspaceFileDragActive(!isForeignCollaborator && active),
+    setDragActive: setIsWorkspaceFileDragActive,
     addFiles: addDroppedFilesToComposer,
     addFolders: addDroppedFoldersToComposer,
   });
@@ -4303,11 +4256,7 @@ export default function ChatView(props: ChatViewProps) {
               {...workspaceAreaProps(
                 "composer",
                 2,
-                showProviderSubagentBar
-                  ? "Subagent"
-                  : showDockyardReadOnlyBar
-                    ? "Read-only"
-                    : undefined,
+                showProviderSubagentBar ? "Subagent" : undefined,
               )}
               ref={(overlay: HTMLDivElement | null) => {
                 setComposerOverlayElement(overlay);
@@ -4385,18 +4334,10 @@ export default function ChatView(props: ChatViewProps) {
                                   ) : null
                                 }
                               />
-                            ) : showDockyardReadOnlyBar && dockyardServerThreadId !== null ? (
-                              <DockyardReadOnlyThreadBar
-                                environmentId={environmentId}
-                                threadId={dockyardServerThreadId}
-                                ownerLabel={dockyardOwnerLabel}
-                                revoked={isDockyardRevoked}
-                              />
                             ) : null}
                             {!composerMounted ? null : (
                               <ChatComposer
                                 canOperateThread={canOperateThread}
-                                isForeignCollaborator={isForeignCollaborator}
                                 reportedModelSelection={reportedModelSelection}
                                 multipleModelSelections={multipleModelSelections}
                                 supportsMultipleModels={
