@@ -171,6 +171,25 @@ describe("OrchestrationMessageContext", () => {
     });
     expect(context.records.map((record) => record.kind)).toEqual(["skill", "terminal"]);
   });
+
+  it("decodes optional server-set multiplayer author attribution", () => {
+    const context = decodeContext({
+      version: 1,
+      author: {
+        userId: "usr_bob",
+        displayName: "Bob",
+        avatarUrl: null,
+        text: "Check the edge case",
+      },
+      records: [],
+    });
+    expect(context.author).toEqual({
+      userId: "usr_bob",
+      displayName: "Bob",
+      avatarUrl: null,
+      text: "Check the edge case",
+    });
+  });
 });
 
 describe("ReviewCommentContextRecord", () => {

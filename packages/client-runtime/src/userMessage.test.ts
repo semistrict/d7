@@ -2,7 +2,12 @@ import { describe, expect, it } from "vite-plus/test";
 
 import { ComposerContextId, GuestMessageId } from "@t3tools/contracts";
 
-import { resolveUserMessageFileCards, resolveUserMessagePresentation } from "./userMessage.ts";
+import {
+  formatAuthorInitials,
+  resolveUserMessageFileCards,
+  resolveUserMessageGrouping,
+  resolveUserMessagePresentation,
+} from "./userMessage.ts";
 
 describe("resolveUserMessageFileCards", () => {
   const file = {
@@ -89,5 +94,69 @@ describe("resolveUserMessagePresentation", () => {
         },
       }),
     ).toEqual({ text: "Why?", attribution: "guest", scheduledTaskId: undefined, guestName: "Sam" });
+  });
+
+  it("shows a collaborator's clean text and author metadata, and treats self as own message", () => {
+    const msg = {
+      role: "user",
+      createdBy: "user" as const,
+      text: "[From Bob]:\nAdd a rate limiter too",
+      context: {
+        author: {
+          userId: "usr_bob",
+          displayName: "Bob",
+          avatarUrl: null,
+          text: "Add a rate limiter too",
+        },
+      },
+    };
+    expect(resolveUserMessagePresentation(msg, { currentUserId: "usr_alice" })).toEqual({
+      text: "Add a rate limiter too",
+      attribution: "collaborator",
+      scheduledTaskId: undefined,
+      author: {
+        userId: "usr_bob",
+        displayName: "Bob",
+        avatarUrl: null,
+        isSelf: false,
+      },
+    });
+    expect(resolveUserMessagePresentation(msg, { currentUserId: "usr_bob" })).toEqual({
+      text: "Add a rate limiter too",
+      attribution: null,
+      scheduledTaskId: undefined,
+      author: {
+        userId: "usr_bob",
+        displayName: "Bob",
+        avatarUrl: null,
+        isSelf: true,
+      },
+    });
+    expect(formatAuthorInitials("@alice_smith")).toBe("AS");
+  });
+
+  it("does not group consecutive user messages from different human authors", () => {
+    const aliceMsg = {
+      role: "user",
+      createdBy: "user" as const,
+      text: "First",
+      context: { author: { userId: "usr_alice", displayName: "Alice" } },
+    };
+    const bobMsg = {
+      role: "user",
+      createdBy: "user" as const,
+      text: "Second",
+      context: { author: { userId: "usr_bob", displayName: "Bob" } },
+    };
+    expect(resolveUserMessageGrouping(bobMsg, aliceMsg, undefined)).toEqual({
+      groupedWithPrevious: false,
+      groupedWithNext: false,
+      continuesSteer: false,
+    });
+    expect(resolveUserMessageGrouping(aliceMsg, aliceMsg, undefined)).toEqual({
+      groupedWithPrevious: true,
+      groupedWithNext: false,
+      continuesSteer: false,
+    });
   });
 });

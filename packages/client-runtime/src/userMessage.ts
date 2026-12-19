@@ -3,6 +3,7 @@ import {
   type ChatFileAttachment,
   type ComposerContextRecord,
   type GuestMessageAttribution,
+  type MessageAuthorAttribution,
   type OrchestrationMessageContext,
   type OrchestrationV2Actor,
   type OrchestrationV2CreationSource,
@@ -107,20 +108,49 @@ export function resolveUserMessageFileCards(message: {
   return remaining.trim() === "" ? files : null;
 }
 
-export function resolveUserMessagePresentation(message: {
-  readonly id?: string;
-  readonly role: string;
+export interface ResolvedMessageAuthor {
+  readonly userId: string;
+  readonly displayName: string;
+  readonly avatarUrl: string | null;
+  readonly isSelf: boolean;
+}
+
+export function formatAuthorInitials(displayName: string): string {
+  const cleaned = displayName.replace(/^@+/, "").trim();
+  if (!cleaned) return "?";
+  const parts = cleaned.split(/[\s._-]+/).filter(Boolean);
+  if (parts.length >= 2) {
+    return `${parts[0]![0] ?? ""}${parts[1]![0] ?? ""}`.toUpperCase();
+  }
+  return cleaned.slice(0, 2).toUpperCase();
+}
+
+export function resolveUserMessagePresentation(
+  message: {
+    readonly id?: string;
+    readonly role: string;
+    readonly text: string;
+    readonly createdBy?: OrchestrationV2Actor;
+    readonly creationSource?: OrchestrationV2CreationSource;
+    readonly scheduledTaskId?: ScheduledTaskId | undefined;
+    readonly context?:
+      | {
+          readonly guest?: GuestMessageAttribution | undefined;
+          readonly author?: MessageAuthorAttribution | undefined;
+        }
+      | undefined;
+  },
+  options?: {
+    readonly currentUserId?: string | null | undefined;
+  },
+): {
   readonly text: string;
-  readonly createdBy?: OrchestrationV2Actor;
-  readonly creationSource?: OrchestrationV2CreationSource;
-  readonly scheduledTaskId?: ScheduledTaskId | undefined;
-  readonly context?: { readonly guest?: GuestMessageAttribution | undefined } | undefined;
-}): {
-  readonly text: string;
-  readonly attribution: "automation" | "agent" | "t3code" | "guest" | null;
+  readonly attribution: "automation" | "agent" | "t3code" | "guest" | "collaborator" | null;
   readonly scheduledTaskId: ScheduledTaskId | undefined;
   /** Set when `attribution` is "guest". */
   readonly guestName?: string;
+  /** Set when the server stamped a multiplayer human author on this message. */
+  readonly author?: ResolvedMessageAuthor;
 } {
   if (message.role !== "user") {
     return { text: message.text, attribution: null, scheduledTaskId: undefined };
@@ -133,6 +163,23 @@ export function resolveUserMessagePresentation(message: {
       attribution: "guest",
       scheduledTaskId: undefined,
       guestName: guest.name,
+    };
+  }
+  const rawAuthor = message.context?.author;
+  if (rawAuthor !== undefined) {
+    const isSelf = Boolean(options?.currentUserId && rawAuthor.userId === options.currentUserId);
+    const displayText = rawAuthor.text !== undefined ? rawAuthor.text : message.text;
+    const author: ResolvedMessageAuthor = {
+      userId: rawAuthor.userId,
+      displayName: rawAuthor.displayName,
+      avatarUrl: rawAuthor.avatarUrl ?? null,
+      isSelf,
+    };
+    return {
+      text: isAttachmentOnlyBootstrapPrompt(displayText) ? "" : displayText,
+      attribution: isSelf ? null : "collaborator",
+      scheduledTaskId: undefined,
+      author,
     };
   }
   if (message.scheduledTaskId !== undefined) {
@@ -174,15 +221,25 @@ export function resolveUserMessageGrouping(
   message: GroupableUserMessage | undefined,
   previous: GroupableUserMessage | undefined,
   next: GroupableUserMessage | undefined,
+  options?: { readonly currentUserId?: string | null | undefined },
 ) {
-  const isOwnMessage = (value: GroupableUserMessage | undefined) =>
-    value?.role === "user" && resolveUserMessagePresentation(value).attribution === null;
+  const isGroupableHuman = (value: GroupableUserMessage | undefined) => {
+    if (value?.role !== "user") return false;
+    const pres = resolveUserMessagePresentation(value, options);
+    return pres.attribution === null || pres.attribution === "collaborator";
+  };
+  const sameAuthor = (a: GroupableUserMessage | undefined, b: GroupableUserMessage | undefined) => {
+    if (!isGroupableHuman(a) || !isGroupableHuman(b)) return false;
+    const authorA = a?.context?.author?.userId ?? null;
+    const authorB = b?.context?.author?.userId ?? null;
+    return authorA === authorB;
+  };
   const isSteer = (value: GroupableUserMessage | undefined) =>
     value?.inputIntent === "steer" || value?.inputIntent === "promoted_queued_to_steer";
-  const groupedWithPrevious = isOwnMessage(message) && isOwnMessage(previous);
+  const groupedWithPrevious = sameAuthor(message, previous);
   return {
     groupedWithPrevious,
-    groupedWithNext: isOwnMessage(message) && isOwnMessage(next),
+    groupedWithNext: sameAuthor(message, next),
     continuesSteer: groupedWithPrevious && isSteer(message) && isSteer(previous),
   };
 }

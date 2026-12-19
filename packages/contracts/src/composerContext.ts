@@ -327,10 +327,24 @@ export const GuestMessageAttribution = Schema.Struct({
 });
 export type GuestMessageAttribution = typeof GuestMessageAttribution.Type;
 
+/**
+ * Server-set human author attribution for multiplayer shared threads. When a collaborator posts
+ * into a shared thread, the stored message `text` may carry a `[From Name]` prefix for the AI
+ * model while `text` here holds the raw human-typed text for UI display.
+ */
+export const MessageAuthorAttribution = Schema.Struct({
+  userId: TrimmedNonEmptyString.check(Schema.isMaxLength(128)),
+  displayName: TrimmedNonEmptyString.check(Schema.isMaxLength(128)),
+  avatarUrl: Schema.optional(Schema.NullOr(TrimmedNonEmptyString.check(Schema.isMaxLength(2048)))),
+  text: Schema.optional(Schema.String),
+});
+export type MessageAuthorAttribution = typeof MessageAuthorAttribution.Type;
+
 /** Structured context riding on a user message. Undecodable records are dropped, not fatal. */
 export const OrchestrationMessageContext = Schema.Struct({
   version: Schema.Literal(1),
   guest: Schema.optional(GuestMessageAttribution),
+  author: Schema.optional(MessageAuthorAttribution),
   records: Schema.Array(Schema.Unknown)
     .check(
       Schema.isMaxLength(COMPOSER_CONTEXT_MAX_RECORDS),
