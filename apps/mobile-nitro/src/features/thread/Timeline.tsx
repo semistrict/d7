@@ -1,5 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
+import { managedRelaySessionAtom } from "@t3tools/client-runtime/relay";
 import {
   isAtomCommandInterrupted,
   runAtomCommand,
@@ -75,6 +76,7 @@ import type { View as NativeView } from "nitro-ui-renderer/hybrids";
 import { m as mNow, useMessages } from "../../i18n/messages.ts";
 import { copyText, openUrl } from "../../platform/native.ts";
 import type { DetailRoutes } from "../../routes.ts";
+import { cloudAccountAtom } from "../../state/cloud.ts";
 import { orchestrationEnvironment } from "../../state/orchestration.ts";
 import { projectEnvironment } from "../../state/projects.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
@@ -427,6 +429,9 @@ const UserMessage = memo(function UserMessage(props: {
   const styles = getTimelineThemeStyles(theme);
   const m = useMessages();
   const { threadRef } = useActions();
+  const cloudAccount = useAtomValue(cloudAccountAtom);
+  const managedRelaySession = useAtomValue(managedRelaySessionAtom);
+  const currentUserId = cloudAccount?.userId ?? managedRelaySession?.accountId ?? null;
   const { message } = props.entry;
   // The column right of USER_OUTER_LAYOUT's 56 pt inset.
   const mediaWidth = Math.max(0, useTimelineEmbedWidth() - 40);
@@ -443,7 +448,7 @@ const UserMessage = memo(function UserMessage(props: {
     message.projectedItem?.item.type === "user_message"
       ? message.projectedItem.item.modelSwitch
       : undefined;
-  const presentation = resolveUserMessagePresentation(message);
+  const presentation = resolveUserMessagePresentation(message, { currentUserId });
   const body = splitUserMessageFileQuotes(presentation.text, message.context?.records);
   const citations = collectAssistantCitations(body.text);
   // Context chips, such as review comments, read as their labels.
@@ -494,6 +499,17 @@ const UserMessage = memo(function UserMessage(props: {
           </Text>
         ) : presentation.attribution === "guest" ? (
           <GuestMessageName name={presentation.guestName ?? m(msg("Guest"))} />
+        ) : presentation.attribution === "collaborator" && presentation.author !== undefined ? (
+          <Text
+            fontSize={11}
+            fontWeight="medium"
+            color={theme.muted}
+            numberOfLines={1}
+            iosRenderer="label"
+            layout={USER_ATTRIBUTION_LAYOUT}
+          >
+            {presentation.author.displayName}
+          </Text>
         ) : null}
         {media.length > 0 ? (
           <UserMessageMedia threadRef={threadRef} attachments={media} maxWidth={mediaWidth} />

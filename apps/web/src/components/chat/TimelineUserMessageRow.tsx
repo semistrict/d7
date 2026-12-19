@@ -14,10 +14,10 @@ import {
 } from "@t3tools/contracts";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
-  formatAuthorInitials,
   resolveUserMessagePresentation,
   splitUserMessageFileQuotes,
 } from "@t3tools/client-runtime/user-message";
+import { DockyardMemberAvatar } from "../cloud/DockyardMemberAvatar";
 import { useDockyardContext } from "../cloud/DockyardOrgSwitcher";
 import { Link } from "@tanstack/react-router";
 import { useQuietThreadShell } from "../../state/entities";
@@ -125,26 +125,13 @@ function CollaboratorMessageAuthor({
   readonly avatarUrl: string | null;
   readonly userId: string;
 }) {
-  const [failedSrc, setFailedSrc] = useState<string | null>(null);
-  const showImage = Boolean(avatarUrl) && failedSrc !== avatarUrl;
   return (
     <div
       aria-hidden
       data-user-message-author={userId}
       className="me-1 flex items-center gap-1.5 text-2xs font-medium text-muted-foreground"
     >
-      {showImage && avatarUrl ? (
-        <img
-          src={avatarUrl}
-          alt=""
-          onError={() => setFailedSrc(avatarUrl)}
-          className="size-4 shrink-0 rounded-full object-cover"
-        />
-      ) : (
-        <span className="flex size-4 shrink-0 items-center justify-center rounded-full bg-info/15 text-3xs font-semibold leading-none text-info-foreground">
-          {formatAuthorInitials(displayName)}
-        </span>
-      )}
+      <DockyardMemberAvatar displayName={displayName} avatarUrl={avatarUrl} size="xs" tone="info" />
       <span className="max-w-48 truncate">{displayName}</span>
     </div>
   );

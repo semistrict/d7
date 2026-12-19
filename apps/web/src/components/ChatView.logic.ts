@@ -1390,6 +1390,7 @@ export function makeThreadErrorSetter(input: {
   readonly setLocalDraftErrorsByDraftId: (
     update: SetStateAction<Record<string, LocalThreadErrorEntry>>,
   ) => void;
+  readonly onServerError?: (threadId: ThreadId, error: string) => void;
 }) {
   return (targetThreadId: ThreadId | null, error: string | null) => {
     if (!targetThreadId) return;
@@ -1402,6 +1403,9 @@ export function makeThreadErrorSetter(input: {
       serverThreadRef.environmentId === routeThreadRef.environmentId &&
       serverThreadRef.threadId === targetThreadId
     ) {
+      if (nextError !== null) {
+        input.onServerError?.(targetThreadId, nextError);
+      }
       input.setLocalServerErrorsByThreadKey((existing) => {
         if ((existing[input.routeThreadKey]?.message ?? null) === nextError) {
           return existing;

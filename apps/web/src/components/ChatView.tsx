@@ -367,6 +367,8 @@ import { ProviderSubagentBar } from "./chat/ProviderSubagentBar";
 import { DockyardReadOnlyThreadBar } from "./cloud/DockyardThreadControls";
 import {
   formatDockyardOwnerLabel,
+  invalidateDockyardThreadSharing,
+  isDockyardAccessErrorMessage,
   useDockyardSharedThreadsMap,
   useDockyardThreadRole,
   useDockyardThreadSharing,
@@ -534,8 +536,9 @@ function createPromptHistoryReader(input: {
   readonly threadRef: ScopedThreadRef | null;
   readonly entries: ReadonlyArray<TimelineEntry>;
   readonly renderedRows: ReturnType<typeof useQuietThreadVisibleTurnItems>;
+  readonly currentUserId?: string | null | undefined;
 }) {
-  const { threadRef, entries, renderedRows } = input;
+  const { threadRef, entries, renderedRows, currentUserId } = input;
   return (): ComposerPromptHistory => {
     const history =
       threadRef && appAtomRegistry.get(environmentThreadDetails.historyAtom(threadRef));
@@ -566,6 +569,7 @@ function createPromptHistoryReader(input: {
             ? [entry.message]
             : [],
         ),
+        { currentUserId },
       ),
       earlier:
         threadRef && cursor !== null
@@ -611,6 +615,7 @@ export default function ChatView(props: ChatViewProps) {
   const panelHostShell = useQuietThreadShell(parentPanel?.hostRef ?? null);
   const canOperateThread = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
   const canOperateTerminal = useEnvironmentScope(environmentId, AuthTerminalOperateScope);
+  const dockyardContext = useDockyardContext();
   const draftId = routeKind === "draft" ? props.draftId : null;
   const handleNewThread = useNewThreadHandler();
   const routeThreadRef = scopeThreadRef(environmentId, threadId);
@@ -1696,6 +1701,11 @@ export default function ChatView(props: ChatViewProps) {
         : null,
     setLocalServerErrorsByThreadKey,
     setLocalDraftErrorsByDraftId,
+    onServerError: (targetThreadId, message) => {
+      if (dockyardContext !== null && isDockyardAccessErrorMessage(message)) {
+        void invalidateDockyardThreadSharing(targetThreadId);
+      }
+    },
   });
   const {
     pendingApprovals,
@@ -1948,6 +1958,7 @@ export default function ChatView(props: ChatViewProps) {
     threadRef: isServerThread ? routeThreadDetailRef : null,
     entries: timelineEntries,
     renderedRows: serverVisibleTurnItems,
+    currentUserId: dockyardContext?.user.userId ?? null,
   });
   const timelineMessages = timelineEntries.flatMap((entry) =>
     entry.kind === "message" ? [entry.message] : [],
@@ -2152,11 +2163,13 @@ export default function ChatView(props: ChatViewProps) {
       ? formatDockyardOwnerLabel(dockyardSharedEntry)
       : gt`Teammate`;
   const isDockyardViewOnly = dockyardServerThreadId !== null && dockyardThreadRole === "view";
+  const isDockyardRevoked = dockyardServerThreadId !== null && dockyardThreadRole === "none";
   const isForeignCollaborator =
     dockyardServerThreadId !== null && dockyardThreadRole === "collaborate";
   // Provider-native subagents cannot take messages; approvals and questions go to the top-level parent.
   const showProviderSubagentBar = isProviderSubagent;
-  const showDockyardReadOnlyBar = isDockyardViewOnly && !showProviderSubagentBar;
+  const showDockyardReadOnlyBar =
+    (isDockyardViewOnly || isDockyardRevoked) && !showProviderSubagentBar;
   const composerMounted = !showProviderSubagentBar && !showDockyardReadOnlyBar;
   const providerSubagentModels = selectedProviderEntry?.models ?? EMPTY_PROVIDER_MODELS;
   // Providers can report dated model ids or aliases.
@@ -2715,7 +2728,7 @@ export default function ChatView(props: ChatViewProps) {
       ? (pendingServerThreadStartFromOriginByThreadId[activeThread?.id ?? ""] ??
         activeProjectSettings.settings.newWorktreesStartFromOrigin)
       : false;
-  const isDockyardMode = useDockyardContext() !== null;
+  const isDockyardMode = dockyardContext !== null;
   const worktreeRepositoryChoices = useWorktreeRepositoryChoices(activeProject, {
     revalidateOnReturn: isLocalDraftThread || canOverrideServerThreadEnvMode,
   });
@@ -3667,6 +3680,7 @@ export default function ChatView(props: ChatViewProps) {
     canOperateThread &&
     supportsAttachmentUploads &&
     !isProviderSubagent &&
+    !isForeignCollaborator &&
     activeThreadRef !== null;
   const onAttachPreviewFile = useStableCallback(async (readFile: () => Promise<File>) => {
     const draftKey = composerRef.current?.getAttachmentTargetKey();
@@ -4018,7 +4032,7 @@ export default function ChatView(props: ChatViewProps) {
     </WorkspaceTitlebarControls>
   );
   const workspaceFileDropHandlers = makeWorkspaceFileDropHandlers({
-    setDragActive: setIsWorkspaceFileDragActive,
+    setDragActive: (active) => setIsWorkspaceFileDragActive(!isForeignCollaborator && active),
     addFiles: addDroppedFilesToComposer,
     addFolders: addDroppedFoldersToComposer,
   });
@@ -4376,6 +4390,7 @@ export default function ChatView(props: ChatViewProps) {
                                 environmentId={environmentId}
                                 threadId={dockyardServerThreadId}
                                 ownerLabel={dockyardOwnerLabel}
+                                revoked={isDockyardRevoked}
                               />
                             ) : null}
                             {!composerMounted ? null : (

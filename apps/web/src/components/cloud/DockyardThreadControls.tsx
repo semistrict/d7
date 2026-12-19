@@ -1,4 +1,3 @@
-import { formatAuthorInitials } from "@t3tools/client-runtime/user-message";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { useNavigate } from "@tanstack/react-router";
 import { T, useGT, Var } from "gt-react";
@@ -31,6 +30,7 @@ import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
 import { Popover, PopoverPopup, PopoverTitle, PopoverTrigger } from "../ui/popover";
 import { Spinner } from "../ui/spinner";
 import { toastManager } from "../ui/toast";
+import { DockyardMemberAvatar, formatDockyardMemberLabel } from "./DockyardMemberAvatar";
 import { useDockyardContext } from "./DockyardOrgSwitcher";
 import {
   applyDockyardThreadSharingUpdate,
@@ -40,40 +40,11 @@ import {
 } from "./dockyardSharingStore";
 
 function resolveMemberLabel(member: DockyardOrgMember | undefined, userId: string): string {
-  const displayName = member?.displayName?.trim();
-  if (displayName) return displayName;
-  const login = member?.githubLogin?.trim();
-  if (login) return `@${login}`;
-  return userId.startsWith("usr_") ? `usr_${userId.slice(4, 14)}` : userId.slice(0, 14);
-}
-
-function MemberAvatar({
-  displayName,
-  avatarUrl,
-}: {
-  readonly displayName: string;
-  readonly avatarUrl?: string | null | undefined;
-}) {
-  const [failedSrc, setFailedSrc] = useState<string | null>(null);
-  const showImage = Boolean(avatarUrl) && failedSrc !== avatarUrl;
-  if (showImage && avatarUrl) {
-    return (
-      <img
-        src={avatarUrl}
-        alt={displayName}
-        onError={() => setFailedSrc(avatarUrl)}
-        className="size-5 shrink-0 rounded-full object-cover"
-      />
-    );
-  }
-  return (
-    <span
-      aria-hidden="true"
-      className="flex size-5 shrink-0 items-center justify-center rounded-full bg-primary/15 text-3xs font-semibold text-foreground"
-    >
-      {formatAuthorInitials(displayName)}
-    </span>
-  );
+  return formatDockyardMemberLabel({
+    displayName: member?.displayName,
+    githubLogin: member?.githubLogin,
+    userId,
+  });
 }
 
 function useDockyardForkAction(environmentId: EnvironmentId, threadId: ThreadId) {
@@ -118,30 +89,45 @@ export function DockyardReadOnlyThreadBar({
   environmentId,
   threadId,
   ownerLabel,
+  revoked = false,
 }: {
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;
   readonly ownerLabel: string;
+  readonly revoked?: boolean;
 }) {
   const { busy, handleFork } = useDockyardForkAction(environmentId, threadId);
 
   return (
-    <div data-dockyard-readonly-bar="true">
+    <div data-dockyard-readonly-bar="true" data-dockyard-revoked={revoked ? "true" : undefined}>
       <ReadOnlyComposerBar
         actions={
-          <Button size="sm" variant="default" disabled={busy} onClick={() => void handleFork()}>
-            {busy ? <Spinner size="xs" /> : <GitForkIcon />}
-            {busy ? <T>Forking…</T> : <T>Fork into my workspace</T>}
-          </Button>
+          revoked ? null : (
+            <Button size="sm" variant="default" disabled={busy} onClick={() => void handleFork()}>
+              {busy ? <Spinner size="xs" /> : <GitForkIcon />}
+              {busy ? <T>Forking…</T> : <T>Fork into my workspace</T>}
+            </Button>
+          )
         }
       >
         <ReadOnlyComposerLead>
-          <EyeIcon aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
-          <span className="min-w-0 truncate text-sm text-foreground">
-            <T>
-              Viewing <Var>{ownerLabel}</Var>&apos;s live thread · Read-only
-            </T>
-          </span>
+          {revoked ? (
+            <>
+              <LockIcon aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
+              <span className="min-w-0 truncate text-sm text-foreground">
+                <T>Access to this shared thread was revoked</T>
+              </span>
+            </>
+          ) : (
+            <>
+              <EyeIcon aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
+              <span className="min-w-0 truncate text-sm text-foreground">
+                <T>
+                  Viewing <Var>{ownerLabel}</Var>&apos;s live thread · Read-only
+                </T>
+              </span>
+            </>
+          )}
         </ReadOnlyComposerLead>
       </ReadOnlyComposerBar>
     </div>
@@ -452,7 +438,11 @@ export function DockyardThreadControls({
                           className="flex items-center justify-between gap-2 rounded-md border border-border/60 px-2 py-1.5"
                         >
                           <div className="flex min-w-0 items-center gap-2">
-                            <MemberAvatar displayName={label} avatarUrl={member?.avatarUrl} />
+                            <DockyardMemberAvatar
+                              displayName={label}
+                              avatarUrl={member?.avatarUrl}
+                              alt={label}
+                            />
                             <span className="truncate text-xs text-foreground">{label}</span>
                           </div>
                           <div className="flex shrink-0 items-center gap-1">
@@ -526,7 +516,11 @@ export function DockyardThreadControls({
                               key={member.id}
                               onClick={() => void handleAddGrant(userId, addGrantRole)}
                             >
-                              <MemberAvatar displayName={label} avatarUrl={member.avatarUrl} />
+                              <DockyardMemberAvatar
+                                displayName={label}
+                                avatarUrl={member.avatarUrl}
+                                alt={label}
+                              />
                               <span className="flex-1 truncate">{label}</span>
                             </MenuItem>
                           );
