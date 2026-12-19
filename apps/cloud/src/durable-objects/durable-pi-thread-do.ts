@@ -456,62 +456,60 @@ export class DurablePiThreadDO extends DurableObject<AppEnv> {
         this.modelsRegistry = models;
         const registry = createRegistry();
         registry.install(createDurablePiExtension(toolHost));
-        if (this.readState().workstream_id) {
-          const workstreamToolHost: WorkstreamToolHost = {
-            getWorkstreamId: () => this.readState().workstream_id,
-            getThreadId: () => this.readState().thread_id,
-            getWorkstream: async () => {
-              const s = this.readState();
-              if (!s.org_id || !s.thread_id) {
-                return { error: "Thread identity is not initialized yet." };
-              }
-              return workspaceHubStub(this.env, hubIdForOrg(s.org_id)).agentWorkstreamGet(
-                s.thread_id,
-              );
-            },
-            upsertTask: async (input) => {
-              const s = this.readState();
-              if (!s.org_id || !s.thread_id) {
-                return { error: "Thread identity is not initialized yet." };
-              }
-              return workspaceHubStub(this.env, hubIdForOrg(s.org_id)).agentWorkstreamUpsertTask(
-                s.thread_id,
-                input,
-              );
-            },
-            upsertCheck: async (input) => {
-              const s = this.readState();
-              if (!s.org_id || !s.thread_id) {
-                return { error: "Thread identity is not initialized yet." };
-              }
-              return workspaceHubStub(this.env, hubIdForOrg(s.org_id)).agentWorkstreamUpsertCheck(
-                s.thread_id,
-                input,
-              );
-            },
-            addNote: async (input) => {
-              const s = this.readState();
-              if (!s.org_id || !s.thread_id) {
-                return { error: "Thread identity is not initialized yet." };
-              }
-              return workspaceHubStub(this.env, hubIdForOrg(s.org_id)).agentWorkstreamAddNote(
-                s.thread_id,
-                input,
-              );
-            },
-            spawnTrack: async (input) => {
-              const s = this.readState();
-              if (!s.org_id || !s.thread_id) {
-                return { error: "Thread identity is not initialized yet." };
-              }
-              return workspaceHubStub(this.env, hubIdForOrg(s.org_id)).agentWorkstreamSpawnTrack(
-                s.thread_id,
-                input,
-              );
-            },
-          };
-          registry.install(createWorkstreamToolsExtension(workstreamToolHost));
-        }
+        const workstreamToolHost: WorkstreamToolHost = {
+          getWorkstreamId: () => this.readState().workstream_id,
+          getThreadId: () => this.readState().thread_id,
+          getWorkstream: async () => {
+            const s = this.readState();
+            if (!s.org_id || !s.thread_id) {
+              return { error: "Thread identity is not initialized yet." };
+            }
+            return workspaceHubStub(this.env, hubIdForOrg(s.org_id)).agentWorkstreamGet(
+              s.thread_id,
+            );
+          },
+          upsertTask: async (input) => {
+            const s = this.readState();
+            if (!s.org_id || !s.thread_id) {
+              return { error: "Thread identity is not initialized yet." };
+            }
+            return workspaceHubStub(this.env, hubIdForOrg(s.org_id)).agentWorkstreamUpsertTask(
+              s.thread_id,
+              input,
+            );
+          },
+          upsertCheck: async (input) => {
+            const s = this.readState();
+            if (!s.org_id || !s.thread_id) {
+              return { error: "Thread identity is not initialized yet." };
+            }
+            return workspaceHubStub(this.env, hubIdForOrg(s.org_id)).agentWorkstreamUpsertCheck(
+              s.thread_id,
+              input,
+            );
+          },
+          addNote: async (input) => {
+            const s = this.readState();
+            if (!s.org_id || !s.thread_id) {
+              return { error: "Thread identity is not initialized yet." };
+            }
+            return workspaceHubStub(this.env, hubIdForOrg(s.org_id)).agentWorkstreamAddNote(
+              s.thread_id,
+              input,
+            );
+          },
+          spawnTrack: async (input) => {
+            const s = this.readState();
+            if (!s.org_id || !s.thread_id) {
+              return { error: "Thread identity is not initialized yet." };
+            }
+            return workspaceHubStub(this.env, hubIdForOrg(s.org_id)).agentWorkstreamSpawnTrack(
+              s.thread_id,
+              input,
+            );
+          },
+        };
+        registry.install(createWorkstreamToolsExtension(workstreamToolHost));
         return Harness.open(
           storage,
           instrument({
@@ -2985,7 +2983,6 @@ process.stdout.write(JSON.stringify(out));
     readonly workstreamId?: string | null;
     readonly branch?: string | null;
   }): Promise<{ readonly ready: boolean; readonly restoredFrom: string | null }> {
-    await this.lifecycle.start();
     const workspaceDir = input.workspaceRoot?.trim() || DEFAULT_SCRATCH_WORKSPACE_DIR;
     this.updateState({
       orgId: input.orgId,
@@ -3009,6 +3006,7 @@ process.stdout.write(JSON.stringify(out));
       ...(input.workstreamId !== undefined ? { workstreamId: input.workstreamId } : {}),
       ...(input.branch !== undefined ? { branch: input.branch } : {}),
     });
+    await this.lifecycle.start();
 
     await this.harness.root();
     await this.workspace.fs.mkdir(workspaceDir, { recursive: true }).catch(() => {});

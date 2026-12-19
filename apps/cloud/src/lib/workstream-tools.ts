@@ -293,10 +293,11 @@ export function createWorkstreamToolsExtension(host: WorkstreamToolHost): Extens
 
   const workstreamSection = section("workstream", () => {
     const workstreamId = host.getWorkstreamId();
+    if (!workstreamId) return "";
     const threadId = host.getThreadId();
     return [
       "You are a parallel track running inside a shared team Workstream in Dockyard 7.",
-      ...(workstreamId ? [`Workstream ID: ${workstreamId}`] : []),
+      `Workstream ID: ${workstreamId}`,
       ...(threadId ? [`Your track thread ID: ${threadId}`] : []),
       "Coordinate with teammates and sibling tracks using the native Workstream tools:",
       "- `workstream_get`: read the shared Goal, Brief, Tasks, Validation Contract checks, Notes, and active Tracks.",

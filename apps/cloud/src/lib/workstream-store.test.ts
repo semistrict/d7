@@ -310,8 +310,14 @@ describe("WorkstreamStore", () => {
         hasActionableProposedPlan: false,
       }),
     ).toBe(false);
-    expect(detectTrackNeedsHuman({ status: "waiting" })).toBe(true);
-    expect(detectTrackNeedsHuman({ status: "running", activityRunStatus: "waiting" })).toBe(true);
+    expect(detectTrackNeedsHuman({ status: "waiting" })).toBe(false);
+    expect(detectTrackNeedsHuman({ status: "running", activityRunStatus: "waiting" })).toBe(false);
+    expect(
+      detectTrackNeedsHuman({
+        status: "running",
+        pendingRuntimeRequest: { id: "r0", kind: "user_input", blocking: false },
+      }),
+    ).toBe(false);
     expect(
       detectTrackNeedsHuman({
         status: "running",
@@ -319,13 +325,7 @@ describe("WorkstreamStore", () => {
       }),
     ).toBe(true);
     expect(detectTrackNeedsHuman({ status: "idle", hasActionableProposedPlan: true })).toBe(true);
-    expect(detectTrackNeedsHuman({ status: "running", pendingApprovalCount: 1 })).toBe(true);
-    expect(detectTrackNeedsHuman({ status: "running", pendingUserInputCount: 2 })).toBe(true);
-    expect(detectTrackNeedsHuman({ status: "running", pendingApprovals: [{ id: "a1" }] })).toBe(
-      true,
-    );
-    expect(detectTrackNeedsHuman({ status: "running", hasPendingApproval: true })).toBe(true);
-    expect(detectTrackNeedsHuman({ status: "running", hasPendingUserInput: true })).toBe(true);
+    expect(detectTrackNeedsHuman({ status: "idle", pendingGuestMessageCount: 1 })).toBe(true);
 
     const parsed = parseTrackSummaryFromShell({
       threadId: "thr_x",
@@ -333,7 +333,8 @@ describe("WorkstreamStore", () => {
       projectId: "unknown",
       shell: {
         title: "Refactor Auth",
-        status: "waiting",
+        status: "running",
+        pendingRuntimeRequest: { id: "req_1", kind: "approval", blocking: true },
         branch: "feat/auth",
         projectId: "prj_real",
         updatedAt: "2026-12-19T05:00:00.000Z",
@@ -347,7 +348,7 @@ describe("WorkstreamStore", () => {
       workstreamId: "ws_1",
       projectId: "prj_real",
       title: "Refactor Auth",
-      status: "waiting",
+      status: "running",
       branch: "feat/auth",
       needsHuman: true,
       createdByUserId: "usr_1",

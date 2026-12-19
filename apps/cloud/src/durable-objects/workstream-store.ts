@@ -273,23 +273,16 @@ function rowToItem(row: WorkstreamItemRow): WorkstreamItemRecord {
 
 export function detectTrackNeedsHuman(shell: Record<string, unknown> | null): boolean {
   if (!shell) return false;
-  if (shell.status === "waiting") return true;
-  if (shell.activityRunStatus === "waiting") return true;
-  // OrchestrationV2ThreadShell carries pending approvals / user inputs / secret prompts on `pendingRuntimeRequest`.
-  if (shell.pendingRuntimeRequest !== null && shell.pendingRuntimeRequest !== undefined) {
-    return true;
+  // Match packages/client-runtime/src/state/threadStatus.ts: blocking runtime requests,
+  // actionable proposed plans, and pending guest messages require human attention.
+  const req = shell.pendingRuntimeRequest;
+  if (req && typeof req === "object" && !Array.isArray(req)) {
+    if ((req as { blocking?: unknown }).blocking !== false) {
+      return true;
+    }
   }
   if (shell.hasActionableProposedPlan === true) return true;
-  if (typeof shell.pendingApprovalCount === "number" && shell.pendingApprovalCount > 0) {
-    return true;
-  }
-  if (typeof shell.pendingUserInputCount === "number" && shell.pendingUserInputCount > 0) {
-    return true;
-  }
-  if (Array.isArray(shell.pendingApprovals) && shell.pendingApprovals.length > 0) {
-    return true;
-  }
-  if (shell.hasPendingApproval === true || shell.hasPendingUserInput === true) {
+  if (typeof shell.pendingGuestMessageCount === "number" && shell.pendingGuestMessageCount > 0) {
     return true;
   }
   return false;
@@ -527,6 +520,41 @@ export class WorkstreamStore {
     const defaultBranch = normalizeOptionalId(input.defaultBranch, 256);
     const createdByUserId = normalizeOptionalId(input.createdByUserId);
     const createdByName = normalizeOptionalId(input.createdByName, 128);
+    const preparedTasks = (Array.isArray(input.initialTasks) ? input.initialTasks : [])
+      .map((entry, idx) => {
+        const normalized = typeof entry === "string" ? { title: entry } : entry;
+        const t = normalized?.title?.trim() ?? "";
+        if (!t) return null;
+        return {
+          title: t,
+          body: normalized.body ?? "",
+          status: normalizeItemStatus("task", normalized.status ?? "todo"),
+          position: idx,
+        };
+      })
+      .filter((x): x is NonNullable<typeof x> => x !== null);
+
+    const preparedChecks = (Array.isArray(input.initialChecks) ? input.initialChecks : [])
+      .map((entry, idx) => {
+        const normalized = typeof entry === "string" ? { title: entry } : entry;
+        const t = normalized?.title?.trim() ?? "";
+        if (!t) return null;
+        return {
+          title: t,
+          body: normalized.body ?? "",
+          status: normalizeItemStatus("check", normalized.status ?? "pending"),
+          position: idx,
+        };
+      })
+      .filter((x): x is NonNullable<typeof x> => x !== null);
+
+    if (preparedTasks.length + preparedChecks.length > WORKSTREAM_MAX_ITEMS) {
+      throw createWorkstreamStoreError(
+        `A workstream cannot exceed ${WORKSTREAM_MAX_ITEMS} initial items.`,
+        400,
+      );
+    }
+
     const id = `ws_${crypto.randomUUID().replaceAll("-", "").slice(0, 16)}`;
     const nowIso = new Date().toISOString();
 
@@ -560,38 +588,30 @@ export class WorkstreamStore {
           }
         : null);
 
-    if (Array.isArray(input.initialTasks)) {
-      for (const [idx, entry] of input.initialTasks.entries()) {
-        const normalized = typeof entry === "string" ? { title: entry } : entry;
-        if (!normalized?.title?.trim()) continue;
-        createdItems.push(
-          this.createItem(id, {
-            kind: "task",
-            title: normalized.title,
-            body: normalized.body ?? "",
-            status: normalized.status ?? "todo",
-            author: defaultAuthor,
-            position: idx,
-          }),
-        );
-      }
+    for (const task of preparedTasks) {
+      createdItems.push(
+        this.createItem(id, {
+          kind: "task",
+          title: task.title,
+          body: task.body,
+          status: task.status,
+          author: defaultAuthor,
+          position: task.position,
+        }),
+      );
     }
 
-    if (Array.isArray(input.initialChecks)) {
-      for (const [idx, entry] of input.initialChecks.entries()) {
-        const normalized = typeof entry === "string" ? { title: entry } : entry;
-        if (!normalized?.title?.trim()) continue;
-        createdItems.push(
-          this.createItem(id, {
-            kind: "check",
-            title: normalized.title,
-            body: normalized.body ?? "",
-            status: normalized.status ?? "pending",
-            author: defaultAuthor,
-            position: idx,
-          }),
-        );
-      }
+    for (const check of preparedChecks) {
+      createdItems.push(
+        this.createItem(id, {
+          kind: "check",
+          title: check.title,
+          body: check.body,
+          status: check.status,
+          author: defaultAuthor,
+          position: check.position,
+        }),
+      );
     }
 
     const workstream: WorkstreamRecord = {

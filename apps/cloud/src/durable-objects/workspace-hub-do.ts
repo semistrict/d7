@@ -758,6 +758,8 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
   private readonly liveClients = new Set<LiveClient>();
   private readonly workstreams: WorkstreamStore;
   private readonly memberNameCache = new Map<string, string>();
+  private memberNameCacheUpdatedAt = 0;
+  private readonly pendingAgentTrackSpawns = new Map<string, number>();
   private readonly lastTrackBroadcastByThread = new Map<string, string>();
   private readonly upstreams = new Map<string, UpstreamConnection>();
   private readonly upstreamOpenPromises = new Map<string, Promise<UpstreamConnection>>();
@@ -3050,8 +3052,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
         });
       }
 
-      const linkedWorkstreamId =
-        prevRow?.workstream_id ?? this.workstreams.getWorkstreamIdForThread(input.threadId);
+      const linkedWorkstreamId = prevRow?.workstream_id ?? null;
       if (linkedWorkstreamId) {
         const trackSummary = parseTrackSummaryFromShell({
           threadId: input.threadId,
@@ -8238,7 +8239,11 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
   private async refreshMemberNameCache(
     orgId: string | null | undefined,
   ): Promise<Map<string, string>> {
-    if (orgId) {
+    const now = Date.now();
+    if (
+      orgId &&
+      (this.memberNameCache.size === 0 || now - this.memberNameCacheUpdatedAt > 60_000)
+    ) {
       const members = await orgStub(this.env, orgId)
         .listMembers()
         .catch(() => []);
@@ -8250,6 +8255,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
         });
         this.memberNameCache.set(m.userId, label);
       }
+      this.memberNameCacheUpdatedAt = now;
     }
     for (const c of this.clients) {
       if (c.displayName) this.memberNameCache.set(c.userId, c.displayName);
@@ -8261,6 +8267,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
   }
 
   private broadcastWorkstreamTracksUpdated(workstreamId: string): void {
+    if (this.liveClients.size === 0) return;
     const summary = this.workstreams.getWorkstreamSummary(workstreamId, this.memberNameCache);
     if (!summary) return;
     const tracks = this.workstreams.listTracksForWorkstream(workstreamId, this.memberNameCache);
@@ -8570,111 +8577,151 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
     }
 
     const currentTrackCount = this.workstreams.countTracksForWorkstream(input.workstreamId);
-    if (input.enforceAgentTrackCap && currentTrackCount >= WORKSTREAM_MAX_TRACKS) {
+    const pendingSpawns = this.pendingAgentTrackSpawns.get(input.workstreamId) ?? 0;
+    if (input.enforceAgentTrackCap && currentTrackCount + pendingSpawns >= WORKSTREAM_MAX_TRACKS) {
       throw createWorkstreamStoreError(
         `Workstream track limit (${WORKSTREAM_MAX_TRACKS}) reached.`,
         409,
       );
     }
-
-    const memberNames = await this.refreshMemberNameCache(input.orgId);
-    if (input.userId && input.displayName?.trim()) {
-      memberNames.set(input.userId, input.displayName.trim());
-    }
-
-    const linkedTask = input.taskId?.trim()
-      ? this.workstreams.getItem(input.workstreamId, input.taskId.trim())
+    const linkedTaskId = input.taskId?.trim() || null;
+    const linkedTask = linkedTaskId
+      ? this.workstreams.getItem(input.workstreamId, linkedTaskId)
       : null;
-
-    let projectId = input.projectId?.trim() || ws.projectId || "";
-    if (!projectId) {
-      const projects = await orgStub(this.env, input.orgId)
-        .listProjects(false)
-        .catch(() => []);
-      projectId = projects[0]?.id ?? "prj_scratch";
+    if (linkedTaskId && (!linkedTask || linkedTask.kind !== "task")) {
+      throw createWorkstreamStoreError(
+        `Workstream task "${linkedTaskId}" not found.`,
+        linkedTask ? 400 : 404,
+      );
     }
 
-    const branch = input.branch?.trim() || ws.defaultBranch || null;
-    const role = input.role?.trim().toLowerCase() || "worker";
-
-    const title = (
-      input.title?.trim() ||
-      (role === "orchestrator"
-        ? `${ws.title}: Orchestrator`
-        : linkedTask?.title || `${ws.title}: Track ${currentTrackCount + 1}`)
-    ).slice(0, 160);
-
-    let prompt = input.prompt?.trim() ?? "";
-    if (!prompt && role === "orchestrator") {
-      prompt = buildWorkstreamOrchestratorPrompt({
-        title: ws.title,
-        goal: ws.goal,
-        brief: ws.brief,
-      });
-    } else if (!prompt && linkedTask) {
-      prompt = [
-        `You are working on task "${linkedTask.title}" (taskId: ${linkedTask.id}) in Workstream "${ws.title}".`,
-        ...(linkedTask.body ? ["", linkedTask.body] : []),
-        "",
-        "Call `workstream_get` first to inspect the shared Brief, Tasks, Validation Checks, and Notes. Update your task status and checks as you progress.",
-      ].join("\n");
+    if (input.enforceAgentTrackCap) {
+      this.pendingAgentTrackSpawns.set(input.workstreamId, pendingSpawns + 1);
     }
+    try {
+      const memberNames = await this.refreshMemberNameCache(input.orgId);
+      if (input.userId && input.displayName?.trim()) {
+        memberNames.set(input.userId, input.displayName.trim());
+      }
 
-    const modelSelection: Record<string, unknown> = input.modelSelection ?? {
-      provider: "pi",
-      providerInstanceId: "pi",
-      instanceId: "pi",
-      model: DURABLE_PI_DEFAULT_MODEL_SLUG,
-    };
+      let projectId = input.projectId?.trim() || ws.projectId || "";
+      if (!projectId) {
+        const projects = await orgStub(this.env, input.orgId)
+          .listProjects(false)
+          .catch(() => []);
+        projectId = projects[0]?.id ?? "prj_scratch";
+      }
 
-    const launched = await this.launchDistributedThread({
-      orgId: input.orgId,
-      userId: input.userId,
-      brokerOrigin: input.brokerOrigin,
-      projectId,
-      title,
-      prompt: prompt || null,
-      modelSelection,
-      workstreamId: input.workstreamId,
-      branch,
-      createdBy: "user",
-      creationSource: "web",
-    });
+      const branch = input.branch?.trim() || ws.defaultBranch || null;
+      const role = input.role?.trim().toLowerCase() || "worker";
 
-    if (linkedTask && linkedTask.kind === "task") {
-      const updatedTask = this.workstreams.updateItem(input.workstreamId, linkedTask.id, {
-        threadId: launched.threadId,
-        ...(linkedTask.status === "todo" && prompt ? { status: "in_progress" } : {}),
-      });
-      if (updatedTask) {
-        const wsSummary = this.workstreams.getWorkstreamSummary(input.workstreamId, memberNames)!;
-        this.broadcastLiveEvent({
-          type: "item.upserted",
-          workstreamId: input.workstreamId,
-          item: updatedTask,
-          workstream: wsSummary,
+      const title = (
+        input.title?.trim() ||
+        (role === "orchestrator"
+          ? `${ws.title}: Orchestrator`
+          : linkedTask?.title || `${ws.title}: Track ${currentTrackCount + 1}`)
+      ).slice(0, 160);
+
+      let prompt = input.prompt?.trim() ?? "";
+      if (!prompt && role === "orchestrator") {
+        prompt = buildWorkstreamOrchestratorPrompt({
+          title: ws.title,
+          goal: ws.goal,
+          brief: ws.brief,
         });
+      } else if (!prompt && linkedTask) {
+        prompt = [
+          `You are working on task "${linkedTask.title}" (taskId: ${linkedTask.id}) in Workstream "${ws.title}".`,
+          ...(linkedTask.body ? ["", linkedTask.body] : []),
+          "",
+          "Call `workstream_get` first to inspect the shared Brief, Tasks, Validation Checks, and Notes. Update your task status and checks as you progress.",
+        ].join("\n");
+      }
+
+      const modelSelection: Record<string, unknown> = input.modelSelection ?? {
+        provider: "pi",
+        providerInstanceId: "pi",
+        instanceId: "pi",
+        model: DURABLE_PI_DEFAULT_MODEL_SLUG,
+      };
+
+      const launched = await this.launchDistributedThread({
+        orgId: input.orgId,
+        userId: input.userId,
+        brokerOrigin: input.brokerOrigin,
+        projectId,
+        title,
+        prompt: prompt || null,
+        modelSelection,
+        workstreamId: input.workstreamId,
+        branch,
+        createdBy: "user",
+        creationSource: "web",
+      });
+
+      // Ensure the track row carries an initial title/branch in shell_json immediately so peers
+      // never see a transient "Untitled track" before the first shell sync arrives.
+      const existingTrackRow = this.getThreadRow(launched.threadId);
+      if (existingTrackRow && !existingTrackRow.shell_json) {
+        const seedShell = JSON.stringify({
+          id: launched.threadId,
+          projectId,
+          title: launched.title,
+          branch,
+          status: prompt ? "running" : "idle",
+          updatedAt: new Date().toISOString(),
+        });
+        this.ctx.storage.sql.exec(
+          `UPDATE thread_registry SET shell_json = ? WHERE thread_id = ? AND shell_json IS NULL`,
+          seedShell,
+          launched.threadId,
+        );
+      }
+
+      if (linkedTask && linkedTask.kind === "task") {
+        const updatedTask = this.workstreams.updateItem(input.workstreamId, linkedTask.id, {
+          threadId: launched.threadId,
+          ...(linkedTask.status === "todo" && prompt ? { status: "in_progress" } : {}),
+        });
+        if (updatedTask) {
+          const wsSummary = this.workstreams.getWorkstreamSummary(input.workstreamId, memberNames)!;
+          this.broadcastLiveEvent({
+            type: "item.upserted",
+            workstreamId: input.workstreamId,
+            item: updatedTask,
+            workstream: wsSummary,
+          });
+        }
+      }
+
+      const summary = this.workstreams.getWorkstreamSummary(input.workstreamId, memberNames)!;
+      const tracks = this.workstreams.listTracksForWorkstream(input.workstreamId, memberNames);
+      this.broadcastLiveEvent({
+        type: "tracks.updated",
+        workstreamId: input.workstreamId,
+        tracks,
+        workstream: summary,
+      });
+
+      return {
+        threadId: launched.threadId,
+        environmentId: launched.environmentId,
+        workstreamId: input.workstreamId,
+        title: launched.title,
+        branch,
+        tracks,
+        workstream: summary,
+      };
+    } finally {
+      if (input.enforceAgentTrackCap) {
+        const nextPending = (this.pendingAgentTrackSpawns.get(input.workstreamId) ?? 1) - 1;
+        if (nextPending <= 0) {
+          this.pendingAgentTrackSpawns.delete(input.workstreamId);
+        } else {
+          this.pendingAgentTrackSpawns.set(input.workstreamId, nextPending);
+        }
       }
     }
-
-    const summary = this.workstreams.getWorkstreamSummary(input.workstreamId, memberNames)!;
-    const tracks = this.workstreams.listTracksForWorkstream(input.workstreamId, memberNames);
-    this.broadcastLiveEvent({
-      type: "tracks.updated",
-      workstreamId: input.workstreamId,
-      tracks,
-      workstream: summary,
-    });
-
-    return {
-      threadId: launched.threadId,
-      environmentId: launched.environmentId,
-      workstreamId: input.workstreamId,
-      title: launched.title,
-      branch,
-      tracks,
-      workstream: summary,
-    };
   }
 
   async linkWorkstreamThread(input: {
