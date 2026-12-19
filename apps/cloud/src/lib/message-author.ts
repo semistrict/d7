@@ -23,6 +23,18 @@ const COLLABORATOR_DISALLOWED_FIELDS: ReadonlyArray<string> = [
   "senderThreadId",
   "linkedSender",
   "guestMessageId",
+  "notification",
+  "delegatedCompletion",
+  "idleCompaction",
+  "outputSchema",
+  "createdBy",
+  "creationSource",
+  "titleSeed",
+];
+
+const COLLABORATOR_RUNTIME_RESPONSE_DISALLOWED_FIELDS: ReadonlyArray<string> = [
+  "createdBy",
+  "creationSource",
 ];
 
 function extractStr(obj: Record<string, unknown>, key: string): string | null {
@@ -108,13 +120,18 @@ function stampMessageBody(
   const rawText = hasStringText ? (next.text as string) : "";
   const cleanText = stripCollaboratorPrefix(rawText);
   const normalizedAuthor = normalizeAuthorField(author, cleanText);
+  const hasAttachments = Array.isArray(next.attachments) && next.attachments.length > 0;
 
   if (isCollaborator) {
     for (const field of COLLABORATOR_DISALLOWED_FIELDS) {
       delete next[field];
     }
-    if (cleanText.trim().length > 0) {
-      next.text = `${formatCollaboratorPrefix(normalizedAuthor.displayName, ownership?.ownerDisplayName)}${cleanText}`;
+    if (cleanText.trim().length > 0 || hasAttachments) {
+      const prefix = formatCollaboratorPrefix(
+        normalizedAuthor.displayName,
+        ownership?.ownerDisplayName,
+      );
+      next.text = cleanText.trim().length > 0 ? `${prefix}${cleanText}` : prefix;
     } else if (hasStringText) {
       next.text = cleanText;
     }
@@ -136,7 +153,7 @@ function stampMessageBody(
 /**
  * Strips any client-spoofed `context.author`, stamps server-verified human attribution,
  * and when a collaborator prompts a non-owned thread, strips disallowed control fields
- * and prefixes non-empty text with a non-owner framing header.
+ * and prefixes non-empty or attachment-bearing messages with a non-owner framing header.
  */
 export function stampMessageAuthorOnCommand(
   command: unknown,
@@ -170,18 +187,59 @@ export function stampMessageAuthorOnCommand(
     };
   }
 
-  // Strip any spoofed `context.author` (and `context.guest` for collaborators) on other commands.
-  if (obj.context && typeof obj.context === "object" && !Array.isArray(obj.context)) {
-    const ctxObj = obj.context as Record<string, unknown>;
-    const isCollaborator = ownership?.isCollaborator === true;
-    if ("author" in ctxObj || (isCollaborator && "guest" in ctxObj)) {
-      const stripped = stripContextFields(obj.context, isCollaborator);
-      return {
-        ...obj,
-        context: { ...stripped.rest, records: stripped.records },
-      };
+  const isCollaborator = ownership?.isCollaborator === true;
+  let next: Record<string, unknown> | null = null;
+
+  if (cmdType === "runtime-request.respond" && isCollaborator) {
+    for (const field of COLLABORATOR_RUNTIME_RESPONSE_DISALLOWED_FIELDS) {
+      if (field in obj) {
+        next = next ?? { ...obj };
+        delete next[field];
+      }
     }
   }
 
-  return command;
+  // Strip any spoofed `context.author` (and `context.guest` for collaborators) on other commands.
+  if (obj.context && typeof obj.context === "object" && !Array.isArray(obj.context)) {
+    const ctxObj = obj.context as Record<string, unknown>;
+    if ("author" in ctxObj || (isCollaborator && "guest" in ctxObj)) {
+      const stripped = stripContextFields(obj.context, isCollaborator);
+      next = next ?? { ...obj };
+      next.context = { ...stripped.rest, records: stripped.records };
+    }
+  }
+
+  return next ?? command;
+}
+
+export function formatRecentTranscriptMarkdown(
+  messages: ReadonlyArray<unknown>,
+  maxChars = 12_000,
+): string {
+  if (messages.length === 0) return "";
+  const sections: Array<string> = [];
+  for (const raw of messages.slice(-24)) {
+    if (!raw || typeof raw !== "object") continue;
+    const msg = raw as Record<string, unknown>;
+    const text = typeof msg.text === "string" ? msg.text.trim() : "";
+    if (!text) continue;
+    const role = typeof msg.role === "string" ? msg.role : "assistant";
+    const ctx =
+      msg.context && typeof msg.context === "object"
+        ? (msg.context as Record<string, unknown>)
+        : null;
+    const author =
+      ctx?.author && typeof ctx.author === "object"
+        ? (ctx.author as Record<string, unknown>)
+        : null;
+    const authorName =
+      typeof author?.displayName === "string" && author.displayName.trim()
+        ? author.displayName.trim()
+        : null;
+    const label = role === "user" ? authorName || "User" : "Assistant";
+    sections.push(`### ${label}\n${text}`);
+  }
+  const joined = sections.join("\n\n");
+  if (joined.length <= maxChars) return joined;
+  return `...\n${joined.slice(joined.length - maxChars)}`;
 }

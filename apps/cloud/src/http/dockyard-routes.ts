@@ -1421,7 +1421,7 @@ export async function handleDockyardRoutes(
     }
     const hub = workspaceHubStub(env, hubIdForOrg(session.orgId));
     const requestedThreadId = url.searchParams.get("threadId")?.trim();
-    const registered = await hub.listRegisteredThreads();
+    const registered = await hub.listRegisteredThreads(session.userId);
     const targets = requestedThreadId
       ? registered.filter((t) => t.threadId === requestedThreadId)
       : registered;
@@ -1476,7 +1476,7 @@ export async function handleDockyardRoutes(
     const threadId = url.searchParams.get("threadId")?.trim() || null;
     const [environmentId, rawEntries] = await Promise.all([
       hub.getEnvironmentId(),
-      hub.listActivityLog({ limit, errorsOnly, threadId }),
+      hub.listActivityLog({ limit, errorsOnly, threadId, viewerUserId: session.userId }),
     ]);
     const entries = rawEntries.map((row) => {
       let detail: Record<string, unknown> | null = null;
@@ -1523,10 +1523,20 @@ export async function handleDockyardRoutes(
     const hub = workspaceHubStub(env, hubIdForOrg(session.orgId));
     const [environmentId, registeredThreads, orgBackend] = await Promise.all([
       hub.getEnvironmentId(),
-      hub.listRegisteredThreads(),
+      hub.listRegisteredThreads(session.userId),
       resolveOrgSandboxBackend(env, session.orgId, session.orgSlug),
     ]);
     const requestedThreadId = url.searchParams.get("threadId")?.trim();
+    if (requestedThreadId) {
+      const role = await hub.getThreadAccessRoleForUser(
+        requestedThreadId,
+        session.userId,
+        hasDockyardPermission(session, "threads:write"),
+      );
+      if (role === "none") {
+        return json({ error: "Thread not found" }, 404);
+      }
+    }
     const targetThreadId =
       requestedThreadId ??
       registeredThreads.find((t) => !t.prewarmedOnly)?.threadId ??
@@ -1599,10 +1609,6 @@ export async function handleDockyardRoutes(
     const preserveWorkstream =
       body && typeof body.preserveWorkstream === "boolean" ? body.preserveWorkstream : true;
     const hub = workspaceHubStub(env, hubIdForOrg(session.orgId));
-    const role = await hub.getThreadAccessRoleForUser(sourceThreadId, session.userId, canWrite);
-    if (role === "none") {
-      return json({ error: "Thread not found." }, 404);
-    }
     try {
       const forked = await hub.forkThreadIntoNewSandbox({
         orgId: session.orgId,

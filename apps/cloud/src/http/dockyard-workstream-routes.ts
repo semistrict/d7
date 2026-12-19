@@ -185,7 +185,6 @@ export async function handleDockyardWorkstreamRoutes(
         userId: session.userId,
         canWrite,
         threadId,
-        brokerOrigin: resolveContainerBrokerOrigin(url.origin),
       });
       return json(ctx, 200);
     } catch (err) {

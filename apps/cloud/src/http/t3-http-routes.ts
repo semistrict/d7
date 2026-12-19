@@ -1323,6 +1323,8 @@ async function handleT3HttpRoutesInner(
         if (attachRole === "none") {
           return json({ error: "Attachment not found" }, 404);
         }
+      } else if (record.uploadedByUserId && record.uploadedByUserId !== activeSession.userId) {
+        return json({ error: "Attachment not found" }, 404);
       }
       const obj = await env.BACKUPS.get(record.r2Key);
       if (obj) {
@@ -1378,7 +1380,8 @@ async function handleT3HttpRoutesInner(
 
   // 2. Thread-scoped & asset/preview-stream HTTP/WS routes -> dedicated per-thread SandboxVmDO
   const canWrite = hasDockyardPermission(activeSession, "threads:write");
-  if (request.method !== "GET" && request.method !== "HEAD" && !canWrite) {
+  const isMutatingOrUpgrade = isWs || (request.method !== "GET" && request.method !== "HEAD");
+  if (isMutatingOrUpgrade && !canWrite) {
     return json({ error: "Forbidden: read-only org member" }, 403);
   }
   const hint = extractRoutingHintFromHttpPath(pathname, url);
@@ -1406,8 +1409,16 @@ async function handleT3HttpRoutesInner(
     if (threadRole === "none") {
       return json({ error: "Thread not found" }, 404);
     }
-    if (request.method !== "GET" && request.method !== "HEAD" && threadRole === "view") {
-      return json({ error: "Forbidden: read-only access on this thread" }, 403);
+    if (isMutatingOrUpgrade && threadRole !== "owner") {
+      return json(
+        {
+          error:
+            threadRole === "view"
+              ? "Forbidden: read-only access on this thread"
+              : "Forbidden: only the thread owner can perform this action",
+        },
+        403,
+      );
     }
   }
 

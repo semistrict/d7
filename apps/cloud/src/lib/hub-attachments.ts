@@ -132,6 +132,14 @@ export function r2AttachmentObjectKey(orgId: string, userId: string, attachmentI
   return `attachments/${orgId}/${userId}/${attachmentId}`;
 }
 
+export function parseAttachmentUploaderUserId(r2Key: string): string | null {
+  if (!r2Key.startsWith("attachments/")) return null;
+  const parts = r2Key.split("/");
+  if (parts.length < 4) return null;
+  const userId = parts[2]?.trim() ?? "";
+  return userId.length > 0 ? userId : null;
+}
+
 export function safeAssetFilenameSegment(fileName: string): string {
   const base = fileName.split(/[\\/]/).pop()?.trim() || "attachment";
   const cleaned = base.replace(/[^a-zA-Z0-9._-]+/g, "_").replace(/^\.+/, "");

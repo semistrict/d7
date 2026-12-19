@@ -501,5 +501,70 @@ describe("LivePresenceHub", () => {
       expect(aliceAccess.access.myRole).toBe("owner");
       expect(bobAccess.access.myRole).toBe("view");
     }
+
+    // Returning null from broadcastThreadAccessUpdated suppresses delivery to non-owners.
+    const bobCountBefore = wsBob.parsedEvents().length;
+    const aliceCountBefore = wsAlice.parsedEvents().length;
+    hub.broadcastThreadAccessUpdated((live) =>
+      live.userId === "usr_alice"
+        ? {
+            threadId: "thr_secret",
+            ownerUserId: "usr_alice",
+            ownerDisplayName: "Alice",
+            accessMode: "private",
+            collaboratorUserIds: [],
+            myRole: "owner",
+          }
+        : null,
+    );
+    expect(wsAlice.parsedEvents().length).toBe(aliceCountBefore + 1);
+    expect(wsBob.parsedEvents().length).toBe(bobCountBefore);
+  });
+
+  it("batches private thread owner lookups to a single query per peers broadcast", () => {
+    const getPrivateThreadOwners = vi.fn((ids: ReadonlyArray<string>) => {
+      const map = new Map<string, string>();
+      if (ids.includes("thr_secret")) map.set("thr_secret", "usr_alice");
+      return map;
+    });
+    const hub = new LivePresenceHub({
+      now: () => 50_000,
+      presenceThrottleMs: 0,
+      getPrivateThreadOwners,
+    });
+    const wsAlice = new FakeLiveSocket();
+    const wsBob = new FakeLiveSocket();
+    const wsCarol = new FakeLiveSocket();
+
+    hub.accept(
+      wsAlice,
+      makeIdentity({ userId: "usr_alice", sessionId: "s1", displayName: "Alice" }),
+      EMPTY_SNAPSHOT,
+    );
+    hub.accept(
+      wsBob,
+      makeIdentity({ userId: "usr_bob", sessionId: "s2", displayName: "Bob" }),
+      EMPTY_SNAPSHOT,
+    );
+    hub.accept(
+      wsCarol,
+      makeIdentity({ userId: "usr_carol", sessionId: "s3", displayName: "Carol" }),
+      EMPTY_SNAPSHOT,
+    );
+
+    getPrivateThreadOwners.mockClear();
+    wsAlice.emitMessage(
+      JSON.stringify({ type: "presence", threadId: "thr_secret", typingThreadId: "thr_secret" }),
+    );
+    expect(getPrivateThreadOwners).toHaveBeenCalledTimes(1);
+
+    const bobLast = wsBob.parsedEvents().at(-1)!;
+    const aliceLast = wsAlice.parsedEvents().at(-1)!;
+    expect(bobLast.type).toBe("peers.updated");
+    expect(aliceLast.type).toBe("peers.updated");
+    if (bobLast.type === "peers.updated" && aliceLast.type === "peers.updated") {
+      expect(bobLast.peers.find((p) => p.userId === "usr_alice")?.threadId).toBeNull();
+      expect(aliceLast.peers.find((p) => p.userId === "usr_alice")?.threadId).toBe("thr_secret");
+    }
   });
 });

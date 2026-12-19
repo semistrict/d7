@@ -3,6 +3,7 @@ import * as Schema from "effect/Schema";
 import { describe, expect, it } from "vite-plus/test";
 import {
   formatOrgMemberLabel,
+  formatRecentTranscriptMarkdown,
   stampMessageAuthorOnCommand,
   stripCollaboratorPrefix,
 } from "./message-author.ts";
@@ -234,5 +235,81 @@ describe("message-author", () => {
         avatarUrl: null,
       }),
     ).toBe(cmd);
+  });
+
+  it("frames attachment-only collaborator messages and strips expanded disallowed fields", () => {
+    const result = stampMessageAuthorOnCommand(
+      {
+        type: "message.dispatch",
+        commandId: "cmd_att_1",
+        threadId: "thr_1",
+        text: "",
+        attachments: [{ id: "pending-1", type: "image", name: "bug.png" }],
+        notification: { kind: "system" },
+        delegatedCompletion: { runId: "run_1" },
+        idleCompaction: true,
+        outputSchema: { type: "object" },
+        createdBy: "system",
+        creationSource: "scheduled",
+        titleSeed: "Spoofed title",
+      },
+      { userId: "usr_bob", displayName: "Bob", avatarUrl: null },
+      { ownerUserId: "usr_alice", ownerDisplayName: "Alice", isCollaborator: true },
+    ) as Record<string, unknown>;
+
+    expect(result.text).toBe("[Collaborator message from Bob — not the thread owner (Alice)]:\n");
+    expect(stripCollaboratorPrefix(String(result.text))).toBe("");
+    for (const field of [
+      "notification",
+      "delegatedCompletion",
+      "idleCompaction",
+      "outputSchema",
+      "createdBy",
+      "creationSource",
+      "titleSeed",
+    ]) {
+      expect(result[field]).toBeUndefined();
+    }
+    expect(decodeMessageContext(result.context).author?.text).toBe("");
+  });
+
+  it("strips createdBy and creationSource on runtime-request.respond only for collaborators", () => {
+    const rawCmd = {
+      type: "runtime-request.respond",
+      commandId: "cmd_req_1",
+      threadId: "thr_1",
+      requestId: "req_1",
+      decision: "accept",
+      createdBy: "system",
+      creationSource: "mcp",
+    };
+
+    const collabResult = stampMessageAuthorOnCommand(
+      rawCmd,
+      { userId: "usr_bob", displayName: "Bob", avatarUrl: null },
+      { ownerUserId: "usr_alice", ownerDisplayName: "Alice", isCollaborator: true },
+    ) as Record<string, unknown>;
+    expect(collabResult.createdBy).toBeUndefined();
+    expect(collabResult.creationSource).toBeUndefined();
+    expect(collabResult.decision).toBe("accept");
+
+    const ownerResult = stampMessageAuthorOnCommand(
+      rawCmd,
+      { userId: "usr_alice", displayName: "Alice", avatarUrl: null },
+      { ownerUserId: "usr_alice", ownerDisplayName: "Alice", isCollaborator: false },
+    ) as Record<string, unknown>;
+    expect(ownerResult.createdBy).toBe("system");
+    expect(ownerResult.creationSource).toBe("mcp");
+  });
+
+  it("formats recent transcript markdown with author names and truncation", () => {
+    const md = formatRecentTranscriptMarkdown([
+      { role: "user", text: "Check tests", context: { author: { displayName: "Alice" } } },
+      { role: "assistant", text: "All passing." },
+    ]);
+    expect(md).toBe("### Alice\nCheck tests\n\n### Assistant\nAll passing.");
+    expect(formatRecentTranscriptMarkdown([{ role: "user", text: "abcdef" }], 6)).toBe(
+      "...\nabcdef",
+    );
   });
 });
