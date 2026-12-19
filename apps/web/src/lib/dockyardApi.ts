@@ -1,8 +1,12 @@
-import { connectionDatabaseName, dockyardRelay } from "../cloud/publicConfig";
+import { connectionDatabaseName, dockyardRelay, isDockyardCloud } from "../cloud/publicConfig";
 import type { BlockingRpcOperationKind } from "@t3tools/client-runtime/rpc";
 import { msg } from "gt-react";
 import { m } from "~/i18n/messages";
 import { trackBlockingOperation } from "~/rpc/blockingOperationState";
+
+export function isDockyardCloudMode(): boolean {
+  return isDockyardCloud();
+}
 
 export interface DockyardUser {
   /** Pairwise Bouncer subject (`usr_...`). Bouncer never exposes raw user emails. */

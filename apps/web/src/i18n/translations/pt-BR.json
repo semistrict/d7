@@ -23657,6 +23657,239 @@
   "819c3ca502415a0b": "O ambiente local está desativado.",
   "79183ccad52902e4": "Entrada do terminal",
   "44d5235a44eca3e1": "Histórico de rolagem do terminal",
+  "bfd7dd7a4d87828b": ["Open workstream ", ["title"]],
+  "ad57addf75c39ce4": ["Branch collision with ", ["title"]],
+  "6e411a0bc3bff6e9": [
+    "Open workstream ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "8d509b086cd86b9c": [
+    "Another active track is using this branch: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "f4c43b399ce818b2": [
+    "Branch collision · ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "a7ec0882338effb2": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " is typing…"
+  ],
+  "ce515252ff488b3e": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " and ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " are typing…"
+  ],
+  "f642b37a4374a907": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " and ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " others are typing…"
+  ],
+  "50c27a8bf22e3bfe": "Feature Build",
+  "df9e5a60a22defd9": "Define scope, interfaces, and edge cases",
+  "416a1730d863985f": "Implement core changes across affected modules",
+  "71b5054dc96a062d": "Wire UI surfaces and end-to-end flows",
+  "9cc7586e5e673f1a": "Typecheck, lint, and unit tests pass",
+  "ac4350eb0ffdc3f1": "Primary user flow verified end-to-end",
+  "38286918c1cf91c9": "Migration",
+  "0f4f2440fc09a979": "Audit existing usage and compatibility constraints",
+  "44e1d69160c0e6f0": "Roll out new implementation with safe fallback",
+  "c3f018c0d3290f55": "Remove legacy code paths and update docs",
+  "ec3ce08543aa8e1a": "Zero regression on existing data and APIs",
+  "cd858cbb942930b8": "Rollback path documented and tested",
+  "cd2caf56440e6010": "Bug / CVE Sweep",
+  "0719a76b2050d0f1": "Reproduce failure cases and map affected call sites",
+  "884780eb604996b2": "Patch root causes in parallel tracks",
+  "e0abd5aff8e83759": "Verify fix coverage across edge cases",
+  "315215764fd7a9e7": "All reproduction cases pass cleanly",
+  "ff8e505eec14772a": "No newly introduced lint or type regressions",
+  "818b1c5a42c1d0ae": "Research & Discovery",
+  "6c606e3a868791b0": "Survey codebase, dependencies, and constraints",
+  "d98f09e92d2a08f5": "Compare candidate approaches and tradeoffs",
+  "67e2e641fde71dc8": "Write recommendation and next-step plan",
+  "5f16034f1e3ae1a9": "Findings backed by primary code or benchmark evidence",
+  "3e346fae827f6c6e": "Open questions and decision criteria recorded",
+  "29dc49f29b8733df": "Could not create workstream",
+  "ffafd2577e92e203": "Select project",
+  "27427acaf0946d15": "e.g. OAuth2 session migration",
+  "0fc55431bac2933e": "What does done look like for this workstream?",
+  "24a53ee93ee98032": "Remove task",
+  "94e351b47e1a4577": "Add a starter task…",
+  "9173e7023d74afc5": "Remove check",
+  "39582e113394a982": "Add an acceptance check…",
+  "d32bc6b9bebbb8bb": "New Workstream",
+  "6c72ecf38935fbd6": "Coordinate parallel agent tracks, shared plans, and live validation with your team.",
+  "8be13b1a9a730870": "Template",
+  "3ac8ed47fe50bd34": "Title",
+  "6db6491ad27026c9": "Goal",
+  "8b5b0920371ef982": "Default Branch",
+  "0cf1894bc45d787f": "Starter Tasks",
+  "80f4476711aee445": "Validation Contract",
+  "e32d8ffb7bf8845d": "Create Workstream",
+  "152fde6f7e82eb77": ["Stop following ", ["name"]],
+  "52576e2b22f09d4f": ["Follow ", ["name"]],
+  "c70a823a52fccd77": [
+    "Following ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " (click to unfollow)"
+  ],
+  "bae0324d2a20042b": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " (click to follow)"
+  ],
+  "0325345a208bc875": "Active",
+  "512c0fd8ae5f4b68": "Archived",
+  "b725d5af5e6ac805": "Worker",
+  "126cbf095a74fc95": "Orchestrator",
+  "9901381cdd0af5e4": "Validator",
+  "c88e416e195a76ea": "Research",
+  "58280c7e94bd399c": "Unlink track from workstream",
+  "f72899538de0d913": ["Shares branch with ", ["title"]],
+  "f5e1d7fec3f7dd46": "Could not save brief",
+  "0dfcc66f324c11b1": "Brief saved",
+  "5f89db68557b941a": "Clear outcome statement for this workstream",
+  "b94df81bc07e2e02": "Architecture notes, constraints, links, and shared context for humans and agents…",
+  "36598332160a35e8": "Could not add task",
+  "a38658ac69f74ec8": "Could not update task",
+  "6ae5ca29f022cd56": "Could not delete task",
+  "9318d11713a8237f": "Add a task to the plan…",
+  "a37dcc3021f46413": "In Progress",
+  "80eea8bf570080ab": "Review",
+  "254d5b7d7ebec043": "To Do",
+  "38143193fe5f9883": ["Advance status for ", ["title"]],
+  "a7c4adbccd99b157": "Delete task",
+  "4a79235d7d13cac1": "Could not add validation check",
+  "5f24db46a2fdf01d": "Could not update check",
+  "646eb2d5129e1f0a": "Could not save evidence",
+  "52476ece348569ca": "Could not delete check",
+  "03bdd62fc9dc813b": "Add an acceptance criterion or verification check…",
+  "550c00b6d539ad64": "Passing",
+  "51ee23bd33d228f4": "Failing",
+  "36e2fc98787cba56": ["Toggle check status for ", ["title"]],
+  "feaf92f3dde530f7": "Delete check",
+  "0599896fff681756": "Paste command output, test summary, or verification link…",
+  "8b3daa6cf06588ce": "Could not post note",
+  "f5f5efe1b07459b8": "Could not delete note",
+  "b66ba5ff8c6d37a7": "Decision or finding title (optional)",
+  "e71c22b8743810e2": "Record a decision, handoff note, or @mention a teammate…",
+  "ca5f9da157b9e762": "Delete note",
+  "7429901afc4865ea": "No connected environment available",
+  "92d4ef1e3919906b": "Could not update status",
+  "77eab80c99ae362c": "Could not launch agent track",
+  "906498e048aec134": "Launched agent track",
+  "7317fe0b439e5cde": [["title"], " · Orchestrator"],
+  "43997ec4442e843e": "Could not start orchestrator",
+  "b44af7e8e9fd3ada": "Orchestrator track started",
+  "b19fc433a18d34ab": "Could not launch track for task",
+  "5b32344204beaf07": "Could not unlink track",
+  "dde4e112879f4fa4": "Could not delete workstream",
+  "bfeb3d010a3df495": "Back to workspace",
+  "cc186907ca69ee1c": "Workstream",
+  "45554a3d98378c91": "Delete workstream",
+  "010c11a67fc86b9e": "Parallel Agent Fleet",
+  "7a19d834415252e7": "Shared Living Artifacts",
+  "d14bb6e682ce27c3": "Workstream artifacts",
+  "a9c2edbc3e3c9193": "e.g. Implement OAuth callback handler",
+  "50f9d49fd4c7b22d": "Instructions for this agent track…",
+  "ae3c0303a55d4fb2": "Needs Human",
+  "570bff51f0e61a2c": "Branch collision",
+  "f063cbd05f45646b": "A teammate or agent updated this brief.",
+  "33edc76d6c33d209": "Load latest",
+  "455d27fe5364b401": "Shared Brief",
+  "f1c2b5efcc7cc7e7": "Unsaved changes",
+  "68c568c2af1d212e": "Synced with team and agent fleet",
+  "d94a775c47f0f9a1": "Save Brief",
+  "0cb5c88428e3444f": "No tasks yet. Add tasks above or run the Orchestrator to generate a plan.",
+  "6d7e4298dbdcc21b": "Open Track",
+  "fe6a3122b9d8475d": "Launch Track",
+  "8ea060dac070eb89": "No validation checks yet. Define acceptance criteria that agents and teammates verify independently.",
+  "2b4a12b89bffebd2": "Save Evidence",
+  "7900aaec45a4a0a0": "No evidence recorded",
+  "e6abddf83455a5bc": "Edit evidence",
+  "0ffb50b6ca5741de": "Add evidence",
+  "58b19d9992263758": "Post Note",
+  "3b255e54d955bca3": "No notes or decisions yet. Share findings and decisions with teammates and agents.",
+  "a3c5e627804a2895": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " Needs Human"
+  ],
+  "fd43360e24dd594a": "New Track",
+  "1acd48405057046c": "Run Orchestrator",
+  "859aae3168bc1373": "Loading workstream…",
+  "a2f97fd0e41331c3": "Parallel Agent Fleet",
+  "15b9ff46a77bfdb2": "No agent tracks running yet",
+  "ca04b575574f7553": "Start an individual worker track or launch the Orchestrator to fan out tasks in parallel.",
+  "48742f66a55663a5": "Launch first agent track",
+  "87d0b7005cf0bc62": "Brief",
+  "1ff922326a0613a5": "Plan & Tasks",
+  "bbf59f65a8a3b1a0": "Validation",
+  "134b0b0b4475cf60": "Notes & Decisions",
+  "7fff5c88cbdd5e91": "Launch Agent Track",
+  "b99e616ec304db2a": "Spawn a new thread linked to this workstream.",
+  "dca19aaac9271862": "Track Title",
+  "882899ce03a4baa3": "Role",
+  "997fabcfbedf6f56": "Initial Prompt",
+  "d951781332ca497a": "Launch in Fleet",
+  "b7ded8fd08745f9f": "Launch & Open",
+  "417e074242af8575": "Delete Workstream",
+  "a31b51e2851d6cc4": "Remove this workstream and its shared plan, validation checks, and notes. Linked agent threads stay accessible in your workspace.",
+  "f9ff043301f379a8": ["Unfollow ", ["name"]],
+  "23143becbbe47d3b": "New workstream",
+  "84e3afe64fd53ccc": [
+    "Following ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "af172ccb18c2b5bd": "Unfollow",
+  "0d7c368663b8725b": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " active"
+  ],
+  "2984f2fc750478b4": "Workstreams",
+  "2a88e3bb50717a7c": "Start a workstream",
+  "2bc29a544b75a5f7": "Online Teammates",
+  "cc135286874e4cb2": "Following",
+  "bc6cc3c6881bb16a": "Follow",
   "b10c32722fb81062": ["Slide ", ["number"]],
   "d27c0abf15356201": "Este navegador não consegue desenhar slides.",
   "687612b219717474": "Pré-visualização limitada a apresentações de 1 a 500 slides.",

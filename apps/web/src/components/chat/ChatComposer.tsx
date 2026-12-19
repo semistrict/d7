@@ -15,6 +15,11 @@ import {
   runtimeModeDenial,
 } from "./runtimeModeConfig";
 import { isLocalEnvironmentDisabled } from "../../localEnvironment";
+import { isDockyardCloudMode } from "~/lib/dockyardApi";
+import {
+  clearComposerTyping,
+  reportComposerTyping,
+} from "../cloud/workstreams/workstreamsLiveStore";
 import { usePrimaryEnvironmentId } from "../../state/environments";
 import { useRightPanelStore } from "~/rightPanelStore";
 import {
@@ -1967,6 +1972,13 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       return;
     }
     onTypingGuardDraftChange();
+    if (textChanged && routeKind === "server" && activeThreadId && isDockyardCloudMode()) {
+      if (nextPrompt.trim().length > 0) {
+        reportComposerTyping(activeThreadId);
+      } else {
+        clearComposerTyping(activeThreadId);
+      }
+    }
     if (textChanged) pendingPromptHistoryRef.current = null;
     promptRef.current = nextPrompt;
     setPrompt(nextPrompt);
@@ -2848,6 +2860,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     });
     setComposerSubmissionError(submission.validationMessage);
     if (!submission.didDispatch) return false;
+    if (routeKind === "server" && isDockyardCloudMode()) {
+      clearComposerTyping(activeThreadId);
+    }
     onTypingGuardSend();
     if (shouldBlurMobileComposerOnSubmit()) {
       blurMobileComposerAfterSend();
@@ -4490,6 +4505,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         ) {
           pendingPromptHistoryRef.current = null;
           onTypingGuardBlur();
+          if (routeKind === "server" && isDockyardCloudMode()) {
+            clearComposerTyping(activeThreadId);
+          }
         }
         scheduleComposerCollapseCheck();
       }}

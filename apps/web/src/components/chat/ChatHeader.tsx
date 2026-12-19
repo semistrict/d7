@@ -62,6 +62,7 @@ interface ChatHeaderProps {
   activeThreadEnvironmentId: EnvironmentId;
   activeThreadId: ThreadId;
   activeThreadTitle: string;
+  activeThreadBranch?: string | null | undefined;
   activeThreadPersistentIdentity?: PersistentThreadIdentity | null | undefined;
   activeThreadLinkOrigin?: string | null | undefined;
   isServerThread: boolean;
@@ -89,6 +90,7 @@ export const ChatHeader = memo(function ChatHeader({
   activeThreadEnvironmentId,
   activeThreadId,
   activeThreadTitle,
+  activeThreadBranch,
   activeThreadPersistentIdentity,
   activeThreadLinkOrigin,
   isServerThread,
@@ -481,6 +483,8 @@ export const ChatHeader = memo(function ChatHeader({
         <DockyardThreadControls
           environmentId={activeThreadEnvironmentId}
           threadId={activeThreadId}
+          projectId={activeProject?.id ?? null}
+          branch={activeThreadBranch ?? null}
         />
       ) : null}
       {isServerThread ? <GuestShareIndicator threadRef={activeThreadRef} /> : null}

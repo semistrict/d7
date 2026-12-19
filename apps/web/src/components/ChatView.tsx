@@ -281,6 +281,7 @@ import { useRememberedWorktreeRepositories } from "../worktreeRepositoryChoiceSt
 import { useActiveCopyReferenceReader } from "../hooks/useActiveCopyReferenceTarget";
 import { useDockyardDraftPrewarm } from "./cloud/useDockyardDraftPrewarm";
 import { useDockyardContext } from "./cloud/DockyardOrgSwitcher";
+import { DockyardThreadTypingStrip } from "./cloud/workstreams/DockyardThreadPresence";
 import { isPreviewFocused } from "../lib/previewFocus";
 import { getTerminalFocusOwner } from "../lib/terminalFocus";
 import { draftModelSelectionApplies, threadHasStarted } from "../lib/chatThreadActions";
@@ -4053,6 +4054,7 @@ export default function ChatView(props: ChatViewProps) {
               activeThreadId={activeThread.id}
               isServerThread={isServerThread}
               activeThreadTitle={activeThread.title}
+              activeThreadBranch={activeThreadBranch}
               activeThreadPersistentIdentity={activeThreadShell?.persistentIdentity ?? null}
               activeThreadLinkOrigin={
                 activeThreadShell?.linkOrigin == null
@@ -4305,6 +4307,9 @@ export default function ChatView(props: ChatViewProps) {
                   >
                     <ChildThreadApprovals threadRef={activeThreadRef} />
                     <div className="relative">
+                      {isServerThread && activeThreadId ? (
+                        <DockyardThreadTypingStrip threadId={activeThreadId} />
+                      ) : null}
                       <ComposerSurface.Shell contextRow={showComposerContextStrip}>
                         <ComposerSurface.Host
                           inert={queuedRunEdit.isSaving}
