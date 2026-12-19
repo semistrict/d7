@@ -3835,12 +3835,23 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
     const workstreamId = input.workstreamId?.trim() || null;
     const branch = input.branch?.trim() || null;
     const now = Date.now();
+    const initialShellJson = workstreamId
+      ? JSON.stringify({
+          id: threadId,
+          projectId: input.projectId,
+          title: input.title?.trim() || "New track",
+          branch,
+          status: input.prompt?.trim() ? "running" : "idle",
+          updatedAt: new Date(now).toISOString(),
+        })
+      : null;
     this.ctx.storage.sql.exec(
-      `INSERT INTO thread_registry (thread_id, project_id, sandbox_id, workstream_id, prewarmed_only, created_by_user_id, created_at, updated_at)
-       VALUES (?, ?, ?, ?, 0, ?, ?, ?)`,
+      `INSERT INTO thread_registry (thread_id, project_id, sandbox_id, shell_json, workstream_id, prewarmed_only, created_by_user_id, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?)`,
       threadId,
       input.projectId,
       sandboxId,
+      initialShellJson,
       workstreamId,
       input.userId || null,
       now,

@@ -833,10 +833,17 @@ function openSocket(): void {
     }
     if (!parsed || typeof parsed !== "object" || !("type" in parsed)) return;
     const frame = parsed as WorkstreamsLiveServerFrame;
+    const wasHydrated = state.hydrated;
     if (frame.type === "snapshot") {
       clearHttpFallbackTimer();
     }
     setState(reduceWorkstreamsLiveFrame(state, frame));
+    if (frame.type === "snapshot" && wasHydrated) {
+      // Refresh any currently loaded workstream details after a reconnect so missed item events sync.
+      for (const loadedId of Object.keys(state.detailsById)) {
+        void fetchWorkstreamDetail(loadedId, { force: true });
+      }
+    }
   });
 
   socket.addEventListener("close", () => {
@@ -879,16 +886,16 @@ function closeSocket(): void {
 }
 
 async function hydrateFromHttp(): Promise<void> {
-  if (!isDockyardCloudMode()) return;
+  if (!isDockyardCloudMode() || state.hydrated) return;
   const result = await listWorkstreams();
-  if (!result.ok) return;
+  if (!result.ok || state.hydrated) return;
   setState(
     reduceWorkstreamsLiveFrame(state, {
       type: "snapshot",
       me: getDockyardContextSnapshot()?.user.userId ?? null,
       workstreams: result.data.workstreams,
       tracks: result.data.tracks,
-      peers: result.data.peers,
+      peers: result.data.peers ?? state.peers,
     }),
   );
 }
@@ -959,18 +966,17 @@ export function applyWorkstreamItemDeleted(workstreamId: string, itemId: string)
   setState(reduceWorkstreamsLiveFrame(state, { type: "item.deleted", workstreamId, itemId }));
 }
 
-export function applyWorkstreamTrackAdded(
+export function applyWorkstreamTracksUpdated(
   workstreamId: string,
-  track: WorkstreamTrackSummary,
+  tracks: ReadonlyArray<WorkstreamTrackSummary>,
+  workstream?: WorkstreamSummary,
 ): void {
-  const existing = state.tracks.filter(
-    (entry) => entry.workstreamId === workstreamId && entry.threadId !== track.threadId,
-  );
   setState(
     reduceWorkstreamsLiveFrame(state, {
       type: "tracks.updated",
       workstreamId,
-      tracks: [track, ...existing],
+      tracks,
+      ...(workstream ? { workstream } : {}),
     }),
   );
 }
@@ -1181,6 +1187,14 @@ export function useBranchCollisions(
       return computed;
     },
     () => EMPTY_TRACKS,
+  );
+}
+
+export function useFollowingUserId(): string | null {
+  return useSyncExternalStore(
+    subscribe,
+    () => state.followingUserId,
+    () => null,
   );
 }
 

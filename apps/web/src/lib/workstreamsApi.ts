@@ -94,7 +94,7 @@ export interface OrgPresencePeer {
 export interface WorkstreamsListResponse {
   readonly workstreams: ReadonlyArray<WorkstreamSummary>;
   readonly tracks: ReadonlyArray<WorkstreamTrackSummary>;
-  readonly peers: ReadonlyArray<OrgPresencePeer>;
+  readonly peers?: ReadonlyArray<OrgPresencePeer>;
 }
 
 export interface CreateWorkstreamInput {
@@ -148,8 +148,12 @@ export interface CreateWorkstreamTrackInput {
 
 export interface CreateWorkstreamTrackResponse {
   readonly threadId: string;
+  readonly environmentId?: string;
   readonly workstreamId: string;
-  readonly track: WorkstreamTrackSummary;
+  readonly title?: string;
+  readonly branch?: string | null;
+  readonly tracks: ReadonlyArray<WorkstreamTrackSummary>;
+  readonly workstream?: WorkstreamSummary;
 }
 
 async function fetchWorkstreamJson<T>(
@@ -212,7 +216,7 @@ export function updateWorkstream(
 
 export function deleteWorkstream(
   id: string,
-): Promise<DockyardApiResult<{ readonly deleted: true; readonly id: string }>> {
+): Promise<DockyardApiResult<{ readonly deleted: true; readonly workstreamId?: string }>> {
   return fetchWorkstreamJson(`/api/dockyard/workstreams/${encodeURIComponent(id)}`, {
     method: "DELETE",
   });
@@ -270,16 +274,22 @@ export function createWorkstreamTrack(
   );
 }
 
-export function linkWorkstreamTrack(
+export function unlinkWorkstreamTrack(
   workstreamId: string,
   threadId: string,
-  targetWorkstreamId: string | null,
-): Promise<DockyardApiResult<{ readonly workstreamId: string | null }>> {
+): Promise<
+  DockyardApiResult<{
+    readonly unlinked: true;
+    readonly workstreamId: string;
+    readonly threadId: string;
+    readonly tracks: ReadonlyArray<WorkstreamTrackSummary>;
+    readonly workstream?: WorkstreamSummary;
+  }>
+> {
   return fetchWorkstreamJson(
-    `/api/dockyard/workstreams/${encodeURIComponent(workstreamId)}/tracks/${encodeURIComponent(threadId)}/link`,
+    `/api/dockyard/workstreams/${encodeURIComponent(workstreamId)}/tracks/${encodeURIComponent(threadId)}`,
     {
-      method: "POST",
-      body: JSON.stringify({ workstreamId: targetWorkstreamId }),
+      method: "DELETE",
     },
   );
 }

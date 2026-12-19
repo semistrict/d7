@@ -30,7 +30,7 @@ import {
   createWorkstreamTrack,
   deleteWorkstream,
   deleteWorkstreamItem,
-  linkWorkstreamTrack,
+  unlinkWorkstreamTrack,
   updateWorkstream,
   updateWorkstreamItem,
   type WorkstreamCheckStatus,
@@ -69,7 +69,7 @@ import {
   applyWorkstreamItemDeleted,
   applyWorkstreamItemUpsert,
   applyWorkstreamRecord,
-  applyWorkstreamTrackAdded,
+  applyWorkstreamTracksUpdated,
   setActivePresence,
   useBranchCollisions,
   useThreadViewers,
@@ -238,7 +238,8 @@ function BriefEditorPane({ workstream }: { readonly workstream: WorkstreamRecord
   const gt = useGT();
   const [editedGoal, setEditedGoal] = useState<string | null>(null);
   const [editedBrief, setEditedBrief] = useState<string | null>(null);
-  const [editedBaseUpdatedAt, setEditedBaseUpdatedAt] = useState<string | null>(null);
+  const [editedBaseGoal, setEditedBaseGoal] = useState<string | null>(null);
+  const [editedBaseBrief, setEditedBaseBrief] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
   const goalDraft = editedGoal ?? workstream.goal;
@@ -247,7 +248,9 @@ function BriefEditorPane({ workstream }: { readonly workstream: WorkstreamRecord
     (editedGoal !== null && editedGoal !== workstream.goal) ||
     (editedBrief !== null && editedBrief !== workstream.brief);
   const hasRemoteUpdate =
-    isDirty && editedBaseUpdatedAt !== null && editedBaseUpdatedAt !== workstream.updatedAt;
+    isDirty &&
+    ((editedBaseGoal !== null && editedBaseGoal !== workstream.goal) ||
+      (editedBaseBrief !== null && editedBaseBrief !== workstream.brief));
 
   const handleSave = async () => {
     if (saving) return;
@@ -268,7 +271,8 @@ function BriefEditorPane({ workstream }: { readonly workstream: WorkstreamRecord
     applyWorkstreamRecord(result.data.workstream);
     setEditedGoal(null);
     setEditedBrief(null);
-    setEditedBaseUpdatedAt(null);
+    setEditedBaseGoal(null);
+    setEditedBaseBrief(null);
     toastManager.add({
       type: "success",
       title: gt`Brief saved`,
@@ -288,7 +292,8 @@ function BriefEditorPane({ workstream }: { readonly workstream: WorkstreamRecord
             onClick={() => {
               setEditedGoal(null);
               setEditedBrief(null);
-              setEditedBaseUpdatedAt(null);
+              setEditedBaseGoal(null);
+              setEditedBaseBrief(null);
             }}
           >
             <T>Load latest</T>
@@ -308,7 +313,10 @@ function BriefEditorPane({ workstream }: { readonly workstream: WorkstreamRecord
           size="sm"
           value={goalDraft}
           onChange={(event) => {
-            if (editedBaseUpdatedAt === null) setEditedBaseUpdatedAt(workstream.updatedAt);
+            if (editedBaseGoal === null) {
+              setEditedBaseGoal(workstream.goal);
+              setEditedBaseBrief(workstream.brief);
+            }
             setEditedGoal(event.target.value);
           }}
           placeholder={gt`Clear outcome statement for this workstream`}
@@ -327,7 +335,10 @@ function BriefEditorPane({ workstream }: { readonly workstream: WorkstreamRecord
           rows={12}
           value={briefDraft}
           onChange={(event) => {
-            if (editedBaseUpdatedAt === null) setEditedBaseUpdatedAt(workstream.updatedAt);
+            if (editedBaseGoal === null) {
+              setEditedBaseGoal(workstream.goal);
+              setEditedBaseBrief(workstream.brief);
+            }
             setEditedBrief(event.target.value);
           }}
           placeholder={gt`Architecture notes, constraints, links, and shared context for humans and agents…`}
@@ -1014,7 +1025,7 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
       });
       return;
     }
-    applyWorkstreamTrackAdded(workstream.id, result.data.track);
+    applyWorkstreamTracksUpdated(workstream.id, result.data.tracks, result.data.workstream);
     setNewTrackOpen(false);
     setTrackTitle("");
     setTrackBranch("");
@@ -1055,7 +1066,7 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
       });
       return;
     }
-    applyWorkstreamTrackAdded(workstream.id, result.data.track);
+    applyWorkstreamTracksUpdated(workstream.id, result.data.tracks, result.data.workstream);
     toastManager.add({
       type: "success",
       title: gt`Orchestrator track started`,
@@ -1091,7 +1102,7 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
       });
       return;
     }
-    applyWorkstreamTrackAdded(workstream.id, result.data.track);
+    applyWorkstreamTracksUpdated(workstream.id, result.data.tracks, result.data.workstream);
     applyWorkstreamItemUpsert(workstream.id, {
       ...task,
       threadId: result.data.threadId,
@@ -1101,7 +1112,7 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
   };
 
   const handleUnlinkTrack = async (track: WorkstreamTrackSummary) => {
-    const result = await linkWorkstreamTrack(track.workstreamId, track.threadId, null);
+    const result = await unlinkWorkstreamTrack(track.workstreamId, track.threadId);
     if (!result.ok) {
       toastManager.add({
         type: "error",
@@ -1110,7 +1121,7 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
       });
       return;
     }
-    reload();
+    applyWorkstreamTracksUpdated(track.workstreamId, result.data.tracks, result.data.workstream);
   };
 
   const handleDeleteWorkstream = async () => {
@@ -1171,7 +1182,7 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
               {workstream ? workstream.title : gt`Workstream`}
             </h1>
             {workstream ? (
-              <div className="w-28 shrink-0">
+              <div className="min-w-28 shrink-0">
                 <Select
                   value={workstream.status}
                   onValueChange={(value) => {
@@ -1403,9 +1414,12 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
               </div>
 
               <div className="min-h-0 flex-1 overflow-y-auto p-4">
-                {activeTab === "brief" ? <BriefEditorPane workstream={workstream} /> : null}
+                {activeTab === "brief" ? (
+                  <BriefEditorPane key={workstream.id} workstream={workstream} />
+                ) : null}
                 {activeTab === "tasks" ? (
                   <TasksPane
+                    key={workstream.id}
                     workstream={workstream}
                     tasks={tasks}
                     onOpenTrack={openThread}
@@ -1414,13 +1428,25 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
                   />
                 ) : null}
                 {activeTab === "checks" ? (
-                  <ChecksPane workstream={workstream} checks={checks} />
+                  <ChecksPane key={workstream.id} workstream={workstream} checks={checks} />
                 ) : null}
-                {activeTab === "notes" ? <NotesPane workstream={workstream} notes={notes} /> : null}
+                {activeTab === "notes" ? (
+                  <NotesPane key={workstream.id} workstream={workstream} notes={notes} />
+                ) : null}
               </div>
             </section>
           </div>
-        ) : null}
+        ) : (
+          <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
+            <p className="text-sm text-muted-foreground">
+              <T>This workstream is no longer available.</T>
+            </p>
+            <Button size="sm" variant="outline" onClick={() => void navigate({ to: "/" })}>
+              <ArrowLeftIcon />
+              <T>Back to workspace</T>
+            </Button>
+          </div>
+        )}
       </div>
 
       <Dialog open={newTrackOpen} onOpenChange={setNewTrackOpen}>

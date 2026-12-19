@@ -2,7 +2,7 @@ import { T, useGT, Var } from "gt-react";
 import type { OrgPresencePeer } from "~/lib/workstreamsApi";
 import { DockyardMemberAvatar } from "../DockyardMemberAvatar";
 import { SharedTooltipTrigger } from "../../ui/shared-tooltip";
-import { startFollowingPeer, stopFollowingPeer, useFollowingPeer } from "./workstreamsLiveStore";
+import { startFollowingPeer, stopFollowingPeer, useFollowingUserId } from "./workstreamsLiveStore";
 
 export function WorkstreamPeerAvatarStack({
   peers,
@@ -14,7 +14,7 @@ export function WorkstreamPeerAvatarStack({
   readonly maxVisible?: number;
 }) {
   const gt = useGT();
-  const followingPeer = useFollowingPeer();
+  const followingUserId = useFollowingUserId();
 
   if (peers.length === 0) return null;
 
@@ -24,7 +24,7 @@ export function WorkstreamPeerAvatarStack({
   return (
     <div className="flex shrink-0 items-center -space-x-1">
       {visible.map((peer) => {
-        const isFollowing = followingPeer?.userId === peer.userId;
+        const isFollowing = followingUserId === peer.userId;
         const label = isFollowing ? (
           <T>
             Following <Var>{peer.displayName}</Var> (click to unfollow)
