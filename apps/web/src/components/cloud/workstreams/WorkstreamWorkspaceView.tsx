@@ -23,7 +23,7 @@ import {
   UnlinkIcon,
   XCircleIcon,
 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { isElectron } from "~/env";
 import {
   createWorkstreamItem,
@@ -70,7 +70,8 @@ import {
   applyWorkstreamItemUpsert,
   applyWorkstreamRecord,
   applyWorkstreamTracksUpdated,
-  setActivePresence,
+  popActivePresence,
+  pushActivePresence,
   useBranchCollisions,
   useThreadViewers,
   useWorkstreamDetail,
@@ -167,68 +168,64 @@ function TrackCard({
         : "size-2 shrink-0 rounded-full bg-muted-foreground/50";
 
   return (
-    <div
-      role="button"
-      tabIndex={0}
-      onClick={() => onOpenTrack(track.threadId)}
-      onKeyDown={(event) => {
-        if (event.key === "Enter" || event.key === " ") {
-          event.preventDefault();
-          onOpenTrack(track.threadId);
-        }
-      }}
-      className="group flex cursor-pointer flex-col gap-2 rounded-lg border border-border bg-card p-3 text-left transition-colors hover:border-ring/50 hover:bg-accent/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-    >
+    <div className="group flex flex-col gap-2 rounded-lg border border-border bg-card p-3 transition-colors hover:border-ring/50 hover:bg-accent/30">
       <div className="flex items-start justify-between gap-2">
-        <div className="flex min-w-0 items-center gap-2">
-          <span aria-hidden="true" className={dotClass} />
-          <span className="truncate text-sm font-medium text-foreground">{track.title}</span>
-        </div>
+        <button
+          type="button"
+          onClick={() => onOpenTrack(track.threadId)}
+          className="flex min-w-0 flex-1 cursor-pointer flex-col gap-2 rounded-md text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+        >
+          <div className="flex w-full min-w-0 items-center gap-2">
+            <span aria-hidden="true" className={dotClass} />
+            <span className="truncate text-sm font-medium text-foreground">{track.title}</span>
+            <ArrowUpRightIcon
+              aria-hidden="true"
+              className="size-3.5 shrink-0 text-muted-foreground opacity-60 transition-opacity group-hover:opacity-100"
+            />
+          </div>
+
+          <div className="flex w-full flex-wrap items-center gap-1.5">
+            {track.branch ? (
+              <Badge variant="outline" size="sm">
+                <GitBranchIcon />
+                <span className="max-w-36 truncate font-mono">{track.branch}</span>
+              </Badge>
+            ) : null}
+            {track.needsHuman ? (
+              <Badge variant="warning" size="sm">
+                <AlertTriangleIcon />
+                <T>Needs Human</T>
+              </Badge>
+            ) : null}
+            {collisions.length > 0 ? (
+              <Badge
+                variant="warning"
+                size="sm"
+                title={gt`Shares branch with ${{ title: collisions[0]!.title }}`}
+              >
+                <AlertTriangleIcon />
+                <T>Branch collision</T>
+              </Badge>
+            ) : null}
+            {track.createdByName ? (
+              <span className="ml-auto truncate text-xs text-muted-foreground">
+                {track.createdByName}
+              </span>
+            ) : null}
+          </div>
+        </button>
+
         <div className="flex shrink-0 items-center gap-1">
           <WorkstreamPeerAvatarStack peers={viewers} size="xs" maxVisible={3} />
           <Button
             size="icon-micro"
             variant="ghost-muted"
             aria-label={gt`Unlink track from workstream`}
-            onClick={(event) => {
-              event.stopPropagation();
-              onUnlinkTrack(track);
-            }}
+            onClick={() => onUnlinkTrack(track)}
           >
             <UnlinkIcon />
           </Button>
-          <ArrowUpRightIcon className="size-3.5 text-muted-foreground opacity-60 transition-opacity group-hover:opacity-100" />
         </div>
-      </div>
-
-      <div className="flex flex-wrap items-center gap-1.5">
-        {track.branch ? (
-          <Badge variant="outline" size="sm">
-            <GitBranchIcon />
-            <span className="max-w-36 truncate font-mono">{track.branch}</span>
-          </Badge>
-        ) : null}
-        {track.needsHuman ? (
-          <Badge variant="warning" size="sm">
-            <AlertTriangleIcon />
-            <T>Needs Human</T>
-          </Badge>
-        ) : null}
-        {collisions.length > 0 ? (
-          <Badge
-            variant="warning"
-            size="sm"
-            title={gt`Shares branch with ${{ title: collisions[0]!.title }}`}
-          >
-            <AlertTriangleIcon />
-            <T>Branch collision</T>
-          </Badge>
-        ) : null}
-        {track.createdByName ? (
-          <span className="ml-auto truncate text-xs text-muted-foreground">
-            {track.createdByName}
-          </span>
-        ) : null}
       </div>
     </div>
   );
@@ -955,16 +952,17 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
   const [creatingTrack, setCreatingTrack] = useState(false);
   const [launchingOrchestrator, setLaunchingOrchestrator] = useState(false);
   const [launchingTaskId, setLaunchingTaskId] = useState<string | null>(null);
+  const presenceSourceId = useId();
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
   const [deletingWorkstream, setDeletingWorkstream] = useState(false);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- reports active workstream presence to the live multiplayer WebSocket while mounted
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- reports active workstream presence on a reference-counted stack while mounted
   useEffect(() => {
-    setActivePresence({ workstreamId, threadId: null });
+    pushActivePresence(presenceSourceId, { workstreamId, threadId: null, priority: 1 });
     return () => {
-      setActivePresence({ workstreamId: null, threadId: null });
+      popActivePresence(presenceSourceId);
     };
-  }, [workstreamId]);
+  }, [presenceSourceId, workstreamId]);
 
   const workstream = detail?.workstream ?? null;
   const project = workstream?.projectId

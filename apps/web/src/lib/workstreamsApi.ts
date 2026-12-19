@@ -274,6 +274,26 @@ export function createWorkstreamTrack(
   );
 }
 
+export function linkThreadToWorkstream(
+  workstreamId: string,
+  threadId: string,
+): Promise<
+  DockyardApiResult<{
+    readonly ok?: true;
+    readonly workstreamId: string;
+    readonly threadId: string;
+    readonly tracks: ReadonlyArray<WorkstreamTrackSummary>;
+    readonly workstream?: WorkstreamSummary;
+  }>
+> {
+  return fetchWorkstreamJson(
+    `/api/dockyard/workstreams/${encodeURIComponent(workstreamId)}/tracks/${encodeURIComponent(threadId)}/link`,
+    {
+      method: "POST",
+    },
+  );
+}
+
 export function unlinkWorkstreamTrack(
   workstreamId: string,
   threadId: string,

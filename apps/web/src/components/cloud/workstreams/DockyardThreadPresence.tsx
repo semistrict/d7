@@ -1,18 +1,27 @@
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { useNavigate } from "@tanstack/react-router";
 import { T, useGT, Var } from "gt-react";
-import { AlertTriangleIcon, LayersIcon } from "lucide-react";
-import { useEffect } from "react";
+import { AlertTriangleIcon, LayersIcon, PlusIcon } from "lucide-react";
+import { use, useEffect, useId, useState } from "react";
 import { isDockyardCloudMode } from "~/lib/dockyardApi";
+import { linkThreadToWorkstream, type WorkstreamSummary } from "~/lib/workstreamsApi";
+import { BackgroundThreadContext, HiddenThreadContext } from "../../chat/backgroundThread";
 import { Badge } from "../../ui/badge";
+import { Button } from "../../ui/button";
+import { Popover, PopoverPopup, PopoverTrigger } from "../../ui/popover";
 import { SharedTooltipTrigger } from "../../ui/shared-tooltip";
+import { Spinner } from "../../ui/spinner";
+import { toastManager } from "../../ui/toast";
 import { WorkstreamPeerAvatarStack } from "./WorkstreamPeerAvatarStack";
 import {
-  setActivePresence,
+  applyWorkstreamTracksUpdated,
+  popActivePresence,
+  pushActivePresence,
   useBranchCollisions,
   useThreadTypists,
   useThreadViewers,
   useWorkstreamForThread,
+  useWorkstreamsList,
 } from "./workstreamsLiveStore";
 
 function DockyardThreadHeaderWorkstreamExtrasInner({
@@ -28,23 +37,65 @@ function DockyardThreadHeaderWorkstreamExtrasInner({
 }) {
   const gt = useGT();
   const navigate = useNavigate();
+  const presenceSourceId = useId();
+  const background = use(BackgroundThreadContext);
+  const hidden = use(HiddenThreadContext);
   const workstream = useWorkstreamForThread(threadId);
+  const workstreams = useWorkstreamsList();
   const viewers = useThreadViewers(threadId);
   const collisions = useBranchCollisions(projectId, branch, threadId);
 
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const [linkingWorkstreamId, setLinkingWorkstreamId] = useState<string | null>(null);
+
   const workstreamId = workstream?.id ?? null;
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- reports active thread and workstream presence to the multiplayer WebSocket while viewing this thread
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- reports active thread and workstream presence on a reference-counted stack while this thread view is visible
   useEffect(() => {
-    setActivePresence({ workstreamId, threadId });
+    if (hidden) {
+      popActivePresence(presenceSourceId);
+      return;
+    }
+    pushActivePresence(presenceSourceId, {
+      workstreamId,
+      threadId,
+      priority: background ? 0 : 1,
+    });
     return () => {
-      setActivePresence({ workstreamId: null, threadId: null });
+      popActivePresence(presenceSourceId);
     };
-  }, [workstreamId, threadId]);
+  }, [background, hidden, presenceSourceId, threadId, workstreamId]);
 
+  const linkableWorkstreams = workstreams.filter((entry) => entry.status !== "archived");
+  const canLinkWorkstream = !workstream && linkableWorkstreams.length > 0;
   const firstCollision = collisions[0] ?? null;
 
-  if (!workstream && !firstCollision && viewers.length === 0) {
+  const handleLinkWorkstream = async (target: WorkstreamSummary) => {
+    if (linkingWorkstreamId !== null) return;
+    setLinkingWorkstreamId(target.id);
+    const result = await linkThreadToWorkstream(target.id, threadId);
+    setLinkingWorkstreamId(null);
+    if (!result.ok) {
+      toastManager.add({
+        type: "error",
+        title: gt`Could not add thread to workstream`,
+        description: result.error,
+      });
+      return;
+    }
+    applyWorkstreamTracksUpdated(
+      result.data.workstreamId,
+      result.data.tracks,
+      result.data.workstream,
+    );
+    setPickerOpen(false);
+    toastManager.add({
+      type: "success",
+      title: gt`Added thread to ${{ title: target.title }}`,
+    });
+  };
+
+  if (!workstream && !canLinkWorkstream && !firstCollision && viewers.length === 0) {
     return null;
   }
 
@@ -79,6 +130,58 @@ function DockyardThreadHeaderWorkstreamExtrasInner({
           <LayersIcon />
           <span className="max-w-36 truncate">{workstream.title}</span>
         </SharedTooltipTrigger>
+      ) : canLinkWorkstream ? (
+        <Popover open={pickerOpen} onOpenChange={setPickerOpen}>
+          <PopoverTrigger
+            render={
+              <Button
+                size="xs"
+                variant="outline"
+                aria-label={gt`Add to workstream`}
+                disabled={linkingWorkstreamId !== null}
+              />
+            }
+          >
+            <PlusIcon />
+            <T>Add to workstream</T>
+          </PopoverTrigger>
+          <PopoverPopup width="sm" padding="compact" align="end">
+            <div className="space-y-1">
+              <div className="px-1.5 py-0.5 text-2xs font-semibold uppercase tracking-wide text-muted-foreground">
+                <T>Add to workstream</T>
+              </div>
+              <ul className="max-h-60 space-y-0.5 overflow-y-auto">
+                {linkableWorkstreams.map((entry) => {
+                  const isLinking = linkingWorkstreamId === entry.id;
+                  return (
+                    <li key={entry.id}>
+                      <button
+                        type="button"
+                        disabled={linkingWorkstreamId !== null}
+                        onClick={() => void handleLinkWorkstream(entry)}
+                        className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-xs text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-60"
+                      >
+                        <span className="flex min-w-0 items-center gap-1.5">
+                          <LayersIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                          <span className="truncate font-medium">{entry.title}</span>
+                        </span>
+                        {isLinking ? (
+                          <Spinner size="xs" />
+                        ) : (
+                          <span className="shrink-0 text-2xs tabular-nums text-muted-foreground">
+                            <T>
+                              <Var>{entry.activeTrackCount}</Var> active
+                            </T>
+                          </span>
+                        )}
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            </div>
+          </PopoverPopup>
+        </Popover>
       ) : null}
 
       {firstCollision ? (

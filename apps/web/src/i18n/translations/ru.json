@@ -25129,7 +25129,10 @@
   "819c3ca502415a0b": "Локальное окружение отключено.",
   "79183ccad52902e4": "Ввод терминала",
   "44d5235a44eca3e1": "Прокрутка терминала",
+  "a6c1dbf0313b4396": "Could not add thread to workstream",
+  "542cbd78b2008f5a": ["Added thread to ", ["title"]],
   "bfd7dd7a4d87828b": ["Open workstream ", ["title"]],
+  "a513fe804629308e": "Add to workstream",
   "ad57addf75c39ce4": ["Branch collision with ", ["title"]],
   "6e411a0bc3bff6e9": [
     "Open workstream ",
@@ -25137,6 +25140,14 @@
       "i": 1,
       "v": "v"
     }
+  ],
+  "6dd1074ea1151f9c": "Add to workstream",
+  "0d7c368663b8725b": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " active"
   ],
   "8d509b086cd86b9c": [
     "Another active track is using this branch: ",
@@ -25247,8 +25258,8 @@
   "126cbf095a74fc95": "Orchestrator",
   "9901381cdd0af5e4": "Validator",
   "c88e416e195a76ea": "Research",
-  "58280c7e94bd399c": "Unlink track from workstream",
   "f72899538de0d913": ["Shares branch with ", ["title"]],
+  "58280c7e94bd399c": "Unlink track from workstream",
   "f5e1d7fec3f7dd46": "Could not save brief",
   "0dfcc66f324c11b1": "Brief saved",
   "5f89db68557b941a": "Clear outcome statement for this workstream",
@@ -25352,13 +25363,6 @@
     }
   ],
   "af172ccb18c2b5bd": "Unfollow",
-  "0d7c368663b8725b": [
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " active"
-  ],
   "2984f2fc750478b4": "Workstreams",
   "2a88e3bb50717a7c": "Start a workstream",
   "2bc29a544b75a5f7": "Online Teammates",

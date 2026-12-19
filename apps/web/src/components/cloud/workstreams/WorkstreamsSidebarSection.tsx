@@ -1,10 +1,10 @@
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
-import { useLocation, useNavigate } from "@tanstack/react-router";
+import { useNavigate, useParams } from "@tanstack/react-router";
 import { T, useGT, Var } from "gt-react";
 import { AlertTriangleIcon, EyeIcon, LayersIcon, PlusIcon, UsersIcon, XIcon } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useState } from "react";
 import { isDockyardCloudMode } from "~/lib/dockyardApi";
-import type { OrgPresencePeer, WorkstreamSummary } from "~/lib/workstreamsApi";
+import type { WorkstreamSummary } from "~/lib/workstreamsApi";
 import { useConnectedEnvironmentIds, usePrimaryEnvironmentId } from "~/state/environments";
 import { DockyardMemberAvatar } from "../DockyardMemberAvatar";
 import { Badge } from "../../ui/badge";
@@ -22,78 +22,9 @@ import {
   useWorkstreamViewers,
 } from "./workstreamsLiveStore";
 
-function resolvePeerTargetPath(
-  peer: OrgPresencePeer,
-  environmentId: EnvironmentId | null,
-): string | null {
-  if (peer.threadId && environmentId) {
-    return `/${encodeURIComponent(environmentId)}/${encodeURIComponent(peer.threadId)}`;
-  }
-  if (peer.workstreamId) {
-    return `/workstreams/${encodeURIComponent(peer.workstreamId)}`;
-  }
-  return null;
-}
-
-function FollowingBanner({ environmentId }: { readonly environmentId: EnvironmentId | null }) {
+function FollowingBanner() {
   const gt = useGT();
-  const navigate = useNavigate();
-  const location = useLocation();
   const followingPeer = useFollowingPeer();
-
-  const lastFollowedTargetRef = useRef<string | null>(null);
-  const prevPathnameRef = useRef<string>(location.pathname);
-
-  const peerTargetPath = followingPeer ? resolvePeerTargetPath(followingPeer, environmentId) : null;
-  const peerThreadId = followingPeer?.threadId ?? null;
-  const peerWorkstreamId = followingPeer?.workstreamId ?? null;
-  const followingUserId = followingPeer?.userId ?? null;
-
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- follows the selected teammate across threads and workstreams via router navigation
-  useEffect(() => {
-    if (!followingUserId) {
-      lastFollowedTargetRef.current = null;
-      return;
-    }
-    if (!peerTargetPath) return;
-    if (location.pathname === peerTargetPath) {
-      lastFollowedTargetRef.current = peerTargetPath;
-      return;
-    }
-    if (lastFollowedTargetRef.current === peerTargetPath) return;
-    lastFollowedTargetRef.current = peerTargetPath;
-    if (peerThreadId && environmentId) {
-      void navigate({
-        to: "/$environmentId/$threadId",
-        params: { environmentId, threadId: peerThreadId as ThreadId },
-      });
-    } else if (peerWorkstreamId) {
-      void navigate({
-        to: "/workstreams/$workstreamId",
-        params: { workstreamId: peerWorkstreamId },
-      });
-    }
-  }, [
-    environmentId,
-    followingUserId,
-    location.pathname,
-    navigate,
-    peerTargetPath,
-    peerThreadId,
-    peerWorkstreamId,
-  ]);
-
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- ends Follow Mode when the user manually navigates away from the followed teammate's destination
-  useEffect(() => {
-    const prevPath = prevPathnameRef.current;
-    prevPathnameRef.current = location.pathname;
-    if (!followingUserId || prevPath === location.pathname) return;
-    if (peerTargetPath && location.pathname === peerTargetPath) return;
-    if (lastFollowedTargetRef.current && location.pathname === lastFollowedTargetRef.current) {
-      return;
-    }
-    stopFollowingPeer();
-  }, [followingUserId, location.pathname, peerTargetPath]);
 
   if (!followingPeer) return null;
 
@@ -192,48 +123,42 @@ function WorkstreamSidebarRow({
   const viewers = useWorkstreamViewers(workstream.id);
 
   return (
-    <li>
-      <div
-        role="button"
-        tabIndex={0}
+    <li
+      className={
+        isActive
+          ? "flex items-center gap-1.5 rounded-md bg-accent pr-1.5 text-accent-foreground transition-colors"
+          : "flex items-center gap-1.5 rounded-md pr-1.5 text-sidebar-foreground transition-colors hover:bg-sidebar-row-hover"
+      }
+    >
+      <button
+        type="button"
         onClick={() => onSelect(workstream.id)}
-        onKeyDown={(event) => {
-          if (event.key === "Enter" || event.key === " ") {
-            event.preventDefault();
-            onSelect(workstream.id);
-          }
-        }}
-        className={
-          isActive
-            ? "flex w-full cursor-pointer items-center justify-between gap-1.5 rounded-md bg-accent px-2 py-1.5 text-left text-accent-foreground transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-            : "flex w-full cursor-pointer items-center justify-between gap-1.5 rounded-md px-2 py-1.5 text-left text-sidebar-foreground transition-colors hover:bg-sidebar-row-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-        }
+        aria-current={isActive ? "page" : undefined}
+        className="min-w-0 flex-1 cursor-pointer rounded-md px-2 py-1.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
       >
-        <div className="min-w-0 flex-1">
-          <div className="flex items-center gap-1.5">
-            <span className="truncate text-xs font-medium">{workstream.title}</span>
-            {workstream.needsHumanCount > 0 ? (
-              <span
-                aria-label={`${workstream.needsHumanCount}`}
-                className="inline-block size-1.5 shrink-0 rounded-full bg-warning"
-              />
-            ) : null}
-          </div>
-          <div className="mt-0.5 flex items-center gap-2 text-2xs text-sidebar-muted-foreground">
-            <span>
-              <T>
-                <Var>{workstream.activeTrackCount}</Var> active
-              </T>
-            </span>
-            {workstream.taskCounts.total > 0 ? (
-              <span>
-                {workstream.taskCounts.done}/{workstream.taskCounts.total}
-              </span>
-            ) : null}
-          </div>
+        <div className="flex items-center gap-1.5">
+          <span className="truncate text-xs font-medium">{workstream.title}</span>
+          {workstream.needsHumanCount > 0 ? (
+            <span
+              aria-label={`${workstream.needsHumanCount}`}
+              className="inline-block size-1.5 shrink-0 rounded-full bg-warning"
+            />
+          ) : null}
         </div>
-        <WorkstreamPeerAvatarStack peers={viewers} size="xs" maxVisible={3} />
-      </div>
+        <div className="mt-0.5 flex items-center gap-2 text-2xs text-sidebar-muted-foreground">
+          <span>
+            <T>
+              <Var>{workstream.activeTrackCount}</Var> active
+            </T>
+          </span>
+          {workstream.taskCounts.total > 0 ? (
+            <span>
+              {workstream.taskCounts.done}/{workstream.taskCounts.total}
+            </span>
+          ) : null}
+        </div>
+      </button>
+      <WorkstreamPeerAvatarStack peers={viewers} size="xs" maxVisible={3} />
     </li>
   );
 }
@@ -241,7 +166,10 @@ function WorkstreamSidebarRow({
 function WorkstreamsListBlock({ onOpenNewDialog }: { readonly onOpenNewDialog: () => void }) {
   const gt = useGT();
   const navigate = useNavigate();
-  const location = useLocation();
+  const activeWorkstreamId = useParams({
+    strict: false,
+    select: (params) => params.workstreamId ?? null,
+  });
   const workstreams = useWorkstreamsList();
   const visibleWorkstreams = workstreams.filter((entry) => entry.status !== "archived");
 
@@ -284,7 +212,7 @@ function WorkstreamsListBlock({ onOpenNewDialog }: { readonly onOpenNewDialog: (
             <WorkstreamSidebarRow
               key={workstream.id}
               workstream={workstream}
-              isActive={location.pathname === `/workstreams/${encodeURIComponent(workstream.id)}`}
+              isActive={activeWorkstreamId === workstream.id}
               onSelect={openWorkstream}
             />
           ))}
@@ -368,7 +296,7 @@ export function WorkstreamsSidebarSection() {
     <>
       <SidebarGroup>
         <div className="flex flex-col gap-2.5 border-b border-sidebar-border pb-3">
-          <FollowingBanner environmentId={environmentId} />
+          <FollowingBanner />
           <NeedsHumanQueue environmentId={environmentId} />
           <WorkstreamsListBlock onOpenNewDialog={() => setNewDialogOpen(true)} />
           <OnlinePeersStrip />

@@ -1,3 +1,4 @@
+import type { EnvironmentId } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 import type {
   OrgPresencePeer,
@@ -7,8 +8,19 @@ import type {
   WorkstreamTrackSummary,
 } from "~/lib/workstreamsApi";
 import {
+  createFollowNavigationTracker,
+  normalizeFollowRouteKey,
+  resolvePeerFollowTarget,
+  stepFollowNavigation,
+} from "./WorkstreamsFollowNavigator";
+import {
   createInitialWorkstreamsLiveState,
   findBranchCollisions,
+  getActivePresenceSnapshot,
+  popActivePresence,
+  popPresenceStackEntry,
+  pushActivePresence,
+  pushPresenceStackEntry,
   reduceLocalWorkstreamRecord,
   reduceStartFollowingPeer,
   reduceStopFollowingPeer,
@@ -16,6 +28,8 @@ import {
   reduceWorkstreamDetailLoaded,
   reduceWorkstreamDetailLoading,
   reduceWorkstreamsLiveFrame,
+  resolveTopPresence,
+  type PresenceStackEntry,
 } from "./workstreamsLiveStore";
 
 function makeWorkstream(overrides: Partial<WorkstreamSummary> = {}): WorkstreamSummary {
@@ -292,5 +306,223 @@ describe("workstreamsLiveStore reducers", () => {
 
     expect(findBranchCollisions(tracks, "proj_1", null, "thr_self")).toEqual([]);
     expect(findBranchCollisions(tracks, "proj_1", "   ", "thr_self")).toEqual([]);
+  });
+
+  it("restores previous active thread cleanly when a secondary presence source pops", () => {
+    let stack: ReadonlyArray<PresenceStackEntry> = [];
+    stack = pushPresenceStackEntry(stack, "main-thread", {
+      workstreamId: "ws_1",
+      threadId: "thr_main",
+      priority: 1,
+    });
+    expect(resolveTopPresence(stack)).toEqual({ workstreamId: "ws_1", threadId: "thr_main" });
+
+    // Lower-priority side pane does not hijack primary route presence.
+    stack = pushPresenceStackEntry(stack, "side-pane", {
+      workstreamId: "ws_2",
+      threadId: "thr_side",
+      priority: 0,
+    });
+    expect(resolveTopPresence(stack)).toEqual({ workstreamId: "ws_1", threadId: "thr_main" });
+
+    // Popout window (same priority) becomes active; closing it restores main thread cleanly.
+    stack = pushPresenceStackEntry(stack, "popout-thread", {
+      workstreamId: "ws_3",
+      threadId: "thr_popout",
+      priority: 1,
+    });
+    expect(resolveTopPresence(stack)).toEqual({ workstreamId: "ws_3", threadId: "thr_popout" });
+
+    stack = popPresenceStackEntry(stack, "popout-thread");
+    expect(resolveTopPresence(stack)).toEqual({ workstreamId: "ws_1", threadId: "thr_main" });
+
+    // Popping unknown source is a no-op.
+    expect(popPresenceStackEntry(stack, "unknown-source")).toBe(stack);
+
+    // Popping primary falls back to side pane, then clears to null when side pane closes.
+    stack = popPresenceStackEntry(stack, "main-thread");
+    expect(resolveTopPresence(stack)).toEqual({ workstreamId: "ws_2", threadId: "thr_side" });
+
+    stack = popPresenceStackEntry(stack, "side-pane");
+    expect(resolveTopPresence(stack)).toEqual({ workstreamId: null, threadId: null });
+  });
+
+  it("maintains reference-counted presence on the live store across pop and push", () => {
+    const prevWindow = globalThis.window;
+    Object.defineProperty(globalThis, "window", {
+      value: { __DOCKYARD_CLOUD__: true },
+      configurable: true,
+      writable: true,
+    });
+    try {
+      pushActivePresence("route-main", {
+        workstreamId: "ws_1",
+        threadId: "thr_a",
+        priority: 1,
+      });
+      expect(getActivePresenceSnapshot()).toEqual({ workstreamId: "ws_1", threadId: "thr_a" });
+
+      pushActivePresence("route-popout", {
+        workstreamId: "ws_2",
+        threadId: "thr_b",
+        priority: 1,
+      });
+      expect(getActivePresenceSnapshot()).toEqual({ workstreamId: "ws_2", threadId: "thr_b" });
+
+      popActivePresence("route-popout");
+      expect(getActivePresenceSnapshot()).toEqual({ workstreamId: "ws_1", threadId: "thr_a" });
+
+      popActivePresence("route-main");
+      expect(getActivePresenceSnapshot()).toEqual({ workstreamId: null, threadId: null });
+    } finally {
+      Object.defineProperty(globalThis, "window", {
+        value: prevWindow,
+        configurable: true,
+        writable: true,
+      });
+    }
+  });
+
+  it("handles rapid A -> B -> C peer switches, bounces, and encoded IDs without falsely canceling Follow Mode", () => {
+    const tracker = createFollowNavigationTracker();
+    const envId = "env:local/1" as EnvironmentId;
+    const threadA = "thr/a:1";
+    const threadB = "thr/b:2";
+    const threadC = "thr/c:3";
+
+    const targetA = resolvePeerFollowTarget(makePeer({ threadId: threadA }), envId);
+    const targetB = resolvePeerFollowTarget(makePeer({ threadId: threadB }), envId);
+    const targetC = resolvePeerFollowTarget(makePeer({ threadId: threadC }), envId);
+
+    // Start following Bob while on home route -> navigates to A.
+    expect(
+      stepFollowNavigation(tracker, {
+        followingUserId: "usr_bob",
+        currentRouteKey: normalizeFollowRouteKey({
+          threadId: null,
+          workstreamId: null,
+          pathname: "/",
+        }),
+        peerTarget: targetA,
+      }),
+    ).toEqual({ type: "navigate", target: { threadId: threadA, workstreamId: null } });
+
+    // Before A commits, Bob rapidly switches to B then C.
+    expect(
+      stepFollowNavigation(tracker, {
+        followingUserId: "usr_bob",
+        currentRouteKey: normalizeFollowRouteKey({
+          threadId: null,
+          workstreamId: null,
+          pathname: "/",
+        }),
+        peerTarget: targetB,
+      }),
+    ).toEqual({ type: "navigate", target: { threadId: threadB, workstreamId: null } });
+    expect(
+      stepFollowNavigation(tracker, {
+        followingUserId: "usr_bob",
+        currentRouteKey: normalizeFollowRouteKey({
+          threadId: null,
+          workstreamId: null,
+          pathname: "/",
+        }),
+        peerTarget: targetC,
+      }),
+    ).toEqual({ type: "navigate", target: { threadId: threadC, workstreamId: null } });
+
+    // Router commits A, then B, then C: none of them cancel Follow Mode.
+    expect(
+      stepFollowNavigation(tracker, {
+        followingUserId: "usr_bob",
+        currentRouteKey: normalizeFollowRouteKey({
+          threadId: threadA,
+          workstreamId: null,
+          pathname: `/env%3Alocal%2F1/${encodeURIComponent(threadA)}`,
+        }),
+        peerTarget: targetC,
+      }),
+    ).toEqual({ type: "none" });
+    expect(
+      stepFollowNavigation(tracker, {
+        followingUserId: "usr_bob",
+        currentRouteKey: normalizeFollowRouteKey({
+          threadId: threadB,
+          workstreamId: null,
+          pathname: `/env%3Alocal%2F1/${encodeURIComponent(threadB)}`,
+        }),
+        peerTarget: targetC,
+      }),
+    ).toEqual({ type: "none" });
+    expect(
+      stepFollowNavigation(tracker, {
+        followingUserId: "usr_bob",
+        currentRouteKey: normalizeFollowRouteKey({
+          threadId: threadC,
+          workstreamId: null,
+          pathname: `/env%3Alocal%2F1/${encodeURIComponent(threadC)}`,
+        }),
+        peerTarget: targetC,
+      }),
+    ).toEqual({ type: "none" });
+
+    // Peer bounces C -> B -> C before B commits: when B commits, driver re-navigates back to C.
+    expect(
+      stepFollowNavigation(tracker, {
+        followingUserId: "usr_bob",
+        currentRouteKey: normalizeFollowRouteKey({
+          threadId: threadC,
+          workstreamId: null,
+          pathname: `/env%3Alocal%2F1/${encodeURIComponent(threadC)}`,
+        }),
+        peerTarget: targetB,
+      }),
+    ).toEqual({ type: "navigate", target: { threadId: threadB, workstreamId: null } });
+    expect(
+      stepFollowNavigation(tracker, {
+        followingUserId: "usr_bob",
+        currentRouteKey: normalizeFollowRouteKey({
+          threadId: threadC,
+          workstreamId: null,
+          pathname: `/env%3Alocal%2F1/${encodeURIComponent(threadC)}`,
+        }),
+        peerTarget: targetC,
+      }),
+    ).toEqual({ type: "none" });
+    expect(
+      stepFollowNavigation(tracker, {
+        followingUserId: "usr_bob",
+        currentRouteKey: normalizeFollowRouteKey({
+          threadId: threadB,
+          workstreamId: null,
+          pathname: `/env%3Alocal%2F1/${encodeURIComponent(threadB)}`,
+        }),
+        peerTarget: targetC,
+      }),
+    ).toEqual({ type: "navigate", target: { threadId: threadC, workstreamId: null } });
+    expect(
+      stepFollowNavigation(tracker, {
+        followingUserId: "usr_bob",
+        currentRouteKey: normalizeFollowRouteKey({
+          threadId: threadC,
+          workstreamId: null,
+          pathname: `/env%3Alocal%2F1/${encodeURIComponent(threadC)}`,
+        }),
+        peerTarget: targetC,
+      }),
+    ).toEqual({ type: "none" });
+
+    // Genuine manual navigation away cancels Follow Mode cleanly.
+    expect(
+      stepFollowNavigation(tracker, {
+        followingUserId: "usr_bob",
+        currentRouteKey: normalizeFollowRouteKey({
+          threadId: "thr_manual",
+          workstreamId: null,
+          pathname: "/env/thr_manual",
+        }),
+        peerTarget: targetC,
+      }),
+    ).toEqual({ type: "stop" });
   });
 });

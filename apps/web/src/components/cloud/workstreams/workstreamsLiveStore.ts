@@ -95,8 +95,57 @@ const WS_RECONNECT_BASE_MS = 1_000;
 const WS_RECONNECT_MAX_MS = 15_000;
 const WS_DISCONNECT_GRACE_MS = 2_000;
 const TYPING_IDLE_TIMEOUT_MS = 4_000;
-const TYPING_REFRESH_THROTTLE_MS = 2_500;
 const INITIAL_HTTP_FALLBACK_MS = 1_500;
+
+export interface ActivePresenceTarget {
+  readonly workstreamId: string | null;
+  readonly threadId: string | null;
+}
+
+export interface PresenceStackEntry extends ActivePresenceTarget {
+  readonly sourceId: string;
+  readonly priority: number;
+}
+
+export function pushPresenceStackEntry(
+  stack: ReadonlyArray<PresenceStackEntry>,
+  sourceId: string,
+  value: ActivePresenceTarget & { readonly priority?: number },
+): ReadonlyArray<PresenceStackEntry> {
+  const remaining = stack.filter((entry) => entry.sourceId !== sourceId);
+  if (value.workstreamId === null && value.threadId === null) {
+    return remaining;
+  }
+  return [
+    ...remaining,
+    {
+      sourceId,
+      workstreamId: value.workstreamId,
+      threadId: value.threadId,
+      priority: value.priority ?? 1,
+    },
+  ];
+}
+
+export function popPresenceStackEntry(
+  stack: ReadonlyArray<PresenceStackEntry>,
+  sourceId: string,
+): ReadonlyArray<PresenceStackEntry> {
+  if (!stack.some((entry) => entry.sourceId === sourceId)) return stack;
+  return stack.filter((entry) => entry.sourceId !== sourceId);
+}
+
+export function resolveTopPresence(stack: ReadonlyArray<PresenceStackEntry>): ActivePresenceTarget {
+  let winner: PresenceStackEntry | null = null;
+  for (const entry of stack) {
+    if (!winner || entry.priority >= winner.priority) {
+      winner = entry;
+    }
+  }
+  return winner
+    ? { workstreamId: winner.workstreamId, threadId: winner.threadId }
+    : { workstreamId: null, threadId: null };
+}
 
 export function createInitialWorkstreamsLiveState(): WorkstreamsLiveState {
   return {
@@ -685,19 +734,29 @@ let disconnectGraceTimer: ReturnType<typeof setTimeout> | null = null;
 let httpFallbackTimer: ReturnType<typeof setTimeout> | null = null;
 let visibilityBound = false;
 
-let activePresence: { workstreamId: string | null; threadId: string | null } = {
+let presenceStack: ReadonlyArray<PresenceStackEntry> = [];
+let activePresence: ActivePresenceTarget = {
   workstreamId: null,
   threadId: null,
 };
 let activeTypingThreadId: string | null = null;
-let lastTypingSentAt = 0;
 let typingIdleTimer: ReturnType<typeof setTimeout> | null = null;
+let presenceFlushScheduled = false;
+let lastSentPresenceSignature: string | null = null;
 
 function isDocumentHidden(): boolean {
   return typeof document !== "undefined" && document.hidden === true;
 }
 
-function sendPresenceFrame(): void {
+function flushPresenceFrame(): void {
+  presenceFlushScheduled = false;
+  if (activeTypingThreadId !== null && activeTypingThreadId !== activePresence.threadId) {
+    if (typingIdleTimer !== null) {
+      clearTimeout(typingIdleTimer);
+      typingIdleTimer = null;
+    }
+    activeTypingThreadId = null;
+  }
   if (!ws || ws.readyState !== WebSocket.OPEN) return;
   const payload = isDocumentHidden()
     ? {
@@ -712,11 +771,32 @@ function sendPresenceFrame(): void {
         threadId: activePresence.threadId,
         typingThreadId: activeTypingThreadId,
       };
+  const signature = `${payload.workstreamId ?? ""}\u0000${payload.threadId ?? ""}\u0000${payload.typingThreadId ?? ""}`;
+  if (signature === lastSentPresenceSignature) return;
   try {
     ws.send(JSON.stringify(payload));
+    lastSentPresenceSignature = signature;
   } catch {
     // Socket closed mid-send; reconnect loop handles recovery.
   }
+}
+
+function sendPresenceFrame(): void {
+  if (presenceFlushScheduled) return;
+  presenceFlushScheduled = true;
+  queueMicrotask(flushPresenceFrame);
+}
+
+function syncActivePresenceFromStack(): void {
+  const next = resolveTopPresence(presenceStack);
+  if (
+    activePresence.workstreamId === next.workstreamId &&
+    activePresence.threadId === next.threadId
+  ) {
+    return;
+  }
+  activePresence = next;
+  sendPresenceFrame();
 }
 
 function handleVisibilityChange(): void {
@@ -808,6 +888,7 @@ function openSocket(): void {
   socket.addEventListener("open", () => {
     if (ws !== socket) return;
     reconnectAttempt = 0;
+    lastSentPresenceSignature = null;
     setState({ ...state, connected: true });
     sendPresenceFrame();
     clearPingTimer();
@@ -849,6 +930,7 @@ function openSocket(): void {
   socket.addEventListener("close", () => {
     if (ws !== socket) return;
     ws = null;
+    lastSentPresenceSignature = null;
     clearPingTimer();
     if (state.connected) {
       setState({ ...state, connected: false });
@@ -871,6 +953,7 @@ function closeSocket(): void {
     typingIdleTimer = null;
   }
   activeTypingThreadId = null;
+  lastSentPresenceSignature = null;
   const socket = ws;
   ws = null;
   if (socket) {
@@ -981,32 +1064,29 @@ export function applyWorkstreamTracksUpdated(
   );
 }
 
-export function setActivePresence(next: {
-  readonly workstreamId: string | null;
-  readonly threadId: string | null;
-}): void {
-  if (!isDockyardCloudMode()) return;
-  if (
-    activePresence.workstreamId === next.workstreamId &&
-    activePresence.threadId === next.threadId
-  ) {
-    return;
-  }
-  const threadChanged = activePresence.threadId !== next.threadId;
-  activePresence = { workstreamId: next.workstreamId, threadId: next.threadId };
-  if (threadChanged && activeTypingThreadId !== null) {
-    if (typingIdleTimer !== null) {
-      clearTimeout(typingIdleTimer);
-      typingIdleTimer = null;
-    }
-    activeTypingThreadId = null;
-  }
-  sendPresenceFrame();
+export function pushActivePresence(
+  sourceId: string,
+  value: ActivePresenceTarget & { readonly priority?: number },
+): void {
+  if (!sourceId || !isDockyardCloudMode()) return;
+  presenceStack = pushPresenceStackEntry(presenceStack, sourceId, value);
+  syncActivePresenceFromStack();
+}
+
+export function popActivePresence(sourceId: string): void {
+  if (!sourceId || !isDockyardCloudMode()) return;
+  const nextStack = popPresenceStackEntry(presenceStack, sourceId);
+  if (nextStack === presenceStack) return;
+  presenceStack = nextStack;
+  syncActivePresenceFromStack();
+}
+
+export function getActivePresenceSnapshot(): ActivePresenceTarget {
+  return activePresence;
 }
 
 export function reportComposerTyping(threadId: string): void {
   if (!threadId || !isDockyardCloudMode() || isDocumentHidden()) return;
-  const now = Date.now();
   const changed = activeTypingThreadId !== threadId;
   activeTypingThreadId = threadId;
   if (typingIdleTimer !== null) {
@@ -1020,8 +1100,7 @@ export function reportComposerTyping(threadId: string): void {
     }
   }, TYPING_IDLE_TIMEOUT_MS);
 
-  if (changed || now - lastTypingSentAt >= TYPING_REFRESH_THROTTLE_MS) {
-    lastTypingSentAt = now;
+  if (changed) {
     sendPresenceFrame();
   }
 }
