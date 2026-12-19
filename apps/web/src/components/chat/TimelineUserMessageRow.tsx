@@ -14,9 +14,11 @@ import {
 } from "@t3tools/contracts";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
+  formatAuthorInitials,
   resolveUserMessagePresentation,
   splitUserMessageFileQuotes,
 } from "@t3tools/client-runtime/user-message";
+import { useDockyardContext } from "../cloud/DockyardOrgSwitcher";
 import { Link } from "@tanstack/react-router";
 import { useQuietThreadShell } from "../../state/entities";
 import { useEnvironment, useEnvironmentMachines } from "../../state/environments";
@@ -111,6 +113,42 @@ const MEDIA_EDGE_CLASS_NAME =
 
 const BUBBLE_CHIP_CLASS_NAME =
   "[&_[data-slot=context-chip]]:[--context-chip-message-ink:var(--context-chip-message)]";
+
+const COLLABORATOR_BUBBLE_CLASS_NAME = "bg-info/10 ring-1 ring-inset ring-info/20";
+
+function CollaboratorMessageAuthor({
+  displayName,
+  avatarUrl,
+  userId,
+}: {
+  readonly displayName: string;
+  readonly avatarUrl: string | null;
+  readonly userId: string;
+}) {
+  const [failedSrc, setFailedSrc] = useState<string | null>(null);
+  const showImage = Boolean(avatarUrl) && failedSrc !== avatarUrl;
+  return (
+    <div
+      aria-hidden
+      data-user-message-author={userId}
+      className="me-1 flex items-center gap-1.5 text-2xs font-medium text-muted-foreground"
+    >
+      {showImage && avatarUrl ? (
+        <img
+          src={avatarUrl}
+          alt=""
+          onError={() => setFailedSrc(avatarUrl)}
+          className="size-4 shrink-0 rounded-full object-cover"
+        />
+      ) : (
+        <span className="flex size-4 shrink-0 items-center justify-center rounded-full bg-info/15 text-3xs font-semibold leading-none text-info-foreground">
+          {formatAuthorInitials(displayName)}
+        </span>
+      )}
+      <span className="max-w-48 truncate">{displayName}</span>
+    </div>
+  );
+}
 
 function UserFileCard({
   file,
@@ -601,7 +639,15 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
   const unknownAttachments = (row.message.attachments ?? []).filter(
     (attachment) => !isImageAttachment(attachment) && !isFileAttachment(attachment),
   );
-  const userMessage = resolveUserMessagePresentation(row.message);
+  const currentUserId = useDockyardContext()?.user.userId ?? null;
+  const userMessage = resolveUserMessagePresentation(row.message, { currentUserId });
+  const collaboratorAuthor =
+    userMessage.attribution === "collaborator" && userMessage.author !== undefined
+      ? userMessage.author
+      : null;
+  const authorHeadingLabel = collaboratorAuthor
+    ? collaboratorAuthor.displayName
+    : gt({ context: "author of the user's own message" })`You`;
   // Messages from other agents fold to one line so the user's own messages stay easy to find.
   const folded = userMessage.attribution === "agent";
   const [expanded, setExpanded] = useState(false);
@@ -1034,7 +1080,9 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
   return (
     <div
       className="group @container flex flex-col items-end gap-1"
-      data-user-message-attribution={folded ? "agent" : undefined}
+      data-user-message-attribution={
+        folded ? "agent" : collaboratorAuthor ? "collaborator" : undefined
+      }
     >
       {userMessage.attribution === "t3code" ? (
         <p
@@ -1050,6 +1098,13 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
           <GuestMessageName name={userMessage.guestName} />
         </div>
       ) : null}
+      {collaboratorAuthor !== null && !row.groupedWithPrevious ? (
+        <CollaboratorMessageAuthor
+          displayName={collaboratorAuthor.displayName}
+          avatarUrl={collaboratorAuthor.avatarUrl}
+          userId={collaboratorAuthor.userId}
+        />
+      ) : null}
       {(row.message.inputIntent === "steer" ||
         row.message.inputIntent === "promoted_queued_to_steer") &&
       !row.continuesSteer ? (
@@ -1061,9 +1116,7 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
       {mediaAboveText ? (
         <div className="flex max-w-[80%] justify-end">
           {/* The heading leads the media so screen readers reach it before the images. */}
-          <MessageAuthorHeading>
-            {gt({ context: "author of the user's own message" })`You`}
-          </MessageAuthorHeading>
+          <MessageAuthorHeading>{authorHeadingLabel}</MessageAuthorHeading>
           {mediaBlock}
         </div>
       ) : null}
@@ -1073,9 +1126,7 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
           onCopyCapture={onBodyCopyCapture}
         >
           {mediaAboveText ? null : (
-            <MessageAuthorHeading>
-              {gt({ context: "author of the user's own message" })`You`}
-            </MessageAuthorHeading>
+            <MessageAuthorHeading>{authorHeadingLabel}</MessageAuthorHeading>
           )}
           <UserFileCards
             files={otherUserFiles}
@@ -1092,7 +1143,10 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
           BUBBLE_CHIP_CLASS_NAME,
           userMessage.attribution === "guest"
             ? guestBubbleClassName(false)
-            : !mediaOnly && !fileCardsOnly && !audioOnly && "bg-message",
+            : !mediaOnly &&
+                !fileCardsOnly &&
+                !audioOnly &&
+                (collaboratorAuthor ? COLLABORATOR_BUBBLE_CLASS_NAME : "bg-message"),
           !folded && !mediaOnly && !fileCardsOnly && !audioOnly && "p-3",
           folded && expanded && "w-full",
         )}
@@ -1104,7 +1158,7 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
             {folded
               ? senderLabel
               : userMessage.guestName === undefined
-                ? gt({ context: "author of the user's own message" })`You`
+                ? authorHeadingLabel
                 : gt`${{ name: userMessage.guestName }} (guest)`}
           </MessageAuthorHeading>
         )}

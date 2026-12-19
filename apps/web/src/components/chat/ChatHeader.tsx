@@ -55,6 +55,7 @@ import { textDirection } from "~/textDirection";
 import { useClientSettings } from "../../hooks/useSettings";
 import { GuestShareIndicator } from "./GuestShareControls";
 import { DockyardThreadControls } from "../cloud/DockyardThreadControls";
+import { useDockyardThreadRole } from "../cloud/dockyardSharingStore";
 import { PersistentAgentAvatar } from "../PersistentAgentAvatar";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
@@ -117,6 +118,9 @@ export const ChatHeader = memo(function ChatHeader({
     activeThreadEnvironmentId,
     AuthOrchestrationOperateScope,
   );
+  const dockyardThreadRole = useDockyardThreadRole(isServerThread ? activeThreadId : null);
+  const isDockyardNonOwner = dockyardThreadRole === "view" || dockyardThreadRole === "collaborate";
+  const canRenameThread = canOperateThread && !isDockyardNonOwner;
   const canShareWithGuest = useAtomValue(canShareWithGuestAtom(activeThreadEnvironmentId));
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
   const updateThreadMetadata = useOrchestrationCommand(threadEnvironment.updateMetadata, {
@@ -131,12 +135,12 @@ export const ChatHeader = memo(function ChatHeader({
     renaming !== null &&
     (renaming.threadId !== activeThreadId ||
       renaming.environmentId !== activeThreadEnvironmentId ||
-      !canOperateThread)
+      !canRenameThread)
   ) {
     setRenaming(null);
   }
   const renamingTitle =
-    canOperateThread &&
+    canRenameThread &&
     renaming?.threadId === activeThreadId &&
     renaming.environmentId === activeThreadEnvironmentId
       ? renaming.title
@@ -187,6 +191,7 @@ export const ChatHeader = memo(function ChatHeader({
   const startRename = () => {
     if (
       !isServerThread ||
+      isDockyardNonOwner ||
       !readEnvironmentScope(activeThreadEnvironmentId, AuthOrchestrationOperateScope)
     )
       return;
@@ -203,7 +208,11 @@ export const ChatHeader = memo(function ChatHeader({
   };
   const commitRename = (title: string) => {
     setRenaming(null);
-    if (!readEnvironmentScope(activeThreadEnvironmentId, AuthOrchestrationOperateScope)) return;
+    if (
+      isDockyardNonOwner ||
+      !readEnvironmentScope(activeThreadEnvironmentId, AuthOrchestrationOperateScope)
+    )
+      return;
     const resolution = resolveRenameCommit({
       title,
       originalTitle: renamingTitle ?? activeThreadTitle,
@@ -230,9 +239,10 @@ export const ChatHeader = memo(function ChatHeader({
   const { openMenu, closeMenu } = useThreadActionMenu({
     threadRef: isServerThread ? activeThreadRef : null,
     projectCwd: activeProjectCwd,
-    onStartRename: startRename,
+    onStartRename: canRenameThread ? startRename : undefined,
     onFind: onFindInThread,
     canShareWithGuest,
+    disableOwnerMutations: isDockyardNonOwner,
     shortcutLabel: (command) => shortcutLabelForCommand(keybindings, command),
   });
   const openMenuFromTitle = (event: ReactMouseEvent<HTMLButtonElement>) => {
@@ -406,7 +416,7 @@ export const ChatHeader = memo(function ChatHeader({
                   aria-label={gt`Thread actions for ${{ title: activeThreadTitle }}`}
                   aria-haspopup="menu"
                   onClick={openMenuFromTitle}
-                  onDoubleClick={canOperateThread ? handleTitleDoubleClick : undefined}
+                  onDoubleClick={canRenameThread ? handleTitleDoubleClick : undefined}
                   className="group/thread-title inline-flex min-w-0 max-w-full cursor-pointer items-center gap-1 rounded-sm text-left focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
                 />
               }

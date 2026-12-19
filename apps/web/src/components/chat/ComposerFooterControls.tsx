@@ -24,6 +24,7 @@ export const ComposerFooterModeControls = memo(function ComposerFooterModeContro
   runtimeModeOptions: ReadonlyArray<RuntimeModeOption>;
   size?: "sm" | "xs";
   hidden?: boolean;
+  disabled?: boolean;
   /** How the permissions chip shows: hidden while the thread matches the user's default. */
   accessDisplay?: "label" | "icon" | "hidden";
   /** Draw the icon in the label color, not muted (the mode differs from the user's default). */
@@ -45,8 +46,11 @@ export const ComposerFooterModeControls = memo(function ComposerFooterModeContro
   const permissionsTooltip = gt`Permissions: ${{ mode: runtimeModeOption.label }}. ${{ description: runtimeModeOption.description }}`;
   const permissionsChip = (
     <Menu
-      open={open}
-      onOpenChange={setOpen}
+      open={props.disabled ? false : open}
+      onOpenChange={(nextOpen) => {
+        if (props.disabled) return;
+        setOpen(nextOpen);
+      }}
       onOpenChangeComplete={(isOpen) =>
         focusRequestedPermission(isOpen, permissionsChipRef.current)
       }
@@ -60,6 +64,7 @@ export const ComposerFooterModeControls = memo(function ComposerFooterModeContro
                   ref={permissionsChipRef}
                   data-composer-shortcut="composer.mode"
                   size={size}
+                  disabled={props.disabled}
                   // Mirrors the model trigger's trailing pe-1 so the gaps on both sides of the chip match.
                   className="ps-1.5"
                   aria-label={gt`Permissions: ${{ mode: runtimeModeOption.label }}`}

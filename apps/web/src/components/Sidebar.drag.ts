@@ -26,7 +26,8 @@ type Row = Exclude<SidebarListItem, { kind: "marker" }>;
 type Layout = Parameters<SortingStrategy>[0];
 const isShelfHeader = (item: SidebarListItem | undefined) =>
   item?.kind === "marker" &&
-  (item.marker === "working-header" ||
+  (item.marker === "team-header" ||
+    item.marker === "working-header" ||
     item.marker === "snoozed-header" ||
     item.marker === "settled-header");
 
@@ -212,6 +213,7 @@ export function createSidebarSortingStrategy(input: {
       pinned: [],
       persistent: [],
       active: [],
+      team: [],
       working: [],
       snoozed: [],
       settled: [],
@@ -234,6 +236,7 @@ export function createSidebarSortingStrategy(input: {
           item.section === "pinned" ||
           item.section === "persistent" ||
           item.section === "active" ||
+          item.section === "team" ||
           item.section === "working"
         )
           cardHeight ??= rects[index]?.height;
@@ -303,6 +306,10 @@ export function createSidebarSortingStrategy(input: {
     marker("pinned-divider");
     projected.push(...groups.persistent);
     section("active");
+    if (items.some((item) => item.kind === "marker" && item.marker === "team-header")) {
+      marker("team-header");
+      projected.push(...groups.team);
+    }
     if (items.some((item) => item.kind === "marker" && item.marker === "working-header")) {
       marker("working-header");
       projected.push(...groups.working);
@@ -326,6 +333,7 @@ export function createSidebarSortingStrategy(input: {
         (item.section === "pinned" ||
           item.section === "persistent" ||
           item.section === "active" ||
+          item.section === "team" ||
           item.section === "working")
           ? cardHeight
           : slimHeight;
