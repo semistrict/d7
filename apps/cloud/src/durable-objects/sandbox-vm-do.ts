@@ -146,6 +146,10 @@ const MIGRATIONS: ReadonlyArray<SqlMigration> = [
     id: "007_sandbox_org_id",
     statements: [`ALTER TABLE vm_state ADD COLUMN org_id TEXT`],
   },
+  {
+    id: "008_sandbox_workstream_id",
+    statements: [`ALTER TABLE vm_state ADD COLUMN workstream_id TEXT`],
+  },
 ];
 
 type VmStateRow = {
@@ -160,6 +164,7 @@ type VmStateRow = {
   daemon_token: string | null;
   cred_hash: string | null;
   thread_id: string | null;
+  workstream_id: string | null;
   environment_id: string | null;
   prewarmed_only: number;
   base_snapshot_id: string | null;
@@ -257,6 +262,7 @@ export interface DaemonLaunchContext {
   readonly brokerToken: string;
   readonly environmentId?: string | null;
   readonly threadId?: string | null;
+  readonly workstreamId?: string | null;
   readonly cachedSettingsJson?: string | null;
   readonly cachedKeybindingsJson?: string | null;
   readonly skipUserCredentials?: boolean;
@@ -810,6 +816,7 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
       daemon_token: null,
       cred_hash: null,
       thread_id: null,
+      workstream_id: null,
       environment_id: null,
       prewarmed_only: 0,
       base_snapshot_id: null,
@@ -841,6 +848,7 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
     readonly daemonToken?: string | null;
     readonly credHash?: string | null;
     readonly threadId?: string | null;
+    readonly workstreamId?: string | null;
     readonly environmentId?: string | null;
     readonly prewarmedOnly?: boolean;
     readonly baseSnapshotId?: string | null;
@@ -872,6 +880,7 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
          daemon_token = ?,
          cred_hash = ?,
          thread_id = ?,
+         workstream_id = ?,
          environment_id = ?,
          prewarmed_only = ?,
          base_snapshot_id = ?,
@@ -914,6 +923,7 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
       patch.daemonToken !== undefined ? patch.daemonToken : prev.daemon_token,
       patch.credHash !== undefined ? patch.credHash : prev.cred_hash,
       patch.threadId !== undefined ? patch.threadId : prev.thread_id,
+      patch.workstreamId !== undefined ? patch.workstreamId : prev.workstream_id,
       patch.environmentId !== undefined ? patch.environmentId : prev.environment_id,
       patch.prewarmedOnly !== undefined ? (patch.prewarmedOnly ? 1 : 0) : prev.prewarmed_only,
       patch.baseSnapshotId !== undefined ? patch.baseSnapshotId : prev.base_snapshot_id,
@@ -1548,12 +1558,26 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
     readonly env: Record<string, string>;
     readonly credHash: string;
   }> {
+    const state = this.readState();
     const skipUserCreds = launchCtx.skipUserCredentials === true;
+    const brokerBase = launchCtx.brokerOrigin.replace(/\/+$/, "");
+    const effectiveThreadId = launchCtx.threadId ?? state.thread_id;
+    const effectiveWorkstreamId =
+      launchCtx.workstreamId !== undefined
+        ? launchCtx.workstreamId?.trim() || null
+        : state.workstream_id;
     const brokerEnvContent = skipUserCreds
       ? ""
       : [
-          `export DOCKYARD_BROKER_URL=${shellSingleQuote(launchCtx.brokerOrigin)}`,
+          `export DOCKYARD_BROKER_URL=${shellSingleQuote(brokerBase)}`,
+          `export DOCKYARD_BROKER_ORIGIN=${shellSingleQuote(brokerBase)}`,
           `export DOCKYARD_BROKER_TOKEN=${shellSingleQuote(launchCtx.brokerToken)}`,
+          ...(effectiveThreadId
+            ? [`export DOCKYARD_THREAD_ID=${shellSingleQuote(effectiveThreadId)}`]
+            : []),
+          ...(effectiveWorkstreamId
+            ? [`export DOCKYARD_WORKSTREAM_ID=${shellSingleQuote(effectiveWorkstreamId)}`]
+            : []),
           "",
         ].join("\n");
     const opencodeConfig = skipUserCreds
@@ -1589,7 +1613,6 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
       ? `${githubAuth.githubLogin}@users.noreply.github.com`
       : `${launchCtx.userId}@users.noreply.d7.semistrict.com`;
 
-    const brokerBase = launchCtx.brokerOrigin.replace(/\/+$/, "");
     const internalBrokerSecret = await this.computeInternalBrokerSecret();
     const env: Record<string, string> = {
       ...this.getBaseExecEnv(),
@@ -1605,7 +1628,10 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
         ? {}
         : {
             DOCKYARD_BROKER_URL: brokerBase,
+            DOCKYARD_BROKER_ORIGIN: brokerBase,
             DOCKYARD_BROKER_TOKEN: launchCtx.brokerToken,
+            ...(effectiveThreadId ? { DOCKYARD_THREAD_ID: effectiveThreadId } : {}),
+            ...(effectiveWorkstreamId ? { DOCKYARD_WORKSTREAM_ID: effectiveWorkstreamId } : {}),
             T3CODE_SHELL_SYNC_URL: `${brokerBase}/_sandbox-broker/orchestrator/shell-sync`,
             T3CODE_DISTRIBUTED_TOKEN: launchCtx.brokerToken,
             T3CODE_DISTRIBUTED_TOKEN_FILE: "/tmp/dockyard-broker.token",
@@ -1616,7 +1642,6 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
       GEMINI_HOME: `${PERSISTENT_STATE_DIR}/antigravity`,
     };
 
-    const state = this.readState();
     const effectiveEnvId = launchCtx.environmentId ?? state.environment_id;
 
     if (!this.isHotbed()) {
@@ -3298,8 +3323,12 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
       }
     }
 
+    const workstreamId =
+      input.workstreamId !== undefined ? input.workstreamId?.trim() || null : undefined;
+
     this.updateState({
       threadId: input.threadId,
+      ...(workstreamId !== undefined ? { workstreamId } : {}),
       environmentId: input.environmentId,
       prewarmedOnly: input.prewarmedOnly ?? false,
       ...(resolvedHotbedProject ? { hotbedProject: resolvedHotbedProject } : {}),
@@ -3322,6 +3351,7 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
       userId: input.userId,
       environmentId: input.environmentId,
       threadId: input.threadId,
+      ...(workstreamId !== undefined ? { workstreamId } : {}),
       cachedSettingsJson: input.cachedSettingsJson ?? null,
       cachedKeybindingsJson: input.cachedKeybindingsJson ?? null,
       brokerOrigin: input.brokerOrigin,
@@ -3395,6 +3425,10 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
 
     const latest = this.readState();
     return { ready: true, restoredFrom: latest.last_restored_from };
+  }
+
+  async setWorkstreamId(workstreamId: string | null): Promise<void> {
+    this.updateState({ workstreamId: workstreamId?.trim() || null });
   }
 
   async isContainerRunning(): Promise<boolean> {
