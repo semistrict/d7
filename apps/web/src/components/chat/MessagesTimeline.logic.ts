@@ -9,7 +9,7 @@ import {
   worktreeSetupAgentStarted,
   worktreeSetupSettledTurn,
 } from "@t3tools/client-runtime/worktree-setup";
-import { resolveUserMessagePresentation } from "@t3tools/client-runtime/user-message";
+import { resolveUserMessageGrouping } from "@t3tools/client-runtime/user-message";
 import {
   isLiveSubagentTurnItem,
   createSubagentWakeMatcher,
@@ -2855,29 +2855,37 @@ export function deriveMessagesTimelineRows(
     if (timelineRowIsWorkLog(row) && timelineRowIsWorkLog(result[index + 1])) {
       return { ...row, continuesWorkLog: true };
     }
-    if (!timelineRowIsOwnUserMessage(row)) return row;
+    if (row.kind !== "message" || row.message.role !== "user") return row;
     const previous = result[index - 1];
-    const groupedWithNext = timelineRowIsOwnUserMessage(result[index + 1]);
-    const groupedWithPrevious = timelineRowIsOwnUserMessage(previous);
-    const continuesSteer =
-      groupedWithPrevious && messageIsSteer(row.message) && messageIsSteer(previous.message);
-    if (!groupedWithNext && !groupedWithPrevious) return row;
-    return { ...row, groupedWithNext, groupedWithPrevious, continuesSteer };
+    const next = result[index + 1];
+    const grouping = resolveUserMessageGrouping(
+      toGroupableUserMessage(row.message),
+      previous?.kind === "message" ? toGroupableUserMessage(previous.message) : undefined,
+      next?.kind === "message" ? toGroupableUserMessage(next.message) : undefined,
+    );
+    if (!grouping.groupedWithNext && !grouping.groupedWithPrevious) return row;
+    return {
+      ...row,
+      groupedWithNext: grouping.groupedWithNext,
+      groupedWithPrevious: grouping.groupedWithPrevious,
+      continuesSteer: grouping.continuesSteer,
+    };
   });
 }
 
-function timelineRowIsOwnUserMessage(
-  row: MessagesTimelineRow | undefined,
-): row is Extract<MessagesTimelineRow, { kind: "message" }> {
-  return (
-    row?.kind === "message" &&
-    row.message.role === "user" &&
-    resolveUserMessagePresentation(row.message).attribution === null
-  );
-}
-
-function messageIsSteer(message: ChatMessage): boolean {
-  return message.inputIntent === "steer" || message.inputIntent === "promoted_queued_to_steer";
+function toGroupableUserMessage(
+  message: ChatMessage,
+): NonNullable<Parameters<typeof resolveUserMessageGrouping>[0]> {
+  return {
+    id: message.id,
+    role: message.role,
+    text: message.text,
+    ...(message.createdBy !== undefined ? { createdBy: message.createdBy } : {}),
+    ...(message.creationSource !== undefined ? { creationSource: message.creationSource } : {}),
+    ...(message.scheduledTaskId !== undefined ? { scheduledTaskId: message.scheduledTaskId } : {}),
+    ...(message.context !== undefined ? { context: message.context } : {}),
+    ...(message.inputIntent !== undefined ? { inputIntent: message.inputIntent } : {}),
+  };
 }
 
 function timelineRowIsWorkLog(row: MessagesTimelineRow | undefined): boolean {

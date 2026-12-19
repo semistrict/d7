@@ -33,6 +33,9 @@ export interface DockyardOrgMember {
   readonly organization_id: string;
   /** Pairwise anonymous subject (`usr_...`), or null if invited user hasn't signed up yet. */
   readonly user_sub: string | null;
+  readonly displayName?: string;
+  readonly githubLogin?: string;
+  readonly avatarUrl?: string | null;
   readonly status: "active" | "inactive" | "pending";
   readonly role: { readonly slug: string };
   readonly roles: ReadonlyArray<{ readonly slug: string }>;
@@ -104,12 +107,56 @@ export interface DockyardGitHubRepo {
   readonly description: string | null;
 }
 
+export type DockyardThreadRole = "owner" | "collaborate" | "view" | "none";
+export type DockyardThreadOrgRole = "none" | "view" | "collaborate";
+export type DockyardThreadGrantRole = "view" | "collaborate";
+
+export interface DockyardThreadGrant {
+  readonly userId: string;
+  readonly role: DockyardThreadGrantRole;
+}
+
 export interface DockyardThreadSharing {
   readonly threadId: string;
   readonly ownerUserId: string;
   readonly ownerGithubLogin: string;
+  readonly ownerDisplayName?: string;
+  readonly ownerAvatarUrl?: string | null;
+  readonly visibility: "private" | "org" | "members";
+  readonly orgRole: DockyardThreadOrgRole;
+  readonly myRole: DockyardThreadRole;
+  readonly granteeUserIds: ReadonlyArray<string>;
+  readonly grants: ReadonlyArray<DockyardThreadGrant>;
+}
+
+export interface UpdateDockyardThreadSharingInput {
+  readonly orgRole: DockyardThreadOrgRole;
+  readonly grants: ReadonlyArray<DockyardThreadGrant>;
   readonly visibility: "private" | "org" | "members";
   readonly granteeUserIds: ReadonlyArray<string>;
+}
+
+export interface DockyardSharedThreadEntry {
+  readonly threadId: string;
+  readonly ownerUserId: string;
+  readonly ownerGithubLogin: string;
+  readonly ownerDisplayName: string;
+  readonly ownerAvatarUrl: string | null;
+  readonly projectId: string;
+  readonly title: string;
+  readonly branch: string | null;
+  readonly orgRole: DockyardThreadOrgRole;
+  readonly myRole: "owner" | "collaborate" | "view";
+  readonly visibility: "org" | "members";
+  readonly liveStatus: string;
+  readonly grantCount: number;
+  readonly updatedAt: number;
+}
+
+export interface DockyardProfileUpdateResult {
+  readonly userId: string;
+  readonly displayName: string;
+  readonly avatarUrl: string | null;
 }
 
 export type DockyardApiResult<T> =
@@ -420,6 +467,46 @@ export function addDockyardProject(input: {
   );
 }
 
+export function listDockyardSharedThreads(): Promise<
+  DockyardApiResult<{ readonly threads: ReadonlyArray<DockyardSharedThreadEntry> }>
+> {
+  return fetchJson("/api/dockyard/shared-threads");
+}
+
+export async function updateDockyardProfile(
+  displayName: string,
+): Promise<DockyardApiResult<DockyardProfileUpdateResult>> {
+  const result = await fetchJson<DockyardProfileUpdateResult>("/api/dockyard/profile", {
+    method: "PATCH",
+    body: JSON.stringify({ displayName }),
+  });
+  if (result.ok && cachedContext && cachedContext.user.userId === result.data.userId) {
+    cachedContext = {
+      ...cachedContext,
+      user: {
+        ...cachedContext.user,
+        displayName: result.data.displayName,
+        avatarUrl: result.data.avatarUrl,
+      },
+      ...(cachedContext.members
+        ? {
+            members: cachedContext.members.map((member) =>
+              member.user_sub === result.data.userId
+                ? {
+                    ...member,
+                    displayName: result.data.displayName,
+                    avatarUrl: result.data.avatarUrl,
+                  }
+                : member,
+            ),
+          }
+        : {}),
+    };
+    notifyListeners();
+  }
+  return result;
+}
+
 export function getDockyardThreadSharing(
   threadId: string,
 ): Promise<DockyardApiResult<DockyardThreadSharing>> {
@@ -428,13 +515,13 @@ export function getDockyardThreadSharing(
 
 export function updateDockyardThreadSharing(
   threadId: string,
-  visibility: "private" | "org",
+  input: UpdateDockyardThreadSharingInput,
 ): Promise<DockyardApiResult<DockyardThreadSharing>> {
   return fetchJson(
     `/api/dockyard/threads/${encodeURIComponent(threadId)}/sharing`,
     {
       method: "PUT",
-      body: JSON.stringify({ visibility }),
+      body: JSON.stringify(input),
     },
     "share.create",
   );

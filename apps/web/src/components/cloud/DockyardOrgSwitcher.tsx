@@ -46,6 +46,7 @@ import {
   subscribeDockyardContext,
   switchDockyardOrg,
   updateDockyardOrgMember,
+  updateDockyardProfile,
   upsertDockyardOrgRole,
   type DockyardGitHubRepo,
   type DockyardOrgInvitation,
@@ -110,6 +111,14 @@ function shortSubLabel(sub: string | null): string {
   if (!sub) return "pending";
   const body = sub.startsWith("usr_") ? sub.slice(4) : sub;
   return `usr_${body.slice(0, 10)}`;
+}
+
+function memberDisplayLabel(member: DockyardOrgMember): string {
+  const displayName = member.displayName?.trim();
+  if (displayName) return displayName;
+  const login = member.githubLogin?.trim();
+  if (login) return `@${login}`;
+  return shortSubLabel(member.user_sub);
 }
 
 export function DockyardOrgSwitcher() {
@@ -180,6 +189,8 @@ function DockyardOrgSwitcherConnected({
   const [newRoleSlug, setNewRoleSlug] = useState("");
   const [newRoleName, setNewRoleName] = useState("");
   const [newRolePerms, setNewRolePerms] = useState<ReadonlyArray<string>>(["threads:read"]);
+  const [displayNameInput, setDisplayNameInput] = useState(context.user.displayName);
+  const [savingProfile, setSavingProfile] = useState(false);
 
   // Device pairing state
   const [pairingToken, setPairingToken] = useState<DockyardPairingToken | null>(null);
@@ -245,6 +256,7 @@ function DockyardOrgSwitcherConnected({
       setTeamTab(canManageMembers ? "invitations" : "members");
       setInviteEmailInput("");
       setInviteRoleSlug(rolesData?.default_role ?? "member");
+      setDisplayNameInput(context.user.displayName);
       void loadTeamData();
     }
     if (next === "providers") {
@@ -517,6 +529,31 @@ function DockyardOrgSwitcherConnected({
       title: gt`Saved role ${{ role: result.data.role.slug }}`,
     });
     await loadTeamData();
+  };
+
+  const handleSaveDisplayName = async () => {
+    const trimmed = displayNameInput.trim();
+    if (!trimmed || savingProfile || trimmed === context.user.displayName) return;
+    setSavingProfile(true);
+    setFormError(null);
+    const result = await updateDockyardProfile(trimmed);
+    setSavingProfile(false);
+    if (!result.ok) {
+      setFormError(result.error);
+      return;
+    }
+    setDisplayNameInput(result.data.displayName);
+    setMembers((prev) =>
+      prev.map((member) =>
+        member.user_sub === result.data.userId
+          ? { ...member, displayName: result.data.displayName, avatarUrl: result.data.avatarUrl }
+          : member,
+      ),
+    );
+    toastManager.add({
+      type: "success",
+      title: gt`Updated display name`,
+    });
   };
 
   const handleDeleteCustomRole = async (slug: string) => {
@@ -795,6 +832,39 @@ function DockyardOrgSwitcherConnected({
           </DialogHeader>
           <DialogPanel>
             <div className="flex flex-col gap-3">
+              <div className="flex flex-col gap-1.5 rounded-md border border-border bg-muted/20 p-2.5">
+                <span className="text-xs font-medium text-foreground">
+                  <T>Display name</T>
+                </span>
+                <div className="flex items-center gap-2">
+                  <div className="min-w-0 flex-1">
+                    <Input
+                      aria-label={gt`Display name`}
+                      placeholder={gt`How teammates see you in shared threads`}
+                      value={displayNameInput}
+                      onChange={(event) => setDisplayNameInput(event.target.value)}
+                      onKeyDown={(event) => {
+                        if (event.key === "Enter") void handleSaveDisplayName();
+                      }}
+                    />
+                  </div>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={
+                      savingProfile ||
+                      displayNameInput.trim().length === 0 ||
+                      displayNameInput.trim() === context.user.displayName
+                    }
+                    aria-busy={savingProfile}
+                    onClick={() => void handleSaveDisplayName()}
+                  >
+                    {savingProfile ? <Spinner size="xs" /> : null}
+                    <T>Save</T>
+                  </Button>
+                </div>
+              </div>
+
               <div className="flex flex-wrap items-center gap-1.5">
                 {canManageMembers ? (
                   <Button
@@ -954,15 +1024,28 @@ function DockyardOrgSwitcherConnected({
                   ) : (
                     members.map((member) => {
                       const isSelf = member.user_sub === context.user.userId;
+                      const label = memberDisplayLabel(member);
+                      const subLabel = shortSubLabel(member.user_sub);
+                      const secondaryLabel =
+                        member.displayName?.trim() && member.githubLogin?.trim()
+                          ? `@${member.githubLogin.trim()}`
+                          : label !== subLabel
+                            ? subLabel
+                            : null;
                       return (
                         <div
                           key={member.id}
                           className="flex flex-wrap items-center justify-between gap-2 rounded-sm border border-border px-2.5 py-2 text-xs"
                         >
                           <div className="flex min-w-0 items-center gap-2">
-                            <span className="truncate font-mono text-foreground">
-                              {shortSubLabel(member.user_sub)}
-                            </span>
+                            <div className="flex min-w-0 flex-col">
+                              <span className="truncate font-medium text-foreground">{label}</span>
+                              {secondaryLabel ? (
+                                <span className="truncate font-mono text-3xs text-muted-foreground">
+                                  {secondaryLabel}
+                                </span>
+                              ) : null}
+                            </div>
                             {isSelf ? (
                               <Badge variant="secondary" size="sm">
                                 <T>You</T>

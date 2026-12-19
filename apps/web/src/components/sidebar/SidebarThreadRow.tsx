@@ -52,6 +52,7 @@ import {
   CircleDashedIcon,
   CircleDotDashedIcon,
   ClockIcon,
+  EyeIcon,
   FolderGit2Icon,
   GitBranchIcon,
   MessageCircleQuestionIcon,
@@ -63,6 +64,7 @@ import {
   Undo2Icon,
   UnplugIcon,
   UserRoundIcon,
+  UsersIcon,
   XIcon,
 } from "lucide-react";
 import {
@@ -139,10 +141,13 @@ import { ProviderInstanceIcon } from "../chat/ProviderInstanceIcon";
 import { getTriggerDisplayModelName } from "../chat/providerIconUtils";
 import { shouldShowInstanceBadge, type ProviderInstanceEntry } from "../../providerInstances";
 import { useThreadRunningTerminalIds } from "../../state/terminalSessions";
+import { Badge } from "../ui/badge";
 import { InlineButton } from "../ui/button";
 import { Kbd } from "../ui/kbd";
 import { Menu, MenuItem, MenuItemDetail, MenuPopup, MenuSeparator, MenuTrigger } from "../ui/menu";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
+import type { DockyardSharedThreadEntry } from "~/lib/dockyardApi";
+import { formatDockyardOwnerLabel } from "../cloud/dockyardSharingStore";
 import {
   SidebarThreadHostPressureIcon,
   SidebarThreadHostPressureLine,
@@ -320,6 +325,8 @@ function SidebarThreadTooltip({
   branchMismatch,
   terminalStatus,
   terminalProcessCount,
+  dockyardSharedEntry,
+  dockyardCurrentUserId,
 }: {
   thread: SidebarThreadSummary;
   project: ProjectFaviconProject | null;
@@ -338,6 +345,8 @@ function SidebarThreadTooltip({
   } | null;
   terminalStatus: TerminalStatusIndicator | null;
   terminalProcessCount: number;
+  dockyardSharedEntry?: DockyardSharedThreadEntry | undefined;
+  dockyardCurrentUserId?: string | null | undefined;
 }) {
   const driverKind = providerEntry?.driverKind ?? null;
   const worktreePath = thread.worktreePath?.trim();
@@ -469,6 +478,35 @@ function SidebarThreadTooltip({
             />
             <div className="min-w-0 truncate text-foreground/75">
               {terminalProcessLabel(terminalProcessCount, m)}
+            </div>
+          </div>
+        ) : null}
+        {dockyardSharedEntry ? (
+          <div className="flex min-w-0 items-center gap-2">
+            {dockyardSharedEntry.myRole === "view" ? (
+              <EyeIcon className="size-3 shrink-0 stroke-muted-foreground" />
+            ) : (
+              <UsersIcon className="size-3 shrink-0 stroke-muted-foreground" />
+            )}
+            <div className="min-w-0 truncate text-foreground/75">
+              {dockyardCurrentUserId &&
+              dockyardSharedEntry.ownerUserId !== dockyardCurrentUserId ? (
+                dockyardSharedEntry.myRole === "collaborate" ? (
+                  <T>
+                    Collaborating · <Var>{formatDockyardOwnerLabel(dockyardSharedEntry)}</Var>
+                  </T>
+                ) : (
+                  <T>
+                    View only · <Var>{formatDockyardOwnerLabel(dockyardSharedEntry)}</Var>
+                  </T>
+                )
+              ) : dockyardSharedEntry.orgRole === "collaborate" ? (
+                <T>Shared with org (collaborate)</T>
+              ) : dockyardSharedEntry.orgRole === "view" ? (
+                <T>Shared with org (view only)</T>
+              ) : (
+                <T>Shared with specific teammates</T>
+              )}
             </div>
           </div>
         ) : null}
@@ -767,6 +805,9 @@ type SidebarThreadRowProps = {
   onUnpin: (threadRef: ScopedThreadRef) => void;
   onAcknowledgeWoke: (threadRef: ScopedThreadRef, visitedAt: string) => void;
   onFileDropThreads?: ((threadRef: ScopedThreadRef, files: File[]) => void) | undefined;
+  /** Dockyard multiplayer sharing metadata when running in cloud mode. */
+  dockyardSharedEntry?: DockyardSharedThreadEntry | undefined;
+  dockyardCurrentUserId?: string | null | undefined;
   /** A sample row in the layout editor: no live git, pull request or issue lookups, no hover card. */
   preview?: boolean | undefined;
 };
@@ -1067,6 +1108,8 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
       branchMismatch={branchMismatch}
       terminalStatus={terminalStatus}
       terminalProcessCount={terminalProcessCount}
+      dockyardSharedEntry={props.dockyardSharedEntry}
+      dockyardCurrentUserId={props.dockyardCurrentUserId}
     />
   );
 
@@ -1091,6 +1134,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     if (
       event.key === "F2" &&
       !isRenaming &&
+      props.section !== "team" &&
       readEnvironmentScope(threadRef.environmentId, AuthOrchestrationOperateScope)
     ) {
       event.preventDefault();
@@ -1103,6 +1147,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
   };
   const handleDoubleClick = (event: ReactMouseEvent) => {
     if (
+      props.section === "team" ||
       !readEnvironmentScope(threadRef.environmentId, AuthOrchestrationOperateScope) ||
       isRenaming ||
       event.metaKey ||
@@ -1401,6 +1446,48 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
       <SquarePenIcon aria-hidden className={draftPenClassName} />
     </SharedTooltipTrigger>
   ) : null;
+  const dockyardSharedPill = (() => {
+    const sharedEntry = props.dockyardSharedEntry;
+    if (!sharedEntry) return null;
+    const isForeignShared =
+      props.dockyardCurrentUserId != null &&
+      sharedEntry.ownerUserId !== props.dockyardCurrentUserId;
+    if (isForeignShared) {
+      const ownerLabel = formatDockyardOwnerLabel(sharedEntry);
+      const isCollab = sharedEntry.myRole === "collaborate";
+      return (
+        <span className="inline-flex shrink-0 items-center" data-dockyard-shared-pill="foreign">
+          <Badge variant={isCollab ? "info" : "secondary"} size="sm">
+            <span className="max-w-18 truncate">{ownerLabel}</span>
+            <span aria-hidden="true">·</span>
+            {isCollab ? gt`Collab` : gt`View`}
+          </Badge>
+        </span>
+      );
+    }
+    return (
+      <SharedTooltipTrigger
+        render={
+          <span className="inline-flex shrink-0 items-center" data-dockyard-shared-pill="owned" />
+        }
+        side="top"
+        label={
+          sharedEntry.orgRole === "collaborate" ? (
+            <T>Shared with org (collaborate)</T>
+          ) : sharedEntry.orgRole === "view" ? (
+            <T>Shared with org (view only)</T>
+          ) : (
+            <T>Shared with teammates</T>
+          )
+        }
+      >
+        <Badge variant="secondary" size="sm">
+          <UsersIcon />
+          <T>Shared</T>
+        </Badge>
+      </SharedTooltipTrigger>
+    );
+  })();
   const showPin =
     props.isPinned && (!sortable?.isDragging || (props.dragOverPinned && props.dropVerb === null));
   const pinIndicator = showPin ? (
@@ -1675,6 +1762,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
               />
             ) : null}
             {title}
+            {dockyardSharedPill}
             {isRegeneratingTitle ? (
               <span role="status" className="sr-only">
                 <T>Regenerating title</T>
@@ -1915,6 +2003,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
             {outline ? projectFavicon : null}
             {draftIndicator}
             {title}
+            {dockyardSharedPill}
             {outline ? (
               // The title keeps most of the line: a long machine name truncates first.
               <span className="flex max-w-[40%] min-w-0 items-center gap-1.5">

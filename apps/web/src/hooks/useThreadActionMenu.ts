@@ -86,10 +86,20 @@ export function useThreadActionMenu(input: {
   readonly onStartRename?: (() => void) | undefined;
   readonly onFind?: ((threadRef: ScopedThreadRef) => void) | undefined;
   readonly canShareWithGuest: boolean;
+  /** True on another teammate's Dockyard shared thread where owner-only mutations are disabled. */
+  readonly disableOwnerMutations?: boolean | undefined;
   /** Only where the menu belongs to the open thread, which is what the shortcuts act on. */
   readonly shortcutLabel?: ThreadActionMenuState["shortcutLabel"];
 }) {
-  const { threadRef, projectCwd, onStartRename, onFind, canShareWithGuest, shortcutLabel } = input;
+  const {
+    threadRef,
+    projectCwd,
+    onStartRename,
+    onFind,
+    canShareWithGuest,
+    disableOwnerMutations = false,
+    shortcutLabel,
+  } = input;
   const router = useRouter();
   const projects = useProjects();
   const primaryEnvironmentId = usePrimaryEnvironmentId();
@@ -156,13 +166,15 @@ export function useThreadActionMenu(input: {
     // The menu item the user reads decides the action, also when the pop-out closes meanwhile.
     const wasPoppedOut = isThreadPoppedOut(threadRef);
     const items = buildThreadActionMenuItems({
-      canOperate: readEnvironmentScope(threadRef.environmentId, AuthOrchestrationOperateScope),
-      canTriage: threadTriagePermitted(threadRef.environmentId),
+      canOperate:
+        !disableOwnerMutations &&
+        readEnvironmentScope(threadRef.environmentId, AuthOrchestrationOperateScope),
+      canTriage: !disableOwnerMutations && threadTriagePermitted(threadRef.environmentId),
       canFind: onFind !== undefined,
       // With Labs off, an open window still offers its way back.
       canPopout: threadPopoutsSupported && (threadPopoutWindowsEnabled || wasPoppedOut),
       isPoppedOut: wasPoppedOut,
-      canRename: onStartRename !== undefined,
+      canRename: !disableOwnerMutations && onStartRename !== undefined,
       ...(groups ? { grouped: !!thread.group, groups } : {}),
       branch: thread.branch ?? null,
       isPinned: thread.pinnedAt != null,
@@ -175,14 +187,17 @@ export function useThreadActionMenu(input: {
       hasCompletedRun: canMarkLatestRunUnread(thread.latestRun),
       supports,
       snoozePresets,
-      canShareWithGuest,
+      canShareWithGuest: !disableOwnerMutations && canShareWithGuest,
       canMoveWorkspace:
+        !disableOwnerMutations &&
         thread.lineage.relationshipToParent !== "subagent" &&
         threadCanStartHandoff(thread.handoff) &&
         readCanMoveThreadWorkspace(threadRef.environmentId),
       canContinueElsewhere:
-        threadCanStartHandoff(thread.handoff) && readCanMoveThreads(threadRef.environmentId),
-      canTurnIntoProject: canTurnThreadIntoProject(threadRef),
+        !disableOwnerMutations &&
+        threadCanStartHandoff(thread.handoff) &&
+        readCanMoveThreads(threadRef.environmentId),
+      canTurnIntoProject: !disableOwnerMutations && canTurnThreadIntoProject(threadRef),
       ...(shortcutLabel ? { shortcutLabel } : {}),
     });
     const run = async (action: ThreadActionMenuId) => {
@@ -190,9 +205,10 @@ export function useThreadActionMenu(input: {
       if (!api) return;
       if (
         threadActionRequiresOperate(action) &&
-        !(isThreadTriageAction(action)
-          ? threadTriagePermitted(threadRef.environmentId)
-          : readEnvironmentScope(threadRef.environmentId, AuthOrchestrationOperateScope))
+        (disableOwnerMutations ||
+          !(isThreadTriageAction(action)
+            ? threadTriagePermitted(threadRef.environmentId)
+            : readEnvironmentScope(threadRef.environmentId, AuthOrchestrationOperateScope)))
       ) {
         failureToast(
           m(msg("Thread action unavailable")),
