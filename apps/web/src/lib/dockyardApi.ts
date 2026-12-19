@@ -539,9 +539,13 @@ export async function refreshDockyardContextNow(): Promise<DockyardContext | nul
 
 export function forkDockyardThread(
   threadId: string,
+  options?: { readonly preserveWorkstream?: boolean },
 ): Promise<DockyardApiResult<{ readonly threadId: string }>> {
   return fetchJson(`/api/dockyard/threads/${encodeURIComponent(threadId)}/fork`, {
     method: "POST",
+    ...(options?.preserveWorkstream !== undefined
+      ? { body: JSON.stringify({ preserveWorkstream: options.preserveWorkstream }) }
+      : {}),
   });
 }
 

@@ -8,6 +8,29 @@ export type WorkstreamItemKind = "task" | "check" | "note";
 export type WorkstreamTaskStatus = "todo" | "in_progress" | "review" | "done";
 export type WorkstreamCheckStatus = "pending" | "passing" | "failing";
 export type WorkstreamTrackRole = "orchestrator" | "worker" | "validator" | "research";
+export type ThreadAccessMode = "private" | "org_view" | "org_collaborate";
+export type ThreadAccessRole = "owner" | "collaborate" | "view" | "none";
+
+export interface ThreadAccessSummary {
+  readonly threadId: string;
+  readonly ownerUserId: string | null;
+  readonly ownerDisplayName: string | null;
+  readonly accessMode: ThreadAccessMode;
+  readonly collaboratorUserIds: ReadonlyArray<string>;
+  readonly myRole: ThreadAccessRole;
+}
+
+export interface ThreadForkContext {
+  readonly threadId: string;
+  readonly title: string;
+  readonly projectId: string | null;
+  readonly repoFullName: string | null;
+  readonly branch: string | null;
+  readonly workstreamId: string | null;
+  readonly ownerDisplayName: string | null;
+  readonly transcriptMarkdown: string;
+  readonly summaryPrompt: string;
+}
 
 export interface WorkstreamAuthor {
   readonly kind: "human" | "agent";
@@ -60,6 +83,8 @@ export interface WorkstreamTrackSummary {
   readonly createdByUserId: string | null;
   readonly createdByName: string | null;
   readonly updatedAt: string;
+  readonly accessMode?: ThreadAccessMode;
+  readonly myRole?: ThreadAccessRole;
 }
 
 export interface WorkstreamSummary extends WorkstreamRecord {
@@ -95,6 +120,7 @@ export interface WorkstreamsListResponse {
   readonly workstreams: ReadonlyArray<WorkstreamSummary>;
   readonly tracks: ReadonlyArray<WorkstreamTrackSummary>;
   readonly peers?: ReadonlyArray<OrgPresencePeer>;
+  readonly threadAccess?: ReadonlyArray<ThreadAccessSummary>;
 }
 
 export interface CreateWorkstreamInput {
@@ -312,4 +338,29 @@ export function unlinkWorkstreamTrack(
       method: "DELETE",
     },
   );
+}
+
+export function getThreadAccess(
+  threadId: string,
+): Promise<DockyardApiResult<{ readonly access: ThreadAccessSummary }>> {
+  return fetchWorkstreamJson(`/api/dockyard/threads/${encodeURIComponent(threadId)}/access`);
+}
+
+export function updateThreadAccess(
+  threadId: string,
+  input: {
+    readonly accessMode?: ThreadAccessMode;
+    readonly collaboratorUserIds?: ReadonlyArray<string>;
+  },
+): Promise<DockyardApiResult<{ readonly access: ThreadAccessSummary }>> {
+  return fetchWorkstreamJson(`/api/dockyard/threads/${encodeURIComponent(threadId)}/access`, {
+    method: "PUT",
+    body: JSON.stringify(input),
+  });
+}
+
+export function getThreadForkContext(
+  threadId: string,
+): Promise<DockyardApiResult<ThreadForkContext>> {
+  return fetchWorkstreamJson(`/api/dockyard/threads/${encodeURIComponent(threadId)}/fork-context`);
 }

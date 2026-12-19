@@ -65,7 +65,7 @@ const TEMPLATE_PRESETS: ReadonlyArray<TemplatePreset> = [
     label: msg("Bug / CVE Sweep"),
     tasks: [
       msg("Reproduce failure cases and map affected call sites"),
-      msg("Patch root causes in parallel tracks"),
+      msg("Patch root causes across team threads"),
       msg("Verify fix coverage across edge cases"),
     ],
     checks: [
@@ -235,7 +235,8 @@ export function NewWorkstreamDialog({
           </DialogTitle>
           <DialogDescription>
             <T>
-              Coordinate parallel agent tracks, shared plans, and live validation with your team.
+              A shared team room for your teammates&apos; threads, living brief, plan, and
+              validation checks.
             </T>
           </DialogDescription>
         </DialogHeader>

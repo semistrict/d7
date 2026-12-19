@@ -22,6 +22,7 @@ export type RuntimeModeOption = ReturnType<typeof resolveRuntimeModeOption>;
 export const ComposerFooterModeControls = memo(function ComposerFooterModeControls(props: {
   runtimeMode: RuntimeMode;
   runtimeModeOptions: ReadonlyArray<RuntimeModeOption>;
+  disabled?: boolean;
   size?: "sm" | "xs";
   hidden?: boolean;
   /** How the permissions chip shows: hidden while the thread matches the user's default. */
@@ -35,7 +36,7 @@ export const ComposerFooterModeControls = memo(function ComposerFooterModeContro
   const size = props.size ?? "sm";
   const accessDisplay = props.accessDisplay ?? "label";
   const composerFloatingLayerProps = useComposerMenuProps();
-  const [open, setOpen] = useComposerMenuState(props.hidden);
+  const [open, setOpen] = useComposerMenuState(props.hidden || props.disabled);
   const permissionsChipRef = useRef<HTMLButtonElement>(null);
   const runtimeModeOption =
     props.runtimeModeOptions.find((option) => option.mode === props.runtimeMode) ??
@@ -46,7 +47,10 @@ export const ComposerFooterModeControls = memo(function ComposerFooterModeContro
   const permissionsChip = (
     <Menu
       open={open}
-      onOpenChange={setOpen}
+      onOpenChange={(nextOpen) => {
+        if (props.disabled && nextOpen) return;
+        setOpen(nextOpen);
+      }}
       onOpenChangeComplete={(isOpen) =>
         focusRequestedPermission(isOpen, permissionsChipRef.current)
       }
@@ -55,9 +59,11 @@ export const ComposerFooterModeControls = memo(function ComposerFooterModeContro
         <TooltipTrigger
           render={
             <MenuTrigger
+              disabled={props.disabled}
               render={
                 <ComposerControl
                   ref={permissionsChipRef}
+                  disabled={props.disabled}
                   data-composer-shortcut="composer.mode"
                   size={size}
                   // Mirrors the model trigger's trailing pe-1 so the gaps on both sides of the chip match.

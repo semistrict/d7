@@ -281,7 +281,11 @@ import { useRememberedWorktreeRepositories } from "../worktreeRepositoryChoiceSt
 import { useActiveCopyReferenceReader } from "../hooks/useActiveCopyReferenceTarget";
 import { useDockyardDraftPrewarm } from "./cloud/useDockyardDraftPrewarm";
 import { useDockyardContext } from "./cloud/DockyardOrgSwitcher";
+import { DockyardReadOnlyThreadBar } from "./cloud/DockyardThreadControls";
 import { DockyardThreadTypingStrip } from "./cloud/workstreams/DockyardThreadPresence";
+import { useThreadAccess } from "./cloud/workstreams/workstreamsLiveStore";
+import { isDockyardCloudMode } from "~/lib/dockyardApi";
+import { UsersIcon } from "lucide-react";
 import { isPreviewFocused } from "../lib/previewFocus";
 import { getTerminalFocusOwner } from "../lib/terminalFocus";
 import { draftModelSelectionApplies, threadHasStarted } from "../lib/chatThreadActions";
@@ -604,7 +608,13 @@ export default function ChatView(props: ChatViewProps) {
   // only the main window's chat follows the app's route and takes app-wide actions.
   const poppedOut = !embedded && view !== window;
   const panelHostShell = useQuietThreadShell(parentPanel?.hostRef ?? null);
-  const canOperateThread = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
+  const envCanOperateThread = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
+  const dockyardThreadAccess = useThreadAccess(routeKind === "server" ? threadId : null);
+  const dockyardThreadRole =
+    routeKind === "server" && isDockyardCloudMode() ? (dockyardThreadAccess?.myRole ?? null) : null;
+  const isDockyardReadOnly = dockyardThreadRole === "view" || dockyardThreadRole === "none";
+  const isDockyardCollaborator = dockyardThreadRole === "collaborate";
+  const canOperateThread = envCanOperateThread && !isDockyardReadOnly;
   const canOperateTerminal = useEnvironmentScope(environmentId, AuthTerminalOperateScope);
   const dockyardContext = useDockyardContext();
   const draftId = routeKind === "draft" ? props.draftId : null;
@@ -2138,7 +2148,12 @@ export default function ChatView(props: ChatViewProps) {
     turnDiffSummaries.some((summary) => summary.repositories !== undefined);
   // Provider-native subagents cannot take messages; approvals and questions go to the top-level parent.
   const showProviderSubagentBar = isProviderSubagent;
-  const composerMounted = !showProviderSubagentBar;
+  const showDockyardReadOnlyBar =
+    !showProviderSubagentBar &&
+    isDockyardReadOnly &&
+    dockyardThreadAccess !== null &&
+    activeThreadId !== null;
+  const composerMounted = !showProviderSubagentBar && !showDockyardReadOnlyBar;
   const providerSubagentModels = selectedProviderEntry?.models ?? EMPTY_PROVIDER_MODELS;
   // Providers can report dated model ids or aliases.
   const providerSubagentModelSlug = selectedProviderEntry
@@ -2167,7 +2182,8 @@ export default function ChatView(props: ChatViewProps) {
     shouldShowComposerContextStrip({
       isDraftHeroState,
       persistInActiveThreads: settings.persistComposerContextStrip,
-      hasActiveProject: activeProject !== null && !showProviderSubagentBar,
+      hasActiveProject:
+        activeProject !== null && !showProviderSubagentBar && !showDockyardReadOnlyBar,
       isGitRepo,
       showEnvironmentIndicator: showComposerEnvironmentIndicator,
     });
@@ -3157,8 +3173,22 @@ export default function ChatView(props: ChatViewProps) {
           ),
         ]
       : [];
+    const collaboratorItems: ComposerBannerStackItem[] =
+      isDockyardCollaborator && dockyardThreadAccess && activeThreadId
+        ? [
+            {
+              id: `dockyard-collaborator:${activeThreadId}`,
+              variant: "info",
+              icon: <UsersIcon />,
+              title: dockyardThreadAccess.ownerDisplayName
+                ? gt`Collaborating on ${{ owner: dockyardThreadAccess.ownerDisplayName }}'s thread. Prompts are marked to the agent as from you (not the owner).`
+                : gt`Collaborating on a teammate's thread. Prompts are marked to the agent as from you (not the owner).`,
+            },
+          ]
+        : [];
     if (!localCheckoutBranchMismatch || !showBranchMismatchBanner || !activeBranchMismatchKey) {
       return [
+        ...collaboratorItems,
         ...feedbackBannerItems,
         ...fallbackItems,
         ...limitRecoveryItems,
@@ -3172,6 +3202,7 @@ export default function ChatView(props: ChatViewProps) {
       ];
     }
     return [
+      ...collaboratorItems,
       ...feedbackBannerItems,
       ...fallbackItems,
       ...limitRecoveryItems,
@@ -4340,9 +4371,17 @@ export default function ChatView(props: ChatViewProps) {
                                 }
                               />
                             ) : null}
+                            {showDockyardReadOnlyBar ? (
+                              <DockyardReadOnlyThreadBar
+                                environmentId={environmentId}
+                                threadId={activeThreadId}
+                                access={dockyardThreadAccess}
+                              />
+                            ) : null}
                             {!composerMounted ? null : (
                               <ChatComposer
                                 canOperateThread={canOperateThread}
+                                isCollaborator={isDockyardCollaborator}
                                 reportedModelSelection={reportedModelSelection}
                                 multipleModelSelections={multipleModelSelections}
                                 supportsMultipleModels={

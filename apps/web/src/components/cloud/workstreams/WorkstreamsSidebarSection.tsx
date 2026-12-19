@@ -18,6 +18,7 @@ import {
   useFollowingPeer,
   useNeedsHumanTracks,
   useOnlineOrgPeers,
+  useThreadAccessMap,
   useWorkstreamsList,
   useWorkstreamViewers,
 } from "./workstreamsLiveStore";
@@ -62,8 +63,13 @@ function FollowingBanner() {
 function NeedsHumanQueue({ environmentId }: { readonly environmentId: EnvironmentId | null }) {
   const navigate = useNavigate();
   const needsHumanTracks = useNeedsHumanTracks();
+  const threadAccessById = useThreadAccessMap();
+  const actionableTracks = needsHumanTracks.filter((track) => {
+    const role = threadAccessById[track.threadId]?.myRole ?? track.myRole;
+    return role === undefined || role === "owner" || role === "collaborate";
+  });
 
-  if (needsHumanTracks.length === 0) return null;
+  if (actionableTracks.length === 0) return null;
 
   return (
     <div
@@ -76,11 +82,11 @@ function NeedsHumanQueue({ environmentId }: { readonly environmentId: Environmen
           <T>Needs Human</T>
         </span>
         <Badge variant="warning" size="sm">
-          {needsHumanTracks.length}
+          {actionableTracks.length}
         </Badge>
       </div>
       <ul className="space-y-0.5">
-        {needsHumanTracks.map((track) => (
+        {actionableTracks.map((track) => (
           <li key={track.threadId}>
             <button
               type="button"

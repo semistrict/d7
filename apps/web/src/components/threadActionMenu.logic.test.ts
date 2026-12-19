@@ -114,4 +114,44 @@ describe("buildSidebarThreadMenuItems", () => {
       "delete",
     ]);
   });
+
+  it("hides guest sharing and disables owner-only mutations (including triage) when isOwner is false", () => {
+    const headerItems = buildThreadActionMenuItems({
+      ...baseState,
+      canOperate: true,
+      canTriage: true,
+      canShareWithGuest: true,
+      isOwner: false,
+    });
+    expect(headerItems.some((item) => item.id === "share-guest")).toBe(false);
+    expect(headerItems.filter((item) => item.disabled).map((item) => item.id)).toEqual([
+      "pin",
+      "settle",
+      "snooze",
+      "rename",
+      "regenerate-title",
+      "auto-settle",
+      "archive",
+      "delete",
+    ]);
+
+    const sidebarItems = buildSidebarThreadMenuItems({
+      ...baseState,
+      canOperate: true,
+      canTriage: true,
+      canShareWithGuest: true,
+      isOwner: false,
+      confirmsDelete: true,
+    });
+    expect(sidebarItems.some((item) => item.id === "share-guest")).toBe(false);
+    expect(sidebarItems.filter((item) => item.disabled).map((item) => item.id)).toEqual([
+      "pin",
+      "snooze",
+      "settle",
+      "rename",
+      "regenerate-title",
+      "archive",
+      "delete",
+    ]);
+  });
 });

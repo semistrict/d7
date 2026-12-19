@@ -258,6 +258,12 @@ import { blockConfirmationShortcut, isInsideKeybindingCapture } from "../shortcu
 import { SidebarContent, SidebarGroup, useSidebarMobile } from "./ui/sidebar";
 import { WorkstreamsSidebarSection } from "./cloud/workstreams/WorkstreamsSidebarSection";
 import {
+  isDockyardNonOwnerRole,
+  readThreadRole,
+  useThreadAccessMap,
+  useThreadRole,
+} from "./cloud/workstreams/workstreamsLiveStore";
+import {
   joinableGroups,
   openThreadGroupDialog,
   ungrouped,
@@ -955,25 +961,29 @@ function useSidebarLookups() {
 }
 
 function canOperateThreads(
-  threads: ReadonlyArray<Pick<SidebarThreadSummary, "environmentId">>,
+  threads: ReadonlyArray<Pick<SidebarThreadSummary, "environmentId" | "id">>,
   triage = false,
 ): boolean {
-  return threads.every((thread) =>
-    triage
+  return threads.every((thread) => {
+    if (isDockyardNonOwnerRole(readThreadRole(thread.id))) return false;
+    return triage
       ? threadTriagePermitted(thread.environmentId)
-      : readEnvironmentScope(thread.environmentId, AuthOrchestrationOperateScope),
-  );
+      : readEnvironmentScope(thread.environmentId, AuthOrchestrationOperateScope);
+  });
 }
 
 function checkThreadOperations(
-  threads: ReadonlyArray<Pick<SidebarThreadSummary, "environmentId">>,
+  threads: ReadonlyArray<Pick<SidebarThreadSummary, "environmentId" | "id">>,
   triage = false,
 ): boolean {
   if (canOperateThreads(threads, triage)) return true;
+  const hasNonOwner = threads.some((thread) => isDockyardNonOwnerRole(readThreadRole(thread.id)));
   toastManager.add({
     type: "error",
     title: m(msg("Thread action unavailable")),
-    description: m(msg("This connection cannot change one or more selected threads.")),
+    description: hasNonOwner
+      ? m(msg("Only the thread owner can modify this thread."))
+      : m(msg("This connection cannot change one or more selected threads.")),
   });
   return false;
 }
@@ -1122,11 +1132,13 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const connectedEnvironmentIds = useConnectedEnvironmentIds();
   const queuePendingFileDrop = useSidebarPendingFileDropStore((s) => s.queuePendingFileDrop);
   const clearPendingFileDrop = useSidebarPendingFileDropStore((s) => s.clearPendingFileDrop);
+  // Subscribe in Dockyard cloud mode so live thread-access transitions refresh row mutation affordances.
+  useThreadAccessMap();
   const [renamingThreadRef, setRenamingThreadRef] = useState<ScopedThreadRef | null>(null);
-  const canOperateRenamingThread = useEnvironmentScope(
-    renamingThreadRef?.environmentId ?? null,
-    AuthOrchestrationOperateScope,
-  );
+  const renamingThreadRole = useThreadRole(renamingThreadRef?.threadId ?? null);
+  const canOperateRenamingThread =
+    useEnvironmentScope(renamingThreadRef?.environmentId ?? null, AuthOrchestrationOperateScope) &&
+    !isDockyardNonOwnerRole(renamingThreadRole);
   // Losing operate access cancels the rename without committing the title, so
   // the editor does not return and take focus when access comes back.
   if (renamingThreadRef !== null && !canOperateRenamingThread) setRenamingThreadRef(null);
@@ -3195,6 +3207,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         );
         // The menu item the user reads decides the action, also when the pop-out closes meanwhile.
         const wasPoppedOut = isThreadPoppedOut(threadRef);
+        const isThreadOwner = !isDockyardNonOwnerRole(readThreadRole(thread.id));
         const clicked = await settlePromise(() =>
           api.contextMenu.show(
             buildSidebarThreadMenuItems({
@@ -3202,6 +3215,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                 threadRef.environmentId,
                 AuthOrchestrationOperateScope,
               ),
+              isOwner: isThreadOwner,
               canTriage: threadTriagePermitted(threadRef.environmentId),
               ...(readEnvironmentThreadGroupsEnabled(thread.environmentId)
                 ? { grouped: !!thread.group }
@@ -3214,9 +3228,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
               isRegeneratingTitle,
               isRunning: !threadRuntimeCanArchive(thread.runtime),
               hasCompletedRun: canMarkLatestRunUnread(thread.latestRun),
-              canShareWithGuest: appAtomRegistry.get(
-                canShareWithGuestAtom(threadRef.environmentId),
-              ),
+              canShareWithGuest:
+                isThreadOwner &&
+                appAtomRegistry.get(canShareWithGuestAtom(threadRef.environmentId)),
               canMoveWorkspace: canMoveThreadWorkspace(thread),
               canContinueElsewhere:
                 threadCanStartHandoff(thread.handoff) &&
@@ -3244,7 +3258,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         );
         if (clicked._tag === "Failure" || clicked.value === null) return;
         if (
-          threadActionRequiresOperate(clicked.value) &&
+          (threadActionRequiresOperate(clicked.value) || clicked.value === "share-guest") &&
           !checkThreadOperations([thread], isThreadTriageAction(clicked.value))
         )
           return;
