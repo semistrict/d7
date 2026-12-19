@@ -40,7 +40,7 @@ import {
   RPC_ROUTE_POLICY,
   threadWorkspacePath,
 } from "./rpc-router.ts";
-import { vmIdForThread } from "./sandbox-ids.ts";
+import { hubIdForOrg, vmIdForThread } from "./sandbox-ids.ts";
 import {
   publicCloudEnvironmentId,
   REMOTE_ACCESS_TOKEN_PREFIX,
@@ -191,21 +191,18 @@ describe("Dockyard 7 per-user control plane", () => {
     expect(result.sourceControlProviders[0]?.auth.status).toBe("authenticated");
   });
 
-  it("scopes per-thread VM IDs by owner user and resists prefix collisions", () => {
-    const aliceVm = vmIdForThread("org_same", "usr_alice", "thread-123");
-    const bobVm = vmIdForThread("org_same", "usr_bob", "thread-123");
-    expect(aliceVm).not.toBe(bobVm);
-    const longA = vmIdForThread(
-      "org_same",
-      "usr_alice",
-      "thread-aaaaaaaaaaaaaaaaaaaaaaaa-suffix-1",
-    );
-    const longB = vmIdForThread(
-      "org_same",
-      "usr_alice",
-      "thread-aaaaaaaaaaaaaaaaaaaaaaaa-suffix-2",
-    );
+  it("scopes per-thread VM IDs and shared org hub IDs by org and resists prefix collisions", () => {
+    const orgAVm = vmIdForThread("org_alpha", "thread-123");
+    const orgBVm = vmIdForThread("org_beta", "thread-123");
+    expect(orgAVm).not.toBe(orgBVm);
+    const longA = vmIdForThread("org_same", "thread-aaaaaaaaaaaaaaaaaaaaaaaa-suffix-1");
+    const longB = vmIdForThread("org_same", "thread-aaaaaaaaaaaaaaaaaaaaaaaa-suffix-2");
     expect(longA).not.toBe(longB);
+    expect(hubIdForOrg("org_alpha")).toMatch(/^dy7-hub-org-/);
+    expect(hubIdForOrg("org_alpha")).not.toBe(hubIdForOrg("org_beta"));
+    expect(hubIdForOrg("org_prefix_1_same_suffix_0123456789abcdef")).not.toBe(
+      hubIdForOrg("org_prefix_2_same_suffix_0123456789abcdef"),
+    );
   });
 
   it("rejects webhook-triggered scheduled tasks in Dockyard Cloud", () => {

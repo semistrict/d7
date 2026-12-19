@@ -259,11 +259,13 @@ async function forwardToSandboxTarget(input: {
     headers: forwardHeaders,
     ...(input.body !== null ? { body: input.body } : {}),
   });
-  return threadComputeStub(
-    input.env,
+  const sandboxId =
     input.target.sandboxId ||
-      vmIdForThread(input.session.orgId, input.session.userId, input.target.threadId),
-  ).fetch(forwarded);
+    (await input.hub
+      .getThreadSandboxId(input.session.orgId, input.target.threadId)
+      .catch(() => null)) ||
+    vmIdForThread(input.session.orgId, input.target.threadId);
+  return threadComputeStub(input.env, sandboxId).fetch(forwarded);
 }
 
 async function forwardToActiveMiniOrb(input: {
@@ -334,7 +336,7 @@ export async function handleRealtimeVoiceRoutes(input: {
     const resumptionHandle = asString(body.resumptionHandle)?.slice(0, 2048);
     const seedInitialHistory = body.seedInitialHistory === true;
 
-    const memoryContext = await hub.buildOrbPromptMemory().catch(() => "");
+    const memoryContext = await hub.buildOrbPromptMemory(session.userId).catch(() => "");
     const setupPayload = buildGeminiLiveSetupPayload({
       model,
       voice,
@@ -384,7 +386,7 @@ export async function handleRealtimeVoiceRoutes(input: {
   if (pathname === "/api/voice/realtime/conversation" && method === "GET") {
     const scopeErr = requireScope(session, AuthOrchestrationReadScope);
     if (scopeErr) return scopeErr;
-    const snapshot = await hub.getOrbConversationSnapshot();
+    const snapshot = await hub.getOrbConversationSnapshot(session.userId);
     return json(snapshot);
   }
 
@@ -424,7 +426,7 @@ export async function handleRealtimeVoiceRoutes(input: {
         };
       });
     if (entries.length > 0) {
-      await hub.appendOrbConversation(entries);
+      await hub.appendOrbConversation(entries, session.userId);
     }
     return new Response(null, { status: 204 });
   }
@@ -523,7 +525,7 @@ export async function handleRealtimeVoiceRoutes(input: {
     if (name === "search_orb_history") {
       const query = typeof args.query === "string" ? args.query : "";
       const limit = asNumber(args.limit) ?? 12;
-      const matches = await hub.searchOrbConversation(query, limit);
+      const matches = await hub.searchOrbConversation(query, limit, session.userId);
       return json({
         ok: true,
         outputJson: JSON.stringify({ matches }),

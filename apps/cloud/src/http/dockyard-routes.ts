@@ -42,6 +42,7 @@ import {
   forceDestroySandboxOnly,
   forceSnapshotAndDestroySandbox,
   getSandboxPersistenceStatus,
+  hubIdForOrg,
   hubIdForUserOrg,
   persistSandboxState,
   runSandboxExec,
@@ -55,12 +56,7 @@ import {
   primeOrgSlugCache,
   validateOrgDnsName,
 } from "../lib/org-host.ts";
-import {
-  formatOrgMemberLabel,
-  normalizeThreadMemberGrants,
-  normalizeThreadOrgRole,
-  synthesizeSharedThreadShell,
-} from "../lib/multiplayer.ts";
+import { formatOrgMemberLabel } from "../lib/message-author.ts";
 import {
   clearSessionCookies,
   isSecureRequest,
@@ -83,7 +79,7 @@ async function syncVmCredentials(
   requestOrigin: string,
 ): Promise<void> {
   const brokerOrigin = resolveContainerBrokerOrigin(requestOrigin);
-  const hubId = hubIdForUserOrg(session.orgId, session.userId);
+  const hubId = hubIdForOrg(session.orgId);
   await workspaceHubStub(env, hubId)
     .broadcastCredentialsChanged({
       orgId: session.orgId,
@@ -91,42 +87,6 @@ async function syncVmCredentials(
       brokerOrigin,
     })
     .catch(() => {});
-}
-
-async function enforceForeignAccessForOrgUser(
-  env: AppEnv,
-  orgId: string,
-  targetUserId: string,
-): Promise<void> {
-  const sharedRefs = await orgStub(env, orgId)
-    .listAllSharedThreadOwners()
-    .catch(() => []);
-  const ownerIds = new Set<string>();
-  for (const ref of sharedRefs) {
-    if (ref.ownerUserId && ref.ownerUserId !== targetUserId) {
-      ownerIds.add(ref.ownerUserId);
-    }
-  }
-  if (ownerIds.size === 0) return;
-  await Promise.allSettled(
-    Array.from(ownerIds).map((ownerUserId) =>
-      workspaceHubStub(env, hubIdForUserOrg(orgId, ownerUserId)).enforceForeignAccessForUser(
-        targetUserId,
-      ),
-    ),
-  );
-}
-
-async function revokeMemberSessionsAndForeignAccess(
-  env: AppEnv,
-  orgId: string,
-  targetUserId: string,
-): Promise<void> {
-  const targetHub = workspaceHubStub(env, hubIdForUserOrg(orgId, targetUserId));
-  await Promise.allSettled([
-    targetHub.closeClientSessions(),
-    enforceForeignAccessForOrgUser(env, orgId, targetUserId),
-  ]);
 }
 
 function bouncerErrorResponse(err: unknown, fallback: string): Response {
@@ -505,7 +465,7 @@ export async function handleDockyardRoutes(
       orgRes?.displayName || profileRes.displayName || nextDisplayName || session.displayName;
     const finalAvatarUrl = orgRes?.avatarUrl ?? profileRes.avatarUrl ?? session.avatarUrl ?? null;
 
-    await workspaceHubStub(env, hubIdForUserOrg(session.orgId, session.userId))
+    await workspaceHubStub(env, hubIdForOrg(session.orgId))
       .updateClientProfile(session.userId, {
         displayName: finalDisplayName,
         avatarUrl: finalAvatarUrl,
@@ -535,18 +495,6 @@ export async function handleDockyardRoutes(
       200,
       headers,
     );
-  }
-
-  // GET /api/dockyard/shared-threads — list all shared threads visible to the signed-in member
-  if (pathname === "/api/dockyard/shared-threads" && method === "GET") {
-    const rawThreads = await orgStub(env, session.orgId).listVisibleSharedThreads(session.userId, {
-      includeShellJson: false,
-    });
-    const threads = rawThreads.map(({ shellJson: _shellJson, ...entry }) => ({
-      ...entry,
-      grantCount: entry.ownerUserId === session.userId ? entry.grantCount : 0,
-    }));
-    return json({ threads }, 200);
   }
 
   // GET / PUT / DELETE /api/dockyard/orgs/sandbox — inspect or configure per-org compute backend
@@ -581,7 +529,7 @@ export async function handleDockyardRoutes(
         ? { syncHotbedProjects: Boolean(body.syncHotbedProjects) }
         : {}),
     });
-    const hub = workspaceHubStub(env, hubIdForUserOrg(session.orgId, session.userId));
+    const hub = workspaceHubStub(env, hubIdForOrg(session.orgId));
     await hub.invalidateConfigCache().catch(() => {});
     const sandbox = await getOrgPublicSandboxConfig(env, session.orgId, session.orgSlug);
     return json({ sandbox }, 200);
@@ -592,7 +540,7 @@ export async function handleDockyardRoutes(
       return json({ error: "Missing required permission: org:manage" }, 403);
     }
     await orgStub(env, session.orgId).clearSandboxConfig();
-    const hub = workspaceHubStub(env, hubIdForUserOrg(session.orgId, session.userId));
+    const hub = workspaceHubStub(env, hubIdForOrg(session.orgId));
     await hub.invalidateConfigCache().catch(() => {});
     const sandbox = await getOrgPublicSandboxConfig(env, session.orgId, session.orgSlug);
     return json({ sandbox }, 200);
@@ -765,10 +713,6 @@ export async function handleDockyardRoutes(
     const orgImport = await orgStub(env, session.orgId).importLegacyOrgSnapshot({
       projects: legacyOrgSnap.projects,
       gitCredentials: legacyOrgSnap.gitCredentials,
-      sharedThreads: legacyOrgSnap.sharedThreads,
-      sharedThreadGrants: legacyOrgSnap.sharedThreadGrants,
-      legacyUserId: sourceUserId,
-      targetUserId: session.userId,
     });
 
     const memberSnap = await orgMemberStub(
@@ -800,10 +744,10 @@ export async function handleDockyardRoutes(
       env,
       hubIdForUserOrg(legacyOrgId, sourceUserId),
     ).exportHubSnapshot();
-    const hubImport = await workspaceHubStub(
-      env,
-      hubIdForUserOrg(session.orgId, session.userId),
-    ).importHubSnapshot(hubSnap);
+    const hubImport = await workspaceHubStub(env, hubIdForOrg(session.orgId)).importHubSnapshot({
+      ...hubSnap,
+      defaultCreatedByUserId: session.userId,
+    });
 
     return json({
       ok: true,
@@ -955,11 +899,9 @@ export async function handleDockyardRoutes(
             permissions: updated.permissions,
             status: updated.status,
           });
-          if (updated.status !== "active") {
-            await revokeMemberSessionsAndForeignAccess(env, session.orgId, updated.user_sub);
-          } else {
-            await enforceForeignAccessForOrgUser(env, session.orgId, updated.user_sub);
-          }
+          await workspaceHubStub(env, hubIdForOrg(session.orgId))
+            .closeClientSessions({ userId: updated.user_sub })
+            .catch(() => {});
         }
         return json({ member: updated }, 200);
       } catch (err) {
@@ -983,7 +925,9 @@ export async function handleDockyardRoutes(
         );
         if (targetUserSub) {
           await orgStub(env, session.orgId).removeMember(targetUserSub);
-          await revokeMemberSessionsAndForeignAccess(env, session.orgId, targetUserSub);
+          await workspaceHubStub(env, hubIdForOrg(session.orgId))
+            .closeClientSessions({ userId: targetUserSub })
+            .catch(() => {});
         }
         return json(result, 200);
       } catch (err) {
@@ -1217,7 +1161,7 @@ export async function handleDockyardRoutes(
     });
 
     const brokerOrigin = resolveContainerBrokerOrigin(url.origin);
-    const hub = workspaceHubStub(env, hubIdForUserOrg(session.orgId, session.userId));
+    const hub = workspaceHubStub(env, hubIdForOrg(session.orgId));
     await hub.notifyProjectAdded(project);
     // Build the reusable per-repo base container snapshot in the background so project add returns immediately.
     await hub.scheduleRepoBaseSnapshot({
@@ -1242,7 +1186,7 @@ export async function handleDockyardRoutes(
       return json({ error: "threadId and projectId are required" }, 400);
     }
     const brokerOrigin = resolveContainerBrokerOrigin(url.origin);
-    const hub = workspaceHubStub(env, hubIdForUserOrg(session.orgId, session.userId));
+    const hub = workspaceHubStub(env, hubIdForOrg(session.orgId));
     const result = await hub.prewarmDraftThread({
       orgId: session.orgId,
       userId: session.userId,
@@ -1426,7 +1370,7 @@ export async function handleDockyardRoutes(
       return json({ error: "Cross-origin recycle request denied." }, 403);
     }
     const threadId = url.searchParams.get("threadId")?.trim();
-    const hub = workspaceHubStub(env, hubIdForUserOrg(session.orgId, session.userId));
+    const hub = workspaceHubStub(env, hubIdForOrg(session.orgId));
     const sandboxId = threadId
       ? await hub.getThreadSandboxId(session.orgId, threadId)
       : vmIdForUserOrg(session.orgId, session.userId);
@@ -1461,7 +1405,7 @@ export async function handleDockyardRoutes(
 
   // Cleanly snapshot and release one idle thread VM (`?threadId=...`) or all idle thread VMs.
   if (pathname === "/api/dockyard/diagnostics/sleep" && method === "POST") {
-    const hub = workspaceHubStub(env, hubIdForUserOrg(session.orgId, session.userId));
+    const hub = workspaceHubStub(env, hubIdForOrg(session.orgId));
     const requestedThreadId = url.searchParams.get("threadId")?.trim();
     const registered = await hub.listRegisteredThreads();
     const targets = requestedThreadId
@@ -1510,7 +1454,7 @@ export async function handleDockyardRoutes(
 
   // Authenticated chronological user activity & error timeline (`GET /api/dockyard/diagnostics/activity`)
   if (pathname === "/api/dockyard/diagnostics/activity" && method === "GET") {
-    const hub = workspaceHubStub(env, hubIdForUserOrg(session.orgId, session.userId));
+    const hub = workspaceHubStub(env, hubIdForOrg(session.orgId));
     const limitParam = Number.parseInt(url.searchParams.get("limit") ?? "100", 10);
     const limit = Number.isFinite(limitParam) ? Math.max(1, Math.min(500, limitParam)) : 100;
     const errorsOnly =
@@ -1562,7 +1506,7 @@ export async function handleDockyardRoutes(
 
   // Authenticated perf & trace diagnostics across per-thread sandboxes (`?threadId=...` inspects a thread VM)
   if (pathname === "/api/dockyard/diagnostics/perf" && method === "GET") {
-    const hub = workspaceHubStub(env, hubIdForUserOrg(session.orgId, session.userId));
+    const hub = workspaceHubStub(env, hubIdForOrg(session.orgId));
     const [environmentId, registeredThreads, orgBackend] = await Promise.all([
       hub.getEnvironmentId(),
       hub.listRegisteredThreads(),
@@ -1626,213 +1570,7 @@ export async function handleDockyardRoutes(
     }
   }
 
-  // Thread sharing settings (`GET/PUT /api/dockyard/threads/:threadId/sharing`)
-  const threadSharingMatch = /^\/api\/dockyard\/threads\/([^/]+)\/sharing$/.exec(pathname);
-  if (threadSharingMatch?.[1]) {
-    const threadId = decodeURIComponent(threadSharingMatch[1]);
-    const hub = workspaceHubStub(env, hubIdForUserOrg(session.orgId, session.userId));
-    const org = orgStub(env, session.orgId);
-
-    const resolveOwnerMeta = async () => {
-      const member = await org.getMember(session.userId).catch(() => null);
-      const ownerGithubLogin = member?.githubLogin || session.githubLogin || "";
-      const ownerDisplayName = formatOrgMemberLabel({
-        userId: session.userId,
-        displayName: member?.displayName,
-        fallbackDisplayName: session.displayName,
-        githubLogin: ownerGithubLogin,
-      });
-      const ownerAvatarUrl = member?.avatarUrl ?? session.avatarUrl ?? null;
-      return { ownerGithubLogin, ownerDisplayName, ownerAvatarUrl };
-    };
-
-    if (method === "GET") {
-      const access = await org.getThreadAccess(threadId, session.userId);
-      if (access) {
-        if (access.role === "none") {
-          return json({ error: "Forbidden" }, 403);
-        }
-        const isOwner = access.role === "owner";
-        return json(
-          {
-            threadId,
-            ownerUserId: access.ownerUserId,
-            ownerGithubLogin: access.ownerGithubLogin,
-            ownerDisplayName: access.ownerDisplayName,
-            ownerAvatarUrl: access.ownerAvatarUrl,
-            visibility: access.visibility,
-            orgRole: access.orgRole,
-            myRole: access.role,
-            granteeUserIds: isOwner ? access.grants.map((g) => g.userId) : [],
-            grants: isOwner ? access.grants : [],
-          },
-          200,
-        );
-      }
-      const owned = await hub.ownsThread(threadId);
-      if (!owned) {
-        return json({ error: "Thread not found" }, 404);
-      }
-      const ownerMeta = await resolveOwnerMeta();
-      return json(
-        {
-          threadId,
-          ownerUserId: session.userId,
-          ownerGithubLogin: ownerMeta.ownerGithubLogin,
-          ownerDisplayName: ownerMeta.ownerDisplayName,
-          ownerAvatarUrl: ownerMeta.ownerAvatarUrl,
-          visibility: "private",
-          orgRole: "none",
-          myRole: "owner",
-          granteeUserIds: [],
-          grants: [],
-        },
-        200,
-      );
-    }
-
-    if (method === "PUT") {
-      if (!hasDockyardPermission(session, "threads:share")) {
-        return json({ error: "Missing required permission: threads:share" }, 403);
-      }
-      const existing = await org.getThreadAccess(threadId, session.userId);
-      if (existing && existing.ownerUserId !== session.userId) {
-        return json({ error: "Only the thread owner can modify sharing settings." }, 403);
-      }
-      const owned = await hub.ownsThread(threadId);
-      if (!owned) {
-        return json({ error: "Only the thread owner can modify sharing settings." }, 403);
-      }
-      const body = (await request.json().catch(() => ({}))) as {
-        orgRole?: unknown;
-        grants?: ReadonlyArray<{ readonly userId?: unknown; readonly role?: unknown }>;
-        visibility?: unknown;
-        granteeUserIds?: ReadonlyArray<unknown>;
-      };
-      const orgRole = normalizeThreadOrgRole(body.orgRole, body.visibility);
-      const grants = normalizeThreadMemberGrants(body.grants, body.granteeUserIds, session.userId);
-      const prevAudience = await org.listSharedThreadAudienceUserIds(threadId).catch(() => []);
-      const ownerMeta = await resolveOwnerMeta();
-
-      if (orgRole === "none" && grants.length === 0) {
-        const ok = await org.unshareThread(threadId, session.userId);
-        if (!ok) {
-          return json({ error: "Only the thread owner can modify sharing settings." }, 403);
-        }
-        await hub.enforceForeignAccessForThread(threadId).catch(() => {});
-        if (prevAudience.length > 0) {
-          await Promise.allSettled(
-            prevAudience.map((uid) =>
-              workspaceHubStub(env, hubIdForUserOrg(session.orgId, uid)).notifySharedThreadRemoved(
-                threadId,
-              ),
-            ),
-          );
-        }
-        return json(
-          {
-            threadId,
-            ownerUserId: session.userId,
-            ownerGithubLogin: ownerMeta.ownerGithubLogin,
-            ownerDisplayName: ownerMeta.ownerDisplayName,
-            ownerAvatarUrl: ownerMeta.ownerAvatarUrl,
-            visibility: "private",
-            orgRole: "none",
-            myRole: "owner",
-            granteeUserIds: [],
-            grants: [],
-          },
-          200,
-        );
-      }
-
-      const visibility: "org" | "members" = orgRole !== "none" ? "org" : "members";
-      const exported = await hub.exportThreadShellForSharing(threadId);
-      const projectId = exported?.projectId ?? "unknown";
-      const title = exported?.title ?? "Shared thread";
-      const branch = exported?.branch ?? null;
-      const liveStatus = exported?.liveStatus ?? "idle";
-      await org.publishSharedThread({
-        threadId,
-        ownerUserId: session.userId,
-        ownerGithubLogin: ownerMeta.ownerGithubLogin,
-        ownerDisplayName: ownerMeta.ownerDisplayName,
-        ownerAvatarUrl: ownerMeta.ownerAvatarUrl,
-        sandboxId: exported?.sandboxId ?? null,
-        projectId,
-        title,
-        branch,
-        liveStatus,
-        shellJson: exported?.shellJson ?? null,
-        orgRole,
-        grants,
-      });
-
-      await hub.enforceForeignAccessForThread(threadId).catch(() => {});
-      const nextAudience = await org.listSharedThreadAudienceUserIds(threadId).catch(() => []);
-      const nextAudienceSet = new Set(nextAudience);
-      const removedAudience = prevAudience.filter((uid) => !nextAudienceSet.has(uid));
-      let parsedShellForPush: Record<string, unknown> | null = null;
-      if (exported?.shellJson) {
-        try {
-          const parsed = JSON.parse(exported.shellJson) as Record<string, unknown>;
-          if (parsed && typeof parsed === "object") {
-            parsedShellForPush = parsed;
-          }
-        } catch {
-          parsedShellForPush = null;
-        }
-      }
-      const baseShellForPush =
-        parsedShellForPush ??
-        synthesizeSharedThreadShell({
-          threadId,
-          projectId,
-          title,
-          branch,
-          liveStatus,
-          updatedAt: Date.now(),
-        });
-      // Stamp a fresh updatedAt so already-open teammate browsers immediately detect role/ACL changes via shell sync.
-      const shellForPush: Record<string, unknown> = {
-        ...baseShellForPush,
-        updatedAt: new Date().toISOString(),
-      };
-
-      await Promise.allSettled([
-        ...removedAudience.map((uid) =>
-          workspaceHubStub(env, hubIdForUserOrg(session.orgId, uid)).notifySharedThreadRemoved(
-            threadId,
-          ),
-        ),
-        ...nextAudience.map((uid) =>
-          workspaceHubStub(env, hubIdForUserOrg(session.orgId, uid)).notifySharedThreadUpdated(
-            shellForPush,
-          ),
-        ),
-      ]);
-
-      return json(
-        {
-          threadId,
-          ownerUserId: session.userId,
-          ownerGithubLogin: ownerMeta.ownerGithubLogin,
-          ownerDisplayName: ownerMeta.ownerDisplayName,
-          ownerAvatarUrl: ownerMeta.ownerAvatarUrl,
-          visibility,
-          orgRole,
-          myRole: "owner",
-          granteeUserIds: grants.map((g) => g.userId),
-          grants,
-        },
-        200,
-      );
-    }
-
-    return json({ error: "Method Not Allowed" }, 405);
-  }
-
-  // Fork an owned or org-shared thread into a new isolated per-thread sandbox (`POST /api/dockyard/threads/:threadId/fork`)
+  // Fork a thread in this org hub into a new isolated per-thread sandbox (`POST /api/dockyard/threads/:threadId/fork`)
   const threadForkMatch = /^\/api\/dockyard\/threads\/([^/]+)\/fork$/.exec(pathname);
   if (threadForkMatch?.[1]) {
     if (method !== "POST") {
@@ -1842,22 +1580,15 @@ export async function handleDockyardRoutes(
       return json({ error: "Missing required permission: threads:write" }, 403);
     }
     const sourceThreadId = decodeURIComponent(threadForkMatch[1]);
-    const hub = workspaceHubStub(env, hubIdForUserOrg(session.orgId, session.userId));
-    const org = orgStub(env, session.orgId);
-    const ownedByCaller = await hub.ownsThread(sourceThreadId);
-    let sourceOwnerUserId = session.userId;
-    if (!ownedByCaller) {
-      const access = await org.getThreadAccess(sourceThreadId, session.userId);
-      if (!access || access.role === "none") {
-        return json({ error: "You do not have access to fork this thread." }, 403);
-      }
-      sourceOwnerUserId = access.ownerUserId;
+    const hub = workspaceHubStub(env, hubIdForOrg(session.orgId));
+    const exists = await hub.ownsThread(sourceThreadId);
+    if (!exists) {
+      return json({ error: "Thread not found." }, 404);
     }
     const forked = await hub.forkThreadIntoNewSandbox({
       orgId: session.orgId,
       userId: session.userId,
       sourceThreadId,
-      sourceOwnerUserId,
       brokerOrigin: resolveContainerBrokerOrigin(url.origin),
     });
     return json({ threadId: forked.threadId }, 200);

@@ -2,7 +2,7 @@ import { orgStub, workspaceHubStub, type AppEnv } from "../env.ts";
 import { loadCloudflareAiModels } from "../lib/cloudflare-models.ts";
 import { normalizeRepoFullName } from "../lib/github.ts";
 import { resolveContainerBrokerOrigin, verifySandboxBrokerToken } from "../lib/sandbox-broker.ts";
-import { hubIdForUserOrg } from "../lib/sandbox-runner.ts";
+import { hubIdForOrg } from "../lib/sandbox-runner.ts";
 import { WORKERS_AI_OPENCODE_MODELS } from "../lib/t3-builders.ts";
 
 function json(data: unknown, status = 200): Response {
@@ -500,7 +500,7 @@ export async function handleSandboxBrokerRoutes(
 
   // ── Distributed Per-Thread Orchestrator Broker (`/_sandbox-broker/orchestrator/*`) ──
   if (url.pathname.startsWith("/_sandbox-broker/orchestrator/")) {
-    const hub = workspaceHubStub(env, hubIdForUserOrg(claims.orgId, claims.userId));
+    const hub = workspaceHubStub(env, hubIdForOrg(claims.orgId));
     const brokerOrigin = resolveContainerBrokerOrigin(url.origin);
 
     if (url.pathname === "/_sandbox-broker/orchestrator/delegate" && method === "POST") {

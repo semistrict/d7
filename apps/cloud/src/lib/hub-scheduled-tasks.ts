@@ -28,6 +28,7 @@ export interface StoredScheduledTask {
   readonly runtimeMode: string;
   readonly interactionMode: string;
   readonly createdBy: "user" | "agent" | "system";
+  readonly createdByUserId?: string | null;
   readonly creationSource: "web" | "mobile" | "mcp" | "provider" | "server";
   readonly createdAt: string;
   readonly updatedAt: string;
@@ -93,6 +94,7 @@ export function buildScheduledTaskFromUpsert(input: {
   readonly payload: Record<string, unknown>;
   readonly existing: StoredScheduledTask | null;
   readonly nowMs: number;
+  readonly createdByUserId?: string | null;
 }): StoredScheduledTask {
   const { payload, existing, nowMs } = input;
   const nowIso = new Date(nowMs).toISOString();
@@ -174,6 +176,9 @@ export function buildScheduledTaskFromUpsert(input: {
       payload.createdBy === "system"
         ? payload.createdBy
         : (existing?.createdBy ?? "user"),
+    ...(existing?.createdByUserId || input.createdByUserId
+      ? { createdByUserId: existing?.createdByUserId ?? input.createdByUserId ?? null }
+      : {}),
     creationSource:
       payload.creationSource === "web" ||
       payload.creationSource === "mobile" ||

@@ -1,5 +1,5 @@
 function shortStableHash(input: string): string {
-  // Deterministic 64-bit FNV-1a (two 32-bit halves) for collision-resistant owner-scoped DO names.
+  // Deterministic 64-bit FNV-1a (two 32-bit halves) for collision-resistant DO names.
   let h1 = 0x811c9dc5;
   let h2 = 0x9e3779b9;
   for (let i = 0; i < input.length; i++) {
@@ -10,18 +10,18 @@ function shortStableHash(input: string): string {
   return `${h1.toString(16).padStart(8, "0")}${h2.toString(16).padStart(8, "0")}`;
 }
 
-export function vmIdForThread(orgId: string, userId: string, threadId: string): string {
+export function vmIdForThread(orgId: string, threadId: string): string {
   const cleanOrg = orgId.replace(/[^a-zA-Z0-9-]/g, "").slice(-10);
-  const ownerHash = shortStableHash(`${orgId}:${userId}:${threadId}`);
+  const scopeHash = shortStableHash(`${orgId}:${threadId}`);
   const cleanThread = threadId.replace(/[^a-zA-Z0-9-]/g, "").slice(-16);
-  return `dy7-t-${cleanOrg}-${ownerHash}-${cleanThread}`.toLowerCase();
+  return `dy7-t-${cleanOrg}-${scopeHash}-${cleanThread}`.toLowerCase();
 }
 
-export function vmIdForDurablePiThread(orgId: string, userId: string, threadId: string): string {
+export function vmIdForDurablePiThread(orgId: string, threadId: string): string {
   const cleanOrg = orgId.replace(/[^a-zA-Z0-9-]/g, "").slice(-10);
-  const ownerHash = shortStableHash(`${orgId}:${userId}:${threadId}`);
+  const scopeHash = shortStableHash(`${orgId}:${threadId}`);
   const cleanThread = threadId.replace(/[^a-zA-Z0-9-]/g, "").slice(-16);
-  return `dy7-pi-${cleanOrg}-${ownerHash}-${cleanThread}`.toLowerCase();
+  return `dy7-pi-${cleanOrg}-${scopeHash}-${cleanThread}`.toLowerCase();
 }
 
 export function isDurablePiSandboxId(sandboxId: string | null | undefined): boolean {
@@ -40,6 +40,13 @@ export function vmIdForProviderProbe(orgId: string, userId: string): string {
   return `dy7-probe-${cleanOrg}-${cleanUser}`.toLowerCase();
 }
 
+export function hubIdForOrg(orgId: string): string {
+  const cleanOrg = orgId.replace(/[^a-zA-Z0-9-]/g, "").slice(-16);
+  const orgHash = shortStableHash(orgId);
+  return `dy7-hub-org-${cleanOrg}-${orgHash}`.toLowerCase();
+}
+
+/** @deprecated Legacy per-user hub id retained only for one-time lazy legacy hub import. */
 export function hubIdForUserOrg(orgId: string, userId: string): string {
   const cleanOrg = orgId.replace(/[^a-zA-Z0-9-]/g, "").slice(-16);
   const cleanUser = userId.replace(/[^a-zA-Z0-9-]/g, "").slice(-16);
