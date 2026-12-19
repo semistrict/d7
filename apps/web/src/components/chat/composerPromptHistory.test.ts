@@ -54,6 +54,47 @@ describe("buildComposerPromptHistoryEntries", () => {
     ]);
     expect(typed.map((entry) => entry.id)).toEqual(["m1"]);
   });
+
+  it("keeps the signed-in user's own attributed messages and skips collaborators' messages", () => {
+    const typed = buildComposerPromptHistoryEntries(
+      [
+        {
+          id: "m1",
+          role: "user",
+          text: "[From Alice]:\nmy own prompt",
+          context: {
+            version: 1,
+            records: [],
+            author: {
+              userId: "usr_alice",
+              displayName: "Alice",
+              avatarUrl: null,
+              text: "my own prompt",
+            },
+          },
+        },
+        {
+          id: "m2",
+          role: "user",
+          text: "[From Bob]:\nbob's prompt",
+          context: {
+            version: 1,
+            records: [],
+            author: {
+              userId: "usr_bob",
+              displayName: "Bob",
+              avatarUrl: null,
+              text: "bob's prompt",
+            },
+          },
+        },
+      ],
+      { currentUserId: "usr_alice" },
+    );
+    expect(typed.map((entry) => ({ id: entry.id, prompt: entry.prompt }))).toEqual([
+      { id: "m1", prompt: "my own prompt" },
+    ]);
+  });
 });
 
 describe("stepComposerPromptHistory", () => {

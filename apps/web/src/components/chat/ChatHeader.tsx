@@ -55,7 +55,7 @@ import { textDirection } from "~/textDirection";
 import { useClientSettings } from "../../hooks/useSettings";
 import { GuestShareIndicator } from "./GuestShareControls";
 import { DockyardThreadControls } from "../cloud/DockyardThreadControls";
-import { useDockyardThreadRole } from "../cloud/dockyardSharingStore";
+import { isDockyardNonOwnerRole, useDockyardThreadRole } from "../cloud/dockyardSharingStore";
 import { PersistentAgentAvatar } from "../PersistentAgentAvatar";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
@@ -119,7 +119,7 @@ export const ChatHeader = memo(function ChatHeader({
     AuthOrchestrationOperateScope,
   );
   const dockyardThreadRole = useDockyardThreadRole(isServerThread ? activeThreadId : null);
-  const isDockyardNonOwner = dockyardThreadRole === "view" || dockyardThreadRole === "collaborate";
+  const isDockyardNonOwner = isDockyardNonOwnerRole(dockyardThreadRole);
   const canRenameThread = canOperateThread && !isDockyardNonOwner;
   const canShareWithGuest = useAtomValue(canShareWithGuestAtom(activeThreadEnvironmentId));
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);

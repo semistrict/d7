@@ -11,19 +11,26 @@ import {
   type DockyardThreadSharing,
   type UpdateDockyardThreadSharingInput,
 } from "~/lib/dockyardApi";
+import { formatDockyardMemberLabel } from "./DockyardMemberAvatar";
 
 const EMPTY_SHARED_THREADS: ReadonlyMap<string, DockyardSharedThreadEntry> = new Map();
 const EMPTY_THREAD_SHARING: ReadonlyMap<string, DockyardThreadSharing> = new Map();
+const FOCUS_REFRESH_THROTTLE_MS = 3_000;
+const DOCKYARD_ACCESS_ERROR_RE =
+  /forbidden:|view-only|read-only|access revoked|not permitted for collaborators|not permitted on a shared thread|no access to shared thread/i;
 
 let sharedThreadsById: ReadonlyMap<string, DockyardSharedThreadEntry> = EMPTY_SHARED_THREADS;
 let threadSharingById: ReadonlyMap<string, DockyardThreadSharing> = EMPTY_THREAD_SHARING;
 let sharedThreadsHydrated = false;
 let sharedThreadsInFlight: Promise<void> | null = null;
+let sharedThreadsForceQueued = false;
+let lastSharedThreadsRefreshAt = 0;
 const threadSharingInFlightById = new Map<string, Promise<DockyardThreadSharing | null>>();
 let activeOrgId: string | null = null;
 
 const storeListeners = new Set<() => void>();
 let unsubscribeContext: (() => void) | null = null;
+let unsubscribeWindowListeners: (() => void) | null = null;
 
 function notifyStoreListeners(): void {
   for (const listener of storeListeners) {
@@ -35,6 +42,8 @@ function resetStoreForOrgChange(nextOrgId: string | null): void {
   activeOrgId = nextOrgId;
   sharedThreadsHydrated = false;
   sharedThreadsInFlight = null;
+  sharedThreadsForceQueued = false;
+  lastSharedThreadsRefreshAt = 0;
   threadSharingInFlightById.clear();
   if (sharedThreadsById.size > 0 || threadSharingById.size > 0) {
     sharedThreadsById = EMPTY_SHARED_THREADS;
@@ -54,17 +63,48 @@ function syncWithDockyardContext(): void {
   }
 }
 
+function attachWindowRefreshListeners(): () => void {
+  if (typeof window === "undefined") return () => {};
+  const onFocus = () => {
+    void refreshDockyardSharedThreads({ minIntervalMs: FOCUS_REFRESH_THROTTLE_MS });
+  };
+  const onVisibilityChange = () => {
+    if (typeof document !== "undefined" && document.visibilityState === "visible") {
+      void refreshDockyardSharedThreads({ minIntervalMs: FOCUS_REFRESH_THROTTLE_MS });
+    }
+  };
+  window.addEventListener("focus", onFocus);
+  if (typeof document !== "undefined") {
+    document.addEventListener("visibilitychange", onVisibilityChange);
+  }
+  return () => {
+    window.removeEventListener("focus", onFocus);
+    if (typeof document !== "undefined") {
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    }
+  };
+}
+
 function subscribeStore(listener: () => void): () => void {
   storeListeners.add(listener);
   if (unsubscribeContext === null) {
     unsubscribeContext = subscribeDockyardContext(syncWithDockyardContext);
   }
+  if (unsubscribeWindowListeners === null) {
+    unsubscribeWindowListeners = attachWindowRefreshListeners();
+  }
   syncWithDockyardContext();
   return () => {
     storeListeners.delete(listener);
-    if (storeListeners.size === 0 && unsubscribeContext !== null) {
-      unsubscribeContext();
-      unsubscribeContext = null;
+    if (storeListeners.size === 0) {
+      if (unsubscribeContext !== null) {
+        unsubscribeContext();
+        unsubscribeContext = null;
+      }
+      if (unsubscribeWindowListeners !== null) {
+        unsubscribeWindowListeners();
+        unsubscribeWindowListeners = null;
+      }
     }
   };
 }
@@ -85,14 +125,124 @@ function getServerThreadSharingMapSnapshot(): ReadonlyMap<string, DockyardThread
   return EMPTY_THREAD_SHARING;
 }
 
-export async function refreshDockyardSharedThreads(): Promise<void> {
+export function reconcileDockyardThreadSharingMap(input: {
+  readonly currentThreadSharingById: ReadonlyMap<string, DockyardThreadSharing>;
+  readonly previousSharedThreadsById: ReadonlyMap<string, DockyardSharedThreadEntry>;
+  readonly nextSharedThreadsById: ReadonlyMap<string, DockyardSharedThreadEntry>;
+  readonly currentUserId: string | null;
+}): {
+  readonly nextThreadSharingById: ReadonlyMap<string, DockyardThreadSharing>;
+  readonly changed: boolean;
+  readonly refetchThreadIds: ReadonlyArray<string>;
+} {
+  const {
+    currentThreadSharingById,
+    previousSharedThreadsById,
+    nextSharedThreadsById,
+    currentUserId,
+  } = input;
+  if (currentThreadSharingById.size === 0) {
+    return {
+      nextThreadSharingById: currentThreadSharingById,
+      changed: false,
+      refetchThreadIds: [],
+    };
+  }
+  let changed = false;
+  const nextThreadSharingById = new Map(currentThreadSharingById);
+  const refetchThreadIds: string[] = [];
+
+  for (const [threadId, cached] of currentThreadSharingById) {
+    const refreshed = nextSharedThreadsById.get(threadId);
+    if (refreshed !== undefined) {
+      const roleOrVisibilityChanged =
+        cached.myRole !== refreshed.myRole ||
+        cached.orgRole !== refreshed.orgRole ||
+        cached.visibility !== refreshed.visibility;
+      const ownerChanged =
+        cached.ownerDisplayName !== refreshed.ownerDisplayName ||
+        cached.ownerGithubLogin !== refreshed.ownerGithubLogin ||
+        cached.ownerAvatarUrl !== refreshed.ownerAvatarUrl;
+      const grantCountChanged = cached.grants.length !== refreshed.grantCount;
+      const prevUpdatedAt = previousSharedThreadsById.get(threadId)?.updatedAt;
+      const entryUpdated = prevUpdatedAt !== undefined && prevUpdatedAt !== refreshed.updatedAt;
+
+      if (roleOrVisibilityChanged || ownerChanged) {
+        nextThreadSharingById.set(threadId, {
+          ...cached,
+          myRole: refreshed.myRole,
+          orgRole: refreshed.orgRole,
+          visibility: refreshed.visibility,
+          ownerDisplayName: refreshed.ownerDisplayName,
+          ownerGithubLogin: refreshed.ownerGithubLogin,
+          ownerAvatarUrl: refreshed.ownerAvatarUrl,
+        });
+        changed = true;
+      }
+      if (roleOrVisibilityChanged || grantCountChanged || entryUpdated) {
+        refetchThreadIds.push(threadId);
+      }
+      continue;
+    }
+
+    const isOwner =
+      cached.myRole === "owner" || (currentUserId !== null && cached.ownerUserId === currentUserId);
+    if (!isOwner) {
+      if (cached.myRole !== "none") {
+        nextThreadSharingById.set(threadId, {
+          ...cached,
+          myRole: "none",
+          visibility: "private",
+          orgRole: "none",
+          grants: [],
+          granteeUserIds: [],
+        });
+        changed = true;
+      }
+      continue;
+    }
+    if (cached.visibility !== "private" || cached.orgRole !== "none" || cached.grants.length > 0) {
+      nextThreadSharingById.set(threadId, {
+        ...cached,
+        visibility: "private",
+        orgRole: "none",
+        grants: [],
+        granteeUserIds: [],
+      });
+      changed = true;
+    }
+  }
+
+  return {
+    nextThreadSharingById: changed ? nextThreadSharingById : currentThreadSharingById,
+    changed,
+    refetchThreadIds,
+  };
+}
+
+export async function refreshDockyardSharedThreads(options?: {
+  readonly minIntervalMs?: number;
+  readonly force?: boolean;
+}): Promise<void> {
   const context = getDockyardContextSnapshot();
   if (context === null) return;
+  const now = Date.now();
+  if (
+    !options?.force &&
+    options?.minIntervalMs !== undefined &&
+    now - lastSharedThreadsRefreshAt < options.minIntervalMs
+  ) {
+    return;
+  }
   if (sharedThreadsInFlight !== null) {
+    if (options?.force) {
+      sharedThreadsForceQueued = true;
+    }
     await sharedThreadsInFlight;
     return;
   }
   const requestOrgId = context.activeOrg.orgId;
+  lastSharedThreadsRefreshAt = now;
   const pending = listDockyardSharedThreads().then((result) => {
     sharedThreadsInFlight = null;
     if (
@@ -102,13 +252,30 @@ export async function refreshDockyardSharedThreads(): Promise<void> {
       return;
     }
     sharedThreadsHydrated = true;
-    if (!result.ok) return;
-    const nextMap = new Map<string, DockyardSharedThreadEntry>();
-    for (const entry of result.data.threads) {
-      nextMap.set(entry.threadId, entry);
+    if (result.ok) {
+      const nextMap = new Map<string, DockyardSharedThreadEntry>();
+      for (const entry of result.data.threads) {
+        nextMap.set(entry.threadId, entry);
+      }
+      const reconciled = reconcileDockyardThreadSharingMap({
+        currentThreadSharingById: threadSharingById,
+        previousSharedThreadsById: sharedThreadsById,
+        nextSharedThreadsById: nextMap,
+        currentUserId: getDockyardContextSnapshot()?.user.userId ?? null,
+      });
+      sharedThreadsById = nextMap;
+      if (reconciled.changed) {
+        threadSharingById = reconciled.nextThreadSharingById;
+      }
+      notifyStoreListeners();
+      for (const threadId of reconciled.refetchThreadIds) {
+        void refreshDockyardThreadSharing(threadId, { force: true });
+      }
     }
-    sharedThreadsById = nextMap;
-    notifyStoreListeners();
+    if (sharedThreadsForceQueued) {
+      sharedThreadsForceQueued = false;
+      void refreshDockyardSharedThreads({ force: true });
+    }
   });
   sharedThreadsInFlight = pending;
   await pending;
@@ -116,26 +283,59 @@ export async function refreshDockyardSharedThreads(): Promise<void> {
 
 async function refreshDockyardThreadSharing(
   threadId: string,
+  options?: { readonly force?: boolean },
 ): Promise<DockyardThreadSharing | null> {
   const context = getDockyardContextSnapshot();
   if (context === null) return null;
   const existingRequest = threadSharingInFlightById.get(threadId);
   if (existingRequest !== undefined) {
-    return existingRequest;
+    if (!options?.force) {
+      return existingRequest;
+    }
+    await existingRequest;
   }
   const requestOrgId = context.activeOrg.orgId;
   const pending = getDockyardThreadSharing(threadId).then((result) => {
-    threadSharingInFlightById.delete(threadId);
-    if (getDockyardContextSnapshot()?.activeOrg.orgId !== requestOrgId) {
+    if (threadSharingInFlightById.get(threadId) === pending) {
+      threadSharingInFlightById.delete(threadId);
+    }
+    const latestContext = getDockyardContextSnapshot();
+    if (latestContext?.activeOrg.orgId !== requestOrgId) {
       return null;
     }
     if (!result.ok) {
-      if (threadSharingById.has(threadId)) {
+      let changed = false;
+      const cached = threadSharingById.get(threadId);
+      if (cached !== undefined) {
+        const isOwner =
+          cached.myRole === "owner" || cached.ownerUserId === latestContext.user.userId;
         const nextMap = new Map(threadSharingById);
-        nextMap.delete(threadId);
-        threadSharingById = nextMap;
-        notifyStoreListeners();
+        if (!isOwner && (result.status === 403 || result.status === 404)) {
+          if (cached.myRole !== "none") {
+            nextMap.set(threadId, {
+              ...cached,
+              myRole: "none",
+              visibility: "private",
+              orgRole: "none",
+              grants: [],
+              granteeUserIds: [],
+            });
+            threadSharingById = nextMap;
+            changed = true;
+          }
+        } else {
+          nextMap.delete(threadId);
+          threadSharingById = nextMap;
+          changed = true;
+        }
       }
+      if ((result.status === 403 || result.status === 404) && sharedThreadsById.has(threadId)) {
+        const nextShared = new Map(sharedThreadsById);
+        nextShared.delete(threadId);
+        sharedThreadsById = nextShared;
+        changed = true;
+      }
+      if (changed) notifyStoreListeners();
       return null;
     }
     const nextMap = new Map(threadSharingById);
@@ -146,6 +346,13 @@ async function refreshDockyardThreadSharing(
   });
   threadSharingInFlightById.set(threadId, pending);
   return pending;
+}
+
+export function invalidateDockyardThreadSharing(
+  threadId: string,
+): Promise<DockyardThreadSharing | null> {
+  void refreshDockyardSharedThreads({ force: true });
+  return refreshDockyardThreadSharing(threadId, { force: true });
 }
 
 export function applyDockyardThreadSharingUpdate(sharing: DockyardThreadSharing): void {
@@ -173,7 +380,7 @@ export function applyDockyardThreadSharingUpdate(sharing: DockyardThreadSharing)
   }
 
   notifyStoreListeners();
-  void refreshDockyardSharedThreads();
+  void refreshDockyardSharedThreads({ force: true });
 }
 
 export function buildDockyardSharingPayload(
@@ -194,11 +401,19 @@ export function formatDockyardOwnerLabel(owner: {
   readonly ownerGithubLogin?: string | null | undefined;
   readonly ownerUserId: string;
 }): string {
-  const displayName = owner.ownerDisplayName?.trim();
-  if (displayName) return displayName;
-  const login = owner.ownerGithubLogin?.trim();
-  if (login) return `@${login}`;
-  return owner.ownerUserId.slice(0, 14);
+  return formatDockyardMemberLabel({
+    displayName: owner.ownerDisplayName,
+    githubLogin: owner.ownerGithubLogin,
+    userId: owner.ownerUserId,
+  });
+}
+
+export function isDockyardNonOwnerRole(role: DockyardThreadRole | null): boolean {
+  return role === "view" || role === "collaborate" || role === "none";
+}
+
+export function isDockyardAccessErrorMessage(error: string | null | undefined): boolean {
+  return typeof error === "string" && DOCKYARD_ACCESS_ERROR_RE.test(error);
 }
 
 export function useDockyardSharedThreadsMap(): ReadonlyMap<string, DockyardSharedThreadEntry> {

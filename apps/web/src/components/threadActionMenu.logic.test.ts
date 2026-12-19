@@ -114,4 +114,44 @@ describe("buildSidebarThreadMenuItems", () => {
       "delete",
     ]);
   });
+
+  it("omits owner-only mutation entries when disableOwnerMutations is true", () => {
+    const items = buildSidebarThreadMenuItems({
+      ...baseState,
+      disableOwnerMutations: true,
+      grouped: false,
+      branch: "main",
+      canShareWithGuest: true,
+      canContinueElsewhere: true,
+      canMoveWorkspace: true,
+      canTurnIntoProject: true,
+      canPopout: true,
+      confirmsDelete: true,
+    });
+    const ids = (list: ReadonlyArray<ContextMenuItem>): string[] =>
+      list.flatMap((item) => [item.id, ...ids(item.children ?? [])]);
+    const allIds = ids(items);
+    for (const forbidden of [
+      "rename",
+      "regenerate-title",
+      "archive",
+      "delete",
+      "pin",
+      "unpin",
+      "settle",
+      "unsettle",
+      "snooze",
+      "unsnooze",
+      "group",
+      "ungroup",
+      "share-guest",
+      "move-workspace",
+      "continue-elsewhere",
+      "turn-into-project",
+    ]) {
+      expect(allIds).not.toContain(forbidden);
+    }
+    expect(allIds).toContain("copy");
+    expect(allIds).toContain("popout");
+  });
 });

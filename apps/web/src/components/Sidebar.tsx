@@ -1260,12 +1260,48 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const dockyardContext = useDockyardContext();
   const dockyardSharedThreads = useDockyardSharedThreadsMap();
   const dockyardCurrentUserId = dockyardContext?.user.userId ?? null;
-  const dockyardThreadIdsKey = dockyardContext ? threads.map((thread) => thread.id).join(",") : "";
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- refreshes Dockyard shared thread metadata when the thread list changes in cloud mode
+  const dockyardThreadIdsKey = dockyardContext
+    ? `${threads.length}:${threads.map((thread) => thread.id).join(",")}`
+    : null;
+  const dockyardSharedThreadTimestampsKey = dockyardContext
+    ? threads
+        .filter((thread) => dockyardSharedThreads.has(thread.id))
+        .map((thread) => `${thread.id}@${thread.updatedAt}`)
+        .join(",")
+    : null;
+  const lastDockyardSharedUpdatedRef = useRef<Map<string, string>>(new Map());
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- refreshes Dockyard shared thread metadata whenever the thread list membership or length changes (including clearing to 0 threads)
   useEffect(() => {
-    if (!dockyardContext || dockyardThreadIdsKey.length === 0) return;
+    if (dockyardThreadIdsKey === null) return;
     void refreshDockyardSharedThreads();
-  }, [dockyardContext, dockyardThreadIdsKey]);
+  }, [dockyardThreadIdsKey]);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- refreshes Dockyard shared thread metadata when a shared thread shell updates in cloud mode
+  useEffect(() => {
+    if (dockyardSharedThreadTimestampsKey === null) {
+      lastDockyardSharedUpdatedRef.current.clear();
+      return;
+    }
+    const prev = lastDockyardSharedUpdatedRef.current;
+    const next = new Map<string, string>();
+    let changed = false;
+    if (dockyardSharedThreadTimestampsKey.length > 0) {
+      for (const entry of dockyardSharedThreadTimestampsKey.split(",")) {
+        const sep = entry.indexOf("@");
+        if (sep <= 0) continue;
+        const id = entry.slice(0, sep);
+        const updatedAt = entry.slice(sep + 1);
+        next.set(id, updatedAt);
+        const prevUpdatedAt = prev.get(id);
+        if (prevUpdatedAt !== undefined && prevUpdatedAt !== updatedAt) {
+          changed = true;
+        }
+      }
+    }
+    lastDockyardSharedUpdatedRef.current = next;
+    if (changed) {
+      void refreshDockyardSharedThreads({ minIntervalMs: 3_000 });
+    }
+  }, [dockyardSharedThreadTimestampsKey]);
   const promotingDraftThreadKeys = usePromotingDraftThreadKeys();
   const listedThreads =
     promotingDraftThreadKeys.length === 0
@@ -2957,32 +2993,42 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         selectedThreads[0]!.environmentId,
       );
       const groups = joinableGroups(selectedThreads);
+      const canMutateSelection = (
+        targets: ReadonlyArray<Pick<SidebarThreadSummary, "id" | "environmentId">>,
+        triage = false,
+      ): boolean =>
+        canOperateThreads(targets, triage) &&
+        (dockyardCurrentUserId === null ||
+          targets.every((candidate) => {
+            const shared = dockyardSharedThreads.get(candidate.id);
+            return shared === undefined || shared.ownerUserId === dockyardCurrentUserId;
+          }));
       const clicked = await settlePromise(() =>
         api.contextMenu.show(
           // Same groups as the single-thread menu: status, edit and organize, remove.
           joinMenuGroups([
             [
               ...(unpinMenuItem
-                ? [{ ...unpinMenuItem, disabled: !canOperateThreads(pinnedSelectedThreads) }]
+                ? [{ ...unpinMenuItem, disabled: !canMutateSelection(pinnedSelectedThreads) }]
                 : []),
               ...(canSnoozeSelection
                 ? [
                     {
                       id: "snooze",
                       label: gt`Snooze (${{ count }})`,
-                      disabled: !canOperateThreads(selectedThreads, true),
+                      disabled: !canMutateSelection(selectedThreads, true),
                       children: [
                         ...snoozePresets.map((preset) => ({
                           id: `snooze:${preset.id}`,
                           label: preset.label,
                           detail: preset.whenLabel,
-                          disabled: !canOperateThreads(selectedThreads, true),
+                          disabled: !canMutateSelection(selectedThreads, true),
                         })),
                         {
                           id: "snooze:custom",
                           label: gt`Custom…`,
                           separatorBefore: snoozePresets.length > 0,
-                          disabled: !canOperateThreads(selectedThreads, true),
+                          disabled: !canMutateSelection(selectedThreads, true),
                         },
                       ],
                     },
@@ -2991,7 +3037,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
               {
                 id: "settle",
                 label: gt`Settle (${{ count: settlingThreads.length }})`,
-                disabled: settlingThreads.length === 0 || !canOperateThreads(settlingThreads, true),
+                disabled:
+                  settlingThreads.length === 0 || !canMutateSelection(settlingThreads, true),
               },
               ...(markUnreadThreads.length > 0
                 ? [
@@ -3009,7 +3056,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                       ...titleRegenerationMenuItem,
                       disabled:
                         titleRegenerationMenuItem.disabled ||
-                        !canOperateThreads(regeneratableTitleThreads),
+                        !canMutateSelection(regeneratableTitleThreads),
                     },
                   ]
                 : []),
@@ -3017,7 +3064,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                 ? buildGroupMenuItems({
                     grouped: selectedThreads.some((thread) => thread.group),
                     groups,
-                    disabled: !canOperateThreads(selectedThreads),
+                    disabled: !canMutateSelection(selectedThreads),
                   })
                 : []),
             ],
@@ -3026,7 +3073,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                 id: "delete",
                 label: gt`Delete (${{ count }})`,
                 destructive: true,
-                disabled: !canOperateThreads(selectedThreads),
+                disabled: !canMutateSelection(selectedThreads),
               },
             ],
           ]),
@@ -3051,7 +3098,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       if (clicked.value === "settle" && actionTargets.length === 0) return;
       if (
         clicked.value !== "mark-unread" &&
-        !checkThreadOperations(actionTargets, isThreadTriageAction(clicked.value))
+        (!canMutateSelection(actionTargets, isThreadTriageAction(clicked.value)) ||
+          !checkThreadOperations(actionTargets, isThreadTriageAction(clicked.value)))
       )
         return;
       // Read again: a group can be renamed or removed while the menu is open.
@@ -3271,6 +3319,11 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         );
         // The menu item the user reads decides the action, also when the pop-out closes meanwhile.
         const wasPoppedOut = isThreadPoppedOut(threadRef);
+        const sharedEntry = dockyardSharedThreads.get(thread.id);
+        const isTeamSharedThread =
+          dockyardCurrentUserId !== null &&
+          sharedEntry !== undefined &&
+          sharedEntry.ownerUserId !== dockyardCurrentUserId;
         const clicked = await settlePromise(() =>
           api.contextMenu.show(
             buildSidebarThreadMenuItems({
@@ -3279,6 +3332,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                 AuthOrchestrationOperateScope,
               ),
               canTriage: threadTriagePermitted(threadRef.environmentId),
+              disableOwnerMutations: isTeamSharedThread,
               ...(readEnvironmentThreadGroupsEnabled(thread.environmentId)
                 ? { grouped: !!thread.group }
                 : {}),
@@ -3321,7 +3375,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         if (clicked._tag === "Failure" || clicked.value === null) return;
         if (
           threadActionRequiresOperate(clicked.value) &&
-          !checkThreadOperations([thread], isThreadTriageAction(clicked.value))
+          (isTeamSharedThread ||
+            !checkThreadOperations([thread], isThreadTriageAction(clicked.value)))
         )
           return;
         if (clicked.value?.startsWith("snooze:")) {

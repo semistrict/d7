@@ -54,6 +54,11 @@ import {
   type DockyardOrgRolesList,
   type DockyardPairingToken,
 } from "~/lib/dockyardApi";
+import {
+  DockyardMemberAvatar,
+  formatDockyardMemberLabel,
+  formatDockyardShortUserId,
+} from "./DockyardMemberAvatar";
 import { DockyardProviderConnectPanel } from "./DockyardProviderConnectPanel";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
@@ -95,30 +100,6 @@ interface GitHubDevicePending {
 
 export function useDockyardContext() {
   return useSyncExternalStore(subscribeDockyardContext, getDockyardContextSnapshot, () => null);
-}
-
-function userInitials(displayName: string, userId: string): string {
-  const source = (displayName || userId || "U").replace(/^@/, "").trim();
-  const parts = source.split(/\s+/).filter(Boolean);
-  if (parts.length >= 2) {
-    return `${parts[0]![0] ?? ""}${parts[1]![0] ?? ""}`.toUpperCase();
-  }
-  const clean = source.startsWith("usr_") ? source.slice(4) : source;
-  return clean.slice(0, 2).toUpperCase() || "U";
-}
-
-function shortSubLabel(sub: string | null): string {
-  if (!sub) return "pending";
-  const body = sub.startsWith("usr_") ? sub.slice(4) : sub;
-  return `usr_${body.slice(0, 10)}`;
-}
-
-function memberDisplayLabel(member: DockyardOrgMember): string {
-  const displayName = member.displayName?.trim();
-  if (displayName) return displayName;
-  const login = member.githubLogin?.trim();
-  if (login) return `@${login}`;
-  return shortSubLabel(member.user_sub);
 }
 
 export function DockyardOrgSwitcher() {
@@ -209,7 +190,6 @@ function DockyardOrgSwitcherConnected({
   const [confirmDeleteOrg, setConfirmDeleteOrg] = useState(false);
   const [busy, setBusy] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
-  const [avatarFailedFor, setAvatarFailedFor] = useState<string | null>(null);
   const [providerDriver, setProviderDriver] = useState<"claudeAgent" | "codex" | "antigravity">(
     "claudeAgent",
   );
@@ -633,14 +613,7 @@ function DockyardOrgSwitcherConnected({
     setActiveDialog(null);
   };
 
-  const initials = userInitials(context.user.displayName, context.user.userId);
-  const avatarUrl = context.user.avatarUrl;
-  const showAvatarImage = Boolean(avatarUrl) && avatarFailedFor !== avatarUrl;
-  const userLabel =
-    context.user.displayName ||
-    (context.user.githubLogin
-      ? `@${context.user.githubLogin}`
-      : shortSubLabel(context.user.userId));
+  const userLabel = formatDockyardMemberLabel(context.user);
   const availablePermissions = context.availablePermissions ?? [
     "org:manage",
     "org:members:manage",
@@ -662,21 +635,12 @@ function DockyardOrgSwitcherConnected({
                 <SidebarMenuButton size="lg" aria-label={gt`Account and organization menu`} />
               }
             >
-              {showAvatarImage && avatarUrl ? (
-                <img
-                  src={avatarUrl}
-                  alt={userLabel}
-                  onError={() => setAvatarFailedFor(avatarUrl)}
-                  className="size-7 shrink-0 rounded-full object-cover"
-                />
-              ) : (
-                <span
-                  aria-hidden="true"
-                  className="flex size-7 shrink-0 items-center justify-center rounded-full bg-primary/15 text-xs font-semibold text-foreground"
-                >
-                  {initials}
-                </span>
-              )}
+              <DockyardMemberAvatar
+                displayName={userLabel}
+                avatarUrl={context.user.avatarUrl}
+                size="md"
+                alt={userLabel}
+              />
               <div className="grid min-w-0 flex-1 text-left leading-tight">
                 <span className="truncate text-xs font-medium text-foreground">{userLabel}</span>
                 <span className="truncate text-2xs text-muted-foreground">
@@ -689,7 +653,8 @@ function DockyardOrgSwitcherConnected({
               <MenuGroup>
                 <MenuGroupLabel>
                   <T>
-                    Signed in via Bouncer (<Var>{shortSubLabel(context.user.userId)}</Var>)
+                    Signed in via Bouncer (
+                    <Var>{formatDockyardShortUserId(context.user.userId)}</Var>)
                   </T>
                 </MenuGroupLabel>
                 {context.orgs.map((org) => (
@@ -1024,8 +989,12 @@ function DockyardOrgSwitcherConnected({
                   ) : (
                     members.map((member) => {
                       const isSelf = member.user_sub === context.user.userId;
-                      const label = memberDisplayLabel(member);
-                      const subLabel = shortSubLabel(member.user_sub);
+                      const label = formatDockyardMemberLabel({
+                        displayName: member.displayName,
+                        githubLogin: member.githubLogin,
+                        userId: member.user_sub,
+                      });
+                      const subLabel = formatDockyardShortUserId(member.user_sub);
                       const secondaryLabel =
                         member.displayName?.trim() && member.githubLogin?.trim()
                           ? `@${member.githubLogin.trim()}`
