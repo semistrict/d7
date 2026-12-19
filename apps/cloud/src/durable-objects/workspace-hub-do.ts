@@ -5932,6 +5932,24 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
     frame: RpcRequestFrame,
   ): Promise<void> {
     const { id, tag, payload } = frame;
+    if (tag === ORCHESTRATION_V2_WS_METHODS.dispatchCommand) {
+      // Authoritatively re-verify access on every mutating command so a dropped push cannot leave a revoked collaborator driving.
+      const liveAccess = await orgStub(this.env, client.orgId)
+        .getThreadAccess(scope.threadId, scope.principalUserId)
+        .catch(() => null);
+      if (!liveAccess || liveAccess.ownerUserId !== client.userId || liveAccess.role === "none") {
+        sendRpcFailure(client, id, "Access to this shared thread has been revoked.");
+        try {
+          client.ws.close(4003, "Shared thread access revoked");
+        } catch {
+          // ignore
+        }
+        return;
+      }
+      if (liveAccess.role === "view" || liveAccess.role === "collaborate") {
+        scope.role = liveAccess.role;
+      }
+    }
     const auth = authorizeForeignRpcRequest(scope, tag, payload);
     if (!auth.ok) {
       sendRpcFailure(client, id, auth.reason);
