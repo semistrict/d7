@@ -51,11 +51,6 @@ export interface LivePresenceHubOptions {
   readonly now?: () => number;
 }
 
-interface ClientThrottleState {
-  lastBroadcastAt: number | null;
-  timer: ReturnType<typeof setTimeout> | null;
-}
-
 function normalizePresenceId(raw: unknown): string | null {
   if (typeof raw !== "string") return null;
   const trimmed = raw.trim();
@@ -63,15 +58,20 @@ function normalizePresenceId(raw: unknown): string | null {
   return trimmed.slice(0, 128);
 }
 
+function hasActivePresenceLocation(client: LiveClient): boolean {
+  return client.threadId !== null || client.workstreamId !== null;
+}
+
 /**
- * Owns `/api/dockyard/live/ws` presence sockets, per-client presence coalescing,
+ * Owns `/api/dockyard/live/ws` presence sockets, hub-level presence coalescing,
  * and live event fan-out for a WorkspaceHubDO.
  */
 export class LivePresenceHub {
   readonly liveClients = new Set<LiveClient>();
-  private readonly throttleState = new Map<LiveClient, ClientThrottleState>();
   private readonly presenceThrottleMs: number;
   private readonly now: () => number;
+  private lastPeersBroadcastAt: number | null = null;
+  private peersBroadcastTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(options?: LivePresenceHubOptions) {
     this.presenceThrottleMs = options?.presenceThrottleMs ?? LIVE_PRESENCE_THROTTLE_MS;
@@ -82,43 +82,40 @@ export class LivePresenceHub {
     return this.liveClients.size;
   }
 
-  private removeClient(client: LiveClient): boolean {
-    const state = this.throttleState.get(client);
-    if (state?.timer !== null && state?.timer !== undefined) {
-      clearTimeout(state.timer);
-      state.timer = null;
+  private clearPendingPeersBroadcast(): void {
+    if (this.peersBroadcastTimer !== null) {
+      clearTimeout(this.peersBroadcastTimer);
+      this.peersBroadcastTimer = null;
     }
-    this.throttleState.delete(client);
-    return this.liveClients.delete(client);
   }
 
-  private schedulePresenceBroadcast(client: LiveClient): void {
-    if (!this.liveClients.has(client)) return;
+  private removeClient(client: LiveClient): boolean {
+    const removed = this.liveClients.delete(client);
+    if (this.liveClients.size === 0) {
+      this.clearPendingPeersBroadcast();
+      this.lastPeersBroadcastAt = null;
+    }
+    return removed;
+  }
+
+  private schedulePeersBroadcast(): void {
+    if (this.liveClients.size === 0) return;
     if (this.presenceThrottleMs <= 0) {
       this.broadcastPeers();
       return;
     }
-    let state = this.throttleState.get(client);
-    if (!state) {
-      state = { lastBroadcastAt: null, timer: null };
-      this.throttleState.set(client, state);
-    }
     const now = this.now();
-    if (state.lastBroadcastAt === null || now - state.lastBroadcastAt >= this.presenceThrottleMs) {
-      if (state.timer !== null) {
-        clearTimeout(state.timer);
-        state.timer = null;
-      }
-      state.lastBroadcastAt = now;
+    if (
+      this.lastPeersBroadcastAt === null ||
+      now - this.lastPeersBroadcastAt >= this.presenceThrottleMs
+    ) {
       this.broadcastPeers();
       return;
     }
-    if (state.timer !== null) return;
-    const delayMs = Math.max(0, this.presenceThrottleMs - (now - state.lastBroadcastAt));
-    state.timer = setTimeout(() => {
-      state.timer = null;
-      if (!this.liveClients.has(client)) return;
-      state.lastBroadcastAt = this.now();
+    if (this.peersBroadcastTimer !== null) return;
+    const delayMs = Math.max(0, this.presenceThrottleMs - (now - this.lastPeersBroadcastAt));
+    this.peersBroadcastTimer = setTimeout(() => {
+      this.peersBroadcastTimer = null;
       this.broadcastPeers();
     }, delayMs);
   }
@@ -128,7 +125,16 @@ export class LivePresenceHub {
     for (const live of this.liveClients) {
       if (live.ws.readyState !== 1) continue;
       const existing = byUserId.get(live.userId);
-      if (!existing || live.updatedAt >= existing.updatedAt) {
+      if (!existing) {
+        byUserId.set(live.userId, live);
+        continue;
+      }
+      // Prefer a visible tab with an active location over an all-null hidden tab.
+      const liveActive = hasActivePresenceLocation(live);
+      const existingActive = hasActivePresenceLocation(existing);
+      if (liveActive !== existingActive) {
+        if (liveActive) byUserId.set(live.userId, live);
+      } else if (live.updatedAt >= existing.updatedAt) {
         byUserId.set(live.userId, live);
       }
     }
@@ -167,7 +173,9 @@ export class LivePresenceHub {
   }
 
   broadcastPeers(exclude?: LiveClient): void {
+    this.clearPendingPeersBroadcast();
     if (this.liveClients.size === 0) return;
+    this.lastPeersBroadcastAt = this.now();
     this.broadcastEvent({ type: "peers.updated", peers: this.buildPeers() }, exclude);
   }
 
@@ -190,7 +198,6 @@ export class LivePresenceHub {
       updatedAt: this.now(),
     };
     this.liveClients.add(liveClient);
-    this.throttleState.set(liveClient, { lastBroadcastAt: null, timer: null });
 
     const peers = this.buildPeers();
     const snapshotEvent: WorkstreamLiveServerEvent = {
@@ -230,7 +237,10 @@ export class LivePresenceHub {
         }
         return;
       }
-      if (textEncoder.encode(raw).byteLength > LIVE_WS_MAX_FRAME_BYTES) {
+      if (
+        raw.length > LIVE_WS_MAX_FRAME_BYTES ||
+        textEncoder.encode(raw).byteLength > LIVE_WS_MAX_FRAME_BYTES
+      ) {
         return;
       }
       let parsed: unknown;
@@ -267,7 +277,7 @@ export class LivePresenceHub {
       liveClient.threadId = nextThreadId;
       liveClient.typingThreadId = nextTypingThreadId;
       liveClient.updatedAt = this.now();
-      this.schedulePresenceBroadcast(liveClient);
+      this.schedulePeersBroadcast();
     });
 
     ws.addEventListener("close", handleDisconnect);

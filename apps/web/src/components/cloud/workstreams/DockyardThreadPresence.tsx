@@ -5,6 +5,7 @@ import { AlertTriangleIcon, LayersIcon, PlusIcon } from "lucide-react";
 import { use, useEffect, useId, useState } from "react";
 import { isDockyardCloudMode } from "~/lib/dockyardApi";
 import { linkThreadToWorkstream, type WorkstreamSummary } from "~/lib/workstreamsApi";
+import { useDockyardContext } from "../DockyardOrgSwitcher";
 import { BackgroundThreadContext, HiddenThreadContext } from "../../chat/backgroundThread";
 import { Badge } from "../../ui/badge";
 import { Button } from "../../ui/button";
@@ -66,8 +67,10 @@ function DockyardThreadHeaderWorkstreamExtrasInner({
     };
   }, [background, hidden, presenceSourceId, threadId, workstreamId]);
 
+  const dockyardContext = useDockyardContext();
+  const canWriteThreads = dockyardContext?.activeOrg.permissions.includes("threads:write") ?? false;
   const linkableWorkstreams = workstreams.filter((entry) => entry.status !== "archived");
-  const canLinkWorkstream = !workstream && linkableWorkstreams.length > 0;
+  const canLinkWorkstream = canWriteThreads && !workstream && linkableWorkstreams.length > 0;
   const firstCollision = collisions[0] ?? null;
 
   const handleLinkWorkstream = async (target: WorkstreamSummary) => {
@@ -234,7 +237,7 @@ export function DockyardThreadHeaderWorkstreamExtras(props: {
   readonly branch: string | null;
 }) {
   if (!isDockyardCloudMode()) return null;
-  return <DockyardThreadHeaderWorkstreamExtrasInner {...props} />;
+  return <DockyardThreadHeaderWorkstreamExtrasInner key={props.threadId} {...props} />;
 }
 
 function DockyardThreadTypingStripInner({ threadId }: { readonly threadId: ThreadId }) {

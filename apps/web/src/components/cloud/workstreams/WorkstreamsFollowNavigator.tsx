@@ -4,7 +4,12 @@ import { useEffect, useRef } from "react";
 import { isDockyardCloud } from "~/cloud/publicConfig";
 import type { OrgPresencePeer } from "~/lib/workstreamsApi";
 import { useConnectedEnvironmentIds, usePrimaryEnvironmentId } from "~/state/environments";
-import { stopFollowingPeer, useFollowingPeer } from "./workstreamsLiveStore";
+import {
+  stopFollowingPeer,
+  useFollowingPeer,
+  useFollowingUserId,
+  useWorkstreamForThread,
+} from "./workstreamsLiveStore";
 
 export interface FollowRouteTarget {
   readonly threadId: string | null;
@@ -14,8 +19,7 @@ export interface FollowRouteTarget {
 export interface FollowNavigationTracker {
   prevRouteKey: string | null;
   prevFollowingUserId: string | null;
-  nextSeq: number;
-  readonly inFlightAutoTargets: Map<string, number>;
+  readonly inFlightTargets: Set<string>;
 }
 
 export type FollowNavigationAction =
@@ -27,8 +31,7 @@ export function createFollowNavigationTracker(): FollowNavigationTracker {
   return {
     prevRouteKey: null,
     prevFollowingUserId: null,
-    nextSeq: 0,
-    inFlightAutoTargets: new Map(),
+    inFlightTargets: new Set(),
   };
 }
 
@@ -45,9 +48,10 @@ export function normalizeFollowRouteKey(input: {
 export function resolvePeerFollowTarget(
   peer: OrgPresencePeer | null,
   environmentId: EnvironmentId | null,
+  canFollowThread = true,
 ): FollowRouteTarget | null {
   if (!peer) return null;
-  if (peer.threadId && environmentId) {
+  if (peer.threadId && environmentId && canFollowThread) {
     return { threadId: peer.threadId, workstreamId: null };
   }
   if (peer.workstreamId) {
@@ -61,14 +65,6 @@ function followTargetKey(target: FollowRouteTarget | null): string | null {
   if (target.threadId) return `thread:${target.threadId}`;
   if (target.workstreamId) return `workstream:${target.workstreamId}`;
   return null;
-}
-
-function pruneInFlightUpTo(inFlight: Map<string, number>, seq: number): void {
-  for (const [key, entrySeq] of inFlight) {
-    if (entrySeq <= seq) {
-      inFlight.delete(key);
-    }
-  }
 }
 
 export function stepFollowNavigation(
@@ -85,22 +81,21 @@ export function stepFollowNavigation(
   tracker.prevFollowingUserId = input.followingUserId;
 
   if (!input.followingUserId) {
-    tracker.inFlightAutoTargets.clear();
+    tracker.inFlightTargets.clear();
     return { type: "none" };
   }
 
   const peerTargetKey = followTargetKey(input.peerTarget);
 
   if (prevFollowingUserId !== input.followingUserId) {
-    tracker.inFlightAutoTargets.clear();
+    tracker.inFlightTargets.clear();
   } else if (prevRouteKey !== null && prevRouteKey !== input.currentRouteKey) {
-    const matchedSeq = tracker.inFlightAutoTargets.get(input.currentRouteKey);
-    if (matchedSeq !== undefined) {
-      pruneInFlightUpTo(tracker.inFlightAutoTargets, matchedSeq);
-    } else if (peerTargetKey && input.currentRouteKey === peerTargetKey) {
-      tracker.inFlightAutoTargets.clear();
+    if (tracker.inFlightTargets.delete(input.currentRouteKey)) {
+      // Committed one of our own in-flight auto-navigations.
+    } else if (peerTargetKey !== null && input.currentRouteKey === peerTargetKey) {
+      tracker.inFlightTargets.clear();
     } else {
-      tracker.inFlightAutoTargets.clear();
+      tracker.inFlightTargets.clear();
       return { type: "stop" };
     }
   }
@@ -113,12 +108,11 @@ export function stepFollowNavigation(
     return { type: "none" };
   }
 
-  if (tracker.inFlightAutoTargets.has(peerTargetKey)) {
+  if (tracker.inFlightTargets.has(peerTargetKey)) {
     return { type: "none" };
   }
 
-  tracker.nextSeq += 1;
-  tracker.inFlightAutoTargets.set(peerTargetKey, tracker.nextSeq);
+  tracker.inFlightTargets.add(peerTargetKey);
   return { type: "navigate", target: input.peerTarget };
 }
 
@@ -139,35 +133,32 @@ function WorkstreamsFollowNavigatorInner() {
   });
   const primaryEnvironmentId = usePrimaryEnvironmentId();
   const connectedIds = useConnectedEnvironmentIds();
+  const followingUserId = useFollowingUserId();
   const followingPeer = useFollowingPeer();
+  const peerThreadWorkstream = useWorkstreamForThread(followingPeer?.threadId ?? null);
 
   const environmentId = primaryEnvironmentId ?? connectedIds[0] ?? routeEnvironmentId;
-  const followingUserId = followingPeer?.userId ?? null;
-  const peerTarget = resolvePeerFollowTarget(followingPeer, environmentId);
-  const peerThreadId = peerTarget?.threadId ?? null;
-  const peerWorkstreamId = peerTarget?.workstreamId ?? null;
+  const canFollowPeerThread = connectedIds.length <= 1 || peerThreadWorkstream !== null;
+  const peerTarget = resolvePeerFollowTarget(followingPeer, environmentId, canFollowPeerThread);
   const currentRouteKey = normalizeFollowRouteKey({
     threadId: routeThreadId,
     workstreamId: routeWorkstreamId,
     pathname,
   });
 
-  const inFlightAutoTargetRef = useRef<FollowNavigationTracker | null>(null);
+  const trackerRef = useRef<FollowNavigationTracker | null>(null);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- drives router navigation in Follow Mode and stops following on manual navigation away
   useEffect(() => {
-    let tracker = inFlightAutoTargetRef.current;
+    let tracker = trackerRef.current;
     if (!tracker) {
       tracker = createFollowNavigationTracker();
-      inFlightAutoTargetRef.current = tracker;
+      trackerRef.current = tracker;
     }
     const action = stepFollowNavigation(tracker, {
       followingUserId,
       currentRouteKey,
-      peerTarget:
-        peerThreadId || peerWorkstreamId
-          ? { threadId: peerThreadId, workstreamId: peerWorkstreamId }
-          : null,
+      peerTarget,
     });
     if (action.type === "stop") {
       stopFollowingPeer();
@@ -186,7 +177,7 @@ function WorkstreamsFollowNavigatorInner() {
         });
       }
     }
-  }, [currentRouteKey, environmentId, followingUserId, navigate, peerThreadId, peerWorkstreamId]);
+  }, [currentRouteKey, environmentId, followingUserId, navigate, peerTarget]);
 
   return null;
 }

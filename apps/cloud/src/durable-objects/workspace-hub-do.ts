@@ -8564,10 +8564,11 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
       return { found: false, tracks: [], workstream: null };
     }
     const row = this.getThreadRow(input.threadId);
-    if (row && (!isDurablePiSandboxId(row.sandbox_id) || this.env.DURABLE_PI_THREAD_DO)) {
-      await threadComputeStub(this.env, row.sandbox_id)
-        .setWorkstreamId(input.workstreamId)
-        .catch(() => {});
+    if (row && isDurablePiSandboxId(row.sandbox_id) && this.env.DURABLE_PI_THREAD_DO) {
+      const piStub = this.env.DURABLE_PI_THREAD_DO.get(
+        this.env.DURABLE_PI_THREAD_DO.idFromName(row.sandbox_id),
+      );
+      this.ctx.waitUntil(piStub.setWorkstreamId(input.workstreamId).catch(() => {}));
     }
     if (linked.previousWorkstreamId && linked.previousWorkstreamId !== input.workstreamId) {
       this.broadcastWorkstreamTracksUpdated(linked.previousWorkstreamId);
@@ -8597,10 +8598,11 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
     this.workstreams.linkThread(input.threadId, null);
     this.lastTrackBroadcastByThread.delete(input.threadId);
     const row = this.getThreadRow(input.threadId);
-    if (row && (!isDurablePiSandboxId(row.sandbox_id) || this.env.DURABLE_PI_THREAD_DO)) {
-      await threadComputeStub(this.env, row.sandbox_id)
-        .setWorkstreamId(null)
-        .catch(() => {});
+    if (row && isDurablePiSandboxId(row.sandbox_id) && this.env.DURABLE_PI_THREAD_DO) {
+      const piStub = this.env.DURABLE_PI_THREAD_DO.get(
+        this.env.DURABLE_PI_THREAD_DO.idFromName(row.sandbox_id),
+      );
+      this.ctx.waitUntil(piStub.setWorkstreamId(null).catch(() => {}));
     }
     const { tracks, workstream } = this.emitTracksUpdated(input.workstreamId, memberNames);
     return { found: true, tracks, workstream };
@@ -8627,18 +8629,76 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
       readonly workstreamId: string;
       readonly meta: HubMetaRow;
       readonly memberNames: Map<string, string>;
-    }) => Promise<T | { readonly error: string }> | T | { readonly error: string },
-  ): Promise<T | { readonly error: string }> {
+      readonly actingUserId: string | null;
+    }) =>
+      | Promise<
+          | T
+          | {
+              readonly error: string;
+              readonly code: "not_found" | "forbidden" | "conflict" | "invalid";
+            }
+        >
+      | T
+      | {
+          readonly error: string;
+          readonly code: "not_found" | "forbidden" | "conflict" | "invalid";
+        },
+    options?: { readonly readOnly?: boolean },
+  ): Promise<
+    | T
+    | { readonly error: string; readonly code: "not_found" | "forbidden" | "conflict" | "invalid" }
+  > {
     const row = this.getThreadRow(threadId);
     if (!row || row.deleted_at !== null || !row.workstream_id) {
-      return { error: "This thread is not attached to a workstream." };
+      return { error: "This thread is not attached to a workstream.", code: "not_found" };
     }
     const meta = this.readMeta();
+    const actingUserId = (row.created_by_user_id ?? meta.owner_user_id ?? "").trim() || null;
+    if (!options?.readOnly) {
+      const orgId = meta.owner_org_id;
+      if (!orgId || !actingUserId) {
+        return {
+          error: "Workstream track is missing organization or acting user context.",
+          code: "forbidden",
+        };
+      }
+      const member = await orgStub(this.env, orgId)
+        .getMember(actingUserId)
+        .catch(() => null);
+      if (
+        !member ||
+        member.status !== "active" ||
+        !hasDockyardPermission(member, "threads:write")
+      ) {
+        return {
+          error: "Acting user no longer has active threads:write permission in this organization.",
+          code: "forbidden",
+        };
+      }
+    }
     const memberNames = await this.refreshMemberNameCache(meta.owner_org_id);
     try {
-      return await fn({ row, workstreamId: row.workstream_id, meta, memberNames });
+      return await fn({
+        row,
+        workstreamId: row.workstream_id,
+        meta,
+        memberNames,
+        actingUserId,
+      });
     } catch (err) {
-      return { error: err instanceof Error ? err.message : String(err) };
+      const status =
+        typeof err === "object" && err !== null && "status" in err
+          ? Number((err as { status?: unknown }).status)
+          : 400;
+      const code =
+        status === 404
+          ? "not_found"
+          : status === 403
+            ? "forbidden"
+            : status === 409
+              ? "conflict"
+              : "invalid";
+      return { error: err instanceof Error ? err.message : String(err), code };
     }
   }
 
@@ -8655,7 +8715,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
     },
   ): Promise<
     | { readonly item: WorkstreamItemRecord; readonly workstream: WorkstreamSummary }
-    | { readonly error: string }
+    | { readonly error: string; readonly code: "not_found" | "forbidden" | "conflict" | "invalid" }
   > {
     return this.withAgentWorkstream(threadId, ({ row, workstreamId, memberNames }) => {
       const label = kind === "task" ? "Task" : "Validation check";
@@ -8664,7 +8724,10 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
       if (input.id?.trim()) {
         const existing = this.workstreams.getItem(workstreamId, input.id.trim());
         if (!existing || existing.kind !== kind) {
-          return { error: `${label} "${input.id.trim()}" not found in workstream.` };
+          return {
+            error: `${label} "${input.id.trim()}" not found in workstream.`,
+            code: "not_found",
+          };
         }
         const updated = this.workstreams.updateItem(workstreamId, existing.id, {
           ...(input.title !== undefined && input.title !== null ? { title: input.title } : {}),
@@ -8673,7 +8736,9 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
           ...(input.evidence !== undefined ? { evidence: input.evidence } : {}),
           ...(linkThread ? { threadId } : {}),
         });
-        if (!updated) return { error: `${label} "${existing.id}" not found in workstream.` };
+        if (!updated) {
+          return { error: `${label} "${existing.id}" not found in workstream.`, code: "not_found" };
+        }
         item = updated;
       } else {
         if (!input.title?.trim()) {
@@ -8682,6 +8747,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
               kind === "task"
                 ? "Task title is required when creating a new task."
                 : "Check title is required when creating a new validation check.",
+            code: "invalid",
           };
         }
         item = this.workstreams.createItem(workstreamId, {
@@ -8704,11 +8770,18 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
 
   async agentWorkstreamGet(
     threadId: string,
-  ): Promise<WorkstreamDetail | { readonly error: string }> {
-    return this.withAgentWorkstream(threadId, ({ workstreamId, memberNames }) => {
-      const detail = this.workstreams.getWorkstreamDetail(workstreamId, memberNames);
-      return detail ?? { error: `Workstream "${workstreamId}" not found.` };
-    });
+  ): Promise<
+    | WorkstreamDetail
+    | { readonly error: string; readonly code: "not_found" | "forbidden" | "conflict" | "invalid" }
+  > {
+    return this.withAgentWorkstream(
+      threadId,
+      ({ workstreamId, memberNames }) => {
+        const detail = this.workstreams.getWorkstreamDetail(workstreamId, memberNames);
+        return detail ?? { error: `Workstream "${workstreamId}" not found.`, code: "not_found" };
+      },
+      { readOnly: true },
+    );
   }
 
   async agentWorkstreamUpsertTask(
@@ -8723,7 +8796,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
     },
   ): Promise<
     | { readonly item: WorkstreamItemRecord; readonly workstream: WorkstreamSummary }
-    | { readonly error: string }
+    | { readonly error: string; readonly code: "not_found" | "forbidden" | "conflict" | "invalid" }
   > {
     return this.upsertAgentWorkstreamItem(threadId, "task", input);
   }
@@ -8739,7 +8812,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
     },
   ): Promise<
     | { readonly item: WorkstreamItemRecord; readonly workstream: WorkstreamSummary }
-    | { readonly error: string }
+    | { readonly error: string; readonly code: "not_found" | "forbidden" | "conflict" | "invalid" }
   > {
     return this.upsertAgentWorkstreamItem(threadId, "check", input);
   }
@@ -8753,7 +8826,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
     },
   ): Promise<
     | { readonly item: WorkstreamItemRecord; readonly workstream: WorkstreamSummary }
-    | { readonly error: string }
+    | { readonly error: string; readonly code: "not_found" | "forbidden" | "conflict" | "invalid" }
   > {
     return this.withAgentWorkstream(threadId, ({ row, workstreamId, memberNames }) => {
       const item = this.workstreams.createItem(workstreamId, {
@@ -8789,35 +8862,22 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
         readonly branch: string | null;
         readonly workstreamId: string;
       }
-    | { readonly error: string }
+    | { readonly error: string; readonly code: "not_found" | "forbidden" | "conflict" | "invalid" }
   > {
-    return this.withAgentWorkstream(threadId, async ({ row, workstreamId, meta }) => {
+    return this.withAgentWorkstream(threadId, async ({ row, workstreamId, meta, actingUserId }) => {
       const orgId = meta.owner_org_id;
-      if (!orgId) {
-        return { error: "Workspace hub is missing organization context." };
+      if (!orgId || !actingUserId) {
+        return { error: "Workspace hub is missing organization context.", code: "forbidden" };
       }
       if (!input.title?.trim() || !input.prompt?.trim()) {
-        return { error: "Both title and prompt are required to spawn a workstream track." };
-      }
-      const actingUserId = (row.created_by_user_id ?? meta.owner_user_id ?? "").trim();
-      if (!actingUserId) {
-        return { error: "Workstream track is missing an acting user." };
-      }
-      const member = await orgStub(this.env, orgId)
-        .getMember(actingUserId)
-        .catch(() => null);
-      if (
-        !member ||
-        member.status !== "active" ||
-        !hasDockyardPermission(member, "threads:write")
-      ) {
         return {
-          error: "Acting user no longer has active threads:write permission in this organization.",
+          error: "Both title and prompt are required to spawn a workstream track.",
+          code: "invalid",
         };
       }
       const brokerOrigin = input.brokerOrigin?.trim() || meta.broker_origin?.trim() || "";
       if (!brokerOrigin) {
-        return { error: "Workspace hub is missing broker origin context." };
+        return { error: "Workspace hub is missing broker origin context.", code: "invalid" };
       }
       const launched = await this.launchWorkstreamTrack({
         orgId,

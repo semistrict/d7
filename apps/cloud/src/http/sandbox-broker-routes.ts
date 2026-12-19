@@ -15,21 +15,43 @@ function json(data: unknown, status = 200): Response {
   });
 }
 
-function workstreamBrokerErrorStatus(message: string): number {
-  if (/not found|not attached to a workstream/i.test(message)) return 404;
-  if (/limit \(\d+\) reached/i.test(message)) return 409;
-  if (/permission|forbidden|revoked|no longer has active/i.test(message)) return 403;
-  return 400;
-}
+const WORKSTREAM_ERROR_STATUS = {
+  not_found: 404,
+  forbidden: 403,
+  conflict: 409,
+  invalid: 400,
+} as const;
 
 function workstreamBrokerResponse<T extends object>(
-  result: T | { readonly error: string },
+  result: T | { readonly error: string; readonly code?: keyof typeof WORKSTREAM_ERROR_STATUS },
   successStatus = 200,
 ): Response {
   if ("error" in result && typeof result.error === "string") {
-    return json({ error: result.error }, workstreamBrokerErrorStatus(result.error));
+    const status = result.code ? WORKSTREAM_ERROR_STATUS[result.code] : 400;
+    return json({ error: result.error }, status);
   }
   return json(result, successStatus);
+}
+
+async function readJsonObject(request: Request): Promise<Record<string, unknown> | null> {
+  const body = await request.json().catch(() => null);
+  return body && typeof body === "object" && !Array.isArray(body)
+    ? (body as Record<string, unknown>)
+    : null;
+}
+
+function pickNullableStrings<const K extends string>(
+  body: Record<string, unknown>,
+  keys: ReadonlyArray<K>,
+): Partial<Record<K, string | null>> {
+  const out: Partial<Record<K, string | null>> = {};
+  for (const key of keys) {
+    const value = body[key];
+    if (typeof value === "string" || value === null) {
+      out[key] = value;
+    }
+  }
+  return out;
 }
 
 function parseGitCredentialInput(raw: string): Record<string, string> {
@@ -702,60 +724,37 @@ export async function handleSandboxBrokerRoutes(
     }
 
     if (url.pathname === "/_sandbox-broker/orchestrator/workstream" && method === "GET") {
-      const result = await hub.agentWorkstreamGet(claims.threadId);
-      return workstreamBrokerResponse(result, 200);
+      return workstreamBrokerResponse(await hub.agentWorkstreamGet(claims.threadId), 200);
     }
 
     if (url.pathname === "/_sandbox-broker/orchestrator/workstream/task" && method === "POST") {
-      const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
-      if (!body || typeof body !== "object" || Array.isArray(body)) {
-        return json({ error: "Invalid JSON body" }, 400);
-      }
-      const id = typeof body.id === "string" ? body.id : body.id === null ? null : undefined;
+      const body = await readJsonObject(request);
+      if (!body) return json({ error: "Invalid JSON body" }, 400);
+      const fields = pickNullableStrings(body, ["id", "title", "body", "status", "evidence"]);
       const result = await hub.agentWorkstreamUpsertTask(claims.threadId, {
-        ...(id !== undefined ? { id } : {}),
-        ...(typeof body.title === "string" || body.title === null ? { title: body.title } : {}),
-        ...(typeof body.body === "string" || body.body === null ? { body: body.body } : {}),
-        ...(typeof body.status === "string" || body.status === null ? { status: body.status } : {}),
-        ...(typeof body.evidence === "string" || body.evidence === null
-          ? { evidence: body.evidence }
-          : {}),
+        ...fields,
         ...(typeof body.linkCurrentThread === "boolean"
           ? { linkCurrentThread: body.linkCurrentThread }
           : {}),
       });
-      return workstreamBrokerResponse(result, id?.trim() ? 200 : 201);
+      return workstreamBrokerResponse(result, fields.id?.trim() ? 200 : 201);
     }
 
     if (url.pathname === "/_sandbox-broker/orchestrator/workstream/check" && method === "POST") {
-      const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
-      if (!body || typeof body !== "object" || Array.isArray(body)) {
-        return json({ error: "Invalid JSON body" }, 400);
-      }
-      const id = typeof body.id === "string" ? body.id : body.id === null ? null : undefined;
-      const result = await hub.agentWorkstreamUpsertCheck(claims.threadId, {
-        ...(id !== undefined ? { id } : {}),
-        ...(typeof body.title === "string" || body.title === null ? { title: body.title } : {}),
-        ...(typeof body.body === "string" || body.body === null ? { body: body.body } : {}),
-        ...(typeof body.status === "string" || body.status === null ? { status: body.status } : {}),
-        ...(typeof body.evidence === "string" || body.evidence === null
-          ? { evidence: body.evidence }
-          : {}),
-      });
-      return workstreamBrokerResponse(result, id?.trim() ? 200 : 201);
+      const body = await readJsonObject(request);
+      if (!body) return json({ error: "Invalid JSON body" }, 400);
+      const fields = pickNullableStrings(body, ["id", "title", "body", "status", "evidence"]);
+      const result = await hub.agentWorkstreamUpsertCheck(claims.threadId, fields);
+      return workstreamBrokerResponse(result, fields.id?.trim() ? 200 : 201);
     }
 
     if (url.pathname === "/_sandbox-broker/orchestrator/workstream/note" && method === "POST") {
-      const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
-      if (!body || typeof body !== "object" || Array.isArray(body)) {
-        return json({ error: "Invalid JSON body" }, 400);
-      }
+      const body = await readJsonObject(request);
+      if (!body) return json({ error: "Invalid JSON body" }, 400);
+      const fields = pickNullableStrings(body, ["body", "evidence"]);
       const result = await hub.agentWorkstreamAddNote(claims.threadId, {
         title: typeof body.title === "string" ? body.title : "",
-        ...(typeof body.body === "string" || body.body === null ? { body: body.body } : {}),
-        ...(typeof body.evidence === "string" || body.evidence === null
-          ? { evidence: body.evidence }
-          : {}),
+        ...fields,
       });
       return workstreamBrokerResponse(result, 201);
     }
@@ -764,15 +763,13 @@ export async function handleSandboxBrokerRoutes(
       url.pathname === "/_sandbox-broker/orchestrator/workstream/spawn-track" &&
       method === "POST"
     ) {
-      const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
-      if (!body || typeof body !== "object" || Array.isArray(body)) {
-        return json({ error: "Invalid JSON body" }, 400);
-      }
+      const body = await readJsonObject(request);
+      if (!body) return json({ error: "Invalid JSON body" }, 400);
+      const fields = pickNullableStrings(body, ["branch", "taskId"]);
       const result = await hub.agentWorkstreamSpawnTrack(claims.threadId, {
         title: typeof body.title === "string" ? body.title : "",
         prompt: typeof body.prompt === "string" ? body.prompt : "",
-        ...(typeof body.branch === "string" || body.branch === null ? { branch: body.branch } : {}),
-        ...(typeof body.taskId === "string" || body.taskId === null ? { taskId: body.taskId } : {}),
+        ...fields,
         brokerOrigin,
       });
       return workstreamBrokerResponse(result, 201);

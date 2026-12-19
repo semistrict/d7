@@ -249,12 +249,25 @@ describe("LivePresenceHub", () => {
     expect(hub.buildPeers()[0]!.threadId).toBe("thr_tab2");
     expect(hub.buildPeers()[0]!.typingThreadId).toBe("thr_tab2");
 
-    // Closing the active tab falls back to the remaining open tab immediately.
-    tab2.emitClose();
-    expect(hub.size).toBe(1);
+    // A background tab going hidden (all-null presence) with a newer timestamp must not hide an active tab.
+    clock = 5_700;
+    tab2.emitMessage(
+      JSON.stringify({
+        type: "presence",
+        workstreamId: null,
+        threadId: null,
+        typingThreadId: null,
+      }),
+    );
     expect(hub.buildPeers()).toHaveLength(1);
     expect(hub.buildPeers()[0]!.threadId).toBe("thr_tab1");
     expect(hub.buildPeers()[0]!.typingThreadId).toBeNull();
+
+    // Closing the active tab falls back cleanly to the remaining tab.
+    tab1.emitClose();
+    expect(hub.size).toBe(1);
+    expect(hub.buildPeers()).toHaveLength(1);
+    expect(hub.buildPeers()[0]!.threadId).toBeNull();
   });
 
   it("delivers first presence change immediately, coalesces rapid churn at 250ms, and flushes immediately on disconnect", () => {
