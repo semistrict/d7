@@ -1242,7 +1242,7 @@ export function isDockyardNonOwnerRole(role: ThreadAccessRole | null | undefined
   return role === "view" || role === "collaborate" || role === "none";
 }
 
-export function readThreadAccess(threadId: string | null | undefined): ThreadAccessSummary | null {
+function readThreadAccess(threadId: string | null | undefined): ThreadAccessSummary | null {
   if (!threadId || !isDockyardCloudMode()) return null;
   return state.threadAccessById[threadId] ?? null;
 }
