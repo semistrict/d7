@@ -18,6 +18,8 @@ import * as Fiber from "effect/Fiber";
 import type { McpToolExposureMode } from "@t3tools/provider-core/server/mcpSession";
 import { formatThreadLink, hostedThreadLink } from "@t3tools/shared/threadLinks";
 
+import * as DistributedSandboxBridge from "../cloud/DistributedSandboxBridge.ts";
+
 const ALL_MCP_CAPABILITIES = [
   "preview",
   "orchestration",
@@ -289,6 +291,10 @@ export const hiddenWithoutForge = (): boolean => {
   const scope = fiber && Context.getOrUndefined(fiber.context, McpInvocationContext);
   return scope?.forge !== false;
 };
+
+/** `McpSchema.EnabledWhen` for Dockyard sandbox-only tools, hidden on local/desktop/self-hosted servers. */
+export const hiddenOutsideDistributedSandbox = (): boolean =>
+  DistributedSandboxBridge.isDistributedSandboxMode();
 
 export type McpCapabilityError<C extends McpCapability> = C extends "preview"
   ? PreviewAutomationUnavailableError
