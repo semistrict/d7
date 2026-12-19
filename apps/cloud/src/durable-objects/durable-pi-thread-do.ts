@@ -32,6 +32,7 @@ import { Lifecycle } from "agents/lifecycle";
 import { DurableObject } from "cloudflare:workers";
 import { runSqlMigrations, type SqlMigration } from "../db/migrate.ts";
 import { orgMemberStub, orgStub, workspaceHubStub, type AppEnv } from "../env.ts";
+import { stripCollaboratorPrefix } from "../lib/multiplayer.ts";
 import {
   buildDurablePiServerConfig,
   createDurablePiModels,
@@ -2077,12 +2078,13 @@ process.stdout.write(JSON.stringify(out));
           }
           const latestState = this.readState();
           const curTitle = latestState.title;
+          const titleSource = stripCollaboratorPrefix(text).trim();
           if (
             !this.parsePersistentIdentity(latestState.persistent_identity_json) &&
             (!curTitle || curTitle === "New thread") &&
-            text.trim()
+            titleSource
           ) {
-            const derivedTitle = text.trim().split("\n")[0]!.slice(0, 60);
+            const derivedTitle = titleSource.split("\n")[0]!.slice(0, 60);
             if (derivedTitle) this.updateState({ title: derivedTitle });
           }
           const isSlash = text.trimStart().startsWith("/");

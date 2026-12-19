@@ -113,32 +113,6 @@ export interface StoredOrgProject {
   readonly deletedAt: number | null;
 }
 
-export interface StoredThreadSummary {
-  readonly id: string;
-  readonly orgId: string;
-  readonly ownerUserId: string;
-  readonly ownerGithubLogin: string;
-  readonly projectId: string;
-  readonly title: string;
-  readonly providerInstanceId: string;
-  readonly model: string;
-  readonly runtimeMode: "approval-required" | "auto-accept-edits" | "auto" | "full-access";
-  readonly interactionMode: "default" | "plan";
-  readonly branch: string | null;
-  readonly worktreePath: string | null;
-  readonly visibility: "private" | "org" | "members";
-  readonly status: "idle" | "queued" | "preparing" | "starting" | "running" | "waiting";
-  readonly itemCount: number;
-  readonly lastMessageText: string | null;
-  readonly lastMessageRole: "user" | "assistant" | "system" | null;
-  readonly lastMessageAt: number | null;
-  readonly createdAt: number;
-  readonly updatedAt: number;
-  readonly archivedAt: number | null;
-  readonly pinnedAt: number | null;
-  readonly deletedAt: number | null;
-}
-
 export interface ProviderCredentialStatus {
   readonly instanceId: string;
   readonly driver: CloudHarnessDriver;

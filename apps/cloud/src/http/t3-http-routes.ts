@@ -41,6 +41,7 @@ import {
   verifyHubAssetToken,
   verifyHubUploadToken,
 } from "../lib/hub-attachments.ts";
+import { isAllowedForeignHttpPath, isAttachmentOwnedByThread } from "../lib/multiplayer.ts";
 import { emitLog, extractOtlpSpans } from "../lib/observability.ts";
 import { extractThreadIdFromWorkspacePath } from "../lib/rpc-router.ts";
 import { mintSandboxBrokerToken, resolveContainerBrokerOrigin } from "../lib/sandbox-broker.ts";
@@ -1325,10 +1326,7 @@ async function handleT3HttpRoutesInner(
           )
             .lookupHubAttachment(stem)
             .catch(() => null);
-          if (
-            ownerRec &&
-            (ownerRec.threadId === attThreadId || stem.startsWith(`${attThreadId}-`))
-          ) {
+          if (ownerRec && isAttachmentOwnedByThread(ownerRec, attThreadId, stem)) {
             record = ownerRec;
           }
         }
@@ -1407,9 +1405,9 @@ async function handleT3HttpRoutesInner(
       (access.role === "view" || access.role === "collaborate") &&
       access.ownerUserId !== activeSession.userId
     ) {
-      // Strictly read-only HTTP GET/HEAD for foreign shared-thread assets/attachments (never allow HTTP mutations!).
-      if (isWs || (method !== "GET" && method !== "HEAD")) {
-        return json({ error: "Read-only HTTP access for shared threads" }, 403);
+      // Strictly read-only HTTP GET/HEAD for foreign shared-thread assets/attachments only.
+      if (isWs || (method !== "GET" && method !== "HEAD") || !isAllowedForeignHttpPath(pathname)) {
+        return json({ error: "Forbidden: HTTP route is not permitted for shared threads" }, 403);
       }
       const ownerHub = workspaceHubStub(
         env,

@@ -9,8 +9,8 @@ import {
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
+import { formatPairwiseUserLabel } from "./bouncer-config.ts";
 import { decryptJson, encryptJson } from "./crypto.ts";
-import { extractThreadIdFromWorkspacePath } from "./rpc-router.ts";
 
 export type ThreadOrgRole = "none" | "view" | "collaborate";
 export type ThreadGrantRole = "view" | "collaborate";
@@ -40,8 +40,31 @@ export interface ForeignAttachAuthClaims {
 
 const FOREIGN_ATTACH_TOKEN_PURPOSE = "dockyard7-foreign-ws";
 const FOREIGN_ATTACH_TOKEN_TTL_MS = 60_000;
+export const FOREIGN_COLLABORATOR_ATTACHMENTS_UNSUPPORTED_ERROR =
+  "Attachments from collaborators are not yet supported on shared threads.";
+
+const COLLABORATOR_PREFIX_RE = /^\[From [^\]]+\]:\r?\n/;
 
 const encodeThreadShell = Schema.encodeSync(Schema.toCodecJson(OrchestrationV2ThreadShell));
+
+export function formatOrgMemberLabel(input: {
+  readonly userId: string;
+  readonly displayName?: string | null | undefined;
+  readonly fallbackDisplayName?: string | null | undefined;
+  readonly githubLogin?: string | null | undefined;
+}): string {
+  const primary = input.displayName?.trim();
+  if (primary && primary !== input.userId) return primary;
+  const secondary = input.fallbackDisplayName?.trim();
+  if (secondary && secondary !== input.userId) return secondary;
+  const login = input.githubLogin?.trim();
+  if (login) return login.startsWith("@") ? login : `@${login}`;
+  return formatPairwiseUserLabel(input.userId);
+}
+
+export function stripCollaboratorPrefix(text: string): string {
+  return text.replace(COLLABORATOR_PREFIX_RE, "");
+}
 
 export function isThreadOrgRole(value: unknown): value is ThreadOrgRole {
   return value === "none" || value === "view" || value === "collaborate";
@@ -71,6 +94,7 @@ export function resolveThreadAccessRole(input: {
   readonly userId: string;
   readonly ownerUserId: string;
   readonly isActiveOrgMember: boolean;
+  readonly canCollaborate?: boolean;
   readonly orgRole: ThreadOrgRole;
   readonly grantRole?: ThreadGrantRole | null;
 }): ThreadAccessRole {
@@ -80,6 +104,9 @@ export function resolveThreadAccessRole(input: {
   let best: ThreadAccessRole = input.orgRole;
   if (input.grantRole && ACCESS_RANK[input.grantRole] > ACCESS_RANK[best]) {
     best = input.grantRole;
+  }
+  if (best === "collaborate" && input.canCollaborate === false) {
+    return "view";
   }
   return best;
 }
@@ -116,7 +143,7 @@ export function normalizeThreadMemberGrants(
     .toSorted((a, b) => a.userId.localeCompare(b.userId));
 }
 
-export const FOREIGN_VIEW_ALLOWED_RPCS: ReadonlySet<string> = new Set([
+export const FOREIGN_THREAD_SCOPED_VIEW_RPCS: ReadonlySet<string> = new Set([
   ORCHESTRATION_V2_WS_METHODS.subscribeThread,
   ORCHESTRATION_V2_WS_METHODS.getThreadProjection,
   ORCHESTRATION_V2_WS_METHODS.getTurnDiff,
@@ -125,6 +152,10 @@ export const FOREIGN_VIEW_ALLOWED_RPCS: ReadonlySet<string> = new Set([
   ORCHESTRATION_V2_WS_METHODS.getTurnItem,
   ORCHESTRATION_V2_WS_METHODS.searchThread,
   ORCHESTRATION_V2_WS_METHODS.searchThreadStream,
+  WS_METHODS.previewList,
+]);
+
+export const FOREIGN_WORKSPACE_SCOPED_VIEW_RPCS: ReadonlySet<string> = new Set([
   WS_METHODS.projectsReadFile,
   WS_METHODS.projectsListEntries,
   WS_METHODS.projectsSearchEntries,
@@ -133,11 +164,14 @@ export const FOREIGN_VIEW_ALLOWED_RPCS: ReadonlySet<string> = new Set([
   WS_METHODS.vcsRefreshBranch,
   WS_METHODS.subscribeVcsStatus,
   WS_METHODS.subscribeVcsBranch,
-  WS_METHODS.subscribeTerminalMetadata,
-  WS_METHODS.previewList,
   WS_METHODS.reviewGetBranchCommits,
   WS_METHODS.reviewGetDiffPreview,
   WS_METHODS.reviewGetDiffFileContents,
+]);
+
+export const FOREIGN_VIEW_ALLOWED_RPCS: ReadonlySet<string> = new Set([
+  ...FOREIGN_THREAD_SCOPED_VIEW_RPCS,
+  ...FOREIGN_WORKSPACE_SCOPED_VIEW_RPCS,
 ]);
 
 export const FOREIGN_COLLABORATE_ALLOWED_COMMANDS: ReadonlySet<string> = new Set([
@@ -151,15 +185,105 @@ export const FOREIGN_COLLABORATE_ALLOWED_COMMANDS: ReadonlySet<string> = new Set
   "queued-run.reorder",
   "queued-run.cancel",
   "queued-run.edit",
-  "next-turn-message.enqueue",
-  "next-turn-message.edit",
-  "next-turn-message.cancel",
-  "next-turn-message.reorder",
 ]);
+
+const RELATIVE_PATH_FIELD_KEYS = [
+  "relativePath",
+  "filePath",
+  "path",
+  "directoryPath",
+  "oldPath",
+  "newPath",
+] as const;
+
+const FOREIGN_DISPATCH_STRIPPED_FIELDS = [
+  "modelSelection",
+  "freshContext",
+  "scheduledTaskId",
+  "senderThreadId",
+  "linkedSender",
+  "guestMessageId",
+  "titleSeed",
+  "outputSchema",
+  "delegatedCompletion",
+  "notification",
+  "idleCompaction",
+] as const;
 
 function extractStr(obj: Record<string, unknown>, key: string): string | null {
   const val = obj[key];
   return typeof val === "string" && val.trim().length > 0 ? val.trim() : null;
+}
+
+export function isWorkspacePathContainedInThread(
+  rawPath: string | null | undefined,
+  threadId: string,
+): boolean {
+  if (!rawPath || !threadId) return false;
+  if (rawPath.includes("\0") || rawPath.includes("\\")) return false;
+  const trimmed = rawPath.trim();
+  if (!trimmed.startsWith("/")) return false;
+  const normalized: Array<string> = [];
+  for (const seg of trimmed.split("/")) {
+    if (seg === "" || seg === ".") continue;
+    if (seg === "..") return false;
+    normalized.push(seg);
+  }
+  return (
+    normalized.length >= 3 &&
+    normalized[0] === "workspace" &&
+    normalized[1] === "threads" &&
+    normalized[2] === threadId
+  );
+}
+
+export function isSafeRelativeSubpath(
+  raw: string,
+  options?: { readonly allowEmpty?: boolean },
+): boolean {
+  if (raw.includes("\0")) return false;
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) return Boolean(options?.allowEmpty);
+  if (
+    trimmed.startsWith("/") ||
+    trimmed.startsWith("\\") ||
+    trimmed === "~" ||
+    trimmed.startsWith("~/") ||
+    trimmed.startsWith("~\\") ||
+    /^[a-zA-Z]:/.test(trimmed)
+  ) {
+    return false;
+  }
+  for (const seg of trimmed.split(/[/\\]/)) {
+    if (seg === "..") return false;
+  }
+  return true;
+}
+
+export function isAllowedForeignHttpPath(pathname: string): boolean {
+  if (!pathname || pathname.includes("\0") || pathname.includes("\\")) return false;
+  if (!pathname.startsWith("/api/assets/") && !pathname.startsWith("/attachments/")) {
+    return false;
+  }
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(pathname);
+  } catch {
+    return false;
+  }
+  if (decoded.includes("\0") || decoded.includes("\\")) return false;
+  return !decoded.split("/").some((seg) => seg === "..");
+}
+
+export function isAttachmentOwnedByThread(
+  record: { readonly threadId: string | null },
+  expectedThreadId: string,
+  attachmentIdOrStem: string,
+): boolean {
+  if (!expectedThreadId) return false;
+  return record.threadId !== null
+    ? record.threadId === expectedThreadId
+    : attachmentIdOrStem.startsWith(`${expectedThreadId}-`);
 }
 
 export type ForeignRpcAuthResult =
@@ -168,7 +292,8 @@ export type ForeignRpcAuthResult =
 
 /**
  * Authoritative owner-hub RPC security boundary for `foreignScope` clients.
- * Enforces strict thread scoping, read-only view allowlist, and collaborator command allowlist.
+ * Enforces strict thread scoping, workspace containment, relative path safety,
+ * read-only view allowlist, and collaborator command allowlist.
  */
 export function authorizeForeignRpcRequest(
   scope: Pick<ForeignClientScope, "threadId" | "role">,
@@ -188,13 +313,31 @@ export function authorizeForeignRpcRequest(
     };
   }
 
-  const cwd = extractStr(obj, "cwd") ?? extractStr(obj, "workspaceRoot");
-  const cwdThreadId = extractThreadIdFromWorkspacePath(cwd);
-  if (cwdThreadId && cwdThreadId !== scope.threadId) {
-    return {
-      ok: false,
-      reason: `Forbidden: workspace path targets another thread.`,
-    };
+  let hasContainedWorkspacePath = false;
+  for (const key of ["cwd", "workspaceRoot"] as const) {
+    if (!(key in obj) || obj[key] === undefined || obj[key] === null) continue;
+    const raw = obj[key];
+    if (typeof raw !== "string" || !isWorkspacePathContainedInThread(raw, scope.threadId)) {
+      return {
+        ok: false,
+        reason: `Forbidden: workspace path must stay within '/workspace/threads/${scope.threadId}'.`,
+      };
+    }
+    hasContainedWorkspacePath = true;
+  }
+
+  for (const key of RELATIVE_PATH_FIELD_KEYS) {
+    if (!(key in obj) || obj[key] === undefined || obj[key] === null) continue;
+    const raw = obj[key];
+    if (
+      typeof raw !== "string" ||
+      !isSafeRelativeSubpath(raw, { allowEmpty: key === "directoryPath" })
+    ) {
+      return {
+        ok: false,
+        reason: `Forbidden: invalid path in '${key}'.`,
+      };
+    }
   }
 
   if (tag === ORCHESTRATION_V2_WS_METHODS.dispatchCommand) {
@@ -217,10 +360,36 @@ export function authorizeForeignRpcRequest(
         reason: `Forbidden: command must target thread '${scope.threadId}'.`,
       };
     }
+    if (
+      (cmdType === "message.dispatch" || cmdType === "queued-run.edit") &&
+      Array.isArray(obj.attachments) &&
+      obj.attachments.length > 0
+    ) {
+      return {
+        ok: false,
+        reason: FOREIGN_COLLABORATOR_ATTACHMENTS_UNSUPPORTED_ERROR,
+      };
+    }
     return { ok: true };
   }
 
-  if (FOREIGN_VIEW_ALLOWED_RPCS.has(tag)) {
+  if (FOREIGN_THREAD_SCOPED_VIEW_RPCS.has(tag)) {
+    if (directThreadId !== scope.threadId) {
+      return {
+        ok: false,
+        reason: `Forbidden: RPC '${tag}' must target thread '${scope.threadId}'.`,
+      };
+    }
+    return { ok: true };
+  }
+
+  if (FOREIGN_WORKSPACE_SCOPED_VIEW_RPCS.has(tag)) {
+    if (!hasContainedWorkspacePath) {
+      return {
+        ok: false,
+        reason: `Forbidden: RPC '${tag}' requires a workspace path under '/workspace/threads/${scope.threadId}'.`,
+      };
+    }
     return { ok: true };
   }
 
@@ -250,7 +419,10 @@ function normalizeAuthorField(
   };
 }
 
-function stripContextAuthor(rawContext: unknown): {
+function stripContextFields(
+  rawContext: unknown,
+  stripGuest: boolean,
+): {
   readonly rest: Record<string, unknown>;
   readonly records: ReadonlyArray<unknown>;
   readonly hadContext: boolean;
@@ -260,13 +432,17 @@ function stripContextAuthor(rawContext: unknown): {
   }
   const copy: Record<string, unknown> = { ...(rawContext as Record<string, unknown>) };
   delete copy.author;
+  if (stripGuest) {
+    delete copy.guest;
+  }
   const records = Array.isArray(copy.records) ? copy.records : [];
   return { rest: copy, records, hadContext: true };
 }
 
 /**
- * Strips spoofed `context.author` (and collaborator `modelSelection`/`freshContext`),
- * prefixes collaborator text with `[From <name>]:\n`, and stamps server-verified `context.author`.
+ * Strips spoofed `context.author` (and collaborator system/owner fields + `context.guest`),
+ * forces user/web creation metadata on foreign collaborator commands, prefixes collaborator text
+ * with `[From <name>]:\n`, and stamps server-verified `context.author`.
  */
 export function prepareMultiplayerDispatchCommand(input: {
   readonly payload: unknown;
@@ -291,14 +467,20 @@ export function prepareMultiplayerDispatchCommand(input: {
   }
 
   const next: Record<string, unknown> = { ...obj };
-  const stripped = stripContextAuthor(next.context);
+  const stripped = stripContextFields(next.context, input.foreignScope !== null);
   if (stripped.hadContext) {
     next.context = { ...stripped.rest, version: 1, records: stripped.records };
   }
 
   if (input.foreignScope) {
-    delete next.modelSelection;
-    delete next.freshContext;
+    if (Array.isArray(next.attachments) && next.attachments.length > 0) {
+      throw new Error(FOREIGN_COLLABORATOR_ATTACHMENTS_UNSUPPORTED_ERROR);
+    }
+    for (const field of FOREIGN_DISPATCH_STRIPPED_FIELDS) {
+      delete next[field];
+    }
+    next.createdBy = "user";
+    next.creationSource = "web";
 
     const rawText = typeof next.text === "string" ? next.text : "";
     const author = normalizeAuthorField(
@@ -321,7 +503,7 @@ export function prepareMultiplayerDispatchCommand(input: {
     return next;
   }
 
-  if (input.isSharedThread && input.ownerAuthor && cmdType === "message.dispatch") {
+  if (input.isSharedThread && input.ownerAuthor) {
     const rawText = typeof next.text === "string" ? next.text : "";
     const author = normalizeAuthorField(input.ownerAuthor, rawText);
     next.context = {

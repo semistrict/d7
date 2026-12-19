@@ -56,6 +56,7 @@ import {
   validateOrgDnsName,
 } from "../lib/org-host.ts";
 import {
+  formatOrgMemberLabel,
   normalizeThreadMemberGrants,
   normalizeThreadOrgRole,
   synthesizeSharedThreadShell,
@@ -92,28 +93,39 @@ async function syncVmCredentials(
     .catch(() => {});
 }
 
+async function enforceForeignAccessForOrgUser(
+  env: AppEnv,
+  orgId: string,
+  targetUserId: string,
+): Promise<void> {
+  const sharedRefs = await orgStub(env, orgId)
+    .listAllSharedThreadOwners()
+    .catch(() => []);
+  const ownerIds = new Set<string>();
+  for (const ref of sharedRefs) {
+    if (ref.ownerUserId && ref.ownerUserId !== targetUserId) {
+      ownerIds.add(ref.ownerUserId);
+    }
+  }
+  if (ownerIds.size === 0) return;
+  await Promise.allSettled(
+    Array.from(ownerIds).map((ownerUserId) =>
+      workspaceHubStub(env, hubIdForUserOrg(orgId, ownerUserId)).enforceForeignAccessForUser(
+        targetUserId,
+      ),
+    ),
+  );
+}
+
 async function revokeMemberSessionsAndForeignAccess(
   env: AppEnv,
   orgId: string,
   targetUserId: string,
 ): Promise<void> {
   const targetHub = workspaceHubStub(env, hubIdForUserOrg(orgId, targetUserId));
-  const sharedRefs = await orgStub(env, orgId)
-    .listAllSharedThreadOwners()
-    .catch(() => []);
   await Promise.allSettled([
     targetHub.closeClientSessions(),
-    ...sharedRefs.flatMap((ref) =>
-      ref.ownerUserId === targetUserId
-        ? []
-        : [
-            workspaceHubStub(
-              env,
-              hubIdForUserOrg(orgId, ref.ownerUserId),
-            ).enforceForeignAccessForThread(ref.threadId),
-            targetHub.notifySharedThreadRemoved(ref.threadId),
-          ],
-    ),
+    enforceForeignAccessForOrgUser(env, orgId, targetUserId),
   ]);
 }
 
@@ -265,16 +277,12 @@ export async function handleDockyardRoutes(
     const currentOrgMember = orgMemberByUserId.get(session.userId) ?? null;
     const githubLogin =
       linkedGitHub?.githubLogin || currentOrgMember?.githubLogin || session.githubLogin || "";
-    const displayName =
-      savedProfile?.displayName?.trim() ||
-      (currentOrgMember?.displayName && currentOrgMember.displayName !== session.userId
-        ? currentOrgMember.displayName
-        : "") ||
-      (session.authProvider === "dev"
-        ? session.displayName
-        : githubLogin
-          ? `@${githubLogin}`
-          : formatPairwiseUserLabel(session.userId));
+    const displayName = formatOrgMemberLabel({
+      userId: session.userId,
+      displayName: savedProfile?.displayName ?? currentOrgMember?.displayName,
+      fallbackDisplayName: session.authProvider === "dev" ? session.displayName : null,
+      githubLogin,
+    });
     const avatarUrl =
       savedProfile?.avatarUrl ?? currentOrgMember?.avatarUrl ?? session.avatarUrl ?? null;
 
@@ -350,10 +358,12 @@ export async function handleDockyardRoutes(
       members = fetchedMembers.map((m) => {
         const local = m.user_sub ? orgMemberByUserId.get(m.user_sub) : undefined;
         const mGithubLogin = local?.githubLogin || "";
-        const mDisplayName =
-          local?.displayName?.trim() ||
-          m.name?.trim() ||
-          (mGithubLogin ? `@${mGithubLogin}` : formatPairwiseUserLabel(m.user_sub ?? m.id));
+        const mDisplayName = formatOrgMemberLabel({
+          userId: m.user_sub ?? m.id,
+          displayName: local?.displayName,
+          fallbackDisplayName: m.name,
+          githubLogin: mGithubLogin,
+        });
         return {
           ...m,
           name: m.name ?? mDisplayName,
@@ -380,9 +390,11 @@ export async function handleDockyardRoutes(
         },
       ];
       members = orgMembers.map((m) => {
-        const mDisplayName =
-          m.displayName?.trim() ||
-          (m.githubLogin ? `@${m.githubLogin}` : formatPairwiseUserLabel(m.userId));
+        const mDisplayName = formatOrgMemberLabel({
+          userId: m.userId,
+          displayName: m.displayName,
+          githubLogin: m.githubLogin,
+        });
         return {
           object: "organization_membership",
           id: `mem_${m.userId}`,
@@ -527,7 +539,13 @@ export async function handleDockyardRoutes(
 
   // GET /api/dockyard/shared-threads — list all shared threads visible to the signed-in member
   if (pathname === "/api/dockyard/shared-threads" && method === "GET") {
-    const threads = await orgStub(env, session.orgId).listVisibleSharedThreads(session.userId);
+    const rawThreads = await orgStub(env, session.orgId).listVisibleSharedThreads(session.userId, {
+      includeShellJson: false,
+    });
+    const threads = rawThreads.map(({ shellJson: _shellJson, ...entry }) => ({
+      ...entry,
+      grantCount: entry.ownerUserId === session.userId ? entry.grantCount : 0,
+    }));
     return json({ threads }, 200);
   }
 
@@ -748,6 +766,7 @@ export async function handleDockyardRoutes(
       projects: legacyOrgSnap.projects,
       gitCredentials: legacyOrgSnap.gitCredentials,
       sharedThreads: legacyOrgSnap.sharedThreads,
+      sharedThreadGrants: legacyOrgSnap.sharedThreadGrants,
       legacyUserId: sourceUserId,
       targetUserId: session.userId,
     });
@@ -833,10 +852,12 @@ export async function handleDockyardRoutes(
       const members = fetchedMembers.map((m) => {
         const local = m.user_sub ? byUserId.get(m.user_sub) : undefined;
         const mGithubLogin = local?.githubLogin || "";
-        const mDisplayName =
-          local?.displayName?.trim() ||
-          m.name?.trim() ||
-          (mGithubLogin ? `@${mGithubLogin}` : formatPairwiseUserLabel(m.user_sub ?? m.id));
+        const mDisplayName = formatOrgMemberLabel({
+          userId: m.user_sub ?? m.id,
+          displayName: local?.displayName,
+          fallbackDisplayName: m.name,
+          githubLogin: mGithubLogin,
+        });
         return {
           ...m,
           name: m.name ?? mDisplayName,
@@ -936,6 +957,8 @@ export async function handleDockyardRoutes(
           });
           if (updated.status !== "active") {
             await revokeMemberSessionsAndForeignAccess(env, session.orgId, updated.user_sub);
+          } else {
+            await enforceForeignAccessForOrgUser(env, session.orgId, updated.user_sub);
           }
         }
         return json({ member: updated }, 200);
@@ -1613,10 +1636,12 @@ export async function handleDockyardRoutes(
     const resolveOwnerMeta = async () => {
       const member = await org.getMember(session.userId).catch(() => null);
       const ownerGithubLogin = member?.githubLogin || session.githubLogin || "";
-      const ownerDisplayName =
-        member?.displayName?.trim() ||
-        session.displayName?.trim() ||
-        (ownerGithubLogin ? `@${ownerGithubLogin}` : formatPairwiseUserLabel(session.userId));
+      const ownerDisplayName = formatOrgMemberLabel({
+        userId: session.userId,
+        displayName: member?.displayName,
+        fallbackDisplayName: session.displayName,
+        githubLogin: ownerGithubLogin,
+      });
       const ownerAvatarUrl = member?.avatarUrl ?? session.avatarUrl ?? null;
       return { ownerGithubLogin, ownerDisplayName, ownerAvatarUrl };
     };
@@ -1670,7 +1695,7 @@ export async function handleDockyardRoutes(
       if (!hasDockyardPermission(session, "threads:share")) {
         return json({ error: "Missing required permission: threads:share" }, 403);
       }
-      const existing = await org.getSharedThread(threadId);
+      const existing = await org.getThreadAccess(threadId, session.userId);
       if (existing && existing.ownerUserId !== session.userId) {
         return json({ error: "Only the thread owner can modify sharing settings." }, 403);
       }
@@ -1722,16 +1747,11 @@ export async function handleDockyardRoutes(
       }
 
       const visibility: "org" | "members" = orgRole !== "none" ? "org" : "members";
-      const [exported, summary] = await Promise.all([
-        hub.exportThreadShellForSharing(threadId),
-        hub.buildSharedThreadSummary({
-          orgId: session.orgId,
-          userId: session.userId,
-          githubLogin: ownerMeta.ownerGithubLogin,
-          threadId,
-          visibility,
-        }),
-      ]);
+      const exported = await hub.exportThreadShellForSharing(threadId);
+      const projectId = exported?.projectId ?? "unknown";
+      const title = exported?.title ?? "Shared thread";
+      const branch = exported?.branch ?? null;
+      const liveStatus = exported?.liveStatus ?? "idle";
       await org.publishSharedThread({
         threadId,
         ownerUserId: session.userId,
@@ -1739,12 +1759,11 @@ export async function handleDockyardRoutes(
         ownerDisplayName: ownerMeta.ownerDisplayName,
         ownerAvatarUrl: ownerMeta.ownerAvatarUrl,
         sandboxId: exported?.sandboxId ?? null,
-        projectId: exported?.projectId ?? summary.projectId,
-        title: exported?.title ?? summary.title,
-        branch: exported?.branch ?? summary.branch,
-        liveStatus: exported?.liveStatus ?? "idle",
+        projectId,
+        title,
+        branch,
+        liveStatus,
         shellJson: exported?.shellJson ?? null,
-        summary,
         orgRole,
         grants,
       });
@@ -1768,10 +1787,10 @@ export async function handleDockyardRoutes(
         parsedShellForPush ??
         synthesizeSharedThreadShell({
           threadId,
-          projectId: exported?.projectId ?? summary.projectId,
-          title: exported?.title ?? summary.title,
-          branch: exported?.branch ?? summary.branch,
-          liveStatus: exported?.liveStatus ?? "idle",
+          projectId,
+          title,
+          branch,
+          liveStatus,
           updatedAt: Date.now(),
         });
 
@@ -1813,6 +1832,9 @@ export async function handleDockyardRoutes(
   if (threadForkMatch?.[1]) {
     if (method !== "POST") {
       return json({ error: "Method Not Allowed" }, 405);
+    }
+    if (!hasDockyardPermission(session, "threads:write")) {
+      return json({ error: "Missing required permission: threads:write" }, 403);
     }
     const sourceThreadId = decodeURIComponent(threadForkMatch[1]);
     const hub = workspaceHubStub(env, hubIdForUserOrg(session.orgId, session.userId));

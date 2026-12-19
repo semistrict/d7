@@ -8,14 +8,22 @@ import * as Schema from "effect/Schema";
 import { describe, expect, it, vi } from "vite-plus/test";
 import {
   FOREIGN_COLLABORATE_ALLOWED_COMMANDS,
-  FOREIGN_VIEW_ALLOWED_RPCS,
+  FOREIGN_COLLABORATOR_ATTACHMENTS_UNSUPPORTED_ERROR,
+  FOREIGN_THREAD_SCOPED_VIEW_RPCS,
+  FOREIGN_WORKSPACE_SCOPED_VIEW_RPCS,
   authorizeForeignRpcRequest,
   buildSanitizedForkTranscript,
+  formatOrgMemberLabel,
+  isAllowedForeignHttpPath,
+  isAttachmentOwnedByThread,
+  isSafeRelativeSubpath,
+  isWorkspacePathContainedInThread,
   normalizeThreadMemberGrants,
   normalizeThreadOrgRole,
   prepareMultiplayerDispatchCommand,
   resolveThreadAccessRole,
   signForeignAttachToken,
+  stripCollaboratorPrefix,
   synthesizeSharedThreadShell,
   verifyForeignAttachToken,
 } from "./multiplayer.ts";
@@ -89,6 +97,42 @@ describe("Dockyard 7 multiplayer core", () => {
       ).toBe("none");
     });
 
+    it("caps members lacking org threads:write permission (viewer role) at view even with collaborate orgRole or grant", () => {
+      expect(
+        resolveThreadAccessRole({
+          userId: "usr_viewer",
+          ownerUserId: "usr_alice",
+          isActiveOrgMember: true,
+          canCollaborate: false,
+          orgRole: "collaborate",
+          grantRole: "collaborate",
+        }),
+      ).toBe("view");
+
+      expect(
+        resolveThreadAccessRole({
+          userId: "usr_viewer",
+          ownerUserId: "usr_alice",
+          isActiveOrgMember: true,
+          canCollaborate: false,
+          orgRole: "none",
+          grantRole: "collaborate",
+        }),
+      ).toBe("view");
+
+      // Owner retains owner role regardless of canCollaborate flag
+      expect(
+        resolveThreadAccessRole({
+          userId: "usr_alice",
+          ownerUserId: "usr_alice",
+          isActiveOrgMember: true,
+          canCollaborate: false,
+          orgRole: "none",
+          grantRole: null,
+        }),
+      ).toBe("owner");
+    });
+
     it("normalizes org roles and deduplicates grants while excluding the owner", () => {
       expect(normalizeThreadOrgRole("collaborate", "members")).toBe("collaborate");
       expect(normalizeThreadOrgRole(undefined, "org")).toBe("view");
@@ -120,11 +164,29 @@ describe("Dockyard 7 multiplayer core", () => {
     const viewScope = { threadId: "thr_shared_1", role: "view" as const };
     const collabScope = { threadId: "thr_shared_1", role: "collaborate" as const };
 
-    it("permits read-only thread RPCs for viewers and blocks mutations and hub admin RPCs", () => {
-      for (const rpc of FOREIGN_VIEW_ALLOWED_RPCS) {
+    it("permits read-only thread and workspace RPCs only with matching scope and blocks mutations/admin RPCs", () => {
+      for (const rpc of FOREIGN_THREAD_SCOPED_VIEW_RPCS) {
         expect(authorizeForeignRpcRequest(viewScope, rpc, { threadId: "thr_shared_1" })).toEqual({
           ok: true,
         });
+        // Omitted threadId is strictly rejected on every thread-scoped read RPC
+        expect(authorizeForeignRpcRequest(viewScope, rpc, {}).ok).toBe(false);
+        expect(authorizeForeignRpcRequest(viewScope, rpc, { threadId: "thr_other" }).ok).toBe(
+          false,
+        );
+      }
+
+      for (const rpc of FOREIGN_WORKSPACE_SCOPED_VIEW_RPCS) {
+        expect(
+          authorizeForeignRpcRequest(viewScope, rpc, {
+            cwd: "/workspace/threads/thr_shared_1",
+          }),
+        ).toEqual({ ok: true });
+        // Omitted cwd/workspaceRoot is strictly rejected
+        expect(authorizeForeignRpcRequest(viewScope, rpc, { threadId: "thr_shared_1" }).ok).toBe(
+          false,
+        );
+        expect(authorizeForeignRpcRequest(viewScope, rpc, {}).ok).toBe(false);
       }
 
       // Viewers cannot dispatch any orchestration command
@@ -135,7 +197,7 @@ describe("Dockyard 7 multiplayer core", () => {
         }).ok,
       ).toBe(false);
 
-      // Hub/admin/write RPCs are blocked for both viewers and collaborators
+      // Hub/admin/write/unscoped RPCs are blocked for both viewers and collaborators
       const forbiddenRpcs = [
         ORCHESTRATION_V2_WS_METHODS.subscribeShell,
         ORCHESTRATION_V2_WS_METHODS.launchThread,
@@ -146,6 +208,7 @@ describe("Dockyard 7 multiplayer core", () => {
         WS_METHODS.projectsWriteFile,
         WS_METHODS.terminalWrite,
         WS_METHODS.terminalOpen,
+        WS_METHODS.subscribeTerminalMetadata,
         WS_METHODS.guestShareCreate,
       ];
       for (const rpc of forbiddenRpcs) {
@@ -158,27 +221,134 @@ describe("Dockyard 7 multiplayer core", () => {
       }
     });
 
-    it("enforces strict threadId and workspace path scoping", () => {
+    it("enforces strict workspace containment and blocks path traversal / absolute / home / null-byte paths", () => {
+      // Valid thread-contained workspace paths
       expect(
-        authorizeForeignRpcRequest(viewScope, ORCHESTRATION_V2_WS_METHODS.subscribeThread, {
-          threadId: "thr_other",
-        }).ok,
-      ).toBe(false);
+        isWorkspacePathContainedInThread("/workspace/threads/thr_shared_1", "thr_shared_1"),
+      ).toBe(true);
       expect(
-        authorizeForeignRpcRequest(viewScope, WS_METHODS.projectsReadFile, {
-          cwd: "/workspace/threads/thr_other/src",
-          path: "index.ts",
-        }).ok,
-      ).toBe(false);
+        isWorkspacePathContainedInThread("/workspace/threads/thr_shared_1/src/app", "thr_shared_1"),
+      ).toBe(true);
       expect(
         authorizeForeignRpcRequest(viewScope, WS_METHODS.projectsReadFile, {
           cwd: "/workspace/threads/thr_shared_1/src",
-          path: "index.ts",
+          relativePath: "index.ts",
         }),
       ).toEqual({ ok: true });
+
+      // Escaped or ambiguous workspace paths MUST be rejected
+      const escapedCwds = [
+        "/etc",
+        "/etc/passwd",
+        "/workspace/scratch",
+        "/workspace/threads/thr_other/src",
+        "/workspace/threads/thr_shared_12",
+        "/workspace/threads/thr_shared_1/../thr_other",
+        "/workspace/threads/thr_shared_1/a/../../etc",
+        "/workspace/threads/thr_shared_1\0/../../etc",
+        "/workspace/threads/thr_shared_1\\..\\thr_other",
+        "workspace/threads/thr_shared_1",
+        "",
+      ];
+      for (const badCwd of escapedCwds) {
+        expect(isWorkspacePathContainedInThread(badCwd, "thr_shared_1")).toBe(false);
+        expect(
+          authorizeForeignRpcRequest(viewScope, WS_METHODS.projectsReadFile, {
+            cwd: badCwd,
+            relativePath: "index.ts",
+          }).ok,
+        ).toBe(false);
+      }
+
+      // Unsafe relativePath / filePath / path / directoryPath / oldPath / newPath values MUST be rejected
+      const badSubpaths = [
+        "/etc/passwd",
+        "\\windows\\system32",
+        "C:\\Users\\alice\\secret",
+        "D:/secret.txt",
+        "~/.ssh/id_rsa",
+        "~",
+        "../secret.env",
+        "src/../../etc/passwd",
+        "src\\..\\..\\secret",
+        "index.ts\0.png",
+      ];
+      for (const badPath of badSubpaths) {
+        expect(isSafeRelativeSubpath(badPath)).toBe(false);
+        for (const field of [
+          "relativePath",
+          "filePath",
+          "path",
+          "directoryPath",
+          "oldPath",
+          "newPath",
+        ]) {
+          expect(
+            authorizeForeignRpcRequest(viewScope, WS_METHODS.projectsReadFile, {
+              cwd: "/workspace/threads/thr_shared_1",
+              [field]: badPath,
+            }).ok,
+          ).toBe(false);
+        }
+      }
+
+      // Empty directoryPath is allowed (lists workspace root), but empty relativePath is rejected
+      expect(
+        authorizeForeignRpcRequest(viewScope, WS_METHODS.projectsListEntries, {
+          cwd: "/workspace/threads/thr_shared_1",
+          directoryPath: "",
+        }),
+      ).toEqual({ ok: true });
+      expect(
+        authorizeForeignRpcRequest(viewScope, WS_METHODS.projectsReadFile, {
+          cwd: "/workspace/threads/thr_shared_1",
+          relativePath: "",
+        }).ok,
+      ).toBe(false);
     });
 
-    it("permits only allowlisted collaborator commands and blocks owner-only lifecycle commands", () => {
+    it("enforces strict foreign HTTP pathname allowlist and attachment ownership check", () => {
+      expect(isAllowedForeignHttpPath("/api/assets/d7a1.token/image.png")).toBe(true);
+      expect(isAllowedForeignHttpPath("/attachments/thr_shared_1-abc.png")).toBe(true);
+
+      const blockedPaths = [
+        "/api/mcp-gateway/servers",
+        "/api/preview-tunnel/abc/index.html",
+        "/api/peer-links/123",
+        "/api/devices/list",
+        "/api/orchestration/shell",
+        "/api/assets/../mcp-gateway/servers",
+        "/api/assets/%2e%2e/mcp-gateway/servers",
+        "/attachments/foo/../../etc/passwd",
+        "/attachments/foo\0.png",
+        "/api/assets/foo\\..\\bar",
+        "",
+      ];
+      for (const path of blockedPaths) {
+        expect(isAllowedForeignHttpPath(path)).toBe(false);
+      }
+
+      // Attachment ownership check: explicit non-null threadId MUST match even if stem starts with another threadId
+      expect(
+        isAttachmentOwnedByThread(
+          { threadId: "thr_private" },
+          "thr_shared_1",
+          "thr_shared_1-spoofed-stem",
+        ),
+      ).toBe(false);
+      expect(
+        isAttachmentOwnedByThread({ threadId: "thr_shared_1" }, "thr_shared_1", "random-uuid-stem"),
+      ).toBe(true);
+      // Legacy null threadId falls back to stem prefix check
+      expect(
+        isAttachmentOwnedByThread({ threadId: null }, "thr_shared_1", "thr_shared_1-legacy-att"),
+      ).toBe(true);
+      expect(
+        isAttachmentOwnedByThread({ threadId: null }, "thr_shared_1", "thr_other-legacy-att"),
+      ).toBe(false);
+    });
+
+    it("permits only allowlisted collaborator commands, blocks next-turn-message & attachments, and blocks owner-only commands", () => {
       for (const cmd of FOREIGN_COLLABORATE_ALLOWED_COMMANDS) {
         expect(
           authorizeForeignRpcRequest(collabScope, ORCHESTRATION_V2_WS_METHODS.dispatchCommand, {
@@ -187,6 +357,25 @@ describe("Dockyard 7 multiplayer core", () => {
           }),
         ).toEqual({ ok: true });
       }
+
+      // Foreign collaborator attachments on message.dispatch / queued-run.edit are rejected with clear message
+      expect(
+        authorizeForeignRpcRequest(collabScope, ORCHESTRATION_V2_WS_METHODS.dispatchCommand, {
+          type: "message.dispatch",
+          threadId: "thr_shared_1",
+          attachments: [{ id: "att_1" }],
+        }),
+      ).toEqual({
+        ok: false,
+        reason: FOREIGN_COLLABORATOR_ATTACHMENTS_UNSUPPORTED_ERROR,
+      });
+      expect(
+        authorizeForeignRpcRequest(collabScope, ORCHESTRATION_V2_WS_METHODS.dispatchCommand, {
+          type: "message.dispatch",
+          threadId: "thr_shared_1",
+          attachments: [],
+        }),
+      ).toEqual({ ok: true });
 
       // Collaborator command targeting another thread or missing threadId is rejected
       expect(
@@ -201,8 +390,8 @@ describe("Dockyard 7 multiplayer core", () => {
         }).ok,
       ).toBe(false);
 
-      // Owner-only thread lifecycle & settings commands are strictly rejected
-      const ownerOnlyCommands = [
+      // Owner-only & removed next-turn-message commands are strictly rejected
+      const forbiddenCommands = [
         "thread.create",
         "thread.delete",
         "thread.archive",
@@ -213,8 +402,12 @@ describe("Dockyard 7 multiplayer core", () => {
         "thread.model-selection.set",
         "thread.fork",
         "thread.guest-share.open",
+        "next-turn-message.enqueue",
+        "next-turn-message.edit",
+        "next-turn-message.cancel",
+        "next-turn-message.reorder",
       ];
-      for (const cmd of ownerOnlyCommands) {
+      for (const cmd of forbiddenCommands) {
         expect(
           authorizeForeignRpcRequest(collabScope, ORCHESTRATION_V2_WS_METHODS.dispatchCommand, {
             type: cmd,
@@ -226,39 +419,115 @@ describe("Dockyard 7 multiplayer core", () => {
   });
 
   describe("Author attribution stamping & command sanitization", () => {
-    it("strips modelSelection, freshContext, and spoofed author on foreign message.dispatch and stamps [From Name]", () => {
+    it("strips all system/owner fields and spoofed context.author/context.guest, forces user/web, and stamps [From Name]", () => {
       const prepared = prepareMultiplayerDispatchCommand({
         payload: {
           type: "message.dispatch",
           threadId: "thr_shared_1",
           text: "Can you check the edge case?",
+          createdBy: "system",
+          creationSource: "scheduled-task",
           modelSelection: { instanceId: "claudeAgent", model: "claude-opus" },
           freshContext: true,
+          scheduledTaskId: "sched_1",
+          senderThreadId: "thr_parent",
+          linkedSender: { threadId: "thr_parent", title: "Boss" },
+          guestMessageId: "gmsg_1",
+          titleSeed: "Hijacked title",
+          outputSchema: { type: "object" },
+          delegatedCompletion: { parentRunId: "run_1", generation: 1, taskIds: ["n1"] },
+          notification: { kind: "info", title: "Fake" },
+          idleCompaction: { mode: "auto" },
           context: {
             version: 1,
             author: { userId: "usr_alice", displayName: "Spoofed Alice", text: "spoof" },
+            guest: { name: "Spoofed Guest" },
             records: [],
           },
         },
         foreignScope: {
           principalUserId: "usr_bob",
-          displayName: "Bob",
+          displayName: "José 田中 🚀",
           avatarUrl: "https://example.com/bob.png",
         },
         ownerAuthor: null,
         isSharedThread: true,
       }) as Record<string, unknown>;
 
-      expect(prepared.modelSelection).toBeUndefined();
-      expect(prepared.freshContext).toBeUndefined();
-      expect(prepared.text).toBe("[From Bob]:\nCan you check the edge case?");
+      expect(prepared.createdBy).toBe("user");
+      expect(prepared.creationSource).toBe("web");
+      for (const strippedField of [
+        "modelSelection",
+        "freshContext",
+        "scheduledTaskId",
+        "senderThreadId",
+        "linkedSender",
+        "guestMessageId",
+        "titleSeed",
+        "outputSchema",
+        "delegatedCompletion",
+        "notification",
+        "idleCompaction",
+      ]) {
+        expect(prepared[strippedField]).toBeUndefined();
+      }
+      expect(prepared.text).toBe("[From José 田中 🚀]:\nCan you check the edge case?");
+      expect((prepared.context as Record<string, unknown>).guest).toBeUndefined();
       const decodedCtx = decodeMessageContext(prepared.context);
       expect(decodedCtx.author).toEqual({
         userId: "usr_bob",
-        displayName: "Bob",
+        displayName: "José 田中 🚀",
         avatarUrl: "https://example.com/bob.png",
         text: "Can you check the edge case?",
       });
+
+      // Defense-in-depth: prepareMultiplayerDispatchCommand also rejects non-empty foreign attachments
+      expect(() =>
+        prepareMultiplayerDispatchCommand({
+          payload: {
+            type: "message.dispatch",
+            threadId: "thr_shared_1",
+            text: "See screenshot",
+            attachments: [{ id: "att_1" }],
+          },
+          foreignScope: {
+            principalUserId: "usr_bob",
+            displayName: "Bob",
+            avatarUrl: null,
+          },
+          ownerAuthor: null,
+          isSharedThread: true,
+        }),
+      ).toThrow(FOREIGN_COLLABORATOR_ATTACHMENTS_UNSUPPORTED_ERROR);
+    });
+
+    it("strips collaborator prefix for untitled thread titles and formats non-ASCII org member labels safely", () => {
+      expect(stripCollaboratorPrefix("[From José 田中 🚀]:\nFix the OAuth redirect")).toBe(
+        "Fix the OAuth redirect",
+      );
+      expect(stripCollaboratorPrefix("Regular prompt")).toBe("Regular prompt");
+
+      expect(
+        formatOrgMemberLabel({
+          userId: "usr_9f8e7d6c5b4a3210",
+          displayName: "José 田中 🚀",
+          githubLogin: "jose",
+        }),
+      ).toBe("José 田中 🚀");
+      expect(
+        formatOrgMemberLabel({
+          userId: "usr_9f8e7d6c5b4a3210",
+          displayName: "usr_9f8e7d6c5b4a3210",
+          githubLogin: "octocat",
+        }),
+      ).toBe("@octocat");
+      expect(
+        formatOrgMemberLabel({
+          userId: "usr_9f8e7d6c5b4a3210",
+          displayName: "",
+          githubLogin: "",
+        }),
+      ).toBe("usr_9f8e7d6c");
     });
 
     it("does not prefix whitespace-only collaborator messages and handles queued-run.edit", () => {
@@ -329,6 +598,28 @@ describe("Dockyard 7 multiplayer core", () => {
         displayName: "Alice",
         avatarUrl: null,
         text: "Let's ship this",
+      });
+
+      const ownerSharedEdit = prepareMultiplayerDispatchCommand({
+        payload: {
+          type: "queued-run.edit",
+          threadId: "thr_shared_1",
+          text: "Updated owner queued message",
+        },
+        foreignScope: null,
+        ownerAuthor: {
+          userId: "usr_alice",
+          displayName: "Alice",
+          avatarUrl: null,
+        },
+        isSharedThread: true,
+      }) as Record<string, unknown>;
+      expect(ownerSharedEdit.text).toBe("Updated owner queued message");
+      expect(decodeMessageContext(ownerSharedEdit.context).author).toEqual({
+        userId: "usr_alice",
+        displayName: "Alice",
+        avatarUrl: null,
+        text: "Updated owner queued message",
       });
 
       const ownerPrivate = prepareMultiplayerDispatchCommand({
