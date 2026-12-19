@@ -4,6 +4,7 @@ import { normalizeRepoFullName } from "../lib/github.ts";
 import { resolveContainerBrokerOrigin, verifySandboxBrokerToken } from "../lib/sandbox-broker.ts";
 import { hubIdForOrg } from "../lib/sandbox-runner.ts";
 import { WORKERS_AI_OPENCODE_MODELS } from "../lib/t3-builders.ts";
+import type { WorkstreamInitialItemInput, WorkstreamSplitSpec } from "../lib/workstream-types.ts";
 
 function json(data: unknown, status = 200): Response {
   return new Response(JSON.stringify(data), {
@@ -724,14 +725,105 @@ export async function handleSandboxBrokerRoutes(
       return json(launched, 200);
     }
 
+    if (url.pathname === "/_sandbox-broker/orchestrator/workstreams" && method === "GET") {
+      const status = url.searchParams.get("status")?.trim() || undefined;
+      return workstreamBrokerResponse(
+        await hub.agentWorkstreamList(claims.threadId, status ? { status } : {}),
+        200,
+      );
+    }
+
     if (url.pathname === "/_sandbox-broker/orchestrator/workstream" && method === "GET") {
-      return workstreamBrokerResponse(await hub.agentWorkstreamGet(claims.threadId), 200);
+      const workstreamId = url.searchParams.get("workstreamId")?.trim() || undefined;
+      return workstreamBrokerResponse(
+        await hub.agentWorkstreamGet(claims.threadId, workstreamId ? { workstreamId } : {}),
+        200,
+      );
+    }
+
+    if (url.pathname === "/_sandbox-broker/orchestrator/workstream/create" && method === "POST") {
+      const body = await readJsonObject(request);
+      if (!body) return json({ error: "Invalid JSON body" }, 400);
+      const nullableFields = pickNullableStrings(body, ["defaultBranch", "projectId"]);
+      const result = await hub.agentWorkstreamCreate(claims.threadId, {
+        title: typeof body.title === "string" ? body.title : "",
+        ...(typeof body.goal === "string" ? { goal: body.goal } : {}),
+        ...(typeof body.brief === "string" ? { brief: body.brief } : {}),
+        ...(typeof body.template === "string" ? { template: body.template } : {}),
+        ...nullableFields,
+        ...(Array.isArray(body.initialTasks)
+          ? {
+              initialTasks: body.initialTasks as ReadonlyArray<string | WorkstreamInitialItemInput>,
+            }
+          : {}),
+        ...(Array.isArray(body.initialChecks)
+          ? {
+              initialChecks: body.initialChecks as ReadonlyArray<
+                string | WorkstreamInitialItemInput
+              >,
+            }
+          : {}),
+        ...(typeof body.attachCurrentThread === "boolean"
+          ? { attachCurrentThread: body.attachCurrentThread }
+          : {}),
+      });
+      return workstreamBrokerResponse(result, 201);
+    }
+
+    if (url.pathname === "/_sandbox-broker/orchestrator/workstream/update" && method === "POST") {
+      const body = await readJsonObject(request);
+      if (!body) return json({ error: "Invalid JSON body" }, 400);
+      const nullableFields = pickNullableStrings(body, ["defaultBranch", "projectId"]);
+      const result = await hub.agentWorkstreamUpdate(claims.threadId, {
+        ...(typeof body.workstreamId === "string" ? { workstreamId: body.workstreamId } : {}),
+        ...(typeof body.title === "string" ? { title: body.title } : {}),
+        ...(typeof body.goal === "string" ? { goal: body.goal } : {}),
+        ...(typeof body.brief === "string" ? { brief: body.brief } : {}),
+        ...(typeof body.status === "string" ? { status: body.status } : {}),
+        ...(typeof body.template === "string" ? { template: body.template } : {}),
+        ...nullableFields,
+        ...(Array.isArray(body.deleteItemIds)
+          ? {
+              deleteItemIds: body.deleteItemIds.filter((v): v is string => typeof v === "string"),
+            }
+          : {}),
+      });
+      return workstreamBrokerResponse(result, 200);
+    }
+
+    if (
+      url.pathname === "/_sandbox-broker/orchestrator/workstream/attach-thread" &&
+      method === "POST"
+    ) {
+      const body = await readJsonObject(request);
+      if (!body) return json({ error: "Invalid JSON body" }, 400);
+      if (body.workstreamId !== null && typeof body.workstreamId !== "string") {
+        return json(
+          { error: "workstreamId is required (pass a workstream ID string or null to detach)." },
+          400,
+        );
+      }
+      const result = await hub.agentWorkstreamAttachThread(claims.threadId, {
+        workstreamId: body.workstreamId,
+        ...(body.threadId === null || typeof body.threadId === "string"
+          ? { threadId: body.threadId }
+          : {}),
+      });
+      return workstreamBrokerResponse(result, 200);
     }
 
     if (url.pathname === "/_sandbox-broker/orchestrator/workstream/task" && method === "POST") {
       const body = await readJsonObject(request);
       if (!body) return json({ error: "Invalid JSON body" }, 400);
-      const fields = pickNullableStrings(body, ["id", "title", "body", "status", "evidence"]);
+      const fields = pickNullableStrings(body, [
+        "workstreamId",
+        "id",
+        "title",
+        "body",
+        "status",
+        "evidence",
+        "threadId",
+      ]);
       const result = await hub.agentWorkstreamUpsertTask(claims.threadId, {
         ...fields,
         ...(typeof body.linkCurrentThread === "boolean"
@@ -744,7 +836,14 @@ export async function handleSandboxBrokerRoutes(
     if (url.pathname === "/_sandbox-broker/orchestrator/workstream/check" && method === "POST") {
       const body = await readJsonObject(request);
       if (!body) return json({ error: "Invalid JSON body" }, 400);
-      const fields = pickNullableStrings(body, ["id", "title", "body", "status", "evidence"]);
+      const fields = pickNullableStrings(body, [
+        "workstreamId",
+        "id",
+        "title",
+        "body",
+        "status",
+        "evidence",
+      ]);
       const result = await hub.agentWorkstreamUpsertCheck(claims.threadId, fields);
       return workstreamBrokerResponse(result, fields.id?.trim() ? 200 : 201);
     }
@@ -752,12 +851,9 @@ export async function handleSandboxBrokerRoutes(
     if (url.pathname === "/_sandbox-broker/orchestrator/workstream/note" && method === "POST") {
       const body = await readJsonObject(request);
       if (!body) return json({ error: "Invalid JSON body" }, 400);
-      const fields = pickNullableStrings(body, ["body", "evidence"]);
-      const result = await hub.agentWorkstreamAddNote(claims.threadId, {
-        title: typeof body.title === "string" ? body.title : "",
-        ...fields,
-      });
-      return workstreamBrokerResponse(result, 201);
+      const fields = pickNullableStrings(body, ["workstreamId", "id", "title", "body", "evidence"]);
+      const result = await hub.agentWorkstreamAddNote(claims.threadId, fields);
+      return workstreamBrokerResponse(result, fields.id?.trim() ? 200 : 201);
     }
 
     if (
@@ -766,12 +862,41 @@ export async function handleSandboxBrokerRoutes(
     ) {
       const body = await readJsonObject(request);
       if (!body) return json({ error: "Invalid JSON body" }, 400);
-      const fields = pickNullableStrings(body, ["branch", "taskId"]);
+      const fields = pickNullableStrings(body, ["workstreamId", "branch", "taskId"]);
       const result = await hub.agentWorkstreamSpawnTrack(claims.threadId, {
         title: typeof body.title === "string" ? body.title : "",
         prompt: typeof body.prompt === "string" ? body.prompt : "",
         ...fields,
         brokerOrigin,
+      });
+      return workstreamBrokerResponse(result, 201);
+    }
+
+    if (url.pathname === "/_sandbox-broker/orchestrator/workstream/split" && method === "POST") {
+      const body = await readJsonObject(request);
+      if (!body) return json({ error: "Invalid JSON body" }, 400);
+      if (!Array.isArray(body.splits)) {
+        return json({ error: "splits must be a non-empty array of split specifications." }, 400);
+      }
+      const rawSourcePatch =
+        body.sourcePatch && typeof body.sourcePatch === "object" && !Array.isArray(body.sourcePatch)
+          ? (body.sourcePatch as Record<string, unknown>)
+          : null;
+      const sourcePatch = rawSourcePatch
+        ? {
+            ...(typeof rawSourcePatch.title === "string" ? { title: rawSourcePatch.title } : {}),
+            ...(typeof rawSourcePatch.goal === "string" ? { goal: rawSourcePatch.goal } : {}),
+            ...(typeof rawSourcePatch.brief === "string" ? { brief: rawSourcePatch.brief } : {}),
+            ...(typeof rawSourcePatch.status === "string" ? { status: rawSourcePatch.status } : {}),
+          }
+        : undefined;
+      const result = await hub.agentWorkstreamSplit(claims.threadId, {
+        ...(typeof body.sourceWorkstreamId === "string"
+          ? { sourceWorkstreamId: body.sourceWorkstreamId }
+          : {}),
+        splits: body.splits as ReadonlyArray<WorkstreamSplitSpec>,
+        ...(sourcePatch ? { sourcePatch } : {}),
+        ...(typeof body.note === "string" ? { note: body.note } : {}),
       });
       return workstreamBrokerResponse(result, 201);
     }
