@@ -95,7 +95,7 @@ describe("message-author", () => {
       },
       { userId: "usr_alice", displayName: "Alice", avatarUrl: null },
     ) as Record<string, unknown>;
-    expect(enqueued.text).toBe("[From Alice]:\nFollow up after this turn");
+    expect(enqueued.text).toBe("Follow up after this turn");
     expect(enqueued.context).toBeUndefined();
   });
 

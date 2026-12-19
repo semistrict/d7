@@ -39,9 +39,35 @@ async function listCandidateMemberIds(
   return ids;
 }
 
+async function resolveAcrossOrgMembers<T>(
+  env: AppEnv,
+  orgId: string,
+  preferredUserId: string | null | undefined,
+  lookup: (userId: string) => Promise<T | null>,
+): Promise<T | null> {
+  if (!orgId) return null;
+  const preferred = preferredUserId?.trim() || "";
+  if (preferred) {
+    const direct = await lookup(preferred).catch(() => null);
+    if (direct !== null) return direct;
+  }
+  const members = await orgStub(env, orgId)
+    .listMembers()
+    .catch(() => []);
+  const others = members
+    .filter((m) => m.status === "active" && Boolean(m.userId) && m.userId !== preferred)
+    .map((m) => m.userId);
+  if (others.length === 0) return null;
+  const results = await Promise.all(others.map((uid) => lookup(uid).catch(() => null)));
+  for (const r of results) {
+    if (r !== null) return r;
+  }
+  return null;
+}
+
 /**
  * Resolves a fresh provider credential for an org by checking `preferredUserId` first,
- * then falling back to other active members of the org (mutually trusted team pool).
+ * then falling back in parallel to other active members of the org (mutually trusted team pool).
  */
 export async function resolveOrgProviderCredential(
   env: AppEnv,
@@ -49,25 +75,10 @@ export async function resolveOrgProviderCredential(
   driver: CloudHarnessDriver,
   preferredUserId?: string | null,
 ): Promise<OrgFreshProviderCredential | null> {
-  if (!orgId) return null;
-  const preferred = preferredUserId?.trim() || "";
-  if (preferred) {
-    const direct = await orgMemberStub(env, orgId, preferred)
-      .getFreshProviderCredential(driver, preferred)
-      .catch(() => null);
-    if (direct?.accessToken) return direct;
-  }
-  const members = await orgStub(env, orgId)
-    .listMembers()
-    .catch(() => []);
-  for (const m of members) {
-    if (m.status !== "active" || !m.userId || m.userId === preferred) continue;
-    const cred = await orgMemberStub(env, orgId, m.userId)
-      .getFreshProviderCredential(driver, m.userId)
-      .catch(() => null);
-    if (cred?.accessToken) return cred;
-  }
-  return null;
+  return resolveAcrossOrgMembers(env, orgId, preferredUserId, async (uid) => {
+    const cred = await orgMemberStub(env, orgId, uid).getFreshProviderCredential(driver, uid);
+    return cred?.accessToken ? cred : null;
+  });
 }
 
 /**
@@ -115,34 +126,15 @@ export async function listOrgProviderStatuses(
 
 /**
  * Resolves a fresh GitHub OAuth token for an org by checking `preferredUserId` first,
- * then falling back to other active members of the org.
+ * then falling back in parallel to other active members of the org.
  */
 export async function resolveOrgGitHubToken(
   env: AppEnv,
   orgId: string,
   preferredUserId?: string | null,
 ): Promise<OrgGitHubToken | null> {
-  if (!orgId) return null;
-  const preferred = preferredUserId?.trim() || "";
-  if (preferred) {
-    const direct = await orgMemberStub(env, orgId, preferred)
-      .getFreshGitHubToken(preferred)
-      .catch(() => null);
-    if (direct?.token) {
-      return { token: direct.token, githubLogin: direct.githubLogin, userId: preferred };
-    }
-  }
-  const members = await orgStub(env, orgId)
-    .listMembers()
-    .catch(() => []);
-  for (const m of members) {
-    if (m.status !== "active" || !m.userId || m.userId === preferred) continue;
-    const tok = await orgMemberStub(env, orgId, m.userId)
-      .getFreshGitHubToken(m.userId)
-      .catch(() => null);
-    if (tok?.token) {
-      return { token: tok.token, githubLogin: tok.githubLogin, userId: m.userId };
-    }
-  }
-  return null;
+  return resolveAcrossOrgMembers(env, orgId, preferredUserId, async (uid) => {
+    const tok = await orgMemberStub(env, orgId, uid).getFreshGitHubToken(uid);
+    return tok?.token ? { token: tok.token, githubLogin: tok.githubLogin, userId: uid } : null;
+  });
 }

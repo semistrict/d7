@@ -65,7 +65,6 @@ function stripContextAuthor(rawContext: unknown): {
 function stampMessageBody(
   target: Record<string, unknown>,
   author: MessageAuthorIdentity,
-  includeContext: boolean,
 ): Record<string, unknown> {
   const next: Record<string, unknown> = { ...target };
   const rawText = typeof next.text === "string" ? next.text : "";
@@ -76,18 +75,13 @@ function stampMessageBody(
     next.text = `[From ${normalizedAuthor.displayName}]:\n${cleanText}`;
   }
 
-  if (includeContext) {
-    const stripped = stripContextAuthor(next.context);
-    next.context = {
-      ...stripped.rest,
-      version: 1,
-      records: stripped.records,
-      author: normalizedAuthor,
-    };
-  } else if (next.context && typeof next.context === "object" && !Array.isArray(next.context)) {
-    const stripped = stripContextAuthor(next.context);
-    next.context = { ...stripped.rest, version: 1, records: stripped.records };
-  }
+  const stripped = stripContextAuthor(next.context);
+  next.context = {
+    ...stripped.rest,
+    version: 1,
+    records: stripped.records,
+    author: normalizedAuthor,
+  };
 
   return next;
 }
@@ -108,11 +102,7 @@ export function stampMessageAuthorOnCommand(
   const cmdType = extractStr(obj, "type");
 
   if (cmdType === "message.dispatch" || cmdType === "queued-run.edit") {
-    return stampMessageBody(obj, author, true);
-  }
-
-  if (cmdType === "next-turn-message.enqueue" || cmdType === "next-turn-message.edit") {
-    return stampMessageBody(obj, author, false);
+    return stampMessageBody(obj, author);
   }
 
   // Also stamp `initialMessage` on `thread.create` or `orchestration.launchThread` payloads.
@@ -124,7 +114,21 @@ export function stampMessageAuthorOnCommand(
   ) {
     return {
       ...obj,
-      initialMessage: stampMessageBody(obj.initialMessage as Record<string, unknown>, author, true),
+      initialMessage: stampMessageBody(obj.initialMessage as Record<string, unknown>, author),
+    };
+  }
+
+  // Strip any spoofed `context.author` on other commands that carry a context object.
+  if (
+    obj.context &&
+    typeof obj.context === "object" &&
+    !Array.isArray(obj.context) &&
+    "author" in (obj.context as Record<string, unknown>)
+  ) {
+    const stripped = stripContextAuthor(obj.context);
+    return {
+      ...obj,
+      context: { ...stripped.rest, records: stripped.records },
     };
   }
 

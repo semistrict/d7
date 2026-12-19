@@ -1176,6 +1176,9 @@ export async function handleDockyardRoutes(
 
   // POST /api/dockyard/threads/prewarm — eagerly fork a per-thread container while user types in new message box
   if (pathname === "/api/dockyard/threads/prewarm" && method === "POST") {
+    if (!hasDockyardPermission(session, "threads:write")) {
+      return json({ error: "Forbidden: read-only org member" }, 403);
+    }
     const body = (await request.json().catch(() => ({}))) as {
       threadId?: string;
       projectId?: string;
@@ -1361,6 +1364,9 @@ export async function handleDockyardRoutes(
     if (method !== "POST") {
       return json({ error: "Method Not Allowed" }, 405);
     }
+    if (!hasDockyardPermission(session, "org:manage")) {
+      return json({ error: "Forbidden: org:manage permission required" }, 403);
+    }
     const originHeader = request.headers.get("Origin");
     const fetchSite = request.headers.get("Sec-Fetch-Site");
     if (
@@ -1370,10 +1376,11 @@ export async function handleDockyardRoutes(
       return json({ error: "Cross-origin recycle request denied." }, 403);
     }
     const threadId = url.searchParams.get("threadId")?.trim();
+    if (!threadId) {
+      return json({ error: "threadId is required." }, 400);
+    }
     const hub = workspaceHubStub(env, hubIdForOrg(session.orgId));
-    const sandboxId = threadId
-      ? await hub.getThreadSandboxId(session.orgId, threadId)
-      : vmIdForUserOrg(session.orgId, session.userId);
+    const sandboxId = await hub.getThreadSandboxId(session.orgId, threadId);
     if (!sandboxId) {
       return json({ error: "Thread sandbox not found." }, 404);
     }
@@ -1405,6 +1412,9 @@ export async function handleDockyardRoutes(
 
   // Cleanly snapshot and release one idle thread VM (`?threadId=...`) or all idle thread VMs.
   if (pathname === "/api/dockyard/diagnostics/sleep" && method === "POST") {
+    if (!hasDockyardPermission(session, "threads:write")) {
+      return json({ error: "Forbidden: read-only org member" }, 403);
+    }
     const hub = workspaceHubStub(env, hubIdForOrg(session.orgId));
     const requestedThreadId = url.searchParams.get("threadId")?.trim();
     const registered = await hub.listRegisteredThreads();

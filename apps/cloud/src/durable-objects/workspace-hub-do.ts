@@ -703,6 +703,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
   private readonly forkSnapshotValid = new Set<string>();
   private readonly repairingThreads = new Set<string>();
   private readonly legacyImportPromises = new Map<string, Promise<void>>();
+  private readonly legacyImportFailedUntil = new Map<string, number>();
   private readonly assetRouteByKey = new Map<
     string,
     { readonly threadId: string; readonly sandboxId: string }
@@ -2244,14 +2245,22 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
   }): Promise<void> {
     await this.invalidateConfigCache();
     const envId = this.readMeta().environment_id;
-    // Sync credentials into all currently open per-thread sandboxes.
-    const activeSandboxIds = new Set<string>(this.upstreams.keys());
+    // Sync credentials into idle per-thread sandboxes only (never interrupt a teammate's active turn).
+    const activeSandboxIds = new Set<string>();
     const recent = this.ctx.storage.sql
       .exec<ThreadRegistryRow>(
         "SELECT * FROM thread_registry WHERE deleted_at IS NULL ORDER BY updated_at DESC LIMIT 8",
       )
       .toArray();
     for (const r of recent) {
+      if (r.shell_json) {
+        try {
+          const parsed = JSON.parse(r.shell_json) as { status?: string };
+          if (parsed.status === "running") continue;
+        } catch {
+          // ignore
+        }
+      }
       activeSandboxIds.add(r.sandbox_id);
     }
     const brokerToken = await mintSandboxBrokerToken(this.env, {
@@ -5381,23 +5390,69 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
     return null;
   }
 
+  private static readonly READ_ONLY_CLIENT_RPCS: ReadonlySet<string> = new Set([
+    ORCHESTRATION_V2_WS_METHODS.subscribeShell,
+    ORCHESTRATION_V2_WS_METHODS.subscribeThread,
+    ORCHESTRATION_V2_WS_METHODS.getArchivedShellSnapshot,
+    ORCHESTRATION_V2_WS_METHODS.getOlderSettledThreads,
+    ORCHESTRATION_V2_WS_METHODS.getThreadFamily,
+    ORCHESTRATION_V2_WS_METHODS.getThreadLinkMetadata,
+    ORCHESTRATION_V2_WS_METHODS.getThreadTitles,
+    ORCHESTRATION_V2_WS_METHODS.getWorktreeThreadIds,
+    ORCHESTRATION_V2_WS_METHODS.searchThreads,
+    WS_METHODS.serverProbe,
+    WS_METHODS.serverGetConfig,
+    WS_METHODS.serverGetSettings,
+    WS_METHODS.serverGetDatabaseStorage,
+    WS_METHODS.serverGetNpmRelease,
+    WS_METHODS.serverGetProviderRuntimeModeLimits,
+    WS_METHODS.serverGetStorageCleanupReport,
+    WS_METHODS.serverGetUsageSummary,
+    WS_METHODS.serverListTextGeneratorModels,
+    WS_METHODS.serverDiscoverSourceControl,
+    WS_METHODS.serverReportClientActivity,
+    WS_METHODS.subscribeAuthAccess,
+    WS_METHODS.subscribeDiscoveredLocalServers,
+    WS_METHODS.subscribePreviewEvents,
+    WS_METHODS.subscribeResourceTelemetry,
+    WS_METHODS.subscribeServerConfig,
+    WS_METHODS.subscribeServerLifecycle,
+    WS_METHODS.subscribeTerminalMetadata,
+    WS_METHODS.subscribeVcsBranch,
+    WS_METHODS.subscribeVcsStatus,
+    WS_METHODS.scheduledTasksSubscribe,
+    WS_METHODS.scheduledTasksListWebhookDeliveries,
+    WS_METHODS.projectsListEntries,
+    WS_METHODS.projectsReadFile,
+    WS_METHODS.projectsSearchEntries,
+    WS_METHODS.assetsCreateUrl,
+    WS_METHODS.vcsListRefs,
+    WS_METHODS.vcsRefreshBranch,
+    WS_METHODS.vcsRefreshStatus,
+    WS_METHODS.issuesList,
+    WS_METHODS.issuesLinkedThreads,
+    WS_METHODS.issueTrackersList,
+    WS_METHODS.pullRequestsList,
+    WS_METHODS.pullRequestsLinkedThreads,
+    WS_METHODS.pullRequestsListStats,
+    WS_METHODS.peerLinksList,
+    WS_METHODS.peerLinksNames,
+    WS_METHODS.previewList,
+    WS_METHODS.sourceControlAppAccess,
+    WS_METHODS.sourceControlStarred,
+    WS_METHODS.workflowsCounts,
+    WS_METHODS.workspaceLayoutCommands,
+    WS_METHODS.workspaceListFolders,
+    WS_METHODS.workspaceScanFolders,
+  ]);
+
   private async handleClientRpcRequest(
     client: ClientConnection,
     frame: RpcRequestFrame,
   ): Promise<void> {
     const { id, tag, payload } = frame;
 
-    if (
-      !client.canWrite &&
-      (tag === ORCHESTRATION_V2_WS_METHODS.dispatchCommand ||
-        tag === ORCHESTRATION_V2_WS_METHODS.launchThread ||
-        tag === WS_METHODS.projectsMutate ||
-        tag === WS_METHODS.projectsCreateNew ||
-        tag === WS_METHODS.scheduledTasksUpsert ||
-        tag === WS_METHODS.scheduledTasksSetEnabled ||
-        tag === WS_METHODS.scheduledTasksDelete ||
-        tag === WS_METHODS.scheduledTasksRunNow)
-    ) {
+    if (!client.canWrite && !WorkspaceHubDO.READ_ONLY_CLIENT_RPCS.has(tag)) {
       sendRpcFailure(client, id, "Forbidden: read-only org member");
       return;
     }
@@ -7357,6 +7412,8 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
       )
       .toArray()[0];
     if (already) return;
+    const retryAfter = this.legacyImportFailedUntil.get(userId);
+    if (retryAfter !== undefined && Date.now() < retryAfter) return;
 
     const inflight = this.legacyImportPromises.get(userId);
     if (inflight) {
@@ -7367,8 +7424,12 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
     const work = (async () => {
       try {
         const legacySnap = await workspaceHubStub(this.env, hubIdForUserOrg(orgId, userId))
-          .exportHubSnapshot()
+          .exportHubSnapshot({ retire: true })
           .catch(() => null);
+        if (!legacySnap) {
+          this.legacyImportFailedUntil.set(userId, Date.now() + 5 * 60_000);
+          return;
+        }
         if (legacySnap) {
           const hasAnyData =
             legacySnap.threads.length > 0 ||
@@ -7567,7 +7628,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
     return Response.json({ error: "Not handled by WorkspaceHubDO" }, { status: 404 });
   }
 
-  async exportHubSnapshot(): Promise<{
+  async exportHubSnapshot(opts?: { readonly retire?: boolean }): Promise<{
     readonly meta: {
       readonly environmentId: string | null;
       readonly shellSeq: number;
@@ -7691,6 +7752,11 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
       )
       .toArray();
 
+    if (opts?.retire && scheduledTasks.length > 0) {
+      this.ctx.storage.sql.exec("UPDATE scheduled_tasks SET enabled = 0");
+      await this.ctx.storage.deleteAlarm().catch(() => {});
+    }
+
     return {
       meta: {
         environmentId: existingMeta.environment_id,
@@ -7784,30 +7850,43 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
           t.thread_id,
         )
         .toArray()[0];
-      if (!exists) threadsImported += 1;
-      this.ctx.storage.sql.exec(
-        `INSERT OR IGNORE INTO thread_registry (
-           thread_id, project_id, sandbox_id, shell_json, parent_thread_id, root_thread_id,
-           prewarmed_only, archived_at, search_text, usage_json, usage_tz, pending_org_ops_json,
-           created_by_user_id, deleted_at, created_at, updated_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        t.thread_id,
-        t.project_id,
-        t.sandbox_id,
-        t.shell_json,
-        t.parent_thread_id,
-        t.root_thread_id,
-        t.prewarmed_only,
-        t.archived_at,
-        t.search_text,
-        t.usage_json,
-        t.usage_tz,
-        t.pending_org_ops_json,
-        t.created_by_user_id ?? defaultUserId,
-        t.deleted_at,
-        t.created_at,
-        t.updated_at,
-      );
+      if (!exists) {
+        threadsImported += 1;
+        this.ctx.storage.sql.exec(
+          `INSERT OR IGNORE INTO thread_registry (
+             thread_id, project_id, sandbox_id, shell_json, parent_thread_id, root_thread_id,
+             prewarmed_only, archived_at, search_text, usage_json, usage_tz, pending_org_ops_json,
+             created_by_user_id, deleted_at, created_at, updated_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          t.thread_id,
+          t.project_id,
+          t.sandbox_id,
+          t.shell_json,
+          t.parent_thread_id,
+          t.root_thread_id,
+          t.prewarmed_only,
+          t.archived_at,
+          t.search_text,
+          t.usage_json,
+          t.usage_tz,
+          t.pending_org_ops_json,
+          t.created_by_user_id ?? defaultUserId,
+          t.deleted_at,
+          t.created_at,
+          t.updated_at,
+        );
+      } else if (t.sandbox_id) {
+        // Preserve the legacy sandbox_id if an early shell-sync created a synthetic row before import ran.
+        this.ctx.storage.sql.exec(
+          `UPDATE thread_registry
+           SET sandbox_id = ?,
+               created_by_user_id = COALESCE(created_by_user_id, ?)
+           WHERE thread_id = ?`,
+          t.sandbox_id,
+          t.created_by_user_id ?? defaultUserId,
+          t.thread_id,
+        );
+      }
     }
 
     for (const d of input.distributedTasks) {

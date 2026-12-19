@@ -25,6 +25,7 @@ import {
   workspaceHubStub,
   type AppEnv,
 } from "../env.ts";
+import { hasDockyardPermission } from "../lib/bouncer-config.ts";
 import {
   decryptJson,
   encryptJson,
@@ -1363,6 +1364,13 @@ async function handleT3HttpRoutesInner(
   }
 
   // 2. Thread-scoped & asset/preview-stream HTTP/WS routes -> dedicated per-thread SandboxVmDO
+  if (
+    request.method !== "GET" &&
+    request.method !== "HEAD" &&
+    !hasDockyardPermission(activeSession, "threads:write")
+  ) {
+    return json({ error: "Forbidden: read-only org member" }, 403);
+  }
   const hint = extractRoutingHintFromHttpPath(pathname, url);
   const resolved = await hub.resolveHttpSandboxTarget({
     orgId: activeSession.orgId,
