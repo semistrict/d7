@@ -490,7 +490,7 @@ describe("WorkstreamStore", () => {
           {
             title: "Backend Extraction",
             goal: "Ship API service",
-            itemIds: [backendTask.id, sharedCheck.id],
+            itemIds: [backendTask.id],
             threadIds: ["thr_api", "thr_locked", "thr_missing"],
             initialTasks: [
               "Publish OpenAPI spec",
@@ -535,8 +535,8 @@ describe("WorkstreamStore", () => {
     expect(uiEntry.workstream.projectId).toBe("prj_ui");
     expect(uiEntry.workstream.defaultBranch).toBeNull();
 
-    // Split 1 moved backendTask & sharedCheck (preserving IDs & all metadata)
-    expect(backendEntry.movedItemIds).toEqual([backendTask.id, sharedCheck.id]);
+    // Split 1 moved backendTask (preserving ID & all metadata)
+    expect(backendEntry.movedItemIds).toEqual([backendTask.id]);
     expect(backendEntry.movedThreadIds).toEqual(["thr_api"]);
     const backendDetail = store.getWorkstreamDetail(backendEntry.workstream.id)!;
     const movedBackendTask = backendDetail.items.find((i) => i.id === backendTask.id)!;
@@ -570,10 +570,10 @@ describe("WorkstreamStore", () => {
     );
     expect(uiDetail.items.some((i) => i.title === "CI green" && i.status === "passing")).toBe(true);
 
-    // Source retained uiTask (keepInSource: true), lost backendTask & sharedCheck, and got audit note
+    // Source retained uiTask & sharedCheck (keepInSource: true), lost backendTask, and got audit note
     const sourceDetail = store.getWorkstreamDetail(source.id)!;
     expect(sourceDetail.items.some((i) => i.id === backendTask.id)).toBe(false);
-    expect(sourceDetail.items.some((i) => i.id === sharedCheck.id)).toBe(false);
+    expect(sourceDetail.items.some((i) => i.id === sharedCheck.id)).toBe(true);
     expect(sourceDetail.items.some((i) => i.id === uiTask.id)).toBe(true);
     expect(
       sourceDetail.items.some(
@@ -669,6 +669,37 @@ describe("WorkstreamStore", () => {
       }),
     ).toThrow(/Invalid workstream status/i);
 
+    // Nonexistent itemId fails with not found (even when referenced by multiple splits)
+    expect(() =>
+      store.splitWorkstream({
+        sourceWorkstreamId: source.id,
+        splits: [
+          { title: "Split A", itemIds: ["wsi_does_not_exist"] },
+          { title: "Split B", itemIds: ["wsi_does_not_exist"] },
+        ],
+      }),
+    ).toThrow(/not found in source workstream/i);
+
+    // Conflicting move (keepInSource: false) + keep (keepInSource: true) in either order
+    expect(() =>
+      store.splitWorkstream({
+        sourceWorkstreamId: source.id,
+        splits: [
+          { title: "Split A", itemIds: [sourceItemsBefore[0]!.id] },
+          { title: "Split B", itemIds: [sourceItemsBefore[0]!.id], keepInSource: true },
+        ],
+      }),
+    ).toThrow(/cannot be both moved and kept in source/i);
+    expect(() =>
+      store.splitWorkstream({
+        sourceWorkstreamId: source.id,
+        splits: [
+          { title: "Split A", itemIds: [sourceItemsBefore[0]!.id], keepInSource: true },
+          { title: "Split B", itemIds: [sourceItemsBefore[0]!.id] },
+        ],
+      }),
+    ).toThrow(/cannot be both moved and kept in source/i);
+
     // Exceeds item cap
     expect(() =>
       store.splitWorkstream({
@@ -689,6 +720,19 @@ describe("WorkstreamStore", () => {
       sourceItemsBefore.map((i) => i.id),
     );
     expect(store.getWorkstreamIdForThread("thr_1")).toBe(source.id);
+
+    // Copying the same item into two keepInSource splits succeeds and preserves it in source
+    const copiedResult = store.splitWorkstream({
+      sourceWorkstreamId: source.id,
+      splits: [
+        { title: "Copy A", itemIds: [sourceItemsBefore[0]!.id], keepInSource: true },
+        { title: "Copy B", itemIds: [sourceItemsBefore[0]!.id], keepInSource: true },
+      ],
+    });
+    expect(copiedResult.created).toHaveLength(2);
+    expect(
+      store.listItemsForWorkstream(source.id).some((i) => i.id === sourceItemsBefore[0]!.id),
+    ).toBe(true);
   });
 });
 
@@ -943,6 +987,20 @@ describe("createWorkstreamToolsExtension", () => {
       splits: [{ title: "Child 1", itemIds: ["wsi_1"], threadIds: ["thr_parent"] }],
       sourcePatch: { status: "archived" },
       note: "Breaking up work",
+    });
+
+    const splitAliasRes = await byName.get("workstream_split")!.execute(
+      {
+        workstreamId: "ws_alias",
+        splits: [{ title: "Child Alias" }],
+      } as never,
+      ctx,
+      signal,
+    );
+    expect(splitAliasRes.isError).toBeFalsy();
+    expect(host.splitWorkstream).toHaveBeenLastCalledWith({
+      sourceWorkstreamId: "ws_alias",
+      splits: [{ title: "Child Alias" }],
     });
 
     // Error propagation check

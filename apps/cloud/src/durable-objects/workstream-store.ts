@@ -428,7 +428,24 @@ export interface SplitWorkstreamStoreResult {
   readonly skippedThreadIds: ReadonlyArray<string>;
 }
 
-function summarizeWorkstream(
+function resolveDefaultAuthor(
+  author: WorkstreamAuthor | null | undefined,
+  createdByUserId: string | null,
+  createdByName: string | null,
+): WorkstreamAuthor | null {
+  return (
+    author ??
+    (createdByName
+      ? {
+          kind: "human",
+          userId: createdByUserId,
+          displayName: createdByName,
+        }
+      : null)
+  );
+}
+
+export function summarizeWorkstream(
   record: WorkstreamRecord,
   items: ReadonlyArray<WorkstreamItemRecord>,
   tracks: ReadonlyArray<WorkstreamTrackSummary>,
@@ -619,15 +636,8 @@ export class WorkstreamStore {
       );
     }
 
-    const id = `ws_${crypto.randomUUID().replaceAll("-", "").slice(0, 16)}`;
     const nowIso = new Date().toISOString();
-
-    this.sql.exec(
-      `INSERT INTO workstreams (
-         id, title, goal, template, status, project_id, default_branch, brief,
-         created_by_user_id, created_by_name, created_at, updated_at
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      id,
+    const workstream = this.insertWorkstreamRow({
       title,
       goal,
       template,
@@ -638,19 +648,11 @@ export class WorkstreamStore {
       createdByUserId,
       createdByName,
       nowIso,
-      nowIso,
-    );
+    });
+    const id = workstream.id;
 
     const createdItems: Array<WorkstreamItemRecord> = [];
-    const defaultAuthor: WorkstreamAuthor | null =
-      input.author ??
-      (createdByName
-        ? {
-            kind: "human",
-            userId: createdByUserId,
-            displayName: createdByName,
-          }
-        : null);
+    const defaultAuthor = resolveDefaultAuthor(input.author, createdByUserId, createdByName);
 
     for (const task of preparedTasks) {
       createdItems.push(
@@ -678,24 +680,57 @@ export class WorkstreamStore {
       );
     }
 
-    const workstream: WorkstreamRecord = {
-      id,
-      title,
-      goal,
-      template,
-      status,
-      projectId,
-      defaultBranch,
-      brief,
-      createdByUserId,
-      createdByName,
-      createdAt: nowIso,
-      updatedAt: nowIso,
-    };
     return {
       workstream,
       items: createdItems,
       tracks: [],
+    };
+  }
+
+  private insertWorkstreamRow(row: {
+    readonly title: string;
+    readonly goal: string;
+    readonly template: WorkstreamTemplate;
+    readonly status: WorkstreamStatus;
+    readonly projectId: string | null;
+    readonly defaultBranch: string | null;
+    readonly brief: string;
+    readonly createdByUserId: string | null;
+    readonly createdByName: string | null;
+    readonly nowIso: string;
+  }): WorkstreamRecord {
+    const id = `ws_${crypto.randomUUID().replaceAll("-", "").slice(0, 16)}`;
+    this.sql.exec(
+      `INSERT INTO workstreams (
+         id, title, goal, template, status, project_id, default_branch, brief,
+         created_by_user_id, created_by_name, created_at, updated_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      id,
+      row.title,
+      row.goal,
+      row.template,
+      row.status,
+      row.projectId,
+      row.defaultBranch,
+      row.brief,
+      row.createdByUserId,
+      row.createdByName,
+      row.nowIso,
+      row.nowIso,
+    );
+    return {
+      id,
+      title: row.title,
+      goal: row.goal,
+      template: row.template,
+      status: row.status,
+      projectId: row.projectId,
+      defaultBranch: row.defaultBranch,
+      brief: row.brief,
+      createdByUserId: row.createdByUserId,
+      createdByName: row.createdByName,
+      createdAt: row.nowIso,
+      updatedAt: row.nowIso,
     };
   }
 
@@ -791,6 +826,7 @@ export class WorkstreamStore {
       readonly memberNames?: ReadonlyMap<string, string> | undefined;
       readonly viewer?: WorkstreamViewerContext | undefined;
       readonly authorizeThreadMove?: ((threadId: string) => boolean) | undefined;
+      readonly onThreadLinked?: ((threadId: string) => void) | undefined;
     },
   ): SplitWorkstreamStoreResult {
     const source = this.getWorkstream(input.sourceWorkstreamId);
@@ -829,6 +865,7 @@ export class WorkstreamStore {
     const sourceItems = this.listItemsForWorkstream(source.id);
     const sourceItemsById = new Map(sourceItems.map((item) => [item.id, item]));
     const claimedMovedItemIds = new Set<string>();
+    const claimedKeptItemIds = new Set<string>();
 
     const preparedSplits = input.splits.map((spec, idx) => {
       if (!spec || typeof spec !== "object") {
@@ -876,6 +913,13 @@ export class WorkstreamStore {
           const itemId = rawId.trim();
           if (!itemId || seenItemIds.has(itemId)) continue;
           seenItemIds.add(itemId);
+          const found = sourceItemsById.get(itemId);
+          if (!found) {
+            throw createWorkstreamStoreError(
+              `Item "${itemId}" not found in source workstream "${source.id}".`,
+              404,
+            );
+          }
           if (!keepInSource) {
             if (claimedMovedItemIds.has(itemId)) {
               throw createWorkstreamStoreError(
@@ -883,12 +927,23 @@ export class WorkstreamStore {
                 400,
               );
             }
+            if (claimedKeptItemIds.has(itemId)) {
+              throw createWorkstreamStoreError(
+                `Item "${itemId}" cannot be both moved and kept in source across split workstreams.`,
+                400,
+              );
+            }
             claimedMovedItemIds.add(itemId);
+          } else {
+            if (claimedMovedItemIds.has(itemId)) {
+              throw createWorkstreamStoreError(
+                `Item "${itemId}" cannot be both moved and kept in source across split workstreams.`,
+                400,
+              );
+            }
+            claimedKeptItemIds.add(itemId);
           }
-          const found = sourceItemsById.get(itemId);
-          if (found) {
-            matchedItems.push(found);
-          }
+          matchedItems.push(found);
         }
       }
 
@@ -928,19 +983,10 @@ export class WorkstreamStore {
       };
     });
 
-    // All validation passed — execute mutations atomically in SQLite.
     const nowIso = new Date().toISOString();
     const createdByUserId = normalizeOptionalId(input.createdByUserId);
     const createdByName = normalizeOptionalId(input.createdByName, 128);
-    const defaultAuthor: WorkstreamAuthor | null =
-      input.author ??
-      (createdByName
-        ? {
-            kind: "human",
-            userId: createdByUserId,
-            displayName: createdByName,
-          }
-        : null);
+    const defaultAuthor = resolveDefaultAuthor(input.author, createdByUserId, createdByName);
     const trimmedNote = typeof input.note === "string" ? input.note.trim() : "";
 
     const removedSourceItemIds: Array<string> = [];
@@ -961,25 +1007,18 @@ export class WorkstreamStore {
     }> = [];
 
     for (const split of preparedSplits) {
-      const newWsId = `ws_${crypto.randomUUID().replaceAll("-", "").slice(0, 16)}`;
-      this.sql.exec(
-        `INSERT INTO workstreams (
-           id, title, goal, template, status, project_id, default_branch, brief,
-           created_by_user_id, created_by_name, created_at, updated_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        newWsId,
-        split.title,
-        split.goal,
-        split.template,
-        "active",
-        split.projectId,
-        split.defaultBranch,
-        split.brief,
+      const { id: newWsId } = this.insertWorkstreamRow({
+        title: split.title,
+        goal: split.goal,
+        template: split.template,
+        status: "active",
+        projectId: split.projectId,
+        defaultBranch: split.defaultBranch,
+        brief: split.brief,
         createdByUserId,
         createdByName,
         nowIso,
-        nowIso,
-      );
+      });
 
       const posByKind: Record<WorkstreamItemKind, number> = { task: 0, check: 0, note: 0 };
       const createdItems: Array<WorkstreamItemRecord> = [];
@@ -1084,6 +1123,7 @@ export class WorkstreamStore {
           skippedThreadIds.push(tid);
           continue;
         }
+        options?.onThreadLinked?.(tid);
         alreadyMovedThreadIds.add(tid);
         movedThreadIds.push(tid);
         movedThreads.push({

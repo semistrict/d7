@@ -145,6 +145,7 @@ import {
   createWorkstreamStoreError,
   isWorkstreamStoreError,
   parseTrackSummaryFromShell,
+  summarizeWorkstream,
   type WorkstreamViewerContext,
 } from "./workstream-store.ts";
 
@@ -2657,7 +2658,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
     await this.invalidateConfigCache();
     const envId = this.readMeta().environment_id;
     // Sync credentials into idle per-thread sandboxes only (never interrupt a teammate's active turn).
-    const activeSandboxIds = new Set<string>();
+    const threadIdBySandbox = new Map<string, string>();
     const recent = this.ctx.storage.sql
       .exec<ThreadRegistryRow>(
         "SELECT * FROM thread_registry WHERE deleted_at IS NULL ORDER BY updated_at DESC LIMIT 8",
@@ -2672,26 +2673,29 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
           // ignore
         }
       }
-      activeSandboxIds.add(r.sandbox_id);
+      if (!threadIdBySandbox.has(r.sandbox_id)) {
+        threadIdBySandbox.set(r.sandbox_id, r.thread_id);
+      }
     }
-    const brokerToken = await mintSandboxBrokerToken(this.env, {
-      orgId: input.orgId,
-      userId: input.userId,
-      threadId: "cred-sync",
-      repoFullName: null,
-    });
     await Promise.all(
-      [...activeSandboxIds].map((sandboxId) =>
-        threadComputeStub(this.env, sandboxId)
+      [...threadIdBySandbox.entries()].map(async ([sandboxId, sandboxThreadId]) => {
+        const brokerToken = await mintSandboxBrokerToken(this.env, {
+          orgId: input.orgId,
+          userId: input.userId,
+          threadId: sandboxThreadId,
+          repoFullName: null,
+        });
+        await threadComputeStub(this.env, sandboxId)
           .syncCredentialsAndRestart({
             orgId: input.orgId,
             userId: input.userId,
             environmentId: envId,
+            threadId: sandboxThreadId,
             brokerOrigin: input.brokerOrigin,
             brokerToken,
           })
-          .catch(() => {}),
-      ),
+          .catch(() => {});
+      }),
     );
     // Re-probe fresh ServerConfig (e.g. updated Antigravity / Claude / Codex provider statuses) and push to browsers.
     const refreshed = await this.fetchAndCacheServerConfig(input, true).catch(() => null);
@@ -9611,6 +9615,118 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
     return `Track ${row.thread_id.slice(0, 8)}`;
   }
 
+  private finishPrivateThreadPromotion(
+    threadId: string,
+    row: ThreadRegistryRow,
+    memberNames: ReadonlyMap<string, string>,
+  ): void {
+    this.revealThreadToOrg(row);
+    this.broadcastThreadAccessForThread(threadId, memberNames, {
+      previousAccessMode: "private",
+    });
+    this.livePresence.broadcastPeers();
+  }
+
+  private authorizeAgentThreadLink(input: {
+    readonly callerThreadId: string;
+    readonly callerRow: ThreadRegistryRow;
+    readonly targetThreadId: string;
+    readonly actingUserId: string;
+    readonly canWrite: boolean;
+    readonly mode: "attach" | "detach" | "task_link";
+  }):
+    | {
+        readonly ok: true;
+        readonly row: ThreadRegistryRow;
+        readonly prevMode: ThreadAccessMode;
+        readonly shouldPromotePrivateToOrg: boolean;
+      }
+    | {
+        readonly ok: false;
+        readonly error: string;
+        readonly code: "not_found" | "forbidden";
+      } {
+    const targetRow =
+      input.targetThreadId === input.callerThreadId
+        ? input.callerRow
+        : this.getThreadRow(input.targetThreadId);
+    if (
+      !targetRow ||
+      targetRow.deleted_at !== null ||
+      targetRow.prewarmed_only !== 0 ||
+      isMiniOrbThreadId(input.targetThreadId)
+    ) {
+      return {
+        ok: false,
+        error: `Thread "${input.targetThreadId}" not found.`,
+        code: "not_found",
+      };
+    }
+
+    const prevMode = normalizeAccessMode(targetRow.access_mode);
+    const isCrossThread = input.targetThreadId !== input.callerThreadId;
+    const role = this.resolveThreadRoleForUser(
+      input.targetThreadId,
+      input.actingUserId,
+      input.canWrite,
+      targetRow,
+    );
+
+    if (input.mode === "task_link") {
+      if (isCrossThread && (prevMode === "private" || role === "none")) {
+        return {
+          ok: false,
+          error: `Thread "${input.targetThreadId}" not found.`,
+          code: "not_found",
+        };
+      }
+      return {
+        ok: true,
+        row: targetRow,
+        prevMode,
+        shouldPromotePrivateToOrg: false,
+      };
+    }
+
+    if (role === "none") {
+      return {
+        ok: false,
+        error: `Thread "${input.targetThreadId}" not found.`,
+        code: "not_found",
+      };
+    }
+    if (prevMode === "private") {
+      if (isCrossThread) {
+        return {
+          ok: false,
+          error: "Forbidden: private threads cannot be attached or detached from another thread.",
+          code: "forbidden",
+        };
+      }
+      if (role !== "owner") {
+        return {
+          ok: false,
+          error: "Forbidden: only the thread owner can attach or detach a private thread.",
+          code: "forbidden",
+        };
+      }
+    } else if (role !== "owner" && role !== "collaborate") {
+      return {
+        ok: false,
+        error:
+          "Forbidden: only the thread owner or a collaborator can attach or detach this thread.",
+        code: "forbidden",
+      };
+    }
+
+    return {
+      ok: true,
+      row: targetRow,
+      prevMode,
+      shouldPromotePrivateToOrg: input.mode === "attach" && prevMode === "private",
+    };
+  }
+
   private async withAgentWorkstreamActor<T>(
     threadId: string,
     fn: (ctx: {
@@ -9618,9 +9734,9 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
       readonly workstreamId: string | null;
       readonly meta: HubMetaRow;
       readonly memberNames: Map<string, string>;
-      readonly actingUserId: string | null;
+      readonly actingUserId: string;
       readonly canWrite: boolean;
-      readonly viewer: WorkstreamViewerContext | undefined;
+      readonly viewer: WorkstreamViewerContext;
     }) =>
       | Promise<
           | T
@@ -9638,6 +9754,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
       readonly readOnly?: boolean | undefined;
       readonly workstreamId?: string | null | undefined;
       readonly requireWorkstream?: boolean | undefined;
+      readonly actingUserId?: string | null | undefined;
     },
   ): Promise<
     | T
@@ -9649,8 +9766,12 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
     }
     const meta = this.readMeta();
     const orgId = meta.owner_org_id;
-    const actingUserId = (row.created_by_user_id ?? meta.owner_user_id ?? "").trim() || null;
+    const requestedActingUserId =
+      typeof options?.actingUserId === "string" ? options.actingUserId.trim() : "";
+    const actingUserId =
+      requestedActingUserId || (row.created_by_user_id ?? meta.owner_user_id ?? "").trim() || null;
 
+    let isActiveMember = false;
     let canWrite = false;
     let actingDisplayName: string | null = null;
     if (orgId && actingUserId) {
@@ -9658,24 +9779,29 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
         .getMember(actingUserId)
         .catch(() => null);
       if (member && member.status === "active") {
+        isActiveMember = true;
         canWrite = hasDockyardPermission(member, "threads:write");
         actingDisplayName = member.displayName ?? null;
       }
     }
 
-    if (!options?.readOnly) {
-      if (!orgId || !actingUserId) {
-        return {
-          error: "Workstream track is missing organization or acting user context.",
-          code: "forbidden",
-        };
-      }
-      if (!canWrite) {
-        return {
-          error: "Acting user no longer has active threads:write permission in this organization.",
-          code: "forbidden",
-        };
-      }
+    if (!orgId || !actingUserId) {
+      return {
+        error: "Workstream track is missing organization or acting user context.",
+        code: "forbidden",
+      };
+    }
+    if (!isActiveMember) {
+      return {
+        error: "Acting user is no longer an active member of this organization.",
+        code: "forbidden",
+      };
+    }
+    if (!options?.readOnly && !canWrite) {
+      return {
+        error: "Acting user no longer has active threads:write permission in this organization.",
+        code: "forbidden",
+      };
     }
 
     const explicitWorkstreamId =
@@ -9690,12 +9816,10 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
     }
 
     const memberNames = await this.refreshMemberNameCache(orgId);
-    if (actingUserId && actingDisplayName) {
+    if (actingDisplayName) {
       memberNames.set(actingUserId, actingDisplayName);
     }
-    const viewer: WorkstreamViewerContext | undefined = actingUserId
-      ? { userId: actingUserId, canWrite }
-      : undefined;
+    const viewer: WorkstreamViewerContext = { userId: actingUserId, canWrite };
 
     try {
       return await fn({
@@ -9730,6 +9854,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
     kind: "task" | "check" | "note",
     input: {
       readonly workstreamId?: string | null;
+      readonly actingUserId?: string | null;
       readonly id?: string | null;
       readonly title?: string | null;
       readonly body?: string | null;
@@ -9744,20 +9869,49 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
   > {
     return this.withAgentWorkstreamActor(
       threadId,
-      ({ row, workstreamId, memberNames, viewer }) => {
+      ({ row, workstreamId, memberNames, actingUserId, canWrite, viewer }) => {
         const wsId = workstreamId!;
         if (!this.workstreams.getWorkstream(wsId)) {
           return { error: `Workstream "${wsId}" not found.`, code: "not_found" };
         }
         const label = kind === "task" ? "Task" : kind === "check" ? "Validation check" : "Note";
-        const resolvedThreadIdPatch =
-          kind === "task"
-            ? input.threadId !== undefined
-              ? { threadId: input.threadId }
-              : input.linkCurrentThread
-                ? { threadId }
-                : {}
-            : { threadId };
+
+        let taskThreadIdPatch: { readonly threadId?: string | null } = {};
+        if (kind === "task") {
+          if (input.threadId !== undefined) {
+            const trimmedTaskThreadId =
+              typeof input.threadId === "string" ? input.threadId.trim() : "";
+            if (trimmedTaskThreadId) {
+              const linkAuth = this.authorizeAgentThreadLink({
+                callerThreadId: threadId,
+                callerRow: row,
+                targetThreadId: trimmedTaskThreadId,
+                actingUserId,
+                canWrite,
+                mode: "task_link",
+              });
+              if (!linkAuth.ok) {
+                return { error: linkAuth.error, code: linkAuth.code };
+              }
+              taskThreadIdPatch = { threadId: trimmedTaskThreadId };
+            } else {
+              taskThreadIdPatch = { threadId: null };
+            }
+          } else if (input.linkCurrentThread) {
+            const linkAuth = this.authorizeAgentThreadLink({
+              callerThreadId: threadId,
+              callerRow: row,
+              targetThreadId: threadId,
+              actingUserId,
+              canWrite,
+              mode: "task_link",
+            });
+            if (!linkAuth.ok) {
+              return { error: linkAuth.error, code: linkAuth.code };
+            }
+            taskThreadIdPatch = { threadId };
+          }
+        }
 
         let item: WorkstreamItemRecord;
         if (input.id?.trim()) {
@@ -9775,7 +9929,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
               ? { status: input.status }
               : {}),
             ...(input.evidence !== undefined ? { evidence: input.evidence } : {}),
-            ...resolvedThreadIdPatch,
+            ...taskThreadIdPatch,
           });
           if (!updated) {
             return {
@@ -9798,12 +9952,10 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
           }
           const initialThreadId =
             kind === "task"
-              ? input.threadId !== undefined
-                ? input.threadId
-                : input.linkCurrentThread
-                  ? threadId
-                  : null
-              : threadId;
+              ? (taskThreadIdPatch.threadId ?? null)
+              : row.prewarmed_only === 0 && !isMiniOrbThreadId(threadId)
+                ? threadId
+                : null;
           item = this.workstreams.createItem(wsId, {
             kind,
             title: input.title,
@@ -9821,13 +9973,16 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
         }
         return this.emitItemUpserted(wsId, item, memberNames, viewer);
       },
-      { workstreamId: input.workstreamId },
+      { workstreamId: input.workstreamId, actingUserId: input.actingUserId },
     );
   }
 
   async agentWorkstreamList(
     threadId: string,
-    input?: { readonly status?: WorkstreamStatus | string | null },
+    input?: {
+      readonly status?: WorkstreamStatus | string | null;
+      readonly actingUserId?: string | null;
+    },
   ): Promise<
     | {
         readonly currentWorkstreamId: string | null;
@@ -9854,13 +10009,16 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
           workstreams: filtered,
         };
       },
-      { readOnly: true, requireWorkstream: false },
+      { readOnly: true, requireWorkstream: false, actingUserId: input?.actingUserId },
     );
   }
 
   async agentWorkstreamGet(
     threadId: string,
-    input?: { readonly workstreamId?: string | null },
+    input?: {
+      readonly workstreamId?: string | null;
+      readonly actingUserId?: string | null;
+    },
   ): Promise<
     | WorkstreamDetail
     | { readonly error: string; readonly code: "not_found" | "forbidden" | "conflict" | "invalid" }
@@ -9872,7 +10030,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
         const detail = this.workstreams.getWorkstreamDetail(wsId, memberNames, viewer);
         return detail ?? { error: `Workstream "${wsId}" not found.`, code: "not_found" };
       },
-      { readOnly: true, workstreamId: input?.workstreamId },
+      { readOnly: true, workstreamId: input?.workstreamId, actingUserId: input?.actingUserId },
     );
   }
 
@@ -9888,6 +10046,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
       readonly initialTasks?: ReadonlyArray<string | WorkstreamInitialItemInput>;
       readonly initialChecks?: ReadonlyArray<string | WorkstreamInitialItemInput>;
       readonly attachCurrentThread?: boolean;
+      readonly actingUserId?: string | null;
     },
   ): Promise<
     | {
@@ -9899,8 +10058,29 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
   > {
     return this.withAgentWorkstreamActor(
       threadId,
-      ({ row, memberNames, actingUserId, viewer }) => {
+      ({ row, memberNames, actingUserId, canWrite, viewer }) => {
         const attachCurrentThread = input.attachCurrentThread !== false;
+        let linkAuth: {
+          readonly ok: true;
+          readonly row: ThreadRegistryRow;
+          readonly prevMode: ThreadAccessMode;
+          readonly shouldPromotePrivateToOrg: boolean;
+        } | null = null;
+        if (attachCurrentThread) {
+          const auth = this.authorizeAgentThreadLink({
+            callerThreadId: threadId,
+            callerRow: row,
+            targetThreadId: threadId,
+            actingUserId,
+            canWrite,
+            mode: "attach",
+          });
+          if (!auth.ok) {
+            return { error: auth.error, code: auth.code };
+          }
+          linkAuth = auth;
+        }
+
         let shell: Record<string, unknown> | null = null;
         if (row.shell_json) {
           try {
@@ -9932,39 +10112,53 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
               ? inheritedBranch
               : null;
 
-        const created = this.workstreams.createWorkstream({
-          title: input.title,
-          ...(input.goal !== undefined ? { goal: input.goal } : {}),
-          ...(input.brief !== undefined ? { brief: input.brief } : {}),
-          ...(input.template !== undefined ? { template: input.template } : {}),
-          projectId,
-          defaultBranch,
-          ...(input.initialTasks !== undefined ? { initialTasks: input.initialTasks } : {}),
-          ...(input.initialChecks !== undefined ? { initialChecks: input.initialChecks } : {}),
-          createdByUserId: actingUserId,
-          createdByName: actingUserId ? (memberNames.get(actingUserId) ?? null) : null,
-          author: {
-            kind: "agent",
-            threadId,
-            userId: actingUserId,
-            displayName: this.resolveAgentTrackDisplayName(row),
-          },
+        const { created, previousWorkstreamId } = this.ctx.storage.transactionSync(() => {
+          const createdWs = this.workstreams.createWorkstream({
+            title: input.title,
+            ...(input.goal !== undefined ? { goal: input.goal } : {}),
+            ...(input.brief !== undefined ? { brief: input.brief } : {}),
+            ...(input.template !== undefined ? { template: input.template } : {}),
+            projectId,
+            defaultBranch,
+            ...(input.initialTasks !== undefined ? { initialTasks: input.initialTasks } : {}),
+            ...(input.initialChecks !== undefined ? { initialChecks: input.initialChecks } : {}),
+            createdByUserId: actingUserId,
+            createdByName: memberNames.get(actingUserId) ?? null,
+            author: {
+              kind: "agent",
+              threadId,
+              userId: actingUserId,
+              displayName: this.resolveAgentTrackDisplayName(row),
+            },
+          });
+          let prevWsId: string | null = null;
+          if (attachCurrentThread) {
+            const linked = this.workstreams.linkThread(threadId, createdWs.workstream.id);
+            prevWsId = linked.previousWorkstreamId;
+            if (linkAuth?.shouldPromotePrivateToOrg) {
+              this.threadAccess.setThreadAccess(threadId, {
+                accessMode: "org_view",
+                actingUserId,
+              });
+            }
+          }
+          return { created: createdWs, previousWorkstreamId: prevWsId };
         });
 
         const wsId = created.workstream.id;
-        let previousWorkstreamId: string | null = null;
-        let attachedThreadId: string | null = null;
+        const attachedThreadId = attachCurrentThread ? threadId : null;
         if (attachCurrentThread) {
-          const linked = this.workstreams.linkThread(threadId, wsId);
-          previousWorkstreamId = linked.previousWorkstreamId;
-          attachedThreadId = threadId;
+          if (linkAuth?.shouldPromotePrivateToOrg) {
+            this.finishPrivateThreadPromotion(threadId, linkAuth.row, memberNames);
+          }
           this.syncDurablePiWorkstreamId(row.sandbox_id, wsId);
         }
 
-        const orgSummary = this.workstreams.getWorkstreamSummary(wsId, memberNames)!;
+        const detail = this.workstreams.getWorkstreamDetail(wsId, memberNames, viewer)!;
+        const summary = summarizeWorkstream(detail.workstream, detail.items, detail.tracks);
         this.livePresence.broadcastEvent({
           type: "workstream.upserted",
-          workstream: orgSummary,
+          workstream: summary,
         });
 
         if (attachCurrentThread) {
@@ -9974,15 +10168,13 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
           }
         }
 
-        const detail = this.workstreams.getWorkstreamDetail(wsId, memberNames, viewer)!;
-        const summary = this.workstreams.getWorkstreamSummary(wsId, memberNames, viewer)!;
         return {
           workstream: summary,
           detail,
           attachedThreadId,
         };
       },
-      { requireWorkstream: false },
+      { requireWorkstream: false, actingUserId: input.actingUserId },
     );
   }
 
@@ -9990,6 +10182,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
     threadId: string,
     input: {
       readonly workstreamId?: string | null;
+      readonly actingUserId?: string | null;
       readonly title?: string;
       readonly goal?: string;
       readonly brief?: string;
@@ -10058,7 +10251,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
           deletedItemIds,
         };
       },
-      { workstreamId: input.workstreamId },
+      { workstreamId: input.workstreamId, actingUserId: input.actingUserId },
     );
   }
 
@@ -10067,6 +10260,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
     input: {
       readonly workstreamId: string | null;
       readonly threadId?: string | null;
+      readonly actingUserId?: string | null;
     },
   ): Promise<
     | {
@@ -10102,55 +10296,42 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
           typeof input.threadId === "string" && input.threadId.trim()
             ? input.threadId.trim()
             : threadId;
-        const targetRow = targetThreadId === threadId ? row : this.getThreadRow(targetThreadId);
-        if (!targetRow || targetRow.deleted_at !== null) {
-          return { error: `Thread "${targetThreadId}" not found.`, code: "not_found" };
-        }
-
-        if (targetThreadId !== threadId) {
-          if (!actingUserId) {
-            return { error: "Missing acting user context.", code: "forbidden" };
-          }
-          const role = this.resolveThreadRoleForUser(
-            targetThreadId,
-            actingUserId,
-            canWrite,
-            targetRow,
-          );
-          if (role === "none") {
-            return { error: `Thread "${targetThreadId}" not found.`, code: "not_found" };
-          }
-          if (role !== "owner" && role !== "collaborate") {
-            return {
-              error:
-                "Forbidden: only the thread owner or a collaborator can attach or detach this thread.",
-              code: "forbidden",
-            };
-          }
-          if (
-            normalizeAccessMode(targetRow.access_mode) === "private" &&
-            targetWorkstreamId !== null
-          ) {
-            return {
-              error:
-                "Forbidden: private threads cannot be attached to a workstream from another thread.",
-              code: "forbidden",
-            };
-          }
+        const linkAuth = this.authorizeAgentThreadLink({
+          callerThreadId: threadId,
+          callerRow: row,
+          targetThreadId,
+          actingUserId,
+          canWrite,
+          mode: targetWorkstreamId !== null ? "attach" : "detach",
+        });
+        if (!linkAuth.ok) {
+          return { error: linkAuth.error, code: linkAuth.code };
         }
 
         if (targetWorkstreamId !== null && !this.workstreams.getWorkstream(targetWorkstreamId)) {
           return { error: `Workstream "${targetWorkstreamId}" not found.`, code: "not_found" };
         }
 
-        const linked = this.workstreams.linkThread(targetThreadId, targetWorkstreamId);
+        const linked = this.ctx.storage.transactionSync(() => {
+          const res = this.workstreams.linkThread(targetThreadId, targetWorkstreamId);
+          if (res.found && linkAuth.shouldPromotePrivateToOrg) {
+            this.threadAccess.setThreadAccess(targetThreadId, {
+              accessMode: "org_view",
+              actingUserId,
+            });
+          }
+          return res;
+        });
         if (!linked.found) {
           return { error: `Thread "${targetThreadId}" not found.`, code: "not_found" };
+        }
+        if (linkAuth.shouldPromotePrivateToOrg) {
+          this.finishPrivateThreadPromotion(targetThreadId, linkAuth.row, memberNames);
         }
         if (targetWorkstreamId === null) {
           this.lastTrackBroadcastByThread.delete(targetThreadId);
         }
-        this.syncDurablePiWorkstreamId(targetRow.sandbox_id, targetWorkstreamId);
+        this.syncDurablePiWorkstreamId(linkAuth.row.sandbox_id, targetWorkstreamId);
 
         if (linked.previousWorkstreamId && linked.previousWorkstreamId !== targetWorkstreamId) {
           this.emitTracksUpdated(linked.previousWorkstreamId, memberNames, viewer);
@@ -10167,7 +10348,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
           workstream,
         };
       },
-      { requireWorkstream: false },
+      { requireWorkstream: false, actingUserId: input.actingUserId },
     );
   }
 
@@ -10175,6 +10356,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
     threadId: string,
     input: {
       readonly workstreamId?: string | null;
+      readonly actingUserId?: string | null;
       readonly id?: string | null;
       readonly title?: string | null;
       readonly body?: string | null;
@@ -10194,6 +10376,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
     threadId: string,
     input: {
       readonly workstreamId?: string | null;
+      readonly actingUserId?: string | null;
       readonly id?: string | null;
       readonly title?: string | null;
       readonly body?: string | null;
@@ -10211,6 +10394,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
     threadId: string,
     input: {
       readonly workstreamId?: string | null;
+      readonly actingUserId?: string | null;
       readonly id?: string | null;
       readonly title?: string | null;
       readonly body?: string | null;
@@ -10227,6 +10411,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
     threadId: string,
     input: {
       readonly workstreamId?: string | null;
+      readonly actingUserId?: string | null;
       readonly title: string;
       readonly prompt: string;
       readonly branch?: string | null;
@@ -10246,20 +10431,24 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
       threadId,
       async ({ row, workstreamId, meta, actingUserId }) => {
         const wsId = workstreamId!;
-        const orgId = meta.owner_org_id;
-        if (!orgId || !actingUserId) {
-          return { error: "Workspace hub is missing organization context.", code: "forbidden" };
-        }
+        const orgId = meta.owner_org_id!;
         if (!input.title?.trim() || !input.prompt?.trim()) {
           return {
             error: "Both title and prompt are required to spawn a workstream track.",
             code: "invalid",
           };
         }
+        const ws = this.workstreams.getWorkstream(wsId);
+        if (!ws) {
+          return { error: `Workstream "${wsId}" not found.`, code: "not_found" };
+        }
         const brokerOrigin = input.brokerOrigin?.trim() || meta.broker_origin?.trim() || "";
         if (!brokerOrigin) {
           return { error: "Workspace hub is missing broker origin context.", code: "invalid" };
         }
+        const fallbackProjectId =
+          row.project_id && row.project_id !== "unknown" ? row.project_id : null;
+        const projectId = ws.projectId?.trim() || fallbackProjectId;
         const launched = await this.launchWorkstreamTrack({
           orgId,
           userId: actingUserId,
@@ -10267,7 +10456,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
           workstreamId: wsId,
           title: input.title.trim(),
           prompt: input.prompt.trim(),
-          projectId: row.project_id && row.project_id !== "unknown" ? row.project_id : null,
+          projectId,
           branch: input.branch ?? null,
           taskId: input.taskId ?? null,
           role: "worker",
@@ -10280,7 +10469,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
           workstreamId: launched.workstreamId,
         };
       },
-      { workstreamId: input.workstreamId },
+      { workstreamId: input.workstreamId, actingUserId: input.actingUserId },
     );
   }
 
@@ -10288,6 +10477,8 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
     threadId: string,
     input: {
       readonly sourceWorkstreamId?: string | null;
+      readonly workstreamId?: string | null;
+      readonly actingUserId?: string | null;
       readonly splits: ReadonlyArray<WorkstreamSplitSpec>;
       readonly sourcePatch?: {
         readonly title?: string;
@@ -10301,44 +10492,68 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
     | SplitWorkstreamResult
     | { readonly error: string; readonly code: "not_found" | "forbidden" | "conflict" | "invalid" }
   > {
+    const requestedWorkstreamId =
+      input.sourceWorkstreamId?.trim() || input.workstreamId?.trim() || undefined;
     return this.withAgentWorkstreamActor(
       threadId,
       ({ row, workstreamId, memberNames, actingUserId, canWrite, viewer }) => {
         const sourceWorkstreamId = workstreamId!;
-        const result = this.workstreams.splitWorkstream(
-          {
-            sourceWorkstreamId,
-            splits: input.splits,
-            ...(input.sourcePatch ? { sourcePatch: input.sourcePatch } : {}),
-            ...(input.note !== undefined ? { note: input.note } : {}),
-            createdByUserId: actingUserId,
-            createdByName: actingUserId ? (memberNames.get(actingUserId) ?? null) : null,
-            author: {
-              kind: "agent",
-              threadId,
-              userId: actingUserId,
-              displayName: this.resolveAgentTrackDisplayName(row),
+        const pendingPromotions = new Map<string, ThreadRegistryRow>();
+        const promotedDuringSplit: Array<{
+          readonly threadId: string;
+          readonly row: ThreadRegistryRow;
+        }> = [];
+
+        const result = this.ctx.storage.transactionSync(() =>
+          this.workstreams.splitWorkstream(
+            {
+              sourceWorkstreamId,
+              splits: input.splits,
+              ...(input.sourcePatch ? { sourcePatch: input.sourcePatch } : {}),
+              ...(input.note !== undefined ? { note: input.note } : {}),
+              createdByUserId: actingUserId,
+              createdByName: memberNames.get(actingUserId) ?? null,
+              author: {
+                kind: "agent",
+                threadId,
+                userId: actingUserId,
+                displayName: this.resolveAgentTrackDisplayName(row),
+              },
             },
-          },
-          {
-            memberNames,
-            viewer,
-            authorizeThreadMove: (targetThreadId) => {
-              if (targetThreadId === threadId) return true;
-              if (!actingUserId) return false;
-              const targetRow = this.getThreadRow(targetThreadId);
-              if (!targetRow || targetRow.deleted_at !== null) return false;
-              if (normalizeAccessMode(targetRow.access_mode) === "private") return false;
-              const role = this.resolveThreadRoleForUser(
-                targetThreadId,
-                actingUserId,
-                canWrite,
-                targetRow,
-              );
-              return role === "owner" || role === "collaborate";
+            {
+              memberNames,
+              viewer,
+              authorizeThreadMove: (targetThreadId) => {
+                const auth = this.authorizeAgentThreadLink({
+                  callerThreadId: threadId,
+                  callerRow: row,
+                  targetThreadId,
+                  actingUserId,
+                  canWrite,
+                  mode: "attach",
+                });
+                if (!auth.ok) return false;
+                if (auth.shouldPromotePrivateToOrg) {
+                  pendingPromotions.set(targetThreadId, auth.row);
+                }
+                return true;
+              },
+              onThreadLinked: (linkedThreadId) => {
+                const promotedRow = pendingPromotions.get(linkedThreadId);
+                if (!promotedRow) return;
+                this.threadAccess.setThreadAccess(linkedThreadId, {
+                  accessMode: "org_view",
+                  actingUserId,
+                });
+                promotedDuringSplit.push({ threadId: linkedThreadId, row: promotedRow });
+              },
             },
-          },
+          ),
         );
+
+        for (const promoted of promotedDuringSplit) {
+          this.finishPrivateThreadPromotion(promoted.threadId, promoted.row, memberNames);
+        }
 
         const trackWsIds = new Set<string>();
         for (const moved of result.movedThreads) {
@@ -10402,7 +10617,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
           skippedThreadIds: [...result.skippedThreadIds],
         };
       },
-      { workstreamId: input.sourceWorkstreamId },
+      { workstreamId: requestedWorkstreamId, actingUserId: input.actingUserId },
     );
   }
 }

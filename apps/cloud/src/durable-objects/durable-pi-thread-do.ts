@@ -456,86 +456,86 @@ export class DurablePiThreadDO extends DurableObject<AppEnv> {
         this.modelsRegistry = models;
         const registry = createRegistry();
         registry.install(createDurablePiExtension(toolHost));
-        const resolveWorkstreamHub = () => {
+        const withWorkstreamHub = async <T>(
+          fn: (ctx: {
+            readonly threadId: string;
+            readonly actingUserId: string | null;
+            readonly hub: ReturnType<typeof workspaceHubStub>;
+          }) => T,
+        ): Promise<Awaited<T> | { readonly error: string }> => {
           const s = this.readState();
           if (!s.org_id || !s.thread_id) {
-            return null;
+            return { error: "Thread identity is not initialized yet." };
           }
-          return {
+          return await fn({
             threadId: s.thread_id,
+            actingUserId: s.user_id || null,
             hub: workspaceHubStub(this.env, hubIdForOrg(s.org_id)),
-          };
+          });
         };
         const workstreamToolHost: WorkstreamToolHost = {
           getWorkstreamId: () => this.readState().workstream_id,
           getThreadId: () => this.readState().thread_id,
-          listWorkstreams: async (input) => {
-            const ctx = resolveWorkstreamHub();
-            if (!ctx) return { error: "Thread identity is not initialized yet." };
-            return ctx.hub.agentWorkstreamList(ctx.threadId, input);
-          },
-          getWorkstream: async (input) => {
-            const ctx = resolveWorkstreamHub();
-            if (!ctx) return { error: "Thread identity is not initialized yet." };
-            return ctx.hub.agentWorkstreamGet(ctx.threadId, input);
-          },
-          createWorkstream: async (input) => {
-            const ctx = resolveWorkstreamHub();
-            if (!ctx) return { error: "Thread identity is not initialized yet." };
-            const res = await ctx.hub.agentWorkstreamCreate(ctx.threadId, input);
-            if (!("error" in res) && res.attachedThreadId === ctx.threadId) {
-              this.updateState({ workstreamId: res.workstream.id });
-            }
-            return res;
-          },
-          updateWorkstream: async (input) => {
-            const ctx = resolveWorkstreamHub();
-            if (!ctx) return { error: "Thread identity is not initialized yet." };
-            return ctx.hub.agentWorkstreamUpdate(ctx.threadId, input);
-          },
-          attachThread: async (input) => {
-            const ctx = resolveWorkstreamHub();
-            if (!ctx) return { error: "Thread identity is not initialized yet." };
-            const res = await ctx.hub.agentWorkstreamAttachThread(ctx.threadId, input);
-            if (!("error" in res) && res.threadId === ctx.threadId) {
-              this.updateState({ workstreamId: res.workstreamId });
-            }
-            return res;
-          },
-          upsertTask: async (input) => {
-            const ctx = resolveWorkstreamHub();
-            if (!ctx) return { error: "Thread identity is not initialized yet." };
-            return ctx.hub.agentWorkstreamUpsertTask(ctx.threadId, input);
-          },
-          upsertCheck: async (input) => {
-            const ctx = resolveWorkstreamHub();
-            if (!ctx) return { error: "Thread identity is not initialized yet." };
-            return ctx.hub.agentWorkstreamUpsertCheck(ctx.threadId, input);
-          },
-          addNote: async (input) => {
-            const ctx = resolveWorkstreamHub();
-            if (!ctx) return { error: "Thread identity is not initialized yet." };
-            return ctx.hub.agentWorkstreamAddNote(ctx.threadId, input);
-          },
-          spawnTrack: async (input) => {
-            const ctx = resolveWorkstreamHub();
-            if (!ctx) return { error: "Thread identity is not initialized yet." };
-            return ctx.hub.agentWorkstreamSpawnTrack(ctx.threadId, input);
-          },
-          splitWorkstream: async (input) => {
-            const ctx = resolveWorkstreamHub();
-            if (!ctx) return { error: "Thread identity is not initialized yet." };
-            const res = await ctx.hub.agentWorkstreamSplit(ctx.threadId, input);
-            if (!("error" in res)) {
-              const movedInto = res.created.find((entry) =>
-                entry.movedThreadIds.includes(ctx.threadId),
-              );
-              if (movedInto) {
-                this.updateState({ workstreamId: movedInto.workstream.id });
+          listWorkstreams: (input) =>
+            withWorkstreamHub(({ hub, threadId, actingUserId }) =>
+              hub.agentWorkstreamList(threadId, { ...input, actingUserId }),
+            ),
+          getWorkstream: (input) =>
+            withWorkstreamHub(({ hub, threadId, actingUserId }) =>
+              hub.agentWorkstreamGet(threadId, { ...input, actingUserId }),
+            ),
+          createWorkstream: (input) =>
+            withWorkstreamHub(async ({ hub, threadId, actingUserId }) => {
+              const res = await hub.agentWorkstreamCreate(threadId, { ...input, actingUserId });
+              if (!("error" in res) && res.attachedThreadId === threadId) {
+                this.updateState({ workstreamId: res.workstream.id });
               }
-            }
-            return res;
-          },
+              return res;
+            }),
+          updateWorkstream: (input) =>
+            withWorkstreamHub(({ hub, threadId, actingUserId }) =>
+              hub.agentWorkstreamUpdate(threadId, { ...input, actingUserId }),
+            ),
+          attachThread: (input) =>
+            withWorkstreamHub(async ({ hub, threadId, actingUserId }) => {
+              const res = await hub.agentWorkstreamAttachThread(threadId, {
+                ...input,
+                actingUserId,
+              });
+              if (!("error" in res) && res.threadId === threadId) {
+                this.updateState({ workstreamId: res.workstreamId });
+              }
+              return res;
+            }),
+          upsertTask: (input) =>
+            withWorkstreamHub(({ hub, threadId, actingUserId }) =>
+              hub.agentWorkstreamUpsertTask(threadId, { ...input, actingUserId }),
+            ),
+          upsertCheck: (input) =>
+            withWorkstreamHub(({ hub, threadId, actingUserId }) =>
+              hub.agentWorkstreamUpsertCheck(threadId, { ...input, actingUserId }),
+            ),
+          addNote: (input) =>
+            withWorkstreamHub(({ hub, threadId, actingUserId }) =>
+              hub.agentWorkstreamAddNote(threadId, { ...input, actingUserId }),
+            ),
+          spawnTrack: (input) =>
+            withWorkstreamHub(({ hub, threadId, actingUserId }) =>
+              hub.agentWorkstreamSpawnTrack(threadId, { ...input, actingUserId }),
+            ),
+          splitWorkstream: (input) =>
+            withWorkstreamHub(async ({ hub, threadId, actingUserId }) => {
+              const res = await hub.agentWorkstreamSplit(threadId, { ...input, actingUserId });
+              if (!("error" in res)) {
+                const movedInto = res.created.find((entry) =>
+                  entry.movedThreadIds.includes(threadId),
+                );
+                if (movedInto) {
+                  this.updateState({ workstreamId: movedInto.workstream.id });
+                }
+              }
+              return res;
+            }),
         };
         registry.install(createWorkstreamToolsExtension(workstreamToolHost));
         return Harness.open(

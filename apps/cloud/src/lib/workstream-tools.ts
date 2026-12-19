@@ -121,6 +121,7 @@ export interface WorkstreamToolHost {
   >;
   splitWorkstream(input: {
     readonly sourceWorkstreamId?: string;
+    readonly workstreamId?: string;
     readonly splits: ReadonlyArray<WorkstreamSplitSpec>;
     readonly sourcePatch?: {
       readonly title?: string;
@@ -141,6 +142,39 @@ function isErrorResult(value: unknown): value is { readonly error: string } {
   );
 }
 
+function omitUndefined<T extends Record<string, unknown>>(
+  input: T,
+): { [K in keyof T]?: Exclude<T[K], undefined> } {
+  const out: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(input)) {
+    if (value !== undefined) {
+      out[key] = value;
+    }
+  }
+  return out as { [K in keyof T]?: Exclude<T[K], undefined> };
+}
+
+function formatToolResult<T, D>(
+  res: T | { readonly error: string },
+  errorPrefix: string,
+  formatSuccess: (value: T) => {
+    readonly payload?: unknown;
+    readonly details: D;
+  },
+) {
+  if (isErrorResult(res)) {
+    return {
+      output: [{ type: "text" as const, text: `${errorPrefix}: ${res.error}` }],
+      isError: true,
+    };
+  }
+  const { payload, details } = formatSuccess(res);
+  return {
+    output: [{ type: "text" as const, text: JSON.stringify(payload ?? res, null, 2) }],
+    details,
+  };
+}
+
 export const WORKSTREAM_TOOL_NAMES = [
   "workstream_list",
   "workstream_get",
@@ -153,6 +187,13 @@ export const WORKSTREAM_TOOL_NAMES = [
   "workstream_spawn_track",
   "workstream_split",
 ] as const;
+
+const optionalWorkstreamIdSchema = opt(
+  str({
+    description:
+      "Optional target Workstream ID. Defaults to the current thread's attached Workstream.",
+  }),
+);
 
 const workstreamStatusSchema = union(
   [lit("active"), lit("paused"), lit("completed"), lit("archived")],
@@ -254,22 +295,16 @@ export function createWorkstreamToolsExtension(host: WorkstreamToolHost): Extens
       status: opt(workstreamStatusSchema),
     }),
     async execute(args) {
-      const res = await host.listWorkstreams(
-        args.status !== undefined ? { status: args.status } : {},
+      return formatToolResult(
+        await host.listWorkstreams(omitUndefined(args)),
+        "Failed to list workstreams",
+        (res) => ({
+          details: {
+            currentWorkstreamId: res.currentWorkstreamId,
+            count: res.workstreams.length,
+          },
+        }),
       );
-      if (isErrorResult(res)) {
-        return {
-          output: [{ type: "text", text: `Failed to list workstreams: ${res.error}` }],
-          isError: true,
-        };
-      }
-      return {
-        output: [{ type: "text", text: JSON.stringify(res, null, 2) }],
-        details: {
-          currentWorkstreamId: res.currentWorkstreamId,
-          count: res.workstreams.length,
-        },
-      };
     },
   });
 
@@ -279,31 +314,20 @@ export function createWorkstreamToolsExtension(host: WorkstreamToolHost): Extens
       "Read a Workstream's Goal, Brief, Tasks, Validation Contract checks, Notes, and active Tracks (defaults to the current thread's Workstream).",
     replay: "safe",
     parameters: obj({
-      workstreamId: opt(
-        str({
-          description:
-            "Optional Workstream ID to inspect. Defaults to the current thread's attached Workstream.",
-        }),
-      ),
+      workstreamId: optionalWorkstreamIdSchema,
     }),
     async execute(args) {
-      const res = await host.getWorkstream(
-        args.workstreamId !== undefined ? { workstreamId: args.workstreamId } : {},
+      return formatToolResult(
+        await host.getWorkstream(omitUndefined(args)),
+        "Workstream error",
+        (res) => ({
+          details: {
+            workstreamId: res.workstream.id,
+            itemCount: res.items.length,
+            trackCount: res.tracks.length,
+          },
+        }),
       );
-      if (isErrorResult(res)) {
-        return {
-          output: [{ type: "text", text: `Workstream error: ${res.error}` }],
-          isError: true,
-        };
-      }
-      return {
-        output: [{ type: "text", text: JSON.stringify(res, null, 2) }],
-        details: {
-          workstreamId: res.workstream.id,
-          itemCount: res.items.length,
-          trackCount: res.tracks.length,
-        },
-      };
     },
   });
 
@@ -351,33 +375,17 @@ export function createWorkstreamToolsExtension(host: WorkstreamToolHost): Extens
       ),
     }),
     async execute(args) {
-      const res = await host.createWorkstream({
-        title: args.title,
-        ...(args.goal !== undefined ? { goal: args.goal } : {}),
-        ...(args.brief !== undefined ? { brief: args.brief } : {}),
-        ...(args.template !== undefined ? { template: args.template } : {}),
-        ...(args.defaultBranch !== undefined ? { defaultBranch: args.defaultBranch } : {}),
-        ...(args.projectId !== undefined ? { projectId: args.projectId } : {}),
-        ...(args.initialTasks !== undefined ? { initialTasks: args.initialTasks } : {}),
-        ...(args.initialChecks !== undefined ? { initialChecks: args.initialChecks } : {}),
-        ...(args.attachCurrentThread !== undefined
-          ? { attachCurrentThread: args.attachCurrentThread }
-          : {}),
-      });
-      if (isErrorResult(res)) {
-        return {
-          output: [{ type: "text", text: `Failed to create workstream: ${res.error}` }],
-          isError: true,
-        };
-      }
-      return {
-        output: [{ type: "text", text: JSON.stringify(res, null, 2) }],
-        details: {
-          workstreamId: res.workstream.id,
-          attachedThreadId: res.attachedThreadId,
-          itemCount: res.detail.items.length,
-        },
-      };
+      return formatToolResult(
+        await host.createWorkstream({ ...omitUndefined(args), title: args.title }),
+        "Failed to create workstream",
+        (res) => ({
+          details: {
+            workstreamId: res.workstream.id,
+            attachedThreadId: res.attachedThreadId,
+            itemCount: res.detail.items.length,
+          },
+        }),
+      );
     },
   });
 
@@ -387,12 +395,7 @@ export function createWorkstreamToolsExtension(host: WorkstreamToolHost): Extens
       "Modify any metadata field of a Workstream (title, goal, brief, status, template, defaultBranch, projectId) and/or delete items by ID.",
     replay: "unsafe",
     parameters: obj({
-      workstreamId: opt(
-        str({
-          description:
-            "Optional target Workstream ID. Defaults to the current thread's attached Workstream.",
-        }),
-      ),
+      workstreamId: optionalWorkstreamIdSchema,
       title: opt(str({ description: "Updated Workstream title." })),
       goal: opt(str({ description: "Updated high-level goal." })),
       brief: opt(str({ description: "Updated markdown brief." })),
@@ -409,30 +412,16 @@ export function createWorkstreamToolsExtension(host: WorkstreamToolHost): Extens
       ),
     }),
     async execute(args) {
-      const res = await host.updateWorkstream({
-        ...(args.workstreamId !== undefined ? { workstreamId: args.workstreamId } : {}),
-        ...(args.title !== undefined ? { title: args.title } : {}),
-        ...(args.goal !== undefined ? { goal: args.goal } : {}),
-        ...(args.brief !== undefined ? { brief: args.brief } : {}),
-        ...(args.status !== undefined ? { status: args.status } : {}),
-        ...(args.template !== undefined ? { template: args.template } : {}),
-        ...(args.defaultBranch !== undefined ? { defaultBranch: args.defaultBranch } : {}),
-        ...(args.projectId !== undefined ? { projectId: args.projectId } : {}),
-        ...(args.deleteItemIds !== undefined ? { deleteItemIds: args.deleteItemIds } : {}),
-      });
-      if (isErrorResult(res)) {
-        return {
-          output: [{ type: "text", text: `Failed to update workstream: ${res.error}` }],
-          isError: true,
-        };
-      }
-      return {
-        output: [{ type: "text", text: JSON.stringify(res, null, 2) }],
-        details: {
-          workstreamId: res.workstream.id,
-          deletedCount: res.deletedItemIds.length,
-        },
-      };
+      return formatToolResult(
+        await host.updateWorkstream(omitUndefined(args)),
+        "Failed to update workstream",
+        (res) => ({
+          details: {
+            workstreamId: res.workstream.id,
+            deletedCount: res.deletedItemIds.length,
+          },
+        }),
+      );
     },
   });
 
@@ -458,24 +447,17 @@ export function createWorkstreamToolsExtension(host: WorkstreamToolHost): Extens
       ),
     }),
     async execute(args) {
-      const res = await host.attachThread({
-        workstreamId: args.workstreamId,
-        ...(args.threadId !== undefined ? { threadId: args.threadId } : {}),
-      });
-      if (isErrorResult(res)) {
-        return {
-          output: [{ type: "text", text: `Failed to attach/detach thread: ${res.error}` }],
-          isError: true,
-        };
-      }
-      return {
-        output: [{ type: "text", text: JSON.stringify(res, null, 2) }],
-        details: {
-          threadId: res.threadId,
-          workstreamId: res.workstreamId,
-          previousWorkstreamId: res.previousWorkstreamId,
-        },
-      };
+      return formatToolResult(
+        await host.attachThread({ ...omitUndefined(args), workstreamId: args.workstreamId }),
+        "Failed to attach/detach thread",
+        (res) => ({
+          details: {
+            threadId: res.threadId,
+            workstreamId: res.workstreamId,
+            previousWorkstreamId: res.previousWorkstreamId,
+          },
+        }),
+      );
     },
   });
 
@@ -485,12 +467,7 @@ export function createWorkstreamToolsExtension(host: WorkstreamToolHost): Extens
       "Create a new task or update an existing task (provide `id` to update) in a Workstream plan.",
     replay: "unsafe",
     parameters: obj({
-      workstreamId: opt(
-        str({
-          description:
-            "Optional target Workstream ID. Defaults to the current thread's attached Workstream.",
-        }),
-      ),
+      workstreamId: optionalWorkstreamIdSchema,
       id: opt(str({ description: "Existing task item ID to update. Omit to create a new task." })),
       title: opt(str({ description: "Short task title (required when creating a new task)." })),
       body: opt(str({ description: "Detailed task description, scope, or acceptance criteria." })),
@@ -517,32 +494,18 @@ export function createWorkstreamToolsExtension(host: WorkstreamToolHost): Extens
       ),
     }),
     async execute(args) {
-      const res = await host.upsertTask({
-        ...(args.workstreamId !== undefined ? { workstreamId: args.workstreamId } : {}),
-        ...(args.id !== undefined ? { id: args.id } : {}),
-        ...(args.title !== undefined ? { title: args.title } : {}),
-        ...(args.body !== undefined ? { body: args.body } : {}),
-        ...(args.status !== undefined ? { status: args.status } : {}),
-        ...(args.evidence !== undefined ? { evidence: args.evidence } : {}),
-        ...(args.threadId !== undefined ? { threadId: args.threadId } : {}),
-        ...(args.linkCurrentThread !== undefined
-          ? { linkCurrentThread: args.linkCurrentThread }
-          : {}),
-      });
-      if (isErrorResult(res)) {
-        return {
-          output: [{ type: "text", text: `Failed to upsert task: ${res.error}` }],
-          isError: true,
-        };
-      }
-      return {
-        output: [{ type: "text", text: JSON.stringify(res.item, null, 2) }],
-        details: {
-          itemId: res.item.id,
-          status: res.item.status,
-          taskCounts: res.workstream.taskCounts,
-        },
-      };
+      return formatToolResult(
+        await host.upsertTask(omitUndefined(args)),
+        "Failed to upsert task",
+        (res) => ({
+          payload: res.item,
+          details: {
+            itemId: res.item.id,
+            status: res.item.status,
+            taskCounts: res.workstream.taskCounts,
+          },
+        }),
+      );
     },
   });
 
@@ -552,12 +515,7 @@ export function createWorkstreamToolsExtension(host: WorkstreamToolHost): Extens
       "Create or update a Validation Contract check (`pending`, `passing`, or `failing`) with concrete verification evidence.",
     replay: "unsafe",
     parameters: obj({
-      workstreamId: opt(
-        str({
-          description:
-            "Optional target Workstream ID. Defaults to the current thread's attached Workstream.",
-        }),
-      ),
+      workstreamId: optionalWorkstreamIdSchema,
       id: opt(
         str({ description: "Existing check item ID to update. Omit to create a new check." }),
       ),
@@ -574,28 +532,18 @@ export function createWorkstreamToolsExtension(host: WorkstreamToolHost): Extens
       ),
     }),
     async execute(args) {
-      const res = await host.upsertCheck({
-        ...(args.workstreamId !== undefined ? { workstreamId: args.workstreamId } : {}),
-        ...(args.id !== undefined ? { id: args.id } : {}),
-        ...(args.title !== undefined ? { title: args.title } : {}),
-        ...(args.body !== undefined ? { body: args.body } : {}),
-        ...(args.status !== undefined ? { status: args.status } : {}),
-        ...(args.evidence !== undefined ? { evidence: args.evidence } : {}),
-      });
-      if (isErrorResult(res)) {
-        return {
-          output: [{ type: "text", text: `Failed to upsert check: ${res.error}` }],
-          isError: true,
-        };
-      }
-      return {
-        output: [{ type: "text", text: JSON.stringify(res.item, null, 2) }],
-        details: {
-          itemId: res.item.id,
-          status: res.item.status,
-          checkCounts: res.workstream.checkCounts,
-        },
-      };
+      return formatToolResult(
+        await host.upsertCheck(omitUndefined(args)),
+        "Failed to upsert check",
+        (res) => ({
+          payload: res.item,
+          details: {
+            itemId: res.item.id,
+            status: res.item.status,
+            checkCounts: res.workstream.checkCounts,
+          },
+        }),
+      );
     },
   });
 
@@ -605,12 +553,7 @@ export function createWorkstreamToolsExtension(host: WorkstreamToolHost): Extens
       "Post a new finding, decision, blocker, or handoff note to a Workstream, or update an existing note by passing its `id`.",
     replay: "unsafe",
     parameters: obj({
-      workstreamId: opt(
-        str({
-          description:
-            "Optional target Workstream ID. Defaults to the current thread's attached Workstream.",
-        }),
-      ),
+      workstreamId: optionalWorkstreamIdSchema,
       id: opt(str({ description: "Existing note item ID to update. Omit to create a new note." })),
       title: opt(
         str({
@@ -627,26 +570,17 @@ export function createWorkstreamToolsExtension(host: WorkstreamToolHost): Extens
       ),
     }),
     async execute(args) {
-      const res = await host.addNote({
-        ...(args.workstreamId !== undefined ? { workstreamId: args.workstreamId } : {}),
-        ...(args.id !== undefined ? { id: args.id } : {}),
-        ...(args.title !== undefined ? { title: args.title } : {}),
-        ...(args.body !== undefined ? { body: args.body } : {}),
-        ...(args.evidence !== undefined ? { evidence: args.evidence } : {}),
-      });
-      if (isErrorResult(res)) {
-        return {
-          output: [{ type: "text", text: `Failed to save note: ${res.error}` }],
-          isError: true,
-        };
-      }
-      return {
-        output: [{ type: "text", text: JSON.stringify(res.item, null, 2) }],
-        details: {
-          itemId: res.item.id,
-          noteCount: res.workstream.noteCount,
-        },
-      };
+      return formatToolResult(
+        await host.addNote(omitUndefined(args)),
+        "Failed to save note",
+        (res) => ({
+          payload: res.item,
+          details: {
+            itemId: res.item.id,
+            noteCount: res.workstream.noteCount,
+          },
+        }),
+      );
     },
   });
 
@@ -656,12 +590,7 @@ export function createWorkstreamToolsExtension(host: WorkstreamToolHost): Extens
       "Spawn a parallel sibling worker track inside a Workstream to tackle an independent task concurrently.",
     replay: "unsafe",
     parameters: obj({
-      workstreamId: opt(
-        str({
-          description:
-            "Optional target Workstream ID. Defaults to the current thread's attached Workstream.",
-        }),
-      ),
+      workstreamId: optionalWorkstreamIdSchema,
       title: str({ description: "Short descriptive title for the new worker track." }),
       prompt: str({
         description:
@@ -677,23 +606,15 @@ export function createWorkstreamToolsExtension(host: WorkstreamToolHost): Extens
       ),
     }),
     async execute(args) {
-      const res = await host.spawnTrack({
-        ...(args.workstreamId !== undefined ? { workstreamId: args.workstreamId } : {}),
-        title: args.title,
-        prompt: args.prompt,
-        ...(args.branch !== undefined ? { branch: args.branch } : {}),
-        ...(args.taskId !== undefined ? { taskId: args.taskId } : {}),
-      });
-      if (isErrorResult(res)) {
-        return {
-          output: [{ type: "text", text: `Failed to spawn track: ${res.error}` }],
-          isError: true,
-        };
-      }
-      return {
-        output: [{ type: "text", text: JSON.stringify(res, null, 2) }],
-        details: res,
-      };
+      return formatToolResult(
+        await host.spawnTrack({
+          ...omitUndefined(args),
+          title: args.title,
+          prompt: args.prompt,
+        }),
+        "Failed to spawn track",
+        (res) => ({ details: res }),
+      );
     },
   });
 
@@ -706,7 +627,13 @@ export function createWorkstreamToolsExtension(host: WorkstreamToolHost): Extens
       sourceWorkstreamId: opt(
         str({
           description:
-            "Source Workstream ID to split. Defaults to the current thread's attached Workstream.",
+            "Source Workstream ID to split (alias: workstreamId). Defaults to the current thread's attached Workstream.",
+        }),
+      ),
+      workstreamId: opt(
+        str({
+          description:
+            "Alias for sourceWorkstreamId. Defaults to the current thread's attached Workstream.",
         }),
       ),
       splits: arr(splitSpecSchema, {
@@ -735,28 +662,23 @@ export function createWorkstreamToolsExtension(host: WorkstreamToolHost): Extens
       ),
     }),
     async execute(args) {
-      const res = await host.splitWorkstream({
-        ...(args.sourceWorkstreamId !== undefined
-          ? { sourceWorkstreamId: args.sourceWorkstreamId }
-          : {}),
-        splits: args.splits,
-        ...(args.sourcePatch !== undefined ? { sourcePatch: args.sourcePatch } : {}),
-        ...(args.note !== undefined ? { note: args.note } : {}),
-      });
-      if (isErrorResult(res)) {
-        return {
-          output: [{ type: "text", text: `Failed to split workstream: ${res.error}` }],
-          isError: true,
-        };
-      }
-      return {
-        output: [{ type: "text", text: JSON.stringify(res, null, 2) }],
-        details: {
-          sourceWorkstreamId: res.source.id,
-          createdCount: res.created.length,
-          skippedThreadCount: res.skippedThreadIds.length,
-        },
-      };
+      const { sourceWorkstreamId, workstreamId, ...rest } = args;
+      const resolvedSourceId = sourceWorkstreamId ?? workstreamId;
+      return formatToolResult(
+        await host.splitWorkstream({
+          ...omitUndefined(rest),
+          ...(resolvedSourceId !== undefined ? { sourceWorkstreamId: resolvedSourceId } : {}),
+          splits: args.splits,
+        }),
+        "Failed to split workstream",
+        (res) => ({
+          details: {
+            sourceWorkstreamId: res.source.id,
+            createdCount: res.created.length,
+            skippedThreadCount: res.skippedThreadIds.length,
+          },
+        }),
+      );
     },
   });
 
@@ -770,7 +692,7 @@ export function createWorkstreamToolsExtension(host: WorkstreamToolHost): Extens
         "You have full Workstream tools available whenever the user asks to organize, coordinate, or split work:",
         "- Convert this thread into a new Workstream: call `workstream_create` (attaches this thread by default and inherits its project and branch).",
         "- Discover or attach to an existing Workstream: call `workstream_list` to browse Workstreams, `workstream_get` to inspect one, and `workstream_attach_thread` to attach, move, or detach threads.",
-        "- Modify any Workstream: pass `workstreamId` to `workstream_update`, `workstream_upsert_task`, `workstream_upsert_check`, `workstream_add_note`, `workstream_spawn_track`, or `workstream_split`.",
+        "- Modify any Workstream: pass `workstreamId` to `workstream_update`, `workstream_upsert_task`, `workstream_upsert_check`, `workstream_add_note`, `workstream_spawn_track`, or `workstream_split` (`sourceWorkstreamId` or `workstreamId`).",
       ].join("\n");
     }
     return [
@@ -787,7 +709,7 @@ export function createWorkstreamToolsExtension(host: WorkstreamToolHost): Extens
       "- `workstream_upsert_check`: record or update Validation Contract checks (`pending`, `passing`, `failing`) with concrete evidence.",
       "- `workstream_add_note`: create or update (`id`) notes, decisions, discoveries, blockers, or handoffs.",
       "- `workstream_spawn_track`: launch a parallel sibling worker track inside a Workstream.",
-      "- `workstream_split`: atomically split a Workstream into 1-8 new Workstreams (moving/copying items, moving authorized threads, and optionally updating/archiving the source).",
+      "- `workstream_split`: atomically split a Workstream into 1-8 new Workstreams (pass `sourceWorkstreamId` or `workstreamId` to target another Workstream; moves/copies items, moves authorized threads, and optionally updates/archives the source).",
     ].join("\n");
   });
 
