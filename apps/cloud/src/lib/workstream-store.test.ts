@@ -2,6 +2,10 @@ import * as NodeSqlite from "node:sqlite";
 import { createRegistry } from "@earendil-works/pi-durable";
 import { describe, expect, it, vi } from "vite-plus/test";
 import {
+  THREAD_ACCESS_MIGRATION_STATEMENTS,
+  ThreadAccessStore,
+} from "../durable-objects/thread-access-store.ts";
+import {
   WORKSTREAM_MIGRATION_STATEMENTS,
   WorkstreamStore,
   detectTrackNeedsHuman,
@@ -53,6 +57,9 @@ function createTestSql(): {
     )
   `);
   for (const stmt of WORKSTREAM_MIGRATION_STATEMENTS) {
+    db.exec(stmt);
+  }
+  for (const stmt of THREAD_ACCESS_MIGRATION_STATEMENTS) {
     db.exec(stmt);
   }
   const sql: WorkstreamSqlLike = {
@@ -354,7 +361,67 @@ describe("WorkstreamStore", () => {
       createdByUserId: "usr_1",
       createdByName: "Alice",
       updatedAt: "2026-12-19T05:00:00.000Z",
+      accessMode: "org_view",
+      myRole: "view",
     });
+  });
+
+  it("populates accessMode/myRole on workstream tracks and filters private tracks per viewer", () => {
+    const { sql } = createTestSql();
+    const store = new WorkstreamStore(sql);
+    const accessStore = new ThreadAccessStore(sql);
+    const { workstream } = store.createWorkstream({ title: "Access Filtering" });
+
+    insertThreadRow(sql, {
+      threadId: "thr_view",
+      workstreamId: workstream.id,
+      createdByUserId: "usr_alice",
+      shell: { title: "Org View Track", status: "running" },
+    });
+    insertThreadRow(sql, {
+      threadId: "thr_priv",
+      workstreamId: workstream.id,
+      createdByUserId: "usr_alice",
+      shell: { title: "Private Track", status: "running" },
+    });
+    accessStore.setThreadAccess("thr_priv", {
+      accessMode: "private",
+      actingUserId: "usr_alice",
+    });
+    accessStore.setThreadAccess("thr_view", {
+      collaboratorUserIds: ["usr_bob"],
+      actingUserId: "usr_alice",
+    });
+
+    const memberNames = new Map([["usr_alice", "Alice"]]);
+    const aliceTracks = store.listTracksForWorkstream(workstream.id, memberNames, {
+      userId: "usr_alice",
+      canWrite: true,
+    });
+    expect(
+      aliceTracks
+        .map((t) => [t.threadId, t.accessMode, t.myRole])
+        .sort((a, b) => a[0]!.localeCompare(b[0]!)),
+    ).toEqual([
+      ["thr_priv", "private", "owner"],
+      ["thr_view", "org_view", "owner"],
+    ]);
+
+    const bobTracks = store.listTracksForWorkstream(workstream.id, memberNames, {
+      userId: "usr_bob",
+      canWrite: true,
+    });
+    expect(bobTracks.map((t) => [t.threadId, t.accessMode, t.myRole])).toEqual([
+      ["thr_view", "org_view", "collaborate"],
+    ]);
+
+    const carolTracks = store.listTracksForWorkstream(workstream.id, memberNames, {
+      userId: "usr_carol",
+      canWrite: true,
+    });
+    expect(carolTracks.map((t) => [t.threadId, t.accessMode, t.myRole])).toEqual([
+      ["thr_view", "org_view", "view"],
+    ]);
   });
 });
 

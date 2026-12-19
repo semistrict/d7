@@ -1590,22 +1590,34 @@ export async function handleDockyardRoutes(
     if (method !== "POST") {
       return json({ error: "Method Not Allowed" }, 405);
     }
-    if (!hasDockyardPermission(session, "threads:write")) {
+    const canWrite = hasDockyardPermission(session, "threads:write");
+    if (!canWrite) {
       return json({ error: "Missing required permission: threads:write" }, 403);
     }
     const sourceThreadId = decodeURIComponent(threadForkMatch[1]);
+    const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
+    const preserveWorkstream =
+      body && typeof body.preserveWorkstream === "boolean" ? body.preserveWorkstream : true;
     const hub = workspaceHubStub(env, hubIdForOrg(session.orgId));
-    const exists = await hub.ownsThread(sourceThreadId);
-    if (!exists) {
+    const role = await hub.getThreadAccessRoleForUser(sourceThreadId, session.userId, canWrite);
+    if (role === "none") {
       return json({ error: "Thread not found." }, 404);
     }
-    const forked = await hub.forkThreadIntoNewSandbox({
-      orgId: session.orgId,
-      userId: session.userId,
-      sourceThreadId,
-      brokerOrigin: resolveContainerBrokerOrigin(url.origin),
-    });
-    return json({ threadId: forked.threadId }, 200);
+    try {
+      const forked = await hub.forkThreadIntoNewSandbox({
+        orgId: session.orgId,
+        userId: session.userId,
+        canWrite,
+        sourceThreadId,
+        brokerOrigin: resolveContainerBrokerOrigin(url.origin),
+        preserveWorkstream,
+      });
+      return json({ threadId: forked.threadId }, 200);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      const status = /not found/i.test(msg) ? 404 : /forbidden/i.test(msg) ? 403 : 500;
+      return json({ error: msg }, status);
+    }
   }
 
   // Local dev only: verify headless T3 Code daemon + CLIs + Hotbed broker

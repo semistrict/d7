@@ -7,7 +7,23 @@ export interface MessageAuthorIdentity {
   readonly avatarUrl: string | null;
 }
 
-const COLLABORATOR_PREFIX_RE = /^\[From [^\]]+\]:\r?\n/;
+export interface ThreadOwnershipContext {
+  readonly ownerUserId: string | null;
+  readonly ownerDisplayName: string | null;
+  readonly isCollaborator: boolean;
+}
+
+const COLLABORATOR_PREFIX_RE =
+  /^(?:(?:\[From [^\]]+\]|\[Collaborator message from [^\]]+\]):\r?\n)+/;
+
+const COLLABORATOR_DISALLOWED_FIELDS: ReadonlyArray<string> = [
+  "modelSelection",
+  "freshContext",
+  "scheduledTaskId",
+  "senderThreadId",
+  "linkedSender",
+  "guestMessageId",
+];
 
 function extractStr(obj: Record<string, unknown>, key: string): string | null {
   const val = obj[key];
@@ -49,7 +65,10 @@ function normalizeAuthorField(
   };
 }
 
-function stripContextAuthor(rawContext: unknown): {
+function stripContextFields(
+  rawContext: unknown,
+  stripGuest: boolean,
+): {
   readonly rest: Record<string, unknown>;
   readonly records: ReadonlyArray<unknown>;
 } {
@@ -58,24 +77,52 @@ function stripContextAuthor(rawContext: unknown): {
   }
   const copy: Record<string, unknown> = { ...(rawContext as Record<string, unknown>) };
   delete copy.author;
+  if (stripGuest) {
+    delete copy.guest;
+  }
   const records = Array.isArray(copy.records) ? copy.records : [];
   return { rest: copy, records };
+}
+
+function formatCollaboratorPrefix(
+  authorDisplayName: string,
+  ownerDisplayName: string | null | undefined,
+): string {
+  const trimmedOwner = ownerDisplayName?.trim() ?? "";
+  if (trimmedOwner) {
+    // oxlint-disable-next-line t3code/no-em-dash-copy -- Model-facing collaborator framing header.
+    return `[Collaborator message from ${authorDisplayName} — not the thread owner (${trimmedOwner})]:\n`;
+  }
+  // oxlint-disable-next-line t3code/no-em-dash-copy -- Model-facing collaborator framing header.
+  return `[Collaborator message from ${authorDisplayName} — not the thread owner]:\n`;
 }
 
 function stampMessageBody(
   target: Record<string, unknown>,
   author: MessageAuthorIdentity,
+  ownership?: ThreadOwnershipContext,
 ): Record<string, unknown> {
   const next: Record<string, unknown> = { ...target };
-  const rawText = typeof next.text === "string" ? next.text : "";
+  const isCollaborator = ownership?.isCollaborator === true;
+  const hasStringText = typeof next.text === "string";
+  const rawText = hasStringText ? (next.text as string) : "";
   const cleanText = stripCollaboratorPrefix(rawText);
   const normalizedAuthor = normalizeAuthorField(author, cleanText);
 
-  if (cleanText.trim().length > 0) {
-    next.text = `[From ${normalizedAuthor.displayName}]:\n${cleanText}`;
+  if (isCollaborator) {
+    for (const field of COLLABORATOR_DISALLOWED_FIELDS) {
+      delete next[field];
+    }
+    if (cleanText.trim().length > 0) {
+      next.text = `${formatCollaboratorPrefix(normalizedAuthor.displayName, ownership?.ownerDisplayName)}${cleanText}`;
+    } else if (hasStringText) {
+      next.text = cleanText;
+    }
+  } else if (hasStringText) {
+    next.text = cleanText;
   }
 
-  const stripped = stripContextAuthor(next.context);
+  const stripped = stripContextFields(next.context, isCollaborator);
   next.context = {
     ...stripped.rest,
     version: 1,
@@ -88,12 +135,13 @@ function stampMessageBody(
 
 /**
  * Strips any client-spoofed `context.author`, stamps server-verified human attribution,
- * and prefixes non-empty user text with `[From <displayName>]:\n` so the LLM always knows
- * which teammate is speaking on the shared org hub.
+ * and when a collaborator prompts a non-owned thread, strips disallowed control fields
+ * and prefixes non-empty text with a non-owner framing header.
  */
 export function stampMessageAuthorOnCommand(
   command: unknown,
   author: MessageAuthorIdentity,
+  ownership?: ThreadOwnershipContext,
 ): unknown {
   if (!command || typeof command !== "object" || Array.isArray(command)) {
     return command;
@@ -102,7 +150,7 @@ export function stampMessageAuthorOnCommand(
   const cmdType = extractStr(obj, "type");
 
   if (cmdType === "message.dispatch" || cmdType === "queued-run.edit") {
-    return stampMessageBody(obj, author);
+    return stampMessageBody(obj, author, ownership);
   }
 
   // Also stamp `initialMessage` on `thread.create` or `orchestration.launchThread` payloads.
@@ -114,22 +162,25 @@ export function stampMessageAuthorOnCommand(
   ) {
     return {
       ...obj,
-      initialMessage: stampMessageBody(obj.initialMessage as Record<string, unknown>, author),
+      initialMessage: stampMessageBody(
+        obj.initialMessage as Record<string, unknown>,
+        author,
+        ownership,
+      ),
     };
   }
 
-  // Strip any spoofed `context.author` on other commands that carry a context object.
-  if (
-    obj.context &&
-    typeof obj.context === "object" &&
-    !Array.isArray(obj.context) &&
-    "author" in (obj.context as Record<string, unknown>)
-  ) {
-    const stripped = stripContextAuthor(obj.context);
-    return {
-      ...obj,
-      context: { ...stripped.rest, records: stripped.records },
-    };
+  // Strip any spoofed `context.author` (and `context.guest` for collaborators) on other commands.
+  if (obj.context && typeof obj.context === "object" && !Array.isArray(obj.context)) {
+    const ctxObj = obj.context as Record<string, unknown>;
+    const isCollaborator = ownership?.isCollaborator === true;
+    if ("author" in ctxObj || (isCollaborator && "guest" in ctxObj)) {
+      const stripped = stripContextFields(obj.context, isCollaborator);
+      return {
+        ...obj,
+        context: { ...stripped.rest, records: stripped.records },
+      };
+    }
   }
 
   return command;

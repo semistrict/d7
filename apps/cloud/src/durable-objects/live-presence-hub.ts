@@ -1,5 +1,6 @@
 import type {
   OrgPresencePeer,
+  ThreadAccessSummary,
   WorkstreamLiveServerEvent,
   WorkstreamSummary,
   WorkstreamTrackSummary,
@@ -44,11 +45,13 @@ export interface LiveClient {
 export interface LivePresenceSnapshotInput {
   readonly workstreams: ReadonlyArray<WorkstreamSummary>;
   readonly tracks: ReadonlyArray<WorkstreamTrackSummary>;
+  readonly threadAccess?: ReadonlyArray<ThreadAccessSummary>;
 }
 
 export interface LivePresenceHubOptions {
   readonly presenceThrottleMs?: number;
   readonly now?: () => number;
+  readonly isThreadVisibleToViewer?: (threadId: string, viewerUserId: string) => boolean;
 }
 
 function normalizePresenceId(raw: unknown): string | null {
@@ -70,12 +73,16 @@ export class LivePresenceHub {
   readonly liveClients = new Set<LiveClient>();
   private readonly presenceThrottleMs: number;
   private readonly now: () => number;
+  private readonly isThreadVisibleToViewer:
+    | ((threadId: string, viewerUserId: string) => boolean)
+    | null;
   private lastPeersBroadcastAt: number | null = null;
   private peersBroadcastTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(options?: LivePresenceHubOptions) {
     this.presenceThrottleMs = options?.presenceThrottleMs ?? LIVE_PRESENCE_THROTTLE_MS;
     this.now = options?.now ?? (() => Date.now());
+    this.isThreadVisibleToViewer = options?.isThreadVisibleToViewer ?? null;
   }
 
   get size(): number {
@@ -155,6 +162,28 @@ export class LivePresenceHub {
       );
   }
 
+  buildPeersForViewer(viewerUserId: string): Array<OrgPresencePeer> {
+    const peers = this.buildPeers();
+    const isVisible = this.isThreadVisibleToViewer;
+    if (!isVisible) return peers;
+    return peers.map((peer) => {
+      const threadId =
+        peer.threadId !== null && !isVisible(peer.threadId, viewerUserId) ? null : peer.threadId;
+      const typingThreadId =
+        peer.typingThreadId !== null && !isVisible(peer.typingThreadId, viewerUserId)
+          ? null
+          : peer.typingThreadId;
+      if (threadId === peer.threadId && typingThreadId === peer.typingThreadId) {
+        return peer;
+      }
+      return {
+        ...peer,
+        threadId,
+        typingThreadId,
+      };
+    });
+  }
+
   broadcastEvent(event: WorkstreamLiveServerEvent, exclude?: LiveClient): void {
     if (this.liveClients.size === 0) return;
     const payload = JSON.stringify(event);
@@ -172,11 +201,54 @@ export class LivePresenceHub {
     }
   }
 
+  broadcastPersonalized(
+    buildEvent: (client: LiveClient) => WorkstreamLiveServerEvent | null,
+    exclude?: LiveClient,
+  ): void {
+    if (this.liveClients.size === 0) return;
+    for (const live of Array.from(this.liveClients)) {
+      if (live === exclude) continue;
+      if (live.ws.readyState !== 1) {
+        this.removeClient(live);
+        continue;
+      }
+      const event = buildEvent(live);
+      if (!event) continue;
+      try {
+        live.ws.send(JSON.stringify(event));
+      } catch {
+        this.removeClient(live);
+      }
+    }
+  }
+
+  broadcastThreadAccessUpdated(buildForClient: (client: LiveClient) => ThreadAccessSummary): void {
+    this.broadcastPersonalized((live) => ({
+      type: "threadAccess.updated",
+      access: buildForClient(live),
+    }));
+  }
+
+  private sendPeersToClients(exclude?: LiveClient): void {
+    if (this.liveClients.size === 0) return;
+    if (!this.isThreadVisibleToViewer) {
+      this.broadcastEvent({ type: "peers.updated", peers: this.buildPeers() }, exclude);
+      return;
+    }
+    this.broadcastPersonalized(
+      (live) => ({
+        type: "peers.updated",
+        peers: this.buildPeersForViewer(live.userId),
+      }),
+      exclude,
+    );
+  }
+
   broadcastPeers(exclude?: LiveClient): void {
     this.clearPendingPeersBroadcast();
     if (this.liveClients.size === 0) return;
     this.lastPeersBroadcastAt = this.now();
-    this.broadcastEvent({ type: "peers.updated", peers: this.buildPeers() }, exclude);
+    this.sendPeersToClients(exclude);
   }
 
   accept(
@@ -199,7 +271,6 @@ export class LivePresenceHub {
     };
     this.liveClients.add(liveClient);
 
-    const peers = this.buildPeers();
     const snapshotEvent: WorkstreamLiveServerEvent = {
       type: "snapshot",
       me: {
@@ -209,7 +280,8 @@ export class LivePresenceHub {
       },
       workstreams: snapshot.workstreams,
       tracks: snapshot.tracks,
-      peers,
+      peers: this.buildPeersForViewer(liveClient.userId),
+      threadAccess: snapshot.threadAccess ?? [],
     };
     try {
       ws.send(JSON.stringify(snapshotEvent));
@@ -218,7 +290,7 @@ export class LivePresenceHub {
       return liveClient;
     }
 
-    this.broadcastEvent({ type: "peers.updated", peers }, liveClient);
+    this.sendPeersToClients(liveClient);
 
     const handleDisconnect = () => {
       if (this.removeClient(liveClient)) {

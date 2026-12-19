@@ -3,6 +3,37 @@ export type WorkstreamTemplate = "feature" | "migration" | "bug_sweep" | "resear
 export type WorkstreamItemKind = "task" | "check" | "note";
 export type WorkstreamTaskStatus = "todo" | "in_progress" | "review" | "done";
 export type WorkstreamCheckStatus = "pending" | "passing" | "failing";
+export type ThreadAccessMode = "private" | "org_view" | "org_collaborate";
+export type ThreadAccessRole = "owner" | "collaborate" | "view" | "none";
+
+export const THREAD_ACCESS_MODES: ReadonlySet<ThreadAccessMode> = new Set([
+  "private",
+  "org_view",
+  "org_collaborate",
+]);
+
+export const THREAD_MAX_COLLABORATORS = 50;
+
+export interface ThreadAccessSummary {
+  readonly threadId: string;
+  readonly ownerUserId: string | null;
+  readonly ownerDisplayName: string | null;
+  readonly accessMode: ThreadAccessMode;
+  readonly collaboratorUserIds: ReadonlyArray<string>;
+  readonly myRole: ThreadAccessRole;
+}
+
+export interface ThreadForkContext {
+  readonly threadId: string;
+  readonly title: string;
+  readonly projectId: string | null;
+  readonly repoFullName: string | null;
+  readonly branch: string | null;
+  readonly workstreamId: string | null;
+  readonly ownerDisplayName: string | null;
+  readonly transcriptMarkdown: string;
+  readonly summaryPrompt: string;
+}
 
 export const WORKSTREAM_STATUSES: ReadonlySet<WorkstreamStatus> = new Set([
   "active",
@@ -98,6 +129,8 @@ export interface WorkstreamTrackSummary {
   readonly createdByUserId: string | null;
   readonly createdByName: string | null;
   readonly updatedAt: string;
+  readonly accessMode: ThreadAccessMode;
+  readonly myRole: ThreadAccessRole;
 }
 
 export interface WorkstreamSummary extends WorkstreamRecord {
@@ -195,6 +228,7 @@ export type WorkstreamLiveServerEvent =
       readonly workstreams: ReadonlyArray<WorkstreamSummary>;
       readonly tracks: ReadonlyArray<WorkstreamTrackSummary>;
       readonly peers: ReadonlyArray<OrgPresencePeer>;
+      readonly threadAccess: ReadonlyArray<ThreadAccessSummary>;
     }
   | {
       readonly type: "peers.updated";
@@ -225,4 +259,12 @@ export type WorkstreamLiveServerEvent =
       readonly workstreamId: string;
       readonly tracks: ReadonlyArray<WorkstreamTrackSummary>;
       readonly workstream: WorkstreamSummary;
+    }
+  | {
+      readonly type: "threadAccess.updated";
+      readonly access: ThreadAccessSummary;
+    }
+  | {
+      readonly type: "threadAccess.removed";
+      readonly threadId: string;
     };

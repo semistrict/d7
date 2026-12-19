@@ -6,13 +6,15 @@ import { formatOrgMemberLabel } from "../lib/message-author.ts";
 import { resolveContainerBrokerOrigin } from "../lib/sandbox-broker.ts";
 import { hubIdForOrg } from "../lib/sandbox-runner.ts";
 import type { CloudSession } from "../lib/session.ts";
-import type {
-  CreateWorkstreamInput,
-  CreateWorkstreamItemInput,
-  UpdateWorkstreamItemPatch,
-  UpdateWorkstreamPatch,
-  WorkstreamInitialItemInput,
-  WorkstreamItemKind,
+import {
+  THREAD_ACCESS_MODES,
+  type CreateWorkstreamInput,
+  type CreateWorkstreamItemInput,
+  type ThreadAccessMode,
+  type UpdateWorkstreamItemPatch,
+  type UpdateWorkstreamPatch,
+  type WorkstreamInitialItemInput,
+  type WorkstreamItemKind,
 } from "../lib/workstream-types.ts";
 
 function json(data: unknown, status = 200, headers?: HeadersInit): Response {
@@ -27,6 +29,9 @@ function workstreamErrorResponse(err: unknown): Response {
     return json({ error: err.message }, err.statusCode);
   }
   const message = err instanceof Error ? err.message : String(err);
+  if (/forbidden/i.test(message)) {
+    return json({ error: message }, 403);
+  }
   if (/not found/i.test(message)) {
     return json({ error: message }, 404);
   }
@@ -100,6 +105,94 @@ export async function handleDockyardWorkstreamRoutes(
     return workspaceHubStub(env, hubIdForOrg(session.orgId)).fetch(forwarded);
   }
 
+  const canWrite = hasDockyardPermission(session, "threads:write");
+
+  // ── Thread Access & Fork Context Routes ─────────────────────────────────
+  const threadAccessMatch = /^\/api\/dockyard\/threads\/([^/]+)\/access$/.exec(pathname);
+  if (threadAccessMatch?.[1]) {
+    const threadId = decodeURIComponent(threadAccessMatch[1]);
+    const hub = workspaceHubStub(env, hubIdForOrg(session.orgId));
+    try {
+      if (method === "GET") {
+        const access = await hub.getThreadAccess({
+          orgId: session.orgId,
+          threadId,
+          userId: session.userId,
+          canWrite,
+        });
+        if (!access || access.myRole === "none") {
+          return json({ error: "Thread not found" }, 404);
+        }
+        return json({ access }, 200);
+      }
+
+      if (method === "PUT") {
+        const denied = requireWrite(session);
+        if (denied) return denied;
+        const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
+        if (!body || typeof body !== "object" || Array.isArray(body)) {
+          return json({ error: "Invalid JSON body" }, 400);
+        }
+        let accessMode: ThreadAccessMode | undefined;
+        if (body.accessMode !== undefined) {
+          if (
+            typeof body.accessMode !== "string" ||
+            !THREAD_ACCESS_MODES.has(body.accessMode as ThreadAccessMode)
+          ) {
+            return json(
+              { error: "Invalid accessMode. Expected private, org_view, or org_collaborate." },
+              400,
+            );
+          }
+          accessMode = body.accessMode as ThreadAccessMode;
+        }
+        let collaboratorUserIds: Array<string> | undefined;
+        if (body.collaboratorUserIds !== undefined) {
+          if (!Array.isArray(body.collaboratorUserIds)) {
+            return json({ error: "collaboratorUserIds must be an array of strings" }, 400);
+          }
+          collaboratorUserIds = body.collaboratorUserIds.filter(
+            (v): v is string => typeof v === "string",
+          );
+        }
+        const access = await hub.updateThreadAccess({
+          orgId: session.orgId,
+          threadId,
+          actingUserId: session.userId,
+          canWrite,
+          ...(accessMode !== undefined ? { accessMode } : {}),
+          ...(collaboratorUserIds !== undefined ? { collaboratorUserIds } : {}),
+        });
+        return json({ access }, 200);
+      }
+
+      return json({ error: "Method Not Allowed" }, 405);
+    } catch (err) {
+      return workstreamErrorResponse(err);
+    }
+  }
+
+  const threadForkContextMatch = /^\/api\/dockyard\/threads\/([^/]+)\/fork-context$/.exec(pathname);
+  if (threadForkContextMatch?.[1]) {
+    if (method !== "GET") {
+      return json({ error: "Method Not Allowed" }, 405);
+    }
+    const threadId = decodeURIComponent(threadForkContextMatch[1]);
+    const hub = workspaceHubStub(env, hubIdForOrg(session.orgId));
+    try {
+      const ctx = await hub.getThreadForkContext({
+        orgId: session.orgId,
+        userId: session.userId,
+        canWrite,
+        threadId,
+        brokerOrigin: resolveContainerBrokerOrigin(url.origin),
+      });
+      return json(ctx, 200);
+    } catch (err) {
+      return workstreamErrorResponse(err);
+    }
+  }
+
   if (
     pathname !== "/api/dockyard/workstreams" &&
     !pathname.startsWith("/api/dockyard/workstreams/")
@@ -108,11 +201,12 @@ export async function handleDockyardWorkstreamRoutes(
   }
 
   const hub = workspaceHubStub(env, hubIdForOrg(session.orgId));
+  const viewer = { userId: session.userId, canWrite };
 
   try {
     // GET /api/dockyard/workstreams
     if (pathname === "/api/dockyard/workstreams" && method === "GET") {
-      const result = await hub.listWorkstreams(session.orgId);
+      const result = await hub.listWorkstreams(session.orgId, viewer);
       return json(result, 200);
     }
 
@@ -175,7 +269,7 @@ export async function handleDockyardWorkstreamRoutes(
       const workstreamId = decodeURIComponent(wsMatch[1]);
 
       if (method === "GET") {
-        const detail = await hub.getWorkstreamDetail(session.orgId, workstreamId);
+        const detail = await hub.getWorkstreamDetail(session.orgId, workstreamId, viewer);
         if (!detail) return json({ error: "Workstream not found" }, 404);
         return json(detail, 200);
       }
@@ -344,6 +438,8 @@ export async function handleDockyardWorkstreamRoutes(
         orgId: session.orgId,
         workstreamId,
         threadId,
+        userId: session.userId,
+        canWrite,
       });
       if (!linked.found) return json({ error: "Thread not found" }, 404);
       return json(
@@ -371,6 +467,8 @@ export async function handleDockyardWorkstreamRoutes(
         orgId: session.orgId,
         workstreamId,
         threadId,
+        userId: session.userId,
+        canWrite,
       });
       if (!unlinked.found) return json({ error: "Track not found in workstream" }, 404);
       return json(

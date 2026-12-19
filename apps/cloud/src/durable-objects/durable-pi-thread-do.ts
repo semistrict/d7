@@ -3022,6 +3022,24 @@ process.stdout.write(JSON.stringify(out));
     this.updateState({ workstreamId: workstreamId?.trim() || null });
   }
 
+  async getRecentTranscriptMarkdown(maxChars = 12_000): Promise<string> {
+    const snap = await this.computeCurrentSnapshot();
+    const msgs = snap.projection.messages;
+    if (msgs.length === 0) return "";
+    const recent = msgs.slice(-24);
+    const sections: Array<string> = [];
+    for (const msg of recent) {
+      const text = (msg.text ?? "").trim();
+      if (!text) continue;
+      const authorLabel =
+        msg.role === "user" ? msg.context?.author?.displayName?.trim() || "User" : "Assistant";
+      sections.push(`### ${authorLabel}\n${text}`);
+    }
+    const joined = sections.join("\n\n");
+    if (joined.length <= maxChars) return joined;
+    return `...\n${joined.slice(joined.length - maxChars)}`;
+  }
+
   async claimForThread(): Promise<void> {
     this.updateState({ prewarmedOnly: false });
   }

@@ -33,18 +33,30 @@ describe("message-author", () => {
     expect(formatOrgMemberLabel({ userId: "usr_1234567890" })).toBe("usr_12345678");
   });
 
-  it("strips collaborator prefixes cleanly", () => {
+  it("strips legacy [From ...] and collaborator prefixes cleanly", () => {
     expect(stripCollaboratorPrefix("[From Alice]:\nHello world")).toBe("Hello world");
+    expect(
+      stripCollaboratorPrefix(
+        "[Collaborator message from Bob — not the thread owner (Alice)]:\nHello world",
+      ),
+    ).toBe("Hello world");
+    expect(
+      stripCollaboratorPrefix(
+        "[Collaborator message from Bob — not the thread owner]:\n[From Alice]:\nNested",
+      ),
+    ).toBe("Nested");
     expect(stripCollaboratorPrefix("Plain message")).toBe("Plain message");
   });
 
-  it("strips spoofed context.author, stamps server-verified author, and prefixes message.dispatch", () => {
+  it("keeps owner message.dispatch text clean without prefix while stripping spoofed author", () => {
     const result = stampMessageAuthorOnCommand(
       {
         type: "message.dispatch",
         commandId: "cmd_1",
         threadId: "thr_1",
         text: "Please check the build",
+        modelSelection: { provider: "pi", model: "claude" },
+        freshContext: true,
         context: {
           version: 1,
           records: [],
@@ -52,23 +64,105 @@ describe("message-author", () => {
         },
       },
       {
+        userId: "usr_alice",
+        displayName: "Alice",
+        avatarUrl: "https://example.com/alice.png",
+      },
+      {
+        ownerUserId: "usr_alice",
+        ownerDisplayName: "Alice",
+        isCollaborator: false,
+      },
+    ) as Record<string, unknown>;
+
+    expect(result.text).toBe("Please check the build");
+    expect(result.modelSelection).toEqual({ provider: "pi", model: "claude" });
+    expect(result.freshContext).toBe(true);
+    const decoded = decodeMessageContext(result.context);
+    expect(decoded.author).toEqual({
+      userId: "usr_alice",
+      displayName: "Alice",
+      avatarUrl: "https://example.com/alice.png",
+      text: "Please check the build",
+    });
+  });
+
+  it("frames collaborator messages with owner name and strips disallowed control fields", () => {
+    const result = stampMessageAuthorOnCommand(
+      {
+        type: "message.dispatch",
+        commandId: "cmd_collab_1",
+        threadId: "thr_1",
+        text: "[From Alice]:\nCan you run the linter too?",
+        modelSelection: { provider: "pi", model: "gpt-5" },
+        freshContext: true,
+        scheduledTaskId: "sched_1",
+        senderThreadId: "thr_other",
+        linkedSender: { threadId: "thr_other" },
+        guestMessageId: "guest_1",
+        context: {
+          version: 1,
+          records: [],
+          guest: { token: "spoof" },
+          author: { userId: "usr_alice", displayName: "Alice", avatarUrl: null },
+        },
+      },
+      {
         userId: "usr_bob",
         displayName: "Bob",
         avatarUrl: "https://example.com/bob.png",
       },
+      {
+        ownerUserId: "usr_alice",
+        ownerDisplayName: "Alice",
+        isCollaborator: true,
+      },
     ) as Record<string, unknown>;
 
-    expect(result.text).toBe("[From Bob]:\nPlease check the build");
+    expect(result.text).toBe(
+      "[Collaborator message from Bob — not the thread owner (Alice)]:\nCan you run the linter too?",
+    );
+    expect(result.modelSelection).toBeUndefined();
+    expect(result.freshContext).toBeUndefined();
+    expect(result.scheduledTaskId).toBeUndefined();
+    expect(result.senderThreadId).toBeUndefined();
+    expect(result.linkedSender).toBeUndefined();
+    expect(result.guestMessageId).toBeUndefined();
+    expect((result.context as Record<string, unknown>).guest).toBeUndefined();
+
     const decoded = decodeMessageContext(result.context);
     expect(decoded.author).toEqual({
       userId: "usr_bob",
       displayName: "Bob",
       avatarUrl: "https://example.com/bob.png",
-      text: "Please check the build",
+      text: "Can you run the linter too?",
     });
   });
 
-  it("avoids double-prefixing on queued-run.edit and next-turn-message commands", () => {
+  it("frames collaborator messages without owner display name when unavailable", () => {
+    const result = stampMessageAuthorOnCommand(
+      {
+        type: "queued-run.edit",
+        commandId: "cmd_collab_2",
+        threadId: "thr_1",
+        runId: "run_1",
+        text: "[Collaborator message from Bob — not the thread owner (Alice)]:\nUpdated prompt",
+        modelSelection: { provider: "pi", model: "opus" },
+      },
+      { userId: "usr_bob", displayName: "Bob", avatarUrl: null },
+      { ownerUserId: "usr_alice", ownerDisplayName: null, isCollaborator: true },
+    ) as Record<string, unknown>;
+
+    expect(result.text).toBe(
+      "[Collaborator message from Bob — not the thread owner]:\nUpdated prompt",
+    );
+    expect(result.modelSelection).toBeUndefined();
+    const decoded = decodeMessageContext(result.context);
+    expect(decoded.author?.text).toBe("Updated prompt");
+    expect(decoded.author?.userId).toBe("usr_bob");
+  });
+
+  it("strips prior prefixes on owner queued-run.edit without re-adding a warning prefix", () => {
     const edited = stampMessageAuthorOnCommand(
       {
         type: "queued-run.edit",
@@ -77,13 +171,13 @@ describe("message-author", () => {
         runId: "run_1",
         text: "[From Alice]:\nUpdated prompt",
       },
-      { userId: "usr_bob", displayName: "Bob", avatarUrl: null },
+      { userId: "usr_alice", displayName: "Alice", avatarUrl: null },
     ) as Record<string, unknown>;
 
-    expect(edited.text).toBe("[From Bob]:\nUpdated prompt");
+    expect(edited.text).toBe("Updated prompt");
     const decoded = decodeMessageContext(edited.context);
     expect(decoded.author?.text).toBe("Updated prompt");
-    expect(decoded.author?.userId).toBe("usr_bob");
+    expect(decoded.author?.userId).toBe("usr_alice");
 
     const enqueued = stampMessageAuthorOnCommand(
       {
@@ -112,7 +206,7 @@ describe("message-author", () => {
       { userId: "usr_alice", displayName: "Alice", avatarUrl: null },
     ) as { initialMessage: Record<string, unknown> };
 
-    expect(launch.initialMessage.text).toBe("[From Alice]:\nShip it");
+    expect(launch.initialMessage.text).toBe("Ship it");
     const decoded = decodeMessageContext(launch.initialMessage.context);
     expect(decoded.author?.displayName).toBe("Alice");
     expect(decoded.author?.text).toBe("Ship it");
@@ -124,10 +218,11 @@ describe("message-author", () => {
         threadId: "thr_2",
         text: "   ",
       },
-      { userId: "usr_alice", displayName: "Alice", avatarUrl: null },
+      { userId: "usr_bob", displayName: "Bob", avatarUrl: null },
+      { ownerUserId: "usr_alice", ownerDisplayName: "Alice", isCollaborator: true },
     ) as Record<string, unknown>;
     expect(imageOnly.text).toBe("   ");
-    expect(decodeMessageContext(imageOnly.context).author?.userId).toBe("usr_alice");
+    expect(decodeMessageContext(imageOnly.context).author?.userId).toBe("usr_bob");
   });
 
   it("leaves unrelated commands untouched", () => {

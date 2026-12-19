@@ -126,6 +126,7 @@ describe("LivePresenceHub", () => {
           updatedAt: 1_000,
         },
       ],
+      threadAccess: [],
     });
 
     hub.accept(
@@ -419,5 +420,86 @@ describe("LivePresenceHub", () => {
     });
     expect(unchanged).toBe(false);
     expect(wsBob.parsedEvents().length).toBe(bobBefore + 1);
+  });
+
+  it("masks private threadId and typingThreadId for non-owners in snapshot and peers.updated", () => {
+    const privateThreads = new Map([["thr_secret", "usr_alice"]]);
+    const hub = new LivePresenceHub({
+      now: () => 40_000,
+      presenceThrottleMs: 0,
+      isThreadVisibleToViewer: (threadId, viewerUserId) => {
+        const owner = privateThreads.get(threadId);
+        return !owner || owner === viewerUserId;
+      },
+    });
+    const wsAlice = new FakeLiveSocket();
+    const wsBob = new FakeLiveSocket();
+
+    hub.accept(
+      wsAlice,
+      makeIdentity({ userId: "usr_alice", sessionId: "sess_a", displayName: "Alice" }),
+      EMPTY_SNAPSHOT,
+    );
+    wsAlice.emitMessage(
+      JSON.stringify({
+        type: "presence",
+        threadId: "thr_secret",
+        typingThreadId: "thr_secret",
+      }),
+    );
+
+    // Bob joins while Alice is inside her private thread: Bob's snapshot masks Alice's threadId & typingThreadId.
+    hub.accept(
+      wsBob,
+      makeIdentity({ userId: "usr_bob", sessionId: "sess_b", displayName: "Bob" }),
+      EMPTY_SNAPSHOT,
+    );
+    const bobSnap = wsBob.parsedEvents()[0]!;
+    expect(bobSnap.type).toBe("snapshot");
+    if (bobSnap.type === "snapshot") {
+      const aliceFromBob = bobSnap.peers.find((p) => p.userId === "usr_alice")!;
+      expect(aliceFromBob.threadId).toBeNull();
+      expect(aliceFromBob.typingThreadId).toBeNull();
+    }
+
+    // Alice still sees her own private threadId in buildPeersForViewer and peers.updated.
+    const aliceSelf = hub.buildPeersForViewer("usr_alice").find((p) => p.userId === "usr_alice")!;
+    expect(aliceSelf.threadId).toBe("thr_secret");
+    expect(aliceSelf.typingThreadId).toBe("thr_secret");
+
+    // When Alice moves to a public thread, Bob sees it unmasked.
+    wsAlice.emitMessage(
+      JSON.stringify({
+        type: "presence",
+        threadId: "thr_public",
+        typingThreadId: "thr_public",
+      }),
+    );
+    const bobLast = wsBob.parsedEvents().at(-1)!;
+    expect(bobLast.type).toBe("peers.updated");
+    if (bobLast.type === "peers.updated") {
+      const aliceFromBob = bobLast.peers.find((p) => p.userId === "usr_alice")!;
+      expect(aliceFromBob.threadId).toBe("thr_public");
+      expect(aliceFromBob.typingThreadId).toBe("thr_public");
+    }
+
+    // Personalized threadAccess.updated delivers distinct myRole per socket.
+    hub.broadcastThreadAccessUpdated((live) => ({
+      threadId: "thr_public",
+      ownerUserId: "usr_alice",
+      ownerDisplayName: "Alice",
+      accessMode: "org_view",
+      collaboratorUserIds: [],
+      myRole: live.userId === "usr_alice" ? "owner" : "view",
+    }));
+
+    const aliceAccess = wsAlice.parsedEvents().at(-1)!;
+    const bobAccess = wsBob.parsedEvents().at(-1)!;
+    expect(aliceAccess.type).toBe("threadAccess.updated");
+    expect(bobAccess.type).toBe("threadAccess.updated");
+    if (aliceAccess.type === "threadAccess.updated" && bobAccess.type === "threadAccess.updated") {
+      expect(aliceAccess.access.myRole).toBe("owner");
+      expect(bobAccess.access.myRole).toBe("view");
+    }
   });
 });

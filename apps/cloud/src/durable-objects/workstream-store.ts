@@ -13,6 +13,8 @@ import {
   WORKSTREAM_TITLE_MAX_CHARS,
   type CreateWorkstreamInput,
   type CreateWorkstreamItemInput,
+  type ThreadAccessMode,
+  type ThreadAccessRole,
   type UpdateWorkstreamItemPatch,
   type UpdateWorkstreamPatch,
   type WorkstreamAuthor,
@@ -25,6 +27,12 @@ import {
   type WorkstreamTemplate,
   type WorkstreamTrackSummary,
 } from "../lib/workstream-types.ts";
+import { normalizeAccessMode, resolveThreadAccessRole } from "./thread-access-store.ts";
+
+export interface WorkstreamViewerContext {
+  readonly userId: string;
+  readonly canWrite: boolean;
+}
 
 export interface WorkstreamSqlLike {
   exec<T extends Record<string, SqlStorageValue> = Record<string, SqlStorageValue>>(
@@ -134,6 +142,7 @@ type ThreadTrackRow = {
   readonly project_id: string | null;
   readonly shell_json: string | null;
   readonly created_by_user_id: string | null;
+  readonly access_mode?: string | null;
   readonly updated_at: number;
 };
 
@@ -300,6 +309,8 @@ export function parseTrackSummaryFromShell(input: {
   readonly createdByUserId: string | null;
   readonly createdByName: string | null;
   readonly fallbackUpdatedAtMs: number;
+  readonly accessMode?: ThreadAccessMode;
+  readonly myRole?: ThreadAccessRole;
 }): WorkstreamTrackSummary {
   const shell = input.shell;
   const titleRaw = typeof shell?.title === "string" ? shell.title.trim() : "";
@@ -329,6 +340,8 @@ export function parseTrackSummaryFromShell(input: {
       new Date(
         Number.isFinite(input.fallbackUpdatedAtMs) ? input.fallbackUpdatedAtMs : Date.now(),
       ).toISOString(),
+    accessMode: input.accessMode ?? "org_view",
+    myRole: input.myRole ?? "view",
   };
 }
 
@@ -394,7 +407,10 @@ export class WorkstreamStore {
     this.sql = sql;
   }
 
-  listWorkstreams(memberNames?: ReadonlyMap<string, string>): {
+  listWorkstreams(
+    memberNames?: ReadonlyMap<string, string>,
+    viewer?: WorkstreamViewerContext,
+  ): {
     readonly workstreams: Array<WorkstreamSummary>;
     readonly tracks: Array<WorkstreamTrackSummary>;
   } {
@@ -406,7 +422,7 @@ export class WorkstreamStore {
         `SELECT * FROM workstream_items ORDER BY position ASC, created_at ASC`,
       )
       .toArray();
-    const tracks = this.listAllWorkstreamTracks(memberNames);
+    const tracks = this.listAllWorkstreamTracks(memberNames, viewer);
 
     const itemsByWs = new Map<string, Array<WorkstreamItemRecord>>();
     for (const row of itemRows) {
@@ -466,19 +482,21 @@ export class WorkstreamStore {
   getWorkstreamDetail(
     workstreamId: string,
     memberNames?: ReadonlyMap<string, string>,
+    viewer?: WorkstreamViewerContext,
   ): WorkstreamDetail | null {
     const workstream = this.getWorkstream(workstreamId);
     if (!workstream) return null;
     const items = this.listItemsForWorkstream(workstreamId);
-    const tracks = this.listTracksForWorkstream(workstreamId, memberNames);
+    const tracks = this.listTracksForWorkstream(workstreamId, memberNames, viewer);
     return { workstream, items, tracks };
   }
 
   getWorkstreamSummary(
     workstreamId: string,
     memberNames?: ReadonlyMap<string, string>,
+    viewer?: WorkstreamViewerContext,
   ): WorkstreamSummary | null {
-    const detail = this.getWorkstreamDetail(workstreamId, memberNames);
+    const detail = this.getWorkstreamDetail(workstreamId, memberNames, viewer);
     if (!detail) return null;
     return summarizeWorkstream(detail.workstream, detail.items, detail.tracks);
   }
@@ -958,59 +976,95 @@ export class WorkstreamStore {
     return row?.workstream_id ?? null;
   }
 
-  listTracksForWorkstream(
-    workstreamId: string,
-    memberNames?: ReadonlyMap<string, string>,
-  ): Array<WorkstreamTrackSummary> {
-    const rows = this.sql
-      .exec<ThreadTrackRow>(
-        `SELECT thread_id, workstream_id, project_id, shell_json, created_by_user_id, updated_at
-         FROM thread_registry
-         WHERE workstream_id = ? AND deleted_at IS NULL AND prewarmed_only = 0
-         ORDER BY updated_at DESC`,
-        workstreamId,
-      )
-      .toArray();
-    return rows.map((row) =>
-      parseTrackSummaryFromShell({
-        threadId: row.thread_id,
-        workstreamId: row.workstream_id ?? workstreamId,
-        projectId: row.project_id ?? null,
-        shell: parseShellJson(row.shell_json),
-        createdByUserId: row.created_by_user_id ?? null,
-        createdByName: (row.created_by_user_id && memberNames?.get(row.created_by_user_id)) ?? null,
-        fallbackUpdatedAtMs: row.updated_at,
-      }),
-    );
+  private loadViewerCollaboratorThreadIds(viewer?: WorkstreamViewerContext): ReadonlySet<string> {
+    if (!viewer?.userId) return new Set();
+    try {
+      const rows = this.sql
+        .exec<{ thread_id: string }>(
+          `SELECT thread_id FROM thread_collaborators WHERE user_id = ?`,
+          viewer.userId,
+        )
+        .toArray();
+      return new Set(rows.map((r) => r.thread_id));
+    } catch {
+      return new Set();
+    }
   }
 
-  listAllWorkstreamTracks(
+  private mapTrackRows(
+    rows: ReadonlyArray<ThreadTrackRow>,
+    fallbackWorkstreamId: string | null,
     memberNames?: ReadonlyMap<string, string>,
+    viewer?: WorkstreamViewerContext,
   ): Array<WorkstreamTrackSummary> {
-    const rows = this.sql
-      .exec<ThreadTrackRow>(
-        `SELECT thread_id, workstream_id, project_id, shell_json, created_by_user_id, updated_at
-         FROM thread_registry
-         WHERE workstream_id IS NOT NULL AND deleted_at IS NULL AND prewarmed_only = 0
-         ORDER BY updated_at DESC`,
-      )
-      .toArray();
-    return rows
-      .filter((row): row is ThreadTrackRow & { workstream_id: string } =>
-        Boolean(row.workstream_id),
-      )
-      .map((row) =>
+    const collabThreadIds = this.loadViewerCollaboratorThreadIds(viewer);
+    const tracks: Array<WorkstreamTrackSummary> = [];
+    for (const row of rows) {
+      const wsId = row.workstream_id ?? fallbackWorkstreamId;
+      if (!wsId) continue;
+      const accessMode = normalizeAccessMode(row.access_mode);
+      const myRole: ThreadAccessRole = viewer
+        ? resolveThreadAccessRole({
+            ownerUserId: row.created_by_user_id ?? null,
+            accessMode,
+            isCollaborator: collabThreadIds.has(row.thread_id),
+            viewerUserId: viewer.userId,
+            viewerCanWrite: viewer.canWrite,
+          })
+        : accessMode === "private"
+          ? "none"
+          : accessMode === "org_collaborate"
+            ? "collaborate"
+            : "view";
+      if (myRole === "none") continue;
+      tracks.push(
         parseTrackSummaryFromShell({
           threadId: row.thread_id,
-          workstreamId: row.workstream_id,
+          workstreamId: wsId,
           projectId: row.project_id ?? null,
           shell: parseShellJson(row.shell_json),
           createdByUserId: row.created_by_user_id ?? null,
           createdByName:
             (row.created_by_user_id && memberNames?.get(row.created_by_user_id)) ?? null,
           fallbackUpdatedAtMs: row.updated_at,
+          accessMode,
+          myRole,
         }),
       );
+    }
+    return tracks;
+  }
+
+  listTracksForWorkstream(
+    workstreamId: string,
+    memberNames?: ReadonlyMap<string, string>,
+    viewer?: WorkstreamViewerContext,
+  ): Array<WorkstreamTrackSummary> {
+    const rows = this.sql
+      .exec<ThreadTrackRow>(
+        `SELECT thread_id, workstream_id, project_id, shell_json, created_by_user_id, access_mode, updated_at
+         FROM thread_registry
+         WHERE workstream_id = ? AND deleted_at IS NULL AND prewarmed_only = 0
+         ORDER BY updated_at DESC`,
+        workstreamId,
+      )
+      .toArray();
+    return this.mapTrackRows(rows, workstreamId, memberNames, viewer);
+  }
+
+  listAllWorkstreamTracks(
+    memberNames?: ReadonlyMap<string, string>,
+    viewer?: WorkstreamViewerContext,
+  ): Array<WorkstreamTrackSummary> {
+    const rows = this.sql
+      .exec<ThreadTrackRow>(
+        `SELECT thread_id, workstream_id, project_id, shell_json, created_by_user_id, access_mode, updated_at
+         FROM thread_registry
+         WHERE workstream_id IS NOT NULL AND deleted_at IS NULL AND prewarmed_only = 0
+         ORDER BY updated_at DESC`,
+      )
+      .toArray();
+    return this.mapTrackRows(rows, null, memberNames, viewer);
   }
 
   countTracksForWorkstream(workstreamId: string): number {

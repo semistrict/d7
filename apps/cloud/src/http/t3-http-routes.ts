@@ -237,7 +237,7 @@ interface HttpRoutingHint {
 }
 
 function extractRoutingHintFromHttpPath(pathname: string, url: URL): HttpRoutingHint {
-  const orchMatch = /^\/api\/orchestration\/threads\/([^/]+)/.exec(pathname);
+  const orchMatch = /^\/api\/(?:orchestration\/)?threads\/([^/]+)/.exec(pathname);
   if (orchMatch?.[1]) {
     return {
       threadId: decodeURIComponent(orchMatch[1]),
@@ -1311,6 +1311,19 @@ async function handleT3HttpRoutesInner(
     const stem = rawName.replace(/\.[^.]+$/, "");
     const record = await hub.lookupHubAttachment(stem);
     if (record) {
+      const attachThreadId =
+        (record.threadId && record.threadId !== "pending" ? record.threadId : null) ??
+        threadIdFromAttachmentId(stem);
+      if (attachThreadId) {
+        const attachRole = await hub.getThreadAccessRoleForUser(
+          attachThreadId,
+          activeSession.userId,
+          hasDockyardPermission(activeSession, "threads:write"),
+        );
+        if (attachRole === "none") {
+          return json({ error: "Attachment not found" }, 404);
+        }
+      }
       const obj = await env.BACKUPS.get(record.r2Key);
       if (obj) {
         const headers = buildHubAssetResponseHeaders({
@@ -1364,11 +1377,8 @@ async function handleT3HttpRoutesInner(
   }
 
   // 2. Thread-scoped & asset/preview-stream HTTP/WS routes -> dedicated per-thread SandboxVmDO
-  if (
-    request.method !== "GET" &&
-    request.method !== "HEAD" &&
-    !hasDockyardPermission(activeSession, "threads:write")
-  ) {
+  const canWrite = hasDockyardPermission(activeSession, "threads:write");
+  if (request.method !== "GET" && request.method !== "HEAD" && !canWrite) {
     return json({ error: "Forbidden: read-only org member" }, 403);
   }
   const hint = extractRoutingHintFromHttpPath(pathname, url);
@@ -1378,9 +1388,27 @@ async function handleT3HttpRoutesInner(
     assetTokenPrefix: hint.assetTokenPrefix,
     attachmentId: hint.attachmentId,
     workspaceRoot: hint.workspaceRoot,
+    viewerUserId: activeSession.userId,
   });
   if (!resolved) {
     return json({ error: "No active thread sandbox for this route" }, 404);
+  }
+  if (
+    resolved.threadId &&
+    resolved.threadId !== "asset" &&
+    !resolved.threadId.startsWith("org-util-")
+  ) {
+    const threadRole = await hub.getThreadAccessRoleForUser(
+      resolved.threadId,
+      activeSession.userId,
+      canWrite,
+    );
+    if (threadRole === "none") {
+      return json({ error: "Thread not found" }, 404);
+    }
+    if (request.method !== "GET" && request.method !== "HEAD" && threadRole === "view") {
+      return json({ error: "Forbidden: read-only access on this thread" }, 403);
+    }
   }
 
   const [environmentId, brokerToken, sandboxId] = await Promise.all([
