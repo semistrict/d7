@@ -29,6 +29,7 @@ import {
 } from "@t3tools/shared/realtimeVoiceTools";
 import type { WorkspaceHubDO } from "../durable-objects/workspace-hub-do.ts";
 import { threadComputeStub, type AppEnv } from "../env.ts";
+import { hasDockyardPermission } from "../lib/bouncer-config.ts";
 import { emitLog } from "../lib/observability.ts";
 import { mintSandboxBrokerToken } from "../lib/sandbox-broker.ts";
 import { vmIdForThread } from "../lib/sandbox-runner.ts";
@@ -504,7 +505,11 @@ export async function handleRealtimeVoiceRoutes(input: {
     if (name === "list_threads") {
       const projectId = asString(args.projectId) ?? asString(body?.projectId) ?? null;
       const limit = Math.max(1, Math.min(40, Math.floor(asNumber(args.limit) ?? 20)));
-      const result = (await hub.listDistributedThreads({ orgId: session.orgId, projectId })) as {
+      const result = (await hub.listDistributedThreads({
+        orgId: session.orgId,
+        projectId,
+        viewerUserId: session.userId,
+      })) as {
         readonly shells: ReadonlyArray<Record<string, unknown>>;
       };
       return json({
@@ -565,6 +570,25 @@ export async function handleRealtimeVoiceRoutes(input: {
     }
 
     if (!miniOrbEnabled) {
+      const isReadOnlyTool =
+        name === "read_thread" ||
+        name === "list_files" ||
+        name === "read_file" ||
+        name === "search_code" ||
+        name === "git_status" ||
+        name === "git_diff";
+      const canWrite = hasDockyardPermission(session, "threads:write");
+      if (!isReadOnlyTool && !canWrite) {
+        return json(
+          {
+            ok: false,
+            outputJson: JSON.stringify({
+              error: "Forbidden: missing required permission threads:write.",
+            }),
+          },
+          403,
+        );
+      }
       const targetThreadId = asString(args.threadId) ?? asString(body?.threadId) ?? null;
       const sandboxTarget = await hub
         .resolveHttpSandboxTarget({
@@ -573,9 +597,45 @@ export async function handleRealtimeVoiceRoutes(input: {
           assetTokenPrefix: null,
           attachmentId: null,
           workspaceRoot: null,
+          viewerUserId: session.userId,
         })
         .catch(() => null);
       if (sandboxTarget) {
+        const threadRole = await hub.getThreadAccessRoleForUser(
+          sandboxTarget.threadId,
+          session.userId,
+          canWrite,
+        );
+        if (threadRole === "none") {
+          return json(
+            {
+              ok: false,
+              outputJson: JSON.stringify({ error: "Thread not found." }),
+            },
+            404,
+          );
+        }
+        if (!isReadOnlyTool) {
+          const isCollaboratorAllowedTool =
+            name === "send_to_thread" || name === "interrupt_thread" || name === "create_thread";
+          const allowed = isCollaboratorAllowedTool
+            ? threadRole === "owner" || threadRole === "collaborate"
+            : threadRole === "owner";
+          if (!allowed) {
+            return json(
+              {
+                ok: false,
+                outputJson: JSON.stringify({
+                  error:
+                    threadRole === "view"
+                      ? "Forbidden: read-only access on this thread."
+                      : "Forbidden: only the thread owner can perform this action.",
+                }),
+              },
+              403,
+            );
+          }
+        }
         return forwardToSandboxTarget({
           request,
           method,

@@ -656,6 +656,7 @@ export async function handleSandboxBrokerRoutes(
       const result = await hub.searchDistributedThreads({
         query: body?.query ?? "",
         projectId: body?.projectId ?? null,
+        viewerUserId: claims.userId,
         ...(typeof body?.limit === "number" ? { limit: body.limit } : {}),
       });
       return json(result, 200);
@@ -678,7 +679,7 @@ export async function handleSandboxBrokerRoutes(
         commandType: body.commandType,
         ...(body.payload ? { payload: body.payload } : {}),
       });
-      return json(result, result.ok ? 200 : 404);
+      return json(result, result.ok ? 200 : (result.status ?? 404));
     }
 
     if (url.pathname === "/_sandbox-broker/orchestrator/launch-thread" && method === "POST") {
@@ -814,6 +815,7 @@ export async function handleSandboxBrokerRoutes(
       const result = await hub.listDistributedThreads({
         orgId: claims.orgId,
         projectId: projectId || null,
+        viewerUserId: claims.userId,
       });
       return json(result, 200);
     }

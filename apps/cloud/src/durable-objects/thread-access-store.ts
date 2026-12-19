@@ -45,6 +45,16 @@ export function normalizeAccessMode(raw: unknown): ThreadAccessMode {
   return "org_view";
 }
 
+export function isRowVisibleToViewer(
+  row: { readonly access_mode?: string | null; readonly created_by_user_id: string | null },
+  viewerUserId?: string | null,
+): boolean {
+  if (!viewerUserId) return true;
+  if (normalizeAccessMode(row.access_mode) !== "private") return true;
+  if (!row.created_by_user_id) return true;
+  return row.created_by_user_id === viewerUserId;
+}
+
 export function resolveThreadAccessRole(input: {
   readonly ownerUserId: string | null;
   readonly accessMode: ThreadAccessMode;
@@ -65,6 +75,40 @@ export function resolveThreadAccessRole(input: {
     return "collaborate";
   }
   return "view";
+}
+
+export function buildThreadAccessSummary(input: {
+  readonly threadId: string;
+  readonly ownerUserId: string | null;
+  readonly accessMode: ThreadAccessMode;
+  readonly collaboratorUserIds: ReadonlyArray<string>;
+  readonly viewerUserId: string;
+  readonly viewerCanWrite: boolean;
+  readonly memberNames: ReadonlyMap<string, string>;
+}): ThreadAccessSummary {
+  const collaboratorUserIds = input.ownerUserId
+    ? input.collaboratorUserIds.filter((uid) => uid !== input.ownerUserId)
+    : [...input.collaboratorUserIds];
+  const isCollaborator =
+    Boolean(input.viewerUserId) && collaboratorUserIds.includes(input.viewerUserId);
+  const myRole = resolveThreadAccessRole({
+    ownerUserId: input.ownerUserId,
+    accessMode: input.accessMode,
+    isCollaborator,
+    viewerUserId: input.viewerUserId,
+    viewerCanWrite: input.viewerCanWrite,
+  });
+  const hidden = myRole === "none";
+  return {
+    threadId: input.threadId,
+    ownerUserId: hidden ? null : input.ownerUserId,
+    ownerDisplayName: hidden
+      ? null
+      : ((input.ownerUserId && input.memberNames.get(input.ownerUserId)) ?? null),
+    accessMode: input.accessMode,
+    collaboratorUserIds: hidden ? [] : collaboratorUserIds,
+    myRole,
+  };
 }
 
 function normalizeCollaboratorUserIds(
@@ -92,10 +136,6 @@ export class ThreadAccessStore {
 
   constructor(sql: ThreadAccessSqlLike) {
     this.sql = sql;
-  }
-
-  normalizeAccessMode(raw: unknown): ThreadAccessMode {
-    return normalizeAccessMode(raw);
   }
 
   getCollaboratorUserIds(threadId: string): Array<string> {
@@ -137,13 +177,19 @@ export class ThreadAccessStore {
     if (!row) return;
 
     const now = Date.now();
-    const ownerUserId = row.created_by_user_id ?? null;
+    const actingUserId = input.actingUserId.trim() || null;
+    const ownerUserId = row.created_by_user_id ?? actingUserId;
+    const nextMode = input.accessMode !== undefined ? normalizeAccessMode(input.accessMode) : null;
 
-    if (input.accessMode !== undefined) {
-      const normalizedMode = normalizeAccessMode(input.accessMode);
+    if (nextMode !== null || (!row.created_by_user_id && actingUserId)) {
       this.sql.exec(
-        `UPDATE thread_registry SET access_mode = ?, updated_at = ? WHERE thread_id = ? AND deleted_at IS NULL`,
-        normalizedMode,
+        `UPDATE thread_registry
+         SET access_mode = COALESCE(?, access_mode),
+             created_by_user_id = COALESCE(created_by_user_id, ?),
+             updated_at = ?
+         WHERE thread_id = ? AND deleted_at IS NULL`,
+        nextMode,
+        actingUserId,
         now,
         threadId,
       );
@@ -171,24 +217,16 @@ export class ThreadAccessStore {
     memberNames: ReadonlyMap<string, string>,
     excludeThreadId?: string,
   ): Array<ThreadAccessSummary> {
-    const rows = excludeThreadId
-      ? this.sql
-          .exec<ThreadAccessRow>(
-            `SELECT thread_id, created_by_user_id, access_mode
-             FROM thread_registry
-             WHERE deleted_at IS NULL AND prewarmed_only = 0 AND thread_id != ?
-             ORDER BY updated_at DESC`,
-            excludeThreadId,
-          )
-          .toArray()
-      : this.sql
-          .exec<ThreadAccessRow>(
-            `SELECT thread_id, created_by_user_id, access_mode
-             FROM thread_registry
-             WHERE deleted_at IS NULL AND prewarmed_only = 0
-             ORDER BY updated_at DESC`,
-          )
-          .toArray();
+    const whereExclude = excludeThreadId ? " AND thread_id != ?" : "";
+    const rows = this.sql
+      .exec<ThreadAccessRow>(
+        `SELECT thread_id, created_by_user_id, access_mode
+         FROM thread_registry
+         WHERE deleted_at IS NULL AND prewarmed_only = 0${whereExclude}
+         ORDER BY updated_at DESC`,
+        ...(excludeThreadId ? [excludeThreadId] : []),
+      )
+      .toArray();
 
     const collabRows = this.sql
       .exec<ThreadCollaboratorRow>(
@@ -204,29 +242,18 @@ export class ThreadAccessStore {
 
     const result: Array<ThreadAccessSummary> = [];
     for (const row of rows) {
-      const ownerUserId = row.created_by_user_id ?? null;
-      const accessMode = normalizeAccessMode(row.access_mode);
-      const rawCollabs = collabsByThread.get(row.thread_id) ?? [];
-      const collaboratorUserIds = ownerUserId
-        ? rawCollabs.filter((uid) => uid !== ownerUserId)
-        : rawCollabs;
-      const isCollaborator = Boolean(viewerUserId) && collaboratorUserIds.includes(viewerUserId);
-      const myRole = resolveThreadAccessRole({
-        ownerUserId,
-        accessMode,
-        isCollaborator,
+      const summary = buildThreadAccessSummary({
+        threadId: row.thread_id,
+        ownerUserId: row.created_by_user_id ?? null,
+        accessMode: normalizeAccessMode(row.access_mode),
+        collaboratorUserIds: collabsByThread.get(row.thread_id) ?? [],
         viewerUserId,
         viewerCanWrite,
+        memberNames,
       });
-      if (myRole === "none") continue;
-      result.push({
-        threadId: row.thread_id,
-        ownerUserId,
-        ownerDisplayName: (ownerUserId && memberNames.get(ownerUserId)) ?? null,
-        accessMode,
-        collaboratorUserIds,
-        myRole,
-      });
+      if (summary.myRole !== "none") {
+        result.push(summary);
+      }
     }
     return result;
   }
@@ -248,41 +275,36 @@ export class ThreadAccessStore {
       .toArray()[0];
     if (!row) return null;
 
-    const ownerUserId = row.created_by_user_id ?? null;
-    const accessMode = normalizeAccessMode(row.access_mode);
-    const rawCollabs = this.getCollaboratorUserIds(threadId);
-    const collaboratorUserIds = ownerUserId
-      ? rawCollabs.filter((uid) => uid !== ownerUserId)
-      : rawCollabs;
-    const isCollaborator = Boolean(viewerUserId) && collaboratorUserIds.includes(viewerUserId);
-    const myRole = resolveThreadAccessRole({
-      ownerUserId,
-      accessMode,
-      isCollaborator,
+    return buildThreadAccessSummary({
+      threadId: row.thread_id,
+      ownerUserId: row.created_by_user_id ?? null,
+      accessMode: normalizeAccessMode(row.access_mode),
+      collaboratorUserIds: this.getCollaboratorUserIds(threadId),
       viewerUserId,
       viewerCanWrite,
+      memberNames,
     });
-
-    return {
-      threadId: row.thread_id,
-      ownerUserId: myRole === "none" ? null : ownerUserId,
-      ownerDisplayName:
-        myRole === "none" ? null : ((ownerUserId && memberNames.get(ownerUserId)) ?? null),
-      accessMode,
-      collaboratorUserIds: myRole === "none" ? [] : collaboratorUserIds,
-      myRole,
-    };
   }
 
-  isPrivateThread(threadId: string): boolean {
-    const row = this.sql
-      .exec<{ access_mode: string | null }>(
-        `SELECT access_mode FROM thread_registry WHERE thread_id = ? AND deleted_at IS NULL LIMIT 1`,
-        threadId,
+  getPrivateThreadOwners(threadIds: ReadonlyArray<string>): Map<string, string> {
+    const owners = new Map<string, string>();
+    if (threadIds.length === 0) return owners;
+    const placeholders = threadIds.map(() => "?").join(", ");
+    const rows = this.sql
+      .exec<{ thread_id: string; created_by_user_id: string }>(
+        `SELECT thread_id, created_by_user_id
+         FROM thread_registry
+         WHERE thread_id IN (${placeholders})
+           AND deleted_at IS NULL
+           AND access_mode = 'private'
+           AND created_by_user_id IS NOT NULL`,
+        ...threadIds,
       )
-      .toArray()[0];
-    if (!row) return false;
-    return normalizeAccessMode(row.access_mode) === "private";
+      .toArray();
+    for (const row of rows) {
+      owners.set(row.thread_id, row.created_by_user_id);
+    }
+    return owners;
   }
 
   isThreadVisibleToViewer(threadId: string, viewerUserId: string): boolean {
@@ -295,10 +317,7 @@ export class ThreadAccessStore {
         threadId,
       )
       .toArray()[0];
-    if (!row) return true;
-    if (normalizeAccessMode(row.access_mode) !== "private") return true;
-    if (!row.created_by_user_id) return true;
-    return row.created_by_user_id === viewerUserId;
+    return row ? isRowVisibleToViewer(row, viewerUserId) : true;
   }
 
   deleteCollaboratorsForThread(threadId: string): void {

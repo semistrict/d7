@@ -3,6 +3,7 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   THREAD_ACCESS_MIGRATION_STATEMENTS,
   ThreadAccessStore,
+  isRowVisibleToViewer,
   normalizeAccessMode,
   resolveThreadAccessRole,
   type ThreadAccessSqlLike,
@@ -326,9 +327,61 @@ describe("ThreadAccessStore", () => {
     expect(
       store.getThreadAccessForViewer("thr_deleted", "usr_alice", true, memberNames),
     ).toBeNull();
-    expect(store.isPrivateThread("thr_private")).toBe(true);
-    expect(store.isPrivateThread("thr_org_view")).toBe(false);
     expect(store.isThreadVisibleToViewer("thr_private", "usr_alice")).toBe(true);
     expect(store.isThreadVisibleToViewer("thr_private", "usr_bob")).toBe(false);
+    expect(
+      isRowVisibleToViewer({ access_mode: "private", created_by_user_id: "usr_alice" }, "usr_bob"),
+    ).toBe(false);
+    expect(
+      isRowVisibleToViewer(
+        { access_mode: "private", created_by_user_id: "usr_alice" },
+        "usr_alice",
+      ),
+    ).toBe(true);
+    expect(store.getPrivateThreadOwners(["thr_private", "thr_org_view", "thr_deleted"])).toEqual(
+      new Map([["thr_private", "usr_alice"]]),
+    );
+  });
+
+  it("atomically claims ownership on legacy null-owner threads when updating access to private", () => {
+    const { sql } = createTestSql();
+    const store = new ThreadAccessStore(sql);
+    const memberNames = new Map([
+      ["usr_alice", "Alice"],
+      ["usr_bob", "Bob"],
+    ]);
+
+    insertThread(sql, {
+      threadId: "thr_legacy",
+      ownerUserId: null,
+      accessMode: "org_view",
+    });
+
+    store.setThreadAccess("thr_legacy", {
+      accessMode: "private",
+      collaboratorUserIds: ["usr_alice", "usr_bob"],
+      actingUserId: "usr_alice",
+    });
+
+    // Alice claimed ownership and is excluded from collaborators; Bob is hidden from the private thread.
+    const aliceAccess = store.getThreadAccessForViewer(
+      "thr_legacy",
+      "usr_alice",
+      true,
+      memberNames,
+    );
+    expect(aliceAccess).toEqual({
+      threadId: "thr_legacy",
+      ownerUserId: "usr_alice",
+      ownerDisplayName: "Alice",
+      accessMode: "private",
+      collaboratorUserIds: ["usr_bob"],
+      myRole: "owner",
+    });
+
+    const bobAccess = store.getThreadAccessForViewer("thr_legacy", "usr_bob", true, memberNames);
+    expect(bobAccess?.myRole).toBe("none");
+    expect(store.isThreadVisibleToViewer("thr_legacy", "usr_bob")).toBe(false);
+    expect(store.isThreadVisibleToViewer("thr_legacy", "usr_alice")).toBe(true);
   });
 });

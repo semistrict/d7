@@ -49,6 +49,7 @@ import {
   decodeDataUrl,
   extractAttachmentIdsFromRpcPayload,
   inferAttachmentExtension,
+  parseAttachmentUploaderUserId,
   parseAttachmentUuidFromId,
   r2AttachmentObjectKey,
   signHubAssetToken,
@@ -74,7 +75,11 @@ import {
   computeNextRunAtMs,
   type StoredScheduledTask,
 } from "../lib/hub-scheduled-tasks.ts";
-import { formatOrgMemberLabel, stampMessageAuthorOnCommand } from "../lib/message-author.ts";
+import {
+  formatOrgMemberLabel,
+  formatRecentTranscriptMarkdown,
+  stampMessageAuthorOnCommand,
+} from "../lib/message-author.ts";
 import { listOrgProviderStatuses, resolveOrgGitHubToken } from "../lib/org-credentials.ts";
 import {
   emitLog,
@@ -123,6 +128,9 @@ import { LivePresenceHub } from "./live-presence-hub.ts";
 import {
   THREAD_ACCESS_MIGRATION_STATEMENTS,
   ThreadAccessStore,
+  buildThreadAccessSummary,
+  isRowVisibleToViewer,
+  normalizeAccessMode,
   resolveThreadAccessRole,
 } from "./thread-access-store.ts";
 import {
@@ -1053,8 +1061,17 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
     readonly limit?: number;
     readonly errorsOnly?: boolean;
     readonly threadId?: string | null;
+    readonly viewerUserId?: string | null;
   }): Promise<Array<HubActivityEntry>> {
     const limit = Math.max(1, Math.min(500, Math.round(options?.limit ?? 100)));
+    const viewerUserId = options?.viewerUserId?.trim() || null;
+    if (
+      options?.threadId &&
+      viewerUserId &&
+      !this.threadAccess.isThreadVisibleToViewer(options.threadId, viewerUserId)
+    ) {
+      return [];
+    }
     const clauses: Array<string> = [];
     const params: Array<string | number> = [];
     if (options?.errorsOnly) {
@@ -1063,6 +1080,18 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
     if (options?.threadId) {
       clauses.push(`thread_id = ?`);
       params.push(options.threadId);
+    }
+    if (viewerUserId) {
+      clauses.push(
+        `(thread_id IS NULL OR NOT EXISTS (
+          SELECT 1 FROM thread_registry tr
+          WHERE tr.thread_id = hub_activity_log.thread_id
+            AND tr.access_mode = 'private'
+            AND tr.created_by_user_id IS NOT NULL
+            AND tr.created_by_user_id != ?
+        ))`,
+      );
+      params.push(viewerUserId);
     }
     const where = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
     params.push(limit);
@@ -1105,8 +1134,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
     this.workstreams = new WorkstreamStore(this.ctx.storage.sql);
     this.threadAccess = new ThreadAccessStore(this.ctx.storage.sql);
     this.livePresence = new LivePresenceHub({
-      isThreadVisibleToViewer: (threadId, viewerUserId) =>
-        this.threadAccess.isThreadVisibleToViewer(threadId, viewerUserId),
+      getPrivateThreadOwners: (threadIds) => this.threadAccess.getPrivateThreadOwners(threadIds),
     });
     ctx.blockConcurrencyWhile(async () => {
       runSqlMigrations(this.ctx.storage.sql, MIGRATIONS);
@@ -1286,11 +1314,74 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
     }
   }
 
-  private isRowVisibleToViewer(row: ThreadRegistryRow, viewerUserId?: string | null): boolean {
-    if (!viewerUserId) return true;
-    if (this.threadAccess.normalizeAccessMode(row.access_mode) !== "private") return true;
-    if (!row.created_by_user_id) return true;
-    return row.created_by_user_id === viewerUserId;
+  private getActiveThreadRowsForSandbox(sandboxId: string): Array<ThreadRegistryRow> {
+    return this.ctx.storage.sql
+      .exec<ThreadRegistryRow>(
+        `SELECT * FROM thread_registry WHERE sandbox_id = ? AND deleted_at IS NULL`,
+        sandboxId,
+      )
+      .toArray();
+  }
+
+  private canUserViewSandbox(sandboxId: string, viewerUserId: string): boolean {
+    const rows = this.getActiveThreadRowsForSandbox(sandboxId);
+    if (rows.length === 0) return true;
+    return rows.some((row) => isRowVisibleToViewer(row, viewerUserId));
+  }
+
+  private findLatestVisibleThreadRow(options?: {
+    readonly projectId?: string | null | undefined;
+    readonly viewerUserId?: string | null | undefined;
+  }): ThreadRegistryRow | null {
+    const clauses = [`deleted_at IS NULL`, `thread_id != ?`];
+    const params: Array<string> = [MINI_ORB_THREAD_ID];
+    if (options?.projectId) {
+      clauses.push(`project_id = ?`);
+      params.push(options.projectId);
+    }
+    if (options?.viewerUserId) {
+      clauses.push(
+        `(access_mode != 'private' OR created_by_user_id IS NULL OR created_by_user_id = ?)`,
+      );
+      params.push(options.viewerUserId);
+    }
+    return (
+      this.ctx.storage.sql
+        .exec<ThreadRegistryRow>(
+          `SELECT * FROM thread_registry
+           WHERE ${clauses.join(" AND ")}
+           ORDER BY prewarmed_only ASC, updated_at DESC LIMIT 1`,
+          ...params,
+        )
+        .toArray()[0] ?? null
+    );
+  }
+
+  private syncDurablePiWorkstreamId(sandboxId: string, workstreamId: string | null): void {
+    if (!isDurablePiSandboxId(sandboxId) || !this.env.DURABLE_PI_THREAD_DO) return;
+    const piStub = this.env.DURABLE_PI_THREAD_DO.get(
+      this.env.DURABLE_PI_THREAD_DO.idFromName(sandboxId),
+    );
+    this.ctx.waitUntil(piStub.setWorkstreamId(workstreamId).catch(() => {}));
+  }
+
+  private revealThreadToOrg(row: ThreadRegistryRow): void {
+    if (!row.shell_json || row.prewarmed_only !== 0) return;
+    try {
+      const parsedShell = JSON.parse(row.shell_json) as Record<string, unknown>;
+      const sequence = this.bumpShellSeq();
+      this.broadcastShellItem(
+        {
+          kind: "thread.updated",
+          sequence,
+          location: row.archived_at !== null ? "archived" : "active",
+          thread: parsedShell,
+        },
+        { excludeUserId: row.created_by_user_id },
+      );
+    } catch {
+      // ignore malformed shell
+    }
   }
 
   private resolveThreadRoleForUser(
@@ -1301,10 +1392,16 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
   ): ThreadAccessRole {
     const row = existingRow !== undefined ? existingRow : this.getThreadRow(threadId);
     if (!row || row.deleted_at !== null) return "none";
-    const accessMode = this.threadAccess.normalizeAccessMode(row.access_mode);
-    const isCollaborator = this.threadAccess.isCollaborator(threadId, userId);
+    const ownerUserId = row.created_by_user_id ?? null;
+    const accessMode = normalizeAccessMode(row.access_mode);
+    const isCollaborator =
+      accessMode === "org_view" &&
+      canWrite &&
+      Boolean(ownerUserId) &&
+      ownerUserId !== userId &&
+      this.threadAccess.isCollaborator(threadId, userId);
     return resolveThreadAccessRole({
-      ownerUserId: row.created_by_user_id ?? null,
+      ownerUserId,
       accessMode,
       isCollaborator,
       viewerUserId: userId,
@@ -1316,40 +1413,130 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
     client: ClientConnection,
     threadId: string,
     existingRow?: ThreadRegistryRow | null,
-    isThreadCreate = false,
   ): ThreadAccessRole {
-    if (isThreadCreate || threadId.startsWith("org-util-")) {
+    if (threadId.startsWith("org-util-")) {
       return client.canWrite ? "owner" : "view";
     }
     return this.resolveThreadRoleForUser(threadId, client.userId, client.canWrite, existingRow);
   }
 
+  private enforceClientThreadAccess(
+    client: ClientConnection,
+    id: string | number,
+    threadId: string,
+    action:
+      | "read"
+      | "write"
+      | { readonly kind: "dispatch"; readonly cmdType: string }
+      | { readonly kind: "rpc"; readonly tag: string; readonly payload: unknown },
+    opts?: {
+      readonly existingRow?: ThreadRegistryRow | null;
+      readonly isThreadCreate?: boolean;
+      readonly clearActiveOnDeny?: boolean;
+    },
+  ): ThreadAccessRole | null {
+    if (opts?.isThreadCreate) {
+      if (!client.canWrite) {
+        sendRpcFailure(client, id, "Forbidden: read-only org member");
+        return null;
+      }
+      const row = opts.existingRow !== undefined ? opts.existingRow : this.getThreadRow(threadId);
+      if (row && row.deleted_at === null) {
+        if (row.prewarmed_only === 0) {
+          sendRpcFailure(client, id, "Conflict: thread already exists");
+          return null;
+        }
+        if (row.created_by_user_id && row.created_by_user_id !== client.userId) {
+          sendRpcFailure(client, id, "Forbidden: prewarmed thread belongs to another user");
+          return null;
+        }
+      }
+      return "owner";
+    }
+
+    const role = this.resolveClientThreadRole(client, threadId, opts?.existingRow);
+    if (role === "none") {
+      if (opts?.clearActiveOnDeny && client.activeThreadId === threadId) {
+        client.activeThreadId = null;
+        this.pruneUnusedUpstreams();
+      }
+      sendRpcFailure(client, id, "Not found: thread is private");
+      return null;
+    }
+    const isReadOnly =
+      action === "read" ||
+      (typeof action !== "string" &&
+        action.kind === "rpc" &&
+        WorkspaceHubDO.READ_ONLY_CLIENT_RPCS.has(action.tag));
+    if (isReadOnly) return role;
+    if (role === "view") {
+      sendRpcFailure(client, id, "Forbidden: read-only access on this thread");
+      return null;
+    }
+    if (role === "collaborate" && action !== "write") {
+      const allowed =
+        action.kind === "dispatch"
+          ? WorkspaceHubDO.COLLABORATOR_ALLOWED_DISPATCH_TYPES.has(action.cmdType)
+          : action.tag === ORCHESTRATION_V2_WS_METHODS.dispatchCommand &&
+            WorkspaceHubDO.COLLABORATOR_ALLOWED_DISPATCH_TYPES.has(
+              extractStringField(action.payload, "type") ?? "",
+            );
+      if (!allowed) {
+        sendRpcFailure(client, id, "Forbidden: only the thread owner can perform this action");
+        return null;
+      }
+    }
+    return role;
+  }
+
+  private broadcastThreadAccessRemoved(
+    threadId: string,
+    deletedRow?: ThreadRegistryRow | null,
+  ): void {
+    if (this.livePresence.size === 0 || isMiniOrbThreadId(threadId)) return;
+    const row = deletedRow !== undefined ? deletedRow : this.getThreadRow(threadId);
+    const ownerUserId = row?.created_by_user_id ?? null;
+    if (row && normalizeAccessMode(row.access_mode) === "private" && ownerUserId) {
+      this.livePresence.broadcastPersonalized((live) =>
+        live.userId === ownerUserId ? { type: "threadAccess.removed", threadId } : null,
+      );
+      return;
+    }
+    this.livePresence.broadcastEvent({ type: "threadAccess.removed", threadId });
+  }
+
   private broadcastThreadAccessForThread(
     threadId: string,
     memberNames: ReadonlyMap<string, string> = this.memberNameCache,
+    options?: { readonly previousAccessMode?: ThreadAccessMode },
   ): void {
     if (this.livePresence.size === 0 || isMiniOrbThreadId(threadId)) return;
     const row = this.getThreadRow(threadId);
     if (!row || row.deleted_at !== null) {
-      this.livePresence.broadcastEvent({ type: "threadAccess.removed", threadId });
+      this.broadcastThreadAccessRemoved(threadId, row);
       return;
     }
+    const ownerUserId = row.created_by_user_id ?? null;
+    const accessMode = normalizeAccessMode(row.access_mode);
+    const collaboratorUserIds = this.threadAccess.getCollaboratorUserIds(threadId);
+    const transitionedToPrivate =
+      options?.previousAccessMode !== undefined && options.previousAccessMode !== "private";
+    const hideFromNonOwners =
+      accessMode === "private" && Boolean(ownerUserId) && !transitionedToPrivate;
+
     this.livePresence.broadcastThreadAccessUpdated((live) => {
-      return (
-        this.threadAccess.getThreadAccessForViewer(
-          threadId,
-          live.userId,
-          live.canWrite,
-          memberNames,
-        ) ?? {
-          threadId,
-          ownerUserId: null,
-          ownerDisplayName: null,
-          accessMode: this.threadAccess.normalizeAccessMode(row.access_mode),
-          collaboratorUserIds: [],
-          myRole: "none",
-        }
-      );
+      if (hideFromNonOwners && live.userId !== ownerUserId) {
+        return null;
+      }
+      return buildThreadAccessSummary({
+        threadId,
+        ownerUserId,
+        accessMode,
+        collaboratorUserIds,
+        viewerUserId: live.userId,
+        viewerCanWrite: live.canWrite,
+        memberNames,
+      });
     });
   }
 
@@ -1397,7 +1584,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
     const threads: Array<Record<string, unknown>> = [];
     for (const row of this.listActiveThreadRows()) {
       if (!row.shell_json) continue;
-      if (!this.isRowVisibleToViewer(row, viewerUserId)) continue;
+      if (!isRowVisibleToViewer(row, viewerUserId)) continue;
       try {
         threads.push(JSON.parse(row.shell_json) as Record<string, unknown>);
       } catch {
@@ -1407,7 +1594,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
     const archivedThreads: Array<Record<string, unknown>> = [];
     for (const row of this.listArchivedThreadRows()) {
       if (!row.shell_json) continue;
-      if (!this.isRowVisibleToViewer(row, viewerUserId)) continue;
+      if (!isRowVisibleToViewer(row, viewerUserId)) continue;
       try {
         archivedThreads.push(JSON.parse(row.shell_json) as Record<string, unknown>);
       } catch {
@@ -1515,17 +1702,17 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
     };
     if (input.assetTokenPrefix) {
       const hit = this.assetRouteByKey.get(`tok:${input.assetTokenPrefix}`);
-      if (hit && canSeeHit(hit)) return hit;
+      if (hit) return canSeeHit(hit) ? hit : null;
     }
     if (input.attachmentId) {
       const hit = this.assetRouteByKey.get(`att:${input.attachmentId}`);
-      if (hit && canSeeHit(hit)) return hit;
+      if (hit) return canSeeHit(hit) ? hit : null;
     }
     if (input.threadId) {
       const row = this.getThreadRow(input.threadId);
       // Never route to an unowned, unregistered, or private thread VM.
       if (!row || row.deleted_at !== null) return null;
-      if (!this.isRowVisibleToViewer(row, input.viewerUserId)) return null;
+      if (!isRowVisibleToViewer(row, input.viewerUserId)) return null;
       return {
         threadId: input.threadId,
         sandboxId: row.sandbox_id,
@@ -1536,27 +1723,10 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
         input.workspaceRoot,
       );
       if (project) {
-        const recentForProject = input.viewerUserId
-          ? this.ctx.storage.sql
-              .exec<ThreadRegistryRow>(
-                `SELECT * FROM thread_registry
-                 WHERE project_id = ? AND deleted_at IS NULL AND thread_id != ?
-                   AND (access_mode != 'private' OR created_by_user_id IS NULL OR created_by_user_id = ?)
-                 ORDER BY prewarmed_only ASC, updated_at DESC LIMIT 1`,
-                project.id,
-                MINI_ORB_THREAD_ID,
-                input.viewerUserId,
-              )
-              .toArray()[0]
-          : this.ctx.storage.sql
-              .exec<ThreadRegistryRow>(
-                `SELECT * FROM thread_registry
-                 WHERE project_id = ? AND deleted_at IS NULL AND thread_id != ?
-                 ORDER BY prewarmed_only ASC, updated_at DESC LIMIT 1`,
-                project.id,
-                MINI_ORB_THREAD_ID,
-              )
-              .toArray()[0];
+        const recentForProject = this.findLatestVisibleThreadRow({
+          projectId: project.id,
+          viewerUserId: input.viewerUserId,
+        });
         if (recentForProject) {
           return {
             threadId: recentForProject.thread_id,
@@ -1568,7 +1738,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
     for (const c of this.clients) {
       if (c.activeThreadId) {
         const row = this.getThreadRow(c.activeThreadId);
-        if (row && row.deleted_at === null && this.isRowVisibleToViewer(row, input.viewerUserId)) {
+        if (row && row.deleted_at === null && isRowVisibleToViewer(row, input.viewerUserId)) {
           return {
             threadId: c.activeThreadId,
             sandboxId: row.sandbox_id,
@@ -1576,25 +1746,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
         }
       }
     }
-    const latest = input.viewerUserId
-      ? this.ctx.storage.sql
-          .exec<ThreadRegistryRow>(
-            `SELECT * FROM thread_registry
-             WHERE deleted_at IS NULL AND thread_id != ?
-               AND (access_mode != 'private' OR created_by_user_id IS NULL OR created_by_user_id = ?)
-             ORDER BY prewarmed_only ASC, updated_at DESC LIMIT 1`,
-            MINI_ORB_THREAD_ID,
-            input.viewerUserId,
-          )
-          .toArray()[0]
-      : this.ctx.storage.sql
-          .exec<ThreadRegistryRow>(
-            `SELECT * FROM thread_registry
-             WHERE deleted_at IS NULL AND thread_id != ?
-             ORDER BY prewarmed_only ASC, updated_at DESC LIMIT 1`,
-            MINI_ORB_THREAD_ID,
-          )
-          .toArray()[0];
+    const latest = this.findLatestVisibleThreadRow({ viewerUserId: input.viewerUserId });
     if (latest) {
       return { threadId: latest.thread_id, sandboxId: latest.sandbox_id };
     }
@@ -1632,11 +1784,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
     const excludeUserId = options?.excludeUserId ?? null;
     if (onlyUserId === null && excludeUserId === null && itemThreadId) {
       const row = this.getThreadRow(itemThreadId);
-      if (
-        row &&
-        this.threadAccess.normalizeAccessMode(row.access_mode) === "private" &&
-        row.created_by_user_id
-      ) {
+      if (row && normalizeAccessMode(row.access_mode) === "private" && row.created_by_user_id) {
         onlyUserId = row.created_by_user_id;
       }
     }
@@ -1696,6 +1844,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
   async lookupHubAttachment(attachmentId: string): Promise<{
     readonly attachmentId: string;
     readonly threadId: string | null;
+    readonly uploadedByUserId: string | null;
     readonly r2Key: string;
     readonly fileName: string;
     readonly mimeType: string;
@@ -1723,9 +1872,11 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
           )
           .toArray()[0];
     if (!row || row.uploaded_at === null) return null;
+    const normalizedThreadId = row.thread_id && row.thread_id !== "pending" ? row.thread_id : null;
     return {
       attachmentId: row.attachment_id,
-      threadId: row.thread_id,
+      threadId: normalizedThreadId,
+      uploadedByUserId: parseAttachmentUploaderUserId(row.r2_key),
       r2Key: row.r2_key,
       fileName: row.file_name,
       mimeType: row.mime_type,
@@ -1739,6 +1890,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
     sandboxId: string,
     threadId: string,
     payload: unknown,
+    actorUserId?: string,
   ): Promise<void> {
     const ids = extractAttachmentIdsFromRpcPayload(payload);
     if (ids.length === 0) return;
@@ -1750,13 +1902,22 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
     for (const id of ids) {
       const record = await this.lookupHubAttachment(id);
       if (!record) continue;
+      if (actorUserId) {
+        if (record.threadId) {
+          if (!this.threadAccess.isThreadVisibleToViewer(record.threadId, actorUserId)) {
+            continue;
+          }
+        } else if (record.uploadedByUserId && record.uploadedByUserId !== actorUserId) {
+          continue;
+        }
+      }
       items.push({
         r2Key: record.r2Key,
         attachmentId: id,
         ext: record.ext,
       });
       this.ctx.storage.sql.exec(
-        `UPDATE hub_attachments SET thread_id = COALESCE(thread_id, ?) WHERE attachment_id = ?`,
+        `UPDATE hub_attachments SET thread_id = COALESCE(NULLIF(thread_id, 'pending'), ?) WHERE attachment_id = ?`,
         threadId,
         record.attachmentId,
       );
@@ -2174,7 +2335,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
         location: wasArchived ? "archived" : "active",
         threadId,
       });
-      this.livePresence.broadcastEvent({ type: "threadAccess.removed", threadId });
+      this.broadcastThreadAccessRemoved(threadId, row);
       if (row.workstream_id) {
         this.lastTrackBroadcastByThread.delete(threadId);
         this.broadcastWorkstreamTracksUpdated(row.workstream_id);
@@ -2424,7 +2585,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
     return row.sandbox_id;
   }
 
-  async listRegisteredThreads(): Promise<
+  async listRegisteredThreads(viewerUserId?: string | null): Promise<
     ReadonlyArray<{
       readonly threadId: string;
       readonly projectId: string;
@@ -2439,6 +2600,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
         "SELECT * FROM thread_registry WHERE deleted_at IS NULL ORDER BY updated_at DESC LIMIT 100",
       )
       .toArray()
+      .filter((r) => isRowVisibleToViewer(r, viewerUserId))
       .map((r) => ({
         threadId: r.thread_id,
         projectId: r.project_id,
@@ -2560,6 +2722,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
     } else if (
       existing.prewarmed_only === 1 &&
       existing.deleted_at === null &&
+      (!existing.created_by_user_id || existing.created_by_user_id === input.userId) &&
       existing.project_id !== input.projectId
     ) {
       this.ctx.storage.sql.exec(
@@ -3139,10 +3302,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
           location: wasArchived ? "archived" : "active",
           threadId: input.threadId,
         });
-        this.livePresence.broadcastEvent({
-          type: "threadAccess.removed",
-          threadId: input.threadId,
-        });
+        this.broadcastThreadAccessRemoved(input.threadId, prevRow);
         this.purgeSandboxIfUnused(sandboxId);
       } else if (archivedAt !== null && !wasArchived) {
         const seqRemove = this.bumpShellSeq();
@@ -3320,6 +3480,10 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
     readonly brokerOrigin: string;
     readonly childThreadId: string;
   }): Promise<{ readonly status: string | null; readonly summary: string }> {
+    const childRow = this.getThreadRow(input.childThreadId);
+    if (childRow && childRow.deleted_at === null && !isRowVisibleToViewer(childRow, input.userId)) {
+      return { status: "failed", summary: `Thread ${input.childThreadId} was not found.` };
+    }
     const task = this.ctx.storage.sql
       .exec<DistributedTaskRow>(
         "SELECT * FROM distributed_tasks WHERE child_thread_id = ?",
@@ -3433,11 +3597,13 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
   async listDistributedThreads(input: {
     readonly orgId: string;
     readonly projectId?: string | null;
+    readonly viewerUserId?: string | null;
   }): Promise<{ readonly shells: ReadonlyArray<Record<string, unknown>> }> {
     const shells: Array<Record<string, unknown>> = [];
     for (const row of this.listActiveThreadRows()) {
       if (input.projectId && row.project_id !== input.projectId) continue;
       if (!row.shell_json) continue;
+      if (!isRowVisibleToViewer(row, input.viewerUserId)) continue;
       try {
         shells.push(JSON.parse(row.shell_json) as Record<string, unknown>);
       } catch {
@@ -3826,6 +3992,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
     readonly query: string;
     readonly projectId?: string | null;
     readonly limit?: number;
+    readonly viewerUserId?: string | null;
   }): Promise<{
     readonly matches: ReadonlyArray<Record<string, unknown>>;
     readonly threads: ReadonlyArray<Record<string, unknown>>;
@@ -3837,6 +4004,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
     for (const row of this.listActiveThreadRows()) {
       if (input.projectId && row.project_id !== input.projectId) continue;
       if (!row.shell_json) continue;
+      if (!isRowVisibleToViewer(row, input.viewerUserId)) continue;
       try {
         const shell = JSON.parse(row.shell_json) as Record<string, unknown>;
         const title = String(shell.title ?? "");
@@ -3875,12 +4043,26 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
     readonly payload?: Record<string, unknown>;
   }): Promise<{
     readonly ok: boolean;
+    readonly status?: number;
     readonly error?: string;
     readonly persistentIdentity?: PersistentThreadIdentity | null;
   }> {
     const row = this.getThreadRow(input.threadId);
     if (!row || row.deleted_at !== null) {
-      return { ok: false, error: `Thread ${input.threadId} was not found.` };
+      return { ok: false, status: 404, error: `Thread ${input.threadId} was not found.` };
+    }
+    if (input.userId) {
+      const role = this.resolveThreadRoleForUser(input.threadId, input.userId, true, row);
+      if (role === "none") {
+        return { ok: false, status: 404, error: `Thread ${input.threadId} was not found.` };
+      }
+      if (role !== "owner") {
+        return {
+          ok: false,
+          status: 403,
+          error: "Forbidden: only the thread owner can organize this thread.",
+        };
+      }
     }
     const payload = input.payload ?? {};
     const applied = this.applyHubThreadOrganization(input.threadId, input.commandType, payload);
@@ -4086,6 +4268,9 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
     readonly brokerOrigin: string;
     readonly preserveWorkstream?: boolean;
   }): Promise<{ readonly threadId: string }> {
+    if (input.canWrite === false) {
+      throw createWorkstreamStoreError("Forbidden: read-only org member.", 403);
+    }
     const sourceRow = this.getThreadRow(input.sourceThreadId);
     if (!sourceRow || sourceRow.deleted_at !== null) {
       throw createWorkstreamStoreError(`Source thread ${input.sourceThreadId} was not found.`, 404);
@@ -4093,7 +4278,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
     const sourceRole = this.resolveThreadRoleForUser(
       input.sourceThreadId,
       input.userId,
-      input.canWrite ?? true,
+      true,
       sourceRow,
     );
     if (sourceRole === "none") {
@@ -4165,24 +4350,24 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
         createdBy: "user",
         creationSource: "web",
       });
-      await this.syncForkedShellFromSandbox(
-        newSandboxId,
-        newThreadId,
-        input.orgId,
-        input.userId,
-        input.brokerOrigin,
-        brokerToken,
-      );
+      const [memberNames, syncedShell] = await Promise.all([
+        this.refreshMemberNameCache(input.orgId),
+        this.syncForkedShellFromSandbox(
+          newSandboxId,
+          newThreadId,
+          input.orgId,
+          input.userId,
+          input.brokerOrigin,
+          brokerToken,
+        ),
+      ]);
       if (targetWorkstreamId) {
-        if (isDurablePiSandboxId(newSandboxId) && this.env.DURABLE_PI_THREAD_DO) {
-          const piStub = this.env.DURABLE_PI_THREAD_DO.get(
-            this.env.DURABLE_PI_THREAD_DO.idFromName(newSandboxId),
-          );
-          this.ctx.waitUntil(piStub.setWorkstreamId(targetWorkstreamId).catch(() => {}));
+        this.syncDurablePiWorkstreamId(newSandboxId, targetWorkstreamId);
+        if (!syncedShell) {
+          this.emitTracksUpdated(targetWorkstreamId, memberNames);
         }
-        this.broadcastWorkstreamTracksUpdated(targetWorkstreamId);
       }
-      this.broadcastThreadAccessForThread(newThreadId);
+      this.broadcastThreadAccessForThread(newThreadId, memberNames);
       return { threadId: newThreadId };
     } catch (err) {
       this.ctx.storage.sql.exec(`DELETE FROM thread_registry WHERE thread_id = ?`, newThreadId);
@@ -4198,7 +4383,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
     userId: string,
     brokerOrigin: string,
     brokerToken: string,
-  ): Promise<void> {
+  ): Promise<boolean> {
     const shellRes = await threadComputeStub(this.env, sandboxId).fetch(
       new Request("https://sandbox.internal/api/orchestration/shell", {
         headers: {
@@ -4225,7 +4410,9 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
         threadId,
         shell: forkedShell,
       });
+      return true;
     }
+    return false;
   }
 
   private requestHotbedSleep(sandboxId: string): void {
@@ -4548,6 +4735,26 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
     const row = this.getThreadRow(input.targetThreadId);
     if (!row || row.deleted_at !== null) {
       return { code: "not_found", error: `Thread ${input.targetThreadId} was not found.` };
+    }
+    const role = this.resolveThreadRoleForUser(input.targetThreadId, input.userId, true, row);
+    if (role === "none") {
+      return { code: "not_found", error: `Thread ${input.targetThreadId} was not found.` };
+    }
+    if (
+      (input.method === "sendToThread" || input.method === "interruptThread") &&
+      role !== "owner" &&
+      role !== "collaborate"
+    ) {
+      return {
+        code: "forbidden",
+        error: "Forbidden: read-only access on this thread.",
+      };
+    }
+    if (input.method === "updateThreadMetadata" && role !== "owner") {
+      return {
+        code: "forbidden",
+        error: "Forbidden: only the thread owner can update thread metadata.",
+      };
     }
     const targetSandboxId = row.sandbox_id;
     if (
@@ -4900,13 +5107,14 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
     upstream: UpstreamConnection,
     tag: string,
     payload: unknown,
+    timeoutMs = 45_000,
   ): Promise<unknown> {
     return new Promise((resolve, reject) => {
       const upstreamId = this.nextUpstreamReqId++;
       const timer = setTimeout(() => {
         upstream.upstreamToClient.delete(upstreamId);
         reject(new Error(`Upstream RPC ${tag} timed out`));
-      }, 45_000);
+      }, timeoutMs);
 
       const dummyClient = {
         ws: { readyState: 3 } as WebSocket,
@@ -5249,8 +5457,15 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
           try {
             upstreamWs.send(JSON.stringify({ _tag: "Ack", requestId: upstreamId }));
           } catch {}
+          const sandboxRows = this.getActiveThreadRowsForSandbox(conn.sandboxId);
           for (const c of this.clients) {
-            if (c.ws.readyState !== 1) continue;
+            if (c.ws.readyState !== 1 || c.previewSubReqIds.size === 0) continue;
+            if (
+              sandboxRows.length > 0 &&
+              !sandboxRows.some((r) => isRowVisibleToViewer(r, c.userId))
+            ) {
+              continue;
+            }
             for (const reqId of c.previewSubReqIds) {
               sendRpcChunk(c, reqId, msg.values);
             }
@@ -5520,7 +5735,11 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
     const isSideChat = payload.sideChat === true || lineageObj?.sideChat === true;
     const resolveParentCoLocation = (parentId: string | null) => {
       if (!isSideChat || !parentId) return null;
-      return this.getThreadRow(parentId)?.sandbox_id ?? null;
+      const parentRow = this.getThreadRow(parentId);
+      if (!parentRow || parentRow.deleted_at !== null) return null;
+      const parentRole = this.resolveClientThreadRole(client, parentId, parentRow);
+      if (parentRole !== "owner" && parentRole !== "collaborate") return null;
+      return parentRow.sandbox_id;
     };
 
     if (frame.tag === ORCHESTRATION_V2_WS_METHODS.dispatchCommand) {
@@ -5604,6 +5823,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
           activeRow &&
           activeRow.prewarmed_only === 1 &&
           activeRow.deleted_at === null &&
+          (!activeRow.created_by_user_id || activeRow.created_by_user_id === client.userId) &&
           (!projectId || activeRow.project_id === projectId)
         ) {
           threadId = activeRow.thread_id;
@@ -5741,8 +5961,16 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
     ORCHESTRATION_V2_WS_METHODS.getOlderSettledThreads,
     ORCHESTRATION_V2_WS_METHODS.getThreadFamily,
     ORCHESTRATION_V2_WS_METHODS.getThreadLinkMetadata,
+    ORCHESTRATION_V2_WS_METHODS.getThreadProjection,
     ORCHESTRATION_V2_WS_METHODS.getThreadTitles,
+    ORCHESTRATION_V2_WS_METHODS.getTurnDiff,
+    ORCHESTRATION_V2_WS_METHODS.getFullThreadDiff,
+    ORCHESTRATION_V2_WS_METHODS.getTurnItem,
+    ORCHESTRATION_V2_WS_METHODS.getNativeChildWork,
+    ORCHESTRATION_V2_WS_METHODS.getWorkflowScript,
     ORCHESTRATION_V2_WS_METHODS.getWorktreeThreadIds,
+    ORCHESTRATION_V2_WS_METHODS.searchThread,
+    ORCHESTRATION_V2_WS_METHODS.searchThreadStream,
     ORCHESTRATION_V2_WS_METHODS.searchThreads,
     WS_METHODS.serverProbe,
     WS_METHODS.serverGetConfig,
@@ -5767,8 +5995,14 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
     WS_METHODS.scheduledTasksSubscribe,
     WS_METHODS.scheduledTasksListWebhookDeliveries,
     WS_METHODS.projectsListEntries,
+    WS_METHODS.projectsListIgnoredFiles,
     WS_METHODS.projectsReadFile,
+    WS_METHODS.projectsSearchContents,
     WS_METHODS.projectsSearchEntries,
+    WS_METHODS.reviewGetBranchCommits,
+    WS_METHODS.reviewGetDiffPreview,
+    WS_METHODS.reviewGetDiffFileContents,
+    WS_METHODS.terminalObserve,
     WS_METHODS.assetsCreateUrl,
     WS_METHODS.vcsListRefs,
     WS_METHODS.vcsRefreshBranch,
@@ -5794,7 +6028,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
     "message.dispatch",
     "queued-run.edit",
     "queued-run.cancel",
-    "turn.interrupt",
+    "run.interrupt",
     "runtime-request.respond",
   ]);
 
@@ -5818,9 +6052,11 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
       if (subThreadId) {
         const subRow = this.getThreadRow(subThreadId);
         if (subRow && subRow.deleted_at === null) {
-          const subRole = this.resolveClientThreadRole(client, subThreadId, subRow);
-          if (subRole === "none") {
-            sendRpcFailure(client, id, "Not found: thread is private");
+          if (
+            !this.enforceClientThreadAccess(client, id, subThreadId, "read", {
+              existingRow: subRow,
+            })
+          ) {
             return;
           }
         }
@@ -6296,16 +6532,13 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
       if (attachmentId) {
         const record = await this.lookupHubAttachment(attachmentId);
         if (record) {
-          if (record.threadId && record.threadId !== "pending") {
-            const role = this.resolveClientThreadRole(client, record.threadId);
-            if (role === "none") {
-              sendRpcFailure(client, id, "Not found: thread is private");
+          if (record.threadId) {
+            if (!this.enforceClientThreadAccess(client, id, record.threadId, "write")) {
               return;
             }
-            if (role === "view") {
-              sendRpcFailure(client, id, "Forbidden: read-only access on this thread");
-              return;
-            }
+          } else if (record.uploadedByUserId && record.uploadedByUserId !== client.userId) {
+            sendRpcFailure(client, id, "Forbidden: only the uploader can delete this attachment");
+            return;
           }
           this.ctx.storage.sql.exec(
             `UPDATE hub_attachments SET deleted_at = ? WHERE attachment_id = ?`,
@@ -6324,17 +6557,14 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
     if (tag === WS_METHODS.assetsPersistChatAttachments) {
       const obj =
         payload && typeof payload === "object" ? (payload as Record<string, unknown>) : {};
-      const threadId = extractStringField(obj, "threadId") ?? "pending";
-      if (threadId !== "pending") {
+      const rawThreadId = extractStringField(obj, "threadId");
+      const threadId = rawThreadId && rawThreadId !== "pending" ? rawThreadId : null;
+      if (threadId) {
         const row = this.getThreadRow(threadId);
         if (row && row.deleted_at === null) {
-          const role = this.resolveClientThreadRole(client, threadId, row);
-          if (role === "none") {
-            sendRpcFailure(client, id, "Not found: thread is private");
-            return;
-          }
-          if (role === "view") {
-            sendRpcFailure(client, id, "Forbidden: read-only access on this thread");
+          if (
+            !this.enforceClientThreadAccess(client, id, threadId, "write", { existingRow: row })
+          ) {
             return;
           }
         }
@@ -6361,6 +6591,25 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
         const ext = inferAttachmentExtension({ type: kind, name, mimeType });
         const attachmentId =
           extractStringField(att, "id") ?? createHubPendingAttachmentId({ type: kind, ext });
+        const existingAtt = this.ctx.storage.sql
+          .exec<Pick<HubAttachmentRow, "thread_id" | "r2_key">>(
+            `SELECT thread_id, r2_key FROM hub_attachments WHERE attachment_id = ? LIMIT 1`,
+            attachmentId,
+          )
+          .toArray()[0];
+        if (existingAtt) {
+          const existingThreadId =
+            existingAtt.thread_id && existingAtt.thread_id !== "pending"
+              ? existingAtt.thread_id
+              : null;
+          const existingUploader = parseAttachmentUploaderUserId(existingAtt.r2_key);
+          const sameUploader = !existingUploader || existingUploader === client.userId;
+          const sameThread = !existingThreadId || existingThreadId === threadId;
+          if (!sameUploader || !sameThread) {
+            sendRpcFailure(client, id, "Forbidden: attachment belongs to another user or thread");
+            return;
+          }
+        }
         const uuid = parseAttachmentUuidFromId(attachmentId);
         const r2Key = r2AttachmentObjectKey(client.orgId, client.userId, attachmentId);
         await this.env.BACKUPS.put(r2Key, decoded.bytes, {
@@ -6368,9 +6617,20 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
         });
         const now = Date.now();
         this.ctx.storage.sql.exec(
-          `INSERT OR REPLACE INTO hub_attachments (
+          `INSERT INTO hub_attachments (
              attachment_id, uuid, thread_id, r2_key, file_name, mime_type, size_bytes, ext, kind, created_at, uploaded_at, deleted_at
-           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)
+           ON CONFLICT(attachment_id) DO UPDATE SET
+             uuid = excluded.uuid,
+             thread_id = COALESCE(NULLIF(hub_attachments.thread_id, 'pending'), excluded.thread_id),
+             r2_key = excluded.r2_key,
+             file_name = excluded.file_name,
+             mime_type = excluded.mime_type,
+             size_bytes = excluded.size_bytes,
+             ext = excluded.ext,
+             kind = excluded.kind,
+             uploaded_at = excluded.uploaded_at,
+             deleted_at = NULL`,
           attachmentId,
           uuid,
           threadId,
@@ -6406,12 +6666,13 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
         const attachmentId = extractStringField(resource, "attachmentId");
         const record = attachmentId ? await this.lookupHubAttachment(attachmentId) : null;
         if (record) {
-          if (record.threadId && record.threadId !== "pending") {
-            const role = this.resolveClientThreadRole(client, record.threadId);
-            if (role === "none") {
-              sendRpcFailure(client, id, "Not found: thread is private");
+          if (record.threadId) {
+            if (!this.enforceClientThreadAccess(client, id, record.threadId, "read")) {
               return;
             }
+          } else if (record.uploadedByUserId && record.uploadedByUserId !== client.userId) {
+            sendRpcFailure(client, id, "Not found: attachment is private");
+            return;
           }
           const fileName = extractStringField(resource, "fileName") ?? record.fileName;
           const mimeType = extractStringField(resource, "mimeType") ?? record.mimeType;
@@ -6860,14 +7121,22 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
       let targetConn: UpstreamConnection | null = null;
       if (client.activeThreadId) {
         const activeRow = this.getThreadRow(client.activeThreadId);
-        if (activeRow) {
+        if (
+          activeRow &&
+          activeRow.deleted_at === null &&
+          isRowVisibleToViewer(activeRow, client.userId)
+        ) {
           const up = this.upstreams.get(activeRow.sandbox_id);
           if (up && !up.closed && up.ws.readyState === 1) targetConn = up;
         }
       }
       if (!targetConn) {
         for (const up of this.upstreams.values()) {
-          if (!up.closed && up.ws.readyState === 1) {
+          if (
+            !up.closed &&
+            up.ws.readyState === 1 &&
+            this.canUserViewSandbox(up.sandboxId, client.userId)
+          ) {
             targetConn = up;
             break;
           }
@@ -6904,7 +7173,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
       const archivedThreads: Array<Record<string, unknown>> = [];
       for (const row of this.listArchivedThreadRows()) {
         if (!row.shell_json) continue;
-        if (!this.isRowVisibleToViewer(row, client.userId)) continue;
+        if (!isRowVisibleToViewer(row, client.userId)) continue;
         try {
           archivedThreads.push(JSON.parse(row.shell_json) as Record<string, unknown>);
         } catch {}
@@ -6945,7 +7214,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
       const countByProject = new Map<string, number>();
       for (const row of this.listActiveThreadRows()) {
         if (!row.shell_json) continue;
-        if (!this.isRowVisibleToViewer(row, client.userId)) continue;
+        if (!isRowVisibleToViewer(row, client.userId)) continue;
         try {
           const shell = JSON.parse(row.shell_json) as Record<string, unknown>;
           const settledAt = extractStringField(shell, "settledAt");
@@ -6984,7 +7253,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
       for (const row of this.listActiveThreadRows()) {
         if (filterProjectId && row.project_id !== filterProjectId) continue;
         if (!row.shell_json) continue;
-        if (!this.isRowVisibleToViewer(row, client.userId)) continue;
+        if (!isRowVisibleToViewer(row, client.userId)) continue;
         try {
           const shell = JSON.parse(row.shell_json) as Record<string, unknown>;
           const wt = extractStringField(shell, "worktreePath");
@@ -7005,7 +7274,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
       const titles: Record<string, string> = {};
       for (const tid of ids) {
         const row = this.getThreadRow(tid);
-        if (row?.shell_json && this.isRowVisibleToViewer(row, client.userId)) {
+        if (row?.shell_json && isRowVisibleToViewer(row, client.userId)) {
           try {
             const parsed = JSON.parse(row.shell_json) as { title?: string };
             if (parsed.title) titles[tid] = parsed.title;
@@ -7022,7 +7291,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
       const metaMap: Record<string, { title: string; projectId: string | null }> = {};
       for (const tid of ids) {
         const row = this.getThreadRow(tid);
-        if (row?.shell_json && this.isRowVisibleToViewer(row, client.userId)) {
+        if (row?.shell_json && isRowVisibleToViewer(row, client.userId)) {
           try {
             const parsed = JSON.parse(row.shell_json) as { title?: string; projectId?: string };
             metaMap[tid] = {
@@ -7040,7 +7309,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
       const row = threadId ? this.getThreadRow(threadId) : null;
       const rootId = row?.root_thread_id ?? threadId;
       const familyThreads: Array<Record<string, unknown>> = [];
-      if (rootId && (!row || this.isRowVisibleToViewer(row, client.userId))) {
+      if (rootId && (!row || isRowVisibleToViewer(row, client.userId))) {
         const rows = this.ctx.storage.sql
           .exec<ThreadRegistryRow>(
             `SELECT * FROM thread_registry
@@ -7054,7 +7323,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
           .toArray();
         for (const r of rows) {
           if (!r.shell_json) continue;
-          if (!this.isRowVisibleToViewer(r, client.userId)) continue;
+          if (!isRowVisibleToViewer(r, client.userId)) continue;
           try {
             familyThreads.push(JSON.parse(r.shell_json) as Record<string, unknown>);
           } catch {}
@@ -7072,7 +7341,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
       const threads: Array<Record<string, unknown>> = [];
       for (const row of this.listActiveThreadRows()) {
         if (!row.shell_json) continue;
-        if (!this.isRowVisibleToViewer(row, client.userId)) continue;
+        if (!isRowVisibleToViewer(row, client.userId)) continue;
         try {
           const shell = JSON.parse(row.shell_json) as Record<string, unknown>;
           const title = String(shell.title ?? "");
@@ -7159,33 +7428,30 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
         const sourceThreadId = extractStringField(cmdObj, "sourceThreadId");
         if (sourceThreadId) {
           const sourceRow = this.getThreadRow(sourceThreadId);
-          if (sourceRow && sourceRow.deleted_at === null) {
-            const sourceRole = this.resolveClientThreadRole(client, sourceThreadId, sourceRow);
-            if (sourceRole === "none") {
-              sendRpcFailure(client, id, "Not found: thread is private");
-              return;
-            }
+          if (
+            sourceRow &&
+            sourceRow.deleted_at === null &&
+            !this.enforceClientThreadAccess(client, id, sourceThreadId, "read", {
+              existingRow: sourceRow,
+            })
+          ) {
+            return;
           }
         }
       } else if (cmdThreadId && cmdType !== "thread.create") {
         const existingRowForCmd = this.getThreadRow(cmdThreadId);
-        if (existingRowForCmd && existingRowForCmd.deleted_at === null) {
-          const cmdRole = this.resolveClientThreadRole(client, cmdThreadId, existingRowForCmd);
-          if (cmdRole === "none") {
-            sendRpcFailure(client, id, "Not found: thread is private");
-            return;
-          }
-          if (cmdRole === "view") {
-            sendRpcFailure(client, id, "Forbidden: read-only access on this thread");
-            return;
-          }
-          if (
-            cmdRole === "collaborate" &&
-            !WorkspaceHubDO.COLLABORATOR_ALLOWED_DISPATCH_TYPES.has(cmdType)
-          ) {
-            sendRpcFailure(client, id, "Forbidden: only the thread owner can perform this action");
-            return;
-          }
+        if (
+          existingRowForCmd &&
+          existingRowForCmd.deleted_at === null &&
+          !this.enforceClientThreadAccess(
+            client,
+            id,
+            cmdThreadId,
+            { kind: "dispatch", cmdType },
+            { existingRow: existingRowForCmd },
+          )
+        ) {
+          return;
         }
       }
       if (
@@ -7379,53 +7645,34 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
       return;
     }
 
-    const threadRole = this.resolveClientThreadRole(
+    if (target.isThreadCreate) {
+      const refThreadId = target.forkSourceThreadId ?? target.parentThreadId ?? null;
+      if (refThreadId) {
+        const refRow = this.getThreadRow(refThreadId);
+        if (
+          refRow &&
+          refRow.deleted_at === null &&
+          !this.enforceClientThreadAccess(client, id, refThreadId, "read", {
+            existingRow: refRow,
+          })
+        ) {
+          return;
+        }
+      }
+    }
+    const threadRole = this.enforceClientThreadAccess(
       client,
+      id,
       target.threadId,
-      existingRow,
-      target.isThreadCreate,
+      { kind: "rpc", tag, payload },
+      {
+        existingRow,
+        isThreadCreate: target.isThreadCreate,
+        clearActiveOnDeny: true,
+      },
     );
-    if (target.isThreadCreate && target.forkSourceThreadId) {
-      const sourceRow = this.getThreadRow(target.forkSourceThreadId);
-      if (sourceRow && sourceRow.deleted_at === null) {
-        const sourceRole = this.resolveClientThreadRole(
-          client,
-          target.forkSourceThreadId,
-          sourceRow,
-        );
-        if (sourceRole === "none") {
-          sendRpcFailure(client, id, "Not found: thread is private");
-          return;
-        }
-      }
-    }
-    if (threadRole === "none") {
-      if (client.activeThreadId === target.threadId) {
-        client.activeThreadId = null;
-        this.pruneUnusedUpstreams();
-      }
-      sendRpcFailure(client, id, "Not found: thread is private");
+    if (!threadRole) {
       return;
-    }
-    if (!WorkspaceHubDO.READ_ONLY_CLIENT_RPCS.has(tag)) {
-      if (threadRole === "view") {
-        sendRpcFailure(client, id, "Forbidden: read-only access on this thread");
-        return;
-      }
-      if (threadRole === "collaborate") {
-        const cmdType =
-          tag === ORCHESTRATION_V2_WS_METHODS.dispatchCommand
-            ? extractStringField(payload, "type")
-            : null;
-        if (!(
-          tag === ORCHESTRATION_V2_WS_METHODS.dispatchCommand &&
-          cmdType &&
-          WorkspaceHubDO.COLLABORATOR_ALLOWED_DISPATCH_TYPES.has(cmdType)
-        )) {
-          sendRpcFailure(client, id, "Forbidden: only the thread owner can perform this action");
-          return;
-        }
-      }
     }
 
     const payloadModelSelection =
@@ -7598,10 +7845,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
         location: "active",
         threadId: target.threadId,
       });
-      this.livePresence.broadcastEvent({
-        type: "threadAccess.removed",
-        threadId: target.threadId,
-      });
+      this.broadcastThreadAccessRemoved(target.threadId, existingRow);
     }
 
     let effectivePayload = payload;
@@ -7652,8 +7896,31 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
       tag === ORCHESTRATION_V2_WS_METHODS.launchThread ||
       tag === ORCHESTRATION_V2_WS_METHODS.dispatchCommand
     ) {
-      await this.materializePayloadAttachments(sandboxId, target.threadId, effectivePayload);
+      await this.materializePayloadAttachments(
+        sandboxId,
+        target.threadId,
+        effectivePayload,
+        client.userId,
+      );
     }
+
+    const recheckAccessBeforeDispatch = (): boolean => {
+      if (target.isThreadCreate || isHubUtilityTarget) return true;
+      const latestRow = this.getThreadRow(target.threadId);
+      if (!latestRow || latestRow.deleted_at !== null) {
+        sendRpcFailure(client, id, `Thread '${target.threadId}' was not found.`);
+        return false;
+      }
+      return (
+        this.enforceClientThreadAccess(
+          client,
+          id,
+          target.threadId,
+          { kind: "rpc", tag, payload },
+          { existingRow: latestRow, clearActiveOnDeny: true },
+        ) !== null
+      );
+    };
 
     const sendToUpstream = (conn: UpstreamConnection) => {
       const upstreamId = this.nextUpstreamReqId++;
@@ -7672,12 +7939,15 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
       });
     };
 
+    if (!recheckAccessBeforeDispatch()) return;
+
     try {
       sendToUpstream(upstream);
     } catch {
       this.upstreams.delete(sandboxId);
       upstream = await this.getOrOpenUpstream(sandboxId, upstreamCtx);
       await upstream.ready;
+      if (!recheckAccessBeforeDispatch()) return;
       sendToUpstream(upstream);
     }
   }
@@ -8589,25 +8859,22 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
     readonly tracks: Array<WorkstreamTrackSummary>;
     readonly workstream: WorkstreamSummary | null;
   } {
-    const workstream = this.workstreams.getWorkstreamSummary(workstreamId, memberNames, viewer);
-    const tracks = this.workstreams.listTracksForWorkstream(workstreamId, memberNames, viewer);
-    if (workstream && this.livePresence.size > 0) {
+    const prepared = this.workstreams.prepareTracksBroadcast(workstreamId, memberNames);
+    if (!prepared) {
+      return { tracks: [], workstream: null };
+    }
+    const { tracks, workstream } = prepared.forViewer(viewer);
+    if (this.livePresence.size > 0) {
       this.livePresence.broadcastPersonalized((live) => {
-        const liveViewer: WorkstreamViewerContext = {
+        const projected = prepared.forViewer({
           userId: live.userId,
           canWrite: live.canWrite,
-        };
-        const liveWorkstream = this.workstreams.getWorkstreamSummary(
-          workstreamId,
-          memberNames,
-          liveViewer,
-        );
-        if (!liveWorkstream) return null;
+        });
         return {
           type: "tracks.updated",
           workstreamId,
-          tracks: this.workstreams.listTracksForWorkstream(workstreamId, memberNames, liveViewer),
-          workstream: liveWorkstream,
+          tracks: projected.tracks,
+          workstream: projected.workstream,
         };
       });
     }
@@ -8706,9 +8973,19 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
   ): Promise<{
     readonly workstreams: Array<WorkstreamSummary>;
     readonly tracks: Array<WorkstreamTrackSummary>;
+    readonly threadAccess: Array<ThreadAccessSummary>;
   }> {
     const memberNames = await this.refreshMemberNameCache(orgId);
-    return this.workstreams.listWorkstreams(memberNames, viewer);
+    const wsSnapshot = this.workstreams.listWorkstreams(memberNames, viewer);
+    const threadAccess = viewer
+      ? this.threadAccess.listThreadAccessForViewer(
+          viewer.userId,
+          viewer.canWrite,
+          memberNames,
+          MINI_ORB_THREAD_ID,
+        )
+      : [];
+    return { ...wsSnapshot, threadAccess };
   }
 
   async getWorkstreamDetail(
@@ -8991,7 +9268,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
       return { found: false, tracks: [], workstream: null };
     }
     const canWrite = input.canWrite ?? true;
-    const prevMode = this.threadAccess.normalizeAccessMode(existingRow.access_mode);
+    const prevMode = normalizeAccessMode(existingRow.access_mode);
     const role = this.resolveThreadRoleForUser(input.threadId, input.userId, canWrite, existingRow);
     if (role === "none") {
       return { found: false, tracks: [], workstream: null };
@@ -9021,33 +9298,16 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
         accessMode: "org_view",
         actingUserId: input.userId,
       });
-      if (existingRow.shell_json && existingRow.prewarmed_only === 0) {
-        try {
-          const parsedShell = JSON.parse(existingRow.shell_json) as Record<string, unknown>;
-          const sequence = this.bumpShellSeq();
-          this.broadcastShellItem(
-            {
-              kind: "thread.updated",
-              sequence,
-              location: existingRow.archived_at !== null ? "archived" : "active",
-              thread: parsedShell,
-            },
-            { excludeUserId: existingRow.created_by_user_id },
-          );
-        } catch {
-          // ignore malformed shell
-        }
-      }
-      this.broadcastThreadAccessForThread(input.threadId, memberNames);
+      this.revealThreadToOrg(existingRow);
+      this.broadcastThreadAccessForThread(input.threadId, memberNames, {
+        previousAccessMode: prevMode,
+      });
       this.livePresence.broadcastPeers();
     }
 
     const row = this.getThreadRow(input.threadId);
-    if (row && isDurablePiSandboxId(row.sandbox_id) && this.env.DURABLE_PI_THREAD_DO) {
-      const piStub = this.env.DURABLE_PI_THREAD_DO.get(
-        this.env.DURABLE_PI_THREAD_DO.idFromName(row.sandbox_id),
-      );
-      this.ctx.waitUntil(piStub.setWorkstreamId(input.workstreamId).catch(() => {}));
+    if (row) {
+      this.syncDurablePiWorkstreamId(row.sandbox_id, input.workstreamId);
     }
     if (linked.previousWorkstreamId && linked.previousWorkstreamId !== input.workstreamId) {
       this.broadcastWorkstreamTracksUpdated(linked.previousWorkstreamId);
@@ -9089,16 +9349,19 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
       if (role === "none") {
         return { found: false, tracks: [], workstream: null };
       }
+      if (role !== "owner" && role !== "collaborate") {
+        throw createWorkstreamStoreError(
+          "Forbidden: only the thread owner or a collaborator can unlink this thread from a workstream.",
+          403,
+        );
+      }
     }
     const memberNames = await this.refreshMemberNameCache(input.orgId);
     this.workstreams.linkThread(input.threadId, null);
     this.lastTrackBroadcastByThread.delete(input.threadId);
     const row = this.getThreadRow(input.threadId);
-    if (row && isDurablePiSandboxId(row.sandbox_id) && this.env.DURABLE_PI_THREAD_DO) {
-      const piStub = this.env.DURABLE_PI_THREAD_DO.get(
-        this.env.DURABLE_PI_THREAD_DO.idFromName(row.sandbox_id),
-      );
-      this.ctx.waitUntil(piStub.setWorkstreamId(null).catch(() => {}));
+    if (row) {
+      this.syncDurablePiWorkstreamId(row.sandbox_id, null);
     }
     const viewer = input.userId
       ? { userId: input.userId, canWrite: input.canWrite ?? true }
@@ -9158,7 +9421,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
       );
     }
 
-    const prevMode = this.threadAccess.normalizeAccessMode(row.access_mode);
+    const prevMode = normalizeAccessMode(row.access_mode);
     const prevWorkstreamId = row.workstream_id ?? null;
 
     this.threadAccess.setThreadAccess(input.threadId, {
@@ -9171,18 +9434,13 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
 
     const memberNames = await this.refreshMemberNameCache(input.orgId);
     const nextRow = this.getThreadRow(input.threadId)!;
-    const nextMode = this.threadAccess.normalizeAccessMode(nextRow.access_mode);
+    const nextMode = normalizeAccessMode(nextRow.access_mode);
 
     if (nextMode === "private" && prevMode !== "private") {
       if (prevWorkstreamId) {
         this.workstreams.linkThread(input.threadId, null);
         this.lastTrackBroadcastByThread.delete(input.threadId);
-        if (isDurablePiSandboxId(nextRow.sandbox_id) && this.env.DURABLE_PI_THREAD_DO) {
-          const piStub = this.env.DURABLE_PI_THREAD_DO.get(
-            this.env.DURABLE_PI_THREAD_DO.idFromName(nextRow.sandbox_id),
-          );
-          this.ctx.waitUntil(piStub.setWorkstreamId(null).catch(() => {}));
-        }
+        this.syncDurablePiWorkstreamId(nextRow.sandbox_id, null);
         this.emitTracksUpdated(prevWorkstreamId, memberNames);
       }
       this.closeNonOwnerThreadSubscriptions(input.threadId, nextRow.created_by_user_id);
@@ -9198,29 +9456,15 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
       );
       this.livePresence.broadcastPeers();
     } else if (prevMode === "private" && nextMode !== "private") {
-      if (nextRow.shell_json && nextRow.prewarmed_only === 0) {
-        try {
-          const parsedShell = JSON.parse(nextRow.shell_json) as Record<string, unknown>;
-          const sequence = this.bumpShellSeq();
-          this.broadcastShellItem(
-            {
-              kind: "thread.updated",
-              sequence,
-              location: nextRow.archived_at !== null ? "archived" : "active",
-              thread: parsedShell,
-            },
-            { excludeUserId: nextRow.created_by_user_id },
-          );
-        } catch {
-          // ignore malformed shell
-        }
-      }
+      this.revealThreadToOrg(nextRow);
       this.livePresence.broadcastPeers();
     } else if (nextRow.workstream_id) {
       this.emitTracksUpdated(nextRow.workstream_id, memberNames);
     }
 
-    this.broadcastThreadAccessForThread(input.threadId, memberNames);
+    this.broadcastThreadAccessForThread(input.threadId, memberNames, {
+      previousAccessMode: prevMode,
+    });
 
     return this.threadAccess.getThreadAccessForViewer(
       input.threadId,
@@ -9230,44 +9474,11 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
     )!;
   }
 
-  private formatTranscriptFromProjection(projection: unknown, maxChars = 12_000): string {
-    if (!projection || typeof projection !== "object") return "";
-    const messages = (projection as { messages?: unknown }).messages;
-    if (!Array.isArray(messages) || messages.length === 0) return "";
-    const recent = messages.slice(-24);
-    const sections: Array<string> = [];
-    for (const raw of recent) {
-      if (!raw || typeof raw !== "object") continue;
-      const msg = raw as Record<string, unknown>;
-      const text = typeof msg.text === "string" ? msg.text.trim() : "";
-      if (!text) continue;
-      const role = typeof msg.role === "string" ? msg.role : "assistant";
-      const ctx =
-        msg.context && typeof msg.context === "object"
-          ? (msg.context as Record<string, unknown>)
-          : null;
-      const author =
-        ctx?.author && typeof ctx.author === "object"
-          ? (ctx.author as Record<string, unknown>)
-          : null;
-      const authorName =
-        typeof author?.displayName === "string" && author.displayName.trim()
-          ? author.displayName.trim()
-          : null;
-      const label = role === "user" ? authorName || "User" : "Assistant";
-      sections.push(`### ${label}\n${text}`);
-    }
-    const joined = sections.join("\n\n");
-    if (joined.length <= maxChars) return joined;
-    return `...\n${joined.slice(joined.length - maxChars)}`;
-  }
-
   async getThreadForkContext(input: {
     readonly orgId: string;
     readonly userId: string;
     readonly canWrite: boolean;
     readonly threadId: string;
-    readonly brokerOrigin: string;
   }): Promise<ThreadForkContext> {
     const row = this.getThreadRow(input.threadId);
     if (!row || row.deleted_at !== null) {
@@ -9322,8 +9533,15 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
           openUp,
           ORCHESTRATION_V2_WS_METHODS.getThreadProjection,
           { threadId: input.threadId },
+          4_000,
         ).catch(() => null);
-        transcriptMarkdown = this.formatTranscriptFromProjection(projection, 12_000);
+        const messages =
+          projection && typeof projection === "object"
+            ? (projection as { messages?: unknown }).messages
+            : null;
+        transcriptMarkdown = Array.isArray(messages)
+          ? formatRecentTranscriptMarkdown(messages, 12_000)
+          : "";
       }
     }
 

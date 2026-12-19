@@ -52,6 +52,9 @@ export interface LivePresenceHubOptions {
   readonly presenceThrottleMs?: number;
   readonly now?: () => number;
   readonly isThreadVisibleToViewer?: (threadId: string, viewerUserId: string) => boolean;
+  readonly getPrivateThreadOwners?: (
+    threadIds: ReadonlyArray<string>,
+  ) => ReadonlyMap<string, string>;
 }
 
 function normalizePresenceId(raw: unknown): string | null {
@@ -65,6 +68,38 @@ function hasActivePresenceLocation(client: LiveClient): boolean {
   return client.threadId !== null || client.workstreamId !== null;
 }
 
+function maskPeersForViewer(
+  peers: ReadonlyArray<OrgPresencePeer>,
+  viewerUserId: string,
+  isVisible: (threadId: string, viewerUserId: string) => boolean,
+): Array<OrgPresencePeer> {
+  return peers.map((peer) => {
+    const threadId =
+      peer.threadId !== null && !isVisible(peer.threadId, viewerUserId) ? null : peer.threadId;
+    const typingThreadId =
+      peer.typingThreadId !== null && !isVisible(peer.typingThreadId, viewerUserId)
+        ? null
+        : peer.typingThreadId;
+    if (threadId === peer.threadId && typingThreadId === peer.typingThreadId) {
+      return peer;
+    }
+    return {
+      ...peer,
+      threadId,
+      typingThreadId,
+    };
+  });
+}
+
+function collectPeerThreadIds(peers: ReadonlyArray<OrgPresencePeer>): Array<string> {
+  const ids = new Set<string>();
+  for (const peer of peers) {
+    if (peer.threadId !== null) ids.add(peer.threadId);
+    if (peer.typingThreadId !== null) ids.add(peer.typingThreadId);
+  }
+  return [...ids];
+}
+
 /**
  * Owns `/api/dockyard/live/ws` presence sockets, hub-level presence coalescing,
  * and live event fan-out for a WorkspaceHubDO.
@@ -76,6 +111,9 @@ export class LivePresenceHub {
   private readonly isThreadVisibleToViewer:
     | ((threadId: string, viewerUserId: string) => boolean)
     | null;
+  private readonly getPrivateThreadOwners:
+    | ((threadIds: ReadonlyArray<string>) => ReadonlyMap<string, string>)
+    | null;
   private lastPeersBroadcastAt: number | null = null;
   private peersBroadcastTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -83,6 +121,7 @@ export class LivePresenceHub {
     this.presenceThrottleMs = options?.presenceThrottleMs ?? LIVE_PRESENCE_THROTTLE_MS;
     this.now = options?.now ?? (() => Date.now());
     this.isThreadVisibleToViewer = options?.isThreadVisibleToViewer ?? null;
+    this.getPrivateThreadOwners = options?.getPrivateThreadOwners ?? null;
   }
 
   get size(): number {
@@ -162,26 +201,26 @@ export class LivePresenceHub {
       );
   }
 
-  buildPeersForViewer(viewerUserId: string): Array<OrgPresencePeer> {
-    const peers = this.buildPeers();
-    const isVisible = this.isThreadVisibleToViewer;
-    if (!isVisible) return peers;
-    return peers.map((peer) => {
-      const threadId =
-        peer.threadId !== null && !isVisible(peer.threadId, viewerUserId) ? null : peer.threadId;
-      const typingThreadId =
-        peer.typingThreadId !== null && !isVisible(peer.typingThreadId, viewerUserId)
-          ? null
-          : peer.typingThreadId;
-      if (threadId === peer.threadId && typingThreadId === peer.typingThreadId) {
-        return peer;
-      }
-      return {
-        ...peer,
-        threadId,
-        typingThreadId,
+  private resolvePeerVisibility(
+    basePeers: ReadonlyArray<OrgPresencePeer>,
+  ): ((threadId: string, viewerUserId: string) => boolean) | null {
+    if (this.getPrivateThreadOwners) {
+      const threadIds = collectPeerThreadIds(basePeers);
+      if (threadIds.length === 0) return null;
+      const privateOwners = this.getPrivateThreadOwners(threadIds);
+      if (privateOwners.size === 0) return null;
+      return (tid, uid) => {
+        const owner = privateOwners.get(tid);
+        return !owner || owner === uid;
       };
-    });
+    }
+    return this.isThreadVisibleToViewer;
+  }
+
+  buildPeersForViewer(viewerUserId: string): Array<OrgPresencePeer> {
+    const basePeers = this.buildPeers();
+    const isVisible = this.resolvePeerVisibility(basePeers);
+    return isVisible ? maskPeersForViewer(basePeers, viewerUserId, isVisible) : basePeers;
   }
 
   broadcastEvent(event: WorkstreamLiveServerEvent, exclude?: LiveClient): void {
@@ -222,23 +261,27 @@ export class LivePresenceHub {
     }
   }
 
-  broadcastThreadAccessUpdated(buildForClient: (client: LiveClient) => ThreadAccessSummary): void {
-    this.broadcastPersonalized((live) => ({
-      type: "threadAccess.updated",
-      access: buildForClient(live),
-    }));
+  broadcastThreadAccessUpdated(
+    buildForClient: (client: LiveClient) => ThreadAccessSummary | null,
+  ): void {
+    this.broadcastPersonalized((live) => {
+      const access = buildForClient(live);
+      return access ? { type: "threadAccess.updated", access } : null;
+    });
   }
 
   private sendPeersToClients(exclude?: LiveClient): void {
     if (this.liveClients.size === 0) return;
-    if (!this.isThreadVisibleToViewer) {
-      this.broadcastEvent({ type: "peers.updated", peers: this.buildPeers() }, exclude);
+    const basePeers = this.buildPeers();
+    const isVisible = this.resolvePeerVisibility(basePeers);
+    if (!isVisible) {
+      this.broadcastEvent({ type: "peers.updated", peers: basePeers }, exclude);
       return;
     }
     this.broadcastPersonalized(
       (live) => ({
         type: "peers.updated",
-        peers: this.buildPeersForViewer(live.userId),
+        peers: maskPeersForViewer(basePeers, live.userId, isVisible),
       }),
       exclude,
     );
