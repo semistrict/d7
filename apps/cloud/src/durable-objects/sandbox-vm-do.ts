@@ -3262,6 +3262,8 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
     readonly prewarmedOnly?: boolean;
     readonly brokerOrigin: string;
     readonly brokerToken: string;
+    readonly workstreamId?: string | null;
+    readonly branch?: string | null;
   }): Promise<{ readonly ready: boolean; readonly restoredFrom: string | null }> {
     this.destroyed = false;
     await this.configureBackendForOrg(input.orgId);

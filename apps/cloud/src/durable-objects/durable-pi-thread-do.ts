@@ -59,6 +59,10 @@ import {
 import { emitLog } from "../lib/observability.ts";
 import { listOrgProviderStatuses } from "../lib/org-credentials.ts";
 import { hubIdForOrg } from "../lib/sandbox-ids.ts";
+import {
+  createWorkstreamToolsExtension,
+  type WorkstreamToolHost,
+} from "../lib/workstream-tools.ts";
 import type {
   DaemonLaunchContext,
   SandboxPerfDiagnostics,
@@ -186,6 +190,10 @@ const MIGRATIONS: ReadonlyArray<SqlMigration> = [
     id: "006_durable_pi_user_message_context",
     statements: [`ALTER TABLE durable_pi_user_prompt_display ADD COLUMN context_json TEXT`],
   },
+  {
+    id: "007_durable_pi_workstream_id",
+    statements: [`ALTER TABLE durable_pi_thread_state ADD COLUMN workstream_id TEXT`],
+  },
 ];
 
 const decodePersistentIdentityOption = Schema.decodeUnknownOption(PersistentThreadIdentity);
@@ -297,6 +305,7 @@ type DurablePiStateRow = {
   last_visited_at: number | null;
   persistent_identity_json: string | null;
   self_identity_delivered: number;
+  workstream_id: string | null;
 };
 
 interface ConnectedWsClient {
@@ -447,6 +456,62 @@ export class DurablePiThreadDO extends DurableObject<AppEnv> {
         this.modelsRegistry = models;
         const registry = createRegistry();
         registry.install(createDurablePiExtension(toolHost));
+        if (this.readState().workstream_id) {
+          const workstreamToolHost: WorkstreamToolHost = {
+            getWorkstreamId: () => this.readState().workstream_id,
+            getThreadId: () => this.readState().thread_id,
+            getWorkstream: async () => {
+              const s = this.readState();
+              if (!s.org_id || !s.thread_id) {
+                return { error: "Thread identity is not initialized yet." };
+              }
+              return workspaceHubStub(this.env, hubIdForOrg(s.org_id)).agentWorkstreamGet(
+                s.thread_id,
+              );
+            },
+            upsertTask: async (input) => {
+              const s = this.readState();
+              if (!s.org_id || !s.thread_id) {
+                return { error: "Thread identity is not initialized yet." };
+              }
+              return workspaceHubStub(this.env, hubIdForOrg(s.org_id)).agentWorkstreamUpsertTask(
+                s.thread_id,
+                input,
+              );
+            },
+            upsertCheck: async (input) => {
+              const s = this.readState();
+              if (!s.org_id || !s.thread_id) {
+                return { error: "Thread identity is not initialized yet." };
+              }
+              return workspaceHubStub(this.env, hubIdForOrg(s.org_id)).agentWorkstreamUpsertCheck(
+                s.thread_id,
+                input,
+              );
+            },
+            addNote: async (input) => {
+              const s = this.readState();
+              if (!s.org_id || !s.thread_id) {
+                return { error: "Thread identity is not initialized yet." };
+              }
+              return workspaceHubStub(this.env, hubIdForOrg(s.org_id)).agentWorkstreamAddNote(
+                s.thread_id,
+                input,
+              );
+            },
+            spawnTrack: async (input) => {
+              const s = this.readState();
+              if (!s.org_id || !s.thread_id) {
+                return { error: "Thread identity is not initialized yet." };
+              }
+              return workspaceHubStub(this.env, hubIdForOrg(s.org_id)).agentWorkstreamSpawnTrack(
+                s.thread_id,
+                input,
+              );
+            },
+          };
+          registry.install(createWorkstreamToolsExtension(workstreamToolHost));
+        }
         return Harness.open(
           storage,
           instrument({
@@ -514,6 +579,7 @@ export class DurablePiThreadDO extends DurableObject<AppEnv> {
     readonly lastVisitedAt?: number | null;
     readonly persistentIdentityJson?: string | null;
     readonly selfIdentityDelivered?: boolean;
+    readonly workstreamId?: string | null;
   }): DurablePiStateRow {
     const prev = this.readState();
     const now = patch.updatedAt ?? Date.now();
@@ -550,7 +616,8 @@ export class DurablePiThreadDO extends DurableObject<AppEnv> {
          settled_override = ?,
          last_visited_at = ?,
          persistent_identity_json = ?,
-         self_identity_delivered = ?
+         self_identity_delivered = ?,
+         workstream_id = ?
        WHERE id = 'primary'`,
       patch.orgId !== undefined ? patch.orgId : prev.org_id,
       patch.userId !== undefined ? patch.userId : prev.user_id,
@@ -594,6 +661,7 @@ export class DurablePiThreadDO extends DurableObject<AppEnv> {
           ? 1
           : 0
         : prev.self_identity_delivered,
+      patch.workstreamId !== undefined ? patch.workstreamId : prev.workstream_id,
     );
     return this.readState();
   }
@@ -1932,6 +2000,9 @@ process.stdout.write(JSON.stringify(out));
         modelSlug,
         runtimeMode: normalizeRuntimeMode(obj.runtimeMode),
         interactionMode: normalizeInteractionMode(obj.interactionMode),
+        ...(typeof obj.branch === "string" && obj.branch.trim()
+          ? { branch: obj.branch.trim() }
+          : {}),
         prewarmedOnly: false,
       });
 
@@ -2911,6 +2982,8 @@ process.stdout.write(JSON.stringify(out));
     readonly prewarmedOnly?: boolean;
     readonly brokerOrigin: string;
     readonly brokerToken: string;
+    readonly workstreamId?: string | null;
+    readonly branch?: string | null;
   }): Promise<{ readonly ready: boolean; readonly restoredFrom: string | null }> {
     await this.lifecycle.start();
     const workspaceDir = input.workspaceRoot?.trim() || DEFAULT_SCRATCH_WORKSPACE_DIR;
@@ -2933,6 +3006,8 @@ process.stdout.write(JSON.stringify(out));
       prewarmedOnly: input.prewarmedOnly ?? false,
       brokerOrigin: input.brokerOrigin,
       brokerToken: input.brokerToken,
+      ...(input.workstreamId !== undefined ? { workstreamId: input.workstreamId } : {}),
+      ...(input.branch !== undefined ? { branch: input.branch } : {}),
     });
 
     await this.harness.root();
@@ -2943,6 +3018,10 @@ process.stdout.write(JSON.stringify(out));
     }
 
     return { ready: true, restoredFrom: "durable-pi-sqlite" };
+  }
+
+  async setWorkstreamId(workstreamId: string | null): Promise<void> {
+    this.updateState({ workstreamId: workstreamId?.trim() || null });
   }
 
   async claimForThread(): Promise<void> {

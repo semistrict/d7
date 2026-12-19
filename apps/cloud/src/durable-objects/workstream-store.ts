@@ -1,0 +1,1011 @@
+import {
+  WORKSTREAM_BRIEF_MAX_CHARS,
+  WORKSTREAM_CHECK_STATUSES,
+  WORKSTREAM_GOAL_MAX_CHARS,
+  WORKSTREAM_ITEM_BODY_MAX_CHARS,
+  WORKSTREAM_ITEM_EVIDENCE_MAX_CHARS,
+  WORKSTREAM_ITEM_KINDS,
+  WORKSTREAM_ITEM_TITLE_MAX_CHARS,
+  WORKSTREAM_MAX_ITEMS,
+  WORKSTREAM_STATUSES,
+  WORKSTREAM_TASK_STATUSES,
+  WORKSTREAM_TEMPLATES,
+  WORKSTREAM_TITLE_MAX_CHARS,
+  type CreateWorkstreamInput,
+  type CreateWorkstreamItemInput,
+  type UpdateWorkstreamItemPatch,
+  type UpdateWorkstreamPatch,
+  type WorkstreamAuthor,
+  type WorkstreamDetail,
+  type WorkstreamItemKind,
+  type WorkstreamItemRecord,
+  type WorkstreamRecord,
+  type WorkstreamStatus,
+  type WorkstreamSummary,
+  type WorkstreamTemplate,
+  type WorkstreamTrackSummary,
+} from "../lib/workstream-types.ts";
+
+export interface WorkstreamSqlLike {
+  exec<T extends Record<string, SqlStorageValue> = Record<string, SqlStorageValue>>(
+    query: string,
+    ...bindings: Array<unknown>
+  ): { toArray(): Array<T> };
+}
+
+export const WORKSTREAM_MIGRATION_STATEMENTS: ReadonlyArray<string> = [
+  `CREATE TABLE IF NOT EXISTS workstreams (
+    id TEXT PRIMARY KEY,
+    title TEXT NOT NULL,
+    goal TEXT NOT NULL DEFAULT '',
+    template TEXT NOT NULL DEFAULT 'feature',
+    status TEXT NOT NULL DEFAULT 'active',
+    project_id TEXT,
+    default_branch TEXT,
+    brief TEXT NOT NULL DEFAULT '',
+    created_by_user_id TEXT,
+    created_by_name TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS workstream_items (
+    id TEXT PRIMARY KEY,
+    workstream_id TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    title TEXT NOT NULL,
+    body TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'todo',
+    thread_id TEXT,
+    assignee_user_id TEXT,
+    assignee_name TEXT,
+    evidence TEXT,
+    author_json TEXT,
+    position INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_workstream_items_ws ON workstream_items (workstream_id, kind, position, created_at)`,
+  `ALTER TABLE thread_registry ADD COLUMN workstream_id TEXT`,
+  `CREATE INDEX IF NOT EXISTS idx_thread_registry_ws ON thread_registry (workstream_id)`,
+];
+
+const LIVE_TRACK_STATUSES = new Set(["queued", "preparing", "starting", "running", "waiting"]);
+
+export type WorkstreamStoreError = Error & {
+  readonly statusCode: number;
+};
+
+export function createWorkstreamStoreError(
+  message: string,
+  statusCode = 400,
+): WorkstreamStoreError {
+  const err = new Error(message) as Error & { statusCode: number };
+  err.name = "WorkstreamStoreError";
+  err.statusCode = statusCode;
+  return err;
+}
+
+export function isWorkstreamStoreError(err: unknown): err is WorkstreamStoreError {
+  return (
+    err instanceof Error &&
+    err.name === "WorkstreamStoreError" &&
+    typeof (err as { statusCode?: unknown }).statusCode === "number"
+  );
+}
+
+type WorkstreamRow = {
+  [key: string]: SqlStorageValue;
+  readonly id: string;
+  readonly title: string;
+  readonly goal: string;
+  readonly template: string;
+  readonly status: string;
+  readonly project_id: string | null;
+  readonly default_branch: string | null;
+  readonly brief: string;
+  readonly created_by_user_id: string | null;
+  readonly created_by_name: string | null;
+  readonly created_at: string;
+  readonly updated_at: string;
+};
+
+type WorkstreamItemRow = {
+  [key: string]: SqlStorageValue;
+  readonly id: string;
+  readonly workstream_id: string;
+  readonly kind: string;
+  readonly title: string;
+  readonly body: string;
+  readonly status: string;
+  readonly thread_id: string | null;
+  readonly assignee_user_id: string | null;
+  readonly assignee_name: string | null;
+  readonly evidence: string | null;
+  readonly author_json: string | null;
+  readonly position: number;
+  readonly created_at: string;
+  readonly updated_at: string;
+};
+
+type ThreadTrackRow = {
+  [key: string]: SqlStorageValue;
+  readonly thread_id: string;
+  readonly workstream_id: string | null;
+  readonly project_id: string | null;
+  readonly shell_json: string | null;
+  readonly created_by_user_id: string | null;
+  readonly updated_at: number;
+};
+
+function clampString(value: string, maxChars: number): string {
+  return value.length > maxChars ? value.slice(0, maxChars) : value;
+}
+
+function normalizeOptionalId(value: string | null | undefined, maxChars = 128): string | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  return clampString(trimmed, maxChars);
+}
+
+function normalizeWorkstreamTemplate(raw: unknown): WorkstreamTemplate {
+  if (typeof raw === "string" && WORKSTREAM_TEMPLATES.has(raw as WorkstreamTemplate)) {
+    return raw as WorkstreamTemplate;
+  }
+  return "feature";
+}
+
+function normalizeWorkstreamStatus(raw: unknown): WorkstreamStatus {
+  if (typeof raw === "string" && WORKSTREAM_STATUSES.has(raw as WorkstreamStatus)) {
+    return raw as WorkstreamStatus;
+  }
+  return "active";
+}
+
+function defaultStatusForItemKind(kind: WorkstreamItemKind): string {
+  switch (kind) {
+    case "task":
+      return "todo";
+    case "check":
+      return "pending";
+    case "note":
+      return "open";
+  }
+}
+
+function normalizeItemStatus(kind: WorkstreamItemKind, raw: unknown): string {
+  if (raw === undefined || raw === null || raw === "") {
+    return defaultStatusForItemKind(kind);
+  }
+  if (typeof raw !== "string") {
+    throw createWorkstreamStoreError(`Invalid status for ${kind} item.`);
+  }
+  const trimmed = raw.trim();
+  if (kind === "task") {
+    if (!WORKSTREAM_TASK_STATUSES.has(trimmed as "todo" | "in_progress" | "review" | "done")) {
+      throw createWorkstreamStoreError(
+        `Invalid task status "${trimmed}". Expected one of: todo, in_progress, review, done.`,
+      );
+    }
+    return trimmed;
+  }
+  if (kind === "check") {
+    if (!WORKSTREAM_CHECK_STATUSES.has(trimmed as "pending" | "passing" | "failing")) {
+      throw createWorkstreamStoreError(
+        `Invalid check status "${trimmed}". Expected one of: pending, passing, failing.`,
+      );
+    }
+    return trimmed;
+  }
+  return clampString(trimmed || "open", 32);
+}
+
+function normalizeAuthor(author: WorkstreamAuthor | null | undefined): WorkstreamAuthor | null {
+  if (!author || typeof author !== "object") return null;
+  const kind = author.kind === "agent" ? "agent" : "human";
+  const displayName = clampString(
+    typeof author.displayName === "string" && author.displayName.trim()
+      ? author.displayName.trim()
+      : kind === "agent"
+        ? "Agent"
+        : "Teammate",
+    128,
+  );
+  return {
+    kind,
+    ...(author.userId !== undefined ? { userId: normalizeOptionalId(author.userId) } : {}),
+    ...(author.threadId !== undefined ? { threadId: normalizeOptionalId(author.threadId) } : {}),
+    displayName,
+    ...(author.avatarUrl !== undefined
+      ? { avatarUrl: normalizeOptionalId(author.avatarUrl, 2048) }
+      : {}),
+  };
+}
+
+function parseAuthorJson(raw: string | null): WorkstreamAuthor | null {
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as WorkstreamAuthor;
+    return normalizeAuthor(parsed);
+  } catch {
+    return null;
+  }
+}
+
+function rowToWorkstream(row: WorkstreamRow): WorkstreamRecord {
+  return {
+    id: row.id,
+    title: row.title,
+    goal: row.goal,
+    template: normalizeWorkstreamTemplate(row.template),
+    status: normalizeWorkstreamStatus(row.status),
+    projectId: row.project_id ?? null,
+    defaultBranch: row.default_branch ?? null,
+    brief: row.brief,
+    createdByUserId: row.created_by_user_id ?? null,
+    createdByName: row.created_by_name ?? null,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+function rowToItem(row: WorkstreamItemRow): WorkstreamItemRecord {
+  const kind: WorkstreamItemKind = WORKSTREAM_ITEM_KINDS.has(row.kind as WorkstreamItemKind)
+    ? (row.kind as WorkstreamItemKind)
+    : "note";
+  return {
+    id: row.id,
+    workstreamId: row.workstream_id,
+    kind,
+    title: row.title,
+    body: row.body,
+    status: row.status,
+    threadId: row.thread_id ?? null,
+    assigneeUserId: row.assignee_user_id ?? null,
+    assigneeName: row.assignee_name ?? null,
+    evidence: row.evidence ?? null,
+    author: parseAuthorJson(row.author_json),
+    position: Number.isFinite(row.position) ? row.position : 0,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+export function detectTrackNeedsHuman(shell: Record<string, unknown> | null): boolean {
+  if (!shell) return false;
+  if (shell.status === "waiting") return true;
+  if (shell.activityRunStatus === "waiting") return true;
+  // OrchestrationV2ThreadShell carries pending approvals / user inputs / secret prompts on `pendingRuntimeRequest`.
+  if (shell.pendingRuntimeRequest !== null && shell.pendingRuntimeRequest !== undefined) {
+    return true;
+  }
+  if (shell.hasActionableProposedPlan === true) return true;
+  if (typeof shell.pendingApprovalCount === "number" && shell.pendingApprovalCount > 0) {
+    return true;
+  }
+  if (typeof shell.pendingUserInputCount === "number" && shell.pendingUserInputCount > 0) {
+    return true;
+  }
+  if (Array.isArray(shell.pendingApprovals) && shell.pendingApprovals.length > 0) {
+    return true;
+  }
+  if (shell.hasPendingApproval === true || shell.hasPendingUserInput === true) {
+    return true;
+  }
+  return false;
+}
+
+export function isTrackStatusActive(status: string): boolean {
+  return LIVE_TRACK_STATUSES.has(status);
+}
+
+export function parseTrackSummaryFromShell(input: {
+  readonly threadId: string;
+  readonly workstreamId: string;
+  readonly projectId: string | null;
+  readonly shell: Record<string, unknown> | null;
+  readonly createdByUserId: string | null;
+  readonly createdByName: string | null;
+  readonly fallbackUpdatedAtMs: number;
+}): WorkstreamTrackSummary {
+  const shell = input.shell;
+  const titleRaw = typeof shell?.title === "string" ? shell.title.trim() : "";
+  const statusRaw = typeof shell?.status === "string" ? shell.status.trim() : "";
+  const branchRaw = typeof shell?.branch === "string" ? shell.branch.trim() : "";
+  const updatedAtRaw = typeof shell?.updatedAt === "string" ? shell.updatedAt.trim() : "";
+  const projectIdRaw = typeof shell?.projectId === "string" ? shell.projectId.trim() : "";
+  const projectId =
+    projectIdRaw && projectIdRaw !== "unknown"
+      ? projectIdRaw
+      : input.projectId && input.projectId !== "unknown"
+        ? input.projectId
+        : null;
+
+  return {
+    threadId: input.threadId,
+    workstreamId: input.workstreamId,
+    projectId,
+    title: titleRaw || "Untitled track",
+    status: statusRaw || "idle",
+    branch: branchRaw || null,
+    needsHuman: detectTrackNeedsHuman(shell),
+    createdByUserId: input.createdByUserId,
+    createdByName: input.createdByName,
+    updatedAt:
+      updatedAtRaw ||
+      new Date(
+        Number.isFinite(input.fallbackUpdatedAtMs) ? input.fallbackUpdatedAtMs : Date.now(),
+      ).toISOString(),
+  };
+}
+
+function parseShellJson(raw: string | null): Record<string, unknown> | null {
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+function summarizeWorkstream(
+  record: WorkstreamRecord,
+  items: ReadonlyArray<WorkstreamItemRecord>,
+  tracks: ReadonlyArray<WorkstreamTrackSummary>,
+): WorkstreamSummary {
+  let activeTrackCount = 0;
+  let needsHumanCount = 0;
+  for (const track of tracks) {
+    if (isTrackStatusActive(track.status)) activeTrackCount++;
+    if (track.needsHuman) needsHumanCount++;
+  }
+
+  let taskTotal = 0;
+  let taskDone = 0;
+  let checkTotal = 0;
+  let checkPassing = 0;
+  let checkFailing = 0;
+  let noteCount = 0;
+
+  for (const item of items) {
+    if (item.kind === "task") {
+      taskTotal++;
+      if (item.status === "done") taskDone++;
+    } else if (item.kind === "check") {
+      checkTotal++;
+      if (item.status === "passing") checkPassing++;
+      else if (item.status === "failing") checkFailing++;
+    } else if (item.kind === "note") {
+      noteCount++;
+    }
+  }
+
+  return {
+    ...record,
+    trackCount: tracks.length,
+    activeTrackCount,
+    needsHumanCount,
+    taskCounts: { total: taskTotal, done: taskDone },
+    checkCounts: { total: checkTotal, passing: checkPassing, failing: checkFailing },
+    noteCount,
+  };
+}
+
+export class WorkstreamStore {
+  private readonly sql: WorkstreamSqlLike;
+
+  constructor(sql: WorkstreamSqlLike) {
+    this.sql = sql;
+  }
+
+  listWorkstreams(memberNames?: ReadonlyMap<string, string>): {
+    readonly workstreams: Array<WorkstreamSummary>;
+    readonly tracks: Array<WorkstreamTrackSummary>;
+  } {
+    const wsRows = this.sql
+      .exec<WorkstreamRow>(`SELECT * FROM workstreams ORDER BY updated_at DESC, created_at DESC`)
+      .toArray();
+    const itemRows = this.sql
+      .exec<WorkstreamItemRow>(
+        `SELECT * FROM workstream_items ORDER BY position ASC, created_at ASC`,
+      )
+      .toArray();
+    const tracks = this.listAllWorkstreamTracks(memberNames);
+
+    const itemsByWs = new Map<string, Array<WorkstreamItemRecord>>();
+    for (const row of itemRows) {
+      const item = rowToItem(row);
+      const list = itemsByWs.get(item.workstreamId);
+      if (list) list.push(item);
+      else itemsByWs.set(item.workstreamId, [item]);
+    }
+
+    const tracksByWs = new Map<string, Array<WorkstreamTrackSummary>>();
+    for (const track of tracks) {
+      const list = tracksByWs.get(track.workstreamId);
+      if (list) list.push(track);
+      else tracksByWs.set(track.workstreamId, [track]);
+    }
+
+    const workstreams = wsRows.map((row) => {
+      const record = rowToWorkstream(row);
+      return summarizeWorkstream(
+        record,
+        itemsByWs.get(record.id) ?? [],
+        tracksByWs.get(record.id) ?? [],
+      );
+    });
+
+    return { workstreams, tracks };
+  }
+
+  getWorkstream(workstreamId: string): WorkstreamRecord | null {
+    const row = this.sql
+      .exec<WorkstreamRow>(`SELECT * FROM workstreams WHERE id = ? LIMIT 1`, workstreamId)
+      .toArray()[0];
+    return row ? rowToWorkstream(row) : null;
+  }
+
+  listItemsForWorkstream(workstreamId: string): Array<WorkstreamItemRecord> {
+    return this.sql
+      .exec<WorkstreamItemRow>(
+        `SELECT * FROM workstream_items WHERE workstream_id = ? ORDER BY kind ASC, position ASC, created_at ASC`,
+        workstreamId,
+      )
+      .toArray()
+      .map(rowToItem);
+  }
+
+  getItem(workstreamId: string, itemId: string): WorkstreamItemRecord | null {
+    const row = this.sql
+      .exec<WorkstreamItemRow>(
+        `SELECT * FROM workstream_items WHERE workstream_id = ? AND id = ? LIMIT 1`,
+        workstreamId,
+        itemId,
+      )
+      .toArray()[0];
+    return row ? rowToItem(row) : null;
+  }
+
+  getWorkstreamDetail(
+    workstreamId: string,
+    memberNames?: ReadonlyMap<string, string>,
+  ): WorkstreamDetail | null {
+    const workstream = this.getWorkstream(workstreamId);
+    if (!workstream) return null;
+    const items = this.listItemsForWorkstream(workstreamId);
+    const tracks = this.listTracksForWorkstream(workstreamId, memberNames);
+    return { workstream, items, tracks };
+  }
+
+  getWorkstreamSummary(
+    workstreamId: string,
+    memberNames?: ReadonlyMap<string, string>,
+  ): WorkstreamSummary | null {
+    const detail = this.getWorkstreamDetail(workstreamId, memberNames);
+    if (!detail) return null;
+    return summarizeWorkstream(detail.workstream, detail.items, detail.tracks);
+  }
+
+  createWorkstream(input: CreateWorkstreamInput): WorkstreamDetail {
+    const title = clampString(
+      typeof input.title === "string" ? input.title.trim() : "",
+      WORKSTREAM_TITLE_MAX_CHARS,
+    );
+    if (!title) {
+      throw createWorkstreamStoreError("Workstream title is required.");
+    }
+    const goal = clampString(
+      typeof input.goal === "string" ? input.goal.trim() : "",
+      WORKSTREAM_GOAL_MAX_CHARS,
+    );
+    const brief = clampString(
+      typeof input.brief === "string" ? input.brief : "",
+      WORKSTREAM_BRIEF_MAX_CHARS,
+    );
+    if (
+      input.template !== undefined &&
+      input.template !== null &&
+      !WORKSTREAM_TEMPLATES.has(input.template as WorkstreamTemplate)
+    ) {
+      throw createWorkstreamStoreError(`Invalid workstream template "${String(input.template)}".`);
+    }
+    if (
+      input.status !== undefined &&
+      input.status !== null &&
+      !WORKSTREAM_STATUSES.has(input.status as WorkstreamStatus)
+    ) {
+      throw createWorkstreamStoreError(`Invalid workstream status "${String(input.status)}".`);
+    }
+
+    const template = normalizeWorkstreamTemplate(input.template);
+    const status = normalizeWorkstreamStatus(input.status);
+    const projectId = normalizeOptionalId(input.projectId);
+    const defaultBranch = normalizeOptionalId(input.defaultBranch, 256);
+    const createdByUserId = normalizeOptionalId(input.createdByUserId);
+    const createdByName = normalizeOptionalId(input.createdByName, 128);
+    const id = `ws_${crypto.randomUUID().replaceAll("-", "").slice(0, 16)}`;
+    const nowIso = new Date().toISOString();
+
+    this.sql.exec(
+      `INSERT INTO workstreams (
+         id, title, goal, template, status, project_id, default_branch, brief,
+         created_by_user_id, created_by_name, created_at, updated_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      id,
+      title,
+      goal,
+      template,
+      status,
+      projectId,
+      defaultBranch,
+      brief,
+      createdByUserId,
+      createdByName,
+      nowIso,
+      nowIso,
+    );
+
+    const createdItems: Array<WorkstreamItemRecord> = [];
+    const defaultAuthor: WorkstreamAuthor | null =
+      input.author ??
+      (createdByName
+        ? {
+            kind: "human",
+            userId: createdByUserId,
+            displayName: createdByName,
+          }
+        : null);
+
+    if (Array.isArray(input.initialTasks)) {
+      for (const [idx, entry] of input.initialTasks.entries()) {
+        const normalized = typeof entry === "string" ? { title: entry } : entry;
+        if (!normalized?.title?.trim()) continue;
+        createdItems.push(
+          this.createItem(id, {
+            kind: "task",
+            title: normalized.title,
+            body: normalized.body ?? "",
+            status: normalized.status ?? "todo",
+            author: defaultAuthor,
+            position: idx,
+          }),
+        );
+      }
+    }
+
+    if (Array.isArray(input.initialChecks)) {
+      for (const [idx, entry] of input.initialChecks.entries()) {
+        const normalized = typeof entry === "string" ? { title: entry } : entry;
+        if (!normalized?.title?.trim()) continue;
+        createdItems.push(
+          this.createItem(id, {
+            kind: "check",
+            title: normalized.title,
+            body: normalized.body ?? "",
+            status: normalized.status ?? "pending",
+            author: defaultAuthor,
+            position: idx,
+          }),
+        );
+      }
+    }
+
+    const workstream: WorkstreamRecord = {
+      id,
+      title,
+      goal,
+      template,
+      status,
+      projectId,
+      defaultBranch,
+      brief,
+      createdByUserId,
+      createdByName,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+    return {
+      workstream,
+      items: createdItems,
+      tracks: [],
+    };
+  }
+
+  updateWorkstream(workstreamId: string, patch: UpdateWorkstreamPatch): WorkstreamRecord | null {
+    const existing = this.getWorkstream(workstreamId);
+    if (!existing) return null;
+
+    let title = existing.title;
+    if (patch.title !== undefined) {
+      const next = clampString(patch.title.trim(), WORKSTREAM_TITLE_MAX_CHARS);
+      if (!next) throw createWorkstreamStoreError("Workstream title cannot be empty.");
+      title = next;
+    }
+
+    const goal =
+      patch.goal !== undefined
+        ? clampString(patch.goal.trim(), WORKSTREAM_GOAL_MAX_CHARS)
+        : existing.goal;
+
+    let template = existing.template;
+    if (patch.template !== undefined) {
+      if (!WORKSTREAM_TEMPLATES.has(patch.template as WorkstreamTemplate)) {
+        throw createWorkstreamStoreError(
+          `Invalid workstream template "${String(patch.template)}".`,
+        );
+      }
+      template = patch.template as WorkstreamTemplate;
+    }
+
+    let status = existing.status;
+    if (patch.status !== undefined) {
+      if (!WORKSTREAM_STATUSES.has(patch.status as WorkstreamStatus)) {
+        throw createWorkstreamStoreError(`Invalid workstream status "${String(patch.status)}".`);
+      }
+      status = patch.status as WorkstreamStatus;
+    }
+
+    const projectId =
+      patch.projectId !== undefined ? normalizeOptionalId(patch.projectId) : existing.projectId;
+    const defaultBranch =
+      patch.defaultBranch !== undefined
+        ? normalizeOptionalId(patch.defaultBranch, 256)
+        : existing.defaultBranch;
+    const brief =
+      patch.brief !== undefined
+        ? clampString(patch.brief, WORKSTREAM_BRIEF_MAX_CHARS)
+        : existing.brief;
+    const updatedAt = new Date().toISOString();
+
+    this.sql.exec(
+      `UPDATE workstreams
+       SET title = ?, goal = ?, template = ?, status = ?, project_id = ?, default_branch = ?, brief = ?, updated_at = ?
+       WHERE id = ?`,
+      title,
+      goal,
+      template,
+      status,
+      projectId,
+      defaultBranch,
+      brief,
+      updatedAt,
+      workstreamId,
+    );
+
+    return {
+      ...existing,
+      title,
+      goal,
+      template,
+      status,
+      projectId,
+      defaultBranch,
+      brief,
+      updatedAt,
+    };
+  }
+
+  deleteWorkstream(workstreamId: string): boolean {
+    const existing = this.getWorkstream(workstreamId);
+    if (!existing) return false;
+    this.sql.exec(
+      `UPDATE thread_registry SET workstream_id = NULL WHERE workstream_id = ?`,
+      workstreamId,
+    );
+    this.sql.exec(`DELETE FROM workstream_items WHERE workstream_id = ?`, workstreamId);
+    this.sql.exec(`DELETE FROM workstreams WHERE id = ?`, workstreamId);
+    return true;
+  }
+
+  createItem(workstreamId: string, input: CreateWorkstreamItemInput): WorkstreamItemRecord {
+    const existingWs = this.getWorkstream(workstreamId);
+    if (!existingWs) {
+      throw createWorkstreamStoreError(`Workstream "${workstreamId}" not found.`, 404);
+    }
+    if (!WORKSTREAM_ITEM_KINDS.has(input.kind)) {
+      throw createWorkstreamStoreError(`Invalid item kind "${String(input.kind)}".`);
+    }
+
+    const countRow = this.sql
+      .exec<{ cnt: number }>(
+        `SELECT COUNT(*) AS cnt FROM workstream_items WHERE workstream_id = ?`,
+        workstreamId,
+      )
+      .toArray()[0];
+    if ((countRow?.cnt ?? 0) >= WORKSTREAM_MAX_ITEMS) {
+      throw createWorkstreamStoreError(
+        `Workstream item limit (${WORKSTREAM_MAX_ITEMS}) reached.`,
+        409,
+      );
+    }
+
+    const title = clampString(
+      typeof input.title === "string" ? input.title.trim() : "",
+      WORKSTREAM_ITEM_TITLE_MAX_CHARS,
+    );
+    if (!title) {
+      throw createWorkstreamStoreError("Item title is required.");
+    }
+    const body = clampString(
+      typeof input.body === "string" ? input.body : "",
+      WORKSTREAM_ITEM_BODY_MAX_CHARS,
+    );
+    const status = normalizeItemStatus(input.kind, input.status);
+    const threadId = normalizeOptionalId(input.threadId);
+    const assigneeUserId = normalizeOptionalId(input.assigneeUserId);
+    const assigneeName = normalizeOptionalId(input.assigneeName, 128);
+    const evidence =
+      typeof input.evidence === "string" && input.evidence.length > 0
+        ? clampString(input.evidence, WORKSTREAM_ITEM_EVIDENCE_MAX_CHARS)
+        : null;
+    const author = normalizeAuthor(input.author);
+
+    let position: number;
+    if (typeof input.position === "number" && Number.isFinite(input.position)) {
+      position = Math.trunc(input.position);
+    } else {
+      const maxPosRow = this.sql
+        .exec<{ max_pos: number | null }>(
+          `SELECT MAX(position) AS max_pos FROM workstream_items WHERE workstream_id = ? AND kind = ?`,
+          workstreamId,
+          input.kind,
+        )
+        .toArray()[0];
+      position =
+        maxPosRow?.max_pos === null || maxPosRow?.max_pos === undefined ? 0 : maxPosRow.max_pos + 1;
+    }
+
+    const id = `wsi_${crypto.randomUUID().replaceAll("-", "").slice(0, 16)}`;
+    const nowIso = new Date().toISOString();
+
+    this.sql.exec(
+      `INSERT INTO workstream_items (
+         id, workstream_id, kind, title, body, status, thread_id,
+         assignee_user_id, assignee_name, evidence, author_json, position, created_at, updated_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      id,
+      workstreamId,
+      input.kind,
+      title,
+      body,
+      status,
+      threadId,
+      assigneeUserId,
+      assigneeName,
+      evidence,
+      author ? JSON.stringify(author) : null,
+      position,
+      nowIso,
+      nowIso,
+    );
+    this.touchWorkstream(workstreamId, nowIso);
+
+    return {
+      id,
+      workstreamId,
+      kind: input.kind,
+      title,
+      body,
+      status,
+      threadId,
+      assigneeUserId,
+      assigneeName,
+      evidence,
+      author,
+      position,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+  }
+
+  updateItem(
+    workstreamId: string,
+    itemId: string,
+    patch: UpdateWorkstreamItemPatch,
+  ): WorkstreamItemRecord | null {
+    const existing = this.getItem(workstreamId, itemId);
+    if (!existing) return null;
+
+    let title = existing.title;
+    if (patch.title !== undefined) {
+      const next = clampString(patch.title.trim(), WORKSTREAM_ITEM_TITLE_MAX_CHARS);
+      if (!next) throw createWorkstreamStoreError("Item title cannot be empty.");
+      title = next;
+    }
+
+    const body =
+      patch.body !== undefined
+        ? clampString(patch.body, WORKSTREAM_ITEM_BODY_MAX_CHARS)
+        : existing.body;
+    const status =
+      patch.status !== undefined
+        ? normalizeItemStatus(existing.kind, patch.status)
+        : existing.status;
+    const threadId =
+      patch.threadId !== undefined ? normalizeOptionalId(patch.threadId) : existing.threadId;
+    const assigneeUserId =
+      patch.assigneeUserId !== undefined
+        ? normalizeOptionalId(patch.assigneeUserId)
+        : existing.assigneeUserId;
+    const assigneeName =
+      patch.assigneeName !== undefined
+        ? normalizeOptionalId(patch.assigneeName, 128)
+        : existing.assigneeName;
+    const evidence =
+      patch.evidence !== undefined
+        ? typeof patch.evidence === "string" && patch.evidence.length > 0
+          ? clampString(patch.evidence, WORKSTREAM_ITEM_EVIDENCE_MAX_CHARS)
+          : null
+        : existing.evidence;
+    const position =
+      patch.position !== undefined && Number.isFinite(patch.position)
+        ? Math.trunc(patch.position)
+        : existing.position;
+    const updatedAt = new Date().toISOString();
+
+    this.sql.exec(
+      `UPDATE workstream_items
+       SET title = ?, body = ?, status = ?, thread_id = ?, assignee_user_id = ?, assignee_name = ?,
+           evidence = ?, position = ?, updated_at = ?
+       WHERE workstream_id = ? AND id = ?`,
+      title,
+      body,
+      status,
+      threadId,
+      assigneeUserId,
+      assigneeName,
+      evidence,
+      position,
+      updatedAt,
+      workstreamId,
+      itemId,
+    );
+    this.touchWorkstream(workstreamId, updatedAt);
+
+    return {
+      ...existing,
+      title,
+      body,
+      status,
+      threadId,
+      assigneeUserId,
+      assigneeName,
+      evidence,
+      position,
+      updatedAt,
+    };
+  }
+
+  deleteItem(workstreamId: string, itemId: string): boolean {
+    const existing = this.getItem(workstreamId, itemId);
+    if (!existing) return false;
+    this.sql.exec(
+      `DELETE FROM workstream_items WHERE workstream_id = ? AND id = ?`,
+      workstreamId,
+      itemId,
+    );
+    this.touchWorkstream(workstreamId, new Date().toISOString());
+    return true;
+  }
+
+  linkThread(
+    threadId: string,
+    workstreamId: string | null,
+  ): {
+    readonly previousWorkstreamId: string | null;
+    readonly workstreamId: string | null;
+    readonly found: boolean;
+  } {
+    if (workstreamId !== null && !this.getWorkstream(workstreamId)) {
+      throw createWorkstreamStoreError(`Workstream "${workstreamId}" not found.`, 404);
+    }
+    const row = this.sql
+      .exec<{ workstream_id: string | null }>(
+        `SELECT workstream_id FROM thread_registry WHERE thread_id = ? AND deleted_at IS NULL LIMIT 1`,
+        threadId,
+      )
+      .toArray()[0];
+    if (!row) {
+      return { previousWorkstreamId: null, workstreamId, found: false };
+    }
+    const previousWorkstreamId = row.workstream_id ?? null;
+    this.sql.exec(
+      `UPDATE thread_registry SET workstream_id = ? WHERE thread_id = ? AND deleted_at IS NULL`,
+      workstreamId,
+      threadId,
+    );
+    const nowIso = new Date().toISOString();
+    if (previousWorkstreamId && previousWorkstreamId !== workstreamId) {
+      this.touchWorkstream(previousWorkstreamId, nowIso);
+    }
+    if (workstreamId) {
+      this.touchWorkstream(workstreamId, nowIso);
+    }
+    return { previousWorkstreamId, workstreamId, found: true };
+  }
+
+  getWorkstreamIdForThread(threadId: string): string | null {
+    const row = this.sql
+      .exec<{ workstream_id: string | null }>(
+        `SELECT workstream_id FROM thread_registry WHERE thread_id = ? AND deleted_at IS NULL LIMIT 1`,
+        threadId,
+      )
+      .toArray()[0];
+    return row?.workstream_id ?? null;
+  }
+
+  listTracksForWorkstream(
+    workstreamId: string,
+    memberNames?: ReadonlyMap<string, string>,
+  ): Array<WorkstreamTrackSummary> {
+    const rows = this.sql
+      .exec<ThreadTrackRow>(
+        `SELECT thread_id, workstream_id, project_id, shell_json, created_by_user_id, updated_at
+         FROM thread_registry
+         WHERE workstream_id = ? AND deleted_at IS NULL AND prewarmed_only = 0
+         ORDER BY updated_at DESC`,
+        workstreamId,
+      )
+      .toArray();
+    return rows.map((row) =>
+      parseTrackSummaryFromShell({
+        threadId: row.thread_id,
+        workstreamId: row.workstream_id ?? workstreamId,
+        projectId: row.project_id ?? null,
+        shell: parseShellJson(row.shell_json),
+        createdByUserId: row.created_by_user_id ?? null,
+        createdByName: (row.created_by_user_id && memberNames?.get(row.created_by_user_id)) ?? null,
+        fallbackUpdatedAtMs: row.updated_at,
+      }),
+    );
+  }
+
+  listAllWorkstreamTracks(
+    memberNames?: ReadonlyMap<string, string>,
+  ): Array<WorkstreamTrackSummary> {
+    const rows = this.sql
+      .exec<ThreadTrackRow>(
+        `SELECT thread_id, workstream_id, project_id, shell_json, created_by_user_id, updated_at
+         FROM thread_registry
+         WHERE workstream_id IS NOT NULL AND deleted_at IS NULL AND prewarmed_only = 0
+         ORDER BY updated_at DESC`,
+      )
+      .toArray();
+    return rows
+      .filter((row): row is ThreadTrackRow & { workstream_id: string } =>
+        Boolean(row.workstream_id),
+      )
+      .map((row) =>
+        parseTrackSummaryFromShell({
+          threadId: row.thread_id,
+          workstreamId: row.workstream_id,
+          projectId: row.project_id ?? null,
+          shell: parseShellJson(row.shell_json),
+          createdByUserId: row.created_by_user_id ?? null,
+          createdByName:
+            (row.created_by_user_id && memberNames?.get(row.created_by_user_id)) ?? null,
+          fallbackUpdatedAtMs: row.updated_at,
+        }),
+      );
+  }
+
+  countTracksForWorkstream(workstreamId: string): number {
+    const row = this.sql
+      .exec<{ cnt: number }>(
+        `SELECT COUNT(*) AS cnt
+         FROM thread_registry
+         WHERE workstream_id = ? AND deleted_at IS NULL AND prewarmed_only = 0`,
+        workstreamId,
+      )
+      .toArray()[0];
+    return row?.cnt ?? 0;
+  }
+
+  private touchWorkstream(workstreamId: string, iso: string): void {
+    this.sql.exec(`UPDATE workstreams SET updated_at = ? WHERE id = ?`, iso, workstreamId);
+  }
+}

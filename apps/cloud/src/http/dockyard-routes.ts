@@ -63,6 +63,7 @@ import {
   sealSessionCookie,
   type CloudSession,
 } from "../lib/session.ts";
+import { handleDockyardWorkstreamRoutes } from "./dockyard-workstream-routes.ts";
 
 const decodePatch = Schema.decodeOption(Schema.fromJsonString(ClientSettingsPatch));
 
@@ -150,6 +151,9 @@ export async function handleDockyardRoutes(
   if (!session) {
     return json({ error: "Authentication required" }, 401);
   }
+
+  const workstreamRes = await handleDockyardWorkstreamRoutes(request, env, session, url);
+  if (workstreamRes) return workstreamRes;
 
   const method = request.method.toUpperCase();
   const secure = isSecureRequest(request);
