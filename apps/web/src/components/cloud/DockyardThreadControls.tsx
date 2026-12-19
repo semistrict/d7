@@ -1,4 +1,19 @@
-import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import {
+  AuthOrchestrationOperateScope,
+  CommandId,
+  GitRefName,
+  MessageId,
+  TrimmedNonEmptyString,
+  type EnvironmentId,
+  type ModelSelection,
+  type OrchestrationV2ThreadLaunchWorkspaceStrategy,
+  type ProjectId,
+  type ServerConfig,
+  type ServerProvider,
+  type ThreadId,
+} from "@t3tools/contracts";
+import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
+import { createModelSelection } from "@t3tools/shared/model";
 import { useNavigate } from "@tanstack/react-router";
 import { part, plural, T, useGT, Var } from "gt-react";
 import {
@@ -19,12 +34,26 @@ import {
   refreshDockyardContextNow,
   type DockyardOrgMember,
 } from "~/lib/dockyardApi";
+import { randomUUID } from "~/lib/utils";
 import {
+  getThreadForkContext,
   updateThreadAccess,
   type ThreadAccessMode,
   type ThreadAccessSummary,
+  type ThreadForkContext,
 } from "~/lib/workstreamsApi";
-import { usePrimaryEnvironmentId } from "~/state/environments";
+import { appAtomRegistry } from "~/rpc/atomRegistry";
+import { useProjects } from "~/state/entities";
+import {
+  readEnvironmentProviders,
+  useConnectedEnvironmentIds,
+  useEnvironments,
+  usePrimaryEnvironmentId,
+} from "~/state/environments";
+import { orchestrationLaunchThread, projectsEnsureScratchCommand } from "~/state/orchestration";
+import { environmentServerConfigsAtom } from "~/state/server";
+import { readEnvironmentScope } from "~/state/session";
+import { useAtomCommand } from "~/state/use-atom-command";
 import { ReadOnlyComposerBar, ReadOnlyComposerLead } from "../chat/ReadOnlyComposerBar";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
@@ -32,7 +61,6 @@ import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
 import { Spinner } from "../ui/spinner";
 import { toastManager } from "../ui/toast";
-import { DockyardForkLocallyDialog } from "./DockyardForkLocallyDialog";
 import {
   DockyardMemberAvatar,
   formatDockyardMemberLabel,
@@ -68,9 +96,75 @@ function isEligibleCollaborator(
   );
 }
 
+function resolveLaunchModelSelection(
+  providers: ReadonlyArray<ServerProvider>,
+  config: ServerConfig | null | undefined,
+): ModelSelection | null {
+  const preferred = config?.settings.defaultModelSelection;
+  if (preferred) {
+    const provider = providers.find(
+      (entry) =>
+        entry.instanceId === preferred.instanceId && entry.enabled && entry.status === "ready",
+    );
+    if (provider) {
+      return preferred;
+    }
+  }
+  const readyProvider = providers.find(
+    (entry) => entry.enabled && entry.status === "ready" && entry.models.length > 0,
+  );
+  const firstModel = readyProvider?.models[0];
+  if (!readyProvider || !firstModel) return null;
+  return createModelSelection(readyProvider.instanceId, firstModel.slug);
+}
+
+function findMatchingLocalProjectId(
+  envProjects: ReadonlyArray<{
+    readonly id: ProjectId;
+    readonly title: string;
+    readonly workspaceRoot: string;
+  }>,
+  context: ThreadForkContext,
+): ProjectId | null {
+  if (envProjects.length === 0) return null;
+  if (context.projectId) {
+    const exact = envProjects.find((project) => project.id === context.projectId);
+    if (exact) return exact.id;
+  }
+  const repoSegment = context.repoFullName?.split("/").at(-1)?.trim().toLowerCase();
+  if (repoSegment) {
+    const byName = envProjects.find(
+      (project) =>
+        project.title.trim().toLowerCase() === repoSegment ||
+        project.workspaceRoot.replace(/\/+$/, "").toLowerCase().endsWith(`/${repoSegment}`),
+    );
+    if (byName) return byName.id;
+  }
+  return null;
+}
+
+function useConnectedLocalEnvironments(sourceEnvironmentId: EnvironmentId) {
+  const { environments } = useEnvironments();
+  const connectedEnvironmentIds = useConnectedEnvironmentIds();
+  const connectedIdSet = new Set(connectedEnvironmentIds);
+  return environments.filter(
+    (env) =>
+      env.environmentId !== sourceEnvironmentId &&
+      connectedIdSet.has(env.environmentId) &&
+      readEnvironmentScope(env.environmentId, AuthOrchestrationOperateScope),
+  );
+}
+
 function useDockyardForkAction(environmentId: EnvironmentId, threadId: ThreadId) {
   const gt = useGT();
   const navigate = useNavigate();
+  const allProjects = useProjects();
+  const runLaunchThread = useAtomCommand(orchestrationLaunchThread, {
+    reportFailure: false,
+  });
+  const runEnsureScratch = useAtomCommand(projectsEnsureScratchCommand, {
+    reportFailure: false,
+  });
   const [forking, setForking] = useState(false);
   const activeThreadIdRef = useRef<ThreadId | null>(threadId);
 
@@ -116,7 +210,136 @@ function useDockyardForkAction(environmentId: EnvironmentId, threadId: ThreadId)
     });
   };
 
-  return { forking, forkInDockyard };
+  const forkOnEnvironment = async (targetEnvironmentId: EnvironmentId, label: string) => {
+    if (forking) return;
+    const startedThreadId = threadId;
+    const serverConfig = appAtomRegistry.get(environmentServerConfigsAtom).get(targetEnvironmentId);
+    const providers =
+      readEnvironmentProviders(targetEnvironmentId) ?? serverConfig?.providers ?? [];
+    const modelSelection = resolveLaunchModelSelection(providers, serverConfig);
+    if (!modelSelection) {
+      toastManager.add({
+        type: "error",
+        title: gt`No provider ready on ${{ environment: label }}`,
+        description: gt`Connect a provider on that machine before forking.`,
+      });
+      return;
+    }
+
+    setForking(true);
+    const progressToast = toastManager.add({
+      type: "loading",
+      title: gt`Forking to ${{ environment: label }}...`,
+      timeout: 0,
+    });
+
+    const contextResult = await getThreadForkContext(startedThreadId);
+    if (!contextResult.ok) {
+      toastManager.close(progressToast);
+      if (activeThreadIdRef.current === startedThreadId) setForking(false);
+      toastManager.add({
+        type: "error",
+        title: gt`Could not fork thread`,
+        description: contextResult.error,
+      });
+      return;
+    }
+
+    const forkContext = contextResult.data;
+    const envProjects = allProjects.filter(
+      (project) => project.environmentId === targetEnvironmentId,
+    );
+    const matchedProjectId = findMatchingLocalProjectId(envProjects, forkContext);
+    let targetProjectId = matchedProjectId;
+
+    if (!targetProjectId) {
+      const scratchResult = await runEnsureScratch({
+        environmentId: targetEnvironmentId,
+        input: {},
+      });
+      if (scratchResult._tag !== "Success") {
+        toastManager.close(progressToast);
+        if (activeThreadIdRef.current === startedThreadId) setForking(false);
+        const err = squashAtomCommandFailure(scratchResult);
+        toastManager.add({
+          type: "error",
+          title: gt`Could not fork to ${{ environment: label }}`,
+          description: err instanceof Error ? err.message : gt`Could not prepare workspace.`,
+        });
+        return;
+      }
+      targetProjectId = scratchResult.value.projectId;
+    }
+
+    const runtimeMode = serverConfig?.managedPolicy?.limits?.maxRuntimeMode ?? "approval-required";
+    const handoffPrompt = forkContext.summaryPrompt.trim() || forkContext.transcriptMarkdown.trim();
+    const branch = forkContext.branch?.trim() || null;
+
+    const launchWithStrategy = (workspaceStrategy: OrchestrationV2ThreadLaunchWorkspaceStrategy) =>
+      runLaunchThread({
+        environmentId: targetEnvironmentId,
+        input: {
+          commandId: CommandId.make(randomUUID()),
+          creationSource: "web",
+          projectId: targetProjectId,
+          title: TrimmedNonEmptyString.make(forkContext.title.trim() || "Forked thread"),
+          generateTitle: false,
+          modelSelection,
+          runtimeMode,
+          interactionMode: "default",
+          workspaceStrategy,
+          initialMessage: {
+            messageId: MessageId.make(randomUUID()),
+            text: handoffPrompt,
+            attachments: [],
+          },
+        },
+      });
+
+    const preferredStrategy: OrchestrationV2ThreadLaunchWorkspaceStrategy =
+      matchedProjectId && branch
+        ? {
+            type: "worktree",
+            baseRef: GitRefName.make(branch),
+            startFromOrigin: true,
+          }
+        : { type: "root" };
+
+    let launchResult = await launchWithStrategy(preferredStrategy);
+    if (launchResult._tag !== "Success" && preferredStrategy.type === "worktree") {
+      launchResult = await launchWithStrategy({ type: "root" });
+    }
+
+    toastManager.close(progressToast);
+    if (activeThreadIdRef.current === startedThreadId) {
+      setForking(false);
+    }
+
+    if (launchResult._tag !== "Success") {
+      const err = squashAtomCommandFailure(launchResult);
+      toastManager.add({
+        type: "error",
+        title: gt`Could not fork to ${{ environment: label }}`,
+        description: err instanceof Error ? err.message : gt`An error occurred.`,
+      });
+      return;
+    }
+
+    toastManager.add({
+      type: "success",
+      title: gt`Forked thread to ${{ environment: label }}`,
+    });
+    if (activeThreadIdRef.current !== startedThreadId) return;
+    void navigate({
+      to: "/$environmentId/$threadId",
+      params: {
+        environmentId: targetEnvironmentId,
+        threadId: launchResult.value.threadId,
+      },
+    });
+  };
+
+  return { forking, forkInDockyard, forkOnEnvironment };
 }
 
 function renderRoleBadge(access: ThreadAccessSummary) {
@@ -455,6 +678,95 @@ function OwnerAccessPopover({
   );
 }
 
+function DockyardForkControl({
+  canForkInDockyard,
+  connectedLocalEnvironments,
+  forking,
+  onForkInDockyard,
+  onForkOnEnvironment,
+}: {
+  readonly canForkInDockyard: boolean;
+  readonly connectedLocalEnvironments: ReadonlyArray<{
+    readonly environmentId: EnvironmentId;
+    readonly label: string;
+  }>;
+  readonly forking: boolean;
+  readonly onForkInDockyard: () => void;
+  readonly onForkOnEnvironment: (environmentId: EnvironmentId, label: string) => void;
+}) {
+  const gt = useGT();
+  const totalTargets = (canForkInDockyard ? 1 : 0) + connectedLocalEnvironments.length;
+  if (totalTargets === 0) return null;
+
+  // Single destination: 1-click immediate fork with zero menus or dialogs.
+  if (totalTargets === 1) {
+    if (canForkInDockyard) {
+      return (
+        <Button
+          size="xs"
+          variant="outline"
+          disabled={forking}
+          aria-label={gt`Fork thread`}
+          onClick={onForkInDockyard}
+        >
+          {forking ? <Spinner size="xs" /> : <GitForkIcon />}
+          {forking ? <T>Forking…</T> : <T>Fork</T>}
+        </Button>
+      );
+    }
+    const target = connectedLocalEnvironments[0]!;
+    return (
+      <Button
+        size="xs"
+        variant="outline"
+        disabled={forking}
+        aria-label={gt`Fork on ${{ environment: target.label }}`}
+        onClick={() => onForkOnEnvironment(target.environmentId, target.label)}
+      >
+        {forking ? <Spinner size="xs" /> : <LaptopIcon />}
+        <T>
+          Fork on <Var>{target.label}</Var>
+        </T>
+      </Button>
+    );
+  }
+
+  // Multiple live destinations: direct 1-click target list (no modal, no copy instructions).
+  return (
+    <Menu>
+      <MenuTrigger
+        render={
+          <Button size="xs" variant="outline" disabled={forking} aria-label={gt`Fork thread`} />
+        }
+      >
+        {forking ? <Spinner size="xs" /> : <GitForkIcon />}
+        {forking ? <T>Forking…</T> : <T>Fork</T>}
+        <ChevronDownIcon />
+      </MenuTrigger>
+      <MenuPopup align="end">
+        {canForkInDockyard ? (
+          <MenuItem disabled={forking} onClick={onForkInDockyard}>
+            <GitForkIcon />
+            <T>Fork in Dockyard</T>
+          </MenuItem>
+        ) : null}
+        {connectedLocalEnvironments.map((env) => (
+          <MenuItem
+            key={env.environmentId}
+            disabled={forking}
+            onClick={() => onForkOnEnvironment(env.environmentId, env.label)}
+          >
+            <LaptopIcon />
+            <T>
+              Fork on <Var>{env.label}</Var>
+            </T>
+          </MenuItem>
+        ))}
+      </MenuPopup>
+    </Menu>
+  );
+}
+
 function DockyardThreadControlsInner({
   environmentId,
   threadId,
@@ -468,9 +780,11 @@ function DockyardThreadControlsInner({
 }) {
   const context = useDockyardContext();
   const access = useThreadAccess(threadId);
-  const gt = useGT();
-  const { forking, forkInDockyard } = useDockyardForkAction(environmentId, threadId);
-  const [forkLocallyOpen, setForkLocallyOpen] = useState(false);
+  const connectedLocalEnvironments = useConnectedLocalEnvironments(environmentId);
+  const { forking, forkInDockyard, forkOnEnvironment } = useDockyardForkAction(
+    environmentId,
+    threadId,
+  );
 
   if (!context) return null;
 
@@ -497,37 +811,14 @@ function DockyardThreadControlsInner({
       ) : null}
 
       {access?.myRole !== "none" ? (
-        <Menu>
-          <MenuTrigger
-            render={
-              <Button size="xs" variant="outline" disabled={forking} aria-label={gt`Fork thread`} />
-            }
-          >
-            {forking ? <Spinner size="xs" /> : <GitForkIcon />}
-            {forking ? <T>Forking…</T> : <T>Fork</T>}
-            <ChevronDownIcon />
-          </MenuTrigger>
-          <MenuPopup align="end">
-            {canForkInDockyard ? (
-              <MenuItem disabled={forking} onClick={() => void forkInDockyard()}>
-                <GitForkIcon />
-                <T>Fork in Dockyard</T>
-              </MenuItem>
-            ) : null}
-            <MenuItem onClick={() => setForkLocallyOpen(true)}>
-              <LaptopIcon />
-              <T>Fork locally</T>
-            </MenuItem>
-          </MenuPopup>
-        </Menu>
+        <DockyardForkControl
+          canForkInDockyard={canForkInDockyard}
+          connectedLocalEnvironments={connectedLocalEnvironments}
+          forking={forking}
+          onForkInDockyard={() => void forkInDockyard()}
+          onForkOnEnvironment={(envId, label) => void forkOnEnvironment(envId, label)}
+        />
       ) : null}
-
-      <DockyardForkLocallyDialog
-        open={forkLocallyOpen}
-        onOpenChange={setForkLocallyOpen}
-        sourceEnvironmentId={environmentId}
-        threadId={threadId}
-      />
     </div>
   );
 }
@@ -553,65 +844,96 @@ export function DockyardReadOnlyThreadBar({
   readonly access: ThreadAccessSummary;
 }) {
   const context = useDockyardContext();
-  const { forking, forkInDockyard } = useDockyardForkAction(environmentId, threadId);
-  const [forkLocallyOpen, setForkLocallyOpen] = useState(false);
+  const connectedLocalEnvironments = useConnectedLocalEnvironments(environmentId);
+  const { forking, forkInDockyard, forkOnEnvironment } = useDockyardForkAction(
+    environmentId,
+    threadId,
+  );
 
   const isPrivate = access.myRole === "none";
   const canForkInDockyard = context
     ? hasDockyardOrgPermission(context.activeOrg, "threads:write")
     : false;
+  const hasActions = !isPrivate && (canForkInDockyard || connectedLocalEnvironments.length > 0);
 
   return (
-    <>
-      <ReadOnlyComposerBar
-        actions={
-          isPrivate ? undefined : (
-            <div className="flex shrink-0 items-center gap-1.5">
-              {canForkInDockyard ? (
-                <Button
-                  size="xs"
-                  variant="outline"
-                  disabled={forking}
-                  onClick={() => void forkInDockyard()}
-                >
-                  {forking ? <Spinner size="xs" /> : <GitForkIcon />}
-                  <T>Fork in Dockyard</T>
-                </Button>
-              ) : null}
-              <Button size="xs" variant="secondary" onClick={() => setForkLocallyOpen(true)}>
-                <LaptopIcon />
-                <T>Fork locally</T>
+    <ReadOnlyComposerBar
+      actions={
+        hasActions ? (
+          <div className="flex shrink-0 items-center gap-1.5">
+            {canForkInDockyard ? (
+              <Button
+                size="xs"
+                variant="outline"
+                disabled={forking}
+                onClick={() => void forkInDockyard()}
+              >
+                {forking ? <Spinner size="xs" /> : <GitForkIcon />}
+                {forking ? <T>Forking…</T> : <T>Fork</T>}
               </Button>
-            </div>
-          )
-        }
-      >
-        <ReadOnlyComposerLead>
+            ) : null}
+            {connectedLocalEnvironments.length === 1 ? (
+              <Button
+                size="xs"
+                variant="secondary"
+                disabled={forking}
+                onClick={() =>
+                  void forkOnEnvironment(
+                    connectedLocalEnvironments[0]!.environmentId,
+                    connectedLocalEnvironments[0]!.label,
+                  )
+                }
+              >
+                {forking ? <Spinner size="xs" /> : <LaptopIcon />}
+                <T>
+                  Fork on <Var>{connectedLocalEnvironments[0]!.label}</Var>
+                </T>
+              </Button>
+            ) : connectedLocalEnvironments.length > 1 ? (
+              <Menu>
+                <MenuTrigger render={<Button size="xs" variant="secondary" disabled={forking} />}>
+                  {forking ? <Spinner size="xs" /> : <LaptopIcon />}
+                  <T>Fork on machine</T>
+                  <ChevronDownIcon />
+                </MenuTrigger>
+                <MenuPopup align="end">
+                  {connectedLocalEnvironments.map((env) => (
+                    <MenuItem
+                      key={env.environmentId}
+                      disabled={forking}
+                      onClick={() => void forkOnEnvironment(env.environmentId, env.label)}
+                    >
+                      <LaptopIcon />
+                      <T>
+                        Fork on <Var>{env.label}</Var>
+                      </T>
+                    </MenuItem>
+                  ))}
+                </MenuPopup>
+              </Menu>
+            ) : null}
+          </div>
+        ) : undefined
+      }
+    >
+      <ReadOnlyComposerLead>
+        {isPrivate ? (
+          <LockIcon className="size-4 shrink-0 text-muted-foreground" />
+        ) : (
+          <EyeIcon className="size-4 shrink-0 text-muted-foreground" />
+        )}
+        <span className="min-w-0 truncate font-medium text-foreground">
           {isPrivate ? (
-            <LockIcon className="size-4 shrink-0 text-muted-foreground" />
+            <T>This thread is private</T>
+          ) : access.ownerDisplayName ? (
+            <T>
+              Read-only · Owned by <Var>{access.ownerDisplayName}</Var>
+            </T>
           ) : (
-            <EyeIcon className="size-4 shrink-0 text-muted-foreground" />
+            <T>Read-only thread</T>
           )}
-          <span className="min-w-0 truncate font-medium text-foreground">
-            {isPrivate ? (
-              <T>This thread is private</T>
-            ) : access.ownerDisplayName ? (
-              <T>
-                Read-only · Owned by <Var>{access.ownerDisplayName}</Var>
-              </T>
-            ) : (
-              <T>Read-only thread</T>
-            )}
-          </span>
-        </ReadOnlyComposerLead>
-      </ReadOnlyComposerBar>
-
-      <DockyardForkLocallyDialog
-        open={forkLocallyOpen}
-        onOpenChange={setForkLocallyOpen}
-        sourceEnvironmentId={environmentId}
-        threadId={threadId}
-      />
-    </>
+        </span>
+      </ReadOnlyComposerLead>
+    </ReadOnlyComposerBar>
   );
 }

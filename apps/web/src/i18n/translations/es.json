@@ -12242,31 +12242,6 @@
   "caaf2ca5395728f5": "No volver a mostrar",
   "fb4516dffeebe159": "Terminado",
   "a4461ecfdea68985": "Aún no hay otros entornos publicados en tu cuenta. Publica uno desde otro dispositivo y aparecerá aquí.",
-  "d8097de709557d7f": "Copied git checkout command",
-  "c2c9d77739539512": "Copied handoff prompt to clipboard",
-  "3a4588ebb3890bab": "Could not copy to clipboard",
-  "062720271fa6a452": ["No provider ready on ", ["environment"]],
-  "a6ad4a72134b4cff": "Connect a provider on that machine before launching a local thread.",
-  "98d78ba47a21869a": ["Could not launch thread on ", ["environment"]],
-  "4627f2ccf80dd3f1": "Could not prepare workspace.",
-  "a38fc4fa58fedc11": ["Launched forked thread on ", ["environment"]],
-  "0080fb71f52e71fd": "Preparing local handoff…",
-  "57ada9070b1d5b78": "Connected local environments",
-  "2fa07e84783cbf35": "Starts in scratch workspace",
-  "725a8905d0e0c227": [
-    "Launch on ",
-    {
-      "i": 1,
-      "v": "v"
-    }
-  ],
-  "d81b780529f63c6a": "No local machine connected right now. Copy the commands below to continue in your local terminal or editor.",
-  "ec9ef814ee8a8f42": "Git checkout",
-  "d65992b5ed8fe0e4": "Copy git checkout command",
-  "7dca4979e45599d9": "Handoff prompt",
-  "665b1fe9bc173d02": "Copy handoff prompt",
-  "e616d9e9a53b6973": "Fork locally",
-  "4f22bb9d87a0b2af": "Continue this thread on your own connected machine or copy the git checkout and handoff prompt to run locally.",
   "90d53888a4bf2059": ["Connected GitHub as @", ["login"]],
   "f13a15b8efa94084": "GitHub device code expired. Please try again.",
   "fce3997c98da07ee": "Could not switch organization",
@@ -12421,6 +12396,12 @@
   "7d91f0fddc51e423": "Creating your own copy of this thread",
   "b0b9c47fe2a32731": "Could not fork thread",
   "b47ebcc3cfb6b21d": "Forked thread into your workspace",
+  "062720271fa6a452": ["No provider ready on ", ["environment"]],
+  "fd717f0da83c2a03": "Connect a provider on that machine before forking.",
+  "254360ce6f1afa95": ["Forking to ", ["environment"], "..."],
+  "bfab52cdd07cabe2": ["Could not fork to ", ["environment"]],
+  "4627f2ccf80dd3f1": "Could not prepare workspace.",
+  "6f807cd9a3139e71": ["Forked thread to ", ["environment"]],
   "f5b205a6e713f078": "Org: Collaborate",
   "b3e4cd58462e3afe": [
     [
@@ -12447,6 +12428,7 @@
   "58dfbf1326662d63": "Could not add collaborator",
   "605970937d403df1": ["Added ", ["name"], " as collaborator"],
   "c6e9ad8bc6eb72a4": "Fork thread",
+  "1a607c020ad013dc": ["Fork on ", ["environment"]],
   "3f37eebc92249867": [
     "View only · ",
     {
@@ -12471,7 +12453,15 @@
   "b6476188c394f85c": "Collaborators can prompt this thread; their messages are marked to the agent as not the owner.",
   "7dfeff3da973887b": "Forking…",
   "63378c6a7e8a04a0": "Fork",
+  "f4f8857ec9d4fc0c": [
+    "Fork on ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
   "89868753de19bcf5": "Fork in Dockyard",
+  "6bbdade919e7a13b": "Fork on machine",
   "90bafb5dbccb4ee0": "This thread is private",
   "5054ac8906e1ab9b": [
     "Read-only · Owned by ",
