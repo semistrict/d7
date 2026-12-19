@@ -20,7 +20,7 @@ import {
   validateOrgDnsName,
 } from "../lib/org-host.ts";
 import { fromOwnPage, sanitizeReturnTo } from "../lib/auth-request.ts";
-import { hubIdForUserOrg } from "../lib/sandbox-runner.ts";
+import { hubIdForOrg } from "../lib/sandbox-runner.ts";
 import {
   clearSessionCookies,
   isSecureRequest,
@@ -63,9 +63,10 @@ function withCookies(res: Response, cookies: ReadonlyArray<string>): Response {
 export async function endDockyardSession(env: AppEnv, session: CloudSession): Promise<void> {
   await Promise.allSettled([
     orgStub(env, session.orgId).revokeSession(session.sessionId, session.userId),
-    workspaceHubStub(env, hubIdForUserOrg(session.orgId, session.userId)).closeClientSessions(
-      session.sessionId,
-    ),
+    workspaceHubStub(env, hubIdForOrg(session.orgId)).closeClientSessions({
+      userId: session.userId,
+      sessionId: session.sessionId,
+    }),
   ]);
 }
 

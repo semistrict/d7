@@ -36,7 +36,6 @@ import { DurableObject } from "cloudflare:workers";
 import * as Schema from "effect/Schema";
 import { runSqlMigrations, type SqlMigration } from "../db/migrate.ts";
 import {
-  orgMemberStub,
   orgStub,
   resolveDefaultNewOrgBackendKind,
   sandboxVmStub,
@@ -44,6 +43,7 @@ import {
   workspaceHubStub,
   type AppEnv,
 } from "../env.ts";
+import { hasDockyardPermission } from "../lib/bouncer-config.ts";
 import {
   createHubPendingAttachmentId,
   decodeDataUrl,
@@ -74,17 +74,8 @@ import {
   computeNextRunAtMs,
   type StoredScheduledTask,
 } from "../lib/hub-scheduled-tasks.ts";
-import {
-  authorizeForeignRpcRequest,
-  buildSanitizedForkTranscript,
-  formatOrgMemberLabel,
-  isAttachmentOwnedByThread,
-  prepareMultiplayerDispatchCommand,
-  signForeignAttachToken,
-  synthesizeSharedThreadShell,
-  verifyForeignAttachToken,
-  type ForeignClientScope,
-} from "../lib/multiplayer.ts";
+import { formatOrgMemberLabel, stampMessageAuthorOnCommand } from "../lib/message-author.ts";
+import { listOrgProviderStatuses, resolveOrgGitHubToken } from "../lib/org-credentials.ts";
 import {
   emitLog,
   shouldLogRpcSuccess,
@@ -257,6 +248,18 @@ const MIGRATIONS: ReadonlyArray<SqlMigration> = [
       )`,
     ],
   },
+  {
+    id: "009_org_shared_hub",
+    statements: [
+      `ALTER TABLE thread_registry ADD COLUMN created_by_user_id TEXT`,
+      `ALTER TABLE orb_conversation_messages ADD COLUMN user_id TEXT`,
+      `CREATE INDEX IF NOT EXISTS idx_orb_conversation_user_seq ON orb_conversation_messages(user_id, seq DESC)`,
+      `CREATE TABLE IF NOT EXISTS imported_user_hubs (
+        user_id TEXT PRIMARY KEY NOT NULL,
+        imported_at TEXT NOT NULL
+      )`,
+    ],
+  },
 ];
 
 const MAX_PENDING_PART_BYTES = 16 * 1024 * 1024;
@@ -408,6 +411,7 @@ type ThreadRegistryRow = {
   readonly usage_json: string | null;
   readonly usage_tz: string | null;
   readonly pending_org_ops_json: string | null;
+  readonly created_by_user_id: string | null;
   readonly deleted_at: number | null;
   readonly created_at: number;
   readonly updated_at: number;
@@ -455,12 +459,11 @@ interface ClientConnection {
   avatarUrl: string | null;
   readonly roles: ReadonlyArray<string>;
   readonly permissions: ReadonlyArray<string>;
-  foreignScope: ForeignClientScope | null;
+  readonly canWrite: boolean;
   readonly frameParts: boolean;
   pendingPart: string;
   activeThreadId: string | null;
   activeProjectId: string | null;
-  activeForeignUpstreamKey: string | null;
   readonly shellSubReqIds: Set<string | number>;
   readonly configSubReqIds: Set<string | number>;
   readonly scheduledTaskSubReqIds: Set<string | number>;
@@ -476,8 +479,6 @@ interface ClientConnection {
 interface UpstreamConnection {
   readonly sandboxId: string;
   readonly ws: WebSocket;
-  readonly isForeign?: boolean;
-  readonly foreignThreadId?: string;
   ready: Promise<void>;
   closed: boolean;
   pendingPart: string;
@@ -701,9 +702,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
   private readonly lastHeartbeatBySandbox = new Map<string, number>();
   private readonly forkSnapshotValid = new Set<string>();
   private readonly repairingThreads = new Set<string>();
-  private readonly sharedThreadIds = new Set<string>();
-  private sharedThreadIdsLoaded = false;
-  private readonly foreignThreadOwnerByThreadId = new Map<string, string>();
+  private readonly legacyImportPromises = new Map<string, Promise<void>>();
   private readonly assetRouteByKey = new Map<
     string,
     { readonly threadId: string; readonly sandboxId: string }
@@ -791,15 +790,17 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
         const now = Date.now();
         this.ctx.storage.sql.exec(
           `INSERT INTO thread_registry (
-             thread_id, project_id, sandbox_id, prewarmed_only, created_at, updated_at
-           ) VALUES (?, ?, ?, 0, ?, ?)
+             thread_id, project_id, sandbox_id, prewarmed_only, created_by_user_id, created_at, updated_at
+           ) VALUES (?, ?, ?, 0, ?, ?, ?)
            ON CONFLICT(thread_id) DO UPDATE SET
              sandbox_id = excluded.sandbox_id,
              prewarmed_only = 0,
+             created_by_user_id = COALESCE(thread_registry.created_by_user_id, excluded.created_by_user_id),
              updated_at = excluded.updated_at`,
           returnedId,
           returnedProjectId ?? "unknown",
           sandboxId,
+          client.userId || null,
           now,
           now,
         );
@@ -936,7 +937,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
     if (input.emitToConsole !== false) {
       emitLog(input.level, input.event, {
         orgId: input.orgId ?? this.readMeta().owner_org_id,
-        userId: input.userId ?? this.readMeta().owner_user_id,
+        userId: input.userId ?? null,
         ...(input.sessionId ? { sessionId: input.sessionId } : {}),
         ok: input.ok,
         ...(input.threadId ? { threadId: input.threadId } : {}),
@@ -1210,31 +1211,17 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
     }
   }
 
-  private async buildShellSnapshot(
-    orgId: string,
-    userId?: string,
-  ): Promise<Record<string, unknown>> {
+  private async buildShellSnapshot(orgId: string): Promise<Record<string, unknown>> {
     await syncHotbedProjectsForOrg(this.env, orgId);
-    const effectiveUserId = userId || this.readMeta().owner_user_id || "";
-    const [orgProjects, visibleShared] = await Promise.all([
-      orgStub(this.env, orgId).listProjects(false),
-      orgId && effectiveUserId
-        ? orgStub(this.env, orgId)
-            .listVisibleSharedThreads(effectiveUserId)
-            .catch(() => [])
-        : Promise.resolve([]),
-    ]);
-    // Capture sequence and thread rows synchronously after the async OrgDO calls so they stay consistent.
+    const orgProjects = await orgStub(this.env, orgId).listProjects(false);
+    // Capture sequence and thread rows synchronously after the async OrgDO call so they stay consistent.
     const meta = this.readMeta();
     const projects = orgProjects.map(projectToShell);
     const threads: Array<Record<string, unknown>> = [];
-    const ownThreadIds = new Set<string>();
     for (const row of this.listActiveThreadRows()) {
       if (!row.shell_json) continue;
       try {
-        const parsed = JSON.parse(row.shell_json) as Record<string, unknown>;
-        threads.push(parsed);
-        ownThreadIds.add(row.thread_id);
+        threads.push(JSON.parse(row.shell_json) as Record<string, unknown>);
       } catch {
         // ignore malformed row
       }
@@ -1243,45 +1230,9 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
     for (const row of this.listArchivedThreadRows()) {
       if (!row.shell_json) continue;
       try {
-        const parsed = JSON.parse(row.shell_json) as Record<string, unknown>;
-        archivedThreads.push(parsed);
-        ownThreadIds.add(row.thread_id);
+        archivedThreads.push(JSON.parse(row.shell_json) as Record<string, unknown>);
       } catch {
         // ignore malformed row
-      }
-    }
-    for (const shared of visibleShared) {
-      if (shared.ownerUserId === effectiveUserId) {
-        this.sharedThreadIds.add(shared.threadId);
-        continue;
-      }
-      if (ownThreadIds.has(shared.threadId)) continue;
-      this.foreignThreadOwnerByThreadId.set(shared.threadId, shared.ownerUserId);
-      let shell: Record<string, unknown> | null = null;
-      if (shared.shellJson) {
-        try {
-          const parsed = JSON.parse(shared.shellJson) as Record<string, unknown>;
-          if (parsed && typeof parsed === "object" && typeof parsed.id === "string") {
-            shell = parsed;
-          }
-        } catch {
-          shell = null;
-        }
-      }
-      const resolvedShell =
-        shell ??
-        synthesizeSharedThreadShell({
-          threadId: shared.threadId,
-          projectId: shared.projectId,
-          title: shared.title,
-          branch: shared.branch,
-          liveStatus: shared.liveStatus,
-          updatedAt: shared.updatedAt,
-        });
-      if (resolvedShell.archivedAt !== null && resolvedShell.archivedAt !== undefined) {
-        archivedThreads.push(resolvedShell);
-      } else {
-        threads.push(resolvedShell);
       }
     }
     return {
@@ -1293,207 +1244,11 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
     };
   }
 
-  private async isThreadSharedByOwner(
-    orgId: string,
-    ownerUserId: string,
-    threadId: string,
-  ): Promise<boolean> {
-    if (!orgId || !ownerUserId || !threadId) return false;
-    if (!this.sharedThreadIdsLoaded) {
-      const ids = await orgStub(this.env, orgId)
-        .listSharedThreadIdsForOwner(ownerUserId)
-        .catch(() => null);
-      if (ids !== null) {
-        this.sharedThreadIds.clear();
-        for (const tid of ids) this.sharedThreadIds.add(tid);
-        this.sharedThreadIdsLoaded = true;
-      }
-    }
-    return this.sharedThreadIds.has(threadId);
-  }
-
-  private async syncSharedThreadShellAndFanOut(input: {
-    readonly orgId: string;
-    readonly ownerUserId: string;
-    readonly threadId: string;
-    readonly shell: Record<string, unknown>;
-    readonly sandboxId: string;
-    readonly projectId: string;
-  }): Promise<void> {
-    const org = orgStub(this.env, input.orgId);
-    const title = extractStringField(input.shell, "title");
-    const updated = await org.updateSharedThreadLiveState({
-      threadId: input.threadId,
-      ownerUserId: input.ownerUserId,
-      ...(title ? { title } : {}),
-      branch: extractStringField(input.shell, "branch"),
-      liveStatus: extractStringField(input.shell, "status") ?? "idle",
-      shellJson: JSON.stringify(input.shell),
-      projectId: input.projectId,
-      sandboxId: input.sandboxId,
-    });
-    if (!updated) {
-      this.sharedThreadIds.delete(input.threadId);
-      return;
-    }
-    const audience = await org.listSharedThreadAudienceUserIds(input.threadId).catch(() => []);
-    if (audience.length === 0) return;
-    await Promise.allSettled(
-      audience.map((uid) =>
-        workspaceHubStub(this.env, hubIdForUserOrg(input.orgId, uid)).notifySharedThreadUpdated(
-          input.shell,
-        ),
-      ),
-    );
-  }
-
-  private async handleSharedThreadDeleted(
-    orgId: string,
-    ownerUserId: string,
-    threadId: string,
-  ): Promise<void> {
-    if (!orgId || !ownerUserId || !threadId) return;
-    const isShared = await this.isThreadSharedByOwner(orgId, ownerUserId, threadId);
-    if (!isShared) return;
-    const org = orgStub(this.env, orgId);
-    const audience = await org.listSharedThreadAudienceUserIds(threadId).catch(() => []);
-    await org.unshareThread(threadId, ownerUserId).catch(() => {});
-    this.sharedThreadIds.delete(threadId);
-    await this.enforceForeignAccessForThread(threadId).catch(() => {});
-    if (audience.length > 0) {
-      await Promise.allSettled(
-        audience.map((uid) =>
-          workspaceHubStub(this.env, hubIdForUserOrg(orgId, uid)).notifySharedThreadRemoved(
-            threadId,
-          ),
-        ),
-      );
-    }
-  }
-
-  async notifySharedThreadUpdated(shell: Record<string, unknown>): Promise<void> {
-    if (this.clients.size === 0) return;
-    const sequence = this.bumpShellSeq();
-    this.broadcastShellItem({
-      kind: "thread.updated",
-      sequence,
-      location: shell.archivedAt ? "archived" : "active",
-      thread: shell,
-    });
-  }
-
-  async notifySharedThreadRemoved(threadId: string): Promise<void> {
-    this.foreignThreadOwnerByThreadId.delete(threadId);
-    for (const [key, conn] of this.upstreams) {
-      if (conn.isForeign && conn.foreignThreadId === threadId) {
-        this.closeUpstreamConnection(key, conn, 4003, "Shared thread access removed");
-      }
-    }
-    for (const client of this.clients) {
-      if (
-        !client.foreignScope &&
-        client.activeThreadId === threadId &&
-        !this.getThreadRow(threadId)
-      ) {
-        client.activeThreadId = null;
-        client.activeForeignUpstreamKey = null;
-      }
-    }
-    if (this.clients.size === 0) return;
-    const sequence = this.bumpShellSeq();
-    this.broadcastShellItem({
-      kind: "thread.removed",
-      sequence,
-      location: "active",
-      threadId,
-    });
-  }
-
-  async enforceForeignAccessForThread(threadId: string): Promise<void> {
-    const meta = this.readMeta();
-    const orgId = meta.owner_org_id;
-    if (orgId && meta.owner_user_id) {
-      const access = await orgStub(this.env, orgId)
-        .getThreadAccess(threadId, meta.owner_user_id)
-        .catch(() => null);
-      if (access && access.role === "owner") {
-        this.sharedThreadIds.add(threadId);
-      } else {
-        this.sharedThreadIds.delete(threadId);
-      }
-    }
-    for (const client of Array.from(this.clients)) {
-      if (!client.foreignScope || client.foreignScope.threadId !== threadId) continue;
-      const access = await orgStub(this.env, client.orgId)
-        .getThreadAccess(threadId, client.foreignScope.principalUserId)
-        .catch(() => null);
-      if (!access || (access.role !== "view" && access.role !== "collaborate")) {
-        try {
-          client.ws.close(4003, "Access revoked");
-        } catch {
-          // ignore
-        }
-      } else if (access.role !== client.foreignScope.role) {
-        client.foreignScope.role = access.role;
-      }
-    }
-  }
-
-  async enforceForeignAccessForUser(targetUserId: string): Promise<void> {
-    if (!targetUserId) return;
-    for (const client of Array.from(this.clients)) {
-      if (!client.foreignScope || client.foreignScope.principalUserId !== targetUserId) continue;
-      const access = await orgStub(this.env, client.orgId)
-        .getThreadAccess(client.foreignScope.threadId, targetUserId)
-        .catch(() => null);
-      if (!access || (access.role !== "view" && access.role !== "collaborate")) {
-        try {
-          client.ws.close(4003, "Access revoked");
-        } catch {
-          // ignore
-        }
-      } else if (access.role !== client.foreignScope.role) {
-        client.foreignScope.role = access.role;
-      }
-    }
-  }
-
-  async exportThreadShellForSharing(threadId: string): Promise<{
-    readonly threadId: string;
-    readonly sandboxId: string;
-    readonly projectId: string;
-    readonly title: string;
-    readonly branch: string | null;
-    readonly liveStatus: string;
-    readonly shellJson: string | null;
-  } | null> {
-    const row = this.getThreadRow(threadId);
-    if (!row || row.deleted_at !== null) return null;
-    let shell: Record<string, unknown> | null = null;
-    if (row.shell_json) {
-      try {
-        shell = JSON.parse(row.shell_json) as Record<string, unknown>;
-      } catch {
-        shell = null;
-      }
-    }
-    return {
-      threadId: row.thread_id,
-      sandboxId: row.sandbox_id,
-      projectId: row.project_id,
-      title: extractStringField(shell, "title") ?? "Shared thread",
-      branch: extractStringField(shell, "branch"),
-      liveStatus: extractStringField(shell, "status") ?? "idle",
-      shellJson: row.shell_json,
-    };
-  }
-
   async updateClientProfile(
     userId: string,
     patch: { readonly displayName?: string; readonly avatarUrl?: string | null },
   ): Promise<void> {
     for (const client of this.clients) {
-      if (client.foreignScope) continue;
       if (client.userId !== userId) continue;
       if (patch.displayName !== undefined && patch.displayName.trim()) {
         client.displayName = patch.displayName.trim().slice(0, 128);
@@ -1521,11 +1276,14 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
     return callerRow.sandbox_id === targetRow.sandbox_id;
   }
 
-  async closeClientSessions(sessionId?: string): Promise<number> {
+  async closeClientSessions(target: {
+    readonly userId: string;
+    readonly sessionId?: string;
+  }): Promise<number> {
     let closed = 0;
     for (const c of Array.from(this.clients)) {
-      if (c.foreignScope) continue;
-      if (sessionId && c.sessionId !== sessionId) continue;
+      if (c.userId !== target.userId) continue;
+      if (target.sessionId && c.sessionId !== target.sessionId) continue;
       try {
         c.ws.close(4001, "Session revoked");
       } catch {
@@ -1553,70 +1311,6 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
       sequence,
       projectId,
     });
-  }
-
-  async exportSharedThreadSummaryForFork(sourceThreadId: string): Promise<{
-    readonly projectId: string;
-    readonly title: string;
-    readonly branch: string | null;
-    readonly modelSelectionJson: string | null;
-    readonly searchText: string | null;
-    readonly transcriptSummary: string | null;
-  } | null> {
-    const row = this.getThreadRow(sourceThreadId);
-    if (!row || row.deleted_at !== null) return null;
-    let shell: Record<string, unknown> | null = null;
-    if (row.shell_json) {
-      try {
-        shell = JSON.parse(row.shell_json) as Record<string, unknown>;
-      } catch {
-        shell = null;
-      }
-    }
-    const title = extractStringField(shell, "title") ?? "Shared thread";
-    let projectionMessages: ReadonlyArray<unknown> | null = null;
-    try {
-      let conn = this.getOpenUpstream(row.sandbox_id);
-      if (!conn) {
-        const meta = this.readMeta();
-        if (meta.owner_org_id && meta.owner_user_id && meta.broker_origin) {
-          conn = await this.getOrOpenUpstream(row.sandbox_id, {
-            orgId: meta.owner_org_id,
-            userId: meta.owner_user_id,
-            brokerOrigin: meta.broker_origin,
-            threadId: sourceThreadId,
-          });
-          await conn.ready;
-        }
-      }
-      if (conn && !conn.closed && conn.ws.readyState === 1) {
-        const projection = (await this.callUpstreamRpcOnce(
-          conn,
-          ORCHESTRATION_V2_WS_METHODS.getThreadProjection,
-          { threadId: sourceThreadId },
-        )) as { messages?: ReadonlyArray<unknown> } | null;
-        if (projection && Array.isArray(projection.messages)) {
-          projectionMessages = projection.messages;
-        }
-      }
-    } catch {
-      projectionMessages = null;
-    } finally {
-      this.pruneUnusedUpstreams();
-    }
-    const transcriptSummary = buildSanitizedForkTranscript({
-      title,
-      messages: projectionMessages,
-      fallbackSearchText: row.search_text,
-    });
-    return {
-      projectId: row.project_id,
-      title,
-      branch: extractStringField(shell, "branch"),
-      modelSelectionJson: shell?.modelSelection ? JSON.stringify(shell.modelSelection) : null,
-      searchText: row.search_text,
-      transcriptSummary,
-    };
   }
 
   async resolveHttpSandboxTarget(input: {
@@ -1712,7 +1406,6 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
       return;
     }
     for (const client of this.clients) {
-      if (client.foreignScope) continue;
       for (const reqId of client.shellSubReqIds) {
         sendRpcChunk(client, reqId, [item]);
       }
@@ -1721,7 +1414,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
 
   private broadcastConfigSnapshot(config: Record<string, unknown>): void {
     for (const client of this.clients) {
-      if (client.foreignScope || client.configSubReqIds.size === 0) continue;
+      if (client.configSubReqIds.size === 0) continue;
       const event = {
         version: 1,
         type: "snapshot",
@@ -1733,20 +1426,15 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
     }
   }
 
-  private rememberHubOwner(orgId: string, userId: string, brokerOrigin: string): void {
-    if (!orgId || !userId) return;
+  private rememberHubOwner(orgId: string, brokerOrigin: string): void {
+    if (!orgId) return;
     const meta = this.readMeta();
-    if (
-      meta.owner_org_id === orgId &&
-      meta.owner_user_id === userId &&
-      meta.broker_origin === brokerOrigin
-    ) {
+    if (meta.owner_org_id === orgId && meta.broker_origin === brokerOrigin) {
       return;
     }
     this.ctx.storage.sql.exec(
-      `UPDATE hub_meta SET owner_org_id = ?, owner_user_id = ?, broker_origin = ?, updated_at = ? WHERE id = 'primary'`,
+      `UPDATE hub_meta SET owner_org_id = ?, broker_origin = ?, updated_at = ? WHERE id = 'primary'`,
       orgId,
-      userId,
       brokerOrigin,
       Date.now(),
     );
@@ -1937,15 +1625,16 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
       const existingRow = this.getThreadRow(targetThreadId);
       const sandboxId =
         existingRow?.sandbox_id ??
-        (await this.resolveSandboxIdForNewThread(ctx.orgId, ctx.userId, targetThreadId));
+        (await this.resolveSandboxIdForNewThread(ctx.orgId, targetThreadId));
 
       if (!existingRow) {
         this.ctx.storage.sql.exec(
-          `INSERT INTO thread_registry (thread_id, project_id, sandbox_id, prewarmed_only, created_at, updated_at)
-           VALUES (?, ?, ?, 0, ?, ?)`,
+          `INSERT INTO thread_registry (thread_id, project_id, sandbox_id, prewarmed_only, created_by_user_id, created_at, updated_at)
+           VALUES (?, ?, ?, 0, ?, ?, ?)`,
           targetThreadId,
           task.projectId || "unknown",
           sandboxId,
+          ctx.userId || null,
           startedMs,
           startedMs,
         );
@@ -2059,7 +1748,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
 
   override async alarm(): Promise<void> {
     const meta = this.readMeta();
-    if (!meta.owner_org_id || !meta.owner_user_id || !meta.broker_origin) {
+    if (!meta.owner_org_id || !meta.broker_origin) {
       return;
     }
     const nowMs = Date.now();
@@ -2070,6 +1759,19 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
         nowMs + 2_000,
       )
       .toArray();
+    if (dueRows.length === 0) {
+      await this.recomputeScheduledTaskAlarm();
+      return;
+    }
+    let fallbackUserId: string | null | undefined;
+    const resolveFallbackUserId = async (): Promise<string | null> => {
+      if (fallbackUserId !== undefined) return fallbackUserId;
+      const members = await orgStub(this.env, meta.owner_org_id!)
+        .listMembers()
+        .catch(() => []);
+      fallbackUserId = members.find((m) => m.status === "active")?.userId ?? null;
+      return fallbackUserId;
+    };
     for (const row of dueRows) {
       let task: StoredScheduledTask;
       try {
@@ -2077,9 +1779,11 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
       } catch {
         continue;
       }
+      const actingUserId = task.createdByUserId || (await resolveFallbackUserId());
+      if (!actingUserId) continue;
       await this.runScheduledTaskInSandbox(task, {
         orgId: meta.owner_org_id,
-        userId: meta.owner_user_id,
+        userId: actingUserId,
         brokerOrigin: meta.broker_origin,
       });
     }
@@ -2093,9 +1797,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
     userId: string,
     repoFullName?: string | null,
   ): Promise<{ readonly token: string | null; readonly login: string | null }> {
-    const userToken = await orgMemberStub(this.env, orgId, userId)
-      .getFreshGitHubToken(userId)
-      .catch(() => null);
+    const userToken = await resolveOrgGitHubToken(this.env, orgId, userId).catch(() => null);
     const login = userToken?.githubLogin ?? null;
     if (repoFullName) {
       const leased = await orgStub(this.env, orgId)
@@ -2234,14 +1936,6 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
         location: wasArchived ? "archived" : "active",
         threadId,
       });
-      const meta = this.readMeta();
-      if (meta.owner_org_id && meta.owner_user_id) {
-        this.ctx.waitUntil(
-          this.handleSharedThreadDeleted(meta.owner_org_id, meta.owner_user_id, threadId).catch(
-            () => {},
-          ),
-        );
-      }
     } else if (nextArchivedAt !== null && !wasArchived) {
       this.broadcastShellItem({
         kind: "thread.removed",
@@ -2275,28 +1969,6 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
         location: nextArchivedAt !== null ? "archived" : "active",
         thread: shell,
       });
-    }
-    if (deletedAt === null) {
-      const meta = this.readMeta();
-      if (meta.owner_org_id && meta.owner_user_id) {
-        const ownerOrgId = meta.owner_org_id;
-        const ownerUserId = meta.owner_user_id;
-        this.ctx.waitUntil(
-          this.isThreadSharedByOwner(ownerOrgId, ownerUserId, threadId)
-            .then((shared) => {
-              if (!shared) return;
-              return this.syncSharedThreadShellAndFanOut({
-                orgId: ownerOrgId,
-                ownerUserId,
-                threadId,
-                shell,
-                sandboxId: row.sandbox_id,
-                projectId: row.project_id,
-              });
-            })
-            .catch(() => {}),
-        );
-      }
     }
     return true;
   }
@@ -2473,10 +2145,13 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
 
   private async resolveSandboxIdForNewThread(
     orgId: string,
-    userId: string,
     threadId: string,
     modelSelection?: unknown,
   ): Promise<string> {
+    const existing = this.getThreadRow(threadId);
+    if (existing?.sandbox_id && existing.prewarmed_only === 0 && existing.deleted_at === null) {
+      return existing.sandbox_id;
+    }
     const selObj =
       modelSelection && typeof modelSelection === "object"
         ? (modelSelection as Record<string, unknown>)
@@ -2486,14 +2161,14 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
       extractStringField(selObj, "provider") ??
       extractStringField(selObj, "providerInstanceId");
     if (selProvider === "pi" && this.env.DURABLE_PI_THREAD_DO) {
-      return vmIdForDurablePiThread(orgId, userId, threadId);
+      return vmIdForDurablePiThread(orgId, threadId);
     }
     const resolved = await resolveOrgSandboxBackend(this.env, orgId).catch(() => null);
     const effectiveBackend = resolved?.backend ?? resolveDefaultNewOrgBackendKind(this.env);
     if (effectiveBackend === "durable-pi" && this.env.DURABLE_PI_THREAD_DO) {
-      return vmIdForDurablePiThread(orgId, userId, threadId);
+      return vmIdForDurablePiThread(orgId, threadId);
     }
-    return vmIdForThread(orgId, userId, threadId);
+    return vmIdForThread(orgId, threadId);
   }
 
   async getEnvironmentId(): Promise<string> {
@@ -2569,10 +2244,8 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
   }): Promise<void> {
     await this.invalidateConfigCache();
     const envId = this.readMeta().environment_id;
-    // Sync credentials into all currently open per-thread sandboxes (skip foreign hub relays).
-    const activeSandboxIds = new Set<string>(
-      [...this.upstreams.entries()].filter(([, c]) => !c.isForeign).map(([sid]) => sid),
-    );
+    // Sync credentials into all currently open per-thread sandboxes.
+    const activeSandboxIds = new Set<string>(this.upstreams.keys());
     const recent = this.ctx.storage.sql
       .exec<ThreadRegistryRow>(
         "SELECT * FROM thread_registry WHERE deleted_at IS NULL ORDER BY updated_at DESC LIMIT 8",
@@ -2620,15 +2293,16 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
     const existing = this.getThreadRow(input.threadId);
     const sandboxId =
       existing?.sandbox_id ??
-      (await this.resolveSandboxIdForNewThread(input.orgId, input.userId, input.threadId));
+      (await this.resolveSandboxIdForNewThread(input.orgId, input.threadId));
     const now = Date.now();
     if (!existing) {
       this.ctx.storage.sql.exec(
-        `INSERT INTO thread_registry (thread_id, project_id, sandbox_id, prewarmed_only, created_at, updated_at)
-         VALUES (?, ?, ?, 1, ?, ?)`,
+        `INSERT INTO thread_registry (thread_id, project_id, sandbox_id, prewarmed_only, created_by_user_id, created_at, updated_at)
+         VALUES (?, ?, ?, 1, ?, ?, ?)`,
         input.threadId,
         input.projectId,
         sandboxId,
+        input.userId || null,
         now,
         now,
       );
@@ -2937,25 +2611,21 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
       // Shared isolation runs inside the parent's sandbox checkout so edits are mutually visible.
       const childSandboxId = isSharedCheckout
         ? parentRow.sandbox_id
-        : await this.resolveSandboxIdForNewThread(
-            input.orgId,
-            input.userId,
-            childThreadId,
-            input.modelSelection,
-          );
+        : await this.resolveSandboxIdForNewThread(input.orgId, childThreadId, input.modelSelection);
       const now = Date.now();
       const rootThreadId = parentRow.root_thread_id ?? input.parentThreadId;
 
       this.ctx.storage.sql.exec(
         `INSERT INTO thread_registry (
            thread_id, project_id, sandbox_id, parent_thread_id, root_thread_id,
-           prewarmed_only, created_at, updated_at
-         ) VALUES (?, ?, ?, ?, ?, 0, ?, ?)`,
+           prewarmed_only, created_by_user_id, created_at, updated_at
+         ) VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?)`,
         childThreadId,
         input.projectId,
         childSandboxId,
         input.parentThreadId,
         rootThreadId,
+        input.userId || null,
         now,
         now,
       );
@@ -3140,7 +2810,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
       const archivedAt = effectiveShell.archivedAt ? now : null;
       const sandboxId =
         prevRow?.sandbox_id ??
-        (await this.resolveSandboxIdForNewThread(input.orgId, input.userId, input.threadId));
+        (await this.resolveSandboxIdForNewThread(input.orgId, input.threadId));
       const lineage =
         effectiveShell.lineage && typeof effectiveShell.lineage === "object"
           ? (effectiveShell.lineage as Record<string, unknown>)
@@ -3159,8 +2829,8 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
       this.ctx.storage.sql.exec(
         `INSERT INTO thread_registry (
            thread_id, project_id, sandbox_id, shell_json, parent_thread_id, root_thread_id,
-           prewarmed_only, archived_at, search_text, usage_json, usage_tz, deleted_at, created_at, updated_at
-         ) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?)
+           prewarmed_only, archived_at, search_text, usage_json, usage_tz, created_by_user_id, deleted_at, created_at, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(thread_id) DO UPDATE SET
            project_id = excluded.project_id,
            shell_json = excluded.shell_json,
@@ -3171,6 +2841,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
            search_text = COALESCE(excluded.search_text, thread_registry.search_text),
            usage_json = COALESCE(excluded.usage_json, thread_registry.usage_json),
            usage_tz = COALESCE(excluded.usage_tz, thread_registry.usage_tz),
+           created_by_user_id = COALESCE(thread_registry.created_by_user_id, excluded.created_by_user_id),
            deleted_at = excluded.deleted_at,
            updated_at = excluded.updated_at`,
         input.threadId,
@@ -3183,6 +2854,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
         input.searchText ?? null,
         usageJson,
         usageJson ? "UTC" : null,
+        input.userId || null,
         deletedAt,
         now,
         now,
@@ -3210,9 +2882,6 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
           threadId: input.threadId,
         });
         this.purgeSandboxIfUnused(sandboxId);
-        this.ctx.waitUntil(
-          this.handleSharedThreadDeleted(input.orgId, input.userId, input.threadId).catch(() => {}),
-        );
       } else if (archivedAt !== null && !wasArchived) {
         const seqRemove = this.bumpShellSeq();
         this.broadcastShellItem({
@@ -3251,24 +2920,6 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
           location: archivedAt !== null ? "archived" : "active",
           thread: effectiveShell,
         });
-      }
-
-      if (deletedAt === null && !isMiniOrbThreadId(input.threadId)) {
-        this.ctx.waitUntil(
-          this.isThreadSharedByOwner(input.orgId, input.userId, input.threadId)
-            .then((shared) => {
-              if (!shared) return;
-              return this.syncSharedThreadShellAndFanOut({
-                orgId: input.orgId,
-                ownerUserId: input.userId,
-                threadId: input.threadId,
-                shell: effectiveShell,
-                sandboxId,
-                projectId,
-              });
-            })
-            .catch(() => {}),
-        );
       }
     }
 
@@ -3502,7 +3153,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
     return { shells };
   }
 
-  async getOrbConversationSnapshot(): Promise<{
+  async getOrbConversationSnapshot(userId?: string): Promise<{
     readonly summary: string;
     readonly compactedUpToSeq: number;
     readonly compactedAt: string | null;
@@ -3519,27 +3170,56 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
       readonly provider?: "openai" | "google";
     }>;
   }> {
-    const countRow = this.ctx.storage.sql
-      .exec<{ readonly cnt: number }>(`SELECT COUNT(*) AS cnt FROM orb_conversation_messages`)
-      .toArray()[0];
+    const scopeUser = userId?.trim() || "";
+    const countRow = scopeUser
+      ? this.ctx.storage.sql
+          .exec<{ readonly cnt: number }>(
+            `SELECT COUNT(*) AS cnt FROM orb_conversation_messages
+             WHERE user_id = ? OR user_id IS NULL OR user_id = ''`,
+            scopeUser,
+          )
+          .toArray()[0]
+      : this.ctx.storage.sql
+          .exec<{ readonly cnt: number }>(`SELECT COUNT(*) AS cnt FROM orb_conversation_messages`)
+          .toArray()[0];
     const totalMessages = Number(countRow?.cnt ?? 0);
-    const rows = this.ctx.storage.sql
-      .exec<{
-        readonly seq: number;
-        readonly id: string;
-        readonly role: string;
-        readonly text: string;
-        readonly tool_name: string | null;
-        readonly tool_summary: string | null;
-        readonly tool_status: string | null;
-        readonly created_at: number;
-        readonly provider: string | null;
-      }>(
-        `SELECT seq, id, role, text, tool_name, tool_summary, tool_status, created_at, provider
-         FROM orb_conversation_messages
-         ORDER BY seq DESC
-         LIMIT 200`,
-      )
+    const rows = (
+      scopeUser
+        ? this.ctx.storage.sql.exec<{
+            readonly seq: number;
+            readonly id: string;
+            readonly role: string;
+            readonly text: string;
+            readonly tool_name: string | null;
+            readonly tool_summary: string | null;
+            readonly tool_status: string | null;
+            readonly created_at: number;
+            readonly provider: string | null;
+          }>(
+            `SELECT seq, id, role, text, tool_name, tool_summary, tool_status, created_at, provider
+             FROM orb_conversation_messages
+             WHERE user_id = ? OR user_id IS NULL OR user_id = ''
+             ORDER BY seq DESC
+             LIMIT 200`,
+            scopeUser,
+          )
+        : this.ctx.storage.sql.exec<{
+            readonly seq: number;
+            readonly id: string;
+            readonly role: string;
+            readonly text: string;
+            readonly tool_name: string | null;
+            readonly tool_summary: string | null;
+            readonly tool_status: string | null;
+            readonly created_at: number;
+            readonly provider: string | null;
+          }>(
+            `SELECT seq, id, role, text, tool_name, tool_summary, tool_status, created_at, provider
+             FROM orb_conversation_messages
+             ORDER BY seq DESC
+             LIMIT 200`,
+          )
+    )
       .toArray()
       .reverse();
     return {
@@ -3579,19 +3259,24 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
       readonly createdAt?: number;
       readonly provider?: "openai" | "google";
     }>,
+    userId?: string,
   ): Promise<void> {
     const now = Date.now();
+    const scopeUser = userId?.trim() || "";
     for (const entry of entries) {
       this.ctx.storage.sql.exec(
         `INSERT INTO orb_conversation_messages (
-           id, role, text, tool_name, tool_summary, tool_status, created_at, provider
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+           id, role, text, tool_name, tool_summary, tool_status, created_at, provider, user_id
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET
            text = excluded.text,
            tool_name = COALESCE(excluded.tool_name, orb_conversation_messages.tool_name),
            tool_summary = COALESCE(excluded.tool_summary, orb_conversation_messages.tool_summary),
            tool_status = COALESCE(excluded.tool_status, orb_conversation_messages.tool_status),
-           provider = COALESCE(excluded.provider, orb_conversation_messages.provider)`,
+           provider = COALESCE(excluded.provider, orb_conversation_messages.provider)
+         WHERE orb_conversation_messages.user_id IS NULL
+            OR orb_conversation_messages.user_id = ''
+            OR orb_conversation_messages.user_id = excluded.user_id`,
         entry.id,
         entry.role,
         entry.text.slice(0, 20_000),
@@ -3600,19 +3285,34 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
         entry.toolStatus ?? null,
         entry.createdAt ?? now,
         entry.provider ?? null,
+        scopeUser,
       );
     }
-    this.ctx.storage.sql.exec(
-      `DELETE FROM orb_conversation_messages
-       WHERE seq NOT IN (
-         SELECT seq FROM orb_conversation_messages ORDER BY seq DESC LIMIT 2000
-       )`,
-    );
+    if (scopeUser) {
+      this.ctx.storage.sql.exec(
+        `DELETE FROM orb_conversation_messages
+         WHERE user_id = ?
+           AND seq NOT IN (
+             SELECT seq FROM orb_conversation_messages WHERE user_id = ? ORDER BY seq DESC LIMIT 2000
+           )`,
+        scopeUser,
+        scopeUser,
+      );
+    } else {
+      this.ctx.storage.sql.exec(
+        `DELETE FROM orb_conversation_messages
+         WHERE (user_id IS NULL OR user_id = '')
+           AND seq NOT IN (
+             SELECT seq FROM orb_conversation_messages WHERE user_id IS NULL OR user_id = '' ORDER BY seq DESC LIMIT 2000
+           )`,
+      );
+    }
   }
 
   async searchOrbConversation(
     query: string,
     limit = 12,
+    userId?: string,
   ): Promise<
     ReadonlyArray<{
       readonly seq: number;
@@ -3624,7 +3324,10 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
   > {
     const trimmed = query.trim();
     const bounded = Math.max(1, Math.min(30, Math.floor(limit)));
+    const scopeUser = userId?.trim() || "";
+    const userFilter = scopeUser ? `(user_id = ? OR user_id IS NULL OR user_id = '')` : `1=1`;
     if (!trimmed) {
+      const args: Array<SqlStorageValue> = scopeUser ? [scopeUser, bounded] : [bounded];
       return this.ctx.storage.sql
         .exec<{
           readonly seq: number;
@@ -3635,9 +3338,10 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
         }>(
           `SELECT seq, role, text, tool_name, created_at
            FROM orb_conversation_messages
+           WHERE ${userFilter}
            ORDER BY seq DESC
            LIMIT ?`,
-          bounded,
+          ...args,
         )
         .toArray()
         .map((row) => ({
@@ -3649,6 +3353,9 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
         }));
     }
     const pattern = `%${trimmed.toLowerCase()}%`;
+    const args: Array<SqlStorageValue> = scopeUser
+      ? [scopeUser, pattern, pattern, bounded]
+      : [pattern, pattern, bounded];
     return this.ctx.storage.sql
       .exec<{
         readonly seq: number;
@@ -3659,12 +3366,11 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
       }>(
         `SELECT seq, role, text, tool_name, created_at
          FROM orb_conversation_messages
-         WHERE LOWER(text) LIKE ? OR LOWER(COALESCE(tool_name, '')) LIKE ?
+         WHERE ${userFilter}
+           AND (LOWER(text) LIKE ? OR LOWER(COALESCE(tool_name, '')) LIKE ?)
          ORDER BY seq DESC
          LIMIT ?`,
-        pattern,
-        pattern,
-        bounded,
+        ...args,
       )
       .toArray()
       .map((row) => ({
@@ -3676,20 +3382,37 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
       }));
   }
 
-  async buildOrbPromptMemory(): Promise<string> {
-    const rows = this.ctx.storage.sql
-      .exec<{
-        readonly role: string;
-        readonly text: string;
-        readonly tool_name: string | null;
-        readonly created_at: number;
-      }>(
-        `SELECT role, text, tool_name, created_at
-         FROM orb_conversation_messages
-         WHERE role IN ('user', 'assistant') AND LENGTH(TRIM(text)) > 0
-         ORDER BY seq DESC
-         LIMIT 24`,
-      )
+  async buildOrbPromptMemory(userId?: string): Promise<string> {
+    const scopeUser = userId?.trim() || "";
+    const rows = (
+      scopeUser
+        ? this.ctx.storage.sql.exec<{
+            readonly role: string;
+            readonly text: string;
+            readonly tool_name: string | null;
+            readonly created_at: number;
+          }>(
+            `SELECT role, text, tool_name, created_at
+             FROM orb_conversation_messages
+             WHERE (user_id = ? OR user_id IS NULL OR user_id = '')
+               AND role IN ('user', 'assistant') AND LENGTH(TRIM(text)) > 0
+             ORDER BY seq DESC
+             LIMIT 24`,
+            scopeUser,
+          )
+        : this.ctx.storage.sql.exec<{
+            readonly role: string;
+            readonly text: string;
+            readonly tool_name: string | null;
+            readonly created_at: number;
+          }>(
+            `SELECT role, text, tool_name, created_at
+             FROM orb_conversation_messages
+             WHERE role IN ('user', 'assistant') AND LENGTH(TRIM(text)) > 0
+             ORDER BY seq DESC
+             LIMIT 24`,
+          )
+    )
       .toArray()
       .reverse();
     if (rows.length === 0) return "";
@@ -3946,17 +3669,17 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
     const threadId = crypto.randomUUID();
     const sandboxId = await this.resolveSandboxIdForNewThread(
       input.orgId,
-      input.userId,
       threadId,
       input.modelSelection,
     );
     const now = Date.now();
     this.ctx.storage.sql.exec(
-      `INSERT INTO thread_registry (thread_id, project_id, sandbox_id, prewarmed_only, created_at, updated_at)
-       VALUES (?, ?, ?, 0, ?, ?)`,
+      `INSERT INTO thread_registry (thread_id, project_id, sandbox_id, prewarmed_only, created_by_user_id, created_at, updated_at)
+       VALUES (?, ?, ?, 0, ?, ?, ?)`,
       threadId,
       input.projectId,
       sandboxId,
+      input.userId || null,
       now,
       now,
     );
@@ -4042,116 +3765,11 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
     readonly orgId: string;
     readonly userId: string;
     readonly sourceThreadId: string;
-    readonly sourceOwnerUserId: string;
     readonly brokerOrigin: string;
   }): Promise<{ readonly threadId: string }> {
-    const isCrossUser = input.sourceOwnerUserId !== input.userId;
     const newThreadId = crypto.randomUUID();
-    const newSandboxId = await this.resolveSandboxIdForNewThread(
-      input.orgId,
-      input.userId,
-      newThreadId,
-    );
+    const newSandboxId = await this.resolveSandboxIdForNewThread(input.orgId, newThreadId);
     const now = Date.now();
-
-    if (isCrossUser) {
-      // Cross-user forks never clone the source user's container snapshot (protects owner secrets/files).
-      const ownerHub = workspaceHubStub(
-        this.env,
-        hubIdForUserOrg(input.orgId, input.sourceOwnerUserId),
-      );
-      const exported = await ownerHub.exportSharedThreadSummaryForFork(input.sourceThreadId);
-      if (!exported) {
-        throw new Error(`Shared thread ${input.sourceThreadId} is no longer available.`);
-      }
-      this.ctx.storage.sql.exec(
-        `INSERT INTO thread_registry (thread_id, project_id, sandbox_id, parent_thread_id, root_thread_id, prewarmed_only, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, 0, ?, ?)`,
-        newThreadId,
-        exported.projectId,
-        newSandboxId,
-        input.sourceThreadId,
-        input.sourceThreadId,
-        now,
-        now,
-      );
-      try {
-        await this.ensureThreadSandboxReady({
-          orgId: input.orgId,
-          userId: input.userId,
-          threadId: newThreadId,
-          projectId: exported.projectId,
-          sandboxId: newSandboxId,
-          brokerOrigin: input.brokerOrigin,
-          prewarmedOnly: false,
-        });
-        const brokerToken = await mintSandboxBrokerToken(this.env, {
-          orgId: input.orgId,
-          userId: input.userId,
-          threadId: newThreadId,
-          repoFullName: null,
-        });
-        const upstream = await this.getOrOpenUpstream(newSandboxId, {
-          orgId: input.orgId,
-          userId: input.userId,
-          brokerOrigin: input.brokerOrigin,
-          brokerToken,
-          threadId: newThreadId,
-        });
-        await upstream.ready;
-        let parsedModelSelection: unknown = null;
-        if (exported.modelSelectionJson) {
-          try {
-            parsedModelSelection = JSON.parse(exported.modelSelectionJson);
-          } catch {
-            parsedModelSelection = null;
-          }
-        }
-        await this.callUpstreamRpcOnce(upstream, ORCHESTRATION_V2_WS_METHODS.dispatchCommand, {
-          type: "thread.create",
-          commandId: crypto.randomUUID(),
-          threadId: newThreadId,
-          projectId: exported.projectId,
-          title: `${exported.title} (fork)`,
-          modelSelection: parsedModelSelection ?? {
-            provider: "opencode",
-            providerInstanceId: "opencode",
-            model: "workers-ai/@cf/zai-org/glm-4.7-flash",
-          },
-          runtimeMode: "full-access",
-          interactionMode: "default",
-          branch: exported.branch ?? "main",
-          worktreePath: null,
-          createdBy: "user",
-          creationSource: "web",
-        });
-        if (exported.transcriptSummary) {
-          await this.callUpstreamRpcOnce(upstream, ORCHESTRATION_V2_WS_METHODS.dispatchCommand, {
-            type: "next-turn-message.enqueue",
-            commandId: crypto.randomUUID(),
-            threadId: newThreadId,
-            messageId: crypto.randomUUID(),
-            text: exported.transcriptSummary,
-            coalesceKey: `fork-context:${input.sourceThreadId}`,
-            createdBy: "user",
-            creationSource: "server",
-          }).catch(() => {});
-        }
-        await this.syncForkedShellFromSandbox(
-          newSandboxId,
-          newThreadId,
-          input.orgId,
-          input.userId,
-          input.brokerOrigin,
-          brokerToken,
-        );
-        return { threadId: newThreadId };
-      } catch (err) {
-        this.ctx.storage.sql.exec(`DELETE FROM thread_registry WHERE thread_id = ?`, newThreadId);
-        this.purgeSandboxIfUnused(newSandboxId);
-        throw err;
-      }
-    }
 
     const sourceRow = this.getThreadRow(input.sourceThreadId);
     if (!sourceRow || sourceRow.deleted_at !== null) {
@@ -4163,13 +3781,14 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
     );
     const projectId = sourceRow.project_id;
     this.ctx.storage.sql.exec(
-      `INSERT INTO thread_registry (thread_id, project_id, sandbox_id, parent_thread_id, root_thread_id, prewarmed_only, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, 0, ?, ?)`,
+      `INSERT INTO thread_registry (thread_id, project_id, sandbox_id, parent_thread_id, root_thread_id, prewarmed_only, created_by_user_id, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?)`,
       newThreadId,
       projectId,
       newSandboxId,
       input.sourceThreadId,
       sourceRow.root_thread_id ?? input.sourceThreadId,
+      input.userId || null,
       now,
       now,
     );
@@ -4685,9 +4304,11 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
           // fall through to rebuild at the edge
         }
       }
-      const connectedCredentials = await orgMemberStub(this.env, ctx.orgId, ctx.userId)
-        .listProviderStatuses(ctx.userId)
-        .catch(() => []);
+      const connectedCredentials = await listOrgProviderStatuses(
+        this.env,
+        ctx.orgId,
+        ctx.userId,
+      ).catch(() => []);
       const config = await buildDurablePiServerConfig({
         environmentId: meta.environment_id,
         label: this.env.APP_DISPLAY_NAME ?? "dockyard 7",
@@ -4749,12 +4370,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
         // otherwise use a short-lived probe sandbox.
         let existingSandboxId: string | null = null;
         for (const [sid, conn] of this.upstreams) {
-          if (
-            !conn.isForeign &&
-            !isDurablePiSandboxId(sid) &&
-            !conn.closed &&
-            conn.ws.readyState === 1
-          ) {
+          if (!isDurablePiSandboxId(sid) && !conn.closed && conn.ws.readyState === 1) {
             existingSandboxId = sid;
             break;
           }
@@ -4956,12 +4572,11 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
         avatarUrl: null,
         roles: [],
         permissions: [],
-        foreignScope: null,
+        canWrite: true,
         frameParts: false,
         pendingPart: "",
         activeThreadId: null,
         activeProjectId: null,
-        activeForeignUpstreamKey: null,
         shellSubReqIds: new Set<string | number>(),
         configSubReqIds: new Set<string | number>(),
         scheduledTaskSubReqIds: new Set<string | number>(),
@@ -5449,8 +5064,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
       }
       return;
     }
-    const failureMsg =
-      reason || (conn.isForeign ? "Shared thread connection closed" : "Sandbox connection closed");
+    const failureMsg = reason || "Sandbox connection closed";
     for (const [upstreamId, entry] of conn.upstreamToClient) {
       if (entry.onSuccess) {
         entry.onSuccess({
@@ -5474,154 +5088,8 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
     }
   }
 
-  private async getOrOpenForeignUpstream(input: {
-    readonly orgId: string;
-    readonly ownerUserId: string;
-    readonly principalUserId: string;
-    readonly threadId: string;
-    readonly brokerOrigin: string;
-  }): Promise<{ readonly key: string; readonly conn: UpstreamConnection }> {
-    const key = `foreign:${input.ownerUserId}:${input.threadId}`;
-    const existing = this.upstreams.get(key);
-    if (existing && !existing.closed && existing.ws.readyState === 1) {
-      return { key, conn: existing };
-    }
-    if (existing) {
-      this.upstreams.delete(key);
-    }
-    const pendingOpen = this.upstreamOpenPromises.get(key);
-    if (pendingOpen) {
-      return { key, conn: await pendingOpen };
-    }
-    const openWork = this.openForeignUpstreamSocket(key, input).finally(() => {
-      if (this.upstreamOpenPromises.get(key) === openWork) {
-        this.upstreamOpenPromises.delete(key);
-      }
-    });
-    this.upstreamOpenPromises.set(key, openWork);
-    return { key, conn: await openWork };
-  }
-
-  private async openForeignUpstreamSocket(
-    upstreamKey: string,
-    input: {
-      readonly orgId: string;
-      readonly ownerUserId: string;
-      readonly principalUserId: string;
-      readonly threadId: string;
-      readonly brokerOrigin: string;
-    },
-  ): Promise<UpstreamConnection> {
-    const authToken = await signForeignAttachToken(this.env.SESSION_SECRET, {
-      orgId: input.orgId,
-      ownerUserId: input.ownerUserId,
-      principalUserId: input.principalUserId,
-      threadId: input.threadId,
-    });
-    const ownerHub = workspaceHubStub(this.env, hubIdForUserOrg(input.orgId, input.ownerUserId));
-    const wsRes = await ownerHub.fetch(
-      new Request("https://dockyard.internal/_internal/foreign-ws?frameParts=1", {
-        headers: {
-          Upgrade: "websocket",
-          "x-dockyard-org-id": input.orgId,
-          "x-dockyard-owner-user-id": input.ownerUserId,
-          "x-dockyard-foreign-principal-user-id": input.principalUserId,
-          "x-dockyard-foreign-thread-id": input.threadId,
-          "x-dockyard-broker-origin": input.brokerOrigin,
-          "x-dockyard-internal-auth": authToken,
-        },
-      }),
-    );
-    const upstreamWs = wsRes.webSocket;
-    if (!upstreamWs) {
-      const errText = await wsRes.text().catch(() => "");
-      throw new Error(
-        `Failed to attach to shared thread ${input.threadId} (${wsRes.status}): ${errText.slice(0, 400)}`,
-      );
-    }
-    upstreamWs.accept();
-    const conn: UpstreamConnection = {
-      sandboxId: upstreamKey,
-      ws: upstreamWs,
-      isForeign: true,
-      foreignThreadId: input.threadId,
-      ready: Promise.resolve(),
-      closed: false,
-      pendingPart: "",
-      previewSubUpstreamId: null,
-      upstreamToClient: new Map(),
-    };
-    this.upstreams.set(upstreamKey, conn);
-
-    upstreamWs.addEventListener("message", (evt) => {
-      if (typeof evt.data !== "string") return;
-      let raw = evt.data;
-      if (raw.startsWith(PART_PREFIX)) {
-        const chunk = raw.slice(PART_PREFIX.length);
-        if (conn.pendingPart.length + chunk.length > MAX_PENDING_PART_BYTES) {
-          conn.pendingPart = "";
-          this.closeUpstreamConnection(upstreamKey, conn, 1009, "Frame too large");
-          return;
-        }
-        conn.pendingPart += chunk;
-        upstreamWs.send('{"_tag":"Pong"}');
-        return;
-      }
-      if (conn.pendingPart.length > 0) {
-        if (conn.pendingPart.length + raw.length > MAX_PENDING_PART_BYTES) {
-          conn.pendingPart = "";
-          this.closeUpstreamConnection(upstreamKey, conn, 1009, "Frame too large");
-          return;
-        }
-        raw = conn.pendingPart + raw;
-        conn.pendingPart = "";
-      }
-      let msg: Record<string, unknown>;
-      try {
-        msg = JSON.parse(raw) as Record<string, unknown>;
-      } catch {
-        return;
-      }
-      const tag = msg._tag;
-      if (tag === "Pong" || tag === "Ping") {
-        if (tag === "Ping") upstreamWs.send('{"_tag":"Pong"}');
-        return;
-      }
-      const rawReqId = msg.requestId;
-      const upstreamId = typeof rawReqId === "number" ? rawReqId : Number(rawReqId);
-      const entry = conn.upstreamToClient.get(upstreamId);
-      if (!entry) return;
-      if (entry.onSuccess) {
-        if (tag === "Exit") {
-          conn.upstreamToClient.delete(upstreamId);
-          entry.onSuccess(msg.exit);
-        }
-        return;
-      }
-      if (tag === "Exit") {
-        conn.upstreamToClient.delete(upstreamId);
-        entry.client.clientToUpstream.delete(entry.clientReqId);
-      }
-      sendJsonFrame(entry.client, { ...msg, requestId: entry.clientReqId });
-    });
-
-    const onDisconnect = () => {
-      this.closeUpstreamConnection(upstreamKey, conn, 1000, "Shared thread connection closed");
-    };
-    upstreamWs.addEventListener("close", onDisconnect);
-    upstreamWs.addEventListener("error", onDisconnect);
-
-    return conn;
-  }
-
   private ensureUpstreamPreviewSubscription(conn: UpstreamConnection): void {
-    if (
-      conn.isForeign ||
-      conn.closed ||
-      conn.ws.readyState !== 1 ||
-      conn.previewSubUpstreamId !== null
-    )
-      return;
+    if (conn.closed || conn.ws.readyState !== 1 || conn.previewSubUpstreamId !== null) return;
     const upstreamId = this.nextUpstreamReqId++;
     conn.previewSubUpstreamId = upstreamId;
     try {
@@ -5643,9 +5111,6 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
     const activeSandboxes = new Set<string>();
     for (const c of this.clients) {
       if (c.ws.readyState !== 1) continue;
-      if (c.activeForeignUpstreamKey) {
-        activeSandboxes.add(c.activeForeignUpstreamKey);
-      }
       if (!c.activeThreadId) continue;
       const row = this.getThreadRow(c.activeThreadId);
       if (row) activeSandboxes.add(row.sandbox_id);
@@ -5841,17 +5306,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
     if (client.activeThreadId) {
       const existing = this.getThreadRow(client.activeThreadId);
       if (!existing || existing.deleted_at !== null) {
-        if (this.foreignThreadOwnerByThreadId.has(client.activeThreadId)) {
-          return {
-            threadId: client.activeThreadId,
-            projectId: null,
-            isThreadCreate: false,
-            forkSourceThreadId: null,
-            existingRow: null,
-          };
-        }
         client.activeThreadId = null;
-        client.activeForeignUpstreamKey = null;
       } else {
         return {
           threadId: client.activeThreadId,
@@ -5926,114 +5381,26 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
     return null;
   }
 
-  private async handleForeignScopedRpcRequest(
-    client: ClientConnection,
-    scope: ForeignClientScope,
-    frame: RpcRequestFrame,
-  ): Promise<void> {
-    const { id, tag, payload } = frame;
-    if (tag === ORCHESTRATION_V2_WS_METHODS.dispatchCommand) {
-      // Authoritatively re-verify access on every mutating command so a dropped push cannot leave a revoked collaborator driving.
-      const liveAccess = await orgStub(this.env, client.orgId)
-        .getThreadAccess(scope.threadId, scope.principalUserId)
-        .catch(() => null);
-      if (!liveAccess || liveAccess.ownerUserId !== client.userId || liveAccess.role === "none") {
-        sendRpcFailure(client, id, "Access to this shared thread has been revoked.");
-        try {
-          client.ws.close(4003, "Shared thread access revoked");
-        } catch {
-          // ignore
-        }
-        return;
-      }
-      if (liveAccess.role === "view" || liveAccess.role === "collaborate") {
-        scope.role = liveAccess.role;
-      }
-    }
-    const auth = authorizeForeignRpcRequest(scope, tag, payload);
-    if (!auth.ok) {
-      sendRpcFailure(client, id, auth.reason);
-      return;
-    }
-
-    const row = this.getThreadRow(scope.threadId);
-    if (!row || row.deleted_at !== null) {
-      sendRpcFailure(client, id, `Shared thread '${scope.threadId}' is no longer available.`);
-      return;
-    }
-
-    const sandboxId = row.sandbox_id;
-    const inflight = this.readyPromises.get(sandboxId);
-    if (inflight) {
-      await inflight;
-    }
-
-    let effectivePayload = payload;
-    if (tag === ORCHESTRATION_V2_WS_METHODS.dispatchCommand) {
-      effectivePayload = prepareMultiplayerDispatchCommand({
-        payload,
-        foreignScope: scope,
-        ownerAuthor: null,
-        isSharedThread: true,
-      });
-      if (this.forkSnapshotValid.delete(sandboxId)) {
-        this.ctx.waitUntil(
-          threadComputeStub(this.env, sandboxId)
-            .invalidateForkSnapshot()
-            .catch(() => {}),
-        );
-      }
-    }
-
-    const upstreamCtx = {
-      orgId: client.orgId,
-      userId: client.userId,
-      brokerOrigin: client.brokerOrigin,
-      threadId: scope.threadId,
-    };
-    let upstream = this.getOpenUpstream(sandboxId);
-    if (!upstream) {
-      upstream = await this.getOrOpenUpstream(sandboxId, upstreamCtx);
-      await upstream.ready;
-    }
-
-    const sendToUpstream = (conn: UpstreamConnection) => {
-      const upstreamId = this.nextUpstreamReqId++;
-      conn.upstreamToClient.set(upstreamId, {
-        client,
-        clientReqId: id,
-        tag,
-        threadId: scope.threadId,
-      });
-      client.clientToUpstream.set(id, { sandboxId, upstreamId, conn });
-      this.touchSandboxHeartbeat(sandboxId);
-      sendUpstreamJsonFrame(conn.ws, {
-        ...frame,
-        payload: effectivePayload,
-        id: upstreamId,
-      });
-    };
-
-    try {
-      sendToUpstream(upstream);
-    } catch {
-      this.upstreams.delete(sandboxId);
-      upstream = await this.getOrOpenUpstream(sandboxId, upstreamCtx);
-      await upstream.ready;
-      sendToUpstream(upstream);
-    }
-  }
-
   private async handleClientRpcRequest(
     client: ClientConnection,
     frame: RpcRequestFrame,
   ): Promise<void> {
-    if (client.foreignScope) {
-      await this.handleForeignScopedRpcRequest(client, client.foreignScope, frame);
+    const { id, tag, payload } = frame;
+
+    if (
+      !client.canWrite &&
+      (tag === ORCHESTRATION_V2_WS_METHODS.dispatchCommand ||
+        tag === ORCHESTRATION_V2_WS_METHODS.launchThread ||
+        tag === WS_METHODS.projectsMutate ||
+        tag === WS_METHODS.projectsCreateNew ||
+        tag === WS_METHODS.scheduledTasksUpsert ||
+        tag === WS_METHODS.scheduledTasksSetEnabled ||
+        tag === WS_METHODS.scheduledTasksDelete ||
+        tag === WS_METHODS.scheduledTasksRunNow)
+    ) {
+      sendRpcFailure(client, id, "Forbidden: read-only org member");
       return;
     }
-
-    const { id, tag, payload } = frame;
 
     if (
       tag === ORCHESTRATION_V2_WS_METHODS.subscribeThread &&
@@ -6043,9 +5410,6 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
       const subThreadId = extractStringField(payload as Record<string, unknown>, "threadId");
       if (subThreadId && client.activeThreadId !== subThreadId) {
         client.activeThreadId = subThreadId;
-        if (this.getThreadRow(subThreadId)) {
-          client.activeForeignUpstreamKey = null;
-        }
         this.pruneUnusedUpstreams();
       }
     }
@@ -6057,7 +5421,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
     }
 
     if (tag === ORCHESTRATION_V2_WS_METHODS.subscribeShell) {
-      const snapshot = await this.buildShellSnapshot(client.orgId, client.userId);
+      const snapshot = await this.buildShellSnapshot(client.orgId);
       client.shellSubReqIds.add(id);
       sendRpcChunk(client, id, [{ kind: "snapshot", snapshot }, { kind: "synchronized" }]);
       return;
@@ -6133,7 +5497,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
         refreshObj?.limitsOnly === true,
       );
       const hasOpenUpstream = [...this.upstreams.values()].some(
-        (u) => !u.isForeign && !u.closed && u.ws.readyState === 1,
+        (u) => !u.closed && u.ws.readyState === 1,
       );
       const meta = this.readMeta();
       // Never spin up a cold config-probe VM on draft page load or picker open for background probes.
@@ -6247,7 +5611,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
       }
       // Best-effort propagate full original envelope to already-open sandboxes without waking sleeping ones.
       for (const [, conn] of this.upstreams) {
-        if (!conn.isForeign && !conn.closed && conn.ws.readyState === 1) {
+        if (!conn.closed && conn.ws.readyState === 1) {
           this.ctx.waitUntil(
             this.callUpstreamRpcOnce(conn, WS_METHODS.serverUpdateSettings, payload).catch(
               () => {},
@@ -6398,7 +5762,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
             })
           : null;
       const openEntries = [...this.upstreams.entries()].filter(
-        ([, c]) => !c.isForeign && !c.closed && c.ws.readyState === 1,
+        ([, c]) => !c.closed && c.ws.readyState === 1,
       );
       const liveOverrides = new Map<
         string,
@@ -6598,36 +5962,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
           : null;
       if (resource?._tag === "attachment") {
         const attachmentId = extractStringField(resource, "attachmentId");
-        let record = attachmentId ? await this.lookupHubAttachment(attachmentId) : null;
-        if (!record && attachmentId) {
-          const candidateThreadId =
-            extractStringField(resource, "threadId") ??
-            extractStringField(obj, "threadId") ??
-            client.activeThreadId;
-          if (candidateThreadId && !this.getThreadRow(candidateThreadId)) {
-            const access = await orgStub(this.env, client.orgId)
-              .getThreadAccess(candidateThreadId, client.userId)
-              .catch(() => null);
-            if (
-              access &&
-              (access.role === "view" || access.role === "collaborate") &&
-              access.ownerUserId !== client.userId
-            ) {
-              const ownerRec = await workspaceHubStub(
-                this.env,
-                hubIdForUserOrg(client.orgId, access.ownerUserId),
-              )
-                .lookupHubAttachment(attachmentId)
-                .catch(() => null);
-              if (
-                ownerRec &&
-                isAttachmentOwnedByThread(ownerRec, candidateThreadId, attachmentId)
-              ) {
-                record = ownerRec;
-              }
-            }
-          }
-        }
+        const record = attachmentId ? await this.lookupHubAttachment(attachmentId) : null;
         if (record) {
           const fileName = extractStringField(resource, "fileName") ?? record.fileName;
           const mimeType = extractStringField(resource, "mimeType") ?? record.mimeType;
@@ -6685,6 +6020,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
           payload: obj,
           existing,
           nowMs: Date.now(),
+          createdByUserId: client.userId,
         });
       } catch (err) {
         sendRpcFailure(client, id, err instanceof Error ? err.message : String(err));
@@ -6848,43 +6184,16 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
           return;
         }
         const force = obj.force === true;
-        const members = await org.listMembers();
-        if (!force) {
-          const [selfHasThreads, hasSharedThreads, memberChecks] = await Promise.all([
-            this.hasThreadsForProject(projectId),
-            org.hasSharedThreadsForProject(projectId),
-            Promise.all(
-              members
-                .filter((m) => m.status === "active" && m.userId !== client.userId)
-                .map((m) =>
-                  workspaceHubStub(this.env, hubIdForUserOrg(client.orgId, m.userId))
-                    .hasThreadsForProject(projectId)
-                    .catch(() => false),
-                ),
-            ),
-          ]);
-          if (selfHasThreads || hasSharedThreads || memberChecks.some(Boolean)) {
-            sendRpcFailure(
-              client,
-              id,
-              `Cannot delete project '${projectId}' while active or archived threads exist; pass force=true to override.`,
-            );
-            return;
-          }
+        if (!force && (await this.hasThreadsForProject(projectId))) {
+          sendRpcFailure(
+            client,
+            id,
+            `Cannot delete project '${projectId}' while active or archived threads exist; pass force=true to override.`,
+          );
+          return;
         }
         await org.deleteProject(projectId);
         await this.notifyProjectRemoved(projectId);
-        this.ctx.waitUntil(
-          Promise.all(
-            members
-              .filter((m) => m.status === "active" && m.userId !== client.userId)
-              .map((m) =>
-                workspaceHubStub(this.env, hubIdForUserOrg(client.orgId, m.userId))
-                  .notifyProjectRemoved(projectId)
-                  .catch(() => {}),
-              ),
-          ),
-        );
         sendRpcSuccess(client, id, {
           ...projectToShell(existing),
           deletedAt: new Date().toISOString(),
@@ -7109,7 +6418,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
       }
       if (!targetConn) {
         for (const up of this.upstreams.values()) {
-          if (!up.isForeign && !up.closed && up.ws.readyState === 1) {
+          if (!up.closed && up.ws.readyState === 1) {
             targetConn = up;
             break;
           }
@@ -7477,12 +6786,6 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
         extractStringField(probeObj, "cwd") ?? extractStringField(probeObj, "workspaceRoot");
       const probeCwdThreadId = extractThreadIdFromWorkspacePath(probeCwd);
       const activeRow = client.activeThreadId ? this.getThreadRow(client.activeThreadId) : null;
-      const isActiveForeignThread = Boolean(
-        !activeRow &&
-        client.activeThreadId &&
-        (client.activeForeignUpstreamKey ||
-          this.foreignThreadOwnerByThreadId.has(client.activeThreadId)),
-      );
       const activeProject = activeRow?.project_id
         ? await orgStub(this.env, client.orgId).getProject(activeRow.project_id)
         : null;
@@ -7507,10 +6810,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
         (tag === WS_METHODS.vcsRefreshBranch || tag === WS_METHODS.vcsRefreshStatus) &&
         !probeCwdThreadId &&
         (!matchesActiveThreadWorkspace || !activeUpstreamOpen);
-      if (
-        !isActiveForeignThread &&
-        ((!probeCwdThreadId && !matchesActiveThreadWorkspace) || skipWakeForVcsRefresh)
-      ) {
+      if ((!probeCwdThreadId && !matchesActiveThreadWorkspace) || skipWakeForVcsRefresh) {
         if (tag === WS_METHODS.subscribeVcsBranch) {
           const project = probeCwd
             ? await orgStub(this.env, client.orgId).getProjectByWorkspaceRoot(probeCwd)
@@ -7584,59 +6884,8 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
       (!existingRow || existingRow.deleted_at !== null) &&
       !isHubUtilityTarget
     ) {
-      const access = await orgStub(this.env, client.orgId)
-        .getThreadAccess(target.threadId, client.userId)
-        .catch(() => null);
-      if (
-        access &&
-        (access.role === "view" || access.role === "collaborate") &&
-        access.ownerUserId !== client.userId
-      ) {
-        this.foreignThreadOwnerByThreadId.set(target.threadId, access.ownerUserId);
-        const foreignCtx = {
-          orgId: client.orgId,
-          ownerUserId: access.ownerUserId,
-          principalUserId: client.userId,
-          threadId: target.threadId,
-          brokerOrigin: client.brokerOrigin,
-        };
-        let foreign = await this.getOrOpenForeignUpstream(foreignCtx);
-        await foreign.conn.ready;
-        if (tag === ORCHESTRATION_V2_WS_METHODS.subscribeThread) {
-          const prevForeignKey = client.activeForeignUpstreamKey;
-          client.activeThreadId = target.threadId;
-          client.activeForeignUpstreamKey = foreign.key;
-          if (prevForeignKey && prevForeignKey !== foreign.key) {
-            this.pruneUnusedUpstreams();
-          }
-        }
-        const sendToForeign = (conn: UpstreamConnection, key: string) => {
-          const upstreamId = this.nextUpstreamReqId++;
-          conn.upstreamToClient.set(upstreamId, {
-            client,
-            clientReqId: id,
-            tag,
-            threadId: target.threadId,
-          });
-          client.clientToUpstream.set(id, { sandboxId: key, upstreamId, conn });
-          sendUpstreamJsonFrame(conn.ws, {
-            ...frame,
-            id: upstreamId,
-          });
-        };
-        try {
-          sendToForeign(foreign.conn, foreign.key);
-        } catch {
-          this.upstreams.delete(foreign.key);
-          foreign = await this.getOrOpenForeignUpstream(foreignCtx);
-          await foreign.conn.ready;
-          sendToForeign(foreign.conn, foreign.key);
-        }
-        return;
-      }
       if (client.activeThreadId === target.threadId) {
         client.activeThreadId = null;
-        client.activeForeignUpstreamKey = null;
         this.pruneUnusedUpstreams();
       }
       sendRpcFailure(client, id, `Thread '${target.threadId}' was not found.`);
@@ -7651,7 +6900,6 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
       target.coLocateSandboxId ??
       (await this.resolveSandboxIdForNewThread(
         client.orgId,
-        client.userId,
         target.threadId,
         payloadModelSelection,
       ));
@@ -7667,7 +6915,6 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
       if (existingRow?.prewarmed_only === 1 && !target.coLocateSandboxId) {
         const desiredSandboxId = await this.resolveSandboxIdForNewThread(
           client.orgId,
-          client.userId,
           target.threadId,
           payloadModelSelection,
         );
@@ -7708,19 +6955,21 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
       if (!existingRow) {
         const parentRow = target.parentThreadId ? this.getThreadRow(target.parentThreadId) : null;
         this.ctx.storage.sql.exec(
-          `INSERT INTO thread_registry (thread_id, project_id, sandbox_id, parent_thread_id, root_thread_id, prewarmed_only, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, 0, ?, ?)`,
+          `INSERT INTO thread_registry (thread_id, project_id, sandbox_id, parent_thread_id, root_thread_id, prewarmed_only, created_by_user_id, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?)`,
           target.threadId,
           target.projectId ?? parentRow?.project_id ?? "unknown",
           sandboxId,
           target.parentThreadId ?? null,
           parentRow?.root_thread_id ?? target.parentThreadId ?? null,
+          client.userId || null,
           now,
           now,
         );
       } else if (existingRow.prewarmed_only === 1) {
         this.ctx.storage.sql.exec(
-          `UPDATE thread_registry SET prewarmed_only = 0, updated_at = ? WHERE thread_id = ?`,
+          `UPDATE thread_registry SET prewarmed_only = 0, created_by_user_id = COALESCE(created_by_user_id, ?), updated_at = ? WHERE thread_id = ?`,
+          client.userId || null,
           now,
           target.threadId,
         );
@@ -7809,36 +7058,18 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
         location: "active",
         threadId: target.threadId,
       });
-      this.ctx.waitUntil(
-        this.handleSharedThreadDeleted(client.orgId, client.userId, target.threadId).catch(
-          () => {},
-        ),
-      );
     }
 
     let effectivePayload = payload;
-    if (tag === ORCHESTRATION_V2_WS_METHODS.dispatchCommand) {
-      const cmdType =
-        payload && typeof payload === "object"
-          ? extractStringField(payload as Record<string, unknown>, "type")
-          : null;
-      if (cmdType === "message.dispatch" || cmdType === "queued-run.edit") {
-        const isSharedThread = await this.isThreadSharedByOwner(
-          client.orgId,
-          client.userId,
-          target.threadId,
-        );
-        effectivePayload = prepareMultiplayerDispatchCommand({
-          payload,
-          foreignScope: null,
-          ownerAuthor: {
-            userId: client.userId,
-            displayName: client.displayName,
-            avatarUrl: client.avatarUrl,
-          },
-          isSharedThread,
-        });
-      }
+    if (
+      tag === ORCHESTRATION_V2_WS_METHODS.dispatchCommand ||
+      tag === ORCHESTRATION_V2_WS_METHODS.launchThread
+    ) {
+      effectivePayload = stampMessageAuthorOnCommand(payload, {
+        userId: client.userId,
+        displayName: client.displayName,
+        avatarUrl: client.avatarUrl,
+      });
     }
 
     const upstreamCtx = {
@@ -7894,20 +7125,19 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
     this.clients.add(client);
     this.recordActivity({
       level: "info",
-      event: client.foreignScope ? "dockyard.hub.foreign_ws.open" : "dockyard.hub.ws.open",
+      event: "dockyard.hub.ws.open",
       ok: true,
       orgId: client.orgId,
-      userId: client.foreignScope ? client.foreignScope.principalUserId : client.userId,
+      userId: client.userId,
       sessionId: client.sessionId,
-      threadId: client.foreignScope?.threadId ?? null,
+      threadId: null,
       detail: {
         activeClients: this.clients.size,
         frameParts: client.frameParts,
         paired: Boolean(client.overrideEnvironmentId),
-        ...(client.foreignScope ? { foreignRole: client.foreignScope.role } : {}),
       },
     });
-    if (!client.foreignScope && client.overrideEnvironmentId && client.sessionId) {
+    if (client.overrideEnvironmentId && client.sessionId) {
       this.ctx.waitUntil(
         orgStub(this.env, client.orgId)
           .touchPairedSession(client.sessionId)
@@ -8011,7 +7241,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
                 event: "dockyard.hub.rpc.error",
                 ok: false,
                 orgId: client.orgId,
-                userId: client.foreignScope ? client.foreignScope.principalUserId : client.userId,
+                userId: client.userId,
                 sessionId: client.sessionId,
                 threadId: resolvedThreadId,
                 projectId: resolvedProjectId,
@@ -8037,7 +7267,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
                   event: "dockyard.hub.rpc",
                   ok: true,
                   orgId: client.orgId,
-                  userId: client.foreignScope ? client.foreignScope.principalUserId : client.userId,
+                  userId: client.userId,
                   sessionId: client.sessionId,
                   threadId: resolvedThreadId,
                   projectId: resolvedProjectId,
@@ -8061,7 +7291,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
               event: "dockyard.hub.rpc.error",
               ok: false,
               orgId: client.orgId,
-              userId: client.foreignScope ? client.foreignScope.principalUserId : client.userId,
+              userId: client.userId,
               sessionId: client.sessionId,
               threadId: resolvedThreadId,
               projectId: resolvedProjectId,
@@ -8081,10 +7311,10 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
       if (wasPresent) {
         this.recordActivity({
           level: "info",
-          event: client.foreignScope ? "dockyard.hub.foreign_ws.close" : "dockyard.hub.ws.close",
+          event: "dockyard.hub.ws.close",
           ok: true,
           orgId: client.orgId,
-          userId: client.foreignScope ? client.foreignScope.principalUserId : client.userId,
+          userId: client.userId,
           sessionId: client.sessionId,
           threadId: client.activeThreadId,
           projectId: client.activeProjectId,
@@ -8097,7 +7327,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
       if (hadPreview) {
         this.releaseUnusedUpstreamPreviewSubscriptions();
       }
-      if (!client.foreignScope && client.overrideEnvironmentId && client.sessionId) {
+      if (client.overrideEnvironmentId && client.sessionId) {
         this.ctx.waitUntil(this.notifyAuthAccessChanged().catch(() => {}));
       }
       for (const [, mapped] of client.clientToUpstream) {
@@ -8107,118 +7337,109 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
         }
       }
       client.clientToUpstream.clear();
-      client.activeForeignUpstreamKey = null;
       this.pruneUnusedUpstreams();
     };
     serverWs.addEventListener("close", cleanupClient);
     serverWs.addEventListener("error", cleanupClient);
   }
 
-  override async fetch(request: Request): Promise<Response> {
-    const url = new URL(request.url);
+  /**
+   * Lazily imports a member's pre-shared-hub per-user `WorkspaceHubDO` snapshot once into
+   * this org hub. Adopts the imported `environment_id` if this org hub has not yet minted one,
+   * stamps `created_by_user_id` on imported threads, and never deletes the legacy hub.
+   */
+  private async ensureLegacyUserHubImported(orgId: string, userId: string): Promise<void> {
+    if (!orgId || !userId) return;
+    const already = this.ctx.storage.sql
+      .exec<{ user_id: string }>(
+        `SELECT user_id FROM imported_user_hubs WHERE user_id = ? LIMIT 1`,
+        userId,
+      )
+      .toArray()[0];
+    if (already) return;
 
-    // Scoped DO-to-DO foreign shared-thread attachment (verified authoritatively against OrgDO)
-    if (
-      url.pathname === "/_internal/foreign-ws" &&
-      request.headers.get("upgrade")?.toLowerCase() === "websocket"
-    ) {
-      const orgId = request.headers.get("x-dockyard-org-id")?.trim() ?? "";
-      const ownerUserId = request.headers.get("x-dockyard-owner-user-id")?.trim() ?? "";
-      const principalUserId =
-        request.headers.get("x-dockyard-foreign-principal-user-id")?.trim() ?? "";
-      const threadId = request.headers.get("x-dockyard-foreign-thread-id")?.trim() ?? "";
-      const internalAuth = request.headers.get("x-dockyard-internal-auth")?.trim() ?? "";
-      const reqBrokerOrigin =
-        request.headers.get("x-dockyard-broker-origin") ?? resolveContainerBrokerOrigin(url.origin);
-
-      if (!orgId || !ownerUserId || !principalUserId || !threadId) {
-        return Response.json({ error: "Missing foreign attachment headers." }, { status: 400 });
-      }
-      const tokenValid = await verifyForeignAttachToken(this.env.SESSION_SECRET, internalAuth, {
-        orgId,
-        ownerUserId,
-        principalUserId,
-        threadId,
-      });
-      if (!tokenValid) {
-        return Response.json({ error: "Forbidden: invalid internal auth token." }, { status: 403 });
-      }
-
-      const meta = this.readMeta();
-      if (
-        (meta.owner_org_id && meta.owner_org_id !== orgId) ||
-        (meta.owner_user_id && meta.owner_user_id !== ownerUserId)
-      ) {
-        return Response.json({ error: "Forbidden: hub owner mismatch." }, { status: 403 });
-      }
-
-      const org = orgStub(this.env, orgId);
-      const [access, principalMember] = await Promise.all([
-        org.getThreadAccess(threadId, principalUserId).catch(() => null),
-        org.getMember(principalUserId).catch(() => null),
-      ]);
-      if (
-        !access ||
-        (access.role !== "view" && access.role !== "collaborate") ||
-        access.ownerUserId !== ownerUserId
-      ) {
-        return Response.json({ error: "Forbidden: no access to shared thread." }, { status: 403 });
-      }
-
-      const row = this.getThreadRow(threadId);
-      if (!row || row.deleted_at !== null) {
-        return Response.json({ error: "Shared thread not found." }, { status: 404 });
-      }
-
-      const displayName = formatOrgMemberLabel({
-        userId: principalUserId,
-        displayName: principalMember?.displayName,
-        githubLogin: principalMember?.githubLogin,
-      });
-      const avatarUrl = principalMember?.avatarUrl ?? null;
-
-      this.sharedThreadIds.add(threadId);
-      const pair = new WebSocketPair();
-      const [clientWs, serverWs] = Object.values(pair) as [WebSocket, WebSocket];
-      serverWs.accept();
-
-      const foreignClient: ClientConnection = {
-        ws: serverWs,
-        sessionId: `foreign:${principalUserId}:${threadId}`,
-        orgId,
-        userId: ownerUserId,
-        orgName: "",
-        brokerOrigin: meta.broker_origin || reqBrokerOrigin,
-        overrideEnvironmentId: null,
-        displayName,
-        githubLogin: "",
-        avatarUrl,
-        roles: [],
-        permissions: [],
-        foreignScope: {
-          principalUserId,
-          displayName,
-          avatarUrl,
-          threadId,
-          role: access.role,
-        },
-        frameParts: url.searchParams.get("frameParts") === "1",
-        pendingPart: "",
-        activeThreadId: threadId,
-        activeProjectId: row.project_id,
-        activeForeignUpstreamKey: null,
-        shellSubReqIds: new Set(),
-        configSubReqIds: new Set(),
-        scheduledTaskSubReqIds: new Set(),
-        previewSubReqIds: new Set(),
-        authAccessSubReqIds: new Set(),
-        failedReqErrors: new Map(),
-        clientToUpstream: new Map(),
-      };
-      this.attachWebSocketClient(foreignClient, serverWs);
-      return new Response(null, { status: 101, webSocket: clientWs });
+    const inflight = this.legacyImportPromises.get(userId);
+    if (inflight) {
+      await inflight;
+      return;
     }
 
+    const work = (async () => {
+      try {
+        const legacySnap = await workspaceHubStub(this.env, hubIdForUserOrg(orgId, userId))
+          .exportHubSnapshot()
+          .catch(() => null);
+        if (legacySnap) {
+          const hasAnyData =
+            legacySnap.threads.length > 0 ||
+            legacySnap.distributedTasks.length > 0 ||
+            legacySnap.attachments.length > 0 ||
+            legacySnap.scheduledTasks.length > 0 ||
+            legacySnap.orbMessages.length > 0 ||
+            legacySnap.orbIssues.length > 0 ||
+            Boolean(legacySnap.meta.cachedSettingsJson) ||
+            Boolean(legacySnap.meta.keybindingsJson);
+          if (legacySnap.meta.environmentId && hasAnyData) {
+            const existingMeta = this.ctx.storage.sql
+              .exec<{ environment_id: string }>(
+                `SELECT environment_id FROM hub_meta WHERE id = 'primary' LIMIT 1`,
+              )
+              .toArray()[0];
+            if (!existingMeta) {
+              this.ctx.storage.sql.exec(
+                `INSERT INTO hub_meta (id, environment_id, shell_seq, updated_at) VALUES ('primary', ?, 1, ?)`,
+                legacySnap.meta.environmentId,
+                Date.now(),
+              );
+            }
+          }
+          if (hasAnyData) {
+            const imported = await this.importHubSnapshot({
+              ...legacySnap,
+              defaultCreatedByUserId: userId,
+            });
+            if (imported.threadsImported > 0 && this.clients.size > 0) {
+              for (const t of legacySnap.threads) {
+                if (t.deleted_at !== null || t.prewarmed_only === 1 || !t.shell_json) continue;
+                try {
+                  const parsed = JSON.parse(t.shell_json) as Record<string, unknown>;
+                  const sequence = this.bumpShellSeq();
+                  this.broadcastShellItem({
+                    kind: "thread.updated",
+                    sequence,
+                    location: t.archived_at !== null ? "archived" : "active",
+                    thread: parsed,
+                  });
+                } catch {
+                  // ignore malformed shell json
+                }
+              }
+            }
+          }
+          this.ctx.storage.sql.exec(
+            `INSERT OR IGNORE INTO imported_user_hubs (user_id, imported_at) VALUES (?, ?)`,
+            userId,
+            new Date().toISOString(),
+          );
+        }
+      } catch (err) {
+        emitLog("warn", "dockyard.hub.legacy_import_failed", {
+          orgId,
+          userId,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+    })().finally(() => {
+      if (this.legacyImportPromises.get(userId) === work) {
+        this.legacyImportPromises.delete(userId);
+      }
+    });
+    this.legacyImportPromises.set(userId, work);
+    await work;
+  }
+
+  override async fetch(request: Request): Promise<Response> {
+    const url = new URL(request.url);
     const orgId = request.headers.get("x-dockyard-org-id") ?? "";
     const userId = request.headers.get("x-dockyard-user-id") ?? "";
     const orgName = request.headers.get("x-dockyard-org-name") ?? "";
@@ -8228,7 +7449,11 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
       request.headers.get("x-dockyard-override-environment-id")?.trim() || null;
     const brokerOrigin =
       request.headers.get("x-dockyard-broker-origin") ?? resolveContainerBrokerOrigin(url.origin);
-    this.rememberHubOwner(orgId, userId, brokerOrigin);
+
+    if (orgId && userId) {
+      await this.ensureLegacyUserHubImported(orgId, userId);
+    }
+    this.rememberHubOwner(orgId, brokerOrigin);
 
     if (url.pathname === "/.well-known/t3/environment" && request.method === "GET") {
       return Response.json(this.buildEnvironmentDescriptor(orgName, overrideEnvironmentId), {
@@ -8253,7 +7478,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
 
     if (url.pathname === "/api/orchestration/shell" && request.method === "GET") {
       const start = performance.now();
-      const snapshot = await this.buildShellSnapshot(orgId, userId);
+      const snapshot = await this.buildShellSnapshot(orgId);
       const dur = Math.round(performance.now() - start);
       return Response.json(snapshot, {
         status: 200,
@@ -8290,6 +7515,20 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
         githubLogin,
       });
       const avatarUrl = memberProfile?.avatarUrl ?? parsedSession?.avatarUrl ?? null;
+      const roleSource = memberProfile
+        ? {
+            role: memberProfile.role,
+            roles: memberProfile.roles,
+            permissions: memberProfile.permissions,
+          }
+        : parsedSession
+          ? {
+              role: parsedSession.role,
+              roles: parsedSession.roles,
+              permissions: parsedSession.permissions,
+            }
+          : null;
+      const canWrite = roleSource ? hasDockyardPermission(roleSource, "threads:write") : false;
 
       const pair = new WebSocketPair();
       const [clientWs, serverWs] = Object.values(pair) as [WebSocket, WebSocket];
@@ -8308,12 +7547,11 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
         avatarUrl,
         roles: parsedSession?.roles ?? [],
         permissions: parsedSession?.permissions ?? [],
-        foreignScope: null,
+        canWrite,
         frameParts: url.searchParams.get("frameParts") === "1",
         pendingPart: "",
         activeThreadId: null,
         activeProjectId: null,
-        activeForeignUpstreamKey: null,
         shellSubReqIds: new Set(),
         configSubReqIds: new Set(),
         scheduledTaskSubReqIds: new Set(),
@@ -8331,6 +7569,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
 
   async exportHubSnapshot(): Promise<{
     readonly meta: {
+      readonly environmentId: string | null;
       readonly shellSeq: number;
       readonly cachedSettingsJson: string | null;
       readonly keybindingsJson: string | null;
@@ -8361,6 +7600,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
       readonly tool_status: string | null;
       readonly created_at: number;
       readonly provider: string | null;
+      readonly user_id: string | null;
     }>;
     readonly orbIssues: Array<{
       readonly id: string;
@@ -8372,7 +7612,25 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
       readonly created_at: string;
     }>;
   }> {
-    const meta = this.readMeta();
+    const existingMeta = this.ctx.storage.sql
+      .exec<HubMetaRow>("SELECT * FROM hub_meta WHERE id = 'primary' LIMIT 1")
+      .toArray()[0];
+    if (!existingMeta) {
+      return {
+        meta: {
+          environmentId: null,
+          shellSeq: 1,
+          cachedSettingsJson: null,
+          keybindingsJson: null,
+        },
+        threads: [],
+        distributedTasks: [],
+        attachments: [],
+        scheduledTasks: [],
+        orbMessages: [],
+        orbIssues: [],
+      };
+    }
     const threads = this.ctx.storage.sql
       .exec<ThreadRegistryRow>("SELECT * FROM thread_registry")
       .toArray();
@@ -8412,8 +7670,9 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
         tool_status: string | null;
         created_at: number;
         provider: string | null;
+        user_id: string | null;
       }>(
-        `SELECT id, role, text, tool_name, tool_summary, tool_status, created_at, provider
+        `SELECT id, role, text, tool_name, tool_summary, tool_status, created_at, provider, user_id
          FROM orb_conversation_messages ORDER BY seq ASC`,
       )
       .toArray();
@@ -8434,9 +7693,10 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
 
     return {
       meta: {
-        shellSeq: meta.shell_seq,
-        cachedSettingsJson: meta.cached_settings_json,
-        keybindingsJson: meta.keybindings_json,
+        environmentId: existingMeta.environment_id,
+        shellSeq: existingMeta.shell_seq,
+        cachedSettingsJson: existingMeta.cached_settings_json,
+        keybindingsJson: existingMeta.keybindings_json,
       },
       threads,
       distributedTasks,
@@ -8448,7 +7708,9 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
   }
 
   async importHubSnapshot(input: {
+    readonly defaultCreatedByUserId?: string | null;
     readonly meta: {
+      readonly environmentId?: string | null;
       readonly shellSeq: number;
       readonly cachedSettingsJson: string | null;
       readonly keybindingsJson: string | null;
@@ -8479,6 +7741,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
       readonly tool_status: string | null;
       readonly created_at: number;
       readonly provider: string | null;
+      readonly user_id?: string | null;
     }>;
     readonly orbIssues: ReadonlyArray<{
       readonly id: string;
@@ -8495,6 +7758,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
     readonly scheduledTasksImported: number;
     readonly orbMessagesImported: number;
   }> {
+    const defaultUserId = input.defaultCreatedByUserId?.trim() || null;
     const meta = this.readMeta();
     const nextSeq = Math.max(meta.shell_seq, input.meta.shellSeq) + 1;
     this.ctx.storage.sql.exec(
@@ -8525,8 +7789,8 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
         `INSERT OR IGNORE INTO thread_registry (
            thread_id, project_id, sandbox_id, shell_json, parent_thread_id, root_thread_id,
            prewarmed_only, archived_at, search_text, usage_json, usage_tz, pending_org_ops_json,
-           deleted_at, created_at, updated_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           created_by_user_id, deleted_at, created_at, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         t.thread_id,
         t.project_id,
         t.sandbox_id,
@@ -8539,6 +7803,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
         t.usage_json,
         t.usage_tz,
         t.pending_org_ops_json,
+        t.created_by_user_id ?? defaultUserId,
         t.deleted_at,
         t.created_at,
         t.updated_at,
@@ -8601,11 +7866,22 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
         .exec<{ id: string }>("SELECT id FROM scheduled_tasks WHERE id = ? LIMIT 1", st.id)
         .toArray()[0];
       if (!exists) scheduledTasksImported += 1;
+      let taskJson = st.task_json;
+      if (defaultUserId) {
+        try {
+          const parsed = JSON.parse(st.task_json) as StoredScheduledTask;
+          if (!parsed.createdByUserId) {
+            taskJson = JSON.stringify({ ...parsed, createdByUserId: defaultUserId });
+          }
+        } catch {
+          // keep raw json
+        }
+      }
       this.ctx.storage.sql.exec(
         `INSERT OR IGNORE INTO scheduled_tasks (id, task_json, enabled, next_run_at, updated_at)
          VALUES (?, ?, ?, ?, ?)`,
         st.id,
-        st.task_json,
+        taskJson,
         st.enabled,
         st.next_run_at,
         st.updated_at,
@@ -8620,8 +7896,8 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
       if (!exists) orbMessagesImported += 1;
       this.ctx.storage.sql.exec(
         `INSERT OR IGNORE INTO orb_conversation_messages (
-           id, role, text, tool_name, tool_summary, tool_status, created_at, provider
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+           id, role, text, tool_name, tool_summary, tool_status, created_at, provider, user_id
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         m.id,
         m.role,
         m.text,
@@ -8630,6 +7906,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
         m.tool_status,
         m.created_at,
         m.provider,
+        m.user_id ?? defaultUserId ?? "",
       );
     }
 

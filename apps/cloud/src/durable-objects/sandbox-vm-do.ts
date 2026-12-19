@@ -26,6 +26,7 @@ import {
   resolveHotbedConfig,
 } from "../lib/hotbed-client.ts";
 import { emitLog } from "../lib/observability.ts";
+import { resolveOrgProviderCredential } from "../lib/org-credentials.ts";
 import { resolveOrgSandboxBackend } from "../lib/org-sandbox-config.ts";
 import { mintSandboxBrokerToken } from "../lib/sandbox-broker.ts";
 
@@ -1559,16 +1560,28 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
       ? null
       : await buildWorkersAiOpenCodeConfig(launchCtx.brokerOrigin, launchCtx.brokerToken);
 
-    const memberStub = skipUserCreds
-      ? null
-      : orgMemberStub(this.env, launchCtx.orgId, launchCtx.userId);
-    const [claudeCred, codexCred, agyCred, githubAuth] = !memberStub
+    const [claudeCred, codexCred, agyCred, githubAuth] = skipUserCreds
       ? [null, null, null, null]
       : await Promise.all([
-          memberStub.getFreshProviderCredential("claudeAgent", launchCtx.userId).catch(() => null),
-          memberStub.getFreshProviderCredential("codex", launchCtx.userId).catch(() => null),
-          memberStub.getFreshProviderCredential("antigravity", launchCtx.userId).catch(() => null),
-          memberStub.getFreshGitHubToken(launchCtx.userId).catch(() => null),
+          resolveOrgProviderCredential(
+            this.env,
+            launchCtx.orgId,
+            "claudeAgent",
+            launchCtx.userId,
+          ).catch(() => null),
+          resolveOrgProviderCredential(this.env, launchCtx.orgId, "codex", launchCtx.userId).catch(
+            () => null,
+          ),
+          resolveOrgProviderCredential(
+            this.env,
+            launchCtx.orgId,
+            "antigravity",
+            launchCtx.userId,
+          ).catch(() => null),
+          // Keep GIT_AUTHOR_* / GIT_COMMITTER_* tied to the acting user, not another org member.
+          orgMemberStub(this.env, launchCtx.orgId, launchCtx.userId)
+            .getFreshGitHubToken(launchCtx.userId)
+            .catch(() => null),
         ]);
 
     const gitUserName = (githubAuth?.githubLogin || launchCtx.userId).trim();

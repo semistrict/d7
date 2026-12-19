@@ -5,6 +5,7 @@ import {
 import { sandboxVmStub, threadComputeStub, type AppEnv } from "../env.ts";
 
 export {
+  hubIdForOrg,
   hubIdForUserOrg,
   isDurablePiSandboxId,
   vmIdForDurablePiThread,

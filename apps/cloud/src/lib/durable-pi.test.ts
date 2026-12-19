@@ -51,8 +51,8 @@ const decodeShell = Schema.decodeUnknownSync(Schema.toCodecJson(OrchestrationV2T
 
 describe("per-org backend routing & sandbox IDs", () => {
   it("distinguishes Durable Pi sandbox IDs from legacy VM sandbox IDs", () => {
-    const piId = vmIdForDurablePiThread("org_abc123", "usr_def456", "thr_789");
-    const vmId = vmIdForThread("org_abc123", "usr_def456", "thr_789");
+    const piId = vmIdForDurablePiThread("org_abc123", "thr_789");
+    const vmId = vmIdForThread("org_abc123", "thr_789");
 
     expect(piId.startsWith("dy7-pi-")).toBe(true);
     expect(vmId.startsWith("dy7-t-")).toBe(true);

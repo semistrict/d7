@@ -17,7 +17,7 @@ import { handleT3HttpRoutes } from "./http/t3-http-routes.ts";
 import { DOCKYARD_HEAD_INJECTION, handleDockyardThemeAsset } from "./lib/dockyard-theme.ts";
 import { emitLog, extractThreadIdFromPathname } from "./lib/observability.ts";
 import { buildOrgOrigin, parseRequestOrgHost, resolveOrgBySlug } from "./lib/org-host.ts";
-import { hubIdForUserOrg } from "./lib/sandbox-runner.ts";
+import { hubIdForOrg } from "./lib/sandbox-runner.ts";
 import {
   SESSION_COOKIE_NAME,
   clearSessionCookies,
@@ -159,10 +159,7 @@ export default {
               request.method.toUpperCase() !== "OPTIONS" &&
               url.pathname.startsWith("/api/")));
         if (shouldRecordInHub && activeSession) {
-          const hub = workspaceHubStub(
-            env,
-            hubIdForUserOrg(activeSession.orgId, activeSession.userId),
-          );
+          const hub = workspaceHubStub(env, hubIdForOrg(activeSession.orgId));
           const recordWork = hub
             .recordExternalActivity({
               level,

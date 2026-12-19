@@ -28,7 +28,8 @@ import {
 } from "@t3tools/shared/keybindings";
 import { CLOUDFLARE_PROVIDER_ID, createAI, type AI } from "agents/models/pi-ai";
 import * as Schema from "effect/Schema";
-import { orgMemberStub, type AppEnv } from "../env.ts";
+import { type AppEnv } from "../env.ts";
+import { listOrgProviderStatuses, resolveOrgProviderCredential } from "./org-credentials.ts";
 import { SESSION_COOKIE_NAME } from "./session.ts";
 import type { ProviderCredentialStatus } from "./t3-builders.ts";
 
@@ -71,13 +72,15 @@ export function createOrgMemberPiCredentialStore(
 ): CredentialStore {
   const readCred = async (providerId: string): Promise<Credential | undefined> => {
     const ident = getIdentity();
-    if (!ident?.orgId || !ident.userId) return undefined;
-    const member = orgMemberStub(env, ident.orgId, ident.userId);
+    if (!ident?.orgId) return undefined;
 
     if (providerId === "anthropic") {
-      const cred = await member
-        .getFreshProviderCredential("claudeAgent", ident.userId)
-        .catch(() => null);
+      const cred = await resolveOrgProviderCredential(
+        env,
+        ident.orgId,
+        "claudeAgent",
+        ident.userId,
+      );
       if (!cred?.accessToken) return undefined;
       if (cred.authType === "oauth") {
         return {
@@ -91,13 +94,13 @@ export function createOrgMemberPiCredentialStore(
     }
 
     if (providerId === "openai") {
-      const cred = await member.getFreshProviderCredential("codex", ident.userId).catch(() => null);
+      const cred = await resolveOrgProviderCredential(env, ident.orgId, "codex", ident.userId);
       if (!cred?.accessToken || cred.authType !== "api-key") return undefined;
       return { type: "api_key", key: cred.accessToken };
     }
 
     if (providerId === "openai-codex") {
-      const cred = await member.getFreshProviderCredential("codex", ident.userId).catch(() => null);
+      const cred = await resolveOrgProviderCredential(env, ident.orgId, "codex", ident.userId);
       if (!cred?.accessToken || cred.authType !== "oauth") return undefined;
       return {
         type: "oauth",
@@ -109,9 +112,12 @@ export function createOrgMemberPiCredentialStore(
     }
 
     if (providerId === "google") {
-      const cred = await member
-        .getFreshProviderCredential("antigravity", ident.userId)
-        .catch(() => null);
+      const cred = await resolveOrgProviderCredential(
+        env,
+        ident.orgId,
+        "antigravity",
+        ident.userId,
+      );
       if (!cred?.accessToken || cred.authType !== "api-key") return undefined;
       return { type: "api_key", key: cred.accessToken };
     }
@@ -123,10 +129,10 @@ export function createOrgMemberPiCredentialStore(
     read: (providerId) => readCred(providerId),
     list: async (): Promise<readonly CredentialInfo[]> => {
       const ident = getIdentity();
-      if (!ident?.orgId || !ident.userId) return [];
-      const statuses = await orgMemberStub(env, ident.orgId, ident.userId)
-        .listProviderStatuses(ident.userId)
-        .catch(() => [] as Array<ProviderCredentialStatus>);
+      if (!ident?.orgId) return [];
+      const statuses = await listOrgProviderStatuses(env, ident.orgId, ident.userId).catch(
+        () => [] as Array<ProviderCredentialStatus>,
+      );
       const infos: Array<CredentialInfo> = [];
       for (const s of statuses) {
         if (!s.connected) continue;

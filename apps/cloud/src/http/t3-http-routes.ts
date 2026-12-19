@@ -41,11 +41,10 @@ import {
   verifyHubAssetToken,
   verifyHubUploadToken,
 } from "../lib/hub-attachments.ts";
-import { isAllowedForeignHttpPath, isAttachmentOwnedByThread } from "../lib/multiplayer.ts";
 import { emitLog, extractOtlpSpans } from "../lib/observability.ts";
 import { extractThreadIdFromWorkspacePath } from "../lib/rpc-router.ts";
 import { mintSandboxBrokerToken, resolveContainerBrokerOrigin } from "../lib/sandbox-broker.ts";
-import { hubIdForUserOrg, vmIdForThread } from "../lib/sandbox-runner.ts";
+import { hubIdForOrg, vmIdForThread } from "../lib/sandbox-runner.ts";
 import {
   DPOP_ACCESS_TOKEN_TTL_MS,
   SESSION_TTL_MS,
@@ -347,10 +346,7 @@ async function ingestClientOtlpTraces(
   const orgId = session?.orgId ?? hostOrg?.orgId ?? null;
   const orgSlug = session?.orgSlug ?? hostOrg?.slug ?? null;
   const userId = session?.userId ?? null;
-  const hub =
-    session?.orgId && session?.userId
-      ? workspaceHubStub(env, hubIdForUserOrg(session.orgId, session.userId))
-      : null;
+  const hub = session?.orgId ? workspaceHubStub(env, hubIdForOrg(session.orgId)) : null;
 
   for (const span of spans) {
     const errorMsg =
@@ -722,7 +718,7 @@ async function handleT3HttpRoutesInner(
       };
       const accessToken = await sealRemoteAccessToken(env, remoteSession);
 
-      await workspaceHubStub(env, hubIdForUserOrg(link.orgId, link.userId))
+      await workspaceHubStub(env, hubIdForOrg(link.orgId))
         .notifyAuthAccessChanged()
         .catch(() => {});
 
@@ -860,7 +856,7 @@ async function handleT3HttpRoutesInner(
       isSecureRequest(request),
       hostInfo.cookieDomain,
     );
-    await workspaceHubStub(env, hubIdForUserOrg(link.orgId, link.userId))
+    await workspaceHubStub(env, hubIdForOrg(link.orgId))
       .notifyAuthAccessChanged()
       .catch(() => {});
     return new Response(
@@ -1013,7 +1009,7 @@ async function handleT3HttpRoutesInner(
 
   const activeSession = effectiveSession;
   const brokerOrigin = resolveContainerBrokerOrigin(url.origin);
-  const hubId = hubIdForUserOrg(activeSession.orgId, activeSession.userId);
+  const hubId = hubIdForOrg(activeSession.orgId);
   const hub = workspaceHubStub(env, hubId);
 
   // Authenticated WebSocket ticket issuance (`POST /api/auth/websocket-ticket` & `/:use`)
@@ -1205,7 +1201,9 @@ async function handleT3HttpRoutesInner(
       activeSession.userId,
     );
     if (revoked) {
-      await hub.closeClientSessions(targetSessionId).catch(() => {});
+      await hub
+        .closeClientSessions({ userId: activeSession.userId, sessionId: targetSessionId })
+        .catch(() => {});
       await hub.notifyAuthAccessChanged().catch(() => {});
     }
     return json({ revoked }, 200);
@@ -1231,7 +1229,9 @@ async function handleT3HttpRoutesInner(
       activeSession.userId,
     );
     for (const sid of revokedIds) {
-      await hub.closeClientSessions(sid).catch(() => {});
+      await hub
+        .closeClientSessions({ userId: activeSession.userId, sessionId: sid })
+        .catch(() => {});
     }
     if (revokedIds.length > 0) {
       await hub.notifyAuthAccessChanged().catch(() => {});
@@ -1308,30 +1308,7 @@ async function handleT3HttpRoutesInner(
   if (directAttachMatch?.[1] && (method === "GET" || method === "HEAD") && env.BACKUPS) {
     const rawName = decodeURIComponent(directAttachMatch[1]);
     const stem = rawName.replace(/\.[^.]+$/, "");
-    let record = await hub.lookupHubAttachment(stem);
-    if (!record) {
-      const attThreadId = threadIdFromAttachmentId(stem);
-      if (attThreadId) {
-        const access = await orgStub(env, activeSession.orgId)
-          .getThreadAccess(attThreadId, activeSession.userId)
-          .catch(() => null);
-        if (
-          access &&
-          (access.role === "view" || access.role === "collaborate") &&
-          access.ownerUserId !== activeSession.userId
-        ) {
-          const ownerRec = await workspaceHubStub(
-            env,
-            hubIdForUserOrg(activeSession.orgId, access.ownerUserId),
-          )
-            .lookupHubAttachment(stem)
-            .catch(() => null);
-          if (ownerRec && isAttachmentOwnedByThread(ownerRec, attThreadId, stem)) {
-            record = ownerRec;
-          }
-        }
-      }
-    }
+    const record = await hub.lookupHubAttachment(stem);
     if (record) {
       const obj = await env.BACKUPS.get(record.r2Key);
       if (obj) {
@@ -1387,65 +1364,35 @@ async function handleT3HttpRoutesInner(
 
   // 2. Thread-scoped & asset/preview-stream HTTP/WS routes -> dedicated per-thread SandboxVmDO
   const hint = extractRoutingHintFromHttpPath(pathname, url);
-  let resolved = await hub.resolveHttpSandboxTarget({
+  const resolved = await hub.resolveHttpSandboxTarget({
     orgId: activeSession.orgId,
     threadId: hint.threadId,
     assetTokenPrefix: hint.assetTokenPrefix,
     attachmentId: hint.attachmentId,
     workspaceRoot: hint.workspaceRoot,
   });
-  let targetOwnerUserId = activeSession.userId;
-  let targetHub = hub;
-  if (!resolved && hint.threadId) {
-    const access = await orgStub(env, activeSession.orgId)
-      .getThreadAccess(hint.threadId, activeSession.userId)
-      .catch(() => null);
-    if (
-      access &&
-      (access.role === "view" || access.role === "collaborate") &&
-      access.ownerUserId !== activeSession.userId
-    ) {
-      // Strictly read-only HTTP GET/HEAD for foreign shared-thread assets/attachments only.
-      if (isWs || (method !== "GET" && method !== "HEAD") || !isAllowedForeignHttpPath(pathname)) {
-        return json({ error: "Forbidden: HTTP route is not permitted for shared threads" }, 403);
-      }
-      const ownerHub = workspaceHubStub(
-        env,
-        hubIdForUserOrg(activeSession.orgId, access.ownerUserId),
-      );
-      const foreignResolved = await ownerHub.resolveHttpSandboxTarget({
-        orgId: activeSession.orgId,
-        threadId: hint.threadId,
-        assetTokenPrefix: hint.assetTokenPrefix,
-        attachmentId: hint.attachmentId,
-        workspaceRoot: null,
-      });
-      if (foreignResolved && foreignResolved.threadId === hint.threadId) {
-        resolved = foreignResolved;
-        targetOwnerUserId = access.ownerUserId;
-        targetHub = ownerHub;
-      }
-    }
-  }
   if (!resolved) {
     return json({ error: "No active thread sandbox for this route" }, 404);
   }
 
-  const [environmentId, brokerToken] = await Promise.all([
-    targetHub.getEnvironmentId(),
+  const [environmentId, brokerToken, sandboxId] = await Promise.all([
+    hub.getEnvironmentId(),
     mintSandboxBrokerToken(env, {
       orgId: activeSession.orgId,
-      userId: targetOwnerUserId,
+      userId: activeSession.userId,
       threadId: resolved.threadId,
       repoFullName: null,
     }),
+    resolved.sandboxId
+      ? Promise.resolve(resolved.sandboxId)
+      : hub.getThreadSandboxId(activeSession.orgId, resolved.threadId).catch(() => null),
   ]);
   const forwardHeaders = new Headers(request.headers);
   if (validatedExternalMcp) {
     forwardHeaders.delete("authorization");
   }
   forwardHeaders.set("x-dockyard-org-id", activeSession.orgId);
-  forwardHeaders.set("x-dockyard-user-id", targetOwnerUserId);
+  forwardHeaders.set("x-dockyard-user-id", activeSession.userId);
   forwardHeaders.set("x-dockyard-org-name", activeSession.orgName);
   forwardHeaders.set("x-dockyard-environment-id", environmentId);
   forwardHeaders.set("x-dockyard-thread-id", resolved.threadId);
@@ -1459,6 +1406,6 @@ async function handleT3HttpRoutesInner(
   });
   return threadComputeStub(
     env,
-    resolved.sandboxId || vmIdForThread(activeSession.orgId, targetOwnerUserId, resolved.threadId),
+    sandboxId || vmIdForThread(activeSession.orgId, resolved.threadId),
   ).fetch(forwarded);
 }

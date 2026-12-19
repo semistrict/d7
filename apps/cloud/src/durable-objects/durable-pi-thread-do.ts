@@ -31,8 +31,8 @@ import { PiHarness, ROOT_SESSION } from "agents/harness/pi";
 import { Lifecycle } from "agents/lifecycle";
 import { DurableObject } from "cloudflare:workers";
 import { runSqlMigrations, type SqlMigration } from "../db/migrate.ts";
-import { orgMemberStub, orgStub, workspaceHubStub, type AppEnv } from "../env.ts";
-import { stripCollaboratorPrefix } from "../lib/multiplayer.ts";
+import { orgStub, workspaceHubStub, type AppEnv } from "../env.ts";
+import { stripCollaboratorPrefix } from "../lib/message-author.ts";
 import {
   buildDurablePiServerConfig,
   createDurablePiModels,
@@ -57,7 +57,8 @@ import {
   type DurablePiToolHost,
 } from "../lib/durable-pi-tools.ts";
 import { emitLog } from "../lib/observability.ts";
-import { hubIdForUserOrg } from "../lib/sandbox-ids.ts";
+import { listOrgProviderStatuses } from "../lib/org-credentials.ts";
+import { hubIdForOrg } from "../lib/sandbox-ids.ts";
 import type {
   DaemonLaunchContext,
   SandboxPerfDiagnostics,
@@ -1590,7 +1591,7 @@ process.stdout.write(JSON.stringify(out));
     live: LiveState | null,
   ): void {
     const state = this.readState();
-    if (!state.org_id || !state.user_id || !state.thread_id) return;
+    if (!state.org_id || !state.thread_id) return;
     const sig = JSON.stringify([
       encodedShell.status,
       encodedShell.itemCount,
@@ -1603,12 +1604,12 @@ process.stdout.write(JSON.stringify(out));
     if (sig === this.lastShellSyncSignature) return;
     this.lastShellSyncSignature = sig;
 
-    const hub = workspaceHubStub(this.env, hubIdForUserOrg(state.org_id, state.user_id));
+    const hub = workspaceHubStub(this.env, hubIdForOrg(state.org_id));
     this.ctx.waitUntil(
       hub
         .handleShellSync({
           orgId: state.org_id,
-          userId: state.user_id,
+          userId: state.user_id ?? "",
           brokerOrigin: state.broker_origin ?? "https://d7.semistrict.com",
           threadId: state.thread_id,
           shell: encodedShell,
@@ -1891,12 +1892,9 @@ process.stdout.write(JSON.stringify(out));
 
     if (tag === WS_METHODS.serverGetConfig || tag === WS_METHODS.serverRefreshProviders) {
       const s = this.readState();
-      const creds =
-        s.org_id && s.user_id
-          ? await orgMemberStub(this.env, s.org_id, s.user_id)
-              .listProviderStatuses(s.user_id)
-              .catch(() => [])
-          : [];
+      const creds = s.org_id
+        ? await listOrgProviderStatuses(this.env, s.org_id, s.user_id).catch(() => [])
+        : [];
       const config = await buildDurablePiServerConfig({
         environmentId: s.environment_id ?? "env_durable_pi",
         label: this.env.APP_DISPLAY_NAME ?? "dockyard 7",

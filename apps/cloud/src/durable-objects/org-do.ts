@@ -1,9 +1,10 @@
 import { PAIRING_CODE_ALPHABET, PAIRING_CODE_LENGTH } from "@t3tools/contracts";
 import { DurableObject } from "cloudflare:workers";
 import { runSqlMigrations, type SqlMigration } from "../db/migrate.ts";
-import { orgMemberStub, type AppEnv, type OrgSandboxBackendKind } from "../env.ts";
+import { type AppEnv, type OrgSandboxBackendKind } from "../env.ts";
 import { decryptJson, encryptJson, randomToken, sha256Hex } from "../lib/crypto.ts";
 import { isDockyardOrgAdmin } from "../lib/bouncer-config.ts";
+import { resolveOrgGitHubToken } from "../lib/org-credentials.ts";
 import type { StoredOrgSandboxConfig } from "../lib/org-sandbox-config.ts";
 import {
   GITHUB_OAUTH_REFRESH_LEAD_MS,
@@ -14,31 +15,7 @@ import {
   resolveGitHubClientId,
   workspaceRootForRepo,
 } from "../lib/github.ts";
-import type {
-  ThreadAccessRole,
-  ThreadGrantRole,
-  ThreadMemberGrant,
-  ThreadOrgRole,
-} from "../lib/multiplayer.ts";
 import type { StoredOrgProject } from "../lib/t3-builders.ts";
-import {
-  OrgMultiplayerStore,
-  type LegacySharedThreadGrantSnapshotRow,
-  type LegacySharedThreadSnapshotRow,
-  type PublishSharedThreadInput,
-  type SharedThreadAccessRecord,
-  type UpdateSharedThreadLiveStateInput,
-  type VisibleSharedThreadEntry,
-} from "./org-multiplayer-store.ts";
-
-export type {
-  SharedThreadAccessRecord,
-  ThreadAccessRole,
-  ThreadGrantRole,
-  ThreadMemberGrant,
-  ThreadOrgRole,
-  VisibleSharedThreadEntry,
-};
 
 export interface OrgMemberRecord {
   readonly userId: string;
@@ -322,18 +299,13 @@ function matchRepoScore(patterns: ReadonlyArray<string>, repoFullName: string): 
 
 /**
  * Per-organization SQLite Durable Object (`orgId`).
- * Owns org profile, members, GitHub repo projects, Hotbed-style org GitHub credentials
- * (mintGitToken + proxyGitHubAPI), and the org's read-only shared thread catalog.
+ * Owns org profile, members, GitHub repo projects, and Hotbed-style org GitHub credentials
+ * (mintGitToken + proxyGitHubAPI).
  * Accessed exclusively via Workers RPC.
  */
 export class OrgDO extends DurableObject<AppEnv> {
-  private readonly multiplayer: OrgMultiplayerStore;
-
   constructor(ctx: DurableObjectState, env: AppEnv) {
     super(ctx, env);
-    this.multiplayer = new OrgMultiplayerStore(this.ctx.storage.sql, (userId) =>
-      this.readActiveMemberAccessSync(userId),
-    );
     ctx.blockConcurrencyWhile(async () => {
       runSqlMigrations(this.ctx.storage.sql, MIGRATIONS);
     });
@@ -504,7 +476,6 @@ export class OrgDO extends DurableObject<AppEnv> {
       now,
       userId,
     );
-    this.multiplayer.syncOwnerDisplay(userId, nextDisplayName, nextAvatarUrl);
     return {
       userId,
       displayName: nextDisplayName,
@@ -813,10 +784,6 @@ export class OrgDO extends DurableObject<AppEnv> {
     return { ...existing, title, workspaceRoot, scriptsJson, metadataJson, updatedAt: now };
   }
 
-  async hasSharedThreadsForProject(projectId: string): Promise<boolean> {
-    return this.multiplayer.hasSharedThreadsForProject(projectId);
-  }
-
   async deleteProject(projectId: string): Promise<boolean> {
     const now = Date.now();
     const res = this.ctx.storage.sql.exec(
@@ -991,14 +958,10 @@ export class OrgDO extends DurableObject<AppEnv> {
       }
     }
 
-    // Fallback to the acting member's org-scoped GitHub OAuth token in OrgMemberDO
-    if (input.fallbackUserId) {
-      const orgId = this.getOrgId();
-      const userTok = orgId
-        ? await orgMemberStub(this.env, orgId, input.fallbackUserId).getFreshGitHubToken(
-            input.fallbackUserId,
-          )
-        : null;
+    // Fallback to the org's pooled GitHub OAuth token in OrgMemberDO (preferring fallbackUserId)
+    const orgId = this.getOrgId();
+    if (orgId) {
+      const userTok = await resolveOrgGitHubToken(this.env, orgId, input.fallbackUserId);
       if (userTok) {
         return {
           host: "github.com",
@@ -1070,48 +1033,6 @@ export class OrgDO extends DurableObject<AppEnv> {
       headers: outHeaders,
       body: await res.text(),
     };
-  }
-
-  // ── Multiplayer Shared Threads ACL & Catalog ──────────────────────────
-
-  async getThreadAccess(
-    threadId: string,
-    userId: string,
-  ): Promise<SharedThreadAccessRecord | null> {
-    return this.multiplayer.getThreadAccess(threadId, userId);
-  }
-
-  async publishSharedThread(input: PublishSharedThreadInput): Promise<void> {
-    this.multiplayer.publishSharedThread(input);
-  }
-
-  async updateSharedThreadLiveState(input: UpdateSharedThreadLiveStateInput): Promise<boolean> {
-    return this.multiplayer.updateSharedThreadLiveState(input);
-  }
-
-  async unshareThread(threadId: string, ownerUserId: string): Promise<boolean> {
-    return this.multiplayer.unshareThread(threadId, ownerUserId);
-  }
-
-  async listVisibleSharedThreads(
-    userId: string,
-    options?: { readonly includeShellJson?: boolean },
-  ): Promise<Array<VisibleSharedThreadEntry>> {
-    return this.multiplayer.listVisibleSharedThreads(userId, options);
-  }
-
-  async listSharedThreadAudienceUserIds(threadId: string): Promise<Array<string>> {
-    return this.multiplayer.listSharedThreadAudienceUserIds(threadId);
-  }
-
-  async listSharedThreadIdsForOwner(ownerUserId: string): Promise<Array<string>> {
-    return this.multiplayer.listSharedThreadIdsForOwner(ownerUserId);
-  }
-
-  async listAllSharedThreadOwners(): Promise<
-    Array<{ readonly threadId: string; readonly ownerUserId: string }>
-  > {
-    return this.multiplayer.listAllSharedThreadOwners();
   }
 
   private readActiveMemberAccessSync(userId: string): ActiveMemberAccess | null {
@@ -1596,8 +1517,6 @@ export class OrgDO extends DurableObject<AppEnv> {
       readonly encryptedSecret: string;
       readonly updatedAt: number;
     }>;
-    readonly sharedThreads: Array<LegacySharedThreadSnapshotRow>;
-    readonly sharedThreadGrants: Array<LegacySharedThreadGrantSnapshotRow>;
   }> {
     const profileRow = this.ctx.storage.sql
       .exec<{
@@ -1654,7 +1573,6 @@ export class OrgDO extends DurableObject<AppEnv> {
          FROM org_git_credentials`,
       )
       .toArray();
-    const multiplayerSnap = this.multiplayer.exportLegacySnapshot();
 
     return {
       profile: profileRow
@@ -1698,8 +1616,6 @@ export class OrgDO extends DurableObject<AppEnv> {
         encryptedSecret: c.encrypted_secret,
         updatedAt: c.updated_at,
       })),
-      sharedThreads: multiplayerSnap.sharedThreads,
-      sharedThreadGrants: multiplayerSnap.sharedThreadGrants,
     };
   }
 
@@ -1730,14 +1646,9 @@ export class OrgDO extends DurableObject<AppEnv> {
       readonly encryptedSecret: string;
       readonly updatedAt: number;
     }>;
-    readonly sharedThreads: ReadonlyArray<LegacySharedThreadSnapshotRow>;
-    readonly sharedThreadGrants?: ReadonlyArray<LegacySharedThreadGrantSnapshotRow>;
-    readonly legacyUserId: string;
-    readonly targetUserId: string;
   }): Promise<{
     readonly projectsImported: number;
     readonly gitCredentialsImported: number;
-    readonly sharedThreadsImported: number;
   }> {
     let projectsImported = 0;
     for (const p of input.projects) {
@@ -1792,14 +1703,7 @@ export class OrgDO extends DurableObject<AppEnv> {
       );
     }
 
-    const sharedThreadsImported = this.multiplayer.importLegacySnapshot({
-      sharedThreads: input.sharedThreads,
-      ...(input.sharedThreadGrants ? { sharedThreadGrants: input.sharedThreadGrants } : {}),
-      legacyUserId: input.legacyUserId,
-      targetUserId: input.targetUserId,
-    });
-
-    return { projectsImported, gitCredentialsImported, sharedThreadsImported };
+    return { projectsImported, gitCredentialsImported };
   }
 
   async getSandboxConfig(): Promise<StoredOrgSandboxConfig | null> {
