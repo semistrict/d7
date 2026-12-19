@@ -113,6 +113,17 @@ const MIGRATIONS: ReadonlyArray<SqlMigration> = [
       `CREATE TABLE IF NOT EXISTS relay_proofs (id TEXT PRIMARY KEY, expires INTEGER NOT NULL)`,
     ],
   },
+  {
+    id: "006_user_profile_info",
+    statements: [
+      `CREATE TABLE IF NOT EXISTS user_profile_info (
+        id TEXT PRIMARY KEY NOT NULL,
+        display_name TEXT,
+        avatar_url TEXT,
+        updated_at INTEGER NOT NULL
+      )`,
+    ],
+  },
 ];
 
 /**
@@ -186,6 +197,57 @@ export class UserProfileDO extends DurableObject<AppEnv> {
           .map((row) => [row.name, JSON.parse(row.value_json) as unknown]),
       );
     });
+  }
+
+  getProfile(): {
+    readonly displayName: string | null;
+    readonly avatarUrl: string | null;
+    readonly updatedAt: number;
+  } | null {
+    const row = this.ctx.storage.sql
+      .exec<{
+        display_name: string | null;
+        avatar_url: string | null;
+        updated_at: number;
+      }>("SELECT display_name, avatar_url, updated_at FROM user_profile_info WHERE id = 'primary'")
+      .toArray()[0];
+    if (!row) return null;
+    return {
+      displayName: row.display_name,
+      avatarUrl: row.avatar_url,
+      updatedAt: row.updated_at,
+    };
+  }
+
+  updateProfile(patch: { readonly displayName?: string; readonly avatarUrl?: string | null }): {
+    readonly displayName: string | null;
+    readonly avatarUrl: string | null;
+    readonly updatedAt: number;
+  } {
+    const existing = this.getProfile();
+    const displayName =
+      patch.displayName !== undefined
+        ? patch.displayName.trim().slice(0, 128) || null
+        : (existing?.displayName ?? null);
+    const avatarUrl =
+      patch.avatarUrl !== undefined
+        ? patch.avatarUrl && patch.avatarUrl.trim().length > 0
+          ? patch.avatarUrl.trim().slice(0, 2048)
+          : null
+        : (existing?.avatarUrl ?? null);
+    const now = DateTime.nowUnsafe().epochMilliseconds;
+    this.ctx.storage.sql.exec(
+      `INSERT INTO user_profile_info (id, display_name, avatar_url, updated_at)
+       VALUES ('primary', ?, ?, ?)
+       ON CONFLICT(id) DO UPDATE SET
+         display_name = excluded.display_name,
+         avatar_url = excluded.avatar_url,
+         updated_at = excluded.updated_at`,
+      displayName,
+      avatarUrl,
+      now,
+    );
+    return { displayName, avatarUrl, updatedAt: now };
   }
 
   async storeGitHubOAuth(input: {

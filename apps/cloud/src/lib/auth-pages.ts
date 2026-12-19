@@ -177,7 +177,8 @@ const SHARED_STYLES = `
     color: var(--text);
     margin-bottom: 6px;
   }
-  input[type="text"] {
+  input[type="text"],
+  select {
     width: 100%;
     padding: 10px 12px;
     border-radius: 3px;
@@ -187,9 +188,20 @@ const SHARED_STYLES = `
     font-family: var(--font-mono);
     font-size: 14px;
   }
-  input[type="text"]:focus {
+  input[type="text"]:focus,
+  select:focus {
     outline: 2px solid var(--accent);
     outline-offset: -1px;
+  }
+  .dev-team-form {
+    margin-top: 12px;
+    display: grid;
+    gap: 8px;
+  }
+  .dev-team-form input[type="text"],
+  .dev-team-form select {
+    padding: 8px 10px;
+    font-size: 12.5px;
   }
   .field-hint {
     margin: 6px 0 14px;
@@ -252,6 +264,23 @@ export function renderBouncerLoginPage(params: {
           <button class="btn btn-secondary" type="submit">Sign in as @bob</button>
         </form>
       </div>
+      <form class="dev-team-form" method="POST" action="/api/auth/dev-login">
+        <input type="hidden" name="returnTo" value="${returnToEsc}" />
+        <div class="dev-row">
+          <input type="text" name="login" placeholder="user (e.g. alice)" value="alice" required />
+          <input type="text" name="name" placeholder="display name" />
+        </div>
+        <div class="dev-row">
+          <input type="text" name="org" placeholder="org slug (e.g. acme)" />
+          <select name="role" aria-label="Role">
+            <option value="admin">admin</option>
+            <option value="developer">developer</option>
+            <option value="member">member</option>
+            <option value="viewer">viewer</option>
+          </select>
+        </div>
+        <button class="btn btn-secondary" type="submit">Sign in to Dev Org</button>
+      </form>
     </div>`
         : ""
     }

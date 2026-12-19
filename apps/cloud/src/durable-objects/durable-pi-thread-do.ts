@@ -13,6 +13,7 @@ import {
 import {
   MessageId,
   ORCHESTRATION_V2_WS_METHODS,
+  OrchestrationMessageContext,
   OrchestrationV2LinkedSender,
   PersistentThreadIdentity,
   patchPersistentThreadIdentity,
@@ -179,6 +180,10 @@ const MIGRATIONS: ReadonlyArray<SqlMigration> = [
       )`,
     ],
   },
+  {
+    id: "006_durable_pi_user_message_context",
+    statements: [`ALTER TABLE durable_pi_user_prompt_display ADD COLUMN context_json TEXT`],
+  },
 ];
 
 const decodePersistentIdentityOption = Schema.decodeUnknownOption(PersistentThreadIdentity);
@@ -186,6 +191,7 @@ const decodePersistentIdentityPatchOption = Schema.decodeUnknownOption(
   PersistentThreadIdentityPatch,
 );
 const decodeLinkedSenderOption = Schema.decodeUnknownOption(OrchestrationV2LinkedSender);
+const decodeMessageContextOption = Schema.decodeUnknownOption(OrchestrationMessageContext);
 
 function formatDurablePiSenderNote(
   text: string,
@@ -682,6 +688,7 @@ export class DurablePiThreadDO extends DurableObject<AppEnv> {
   }
 
   private toThreadMeta(row = this.readState()): DurablePiThreadMeta {
+    const promptMeta = this.readUserPromptDisplayMeta();
     return {
       threadId: row.thread_id ?? `thr_${this.ctx.id.toString().slice(0, 16)}`,
       projectId: row.project_id ?? "prj_scratch",
@@ -693,7 +700,8 @@ export class DurablePiThreadDO extends DurableObject<AppEnv> {
       worktreePath: row.worktree_path,
       workspaceDir: row.workspace_dir || DEFAULT_SCRATCH_WORKSPACE_DIR,
       userMessageIds: this.readClientUserMessageIds(),
-      userDisplayTextByPrompt: this.readUserDisplayTextByPrompt(),
+      userDisplayTextByPrompt: promptMeta.displayTextByPrompt,
+      userContextByPrompt: promptMeta.contextByPrompt,
       createdAt: row.created_at || Date.now(),
       updatedAt: row.updated_at || Date.now(),
       archivedAt: row.archived_at,
@@ -730,14 +738,20 @@ export class DurablePiThreadDO extends DurableObject<AppEnv> {
     }
   }
 
-  private recordUserPromptDisplayText(submittedText: string, displayText: string): void {
-    if (submittedText === displayText) return;
+  private recordUserPromptDisplayText(
+    submittedText: string,
+    displayText: string,
+    context?: OrchestrationMessageContext | null,
+  ): void {
+    const contextJson = context ? JSON.stringify(context) : null;
+    if (submittedText === displayText && contextJson === null) return;
     try {
       this.ctx.storage.sql.exec(
-        `INSERT OR REPLACE INTO durable_pi_user_prompt_display (submitted_text, display_text, created_at)
-         VALUES (?, ?, ?)`,
+        `INSERT OR REPLACE INTO durable_pi_user_prompt_display (submitted_text, display_text, context_json, created_at)
+         VALUES (?, ?, ?, ?)`,
         submittedText,
         displayText,
+        contextJson,
         Date.now(),
       );
     } catch {
@@ -745,21 +759,35 @@ export class DurablePiThreadDO extends DurableObject<AppEnv> {
     }
   }
 
-  private readUserDisplayTextByPrompt(): ReadonlyMap<string, string> {
-    const map = new Map<string, string>();
+  private readUserPromptDisplayMeta(): {
+    readonly displayTextByPrompt: ReadonlyMap<string, string>;
+    readonly contextByPrompt: ReadonlyMap<string, OrchestrationMessageContext>;
+  } {
+    const displayTextByPrompt = new Map<string, string>();
+    const contextByPrompt = new Map<string, OrchestrationMessageContext>();
     try {
       const rows = this.ctx.storage.sql
-        .exec<{ submitted_text: string; display_text: string }>(
-          `SELECT submitted_text, display_text FROM durable_pi_user_prompt_display`,
+        .exec<{ submitted_text: string; display_text: string; context_json: string | null }>(
+          `SELECT submitted_text, display_text, context_json FROM durable_pi_user_prompt_display`,
         )
         .toArray();
       for (const row of rows) {
-        map.set(row.submitted_text, row.display_text);
+        displayTextByPrompt.set(row.submitted_text, row.display_text);
+        if (row.context_json) {
+          try {
+            const decoded = decodeMessageContextOption(JSON.parse(row.context_json));
+            if (decoded._tag === "Some") {
+              contextByPrompt.set(row.submitted_text, decoded.value);
+            }
+          } catch {
+            // ignore malformed context json
+          }
+        }
       }
     } catch {
       // ignore
     }
-    return map;
+    return { displayTextByPrompt, contextByPrompt };
   }
 
   private withMutationLock<T>(fn: () => Promise<T>): Promise<T> {
@@ -2110,8 +2138,15 @@ process.stdout.write(JSON.stringify(out));
             }
             if (sections.length > 0) {
               promptText = `${sections.join("\n\n")}\n\nUser message:\n${text}`;
-              this.recordUserPromptDisplayText(promptText, text);
             }
+          }
+          const decodedContext =
+            obj.context !== undefined
+              ? decodeMessageContextOption(obj.context)
+              : { _tag: "None" as const };
+          const messageContext = decodedContext._tag === "Some" ? decodedContext.value : null;
+          if (promptText !== text || messageContext !== null) {
+            this.recordUserPromptDisplayText(promptText, text, messageContext);
           }
 
           const receipt = await this.harness.session(ROOT_SESSION).submit(promptText, {

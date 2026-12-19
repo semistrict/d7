@@ -55,7 +55,17 @@ import {
   primeOrgSlugCache,
   validateOrgDnsName,
 } from "../lib/org-host.ts";
-import { clearSessionCookies, isSecureRequest, type CloudSession } from "../lib/session.ts";
+import {
+  normalizeThreadMemberGrants,
+  normalizeThreadOrgRole,
+  synthesizeSharedThreadShell,
+} from "../lib/multiplayer.ts";
+import {
+  clearSessionCookies,
+  isSecureRequest,
+  sealSessionCookie,
+  type CloudSession,
+} from "../lib/session.ts";
 
 const decodePatch = Schema.decodeOption(Schema.fromJsonString(ClientSettingsPatch));
 
@@ -80,6 +90,31 @@ async function syncVmCredentials(
       brokerOrigin,
     })
     .catch(() => {});
+}
+
+async function revokeMemberSessionsAndForeignAccess(
+  env: AppEnv,
+  orgId: string,
+  targetUserId: string,
+): Promise<void> {
+  const targetHub = workspaceHubStub(env, hubIdForUserOrg(orgId, targetUserId));
+  const sharedRefs = await orgStub(env, orgId)
+    .listAllSharedThreadOwners()
+    .catch(() => []);
+  await Promise.allSettled([
+    targetHub.closeClientSessions(),
+    ...sharedRefs.flatMap((ref) =>
+      ref.ownerUserId === targetUserId
+        ? []
+        : [
+            workspaceHubStub(
+              env,
+              hubIdForUserOrg(orgId, ref.ownerUserId),
+            ).enforceForeignAccessForThread(ref.threadId),
+            targetHub.notifySharedThreadRemoved(ref.threadId),
+          ],
+    ),
+  ]);
 }
 
 function bouncerErrorResponse(err: unknown, fallback: string): Response {
@@ -211,23 +246,37 @@ export async function handleDockyardRoutes(
   if (pathname === "/api/dockyard/context" && method === "GET") {
     await syncHotbedProjectsForOrg(env, session.orgId, { orgSlug: session.orgSlug });
 
-    const [projects, gitCredentials, providers, linkedGitHub, sandbox] = await Promise.all([
-      orgStub(env, session.orgId).listProjects(false),
-      orgStub(env, session.orgId).listGitCredentials(),
-      orgMemberStub(env, session.orgId, session.userId).listProviderStatuses(session.userId),
-      orgMemberStub(env, session.orgId, session.userId)
-        .getFreshGitHubToken(session.userId)
-        .catch(() => null),
-      getOrgPublicSandboxConfig(env, session.orgId, session.orgSlug),
-    ]);
+    const [projects, gitCredentials, providers, linkedGitHub, sandbox, orgMembers, savedProfile] =
+      await Promise.all([
+        orgStub(env, session.orgId).listProjects(false),
+        orgStub(env, session.orgId).listGitCredentials(),
+        orgMemberStub(env, session.orgId, session.userId).listProviderStatuses(session.userId),
+        orgMemberStub(env, session.orgId, session.userId)
+          .getFreshGitHubToken(session.userId)
+          .catch(() => null),
+        getOrgPublicSandboxConfig(env, session.orgId, session.orgSlug),
+        orgStub(env, session.orgId).listMembers(),
+        userProfileStub(env, session.userId)
+          .getProfile()
+          .catch(() => null),
+      ]);
 
-    const githubLogin = linkedGitHub?.githubLogin || session.githubLogin || "";
+    const orgMemberByUserId = new Map(orgMembers.map((m) => [m.userId, m]));
+    const currentOrgMember = orgMemberByUserId.get(session.userId) ?? null;
+    const githubLogin =
+      linkedGitHub?.githubLogin || currentOrgMember?.githubLogin || session.githubLogin || "";
     const displayName =
-      session.authProvider === "dev"
+      savedProfile?.displayName?.trim() ||
+      (currentOrgMember?.displayName && currentOrgMember.displayName !== session.userId
+        ? currentOrgMember.displayName
+        : "") ||
+      (session.authProvider === "dev"
         ? session.displayName
         : githubLogin
           ? `@${githubLogin}`
-          : formatPairwiseUserLabel(session.userId);
+          : formatPairwiseUserLabel(session.userId));
+    const avatarUrl =
+      savedProfile?.avatarUrl ?? currentOrgMember?.avatarUrl ?? session.avatarUrl ?? null;
 
     // Fetch live organizations, members, roles, and invitations from Bouncer when using Bouncer auth
     let orgsList: Array<{
@@ -242,7 +291,13 @@ export async function handleDockyardRoutes(
       readonly domains?: ReadonlyArray<string>;
       readonly autoJoinDomains?: boolean;
     }> = [];
-    let members: ReadonlyArray<BouncerOrgMember> = [];
+    let members: ReadonlyArray<
+      BouncerOrgMember & {
+        readonly displayName: string;
+        readonly githubLogin: string;
+        readonly avatarUrl: string | null;
+      }
+    > = [];
     let rolesList: BouncerOrgRolesList = {
       default_role: "member",
       multiple_roles: true,
@@ -292,13 +347,26 @@ export async function handleDockyardRoutes(
           ? bouncer.listOrgInvitations(session.orgId, actor).catch(() => [])
           : Promise.resolve([]),
       ]);
-      members = fetchedMembers;
+      members = fetchedMembers.map((m) => {
+        const local = m.user_sub ? orgMemberByUserId.get(m.user_sub) : undefined;
+        const mGithubLogin = local?.githubLogin || "";
+        const mDisplayName =
+          local?.displayName?.trim() ||
+          m.name?.trim() ||
+          (mGithubLogin ? `@${mGithubLogin}` : formatPairwiseUserLabel(m.user_sub ?? m.id));
+        return {
+          ...m,
+          name: m.name ?? mDisplayName,
+          displayName: mDisplayName,
+          githubLogin: mGithubLogin,
+          avatarUrl: local?.avatarUrl ?? null,
+        };
+      });
       rolesList = fetchedRoles;
       invitations = fetchedInvitations;
     } else {
       // Dev-login fallback (no external Bouncer token)
       const localOrg = await orgRegistryStub(env).getOrg(session.orgId);
-      const localMembers = await orgStub(env, session.orgId).listMembers();
       orgsList = [
         {
           orgId: session.orgId,
@@ -311,21 +379,29 @@ export async function handleDockyardRoutes(
           isAdmin: session.isAdmin,
         },
       ];
-      members = localMembers.map((m) => ({
-        object: "organization_membership",
-        id: `mem_${m.userId}`,
-        organization_id: session.orgId,
-        user_sub: m.userId,
-        username: null,
-        name: null,
-        status: m.status === "removed" ? "inactive" : m.status,
-        role: { slug: m.role },
-        roles: m.roles.map((slug) => ({ slug })),
-        permissions: [...m.permissions],
-        custom_attributes: {},
-        created_at: m.updatedAt,
-        updated_at: m.updatedAt,
-      }));
+      members = orgMembers.map((m) => {
+        const mDisplayName =
+          m.displayName?.trim() ||
+          (m.githubLogin ? `@${m.githubLogin}` : formatPairwiseUserLabel(m.userId));
+        return {
+          object: "organization_membership",
+          id: `mem_${m.userId}`,
+          organization_id: session.orgId,
+          user_sub: m.userId,
+          username: m.githubLogin || null,
+          name: mDisplayName,
+          displayName: mDisplayName,
+          githubLogin: m.githubLogin,
+          avatarUrl: m.avatarUrl,
+          status: m.status === "removed" ? "inactive" : m.status,
+          role: { slug: m.role },
+          roles: m.roles.map((slug) => ({ slug })),
+          permissions: [...m.permissions],
+          custom_attributes: {},
+          created_at: m.updatedAt,
+          updated_at: m.updatedAt,
+        };
+      });
     }
 
     return json({
@@ -333,7 +409,7 @@ export async function handleDockyardRoutes(
         userId: session.userId,
         githubLogin,
         displayName,
-        avatarUrl: session.avatarUrl,
+        avatarUrl,
         githubConnected: Boolean(linkedGitHub),
       },
       activeOrg: {
@@ -370,6 +446,89 @@ export async function handleDockyardRoutes(
       providers,
       sandbox,
     });
+  }
+
+  // PATCH /api/dockyard/profile — update current member's friendly display name & optional avatar
+  if (pathname === "/api/dockyard/profile" && method === "PATCH") {
+    const body = (await request.json().catch(() => ({}))) as {
+      displayName?: unknown;
+      avatarUrl?: unknown;
+    };
+    const hasDisplayName = body.displayName !== undefined;
+    const hasAvatarUrl = body.avatarUrl !== undefined;
+    if (!hasDisplayName && !hasAvatarUrl) {
+      return json({ error: "displayName or avatarUrl is required." }, 400);
+    }
+    let nextDisplayName: string | undefined;
+    if (hasDisplayName) {
+      if (typeof body.displayName !== "string" || body.displayName.trim().length === 0) {
+        return json({ error: "displayName must be a non-empty string." }, 400);
+      }
+      nextDisplayName = body.displayName.trim().slice(0, 128);
+    }
+    let nextAvatarUrl: string | null | undefined;
+    if (hasAvatarUrl) {
+      if (body.avatarUrl === null || body.avatarUrl === "") {
+        nextAvatarUrl = null;
+      } else if (typeof body.avatarUrl === "string") {
+        const trimmed = body.avatarUrl.trim();
+        if (!/^https?:\/\//i.test(trimmed) || trimmed.length > 2048) {
+          return json({ error: "avatarUrl must be a valid http(s) URL." }, 400);
+        }
+        nextAvatarUrl = trimmed;
+      } else {
+        return json({ error: "avatarUrl must be a string or null." }, 400);
+      }
+    }
+
+    const patch = {
+      ...(nextDisplayName !== undefined ? { displayName: nextDisplayName } : {}),
+      ...(nextAvatarUrl !== undefined ? { avatarUrl: nextAvatarUrl } : {}),
+    };
+    const [profileRes, orgRes] = await Promise.all([
+      userProfileStub(env, session.userId).updateProfile(patch),
+      orgStub(env, session.orgId).updateMemberProfile(session.userId, patch),
+    ]);
+    const finalDisplayName =
+      orgRes?.displayName || profileRes.displayName || nextDisplayName || session.displayName;
+    const finalAvatarUrl = orgRes?.avatarUrl ?? profileRes.avatarUrl ?? session.avatarUrl ?? null;
+
+    await workspaceHubStub(env, hubIdForUserOrg(session.orgId, session.userId))
+      .updateClientProfile(session.userId, {
+        displayName: finalDisplayName,
+        avatarUrl: finalAvatarUrl,
+      })
+      .catch(() => {});
+
+    const headers = new Headers();
+    if (session.sessionMethod === "browser-session-cookie") {
+      const { cookie } = await sealSessionCookie(
+        env,
+        {
+          ...session,
+          displayName: finalDisplayName,
+          avatarUrl: finalAvatarUrl,
+        },
+        secure,
+        hostInfo.cookieDomain,
+      );
+      headers.set("Set-Cookie", cookie);
+    }
+    return json(
+      {
+        userId: session.userId,
+        displayName: finalDisplayName,
+        avatarUrl: finalAvatarUrl,
+      },
+      200,
+      headers,
+    );
+  }
+
+  // GET /api/dockyard/shared-threads — list all shared threads visible to the signed-in member
+  if (pathname === "/api/dockyard/shared-threads" && method === "GET") {
+    const threads = await orgStub(env, session.orgId).listVisibleSharedThreads(session.userId);
+    return json({ threads }, 200);
   }
 
   // GET / PUT / DELETE /api/dockyard/orgs/sandbox — inspect or configure per-org compute backend
@@ -666,7 +825,26 @@ export async function handleDockyardRoutes(
     const authCtx = requireBouncerAccess(env, session, url);
     if (!authCtx.ok) return authCtx.response;
     try {
-      const members = await authCtx.bouncer.listOrgMembers(session.orgId, authCtx.actor);
+      const [fetchedMembers, orgMembers] = await Promise.all([
+        authCtx.bouncer.listOrgMembers(session.orgId, authCtx.actor),
+        orgStub(env, session.orgId).listMembers(),
+      ]);
+      const byUserId = new Map(orgMembers.map((m) => [m.userId, m]));
+      const members = fetchedMembers.map((m) => {
+        const local = m.user_sub ? byUserId.get(m.user_sub) : undefined;
+        const mGithubLogin = local?.githubLogin || "";
+        const mDisplayName =
+          local?.displayName?.trim() ||
+          m.name?.trim() ||
+          (mGithubLogin ? `@${mGithubLogin}` : formatPairwiseUserLabel(m.user_sub ?? m.id));
+        return {
+          ...m,
+          name: m.name ?? mDisplayName,
+          displayName: mDisplayName,
+          githubLogin: mGithubLogin,
+          avatarUrl: local?.avatarUrl ?? null,
+        };
+      });
       return json({ members }, 200);
     } catch (err) {
       return bouncerErrorResponse(err, "Could not list organization members");
@@ -756,6 +934,9 @@ export async function handleDockyardRoutes(
             permissions: updated.permissions,
             status: updated.status,
           });
+          if (updated.status !== "active") {
+            await revokeMemberSessionsAndForeignAccess(env, session.orgId, updated.user_sub);
+          }
         }
         return json({ member: updated }, 200);
       } catch (err) {
@@ -764,7 +945,13 @@ export async function handleDockyardRoutes(
     }
 
     if (method === "DELETE") {
-      const targetUserSub = url.searchParams.get("userSub")?.trim() || null;
+      let targetUserSub = url.searchParams.get("userSub")?.trim() || null;
+      if (!targetUserSub) {
+        const currentMembers = await authCtx.bouncer
+          .listOrgMembers(session.orgId, authCtx.actor)
+          .catch(() => []);
+        targetUserSub = currentMembers.find((m) => m.id === memberId)?.user_sub ?? null;
+      }
       try {
         const result = await authCtx.bouncer.removeOrgMember(
           session.orgId,
@@ -773,6 +960,7 @@ export async function handleDockyardRoutes(
         );
         if (targetUserSub) {
           await orgStub(env, session.orgId).removeMember(targetUserSub);
+          await revokeMemberSessionsAndForeignAccess(env, session.orgId, targetUserSub);
         }
         return json(result, 200);
       } catch (err) {
@@ -1422,29 +1610,57 @@ export async function handleDockyardRoutes(
     const hub = workspaceHubStub(env, hubIdForUserOrg(session.orgId, session.userId));
     const org = orgStub(env, session.orgId);
 
+    const resolveOwnerMeta = async () => {
+      const member = await org.getMember(session.userId).catch(() => null);
+      const ownerGithubLogin = member?.githubLogin || session.githubLogin || "";
+      const ownerDisplayName =
+        member?.displayName?.trim() ||
+        session.displayName?.trim() ||
+        (ownerGithubLogin ? `@${ownerGithubLogin}` : formatPairwiseUserLabel(session.userId));
+      const ownerAvatarUrl = member?.avatarUrl ?? session.avatarUrl ?? null;
+      return { ownerGithubLogin, ownerDisplayName, ownerAvatarUrl };
+    };
+
     if (method === "GET") {
-      const existing = await org.getSharedThread(threadId);
-      if (existing) {
-        if (existing.ownerUserId !== session.userId) {
-          const canRead = await org.hasReadAccessToSharedThread(threadId, session.userId);
-          if (!canRead) {
-            return json({ error: "Forbidden" }, 403);
-          }
-          return json({ ...existing, granteeUserIds: [] }, 200);
+      const access = await org.getThreadAccess(threadId, session.userId);
+      if (access) {
+        if (access.role === "none") {
+          return json({ error: "Forbidden" }, 403);
         }
-        return json(existing, 200);
+        const isOwner = access.role === "owner";
+        return json(
+          {
+            threadId,
+            ownerUserId: access.ownerUserId,
+            ownerGithubLogin: access.ownerGithubLogin,
+            ownerDisplayName: access.ownerDisplayName,
+            ownerAvatarUrl: access.ownerAvatarUrl,
+            visibility: access.visibility,
+            orgRole: access.orgRole,
+            myRole: access.role,
+            granteeUserIds: isOwner ? access.grants.map((g) => g.userId) : [],
+            grants: isOwner ? access.grants : [],
+          },
+          200,
+        );
       }
       const owned = await hub.ownsThread(threadId);
       if (!owned) {
         return json({ error: "Thread not found" }, 404);
       }
+      const ownerMeta = await resolveOwnerMeta();
       return json(
         {
           threadId,
           ownerUserId: session.userId,
-          ownerGithubLogin: session.githubLogin,
+          ownerGithubLogin: ownerMeta.ownerGithubLogin,
+          ownerDisplayName: ownerMeta.ownerDisplayName,
+          ownerAvatarUrl: ownerMeta.ownerAvatarUrl,
           visibility: "private",
+          orgRole: "none",
+          myRole: "owner",
           granteeUserIds: [],
+          grants: [],
         },
         200,
       );
@@ -1463,46 +1679,127 @@ export async function handleDockyardRoutes(
         return json({ error: "Only the thread owner can modify sharing settings." }, 403);
       }
       const body = (await request.json().catch(() => ({}))) as {
-        visibility?: string;
-        granteeUserIds?: ReadonlyArray<string>;
+        orgRole?: unknown;
+        grants?: ReadonlyArray<{ readonly userId?: unknown; readonly role?: unknown }>;
+        visibility?: unknown;
+        granteeUserIds?: ReadonlyArray<unknown>;
       };
-      const visibility =
-        body.visibility === "org" || body.visibility === "members" ? body.visibility : "private";
-      if (visibility === "private") {
+      const orgRole = normalizeThreadOrgRole(body.orgRole, body.visibility);
+      const grants = normalizeThreadMemberGrants(body.grants, body.granteeUserIds, session.userId);
+      const prevAudience = await org.listSharedThreadAudienceUserIds(threadId).catch(() => []);
+      const ownerMeta = await resolveOwnerMeta();
+
+      if (orgRole === "none" && grants.length === 0) {
         const ok = await org.unshareThread(threadId, session.userId);
         if (!ok) {
           return json({ error: "Only the thread owner can modify sharing settings." }, 403);
+        }
+        await hub.enforceForeignAccessForThread(threadId).catch(() => {});
+        if (prevAudience.length > 0) {
+          await Promise.allSettled(
+            prevAudience.map((uid) =>
+              workspaceHubStub(env, hubIdForUserOrg(session.orgId, uid)).notifySharedThreadRemoved(
+                threadId,
+              ),
+            ),
+          );
         }
         return json(
           {
             threadId,
             ownerUserId: session.userId,
-            ownerGithubLogin: session.githubLogin,
+            ownerGithubLogin: ownerMeta.ownerGithubLogin,
+            ownerDisplayName: ownerMeta.ownerDisplayName,
+            ownerAvatarUrl: ownerMeta.ownerAvatarUrl,
             visibility: "private",
+            orgRole: "none",
+            myRole: "owner",
             granteeUserIds: [],
+            grants: [],
           },
           200,
         );
       }
-      const summary = await hub.buildSharedThreadSummary({
-        orgId: session.orgId,
-        userId: session.userId,
-        githubLogin: session.githubLogin,
-        threadId,
-        visibility,
-      });
+
+      const visibility: "org" | "members" = orgRole !== "none" ? "org" : "members";
+      const [exported, summary] = await Promise.all([
+        hub.exportThreadShellForSharing(threadId),
+        hub.buildSharedThreadSummary({
+          orgId: session.orgId,
+          userId: session.userId,
+          githubLogin: ownerMeta.ownerGithubLogin,
+          threadId,
+          visibility,
+        }),
+      ]);
       await org.publishSharedThread({
+        threadId,
+        ownerUserId: session.userId,
+        ownerGithubLogin: ownerMeta.ownerGithubLogin,
+        ownerDisplayName: ownerMeta.ownerDisplayName,
+        ownerAvatarUrl: ownerMeta.ownerAvatarUrl,
+        sandboxId: exported?.sandboxId ?? null,
+        projectId: exported?.projectId ?? summary.projectId,
+        title: exported?.title ?? summary.title,
+        branch: exported?.branch ?? summary.branch,
+        liveStatus: exported?.liveStatus ?? "idle",
+        shellJson: exported?.shellJson ?? null,
         summary,
-        visibility,
-        ...(body.granteeUserIds ? { granteeUserIds: body.granteeUserIds } : {}),
+        orgRole,
+        grants,
       });
+
+      await hub.enforceForeignAccessForThread(threadId).catch(() => {});
+      const nextAudience = await org.listSharedThreadAudienceUserIds(threadId).catch(() => []);
+      const nextAudienceSet = new Set(nextAudience);
+      const removedAudience = prevAudience.filter((uid) => !nextAudienceSet.has(uid));
+      let parsedShellForPush: Record<string, unknown> | null = null;
+      if (exported?.shellJson) {
+        try {
+          const parsed = JSON.parse(exported.shellJson) as Record<string, unknown>;
+          if (parsed && typeof parsed === "object") {
+            parsedShellForPush = parsed;
+          }
+        } catch {
+          parsedShellForPush = null;
+        }
+      }
+      const shellForPush =
+        parsedShellForPush ??
+        synthesizeSharedThreadShell({
+          threadId,
+          projectId: exported?.projectId ?? summary.projectId,
+          title: exported?.title ?? summary.title,
+          branch: exported?.branch ?? summary.branch,
+          liveStatus: exported?.liveStatus ?? "idle",
+          updatedAt: Date.now(),
+        });
+
+      await Promise.allSettled([
+        ...removedAudience.map((uid) =>
+          workspaceHubStub(env, hubIdForUserOrg(session.orgId, uid)).notifySharedThreadRemoved(
+            threadId,
+          ),
+        ),
+        ...nextAudience.map((uid) =>
+          workspaceHubStub(env, hubIdForUserOrg(session.orgId, uid)).notifySharedThreadUpdated(
+            shellForPush,
+          ),
+        ),
+      ]);
+
       return json(
         {
           threadId,
           ownerUserId: session.userId,
-          ownerGithubLogin: session.githubLogin,
+          ownerGithubLogin: ownerMeta.ownerGithubLogin,
+          ownerDisplayName: ownerMeta.ownerDisplayName,
+          ownerAvatarUrl: ownerMeta.ownerAvatarUrl,
           visibility,
-          granteeUserIds: body.granteeUserIds ?? [],
+          orgRole,
+          myRole: "owner",
+          granteeUserIds: grants.map((g) => g.userId),
+          grants,
         },
         200,
       );
@@ -1523,17 +1820,11 @@ export async function handleDockyardRoutes(
     const ownedByCaller = await hub.ownsThread(sourceThreadId);
     let sourceOwnerUserId = session.userId;
     if (!ownedByCaller) {
-      const shared = await org.getSharedThread(sourceThreadId);
-      if (!shared) {
+      const access = await org.getThreadAccess(sourceThreadId, session.userId);
+      if (!access || access.role === "none") {
         return json({ error: "You do not have access to fork this thread." }, 403);
       }
-      if (shared.ownerUserId !== session.userId) {
-        const allowed = await org.hasReadAccessToSharedThread(sourceThreadId, session.userId);
-        if (!allowed) {
-          return json({ error: "You do not have access to fork this thread." }, 403);
-        }
-      }
-      sourceOwnerUserId = shared.ownerUserId;
+      sourceOwnerUserId = access.ownerUserId;
     }
     const forked = await hub.forkThreadIntoNewSandbox({
       orgId: session.orgId,

@@ -75,6 +75,15 @@ import {
   type StoredScheduledTask,
 } from "../lib/hub-scheduled-tasks.ts";
 import {
+  authorizeForeignRpcRequest,
+  buildSanitizedForkTranscript,
+  prepareMultiplayerDispatchCommand,
+  signForeignAttachToken,
+  synthesizeSharedThreadShell,
+  verifyForeignAttachToken,
+  type ForeignClientScope,
+} from "../lib/multiplayer.ts";
+import {
   emitLog,
   shouldLogRpcSuccess,
   summarizeRpcForLog,
@@ -440,10 +449,17 @@ interface ClientConnection {
   readonly sessionId: string;
   readonly brokerOrigin: string;
   readonly overrideEnvironmentId: string | null;
+  displayName: string;
+  readonly githubLogin: string;
+  avatarUrl: string | null;
+  readonly roles: ReadonlyArray<string>;
+  readonly permissions: ReadonlyArray<string>;
+  foreignScope: ForeignClientScope | null;
   readonly frameParts: boolean;
   pendingPart: string;
   activeThreadId: string | null;
   activeProjectId: string | null;
+  activeForeignUpstreamKey: string | null;
   readonly shellSubReqIds: Set<string | number>;
   readonly configSubReqIds: Set<string | number>;
   readonly scheduledTaskSubReqIds: Set<string | number>;
@@ -459,6 +475,8 @@ interface ClientConnection {
 interface UpstreamConnection {
   readonly sandboxId: string;
   readonly ws: WebSocket;
+  readonly isForeign?: boolean;
+  readonly foreignThreadId?: string;
   ready: Promise<void>;
   closed: boolean;
   pendingPart: string;
@@ -682,6 +700,9 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
   private readonly lastHeartbeatBySandbox = new Map<string, number>();
   private readonly forkSnapshotValid = new Set<string>();
   private readonly repairingThreads = new Set<string>();
+  private readonly sharedThreadIds = new Set<string>();
+  private sharedThreadIdsLoaded = false;
+  private readonly foreignThreadOwnerByThreadId = new Map<string, string>();
   private readonly assetRouteByKey = new Map<
     string,
     { readonly threadId: string; readonly sandboxId: string }
@@ -1188,18 +1209,31 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
     }
   }
 
-  private async buildShellSnapshot(orgId: string): Promise<Record<string, unknown>> {
+  private async buildShellSnapshot(
+    orgId: string,
+    userId?: string,
+  ): Promise<Record<string, unknown>> {
     await syncHotbedProjectsForOrg(this.env, orgId);
-    const orgProjects = await orgStub(this.env, orgId).listProjects(false);
-    // Capture sequence and thread rows synchronously after the async OrgDO call so they stay consistent.
+    const effectiveUserId = userId || this.readMeta().owner_user_id || "";
+    const [orgProjects, visibleShared] = await Promise.all([
+      orgStub(this.env, orgId).listProjects(false),
+      orgId && effectiveUserId
+        ? orgStub(this.env, orgId)
+            .listVisibleSharedThreads(effectiveUserId)
+            .catch(() => [])
+        : Promise.resolve([]),
+    ]);
+    // Capture sequence and thread rows synchronously after the async OrgDO calls so they stay consistent.
     const meta = this.readMeta();
     const projects = orgProjects.map(projectToShell);
     const threads: Array<Record<string, unknown>> = [];
+    const ownThreadIds = new Set<string>();
     for (const row of this.listActiveThreadRows()) {
       if (!row.shell_json) continue;
       try {
         const parsed = JSON.parse(row.shell_json) as Record<string, unknown>;
         threads.push(parsed);
+        ownThreadIds.add(row.thread_id);
       } catch {
         // ignore malformed row
       }
@@ -1210,9 +1244,40 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
       try {
         const parsed = JSON.parse(row.shell_json) as Record<string, unknown>;
         archivedThreads.push(parsed);
+        ownThreadIds.add(row.thread_id);
       } catch {
         // ignore malformed row
       }
+    }
+    for (const shared of visibleShared) {
+      if (shared.ownerUserId === effectiveUserId) {
+        this.sharedThreadIds.add(shared.threadId);
+        continue;
+      }
+      if (ownThreadIds.has(shared.threadId)) continue;
+      this.foreignThreadOwnerByThreadId.set(shared.threadId, shared.ownerUserId);
+      let shell: Record<string, unknown> | null = null;
+      if (shared.shellJson) {
+        try {
+          const parsed = JSON.parse(shared.shellJson) as Record<string, unknown>;
+          if (parsed && typeof parsed === "object" && typeof parsed.id === "string") {
+            shell = parsed;
+          }
+        } catch {
+          shell = null;
+        }
+      }
+      threads.push(
+        shell ??
+          synthesizeSharedThreadShell({
+            threadId: shared.threadId,
+            projectId: shared.projectId,
+            title: shared.title,
+            branch: shared.branch,
+            liveStatus: shared.liveStatus,
+            updatedAt: shared.updatedAt,
+          }),
+      );
     }
     return {
       schemaVersion: 2,
@@ -1221,6 +1286,202 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
       threads,
       archivedThreads,
     };
+  }
+
+  private async isThreadSharedByOwner(
+    orgId: string,
+    ownerUserId: string,
+    threadId: string,
+  ): Promise<boolean> {
+    if (!orgId || !ownerUserId || !threadId) return false;
+    if (!this.sharedThreadIdsLoaded) {
+      const ids = await orgStub(this.env, orgId)
+        .listSharedThreadIdsForOwner(ownerUserId)
+        .catch(() => null);
+      if (ids !== null) {
+        this.sharedThreadIds.clear();
+        for (const tid of ids) this.sharedThreadIds.add(tid);
+        this.sharedThreadIdsLoaded = true;
+      }
+    }
+    return this.sharedThreadIds.has(threadId);
+  }
+
+  private async syncSharedThreadShellAndFanOut(input: {
+    readonly orgId: string;
+    readonly ownerUserId: string;
+    readonly threadId: string;
+    readonly shell: Record<string, unknown>;
+    readonly sandboxId: string;
+    readonly projectId: string;
+  }): Promise<void> {
+    const org = orgStub(this.env, input.orgId);
+    const title = extractStringField(input.shell, "title");
+    const updated = await org.updateSharedThreadLiveState({
+      threadId: input.threadId,
+      ownerUserId: input.ownerUserId,
+      ...(title ? { title } : {}),
+      branch: extractStringField(input.shell, "branch"),
+      liveStatus: extractStringField(input.shell, "status") ?? "idle",
+      shellJson: JSON.stringify(input.shell),
+      projectId: input.projectId,
+      sandboxId: input.sandboxId,
+    });
+    if (!updated) {
+      this.sharedThreadIds.delete(input.threadId);
+      return;
+    }
+    const audience = await org.listSharedThreadAudienceUserIds(input.threadId).catch(() => []);
+    if (audience.length === 0) return;
+    await Promise.allSettled(
+      audience.map((uid) =>
+        workspaceHubStub(this.env, hubIdForUserOrg(input.orgId, uid)).notifySharedThreadUpdated(
+          input.shell,
+        ),
+      ),
+    );
+  }
+
+  private async handleSharedThreadDeleted(
+    orgId: string,
+    ownerUserId: string,
+    threadId: string,
+  ): Promise<void> {
+    if (!orgId || !ownerUserId || !threadId) return;
+    const isShared = await this.isThreadSharedByOwner(orgId, ownerUserId, threadId);
+    if (!isShared) return;
+    const org = orgStub(this.env, orgId);
+    const audience = await org.listSharedThreadAudienceUserIds(threadId).catch(() => []);
+    await org.unshareThread(threadId, ownerUserId).catch(() => {});
+    this.sharedThreadIds.delete(threadId);
+    await this.enforceForeignAccessForThread(threadId).catch(() => {});
+    if (audience.length > 0) {
+      await Promise.allSettled(
+        audience.map((uid) =>
+          workspaceHubStub(this.env, hubIdForUserOrg(orgId, uid)).notifySharedThreadRemoved(
+            threadId,
+          ),
+        ),
+      );
+    }
+  }
+
+  async notifySharedThreadUpdated(shell: Record<string, unknown>): Promise<void> {
+    const sequence = this.bumpShellSeq();
+    this.broadcastShellItem({
+      kind: "thread.updated",
+      sequence,
+      location: shell.archivedAt ? "archived" : "active",
+      thread: shell,
+    });
+  }
+
+  async notifySharedThreadRemoved(threadId: string): Promise<void> {
+    this.foreignThreadOwnerByThreadId.delete(threadId);
+    for (const [key, conn] of this.upstreams) {
+      if (conn.isForeign && conn.foreignThreadId === threadId) {
+        conn.closed = true;
+        this.upstreams.delete(key);
+        try {
+          conn.ws.close(4003, "Shared thread access removed");
+        } catch {
+          // ignore
+        }
+      }
+    }
+    for (const client of this.clients) {
+      if (
+        !client.foreignScope &&
+        client.activeThreadId === threadId &&
+        !this.getThreadRow(threadId)
+      ) {
+        client.activeThreadId = null;
+        client.activeForeignUpstreamKey = null;
+      }
+    }
+    const sequence = this.bumpShellSeq();
+    this.broadcastShellItem({
+      kind: "thread.removed",
+      sequence,
+      location: "active",
+      threadId,
+    });
+  }
+
+  async enforceForeignAccessForThread(threadId: string): Promise<void> {
+    const meta = this.readMeta();
+    const orgId = meta.owner_org_id;
+    if (orgId) {
+      const shared = await orgStub(this.env, orgId)
+        .getSharedThread(threadId)
+        .catch(() => null);
+      if (shared && shared.ownerUserId === meta.owner_user_id) {
+        this.sharedThreadIds.add(threadId);
+      } else {
+        this.sharedThreadIds.delete(threadId);
+      }
+    }
+    for (const client of Array.from(this.clients)) {
+      if (!client.foreignScope || client.foreignScope.threadId !== threadId) continue;
+      const access = await orgStub(this.env, client.orgId)
+        .getThreadAccess(threadId, client.foreignScope.principalUserId)
+        .catch(() => null);
+      if (!access || (access.role !== "view" && access.role !== "collaborate")) {
+        try {
+          client.ws.close(4003, "Access revoked");
+        } catch {
+          // ignore
+        }
+      } else if (access.role !== client.foreignScope.role) {
+        client.foreignScope.role = access.role;
+      }
+    }
+  }
+
+  async exportThreadShellForSharing(threadId: string): Promise<{
+    readonly threadId: string;
+    readonly sandboxId: string;
+    readonly projectId: string;
+    readonly title: string;
+    readonly branch: string | null;
+    readonly liveStatus: string;
+    readonly shellJson: string | null;
+  } | null> {
+    const row = this.getThreadRow(threadId);
+    if (!row || row.deleted_at !== null) return null;
+    let shell: Record<string, unknown> | null = null;
+    if (row.shell_json) {
+      try {
+        shell = JSON.parse(row.shell_json) as Record<string, unknown>;
+      } catch {
+        shell = null;
+      }
+    }
+    return {
+      threadId: row.thread_id,
+      sandboxId: row.sandbox_id,
+      projectId: row.project_id,
+      title: extractStringField(shell, "title") ?? "Shared thread",
+      branch: extractStringField(shell, "branch"),
+      liveStatus: extractStringField(shell, "status") ?? "idle",
+      shellJson: row.shell_json,
+    };
+  }
+
+  async updateClientProfile(
+    userId: string,
+    patch: { readonly displayName?: string; readonly avatarUrl?: string | null },
+  ): Promise<void> {
+    for (const client of this.clients) {
+      if (client.foreignScope) continue;
+      if (client.userId !== userId) continue;
+      if (patch.displayName !== undefined && patch.displayName.trim()) {
+        client.displayName = patch.displayName.trim().slice(0, 128);
+      }
+      if (patch.avatarUrl !== undefined) {
+        client.avatarUrl = patch.avatarUrl;
+      }
+    }
   }
 
   async ownsThread(threadId: string): Promise<boolean> {
@@ -1243,6 +1504,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
   async closeClientSessions(sessionId?: string): Promise<number> {
     let closed = 0;
     for (const c of Array.from(this.clients)) {
+      if (c.foreignScope) continue;
       if (sessionId && c.sessionId !== sessionId) continue;
       try {
         c.ws.close(4001, "Session revoked");
@@ -1279,6 +1541,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
     readonly branch: string | null;
     readonly modelSelectionJson: string | null;
     readonly searchText: string | null;
+    readonly transcriptSummary: string | null;
   } | null> {
     const row = this.getThreadRow(sourceThreadId);
     if (!row || row.deleted_at !== null) return null;
@@ -1290,12 +1553,47 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
         shell = null;
       }
     }
+    const title = extractStringField(shell, "title") ?? "Shared thread";
+    let projectionMessages: ReadonlyArray<unknown> | null = null;
+    try {
+      let conn = this.getOpenUpstream(row.sandbox_id);
+      if (!conn) {
+        const meta = this.readMeta();
+        if (meta.owner_org_id && meta.owner_user_id && meta.broker_origin) {
+          conn = await this.getOrOpenUpstream(row.sandbox_id, {
+            orgId: meta.owner_org_id,
+            userId: meta.owner_user_id,
+            brokerOrigin: meta.broker_origin,
+            threadId: sourceThreadId,
+          });
+          await conn.ready;
+        }
+      }
+      if (conn && !conn.closed && conn.ws.readyState === 1) {
+        const projection = (await this.callUpstreamRpcOnce(
+          conn,
+          ORCHESTRATION_V2_WS_METHODS.getThreadProjection,
+          { threadId: sourceThreadId },
+        )) as { messages?: ReadonlyArray<unknown> } | null;
+        if (projection && Array.isArray(projection.messages)) {
+          projectionMessages = projection.messages;
+        }
+      }
+    } catch {
+      projectionMessages = null;
+    }
+    const transcriptSummary = buildSanitizedForkTranscript({
+      title,
+      messages: projectionMessages,
+      fallbackSearchText: row.search_text,
+    });
     return {
       projectId: row.project_id,
-      title: extractStringField(shell, "title") ?? "Shared thread",
+      title,
       branch: extractStringField(shell, "branch"),
       modelSelectionJson: shell?.modelSelection ? JSON.stringify(shell.modelSelection) : null,
       searchText: row.search_text,
+      transcriptSummary,
     };
   }
 
@@ -1392,6 +1690,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
       return;
     }
     for (const client of this.clients) {
+      if (client.foreignScope) continue;
       for (const reqId of client.shellSubReqIds) {
         sendRpcChunk(client, reqId, [item]);
       }
@@ -1400,7 +1699,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
 
   private broadcastConfigSnapshot(config: Record<string, unknown>): void {
     for (const client of this.clients) {
-      if (client.configSubReqIds.size === 0) continue;
+      if (client.foreignScope || client.configSubReqIds.size === 0) continue;
       const event = {
         version: 1,
         type: "snapshot",
@@ -1449,6 +1748,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
 
   async lookupHubAttachment(attachmentId: string): Promise<{
     readonly attachmentId: string;
+    readonly threadId: string | null;
     readonly r2Key: string;
     readonly fileName: string;
     readonly mimeType: string;
@@ -1478,6 +1778,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
     if (!row || row.uploaded_at === null) return null;
     return {
       attachmentId: row.attachment_id,
+      threadId: row.thread_id,
       r2Key: row.r2_key,
       fileName: row.file_name,
       mimeType: row.mime_type,
@@ -1911,6 +2212,14 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
         location: wasArchived ? "archived" : "active",
         threadId,
       });
+      const meta = this.readMeta();
+      if (meta.owner_org_id && meta.owner_user_id) {
+        this.ctx.waitUntil(
+          this.handleSharedThreadDeleted(meta.owner_org_id, meta.owner_user_id, threadId).catch(
+            () => {},
+          ),
+        );
+      }
     } else if (nextArchivedAt !== null && !wasArchived) {
       this.broadcastShellItem({
         kind: "thread.removed",
@@ -1944,6 +2253,28 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
         location: nextArchivedAt !== null ? "archived" : "active",
         thread: shell,
       });
+    }
+    if (deletedAt === null) {
+      const meta = this.readMeta();
+      if (meta.owner_org_id && meta.owner_user_id) {
+        const ownerOrgId = meta.owner_org_id;
+        const ownerUserId = meta.owner_user_id;
+        this.ctx.waitUntil(
+          this.isThreadSharedByOwner(ownerOrgId, ownerUserId, threadId)
+            .then((shared) => {
+              if (!shared) return;
+              return this.syncSharedThreadShellAndFanOut({
+                orgId: ownerOrgId,
+                ownerUserId,
+                threadId,
+                shell,
+                sandboxId: row.sandbox_id,
+                projectId: row.project_id,
+              });
+            })
+            .catch(() => {}),
+        );
+      }
     }
     return true;
   }
@@ -2216,8 +2547,10 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
   }): Promise<void> {
     await this.invalidateConfigCache();
     const envId = this.readMeta().environment_id;
-    // Sync credentials into all currently open per-thread sandboxes.
-    const activeSandboxIds = new Set<string>(this.upstreams.keys());
+    // Sync credentials into all currently open per-thread sandboxes (skip foreign hub relays).
+    const activeSandboxIds = new Set<string>(
+      [...this.upstreams.entries()].filter(([, c]) => !c.isForeign).map(([sid]) => sid),
+    );
     const recent = this.ctx.storage.sql
       .exec<ThreadRegistryRow>(
         "SELECT * FROM thread_registry WHERE deleted_at IS NULL ORDER BY updated_at DESC LIMIT 8",
@@ -2855,6 +3188,9 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
           threadId: input.threadId,
         });
         this.purgeSandboxIfUnused(sandboxId);
+        this.ctx.waitUntil(
+          this.handleSharedThreadDeleted(input.orgId, input.userId, input.threadId).catch(() => {}),
+        );
       } else if (archivedAt !== null && !wasArchived) {
         const seqRemove = this.bumpShellSeq();
         this.broadcastShellItem({
@@ -2893,6 +3229,24 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
           location: archivedAt !== null ? "archived" : "active",
           thread: effectiveShell,
         });
+      }
+
+      if (deletedAt === null && !isMiniOrbThreadId(input.threadId)) {
+        this.ctx.waitUntil(
+          this.isThreadSharedByOwner(input.orgId, input.userId, input.threadId)
+            .then((shared) => {
+              if (!shared) return;
+              return this.syncSharedThreadShellAndFanOut({
+                orgId: input.orgId,
+                ownerUserId: input.userId,
+                threadId: input.threadId,
+                shell: effectiveShell,
+                sandboxId,
+                projectId,
+              });
+            })
+            .catch(() => {}),
+        );
       }
     }
 
@@ -3790,6 +4144,18 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
           createdBy: "user",
           creationSource: "web",
         });
+        if (exported.transcriptSummary) {
+          await this.callUpstreamRpcOnce(upstream, ORCHESTRATION_V2_WS_METHODS.dispatchCommand, {
+            type: "next-turn-message.enqueue",
+            commandId: crypto.randomUUID(),
+            threadId: newThreadId,
+            messageId: crypto.randomUUID(),
+            text: exported.transcriptSummary,
+            coalesceKey: `fork-context:${input.sourceThreadId}`,
+            createdBy: "user",
+            creationSource: "server",
+          }).catch(() => {});
+        }
         await this.syncForkedShellFromSandbox(
           newSandboxId,
           newThreadId,
@@ -4402,7 +4768,12 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
         // otherwise use a short-lived probe sandbox.
         let existingSandboxId: string | null = null;
         for (const [sid, conn] of this.upstreams) {
-          if (!isDurablePiSandboxId(sid) && !conn.closed && conn.ws.readyState === 1) {
+          if (
+            !conn.isForeign &&
+            !isDurablePiSandboxId(sid) &&
+            !conn.closed &&
+            conn.ws.readyState === 1
+          ) {
             existingSandboxId = sid;
             break;
           }
@@ -4599,10 +4970,17 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
         orgName: "",
         brokerOrigin: "",
         overrideEnvironmentId: null,
+        displayName: "",
+        githubLogin: "",
+        avatarUrl: null,
+        roles: [],
+        permissions: [],
+        foreignScope: null,
         frameParts: false,
         pendingPart: "",
         activeThreadId: null,
         activeProjectId: null,
+        activeForeignUpstreamKey: null,
         shellSubReqIds: new Set<string | number>(),
         configSubReqIds: new Set<string | number>(),
         scheduledTaskSubReqIds: new Set<string | number>(),
@@ -5078,8 +5456,182 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
     return conn;
   }
 
+  private async getOrOpenForeignUpstream(input: {
+    readonly orgId: string;
+    readonly ownerUserId: string;
+    readonly principalUserId: string;
+    readonly displayName: string;
+    readonly avatarUrl: string | null;
+    readonly threadId: string;
+    readonly brokerOrigin: string;
+  }): Promise<{ readonly key: string; readonly conn: UpstreamConnection }> {
+    const key = `foreign:${input.ownerUserId}:${input.threadId}`;
+    const existing = this.upstreams.get(key);
+    if (existing && !existing.closed && existing.ws.readyState === 1) {
+      return { key, conn: existing };
+    }
+    if (existing) {
+      this.upstreams.delete(key);
+    }
+    const pendingOpen = this.upstreamOpenPromises.get(key);
+    if (pendingOpen) {
+      return { key, conn: await pendingOpen };
+    }
+    const openWork = this.openForeignUpstreamSocket(key, input).finally(() => {
+      if (this.upstreamOpenPromises.get(key) === openWork) {
+        this.upstreamOpenPromises.delete(key);
+      }
+    });
+    this.upstreamOpenPromises.set(key, openWork);
+    return { key, conn: await openWork };
+  }
+
+  private async openForeignUpstreamSocket(
+    upstreamKey: string,
+    input: {
+      readonly orgId: string;
+      readonly ownerUserId: string;
+      readonly principalUserId: string;
+      readonly displayName: string;
+      readonly avatarUrl: string | null;
+      readonly threadId: string;
+      readonly brokerOrigin: string;
+    },
+  ): Promise<UpstreamConnection> {
+    const authToken = await signForeignAttachToken(this.env.SESSION_SECRET, {
+      orgId: input.orgId,
+      ownerUserId: input.ownerUserId,
+      principalUserId: input.principalUserId,
+      threadId: input.threadId,
+    });
+    const ownerHub = workspaceHubStub(this.env, hubIdForUserOrg(input.orgId, input.ownerUserId));
+    const wsRes = await ownerHub.fetch(
+      new Request("https://dockyard.internal/_internal/foreign-ws?frameParts=1", {
+        headers: {
+          Upgrade: "websocket",
+          "x-dockyard-org-id": input.orgId,
+          "x-dockyard-owner-user-id": input.ownerUserId,
+          "x-dockyard-foreign-principal-user-id": input.principalUserId,
+          "x-dockyard-foreign-display-name": input.displayName,
+          "x-dockyard-foreign-avatar-url": input.avatarUrl ?? "",
+          "x-dockyard-foreign-thread-id": input.threadId,
+          "x-dockyard-broker-origin": input.brokerOrigin,
+          "x-dockyard-internal-auth": authToken,
+        },
+      }),
+    );
+    const upstreamWs = wsRes.webSocket;
+    if (!upstreamWs) {
+      const errText = await wsRes.text().catch(() => "");
+      throw new Error(
+        `Failed to attach to shared thread ${input.threadId} (${wsRes.status}): ${errText.slice(0, 400)}`,
+      );
+    }
+    upstreamWs.accept();
+    const conn: UpstreamConnection = {
+      sandboxId: upstreamKey,
+      ws: upstreamWs,
+      isForeign: true,
+      foreignThreadId: input.threadId,
+      ready: Promise.resolve(),
+      closed: false,
+      pendingPart: "",
+      previewSubUpstreamId: null,
+      upstreamToClient: new Map(),
+    };
+    this.upstreams.set(upstreamKey, conn);
+
+    upstreamWs.addEventListener("message", (evt) => {
+      if (typeof evt.data !== "string") return;
+      let raw = evt.data;
+      if (raw.startsWith(PART_PREFIX)) {
+        const chunk = raw.slice(PART_PREFIX.length);
+        if (conn.pendingPart.length + chunk.length > MAX_PENDING_PART_BYTES) {
+          conn.pendingPart = "";
+          conn.closed = true;
+          try {
+            upstreamWs.close(1009, "Frame too large");
+          } catch {}
+          return;
+        }
+        conn.pendingPart += chunk;
+        upstreamWs.send('{"_tag":"Pong"}');
+        return;
+      }
+      if (conn.pendingPart.length > 0) {
+        if (conn.pendingPart.length + raw.length > MAX_PENDING_PART_BYTES) {
+          conn.pendingPart = "";
+          conn.closed = true;
+          try {
+            upstreamWs.close(1009, "Frame too large");
+          } catch {}
+          return;
+        }
+        raw = conn.pendingPart + raw;
+        conn.pendingPart = "";
+      }
+      let msg: Record<string, unknown>;
+      try {
+        msg = JSON.parse(raw) as Record<string, unknown>;
+      } catch {
+        return;
+      }
+      const tag = msg._tag;
+      if (tag === "Pong" || tag === "Ping") {
+        if (tag === "Ping") upstreamWs.send('{"_tag":"Pong"}');
+        return;
+      }
+      const rawReqId = msg.requestId;
+      const upstreamId = typeof rawReqId === "number" ? rawReqId : Number(rawReqId);
+      const entry = conn.upstreamToClient.get(upstreamId);
+      if (!entry) return;
+      if (entry.onSuccess) {
+        if (tag === "Exit") {
+          conn.upstreamToClient.delete(upstreamId);
+          entry.onSuccess(msg.exit);
+        }
+        return;
+      }
+      if (tag === "Exit") {
+        conn.upstreamToClient.delete(upstreamId);
+        entry.client.clientToUpstream.delete(entry.clientReqId);
+      }
+      sendJsonFrame(entry.client, { ...msg, requestId: entry.clientReqId });
+    });
+
+    const onDisconnect = () => {
+      if (conn.closed) return;
+      conn.closed = true;
+      if (this.upstreams.get(upstreamKey) === conn) {
+        this.upstreams.delete(upstreamKey);
+      }
+      for (const [upstreamId, entry] of conn.upstreamToClient) {
+        if (entry.onSuccess) {
+          entry.onSuccess({
+            _tag: "Failure",
+            cause: [{ _tag: "Die", defect: "Shared thread connection closed" }],
+          });
+        } else {
+          entry.client.clientToUpstream.delete(entry.clientReqId);
+          sendRpcFailure(entry.client, entry.clientReqId, "Shared thread connection closed");
+        }
+        conn.upstreamToClient.delete(upstreamId);
+      }
+    };
+    upstreamWs.addEventListener("close", onDisconnect);
+    upstreamWs.addEventListener("error", onDisconnect);
+
+    return conn;
+  }
+
   private ensureUpstreamPreviewSubscription(conn: UpstreamConnection): void {
-    if (conn.closed || conn.ws.readyState !== 1 || conn.previewSubUpstreamId !== null) return;
+    if (
+      conn.isForeign ||
+      conn.closed ||
+      conn.ws.readyState !== 1 ||
+      conn.previewSubUpstreamId !== null
+    )
+      return;
     const upstreamId = this.nextUpstreamReqId++;
     conn.previewSubUpstreamId = upstreamId;
     try {
@@ -5100,7 +5652,11 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
   private pruneUnusedUpstreams(): void {
     const activeSandboxes = new Set<string>();
     for (const c of this.clients) {
-      if (c.ws.readyState !== 1 || !c.activeThreadId) continue;
+      if (c.ws.readyState !== 1) continue;
+      if (c.activeForeignUpstreamKey) {
+        activeSandboxes.add(c.activeForeignUpstreamKey);
+      }
+      if (!c.activeThreadId) continue;
       const row = this.getThreadRow(c.activeThreadId);
       if (row) activeSandboxes.add(row.sandbox_id);
     }
@@ -5301,7 +5857,17 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
     if (client.activeThreadId) {
       const existing = this.getThreadRow(client.activeThreadId);
       if (!existing || existing.deleted_at !== null) {
+        if (this.foreignThreadOwnerByThreadId.has(client.activeThreadId)) {
+          return {
+            threadId: client.activeThreadId,
+            projectId: null,
+            isThreadCreate: false,
+            forkSourceThreadId: null,
+            existingRow: null,
+          };
+        }
         client.activeThreadId = null;
+        client.activeForeignUpstreamKey = null;
       } else {
         return {
           threadId: client.activeThreadId,
@@ -5376,10 +5942,95 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
     return null;
   }
 
+  private async handleForeignScopedRpcRequest(
+    client: ClientConnection,
+    scope: ForeignClientScope,
+    frame: RpcRequestFrame,
+  ): Promise<void> {
+    const { id, tag, payload } = frame;
+    const auth = authorizeForeignRpcRequest(scope, tag, payload);
+    if (!auth.ok) {
+      sendRpcFailure(client, id, auth.reason);
+      return;
+    }
+
+    const row = this.getThreadRow(scope.threadId);
+    if (!row || row.deleted_at !== null) {
+      sendRpcFailure(client, id, `Shared thread '${scope.threadId}' is no longer available.`);
+      return;
+    }
+
+    const sandboxId = row.sandbox_id;
+    const inflight = this.readyPromises.get(sandboxId);
+    if (inflight) {
+      await inflight;
+    }
+
+    let effectivePayload = payload;
+    if (tag === ORCHESTRATION_V2_WS_METHODS.dispatchCommand) {
+      effectivePayload = prepareMultiplayerDispatchCommand({
+        payload,
+        foreignScope: scope,
+        ownerAuthor: null,
+        isSharedThread: true,
+      });
+      if (this.forkSnapshotValid.delete(sandboxId)) {
+        this.ctx.waitUntil(
+          threadComputeStub(this.env, sandboxId)
+            .invalidateForkSnapshot()
+            .catch(() => {}),
+        );
+      }
+    }
+
+    const upstreamCtx = {
+      orgId: client.orgId,
+      userId: client.userId,
+      brokerOrigin: client.brokerOrigin,
+      threadId: scope.threadId,
+    };
+    let upstream = this.getOpenUpstream(sandboxId);
+    if (!upstream) {
+      upstream = await this.getOrOpenUpstream(sandboxId, upstreamCtx);
+      await upstream.ready;
+    }
+
+    const sendToUpstream = (conn: UpstreamConnection) => {
+      const upstreamId = this.nextUpstreamReqId++;
+      conn.upstreamToClient.set(upstreamId, {
+        client,
+        clientReqId: id,
+        tag,
+        threadId: scope.threadId,
+      });
+      client.clientToUpstream.set(id, { sandboxId, upstreamId, conn });
+      this.touchSandboxHeartbeat(sandboxId);
+      sendUpstreamJsonFrame(conn.ws, {
+        ...frame,
+        payload: effectivePayload,
+        id: upstreamId,
+      });
+    };
+
+    try {
+      sendToUpstream(upstream);
+    } catch {
+      this.upstreams.delete(sandboxId);
+      upstream = await this.getOrOpenUpstream(sandboxId, upstreamCtx);
+      await upstream.ready;
+      sendToUpstream(upstream);
+    }
+  }
+
   private async handleClientRpcRequest(
     client: ClientConnection,
     frame: RpcRequestFrame,
   ): Promise<void> {
+    if (client.foreignScope) {
+      await this.handleForeignScopedRpcRequest(client, client.foreignScope, frame);
+      return;
+    }
+
     const { id, tag, payload } = frame;
 
     if (
@@ -5390,6 +6041,9 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
       const subThreadId = extractStringField(payload as Record<string, unknown>, "threadId");
       if (subThreadId && client.activeThreadId !== subThreadId) {
         client.activeThreadId = subThreadId;
+        if (this.getThreadRow(subThreadId)) {
+          client.activeForeignUpstreamKey = null;
+        }
         this.pruneUnusedUpstreams();
       }
     }
@@ -5401,7 +6055,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
     }
 
     if (tag === ORCHESTRATION_V2_WS_METHODS.subscribeShell) {
-      const snapshot = await this.buildShellSnapshot(client.orgId);
+      const snapshot = await this.buildShellSnapshot(client.orgId, client.userId);
       client.shellSubReqIds.add(id);
       sendRpcChunk(client, id, [{ kind: "snapshot", snapshot }, { kind: "synchronized" }]);
       return;
@@ -5477,7 +6131,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
         refreshObj?.limitsOnly === true,
       );
       const hasOpenUpstream = [...this.upstreams.values()].some(
-        (u) => !u.closed && u.ws.readyState === 1,
+        (u) => !u.isForeign && !u.closed && u.ws.readyState === 1,
       );
       const meta = this.readMeta();
       // Never spin up a cold config-probe VM on draft page load or picker open for background probes.
@@ -5591,7 +6245,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
       }
       // Best-effort propagate full original envelope to already-open sandboxes without waking sleeping ones.
       for (const [, conn] of this.upstreams) {
-        if (!conn.closed && conn.ws.readyState === 1) {
+        if (!conn.isForeign && !conn.closed && conn.ws.readyState === 1) {
           this.ctx.waitUntil(
             this.callUpstreamRpcOnce(conn, WS_METHODS.serverUpdateSettings, payload).catch(
               () => {},
@@ -5742,7 +6396,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
             })
           : null;
       const openEntries = [...this.upstreams.entries()].filter(
-        ([, c]) => !c.closed && c.ws.readyState === 1,
+        ([, c]) => !c.isForeign && !c.closed && c.ws.readyState === 1,
       );
       const liveOverrides = new Map<
         string,
@@ -5942,7 +6596,37 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
           : null;
       if (resource?._tag === "attachment") {
         const attachmentId = extractStringField(resource, "attachmentId");
-        const record = attachmentId ? await this.lookupHubAttachment(attachmentId) : null;
+        let record = attachmentId ? await this.lookupHubAttachment(attachmentId) : null;
+        if (!record && attachmentId) {
+          const candidateThreadId =
+            extractStringField(resource, "threadId") ??
+            extractStringField(obj, "threadId") ??
+            client.activeThreadId;
+          if (candidateThreadId && !this.getThreadRow(candidateThreadId)) {
+            const access = await orgStub(this.env, client.orgId)
+              .getThreadAccess(candidateThreadId, client.userId)
+              .catch(() => null);
+            if (
+              access &&
+              (access.role === "view" || access.role === "collaborate") &&
+              access.ownerUserId !== client.userId
+            ) {
+              const ownerRec = await workspaceHubStub(
+                this.env,
+                hubIdForUserOrg(client.orgId, access.ownerUserId),
+              )
+                .lookupHubAttachment(attachmentId)
+                .catch(() => null);
+              if (
+                ownerRec &&
+                (ownerRec.threadId === candidateThreadId ||
+                  attachmentId.startsWith(`${candidateThreadId}-`))
+              ) {
+                record = ownerRec;
+              }
+            }
+          }
+        }
         if (record) {
           const fileName = extractStringField(resource, "fileName") ?? record.fileName;
           const mimeType = extractStringField(resource, "mimeType") ?? record.mimeType;
@@ -6424,7 +7108,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
       }
       if (!targetConn) {
         for (const up of this.upstreams.values()) {
-          if (!up.closed && up.ws.readyState === 1) {
+          if (!up.isForeign && !up.closed && up.ws.readyState === 1) {
             targetConn = up;
             break;
           }
@@ -6792,6 +7476,12 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
         extractStringField(probeObj, "cwd") ?? extractStringField(probeObj, "workspaceRoot");
       const probeCwdThreadId = extractThreadIdFromWorkspacePath(probeCwd);
       const activeRow = client.activeThreadId ? this.getThreadRow(client.activeThreadId) : null;
+      const isActiveForeignThread = Boolean(
+        !activeRow &&
+        client.activeThreadId &&
+        (client.activeForeignUpstreamKey ||
+          this.foreignThreadOwnerByThreadId.has(client.activeThreadId)),
+      );
       const activeProject = activeRow?.project_id
         ? await orgStub(this.env, client.orgId).getProject(activeRow.project_id)
         : null;
@@ -6816,7 +7506,10 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
         (tag === WS_METHODS.vcsRefreshBranch || tag === WS_METHODS.vcsRefreshStatus) &&
         !probeCwdThreadId &&
         (!matchesActiveThreadWorkspace || !activeUpstreamOpen);
-      if ((!probeCwdThreadId && !matchesActiveThreadWorkspace) || skipWakeForVcsRefresh) {
+      if (
+        !isActiveForeignThread &&
+        ((!probeCwdThreadId && !matchesActiveThreadWorkspace) || skipWakeForVcsRefresh)
+      ) {
         if (tag === WS_METHODS.subscribeVcsBranch) {
           const project = probeCwd
             ? await orgStub(this.env, client.orgId).getProjectByWorkspaceRoot(probeCwd)
@@ -6890,8 +7583,57 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
       (!existingRow || existingRow.deleted_at !== null) &&
       !isHubUtilityTarget
     ) {
+      const access = await orgStub(this.env, client.orgId)
+        .getThreadAccess(target.threadId, client.userId)
+        .catch(() => null);
+      if (
+        access &&
+        (access.role === "view" || access.role === "collaborate") &&
+        access.ownerUserId !== client.userId
+      ) {
+        this.foreignThreadOwnerByThreadId.set(target.threadId, access.ownerUserId);
+        const foreignCtx = {
+          orgId: client.orgId,
+          ownerUserId: access.ownerUserId,
+          principalUserId: client.userId,
+          displayName: client.displayName,
+          avatarUrl: client.avatarUrl,
+          threadId: target.threadId,
+          brokerOrigin: client.brokerOrigin,
+        };
+        let foreign = await this.getOrOpenForeignUpstream(foreignCtx);
+        await foreign.conn.ready;
+        if (tag === ORCHESTRATION_V2_WS_METHODS.subscribeThread) {
+          client.activeThreadId = target.threadId;
+          client.activeForeignUpstreamKey = foreign.key;
+        }
+        const sendToForeign = (conn: UpstreamConnection, key: string) => {
+          const upstreamId = this.nextUpstreamReqId++;
+          conn.upstreamToClient.set(upstreamId, {
+            client,
+            clientReqId: id,
+            tag,
+            threadId: target.threadId,
+          });
+          client.clientToUpstream.set(id, { sandboxId: key, upstreamId, conn });
+          sendUpstreamJsonFrame(conn.ws, {
+            ...frame,
+            id: upstreamId,
+          });
+        };
+        try {
+          sendToForeign(foreign.conn, foreign.key);
+        } catch {
+          this.upstreams.delete(foreign.key);
+          foreign = await this.getOrOpenForeignUpstream(foreignCtx);
+          await foreign.conn.ready;
+          sendToForeign(foreign.conn, foreign.key);
+        }
+        return;
+      }
       if (client.activeThreadId === target.threadId) {
         client.activeThreadId = null;
+        client.activeForeignUpstreamKey = null;
       }
       sendRpcFailure(client, id, `Thread '${target.threadId}' was not found.`);
       return;
@@ -7063,6 +7805,35 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
         location: "active",
         threadId: target.threadId,
       });
+      this.ctx.waitUntil(
+        this.handleSharedThreadDeleted(client.orgId, client.userId, target.threadId).catch(
+          () => {},
+        ),
+      );
+    }
+
+    let effectivePayload = payload;
+    if (tag === ORCHESTRATION_V2_WS_METHODS.dispatchCommand) {
+      const cmdType =
+        payload && typeof payload === "object"
+          ? extractStringField(payload as Record<string, unknown>, "type")
+          : null;
+      if (cmdType === "message.dispatch" || cmdType === "queued-run.edit") {
+        const isSharedThread =
+          cmdType === "message.dispatch"
+            ? await this.isThreadSharedByOwner(client.orgId, client.userId, target.threadId)
+            : false;
+        effectivePayload = prepareMultiplayerDispatchCommand({
+          payload,
+          foreignScope: null,
+          ownerAuthor: {
+            userId: client.userId,
+            displayName: client.displayName,
+            avatarUrl: client.avatarUrl,
+          },
+          isSharedThread,
+        });
+      }
     }
 
     const upstreamCtx = {
@@ -7082,7 +7853,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
       tag === ORCHESTRATION_V2_WS_METHODS.launchThread ||
       tag === ORCHESTRATION_V2_WS_METHODS.dispatchCommand
     ) {
-      await this.materializePayloadAttachments(sandboxId, target.threadId, payload);
+      await this.materializePayloadAttachments(sandboxId, target.threadId, effectivePayload);
     }
 
     const sendToUpstream = (conn: UpstreamConnection) => {
@@ -7097,6 +7868,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
       this.touchSandboxHeartbeat(sandboxId);
       sendUpstreamJsonFrame(conn.ws, {
         ...frame,
+        payload: effectivePayload,
         id: upstreamId,
       });
     };
@@ -7113,8 +7885,330 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
 
   // ── HTTP & WebSocket Entrypoint ───────────────────────────────────────────
 
+  private attachWebSocketClient(client: ClientConnection, serverWs: WebSocket): void {
+    this.clients.add(client);
+    this.recordActivity({
+      level: "info",
+      event: client.foreignScope ? "dockyard.hub.foreign_ws.open" : "dockyard.hub.ws.open",
+      ok: true,
+      orgId: client.orgId,
+      userId: client.foreignScope ? client.foreignScope.principalUserId : client.userId,
+      sessionId: client.sessionId,
+      threadId: client.foreignScope?.threadId ?? null,
+      detail: {
+        activeClients: this.clients.size,
+        frameParts: client.frameParts,
+        paired: Boolean(client.overrideEnvironmentId),
+        ...(client.foreignScope ? { foreignRole: client.foreignScope.role } : {}),
+      },
+    });
+    if (!client.foreignScope && client.overrideEnvironmentId && client.sessionId) {
+      this.ctx.waitUntil(
+        orgStub(this.env, client.orgId)
+          .touchPairedSession(client.sessionId)
+          .then(() => this.notifyAuthAccessChanged())
+          .catch(() => {}),
+      );
+    }
+
+    serverWs.addEventListener("message", (evt) => {
+      if (typeof evt.data !== "string") return;
+      let raw = evt.data;
+      if (raw.startsWith(PART_PREFIX)) {
+        if (!client.frameParts) {
+          try {
+            serverWs.close(1002, "Unexpected framed part");
+          } catch {}
+          return;
+        }
+        const chunk = raw.slice(PART_PREFIX.length);
+        if (client.pendingPart.length + chunk.length > MAX_PENDING_PART_BYTES) {
+          client.pendingPart = "";
+          try {
+            serverWs.close(1009, "Frame too large");
+          } catch {}
+          return;
+        }
+        client.pendingPart += chunk;
+        serverWs.send('{"_tag":"Pong"}');
+        return;
+      }
+      if (client.pendingPart.length > 0) {
+        if (client.pendingPart.length + raw.length > MAX_PENDING_PART_BYTES) {
+          client.pendingPart = "";
+          try {
+            serverWs.close(1009, "Frame too large");
+          } catch {}
+          return;
+        }
+        raw = client.pendingPart + raw;
+        client.pendingPart = "";
+      }
+      let msg: Record<string, unknown>;
+      try {
+        msg = JSON.parse(raw) as Record<string, unknown>;
+      } catch {
+        return;
+      }
+      const mTag = msg._tag;
+      if (mTag === "Ping") {
+        serverWs.send('{"_tag":"Pong"}');
+        return;
+      }
+      if (mTag === "Eof") {
+        return;
+      }
+      if (mTag === "Ack") {
+        const reqId = msg.requestId as string | number;
+        const mapped = client.clientToUpstream.get(reqId);
+        if (mapped && !mapped.conn.closed && mapped.conn.ws.readyState === 1) {
+          mapped.conn.ws.send(JSON.stringify({ _tag: "Ack", requestId: mapped.upstreamId }));
+        }
+        return;
+      }
+      if (mTag === "Interrupt") {
+        const reqId = msg.requestId as string | number;
+        client.shellSubReqIds.delete(reqId);
+        client.configSubReqIds.delete(reqId);
+        client.scheduledTaskSubReqIds.delete(reqId);
+        client.authAccessSubReqIds.delete(reqId);
+        const removedPreview = client.previewSubReqIds.delete(reqId);
+        if (removedPreview) {
+          this.releaseUnusedUpstreamPreviewSubscriptions();
+        }
+        const mapped = client.clientToUpstream.get(reqId);
+        if (mapped) {
+          client.clientToUpstream.delete(reqId);
+          mapped.conn.upstreamToClient.delete(mapped.upstreamId);
+          if (!mapped.conn.closed && mapped.conn.ws.readyState === 1) {
+            mapped.conn.ws.send(
+              JSON.stringify({ _tag: "Interrupt", requestId: mapped.upstreamId }),
+            );
+          }
+          this.pruneUnusedUpstreams();
+        }
+        return;
+      }
+      if (mTag === "Request") {
+        const reqFrame = msg as unknown as RpcRequestFrame;
+        const rpcStartedAt = performance.now();
+        this.handleClientRpcRequest(client, reqFrame)
+          .then(() => {
+            const durationMs = performance.now() - rpcStartedAt;
+            const handledErr = client.failedReqErrors?.get(reqFrame.id);
+            client.failedReqErrors?.delete(reqFrame.id);
+            if (handledErr !== undefined) {
+              const summary = summarizeRpcForLog(reqFrame.tag, reqFrame.payload);
+              const resolvedThreadId = summary.threadId ?? client.activeThreadId;
+              const resolvedProjectId = summary.projectId ?? client.activeProjectId;
+              this.recordActivity({
+                level: "error",
+                event: "dockyard.hub.rpc.error",
+                ok: false,
+                orgId: client.orgId,
+                userId: client.foreignScope ? client.foreignScope.principalUserId : client.userId,
+                sessionId: client.sessionId,
+                threadId: resolvedThreadId,
+                projectId: resolvedProjectId,
+                rpcMethod: reqFrame.tag,
+                commandType: summary.commandType,
+                durationMs,
+                error: handledErr,
+                detail: summary.detail,
+              });
+            } else {
+              const commandType =
+                reqFrame.tag === "orchestration.dispatchCommand" &&
+                reqFrame.payload &&
+                typeof reqFrame.payload === "object"
+                  ? extractStringField(reqFrame.payload as Record<string, unknown>, "type")
+                  : null;
+              if (shouldLogRpcSuccess(reqFrame.tag, commandType) || durationMs >= 1500) {
+                const summary = summarizeRpcForLog(reqFrame.tag, reqFrame.payload);
+                const resolvedThreadId = summary.threadId ?? client.activeThreadId;
+                const resolvedProjectId = summary.projectId ?? client.activeProjectId;
+                this.recordActivity({
+                  level: "info",
+                  event: "dockyard.hub.rpc",
+                  ok: true,
+                  orgId: client.orgId,
+                  userId: client.foreignScope ? client.foreignScope.principalUserId : client.userId,
+                  sessionId: client.sessionId,
+                  threadId: resolvedThreadId,
+                  projectId: resolvedProjectId,
+                  rpcMethod: reqFrame.tag,
+                  commandType: summary.commandType,
+                  durationMs,
+                  detail: summary.detail,
+                });
+              }
+            }
+          })
+          .catch((err) => {
+            client.failedReqErrors?.delete(reqFrame.id);
+            const message = err instanceof Error ? err.message : String(err);
+            const durationMs = performance.now() - rpcStartedAt;
+            const summary = summarizeRpcForLog(reqFrame.tag, reqFrame.payload);
+            const resolvedThreadId = summary.threadId ?? client.activeThreadId;
+            const resolvedProjectId = summary.projectId ?? client.activeProjectId;
+            this.recordActivity({
+              level: "error",
+              event: "dockyard.hub.rpc.error",
+              ok: false,
+              orgId: client.orgId,
+              userId: client.foreignScope ? client.foreignScope.principalUserId : client.userId,
+              sessionId: client.sessionId,
+              threadId: resolvedThreadId,
+              projectId: resolvedProjectId,
+              rpcMethod: reqFrame.tag,
+              commandType: summary.commandType,
+              durationMs,
+              error: message,
+              detail: summary.detail,
+            });
+            sendRpcFailure(client, reqFrame.id, message);
+          });
+      }
+    });
+
+    const cleanupClient = () => {
+      const wasPresent = this.clients.delete(client);
+      if (wasPresent) {
+        this.recordActivity({
+          level: "info",
+          event: client.foreignScope ? "dockyard.hub.foreign_ws.close" : "dockyard.hub.ws.close",
+          ok: true,
+          orgId: client.orgId,
+          userId: client.foreignScope ? client.foreignScope.principalUserId : client.userId,
+          sessionId: client.sessionId,
+          threadId: client.activeThreadId,
+          projectId: client.activeProjectId,
+          detail: { activeClients: this.clients.size },
+        });
+      }
+      const hadPreview = client.previewSubReqIds.size > 0;
+      client.previewSubReqIds.clear();
+      client.authAccessSubReqIds.clear();
+      if (hadPreview) {
+        this.releaseUnusedUpstreamPreviewSubscriptions();
+      }
+      if (!client.foreignScope && client.overrideEnvironmentId && client.sessionId) {
+        this.ctx.waitUntil(this.notifyAuthAccessChanged().catch(() => {}));
+      }
+      for (const [, mapped] of client.clientToUpstream) {
+        mapped.conn.upstreamToClient.delete(mapped.upstreamId);
+        if (!mapped.conn.closed && mapped.conn.ws.readyState === 1) {
+          mapped.conn.ws.send(JSON.stringify({ _tag: "Interrupt", requestId: mapped.upstreamId }));
+        }
+      }
+      client.clientToUpstream.clear();
+      client.activeForeignUpstreamKey = null;
+      this.pruneUnusedUpstreams();
+    };
+    serverWs.addEventListener("close", cleanupClient);
+    serverWs.addEventListener("error", cleanupClient);
+  }
+
   override async fetch(request: Request): Promise<Response> {
     const url = new URL(request.url);
+
+    // Scoped DO-to-DO foreign shared-thread attachment (verified authoritatively against OrgDO)
+    if (
+      url.pathname === "/_internal/foreign-ws" &&
+      request.headers.get("upgrade")?.toLowerCase() === "websocket"
+    ) {
+      const orgId = request.headers.get("x-dockyard-org-id")?.trim() ?? "";
+      const ownerUserId = request.headers.get("x-dockyard-owner-user-id")?.trim() ?? "";
+      const principalUserId =
+        request.headers.get("x-dockyard-foreign-principal-user-id")?.trim() ?? "";
+      const displayName =
+        request.headers.get("x-dockyard-foreign-display-name")?.trim() || principalUserId;
+      const rawAvatar = request.headers.get("x-dockyard-foreign-avatar-url")?.trim() ?? "";
+      const avatarUrl = rawAvatar.length > 0 ? rawAvatar : null;
+      const threadId = request.headers.get("x-dockyard-foreign-thread-id")?.trim() ?? "";
+      const internalAuth = request.headers.get("x-dockyard-internal-auth")?.trim() ?? "";
+      const reqBrokerOrigin =
+        request.headers.get("x-dockyard-broker-origin") ?? resolveContainerBrokerOrigin(url.origin);
+
+      if (!orgId || !ownerUserId || !principalUserId || !threadId) {
+        return Response.json({ error: "Missing foreign attachment headers." }, { status: 400 });
+      }
+      const tokenValid = await verifyForeignAttachToken(this.env.SESSION_SECRET, internalAuth, {
+        orgId,
+        ownerUserId,
+        principalUserId,
+        threadId,
+      });
+      if (!tokenValid) {
+        return Response.json({ error: "Forbidden: invalid internal auth token." }, { status: 403 });
+      }
+
+      const meta = this.readMeta();
+      if (
+        (meta.owner_org_id && meta.owner_org_id !== orgId) ||
+        (meta.owner_user_id && meta.owner_user_id !== ownerUserId)
+      ) {
+        return Response.json({ error: "Forbidden: hub owner mismatch." }, { status: 403 });
+      }
+
+      const access = await orgStub(this.env, orgId)
+        .getThreadAccess(threadId, principalUserId)
+        .catch(() => null);
+      if (
+        !access ||
+        (access.role !== "view" && access.role !== "collaborate") ||
+        access.ownerUserId !== ownerUserId
+      ) {
+        return Response.json({ error: "Forbidden: no access to shared thread." }, { status: 403 });
+      }
+
+      const row = this.getThreadRow(threadId);
+      if (!row || row.deleted_at !== null) {
+        return Response.json({ error: "Shared thread not found." }, { status: 404 });
+      }
+
+      this.sharedThreadIds.add(threadId);
+      const pair = new WebSocketPair();
+      const [clientWs, serverWs] = Object.values(pair) as [WebSocket, WebSocket];
+      serverWs.accept();
+
+      const foreignClient: ClientConnection = {
+        ws: serverWs,
+        sessionId: `foreign:${principalUserId}:${threadId}`,
+        orgId,
+        userId: ownerUserId,
+        orgName: "",
+        brokerOrigin: meta.broker_origin || reqBrokerOrigin,
+        overrideEnvironmentId: null,
+        displayName,
+        githubLogin: "",
+        avatarUrl,
+        roles: [],
+        permissions: [],
+        foreignScope: {
+          principalUserId,
+          displayName,
+          avatarUrl,
+          threadId,
+          role: access.role,
+        },
+        frameParts: url.searchParams.get("frameParts") === "1",
+        pendingPart: "",
+        activeThreadId: threadId,
+        activeProjectId: row.project_id,
+        activeForeignUpstreamKey: null,
+        shellSubReqIds: new Set(),
+        configSubReqIds: new Set(),
+        scheduledTaskSubReqIds: new Set(),
+        previewSubReqIds: new Set(),
+        authAccessSubReqIds: new Set(),
+        failedReqErrors: new Map(),
+        clientToUpstream: new Map(),
+      };
+      this.attachWebSocketClient(foreignClient, serverWs);
+      return new Response(null, { status: 101, webSocket: clientWs });
+    }
+
     const orgId = request.headers.get("x-dockyard-org-id") ?? "";
     const userId = request.headers.get("x-dockyard-user-id") ?? "";
     const orgName = request.headers.get("x-dockyard-org-name") ?? "";
@@ -7149,7 +8243,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
 
     if (url.pathname === "/api/orchestration/shell" && request.method === "GET") {
       const start = performance.now();
-      const snapshot = await this.buildShellSnapshot(orgId);
+      const snapshot = await this.buildShellSnapshot(orgId, userId);
       const dur = Math.round(performance.now() - start);
       return Response.json(snapshot, {
         status: 200,
@@ -7164,6 +8258,27 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
       (url.pathname === "/ws" || url.pathname.startsWith("/ws/")) &&
       request.headers.get("upgrade")?.toLowerCase() === "websocket"
     ) {
+      let parsedSession: CloudSession | null = null;
+      if (sessionJson) {
+        try {
+          parsedSession = JSON.parse(sessionJson) as CloudSession;
+        } catch {
+          parsedSession = null;
+        }
+      }
+      const memberProfile =
+        orgId && userId
+          ? await orgStub(this.env, orgId)
+              .getMember(userId)
+              .catch(() => null)
+          : null;
+      const githubLogin = memberProfile?.githubLogin || parsedSession?.githubLogin || "";
+      const displayName =
+        memberProfile?.displayName?.trim() ||
+        parsedSession?.displayName?.trim() ||
+        (githubLogin ? `@${githubLogin}` : userId);
+      const avatarUrl = memberProfile?.avatarUrl ?? parsedSession?.avatarUrl ?? null;
+
       const pair = new WebSocketPair();
       const [clientWs, serverWs] = Object.values(pair) as [WebSocket, WebSocket];
       serverWs.accept();
@@ -7176,10 +8291,17 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
         orgName,
         brokerOrigin,
         overrideEnvironmentId,
+        displayName,
+        githubLogin,
+        avatarUrl,
+        roles: parsedSession?.roles ?? [],
+        permissions: parsedSession?.permissions ?? [],
+        foreignScope: null,
         frameParts: url.searchParams.get("frameParts") === "1",
         pendingPart: "",
         activeThreadId: null,
         activeProjectId: null,
+        activeForeignUpstreamKey: null,
         shellSubReqIds: new Set(),
         configSubReqIds: new Set(),
         scheduledTaskSubReqIds: new Set(),
@@ -7188,227 +8310,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
         failedReqErrors: new Map(),
         clientToUpstream: new Map(),
       };
-      this.clients.add(client);
-      this.recordActivity({
-        level: "info",
-        event: "dockyard.hub.ws.open",
-        ok: true,
-        orgId,
-        userId,
-        sessionId,
-        detail: {
-          activeClients: this.clients.size,
-          frameParts: client.frameParts,
-          paired: Boolean(overrideEnvironmentId),
-        },
-      });
-      if (overrideEnvironmentId && sessionId) {
-        this.ctx.waitUntil(
-          orgStub(this.env, orgId)
-            .touchPairedSession(sessionId)
-            .then(() => this.notifyAuthAccessChanged())
-            .catch(() => {}),
-        );
-      }
-
-      serverWs.addEventListener("message", (evt) => {
-        if (typeof evt.data !== "string") return;
-        let raw = evt.data;
-        if (raw.startsWith(PART_PREFIX)) {
-          if (!client.frameParts) {
-            try {
-              serverWs.close(1002, "Unexpected framed part");
-            } catch {}
-            return;
-          }
-          const chunk = raw.slice(PART_PREFIX.length);
-          if (client.pendingPart.length + chunk.length > MAX_PENDING_PART_BYTES) {
-            client.pendingPart = "";
-            try {
-              serverWs.close(1009, "Frame too large");
-            } catch {}
-            return;
-          }
-          client.pendingPart += chunk;
-          serverWs.send('{"_tag":"Pong"}');
-          return;
-        }
-        if (client.pendingPart.length > 0) {
-          if (client.pendingPart.length + raw.length > MAX_PENDING_PART_BYTES) {
-            client.pendingPart = "";
-            try {
-              serverWs.close(1009, "Frame too large");
-            } catch {}
-            return;
-          }
-          raw = client.pendingPart + raw;
-          client.pendingPart = "";
-        }
-        let msg: Record<string, unknown>;
-        try {
-          msg = JSON.parse(raw) as Record<string, unknown>;
-        } catch {
-          return;
-        }
-        const mTag = msg._tag;
-        if (mTag === "Ping") {
-          serverWs.send('{"_tag":"Pong"}');
-          return;
-        }
-        if (mTag === "Eof") {
-          return;
-        }
-        if (mTag === "Ack") {
-          const reqId = msg.requestId as string | number;
-          const mapped = client.clientToUpstream.get(reqId);
-          if (mapped && !mapped.conn.closed && mapped.conn.ws.readyState === 1) {
-            mapped.conn.ws.send(JSON.stringify({ _tag: "Ack", requestId: mapped.upstreamId }));
-          }
-          return;
-        }
-        if (mTag === "Interrupt") {
-          const reqId = msg.requestId as string | number;
-          client.shellSubReqIds.delete(reqId);
-          client.configSubReqIds.delete(reqId);
-          client.scheduledTaskSubReqIds.delete(reqId);
-          client.authAccessSubReqIds.delete(reqId);
-          const removedPreview = client.previewSubReqIds.delete(reqId);
-          if (removedPreview) {
-            this.releaseUnusedUpstreamPreviewSubscriptions();
-          }
-          const mapped = client.clientToUpstream.get(reqId);
-          if (mapped) {
-            client.clientToUpstream.delete(reqId);
-            mapped.conn.upstreamToClient.delete(mapped.upstreamId);
-            if (!mapped.conn.closed && mapped.conn.ws.readyState === 1) {
-              mapped.conn.ws.send(
-                JSON.stringify({ _tag: "Interrupt", requestId: mapped.upstreamId }),
-              );
-            }
-            this.pruneUnusedUpstreams();
-          }
-          return;
-        }
-        if (mTag === "Request") {
-          const reqFrame = msg as unknown as RpcRequestFrame;
-          const rpcStartedAt = performance.now();
-          this.handleClientRpcRequest(client, reqFrame)
-            .then(() => {
-              const durationMs = performance.now() - rpcStartedAt;
-              const handledErr = client.failedReqErrors?.get(reqFrame.id);
-              client.failedReqErrors?.delete(reqFrame.id);
-              if (handledErr !== undefined) {
-                const summary = summarizeRpcForLog(reqFrame.tag, reqFrame.payload);
-                const resolvedThreadId = summary.threadId ?? client.activeThreadId;
-                const resolvedProjectId = summary.projectId ?? client.activeProjectId;
-                this.recordActivity({
-                  level: "error",
-                  event: "dockyard.hub.rpc.error",
-                  ok: false,
-                  orgId: client.orgId,
-                  userId: client.userId,
-                  sessionId: client.sessionId,
-                  threadId: resolvedThreadId,
-                  projectId: resolvedProjectId,
-                  rpcMethod: reqFrame.tag,
-                  commandType: summary.commandType,
-                  durationMs,
-                  error: handledErr,
-                  detail: summary.detail,
-                });
-              } else {
-                const commandType =
-                  reqFrame.tag === "orchestration.dispatchCommand" &&
-                  reqFrame.payload &&
-                  typeof reqFrame.payload === "object"
-                    ? extractStringField(reqFrame.payload as Record<string, unknown>, "type")
-                    : null;
-                if (shouldLogRpcSuccess(reqFrame.tag, commandType) || durationMs >= 1500) {
-                  const summary = summarizeRpcForLog(reqFrame.tag, reqFrame.payload);
-                  const resolvedThreadId = summary.threadId ?? client.activeThreadId;
-                  const resolvedProjectId = summary.projectId ?? client.activeProjectId;
-                  this.recordActivity({
-                    level: "info",
-                    event: "dockyard.hub.rpc",
-                    ok: true,
-                    orgId: client.orgId,
-                    userId: client.userId,
-                    sessionId: client.sessionId,
-                    threadId: resolvedThreadId,
-                    projectId: resolvedProjectId,
-                    rpcMethod: reqFrame.tag,
-                    commandType: summary.commandType,
-                    durationMs,
-                    detail: summary.detail,
-                  });
-                }
-              }
-            })
-            .catch((err) => {
-              client.failedReqErrors?.delete(reqFrame.id);
-              const message = err instanceof Error ? err.message : String(err);
-              const durationMs = performance.now() - rpcStartedAt;
-              const summary = summarizeRpcForLog(reqFrame.tag, reqFrame.payload);
-              const resolvedThreadId = summary.threadId ?? client.activeThreadId;
-              const resolvedProjectId = summary.projectId ?? client.activeProjectId;
-              this.recordActivity({
-                level: "error",
-                event: "dockyard.hub.rpc.error",
-                ok: false,
-                orgId: client.orgId,
-                userId: client.userId,
-                sessionId: client.sessionId,
-                threadId: resolvedThreadId,
-                projectId: resolvedProjectId,
-                rpcMethod: reqFrame.tag,
-                commandType: summary.commandType,
-                durationMs,
-                error: message,
-                detail: summary.detail,
-              });
-              sendRpcFailure(client, reqFrame.id, message);
-            });
-        }
-      });
-
-      const cleanupClient = () => {
-        const wasPresent = this.clients.delete(client);
-        if (wasPresent) {
-          this.recordActivity({
-            level: "info",
-            event: "dockyard.hub.ws.close",
-            ok: true,
-            orgId: client.orgId,
-            userId: client.userId,
-            sessionId: client.sessionId,
-            threadId: client.activeThreadId,
-            projectId: client.activeProjectId,
-            detail: { activeClients: this.clients.size },
-          });
-        }
-        const hadPreview = client.previewSubReqIds.size > 0;
-        client.previewSubReqIds.clear();
-        client.authAccessSubReqIds.clear();
-        if (hadPreview) {
-          this.releaseUnusedUpstreamPreviewSubscriptions();
-        }
-        if (client.overrideEnvironmentId && client.sessionId) {
-          this.ctx.waitUntil(this.notifyAuthAccessChanged().catch(() => {}));
-        }
-        for (const [, mapped] of client.clientToUpstream) {
-          mapped.conn.upstreamToClient.delete(mapped.upstreamId);
-          if (!mapped.conn.closed && mapped.conn.ws.readyState === 1) {
-            mapped.conn.ws.send(
-              JSON.stringify({ _tag: "Interrupt", requestId: mapped.upstreamId }),
-            );
-          }
-        }
-        client.clientToUpstream.clear();
-        this.pruneUnusedUpstreams();
-      };
-      serverWs.addEventListener("close", cleanupClient);
-      serverWs.addEventListener("error", cleanupClient);
-
+      this.attachWebSocketClient(client, serverWs);
       return new Response(null, { status: 101, webSocket: clientWs });
     }
 

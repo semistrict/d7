@@ -350,14 +350,20 @@ export async function handleAuthRoutes(
     let login = "alice";
     let displayName = "Alice Dev";
     let devReturnTo = "/";
+    let rawOrg = "";
+    let rawRole = "admin";
     if (contentType.includes("application/json")) {
       const body = (await request.json().catch(() => ({}))) as {
         login?: string;
         name?: string;
+        org?: string;
+        role?: string;
         returnTo?: string;
       };
       login = (body.login || "alice").trim().toLowerCase();
       displayName = (body.name || login).trim();
+      rawOrg = (body.org || "").trim().toLowerCase();
+      rawRole = (body.role || "admin").trim().toLowerCase();
       devReturnTo = sanitizeReturnTo(body.returnTo, url.origin);
     } else {
       const form = await request.formData();
@@ -365,17 +371,33 @@ export async function handleAuthRoutes(
         .trim()
         .toLowerCase();
       displayName = String(form.get("name") || login).trim();
+      rawOrg = String(form.get("org") || "")
+        .trim()
+        .toLowerCase();
+      rawRole = String(form.get("role") || "admin")
+        .trim()
+        .toLowerCase();
       devReturnTo = sanitizeReturnTo(String(form.get("returnTo") || "/"), url.origin);
     }
 
     const cleanLogin = login.replace(/[^a-z0-9_-]/g, "") || "dev";
+    const cleanOrg = rawOrg.replace(/[^a-z0-9-]/g, "");
+    const devRole: "admin" | "developer" | "member" | "viewer" =
+      rawRole === "admin" || rawRole === "developer" || rawRole === "member" || rawRole === "viewer"
+        ? rawRole
+        : "admin";
+    const isSharedDevOrg = cleanOrg.length > 0;
     const userId = `usr_dev_${cleanLogin}`;
-    const orgId = `org_dev_${cleanLogin}`;
+    const orgId = isSharedDevOrg ? `org_dev_${cleanOrg}` : `org_dev_${cleanLogin}`;
+    const orgName = isSharedDevOrg ? cleanOrg : cleanLogin;
+    const preferredSlug = isSharedDevOrg ? cleanOrg : cleanLogin;
+    const isPersonal = !isSharedDevOrg;
+
     const orgRecord = await orgRegistryStub(env).upsertOrgMapping({
       orgId,
-      name: cleanLogin,
-      preferredSlug: cleanLogin,
-      isPersonal: true,
+      name: orgName,
+      preferredSlug,
+      isPersonal,
       ownerUserId: userId,
       bouncerManaged: false,
     });
@@ -386,18 +408,18 @@ export async function handleAuthRoutes(
       orgId: orgRecord.orgId,
       slug: orgRecord.slug,
       name: orgRecord.name,
-      isPersonal: true,
+      isPersonal,
     });
-    const adminPerms = DOCKYARD_BOUNCER_ROLES.admin ?? [];
+    const rolePerms = DOCKYARD_BOUNCER_ROLES[devRole] ?? [];
     await org.upsertMember({
       userId,
       githubLogin: cleanLogin,
       displayName,
       avatarUrl: null,
       email: null,
-      role: "admin",
-      roles: ["admin"],
-      permissions: adminPerms,
+      role: devRole,
+      roles: [devRole],
+      permissions: rolePerms,
       status: "active",
     });
     await orgMemberStub(env, orgRecord.orgId, userId).markInitialized();
@@ -410,9 +432,9 @@ export async function handleAuthRoutes(
         orgId: orgRecord.orgId,
         orgSlug: orgRecord.slug,
         orgName: orgRecord.name,
-        role: "admin",
-        roles: ["admin"],
-        permissions: adminPerms,
+        role: devRole,
+        roles: [devRole],
+        permissions: rolePerms,
         githubLogin: cleanLogin,
         displayName,
         avatarUrl: null,

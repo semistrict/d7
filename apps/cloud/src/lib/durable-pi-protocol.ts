@@ -28,6 +28,7 @@ import {
   RunId,
   ThreadId,
   TurnItemId,
+  type OrchestrationMessageContext,
   type OrchestrationV2AppThread,
   type OrchestrationV2ConversationMessage,
   type OrchestrationV2NextTurnMessage,
@@ -76,6 +77,7 @@ export interface DurablePiThreadMeta {
   readonly workspaceDir?: string | null;
   readonly userMessageIds?: ReadonlyArray<string>;
   readonly userDisplayTextByPrompt?: ReadonlyMap<string, string>;
+  readonly userContextByPrompt?: ReadonlyMap<string, OrchestrationMessageContext>;
   readonly createdAt: number;
   readonly updatedAt: number;
   readonly archivedAt: number | null;
@@ -498,6 +500,7 @@ export function buildDurablePiProjectionAndShell(input: {
       if (!userModelMsg) continue;
       const rawPromptText = extractUserText(userModelMsg);
       const text = meta.userDisplayTextByPrompt?.get(rawPromptText) ?? rawPromptText;
+      const context = meta.userContextByPrompt?.get(rawPromptText);
       const clientMessageId = meta.userMessageIds?.[userEntryIndex]?.trim();
       userEntryIndex += 1;
       const messageId = MessageId.make(clientMessageId || `msg_u_${entry.id}`);
@@ -515,6 +518,7 @@ export function buildDurablePiProjectionAndShell(input: {
         nodeId,
         role: "user",
         text,
+        ...(context !== undefined ? { context } : {}),
         attachments: [],
         streaming: false,
         createdAt: entryUtc,
@@ -542,6 +546,7 @@ export function buildDurablePiProjectionAndShell(input: {
         messageId,
         inputIntent: "turn_start",
         text,
+        ...(context !== undefined ? { context } : {}),
         attachments: [],
       });
       continue;

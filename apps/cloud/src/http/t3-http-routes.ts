@@ -1307,7 +1307,33 @@ async function handleT3HttpRoutesInner(
   if (directAttachMatch?.[1] && (method === "GET" || method === "HEAD") && env.BACKUPS) {
     const rawName = decodeURIComponent(directAttachMatch[1]);
     const stem = rawName.replace(/\.[^.]+$/, "");
-    const record = await hub.lookupHubAttachment(stem);
+    let record = await hub.lookupHubAttachment(stem);
+    if (!record) {
+      const attThreadId = threadIdFromAttachmentId(stem);
+      if (attThreadId) {
+        const access = await orgStub(env, activeSession.orgId)
+          .getThreadAccess(attThreadId, activeSession.userId)
+          .catch(() => null);
+        if (
+          access &&
+          (access.role === "view" || access.role === "collaborate") &&
+          access.ownerUserId !== activeSession.userId
+        ) {
+          const ownerRec = await workspaceHubStub(
+            env,
+            hubIdForUserOrg(activeSession.orgId, access.ownerUserId),
+          )
+            .lookupHubAttachment(stem)
+            .catch(() => null);
+          if (
+            ownerRec &&
+            (ownerRec.threadId === attThreadId || stem.startsWith(`${attThreadId}-`))
+          ) {
+            record = ownerRec;
+          }
+        }
+      }
+    }
     if (record) {
       const obj = await env.BACKUPS.get(record.r2Key);
       if (obj) {
@@ -1363,22 +1389,55 @@ async function handleT3HttpRoutesInner(
 
   // 2. Thread-scoped & asset/preview-stream HTTP/WS routes -> dedicated per-thread SandboxVmDO
   const hint = extractRoutingHintFromHttpPath(pathname, url);
-  const resolved = await hub.resolveHttpSandboxTarget({
+  let resolved = await hub.resolveHttpSandboxTarget({
     orgId: activeSession.orgId,
     threadId: hint.threadId,
     assetTokenPrefix: hint.assetTokenPrefix,
     attachmentId: hint.attachmentId,
     workspaceRoot: hint.workspaceRoot,
   });
+  let targetOwnerUserId = activeSession.userId;
+  let targetHub = hub;
+  if (!resolved && hint.threadId) {
+    const access = await orgStub(env, activeSession.orgId)
+      .getThreadAccess(hint.threadId, activeSession.userId)
+      .catch(() => null);
+    if (
+      access &&
+      (access.role === "view" || access.role === "collaborate") &&
+      access.ownerUserId !== activeSession.userId
+    ) {
+      // Strictly read-only HTTP GET/HEAD for foreign shared-thread assets/attachments (never allow HTTP mutations!).
+      if (isWs || (method !== "GET" && method !== "HEAD")) {
+        return json({ error: "Read-only HTTP access for shared threads" }, 403);
+      }
+      const ownerHub = workspaceHubStub(
+        env,
+        hubIdForUserOrg(activeSession.orgId, access.ownerUserId),
+      );
+      const foreignResolved = await ownerHub.resolveHttpSandboxTarget({
+        orgId: activeSession.orgId,
+        threadId: hint.threadId,
+        assetTokenPrefix: hint.assetTokenPrefix,
+        attachmentId: hint.attachmentId,
+        workspaceRoot: null,
+      });
+      if (foreignResolved && foreignResolved.threadId === hint.threadId) {
+        resolved = foreignResolved;
+        targetOwnerUserId = access.ownerUserId;
+        targetHub = ownerHub;
+      }
+    }
+  }
   if (!resolved) {
     return json({ error: "No active thread sandbox for this route" }, 404);
   }
 
   const [environmentId, brokerToken] = await Promise.all([
-    hub.getEnvironmentId(),
+    targetHub.getEnvironmentId(),
     mintSandboxBrokerToken(env, {
       orgId: activeSession.orgId,
-      userId: activeSession.userId,
+      userId: targetOwnerUserId,
       threadId: resolved.threadId,
       repoFullName: null,
     }),
@@ -1388,7 +1447,7 @@ async function handleT3HttpRoutesInner(
     forwardHeaders.delete("authorization");
   }
   forwardHeaders.set("x-dockyard-org-id", activeSession.orgId);
-  forwardHeaders.set("x-dockyard-user-id", activeSession.userId);
+  forwardHeaders.set("x-dockyard-user-id", targetOwnerUserId);
   forwardHeaders.set("x-dockyard-org-name", activeSession.orgName);
   forwardHeaders.set("x-dockyard-environment-id", environmentId);
   forwardHeaders.set("x-dockyard-thread-id", resolved.threadId);
@@ -1402,7 +1461,6 @@ async function handleT3HttpRoutesInner(
   });
   return threadComputeStub(
     env,
-    resolved.sandboxId ||
-      vmIdForThread(activeSession.orgId, activeSession.userId, resolved.threadId),
+    resolved.sandboxId || vmIdForThread(activeSession.orgId, targetOwnerUserId, resolved.threadId),
   ).fetch(forwarded);
 }

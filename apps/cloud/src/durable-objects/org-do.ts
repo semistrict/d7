@@ -14,7 +14,18 @@ import {
   resolveGitHubClientId,
   workspaceRootForRepo,
 } from "../lib/github.ts";
+import {
+  normalizeThreadMemberGrants,
+  normalizeThreadOrgRole,
+  resolveThreadAccessRole,
+  type ThreadAccessRole,
+  type ThreadGrantRole,
+  type ThreadMemberGrant,
+  type ThreadOrgRole,
+} from "../lib/multiplayer.ts";
 import type { StoredOrgProject, StoredThreadSummary } from "../lib/t3-builders.ts";
+
+export type { ThreadAccessRole, ThreadGrantRole, ThreadMemberGrant, ThreadOrgRole };
 
 export interface OrgMemberRecord {
   readonly userId: string;
@@ -57,10 +68,50 @@ export interface SharedThreadCatalogEntry {
   readonly threadId: string;
   readonly ownerUserId: string;
   readonly ownerGithubLogin: string;
+  readonly ownerDisplayName: string;
+  readonly ownerAvatarUrl: string | null;
   readonly projectId: string;
   readonly title: string;
   readonly visibility: "org" | "members";
+  readonly orgRole: ThreadOrgRole;
   readonly summary: StoredThreadSummary;
+  readonly updatedAt: number;
+}
+
+export interface SharedThreadAccessRecord {
+  readonly threadId: string;
+  readonly role: ThreadAccessRole;
+  readonly orgRole: ThreadOrgRole;
+  readonly visibility: "org" | "members";
+  readonly ownerUserId: string;
+  readonly ownerGithubLogin: string;
+  readonly ownerDisplayName: string;
+  readonly ownerAvatarUrl: string | null;
+  readonly sandboxId: string | null;
+  readonly projectId: string;
+  readonly title: string;
+  readonly branch: string | null;
+  readonly liveStatus: string;
+  readonly shellJson: string | null;
+  readonly grants: ReadonlyArray<ThreadMemberGrant>;
+  readonly updatedAt: number;
+}
+
+export interface VisibleSharedThreadEntry {
+  readonly threadId: string;
+  readonly ownerUserId: string;
+  readonly ownerGithubLogin: string;
+  readonly ownerDisplayName: string;
+  readonly ownerAvatarUrl: string | null;
+  readonly projectId: string;
+  readonly title: string;
+  readonly branch: string | null;
+  readonly orgRole: ThreadOrgRole;
+  readonly myRole: Exclude<ThreadAccessRole, "none">;
+  readonly visibility: "org" | "members";
+  readonly liveStatus: string;
+  readonly grantCount: number;
+  readonly shellJson: string | null;
   readonly updatedAt: number;
 }
 
@@ -277,6 +328,20 @@ const MIGRATIONS: ReadonlyArray<SqlMigration> = [
       )`,
     ],
   },
+  {
+    id: "009_multiplayer_acl",
+    statements: [
+      `ALTER TABLE org_shared_threads ADD COLUMN org_role TEXT NOT NULL DEFAULT 'view'`,
+      `ALTER TABLE org_shared_threads ADD COLUMN owner_display_name TEXT`,
+      `ALTER TABLE org_shared_threads ADD COLUMN owner_avatar_url TEXT`,
+      `ALTER TABLE org_shared_threads ADD COLUMN sandbox_id TEXT`,
+      `ALTER TABLE org_shared_threads ADD COLUMN branch TEXT`,
+      `ALTER TABLE org_shared_threads ADD COLUMN live_status TEXT NOT NULL DEFAULT 'idle'`,
+      `ALTER TABLE org_shared_threads ADD COLUMN shell_json TEXT`,
+      `UPDATE org_shared_threads SET org_role = 'none' WHERE visibility = 'members'`,
+      `ALTER TABLE org_shared_thread_grants ADD COLUMN role TEXT NOT NULL DEFAULT 'view'`,
+    ],
+  },
 ];
 
 function matchRepoScore(patterns: ReadonlyArray<string>, repoFullName: string): number {
@@ -400,6 +465,90 @@ export class OrgDO extends DurableObject<AppEnv> {
       .exec<{ status: string }>("SELECT status FROM org_members WHERE user_id = ?", userId)
       .toArray()[0];
     return row?.status === "active";
+  }
+
+  async getMember(userId: string): Promise<OrgMemberRecord | null> {
+    const row = this.ctx.storage.sql
+      .exec<{
+        user_id: string;
+        github_login: string;
+        display_name: string;
+        avatar_url: string | null;
+        email: string | null;
+        role: string;
+        roles_json: string | null;
+        permissions_json: string | null;
+        status: string;
+        updated_at: number;
+      }>("SELECT * FROM org_members WHERE user_id = ? LIMIT 1", userId)
+      .toArray()[0];
+    if (!row) return null;
+    const role = row.role || "member";
+    const parsedRoles = row.roles_json ? parseScopesJson(row.roles_json) : [];
+    const roles = parsedRoles.length > 0 ? parsedRoles : [role];
+    const permissions = row.permissions_json ? parseScopesJson(row.permissions_json) : [];
+    const status =
+      row.status === "active" ||
+      row.status === "inactive" ||
+      row.status === "pending" ||
+      row.status === "removed"
+        ? row.status
+        : "inactive";
+    return {
+      userId: row.user_id,
+      githubLogin: row.github_login,
+      displayName: row.display_name,
+      avatarUrl: row.avatar_url,
+      email: row.email,
+      role,
+      roles,
+      permissions,
+      status,
+      updatedAt: row.updated_at,
+    };
+  }
+
+  async updateMemberProfile(
+    userId: string,
+    patch: { readonly displayName?: string; readonly avatarUrl?: string | null },
+  ): Promise<{
+    readonly userId: string;
+    readonly displayName: string;
+    readonly avatarUrl: string | null;
+    readonly githubLogin: string;
+  } | null> {
+    const existing = await this.getMember(userId);
+    if (!existing) return null;
+    const nextDisplayName =
+      patch.displayName !== undefined && patch.displayName.trim().length > 0
+        ? patch.displayName.trim().slice(0, 128)
+        : existing.displayName;
+    const nextAvatarUrl =
+      patch.avatarUrl !== undefined
+        ? patch.avatarUrl && patch.avatarUrl.trim().length > 0
+          ? patch.avatarUrl.trim().slice(0, 2048)
+          : null
+        : existing.avatarUrl;
+    const now = Date.now();
+    this.ctx.storage.sql.exec(
+      `UPDATE org_members SET display_name = ?, avatar_url = ?, updated_at = ? WHERE user_id = ?`,
+      nextDisplayName,
+      nextAvatarUrl,
+      now,
+      userId,
+    );
+    this.ctx.storage.sql.exec(
+      `UPDATE org_shared_threads SET owner_display_name = ?, owner_avatar_url = ? WHERE owner_user_id = ?`,
+      nextDisplayName,
+      nextAvatarUrl,
+      userId,
+    );
+    return {
+      userId,
+      displayName: nextDisplayName,
+      avatarUrl: nextAvatarUrl,
+      githubLogin: existing.githubLogin,
+    };
   }
 
   async listMembers(): Promise<Array<OrgMemberRecord>> {
@@ -967,56 +1116,326 @@ export class OrgDO extends DurableObject<AppEnv> {
     };
   }
 
-  // ── Read-Only Shared Threads Catalog ──────────────────────────────────
+  // ── Multiplayer Shared Threads ACL & Catalog ──────────────────────────
 
-  async publishSharedThread(input: {
-    readonly summary: StoredThreadSummary;
-    readonly visibility: "org" | "members";
-    readonly granteeUserIds?: ReadonlyArray<string>;
-  }): Promise<void> {
-    const existing = this.ctx.storage.sql
-      .exec<{ owner_user_id: string }>(
-        `SELECT owner_user_id FROM org_shared_threads WHERE thread_id = ? LIMIT 1`,
-        input.summary.id,
+  private listGrantsForThread(threadId: string): Array<ThreadMemberGrant> {
+    return this.ctx.storage.sql
+      .exec<{ user_id: string; role: string | null }>(
+        `SELECT user_id, role FROM org_shared_thread_grants WHERE thread_id = ? ORDER BY user_id ASC`,
+        threadId,
+      )
+      .toArray()
+      .map((row) => ({
+        userId: row.user_id,
+        role: row.role === "collaborate" ? ("collaborate" as const) : ("view" as const),
+      }));
+  }
+
+  private resolveOwnerDisplay(row: {
+    readonly owner_user_id: string;
+    readonly owner_github_login: string;
+    readonly owner_display_name: string | null;
+    readonly owner_avatar_url: string | null;
+  }): { readonly displayName: string; readonly avatarUrl: string | null } {
+    if (row.owner_display_name && row.owner_display_name.trim().length > 0) {
+      return {
+        displayName: row.owner_display_name.trim(),
+        avatarUrl: row.owner_avatar_url ?? null,
+      };
+    }
+    const member = this.ctx.storage.sql
+      .exec<{ display_name: string; avatar_url: string | null }>(
+        `SELECT display_name, avatar_url FROM org_members WHERE user_id = ? LIMIT 1`,
+        row.owner_user_id,
       )
       .toArray()[0];
-    if (existing && existing.owner_user_id !== input.summary.ownerUserId) {
+    const displayName =
+      member?.display_name?.trim() ||
+      (row.owner_github_login ? `@${row.owner_github_login}` : row.owner_user_id);
+    return {
+      displayName,
+      avatarUrl: row.owner_avatar_url ?? member?.avatar_url ?? null,
+    };
+  }
+
+  async getThreadAccess(
+    threadId: string,
+    userId: string,
+  ): Promise<SharedThreadAccessRecord | null> {
+    const row = this.ctx.storage.sql
+      .exec<{
+        thread_id: string;
+        owner_user_id: string;
+        owner_github_login: string;
+        owner_display_name: string | null;
+        owner_avatar_url: string | null;
+        sandbox_id: string | null;
+        project_id: string;
+        title: string;
+        branch: string | null;
+        visibility: string;
+        org_role: string | null;
+        live_status: string | null;
+        shell_json: string | null;
+        updated_at: number;
+      }>(
+        `SELECT thread_id, owner_user_id, owner_github_login, owner_display_name, owner_avatar_url,
+                sandbox_id, project_id, title, branch, visibility, org_role, live_status, shell_json, updated_at
+         FROM org_shared_threads WHERE thread_id = ? LIMIT 1`,
+        threadId,
+      )
+      .toArray()[0];
+    if (!row) return null;
+
+    const orgRole = normalizeThreadOrgRole(row.org_role, row.visibility);
+    const grants = this.listGrantsForThread(threadId);
+    const grant = grants.find((g) => g.userId === userId) ?? null;
+    const isActiveOrgMember =
+      userId === row.owner_user_id ? true : await this.isActiveMember(userId);
+    const role = resolveThreadAccessRole({
+      userId,
+      ownerUserId: row.owner_user_id,
+      isActiveOrgMember,
+      orgRole,
+      grantRole: grant?.role ?? null,
+    });
+    const ownerInfo = this.resolveOwnerDisplay(row);
+    const visibility: "org" | "members" = orgRole !== "none" ? "org" : "members";
+
+    return {
+      threadId: row.thread_id,
+      role,
+      orgRole,
+      visibility,
+      ownerUserId: row.owner_user_id,
+      ownerGithubLogin: row.owner_github_login,
+      ownerDisplayName: ownerInfo.displayName,
+      ownerAvatarUrl: ownerInfo.avatarUrl,
+      sandboxId: row.sandbox_id ?? null,
+      projectId: row.project_id,
+      title: row.title,
+      branch: row.branch ?? null,
+      liveStatus: row.live_status || "idle",
+      shellJson: row.shell_json ?? null,
+      grants,
+      updatedAt: row.updated_at,
+    };
+  }
+
+  async publishSharedThread(input: {
+    readonly threadId?: string;
+    readonly ownerUserId?: string;
+    readonly ownerGithubLogin?: string;
+    readonly ownerDisplayName?: string | null;
+    readonly ownerAvatarUrl?: string | null;
+    readonly sandboxId?: string | null;
+    readonly projectId?: string;
+    readonly title?: string;
+    readonly branch?: string | null;
+    readonly liveStatus?: string;
+    readonly shellJson?: string | null;
+    readonly summary?: StoredThreadSummary;
+    readonly orgRole?: ThreadOrgRole;
+    readonly grants?: ReadonlyArray<ThreadMemberGrant>;
+    readonly visibility?: "org" | "members";
+    readonly granteeUserIds?: ReadonlyArray<string>;
+  }): Promise<void> {
+    const threadId = input.threadId ?? input.summary?.id ?? "";
+    const ownerUserId = input.ownerUserId ?? input.summary?.ownerUserId ?? "";
+    if (!threadId || !ownerUserId) {
+      throw new Error("threadId and ownerUserId are required to publish a shared thread.");
+    }
+
+    const existing = this.ctx.storage.sql
+      .exec<{
+        owner_user_id: string;
+        owner_display_name: string | null;
+        owner_avatar_url: string | null;
+        sandbox_id: string | null;
+        branch: string | null;
+        live_status: string | null;
+        shell_json: string | null;
+        summary_json: string;
+      }>(
+        `SELECT owner_user_id, owner_display_name, owner_avatar_url, sandbox_id, branch, live_status, shell_json, summary_json
+         FROM org_shared_threads WHERE thread_id = ? LIMIT 1`,
+        threadId,
+      )
+      .toArray()[0];
+    if (existing && existing.owner_user_id !== ownerUserId) {
       throw new Error("Only the thread owner can modify sharing settings.");
     }
+
+    const orgRole = normalizeThreadOrgRole(input.orgRole, input.visibility);
+    const grantsProvided = input.grants !== undefined || input.granteeUserIds !== undefined;
+    const effectiveGrants = grantsProvided
+      ? normalizeThreadMemberGrants(input.grants, input.granteeUserIds, ownerUserId)
+      : existing
+        ? this.listGrantsForThread(threadId)
+        : [];
+
+    if (orgRole === "none" && effectiveGrants.length === 0) {
+      await this.unshareThread(threadId, ownerUserId);
+      return;
+    }
+
     const now = Date.now();
+    const visibility: "org" | "members" = orgRole !== "none" ? "org" : "members";
+    const ownerGithubLogin = input.ownerGithubLogin ?? input.summary?.ownerGithubLogin ?? "";
+    const ownerMember = await this.getMember(ownerUserId);
+    const ownerDisplayName =
+      input.ownerDisplayName?.trim() ||
+      existing?.owner_display_name?.trim() ||
+      ownerMember?.displayName?.trim() ||
+      (ownerGithubLogin ? `@${ownerGithubLogin}` : ownerUserId);
+    const ownerAvatarUrl =
+      input.ownerAvatarUrl !== undefined
+        ? input.ownerAvatarUrl
+        : (existing?.owner_avatar_url ?? ownerMember?.avatarUrl ?? null);
+    const projectId = input.projectId ?? input.summary?.projectId ?? "unknown";
+    const title = input.title?.trim() || input.summary?.title || "Shared thread";
+    const branch =
+      input.branch !== undefined
+        ? input.branch
+        : (input.summary?.branch ?? existing?.branch ?? null);
+    const sandboxId =
+      input.sandboxId !== undefined ? input.sandboxId : (existing?.sandbox_id ?? null);
+    const liveStatus = input.liveStatus ?? input.summary?.status ?? existing?.live_status ?? "idle";
+    const shellJson =
+      input.shellJson !== undefined ? input.shellJson : (existing?.shell_json ?? null);
+    const summaryJson = input.summary
+      ? JSON.stringify(input.summary)
+      : (existing?.summary_json ??
+        JSON.stringify({
+          id: threadId,
+          orgId: this.getOrgId(),
+          ownerUserId,
+          ownerGithubLogin,
+          projectId,
+          title,
+          providerInstanceId: "opencode",
+          model: "workers-ai/@cf/zai-org/glm-4.7-flash",
+          runtimeMode: "auto",
+          interactionMode: "default",
+          branch,
+          worktreePath: null,
+          visibility,
+          status: "idle",
+          itemCount: 0,
+          lastMessageText: null,
+          lastMessageRole: null,
+          lastMessageAt: now,
+          createdAt: now,
+          updatedAt: now,
+          archivedAt: null,
+          pinnedAt: null,
+          deletedAt: null,
+        } satisfies StoredThreadSummary));
+
     this.ctx.storage.sql.exec(
-      `INSERT INTO org_shared_threads (thread_id, owner_user_id, owner_github_login, project_id, title, visibility, summary_json, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      `INSERT INTO org_shared_threads (
+         thread_id, owner_user_id, owner_github_login, owner_display_name, owner_avatar_url,
+         sandbox_id, project_id, title, branch, visibility, org_role, live_status, shell_json,
+         summary_json, updated_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(thread_id) DO UPDATE SET
+         owner_github_login = excluded.owner_github_login,
+         owner_display_name = excluded.owner_display_name,
+         owner_avatar_url = excluded.owner_avatar_url,
+         sandbox_id = COALESCE(excluded.sandbox_id, org_shared_threads.sandbox_id),
+         project_id = excluded.project_id,
          title = excluded.title,
+         branch = excluded.branch,
          visibility = excluded.visibility,
+         org_role = excluded.org_role,
+         live_status = excluded.live_status,
+         shell_json = COALESCE(excluded.shell_json, org_shared_threads.shell_json),
          summary_json = excluded.summary_json,
          updated_at = excluded.updated_at
        WHERE org_shared_threads.owner_user_id = excluded.owner_user_id`,
-      input.summary.id,
-      input.summary.ownerUserId,
-      input.summary.ownerGithubLogin,
-      input.summary.projectId,
-      input.summary.title,
-      input.visibility,
-      JSON.stringify(input.summary),
+      threadId,
+      ownerUserId,
+      ownerGithubLogin,
+      ownerDisplayName,
+      ownerAvatarUrl,
+      sandboxId,
+      projectId,
+      title,
+      branch,
+      visibility,
+      orgRole,
+      liveStatus,
+      shellJson,
+      summaryJson,
       now,
     );
 
-    if (input.granteeUserIds !== undefined) {
+    if (grantsProvided) {
       this.ctx.storage.sql.exec(
         "DELETE FROM org_shared_thread_grants WHERE thread_id = ?",
-        input.summary.id,
+        threadId,
       );
-      for (const userId of input.granteeUserIds) {
+      for (const grant of effectiveGrants) {
         this.ctx.storage.sql.exec(
-          "INSERT OR IGNORE INTO org_shared_thread_grants (thread_id, user_id, created_at) VALUES (?, ?, ?)",
-          input.summary.id,
-          userId,
+          "INSERT OR REPLACE INTO org_shared_thread_grants (thread_id, user_id, role, created_at) VALUES (?, ?, ?, ?)",
+          threadId,
+          grant.userId,
+          grant.role,
           now,
         );
       }
     }
+  }
+
+  async updateSharedThreadLiveState(input: {
+    readonly threadId: string;
+    readonly ownerUserId: string;
+    readonly title?: string;
+    readonly branch?: string | null;
+    readonly liveStatus?: string;
+    readonly shellJson?: string | null;
+    readonly projectId?: string;
+    readonly sandboxId?: string | null;
+  }): Promise<boolean> {
+    const existing = this.ctx.storage.sql
+      .exec<{
+        owner_user_id: string;
+        project_id: string;
+        title: string;
+        branch: string | null;
+        live_status: string | null;
+        shell_json: string | null;
+        sandbox_id: string | null;
+      }>(
+        `SELECT owner_user_id, project_id, title, branch, live_status, shell_json, sandbox_id
+         FROM org_shared_threads WHERE thread_id = ? LIMIT 1`,
+        input.threadId,
+      )
+      .toArray()[0];
+    if (!existing || existing.owner_user_id !== input.ownerUserId) {
+      return false;
+    }
+    const nextProjectId = input.projectId?.trim() || existing.project_id;
+    const nextTitle = input.title?.trim() || existing.title;
+    const nextBranch = input.branch !== undefined ? input.branch : existing.branch;
+    const nextStatus = input.liveStatus?.trim() || existing.live_status || "idle";
+    const nextShellJson = input.shellJson !== undefined ? input.shellJson : existing.shell_json;
+    const nextSandboxId = input.sandboxId !== undefined ? input.sandboxId : existing.sandbox_id;
+    this.ctx.storage.sql.exec(
+      `UPDATE org_shared_threads
+       SET project_id = ?, title = ?, branch = ?, live_status = ?, shell_json = ?, sandbox_id = ?, updated_at = ?
+       WHERE thread_id = ? AND owner_user_id = ?`,
+      nextProjectId,
+      nextTitle,
+      nextBranch,
+      nextStatus,
+      nextShellJson,
+      nextSandboxId,
+      Date.now(),
+      input.threadId,
+      input.ownerUserId,
+    );
+    return true;
   }
 
   async unshareThread(threadId: string, ownerUserId: string): Promise<boolean> {
@@ -1039,83 +1458,180 @@ export class OrgDO extends DurableObject<AppEnv> {
     return true;
   }
 
-  async listVisibleSharedThreads(userId: string): Promise<Array<StoredThreadSummary>> {
+  async listVisibleSharedThreads(userId: string): Promise<Array<VisibleSharedThreadEntry>> {
+    const isActiveOrgMember = await this.isActiveMember(userId);
     const rows = this.ctx.storage.sql
-      .exec<{ summary_json: string }>(
-        `SELECT s.summary_json
-         FROM org_shared_threads s
-         WHERE s.owner_user_id != ?
-           AND (
-             s.visibility = 'org'
-             OR EXISTS (
-               SELECT 1 FROM org_shared_thread_grants g
-               WHERE g.thread_id = s.thread_id AND g.user_id = ?
-             )
-           )
-         ORDER BY s.updated_at DESC`,
-        userId,
-        userId,
+      .exec<{
+        thread_id: string;
+        owner_user_id: string;
+        owner_github_login: string;
+        owner_display_name: string | null;
+        owner_avatar_url: string | null;
+        project_id: string;
+        title: string;
+        branch: string | null;
+        visibility: string;
+        org_role: string | null;
+        live_status: string | null;
+        shell_json: string | null;
+        updated_at: number;
+      }>(
+        `SELECT thread_id, owner_user_id, owner_github_login, owner_display_name, owner_avatar_url,
+                project_id, title, branch, visibility, org_role, live_status, shell_json, updated_at
+         FROM org_shared_threads
+         ORDER BY updated_at DESC`,
       )
       .toArray();
-    return rows.map((row) => JSON.parse(row.summary_json) as StoredThreadSummary);
+    if (rows.length === 0) return [];
+
+    const grantRows = this.ctx.storage.sql
+      .exec<{ thread_id: string; user_id: string; role: string | null }>(
+        `SELECT thread_id, user_id, role FROM org_shared_thread_grants`,
+      )
+      .toArray();
+    const grantCountByThread = new Map<string, number>();
+    const userGrantByThread = new Map<string, ThreadGrantRole>();
+    for (const g of grantRows) {
+      grantCountByThread.set(g.thread_id, (grantCountByThread.get(g.thread_id) ?? 0) + 1);
+      if (g.user_id === userId) {
+        userGrantByThread.set(g.thread_id, g.role === "collaborate" ? "collaborate" : "view");
+      }
+    }
+
+    const visible: Array<VisibleSharedThreadEntry> = [];
+    for (const row of rows) {
+      const orgRole = normalizeThreadOrgRole(row.org_role, row.visibility);
+      const myRole = resolveThreadAccessRole({
+        userId,
+        ownerUserId: row.owner_user_id,
+        isActiveOrgMember,
+        orgRole,
+        grantRole: userGrantByThread.get(row.thread_id) ?? null,
+      });
+      if (myRole === "none") continue;
+      const ownerInfo = this.resolveOwnerDisplay(row);
+      visible.push({
+        threadId: row.thread_id,
+        ownerUserId: row.owner_user_id,
+        ownerGithubLogin: row.owner_github_login,
+        ownerDisplayName: ownerInfo.displayName,
+        ownerAvatarUrl: ownerInfo.avatarUrl,
+        projectId: row.project_id,
+        title: row.title,
+        branch: row.branch ?? null,
+        orgRole,
+        myRole,
+        visibility: orgRole !== "none" ? "org" : "members",
+        liveStatus: row.live_status || "idle",
+        grantCount: grantCountByThread.get(row.thread_id) ?? 0,
+        shellJson: row.shell_json ?? null,
+        updatedAt: row.updated_at,
+      });
+    }
+    return visible;
+  }
+
+  async listSharedThreadAudienceUserIds(threadId: string): Promise<Array<string>> {
+    const row = this.ctx.storage.sql
+      .exec<{ owner_user_id: string; visibility: string; org_role: string | null }>(
+        `SELECT owner_user_id, visibility, org_role FROM org_shared_threads WHERE thread_id = ? LIMIT 1`,
+        threadId,
+      )
+      .toArray()[0];
+    if (!row) return [];
+    const orgRole = normalizeThreadOrgRole(row.org_role, row.visibility);
+    if (orgRole === "view" || orgRole === "collaborate") {
+      return this.ctx.storage.sql
+        .exec<{ user_id: string }>(
+          `SELECT user_id FROM org_members WHERE status = 'active' AND user_id != ?`,
+          row.owner_user_id,
+        )
+        .toArray()
+        .map((m) => m.user_id);
+    }
+    return this.ctx.storage.sql
+      .exec<{ user_id: string }>(
+        `SELECT g.user_id
+         FROM org_shared_thread_grants g
+         INNER JOIN org_members m ON m.user_id = g.user_id
+         WHERE g.thread_id = ?
+           AND g.user_id != ?
+           AND m.status = 'active'
+           AND COALESCE(g.role, 'view') IN ('view', 'collaborate')`,
+        threadId,
+        row.owner_user_id,
+      )
+      .toArray()
+      .map((m) => m.user_id);
+  }
+
+  async listSharedThreadIdsForOwner(ownerUserId: string): Promise<Array<string>> {
+    return this.ctx.storage.sql
+      .exec<{ thread_id: string }>(
+        `SELECT thread_id FROM org_shared_threads WHERE owner_user_id = ?`,
+        ownerUserId,
+      )
+      .toArray()
+      .map((r) => r.thread_id);
+  }
+
+  async listAllSharedThreadOwners(): Promise<
+    Array<{ readonly threadId: string; readonly ownerUserId: string }>
+  > {
+    return this.ctx.storage.sql
+      .exec<{ thread_id: string; owner_user_id: string }>(
+        `SELECT thread_id, owner_user_id FROM org_shared_threads`,
+      )
+      .toArray()
+      .map((r) => ({ threadId: r.thread_id, ownerUserId: r.owner_user_id }));
   }
 
   async getSharedThread(threadId: string): Promise<{
     readonly threadId: string;
     readonly ownerUserId: string;
     readonly ownerGithubLogin: string;
+    readonly ownerDisplayName: string;
+    readonly ownerAvatarUrl: string | null;
     readonly visibility: "org" | "members";
+    readonly orgRole: ThreadOrgRole;
     readonly granteeUserIds: ReadonlyArray<string>;
+    readonly grants: ReadonlyArray<ThreadMemberGrant>;
   } | null> {
     const row = this.ctx.storage.sql
       .exec<{
         thread_id: string;
         owner_user_id: string;
         owner_github_login: string;
-        visibility: "org" | "members";
+        owner_display_name: string | null;
+        owner_avatar_url: string | null;
+        visibility: string;
+        org_role: string | null;
       }>(
-        `SELECT thread_id, owner_user_id, owner_github_login, visibility
+        `SELECT thread_id, owner_user_id, owner_github_login, owner_display_name, owner_avatar_url, visibility, org_role
          FROM org_shared_threads WHERE thread_id = ? LIMIT 1`,
         threadId,
       )
       .toArray()[0];
     if (!row) return null;
-    const grants = this.ctx.storage.sql
-      .exec<{ user_id: string }>(
-        `SELECT user_id FROM org_shared_thread_grants WHERE thread_id = ?`,
-        threadId,
-      )
-      .toArray()
-      .map((g) => g.user_id);
+    const orgRole = normalizeThreadOrgRole(row.org_role, row.visibility);
+    const grants = this.listGrantsForThread(threadId);
+    const ownerInfo = this.resolveOwnerDisplay(row);
     return {
       threadId: row.thread_id,
       ownerUserId: row.owner_user_id,
       ownerGithubLogin: row.owner_github_login,
-      visibility: row.visibility,
-      granteeUserIds: grants,
+      ownerDisplayName: ownerInfo.displayName,
+      ownerAvatarUrl: ownerInfo.avatarUrl,
+      visibility: orgRole !== "none" ? "org" : "members",
+      orgRole,
+      granteeUserIds: grants.map((g) => g.userId),
+      grants,
     };
   }
 
   async hasReadAccessToSharedThread(threadId: string, userId: string): Promise<boolean> {
-    const rows = this.ctx.storage.sql
-      .exec<{ thread_id: string }>(
-        `SELECT s.thread_id
-         FROM org_shared_threads s
-         WHERE s.thread_id = ?
-           AND (
-             s.owner_user_id = ?
-             OR s.visibility = 'org'
-             OR EXISTS (
-               SELECT 1 FROM org_shared_thread_grants g
-               WHERE g.thread_id = s.thread_id AND g.user_id = ?
-             )
-           )`,
-        threadId,
-        userId,
-        userId,
-      )
-      .toArray();
-    return rows.length > 0;
+    const access = await this.getThreadAccess(threadId, userId);
+    return access !== null && access.role !== "none";
   }
 
   async getActiveMemberAccess(userId: string): Promise<ActiveMemberAccess | null> {
