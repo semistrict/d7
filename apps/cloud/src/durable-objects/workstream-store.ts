@@ -7,18 +7,21 @@ import {
   WORKSTREAM_ITEM_KINDS,
   WORKSTREAM_ITEM_TITLE_MAX_CHARS,
   WORKSTREAM_MAX_ITEMS,
+  WORKSTREAM_MAX_SPLITS,
   WORKSTREAM_STATUSES,
   WORKSTREAM_TASK_STATUSES,
   WORKSTREAM_TEMPLATES,
   WORKSTREAM_TITLE_MAX_CHARS,
   type CreateWorkstreamInput,
   type CreateWorkstreamItemInput,
+  type SplitWorkstreamInput,
   type ThreadAccessMode,
   type ThreadAccessRole,
   type UpdateWorkstreamItemPatch,
   type UpdateWorkstreamPatch,
   type WorkstreamAuthor,
   type WorkstreamDetail,
+  type WorkstreamInitialItemInput,
   type WorkstreamItemKind,
   type WorkstreamItemRecord,
   type WorkstreamRecord,
@@ -357,6 +360,74 @@ function parseShellJson(raw: string | null): Record<string, unknown> | null {
   }
 }
 
+function prepareInitialItems(
+  kind: "task" | "check",
+  raw: ReadonlyArray<string | WorkstreamInitialItemInput> | undefined,
+): Array<{
+  readonly title: string;
+  readonly body: string;
+  readonly status: string;
+  readonly position: number;
+}> {
+  if (!Array.isArray(raw)) return [];
+  const defaultStatus = kind === "task" ? "todo" : "pending";
+  const prepared: Array<{
+    readonly title: string;
+    readonly body: string;
+    readonly status: string;
+    readonly position: number;
+  }> = [];
+  for (const entry of raw) {
+    if (typeof entry === "string") {
+      const title = clampString(entry.trim(), WORKSTREAM_ITEM_TITLE_MAX_CHARS);
+      if (!title) continue;
+      prepared.push({
+        title,
+        body: "",
+        status: defaultStatus,
+        position: prepared.length,
+      });
+      continue;
+    }
+    if (!entry || typeof entry !== "object") continue;
+    const title = clampString(
+      typeof entry.title === "string" ? entry.title.trim() : "",
+      WORKSTREAM_ITEM_TITLE_MAX_CHARS,
+    );
+    if (!title) continue;
+    prepared.push({
+      title,
+      body:
+        typeof entry.body === "string"
+          ? clampString(entry.body, WORKSTREAM_ITEM_BODY_MAX_CHARS)
+          : "",
+      status: normalizeItemStatus(kind, entry.status ?? defaultStatus),
+      position: prepared.length,
+    });
+  }
+  return prepared;
+}
+
+export interface SplitWorkstreamStoreResult {
+  readonly source: WorkstreamSummary;
+  readonly sourceOrgSummary: WorkstreamSummary;
+  readonly removedSourceItemIds: ReadonlyArray<string>;
+  readonly sourceAuditNote: WorkstreamItemRecord | null;
+  readonly created: ReadonlyArray<{
+    readonly workstream: WorkstreamSummary;
+    readonly orgSummary: WorkstreamSummary;
+    readonly items: ReadonlyArray<WorkstreamItemRecord>;
+    readonly movedItemIds: ReadonlyArray<string>;
+    readonly movedThreadIds: ReadonlyArray<string>;
+  }>;
+  readonly movedThreads: ReadonlyArray<{
+    readonly threadId: string;
+    readonly previousWorkstreamId: string | null;
+    readonly newWorkstreamId: string;
+  }>;
+  readonly skippedThreadIds: ReadonlyArray<string>;
+}
+
 function summarizeWorkstream(
   record: WorkstreamRecord,
   items: ReadonlyArray<WorkstreamItemRecord>,
@@ -538,33 +609,8 @@ export class WorkstreamStore {
     const defaultBranch = normalizeOptionalId(input.defaultBranch, 256);
     const createdByUserId = normalizeOptionalId(input.createdByUserId);
     const createdByName = normalizeOptionalId(input.createdByName, 128);
-    const preparedTasks = (Array.isArray(input.initialTasks) ? input.initialTasks : [])
-      .map((entry, idx) => {
-        const normalized = typeof entry === "string" ? { title: entry } : entry;
-        const t = normalized?.title?.trim() ?? "";
-        if (!t) return null;
-        return {
-          title: t,
-          body: normalized.body ?? "",
-          status: normalizeItemStatus("task", normalized.status ?? "todo"),
-          position: idx,
-        };
-      })
-      .filter((x): x is NonNullable<typeof x> => x !== null);
-
-    const preparedChecks = (Array.isArray(input.initialChecks) ? input.initialChecks : [])
-      .map((entry, idx) => {
-        const normalized = typeof entry === "string" ? { title: entry } : entry;
-        const t = normalized?.title?.trim() ?? "";
-        if (!t) return null;
-        return {
-          title: t,
-          body: normalized.body ?? "",
-          status: normalizeItemStatus("check", normalized.status ?? "pending"),
-          position: idx,
-        };
-      })
-      .filter((x): x is NonNullable<typeof x> => x !== null);
+    const preparedTasks = prepareInitialItems("task", input.initialTasks);
+    const preparedChecks = prepareInitialItems("check", input.initialChecks);
 
     if (preparedTasks.length + preparedChecks.length > WORKSTREAM_MAX_ITEMS) {
       throw createWorkstreamStoreError(
@@ -737,6 +783,381 @@ export class WorkstreamStore {
     this.sql.exec(`DELETE FROM workstream_items WHERE workstream_id = ?`, workstreamId);
     this.sql.exec(`DELETE FROM workstreams WHERE id = ?`, workstreamId);
     return true;
+  }
+
+  splitWorkstream(
+    input: SplitWorkstreamInput,
+    options?: {
+      readonly memberNames?: ReadonlyMap<string, string> | undefined;
+      readonly viewer?: WorkstreamViewerContext | undefined;
+      readonly authorizeThreadMove?: ((threadId: string) => boolean) | undefined;
+    },
+  ): SplitWorkstreamStoreResult {
+    const source = this.getWorkstream(input.sourceWorkstreamId);
+    if (!source) {
+      throw createWorkstreamStoreError(`Workstream "${input.sourceWorkstreamId}" not found.`, 404);
+    }
+    if (!Array.isArray(input.splits) || input.splits.length === 0) {
+      throw createWorkstreamStoreError("At least 1 split specification is required.", 400);
+    }
+    if (input.splits.length > WORKSTREAM_MAX_SPLITS) {
+      throw createWorkstreamStoreError(
+        `Cannot split into more than ${WORKSTREAM_MAX_SPLITS} workstreams at once.`,
+        400,
+      );
+    }
+
+    const sourcePatch = input.sourcePatch;
+    if (sourcePatch) {
+      if (sourcePatch.title !== undefined) {
+        const nextTitle = clampString(sourcePatch.title.trim(), WORKSTREAM_TITLE_MAX_CHARS);
+        if (!nextTitle) {
+          throw createWorkstreamStoreError("Workstream title cannot be empty.", 400);
+        }
+      }
+      if (
+        sourcePatch.status !== undefined &&
+        !WORKSTREAM_STATUSES.has(sourcePatch.status as WorkstreamStatus)
+      ) {
+        throw createWorkstreamStoreError(
+          `Invalid workstream status "${String(sourcePatch.status)}".`,
+          400,
+        );
+      }
+    }
+
+    const sourceItems = this.listItemsForWorkstream(source.id);
+    const sourceItemsById = new Map(sourceItems.map((item) => [item.id, item]));
+    const claimedMovedItemIds = new Set<string>();
+
+    const preparedSplits = input.splits.map((spec, idx) => {
+      if (!spec || typeof spec !== "object") {
+        throw createWorkstreamStoreError(`Split #${idx + 1} must be an object.`, 400);
+      }
+      const title = clampString(
+        typeof spec.title === "string" ? spec.title.trim() : "",
+        WORKSTREAM_TITLE_MAX_CHARS,
+      );
+      if (!title) {
+        throw createWorkstreamStoreError(`Split #${idx + 1} title is required.`, 400);
+      }
+      if (
+        spec.template !== undefined &&
+        spec.template !== null &&
+        !WORKSTREAM_TEMPLATES.has(spec.template as WorkstreamTemplate)
+      ) {
+        throw createWorkstreamStoreError(
+          `Invalid workstream template "${String(spec.template)}".`,
+          400,
+        );
+      }
+      const template = normalizeWorkstreamTemplate(spec.template ?? source.template);
+      const goal = clampString(
+        typeof spec.goal === "string" ? spec.goal.trim() : "",
+        WORKSTREAM_GOAL_MAX_CHARS,
+      );
+      const brief = clampString(
+        typeof spec.brief === "string" ? spec.brief : "",
+        WORKSTREAM_BRIEF_MAX_CHARS,
+      );
+      const projectId =
+        spec.projectId !== undefined ? normalizeOptionalId(spec.projectId) : source.projectId;
+      const defaultBranch =
+        spec.defaultBranch !== undefined
+          ? normalizeOptionalId(spec.defaultBranch, 256)
+          : source.defaultBranch;
+      const keepInSource = Boolean(spec.keepInSource);
+
+      const seenItemIds = new Set<string>();
+      const matchedItems: Array<WorkstreamItemRecord> = [];
+      if (Array.isArray(spec.itemIds)) {
+        for (const rawId of spec.itemIds) {
+          if (typeof rawId !== "string") continue;
+          const itemId = rawId.trim();
+          if (!itemId || seenItemIds.has(itemId)) continue;
+          seenItemIds.add(itemId);
+          if (!keepInSource) {
+            if (claimedMovedItemIds.has(itemId)) {
+              throw createWorkstreamStoreError(
+                `Item "${itemId}" cannot be moved into multiple split workstreams.`,
+                400,
+              );
+            }
+            claimedMovedItemIds.add(itemId);
+          }
+          const found = sourceItemsById.get(itemId);
+          if (found) {
+            matchedItems.push(found);
+          }
+        }
+      }
+
+      const seenThreadIds = new Set<string>();
+      const threadIds: Array<string> = [];
+      if (Array.isArray(spec.threadIds)) {
+        for (const rawTid of spec.threadIds) {
+          if (typeof rawTid !== "string") continue;
+          const tid = rawTid.trim();
+          if (!tid || seenThreadIds.has(tid)) continue;
+          seenThreadIds.add(tid);
+          threadIds.push(tid);
+        }
+      }
+
+      const initialTasks = prepareInitialItems("task", spec.initialTasks);
+      const initialChecks = prepareInitialItems("check", spec.initialChecks);
+      if (matchedItems.length + initialTasks.length + initialChecks.length > WORKSTREAM_MAX_ITEMS) {
+        throw createWorkstreamStoreError(
+          `Split "${title}" exceeds the ${WORKSTREAM_MAX_ITEMS}-item limit.`,
+          400,
+        );
+      }
+
+      return {
+        title,
+        goal,
+        brief,
+        template,
+        projectId,
+        defaultBranch,
+        keepInSource,
+        matchedItems,
+        threadIds,
+        initialTasks,
+        initialChecks,
+      };
+    });
+
+    // All validation passed — execute mutations atomically in SQLite.
+    const nowIso = new Date().toISOString();
+    const createdByUserId = normalizeOptionalId(input.createdByUserId);
+    const createdByName = normalizeOptionalId(input.createdByName, 128);
+    const defaultAuthor: WorkstreamAuthor | null =
+      input.author ??
+      (createdByName
+        ? {
+            kind: "human",
+            userId: createdByUserId,
+            displayName: createdByName,
+          }
+        : null);
+    const trimmedNote = typeof input.note === "string" ? input.note.trim() : "";
+
+    const removedSourceItemIds: Array<string> = [];
+    const movedThreads: Array<{
+      readonly threadId: string;
+      readonly previousWorkstreamId: string | null;
+      readonly newWorkstreamId: string;
+    }> = [];
+    const skippedThreadIds: Array<string> = [];
+    const alreadyMovedThreadIds = new Set<string>();
+
+    const createdEntriesMeta: Array<{
+      readonly id: string;
+      readonly title: string;
+      readonly items: Array<WorkstreamItemRecord>;
+      readonly movedItemIds: Array<string>;
+      readonly movedThreadIds: Array<string>;
+    }> = [];
+
+    for (const split of preparedSplits) {
+      const newWsId = `ws_${crypto.randomUUID().replaceAll("-", "").slice(0, 16)}`;
+      this.sql.exec(
+        `INSERT INTO workstreams (
+           id, title, goal, template, status, project_id, default_branch, brief,
+           created_by_user_id, created_by_name, created_at, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        newWsId,
+        split.title,
+        split.goal,
+        split.template,
+        "active",
+        split.projectId,
+        split.defaultBranch,
+        split.brief,
+        createdByUserId,
+        createdByName,
+        nowIso,
+        nowIso,
+      );
+
+      const posByKind: Record<WorkstreamItemKind, number> = { task: 0, check: 0, note: 0 };
+      const createdItems: Array<WorkstreamItemRecord> = [];
+      const movedItemIds: Array<string> = [];
+
+      for (const srcItem of split.matchedItems) {
+        const position = posByKind[srcItem.kind]++;
+        if (!split.keepInSource) {
+          this.sql.exec(
+            `UPDATE workstream_items
+             SET workstream_id = ?, position = ?, updated_at = ?
+             WHERE workstream_id = ? AND id = ?`,
+            newWsId,
+            position,
+            nowIso,
+            source.id,
+            srcItem.id,
+          );
+          removedSourceItemIds.push(srcItem.id);
+          movedItemIds.push(srcItem.id);
+          createdItems.push({
+            ...srcItem,
+            workstreamId: newWsId,
+            position,
+            updatedAt: nowIso,
+          });
+        } else {
+          const copied = this.createItem(newWsId, {
+            kind: srcItem.kind,
+            title: srcItem.title,
+            body: srcItem.body,
+            status: srcItem.status,
+            threadId: srcItem.threadId,
+            assigneeUserId: srcItem.assigneeUserId,
+            assigneeName: srcItem.assigneeName,
+            evidence: srcItem.evidence,
+            author: srcItem.author,
+            position,
+          });
+          movedItemIds.push(copied.id);
+          createdItems.push(copied);
+        }
+      }
+
+      for (const task of split.initialTasks) {
+        const position = posByKind.task++;
+        createdItems.push(
+          this.createItem(newWsId, {
+            kind: "task",
+            title: task.title,
+            body: task.body,
+            status: task.status,
+            author: defaultAuthor,
+            position,
+          }),
+        );
+      }
+
+      for (const check of split.initialChecks) {
+        const position = posByKind.check++;
+        createdItems.push(
+          this.createItem(newWsId, {
+            kind: "check",
+            title: check.title,
+            body: check.body,
+            status: check.status,
+            author: defaultAuthor,
+            position,
+          }),
+        );
+      }
+
+      if (createdItems.length < WORKSTREAM_MAX_ITEMS) {
+        const provenanceLines = [`Split from workstream "${source.title}" (${source.id}).`];
+        if (trimmedNote) {
+          provenanceLines.push("", trimmedNote);
+        }
+        createdItems.push(
+          this.createItem(newWsId, {
+            kind: "note",
+            title: `Split from "${source.title}"`,
+            body: provenanceLines.join("\n"),
+            status: "open",
+            author: defaultAuthor,
+            position: posByKind.note++,
+          }),
+        );
+      }
+
+      const movedThreadIds: Array<string> = [];
+      for (const tid of split.threadIds) {
+        if (alreadyMovedThreadIds.has(tid)) {
+          skippedThreadIds.push(tid);
+          continue;
+        }
+        if (options?.authorizeThreadMove && !options.authorizeThreadMove(tid)) {
+          skippedThreadIds.push(tid);
+          continue;
+        }
+        const linked = this.linkThread(tid, newWsId);
+        if (!linked.found) {
+          skippedThreadIds.push(tid);
+          continue;
+        }
+        alreadyMovedThreadIds.add(tid);
+        movedThreadIds.push(tid);
+        movedThreads.push({
+          threadId: tid,
+          previousWorkstreamId: linked.previousWorkstreamId,
+          newWorkstreamId: newWsId,
+        });
+      }
+
+      createdEntriesMeta.push({
+        id: newWsId,
+        title: split.title,
+        items: createdItems,
+        movedItemIds,
+        movedThreadIds,
+      });
+    }
+
+    if (
+      sourcePatch &&
+      (sourcePatch.title !== undefined ||
+        sourcePatch.goal !== undefined ||
+        sourcePatch.brief !== undefined ||
+        sourcePatch.status !== undefined)
+    ) {
+      this.updateWorkstream(source.id, {
+        ...(sourcePatch.title !== undefined ? { title: sourcePatch.title } : {}),
+        ...(sourcePatch.goal !== undefined ? { goal: sourcePatch.goal } : {}),
+        ...(sourcePatch.brief !== undefined ? { brief: sourcePatch.brief } : {}),
+        ...(sourcePatch.status !== undefined ? { status: sourcePatch.status } : {}),
+      });
+    } else {
+      this.touchWorkstream(source.id, nowIso);
+    }
+
+    const remainingSourceCount = sourceItems.length - removedSourceItemIds.length;
+    let sourceAuditNote: WorkstreamItemRecord | null = null;
+    if (remainingSourceCount < WORKSTREAM_MAX_ITEMS) {
+      const summaryLines = createdEntriesMeta.map((c) => `- ${c.title} (${c.id})`);
+      if (trimmedNote) {
+        summaryLines.push("", trimmedNote);
+      }
+      sourceAuditNote = this.createItem(source.id, {
+        kind: "note",
+        title: `Split into ${createdEntriesMeta.length} workstream${createdEntriesMeta.length === 1 ? "" : "s"}`,
+        body: summaryLines.join("\n"),
+        status: "open",
+        author: defaultAuthor,
+      });
+    }
+
+    const sourceSummary = this.getWorkstreamSummary(
+      source.id,
+      options?.memberNames,
+      options?.viewer,
+    )!;
+    const sourceOrgSummary = this.getWorkstreamSummary(source.id, options?.memberNames)!;
+    const created = createdEntriesMeta.map((entry) => ({
+      workstream: this.getWorkstreamSummary(entry.id, options?.memberNames, options?.viewer)!,
+      orgSummary: this.getWorkstreamSummary(entry.id, options?.memberNames)!,
+      items: entry.items,
+      movedItemIds: entry.movedItemIds,
+      movedThreadIds: entry.movedThreadIds,
+    }));
+
+    return {
+      source: sourceSummary,
+      sourceOrgSummary,
+      removedSourceItemIds,
+      sourceAuditNote,
+      created,
+      movedThreads,
+      skippedThreadIds,
+    };
   }
 
   createItem(workstreamId: string, input: CreateWorkstreamItemInput): WorkstreamItemRecord {

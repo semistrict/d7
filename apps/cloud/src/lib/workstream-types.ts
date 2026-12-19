@@ -77,6 +77,7 @@ export const WORKSTREAM_ITEM_BODY_MAX_CHARS = 8 * 1024;
 export const WORKSTREAM_ITEM_EVIDENCE_MAX_CHARS = 4 * 1024;
 export const WORKSTREAM_MAX_ITEMS = 200;
 export const WORKSTREAM_MAX_TRACKS = 12;
+export const WORKSTREAM_MAX_SPLITS = 8;
 
 export interface WorkstreamAuthor {
   readonly kind: "human" | "agent";
@@ -215,6 +216,45 @@ export interface UpdateWorkstreamItemPatch {
   readonly assigneeName?: string | null;
   readonly evidence?: string | null;
   readonly position?: number;
+}
+
+export interface WorkstreamSplitSpec {
+  readonly title: string;
+  readonly goal?: string | null;
+  readonly brief?: string | null;
+  readonly template?: WorkstreamTemplate | string | null;
+  readonly defaultBranch?: string | null;
+  readonly projectId?: string | null;
+  readonly itemIds?: ReadonlyArray<string>;
+  readonly threadIds?: ReadonlyArray<string>;
+  readonly initialTasks?: ReadonlyArray<string | WorkstreamInitialItemInput>;
+  readonly initialChecks?: ReadonlyArray<string | WorkstreamInitialItemInput>;
+  readonly keepInSource?: boolean;
+}
+
+export interface SplitWorkstreamInput {
+  readonly sourceWorkstreamId: string;
+  readonly splits: ReadonlyArray<WorkstreamSplitSpec>;
+  readonly sourcePatch?: {
+    readonly title?: string;
+    readonly goal?: string;
+    readonly brief?: string;
+    readonly status?: WorkstreamStatus | string;
+  };
+  readonly note?: string | null;
+  readonly createdByUserId?: string | null;
+  readonly createdByName?: string | null;
+  readonly author?: WorkstreamAuthor | null;
+}
+
+export interface SplitWorkstreamResult {
+  readonly source: WorkstreamSummary;
+  readonly created: ReadonlyArray<{
+    readonly workstream: WorkstreamSummary;
+    readonly movedItemIds: ReadonlyArray<string>;
+    readonly movedThreadIds: ReadonlyArray<string>;
+  }>;
+  readonly skippedThreadIds: ReadonlyArray<string>;
 }
 
 export type WorkstreamLiveServerEvent =
