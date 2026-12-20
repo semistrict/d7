@@ -16,6 +16,8 @@ import ChatView from "./ChatView";
 import { PoppedOutThreadState } from "./ThreadPopoutHost";
 import { WorkspacePageHeader } from "./WorkspacePageHeader";
 import { BackgroundThreadContext, HiddenThreadContext } from "./chat/backgroundThread";
+import { useDockyardContext } from "./cloud/DockyardOrgSwitcher";
+import { SharedThreadView } from "./cloud/multiplayer/SharedThreadView";
 import { Button } from "./ui/button";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle } from "./ui/empty";
 import { SidebarInset } from "./ui/sidebar";
@@ -91,6 +93,7 @@ export function ThreadRouteView({
   background?: boolean;
 }) {
   const navigate = useNavigate();
+  const dockyardContext = useDockyardContext();
   // Matches still name the thread being left while a navigation away from it loads.
   const navigating = useRouterState({ select: (state) => state.isLoading });
   const draftId = target.kind === "draft" ? target.draftId : null;
@@ -250,7 +253,15 @@ export function ThreadRouteView({
       redirect = <Navigate to="/" replace />;
     }
   } else if (renderState === "unreachable") {
-    view = <UnreachableEnvironmentState />;
+    view =
+      dockyardContext !== null ? (
+        <SharedThreadView
+          environmentId={target.threadRef.environmentId}
+          threadId={target.threadRef.threadId}
+        />
+      ) : (
+        <UnreachableEnvironmentState />
+      );
   } else if (hiddenByTagFilter) {
     redirect = <Navigate to="/" replace />;
   } else if (loadFailure !== null) {

@@ -1,0 +1,426 @@
+import {
+  applyThreadStreamItem,
+  initialThreadStreamState,
+  type ThreadStreamState,
+} from "@t3tools/client-runtime/state/thread-stream";
+import {
+  OrchestrationV2ThreadProjection,
+  OrchestrationV2ThreadStreamItem,
+} from "@t3tools/contracts";
+import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
+import type { DockyardContext } from "~/lib/dockyardApi";
+import { formatDockyardMemberLabel } from "../DockyardMemberAvatar";
+import type { OrgPresencePeer, ThreadAccessRole, ThreadAccessSummary } from "./multiplayerApi";
+
+export const SHARED_THREAD_CLOSE_REVOKED = 4003;
+export const SHARED_THREAD_CLOSE_NOT_FOUND = 4004;
+export const SHARED_THREAD_HEARTBEAT_INTERVAL_MS = 25_000;
+export const SHARED_THREAD_INITIAL_RECONNECT_DELAY_MS = 1_000;
+export const SHARED_THREAD_MAX_RECONNECT_DELAY_MS = 15_000;
+
+export type SharedThreadMetaRole = "owner" | "collaborate" | "view";
+
+export interface SharedThreadMeta {
+  readonly live: boolean;
+  readonly threadId: string;
+  readonly environmentId: string | null;
+  readonly machineLabel: string | null;
+  readonly ownerUserId: string;
+  readonly ownerDisplayName: string;
+  readonly role: SharedThreadMetaRole;
+}
+
+export type SharedThreadServerFrame =
+  | ({ readonly type: "meta" } & SharedThreadMeta)
+  | { readonly type: "thread"; readonly item: OrchestrationV2ThreadStreamItem }
+  | {
+      readonly type: "cached-snapshot";
+      readonly snapshot: {
+        readonly snapshotSequence: number;
+        readonly projection: OrchestrationV2ThreadProjection;
+      };
+    }
+  | { readonly type: "revoked"; readonly reason: string }
+  | { readonly type: "error"; readonly message: string }
+  | { readonly type: "pong" };
+
+export type SharedThreadConnectionStatus = "connecting" | "connected" | "reconnecting" | "closed";
+
+export type SharedThreadTerminalError =
+  | { readonly kind: "revoked"; readonly reason: string | null }
+  | { readonly kind: "not-found"; readonly reason: string | null };
+
+export interface SharedThreadStreamState extends ThreadStreamState {
+  readonly meta: SharedThreadMeta | null;
+  readonly connectionStatus: SharedThreadConnectionStatus;
+  readonly terminalError: SharedThreadTerminalError | null;
+  readonly lastError: string | null;
+}
+
+export type SharedThreadStreamAction =
+  | SharedThreadServerFrame
+  | { readonly type: "connection"; readonly status: SharedThreadConnectionStatus }
+  | { readonly type: "close"; readonly code: number; readonly reason?: string | undefined };
+
+export const initialSharedThreadStreamState: SharedThreadStreamState = {
+  ...initialThreadStreamState,
+  meta: null,
+  connectionStatus: "connecting",
+  terminalError: null,
+  lastError: null,
+};
+
+const decodeThreadStreamItem = Schema.decodeUnknownOption(
+  Schema.toCodecJson(OrchestrationV2ThreadStreamItem),
+);
+const decodeThreadProjection = Schema.decodeUnknownOption(
+  Schema.toCodecJson(OrchestrationV2ThreadProjection),
+);
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null;
+}
+
+function isSharedThreadMetaRole(value: unknown): value is SharedThreadMetaRole {
+  return value === "owner" || value === "collaborate" || value === "view";
+}
+
+export function buildSharedThreadWsUrl(
+  threadId: string,
+  environmentId: string,
+  location: { readonly protocol: string; readonly host: string } = window.location,
+): string {
+  const protocol = location.protocol === "https:" ? "wss:" : "ws:";
+  return `${protocol}//${location.host}/api/dockyard/threads/${encodeURIComponent(threadId)}/live/ws?environmentId=${encodeURIComponent(environmentId)}`;
+}
+
+export function shouldReconnectSharedThreadClose(code: number): boolean {
+  return code !== SHARED_THREAD_CLOSE_REVOKED && code !== SHARED_THREAD_CLOSE_NOT_FOUND;
+}
+
+export function sharedThreadReconnectDelayMs(attempt: number): number {
+  const exponent = Math.max(0, attempt);
+  return Math.min(
+    SHARED_THREAD_MAX_RECONNECT_DELAY_MS,
+    SHARED_THREAD_INITIAL_RECONNECT_DELAY_MS * 2 ** exponent,
+  );
+}
+
+/** Returns null for malformed or unknown frames so a bad frame is ignored, not fatal. */
+export function parseSharedThreadServerFrame(raw: string): SharedThreadServerFrame | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (!isRecord(parsed) || typeof parsed.type !== "string") {
+    return null;
+  }
+
+  switch (parsed.type) {
+    case "meta": {
+      if (
+        typeof parsed.live !== "boolean" ||
+        typeof parsed.threadId !== "string" ||
+        (parsed.environmentId !== null && typeof parsed.environmentId !== "string") ||
+        (parsed.machineLabel !== null && typeof parsed.machineLabel !== "string") ||
+        typeof parsed.ownerUserId !== "string" ||
+        typeof parsed.ownerDisplayName !== "string" ||
+        !isSharedThreadMetaRole(parsed.role)
+      ) {
+        return null;
+      }
+      return {
+        type: "meta",
+        live: parsed.live,
+        threadId: parsed.threadId,
+        environmentId: parsed.environmentId,
+        machineLabel: parsed.machineLabel,
+        ownerUserId: parsed.ownerUserId,
+        ownerDisplayName: parsed.ownerDisplayName,
+        role: parsed.role,
+      };
+    }
+    case "thread": {
+      const decoded = decodeThreadStreamItem(parsed.item);
+      if (Option.isNone(decoded)) return null;
+      return {
+        type: "thread",
+        item: decoded.value,
+      };
+    }
+    case "cached-snapshot": {
+      if (!isRecord(parsed.snapshot)) return null;
+      const { snapshotSequence, projection } = parsed.snapshot;
+      if (
+        typeof snapshotSequence !== "number" ||
+        !Number.isInteger(snapshotSequence) ||
+        snapshotSequence < 0
+      ) {
+        return null;
+      }
+      const decoded = decodeThreadProjection(projection);
+      if (Option.isNone(decoded)) return null;
+      return {
+        type: "cached-snapshot",
+        snapshot: {
+          snapshotSequence,
+          projection: decoded.value,
+        },
+      };
+    }
+    case "revoked": {
+      return {
+        type: "revoked",
+        reason: typeof parsed.reason === "string" ? parsed.reason : "",
+      };
+    }
+    case "error": {
+      if (typeof parsed.message !== "string") return null;
+      return {
+        type: "error",
+        message: parsed.message,
+      };
+    }
+    case "pong": {
+      return { type: "pong" };
+    }
+    default:
+      return null;
+  }
+}
+
+export function applySharedThreadStreamAction(
+  state: SharedThreadStreamState,
+  action: SharedThreadStreamAction,
+): SharedThreadStreamState {
+  switch (action.type) {
+    case "connection": {
+      if (state.terminalError !== null && action.status !== "closed") {
+        return state;
+      }
+      return {
+        ...state,
+        connectionStatus: action.status,
+        ...(action.status === "connected" ? { lastError: null } : {}),
+      };
+    }
+    case "close": {
+      const trimmedReason = action.reason?.trim() || null;
+      if (action.code === SHARED_THREAD_CLOSE_REVOKED) {
+        return {
+          ...state,
+          connectionStatus: "closed",
+          terminalError: { kind: "revoked", reason: trimmedReason },
+        };
+      }
+      if (action.code === SHARED_THREAD_CLOSE_NOT_FOUND) {
+        return {
+          ...state,
+          connectionStatus: "closed",
+          terminalError: { kind: "not-found", reason: trimmedReason },
+        };
+      }
+      if (state.terminalError !== null) {
+        return {
+          ...state,
+          connectionStatus: "closed",
+        };
+      }
+      return {
+        ...state,
+        connectionStatus: "reconnecting",
+      };
+    }
+    case "meta": {
+      return {
+        ...state,
+        meta: {
+          live: action.live,
+          threadId: action.threadId,
+          environmentId: action.environmentId,
+          machineLabel: action.machineLabel,
+          ownerUserId: action.ownerUserId,
+          ownerDisplayName: action.ownerDisplayName,
+          role: action.role,
+        },
+        lastError: null,
+      };
+    }
+    case "thread": {
+      const next = applyThreadStreamItem(state, action.item);
+      if (next === state) {
+        return state.lastError === null ? state : { ...state, lastError: null };
+      }
+      return {
+        ...state,
+        ...next,
+        lastError: null,
+      };
+    }
+    case "cached-snapshot": {
+      const next = applyThreadStreamItem(state, {
+        kind: "snapshot",
+        snapshotSequence: action.snapshot.snapshotSequence,
+        projection: action.snapshot.projection,
+        historyCursor: null,
+        hasMoreHistory: false,
+        latestLocalTurnOrdinal: null,
+      });
+      if (next === state) {
+        return state.lastError === null ? state : { ...state, lastError: null };
+      }
+      return {
+        ...state,
+        ...next,
+        lastError: null,
+      };
+    }
+    case "revoked": {
+      return {
+        ...state,
+        connectionStatus: "closed",
+        terminalError: {
+          kind: "revoked",
+          reason: action.reason.trim() || null,
+        },
+      };
+    }
+    case "error": {
+      return {
+        ...state,
+        lastError: action.message,
+      };
+    }
+    case "pong": {
+      return state;
+    }
+  }
+}
+
+export function resolveEffectiveSharedThreadRole(
+  access: ThreadAccessSummary | null | undefined,
+  meta: SharedThreadMeta | null,
+): ThreadAccessRole | null {
+  return access ? access.myRole : (meta?.role ?? null);
+}
+
+export interface SharedThreadParticipant {
+  readonly userId: string;
+  readonly displayName: string;
+  readonly avatarUrl: string | null;
+  readonly isOwner: boolean;
+  readonly isSelf: boolean;
+  readonly isGuest: boolean;
+  readonly isLive: boolean;
+  readonly isTyping: boolean;
+  readonly hasContributed: boolean;
+}
+
+export function collectSharedThreadParticipants(input: {
+  readonly context: DockyardContext | null;
+  readonly threadId: string;
+  readonly ownerUserId: string | null;
+  readonly ownerDisplayName: string | null;
+  readonly messages: ReadonlyArray<
+    Pick<OrchestrationV2ThreadProjection["messages"][number], "role" | "context">
+  >;
+  readonly peers: ReadonlyArray<OrgPresencePeer>;
+}): ReadonlyArray<SharedThreadParticipant> {
+  const { context, threadId, ownerUserId, ownerDisplayName, messages, peers } = input;
+  const membersById = new Map(
+    (context?.members ?? []).map((member) => [member.userId, member] as const),
+  );
+  const participantsById = new Map<string, SharedThreadParticipant>();
+
+  const upsert = (
+    userId: string,
+    patch: {
+      readonly displayName: string;
+      readonly avatarUrl?: string | null | undefined;
+      readonly isOwner?: boolean;
+      readonly isGuest?: boolean;
+      readonly isLive?: boolean;
+      readonly isTyping?: boolean;
+      readonly hasContributed?: boolean;
+    },
+  ) => {
+    const existing = participantsById.get(userId);
+    const member = membersById.get(userId);
+    const isSelf = context !== null && userId === context.user.userId;
+    const resolvedAvatar =
+      patch.avatarUrl ??
+      existing?.avatarUrl ??
+      member?.avatarUrl ??
+      (isSelf && context ? context.user.avatarUrl : null);
+    const resolvedName =
+      patch.displayName.trim() ||
+      existing?.displayName ||
+      (member ? formatDockyardMemberLabel(member) : userId);
+    participantsById.set(userId, {
+      userId,
+      displayName: resolvedName,
+      avatarUrl: resolvedAvatar,
+      isOwner: Boolean(existing?.isOwner || patch.isOwner),
+      isSelf,
+      isGuest: Boolean(existing?.isGuest || patch.isGuest),
+      isLive: Boolean(existing?.isLive || patch.isLive),
+      isTyping: Boolean(existing?.isTyping || patch.isTyping),
+      hasContributed: Boolean(existing?.hasContributed || patch.hasContributed),
+    });
+  };
+
+  if (ownerUserId) {
+    upsert(ownerUserId, {
+      displayName: ownerDisplayName ?? ownerUserId,
+      isOwner: true,
+    });
+  }
+
+  if (context) {
+    upsert(context.user.userId, {
+      displayName: formatDockyardMemberLabel(context.user),
+      avatarUrl: context.user.avatarUrl,
+      isLive: true,
+    });
+  }
+
+  for (const message of messages) {
+    if (message.role !== "user") continue;
+    const author = message.context?.author;
+    if (author) {
+      upsert(author.userId, {
+        displayName: author.displayName,
+        avatarUrl: author.avatarUrl ?? null,
+        hasContributed: true,
+      });
+      continue;
+    }
+    const guest = message.context?.guest;
+    if (guest) {
+      upsert(`guest:${guest.name}`, {
+        displayName: guest.name,
+        isGuest: true,
+        hasContributed: true,
+      });
+    }
+  }
+
+  for (const peer of peers) {
+    upsert(peer.userId, {
+      displayName: peer.displayName,
+      avatarUrl: peer.avatarUrl,
+      isLive: true,
+      isTyping: peer.typingThreadId === threadId,
+    });
+  }
+
+  return Array.from(participantsById.values()).toSorted((a, b) => {
+    if (a.isLive !== b.isLive) return a.isLive ? -1 : 1;
+    if (a.isOwner !== b.isOwner) return a.isOwner ? -1 : 1;
+    if (a.isSelf !== b.isSelf) return a.isSelf ? -1 : 1;
+    return a.displayName.localeCompare(b.displayName);
+  });
+}

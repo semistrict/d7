@@ -6391,6 +6391,10 @@
       }
     ]
   ],
+  "d78a89e115e555e4": "o proprietário",
+  "23f7821a0d28a53b": ["Enviar um prompt de colaborador para o tópico de ", ["owner"], "..."],
+  "b375e25a48f3556f": "Não foi possível enviar o prompt de colaborador",
+  "ae589d6338e686a9": "Tópico compartilhado",
   "9fdf8d37a8427226": "Share and thread access",
   "ee582c085bf4d489": "Only you and invited collaborators",
   "19579888bd5367e4": "Org: View only",
@@ -6404,6 +6408,41 @@
   "c0c559a23a543707": "Participant",
   "cc135286874e4cb2": "Following",
   "bc6cc3c6881bb16a": "Follow",
+  "b6da1d2354f5d5fb": [
+    "Enviado como colaborador: o agente é informado de que esta mensagem é sua, não de ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "."
+  ],
+  "9397aa7d017541a7": "Ao vivo",
+  "43b6273a36bbbd78": "Reconectando…",
+  "d70c6174bc2abce5": "Snapshot offline",
+  "ce1387bab1671e27": "Colaborador",
+  "53092121ca7de57b": "Somente visualização",
+  "131006b68c8ae626": "Tópico não encontrado",
+  "36723092fbdc6dc5": "Acesso revogado",
+  "1be3b7fda9eea82a": "Este tópico compartilhado não existe ou não está mais disponível.",
+  "8de303b31ca75cdf": "Você não tem mais acesso a este tópico compartilhado.",
+  "fb0e492c7af522d3": "Voltar ao início",
+  "4933663903b044b9": "Conectando ao tópico compartilhado…",
+  "d5d659ce0bff5ca9": [
+    "A máquina de ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " está offline no momento. Exibindo o último snapshot sincronizado; a colaboração será retomada quando ela reconectar."
+  ],
+  "fb63e38de1ed330c": [
+    "Acesso somente visualização: peça a ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " para habilitar a colaboração para enviar prompts neste tópico."
+  ],
   "9d59f6e0781f66d8": "Share & access",
   "b1ef4a7e4808eba6": [
     "Owned by ",

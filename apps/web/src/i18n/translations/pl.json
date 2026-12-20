@@ -6794,6 +6794,10 @@
       }
     ]
   ],
+  "d78a89e115e555e4": "właściciela",
+  "23f7821a0d28a53b": ["Wyślij prompt współpracownika do wątku użytkownika ", ["owner"], "..."],
+  "b375e25a48f3556f": "Nie udało się wysłać promptu współpracownika",
+  "ae589d6338e686a9": "Udostępniony wątek",
   "9fdf8d37a8427226": "Share and thread access",
   "ee582c085bf4d489": "Only you and invited collaborators",
   "19579888bd5367e4": "Org: View only",
@@ -6807,6 +6811,41 @@
   "c0c559a23a543707": "Participant",
   "cc135286874e4cb2": "Following",
   "bc6cc3c6881bb16a": "Follow",
+  "b6da1d2354f5d5fb": [
+    "Wysłano jako współpracownik: agent jest poinformowany, że ta wiadomość pochodzi od Ciebie, a nie od ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "."
+  ],
+  "9397aa7d017541a7": "Na żywo",
+  "43b6273a36bbbd78": "Ponowne łączenie…",
+  "d70c6174bc2abce5": "Migawka offline",
+  "ce1387bab1671e27": "Współpracownik",
+  "53092121ca7de57b": "Tylko do odczytu",
+  "131006b68c8ae626": "Nie znaleziono wątku",
+  "36723092fbdc6dc5": "Dostęp cofnięty",
+  "1be3b7fda9eea82a": "Ten udostępniony wątek nie istnieje lub nie jest już dostępny.",
+  "8de303b31ca75cdf": "Nie masz już dostępu do tego udostępnionego wątku.",
+  "fb0e492c7af522d3": "Wróć do strony głównej",
+  "4933663903b044b9": "Łączenie z udostępnionym wątkiem…",
+  "d5d659ce0bff5ca9": [
+    "Komputer użytkownika ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " jest obecnie offline. Wyświetlana jest ostatnia zsynchronizowana migawka; wspólne promptowanie zostanie wznowione po ponownym połączeniu."
+  ],
+  "fb63e38de1ed330c": [
+    "Dostęp tylko do odczytu: poproś ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " o włączenie współpracy, aby wysyłać prompty w tym wątku."
+  ],
   "9d59f6e0781f66d8": "Share & access",
   "b1ef4a7e4808eba6": [
     "Owned by ",

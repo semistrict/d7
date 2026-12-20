@@ -336,3 +336,22 @@ export function updateThreadAccess(
     body: JSON.stringify(input),
   });
 }
+
+export function sendSharedThreadPrompt(
+  threadId: string,
+  input: {
+    readonly text: string;
+    readonly environmentId?: string | null | undefined;
+  },
+): Promise<
+  DockyardApiResult<{
+    readonly ok: true;
+    readonly sequence: number;
+    readonly messageId: string;
+  }>
+> {
+  return fetchMultiplayerJson(`/api/dockyard/threads/${encodeURIComponent(threadId)}/prompt`, {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+}

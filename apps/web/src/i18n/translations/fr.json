@@ -6428,6 +6428,10 @@
       }
     ]
   ],
+  "d78a89e115e555e4": "le propriétaire",
+  "23f7821a0d28a53b": ["Envoyer un prompt de collaborateur au fil de ", ["owner"], "..."],
+  "b375e25a48f3556f": "Impossible d’envoyer le prompt de collaborateur",
+  "ae589d6338e686a9": "Fil partagé",
   "9fdf8d37a8427226": "Share and thread access",
   "ee582c085bf4d489": "Only you and invited collaborators",
   "19579888bd5367e4": "Org: View only",
@@ -6441,6 +6445,41 @@
   "c0c559a23a543707": "Participant",
   "cc135286874e4cb2": "Following",
   "bc6cc3c6881bb16a": "Follow",
+  "b6da1d2354f5d5fb": [
+    "Envoyé en tant que collaborateur : l’agent est informé que ce message vient de vous, et non de ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "."
+  ],
+  "9397aa7d017541a7": "En direct",
+  "43b6273a36bbbd78": "Reconnexion…",
+  "d70c6174bc2abce5": "Instantané hors ligne",
+  "ce1387bab1671e27": "Collaborateur",
+  "53092121ca7de57b": "Lecture seule",
+  "131006b68c8ae626": "Fil introuvable",
+  "36723092fbdc6dc5": "Accès révoqué",
+  "1be3b7fda9eea82a": "Ce fil partagé n’existe pas ou n’est plus disponible.",
+  "8de303b31ca75cdf": "Vous n’avez plus accès à ce fil partagé.",
+  "fb0e492c7af522d3": "Retour à l’accueil",
+  "4933663903b044b9": "Connexion au fil partagé…",
+  "d5d659ce0bff5ca9": [
+    "La machine de ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " est actuellement hors ligne. Affichage du dernier instantané synchronisé ; la collaboration reprendra à sa reconnexion."
+  ],
+  "fb63e38de1ed330c": [
+    "Accès en lecture seule : demandez à ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " d’activer la collaboration pour envoyer des prompts dans ce fil."
+  ],
   "9d59f6e0781f66d8": "Share & access",
   "b1ef4a7e4808eba6": [
     "Owned by ",

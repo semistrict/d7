@@ -714,26 +714,45 @@ function UserTimelineRow({
     (attachment) => !isImageAttachment(attachment) && !isFileAttachment(attachment),
   );
   const dockyardContext = useDockyardContext();
+  const ownerAuthorFromContext = use(OwnerMessageAuthorContext);
   const currentUserId = dockyardContext?.user.userId ?? null;
   const userMessage = resolveUserMessagePresentation(row.message, { currentUserId });
   const collaboratorAuthor =
     userMessage.attribution === "collaborator" && userMessage.author !== undefined
       ? userMessage.author
       : null;
+  const trimmedOwnerAuthorFromContext = ownerAuthorFromContext?.trim() ?? "";
+  const matchedOwnerMember =
+    trimmedOwnerAuthorFromContext !== ""
+      ? dockyardContext?.members.find((member) => {
+          const target = trimmedOwnerAuthorFromContext.toLowerCase();
+          return (
+            member.displayName.trim().toLowerCase() === target ||
+            formatDockyardMemberLabel(member).trim().toLowerCase() === target
+          );
+        })
+      : undefined;
+  const unattributedFallbackAuthor =
+    trimmedOwnerAuthorFromContext !== ""
+      ? {
+          userId: matchedOwnerMember?.userId ?? `owner:${trimmedOwnerAuthorFromContext}`,
+          displayName: trimmedOwnerAuthorFromContext,
+          avatarUrl: matchedOwnerMember?.avatarUrl ?? null,
+        }
+      : dockyardContext
+        ? {
+            userId: dockyardContext.user.userId,
+            displayName: formatDockyardMemberLabel(dockyardContext.user),
+            avatarUrl: dockyardContext.user.avatarUrl,
+          }
+        : null;
   const visibleMessageAuthor =
     collaboratorAuthor ??
     (ctx.isMultiParticipantThread && userMessage.attribution === null
-      ? (userMessage.author ??
-        (dockyardContext
-          ? {
-              userId: dockyardContext.user.userId,
-              displayName: formatDockyardMemberLabel(dockyardContext.user),
-              avatarUrl: dockyardContext.user.avatarUrl,
-            }
-          : null))
+      ? (userMessage.author ?? unattributedFallbackAuthor)
       : null);
   const ownerAuthor =
-    use(OwnerMessageAuthorContext) ?? gt({ context: "author of the user's own message" })`You`;
+    ownerAuthorFromContext ?? gt({ context: "author of the user's own message" })`You`;
   const author =
     userMessage.attribution === "t3code"
       ? "T3 Code"

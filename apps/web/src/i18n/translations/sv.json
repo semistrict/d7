@@ -6361,6 +6361,10 @@
       }
     ]
   ],
+  "d78a89e115e555e4": "ägaren",
+  "23f7821a0d28a53b": ["Skicka en samarbetsprompt till ", ["owner"], "s tråd..."],
+  "b375e25a48f3556f": "Kunde inte skicka samarbetsprompt",
+  "ae589d6338e686a9": "Delad tråd",
   "9fdf8d37a8427226": "Share and thread access",
   "ee582c085bf4d489": "Only you and invited collaborators",
   "19579888bd5367e4": "Org: View only",
@@ -6374,6 +6378,40 @@
   "c0c559a23a543707": "Participant",
   "cc135286874e4cb2": "Following",
   "bc6cc3c6881bb16a": "Follow",
+  "b6da1d2354f5d5fb": [
+    "Skickat som medarbetare: agenten informeras om att detta meddelande är från dig, inte ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "."
+  ],
+  "9397aa7d017541a7": "Live",
+  "43b6273a36bbbd78": "Återansluter…",
+  "d70c6174bc2abce5": "Offline-ögonblicksbild",
+  "ce1387bab1671e27": "Medarbetare",
+  "53092121ca7de57b": "Endast visning",
+  "131006b68c8ae626": "Tråden hittades inte",
+  "36723092fbdc6dc5": "Åtkomst återkallad",
+  "1be3b7fda9eea82a": "Denna delade tråd finns inte eller är inte längre tillgänglig.",
+  "8de303b31ca75cdf": "Du har inte längre åtkomst till denna delade tråd.",
+  "fb0e492c7af522d3": "Tillbaka till startsidan",
+  "4933663903b044b9": "Ansluter till delad tråd…",
+  "d5d659ce0bff5ca9": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "s dator är offline just nu. Visar den senast synkroniserade ögonblicksbilden; gemensamma prompter återupptas när den återansluter."
+  ],
+  "fb63e38de1ed330c": [
+    "Endast visningsåtkomst: be ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " att aktivera samarbete för att skicka prompter i denna tråd."
+  ],
   "9d59f6e0781f66d8": "Share & access",
   "b1ef4a7e4808eba6": [
     "Owned by ",

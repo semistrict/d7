@@ -1,0 +1,667 @@
+import type { EnvironmentId, OrchestrationV2GetTurnItemResult, ThreadId } from "@t3tools/contracts";
+import { Link } from "@tanstack/react-router";
+import { AsyncResult, Atom } from "effect/reactivity";
+import { part, plural, T, useGT, Var } from "gt-react";
+import { ArrowUpIcon, EyeIcon, LockIcon, UsersIcon, WifiOffIcon } from "lucide-react";
+import { useEffect, useReducer, useState, type FormEvent, type KeyboardEvent } from "react";
+import { markdownProseDirection, textDirection } from "~/textDirection";
+import { ReadOnlyThreadTimeline } from "../../chat/ReadOnlyThreadTimeline";
+import { OwnerMessageAuthorContext } from "../../chat/TimelineRowParts";
+import type { TurnItemSource } from "../../chat/timelineRowContext";
+import { DockyardMemberAvatar } from "../DockyardMemberAvatar";
+import { useDockyardContext } from "../DockyardOrgSwitcher";
+import { Badge } from "../../ui/badge";
+import { Button } from "../../ui/button";
+import {
+  Empty,
+  EmptyContent,
+  EmptyDescription,
+  EmptyHeader,
+  EmptyMedia,
+  EmptyTitle,
+} from "../../ui/empty";
+import { Popover, PopoverPopup, PopoverTrigger } from "../../ui/popover";
+import { Spinner } from "../../ui/spinner";
+import { Textarea } from "../../ui/textarea";
+import { toastManager } from "../../ui/toast";
+import { sendSharedThreadPrompt } from "./multiplayerApi";
+import {
+  clearComposerTyping,
+  ensureThreadAccess,
+  popActivePresence,
+  pushActivePresence,
+  reportComposerTyping,
+  startFollowingPeer,
+  stopFollowingPeer,
+  useFollowingUserId,
+  useThreadAccess,
+  useThreadPeers,
+} from "./multiplayerLiveStore";
+import { PeerAvatarStack } from "./PeerAvatarStack";
+import {
+  applySharedThreadStreamAction,
+  buildSharedThreadWsUrl,
+  collectSharedThreadParticipants,
+  initialSharedThreadStreamState,
+  parseSharedThreadServerFrame,
+  resolveEffectiveSharedThreadRole,
+  SHARED_THREAD_HEARTBEAT_INTERVAL_MS,
+  sharedThreadReconnectDelayMs,
+  shouldReconnectSharedThreadClose,
+  type SharedThreadParticipant,
+  type SharedThreadStreamAction,
+} from "./SharedThreadView.logic";
+import { ThreadTypingIndicator } from "./ThreadMultiplayerBar";
+
+const EMPTY_ATTACHMENT_URLS: ReadonlyMap<string, string> = new Map();
+const noAttachmentUrls = () => EMPTY_ATTACHMENT_URLS;
+const ignore = () => {};
+const renderNoHtmlRender = () => null;
+const EMPTY_MESSAGES: ReadonlyArray<never> = [];
+
+const EMPTY_TURN_ITEM_DETAIL_ATOM = Atom.make(
+  AsyncResult.success<OrchestrationV2GetTurnItemResult, unknown>({ item: null }),
+);
+
+const NOOP_TURN_ITEM_SOURCE: TurnItemSource = {
+  detail: () => EMPTY_TURN_ITEM_DETAIL_ATOM,
+};
+
+function connectSharedThreadSocket(
+  threadId: ThreadId,
+  environmentId: EnvironmentId,
+  dispatch: (action: SharedThreadStreamAction) => void,
+): () => void {
+  if (typeof WebSocket === "undefined") {
+    dispatch({ type: "connection", status: "closed" });
+    return () => {};
+  }
+
+  let disposed = false;
+  let stopped = false;
+  let reconnectAttempt = 0;
+  let socket: WebSocket | null = null;
+  let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
+  let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const clearHeartbeat = () => {
+    if (heartbeatTimer !== null) {
+      clearInterval(heartbeatTimer);
+      heartbeatTimer = null;
+    }
+  };
+
+  const clearReconnect = () => {
+    if (reconnectTimer !== null) {
+      clearTimeout(reconnectTimer);
+      reconnectTimer = null;
+    }
+  };
+
+  const closeCurrentSocket = () => {
+    clearHeartbeat();
+    const existing = socket;
+    socket = null;
+    if (!existing) return;
+    existing.onopen = null;
+    existing.onmessage = null;
+    existing.onerror = null;
+    existing.onclose = null;
+    try {
+      existing.close();
+    } catch {
+      // ignore close errors on already-closed sockets
+    }
+  };
+
+  const scheduleReconnect = () => {
+    if (disposed || stopped || reconnectTimer !== null) return;
+    const delayMs = sharedThreadReconnectDelayMs(reconnectAttempt);
+    reconnectAttempt += 1;
+    reconnectTimer = setTimeout(() => {
+      reconnectTimer = null;
+      connect();
+    }, delayMs);
+  };
+
+  const connect = () => {
+    if (disposed || stopped) return;
+    closeCurrentSocket();
+    dispatch({
+      type: "connection",
+      status: reconnectAttempt === 0 ? "connecting" : "reconnecting",
+    });
+
+    let nextSocket: WebSocket;
+    try {
+      nextSocket = new WebSocket(buildSharedThreadWsUrl(threadId, environmentId));
+    } catch {
+      dispatch({ type: "connection", status: "reconnecting" });
+      scheduleReconnect();
+      return;
+    }
+
+    socket = nextSocket;
+
+    nextSocket.onopen = () => {
+      if (disposed || socket !== nextSocket) return;
+      reconnectAttempt = 0;
+      dispatch({ type: "connection", status: "connected" });
+      clearHeartbeat();
+      heartbeatTimer = setInterval(() => {
+        if (socket !== nextSocket || nextSocket.readyState !== WebSocket.OPEN) return;
+        try {
+          nextSocket.send(JSON.stringify({ type: "ping" }));
+        } catch {
+          // close handler manages recovery
+        }
+      }, SHARED_THREAD_HEARTBEAT_INTERVAL_MS);
+    };
+
+    nextSocket.onmessage = (event) => {
+      if (disposed || socket !== nextSocket || typeof event.data !== "string") return;
+      const frame = parseSharedThreadServerFrame(event.data);
+      if (frame === null) return;
+      dispatch(frame);
+      if (frame.type === "revoked") {
+        stopped = true;
+        clearReconnect();
+        closeCurrentSocket();
+      }
+    };
+
+    nextSocket.onerror = () => {
+      // onclose handles state transition and reconnect backoff
+    };
+
+    nextSocket.onclose = (event) => {
+      if (socket !== nextSocket) return;
+      clearHeartbeat();
+      socket = null;
+      if (disposed || stopped) return;
+      dispatch({ type: "close", code: event.code, reason: event.reason });
+      if (shouldReconnectSharedThreadClose(event.code)) {
+        scheduleReconnect();
+      } else {
+        stopped = true;
+        clearReconnect();
+      }
+    };
+  };
+
+  connect();
+
+  return () => {
+    disposed = true;
+    stopped = true;
+    clearReconnect();
+    closeCurrentSocket();
+  };
+}
+
+function SharedThreadParticipantsPopover({
+  participants,
+}: {
+  readonly participants: ReadonlyArray<SharedThreadParticipant>;
+}) {
+  const gt = useGT();
+  const followingUserId = useFollowingUserId();
+  if (participants.length === 0) return null;
+
+  return (
+    <Popover>
+      <PopoverTrigger
+        render={
+          <Button
+            size="xs"
+            variant="ghost-muted"
+            aria-label={gt`${plural(
+              { count: participants.length },
+              {
+                one: part`${{ count: participants.length }} participant`,
+                other: part`${{ count: participants.length }} participants`,
+              },
+            )}`}
+          >
+            <UsersIcon />
+            <span className="tabular-nums">{participants.length}</span>
+          </Button>
+        }
+      />
+      <PopoverPopup align="end" width="md" padding="compact">
+        <div className="flex flex-col gap-2">
+          <div className="flex items-center justify-between gap-2 px-1">
+            <span className="text-xs font-semibold text-foreground">
+              <T>Thread participants</T>
+            </span>
+            <Badge variant="secondary" size="sm">
+              {participants.length}
+            </Badge>
+          </div>
+          <div className="flex max-h-72 flex-col gap-1 overflow-y-auto">
+            {participants.map((participant) => {
+              const isFollowing = followingUserId === participant.userId;
+              const canFollow = participant.isLive && !participant.isSelf && !participant.isGuest;
+              return (
+                <div
+                  key={participant.userId}
+                  className="flex items-center justify-between gap-2 rounded-md px-1.5 py-1.5 text-xs hover:bg-accent/40"
+                >
+                  <div className="flex min-w-0 items-center gap-2">
+                    <div className="relative shrink-0">
+                      <DockyardMemberAvatar
+                        displayName={participant.displayName}
+                        avatarUrl={participant.avatarUrl}
+                        size="sm"
+                        tone={participant.isSelf ? "primary" : "info"}
+                      />
+                      {participant.isLive ? (
+                        <span
+                          aria-hidden
+                          className="absolute right-0 bottom-0 size-2 rounded-full bg-success ring-1 ring-popover"
+                        />
+                      ) : null}
+                    </div>
+                    <div className="flex min-w-0 flex-col">
+                      <div className="flex items-center gap-1">
+                        <span className="truncate font-medium text-foreground">
+                          {participant.displayName}
+                        </span>
+                        {participant.isSelf ? (
+                          <Badge variant="secondary" size="sm">
+                            <T>You</T>
+                          </Badge>
+                        ) : null}
+                        {participant.isOwner ? (
+                          <Badge variant="outline" size="sm">
+                            <T>Owner</T>
+                          </Badge>
+                        ) : null}
+                        {participant.isGuest ? (
+                          <Badge variant="outline" size="sm">
+                            <T>Guest</T>
+                          </Badge>
+                        ) : null}
+                      </div>
+                      <span className="truncate text-2xs text-muted-foreground">
+                        {participant.isTyping ? (
+                          <T>Typing…</T>
+                        ) : participant.isLive ? (
+                          <T>Viewing now</T>
+                        ) : participant.hasContributed ? (
+                          <T>Contributor</T>
+                        ) : (
+                          <T>Participant</T>
+                        )}
+                      </span>
+                    </div>
+                  </div>
+                  {canFollow ? (
+                    <Button
+                      size="xs"
+                      variant={isFollowing ? "secondary" : "outline"}
+                      onClick={() => {
+                        if (isFollowing) {
+                          stopFollowingPeer();
+                        } else {
+                          startFollowingPeer(participant.userId);
+                        }
+                      }}
+                    >
+                      {isFollowing ? <T>Following</T> : <T>Follow</T>}
+                    </Button>
+                  ) : null}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      </PopoverPopup>
+    </Popover>
+  );
+}
+
+function SharedThreadCollaboratorComposer({
+  environmentId,
+  threadId,
+  ownerDisplayName,
+  onSent,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly threadId: ThreadId;
+  readonly ownerDisplayName: string;
+  readonly onSent: () => void;
+}) {
+  const gt = useGT();
+  const [draft, setDraft] = useState("");
+  const [sending, setSending] = useState(false);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- clears composer typing presence when unmounting or changing shared threads
+  useEffect(() => {
+    return () => {
+      clearComposerTyping(threadId);
+    };
+  }, [threadId]);
+
+  const ownerLabel = ownerDisplayName.trim() || gt`the owner`;
+  const placeholder = gt`Send a collaborator prompt to ${{ owner: ownerLabel }}'s thread...`;
+
+  const submitPrompt = async () => {
+    const trimmed = draft.trim();
+    if (trimmed === "" || sending) return;
+    const previousDraft = draft;
+    setSending(true);
+    setDraft("");
+    clearComposerTyping(threadId);
+    const result = await sendSharedThreadPrompt(threadId, {
+      text: trimmed,
+      environmentId,
+    });
+    setSending(false);
+    if (!result.ok) {
+      setDraft((current) => (current.trim() === "" ? previousDraft : current));
+      toastManager.add({
+        type: "error",
+        title: gt`Could not send collaborator prompt`,
+        description: result.error,
+      });
+      return;
+    }
+    onSent();
+  };
+
+  const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    void submitPrompt();
+  };
+
+  const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (
+      event.key === "Enter" &&
+      !event.shiftKey &&
+      !event.altKey &&
+      !event.nativeEvent.isComposing
+    ) {
+      event.preventDefault();
+      if (!event.repeat) {
+        void submitPrompt();
+      }
+    }
+  };
+
+  return (
+    <form
+      data-shared-thread-composer="true"
+      onSubmit={handleSubmit}
+      className="flex flex-col gap-1.5"
+    >
+      <div className="flex items-end gap-2">
+        <div className="min-w-0 flex-1">
+          <Textarea
+            aria-label={placeholder}
+            placeholder={placeholder}
+            rows={2}
+            dir={markdownProseDirection(draft)}
+            value={draft}
+            disabled={sending}
+            onChange={(event) => {
+              const nextValue = event.target.value;
+              setDraft(nextValue);
+              if (nextValue.trim() === "") {
+                clearComposerTyping(threadId);
+              } else {
+                reportComposerTyping(threadId);
+              }
+            }}
+            onKeyDown={handleKeyDown}
+          />
+        </div>
+        <Button
+          type="submit"
+          size="icon"
+          variant="default"
+          disabled={sending || draft.trim() === ""}
+          aria-label={gt({ context: "verb, sends the message" })`Send`}
+        >
+          {sending ? <Spinner size="sm" /> : <ArrowUpIcon />}
+        </Button>
+      </div>
+      <p className="px-1 text-2xs text-muted-foreground">
+        <T>
+          Sent as collaborator: the agent is informed this message is from you, not{" "}
+          <Var>{ownerLabel}</Var>.
+        </T>
+      </p>
+    </form>
+  );
+}
+
+function SharedThreadViewSession({
+  environmentId,
+  threadId,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly threadId: ThreadId;
+}) {
+  const gt = useGT();
+  const context = useDockyardContext();
+  const access = useThreadAccess(threadId);
+  const threadPeers = useThreadPeers(threadId);
+  const [stream, dispatch] = useReducer(
+    applySharedThreadStreamAction,
+    initialSharedThreadStreamState,
+  );
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- opens and maintains the shared thread live WebSocket stream
+  useEffect(
+    () => connectSharedThreadSocket(threadId, environmentId, dispatch),
+    [environmentId, threadId],
+  );
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- registers live presence so the owner and teammates see this viewer in the thread bar
+  useEffect(() => {
+    const token = pushActivePresence({
+      workstreamId: null,
+      environmentId,
+      threadId,
+    });
+    return () => {
+      popActivePresence(token);
+    };
+  }, [environmentId, threadId]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- loads live thread access summary so permission changes apply immediately
+  useEffect(() => {
+    void ensureThreadAccess(threadId);
+  }, [threadId]);
+
+  const effectiveRole = resolveEffectiveSharedThreadRole(access, stream.meta);
+  const isRevoked = stream.terminalError?.kind === "revoked" || effectiveRole === "none";
+  const isNotFound = stream.terminalError?.kind === "not-found";
+  const ownerUserId = stream.meta?.ownerUserId ?? access?.ownerUserId ?? null;
+  const ownerDisplayName = stream.meta?.ownerDisplayName ?? access?.ownerDisplayName ?? "";
+  const ownerLabel = ownerDisplayName.trim() || gt`the owner`;
+  const threadTitle = stream.projection?.thread.title.trim() || gt`Shared thread`;
+  const machineLabel = stream.meta?.machineLabel?.trim() || null;
+  const subtitle =
+    ownerDisplayName.trim() !== "" && machineLabel !== null
+      ? `${ownerDisplayName.trim()} · ${machineLabel}`
+      : ownerDisplayName.trim() || machineLabel;
+
+  const participants = collectSharedThreadParticipants({
+    context,
+    threadId,
+    ownerUserId,
+    ownerDisplayName: ownerDisplayName.trim() || null,
+    messages: stream.projection?.messages ?? EMPTY_MESSAGES,
+    peers: threadPeers,
+  });
+
+  const isCollaborator = effectiveRole === "collaborate" || effectiveRole === "owner";
+
+  return (
+    <div
+      data-shared-thread-view="true"
+      className="flex h-full min-h-0 flex-1 flex-col bg-background text-foreground"
+    >
+      <header className="flex shrink-0 items-center justify-between gap-3 border-b border-border/70 px-4 py-2.5">
+        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+          <div className="flex min-w-0 items-center gap-2">
+            <h1
+              className="min-w-0 truncate text-sm font-medium text-foreground"
+              dir={textDirection(threadTitle)}
+            >
+              {threadTitle}
+            </h1>
+            {!isRevoked && !isNotFound ? (
+              <>
+                {stream.meta?.live && stream.connectionStatus === "connected" ? (
+                  <Badge variant="success" size="sm">
+                    <span aria-hidden className="size-1.5 rounded-full bg-success" />
+                    <T context="live shared thread connection status">Live</T>
+                  </Badge>
+                ) : stream.connectionStatus === "reconnecting" ? (
+                  <Badge variant="warning" size="sm">
+                    <T>Reconnecting…</T>
+                  </Badge>
+                ) : stream.meta && !stream.meta.live ? (
+                  <Badge variant="secondary" size="sm">
+                    <T>Offline snapshot</T>
+                  </Badge>
+                ) : null}
+                {effectiveRole === "collaborate" || effectiveRole === "owner" ? (
+                  <Badge variant="info" size="sm">
+                    <T>Collaborator</T>
+                  </Badge>
+                ) : effectiveRole === "view" ? (
+                  <Badge variant="outline" size="sm">
+                    <T>View only</T>
+                  </Badge>
+                ) : null}
+              </>
+            ) : null}
+          </div>
+          {subtitle ? <p className="truncate text-xs text-muted-foreground">{subtitle}</p> : null}
+        </div>
+        <div className="flex shrink-0 items-center gap-1.5">
+          <PeerAvatarStack peers={threadPeers} size="sm" />
+          <SharedThreadParticipantsPopover participants={participants} />
+        </div>
+      </header>
+
+      {isRevoked || isNotFound ? (
+        <Empty className="flex-1">
+          <EmptyMedia variant="icon">
+            <LockIcon />
+          </EmptyMedia>
+          <EmptyHeader>
+            <EmptyTitle>{isNotFound ? <T>Thread not found</T> : <T>Access revoked</T>}</EmptyTitle>
+            <EmptyDescription>
+              {stream.terminalError?.reason ? (
+                stream.terminalError.reason
+              ) : isNotFound ? (
+                <T>This shared thread does not exist or is no longer available.</T>
+              ) : (
+                <T>You no longer have access to this shared thread.</T>
+              )}
+            </EmptyDescription>
+          </EmptyHeader>
+          <EmptyContent>
+            <Button render={<Link to="/" />} size="sm">
+              <T>Back to home</T>
+            </Button>
+          </EmptyContent>
+        </Empty>
+      ) : stream.projection === null ? (
+        <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center text-sm text-muted-foreground">
+          <Spinner size="md" tone="muted" />
+          <p>
+            <T>Connecting to shared thread…</T>
+          </p>
+          {stream.lastError ? (
+            <p role="alert" className="max-w-sm text-xs text-destructive">
+              {stream.lastError}
+            </p>
+          ) : null}
+        </div>
+      ) : (
+        <OwnerMessageAuthorContext value={ownerDisplayName.trim() || undefined}>
+          <ReadOnlyThreadTimeline
+            // No ":" so the timeline finds no local environment thread behind the key.
+            threadKey={`shared-${environmentId}-${threadId}`}
+            projection={stream.projection}
+            historyControls={undefined}
+            turnItemSource={NOOP_TURN_ITEM_SOURCE}
+            attachmentUrls={noAttachmentUrls}
+            onImageExpand={ignore}
+            onFileOpen={ignore}
+            renderHtmlRender={renderNoHtmlRender}
+          >
+            {({ scrollToEnd }) => (
+              <div className="chat-content-lane shrink-0 px-4 pt-2 pb-4">
+                <ThreadTypingIndicator threadId={threadId} />
+                {stream.lastError ? (
+                  <p role="alert" className="mb-2 px-1 text-xs text-destructive">
+                    {stream.lastError}
+                  </p>
+                ) : null}
+                {isCollaborator ? (
+                  stream.meta?.live ? (
+                    <SharedThreadCollaboratorComposer
+                      environmentId={environmentId}
+                      threadId={threadId}
+                      ownerDisplayName={ownerDisplayName}
+                      onSent={scrollToEnd}
+                    />
+                  ) : (
+                    <div
+                      data-shared-thread-offline="true"
+                      className="flex items-center gap-2 rounded-xl border border-border/70 bg-muted/40 px-3.5 py-2.5 text-xs text-muted-foreground"
+                    >
+                      <WifiOffIcon aria-hidden className="size-3.5 shrink-0" />
+                      <span>
+                        <T>
+                          <Var>{ownerLabel}</Var>&apos;s machine is currently offline. Showing last
+                          synced snapshot; co-prompting resumes when it reconnects.
+                        </T>
+                      </span>
+                    </div>
+                  )
+                ) : effectiveRole === "view" ? (
+                  <div
+                    data-shared-thread-readonly="true"
+                    className="flex items-center gap-2 rounded-xl border border-border/70 bg-muted/40 px-3.5 py-2.5 text-xs text-muted-foreground"
+                  >
+                    <EyeIcon aria-hidden className="size-3.5 shrink-0" />
+                    <span>
+                      <T>
+                        View-only access: ask <Var>{ownerLabel}</Var> to enable collaboration to
+                        prompt this thread.
+                      </T>
+                    </span>
+                  </div>
+                ) : null}
+              </div>
+            )}
+          </ReadOnlyThreadTimeline>
+        </OwnerMessageAuthorContext>
+      )}
+    </div>
+  );
+}
+
+export function SharedThreadView({
+  environmentId,
+  threadId,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly threadId: ThreadId;
+}) {
+  return (
+    <SharedThreadViewSession
+      key={`${environmentId}:${threadId}`}
+      environmentId={environmentId}
+      threadId={threadId}
+    />
+  );
+}
