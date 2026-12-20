@@ -5,6 +5,8 @@ export type WorkstreamTaskStatus = "todo" | "in_progress" | "review" | "done";
 export type WorkstreamCheckStatus = "pending" | "passing" | "failing";
 export type ThreadAccessMode = "private" | "org_view" | "org_collaborate";
 export type ThreadAccessRole = "owner" | "collaborate" | "view" | "none";
+export type ThreadAccessRequestStatus = "pending" | "approved" | "declined";
+export type ThreadAccessRequestedRole = "view" | "collaborate";
 
 export interface WorkstreamAuthor {
   readonly userId: string;
@@ -16,10 +18,12 @@ export interface WorkstreamLinkedThread {
   readonly threadId: string;
   readonly environmentId: string | null;
   readonly title: string;
-  readonly ownerUserId: string;
-  readonly ownerDisplayName: string;
+  readonly ownerUserId?: string | null;
+  readonly ownerDisplayName?: string | null;
   readonly branch: string | null;
   readonly linkedAt: number;
+  readonly accessMode?: ThreadAccessMode | null;
+  readonly myRole?: ThreadAccessRole | null;
 }
 
 export interface WorkstreamSummary {
@@ -76,12 +80,31 @@ export interface OrgPresencePeer {
 export interface ThreadAccessSummary {
   readonly threadId: string;
   readonly environmentId: string | null;
+  readonly title?: string | null;
   readonly ownerUserId: string | null;
   readonly ownerDisplayName: string | null;
+  readonly ownerAvatarUrl?: string | null;
   readonly accessMode: ThreadAccessMode;
   readonly collaboratorUserIds: ReadonlyArray<string>;
   readonly collaboratorTeamIds: ReadonlyArray<string>;
   readonly myRole: ThreadAccessRole;
+  readonly updatedAt?: number;
+}
+
+export interface OrgThreadAccessRequest {
+  readonly id: string;
+  readonly orgId: string;
+  readonly threadId: string;
+  readonly environmentId: string | null;
+  readonly threadTitle: string;
+  readonly ownerUserId: string;
+  readonly requesterUserId: string;
+  readonly requesterDisplayName: string;
+  readonly requesterAvatarUrl: string | null;
+  readonly requestedRole: ThreadAccessRequestedRole;
+  readonly status: ThreadAccessRequestStatus;
+  readonly createdAt: number;
+  readonly resolvedAt: number | null;
 }
 
 export interface OrgMentionNotification {
@@ -128,6 +151,7 @@ export type MultiplayerLiveServerEvent =
       readonly threadAccess: ReadonlyArray<ThreadAccessSummary>;
       readonly mentions: ReadonlyArray<OrgMentionNotification>;
       readonly unreadMentionCount: number;
+      readonly accessRequests?: ReadonlyArray<OrgThreadAccessRequest>;
     }
   | { readonly type: "peers"; readonly peers: ReadonlyArray<OrgPresencePeer> }
   | { readonly type: "workstream.upserted"; readonly workstream: WorkstreamSummary }
@@ -151,6 +175,7 @@ export type MultiplayerLiveServerEvent =
       readonly workstream: WorkstreamSummary;
     }
   | { readonly type: "threadAccess.updated"; readonly access: ThreadAccessSummary }
+  | { readonly type: "accessRequest.updated"; readonly request: OrgThreadAccessRequest }
   | {
       readonly type: "mention.created";
       readonly mention: OrgMentionNotification;

@@ -22,8 +22,10 @@ import type { ForgeOrg } from "./forge/index.ts";
 import type {
   MultiplayerLiveServerEvent,
   OrgPresencePeer,
+  OrgThreadAccessRequest,
   RecordMentionsResult,
   ThreadAccessSummary,
+  WorkstreamDetail,
   WorkstreamSummary,
 } from "./multiplayer-types.ts";
 import type { CloudSession } from "./session.ts";
@@ -1756,5 +1758,588 @@ describe("real-time @mention notification engine", () => {
       bob,
     );
     expect(forbiddenInviteRes?.status).toBe(403);
+  });
+});
+
+describe("Wave F: thread titles, linked thread privacy, access requests, and target read sync", () => {
+  it("persists thread titles and owner avatars, syncs via link/mention, and orders by updatedAt DESC", async () => {
+    const { db, orgDo, env, alice, bob, connectLiveSocket } = await createTestOrgHarness();
+
+    const putFirst = await handleDockyardRoutes(
+      new Request("https://acme.d7.example/api/dockyard/threads/thr_old/access", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          accessMode: "org_view",
+          environmentId: "env_alice",
+          title: "  Initial Discovery  ",
+        }),
+      }),
+      env,
+      alice,
+    );
+    expect(putFirst?.status).toBe(200);
+    const { access: firstAccess } = (await putFirst!.json()) as { access: ThreadAccessSummary };
+    expect(firstAccess.title).toBe("Initial Discovery");
+    expect(firstAccess.ownerAvatarUrl).toBe("https://forge.example/alice.png");
+    expect(typeof firstAccess.updatedAt).toBe("number");
+
+    // Force an older timestamp on thr_old so ordering is deterministic
+    db.prepare("UPDATE org_thread_access SET updated_at = 1000 WHERE thread_id = ?").run("thr_old");
+
+    // Owner with null session avatar falls back to org_members avatar
+    const putSecond = await handleDockyardRoutes(
+      new Request("https://acme.d7.example/api/dockyard/threads/thr_new/access", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          accessMode: "org_collaborate",
+          environmentId: "env_alice",
+        }),
+      }),
+      env,
+      { ...alice, avatarUrl: null },
+    );
+    expect(putSecond?.status).toBe(200);
+    const { access: secondAccess } = (await putSecond!.json()) as { access: ThreadAccessSummary };
+    expect(secondAccess.title).toBeNull();
+    expect(secondAccess.ownerAvatarUrl).toBe("https://forge.example/alice.png");
+
+    // Linking thr_new into a workstream with a title updates org_thread_access.title
+    const ws = await orgDo.createWorkstream({
+      title: "Discovery Stream",
+      createdByUserId: alice.userId,
+    });
+    const linkRes = await handleDockyardRoutes(
+      new Request(`https://acme.d7.example/api/dockyard/workstreams/${ws.id}/threads`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          threadId: "thr_new",
+          title: "Linked Title",
+        }),
+      }),
+      env,
+      alice,
+    );
+    expect(linkRes?.status).toBe(200);
+
+    const afterLink = await orgDo.getThreadAccess("thr_new", bob.userId, true, bob.githubLogin);
+    expect(afterLink?.title).toBe("Linked Title");
+
+    // Mentioning on thr_new with a newer targetTitle updates org_thread_access.title
+    const mentionRes = await handleDockyardRoutes(
+      new Request("https://acme.d7.example/api/dockyard/mentions", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          targetKind: "thread",
+          threadId: "thr_new",
+          targetTitle: "Renamed via Mention",
+          text: "Hey @bob check this out",
+        }),
+      }),
+      env,
+      alice,
+    );
+    expect(mentionRes?.status).toBe(200);
+
+    const bobSocket = await connectLiveSocket({
+      userId: bob.userId,
+      login: bob.githubLogin,
+      displayName: bob.displayName,
+    });
+    const snapshot = bobSocket.sent[0];
+    expect(snapshot?.type).toBe("snapshot");
+    if (snapshot?.type === "snapshot") {
+      expect(snapshot.threadAccess.map((t) => t.threadId)).toEqual(["thr_new", "thr_old"]);
+      expect(snapshot.threadAccess[0]?.title).toBe("Renamed via Mention");
+      expect(snapshot.threadAccess[0]?.ownerAvatarUrl).toBe("https://forge.example/alice.png");
+      expect(snapshot.threadAccess[1]?.title).toBe("Initial Discovery");
+    }
+  });
+
+  it("resolves per-viewer linked thread privacy and supports shareWithWorkstream", async () => {
+    const { orgDo, env, alice, bob, carol } = await createTestOrgHarness();
+
+    const ws = await orgDo.createWorkstream({
+      title: "Core Release",
+      createdByUserId: alice.userId,
+      participantUserIds: [alice.userId, bob.userId],
+      participantTeamIds: ["gt_team_core_eng"],
+    });
+
+    // 1. Link unshared thread WITHOUT shareWithWorkstream: owner sees owner, others see none + private
+    const linkUnshared = await handleDockyardRoutes(
+      new Request(`https://acme.d7.example/api/dockyard/workstreams/${ws.id}/threads`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          threadId: "thr_unshared",
+          environmentId: "env_alice",
+          title: "Private Scratchpad",
+        }),
+      }),
+      env,
+      alice,
+    );
+    expect(linkUnshared?.status).toBe(200);
+
+    const aliceViewRes = await handleDockyardRoutes(
+      new Request(`https://acme.d7.example/api/dockyard/workstreams/${ws.id}`),
+      env,
+      alice,
+    );
+    const aliceDetail = (await aliceViewRes!.json()) as WorkstreamDetail;
+    expect(aliceDetail.threads[0]).toMatchObject({
+      threadId: "thr_unshared",
+      accessMode: "private",
+      myRole: "owner",
+      ownerUserId: alice.userId,
+      ownerDisplayName: "Alice Chen",
+    });
+
+    const bobViewRes = await handleDockyardRoutes(
+      new Request(`https://acme.d7.example/api/dockyard/workstreams/${ws.id}`),
+      env,
+      bob,
+    );
+    const bobDetail = (await bobViewRes!.json()) as WorkstreamDetail;
+    expect(bobDetail.threads[0]).toMatchObject({
+      threadId: "thr_unshared",
+      accessMode: "private",
+      myRole: "none",
+      ownerUserId: alice.userId,
+    });
+
+    // 2. Link unshared thread WITH shareWithWorkstream: stays private, grants workstream participants
+    const linkShared = await handleDockyardRoutes(
+      new Request(`https://acme.d7.example/api/dockyard/workstreams/${ws.id}/threads`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          threadId: "thr_shared_ws",
+          environmentId: "env_alice",
+          title: "Shared With Stream",
+          shareWithWorkstream: true,
+        }),
+      }),
+      env,
+      alice,
+    );
+    expect(linkShared?.status).toBe(200);
+
+    const bobAfterShare = (await (await handleDockyardRoutes(
+      new Request(`https://acme.d7.example/api/dockyard/workstreams/${ws.id}`),
+      env,
+      bob,
+    ))!.json()) as WorkstreamDetail;
+    const bobThread = bobAfterShare.threads.find((t) => t.threadId === "thr_shared_ws");
+    expect(bobThread).toMatchObject({
+      threadId: "thr_shared_ws",
+      accessMode: "private",
+      myRole: "collaborate",
+      ownerUserId: alice.userId,
+    });
+
+    const carolAfterShare = (await (await handleDockyardRoutes(
+      new Request(`https://acme.d7.example/api/dockyard/workstreams/${ws.id}`),
+      env,
+      carol,
+    ))!.json()) as WorkstreamDetail;
+    const carolThread = carolAfterShare.threads.find((t) => t.threadId === "thr_shared_ws");
+    expect(carolThread).toMatchObject({
+      threadId: "thr_shared_ws",
+      accessMode: "private",
+      myRole: "none",
+    });
+
+    // 3. Non-owner linking someone else's org_view thread with shareWithWorkstream never fails
+    await orgDo.updateThreadAccess({
+      threadId: "thr_org_view",
+      environmentId: "env_alice",
+      title: "Org View Thread",
+      actingUserId: alice.userId,
+      actingDisplayName: alice.displayName,
+      actingAvatarUrl: alice.avatarUrl,
+      actingCanWrite: true,
+      accessMode: "org_view",
+    });
+    const nonOwnerLink = await handleDockyardRoutes(
+      new Request(`https://acme.d7.example/api/dockyard/workstreams/${ws.id}/threads`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          threadId: "thr_org_view",
+          shareWithWorkstream: true,
+        }),
+      }),
+      env,
+      carol,
+    );
+    expect(nonOwnerLink?.status).toBe(200);
+    const carolOrgView = await orgDo.getThreadAccess(
+      "thr_org_view",
+      carol.userId,
+      true,
+      carol.githubLogin,
+    );
+    expect(carolOrgView?.myRole).toBe("view");
+  });
+
+  it("handles thread access requests, live WS events, approval unlocking, decline, and owner checks", async () => {
+    const { orgDo, env, alice, bob, carol, connectLiveSocket } = await createTestOrgHarness();
+
+    const aliceSocket = await connectLiveSocket({
+      userId: alice.userId,
+      login: alice.githubLogin,
+      displayName: alice.displayName,
+    });
+    const bobSocket = await connectLiveSocket({
+      userId: bob.userId,
+      login: bob.githubLogin,
+      displayName: bob.displayName,
+    });
+
+    // Unknown thread -> 404
+    const missingRes = await handleDockyardRoutes(
+      new Request("https://acme.d7.example/api/dockyard/threads/thr_unknown/access-request", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({}),
+      }),
+      env,
+      bob,
+    );
+    expect(missingRes?.status).toBe(404);
+
+    // Create a private thread owned by Alice
+    await orgDo.updateThreadAccess({
+      threadId: "thr_locked",
+      environmentId: "env_alice",
+      title: "Locked Migration",
+      actingUserId: alice.userId,
+      actingDisplayName: alice.displayName,
+      actingAvatarUrl: alice.avatarUrl,
+      actingCanWrite: true,
+      accessMode: "private",
+    });
+
+    // Owner requesting own thread -> 400
+    const selfReqRes = await handleDockyardRoutes(
+      new Request("https://acme.d7.example/api/dockyard/threads/thr_locked/access-request", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ requestedRole: "collaborate" }),
+      }),
+      env,
+      alice,
+    );
+    expect(selfReqRes?.status).toBe(400);
+
+    // Bob requests view access first, then upserts to collaborate
+    const firstReqRes = await handleDockyardRoutes(
+      new Request("https://acme.d7.example/api/dockyard/threads/thr_locked/access-request", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ requestedRole: "view" }),
+      }),
+      env,
+      bob,
+    );
+    expect(firstReqRes?.status).toBe(200);
+    const { request: firstReq } = (await firstReqRes!.json()) as {
+      request: OrgThreadAccessRequest;
+    };
+    expect(firstReq).toMatchObject({
+      threadId: "thr_locked",
+      threadTitle: "Locked Migration",
+      ownerUserId: alice.userId,
+      requesterUserId: bob.userId,
+      requestedRole: "view",
+      status: "pending",
+      resolvedAt: null,
+    });
+
+    const upsertReqRes = await handleDockyardRoutes(
+      new Request("https://acme.d7.example/api/dockyard/threads/thr_locked/access-request", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ requestedRole: "collaborate" }),
+      }),
+      env,
+      bob,
+    );
+    expect(upsertReqRes?.status).toBe(200);
+    const { request: upsertedReq } = (await upsertReqRes!.json()) as {
+      request: OrgThreadAccessRequest;
+    };
+    expect(upsertedReq.id).toBe(firstReq.id);
+    expect(upsertedReq.requestedRole).toBe("collaborate");
+    expect(upsertedReq.status).toBe("pending");
+
+    // Both Alice and Bob received live accessRequest.updated events
+    expect(aliceSocket.sent.filter((e) => e.type === "accessRequest.updated")).toHaveLength(2);
+    expect(bobSocket.sent.filter((e) => e.type === "accessRequest.updated")).toHaveLength(2);
+
+    // GET /api/dockyard/access-requests returns pending request for both owner and requester
+    const aliceListRes = await handleDockyardRoutes(
+      new Request("https://acme.d7.example/api/dockyard/access-requests"),
+      env,
+      alice,
+    );
+    expect(aliceListRes?.status).toBe(200);
+    const aliceList = (await aliceListRes!.json()) as {
+      requests: ReadonlyArray<OrgThreadAccessRequest>;
+    };
+    expect(aliceList.requests).toHaveLength(1);
+    expect(aliceList.requests[0]?.id).toBe(firstReq.id);
+
+    // Fresh WS snapshot includes accessRequests
+    const aliceSocket2 = await connectLiveSocket({
+      userId: alice.userId,
+      login: alice.githubLogin,
+      displayName: alice.displayName,
+    });
+    expect(aliceSocket2.sent[0]).toMatchObject({
+      type: "snapshot",
+      accessRequests: [expect.objectContaining({ id: firstReq.id, status: "pending" })],
+    });
+
+    // Non-owner trying to respond -> 403
+    const forbiddenRespond = await handleDockyardRoutes(
+      new Request(`https://acme.d7.example/api/dockyard/access-requests/${firstReq.id}/respond`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ decision: "approve" }),
+      }),
+      env,
+      carol,
+    );
+    expect(forbiddenRespond?.status).toBe(403);
+
+    // Missing request -> 404
+    const missingRespond = await handleDockyardRoutes(
+      new Request("https://acme.d7.example/api/dockyard/access-requests/acr_missing/respond", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ decision: "approve" }),
+      }),
+      env,
+      alice,
+    );
+    expect(missingRespond?.status).toBe(404);
+
+    // Owner approves Bob's request: keeps thread private, adds Bob, pushes threadAccess.updated + accessRequest.updated
+    const approveRes = await handleDockyardRoutes(
+      new Request(`https://acme.d7.example/api/dockyard/access-requests/${firstReq.id}/respond`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ decision: "approve" }),
+      }),
+      env,
+      alice,
+    );
+    expect(approveRes?.status).toBe(200);
+    const approvedBody = (await approveRes!.json()) as {
+      request: OrgThreadAccessRequest;
+      access?: ThreadAccessSummary;
+    };
+    expect(approvedBody.request.status).toBe("approved");
+    expect(approvedBody.request.resolvedAt).not.toBeNull();
+    expect(approvedBody.access?.accessMode).toBe("private");
+    expect(approvedBody.access?.collaboratorUserIds).toEqual([bob.userId]);
+
+    const bobUnlockEvent = bobSocket.sent.findLast((e) => e.type === "threadAccess.updated");
+    expect(bobUnlockEvent).toMatchObject({
+      type: "threadAccess.updated",
+      access: {
+        threadId: "thr_locked",
+        accessMode: "private",
+        myRole: "collaborate",
+      },
+    });
+    const bobResolvedReqEvent = bobSocket.sent.findLast((e) => e.type === "accessRequest.updated");
+    expect(bobResolvedReqEvent).toMatchObject({
+      type: "accessRequest.updated",
+      request: { id: firstReq.id, status: "approved" },
+    });
+
+    // Requesting access on an unshared workstream-linked thread resolves owner from org_workstream_threads, and decline does not grant access
+    const ws = await orgDo.createWorkstream({
+      title: "Private Stream",
+      createdByUserId: alice.userId,
+    });
+    await orgDo.linkWorkstreamThread(ws.id, {
+      threadId: "thr_ws_only",
+      environmentId: "env_alice",
+      title: "Unshared Workstream Thread",
+      ownerUserId: alice.userId,
+      ownerDisplayName: alice.displayName,
+    });
+
+    const carolReqRes = await handleDockyardRoutes(
+      new Request("https://acme.d7.example/api/dockyard/threads/thr_ws_only/access-request", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({}),
+      }),
+      env,
+      carol,
+    );
+    expect(carolReqRes?.status).toBe(200);
+    const { request: carolReq } = (await carolReqRes!.json()) as {
+      request: OrgThreadAccessRequest;
+    };
+    expect(carolReq.ownerUserId).toBe(alice.userId);
+    expect(carolReq.threadTitle).toBe("Unshared Workstream Thread");
+    expect(carolReq.requestedRole).toBe("collaborate");
+
+    const declineRes = await handleDockyardRoutes(
+      new Request(`https://acme.d7.example/api/dockyard/access-requests/${carolReq.id}/respond`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ decision: "decline" }),
+      }),
+      env,
+      alice,
+    );
+    expect(declineRes?.status).toBe(200);
+    const declinedBody = (await declineRes!.json()) as {
+      request: OrgThreadAccessRequest;
+      access?: ThreadAccessSummary;
+    };
+    expect(declinedBody.request.status).toBe("declined");
+    expect(declinedBody.access).toBeUndefined();
+    expect(
+      await orgDo.getThreadAccess("thr_ws_only", carol.userId, true, carol.githubLogin),
+    ).toBeNull();
+  });
+
+  it("marks unread mentions read by target threadId or workstreamId and pushes exact mentionIds", async () => {
+    const { orgDo, env, alice, bob, connectLiveSocket } = await createTestOrgHarness();
+    const bobSocket = await connectLiveSocket({
+      userId: bob.userId,
+      login: bob.githubLogin,
+      displayName: bob.displayName,
+    });
+
+    await orgDo.updateThreadAccess({
+      threadId: "thr_a",
+      actingUserId: alice.userId,
+      actingDisplayName: alice.displayName,
+      actingCanWrite: true,
+      accessMode: "org_collaborate",
+    });
+    await orgDo.updateThreadAccess({
+      threadId: "thr_b",
+      actingUserId: alice.userId,
+      actingDisplayName: alice.displayName,
+      actingCanWrite: true,
+      accessMode: "org_collaborate",
+    });
+    const wsA = await orgDo.createWorkstream({
+      title: "Stream A",
+      createdByUserId: alice.userId,
+    });
+    const wsB = await orgDo.createWorkstream({
+      title: "Stream B",
+      createdByUserId: alice.userId,
+    });
+
+    const mThrA1 = await orgDo.recordMentions({
+      actorUserId: alice.userId,
+      actorDisplayName: alice.displayName,
+      actorAvatarUrl: alice.avatarUrl,
+      actorLogin: alice.githubLogin,
+      actorCanWrite: true,
+      targetKind: "thread",
+      threadId: "thr_a",
+      text: "First ping @bob",
+    });
+    const mThrA2 = await orgDo.recordMentions({
+      actorUserId: alice.userId,
+      actorDisplayName: alice.displayName,
+      actorAvatarUrl: alice.avatarUrl,
+      actorLogin: alice.githubLogin,
+      actorCanWrite: true,
+      targetKind: "thread",
+      threadId: "thr_a",
+      text: "Second ping @bob",
+    });
+    await orgDo.recordMentions({
+      actorUserId: alice.userId,
+      actorDisplayName: alice.displayName,
+      actorAvatarUrl: alice.avatarUrl,
+      actorLogin: alice.githubLogin,
+      actorCanWrite: true,
+      targetKind: "thread",
+      threadId: "thr_b",
+      text: "Other thread @bob",
+    });
+    const mWsA = await orgDo.recordMentions({
+      actorUserId: alice.userId,
+      actorDisplayName: alice.displayName,
+      actorAvatarUrl: alice.avatarUrl,
+      actorLogin: alice.githubLogin,
+      actorCanWrite: true,
+      targetKind: "workstream",
+      workstreamId: wsA.id,
+      text: "Stream A ping @bob",
+    });
+    await orgDo.recordMentions({
+      actorUserId: alice.userId,
+      actorDisplayName: alice.displayName,
+      actorAvatarUrl: alice.avatarUrl,
+      actorLogin: alice.githubLogin,
+      actorCanWrite: true,
+      targetKind: "workstream",
+      workstreamId: wsB.id,
+      text: "Stream B ping @bob",
+    });
+
+    // Mark thr_a mentions read (2 of 5 -> 3 unread remaining)
+    const readThreadRes = await handleDockyardRoutes(
+      new Request("https://acme.d7.example/api/dockyard/mentions/read", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ threadId: "thr_a" }),
+      }),
+      env,
+      bob,
+    );
+    expect(readThreadRes?.status).toBe(200);
+    expect(await readThreadRes!.json()).toEqual({ ok: true, unreadCount: 3 });
+
+    const threadReadEvent = bobSocket.sent.findLast((e) => e.type === "mentions.read");
+    expect(threadReadEvent?.type).toBe("mentions.read");
+    if (threadReadEvent?.type === "mentions.read") {
+      expect(threadReadEvent.all).toBe(false);
+      expect(threadReadEvent.unreadCount).toBe(3);
+      expect(new Set(threadReadEvent.mentionIds)).toEqual(
+        new Set([mThrA1.notified[0]!.id, mThrA2.notified[0]!.id]),
+      );
+    }
+
+    // Mark wsA mentions read (1 of 3 -> 2 unread remaining)
+    const readWsRes = await handleDockyardRoutes(
+      new Request("https://acme.d7.example/api/dockyard/mentions/read", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ workstreamId: wsA.id }),
+      }),
+      env,
+      bob,
+    );
+    expect(readWsRes?.status).toBe(200);
+    expect(await readWsRes!.json()).toEqual({ ok: true, unreadCount: 2 });
+
+    const wsReadEvent = bobSocket.sent.findLast((e) => e.type === "mentions.read");
+    expect(wsReadEvent).toEqual({
+      type: "mentions.read",
+      mentionIds: [mWsA.notified[0]!.id],
+      all: false,
+      unreadCount: 2,
+    });
   });
 });

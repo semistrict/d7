@@ -1,6 +1,7 @@
 import type {
   OrgPresencePeer,
   ThreadAccessMode,
+  ThreadAccessRequestedRole,
   ThreadAccessRole,
   ThreadAccessSummary,
   WorkstreamCheckStatus,
@@ -71,6 +72,10 @@ export function isWorkstreamItemKind(value: unknown): value is WorkstreamItemKin
 
 export function isThreadAccessMode(value: unknown): value is ThreadAccessMode {
   return typeof value === "string" && THREAD_ACCESS_MODE_SET.has(value);
+}
+
+export function isThreadAccessRequestedRole(value: unknown): value is ThreadAccessRequestedRole {
+  return value === "view" || value === "collaborate";
 }
 
 export function validateWorkstreamItemStatus(

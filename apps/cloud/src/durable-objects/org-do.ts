@@ -25,8 +25,12 @@ import type {
   MultiplayerLiveServerEvent,
   OrgMentionNotification,
   OrgPresencePeer,
+  OrgThreadAccessRequest,
   RecordMentionsResult,
   ThreadAccessMode,
+  ThreadAccessRequestedRole,
+  ThreadAccessRequestStatus,
+  ThreadAccessRole,
   ThreadAccessSummary,
   UninvitedMentionCandidate,
   WorkstreamAuthor,
@@ -392,6 +396,30 @@ const MIGRATIONS: ReadonlyArray<SqlMigration> = [
       `CREATE INDEX IF NOT EXISTS idx_org_mentions_unread ON org_mentions (recipient_user_id, read_at)`,
     ],
   },
+  {
+    id: "013_thread_access_titles_and_requests",
+    statements: [
+      `ALTER TABLE org_thread_access ADD COLUMN title TEXT NOT NULL DEFAULT ''`,
+      `ALTER TABLE org_thread_access ADD COLUMN owner_avatar_url TEXT`,
+      `CREATE TABLE IF NOT EXISTS org_thread_access_requests (
+        id TEXT PRIMARY KEY NOT NULL,
+        thread_id TEXT NOT NULL,
+        environment_id TEXT,
+        thread_title TEXT NOT NULL DEFAULT '',
+        owner_user_id TEXT NOT NULL,
+        requester_user_id TEXT NOT NULL,
+        requester_display_name TEXT NOT NULL,
+        requester_avatar_url TEXT,
+        requested_role TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'pending',
+        created_at INTEGER NOT NULL,
+        resolved_at INTEGER,
+        UNIQUE(thread_id, requester_user_id)
+      )`,
+      `CREATE INDEX IF NOT EXISTS idx_org_thread_access_requests_owner ON org_thread_access_requests (owner_user_id, status, created_at DESC)`,
+      `CREATE INDEX IF NOT EXISTS idx_org_thread_access_requests_requester ON org_thread_access_requests (requester_user_id, status, created_at DESC)`,
+    ],
+  },
 ];
 
 interface LivePeerSocket {
@@ -470,11 +498,35 @@ type WorkstreamThreadRow = {
 interface StoredThreadAccessRow {
   readonly threadId: string;
   readonly environmentId: string | null;
+  readonly title: string;
   readonly ownerUserId: string;
   readonly ownerDisplayName: string;
+  readonly ownerAvatarUrl: string | null;
   readonly accessMode: ThreadAccessMode;
   readonly collaboratorUserIds: ReadonlyArray<string>;
   readonly collaboratorTeamIds: ReadonlyArray<string>;
+  readonly updatedAt: number;
+}
+
+type ThreadAccessRequestRow = {
+  id: string;
+  thread_id: string;
+  environment_id: string | null;
+  thread_title: string;
+  owner_user_id: string;
+  requester_user_id: string;
+  requester_display_name: string;
+  requester_avatar_url: string | null;
+  requested_role: string;
+  status: string;
+  created_at: number;
+  resolved_at: number | null;
+};
+
+interface WorkstreamThreadViewer {
+  readonly userId: string;
+  readonly userLogin?: string | null;
+  readonly canWrite: boolean;
 }
 
 const PRESENCE_BROADCAST_THROTTLE_MS = 250;
@@ -1200,6 +1252,7 @@ export class OrgDO extends DurableObject<AppEnv> {
       threadAccess: this.listThreadAccessForViewerSync(userId, canWrite, userLogin),
       mentions: mentionSnapshot.mentions,
       unreadMentionCount: mentionSnapshot.unreadCount,
+      accessRequests: this.listAccessRequestsSync(userId),
     };
     this.sendEvent(server, snapshot);
     this.broadcastPeersNow(server);
@@ -1518,7 +1571,11 @@ export class OrgDO extends DurableObject<AppEnv> {
     };
   }
 
-  private listWorkstreamThreadsSync(wsId: string): Array<WorkstreamLinkedThread> {
+  private listWorkstreamThreadsSync(
+    wsId: string,
+    viewer?: WorkstreamThreadViewer,
+  ): Array<WorkstreamLinkedThread> {
+    const viewerTeamIds = viewer ? this.getUserTeamIds(viewer.userId, viewer.userLogin) : null;
     return this.ctx.storage.sql
       .exec<WorkstreamThreadRow>(
         `SELECT * FROM org_workstream_threads
@@ -1527,15 +1584,67 @@ export class OrgDO extends DurableObject<AppEnv> {
         wsId,
       )
       .toArray()
-      .map((row) => ({
-        threadId: row.thread_id,
-        environmentId: row.environment_id,
-        title: row.title,
-        ownerUserId: row.owner_user_id,
-        ownerDisplayName: row.owner_display_name,
-        branch: row.branch,
-        linkedAt: row.linked_at,
-      }));
+      .map((row) => {
+        const accessRecord = this.readThreadAccessRowSync(row.thread_id);
+        if (accessRecord) {
+          const myRole: ThreadAccessRole | null = viewer
+            ? resolveThreadAccessRole(accessRecord, {
+                viewerUserId: viewer.userId,
+                viewerTeamIds: viewerTeamIds!,
+                viewerCanWrite: viewer.canWrite,
+              })
+            : null;
+          return {
+            threadId: row.thread_id,
+            environmentId: row.environment_id ?? accessRecord.environmentId,
+            title: row.title || accessRecord.title,
+            ownerUserId: accessRecord.ownerUserId,
+            ownerDisplayName: accessRecord.ownerDisplayName,
+            branch: row.branch,
+            linkedAt: row.linked_at,
+            accessMode: accessRecord.accessMode,
+            myRole,
+          };
+        }
+        const ownerUserId = row.owner_user_id.trim() || null;
+        const ownerDisplayName = row.owner_display_name.trim() || null;
+        const myRole: ThreadAccessRole | null = viewer
+          ? ownerUserId && viewer.userId === ownerUserId
+            ? "owner"
+            : "none"
+          : null;
+        return {
+          threadId: row.thread_id,
+          environmentId: row.environment_id,
+          title: row.title,
+          ownerUserId,
+          ownerDisplayName,
+          branch: row.branch,
+          linkedAt: row.linked_at,
+          accessMode: "private",
+          myRole,
+        };
+      });
+  }
+
+  private broadcastWorkstreamThreadsUpdated(wsId: string, workstream: WorkstreamSummary): void {
+    for (const [socket, recipient] of this.liveSockets.entries()) {
+      if (socket.readyState !== 1) {
+        this.liveSockets.delete(socket);
+        continue;
+      }
+      const threads = this.listWorkstreamThreadsSync(wsId, {
+        userId: recipient.userId,
+        userLogin: recipient.userLogin,
+        canWrite: recipient.canWrite,
+      });
+      this.sendEvent(socket, {
+        type: "workstream.threads.updated",
+        workstreamId: wsId,
+        threads,
+        workstream,
+      });
+    }
   }
 
   private listWorkstreamsSync(teamSlug?: string | null): Array<WorkstreamSummary> {
@@ -1637,7 +1746,10 @@ export class OrgDO extends DurableObject<AppEnv> {
     return summary;
   }
 
-  async getWorkstream(id: string): Promise<WorkstreamDetail | null> {
+  async getWorkstream(
+    id: string,
+    viewer?: WorkstreamThreadViewer,
+  ): Promise<WorkstreamDetail | null> {
     const row = this.getWorkstreamRowSync(id);
     if (!row) return null;
     const workstream = this.buildWorkstreamSummarySync(row);
@@ -1650,7 +1762,7 @@ export class OrgDO extends DurableObject<AppEnv> {
       )
       .toArray()
       .map((itemRow) => this.mapWorkstreamItemRow(itemRow));
-    const threads = this.listWorkstreamThreadsSync(id);
+    const threads = this.listWorkstreamThreadsSync(id, viewer);
     return { workstream, items, threads };
   }
 
@@ -2034,6 +2146,7 @@ export class OrgDO extends DurableObject<AppEnv> {
       readonly ownerDisplayName: string;
       readonly branch?: string | null;
     },
+    viewer?: WorkstreamThreadViewer,
   ): Promise<{
     readonly threads: Array<WorkstreamLinkedThread>;
     readonly workstream: WorkstreamSummary;
@@ -2047,6 +2160,7 @@ export class OrgDO extends DurableObject<AppEnv> {
     const title = (input.title ?? "").trim().slice(0, 300);
     const branch = cleanOptionalId(input.branch);
     const ownerDisplayName = input.ownerDisplayName.trim() || input.ownerUserId;
+    let accessTitleUpdated = false;
 
     this.ctx.storage.transactionSync(() => {
       this.ctx.storage.sql.exec(
@@ -2068,6 +2182,23 @@ export class OrgDO extends DurableObject<AppEnv> {
         branch,
         now,
       );
+      if (title.length > 0) {
+        const existingAccess = this.ctx.storage.sql
+          .exec<{ title: string }>(
+            "SELECT title FROM org_thread_access WHERE thread_id = ? LIMIT 1",
+            threadId,
+          )
+          .toArray()[0];
+        if (existingAccess && existingAccess.title !== title) {
+          this.ctx.storage.sql.exec(
+            "UPDATE org_thread_access SET title = ?, updated_at = ? WHERE thread_id = ?",
+            title,
+            now,
+            threadId,
+          );
+          accessTitleUpdated = true;
+        }
+      }
       this.ctx.storage.sql.exec(
         "UPDATE org_workstreams SET updated_at = ? WHERE id = ?",
         now,
@@ -2075,21 +2206,24 @@ export class OrgDO extends DurableObject<AppEnv> {
       );
     });
 
-    const threads = this.listWorkstreamThreadsSync(wsId);
+    if (accessTitleUpdated) {
+      const updatedAccess = this.readThreadAccessRowSync(threadId);
+      if (updatedAccess) {
+        this.broadcastThreadAccessUpdated(updatedAccess);
+      }
+    }
+
+    const threads = this.listWorkstreamThreadsSync(wsId, viewer);
     const updatedWs = this.getWorkstreamRowSync(wsId)!;
     const workstream = this.buildWorkstreamSummarySync(updatedWs);
-    this.broadcastEvent({
-      type: "workstream.threads.updated",
-      workstreamId: wsId,
-      threads,
-      workstream,
-    });
+    this.broadcastWorkstreamThreadsUpdated(wsId, workstream);
     return { threads, workstream };
   }
 
   async unlinkWorkstreamThread(
     wsId: string,
     threadId: string,
+    viewer?: WorkstreamThreadViewer,
   ): Promise<{
     readonly threads: Array<WorkstreamLinkedThread>;
     readonly workstream: WorkstreamSummary;
@@ -2111,16 +2245,23 @@ export class OrgDO extends DurableObject<AppEnv> {
       );
     });
 
-    const threads = this.listWorkstreamThreadsSync(wsId);
+    const threads = this.listWorkstreamThreadsSync(wsId, viewer);
     const updatedWs = this.getWorkstreamRowSync(wsId)!;
     const workstream = this.buildWorkstreamSummarySync(updatedWs);
-    this.broadcastEvent({
-      type: "workstream.threads.updated",
-      workstreamId: wsId,
-      threads,
-      workstream,
-    });
+    this.broadcastWorkstreamThreadsUpdated(wsId, workstream);
     return { threads, workstream };
+  }
+
+  private lookupMemberAvatarSync(userId: string): string | null {
+    if (!userId) return null;
+    const row = this.ctx.storage.sql
+      .exec<{ avatar_url: string | null }>(
+        "SELECT avatar_url FROM org_members WHERE user_id = ? LIMIT 1",
+        userId,
+      )
+      .toArray()[0];
+    const avatar = row?.avatar_url?.trim();
+    return avatar && avatar.length > 0 ? avatar : null;
   }
 
   private readThreadAccessRowSync(threadId: string): StoredThreadAccessRow | null {
@@ -2128,11 +2269,14 @@ export class OrgDO extends DurableObject<AppEnv> {
       .exec<{
         thread_id: string;
         environment_id: string | null;
+        title: string;
         owner_user_id: string;
         owner_display_name: string;
+        owner_avatar_url: string | null;
         access_mode: string;
+        updated_at: number;
       }>(
-        `SELECT thread_id, environment_id, owner_user_id, owner_display_name, access_mode
+        `SELECT thread_id, environment_id, title, owner_user_id, owner_display_name, owner_avatar_url, access_mode, updated_at
          FROM org_thread_access
          WHERE thread_id = ?
          LIMIT 1`,
@@ -2158,11 +2302,14 @@ export class OrgDO extends DurableObject<AppEnv> {
     return {
       threadId: row.thread_id,
       environmentId: row.environment_id,
+      title: row.title ?? "",
       ownerUserId: row.owner_user_id,
       ownerDisplayName: row.owner_display_name,
+      ownerAvatarUrl: row.owner_avatar_url,
       accessMode: isThreadAccessMode(row.access_mode) ? row.access_mode : "org_view",
       collaboratorUserIds,
       collaboratorTeamIds,
+      updatedAt: row.updated_at,
     };
   }
 
@@ -2180,15 +2327,24 @@ export class OrgDO extends DurableObject<AppEnv> {
     if (myRole === "none") {
       return maskedThreadAccessSummary(record.threadId);
     }
+    const resolvedTitle =
+      record.title.trim() || this.lookupThreadTitleSync(record.threadId) || null;
+    const resolvedAvatar =
+      (record.ownerAvatarUrl && record.ownerAvatarUrl.trim()) ||
+      this.lookupMemberAvatarSync(record.ownerUserId) ||
+      null;
     return {
       threadId: record.threadId,
       environmentId: record.environmentId,
+      title: resolvedTitle,
       ownerUserId: record.ownerUserId,
       ownerDisplayName: record.ownerDisplayName,
+      ownerAvatarUrl: resolvedAvatar,
       accessMode: record.accessMode,
       collaboratorUserIds: record.collaboratorUserIds,
       collaboratorTeamIds: record.collaboratorTeamIds,
       myRole,
+      updatedAt: record.updatedAt,
     };
   }
 
@@ -2298,9 +2454,11 @@ export class OrgDO extends DurableObject<AppEnv> {
     readonly threadId: string;
     readonly actingUserId: string;
     readonly actingDisplayName: string;
+    readonly actingAvatarUrl?: string | null;
     readonly actingCanWrite: boolean;
     readonly actingUserLogin?: string | null;
     readonly environmentId?: string | null;
+    readonly title?: string | null;
     readonly accessMode?: ThreadAccessMode;
     readonly collaboratorUserIds?: ReadonlyArray<string>;
     readonly collaboratorTeamIds?: ReadonlyArray<string>;
@@ -2362,8 +2520,19 @@ export class OrgDO extends DurableObject<AppEnv> {
       input.environmentId !== undefined
         ? cleanOptionalId(input.environmentId)
         : (existing?.environmentId ?? null);
+    const incomingTitle = typeof input.title === "string" ? input.title.trim().slice(0, 300) : "";
+    const nextTitle = incomingTitle.length > 0 ? incomingTitle : (existing?.title ?? "");
     const ownerDisplayName =
       input.actingDisplayName.trim() || existing?.ownerDisplayName || ownerUserId;
+    const incomingAvatar =
+      typeof input.actingAvatarUrl === "string" && input.actingAvatarUrl.trim().length > 0
+        ? input.actingAvatarUrl.trim().slice(0, 2048)
+        : null;
+    const nextOwnerAvatarUrl =
+      incomingAvatar ??
+      existing?.ownerAvatarUrl ??
+      this.lookupMemberAvatarSync(ownerUserId) ??
+      null;
 
     const hasUserMutations =
       input.collaboratorUserIds !== undefined ||
@@ -2424,12 +2593,14 @@ export class OrgDO extends DurableObject<AppEnv> {
       if (!existing) {
         this.ctx.storage.sql.exec(
           `INSERT INTO org_thread_access (
-             thread_id, environment_id, owner_user_id, owner_display_name, access_mode, created_at, updated_at
-           ) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+             thread_id, environment_id, title, owner_user_id, owner_display_name, owner_avatar_url, access_mode, created_at, updated_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           threadId,
           nextEnvironmentId,
+          nextTitle,
           ownerUserId,
           ownerDisplayName,
+          nextOwnerAvatarUrl,
           nextMode,
           now,
           now,
@@ -2437,10 +2608,12 @@ export class OrgDO extends DurableObject<AppEnv> {
       } else {
         this.ctx.storage.sql.exec(
           `UPDATE org_thread_access
-           SET environment_id = ?, owner_display_name = ?, access_mode = ?, updated_at = ?
+           SET environment_id = ?, title = ?, owner_display_name = ?, owner_avatar_url = ?, access_mode = ?, updated_at = ?
            WHERE thread_id = ?`,
           nextEnvironmentId,
+          nextTitle,
           ownerDisplayName,
+          nextOwnerAvatarUrl,
           nextMode,
           now,
           threadId,
@@ -2487,6 +2660,236 @@ export class OrgDO extends DurableObject<AppEnv> {
       actingTeamIds,
       input.actingCanWrite,
     );
+  }
+
+  private mapAccessRequestRow(orgId: string, row: ThreadAccessRequestRow): OrgThreadAccessRequest {
+    const requestedRole: ThreadAccessRequestedRole =
+      row.requested_role === "view" ? "view" : "collaborate";
+    const status: ThreadAccessRequestStatus =
+      row.status === "approved" ? "approved" : row.status === "declined" ? "declined" : "pending";
+    return {
+      id: row.id,
+      orgId,
+      threadId: row.thread_id,
+      environmentId: row.environment_id,
+      threadTitle: row.thread_title,
+      ownerUserId: row.owner_user_id,
+      requesterUserId: row.requester_user_id,
+      requesterDisplayName: row.requester_display_name,
+      requesterAvatarUrl: row.requester_avatar_url,
+      requestedRole,
+      status,
+      createdAt: row.created_at,
+      resolvedAt: row.resolved_at,
+    };
+  }
+
+  private listAccessRequestsSync(userId: string): Array<OrgThreadAccessRequest> {
+    const orgId = this.getOrgId();
+    return this.ctx.storage.sql
+      .exec<ThreadAccessRequestRow>(
+        `SELECT * FROM org_thread_access_requests
+         WHERE status = 'pending' AND (owner_user_id = ? OR requester_user_id = ?)
+         ORDER BY created_at DESC, id DESC
+         LIMIT 50`,
+        userId,
+        userId,
+      )
+      .toArray()
+      .map((row) => this.mapAccessRequestRow(orgId, row));
+  }
+
+  async listAccessRequests(userId: string): Promise<Array<OrgThreadAccessRequest>> {
+    return this.listAccessRequestsSync(userId);
+  }
+
+  async requestThreadAccess(input: {
+    readonly threadId: string;
+    readonly environmentId?: string | null;
+    readonly requestedRole: ThreadAccessRequestedRole;
+    readonly requesterUserId: string;
+    readonly requesterDisplayName: string;
+    readonly requesterAvatarUrl: string | null;
+    readonly requesterLogin?: string | null;
+    readonly requesterCanWrite: boolean;
+  }): Promise<
+    | { readonly ok: true; readonly request: OrgThreadAccessRequest }
+    | { readonly ok: false; readonly status: 400 | 404; readonly error: string }
+  > {
+    const threadId = input.threadId.trim();
+    if (!threadId) {
+      return { ok: false, status: 400, error: "threadId is required." };
+    }
+
+    let ownerUserId = "";
+    let resolvedEnvironmentId = cleanOptionalId(input.environmentId);
+    let resolvedThreadTitle = "";
+
+    const accessRecord = this.readThreadAccessRowSync(threadId);
+    if (accessRecord) {
+      ownerUserId = accessRecord.ownerUserId;
+      resolvedEnvironmentId ??= accessRecord.environmentId;
+      resolvedThreadTitle = accessRecord.title.trim() || this.lookupThreadTitleSync(threadId);
+    } else {
+      const wsThreadRow = this.ctx.storage.sql
+        .exec<{
+          owner_user_id: string;
+          title: string;
+          environment_id: string | null;
+        }>(
+          `SELECT owner_user_id, title, environment_id
+           FROM org_workstream_threads
+           WHERE thread_id = ?
+           ORDER BY linked_at DESC
+           LIMIT 1`,
+          threadId,
+        )
+        .toArray()[0];
+      if (wsThreadRow && wsThreadRow.owner_user_id.trim().length > 0) {
+        ownerUserId = wsThreadRow.owner_user_id.trim();
+        resolvedEnvironmentId ??= wsThreadRow.environment_id;
+        resolvedThreadTitle = wsThreadRow.title.trim();
+      }
+    }
+
+    if (!ownerUserId) {
+      return {
+        ok: false,
+        status: 404,
+        error: "Thread owner could not be resolved; ask them to share this thread first.",
+      };
+    }
+
+    if (ownerUserId === input.requesterUserId) {
+      return { ok: false, status: 400, error: "You already own this thread." };
+    }
+
+    const now = Date.now();
+    const id = `acr_${randomToken(12)}`;
+    const requesterDisplayName =
+      input.requesterDisplayName.trim() || input.requesterLogin?.trim() || input.requesterUserId;
+    const requestedRole: ThreadAccessRequestedRole =
+      input.requestedRole === "view" ? "view" : "collaborate";
+
+    this.ctx.storage.sql.exec(
+      `INSERT INTO org_thread_access_requests (
+         id, thread_id, environment_id, thread_title, owner_user_id,
+         requester_user_id, requester_display_name, requester_avatar_url,
+         requested_role, status, created_at, resolved_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, NULL)
+       ON CONFLICT(thread_id, requester_user_id) DO UPDATE SET
+         owner_user_id = excluded.owner_user_id,
+         requester_display_name = excluded.requester_display_name,
+         requester_avatar_url = COALESCE(excluded.requester_avatar_url, org_thread_access_requests.requester_avatar_url),
+         requested_role = excluded.requested_role,
+         status = 'pending',
+         environment_id = COALESCE(excluded.environment_id, org_thread_access_requests.environment_id),
+         thread_title = CASE WHEN excluded.thread_title != '' THEN excluded.thread_title ELSE org_thread_access_requests.thread_title END,
+         created_at = excluded.created_at,
+         resolved_at = NULL`,
+      id,
+      threadId,
+      resolvedEnvironmentId,
+      resolvedThreadTitle.slice(0, 300),
+      ownerUserId,
+      input.requesterUserId,
+      requesterDisplayName,
+      input.requesterAvatarUrl ?? null,
+      requestedRole,
+      now,
+    );
+
+    const savedRow = this.ctx.storage.sql
+      .exec<ThreadAccessRequestRow>(
+        "SELECT * FROM org_thread_access_requests WHERE thread_id = ? AND requester_user_id = ? LIMIT 1",
+        threadId,
+        input.requesterUserId,
+      )
+      .toArray()[0]!;
+    const request = this.mapAccessRequestRow(this.getOrgId(), savedRow);
+
+    this.pushEventToUser(ownerUserId, { type: "accessRequest.updated", request });
+    this.pushEventToUser(input.requesterUserId, { type: "accessRequest.updated", request });
+    return { ok: true, request };
+  }
+
+  async respondThreadAccessRequest(input: {
+    readonly requestId: string;
+    readonly actingUserId: string;
+    readonly actingDisplayName: string;
+    readonly actingAvatarUrl?: string | null;
+    readonly actingUserLogin?: string | null;
+    readonly actingCanWrite: boolean;
+    readonly decision: "approve" | "decline";
+  }): Promise<
+    | {
+        readonly ok: true;
+        readonly request: OrgThreadAccessRequest;
+        readonly access?: ThreadAccessSummary;
+      }
+    | { readonly ok: false; readonly status: 404; readonly error: string }
+  > {
+    const requestId = input.requestId.trim();
+    const existing = this.ctx.storage.sql
+      .exec<ThreadAccessRequestRow>(
+        "SELECT * FROM org_thread_access_requests WHERE id = ? LIMIT 1",
+        requestId,
+      )
+      .toArray()[0];
+    if (!existing) {
+      return { ok: false, status: 404, error: "Access request not found." };
+    }
+    if (existing.owner_user_id !== input.actingUserId) {
+      throw createMultiplayerForbiddenError(
+        "Only the thread owner can respond to access requests.",
+      );
+    }
+
+    const now = Date.now();
+    const nextStatus: ThreadAccessRequestStatus =
+      input.decision === "approve" ? "approved" : "declined";
+    this.ctx.storage.sql.exec(
+      "UPDATE org_thread_access_requests SET status = ?, resolved_at = ? WHERE id = ?",
+      nextStatus,
+      now,
+      requestId,
+    );
+
+    const updatedRow = this.ctx.storage.sql
+      .exec<ThreadAccessRequestRow>(
+        "SELECT * FROM org_thread_access_requests WHERE id = ? LIMIT 1",
+        requestId,
+      )
+      .toArray()[0]!;
+    const request = this.mapAccessRequestRow(this.getOrgId(), updatedRow);
+
+    let access: ThreadAccessSummary | undefined;
+    if (nextStatus === "approved") {
+      const existingAccess = this.readThreadAccessRowSync(existing.thread_id);
+      access = await this.updateThreadAccess({
+        threadId: existing.thread_id,
+        environmentId: existing.environment_id,
+        ...(existing.thread_title ? { title: existing.thread_title } : {}),
+        actingUserId: input.actingUserId,
+        actingDisplayName: input.actingDisplayName,
+        actingAvatarUrl: input.actingAvatarUrl ?? null,
+        actingUserLogin: input.actingUserLogin ?? null,
+        actingCanWrite: input.actingCanWrite,
+        ...(!existingAccess ? { accessMode: "private" as const } : {}),
+        addCollaboratorUserIds: [existing.requester_user_id],
+      });
+    }
+
+    this.pushEventToUser(existing.owner_user_id, { type: "accessRequest.updated", request });
+    if (existing.requester_user_id !== existing.owner_user_id) {
+      this.pushEventToUser(existing.requester_user_id, { type: "accessRequest.updated", request });
+    }
+
+    return {
+      ok: true,
+      request,
+      ...(access ? { access } : {}),
+    };
   }
 
   private mapMentionRow(orgId: string, row: MentionRow): OrgMentionNotification {
@@ -2555,6 +2958,15 @@ export class OrgDO extends DurableObject<AppEnv> {
 
   private lookupThreadTitleSync(threadId: string | null): string {
     if (!threadId) return "";
+    const accessRow = this.ctx.storage.sql
+      .exec<{ title: string }>(
+        "SELECT title FROM org_thread_access WHERE thread_id = ? AND title != '' LIMIT 1",
+        threadId,
+      )
+      .toArray()[0];
+    if (accessRow?.title?.trim()) {
+      return accessRow.title.trim();
+    }
     const row = this.ctx.storage.sql
       .exec<{ title: string }>(
         "SELECT title FROM org_workstream_threads WHERE thread_id = ? AND title != '' ORDER BY linked_at DESC LIMIT 1",
@@ -2579,6 +2991,8 @@ export class OrgDO extends DurableObject<AppEnv> {
     input: {
       readonly mentionId?: string;
       readonly mentionIds?: ReadonlyArray<string>;
+      readonly threadId?: string;
+      readonly workstreamId?: string;
       readonly all?: boolean;
     },
   ): Promise<{
@@ -2588,18 +3002,20 @@ export class OrgDO extends DurableObject<AppEnv> {
   }> {
     const now = Date.now();
     const all = Boolean(input.all);
-    const idSet = new Set<string>();
+    const cleanThreadId = cleanOptionalId(input.threadId);
+    const cleanWorkstreamId = cleanOptionalId(input.workstreamId);
+    const explicitIdSet = new Set<string>();
     if (typeof input.mentionId === "string" && input.mentionId.trim().length > 0) {
-      idSet.add(input.mentionId.trim());
+      explicitIdSet.add(input.mentionId.trim());
     }
     if (Array.isArray(input.mentionIds)) {
       for (const rawId of input.mentionIds) {
         if (typeof rawId === "string" && rawId.trim().length > 0) {
-          idSet.add(rawId.trim());
+          explicitIdSet.add(rawId.trim());
         }
       }
     }
-    const targetIds = all ? [] : [...idSet];
+    const collectedIdSet = new Set<string>(explicitIdSet);
 
     if (all) {
       this.ctx.storage.sql.exec(
@@ -2607,9 +3023,55 @@ export class OrgDO extends DurableObject<AppEnv> {
         now,
         userId,
       );
-    } else if (targetIds.length > 0) {
+    } else if (explicitIdSet.size > 0 || cleanThreadId || cleanWorkstreamId) {
       this.ctx.storage.transactionSync(() => {
-        for (const id of targetIds) {
+        if (cleanThreadId) {
+          const rows = this.ctx.storage.sql
+            .exec<{ id: string }>(
+              `SELECT id FROM org_mentions
+               WHERE recipient_user_id = ? AND target_kind = 'thread' AND thread_id = ? AND read_at IS NULL`,
+              userId,
+              cleanThreadId,
+            )
+            .toArray();
+          for (const row of rows) {
+            collectedIdSet.add(row.id);
+          }
+          if (rows.length > 0) {
+            this.ctx.storage.sql.exec(
+              `UPDATE org_mentions
+               SET read_at = ?
+               WHERE recipient_user_id = ? AND target_kind = 'thread' AND thread_id = ? AND read_at IS NULL`,
+              now,
+              userId,
+              cleanThreadId,
+            );
+          }
+        }
+        if (cleanWorkstreamId) {
+          const rows = this.ctx.storage.sql
+            .exec<{ id: string }>(
+              `SELECT id FROM org_mentions
+               WHERE recipient_user_id = ? AND target_kind = 'workstream' AND workstream_id = ? AND read_at IS NULL`,
+              userId,
+              cleanWorkstreamId,
+            )
+            .toArray();
+          for (const row of rows) {
+            collectedIdSet.add(row.id);
+          }
+          if (rows.length > 0) {
+            this.ctx.storage.sql.exec(
+              `UPDATE org_mentions
+               SET read_at = ?
+               WHERE recipient_user_id = ? AND target_kind = 'workstream' AND workstream_id = ? AND read_at IS NULL`,
+              now,
+              userId,
+              cleanWorkstreamId,
+            );
+          }
+        }
+        for (const id of explicitIdSet) {
           this.ctx.storage.sql.exec(
             "UPDATE org_mentions SET read_at = ? WHERE id = ? AND recipient_user_id = ? AND read_at IS NULL",
             now,
@@ -2620,6 +3082,7 @@ export class OrgDO extends DurableObject<AppEnv> {
       });
     }
 
+    const targetIds = all ? [] : [...collectedIdSet];
     const unreadCount = this.countUnreadMentionsSync(userId);
     this.pushEventToUser(userId, {
       type: "mentions.read",
@@ -2660,6 +3123,8 @@ export class OrgDO extends DurableObject<AppEnv> {
     let updatedAccess: ThreadAccessSummary | undefined;
     let updatedWorkstream: WorkstreamSummary | undefined;
 
+    const cleanTargetTitle = input.targetTitle?.trim().slice(0, 300) ?? "";
+
     if (addUserIds.length > 0 || addTeamIds.length > 0) {
       if (input.targetKind === "workstream" && cleanWorkstreamId) {
         const ws = await this.updateWorkstreamParticipants(cleanWorkstreamId, {
@@ -2673,13 +3138,44 @@ export class OrgDO extends DurableObject<AppEnv> {
           threadId: cleanThreadId,
           actingUserId: input.actorUserId,
           actingDisplayName: input.actorDisplayName,
+          actingAvatarUrl: input.actorAvatarUrl ?? null,
           actingCanWrite: input.actorCanWrite,
           actingUserLogin: input.actorLogin ?? null,
           ...(input.environmentId !== undefined ? { environmentId: input.environmentId } : {}),
+          ...(cleanTargetTitle.length > 0 ? { title: cleanTargetTitle } : {}),
           ...(!existingAccess ? { accessMode: "private" as const } : {}),
           ...(addUserIds.length > 0 ? { addCollaboratorUserIds: addUserIds } : {}),
           ...(addTeamIds.length > 0 ? { addCollaboratorTeamIds: addTeamIds } : {}),
         });
+      }
+    }
+
+    if (
+      input.targetKind === "thread" &&
+      cleanThreadId &&
+      cleanTargetTitle.length > 0 &&
+      !updatedAccess
+    ) {
+      const existingAccess = this.readThreadAccessRowSync(cleanThreadId);
+      if (existingAccess && existingAccess.title !== cleanTargetTitle) {
+        const actorTeamIds = this.getUserTeamIds(input.actorUserId, input.actorLogin);
+        const actorRole = resolveThreadAccessRole(existingAccess, {
+          viewerUserId: input.actorUserId,
+          viewerTeamIds: actorTeamIds,
+          viewerCanWrite: input.actorCanWrite,
+        });
+        if (actorRole !== "none") {
+          this.ctx.storage.sql.exec(
+            "UPDATE org_thread_access SET title = ?, updated_at = ? WHERE thread_id = ?",
+            cleanTargetTitle,
+            Date.now(),
+            cleanThreadId,
+          );
+          const refreshed = this.readThreadAccessRowSync(cleanThreadId);
+          if (refreshed) {
+            this.broadcastThreadAccessUpdated(refreshed);
+          }
+        }
       }
     }
 
