@@ -54,6 +54,8 @@ export interface LocalLaptopInstance {
   readonly url: string;
   readonly pairingUrl: string;
   readonly homeDir: string;
+  readonly workspaceDir: string;
+  readonly environmentId: string;
   readonly context: BrowserContext;
   readonly page: Page;
   readonly stop: () => Promise<void>;
@@ -391,6 +393,56 @@ export class MultiplayerHarness {
     assert(this.browser, "Harness must be started before launching local laptops");
     const port = await getFreePort();
     const homeDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), `d7-laptop-${label}-`));
+    const workspaceDir = NodePath.join(homeDir, "demo-app");
+    NodeFS.mkdirSync(workspaceDir, { recursive: true });
+    NodeFS.writeFileSync(
+      NodePath.join(workspaceDir, "README.md"),
+      "# Acme Demo App\n\nCheckout service & Stripe webhooks.\n",
+    );
+    NodeChildProcess.execFileSync("git", ["init", "-b", "main"], {
+      cwd: workspaceDir,
+      stdio: "ignore",
+    });
+    NodeChildProcess.execFileSync("git", ["config", "user.name", "Alice Chen"], {
+      cwd: workspaceDir,
+      stdio: "ignore",
+    });
+    NodeChildProcess.execFileSync("git", ["config", "user.email", "alice@acme.local"], {
+      cwd: workspaceDir,
+      stdio: "ignore",
+    });
+    NodeChildProcess.execFileSync("git", ["add", "."], { cwd: workspaceDir, stdio: "ignore" });
+    NodeChildProcess.execFileSync("git", ["commit", "-m", "init"], {
+      cwd: workspaceDir,
+      stdio: "ignore",
+    });
+    const userdataDir = NodePath.join(homeDir, "userdata");
+    NodeFS.mkdirSync(userdataDir, { recursive: true });
+    NodeFS.writeFileSync(
+      NodePath.join(userdataDir, "settings.json"),
+      JSON.stringify(
+        {
+          defaultModelSelection: {
+            instanceId: "devReplay",
+            model: "multi-turn",
+          },
+          providerInstances: {
+            devReplay: {
+              displayName: "Replay (dev)",
+              driver: "acpRegistry",
+              enabled: true,
+              config: {
+                source: "local",
+                commandPath: process.execPath,
+                commandArgs: [NodePath.join(REPO_ROOT, "apps/server/scripts/dev-replay-agent.ts")],
+              },
+            },
+          },
+        },
+        null,
+        2,
+      ),
+    );
     const url = `http://127.0.0.1:${port}`;
     console.log(
       `[laptop:${label}] Starting isolated local server at ${url} -> ${this.cloudOrigin}`,
@@ -415,6 +467,8 @@ export class MultiplayerHarness {
           ...process.env,
           T3_DOCKYARD_ORIGIN: this.cloudOrigin,
           T3_NO_AUTO_UPDATE: "1",
+          T3CODE_ENVIRONMENT_LABEL: label === "alice" ? "Alice's MacBook" : `${label}'s Laptop`,
+          T3CODE_ENVIRONMENT_MACHINE_KIND: "laptop",
         },
       },
     );
@@ -443,6 +497,14 @@ export class MultiplayerHarness {
       250,
     );
 
+    const envDescriptorRes = await fetch(`${url}/.well-known/t3/environment`);
+    assert(
+      envDescriptorRes.ok,
+      `Failed to read laptop environment descriptor (${envDescriptorRes.status})`,
+    );
+    const envDescriptor = (await envDescriptorRes.json()) as { environmentId: string };
+    const environmentId = envDescriptor.environmentId;
+
     const context = await this.browser.newContext({
       viewport: { width: 1280, height: 840 },
     });
@@ -454,6 +516,8 @@ export class MultiplayerHarness {
       url,
       pairingUrl,
       homeDir,
+      workspaceDir,
+      environmentId,
       context,
       page,
       stop: async () => {

@@ -1,3 +1,4 @@
+import { resolveUserMessagePresentation } from "@t3tools/client-runtime/user-message";
 import type { EnvironmentId, OrchestrationV2GetTurnItemResult, ThreadId } from "@t3tools/contracts";
 import { Link } from "@tanstack/react-router";
 import { AsyncResult, Atom } from "effect/reactivity";
@@ -498,6 +499,29 @@ function SharedThreadViewSession({
   });
 
   const isCollaborator = effectiveRole === "collaborate" || effectiveRole === "owner";
+  const queuedMessages = (() => {
+    const projection = stream.projection;
+    if (!projection) return [];
+    const queuedRunIds = new Set(
+      projection.runs.filter((run) => run.status === "queued").map((run) => run.id),
+    );
+    if (queuedRunIds.size === 0) return [];
+    const currentUserId = context?.user.userId ?? null;
+    return projection.messages
+      .filter(
+        (message) =>
+          message.role === "user" && message.runId !== null && queuedRunIds.has(message.runId),
+      )
+      .map((message) => {
+        const presentation = resolveUserMessagePresentation(message, { currentUserId });
+        return {
+          id: message.id,
+          text: presentation.text,
+          authorName: presentation.author?.displayName ?? ownerLabel,
+          avatarUrl: presentation.author?.avatarUrl ?? null,
+        };
+      });
+  })();
 
   return (
     <div
@@ -599,6 +623,36 @@ function SharedThreadViewSession({
           >
             {({ scrollToEnd }) => (
               <div className="chat-content-lane shrink-0 px-4 pt-2 pb-4">
+                {queuedMessages.length > 0 ? (
+                  <div
+                    data-shared-thread-queued="true"
+                    className="mb-2 flex flex-col gap-1.5 rounded-xl border border-border/70 bg-muted/35 px-3 py-2"
+                  >
+                    {queuedMessages.map((queued) => (
+                      <div key={queued.id} className="flex items-start gap-2 text-xs">
+                        <DockyardMemberAvatar
+                          displayName={queued.authorName}
+                          avatarUrl={queued.avatarUrl}
+                          size="xs"
+                          tone="info"
+                        />
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-1.5">
+                            <span className="truncate font-medium text-foreground">
+                              {queued.authorName}
+                            </span>
+                            <Badge variant="secondary" size="sm">
+                              <T>Queued</T>
+                            </Badge>
+                          </div>
+                          <p className="mt-0.5 line-clamp-2 whitespace-pre-wrap text-muted-foreground">
+                            {queued.text}
+                          </p>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                ) : null}
                 <ThreadTypingIndicator threadId={threadId} />
                 {stream.lastError ? (
                   <p role="alert" className="mb-2 px-1 text-xs text-destructive">

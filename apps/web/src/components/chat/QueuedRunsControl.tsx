@@ -62,6 +62,7 @@ import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import type { TimestampFormat } from "@t3tools/contracts/settings";
 import { AssistantCitationChip } from "./AssistantCitationChip";
 import { GuestMessageName } from "./guestMessageStyle";
+import { DockyardMemberAvatar } from "../cloud/DockyardMemberAvatar";
 import { TimelineRowTimestamp } from "./TimelineRowParts";
 import { FoldedMessageHeader, useScheduledTaskTitle } from "./TimelineUserMessageRow";
 import { buildExpandedImagePreview, type ExpandedImagePreview } from "./ExpandedImagePreview";
@@ -649,6 +650,21 @@ function QueuedMessage(props: {
       {presentation?.guestName === undefined ? null : (
         <GuestMessageName name={presentation.guestName} />
       )}
+      {attribution === "collaborator" && presentation?.author !== undefined ? (
+        <div
+          aria-hidden
+          data-user-message-author={presentation.author.userId}
+          className="me-1 flex items-center gap-1.5 text-2xs font-medium text-muted-foreground"
+        >
+          <DockyardMemberAvatar
+            displayName={presentation.author.displayName}
+            avatarUrl={presentation.author.avatarUrl}
+            size="xs"
+            tone="info"
+          />
+          <span className="max-w-48 truncate">{presentation.author.displayName}</span>
+        </div>
+      ) : null}
       {/* Dashed and unfilled: a turn that has not been sent yet. */}
       <div
         className={cn(

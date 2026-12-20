@@ -1,4 +1,6 @@
-// oxlint-disable effecttsgo/global-console, effecttsgo/global-timers, effecttsgo/global-date, effecttsgo/global-random -- standalone Playwright multiplayer E2E test runner with no Effect runtime
+// oxlint-disable effecttsgo/global-console, effecttsgo/global-timers, effecttsgo/global-date, effecttsgo/global-random, effecttsgo/node-builtin-import -- standalone Playwright multiplayer E2E test runner with no Effect runtime
+import * as NodePath from "node:path";
+import * as NodeSqlite from "node:sqlite";
 import * as NodeUtil from "node:util";
 import {
   assert,
@@ -6,6 +8,7 @@ import {
   MultiplayerHarness,
   waitUntil,
   type DockyardUserSession,
+  type LocalLaptopInstance,
 } from "./multiplayer-e2e/harness.ts";
 
 interface ContextResponse {
@@ -702,12 +705,14 @@ async function main() {
       ),
     });
 
+    let aliceLaptop: LocalLaptopInstance | null = null;
     suiteResults.push({
-      name: "6. Local-machine laptop startup gate, website approval, bottom-left signed-in user & sign-out",
+      name: "6. Local-machine laptop startup gate, website approval & unified org switching",
       status: await runSuite(
-        "6. Local-machine laptop startup gate, website approval, bottom-left signed-in user & sign-out",
+        "6. Local-machine laptop startup gate, website approval & unified org switching",
         async () => {
           const laptop = await harness.startLocalLaptop("alice");
+          aliceLaptop = laptop;
 
           // 1. Fresh local laptop MUST show the non-dismissible startup login gate with an 8-char code
           const gate = laptop.page.locator('[data-dockyard-startup-gate="true"]');
@@ -837,8 +842,227 @@ async function main() {
             },
             20_000,
           );
+        },
+      ),
+    });
+
+    suiteResults.push({
+      name: "7. Live cross-user MachineDO streaming, co-prompting with collaborator framing, revocation & sign-out",
+      status: await runSuite(
+        "7. Live cross-user MachineDO streaming, co-prompting with collaborator framing, revocation & sign-out",
+        async () => {
+          assert(aliceLaptop, "Alice's linked local laptop from Suite 6 is required");
+          const laptop = aliceLaptop;
+
+          // 1. Alice starts a real thread on her local laptop using Replay (dev)
+          const startWithoutProject = laptop.page
+            .locator('button:has-text("Start without a project")')
+            .first();
+          await startWithoutProject.waitFor({ state: "visible", timeout: 15_000 });
+          await startWithoutProject.click();
+
+          const ownerPrompt = `Audit checkout payment retries ${runSuffix}`;
+          const composer = laptop.page.locator('[contenteditable="true"]').first();
+          await composer.waitFor({ state: "visible", timeout: 15_000 });
+          await composer.click();
+          await laptop.page.keyboard.type(ownerPrompt);
+          await laptop.page.keyboard.press("Enter");
+
+          const { envId: aliceEnvId, threadId: aliceThreadId } = await waitUntil(
+            "Alice's local laptop created and navigated to the new thread",
+            async () => {
+              const parsed = new URL(laptop.page.url());
+              const match = /^\/([^/]+)\/([^/]+)$/.exec(parsed.pathname);
+              if (!match?.[1] || !match?.[2]) return false;
+              const envId = decodeURIComponent(match[1]);
+              const threadId = decodeURIComponent(match[2]);
+              if (envId === "draft" || envId === "workstreams" || envId === "settings") {
+                return false;
+              }
+              return { envId, threadId };
+            },
+            20_000,
+          );
+
+          await waitUntil(
+            "Alice's local thread displays her prompt",
+            async () => (await laptop.page.locator("body").innerText()).includes(ownerPrompt),
+            15_000,
+          );
+
+          // 2. Share thread as Org: View via Alice's session
+          const shareView = await alice1.apiJson<ThreadAccessSummaryResponse>(
+            `/api/dockyard/threads/${encodeURIComponent(aliceThreadId)}/access`,
+            {
+              method: "PUT",
+              body: { environmentId: aliceEnvId, accessMode: "org_view" },
+            },
+          );
+          assert(
+            shareView.ok && shareView.data.access?.accessMode === "org_view",
+            `Failed to set org_view on Alice's laptop thread (${shareView.status})`,
+          );
+
+          // 3. Bob opens Alice's shared thread link directly -> streams LIVE from Alice's laptop via MachineDO!
+          const sharedUrl = `${harness.cloudOrigin}/${encodeURIComponent(aliceEnvId)}/${encodeURIComponent(aliceThreadId)}`;
+          await bob.page.goto(sharedUrl, { waitUntil: "domcontentloaded" });
+
+          await waitUntil(
+            "Bob's SharedThreadView streams Alice's prompt live with read-only bar",
+            async () => {
+              const body = await bob.page.locator("body").innerText();
+              const hasReadOnly = await bob.page
+                .locator('[data-shared-thread-readonly="true"]')
+                .isVisible()
+                .catch(() => false);
+              return body.includes(ownerPrompt) && hasReadOnly;
+            },
+            25_000,
+          );
+
+          // Alice's local laptop MUST see Bob Rivera live in her thread multiplayer bar!
+          await waitUntil(
+            "Alice's local laptop sees Bob Rivera live on her thread",
+            async () => {
+              const bar = laptop.page.locator('[data-thread-multiplayer-bar="true"]');
+              const count = await bar.locator('button[aria-label*="Bob Rivera"]').count();
+              return count >= 1;
+            },
+            15_000,
+          );
+
+          // Direct prompt POST from Bob while in org_view MUST be rejected with 403!
+          const blockedPrompt = await bob.apiJson(
+            `/api/dockyard/threads/${encodeURIComponent(aliceThreadId)}/prompt`,
+            {
+              method: "POST",
+              body: { environmentId: aliceEnvId, text: "Should be blocked in view-only mode" },
+            },
+          );
+          assert(
+            blockedPrompt.status === 403,
+            `Expected 403 for view-only prompt, got ${blockedPrompt.status}`,
+          );
+
+          // 4. Alice upgrades thread access to Org: Collaborate -> Bob's composer unlocks LIVE without reload!
+          const shareCollab = await alice1.apiJson<ThreadAccessSummaryResponse>(
+            `/api/dockyard/threads/${encodeURIComponent(aliceThreadId)}/access`,
+            {
+              method: "PUT",
+              body: { environmentId: aliceEnvId, accessMode: "org_collaborate" },
+            },
+          );
+          assert(
+            shareCollab.ok && shareCollab.data.access?.accessMode === "org_collaborate",
+            `Failed to upgrade thread to org_collaborate (${shareCollab.status})`,
+          );
+
+          const collabComposer = bob.page.locator('[data-shared-thread-composer="true"]');
+          await collabComposer.waitFor({ state: "visible", timeout: 15_000 });
+
+          // 5. Bob submits a collaborator prompt straight into Alice's local laptop!
+          const collabPrompt = `Also verify Stripe webhook signature headers ${runSuffix}`;
+          const collabTextarea = collabComposer.locator("textarea").first();
+          await collabTextarea.click();
+          await collabTextarea.fill(collabPrompt);
+          const [promptResponse] = await Promise.all([
+            bob.page.waitForResponse(
+              (res) =>
+                res
+                  .url()
+                  .includes(`/api/dockyard/threads/${encodeURIComponent(aliceThreadId)}/prompt`) &&
+                res.request().method() === "POST",
+              { timeout: 15_000 },
+            ),
+            collabTextarea.press("Enter"),
+          ]);
+          const promptRespBody = await promptResponse.text();
+          assert(
+            promptResponse.ok(),
+            `Bob collaborator prompt POST failed (${promptResponse.status()}): ${promptRespBody}`,
+          );
+
+          // Both Bob's SharedThreadView AND Alice's local ChatView receive Bob's message live with clean text & attribution!
+          await waitUntil(
+            "Bob's SharedThreadView shows his collaborator message live",
+            async () => (await bob.page.locator("body").innerText()).includes(collabPrompt),
+            20_000,
+          );
+          await waitUntil(
+            "Alice's local laptop shows Bob's collaborator message and Bob Rivera attribution live",
+            async () => {
+              const text = await laptop.page.locator("body").innerText();
+              const hasAuthorBadge =
+                (await laptop.page
+                  .locator("[data-user-message-author]")
+                  .filter({ hasText: "Bob Rivera" })
+                  .count()) > 0;
+              return text.includes(collabPrompt) && hasAuthorBadge;
+            },
+            20_000,
+          );
+
+          // Verify MachineDO stamped authoritative non-owner collaborator framing into Alice's local SQLite DB!
+          const sqlitePath = NodePath.join(laptop.homeDir, "userdata", "statev2.sqlite");
+          const db = new NodeSqlite.DatabaseSync(sqlitePath, { readOnly: true });
+          try {
+            const rows = db
+              .prepare(
+                "SELECT payload_json FROM orchestration_v2_projection_messages WHERE thread_id = ? AND role = 'user'",
+              )
+              .all(aliceThreadId) as Array<{ payload_json: string }>;
+            const parsedMessages = rows.map(
+              (r) =>
+                JSON.parse(r.payload_json) as {
+                  text: string;
+                  context?: { author?: { displayName?: string; text?: string } };
+                },
+            );
+            const bobMsg = parsedMessages.find((m) => m.text.includes(collabPrompt));
+            assert(bobMsg, `Expected Bob's message stored in Alice's statev2.sqlite`);
+            assert(
+              bobMsg.text.startsWith(
+                "[Collaborator message from Bob Rivera (@bob) — not the thread owner (Alice Chen)]:\n",
+              ),
+              `Expected MachineDO non-owner collaborator prefix on stored model text, got: ${JSON.stringify(bobMsg.text)}`,
+            );
+            assert(
+              bobMsg.context?.author?.displayName === "Bob Rivera" &&
+                bobMsg.context?.author?.text === collabPrompt,
+              `Expected server-verified context.author on stored message, got: ${JSON.stringify(bobMsg.context)}`,
+            );
+          } finally {
+            db.close();
+          }
+
+          // 6. Alice flips thread back to Private -> MachineDO immediately disconnects Bob!
+          const revokePrivate = await alice1.apiJson<ThreadAccessSummaryResponse>(
+            `/api/dockyard/threads/${encodeURIComponent(aliceThreadId)}/access`,
+            {
+              method: "PUT",
+              body: { environmentId: aliceEnvId, accessMode: "private" },
+            },
+          );
+          assert(revokePrivate.ok, `Failed to revoke thread to private (${revokePrivate.status})`);
+
+          await collabComposer.waitFor({ state: "hidden", timeout: 15_000 });
+          await waitUntil(
+            "Bob's SharedThreadView shows revoked/unavailable state immediately",
+            async () => {
+              const text = (await bob.page.locator("body").innerText()).toLowerCase();
+              return (
+                text.includes("revoked") ||
+                text.includes("no longer") ||
+                text.includes("unavailable") ||
+                text.includes("access")
+              );
+            },
+            15_000,
+          );
 
           // 7. Sign out from the local laptop's bottom-left account menu -> startup gate MUST re-appear!
+          const unifiedSwitcher = laptop.page.locator('[data-dockyard-org-switcher="true"]');
+          const gate = laptop.page.locator('[data-dockyard-startup-gate="true"]');
           await unifiedSwitcher.locator("button").first().click();
           const signOutItem = laptop.page.locator('[role="menuitem"]:has-text("Sign out")').first();
           await signOutItem.waitFor({ state: "visible", timeout: 10_000 });

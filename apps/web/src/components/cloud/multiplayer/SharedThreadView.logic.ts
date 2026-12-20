@@ -16,8 +16,8 @@ import type { OrgPresencePeer, ThreadAccessRole, ThreadAccessSummary } from "./m
 export const SHARED_THREAD_CLOSE_REVOKED = 4003;
 export const SHARED_THREAD_CLOSE_NOT_FOUND = 4004;
 export const SHARED_THREAD_HEARTBEAT_INTERVAL_MS = 25_000;
-export const SHARED_THREAD_INITIAL_RECONNECT_DELAY_MS = 1_000;
-export const SHARED_THREAD_MAX_RECONNECT_DELAY_MS = 15_000;
+const SHARED_THREAD_INITIAL_RECONNECT_DELAY_MS = 1_000;
+const SHARED_THREAD_MAX_RECONNECT_DELAY_MS = 15_000;
 
 export type SharedThreadMetaRole = "owner" | "collaborate" | "view";
 
