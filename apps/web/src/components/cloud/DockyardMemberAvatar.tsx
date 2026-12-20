@@ -10,11 +10,22 @@ export function formatDockyardShortUserId(userId: string | null | undefined): st
 
 export function formatDockyardMemberLabel(member: {
   readonly displayName?: string | null | undefined;
+  readonly username?: string | null | undefined;
   readonly githubLogin?: string | null | undefined;
   readonly userId?: string | null | undefined;
 }): string {
   const displayName = member.displayName?.trim();
-  if (displayName) return displayName;
+  const shortId = member.userId ? formatDockyardShortUserId(member.userId) : null;
+  const isPairwisePlaceholder =
+    Boolean(displayName) &&
+    Boolean(member.userId) &&
+    (displayName === member.userId?.trim() ||
+      displayName === shortId ||
+      displayName ===
+        `usr_${(member.userId!.startsWith("usr_") ? member.userId!.slice(4) : member.userId!).slice(0, 8)}`);
+  if (displayName && !isPairwisePlaceholder) return displayName;
+  const username = member.username?.trim().replace(/^@+/, "");
+  if (username) return username;
   const login = member.githubLogin?.trim();
   if (login) return `@${login}`;
   return formatDockyardShortUserId(member.userId);

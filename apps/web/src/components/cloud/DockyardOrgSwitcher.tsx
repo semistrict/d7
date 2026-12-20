@@ -654,7 +654,12 @@ function DockyardOrgSwitcherConnected({
                 <MenuGroupLabel>
                   <T>
                     Signed in via Bouncer (
-                    <Var>{formatDockyardShortUserId(context.user.userId)}</Var>)
+                    <Var>
+                      {context.user.username
+                        ? `@${context.user.username}`
+                        : formatDockyardShortUserId(context.user.userId)}
+                    </Var>
+                    )
                   </T>
                 </MenuGroupLabel>
                 {context.orgs.map((org) => (
@@ -991,6 +996,7 @@ function DockyardOrgSwitcherConnected({
                       const isSelf = member.user_sub === context.user.userId;
                       const label = formatDockyardMemberLabel({
                         displayName: member.displayName,
+                        username: member.username,
                         githubLogin: member.githubLogin,
                         userId: member.user_sub,
                       });

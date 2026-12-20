@@ -12,6 +12,7 @@ export interface DockyardUser {
   /** Pairwise Bouncer subject (`usr_...`). Bouncer never exposes raw user emails. */
   readonly userId: string;
   /** Optional connected GitHub handle for repository integration (empty if not linked). */
+  readonly username?: string | null;
   readonly githubLogin: string;
   readonly displayName: string;
   readonly avatarUrl: string | null;
@@ -37,6 +38,7 @@ export interface DockyardOrgMember {
   readonly organization_id: string;
   /** Pairwise anonymous subject (`usr_...`), or null if invited user hasn't signed up yet. */
   readonly user_sub: string | null;
+  readonly username?: string | null;
   readonly displayName?: string;
   readonly githubLogin?: string;
   readonly avatarUrl?: string | null;

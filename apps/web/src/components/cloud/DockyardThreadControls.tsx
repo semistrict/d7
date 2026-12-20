@@ -575,6 +575,7 @@ function OwnerAccessPopover({
                     const label = member
                       ? formatDockyardMemberLabel({
                           displayName: member.displayName,
+                          username: member.username,
                           githubLogin: member.githubLogin,
                           userId,
                         })
@@ -624,6 +625,7 @@ function OwnerAccessPopover({
                   {addableMembers.map((member) => {
                     const label = formatDockyardMemberLabel({
                       displayName: member.displayName,
+                      username: member.username,
                       githubLogin: member.githubLogin,
                       userId: member.user_sub,
                     });

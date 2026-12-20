@@ -1,5 +1,5 @@
 import type { MessageAuthorAttribution } from "@t3tools/contracts";
-import { formatPairwiseUserLabel } from "./bouncer-config.ts";
+import { formatPairwiseUserLabel, isPairwiseUserLabel } from "./bouncer-config.ts";
 
 export interface MessageAuthorIdentity {
   readonly userId: string;
@@ -45,13 +45,16 @@ function extractStr(obj: Record<string, unknown>, key: string): string | null {
 export function formatOrgMemberLabel(input: {
   readonly userId: string;
   readonly displayName?: string | null | undefined;
+  readonly username?: string | null | undefined;
   readonly fallbackDisplayName?: string | null | undefined;
   readonly githubLogin?: string | null | undefined;
 }): string {
   const primary = input.displayName?.trim();
-  if (primary && primary !== input.userId) return primary;
+  if (primary && !isPairwiseUserLabel(primary, input.userId)) return primary;
+  const username = input.username?.trim().replace(/^@+/, "");
+  if (username && !isPairwiseUserLabel(username, input.userId)) return username;
   const secondary = input.fallbackDisplayName?.trim();
-  if (secondary && secondary !== input.userId) return secondary;
+  if (secondary && !isPairwiseUserLabel(secondary, input.userId)) return secondary;
   const login = input.githubLogin?.trim();
   if (login) return login.startsWith("@") ? login : `@${login}`;
   return formatPairwiseUserLabel(input.userId);

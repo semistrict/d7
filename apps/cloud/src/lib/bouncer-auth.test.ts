@@ -566,6 +566,7 @@ describe("GET /.well-known/bouncer.json", () => {
       orgs: true,
       multiple_roles: true,
       roles: DOCKYARD_BOUNCER_ROLES,
+      request_username: true,
     });
   });
 

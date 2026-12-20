@@ -1,8 +1,8 @@
 import type { BouncerClient, BouncerUserOrgEntry } from "@bouncer/client";
 import type { OrgRecord } from "../durable-objects/org-registry-do.ts";
 import { orgMemberStub, orgRegistryStub, orgStub, userProfileStub, type AppEnv } from "../env.ts";
-import { formatPairwiseUserLabel } from "./bouncer-config.ts";
 import { randomToken } from "./crypto.ts";
+import { formatOrgMemberLabel } from "./message-author.ts";
 import { primeOrgSlugCache } from "./org-host.ts";
 import { sealSessionCookie, type CloudSession } from "./session.ts";
 
@@ -74,6 +74,8 @@ export async function syncBouncerOrgs(params: {
 export async function enterBouncerOrg(params: {
   readonly env: AppEnv;
   readonly userId: string;
+  readonly username?: string | null;
+  readonly name?: string | null;
   readonly sessionId?: string;
   readonly target: ActiveBouncerOrg;
   readonly secure: boolean;
@@ -88,9 +90,13 @@ export async function enterBouncerOrg(params: {
       .catch(() => null),
   ]);
   const githubLogin = linkedGitHub?.githubLogin ?? "";
-  const displayName =
-    savedProfile?.displayName?.trim() ||
-    (githubLogin ? `@${githubLogin}` : formatPairwiseUserLabel(params.userId));
+  const displayName = formatOrgMemberLabel({
+    userId: params.userId,
+    displayName: savedProfile?.displayName,
+    username: params.username,
+    fallbackDisplayName: params.name,
+    githubLogin,
+  });
   const avatarUrl = savedProfile?.avatarUrl ?? null;
   const roles = membershipRoles(params.target.entry);
   await orgStub(params.env, org.orgId).upsertMember({

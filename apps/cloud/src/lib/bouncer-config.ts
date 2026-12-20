@@ -117,6 +117,7 @@ export function createDockyardBouncerClient(
     defaultRole: DOCKYARD_BOUNCER_DEFAULT_ROLE,
     multipleRoles: true,
     roles: DOCKYARD_BOUNCER_ROLES,
+    requestUsername: true,
     offlineAccess: true,
     web: {
       basePath: BOUNCER_ROUTES_PATH,
@@ -179,4 +180,18 @@ export function formatPairwiseUserLabel(sub: string): string {
   if (!clean) return "user";
   const body = clean.startsWith("usr_") ? clean.slice(4) : clean;
   return `usr_${body.slice(0, 8)}`;
+}
+
+/** True when `value` is merely a synthetic pairwise `usr_...` placeholder rather than a real name. */
+export function isPairwiseUserLabel(
+  value: string | null | undefined,
+  userId: string | null | undefined,
+): boolean {
+  const trimmed = value?.trim();
+  const cleanSub = userId?.trim();
+  if (!trimmed || !cleanSub) return false;
+  if (trimmed === cleanSub) return true;
+  if (trimmed === formatPairwiseUserLabel(cleanSub)) return true;
+  const body = cleanSub.startsWith("usr_") ? cleanSub.slice(4) : cleanSub;
+  return trimmed === `usr_${body.slice(0, 10)}`;
 }

@@ -312,4 +312,30 @@ describe("message-author", () => {
       "...\nabcdef",
     );
   });
+
+  it("prefers Bouncer username over synthetic pairwise usr_ placeholders", () => {
+    const sub = "usr_RjQNuFmY12345678";
+    expect(
+      formatOrgMemberLabel({
+        userId: sub,
+        displayName: "usr_RjQNuFmY",
+        username: "ramon",
+      }),
+    ).toBe("ramon");
+    expect(
+      formatOrgMemberLabel({
+        userId: sub,
+        displayName: "Ramon Custom",
+        username: "ramon",
+      }),
+    ).toBe("Ramon Custom");
+    expect(
+      formatOrgMemberLabel({
+        userId: sub,
+        displayName: "usr_RjQNuFmY",
+        username: null,
+        githubLogin: "ramon",
+      }),
+    ).toBe("@ramon");
+  });
 });

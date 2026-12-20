@@ -301,6 +301,8 @@ export default {
             const entered = await enterBouncerOrg({
               env,
               userId: bouncerUser.sub,
+              username: bouncerUser.username ?? null,
+              name: bouncerUser.name ?? null,
               sessionId: previous.sessionId,
               target,
               secure: isSecureRequest(request),
@@ -335,6 +337,7 @@ export default {
             const entered = await enterBouncerOrg({
               env,
               userId: session.userId,
+              name: session.displayName,
               sessionId: session.sessionId,
               target,
               secure,

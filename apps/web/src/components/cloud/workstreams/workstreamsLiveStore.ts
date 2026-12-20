@@ -1187,10 +1187,6 @@ function fetchWorkstreamDetail(
   return promise;
 }
 
-export function applyWorkstreamDetail(detail: WorkstreamDetail): void {
-  setState(reduceWorkstreamDetailLoaded(state, detail));
-}
-
 export function applyWorkstreamRecord(workstream: WorkstreamRecord): void {
   setState(reduceLocalWorkstreamRecord(state, workstream));
 }

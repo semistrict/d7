@@ -123,17 +123,6 @@ export interface WorkstreamsListResponse {
   readonly threadAccess?: ReadonlyArray<ThreadAccessSummary>;
 }
 
-export interface CreateWorkstreamInput {
-  readonly title: string;
-  readonly goal?: string;
-  readonly template?: WorkstreamTemplate;
-  readonly projectId?: string | null;
-  readonly defaultBranch?: string | null;
-  readonly brief?: string;
-  readonly initialTasks?: ReadonlyArray<{ readonly title: string; readonly body?: string }>;
-  readonly initialChecks?: ReadonlyArray<{ readonly title: string; readonly body?: string }>;
-}
-
 export interface UpdateWorkstreamInput {
   readonly title?: string;
   readonly goal?: string;
@@ -215,15 +204,6 @@ async function fetchWorkstreamJson<T>(
 
 export function listWorkstreams(): Promise<DockyardApiResult<WorkstreamsListResponse>> {
   return fetchWorkstreamJson("/api/dockyard/workstreams");
-}
-
-export function createWorkstream(
-  input: CreateWorkstreamInput,
-): Promise<DockyardApiResult<WorkstreamDetail>> {
-  return fetchWorkstreamJson("/api/dockyard/workstreams", {
-    method: "POST",
-    body: JSON.stringify(input),
-  });
 }
 
 export function getWorkstreamDetail(id: string): Promise<DockyardApiResult<WorkstreamDetail>> {

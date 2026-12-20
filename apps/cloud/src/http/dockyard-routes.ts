@@ -21,9 +21,9 @@ import {
   DOCKYARD_BOUNCER_PERMISSIONS,
   DOCKYARD_BOUNCER_ROLES,
   createDockyardBouncerClient,
-  formatPairwiseUserLabel,
   hasDockyardPermission,
   isDockyardOrgAdmin,
+  isPairwiseUserLabel,
   resolveBouncerOrigin,
 } from "../lib/bouncer-config.ts";
 import {
@@ -241,12 +241,8 @@ export async function handleDockyardRoutes(
     const currentOrgMember = orgMemberByUserId.get(session.userId) ?? null;
     const githubLogin =
       linkedGitHub?.githubLogin || currentOrgMember?.githubLogin || session.githubLogin || "";
-    const displayName = formatOrgMemberLabel({
-      userId: session.userId,
-      displayName: savedProfile?.displayName ?? currentOrgMember?.displayName,
-      fallbackDisplayName: session.authProvider === "dev" ? session.displayName : null,
-      githubLogin,
-    });
+    let bouncerUsername: string | null = null;
+    let bouncerFullName: string | null = null;
     const avatarUrl =
       savedProfile?.avatarUrl ?? currentOrgMember?.avatarUrl ?? session.avatarUrl ?? null;
 
@@ -319,15 +315,32 @@ export async function handleDockyardRoutes(
           ? bouncer.listOrgInvitations(session.orgId, actor).catch(() => [])
           : Promise.resolve([]),
       ]);
+      const staleLabelUpdates: Array<{
+        readonly userId: string;
+        readonly displayName: string;
+      }> = [];
       members = fetchedMembers.map((m) => {
         const local = m.user_sub ? orgMemberByUserId.get(m.user_sub) : undefined;
         const mGithubLogin = local?.githubLogin || "";
+        const mUserId = m.user_sub ?? m.id;
+        if (m.user_sub === session.userId) {
+          bouncerUsername = m.username?.trim() || null;
+          bouncerFullName = m.name?.trim() || null;
+        }
         const mDisplayName = formatOrgMemberLabel({
-          userId: m.user_sub ?? m.id,
+          userId: mUserId,
           displayName: local?.displayName,
+          username: m.username,
           fallbackDisplayName: m.name,
           githubLogin: mGithubLogin,
         });
+        if (
+          m.user_sub &&
+          !isPairwiseUserLabel(mDisplayName, m.user_sub) &&
+          (!local?.displayName || isPairwiseUserLabel(local.displayName, m.user_sub))
+        ) {
+          staleLabelUpdates.push({ userId: m.user_sub, displayName: mDisplayName });
+        }
         return {
           ...m,
           name: m.name ?? mDisplayName,
@@ -336,6 +349,16 @@ export async function handleDockyardRoutes(
           avatarUrl: local?.avatarUrl ?? null,
         };
       });
+      if (staleLabelUpdates.length > 0) {
+        const orgDo = orgStub(env, session.orgId);
+        const hub = workspaceHubStub(env, hubIdForOrg(session.orgId));
+        await Promise.allSettled(
+          staleLabelUpdates.flatMap((entry) => [
+            orgDo.updateMemberProfile(entry.userId, { displayName: entry.displayName }),
+            hub.updateClientProfile(entry.userId, { displayName: entry.displayName }),
+          ]),
+        );
+      }
       rolesList = fetchedRoles;
       invitations = fetchedInvitations;
     } else {
@@ -380,9 +403,19 @@ export async function handleDockyardRoutes(
       });
     }
 
+    const displayName = formatOrgMemberLabel({
+      userId: session.userId,
+      displayName: savedProfile?.displayName ?? currentOrgMember?.displayName,
+      username: bouncerUsername,
+      fallbackDisplayName:
+        bouncerFullName ?? (session.authProvider === "dev" ? session.displayName : null),
+      githubLogin,
+    });
+
     return json({
       user: {
         userId: session.userId,
+        username: bouncerUsername,
         githubLogin,
         displayName,
         avatarUrl,
@@ -803,6 +836,7 @@ export async function handleDockyardRoutes(
         const mDisplayName = formatOrgMemberLabel({
           userId: m.user_sub ?? m.id,
           displayName: local?.displayName,
+          username: m.username,
           fallbackDisplayName: m.name,
           githubLogin: mGithubLogin,
         });
@@ -852,7 +886,11 @@ export async function handleDockyardRoutes(
       if (member.user_sub) {
         await orgStub(env, session.orgId).upsertMember({
           userId: member.user_sub,
-          displayName: formatPairwiseUserLabel(member.user_sub),
+          displayName: formatOrgMemberLabel({
+            userId: member.user_sub,
+            username: member.username,
+            fallbackDisplayName: member.name,
+          }),
           role: member.role.slug,
           roles: member.roles.map((r) => r.slug),
           permissions: member.permissions,

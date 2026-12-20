@@ -169,6 +169,8 @@ export async function handleAuthRoutes(
     const { cookie } = await enterBouncerOrg({
       env,
       userId: user.sub,
+      username: user.username ?? null,
+      name: user.name ?? null,
       sessionId,
       target,
       secure,
@@ -178,13 +180,13 @@ export async function handleAuthRoutes(
   };
 
   const onboardingPage = (
-    userId: string,
+    user: Pick<BouncerUser, "sub" | "username" | "name">,
     suggestedSlug: string,
     error?: string,
     status?: number,
   ): Response =>
     renderOrgOnboardingPage({
-      userLabel: formatPairwiseUserLabel(userId),
+      userLabel: user.username?.trim() || user.name?.trim() || formatPairwiseUserLabel(user.sub),
       suggestedSlug,
       baseDomain: hostInfo.baseDomain,
       query: signInQuery(),
@@ -248,7 +250,7 @@ export async function handleAuthRoutes(
           });
           if (active.length > 0) return openDockyardSession(signedIn, active);
           return onboardingPage(
-            signedIn.user.sub,
+            signedIn.user,
             requestedOrgSlug ?? "",
             "No organization membership found yet. Accept your invitation email or create an organization below.",
           );
@@ -260,7 +262,7 @@ export async function handleAuthRoutes(
             suggestedSlug = check.slug;
           }
         }
-        return onboardingPage(signedIn.user.sub, suggestedSlug);
+        return onboardingPage(signedIn.user, suggestedSlug);
       },
       () => redirect(`/api/auth/login?${signInQuery()}`),
     );
@@ -283,10 +285,10 @@ export async function handleAuthRoutes(
         const autoJoinDomains = form.get("autoJoinDomains") === "1";
 
         const validated = validateOrgDnsName(rawSlug);
-        if (!validated.ok) return onboardingPage(userId, rawSlug, validated.error, 400);
+        if (!validated.ok) return onboardingPage(signedIn.user, rawSlug, validated.error, 400);
         if (!(await orgRegistryStub(env).isSlugAvailable(validated.slug))) {
           return onboardingPage(
-            userId,
+            signedIn.user,
             rawSlug,
             `Organization "${validated.slug}" already exists. Choose another name or ask an admin for an invite.`,
             409,
@@ -321,7 +323,7 @@ export async function handleAuthRoutes(
           );
         } catch (err) {
           return onboardingPage(
-            userId,
+            signedIn.user,
             rawSlug,
             errorMessage(err, "Could not create organization."),
             400,

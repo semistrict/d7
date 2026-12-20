@@ -1,8 +1,11 @@
+import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { useNavigate, useParams } from "@tanstack/react-router";
 import { T, useGT, Var } from "gt-react";
 import { AlertTriangleIcon, EyeIcon, LayersIcon, PlusIcon, UsersIcon, XIcon } from "lucide-react";
 import { useState } from "react";
+import { useNewThreadHandler } from "~/hooks/useHandleNewThread";
+import { useScratchProject } from "~/hooks/useScratchProject";
 import { isDockyardCloudMode } from "~/lib/dockyardApi";
 import type { WorkstreamSummary } from "~/lib/workstreamsApi";
 import { useConnectedEnvironmentIds, usePrimaryEnvironmentId } from "~/state/environments";
@@ -10,7 +13,8 @@ import { DockyardMemberAvatar } from "../DockyardMemberAvatar";
 import { Badge } from "../../ui/badge";
 import { Button } from "../../ui/button";
 import { SidebarGroup } from "../../ui/sidebar";
-import { NewWorkstreamDialog } from "./NewWorkstreamDialog";
+import { Spinner } from "../../ui/spinner";
+import { toastManager } from "../../ui/toast";
 import { WorkstreamPeerAvatarStack } from "./WorkstreamPeerAvatarStack";
 import {
   startFollowingPeer,
@@ -169,7 +173,13 @@ function WorkstreamSidebarRow({
   );
 }
 
-function WorkstreamsListBlock({ onOpenNewDialog }: { readonly onOpenNewDialog: () => void }) {
+function WorkstreamsListBlock({
+  starting,
+  onStartWorkstream,
+}: {
+  readonly starting: boolean;
+  readonly onStartWorkstream: () => void;
+}) {
   const gt = useGT();
   const navigate = useNavigate();
   const activeWorkstreamId = useParams({
@@ -196,20 +206,22 @@ function WorkstreamsListBlock({ onOpenNewDialog }: { readonly onOpenNewDialog: (
         <Button
           size="icon-micro"
           variant="ghost-muted"
+          disabled={starting}
           aria-label={gt`New workstream`}
-          onClick={onOpenNewDialog}
+          onClick={onStartWorkstream}
         >
-          <PlusIcon />
+          {starting ? <Spinner size="xs" /> : <PlusIcon />}
         </Button>
       </div>
 
       {visibleWorkstreams.length === 0 ? (
         <button
           type="button"
-          onClick={onOpenNewDialog}
-          className="flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-md border border-dashed border-sidebar-border px-2 py-2 text-2xs text-sidebar-muted-foreground transition-colors hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
+          disabled={starting}
+          onClick={onStartWorkstream}
+          className="flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-md border border-dashed border-sidebar-border px-2 py-2 text-2xs text-sidebar-muted-foreground transition-colors hover:bg-sidebar-row-hover hover:text-sidebar-foreground disabled:cursor-not-allowed disabled:opacity-60"
         >
-          <PlusIcon className="size-3" />
+          {starting ? <Spinner size="xs" /> : <PlusIcon className="size-3" />}
           <T>Start a workstream</T>
         </button>
       ) : (
@@ -290,25 +302,56 @@ function OnlinePeersStrip() {
 }
 
 export function WorkstreamsSidebarSection() {
-  const [newDialogOpen, setNewDialogOpen] = useState(false);
+  const gt = useGT();
+  const [starting, setStarting] = useState(false);
   const primaryEnvironmentId = usePrimaryEnvironmentId();
   const connectedIds = useConnectedEnvironmentIds();
+  const { openScratchProject } = useScratchProject();
+  const handleNewThread = useNewThreadHandler();
 
   if (!isDockyardCloudMode()) return null;
 
   const environmentId = primaryEnvironmentId ?? connectedIds[0] ?? null;
 
+  const handleStartWorkstream = async () => {
+    if (starting) return;
+    if (!environmentId) {
+      toastManager.add({
+        type: "error",
+        title: gt`Workspace is still connecting`,
+        description: gt`Wait a moment and try again.`,
+      });
+      return;
+    }
+    setStarting(true);
+    try {
+      const project = await openScratchProject(environmentId, gt`Could not start a workstream`);
+      if (project) {
+        await handleNewThread(scopeProjectRef(project.environmentId, project.id), {
+          prompt: gt`Help me start a new workstream. Ask any quick clarifying questions you need if I haven't described the goal yet, then call workstream_create to set up its title, goal, brief, starter tasks, and validation checks.\n\nGoal: `,
+        });
+      }
+    } catch (error) {
+      toastManager.add({
+        type: "error",
+        title: gt`Could not start a workstream`,
+        description: error instanceof Error ? error.message : undefined,
+      });
+    }
+    setStarting(false);
+  };
+
   return (
-    <>
-      <SidebarGroup>
-        <div className="flex flex-col gap-2.5 border-b border-sidebar-border pb-3">
-          <FollowingBanner />
-          <NeedsHumanQueue environmentId={environmentId} />
-          <WorkstreamsListBlock onOpenNewDialog={() => setNewDialogOpen(true)} />
-          <OnlinePeersStrip />
-        </div>
-      </SidebarGroup>
-      <NewWorkstreamDialog open={newDialogOpen} onOpenChange={setNewDialogOpen} />
-    </>
+    <SidebarGroup>
+      <div className="flex flex-col gap-2.5 border-b border-sidebar-border pb-3">
+        <FollowingBanner />
+        <NeedsHumanQueue environmentId={environmentId} />
+        <WorkstreamsListBlock
+          starting={starting}
+          onStartWorkstream={() => void handleStartWorkstream()}
+        />
+        <OnlinePeersStrip />
+      </div>
+    </SidebarGroup>
   );
 }
