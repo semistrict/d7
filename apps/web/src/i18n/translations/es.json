@@ -5333,6 +5333,14 @@
   "3acbd8f94b6b0560": "Comando de checkout copiado",
   "3ace8fd09305b601": "Asignar a",
   "3ad17519c118edf8": "Vuelve a encenderlo o conecta otro equipo.",
+  "8e5d09056e89a3a6": [
+    "Sign in with ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " when you open D7 on a computer. Your threads and projects sync automatically."
+  ],
   "3ad4d91af683023d": [["count"], " acumulados"],
   "3ae42022232d13ad": [
     "La API del portapapeles no está disponible al copiar el comando de checkout de la ",
@@ -6379,6 +6387,12 @@
   "ba400c7c3881af91": "a thread",
   "f8fadae57de3b05e": [["actor"], " mentioned you in ", ["target"]],
   "da1bdf22b583851c": "Open",
+  "756753b16a38b703": [["name"], " requested access to ", ["title"]],
+  "f510994343f97bc8": "Requested collaborator access",
+  "6d212490d18ef596": "Requested view-only access",
+  "cc0121d273331b8b": "Approve",
+  "39924c0128dc34e5": "Could not approve access request",
+  "41620be60e584380": ["Approved access for ", ["name"]],
   "f914de0f2a4ba53e": "Stop following",
   "84e3afe64fd53ccc": [
     "Following ",
@@ -6401,6 +6415,8 @@
       }
     ]
   ],
+  "06f0bdb8a0d85b56": "Could not decline access request",
+  "80427dc8beecb674": "Declined access request",
   "31a0b6b7b48a6b9c": "Could not mark mentions as read",
   "a8c6b646a0c6cc59": [
     "Mentions inbox (",
@@ -6485,16 +6501,23 @@
     ]
   ],
   "d78a89e115e555e4": "el propietario",
+  "bce1c59bc8e9af67": "Send a prompt to your machine…",
   "23f7821a0d28a53b": ["Enviar un prompt de colaborador al hilo de ", ["owner"], "..."],
+  "4281388ca1ded73d": "Could not send prompt",
   "b375e25a48f3556f": "No se pudo enviar el prompt de colaborador",
   "ae589d6338e686a9": "Hilo compartido",
   "0808e0e7501a2c74": "Could not leave thread",
   "deb93ffdf82d6ce6": "Left thread",
+  "e2618ea327289284": "Could not request access",
+  "67bd0ff6d6f4328d": "Access requested",
   "9fdf8d37a8427226": "Share and thread access",
   "ee582c085bf4d489": "Only you and invited collaborators",
   "19579888bd5367e4": "Org: View only",
   "6ba73e0d1d349bec": ["Everyone in ", ["org"], " can view"],
   "c563eca63e13db00": ["Everyone in ", ["org"], " can send messages"],
+  "d12d59aa02c858a1": "Could not link thread to workstream",
+  "77652deb0889d34b": ["Linked to ", ["workstream"]],
+  "07071b14cc7159d2": "Link to workstream",
   "e98c14ec8f1545ba": "Thread participants",
   "c4fd1a6c1cc9c7e5": "Leave thread",
   "4d04bf9a6c45879e": "Guest",
@@ -6504,6 +6527,8 @@
   "c0c559a23a543707": "Participant",
   "cc135286874e4cb2": "Following",
   "bc6cc3c6881bb16a": "Follow",
+  "58f06080d06a55f6": "Shared Threads",
+  "29e55b2bddc9396f": "No shared threads yet.",
   "b6da1d2354f5d5fb": [
     "Enviado como colaborador: el agente sabe que este mensaje es tuyo, no de ",
     {
@@ -6515,13 +6540,38 @@
   "9397aa7d017541a7": "En vivo",
   "43b6273a36bbbd78": "Reconectando…",
   "d70c6174bc2abce5": "Instantánea sin conexión",
+  "35ceed97ac0db1dd": "You left this thread",
+  "1d1d93c85787944d": "You are no longer a collaborator on this thread.",
   "ce1387bab1671e27": "Colaborador",
   "53092121ca7de57b": "Solo lectura",
+  "f415e2e31b1281aa": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "/",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " tasks done"
+  ],
+  "9ed44b2f863b728f": "Active workstream",
+  "a7d84498ef64e1a9": "Workspace overview",
+  "b28e8123b5daccbf": "Online now",
+  "74f72e846a85b041": "No teammates online right now.",
+  "856889d9b5d83593": "In a thread",
+  "37bffc9acb070001": "In a workstream",
+  "ce96fc01807cae19": "Online",
   "131006b68c8ae626": "Hilo no encontrado",
   "36723092fbdc6dc5": "Acceso revocado",
   "1be3b7fda9eea82a": "Este hilo compartido no existe o ya no está disponible.",
   "8de303b31ca75cdf": "Ya no tienes acceso a este hilo compartido.",
   "fb0e492c7af522d3": "Volver al inicio",
+  "59afba130fa04ddd": "Private thread",
+  "4fad3f83d8b03c36": "You don't have access to this thread yet. Request access from the thread owner to view and collaborate.",
+  "4be7eb3284111b5f": "Access requested",
+  "2b6a21859038e045": "Request access",
   "4933663903b044b9": "Conectando al hilo compartido…",
   "3c6c746fd9d96b14": "Queued",
   "d5d659ce0bff5ca9": [
@@ -6540,6 +6590,7 @@
     },
     " que habilite la colaboración para enviar prompts en este hilo."
   ],
+  "7b968f0c52304c35": "Request collaborate",
   "9d59f6e0781f66d8": "Share & access",
   "b1ef4a7e4808eba6": [
     "Owned by ",
@@ -6553,6 +6604,8 @@
   "ef73780340d08585": "You have view-only access to this thread.",
   "93c683578b348d83": "Team collaborators",
   "76d54b2aa3356db0": "Member collaborators",
+  "935abeda0759a62a": "Link to workstream",
+  "cf0d93d63e3c8705": "Share with workstream participants",
   "a7ec0882338effb2": [
     {
       "i": 1,
@@ -6669,6 +6722,9 @@
   "ae0bcbc5548ee0b4": "Could not link thread",
   "dc4dcb0516e9f9f9": "Could not unlink thread",
   "cc186907ca69ee1c": "Workstream",
+  "4f0a52fe13627e6f": "Access requests",
+  "08529b2819f12067": "Collaborate",
+  "00513a3b28638818": "View",
   "38a46867af3fe370": "Mentions",
   "01e0499110394de2": "Mark all read",
   "34ef403e58538506": "Unread",
@@ -6727,9 +6783,12 @@
   "29a9b00421b19f7f": "Select a thread to link",
   "2052387490c9a1bc": "No unlinked threads available.",
   "a4e4afa7b94cc90f": "No threads linked to this workstream yet.",
+  "d65e8f7cd92684dc": "Private",
   "8b2ab7b87c1fddb7": "Created workstream",
   "efe7232cafdf2107": "e.g. Ship multiplayer sync",
   "8678f1e924b1d73f": "What does done look like?",
+  "a7176246592abe76": "View only",
+  "457149f42f61de7e": "Shared with organization",
   "23143becbbe47d3b": "New workstream",
   "f73fabad4805525d": "New workstream",
   "e3847383b3837cc8": "Coordinate shared tasks, checks, notes, and threads across your organization.",
@@ -6746,6 +6805,15 @@
   "bbc34b80f416870e": "All org",
   "baaf07d893736ec8": "Create",
   "2984f2fc750478b4": "Workstreams",
+  "7e7637b46f32048e": "No active workstreams yet.",
+  "cc65b5f688907e7f": [
+    "No computer connected yet · Sign in with ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " when you open D7 on a computer."
+  ],
   "6642d3644478bc5b": "Create first workstream",
   "44d69927a8fbc618": "Idioma de transcripción",
   "44d8a71d6a8af6ff": "canal de versiones estable latest nightly preliminar",
@@ -13210,7 +13278,6 @@
   "87bfe43f232120be": ["ejecuta `", ["command"], "` allí"],
   "87c10abe82b4aaef": "Archivos buscados",
   "87c43dba480dd8e0": "Sigue y abre los subagentes en ejecución de este hilo.",
-  "87c4ad4d2b9c91b2": "Inicia sesión con GitHub cuando abras D7 en un ordenador. Tus hilos y proyectos se sincronizan automáticamente.",
   "87cd79254ab0a7e9": "Inspecciona los procesos, el uso de recursos y los registros de un entorno cada vez.",
   "87cdf1594c1d940e": "Buscando…",
   "87d0ae0723ba75d1": "Esto es todo lo que sale de tu máquina. No se envía nada hasta que pulses Enviar.",
@@ -16395,6 +16462,7 @@
   "a9aee54e6e438421": ["Salida HTML de la celda ", ["number"]],
   "a9af05b578d4140b": "Distro predeterminada",
   "a9c009ddc444e832": "Descartar",
+  "073598e752b29917": "Shared thread",
   "a9c0add2f73225a3": ["Editar en el cuadro de mensaje (", ["shortcut"], ")"],
   "a9c3ac6e1ee4a822": "esfuerzo de razonamiento pensamiento barras gráfico palabra etiqueta nivel cuadro mensaje compositor",
   "a9c5a29a6061e654": "Opciones de selección de la página",

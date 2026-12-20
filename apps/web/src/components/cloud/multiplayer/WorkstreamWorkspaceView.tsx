@@ -7,6 +7,7 @@ import {
   GitBranchIcon,
   LayersIcon,
   Link2Icon,
+  LockIcon,
   LogOutIcon,
   MessageSquareIcon,
   PencilIcon,
@@ -43,6 +44,7 @@ import {
   deleteWorkstream,
   deleteWorkstreamItem,
   linkWorkstreamThread,
+  markMentionsRead,
   unlinkWorkstreamThread,
   updateWorkstream,
   updateWorkstreamItem,
@@ -56,6 +58,7 @@ import {
   type WorkstreamTaskStatus,
 } from "./multiplayerApi";
 import {
+  applyMentionsRead,
   applyWorkstreamDeleted,
   applyWorkstreamItemDeleted,
   applyWorkstreamItemUpserted,
@@ -67,6 +70,7 @@ import {
   startFollowingPeer,
   stopFollowingPeer,
   useFollowingUserId,
+  useMentions,
   useWorkstreamDetail,
   useWorkstreamPeers,
 } from "./multiplayerLiveStore";
@@ -503,7 +507,7 @@ function WorkstreamTaskRow({
         </div>
       </div>
       <div className="flex shrink-0 items-center gap-1.5">
-        <div className="w-28">
+        <div className="w-36">
           <Select
             value={status}
             disabled={busy}
@@ -512,7 +516,19 @@ function WorkstreamTaskRow({
             }}
           >
             <SelectTrigger size="xs">
-              <SelectValue />
+              <SelectValue>
+                <Badge variant={taskStatusBadgeVariant(status)} size="sm">
+                  {status === "todo" ? (
+                    <T>To do</T>
+                  ) : status === "in_progress" ? (
+                    <T>In progress</T>
+                  ) : status === "review" ? (
+                    <T>In review</T>
+                  ) : (
+                    <T>Done</T>
+                  )}
+                </Badge>
+              </SelectValue>
             </SelectTrigger>
             <SelectPopup>
               <SelectItem value="todo">
@@ -530,17 +546,6 @@ function WorkstreamTaskRow({
             </SelectPopup>
           </Select>
         </div>
-        <Badge variant={taskStatusBadgeVariant(status)} size="sm">
-          {status === "todo" ? (
-            <T>To do</T>
-          ) : status === "in_progress" ? (
-            <T>In progress</T>
-          ) : status === "review" ? (
-            <T>Review</T>
-          ) : (
-            <T>Done</T>
-          )}
-        </Badge>
         <Button
           size="icon-xs"
           variant="ghost-destructive"
@@ -634,7 +639,7 @@ function WorkstreamCheckRow({
         </div>
       </div>
       <div className="flex shrink-0 items-center gap-1.5">
-        <div className="w-28">
+        <div className="w-36">
           <Select
             value={status}
             disabled={busy}
@@ -643,7 +648,17 @@ function WorkstreamCheckRow({
             }}
           >
             <SelectTrigger size="xs">
-              <SelectValue />
+              <SelectValue>
+                <Badge variant={checkStatusBadgeVariant(status)} size="sm">
+                  {status === "passing" ? (
+                    <T>Passing</T>
+                  ) : status === "failing" ? (
+                    <T>Failing</T>
+                  ) : (
+                    <T>Pending</T>
+                  )}
+                </Badge>
+              </SelectValue>
             </SelectTrigger>
             <SelectPopup>
               <SelectItem value="pending">
@@ -658,15 +673,6 @@ function WorkstreamCheckRow({
             </SelectPopup>
           </Select>
         </div>
-        <Badge variant={checkStatusBadgeVariant(status)} size="sm">
-          {status === "passing" ? (
-            <T>Passing</T>
-          ) : status === "failing" ? (
-            <T>Failing</T>
-          ) : (
-            <T>Pending</T>
-          )}
-        </Badge>
         <Button
           size="icon-xs"
           variant="ghost-destructive"
@@ -752,6 +758,7 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
   const activeOrgId = context?.activeOrg.orgId ?? null;
   const detailState = useWorkstreamDetail(workstreamId);
   const peers = useWorkstreamPeers(workstreamId);
+  const mentions = useMentions();
   const allThreads = useQuietThreadShells();
 
   const [activeTab, setActiveTab] = useState<WorkstreamTab>("tasks");
@@ -769,7 +776,15 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
   } | null>(null);
   const [addingUninvited, setAddingUninvited] = useState(false);
   const [linkPopoverOpen, setLinkPopoverOpen] = useState(false);
+  const [shareWithWorkstream, setShareWithWorkstream] = useState(true);
   const [linkingThreadId, setLinkingThreadId] = useState<string | null>(null);
+
+  const hasUnreadWorkstreamMentions = mentions.some(
+    (mention) =>
+      mention.readAt === null &&
+      mention.targetKind === "workstream" &&
+      mention.workstreamId === workstreamId,
+  );
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- registers active workstream presence with the live WebSocket store
   useEffect(() => {
@@ -788,6 +803,17 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
     if (!activeOrgId) return;
     void loadWorkstreamDetail(workstreamId);
   }, [workstreamId, activeOrgId]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- auto-marks unread mentions for the currently viewed workstream as read
+  useEffect(() => {
+    if (!hasUnreadWorkstreamMentions) return;
+    applyMentionsRead({ workstreamId });
+    void markMentionsRead({ workstreamId }).then((result) => {
+      if (result.ok) {
+        applyMentionsRead({ workstreamId, unreadCount: result.data.unreadCount });
+      }
+    });
+  }, [hasUnreadWorkstreamMentions, workstreamId]);
 
   const detail = detailState.detail;
   const workstream = detail?.workstream ?? null;
@@ -973,6 +999,7 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
       environmentId: thread.environmentId,
       title: thread.title,
       branch: thread.branch,
+      shareWithWorkstream,
     });
     setLinkingThreadId(null);
     if (!result.ok) {
@@ -1028,7 +1055,7 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
           ) : null}
           {workstream ? (
             <>
-              <div className="w-28">
+              <div className="w-36">
                 <Select
                   value={workstream.status}
                   disabled={updatingStatus}
@@ -1037,7 +1064,17 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
                   }}
                 >
                   <SelectTrigger size="xs">
-                    <SelectValue />
+                    <SelectValue>
+                      {workstream.status === "active" ? (
+                        <T>Active</T>
+                      ) : workstream.status === "paused" ? (
+                        <T>Paused</T>
+                      ) : workstream.status === "completed" ? (
+                        <T>Completed</T>
+                      ) : (
+                        <T>Archived</T>
+                      )}
+                    </SelectValue>
                   </SelectTrigger>
                   <SelectPopup>
                     <SelectItem value="active">
@@ -1241,7 +1278,7 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
                       />
                     </div>
                     {activeTab === "checks" ? (
-                      <div className="w-28">
+                      <div className="w-36">
                         <Select
                           value={newCheckStatus}
                           onValueChange={(value) => {
@@ -1249,7 +1286,15 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
                           }}
                         >
                           <SelectTrigger size="sm">
-                            <SelectValue />
+                            <SelectValue>
+                              {newCheckStatus === "passing" ? (
+                                <T>Passing</T>
+                              ) : newCheckStatus === "failing" ? (
+                                <T>Failing</T>
+                              ) : (
+                                <T>Pending</T>
+                              )}
+                            </SelectValue>
                           </SelectTrigger>
                           <SelectPopup>
                             <SelectItem value="pending">
@@ -1367,10 +1412,20 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
                       }
                     />
                     <PopoverPopup align="end" width="md" padding="compact">
-                      <div className="flex flex-col gap-1">
+                      <div className="flex flex-col gap-1.5">
                         <p className="px-1.5 py-1 text-2xs font-semibold uppercase tracking-wide text-muted-foreground">
                           <T>Select a thread to link</T>
                         </p>
+                        <button
+                          type="button"
+                          onClick={() => setShareWithWorkstream((value) => !value)}
+                          className="flex w-full cursor-pointer items-center gap-2 rounded-md border border-border/70 bg-muted/25 px-2 py-1.5 text-left text-xs transition-colors hover:bg-accent/40"
+                        >
+                          <CheckboxMark checked={shareWithWorkstream} />
+                          <span className="min-w-0 flex-1 text-foreground">
+                            <T>Share with workstream participants</T>
+                          </span>
+                        </button>
                         {linkableThreads.length === 0 ? (
                           <p className="px-1.5 py-3 text-center text-xs text-muted-foreground">
                             <T>No unlinked threads available.</T>
@@ -1418,6 +1473,10 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
                   <div className="flex flex-col gap-1.5">
                     {linkedThreads.map((thread) => {
                       const title = thread.title?.trim() || thread.threadId;
+                      const isPrivateThread =
+                        thread.myRole === "none" || thread.accessMode === "private";
+                      const canUnlink =
+                        thread.myRole !== "none" || Boolean(context?.activeOrg.isAdmin);
                       return (
                         <div
                           key={thread.threadId}
@@ -1441,6 +1500,12 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
                                 {title}
                               </span>
                             )}
+                            {isPrivateThread ? (
+                              <Badge variant="outline" size="sm">
+                                <LockIcon />
+                                <T>Private</T>
+                              </Badge>
+                            ) : null}
                             {thread.branch ? (
                               <Badge variant="outline" size="sm">
                                 <GitBranchIcon />
@@ -1448,15 +1513,17 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
                               </Badge>
                             ) : null}
                           </div>
-                          <Button
-                            size="icon-xs"
-                            variant="ghost-muted"
-                            disabled={linkingThreadId === thread.threadId}
-                            aria-label={gt`Unlink thread`}
-                            onClick={() => void handleUnlinkThread(thread.threadId)}
-                          >
-                            <UnlinkIcon />
-                          </Button>
+                          {canUnlink ? (
+                            <Button
+                              size="icon-xs"
+                              variant="ghost-muted"
+                              disabled={linkingThreadId === thread.threadId}
+                              aria-label={gt`Unlink thread`}
+                              onClick={() => void handleUnlinkThread(thread.threadId)}
+                            >
+                              <UnlinkIcon />
+                            </Button>
+                          ) : null}
                         </div>
                       );
                     })}

@@ -8,15 +8,22 @@ import type {
   MultiplayerLiveServerEvent,
   OrgMentionNotification,
   OrgPresencePeer,
+  OrgThreadAccessRequest,
   WorkstreamItemRecord,
   WorkstreamSummary,
 } from "./multiplayerApi";
 import {
+  applyAccessRequestUpdated,
   applyMentionsRead,
+  applyThreadAccessUpdated,
   clearComposerTyping,
   getFollowingPeerSnapshot,
   getFollowingUserIdSnapshot,
+  getIncomingAccessRequestsSnapshot,
   getMentionsSnapshot,
+  getOnlineOrgPeersSnapshot,
+  getOutgoingAccessRequestForThreadSnapshot,
+  getSharedThreadsSnapshot,
   getThreadAccessSnapshot,
   getThreadPeersSnapshot,
   getThreadTypingPeersSnapshot,
@@ -31,6 +38,7 @@ import {
   resetMultiplayerLiveStoreForTests,
   startFollowingPeer,
   stopFollowingPeer,
+  subscribeAccessRequestCreated,
   subscribeMentionCreated,
   subscribeMultiplayerLiveStore,
 } from "./multiplayerLiveStore";
@@ -423,6 +431,211 @@ describe("multiplayerLiveStore", () => {
       expect(getUnreadMentionCountSnapshot()).toBe(0);
     } finally {
       unsubscribeMentionCreated();
+      unsubscribe();
+    }
+  });
+
+  it("tracks online org peers, shared threads, access requests, and target-scoped mention reads", async () => {
+    let activeContext: DockyardContext | null = makeContext("org_acme", "acme", "usr_alice");
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url =
+          typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+        if (url.includes("/api/dockyard/context")) {
+          if (!activeContext) return new Response(null, { status: 401 });
+          return Response.json(activeContext);
+        }
+        return Response.json({ requests: [], mentions: [], unreadCount: 0 });
+      }),
+    );
+
+    await refreshDockyardContextNow();
+    const createdRequests: OrgThreadAccessRequest[] = [];
+    const unsubscribe = subscribeMultiplayerLiveStore(() => {});
+    const unsubscribeReqCreated = subscribeAccessRequestCreated((request) => {
+      createdRequests.push(request);
+    });
+
+    try {
+      const ws1 = MockWebSocket.instances[0]!;
+      ws1.emitOpen();
+
+      const pendingIncoming: OrgThreadAccessRequest = {
+        id: "req_1",
+        orgId: "org_acme",
+        threadId: "thr_owned_private",
+        environmentId: "env_alice",
+        threadTitle: "Backoff timer investigation",
+        ownerUserId: "usr_alice",
+        requesterUserId: "usr_bob",
+        requesterDisplayName: "Bob Rivera",
+        requesterAvatarUrl: null,
+        requestedRole: "collaborate",
+        status: "pending",
+        createdAt: 1_700_000_000_100,
+        resolvedAt: null,
+      };
+      const pendingOutgoing: OrgThreadAccessRequest = {
+        id: "req_2",
+        orgId: "org_acme",
+        threadId: "thr_bob_private",
+        environmentId: "env_bob",
+        threadTitle: "Worker pool tuning",
+        ownerUserId: "usr_bob",
+        requesterUserId: "usr_alice",
+        requesterDisplayName: "Alice Chen",
+        requesterAvatarUrl: null,
+        requestedRole: "collaborate",
+        status: "pending",
+        createdAt: 1_700_000_000_200,
+        resolvedAt: null,
+      };
+
+      ws1.emitEvent({
+        type: "snapshot",
+        workstreams: [],
+        peers: [
+          makePeer({ userId: "usr_alice", displayName: "Alice Chen", threadId: "thr_1" }),
+          makePeer({ userId: "usr_bob", displayName: "Bob Rivera" }),
+          makePeer({ userId: "usr_bob", displayName: "Bob Rivera", workstreamId: "ws_1" }),
+          makePeer({ userId: "usr_carol", displayName: "Carol Patel", threadId: "thr_2" }),
+        ],
+        threadAccess: [
+          {
+            threadId: "thr_private_self",
+            environmentId: "env_alice",
+            ownerUserId: "usr_alice",
+            ownerDisplayName: "Alice Chen",
+            accessMode: "private",
+            collaboratorUserIds: [],
+            collaboratorTeamIds: [],
+            myRole: "owner",
+            title: "My private scratchpad",
+            updatedAt: 300,
+          },
+          {
+            threadId: "thr_shared_old",
+            environmentId: "env_bob",
+            ownerUserId: "usr_bob",
+            ownerDisplayName: "Bob Rivera",
+            accessMode: "org_view",
+            collaboratorUserIds: [],
+            collaboratorTeamIds: [],
+            myRole: "view",
+            title: "Older shared thread",
+            updatedAt: 100,
+          },
+          {
+            threadId: "thr_shared_new",
+            environmentId: "env_alice",
+            ownerUserId: "usr_alice",
+            ownerDisplayName: "Alice Chen",
+            accessMode: "private",
+            collaboratorUserIds: ["usr_bob"],
+            collaboratorTeamIds: [],
+            myRole: "owner",
+            title: "Invited collaborator thread",
+            updatedAt: 200,
+          },
+          {
+            threadId: "thr_no_access",
+            environmentId: "env_carol",
+            ownerUserId: "usr_carol",
+            ownerDisplayName: "Carol Patel",
+            accessMode: "private",
+            collaboratorUserIds: [],
+            collaboratorTeamIds: [],
+            myRole: "none",
+            title: "Hidden",
+            updatedAt: 500,
+          },
+        ],
+        mentions: [
+          makeMention({ id: "mnt_thr", targetKind: "thread", threadId: "thr_shared_new" }),
+          makeMention({
+            id: "mnt_ws",
+            targetKind: "workstream",
+            threadId: null,
+            workstreamId: "ws_1",
+          }),
+        ],
+        unreadMentionCount: 2,
+        accessRequests: [pendingIncoming, pendingOutgoing],
+      });
+
+      // Online org peers excludes self and prefers richer presence session for Bob
+      const onlinePeers = getOnlineOrgPeersSnapshot();
+      expect(onlinePeers.map((p) => p.userId)).toEqual(["usr_bob", "usr_carol"]);
+      expect(onlinePeers[0]?.workstreamId).toBe("ws_1");
+      expect(getOnlineOrgPeersSnapshot()).toBe(onlinePeers);
+
+      // Shared threads excludes private unshared owned threads & none-role threads, ordered updatedAt DESC
+      const sharedThreads = getSharedThreadsSnapshot();
+      expect(sharedThreads.map((t) => t.threadId)).toEqual(["thr_shared_new", "thr_shared_old"]);
+      expect(getSharedThreadsSnapshot()).toBe(sharedThreads);
+
+      // Access requests hydrated cleanly
+      expect(getIncomingAccessRequestsSnapshot().map((r) => r.id)).toEqual(["req_1"]);
+      expect(getOutgoingAccessRequestForThreadSnapshot("thr_bob_private")?.id).toBe("req_2");
+      expect(getOutgoingAccessRequestForThreadSnapshot("thr_other")).toBeNull();
+      expect(createdRequests).toHaveLength(0);
+
+      // Live incoming accessRequest.updated fires callback
+      const liveIncoming: OrgThreadAccessRequest = {
+        ...pendingIncoming,
+        id: "req_3",
+        requesterUserId: "usr_carol",
+        requesterDisplayName: "Carol Patel",
+        createdAt: 1_700_000_000_500,
+      };
+      ws1.emitEvent({ type: "accessRequest.updated", request: liveIncoming });
+      expect(createdRequests).toEqual([liveIncoming]);
+      expect(getIncomingAccessRequestsSnapshot().map((r) => r.id)).toEqual(["req_3", "req_1"]);
+
+      // Resolving a request removes it from incoming pending without firing created callback
+      applyAccessRequestUpdated({
+        ...liveIncoming,
+        status: "approved",
+        resolvedAt: 1_700_000_000_600,
+      });
+      expect(getIncomingAccessRequestsSnapshot().map((r) => r.id)).toEqual(["req_1"]);
+      expect(createdRequests).toHaveLength(1);
+
+      // Live threadAccess.updated adds newly shared thread to sharedThreadsSnapshot
+      applyThreadAccessUpdated({
+        threadId: "thr_bob_private",
+        environmentId: "env_bob",
+        ownerUserId: "usr_bob",
+        ownerDisplayName: "Bob Rivera",
+        accessMode: "private",
+        collaboratorUserIds: ["usr_alice"],
+        collaboratorTeamIds: [],
+        myRole: "collaborate",
+        title: "Worker pool tuning",
+        updatedAt: 999,
+      });
+      expect(getSharedThreadsSnapshot().map((t) => t.threadId)).toEqual([
+        "thr_bob_private",
+        "thr_shared_new",
+        "thr_shared_old",
+      ]);
+
+      // Target-scoped applyMentionsRead marks matching thread/workstream mentions read
+      applyMentionsRead({ threadId: "thr_shared_new" });
+      expect(getUnreadMentionCountSnapshot()).toBe(1);
+      applyMentionsRead({ workstreamId: "ws_1" });
+      expect(getUnreadMentionCountSnapshot()).toBe(0);
+
+      // Switching org clears everything
+      activeContext = makeContext("org_beta", "beta", "usr_alice");
+      await refreshDockyardContextNow();
+      expect(getOnlineOrgPeersSnapshot()).toHaveLength(0);
+      expect(getSharedThreadsSnapshot()).toHaveLength(0);
+      expect(getIncomingAccessRequestsSnapshot()).toHaveLength(0);
+      expect(getOutgoingAccessRequestForThreadSnapshot("thr_bob_private")).toBeNull();
+    } finally {
+      unsubscribeReqCreated();
       unsubscribe();
     }
   });

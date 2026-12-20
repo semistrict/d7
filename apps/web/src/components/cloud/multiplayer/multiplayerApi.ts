@@ -58,6 +58,10 @@ export interface WorkstreamLinkedThread {
   readonly branch: string | null;
   readonly linkedAt?: string;
   readonly linkedBy?: MultiplayerAuthor | null;
+  readonly accessMode?: ThreadAccessMode | null;
+  readonly myRole?: ThreadAccessRole | null;
+  readonly ownerUserId?: string | null;
+  readonly ownerDisplayName?: string | null;
 }
 
 export interface WorkstreamDetail {
@@ -86,6 +90,28 @@ export interface ThreadAccessSummary {
   readonly collaboratorUserIds: ReadonlyArray<string>;
   readonly collaboratorTeamIds: ReadonlyArray<string>;
   readonly myRole: ThreadAccessRole;
+  readonly title?: string | null;
+  readonly ownerAvatarUrl?: string | null;
+  readonly updatedAt?: number;
+}
+
+export type ThreadAccessRequestStatus = "pending" | "approved" | "declined";
+export type ThreadAccessRequestedRole = "view" | "collaborate";
+
+export interface OrgThreadAccessRequest {
+  readonly id: string;
+  readonly orgId: string;
+  readonly threadId: string;
+  readonly environmentId: string | null;
+  readonly threadTitle: string;
+  readonly ownerUserId: string;
+  readonly requesterUserId: string;
+  readonly requesterDisplayName: string;
+  readonly requesterAvatarUrl: string | null;
+  readonly requestedRole: ThreadAccessRequestedRole;
+  readonly status: ThreadAccessRequestStatus;
+  readonly createdAt: number;
+  readonly resolvedAt: number | null;
 }
 
 export interface OrgMentionNotification {
@@ -142,6 +168,7 @@ export type MultiplayerLiveServerEvent =
       readonly threadAccess: ReadonlyArray<ThreadAccessSummary>;
       readonly mentions?: ReadonlyArray<OrgMentionNotification>;
       readonly unreadMentionCount?: number;
+      readonly accessRequests?: ReadonlyArray<OrgThreadAccessRequest>;
     }
   | {
       readonly type: "peers";
@@ -178,6 +205,10 @@ export type MultiplayerLiveServerEvent =
       readonly access: ThreadAccessSummary;
     }
   | {
+      readonly type: "accessRequest.updated";
+      readonly request: OrgThreadAccessRequest;
+    }
+  | {
       readonly type: "mention.created";
       readonly mention: OrgMentionNotification;
       readonly unreadCount: number;
@@ -203,7 +234,7 @@ async function fetchMultiplayerJson<T>(
       headers.set("Content-Type", "application/json");
     }
     const res = await fetch(input, {
-      credentials: "same-origin",
+      credentials: "include",
       ...init,
       headers,
     });
@@ -362,6 +393,7 @@ export function linkWorkstreamThread(
     readonly environmentId?: string | null | undefined;
     readonly title?: string | null | undefined;
     readonly branch?: string | null | undefined;
+    readonly shareWithWorkstream?: boolean | undefined;
   },
 ): Promise<
   DockyardApiResult<{
@@ -406,6 +438,7 @@ export function updateThreadAccess(
   input: {
     readonly accessMode?: ThreadAccessMode | undefined;
     readonly environmentId?: string | null | undefined;
+    readonly title?: string | null | undefined;
     readonly collaboratorUserIds?: ReadonlyArray<string> | undefined;
     readonly collaboratorTeamIds?: ReadonlyArray<string> | undefined;
     readonly addCollaboratorUserIds?: ReadonlyArray<string> | undefined;
@@ -418,6 +451,46 @@ export function updateThreadAccess(
     method: "PUT",
     body: JSON.stringify(input),
   });
+}
+
+export function listAccessRequests(): Promise<
+  DockyardApiResult<{ readonly requests: ReadonlyArray<OrgThreadAccessRequest> }>
+> {
+  return fetchMultiplayerJson("/api/dockyard/access-requests");
+}
+
+export function requestThreadAccess(
+  threadId: string,
+  input: {
+    readonly environmentId?: string | null | undefined;
+    readonly requestedRole?: ThreadAccessRequestedRole | undefined;
+  } = {},
+): Promise<DockyardApiResult<{ readonly request: OrgThreadAccessRequest }>> {
+  return fetchMultiplayerJson(
+    `/api/dockyard/threads/${encodeURIComponent(threadId)}/access-request`,
+    {
+      method: "POST",
+      body: JSON.stringify(input),
+    },
+  );
+}
+
+export function respondAccessRequest(
+  requestId: string,
+  input: { readonly decision: "approve" | "decline" },
+): Promise<
+  DockyardApiResult<{
+    readonly request: OrgThreadAccessRequest;
+    readonly access?: ThreadAccessSummary;
+  }>
+> {
+  return fetchMultiplayerJson(
+    `/api/dockyard/access-requests/${encodeURIComponent(requestId)}/respond`,
+    {
+      method: "POST",
+      body: JSON.stringify(input),
+    },
+  );
 }
 
 export function sendSharedThreadPrompt(
@@ -471,6 +544,8 @@ export function markMentionsRead(input: {
   readonly mentionId?: string | undefined;
   readonly mentionIds?: ReadonlyArray<string> | undefined;
   readonly all?: boolean | undefined;
+  readonly threadId?: string | undefined;
+  readonly workstreamId?: string | undefined;
 }): Promise<DockyardApiResult<{ readonly ok: true; readonly unreadCount: number }>> {
   return fetchMultiplayerJson("/api/dockyard/mentions/read", {
     method: "POST",

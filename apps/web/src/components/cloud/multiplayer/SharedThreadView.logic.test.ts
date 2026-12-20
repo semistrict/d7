@@ -19,11 +19,13 @@ import {
   buildSharedThreadWsUrl,
   collectSharedThreadParticipants,
   initialSharedThreadStreamState,
+  isSharedThreadPrivateBlocked,
   parseSharedThreadServerFrame,
   resolveEffectiveSharedThreadRole,
   SHARED_THREAD_CLOSE_NOT_FOUND,
   SHARED_THREAD_CLOSE_REVOKED,
   sharedThreadReconnectDelayMs,
+  shouldConnectSharedThreadSocket,
   shouldReconnectSharedThreadClose,
 } from "./SharedThreadView.logic";
 
@@ -377,5 +379,78 @@ describe("SharedThreadView.logic", () => {
     expect(participants.find((p) => p.userId === "usr_alice")?.isOwner).toBe(true);
     expect(participants.find((p) => p.userId === "usr_carol")?.isTyping).toBe(true);
     expect(participants.find((p) => p.userId === "usr_dave")?.hasContributed).toBe(true);
+  });
+
+  it("stops reconnecting on private thread access=null and unlocks live when access is granted", () => {
+    // Initially unresolved -> connects
+    expect(shouldConnectSharedThreadSocket({ access: undefined, meta: null, hasLeft: false })).toBe(
+      true,
+    );
+    expect(
+      isSharedThreadPrivateBlocked({
+        access: undefined,
+        meta: null,
+        terminalError: null,
+        hasLeft: false,
+      }),
+    ).toBe(false);
+
+    // Explicit 404/no-access before meta -> stop reconnecting and render Private thread state
+    expect(shouldConnectSharedThreadSocket({ access: null, meta: null, hasLeft: false })).toBe(
+      false,
+    );
+    expect(
+      isSharedThreadPrivateBlocked({
+        access: null,
+        meta: null,
+        terminalError: null,
+        hasLeft: false,
+      }),
+    ).toBe(true);
+
+    // Live unlock via threadAccess.updated -> resumes connection and exits private blocked state
+    const grantedAccess: ThreadAccessSummary = {
+      threadId: "thr_1",
+      environmentId: "env_1",
+      ownerUserId: "usr_alice",
+      ownerDisplayName: "Alice Chen",
+      accessMode: "private",
+      collaboratorUserIds: ["usr_bob"],
+      collaboratorTeamIds: [],
+      myRole: "collaborate",
+    };
+    expect(
+      shouldConnectSharedThreadSocket({ access: grantedAccess, meta: null, hasLeft: false }),
+    ).toBe(true);
+    expect(
+      isSharedThreadPrivateBlocked({
+        access: grantedAccess,
+        meta: null,
+        terminalError: null,
+        hasLeft: false,
+      }),
+    ).toBe(false);
+
+    // Leaving the thread stops socket and is not treated as private-blocked
+    expect(
+      shouldConnectSharedThreadSocket({ access: grantedAccess, meta: null, hasLeft: true }),
+    ).toBe(false);
+    expect(
+      isSharedThreadPrivateBlocked({
+        access: null,
+        meta: null,
+        terminalError: null,
+        hasLeft: true,
+      }),
+    ).toBe(false);
+
+    // Reset action returns initial state
+    const revoked = applySharedThreadStreamAction(initialSharedThreadStreamState, {
+      type: "revoked",
+      reason: "Revoked",
+    });
+    expect(applySharedThreadStreamAction(revoked, { type: "reset" })).toBe(
+      initialSharedThreadStreamState,
+    );
   });
 });

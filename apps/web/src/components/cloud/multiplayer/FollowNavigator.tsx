@@ -6,10 +6,19 @@ import { DockyardMemberAvatar } from "../DockyardMemberAvatar";
 import { useDockyardContext } from "../DockyardOrgSwitcher";
 import { Button } from "../../ui/button";
 import { toastManager } from "../../ui/toast";
-import { markMentionsRead, type OrgMentionNotification } from "./multiplayerApi";
 import {
+  markMentionsRead,
+  respondAccessRequest,
+  type OrgMentionNotification,
+  type OrgThreadAccessRequest,
+} from "./multiplayerApi";
+import {
+  applyAccessRequestUpdated,
   applyMentionsRead,
+  applyThreadAccessUpdated,
+  getActivePresenceSnapshot,
   stopFollowingPeer,
+  subscribeAccessRequestCreated,
   subscribeMentionCreated,
   useFollowingPeer,
 } from "./multiplayerLiveStore";
@@ -84,6 +93,33 @@ function FollowNavigatorActive() {
   }, [navigate, navigationKey, pathname, target]);
 
   const onMentionCreated = useEffectEvent((mention: OrgMentionNotification) => {
+    const activePresence = getActivePresenceSnapshot();
+    const isViewingThread =
+      mention.targetKind === "thread" &&
+      Boolean(mention.threadId) &&
+      (activePresence.threadId === mention.threadId ||
+        pathname.endsWith(`/${encodeURIComponent(mention.threadId!)}`) ||
+        pathname.endsWith(`/${mention.threadId!}`));
+    const isViewingWorkstream =
+      mention.targetKind === "workstream" &&
+      Boolean(mention.workstreamId) &&
+      (activePresence.workstreamId === mention.workstreamId ||
+        pathname === `/workstreams/${encodeURIComponent(mention.workstreamId!)}` ||
+        pathname === `/workstreams/${mention.workstreamId!}`);
+
+    if (isViewingThread || isViewingWorkstream) {
+      applyMentionsRead({ mentionId: mention.id });
+      void markMentionsRead({ mentionId: mention.id }).then((result) => {
+        if (result.ok) {
+          applyMentionsRead({
+            mentionId: mention.id,
+            unreadCount: result.data.unreadCount,
+          });
+        }
+      });
+      return;
+    }
+
     const targetTitle =
       mention.targetTitle.trim() ||
       (mention.targetKind === "workstream" ? gt`a workstream` : gt`a thread`);
@@ -136,8 +172,47 @@ function FollowNavigatorActive() {
     });
   });
 
+  const onAccessRequestCreated = useEffectEvent((request: OrgThreadAccessRequest) => {
+    const title = request.threadTitle.trim() || gt`a thread`;
+    toastManager.add({
+      type: "info",
+      title: gt`${{ name: request.requesterDisplayName }} requested access to ${{ title }}`,
+      description:
+        request.requestedRole === "collaborate"
+          ? gt`Requested collaborator access`
+          : gt`Requested view-only access`,
+      timeout: 10_000,
+      actionProps: {
+        children: gt({ context: "verb, approves a thread access request" })`Approve`,
+        onClick: () => {
+          void respondAccessRequest(request.id, { decision: "approve" }).then((result) => {
+            if (!result.ok) {
+              toastManager.add({
+                type: "error",
+                title: gt`Could not approve access request`,
+                description: result.error,
+              });
+              return;
+            }
+            applyAccessRequestUpdated(result.data.request);
+            if (result.data.access) {
+              applyThreadAccessUpdated(result.data.access);
+            }
+            toastManager.add({
+              type: "success",
+              title: gt`Approved access for ${{ name: request.requesterDisplayName }}`,
+            });
+          });
+        },
+      },
+    });
+  });
+
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to real-time mention notifications to pop an actionable toast
   useEffect(() => subscribeMentionCreated((mention) => onMentionCreated(mention)), []);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to real-time incoming access requests to pop a 1-click approve toast
+  useEffect(() => subscribeAccessRequestCreated((request) => onAccessRequestCreated(request)), []);
 
   if (!followingPeer) return null;
 

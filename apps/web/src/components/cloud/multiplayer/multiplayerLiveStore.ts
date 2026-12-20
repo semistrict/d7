@@ -4,12 +4,14 @@ import { getDockyardContextSnapshot, subscribeDockyardContext } from "~/lib/dock
 import {
   getThreadAccess,
   getWorkstreamDetail,
+  listAccessRequests,
   listMentions,
   listWorkstreams,
   type MultiplayerLiveClientMessage,
   type MultiplayerLiveServerEvent,
   type OrgMentionNotification,
   type OrgPresencePeer,
+  type OrgThreadAccessRequest,
   type ThreadAccessSummary,
   type WorkstreamDetail,
   type WorkstreamItemRecord,
@@ -32,6 +34,8 @@ export interface PresenceEntry {
 const EMPTY_WORKSTREAMS: ReadonlyArray<WorkstreamSummary> = [];
 const EMPTY_PEERS: ReadonlyArray<OrgPresencePeer> = [];
 const EMPTY_MENTIONS: ReadonlyArray<OrgMentionNotification> = [];
+const EMPTY_SHARED_THREADS: ReadonlyArray<ThreadAccessSummary> = [];
+const EMPTY_ACCESS_REQUESTS: ReadonlyArray<OrgThreadAccessRequest> = [];
 const EMPTY_WORKSTREAM_DETAIL_STATE: WorkstreamDetailState = {
   detail: null,
   loading: false,
@@ -56,17 +60,24 @@ let workstreamsHydrated = false;
 let workstreamsFetchInFlight = false;
 let workstreamDetails = new Map<string, WorkstreamDetailState>();
 let rawPeers: ReadonlyArray<OrgPresencePeer> = EMPTY_PEERS;
+let onlineOrgPeersSnapshot: ReadonlyArray<OrgPresencePeer> = EMPTY_PEERS;
 let peersByWorkstreamId = new Map<string, ReadonlyArray<OrgPresencePeer>>();
 let peersByThreadId = new Map<string, ReadonlyArray<OrgPresencePeer>>();
 let typingPeersByThreadId = new Map<string, ReadonlyArray<OrgPresencePeer>>();
 let followingPeerSnapshot: OrgPresencePeer | null = null;
 let threadAccessById = new Map<string, ThreadAccessSummary | null>();
+let sharedThreadsSnapshot: ReadonlyArray<ThreadAccessSummary> = EMPTY_SHARED_THREADS;
 const threadAccessInFlight = new Set<string>();
 let followingUserId: string | null = null;
 let mentions: ReadonlyArray<OrgMentionNotification> = EMPTY_MENTIONS;
 let unreadMentionCount = 0;
 let mentionsHydrated = false;
 let mentionsFetchInFlight = false;
+let accessRequests: ReadonlyArray<OrgThreadAccessRequest> = EMPTY_ACCESS_REQUESTS;
+let incomingAccessRequestsSnapshot: ReadonlyArray<OrgThreadAccessRequest> = EMPTY_ACCESS_REQUESTS;
+let outgoingAccessRequestByThreadId = new Map<string, OrgThreadAccessRequest>();
+let accessRequestsHydrated = false;
+let accessRequestsFetchInFlight = false;
 
 const presenceStack: PresenceStackFrame[] = [];
 let typingThreadId: string | null = null;
@@ -74,6 +85,7 @@ let typingClearTimer: ReturnType<typeof setTimeout> | null = null;
 
 const listeners = new Set<() => void>();
 const mentionCreatedListeners = new Set<(mention: OrgMentionNotification) => void>();
+const accessRequestCreatedListeners = new Set<(request: OrgThreadAccessRequest) => void>();
 let unsubscribeContext: (() => void) | null = null;
 let activeOrgId: string | null = null;
 let activeUserId: string | null = null;
@@ -114,8 +126,61 @@ function upsertWorkstreamList(
   return copy;
 }
 
+function currentSelfUserId(): string | null {
+  return getDockyardContextSnapshot()?.user.userId ?? activeUserId;
+}
+
+function rebuildSharedThreadsSnapshot(): void {
+  const selfUserId = currentSelfUserId();
+  const visible: ThreadAccessSummary[] = [];
+  for (const access of threadAccessById.values()) {
+    if (!access || access.myRole === "none") continue;
+    const isSharedWithOthers =
+      access.ownerUserId !== selfUserId ||
+      access.accessMode !== "private" ||
+      access.collaboratorUserIds.length > 0 ||
+      access.collaboratorTeamIds.length > 0;
+    if (!isSharedWithOthers) continue;
+    visible.push(access);
+  }
+  if (visible.length === 0) {
+    sharedThreadsSnapshot = EMPTY_SHARED_THREADS;
+    return;
+  }
+  visible.sort((a, b) => {
+    const timeDiff = (b.updatedAt ?? 0) - (a.updatedAt ?? 0);
+    if (timeDiff !== 0) return timeDiff;
+    return a.threadId.localeCompare(b.threadId);
+  });
+  sharedThreadsSnapshot = visible;
+}
+
+function rebuildAccessRequestIndexes(): void {
+  const selfUserId = currentSelfUserId();
+  const incoming: OrgThreadAccessRequest[] = [];
+  const outgoingByThread = new Map<string, OrgThreadAccessRequest>();
+
+  for (const request of accessRequests) {
+    if (request.status !== "pending") continue;
+    if (selfUserId && request.ownerUserId === selfUserId) {
+      incoming.push(request);
+    }
+    if (selfUserId && request.requesterUserId === selfUserId) {
+      const existing = outgoingByThread.get(request.threadId);
+      if (!existing || request.createdAt >= existing.createdAt) {
+        outgoingByThread.set(request.threadId, request);
+      }
+    }
+  }
+
+  incoming.sort((a, b) => b.createdAt - a.createdAt);
+  incomingAccessRequestsSnapshot = incoming.length === 0 ? EMPTY_ACCESS_REQUESTS : incoming;
+  outgoingAccessRequestByThreadId = outgoingByThread;
+}
+
 function rebuildPeerIndexes(): void {
-  const selfUserId = getDockyardContextSnapshot()?.user.userId ?? activeUserId;
+  const selfUserId = currentSelfUserId();
+  const allPeersBucket = new Map<string, OrgPresencePeer>();
   const wsBuckets = new Map<string, Map<string, OrgPresencePeer>>();
   const threadBuckets = new Map<string, Map<string, OrgPresencePeer>>();
   const typingBuckets = new Map<string, Map<string, OrgPresencePeer>>();
@@ -123,6 +188,16 @@ function rebuildPeerIndexes(): void {
 
   for (const peer of rawPeers) {
     if (selfUserId && peer.userId === selfUserId) continue;
+    const existingOnline = allPeersBucket.get(peer.userId);
+    if (
+      !existingOnline ||
+      (peer.typingThreadId && !existingOnline.typingThreadId) ||
+      ((peer.threadId || peer.workstreamId) &&
+        !existingOnline.threadId &&
+        !existingOnline.workstreamId)
+    ) {
+      allPeersBucket.set(peer.userId, peer);
+    }
     if (followingUserId && peer.userId === followingUserId) {
       matchedFollowing = peer;
     }
@@ -165,6 +240,8 @@ function rebuildPeerIndexes(): void {
     nextTypingMap.set(id, Array.from(bucket.values()));
   }
 
+  onlineOrgPeersSnapshot =
+    allPeersBucket.size === 0 ? EMPTY_PEERS : Array.from(allPeersBucket.values());
   peersByWorkstreamId = nextWsMap;
   peersByThreadId = nextThreadMap;
   typingPeersByThreadId = nextTypingMap;
@@ -267,7 +344,12 @@ function clearCachedData(): void {
   unreadMentionCount = 0;
   mentionsHydrated = false;
   mentionsFetchInFlight = false;
+  accessRequests = EMPTY_ACCESS_REQUESTS;
+  accessRequestsHydrated = false;
+  accessRequestsFetchInFlight = false;
   rebuildPeerIndexes();
+  rebuildSharedThreadsSnapshot();
+  rebuildAccessRequestIndexes();
 }
 
 function countUnreadMentions(list: ReadonlyArray<OrgMentionNotification>): number {
@@ -296,7 +378,13 @@ function handleServerEvent(event: MultiplayerLiveServerEvent): void {
       } else if (event.unreadMentionCount !== undefined) {
         unreadMentionCount = event.unreadMentionCount;
       }
+      if (event.accessRequests !== undefined) {
+        accessRequests = event.accessRequests;
+        accessRequestsHydrated = true;
+      }
       rebuildPeerIndexes();
+      rebuildSharedThreadsSnapshot();
+      rebuildAccessRequestIndexes();
       notifyListeners();
       return;
     }
@@ -328,6 +416,22 @@ function handleServerEvent(event: MultiplayerLiveServerEvent): void {
     }
     case "threadAccess.updated": {
       applyThreadAccessUpdated(event.access);
+      return;
+    }
+    case "accessRequest.updated": {
+      const existing = accessRequests.find((item) => item.id === event.request.id);
+      const selfUserId = currentSelfUserId();
+      const isNewIncomingPending =
+        event.request.status === "pending" &&
+        selfUserId !== null &&
+        event.request.ownerUserId === selfUserId &&
+        (!existing || existing.status !== "pending");
+      applyAccessRequestUpdated(event.request);
+      if (isNewIncomingPending) {
+        for (const cb of accessRequestCreatedListeners) {
+          cb(event.request);
+        }
+      }
       return;
     }
     case "mention.created": {
@@ -392,8 +496,25 @@ function ensureMentionsHydratedFallback(): void {
   });
 }
 
+function ensureAccessRequestsHydratedFallback(): void {
+  if (accessRequestsHydrated || accessRequestsFetchInFlight || !shouldBeActive()) return;
+  const epoch = storeEpoch;
+  accessRequestsFetchInFlight = true;
+  void listAccessRequests().then((result) => {
+    accessRequestsFetchInFlight = false;
+    if (epoch !== storeEpoch || !shouldBeActive()) return;
+    if (result.ok && !accessRequestsHydrated) {
+      accessRequests = result.data.requests;
+      accessRequestsHydrated = true;
+      rebuildAccessRequestIndexes();
+      notifyListeners();
+    }
+  });
+}
+
 function ensureWorkstreamsHydratedFallback(): void {
   ensureMentionsHydratedFallback();
+  ensureAccessRequestsHydratedFallback();
   if (workstreamsHydrated || workstreamsFetchInFlight || !shouldBeActive()) return;
   const epoch = storeEpoch;
   workstreamsFetchInFlight = true;
@@ -483,6 +604,8 @@ function handleDockyardContextChange(): void {
   if (nextUserId !== activeUserId) {
     activeUserId = nextUserId;
     rebuildPeerIndexes();
+    rebuildSharedThreadsSnapshot();
+    rebuildAccessRequestIndexes();
   }
 
   // Context cleared (local sign-out): close WS and reset cached org data.
@@ -493,7 +616,8 @@ function handleDockyardContextChange(): void {
       workstreams.length > 0 ||
       rawPeers.length > 0 ||
       mentions.length > 0 ||
-      unreadMentionCount > 0;
+      unreadMentionCount > 0 ||
+      accessRequests.length > 0;
     activeOrgId = null;
     closeSocket();
     clearCachedData();
@@ -551,6 +675,10 @@ export function getWorkstreamDetailSnapshot(workstreamId: string): WorkstreamDet
   return workstreamDetails.get(workstreamId) ?? EMPTY_WORKSTREAM_DETAIL_STATE;
 }
 
+export function getOnlineOrgPeersSnapshot(): ReadonlyArray<OrgPresencePeer> {
+  return onlineOrgPeersSnapshot;
+}
+
 export function getWorkstreamPeersSnapshot(workstreamId: string): ReadonlyArray<OrgPresencePeer> {
   return peersByWorkstreamId.get(workstreamId) ?? EMPTY_PEERS;
 }
@@ -565,6 +693,33 @@ export function getThreadTypingPeersSnapshot(threadId: string): ReadonlyArray<Or
 
 export function getThreadAccessSnapshot(threadId: string): ThreadAccessSummary | null | undefined {
   return threadAccessById.get(threadId);
+}
+
+export function getSharedThreadsSnapshot(): ReadonlyArray<ThreadAccessSummary> {
+  return sharedThreadsSnapshot;
+}
+
+export function getIncomingAccessRequestsSnapshot(): ReadonlyArray<OrgThreadAccessRequest> {
+  return incomingAccessRequestsSnapshot;
+}
+
+export function getOutgoingAccessRequestForThreadSnapshot(
+  threadId: string,
+): OrgThreadAccessRequest | null {
+  return outgoingAccessRequestByThreadId.get(threadId) ?? null;
+}
+
+export function getActivePresenceSnapshot(): {
+  readonly workstreamId: string | null;
+  readonly environmentId: string | null;
+  readonly threadId: string | null;
+} {
+  const top = presenceStack.at(-1);
+  return {
+    workstreamId: top?.workstreamId ?? null,
+    environmentId: top?.environmentId ?? null,
+    threadId: top?.threadId ?? null,
+  };
 }
 
 export function getFollowingUserIdSnapshot(): string | null {
@@ -590,9 +745,20 @@ export function subscribeMentionCreated(cb: (mention: OrgMentionNotification) =>
   };
 }
 
+export function subscribeAccessRequestCreated(
+  cb: (request: OrgThreadAccessRequest) => void,
+): () => void {
+  accessRequestCreatedListeners.add(cb);
+  return () => {
+    accessRequestCreatedListeners.delete(cb);
+  };
+}
+
 export function applyMentionsRead(input: {
   readonly mentionId?: string | undefined;
   readonly mentionIds?: ReadonlyArray<string> | undefined;
+  readonly threadId?: string | undefined;
+  readonly workstreamId?: string | undefined;
   readonly all?: boolean | undefined;
   readonly unreadCount?: number | undefined;
 }): void {
@@ -605,7 +771,16 @@ export function applyMentionsRead(input: {
   let changed = false;
   const nextMentions = mentions.map((item) => {
     if (item.readAt !== null) return item;
-    if (input.all || idSet.has(item.id)) {
+    if (
+      input.all ||
+      idSet.has(item.id) ||
+      (input.threadId !== undefined &&
+        item.targetKind === "thread" &&
+        item.threadId === input.threadId) ||
+      (input.workstreamId !== undefined &&
+        item.targetKind === "workstream" &&
+        item.workstreamId === input.workstreamId)
+    ) {
       changed = true;
       return { ...item, readAt: now };
     }
@@ -623,6 +798,35 @@ export function applyMentionsRead(input: {
   }
   unreadMentionCount = nextUnread;
   notifyListeners();
+}
+
+export function applyAccessRequestUpdated(request: OrgThreadAccessRequest): void {
+  const index = accessRequests.findIndex((item) => item.id === request.id);
+  if (index === -1) {
+    accessRequests = [request, ...accessRequests];
+  } else {
+    const copy = accessRequests.slice();
+    copy[index] = request;
+    accessRequests = copy;
+  }
+  accessRequestsHydrated = true;
+  rebuildAccessRequestIndexes();
+  notifyListeners();
+}
+
+export async function loadAccessRequests(options?: { readonly force?: boolean }): Promise<void> {
+  if ((!options?.force && accessRequestsHydrated) || accessRequestsFetchInFlight) return;
+  const epoch = storeEpoch;
+  accessRequestsFetchInFlight = true;
+  const result = await listAccessRequests();
+  accessRequestsFetchInFlight = false;
+  if (epoch !== storeEpoch) return;
+  if (result.ok) {
+    accessRequests = result.data.requests;
+    accessRequestsHydrated = true;
+    rebuildAccessRequestIndexes();
+    notifyListeners();
+  }
 }
 
 export async function loadMentions(options?: { readonly force?: boolean }): Promise<void> {
@@ -808,6 +1012,7 @@ export function applyThreadAccessUpdated(access: ThreadAccessSummary): void {
   const nextAccess = new Map(threadAccessById);
   nextAccess.set(access.threadId, access);
   threadAccessById = nextAccess;
+  rebuildSharedThreadsSnapshot();
   notifyListeners();
 }
 
@@ -863,11 +1068,20 @@ export async function ensureThreadAccess(threadId: string): Promise<void> {
   const nextAccess = new Map(threadAccessById);
   if (result.ok) {
     nextAccess.set(threadId, result.data.access);
-  } else if (result.status === 404) {
+  } else if (result.status === 404 || result.status === 403) {
     nextAccess.set(threadId, null);
   }
   threadAccessById = nextAccess;
+  rebuildSharedThreadsSnapshot();
   notifyListeners();
+}
+
+export function useOnlineOrgPeers(): ReadonlyArray<OrgPresencePeer> {
+  return useSyncExternalStore(
+    subscribeMultiplayerLiveStore,
+    getOnlineOrgPeersSnapshot,
+    () => EMPTY_PEERS,
+  );
 }
 
 export function useWorkstreams(): ReadonlyArray<WorkstreamSummary> {
@@ -918,6 +1132,30 @@ export function useThreadAccess(threadId: string): ThreadAccessSummary | null | 
   );
 }
 
+export function useSharedThreads(): ReadonlyArray<ThreadAccessSummary> {
+  return useSyncExternalStore(
+    subscribeMultiplayerLiveStore,
+    getSharedThreadsSnapshot,
+    () => EMPTY_SHARED_THREADS,
+  );
+}
+
+export function useIncomingAccessRequests(): ReadonlyArray<OrgThreadAccessRequest> {
+  return useSyncExternalStore(
+    subscribeMultiplayerLiveStore,
+    getIncomingAccessRequestsSnapshot,
+    () => EMPTY_ACCESS_REQUESTS,
+  );
+}
+
+export function useOutgoingAccessRequestForThread(threadId: string): OrgThreadAccessRequest | null {
+  return useSyncExternalStore(
+    subscribeMultiplayerLiveStore,
+    () => getOutgoingAccessRequestForThreadSnapshot(threadId),
+    () => null,
+  );
+}
+
 export function useFollowingUserId(): string | null {
   return useSyncExternalStore(
     subscribeMultiplayerLiveStore,
@@ -951,6 +1189,7 @@ export function resetMultiplayerLiveStoreForTests(): void {
   unsubscribeContext = null;
   listeners.clear();
   mentionCreatedListeners.clear();
+  accessRequestCreatedListeners.clear();
   closeSocket();
   presenceStack.length = 0;
   clearComposerTyping();

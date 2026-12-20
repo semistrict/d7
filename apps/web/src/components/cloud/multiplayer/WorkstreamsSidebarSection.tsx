@@ -1,7 +1,8 @@
 import { Link, useLocation, useNavigate } from "@tanstack/react-router";
 import { T, useGT } from "gt-react";
-import { ChevronDownIcon, LayersIcon, PlusIcon } from "lucide-react";
+import { ChevronDownIcon, EyeIcon, GlobeIcon, LayersIcon, LockIcon, PlusIcon } from "lucide-react";
 import { useState } from "react";
+import { DockyardMemberAvatar } from "../DockyardMemberAvatar";
 import { useDockyardContext } from "../DockyardOrgSwitcher";
 import { Badge } from "../../ui/badge";
 import { Button } from "../../ui/button";
@@ -34,11 +35,15 @@ import { MentionsInboxButton } from "./MentionsInboxButton";
 import {
   createMentions,
   createWorkstream,
+  type ThreadAccessSummary,
   type WorkstreamSummary,
   type WorkstreamTemplate,
 } from "./multiplayerApi";
 import {
   applyWorkstreamUpserted,
+  useOnlineOrgPeers,
+  useSharedThreads,
+  useThreadPeers,
   useWorkstreamPeers,
   useWorkstreams,
 } from "./multiplayerLiveStore";
@@ -211,7 +216,19 @@ function CreateWorkstreamDialog({
                     }}
                   >
                     <SelectTrigger size="sm">
-                      <SelectValue />
+                      <SelectValue>
+                        {template === "feature" ? (
+                          <T>Feature</T>
+                        ) : template === "migration" ? (
+                          <T>Migration</T>
+                        ) : template === "bug_sweep" ? (
+                          <T>Bug sweep</T>
+                        ) : template === "research" ? (
+                          <T>Research</T>
+                        ) : (
+                          <T>Custom</T>
+                        )}
+                      </SelectValue>
                     </SelectTrigger>
                     <SelectPopup>
                       <SelectItem value="feature">
@@ -245,7 +262,13 @@ function CreateWorkstreamDialog({
                       }}
                     >
                       <SelectTrigger size="sm">
-                        <SelectValue />
+                        <SelectValue>
+                          {teamSlugValue === ALL_ORG_TEAM_VALUE ? (
+                            <T>All org</T>
+                          ) : (
+                            `@${teamSlugValue}`
+                          )}
+                        </SelectValue>
                       </SelectTrigger>
                       <SelectPopup>
                         <SelectItem value={ALL_ORG_TEAM_VALUE}>
@@ -289,12 +312,78 @@ function CreateWorkstreamDialog({
   );
 }
 
+function SharedThreadSidebarRow({
+  thread,
+  active,
+  onSelect,
+}: {
+  readonly thread: ThreadAccessSummary;
+  readonly active: boolean;
+  readonly onSelect: () => void;
+}) {
+  const gt = useGT();
+  const peers = useThreadPeers(thread.threadId);
+  const title = thread.title?.trim() || gt`Shared thread`;
+  const roleCue =
+    thread.accessMode === "private" ? (
+      <LockIcon aria-label={gt`Private`} className="size-3 shrink-0 text-muted-foreground/80" />
+    ) : thread.myRole === "view" ? (
+      <EyeIcon aria-label={gt`View only`} className="size-3 shrink-0 text-muted-foreground/80" />
+    ) : (
+      <GlobeIcon
+        aria-label={gt`Shared with organization`}
+        className="size-3 shrink-0 text-muted-foreground/80"
+      />
+    );
+
+  const rowContent = (
+    <>
+      <DockyardMemberAvatar
+        displayName={thread.ownerDisplayName}
+        avatarUrl={thread.ownerAvatarUrl ?? null}
+        size="xs"
+        tone="info"
+      />
+      <span className="min-w-0 flex-1 truncate">{title}</span>
+      {peers.length > 0 ? <PeerAvatarStack peers={peers} size="xs" maxVisible={2} /> : null}
+      {roleCue}
+    </>
+  );
+
+  return (
+    <SidebarMenuItem>
+      {thread.environmentId ? (
+        <SidebarMenuButton
+          isActive={active}
+          size="sm"
+          render={
+            <Link
+              to="/$environmentId/$threadId"
+              params={{ environmentId: thread.environmentId, threadId: thread.threadId }}
+              onClick={onSelect}
+            />
+          }
+        >
+          {rowContent}
+        </SidebarMenuButton>
+      ) : (
+        <SidebarMenuButton isActive={active} size="sm" disabled>
+          {rowContent}
+        </SidebarMenuButton>
+      )}
+    </SidebarMenuItem>
+  );
+}
+
 function WorkstreamsSidebarSectionConnected({ context }: { readonly context: DockyardContext }) {
   const gt = useGT();
   const workstreams = useWorkstreams();
+  const onlinePeers = useOnlineOrgPeers();
+  const sharedThreads = useSharedThreads();
   const { isMobile, setOpenMobile } = useSidebarMobile();
   const pathname = useLocation({ select: (location) => location.pathname });
   const [expanded, setExpanded] = useState(true);
+  const [sharedThreadsExpanded, setSharedThreadsExpanded] = useState(true);
   const [createOpen, setCreateOpen] = useState(false);
 
   const visibleWorkstreams = workstreams.filter((item) => item.status !== "archived");
@@ -304,77 +393,133 @@ function WorkstreamsSidebarSectionConnected({ context }: { readonly context: Doc
   };
 
   return (
-    <SidebarGroup data-multiplayer-workstreams-section="true">
-      <div className="flex items-center justify-between gap-1 px-1">
-        <button
-          type="button"
-          aria-expanded={expanded}
-          onClick={() => setExpanded((value) => !value)}
-          className="flex h-7 min-w-0 flex-1 cursor-pointer items-center gap-1.5 rounded-md px-1 text-left text-2xs font-semibold tracking-wider text-sidebar-muted-foreground uppercase transition-colors hover:text-sidebar-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-        >
-          <ChevronDownIcon
-            aria-hidden
-            className={cn("size-3 shrink-0 transition-transform", !expanded && "-rotate-90")}
-          />
-          <span className="truncate">
-            <T>Workstreams</T>
-          </span>
-          {visibleWorkstreams.length > 0 ? (
-            <Badge variant="secondary" size="sm">
-              {visibleWorkstreams.length}
-            </Badge>
-          ) : null}
-        </button>
-        <div className="flex shrink-0 items-center gap-0.5">
-          <MentionsInboxButton onNavigate={closeMobileSidebar} />
-          <Button
-            size="icon-micro"
-            variant="ghost-muted"
-            aria-label={gt`New workstream`}
-            onClick={() => setCreateOpen(true)}
+    <>
+      <SidebarGroup data-multiplayer-workstreams-section="true">
+        <div className="flex items-center justify-between gap-1 px-1">
+          <button
+            type="button"
+            aria-expanded={expanded}
+            onClick={() => setExpanded((value) => !value)}
+            className="flex h-7 min-w-0 flex-1 cursor-pointer items-center gap-1.5 rounded-md px-1 text-left text-2xs font-semibold tracking-wider text-sidebar-muted-foreground uppercase transition-colors hover:text-sidebar-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
           >
-            <PlusIcon />
-          </Button>
+            <ChevronDownIcon
+              aria-hidden
+              className={cn("size-3 shrink-0 transition-transform", !expanded && "-rotate-90")}
+            />
+            <span className="truncate">
+              <T>Workstreams</T>
+            </span>
+            {visibleWorkstreams.length > 0 ? (
+              <Badge variant="secondary" size="sm">
+                {visibleWorkstreams.length}
+              </Badge>
+            ) : null}
+          </button>
+          <div className="flex shrink-0 items-center gap-1">
+            {onlinePeers.length > 0 ? (
+              <PeerAvatarStack peers={onlinePeers} size="xs" maxVisible={4} />
+            ) : null}
+            <MentionsInboxButton onNavigate={closeMobileSidebar} />
+            <Button
+              size="icon-micro"
+              variant="ghost-muted"
+              aria-label={gt`New workstream`}
+              onClick={() => setCreateOpen(true)}
+            >
+              <PlusIcon />
+            </Button>
+          </div>
         </div>
-      </div>
 
-      {expanded ? (
-        <SidebarMenu className="mt-0.5">
-          {visibleWorkstreams.length === 0 ? (
-            <SidebarMenuItem>
-              <button
-                type="button"
-                onClick={() => setCreateOpen(true)}
-                className="flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs text-sidebar-muted-foreground transition-colors hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
-              >
-                <PlusIcon className="size-3 shrink-0" />
-                <span className="truncate">
-                  <T>Create first workstream</T>
-                </span>
-              </button>
-            </SidebarMenuItem>
-          ) : (
-            visibleWorkstreams.map((ws) => (
-              <WorkstreamSidebarRow
-                key={ws.id}
-                workstream={ws}
-                active={
-                  pathname === `/workstreams/${encodeURIComponent(ws.id)}` ||
-                  pathname === `/workstreams/${ws.id}`
-                }
-                onSelect={closeMobileSidebar}
+        {expanded ? (
+          <SidebarMenu className="mt-0.5">
+            {visibleWorkstreams.length === 0 ? (
+              <SidebarMenuItem>
+                <button
+                  type="button"
+                  onClick={() => setCreateOpen(true)}
+                  className="flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs text-sidebar-muted-foreground transition-colors hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
+                >
+                  <PlusIcon className="size-3 shrink-0" />
+                  <span className="truncate">
+                    <T>Create first workstream</T>
+                  </span>
+                </button>
+              </SidebarMenuItem>
+            ) : (
+              visibleWorkstreams.map((ws) => (
+                <WorkstreamSidebarRow
+                  key={ws.id}
+                  workstream={ws}
+                  active={
+                    pathname === `/workstreams/${encodeURIComponent(ws.id)}` ||
+                    pathname === `/workstreams/${ws.id}`
+                  }
+                  onSelect={closeMobileSidebar}
+                />
+              ))
+            )}
+          </SidebarMenu>
+        ) : null}
+
+        <CreateWorkstreamDialog
+          open={createOpen}
+          context={context}
+          onClose={() => setCreateOpen(false)}
+        />
+      </SidebarGroup>
+
+      {sharedThreads.length > 0 ? (
+        <SidebarGroup data-shared-threads-section="true">
+          <div className="flex items-center justify-between gap-1 px-1">
+            <button
+              type="button"
+              aria-expanded={sharedThreadsExpanded}
+              onClick={() => setSharedThreadsExpanded((value) => !value)}
+              className="flex h-7 min-w-0 flex-1 cursor-pointer items-center gap-1.5 rounded-md px-1 text-left text-2xs font-semibold tracking-wider text-sidebar-muted-foreground uppercase transition-colors hover:text-sidebar-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+            >
+              <ChevronDownIcon
+                aria-hidden
+                className={cn(
+                  "size-3 shrink-0 transition-transform",
+                  !sharedThreadsExpanded && "-rotate-90",
+                )}
               />
-            ))
-          )}
-        </SidebarMenu>
-      ) : null}
+              <span className="truncate">
+                <T>Shared Threads</T>
+              </span>
+              <Badge variant="secondary" size="sm">
+                {sharedThreads.length}
+              </Badge>
+            </button>
+          </div>
 
-      <CreateWorkstreamDialog
-        open={createOpen}
-        context={context}
-        onClose={() => setCreateOpen(false)}
-      />
-    </SidebarGroup>
+          {sharedThreadsExpanded ? (
+            <SidebarMenu className="mt-0.5">
+              {sharedThreads.map((thread) => {
+                const encodedPath = thread.environmentId
+                  ? `/${encodeURIComponent(thread.environmentId)}/${encodeURIComponent(thread.threadId)}`
+                  : null;
+                const rawPath = thread.environmentId
+                  ? `/${thread.environmentId}/${thread.threadId}`
+                  : null;
+                return (
+                  <SharedThreadSidebarRow
+                    key={thread.threadId}
+                    thread={thread}
+                    active={
+                      (encodedPath !== null && pathname === encodedPath) ||
+                      (rawPath !== null && pathname === rawPath)
+                    }
+                    onSelect={closeMobileSidebar}
+                  />
+                );
+              })}
+            </SidebarMenu>
+          ) : null}
+        </SidebarGroup>
+      ) : null}
+    </>
   );
 }
 

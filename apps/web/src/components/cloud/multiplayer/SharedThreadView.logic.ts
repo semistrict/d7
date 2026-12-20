@@ -61,7 +61,8 @@ export interface SharedThreadStreamState extends ThreadStreamState {
 export type SharedThreadStreamAction =
   | SharedThreadServerFrame
   | { readonly type: "connection"; readonly status: SharedThreadConnectionStatus }
-  | { readonly type: "close"; readonly code: number; readonly reason?: string | undefined };
+  | { readonly type: "close"; readonly code: number; readonly reason?: string | undefined }
+  | { readonly type: "reset" };
 
 export const initialSharedThreadStreamState: SharedThreadStreamState = {
   ...initialThreadStreamState,
@@ -197,6 +198,9 @@ export function applySharedThreadStreamAction(
   action: SharedThreadStreamAction,
 ): SharedThreadStreamState {
   switch (action.type) {
+    case "reset": {
+      return initialSharedThreadStreamState;
+    }
     case "connection": {
       if (state.terminalError !== null && action.status !== "closed") {
         return state;
@@ -305,6 +309,28 @@ export function resolveEffectiveSharedThreadRole(
   meta: SharedThreadMeta | null,
 ): ThreadAccessRole | null {
   return access ? access.myRole : (meta?.role ?? null);
+}
+
+export function isSharedThreadPrivateBlocked(input: {
+  readonly access: ThreadAccessSummary | null | undefined;
+  readonly meta: SharedThreadMeta | null;
+  readonly terminalError: SharedThreadTerminalError | null;
+  readonly hasLeft: boolean;
+}): boolean {
+  if (input.hasLeft || input.terminalError?.kind === "not-found") return false;
+  const accessDenied = input.access === null || input.access?.myRole === "none";
+  return accessDenied && input.meta === null;
+}
+
+export function shouldConnectSharedThreadSocket(input: {
+  readonly access: ThreadAccessSummary | null | undefined;
+  readonly meta: SharedThreadMeta | null;
+  readonly hasLeft: boolean;
+}): boolean {
+  if (input.hasLeft) return false;
+  if (input.access === null && input.meta === null) return false;
+  if (input.access?.myRole === "none") return false;
+  return true;
 }
 
 export interface SharedThreadParticipant {

@@ -8,6 +8,7 @@ import {
   CopyIcon,
   EyeIcon,
   GlobeIcon,
+  LayersIcon,
   LockIcon,
   LogOutIcon,
   Share2Icon,
@@ -18,6 +19,7 @@ import { isDockyardCloud } from "~/cloud/publicConfig";
 import { useCopyToClipboard } from "~/hooks/useCopyToClipboard";
 import type { DockyardContext } from "~/lib/dockyardApi";
 import { cn } from "~/lib/utils";
+import { useQuietThreadShellSelector } from "~/state/entities";
 import { environmentThreadDetails } from "~/state/threads";
 import { useLocalDockyardLinkState } from "../../settings/DockyardMachines";
 import { DockyardMemberAvatar, formatDockyardMemberLabel } from "../DockyardMemberAvatar";
@@ -28,18 +30,28 @@ import { CheckboxMark } from "../../ui/checkbox";
 import { Popover, PopoverPopup, PopoverTrigger } from "../../ui/popover";
 import { Spinner } from "../../ui/spinner";
 import { toastManager } from "../../ui/toast";
-import { updateThreadAccess, type ThreadAccessMode } from "./multiplayerApi";
 import {
+  linkWorkstreamThread,
+  markMentionsRead,
+  updateThreadAccess,
+  type ThreadAccessMode,
+  type ThreadAccessSummary,
+} from "./multiplayerApi";
+import {
+  applyMentionsRead,
   applyThreadAccessUpdated,
+  applyWorkstreamThreadsUpdated,
   ensureThreadAccess,
   popActivePresence,
   pushActivePresence,
   startFollowingPeer,
   stopFollowingPeer,
   useFollowingUserId,
+  useMentions,
   useThreadAccess,
   useThreadPeers,
   useThreadTypingPeers,
+  useWorkstreams,
 } from "./multiplayerLiveStore";
 import { PeerAvatarStack } from "./PeerAvatarStack";
 
@@ -48,6 +60,326 @@ const EMPTY_MESSAGES: NonNullable<EnvironmentThreadStructure["projection"]["mess
 
 const selectThreadMessages = (thread: EnvironmentThreadStructure | null) =>
   thread?.projection.messages ?? EMPTY_MESSAGES;
+const selectShellTitle = (shell: { readonly title: string } | null) => shell?.title ?? "";
+const selectShellBranch = (shell: { readonly branch: string | null } | null) =>
+  shell?.branch ?? null;
+
+export function ThreadAccessSharePopover({
+  context,
+  environmentId,
+  threadId,
+  threadTitle,
+  access,
+  onLeft,
+}: {
+  readonly context: DockyardContext;
+  readonly environmentId: EnvironmentId;
+  readonly threadId: ThreadId;
+  readonly threadTitle?: string | null | undefined;
+  readonly access: ThreadAccessSummary | null | undefined;
+  readonly onLeft?: () => void;
+}) {
+  const gt = useGT();
+  const linkState = useLocalDockyardLinkState(environmentId);
+  const [open, setOpen] = useState(false);
+  const [savingAccess, setSavingAccess] = useState(false);
+
+  const { copyToClipboard, isCopied } = useCopyToClipboard({
+    target: {
+      target: "thread link",
+      unavailableMessage: msg("Clipboard API is unavailable while copying thread link."),
+      failureMessage: msg("Failed to copy thread link to the clipboard."),
+    },
+  });
+
+  const effectiveAccessMode: ThreadAccessMode = access?.accessMode ?? "private";
+  const isOwner = access ? access.myRole === "owner" : true;
+  const collaboratorUserIds = access?.collaboratorUserIds ?? [];
+  const collaboratorTeamIds = access?.collaboratorTeamIds ?? [];
+  const collaboratorUserIdSet = new Set(collaboratorUserIds);
+  const collaboratorTeamIdSet = new Set(collaboratorTeamIds);
+  const canLeaveThread = !isOwner && collaboratorUserIdSet.has(context.user.userId);
+  const ownerUserId = access?.ownerUserId ?? context.user.userId;
+  const normalizedTitle = threadTitle?.trim() || null;
+
+  const shareOrigin = isDockyardCloud()
+    ? window.location.origin
+    : linkState?.origin && linkState.origin !== DEFAULT_DOCKYARD_ORIGIN
+      ? linkState.origin
+      : context.activeOrg.slug
+        ? `https://${context.activeOrg.slug}.d7.semistrict.com`
+        : DEFAULT_DOCKYARD_ORIGIN;
+  const shareUrl = `${shareOrigin.replace(/\/+$/g, "")}/${encodeURIComponent(environmentId)}/${encodeURIComponent(threadId)}`;
+
+  const saveAccess = async (patch: {
+    readonly accessMode?: ThreadAccessMode;
+    readonly collaboratorUserIds?: ReadonlyArray<string>;
+    readonly collaboratorTeamIds?: ReadonlyArray<string>;
+  }) => {
+    if (!isOwner || savingAccess) return;
+    setSavingAccess(true);
+    const result = await updateThreadAccess(threadId, {
+      environmentId,
+      ...(normalizedTitle ? { title: normalizedTitle } : {}),
+      accessMode: patch.accessMode ?? effectiveAccessMode,
+      collaboratorUserIds: patch.collaboratorUserIds ?? collaboratorUserIds,
+      collaboratorTeamIds: patch.collaboratorTeamIds ?? collaboratorTeamIds,
+    });
+    setSavingAccess(false);
+    if (!result.ok) {
+      toastManager.add({
+        type: "error",
+        title: gt`Could not update thread access`,
+        description: result.error,
+      });
+      return;
+    }
+    applyThreadAccessUpdated(result.data.access);
+  };
+
+  const handleLeaveThread = async () => {
+    if (!canLeaveThread || savingAccess) return;
+    setOpen(false);
+    setSavingAccess(true);
+    const result = await updateThreadAccess(threadId, {
+      removeCollaboratorUserIds: [context.user.userId],
+    });
+    setSavingAccess(false);
+    if (!result.ok) {
+      toastManager.add({
+        type: "error",
+        title: gt`Could not leave thread`,
+        description: result.error,
+      });
+      return;
+    }
+    applyThreadAccessUpdated(result.data.access);
+    onLeft?.();
+    toastManager.add({
+      type: "info",
+      title: gt`Left thread`,
+    });
+  };
+
+  const toggleMemberCollaborator = (userId: string) => {
+    const next = collaboratorUserIdSet.has(userId)
+      ? collaboratorUserIds.filter((id) => id !== userId)
+      : [...collaboratorUserIds, userId];
+    void saveAccess({ collaboratorUserIds: next });
+  };
+
+  const toggleTeamCollaborator = (teamId: string) => {
+    const next = collaboratorTeamIdSet.has(teamId)
+      ? collaboratorTeamIds.filter((id) => id !== teamId)
+      : [...collaboratorTeamIds, teamId];
+    void saveAccess({ collaboratorTeamIds: next });
+  };
+
+  const selectableMembers = context.members.filter((member) => member.userId !== ownerUserId);
+
+  const accessButtonLabel =
+    effectiveAccessMode === "org_collaborate"
+      ? gt`Org: Collaborate`
+      : effectiveAccessMode === "org_view"
+        ? gt`Org: View`
+        : gt`Private`;
+
+  return (
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger
+        render={
+          <Button
+            size="xs"
+            variant={effectiveAccessMode === "private" ? "ghost-muted" : "outline"}
+            data-thread-access-trigger="true"
+            aria-label={gt`Share and thread access`}
+          >
+            {effectiveAccessMode === "org_collaborate" ? (
+              <GlobeIcon />
+            ) : effectiveAccessMode === "org_view" ? (
+              <EyeIcon />
+            ) : (
+              <LockIcon />
+            )}
+            <span className="hidden sm:inline">{accessButtonLabel}</span>
+          </Button>
+        }
+      />
+      <PopoverPopup align="end" width="md" padding="compact">
+        <div className="flex flex-col gap-3">
+          <div className="flex items-center justify-between gap-2 px-1">
+            <div className="flex items-center gap-1.5">
+              <Share2Icon className="size-3.5 text-muted-foreground" />
+              <span className="text-xs font-semibold text-foreground">
+                <T>Share &amp; access</T>
+              </span>
+              {savingAccess ? <Spinner size="xs" tone="muted" /> : null}
+            </div>
+            <Button
+              size="xs"
+              variant="outline"
+              onClick={() => copyToClipboard(shareUrl, undefined)}
+            >
+              {isCopied ? <CheckIcon /> : <CopyIcon />}
+              {isCopied ? <T>Copied</T> : <T>Copy link</T>}
+            </Button>
+          </div>
+
+          {isOwner ? (
+            <div className="flex flex-col gap-1">
+              {(
+                [
+                  {
+                    mode: "private" as const,
+                    icon: LockIcon,
+                    title: gt`Private`,
+                    description: gt`Only you and invited collaborators`,
+                  },
+                  {
+                    mode: "org_view" as const,
+                    icon: EyeIcon,
+                    title: gt`Org: View only`,
+                    description: gt`Everyone in ${{ org: context.activeOrg.name }} can view`,
+                  },
+                  {
+                    mode: "org_collaborate" as const,
+                    icon: GlobeIcon,
+                    title: gt`Org: Collaborate`,
+                    description: gt`Everyone in ${{ org: context.activeOrg.name }} can send messages`,
+                  },
+                ] as const
+              ).map((option) => {
+                const Icon = option.icon;
+                const selected = effectiveAccessMode === option.mode;
+                return (
+                  <button
+                    key={option.mode}
+                    type="button"
+                    disabled={savingAccess}
+                    onClick={() => {
+                      if (!selected) void saveAccess({ accessMode: option.mode });
+                    }}
+                    className={cn(
+                      "flex w-full cursor-pointer items-start gap-2 rounded-md border px-2.5 py-2 text-left text-xs transition-colors",
+                      selected
+                        ? "border-primary/40 bg-primary/8 text-foreground"
+                        : "border-transparent hover:bg-accent/50",
+                    )}
+                  >
+                    <Icon className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" />
+                    <div className="min-w-0 flex-1">
+                      <div className="font-medium text-foreground">{option.title}</div>
+                      <div className="text-2xs text-muted-foreground">{option.description}</div>
+                    </div>
+                    {selected ? (
+                      <CheckIcon className="mt-0.5 size-3.5 shrink-0 text-primary" />
+                    ) : null}
+                  </button>
+                );
+              })}
+            </div>
+          ) : (
+            <div className="flex flex-col gap-2 rounded-md border border-border bg-muted/30 px-2.5 py-2 text-xs text-muted-foreground">
+              <div>
+                <p>
+                  <T>
+                    Owned by <Var>{access?.ownerDisplayName ?? ""}</Var>.
+                  </T>
+                </p>
+                <p className="mt-0.5 text-2xs">
+                  {access?.myRole === "collaborate" ? (
+                    <T>You can view and collaborate on this thread.</T>
+                  ) : (
+                    <T>You have view-only access to this thread.</T>
+                  )}
+                </p>
+              </div>
+              {canLeaveThread ? (
+                <div>
+                  <Button
+                    size="xs"
+                    variant="outline"
+                    disabled={savingAccess}
+                    onClick={() => void handleLeaveThread()}
+                  >
+                    <LogOutIcon />
+                    <T>Leave thread</T>
+                  </Button>
+                </div>
+              ) : null}
+            </div>
+          )}
+
+          {isOwner && effectiveAccessMode !== "org_collaborate" && context.teams.length > 0 ? (
+            <div className="flex flex-col gap-1 border-t border-border pt-2">
+              <span className="px-1 text-2xs font-semibold uppercase tracking-wide text-muted-foreground">
+                <T>Team collaborators</T>
+              </span>
+              <div className="flex max-h-32 flex-col gap-0.5 overflow-y-auto">
+                {context.teams.map((team) => {
+                  const checked = collaboratorTeamIdSet.has(team.teamId);
+                  return (
+                    <button
+                      key={team.teamId}
+                      type="button"
+                      disabled={savingAccess}
+                      onClick={() => toggleTeamCollaborator(team.teamId)}
+                      className="flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs transition-colors hover:bg-accent/50"
+                    >
+                      <CheckboxMark checked={checked} />
+                      <span className="min-w-0 flex-1 truncate font-medium text-foreground">
+                        {team.name}
+                      </span>
+                      <span className="shrink-0 font-mono text-2xs text-muted-foreground">
+                        @{team.slug}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          ) : null}
+
+          {isOwner && effectiveAccessMode !== "org_collaborate" && selectableMembers.length > 0 ? (
+            <div className="flex flex-col gap-1 border-t border-border pt-2">
+              <span className="px-1 text-2xs font-semibold uppercase tracking-wide text-muted-foreground">
+                <T>Member collaborators</T>
+              </span>
+              <div className="flex max-h-36 flex-col gap-0.5 overflow-y-auto">
+                {selectableMembers.map((member) => {
+                  const checked = collaboratorUserIdSet.has(member.userId);
+                  const label = formatDockyardMemberLabel(member);
+                  return (
+                    <button
+                      key={member.userId}
+                      type="button"
+                      disabled={savingAccess}
+                      onClick={() => toggleMemberCollaborator(member.userId)}
+                      className="flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs transition-colors hover:bg-accent/50"
+                    >
+                      <CheckboxMark checked={checked} />
+                      <DockyardMemberAvatar
+                        displayName={label}
+                        avatarUrl={member.avatarUrl}
+                        size="xs"
+                      />
+                      <span className="min-w-0 flex-1 truncate font-medium text-foreground">
+                        {label}
+                      </span>
+                      <span className="shrink-0 font-mono text-2xs text-muted-foreground">
+                        @{member.login}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          ) : null}
+        </div>
+      </PopoverPopup>
+    </Popover>
+  );
+}
 
 interface ThreadParticipantItem {
   readonly userId: string;
@@ -78,19 +410,24 @@ function ThreadMultiplayerBarConnected({
     environmentThreadDetails.quietThreadAtom(threadRef),
     selectThreadMessages,
   );
+  const threadTitle = useQuietThreadShellSelector(threadRef, selectShellTitle);
+  const threadBranch = useQuietThreadShellSelector(threadRef, selectShellBranch);
   const threadPeers = useThreadPeers(threadId);
   const access = useThreadAccess(threadId);
+  const workstreams = useWorkstreams();
+  const mentions = useMentions();
   const followingUserId = useFollowingUserId();
-  const linkState = useLocalDockyardLinkState(environmentId);
-  const [savingAccess, setSavingAccess] = useState(false);
+  const [participantsOpen, setParticipantsOpen] = useState(false);
+  const [savingLeave, setSavingLeave] = useState(false);
+  const [linkWorkstreamOpen, setLinkWorkstreamOpen] = useState(false);
+  const [shareWithWorkstream, setShareWithWorkstream] = useState(true);
+  const [linkingWorkstreamId, setLinkingWorkstreamId] = useState<string | null>(null);
 
-  const { copyToClipboard, isCopied } = useCopyToClipboard({
-    target: {
-      target: "thread link",
-      unavailableMessage: msg("Clipboard API is unavailable while copying thread link."),
-      failureMessage: msg("Failed to copy thread link to the clipboard."),
-    },
-  });
+  const visibleWorkstreams = workstreams.filter((item) => item.status !== "archived");
+  const hasUnreadThreadMentions = mentions.some(
+    (mention) =>
+      mention.readAt === null && mention.targetKind === "thread" && mention.threadId === threadId,
+  );
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- registers active thread presence with the live WebSocket store
   useEffect(() => {
@@ -108,6 +445,17 @@ function ThreadMultiplayerBarConnected({
   useEffect(() => {
     void ensureThreadAccess(threadId);
   }, [threadId]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- auto-marks unread mentions for the currently viewed thread as read
+  useEffect(() => {
+    if (!hasUnreadThreadMentions) return;
+    applyMentionsRead({ threadId });
+    void markMentionsRead({ threadId }).then((result) => {
+      if (result.ok) {
+        applyMentionsRead({ threadId, unreadCount: result.data.unreadCount });
+      }
+    });
+  }, [hasUnreadThreadMentions, threadId]);
 
   const membersById = new Map(context.members.map((member) => [member.userId, member] as const));
 
@@ -223,7 +571,6 @@ function ThreadMultiplayerBarConnected({
     return a.displayName.localeCompare(b.displayName);
   });
 
-  const effectiveAccessMode: ThreadAccessMode = access?.accessMode ?? "private";
   const isOwner = access ? access.myRole === "owner" : true;
   const collaboratorUserIds = access?.collaboratorUserIds ?? [];
   const collaboratorTeamIds = access?.collaboratorTeamIds ?? [];
@@ -232,49 +579,15 @@ function ThreadMultiplayerBarConnected({
   const collaboratorTeams = context.teams.filter((team) => collaboratorTeamIdSet.has(team.teamId));
   const totalParticipantCount = participants.length + collaboratorTeams.length;
   const canLeaveThread = !isOwner && collaboratorUserIdSet.has(context.user.userId);
-  const ownerUserId = access?.ownerUserId ?? context.user.userId;
-
-  const shareOrigin = isDockyardCloud()
-    ? window.location.origin
-    : linkState?.origin && linkState.origin !== DEFAULT_DOCKYARD_ORIGIN
-      ? linkState.origin
-      : context.activeOrg.slug
-        ? `https://${context.activeOrg.slug}.d7.semistrict.com`
-        : DEFAULT_DOCKYARD_ORIGIN;
-  const shareUrl = `${shareOrigin.replace(/\/+$/g, "")}/${encodeURIComponent(environmentId)}/${encodeURIComponent(threadId)}`;
-
-  const saveAccess = async (patch: {
-    readonly accessMode?: ThreadAccessMode;
-    readonly collaboratorUserIds?: ReadonlyArray<string>;
-    readonly collaboratorTeamIds?: ReadonlyArray<string>;
-  }) => {
-    if (!isOwner || savingAccess) return;
-    setSavingAccess(true);
-    const result = await updateThreadAccess(threadId, {
-      environmentId,
-      accessMode: patch.accessMode ?? effectiveAccessMode,
-      collaboratorUserIds: patch.collaboratorUserIds ?? collaboratorUserIds,
-      collaboratorTeamIds: patch.collaboratorTeamIds ?? collaboratorTeamIds,
-    });
-    setSavingAccess(false);
-    if (!result.ok) {
-      toastManager.add({
-        type: "error",
-        title: gt`Could not update thread access`,
-        description: result.error,
-      });
-      return;
-    }
-    applyThreadAccessUpdated(result.data.access);
-  };
 
   const handleLeaveThread = async () => {
-    if (!canLeaveThread || savingAccess) return;
-    setSavingAccess(true);
+    if (!canLeaveThread || savingLeave) return;
+    setParticipantsOpen(false);
+    setSavingLeave(true);
     const result = await updateThreadAccess(threadId, {
       removeCollaboratorUserIds: [context.user.userId],
     });
-    setSavingAccess(false);
+    setSavingLeave(false);
     if (!result.ok) {
       toastManager.add({
         type: "error",
@@ -290,28 +603,35 @@ function ThreadMultiplayerBarConnected({
     });
   };
 
-  const toggleMemberCollaborator = (userId: string) => {
-    const next = collaboratorUserIdSet.has(userId)
-      ? collaboratorUserIds.filter((id) => id !== userId)
-      : [...collaboratorUserIds, userId];
-    void saveAccess({ collaboratorUserIds: next });
+  const handleLinkToWorkstream = async (workstream: {
+    readonly id: string;
+    readonly title: string;
+  }) => {
+    if (linkingWorkstreamId !== null) return;
+    setLinkingWorkstreamId(workstream.id);
+    const result = await linkWorkstreamThread(workstream.id, {
+      threadId,
+      environmentId,
+      title: threadTitle.trim() || null,
+      branch: threadBranch,
+      shareWithWorkstream,
+    });
+    setLinkingWorkstreamId(null);
+    if (!result.ok) {
+      toastManager.add({
+        type: "error",
+        title: gt`Could not link thread to workstream`,
+        description: result.error,
+      });
+      return;
+    }
+    applyWorkstreamThreadsUpdated(workstream.id, result.data.threads, result.data.workstream);
+    setLinkWorkstreamOpen(false);
+    toastManager.add({
+      type: "success",
+      title: gt`Linked to ${{ workstream: workstream.title }}`,
+    });
   };
-
-  const toggleTeamCollaborator = (teamId: string) => {
-    const next = collaboratorTeamIdSet.has(teamId)
-      ? collaboratorTeamIds.filter((id) => id !== teamId)
-      : [...collaboratorTeamIds, teamId];
-    void saveAccess({ collaboratorTeamIds: next });
-  };
-
-  const selectableMembers = context.members.filter((member) => member.userId !== ownerUserId);
-
-  const accessButtonLabel =
-    effectiveAccessMode === "org_collaborate"
-      ? gt`Org: Collaborate`
-      : effectiveAccessMode === "org_view"
-        ? gt`Org: View`
-        : gt`Private`;
 
   return (
     <div
@@ -320,7 +640,7 @@ function ThreadMultiplayerBarConnected({
     >
       <PeerAvatarStack peers={threadPeers} size="sm" />
 
-      <Popover>
+      <Popover open={participantsOpen} onOpenChange={setParticipantsOpen}>
         <PopoverTrigger
           render={
             <Button
@@ -354,7 +674,7 @@ function ThreadMultiplayerBarConnected({
                 <Button
                   size="xs"
                   variant="outline"
-                  disabled={savingAccess}
+                  disabled={savingLeave}
                   onClick={() => void handleLeaveThread()}
                 >
                   <LogOutIcon />
@@ -470,200 +790,74 @@ function ThreadMultiplayerBarConnected({
         </PopoverPopup>
       </Popover>
 
-      <Popover>
-        <PopoverTrigger
-          render={
-            <Button
-              size="xs"
-              variant={effectiveAccessMode === "private" ? "ghost-muted" : "outline"}
-              aria-label={gt`Share and thread access`}
-            >
-              {effectiveAccessMode === "org_collaborate" ? (
-                <GlobeIcon />
-              ) : effectiveAccessMode === "org_view" ? (
-                <EyeIcon />
-              ) : (
-                <LockIcon />
-              )}
-              <span className="hidden sm:inline">{accessButtonLabel}</span>
-            </Button>
-          }
-        />
-        <PopoverPopup align="end" width="md" padding="compact">
-          <div className="flex flex-col gap-3">
-            <div className="flex items-center justify-between gap-2 px-1">
-              <div className="flex items-center gap-1.5">
-                <Share2Icon className="size-3.5 text-muted-foreground" />
-                <span className="text-xs font-semibold text-foreground">
-                  <T>Share &amp; access</T>
-                </span>
-                {savingAccess ? <Spinner size="xs" tone="muted" /> : null}
-              </div>
+      {visibleWorkstreams.length > 0 ? (
+        <Popover open={linkWorkstreamOpen} onOpenChange={setLinkWorkstreamOpen}>
+          <PopoverTrigger
+            render={
               <Button
                 size="xs"
-                variant="outline"
-                onClick={() => copyToClipboard(shareUrl, undefined)}
+                variant="ghost-muted"
+                data-thread-link-workstream-trigger="true"
+                aria-label={gt`Link to workstream`}
               >
-                {isCopied ? <CheckIcon /> : <CopyIcon />}
-                {isCopied ? <T>Copied</T> : <T>Copy link</T>}
+                <LayersIcon />
               </Button>
+            }
+          />
+          <PopoverPopup align="end" width="md" padding="compact">
+            <div className="flex flex-col gap-2">
+              <div className="flex items-center justify-between gap-2 px-1">
+                <div className="flex items-center gap-1.5">
+                  <LayersIcon className="size-3.5 text-muted-foreground" />
+                  <span className="text-xs font-semibold text-foreground">
+                    <T>Link to workstream</T>
+                  </span>
+                </div>
+                {linkingWorkstreamId !== null ? <Spinner size="xs" tone="muted" /> : null}
+              </div>
+              <button
+                type="button"
+                onClick={() => setShareWithWorkstream((value) => !value)}
+                className="flex w-full cursor-pointer items-center gap-2 rounded-md border border-border/70 bg-muted/25 px-2 py-1.5 text-left text-xs transition-colors hover:bg-accent/40"
+              >
+                <CheckboxMark checked={shareWithWorkstream} />
+                <span className="min-w-0 flex-1 text-foreground">
+                  <T>Share with workstream participants</T>
+                </span>
+              </button>
+              <div className="flex max-h-56 flex-col gap-0.5 overflow-y-auto">
+                {visibleWorkstreams.map((workstream) => (
+                  <button
+                    key={workstream.id}
+                    type="button"
+                    disabled={linkingWorkstreamId !== null}
+                    onClick={() => void handleLinkToWorkstream(workstream)}
+                    className="flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs transition-colors hover:bg-accent/50"
+                  >
+                    <LayersIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                    <span className="min-w-0 flex-1 truncate font-medium text-foreground">
+                      {workstream.title}
+                    </span>
+                    {workstream.teamSlug ? (
+                      <span className="shrink-0 font-mono text-3xs text-muted-foreground">
+                        @{workstream.teamSlug}
+                      </span>
+                    ) : null}
+                  </button>
+                ))}
+              </div>
             </div>
+          </PopoverPopup>
+        </Popover>
+      ) : null}
 
-            {isOwner ? (
-              <div className="flex flex-col gap-1">
-                {(
-                  [
-                    {
-                      mode: "private" as const,
-                      icon: LockIcon,
-                      title: gt`Private`,
-                      description: gt`Only you and invited collaborators`,
-                    },
-                    {
-                      mode: "org_view" as const,
-                      icon: EyeIcon,
-                      title: gt`Org: View only`,
-                      description: gt`Everyone in ${{ org: context.activeOrg.name }} can view`,
-                    },
-                    {
-                      mode: "org_collaborate" as const,
-                      icon: GlobeIcon,
-                      title: gt`Org: Collaborate`,
-                      description: gt`Everyone in ${{ org: context.activeOrg.name }} can send messages`,
-                    },
-                  ] as const
-                ).map((option) => {
-                  const Icon = option.icon;
-                  const selected = effectiveAccessMode === option.mode;
-                  return (
-                    <button
-                      key={option.mode}
-                      type="button"
-                      disabled={savingAccess}
-                      onClick={() => {
-                        if (!selected) void saveAccess({ accessMode: option.mode });
-                      }}
-                      className={cn(
-                        "flex w-full cursor-pointer items-start gap-2 rounded-md border px-2.5 py-2 text-left text-xs transition-colors",
-                        selected
-                          ? "border-primary/40 bg-primary/8 text-foreground"
-                          : "border-transparent hover:bg-accent/50",
-                      )}
-                    >
-                      <Icon className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" />
-                      <div className="min-w-0 flex-1">
-                        <div className="font-medium text-foreground">{option.title}</div>
-                        <div className="text-2xs text-muted-foreground">{option.description}</div>
-                      </div>
-                      {selected ? (
-                        <CheckIcon className="mt-0.5 size-3.5 shrink-0 text-primary" />
-                      ) : null}
-                    </button>
-                  );
-                })}
-              </div>
-            ) : (
-              <div className="flex flex-col gap-2 rounded-md border border-border bg-muted/30 px-2.5 py-2 text-xs text-muted-foreground">
-                <div>
-                  <p>
-                    <T>
-                      Owned by <Var>{access?.ownerDisplayName ?? ""}</Var>.
-                    </T>
-                  </p>
-                  <p className="mt-0.5 text-2xs">
-                    {access?.myRole === "collaborate" ? (
-                      <T>You can view and collaborate on this thread.</T>
-                    ) : (
-                      <T>You have view-only access to this thread.</T>
-                    )}
-                  </p>
-                </div>
-                {canLeaveThread ? (
-                  <div>
-                    <Button
-                      size="xs"
-                      variant="outline"
-                      disabled={savingAccess}
-                      onClick={() => void handleLeaveThread()}
-                    >
-                      <LogOutIcon />
-                      <T>Leave thread</T>
-                    </Button>
-                  </div>
-                ) : null}
-              </div>
-            )}
-
-            {isOwner && effectiveAccessMode !== "org_collaborate" && context.teams.length > 0 ? (
-              <div className="flex flex-col gap-1 border-t border-border pt-2">
-                <span className="px-1 text-2xs font-semibold uppercase tracking-wide text-muted-foreground">
-                  <T>Team collaborators</T>
-                </span>
-                <div className="flex max-h-32 flex-col gap-0.5 overflow-y-auto">
-                  {context.teams.map((team) => {
-                    const checked = collaboratorTeamIdSet.has(team.teamId);
-                    return (
-                      <button
-                        key={team.teamId}
-                        type="button"
-                        disabled={savingAccess}
-                        onClick={() => toggleTeamCollaborator(team.teamId)}
-                        className="flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs transition-colors hover:bg-accent/50"
-                      >
-                        <CheckboxMark checked={checked} />
-                        <span className="min-w-0 flex-1 truncate font-medium text-foreground">
-                          {team.name}
-                        </span>
-                        <span className="shrink-0 font-mono text-2xs text-muted-foreground">
-                          @{team.slug}
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            ) : null}
-
-            {isOwner &&
-            effectiveAccessMode !== "org_collaborate" &&
-            selectableMembers.length > 0 ? (
-              <div className="flex flex-col gap-1 border-t border-border pt-2">
-                <span className="px-1 text-2xs font-semibold uppercase tracking-wide text-muted-foreground">
-                  <T>Member collaborators</T>
-                </span>
-                <div className="flex max-h-36 flex-col gap-0.5 overflow-y-auto">
-                  {selectableMembers.map((member) => {
-                    const checked = collaboratorUserIdSet.has(member.userId);
-                    const label = formatDockyardMemberLabel(member);
-                    return (
-                      <button
-                        key={member.userId}
-                        type="button"
-                        disabled={savingAccess}
-                        onClick={() => toggleMemberCollaborator(member.userId)}
-                        className="flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs transition-colors hover:bg-accent/50"
-                      >
-                        <CheckboxMark checked={checked} />
-                        <DockyardMemberAvatar
-                          displayName={label}
-                          avatarUrl={member.avatarUrl}
-                          size="xs"
-                        />
-                        <span className="min-w-0 flex-1 truncate font-medium text-foreground">
-                          {label}
-                        </span>
-                        <span className="shrink-0 font-mono text-2xs text-muted-foreground">
-                          @{member.login}
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            ) : null}
-          </div>
-        </PopoverPopup>
-      </Popover>
+      <ThreadAccessSharePopover
+        context={context}
+        environmentId={environmentId}
+        threadId={threadId}
+        threadTitle={threadTitle}
+        access={access}
+      />
     </div>
   );
 }

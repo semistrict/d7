@@ -1,28 +1,325 @@
 import { useAuth } from "@clerk/react";
 import type { EnvironmentId } from "@t3tools/contracts";
 import { Link } from "@tanstack/react-router";
-import { T } from "gt-react";
-import { CheckIcon } from "lucide-react";
+import { T, Var } from "gt-react";
+import { CheckIcon, LayersIcon, LaptopIcon, MessageSquareIcon } from "lucide-react";
 import { type ReactNode, useState } from "react";
 
 import { APP_DISPLAY_NAME, DESKTOP_DOWNLOAD_URL } from "~/branding";
 import { hasCloudPublicConfig, isDockyardCloud } from "~/cloud/publicConfig";
+import type { DockyardContext } from "~/lib/dockyardApi";
 import { isElectron } from "../env";
 import { isLocalEnvironmentDisabled } from "../localEnvironment";
 import { InstallT3Commands } from "./InstallT3Commands";
 import { retryClerkLoad, useClerkLoadFailed } from "./clerk/clerkLoadFailure";
 import { useT3ConnectAuthPrompt } from "./clerk/useT3ConnectAuthPrompt";
 import { CloudEnvironmentConnectRows } from "./cloud/CloudEnvironmentConnectList";
+import { DockyardMemberAvatar } from "./cloud/DockyardMemberAvatar";
+import { useDockyardContext } from "./cloud/DockyardOrgSwitcher";
+import {
+  startFollowingPeer,
+  stopFollowingPeer,
+  useFollowingUserId,
+  useOnlineOrgPeers,
+  useSharedThreads,
+  useThreadPeers,
+  useWorkstreamPeers,
+  useWorkstreams,
+} from "./cloud/multiplayer/multiplayerLiveStore";
+import type { ThreadAccessSummary, WorkstreamSummary } from "./cloud/multiplayer/multiplayerApi";
+import { PeerAvatarStack } from "./cloud/multiplayer/PeerAvatarStack";
+import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle } from "./ui/empty";
+import { ScrollArea } from "./ui/scroll-area";
 import { SidebarInset } from "./ui/sidebar";
 import { WorkspacePageHeader } from "./WorkspacePageHeader";
+
+function OrgHubSharedThreadRow({ thread }: { readonly thread: ThreadAccessSummary }) {
+  const peers = useThreadPeers(thread.threadId);
+  const title = thread.title?.trim() || null;
+
+  const content = (
+    <div className="flex items-center justify-between gap-3 rounded-lg border border-border bg-card px-3.5 py-2.5 text-xs transition-colors hover:bg-accent/40">
+      <div className="flex min-w-0 flex-1 items-center gap-2.5">
+        <DockyardMemberAvatar
+          displayName={thread.ownerDisplayName}
+          avatarUrl={thread.ownerAvatarUrl ?? null}
+          size="sm"
+          tone="info"
+        />
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center gap-1.5">
+            <span className="truncate font-medium text-foreground">
+              {title ?? <T>Shared thread</T>}
+            </span>
+            {thread.myRole === "owner" ? (
+              <Badge variant="outline" size="sm">
+                <T>Owner</T>
+              </Badge>
+            ) : thread.myRole === "collaborate" ? (
+              <Badge variant="info" size="sm">
+                <T>Collaborator</T>
+              </Badge>
+            ) : thread.myRole === "view" ? (
+              <Badge variant="outline" size="sm">
+                <T>View only</T>
+              </Badge>
+            ) : null}
+          </div>
+          <p className="truncate text-2xs text-muted-foreground">{thread.ownerDisplayName}</p>
+        </div>
+      </div>
+      {peers.length > 0 ? <PeerAvatarStack peers={peers} size="xs" maxVisible={3} /> : null}
+    </div>
+  );
+
+  if (!thread.environmentId) {
+    return content;
+  }
+
+  return (
+    <Link
+      to="/$environmentId/$threadId"
+      params={{ environmentId: thread.environmentId, threadId: thread.threadId }}
+      className="block rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+    >
+      {content}
+    </Link>
+  );
+}
+
+function OrgHubWorkstreamCard({ workstream }: { readonly workstream: WorkstreamSummary }) {
+  const peers = useWorkstreamPeers(workstream.id);
+  const totalTasks = workstream.taskCount ?? 0;
+  const doneTasks = workstream.doneTaskCount ?? 0;
+
+  return (
+    <Link
+      to="/workstreams/$workstreamId"
+      params={{ workstreamId: workstream.id }}
+      className="flex flex-col justify-between gap-2 rounded-lg border border-border bg-card p-3.5 text-xs transition-colors hover:bg-accent/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+    >
+      <div className="space-y-1">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex min-w-0 items-center gap-1.5">
+            <LayersIcon className="size-3.5 shrink-0 text-muted-foreground" />
+            <span className="truncate font-medium text-foreground">{workstream.title}</span>
+          </div>
+          {workstream.teamSlug ? (
+            <Badge variant="secondary" size="sm">
+              @{workstream.teamSlug}
+            </Badge>
+          ) : null}
+        </div>
+        {workstream.goal ? (
+          <p className="line-clamp-2 text-2xs text-muted-foreground">{workstream.goal}</p>
+        ) : null}
+      </div>
+      <div className="flex items-center justify-between gap-2 pt-1 text-2xs text-muted-foreground">
+        <span className="tabular-nums">
+          {totalTasks > 0 ? (
+            <T>
+              <Var>{doneTasks}</Var>/<Var>{totalTasks}</Var> tasks done
+            </T>
+          ) : (
+            <T>Active workstream</T>
+          )}
+        </span>
+        {peers.length > 0 ? <PeerAvatarStack peers={peers} size="xs" maxVisible={3} /> : null}
+      </div>
+    </Link>
+  );
+}
+
+function OrgLiveHub({
+  context,
+  forgeName,
+}: {
+  readonly context: DockyardContext;
+  readonly forgeName: string;
+}) {
+  const onlinePeers = useOnlineOrgPeers();
+  const sharedThreads = useSharedThreads();
+  const workstreams = useWorkstreams();
+  const followingUserId = useFollowingUserId();
+
+  const activeWorkstreams = workstreams.filter((item) => item.status !== "archived");
+  const workstreamsById = new Map(workstreams.map((ws) => [ws.id, ws] as const));
+  const sharedThreadsById = new Map(sharedThreads.map((t) => [t.threadId, t] as const));
+
+  return (
+    <ScrollArea className="min-h-0 flex-1">
+      <div
+        data-org-live-hub="true"
+        className="mx-auto flex w-full max-w-4xl flex-col gap-6 px-6 py-6"
+      >
+        <div className="flex items-center justify-between gap-3">
+          <div className="min-w-0">
+            <h1 className="truncate text-lg font-semibold text-foreground">
+              {context.activeOrg.name}
+            </h1>
+            <p className="text-xs text-muted-foreground">
+              <T>Workspace overview</T>
+            </p>
+          </div>
+        </div>
+
+        <section data-org-hub-online="true" className="flex flex-col gap-2.5">
+          <div className="flex items-center gap-2">
+            <h2 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+              <T>Online now</T>
+            </h2>
+            <Badge variant="secondary" size="sm">
+              {onlinePeers.length}
+            </Badge>
+          </div>
+          {onlinePeers.length === 0 ? (
+            <p className="rounded-lg border border-dashed border-border px-3.5 py-3 text-xs text-muted-foreground">
+              <T>No teammates online right now.</T>
+            </p>
+          ) : (
+            <div className="flex flex-wrap gap-2">
+              {onlinePeers.map((peer) => {
+                const isFollowing = followingUserId === peer.userId;
+                const peerWorkstream = peer.workstreamId
+                  ? workstreamsById.get(peer.workstreamId)
+                  : undefined;
+                const peerThread = peer.threadId ? sharedThreadsById.get(peer.threadId) : undefined;
+                const locationLabel = peerWorkstream
+                  ? peerWorkstream.title
+                  : peerThread?.title?.trim() || null;
+                return (
+                  <div
+                    key={peer.userId}
+                    className="flex items-center gap-2.5 rounded-lg border border-border bg-card px-3 py-2 text-xs"
+                  >
+                    <div className="relative shrink-0">
+                      <DockyardMemberAvatar
+                        displayName={peer.displayName}
+                        avatarUrl={peer.avatarUrl}
+                        size="sm"
+                        tone="info"
+                      />
+                      <span
+                        aria-hidden="true"
+                        className="absolute right-0 bottom-0 size-2 rounded-full bg-success ring-1 ring-card"
+                      />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="max-w-36 truncate font-medium text-foreground">
+                        {peer.displayName}
+                      </div>
+                      {locationLabel ? (
+                        <div className="max-w-40 truncate text-2xs text-muted-foreground">
+                          {locationLabel}
+                        </div>
+                      ) : peer.threadId ? (
+                        <div className="text-2xs text-muted-foreground">
+                          <T>In a thread</T>
+                        </div>
+                      ) : peer.workstreamId ? (
+                        <div className="text-2xs text-muted-foreground">
+                          <T>In a workstream</T>
+                        </div>
+                      ) : (
+                        <div className="text-2xs text-muted-foreground">
+                          <T>Online</T>
+                        </div>
+                      )}
+                    </div>
+                    <Button
+                      size="xs"
+                      variant={isFollowing ? "secondary" : "outline"}
+                      onClick={() => {
+                        if (isFollowing) {
+                          stopFollowingPeer();
+                        } else {
+                          startFollowingPeer(peer.userId);
+                        }
+                      }}
+                    >
+                      {isFollowing ? <T>Following</T> : <T>Follow</T>}
+                    </Button>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
+
+        <section data-org-hub-shared-threads="true" className="flex flex-col gap-2.5">
+          <div className="flex items-center gap-2">
+            <MessageSquareIcon className="size-3.5 text-muted-foreground" />
+            <h2 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+              <T>Shared Threads</T>
+            </h2>
+            <Badge variant="secondary" size="sm">
+              {sharedThreads.length}
+            </Badge>
+          </div>
+          {sharedThreads.length === 0 ? (
+            <p className="rounded-lg border border-dashed border-border px-3.5 py-3 text-xs text-muted-foreground">
+              <T>No shared threads yet.</T>
+            </p>
+          ) : (
+            <div className="flex flex-col gap-2">
+              {sharedThreads.map((thread) => (
+                <OrgHubSharedThreadRow key={thread.threadId} thread={thread} />
+              ))}
+            </div>
+          )}
+        </section>
+
+        <section data-org-hub-workstreams="true" className="flex flex-col gap-2.5">
+          <div className="flex items-center gap-2">
+            <LayersIcon className="size-3.5 text-muted-foreground" />
+            <h2 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+              <T>Workstreams</T>
+            </h2>
+            <Badge variant="secondary" size="sm">
+              {activeWorkstreams.length}
+            </Badge>
+          </div>
+          {activeWorkstreams.length === 0 ? (
+            <p className="rounded-lg border border-dashed border-border px-3.5 py-3 text-xs text-muted-foreground">
+              <T>No active workstreams yet.</T>
+            </p>
+          ) : (
+            <div className="grid gap-2.5 sm:grid-cols-2">
+              {activeWorkstreams.map((ws) => (
+                <OrgHubWorkstreamCard key={ws.id} workstream={ws} />
+              ))}
+            </div>
+          )}
+        </section>
+
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border/80 bg-muted/25 px-4 py-3 text-xs">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <LaptopIcon className="size-4 shrink-0 text-muted-foreground" />
+            <p className="text-muted-foreground">
+              <T>
+                No computer connected yet · Sign in with <Var>{forgeName}</Var> when you open D7 on
+                a computer.
+              </T>
+            </p>
+          </div>
+          <Button render={<Link to="/settings/connections" />} size="xs" variant="outline">
+            <T>Open Environments</T>
+          </Button>
+        </div>
+      </div>
+    </ScrollArea>
+  );
+}
 
 /** Home screen for the hosted app before any computer is added. */
 export function HostedEmptyState() {
   const cloudEnabled = hasCloudPublicConfig();
   const dockyardCloud = isDockyardCloud();
   const localEnvironmentOff = isLocalEnvironmentDisabled();
+  const dockyardContext = useDockyardContext();
+  const forgeName = dockyardContext?.forge.displayName || "GitHub";
 
   return (
     <SidebarInset className="h-dvh min-h-0 overflow-hidden overscroll-y-none">
@@ -30,43 +327,47 @@ export function HostedEmptyState() {
         <WorkspacePageHeader electron={isElectron} className="border-b border-border">
           <div className="flex items-center gap-2">
             <span className="text-sm font-medium text-foreground md:text-muted-foreground/60">
-              {APP_DISPLAY_NAME}
+              {dockyardCloud && dockyardContext ? dockyardContext.activeOrg.name : APP_DISPLAY_NAME}
             </span>
           </div>
         </WorkspacePageHeader>
 
-        <Empty className="flex-1">
-          <EmptyHeader>
-            <EmptyTitle>
-              {localEnvironmentOff ? <T>This computer is off</T> : <T>No computer connected</T>}
-            </EmptyTitle>
-            <EmptyDescription>
-              {localEnvironmentOff ? (
-                <T>Turn it back on, or connect a different computer.</T>
-              ) : dockyardCloud ? (
-                <T>
-                  Sign in with GitHub when you open D7 on a computer. Your threads and projects sync
-                  automatically.
-                </T>
-              ) : cloudEnabled ? (
-                <T>Your agents run on your computer.</T>
+        {!localEnvironmentOff && dockyardCloud && dockyardContext ? (
+          <OrgLiveHub context={dockyardContext} forgeName={forgeName} />
+        ) : (
+          <Empty className="flex-1">
+            <EmptyHeader>
+              <EmptyTitle>
+                {localEnvironmentOff ? <T>This computer is off</T> : <T>No computer connected</T>}
+              </EmptyTitle>
+              <EmptyDescription>
+                {localEnvironmentOff ? (
+                  <T>Turn it back on, or connect a different computer.</T>
+                ) : dockyardCloud ? (
+                  <T>
+                    Sign in with <Var>{forgeName}</Var> when you open D7 on a computer. Your threads
+                    and projects sync automatically.
+                  </T>
+                ) : cloudEnabled ? (
+                  <T>Your agents run on your computer.</T>
+                ) : (
+                  <T>Your agents run on your computer. Start T3 Code there first.</T>
+                )}
+              </EmptyDescription>
+            </EmptyHeader>
+            <EmptyContent>
+              {localEnvironmentOff || dockyardCloud ? (
+                <Button render={<Link to="/settings/connections" />} size="sm">
+                  <T>Open Environments</T>
+                </Button>
               ) : (
-                <T>Your agents run on your computer. Start T3 Code there first.</T>
+                <ol className="w-full space-y-4 text-left">
+                  {cloudEnabled ? <T3ConnectSteps /> : <PairingSteps />}
+                </ol>
               )}
-            </EmptyDescription>
-          </EmptyHeader>
-          <EmptyContent>
-            {localEnvironmentOff || dockyardCloud ? (
-              <Button render={<Link to="/settings/connections" />} size="sm">
-                <T>Open Environments</T>
-              </Button>
-            ) : (
-              <ol className="w-full space-y-4 text-left">
-                {cloudEnabled ? <T3ConnectSteps /> : <PairingSteps />}
-              </ol>
-            )}
-          </EmptyContent>
-        </Empty>
+            </EmptyContent>
+          </Empty>
+        )}
       </div>
     </SidebarInset>
   );

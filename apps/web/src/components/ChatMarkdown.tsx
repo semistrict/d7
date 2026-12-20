@@ -2437,15 +2437,20 @@ type ChatMarkdownComponentState = ReturnType<typeof useChatMarkdownState>["compo
 
 // Paragraphs and list items turn skill and model mentions in their text into chips, except in
 // code and links, as SkillInlineText does.
-function hastTextHasChip(node: HastElement, skills: ReadonlyArray<ProviderMentionSkill>): boolean {
+function hastTextHasChip(
+  node: HastElement,
+  skills: ReadonlyArray<ProviderMentionSkill>,
+  renderOrgMentions: boolean,
+): boolean {
   return node.children.some((child) =>
     child.type === "text"
-      ? (skills.length > 0 && !matchInlineSkills(child.value, skills).next().done) ||
+      ? (renderOrgMentions && child.value.includes("@")) ||
+        (skills.length > 0 && !matchInlineSkills(child.value, skills).next().done) ||
         collectComposerModelMentions(child.value).length > 0
       : child.type === "element" &&
         child.tagName !== "code" &&
         child.tagName !== "a" &&
-        hastTextHasChip(child, skills),
+        hastTextHasChip(child, skills, renderOrgMentions),
   );
 }
 
@@ -2467,6 +2472,7 @@ function markdownIslandOptions(state: ChatMarkdownComponentState): MarkdownIslan
     imageBaseDir,
     inlineCodeFileLinkMetaByText,
     onTaskListChange,
+    renderOrgMentions,
     skills,
   } = state;
   const options: MarkdownIslandOptions = {
@@ -2497,7 +2503,7 @@ function markdownIslandOptions(state: ChatMarkdownComponentState): MarkdownIslan
         }
         case "p":
         case "li":
-          return hastTextHasChip(node, skills);
+          return hastTextHasChip(node, skills, renderOrgMentions);
         default:
           return false;
       }

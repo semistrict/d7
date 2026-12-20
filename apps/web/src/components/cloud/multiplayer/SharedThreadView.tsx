@@ -28,20 +28,28 @@ import { toastManager } from "../../ui/toast";
 import { MentionTextarea } from "./MentionField";
 import {
   createMentions,
+  markMentionsRead,
+  requestThreadAccess,
   sendSharedThreadPrompt,
   updateThreadAccess,
+  type ThreadAccessRequestedRole,
   type UninvitedMentionCandidate,
 } from "./multiplayerApi";
 import {
+  applyAccessRequestUpdated,
+  applyMentionsRead,
   applyThreadAccessUpdated,
   clearComposerTyping,
   ensureThreadAccess,
+  loadAccessRequests,
   popActivePresence,
   pushActivePresence,
   reportComposerTyping,
   startFollowingPeer,
   stopFollowingPeer,
   useFollowingUserId,
+  useMentions,
+  useOutgoingAccessRequestForThread,
   useThreadAccess,
   useThreadPeers,
 } from "./multiplayerLiveStore";
@@ -52,15 +60,17 @@ import {
   buildSharedThreadWsUrl,
   collectSharedThreadParticipants,
   initialSharedThreadStreamState,
+  isSharedThreadPrivateBlocked,
   parseSharedThreadServerFrame,
   resolveEffectiveSharedThreadRole,
   SHARED_THREAD_HEARTBEAT_INTERVAL_MS,
   sharedThreadReconnectDelayMs,
+  shouldConnectSharedThreadSocket,
   shouldReconnectSharedThreadClose,
   type SharedThreadParticipant,
   type SharedThreadStreamAction,
 } from "./SharedThreadView.logic";
-import { ThreadTypingIndicator } from "./ThreadMultiplayerBar";
+import { ThreadAccessSharePopover, ThreadTypingIndicator } from "./ThreadMultiplayerBar";
 import { UninvitedMentionsBanner } from "./UninvitedMentionsBanner";
 
 const EMPTY_ATTACHMENT_URLS: ReadonlyMap<string, string> = new Map();
@@ -210,12 +220,16 @@ function connectSharedThreadSocket(
 }
 
 function SharedThreadParticipantsPopover({
+  open,
+  onOpenChange,
   participants,
   collaboratorTeams,
   canLeave,
   leaving,
   onLeave,
 }: {
+  readonly open: boolean;
+  readonly onOpenChange: (open: boolean) => void;
   readonly participants: ReadonlyArray<SharedThreadParticipant>;
   readonly collaboratorTeams: ReadonlyArray<DockyardTeam>;
   readonly canLeave: boolean;
@@ -228,7 +242,7 @@ function SharedThreadParticipantsPopover({
   if (totalCount === 0) return null;
 
   return (
-    <Popover>
+    <Popover open={open} onOpenChange={onOpenChange}>
       <PopoverTrigger
         render={
           <Button
@@ -407,7 +421,9 @@ function SharedThreadCollaboratorComposer({
   }, [threadId]);
 
   const ownerLabel = ownerDisplayName.trim() || gt`the owner`;
-  const placeholder = gt`Send a collaborator prompt to ${{ owner: ownerLabel }}'s thread...`;
+  const placeholder = isOwner
+    ? gt`Send a prompt to your machine…`
+    : gt`Send a collaborator prompt to ${{ owner: ownerLabel }}'s thread...`;
 
   const submitPrompt = async () => {
     const trimmed = draft.trim();
@@ -425,7 +441,7 @@ function SharedThreadCollaboratorComposer({
       setDraft((current) => (current.trim() === "" ? previousDraft : current));
       toastManager.add({
         type: "error",
-        title: gt`Could not send collaborator prompt`,
+        title: isOwner ? gt`Could not send prompt` : gt`Could not send collaborator prompt`,
         description: result.error,
       });
       return;
@@ -558,12 +574,14 @@ function SharedThreadCollaboratorComposer({
           {sending ? <Spinner size="sm" /> : <ArrowUpIcon />}
         </Button>
       </div>
-      <p className="px-1 text-2xs text-muted-foreground">
-        <T>
-          Sent as collaborator: the agent is informed this message is from you, not{" "}
-          <Var>{ownerLabel}</Var>.
-        </T>
-      </p>
+      {!isOwner ? (
+        <p className="px-1 text-2xs text-muted-foreground">
+          <T>
+            Sent as collaborator: the agent is informed this message is from you, not{" "}
+            <Var>{ownerLabel}</Var>.
+          </T>
+        </p>
+      ) : null}
     </form>
   );
 }
@@ -579,20 +597,37 @@ function SharedThreadViewSession({
   const context = useDockyardContext();
   const access = useThreadAccess(threadId);
   const threadPeers = useThreadPeers(threadId);
+  const mentions = useMentions();
+  const outgoingRequest = useOutgoingAccessRequestForThread(threadId);
   const [stream, dispatch] = useReducer(
     applySharedThreadStreamAction,
     initialSharedThreadStreamState,
   );
+  const [participantsOpen, setParticipantsOpen] = useState(false);
   const [leaving, setLeaving] = useState(false);
+  const [hasLeft, setHasLeft] = useState(false);
+  const [requestingAccess, setRequestingAccess] = useState(false);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- opens and maintains the shared thread live WebSocket stream
-  useEffect(
-    () => connectSharedThreadSocket(threadId, environmentId, dispatch),
-    [environmentId, threadId],
+  const shouldConnect = shouldConnectSharedThreadSocket({
+    access,
+    meta: stream.meta,
+    hasLeft,
+  });
+  const hasUnreadThreadMentions = mentions.some(
+    (mention) =>
+      mention.readAt === null && mention.targetKind === "thread" && mention.threadId === threadId,
   );
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- opens and maintains the shared thread live WebSocket stream, stopping when private/revoked and reconnecting live when granted
+  useEffect(() => {
+    if (!shouldConnect) return;
+    dispatch({ type: "reset" });
+    return connectSharedThreadSocket(threadId, environmentId, dispatch);
+  }, [environmentId, shouldConnect, threadId]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- registers live presence so the owner and teammates see this viewer in the thread bar
   useEffect(() => {
+    if (hasLeft) return;
     const token = pushActivePresence({
       workstreamId: null,
       environmentId,
@@ -601,20 +636,45 @@ function SharedThreadViewSession({
     return () => {
       popActivePresence(token);
     };
-  }, [environmentId, threadId]);
+  }, [environmentId, hasLeft, threadId]);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- loads live thread access summary so permission changes apply immediately
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- loads live thread access summary and pending access requests so permission changes apply immediately
   useEffect(() => {
     void ensureThreadAccess(threadId);
+    void loadAccessRequests();
   }, [threadId]);
 
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- auto-marks unread mentions for the currently viewed thread as read
+  useEffect(() => {
+    if (!hasUnreadThreadMentions) return;
+    applyMentionsRead({ threadId });
+    void markMentionsRead({ threadId }).then((result) => {
+      if (result.ok) {
+        applyMentionsRead({ threadId, unreadCount: result.data.unreadCount });
+      }
+    });
+  }, [hasUnreadThreadMentions, threadId]);
+
   const effectiveRole = resolveEffectiveSharedThreadRole(access, stream.meta);
-  const isRevoked = stream.terminalError?.kind === "revoked" || effectiveRole === "none";
-  const isNotFound = stream.terminalError?.kind === "not-found";
+  const isPrivateBlocked = isSharedThreadPrivateBlocked({
+    access,
+    meta: stream.meta,
+    terminalError: stream.terminalError,
+    hasLeft,
+  });
+  const isNotFound = !hasLeft && stream.terminalError?.kind === "not-found";
+  const isRevoked =
+    !hasLeft &&
+    !isPrivateBlocked &&
+    !isNotFound &&
+    (stream.terminalError?.kind === "revoked" || effectiveRole === "none");
+  const isBlockedState = hasLeft || isPrivateBlocked || isRevoked || isNotFound;
+
   const ownerUserId = stream.meta?.ownerUserId ?? access?.ownerUserId ?? null;
   const ownerDisplayName = stream.meta?.ownerDisplayName ?? access?.ownerDisplayName ?? "";
   const ownerLabel = ownerDisplayName.trim() || gt`the owner`;
-  const threadTitle = stream.projection?.thread.title.trim() || gt`Shared thread`;
+  const threadTitle =
+    stream.projection?.thread.title.trim() || access?.title?.trim() || gt`Shared thread`;
   const machineLabel = stream.meta?.machineLabel?.trim() || null;
   const subtitle =
     ownerDisplayName.trim() !== "" && machineLabel !== null
@@ -628,11 +688,13 @@ function SharedThreadViewSession({
   const isOwner = effectiveRole === "owner";
   const canLeave =
     !isOwner &&
+    !hasLeft &&
     context !== null &&
     (access?.collaboratorUserIds ?? []).includes(context.user.userId);
 
   const handleLeaveThread = async () => {
     if (!canLeave || !context || leaving) return;
+    setParticipantsOpen(false);
     setLeaving(true);
     const result = await updateThreadAccess(threadId, {
       removeCollaboratorUserIds: [context.user.userId],
@@ -646,10 +708,34 @@ function SharedThreadViewSession({
       });
       return;
     }
+    setHasLeft(true);
     applyThreadAccessUpdated(result.data.access);
     toastManager.add({
       type: "info",
       title: gt`Left thread`,
+    });
+  };
+
+  const handleRequestAccess = async (requestedRole: ThreadAccessRequestedRole) => {
+    if (requestingAccess || outgoingRequest !== null) return;
+    setRequestingAccess(true);
+    const result = await requestThreadAccess(threadId, {
+      environmentId,
+      requestedRole,
+    });
+    setRequestingAccess(false);
+    if (!result.ok) {
+      toastManager.add({
+        type: "error",
+        title: gt`Could not request access`,
+        description: result.error,
+      });
+      return;
+    }
+    applyAccessRequestUpdated(result.data.request);
+    toastManager.add({
+      type: "success",
+      title: gt`Access requested`,
     });
   };
 
@@ -702,7 +788,7 @@ function SharedThreadViewSession({
             >
               {threadTitle}
             </h1>
-            {!isRevoked && !isNotFound ? (
+            {!isBlockedState ? (
               <>
                 {stream.meta?.live && stream.connectionStatus === "connected" ? (
                   <Badge variant="success" size="sm">
@@ -718,7 +804,11 @@ function SharedThreadViewSession({
                     <T>Offline snapshot</T>
                   </Badge>
                 ) : null}
-                {effectiveRole === "collaborate" || effectiveRole === "owner" ? (
+                {effectiveRole === "owner" ? (
+                  <Badge variant="outline" size="sm">
+                    <T>Owner</T>
+                  </Badge>
+                ) : effectiveRole === "collaborate" ? (
                   <Badge variant="info" size="sm">
                     <T>Collaborator</T>
                   </Badge>
@@ -730,21 +820,93 @@ function SharedThreadViewSession({
               </>
             ) : null}
           </div>
-          {subtitle ? <p className="truncate text-xs text-muted-foreground">{subtitle}</p> : null}
+          {subtitle && !isBlockedState ? (
+            <p className="truncate text-xs text-muted-foreground">{subtitle}</p>
+          ) : null}
         </div>
-        <div className="flex shrink-0 items-center gap-1.5">
-          <PeerAvatarStack peers={threadPeers} size="sm" />
-          <SharedThreadParticipantsPopover
-            participants={participants}
-            collaboratorTeams={collaboratorTeams}
-            canLeave={canLeave}
-            leaving={leaving}
-            onLeave={() => void handleLeaveThread()}
-          />
-        </div>
+        {!isBlockedState ? (
+          <div className="flex shrink-0 items-center gap-1.5">
+            <PeerAvatarStack peers={threadPeers} size="sm" />
+            <SharedThreadParticipantsPopover
+              open={participantsOpen}
+              onOpenChange={setParticipantsOpen}
+              participants={participants}
+              collaboratorTeams={collaboratorTeams}
+              canLeave={canLeave}
+              leaving={leaving}
+              onLeave={() => void handleLeaveThread()}
+            />
+            {isOwner && context ? (
+              <ThreadAccessSharePopover
+                context={context}
+                environmentId={environmentId}
+                threadId={threadId}
+                threadTitle={stream.projection?.thread.title ?? access?.title ?? null}
+                access={access}
+              />
+            ) : null}
+          </div>
+        ) : null}
       </header>
 
-      {isRevoked || isNotFound ? (
+      {hasLeft ? (
+        <Empty className="flex-1" data-shared-thread-left="true">
+          <EmptyMedia variant="icon">
+            <LogOutIcon />
+          </EmptyMedia>
+          <EmptyHeader>
+            <EmptyTitle>
+              <T>You left this thread</T>
+            </EmptyTitle>
+            <EmptyDescription>
+              <T>You are no longer a collaborator on this thread.</T>
+            </EmptyDescription>
+          </EmptyHeader>
+          <EmptyContent>
+            <Button render={<Link to="/" />} size="sm">
+              <T>Back to home</T>
+            </Button>
+          </EmptyContent>
+        </Empty>
+      ) : isPrivateBlocked ? (
+        <Empty className="flex-1" data-shared-thread-private="true">
+          <EmptyMedia variant="icon">
+            <LockIcon />
+          </EmptyMedia>
+          <EmptyHeader>
+            <EmptyTitle>
+              <T>Private thread</T>
+            </EmptyTitle>
+            <EmptyDescription>
+              <T>
+                You don&apos;t have access to this thread yet. Request access from the thread owner
+                to view and collaborate.
+              </T>
+            </EmptyDescription>
+          </EmptyHeader>
+          <EmptyContent>
+            <div className="flex items-center gap-2">
+              {outgoingRequest !== null ? (
+                <Button size="sm" disabled>
+                  <T>Access requested</T>
+                </Button>
+              ) : (
+                <Button
+                  size="sm"
+                  disabled={requestingAccess}
+                  onClick={() => void handleRequestAccess("collaborate")}
+                >
+                  {requestingAccess ? <Spinner size="xs" /> : null}
+                  <T>Request access</T>
+                </Button>
+              )}
+              <Button render={<Link to="/" />} size="sm" variant="outline">
+                <T>Back to home</T>
+              </Button>
+            </div>
+          </EmptyContent>
+        </Empty>
+      ) : isRevoked || isNotFound ? (
         <Empty className="flex-1">
           <EmptyMedia variant="icon">
             <LockIcon />
@@ -857,15 +1019,32 @@ function SharedThreadViewSession({
                 ) : effectiveRole === "view" ? (
                   <div
                     data-shared-thread-readonly="true"
-                    className="flex items-center gap-2 rounded-xl border border-border/70 bg-muted/40 px-3.5 py-2.5 text-xs text-muted-foreground"
+                    className="flex items-center justify-between gap-3 rounded-xl border border-border/70 bg-muted/40 px-3.5 py-2.5 text-xs text-muted-foreground"
                   >
-                    <EyeIcon aria-hidden className="size-3.5 shrink-0" />
-                    <span>
-                      <T>
-                        View-only access: ask <Var>{ownerLabel}</Var> to enable collaboration to
-                        prompt this thread.
-                      </T>
-                    </span>
+                    <div className="flex min-w-0 items-center gap-2">
+                      <EyeIcon aria-hidden className="size-3.5 shrink-0" />
+                      <span>
+                        <T>
+                          View-only access: ask <Var>{ownerLabel}</Var> to enable collaboration to
+                          prompt this thread.
+                        </T>
+                      </span>
+                    </div>
+                    {outgoingRequest !== null ? (
+                      <Button size="xs" variant="outline" disabled>
+                        <T>Access requested</T>
+                      </Button>
+                    ) : (
+                      <Button
+                        size="xs"
+                        variant="outline"
+                        disabled={requestingAccess}
+                        onClick={() => void handleRequestAccess("collaborate")}
+                      >
+                        {requestingAccess ? <Spinner size="xs" /> : null}
+                        <T>Request collaborate</T>
+                      </Button>
+                    )}
                   </div>
                 ) : null}
               </div>
