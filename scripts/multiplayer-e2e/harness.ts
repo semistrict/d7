@@ -343,8 +343,8 @@ export class MultiplayerHarness {
 
     const switchToOrg = async (orgSlug: string) => {
       const ctxRes = await apiJson<{
-        activeOrg: { id: string; slug: string };
-        orgs: Array<{ id: string; slug: string; name: string }>;
+        activeOrg: { orgId: string; slug: string };
+        orgs: Array<{ orgId: string; slug: string; name: string }>;
       }>("/api/dockyard/context");
       assert(ctxRes.ok, `GET /api/dockyard/context failed (${ctxRes.status})`);
       if (ctxRes.data.activeOrg.slug === orgSlug) return;
@@ -355,7 +355,7 @@ export class MultiplayerHarness {
       );
       const sw = await apiJson("/api/dockyard/orgs/switch", {
         method: "POST",
-        body: { orgId: target.id },
+        body: { orgId: target.orgId },
       });
       assert(sw.ok, `POST /api/dockyard/orgs/switch to ${orgSlug} failed (${sw.status})`);
       await page.goto(`${this.cloudOrigin}/`, { waitUntil: "domcontentloaded" });
