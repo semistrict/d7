@@ -110,6 +110,8 @@ export interface TimelineRowSharedState {
   onWorktreeSetupWorkLocally: (() => void) | null;
   onOpenWorktreeSetupTerminal: ((terminalId: string) => void) | null;
   workGroupViewState: WorkGroupViewState;
+  /** True when more than one human has sent messages in this thread. */
+  isMultiParticipantThread?: boolean;
 }
 
 export interface TimelineRowActivityState {

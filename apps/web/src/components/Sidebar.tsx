@@ -268,6 +268,7 @@ import {
   useSidebarOutlines,
 } from "./sidebar/SidebarThreadGroup";
 import { SidebarChromeFooter, SidebarChromeHeader } from "./sidebar/SidebarChrome";
+import { WorkstreamsSidebarSection } from "./cloud/multiplayer/WorkstreamsSidebarSection";
 import { isSidebarUtilityPage } from "./sidebar/mainAppLocation";
 import { onNavigationBlocked } from "../lib/navigationBlockers";
 import { restoreFocusOnThreadReenter } from "../lib/terminalFocus";
@@ -3842,6 +3843,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           </SidebarGroup>
         }
       >
+        <WorkstreamsSidebarSection />
         <SidebarGroup className="flex-1" role="presentation">
           {showRecentSearches ? (
             <>

@@ -1,0 +1,804 @@
+import { useSyncExternalStore } from "react";
+import { isDockyardCloud } from "~/cloud/publicConfig";
+import { getDockyardContextSnapshot, subscribeDockyardContext } from "~/lib/dockyardApi";
+import {
+  getThreadAccess,
+  getWorkstreamDetail,
+  listWorkstreams,
+  type MultiplayerLiveClientMessage,
+  type MultiplayerLiveServerEvent,
+  type OrgPresencePeer,
+  type ThreadAccessSummary,
+  type WorkstreamDetail,
+  type WorkstreamItemRecord,
+  type WorkstreamLinkedThread,
+  type WorkstreamSummary,
+} from "./multiplayerApi";
+
+export interface WorkstreamDetailState {
+  readonly detail: WorkstreamDetail | null;
+  readonly loading: boolean;
+  readonly error: string | null;
+}
+
+export interface PresenceEntry {
+  readonly workstreamId?: string | null | undefined;
+  readonly environmentId?: string | null | undefined;
+  readonly threadId?: string | null | undefined;
+}
+
+const EMPTY_WORKSTREAMS: ReadonlyArray<WorkstreamSummary> = [];
+const EMPTY_PEERS: ReadonlyArray<OrgPresencePeer> = [];
+const EMPTY_WORKSTREAM_DETAIL_STATE: WorkstreamDetailState = {
+  detail: null,
+  loading: false,
+  error: null,
+};
+
+const PRESENCE_COALESCE_MS = 150;
+const HEARTBEAT_INTERVAL_MS = 25_000;
+const TYPING_TTL_MS = 4_000;
+const INITIAL_RECONNECT_DELAY_MS = 500;
+const MAX_RECONNECT_DELAY_MS = 15_000;
+
+interface PresenceStackFrame {
+  readonly token: symbol;
+  readonly workstreamId: string | null;
+  readonly environmentId: string | null;
+  readonly threadId: string | null;
+}
+
+let workstreams: ReadonlyArray<WorkstreamSummary> = EMPTY_WORKSTREAMS;
+let workstreamsHydrated = false;
+let workstreamsFetchInFlight = false;
+let workstreamDetails = new Map<string, WorkstreamDetailState>();
+let rawPeers: ReadonlyArray<OrgPresencePeer> = EMPTY_PEERS;
+let peersByWorkstreamId = new Map<string, ReadonlyArray<OrgPresencePeer>>();
+let peersByThreadId = new Map<string, ReadonlyArray<OrgPresencePeer>>();
+let typingPeersByThreadId = new Map<string, ReadonlyArray<OrgPresencePeer>>();
+let followingPeerSnapshot: OrgPresencePeer | null = null;
+let threadAccessById = new Map<string, ThreadAccessSummary | null>();
+const threadAccessInFlight = new Set<string>();
+let followingUserId: string | null = null;
+
+const presenceStack: PresenceStackFrame[] = [];
+let typingThreadId: string | null = null;
+let typingClearTimer: ReturnType<typeof setTimeout> | null = null;
+
+const listeners = new Set<() => void>();
+let unsubscribeContext: (() => void) | null = null;
+let activeOrgId: string | null = null;
+let activeUserId: string | null = null;
+let ws: WebSocket | null = null;
+let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+let reconnectAttempt = 0;
+let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
+let presenceThrottleTimer: ReturnType<typeof setTimeout> | null = null;
+let lastPresenceSentAt = 0;
+let lastSentPresenceJson: string | null = null;
+let storeEpoch = 0;
+
+function notifyListeners(): void {
+  for (const listener of listeners) {
+    listener();
+  }
+}
+
+function shouldBeActive(): boolean {
+  return listeners.size > 0 && (isDockyardCloud() || getDockyardContextSnapshot() !== null);
+}
+
+function buildLiveWsUrl(): string {
+  const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
+  return `${protocol}//${window.location.host}/api/dockyard/live/ws`;
+}
+
+function upsertWorkstreamList(
+  list: ReadonlyArray<WorkstreamSummary>,
+  nextItem: WorkstreamSummary,
+): ReadonlyArray<WorkstreamSummary> {
+  const index = list.findIndex((item) => item.id === nextItem.id);
+  if (index === -1) {
+    return [nextItem, ...list];
+  }
+  const copy = list.slice();
+  copy[index] = nextItem;
+  return copy;
+}
+
+function rebuildPeerIndexes(): void {
+  const selfUserId = getDockyardContextSnapshot()?.user.userId ?? activeUserId;
+  const wsBuckets = new Map<string, Map<string, OrgPresencePeer>>();
+  const threadBuckets = new Map<string, Map<string, OrgPresencePeer>>();
+  const typingBuckets = new Map<string, Map<string, OrgPresencePeer>>();
+  let matchedFollowing: OrgPresencePeer | null = null;
+
+  for (const peer of rawPeers) {
+    if (selfUserId && peer.userId === selfUserId) continue;
+    if (followingUserId && peer.userId === followingUserId) {
+      matchedFollowing = peer;
+    }
+    if (peer.workstreamId) {
+      let bucket = wsBuckets.get(peer.workstreamId);
+      if (!bucket) {
+        bucket = new Map();
+        wsBuckets.set(peer.workstreamId, bucket);
+      }
+      bucket.set(peer.userId, peer);
+    }
+    if (peer.threadId) {
+      let bucket = threadBuckets.get(peer.threadId);
+      if (!bucket) {
+        bucket = new Map();
+        threadBuckets.set(peer.threadId, bucket);
+      }
+      bucket.set(peer.userId, peer);
+    }
+    if (peer.typingThreadId) {
+      let bucket = typingBuckets.get(peer.typingThreadId);
+      if (!bucket) {
+        bucket = new Map();
+        typingBuckets.set(peer.typingThreadId, bucket);
+      }
+      bucket.set(peer.userId, peer);
+    }
+  }
+
+  const nextWsMap = new Map<string, ReadonlyArray<OrgPresencePeer>>();
+  for (const [id, bucket] of wsBuckets) {
+    nextWsMap.set(id, Array.from(bucket.values()));
+  }
+  const nextThreadMap = new Map<string, ReadonlyArray<OrgPresencePeer>>();
+  for (const [id, bucket] of threadBuckets) {
+    nextThreadMap.set(id, Array.from(bucket.values()));
+  }
+  const nextTypingMap = new Map<string, ReadonlyArray<OrgPresencePeer>>();
+  for (const [id, bucket] of typingBuckets) {
+    nextTypingMap.set(id, Array.from(bucket.values()));
+  }
+
+  peersByWorkstreamId = nextWsMap;
+  peersByThreadId = nextThreadMap;
+  typingPeersByThreadId = nextTypingMap;
+  followingPeerSnapshot = matchedFollowing;
+}
+
+function currentPresenceMessage(): Extract<MultiplayerLiveClientMessage, { type: "presence" }> {
+  const top = presenceStack.at(-1);
+  return {
+    type: "presence",
+    workstreamId: top?.workstreamId ?? null,
+    environmentId: top?.environmentId ?? null,
+    threadId: top?.threadId ?? null,
+    typingThreadId,
+  };
+}
+
+function sendWsMessage(message: MultiplayerLiveClientMessage): boolean {
+  if (!ws || ws.readyState !== WebSocket.OPEN) return false;
+  try {
+    ws.send(JSON.stringify(message));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function flushPresenceNow(force = false): void {
+  if (presenceThrottleTimer !== null) {
+    clearTimeout(presenceThrottleTimer);
+    presenceThrottleTimer = null;
+  }
+  const message = currentPresenceMessage();
+  const encoded = JSON.stringify(message);
+  if (!force && encoded === lastSentPresenceJson) return;
+  if (sendWsMessage(message)) {
+    lastSentPresenceJson = encoded;
+    lastPresenceSentAt = Date.now();
+  }
+}
+
+function schedulePresenceSend(force = false): void {
+  if (!ws || ws.readyState !== WebSocket.OPEN) return;
+  const elapsed = Date.now() - lastPresenceSentAt;
+  if (force || elapsed >= PRESENCE_COALESCE_MS) {
+    flushPresenceNow(force);
+    return;
+  }
+  if (presenceThrottleTimer !== null) return;
+  presenceThrottleTimer = setTimeout(() => {
+    presenceThrottleTimer = null;
+    flushPresenceNow(false);
+  }, PRESENCE_COALESCE_MS - elapsed);
+}
+
+function stopTimers(): void {
+  if (reconnectTimer !== null) {
+    clearTimeout(reconnectTimer);
+    reconnectTimer = null;
+  }
+  if (heartbeatTimer !== null) {
+    clearInterval(heartbeatTimer);
+    heartbeatTimer = null;
+  }
+  if (presenceThrottleTimer !== null) {
+    clearTimeout(presenceThrottleTimer);
+    presenceThrottleTimer = null;
+  }
+}
+
+function closeSocket(): void {
+  stopTimers();
+  lastSentPresenceJson = null;
+  const existing = ws;
+  ws = null;
+  if (existing) {
+    existing.onopen = null;
+    existing.onmessage = null;
+    existing.onerror = null;
+    existing.onclose = null;
+    try {
+      existing.close();
+    } catch {
+      // ignore close errors on already-closed sockets
+    }
+  }
+}
+
+function clearCachedData(): void {
+  storeEpoch += 1;
+  workstreams = EMPTY_WORKSTREAMS;
+  workstreamsHydrated = false;
+  workstreamsFetchInFlight = false;
+  workstreamDetails = new Map();
+  rawPeers = EMPTY_PEERS;
+  threadAccessById = new Map();
+  threadAccessInFlight.clear();
+  followingUserId = null;
+  rebuildPeerIndexes();
+}
+
+function handleServerEvent(event: MultiplayerLiveServerEvent): void {
+  switch (event.type) {
+    case "snapshot": {
+      workstreams = event.workstreams;
+      workstreamsHydrated = true;
+      rawPeers = event.peers;
+      const nextAccess = new Map(threadAccessById);
+      for (const access of event.threadAccess) {
+        nextAccess.set(access.threadId, access);
+      }
+      threadAccessById = nextAccess;
+      rebuildPeerIndexes();
+      notifyListeners();
+      return;
+    }
+    case "peers": {
+      rawPeers = event.peers;
+      rebuildPeerIndexes();
+      notifyListeners();
+      return;
+    }
+    case "workstream.upserted": {
+      applyWorkstreamUpserted(event.workstream);
+      return;
+    }
+    case "workstream.deleted": {
+      applyWorkstreamDeleted(event.workstreamId);
+      return;
+    }
+    case "workstream.item.upserted": {
+      applyWorkstreamItemUpserted(event.workstreamId, event.item, event.workstream);
+      return;
+    }
+    case "workstream.item.deleted": {
+      applyWorkstreamItemDeleted(event.workstreamId, event.itemId, event.workstream);
+      return;
+    }
+    case "workstream.threads.updated": {
+      applyWorkstreamThreadsUpdated(event.workstreamId, event.threads, event.workstream);
+      return;
+    }
+    case "threadAccess.updated": {
+      applyThreadAccessUpdated(event.access);
+      return;
+    }
+    case "pong": {
+      return;
+    }
+  }
+}
+
+function scheduleReconnect(): void {
+  if (!shouldBeActive() || reconnectTimer !== null) return;
+  const delayMs = Math.min(
+    MAX_RECONNECT_DELAY_MS,
+    INITIAL_RECONNECT_DELAY_MS * 2 ** reconnectAttempt,
+  );
+  reconnectAttempt += 1;
+  reconnectTimer = setTimeout(() => {
+    reconnectTimer = null;
+    ensureConnected();
+  }, delayMs);
+}
+
+function ensureWorkstreamsHydratedFallback(): void {
+  if (workstreamsHydrated || workstreamsFetchInFlight || !shouldBeActive()) return;
+  const epoch = storeEpoch;
+  workstreamsFetchInFlight = true;
+  void listWorkstreams().then((result) => {
+    workstreamsFetchInFlight = false;
+    if (epoch !== storeEpoch || !shouldBeActive()) return;
+    if (result.ok && !workstreamsHydrated) {
+      workstreams = result.data.workstreams;
+      workstreamsHydrated = true;
+      notifyListeners();
+    }
+  });
+}
+
+function ensureConnected(): void {
+  if (!shouldBeActive()) {
+    closeSocket();
+    return;
+  }
+  if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) {
+    return;
+  }
+  if (typeof WebSocket === "undefined") {
+    ensureWorkstreamsHydratedFallback();
+    return;
+  }
+
+  let socket: WebSocket;
+  try {
+    socket = new WebSocket(buildLiveWsUrl());
+  } catch {
+    ensureWorkstreamsHydratedFallback();
+    scheduleReconnect();
+    return;
+  }
+
+  ws = socket;
+  const epoch = storeEpoch;
+
+  socket.onopen = () => {
+    if (ws !== socket || epoch !== storeEpoch) return;
+    reconnectAttempt = 0;
+    lastSentPresenceJson = null;
+    flushPresenceNow(true);
+    if (heartbeatTimer !== null) clearInterval(heartbeatTimer);
+    heartbeatTimer = setInterval(() => {
+      sendWsMessage({ type: "ping" });
+    }, HEARTBEAT_INTERVAL_MS);
+  };
+
+  socket.onmessage = (messageEvent) => {
+    if (ws !== socket || epoch !== storeEpoch) return;
+    if (typeof messageEvent.data !== "string") return;
+    try {
+      const parsed = JSON.parse(messageEvent.data) as MultiplayerLiveServerEvent;
+      if (parsed && typeof parsed.type === "string") {
+        handleServerEvent(parsed);
+      }
+    } catch {
+      // ignore malformed payloads
+    }
+  };
+
+  socket.onerror = () => {
+    if (ws !== socket || epoch !== storeEpoch) return;
+    ensureWorkstreamsHydratedFallback();
+  };
+
+  socket.onclose = () => {
+    if (ws !== socket) return;
+    ws = null;
+    if (heartbeatTimer !== null) {
+      clearInterval(heartbeatTimer);
+      heartbeatTimer = null;
+    }
+    if (epoch === storeEpoch && shouldBeActive()) {
+      scheduleReconnect();
+    }
+  };
+}
+
+function handleDockyardContextChange(): void {
+  const ctx = getDockyardContextSnapshot();
+  const nextOrgId = ctx?.activeOrg.orgId ?? null;
+  const nextUserId = ctx?.user.userId ?? null;
+
+  if (nextUserId !== activeUserId) {
+    activeUserId = nextUserId;
+    rebuildPeerIndexes();
+  }
+
+  // Context cleared (local sign-out): close WS and reset cached org data.
+  if (ctx === null && !isDockyardCloud()) {
+    const hadOrg =
+      activeOrgId !== null || ws !== null || workstreams.length > 0 || rawPeers.length > 0;
+    activeOrgId = null;
+    closeSocket();
+    clearCachedData();
+    if (hadOrg) {
+      notifyListeners();
+    }
+    return;
+  }
+
+  // Switched orgs: flush old org's cached state and open a fresh WS for the new org.
+  if (nextOrgId !== null && activeOrgId !== null && nextOrgId !== activeOrgId) {
+    activeOrgId = nextOrgId;
+    closeSocket();
+    clearCachedData();
+    notifyListeners();
+    ensureConnected();
+    return;
+  }
+
+  // First org hydration (e.g. local sign-in completed): connect immediately.
+  if (nextOrgId !== null && activeOrgId === null) {
+    activeOrgId = nextOrgId;
+    ensureConnected();
+    notifyListeners();
+    return;
+  }
+
+  ensureConnected();
+}
+
+export function subscribeMultiplayerLiveStore(listener: () => void): () => void {
+  listeners.add(listener);
+  if (listeners.size === 1) {
+    const ctx = getDockyardContextSnapshot();
+    activeOrgId = ctx?.activeOrg.orgId ?? null;
+    activeUserId = ctx?.user.userId ?? null;
+    unsubscribeContext = subscribeDockyardContext(handleDockyardContextChange);
+    ensureConnected();
+  }
+  return () => {
+    listeners.delete(listener);
+    if (listeners.size === 0) {
+      unsubscribeContext?.();
+      unsubscribeContext = null;
+      closeSocket();
+    }
+  };
+}
+
+export function getWorkstreamsSnapshot(): ReadonlyArray<WorkstreamSummary> {
+  return workstreams;
+}
+
+export function getWorkstreamDetailSnapshot(workstreamId: string): WorkstreamDetailState {
+  return workstreamDetails.get(workstreamId) ?? EMPTY_WORKSTREAM_DETAIL_STATE;
+}
+
+export function getWorkstreamPeersSnapshot(workstreamId: string): ReadonlyArray<OrgPresencePeer> {
+  return peersByWorkstreamId.get(workstreamId) ?? EMPTY_PEERS;
+}
+
+export function getThreadPeersSnapshot(threadId: string): ReadonlyArray<OrgPresencePeer> {
+  return peersByThreadId.get(threadId) ?? EMPTY_PEERS;
+}
+
+export function getThreadTypingPeersSnapshot(threadId: string): ReadonlyArray<OrgPresencePeer> {
+  return typingPeersByThreadId.get(threadId) ?? EMPTY_PEERS;
+}
+
+export function getThreadAccessSnapshot(threadId: string): ThreadAccessSummary | null | undefined {
+  return threadAccessById.get(threadId);
+}
+
+export function getFollowingUserIdSnapshot(): string | null {
+  return followingUserId;
+}
+
+export function getFollowingPeerSnapshot(): OrgPresencePeer | null {
+  return followingPeerSnapshot;
+}
+
+export function pushActivePresence(entry: PresenceEntry): symbol {
+  const token = Symbol("presence");
+  presenceStack.push({
+    token,
+    workstreamId: entry.workstreamId ?? null,
+    environmentId: entry.environmentId ?? null,
+    threadId: entry.threadId ?? null,
+  });
+  schedulePresenceSend();
+  return token;
+}
+
+export function popActivePresence(token: symbol): void {
+  const index = presenceStack.findIndex((frame) => frame.token === token);
+  if (index === -1) return;
+  presenceStack.splice(index, 1);
+  schedulePresenceSend();
+}
+
+export function reportComposerTyping(threadId: string): void {
+  if (typingClearTimer !== null) {
+    clearTimeout(typingClearTimer);
+  }
+  const changed = typingThreadId !== threadId;
+  typingThreadId = threadId;
+  typingClearTimer = setTimeout(() => {
+    typingClearTimer = null;
+    if (typingThreadId === threadId) {
+      typingThreadId = null;
+      schedulePresenceSend();
+    }
+  }, TYPING_TTL_MS);
+  if (changed) {
+    schedulePresenceSend();
+  }
+}
+
+export function clearComposerTyping(threadId?: string): void {
+  if (threadId !== undefined && typingThreadId !== threadId) return;
+  if (typingClearTimer !== null) {
+    clearTimeout(typingClearTimer);
+    typingClearTimer = null;
+  }
+  if (typingThreadId === null) return;
+  typingThreadId = null;
+  schedulePresenceSend();
+}
+
+export function startFollowingPeer(userId: string): void {
+  if (followingUserId === userId) return;
+  followingUserId = userId;
+  rebuildPeerIndexes();
+  notifyListeners();
+}
+
+export function stopFollowingPeer(): void {
+  if (followingUserId === null) return;
+  followingUserId = null;
+  rebuildPeerIndexes();
+  notifyListeners();
+}
+
+export function applyWorkstreamUpserted(workstream: WorkstreamSummary): void {
+  workstreams = upsertWorkstreamList(workstreams, workstream);
+  workstreamsHydrated = true;
+  const existing = workstreamDetails.get(workstream.id);
+  if (existing?.detail) {
+    const nextDetails = new Map(workstreamDetails);
+    nextDetails.set(workstream.id, {
+      ...existing,
+      detail: {
+        ...existing.detail,
+        workstream,
+      },
+    });
+    workstreamDetails = nextDetails;
+  }
+  notifyListeners();
+}
+
+export function applyWorkstreamDeleted(workstreamId: string): void {
+  workstreams = workstreams.filter((item) => item.id !== workstreamId);
+  if (workstreamDetails.has(workstreamId)) {
+    const nextDetails = new Map(workstreamDetails);
+    nextDetails.delete(workstreamId);
+    workstreamDetails = nextDetails;
+  }
+  notifyListeners();
+}
+
+export function applyWorkstreamItemUpserted(
+  workstreamId: string,
+  item: WorkstreamItemRecord,
+  workstream: WorkstreamSummary,
+): void {
+  workstreams = upsertWorkstreamList(workstreams, workstream);
+  workstreamsHydrated = true;
+  const existing = workstreamDetails.get(workstreamId);
+  if (existing?.detail) {
+    const idx = existing.detail.items.findIndex((candidate) => candidate.id === item.id);
+    const nextItems =
+      idx === -1
+        ? [...existing.detail.items, item]
+        : existing.detail.items.map((candidate, i) => (i === idx ? item : candidate));
+    const nextDetails = new Map(workstreamDetails);
+    nextDetails.set(workstreamId, {
+      ...existing,
+      detail: {
+        ...existing.detail,
+        workstream,
+        items: nextItems,
+      },
+    });
+    workstreamDetails = nextDetails;
+  }
+  notifyListeners();
+}
+
+export function applyWorkstreamItemDeleted(
+  workstreamId: string,
+  itemId: string,
+  workstream: WorkstreamSummary,
+): void {
+  workstreams = upsertWorkstreamList(workstreams, workstream);
+  workstreamsHydrated = true;
+  const existing = workstreamDetails.get(workstreamId);
+  if (existing?.detail) {
+    const nextDetails = new Map(workstreamDetails);
+    nextDetails.set(workstreamId, {
+      ...existing,
+      detail: {
+        ...existing.detail,
+        workstream,
+        items: existing.detail.items.filter((candidate) => candidate.id !== itemId),
+      },
+    });
+    workstreamDetails = nextDetails;
+  }
+  notifyListeners();
+}
+
+export function applyWorkstreamThreadsUpdated(
+  workstreamId: string,
+  threads: ReadonlyArray<WorkstreamLinkedThread>,
+  workstream: WorkstreamSummary,
+): void {
+  workstreams = upsertWorkstreamList(workstreams, workstream);
+  workstreamsHydrated = true;
+  const existing = workstreamDetails.get(workstreamId);
+  if (existing?.detail) {
+    const nextDetails = new Map(workstreamDetails);
+    nextDetails.set(workstreamId, {
+      ...existing,
+      detail: {
+        ...existing.detail,
+        workstream,
+        threads,
+      },
+    });
+    workstreamDetails = nextDetails;
+  }
+  notifyListeners();
+}
+
+export function applyThreadAccessUpdated(access: ThreadAccessSummary): void {
+  const nextAccess = new Map(threadAccessById);
+  nextAccess.set(access.threadId, access);
+  threadAccessById = nextAccess;
+  notifyListeners();
+}
+
+export async function loadWorkstreamDetail(
+  workstreamId: string,
+  options?: { readonly force?: boolean },
+): Promise<void> {
+  const existing = workstreamDetails.get(workstreamId);
+  if (
+    !options?.force &&
+    (existing?.loading || (existing?.detail !== null && existing !== undefined))
+  ) {
+    return;
+  }
+  const epoch = storeEpoch;
+  const nextDetails = new Map(workstreamDetails);
+  nextDetails.set(workstreamId, {
+    detail: existing?.detail ?? null,
+    loading: true,
+    error: null,
+  });
+  workstreamDetails = nextDetails;
+  notifyListeners();
+
+  const result = await getWorkstreamDetail(workstreamId);
+  if (epoch !== storeEpoch) return;
+  const updated = new Map(workstreamDetails);
+  if (result.ok) {
+    workstreams = upsertWorkstreamList(workstreams, result.data.workstream);
+    updated.set(workstreamId, {
+      detail: result.data,
+      loading: false,
+      error: null,
+    });
+  } else {
+    updated.set(workstreamId, {
+      detail: existing?.detail ?? null,
+      loading: false,
+      error: result.error,
+    });
+  }
+  workstreamDetails = updated;
+  notifyListeners();
+}
+
+export async function ensureThreadAccess(threadId: string): Promise<void> {
+  if (threadAccessById.has(threadId) || threadAccessInFlight.has(threadId)) return;
+  const epoch = storeEpoch;
+  threadAccessInFlight.add(threadId);
+  const result = await getThreadAccess(threadId);
+  threadAccessInFlight.delete(threadId);
+  if (epoch !== storeEpoch) return;
+  const nextAccess = new Map(threadAccessById);
+  if (result.ok) {
+    nextAccess.set(threadId, result.data.access);
+  } else if (result.status === 404) {
+    nextAccess.set(threadId, null);
+  }
+  threadAccessById = nextAccess;
+  notifyListeners();
+}
+
+export function useWorkstreams(): ReadonlyArray<WorkstreamSummary> {
+  return useSyncExternalStore(
+    subscribeMultiplayerLiveStore,
+    getWorkstreamsSnapshot,
+    () => EMPTY_WORKSTREAMS,
+  );
+}
+
+export function useWorkstreamDetail(workstreamId: string): WorkstreamDetailState {
+  return useSyncExternalStore(
+    subscribeMultiplayerLiveStore,
+    () => getWorkstreamDetailSnapshot(workstreamId),
+    () => EMPTY_WORKSTREAM_DETAIL_STATE,
+  );
+}
+
+export function useWorkstreamPeers(workstreamId: string): ReadonlyArray<OrgPresencePeer> {
+  return useSyncExternalStore(
+    subscribeMultiplayerLiveStore,
+    () => getWorkstreamPeersSnapshot(workstreamId),
+    () => EMPTY_PEERS,
+  );
+}
+
+export function useThreadPeers(threadId: string): ReadonlyArray<OrgPresencePeer> {
+  return useSyncExternalStore(
+    subscribeMultiplayerLiveStore,
+    () => getThreadPeersSnapshot(threadId),
+    () => EMPTY_PEERS,
+  );
+}
+
+export function useThreadTypingPeers(threadId: string): ReadonlyArray<OrgPresencePeer> {
+  return useSyncExternalStore(
+    subscribeMultiplayerLiveStore,
+    () => getThreadTypingPeersSnapshot(threadId),
+    () => EMPTY_PEERS,
+  );
+}
+
+export function useThreadAccess(threadId: string): ThreadAccessSummary | null | undefined {
+  return useSyncExternalStore(
+    subscribeMultiplayerLiveStore,
+    () => getThreadAccessSnapshot(threadId),
+    () => undefined,
+  );
+}
+
+export function useFollowingUserId(): string | null {
+  return useSyncExternalStore(
+    subscribeMultiplayerLiveStore,
+    getFollowingUserIdSnapshot,
+    () => null,
+  );
+}
+
+export function useFollowingPeer(): OrgPresencePeer | null {
+  return useSyncExternalStore(subscribeMultiplayerLiveStore, getFollowingPeerSnapshot, () => null);
+}
+
+export function resetMultiplayerLiveStoreForTests(): void {
+  unsubscribeContext?.();
+  unsubscribeContext = null;
+  listeners.clear();
+  closeSocket();
+  presenceStack.length = 0;
+  clearComposerTyping();
+  activeOrgId = null;
+  activeUserId = null;
+  reconnectAttempt = 0;
+  lastPresenceSentAt = 0;
+  clearCachedData();
+}

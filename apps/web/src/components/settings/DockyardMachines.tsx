@@ -18,6 +18,7 @@ import {
 } from "../ui/dialog";
 import { dockyardRelay, isDockyardCloud } from "~/cloud/publicConfig";
 import { dockyardLink } from "~/cloud/linkEnvironmentAtoms";
+import { clearDockyardContext, refreshDockyardContextNow } from "~/lib/dockyardApi";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { useEnvironmentCanConfigureRelay, useEnvironmentScope } from "~/state/session";
 import { ensureLocalApi } from "~/localApi";
@@ -188,7 +189,8 @@ export function setLocalDockyardLinkState(
   environmentId: EnvironmentId,
   state: DockyardLinkState | undefined,
 ): void {
-  if (localDockyardLinkStates.get(environmentId) === state) return;
+  const previous = localDockyardLinkStates.get(environmentId);
+  if (previous === state) return;
   if (state === undefined) {
     localDockyardLinkStates.delete(environmentId);
   } else {
@@ -196,6 +198,16 @@ export function setLocalDockyardLinkState(
   }
   for (const listener of localDockyardLinkListeners) {
     listener();
+  }
+  if (state?.status === "linked" && previous?.status !== "linked") {
+    void refreshDockyardContextNow();
+  } else if (
+    previous?.status === "linked" ||
+    state?.status === "signedOut" ||
+    state?.status === "idle" ||
+    state?.status === "waiting"
+  ) {
+    clearDockyardContext();
   }
 }
 

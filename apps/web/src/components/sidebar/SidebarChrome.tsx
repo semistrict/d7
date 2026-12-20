@@ -202,7 +202,8 @@ function SidebarBrandMark({ onBackdrop }: { onBackdrop: boolean }) {
         {"D7"}
       </span>
       <span className={cn("truncate", onBackdrop ? "text-white" : "text-foreground")}>
-        {"DOCKYARD"}
+        {/* oxlint-disable-next-line t3code/no-untranslated-copy -- product wordmark */}
+        {"DOCKYARD 7"}
       </span>
     </span>
   );

@@ -1,4 +1,5 @@
 import type { ProviderMentionSkill } from "@t3tools/client-runtime/providerSkills";
+import { resolveUserMessagePresentation } from "@t3tools/client-runtime/user-message";
 import { readAloudController } from "../../speech/readAloud";
 import { setReadAloudRevealer } from "../../speech/readAloudHighlight";
 import { readAloudSourceAt } from "../../speech/readAloudHighlight";
@@ -193,6 +194,31 @@ function timelineListStateFor(identity: string): {
       expandedEntries: new Set(),
     },
   };
+}
+
+function hasMultipleHumanParticipants(entries: ReadonlyArray<TimelineEntry>): boolean {
+  const humanAuthorKeys = new Set<string>();
+  for (const entry of entries) {
+    if (entry.kind !== "message" || entry.message.role !== "user") continue;
+    const presentation = resolveUserMessagePresentation(entry.message);
+    if (
+      presentation.attribution === "automation" ||
+      presentation.attribution === "agent" ||
+      presentation.attribution === "t3code"
+    ) {
+      continue;
+    }
+    const authorUserId = entry.message.context?.author?.userId;
+    if (authorUserId) {
+      humanAuthorKeys.add(`user:${authorUserId}`);
+    } else if (entry.message.context?.guest) {
+      humanAuthorKeys.add(`guest:${entry.message.context.guest.name}`);
+    } else {
+      humanAuthorKeys.add("owner");
+    }
+    if (humanAuthorKeys.size > 1) return true;
+  }
+  return false;
 }
 
 const TIMELINE_LIST_HEADER = <div className="h-3 sm:h-4" />;
@@ -1501,6 +1527,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
       .filter(isVisiblePendingApproval)
       .map((approval) => [approval.requestId, approval]),
   );
+  const isMultiParticipantThread = hasMultipleHumanParticipants(timelineEntries);
   const sharedState: TimelineRowSharedState = {
     pendingApprovals: pendingApprovalsByRequestId,
     respondingRequestIds,
@@ -1547,6 +1574,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
     onWorktreeSetupWorkLocally: onWorktreeSetupWorkLocally ?? null,
     onOpenWorktreeSetupTerminal: onOpenWorktreeSetupTerminal ?? null,
     workGroupViewState,
+    isMultiParticipantThread,
   };
   const compactionAwaitingRow =
     isCompacting &&

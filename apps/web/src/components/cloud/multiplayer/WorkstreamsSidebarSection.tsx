@@ -1,0 +1,370 @@
+import { Link, useLocation, useNavigate } from "@tanstack/react-router";
+import { T, useGT } from "gt-react";
+import { ChevronDownIcon, LayersIcon, PlusIcon } from "lucide-react";
+import { useState } from "react";
+import { useDockyardContext } from "../DockyardOrgSwitcher";
+import { Badge } from "../../ui/badge";
+import { Button } from "../../ui/button";
+import {
+  Dialog,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogPanel,
+  DialogPopup,
+  DialogTitle,
+} from "../../ui/dialog";
+import { Input } from "../../ui/input";
+import { Label } from "../../ui/label";
+import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../../ui/select";
+import {
+  SidebarGroup,
+  SidebarMenu,
+  SidebarMenuButton,
+  SidebarMenuItem,
+  useSidebarMobile,
+} from "../../ui/sidebar";
+import { Spinner } from "../../ui/spinner";
+import { Textarea } from "../../ui/textarea";
+import { toastManager } from "../../ui/toast";
+import { cn } from "~/lib/utils";
+import type { DockyardContext } from "~/lib/dockyardApi";
+import {
+  createWorkstream,
+  type WorkstreamSummary,
+  type WorkstreamTemplate,
+} from "./multiplayerApi";
+import {
+  applyWorkstreamUpserted,
+  useWorkstreamPeers,
+  useWorkstreams,
+} from "./multiplayerLiveStore";
+import { PeerAvatarStack } from "./PeerAvatarStack";
+
+const ALL_ORG_TEAM_VALUE = "__org__";
+
+function WorkstreamSidebarRow({
+  workstream,
+  active,
+  onSelect,
+}: {
+  readonly workstream: WorkstreamSummary;
+  readonly active: boolean;
+  readonly onSelect: () => void;
+}) {
+  const peers = useWorkstreamPeers(workstream.id);
+  const totalTasks = workstream.taskCount ?? 0;
+  const doneTasks = workstream.doneTaskCount ?? 0;
+
+  return (
+    <SidebarMenuItem>
+      <SidebarMenuButton
+        isActive={active}
+        size="sm"
+        render={
+          <Link
+            to="/workstreams/$workstreamId"
+            params={{ workstreamId: workstream.id }}
+            onClick={onSelect}
+          />
+        }
+      >
+        <LayersIcon className="size-3.5 shrink-0 text-muted-foreground" />
+        <span className="min-w-0 flex-1 truncate">{workstream.title}</span>
+        {workstream.teamSlug ? (
+          <span className="shrink-0 font-mono text-3xs text-muted-foreground">
+            @{workstream.teamSlug}
+          </span>
+        ) : null}
+        {totalTasks > 0 ? (
+          <span className="shrink-0 text-3xs tabular-nums text-muted-foreground">
+            {doneTasks}/{totalTasks}
+          </span>
+        ) : null}
+        {peers.length > 0 ? <PeerAvatarStack peers={peers} size="xs" maxVisible={3} /> : null}
+      </SidebarMenuButton>
+    </SidebarMenuItem>
+  );
+}
+
+function CreateWorkstreamDialog({
+  open,
+  context,
+  onClose,
+}: {
+  readonly open: boolean;
+  readonly context: DockyardContext;
+  readonly onClose: () => void;
+}) {
+  const gt = useGT();
+  const navigate = useNavigate();
+  const [title, setTitle] = useState("");
+  const [goal, setGoal] = useState("");
+  const [template, setTemplate] = useState<WorkstreamTemplate>("feature");
+  const [teamSlugValue, setTeamSlugValue] = useState<string>(ALL_ORG_TEAM_VALUE);
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const handleSubmit = async (event: React.FormEvent) => {
+    event.preventDefault();
+    const trimmedTitle = title.trim();
+    if (!trimmedTitle || submitting) return;
+    setSubmitting(true);
+    setError(null);
+    const selectedTeam =
+      teamSlugValue === ALL_ORG_TEAM_VALUE
+        ? null
+        : (context.teams.find((team) => team.slug === teamSlugValue) ?? null);
+    const result = await createWorkstream({
+      title: trimmedTitle,
+      goal: goal.trim() || undefined,
+      template,
+      ...(selectedTeam ? { teamId: selectedTeam.teamId, teamSlug: selectedTeam.slug } : {}),
+    });
+    setSubmitting(false);
+    if (!result.ok) {
+      setError(result.error);
+      return;
+    }
+    applyWorkstreamUpserted(result.data.workstream);
+    setTitle("");
+    setGoal("");
+    setTemplate("feature");
+    setTeamSlugValue(ALL_ORG_TEAM_VALUE);
+    onClose();
+    toastManager.add({
+      type: "success",
+      title: gt`Created workstream`,
+    });
+    void navigate({
+      to: "/workstreams/$workstreamId",
+      params: { workstreamId: result.data.workstream.id },
+    });
+  };
+
+  return (
+    <Dialog
+      open={open}
+      onOpenChange={(nextOpen) => {
+        if (!nextOpen && !submitting) onClose();
+      }}
+    >
+      <DialogPopup>
+        <form onSubmit={(event) => void handleSubmit(event)}>
+          <DialogHeader>
+            <DialogTitle>
+              <T>New workstream</T>
+            </DialogTitle>
+            <DialogDescription>
+              <T>Coordinate shared tasks, checks, notes, and threads across your organization.</T>
+            </DialogDescription>
+          </DialogHeader>
+          <DialogPanel>
+            <div className="flex flex-col gap-3">
+              <div className="flex flex-col gap-1.5">
+                <Label htmlFor="workstream-title-input">
+                  <T>Title</T>
+                </Label>
+                <Input
+                  id="workstream-title-input"
+                  autoFocus
+                  placeholder={gt`e.g. Ship multiplayer sync`}
+                  value={title}
+                  onChange={(event) => setTitle(event.target.value)}
+                />
+              </div>
+
+              <div className="flex flex-col gap-1.5">
+                <Label htmlFor="workstream-goal-input">
+                  <T>Goal</T>
+                </Label>
+                <Textarea
+                  id="workstream-goal-input"
+                  rows={2}
+                  placeholder={gt`What does done look like?`}
+                  value={goal}
+                  onChange={(event) => setGoal(event.target.value)}
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div className="flex flex-col gap-1.5">
+                  <Label>
+                    <T>Template</T>
+                  </Label>
+                  <Select
+                    value={template}
+                    onValueChange={(value) => {
+                      if (value) setTemplate(value as WorkstreamTemplate);
+                    }}
+                  >
+                    <SelectTrigger size="sm">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectPopup>
+                      <SelectItem value="feature">
+                        <T>Feature</T>
+                      </SelectItem>
+                      <SelectItem value="migration">
+                        <T>Migration</T>
+                      </SelectItem>
+                      <SelectItem value="bug_sweep">
+                        <T>Bug sweep</T>
+                      </SelectItem>
+                      <SelectItem value="research">
+                        <T>Research</T>
+                      </SelectItem>
+                      <SelectItem value="custom">
+                        <T>Custom</T>
+                      </SelectItem>
+                    </SelectPopup>
+                  </Select>
+                </div>
+
+                {context.teams.length > 0 ? (
+                  <div className="flex flex-col gap-1.5">
+                    <Label>
+                      <T>Team</T>
+                    </Label>
+                    <Select
+                      value={teamSlugValue}
+                      onValueChange={(value) => {
+                        if (value) setTeamSlugValue(value);
+                      }}
+                    >
+                      <SelectTrigger size="sm">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectPopup>
+                        <SelectItem value={ALL_ORG_TEAM_VALUE}>
+                          <T>All org</T>
+                        </SelectItem>
+                        {context.teams.map((team) => (
+                          <SelectItem key={team.teamId} value={team.slug}>
+                            @{team.slug}
+                          </SelectItem>
+                        ))}
+                      </SelectPopup>
+                    </Select>
+                  </div>
+                ) : null}
+              </div>
+
+              {error ? (
+                <p role="alert" className="text-xs text-destructive">
+                  {error}
+                </p>
+              ) : null}
+            </div>
+          </DialogPanel>
+          <DialogFooter>
+            <Button size="sm" variant="ghost" disabled={submitting} onClick={onClose}>
+              <T>Cancel</T>
+            </Button>
+            <Button
+              size="sm"
+              type="submit"
+              disabled={submitting || title.trim().length === 0}
+              aria-busy={submitting}
+            >
+              {submitting ? <Spinner size="xs" /> : null}
+              <T>Create</T>
+            </Button>
+          </DialogFooter>
+        </form>
+      </DialogPopup>
+    </Dialog>
+  );
+}
+
+function WorkstreamsSidebarSectionConnected({ context }: { readonly context: DockyardContext }) {
+  const gt = useGT();
+  const workstreams = useWorkstreams();
+  const { isMobile, setOpenMobile } = useSidebarMobile();
+  const pathname = useLocation({ select: (location) => location.pathname });
+  const [expanded, setExpanded] = useState(true);
+  const [createOpen, setCreateOpen] = useState(false);
+
+  const visibleWorkstreams = workstreams.filter((item) => item.status !== "archived");
+
+  const closeMobileSidebar = () => {
+    if (isMobile) setOpenMobile(false);
+  };
+
+  return (
+    <SidebarGroup data-multiplayer-workstreams-section="true">
+      <div className="flex items-center justify-between gap-1 px-1">
+        <button
+          type="button"
+          aria-expanded={expanded}
+          onClick={() => setExpanded((value) => !value)}
+          className="flex h-7 min-w-0 flex-1 cursor-pointer items-center gap-1.5 rounded-md px-1 text-left text-2xs font-semibold tracking-wider text-sidebar-muted-foreground uppercase transition-colors hover:text-sidebar-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+        >
+          <ChevronDownIcon
+            aria-hidden
+            className={cn("size-3 shrink-0 transition-transform", !expanded && "-rotate-90")}
+          />
+          <span className="truncate">
+            <T>Workstreams</T>
+          </span>
+          {visibleWorkstreams.length > 0 ? (
+            <Badge variant="secondary" size="sm">
+              {visibleWorkstreams.length}
+            </Badge>
+          ) : null}
+        </button>
+        <Button
+          size="icon-micro"
+          variant="ghost-muted"
+          aria-label={gt`New workstream`}
+          onClick={() => setCreateOpen(true)}
+        >
+          <PlusIcon />
+        </Button>
+      </div>
+
+      {expanded ? (
+        <SidebarMenu className="mt-0.5">
+          {visibleWorkstreams.length === 0 ? (
+            <SidebarMenuItem>
+              <button
+                type="button"
+                onClick={() => setCreateOpen(true)}
+                className="flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs text-sidebar-muted-foreground transition-colors hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
+              >
+                <PlusIcon className="size-3 shrink-0" />
+                <span className="truncate">
+                  <T>Create first workstream</T>
+                </span>
+              </button>
+            </SidebarMenuItem>
+          ) : (
+            visibleWorkstreams.map((ws) => (
+              <WorkstreamSidebarRow
+                key={ws.id}
+                workstream={ws}
+                active={
+                  pathname === `/workstreams/${encodeURIComponent(ws.id)}` ||
+                  pathname === `/workstreams/${ws.id}`
+                }
+                onSelect={closeMobileSidebar}
+              />
+            ))
+          )}
+        </SidebarMenu>
+      ) : null}
+
+      <CreateWorkstreamDialog
+        open={createOpen}
+        context={context}
+        onClose={() => setCreateOpen(false)}
+      />
+    </SidebarGroup>
+  );
+}
+
+export function WorkstreamsSidebarSection() {
+  const context = useDockyardContext();
+  if (!context) return null;
+  return <WorkstreamsSidebarSectionConnected context={context} />;
+}

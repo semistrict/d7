@@ -175,6 +175,14 @@ async function refreshDockyardContext(): Promise<DockyardContext | null> {
       notifyListeners();
       return cachedContext;
     }
+    // Unauthenticated local/proxied hosts return 401 before sign-in; stay quiet until linked.
+    if (result.status === 401) {
+      cachedContext = null;
+      contextError = null;
+      retryCount = 0;
+      notifyListeners();
+      return null;
+    }
     // Non-Dockyard deployments return 404 or SPA HTML (200 text/html); stop retrying there.
     if (result.status === 404 || result.status === 200) {
       nonDockyardHost = true;
@@ -223,9 +231,12 @@ export function getDockyardContextError(): string | null {
   return contextError;
 }
 
-export function switchDockyardOrg(
-  orgId: string,
-): Promise<DockyardApiResult<{ readonly org: DockyardOrgSummary; readonly redirectUrl?: string }>> {
+export function switchDockyardOrg(orgId: string): Promise<
+  DockyardApiResult<{
+    readonly org: DockyardOrgSummary;
+    readonly redirectUrl?: string | null;
+  }>
+> {
   return fetchJson(
     "/api/dockyard/orgs/switch",
     {
@@ -289,7 +300,20 @@ export async function updateDockyardProfile(
   return result;
 }
 
+export function clearDockyardContext(): void {
+  if (retryTimer !== null) {
+    clearTimeout(retryTimer);
+    retryTimer = null;
+  }
+  cachedContext = null;
+  contextError = null;
+  nonDockyardHost = false;
+  retryCount = 0;
+  notifyListeners();
+}
+
 export async function refreshDockyardContextNow(): Promise<DockyardContext | null> {
+  nonDockyardHost = false;
   return refreshDockyardContext();
 }
 

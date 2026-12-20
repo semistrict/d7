@@ -19,7 +19,7 @@ import {
   resolveUserMessagePresentation,
   splitUserMessageFileQuotes,
 } from "@t3tools/client-runtime/user-message";
-import { DockyardMemberAvatar } from "../cloud/DockyardMemberAvatar";
+import { DockyardMemberAvatar, formatDockyardMemberLabel } from "../cloud/DockyardMemberAvatar";
 import { useDockyardContext } from "../cloud/DockyardOrgSwitcher";
 import { Link } from "@tanstack/react-router";
 import { useQuietThreadShellSelector } from "../../state/entities";
@@ -182,10 +182,12 @@ function CollaboratorMessageAuthor({
   displayName,
   avatarUrl,
   userId,
+  tone = "info",
 }: {
   readonly displayName: string;
   readonly avatarUrl: string | null;
   readonly userId: string;
+  readonly tone?: "primary" | "info";
 }) {
   return (
     <div
@@ -193,7 +195,7 @@ function CollaboratorMessageAuthor({
       data-user-message-author={userId}
       className="me-1 flex items-center gap-1.5 text-2xs font-medium text-muted-foreground"
     >
-      <DockyardMemberAvatar displayName={displayName} avatarUrl={avatarUrl} size="xs" tone="info" />
+      <DockyardMemberAvatar displayName={displayName} avatarUrl={avatarUrl} size="xs" tone={tone} />
       <span className="max-w-48 truncate">{displayName}</span>
     </div>
   );
@@ -711,12 +713,25 @@ function UserTimelineRow({
   const unknownAttachments = (row.message.attachments ?? []).filter(
     (attachment) => !isImageAttachment(attachment) && !isFileAttachment(attachment),
   );
-  const currentUserId = useDockyardContext()?.user.userId ?? null;
+  const dockyardContext = useDockyardContext();
+  const currentUserId = dockyardContext?.user.userId ?? null;
   const userMessage = resolveUserMessagePresentation(row.message, { currentUserId });
   const collaboratorAuthor =
     userMessage.attribution === "collaborator" && userMessage.author !== undefined
       ? userMessage.author
       : null;
+  const visibleMessageAuthor =
+    collaboratorAuthor ??
+    (ctx.isMultiParticipantThread && userMessage.attribution === null
+      ? (userMessage.author ??
+        (dockyardContext
+          ? {
+              userId: dockyardContext.user.userId,
+              displayName: formatDockyardMemberLabel(dockyardContext.user),
+              avatarUrl: dockyardContext.user.avatarUrl,
+            }
+          : null))
+      : null);
   const ownerAuthor =
     use(OwnerMessageAuthorContext) ?? gt({ context: "author of the user's own message" })`You`;
   const author =
@@ -1194,11 +1209,12 @@ function UserTimelineRow({
           <GuestMessageName name={userMessage.guestName} />
         </div>
       ) : null}
-      {collaboratorAuthor !== null && !row.groupedWithPrevious ? (
+      {visibleMessageAuthor !== null && !row.groupedWithPrevious ? (
         <CollaboratorMessageAuthor
-          displayName={collaboratorAuthor.displayName}
-          avatarUrl={collaboratorAuthor.avatarUrl}
-          userId={collaboratorAuthor.userId}
+          displayName={visibleMessageAuthor.displayName}
+          avatarUrl={visibleMessageAuthor.avatarUrl}
+          userId={visibleMessageAuthor.userId}
+          tone={collaboratorAuthor !== null ? "info" : "primary"}
         />
       ) : null}
       {(row.message.inputIntent === "steer" ||

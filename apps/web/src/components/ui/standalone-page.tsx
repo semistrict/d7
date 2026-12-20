@@ -30,7 +30,10 @@ export function StandalonePageHeader({
           <span className="inline-flex size-5 items-center justify-center rounded-xs bg-primary font-mono text-3xs font-extrabold text-primary-foreground">
             {"D7"}
           </span>
-          <span className="text-sm">{"DOCKYARD"}</span>
+          <span className="text-sm">
+            {/* oxlint-disable-next-line t3code/no-untranslated-copy -- product wordmark */}
+            {"DOCKYARD 7"}
+          </span>
         </span>
         {context ? <span className="text-sm">{context}</span> : null}
       </div>

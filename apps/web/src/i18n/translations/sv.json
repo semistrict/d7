@@ -6321,6 +6321,180 @@
   "44d2da5f43eb82da": "Tillbaka till listan över körningar",
   "44d341907571bd4f": "Det gick inte att byta namn på tråden",
   "44d5235a44eca3e1": "Terminalens rullningshistorik",
+  "f914de0f2a4ba53e": "Stop following",
+  "84e3afe64fd53ccc": [
+    "Following ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "152fde6f7e82eb77": ["Stop following ", ["name"]],
+  "52576e2b22f09d4f": ["Follow ", ["name"]],
+  "8a050ae7449a4a96": [
+    "Following ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ". Click to stop."
+  ],
+  "08b2c503f0f0d5e9": [
+    "Follow ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "69ca105f6ec74436": "Clipboard API is unavailable while copying thread link.",
+  "2b8f395c7181185b": "Failed to copy thread link to the clipboard.",
+  "daafa02c70a7cce4": "Could not update thread access",
+  "f5b205a6e713f078": "Org: Collaborate",
+  "032f1c00e1286b8a": "Org: View",
+  "99ea1b579f004578": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " participant"],
+        "other": [["count"], " participants"]
+      }
+    ]
+  ],
+  "9fdf8d37a8427226": "Share and thread access",
+  "ee582c085bf4d489": "Only you and invited collaborators",
+  "19579888bd5367e4": "Org: View only",
+  "6ba73e0d1d349bec": ["Everyone in ", ["org"], " can view"],
+  "c563eca63e13db00": ["Everyone in ", ["org"], " can send messages"],
+  "e98c14ec8f1545ba": "Thread participants",
+  "4d04bf9a6c45879e": "Guest",
+  "2419868c801135b8": "Typing…",
+  "42be63de3066a28a": "Viewing now",
+  "1711aed1a86c1a6d": "Contributor",
+  "c0c559a23a543707": "Participant",
+  "cc135286874e4cb2": "Following",
+  "bc6cc3c6881bb16a": "Follow",
+  "9d59f6e0781f66d8": "Share & access",
+  "b1ef4a7e4808eba6": [
+    "Owned by ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "."
+  ],
+  "a7ae83c8ea124888": "You can view and collaborate on this thread.",
+  "ef73780340d08585": "You have view-only access to this thread.",
+  "93c683578b348d83": "Team collaborators",
+  "76d54b2aa3356db0": "Member collaborators",
+  "a7ec0882338effb2": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " is typing…"
+  ],
+  "ce515252ff488b3e": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " and ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " are typing…"
+  ],
+  "55f0ac03643c80cc": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " people are typing…"
+  ],
+  "a38658ac69f74ec8": "Could not update task",
+  "6ae5ca29f022cd56": "Could not delete task",
+  "6253411588bd3b1e": "Mark task incomplete",
+  "8a73e7257d335962": "Mark task complete",
+  "a7c4adbccd99b157": "Delete task",
+  "5f24db46a2fdf01d": "Could not update check",
+  "52476ece348569ca": "Could not delete check",
+  "feaf92f3dde530f7": "Delete check",
+  "f5f5efe1b07459b8": "Could not delete note",
+  "ca5f9da157b9e762": "Delete note",
+  "f81e4df299c1bb3e": "Could not add item",
+  "56cb0e39d946adc2": "Could not update workstream",
+  "6c8338933e8ddc92": [
+    "Delete workstream \"",
+    ["title"],
+    "\"? Its tasks, checks, and notes will be permanently removed."
+  ],
+  "dde4e112879f4fa4": "Could not delete workstream",
+  "ef9f57ba9bb181db": "Deleted workstream",
+  "ae0bcbc5548ee0b4": "Could not link thread",
+  "dc4dcb0516e9f9f9": "Could not unlink thread",
+  "cc186907ca69ee1c": "Workstream",
+  "45554a3d98378c91": "Delete workstream",
+  "e96228f0164d1edc": "Workstream sections",
+  "80bb1d484e0801d1": "Add a task…",
+  "935e95b52a5e0f6c": "Add a verification check…",
+  "79baad84f93abd76": "Note or decision title…",
+  "127a9ad8901097f1": "Share context, decisions, or handoff notes…",
+  "b7243db15611eb23": "Optional details…",
+  "2ac4c781146d4bde": "Unlink thread",
+  "65f6e382810984ff": [
+    [
+      "count",
+      "plural",
+      {
+        "=0": "Only you are viewing this workstream right now.",
+        "one": [["count"], " teammate viewing now."],
+        "other": [["count"], " teammates viewing now."]
+      }
+    ]
+  ],
+  "b2cb7f3819e8b980": "To do",
+  "d253c334a4c485bf": "In progress",
+  "1be1778e943fe158": "In review",
+  "84f3580465d5d90a": "Passing",
+  "a0a9cd54974e129f": "Failing",
+  "2543655df54b5176": "Active",
+  "496f4b9a48eba645": "Completed",
+  "9e0e71048f2e77ca": "Archived",
+  "859aae3168bc1373": "Loading workstream…",
+  "fb976abe5b22bbe6": "Tasks",
+  "63793e941ce016f1": "Checks",
+  "134b0b0b4475cf60": "Notes & Decisions",
+  "9f5028cc4b8fa000": "Add task",
+  "151172a2a766c4b7": "Add check",
+  "85a819c776e89936": "Post note",
+  "81374f12dd250750": "No tasks yet. Add one above to start tracking work together.",
+  "16cf5fe7b00c7c88": "No checks yet. Add verification checks to track readiness.",
+  "2832cce5099a459d": "No notes or decisions yet. Post handoffs and decisions here.",
+  "f7068768fdf3e96b": "Linked threads",
+  "add90d534b880b55": "Link thread",
+  "29a9b00421b19f7f": "Select a thread to link",
+  "2052387490c9a1bc": "No unlinked threads available.",
+  "a4e4afa7b94cc90f": "No threads linked to this workstream yet.",
+  "8b2ab7b87c1fddb7": "Created workstream",
+  "efe7232cafdf2107": "e.g. Ship multiplayer sync",
+  "8678f1e924b1d73f": "What does done look like?",
+  "23143becbbe47d3b": "New workstream",
+  "f73fabad4805525d": "New workstream",
+  "e3847383b3837cc8": "Coordinate shared tasks, checks, notes, and threads across your organization.",
+  "3ac8ed47fe50bd34": "Title",
+  "6db6491ad27026c9": "Goal",
+  "8be13b1a9a730870": "Template",
+  "638db343bc894523": "Feature",
+  "0cc87f3ed26f7d41": "Migration",
+  "2a4e382c6db00ece": "Bug sweep",
+  "a6d5427c15b8a764": "Research",
+  "aeb3e97bdc42aa73": "Team",
+  "bbc34b80f416870e": "All org",
+  "baaf07d893736ec8": "Create",
+  "2984f2fc750478b4": "Workstreams",
+  "6642d3644478bc5b": "Create first workstream",
   "44d69927a8fbc618": "Transkriberingsspråk",
   "44d8a71d6a8af6ff": "versionskanal stabil latest nightly förhandsversion",
   "44de1e00d6788061": "Inga pull requests hittades i det här repot.",
@@ -7896,6 +8070,7 @@
     ["path"],
     " körs först i en ny terminal. Ta bort den för att använda Dockyard 7s."
   ],
+  "e3f7bfcf7bb96029": ["Run Dockyard 7's CLI as `d7` from any terminal in WSL (", ["distro"], ")."],
   "54621b78c1154894": [
     [
       "count",
@@ -14183,6 +14358,13 @@
     ["path"],
     ". Öppna en ny WSL-terminal för att använda den."
   ],
+  "03ead94d1796b072": [
+    "Installed in WSL (",
+    ["distro"],
+    ") at ",
+    ["path"],
+    ", which is not on your PATH yet. Add its folder to your PATH to run `d7`."
+  ],
   "9857884318f5d36c": ["Kör ", ["run"]],
   "985e9f1dac7c604e": "Sök projekt",
   "9864e63ca4ff358a": "Stäng inmatningsfältet",
@@ -17152,13 +17334,6 @@
         "v": "v"
       }
     }
-  ],
-  "b5de56eab5cea1d8": [
-    "Installerad i WSL (",
-    ["distro"],
-    ") i ",
-    ["path"],
-    ", som inte finns i din PATH än. Lägg till mappen i din PATH för att köra `t3`."
   ],
   "b5e89aa812a44aa8": "Om T3 Code inte öppnas igen efter omstarten öppnar du det igen.",
   "b5efb85b6c107222": "Avbryt nytt kortkommando",
@@ -21363,6 +21538,7 @@
   "e2c145d54ad3df58": "Ta bort agentmedförfattare vid merge",
   "e2c568e32501dd8e": "Sparad och körs",
   "e2cfbd9f44a66756": "Teams & members",
+  "cdaae603b43c07bf": "Open on web",
   "e2d0451ba6d5d4b9": ["Temats ”", ["name"], "” måste vara en literal CSS-färg."],
   "e2d530b6975f1016": "Stäng meddelandet om leverantörsuppdatering",
   "e2dd1df33d37f171": "Användningsgränsen för ChatGPT har nåtts",
@@ -23495,7 +23671,6 @@
   "fa4dbbe16a2692d1": "Förbered en uppladdning av bilaga",
   "fa500368c74b6c98": [["count"], " d sedan"],
   "fa5e7cd6b78fa81f": "Tilläggspaketet matchar inte det valda Open VSX-temat.",
-  "fa6555b0b7d0ae5c": ["Kör T3 Codes CLI som `t3` från valfri terminal i WSL (", ["distro"], ")."],
   "fa6f16ce77941aee": [
     "Tillgänglig. ",
     {
@@ -23716,6 +23891,7 @@
   "fcd997c4fbc229c5": "Uppdateringskommandot kopierades",
   "fcdec2506ba52c87": "Organisera",
   "fce3997c98da07ee": "Could not switch organization",
+  "86d84541daf746df": ["Switched to ", ["org"]],
   "fce3c612dd8fcf83": "Inga länkar",
   "fcec2af28d2309e2": [["count"], " körs"],
   "fcf990eb937638a9": "Initiera submoduler",

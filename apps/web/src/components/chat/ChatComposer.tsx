@@ -165,6 +165,11 @@ import {
 } from "./composerContextUndo";
 import { ComposerBanner } from "./ComposerBanner";
 import { ReadAloudBar } from "./ReadAloudBar";
+import { ThreadTypingIndicator } from "../cloud/multiplayer/ThreadMultiplayerBar";
+import {
+  clearComposerTyping,
+  reportComposerTyping,
+} from "../cloud/multiplayer/multiplayerLiveStore";
 import { composerMainSurfaceClassName } from "./ComposerSurface";
 import { CollapsedComposerPromptPreview } from "./CollapsedComposerPromptPreview";
 import { ComposerBannerStack, type ComposerBannerStackItem } from "./ComposerBannerStack";
@@ -2033,6 +2038,15 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     syncComposerDraftPersistedAttachments,
   ]);
 
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- clears live typing presence when leaving or switching threads
+  useEffect(() => {
+    const typingId = routeKind === "server" ? activeThreadId : null;
+    if (!typingId) return;
+    return () => {
+      clearComposerTyping(typingId);
+    };
+  }, [activeThreadId, routeKind]);
+
   const retainedContextPayloads = useRetainedContextPayloads(composerDraftTargetKey);
 
   const onPromptChange = (
@@ -2063,6 +2077,13 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       return;
     }
     onTypingGuardDraftChange();
+    if (textChanged && routeKind === "server" && activeThreadId !== null) {
+      if (nextPrompt.trim().length > 0) {
+        reportComposerTyping(activeThreadId);
+      } else {
+        clearComposerTyping(activeThreadId);
+      }
+    }
     if (textChanged) pendingPromptHistoryRef.current = null;
     promptRef.current = nextPrompt;
     setPrompt(nextPrompt);
@@ -4923,6 +4944,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         // Zero height, so the composer and its banners keep their place under the floating meter.
         <div className="relative">{dictationPill}</div>
       )}
+      <ThreadTypingIndicator threadId={routeKind === "server" ? activeThreadId : null} />
       <ComposerBanner.Dock>
         <ComposerBanner.Column>
           <ComposerBannerStack items={shelfItems} />

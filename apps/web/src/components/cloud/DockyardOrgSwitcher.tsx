@@ -26,6 +26,7 @@ import { usePrimaryEnvironment } from "~/state/environments";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { setLocalDockyardLinkState, useLocalDockyardLinkState } from "../settings/DockyardMachines";
 import {
+  clearDockyardContext,
   getDockyardContextError,
   getDockyardContextSnapshot,
   getDockyardTeamDetail,
@@ -746,11 +747,24 @@ function OrgTeamsAndMembersDialog({
 
 function DockyardOrgSwitcherConnected({ context }: { readonly context: DockyardContext }) {
   const gt = useGT();
+  const navigate = useNavigate();
+  const primary = usePrimaryEnvironment();
+  const primaryEnvironmentId = primary?.environmentId ?? null;
+  const linkState = useLocalDockyardLinkState(primaryEnvironmentId);
+  const linkCommand = useAtomCommand(dockyardLink, { reportFailure: false });
+  const isCloud = isDockyardCloud();
   const [teamDialogOpen, setTeamDialogOpen] = useState(false);
   const [syncingOrg, setSyncingOrg] = useState(false);
   const [switchingOrgId, setSwitchingOrgId] = useState<string | null>(null);
+  const [signingOut, setSigningOut] = useState(false);
 
   const forgeName = context.forge.displayName;
+  const webOrigin =
+    linkState?.origin && linkState.origin !== DEFAULT_DOCKYARD_ORIGIN
+      ? linkState.origin
+      : context.activeOrg.slug
+        ? `https://${context.activeOrg.slug}.d7.semistrict.com`
+        : DEFAULT_DOCKYARD_ORIGIN;
 
   const handleSwitchOrg = async (orgId: string) => {
     if (orgId === context.activeOrg.orgId || switchingOrgId !== null) return;
@@ -765,7 +779,50 @@ function DockyardOrgSwitcherConnected({ context }: { readonly context: DockyardC
       });
       return;
     }
-    await reloadDockyardWorkspace(result.data.redirectUrl);
+    if (result.data.redirectUrl) {
+      await reloadDockyardWorkspace(result.data.redirectUrl);
+      return;
+    }
+    await refreshDockyardContextNow();
+    setSwitchingOrgId(null);
+    toastManager.add({
+      type: "success",
+      title: gt`Switched to ${{ org: result.data.org.name }}`,
+    });
+  };
+
+  const handleOpenOnWeb = () => {
+    void ensureLocalApi()
+      .shell.openExternal(webOrigin)
+      .catch(() => {
+        toastManager.add({
+          type: "error",
+          title: gt`Could not open Dockyard 7`,
+        });
+      });
+  };
+
+  const handleSignOut = async () => {
+    if (isCloud) {
+      await logoutDockyardSession();
+      return;
+    }
+    if (signingOut || !primaryEnvironmentId) return;
+    setSigningOut(true);
+    const result = await linkCommand({
+      target: { environmentId: primaryEnvironmentId },
+      action: "signOut",
+    });
+    setSigningOut(false);
+    if (result._tag === "Failure") {
+      toastManager.add({
+        type: "error",
+        title: gt`Could not sign out`,
+      });
+      return;
+    }
+    setLocalDockyardLinkState(primaryEnvironmentId, result.value);
+    clearDockyardContext();
   };
 
   const handleSyncFromForge = async () => {
@@ -862,8 +919,20 @@ function DockyardOrgSwitcherConnected({ context }: { readonly context: DockyardC
                 <UsersIcon />
                 <T>Teams &amp; members</T>
               </MenuItem>
+              {!isCloud ? (
+                <>
+                  <MenuItem onClick={handleOpenOnWeb}>
+                    <ExternalLinkIcon />
+                    <T>Open on web</T>
+                  </MenuItem>
+                  <MenuItem onClick={() => void navigate({ to: "/settings/connections" })}>
+                    <SettingsIcon />
+                    <T>Connection settings</T>
+                  </MenuItem>
+                </>
+              ) : null}
               <MenuSeparator />
-              <MenuItem onClick={() => void logoutDockyardSession()}>
+              <MenuItem disabled={signingOut} onClick={() => void handleSignOut()}>
                 <LogOutIcon />
                 <T>Sign out</T>
               </MenuItem>

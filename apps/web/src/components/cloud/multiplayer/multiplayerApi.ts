@@ -1,0 +1,338 @@
+import { getMessages, msg } from "gt-react";
+import type { DockyardApiResult } from "~/lib/dockyardApi";
+
+export type WorkstreamStatus = "active" | "paused" | "completed" | "archived";
+export type WorkstreamTemplate = "feature" | "migration" | "bug_sweep" | "research" | "custom";
+export type WorkstreamItemKind = "task" | "check" | "note";
+export type WorkstreamTaskStatus = "todo" | "in_progress" | "review" | "done";
+export type WorkstreamCheckStatus = "pending" | "passing" | "failing";
+export type WorkstreamItemStatus = WorkstreamTaskStatus | WorkstreamCheckStatus | null;
+export type ThreadAccessMode = "private" | "org_view" | "org_collaborate";
+export type ThreadAccessRole = "owner" | "collaborate" | "view" | "none";
+
+export interface MultiplayerAuthor {
+  readonly userId: string;
+  readonly displayName: string;
+  readonly avatarUrl?: string | null | undefined;
+}
+
+export interface WorkstreamSummary {
+  readonly id: string;
+  readonly orgId?: string;
+  readonly title: string;
+  readonly goal: string;
+  readonly status: WorkstreamStatus;
+  readonly template?: WorkstreamTemplate;
+  readonly teamId: string | null;
+  readonly teamSlug: string | null;
+  readonly taskCount?: number;
+  readonly doneTaskCount?: number;
+  readonly checkCount?: number;
+  readonly passingCheckCount?: number;
+  readonly failingCheckCount?: number;
+  readonly noteCount?: number;
+  readonly threadCount?: number;
+  readonly createdAt?: string;
+  readonly updatedAt?: string;
+  readonly createdBy?: MultiplayerAuthor | null;
+}
+
+export interface WorkstreamItemRecord {
+  readonly id: string;
+  readonly workstreamId?: string;
+  readonly kind: WorkstreamItemKind;
+  readonly title: string;
+  readonly body: string;
+  readonly status: WorkstreamItemStatus;
+  readonly author: MultiplayerAuthor;
+  readonly createdAt?: string;
+  readonly updatedAt?: string;
+}
+
+export interface WorkstreamLinkedThread {
+  readonly threadId: string;
+  readonly environmentId: string | null;
+  readonly title: string | null;
+  readonly branch: string | null;
+  readonly linkedAt?: string;
+  readonly linkedBy?: MultiplayerAuthor | null;
+}
+
+export interface WorkstreamDetail {
+  readonly workstream: WorkstreamSummary;
+  readonly items: ReadonlyArray<WorkstreamItemRecord>;
+  readonly threads: ReadonlyArray<WorkstreamLinkedThread>;
+}
+
+export interface OrgPresencePeer {
+  readonly userId: string;
+  readonly displayName: string;
+  readonly avatarUrl: string | null;
+  readonly workstreamId: string | null;
+  readonly environmentId: string | null;
+  readonly threadId: string | null;
+  readonly typingThreadId: string | null;
+  readonly updatedAt: number | string;
+}
+
+export interface ThreadAccessSummary {
+  readonly threadId: string;
+  readonly environmentId: string | null;
+  readonly ownerUserId: string;
+  readonly ownerDisplayName: string;
+  readonly accessMode: ThreadAccessMode;
+  readonly collaboratorUserIds: ReadonlyArray<string>;
+  readonly collaboratorTeamIds: ReadonlyArray<string>;
+  readonly myRole: ThreadAccessRole;
+}
+
+export type MultiplayerLiveClientMessage =
+  | {
+      readonly type: "presence";
+      readonly workstreamId: string | null;
+      readonly environmentId: string | null;
+      readonly threadId: string | null;
+      readonly typingThreadId: string | null;
+    }
+  | { readonly type: "ping" };
+
+export type MultiplayerLiveServerEvent =
+  | {
+      readonly type: "snapshot";
+      readonly workstreams: ReadonlyArray<WorkstreamSummary>;
+      readonly peers: ReadonlyArray<OrgPresencePeer>;
+      readonly threadAccess: ReadonlyArray<ThreadAccessSummary>;
+    }
+  | {
+      readonly type: "peers";
+      readonly peers: ReadonlyArray<OrgPresencePeer>;
+    }
+  | {
+      readonly type: "workstream.upserted";
+      readonly workstream: WorkstreamSummary;
+    }
+  | {
+      readonly type: "workstream.deleted";
+      readonly workstreamId: string;
+    }
+  | {
+      readonly type: "workstream.item.upserted";
+      readonly workstreamId: string;
+      readonly item: WorkstreamItemRecord;
+      readonly workstream: WorkstreamSummary;
+    }
+  | {
+      readonly type: "workstream.item.deleted";
+      readonly workstreamId: string;
+      readonly itemId: string;
+      readonly workstream: WorkstreamSummary;
+    }
+  | {
+      readonly type: "workstream.threads.updated";
+      readonly workstreamId: string;
+      readonly threads: ReadonlyArray<WorkstreamLinkedThread>;
+      readonly workstream: WorkstreamSummary;
+    }
+  | {
+      readonly type: "threadAccess.updated";
+      readonly access: ThreadAccessSummary;
+    }
+  | {
+      readonly type: "pong";
+      readonly ts: number;
+    };
+
+async function fetchMultiplayerJson<T>(
+  input: string,
+  init?: RequestInit,
+): Promise<DockyardApiResult<T>> {
+  try {
+    const headers = new Headers(init?.headers);
+    if (init?.body && !headers.has("Content-Type")) {
+      headers.set("Content-Type", "application/json");
+    }
+    const res = await fetch(input, {
+      credentials: "same-origin",
+      ...init,
+      headers,
+    });
+    const contentType = res.headers.get("content-type") ?? "";
+    if (!contentType.includes("application/json")) {
+      return { ok: false, error: `HTTP ${res.status}`, status: res.status };
+    }
+    const body = (await res.json()) as T & { error?: string };
+    if (!res.ok) {
+      return { ok: false, error: body.error ?? `HTTP ${res.status}`, status: res.status };
+    }
+    return { ok: true, data: body };
+  } catch (err) {
+    return {
+      ok: false,
+      error:
+        err instanceof Error ? err.message : (await getMessages())(msg("Network request failed")),
+    };
+  }
+}
+
+export function listWorkstreams(options?: {
+  readonly teamSlug?: string | null | undefined;
+}): Promise<DockyardApiResult<{ readonly workstreams: ReadonlyArray<WorkstreamSummary> }>> {
+  const query = options?.teamSlug ? `?teamSlug=${encodeURIComponent(options.teamSlug)}` : "";
+  return fetchMultiplayerJson(`/api/dockyard/workstreams${query}`);
+}
+
+export function createWorkstream(input: {
+  readonly title: string;
+  readonly goal?: string | undefined;
+  readonly template?: WorkstreamTemplate | undefined;
+  readonly teamId?: string | null | undefined;
+  readonly teamSlug?: string | null | undefined;
+}): Promise<DockyardApiResult<{ readonly workstream: WorkstreamSummary }>> {
+  return fetchMultiplayerJson("/api/dockyard/workstreams", {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+}
+
+export function getWorkstreamDetail(
+  workstreamId: string,
+): Promise<DockyardApiResult<WorkstreamDetail>> {
+  return fetchMultiplayerJson(`/api/dockyard/workstreams/${encodeURIComponent(workstreamId)}`);
+}
+
+export function updateWorkstream(
+  workstreamId: string,
+  input: {
+    readonly title?: string | undefined;
+    readonly goal?: string | undefined;
+    readonly status?: WorkstreamStatus | undefined;
+    readonly teamId?: string | null | undefined;
+    readonly teamSlug?: string | null | undefined;
+  },
+): Promise<DockyardApiResult<{ readonly workstream: WorkstreamSummary }>> {
+  return fetchMultiplayerJson(`/api/dockyard/workstreams/${encodeURIComponent(workstreamId)}`, {
+    method: "PATCH",
+    body: JSON.stringify(input),
+  });
+}
+
+export function deleteWorkstream(
+  workstreamId: string,
+): Promise<DockyardApiResult<{ readonly ok: true }>> {
+  return fetchMultiplayerJson(`/api/dockyard/workstreams/${encodeURIComponent(workstreamId)}`, {
+    method: "DELETE",
+  });
+}
+
+export function createWorkstreamItem(
+  workstreamId: string,
+  input: {
+    readonly kind: WorkstreamItemKind;
+    readonly title: string;
+    readonly body?: string | undefined;
+    readonly status?: WorkstreamItemStatus | undefined;
+  },
+): Promise<
+  DockyardApiResult<{ readonly item: WorkstreamItemRecord; readonly workstream: WorkstreamSummary }>
+> {
+  return fetchMultiplayerJson(
+    `/api/dockyard/workstreams/${encodeURIComponent(workstreamId)}/items`,
+    {
+      method: "POST",
+      body: JSON.stringify(input),
+    },
+  );
+}
+
+export function updateWorkstreamItem(
+  workstreamId: string,
+  itemId: string,
+  input: {
+    readonly title?: string | undefined;
+    readonly body?: string | undefined;
+    readonly status?: WorkstreamItemStatus | undefined;
+  },
+): Promise<
+  DockyardApiResult<{ readonly item: WorkstreamItemRecord; readonly workstream: WorkstreamSummary }>
+> {
+  return fetchMultiplayerJson(
+    `/api/dockyard/workstreams/${encodeURIComponent(workstreamId)}/items/${encodeURIComponent(itemId)}`,
+    {
+      method: "PATCH",
+      body: JSON.stringify(input),
+    },
+  );
+}
+
+export function deleteWorkstreamItem(
+  workstreamId: string,
+  itemId: string,
+): Promise<DockyardApiResult<{ readonly ok: true; readonly workstream: WorkstreamSummary }>> {
+  return fetchMultiplayerJson(
+    `/api/dockyard/workstreams/${encodeURIComponent(workstreamId)}/items/${encodeURIComponent(itemId)}`,
+    {
+      method: "DELETE",
+    },
+  );
+}
+
+export function linkWorkstreamThread(
+  workstreamId: string,
+  input: {
+    readonly threadId: string;
+    readonly environmentId?: string | null | undefined;
+    readonly title?: string | null | undefined;
+    readonly branch?: string | null | undefined;
+  },
+): Promise<
+  DockyardApiResult<{
+    readonly threads: ReadonlyArray<WorkstreamLinkedThread>;
+    readonly workstream: WorkstreamSummary;
+  }>
+> {
+  return fetchMultiplayerJson(
+    `/api/dockyard/workstreams/${encodeURIComponent(workstreamId)}/threads`,
+    {
+      method: "POST",
+      body: JSON.stringify(input),
+    },
+  );
+}
+
+export function unlinkWorkstreamThread(
+  workstreamId: string,
+  threadId: string,
+): Promise<
+  DockyardApiResult<{
+    readonly threads: ReadonlyArray<WorkstreamLinkedThread>;
+    readonly workstream: WorkstreamSummary;
+  }>
+> {
+  return fetchMultiplayerJson(
+    `/api/dockyard/workstreams/${encodeURIComponent(workstreamId)}/threads/${encodeURIComponent(threadId)}`,
+    {
+      method: "DELETE",
+    },
+  );
+}
+
+export function getThreadAccess(
+  threadId: string,
+): Promise<DockyardApiResult<{ readonly access: ThreadAccessSummary }>> {
+  return fetchMultiplayerJson(`/api/dockyard/threads/${encodeURIComponent(threadId)}/access`);
+}
+
+export function updateThreadAccess(
+  threadId: string,
+  input: {
+    readonly accessMode?: ThreadAccessMode | undefined;
+    readonly environmentId?: string | null | undefined;
+    readonly collaboratorUserIds?: ReadonlyArray<string> | undefined;
+    readonly collaboratorTeamIds?: ReadonlyArray<string> | undefined;
+  },
+): Promise<DockyardApiResult<{ readonly access: ThreadAccessSummary }>> {
+  return fetchMultiplayerJson(`/api/dockyard/threads/${encodeURIComponent(threadId)}/access`, {
+    method: "PUT",
+    body: JSON.stringify(input),
+  });
+}
