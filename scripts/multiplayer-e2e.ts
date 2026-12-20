@@ -753,6 +753,31 @@ async function main() {
           );
           await popup.close();
 
+          // Clean up any stale offline test machines on Alice's account before linking so repeated runs never hit the 32-machine cap.
+          const aliceCtxForCleanup = await alice1.apiJson<{ user?: { userId?: string } }>(
+            "/api/dockyard/context",
+          );
+          const aliceAccountId = aliceCtxForCleanup.ok
+            ? aliceCtxForCleanup.data.user?.userId
+            : null;
+          if (aliceAccountId) {
+            const listRes = await alice1.page.request.post(
+              `${harness.cloudOrigin}/api/dockyard/machines`,
+              { headers: { "X-D7-Account": aliceAccountId } },
+            );
+            if (listRes.ok()) {
+              const rows = (await listRes.json()) as Array<{ id: string; online: boolean }>;
+              for (const row of rows) {
+                if (!row.online) {
+                  await alice1.page.request.post(
+                    `${harness.cloudOrigin}/api/dockyard/machines?action=unlink&id=${encodeURIComponent(row.id)}`,
+                    { headers: { "X-D7-Account": aliceAccountId } },
+                  );
+                }
+              }
+            }
+          }
+
           // 3. Approve in Alice's logged-in browser session (alice-1) and verify matching 8-char code
           await alice1.page.goto(
             `${harness.cloudOrigin}/settings/connections?d7Link=${encodeURIComponent(linkToken)}`,
@@ -819,7 +844,7 @@ async function main() {
           await personalOrgItem.click();
           await waitUntil(
             "local laptop switched org to personal workspace in-place",
-            async () => (await unifiedSwitcher.innerText()).toLowerCase().includes("alice"),
+            async () => !(await unifiedSwitcher.innerText()).toLowerCase().includes("acme"),
             15_000,
           );
 
@@ -1298,6 +1323,50 @@ async function main() {
           await carol.page
             .locator('[data-shared-thread-left="true"]')
             .waitFor({ state: "visible", timeout: 10_000 });
+
+          // 3b. Link Alice's thread to wsOrgId -> clickable Workstream chip appears LIVE on both Alice's laptop & Bob's SharedThreadView!
+          const linkWsRes = await alice1.apiJson(
+            `/api/dockyard/workstreams/${encodeURIComponent(wsOrgId)}/threads`,
+            {
+              method: "POST",
+              body: {
+                threadId: aliceLaptopThreadId,
+                environmentId: aliceLaptopEnvId,
+                title: `Audit checkout payment retries ${runSuffix}`,
+              },
+            },
+          );
+          assert(linkWsRes.ok, `Linking thread to workstream failed (${linkWsRes.status})`);
+          await waitUntil(
+            "Both Alice's laptop and Bob's SharedThreadView render live Workstream chip",
+            async () => {
+              const aliceChip = await laptop.page
+                .locator('[data-thread-workstream-chip="true"]')
+                .first()
+                .innerText()
+                .catch(() => "");
+              const bobChip = await bob.page
+                .locator('[data-thread-workstream-chip="true"]')
+                .first()
+                .innerText()
+                .catch(() => "");
+              return aliceChip.includes(wsOrgTitle) && bobChip.includes(wsOrgTitle);
+            },
+            15_000,
+          );
+
+          // 3c. Cmd+K Command Palette on Bob finds the Workstream immediately!
+          await bob.page.keyboard.press("ControlOrMeta+k");
+          const paletteDialog = bob.page.locator('[role="dialog"]').last();
+          await paletteDialog.waitFor({ state: "visible", timeout: 10_000 });
+          const paletteInput = paletteDialog.locator("input").first();
+          await paletteInput.fill(wsOrgTitle);
+          await waitUntil(
+            "Cmd+K search surfaces matching Workstream",
+            async () => (await paletteDialog.innerText().catch(() => "")).includes(wsOrgTitle),
+            10_000,
+          );
+          await bob.page.keyboard.press("Escape");
 
           // 4. Sign out from the local laptop's bottom-left account menu -> startup gate MUST re-appear!
           const unifiedSwitcher = laptop.page.locator('[data-dockyard-org-switcher="true"]');

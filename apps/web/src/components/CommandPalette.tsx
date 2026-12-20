@@ -684,8 +684,6 @@ function OpenCommandPaletteDialog(props: {
   );
   const [isPickingProjectFolder, setIsPickingProjectFolder] = useState(false);
   const [isAddingProject, setIsAddingProject] = useState(false);
-  // State lags a render behind, so repeated Enter or clicks could start a second add.
-  const addingProjectRef = useRef(false);
   const [addProjectCloneFlow, setAddProjectCloneFlow] = useState<AddProjectCloneFlow | null>(null);
   const [newProjectFlow, setNewProjectFlow] = useState<{
     readonly environmentId: EnvironmentId;
@@ -2424,7 +2422,6 @@ function OpenCommandPaletteDialog(props: {
     input: AddProjectInput,
     closeProjectView = captureProjectViewClose(),
   ) => {
-    if (addingProjectRef.current) return;
     // The trimmed path would name the folder's sibling and open or create the wrong project.
     if (
       input.pathSource === "picked" &&
@@ -2457,7 +2454,6 @@ function OpenCommandPaletteDialog(props: {
     pendingAddProjects.current.set(key, submission);
     addProjectSubmission.current = submission;
     const isLatest = () => addProjectSubmission.current === submission;
-    addingProjectRef.current = true;
     setIsAddingProject(true);
     try {
       await addProjectForEnvironment(
@@ -2470,11 +2466,10 @@ function OpenCommandPaletteDialog(props: {
         },
       );
     } finally {
-      addingProjectRef.current = false;
-      setIsAddingProject(false);
       if (pendingAddProjects.current.get(key) === submission) {
         pendingAddProjects.current.delete(key);
       }
+      setIsAddingProject(pendingAddProjects.current.size > 0);
       if (isLatest()) addProjectSubmission.current = null;
     }
   };
@@ -3396,7 +3391,6 @@ function OpenCommandPaletteDialog(props: {
 
     const shouldSubmitBrowsePath =
       canSubmitBrowsePath &&
-      !isAddingProject &&
       pendingBrowseItemValue === null &&
       event.key === "Enter" &&
       (!hasHighlightedBrowseItem || isPrimaryModifierPressed(event));
