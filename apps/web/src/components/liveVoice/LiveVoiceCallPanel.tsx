@@ -7,7 +7,11 @@ import {
   MicIcon,
   MicOffIcon,
   Minimize2Icon,
+  MonitorOffIcon,
+  MonitorUpIcon,
   SquareIcon,
+  VideoIcon,
+  VideoOffIcon,
   Volume2Icon,
   VolumeXIcon,
   WrenchIcon,
@@ -50,6 +54,8 @@ export function LiveVoiceCallPanel({
   const model = useLiveVoiceStore((state) => state.model);
   const muted = useLiveVoiceStore((state) => state.muted);
   const speakerMuted = useLiveVoiceStore((state) => state.speakerMuted);
+  const videoMode = useLiveVoiceStore((state) => state.videoMode);
+  const supportsVideo = useLiveVoiceStore((state) => state.supportsVideo);
   const panelMode = useLiveVoiceStore((state) => state.panelMode);
   const mood = useLiveVoiceStore((state) => state.mood);
   const activeDance = useLiveVoiceStore((state) => state.activeDance);
@@ -66,6 +72,19 @@ export function LiveVoiceCallPanel({
   const [draft, setDraft] = useState("");
   const [now, setNow] = useState(() => Date.now());
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const videoPreviewRef = useRef<HTMLVideoElement | null>(null);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- binds the live WebRTC outbound camera or screen MediaStream to the preview video element
+  useEffect(() => {
+    const videoEl = videoPreviewRef.current;
+    if (!videoEl || videoMode === "off") return;
+    return liveVoiceController.subscribeVideoStream((stream) => {
+      videoEl.srcObject = stream;
+      if (stream) {
+        void videoEl.play().catch(() => undefined);
+      }
+    });
+  }, [videoMode]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to a 1-second timer to advance the visible call duration clock while the panel is open
   useEffect(() => {
@@ -214,6 +233,36 @@ export function LiveVoiceCallPanel({
                           ? gt`Thinking…`
                           : gt`Listening…`)}
           </div>
+        </div>
+      ) : null}
+
+      {videoMode !== "off" ? (
+        <div className="relative flex items-center gap-2.5 border-b border-border/60 bg-muted/25 px-3 py-2">
+          <video
+            ref={videoPreviewRef}
+            autoPlay
+            muted
+            playsInline
+            className="h-14 w-24 shrink-0 rounded-md border border-border/70 bg-black object-cover"
+          />
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center gap-1.5 text-xs font-medium text-foreground">
+              <span className="size-1.5 shrink-0 rounded-full bg-success" />
+              <span>{videoMode === "screen" ? gt`Sharing screen` : gt`Live camera`}</span>
+            </div>
+            <p className="text-2xs text-muted-foreground">
+              <T>Orb can see this live while you talk.</T>
+            </p>
+          </div>
+          <Button
+            type="button"
+            size="xs"
+            variant="ghost"
+            aria-label={gt`Stop video`}
+            onClick={() => void liveVoiceController.setVideoMode("off")}
+          >
+            <XIcon className="size-3.5" />
+          </Button>
         </div>
       ) : null}
 
@@ -377,6 +426,42 @@ export function LiveVoiceCallPanel({
               <Volume2Icon className="size-3.5" />
             )}
           </Button>
+          {supportsVideo && phase === "active" ? (
+            <>
+              <Button
+                type="button"
+                size="icon-sm"
+                variant={videoMode === "screen" ? "secondary" : "ghost"}
+                aria-label={
+                  videoMode === "screen" ? gt`Stop sharing screen` : gt`Share screen with Orb`
+                }
+                aria-pressed={videoMode === "screen"}
+                onClick={() => void liveVoiceController.toggleScreenShare()}
+              >
+                {videoMode === "screen" ? (
+                  <MonitorOffIcon className="size-3.5 text-success" />
+                ) : (
+                  <MonitorUpIcon className="size-3.5" />
+                )}
+              </Button>
+              <Button
+                type="button"
+                size="icon-sm"
+                variant={videoMode === "camera" ? "secondary" : "ghost"}
+                aria-label={
+                  videoMode === "camera" ? gt`Turn off camera` : gt`Share camera with Orb`
+                }
+                aria-pressed={videoMode === "camera"}
+                onClick={() => void liveVoiceController.toggleCamera()}
+              >
+                {videoMode === "camera" ? (
+                  <VideoOffIcon className="size-3.5 text-success" />
+                ) : (
+                  <VideoIcon className="size-3.5" />
+                )}
+              </Button>
+            </>
+          ) : null}
         </div>
 
         <Button

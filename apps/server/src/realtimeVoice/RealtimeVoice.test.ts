@@ -10,6 +10,7 @@ import {
   EnvironmentAuthenticatedAuth,
   EnvironmentAuthenticatedPrincipal,
   EnvironmentRealtimeVoiceHttpApi,
+  RealtimeVoiceModelSetting,
   type AuthEnvironmentScope,
 } from "@t3tools/contracts";
 import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
@@ -44,6 +45,7 @@ import {
 import { realtimeVoiceHttpApiLayer } from "./http.ts";
 
 const decodeSessionId = Schema.decodeUnknownSync(AuthSessionId);
+const decodeRealtimeVoiceModelSetting = Schema.decodeEffect(RealtimeVoiceModelSetting);
 
 const principal = (...scopes: AuthEnvironmentScope[]) =>
   Layer.succeed(EnvironmentAuthenticatedAuth, (effect) =>
@@ -91,31 +93,56 @@ const emptyConversationStoreLayer = Layer.succeed(
   },
 );
 
-effectIt.effect("brokers WebRTC SDP offer to OpenAI Realtime calls endpoint", () =>
+effectIt.effect("brokers WebRTC SDP offer to OpenAI GPT-Live sessions endpoint", () =>
   Effect.gen(function* () {
     let seenAuth = "";
     let seenUrl = "";
-    let seenSdpField: unknown = null;
-    let seenSessionField: unknown = null;
+    let seenBodyText = "";
     const fakeHttp = Layer.succeed(
       HttpClient.HttpClient,
       HttpClient.make((request) =>
         Effect.sync(() => {
           seenUrl = request.url;
           seenAuth = request.headers.authorization ?? "";
-          if (request.body._tag === "FormData") {
-            seenSdpField = request.body.formData.get("sdp");
-            seenSessionField = request.body.formData.get("session");
+          if (request.body._tag === "Uint8Array") {
+            seenBodyText = new TextDecoder().decode(request.body.body);
           }
           return HttpClientResponse.fromWeb(
             request,
-            new Response("v=0\r\na=answer-sdp\r\n", {
-              status: 201,
-              headers: { "content-type": "application/sdp" },
-            }),
+            new Response(
+              JSON.stringify({
+                session: { id: "live_test_123" },
+                transport: { type: "webrtc", sdp: "v=0\r\na=answer-sdp\r\n" },
+              }),
+              {
+                status: 201,
+                headers: { "content-type": "application/json" },
+              },
+            ),
           );
         }),
       ),
+    );
+    const seededConversationStoreLayer = Layer.succeed(
+      RealtimeVoiceConversationStore.RealtimeVoiceConversationStore,
+      {
+        getSnapshot: () =>
+          Effect.succeed({
+            summary: "",
+            compactedUpToSeq: 0,
+            compactedAt: null,
+            totalMessages: 3,
+            messages: [
+              { seq: 1, id: "u1", role: "user", text: "Hey Orb", createdAt: 1 },
+              { seq: 2, id: "a1", role: "assistant", text: "Hey! Ready to help.", createdAt: 2 },
+              { seq: 3, id: "u2", role: "user", text: "Trailing unanswered turn", createdAt: 3 },
+            ],
+          }),
+        append: () => Effect.void,
+        buildPromptMemory: () => Effect.succeed(""),
+        search: () => Effect.succeed([]),
+        compactIfNeeded: () => Effect.succeed(false),
+      },
     );
     const service = yield* RealtimeVoiceService.RealtimeVoiceService.pipe(
       Effect.provide(
@@ -123,7 +150,7 @@ effectIt.effect("brokers WebRTC SDP offer to OpenAI Realtime calls endpoint", ()
           Layer.provide(
             speechLayer(fakeHttp, { cloudSpeechCredentials: { openai: "sk-test-realtime" } }),
           ),
-          Layer.provide(emptyConversationStoreLayer),
+          Layer.provide(seededConversationStoreLayer),
         ),
       ),
     );
@@ -131,33 +158,60 @@ effectIt.effect("brokers WebRTC SDP offer to OpenAI Realtime calls endpoint", ()
     const result = yield* service.createSession({
       provider: "openai",
       sdp: "v=0\r\na=offer-sdp\r\n",
-      model: "gpt-realtime",
+      model: "gpt-live-1.2",
       voice: "marin",
       speechRate: 1.3,
+      speechEagerness: "high",
       uiContext: "Route: /",
     });
-    expect(seenUrl).toBe("https://api.openai.com/v1/realtime/calls");
+    expect(seenUrl).toBe("https://api.openai.com/v1/live/sessions");
     expect(seenAuth).toBe("Bearer sk-test-realtime");
-    expect(typeof seenSdpField).toBe("string");
-    expect(String(seenSdpField).endsWith("\r\n")).toBe(true);
-    expect(typeof seenSessionField).toBe("string");
-    const parsedSession = JSON.parse(String(seenSessionField)) as {
-      truncation?: { type?: string; retention_ratio?: number };
-      audio?: { output?: { voice?: string; speed?: number } };
-      tools?: Array<{ name: string }>;
+    const parsedBody = JSON.parse(seenBodyText) as {
+      transport?: { type?: string; sdp?: string };
+      session?: {
+        model?: string;
+        speech_eagerness?: string;
+        instructions?: string;
+        audio?: { output?: { voice?: string } };
+        input?: Array<{ role?: string; content?: Array<{ text?: string }> }>;
+        delegation?: {
+          type?: string;
+          acknowledgement_delay_ms?: number;
+          responses?: {
+            model?: string;
+            parallel_tool_calls?: boolean;
+            tools?: Array<{ type?: string; name?: string }>;
+          };
+        };
+      };
     };
-    expect(parsedSession.truncation).toEqual({ type: "retention_ratio", retention_ratio: 0.8 });
-    expect(parsedSession.audio?.output?.voice).toBe("marin");
-    expect(parsedSession.audio?.output?.speed).toBe(1.3);
-    expect(parsedSession.tools?.some((tool) => tool.name === "set_speaking_speed")).toBe(true);
-    expect(parsedSession.tools?.some((tool) => tool.name === "set_voice")).toBe(true);
-    expect(parsedSession.tools?.some((tool) => tool.name === "search_orb_history")).toBe(true);
+    expect(parsedBody.transport?.type).toBe("webrtc");
+    expect(parsedBody.transport?.sdp?.endsWith("\r\n")).toBe(true);
+    expect(parsedBody.session?.model).toBe("gpt-live-1.2");
+    expect(parsedBody.session?.speech_eagerness).toBe("high");
+    expect(parsedBody.session?.audio?.output?.voice).toBe("marin");
+    expect(parsedBody.session?.instructions).toContain("Full-duplex live vision");
+    expect(parsedBody.session?.input).toHaveLength(2);
+    expect(parsedBody.session?.input?.[0]?.role).toBe("user");
+    expect(parsedBody.session?.input?.[1]?.role).toBe("assistant");
+    expect(parsedBody.session?.delegation?.type).toBe("responses");
+    expect(parsedBody.session?.delegation?.acknowledgement_delay_ms).toBe(400);
+    expect(parsedBody.session?.delegation?.responses?.parallel_tool_calls).toBe(true);
+    const tools = parsedBody.session?.delegation?.responses?.tools ?? [];
+    expect(tools.some((tool) => tool.type === "web_search")).toBe(true);
+    expect(tools.some((tool) => tool.name === "set_speaking_speed")).toBe(true);
+    expect(tools.some((tool) => tool.name === "set_voice")).toBe(true);
+    expect(tools.some((tool) => tool.name === "search_orb_history")).toBe(true);
     expect(result.transport).toBe("webrtc");
     if (result.transport === "webrtc") {
+      expect(result.sessionId).toBe("live_test_123");
       expect(result.answerSdp).toContain("a=answer-sdp");
-      expect(result.model).toBe("gpt-realtime");
+      expect(result.model).toBe("gpt-live-1.2");
       expect(result.voice).toBe("marin");
     }
+
+    expect(yield* decodeRealtimeVoiceModelSetting("gpt-realtime")).toBe("gpt-live-1.2");
+    expect(yield* decodeRealtimeVoiceModelSetting("gpt-realtime-2.1")).toBe("gpt-live-1.2");
   }),
 );
 
@@ -347,7 +401,7 @@ effectIt.live("enforces per-tool auth scopes on HTTP tool execution", () =>
               transport: "webrtc" as const,
               provider: "openai" as const,
               answerSdp: "v=0",
-              model: "gpt-realtime" as const,
+              model: "gpt-live-1.2" as const,
               voice: "marin" as const,
             }),
         }),

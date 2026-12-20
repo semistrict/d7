@@ -1,12 +1,15 @@
 import {
   clampRealtimeVoiceSpeechRate,
   CloudSpeechApiKey,
+  DEFAULT_REALTIME_VOICE_SPEECH_EAGERNESS,
   isRealtimeVoiceError,
   isSecretReference,
   normalizeRealtimeVoiceModel,
   normalizeRealtimeVoiceName,
   RealtimeVoiceError,
+  realtimeVoiceModelSupportsVideo,
   realtimeVoiceProviderForModel,
+  type RealtimeVoiceConversationMessage,
   type RealtimeVoiceKeys,
   type RealtimeVoiceProvider,
   type RealtimeVoiceSessionRequest,
@@ -29,20 +32,59 @@ import * as CloudSpeech from "../speech/CloudSpeech.ts";
 import * as RealtimeVoiceConversationStore from "./RealtimeVoiceConversationStore.ts";
 import {
   buildGeminiLiveSetupPayload,
-  buildRealtimeVoiceInstructions,
+  buildOpenAiLiveBackendInstructions,
+  buildOpenAiLiveFrontendInstructions,
   realtimeVoiceToolsForMode,
 } from "./RealtimeVoiceToolDefinitions.ts";
 
-const OPENAI_REALTIME_CALLS_URL = "https://api.openai.com/v1/realtime/calls";
+const OPENAI_LIVE_SESSIONS_URL = "https://api.openai.com/v1/live/sessions";
+const OPENAI_LIVE_DELEGATION_MODEL = "gpt-5.4-mini";
 const GOOGLE_AUTH_TOKENS_URL = "https://generativelanguage.googleapis.com/v1beta/auth_tokens";
 const GOOGLE_LIVE_CONSTRAINED_WS_BASE =
   "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContentConstrained";
 
 const isApiKey = Schema.is(CloudSpeechApiKey);
 const encodeUnknownJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
+const OpenAiLiveSessionResponse = Schema.Struct({
+  session: Schema.Struct({
+    id: Schema.String,
+  }),
+  transport: Schema.Struct({
+    type: Schema.Literal("webrtc"),
+    sdp: Schema.String,
+  }),
+});
 const GoogleAuthTokenResponse = Schema.Struct({
   name: Schema.String,
 });
+
+function buildOpenAiLiveInitialItems(
+  messages: ReadonlyArray<RealtimeVoiceConversationMessage>,
+): Array<Record<string, unknown>> {
+  const recentTurns = messages
+    .filter(
+      (msg) => (msg.role === "user" || msg.role === "assistant") && msg.text.trim().length > 0,
+    )
+    .slice(-16);
+  // Never seed an unanswered trailing user turn as startup history.
+  while (recentTurns.length > 0 && recentTurns[recentTurns.length - 1]?.role === "user") {
+    recentTurns.pop();
+  }
+  return recentTurns.map((msg) =>
+    msg.role === "user"
+      ? {
+          type: "message",
+          role: "user",
+          content: [{ type: "input_text", text: msg.text.trim().slice(0, 800) }],
+        }
+      : {
+          type: "message",
+          role: "assistant",
+          status: "completed",
+          content: [{ type: "output_text", text: msg.text.trim().slice(0, 800) }],
+        },
+  );
+}
 
 export class RealtimeVoiceService extends Context.Service<
   RealtimeVoiceService,
@@ -139,54 +181,77 @@ const make = Effect.gen(function* () {
     );
 
     const speechRate = clampRealtimeVoiceSpeechRate(input.speechRate);
+    const speechEagerness = input.speechEagerness ?? DEFAULT_REALTIME_VOICE_SPEECH_EAGERNESS;
     const miniOrbEnabled = input.miniOrbEnabled !== false;
+    const supportsVideo = realtimeVoiceModelSupportsVideo(model);
     const sessionTools = realtimeVoiceToolsForMode(miniOrbEnabled);
-    const memoryContext = yield* conversationStore.buildPromptMemory();
+    const [memoryContext, conversationSnapshot] = yield* Effect.all([
+      conversationStore.buildPromptMemory(),
+      conversationStore.getSnapshot().pipe(
+        Effect.orElseSucceed(() => ({
+          summary: "",
+          compactedUpToSeq: 0,
+          compactedAt: null,
+          totalMessages: 0,
+          messages: [],
+        })),
+      ),
+    ]);
     yield* Effect.forkDetach(conversationStore.compactIfNeeded(false).pipe(Effect.ignore));
-    const sessionConfig = {
-      type: "realtime",
-      model,
-      output_modalities: ["audio"],
-      instructions: buildRealtimeVoiceInstructions(input.uiContext, speechRate, memoryContext, {
-        miniOrbEnabled,
-      }),
-      truncation: {
-        type: "retention_ratio",
-        retention_ratio: 0.8,
-      },
-      audio: {
-        input: {
-          noise_reduction: {
-            type: "near_field",
-          },
-          transcription: {
-            model: "gpt-4o-mini-transcribe",
-          },
-          turn_detection: {
-            type: "server_vad",
-            threshold: 0.68,
-            prefix_padding_ms: 300,
-            silence_duration_ms: 600,
-            create_response: true,
-            interrupt_response: true,
+
+    const initialHistoryItems = buildOpenAiLiveInitialItems(conversationSnapshot.messages);
+    const frontendInstructions = buildOpenAiLiveFrontendInstructions({
+      ...(input.uiContext ? { uiContext: input.uiContext } : {}),
+      speechRate,
+      ...(memoryContext ? { memoryContext } : {}),
+      miniOrbEnabled,
+      supportsVideo,
+    });
+    const backendInstructions = buildOpenAiLiveBackendInstructions({
+      ...(input.uiContext ? { uiContext: input.uiContext } : {}),
+      ...(memoryContext ? { memoryContext } : {}),
+      miniOrbEnabled,
+    });
+
+    const createPayload = {
+      session: {
+        model,
+        instructions: frontendInstructions,
+        speech_eagerness: speechEagerness,
+        audio: {
+          output: {
+            voice,
           },
         },
-        output: {
-          voice,
-          speed: speechRate,
+        ...(initialHistoryItems.length > 0 ? { input: initialHistoryItems } : {}),
+        delegation: {
+          type: "responses",
+          acknowledgement_delay_ms: 400,
+          responses: {
+            model: OPENAI_LIVE_DELEGATION_MODEL,
+            instructions: backendInstructions,
+            max_output_tokens: 2048,
+            reasoning: {
+              effort: miniOrbEnabled ? "low" : "medium",
+            },
+            text: {
+              verbosity: "low",
+            },
+            tools: [{ type: "web_search" }, ...sessionTools],
+            tool_choice: "auto",
+            parallel_tool_calls: true,
+          },
         },
       },
-      tools: sessionTools,
-      tool_choice: "auto",
+      transport: {
+        type: "webrtc",
+        sdp,
+      },
     };
 
-    const form = new FormData();
-    form.set("sdp", sdp);
-    form.set("session", encodeUnknownJson(sessionConfig));
-
-    const request = HttpClientRequest.post(OPENAI_REALTIME_CALLS_URL).pipe(
+    const request = HttpClientRequest.post(OPENAI_LIVE_SESSIONS_URL).pipe(
       HttpClientRequest.bearerToken(Redacted.make(Redacted.value(key))),
-      HttpClientRequest.bodyFormData(form),
+      HttpClientRequest.bodyJsonUnsafe(createPayload),
     );
 
     const response = yield* http.execute(request).pipe(
@@ -206,10 +271,11 @@ const make = Effect.gen(function* () {
 
     if (response.status < 200 || response.status >= 300) {
       const errorBody = yield* response.text.pipe(Effect.orElseSucceed(() => ""));
-      yield* Effect.logWarning("liveVoice.openai.sdpFailed", {
+      yield* Effect.logWarning("liveVoice.openai.liveSessionFailed", {
         status: response.status,
         model,
         voice,
+        speechEagerness,
         body: errorBody.slice(0, 600),
       });
       if (response.status === 429) {
@@ -230,7 +296,9 @@ const make = Effect.gen(function* () {
       return yield* new RealtimeVoiceError({ provider: "openai", reason: "unavailable" });
     }
 
-    const answerSdp = yield* response.text.pipe(
+    const parsed = yield* HttpClientResponse.schemaBodyJson(OpenAiLiveSessionResponse)(
+      response,
+    ).pipe(
       Effect.tapError((error) =>
         Effect.logWarning("liveVoice.openai.responseFailed", {
           status: response.status,
@@ -239,15 +307,19 @@ const make = Effect.gen(function* () {
       ),
       Effect.mapError(() => new RealtimeVoiceError({ provider: "openai", reason: "unavailable" })),
     );
-    if (!answerSdp.trim()) {
+    if (!parsed.transport.sdp.trim()) {
       return yield* new RealtimeVoiceError({ provider: "openai", reason: "unavailable" });
     }
     yield* Effect.logInfo("liveVoice.session.created", {
       provider: "openai",
+      sessionId: parsed.session.id,
       model,
       voice,
       speechRate,
+      speechEagerness,
       miniOrbEnabled,
+      supportsVideo,
+      initialHistoryCount: initialHistoryItems.length,
       memoryChars: memoryContext.length,
       uiContextChars: input.uiContext?.length ?? 0,
       toolCount: sessionTools.length,
@@ -255,7 +327,8 @@ const make = Effect.gen(function* () {
     return {
       transport: "webrtc",
       provider: "openai",
-      answerSdp,
+      sessionId: parsed.session.id,
+      answerSdp: parsed.transport.sdp,
       model,
       voice,
     } satisfies RealtimeVoiceSessionResult;

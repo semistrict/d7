@@ -36,6 +36,8 @@ export interface LiveVoiceActiveExpression {
 
 export type LiveVoiceActivity = "idle" | "listening" | "thinking" | "speaking" | "tool";
 
+export type LiveVoiceVideoMode = "off" | "camera" | "screen";
+
 export type LiveVoicePanelMode = "collapsed" | "drawer" | "phone";
 
 export interface LiveVoiceOrbPosition {
@@ -254,6 +256,8 @@ interface LiveVoiceStoreState {
   readonly muted: boolean;
   readonly backgroundPaused: boolean;
   readonly speakerMuted: boolean;
+  readonly videoMode: LiveVoiceVideoMode;
+  readonly supportsVideo: boolean;
   readonly watchedThreads: ReadonlyArray<LiveVoiceWatchedThread>;
   readonly activeOrbSubagents: ReadonlyArray<OrbSubagentRunSnapshot>;
   readonly panelMode: LiveVoicePanelMode;
@@ -284,11 +288,13 @@ interface LiveVoiceStoreState {
       readonly errorNeedsOpenAiKey?: boolean;
       readonly model?: RealtimeVoiceModel | null;
       readonly voice?: RealtimeVoiceName | null;
+      readonly supportsVideo?: boolean;
     },
   ) => void;
   readonly setMuted: (muted: boolean) => void;
   readonly setBackgroundPaused: (paused: boolean) => void;
   readonly setSpeakerMuted: (muted: boolean) => void;
+  readonly setVideoMode: (mode: LiveVoiceVideoMode) => void;
   readonly watchThread: (environmentId: string, threadId: string, title: string) => void;
   readonly markWatchedThreadRunning: (environmentId: string, threadId: string) => void;
   readonly unwatchThread: (environmentId: string, threadId: string) => void;
@@ -348,6 +354,8 @@ export const useLiveVoiceStore = create<LiveVoiceStoreState>((set) => ({
   muted: false,
   backgroundPaused: false,
   speakerMuted: false,
+  videoMode: "off",
+  supportsVideo: false,
   watchedThreads: [],
   activeOrbSubagents: [],
   panelMode: "collapsed",
@@ -386,6 +394,12 @@ export const useLiveVoiceStore = create<LiveVoiceStoreState>((set) => ({
             : state.startedAt,
       model: options?.model !== undefined ? options.model : state.model,
       voice: options?.voice !== undefined ? options.voice : state.voice,
+      supportsVideo:
+        options?.supportsVideo !== undefined
+          ? options.supportsVideo
+          : phase === "idle"
+            ? false
+            : state.supportsVideo,
       activity: phase === "active" ? "listening" : phase === "connecting" ? "thinking" : "idle",
     })),
 
@@ -405,6 +419,7 @@ export const useLiveVoiceStore = create<LiveVoiceStoreState>((set) => ({
       };
     }),
   setSpeakerMuted: (speakerMuted) => set({ speakerMuted }),
+  setVideoMode: (videoMode) => set({ videoMode }),
   watchThread: (environmentId, threadId, title) =>
     set((state) => {
       const trimmedEnv = environmentId.trim();
@@ -689,6 +704,8 @@ export const useLiveVoiceStore = create<LiveVoiceStoreState>((set) => ({
       muted: false,
       backgroundPaused: false,
       speakerMuted: false,
+      videoMode: "off",
+      supportsVideo: false,
       watchedThreads: [],
       activeOrbSubagents: [],
       panelMode: "collapsed",

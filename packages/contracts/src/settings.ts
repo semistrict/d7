@@ -76,11 +76,13 @@ import {
   DEFAULT_REALTIME_VOICE_MODEL,
   DEFAULT_REALTIME_VOICE_NAME,
   DEFAULT_REALTIME_VOICE_PROVIDER,
+  DEFAULT_REALTIME_VOICE_SPEECH_EAGERNESS,
   DEFAULT_REALTIME_VOICE_SPEECH_RATE,
   DEFAULT_REALTIME_VOICE_THINKING_LEVEL,
-  RealtimeVoiceModel,
+  RealtimeVoiceModelSetting,
   RealtimeVoiceName,
   RealtimeVoiceProvider,
+  RealtimeVoiceSpeechEagerness,
   RealtimeVoiceThinkingLevel,
 } from "./realtimeVoice.ts";
 import {
@@ -658,7 +660,7 @@ export const ClientSettingsSchema = Schema.Struct({
   liveVoiceProvider: RealtimeVoiceProvider.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_REALTIME_VOICE_PROVIDER)),
   ),
-  liveVoiceModel: RealtimeVoiceModel.pipe(
+  liveVoiceModel: RealtimeVoiceModelSetting.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_REALTIME_VOICE_MODEL)),
   ),
   liveVoiceVoice: RealtimeVoiceName.pipe(
@@ -666,6 +668,9 @@ export const ClientSettingsSchema = Schema.Struct({
   ),
   liveVoiceSpeechRate: Schema.Number.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_REALTIME_VOICE_SPEECH_RATE)),
+  ),
+  liveVoiceSpeechEagerness: RealtimeVoiceSpeechEagerness.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_REALTIME_VOICE_SPEECH_EAGERNESS)),
   ),
   liveVoiceThinkingLevel: RealtimeVoiceThinkingLevel.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_REALTIME_VOICE_THINKING_LEVEL)),
@@ -2739,9 +2744,10 @@ export const ClientSettingsPatch = Schema.Struct({
   liveVoiceOrbVisible: Schema.optionalKey(Schema.Boolean),
   liveVoiceDesktopFloat: Schema.optionalKey(Schema.Boolean),
   liveVoiceProvider: Schema.optionalKey(RealtimeVoiceProvider),
-  liveVoiceModel: Schema.optionalKey(RealtimeVoiceModel),
+  liveVoiceModel: Schema.optionalKey(RealtimeVoiceModelSetting),
   liveVoiceVoice: Schema.optionalKey(RealtimeVoiceName),
   liveVoiceSpeechRate: Schema.optionalKey(Schema.Number),
+  liveVoiceSpeechEagerness: Schema.optionalKey(RealtimeVoiceSpeechEagerness),
   liveVoiceThinkingLevel: Schema.optionalKey(RealtimeVoiceThinkingLevel),
   liveVoiceMiniOrbEnabled: Schema.optionalKey(Schema.Boolean),
   liveVoiceSubagentModelSelection: Schema.optionalKey(Schema.NullOr(ModelSelection)),

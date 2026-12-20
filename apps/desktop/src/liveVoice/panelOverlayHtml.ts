@@ -113,6 +113,10 @@ export function createDesktopPanelOverlayHtml(): string {
     background: rgba(255, 255, 255, 0.09);
     color: #fafafa;
   }
+  .icon-btn.active {
+    background: rgba(34, 197, 94, 0.18);
+    color: #86efac;
+  }
   #status-bar {
     display: none;
     align-items: center;
@@ -335,6 +339,12 @@ export function createDesktopPanelOverlayHtml(): string {
         <svg id="speaker-on-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>
         <svg id="speaker-off-icon" style="display:none" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="22" y1="9" x2="16" y2="15"/><line x1="16" y1="9" x2="22" y2="15"/></svg>
       </button>
+      <button type="button" class="icon-btn" id="screen-btn" style="display:none" title="Share screen with Orb" aria-label="Share screen with Orb">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="20" height="14" x="2" y="3" rx="2"/><line x1="8" x2="16" y1="21" y2="21"/><line x1="12" x2="12" y1="17" y2="21"/><path d="m9 10 3-3 3 3"/><path d="M12 7v6"/></svg>
+      </button>
+      <button type="button" class="icon-btn" id="camera-btn" style="display:none" title="Share camera with Orb" aria-label="Share camera with Orb">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m16 13 5.223 3.482a.5.5 0 0 0 .777-.416V7.87a.5.5 0 0 0-.752-.432L16 10.5"/><rect x="2" y="6" width="14" height="12" rx="2"/></svg>
+      </button>
     </div>
     <button type="button" class="pill-btn danger" id="stop-btn">Stop</button>
   </footer>
@@ -359,6 +369,8 @@ export function createDesktopPanelOverlayHtml(): string {
   const speakerBtn = document.getElementById("speaker-btn");
   const speakerOnIcon = document.getElementById("speaker-on-icon");
   const speakerOffIcon = document.getElementById("speaker-off-icon");
+  const screenBtn = document.getElementById("screen-btn");
+  const cameraBtn = document.getElementById("camera-btn");
   const expandBtn = document.getElementById("expand-btn");
   const closeBtn = document.getElementById("close-btn");
   const stopBtn = document.getElementById("stop-btn");
@@ -471,6 +483,12 @@ export function createDesktopPanelOverlayHtml(): string {
     speakerOnIcon.style.display = spkMuted ? "none" : "block";
     speakerOffIcon.style.display = spkMuted ? "block" : "none";
 
+    const showVideoControls = Boolean(state.supportsVideo) && state.phase === "active";
+    screenBtn.style.display = showVideoControls ? "inline-flex" : "none";
+    cameraBtn.style.display = showVideoControls ? "inline-flex" : "none";
+    screenBtn.classList.toggle("active", state.videoMode === "screen");
+    cameraBtn.classList.toggle("active", state.videoMode === "camera");
+
     if (state.transcript !== undefined) {
       renderTranscript(state.transcript);
     }
@@ -495,6 +513,8 @@ export function createDesktopPanelOverlayHtml(): string {
 
   micBtn.addEventListener("click", () => bridge && bridge.emitAction("toggleMute"));
   speakerBtn.addEventListener("click", () => bridge && bridge.emitAction("toggleSpeakerMute"));
+  screenBtn.addEventListener("click", () => bridge && bridge.emitAction("toggleScreenShare"));
+  cameraBtn.addEventListener("click", () => bridge && bridge.emitAction("toggleCamera"));
   expandBtn.addEventListener("click", () => bridge && bridge.emitAction("togglePanelExpanded"));
   closeBtn.addEventListener("click", () => bridge && bridge.emitAction("closePanel"));
   stopBtn.addEventListener("click", () => bridge && bridge.emitAction("stopCall"));

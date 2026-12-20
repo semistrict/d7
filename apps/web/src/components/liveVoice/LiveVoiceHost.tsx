@@ -6,6 +6,7 @@ import {
   DEFAULT_REALTIME_VOICE_MODEL,
   DEFAULT_REALTIME_VOICE_NAME,
   DEFAULT_REALTIME_VOICE_PROVIDER,
+  DEFAULT_REALTIME_VOICE_SPEECH_EAGERNESS,
   DEFAULT_REALTIME_VOICE_SPEECH_RATE,
   DEFAULT_REALTIME_VOICE_THINKING_LEVEL,
   MessageId,
@@ -159,6 +160,9 @@ export function LiveVoiceHost({ hidden = false }: { readonly hidden?: boolean })
   const configuredSpeechRate = useClientSettings(
     (settings) => settings.liveVoiceSpeechRate ?? DEFAULT_REALTIME_VOICE_SPEECH_RATE,
   );
+  const configuredSpeechEagerness = useClientSettings(
+    (settings) => settings.liveVoiceSpeechEagerness ?? DEFAULT_REALTIME_VOICE_SPEECH_EAGERNESS,
+  );
   const configuredThinkingLevel = useClientSettings(
     (settings) => settings.liveVoiceThinkingLevel ?? DEFAULT_REALTIME_VOICE_THINKING_LEVEL,
   );
@@ -233,6 +237,8 @@ export function LiveVoiceHost({ hidden = false }: { readonly hidden?: boolean })
   const muted = useLiveVoiceStore((state) => state.muted);
   const backgroundPaused = useLiveVoiceStore((state) => state.backgroundPaused);
   const speakerMuted = useLiveVoiceStore((state) => state.speakerMuted);
+  const videoMode = useLiveVoiceStore((state) => state.videoMode);
+  const supportsVideo = useLiveVoiceStore((state) => state.supportsVideo);
   const watchedThreads = useLiveVoiceStore((state) => state.watchedThreads);
   const activeOrbSubagents = useLiveVoiceStore((state) => state.activeOrbSubagents);
   const threadStatusSnapshot = useAtomValue(liveThreadStatusSnapshotAtom);
@@ -779,6 +785,7 @@ export function LiveVoiceHost({ hidden = false }: { readonly hidden?: boolean })
         model: normalizeRealtimeVoiceModel(effectiveProvider, configuredModel),
         voice: normalizeRealtimeVoiceName(effectiveProvider, configuredVoice),
         speechRate: clampRealtimeVoiceSpeechRate(configuredSpeechRate),
+        speechEagerness: configuredSpeechEagerness,
         thinkingLevel: configuredThinkingLevel,
         miniOrbEnabled,
         subagentModelSelection: configuredSubagentModelSelection,
@@ -902,6 +909,12 @@ export function LiveVoiceHost({ hidden = false }: { readonly hidden?: boolean })
         case "toggleSpeakerMute":
           liveVoiceController.toggleSpeakerMuted();
           break;
+        case "toggleCamera":
+          void liveVoiceController.toggleCamera();
+          break;
+        case "toggleScreenShare":
+          void liveVoiceController.toggleScreenShare();
+          break;
         case "openDrawer":
           toggleDrawerSilently();
           break;
@@ -997,6 +1010,8 @@ export function LiveVoiceHost({ hidden = false }: { readonly hidden?: boolean })
       muted,
       backgroundPaused,
       speakerMuted,
+      videoMode,
+      supportsVideo,
       subagentCount: orbitingSubagentCount,
       subagentStatus: subagentStatusText,
       userSpeaking,
@@ -1034,6 +1049,8 @@ export function LiveVoiceHost({ hidden = false }: { readonly hidden?: boolean })
     muted,
     backgroundPaused,
     speakerMuted,
+    videoMode,
+    supportsVideo,
     orbitingSubagentCount,
     subagentStatusText,
     userSpeaking,
@@ -1087,6 +1104,8 @@ export function LiveVoiceHost({ hidden = false }: { readonly hidden?: boolean })
         muted: store.muted,
         backgroundPaused: store.backgroundPaused,
         speakerMuted: store.speakerMuted,
+        videoMode: store.videoMode,
+        supportsVideo: store.supportsVideo,
         subagentCount: orbitingSubagentCountRef.current,
         subagentStatus: subagentStatusTextRef.current,
         userSpeaking: store.userSpeaking,

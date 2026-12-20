@@ -1,4 +1,5 @@
 import * as Schema from "effect/Schema";
+import * as SchemaTransformation from "effect/SchemaTransformation";
 
 import { ProjectId, ThreadId, TrimmedNonEmptyString } from "./baseSchemas.ts";
 import { ModelSelection } from "./modelSelection.ts";
@@ -9,11 +10,13 @@ export type RealtimeVoiceProvider = typeof RealtimeVoiceProvider.Type;
 export const DEFAULT_REALTIME_VOICE_PROVIDER: RealtimeVoiceProvider = "openai";
 
 export const REALTIME_VOICE_PROVIDER_LABELS: Record<RealtimeVoiceProvider, string> = {
-  openai: "OpenAI Realtime",
+  openai: "OpenAI GPT-Live",
   google: "Google Gemini Live",
 };
 
-const OPENAI_REALTIME_VOICE_MODELS = [
+const OPENAI_REALTIME_VOICE_MODELS = ["gpt-live-1.2", "gpt-live-1.1"] as const;
+
+const LEGACY_OPENAI_REALTIME_VOICE_MODELS = [
   "gpt-realtime",
   "gpt-realtime-2.1",
   "gpt-realtime-2.1-mini",
@@ -35,8 +38,39 @@ const REALTIME_VOICE_MODELS = [
 
 export const RealtimeVoiceModel = Schema.Literals(REALTIME_VOICE_MODELS);
 export type RealtimeVoiceModel = typeof RealtimeVoiceModel.Type;
-export const DEFAULT_REALTIME_VOICE_MODEL: RealtimeVoiceModel = "gpt-realtime";
+export const DEFAULT_REALTIME_VOICE_MODEL: RealtimeVoiceModel = "gpt-live-1.2";
 const DEFAULT_GOOGLE_REALTIME_VOICE_MODEL: RealtimeVoiceModel = "gemini-4-live";
+
+const LegacyOpenAiRealtimeVoiceModel = Schema.Literals(LEGACY_OPENAI_REALTIME_VOICE_MODELS).pipe(
+  Schema.decodeTo(
+    RealtimeVoiceModel,
+    SchemaTransformation.transform({
+      decode: (): RealtimeVoiceModel => DEFAULT_REALTIME_VOICE_MODEL,
+      encode: (): (typeof LEGACY_OPENAI_REALTIME_VOICE_MODELS)[number] => "gpt-realtime",
+    }),
+  ),
+);
+
+export const RealtimeVoiceModelSetting = Schema.Union([
+  RealtimeVoiceModel,
+  LegacyOpenAiRealtimeVoiceModel,
+]);
+
+export function realtimeVoiceModelSupportsVideo(model: RealtimeVoiceModel): boolean {
+  return model === "gpt-live-1.2";
+}
+
+export const REALTIME_VOICE_SPEECH_EAGERNESS_LEVELS = ["low", "medium", "high"] as const;
+export const RealtimeVoiceSpeechEagerness = Schema.Literals(REALTIME_VOICE_SPEECH_EAGERNESS_LEVELS);
+export type RealtimeVoiceSpeechEagerness = typeof RealtimeVoiceSpeechEagerness.Type;
+export const DEFAULT_REALTIME_VOICE_SPEECH_EAGERNESS: RealtimeVoiceSpeechEagerness = "medium";
+
+export const REALTIME_VOICE_SPEECH_EAGERNESS_LABELS: Record<RealtimeVoiceSpeechEagerness, string> =
+  {
+    low: "Low (patient)",
+    medium: "Medium (balanced)",
+    high: "High (snappy)",
+  };
 
 export const REALTIME_VOICE_THINKING_LEVELS = ["minimal", "low", "medium", "high"] as const;
 export const RealtimeVoiceThinkingLevel = Schema.Literals(REALTIME_VOICE_THINKING_LEVELS);
@@ -56,11 +90,24 @@ const OPENAI_REALTIME_VOICE_NAMES = [
   "alloy",
   "ash",
   "ballad",
+  "beacon",
+  "bossa",
+  "cinder",
   "coral",
+  "delta",
   "echo",
+  "gleam",
+  "meridian",
+  "quartz",
+  "ripple",
   "sage",
+  "shida",
   "shimmer",
+  "stone",
+  "tempo",
   "verse",
+  "vesper",
+  "willow",
 ] as const;
 
 const GOOGLE_REALTIME_VOICE_NAMES = [
@@ -101,10 +148,8 @@ export function clampRealtimeVoiceSpeechRate(rate: number | undefined): number {
 }
 
 export const REALTIME_VOICE_MODEL_LABELS: Record<RealtimeVoiceModel, string> = {
-  "gpt-realtime": "GPT Realtime",
-  "gpt-realtime-2.1": "GPT Realtime 2.1",
-  "gpt-realtime-2.1-mini": "GPT Realtime 2.1 Mini",
-  "gpt-realtime-1.5": "GPT Realtime 1.5",
+  "gpt-live-1.2": "GPT-Live 1.2",
+  "gpt-live-1.1": "GPT-Live 1.1",
   "gemini-4-live": "Gemini 4 Live",
   "gemini-4-live-translate": "Gemini 4 Live Translate",
   "gemini-3.8-live": "Gemini 3.8 Live",
@@ -118,11 +163,24 @@ export const REALTIME_VOICE_NAME_LABELS: Record<RealtimeVoiceName, string> = {
   alloy: "Alloy",
   ash: "Ash",
   ballad: "Ballad",
+  beacon: "Beacon",
+  bossa: "Bossa",
+  cinder: "Cinder",
   coral: "Coral",
+  delta: "Delta",
   echo: "Echo",
+  gleam: "Gleam",
+  meridian: "Meridian",
+  quartz: "Quartz",
+  ripple: "Ripple",
   sage: "Sage",
+  shida: "Shida",
   shimmer: "Shimmer",
+  stone: "Stone",
+  tempo: "Tempo",
   verse: "Verse",
+  vesper: "Vesper",
+  willow: "Willow",
   Puck: "Puck",
   Charon: "Charon",
   Kore: "Kore",
@@ -183,9 +241,10 @@ export type RealtimeVoiceKeys = typeof RealtimeVoiceKeys.Type;
 export const RealtimeVoiceSessionRequest = Schema.Struct({
   provider: Schema.optionalKey(RealtimeVoiceProvider),
   sdp: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200_000))),
-  model: Schema.optionalKey(RealtimeVoiceModel),
+  model: Schema.optionalKey(RealtimeVoiceModelSetting),
   voice: Schema.optionalKey(RealtimeVoiceName),
   speechRate: Schema.optionalKey(Schema.Number),
+  speechEagerness: Schema.optionalKey(RealtimeVoiceSpeechEagerness),
   thinkingLevel: Schema.optionalKey(RealtimeVoiceThinkingLevel),
   uiContext: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(16_000))),
   miniOrbEnabled: Schema.optionalKey(Schema.Boolean),
@@ -197,6 +256,7 @@ export type RealtimeVoiceSessionRequest = typeof RealtimeVoiceSessionRequest.Typ
 export const RealtimeVoiceWebRtcSessionResult = Schema.Struct({
   transport: Schema.Literal("webrtc"),
   provider: Schema.Literal("openai"),
+  sessionId: Schema.optionalKey(Schema.String),
   answerSdp: Schema.String,
   model: RealtimeVoiceModel,
   voice: RealtimeVoiceName,

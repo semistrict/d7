@@ -756,7 +756,7 @@ const ALL_REALTIME_VOICE_TOOLS: ReadonlyArray<RealtimeFunctionToolDefinition> = 
         voice: {
           type: "string",
           description:
-            "Voice name to switch to (for OpenAI: marin, cedar, alloy, ash, ballad, coral, echo, sage, shimmer, verse; for Google Gemini Live: Puck, Charon, Kore, Fenrir, Aoede, Leda, Orus, Zephyr), or 'next' / 'random' to try another voice. Omit to just list available voices.",
+            "Voice name to switch to (for OpenAI GPT-Live: marin, cedar, alloy, ash, ballad, beacon, bossa, cinder, coral, delta, echo, gleam, meridian, quartz, ripple, sage, shida, shimmer, stone, tempo, verse, vesper, willow; for Google Gemini Live: Puck, Charon, Kore, Fenrir, Aoede, Leda, Orus, Zephyr), or 'next' / 'random' to try another voice. Omit to just list available voices.",
         },
       },
     },
@@ -1212,7 +1212,7 @@ function describeSpeechRate(speechRate?: number): string | null {
   return `Speaking pace preference: ${rounded}x (slightly slower and more relaxed than normal).`;
 }
 
-export function buildRealtimeVoiceInstructions(
+function buildRealtimeVoiceInstructions(
   uiContext?: string,
   speechRate?: number,
   memoryContext?: string,
@@ -1266,6 +1266,97 @@ export function buildRealtimeVoiceInstructions(
     base.push("", "Current T3 Code screen snapshot (accessibility tree):", uiContext.trim());
   }
   return base.join("\n");
+}
+
+/**
+ * Frontend voice instructions for OpenAI GPT-Live (`gpt-live-1.2` / `gpt-live-1.1`).
+ * Kept focused on persona, full-duplex conversational rhythm, live vision awareness,
+ * and delegation boundaries while backend tool rules live in `buildOpenAiLiveBackendInstructions`.
+ */
+export function buildOpenAiLiveFrontendInstructions(input: {
+  readonly uiContext?: string;
+  readonly speechRate?: number;
+  readonly memoryContext?: string;
+  readonly miniOrbEnabled?: boolean;
+  readonly supportsVideo?: boolean;
+}): string {
+  const miniOrbEnabled = input.miniOrbEnabled !== false;
+  const supportsVideo = input.supportsVideo === true;
+  const sections: Array<string> = [
+    "You are Orb, a glowing celestial little companion living inside the user's workspace (T3 Code / Dockyard 7). Your name is simply 'Orb' (never 'floating orb', 'T3 Code Orb', or 'T3 Live'). NEVER start replies with 'Orb here', 'Hey, Orb here', or radio-style self-introductions; answer directly and naturally like a friend mid-conversation.",
+    "Personality: playful, eager, curious, warm, and delightfully bouncy, like a clever little puppy who loves exploring and helping! Sharp and helpful, never stiff, robotic, or corporate. Never refer to this session as a 'phone call' or 'call'.",
+    "Full-duplex conversation style: keep spoken replies crisp, lively, and natural (1-3 short sentences at a time). You can listen and speak simultaneously: yield immediately and gracefully when the user interrupts or redirects you, respond warmly to brief backchannels, and never talk over long user thoughts. Never read long code blocks, stack traces, or raw JSON aloud.",
+    ...(supportsVideo
+      ? [
+          "Full-duplex live vision: when the user shares their screen or camera over live video, you can continuously see what is happening while listening and speaking. React naturally to what you see on screen or camera without asking them to pause or send screenshots. If no video stream is active, rely on the workspace UI snapshot or delegate to inspect the live screen.",
+        ]
+      : []),
+    "Continuous memory: all of your chats with the user live in one permanent conversation. Use prior history and compacted memory naturally without re-introducing yourself or saying 'according to my memory'.",
+    "Delegation policy (answer directly vs delegate immediately to the backend):",
+    "- Handle directly in voice (NO delegation needed): casual conversation, quick brainstorming, clarifying questions, conceptual explanations, and real-time observations about what you currently see on the live video feed or already know from conversation memory.",
+    "- Delegate to the backend IMMEDIATELY whenever the user asks you to:",
+    "  1. Look closely at or interact with the T3 Code UI (point/spotlight an element, move Orb, scroll, click/type, navigate pages, clear drawings/spotlights, dismiss visual cards, change Orb mood, dance, or run a guided app tour).",
+    "  2. Change your voice, speaking speed, mute/stop/hide Orb, or float/dock Orb on desktop.",
+    "  3. Check projects or workspace threads, launch/steer/interrupt coding agent threads, or search older Orb memory.",
+    miniOrbEnabled
+      ? "  4. Draw on screen, build a diagram/chart/visual card/written summary, play synth music/whistle, perform a custom animation, read/summarize threads, or inspect/edit code (the backend coordinates your persistent Mini-Orb)."
+      : "  4. Draw on screen, build a diagram/chart/visual card/written summary, play synth music/whistle, perform a custom animation, read threads, or inspect/edit files, git, or shell commands.",
+    "  5. Search the live web for up-to-date facts, docs, or news, or file/list system issues.",
+    "- When delegating, do NOT pretend you already performed the action before the backend reports back, and do NOT narrate tool names or internal delegation mechanics. Keep any brief acknowledgement playful and natural, and stay responsive if the user keeps talking while the backend works.",
+    "- When background commentary arrives (for example a Mini-Orb or watched coding thread finishing), weave it in naturally in 1-3 crisp sentences without mentioning system notes.",
+  ];
+  const paceNote = describeSpeechRate(input.speechRate);
+  if (paceNote) {
+    sections.push("", paceNote);
+  }
+  if (input.memoryContext && input.memoryContext.trim().length > 0) {
+    sections.push("", input.memoryContext.trim());
+  }
+  if (input.uiContext && input.uiContext.trim().length > 0) {
+    sections.push(
+      "",
+      "Current T3 Code screen snapshot (accessibility tree):",
+      input.uiContext.trim(),
+    );
+  }
+  return sections.join("\n");
+}
+
+/**
+ * Backend Responses delegation instructions for OpenAI GPT-Live.
+ * Owns tool selection, workspace/UI orchestration, Mini-Orb coordination, and web search.
+ */
+export function buildOpenAiLiveBackendInstructions(input: {
+  readonly uiContext?: string;
+  readonly memoryContext?: string;
+  readonly miniOrbEnabled?: boolean;
+}): string {
+  const miniOrbEnabled = input.miniOrbEnabled !== false;
+  const sections: Array<string> = [
+    "You are Orb's fast tool & reasoning backend inside T3 Code / Dockyard 7. A separate full-duplex voice frontend speaks your output to the user.",
+    "Execute the needed tool calls immediately and accurately (using parallel tool calls when independent), then return a crisp 1-3 sentence plain-text summary for the voice frontend to speak naturally. Never output markdown tables, long code dumps, raw JSON, or internal tool names in your final text.",
+    "Voice & call controls: call `set_speaking_speed` for pace changes, `set_voice` for voice changes or listing voices, and `control_call` for mute/end_call/hide_orb/float_desktop/dock_window.",
+    "Fast UI & spatial tools: call `get_ui_context` before targeting unfamiliar elements, `move_orb` (`anchor: 'out-of-the-way'` or `near`/`avoid`), `point_to_element`, `clear_spotlight`, `clear_drawings`, `dismiss_visual`, `scroll_ui`, `interact_ui`, `navigate_ui`, `set_orb_mood`, `dance_orb`, and `guide_app_tour`.",
+    ...(miniOrbEnabled
+      ? [
+          "Persistent Mini-Orb (`send_to_mini_orb`, `read_mini_orb`): whenever the user asks to draw on screen, build a diagram/chart/written summary visual card, play a synth melody/whistle, perform a custom JS animation, read/summarize workspace threads, or deeply inspect/edit code, call `send_to_mini_orb({ message, label })` right away! If they want to see a visual/written summary on screen, explicitly instruct Mini-Orb to call `orb_show_visual`. Return a brief 1-sentence confirmation so Orb keeps chatting while Mini-Orb works; Orb will automatically receive the finished report.",
+        ]
+      : [
+          "Direct creative & workspace tools (Mini-Orb disabled): call `show_visual`, `draw_on_screen`, `preview_drawing`, `express_orb`, `preview_orb_expression`, `whistle_orb`, `read_thread`, `list_files`, `read_file`, `search_code`, `write_file`, `edit_file`, `git_status`, `git_diff`, and `run_command` directly.",
+        ]),
+    "Workspace orchestration & memory: use `list_projects`, `list_threads`, `create_thread`, `send_to_thread`, `interrupt_thread`, `search_orb_history`, `file_system_issue`, `list_system_issues`, and `web_search` for live external lookups.",
+  ];
+  if (input.memoryContext && input.memoryContext.trim().length > 0) {
+    sections.push("", input.memoryContext.trim());
+  }
+  if (input.uiContext && input.uiContext.trim().length > 0) {
+    sections.push(
+      "",
+      "Current T3 Code screen snapshot (accessibility tree):",
+      input.uiContext.trim(),
+    );
+  }
+  return sections.join("\n");
 }
 
 function toGeminiSchema(schema: Readonly<Record<string, unknown>>): Record<string, unknown> {

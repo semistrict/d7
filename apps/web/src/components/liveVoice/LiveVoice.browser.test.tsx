@@ -175,8 +175,9 @@ it("switches between compact drawer and phone call view with live transcript and
   using _store = acquireLiveVoiceStore();
   await page.viewport(1280, 800);
   useLiveVoiceStore.getState().setPhase("active", {
-    model: "gpt-realtime",
+    model: "gpt-live-1.2",
     voice: "marin",
+    supportsVideo: true,
   });
   useLiveVoiceStore.getState().setPanelMode("drawer");
   useLiveVoiceStore.getState().appendTranscript({
@@ -204,6 +205,8 @@ it("switches between compact drawer and phone call view with live transcript and
   await expect.element(page.getByText("Show me what changed in git")).toBeVisible();
   await expect.element(page.getByText("git_status")).toBeVisible();
   await expect.element(page.getByText(/three modified files/i)).toBeVisible();
+  await expect.element(page.getByRole("button", { name: "Share screen with Orb" })).toBeVisible();
+  await expect.element(page.getByRole("button", { name: "Share camera with Orb" })).toBeVisible();
 
   await userEvent.click(page.getByRole("button", { name: "Expanded view" }));
   expect(useLiveVoiceStore.getState().panelMode).toBe("phone");

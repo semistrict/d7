@@ -12,11 +12,13 @@ import {
 } from "@t3tools/client-runtime/voice-input";
 import {
   clampRealtimeVoiceSpeechRate,
+  DEFAULT_REALTIME_VOICE_SPEECH_EAGERNESS,
   DEFAULT_REALTIME_VOICE_SPEECH_RATE,
   DEFAULT_REALTIME_VOICE_THINKING_LEVEL,
   isRealtimeVoiceError,
   normalizeRealtimeVoiceModel,
   normalizeRealtimeVoiceName,
+  realtimeVoiceModelSupportsVideo,
   realtimeVoiceNamesForProvider,
   type ModelSelection,
   type OrbSubagentRunSnapshot,
@@ -24,6 +26,7 @@ import {
   type RealtimeVoiceModel,
   type RealtimeVoiceName,
   type RealtimeVoiceProvider,
+  type RealtimeVoiceSpeechEagerness,
   type RealtimeVoiceThinkingLevel,
 } from "@t3tools/contracts";
 
@@ -40,12 +43,8 @@ import {
   type GeminiLiveHistoryTurn,
   type GeminiLiveToolCall,
 } from "./geminiLiveSession";
-import { OpenAiResponseSequencer } from "./openAiResponseSequencer";
-import {
-  liveVoiceAudioTelemetry,
-  resetLiveVoiceAudioTelemetry,
-  useLiveVoiceStore,
-} from "./liveVoiceStore";
+import { OpenAiLiveTransport, type OpenAiLiveVideoMode } from "./openAiLiveSession";
+import { resetLiveVoiceAudioTelemetry, useLiveVoiceStore } from "./liveVoiceStore";
 import { isOrbWhistlePlaying, stopOrbWhistle, subscribeOrbWhistleState } from "./orbWhistleSynth";
 import {
   buildUiContextSummary,
@@ -186,37 +185,6 @@ export interface MiniOrbThreadBridge {
   readonly interruptActiveRun: () => Promise<void>;
 }
 
-interface RealtimeServerEvent {
-  readonly type: string;
-  readonly call_id?: string;
-  readonly item_id?: string;
-  readonly response_id?: string;
-  readonly audio_start_ms?: number;
-  readonly audio_end_ms?: number;
-  readonly name?: string;
-  readonly arguments?: string;
-  readonly delta?: string;
-  readonly transcript?: string;
-  readonly session?: Record<string, unknown>;
-  readonly response?: {
-    readonly id?: string;
-    readonly status?: string;
-    readonly status_details?: unknown;
-    readonly output?: ReadonlyArray<{
-      readonly type?: string;
-      readonly role?: string;
-      readonly name?: string;
-    }>;
-    readonly usage?: unknown;
-  };
-  readonly error?: {
-    readonly code?: string;
-    readonly message?: string;
-    readonly param?: string;
-    readonly event_id?: string;
-  };
-}
-
 function summarizeToolArgs(name: string, args: Record<string, unknown>): string {
   const path = typeof args.path === "string" ? args.path : null;
   const query = typeof args.query === "string" ? args.query : null;
@@ -309,33 +277,18 @@ function registerGlobalLiveVoiceCleanup(cleanup: () => void): void {
 }
 
 class LiveVoiceSessionController {
-  private pc: RTCPeerConnection | null = null;
-  private dc: RTCDataChannel | null = null;
-  private micStream: MediaStream | null = null;
-  private remoteAudioEl: HTMLAudioElement | null = null;
-  private remoteAudioCloneStream: MediaStream | null = null;
-  private audioContext: AudioContext | null = null;
-  private inputAnalyser: AnalyserNode | null = null;
-  private outputAnalyser: AnalyserNode | null = null;
-  private analyserFrameId: number | null = null;
+  private openAiTransport: OpenAiLiveTransport | null = null;
   private geminiTransport: GeminiLiveTransport | null = null;
   private geminiResumptionHandle: string | null = null;
   private geminiResumptionReconnectAttempts = 0;
   private geminiReconnecting = false;
   private pendingEndAction: { readonly hideOrb: boolean; sawSpeech: boolean } | null = null;
   private pendingEndTimer: number | null = null;
-  private readonly openAiSequencer = new OpenAiResponseSequencer();
-  private openAiAudioWaitTimer: number | null = null;
-  private openAiSessionSeeded = false;
-  private openAiPendingGreetPrompt: string | null = null;
   private pendingUserTextMessages: Array<string> = [];
-  private openAiPendingToolCalls = 0;
-  private pendingOpenAiPreviewImages: Array<{
-    readonly dataUrl: string;
-    readonly caption: string;
-  }> = [];
   private backgroundPaused = false;
   private unsubscribeWhistleState: (() => void) | null = null;
+  private activeVideoStream: MediaStream | null = null;
+  private videoStreamListeners = new Set<(stream: MediaStream | null) => void>();
   private pendingThreadNotifications: Array<{
     readonly threadId: string;
     readonly title: string;
@@ -350,6 +303,7 @@ class LiveVoiceSessionController {
   private activeModel: RealtimeVoiceModel | null = null;
   private activeVoice: RealtimeVoiceName | null = null;
   private speechRate: number = DEFAULT_REALTIME_VOICE_SPEECH_RATE;
+  private speechEagerness: RealtimeVoiceSpeechEagerness = DEFAULT_REALTIME_VOICE_SPEECH_EAGERNESS;
   private thinkingLevel: RealtimeVoiceThinkingLevel = DEFAULT_REALTIME_VOICE_THINKING_LEVEL;
   private miniOrbEnabled = true;
   private router: AnyRouter | null = null;
@@ -364,8 +318,52 @@ class LiveVoiceSessionController {
   private hydratedEnvironmentId: string | null = null;
   private hydrateGeneration = 0;
   private persistedTextById = new Map<string, string>();
-  private openAiAudioSender: RTCRtpSender | null = null;
-  private openAiMicInitPromise: Promise<void> | null = null;
+
+  public getVideoStream(): MediaStream | null {
+    return this.activeVideoStream;
+  }
+
+  public subscribeVideoStream(listener: (stream: MediaStream | null) => void): () => void {
+    this.videoStreamListeners.add(listener);
+    listener(this.activeVideoStream);
+    return () => {
+      this.videoStreamListeners.delete(listener);
+    };
+  }
+
+  private publishVideoStream(stream: MediaStream | null): void {
+    this.activeVideoStream = stream;
+    for (const listener of this.videoStreamListeners) {
+      listener(stream);
+    }
+  }
+
+  public async setVideoMode(mode: OpenAiLiveVideoMode): Promise<OpenAiLiveVideoMode> {
+    if (!this.openAiTransport) {
+      useLiveVoiceStore.getState().setVideoMode("off");
+      this.publishVideoStream(null);
+      return "off";
+    }
+    try {
+      return await this.openAiTransport.setVideoMode(mode);
+    } catch (error) {
+      this.logEvent("warn", "openai.live.videoToggleFailed", {
+        mode,
+        error: thrownErrorMessage(error) ?? String(error),
+      });
+      return this.openAiTransport.currentVideoMode;
+    }
+  }
+
+  public toggleCamera(): Promise<OpenAiLiveVideoMode> {
+    const current = useLiveVoiceStore.getState().videoMode;
+    return this.setVideoMode(current === "camera" ? "off" : "camera");
+  }
+
+  public toggleScreenShare(): Promise<OpenAiLiveVideoMode> {
+    const current = useLiveVoiceStore.getState().videoMode;
+    return this.setVideoMode(current === "screen" ? "off" : "screen");
+  }
 
   public getActiveEnvironmentId(): string | null {
     return this.prepared?.environmentId ?? null;
@@ -506,6 +504,7 @@ class LiveVoiceSessionController {
     readonly model: RealtimeVoiceModel;
     readonly voice: RealtimeVoiceName;
     readonly speechRate?: number;
+    readonly speechEagerness?: RealtimeVoiceSpeechEagerness;
     readonly thinkingLevel?: RealtimeVoiceThinkingLevel;
     readonly miniOrbEnabled?: boolean;
     readonly router: AnyRouter;
@@ -539,24 +538,18 @@ class LiveVoiceSessionController {
       if (token !== this.sessionToken) return;
       const current = useLiveVoiceStore.getState();
       const effectiveMicEnabled = !playing && !current.muted && !this.backgroundPaused;
-      if (this.micStream) {
-        for (const track of this.micStream.getAudioTracks()) {
-          track.enabled = effectiveMicEnabled;
-        }
+      if (this.openAiTransport) {
+        this.openAiTransport.setMuted(!effectiveMicEnabled);
       }
       if (this.geminiTransport) {
         this.geminiTransport.setMuted(!effectiveMicEnabled);
       }
       if (playing) {
-        if (this.dc && this.dc.readyState === "open") {
-          this.sendOpenAiEvent({ type: "input_audio_buffer.clear" });
-        }
         if (current.userSpeaking) {
           current.setUserSpeaking(false, false);
         }
       } else {
         this.flushPendingThreadNotifications();
-        this.maybeSendOpenAiResponseCreate();
       }
     });
 
@@ -575,6 +568,7 @@ class LiveVoiceSessionController {
     const model = normalizeRealtimeVoiceModel(provider, options.model);
     const voice = normalizeRealtimeVoiceName(provider, options.voice);
     const speechRate = clampRealtimeVoiceSpeechRate(options.speechRate ?? this.speechRate);
+    const speechEagerness = options.speechEagerness ?? this.speechEagerness;
     const thinkingLevel = options.thinkingLevel ?? this.thinkingLevel;
     const miniOrbEnabled = options.miniOrbEnabled ?? this.miniOrbEnabled;
 
@@ -593,6 +587,7 @@ class LiveVoiceSessionController {
     this.activeModel = model;
     this.activeVoice = voice;
     this.speechRate = speechRate;
+    this.speechEagerness = speechEagerness;
     this.thinkingLevel = thinkingLevel;
     this.miniOrbEnabled = miniOrbEnabled;
     this.router = options.router;
@@ -625,6 +620,7 @@ class LiveVoiceSessionController {
       model,
       voice,
       speechRate,
+      speechEagerness,
       autoGreet: shouldAutoGreet,
     });
 
@@ -633,6 +629,7 @@ class LiveVoiceSessionController {
       errorNeedsOpenAiKey: false,
       model,
       voice,
+      supportsVideo: provider === "openai" && realtimeVoiceModelSupportsVideo(model),
     });
     store.setMood(options.resumeNote ? "excited" : "curious");
     store.setActivity(
@@ -666,6 +663,7 @@ class LiveVoiceSessionController {
           model,
           voice,
           speechRate,
+          speechEagerness,
           getRouteContext: options.getRouteContext,
           ...(options.resumeNote ? { resumeNote: options.resumeNote } : {}),
           ...(greetOnReadyPrompt ? { greetOnReadyPrompt } : {}),
@@ -938,53 +936,6 @@ class LiveVoiceSessionController {
     });
   }
 
-  private async ensureOpenAiMicCapture(token: number): Promise<void> {
-    if (token !== this.sessionToken || this.micStream) return;
-    if (this.openAiMicInitPromise) {
-      await this.openAiMicInitPromise;
-      return;
-    }
-    const task = (async () => {
-      const audioConstraint: MediaTrackConstraints = {
-        echoCancellation: true,
-        noiseSuppression: true,
-        autoGainControl: true,
-      };
-      const micStream = await navigator.mediaDevices.getUserMedia({ audio: audioConstraint });
-      if (token !== this.sessionToken) {
-        micStream.getTracks().forEach((track) => track.stop());
-        return;
-      }
-      this.micStream = micStream;
-      const store = useLiveVoiceStore.getState();
-      const effectiveMuted =
-        !this.openAiSessionSeeded || store.muted || this.backgroundPaused || isOrbWhistlePlaying();
-      const track = micStream.getAudioTracks()[0] ?? null;
-      for (const audioTrack of micStream.getAudioTracks()) {
-        audioTrack.enabled = !effectiveMuted;
-      }
-      if (this.audioContext) {
-        const inputSource = this.audioContext.createMediaStreamSource(micStream);
-        const inputAnalyser = this.audioContext.createAnalyser();
-        inputAnalyser.fftSize = 256;
-        inputAnalyser.smoothingTimeConstant = 0.72;
-        inputSource.connect(inputAnalyser);
-        this.inputAnalyser = inputAnalyser;
-      }
-      if (this.openAiAudioSender && track) {
-        await this.openAiAudioSender.replaceTrack(track);
-      }
-    })();
-    this.openAiMicInitPromise = task;
-    try {
-      await task;
-    } finally {
-      if (this.openAiMicInitPromise === task) {
-        this.openAiMicInitPromise = null;
-      }
-    }
-  }
-
   private async startOpenAiSession(
     token: number,
     options: {
@@ -992,167 +943,188 @@ class LiveVoiceSessionController {
       readonly model: RealtimeVoiceModel;
       readonly voice: RealtimeVoiceName;
       readonly speechRate: number;
+      readonly speechEagerness: RealtimeVoiceSpeechEagerness;
       readonly getRouteContext: () => LiveVoiceRouteContext;
       readonly resumeNote?: string;
       readonly greetOnReadyPrompt?: string;
     },
   ): Promise<void> {
-    const startMuted = useLiveVoiceStore.getState().muted || this.backgroundPaused;
-    let micStream: MediaStream | null = null;
-    if (!startMuted) {
-      const audioConstraint: MediaTrackConstraints = {
-        echoCancellation: true,
-        noiseSuppression: true,
-        autoGainControl: true,
-      };
-      micStream = await navigator.mediaDevices.getUserMedia({ audio: audioConstraint });
-      if (token !== this.sessionToken) {
-        micStream.getTracks().forEach((track) => track.stop());
-        return;
-      }
-      this.micStream = micStream;
-    }
+    const storeState = useLiveVoiceStore.getState();
+    const supportsVideo = realtimeVoiceModelSupportsVideo(options.model);
+    const transport = new OpenAiLiveTransport();
+    this.openAiTransport = transport;
 
-    const pc = new RTCPeerConnection();
-    this.pc = pc;
-
-    const audioEl = document.createElement("audio");
-    audioEl.autoplay = true;
-    audioEl.muted = useLiveVoiceStore.getState().speakerMuted || this.backgroundPaused;
-    audioEl.style.display = "none";
-    document.body.appendChild(audioEl);
-    this.remoteAudioEl = audioEl;
-
-    const audioCtx = new AudioContext();
-    this.audioContext = audioCtx;
-    if (micStream) {
-      const inputSource = audioCtx.createMediaStreamSource(micStream);
-      const inputAnalyser = audioCtx.createAnalyser();
-      inputAnalyser.fftSize = 256;
-      inputAnalyser.smoothingTimeConstant = 0.72;
-      inputSource.connect(inputAnalyser);
-      this.inputAnalyser = inputAnalyser;
-    }
-
-    let dc: RTCDataChannel | null = null;
-    const disposeLocalAttempt = () => {
-      try {
-        dc?.close();
-      } catch {
-        // Ignore close errors.
-      }
-      try {
-        pc.close();
-      } catch {
-        // Ignore close errors.
-      }
-      if (micStream) {
-        micStream.getTracks().forEach((track) => track.stop());
-      }
-      audioEl.srcObject = null;
-      audioEl.remove();
-      void audioCtx.close().catch(() => undefined);
-    };
-
-    pc.ontrack = (event) => {
-      if (token !== this.sessionToken) return;
-      const remoteStream = event.streams[0];
-      if (!remoteStream) return;
-      audioEl.srcObject = remoteStream;
-      void audioEl.play().catch(() => undefined);
-      // Clone the remote stream for the analyser so Chromium's native WebRTC AEC reference on audioEl stays untouched.
-      if (this.audioContext) {
-        if (this.remoteAudioCloneStream) {
-          this.remoteAudioCloneStream.getTracks().forEach((t) => t.stop());
-        }
-        const clone = remoteStream.clone();
-        this.remoteAudioCloneStream = clone;
-        const outputSource = this.audioContext.createMediaStreamSource(clone);
-        const outputAnalyser = this.audioContext.createAnalyser();
-        outputAnalyser.fftSize = 256;
-        outputAnalyser.smoothingTimeConstant = 0.68;
-        outputSource.connect(outputAnalyser);
-        this.outputAnalyser = outputAnalyser;
-      }
-    };
-
-    pc.onconnectionstatechange = () => {
-      if (token !== this.sessionToken) return;
-      this.logEvent("info", "openai.pc.state", { state: pc.connectionState });
-      if (pc.connectionState === "failed" || pc.connectionState === "disconnected") {
-        this.stop("Live Voice connection dropped.");
-      }
-    };
-
-    // Keep mic gated until session.created + history seeding complete so stray audio never races setup.
-    if (micStream) {
-      for (const track of micStream.getAudioTracks()) {
-        track.enabled = false;
-        this.openAiAudioSender = pc.addTrack(track, micStream);
-      }
-    } else {
-      const transceiver = pc.addTransceiver("audio", { direction: "sendrecv" });
-      this.openAiAudioSender = transceiver.sender;
-    }
-
-    this.openAiSessionSeeded = false;
-    this.openAiPendingGreetPrompt = options.greetOnReadyPrompt ?? null;
-
-    dc = pc.createDataChannel("oai-events");
-    this.dc = dc;
-    dc.addEventListener("open", () => {
-      if (token !== this.sessionToken) return;
-      this.logEvent("info", "openai.dc.open");
-      useLiveVoiceStore.getState().setActivity("thinking", "Manifesting...");
-      // Fallback: if session.created was already sent before dc.open settled or delayed >1.2s, seed and go live.
-      window.setTimeout(() => {
-        if (token !== this.sessionToken || this.openAiSessionSeeded) return;
-        this.seedOpenAiHistoryAndEnableMic(token);
-      }, 1200);
+    const offerSdp = await transport.prepareOffer({
+      muted: storeState.muted || this.backgroundPaused || isOrbWhistlePlaying(),
+      speakerMuted: storeState.speakerMuted || this.backgroundPaused,
+      enableVideo: supportsVideo,
+      callbacks: {
+        onReady: () => {
+          if (token !== this.sessionToken || this.openAiTransport !== transport) return;
+          recordOrbActiveAt();
+          useLiveVoiceStore.getState().setPhase("active", {
+            model: options.model,
+            voice: options.voice,
+            supportsVideo,
+          });
+          useLiveVoiceStore.getState().setActivity("listening", null);
+          if (this.pendingUserTextMessages.length > 0) {
+            const queued = this.pendingUserTextMessages.splice(0);
+            for (const msg of queued) {
+              this.sendTextMessage(msg);
+            }
+          } else if (options.greetOnReadyPrompt && !this.backgroundPaused) {
+            transport.appendCommentary(options.greetOnReadyPrompt);
+          }
+        },
+        onError: (message) => {
+          if (token !== this.sessionToken || this.openAiTransport !== transport) return;
+          this.stop(message);
+        },
+        onServerError: (_code, message) => {
+          if (token !== this.sessionToken || this.openAiTransport !== transport) return;
+          useLiveVoiceStore.getState().appendTranscript({
+            id: `err-${Date.now()}`,
+            kind: "assistant",
+            text: `(${message})`,
+            createdAt: Date.now(),
+          });
+        },
+        onClose: () => {
+          if (token !== this.sessionToken || this.openAiTransport !== transport) return;
+          if (useLiveVoiceStore.getState().phase === "active") {
+            this.stop();
+          }
+        },
+        onAssistantAudioActivity: (speaking) => {
+          if (token !== this.sessionToken || this.openAiTransport !== transport) return;
+          const store = useLiveVoiceStore.getState();
+          if (speaking) {
+            store.setActivity("speaking", null);
+            void this.flushPendingTranscriptToServer();
+            if (this.pendingEndAction) {
+              this.extendPendingEndWhileSpeaking(token);
+            }
+          } else {
+            if (this.pendingEndAction) {
+              this.finishPendingEndAfter(token, 420);
+              return;
+            }
+            if (store.activity === "speaking") {
+              store.setActivity("listening", null);
+            }
+          }
+        },
+        onUserSpeechChange: (speaking, confirmed) => {
+          if (token !== this.sessionToken || this.openAiTransport !== transport) return;
+          useLiveVoiceStore.getState().setUserSpeaking(speaking, confirmed);
+        },
+        onUserTranscriptDelta: (turnId, delta) => {
+          if (token !== this.sessionToken || this.openAiTransport !== transport) return;
+          useLiveVoiceStore.getState().upsertStreamingTranscript(turnId, "user", delta, "delta");
+        },
+        onUserTranscriptFinalized: (turnId, fullText) => {
+          if (token !== this.sessionToken || this.openAiTransport !== transport) return;
+          useLiveVoiceStore.getState().upsertStreamingTranscript(turnId, "user", fullText, "done");
+          void this.persistEntries([
+            {
+              id: turnId,
+              role: "user",
+              text: fullText,
+              createdAt: Date.now(),
+              provider: "openai",
+            },
+          ]);
+        },
+        onAssistantTranscriptDelta: (turnId, delta) => {
+          if (token !== this.sessionToken || this.openAiTransport !== transport) return;
+          useLiveVoiceStore
+            .getState()
+            .upsertStreamingTranscript(turnId, "assistant", delta, "delta");
+        },
+        onAssistantTranscriptFinalized: (turnId, fullText) => {
+          if (token !== this.sessionToken || this.openAiTransport !== transport) return;
+          useLiveVoiceStore
+            .getState()
+            .upsertStreamingTranscript(turnId, "assistant", fullText, "done");
+          void this.persistEntries([
+            {
+              id: turnId,
+              role: "assistant",
+              text: fullText,
+              createdAt: Date.now(),
+              provider: "openai",
+            },
+          ]);
+        },
+        onDelegationStateChange: (active, statusHint) => {
+          if (token !== this.sessionToken || this.openAiTransport !== transport) return;
+          const store = useLiveVoiceStore.getState();
+          if (active) {
+            if (!transport.isAssistantSpeaking && store.activity !== "speaking") {
+              store.setActivity(statusHint ? "tool" : "thinking", statusHint);
+            } else if (statusHint) {
+              store.setActivity(store.activity, statusHint);
+            }
+          } else if (!transport.isAssistantSpeaking && store.activity !== "speaking") {
+            store.setActivity("listening", null);
+          }
+        },
+        onToolCall: (call) => {
+          if (token !== this.sessionToken || this.openAiTransport !== transport) return;
+          void this.runToolCall(token, call.callId, call.name, call.argumentsJson, "openai", {
+            deferOpenAiResponse: true,
+          }).then((outcome) => {
+            if (token !== this.sessionToken || this.openAiTransport !== transport || !outcome) {
+              return;
+            }
+            transport.completeToolCall({
+              callId: outcome.callId,
+              outputJson: outcome.outputJson,
+              ...(outcome.previewImage ? { previewImage: outcome.previewImage } : {}),
+            });
+          });
+        },
+        onVideoStateChange: (mode, stream) => {
+          if (token !== this.sessionToken || this.openAiTransport !== transport) return;
+          useLiveVoiceStore.getState().setVideoMode(mode);
+          this.publishVideoStream(stream);
+        },
+        onLog: (level, event, detail) => {
+          if (token !== this.sessionToken) return;
+          this.logEvent(level, event, detail);
+        },
+      },
     });
-    dc.addEventListener("message", (event) => {
-      if (token !== this.sessionToken) return;
-      if (typeof event.data !== "string") return;
-      this.handleOpenAiEvent(token, event.data);
-    });
-    dc.addEventListener("close", () => {
-      if (token !== this.sessionToken) return;
-      if (useLiveVoiceStore.getState().phase === "active") {
-        this.stop();
-      }
-    });
 
-    const offer = await pc.createOffer();
-    await pc.setLocalDescription(offer);
-    if (!offer.sdp) {
-      throw new Error("Browser failed to create a WebRTC offer.");
+    if (token !== this.sessionToken || this.openAiTransport !== transport) {
+      transport.close();
+      return;
     }
 
     const uiContext = this.buildSessionContext(options.getRouteContext, options.resumeNote);
     const session = await runEnvironmentSpeech(
       createRealtimeVoiceSession(options.prepared, {
         provider: "openai",
-        sdp: offer.sdp,
+        sdp: offerSdp,
         model: options.model,
         voice: options.voice,
         speechRate: options.speechRate,
+        speechEagerness: options.speechEagerness,
         miniOrbEnabled: this.miniOrbEnabled,
         uiContext,
       }),
     );
 
-    if (token !== this.sessionToken) {
-      disposeLocalAttempt();
+    if (token !== this.sessionToken || this.openAiTransport !== transport) {
+      transport.close();
       return;
     }
     if (session.transport !== "webrtc") {
-      throw new Error("Expected a WebRTC answer for OpenAI Realtime.");
+      throw new Error("Expected a WebRTC answer for OpenAI GPT-Live.");
     }
 
-    await pc.setRemoteDescription({
-      type: "answer",
-      sdp: session.answerSdp,
-    });
+    await transport.applyAnswer(session.answerSdp, session.sessionId);
   }
 
   public stop(errorMessage?: string): void {
@@ -1177,21 +1149,12 @@ class LiveVoiceSessionController {
 
   public setMuted(next: boolean): void {
     useLiveVoiceStore.getState().setMuted(next);
-    const effectiveMuted = next || this.backgroundPaused;
+    const effectiveMuted = next || this.backgroundPaused || isOrbWhistlePlaying();
+    if (this.openAiTransport) {
+      this.openAiTransport.setMuted(effectiveMuted);
+    }
     if (this.geminiTransport) {
       this.geminiTransport.setMuted(effectiveMuted);
-    }
-    if (this.micStream) {
-      for (const track of this.micStream.getAudioTracks()) {
-        track.enabled = !effectiveMuted;
-      }
-    } else if (!effectiveMuted && this.pc && this.openAiAudioSender) {
-      const currentToken = this.sessionToken;
-      void this.ensureOpenAiMicCapture(currentToken).catch((error) => {
-        this.logEvent("warn", "openai.micLazyInitFailed", {
-          error: thrownErrorMessage(error) ?? String(error),
-        });
-      });
     }
   }
 
@@ -1208,36 +1171,17 @@ class LiveVoiceSessionController {
     const effectiveMicMuted = store.muted || paused;
     const effectiveSpeakerMuted = store.speakerMuted || paused;
 
+    if (this.openAiTransport) {
+      this.openAiTransport.setMuted(effectiveMicMuted);
+      this.openAiTransport.setSpeakerMuted(effectiveSpeakerMuted);
+    }
     if (this.geminiTransport) {
       this.geminiTransport.setMuted(effectiveMicMuted);
       this.geminiTransport.setSpeakerMuted(effectiveSpeakerMuted);
     }
-    if (this.micStream) {
-      for (const track of this.micStream.getAudioTracks()) {
-        track.enabled = !effectiveMicMuted;
-      }
-    } else if (!effectiveMicMuted && this.pc && this.openAiAudioSender) {
-      const currentToken = this.sessionToken;
-      void this.ensureOpenAiMicCapture(currentToken).catch((error) => {
-        this.logEvent("warn", "openai.micLazyInitFailed", {
-          error: thrownErrorMessage(error) ?? String(error),
-        });
-      });
-    }
-    if (this.remoteAudioEl) {
-      this.remoteAudioEl.muted = effectiveSpeakerMuted;
-    }
 
     if (paused) {
       stopOrbWhistle();
-      this.openAiPendingGreetPrompt = null;
-      this.openAiSequencer.clearQueuedCreate();
-      if (this.dc && this.dc.readyState === "open") {
-        this.sendOpenAiEvent({ type: "input_audio_buffer.clear" });
-        if (this.openAiSequencer.isResponseActive) {
-          this.sendOpenAiEvent({ type: "response.cancel" });
-        }
-      }
       if (store.activity === "speaking" || store.activity === "thinking") {
         store.setActivity("listening", null);
       }
@@ -1377,7 +1321,7 @@ class LiveVoiceSessionController {
         const waitDeadline = performance.now() + 4_500;
         while (
           token === this.sessionToken &&
-          (this.openAiSequencer.isAudioBufferActive || this.openAiSequencer.isResponseActive) &&
+          this.openAiTransport?.isAssistantSpeaking &&
           performance.now() < waitDeadline
         ) {
           await new Promise<void>((resolve) => {
@@ -1511,25 +1455,14 @@ class LiveVoiceSessionController {
       this.geminiTransport.sendTextMessage(prompt);
       return;
     }
-    if (!this.dc || this.dc.readyState !== "open") return;
-    // Discard any stale ambient VAD buffer before injecting a system notification so room noise
-    // or speaker bleed cannot commit a phantom user turn right after Orb reports the result.
-    if (!store.userSpeaking || liveVoiceAudioTelemetry.inputLevel < 0.04) {
-      this.sendOpenAiEvent({ type: "input_audio_buffer.clear" });
-      if (store.userSpeaking) {
-        store.setUserSpeaking(false, false);
-      }
+    if (this.openAiTransport) {
+      const liveCommentary = isOrbSubagent
+        ? info.status === "completed"
+          ? `Mini-Orb "${info.title}" finished: ${cleanSummary.slice(0, 1200)}. Tell the user naturally in 1-3 crisp sentences (if a visual card or drawing was shown on screen, give a brief 1-sentence cue pointing to it).`
+          : `Mini-Orb "${info.title}" failed (${info.status}): ${cleanSummary.slice(0, 1000)}. Let the user know briefly what went wrong.`
+        : `Background thread "${info.title}" finished (${info.status}).${cleanSummary ? ` ${cleanSummary}` : ""} Give the user a quick, natural 1-sentence heads-up.`;
+      this.openAiTransport.appendCommentary(liveCommentary);
     }
-    this.sendOpenAiEvent({
-      type: "conversation.item.create",
-      item: {
-        type: "message",
-        role: "user",
-        content: [{ type: "input_text", text: prompt }],
-      },
-    });
-    this.openAiSequencer.requestCreate("notification");
-    this.maybeSendOpenAiResponseCreate();
   }
 
   public toggleMute(): void {
@@ -1539,24 +1472,20 @@ class LiveVoiceSessionController {
   public setSpeechRate(nextRate: number): number {
     const clamped = clampRealtimeVoiceSpeechRate(nextRate);
     this.speechRate = clamped;
-    if (this.dc && this.dc.readyState === "open") {
-      this.sendOpenAiEvent({
-        type: "session.update",
-        session: {
-          type: "realtime",
-          audio: {
-            output: {
-              speed: clamped,
-            },
-          },
-        },
-      });
+    if (this.openAiTransport) {
+      this.openAiTransport.appendInstructions(
+        `Speaking pace preference updated to ${clamped}x. ${pacingGuidanceForRate(clamped)}`,
+      );
     }
     this.logEvent("info", "session.speechRate", {
       provider: this.activeProvider,
       speechRate: clamped,
     });
     return clamped;
+  }
+
+  public setSpeechEagerness(next: RealtimeVoiceSpeechEagerness): void {
+    this.speechEagerness = next;
   }
 
   public switchVoice(
@@ -1608,6 +1537,7 @@ class LiveVoiceSessionController {
       model: this.activeModel ?? normalizeRealtimeVoiceModel(this.activeProvider, undefined),
       voice: normalized,
       speechRate: this.speechRate,
+      speechEagerness: this.speechEagerness,
       thinkingLevel: this.thinkingLevel,
       miniOrbEnabled: this.miniOrbEnabled,
       router: this.router,
@@ -1676,11 +1606,11 @@ class LiveVoiceSessionController {
     const next = !useLiveVoiceStore.getState().speakerMuted;
     useLiveVoiceStore.getState().setSpeakerMuted(next);
     const effectiveSpeakerMuted = next || this.backgroundPaused;
+    if (this.openAiTransport) {
+      this.openAiTransport.setSpeakerMuted(effectiveSpeakerMuted);
+    }
     if (this.geminiTransport) {
       this.geminiTransport.setSpeakerMuted(effectiveSpeakerMuted);
-    }
-    if (this.remoteAudioEl) {
-      this.remoteAudioEl.muted = effectiveSpeakerMuted;
     }
   }
 
@@ -1726,33 +1656,26 @@ class LiveVoiceSessionController {
       return sent;
     }
 
-    if (!this.dc || this.dc.readyState !== "open") return false;
-    useLiveVoiceStore.getState().appendTranscript({
-      id,
-      kind: "user",
-      text: trimmed,
-      createdAt: now,
-    });
-    this.persistEntries([
-      {
+    if (!this.openAiTransport) return false;
+    const sent = this.openAiTransport.sendUserText(trimmed);
+    if (sent) {
+      useLiveVoiceStore.getState().appendTranscript({
         id,
-        role: "user",
+        kind: "user",
         text: trimmed,
         createdAt: now,
-        provider: "openai",
-      },
-    ]);
-    this.sendOpenAiEvent({
-      type: "conversation.item.create",
-      item: {
-        type: "message",
-        role: "user",
-        content: [{ type: "input_text", text: trimmed }],
-      },
-    });
-    this.openAiSequencer.requestCreate("user_text");
-    this.maybeSendOpenAiResponseCreate();
-    return true;
+      });
+      this.persistEntries([
+        {
+          id,
+          role: "user",
+          text: trimmed,
+          createdAt: now,
+          provider: "openai",
+        },
+      ]);
+    }
+    return sent;
   }
 
   private logEvent(
@@ -1777,438 +1700,6 @@ class LiveVoiceSessionController {
         ...(serialized ? { detail: serialized.slice(0, 2000) } : {}),
       }),
     ).catch(() => undefined);
-  }
-
-  private sendOpenAiEvent(payload: Record<string, unknown>): void {
-    if (!this.dc || this.dc.readyState !== "open") return;
-    this.dc.send(JSON.stringify(payload));
-  }
-
-  private seedOpenAiHistoryAndEnableMic(token: number): void {
-    if (this.openAiSessionSeeded || token !== this.sessionToken) return;
-    this.openAiSessionSeeded = true;
-    const storeState = useLiveVoiceStore.getState();
-    const sameEnvironment =
-      this.prepared !== null && storeState.transcriptEnvironmentId === this.prepared.environmentId;
-    const recentTurns = sameEnvironment
-      ? storeState.transcript
-          .filter(
-            (entry): entry is Extract<typeof entry, { kind: "user" | "assistant" }> =>
-              (entry.kind === "user" || entry.kind === "assistant") &&
-              !entry.id.startsWith("err-") &&
-              entry.text.trim().length > 0,
-          )
-          .slice(-12)
-      : [];
-    // Never leave an unanswered user turn dangling at the end of seeded history.
-    while (recentTurns.length > 0 && recentTurns[recentTurns.length - 1]?.kind === "user") {
-      recentTurns.pop();
-    }
-    let seededChars = 0;
-    let userCount = 0;
-    let assistantCount = 0;
-    for (const entry of recentTurns) {
-      const text = entry.text.trim().slice(0, 800);
-      seededChars += text.length;
-      if (entry.kind === "user") {
-        userCount += 1;
-        this.sendOpenAiEvent({
-          type: "conversation.item.create",
-          item: {
-            type: "message",
-            role: "user",
-            content: [{ type: "input_text", text }],
-          },
-        });
-      } else {
-        assistantCount += 1;
-        this.sendOpenAiEvent({
-          type: "conversation.item.create",
-          item: {
-            type: "message",
-            role: "assistant",
-            status: "completed",
-            content: [{ type: "output_text", text }],
-          },
-        });
-      }
-    }
-    if (recentTurns.length > 0) {
-      this.logEvent("info", "openai.seededHistory", {
-        count: recentTurns.length,
-        userCount,
-        assistantCount,
-        totalChars: seededChars,
-      });
-    }
-    if (this.micStream) {
-      const unmuted = !useLiveVoiceStore.getState().muted && !this.backgroundPaused;
-      for (const track of this.micStream.getAudioTracks()) {
-        track.enabled = unmuted;
-      }
-    }
-    const store = useLiveVoiceStore.getState();
-    recordOrbActiveAt();
-    store.setPhase("active", {
-      ...(this.activeModel ? { model: this.activeModel } : {}),
-      ...(this.activeVoice ? { voice: this.activeVoice } : {}),
-    });
-    store.setActivity("listening", null);
-    this.startTelemetryLoop(token);
-    const greet = this.openAiPendingGreetPrompt;
-    this.openAiPendingGreetPrompt = null;
-    if (this.pendingUserTextMessages.length > 0) {
-      const queued = this.pendingUserTextMessages.splice(0);
-      for (const msg of queued) {
-        this.sendTextMessage(msg);
-      }
-    } else if (greet && !this.backgroundPaused) {
-      this.sendOpenAiEvent({
-        type: "conversation.item.create",
-        item: {
-          type: "message",
-          role: "user",
-          content: [{ type: "input_text", text: greet }],
-        },
-      });
-      this.openAiSequencer.requestCreate("greeting");
-      this.maybeSendOpenAiResponseCreate();
-    }
-  }
-
-  private clearOpenAiAudioWaitTimer(): void {
-    if (this.openAiAudioWaitTimer !== null) {
-      window.clearTimeout(this.openAiAudioWaitTimer);
-      this.openAiAudioWaitTimer = null;
-    }
-  }
-
-  private maybeSendOpenAiResponseCreate(): void {
-    if (!this.openAiSequencer.hasQueuedCreate || this.backgroundPaused || isOrbWhistlePlaying()) {
-      return;
-    }
-    const dispatched = this.openAiSequencer.tryDispatch({
-      pendingTools: this.openAiPendingToolCalls,
-      blocked: this.backgroundPaused || isOrbWhistlePlaying(),
-    });
-    if (!dispatched) {
-      this.logEvent("info", "openai.responseCreate.deferred", {
-        responseActive: this.openAiSequencer.isResponseActive,
-        pendingTools: this.openAiPendingToolCalls,
-        audioBufferActive: this.openAiSequencer.isAudioBufferActive,
-      });
-      // Safety fallback if output_audio_buffer.stopped is ever missed while waiting to speak post-tool.
-      if (
-        !this.openAiSequencer.isResponseActive &&
-        this.openAiPendingToolCalls === 0 &&
-        this.openAiSequencer.isAudioBufferActive &&
-        this.openAiAudioWaitTimer === null
-      ) {
-        const expectedToken = this.sessionToken;
-        this.openAiAudioWaitTimer = window.setTimeout(() => {
-          this.openAiAudioWaitTimer = null;
-          if (expectedToken !== this.sessionToken) return;
-          if (this.openAiSequencer.isAudioBufferActive) {
-            this.logEvent("warn", "openai.audioBuffer.waitTimeout");
-            this.openAiSequencer.onAudioBufferStopped();
-            this.maybeSendOpenAiResponseCreate();
-          }
-        }, 6_000);
-      }
-      return;
-    }
-    this.clearOpenAiAudioWaitTimer();
-    if (!this.dc || this.dc.readyState !== "open") return;
-    if (this.pendingOpenAiPreviewImages.length > 0) {
-      const queued = this.pendingOpenAiPreviewImages.splice(0);
-      for (const img of queued) {
-        this.logEvent("info", "openai.previewImage.sent", {
-          dataUrlChars: img.dataUrl.length,
-        });
-        this.sendOpenAiEvent({
-          type: "conversation.item.create",
-          item: {
-            type: "message",
-            role: "user",
-            content: [
-              { type: "input_text", text: img.caption },
-              { type: "input_image", image_url: img.dataUrl },
-            ],
-          },
-        });
-      }
-    }
-    this.logEvent("info", "openai.responseCreate.sent", {
-      eventId: dispatched.eventId,
-      reason: dispatched.reason,
-    });
-    this.sendOpenAiEvent({ type: "response.create", event_id: dispatched.eventId });
-  }
-
-  private handleOpenAiEvent(token: number, raw: string): void {
-    let event: RealtimeServerEvent;
-    try {
-      event = JSON.parse(raw) as RealtimeServerEvent;
-    } catch {
-      return;
-    }
-
-    const store = useLiveVoiceStore.getState();
-
-    switch (event.type) {
-      case "session.created": {
-        const sess = event.session ?? {};
-        const audio = (sess.audio ?? {}) as Record<string, unknown>;
-        const audioIn = (audio.input ?? {}) as Record<string, unknown>;
-        const audioOut = (audio.output ?? {}) as Record<string, unknown>;
-        this.logEvent("info", "openai.session.created", {
-          model: sess.model,
-          voice: audioOut.voice,
-          speed: audioOut.speed,
-          outputModalities: sess.output_modalities,
-          turnDetection: audioIn.turn_detection,
-          noiseReduction: audioIn.noise_reduction,
-          toolCount: Array.isArray(sess.tools) ? sess.tools.length : 0,
-        });
-        this.seedOpenAiHistoryAndEnableMic(token);
-        break;
-      }
-      case "session.updated": {
-        this.logEvent("info", "openai.session.updated");
-        break;
-      }
-      case "input_audio_buffer.speech_started": {
-        const truncate = this.openAiSequencer.onSpeechStarted(performance.now());
-        if (truncate) {
-          this.sendOpenAiEvent({
-            type: "conversation.item.truncate",
-            ...truncate,
-          });
-        }
-        this.logEvent("info", "openai.vad.speechStarted", {
-          itemId: event.item_id,
-          audioStartMs: event.audio_start_ms,
-          responseActive: this.openAiSequencer.isResponseActive,
-          audioBufferActive: this.openAiSequencer.isAudioBufferActive,
-          truncatedMs: truncate?.audio_end_ms ?? null,
-        });
-        store.setUserSpeaking(true, true);
-        store.setActivity("listening", null);
-        break;
-      }
-      case "input_audio_buffer.speech_stopped": {
-        this.logEvent("info", "openai.vad.speechStopped", {
-          itemId: event.item_id,
-          audioEndMs: event.audio_end_ms,
-        });
-        store.setUserSpeaking(false, false);
-        store.setActivity("thinking", "Thinking…");
-        break;
-      }
-      case "conversation.item.truncated": {
-        this.logEvent("info", "openai.item.truncated", {
-          itemId: event.item_id,
-          audioEndMs: event.audio_end_ms,
-        });
-        break;
-      }
-      case "conversation.item.input_audio_transcription.completed": {
-        if (event.transcript && event.transcript.trim().length > 0) {
-          const text = event.transcript.trim();
-          this.logEvent("info", "openai.transcript.user", {
-            itemId: event.item_id,
-            chars: text.length,
-          });
-          const now = Date.now();
-          const id = event.item_id ?? `user-${now}`;
-          store.appendTranscript({
-            id,
-            kind: "user",
-            text,
-            createdAt: now,
-          });
-          this.persistEntries([
-            {
-              id,
-              role: "user",
-              text,
-              createdAt: now,
-              provider: "openai",
-            },
-          ]);
-        }
-        break;
-      }
-      case "output_audio_buffer.started": {
-        this.openAiSequencer.onAudioBufferStarted(performance.now());
-        this.logEvent("info", "openai.audioBuffer.started", { responseId: event.response_id });
-        store.setActivity("speaking", null);
-        if (this.pendingEndAction) {
-          this.extendPendingEndWhileSpeaking(token);
-        }
-        break;
-      }
-      case "response.output_audio.delta": {
-        this.openAiSequencer.onAssistantItemActivity(event.item_id);
-        store.setActivity("speaking", null);
-        if (this.pendingEndAction) {
-          this.extendPendingEndWhileSpeaking(token);
-        }
-        break;
-      }
-      case "output_audio_buffer.cleared":
-      case "output_audio_buffer.stopped": {
-        this.openAiSequencer.onAudioBufferStopped();
-        this.clearOpenAiAudioWaitTimer();
-        this.logEvent(
-          "info",
-          event.type === "output_audio_buffer.cleared"
-            ? "openai.audioBuffer.cleared"
-            : "openai.audioBuffer.stopped",
-          { responseId: event.response_id },
-        );
-        if (this.pendingEndAction) {
-          this.finishPendingEndAfter(token, 420);
-          break;
-        }
-        if (this.openAiSequencer.hasQueuedCreate) {
-          this.maybeSendOpenAiResponseCreate();
-          break;
-        }
-        if (store.activity === "speaking" || store.activity === "thinking") {
-          store.setActivity("listening", null);
-        }
-        break;
-      }
-      case "response.created": {
-        this.openAiSequencer.onResponseCreated();
-        this.logEvent("info", "openai.response.created", {
-          responseId: event.response?.id,
-          status: event.response?.status,
-        });
-        break;
-      }
-      case "response.done": {
-        this.openAiSequencer.onResponseDone();
-        const outputTypes = Array.isArray(event.response?.output)
-          ? event.response.output.map((o) => (o.name ? `${o.type}:${o.name}` : o.type))
-          : [];
-        this.logEvent("info", "openai.response.done", {
-          responseId: event.response?.id,
-          status: event.response?.status,
-          statusDetails: event.response?.status_details,
-          outputTypes,
-          audioBufferActive: this.openAiSequencer.isAudioBufferActive,
-          pendingTools: this.openAiPendingToolCalls,
-        });
-        if (this.pendingEndAction) {
-          // Wait for output_audio_buffer.stopped when speech is actively draining over WebRTC.
-          if (!this.pendingEndAction.sawSpeech) {
-            this.finishPendingEndAfter(token, 700);
-          } else {
-            this.finishPendingEndAfter(token, 4500);
-          }
-          break;
-        }
-        if (this.openAiSequencer.hasQueuedCreate) {
-          this.maybeSendOpenAiResponseCreate();
-          break;
-        }
-        if (
-          !this.openAiSequencer.isAudioBufferActive &&
-          (store.activity === "speaking" || store.activity === "thinking")
-        ) {
-          store.setActivity("listening", null);
-        }
-        break;
-      }
-      case "response.output_audio_transcript.delta": {
-        this.openAiSequencer.onAssistantItemActivity(event.item_id);
-        if (event.delta) {
-          store.upsertStreamingTranscript(
-            event.item_id ?? "assistant-current",
-            "assistant",
-            event.delta,
-            "delta",
-          );
-        }
-        break;
-      }
-      case "response.output_audio_transcript.done": {
-        if (event.transcript) {
-          const text = event.transcript.trim();
-          this.logEvent("info", "openai.transcript.assistant", {
-            itemId: event.item_id,
-            chars: text.length,
-          });
-          const now = Date.now();
-          const id = event.item_id ?? `assistant-${now}`;
-          store.upsertStreamingTranscript(id, "assistant", event.transcript, "done");
-          if (text) {
-            this.persistEntries([
-              {
-                id,
-                role: "assistant",
-                text,
-                createdAt: now,
-                provider: "openai",
-              },
-            ]);
-          }
-        }
-        break;
-      }
-      case "response.function_call_arguments.done": {
-        if (event.call_id && event.name) {
-          this.openAiPendingToolCalls += 1;
-          void this.runToolCall(
-            token,
-            event.call_id,
-            event.name,
-            event.arguments ?? "{}",
-            "openai",
-          ).finally(() => {
-            if (token !== this.sessionToken) return;
-            this.openAiPendingToolCalls = Math.max(0, this.openAiPendingToolCalls - 1);
-            this.maybeSendOpenAiResponseCreate();
-          });
-        }
-        break;
-      }
-      case "error": {
-        const message = event.error?.message;
-        const code = event.error?.code;
-        if (
-          code === "conversation_already_has_active_response" ||
-          (message && /already has an active response/i.test(message))
-        ) {
-          const deferred = this.openAiSequencer.onAlreadyActiveResponseError(event.error?.event_id);
-          this.logEvent("warn", "openai.responseRaceDeferred", {
-            code,
-            message,
-            deferred,
-          });
-          break;
-        }
-        if (message) {
-          this.logEvent("warn", "openai.serverError", {
-            code,
-            param: event.error?.param,
-            eventId: event.error?.event_id,
-            message,
-          });
-          store.appendTranscript({
-            id: `err-${Date.now()}`,
-            kind: "assistant",
-            text: `(${message})`,
-            createdAt: Date.now(),
-          });
-        }
-        break;
-      }
-      default:
-        break;
-    }
   }
 
   private async runGeminiToolCallBatch(
@@ -2255,7 +1746,7 @@ class LiveVoiceSessionController {
     name: string,
     argumentsJson: string,
     provider: RealtimeVoiceProvider,
-    options?: { readonly deferGeminiResponse?: boolean },
+    options?: { readonly deferGeminiResponse?: boolean; readonly deferOpenAiResponse?: boolean },
   ): Promise<{
     readonly callId: string;
     readonly name: string;
@@ -2628,84 +2119,20 @@ class LiveVoiceSessionController {
       });
       return null;
     }
-    this.sendOpenAiEvent({
-      type: "conversation.item.create",
-      item: {
-        type: "function_call_output",
-        call_id: callId,
-        output: outputJson,
-      },
-    });
-    if (previewImage) {
-      this.pendingOpenAiPreviewImages.push(previewImage);
+    if (options?.deferOpenAiResponse) {
+      return {
+        callId,
+        name,
+        outputJson,
+        ...(previewImage ? { previewImage } : {}),
+      };
     }
-    this.openAiSequencer.requestCreate("tool_output");
+    this.openAiTransport?.completeToolCall({
+      callId,
+      outputJson,
+      ...(previewImage ? { previewImage } : {}),
+    });
     return null;
-  }
-
-  private startTelemetryLoop(token: number): void {
-    const inputWave = new Uint8Array(256);
-    const outputData = new Uint8Array(128);
-    let localSpeechActive = false;
-    let lastSpeechMs = 0;
-
-    const sample = () => {
-      if (token !== this.sessionToken) return;
-      if (this.inputAnalyser) {
-        const liveState = useLiveVoiceStore.getState();
-        const muted = liveState.muted || liveState.backgroundPaused;
-        if (muted) {
-          liveVoiceAudioTelemetry.inputLevel = 0;
-          if (localSpeechActive) {
-            localSpeechActive = false;
-            useLiveVoiceStore.getState().setUserSpeaking(false, false);
-          }
-        } else {
-          this.inputAnalyser.getByteTimeDomainData(inputWave);
-          let sumSq = 0;
-          for (let i = 0; i < inputWave.length; i++) {
-            const centered = ((inputWave[i] ?? 128) - 128) / 128;
-            sumSq += centered * centered;
-          }
-          const rms = Math.sqrt(sumSq / inputWave.length);
-          const level = Math.min(1, rms * 5.2);
-          liveVoiceAudioTelemetry.inputLevel =
-            liveVoiceAudioTelemetry.inputLevel * 0.55 + level * 0.45;
-          const now = performance.now();
-          if (rms > 0.022) {
-            lastSpeechMs = now;
-            if (!localSpeechActive) {
-              localSpeechActive = true;
-              useLiveVoiceStore.getState().setUserSpeaking(true);
-            }
-          } else if (localSpeechActive && now - lastSpeechMs > 550) {
-            localSpeechActive = false;
-            useLiveVoiceStore.getState().setUserSpeaking(false);
-          }
-        }
-      }
-
-      if (this.outputAnalyser) {
-        this.outputAnalyser.getByteFrequencyData(outputData);
-        let bass = 0;
-        let mid = 0;
-        let treble = 0;
-        for (let i = 0; i < 12; i++) bass += outputData[i] ?? 0;
-        for (let i = 12; i < 44; i++) mid += outputData[i] ?? 0;
-        for (let i = 44; i < 96; i++) treble += outputData[i] ?? 0;
-        const nBass = Math.min(1, bass / (12 * 165));
-        const nMid = Math.min(1, mid / (32 * 145));
-        const nTreble = Math.min(1, treble / (52 * 120));
-        liveVoiceAudioTelemetry.bass = liveVoiceAudioTelemetry.bass * 0.55 + nBass * 0.45;
-        liveVoiceAudioTelemetry.mid = liveVoiceAudioTelemetry.mid * 0.55 + nMid * 0.45;
-        liveVoiceAudioTelemetry.treble = liveVoiceAudioTelemetry.treble * 0.55 + nTreble * 0.45;
-        liveVoiceAudioTelemetry.outputLevel = Math.max(nBass, nMid, nTreble);
-      }
-
-      this.analyserFrameId = window.requestAnimationFrame(sample);
-    };
-
-    this.analyserFrameId = window.requestAnimationFrame(sample);
   }
 
   private cleanupResources(): void {
@@ -2714,12 +2141,7 @@ class LiveVoiceSessionController {
       this.unsubscribeWhistleState = null;
     }
     this.pendingEndAction = null;
-    this.openAiSequencer.reset();
-    this.openAiSessionSeeded = false;
-    this.openAiPendingGreetPrompt = null;
     this.pendingUserTextMessages = [];
-    this.openAiPendingToolCalls = 0;
-    this.pendingOpenAiPreviewImages = [];
     this.pendingThreadNotifications = [];
     this.geminiResumptionHandle = null;
     this.geminiResumptionReconnectAttempts = 0;
@@ -2728,56 +2150,19 @@ class LiveVoiceSessionController {
     this.backgroundPaused = false;
     this.subagentPollToken += 1;
     this.subagentAfterSeq = undefined;
-    this.clearOpenAiAudioWaitTimer();
     if (this.pendingEndTimer !== null) {
       window.clearTimeout(this.pendingEndTimer);
       this.pendingEndTimer = null;
+    }
+    if (this.openAiTransport) {
+      this.openAiTransport.close();
+      this.openAiTransport = null;
     }
     if (this.geminiTransport) {
       this.geminiTransport.close();
       this.geminiTransport = null;
     }
-    if (this.analyserFrameId !== null) {
-      window.cancelAnimationFrame(this.analyserFrameId);
-      this.analyserFrameId = null;
-    }
-    try {
-      this.dc?.close();
-    } catch {
-      // Ignore close errors.
-    }
-    this.dc = null;
-    try {
-      this.pc?.close();
-    } catch {
-      // Ignore close errors.
-    }
-    this.pc = null;
-    this.openAiAudioSender = null;
-    this.openAiMicInitPromise = null;
-    if (this.micStream) {
-      for (const track of this.micStream.getAudioTracks()) {
-        track.stop();
-      }
-      this.micStream = null;
-    }
-    if (this.remoteAudioCloneStream) {
-      for (const track of this.remoteAudioCloneStream.getTracks()) {
-        track.stop();
-      }
-      this.remoteAudioCloneStream = null;
-    }
-    if (this.remoteAudioEl) {
-      this.remoteAudioEl.srcObject = null;
-      this.remoteAudioEl.remove();
-      this.remoteAudioEl = null;
-    }
-    if (this.audioContext) {
-      void this.audioContext.close().catch(() => undefined);
-      this.audioContext = null;
-    }
-    this.inputAnalyser = null;
-    this.outputAnalyser = null;
+    this.publishVideoStream(null);
     resetLiveVoiceAudioTelemetry();
   }
 }

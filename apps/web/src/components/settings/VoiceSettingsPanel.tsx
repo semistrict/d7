@@ -27,6 +27,7 @@ import {
   DEFAULT_REALTIME_VOICE_MODEL,
   DEFAULT_REALTIME_VOICE_NAME,
   DEFAULT_REALTIME_VOICE_PROVIDER,
+  DEFAULT_REALTIME_VOICE_SPEECH_EAGERNESS,
   DEFAULT_REALTIME_VOICE_SPEECH_RATE,
   DEFAULT_REALTIME_VOICE_THINKING_LEVEL,
   DEFAULT_SPEECH_POST_PROCESSING_PROMPT,
@@ -37,6 +38,8 @@ import {
   REALTIME_VOICE_NAME_LABELS,
   REALTIME_VOICE_PROVIDER_LABELS,
   REALTIME_VOICE_PROVIDERS,
+  REALTIME_VOICE_SPEECH_EAGERNESS_LABELS,
+  REALTIME_VOICE_SPEECH_EAGERNESS_LEVELS,
   REALTIME_VOICE_SPEECH_RATE_PRESETS,
   REALTIME_VOICE_THINKING_LEVEL_LABELS,
   REALTIME_VOICE_THINKING_LEVELS,
@@ -51,6 +54,7 @@ import {
   type RealtimeVoiceModel,
   type RealtimeVoiceName,
   type RealtimeVoiceProvider,
+  type RealtimeVoiceSpeechEagerness,
   type RealtimeVoiceThinkingLevel,
   type ServerProvider,
   type SpeechAcceleration,
@@ -1889,6 +1893,8 @@ export function VoiceSettingsPanel() {
           );
           const effectiveThinkingLevel =
             settings.liveVoiceThinkingLevel ?? DEFAULT_REALTIME_VOICE_THINKING_LEVEL;
+          const effectiveSpeechEagerness =
+            settings.liveVoiceSpeechEagerness ?? DEFAULT_REALTIME_VOICE_SPEECH_EAGERNESS;
           const miniOrbEnabled = settings.liveVoiceMiniOrbEnabled ?? true;
           const formatThinkingLevelLabel = (level: RealtimeVoiceThinkingLevel) =>
             !miniOrbEnabled && level === "high"
@@ -1899,7 +1905,7 @@ export function VoiceSettingsPanel() {
             <>
               <SettingsRow
                 title={gt`Provider`}
-                description={gt`Choose between OpenAI Realtime (WebRTC) and Google Gemini Live.`}
+                description={gt`Choose between OpenAI GPT-Live (full-duplex audio & video) and Google Gemini Live.`}
                 control={
                   <Select
                     value={effectiveOrbProvider}
@@ -1959,6 +1965,36 @@ export function VoiceSettingsPanel() {
                   </Select>
                 }
               />
+              {effectiveOrbProvider === "openai" ? (
+                <SettingsRow
+                  title={gt`Speech eagerness`}
+                  description={gt`Controls how quickly GPT-Live jumps in during pauses in full-duplex conversation.`}
+                  control={
+                    <Select
+                      value={effectiveSpeechEagerness}
+                      onValueChange={(value) => {
+                        if (!value) return;
+                        const next = value as RealtimeVoiceSpeechEagerness;
+                        liveVoiceController.setSpeechEagerness(next);
+                        void updateClientSettings({ liveVoiceSpeechEagerness: next });
+                      }}
+                    >
+                      <SelectTrigger size="sm" aria-label={gt`Orb speech eagerness`}>
+                        <SelectValue>
+                          {REALTIME_VOICE_SPEECH_EAGERNESS_LABELS[effectiveSpeechEagerness]}
+                        </SelectValue>
+                      </SelectTrigger>
+                      <SelectPopup align="end" alignItemWithTrigger={false}>
+                        {REALTIME_VOICE_SPEECH_EAGERNESS_LEVELS.map((level) => (
+                          <SelectItem key={level} value={level}>
+                            {REALTIME_VOICE_SPEECH_EAGERNESS_LABELS[level]}
+                          </SelectItem>
+                        ))}
+                      </SelectPopup>
+                    </Select>
+                  }
+                />
+              ) : null}
               {effectiveOrbModel === "gemini-4-live" ? (
                 <SettingsRow
                   title={gt`Thinking level`}
