@@ -334,6 +334,12 @@ interface ComposerSendInput {
   }) => Promise<AtomCommandResult<void, unknown>>;
   /** Links a checked-out pull request to its thread; best effort, failures only logged. */
   readonly linkCheckoutPullRequest: (threadRef: ScopedThreadRef, url: string) => void;
+  readonly onMessageDispatched?: (info: {
+    readonly threadId: ThreadId;
+    readonly environmentId: EnvironmentId;
+    readonly title: string;
+    readonly text: string;
+  }) => void;
 }
 
 /**
@@ -420,6 +426,7 @@ export function useComposerSend(input: ComposerSendInput) {
     handleNewThreadInActiveProject,
     persistThreadSettingsForNextTurn,
     linkCheckoutPullRequest,
+    onMessageDispatched,
   } = input;
   const linkedEnvironments = useLinkedEnvironments(environmentId);
   const handleNewThread = useNewThreadHandler();
@@ -1826,6 +1833,12 @@ export function useComposerSend(input: ComposerSendInput) {
           else advanceToNextThread?.();
         }
         void recordPromptSent(environmentId);
+        onMessageDispatched?.({
+          threadId: threadIdForSend,
+          environmentId,
+          title: activeThread.title.trim() || title,
+          text: sendSnapshot.draftText,
+        });
       }
     }
 

@@ -6,17 +6,21 @@ import {
 } from "~/lib/dockyardApi";
 import type {
   MultiplayerLiveServerEvent,
+  OrgMentionNotification,
   OrgPresencePeer,
   WorkstreamItemRecord,
   WorkstreamSummary,
 } from "./multiplayerApi";
 import {
+  applyMentionsRead,
   clearComposerTyping,
   getFollowingPeerSnapshot,
   getFollowingUserIdSnapshot,
+  getMentionsSnapshot,
   getThreadAccessSnapshot,
   getThreadPeersSnapshot,
   getThreadTypingPeersSnapshot,
+  getUnreadMentionCountSnapshot,
   getWorkstreamDetailSnapshot,
   getWorkstreamPeersSnapshot,
   getWorkstreamsSnapshot,
@@ -27,6 +31,7 @@ import {
   resetMultiplayerLiveStoreForTests,
   startFollowingPeer,
   stopFollowingPeer,
+  subscribeMentionCreated,
   subscribeMultiplayerLiveStore,
 } from "./multiplayerLiveStore";
 
@@ -157,6 +162,29 @@ function makePeer(
     threadId: null,
     typingThreadId: null,
     updatedAt: 1_700_000_000_000,
+    ...partial,
+  };
+}
+
+function makeMention(
+  partial: Partial<OrgMentionNotification> & { id: string },
+): OrgMentionNotification {
+  return {
+    orgId: "org_acme",
+    recipientUserId: "usr_alice",
+    actorUserId: "usr_bob",
+    actorDisplayName: "Bob Rivera",
+    actorAvatarUrl: null,
+    targetKind: "thread",
+    threadId: "thr_1",
+    environmentId: "env_1",
+    workstreamId: null,
+    workstreamItemId: null,
+    targetTitle: "Checkout payment retries",
+    snippet: "Hey @alice can you take a look?",
+    matchedHandle: "alice",
+    readAt: null,
+    createdAt: 1_700_000_000_000,
     ...partial,
   };
 }
@@ -308,6 +336,93 @@ describe("multiplayerLiveStore", () => {
       clearDockyardContext();
       expect(MockWebSocket.instances[1]!.readyState).toBe(MockWebSocket.CLOSED);
     } finally {
+      unsubscribe();
+    }
+  });
+
+  it("tracks mentions from snapshot, live mention.created/mentions.read events, and clears on org switch", async () => {
+    let activeContext: DockyardContext | null = makeContext("org_acme", "acme");
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url =
+          typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+        if (url.includes("/api/dockyard/context")) {
+          if (!activeContext) return new Response(null, { status: 401 });
+          return Response.json(activeContext);
+        }
+        return Response.json({ mentions: [], unreadCount: 0 });
+      }),
+    );
+
+    await refreshDockyardContextNow();
+    const createdMentions: OrgMentionNotification[] = [];
+    const unsubscribe = subscribeMultiplayerLiveStore(() => {});
+    const unsubscribeMentionCreated = subscribeMentionCreated((mention) => {
+      createdMentions.push(mention);
+    });
+
+    try {
+      const ws1 = MockWebSocket.instances[0]!;
+      ws1.emitOpen();
+
+      const initialMention = makeMention({ id: "mnt_1", readAt: null });
+      ws1.emitEvent({
+        type: "snapshot",
+        workstreams: [],
+        peers: [],
+        threadAccess: [],
+        mentions: [initialMention],
+        unreadMentionCount: 1,
+      });
+
+      const snapshotMentions = getMentionsSnapshot();
+      expect(snapshotMentions).toEqual([initialMention]);
+      expect(getMentionsSnapshot()).toBe(snapshotMentions);
+      expect(getUnreadMentionCountSnapshot()).toBe(1);
+      expect(createdMentions).toHaveLength(0);
+
+      const liveMention = makeMention({
+        id: "mnt_2",
+        targetKind: "workstream",
+        threadId: null,
+        environmentId: null,
+        workstreamId: "ws_1",
+        targetTitle: "Ship Multiplayer",
+        snippet: "@alice please verify checks",
+      });
+      ws1.emitEvent({
+        type: "mention.created",
+        mention: liveMention,
+        unreadCount: 2,
+      });
+
+      expect(getMentionsSnapshot().map((m) => m.id)).toEqual(["mnt_2", "mnt_1"]);
+      expect(getUnreadMentionCountSnapshot()).toBe(2);
+      expect(createdMentions).toEqual([liveMention]);
+
+      // Optimistic mark read for one mention
+      applyMentionsRead({ mentionId: "mnt_2" });
+      expect(getUnreadMentionCountSnapshot()).toBe(1);
+      expect(getMentionsSnapshot().find((m) => m.id === "mnt_2")?.readAt).not.toBeNull();
+
+      // Server confirms mark all read
+      ws1.emitEvent({
+        type: "mentions.read",
+        mentionIds: ["mnt_1", "mnt_2"],
+        all: true,
+        unreadCount: 0,
+      });
+      expect(getUnreadMentionCountSnapshot()).toBe(0);
+      expect(getMentionsSnapshot().every((m) => m.readAt !== null)).toBe(true);
+
+      // Org switch resets mentions & unread count
+      activeContext = makeContext("org_beta", "beta");
+      await refreshDockyardContextNow();
+      expect(getMentionsSnapshot()).toHaveLength(0);
+      expect(getUnreadMentionCountSnapshot()).toBe(0);
+    } finally {
+      unsubscribeMentionCreated();
       unsubscribe();
     }
   });

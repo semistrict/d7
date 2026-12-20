@@ -531,6 +531,7 @@ export interface ChatComposerProps {
   isPreparingWorktree: boolean;
   canSteer: boolean;
   bannerItems: readonly ComposerBannerStackItem[];
+  aboveComposerBanner?: React.ReactNode;
   /** The Scroll to end button is showing just above the composer, where the level pill floats. */
   scrollToEndShown?: boolean;
   resumeCompactionTokens: number | null;
@@ -2836,6 +2837,22 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       }
       return;
     }
+    if (item.type === "member" || item.type === "team") {
+      if (trigger.kind !== "path") return;
+      const replacement = `@${item.handle} `;
+      const replacementRangeEnd = extendReplacementRangeForTrailingSpace(
+        snapshot.value,
+        trigger.rangeEnd,
+        replacement,
+      );
+      const applied = applyPromptReplacement(trigger.rangeStart, replacementRangeEnd, replacement, {
+        expectedText: snapshot.value.slice(trigger.rangeStart, replacementRangeEnd),
+      });
+      if (applied) {
+        setComposerHighlightedItemId(null);
+      }
+      return;
+    }
     if (item.type === "environment") {
       if (trigger.kind !== "path") return;
       const record = environmentContextRecord(item.environmentId, item.label);
@@ -4945,6 +4962,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         <div className="relative">{dictationPill}</div>
       )}
       <ThreadTypingIndicator threadId={routeKind === "server" ? activeThreadId : null} />
+      {props.aboveComposerBanner ? <div className="mb-2">{props.aboveComposerBanner}</div> : null}
       <ComposerBanner.Dock>
         <ComposerBanner.Column>
           <ComposerBannerStack items={shelfItems} />

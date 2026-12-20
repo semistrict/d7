@@ -54,6 +54,8 @@ import type { ComposerCommandItem } from "./ComposerCommandMenu";
 import { matchComposerModelItems } from "./composerModelMentions";
 import type { ModelEsque } from "./providerIconUtils";
 import type { ProviderInstanceEntry } from "../../providerInstances";
+import { useDockyardContext } from "../cloud/DockyardOrgSwitcher";
+import { matchMentionCandidates } from "../cloud/multiplayer/mentions";
 import {
   searchSlashCommandItems,
   slashCommandItemsForPromptPosition,
@@ -122,6 +124,7 @@ export function useComposerMenuItems({
 }) {
   const gt = useGT();
   const messages = useMessages();
+  const dockyardContext = useDockyardContext();
   // Thread mentions rank by recency as of when the composer mounted.
   const [now] = useState(() => Date.now());
   const composerTriggerKind = composerTrigger?.kind ?? null;
@@ -226,7 +229,37 @@ export function useComposerMenuItems({
   const items = ((): ComposerCommandItem[] => {
     if (!composerTrigger) return [];
     if (composerTrigger.kind === "path") {
+      const hasQuery = composerTrigger.query.trim().length > 0;
+      const orgMentionItems: ComposerCommandItem[] = dockyardContext
+        ? matchMentionCandidates(dockyardContext, composerTrigger.query)
+            .slice(0, hasQuery ? 8 : 5)
+            .map((candidate) =>
+              candidate.kind === "user"
+                ? {
+                    id: `member:${candidate.id}`,
+                    type: "member" as const,
+                    userId: candidate.id,
+                    handle: candidate.handle,
+                    displayName: candidate.displayName,
+                    avatarUrl: candidate.avatarUrl,
+                    isSelf: candidate.isSelf,
+                    label: candidate.displayName,
+                    description: `@${candidate.handle}`,
+                  }
+                : {
+                    id: `team:${candidate.id}`,
+                    type: "team" as const,
+                    teamId: candidate.id,
+                    handle: candidate.handle,
+                    name: candidate.displayName,
+                    memberCount: candidate.memberCount,
+                    label: candidate.displayName,
+                    description: `@${candidate.handle}`,
+                  },
+            )
+        : [];
       return [
+        ...(hasQuery ? orgMentionItems : []),
         ...matchComposerThreadItems(
           {
             shells: environmentThreadShells,
@@ -239,6 +272,7 @@ export function useComposerMenuItems({
           },
           messages,
         ),
+        ...(!hasQuery ? orgMentionItems : []),
         // An answer to an agent's question carries thread links, not machines.
         ...(questionAttachmentTarget === null && offersMachines
           ? matchComposerEnvironmentItems(

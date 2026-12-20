@@ -7,32 +7,38 @@ import {
   GitBranchIcon,
   LayersIcon,
   Link2Icon,
+  LogOutIcon,
   MessageSquareIcon,
+  PencilIcon,
   PlusIcon,
   StickyNoteIcon,
   Trash2Icon,
   UnlinkIcon,
+  UserPlusIcon,
+  UsersIcon,
 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { requestConfirmDialog } from "~/confirmDialog";
 import { isElectron } from "~/env";
+import type { DockyardContext } from "~/lib/dockyardApi";
 import { useQuietThreadShells } from "~/state/entities";
 import { cn } from "~/lib/utils";
-import { DockyardMemberAvatar } from "../DockyardMemberAvatar";
+import { DockyardMemberAvatar, formatDockyardMemberLabel } from "../DockyardMemberAvatar";
 import { useDockyardContext } from "../DockyardOrgSwitcher";
 import { WorkspacePageHeader } from "../../WorkspacePageHeader";
 import { Badge } from "../../ui/badge";
 import { Button } from "../../ui/button";
 import { CheckboxMark } from "../../ui/checkbox";
-import { Input } from "../../ui/input";
 import { Popover, PopoverPopup, PopoverTrigger } from "../../ui/popover";
 import { ScrollArea } from "../../ui/scroll-area";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../../ui/select";
 import { SidebarInset } from "../../ui/sidebar";
 import { Spinner } from "../../ui/spinner";
-import { Textarea } from "../../ui/textarea";
 import { toastManager } from "../../ui/toast";
+import { MentionInput, MentionTextarea } from "./MentionField";
+import { extractMentionHandles } from "./mentions";
 import {
+  createMentions,
   createWorkstreamItem,
   deleteWorkstream,
   deleteWorkstreamItem,
@@ -40,9 +46,13 @@ import {
   unlinkWorkstreamThread,
   updateWorkstream,
   updateWorkstreamItem,
+  updateWorkstreamParticipants,
+  type OrgPresencePeer,
+  type UninvitedMentionCandidate,
   type WorkstreamCheckStatus,
   type WorkstreamItemRecord,
   type WorkstreamStatus,
+  type WorkstreamSummary,
   type WorkstreamTaskStatus,
 } from "./multiplayerApi";
 import {
@@ -54,10 +64,15 @@ import {
   loadWorkstreamDetail,
   popActivePresence,
   pushActivePresence,
+  startFollowingPeer,
+  stopFollowingPeer,
+  useFollowingUserId,
   useWorkstreamDetail,
   useWorkstreamPeers,
 } from "./multiplayerLiveStore";
 import { PeerAvatarStack } from "./PeerAvatarStack";
+import { RichMentionText } from "./RichMentionText";
+import { UninvitedMentionsBanner } from "./UninvitedMentionsBanner";
 
 type WorkstreamTab = "tasks" | "checks" | "notes";
 
@@ -85,12 +100,328 @@ function checkStatusBadgeVariant(status: WorkstreamCheckStatus) {
   }
 }
 
+function WorkstreamParticipantsPopover({
+  context,
+  workstream,
+  peers,
+}: {
+  readonly context: DockyardContext;
+  readonly workstream: WorkstreamSummary;
+  readonly peers: ReadonlyArray<OrgPresencePeer>;
+}) {
+  const gt = useGT();
+  const followingUserId = useFollowingUserId();
+  const [saving, setSaving] = useState(false);
+
+  const participantUserIds = workstream.participantUserIds ?? [];
+  const participantTeamIds = workstream.participantTeamIds ?? [];
+  const participantUserIdSet = new Set(participantUserIds);
+  const participantTeamIdSet = new Set(participantTeamIds);
+  const isSelfParticipant = participantUserIdSet.has(context.user.userId);
+
+  const membersById = new Map(context.members.map((member) => [member.userId, member] as const));
+  const peerByUserId = new Map(peers.map((peer) => [peer.userId, peer] as const));
+
+  const userRowsById = new Map<
+    string,
+    {
+      readonly userId: string;
+      readonly displayName: string;
+      readonly avatarUrl: string | null;
+      readonly isSelf: boolean;
+      readonly isLive: boolean;
+      readonly isExplicit: boolean;
+    }
+  >();
+
+  // Current viewer is live in this workstream
+  userRowsById.set(context.user.userId, {
+    userId: context.user.userId,
+    displayName: formatDockyardMemberLabel(context.user),
+    avatarUrl: context.user.avatarUrl,
+    isSelf: true,
+    isLive: true,
+    isExplicit: isSelfParticipant,
+  });
+
+  for (const peer of peers) {
+    const member = membersById.get(peer.userId);
+    userRowsById.set(peer.userId, {
+      userId: peer.userId,
+      displayName: peer.displayName || (member ? formatDockyardMemberLabel(member) : peer.userId),
+      avatarUrl: peer.avatarUrl ?? member?.avatarUrl ?? null,
+      isSelf: peer.userId === context.user.userId,
+      isLive: true,
+      isExplicit: participantUserIdSet.has(peer.userId),
+    });
+  }
+
+  for (const userId of participantUserIds) {
+    if (userRowsById.has(userId)) continue;
+    const member = membersById.get(userId);
+    userRowsById.set(userId, {
+      userId,
+      displayName: member ? formatDockyardMemberLabel(member) : userId,
+      avatarUrl: member?.avatarUrl ?? null,
+      isSelf: userId === context.user.userId,
+      isLive: peerByUserId.has(userId),
+      isExplicit: true,
+    });
+  }
+
+  const userRows = Array.from(userRowsById.values()).toSorted((a, b) => {
+    if (a.isLive !== b.isLive) return a.isLive ? -1 : 1;
+    if (a.isSelf !== b.isSelf) return a.isSelf ? -1 : 1;
+    return a.displayName.localeCompare(b.displayName);
+  });
+
+  const activeTeams = context.teams.filter((team) => participantTeamIdSet.has(team.teamId));
+  const totalCount = userRows.length + activeTeams.length;
+  const activeMembers = context.members.filter((member) => member.status === "active");
+
+  const applyParticipantMutation = async (patch: {
+    readonly addUserIds?: ReadonlyArray<string>;
+    readonly removeUserIds?: ReadonlyArray<string>;
+    readonly addTeamIds?: ReadonlyArray<string>;
+    readonly removeTeamIds?: ReadonlyArray<string>;
+  }) => {
+    if (saving) return;
+    setSaving(true);
+    const result = await updateWorkstreamParticipants(workstream.id, patch);
+    setSaving(false);
+    if (!result.ok) {
+      toastManager.add({
+        type: "error",
+        title: gt`Could not update workstream participants`,
+        description: result.error,
+      });
+      return;
+    }
+    applyWorkstreamUpserted(result.data.workstream);
+  };
+
+  return (
+    <Popover>
+      <PopoverTrigger
+        render={
+          <Button
+            size="xs"
+            variant="ghost-muted"
+            data-workstream-participants-trigger="true"
+            aria-label={gt`${plural(
+              { count: totalCount },
+              {
+                one: part`${{ count: totalCount }} participant`,
+                other: part`${{ count: totalCount }} participants`,
+              },
+            )}`}
+          >
+            <UsersIcon />
+            <span className="tabular-nums">{totalCount}</span>
+          </Button>
+        }
+      />
+      <PopoverPopup align="end" width="md" padding="compact" data-workstream-participants="true">
+        <div className="flex flex-col gap-3">
+          <div className="flex items-center justify-between gap-2 px-1">
+            <div className="flex items-center gap-1.5">
+              <span className="text-xs font-semibold text-foreground">
+                <T>Participants</T>
+              </span>
+              <Badge variant="secondary" size="sm">
+                {totalCount}
+              </Badge>
+              {saving ? <Spinner size="xs" tone="muted" /> : null}
+            </div>
+            <Button
+              size="xs"
+              variant={isSelfParticipant ? "outline" : "default"}
+              disabled={saving}
+              onClick={() =>
+                void applyParticipantMutation(
+                  isSelfParticipant
+                    ? { removeUserIds: [context.user.userId] }
+                    : { addUserIds: [context.user.userId] },
+                )
+              }
+            >
+              {isSelfParticipant ? <LogOutIcon /> : <UserPlusIcon />}
+              {isSelfParticipant ? <T>Leave</T> : <T>Join</T>}
+            </Button>
+          </div>
+
+          <div className="flex max-h-48 flex-col gap-1 overflow-y-auto">
+            {userRows.map((row) => {
+              const isFollowing = followingUserId === row.userId;
+              const canFollow = row.isLive && !row.isSelf;
+              return (
+                <div
+                  key={row.userId}
+                  className="flex items-center justify-between gap-2 rounded-md px-1.5 py-1.5 text-xs hover:bg-accent/40"
+                >
+                  <div className="flex min-w-0 items-center gap-2">
+                    <div className="relative shrink-0">
+                      <DockyardMemberAvatar
+                        displayName={row.displayName}
+                        avatarUrl={row.avatarUrl}
+                        size="sm"
+                        tone={row.isSelf ? "primary" : "info"}
+                      />
+                      {row.isLive ? (
+                        <span
+                          aria-hidden="true"
+                          className="absolute right-0 bottom-0 size-2 rounded-full bg-success ring-1 ring-popover"
+                        />
+                      ) : null}
+                    </div>
+                    <div className="flex min-w-0 flex-col">
+                      <div className="flex items-center gap-1">
+                        <span className="truncate font-medium text-foreground">
+                          {row.displayName}
+                        </span>
+                        {row.isSelf ? (
+                          <Badge variant="secondary" size="sm">
+                            <T>You</T>
+                          </Badge>
+                        ) : null}
+                      </div>
+                      <span className="truncate text-2xs text-muted-foreground">
+                        {row.isLive ? <T>Viewing now</T> : <T>Participant</T>}
+                      </span>
+                    </div>
+                  </div>
+                  {canFollow ? (
+                    <Button
+                      size="xs"
+                      variant={isFollowing ? "secondary" : "outline"}
+                      onClick={() => {
+                        if (isFollowing) {
+                          stopFollowingPeer();
+                        } else {
+                          startFollowingPeer(row.userId);
+                        }
+                      }}
+                    >
+                      {isFollowing ? <T>Following</T> : <T>Follow</T>}
+                    </Button>
+                  ) : null}
+                </div>
+              );
+            })}
+            {activeTeams.map((team) => (
+              <div
+                key={team.teamId}
+                className="flex items-center justify-between gap-2 rounded-md px-1.5 py-1.5 text-xs hover:bg-accent/40"
+              >
+                <div className="flex min-w-0 items-center gap-2">
+                  <span className="flex size-5 shrink-0 items-center justify-center rounded-full bg-secondary text-secondary-foreground">
+                    <UsersIcon aria-hidden="true" className="size-3" />
+                  </span>
+                  <div className="flex min-w-0 flex-col">
+                    <span className="truncate font-medium text-foreground">{team.name}</span>
+                    <span className="truncate font-mono text-2xs text-muted-foreground">
+                      @{team.slug}
+                    </span>
+                  </div>
+                </div>
+                <Badge variant="secondary" size="sm">
+                  <T>Team</T>
+                </Badge>
+              </div>
+            ))}
+          </div>
+
+          {context.teams.length > 0 ? (
+            <div className="flex flex-col gap-1 border-t border-border pt-2">
+              <span className="px-1 text-2xs font-semibold uppercase tracking-wide text-muted-foreground">
+                <T>Team participants</T>
+              </span>
+              <div className="flex max-h-28 flex-col gap-0.5 overflow-y-auto">
+                {context.teams.map((team) => {
+                  const checked = participantTeamIdSet.has(team.teamId);
+                  return (
+                    <button
+                      key={team.teamId}
+                      type="button"
+                      disabled={saving}
+                      onClick={() =>
+                        void applyParticipantMutation(
+                          checked
+                            ? { removeTeamIds: [team.teamId] }
+                            : { addTeamIds: [team.teamId] },
+                        )
+                      }
+                      className="flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs transition-colors hover:bg-accent/50"
+                    >
+                      <CheckboxMark checked={checked} />
+                      <span className="min-w-0 flex-1 truncate font-medium text-foreground">
+                        {team.name}
+                      </span>
+                      <span className="shrink-0 font-mono text-2xs text-muted-foreground">
+                        @{team.slug}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          ) : null}
+
+          {activeMembers.length > 0 ? (
+            <div className="flex flex-col gap-1 border-t border-border pt-2">
+              <span className="px-1 text-2xs font-semibold uppercase tracking-wide text-muted-foreground">
+                <T>Member participants</T>
+              </span>
+              <div className="flex max-h-36 flex-col gap-0.5 overflow-y-auto">
+                {activeMembers.map((member) => {
+                  const checked = participantUserIdSet.has(member.userId);
+                  const label = formatDockyardMemberLabel(member);
+                  return (
+                    <button
+                      key={member.userId}
+                      type="button"
+                      disabled={saving}
+                      onClick={() =>
+                        void applyParticipantMutation(
+                          checked
+                            ? { removeUserIds: [member.userId] }
+                            : { addUserIds: [member.userId] },
+                        )
+                      }
+                      className="flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs transition-colors hover:bg-accent/50"
+                    >
+                      <CheckboxMark checked={checked} />
+                      <DockyardMemberAvatar
+                        displayName={label}
+                        avatarUrl={member.avatarUrl}
+                        size="xs"
+                      />
+                      <span className="min-w-0 flex-1 truncate font-medium text-foreground">
+                        {label}
+                      </span>
+                      <span className="shrink-0 font-mono text-2xs text-muted-foreground">
+                        @{member.login}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          ) : null}
+        </div>
+      </PopoverPopup>
+    </Popover>
+  );
+}
+
 function WorkstreamTaskRow({
   workstreamId,
   item,
+  onUninvitedMentions,
 }: {
   readonly workstreamId: string;
   readonly item: WorkstreamItemRecord;
+  readonly onUninvitedMentions: (candidates: ReadonlyArray<UninvitedMentionCandidate>) => void;
 }) {
   const gt = useGT();
   const [busy, setBusy] = useState(false);
@@ -114,6 +445,9 @@ function WorkstreamTaskRow({
       return;
     }
     applyWorkstreamItemUpserted(workstreamId, result.data.item, result.data.workstream);
+    if (result.data.mentions && result.data.mentions.uninvited.length > 0) {
+      onUninvitedMentions(result.data.mentions.uninvited);
+    }
   };
 
   const handleDelete = async () => {
@@ -151,10 +485,12 @@ function WorkstreamTaskRow({
               isDone && "line-through text-muted-foreground",
             )}
           >
-            {item.title}
+            <RichMentionText text={item.title} />
           </p>
           {item.body ? (
-            <p className="text-xs whitespace-pre-wrap text-muted-foreground">{item.body}</p>
+            <p className="text-xs whitespace-pre-wrap text-muted-foreground">
+              <RichMentionText text={item.body} />
+            </p>
           ) : null}
           <div className="flex items-center gap-1.5 text-2xs text-muted-foreground">
             <DockyardMemberAvatar
@@ -222,9 +558,11 @@ function WorkstreamTaskRow({
 function WorkstreamCheckRow({
   workstreamId,
   item,
+  onUninvitedMentions,
 }: {
   readonly workstreamId: string;
   readonly item: WorkstreamItemRecord;
+  readonly onUninvitedMentions: (candidates: ReadonlyArray<UninvitedMentionCandidate>) => void;
 }) {
   const gt = useGT();
   const [busy, setBusy] = useState(false);
@@ -245,6 +583,9 @@ function WorkstreamCheckRow({
       return;
     }
     applyWorkstreamItemUpserted(workstreamId, result.data.item, result.data.workstream);
+    if (result.data.mentions && result.data.mentions.uninvited.length > 0) {
+      onUninvitedMentions(result.data.mentions.uninvited);
+    }
   };
 
   const handleDelete = async () => {
@@ -274,9 +615,13 @@ function WorkstreamCheckRow({
           <CircleDashedIcon className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
         )}
         <div className="min-w-0 flex-1 space-y-1">
-          <p className="text-sm font-medium text-foreground">{item.title}</p>
+          <p className="text-sm font-medium text-foreground">
+            <RichMentionText text={item.title} />
+          </p>
           {item.body ? (
-            <p className="text-xs whitespace-pre-wrap text-muted-foreground">{item.body}</p>
+            <p className="text-xs whitespace-pre-wrap text-muted-foreground">
+              <RichMentionText text={item.body} />
+            </p>
           ) : null}
           <div className="flex items-center gap-1.5 text-2xs text-muted-foreground">
             <DockyardMemberAvatar
@@ -368,11 +713,13 @@ function WorkstreamNoteRow({
         <div className="min-w-0 flex-1 space-y-1.5">
           <div className="flex items-center gap-2">
             <StickyNoteIcon className="size-3.5 shrink-0 text-muted-foreground" />
-            <h3 className="text-sm font-medium text-foreground">{item.title}</h3>
+            <h3 className="text-sm font-medium text-foreground">
+              <RichMentionText text={item.title} />
+            </h3>
           </div>
           {item.body ? (
             <p className="text-sm leading-relaxed whitespace-pre-wrap text-foreground/90">
-              {item.body}
+              <RichMentionText text={item.body} />
             </p>
           ) : null}
           <div className="flex items-center gap-1.5 pt-1 text-2xs text-muted-foreground">
@@ -413,6 +760,14 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
   const [newCheckStatus, setNewCheckStatus] = useState<WorkstreamCheckStatus>("pending");
   const [addingItem, setAddingItem] = useState(false);
   const [updatingStatus, setUpdatingStatus] = useState(false);
+  const [editingGoal, setEditingGoal] = useState(false);
+  const [goalDraft, setGoalDraft] = useState("");
+  const [savingGoal, setSavingGoal] = useState(false);
+  const [uninvitedState, setUninvitedState] = useState<{
+    readonly workstreamId: string;
+    readonly candidates: ReadonlyArray<UninvitedMentionCandidate>;
+  } | null>(null);
+  const [addingUninvited, setAddingUninvited] = useState(false);
   const [linkPopoverOpen, setLinkPopoverOpen] = useState(false);
   const [linkingThreadId, setLinkingThreadId] = useState<string | null>(null);
 
@@ -471,10 +826,96 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
       return;
     }
     applyWorkstreamItemUpserted(workstreamId, result.data.item, result.data.workstream);
+    if (result.data.mentions && result.data.mentions.uninvited.length > 0) {
+      setUninvitedState({
+        workstreamId,
+        candidates: result.data.mentions.uninvited,
+      });
+    }
     setNewTitle("");
     setNewBody("");
     setNewCheckStatus("pending");
   };
+
+  const handleSaveGoal = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!workstream || savingGoal) return;
+    const trimmedGoal = goalDraft.trim();
+    setSavingGoal(true);
+    const result = await updateWorkstream(workstreamId, { goal: trimmedGoal });
+    setSavingGoal(false);
+    if (!result.ok) {
+      toastManager.add({
+        type: "error",
+        title: gt`Could not update goal`,
+        description: result.error,
+      });
+      return;
+    }
+    applyWorkstreamUpserted(result.data.workstream);
+    setEditingGoal(false);
+    if (trimmedGoal && extractMentionHandles(trimmedGoal).length > 0) {
+      void createMentions({
+        targetKind: "workstream",
+        workstreamId,
+        targetTitle: result.data.workstream.title,
+        text: trimmedGoal,
+      }).then((mentionResult) => {
+        if (mentionResult.ok && mentionResult.data.uninvited.length > 0) {
+          setUninvitedState({
+            workstreamId,
+            candidates: mentionResult.data.uninvited,
+          });
+        }
+      });
+    }
+  };
+
+  const handleAddUninvitedParticipants = async (
+    candidatesToAdd: ReadonlyArray<UninvitedMentionCandidate>,
+  ) => {
+    if (addingUninvited || candidatesToAdd.length === 0) return;
+    const addUserIds = candidatesToAdd
+      .filter((candidate) => candidate.kind === "user")
+      .map((candidate) => candidate.id);
+    const addTeamIds = candidatesToAdd
+      .filter((candidate) => candidate.kind === "team")
+      .map((candidate) => candidate.id);
+    setAddingUninvited(true);
+    const result = await updateWorkstreamParticipants(workstreamId, {
+      ...(addUserIds.length > 0 ? { addUserIds } : {}),
+      ...(addTeamIds.length > 0 ? { addTeamIds } : {}),
+    });
+    setAddingUninvited(false);
+    if (!result.ok) {
+      toastManager.add({
+        type: "error",
+        title: gt`Could not add workstream participants`,
+        description: result.error,
+      });
+      return;
+    }
+    applyWorkstreamUpserted(result.data.workstream);
+    const addedKeys = new Set(
+      candidatesToAdd.map((candidate) => `${candidate.kind}:${candidate.id}`),
+    );
+    setUninvitedState((current) => {
+      if (!current || current.workstreamId !== workstreamId) return current;
+      const remaining = current.candidates.filter(
+        (candidate) => !addedKeys.has(`${candidate.kind}:${candidate.id}`),
+      );
+      return remaining.length > 0 ? { ...current, candidates: remaining } : null;
+    });
+    toastManager.add({
+      type: "success",
+      title: gt`Added to workstream`,
+    });
+  };
+
+  const activeUninvitedCandidates =
+    uninvitedState !== null && uninvitedState.workstreamId === workstreamId
+      ? uninvitedState.candidates
+      : [];
 
   const handleWorkstreamStatusChange = async (nextStatus: WorkstreamStatus) => {
     if (!workstream || updatingStatus || nextStatus === workstream.status) return;
@@ -572,6 +1013,13 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
         </div>
         <div className="flex shrink-0 items-center gap-2">
           <PeerAvatarStack peers={peers} size="sm" />
+          {context && workstream ? (
+            <WorkstreamParticipantsPopover
+              context={context}
+              workstream={workstream}
+              peers={peers}
+            />
+          ) : null}
           {workstream ? (
             <>
               <div className="w-28">
@@ -634,8 +1082,70 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
             </div>
           ) : workstream ? (
             <>
-              {workstream.goal ? (
-                <p className="text-sm leading-relaxed text-muted-foreground">{workstream.goal}</p>
+              {editingGoal ? (
+                <form
+                  onSubmit={(event) => void handleSaveGoal(event)}
+                  className="flex flex-col gap-2 rounded-lg border border-border bg-muted/20 p-3"
+                >
+                  <MentionTextarea
+                    size="sm"
+                    rows={2}
+                    placeholder={gt`Describe the workstream goal and tag teammates with @…`}
+                    value={goalDraft}
+                    onValueChange={setGoalDraft}
+                  />
+                  <div className="flex items-center justify-end gap-1.5">
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="ghost"
+                      disabled={savingGoal}
+                      onClick={() => setEditingGoal(false)}
+                    >
+                      <T>Cancel</T>
+                    </Button>
+                    <Button type="submit" size="xs" disabled={savingGoal} aria-busy={savingGoal}>
+                      {savingGoal ? <Spinner size="xs" /> : null}
+                      <T>Save goal</T>
+                    </Button>
+                  </div>
+                </form>
+              ) : (
+                <div className="group flex items-start justify-between gap-2">
+                  {workstream.goal ? (
+                    <p className="min-w-0 flex-1 text-sm leading-relaxed whitespace-pre-wrap text-muted-foreground">
+                      <RichMentionText text={workstream.goal} />
+                    </p>
+                  ) : (
+                    <p className="min-w-0 flex-1 text-xs text-muted-foreground/70">
+                      <T>No goal yet.</T>
+                    </p>
+                  )}
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="ghost-muted"
+                    aria-label={workstream.goal ? gt`Edit goal` : gt`Add goal`}
+                    onClick={() => {
+                      setGoalDraft(workstream.goal);
+                      setEditingGoal(true);
+                    }}
+                  >
+                    <PencilIcon />
+                    {workstream.goal ? <T>Edit goal</T> : <T>Add goal</T>}
+                  </Button>
+                </div>
+              )}
+
+              {activeUninvitedCandidates.length > 0 ? (
+                <UninvitedMentionsBanner
+                  targetKind="workstream"
+                  candidates={activeUninvitedCandidates}
+                  busy={addingUninvited}
+                  onAddAll={(candidates) => void handleAddUninvitedParticipants(candidates)}
+                  onAddSingle={(candidate) => void handleAddUninvitedParticipants([candidate])}
+                  onDismiss={() => setUninvitedState(null)}
+                />
               ) : null}
 
               <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border pb-2">
@@ -711,7 +1221,7 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
                 >
                   <div className="flex flex-wrap items-center gap-2">
                     <div className="min-w-48 flex-1">
-                      <Input
+                      <MentionInput
                         size="sm"
                         placeholder={
                           activeTab === "tasks"
@@ -721,7 +1231,7 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
                               : gt`Note or decision title…`
                         }
                         value={newTitle}
-                        onChange={(event) => setNewTitle(event.target.value)}
+                        onValueChange={setNewTitle}
                       />
                     </div>
                     {activeTab === "checks" ? (
@@ -766,7 +1276,7 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
                     </Button>
                   </div>
                   {activeTab === "notes" || newTitle.trim().length > 0 ? (
-                    <Textarea
+                    <MentionTextarea
                       size="sm"
                       rows={activeTab === "notes" ? 2 : 1}
                       placeholder={
@@ -775,7 +1285,7 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
                           : gt`Optional details…`
                       }
                       value={newBody}
-                      onChange={(event) => setNewBody(event.target.value)}
+                      onValueChange={setNewBody}
                     />
                   ) : null}
                 </form>
@@ -788,7 +1298,14 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
                   ) : (
                     <div className="flex flex-col gap-2">
                       {tasks.map((item) => (
-                        <WorkstreamTaskRow key={item.id} workstreamId={workstreamId} item={item} />
+                        <WorkstreamTaskRow
+                          key={item.id}
+                          workstreamId={workstreamId}
+                          item={item}
+                          onUninvitedMentions={(candidates) =>
+                            setUninvitedState({ workstreamId, candidates })
+                          }
+                        />
                       ))}
                     </div>
                   )
@@ -800,7 +1317,14 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
                   ) : (
                     <div className="flex flex-col gap-2">
                       {checks.map((item) => (
-                        <WorkstreamCheckRow key={item.id} workstreamId={workstreamId} item={item} />
+                        <WorkstreamCheckRow
+                          key={item.id}
+                          workstreamId={workstreamId}
+                          item={item}
+                          onUninvitedMentions={(candidates) =>
+                            setUninvitedState({ workstreamId, candidates })
+                          }
+                        />
                       ))}
                     </div>
                   )

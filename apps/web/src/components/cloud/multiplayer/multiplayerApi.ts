@@ -25,6 +25,8 @@ export interface WorkstreamSummary {
   readonly template?: WorkstreamTemplate;
   readonly teamId: string | null;
   readonly teamSlug: string | null;
+  readonly participantUserIds?: ReadonlyArray<string>;
+  readonly participantTeamIds?: ReadonlyArray<string>;
   readonly taskCount?: number;
   readonly doneTaskCount?: number;
   readonly checkCount?: number;
@@ -86,6 +88,42 @@ export interface ThreadAccessSummary {
   readonly myRole: ThreadAccessRole;
 }
 
+export interface OrgMentionNotification {
+  readonly id: string;
+  readonly orgId: string;
+  readonly recipientUserId: string;
+  readonly actorUserId: string;
+  readonly actorDisplayName: string;
+  readonly actorAvatarUrl: string | null;
+  readonly targetKind: "thread" | "workstream";
+  readonly threadId: string | null;
+  readonly environmentId: string | null;
+  readonly workstreamId: string | null;
+  readonly workstreamItemId: string | null;
+  readonly targetTitle: string;
+  readonly snippet: string;
+  readonly matchedHandle: string;
+  readonly readAt: number | null;
+  readonly createdAt: number;
+}
+
+export interface UninvitedMentionCandidate {
+  readonly kind: "user" | "team";
+  readonly id: string;
+  readonly handle: string;
+  readonly displayName: string;
+  readonly avatarUrl: string | null;
+  readonly hasAccess: boolean;
+  readonly isParticipant: boolean;
+}
+
+export interface RecordMentionsResult {
+  readonly notified: ReadonlyArray<OrgMentionNotification>;
+  readonly uninvited: ReadonlyArray<UninvitedMentionCandidate>;
+  readonly access?: ThreadAccessSummary;
+  readonly workstream?: WorkstreamSummary;
+}
+
 export type MultiplayerLiveClientMessage =
   | {
       readonly type: "presence";
@@ -102,6 +140,8 @@ export type MultiplayerLiveServerEvent =
       readonly workstreams: ReadonlyArray<WorkstreamSummary>;
       readonly peers: ReadonlyArray<OrgPresencePeer>;
       readonly threadAccess: ReadonlyArray<ThreadAccessSummary>;
+      readonly mentions?: ReadonlyArray<OrgMentionNotification>;
+      readonly unreadMentionCount?: number;
     }
   | {
       readonly type: "peers";
@@ -136,6 +176,17 @@ export type MultiplayerLiveServerEvent =
   | {
       readonly type: "threadAccess.updated";
       readonly access: ThreadAccessSummary;
+    }
+  | {
+      readonly type: "mention.created";
+      readonly mention: OrgMentionNotification;
+      readonly unreadCount: number;
+    }
+  | {
+      readonly type: "mentions.read";
+      readonly mentionIds: ReadonlyArray<string>;
+      readonly all: boolean;
+      readonly unreadCount: number;
     }
   | {
       readonly type: "pong";
@@ -216,6 +267,26 @@ export function updateWorkstream(
   });
 }
 
+export function updateWorkstreamParticipants(
+  workstreamId: string,
+  input: {
+    readonly participantUserIds?: ReadonlyArray<string> | undefined;
+    readonly participantTeamIds?: ReadonlyArray<string> | undefined;
+    readonly addUserIds?: ReadonlyArray<string> | undefined;
+    readonly removeUserIds?: ReadonlyArray<string> | undefined;
+    readonly addTeamIds?: ReadonlyArray<string> | undefined;
+    readonly removeTeamIds?: ReadonlyArray<string> | undefined;
+  },
+): Promise<DockyardApiResult<{ readonly workstream: WorkstreamSummary }>> {
+  return fetchMultiplayerJson(
+    `/api/dockyard/workstreams/${encodeURIComponent(workstreamId)}/participants`,
+    {
+      method: "PUT",
+      body: JSON.stringify(input),
+    },
+  );
+}
+
 export function deleteWorkstream(
   workstreamId: string,
 ): Promise<DockyardApiResult<{ readonly ok: true }>> {
@@ -233,7 +304,11 @@ export function createWorkstreamItem(
     readonly status?: WorkstreamItemStatus | undefined;
   },
 ): Promise<
-  DockyardApiResult<{ readonly item: WorkstreamItemRecord; readonly workstream: WorkstreamSummary }>
+  DockyardApiResult<{
+    readonly item: WorkstreamItemRecord;
+    readonly workstream: WorkstreamSummary;
+    readonly mentions?: RecordMentionsResult;
+  }>
 > {
   return fetchMultiplayerJson(
     `/api/dockyard/workstreams/${encodeURIComponent(workstreamId)}/items`,
@@ -253,7 +328,11 @@ export function updateWorkstreamItem(
     readonly status?: WorkstreamItemStatus | undefined;
   },
 ): Promise<
-  DockyardApiResult<{ readonly item: WorkstreamItemRecord; readonly workstream: WorkstreamSummary }>
+  DockyardApiResult<{
+    readonly item: WorkstreamItemRecord;
+    readonly workstream: WorkstreamSummary;
+    readonly mentions?: RecordMentionsResult;
+  }>
 > {
   return fetchMultiplayerJson(
     `/api/dockyard/workstreams/${encodeURIComponent(workstreamId)}/items/${encodeURIComponent(itemId)}`,
@@ -329,6 +408,10 @@ export function updateThreadAccess(
     readonly environmentId?: string | null | undefined;
     readonly collaboratorUserIds?: ReadonlyArray<string> | undefined;
     readonly collaboratorTeamIds?: ReadonlyArray<string> | undefined;
+    readonly addCollaboratorUserIds?: ReadonlyArray<string> | undefined;
+    readonly removeCollaboratorUserIds?: ReadonlyArray<string> | undefined;
+    readonly addCollaboratorTeamIds?: ReadonlyArray<string> | undefined;
+    readonly removeCollaboratorTeamIds?: ReadonlyArray<string> | undefined;
   },
 ): Promise<DockyardApiResult<{ readonly access: ThreadAccessSummary }>> {
   return fetchMultiplayerJson(`/api/dockyard/threads/${encodeURIComponent(threadId)}/access`, {
@@ -348,9 +431,48 @@ export function sendSharedThreadPrompt(
     readonly ok: true;
     readonly sequence: number;
     readonly messageId: string;
+    readonly mentions?: RecordMentionsResult;
   }>
 > {
   return fetchMultiplayerJson(`/api/dockyard/threads/${encodeURIComponent(threadId)}/prompt`, {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+}
+
+export function listMentions(): Promise<
+  DockyardApiResult<{
+    readonly mentions: ReadonlyArray<OrgMentionNotification>;
+    readonly unreadCount: number;
+  }>
+> {
+  return fetchMultiplayerJson("/api/dockyard/mentions");
+}
+
+export function createMentions(input: {
+  readonly targetKind: "thread" | "workstream";
+  readonly threadId?: string | null | undefined;
+  readonly environmentId?: string | null | undefined;
+  readonly workstreamId?: string | null | undefined;
+  readonly workstreamItemId?: string | null | undefined;
+  readonly targetTitle?: string | null | undefined;
+  readonly text: string;
+  readonly respectThreadAccess?: boolean | undefined;
+  readonly addParticipantUserIds?: ReadonlyArray<string> | undefined;
+  readonly addParticipantTeamIds?: ReadonlyArray<string> | undefined;
+}): Promise<DockyardApiResult<RecordMentionsResult>> {
+  return fetchMultiplayerJson("/api/dockyard/mentions", {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+}
+
+export function markMentionsRead(input: {
+  readonly mentionId?: string | undefined;
+  readonly mentionIds?: ReadonlyArray<string> | undefined;
+  readonly all?: boolean | undefined;
+}): Promise<DockyardApiResult<{ readonly ok: true; readonly unreadCount: number }>> {
+  return fetchMultiplayerJson("/api/dockyard/mentions/read", {
     method: "POST",
     body: JSON.stringify(input),
   });

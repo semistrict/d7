@@ -24,6 +24,7 @@ import {
   PackageIcon,
   SettingsIcon,
   UserRoundIcon,
+  UsersIcon,
   type LucideIcon,
 } from "lucide-react";
 import { msg, useGT, useMessages, type Msg } from "gt-react";
@@ -45,6 +46,7 @@ import { Command, CommandGroup, CommandItem, CommandList } from "../ui/command";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { EnvironmentMachineIcon } from "../EnvironmentMachineIcon";
 import { PersistentAgentAvatar } from "../PersistentAgentAvatar";
+import { DockyardMemberAvatar } from "../cloud/DockyardMemberAvatar";
 import { PierreEntryIcon } from "./PierreEntryIcon";
 import { ProviderInstanceIcon } from "./ProviderInstanceIcon";
 import { ComposerBanner } from "./ComposerBanner";
@@ -115,6 +117,27 @@ export type ComposerCommandItem =
       providerDisplayName: string;
       acpRegistryAgentId: string | undefined;
       acpRegistryIconUrl: string | undefined;
+      label: string;
+      description: string;
+    }
+  | {
+      id: string;
+      type: "member";
+      userId: string;
+      handle: string;
+      displayName: string;
+      avatarUrl: string | null;
+      isSelf: boolean;
+      label: string;
+      description: string;
+    }
+  | {
+      id: string;
+      type: "team";
+      teamId: string;
+      handle: string;
+      name: string;
+      memberCount: number;
       label: string;
       description: string;
     };
@@ -401,6 +424,17 @@ const ComposerCommandMenuItem = memo(function ComposerCommandMenuItem(props: {
           className="size-4 shrink-0"
           iconClassName="size-4"
         />
+      ) : null}
+      {props.item.type === "member" ? (
+        <DockyardMemberAvatar
+          displayName={props.item.displayName}
+          avatarUrl={props.item.avatarUrl}
+          size="xs"
+          tone={props.item.isSelf ? "primary" : "info"}
+        />
+      ) : null}
+      {props.item.type === "team" ? (
+        <UsersIcon aria-hidden="true" className="size-4 shrink-0 text-secondary-label" />
       ) : null}
       {pullRequestPresentation ? (
         <pullRequestPresentation.Icon

@@ -6375,6 +6375,10 @@
   "44d2da5f43eb82da": "Volver a la lista de ejecuciones",
   "44d341907571bd4f": "No se pudo cambiar el nombre del hilo",
   "44d5235a44eca3e1": "Historial de desplazamiento de la terminal",
+  "7785284ca68a8431": "a workstream",
+  "ba400c7c3881af91": "a thread",
+  "f8fadae57de3b05e": [["actor"], " mentioned you in ", ["target"]],
+  "da1bdf22b583851c": "Open",
   "f914de0f2a4ba53e": "Stop following",
   "84e3afe64fd53ccc": [
     "Following ",
@@ -6383,6 +6387,35 @@
       "v": "v"
     }
   ],
+  "746d7cf487cb5080": "Mention people or teams",
+  "a5b9b2a90f8e8468": [
+    "@",
+    ["slug"],
+    " · ",
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " member"],
+        "other": [["count"], " members"]
+      }
+    ]
+  ],
+  "31a0b6b7b48a6b9c": "Could not mark mentions as read",
+  "a8c6b646a0c6cc59": [
+    "Mentions inbox (",
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " unread"],
+        "other": [["count"], " unread"]
+      }
+    ],
+    ")"
+  ],
+  "5dc07d40d60a7452": "Mentions inbox",
+  "d1aa1424ead8b3f7": "Filter mentions",
   "152fde6f7e82eb77": ["Stop following ", ["name"]],
   "52576e2b22f09d4f": ["Follow ", ["name"]],
   "8a050ae7449a4a96": [
@@ -6399,6 +6432,42 @@
       "i": 1,
       "v": "v"
     }
+  ],
+  "b208775555ea3837": [
+    ["name"],
+    " · ",
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " member"],
+        "other": [["count"], " members"]
+      }
+    ]
+  ],
+  "f61758a1d7f22115": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " (@",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    ") · You"
+  ],
+  "a01401f29e5001b5": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " (@",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    ")"
   ],
   "69ca105f6ec74436": "Clipboard API is unavailable while copying thread link.",
   "2b8f395c7181185b": "Failed to copy thread link to the clipboard.",
@@ -6419,12 +6488,15 @@
   "23f7821a0d28a53b": ["Enviar un prompt de colaborador al hilo de ", ["owner"], "..."],
   "b375e25a48f3556f": "No se pudo enviar el prompt de colaborador",
   "ae589d6338e686a9": "Hilo compartido",
+  "0808e0e7501a2c74": "Could not leave thread",
+  "deb93ffdf82d6ce6": "Left thread",
   "9fdf8d37a8427226": "Share and thread access",
   "ee582c085bf4d489": "Only you and invited collaborators",
   "19579888bd5367e4": "Org: View only",
   "6ba73e0d1d349bec": ["Everyone in ", ["org"], " can view"],
   "c563eca63e13db00": ["Everyone in ", ["org"], " can send messages"],
   "e98c14ec8f1545ba": "Thread participants",
+  "c4fd1a6c1cc9c7e5": "Leave thread",
   "4d04bf9a6c45879e": "Guest",
   "2419868c801135b8": "Typing…",
   "42be63de3066a28a": "Viewing now",
@@ -6507,6 +6579,71 @@
     },
     " people are typing…"
   ],
+  "536e409e06396c6e": [
+    ["target"],
+    " was notified, but isn't a participant in this workstream yet."
+  ],
+  "880aa2c12b8ded36": [
+    ["target"],
+    " and ",
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " other"],
+        "other": [["count"], " others"]
+      }
+    ],
+    " were notified, but aren't participants in this workstream yet."
+  ],
+  "de9ac204f066f9d4": [["target"], " doesn't have access to this private thread yet."],
+  "2d22e060c50ed84b": [
+    ["target"],
+    " and ",
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " other"],
+        "other": [["count"], " others"]
+      }
+    ],
+    " don't have access to this private thread yet."
+  ],
+  "2c4f0db292862d99": [["target"], " has view-only access and was notified."],
+  "c615795c684b5c65": [
+    ["target"],
+    " and ",
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " other"],
+        "other": [["count"], " others"]
+      }
+    ],
+    " have view-only access and were notified."
+  ],
+  "cbb5efe4b638481d": [
+    ["target"],
+    " and ",
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " other"],
+        "other": [["count"], " others"]
+      }
+    ],
+    " aren't collaborators on this thread yet."
+  ],
+  "a513fe804629308e": "Add to workstream",
+  "8731f71abcede8a1": "Add all to workstream",
+  "a368a998d3326d5a": "Add & notify",
+  "1c1916163423060a": "Add all & notify",
+  "a9b528e51a786899": "Add as collaborator",
+  "30c3459d2cef8a7f": "Add all as collaborators",
+  "3a390f59eb7dc8f2": "Could not update workstream participants",
   "a38658ac69f74ec8": "Could not update task",
   "6ae5ca29f022cd56": "Could not delete task",
   "6253411588bd3b1e": "Mark task incomplete",
@@ -6518,6 +6655,9 @@
   "f5f5efe1b07459b8": "Could not delete note",
   "ca5f9da157b9e762": "Delete note",
   "f81e4df299c1bb3e": "Could not add item",
+  "4ae5ac137a95b084": "Could not update goal",
+  "10610cc13465e5c5": "Could not add workstream participants",
+  "729a22a1d2024320": "Added to workstream",
   "56cb0e39d946adc2": "Could not update workstream",
   "6c8338933e8ddc92": [
     "Delete workstream \"",
@@ -6529,7 +6669,16 @@
   "ae0bcbc5548ee0b4": "Could not link thread",
   "dc4dcb0516e9f9f9": "Could not unlink thread",
   "cc186907ca69ee1c": "Workstream",
+  "38a46867af3fe370": "Mentions",
+  "01e0499110394de2": "Mark all read",
+  "34ef403e58538506": "Unread",
+  "a65ad03dda72be9a": "All",
+  "5133ca61a8c69ca5": "You're all caught up.",
+  "f316458c6fdbf8a6": "No mentions yet. Tag teammates with @ in threads or workstreams.",
   "45554a3d98378c91": "Delete workstream",
+  "7dc8abab63347f44": "Describe the workstream goal and tag teammates with @…",
+  "844cea36721e694a": "Edit goal",
+  "34960c01f3247409": "Add goal",
   "e96228f0164d1edc": "Workstream sections",
   "80bb1d484e0801d1": "Add a task…",
   "935e95b52a5e0f6c": "Add a verification check…",
@@ -6548,6 +6697,9 @@
       }
     ]
   ],
+  "fc6dd56e74518530": "Participants",
+  "1eaa90d750a4d70d": "Leave",
+  "c8a8ca9731495a25": "Join",
   "b2cb7f3819e8b980": "To do",
   "d253c334a4c485bf": "In progress",
   "1be1778e943fe158": "In review",
@@ -6557,6 +6709,10 @@
   "496f4b9a48eba645": "Completed",
   "9e0e71048f2e77ca": "Archived",
   "859aae3168bc1373": "Loading workstream…",
+  "00c3aa8553b31e73": "Save goal",
+  "ce256dd238a45bff": "No goal yet.",
+  "94dcd1f14fd55e1f": "Edit goal",
+  "405328f77c3a925b": "Add goal",
   "fb976abe5b22bbe6": "Tasks",
   "63793e941ce016f1": "Checks",
   "134b0b0b4475cf60": "Notes & Decisions",
@@ -6585,6 +6741,8 @@
   "2a4e382c6db00ece": "Bug sweep",
   "a6d5427c15b8a764": "Research",
   "aeb3e97bdc42aa73": "Team",
+  "22cabf80670fc795": "Team participants",
+  "028ab8c8e630d609": "Member participants",
   "bbc34b80f416870e": "All org",
   "baaf07d893736ec8": "Create",
   "2984f2fc750478b4": "Workstreams",
@@ -23708,6 +23866,9 @@
   "f89100d54ae622a7": "cancelado",
   "f8991a490732b907": "Los hilos archivados se eliminan de T3 Code. Las sesiones del proveedor se conservan.",
   "f8abce94738017ae": "No se pudo compactar el contexto.",
+  "0c0aeae04a85a158": "Could not add collaborators",
+  "8d9897d85608165d": "Added to thread and notified",
+  "3ee5984a20e3a673": "Added as collaborator",
   "f8aff030f772cdeb": "Máquina en la que continuar",
   "f8b3f2e302dc515d": "Ámbito de entornos",
   "f8bfe6b9e3a7d662": [

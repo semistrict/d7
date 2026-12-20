@@ -92,6 +92,11 @@ import { threadCanStartHandoff } from "@t3tools/client-runtime/state/peerLinks";
 import { canMoveThreadWorkspaceAtom } from "../state/threadWorkspace";
 import { MissingWorkspaceWarning } from "./chat/ThreadWorkspaceDialog";
 import { ChatBannerLane } from "./chat/ChatBannerLane";
+import { getDockyardContextSnapshot } from "~/lib/dockyardApi";
+import { extractMentionHandles } from "./cloud/multiplayer/mentions";
+import { createMentions, type UninvitedMentionCandidate } from "./cloud/multiplayer/multiplayerApi";
+import { applyThreadAccessUpdated } from "./cloud/multiplayer/multiplayerLiveStore";
+import { UninvitedMentionsBanner } from "./cloud/multiplayer/UninvitedMentionsBanner";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import {
@@ -3644,6 +3649,105 @@ export default function ChatView(props: ChatViewProps) {
     scrollToEnd,
     setThreadError,
   });
+  const [uninvitedMentionsPrompt, setUninvitedMentionsPrompt] = useState<{
+    readonly threadId: ThreadId;
+    readonly environmentId: EnvironmentId;
+    readonly targetTitle: string;
+    readonly text: string;
+    readonly candidates: ReadonlyArray<UninvitedMentionCandidate>;
+  } | null>(null);
+  const [addingUninvitedMentions, setAddingUninvitedMentions] = useState(false);
+
+  const handleMessageDispatched = (info: {
+    readonly threadId: ThreadId;
+    readonly environmentId: EnvironmentId;
+    readonly title: string;
+    readonly text: string;
+  }) => {
+    if (getDockyardContextSnapshot() === null) return;
+    if (extractMentionHandles(info.text).length === 0) return;
+    void createMentions({
+      targetKind: "thread",
+      threadId: info.threadId,
+      environmentId: info.environmentId,
+      targetTitle: info.title,
+      text: info.text,
+      respectThreadAccess: true,
+    }).then((result) => {
+      if (!result.ok) return;
+      if (result.data.access) {
+        applyThreadAccessUpdated(result.data.access);
+      }
+      if (result.data.uninvited.length > 0) {
+        setUninvitedMentionsPrompt({
+          threadId: info.threadId,
+          environmentId: info.environmentId,
+          targetTitle: info.title,
+          text: info.text,
+          candidates: result.data.uninvited,
+        });
+      }
+    });
+  };
+  const handleMessageDispatchedStable = useStableCallback(handleMessageDispatched);
+
+  const handleAddUninvitedMentions = async (
+    candidatesToAdd: ReadonlyArray<UninvitedMentionCandidate>,
+  ) => {
+    const promptState = uninvitedMentionsPrompt;
+    if (!promptState || addingUninvitedMentions || candidatesToAdd.length === 0) return;
+    const addParticipantUserIds = candidatesToAdd
+      .filter((candidate) => candidate.kind === "user")
+      .map((candidate) => candidate.id);
+    const addParticipantTeamIds = candidatesToAdd
+      .filter((candidate) => candidate.kind === "team")
+      .map((candidate) => candidate.id);
+    setAddingUninvitedMentions(true);
+    const result = await createMentions({
+      targetKind: "thread",
+      threadId: promptState.threadId,
+      environmentId: promptState.environmentId,
+      targetTitle: promptState.targetTitle,
+      text: promptState.text,
+      respectThreadAccess: true,
+      ...(addParticipantUserIds.length > 0 ? { addParticipantUserIds } : {}),
+      ...(addParticipantTeamIds.length > 0 ? { addParticipantTeamIds } : {}),
+    });
+    setAddingUninvitedMentions(false);
+    if (!result.ok) {
+      toastManager.add({
+        type: "error",
+        title: gt`Could not add collaborators`,
+        description: result.error,
+      });
+      return;
+    }
+    if (result.data.access) {
+      applyThreadAccessUpdated(result.data.access);
+    }
+    const addedKeys = new Set(
+      candidatesToAdd.map((candidate) => `${candidate.kind}:${candidate.id}`),
+    );
+    setUninvitedMentionsPrompt((current) => {
+      if (!current || current.threadId !== promptState.threadId) return current;
+      const remaining = current.candidates.filter(
+        (candidate) => !addedKeys.has(`${candidate.kind}:${candidate.id}`),
+      );
+      return remaining.length > 0 ? { ...current, candidates: remaining } : null;
+    });
+    toastManager.add({
+      type: "success",
+      title: candidatesToAdd.some((candidate) => !candidate.hasAccess)
+        ? gt`Added to thread and notified`
+        : gt`Added as collaborator`,
+    });
+  };
+
+  const activeUninvitedMentionsPrompt =
+    uninvitedMentionsPrompt !== null && uninvitedMentionsPrompt.threadId === activeThreadId
+      ? uninvitedMentionsPrompt
+      : null;
+
   const { onSend, captureDetachedSend } = useComposerSend({
     environmentId,
     workspaceMissing: missingWorkspace !== null,
@@ -3724,6 +3828,7 @@ export default function ChatView(props: ChatViewProps) {
     handleNewThreadInActiveProject,
     persistThreadSettingsForNextTurn,
     linkCheckoutPullRequest,
+    onMessageDispatched: handleMessageDispatchedStable,
   });
 
   const onWorktreeSetupWorkLocally = () => {
@@ -4561,6 +4666,22 @@ export default function ChatView(props: ChatViewProps) {
                                   isDraftHeroState || composerBannerItems.length === 0
                                     ? EMPTY_COMPOSER_BANNER_ITEMS
                                     : composerBannerItems
+                                }
+                                aboveComposerBanner={
+                                  activeUninvitedMentionsPrompt ? (
+                                    <UninvitedMentionsBanner
+                                      targetKind="thread"
+                                      candidates={activeUninvitedMentionsPrompt.candidates}
+                                      busy={addingUninvitedMentions}
+                                      onAddAll={(candidates) =>
+                                        void handleAddUninvitedMentions(candidates)
+                                      }
+                                      onAddSingle={(candidate) =>
+                                        void handleAddUninvitedMentions([candidate])
+                                      }
+                                      onDismiss={() => setUninvitedMentionsPrompt(null)}
+                                    />
+                                  ) : undefined
                                 }
                                 resumeCompactionTokens={resumeCompactionTokens}
                                 keepFullHistory={keepFullHistory}

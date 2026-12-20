@@ -14,6 +14,7 @@ import { SKILL_CHIP_ICON_SVG } from "../composerInlineChip";
 import { ContextChipPopover } from "../contextChipParts";
 import { Button } from "../ui/button";
 import { PopoverClose } from "../ui/popover";
+import { RichMentionText } from "../cloud/multiplayer/RichMentionText";
 import { ModelMentionChip } from "./ModelMentionChip";
 
 function SkillInlineText(props: {
@@ -21,6 +22,7 @@ function SkillInlineText(props: {
   skills: ReadonlyArray<ProviderMentionSkill>;
   threadRef: ScopedThreadRef | undefined;
   environmentId: EnvironmentId | null;
+  renderOrgMentions: boolean;
 }) {
   const chips: Array<{ start: number; end: number; node: ReactNode }> = [];
   for (const { start, end, skill, rawText } of matchInlineSkills(props.text, props.skills)) {
@@ -54,6 +56,9 @@ function SkillInlineText(props: {
     });
   }
   if (chips.length === 0) {
+    if (props.renderOrgMentions && props.text.includes("@")) {
+      return <RichMentionText text={props.text} />;
+    }
     return <>{props.text}</>;
   }
 
@@ -62,13 +67,27 @@ function SkillInlineText(props: {
   for (const chip of chips.toSorted((left, right) => left.start - right.start)) {
     if (chip.start < cursor) continue;
     if (chip.start > cursor) {
-      nodes.push(props.text.slice(cursor, chip.start));
+      const slice = props.text.slice(cursor, chip.start);
+      nodes.push(
+        props.renderOrgMentions && slice.includes("@") ? (
+          <RichMentionText key={`mention:${cursor}`} text={slice} />
+        ) : (
+          slice
+        ),
+      );
     }
     nodes.push(chip.node);
     cursor = chip.end;
   }
   if (cursor < props.text.length) {
-    nodes.push(props.text.slice(cursor));
+    const tail = props.text.slice(cursor);
+    nodes.push(
+      props.renderOrgMentions && tail.includes("@") ? (
+        <RichMentionText key={`mention:${cursor}`} text={tail} />
+      ) : (
+        tail
+      ),
+    );
   }
   return <>{nodes}</>;
 }
@@ -78,6 +97,7 @@ export function renderSkillInlineMarkdownChildren(
   skills: ReadonlyArray<ProviderMentionSkill>,
   threadRef: ScopedThreadRef | undefined,
   environmentId: EnvironmentId | null,
+  renderOrgMentions = false,
 ): ReactNode {
   return Children.map(children, (child) => {
     if (typeof child === "string") {
@@ -87,6 +107,7 @@ export function renderSkillInlineMarkdownChildren(
           skills={skills}
           threadRef={threadRef}
           environmentId={environmentId}
+          renderOrgMentions={renderOrgMentions}
         />
       );
     }
@@ -104,7 +125,13 @@ export function renderSkillInlineMarkdownChildren(
     return cloneElement(
       child,
       undefined,
-      renderSkillInlineMarkdownChildren(child.props.children, skills, threadRef, environmentId),
+      renderSkillInlineMarkdownChildren(
+        child.props.children,
+        skills,
+        threadRef,
+        environmentId,
+        renderOrgMentions,
+      ),
     );
   });
 }

@@ -3,8 +3,9 @@ import type { EnvironmentId, OrchestrationV2GetTurnItemResult, ThreadId } from "
 import { Link } from "@tanstack/react-router";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { part, plural, T, useGT, Var } from "gt-react";
-import { ArrowUpIcon, EyeIcon, LockIcon, UsersIcon, WifiOffIcon } from "lucide-react";
+import { ArrowUpIcon, EyeIcon, LockIcon, LogOutIcon, UsersIcon, WifiOffIcon } from "lucide-react";
 import { useEffect, useReducer, useState, type FormEvent, type KeyboardEvent } from "react";
+import type { DockyardTeam } from "~/lib/dockyardApi";
 import { markdownProseDirection, textDirection } from "~/textDirection";
 import { ReadOnlyThreadTimeline } from "../../chat/ReadOnlyThreadTimeline";
 import { OwnerMessageAuthorContext } from "../../chat/TimelineRowParts";
@@ -23,10 +24,16 @@ import {
 } from "../../ui/empty";
 import { Popover, PopoverPopup, PopoverTrigger } from "../../ui/popover";
 import { Spinner } from "../../ui/spinner";
-import { Textarea } from "../../ui/textarea";
 import { toastManager } from "../../ui/toast";
-import { sendSharedThreadPrompt } from "./multiplayerApi";
+import { MentionTextarea } from "./MentionField";
 import {
+  createMentions,
+  sendSharedThreadPrompt,
+  updateThreadAccess,
+  type UninvitedMentionCandidate,
+} from "./multiplayerApi";
+import {
+  applyThreadAccessUpdated,
   clearComposerTyping,
   ensureThreadAccess,
   popActivePresence,
@@ -39,6 +46,7 @@ import {
   useThreadPeers,
 } from "./multiplayerLiveStore";
 import { PeerAvatarStack } from "./PeerAvatarStack";
+import { RichMentionText } from "./RichMentionText";
 import {
   applySharedThreadStreamAction,
   buildSharedThreadWsUrl,
@@ -53,6 +61,7 @@ import {
   type SharedThreadStreamAction,
 } from "./SharedThreadView.logic";
 import { ThreadTypingIndicator } from "./ThreadMultiplayerBar";
+import { UninvitedMentionsBanner } from "./UninvitedMentionsBanner";
 
 const EMPTY_ATTACHMENT_URLS: ReadonlyMap<string, string> = new Map();
 const noAttachmentUrls = () => EMPTY_ATTACHMENT_URLS;
@@ -202,12 +211,21 @@ function connectSharedThreadSocket(
 
 function SharedThreadParticipantsPopover({
   participants,
+  collaboratorTeams,
+  canLeave,
+  leaving,
+  onLeave,
 }: {
   readonly participants: ReadonlyArray<SharedThreadParticipant>;
+  readonly collaboratorTeams: ReadonlyArray<DockyardTeam>;
+  readonly canLeave: boolean;
+  readonly leaving: boolean;
+  readonly onLeave: () => void;
 }) {
   const gt = useGT();
   const followingUserId = useFollowingUserId();
-  if (participants.length === 0) return null;
+  const totalCount = participants.length + collaboratorTeams.length;
+  if (totalCount === 0) return null;
 
   return (
     <Popover>
@@ -217,27 +235,35 @@ function SharedThreadParticipantsPopover({
             size="xs"
             variant="ghost-muted"
             aria-label={gt`${plural(
-              { count: participants.length },
+              { count: totalCount },
               {
-                one: part`${{ count: participants.length }} participant`,
-                other: part`${{ count: participants.length }} participants`,
+                one: part`${{ count: totalCount }} participant`,
+                other: part`${{ count: totalCount }} participants`,
               },
             )}`}
           >
             <UsersIcon />
-            <span className="tabular-nums">{participants.length}</span>
+            <span className="tabular-nums">{totalCount}</span>
           </Button>
         }
       />
       <PopoverPopup align="end" width="md" padding="compact">
         <div className="flex flex-col gap-2">
           <div className="flex items-center justify-between gap-2 px-1">
-            <span className="text-xs font-semibold text-foreground">
-              <T>Thread participants</T>
-            </span>
-            <Badge variant="secondary" size="sm">
-              {participants.length}
-            </Badge>
+            <div className="flex items-center gap-1.5">
+              <span className="text-xs font-semibold text-foreground">
+                <T>Thread participants</T>
+              </span>
+              <Badge variant="secondary" size="sm">
+                {totalCount}
+              </Badge>
+            </div>
+            {canLeave ? (
+              <Button size="xs" variant="outline" disabled={leaving} onClick={onLeave}>
+                <LogOutIcon />
+                <T>Leave thread</T>
+              </Button>
+            ) : null}
           </div>
           <div className="flex max-h-72 flex-col gap-1 overflow-y-auto">
             {participants.map((participant) => {
@@ -277,6 +303,10 @@ function SharedThreadParticipantsPopover({
                           <Badge variant="outline" size="sm">
                             <T>Owner</T>
                           </Badge>
+                        ) : participant.isCollaborator ? (
+                          <Badge variant="info" size="sm">
+                            <T>Collaborator</T>
+                          </Badge>
                         ) : null}
                         {participant.isGuest ? (
                           <Badge variant="outline" size="sm">
@@ -291,6 +321,8 @@ function SharedThreadParticipantsPopover({
                           <T>Viewing now</T>
                         ) : participant.hasContributed ? (
                           <T>Contributor</T>
+                        ) : participant.isCollaborator ? (
+                          <T>Collaborator</T>
                         ) : (
                           <T>Participant</T>
                         )}
@@ -315,6 +347,27 @@ function SharedThreadParticipantsPopover({
                 </div>
               );
             })}
+            {collaboratorTeams.map((team) => (
+              <div
+                key={team.teamId}
+                className="flex items-center justify-between gap-2 rounded-md px-1.5 py-1.5 text-xs hover:bg-accent/40"
+              >
+                <div className="flex min-w-0 items-center gap-2">
+                  <span className="flex size-5 shrink-0 items-center justify-center rounded-full bg-secondary text-secondary-foreground">
+                    <UsersIcon aria-hidden="true" className="size-3" />
+                  </span>
+                  <div className="flex min-w-0 flex-col">
+                    <span className="truncate font-medium text-foreground">{team.name}</span>
+                    <span className="truncate font-mono text-2xs text-muted-foreground">
+                      @{team.slug}
+                    </span>
+                  </div>
+                </div>
+                <Badge variant="info" size="sm">
+                  <T>Collaborator</T>
+                </Badge>
+              </div>
+            ))}
           </div>
         </div>
       </PopoverPopup>
@@ -325,17 +378,26 @@ function SharedThreadParticipantsPopover({
 function SharedThreadCollaboratorComposer({
   environmentId,
   threadId,
+  threadTitle,
   ownerDisplayName,
+  isOwner,
   onSent,
 }: {
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;
+  readonly threadTitle: string;
   readonly ownerDisplayName: string;
+  readonly isOwner: boolean;
   readonly onSent: () => void;
 }) {
   const gt = useGT();
   const [draft, setDraft] = useState("");
   const [sending, setSending] = useState(false);
+  const [uninvitedPrompt, setUninvitedPrompt] = useState<{
+    readonly text: string;
+    readonly candidates: ReadonlyArray<UninvitedMentionCandidate>;
+  } | null>(null);
+  const [addingUninvited, setAddingUninvited] = useState(false);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- clears composer typing presence when unmounting or changing shared threads
   useEffect(() => {
@@ -368,7 +430,65 @@ function SharedThreadCollaboratorComposer({
       });
       return;
     }
+    if (result.data.mentions?.access) {
+      applyThreadAccessUpdated(result.data.mentions.access);
+    }
+    if (result.data.mentions && result.data.mentions.uninvited.length > 0) {
+      setUninvitedPrompt({
+        text: trimmed,
+        candidates: result.data.mentions.uninvited,
+      });
+    }
     onSent();
+  };
+
+  const handleAddUninvited = async (candidatesToAdd: ReadonlyArray<UninvitedMentionCandidate>) => {
+    if (!isOwner || !uninvitedPrompt || addingUninvited || candidatesToAdd.length === 0) return;
+    const addParticipantUserIds = candidatesToAdd
+      .filter((candidate) => candidate.kind === "user")
+      .map((candidate) => candidate.id);
+    const addParticipantTeamIds = candidatesToAdd
+      .filter((candidate) => candidate.kind === "team")
+      .map((candidate) => candidate.id);
+    setAddingUninvited(true);
+    const result = await createMentions({
+      targetKind: "thread",
+      threadId,
+      environmentId,
+      targetTitle: threadTitle,
+      text: uninvitedPrompt.text,
+      respectThreadAccess: true,
+      ...(addParticipantUserIds.length > 0 ? { addParticipantUserIds } : {}),
+      ...(addParticipantTeamIds.length > 0 ? { addParticipantTeamIds } : {}),
+    });
+    setAddingUninvited(false);
+    if (!result.ok) {
+      toastManager.add({
+        type: "error",
+        title: gt`Could not add collaborators`,
+        description: result.error,
+      });
+      return;
+    }
+    if (result.data.access) {
+      applyThreadAccessUpdated(result.data.access);
+    }
+    const addedKeys = new Set(
+      candidatesToAdd.map((candidate) => `${candidate.kind}:${candidate.id}`),
+    );
+    setUninvitedPrompt((current) => {
+      if (!current) return null;
+      const remaining = current.candidates.filter(
+        (candidate) => !addedKeys.has(`${candidate.kind}:${candidate.id}`),
+      );
+      return remaining.length > 0 ? { ...current, candidates: remaining } : null;
+    });
+    toastManager.add({
+      type: "success",
+      title: candidatesToAdd.some((candidate) => !candidate.hasAccess)
+        ? gt`Added to thread and notified`
+        : gt`Added as collaborator`,
+    });
   };
 
   const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
@@ -396,17 +516,28 @@ function SharedThreadCollaboratorComposer({
       onSubmit={handleSubmit}
       className="flex flex-col gap-1.5"
     >
+      {uninvitedPrompt ? (
+        <UninvitedMentionsBanner
+          targetKind="thread"
+          candidates={uninvitedPrompt.candidates}
+          busy={addingUninvited}
+          canAdd={isOwner}
+          onAddAll={isOwner ? (candidates) => void handleAddUninvited(candidates) : undefined}
+          onAddSingle={isOwner ? (candidate) => void handleAddUninvited([candidate]) : undefined}
+          onDismiss={() => setUninvitedPrompt(null)}
+        />
+      ) : null}
       <div className="flex items-end gap-2">
         <div className="min-w-0 flex-1">
-          <Textarea
+          <MentionTextarea
             aria-label={placeholder}
             placeholder={placeholder}
             rows={2}
+            menuSide="top"
             dir={markdownProseDirection(draft)}
             value={draft}
             disabled={sending}
-            onChange={(event) => {
-              const nextValue = event.target.value;
+            onValueChange={(nextValue) => {
               setDraft(nextValue);
               if (nextValue.trim() === "") {
                 clearComposerTyping(threadId);
@@ -452,6 +583,7 @@ function SharedThreadViewSession({
     applySharedThreadStreamAction,
     initialSharedThreadStreamState,
   );
+  const [leaving, setLeaving] = useState(false);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- opens and maintains the shared thread live WebSocket stream
   useEffect(
@@ -489,6 +621,38 @@ function SharedThreadViewSession({
       ? `${ownerDisplayName.trim()} · ${machineLabel}`
       : ownerDisplayName.trim() || machineLabel;
 
+  const collaboratorTeamIdSet = new Set(access?.collaboratorTeamIds ?? []);
+  const collaboratorTeams = (context?.teams ?? []).filter((team) =>
+    collaboratorTeamIdSet.has(team.teamId),
+  );
+  const isOwner = effectiveRole === "owner";
+  const canLeave =
+    !isOwner &&
+    context !== null &&
+    (access?.collaboratorUserIds ?? []).includes(context.user.userId);
+
+  const handleLeaveThread = async () => {
+    if (!canLeave || !context || leaving) return;
+    setLeaving(true);
+    const result = await updateThreadAccess(threadId, {
+      removeCollaboratorUserIds: [context.user.userId],
+    });
+    setLeaving(false);
+    if (!result.ok) {
+      toastManager.add({
+        type: "error",
+        title: gt`Could not leave thread`,
+        description: result.error,
+      });
+      return;
+    }
+    applyThreadAccessUpdated(result.data.access);
+    toastManager.add({
+      type: "info",
+      title: gt`Left thread`,
+    });
+  };
+
   const participants = collectSharedThreadParticipants({
     context,
     threadId,
@@ -496,6 +660,7 @@ function SharedThreadViewSession({
     ownerDisplayName: ownerDisplayName.trim() || null,
     messages: stream.projection?.messages ?? EMPTY_MESSAGES,
     peers: threadPeers,
+    collaboratorUserIds: access?.collaboratorUserIds ?? [],
   });
 
   const isCollaborator = effectiveRole === "collaborate" || effectiveRole === "owner";
@@ -569,7 +734,13 @@ function SharedThreadViewSession({
         </div>
         <div className="flex shrink-0 items-center gap-1.5">
           <PeerAvatarStack peers={threadPeers} size="sm" />
-          <SharedThreadParticipantsPopover participants={participants} />
+          <SharedThreadParticipantsPopover
+            participants={participants}
+            collaboratorTeams={collaboratorTeams}
+            canLeave={canLeave}
+            leaving={leaving}
+            onLeave={() => void handleLeaveThread()}
+          />
         </div>
       </header>
 
@@ -646,7 +817,7 @@ function SharedThreadViewSession({
                             </Badge>
                           </div>
                           <p className="mt-0.5 line-clamp-2 whitespace-pre-wrap text-muted-foreground">
-                            {queued.text}
+                            <RichMentionText text={queued.text} />
                           </p>
                         </div>
                       </div>
@@ -664,7 +835,9 @@ function SharedThreadViewSession({
                     <SharedThreadCollaboratorComposer
                       environmentId={environmentId}
                       threadId={threadId}
+                      threadTitle={threadTitle}
                       ownerDisplayName={ownerDisplayName}
+                      isOwner={isOwner}
                       onSent={scrollToEnd}
                     />
                   ) : (

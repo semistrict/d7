@@ -312,6 +312,7 @@ export interface SharedThreadParticipant {
   readonly displayName: string;
   readonly avatarUrl: string | null;
   readonly isOwner: boolean;
+  readonly isCollaborator: boolean;
   readonly isSelf: boolean;
   readonly isGuest: boolean;
   readonly isLive: boolean;
@@ -328,8 +329,17 @@ export function collectSharedThreadParticipants(input: {
     Pick<OrchestrationV2ThreadProjection["messages"][number], "role" | "context">
   >;
   readonly peers: ReadonlyArray<OrgPresencePeer>;
+  readonly collaboratorUserIds?: ReadonlyArray<string>;
 }): ReadonlyArray<SharedThreadParticipant> {
-  const { context, threadId, ownerUserId, ownerDisplayName, messages, peers } = input;
+  const {
+    context,
+    threadId,
+    ownerUserId,
+    ownerDisplayName,
+    messages,
+    peers,
+    collaboratorUserIds = [],
+  } = input;
   const membersById = new Map(
     (context?.members ?? []).map((member) => [member.userId, member] as const),
   );
@@ -341,6 +351,7 @@ export function collectSharedThreadParticipants(input: {
       readonly displayName: string;
       readonly avatarUrl?: string | null | undefined;
       readonly isOwner?: boolean;
+      readonly isCollaborator?: boolean;
       readonly isGuest?: boolean;
       readonly isLive?: boolean;
       readonly isTyping?: boolean;
@@ -364,6 +375,7 @@ export function collectSharedThreadParticipants(input: {
       displayName: resolvedName,
       avatarUrl: resolvedAvatar,
       isOwner: Boolean(existing?.isOwner || patch.isOwner),
+      isCollaborator: Boolean(existing?.isCollaborator || patch.isCollaborator),
       isSelf,
       isGuest: Boolean(existing?.isGuest || patch.isGuest),
       isLive: Boolean(existing?.isLive || patch.isLive),
@@ -384,6 +396,15 @@ export function collectSharedThreadParticipants(input: {
       displayName: formatDockyardMemberLabel(context.user),
       avatarUrl: context.user.avatarUrl,
       isLive: true,
+    });
+  }
+
+  for (const collaboratorUserId of collaboratorUserIds) {
+    const member = membersById.get(collaboratorUserId);
+    upsert(collaboratorUserId, {
+      displayName: member ? formatDockyardMemberLabel(member) : collaboratorUserId,
+      avatarUrl: member?.avatarUrl ?? null,
+      isCollaborator: true,
     });
   }
 

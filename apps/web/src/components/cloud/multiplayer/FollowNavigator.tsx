@@ -1,11 +1,18 @@
 import { useLocation, useNavigate } from "@tanstack/react-router";
 import { T, useGT, Var } from "gt-react";
 import { EyeIcon, XIcon } from "lucide-react";
-import { useEffect, useRef } from "react";
+import { useEffect, useEffectEvent, useRef } from "react";
 import { DockyardMemberAvatar } from "../DockyardMemberAvatar";
 import { useDockyardContext } from "../DockyardOrgSwitcher";
 import { Button } from "../../ui/button";
-import { stopFollowingPeer, useFollowingPeer } from "./multiplayerLiveStore";
+import { toastManager } from "../../ui/toast";
+import { markMentionsRead, type OrgMentionNotification } from "./multiplayerApi";
+import {
+  applyMentionsRead,
+  stopFollowingPeer,
+  subscribeMentionCreated,
+  useFollowingPeer,
+} from "./multiplayerLiveStore";
 
 function resolvePeerTargetHref(peer: {
   readonly workstreamId: string | null;
@@ -75,6 +82,62 @@ function FollowNavigatorActive() {
       });
     }
   }, [navigate, navigationKey, pathname, target]);
+
+  const onMentionCreated = useEffectEvent((mention: OrgMentionNotification) => {
+    const targetTitle =
+      mention.targetTitle.trim() ||
+      (mention.targetKind === "workstream" ? gt`a workstream` : gt`a thread`);
+    const canOpenWorkstream = mention.targetKind === "workstream" && Boolean(mention.workstreamId);
+    const canOpenThread =
+      mention.targetKind === "thread" &&
+      Boolean(mention.environmentId) &&
+      Boolean(mention.threadId);
+    const canOpen = canOpenWorkstream || canOpenThread;
+
+    toastManager.add({
+      type: "info",
+      title: gt`${{ actor: mention.actorDisplayName }} mentioned you in ${{ target: targetTitle }}`,
+      description: mention.snippet || undefined,
+      timeout: 7_000,
+      ...(canOpen
+        ? {
+            actionProps: {
+              children: gt({ context: "verb, opens the mentioned thread or workstream" })`Open`,
+              onClick: () => {
+                if (mention.readAt === null) {
+                  applyMentionsRead({ mentionId: mention.id });
+                  void markMentionsRead({ mentionId: mention.id }).then((result) => {
+                    if (result.ok) {
+                      applyMentionsRead({
+                        mentionId: mention.id,
+                        unreadCount: result.data.unreadCount,
+                      });
+                    }
+                  });
+                }
+                if (canOpenWorkstream && mention.workstreamId) {
+                  void navigate({
+                    to: "/workstreams/$workstreamId",
+                    params: { workstreamId: mention.workstreamId },
+                  });
+                } else if (canOpenThread && mention.environmentId && mention.threadId) {
+                  void navigate({
+                    to: "/$environmentId/$threadId",
+                    params: {
+                      environmentId: mention.environmentId,
+                      threadId: mention.threadId,
+                    },
+                  });
+                }
+              },
+            },
+          }
+        : {}),
+    });
+  });
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to real-time mention notifications to pop an actionable toast
+  useEffect(() => subscribeMentionCreated((mention) => onMentionCreated(mention)), []);
 
   if (!followingPeer) return null;
 

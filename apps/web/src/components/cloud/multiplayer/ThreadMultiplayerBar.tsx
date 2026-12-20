@@ -9,6 +9,7 @@ import {
   EyeIcon,
   GlobeIcon,
   LockIcon,
+  LogOutIcon,
   Share2Icon,
   UsersIcon,
 } from "lucide-react";
@@ -54,6 +55,7 @@ interface ThreadParticipantItem {
   readonly avatarUrl: string | null;
   readonly login: string | null;
   readonly isOwner: boolean;
+  readonly isCollaborator: boolean;
   readonly isSelf: boolean;
   readonly isGuest: boolean;
   readonly isLive: boolean;
@@ -116,6 +118,7 @@ function ThreadMultiplayerBarConnected({
       readonly displayName: string;
       readonly avatarUrl?: string | null | undefined;
       readonly isOwner?: boolean;
+      readonly isCollaborator?: boolean;
       readonly isGuest?: boolean;
       readonly isLive?: boolean;
       readonly isTyping?: boolean;
@@ -140,6 +143,7 @@ function ThreadMultiplayerBarConnected({
       avatarUrl: resolvedAvatar,
       login: member?.login ?? (isSelf ? context.user.login : (existing?.login ?? null)),
       isOwner: Boolean(existing?.isOwner || patch.isOwner),
+      isCollaborator: Boolean(existing?.isCollaborator || patch.isCollaborator),
       isSelf,
       isGuest: Boolean(existing?.isGuest || patch.isGuest),
       isLive: Boolean(existing?.isLive || patch.isLive),
@@ -192,7 +196,17 @@ function ThreadMultiplayerBarConnected({
     }
   }
 
-  // 4. Live teammates viewing this thread
+  // 4. Explicit collaborators invited to this thread
+  for (const collaboratorUserId of access?.collaboratorUserIds ?? []) {
+    const member = membersById.get(collaboratorUserId);
+    upsertParticipant(collaboratorUserId, {
+      displayName: member ? formatDockyardMemberLabel(member) : collaboratorUserId,
+      avatarUrl: member?.avatarUrl ?? null,
+      isCollaborator: true,
+    });
+  }
+
+  // 5. Live teammates viewing this thread
   for (const peer of threadPeers) {
     upsertParticipant(peer.userId, {
       displayName: peer.displayName,
@@ -215,6 +229,9 @@ function ThreadMultiplayerBarConnected({
   const collaboratorTeamIds = access?.collaboratorTeamIds ?? [];
   const collaboratorUserIdSet = new Set(collaboratorUserIds);
   const collaboratorTeamIdSet = new Set(collaboratorTeamIds);
+  const collaboratorTeams = context.teams.filter((team) => collaboratorTeamIdSet.has(team.teamId));
+  const totalParticipantCount = participants.length + collaboratorTeams.length;
+  const canLeaveThread = !isOwner && collaboratorUserIdSet.has(context.user.userId);
   const ownerUserId = access?.ownerUserId ?? context.user.userId;
 
   const shareOrigin = isDockyardCloud()
@@ -249,6 +266,28 @@ function ThreadMultiplayerBarConnected({
       return;
     }
     applyThreadAccessUpdated(result.data.access);
+  };
+
+  const handleLeaveThread = async () => {
+    if (!canLeaveThread || savingAccess) return;
+    setSavingAccess(true);
+    const result = await updateThreadAccess(threadId, {
+      removeCollaboratorUserIds: [context.user.userId],
+    });
+    setSavingAccess(false);
+    if (!result.ok) {
+      toastManager.add({
+        type: "error",
+        title: gt`Could not leave thread`,
+        description: result.error,
+      });
+      return;
+    }
+    applyThreadAccessUpdated(result.data.access);
+    toastManager.add({
+      type: "info",
+      title: gt`Left thread`,
+    });
   };
 
   const toggleMemberCollaborator = (userId: string) => {
@@ -288,27 +327,40 @@ function ThreadMultiplayerBarConnected({
               size="xs"
               variant="ghost-muted"
               aria-label={gt`${plural(
-                { count: participants.length },
+                { count: totalParticipantCount },
                 {
-                  one: part`${{ count: participants.length }} participant`,
-                  other: part`${{ count: participants.length }} participants`,
+                  one: part`${{ count: totalParticipantCount }} participant`,
+                  other: part`${{ count: totalParticipantCount }} participants`,
                 },
               )}`}
             >
               <UsersIcon />
-              <span className="tabular-nums">{participants.length}</span>
+              <span className="tabular-nums">{totalParticipantCount}</span>
             </Button>
           }
         />
         <PopoverPopup align="end" width="md" padding="compact">
           <div className="flex flex-col gap-2">
             <div className="flex items-center justify-between gap-2 px-1">
-              <span className="text-xs font-semibold text-foreground">
-                <T>Thread participants</T>
-              </span>
-              <Badge variant="secondary" size="sm">
-                {participants.length}
-              </Badge>
+              <div className="flex items-center gap-1.5">
+                <span className="text-xs font-semibold text-foreground">
+                  <T>Thread participants</T>
+                </span>
+                <Badge variant="secondary" size="sm">
+                  {totalParticipantCount}
+                </Badge>
+              </div>
+              {canLeaveThread ? (
+                <Button
+                  size="xs"
+                  variant="outline"
+                  disabled={savingAccess}
+                  onClick={() => void handleLeaveThread()}
+                >
+                  <LogOutIcon />
+                  <T>Leave thread</T>
+                </Button>
+              ) : null}
             </div>
             <div className="flex max-h-72 flex-col gap-1 overflow-y-auto">
               {participants.map((participant) => {
@@ -348,6 +400,10 @@ function ThreadMultiplayerBarConnected({
                             <Badge variant="outline" size="sm">
                               <T>Owner</T>
                             </Badge>
+                          ) : participant.isCollaborator ? (
+                            <Badge variant="info" size="sm">
+                              <T>Collaborator</T>
+                            </Badge>
                           ) : null}
                           {participant.isGuest ? (
                             <Badge variant="outline" size="sm">
@@ -362,6 +418,8 @@ function ThreadMultiplayerBarConnected({
                             <T>Viewing now</T>
                           ) : participant.hasContributed ? (
                             <T>Contributor</T>
+                          ) : participant.isCollaborator ? (
+                            <T>Collaborator</T>
                           ) : (
                             <T>Participant</T>
                           )}
@@ -386,6 +444,27 @@ function ThreadMultiplayerBarConnected({
                   </div>
                 );
               })}
+              {collaboratorTeams.map((team) => (
+                <div
+                  key={team.teamId}
+                  className="flex items-center justify-between gap-2 rounded-md px-1.5 py-1.5 text-xs hover:bg-accent/40"
+                >
+                  <div className="flex min-w-0 items-center gap-2">
+                    <span className="flex size-5 shrink-0 items-center justify-center rounded-full bg-secondary text-secondary-foreground">
+                      <UsersIcon aria-hidden="true" className="size-3" />
+                    </span>
+                    <div className="flex min-w-0 flex-col">
+                      <span className="truncate font-medium text-foreground">{team.name}</span>
+                      <span className="truncate font-mono text-2xs text-muted-foreground">
+                        @{team.slug}
+                      </span>
+                    </div>
+                  </div>
+                  <Badge variant="info" size="sm">
+                    <T>Collaborator</T>
+                  </Badge>
+                </div>
+              ))}
             </div>
           </div>
         </PopoverPopup>
@@ -484,19 +563,34 @@ function ThreadMultiplayerBarConnected({
                 })}
               </div>
             ) : (
-              <div className="rounded-md border border-border bg-muted/30 px-2.5 py-2 text-xs text-muted-foreground">
-                <p>
-                  <T>
-                    Owned by <Var>{access?.ownerDisplayName ?? ""}</Var>.
-                  </T>
-                </p>
-                <p className="mt-0.5 text-2xs">
-                  {access?.myRole === "collaborate" ? (
-                    <T>You can view and collaborate on this thread.</T>
-                  ) : (
-                    <T>You have view-only access to this thread.</T>
-                  )}
-                </p>
+              <div className="flex flex-col gap-2 rounded-md border border-border bg-muted/30 px-2.5 py-2 text-xs text-muted-foreground">
+                <div>
+                  <p>
+                    <T>
+                      Owned by <Var>{access?.ownerDisplayName ?? ""}</Var>.
+                    </T>
+                  </p>
+                  <p className="mt-0.5 text-2xs">
+                    {access?.myRole === "collaborate" ? (
+                      <T>You can view and collaborate on this thread.</T>
+                    ) : (
+                      <T>You have view-only access to this thread.</T>
+                    )}
+                  </p>
+                </div>
+                {canLeaveThread ? (
+                  <div>
+                    <Button
+                      size="xs"
+                      variant="outline"
+                      disabled={savingAccess}
+                      onClick={() => void handleLeaveThread()}
+                    >
+                      <LogOutIcon />
+                      <T>Leave thread</T>
+                    </Button>
+                  </div>
+                ) : null}
               </div>
             )}
 

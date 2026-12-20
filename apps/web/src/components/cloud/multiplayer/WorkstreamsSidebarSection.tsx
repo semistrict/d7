@@ -25,11 +25,14 @@ import {
   useSidebarMobile,
 } from "../../ui/sidebar";
 import { Spinner } from "../../ui/spinner";
-import { Textarea } from "../../ui/textarea";
 import { toastManager } from "../../ui/toast";
 import { cn } from "~/lib/utils";
 import type { DockyardContext } from "~/lib/dockyardApi";
+import { MentionTextarea } from "./MentionField";
+import { extractMentionHandles } from "./mentions";
+import { MentionsInboxButton } from "./MentionsInboxButton";
 import {
+  createMentions,
   createWorkstream,
   type WorkstreamSummary,
   type WorkstreamTemplate,
@@ -115,9 +118,10 @@ function CreateWorkstreamDialog({
       teamSlugValue === ALL_ORG_TEAM_VALUE
         ? null
         : (context.teams.find((team) => team.slug === teamSlugValue) ?? null);
+    const trimmedGoal = goal.trim();
     const result = await createWorkstream({
       title: trimmedTitle,
-      goal: goal.trim() || undefined,
+      goal: trimmedGoal || undefined,
       template,
       ...(selectedTeam ? { teamId: selectedTeam.teamId, teamSlug: selectedTeam.slug } : {}),
     });
@@ -127,6 +131,14 @@ function CreateWorkstreamDialog({
       return;
     }
     applyWorkstreamUpserted(result.data.workstream);
+    if (trimmedGoal && extractMentionHandles(trimmedGoal).length > 0) {
+      void createMentions({
+        targetKind: "workstream",
+        workstreamId: result.data.workstream.id,
+        targetTitle: result.data.workstream.title,
+        text: trimmedGoal,
+      });
+    }
     setTitle("");
     setGoal("");
     setTemplate("feature");
@@ -178,12 +190,12 @@ function CreateWorkstreamDialog({
                 <Label htmlFor="workstream-goal-input">
                   <T>Goal</T>
                 </Label>
-                <Textarea
+                <MentionTextarea
                   id="workstream-goal-input"
                   rows={2}
                   placeholder={gt`What does done look like?`}
                   value={goal}
-                  onChange={(event) => setGoal(event.target.value)}
+                  onValueChange={setGoal}
                 />
               </div>
 
@@ -313,14 +325,17 @@ function WorkstreamsSidebarSectionConnected({ context }: { readonly context: Doc
             </Badge>
           ) : null}
         </button>
-        <Button
-          size="icon-micro"
-          variant="ghost-muted"
-          aria-label={gt`New workstream`}
-          onClick={() => setCreateOpen(true)}
-        >
-          <PlusIcon />
-        </Button>
+        <div className="flex shrink-0 items-center gap-0.5">
+          <MentionsInboxButton onNavigate={closeMobileSidebar} />
+          <Button
+            size="icon-micro"
+            variant="ghost-muted"
+            aria-label={gt`New workstream`}
+            onClick={() => setCreateOpen(true)}
+          >
+            <PlusIcon />
+          </Button>
+        </div>
       </div>
 
       {expanded ? (

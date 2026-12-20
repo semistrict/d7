@@ -4,9 +4,11 @@ import { getDockyardContextSnapshot, subscribeDockyardContext } from "~/lib/dock
 import {
   getThreadAccess,
   getWorkstreamDetail,
+  listMentions,
   listWorkstreams,
   type MultiplayerLiveClientMessage,
   type MultiplayerLiveServerEvent,
+  type OrgMentionNotification,
   type OrgPresencePeer,
   type ThreadAccessSummary,
   type WorkstreamDetail,
@@ -29,6 +31,7 @@ export interface PresenceEntry {
 
 const EMPTY_WORKSTREAMS: ReadonlyArray<WorkstreamSummary> = [];
 const EMPTY_PEERS: ReadonlyArray<OrgPresencePeer> = [];
+const EMPTY_MENTIONS: ReadonlyArray<OrgMentionNotification> = [];
 const EMPTY_WORKSTREAM_DETAIL_STATE: WorkstreamDetailState = {
   detail: null,
   loading: false,
@@ -60,12 +63,17 @@ let followingPeerSnapshot: OrgPresencePeer | null = null;
 let threadAccessById = new Map<string, ThreadAccessSummary | null>();
 const threadAccessInFlight = new Set<string>();
 let followingUserId: string | null = null;
+let mentions: ReadonlyArray<OrgMentionNotification> = EMPTY_MENTIONS;
+let unreadMentionCount = 0;
+let mentionsHydrated = false;
+let mentionsFetchInFlight = false;
 
 const presenceStack: PresenceStackFrame[] = [];
 let typingThreadId: string | null = null;
 let typingClearTimer: ReturnType<typeof setTimeout> | null = null;
 
 const listeners = new Set<() => void>();
+const mentionCreatedListeners = new Set<(mention: OrgMentionNotification) => void>();
 let unsubscribeContext: (() => void) | null = null;
 let activeOrgId: string | null = null;
 let activeUserId: string | null = null;
@@ -255,7 +263,19 @@ function clearCachedData(): void {
   threadAccessById = new Map();
   threadAccessInFlight.clear();
   followingUserId = null;
+  mentions = EMPTY_MENTIONS;
+  unreadMentionCount = 0;
+  mentionsHydrated = false;
+  mentionsFetchInFlight = false;
   rebuildPeerIndexes();
+}
+
+function countUnreadMentions(list: ReadonlyArray<OrgMentionNotification>): number {
+  let count = 0;
+  for (const item of list) {
+    if (item.readAt === null) count += 1;
+  }
+  return count;
 }
 
 function handleServerEvent(event: MultiplayerLiveServerEvent): void {
@@ -269,6 +289,13 @@ function handleServerEvent(event: MultiplayerLiveServerEvent): void {
         nextAccess.set(access.threadId, access);
       }
       threadAccessById = nextAccess;
+      if (event.mentions !== undefined) {
+        mentions = event.mentions;
+        mentionsHydrated = true;
+        unreadMentionCount = event.unreadMentionCount ?? countUnreadMentions(event.mentions);
+      } else if (event.unreadMentionCount !== undefined) {
+        unreadMentionCount = event.unreadMentionCount;
+      }
       rebuildPeerIndexes();
       notifyListeners();
       return;
@@ -303,6 +330,33 @@ function handleServerEvent(event: MultiplayerLiveServerEvent): void {
       applyThreadAccessUpdated(event.access);
       return;
     }
+    case "mention.created": {
+      const existingIndex = mentions.findIndex((item) => item.id === event.mention.id);
+      if (existingIndex === -1) {
+        mentions = [event.mention, ...mentions];
+      } else {
+        const copy = mentions.slice();
+        copy[existingIndex] = event.mention;
+        mentions = copy;
+      }
+      mentionsHydrated = true;
+      unreadMentionCount = event.unreadCount;
+      notifyListeners();
+      if (existingIndex === -1) {
+        for (const cb of mentionCreatedListeners) {
+          cb(event.mention);
+        }
+      }
+      return;
+    }
+    case "mentions.read": {
+      applyMentionsRead({
+        mentionIds: event.mentionIds,
+        all: event.all,
+        unreadCount: event.unreadCount,
+      });
+      return;
+    }
     case "pong": {
       return;
     }
@@ -322,7 +376,24 @@ function scheduleReconnect(): void {
   }, delayMs);
 }
 
+function ensureMentionsHydratedFallback(): void {
+  if (mentionsHydrated || mentionsFetchInFlight || !shouldBeActive()) return;
+  const epoch = storeEpoch;
+  mentionsFetchInFlight = true;
+  void listMentions().then((result) => {
+    mentionsFetchInFlight = false;
+    if (epoch !== storeEpoch || !shouldBeActive()) return;
+    if (result.ok && !mentionsHydrated) {
+      mentions = result.data.mentions;
+      unreadMentionCount = result.data.unreadCount;
+      mentionsHydrated = true;
+      notifyListeners();
+    }
+  });
+}
+
 function ensureWorkstreamsHydratedFallback(): void {
+  ensureMentionsHydratedFallback();
   if (workstreamsHydrated || workstreamsFetchInFlight || !shouldBeActive()) return;
   const epoch = storeEpoch;
   workstreamsFetchInFlight = true;
@@ -417,7 +488,12 @@ function handleDockyardContextChange(): void {
   // Context cleared (local sign-out): close WS and reset cached org data.
   if (ctx === null && !isDockyardCloud()) {
     const hadOrg =
-      activeOrgId !== null || ws !== null || workstreams.length > 0 || rawPeers.length > 0;
+      activeOrgId !== null ||
+      ws !== null ||
+      workstreams.length > 0 ||
+      rawPeers.length > 0 ||
+      mentions.length > 0 ||
+      unreadMentionCount > 0;
     activeOrgId = null;
     closeSocket();
     clearCachedData();
@@ -497,6 +573,71 @@ export function getFollowingUserIdSnapshot(): string | null {
 
 export function getFollowingPeerSnapshot(): OrgPresencePeer | null {
   return followingPeerSnapshot;
+}
+
+export function getMentionsSnapshot(): ReadonlyArray<OrgMentionNotification> {
+  return mentions;
+}
+
+export function getUnreadMentionCountSnapshot(): number {
+  return unreadMentionCount;
+}
+
+export function subscribeMentionCreated(cb: (mention: OrgMentionNotification) => void): () => void {
+  mentionCreatedListeners.add(cb);
+  return () => {
+    mentionCreatedListeners.delete(cb);
+  };
+}
+
+export function applyMentionsRead(input: {
+  readonly mentionId?: string | undefined;
+  readonly mentionIds?: ReadonlyArray<string> | undefined;
+  readonly all?: boolean | undefined;
+  readonly unreadCount?: number | undefined;
+}): void {
+  const idSet = new Set<string>();
+  if (input.mentionId) idSet.add(input.mentionId);
+  if (input.mentionIds) {
+    for (const id of input.mentionIds) idSet.add(id);
+  }
+  const now = Date.now();
+  let changed = false;
+  const nextMentions = mentions.map((item) => {
+    if (item.readAt !== null) return item;
+    if (input.all || idSet.has(item.id)) {
+      changed = true;
+      return { ...item, readAt: now };
+    }
+    return item;
+  });
+  const nextUnread =
+    input.unreadCount !== undefined
+      ? input.unreadCount
+      : changed
+        ? countUnreadMentions(nextMentions)
+        : unreadMentionCount;
+  if (!changed && nextUnread === unreadMentionCount) return;
+  if (changed) {
+    mentions = nextMentions;
+  }
+  unreadMentionCount = nextUnread;
+  notifyListeners();
+}
+
+export async function loadMentions(options?: { readonly force?: boolean }): Promise<void> {
+  if ((!options?.force && mentionsHydrated) || mentionsFetchInFlight) return;
+  const epoch = storeEpoch;
+  mentionsFetchInFlight = true;
+  const result = await listMentions();
+  mentionsFetchInFlight = false;
+  if (epoch !== storeEpoch) return;
+  if (result.ok) {
+    mentions = result.data.mentions;
+    unreadMentionCount = result.data.unreadCount;
+    mentionsHydrated = true;
+    notifyListeners();
+  }
 }
 
 export function pushActivePresence(entry: PresenceEntry): symbol {
@@ -789,10 +930,27 @@ export function useFollowingPeer(): OrgPresencePeer | null {
   return useSyncExternalStore(subscribeMultiplayerLiveStore, getFollowingPeerSnapshot, () => null);
 }
 
+export function useMentions(): ReadonlyArray<OrgMentionNotification> {
+  return useSyncExternalStore(
+    subscribeMultiplayerLiveStore,
+    getMentionsSnapshot,
+    () => EMPTY_MENTIONS,
+  );
+}
+
+export function useUnreadMentionCount(): number {
+  return useSyncExternalStore(
+    subscribeMultiplayerLiveStore,
+    getUnreadMentionCountSnapshot,
+    () => 0,
+  );
+}
+
 export function resetMultiplayerLiveStoreForTests(): void {
   unsubscribeContext?.();
   unsubscribeContext = null;
   listeners.clear();
+  mentionCreatedListeners.clear();
   closeSocket();
   presenceStack.length = 0;
   clearComposerTyping();

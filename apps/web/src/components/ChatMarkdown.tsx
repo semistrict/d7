@@ -770,6 +770,7 @@ function useChatMarkdownState(
     mediaSizes,
     workspaceMutationId,
     onImageExpand,
+    extensions = NO_EXTENSIONS,
     renderContextReference,
     headingLevelOffset = 0,
     sourceControlMedia = false,
@@ -1400,6 +1401,7 @@ function useChatMarkdownState(
     resolvedTheme,
     pullRequestsEnabled,
     issuesEnabled,
+    renderOrgMentions: extensions.userMessage === true,
     skills,
     threadRef,
     updateThreadPullRequestLink,
@@ -1504,10 +1506,18 @@ const CHAT_MARKDOWN_COMPONENTS = {
     return <div {...props}>{children}</div>;
   },
   p: function MarkdownParagraph({ node: _node, children, ...props }) {
-    const { skills, threadRef, environmentId } = use(ChatMarkdownRendererContext);
+    const { skills, threadRef, environmentId, renderOrgMentions } = use(
+      ChatMarkdownRendererContext,
+    );
     return (
       <p {...props}>
-        {renderSkillInlineMarkdownChildren(children, skills, threadRef, environmentId)}
+        {renderSkillInlineMarkdownChildren(
+          children,
+          skills,
+          threadRef,
+          environmentId,
+          renderOrgMentions,
+        )}
       </p>
     );
   },
@@ -1548,26 +1558,50 @@ const CHAT_MARKDOWN_COMPONENTS = {
     );
   },
   li: function MarkdownListItem({ node: _node, children, ...props }) {
-    const { skills, threadRef, environmentId } = use(ChatMarkdownRendererContext);
+    const { skills, threadRef, environmentId, renderOrgMentions } = use(
+      ChatMarkdownRendererContext,
+    );
     return (
       <li {...props}>
-        {renderSkillInlineMarkdownChildren(children, skills, threadRef, environmentId)}
+        {renderSkillInlineMarkdownChildren(
+          children,
+          skills,
+          threadRef,
+          environmentId,
+          renderOrgMentions,
+        )}
       </li>
     );
   },
   th: function MarkdownTableHeaderCell({ node: _node, children, ...props }) {
-    const { skills, threadRef, environmentId } = use(ChatMarkdownRendererContext);
+    const { skills, threadRef, environmentId, renderOrgMentions } = use(
+      ChatMarkdownRendererContext,
+    );
     return (
       <th {...props}>
-        {renderSkillInlineMarkdownChildren(children, skills, threadRef, environmentId)}
+        {renderSkillInlineMarkdownChildren(
+          children,
+          skills,
+          threadRef,
+          environmentId,
+          renderOrgMentions,
+        )}
       </th>
     );
   },
   td: function MarkdownTableCell({ node: _node, children, ...props }) {
-    const { skills, threadRef, environmentId } = use(ChatMarkdownRendererContext);
+    const { skills, threadRef, environmentId, renderOrgMentions } = use(
+      ChatMarkdownRendererContext,
+    );
     return (
       <td {...props}>
-        {renderSkillInlineMarkdownChildren(children, skills, threadRef, environmentId)}
+        {renderSkillInlineMarkdownChildren(
+          children,
+          skills,
+          threadRef,
+          environmentId,
+          renderOrgMentions,
+        )}
       </td>
     );
   },
