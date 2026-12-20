@@ -706,6 +706,8 @@ async function main() {
     });
 
     let aliceLaptop: LocalLaptopInstance | null = null;
+    let aliceLaptopEnvId = "";
+    let aliceLaptopThreadId = "";
     suiteResults.push({
       name: "6. Local-machine laptop startup gate, website approval & unified org switching",
       status: await runSuite(
@@ -884,6 +886,9 @@ async function main() {
             20_000,
           );
 
+          aliceLaptopEnvId = aliceEnvId;
+          aliceLaptopThreadId = aliceThreadId;
+
           await waitUntil(
             "Alice's local thread displays her prompt",
             async () => (await laptop.page.locator("body").innerText()).includes(ownerPrompt),
@@ -1059,8 +1064,186 @@ async function main() {
             },
             15_000,
           );
+        },
+      ),
+    });
 
-          // 7. Sign out from the local laptop's bottom-left account menu -> startup gate MUST re-appear!
+    suiteResults.push({
+      name: "8. Universal @mentions, Workstream participants, private-thread Add & notify, live inbox & sign-out",
+      status: await runSuite(
+        "8. Universal @mentions, Workstream participants, private-thread Add & notify, live inbox & sign-out",
+        async () => {
+          assert(
+            aliceLaptop && aliceLaptopEnvId && aliceLaptopThreadId,
+            "Suite 7 laptop state required",
+          );
+          const laptop = aliceLaptop;
+
+          // 1. Workstream @mention autocomplete, live notification, rich pill & Slack-style "Add to workstream"
+          await openWorkstream(alice1, harness.cloudOrigin, wsOrgId);
+          await alice1.page.locator('[role="tab"]:has-text("Notes")').first().click();
+
+          // Type "@car" in Workstream note body -> floating mention menu pops up -> Enter inserts "@carol "
+          const noteBody = alice1.page.locator("textarea").first();
+          await noteBody.waitFor({ state: "visible", timeout: 10_000 });
+          await noteBody.click();
+          await alice1.page.keyboard.type("@car");
+
+          const mentionMenu = alice1.page.locator('[data-mention-menu="true"]');
+          await mentionMenu.waitFor({ state: "visible", timeout: 10_000 });
+          const menuText = await mentionMenu.innerText();
+          assert(
+            menuText.includes("Carol Patel") && menuText.includes("@carol"),
+            `Expected Carol Patel (@carol) in Workstream mention menu, got: ${menuText}`,
+          );
+          await alice1.page.keyboard.press("Enter");
+          const wsMentionSnippet = `please review checkout copy ${runSuffix}`;
+          await alice1.page.keyboard.type(wsMentionSnippet);
+
+          const postNoteBtn = alice1.page
+            .locator('button[type="submit"]')
+            .filter({ hasText: /Post|Add/i })
+            .first();
+          const [notePostRes] = await Promise.all([
+            alice1.page.waitForResponse(
+              (res) =>
+                res
+                  .url()
+                  .includes(`/api/dockyard/workstreams/${encodeURIComponent(wsOrgId)}/items`) &&
+                res.request().method() === "POST",
+              { timeout: 10_000 },
+            ),
+            postNoteBtn.click(),
+          ]);
+          assert(
+            notePostRes.ok(),
+            `Post note failed (${notePostRes.status()}): ${await notePostRes.text()}`,
+          );
+
+          // Rich inline mention pill renders on the Workstream note
+          await waitUntil(
+            "Workstream note renders rich @mention pill for Carol",
+            async () => {
+              const pills = alice1.page.locator('[data-mention-pill="true"]');
+              const count = await pills.count();
+              if (count === 0) return false;
+              const body = await alice1.page.locator("body").innerText();
+              return body.includes(wsMentionSnippet);
+            },
+            15_000,
+          );
+
+          // Carol immediately receives a live mention notification in her sidebar Mentions Inbox!
+          const carolUnreadBadge = carol.page.locator('[data-mentions-unread-badge="true"]');
+          await waitUntil(
+            "Carol's Mentions Inbox badge shows unread mention live",
+            async () => {
+              const text = await carolUnreadBadge.innerText().catch(() => "");
+              return /\b[1-9]\d*\b/.test(text);
+            },
+            15_000,
+          );
+
+          // Alice sees Slack-style UninvitedMentionsBanner ("Add to workstream") because Carol isn't a participant yet!
+          const wsUninvitedBanner = alice1.page.locator('[data-uninvited-mentions-banner="true"]');
+          await wsUninvitedBanner.waitFor({ state: "visible", timeout: 10_000 });
+          await wsUninvitedBanner.locator("button").filter({ hasText: /Add/i }).first().click();
+          await wsUninvitedBanner.waitFor({ state: "hidden", timeout: 10_000 });
+
+          // Verify Carol is now persisted in Workstream participantUserIds!
+          const wsAfterAdd = await alice1.apiJson<{
+            workstream: { participantUserIds?: ReadonlyArray<string> };
+          }>(`/api/dockyard/workstreams/${encodeURIComponent(wsOrgId)}`);
+          assert(
+            wsAfterAdd.ok &&
+              Boolean(carolCtxRef.value?.user.userId) &&
+              wsAfterAdd.data.workstream.participantUserIds?.includes(
+                carolCtxRef.value!.user.userId,
+              ),
+            `Expected Carol in workstream participantUserIds, got: ${JSON.stringify(wsAfterAdd.data)}`,
+          );
+
+          // 2. Private thread @mention protection + Slack-style "Add & notify" on Alice's real local laptop!
+          // Move Bob to home page first and clear any earlier mentions
+          await bob.apiJson("/api/dockyard/mentions/read", {
+            method: "POST",
+            body: { all: true },
+          });
+          await bob.page.goto(`${harness.cloudOrigin}/`, { waitUntil: "domcontentloaded" });
+
+          // Alice's thread is currently Private (from end of Suite 7). Alice tags @bob in her main chat composer!
+          const localComposer = laptop.page.locator('[contenteditable="true"]').first();
+          await localComposer.waitFor({ state: "visible", timeout: 15_000 });
+          await localComposer.click();
+          const privateThreadMentionText = `@bob please inspect private retry guard ${runSuffix}`;
+          await laptop.page.keyboard.type(privateThreadMentionText);
+          await laptop.page.keyboard.press("Enter");
+
+          // Alice's local laptop MUST show the Slack-style UninvitedMentionsBanner ("Add & notify")
+          const threadBanner = laptop.page.locator('[data-uninvited-mentions-banner="true"]');
+          await threadBanner.waitFor({ state: "visible", timeout: 15_000 });
+
+          // Before Alice confirms, Bob MUST NOT have received a leaked mention notification!
+          const bobMentionsBefore = await bob.apiJson<{
+            mentions: ReadonlyArray<{ snippet: string }>;
+            unreadCount: number;
+          }>("/api/dockyard/mentions");
+          assert(
+            bobMentionsBefore.ok &&
+              !bobMentionsBefore.data.mentions.some((m) =>
+                m.snippet.includes(`private retry guard ${runSuffix}`),
+              ),
+            "Private thread mention MUST NOT notify Bob before owner confirms Add & notify",
+          );
+
+          // Alice clicks "Add & notify" -> keeps thread Private, adds Bob as collaborator, notifies Bob live!
+          await threadBanner.locator("button").filter({ hasText: /Add/i }).first().click();
+          await threadBanner.waitFor({ state: "hidden", timeout: 15_000 });
+
+          // Verify thread stayed private while granting Bob collaborate access (and keeping Carol out!)
+          const [bobAccessAfter, carolAccessAfter] = await Promise.all([
+            bob.apiJson<ThreadAccessSummaryResponse>(
+              `/api/dockyard/threads/${encodeURIComponent(aliceLaptopThreadId)}/access`,
+            ),
+            carol.apiJson<ThreadAccessSummaryResponse>(
+              `/api/dockyard/threads/${encodeURIComponent(aliceLaptopThreadId)}/access`,
+            ),
+          ]);
+          assert(
+            bobAccessAfter.ok &&
+              bobAccessAfter.data.access?.accessMode === "private" &&
+              bobAccessAfter.data.access?.myRole === "collaborate",
+            `Expected Bob to gain collaborate on private thread, got: ${JSON.stringify(bobAccessAfter.data)}`,
+          );
+          assert(
+            carolAccessAfter.status === 404 || carolAccessAfter.data?.access?.myRole === "none",
+            `Carol must still be blocked on private thread, got status=${carolAccessAfter.status}`,
+          );
+
+          // Bob's Mentions Inbox IMMEDIATELY lights up with the unread mention; clicking it marks read & opens Alice's live thread!
+          const bobInboxTrigger = bob.page.locator('[data-mentions-inbox-trigger="true"]');
+          const bobUnreadBadge = bob.page.locator('[data-mentions-unread-badge="true"]');
+          await waitUntil(
+            "Bob's Mentions Inbox shows unread badge live",
+            async () => /\b[1-9]\d*\b/.test(await bobUnreadBadge.innerText().catch(() => "")),
+            15_000,
+          );
+          await bobInboxTrigger.click();
+          const bobInboxPopover = bob.page.locator('[data-mentions-inbox-popover="true"]');
+          await bobInboxPopover.waitFor({ state: "visible", timeout: 10_000 });
+          const mentionRow = bobInboxPopover
+            .locator("button")
+            .filter({ hasText: `private retry guard ${runSuffix}` })
+            .first();
+          await mentionRow.waitFor({ state: "visible", timeout: 10_000 });
+          await mentionRow.click();
+
+          // Clicking the mention navigates Bob straight into Alice's live SharedThreadView with Collaborator Composer!
+          await bob.page
+            .locator('[data-shared-thread-composer="true"]')
+            .waitFor({ state: "visible", timeout: 20_000 });
+
+          // 3. Sign out from the local laptop's bottom-left account menu -> startup gate MUST re-appear!
           const unifiedSwitcher = laptop.page.locator('[data-dockyard-org-switcher="true"]');
           const gate = laptop.page.locator('[data-dockyard-startup-gate="true"]');
           await unifiedSwitcher.locator("button").first().click();

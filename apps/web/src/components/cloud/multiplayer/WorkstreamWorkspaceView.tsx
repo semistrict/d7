@@ -804,16 +804,22 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
     .filter((thread) => !linkedThreadIds.has(thread.id))
     .slice(0, 20);
 
+  const canSubmitItem =
+    activeTab === "notes"
+      ? newTitle.trim().length > 0 || newBody.trim().length > 0
+      : newTitle.trim().length > 0;
+
   const handleAddItem = async (event: React.FormEvent) => {
     event.preventDefault();
     const trimmedTitle = newTitle.trim();
-    if (!trimmedTitle || addingItem) return;
-    setAddingItem(true);
+    const trimmedBody = newBody.trim();
     const kind = activeTab === "tasks" ? "task" : activeTab === "checks" ? "check" : "note";
+    if (addingItem || (kind === "note" ? !trimmedTitle && !trimmedBody : !trimmedTitle)) return;
+    setAddingItem(true);
     const result = await createWorkstreamItem(workstreamId, {
       kind,
       title: trimmedTitle,
-      body: newBody.trim() || undefined,
+      body: trimmedBody || undefined,
       ...(kind === "check" ? { status: newCheckStatus } : {}),
     });
     setAddingItem(false);
@@ -1262,7 +1268,7 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
                     <Button
                       size="sm"
                       type="submit"
-                      disabled={addingItem || newTitle.trim().length === 0}
+                      disabled={addingItem || !canSubmitItem}
                       aria-busy={addingItem}
                     >
                       {addingItem ? <Spinner size="xs" /> : <PlusIcon />}

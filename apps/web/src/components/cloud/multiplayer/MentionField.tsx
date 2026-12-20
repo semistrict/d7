@@ -1,6 +1,6 @@
 import { part, plural, useGT } from "gt-react";
 import { UsersIcon } from "lucide-react";
-import { useId, useRef, useState, type KeyboardEvent } from "react";
+import { useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import { cn } from "~/lib/utils";
 import { DockyardMemberAvatar } from "../DockyardMemberAvatar";
 import { useDockyardContext } from "../DockyardOrgSwitcher";
@@ -110,6 +110,18 @@ function useMentionFieldState<ElementType extends HTMLInputElement | HTMLTextAre
   const listId = useId();
   const [trigger, setTrigger] = useState<ActiveMentionTrigger | null>(null);
   const [highlightedIndex, setHighlightedIndex] = useState(0);
+  const pendingSelectionRef = useRef<{ expectedValue: string; caret: number } | null>(null);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Synchronize native DOM caret position immediately after controlled mention insertion commits.
+  useLayoutEffect(() => {
+    const pending = pendingSelectionRef.current;
+    if (!pending || value !== pending.expectedValue) return;
+    pendingSelectionRef.current = null;
+    const el = elementRef.current;
+    if (!el || el.value !== pending.expectedValue) return;
+    el.focus();
+    el.setSelectionRange(pending.caret, pending.caret);
+  }, [value, elementRef]);
 
   const candidates =
     context && trigger
@@ -137,15 +149,10 @@ function useMentionFieldState<ElementType extends HTMLInputElement | HTMLTextAre
     const trailingTrimmed = after.startsWith(" ") ? after.slice(1) : after;
     const nextValue = `${before}${inserted}${trailingTrimmed}`;
     const nextCaret = before.length + inserted.length;
+    pendingSelectionRef.current = { expectedValue: nextValue, caret: nextCaret };
     onValueChange(nextValue);
     setTrigger(null);
     setHighlightedIndex(0);
-    window.requestAnimationFrame(() => {
-      const el = elementRef.current;
-      if (!el) return;
-      el.focus();
-      el.setSelectionRange(nextCaret, nextCaret);
-    });
   };
 
   const handleMenuKeyDown = (event: KeyboardEvent<ElementType>): boolean => {

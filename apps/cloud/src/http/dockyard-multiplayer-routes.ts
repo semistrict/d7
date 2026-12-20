@@ -639,6 +639,30 @@ export async function handleDockyardMultiplayerRoutes(
           ...parsedArrayFields,
         });
         if (access.accessMode === "private" && access.ownerUserId) {
+          const allowedUserIdSet = new Set<string>(access.collaboratorUserIds);
+          if (access.collaboratorTeamIds.length > 0) {
+            const teamIdSet = new Set(access.collaboratorTeamIds);
+            const [orgTeams, orgMembers] = await Promise.all([
+              orgDo.listTeams().catch(() => []),
+              orgDo.listMembers().catch(() => []),
+            ]);
+            const memberIdByLogin = new Map<string, string>();
+            for (const member of orgMembers) {
+              const loginKey = member.githubLogin.trim().toLowerCase();
+              if (loginKey) memberIdByLogin.set(loginKey, member.userId);
+            }
+            for (const team of orgTeams) {
+              if (!teamIdSet.has(team.teamId)) continue;
+              for (const userId of team.memberUserIds) {
+                allowedUserIdSet.add(userId);
+              }
+              for (const login of team.memberLogins) {
+                const resolved = memberIdByLogin.get(login.trim().toLowerCase());
+                if (resolved) allowedUserIdSet.add(resolved);
+              }
+            }
+          }
+          const allowedUserIds = [...allowedUserIdSet];
           await resolveOwnerMachine(env, access.ownerUserId, {
             environmentId: access.environmentId,
             threadId,
@@ -648,7 +672,7 @@ export async function handleDockyardMultiplayerRoutes(
               await env.MACHINE_DO.getByName(machine.machineId).revokeCollabThreadAccess({
                 ownerUserId: access.ownerUserId!,
                 threadId,
-                revokeAll: true,
+                ...(allowedUserIds.length > 0 ? { allowedUserIds } : { revokeAll: true }),
               });
             })
             .catch(() => undefined);

@@ -139,13 +139,16 @@ export function resolveThreadAccessRole(
   if (viewer.viewerUserId === record.ownerUserId) {
     return "owner";
   }
-  if (record.accessMode === "private") {
-    return "none";
-  }
   const isExplicitCollaborator =
     record.collaboratorUserIds.includes(viewer.viewerUserId) ||
     record.collaboratorTeamIds.some((teamId) => viewer.viewerTeamIds.has(teamId));
-  if (record.accessMode === "org_collaborate" || isExplicitCollaborator) {
+  if (isExplicitCollaborator) {
+    return viewer.viewerCanWrite ? "collaborate" : "view";
+  }
+  if (record.accessMode === "private") {
+    return "none";
+  }
+  if (record.accessMode === "org_collaborate") {
     return viewer.viewerCanWrite ? "collaborate" : "view";
   }
   return "view";

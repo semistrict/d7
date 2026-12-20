@@ -298,7 +298,7 @@ describe("thread access resolution", () => {
       collaboratorTeamIds: ["gt_team_core_eng"],
     };
 
-    // Private: owner keeps owner, all non-owners (including collaborators/team members) get none
+    // Private: owner keeps owner, explicitly invited users/teams get collaborate (or view if read-only), others get none
     expect(
       resolveThreadAccessRole(
         { ...baseRecord, accessMode: "private" },
@@ -310,7 +310,27 @@ describe("thread access resolution", () => {
         { ...baseRecord, accessMode: "private" },
         {
           viewerUserId: "gt:bob",
+          viewerTeamIds: new Set(),
+          viewerCanWrite: true,
+        },
+      ),
+    ).toBe("collaborate");
+    expect(
+      resolveThreadAccessRole(
+        { ...baseRecord, accessMode: "private" },
+        {
+          viewerUserId: "gt:dave",
           viewerTeamIds: new Set(["gt_team_core_eng"]),
+          viewerCanWrite: true,
+        },
+      ),
+    ).toBe("collaborate");
+    expect(
+      resolveThreadAccessRole(
+        { ...baseRecord, accessMode: "private" },
+        {
+          viewerUserId: "gt:carol",
+          viewerTeamIds: new Set(["gt_team_design"]),
           viewerCanWrite: true,
         },
       ),
