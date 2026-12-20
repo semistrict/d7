@@ -644,6 +644,13 @@ export async function handleDockyardMultiplayerRoutes(
     return json({ requests }, 200);
   }
 
+  // GET /api/dockyard/prompt-suggestions
+  if (pathname === "/api/dockyard/prompt-suggestions") {
+    if (method !== "GET") return json({ error: "Method not allowed." }, 405);
+    const suggestions = await orgDo.listPromptSuggestions(session.userId);
+    return json({ suggestions }, 200);
+  }
+
   // POST /api/dockyard/access-requests/:requestId/respond
   const accessRequestRespondMatch = /^\/api\/dockyard\/access-requests\/([^/]+)\/respond$/.exec(
     pathname,
@@ -914,6 +921,118 @@ export async function handleDockyardMultiplayerRoutes(
     });
   }
 
+  // POST /api/dockyard/threads/:threadId/suggestions/:suggestionId/resolve
+  const suggestionResolveMatch =
+    /^\/api\/dockyard\/threads\/([^/]+)\/suggestions\/([^/]+)\/resolve$/.exec(pathname);
+  if (suggestionResolveMatch?.[1] && suggestionResolveMatch[2]) {
+    if (method !== "POST") return json({ error: "Method not allowed." }, 405);
+    const threadId = decodeURIComponent(suggestionResolveMatch[1]);
+    const suggestionId = decodeURIComponent(suggestionResolveMatch[2]);
+    const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
+    if (!body || typeof body !== "object") {
+      return json({ error: "Invalid JSON body." }, 400);
+    }
+    if (body.action !== "sent" && body.action !== "dismissed") {
+      return json({ error: "action must be sent or dismissed." }, 400);
+    }
+    const result = await orgDo.resolveThreadPromptSuggestion({
+      threadId,
+      suggestionId,
+      actingUserId: session.userId,
+      action: body.action,
+    });
+    if (!result.ok) {
+      return json({ error: result.error }, result.status);
+    }
+    return json({ suggestion: result.suggestion }, 200);
+  }
+
+  // GET / POST /api/dockyard/threads/:threadId/suggestions
+  const threadSuggestionsMatch = /^\/api\/dockyard\/threads\/([^/]+)\/suggestions$/.exec(pathname);
+  if (threadSuggestionsMatch?.[1]) {
+    const threadId = decodeURIComponent(threadSuggestionsMatch[1]);
+    if (method === "GET") {
+      const suggestions = await orgDo.listThreadPromptSuggestions({
+        threadId,
+        viewerUserId: session.userId,
+        viewerLogin: session.githubLogin,
+        viewerCanWrite: canWrite,
+      });
+      if (!suggestions) {
+        return json({ error: "Thread not found." }, 404);
+      }
+      return json({ suggestions }, 200);
+    }
+    if (method === "POST") {
+      if (!canWrite) {
+        return json({ error: "Forbidden: write permission required." }, 403);
+      }
+      const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
+      if (!body || typeof body !== "object" || typeof body.text !== "string") {
+        return json({ error: "text must be a string." }, 400);
+      }
+      if (
+        body.environmentId !== undefined &&
+        body.environmentId !== null &&
+        typeof body.environmentId !== "string"
+      ) {
+        return json({ error: "environmentId must be a string or null." }, 400);
+      }
+      if (
+        body.threadTitle !== undefined &&
+        body.threadTitle !== null &&
+        typeof body.threadTitle !== "string"
+      ) {
+        return json({ error: "threadTitle must be a string or null." }, 400);
+      }
+      const result = await orgDo.createThreadPromptSuggestion({
+        threadId,
+        ...(body.environmentId !== undefined
+          ? { environmentId: body.environmentId as string | null }
+          : {}),
+        ...(body.threadTitle !== undefined
+          ? { threadTitle: body.threadTitle as string | null }
+          : {}),
+        authorUserId: session.userId,
+        authorDisplayName: displayName,
+        authorAvatarUrl: session.avatarUrl,
+        authorLogin: session.githubLogin,
+        authorCanWrite: canWrite,
+        text: body.text,
+      });
+      if (!result.ok) {
+        return json({ error: result.error }, result.status);
+      }
+      const mentions =
+        typeof orgDo.recordMentions === "function"
+          ? await orgDo
+              .recordMentions({
+                actorUserId: session.userId,
+                actorDisplayName: displayName,
+                actorAvatarUrl: session.avatarUrl,
+                actorLogin: session.githubLogin,
+                actorCanWrite: canWrite,
+                targetKind: "thread",
+                threadId,
+                environmentId: result.suggestion.environmentId,
+                ...(result.suggestion.threadTitle
+                  ? { targetTitle: result.suggestion.threadTitle }
+                  : {}),
+                text: result.suggestion.text,
+              })
+              .catch(() => undefined)
+          : undefined;
+      return json(
+        {
+          suggestion: result.suggestion,
+          ...(mentions !== undefined ? { mentions } : {}),
+        },
+        201,
+      );
+    }
+    return json({ error: "Method not allowed." }, 405);
+  }
+
   // POST /api/dockyard/threads/:threadId/prompt
   const promptMatch = /^\/api\/dockyard\/threads\/([^/]+)\/prompt$/.exec(pathname);
   if (promptMatch?.[1]) {
@@ -931,9 +1050,12 @@ export async function handleDockyardMultiplayerRoutes(
     if (!access || access.myRole === "none" || !access.ownerUserId) {
       return json({ error: "Thread not found." }, 404);
     }
-    if (access.myRole === "view") {
+    if (access.myRole !== "owner" || session.userId !== access.ownerUserId) {
       return json(
-        { error: "View-only access: ask the thread owner to enable collaboration." },
+        {
+          error:
+            "Only the thread owner can send prompts to this session. Submit a prompt suggestion instead.",
+        },
         403,
       );
     }
@@ -950,7 +1072,7 @@ export async function handleDockyardMultiplayerRoutes(
     }
     const previewFormatted = formatCollaboratorPromptText({
       rawText: body.text,
-      isOwner: session.userId === access.ownerUserId,
+      isOwner: true,
       displayName,
       login: session.githubLogin || null,
       ownerDisplayName: access.ownerDisplayName || access.ownerUserId,

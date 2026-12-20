@@ -28,6 +28,7 @@ import type {
   MultiplayerLiveServerEvent,
   OrgPresencePeer,
   OrgThreadAccessRequest,
+  OrgThreadPromptSuggestion,
   RecordMentionsResult,
   ThreadAccessSummary,
   WorkstreamDetail,
@@ -693,7 +694,19 @@ describe("collaborator live ws and prompt endpoints", () => {
     sessionMethod: "machine-proxy",
   };
 
-  it("enforces ACLs on POST /prompt and dispatches to MachineDO with verified identity", async () => {
+  it("enforces strict owner-only ACLs on POST /prompt and dispatches owner prompts to MachineDO", async () => {
+    const aliceSession: CloudSession = {
+      ...bobSession,
+      sessionId: "ses_alice",
+      userId: "gt:alice",
+      githubLogin: "alice",
+      displayName: "Alice Chen",
+      avatarUrl: "https://forge.example/alice.png",
+      role: "admin",
+      roles: ["admin"],
+      isAdmin: true,
+    };
+
     const dispatchCollaboratorPrompt = vi.fn(
       async (input: { readonly threadId: string; readonly text: string }) => {
         if (input.threadId === "thr_offline") {
@@ -707,44 +720,56 @@ describe("collaborator live ws and prompt endpoints", () => {
       },
     );
 
-    const accessByThread: Record<string, ThreadAccessSummary> = {
-      thr_private: maskedThreadAccessSummary("thr_private"),
-      thr_view: {
-        threadId: "thr_view",
-        environmentId: "env_alice",
-        ownerUserId: "gt:alice",
-        ownerDisplayName: "Alice Chen",
-        accessMode: "org_view",
-        collaboratorUserIds: [],
-        collaboratorTeamIds: [],
-        myRole: "view",
-      },
-      thr_collab: {
-        threadId: "thr_collab",
-        environmentId: "env_alice",
-        ownerUserId: "gt:alice",
-        ownerDisplayName: "Alice Chen",
-        accessMode: "org_collaborate",
-        collaboratorUserIds: ["gt:bob"],
-        collaboratorTeamIds: [],
-        myRole: "collaborate",
-      },
-      thr_offline: {
-        threadId: "thr_offline",
-        environmentId: "env_alice",
-        ownerUserId: "gt:alice",
-        ownerDisplayName: "Alice Chen",
-        accessMode: "org_collaborate",
-        collaboratorUserIds: ["gt:bob"],
-        collaboratorTeamIds: [],
-        myRole: "collaborate",
-      },
+    const getAccessForViewer = (
+      threadId: string,
+      viewerUserId: string,
+    ): ThreadAccessSummary | null => {
+      if (threadId === "thr_private") {
+        return viewerUserId === "gt:alice"
+          ? {
+              threadId: "thr_private",
+              environmentId: "env_alice",
+              ownerUserId: "gt:alice",
+              ownerDisplayName: "Alice Chen",
+              accessMode: "private",
+              collaboratorUserIds: [],
+              collaboratorTeamIds: [],
+              myRole: "owner",
+            }
+          : maskedThreadAccessSummary("thr_private");
+      }
+      if (threadId === "thr_view") {
+        return {
+          threadId: "thr_view",
+          environmentId: "env_alice",
+          ownerUserId: "gt:alice",
+          ownerDisplayName: "Alice Chen",
+          accessMode: "org_view",
+          collaboratorUserIds: [],
+          collaboratorTeamIds: [],
+          myRole: viewerUserId === "gt:alice" ? "owner" : "view",
+        };
+      }
+      if (threadId === "thr_collab" || threadId === "thr_offline") {
+        return {
+          threadId,
+          environmentId: "env_alice",
+          ownerUserId: "gt:alice",
+          ownerDisplayName: "Alice Chen",
+          accessMode: "org_collaborate",
+          collaboratorUserIds: ["gt:bob"],
+          collaboratorTeamIds: [],
+          myRole: viewerUserId === "gt:alice" ? "owner" : "collaborate",
+        };
+      }
+      return null;
     };
 
     const env = {
       ORG_DO: {
         getByName: () => ({
-          getThreadAccess: async (threadId: string) => accessByThread[threadId] ?? null,
+          getThreadAccess: async (threadId: string, viewerUserId: string) =>
+            getAccessForViewer(threadId, viewerUserId),
         }),
       },
       USER_PROFILE_DO: {
@@ -774,6 +799,25 @@ describe("collaborator live ws and prompt endpoints", () => {
       bobSession,
     );
     expect(viewRes?.status).toBe(403);
+    expect(await viewRes?.json()).toEqual({
+      error:
+        "Only the thread owner can send prompts to this session. Submit a prompt suggestion instead.",
+    });
+
+    const collabRes = await handleDockyardMultiplayerRoutes(
+      new Request("https://acme.d7.example/api/dockyard/threads/thr_collab/prompt", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text: "Please run tests" }),
+      }),
+      env,
+      bobSession,
+    );
+    expect(collabRes?.status).toBe(403);
+    expect(await collabRes?.json()).toEqual({
+      error:
+        "Only the thread owner can send prompts to this session. Submit a prompt suggestion instead.",
+    });
 
     const noneRes = await handleDockyardMultiplayerRoutes(
       new Request("https://acme.d7.example/api/dockyard/threads/thr_private/prompt", {
@@ -793,9 +837,16 @@ describe("collaborator live ws and prompt endpoints", () => {
         body: JSON.stringify({ text: "hello" }),
       }),
       env,
-      { ...bobSession, permissions: ["threads:read"] },
+      {
+        ...aliceSession,
+        role: "viewer",
+        roles: ["viewer"],
+        isAdmin: false,
+        permissions: ["threads:read"],
+      },
     );
     expect(noWriteRes?.status).toBe(403);
+    expect(dispatchCollaboratorPrompt).not.toHaveBeenCalled();
 
     const emptyRes = await handleDockyardMultiplayerRoutes(
       new Request("https://acme.d7.example/api/dockyard/threads/thr_collab/prompt", {
@@ -804,7 +855,7 @@ describe("collaborator live ws and prompt endpoints", () => {
         body: JSON.stringify({ text: "   " }),
       }),
       env,
-      bobSession,
+      aliceSession,
     );
     expect(emptyRes?.status).toBe(400);
 
@@ -815,7 +866,7 @@ describe("collaborator live ws and prompt endpoints", () => {
         body: JSON.stringify({ text: "Please run tests" }),
       }),
       env,
-      bobSession,
+      aliceSession,
     );
     expect(okRes?.status).toBe(200);
     expect(await okRes?.json()).toEqual({ ok: true, sequence: 42, messageId: "msg:abc" });
@@ -823,10 +874,10 @@ describe("collaborator live ws and prompt endpoints", () => {
       ownerUserId: "gt:alice",
       ownerDisplayName: "Alice Chen",
       threadId: "thr_collab",
-      actingUserId: "gt:bob",
-      actingDisplayName: "Bob Rivera",
-      actingLogin: "bob",
-      actingAvatarUrl: "https://forge.example/bob.png",
+      actingUserId: "gt:alice",
+      actingDisplayName: "Alice Chen",
+      actingLogin: "alice",
+      actingAvatarUrl: "https://forge.example/alice.png",
       text: "Please run tests",
     });
 
@@ -837,7 +888,7 @@ describe("collaborator live ws and prompt endpoints", () => {
         body: JSON.stringify({ text: "Wake up" }),
       }),
       env,
-      bobSession,
+      aliceSession,
     );
     expect(offlineRes?.status).toBe(503);
   });
@@ -1661,7 +1712,7 @@ describe("real-time @mention notification engine", () => {
     expect(wsPatchBody.mentions.notified).toHaveLength(1);
     expect(wsPatchBody.mentions.uninvited).toEqual([]);
 
-    // 5. POST /threads/:threadId/prompt triggers mention notifications and includes mentions in response
+    // 5. Non-owner POST /prompt is rejected with 403; POST /suggestions triggers mention notifications
     await orgDo.updateThreadAccess({
       threadId: "thr_open",
       actingUserId: "gt:alice",
@@ -1670,7 +1721,7 @@ describe("real-time @mention notification engine", () => {
       environmentId: "env_alice",
       accessMode: "org_collaborate",
     });
-    const promptRes = await handleDockyardMultiplayerRoutes(
+    const nonOwnerPromptRes = await handleDockyardMultiplayerRoutes(
       new Request("https://acme.d7.example/api/dockyard/threads/thr_open/prompt", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -1679,16 +1730,25 @@ describe("real-time @mention notification engine", () => {
       env,
       bob,
     );
-    expect(promptRes?.status).toBe(200);
-    const promptBody = (await promptRes!.json()) as {
-      ok: boolean;
-      sequence: number;
-      messageId: string;
+    expect(nonOwnerPromptRes?.status).toBe(403);
+
+    const suggestionRes = await handleDockyardMultiplayerRoutes(
+      new Request("https://acme.d7.example/api/dockyard/threads/thr_open/suggestions", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text: "Please check this @alice" }),
+      }),
+      env,
+      bob,
+    );
+    expect(suggestionRes?.status).toBe(201);
+    const suggestionBody = (await suggestionRes!.json()) as {
+      suggestion: OrgThreadPromptSuggestion;
       mentions: RecordMentionsResult;
     };
-    expect(promptBody.ok).toBe(true);
-    expect(promptBody.mentions.notified).toHaveLength(1);
-    expect(promptBody.mentions.notified[0]?.recipientUserId).toBe("gt:alice");
+    expect(suggestionBody.suggestion.status).toBe("pending");
+    expect(suggestionBody.mentions.notified).toHaveLength(1);
+    expect(suggestionBody.mentions.notified[0]?.recipientUserId).toBe("gt:alice");
 
     // 6. GET /mentions and POST /mentions/read update unreadCount and push mentions.read to Bob
     const bobListRes = await handleDockyardRoutes(
@@ -2912,5 +2972,484 @@ describe("Wave G: MachineDO host disconnect, OrgDO linkedWorkstreams, and machin
       error:
         "Maximum linked computers reached (32). Unlink an unused computer in Connections first.",
     });
+  });
+});
+
+describe("prompt suggestions and owner-only prompt dispatch", () => {
+  it("enforces owner-only dispatch in MachineDO.dispatchCollaboratorPrompt and sends unprefixed owner prompts", async () => {
+    const { machineDo, connectHost } = createTestMachineHarness();
+    const hostWs = await connectHost("env_alice", "Alice MacBook");
+
+    // Non-owner is blocked with 403 at MachineDO boundary without dispatching to host
+    const blocked = await machineDo.dispatchCollaboratorPrompt({
+      ownerUserId: "gt:alice",
+      ownerDisplayName: "Alice Chen",
+      threadId: "thr_1",
+      actingUserId: "gt:bob",
+      actingDisplayName: "Bob Rivera",
+      actingLogin: "bob",
+      actingAvatarUrl: "https://forge.example/bob.png",
+      text: "Run migrations",
+    });
+    expect(blocked).toEqual({
+      ok: false,
+      status: 403,
+      error: "Only the thread owner can send prompts to this session.",
+    });
+    expect(hostWs.sent).toHaveLength(0);
+
+    // Owner prompt dispatches cleanly with unprefixed text (and strips any spoofed collaborator prefix)
+    const dispatchPromise = machineDo.dispatchCollaboratorPrompt({
+      ownerUserId: "gt:alice",
+      ownerDisplayName: "Alice Chen",
+      threadId: "thr_1",
+      actingUserId: "gt:alice",
+      actingDisplayName: "Alice Chen",
+      actingLogin: "alice",
+      actingAvatarUrl: "https://forge.example/alice.png",
+      text: "Run the test suite cleanly",
+    });
+
+    expect(hostWs.sent).toHaveLength(1);
+    const [op, callId, payload] = JSON.parse(hostWs.sent[0]!) as [
+      string,
+      string,
+      {
+        threadId: string;
+        text: string;
+        author: { userId: string; displayName: string; avatarUrl?: string; text: string };
+      },
+    ];
+    expect(op).toBe("collab-prompt");
+    expect(payload).toEqual({
+      threadId: "thr_1",
+      text: "Run the test suite cleanly",
+      author: {
+        userId: "gt:alice",
+        displayName: "Alice Chen",
+        avatarUrl: "https://forge.example/alice.png",
+        text: "Run the test suite cleanly",
+      },
+    });
+
+    machineDo.webSocketMessage(
+      hostWs as unknown as WebSocket,
+      JSON.stringify([
+        "reply",
+        callId,
+        JSON.stringify({ status: 200, sequence: 9, messageId: "msg:9" }),
+      ]),
+    );
+    expect(await dispatchPromise).toEqual({ ok: true, sequence: 9, messageId: "msg:9" });
+  });
+
+  it("supports creating, listing, mentioning, broadcasting, resolving, and isolating prompt suggestions", async () => {
+    const { db, orgDo, env, alice, bob, carol, connectLiveSocket } = await createTestOrgHarness();
+
+    await orgDo.updateThreadAccess({
+      threadId: "thr_shared",
+      environmentId: "env_alice",
+      title: "Shared Debug",
+      actingUserId: alice.userId,
+      actingDisplayName: alice.displayName,
+      actingAvatarUrl: alice.avatarUrl,
+      actingCanWrite: true,
+      accessMode: "org_view",
+      addCollaboratorUserIds: [bob.userId],
+    });
+    await orgDo.updateThreadAccess({
+      threadId: "thr_private",
+      environmentId: "env_alice",
+      title: "Private Secret",
+      actingUserId: alice.userId,
+      actingDisplayName: alice.displayName,
+      actingAvatarUrl: alice.avatarUrl,
+      actingCanWrite: true,
+      accessMode: "private",
+      addCollaboratorUserIds: [bob.userId],
+    });
+
+    const aliceSocket = await connectLiveSocket({
+      userId: alice.userId,
+      login: alice.githubLogin,
+      displayName: alice.displayName,
+    });
+    const bobSocket = await connectLiveSocket({
+      userId: bob.userId,
+      login: bob.githubLogin,
+      displayName: bob.displayName,
+    });
+    const carolSocket = await connectLiveSocket({
+      userId: carol.userId,
+      login: carol.githubLogin,
+      displayName: carol.displayName,
+    });
+
+    // View-only user (Carol on thr_shared) cannot submit suggestions -> 403
+    const viewOnlyRes = await handleDockyardRoutes(
+      new Request("https://acme.d7.example/api/dockyard/threads/thr_shared/suggestions", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text: "Try clearing cache" }),
+      }),
+      env,
+      carol,
+    );
+    expect(viewOnlyRes?.status).toBe(403);
+
+    // Unauthorized user (Carol on thr_private) gets 404 on POST and GET
+    const privatePostRes = await handleDockyardRoutes(
+      new Request("https://acme.d7.example/api/dockyard/threads/thr_private/suggestions", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text: "Sneak in" }),
+      }),
+      env,
+      carol,
+    );
+    expect(privatePostRes?.status).toBe(404);
+
+    const privateGetRes = await handleDockyardRoutes(
+      new Request("https://acme.d7.example/api/dockyard/threads/thr_private/suggestions"),
+      env,
+      carol,
+    );
+    expect(privateGetRes?.status).toBe(404);
+
+    // Empty or oversized text -> 400
+    const emptyRes = await handleDockyardRoutes(
+      new Request("https://acme.d7.example/api/dockyard/threads/thr_shared/suggestions", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text: "   " }),
+      }),
+      env,
+      bob,
+    );
+    expect(emptyRes?.status).toBe(400);
+
+    const tooLongRes = await handleDockyardRoutes(
+      new Request("https://acme.d7.example/api/dockyard/threads/thr_shared/suggestions", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text: "x".repeat(8_001) }),
+      }),
+      env,
+      bob,
+    );
+    expect(tooLongRes?.status).toBe(400);
+
+    // Collaborate user (Bob) creates a suggestion on thr_shared with @alice mention -> 201 + live broadcast to Alice, Bob, and Carol (viewer)
+    const createSharedRes = await handleDockyardRoutes(
+      new Request("https://acme.d7.example/api/dockyard/threads/thr_shared/suggestions", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text: "  @alice try running with --inspect  " }),
+      }),
+      env,
+      bob,
+    );
+    expect(createSharedRes?.status).toBe(201);
+    const createdSharedBody = (await createSharedRes!.json()) as {
+      suggestion: OrgThreadPromptSuggestion;
+      mentions: RecordMentionsResult;
+    };
+    const sharedSuggestion = createdSharedBody.suggestion;
+    expect(sharedSuggestion.id.startsWith("ps_")).toBe(true);
+    expect(sharedSuggestion).toMatchObject({
+      orgId: "gt_org_acme",
+      threadId: "thr_shared",
+      environmentId: "env_alice",
+      threadTitle: "Shared Debug",
+      ownerUserId: alice.userId,
+      authorUserId: bob.userId,
+      authorDisplayName: "Bob Rivera",
+      authorAvatarUrl: "https://forge.example/bob.png",
+      text: "@alice try running with --inspect",
+      status: "pending",
+      resolvedAt: null,
+    });
+    expect(createdSharedBody.mentions.notified).toHaveLength(1);
+    expect(createdSharedBody.mentions.notified[0]?.recipientUserId).toBe(alice.userId);
+
+    for (const sock of [aliceSocket, bobSocket, carolSocket]) {
+      expect(sock.sent.findLast((e) => e.type === "promptSuggestion.updated")).toEqual({
+        type: "promptSuggestion.updated",
+        suggestion: sharedSuggestion,
+      });
+    }
+
+    // Bob also creates a suggestion on thr_private -> Alice & Bob receive live update, Carol does NOT
+    const carolCountBeforePrivate = carolSocket.sent.length;
+    const createPrivateRes = await handleDockyardRoutes(
+      new Request("https://acme.d7.example/api/dockyard/threads/thr_private/suggestions", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text: "Check secret rotation" }),
+      }),
+      env,
+      bob,
+    );
+    expect(createPrivateRes?.status).toBe(201);
+    const { suggestion: privateSuggestion } = (await createPrivateRes!.json()) as {
+      suggestion: OrgThreadPromptSuggestion;
+    };
+    expect(aliceSocket.sent.findLast((e) => e.type === "promptSuggestion.updated")).toEqual({
+      type: "promptSuggestion.updated",
+      suggestion: privateSuggestion,
+    });
+    expect(bobSocket.sent.findLast((e) => e.type === "promptSuggestion.updated")).toEqual({
+      type: "promptSuggestion.updated",
+      suggestion: privateSuggestion,
+    });
+    expect(carolSocket.sent).toHaveLength(carolCountBeforePrivate);
+
+    // Ensure deterministic created_at ordering when both inserts occur in the same millisecond
+    db.prepare("UPDATE org_thread_prompt_suggestions SET created_at = 1000 WHERE id = ?").run(
+      sharedSuggestion.id,
+    );
+    const orderedSharedSuggestion: OrgThreadPromptSuggestion = {
+      ...sharedSuggestion,
+      createdAt: 1000,
+    };
+
+    // Fresh WS snapshots include promptSuggestions for owner (Alice) and author (Bob), excluding Carol
+    const aliceSnapshotSock = await connectLiveSocket({
+      userId: alice.userId,
+      login: alice.githubLogin,
+      displayName: alice.displayName,
+    });
+    const bobSnapshotSock = await connectLiveSocket({
+      userId: bob.userId,
+      login: bob.githubLogin,
+      displayName: bob.displayName,
+    });
+    const carolSnapshotSock = await connectLiveSocket({
+      userId: carol.userId,
+      login: carol.githubLogin,
+      displayName: carol.displayName,
+    });
+    expect(aliceSnapshotSock.sent[0]).toMatchObject({
+      type: "snapshot",
+      promptSuggestions: [orderedSharedSuggestion, privateSuggestion],
+    });
+    expect(bobSnapshotSock.sent[0]).toMatchObject({
+      type: "snapshot",
+      promptSuggestions: [orderedSharedSuggestion, privateSuggestion],
+    });
+    expect(carolSnapshotSock.sent[0]).toMatchObject({
+      type: "snapshot",
+      promptSuggestions: [],
+    });
+
+    // GET /api/dockyard/prompt-suggestions returns pending suggestions for owner & author, empty for Carol
+    const aliceListRes = await handleDockyardRoutes(
+      new Request("https://acme.d7.example/api/dockyard/prompt-suggestions"),
+      env,
+      alice,
+    );
+    expect(aliceListRes?.status).toBe(200);
+    expect(await aliceListRes!.json()).toEqual({
+      suggestions: [orderedSharedSuggestion, privateSuggestion],
+    });
+
+    const carolListRes = await handleDockyardRoutes(
+      new Request("https://acme.d7.example/api/dockyard/prompt-suggestions"),
+      env,
+      carol,
+    );
+    expect(carolListRes?.status).toBe(200);
+    expect(await carolListRes!.json()).toEqual({ suggestions: [] });
+
+    // GET /api/dockyard/threads/thr_shared/suggestions works for viewer (Carol)
+    const carolThreadListRes = await handleDockyardRoutes(
+      new Request("https://acme.d7.example/api/dockyard/threads/thr_shared/suggestions"),
+      env,
+      carol,
+    );
+    expect(carolThreadListRes?.status).toBe(200);
+    expect(await carolThreadListRes!.json()).toEqual({ suggestions: [orderedSharedSuggestion] });
+
+    // Non-owner author (Bob) cannot mark "sent" -> 403
+    const bobSentForbidden = await handleDockyardRoutes(
+      new Request(
+        `https://acme.d7.example/api/dockyard/threads/thr_shared/suggestions/${sharedSuggestion.id}/resolve`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action: "sent" }),
+        },
+      ),
+      env,
+      bob,
+    );
+    expect(bobSentForbidden?.status).toBe(403);
+
+    // Unrelated viewer (Carol) cannot dismiss -> 403
+    const carolDismissForbidden = await handleDockyardRoutes(
+      new Request(
+        `https://acme.d7.example/api/dockyard/threads/thr_shared/suggestions/${sharedSuggestion.id}/resolve`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action: "dismissed" }),
+        },
+      ),
+      env,
+      carol,
+    );
+    expect(carolDismissForbidden?.status).toBe(403);
+
+    // Invalid action -> 400
+    const invalidActionRes = await handleDockyardRoutes(
+      new Request(
+        `https://acme.d7.example/api/dockyard/threads/thr_shared/suggestions/${sharedSuggestion.id}/resolve`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action: "approved" }),
+        },
+      ),
+      env,
+      alice,
+    );
+    expect(invalidActionRes?.status).toBe(400);
+
+    // Author (Bob) CAN withdraw his own private suggestion ("dismissed") -> 200, broadcast to Alice & Bob only
+    const carolCountBeforeWithdraw = carolSocket.sent.length;
+    const withdrawRes = await handleDockyardRoutes(
+      new Request(
+        `https://acme.d7.example/api/dockyard/threads/thr_private/suggestions/${privateSuggestion.id}/resolve`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action: "dismissed" }),
+        },
+      ),
+      env,
+      bob,
+    );
+    expect(withdrawRes?.status).toBe(200);
+    const { suggestion: withdrawn } = (await withdrawRes!.json()) as {
+      suggestion: OrgThreadPromptSuggestion;
+    };
+    expect(withdrawn.status).toBe("dismissed");
+    expect(withdrawn.resolvedAt).not.toBeNull();
+    expect(aliceSocket.sent.findLast((e) => e.type === "promptSuggestion.updated")).toEqual({
+      type: "promptSuggestion.updated",
+      suggestion: withdrawn,
+    });
+    expect(carolSocket.sent).toHaveLength(carolCountBeforeWithdraw);
+
+    // Owner (Alice) makes thr_shared private (removing Carol's visibility), then marks sharedSuggestion "sent"
+    await orgDo.updateThreadAccess({
+      threadId: "thr_shared",
+      actingUserId: alice.userId,
+      actingDisplayName: alice.displayName,
+      actingAvatarUrl: alice.avatarUrl,
+      actingCanWrite: true,
+      accessMode: "private",
+    });
+    const carolCountBeforeSent = carolSocket.sent.length;
+    const markSentRes = await handleDockyardRoutes(
+      new Request(
+        `https://acme.d7.example/api/dockyard/threads/thr_shared/suggestions/${sharedSuggestion.id}/resolve`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action: "sent" }),
+        },
+      ),
+      env,
+      alice,
+    );
+    expect(markSentRes?.status).toBe(200);
+    const { suggestion: sentSuggestion } = (await markSentRes!.json()) as {
+      suggestion: OrgThreadPromptSuggestion;
+    };
+    expect(sentSuggestion.status).toBe("sent");
+    expect(sentSuggestion.resolvedAt).not.toBeNull();
+    expect(aliceSocket.sent.findLast((e) => e.type === "promptSuggestion.updated")).toEqual({
+      type: "promptSuggestion.updated",
+      suggestion: sentSuggestion,
+    });
+    expect(bobSocket.sent.findLast((e) => e.type === "promptSuggestion.updated")).toEqual({
+      type: "promptSuggestion.updated",
+      suggestion: sentSuggestion,
+    });
+    // Carol no longer has access to thr_shared, so she must NOT receive the live update
+    expect(carolSocket.sent).toHaveLength(carolCountBeforeSent);
+
+    // Resolving again is idempotent and keeps status "sent"
+    const idempotentRes = await handleDockyardRoutes(
+      new Request(
+        `https://acme.d7.example/api/dockyard/threads/thr_shared/suggestions/${sharedSuggestion.id}/resolve`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action: "dismissed" }),
+        },
+      ),
+      env,
+      alice,
+    );
+    expect(idempotentRes?.status).toBe(200);
+    expect(await idempotentRes!.json()).toEqual({ suggestion: sentSuggestion });
+
+    // Owner can also dismiss a pending suggestion, and 50 pending cap returns 409
+    const bobThirdRes = await handleDockyardRoutes(
+      new Request("https://acme.d7.example/api/dockyard/threads/thr_private/suggestions", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text: "Suggestion to dismiss" }),
+      }),
+      env,
+      bob,
+    );
+    expect(bobThirdRes?.status).toBe(201);
+    const { suggestion: toDismiss } = (await bobThirdRes!.json()) as {
+      suggestion: OrgThreadPromptSuggestion;
+    };
+    const ownerDismissRes = await handleDockyardRoutes(
+      new Request(
+        `https://acme.d7.example/api/dockyard/threads/thr_private/suggestions/${toDismiss.id}/resolve`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action: "dismissed" }),
+        },
+      ),
+      env,
+      alice,
+    );
+    expect(ownerDismissRes?.status).toBe(200);
+    expect(
+      (await ownerDismissRes!.json()) as { suggestion: OrgThreadPromptSuggestion },
+    ).toMatchObject({
+      suggestion: { id: toDismiss.id, status: "dismissed" },
+    });
+
+    for (let i = 0; i < 50; i += 1) {
+      const capRes = await orgDo.createThreadPromptSuggestion({
+        threadId: "thr_private",
+        authorUserId: bob.userId,
+        authorDisplayName: bob.displayName,
+        authorAvatarUrl: bob.avatarUrl,
+        authorLogin: bob.githubLogin,
+        authorCanWrite: true,
+        text: `Suggestion ${i + 1}`,
+      });
+      expect(capRes.ok).toBe(true);
+    }
+    const overflowRes = await orgDo.createThreadPromptSuggestion({
+      threadId: "thr_private",
+      authorUserId: bob.userId,
+      authorDisplayName: bob.displayName,
+      authorAvatarUrl: bob.avatarUrl,
+      authorLogin: bob.githubLogin,
+      authorCanWrite: true,
+      text: "Suggestion 51",
+    });
+    expect(overflowRes).toMatchObject({ ok: false, status: 409 });
   });
 });

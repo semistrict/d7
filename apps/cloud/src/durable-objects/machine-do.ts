@@ -221,6 +221,13 @@ export class MachineDO extends DurableObject<AppEnv> {
     actingAvatarUrl: string | null;
     text: string;
   }) {
+    if (input.actingUserId !== input.ownerUserId) {
+      return {
+        ok: false as const,
+        status: 403,
+        error: "Only the thread owner can send prompts to this session.",
+      };
+    }
     if (this.machine?.owner !== input.ownerUserId) {
       return { ok: false as const, status: 404, error: "Machine not found." };
     }
@@ -233,7 +240,7 @@ export class MachineDO extends DurableObject<AppEnv> {
     }
     const formatted = formatCollaboratorPromptText({
       rawText: input.text,
-      isOwner: input.actingUserId === input.ownerUserId,
+      isOwner: true,
       displayName: input.actingDisplayName,
       login: input.actingLogin,
       ownerDisplayName: input.ownerDisplayName,

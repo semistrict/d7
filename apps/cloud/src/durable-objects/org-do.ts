@@ -26,6 +26,7 @@ import type {
   OrgMentionNotification,
   OrgPresencePeer,
   OrgThreadAccessRequest,
+  OrgThreadPromptSuggestion,
   RecordMentionsResult,
   ThreadAccessMode,
   ThreadAccessRequestedRole,
@@ -33,6 +34,7 @@ import type {
   ThreadAccessRole,
   ThreadAccessSummary,
   ThreadLinkedWorkstreamRef,
+  ThreadPromptSuggestionStatus,
   UninvitedMentionCandidate,
   WorkstreamAuthor,
   WorkstreamCheckStatus,
@@ -421,6 +423,31 @@ const MIGRATIONS: ReadonlyArray<SqlMigration> = [
       `CREATE INDEX IF NOT EXISTS idx_org_thread_access_requests_requester ON org_thread_access_requests (requester_user_id, status, created_at DESC)`,
     ],
   },
+  {
+    id: "014_thread_prompt_suggestions",
+    statements: [
+      `CREATE TABLE IF NOT EXISTS org_thread_prompt_suggestions (
+        id TEXT PRIMARY KEY,
+        thread_id TEXT NOT NULL,
+        environment_id TEXT,
+        thread_title TEXT NOT NULL DEFAULT '',
+        owner_user_id TEXT NOT NULL,
+        author_user_id TEXT NOT NULL,
+        author_display_name TEXT NOT NULL,
+        author_avatar_url TEXT,
+        text TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'pending',
+        created_at INTEGER NOT NULL,
+        resolved_at INTEGER
+      )`,
+      `CREATE INDEX IF NOT EXISTS idx_org_prompt_suggestions_thread_status
+        ON org_thread_prompt_suggestions (thread_id, status, created_at ASC)`,
+      `CREATE INDEX IF NOT EXISTS idx_org_prompt_suggestions_owner_status
+        ON org_thread_prompt_suggestions (owner_user_id, status, created_at DESC)`,
+      `CREATE INDEX IF NOT EXISTS idx_org_prompt_suggestions_author_status
+        ON org_thread_prompt_suggestions (author_user_id, status, created_at DESC)`,
+    ],
+  },
 ];
 
 interface LivePeerSocket {
@@ -524,6 +551,21 @@ type ThreadAccessRequestRow = {
   resolved_at: number | null;
 };
 
+type ThreadPromptSuggestionRow = {
+  id: string;
+  thread_id: string;
+  environment_id: string | null;
+  thread_title: string;
+  owner_user_id: string;
+  author_user_id: string;
+  author_display_name: string;
+  author_avatar_url: string | null;
+  text: string;
+  status: string;
+  created_at: number;
+  resolved_at: number | null;
+};
+
 interface WorkstreamThreadViewer {
   readonly userId: string;
   readonly userLogin?: string | null;
@@ -535,6 +577,8 @@ const MAX_WORKSTREAM_PARTICIPANT_USERS = 100;
 const MAX_WORKSTREAM_PARTICIPANT_TEAMS = 50;
 const MAX_MENTIONS_PER_RECIPIENT = 200;
 const MAX_LINKED_WORKSTREAMS_PER_THREAD = 10;
+const MAX_PENDING_PROMPT_SUGGESTIONS_PER_THREAD = 50;
+const MAX_PROMPT_SUGGESTION_CHARS = 8_000;
 
 function decodeHeaderValue(raw: string | null): string {
   if (!raw) return "";
@@ -1255,6 +1299,7 @@ export class OrgDO extends DurableObject<AppEnv> {
       mentions: mentionSnapshot.mentions,
       unreadMentionCount: mentionSnapshot.unreadCount,
       accessRequests: this.listAccessRequestsSync(userId),
+      promptSuggestions: this.listPromptSuggestionsForViewerSync(userId),
     };
     this.sendEvent(server, snapshot);
     this.broadcastPeersNow(server);
@@ -2987,6 +3032,292 @@ export class OrgDO extends DurableObject<AppEnv> {
       request,
       ...(access ? { access } : {}),
     };
+  }
+
+  private mapPromptSuggestionRow(
+    orgId: string,
+    row: ThreadPromptSuggestionRow,
+  ): OrgThreadPromptSuggestion {
+    const status: ThreadPromptSuggestionStatus =
+      row.status === "sent" ? "sent" : row.status === "dismissed" ? "dismissed" : "pending";
+    return {
+      id: row.id,
+      orgId,
+      threadId: row.thread_id,
+      environmentId: row.environment_id,
+      threadTitle: row.thread_title,
+      ownerUserId: row.owner_user_id,
+      authorUserId: row.author_user_id,
+      authorDisplayName: row.author_display_name,
+      authorAvatarUrl: row.author_avatar_url,
+      text: row.text,
+      status,
+      createdAt: row.created_at,
+      resolvedAt: row.resolved_at,
+    };
+  }
+
+  private pushPromptSuggestionUpdated(suggestion: OrgThreadPromptSuggestion): void {
+    for (const [socket, recipient] of this.liveSockets.entries()) {
+      if (socket.readyState !== 1) {
+        this.liveSockets.delete(socket);
+        continue;
+      }
+      const isOwnerOrAuthor =
+        recipient.userId === suggestion.ownerUserId || recipient.userId === suggestion.authorUserId;
+      if (!isOwnerOrAuthor) {
+        const viewerTeamIds = this.getUserTeamIds(recipient.userId, recipient.userLogin);
+        if (
+          !this.canViewerSeeThreadSync(
+            suggestion.threadId,
+            recipient.userId,
+            viewerTeamIds,
+            recipient.canWrite,
+          )
+        ) {
+          continue;
+        }
+      }
+      this.sendEvent(socket, { type: "promptSuggestion.updated", suggestion });
+    }
+  }
+
+  private listPromptSuggestionsForViewerSync(
+    viewerUserId: string,
+  ): Array<OrgThreadPromptSuggestion> {
+    const orgId = this.getOrgId();
+    return this.ctx.storage.sql
+      .exec<ThreadPromptSuggestionRow>(
+        `SELECT * FROM org_thread_prompt_suggestions
+         WHERE status = 'pending' AND (owner_user_id = ? OR author_user_id = ?)
+         ORDER BY created_at ASC, id ASC
+         LIMIT ?`,
+        viewerUserId,
+        viewerUserId,
+        MAX_PENDING_PROMPT_SUGGESTIONS_PER_THREAD,
+      )
+      .toArray()
+      .map((row) => this.mapPromptSuggestionRow(orgId, row));
+  }
+
+  async listPromptSuggestions(viewerUserId: string): Promise<Array<OrgThreadPromptSuggestion>> {
+    return this.listPromptSuggestionsForViewerSync(viewerUserId);
+  }
+
+  async listThreadPromptSuggestions(input: {
+    readonly threadId: string;
+    readonly viewerUserId: string;
+    readonly viewerLogin?: string | null;
+    readonly viewerCanWrite: boolean;
+  }): Promise<Array<OrgThreadPromptSuggestion> | null> {
+    const threadId = input.threadId.trim();
+    if (!threadId) return null;
+    const record = this.readThreadAccessRowSync(threadId);
+    if (!record) return null;
+    const viewerTeamIds = this.getUserTeamIds(input.viewerUserId, input.viewerLogin);
+    const myRole = resolveThreadAccessRole(record, {
+      viewerUserId: input.viewerUserId,
+      viewerTeamIds,
+      viewerCanWrite: input.viewerCanWrite,
+    });
+    if (myRole === "none") return null;
+    const orgId = this.getOrgId();
+    return this.ctx.storage.sql
+      .exec<ThreadPromptSuggestionRow>(
+        `SELECT * FROM org_thread_prompt_suggestions
+         WHERE thread_id = ? AND status = 'pending'
+         ORDER BY created_at ASC, id ASC
+         LIMIT ?`,
+        threadId,
+        MAX_PENDING_PROMPT_SUGGESTIONS_PER_THREAD,
+      )
+      .toArray()
+      .map((row) => this.mapPromptSuggestionRow(orgId, row));
+  }
+
+  async createThreadPromptSuggestion(input: {
+    readonly threadId: string;
+    readonly environmentId?: string | null;
+    readonly threadTitle?: string | null;
+    readonly authorUserId: string;
+    readonly authorDisplayName: string;
+    readonly authorAvatarUrl: string | null;
+    readonly authorLogin?: string | null;
+    readonly authorCanWrite: boolean;
+    readonly text: string;
+  }): Promise<
+    | { readonly ok: true; readonly suggestion: OrgThreadPromptSuggestion }
+    | { readonly ok: false; readonly status: number; readonly error: string }
+  > {
+    const threadId = input.threadId.trim();
+    if (!threadId) {
+      return { ok: false, status: 400, error: "threadId is required." };
+    }
+    const access = this.readThreadAccessRowSync(threadId);
+    if (!access) {
+      return { ok: false, status: 404, error: "Thread not found." };
+    }
+    const authorTeamIds = this.getUserTeamIds(input.authorUserId, input.authorLogin);
+    const myRole = resolveThreadAccessRole(access, {
+      viewerUserId: input.authorUserId,
+      viewerTeamIds: authorTeamIds,
+      viewerCanWrite: input.authorCanWrite,
+    });
+    if (myRole === "none") {
+      return { ok: false, status: 404, error: "Thread not found." };
+    }
+    if (myRole !== "collaborate" && myRole !== "owner") {
+      return {
+        ok: false,
+        status: 403,
+        error: "View-only access: ask the thread owner to enable collaboration.",
+      };
+    }
+
+    const text = input.text.trim();
+    if (text.length === 0 || text.length > MAX_PROMPT_SUGGESTION_CHARS) {
+      return {
+        ok: false,
+        status: 400,
+        error: "Prompt suggestion text must be between 1 and 8,000 characters.",
+      };
+    }
+
+    const pendingCountRow = this.ctx.storage.sql
+      .exec<{ count: number }>(
+        "SELECT COUNT(*) AS count FROM org_thread_prompt_suggestions WHERE thread_id = ? AND status = 'pending'",
+        threadId,
+      )
+      .toArray()[0];
+    if ((pendingCountRow?.count ?? 0) >= MAX_PENDING_PROMPT_SUGGESTIONS_PER_THREAD) {
+      return {
+        ok: false,
+        status: 409,
+        error: "This thread has reached the maximum of 50 pending prompt suggestions.",
+      };
+    }
+
+    const now = Date.now();
+    const id = `ps_${randomToken(12)}`;
+    const environmentId = cleanOptionalId(input.environmentId) ?? access.environmentId ?? null;
+    const threadTitle = (
+      input.threadTitle?.trim() ||
+      access.title.trim() ||
+      this.lookupThreadTitleSync(threadId) ||
+      ""
+    ).slice(0, 300);
+    const authorDisplayName =
+      input.authorDisplayName.trim() || input.authorLogin?.trim() || input.authorUserId;
+    const authorAvatarUrl = input.authorAvatarUrl ?? null;
+
+    this.ctx.storage.sql.exec(
+      `INSERT INTO org_thread_prompt_suggestions (
+         id, thread_id, environment_id, thread_title, owner_user_id,
+         author_user_id, author_display_name, author_avatar_url,
+         text, status, created_at, resolved_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, NULL)`,
+      id,
+      threadId,
+      environmentId,
+      threadTitle,
+      access.ownerUserId,
+      input.authorUserId,
+      authorDisplayName,
+      authorAvatarUrl,
+      text,
+      now,
+    );
+
+    const suggestion: OrgThreadPromptSuggestion = {
+      id,
+      orgId: this.getOrgId(),
+      threadId,
+      environmentId,
+      threadTitle,
+      ownerUserId: access.ownerUserId,
+      authorUserId: input.authorUserId,
+      authorDisplayName,
+      authorAvatarUrl,
+      text,
+      status: "pending",
+      createdAt: now,
+      resolvedAt: null,
+    };
+    this.pushPromptSuggestionUpdated(suggestion);
+    return { ok: true, suggestion };
+  }
+
+  async resolveThreadPromptSuggestion(input: {
+    readonly threadId: string;
+    readonly suggestionId: string;
+    readonly actingUserId: string;
+    readonly action: "sent" | "dismissed";
+  }): Promise<
+    | { readonly ok: true; readonly suggestion: OrgThreadPromptSuggestion }
+    | { readonly ok: false; readonly status: number; readonly error: string }
+  > {
+    const threadId = input.threadId.trim();
+    const suggestionId = input.suggestionId.trim();
+    const existing = this.ctx.storage.sql
+      .exec<ThreadPromptSuggestionRow>(
+        `SELECT * FROM org_thread_prompt_suggestions
+         WHERE id = ? AND thread_id = ?
+         LIMIT 1`,
+        suggestionId,
+        threadId,
+      )
+      .toArray()[0];
+    if (!existing) {
+      return { ok: false, status: 404, error: "Prompt suggestion not found." };
+    }
+
+    const isOwner = input.actingUserId === existing.owner_user_id;
+    const isAuthor = input.actingUserId === existing.author_user_id;
+    if (!isOwner) {
+      if (input.action === "sent") {
+        return {
+          ok: false,
+          status: 403,
+          error: "Only the thread owner can mark a prompt suggestion as sent.",
+        };
+      }
+      if (!isAuthor) {
+        return {
+          ok: false,
+          status: 403,
+          error: "Only the thread owner or suggestion author can dismiss this prompt suggestion.",
+        };
+      }
+    }
+
+    const orgId = this.getOrgId();
+    if (existing.status !== "pending") {
+      return { ok: true, suggestion: this.mapPromptSuggestionRow(orgId, existing) };
+    }
+
+    const now = Date.now();
+    this.ctx.storage.sql.exec(
+      `UPDATE org_thread_prompt_suggestions
+       SET status = ?, resolved_at = ?
+       WHERE id = ? AND thread_id = ?`,
+      input.action,
+      now,
+      suggestionId,
+      threadId,
+    );
+
+    const updatedRow = this.ctx.storage.sql
+      .exec<ThreadPromptSuggestionRow>(
+        `SELECT * FROM org_thread_prompt_suggestions
+         WHERE id = ? AND thread_id = ?
+         LIMIT 1`,
+        suggestionId,
+        threadId,
+      )
+      .toArray()[0]!;
+    const suggestion = this.mapPromptSuggestionRow(orgId, updatedRow);
+    this.pushPromptSuggestionUpdated(suggestion);
+    return { ok: true, suggestion };
   }
 
   private mapMentionRow(orgId: string, row: MentionRow): OrgMentionNotification {

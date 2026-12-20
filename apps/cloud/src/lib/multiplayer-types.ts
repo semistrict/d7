@@ -7,6 +7,7 @@ export type ThreadAccessMode = "private" | "org_view" | "org_collaborate";
 export type ThreadAccessRole = "owner" | "collaborate" | "view" | "none";
 export type ThreadAccessRequestStatus = "pending" | "approved" | "declined";
 export type ThreadAccessRequestedRole = "view" | "collaborate";
+export type ThreadPromptSuggestionStatus = "pending" | "sent" | "dismissed";
 
 export interface WorkstreamAuthor {
   readonly userId: string;
@@ -113,6 +114,22 @@ export interface OrgThreadAccessRequest {
   readonly resolvedAt: number | null;
 }
 
+export interface OrgThreadPromptSuggestion {
+  readonly id: string;
+  readonly orgId: string;
+  readonly threadId: string;
+  readonly environmentId: string | null;
+  readonly threadTitle: string;
+  readonly ownerUserId: string;
+  readonly authorUserId: string;
+  readonly authorDisplayName: string;
+  readonly authorAvatarUrl: string | null;
+  readonly text: string;
+  readonly status: ThreadPromptSuggestionStatus;
+  readonly createdAt: number;
+  readonly resolvedAt: number | null;
+}
+
 export interface OrgMentionNotification {
   readonly id: string;
   readonly orgId: string;
@@ -158,6 +175,7 @@ export type MultiplayerLiveServerEvent =
       readonly mentions: ReadonlyArray<OrgMentionNotification>;
       readonly unreadMentionCount: number;
       readonly accessRequests?: ReadonlyArray<OrgThreadAccessRequest>;
+      readonly promptSuggestions?: ReadonlyArray<OrgThreadPromptSuggestion>;
     }
   | { readonly type: "peers"; readonly peers: ReadonlyArray<OrgPresencePeer> }
   | { readonly type: "workstream.upserted"; readonly workstream: WorkstreamSummary }
@@ -182,6 +200,7 @@ export type MultiplayerLiveServerEvent =
     }
   | { readonly type: "threadAccess.updated"; readonly access: ThreadAccessSummary }
   | { readonly type: "accessRequest.updated"; readonly request: OrgThreadAccessRequest }
+  | { readonly type: "promptSuggestion.updated"; readonly suggestion: OrgThreadPromptSuggestion }
   | {
       readonly type: "mention.created";
       readonly mention: OrgMentionNotification;
