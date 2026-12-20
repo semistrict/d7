@@ -231,6 +231,7 @@ import * as EnvironmentAuth from "./auth/EnvironmentAuth.ts";
 import * as EnvironmentAuthPolicy from "./auth/EnvironmentAuthPolicy.ts";
 import * as CloudHttp from "./cloud/http.ts";
 import * as DockyardMachine from "./cloud/DockyardMachine.ts";
+import * as DockyardProxy from "./cloud/dockyardProxy.ts";
 import * as GuestHttp from "./guest/http.ts";
 import * as LinkThreadHttp from "./peer/linkThreadHttp.ts";
 import * as CloudLink from "./cloud/CloudLink.ts";
@@ -1014,7 +1015,7 @@ const layerMakeRoutes = Layer.mergeAll(
       Layer.provide(AuthHttp.layer),
       Layer.provide(McpOAuthHttp.layer.pipe(Layer.provide(McpOAuth.layer))),
       Layer.provide(PeerClientPairingHttp.layer.pipe(Layer.provide(PeerClientPairing.layerIssuer))),
-      Layer.provide(CloudHttp.layer.pipe(Layer.provideMerge(DockyardMachine.layer))),
+      Layer.provide(CloudHttp.layer),
       Layer.provide(OrchestrationHttp.layer),
       Layer.provide(PullRequestHttp.layer),
       Layer.provide(PreviewHttp.layer.pipe(Layer.provide(ThreadBrowser.layer))),
@@ -1033,6 +1034,7 @@ const layerMakeRoutes = Layer.mergeAll(
       Layer.provide(AuthHttp.layerAuthenticatedAuth),
       Layer.provide(ServerHttp.layerApiBodyLimit),
     ),
+    DockyardProxy.layerDockyardProxyRoutes,
     ServerHttp.layerOtlpTracesProxyRoute,
     ServerHttp.layerDesktopReadinessProofRoute,
     ServerHttp.layerAssetRoute,
@@ -1046,6 +1048,9 @@ const layerMakeRoutes = Layer.mergeAll(
     Ws.layer,
     speechStreamRouteLayer,
     SpeechSynthesisStreams.speechSynthesisAudioRouteLayer,
+  ).pipe(
+    // Share a single DockyardMachine instance across CloudHttp (link commands) and DockyardProxy (credentials).
+    Layer.provide(DockyardMachine.layer),
   ),
   McpGatewayHttp.layer.pipe(
     Layer.provide(

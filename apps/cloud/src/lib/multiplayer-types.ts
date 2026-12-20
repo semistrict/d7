@@ -1,0 +1,114 @@
+export type WorkstreamStatus = "active" | "paused" | "completed" | "archived";
+export type WorkstreamTemplate = "feature" | "migration" | "bug_sweep" | "research" | "custom";
+export type WorkstreamItemKind = "task" | "check" | "note";
+export type WorkstreamTaskStatus = "todo" | "in_progress" | "review" | "done";
+export type WorkstreamCheckStatus = "pending" | "passing" | "failing";
+export type ThreadAccessMode = "private" | "org_view" | "org_collaborate";
+export type ThreadAccessRole = "owner" | "collaborate" | "view" | "none";
+
+export interface WorkstreamAuthor {
+  readonly userId: string;
+  readonly displayName: string;
+  readonly avatarUrl: string | null;
+}
+
+export interface WorkstreamLinkedThread {
+  readonly threadId: string;
+  readonly environmentId: string | null;
+  readonly title: string;
+  readonly ownerUserId: string;
+  readonly ownerDisplayName: string;
+  readonly branch: string | null;
+  readonly linkedAt: number;
+}
+
+export interface WorkstreamSummary {
+  readonly id: string;
+  readonly orgId: string;
+  readonly title: string;
+  readonly goal: string;
+  readonly status: WorkstreamStatus;
+  readonly template: WorkstreamTemplate;
+  readonly teamId: string | null;
+  readonly teamSlug: string | null;
+  readonly taskCount: number;
+  readonly doneTaskCount: number;
+  readonly checkCount: number;
+  readonly passingCheckCount: number;
+  readonly noteCount: number;
+  readonly threadCount: number;
+  readonly createdByUserId: string;
+  readonly createdAt: number;
+  readonly updatedAt: number;
+}
+
+export interface WorkstreamItemRecord {
+  readonly id: string;
+  readonly workstreamId: string;
+  readonly kind: WorkstreamItemKind;
+  readonly title: string;
+  readonly body: string;
+  readonly status: WorkstreamTaskStatus | WorkstreamCheckStatus | null;
+  readonly author: WorkstreamAuthor;
+  readonly createdAt: number;
+  readonly updatedAt: number;
+}
+
+export interface WorkstreamDetail {
+  readonly workstream: WorkstreamSummary;
+  readonly items: ReadonlyArray<WorkstreamItemRecord>;
+  readonly threads: ReadonlyArray<WorkstreamLinkedThread>;
+}
+
+export interface OrgPresencePeer {
+  readonly userId: string;
+  readonly displayName: string;
+  readonly avatarUrl: string | null;
+  readonly workstreamId: string | null;
+  readonly environmentId: string | null;
+  readonly threadId: string | null;
+  readonly typingThreadId: string | null;
+  readonly updatedAt: number;
+}
+
+export interface ThreadAccessSummary {
+  readonly threadId: string;
+  readonly environmentId: string | null;
+  readonly ownerUserId: string | null;
+  readonly ownerDisplayName: string | null;
+  readonly accessMode: ThreadAccessMode;
+  readonly collaboratorUserIds: ReadonlyArray<string>;
+  readonly collaboratorTeamIds: ReadonlyArray<string>;
+  readonly myRole: ThreadAccessRole;
+}
+
+export type MultiplayerLiveServerEvent =
+  | {
+      readonly type: "snapshot";
+      readonly workstreams: ReadonlyArray<WorkstreamSummary>;
+      readonly peers: ReadonlyArray<OrgPresencePeer>;
+      readonly threadAccess: ReadonlyArray<ThreadAccessSummary>;
+    }
+  | { readonly type: "peers"; readonly peers: ReadonlyArray<OrgPresencePeer> }
+  | { readonly type: "workstream.upserted"; readonly workstream: WorkstreamSummary }
+  | { readonly type: "workstream.deleted"; readonly workstreamId: string }
+  | {
+      readonly type: "workstream.item.upserted";
+      readonly workstreamId: string;
+      readonly item: WorkstreamItemRecord;
+      readonly workstream: WorkstreamSummary;
+    }
+  | {
+      readonly type: "workstream.item.deleted";
+      readonly workstreamId: string;
+      readonly itemId: string;
+      readonly workstream: WorkstreamSummary;
+    }
+  | {
+      readonly type: "workstream.threads.updated";
+      readonly workstreamId: string;
+      readonly threads: ReadonlyArray<WorkstreamLinkedThread>;
+      readonly workstream: WorkstreamSummary;
+    }
+  | { readonly type: "threadAccess.updated"; readonly access: ThreadAccessSummary }
+  | { readonly type: "pong"; readonly ts: number };

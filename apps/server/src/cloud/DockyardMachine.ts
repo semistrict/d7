@@ -191,6 +191,7 @@ export const layer = Layer.effect(
         command: Effect.fn("DockyardLink.disabled")(() =>
           Effect.succeed({ status: "disabled" as const }),
         ),
+        credentials: Effect.succeed(null),
       });
     const config = yield* ServerConfig;
     const auth = yield* EnvironmentAuth;

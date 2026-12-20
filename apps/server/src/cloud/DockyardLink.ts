@@ -41,13 +41,20 @@ function parseAccount(value: unknown): DockyardLinkAccount | undefined {
   const decoded = decodeAccount(value);
   return decoded._tag === "Some" ? decoded.value : undefined;
 }
+export interface DockyardMachineCredentials {
+  readonly origin: string;
+  readonly key: string;
+  readonly environmentId: string;
+}
+
 class LinkFailure extends Schema.TaggedError<LinkFailure>()("DockyardLinkFailure", {
   cause: Schema.Defect(),
 }) {}
 export class DockyardLink extends Context.Service<
   DockyardLink,
   {
-    command: (action: DockyardLinkAction) => Effect.Effect<DockyardLinkState, LinkFailure>;
+    readonly command: (action: DockyardLinkAction) => Effect.Effect<DockyardLinkState, LinkFailure>;
+    readonly credentials: Effect.Effect<DockyardMachineCredentials | null>;
   }
 >()("t3/cloud/DockyardLink") {}
 
@@ -208,5 +215,16 @@ export const makeLink = Effect.fn("DockyardLink.make")(function* (
         .withPermits(1)(command(action))
         .pipe(Effect.mapError((cause) => new LinkFailure({ cause }))),
     ),
+    credentials: Effect.suspend(() => {
+      const currentKey = key;
+      if (!currentKey) return Effect.succeed(null);
+      return environment.getDescriptor.pipe(
+        Effect.map((descriptor) => ({
+          origin,
+          key: currentKey,
+          environmentId: descriptor.environmentId,
+        })),
+      );
+    }),
   });
 });

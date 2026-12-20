@@ -41,7 +41,7 @@ export interface CloudSession {
   readonly authProvider?: "github" | "gitlab" | "gitea" | "dev";
   readonly issuedAt: number;
   readonly expiresAt: number;
-  readonly sessionMethod?: ServerAuthSessionMethod;
+  readonly sessionMethod?: ServerAuthSessionMethod | "machine-proxy";
   readonly scopes?: ReadonlyArray<AuthEnvironmentScope>;
 }
 

@@ -24,6 +24,7 @@ import { formatOrgMemberLabel } from "../lib/message-author.ts";
 import { buildOrgOrigin, parseRequestOrgHost, primeOrgSlugCache } from "../lib/org-host.ts";
 import { isDockyardOrgAdmin, permissionsForRole } from "../lib/permissions.ts";
 import { isSecureRequest, sealSessionCookie, type CloudSession } from "../lib/session.ts";
+import { handleDockyardMultiplayerRoutes } from "./dockyard-multiplayer-routes.ts";
 
 const decodePatch = Schema.decodeOption(Schema.fromJsonString(ClientSettingsPatch));
 const ORG_DIRECTORY_STALE_MS = 5 * 60 * 1000;
@@ -137,6 +138,15 @@ export async function handleDockyardRoutes(
     !fromOwnPage(request, false)
   ) {
     return json({ error: "Cross-origin request denied." }, 403);
+  }
+
+  if (
+    pathname === "/api/dockyard/live/ws" ||
+    pathname === "/api/dockyard/workstreams" ||
+    pathname.startsWith("/api/dockyard/workstreams/") ||
+    pathname.startsWith("/api/dockyard/threads/")
+  ) {
+    return handleDockyardMultiplayerRoutes(request, env, session);
   }
 
   const secure = isSecureRequest(request);
@@ -553,6 +563,7 @@ export async function handleDockyardRoutes(
         }).catch(() => {});
       }
 
+      const isMachineProxy = session.sessionMethod === "machine-proxy";
       const { cookie, session: entered } = await enterForgeOrg({
         env,
         user: {
@@ -568,7 +579,8 @@ export async function handleDockyardRoutes(
         secure,
         cookieDomain: hostInfo.cookieDomain,
       });
-      const redirectUrl = hostInfo.cookieDomain ? buildOrgOrigin(url, env, orgRecord.slug) : null;
+      const redirectUrl =
+        !isMachineProxy && hostInfo.cookieDomain ? buildOrgOrigin(url, env, orgRecord.slug) : null;
       return json(
         {
           org: {
@@ -587,11 +599,12 @@ export async function handleDockyardRoutes(
           ...(redirectUrl ? { redirectUrl } : {}),
         },
         200,
-        { "Set-Cookie": cookie },
+        isMachineProxy ? undefined : { "Set-Cookie": cookie },
       );
     }
 
     // Dev-login fallback: allow switching to any org where the user is an active member in OrgDO.
+    const isMachineProxy = session.sessionMethod === "machine-proxy";
     const [targetOrgRecord, targetAccess, targetForgeMeta] = await Promise.all([
       orgRegistryStub(env).getOrg(targetOrgId),
       orgStub(env, targetOrgId).getActiveMemberAccess(session.userId),
@@ -617,9 +630,10 @@ export async function handleDockyardRoutes(
       secure,
       hostInfo.cookieDomain,
     );
-    const redirectUrl = hostInfo.cookieDomain
-      ? buildOrgOrigin(url, env, targetOrgRecord.slug)
-      : null;
+    const redirectUrl =
+      !isMachineProxy && hostInfo.cookieDomain
+        ? buildOrgOrigin(url, env, targetOrgRecord.slug)
+        : null;
     const fallbackOrgUrl = forge.buildOrgUrls(
       targetOrgRecord.slug,
       targetOrgRecord.isPersonal,
@@ -642,7 +656,7 @@ export async function handleDockyardRoutes(
         ...(redirectUrl ? { redirectUrl } : {}),
       },
       200,
-      { "Set-Cookie": cookie },
+      isMachineProxy ? undefined : { "Set-Cookie": cookie },
     );
   }
 

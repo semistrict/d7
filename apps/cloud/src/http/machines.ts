@@ -5,10 +5,19 @@ import {
   RelayEnvironmentConnectScope,
   RelayEnvironmentStatusScope,
 } from "@t3tools/contracts/relay";
-import { type AppEnv, userProfileStub } from "../env.ts";
+import { orgRegistryStub, orgStub, type AppEnv, userProfileStub } from "../env.ts";
+import type { ActiveMemberAccess } from "../durable-objects/org-do.ts";
 import { decryptJson, encryptJson, randomToken, sha256Hex } from "../lib/crypto.ts";
+import type { ForgeOrg } from "../lib/forge/index.ts";
 import { parseRequestOrgHost, resolveBaseDomain } from "../lib/org-host.ts";
-import { verifyRequestDpop } from "../lib/session.ts";
+import { type CloudSession, verifyRequestDpop } from "../lib/session.ts";
+
+const MACHINE_PROXY_BLOCKED_PATHS = new Set([
+  "/api/dockyard/machines",
+  "/api/dockyard/relay-session",
+  "/api/dockyard/history",
+  "/api/dockyard/preferences",
+]);
 
 const denied = () => new Response(null, { status: 403 });
 const missing = () => new Response(null, { status: 404 });
@@ -114,6 +123,109 @@ export async function machineAccount(request: Request, env: AppEnv, owner: strin
     await profile.removeMachine(id);
   }
   return json(await machines(env, owner, url));
+}
+
+export async function authenticateMachineSession(
+  request: Request,
+  env: AppEnv,
+): Promise<CloudSession | null> {
+  const url = new URL(request.url);
+  if (!url.pathname.startsWith("/api/dockyard/") || MACHINE_PROXY_BLOCKED_PATHS.has(url.pathname)) {
+    return null;
+  }
+
+  const key = request.headers.get("Authorization")?.match(/^D7-Machine ([\w-]{43})$/)?.[1];
+  const environmentId = request.headers.get("X-D7-Environment-Id")?.trim();
+  if (!key || !environmentId) return null;
+
+  const id = await machineId(key);
+  const owner = await env.MACHINE_DO.getByName(id).linkedOwner(environmentId);
+  if (!owner) return null;
+
+  const profileStub = userProfileStub(env, owner);
+  const [profile, cachedOrgs] = await Promise.all([
+    profileStub.getProfile().catch(() => null),
+    profileStub.listCachedOrgs().catch(() => [] as Array<ForgeOrg>),
+  ]);
+
+  const orderedCandidates: ForgeOrg[] = [];
+  const seenOrgIds = new Set<string>();
+  const addCandidate = (org: ForgeOrg | undefined) => {
+    if (!org || seenOrgIds.has(org.orgId)) return;
+    seenOrgIds.add(org.orgId);
+    orderedCandidates.push(org);
+  };
+
+  if (profile?.activeOrgId) {
+    addCandidate(cachedOrgs.find((o) => o.orgId === profile.activeOrgId));
+  }
+  for (const org of cachedOrgs) {
+    if (!org.isPersonal) addCandidate(org);
+  }
+  for (const org of cachedOrgs) {
+    addCandidate(org);
+  }
+
+  let chosen: ForgeOrg | null = null;
+  let chosenAccess: ActiveMemberAccess | null = null;
+  for (const candidate of orderedCandidates) {
+    const access = await orgStub(env, candidate.orgId)
+      .getActiveMemberAccess(owner)
+      .catch(() => null);
+    if (access) {
+      chosen = candidate;
+      chosenAccess = access;
+      break;
+    }
+  }
+
+  if (!chosen || !chosenAccess) return null;
+
+  const orgRecord = await orgRegistryStub(env)
+    .getOrg(chosen.orgId)
+    .catch(() => null);
+  const now = Date.now();
+  return {
+    sessionId: `mp_${id.slice(0, 16)}`,
+    userId: owner,
+    orgId: chosen.orgId,
+    orgSlug: orgRecord?.slug ?? chosen.slug,
+    orgName: orgRecord?.name ?? chosen.name,
+    role: chosenAccess.role,
+    roles: chosenAccess.roles,
+    permissions: chosenAccess.permissions,
+    isAdmin: chosenAccess.isAdmin,
+    githubLogin: profile?.login ?? "",
+    displayName: profile?.displayName ?? profile?.login ?? owner,
+    avatarUrl: profile?.avatarUrl ?? null,
+    email: profile?.verifiedEmails?.[0] ?? null,
+    authProvider: chosen.provider,
+    issuedAt: now,
+    expiresAt: now + 3_600_000,
+    sessionMethod: "machine-proxy",
+  };
+}
+
+export async function readOwnerThreadHistory(
+  env: AppEnv,
+  ownerUserId: string,
+  threadId: string,
+  environmentId?: string | null,
+): Promise<ArrayBuffer | null> {
+  const rows = await userProfileStub(env, ownerUserId).machineList();
+  const cleanEnvId = environmentId?.trim() || null;
+  const historyKey = `thread:${threadId}`;
+
+  for (const row of rows) {
+    const machine = env.MACHINE_DO.getByName(row.id);
+    const desc = await machine.describe(ownerUserId);
+    if (!desc) continue;
+    if (cleanEnvId && desc.environmentId !== cleanEnvId) continue;
+    const data = await machine.history(ownerUserId, historyKey);
+    if (data) return data;
+    if (cleanEnvId) return null;
+  }
+  return null;
 }
 
 async function relay(request: Request, env: AppEnv, url: URL) {

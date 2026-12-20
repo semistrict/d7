@@ -1,12 +1,41 @@
 import { DurableObject } from "cloudflare:workers";
 import { runSqlMigrations, type SqlMigration } from "../db/migrate.ts";
 import type { AppEnv } from "../env.ts";
+import { randomToken } from "../lib/crypto.ts";
 import {
   resolveForgeKind,
   type ForgeKind,
   type ForgeOrgMember,
   type ForgeTeam,
 } from "../lib/forge/index.ts";
+import {
+  createMultiplayerForbiddenError,
+  deduplicatePresencePeers,
+  isThreadAccessMode,
+  isWorkstreamItemKind,
+  isWorkstreamStatus,
+  isWorkstreamTemplate,
+  maskedThreadAccessSummary,
+  maskPresencePeersForViewer,
+  resolveThreadAccessRole,
+  validateWorkstreamItemStatus,
+} from "../lib/multiplayer.ts";
+import type {
+  MultiplayerLiveServerEvent,
+  OrgPresencePeer,
+  ThreadAccessMode,
+  ThreadAccessSummary,
+  WorkstreamAuthor,
+  WorkstreamCheckStatus,
+  WorkstreamDetail,
+  WorkstreamItemKind,
+  WorkstreamItemRecord,
+  WorkstreamLinkedThread,
+  WorkstreamStatus,
+  WorkstreamSummary,
+  WorkstreamTaskStatus,
+  WorkstreamTemplate,
+} from "../lib/multiplayer-types.ts";
 import { isDockyardOrgAdmin, permissionsForRole } from "../lib/permissions.ts";
 
 export interface OrgMemberRecord {
@@ -266,13 +295,164 @@ const MIGRATIONS: ReadonlyArray<SqlMigration> = [
       )`,
     ],
   },
+  {
+    id: "011_org_multiplayer",
+    statements: [
+      `CREATE TABLE IF NOT EXISTS org_workstreams (
+        id TEXT PRIMARY KEY NOT NULL,
+        title TEXT NOT NULL,
+        goal TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL DEFAULT 'active',
+        template TEXT NOT NULL DEFAULT 'custom',
+        team_id TEXT,
+        team_slug TEXT,
+        created_by_user_id TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      )`,
+      `CREATE INDEX IF NOT EXISTS idx_org_workstreams_team_slug ON org_workstreams (team_slug)`,
+      `CREATE TABLE IF NOT EXISTS org_workstream_items (
+        id TEXT PRIMARY KEY NOT NULL,
+        workstream_id TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        title TEXT NOT NULL,
+        body TEXT NOT NULL DEFAULT '',
+        status TEXT,
+        author_user_id TEXT NOT NULL,
+        author_display_name TEXT NOT NULL,
+        author_avatar_url TEXT,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      )`,
+      `CREATE INDEX IF NOT EXISTS idx_org_workstream_items_ws ON org_workstream_items (workstream_id, created_at)`,
+      `CREATE TABLE IF NOT EXISTS org_workstream_threads (
+        workstream_id TEXT NOT NULL,
+        thread_id TEXT NOT NULL,
+        environment_id TEXT,
+        title TEXT NOT NULL DEFAULT '',
+        owner_user_id TEXT NOT NULL,
+        owner_display_name TEXT NOT NULL,
+        branch TEXT,
+        linked_at INTEGER NOT NULL,
+        PRIMARY KEY (workstream_id, thread_id)
+      )`,
+      `CREATE INDEX IF NOT EXISTS idx_org_workstream_threads_ws ON org_workstream_threads (workstream_id, linked_at)`,
+      `CREATE TABLE IF NOT EXISTS org_thread_access (
+        thread_id TEXT PRIMARY KEY NOT NULL,
+        environment_id TEXT,
+        owner_user_id TEXT NOT NULL,
+        owner_display_name TEXT NOT NULL,
+        access_mode TEXT NOT NULL DEFAULT 'org_view',
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      )`,
+      `CREATE TABLE IF NOT EXISTS org_thread_collaborators (
+        thread_id TEXT NOT NULL,
+        user_id TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        PRIMARY KEY (thread_id, user_id)
+      )`,
+      `CREATE INDEX IF NOT EXISTS idx_org_thread_collaborators_user ON org_thread_collaborators (user_id)`,
+      `CREATE TABLE IF NOT EXISTS org_thread_team_collaborators (
+        thread_id TEXT NOT NULL,
+        team_id TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        PRIMARY KEY (thread_id, team_id)
+      )`,
+      `CREATE INDEX IF NOT EXISTS idx_org_thread_team_collaborators_team ON org_thread_team_collaborators (team_id)`,
+    ],
+  },
 ];
+
+interface LivePeerSocket {
+  readonly socket: WebSocket;
+  readonly userId: string;
+  readonly userLogin: string;
+  readonly sessionId: string;
+  readonly displayName: string;
+  readonly avatarUrl: string | null;
+  readonly canWrite: boolean;
+  workstreamId: string | null;
+  environmentId: string | null;
+  threadId: string | null;
+  typingThreadId: string | null;
+  updatedAt: number;
+}
+
+type WorkstreamRow = {
+  id: string;
+  title: string;
+  goal: string;
+  status: string;
+  template: string;
+  team_id: string | null;
+  team_slug: string | null;
+  created_by_user_id: string;
+  created_at: number;
+  updated_at: number;
+};
+
+type WorkstreamItemRow = {
+  id: string;
+  workstream_id: string;
+  kind: string;
+  title: string;
+  body: string;
+  status: string | null;
+  author_user_id: string;
+  author_display_name: string;
+  author_avatar_url: string | null;
+  created_at: number;
+  updated_at: number;
+};
+
+type WorkstreamThreadRow = {
+  workstream_id: string;
+  thread_id: string;
+  environment_id: string | null;
+  title: string;
+  owner_user_id: string;
+  owner_display_name: string;
+  branch: string | null;
+  linked_at: number;
+};
+
+interface StoredThreadAccessRow {
+  readonly threadId: string;
+  readonly environmentId: string | null;
+  readonly ownerUserId: string;
+  readonly ownerDisplayName: string;
+  readonly accessMode: ThreadAccessMode;
+  readonly collaboratorUserIds: ReadonlyArray<string>;
+  readonly collaboratorTeamIds: ReadonlyArray<string>;
+}
+
+const PRESENCE_BROADCAST_THROTTLE_MS = 250;
+
+function decodeHeaderValue(raw: string | null): string {
+  if (!raw) return "";
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return raw;
+  }
+}
+
+function cleanOptionalId(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed.slice(0, 256) : null;
+}
 
 /**
  * Per-organization SQLite Durable Object (`orgId`).
- * Owns org profile, Forge metadata, members/roles/permissions, teams, and revoked sessions.
+ * Owns org profile, Forge metadata, members/roles/permissions, teams, revoked sessions,
+ * live org presence, workstreams, and user-owned thread access controls.
  */
 export class OrgDO extends DurableObject<AppEnv> {
+  private readonly liveSockets = new Map<WebSocket, LivePeerSocket>();
+  private presenceBroadcastTimer: ReturnType<typeof setTimeout> | null = null;
+
   constructor(ctx: DurableObjectState, env: AppEnv) {
     super(ctx, env);
     ctx.blockConcurrencyWhile(async () => {
@@ -915,5 +1095,1104 @@ export class OrgDO extends DurableObject<AppEnv> {
     const access = await this.getActiveMemberAccess(input.userId);
     if (!access) return { valid: false };
     return { valid: true, ...access };
+  }
+
+  override async fetch(request: Request): Promise<Response> {
+    const url = new URL(request.url);
+    if (url.pathname !== "/live/ws") {
+      return new Response("Not Found", { status: 404 });
+    }
+    if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") {
+      return new Response("Expected WebSocket upgrade", { status: 426 });
+    }
+
+    const userId = request.headers.get("X-D7-User-Id")?.trim() ?? "";
+    if (!userId) {
+      return new Response("Unauthorized", { status: 401 });
+    }
+    const sessionId = request.headers.get("X-D7-Session-Id")?.trim() || `ws_${randomToken(8)}`;
+    const userLogin = decodeHeaderValue(request.headers.get("X-D7-User-Login")).trim();
+    const rawDisplayName = decodeHeaderValue(request.headers.get("X-D7-Display-Name")).trim();
+    const displayName = rawDisplayName || userLogin || userId;
+    const rawAvatar = request.headers.get("X-D7-Avatar-Url")?.trim() ?? "";
+    const avatarUrl = rawAvatar.length > 0 ? rawAvatar : null;
+    const canWrite = request.headers.get("X-D7-Can-Write") !== "0";
+
+    const pair = new WebSocketPair();
+    const client = pair[0];
+    const server = pair[1];
+    server.accept();
+
+    const peer: LivePeerSocket = {
+      socket: server,
+      userId,
+      userLogin,
+      sessionId,
+      displayName,
+      avatarUrl,
+      canWrite,
+      workstreamId: null,
+      environmentId: null,
+      threadId: null,
+      typingThreadId: null,
+      updatedAt: Date.now(),
+    };
+    this.liveSockets.set(server, peer);
+
+    const snapshot: MultiplayerLiveServerEvent = {
+      type: "snapshot",
+      workstreams: this.listWorkstreamsSync(),
+      peers: this.buildPeersForViewer(userId, userLogin, canWrite),
+      threadAccess: this.listThreadAccessForViewerSync(userId, canWrite, userLogin),
+    };
+    this.sendEvent(server, snapshot);
+    this.broadcastPeersNow(server);
+
+    server.addEventListener("message", (event) => {
+      if (typeof event.data !== "string") return;
+      let parsed: Record<string, unknown>;
+      try {
+        const raw = JSON.parse(event.data);
+        if (!raw || typeof raw !== "object") return;
+        parsed = raw as Record<string, unknown>;
+      } catch {
+        return;
+      }
+
+      if (parsed.type === "ping") {
+        const ts =
+          typeof parsed.ts === "number" && Number.isFinite(parsed.ts) ? parsed.ts : Date.now();
+        this.sendEvent(server, { type: "pong", ts });
+        return;
+      }
+
+      if (parsed.type === "presence") {
+        peer.workstreamId = cleanOptionalId(parsed.workstreamId);
+        peer.environmentId = cleanOptionalId(parsed.environmentId);
+        peer.threadId = cleanOptionalId(parsed.threadId);
+        peer.typingThreadId = cleanOptionalId(parsed.typingThreadId);
+        peer.updatedAt = Date.now();
+        this.schedulePresenceBroadcast();
+        return;
+      }
+
+      if (parsed.type === "typing") {
+        peer.typingThreadId = cleanOptionalId(parsed.typingThreadId ?? parsed.threadId);
+        peer.updatedAt = Date.now();
+        this.schedulePresenceBroadcast();
+      }
+    });
+
+    const onDisconnect = () => {
+      if (this.liveSockets.delete(server)) {
+        this.broadcastPeersNow();
+      }
+    };
+    server.addEventListener("close", onDisconnect);
+    server.addEventListener("error", onDisconnect);
+
+    return new Response(null, { status: 101, webSocket: client });
+  }
+
+  private sendEvent(socket: WebSocket, event: MultiplayerLiveServerEvent): void {
+    if (socket.readyState !== 1) {
+      this.liveSockets.delete(socket);
+      return;
+    }
+    try {
+      socket.send(JSON.stringify(event));
+    } catch {
+      this.liveSockets.delete(socket);
+    }
+  }
+
+  private broadcastEvent(event: MultiplayerLiveServerEvent): void {
+    const payload = JSON.stringify(event);
+    for (const socket of this.liveSockets.keys()) {
+      if (socket.readyState !== 1) {
+        this.liveSockets.delete(socket);
+        continue;
+      }
+      try {
+        socket.send(payload);
+      } catch {
+        this.liveSockets.delete(socket);
+      }
+    }
+  }
+
+  private schedulePresenceBroadcast(): void {
+    if (this.presenceBroadcastTimer !== null) return;
+    this.presenceBroadcastTimer = setTimeout(() => {
+      this.presenceBroadcastTimer = null;
+      this.broadcastPeersNow();
+    }, PRESENCE_BROADCAST_THROTTLE_MS);
+  }
+
+  private broadcastPeersNow(excludeSocket?: WebSocket): void {
+    if (this.presenceBroadcastTimer !== null) {
+      clearTimeout(this.presenceBroadcastTimer);
+      this.presenceBroadcastTimer = null;
+    }
+    const rawPeers = this.collectLivePeers();
+    const deduped = deduplicatePresencePeers(rawPeers);
+    for (const [socket, recipient] of this.liveSockets.entries()) {
+      if (excludeSocket && socket === excludeSocket) continue;
+      if (socket.readyState !== 1) {
+        this.liveSockets.delete(socket);
+        continue;
+      }
+      const viewerTeamIds = this.getUserTeamIds(recipient.userId, recipient.userLogin);
+      const masked = maskPresencePeersForViewer(deduped, (threadId) =>
+        this.canViewerSeeThreadSync(threadId, recipient.userId, viewerTeamIds, recipient.canWrite),
+      );
+      this.sendEvent(socket, { type: "peers", peers: masked });
+    }
+  }
+
+  private collectLivePeers(): Array<OrgPresencePeer> {
+    const peers: OrgPresencePeer[] = [];
+    for (const [socket, entry] of this.liveSockets.entries()) {
+      if (socket.readyState !== 1) {
+        this.liveSockets.delete(socket);
+        continue;
+      }
+      peers.push({
+        userId: entry.userId,
+        displayName: entry.displayName,
+        avatarUrl: entry.avatarUrl,
+        workstreamId: entry.workstreamId,
+        environmentId: entry.environmentId,
+        threadId: entry.threadId,
+        typingThreadId: entry.typingThreadId,
+        updatedAt: entry.updatedAt,
+      });
+    }
+    return peers;
+  }
+
+  private buildPeersForViewer(
+    viewerUserId: string,
+    viewerUserLogin: string,
+    viewerCanWrite: boolean,
+  ): Array<OrgPresencePeer> {
+    const deduped = deduplicatePresencePeers(this.collectLivePeers());
+    const viewerTeamIds = this.getUserTeamIds(viewerUserId, viewerUserLogin);
+    return maskPresencePeersForViewer(deduped, (threadId) =>
+      this.canViewerSeeThreadSync(threadId, viewerUserId, viewerTeamIds, viewerCanWrite),
+    );
+  }
+
+  private getUserTeamIds(userId: string, userLogin?: string | null): Set<string> {
+    const cleanUserId = userId.trim();
+    let cleanLogin = userLogin?.trim().toLowerCase() ?? "";
+    if (!cleanLogin && cleanUserId) {
+      const memberRow = this.ctx.storage.sql
+        .exec<{ github_login: string }>(
+          "SELECT github_login FROM org_members WHERE user_id = ? LIMIT 1",
+          cleanUserId,
+        )
+        .toArray()[0];
+      cleanLogin = memberRow?.github_login?.trim().toLowerCase() ?? "";
+    }
+
+    const teamIds = new Set<string>();
+    const rows = this.ctx.storage.sql
+      .exec<{
+        team_id: string;
+        member_user_ids_json: string;
+        member_logins_json: string;
+      }>("SELECT team_id, member_user_ids_json, member_logins_json FROM org_teams")
+      .toArray();
+    for (const row of rows) {
+      const memberIds = parseScopesJson(row.member_user_ids_json);
+      const memberLogins = parseScopesJson(row.member_logins_json);
+      if (
+        (cleanUserId && memberIds.includes(cleanUserId)) ||
+        (cleanLogin && memberLogins.some((login) => login.toLowerCase() === cleanLogin))
+      ) {
+        teamIds.add(row.team_id);
+      }
+    }
+    return teamIds;
+  }
+
+  private resolveTeamReferenceSync(input: {
+    readonly teamId?: string | null;
+    readonly teamSlug?: string | null;
+  }): { readonly teamId: string | null; readonly teamSlug: string | null } {
+    const rawId = input.teamId?.trim() || null;
+    const rawSlug = input.teamSlug?.trim() || null;
+    const lookup = rawId ?? rawSlug;
+    if (!lookup) return { teamId: null, teamSlug: null };
+
+    const row = this.ctx.storage.sql
+      .exec<{ team_id: string; slug: string }>(
+        "SELECT team_id, slug FROM org_teams WHERE team_id = ? OR lower(slug) = lower(?) LIMIT 1",
+        lookup,
+        lookup,
+      )
+      .toArray()[0];
+    if (row) {
+      return { teamId: row.team_id, teamSlug: row.slug };
+    }
+    return { teamId: rawId, teamSlug: rawSlug };
+  }
+
+  private buildWorkstreamSummarySync(row: WorkstreamRow): WorkstreamSummary {
+    const itemStats = this.ctx.storage.sql
+      .exec<{ kind: string; status: string | null; count: number }>(
+        `SELECT kind, status, COUNT(*) AS count
+         FROM org_workstream_items
+         WHERE workstream_id = ?
+         GROUP BY kind, status`,
+        row.id,
+      )
+      .toArray();
+    let taskCount = 0;
+    let doneTaskCount = 0;
+    let checkCount = 0;
+    let passingCheckCount = 0;
+    let noteCount = 0;
+    for (const stat of itemStats) {
+      if (stat.kind === "task") {
+        taskCount += stat.count;
+        if (stat.status === "done") doneTaskCount += stat.count;
+      } else if (stat.kind === "check") {
+        checkCount += stat.count;
+        if (stat.status === "passing") passingCheckCount += stat.count;
+      } else if (stat.kind === "note") {
+        noteCount += stat.count;
+      }
+    }
+    const threadCountRow = this.ctx.storage.sql
+      .exec<{ count: number }>(
+        "SELECT COUNT(*) AS count FROM org_workstream_threads WHERE workstream_id = ?",
+        row.id,
+      )
+      .toArray()[0];
+
+    return {
+      id: row.id,
+      orgId: this.getOrgId(),
+      title: row.title,
+      goal: row.goal,
+      status: isWorkstreamStatus(row.status) ? row.status : "active",
+      template: isWorkstreamTemplate(row.template) ? row.template : "custom",
+      teamId: row.team_id,
+      teamSlug: row.team_slug,
+      taskCount,
+      doneTaskCount,
+      checkCount,
+      passingCheckCount,
+      noteCount,
+      threadCount: threadCountRow?.count ?? 0,
+      createdByUserId: row.created_by_user_id,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+    };
+  }
+
+  private getWorkstreamRowSync(id: string): WorkstreamRow | null {
+    return (
+      this.ctx.storage.sql
+        .exec<WorkstreamRow>("SELECT * FROM org_workstreams WHERE id = ? LIMIT 1", id)
+        .toArray()[0] ?? null
+    );
+  }
+
+  private mapWorkstreamItemRow(row: WorkstreamItemRow): WorkstreamItemRecord {
+    const kind: WorkstreamItemKind = isWorkstreamItemKind(row.kind) ? row.kind : "note";
+    const validated = validateWorkstreamItemStatus(kind, row.status, {
+      defaultWhenUndefined: true,
+    });
+    return {
+      id: row.id,
+      workstreamId: row.workstream_id,
+      kind,
+      title: row.title,
+      body: row.body,
+      status: validated.ok ? validated.status : null,
+      author: {
+        userId: row.author_user_id,
+        displayName: row.author_display_name,
+        avatarUrl: row.author_avatar_url,
+      },
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+    };
+  }
+
+  private listWorkstreamThreadsSync(wsId: string): Array<WorkstreamLinkedThread> {
+    return this.ctx.storage.sql
+      .exec<WorkstreamThreadRow>(
+        `SELECT * FROM org_workstream_threads
+         WHERE workstream_id = ?
+         ORDER BY linked_at DESC, thread_id ASC`,
+        wsId,
+      )
+      .toArray()
+      .map((row) => ({
+        threadId: row.thread_id,
+        environmentId: row.environment_id,
+        title: row.title,
+        ownerUserId: row.owner_user_id,
+        ownerDisplayName: row.owner_display_name,
+        branch: row.branch,
+        linkedAt: row.linked_at,
+      }));
+  }
+
+  private listWorkstreamsSync(teamSlug?: string | null): Array<WorkstreamSummary> {
+    const cleanSlug = teamSlug?.trim().toLowerCase() ?? "";
+    const rows = cleanSlug
+      ? this.ctx.storage.sql
+          .exec<WorkstreamRow>(
+            `SELECT * FROM org_workstreams
+             WHERE lower(COALESCE(team_slug, '')) = ?
+             ORDER BY updated_at DESC, created_at DESC`,
+            cleanSlug,
+          )
+          .toArray()
+      : this.ctx.storage.sql
+          .exec<WorkstreamRow>(
+            `SELECT * FROM org_workstreams
+             ORDER BY updated_at DESC, created_at DESC`,
+          )
+          .toArray();
+    return rows.map((row) => this.buildWorkstreamSummarySync(row));
+  }
+
+  async listWorkstreams(teamSlug?: string | null): Promise<Array<WorkstreamSummary>> {
+    return this.listWorkstreamsSync(teamSlug);
+  }
+
+  async createWorkstream(input: {
+    readonly title: string;
+    readonly goal?: string;
+    readonly status?: WorkstreamStatus;
+    readonly template?: WorkstreamTemplate;
+    readonly teamId?: string | null;
+    readonly teamSlug?: string | null;
+    readonly createdByUserId: string;
+  }): Promise<WorkstreamSummary> {
+    const now = Date.now();
+    const id = `ws_${randomToken(12)}`;
+    const title = input.title.trim().slice(0, 200);
+    const goal = (input.goal ?? "").trim().slice(0, 4000);
+    const status: WorkstreamStatus = isWorkstreamStatus(input.status) ? input.status : "active";
+    const template: WorkstreamTemplate = isWorkstreamTemplate(input.template)
+      ? input.template
+      : "custom";
+    const team = this.resolveTeamReferenceSync({
+      teamId: input.teamId ?? null,
+      teamSlug: input.teamSlug ?? null,
+    });
+
+    this.ctx.storage.sql.exec(
+      `INSERT INTO org_workstreams (
+         id, title, goal, status, template, team_id, team_slug, created_by_user_id, created_at, updated_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      id,
+      title,
+      goal,
+      status,
+      template,
+      team.teamId,
+      team.teamSlug,
+      input.createdByUserId,
+      now,
+      now,
+    );
+
+    const summary = this.buildWorkstreamSummarySync({
+      id,
+      title,
+      goal,
+      status,
+      template,
+      team_id: team.teamId,
+      team_slug: team.teamSlug,
+      created_by_user_id: input.createdByUserId,
+      created_at: now,
+      updated_at: now,
+    });
+    this.broadcastEvent({ type: "workstream.upserted", workstream: summary });
+    return summary;
+  }
+
+  async getWorkstream(id: string): Promise<WorkstreamDetail | null> {
+    const row = this.getWorkstreamRowSync(id);
+    if (!row) return null;
+    const workstream = this.buildWorkstreamSummarySync(row);
+    const items = this.ctx.storage.sql
+      .exec<WorkstreamItemRow>(
+        `SELECT * FROM org_workstream_items
+         WHERE workstream_id = ?
+         ORDER BY created_at ASC, id ASC`,
+        id,
+      )
+      .toArray()
+      .map((itemRow) => this.mapWorkstreamItemRow(itemRow));
+    const threads = this.listWorkstreamThreadsSync(id);
+    return { workstream, items, threads };
+  }
+
+  async updateWorkstream(
+    id: string,
+    patch: {
+      readonly title?: string;
+      readonly goal?: string;
+      readonly status?: WorkstreamStatus;
+      readonly template?: WorkstreamTemplate;
+      readonly teamId?: string | null;
+      readonly teamSlug?: string | null;
+    },
+  ): Promise<WorkstreamSummary | null> {
+    const existing = this.getWorkstreamRowSync(id);
+    if (!existing) return null;
+
+    const now = Date.now();
+    const title =
+      patch.title !== undefined && patch.title.trim().length > 0
+        ? patch.title.trim().slice(0, 200)
+        : existing.title;
+    const goal = patch.goal !== undefined ? patch.goal.trim().slice(0, 4000) : existing.goal;
+    const status =
+      patch.status !== undefined && isWorkstreamStatus(patch.status)
+        ? patch.status
+        : existing.status;
+    const template =
+      patch.template !== undefined && isWorkstreamTemplate(patch.template)
+        ? patch.template
+        : existing.template;
+
+    let teamId = existing.team_id;
+    let teamSlug = existing.team_slug;
+    if (patch.teamId !== undefined || patch.teamSlug !== undefined) {
+      if (patch.teamId === null && patch.teamSlug === null) {
+        teamId = null;
+        teamSlug = null;
+      } else {
+        const resolved = this.resolveTeamReferenceSync({
+          teamId: patch.teamId ?? null,
+          teamSlug: patch.teamSlug ?? null,
+        });
+        teamId = resolved.teamId;
+        teamSlug = resolved.teamSlug;
+      }
+    }
+
+    this.ctx.storage.sql.exec(
+      `UPDATE org_workstreams
+       SET title = ?, goal = ?, status = ?, template = ?, team_id = ?, team_slug = ?, updated_at = ?
+       WHERE id = ?`,
+      title,
+      goal,
+      status,
+      template,
+      teamId,
+      teamSlug,
+      now,
+      id,
+    );
+
+    const updated = this.getWorkstreamRowSync(id);
+    if (!updated) return null;
+    const summary = this.buildWorkstreamSummarySync(updated);
+    this.broadcastEvent({ type: "workstream.upserted", workstream: summary });
+    return summary;
+  }
+
+  async deleteWorkstream(id: string): Promise<boolean> {
+    const existing = this.getWorkstreamRowSync(id);
+    if (!existing) return false;
+    this.ctx.storage.transactionSync(() => {
+      this.ctx.storage.sql.exec("DELETE FROM org_workstream_items WHERE workstream_id = ?", id);
+      this.ctx.storage.sql.exec("DELETE FROM org_workstream_threads WHERE workstream_id = ?", id);
+      this.ctx.storage.sql.exec("DELETE FROM org_workstreams WHERE id = ?", id);
+    });
+    this.broadcastEvent({ type: "workstream.deleted", workstreamId: id });
+    return true;
+  }
+
+  async addWorkstreamItem(
+    wsId: string,
+    input: {
+      readonly kind: WorkstreamItemKind;
+      readonly title: string;
+      readonly body?: string;
+      readonly status?: WorkstreamTaskStatus | WorkstreamCheckStatus | null;
+      readonly author: WorkstreamAuthor;
+    },
+  ): Promise<{
+    readonly item: WorkstreamItemRecord;
+    readonly workstream: WorkstreamSummary;
+  } | null> {
+    const existingWs = this.getWorkstreamRowSync(wsId);
+    if (!existingWs) return null;
+
+    const statusCheck = validateWorkstreamItemStatus(input.kind, input.status, {
+      defaultWhenUndefined: true,
+    });
+    if (!statusCheck.ok) {
+      throw new Error(statusCheck.error);
+    }
+
+    const now = Date.now();
+    const id = `wsi_${randomToken(12)}`;
+    const title = input.title.trim().slice(0, 300);
+    const body = (input.body ?? "").trim().slice(0, 16_000);
+    const authorDisplayName = input.author.displayName.trim() || input.author.userId;
+
+    this.ctx.storage.transactionSync(() => {
+      this.ctx.storage.sql.exec(
+        `INSERT INTO org_workstream_items (
+           id, workstream_id, kind, title, body, status,
+           author_user_id, author_display_name, author_avatar_url, created_at, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        id,
+        wsId,
+        input.kind,
+        title,
+        body,
+        statusCheck.status,
+        input.author.userId,
+        authorDisplayName,
+        input.author.avatarUrl ?? null,
+        now,
+        now,
+      );
+      this.ctx.storage.sql.exec(
+        "UPDATE org_workstreams SET updated_at = ? WHERE id = ?",
+        now,
+        wsId,
+      );
+    });
+
+    const item: WorkstreamItemRecord = {
+      id,
+      workstreamId: wsId,
+      kind: input.kind,
+      title,
+      body,
+      status: statusCheck.status,
+      author: {
+        userId: input.author.userId,
+        displayName: authorDisplayName,
+        avatarUrl: input.author.avatarUrl ?? null,
+      },
+      createdAt: now,
+      updatedAt: now,
+    };
+    const updatedWs = this.getWorkstreamRowSync(wsId)!;
+    const workstream = this.buildWorkstreamSummarySync(updatedWs);
+    this.broadcastEvent({
+      type: "workstream.item.upserted",
+      workstreamId: wsId,
+      item,
+      workstream,
+    });
+    return { item, workstream };
+  }
+
+  async updateWorkstreamItem(
+    wsId: string,
+    itemId: string,
+    patch: {
+      readonly title?: string;
+      readonly body?: string;
+      readonly status?: WorkstreamTaskStatus | WorkstreamCheckStatus | null;
+    },
+  ): Promise<{
+    readonly item: WorkstreamItemRecord;
+    readonly workstream: WorkstreamSummary;
+  } | null> {
+    const existingRow = this.ctx.storage.sql
+      .exec<WorkstreamItemRow>(
+        "SELECT * FROM org_workstream_items WHERE workstream_id = ? AND id = ? LIMIT 1",
+        wsId,
+        itemId,
+      )
+      .toArray()[0];
+    if (!existingRow) return null;
+
+    const kind: WorkstreamItemKind = isWorkstreamItemKind(existingRow.kind)
+      ? existingRow.kind
+      : "note";
+    let nextStatus = existingRow.status;
+    if (patch.status !== undefined) {
+      const statusCheck = validateWorkstreamItemStatus(kind, patch.status, {
+        defaultWhenUndefined: false,
+      });
+      if (!statusCheck.ok) {
+        throw new Error(statusCheck.error);
+      }
+      nextStatus = statusCheck.status;
+    }
+
+    const now = Date.now();
+    const nextTitle =
+      patch.title !== undefined ? patch.title.trim().slice(0, 300) : existingRow.title;
+    const nextBody =
+      patch.body !== undefined ? patch.body.trim().slice(0, 16_000) : existingRow.body;
+
+    this.ctx.storage.transactionSync(() => {
+      this.ctx.storage.sql.exec(
+        `UPDATE org_workstream_items
+         SET title = ?, body = ?, status = ?, updated_at = ?
+         WHERE workstream_id = ? AND id = ?`,
+        nextTitle,
+        nextBody,
+        nextStatus,
+        now,
+        wsId,
+        itemId,
+      );
+      this.ctx.storage.sql.exec(
+        "UPDATE org_workstreams SET updated_at = ? WHERE id = ?",
+        now,
+        wsId,
+      );
+    });
+
+    const updatedItemRow = this.ctx.storage.sql
+      .exec<WorkstreamItemRow>(
+        "SELECT * FROM org_workstream_items WHERE workstream_id = ? AND id = ? LIMIT 1",
+        wsId,
+        itemId,
+      )
+      .toArray()[0]!;
+    const item = this.mapWorkstreamItemRow(updatedItemRow);
+    const updatedWs = this.getWorkstreamRowSync(wsId)!;
+    const workstream = this.buildWorkstreamSummarySync(updatedWs);
+    this.broadcastEvent({
+      type: "workstream.item.upserted",
+      workstreamId: wsId,
+      item,
+      workstream,
+    });
+    return { item, workstream };
+  }
+
+  async deleteWorkstreamItem(
+    wsId: string,
+    itemId: string,
+  ): Promise<{ readonly itemId: string; readonly workstream: WorkstreamSummary } | null> {
+    const existing = this.ctx.storage.sql
+      .exec<{ id: string }>(
+        "SELECT id FROM org_workstream_items WHERE workstream_id = ? AND id = ? LIMIT 1",
+        wsId,
+        itemId,
+      )
+      .toArray()[0];
+    if (!existing) return null;
+
+    const now = Date.now();
+    this.ctx.storage.transactionSync(() => {
+      this.ctx.storage.sql.exec(
+        "DELETE FROM org_workstream_items WHERE workstream_id = ? AND id = ?",
+        wsId,
+        itemId,
+      );
+      this.ctx.storage.sql.exec(
+        "UPDATE org_workstreams SET updated_at = ? WHERE id = ?",
+        now,
+        wsId,
+      );
+    });
+
+    const updatedWs = this.getWorkstreamRowSync(wsId)!;
+    const workstream = this.buildWorkstreamSummarySync(updatedWs);
+    this.broadcastEvent({
+      type: "workstream.item.deleted",
+      workstreamId: wsId,
+      itemId,
+      workstream,
+    });
+    return { itemId, workstream };
+  }
+
+  async linkWorkstreamThread(
+    wsId: string,
+    input: {
+      readonly threadId: string;
+      readonly environmentId?: string | null;
+      readonly title?: string;
+      readonly ownerUserId: string;
+      readonly ownerDisplayName: string;
+      readonly branch?: string | null;
+    },
+  ): Promise<{
+    readonly threads: Array<WorkstreamLinkedThread>;
+    readonly workstream: WorkstreamSummary;
+  } | null> {
+    const existingWs = this.getWorkstreamRowSync(wsId);
+    if (!existingWs) return null;
+
+    const now = Date.now();
+    const threadId = input.threadId.trim();
+    const environmentId = cleanOptionalId(input.environmentId);
+    const title = (input.title ?? "").trim().slice(0, 300);
+    const branch = cleanOptionalId(input.branch);
+    const ownerDisplayName = input.ownerDisplayName.trim() || input.ownerUserId;
+
+    this.ctx.storage.transactionSync(() => {
+      this.ctx.storage.sql.exec(
+        `INSERT INTO org_workstream_threads (
+           workstream_id, thread_id, environment_id, title, owner_user_id, owner_display_name, branch, linked_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(workstream_id, thread_id) DO UPDATE SET
+           environment_id = COALESCE(excluded.environment_id, org_workstream_threads.environment_id),
+           title = CASE WHEN excluded.title != '' THEN excluded.title ELSE org_workstream_threads.title END,
+           branch = COALESCE(excluded.branch, org_workstream_threads.branch),
+           owner_user_id = excluded.owner_user_id,
+           owner_display_name = excluded.owner_display_name`,
+        wsId,
+        threadId,
+        environmentId,
+        title,
+        input.ownerUserId,
+        ownerDisplayName,
+        branch,
+        now,
+      );
+      this.ctx.storage.sql.exec(
+        "UPDATE org_workstreams SET updated_at = ? WHERE id = ?",
+        now,
+        wsId,
+      );
+    });
+
+    const threads = this.listWorkstreamThreadsSync(wsId);
+    const updatedWs = this.getWorkstreamRowSync(wsId)!;
+    const workstream = this.buildWorkstreamSummarySync(updatedWs);
+    this.broadcastEvent({
+      type: "workstream.threads.updated",
+      workstreamId: wsId,
+      threads,
+      workstream,
+    });
+    return { threads, workstream };
+  }
+
+  async unlinkWorkstreamThread(
+    wsId: string,
+    threadId: string,
+  ): Promise<{
+    readonly threads: Array<WorkstreamLinkedThread>;
+    readonly workstream: WorkstreamSummary;
+  } | null> {
+    const existingWs = this.getWorkstreamRowSync(wsId);
+    if (!existingWs) return null;
+
+    const now = Date.now();
+    this.ctx.storage.transactionSync(() => {
+      this.ctx.storage.sql.exec(
+        "DELETE FROM org_workstream_threads WHERE workstream_id = ? AND thread_id = ?",
+        wsId,
+        threadId,
+      );
+      this.ctx.storage.sql.exec(
+        "UPDATE org_workstreams SET updated_at = ? WHERE id = ?",
+        now,
+        wsId,
+      );
+    });
+
+    const threads = this.listWorkstreamThreadsSync(wsId);
+    const updatedWs = this.getWorkstreamRowSync(wsId)!;
+    const workstream = this.buildWorkstreamSummarySync(updatedWs);
+    this.broadcastEvent({
+      type: "workstream.threads.updated",
+      workstreamId: wsId,
+      threads,
+      workstream,
+    });
+    return { threads, workstream };
+  }
+
+  private readThreadAccessRowSync(threadId: string): StoredThreadAccessRow | null {
+    const row = this.ctx.storage.sql
+      .exec<{
+        thread_id: string;
+        environment_id: string | null;
+        owner_user_id: string;
+        owner_display_name: string;
+        access_mode: string;
+      }>(
+        `SELECT thread_id, environment_id, owner_user_id, owner_display_name, access_mode
+         FROM org_thread_access
+         WHERE thread_id = ?
+         LIMIT 1`,
+        threadId,
+      )
+      .toArray()[0];
+    if (!row) return null;
+    const collaboratorUserIds = this.ctx.storage.sql
+      .exec<{ user_id: string }>(
+        "SELECT user_id FROM org_thread_collaborators WHERE thread_id = ? ORDER BY user_id ASC",
+        threadId,
+      )
+      .toArray()
+      .map((entry) => entry.user_id);
+    const collaboratorTeamIds = this.ctx.storage.sql
+      .exec<{ team_id: string }>(
+        "SELECT team_id FROM org_thread_team_collaborators WHERE thread_id = ? ORDER BY team_id ASC",
+        threadId,
+      )
+      .toArray()
+      .map((entry) => entry.team_id);
+
+    return {
+      threadId: row.thread_id,
+      environmentId: row.environment_id,
+      ownerUserId: row.owner_user_id,
+      ownerDisplayName: row.owner_display_name,
+      accessMode: isThreadAccessMode(row.access_mode) ? row.access_mode : "org_view",
+      collaboratorUserIds,
+      collaboratorTeamIds,
+    };
+  }
+
+  private buildThreadAccessSummary(
+    record: StoredThreadAccessRow,
+    viewerUserId: string,
+    viewerTeamIds: ReadonlySet<string>,
+    viewerCanWrite: boolean,
+  ): ThreadAccessSummary {
+    const myRole = resolveThreadAccessRole(record, {
+      viewerUserId,
+      viewerTeamIds,
+      viewerCanWrite,
+    });
+    if (myRole === "none") {
+      return maskedThreadAccessSummary(record.threadId);
+    }
+    return {
+      threadId: record.threadId,
+      environmentId: record.environmentId,
+      ownerUserId: record.ownerUserId,
+      ownerDisplayName: record.ownerDisplayName,
+      accessMode: record.accessMode,
+      collaboratorUserIds: record.collaboratorUserIds,
+      collaboratorTeamIds: record.collaboratorTeamIds,
+      myRole,
+    };
+  }
+
+  private canViewerSeeThreadSync(
+    threadId: string,
+    viewerUserId: string,
+    viewerTeamIds: ReadonlySet<string>,
+    viewerCanWrite: boolean,
+  ): boolean {
+    const record = this.readThreadAccessRowSync(threadId);
+    if (!record) return true;
+    return (
+      resolveThreadAccessRole(record, {
+        viewerUserId,
+        viewerTeamIds,
+        viewerCanWrite,
+      }) !== "none"
+    );
+  }
+
+  private listThreadAccessForViewerSync(
+    viewerUserId: string,
+    viewerCanWrite: boolean,
+    viewerUserLogin?: string | null,
+  ): Array<ThreadAccessSummary> {
+    const viewerTeamIds = this.getUserTeamIds(viewerUserId, viewerUserLogin);
+    const rows = this.ctx.storage.sql
+      .exec<{ thread_id: string }>(
+        "SELECT thread_id FROM org_thread_access ORDER BY updated_at DESC, thread_id ASC",
+      )
+      .toArray();
+    const out: ThreadAccessSummary[] = [];
+    for (const row of rows) {
+      const record = this.readThreadAccessRowSync(row.thread_id);
+      if (!record) continue;
+      const summary = this.buildThreadAccessSummary(
+        record,
+        viewerUserId,
+        viewerTeamIds,
+        viewerCanWrite,
+      );
+      if (summary.myRole !== "none") {
+        out.push(summary);
+      }
+    }
+    return out;
+  }
+
+  private canonicalizeTeamIdsSync(rawIds: ReadonlyArray<string>): Array<string> {
+    const unique = new Set<string>();
+    for (const raw of rawIds) {
+      const clean = raw.trim();
+      if (!clean) continue;
+      const teamRow = this.ctx.storage.sql
+        .exec<{ team_id: string }>(
+          "SELECT team_id FROM org_teams WHERE team_id = ? OR lower(slug) = lower(?) LIMIT 1",
+          clean,
+          clean,
+        )
+        .toArray()[0];
+      unique.add(teamRow?.team_id ?? clean);
+    }
+    return [...unique];
+  }
+
+  private broadcastThreadAccessUpdated(record: StoredThreadAccessRow): void {
+    for (const [socket, recipient] of this.liveSockets.entries()) {
+      if (socket.readyState !== 1) {
+        this.liveSockets.delete(socket);
+        continue;
+      }
+      const viewerTeamIds = this.getUserTeamIds(recipient.userId, recipient.userLogin);
+      const summary = this.buildThreadAccessSummary(
+        record,
+        recipient.userId,
+        viewerTeamIds,
+        recipient.canWrite,
+      );
+      this.sendEvent(socket, { type: "threadAccess.updated", access: summary });
+    }
+    if (record.accessMode === "private") {
+      this.broadcastPeersNow();
+    }
+  }
+
+  async getThreadAccess(
+    threadId: string,
+    viewerUserId: string,
+    viewerCanWrite: boolean,
+    viewerUserLogin?: string | null,
+  ): Promise<ThreadAccessSummary | null> {
+    const record = this.readThreadAccessRowSync(threadId);
+    if (!record) return null;
+    const viewerTeamIds = this.getUserTeamIds(viewerUserId, viewerUserLogin);
+    return this.buildThreadAccessSummary(record, viewerUserId, viewerTeamIds, viewerCanWrite);
+  }
+
+  async listThreadAccessForViewer(
+    viewerUserId: string,
+    viewerCanWrite: boolean,
+    viewerUserLogin?: string | null,
+  ): Promise<Array<ThreadAccessSummary>> {
+    return this.listThreadAccessForViewerSync(viewerUserId, viewerCanWrite, viewerUserLogin);
+  }
+
+  async updateThreadAccess(input: {
+    readonly threadId: string;
+    readonly actingUserId: string;
+    readonly actingDisplayName: string;
+    readonly actingCanWrite: boolean;
+    readonly actingUserLogin?: string | null;
+    readonly environmentId?: string | null;
+    readonly accessMode?: ThreadAccessMode;
+    readonly collaboratorUserIds?: ReadonlyArray<string>;
+    readonly collaboratorTeamIds?: ReadonlyArray<string>;
+  }): Promise<ThreadAccessSummary> {
+    const threadId = input.threadId.trim();
+    const existing = this.readThreadAccessRowSync(threadId);
+    if (existing && existing.ownerUserId !== input.actingUserId) {
+      throw createMultiplayerForbiddenError();
+    }
+
+    const now = Date.now();
+    const nextMode: ThreadAccessMode =
+      input.accessMode !== undefined && isThreadAccessMode(input.accessMode)
+        ? input.accessMode
+        : (existing?.accessMode ?? "org_view");
+    const nextEnvironmentId =
+      input.environmentId !== undefined
+        ? cleanOptionalId(input.environmentId)
+        : (existing?.environmentId ?? null);
+    const ownerDisplayName =
+      input.actingDisplayName.trim() || existing?.ownerDisplayName || input.actingUserId;
+
+    const nextUserCollaborators =
+      input.collaboratorUserIds !== undefined
+        ? [
+            ...new Set(
+              input.collaboratorUserIds
+                .map((id) => id.trim())
+                .filter((id) => id.length > 0 && id !== input.actingUserId),
+            ),
+          ]
+        : null;
+    const nextTeamCollaborators =
+      input.collaboratorTeamIds !== undefined
+        ? this.canonicalizeTeamIdsSync(input.collaboratorTeamIds)
+        : null;
+
+    this.ctx.storage.transactionSync(() => {
+      if (!existing) {
+        this.ctx.storage.sql.exec(
+          `INSERT INTO org_thread_access (
+             thread_id, environment_id, owner_user_id, owner_display_name, access_mode, created_at, updated_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+          threadId,
+          nextEnvironmentId,
+          input.actingUserId,
+          ownerDisplayName,
+          nextMode,
+          now,
+          now,
+        );
+      } else {
+        this.ctx.storage.sql.exec(
+          `UPDATE org_thread_access
+           SET environment_id = ?, owner_display_name = ?, access_mode = ?, updated_at = ?
+           WHERE thread_id = ?`,
+          nextEnvironmentId,
+          ownerDisplayName,
+          nextMode,
+          now,
+          threadId,
+        );
+      }
+
+      if (nextUserCollaborators !== null) {
+        this.ctx.storage.sql.exec(
+          "DELETE FROM org_thread_collaborators WHERE thread_id = ?",
+          threadId,
+        );
+        for (const userId of nextUserCollaborators) {
+          this.ctx.storage.sql.exec(
+            "INSERT OR IGNORE INTO org_thread_collaborators (thread_id, user_id, created_at) VALUES (?, ?, ?)",
+            threadId,
+            userId,
+            now,
+          );
+        }
+      }
+
+      if (nextTeamCollaborators !== null) {
+        this.ctx.storage.sql.exec(
+          "DELETE FROM org_thread_team_collaborators WHERE thread_id = ?",
+          threadId,
+        );
+        for (const teamId of nextTeamCollaborators) {
+          this.ctx.storage.sql.exec(
+            "INSERT OR IGNORE INTO org_thread_team_collaborators (thread_id, team_id, created_at) VALUES (?, ?, ?)",
+            threadId,
+            teamId,
+            now,
+          );
+        }
+      }
+    });
+
+    const updated = this.readThreadAccessRowSync(threadId)!;
+    this.broadcastThreadAccessUpdated(updated);
+    const actingTeamIds = this.getUserTeamIds(input.actingUserId, input.actingUserLogin);
+    return this.buildThreadAccessSummary(
+      updated,
+      input.actingUserId,
+      actingTeamIds,
+      input.actingCanWrite,
+    );
   }
 }
