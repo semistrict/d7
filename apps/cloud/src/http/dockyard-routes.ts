@@ -23,6 +23,7 @@ import {
   syncOrgDirectoryFromForge,
   syncUserForgeOrgs,
   type ForgeOrg,
+  type ForgeProvider,
 } from "../lib/forge/index.ts";
 import { normalizeRepoFullName } from "../lib/github.ts";
 import { syncHotbedProjectsForOrg, syncSingleRepoToHotbed } from "../lib/hotbed-project-sync.ts";
@@ -119,7 +120,7 @@ function formatContextOrg(org: ForgeOrg) {
 
 function formatContextMember(
   member: OrgMemberRecord,
-  forgeHost: string,
+  forge: Pick<ForgeProvider, "buildOrgUrls">,
   teams: ReadonlyArray<DockyardTeam> = [],
 ) {
   const displayName = formatOrgMemberLabel({
@@ -139,9 +140,7 @@ function formatContextMember(
     githubLogin: member.githubLogin,
     displayName,
     avatarUrl: member.avatarUrl,
-    profileUrl: member.githubLogin
-      ? `https://${forgeHost}/${encodeURIComponent(member.githubLogin)}`
-      : "",
+    profileUrl: member.githubLogin ? forge.buildOrgUrls(member.githubLogin, true).orgUrl : "",
     role: member.role,
     roles: [...member.roles],
     permissions: [...member.permissions],
@@ -155,7 +154,7 @@ function formatContextMember(
 
 /**
  * Dockyard 7 multi-org, Teams, Forge repo-picker, and provider-credential control plane
- * (`/api/dockyard/*`), backed by the configured Forge provider (GitHub/GitLab) and SQLite Durable Objects.
+ * (`/api/dockyard/*`), backed by the configured Forge provider (GitHub/GitLab/Gitea) and SQLite Durable Objects.
  */
 export async function handleDockyardRoutes(
   request: Request,
@@ -340,8 +339,7 @@ export async function handleDockyardRoutes(
     const avatarUrl =
       savedProfile?.avatarUrl ?? currentOrgMember?.avatarUrl ?? session.avatarUrl ?? null;
     const profileUrl =
-      savedProfile?.profileUrl ||
-      (login ? `https://${forge.host}/${encodeURIComponent(login)}` : "");
+      savedProfile?.profileUrl || (login ? forge.buildOrgUrls(login, true).orgUrl : "");
 
     const myTeams = teams.filter((t) => t.isMember);
 
@@ -378,7 +376,7 @@ export async function handleDockyardRoutes(
         lastSyncedAt: forgeMeta?.lastSyncedAt ?? 0,
       },
       orgs: orgsList,
-      members: orgMembers.map((m) => formatContextMember(m, forge.host, teams)),
+      members: orgMembers.map((m) => formatContextMember(m, forge, teams)),
       teams,
       projects: projects.map((p) => ({
         id: p.id,
@@ -541,7 +539,7 @@ export async function handleDockyardRoutes(
       return json({
         syncedAt: Date.now(),
         orgs: cachedOrgs.map(formatContextOrg),
-        members: members.map((m) => formatContextMember(m, forge.host, teams)),
+        members: members.map((m) => formatContextMember(m, forge, teams)),
         teams,
       });
     }
@@ -577,7 +575,7 @@ export async function handleDockyardRoutes(
       return json({
         syncedAt: directory.syncedAt,
         orgs: syncedOrgs.map(({ forgeOrg }) => formatContextOrg(forgeOrg)),
-        members: directory.members.map((m) => formatContextMember(m, forge.host, directory.teams)),
+        members: directory.members.map((m) => formatContextMember(m, forge, directory.teams)),
         teams: directory.teams,
       });
     } catch (err) {
@@ -841,7 +839,7 @@ export async function handleDockyardRoutes(
           const existing =
             orgMemberById.get(lm.userId) ?? orgMemberByLogin.get(lm.login.toLowerCase());
           if (existing) {
-            return formatContextMember(existing, forge.host, effectiveTeams);
+            return formatContextMember(existing, forge, effectiveTeams);
           }
           const role = lm.role === "admin" ? "admin" : "member";
           const roles = [role];
@@ -859,7 +857,7 @@ export async function handleDockyardRoutes(
               status: "active",
               updatedAt: team!.updatedAt,
             },
-            forge.host,
+            forge,
             effectiveTeams,
           );
           return {
@@ -875,7 +873,7 @@ export async function handleDockyardRoutes(
             team!.memberUserIds.includes(m.userId) ||
             team!.memberLogins.some((l) => l.toLowerCase() === m.githubLogin.toLowerCase()),
         )
-        .map((m) => formatContextMember(m, forge.host, allTeams));
+        .map((m) => formatContextMember(m, forge, allTeams));
       return json({ team, members: fallbackMembers, repos: liveRepos }, 200);
     }
 
@@ -885,7 +883,7 @@ export async function handleDockyardRoutes(
           team!.memberUserIds.includes(m.userId) ||
           team!.memberLogins.some((l) => l.toLowerCase() === m.githubLogin.toLowerCase()),
       )
-      .map((m) => formatContextMember(m, forge.host, allTeams));
+      .map((m) => formatContextMember(m, forge, allTeams));
     return json({ team, members: cachedMembers, repos: [] }, 200);
   }
 
@@ -896,11 +894,12 @@ export async function handleDockyardRoutes(
   ) {
     const profileStub = userProfileStub(env, session.userId);
     const forgeToken = await profileStub.getFreshForgeToken().catch(() => null);
-    const legacyToken = !forgeToken
-      ? await orgMemberStub(env, session.orgId, session.userId)
-          .getFreshGitHubToken(session.userId)
-          .catch(() => null)
-      : null;
+    const legacyToken =
+      !forgeToken && forge.kind === "github"
+        ? await orgMemberStub(env, session.orgId, session.userId)
+            .getFreshGitHubToken(session.userId)
+            .catch(() => null)
+        : null;
 
     const accessToken = forgeToken?.accessToken ?? legacyToken?.token ?? null;
     const login = forgeToken?.login ?? legacyToken?.githubLogin ?? "";

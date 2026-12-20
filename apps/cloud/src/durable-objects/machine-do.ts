@@ -63,15 +63,20 @@ export class MachineDO extends DurableObject<AppEnv> {
     this.ctx.storage.sql.exec("INSERT OR REPLACE INTO sign_in VALUES(1, ?)", challenge);
     return true;
   }
-  linked(environmentId: string, challenge?: string) {
+  linkedOwner(environmentId: string, challenge?: string): string | null {
     if (
       challenge &&
       !this.ctx.storage.sql.exec("SELECT 1 FROM sign_in WHERE challenge=?", challenge).toArray()
         .length
     )
-      return false;
+      return null;
     const current = this.machine;
-    return Boolean(current && (!current.environmentId || current.environmentId === environmentId));
+    return current && (!current.environmentId || current.environmentId === environmentId)
+      ? current.owner
+      : null;
+  }
+  linked(environmentId: string, challenge?: string) {
+    return Boolean(this.linkedOwner(environmentId, challenge));
   }
   async disconnect(id: string) {
     const current = this.machine;

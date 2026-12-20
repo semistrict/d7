@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vite-plus/test";
 import type { AppEnv } from "../../env.ts";
+import { handleAuthRoutes } from "../../http/auth-routes.ts";
 import { normalizeRepoFullName } from "../github.ts";
 import { hasDockyardPermission, isDockyardOrgAdmin, permissionsForRole } from "../permissions.ts";
 import {
@@ -9,8 +10,10 @@ import {
   sealOAuthStateCookie,
 } from "../session.ts";
 import {
+  GITEA_OAUTH_SCOPE,
   GITHUB_OAUTH_SCOPE,
   GITLAB_OAUTH_SCOPE,
+  GiteaForgeProvider,
   GitHubForgeProvider,
   GitLabForgeProvider,
   createForgeProvider,
@@ -24,9 +27,13 @@ describe("Forge abstraction", () => {
     expect(resolveForgeKind({ FORGE_PROVIDER: "github" })).toBe("github");
     expect(resolveForgeKind({ FORGE_PROVIDER: "gitlab" })).toBe("gitlab");
     expect(resolveForgeKind({ FORGE_PROVIDER: "GITLAB" })).toBe("gitlab");
+    expect(resolveForgeKind({ FORGE_PROVIDER: "gitea" })).toBe("gitea");
+    expect(resolveForgeKind({ FORGE_PROVIDER: "GITEA" })).toBe("gitea");
+    expect(resolveForgeKind({ FORGE_PROVIDER: "forgejo" })).toBe("gitea");
 
     expect(isForgeAuthProvider("github")).toBe(true);
     expect(isForgeAuthProvider("gitlab")).toBe(true);
+    expect(isForgeAuthProvider("gitea")).toBe(true);
     expect(isForgeAuthProvider("dev")).toBe(false);
     expect(isForgeAuthProvider(undefined)).toBe(false);
 
@@ -39,6 +46,17 @@ describe("Forge abstraction", () => {
     expect(gl.kind).toBe("gitlab");
     expect(gl.host).toBe("git.acme.internal");
     expect(gl.gitHttpUsername).toBe("oauth2");
+
+    const gt = createForgeProvider({
+      FORGE_PROVIDER: "gitea",
+      GITEA_HOST: "http://127.0.0.1:3000",
+      GITEA_CLIENT_ID: "gt_cid",
+      GITEA_CLIENT_SECRET: "gt_csec",
+    });
+    expect(gt.kind).toBe("gitea");
+    expect(gt.displayName).toBe("Gitea");
+    expect(gt.host).toBe("127.0.0.1:3000");
+    expect(gt.gitHttpUsername).toBe("oauth2");
   });
 
   it("maps role permissions cleanly", () => {
@@ -802,5 +820,522 @@ describe("GitLabForgeProvider", () => {
     });
 
     expect(await gl.getOrgByLogin("missing-group", "glpat_1")).toBeNull();
+  });
+});
+
+describe("GiteaForgeProvider", () => {
+  it("supports http:// local hosts and https:// default hosts, validates credentials, and builds PKCE S256 authorize URLs", async () => {
+    const noId = new GiteaForgeProvider({
+      host: "http://127.0.0.1:3000",
+      clientSecret: "gt_csec",
+    });
+    expect(() =>
+      noId.buildAuthorizeUrl({
+        redirectUri: "http://localhost:8787/api/auth/callback",
+        state: "st_1",
+        codeChallenge: "cc_1",
+      }),
+    ).toThrow(/GITEA_CLIENT_ID/i);
+
+    const noSecret = new GiteaForgeProvider({
+      host: "http://127.0.0.1:3000",
+      clientId: "gt_cid",
+    });
+    expect(() =>
+      noSecret.buildAuthorizeUrl({
+        redirectUri: "http://localhost:8787/api/auth/callback",
+        state: "st_1",
+        codeChallenge: "cc_1",
+      }),
+    ).toThrow(/GITEA_CLIENT_SECRET/i);
+    await expect(
+      noSecret.exchangeCode({
+        code: "abc",
+        redirectUri: "http://localhost:8787/api/auth/callback",
+        codeVerifier: "cv_1",
+      }),
+    ).rejects.toThrow(/GITEA_CLIENT_SECRET/i);
+
+    const local = new GiteaForgeProvider({
+      host: "http://127.0.0.1:3000/",
+      clientId: "gt_cid_local",
+      clientSecret: "gt_csec_local",
+    });
+    expect(local.host).toBe("127.0.0.1:3000");
+    const localAuthUrl = new URL(
+      local.buildAuthorizeUrl({
+        redirectUri: "http://localhost:8787/api/auth/callback",
+        state: "st_local",
+        codeChallenge: "cc_local",
+      }),
+    );
+    expect(localAuthUrl.origin).toBe("http://127.0.0.1:3000");
+    expect(localAuthUrl.pathname).toBe("/login/oauth/authorize");
+    expect(localAuthUrl.searchParams.get("client_id")).toBe("gt_cid_local");
+    expect(localAuthUrl.searchParams.get("response_type")).toBe("code");
+    expect(localAuthUrl.searchParams.get("scope")).toBe(GITEA_OAUTH_SCOPE);
+    expect(localAuthUrl.searchParams.get("state")).toBe("st_local");
+    expect(localAuthUrl.searchParams.get("code_challenge")).toBe("cc_local");
+    expect(localAuthUrl.searchParams.get("code_challenge_method")).toBe("S256");
+
+    expect(local.buildOrgUrls("acme", false)).toEqual({
+      kind: "gitea",
+      displayName: "Gitea",
+      host: "127.0.0.1:3000",
+      orgUrl: "http://127.0.0.1:3000/acme",
+      membersUrl: "http://127.0.0.1:3000/org/acme/members",
+      teamsUrl: "http://127.0.0.1:3000/org/acme/teams",
+    });
+    expect(local.buildOrgUrls("alice", true)).toEqual({
+      kind: "gitea",
+      displayName: "Gitea",
+      host: "127.0.0.1:3000",
+      orgUrl: "http://127.0.0.1:3000/alice",
+      membersUrl: "http://127.0.0.1:3000/alice",
+      teamsUrl: "http://127.0.0.1:3000/alice",
+    });
+
+    const hosted = new GiteaForgeProvider({
+      host: "gitea.example.com",
+      clientId: "gt_cid_hosted",
+      clientSecret: "gt_csec_hosted",
+    });
+    expect(hosted.host).toBe("gitea.example.com");
+    const hostedAuthUrl = new URL(
+      hosted.buildAuthorizeUrl({
+        redirectUri: "https://d7.example.com/api/auth/callback",
+        state: "st_hosted",
+        codeChallenge: "cc_hosted",
+      }),
+    );
+    expect(hostedAuthUrl.origin).toBe("https://gitea.example.com");
+    expect(hostedAuthUrl.pathname).toBe("/login/oauth/authorize");
+    expect(hosted.buildOrgUrls("acme", false).orgUrl).toBe("https://gitea.example.com/acme");
+  });
+
+  it("exchanges and refreshes OAuth tokens, fetches user/orgs/members/teams/repos, and handles slug collisions", async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (url === "http://127.0.0.1:3000/login/oauth/access_token") {
+        const body = String(init?.body ?? "");
+        if (body.includes("grant_type=authorization_code")) {
+          expect(body).toContain("code_verifier=cv_gt_1");
+          expect(body).toContain("client_id=gt_cid");
+          expect(body).toContain("client_secret=gt_csec");
+          return Response.json({
+            access_token: "gta_access_1",
+            refresh_token: "gtr_refresh_1",
+            expires_in: 3600,
+            scope: GITEA_OAUTH_SCOPE,
+          });
+        }
+        if (body.includes("grant_type=refresh_token")) {
+          expect(body).toContain("refresh_token=gtr_refresh_1");
+          return Response.json({
+            access_token: "gta_access_2",
+            expires_in: 3600,
+            scope: GITEA_OAUTH_SCOPE,
+          });
+        }
+      }
+
+      const headers = new Headers(init?.headers);
+      expect(headers.get("Authorization")).toBe("Bearer gta_access_1");
+
+      if (url === "http://127.0.0.1:3000/api/v1/user") {
+        return Response.json({
+          id: 1,
+          login: "alice",
+          full_name: "Alice Chen",
+          email: "unverified@acme.local",
+          avatar_url: "http://127.0.0.1:3000/avatars/1",
+          html_url: "http://127.0.0.1:3000/alice",
+        });
+      }
+      if (url === "http://127.0.0.1:3000/api/v1/user/emails") {
+        return Response.json([
+          { email: "unverified@acme.local", primary: false, verified: false },
+          { email: "Alice@Acme.Local", primary: true, verified: true },
+          { email: "alice+dev@acme.local", primary: false, verified: true },
+        ]);
+      }
+      if (url === "http://127.0.0.1:3000/api/v1/orgs/acme") {
+        return Response.json({
+          id: 10,
+          username: "acme",
+          full_name: "Acme Labs",
+          description: "Local multiplayer org",
+          avatar_url: "http://127.0.0.1:3000/avatars/10",
+        });
+      }
+      if (url === "http://127.0.0.1:3000/api/v1/user/orgs?limit=50") {
+        return Response.json([
+          { id: 10, username: "acme", full_name: "Acme Labs", description: "Shared org" },
+          { id: 11, name: "partner", full_name: "Partner Co" },
+        ]);
+      }
+      if (url === "http://127.0.0.1:3000/api/v1/user/teams?limit=50") {
+        return Response.json([
+          {
+            id: 100,
+            name: "Owners",
+            permission: "owner",
+            organization: { id: 10, username: "acme" },
+          },
+          {
+            id: 101,
+            name: "Core Eng",
+            permission: "write",
+            description: "Core engineering",
+            organization: { id: 10, username: "acme" },
+          },
+          {
+            id: 201,
+            name: "Readers",
+            permission: "read",
+            organization: { id: 11, username: "partner" },
+          },
+        ]);
+      }
+      if (url === "http://127.0.0.1:3000/api/v1/orgs/acme/members?limit=50") {
+        return Response.json([
+          { id: 1, login: "alice", full_name: "Alice Chen" },
+          { id: 2, login: "bob", full_name: "Bob Rivera" },
+          { id: 3, username: "carol", full_name: "Carol Patel" },
+        ]);
+      }
+      if (url === "http://127.0.0.1:3000/api/v1/orgs/acme/teams?limit=50") {
+        return Response.json([
+          { id: 100, name: "Owners", permission: "owner" },
+          { id: 101, name: "Core Eng", permission: "write", description: "Core engineering" },
+          { id: 102, name: "Design", permission: "write", description: "Product design" },
+          { id: 103, name: "Core_Eng!", permission: "read" },
+        ]);
+      }
+      if (url === "http://127.0.0.1:3000/api/v1/teams/100/members?limit=50") {
+        return Response.json([{ id: 1, login: "alice", full_name: "Alice Chen" }]);
+      }
+      if (url === "http://127.0.0.1:3000/api/v1/teams/101/members?limit=50") {
+        return Response.json([
+          { id: 1, login: "alice", full_name: "Alice Chen" },
+          { id: 2, login: "bob", full_name: "Bob Rivera" },
+        ]);
+      }
+      if (url === "http://127.0.0.1:3000/api/v1/teams/102/members?limit=50") {
+        return Response.json([{ id: 3, login: "carol", full_name: "Carol Patel" }]);
+      }
+      if (url === "http://127.0.0.1:3000/api/v1/teams/101/repos?limit=50") {
+        return Response.json([
+          {
+            id: 500,
+            full_name: "acme/demo-app",
+            name: "demo-app",
+            owner: { login: "acme" },
+            default_branch: "main",
+            private: false,
+            html_url: "http://127.0.0.1:3000/acme/demo-app",
+            clone_url: "http://127.0.0.1:3000/acme/demo-app.git",
+            description: "Demo app",
+          },
+        ]);
+      }
+      if (url === "http://127.0.0.1:3000/api/v1/orgs/acme/repos?limit=50") {
+        return Response.json([
+          {
+            id: 500,
+            full_name: "acme/demo-app",
+            name: "demo-app",
+            owner: { login: "acme" },
+            default_branch: "main",
+            private: false,
+          },
+        ]);
+      }
+      if (url === "http://127.0.0.1:3000/api/v1/user/repos?limit=50") {
+        return Response.json([
+          {
+            id: 500,
+            full_name: "acme/demo-app",
+            name: "demo-app",
+            owner: { login: "acme" },
+            default_branch: "main",
+            private: false,
+          },
+          {
+            id: 501,
+            full_name: "alice/sandbox",
+            name: "sandbox",
+            owner: { username: "alice" },
+            default_branch: "main",
+            private: true,
+          },
+        ]);
+      }
+      return new Response("Not Found", { status: 404 });
+    }) as unknown as typeof fetch;
+
+    const gt = new GiteaForgeProvider({
+      host: "http://127.0.0.1:3000",
+      clientId: "gt_cid",
+      clientSecret: "gt_csec",
+      fetch: fetchMock,
+    });
+
+    const fixedNow = Date.parse("2026-12-20T09:00:00.000Z");
+    vi.useFakeTimers();
+    vi.setSystemTime(fixedNow);
+    let tokens;
+    let refreshed;
+    try {
+      tokens = await gt.exchangeCode({
+        code: "gt_code",
+        redirectUri: "http://localhost:8787/api/auth/callback",
+        codeVerifier: "cv_gt_1",
+      });
+      expect(tokens.accessToken).toBe("gta_access_1");
+      expect(tokens.refreshToken).toBe("gtr_refresh_1");
+      expect(tokens.expiresAt).toBe(fixedNow + 3600 * 1000);
+
+      refreshed = await gt.refreshToken("gtr_refresh_1");
+      expect(refreshed.accessToken).toBe("gta_access_2");
+      expect(refreshed.refreshToken).toBe("gtr_refresh_1");
+      expect(refreshed.expiresAt).toBe(fixedNow + 3600 * 1000);
+    } finally {
+      vi.useRealTimers();
+    }
+
+    const user = await gt.getCurrentUser(tokens.accessToken);
+    expect(user).toEqual({
+      provider: "gitea",
+      externalId: "1",
+      userId: "gt:1",
+      login: "alice",
+      displayName: "Alice Chen",
+      email: "Alice@Acme.Local",
+      verifiedEmails: ["alice@acme.local", "alice+dev@acme.local"],
+      avatarUrl: "http://127.0.0.1:3000/avatars/1",
+      profileUrl: "http://127.0.0.1:3000/alice",
+    });
+
+    const lookedUpOrg = await gt.getOrgByLogin("acme", tokens.accessToken);
+    expect(lookedUpOrg).toEqual({
+      provider: "gitea",
+      externalId: "10",
+      orgId: "gt_org_10",
+      slug: "acme",
+      login: "acme",
+      name: "Acme Labs",
+      description: "Local multiplayer org",
+      avatarUrl: "http://127.0.0.1:3000/avatars/10",
+      htmlUrl: "http://127.0.0.1:3000/acme",
+      isPersonal: false,
+      role: "member",
+    });
+    expect(await gt.getOrgByLogin("missing-org", tokens.accessToken)).toBeNull();
+
+    const orgs = await gt.listUserOrgs(tokens.accessToken, user);
+    expect(orgs).toHaveLength(3);
+    expect(orgs[0]).toMatchObject({
+      orgId: "gt_org_10",
+      login: "acme",
+      name: "Acme Labs",
+      isPersonal: false,
+      role: "admin",
+    });
+    expect(orgs[1]).toMatchObject({
+      orgId: "gt_org_11",
+      login: "partner",
+      isPersonal: false,
+      role: "member",
+    });
+    expect(orgs[2]).toMatchObject({
+      orgId: "gt_user_1",
+      login: "alice",
+      isPersonal: true,
+      role: "admin",
+    });
+
+    const members = await gt.listOrgMembers(tokens.accessToken, orgs[0]!);
+    expect(members).toHaveLength(3);
+    expect(members.find((m) => m.userId === "gt:1")?.role).toBe("admin");
+    expect(members.find((m) => m.userId === "gt:2")?.role).toBe("member");
+    expect(members.find((m) => m.userId === "gt:3")).toMatchObject({
+      login: "carol",
+      role: "member",
+    });
+    expect(await gt.listOrgMembers(tokens.accessToken, orgs[2]!)).toEqual([]);
+
+    const teams = await gt.listOrgTeams(tokens.accessToken, orgs[0]!);
+    expect(teams).toHaveLength(4);
+    expect(teams.find((t) => t.teamId === "gt_team_101")).toMatchObject({
+      slug: "core-eng-101",
+      isMember: true,
+    });
+    expect(teams.find((t) => t.teamId === "gt_team_103")).toMatchObject({
+      slug: "core-eng-103",
+      isMember: false,
+    });
+    expect(teams.find((t) => t.teamId === "gt_team_102")).toMatchObject({
+      slug: "design",
+      isMember: false,
+    });
+    expect(await gt.listOrgTeams(tokens.accessToken, orgs[2]!)).toEqual([]);
+
+    const coreMembers = await gt.listTeamMembers(tokens.accessToken, "acme", "core-eng-101");
+    expect(coreMembers.map((m) => m.userId)).toEqual(["gt:1", "gt:2"]);
+
+    const designById = await gt.listTeamMembers(tokens.accessToken, "acme", "102");
+    expect(designById.map((m) => m.userId)).toEqual(["gt:3"]);
+
+    const teamRepos = await gt.listTeamRepos(tokens.accessToken, "acme", "core-eng-101");
+    expect(teamRepos).toHaveLength(1);
+    expect(teamRepos[0]).toMatchObject({
+      fullName: "acme/demo-app",
+      cloneUrl: "http://127.0.0.1:3000/acme/demo-app.git",
+      defaultBranch: "main",
+    });
+
+    const orgRepos = await gt.listOrgRepos(tokens.accessToken, orgs[0]!);
+    expect(orgRepos.map((r) => r.fullName)).toEqual(["acme/demo-app"]);
+
+    const personalRepos = await gt.listOrgRepos(tokens.accessToken, orgs[2]!);
+    expect(personalRepos.map((r) => r.fullName)).toEqual(["alice/sandbox"]);
+  });
+
+  it("fails closed on /user/emails errors and marks roleUnknown on 403 team listing without silent 500 swallowing", async () => {
+    const gtEmailErr = new GiteaForgeProvider({
+      host: "http://127.0.0.1:3000",
+      clientId: "gt_cid",
+      clientSecret: "gt_csec",
+      fetch: vi.fn(async (input: RequestInfo | URL) => {
+        const url =
+          typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+        if (url.endsWith("/api/v1/user")) {
+          return Response.json({ id: 2, login: "bob", email: "bob@acme.local" });
+        }
+        return new Response("Unavailable", { status: 503 });
+      }) as unknown as typeof fetch,
+    });
+    const user = await gtEmailErr.getCurrentUser("tok");
+    expect(user.verifiedEmails).toEqual([]);
+    expect(user.email).toBe("bob@acme.local");
+
+    const gt403 = new GiteaForgeProvider({
+      host: "http://127.0.0.1:3000",
+      clientId: "gt_cid",
+      clientSecret: "gt_csec",
+      fetch: vi.fn(async (input: RequestInfo | URL) => {
+        const url =
+          typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+        if (url.includes("/teams")) {
+          return new Response("Forbidden", { status: 403 });
+        }
+        return Response.json([{ id: 2, login: "bob", full_name: "Bob Rivera" }]);
+      }) as unknown as typeof fetch,
+    });
+    const members = await gt403.listOrgMembers("tok", { login: "acme", isPersonal: false });
+    expect(members).toHaveLength(1);
+    expect(members[0]?.roleUnknown).toBe(true);
+
+    const gt500 = new GiteaForgeProvider({
+      host: "http://127.0.0.1:3000",
+      clientId: "gt_cid",
+      clientSecret: "gt_csec",
+      fetch: vi.fn(async (input: RequestInfo | URL) => {
+        const url =
+          typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+        if (url.includes("/teams")) {
+          return new Response("Server Error", { status: 500 });
+        }
+        return Response.json([{ id: 2, login: "bob" }]);
+      }) as unknown as typeof fetch,
+    });
+    await expect(gt500.listOrgMembers("tok", { login: "acme", isPersonal: false })).rejects.toThrow(
+      /HTTP 500/,
+    );
+  });
+
+  it("renders 'Sign in with Gitea' on localhost /api/auth/login and redirects with PKCE on start=1", async () => {
+    const env = {
+      FORGE_PROVIDER: "gitea",
+      GITEA_HOST: "http://127.0.0.1:3000",
+      GITEA_CLIENT_ID: "gt_cid_local",
+      GITEA_CLIENT_SECRET: "gt_csec_local",
+      SESSION_SECRET: "test-session-secret-at-least-32-bytes!!",
+      CREDENTIAL_ENCRYPTION_KEY: "test-cred-key-at-least-32-bytes-long!!",
+    } as AppEnv;
+
+    const pageRes = await handleAuthRoutes(
+      new Request("http://localhost:8787/api/auth/login"),
+      env,
+    );
+    expect(pageRes).not.toBeNull();
+    expect(pageRes!.status).toBe(200);
+    const html = await pageRes!.text();
+    expect(html).toContain("Sign in with Gitea");
+    expect(html).toContain("127.0.0.1:3000");
+    expect(html).toContain("/api/auth/login?start=1");
+
+    const startRes = await handleAuthRoutes(
+      new Request("http://localhost:8787/api/auth/login?start=1"),
+      env,
+    );
+    expect(startRes).not.toBeNull();
+    expect(startRes!.status).toBe(302);
+    const location = new URL(startRes!.headers.get("Location")!);
+    expect(location.origin).toBe("http://127.0.0.1:3000");
+    expect(location.pathname).toBe("/login/oauth/authorize");
+    expect(location.searchParams.get("redirect_uri")).toBe(
+      "http://localhost:8787/api/auth/callback",
+    );
+    expect(location.searchParams.get("code_challenge_method")).toBe("S256");
+    expect(startRes!.headers.get("Set-Cookie")).toContain(OAUTH_STATE_COOKIE_NAME);
+  });
+
+  it("paginates Gitea list endpoints across multiple pages", async () => {
+    const page1 = Array.from({ length: 50 }, (_, idx) => ({
+      id: idx + 1,
+      username: `org-${idx + 1}`,
+      full_name: `Org ${idx + 1}`,
+    }));
+    const page2 = [
+      { id: 51, username: "org-51", full_name: "Org 51" },
+      { id: 52, username: "org-52", full_name: "Org 52" },
+    ];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (url === "http://127.0.0.1:3000/api/v1/user/orgs?limit=50") {
+        return Response.json(page1, { headers: { "X-Total-Count": "52" } });
+      }
+      if (url === "http://127.0.0.1:3000/api/v1/user/orgs?limit=50&page=2") {
+        return Response.json(page2, { headers: { "X-Total-Count": "52" } });
+      }
+      if (url === "http://127.0.0.1:3000/api/v1/user/teams?limit=50") {
+        return Response.json([]);
+      }
+      return new Response("Not Found", { status: 404 });
+    }) as unknown as typeof fetch;
+
+    const gt = new GiteaForgeProvider({
+      host: "http://127.0.0.1:3000",
+      clientId: "gt_cid",
+      clientSecret: "gt_csec",
+      fetch: fetchMock,
+    });
+    const orgs = await gt.listUserOrgs("tok", {
+      provider: "gitea",
+      externalId: "99",
+      userId: "gt:99",
+      login: "alice",
+      displayName: "Alice",
+      email: "alice@acme.local",
+      verifiedEmails: ["alice@acme.local"],
+      avatarUrl: null,
+      profileUrl: "http://127.0.0.1:3000/alice",
+    });
+    expect(orgs).toHaveLength(53);
+    expect(orgs[0]?.orgId).toBe("gt_org_1");
+    expect(orgs[51]?.orgId).toBe("gt_org_52");
+    expect(orgs[52]?.isPersonal).toBe(true);
   });
 });

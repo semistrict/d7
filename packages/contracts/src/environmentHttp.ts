@@ -1333,10 +1333,20 @@ export const DockyardLinkAction = Schema.Literals([
   "unlink",
 ]);
 export type DockyardLinkAction = typeof DockyardLinkAction.Type;
+export const DockyardLinkAccount = Schema.Struct({
+  userId: Schema.String,
+  login: Schema.optionalKey(Schema.String),
+  displayName: Schema.optionalKey(Schema.String),
+  avatarUrl: Schema.optionalKey(Schema.String),
+  profileUrl: Schema.optionalKey(Schema.String),
+});
+export type DockyardLinkAccount = typeof DockyardLinkAccount.Type;
 export const DockyardLinkState = Schema.Struct({
   status: Schema.Literals(["idle", "waiting", "linked", "disabled", "signedOut"]),
   code: Schema.optionalKey(Schema.String),
   token: Schema.optionalKey(Schema.String),
+  account: Schema.optionalKey(DockyardLinkAccount),
+  origin: Schema.optionalKey(Schema.String),
 });
 export type DockyardLinkState = typeof DockyardLinkState.Type;
 class EnvironmentConnectHttpApi extends HttpApiGroup.make("connect")

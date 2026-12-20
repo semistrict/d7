@@ -114,13 +114,15 @@ export function parseRequestOrgHost(
   const portSuffix = url.port ? `:${url.port}` : "";
   const baseDomain = resolveBaseDomain(env);
 
+  const sharedCookieDomain = baseDomain.includes(".") ? `.${baseDomain}` : null;
+
   if (host === baseDomain) {
     return {
       kind: "apex",
       orgSlug: null,
       baseDomain,
       baseOrigin: `${url.protocol}//${baseDomain}${portSuffix}`,
-      cookieDomain: `.${baseDomain}`,
+      cookieDomain: sharedCookieDomain,
     };
   }
 
@@ -133,7 +135,7 @@ export function parseRequestOrgHost(
         orgSlug: sub,
         baseDomain,
         baseOrigin: `${url.protocol}//${baseDomain}${portSuffix}`,
-        cookieDomain: `.${baseDomain}`,
+        cookieDomain: sharedCookieDomain,
       };
     }
   }

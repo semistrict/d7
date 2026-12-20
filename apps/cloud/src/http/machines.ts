@@ -7,7 +7,7 @@ import {
 } from "@t3tools/contracts/relay";
 import { type AppEnv, userProfileStub } from "../env.ts";
 import { decryptJson, encryptJson, randomToken, sha256Hex } from "../lib/crypto.ts";
-import { resolveBaseDomain } from "../lib/org-host.ts";
+import { parseRequestOrgHost, resolveBaseDomain } from "../lib/org-host.ts";
 import { verifyRequestDpop } from "../lib/session.ts";
 
 const denied = () => new Response(null, { status: 403 });
@@ -17,12 +17,19 @@ const json = (data: unknown) =>
 const machineId = async (key: string) => (await sha256Hex(key)).slice(0, 48);
 type Grant = { owner: string; origin: string; expires: number; proof?: string; scope?: string };
 
-async function machines(env: AppEnv, owner: string) {
+async function machines(env: AppEnv, owner: string, requestUrl?: URL) {
   const rows = await userProfileStub(env, owner).machineList();
+  const baseDomain = requestUrl
+    ? parseRequestOrgHost(requestUrl, env).baseDomain
+    : resolveBaseDomain(env);
+  const isLocalHttp = baseDomain === "localhost" || requestUrl?.protocol === "http:";
+  const httpScheme = isLocalHttp ? "http" : "https";
+  const wsScheme = isLocalHttp ? "ws" : "wss";
+  const portSuffix = isLocalHttp && requestUrl?.port ? `:${requestUrl.port}` : "";
   return Promise.all(
     rows.map(async (row) => {
       const machine = await env.MACHINE_DO.getByName(row.id).describe(owner);
-      const host = `m-${row.id}.${resolveBaseDomain(env)}`;
+      const host = `m-${row.id}.${baseDomain}${portSuffix}`;
       return {
         id: row.id,
         online: machine?.online ?? false,
@@ -30,8 +37,8 @@ async function machines(env: AppEnv, owner: string) {
         label: machine?.label,
         linkedAt: row.linked_at,
         endpoint: {
-          httpBaseUrl: `https://${host}`,
-          wsBaseUrl: `wss://${host}`,
+          httpBaseUrl: `${httpScheme}://${host}`,
+          wsBaseUrl: `${wsScheme}://${host}`,
           providerKind: "t3_relay",
         },
       };
@@ -63,7 +70,7 @@ export async function machineAccount(request: Request, env: AppEnv, owner: strin
   }
   const profile = userProfileStub(env, owner);
   if (url.pathname.endsWith("/history")) {
-    const machine = (await machines(env, owner)).find(
+    const machine = (await machines(env, owner, url)).find(
       (item) => item.environmentId === url.searchParams.get("environment"),
     );
     if (!machine) return missing();
@@ -106,7 +113,7 @@ export async function machineAccount(request: Request, env: AppEnv, owner: strin
     await env.MACHINE_DO.getByName(id).revoke(owner);
     await profile.removeMachine(id);
   }
-  return json(await machines(env, owner));
+  return json(await machines(env, owner, url));
 }
 
 async function relay(request: Request, env: AppEnv, url: URL) {
@@ -123,7 +130,9 @@ async function relay(request: Request, env: AppEnv, url: URL) {
   )
     return denied();
   if (list && request.method === "GET" && header.startsWith("Bearer ") && !grant.proof) {
-    const environments = (await machines(env, grant.owner)).filter((item) => item.environmentId);
+    const environments = (await machines(env, grant.owner, url)).filter(
+      (item) => item.environmentId,
+    );
     return json({ environments });
   }
   if (request.method !== "POST") return denied();
@@ -172,7 +181,9 @@ async function relay(request: Request, env: AppEnv, url: URL) {
   )
     return denied();
   const environmentId = decodeURIComponent(match[1]!);
-  const machine = (await machines(env, grant.owner)).find((m) => m.environmentId === environmentId);
+  const machine = (await machines(env, grant.owner, url)).find(
+    (m) => m.environmentId === environmentId,
+  );
   if (!machine) return missing();
   const endpoint = machine.endpoint;
   if (match[2] === "status")
@@ -206,7 +217,9 @@ async function relay(request: Request, env: AppEnv, url: URL) {
 }
 
 export async function machineTransport(request: Request, env: AppEnv, url: URL) {
-  const base = resolveBaseDomain(env);
+  const base = url.hostname.endsWith(".localhost")
+    ? "localhost"
+    : parseRequestOrgHost(url, env).baseDomain;
   const id = /^m-([a-f0-9]{48})\./.exec(url.hostname)?.[1];
   if (id && url.hostname === `m-${id}.${base}`) {
     if (!["GET", "POST", "OPTIONS"].includes(request.method)) return denied();
@@ -274,13 +287,29 @@ export async function machineTransport(request: Request, env: AppEnv, url: URL) 
       await machine.disconnect(id);
       return json({ ok: true });
     }
-    if (url.searchParams.has("check"))
+    if (url.searchParams.has("check")) {
+      const owner = await machine.linkedOwner(
+        environmentId,
+        request.headers.get("X-D7-Challenge") ?? undefined,
+      );
+      if (!owner) return json({ linked: false });
+      let profile: Awaited<ReturnType<ReturnType<typeof userProfileStub>["getProfile"]>> = null;
+      try {
+        profile = await userProfileStub(env, owner).getProfile();
+      } catch {
+        profile = null;
+      }
       return json({
-        linked: await machine.linked(
-          environmentId,
-          request.headers.get("X-D7-Challenge") ?? undefined,
-        ),
+        linked: true,
+        account: {
+          userId: owner,
+          ...(profile?.login ? { login: profile.login } : {}),
+          ...(profile?.displayName ? { displayName: profile.displayName } : {}),
+          ...(profile?.avatarUrl ? { avatarUrl: profile.avatarUrl } : {}),
+          ...(profile?.profileUrl ? { profileUrl: profile.profileUrl } : {}),
+        },
       });
+    }
     if (request.headers.get("Upgrade")?.toLowerCase() === "websocket") {
       return machine.fetch("https://host.internal/" + url.search, {
         headers: { Upgrade: "websocket" },

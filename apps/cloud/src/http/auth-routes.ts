@@ -27,7 +27,7 @@ import {
   resolveCanonicalOrigin,
 } from "../lib/org-host.ts";
 import { permissionsForRole } from "../lib/permissions.ts";
-import { hubIdForOrg } from "../lib/sandbox-runner.ts";
+import { hubIdForOrg } from "../lib/sandbox-ids.ts";
 import {
   clearOAuthStateCookie,
   clearSessionCookies,
@@ -178,7 +178,10 @@ export async function handleAuthRoutes(
     }
 
     if (
-      (error || url.searchParams.get("signedOut") === "1" || isDevLocalLoginEnabled(env)) &&
+      (error ||
+        url.searchParams.get("signedOut") === "1" ||
+        isDevLocalLoginEnabled(env) ||
+        forge.kind === "gitea") &&
       !forceStart
     ) {
       return loginPage(error);

@@ -29,7 +29,12 @@ type HttpCall = {
   headers: Record<string, string>;
   body: string | null;
 };
-async function localRequest(base: string, host: string, call: HttpCall) {
+async function localRequest(
+  base: string,
+  host: string,
+  forwardedProto: "http" | "https",
+  call: HttpCall,
+) {
   const url = new URL(call.path, base);
   if (
     url.origin !== base ||
@@ -40,7 +45,7 @@ async function localRequest(base: string, host: string, call: HttpCall) {
     )
   )
     throw new Error("Unexpected machine request");
-  const headers: Record<string, string> = { host, "x-forwarded-proto": "https" };
+  const headers: Record<string, string> = { host, "x-forwarded-proto": forwardedProto };
   for (const key of [
     "authorization",
     "dpop",
@@ -74,6 +79,7 @@ function bridge(
     key: string;
     port: number;
     host: string;
+    forwardedProto: "http" | "https";
     mint: (key: string) => Promise<unknown>;
     sync: (signal: AbortSignal) => Promise<void>;
   },
@@ -133,7 +139,7 @@ function bridge(
       if (op === "http" || op === "connect") {
         const result =
           op === "http"
-            ? localRequest(base, input.host, value as unknown as HttpCall)
+            ? localRequest(base, input.host, input.forwardedProto, value as unknown as HttpCall)
             : input.mint(value);
         void result.then(
           (reply) => send("reply", id, JSON.stringify(reply)),
@@ -148,7 +154,7 @@ function bridge(
         }
         const client = new WebSocket("ws://" + input.host + value, {
           dispatcher,
-          headers: { "x-forwarded-proto": "https" },
+          headers: { "x-forwarded-proto": input.forwardedProto },
         });
         client.binaryType = "arraybuffer";
         clients.set(id, client);
@@ -226,9 +232,10 @@ export const layer = Layer.effect(
           const hash = yield* Effect.promise(() =>
             crypto.subtle.digest("SHA-256", new TextEncoder().encode(key)),
           );
-          const host = "m-" + Buffer.from(hash).toString("hex").slice(0, 48) + ".d7.semistrict.com";
+          const host = "m-" + Buffer.from(hash).toString("hex").slice(0, 48) + "." + url.host;
+          const forwardedProto = url.protocol === "https:" ? "https" : "http";
           const ws = new URL(url);
-          ws.protocol = "wss:";
+          ws.protocol = url.protocol === "https:" ? "wss:" : "ws:";
           const dirty = new Set<ThreadId>();
           yield* Effect.forkScoped(
             Stream.runForEach(threads.streamDomainEvents, (e) =>
@@ -303,6 +310,7 @@ export const layer = Layer.effect(
                   key,
                   port: config.port,
                   host,
+                  forwardedProto,
                   mint: (thumbprint) => run(mint(thumbprint)),
                   sync,
                 },

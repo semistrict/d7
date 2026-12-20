@@ -1,4 +1,8 @@
-import type { DockyardLinkAction, DockyardLinkState } from "@t3tools/contracts";
+import {
+  DockyardLinkAccount,
+  type DockyardLinkAction,
+  type DockyardLinkState,
+} from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -12,8 +16,31 @@ import { ServerSecretStore } from "../auth/ServerSecretStore.ts";
 import { ServerEnvironment } from "../environment/ServerEnvironment.ts";
 import { forkParkedFiber } from "../serverActivation.ts";
 
-export const origin = "https://d7.semistrict.com";
+const DEFAULT_DOCKYARD_ORIGIN = "https://d7.semistrict.com";
+
+function resolveDockyardOrigin(raw = process.env.T3_DOCKYARD_ORIGIN): string {
+  const candidate = raw?.trim().replace(/\/+$/g, "");
+  if (!candidate) return DEFAULT_DOCKYARD_ORIGIN;
+  try {
+    const parsed = new URL(candidate);
+    const isAllowed =
+      parsed.protocol === "https:" ||
+      (parsed.protocol === "http:" &&
+        (parsed.hostname === "localhost" || parsed.hostname === "127.0.0.1"));
+    return isAllowed ? parsed.origin : DEFAULT_DOCKYARD_ORIGIN;
+  } catch {
+    return DEFAULT_DOCKYARD_ORIGIN;
+  }
+}
+
+export const origin = resolveDockyardOrigin();
 const secretName = "d7-machine";
+const decodeAccount = Schema.decodeUnknownOption(DockyardLinkAccount);
+
+function parseAccount(value: unknown): DockyardLinkAccount | undefined {
+  const decoded = decodeAccount(value);
+  return decoded._tag === "Some" ? decoded.value : undefined;
+}
 class LinkFailure extends Schema.TaggedError<LinkFailure>()("DockyardLinkFailure", {
   cause: Schema.Defect(),
 }) {}
@@ -34,6 +61,7 @@ export const makeLink = Effect.fn("DockyardLink.make")(function* (
   const lock = yield* Semaphore.make(1);
   let active: Fiber.Fiber<void> | undefined;
   let key: string | undefined;
+  let account: DockyardLinkAccount | undefined;
   let paused: string | undefined;
   let pending:
     | { key: string; challenge?: string; code: string; token: string; expires: number }
@@ -76,6 +104,7 @@ export const makeLink = Effect.fn("DockyardLink.make")(function* (
         if (!res.ok) throw new Error("D7 connection failed");
         return (await res.json()) as {
           linked?: boolean;
+          account?: unknown;
           token?: string;
           code?: string;
           challenge?: string;
@@ -100,35 +129,43 @@ export const makeLink = Effect.fn("DockyardLink.make")(function* (
       }
       pending = undefined;
       key = undefined;
+      account = undefined;
       if (active) yield* Fiber.interrupt(active);
       active = undefined;
-      return { status: "signedOut" };
+      return { status: "signedOut", origin };
     }
-    if (
-      action === "unlink" ||
-      (key &&
-        !(yield* remote(key, "GET").pipe(Effect.orElseSucceed(() => ({ linked: true })))).linked)
-    ) {
+    let linkedCheck: { linked?: boolean; account?: unknown } | undefined;
+    if (key && action !== "unlink") {
+      linkedCheck = yield* remote(key, "GET").pipe(
+        Effect.orElseSucceed(() => ({ linked: true, account })),
+      );
+      if (linkedCheck.linked) {
+        const parsed = parseAccount(linkedCheck.account);
+        if (parsed) account = parsed;
+      }
+    }
+    if (action === "unlink" || (key && !linkedCheck?.linked)) {
       const current = key ?? paused ?? pending?.key;
       if (action === "unlink" && current) yield* remote(current, "DELETE");
       if (active) yield* Fiber.interrupt(active);
       yield* secrets.remove(secretName);
       paused = undefined;
       key = undefined;
+      account = undefined;
       active = undefined;
       pending = undefined;
-      return { status: "idle" };
+      return { status: "idle", origin };
     }
-    if (key) return { status: "linked" };
+    if (key) return { status: "linked", origin, ...(account ? { account } : {}) };
     const now = yield* Clock.currentTimeMillis;
-    if (
-      pending &&
-      (action === "start" || action === "poll") &&
-      (yield* remote(pending.key, "GET", pending.challenge)).linked
-    ) {
-      yield* secrets.set(secretName, Buffer.from(pending.key, "base64url"));
-      yield* start(pending.key);
-      return { status: "linked" };
+    if (pending && (action === "start" || action === "poll")) {
+      const pendingCheck = yield* remote(pending.key, "GET", pending.challenge);
+      if (pendingCheck.linked) {
+        account = parseAccount(pendingCheck.account);
+        yield* secrets.set(secretName, Buffer.from(pending.key, "base64url"));
+        yield* start(pending.key);
+        return { status: "linked", origin, ...(account ? { account } : {}) };
+      }
     }
     if (pending && action === "poll" && pending.expires <= now) pending = undefined;
     if ((action === "start" || (action === "startup" && !paused)) && !pending) {
@@ -162,8 +199,8 @@ export const makeLink = Effect.fn("DockyardLink.make")(function* (
       );
     }
     return pending
-      ? { status: "waiting", code: pending.code, token: pending.token }
-      : { status: paused ? "signedOut" : "idle" };
+      ? { status: "waiting", code: pending.code, token: pending.token, origin }
+      : { status: paused ? "signedOut" : "idle", origin };
   });
   return DockyardLink.of({
     command: Effect.fn("DockyardLink.serialized")((action: DockyardLinkAction) =>

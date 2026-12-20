@@ -6,6 +6,7 @@ import { decryptJson, encryptJson, randomToken, sha256Hex } from "../lib/crypto.
 import { isDockyardOrgAdmin, permissionsForRole } from "../lib/permissions.ts";
 import {
   createForgeProvider,
+  resolveForgeKind,
   type ForgeKind,
   type ForgeOrgMember,
   type ForgeTeam,
@@ -628,7 +629,7 @@ export class OrgDO extends DurableObject<AppEnv> {
       .toArray()[0];
     if (!row) return null;
     return {
-      provider: row.provider === "gitlab" ? "gitlab" : "github",
+      provider: resolveForgeKind({ FORGE_PROVIDER: row.provider }),
       login: row.login,
       avatarUrl: row.avatar_url,
       htmlUrl: row.html_url,

@@ -1,4 +1,4 @@
-export type ForgeKind = "github" | "gitlab";
+export type ForgeKind = "github" | "gitlab" | "gitea";
 
 export interface ForgeTokenSet {
   readonly accessToken: string;
@@ -11,7 +11,7 @@ export interface ForgeTokenSet {
 export interface ForgeUser {
   readonly provider: ForgeKind;
   readonly externalId: string;
-  /** Canonical Dockyard user ID: `gh:${id}` for GitHub, `gl:${id}` for GitLab. */
+  /** Canonical Dockyard user ID: `gh:${id}` for GitHub, `gl:${id}` for GitLab, `gt:${id}` for Gitea. */
   readonly userId: string;
   readonly login: string;
   readonly displayName: string;
@@ -24,7 +24,7 @@ export interface ForgeUser {
 export interface ForgeOrg {
   readonly provider: ForgeKind;
   readonly externalId: string;
-  /** Canonical Dockyard org ID: `gh_org_${id}` / `gh_user_${id}` or `gl_group_${id}` / `gl_user_${id}`. */
+  /** Canonical Dockyard org ID: `gh_org_${id}` / `gh_user_${id}`, `gl_group_${id}` / `gl_user_${id}`, or `gt_org_${id}` / `gt_user_${id}`. */
   readonly orgId: string;
   readonly slug: string;
   readonly login: string;
@@ -51,7 +51,7 @@ export interface ForgeOrgMember {
 export interface ForgeTeam {
   readonly provider: ForgeKind;
   readonly externalId: string;
-  /** Canonical Dockyard team ID: `gh_team_${id}` / `gl_team_${id}`. */
+  /** Canonical Dockyard team ID: `gh_team_${id}` / `gl_team_${id}` / `gt_team_${id}`. */
   readonly teamId: string;
   readonly orgId: string;
   readonly slug: string;
