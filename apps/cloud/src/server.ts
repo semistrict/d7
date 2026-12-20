@@ -19,6 +19,7 @@ import {
   createForgeProvider,
   enterForgeOrg,
   isForgeAuthProvider,
+  resolveUserForgeAccess,
   syncUserForgeOrgs,
 } from "./lib/forge/index.ts";
 import { emitLog, extractThreadIdFromPathname } from "./lib/observability.ts";
@@ -243,8 +244,26 @@ export default {
         if (previous && previous.orgId !== hostOrg.orgId) {
           const profileStub = userProfileStub(env, previous.userId);
           if (isForgeAuthProvider(previous.authProvider)) {
-            const cachedOrgs = await profileStub.listCachedOrgs().catch(() => []);
-            let matchedForgeOrg = cachedOrgs.find((o) => o.orgId === hostOrg.orgId) ?? null;
+            const [cachedOrgs, storedVerifiedEmails] = await Promise.all([
+              profileStub.listCachedOrgs().catch(() => []),
+              profileStub.getVerifiedEmails().catch(() => []),
+            ]);
+            const cachedDecision = await resolveUserForgeAccess(env, {
+              userId: previous.userId,
+              login: previous.githubLogin,
+              verifiedEmails: storedVerifiedEmails,
+            });
+            const allowedMappedSet = cachedDecision.restrictToMappedOrgs
+              ? new Set(cachedDecision.mappedOrgLogins.map((l) => l.toLowerCase()))
+              : null;
+            let matchedForgeOrg = cachedDecision.allowed
+              ? (cachedOrgs.find(
+                  (o) =>
+                    o.orgId === hostOrg.orgId &&
+                    (!allowedMappedSet ||
+                      (!o.isPersonal && allowedMappedSet.has(o.login.toLowerCase()))),
+                ) ?? null)
+              : null;
 
             if (!matchedForgeOrg) {
               const token = await profileStub.getFreshForgeToken().catch(() => null);
@@ -252,24 +271,38 @@ export default {
                 const forge = createForgeProvider(env, { kind: token.provider });
                 const currentUser = await forge.getCurrentUser(token.accessToken).catch(() => null);
                 if (currentUser) {
-                  let liveSyncSucceeded = false;
-                  const synced = await syncUserForgeOrgs({
-                    env,
-                    forge,
-                    user: currentUser,
-                    accessToken: token.accessToken,
-                  })
-                    .then((res) => {
-                      liveSyncSucceeded = true;
-                      return res;
+                  let verifiedEmails = currentUser.verifiedEmails;
+                  if (verifiedEmails.length > 0) {
+                    await profileStub.setVerifiedEmails(verifiedEmails).catch(() => {});
+                  } else {
+                    verifiedEmails = storedVerifiedEmails;
+                  }
+                  const accessDecision = await resolveUserForgeAccess(env, {
+                    userId: currentUser.userId,
+                    login: currentUser.login,
+                    verifiedEmails,
+                  });
+                  if (accessDecision.allowed) {
+                    let liveSyncSucceeded = false;
+                    const synced = await syncUserForgeOrgs({
+                      env,
+                      forge,
+                      user: currentUser,
+                      accessToken: token.accessToken,
+                      accessDecision,
                     })
-                    .catch(() => null);
-                  matchedForgeOrg =
-                    synced?.orgs.find(({ org }) => org.orgId === hostOrg.orgId)?.forgeOrg ?? null;
-                  if (liveSyncSucceeded && !matchedForgeOrg) {
-                    await orgStub(env, hostOrg.orgId)
-                      .setMemberStatus(previous.userId, "removed")
-                      .catch(() => {});
+                      .then((res) => {
+                        liveSyncSucceeded = true;
+                        return res;
+                      })
+                      .catch(() => null);
+                    matchedForgeOrg =
+                      synced?.orgs.find(({ org }) => org.orgId === hostOrg.orgId)?.forgeOrg ?? null;
+                    if (liveSyncSucceeded && !matchedForgeOrg) {
+                      await orgStub(env, hostOrg.orgId)
+                        .setMemberStatus(previous.userId, "removed")
+                        .catch(() => {});
+                    }
                   }
                 }
               }
@@ -340,32 +373,47 @@ export default {
         const secure = isSecureRequest(request);
         let targetOrg = await resolveOrgBySlug(env, session.orgSlug);
         if (!targetOrg && isForgeAuthProvider(session.authProvider)) {
-          const token = await userProfileStub(env, session.userId)
-            .getFreshForgeToken()
-            .catch(() => null);
+          const profileStub = userProfileStub(env, session.userId);
+          const token = await profileStub.getFreshForgeToken().catch(() => null);
           if (token) {
             const forge = createForgeProvider(env, { kind: token.provider });
             const currentUser = await forge.getCurrentUser(token.accessToken).catch(() => null);
             if (currentUser) {
-              const { orgs } = await syncUserForgeOrgs({
-                env,
-                forge,
-                user: currentUser,
-                accessToken: token.accessToken,
-              }).catch(() => ({ orgs: [] }));
-              const fallback = orgs.find(({ forgeOrg }) => !forgeOrg.isPersonal) ?? orgs[0];
-              if (fallback) {
-                const entered = await enterForgeOrg({
+              let verifiedEmails = currentUser.verifiedEmails;
+              if (verifiedEmails.length > 0) {
+                await profileStub.setVerifiedEmails(verifiedEmails).catch(() => {});
+              } else {
+                verifiedEmails = await profileStub.getVerifiedEmails().catch(() => []);
+              }
+              const accessDecision = await resolveUserForgeAccess(env, {
+                userId: currentUser.userId,
+                login: currentUser.login,
+                verifiedEmails,
+              });
+              if (accessDecision.allowed) {
+                const { orgs } = await syncUserForgeOrgs({
                   env,
+                  forge,
                   user: currentUser,
-                  forgeOrg: fallback.forgeOrg,
-                  org: fallback.org,
-                  sessionId: session.sessionId,
-                  secure,
-                  cookieDomain: hostInfo.cookieDomain,
-                });
-                pendingSetCookies.push(entered.cookie);
-                targetOrg = fallback.org;
+                  accessToken: token.accessToken,
+                  accessDecision,
+                }).catch(() => ({ orgs: [] }));
+                const fallback = accessDecision.restrictToMappedOrgs
+                  ? orgs[0]
+                  : (orgs.find(({ forgeOrg }) => !forgeOrg.isPersonal) ?? orgs[0]);
+                if (fallback) {
+                  const entered = await enterForgeOrg({
+                    env,
+                    user: currentUser,
+                    forgeOrg: fallback.forgeOrg,
+                    org: fallback.org,
+                    sessionId: session.sessionId,
+                    secure,
+                    cookieDomain: hostInfo.cookieDomain,
+                  });
+                  pendingSetCookies.push(entered.cookie);
+                  targetOrg = fallback.org;
+                }
               }
             }
           }

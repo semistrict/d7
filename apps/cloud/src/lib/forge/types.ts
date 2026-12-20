@@ -16,6 +16,7 @@ export interface ForgeUser {
   readonly login: string;
   readonly displayName: string;
   readonly email: string | null;
+  readonly verifiedEmails: ReadonlyArray<string>;
   readonly avatarUrl: string | null;
   readonly profileUrl: string;
 }
@@ -109,6 +110,7 @@ export interface ForgeProvider {
   exchangeCode(params: ForgeExchangeCodeParams): Promise<ForgeTokenSet>;
   refreshToken(refreshToken: string): Promise<ForgeTokenSet>;
   getCurrentUser(accessToken: string): Promise<ForgeUser>;
+  getOrgByLogin(orgLogin: string, accessToken: string): Promise<ForgeOrg | null>;
   listUserOrgs(accessToken: string, user: ForgeUser): Promise<ReadonlyArray<ForgeOrg>>;
   listOrgMembers(
     accessToken: string,

@@ -5,11 +5,17 @@ import {
   orgRegistryStub,
   orgStub,
   userProfileStub,
+  userRegistryStub,
   workspaceHubStub,
   type AppEnv,
 } from "../../env.ts";
+import {
+  evaluateForgeAccess,
+  isDomainMappedOrgLogin,
+  type ForgeAccessDecision,
+} from "../access-policy.ts";
 import { randomToken } from "../crypto.ts";
-import { primeOrgSlugCache } from "../org-host.ts";
+import { normalizePersonalOrgSlug, primeOrgSlugCache } from "../org-host.ts";
 import { permissionsForRole } from "../permissions.ts";
 import { hubIdForOrg } from "../sandbox-ids.ts";
 import { sealSessionCookie, type CloudSession } from "../session.ts";
@@ -23,8 +29,109 @@ export interface SyncedForgeOrg {
 const MAX_TEAMS_TO_HYDRATE_MEMBERS = 20;
 const TEAM_MEMBER_FETCH_BATCH_SIZE = 5;
 
+export async function resolveUserForgeAccess(
+  env: AppEnv,
+  input: {
+    readonly userId: string;
+    readonly login: string;
+    readonly verifiedEmails: ReadonlyArray<string>;
+  },
+): Promise<ForgeAccessDecision> {
+  const initial = evaluateForgeAccess(env, {
+    login: input.login,
+    verifiedEmails: input.verifiedEmails,
+  });
+  if (initial.allowed) return initial;
+  const waitlistEntry = await userRegistryStub(env)
+    .getWaitlistEntry(input.userId)
+    .catch(() => null);
+  return evaluateForgeAccess(env, {
+    login: input.login,
+    verifiedEmails: input.verifiedEmails,
+    waitlistApproved: waitlistEntry?.status === "approved",
+  });
+}
+
+export async function resolveEffectiveForgeOrgs(params: {
+  readonly env: AppEnv;
+  readonly forge: ForgeProvider;
+  readonly user: ForgeUser;
+  readonly accessToken: string;
+  readonly accessDecision: ForgeAccessDecision;
+}): Promise<ReadonlyArray<ForgeOrg>> {
+  const liveOrgs = await params.forge.listUserOrgs(params.accessToken, params.user);
+  const resolvedMappedOrgs: ForgeOrg[] = [];
+  const seenMappedOrgIds = new Set<string>();
+
+  for (const orgLogin of params.accessDecision.mappedOrgLogins) {
+    const targetLower = orgLogin.trim().toLowerCase();
+    if (!targetLower) continue;
+
+    const existingLive = liveOrgs.find(
+      (org) => !org.isPersonal && org.login.toLowerCase() === targetLower,
+    );
+    let resolved: ForgeOrg | null = null;
+    if (existingLive) {
+      resolved = {
+        ...existingLive,
+        role:
+          existingLive.role === "admin" || params.accessDecision.isAppAdmin ? "admin" : "member",
+      };
+    } else {
+      const fetched = await params.forge
+        .getOrgByLogin(orgLogin, params.accessToken)
+        .catch(() => null);
+      if (fetched) {
+        resolved = {
+          ...fetched,
+          role: params.accessDecision.isAppAdmin ? "admin" : "member",
+        };
+      } else {
+        const fallbackSlug = normalizePersonalOrgSlug(orgLogin);
+        const existingRegOrg = await orgRegistryStub(params.env)
+          .getOrgBySlug(fallbackSlug)
+          .catch(() => null);
+        if (existingRegOrg && !existingRegOrg.isPersonal) {
+          const urls = params.forge.buildOrgUrls(orgLogin, false);
+          resolved = {
+            provider: params.forge.kind,
+            externalId: existingRegOrg.orgId,
+            orgId: existingRegOrg.orgId,
+            slug: existingRegOrg.slug,
+            login: orgLogin,
+            name: existingRegOrg.name,
+            description: null,
+            avatarUrl: null,
+            htmlUrl: urls.orgUrl,
+            isPersonal: false,
+            role: params.accessDecision.isAppAdmin ? "admin" : "member",
+          };
+        }
+      }
+    }
+
+    if (resolved && !seenMappedOrgIds.has(resolved.orgId)) {
+      seenMappedOrgIds.add(resolved.orgId);
+      resolvedMappedOrgs.push(resolved);
+    }
+  }
+
+  if (params.accessDecision.restrictToMappedOrgs) {
+    return resolvedMappedOrgs;
+  }
+
+  const merged: ForgeOrg[] = [...resolvedMappedOrgs];
+  const seenIds = new Set(resolvedMappedOrgs.map((org) => org.orgId));
+  for (const liveOrg of liveOrgs) {
+    if (seenIds.has(liveOrg.orgId)) continue;
+    seenIds.add(liveOrg.orgId);
+    merged.push(liveOrg);
+  }
+  return merged;
+}
+
 /**
- * Mirrors all of a user's Forge organizations (including their personal workspace) into
+ * Mirrors all of a user's effective Forge organizations into
  * `UserProfileDO`, `OrgRegistryDO` (DNS-safe subdomain slugs), and each org's `OrgDO`.
  */
 export async function syncUserForgeOrgs(params: {
@@ -32,8 +139,22 @@ export async function syncUserForgeOrgs(params: {
   readonly forge: ForgeProvider;
   readonly user: ForgeUser;
   readonly accessToken: string;
+  readonly accessDecision?: ForgeAccessDecision;
 }): Promise<{ readonly orgs: ReadonlyArray<SyncedForgeOrg> }> {
-  const forgeOrgs = await params.forge.listUserOrgs(params.accessToken, params.user);
+  const accessDecision =
+    params.accessDecision ??
+    (await resolveUserForgeAccess(params.env, {
+      userId: params.user.userId,
+      login: params.user.login,
+      verifiedEmails: params.user.verifiedEmails,
+    }));
+  const forgeOrgs = await resolveEffectiveForgeOrgs({
+    env: params.env,
+    forge: params.forge,
+    user: params.user,
+    accessToken: params.accessToken,
+    accessDecision,
+  });
   const registry = orgRegistryStub(params.env);
   const synced: SyncedForgeOrg[] = [];
   const normalizedOrgs: ForgeOrg[] = [];
@@ -103,6 +224,7 @@ export async function syncOrgDirectoryFromForge(params: {
   readonly isPersonal: boolean;
   readonly accessToken: string;
   readonly currentUser?: Pick<ForgeUser, "userId" | "login"> | null;
+  readonly preserveExisting?: boolean;
 }): Promise<{
   readonly members: ReadonlyArray<OrgMemberRecord>;
   readonly teams: ReadonlyArray<DockyardTeam>;
@@ -179,13 +301,17 @@ export async function syncOrgDirectoryFromForge(params: {
     enrichedTeams.push(...remainingTeams);
   }
 
+  const isDomainMappedOrg = isDomainMappedOrgLogin(params.env, params.orgLogin);
+  const preserveExisting = Boolean(
+    params.preserveExisting || isDomainMappedOrg || !fetchedMembers || fetchedMembers.length === 0,
+  );
+
   const [members, teams] = await Promise.all([
-    fetchedMembers && fetchedMembers.length > 0
-      ? orgDo.syncMembersFromForge(fetchedMembers, {
-          preserveUserId: params.currentUser?.userId ?? null,
-          complete: fetchedMembers.length < 100,
-        })
-      : orgDo.listMembers(),
+    orgDo.syncMembersFromForge(fetchedMembers ?? [], {
+      preserveUserId: params.currentUser?.userId ?? null,
+      complete: Boolean(fetchedMembers && fetchedMembers.length < 100),
+      preserveExisting,
+    }),
     fetchedTeams !== null ? orgDo.syncTeamsFromForge(enrichedTeams) : orgDo.listTeams(),
   ]);
 

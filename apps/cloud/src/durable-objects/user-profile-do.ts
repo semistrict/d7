@@ -156,7 +156,45 @@ const MIGRATIONS: ReadonlyArray<SqlMigration> = [
       )`,
     ],
   },
+  {
+    id: "008_user_verified_emails",
+    statements: [
+      `ALTER TABLE user_forge_meta ADD COLUMN verified_emails_json TEXT NOT NULL DEFAULT '[]'`,
+    ],
+  },
 ];
+
+function parseVerifiedEmailsJson(raw: string | null | undefined): Array<string> {
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    const seen = new Set<string>();
+    const out: Array<string> = [];
+    for (const entry of parsed) {
+      if (typeof entry !== "string") continue;
+      const clean = entry.trim().toLowerCase();
+      if (!clean || seen.has(clean)) continue;
+      seen.add(clean);
+      out.push(clean);
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+function normalizeVerifiedEmails(emails: ReadonlyArray<string>): Array<string> {
+  const seen = new Set<string>();
+  const out: Array<string> = [];
+  for (const email of emails) {
+    const clean = email.trim().toLowerCase();
+    if (!clean || seen.has(clean)) continue;
+    seen.add(clean);
+    out.push(clean);
+  }
+  return out;
+}
 
 /**
  * Per-user global SQLite Durable Object (`userId`).
@@ -247,6 +285,7 @@ export class UserProfileDO extends DurableObject<AppEnv> {
     readonly login: string | null;
     readonly profileUrl: string | null;
     readonly activeOrgId: string | null;
+    readonly verifiedEmails: ReadonlyArray<string>;
     readonly updatedAt: number;
   } | null {
     const row = this.ctx.storage.sql
@@ -261,9 +300,10 @@ export class UserProfileDO extends DurableObject<AppEnv> {
         login: string | null;
         active_org_id: string | null;
         profile_url: string | null;
+        verified_emails_json: string | null;
         updated_at: number;
       }>(
-        "SELECT login, active_org_id, profile_url, updated_at FROM user_forge_meta WHERE id = 'primary'",
+        "SELECT login, active_org_id, profile_url, verified_emails_json, updated_at FROM user_forge_meta WHERE id = 'primary'",
       )
       .toArray()[0];
     if (!row && !meta) return null;
@@ -273,6 +313,7 @@ export class UserProfileDO extends DurableObject<AppEnv> {
       login: meta?.login ?? null,
       profileUrl: meta?.profile_url ?? null,
       activeOrgId: meta?.active_org_id ?? null,
+      verifiedEmails: parseVerifiedEmailsJson(meta?.verified_emails_json),
       updatedAt: Math.max(row?.updated_at ?? 0, meta?.updated_at ?? 0),
     };
   }
@@ -282,12 +323,14 @@ export class UserProfileDO extends DurableObject<AppEnv> {
     readonly avatarUrl?: string | null;
     readonly login?: string | null;
     readonly profileUrl?: string | null;
+    readonly verifiedEmails?: ReadonlyArray<string>;
   }): {
     readonly displayName: string | null;
     readonly avatarUrl: string | null;
     readonly login: string | null;
     readonly profileUrl: string | null;
     readonly activeOrgId: string | null;
+    readonly verifiedEmails: ReadonlyArray<string>;
     readonly updatedAt: number;
   } {
     const existing = this.getProfile();
@@ -313,6 +356,10 @@ export class UserProfileDO extends DurableObject<AppEnv> {
           ? patch.profileUrl.trim().slice(0, 2048)
           : null
         : (existing?.profileUrl ?? null);
+    const verifiedEmails =
+      patch.verifiedEmails !== undefined
+        ? normalizeVerifiedEmails(patch.verifiedEmails)
+        : (existing?.verifiedEmails ?? []);
     const activeOrgId = existing?.activeOrgId ?? null;
     const now = DateTime.nowUnsafe().epochMilliseconds;
     this.ctx.storage.sql.exec(
@@ -326,21 +373,59 @@ export class UserProfileDO extends DurableObject<AppEnv> {
       avatarUrl,
       now,
     );
-    if (patch.login !== undefined || patch.profileUrl !== undefined) {
+    if (
+      patch.login !== undefined ||
+      patch.profileUrl !== undefined ||
+      patch.verifiedEmails !== undefined
+    ) {
       this.ctx.storage.sql.exec(
-        `INSERT INTO user_forge_meta (id, login, active_org_id, profile_url, updated_at)
-         VALUES ('primary', ?, ?, ?, ?)
+        `INSERT INTO user_forge_meta (id, login, active_org_id, profile_url, verified_emails_json, updated_at)
+         VALUES ('primary', ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET
            login = COALESCE(excluded.login, user_forge_meta.login),
            profile_url = COALESCE(excluded.profile_url, user_forge_meta.profile_url),
+           verified_emails_json = CASE WHEN ? THEN excluded.verified_emails_json ELSE user_forge_meta.verified_emails_json END,
            updated_at = excluded.updated_at`,
         login,
         activeOrgId,
         profileUrl,
+        JSON.stringify(verifiedEmails),
         now,
+        patch.verifiedEmails !== undefined ? 1 : 0,
       );
     }
-    return { displayName, avatarUrl, login, profileUrl, activeOrgId, updatedAt: now };
+    return {
+      displayName,
+      avatarUrl,
+      login,
+      profileUrl,
+      activeOrgId,
+      verifiedEmails,
+      updatedAt: now,
+    };
+  }
+
+  async setVerifiedEmails(emails: ReadonlyArray<string>): Promise<void> {
+    const normalized = normalizeVerifiedEmails(emails);
+    const now = DateTime.nowUnsafe().epochMilliseconds;
+    this.ctx.storage.sql.exec(
+      `INSERT INTO user_forge_meta (id, login, active_org_id, profile_url, verified_emails_json, updated_at)
+       VALUES ('primary', NULL, NULL, NULL, ?, ?)
+       ON CONFLICT(id) DO UPDATE SET
+         verified_emails_json = excluded.verified_emails_json,
+         updated_at = excluded.updated_at`,
+      JSON.stringify(normalized),
+      now,
+    );
+  }
+
+  async getVerifiedEmails(): Promise<Array<string>> {
+    const row = this.ctx.storage.sql
+      .exec<{ verified_emails_json: string | null }>(
+        "SELECT verified_emails_json FROM user_forge_meta WHERE id = 'primary' LIMIT 1",
+      )
+      .toArray()[0];
+    return parseVerifiedEmailsJson(row?.verified_emails_json);
   }
 
   async storeForgeOAuth(input: {

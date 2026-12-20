@@ -330,6 +330,7 @@ describe("GitHubForgeProvider", () => {
       login: "RamonDev",
       displayName: "Ramon",
       email: "ramon@semistrict.com",
+      verifiedEmails: ["secondary@example.com", "ramon@semistrict.com"],
     });
 
     const orgs = await gh.listUserOrgs(tokens.accessToken, user);
@@ -437,6 +438,104 @@ describe("GitHubForgeProvider", () => {
     const members = await gh403.listOrgMembers("tok", { login: "Semistrict", isPersonal: false });
     expect(members).toHaveLength(1);
     expect(members[0]?.roleUnknown).toBe(true);
+  });
+
+  it("always fetches verified emails, excludes unverified entries, fails closed on error, and looks up orgs by login", async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (url === "https://api.github.com/user") {
+        return Response.json({
+          id: 101,
+          login: "alice",
+          name: "Alice",
+          email: "unverified@acme.example",
+          avatar_url: null,
+          html_url: "https://github.com/alice",
+        });
+      }
+      if (url === "https://api.github.com/user/emails") {
+        return Response.json([
+          { email: "unverified@acme.example", primary: true, verified: false },
+          { email: "Alice@Acme.Example ", primary: false, verified: true },
+          { email: "alice@acme.example", primary: false, verified: true },
+          { email: "alice@personal.example", primary: false, verified: true },
+        ]);
+      }
+      if (url === "https://api.github.com/orgs/acme-org") {
+        return Response.json({
+          id: 5001,
+          login: "acme-org",
+          name: "Acme Org",
+          description: "Fictional org",
+          avatar_url: "https://avatars.githubusercontent.com/u/5001",
+          html_url: "https://github.com/acme-org",
+        });
+      }
+      if (url === "https://api.github.com/orgs/restricted-org") {
+        const headers = new Headers(init?.headers);
+        if (headers.has("Authorization")) {
+          return new Response("Forbidden", { status: 403 });
+        }
+        return Response.json({
+          id: 5002,
+          login: "restricted-org",
+          name: "Restricted Org",
+        });
+      }
+      return new Response("Not Found", { status: 404 });
+    }) as unknown as typeof fetch;
+
+    const gh = new GitHubForgeProvider({
+      clientId: "cid",
+      clientSecret: "csec",
+      fetch: fetchMock,
+    });
+
+    const user = await gh.getCurrentUser("tok");
+    expect(user.verifiedEmails).toEqual(["alice@acme.example", "alice@personal.example"]);
+    expect(user.verifiedEmails).not.toContain("unverified@acme.example");
+    expect(user.email).toBe("Alice@Acme.Example");
+
+    const org = await gh.getOrgByLogin("acme-org", "tok");
+    expect(org).toEqual({
+      provider: "github",
+      externalId: "5001",
+      orgId: "gh_org_5001",
+      slug: "acme-org",
+      login: "acme-org",
+      name: "Acme Org",
+      description: "Fictional org",
+      avatarUrl: "https://avatars.githubusercontent.com/u/5001",
+      htmlUrl: "https://github.com/acme-org",
+      isPersonal: false,
+      role: "member",
+    });
+
+    const restricted = await gh.getOrgByLogin("restricted-org", "tok");
+    expect(restricted).toMatchObject({
+      orgId: "gh_org_5002",
+      login: "restricted-org",
+      htmlUrl: "https://github.com/restricted-org",
+    });
+
+    expect(await gh.getOrgByLogin("missing-org", "tok")).toBeNull();
+
+    // Fail closed if /user/emails errors transiently
+    const ghEmailError = new GitHubForgeProvider({
+      clientId: "cid",
+      clientSecret: "csec",
+      fetch: vi.fn(async (input: RequestInfo | URL) => {
+        const url =
+          typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+        if (url === "https://api.github.com/user") {
+          return Response.json({ id: 102, login: "bob", email: "bob@acme.example" });
+        }
+        return new Response("Service Unavailable", { status: 503 });
+      }) as unknown as typeof fetch,
+    });
+    const failedEmailUser = await ghEmailError.getCurrentUser("tok");
+    expect(failedEmailUser.verifiedEmails).toEqual([]);
+    expect(failedEmailUser.email).toBe("bob@acme.example");
   });
 });
 
@@ -642,5 +741,66 @@ describe("GitLabForgeProvider", () => {
 
     const teamRepos = await gl.listTeamRepos(tokens.accessToken, "acme", "platform");
     expect(teamRepos[0]?.fullName).toBe("acme/platform/gateway");
+  });
+
+  it("extracts confirmed GitLab emails only and looks up groups by login", async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (url === "https://gitlab.com/api/v4/user") {
+        return Response.json({
+          id: 91,
+          username: "bob-gl",
+          name: "Bob GL",
+          email: "Bob@Acme.Example",
+          confirmed_at: "2026-01-01T00:00:00Z",
+        });
+      }
+      if (url === "https://gitlab.com/api/v4/user/emails") {
+        return Response.json([
+          { id: 1, email: "secondary@acme.example", confirmed_at: "2026-01-02T00:00:00Z" },
+          { id: 2, email: "pending@acme.example", confirmed_at: null },
+          { id: 3, email: "bob@acme.example", confirmed_at: "2026-01-01T00:00:00Z" },
+        ]);
+      }
+      if (url === "https://gitlab.com/api/v4/groups/acme-org") {
+        return Response.json({
+          id: 800,
+          path: "acme-org",
+          full_path: "acme-org",
+          name: "Acme Org",
+          description: "Fictional group",
+          avatar_url: null,
+          web_url: "https://gitlab.com/acme-org",
+        });
+      }
+      return new Response("Not Found", { status: 404 });
+    }) as unknown as typeof fetch;
+
+    const gl = new GitLabForgeProvider({
+      clientId: "gl_cid",
+      clientSecret: "gl_csec",
+      fetch: fetchMock,
+    });
+
+    const user = await gl.getCurrentUser("glpat_1");
+    expect(user.verifiedEmails).toEqual(["bob@acme.example", "secondary@acme.example"]);
+    expect(user.verifiedEmails).not.toContain("pending@acme.example");
+
+    const group = await gl.getOrgByLogin("acme-org", "glpat_1");
+    expect(group).toEqual({
+      provider: "gitlab",
+      externalId: "800",
+      orgId: "gl_group_800",
+      slug: "acme-org",
+      login: "acme-org",
+      name: "Acme Org",
+      description: "Fictional group",
+      avatarUrl: null,
+      htmlUrl: "https://gitlab.com/acme-org",
+      isPersonal: false,
+      role: "member",
+    });
+
+    expect(await gl.getOrgByLogin("missing-group", "glpat_1")).toBeNull();
   });
 });

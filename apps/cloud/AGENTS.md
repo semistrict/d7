@@ -12,6 +12,7 @@
 - Roles map directly from Forge organization membership (`admin` vs `member`, plus `viewer` for local dev), resolved into permissions via `src/lib/permissions.ts`.
 - The user's Forge OAuth token is stored AES-256-GCM encrypted in `UserProfileDO` (auto-refreshed on expiry) and automatically powers repo browsing (`GET /api/dockyard/github/repos`, `GET /api/dockyard/forge/repos`), org/team sync (`POST /api/dockyard/orgs/sync`), and in-sandbox git credentials across all orgs.
 - Teams are first-class across org directory (`GET /api/dockyard/teams`, `GET /api/dockyard/teams/:teamSlug`), Workstreams (`teamId`, `teamSlug`, `teamName`, optional `?team=` filter), and thread access (`collaboratorTeamIds` granting collaboration rights to all members of a team).
+- Optional env-driven waitlist & domain-to-org access policy (`src/lib/access-policy.ts`): controlled strictly by Worker env secrets `WAITLIST_ENABLED`, `WAITLIST_ALLOWED_LOGINS` (app admins with access to mapped orgs plus their live Forge orgs), `WAITLIST_ALLOWED_DOMAINS` (verified email domains allowed past the waitlist), and `WAITLIST_DOMAIN_ORGS` (`domain=org-login` mappings such as `acme.example=acme-org` that place domain-matched members into the shared org). Waitlisted sign-in attempts are stored in `UserRegistryDO` (`waitlist_entries`) and managed by app admins via `/api/dockyard/admin/waitlist`.
 
 ## Organization Naming & Subdomain Rule
 

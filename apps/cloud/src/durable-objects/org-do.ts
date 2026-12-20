@@ -638,11 +638,16 @@ export class OrgDO extends DurableObject<AppEnv> {
 
   async syncMembersFromForge(
     members: ReadonlyArray<ForgeOrgMember>,
-    options?: { readonly preserveUserId?: string | null; readonly complete?: boolean },
+    options?: {
+      readonly preserveUserId?: string | null;
+      readonly complete?: boolean;
+      readonly preserveExisting?: boolean;
+    },
   ): Promise<Array<OrgMemberRecord>> {
     const now = Date.now();
     const activeIds = new Set<string>();
     const preserveUserId = options?.preserveUserId?.trim() || null;
+    const preserveExisting = Boolean(options?.preserveExisting);
     if (preserveUserId) activeIds.add(preserveUserId);
 
     this.ctx.storage.transactionSync(() => {
@@ -660,6 +665,28 @@ export class OrgDO extends DurableObject<AppEnv> {
                github_login = CASE WHEN excluded.github_login != '' THEN excluded.github_login ELSE org_members.github_login END,
                display_name = CASE WHEN org_members.display_name = '' OR org_members.display_name = org_members.user_id THEN excluded.display_name ELSE org_members.display_name END,
                avatar_url = COALESCE(excluded.avatar_url, org_members.avatar_url),
+               status = 'active',
+               updated_at = excluded.updated_at`,
+            m.userId,
+            m.login,
+            m.displayName || m.login,
+            m.avatarUrl ?? null,
+            role,
+            JSON.stringify(roles),
+            JSON.stringify(permissions),
+            now,
+          );
+        } else if (preserveExisting) {
+          this.ctx.storage.sql.exec(
+            `INSERT INTO org_members (user_id, github_login, display_name, avatar_url, email, role, roles_json, permissions_json, status, updated_at)
+             VALUES (?, ?, ?, ?, NULL, ?, ?, ?, 'active', ?)
+             ON CONFLICT(user_id) DO UPDATE SET
+               github_login = CASE WHEN excluded.github_login != '' THEN excluded.github_login ELSE org_members.github_login END,
+               display_name = CASE WHEN org_members.display_name = '' OR org_members.display_name = org_members.user_id THEN excluded.display_name ELSE org_members.display_name END,
+               avatar_url = COALESCE(excluded.avatar_url, org_members.avatar_url),
+               role = CASE WHEN org_members.role = 'admin' THEN org_members.role ELSE excluded.role END,
+               roles_json = CASE WHEN org_members.role = 'admin' THEN org_members.roles_json ELSE excluded.roles_json END,
+               permissions_json = CASE WHEN org_members.role = 'admin' THEN org_members.permissions_json ELSE excluded.permissions_json END,
                status = 'active',
                updated_at = excluded.updated_at`,
             m.userId,
@@ -696,8 +723,16 @@ export class OrgDO extends DurableObject<AppEnv> {
         }
       }
 
+      if (preserveUserId) {
+        this.ctx.storage.sql.exec(
+          "UPDATE org_members SET status = 'active', updated_at = ? WHERE user_id = ? AND status != 'active'",
+          now,
+          preserveUserId,
+        );
+      }
+
       const isComplete = options?.complete ?? members.length < 100;
-      if (members.length > 0 && isComplete) {
+      if (!preserveExisting && members.length > 0 && isComplete) {
         const existingRows = this.ctx.storage.sql
           .exec<{ user_id: string }>(
             "SELECT user_id FROM org_members WHERE status = 'active' AND (user_id LIKE 'gh:%' OR user_id LIKE 'gl:%')",

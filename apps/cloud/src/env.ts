@@ -69,6 +69,15 @@ export interface AppEnv {
   CREDENTIAL_ENCRYPTION_KEY: string;
   DEV_ALLOW_LOCAL_LOGIN?: string;
   GEMINI_API_KEY?: string;
+
+  /** Enables invite-only waitlist gating when set to "true", "1", or "yes". */
+  WAITLIST_ENABLED?: string;
+  /** Comma/whitespace-separated Forge logins always allowed past the waitlist and granted app-admin access. */
+  WAITLIST_ALLOWED_LOGINS?: string;
+  /** Comma/whitespace-separated verified email domains allowed past the waitlist. */
+  WAITLIST_ALLOWED_DOMAINS?: string;
+  /** Comma/whitespace-separated `domain=org-login` mappings (e.g. `acme.example=acme-org`). */
+  WAITLIST_DOMAIN_ORGS?: string;
 }
 
 export type SandboxBackendKind = "cloudflare" | "hotbed";

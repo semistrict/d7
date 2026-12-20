@@ -4,6 +4,7 @@ import * as Schema from "effect/Schema";
 import type { DockyardTeam, OrgMemberRecord } from "../durable-objects/org-do.ts";
 import {
   userProfileStub,
+  userRegistryStub,
   orgMemberStub,
   orgRegistryStub,
   orgStub,
@@ -12,11 +13,13 @@ import {
   type AppEnv,
   type OrgSandboxBackendKind,
 } from "../env.ts";
+import { isWaitlistAppAdmin, isWaitlistEnabled } from "../lib/access-policy.ts";
 import { fromOwnPage } from "../lib/auth-request.ts";
 import {
   createForgeProvider,
   enterForgeOrg,
   isForgeAuthProvider,
+  resolveUserForgeAccess,
   syncOrgDirectoryFromForge,
   syncUserForgeOrgs,
   type ForgeOrg,
@@ -55,6 +58,28 @@ function json(data: unknown, status = 200, headers?: HeadersInit): Response {
   h.set("Content-Type", "application/json; charset=utf-8");
   h.set("Cache-Control", "no-store");
   return new Response(JSON.stringify(data), { status, headers: h });
+}
+
+async function resolveRefreshedUserAccess(
+  env: AppEnv,
+  profileStub: ReturnType<typeof userProfileStub>,
+  currentUser: {
+    readonly userId: string;
+    readonly login: string;
+    readonly verifiedEmails: ReadonlyArray<string>;
+  },
+) {
+  let verifiedEmails = currentUser.verifiedEmails;
+  if (verifiedEmails.length > 0) {
+    await profileStub.setVerifiedEmails(verifiedEmails).catch(() => {});
+  } else {
+    verifiedEmails = await profileStub.getVerifiedEmails().catch(() => []);
+  }
+  return resolveUserForgeAccess(env, {
+    userId: currentUser.userId,
+    login: currentUser.login,
+    verifiedEmails,
+  });
 }
 
 async function syncVmCredentials(
@@ -215,12 +240,16 @@ export async function handleDockyardRoutes(
       const runDirectoryRefresh = async () => {
         const currentUser = await forge.getCurrentUser(forgeToken.accessToken).catch(() => null);
         if (currentUser) {
-          await syncUserForgeOrgs({
-            env,
-            forge,
-            user: currentUser,
-            accessToken: forgeToken.accessToken,
-          }).catch(() => {});
+          const accessDecision = await resolveRefreshedUserAccess(env, profileStub, currentUser);
+          if (accessDecision.allowed) {
+            await syncUserForgeOrgs({
+              env,
+              forge,
+              user: currentUser,
+              accessToken: forgeToken.accessToken,
+              accessDecision,
+            }).catch(() => {});
+          }
         }
         if (orgLoginInitial) {
           await syncOrgDirectoryFromForge({
@@ -519,11 +548,16 @@ export async function handleDockyardRoutes(
 
     try {
       const currentUser = await forge.getCurrentUser(forgeToken.accessToken);
+      const accessDecision = await resolveRefreshedUserAccess(env, profileStub, currentUser);
+      if (!accessDecision.allowed) {
+        return json({ error: "Account is currently waitlisted." }, 403);
+      }
       const { orgs: syncedOrgs } = await syncUserForgeOrgs({
         env,
         forge,
         user: currentUser,
         accessToken: forgeToken.accessToken,
+        accessDecision,
       });
       const activeEntry = syncedOrgs.find(({ org }) => org.orgId === session.orgId);
       const forgeMeta = await orgDo.getForgeMeta().catch(() => null);
@@ -563,20 +597,44 @@ export async function handleDockyardRoutes(
     const profileStub = userProfileStub(env, session.userId);
 
     if (isForgeAuthProvider(session.authProvider)) {
-      const cachedOrgs = await profileStub.listCachedOrgs().catch(() => []);
-      let targetForgeOrg = cachedOrgs.find((o) => o.orgId === targetOrgId) ?? null;
+      const [cachedOrgs, storedVerifiedEmails] = await Promise.all([
+        profileStub.listCachedOrgs().catch(() => []),
+        profileStub.getVerifiedEmails().catch(() => []),
+      ]);
+      const cachedDecision = await resolveUserForgeAccess(env, {
+        userId: session.userId,
+        login: session.githubLogin,
+        verifiedEmails: storedVerifiedEmails,
+      });
+      if (!cachedDecision.allowed) {
+        return json({ error: "Account is currently waitlisted." }, 403);
+      }
+      const allowedMappedSet = cachedDecision.restrictToMappedOrgs
+        ? new Set(cachedDecision.mappedOrgLogins.map((l) => l.toLowerCase()))
+        : null;
+      let targetForgeOrg =
+        cachedOrgs.find(
+          (o) =>
+            o.orgId === targetOrgId &&
+            (!allowedMappedSet || (!o.isPersonal && allowedMappedSet.has(o.login.toLowerCase()))),
+        ) ?? null;
 
       if (!targetForgeOrg) {
         const forgeToken = await profileStub.getFreshForgeToken().catch(() => null);
         if (forgeToken) {
           const currentUser = await forge.getCurrentUser(forgeToken.accessToken).catch(() => null);
           if (currentUser) {
+            const accessDecision = await resolveRefreshedUserAccess(env, profileStub, currentUser);
+            if (!accessDecision.allowed) {
+              return json({ error: "Account is currently waitlisted." }, 403);
+            }
             let liveSyncSucceeded = false;
             const synced = await syncUserForgeOrgs({
               env,
               forge,
               user: currentUser,
               accessToken: forgeToken.accessToken,
+              accessDecision,
             })
               .then((res) => {
                 liveSyncSucceeded = true;
@@ -1385,6 +1443,35 @@ export async function handleDockyardRoutes(
       const status = /not found/i.test(msg) ? 404 : /forbidden/i.test(msg) ? 403 : 500;
       return json({ error: msg }, status);
     }
+  }
+
+  // App-admin waitlist management (`/api/dockyard/admin/waitlist*`)
+  if (pathname === "/api/dockyard/admin/waitlist" && method === "GET") {
+    if (!isWaitlistAppAdmin(env, session.githubLogin)) {
+      return json({ error: "Forbidden: waitlist admin access required" }, 403);
+    }
+    const entries = await userRegistryStub(env).listWaitlistEntries();
+    return json({ waitlistEnabled: isWaitlistEnabled(env), entries }, 200);
+  }
+
+  const waitlistActionMatch = /^\/api\/dockyard\/admin\/waitlist\/([^/]+)\/(approve|revoke)$/.exec(
+    pathname,
+  );
+  if (waitlistActionMatch?.[1] && waitlistActionMatch[2] && method === "POST") {
+    if (!isWaitlistAppAdmin(env, session.githubLogin)) {
+      return json({ error: "Forbidden: waitlist admin access required" }, 403);
+    }
+    const targetUserId = decodeURIComponent(waitlistActionMatch[1]);
+    const nextStatus = waitlistActionMatch[2] === "approve" ? "approved" : "revoked";
+    const entry = await userRegistryStub(env).setWaitlistStatus(
+      targetUserId,
+      nextStatus,
+      session.githubLogin || session.userId,
+    );
+    if (!entry) {
+      return json({ error: "Waitlist entry not found." }, 404);
+    }
+    return json({ entry }, 200);
   }
 
   // Local dev only: verify headless T3 Code daemon + CLIs + Hotbed broker

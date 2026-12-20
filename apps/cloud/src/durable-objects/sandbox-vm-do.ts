@@ -621,6 +621,46 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
     await this.files!.mkdir(path, { recursive: true });
   }
 
+  private async syncProjectIntoDaemon(input: {
+    readonly token: string;
+    readonly projectId: string;
+    readonly title: string;
+    readonly workspaceRoot: string;
+    readonly contextLabel: string;
+  }): Promise<void> {
+    const internalSecret = await this.computeInternalBrokerSecret();
+    const payload = JSON.stringify({
+      projectId: input.projectId,
+      title: input.title,
+      workspaceRoot: input.workspaceRoot,
+    });
+    let lastStatus = 0;
+    let lastBody = "";
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const res = await this.runtimeFetchPort(
+        T3_DAEMON_PORT,
+        "http://container/api/internal/distributed-task/project-sync",
+        {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            authorization: `Bearer ${input.token}`,
+            "x-t3-distributed-internal-secret": internalSecret,
+          },
+          body: payload,
+        },
+      );
+      if (res.ok) return;
+      lastStatus = res.status;
+      lastBody = await res.text().catch(() => "");
+      if (lastStatus < 500 || attempt === 2) break;
+      await new Promise((resolve) => setTimeout(resolve, 400 * (attempt + 1)));
+    }
+    throw new Error(
+      `Failed to sync project ${input.projectId} into ${input.contextLabel} (${lastStatus}): ${lastBody.slice(0, 300)}`,
+    );
+  }
+
   private async runtimeFetchPort(
     port: number,
     input: string | Request,
@@ -3358,30 +3398,13 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
 
       // Ensure the exact OrgDO projectId exists inside this thread's `t3 serve` instance.
       if (input.projectId && input.workspaceRoot) {
-        const internalSecret = await this.computeInternalBrokerSecret();
-        const syncRes = await this.runtimeFetchPort(
-          T3_DAEMON_PORT,
-          "http://container/api/internal/distributed-task/project-sync",
-          {
-            method: "POST",
-            headers: {
-              "content-type": "application/json",
-              authorization: `Bearer ${token}`,
-              "x-t3-distributed-internal-secret": internalSecret,
-            },
-            body: JSON.stringify({
-              projectId: input.projectId,
-              title: input.projectTitle ?? "workspace",
-              workspaceRoot: input.workspaceRoot,
-            }),
-          },
-        );
-        if (!syncRes.ok) {
-          const body = await syncRes.text().catch(() => "");
-          throw new Error(
-            `Failed to sync project ${input.projectId} into thread sandbox (${syncRes.status}): ${body.slice(0, 300)}`,
-          );
-        }
+        await this.syncProjectIntoDaemon({
+          token,
+          projectId: input.projectId,
+          title: input.projectTitle ?? "workspace",
+          workspaceRoot: input.workspaceRoot,
+          contextLabel: "thread sandbox",
+        });
       }
     }
 
@@ -3779,30 +3802,13 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
         }
 
         // Sync the exact OrgDO projectId into the base snapshot's T3 SQLite DB.
-        const internalSecret = await this.computeInternalBrokerSecret();
-        const baseSyncRes = await this.runtimeFetchPort(
-          T3_DAEMON_PORT,
-          "http://container/api/internal/distributed-task/project-sync",
-          {
-            method: "POST",
-            headers: {
-              "content-type": "application/json",
-              authorization: `Bearer ${token}`,
-              "x-t3-distributed-internal-secret": internalSecret,
-            },
-            body: JSON.stringify({
-              projectId: input.projectId,
-              title: input.title,
-              workspaceRoot: input.workspaceRoot,
-            }),
-          },
-        );
-        if (!baseSyncRes.ok) {
-          const body = await baseSyncRes.text().catch(() => "");
-          throw new Error(
-            `Failed to sync project ${input.projectId} into repo base snapshot (${baseSyncRes.status}): ${body.slice(0, 300)}`,
-          );
-        }
+        await this.syncProjectIntoDaemon({
+          token,
+          projectId: input.projectId,
+          title: input.title,
+          workspaceRoot: input.workspaceRoot,
+          contextLabel: "repo base snapshot",
+        });
 
         // Clean stop + wipe ephemeral secrets before taking the reusable repo base snapshot.
         await this.stopDaemonProcess();

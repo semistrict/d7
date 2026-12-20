@@ -34,6 +34,21 @@ export interface PendingDeviceLogin {
   readonly expiresAt: number;
 }
 
+export type WaitlistStatus = "waitlisted" | "approved" | "revoked";
+
+export interface WaitlistEntryRecord {
+  readonly userId: string;
+  readonly provider: string;
+  readonly login: string;
+  readonly displayName: string;
+  readonly email: string | null;
+  readonly avatarUrl: string | null;
+  readonly status: WaitlistStatus;
+  readonly approvedBy: string | null;
+  readonly createdAt: number;
+  readonly updatedAt: number;
+}
+
 const MIGRATIONS: ReadonlyArray<SqlMigration> = [
   {
     id: "001_user_registry_init",
@@ -135,7 +150,52 @@ const MIGRATIONS: ReadonlyArray<SqlMigration> = [
       )`,
     ],
   },
+  {
+    id: "004_waitlist_entries",
+    statements: [
+      `CREATE TABLE IF NOT EXISTS waitlist_entries (
+        user_id TEXT PRIMARY KEY NOT NULL,
+        provider TEXT NOT NULL,
+        login TEXT NOT NULL,
+        display_name TEXT NOT NULL,
+        email TEXT,
+        avatar_url TEXT,
+        status TEXT NOT NULL DEFAULT 'waitlisted',
+        approved_by TEXT,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      )`,
+    ],
+  },
 ];
+
+function mapWaitlistRow(row: {
+  user_id: string;
+  provider: string;
+  login: string;
+  display_name: string;
+  email: string | null;
+  avatar_url: string | null;
+  status: string;
+  approved_by: string | null;
+  created_at: number;
+  updated_at: number;
+}): WaitlistEntryRecord {
+  const status: WaitlistStatus =
+    row.status === "approved" || row.status === "revoked" ? row.status : "waitlisted";
+  return {
+    userId: row.user_id,
+    provider: row.provider,
+    login: row.login,
+    displayName: row.display_name,
+    email: row.email,
+    avatarUrl: row.avatar_url,
+    status,
+    approvedBy: row.approved_by,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
 
 function mapUserRow(row: {
   user_id: string;
@@ -456,6 +516,104 @@ export class UserRegistryDO extends DurableObject<AppEnv> {
       redirectUri: row.redirect_uri,
       codeChallenge: row.code_challenge,
       scope: row.scope,
+    };
+  }
+
+  async getWaitlistEntry(userId: string): Promise<WaitlistEntryRecord | null> {
+    const row = this.ctx.storage.sql
+      .exec<{
+        user_id: string;
+        provider: string;
+        login: string;
+        display_name: string;
+        email: string | null;
+        avatar_url: string | null;
+        status: string;
+        approved_by: string | null;
+        created_at: number;
+        updated_at: number;
+      }>("SELECT * FROM waitlist_entries WHERE user_id = ? LIMIT 1", userId)
+      .toArray()[0];
+    return row ? mapWaitlistRow(row) : null;
+  }
+
+  async recordWaitlistSignup(input: {
+    readonly userId: string;
+    readonly provider: string;
+    readonly login: string;
+    readonly displayName: string;
+    readonly email: string | null;
+    readonly avatarUrl: string | null;
+  }): Promise<WaitlistEntryRecord> {
+    const now = Date.now();
+    this.ctx.storage.sql.exec(
+      `INSERT INTO waitlist_entries (
+         user_id, provider, login, display_name, email, avatar_url, status, approved_by, created_at, updated_at
+       ) VALUES (?, ?, ?, ?, ?, ?, 'waitlisted', NULL, ?, ?)
+       ON CONFLICT(user_id) DO UPDATE SET
+         provider = excluded.provider,
+         login = excluded.login,
+         display_name = excluded.display_name,
+         email = excluded.email,
+         avatar_url = excluded.avatar_url,
+         status = CASE WHEN waitlist_entries.status = 'approved' THEN 'approved' ELSE waitlist_entries.status END,
+         updated_at = excluded.updated_at`,
+      input.userId,
+      input.provider,
+      input.login,
+      input.displayName,
+      input.email,
+      input.avatarUrl,
+      now,
+      now,
+    );
+    const saved = await this.getWaitlistEntry(input.userId);
+    if (!saved) {
+      throw new Error(`Failed to persist waitlist entry for ${input.userId}`);
+    }
+    return saved;
+  }
+
+  async listWaitlistEntries(): Promise<Array<WaitlistEntryRecord>> {
+    return this.ctx.storage.sql
+      .exec<{
+        user_id: string;
+        provider: string;
+        login: string;
+        display_name: string;
+        email: string | null;
+        avatar_url: string | null;
+        status: string;
+        approved_by: string | null;
+        created_at: number;
+        updated_at: number;
+      }>("SELECT * FROM waitlist_entries ORDER BY updated_at DESC, created_at DESC")
+      .toArray()
+      .map(mapWaitlistRow);
+  }
+
+  async setWaitlistStatus(
+    userId: string,
+    status: WaitlistStatus,
+    approvedBy: string,
+  ): Promise<WaitlistEntryRecord | null> {
+    const existing = await this.getWaitlistEntry(userId);
+    if (!existing) return null;
+    const now = Date.now();
+    this.ctx.storage.sql.exec(
+      `UPDATE waitlist_entries
+       SET status = ?, approved_by = ?, updated_at = ?
+       WHERE user_id = ?`,
+      status,
+      approvedBy.trim() || null,
+      now,
+      userId,
+    );
+    return {
+      ...existing,
+      status,
+      approvedBy: approvedBy.trim() || null,
+      updatedAt: now,
     };
   }
 }

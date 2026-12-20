@@ -49,6 +49,8 @@ export { GitHubForgeProvider, GITHUB_OAUTH_SCOPE } from "./github.ts";
 export { GitLabForgeProvider, GITLAB_OAUTH_SCOPE } from "./gitlab.ts";
 export {
   enterForgeOrg,
+  resolveEffectiveForgeOrgs,
+  resolveUserForgeAccess,
   syncOrgDirectoryFromForge,
   syncUserForgeOrgs,
   type SyncedForgeOrg,

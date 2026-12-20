@@ -112,6 +112,10 @@ export default defineConfig({
       HOTBED_URL: bindings.secret(),
       HOTBED_TOKEN: bindings.secret(),
       GEMINI_API_KEY: bindings.secret(),
+      WAITLIST_ENABLED: bindings.secret(),
+      WAITLIST_ALLOWED_LOGINS: bindings.secret(),
+      WAITLIST_ALLOWED_DOMAINS: bindings.secret(),
+      WAITLIST_DOMAIN_ORGS: bindings.secret(),
     },
     observability: {
       enabled: true,

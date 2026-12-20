@@ -37,8 +37,15 @@ interface GitLabApiUser {
   readonly username: string;
   readonly name?: string | null;
   readonly email?: string | null;
+  readonly confirmed_at?: string | null;
   readonly avatar_url?: string | null;
   readonly web_url?: string | null;
+}
+
+interface GitLabApiEmail {
+  readonly id?: number;
+  readonly email: string;
+  readonly confirmed_at?: string | null;
 }
 
 interface GitLabApiGroup {
@@ -263,7 +270,22 @@ export class GitLabForgeProvider implements ForgeProvider {
   }
 
   async getCurrentUser(accessToken: string): Promise<ForgeUser> {
-    const data = await this.apiGet<GitLabApiUser>(accessToken, "/user");
+    const [data, emails] = await Promise.all([
+      this.apiGet<GitLabApiUser>(accessToken, "/user"),
+      this.apiGet<ReadonlyArray<GitLabApiEmail>>(accessToken, "/user/emails").catch(
+        () => [] as ReadonlyArray<GitLabApiEmail>,
+      ),
+    ]);
+    const verifiedSet = new Set<string>();
+    const rawPrimaryEmail = data.email?.trim() || null;
+    if (rawPrimaryEmail && data.confirmed_at !== null && data.confirmed_at !== "") {
+      verifiedSet.add(rawPrimaryEmail.toLowerCase());
+    }
+    for (const entry of emails) {
+      if (!entry.confirmed_at) continue;
+      const normalized = entry.email?.trim().toLowerCase();
+      if (normalized) verifiedSet.add(normalized);
+    }
     const externalId = String(data.id);
     return {
       provider: this.kind,
@@ -271,9 +293,40 @@ export class GitLabForgeProvider implements ForgeProvider {
       userId: `gl:${externalId}`,
       login: data.username,
       displayName: data.name?.trim() || data.username,
-      email: data.email?.trim() || null,
+      email: rawPrimaryEmail,
+      verifiedEmails: [...verifiedSet],
       avatarUrl: data.avatar_url ?? null,
       profileUrl: data.web_url ?? `${this.webBase}/${encodeURIComponent(data.username)}`,
+    };
+  }
+
+  async getOrgByLogin(orgLogin: string, accessToken: string): Promise<ForgeOrg | null> {
+    const clean = orgLogin.trim();
+    if (!clean) return null;
+    const path = `/groups/${encodeURIComponent(clean)}`;
+    const res = await this.fetchImpl(`${this.apiBase}${path}`, {
+      headers: this.apiHeaders(accessToken),
+    });
+    if (res.status === 404) return null;
+    if (!res.ok) {
+      throw new Error(`GitLab API GET ${path} failed: HTTP ${res.status}`);
+    }
+    const group = (await res.json()) as GitLabApiGroup;
+    if (!group?.id) return null;
+    const externalId = String(group.id);
+    const login = group.full_path || group.path;
+    return {
+      provider: this.kind,
+      externalId,
+      orgId: `gl_group_${externalId}`,
+      slug: normalizePersonalOrgSlug(group.path || login),
+      login,
+      name: group.name?.trim() || login,
+      description: group.description ?? null,
+      avatarUrl: group.avatar_url ?? null,
+      htmlUrl: group.web_url || `${this.webBase}/${login}`,
+      isPersonal: false,
+      role: "member",
     };
   }
 

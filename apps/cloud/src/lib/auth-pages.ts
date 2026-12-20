@@ -305,3 +305,70 @@ export function renderForgeLoginPage(params: {
     },
   });
 }
+
+export function renderWaitlistPage(params: {
+  readonly providerName: string;
+  readonly login: string;
+  readonly displayName: string;
+  readonly email: string | null;
+}): Response {
+  const providerNameEsc = escapeHtml(params.providerName);
+  const loginEsc = escapeHtml(params.login);
+  const displayNameEsc = escapeHtml(params.displayName);
+  const emailEsc = params.email ? escapeHtml(params.email) : null;
+  const showDisplayName =
+    params.displayName.trim() &&
+    params.displayName.trim().toLowerCase() !== params.login.trim().toLowerCase();
+
+  const html = `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>dockyard 7: You're on the waitlist</title>
+  <link rel="icon" type="image/svg+xml" href="/_dockyard/favicon.svg" />
+  ${FONT_LINKS}
+  <style>${SHARED_STYLES}
+  .account-box {
+    margin-bottom: 20px;
+    padding: 12px 14px;
+    border-radius: 3px;
+    border: 1px solid var(--border);
+    background: var(--surface);
+    font-family: var(--font-mono);
+    font-size: 12.5px;
+    line-height: 1.5;
+  }
+  .account-handle {
+    font-weight: 600;
+    color: var(--text);
+  }
+  .account-meta {
+    color: var(--muted);
+    margin-top: 2px;
+    word-break: break-word;
+  }
+  </style>
+</head>
+<body>
+  <div id="waitlist-card" class="card">
+    <div class="brand">DOCKYARD <span class="badge">7</span></div>
+    <h1>You're on the waitlist</h1>
+    <p>Dockyard 7 is currently invite-only. Your ${providerNameEsc} account has been added to the waitlist and you'll be able to sign in once your access is approved.</p>
+    <div class="account-box">
+      <div class="account-handle">@${loginEsc}${showDisplayName ? ` · ${displayNameEsc}` : ""}</div>
+      ${emailEsc ? `<div class="account-meta">${emailEsc}</div>` : ""}
+    </div>
+    <a class="btn btn-secondary" href="/api/auth/login?start=1">Sign in with a different account</a>
+  </div>
+</body>
+</html>`;
+
+  return new Response(html, {
+    status: 403,
+    headers: {
+      "Content-Type": "text/html; charset=utf-8",
+      "Cache-Control": "no-store",
+    },
+  });
+}

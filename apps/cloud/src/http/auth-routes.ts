@@ -4,10 +4,12 @@ import {
   orgRegistryStub,
   orgStub,
   userProfileStub,
+  userRegistryStub,
   workspaceHubStub,
   type AppEnv,
 } from "../env.ts";
-import { renderForgeLoginPage } from "../lib/auth-pages.ts";
+import { evaluateForgeAccess } from "../lib/access-policy.ts";
+import { renderForgeLoginPage, renderWaitlistPage } from "../lib/auth-pages.ts";
 import { fromOwnPage, sanitizeReturnTo } from "../lib/auth-request.ts";
 import { randomToken, timingSafeStringEqual } from "../lib/crypto.ts";
 import {
@@ -253,6 +255,36 @@ export async function handleAuthRoutes(
         codeVerifier: storedState.codeVerifier,
       });
       const user = await forge.getCurrentUser(tokens.accessToken);
+      const waitlistEntry = await userRegistryStub(env)
+        .getWaitlistEntry(user.userId)
+        .catch(() => null);
+      const accessDecision = evaluateForgeAccess(env, {
+        login: user.login,
+        verifiedEmails: user.verifiedEmails,
+        waitlistApproved: waitlistEntry?.status === "approved",
+      });
+      if (!accessDecision.allowed) {
+        await userRegistryStub(env)
+          .recordWaitlistSignup({
+            userId: user.userId,
+            provider: forge.kind,
+            login: user.login,
+            displayName: user.displayName,
+            email: user.email,
+            avatarUrl: user.avatarUrl,
+          })
+          .catch(() => {});
+        return withCookies(
+          renderWaitlistPage({
+            providerName: forge.displayName,
+            login: user.login,
+            displayName: user.displayName,
+            email: user.email,
+          }),
+          [...clearStateCookies, ...clearSessionCookies(secure, hostInfo.cookieDomain)],
+        );
+      }
+
       const profileStub = userProfileStub(env, user.userId);
       await Promise.all([
         profileStub.storeForgeOAuth({
@@ -265,29 +297,38 @@ export async function handleAuthRoutes(
           avatarUrl: user.avatarUrl,
           login: user.login,
           profileUrl: user.profileUrl,
+          verifiedEmails: user.verifiedEmails,
         }),
       ]);
 
       const [{ orgs: syncedOrgs }, savedActiveOrgId] = await Promise.all([
-        syncUserForgeOrgs({ env, forge, user, accessToken: tokens.accessToken }),
+        syncUserForgeOrgs({
+          env,
+          forge,
+          user,
+          accessToken: tokens.accessToken,
+          accessDecision,
+        }),
         profileStub.getActiveOrgId().catch(() => null),
       ]);
 
       const requested = storedState.requestedOrgSlug?.trim().toLowerCase() || null;
-      const target =
-        (requested
-          ? syncedOrgs.find(
-              ({ org, forgeOrg }) =>
-                org.slug.toLowerCase() === requested ||
-                forgeOrg.slug.toLowerCase() === requested ||
-                forgeOrg.login.toLowerCase() === requested,
-            )
-          : undefined) ??
-        (savedActiveOrgId
-          ? syncedOrgs.find(({ org }) => org.orgId === savedActiveOrgId)
-          : undefined) ??
-        syncedOrgs.find(({ forgeOrg }) => !forgeOrg.isPersonal) ??
-        syncedOrgs[0];
+      const requestedMatch = requested
+        ? syncedOrgs.find(
+            ({ org, forgeOrg }) =>
+              org.slug.toLowerCase() === requested ||
+              forgeOrg.slug.toLowerCase() === requested ||
+              forgeOrg.login.toLowerCase() === requested,
+          )
+        : undefined;
+      const target = accessDecision.restrictToMappedOrgs
+        ? (requestedMatch ?? syncedOrgs[0])
+        : (requestedMatch ??
+          (savedActiveOrgId
+            ? syncedOrgs.find(({ org }) => org.orgId === savedActiveOrgId)
+            : undefined) ??
+          syncedOrgs.find(({ forgeOrg }) => !forgeOrg.isPersonal) ??
+          syncedOrgs[0]);
 
       if (!target) {
         return loginPage(

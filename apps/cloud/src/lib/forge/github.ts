@@ -49,6 +49,15 @@ interface GitHubApiEmail {
   readonly verified?: boolean;
 }
 
+interface GitHubApiOrg {
+  readonly id: number;
+  readonly login: string;
+  readonly name?: string | null;
+  readonly description?: string | null;
+  readonly avatar_url?: string | null;
+  readonly html_url?: string | null;
+}
+
 interface GitHubApiOrgMembership {
   readonly state?: string;
   readonly role?: string;
@@ -280,20 +289,26 @@ export class GitHubForgeProvider implements ForgeProvider {
   }
 
   async getCurrentUser(accessToken: string): Promise<ForgeUser> {
-    const data = await this.apiGet<GitHubApiUser>(accessToken, "/user");
-    let email = data.email?.trim() || null;
-    if (!email) {
-      const emails = await this.apiGet<ReadonlyArray<GitHubApiEmail>>(
-        accessToken,
-        "/user/emails",
-      ).catch(() => []);
-      const picked =
-        emails.find((e) => e.primary && e.verified) ??
-        emails.find((e) => e.primary) ??
-        emails.find((e) => e.verified) ??
-        emails[0];
-      email = picked?.email?.trim() || null;
+    const [data, emails] = await Promise.all([
+      this.apiGet<GitHubApiUser>(accessToken, "/user"),
+      this.apiGet<ReadonlyArray<GitHubApiEmail>>(accessToken, "/user/emails").catch(
+        () => [] as ReadonlyArray<GitHubApiEmail>,
+      ),
+    ]);
+    const verifiedSet = new Set<string>();
+    for (const entry of emails) {
+      if (entry.verified !== true) continue;
+      const normalized = entry.email?.trim().toLowerCase();
+      if (normalized) verifiedSet.add(normalized);
     }
+    const verifiedEmails = [...verifiedSet];
+    const primaryVerified =
+      emails.find((e) => e.primary && e.verified === true)?.email?.trim() || null;
+    const rawProfileEmail = data.email?.trim() || null;
+    const verifiedProfileEmail =
+      rawProfileEmail && verifiedSet.has(rawProfileEmail.toLowerCase()) ? rawProfileEmail : null;
+    const firstVerified = emails.find((e) => e.verified === true)?.email?.trim() || null;
+    const email = primaryVerified ?? verifiedProfileEmail ?? firstVerified ?? rawProfileEmail;
     const externalId = String(data.id);
     return {
       provider: this.kind,
@@ -302,8 +317,51 @@ export class GitHubForgeProvider implements ForgeProvider {
       login: data.login,
       displayName: data.name?.trim() || data.login,
       email,
+      verifiedEmails,
       avatarUrl: data.avatar_url ?? null,
       profileUrl: data.html_url ?? `${this.webBase}/${encodeURIComponent(data.login)}`,
+    };
+  }
+
+  async getOrgByLogin(orgLogin: string, accessToken: string): Promise<ForgeOrg | null> {
+    const clean = orgLogin.trim();
+    if (!clean) return null;
+    const path = `/orgs/${encodeURIComponent(clean)}`;
+    let res = await this.fetchImpl(`${this.apiBase}${path}`, {
+      headers: this.apiHeaders(accessToken),
+    });
+    if (res.status === 403) {
+      res = await this.fetchImpl(`${this.apiBase}${path}`, {
+        headers: {
+          Accept: "application/vnd.github+json",
+          "X-GitHub-Api-Version": "2022-11-28",
+          "User-Agent": "dockyard7",
+        },
+      });
+    }
+    if (res.status === 404) return null;
+    if (!res.ok) {
+      const err = new Error(`GitHub API GET ${path} failed: HTTP ${res.status}`) as Error & {
+        status?: number;
+      };
+      err.status = res.status;
+      throw err;
+    }
+    const data = (await res.json()) as GitHubApiOrg;
+    if (!data?.id || !data.login) return null;
+    const externalId = String(data.id);
+    return {
+      provider: this.kind,
+      externalId,
+      orgId: `gh_org_${externalId}`,
+      slug: normalizePersonalOrgSlug(data.login),
+      login: data.login,
+      name: data.name?.trim() || data.login,
+      description: data.description ?? null,
+      avatarUrl: data.avatar_url ?? null,
+      htmlUrl: data.html_url || `${this.webBase}/${encodeURIComponent(data.login)}`,
+      isPersonal: false,
+      role: "member",
     };
   }
 
