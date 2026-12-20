@@ -539,41 +539,18 @@ async function main() {
           const coreEngTeam = aliceCtx.teams.find((t) => t.slug === "core-eng");
           assert(coreEngTeam?.teamId, "core-eng team with teamId must exist in acme org");
 
-          // Ensure the seeded Gitea repo (acme/demo-app) is added as a project in the org
-          const existingProjects = await alice1.apiJson<{
-            projects?: ReadonlyArray<{ id: string; repoFullName?: string | null; title?: string }>;
-          }>("/api/dockyard/context");
-          let projectId = existingProjects.data?.projects?.find(
-            (p) => p.repoFullName === "acme/demo-app" || p.title === "demo-app",
-          )?.id;
-          if (!projectId) {
-            const addProject = await alice1.apiJson<{
-              project?: { id: string };
-              id?: string;
-            }>("/api/dockyard/projects", {
-              method: "POST",
-              body: { repoFullName: "acme/demo-app" },
-            });
-            assert(
-              addProject.ok,
-              `Failed to add Gitea repo acme/demo-app (${addProject.status}): ${JSON.stringify(addProject.data)}`,
-            );
-            projectId = addProject.data?.project?.id ?? addProject.data?.id;
-          }
-          assert(projectId, "Expected projectId for acme/demo-app");
-
-          // Prewarm an Alice-owned thread in the shared org hub
+          // Register an Alice-owned thread in OrgDO with default org_view access
           const threadId = `thr_e2e_${runSuffix}_${Math.random().toString(36).slice(2, 8)}`;
-          const prewarmRes = await alice1.apiJson<{
-            ok?: boolean;
-            threadId?: string;
-          }>("/api/dockyard/threads/prewarm", {
-            method: "POST",
-            body: { threadId, projectId },
-          });
+          const registerRes = await alice1.apiJson<ThreadAccessSummaryResponse>(
+            `/api/dockyard/threads/${encodeURIComponent(threadId)}/access`,
+            {
+              method: "PUT",
+              body: { accessMode: "org_view" },
+            },
+          );
           assert(
-            prewarmRes.ok,
-            `Expected /api/dockyard/threads/prewarm to succeed (${prewarmRes.status}): ${JSON.stringify(prewarmRes.data)}`,
+            registerRes.ok && registerRes.data.access?.myRole === "owner",
+            `Expected Alice thread access registration to succeed (${registerRes.status}): ${JSON.stringify(registerRes.data)}`,
           );
 
           // Default accessMode is org_view: Alice (both sessions) = owner, Bob & Carol = view
@@ -790,15 +767,64 @@ async function main() {
             await startBtn.click();
           }
 
-          // 5. Bottom-left sidebar on the local laptop MUST show Alice Chen (@alice · Dockyard 7)!
-          const localSwitcher = laptop.page.locator('[data-dockyard-org-switcher="local"]');
-          await localSwitcher.waitFor({ state: "visible", timeout: 20_000 });
+          // 5. Verify DOCKYARD 7 wordmark AND unified bottom-left org switcher + live workstreams on the local laptop!
+          const sidebarText = await laptop.page
+            .locator('[aria-label="Threads"]')
+            .first()
+            .innerText();
+          assert(
+            sidebarText.includes("DOCKYARD 7"),
+            `Expected local sidebar wordmark "DOCKYARD 7", got ${JSON.stringify(sidebarText.slice(0, 160))}`,
+          );
+
+          const unifiedSwitcher = laptop.page.locator('[data-dockyard-org-switcher="true"]');
+          await unifiedSwitcher.waitFor({ state: "visible", timeout: 20_000 });
           await waitUntil(
-            "local laptop bottom-left switcher displays Alice Chen and @alice",
+            "local laptop bottom-left switcher displays Alice Chen and acme org",
             async () => {
-              const text = await localSwitcher.innerText();
-              return text.includes("Alice Chen") && text.includes("@alice");
+              const text = await unifiedSwitcher.innerText();
+              return text.includes("Alice Chen") && text.toLowerCase().includes("acme");
             },
+            15_000,
+          );
+
+          // Local laptop MUST stream the org's Workstreams live via the local server WS proxy!
+          if (wsOrgTitle) {
+            await waitUntil(
+              `local laptop sees "${wsOrgTitle}" live in sidebar`,
+              async () =>
+                (
+                  await laptop.page
+                    .locator('[aria-label="Threads"]')
+                    .first()
+                    .innerText({ timeout: 2_000 })
+                ).includes(wsOrgTitle),
+              15_000,
+            );
+          }
+
+          // Switch org in-place on the local laptop (acme -> Alice personal -> back to acme) without page reload!
+          await unifiedSwitcher.locator("button").first().click();
+          const personalOrgItem = laptop.page
+            .locator('[role="menuitem"]:has-text("Personal")')
+            .first();
+          await personalOrgItem.waitFor({ state: "visible", timeout: 10_000 });
+          await personalOrgItem.click();
+          await waitUntil(
+            "local laptop switched org to personal workspace in-place",
+            async () => (await unifiedSwitcher.innerText()).toLowerCase().includes("alice"),
+            15_000,
+          );
+
+          await unifiedSwitcher.locator("button").first().click();
+          const acmeOrgItem = laptop.page
+            .locator('[role="menuitem"]:has-text("Acme Labs")')
+            .first();
+          await acmeOrgItem.waitFor({ state: "visible", timeout: 10_000 });
+          await acmeOrgItem.click();
+          await waitUntil(
+            "local laptop switched back to acme org in-place",
+            async () => (await unifiedSwitcher.innerText()).toLowerCase().includes("acme"),
             15_000,
           );
 
@@ -813,13 +839,13 @@ async function main() {
           );
 
           // 7. Sign out from the local laptop's bottom-left account menu -> startup gate MUST re-appear!
-          await localSwitcher.locator("button").first().click();
+          await unifiedSwitcher.locator("button").first().click();
           const signOutItem = laptop.page.locator('[role="menuitem"]:has-text("Sign out")').first();
           await signOutItem.waitFor({ state: "visible", timeout: 10_000 });
           await signOutItem.click();
 
           await gate.waitFor({ state: "visible", timeout: 15_000 });
-          await localSwitcher.waitFor({ state: "hidden", timeout: 10_000 });
+          await unifiedSwitcher.waitFor({ state: "hidden", timeout: 10_000 });
         },
       ),
     });
