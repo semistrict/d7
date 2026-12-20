@@ -210,10 +210,10 @@ export function LocalDockyardLink({
       return;
     }
     let stale = false;
-    const check = async (initial: boolean) => {
+    const check = async () => {
       const result = await command({
         target: { environmentId },
-        action: startup && initial && !status ? "startup" : "status",
+        action: startup && !status ? "startup" : "status",
       });
       if (stale) return;
       if (result._tag === "Failure") {
@@ -228,10 +228,10 @@ export function LocalDockyardLink({
       }
     };
     if (!status || waiting || !startup) {
-      void check(true);
+      void check();
     }
-    const timer = waiting ? window.setInterval(() => void check(false), 2500) : undefined;
-    const onResume = () => void check(false);
+    const timer = waiting ? window.setInterval(() => void check(), 2500) : undefined;
+    const onResume = () => void check();
     window.addEventListener("focus", onResume);
     window.addEventListener("online", onResume);
     return () => {
@@ -272,7 +272,7 @@ export function LocalDockyardLink({
   const linked = state?.status === "linked";
   const description = gt`Sync thread history and project details with your GitHub account on Dockyard 7. Files and execution stay on this machine.`;
   if (startup) {
-    if (!state || linked) return null;
+    if ((!state && !failed && !busy) || linked) return null;
     const actionLabel = failed
       ? gt`Try again`
       : waiting && isElectron
@@ -286,7 +286,7 @@ export function LocalDockyardLink({
             <DialogDescription>{description}</DialogDescription>
           </DialogHeader>
           <div className="space-y-4 px-6 pb-2">
-            {waiting && state.code ? (
+            {waiting && state?.code ? (
               <div className="space-y-2 rounded-lg border border-border bg-muted/40 p-3.5">
                 <p className="text-xs text-muted-foreground">
                   {gt`Confirm this code in your browser:`}
