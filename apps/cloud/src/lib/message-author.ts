@@ -27,3 +27,46 @@ export function formatOrgMemberLabel(input: {
   if (login) return login.startsWith("@") ? login : `@${login}`;
   return input.userId.trim() || "user";
 }
+
+export const MAX_COLLABORATOR_PROMPT_CHARS = 32_000;
+
+const SPOOFED_COLLABORATOR_PREFIX_RE =
+  /^\s*\[Collaborator message from [^\r\n]*?\]:[ \t]*(?:\r?\n)?/i;
+
+export function stripCollaboratorPromptPrefix(text: string): string {
+  let remaining = text;
+  while (true) {
+    const match = SPOOFED_COLLABORATOR_PREFIX_RE.exec(remaining);
+    if (!match || match[0].length === 0) break;
+    remaining = remaining.slice(match[0].length);
+  }
+  return remaining;
+}
+
+export function formatCollaboratorPromptText(input: {
+  readonly rawText: string;
+  readonly isOwner: boolean;
+  readonly displayName: string;
+  readonly login?: string | null;
+  readonly ownerDisplayName?: string | null;
+}): { readonly agentText: string; readonly displayText: string } | null {
+  const trimmed = input.rawText.trim();
+  if (!trimmed || trimmed.length > MAX_COLLABORATOR_PROMPT_CHARS) {
+    return null;
+  }
+  const displayText = stripCollaboratorPromptPrefix(trimmed).trim();
+  if (!displayText || displayText.length > MAX_COLLABORATOR_PROMPT_CHARS) {
+    return null;
+  }
+  if (input.isOwner) {
+    return { agentText: displayText, displayText };
+  }
+  const cleanLogin = input.login?.trim().replace(/^@+/, "");
+  const cleanDisplayName =
+    input.displayName.trim() || (cleanLogin ? `@${cleanLogin}` : "Collaborator");
+  const who = cleanLogin ? `${cleanDisplayName} (@${cleanLogin})` : cleanDisplayName;
+  const ownerPart = input.ownerDisplayName?.trim() ? ` (${input.ownerDisplayName.trim()})` : "";
+  // oxlint-disable-next-line t3code/no-em-dash-copy -- Model-facing collaborator prompt framing specified by contract.
+  const agentText = `[Collaborator message from ${who} — not the thread owner${ownerPart}]:\n${displayText}`;
+  return { agentText, displayText };
+}

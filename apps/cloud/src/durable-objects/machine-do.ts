@@ -2,6 +2,7 @@ import { randomToken } from "../lib/crypto.ts";
 import { DurableObject } from "cloudflare:workers";
 import { userProfileStub, type AppEnv } from "../env.ts";
 import { runSqlMigrations } from "../db/migrate.ts";
+import { formatCollaboratorPromptText } from "../lib/message-author.ts";
 
 type Reply = {
   status: number;
@@ -9,8 +10,46 @@ type Reply = {
   body?: string;
   credential?: string;
   expiresAt?: string;
+  sequence?: number;
+  messageId?: string;
+  error?: string;
 };
 type Machine = { owner: string; environmentId: string | null; label: string | null };
+type CollabRole = "owner" | "collaborate" | "view";
+type CollabSocketAttachment = {
+  kind: "collab";
+  id: string;
+  threadId: string;
+  userId: string;
+  orgId: string;
+  role: CollabRole;
+};
+
+const MAX_COLLAB_SOCKETS = 64;
+
+function isCollabRole(value: string): value is CollabRole {
+  return value === "owner" || value === "collaborate" || value === "view";
+}
+
+function isCollabAttachment(value: unknown): value is CollabSocketAttachment {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    (value as { kind?: unknown }).kind === "collab" &&
+    typeof (value as { id?: unknown }).id === "string" &&
+    typeof (value as { threadId?: unknown }).threadId === "string" &&
+    typeof (value as { userId?: unknown }).userId === "string"
+  );
+}
+
+function decodeHeaderValue(value: string | null): string {
+  if (!value) return "";
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+}
 
 export class MachineDO extends DurableObject<AppEnv> {
   private readonly pending = new Map<string, (reply: Reply) => void>();
@@ -170,6 +209,104 @@ export class MachineDO extends DurableObject<AppEnv> {
     if (this.machine?.owner !== owner) return null;
     return this.call("connect", thumbprint);
   }
+  async dispatchCollaboratorPrompt(input: {
+    ownerUserId: string;
+    ownerDisplayName: string;
+    threadId: string;
+    actingUserId: string;
+    actingDisplayName: string;
+    actingLogin: string | null;
+    actingAvatarUrl: string | null;
+    text: string;
+  }) {
+    if (this.machine?.owner !== input.ownerUserId) {
+      return { ok: false as const, status: 404, error: "Machine not found." };
+    }
+    if (!this.host) {
+      return {
+        ok: false as const,
+        status: 503,
+        error: "The thread owner's machine is currently offline.",
+      };
+    }
+    const formatted = formatCollaboratorPromptText({
+      rawText: input.text,
+      isOwner: input.actingUserId === input.ownerUserId,
+      displayName: input.actingDisplayName,
+      login: input.actingLogin,
+      ownerDisplayName: input.ownerDisplayName,
+    });
+    if (!formatted) {
+      return {
+        ok: false as const,
+        status: 400,
+        error: "Prompt text must be non-empty and under 32,000 characters.",
+      };
+    }
+    const cleanUserId = input.actingUserId.trim().slice(0, 128) || "user";
+    const cleanDisplayName = input.actingDisplayName.trim().slice(0, 128) || cleanUserId;
+    const cleanAvatarUrl = input.actingAvatarUrl?.trim().slice(0, 2048) || null;
+    const reply = await this.call("collab-prompt", {
+      threadId: input.threadId,
+      text: formatted.agentText,
+      author: {
+        userId: cleanUserId,
+        displayName: cleanDisplayName,
+        ...(cleanAvatarUrl ? { avatarUrl: cleanAvatarUrl } : {}),
+        text: formatted.displayText,
+      },
+    });
+    if (
+      reply.status === 200 &&
+      typeof reply.sequence === "number" &&
+      typeof reply.messageId === "string"
+    ) {
+      return { ok: true as const, sequence: reply.sequence, messageId: reply.messageId };
+    }
+    return {
+      ok: false as const,
+      status: reply.status || 502,
+      error: reply.error ?? "Failed to send prompt to the owner's machine.",
+    };
+  }
+  revokeCollabThreadAccess(input: {
+    ownerUserId: string;
+    threadId: string;
+    allowedUserIds?: ReadonlyArray<string> | null;
+    revokeAll?: boolean;
+  }) {
+    if (this.machine?.owner !== input.ownerUserId) return;
+    const host = this.host;
+    for (const ws of this.ctx.getWebSockets(`collab-thread:${input.threadId}`)) {
+      const att: unknown = ws.deserializeAttachment();
+      if (!isCollabAttachment(att)) continue;
+      if (att.userId === input.ownerUserId) continue;
+      const shouldRevoke =
+        Boolean(input.revokeAll) ||
+        (Array.isArray(input.allowedUserIds) && !input.allowedUserIds.includes(att.userId));
+      if (!shouldRevoke) continue;
+      try {
+        ws.send(
+          JSON.stringify({
+            type: "revoked",
+            reason: "Thread access was revoked by the owner.",
+          }),
+        );
+      } catch {
+        // Ignore send errors on already closing sockets.
+      }
+      try {
+        ws.close(4003, "Access revoked");
+      } catch {
+        // Ignore close errors.
+      }
+      try {
+        host?.send(JSON.stringify(["collab-close", att.id]));
+      } catch {
+        // Ignore host send errors.
+      }
+    }
+  }
   override async fetch(request: Request) {
     const url = new URL(request.url);
     const machine = this.machine;
@@ -186,6 +323,66 @@ export class MachineDO extends DurableObject<AppEnv> {
       for (const ws of this.ctx.getWebSockets()) ws.close(4001, "Host reconnecting");
       const pair = new WebSocketPair();
       this.ctx.acceptWebSocket(pair[1], ["host"]);
+      return new Response(null, { status: 101, webSocket: pair[0] });
+    }
+    if (url.hostname === "collab.internal") {
+      if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") {
+        return new Response(null, { status: 426 });
+      }
+      const threadId = request.headers.get("X-D7-Thread-Id")?.trim() ?? "";
+      const ownerUserId = request.headers.get("X-D7-Owner-User-Id")?.trim() ?? "";
+      const ownerDisplayName =
+        decodeHeaderValue(request.headers.get("X-D7-Owner-Display-Name")).trim() || ownerUserId;
+      const rawRole = request.headers.get("X-D7-Role")?.trim() ?? "";
+      const userId = request.headers.get("X-D7-User-Id")?.trim() ?? "";
+      const orgId = request.headers.get("X-D7-Org-Id")?.trim() ?? "";
+      if (!threadId || !ownerUserId || !userId || !orgId || !isCollabRole(rawRole)) {
+        return new Response(null, { status: 400 });
+      }
+      if (machine.owner !== ownerUserId) {
+        return new Response(null, { status: 403 });
+      }
+      if (this.ctx.getWebSockets("collab").length >= MAX_COLLAB_SOCKETS) {
+        return new Response(null, { status: 429 });
+      }
+      const pair = new WebSocketPair();
+      const collabId = randomToken();
+      const attachment: CollabSocketAttachment = {
+        kind: "collab",
+        id: collabId,
+        threadId,
+        userId,
+        orgId,
+        role: rawRole,
+      };
+      this.ctx.acceptWebSocket(pair[1], ["collab", collabId, `collab-thread:${threadId}`]);
+      pair[1].serializeAttachment(attachment);
+      const liveHost = this.host;
+      pair[1].send(
+        JSON.stringify({
+          type: "meta",
+          live: Boolean(liveHost),
+          threadId,
+          environmentId: machine.environmentId,
+          machineLabel: machine.label,
+          ownerUserId,
+          ownerDisplayName,
+          role: rawRole,
+        }),
+      );
+      if (liveHost) {
+        liveHost.send(JSON.stringify(["collab-open", collabId, threadId]));
+      } else {
+        const cached = await this.history(ownerUserId, `thread:${threadId}`);
+        if (cached) {
+          try {
+            const snapshot = JSON.parse(new TextDecoder().decode(cached)) as unknown;
+            pair[1].send(JSON.stringify({ type: "cached-snapshot", snapshot }));
+          } catch {
+            // Ignore malformed cached thread history JSON.
+          }
+        }
+      }
       return new Response(null, { status: 101, webSocket: pair[0] });
     }
     const host = this.host;
@@ -229,15 +426,32 @@ export class MachineDO extends DurableObject<AppEnv> {
     );
   }
   override webSocketMessage(ws: WebSocket, raw: string | ArrayBuffer) {
-    const clientId: unknown = ws.deserializeAttachment();
-    if (typeof clientId === "string") {
+    const attachment: unknown = ws.deserializeAttachment();
+    if (typeof attachment === "string") {
       this.host?.send(
         JSON.stringify([
           typeof raw === "string" ? "text" : "bytes",
-          clientId,
+          attachment,
           typeof raw === "string" ? raw : encode(raw),
         ]),
       );
+      return;
+    }
+    if (isCollabAttachment(attachment)) {
+      if (typeof raw === "string") {
+        if (raw === '{"type":"ping"}') {
+          ws.send('{"type":"pong"}');
+        } else {
+          try {
+            const parsed = JSON.parse(raw) as { type?: unknown };
+            if (parsed?.type === "ping") {
+              ws.send('{"type":"pong"}');
+            }
+          } catch {
+            // Ignore non-JSON or unknown client frames.
+          }
+        }
+      }
       return;
     }
     if (ws !== this.host || typeof raw !== "string") return;
@@ -252,14 +466,38 @@ export class MachineDO extends DurableObject<AppEnv> {
     }
     const client = this.ctx.getWebSockets(id)[0];
     if (!client || client === ws) return;
+    if (op === "collab-event") {
+      if (isCollabAttachment(client.deserializeAttachment())) {
+        client.send(value);
+      }
+      return;
+    }
+    if (op === "collab-close") {
+      if (isCollabAttachment(client.deserializeAttachment())) {
+        if (typeof value === "string" && value.length > 0) {
+          try {
+            client.send(JSON.stringify({ type: "error", message: value }));
+          } catch {
+            // Ignore send errors on closing socket.
+          }
+          client.close(4004, value.slice(0, 100));
+        } else {
+          client.close(1000);
+        }
+      }
+      return;
+    }
     if (op === "close") client.close(1000);
     else if (op === "text") client.send(value);
     else if (op === "bytes") client.send(Uint8Array.from(atob(value), (c) => c.charCodeAt(0)));
   }
   override webSocketClose(ws: WebSocket) {
-    const id: unknown = ws.deserializeAttachment();
-    if (typeof id === "string") this.host?.send(JSON.stringify(["close", id]));
-    else if (!this.host) {
+    const attachment: unknown = ws.deserializeAttachment();
+    if (typeof attachment === "string") {
+      this.host?.send(JSON.stringify(["close", attachment]));
+    } else if (isCollabAttachment(attachment)) {
+      this.host?.send(JSON.stringify(["collab-close", attachment.id]));
+    } else if (!this.host) {
       for (const client of this.ctx.getWebSockets()) client.close(4001, "Machine offline");
       for (const finish of this.pending.values()) finish({ status: 503 });
     }

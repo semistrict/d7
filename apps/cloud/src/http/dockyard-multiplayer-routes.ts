@@ -1,5 +1,5 @@
 import { orgStub, type AppEnv } from "../env.ts";
-import { formatOrgMemberLabel } from "../lib/message-author.ts";
+import { formatCollaboratorPromptText, formatOrgMemberLabel } from "../lib/message-author.ts";
 import {
   isMultiplayerForbiddenError,
   isThreadAccessMode,
@@ -17,7 +17,7 @@ import type {
 } from "../lib/multiplayer-types.ts";
 import { hasDockyardPermission } from "../lib/permissions.ts";
 import type { CloudSession } from "../lib/session.ts";
-import { readOwnerThreadHistory } from "./machines.ts";
+import { readOwnerThreadHistory, resolveOwnerMachine } from "./machines.ts";
 
 function json(data: unknown, status = 200): Response {
   return new Response(JSON.stringify(data), {
@@ -406,6 +406,21 @@ export async function handleDockyardMultiplayerRoutes(
           ...(collaboratorUserIds !== undefined ? { collaboratorUserIds } : {}),
           ...(collaboratorTeamIds !== undefined ? { collaboratorTeamIds } : {}),
         });
+        if (access.accessMode === "private" && access.ownerUserId) {
+          await resolveOwnerMachine(env, access.ownerUserId, {
+            environmentId: access.environmentId,
+            threadId,
+          })
+            .then(async (machine) => {
+              if (!machine) return;
+              await env.MACHINE_DO.getByName(machine.machineId).revokeCollabThreadAccess({
+                ownerUserId: access.ownerUserId!,
+                threadId,
+                revokeAll: true,
+              });
+            })
+            .catch(() => undefined);
+        }
         return json({ access }, 200);
       } catch (err) {
         if (isMultiplayerForbiddenError(err)) {
@@ -415,6 +430,118 @@ export async function handleDockyardMultiplayerRoutes(
       }
     }
     return json({ error: "Method not allowed." }, 405);
+  }
+
+  // GET /api/dockyard/threads/:threadId/live/ws?environmentId=...
+  const liveWsMatch = /^\/api\/dockyard\/threads\/([^/]+)\/live\/ws$/.exec(pathname);
+  if (liveWsMatch?.[1]) {
+    if (method !== "GET") return json({ error: "Method not allowed." }, 405);
+    if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") {
+      return json({ error: "Expected WebSocket upgrade." }, 426);
+    }
+    const threadId = decodeURIComponent(liveWsMatch[1]);
+    const access = await orgDo.getThreadAccess(
+      threadId,
+      session.userId,
+      canWrite,
+      session.githubLogin,
+    );
+    if (!access || access.myRole === "none" || !access.ownerUserId) {
+      return json({ error: "Thread not found." }, 404);
+    }
+    const requestedEnvId =
+      url.searchParams.get("environmentId")?.trim() || access.environmentId || null;
+    const machine = await resolveOwnerMachine(env, access.ownerUserId, {
+      environmentId: requestedEnvId,
+      threadId,
+    });
+    if (!machine) {
+      return json({ error: "Thread owner's machine not found." }, 404);
+    }
+    return env.MACHINE_DO.getByName(machine.machineId).fetch("https://collab.internal/ws", {
+      headers: {
+        Upgrade: "websocket",
+        "X-D7-Thread-Id": threadId,
+        "X-D7-Owner-User-Id": access.ownerUserId,
+        "X-D7-Owner-Display-Name": encodeURIComponent(
+          access.ownerDisplayName || access.ownerUserId,
+        ),
+        "X-D7-Role": access.myRole,
+        "X-D7-User-Id": session.userId,
+        "X-D7-Org-Id": session.orgId,
+      },
+    });
+  }
+
+  // POST /api/dockyard/threads/:threadId/prompt
+  const promptMatch = /^\/api\/dockyard\/threads\/([^/]+)\/prompt$/.exec(pathname);
+  if (promptMatch?.[1]) {
+    if (method !== "POST") return json({ error: "Method not allowed." }, 405);
+    if (!canWrite) {
+      return json({ error: "Forbidden: write permission required." }, 403);
+    }
+    const threadId = decodeURIComponent(promptMatch[1]);
+    const access = await orgDo.getThreadAccess(
+      threadId,
+      session.userId,
+      canWrite,
+      session.githubLogin,
+    );
+    if (!access || access.myRole === "none" || !access.ownerUserId) {
+      return json({ error: "Thread not found." }, 404);
+    }
+    if (access.myRole === "view") {
+      return json(
+        { error: "View-only access: ask the thread owner to enable collaboration." },
+        403,
+      );
+    }
+    const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
+    if (!body || typeof body !== "object" || typeof body.text !== "string") {
+      return json({ error: "text must be a string." }, 400);
+    }
+    if (
+      body.environmentId !== undefined &&
+      body.environmentId !== null &&
+      typeof body.environmentId !== "string"
+    ) {
+      return json({ error: "environmentId must be a string or null." }, 400);
+    }
+    const previewFormatted = formatCollaboratorPromptText({
+      rawText: body.text,
+      isOwner: session.userId === access.ownerUserId,
+      displayName,
+      login: session.githubLogin || null,
+      ownerDisplayName: access.ownerDisplayName || access.ownerUserId,
+    });
+    if (!previewFormatted) {
+      return json({ error: "Prompt text must be non-empty and under 32,000 characters." }, 400);
+    }
+    const requestedEnvId =
+      (typeof body.environmentId === "string" ? body.environmentId.trim() : null) ||
+      access.environmentId ||
+      null;
+    const machine = await resolveOwnerMachine(env, access.ownerUserId, {
+      environmentId: requestedEnvId,
+      threadId,
+    });
+    if (!machine) {
+      return json({ error: "Thread owner's machine not found." }, 404);
+    }
+    const result = await env.MACHINE_DO.getByName(machine.machineId).dispatchCollaboratorPrompt({
+      ownerUserId: access.ownerUserId,
+      ownerDisplayName: access.ownerDisplayName || access.ownerUserId,
+      threadId,
+      actingUserId: session.userId,
+      actingDisplayName: displayName,
+      actingLogin: session.githubLogin || null,
+      actingAvatarUrl: session.avatarUrl,
+      text: body.text,
+    });
+    if (!result.ok) {
+      return json({ error: result.error }, result.status);
+    }
+    return json({ ok: true, sequence: result.sequence, messageId: result.messageId }, 200);
   }
 
   // GET /api/dockyard/threads/:threadId/shared-history?environmentId=...

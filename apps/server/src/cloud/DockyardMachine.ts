@@ -1,11 +1,17 @@
 import {
+  CommandId,
+  MessageAuthorAttribution,
+  MessageId,
   OrchestrationV2ShellSnapshotJson,
   OrchestrationV2ThreadProjectionJson,
+  OrchestrationV2ThreadStreamItem,
   ThreadId,
 } from "@t3tools/contracts";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import { DockyardLink, makeLink, origin } from "./DockyardLink.ts";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as DateTime from "effect/DateTime";
 import * as Stream from "effect/Stream";
@@ -14,7 +20,18 @@ import { ServerConfig } from "../config.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
 import { EnvironmentAuth } from "../auth/EnvironmentAuth.ts";
 import { ServerEnvironment } from "../environment/ServerEnvironment.ts";
+import { OrchestratorV2 } from "../orchestration-v2/Orchestrator.ts";
 import { ThreadManagementService } from "../orchestration-v2/ThreadManagementService.ts";
+import {
+  THREAD_HISTORY_PAGE_POLICY,
+  THREAD_HISTORY_SNAPSHOT_ROW_LIMIT,
+} from "../orchestration-v2/threadHistoryPaging.ts";
+import { coalesceThreadLiveStream } from "../orchestration-v2/ThreadLiveEventCoalescer.ts";
+import {
+  buildBoundedThreadStreamSnapshot,
+  withLiveTextDeltas,
+} from "../orchestration-v2/ThreadStream.ts";
+import { threadStreamEventItem } from "../orchestration-v2/WireProjection.ts";
 import { ProjectStoreV2 } from "../orchestration-v2/ProjectStore.ts";
 import { OrchestrationEventStore } from "../persistence/OrchestrationEventStore.ts";
 import { ManagedPolicy } from "../policy/ManagedPolicy.ts";
@@ -22,6 +39,16 @@ import { allowsConnect } from "../policy/managedLimits.ts";
 
 const encodeShell = Schema.encodeEffect(OrchestrationV2ShellSnapshotJson);
 const encodeProjection = Schema.encodeEffect(OrchestrationV2ThreadProjectionJson);
+const CollabThreadFrame = Schema.Struct({
+  type: Schema.Literal("thread"),
+  item: OrchestrationV2ThreadStreamItem,
+});
+const encodeCollabThreadFrame = Schema.encodeEffect(
+  Schema.fromJsonString(Schema.toCodecJson(CollabThreadFrame)),
+);
+const decodeAuthorAttribution = Schema.decodeUnknownOption(MessageAuthorAttribution);
+
+const MAX_COLLAB_STREAMS = 64;
 
 type HttpCall = {
   path: string;
@@ -82,6 +109,13 @@ function bridge(
     forwardedProto: "http" | "https";
     mint: (key: string) => Promise<unknown>;
     sync: (signal: AbortSignal) => Promise<void>;
+    openCollab: (
+      threadId: string,
+      emit: (json: string) => void,
+      close: (reason?: string) => void,
+      signal: AbortSignal,
+    ) => Promise<void>;
+    promptCollab: (payload: unknown) => Promise<unknown>;
   },
   signal: AbortSignal,
 ) {
@@ -94,6 +128,7 @@ function bridge(
         connect({ ...options, hostname: "127.0.0.1", port: String(input.port) }, callback),
     });
     const clients = new Map<string, WebSocket>();
+    const collabs = new Map<string, AbortController>();
     const base = "http://127.0.0.1:" + input.port;
     const lifetime = new AbortController();
     let lastPong = true;
@@ -121,6 +156,8 @@ function bridge(
       clearInterval(heartbeat);
       signal.removeEventListener("abort", stop);
       for (const client of clients.values()) client.close();
+      for (const controller of collabs.values()) controller.abort();
+      collabs.clear();
       socket.close();
       resolve();
     };
@@ -131,28 +168,87 @@ function bridge(
       void input.sync(lifetime.signal).catch(() => socket.close());
     };
     socket.onmessage = (event) => {
-      const [op, id, value] = JSON.parse(String(event.data)) as [string, string, string];
+      const [op, id, value] = JSON.parse(String(event.data)) as [string, string, unknown];
       if (op === "pong") {
         lastPong = true;
         return;
       }
-      if (op === "http" || op === "connect") {
+      if (op === "http" || op === "connect" || op === "collab-prompt") {
         const result =
           op === "http"
-            ? localRequest(base, input.host, input.forwardedProto, value as unknown as HttpCall)
-            : input.mint(value);
+            ? localRequest(base, input.host, input.forwardedProto, value as HttpCall)
+            : op === "connect"
+              ? input.mint(value as string)
+              : input.promptCollab(value);
         void result.then(
           (reply) => send("reply", id, JSON.stringify(reply)),
           () => send("reply", id, '{"status":503}'),
         );
         return;
       }
+      if (op === "collab-open") {
+        if (typeof value !== "string" || value.length === 0 || collabs.size >= MAX_COLLAB_STREAMS) {
+          send(
+            "collab-close",
+            id,
+            collabs.size >= MAX_COLLAB_STREAMS
+              ? "Too many collaborator streams."
+              : "Invalid thread.",
+          );
+          return;
+        }
+        const existing = collabs.get(id);
+        if (existing) {
+          existing.abort();
+          collabs.delete(id);
+        }
+        const controller = new AbortController();
+        collabs.set(id, controller);
+        const streamSignal = AbortSignal.any([lifetime.signal, controller.signal]);
+        const emit = (json: string) => {
+          if (streamSignal.aborted) return;
+          send("collab-event", id, json);
+        };
+        const close = (reason?: string) => {
+          if (collabs.get(id) === controller) {
+            collabs.delete(id);
+          }
+          if (!controller.signal.aborted) {
+            controller.abort();
+          }
+          if (!lifetime.signal.aborted) {
+            send("collab-close", id, reason ?? "");
+          }
+        };
+        void input
+          .openCollab(value, emit, close, streamSignal)
+          .catch(() => {
+            if (!streamSignal.aborted) {
+              close("Failed to stream thread.");
+            }
+          })
+          .finally(() => {
+            if (collabs.get(id) === controller) {
+              collabs.delete(id);
+            }
+          });
+        return;
+      }
+      if (op === "collab-close") {
+        const controller = collabs.get(id);
+        if (controller) {
+          collabs.delete(id);
+          controller.abort();
+        }
+        return;
+      }
       if (op === "open") {
-        if (!value.startsWith("/ws?") || clients.size >= 128) {
+        const openPath = typeof value === "string" ? value : "";
+        if (!openPath.startsWith("/ws?") || clients.size >= 128) {
           send("close", id);
           return;
         }
-        const client = new WebSocket("ws://" + input.host + value, {
+        const client = new WebSocket("ws://" + input.host + openPath, {
           dispatcher,
           headers: { "x-forwarded-proto": input.forwardedProto },
         });
@@ -175,7 +271,8 @@ function bridge(
         client.close();
         return;
       }
-      const frame = op === "text" ? value : Buffer.from(value, "base64");
+      const rawValue = typeof value === "string" ? value : "";
+      const frame = op === "text" ? rawValue : Buffer.from(rawValue, "base64");
       if (client.readyState === 0)
         client.addEventListener("open", () => client.send(frame), { once: true });
       else if (client.readyState === 1) client.send(frame);
@@ -197,9 +294,11 @@ export const layer = Layer.effect(
     const auth = yield* EnvironmentAuth;
     const settings = yield* ServerSettingsService;
     const environment = yield* ServerEnvironment;
+    const orchestrator = yield* OrchestratorV2;
     const threads = yield* ThreadManagementService;
     const projects = yield* ProjectStoreV2;
     const events = yield* OrchestrationEventStore;
+    const random = yield* SecureRandom.SecureRandom;
     const mint = Effect.fn("DockyardMachine.mint")(function* (thumbprint: string) {
       const issued = yield* auth.issueConnectCredential({
         proofKeyThumbprint: thumbprint,
@@ -221,6 +320,132 @@ export const layer = Layer.effect(
       return {
         snapshotSequence: snapshot.snapshotSequence,
         projection: yield* encodeProjection(snapshot.projection),
+      };
+    });
+    const openCollab = Effect.fn("DockyardMachine.openCollab")(function* (
+      threadId: string,
+      emit: (json: string) => void,
+      close: (reason?: string) => void,
+    ) {
+      const id = ThreadId.make(threadId);
+      const snapshotOption = yield* orchestrator
+        .getThreadSnapshotWindow(id, {
+          rowLimit: THREAD_HISTORY_SNAPSHOT_ROW_LIMIT,
+          userTurnLimit: THREAD_HISTORY_PAGE_POLICY.maxUserTurns,
+          pruneOffWindowMessages: false,
+        })
+        .pipe(Effect.option);
+      if (
+        Option.isNone(snapshotOption) ||
+        snapshotOption.value.projection.thread.deletedAt !== null ||
+        snapshotOption.value.projection.thread.archivedAt !== null
+      ) {
+        close("Thread not found.");
+        return;
+      }
+      const snapshot = snapshotOption.value;
+      const openingSnapshot = buildBoundedThreadStreamSnapshot({
+        snapshotSequence: snapshot.snapshotSequence,
+        projection: snapshot.projection,
+        compactTurnItems: false,
+        dedupeBodies: false,
+        compactIds: false,
+        compactItemBodies: false,
+      });
+      let deleted = false;
+      const liveItems = orchestrator
+        .streamStoredEventsFrom({
+          threadId: id,
+          afterSequence: snapshot.snapshotSequence,
+        })
+        .pipe(
+          Stream.map(threadStreamEventItem),
+          Stream.takeUntil((item) => {
+            if (item.event.type === "thread.deleted") {
+              deleted = true;
+              return true;
+            }
+            return false;
+          }),
+          coalesceThreadLiveStream,
+          Stream.filter(
+            (item): item is Extract<OrchestrationV2ThreadStreamItem, { readonly kind: "event" }> =>
+              item.kind === "event" &&
+              !(
+                item.event.type === "next-turn-message.updated" &&
+                item.event.payload.createdBy === "system"
+              ),
+          ),
+        );
+      const stream = Stream.succeed<OrchestrationV2ThreadStreamItem>(openingSnapshot).pipe(
+        Stream.concat(liveItems),
+        withLiveTextDeltas,
+      );
+      yield* Stream.runForEach(stream, (item) =>
+        Effect.gen(function* () {
+          const encoded = yield* encodeCollabThreadFrame({ type: "thread", item });
+          emit(encoded);
+        }),
+      );
+      close(deleted ? "Thread deleted." : undefined);
+    });
+    const promptCollab = Effect.fn("DockyardMachine.promptCollab")(function* (payload: unknown) {
+      if (!payload || typeof payload !== "object") {
+        return { status: 400, error: "Invalid collaborator prompt payload." };
+      }
+      const raw = payload as Record<string, unknown>;
+      const rawThreadId = typeof raw.threadId === "string" ? raw.threadId.trim() : "";
+      const text = typeof raw.text === "string" ? raw.text : "";
+      const authorOption = decodeAuthorAttribution(raw.author);
+      if (!rawThreadId || text.trim().length === 0 || Option.isNone(authorOption)) {
+        return { status: 400, error: "Invalid collaborator prompt payload." };
+      }
+      const threadId = ThreadId.make(rawThreadId);
+      const snapshotOption = yield* threads.getThreadSnapshot(threadId).pipe(Effect.option);
+      if (
+        Option.isNone(snapshotOption) ||
+        snapshotOption.value.projection.thread.deletedAt !== null ||
+        snapshotOption.value.projection.thread.archivedAt !== null
+      ) {
+        return { status: 404, error: "Thread not found." };
+      }
+      const hasActiveRun = snapshotOption.value.projection.runs.some(
+        (r) =>
+          r.status === "running" ||
+          r.status === "queued" ||
+          r.status === "preparing" ||
+          r.status === "starting" ||
+          r.status === "waiting",
+      );
+      const dispatchMode = hasActiveRun
+        ? ({ type: "queue_after_active" } as const)
+        : ({ type: "start_immediately" } as const);
+      const commandId = CommandId.make("collab:" + (yield* random.uuidV4().pipe(Effect.orDie)));
+      const messageId = MessageId.make("msg:" + (yield* random.uuidV4().pipe(Effect.orDie)));
+      const dispatched = yield* threads
+        .dispatch({
+          type: "message.dispatch",
+          commandId,
+          threadId,
+          messageId,
+          text,
+          attachments: [],
+          context: { version: 1, author: authorOption.value, records: [] },
+          createdBy: "user",
+          creationSource: "web",
+          dispatchMode,
+        })
+        .pipe(Effect.result);
+      if (dispatched._tag === "Failure") {
+        return {
+          status: 409,
+          error: dispatched.failure.message || "Failed to send prompt.",
+        };
+      }
+      return {
+        status: 200,
+        sequence: dispatched.success.sequence,
+        messageId,
       };
     });
     return yield* makeLink((key) =>
@@ -314,6 +539,9 @@ export const layer = Layer.effect(
                   forwardedProto,
                   mint: (thumbprint) => run(mint(thumbprint)),
                   sync,
+                  openCollab: (threadId, emit, close, collabSignal) =>
+                    run(openCollab(threadId, emit, close), { signal: collabSignal }),
+                  promptCollab: (payload) => run(promptCollab(payload)),
                 },
                 signal,
               ),

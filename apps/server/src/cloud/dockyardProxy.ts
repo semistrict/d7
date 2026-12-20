@@ -52,12 +52,24 @@ const handleDockyardLiveWs = Effect.fn("DockyardProxy.liveWs")(function* (
     return jsonError("Expected WebSocket upgrade.", 426);
   }
 
+  const parsedUrl = requestUrl(request);
+  if (Option.isNone(parsedUrl)) {
+    return jsonError("Bad Request.", 400);
+  }
+
   const creds = yield* readCredentials;
   if (!creds) {
     return jsonError("Machine is not linked to Dockyard 7.", 401);
   }
 
-  const wsUrl = new URL("/api/dockyard/live/ws", creds.origin);
+  const forwardParams = new URLSearchParams(parsedUrl.value.search);
+  forwardParams.delete("wsTicket");
+  forwardParams.delete("dpop");
+  const forwardSearch = forwardParams.toString();
+  const wsUrl = new URL(
+    `${parsedUrl.value.pathname}${forwardSearch ? `?${forwardSearch}` : ""}`,
+    creds.origin,
+  );
   wsUrl.protocol = wsUrl.protocol === "https:" ? "wss:" : "ws:";
   const transport = NodeHttpServerRequest.toIncomingMessage(request).socket;
   const client = yield* request.upgrade;
@@ -69,10 +81,21 @@ const handleDockyardLiveWs = Effect.fn("DockyardProxy.liveWs")(function* (
       const toClient = yield* Queue.unbounded<string | null>();
       const pendingToUpstream: string[] = [];
       let upstreamEnded = false;
+      let upstreamCloseCode = 1000;
+      let upstreamCloseReason = "";
 
-      const endUpstream = () => {
+      const endUpstream = (event?: { readonly code?: number; readonly reason?: string }) => {
         if (upstreamEnded) return;
         upstreamEnded = true;
+        if (
+          typeof event?.code === "number" &&
+          (event.code === 1000 || (event.code >= 3000 && event.code <= 4999))
+        ) {
+          upstreamCloseCode = event.code;
+        }
+        if (typeof event?.reason === "string") {
+          upstreamCloseReason = event.reason;
+        }
         Queue.offerUnsafe(toClient, null);
       };
 
@@ -111,14 +134,16 @@ const handleDockyardLiveWs = Effect.fn("DockyardProxy.liveWs")(function* (
         Queue.offerUnsafe(toClient, text);
       };
 
-      upstream.onclose = endUpstream;
-      upstream.onerror = endUpstream;
+      upstream.onclose = (event) => endUpstream(event);
+      upstream.onerror = () => endUpstream();
 
       const pumpUpstreamToClient = Effect.gen(function* () {
         while (true) {
           const message = yield* Queue.take(toClient);
           if (message === null) {
-            yield* clientWriter.write(new Socket.CloseEvent(1000)).pipe(Effect.ignore);
+            yield* clientWriter
+              .write(new Socket.CloseEvent(upstreamCloseCode, upstreamCloseReason || undefined))
+              .pipe(Effect.ignore);
             return;
           }
           yield* clientWriter.write(message);
@@ -230,6 +255,7 @@ export const layerDockyardProxyRoutes = Layer.unwrap(
     const httpHandler = handleDockyardHttpProxy(dockyardLink.credentials);
     return Layer.mergeAll(
       HttpRouter.add("GET", "/api/dockyard/live/ws", wsHandler),
+      HttpRouter.add("GET", "/api/dockyard/threads/:threadId/live/ws", wsHandler),
       HttpRouter.add("GET", "/api/dockyard/*", httpHandler),
       HttpRouter.add("POST", "/api/dockyard/*", httpHandler),
       HttpRouter.add("PUT", "/api/dockyard/*", httpHandler),

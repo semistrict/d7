@@ -206,6 +206,66 @@ export async function authenticateMachineSession(
   };
 }
 
+export async function resolveOwnerMachine(
+  env: AppEnv,
+  ownerUserId: string,
+  options?: {
+    readonly environmentId?: string | null;
+    readonly threadId?: string | null;
+  },
+): Promise<{
+  readonly machineId: string;
+  readonly environmentId: string | null;
+  readonly label: string | null;
+  readonly online: boolean;
+} | null> {
+  const rows = await userProfileStub(env, ownerUserId).machineList();
+  const cleanEnvId = options?.environmentId?.trim() || null;
+  const cleanThreadId = options?.threadId?.trim() || null;
+
+  const candidates: Array<{
+    readonly machineId: string;
+    readonly environmentId: string | null;
+    readonly label: string | null;
+    readonly online: boolean;
+  }> = [];
+
+  for (const row of rows) {
+    const desc = await env.MACHINE_DO.getByName(row.id).describe(ownerUserId);
+    if (!desc) continue;
+    const candidate = {
+      machineId: row.id,
+      environmentId: desc.environmentId,
+      label: desc.label,
+      online: desc.online,
+    };
+    if (cleanEnvId) {
+      if (desc.environmentId === cleanEnvId) return candidate;
+      continue;
+    }
+    candidates.push(candidate);
+  }
+
+  if (cleanEnvId || candidates.length === 0) return null;
+
+  if (cleanThreadId) {
+    const historyKey = `thread:${cleanThreadId}`;
+    let offlineWithHistory: (typeof candidates)[number] | null = null;
+    for (const candidate of candidates) {
+      const data = await env.MACHINE_DO.getByName(candidate.machineId)
+        .history(ownerUserId, historyKey)
+        .catch(() => null);
+      if (data) {
+        if (candidate.online) return candidate;
+        offlineWithHistory ??= candidate;
+      }
+    }
+    if (offlineWithHistory) return offlineWithHistory;
+  }
+
+  return candidates.find((candidate) => candidate.online) ?? candidates[0] ?? null;
+}
+
 export async function readOwnerThreadHistory(
   env: AppEnv,
   ownerUserId: string,
