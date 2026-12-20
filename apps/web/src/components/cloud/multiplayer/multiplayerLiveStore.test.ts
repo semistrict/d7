@@ -627,6 +627,32 @@ describe("multiplayerLiveStore", () => {
       applyMentionsRead({ workstreamId: "ws_1" });
       expect(getUnreadMentionCountSnapshot()).toBe(0);
 
+      // Linking/unlinking workstream threads keeps threadAccess.linkedWorkstreams synced live
+      ws1.emitEvent({
+        type: "workstream.threads.updated",
+        workstreamId: "ws_1",
+        workstream: makeWorkstream("ws_1", "Payments Revamp"),
+        threads: [
+          {
+            threadId: "thr_shared_new",
+            environmentId: "env_alice",
+            title: "Invited collaborator thread",
+            branch: null,
+          },
+        ],
+      });
+      expect(getThreadAccessSnapshot("thr_shared_new")?.linkedWorkstreams).toEqual([
+        { id: "ws_1", title: "Payments Revamp" },
+      ]);
+
+      ws1.emitEvent({
+        type: "workstream.threads.updated",
+        workstreamId: "ws_1",
+        workstream: makeWorkstream("ws_1", "Payments Revamp"),
+        threads: [],
+      });
+      expect(getThreadAccessSnapshot("thr_shared_new")?.linkedWorkstreams).toEqual([]);
+
       // Switching org clears everything
       activeContext = makeContext("org_beta", "beta", "usr_alice");
       await refreshDockyardContextNow();

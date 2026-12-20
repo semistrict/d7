@@ -1,13 +1,14 @@
 import { useAuth } from "@clerk/react";
 import type { EnvironmentId } from "@t3tools/contracts";
 import { Link } from "@tanstack/react-router";
-import { T, Var } from "gt-react";
-import { CheckIcon, LayersIcon, LaptopIcon, MessageSquareIcon } from "lucide-react";
+import { part, plural, T, useGT, Var } from "gt-react";
+import { CheckIcon, LayersIcon, LaptopIcon, MessageSquareIcon, UsersIcon } from "lucide-react";
 import { type ReactNode, useState } from "react";
 
 import { APP_DISPLAY_NAME, DESKTOP_DOWNLOAD_URL } from "~/branding";
 import { hasCloudPublicConfig, isDockyardCloud } from "~/cloud/publicConfig";
 import type { DockyardContext } from "~/lib/dockyardApi";
+import { cn } from "~/lib/utils";
 import { isElectron } from "../env";
 import { isLocalEnvironmentDisabled } from "../localEnvironment";
 import { InstallT3Commands } from "./InstallT3Commands";
@@ -90,9 +91,17 @@ function OrgHubSharedThreadRow({ thread }: { readonly thread: ThreadAccessSummar
 }
 
 function OrgHubWorkstreamCard({ workstream }: { readonly workstream: WorkstreamSummary }) {
+  const gt = useGT();
   const peers = useWorkstreamPeers(workstream.id);
   const totalTasks = workstream.taskCount ?? 0;
   const doneTasks = workstream.doneTaskCount ?? 0;
+  const totalChecks = workstream.checkCount ?? 0;
+  const passingChecks = workstream.passingCheckCount ?? 0;
+  const failingChecks = workstream.failingCheckCount ?? 0;
+  const allChecksPassing = totalChecks > 0 && passingChecks === totalChecks && failingChecks === 0;
+  const participantCount =
+    new Set(workstream.participantUserIds ?? []).size +
+    new Set(workstream.participantTeamIds ?? []).size;
 
   return (
     <Link
@@ -117,15 +126,57 @@ function OrgHubWorkstreamCard({ workstream }: { readonly workstream: WorkstreamS
         ) : null}
       </div>
       <div className="flex items-center justify-between gap-2 pt-1 text-2xs text-muted-foreground">
-        <span className="tabular-nums">
-          {totalTasks > 0 ? (
-            <T>
-              <Var>{doneTasks}</Var>/<Var>{totalTasks}</Var> tasks done
-            </T>
-          ) : (
-            <T>Active workstream</T>
-          )}
-        </span>
+        <div className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1">
+          <span className="tabular-nums">
+            {totalTasks > 0 ? (
+              <T>
+                <Var>{doneTasks}</Var>/<Var>{totalTasks}</Var> tasks done
+              </T>
+            ) : (
+              <T>Active workstream</T>
+            )}
+          </span>
+          {totalChecks > 0 ? (
+            <span
+              data-workstream-checks-health="true"
+              className={cn(
+                "inline-flex items-center gap-1 tabular-nums",
+                allChecksPassing
+                  ? "text-success"
+                  : failingChecks > 0
+                    ? "text-destructive"
+                    : "text-muted-foreground",
+              )}
+            >
+              {allChecksPassing ? (
+                <CheckIcon aria-hidden="true" className="size-3 shrink-0" />
+              ) : null}
+              {gt`${plural(
+                { count: totalChecks },
+                {
+                  one: part`${{ passing: passingChecks }}/${{ count: totalChecks }} check`,
+                  other: part`${{ passing: passingChecks }}/${{ count: totalChecks }} checks`,
+                },
+              )}`}
+            </span>
+          ) : null}
+          {participantCount > 0 ? (
+            <span
+              data-workstream-participant-count="true"
+              className="inline-flex items-center gap-1 tabular-nums text-muted-foreground"
+              aria-label={gt`${plural(
+                { count: participantCount },
+                {
+                  one: part`${{ count: participantCount }} participant`,
+                  other: part`${{ count: participantCount }} participants`,
+                },
+              )}`}
+            >
+              <UsersIcon aria-hidden="true" className="size-3 shrink-0" />
+              <span>{participantCount}</span>
+            </span>
+          ) : null}
+        </div>
         {peers.length > 0 ? <PeerAvatarStack peers={peers} size="xs" maxVisible={3} /> : null}
       </div>
     </Link>

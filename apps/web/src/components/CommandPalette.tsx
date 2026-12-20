@@ -278,6 +278,7 @@ import {
 } from "./CommandPaletteThreadItems";
 import { useCommandPaletteSettingsItems } from "./CommandPaletteSettingsItems";
 import { useCommandPaletteThemeItems } from "./CommandPaletteThemeItems";
+import { useCommandPaletteMultiplayerGroups } from "./cloud/multiplayer/useCommandPaletteMultiplayerGroups";
 import {
   PORT_FORWARD_GROUP_PREFIX,
   useCommandPalettePortForwardItem,
@@ -1213,6 +1214,9 @@ function OpenCommandPaletteDialog(props: {
         (left.threadSearch ? threadRecentUse(left.threadSearch) : 0),
     )
     .slice(0, RECENT_THREAD_LIMIT);
+  const multiplayerPalette = useCommandPaletteMultiplayerGroups({
+    localThreadItems: allThreadItems,
+  });
 
   const pushPaletteView = useStableCallback((view: CommandPaletteView): void => {
     viewGeneration.current += 1;
@@ -2283,7 +2287,16 @@ function OpenCommandPaletteDialog(props: {
     });
   }
 
-  const rootGroups = buildRootGroups({ actionItems, recentThreadItems }, messages);
+  const rootGroups = buildRootGroups(
+    {
+      actionItems,
+      recentThreadItems,
+      ...(allThreadItems.length === 0
+        ? { workstreamItems: multiplayerPalette.rootWorkstreamItems }
+        : {}),
+    },
+    messages,
+  );
   const sourceSelectionViewValue =
     addProjectEnvironmentId === null ? null : `sources:${addProjectEnvironmentId}`;
   const activeGroups =
@@ -2332,6 +2345,7 @@ function OpenCommandPaletteDialog(props: {
         : {}),
       projectSearchItems: projectSearchItems,
       settingsSearchItems,
+      multiplayerGroups: multiplayerPalette.searchGroups,
       threadSearchItems:
         isLinkedThreadSearch && linkedThreadSearch?.linkedThreads
           ? buildLinkedThreadActionItems(

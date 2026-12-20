@@ -81,6 +81,11 @@ export interface OrgPresencePeer {
   readonly updatedAt: number | string;
 }
 
+export interface ThreadLinkedWorkstreamRef {
+  readonly id: string;
+  readonly title: string;
+}
+
 export interface ThreadAccessSummary {
   readonly threadId: string;
   readonly environmentId: string | null;
@@ -93,6 +98,7 @@ export interface ThreadAccessSummary {
   readonly title?: string | null;
   readonly ownerAvatarUrl?: string | null;
   readonly updatedAt?: number;
+  readonly linkedWorkstreams?: ReadonlyArray<ThreadLinkedWorkstreamRef>;
 }
 
 export type ThreadAccessRequestStatus = "pending" | "approved" | "declined";

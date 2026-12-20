@@ -2,6 +2,7 @@ import { useAtomValue } from "@effect/atom-react";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { EnvironmentThreadStructure } from "@t3tools/client-runtime/state/shell";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import { Link } from "@tanstack/react-router";
 import { msg, part, plural, T, useGT, Var } from "gt-react";
 import {
   CheckIcon,
@@ -28,14 +29,17 @@ import { Badge } from "../../ui/badge";
 import { Button } from "../../ui/button";
 import { CheckboxMark } from "../../ui/checkbox";
 import { Popover, PopoverPopup, PopoverTrigger } from "../../ui/popover";
+import { SharedTooltipTrigger } from "../../ui/shared-tooltip";
 import { Spinner } from "../../ui/spinner";
 import { toastManager } from "../../ui/toast";
 import {
   linkWorkstreamThread,
   markMentionsRead,
+  unlinkWorkstreamThread,
   updateThreadAccess,
   type ThreadAccessMode,
   type ThreadAccessSummary,
+  type ThreadLinkedWorkstreamRef,
 } from "./multiplayerApi";
 import {
   applyMentionsRead,
@@ -63,6 +67,49 @@ const selectThreadMessages = (thread: EnvironmentThreadStructure | null) =>
 const selectShellTitle = (shell: { readonly title: string } | null) => shell?.title ?? "";
 const selectShellBranch = (shell: { readonly branch: string | null } | null) =>
   shell?.branch ?? null;
+
+export function ThreadWorkstreamChip({
+  linkedWorkstreams,
+}: {
+  readonly linkedWorkstreams: ReadonlyArray<ThreadLinkedWorkstreamRef> | undefined;
+}) {
+  if (!linkedWorkstreams || linkedWorkstreams.length === 0) {
+    return null;
+  }
+  const primary = linkedWorkstreams[0]!;
+  const extraCount = linkedWorkstreams.length - 1;
+  const allTitles = linkedWorkstreams.map((ws) => ws.title).join(", ");
+
+  return (
+    <SharedTooltipTrigger
+      label={
+        extraCount > 0 ? (
+          <T>
+            Linked workstreams: <Var>{allTitles}</Var>
+          </T>
+        ) : (
+          <T>
+            Workstream: <Var>{primary.title}</Var>
+          </T>
+        )
+      }
+      render={
+        <Badge
+          variant="outline"
+          size="sm"
+          data-thread-workstream-chip="true"
+          render={<Link to="/workstreams/$workstreamId" params={{ workstreamId: primary.id }} />}
+        >
+          <LayersIcon aria-hidden="true" />
+          <span className="max-w-32 truncate">{primary.title}</span>
+          {extraCount > 0 ? (
+            <span className="tabular-nums text-muted-foreground">+{extraCount}</span>
+          ) : null}
+        </Badge>
+      }
+    />
+  );
+}
 
 export function ThreadAccessSharePopover({
   context,
@@ -603,12 +650,34 @@ function ThreadMultiplayerBarConnected({
     });
   };
 
-  const handleLinkToWorkstream = async (workstream: {
+  const linkedWorkstreamIds = new Set((access?.linkedWorkstreams ?? []).map((ws) => ws.id));
+
+  const handleToggleWorkstreamLink = async (workstream: {
     readonly id: string;
     readonly title: string;
   }) => {
     if (linkingWorkstreamId !== null) return;
+    const isLinked = linkedWorkstreamIds.has(workstream.id);
     setLinkingWorkstreamId(workstream.id);
+    if (isLinked) {
+      const result = await unlinkWorkstreamThread(workstream.id, threadId);
+      setLinkingWorkstreamId(null);
+      if (!result.ok) {
+        toastManager.add({
+          type: "error",
+          title: gt`Could not unlink thread from workstream`,
+          description: result.error,
+        });
+        return;
+      }
+      applyWorkstreamThreadsUpdated(workstream.id, result.data.threads, result.data.workstream);
+      toastManager.add({
+        type: "info",
+        title: gt`Unlinked from ${{ workstream: workstream.title }}`,
+      });
+      return;
+    }
+
     const result = await linkWorkstreamThread(workstream.id, {
       threadId,
       environmentId,
@@ -626,6 +695,9 @@ function ThreadMultiplayerBarConnected({
       return;
     }
     applyWorkstreamThreadsUpdated(workstream.id, result.data.threads, result.data.workstream);
+    if (!access) {
+      void ensureThreadAccess(threadId, { force: true });
+    }
     setLinkWorkstreamOpen(false);
     toastManager.add({
       type: "success",
@@ -638,6 +710,7 @@ function ThreadMultiplayerBarConnected({
       className="flex shrink-0 items-center gap-1.5 [-webkit-app-region:no-drag]"
       data-thread-multiplayer-bar="true"
     >
+      <ThreadWorkstreamChip linkedWorkstreams={access?.linkedWorkstreams} />
       <PeerAvatarStack peers={threadPeers} size="sm" />
 
       <Popover open={participantsOpen} onOpenChange={setParticipantsOpen}>
@@ -826,25 +899,29 @@ function ThreadMultiplayerBarConnected({
                 </span>
               </button>
               <div className="flex max-h-56 flex-col gap-0.5 overflow-y-auto">
-                {visibleWorkstreams.map((workstream) => (
-                  <button
-                    key={workstream.id}
-                    type="button"
-                    disabled={linkingWorkstreamId !== null}
-                    onClick={() => void handleLinkToWorkstream(workstream)}
-                    className="flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs transition-colors hover:bg-accent/50"
-                  >
-                    <LayersIcon className="size-3.5 shrink-0 text-muted-foreground" />
-                    <span className="min-w-0 flex-1 truncate font-medium text-foreground">
-                      {workstream.title}
-                    </span>
-                    {workstream.teamSlug ? (
-                      <span className="shrink-0 font-mono text-3xs text-muted-foreground">
-                        @{workstream.teamSlug}
+                {visibleWorkstreams.map((workstream) => {
+                  const isLinked = linkedWorkstreamIds.has(workstream.id);
+                  return (
+                    <button
+                      key={workstream.id}
+                      type="button"
+                      disabled={linkingWorkstreamId !== null}
+                      onClick={() => void handleToggleWorkstreamLink(workstream)}
+                      className="flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs transition-colors hover:bg-accent/50"
+                    >
+                      <LayersIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                      <span className="min-w-0 flex-1 truncate font-medium text-foreground">
+                        {workstream.title}
                       </span>
-                    ) : null}
-                  </button>
-                ))}
+                      {workstream.teamSlug ? (
+                        <span className="shrink-0 font-mono text-3xs text-muted-foreground">
+                          @{workstream.teamSlug}
+                        </span>
+                      ) : null}
+                      {isLinked ? <CheckIcon className="size-3.5 shrink-0 text-primary" /> : null}
+                    </button>
+                  );
+                })}
               </div>
             </div>
           </PopoverPopup>

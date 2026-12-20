@@ -4,12 +4,14 @@ import type { Thread } from "../types";
 import { makeThreadFixture } from "../test-fixtures";
 import {
   buildProjectActionItems,
+  buildRootGroups,
   buildThreadActionItems,
   filterCommandPaletteGroups,
   reduceCommandPaletteUiState,
   resolveAddProjectEntry,
   createCommandPaletteSearchState,
   reduceCommandPaletteSearchState,
+  type CommandPaletteGroup,
   type CommandPaletteUiState,
 } from "./CommandPalette.logic";
 
@@ -383,5 +385,136 @@ describe("command palette search return", () => {
     state = reduceCommandPaletteSearchState(state, { type: "back" });
     expect(state.query).toBe(">new thread");
     expect(state.views).toHaveLength(0);
+  });
+});
+
+describe("multiplayer command palette search", () => {
+  const action = (value: string, title: string, searchTerms: ReadonlyArray<string> = [title]) => ({
+    kind: "action" as const,
+    value,
+    searchTerms,
+    title,
+    icon: null,
+    run: async () => undefined,
+  });
+
+  const workstreamItems = [
+    action("workstream:ws-payments", "Payments Revamp", [
+      "Payments Revamp",
+      "Migrate Stripe checkout",
+      "@core-eng",
+      "workstream",
+    ]),
+    {
+      ...action("workstream:ws-legacy", "Legacy Billing", [
+        "Legacy Billing",
+        "Retire v1 billing",
+        "workstream",
+      ]),
+      secondary: true,
+    },
+  ] as const;
+
+  const multiplayerGroups: ReadonlyArray<CommandPaletteGroup> = [
+    {
+      value: "multiplayer:workstreams",
+      label: "Workstreams",
+      items: workstreamItems,
+    },
+    {
+      value: "multiplayer:shared-threads",
+      label: "Shared Threads",
+      items: [
+        action("shared-thread:env-alice:thr-1", "Checkout retry debugging", [
+          "Checkout retry debugging",
+          "Alice Chen",
+          "shared thread",
+        ]),
+      ],
+    },
+    {
+      value: "multiplayer:teammates",
+      label: "Online Teammates",
+      items: [
+        action("teammate:usr-alice", "Follow Alice Chen", [
+          "Alice Chen",
+          "follow",
+          "online",
+          "teammate",
+        ]),
+      ],
+    },
+  ];
+
+  it("finds workstreams, shared threads, and online teammates on search without disturbing empty-query root ordering", () => {
+    const threadItems = buildThreadActionItems({
+      threads: [makeThread({ title: "Fix sidebar layout" })],
+      projectByKey: new Map(),
+      icon: null,
+      runThread: async () => undefined,
+    });
+    const rootWithThreads = buildRootGroups({
+      actionItems: [action("action:new", "New thread")],
+      recentThreadItems: threadItems,
+      workstreamItems,
+    });
+    expect(rootWithThreads.map((group) => group.value)).toEqual(["actions", "recent-threads"]);
+
+    // Empty query preserves root groups exactly without injecting multiplayer groups.
+    const emptyResult = filterCommandPaletteGroups({
+      activeGroups: rootWithThreads,
+      query: "",
+      isInSubmenu: false,
+      projectSearchItems: [],
+      threadSearchItems: threadItems,
+      multiplayerGroups,
+    });
+    expect(emptyResult.map((group) => group.value)).toEqual(["actions", "recent-threads"]);
+
+    // Searching by workstream name matches Workstreams.
+    const paymentsResult = filterCommandPaletteGroups({
+      activeGroups: rootWithThreads,
+      query: "Payments",
+      isInSubmenu: false,
+      projectSearchItems: [],
+      threadSearchItems: threadItems,
+      multiplayerGroups,
+    });
+    expect(paymentsResult.map((group) => group.value)).toContain("multiplayer:workstreams");
+    expect(paymentsResult.flatMap((group) => group.items.map((item) => item.value))).toContain(
+      "workstream:ws-payments",
+    );
+
+    // Searching by teammate name finds both Online Teammates and Shared Threads owned by Alice.
+    const aliceResult = filterCommandPaletteGroups({
+      activeGroups: rootWithThreads,
+      query: "Alice",
+      isInSubmenu: false,
+      projectSearchItems: [],
+      threadSearchItems: threadItems,
+      multiplayerGroups,
+    });
+    expect(aliceResult.map((group) => group.value)).toEqual(
+      expect.arrayContaining(["multiplayer:teammates", "multiplayer:shared-threads"]),
+    );
+
+    // Actions-only filter (`>`) does not leak multiplayer groups.
+    const actionsOnlyResult = filterCommandPaletteGroups({
+      activeGroups: rootWithThreads,
+      query: ">Alice",
+      isInSubmenu: false,
+      projectSearchItems: [],
+      threadSearchItems: threadItems,
+      multiplayerGroups,
+    });
+    expect(actionsOnlyResult).toEqual([]);
+
+    // When a user has no local threads (manager/web-only mode), rootGroups shows compact Workstreams.
+    const rootWithoutThreads = buildRootGroups({
+      actionItems: [action("action:settings", "Open settings")],
+      recentThreadItems: [],
+      workstreamItems: [workstreamItems[0]],
+    });
+    expect(rootWithoutThreads.map((group) => group.value)).toEqual(["actions", "root-workstreams"]);
   });
 });

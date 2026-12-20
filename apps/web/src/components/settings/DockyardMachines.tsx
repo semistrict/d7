@@ -38,7 +38,18 @@ async function request<T>(query = "", body = ""): Promise<T> {
     redirect: "error",
     body,
   });
-  if (!response.ok) throw new Error(response.statusText);
+  if (!response.ok) {
+    let serverError: string | undefined;
+    try {
+      const parsed = (await response.json()) as { readonly error?: unknown };
+      if (typeof parsed?.error === "string" && parsed.error.trim().length > 0) {
+        serverError = parsed.error.trim();
+      }
+    } catch {
+      // Non-JSON error response; fall back to status text.
+    }
+    throw new Error(serverError || response.statusText || `Request failed (${response.status})`);
+  }
   return response.json();
 }
 async function unlink(id: string) {
@@ -72,6 +83,7 @@ export function DockyardMachines() {
   const [machines, setMachines] = useState<Machine[]>([]);
   const [approval, setApproval] = useState<Approval>();
   const [failed, setFailed] = useState(false);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [token] = useState(() => new URLSearchParams(location.search).get("d7Link"));
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Refresh the directory and inspect a pending handoff from a local server.
@@ -111,13 +123,21 @@ export function DockyardMachines() {
   const approve = async () => {
     if (!token) return;
     setBusy(true);
-    try {
-      await request("?action=approve", token);
+    setErrorMessage(null);
+    const result = await request("?action=approve", token).then(
+      () => ({ ok: true as const }),
+      (error: unknown) => ({
+        ok: false as const,
+        message: error instanceof Error && error.message.trim() ? error.message.trim() : null,
+      }),
+    );
+    if (result.ok) {
       finish();
-    } catch {
-      setFailed(true);
-      setBusy(false);
+      return;
     }
+    setFailed(true);
+    setErrorMessage(result.message ?? gt`Could not connect. Try again.`);
+    setBusy(false);
   };
   return (
     <SettingsSection title="D7" id="d7-machines">
@@ -135,6 +155,15 @@ export function DockyardMachines() {
               <p className="text-sm font-medium">
                 {approval.label} · <span className="font-mono">{approval.code}</span>
               </p>
+              {errorMessage ? (
+                <p
+                  role="alert"
+                  data-dockyard-approval-error="true"
+                  className="text-xs text-destructive"
+                >
+                  {errorMessage}
+                </p>
+              ) : null}
             </DialogHeader>
             <DialogFooter>
               <Button variant="outline" disabled={busy} onClick={finish}>{gt`Cancel`}</Button>

@@ -453,4 +453,76 @@ describe("SharedThreadView.logic", () => {
       initialSharedThreadStreamState,
     );
   });
+
+  it("transitions live -> offline on meta { live: false } while preserving projection and connectionStatus", () => {
+    const liveMeta = parseSharedThreadServerFrame(
+      JSON.stringify({
+        type: "meta",
+        live: true,
+        threadId: projection.thread.id,
+        environmentId: "env_alice",
+        machineLabel: "Alice's MacBook",
+        ownerUserId: "usr_alice",
+        ownerDisplayName: "Alice Chen",
+        role: "collaborate",
+      }),
+    );
+    const snapshotFrame = parseSharedThreadServerFrame(
+      JSON.stringify({
+        type: "thread",
+        item: encodeStreamItem({
+          kind: "snapshot",
+          snapshotSequence: 5,
+          projection,
+        }),
+      }),
+    );
+    const offlineMeta = parseSharedThreadServerFrame(
+      JSON.stringify({
+        type: "meta",
+        live: false,
+        threadId: projection.thread.id,
+        environmentId: "env_alice",
+        machineLabel: "Alice's MacBook",
+        ownerUserId: "usr_alice",
+        ownerDisplayName: "Alice Chen",
+        role: "collaborate",
+      }),
+    );
+
+    let state = applySharedThreadStreamAction(initialSharedThreadStreamState, {
+      type: "connection",
+      status: "connected",
+    });
+    state = applySharedThreadStreamAction(state, liveMeta!);
+    state = applySharedThreadStreamAction(state, snapshotFrame!);
+    expect(state.meta?.live).toBe(true);
+    expect(state.connectionStatus).toBe("connected");
+    const savedProjection = state.projection;
+    expect(savedProjection).not.toBeNull();
+
+    // Host disconnects while viewer socket remains open: meta { live: false } arrives.
+    state = applySharedThreadStreamAction(state, offlineMeta!);
+    expect(state.meta?.live).toBe(false);
+    expect(state.connectionStatus).toBe("connected");
+    expect(state.projection).toBe(savedProjection);
+    expect(state.sequence).toBe(5);
+
+    // Host reconnects: server closes with 4001 -> client reconnects -> meta { live: true }.
+    expect(shouldReconnectSharedThreadClose(4001)).toBe(true);
+    state = applySharedThreadStreamAction(state, {
+      type: "close",
+      code: 4001,
+      reason: "Reconnect",
+    });
+    expect(state.connectionStatus).toBe("reconnecting");
+    expect(state.meta?.live).toBe(false);
+    expect(state.projection).toBe(savedProjection);
+
+    state = applySharedThreadStreamAction(state, { type: "connection", status: "connected" });
+    state = applySharedThreadStreamAction(state, liveMeta!);
+    expect(state.connectionStatus).toBe("connected");
+    expect(state.meta?.live).toBe(true);
+    expect(state.projection).toBe(savedProjection);
+  });
 });

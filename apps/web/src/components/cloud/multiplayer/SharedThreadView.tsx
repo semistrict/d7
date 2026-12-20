@@ -70,7 +70,11 @@ import {
   type SharedThreadParticipant,
   type SharedThreadStreamAction,
 } from "./SharedThreadView.logic";
-import { ThreadAccessSharePopover, ThreadTypingIndicator } from "./ThreadMultiplayerBar";
+import {
+  ThreadAccessSharePopover,
+  ThreadTypingIndicator,
+  ThreadWorkstreamChip,
+} from "./ThreadMultiplayerBar";
 import { UninvitedMentionsBanner } from "./UninvitedMentionsBanner";
 
 const EMPTY_ATTACHMENT_URLS: ReadonlyMap<string, string> = new Map();
@@ -395,6 +399,7 @@ function SharedThreadCollaboratorComposer({
   threadTitle,
   ownerDisplayName,
   isOwner,
+  reconnecting,
   onSent,
 }: {
   readonly environmentId: EnvironmentId;
@@ -402,6 +407,7 @@ function SharedThreadCollaboratorComposer({
   readonly threadTitle: string;
   readonly ownerDisplayName: string;
   readonly isOwner: boolean;
+  readonly reconnecting: boolean;
   readonly onSent: () => void;
 }) {
   const gt = useGT();
@@ -427,7 +433,7 @@ function SharedThreadCollaboratorComposer({
 
   const submitPrompt = async () => {
     const trimmed = draft.trim();
-    if (trimmed === "" || sending) return;
+    if (trimmed === "" || sending || reconnecting) return;
     const previousDraft = draft;
     setSending(true);
     setDraft("");
@@ -568,13 +574,20 @@ function SharedThreadCollaboratorComposer({
           type="submit"
           size="icon"
           variant="default"
-          disabled={sending || draft.trim() === ""}
+          disabled={sending || reconnecting || draft.trim() === ""}
           aria-label={gt({ context: "verb, sends the message" })`Send`}
         >
           {sending ? <Spinner size="sm" /> : <ArrowUpIcon />}
         </Button>
       </div>
-      {!isOwner ? (
+      {reconnecting ? (
+        <p
+          data-shared-thread-reconnecting-hint="true"
+          className="px-1 text-2xs text-muted-foreground"
+        >
+          <T>Reconnecting to live session… Sending will resume once reconnected.</T>
+        </p>
+      ) : !isOwner ? (
         <p className="px-1 text-2xs text-muted-foreground">
           <T>
             Sent as collaborator: the agent is informed this message is from you, not{" "}
@@ -817,6 +830,7 @@ function SharedThreadViewSession({
                     <T>View only</T>
                   </Badge>
                 ) : null}
+                <ThreadWorkstreamChip linkedWorkstreams={access?.linkedWorkstreams} />
               </>
             ) : null}
           </div>
@@ -1000,6 +1014,7 @@ function SharedThreadViewSession({
                       threadTitle={threadTitle}
                       ownerDisplayName={ownerDisplayName}
                       isOwner={isOwner}
+                      reconnecting={stream.connectionStatus !== "connected"}
                       onSent={scrollToEnd}
                     />
                   ) : (

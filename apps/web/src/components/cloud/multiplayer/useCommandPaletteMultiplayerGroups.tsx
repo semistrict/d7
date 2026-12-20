@@ -1,0 +1,225 @@
+import { useNavigate } from "@tanstack/react-router";
+import { part, plural, useGT } from "gt-react";
+import { EyeIcon, LayersIcon, MessageSquareIcon } from "lucide-react";
+import { useDockyardContext } from "../DockyardOrgSwitcher";
+import {
+  ITEM_ICON_CLASS,
+  type CommandPaletteActionItem,
+  type CommandPaletteGroup,
+} from "../../CommandPalette.logic";
+import {
+  startFollowingPeer,
+  stopFollowingPeer,
+  useFollowingUserId,
+  useOnlineOrgPeers,
+  useSharedThreads,
+  useWorkstreams,
+} from "./multiplayerLiveStore";
+
+export interface CommandPaletteMultiplayerGroups {
+  readonly workstreamItems: ReadonlyArray<CommandPaletteActionItem>;
+  readonly sharedThreadItems: ReadonlyArray<CommandPaletteActionItem>;
+  readonly teammateItems: ReadonlyArray<CommandPaletteActionItem>;
+  readonly rootWorkstreamItems: ReadonlyArray<CommandPaletteActionItem>;
+  readonly searchGroups: ReadonlyArray<CommandPaletteGroup>;
+}
+
+const EMPTY_ITEMS: ReadonlyArray<CommandPaletteActionItem> = [];
+const EMPTY_GROUPS: ReadonlyArray<CommandPaletteGroup> = [];
+const EMPTY_RESULT: CommandPaletteMultiplayerGroups = {
+  workstreamItems: EMPTY_ITEMS,
+  sharedThreadItems: EMPTY_ITEMS,
+  teammateItems: EMPTY_ITEMS,
+  rootWorkstreamItems: EMPTY_ITEMS,
+  searchGroups: EMPTY_GROUPS,
+};
+
+const ROOT_WORKSTREAM_LIMIT = 6;
+
+export function useCommandPaletteMultiplayerGroups(input: {
+  readonly localThreadItems: ReadonlyArray<CommandPaletteActionItem>;
+}): CommandPaletteMultiplayerGroups {
+  const gt = useGT();
+  const navigate = useNavigate();
+  const context = useDockyardContext();
+  const workstreams = useWorkstreams();
+  const sharedThreads = useSharedThreads();
+  const onlinePeers = useOnlineOrgPeers();
+  const followingUserId = useFollowingUserId();
+
+  if (context === null) {
+    return EMPTY_RESULT;
+  }
+
+  const localThreadIds = new Set<string>();
+  for (const item of input.localThreadItems) {
+    if (item.threadRef) {
+      localThreadIds.add(item.threadRef.threadId);
+    }
+  }
+
+  const workstreamsById = new Map(workstreams.map((ws) => [ws.id, ws] as const));
+  const sharedThreadsById = new Map(
+    sharedThreads.map((thread) => [thread.threadId, thread] as const),
+  );
+
+  const sortedWorkstreams = workstreams.toSorted(
+    (left, right) => Number(left.status === "archived") - Number(right.status === "archived"),
+  );
+
+  const workstreamItems: CommandPaletteActionItem[] = sortedWorkstreams.map((ws) => {
+    const isArchived = ws.status === "archived";
+    const statusLabel =
+      ws.status === "active"
+        ? gt`Active`
+        : ws.status === "paused"
+          ? gt`Paused`
+          : ws.status === "completed"
+            ? gt`Completed`
+            : gt`Archived`;
+    const totalTasks = ws.taskCount ?? 0;
+    const doneTasks = ws.doneTaskCount ?? 0;
+    const descriptionParts: string[] = [statusLabel];
+    if (totalTasks > 0) {
+      descriptionParts.push(
+        gt`${plural(
+          { count: totalTasks },
+          {
+            one: part`${{ done: doneTasks }}/${{ count: totalTasks }} task`,
+            other: part`${{ done: doneTasks }}/${{ count: totalTasks }} tasks`,
+          },
+        )}`,
+      );
+    }
+    if (ws.teamSlug) {
+      descriptionParts.push(`@${ws.teamSlug}`);
+    }
+
+    return {
+      kind: "action",
+      value: `workstream:${ws.id}`,
+      title: ws.title,
+      description: descriptionParts.join(" · "),
+      descriptionBelow: true,
+      searchTerms: [ws.title, ws.goal, ws.teamSlug ? `@${ws.teamSlug}` : "", "workstream"].filter(
+        (term) => term.length > 0,
+      ),
+      icon: <LayersIcon className={ITEM_ICON_CLASS} />,
+      ...(isArchived ? { secondary: true } : {}),
+      run: async () => {
+        await navigate({
+          to: "/workstreams/$workstreamId",
+          params: { workstreamId: ws.id },
+        });
+      },
+    };
+  });
+
+  const sharedThreadItems: CommandPaletteActionItem[] = sharedThreads.flatMap((thread) => {
+    if (!thread.environmentId || localThreadIds.has(thread.threadId)) {
+      return [];
+    }
+    const environmentId = thread.environmentId;
+    const title = thread.title?.trim() || gt`Shared thread`;
+    const roleLabel =
+      thread.myRole === "owner"
+        ? gt`Owner`
+        : thread.myRole === "collaborate"
+          ? gt`Collaborate`
+          : thread.myRole === "view"
+            ? gt`View only`
+            : "";
+    const description = [thread.ownerDisplayName.trim(), roleLabel].filter(Boolean).join(" · ");
+
+    return [
+      {
+        kind: "action" as const,
+        value: `shared-thread:${environmentId}:${thread.threadId}`,
+        title,
+        description,
+        descriptionBelow: true,
+        searchTerms: [title, thread.ownerDisplayName, "shared thread"].filter(
+          (term) => term.length > 0,
+        ),
+        icon: <MessageSquareIcon className={ITEM_ICON_CLASS} />,
+        run: async () => {
+          await navigate({
+            to: "/$environmentId/$threadId",
+            params: { environmentId, threadId: thread.threadId },
+          });
+        },
+      },
+    ];
+  });
+
+  const teammateItems: CommandPaletteActionItem[] = onlinePeers.map((peer) => {
+    const isFollowing = followingUserId === peer.userId;
+    const peerWorkstream = peer.workstreamId ? workstreamsById.get(peer.workstreamId) : undefined;
+    const peerThread = peer.threadId ? sharedThreadsById.get(peer.threadId) : undefined;
+    const description = peerWorkstream
+      ? peerWorkstream.title
+      : peerThread?.title?.trim()
+        ? peerThread.title.trim()
+        : peer.workstreamId
+          ? gt`In a workstream`
+          : peer.threadId
+            ? gt`In a thread`
+            : gt`Online`;
+
+    return {
+      kind: "action",
+      value: `teammate:${peer.userId}`,
+      title: isFollowing
+        ? gt`Stop following ${{ name: peer.displayName }}`
+        : gt`Follow ${{ name: peer.displayName }}`,
+      description,
+      descriptionBelow: true,
+      searchTerms: [peer.displayName, "follow", "online", "teammate"].filter(
+        (term) => term.length > 0,
+      ),
+      icon: <EyeIcon className={ITEM_ICON_CLASS} />,
+      run: async () => {
+        if (isFollowing) {
+          stopFollowingPeer();
+        } else {
+          startFollowingPeer(peer.userId);
+        }
+      },
+    };
+  });
+
+  const searchGroups: CommandPaletteGroup[] = [];
+  if (workstreamItems.length > 0) {
+    searchGroups.push({
+      value: "multiplayer:workstreams",
+      label: gt`Workstreams`,
+      items: workstreamItems,
+    });
+  }
+  if (sharedThreadItems.length > 0) {
+    searchGroups.push({
+      value: "multiplayer:shared-threads",
+      label: gt`Shared Threads`,
+      items: sharedThreadItems,
+    });
+  }
+  if (teammateItems.length > 0) {
+    searchGroups.push({
+      value: "multiplayer:teammates",
+      label: gt`Online Teammates`,
+      items: teammateItems,
+    });
+  }
+
+  const rootWorkstreamItems = workstreamItems
+    .filter((item) => !item.secondary)
+    .slice(0, ROOT_WORKSTREAM_LIMIT);
+
+  return {
+    workstreamItems,
+    sharedThreadItems,
+    teammateItems,
+    rootWorkstreamItems,
+    searchGroups,
+  };
+}

@@ -219,7 +219,7 @@ function FollowNavigatorActive() {
   return (
     <div
       data-multiplayer-follow-banner="true"
-      className="pointer-events-auto fixed bottom-4 left-1/2 z-50 flex -translate-x-1/2 items-center gap-2 rounded-full border border-primary/40 bg-popover/95 py-1 pr-1.5 pl-2.5 text-xs text-popover-foreground shadow-lg backdrop-blur-md"
+      className="pointer-events-auto fixed top-14 left-1/2 z-50 flex -translate-x-1/2 items-center gap-2 rounded-full border border-primary/40 bg-popover/95 py-1 pr-1.5 pl-2.5 text-xs text-popover-foreground shadow-lg backdrop-blur-md"
     >
       <EyeIcon className="size-3.5 shrink-0 text-primary" />
       <DockyardMemberAvatar

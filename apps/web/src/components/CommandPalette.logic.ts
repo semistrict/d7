@@ -616,6 +616,7 @@ export function filterCommandPaletteGroups(
     };
     projectSearchItems: ReadonlyArray<CommandPaletteActionItem>;
     settingsSearchItems?: ReadonlyArray<CommandPaletteActionItem>;
+    multiplayerGroups?: ReadonlyArray<CommandPaletteGroup>;
     threadSearchItems: ReadonlyArray<CommandPaletteActionItem>;
     /** Threads whose messages match, best first; threads already listed are skipped. */
     threadMessageItems?: ReadonlyArray<CommandPaletteActionItem>;
@@ -652,7 +653,9 @@ export function filterCommandPaletteGroups(
   if (isActionsFilter) {
     baseGroups = baseGroups.filter((group) => group.value === "actions");
   } else if (!input.isInSubmenu) {
-    baseGroups = baseGroups.filter((group) => group.value !== "recent-threads");
+    baseGroups = baseGroups.filter(
+      (group) => group.value !== "recent-threads" && group.value !== "root-workstreams",
+    );
   }
 
   const searchableGroups = [...baseGroups];
@@ -680,6 +683,15 @@ export function filterCommandPaletteGroups(
         label: resolve(msg("Projects")),
         items: input.projectSearchItems,
       });
+    }
+    if (input.multiplayerGroups && input.multiplayerGroups.length > 0) {
+      const existingGroupValues = new Set(searchableGroups.map((group) => group.value));
+      for (const group of input.multiplayerGroups) {
+        if (group.items.length > 0 && !existingGroupValues.has(group.value)) {
+          searchableGroups.push(group);
+          existingGroupValues.add(group.value);
+        }
+      }
     }
     if (input.settingsSearchItems && input.settingsSearchItems.length > 0) {
       searchableGroups.push({
@@ -886,6 +898,7 @@ export function buildRootGroups(
   input: {
     actionItems: ReadonlyArray<CommandPaletteActionItem | CommandPaletteSubmenuItem>;
     recentThreadItems: ReadonlyArray<CommandPaletteActionItem>;
+    workstreamItems?: ReadonlyArray<CommandPaletteActionItem>;
   },
   resolve: MessageResolver = mSource,
 ): CommandPaletteGroup[] {
@@ -898,6 +911,12 @@ export function buildRootGroups(
       value: "recent-threads",
       label: resolve(msg("Recent Threads")),
       items: input.recentThreadItems,
+    });
+  } else if (input.workstreamItems && input.workstreamItems.length > 0) {
+    groups.push({
+      value: "root-workstreams",
+      label: resolve(msg("Workstreams")),
+      items: input.workstreamItems,
     });
   }
   return groups;

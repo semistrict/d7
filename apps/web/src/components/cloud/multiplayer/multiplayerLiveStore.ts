@@ -921,6 +921,22 @@ export function applyWorkstreamUpserted(workstream: WorkstreamSummary): void {
     });
     workstreamDetails = nextDetails;
   }
+  let accessChanged = false;
+  const nextAccess = new Map(threadAccessById);
+  for (const [threadId, access] of threadAccessById) {
+    if (!access?.linkedWorkstreams?.length) continue;
+    const index = access.linkedWorkstreams.findIndex((ref) => ref.id === workstream.id);
+    if (index === -1 || access.linkedWorkstreams[index]?.title === workstream.title) continue;
+    const updatedRefs = access.linkedWorkstreams.map((ref) =>
+      ref.id === workstream.id ? { id: ref.id, title: workstream.title } : ref,
+    );
+    nextAccess.set(threadId, { ...access, linkedWorkstreams: updatedRefs });
+    accessChanged = true;
+  }
+  if (accessChanged) {
+    threadAccessById = nextAccess;
+    rebuildSharedThreadsSnapshot();
+  }
   notifyListeners();
 }
 
@@ -930,6 +946,20 @@ export function applyWorkstreamDeleted(workstreamId: string): void {
     const nextDetails = new Map(workstreamDetails);
     nextDetails.delete(workstreamId);
     workstreamDetails = nextDetails;
+  }
+  let accessChanged = false;
+  const nextAccess = new Map(threadAccessById);
+  for (const [threadId, access] of threadAccessById) {
+    if (!access?.linkedWorkstreams?.some((ref) => ref.id === workstreamId)) continue;
+    nextAccess.set(threadId, {
+      ...access,
+      linkedWorkstreams: access.linkedWorkstreams.filter((ref) => ref.id !== workstreamId),
+    });
+    accessChanged = true;
+  }
+  if (accessChanged) {
+    threadAccessById = nextAccess;
+    rebuildSharedThreadsSnapshot();
   }
   notifyListeners();
 }
@@ -1005,6 +1035,43 @@ export function applyWorkstreamThreadsUpdated(
     });
     workstreamDetails = nextDetails;
   }
+  const linkedThreadIds = new Set(threads.map((thread) => thread.threadId));
+  let accessChanged = false;
+  const nextAccess = new Map(threadAccessById);
+  for (const [threadId, access] of threadAccessById) {
+    if (!access) continue;
+    const currentRefs = access.linkedWorkstreams ?? [];
+    const hasWorkstream = currentRefs.some((ref) => ref.id === workstreamId);
+    if (linkedThreadIds.has(threadId)) {
+      if (!hasWorkstream) {
+        nextAccess.set(threadId, {
+          ...access,
+          linkedWorkstreams: [...currentRefs, { id: workstreamId, title: workstream.title }],
+        });
+        accessChanged = true;
+      } else if (
+        currentRefs.some((ref) => ref.id === workstreamId && ref.title !== workstream.title)
+      ) {
+        nextAccess.set(threadId, {
+          ...access,
+          linkedWorkstreams: currentRefs.map((ref) =>
+            ref.id === workstreamId ? { id: ref.id, title: workstream.title } : ref,
+          ),
+        });
+        accessChanged = true;
+      }
+    } else if (hasWorkstream) {
+      nextAccess.set(threadId, {
+        ...access,
+        linkedWorkstreams: currentRefs.filter((ref) => ref.id !== workstreamId),
+      });
+      accessChanged = true;
+    }
+  }
+  if (accessChanged) {
+    threadAccessById = nextAccess;
+    rebuildSharedThreadsSnapshot();
+  }
   notifyListeners();
 }
 
@@ -1058,8 +1125,13 @@ export async function loadWorkstreamDetail(
   notifyListeners();
 }
 
-export async function ensureThreadAccess(threadId: string): Promise<void> {
-  if (threadAccessById.has(threadId) || threadAccessInFlight.has(threadId)) return;
+export async function ensureThreadAccess(
+  threadId: string,
+  options?: { readonly force?: boolean },
+): Promise<void> {
+  if ((!options?.force && threadAccessById.has(threadId)) || threadAccessInFlight.has(threadId)) {
+    return;
+  }
   const epoch = storeEpoch;
   threadAccessInFlight.add(threadId);
   const result = await getThreadAccess(threadId);
