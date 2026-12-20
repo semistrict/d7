@@ -10,6 +10,7 @@ import {
 } from "../lib/github.ts";
 import {
   createForgeProvider,
+  resolveForgeKind,
   type ForgeKind,
   type ForgeOrg,
   type ForgeTokenSet,
@@ -504,7 +505,7 @@ export class UserProfileDO extends DurableObject<AppEnv> {
     );
     if (!secret?.accessToken) return null;
 
-    const providerKind: ForgeKind = row.provider === "gitlab" ? "gitlab" : "github";
+    const providerKind: ForgeKind = resolveForgeKind({ FORGE_PROVIDER: row.provider });
     const now = DateTime.nowUnsafe().epochMilliseconds;
     if (
       secret.refreshToken &&
@@ -628,7 +629,7 @@ export class UserProfileDO extends DurableObject<AppEnv> {
       )
       .toArray()
       .map((row) => ({
-        provider: row.provider === "gitlab" ? ("gitlab" as const) : ("github" as const),
+        provider: resolveForgeKind({ FORGE_PROVIDER: row.provider }),
         externalId: row.external_id,
         orgId: row.org_id,
         slug: row.slug,

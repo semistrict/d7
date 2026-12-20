@@ -32,7 +32,7 @@ export interface AppEnv {
   SANDBOX_VM_DO: DurableObjectNamespace<SandboxVmDO>;
   DURABLE_PI_THREAD_DO?: DurableObjectNamespace<DurablePiThreadDO>;
 
-  /** Forge OAuth provider: "github" (default) or "gitlab". */
+  /** Forge OAuth provider: "github" (default), "gitlab", or "gitea". */
   FORGE_PROVIDER?: string;
   GITHUB_CLIENT_ID?: string;
   GITHUB_CLIENT_SECRET?: string;
@@ -40,6 +40,9 @@ export interface AppEnv {
   GITLAB_CLIENT_ID?: string;
   GITLAB_CLIENT_SECRET?: string;
   GITLAB_HOST?: string;
+  GITEA_CLIENT_ID?: string;
+  GITEA_CLIENT_SECRET?: string;
+  GITEA_HOST?: string;
   APP_DISPLAY_NAME?: string;
   BASE_DOMAIN?: string;
   PREVIEW_DOMAIN?: string;

@@ -34,9 +34,9 @@ export function publicCloudEnvironmentId(origin: string): string {
 
 export interface CloudSession {
   readonly sessionId: string;
-  /** Canonical Forge user ID (`gh:<id>` or `gl:<id>`), or `usr_dev_*` in local dev quick-login. */
+  /** Canonical Forge user ID (`gh:<id>`, `gl:<id>`, or `gt:<id>`), or `usr_dev_*` in local dev quick-login. */
   readonly userId: string;
-  /** Canonical Forge organization ID (`gh_org_<id>`, `gh_user_<id>`, `gl_group_<id>`, `gl_user_<id>`, or `org_dev_*`). */
+  /** Canonical Forge organization ID (`gh_org_<id>`, `gh_user_<id>`, `gl_group_<id>`, `gl_user_<id>`, `gt_org_<id>`, `gt_user_<id>`, or `org_dev_*`). */
   readonly orgId: string;
   readonly orgSlug: string;
   readonly orgName: string;
@@ -52,7 +52,7 @@ export interface CloudSession {
   readonly displayName: string;
   readonly avatarUrl: string | null;
   readonly email: string | null;
-  readonly authProvider?: "github" | "gitlab" | "dev";
+  readonly authProvider?: "github" | "gitlab" | "gitea" | "dev";
   readonly issuedAt: number;
   readonly expiresAt: number;
   readonly sessionMethod?: ServerAuthSessionMethod;

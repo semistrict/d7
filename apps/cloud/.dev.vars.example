@@ -1,5 +1,5 @@
 # Copy to .dev.vars for local `cf dev` (never commit .dev.vars)
-# Auth, Organizations & Teams are backed by GitHub OAuth Web Flow (or GitLab via FORGE_PROVIDER=gitlab).
+# Auth, Organizations & Teams are backed by GitHub OAuth Web Flow (or GitLab via FORGE_PROVIDER=gitlab, or Gitea/Forgejo via FORGE_PROVIDER=gitea).
 SESSION_SECRET=dev-session-secret-change-me-at-least-32-chars
 CREDENTIAL_ENCRYPTION_KEY=dev-credential-encryption-key-32-chars-minimum
 
@@ -13,6 +13,13 @@ GITHUB_CLIENT_SECRET=your-github-oauth-client-secret
 # GITLAB_CLIENT_ID=
 # GITLAB_CLIENT_SECRET=
 # GITLAB_HOST=gitlab.com
+
+# Optional Gitea / Forgejo OAuth configuration (when FORGE_PROVIDER=gitea)
+# Bootstrap a local multi-user Gitea instance via `./scripts/dev-gitea-multiplayer.sh --write-dev-vars`
+# FORGE_PROVIDER=gitea
+# GITEA_HOST=http://127.0.0.1:3000
+# GITEA_CLIENT_ID=
+# GITEA_CLIENT_SECRET=
 
 # Local development only: enables instant local user/org/team switching at /api/auth/dev-login
 DEV_ALLOW_LOCAL_LOGIN=true

@@ -1,4 +1,6 @@
 .dev.vars
+.dev.vars.*
+!.dev.vars.example
 .cloudflare/
 .t3-server-stage/
 dist/

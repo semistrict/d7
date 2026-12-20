@@ -8,7 +8,7 @@ export function isDockyardCloudMode(): boolean {
   return isDockyardCloud();
 }
 
-export type DockyardForgeKind = "github" | "gitlab";
+export type DockyardForgeKind = "github" | "gitlab" | "gitea";
 
 export interface DockyardForgeInfo {
   readonly kind: DockyardForgeKind;
