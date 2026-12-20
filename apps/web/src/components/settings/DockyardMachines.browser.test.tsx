@@ -1,6 +1,11 @@
+import { EnvironmentId } from "@t3tools/contracts";
 import { expect, it, vi } from "vite-plus/test";
-import { render } from "../../../test/render";
-import { DockyardMachines } from "./DockyardMachines";
+import { page, userEvent } from "vite-plus/test/browser";
+import { AppAtomRegistryProvider } from "~/rpc/atomRegistry";
+import { act, render } from "../../../test/render";
+import { DockyardOrgSwitcher } from "../cloud/DockyardOrgSwitcher";
+import { SidebarProvider } from "../ui/sidebar";
+import { DockyardMachines, setLocalDockyardLinkState } from "./DockyardMachines";
 import "~/index.css";
 
 it("offers linking from the local app and identifies offline machines for removal", async () => {
@@ -20,6 +25,63 @@ it("offers linking from the local app and identifies offline machines for remova
       expect.objectContaining({ method: "POST", headers: { "X-D7-Account": "owner" } }),
     );
   } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it("renders the signed-in local Dockyard account in the sidebar switcher and hides on sign-out", async () => {
+  const primaryEnvId = EnvironmentId.make("local-env");
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (url.includes("/.well-known/t3/environment")) {
+        return Response.json({
+          environmentId: primaryEnvId,
+          label: "Office Mac",
+          platform: { os: "darwin", arch: "arm64" },
+          serverVersion: "0.0.1",
+          capabilities: {},
+        });
+      }
+      return new Response(null, { status: 404 });
+    }),
+  );
+  setLocalDockyardLinkState(primaryEnvId, {
+    status: "linked",
+    origin: "http://localhost:8787",
+    account: {
+      userId: "user-1",
+      login: "octocat",
+      displayName: "Mona Lisa",
+    },
+  });
+  try {
+    await using screen = await render(
+      <AppAtomRegistryProvider>
+        <SidebarProvider>
+          <DockyardOrgSwitcher />
+        </SidebarProvider>
+      </AppAtomRegistryProvider>,
+    );
+    await expect.element(screen.getByText("Mona Lisa")).toBeVisible();
+    await expect.element(screen.getByText("@octocat · Dockyard 7")).toBeVisible();
+
+    await userEvent.click(screen.getByRole("button", { name: "Dockyard 7 account menu" }));
+    await expect.element(page.getByText("Open Dockyard 7")).toBeVisible();
+    await expect.element(page.getByText("Connection settings")).toBeVisible();
+    await expect.element(page.getByText("Sign out")).toBeVisible();
+    await expect.element(page.getByText("Unlink this machine")).toBeVisible();
+
+    await act(() => {
+      setLocalDockyardLinkState(primaryEnvId, {
+        status: "signedOut",
+        origin: "http://localhost:8787",
+      });
+    });
+    await expect.element(screen.getByText("Mona Lisa")).not.toBeInTheDocument();
+  } finally {
+    setLocalDockyardLinkState(primaryEnvId, undefined);
     vi.unstubAllGlobals();
   }
 });

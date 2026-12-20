@@ -1,6 +1,7 @@
 import { ProviderInstanceId } from "@t3tools/contracts";
 import { buildPairingAppLink, setPairingTokenOnUrl } from "@t3tools/shared/remote";
 import { useAtomValue } from "@effect/atom-react";
+import { useNavigate } from "@tanstack/react-router";
 import { part, plural, T, useGT, Var } from "gt-react";
 import {
   CheckIcon,
@@ -14,14 +15,24 @@ import {
   LockIcon,
   LogOutIcon,
   RefreshCwIcon,
+  SettingsIcon,
   SmartphoneIcon,
+  UnlinkIcon,
   UserIcon,
   UsersIcon,
 } from "lucide-react";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { dockyardLink } from "~/cloud/linkEnvironmentAtoms";
+import { isDockyardCloud } from "~/cloud/publicConfig";
 import { DOCKYARD_OPEN_ADD_REPO_EVENT } from "~/commandPaletteBus";
+import { requestConfirmDialog } from "~/confirmDialog";
+import { isElectron } from "~/env";
+import { isLoopbackHostname } from "~/environments/primary/target";
+import { ensureLocalApi } from "~/localApi";
+import { usePrimaryEnvironment } from "~/state/environments";
 import { primaryServerConfigAtom, serverEnvironment } from "~/state/server";
 import { useAtomCommand } from "~/state/use-atom-command";
+import { setLocalDockyardLinkState, useLocalDockyardLinkState } from "../settings/DockyardMachines";
 import {
   addDockyardProject,
   createDockyardPairingToken,
@@ -92,6 +103,136 @@ export function useDockyardContext() {
   return useSyncExternalStore(subscribeDockyardContext, getDockyardContextSnapshot, () => null);
 }
 
+const DEFAULT_DOCKYARD_ORIGIN = "https://d7.semistrict.com";
+
+function LocalDockyardAccountSwitcher() {
+  const gt = useGT();
+  const navigate = useNavigate();
+  const primary = usePrimaryEnvironment();
+  const environmentId = primary?.environmentId ?? null;
+  const linkState = useLocalDockyardLinkState(environmentId);
+  const command = useAtomCommand(dockyardLink, { reportFailure: false });
+  const [busy, setBusy] = useState(false);
+
+  if (
+    isDockyardCloud() ||
+    (!isElectron && !isLoopbackHostname(location.hostname)) ||
+    !environmentId ||
+    linkState?.status !== "linked"
+  ) {
+    return null;
+  }
+
+  const account = linkState.account;
+  const displayName = account?.displayName?.trim() || "";
+  const login = account?.login?.trim().replace(/^@+/, "") || "";
+  const primaryText = displayName || (login ? `@${login}` : gt`Dockyard 7`);
+  const secondaryText = login
+    ? gt`${{ login: `@${login}` }} · Dockyard 7`
+    : gt`Dockyard 7 · Connected`;
+  const groupLabel = login ? `@${login}` : gt`Dockyard 7`;
+  const cloudOrigin = linkState.origin ?? DEFAULT_DOCKYARD_ORIGIN;
+
+  const handleOpenDockyard = () => {
+    void ensureLocalApi()
+      .shell.openExternal(cloudOrigin)
+      .catch(() => {
+        toastManager.add({
+          type: "error",
+          title: gt`Could not open Dockyard 7`,
+        });
+      });
+  };
+
+  const handleOpenConnectionSettings = () => {
+    void navigate({ to: "/settings/connections" });
+  };
+
+  const handleSignOut = async () => {
+    if (busy) return;
+    setBusy(true);
+    const result = await command({ target: { environmentId }, action: "signOut" });
+    setBusy(false);
+    if (result._tag === "Failure") {
+      toastManager.add({
+        type: "error",
+        title: gt`Could not sign out`,
+      });
+      return;
+    }
+    setLocalDockyardLinkState(environmentId, result.value);
+  };
+
+  const handleUnlink = async () => {
+    if (busy) return;
+    const label = primary?.label ?? gt`This machine`;
+    const confirmed = await requestConfirmDialog(
+      gt`Unlink ${{ label }} and delete its history from D7? Local data will stay on the machine.`,
+      { variant: "destructive" },
+    );
+    if (!confirmed) return;
+    setBusy(true);
+    const result = await command({ target: { environmentId }, action: "unlink" });
+    setBusy(false);
+    if (result._tag === "Failure") {
+      toastManager.add({
+        type: "error",
+        title: gt`Could not unlink this machine`,
+      });
+      return;
+    }
+    setLocalDockyardLinkState(environmentId, result.value);
+  };
+
+  return (
+    <div data-dockyard-org-switcher="local">
+      <SidebarMenu>
+        <SidebarMenuItem>
+          <Menu>
+            <MenuTrigger
+              render={<SidebarMenuButton size="lg" aria-label={gt`Dockyard 7 account menu`} />}
+            >
+              <DockyardMemberAvatar
+                displayName={primaryText}
+                avatarUrl={account?.avatarUrl}
+                size="md"
+                alt={primaryText}
+              />
+              <div className="grid min-w-0 flex-1 text-left leading-tight">
+                <span className="truncate text-xs font-medium text-foreground">{primaryText}</span>
+                <span className="truncate text-2xs text-muted-foreground">{secondaryText}</span>
+              </div>
+              <ChevronsUpDownIcon className="ml-auto size-3.5 shrink-0 text-muted-foreground" />
+            </MenuTrigger>
+            <MenuPopup align="start" side="top">
+              <MenuGroup>
+                <MenuGroupLabel>{groupLabel}</MenuGroupLabel>
+                <MenuItem onClick={handleOpenDockyard}>
+                  <ExternalLinkIcon />
+                  <T>Open Dockyard 7</T>
+                </MenuItem>
+                <MenuItem onClick={handleOpenConnectionSettings}>
+                  <SettingsIcon />
+                  <T>Connection settings</T>
+                </MenuItem>
+              </MenuGroup>
+              <MenuSeparator />
+              <MenuItem disabled={busy} onClick={() => void handleSignOut()}>
+                <LogOutIcon />
+                <T>Sign out</T>
+              </MenuItem>
+              <MenuItem variant="destructive" disabled={busy} onClick={() => void handleUnlink()}>
+                <UnlinkIcon />
+                <T>Unlink this machine</T>
+              </MenuItem>
+            </MenuPopup>
+          </Menu>
+        </SidebarMenuItem>
+      </SidebarMenu>
+    </div>
+  );
+}
+
 export function DockyardOrgSwitcher() {
   const context = useDockyardContext();
   const contextError = useSyncExternalStore(
@@ -101,7 +242,9 @@ export function DockyardOrgSwitcher() {
   );
   const gt = useGT();
   if (!context) {
-    if (!contextError) return null;
+    if (!contextError) {
+      return isDockyardCloud() ? null : <LocalDockyardAccountSwitcher />;
+    }
     return (
       <div data-dockyard-org-switcher="error">
         <SidebarMenu>

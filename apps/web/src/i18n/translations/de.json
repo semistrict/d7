@@ -12364,6 +12364,17 @@
   "caaf2ca5395728f5": "Nicht mehr anzeigen",
   "fb4516dffeebe159": "Fertig",
   "a4461ecfdea68985": "In deinem Konto sind noch keine anderen Umgebungen veröffentlicht. Veröffentliche eine von einem anderen Gerät, dann erscheint sie hier.",
+  "9911b16fcb8f55cb": "Dockyard 7",
+  "5f68e85196daf5fe": [["login"], " · Dockyard 7"],
+  "2ba6f1c7ef431c4f": "Dockyard 7 · Connected",
+  "c33181baafd613e6": "Could not open Dockyard 7",
+  "1938bd55c89b26c4": "Could not sign out",
+  "052f6af7cd0e4f3e": [
+    ["label"],
+    " trennen und den Verlauf aus D7 löschen? Lokale Daten bleiben erhalten."
+  ],
+  "7e45112bb01019bc": "Could not unlink this machine",
+  "9d4251d9244d0f84": "Dockyard 7 account menu",
   "1b9c665aa54abba7": ["Added repository ", ["repo"]],
   "eb13eb40f5fddd4f": "Updated display name",
   "e9476900a798567a": [
@@ -12401,6 +12412,10 @@
   "806eaf62a0b12066": "Copy",
   "207351cabe949ecf": "One-time pairing code",
   "932d1d7ce7c71ac6": "Copy",
+  "4b4fd2f44bb665db": "Open Dockyard 7",
+  "47e3ea2b756b420e": "Connection settings",
+  "78a1a02732fc74e8": "Abmelden",
+  "27136cd52f4a52a9": "Unlink this machine",
   "5cd911fa33d944b1": [
     "Teams & members · ",
     {
@@ -12492,7 +12507,6 @@
   "1f11836b94dee327": "Add repository",
   "e10531e6011c3596": "AI providers",
   "a703b781d474d3ae": "Pair mobile / remote device",
-  "78a1a02732fc74e8": "Abmelden",
   "7e7b1dc2278a675d": [
     "Connect a ",
     {
@@ -17696,16 +17710,13 @@
   "90bdd3b254b5264a": "Span",
   "6b3e8bc1f3ded083": "Nachricht",
   "e638ba944fde98c2": "Trace",
-  "052f6af7cd0e4f3e": [
-    ["label"],
-    " trennen und den Verlauf aus D7 löschen? Lokale Daten bleiben erhalten."
-  ],
   "b934673fc4846975": "Sign in to Dockyard 7",
   "34398209da47fcc5": "Prüfe den Code in der lokalen App. Nach der Anmeldung kann dieses Konto Threads auf diesem Rechner ausführen und den synchronisierten Verlauf lesen.",
   "58b778f86e127213": "Verbindung fehlgeschlagen. Versuche es erneut.",
   "ad06862fd51167a1": "Sign in with GitHub when you open D7 on a computer. Your threads and projects sync automatically.",
   "915c92ecde05b381": "Ausstehend",
   "b700919b0b439148": "Online",
+  "a61bfb1d0cb752e3": ["Connected as ", ["account"]],
   "2281ae68e6492358": "Sync thread history and project details with your GitHub account on Dockyard 7. Files and execution stay on this machine.",
   "7ac5e3a3efb4d243": "Confirm this code in your browser:",
   "8129af8df0db2105": "Waiting for browser…",

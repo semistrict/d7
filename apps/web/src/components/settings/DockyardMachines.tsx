@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useGT } from "gt-react";
 import {
   AuthRelayWriteScope,
@@ -172,6 +172,43 @@ export function DockyardMachines() {
   );
 }
 
+const DEFAULT_DOCKYARD_ORIGIN = "https://d7.semistrict.com";
+
+const localDockyardLinkStates = new Map<EnvironmentId, DockyardLinkState>();
+const localDockyardLinkListeners = new Set<() => void>();
+
+function subscribeLocalDockyardLinkState(listener: () => void) {
+  localDockyardLinkListeners.add(listener);
+  return () => {
+    localDockyardLinkListeners.delete(listener);
+  };
+}
+
+export function setLocalDockyardLinkState(
+  environmentId: EnvironmentId,
+  state: DockyardLinkState | undefined,
+): void {
+  if (localDockyardLinkStates.get(environmentId) === state) return;
+  if (state === undefined) {
+    localDockyardLinkStates.delete(environmentId);
+  } else {
+    localDockyardLinkStates.set(environmentId, state);
+  }
+  for (const listener of localDockyardLinkListeners) {
+    listener();
+  }
+}
+
+export function useLocalDockyardLinkState(
+  environmentId: EnvironmentId | null | undefined,
+): DockyardLinkState | undefined {
+  return useSyncExternalStore(
+    subscribeLocalDockyardLinkState,
+    () => (environmentId ? localDockyardLinkStates.get(environmentId) : undefined),
+    () => undefined,
+  );
+}
+
 export function DockyardSignIn() {
   const primary = usePrimaryEnvironment();
   if (!primary || isDockyardCloud() || (!isElectron && !isLoopbackHostname(location.hostname)))
@@ -181,9 +218,9 @@ export function DockyardSignIn() {
   );
 }
 
-function openSignIn(token: string) {
+function openSignIn(token: string, cloudOrigin?: string) {
   return ensureLocalApi().shell.openExternal(
-    "https://d7.semistrict.com/settings/connections?d7Link=" + encodeURIComponent(token),
+    `${(cloudOrigin ?? DEFAULT_DOCKYARD_ORIGIN).replace(/\/+$/g, "")}/settings/connections?d7Link=${encodeURIComponent(token)}`,
   );
 }
 
@@ -198,7 +235,7 @@ export function LocalDockyardLink({
   const configure = useEnvironmentCanConfigureRelay(environmentId);
   const write = useEnvironmentScope(environmentId, AuthRelayWriteScope);
   const command = useAtomCommand(dockyardLink, { reportFailure: false });
-  const [state, setState] = useState<DockyardLinkState>();
+  const state = useLocalDockyardLinkState(environmentId);
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
   const opened = useRef(false);
@@ -220,11 +257,11 @@ export function LocalDockyardLink({
         setFailed(true);
         return;
       }
-      setState(result.value);
+      setLocalDockyardLinkState(environmentId, result.value);
       setFailed(false);
       if (startup && isElectron && result.value.token && !opened.current) {
         opened.current = true;
-        await openSignIn(result.value.token).catch(() => setFailed(true));
+        await openSignIn(result.value.token, result.value.origin).catch(() => setFailed(true));
       }
     };
     if (!status || waiting || !startup) {
@@ -245,7 +282,7 @@ export function LocalDockyardLink({
   const start = async () => {
     if (state?.status === "waiting" && state.token) {
       setFailed(false);
-      await openSignIn(state.token).catch(() => setFailed(true));
+      await openSignIn(state.token, state.origin).catch(() => setFailed(true));
       return;
     }
     setBusy(true);
@@ -253,8 +290,10 @@ export function LocalDockyardLink({
     const result = await command({ target: { environmentId }, action: "start" });
     if (result._tag === "Failure") setFailed(true);
     else {
-      setState(result.value);
-      if (result.value.token) await openSignIn(result.value.token).catch(() => setFailed(true));
+      setLocalDockyardLinkState(environmentId, result.value);
+      if (result.value.token) {
+        await openSignIn(result.value.token, result.value.origin).catch(() => setFailed(true));
+      }
     }
     setBusy(false);
   };
@@ -267,9 +306,15 @@ export function LocalDockyardLink({
       return;
     }
     setFailed(false);
-    setState(result.value);
+    setLocalDockyardLinkState(environmentId, result.value);
   };
   const linked = state?.status === "linked";
+  const linkedAccountLabel = state?.account?.login?.trim()
+    ? `@${state.account.login.trim().replace(/^@+/, "")}`
+    : state?.account?.displayName?.trim() || "";
+  const linkedTitle = linkedAccountLabel
+    ? gt`Connected as ${{ account: linkedAccountLabel }}`
+    : gt`Connected`;
   const description = gt`Sync thread history and project details with your GitHub account on Dockyard 7. Files and execution stay on this machine.`;
   if (startup) {
     if ((!state && !failed && !busy) || linked) return null;
@@ -322,7 +367,7 @@ export function LocalDockyardLink({
   return (
     <SettingsSection title="D7" id="d7-machines">
       <SettingsRow
-        title={waiting ? "D7 · " + state?.code : linked ? gt`Connected` : gt`Sign in to Dockyard 7`}
+        title={waiting ? "D7 · " + state?.code : linked ? linkedTitle : gt`Sign in to Dockyard 7`}
         description={
           failed
             ? gt`Could not connect. Try again.`
