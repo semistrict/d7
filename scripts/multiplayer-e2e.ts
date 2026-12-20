@@ -1,0 +1,837 @@
+// oxlint-disable effecttsgo/global-console, effecttsgo/global-timers, effecttsgo/global-date, effecttsgo/global-random -- standalone Playwright multiplayer E2E test runner with no Effect runtime
+import * as NodeUtil from "node:util";
+import {
+  assert,
+  GITEA_USERS,
+  MultiplayerHarness,
+  waitUntil,
+  type DockyardUserSession,
+} from "./multiplayer-e2e/harness.ts";
+
+interface ContextResponse {
+  readonly user: {
+    readonly userId: string;
+    readonly login: string;
+    readonly displayName: string;
+    readonly myTeamSlugs?: ReadonlyArray<string>;
+  };
+  readonly activeOrg: {
+    readonly id: string;
+    readonly slug: string;
+    readonly name: string;
+    readonly role: string;
+  };
+  readonly orgs: ReadonlyArray<{
+    readonly id: string;
+    readonly slug: string;
+    readonly name: string;
+    readonly isPersonal?: boolean;
+  }>;
+  readonly teams: ReadonlyArray<{
+    readonly teamId: string;
+    readonly slug: string;
+    readonly name: string;
+    readonly isMember?: boolean;
+  }>;
+  readonly members: ReadonlyArray<{
+    readonly userId: string;
+    readonly login: string;
+    readonly displayName: string;
+    readonly role: string;
+    readonly teamSlugs?: ReadonlyArray<string>;
+  }>;
+  readonly forge: {
+    readonly kind: string;
+    readonly displayName: string;
+  };
+}
+
+interface WorkstreamSummaryResponse {
+  readonly workstream: {
+    readonly id: string;
+    readonly title: string;
+    readonly goal: string;
+    readonly status: string;
+    readonly teamSlug: string | null;
+    readonly teamId: string | null;
+  };
+}
+
+interface WorkstreamDetailResponse {
+  readonly workstream: {
+    readonly id: string;
+    readonly title: string;
+    readonly goal: string;
+    readonly status: string;
+    readonly teamSlug: string | null;
+  };
+  readonly items: ReadonlyArray<{
+    readonly id: string;
+    readonly kind: string;
+    readonly title: string;
+    readonly body: string;
+    readonly status: string | null;
+    readonly author: {
+      readonly userId: string;
+      readonly displayName: string;
+    };
+  }>;
+}
+
+interface WorkstreamItemResponse {
+  readonly item: {
+    readonly id: string;
+    readonly kind: string;
+    readonly title: string;
+    readonly status: string | null;
+  };
+}
+
+interface ThreadAccessSummaryResponse {
+  readonly access?: {
+    readonly threadId: string;
+    readonly accessMode: "private" | "org_view" | "org_collaborate";
+    readonly myRole: "owner" | "collaborate" | "view" | "none";
+    readonly collaboratorUserIds?: ReadonlyArray<string>;
+    readonly collaboratorTeamIds?: ReadonlyArray<string>;
+  };
+}
+
+const rawArgs = process.argv.slice(2);
+const cliArgs = rawArgs[0] === "--" ? rawArgs.slice(1) : rawArgs;
+const { values } = NodeUtil.parseArgs({
+  args: cliArgs,
+  options: {
+    headed: { type: "boolean", default: false },
+    "skip-web-build": { type: "boolean", default: false },
+    "keep-running": { type: "boolean", default: false },
+    filter: { type: "string" },
+    "cloud-port": { type: "string", default: "8787" },
+    "gitea-port": { type: "string", default: "3000" },
+  },
+});
+
+const filterPattern = values.filter?.trim().toLowerCase() ?? "";
+
+async function runSuite(name: string, fn: () => Promise<void>): Promise<"passed" | "skipped"> {
+  if (filterPattern && !name.toLowerCase().includes(filterPattern)) {
+    console.log(`○ SKIP  ${name}`);
+    return "skipped";
+  }
+  const startedAt = Date.now();
+  console.log(`\n▶ RUN   ${name}`);
+  await fn();
+  const elapsed = ((Date.now() - startedAt) / 1000).toFixed(1);
+  console.log(`✓ PASS  ${name} (${elapsed}s)`);
+  return "passed";
+}
+
+async function openWorkstream(session: DockyardUserSession, cloudOrigin: string, wsId: string) {
+  await session.page.goto(`${cloudOrigin}/workstreams/${encodeURIComponent(wsId)}`, {
+    waitUntil: "domcontentloaded",
+  });
+  await session.page
+    .locator('[data-dockyard-org-switcher="true"]')
+    .waitFor({ state: "visible", timeout: 20_000 });
+}
+
+async function countFollowButtons(session: DockyardUserSession, displayName: string) {
+  return session.page.evaluate((name) => {
+    const selector = `button[aria-label="Follow ${name}"], button[aria-label="Stop following ${name}"]`;
+    return Array.from(document.querySelectorAll(selector)).filter(
+      (el) => !el.closest('[aria-label="Threads"]'),
+    ).length;
+  }, displayName);
+}
+
+async function main() {
+  const harness = new MultiplayerHarness({
+    headed: values.headed,
+    skipWebBuild: values["skip-web-build"],
+    keepRunning: values["keep-running"],
+    cloudPort: Number(values["cloud-port"]),
+    giteaPort: Number(values["gitea-port"]),
+  });
+
+  const runSuffix = Date.now().toString(36).slice(-5);
+  const suiteResults: Array<{ name: string; status: "passed" | "skipped" }> = [];
+
+  try {
+    await harness.start();
+
+    // Open 4 simultaneous isolated browser sessions:
+    // - alice-1 & alice-2: SAME user across 2 separate browser sessions / laptops
+    // - bob: second distinct user (acme member, team: core-eng)
+    // - carol: third distinct user (acme member, team: design)
+    const [alice1, alice2, bob, carol] = await Promise.all([
+      harness.createUserSession("alice-1", GITEA_USERS.alice),
+      harness.createUserSession("alice-2", GITEA_USERS.alice),
+      harness.createUserSession("bob", GITEA_USERS.bob),
+      harness.createUserSession("carol", GITEA_USERS.carol),
+    ]);
+
+    const aliceCtxRef: { value: ContextResponse | null } = { value: null };
+    const bobCtxRef: { value: ContextResponse | null } = { value: null };
+    const carolCtxRef: { value: ContextResponse | null } = { value: null };
+
+    suiteResults.push({
+      name: "1. Multi-user & same-user Gitea OAuth2 login, org & team sync",
+      status: await runSuite(
+        "1. Multi-user & same-user Gitea OAuth2 login, org & team sync",
+        async () => {
+          // Switch all 4 sessions into the shared "acme" org
+          await Promise.all([
+            alice1.switchToOrg("acme"),
+            alice2.switchToOrg("acme"),
+            bob.switchToOrg("acme"),
+            carol.switchToOrg("acme"),
+          ]);
+
+          const [a1Ctx, a2Ctx, bCtx, cCtx] = await Promise.all([
+            alice1.apiJson<ContextResponse>("/api/dockyard/context"),
+            alice2.apiJson<ContextResponse>("/api/dockyard/context"),
+            bob.apiJson<ContextResponse>("/api/dockyard/context"),
+            carol.apiJson<ContextResponse>("/api/dockyard/context"),
+          ]);
+
+          for (const [label, res] of [
+            ["alice-1", a1Ctx],
+            ["alice-2", a2Ctx],
+            ["bob", bCtx],
+            ["carol", cCtx],
+          ] as const) {
+            assert(res.ok, `${label} /api/dockyard/context failed (${res.status})`);
+            assert(res.data.forge.kind === "gitea", `${label} expected forge.kind=gitea`);
+            assert(res.data.activeOrg.slug === "acme", `${label} expected activeOrg=acme`);
+          }
+
+          assert(
+            a1Ctx.data.user.userId &&
+              a1Ctx.data.user.userId === a2Ctx.data.user.userId &&
+              a1Ctx.data.user.login === "alice",
+            "alice-1 and alice-2 must resolve to the same authenticated alice user",
+          );
+          assert(bCtx.data.user.login === "bob", "bob session must authenticate as bob");
+          assert(cCtx.data.user.login === "carol", "carol session must authenticate as carol");
+          assert(
+            a1Ctx.data.activeOrg.role === "admin" || a1Ctx.data.activeOrg.role === "owner",
+            `alice should be org admin/owner, got ${a1Ctx.data.activeOrg.role}`,
+          );
+          assert(
+            bCtx.data.teams.some((t) => t.slug === "core-eng" && t.isMember),
+            "bob must belong to core-eng team",
+          );
+          assert(
+            cCtx.data.teams.some((t) => t.slug === "design" && t.isMember),
+            "carol must belong to design team",
+          );
+          assert(
+            !cCtx.data.teams.some((t) => t.slug === "core-eng" && t.isMember),
+            "carol must NOT belong to core-eng team",
+          );
+
+          // Verify bottom-left account switcher reflects each user's identity in the UI
+          for (const [session, expectedName] of [
+            [alice1, "Alice Chen"],
+            [alice2, "Alice Chen"],
+            [bob, "Bob Rivera"],
+            [carol, "Carol Patel"],
+          ] as const) {
+            const text = await session.page
+              .locator('[data-dockyard-org-switcher="true"]')
+              .innerText();
+            assert(
+              text.includes(expectedName) && text.toLowerCase().includes("acme"),
+              `${session.label} bottom-left switcher missing "${expectedName}" / "acme": got ${JSON.stringify(text)}`,
+            );
+          }
+
+          aliceCtxRef.value = a1Ctx.data;
+          bobCtxRef.value = bCtx.data;
+          carolCtxRef.value = cCtx.data;
+        },
+      ),
+    });
+
+    // Shared workstreams created during tests so later suites reuse them cleanly
+    let wsOrgId = "";
+    let wsTeamId = "";
+    const wsOrgTitle = `Ship Multiplayer ${runSuffix}`;
+    const wsTeamTitle = `Core Engine ${runSuffix}`;
+
+    suiteResults.push({
+      name: "2. Live Workstreams sync across 4 sessions (org + team scoping, tasks, checks, notes)",
+      status: await runSuite(
+        "2. Live Workstreams sync across 4 sessions (org + team scoping, tasks, checks, notes)",
+        async () => {
+          const createOrgWs = await alice1.apiJson<WorkstreamSummaryResponse>(
+            "/api/dockyard/workstreams",
+            {
+              method: "POST",
+              body: {
+                title: wsOrgTitle,
+                goal: "Coordinate multi-laptop E2E verification",
+                template: "feature",
+              },
+            },
+          );
+          assert(
+            createOrgWs.ok && createOrgWs.data.workstream?.id,
+            `Failed to create org workstream (${createOrgWs.status})`,
+          );
+          wsOrgId = createOrgWs.data.workstream.id;
+
+          const createTeamWs = await alice1.apiJson<WorkstreamSummaryResponse>(
+            "/api/dockyard/workstreams",
+            {
+              method: "POST",
+              body: {
+                title: wsTeamTitle,
+                goal: "Core engineering track",
+                template: "feature",
+                teamSlug: "core-eng",
+              },
+            },
+          );
+          assert(
+            createTeamWs.ok && createTeamWs.data.workstream?.id,
+            `Failed to create team workstream (${createTeamWs.status})`,
+          );
+          wsTeamId = createTeamWs.data.workstream.id;
+          assert(
+            createTeamWs.data.workstream.teamSlug === "core-eng",
+            `Expected teamSlug="core-eng", got ${String(createTeamWs.data.workstream.teamSlug)}`,
+          );
+
+          // Verify LIVE push (no page reload!) into alice-2, bob, and carol's sidebars
+          for (const peer of [alice2, bob, carol]) {
+            await waitUntil(
+              `${peer.label} sees "${wsOrgTitle}" live in sidebar without reload`,
+              async () =>
+                (
+                  await peer.page
+                    .locator('[aria-label="Threads"]')
+                    .first()
+                    .innerText({ timeout: 2_000 })
+                ).includes(wsOrgTitle),
+              15_000,
+            );
+          }
+
+          // Open the org workstream in all 4 sessions simultaneously
+          await Promise.all([
+            openWorkstream(alice1, harness.cloudOrigin, wsOrgId),
+            openWorkstream(alice2, harness.cloudOrigin, wsOrgId),
+            openWorkstream(bob, harness.cloudOrigin, wsOrgId),
+            openWorkstream(carol, harness.cloudOrigin, wsOrgId),
+          ]);
+
+          // Alice adds a task and a check; Bob adds a note & updates the task status
+          const taskTitle = `Verify live sync ${runSuffix}`;
+          const createdTask = await alice1.apiJson<WorkstreamItemResponse>(
+            `/api/dockyard/workstreams/${encodeURIComponent(wsOrgId)}/items`,
+            {
+              method: "POST",
+              body: { kind: "task", title: taskTitle, body: "Initial task from Alice" },
+            },
+          );
+          assert(createdTask.ok, `Alice add task failed (${createdTask.status})`);
+
+          const checkTitle = `All 4 sessions green ${runSuffix}`;
+          const createdCheck = await alice1.apiJson<WorkstreamItemResponse>(
+            `/api/dockyard/workstreams/${encodeURIComponent(wsOrgId)}/items`,
+            {
+              method: "POST",
+              body: { kind: "check", title: checkTitle, status: "passing" },
+            },
+          );
+          assert(createdCheck.ok, `Alice add check failed (${createdCheck.status})`);
+
+          // Assert Bob, Carol, and Alice-2 all see Alice's task live in the DOM
+          for (const peer of [alice2, bob, carol]) {
+            await waitUntil(
+              `${peer.label} sees task "${taskTitle}" live`,
+              async () => (await peer.page.locator("body").innerText()).includes(taskTitle),
+              15_000,
+            );
+          }
+
+          // Switch alice-1, alice-2, and carol to the "Notes & Decisions" tab BEFORE Bob posts,
+          // so we verify Bob's note streams live into all 3 panes without a page reload.
+          for (const peer of [alice1, alice2, carol]) {
+            await peer.page.locator('[role="tab"]:has-text("Notes")').first().click();
+          }
+
+          // Bob marks Alice's task done and posts a handoff note
+          const bobNote = `Bob verified from laptop 3 (${runSuffix})`;
+          const bobPatch = await bob.apiJson(
+            `/api/dockyard/workstreams/${encodeURIComponent(wsOrgId)}/items/${encodeURIComponent(createdTask.data.item.id)}`,
+            { method: "PATCH", body: { status: "done" } },
+          );
+          assert(bobPatch.ok, `Bob task patch failed (${bobPatch.status})`);
+
+          const bobPostNote = await bob.apiJson(
+            `/api/dockyard/workstreams/${encodeURIComponent(wsOrgId)}/items`,
+            { method: "POST", body: { kind: "note", title: "Handoff", body: bobNote } },
+          );
+          assert(bobPostNote.ok, `Bob add note failed (${bobPostNote.status})`);
+
+          // Verify Alice-1, Alice-2, and Carol receive Bob's note live with attribution
+          for (const peer of [alice1, alice2, carol]) {
+            await waitUntil(
+              `${peer.label} sees Bob's note "${bobNote}" live`,
+              async () => (await peer.page.locator("body").innerText()).includes(bobNote),
+              15_000,
+            );
+          }
+
+          const detail = await carol.apiJson<WorkstreamDetailResponse>(
+            `/api/dockyard/workstreams/${encodeURIComponent(wsOrgId)}`,
+          );
+          assert(detail.ok, `Carol GET workstream detail failed (${detail.status})`);
+          const syncedTask = detail.data.items.find((i) => i.id === createdTask.data.item.id);
+          assert(
+            syncedTask?.status === "done",
+            `Expected task status "done", got ${String(syncedTask?.status)}`,
+          );
+          const syncedNote = detail.data.items.find((i) => i.body === bobNote);
+          assert(
+            syncedNote?.author.displayName === "Bob Rivera",
+            `Expected note attributed to Bob Rivera, got ${String(syncedNote?.author.displayName)}`,
+          );
+        },
+      ),
+    });
+
+    suiteResults.push({
+      name: "3. Live peer presence deduplication & same-user multi-session ref-counting",
+      status: await runSuite(
+        "3. Live peer presence deduplication & same-user multi-session ref-counting",
+        async () => {
+          if (!wsOrgId) {
+            const res = await alice1.apiJson<WorkstreamSummaryResponse>(
+              "/api/dockyard/workstreams",
+              { method: "POST", body: { title: wsOrgTitle, goal: "Presence test" } },
+            );
+            assert(res.ok, "Failed to create presence workstream");
+            wsOrgId = res.data.workstream.id;
+          }
+
+          // All 4 sessions (including BOTH alice-1 and alice-2) open the same workstream
+          await Promise.all([
+            openWorkstream(alice1, harness.cloudOrigin, wsOrgId),
+            openWorkstream(alice2, harness.cloudOrigin, wsOrgId),
+            openWorkstream(bob, harness.cloudOrigin, wsOrgId),
+            openWorkstream(carol, harness.cloudOrigin, wsOrgId),
+          ]);
+
+          // Bob should see Alice Chen ONCE (deduplicated across alice-1 & alice-2) AND Carol Patel
+          await waitUntil(
+            "bob sees Alice Chen (1x) and Carol Patel present",
+            async () => {
+              const aliceCount = await countFollowButtons(bob, "Alice Chen");
+              const carolCount = await countFollowButtons(bob, "Carol Patel");
+              return aliceCount === 1 && carolCount === 1;
+            },
+            15_000,
+          );
+
+          // Navigate alice-1 away while alice-2 stays on wsOrgId:
+          // Bob MUST STILL see Alice Chen present!
+          await alice1.page.goto(`${harness.cloudOrigin}/`, { waitUntil: "domcontentloaded" });
+          await waitUntil(
+            "alice-1 left workstream while alice-2 stays",
+            async () => !alice1.page.url().includes(wsOrgId),
+            10_000,
+          );
+          // Give live presence throttle (250ms) plenty of time to settle, then verify Alice is STILL present
+          await new Promise((r) => setTimeout(r, 900));
+          const stillPresentCount = await countFollowButtons(bob, "Alice Chen");
+          assert(
+            stillPresentCount === 1,
+            `Expected Alice Chen to remain present while alice-2 stays on workstream, got ${stillPresentCount}`,
+          );
+
+          // Now navigate alice-2 away too: Alice Chen should leave Bob's workstream presence
+          await alice2.page.goto(`${harness.cloudOrigin}/`, { waitUntil: "domcontentloaded" });
+          await waitUntil(
+            "Alice Chen leaves Bob's workstream presence after BOTH alice sessions leave",
+            async () => (await countFollowButtons(bob, "Alice Chen")) === 0,
+            15_000,
+          );
+        },
+      ),
+    });
+
+    suiteResults.push({
+      name: "4. Follow Mode drives live navigation across browser sessions",
+      status: await runSuite(
+        "4. Follow Mode drives live navigation across browser sessions",
+        async () => {
+          if (!wsOrgId) {
+            const r = await alice1.apiJson<WorkstreamSummaryResponse>("/api/dockyard/workstreams", {
+              method: "POST",
+              body: { title: wsOrgTitle, goal: "Follow A" },
+            });
+            wsOrgId = r.data.workstream.id;
+          }
+          if (!wsTeamId) {
+            const r = await alice1.apiJson<WorkstreamSummaryResponse>("/api/dockyard/workstreams", {
+              method: "POST",
+              body: { title: wsTeamTitle, goal: "Follow B", teamSlug: "core-eng" },
+            });
+            wsTeamId = r.data.workstream.id;
+          }
+
+          await Promise.all([
+            openWorkstream(alice1, harness.cloudOrigin, wsOrgId),
+            openWorkstream(bob, harness.cloudOrigin, wsOrgId),
+          ]);
+
+          // Bob clicks "Follow Alice Chen"
+          const followAliceBtn = bob.page.locator('button[aria-label="Follow Alice Chen"]').first();
+          await followAliceBtn.waitFor({ state: "visible", timeout: 15_000 });
+          await followAliceBtn.click();
+
+          await bob.page
+            .locator('button[aria-label="Stop following Alice Chen"]')
+            .first()
+            .waitFor({ state: "visible", timeout: 10_000 });
+
+          // Alice navigates to the second workstream -> Bob's browser MUST follow automatically!
+          await openWorkstream(alice1, harness.cloudOrigin, wsTeamId);
+          await waitUntil(
+            `Bob automatically followed Alice to /workstreams/${wsTeamId}`,
+            async () => bob.page.url().includes(`/workstreams/${wsTeamId}`),
+            15_000,
+          );
+
+          // Bob unfollows Alice -> Alice navigates back -> Bob MUST stay on wsTeamId
+          const unfollowBtn = bob.page
+            .locator('button[aria-label="Stop following Alice Chen"]')
+            .first();
+          await unfollowBtn.waitFor({ state: "visible", timeout: 10_000 });
+          await unfollowBtn.click();
+
+          await openWorkstream(alice1, harness.cloudOrigin, wsOrgId);
+          await new Promise((r) => setTimeout(r, 1000));
+          assert(
+            bob.page.url().includes(`/workstreams/${wsTeamId}`),
+            `Bob should stay on ${wsTeamId} after unfollowing, got ${bob.page.url()}`,
+          );
+        },
+      ),
+    });
+
+    suiteResults.push({
+      name: "5. User-owned thread access controls (private / org_view / team / collaborators)",
+      status: await runSuite(
+        "5. User-owned thread access controls (private / org_view / team / collaborators)",
+        async () => {
+          const aliceCtx =
+            aliceCtxRef.value ??
+            (await alice1.apiJson<ContextResponse>("/api/dockyard/context")).data;
+          const bobCtx =
+            bobCtxRef.value ?? (await bob.apiJson<ContextResponse>("/api/dockyard/context")).data;
+          const carolCtx =
+            carolCtxRef.value ??
+            (await carol.apiJson<ContextResponse>("/api/dockyard/context")).data;
+          const coreEngTeam = aliceCtx.teams.find((t) => t.slug === "core-eng");
+          assert(coreEngTeam?.teamId, "core-eng team with teamId must exist in acme org");
+
+          // Ensure the seeded Gitea repo (acme/demo-app) is added as a project in the org
+          const existingProjects = await alice1.apiJson<{
+            projects?: ReadonlyArray<{ id: string; repoFullName?: string | null; title?: string }>;
+          }>("/api/dockyard/context");
+          let projectId = existingProjects.data?.projects?.find(
+            (p) => p.repoFullName === "acme/demo-app" || p.title === "demo-app",
+          )?.id;
+          if (!projectId) {
+            const addProject = await alice1.apiJson<{
+              project?: { id: string };
+              id?: string;
+            }>("/api/dockyard/projects", {
+              method: "POST",
+              body: { repoFullName: "acme/demo-app" },
+            });
+            assert(
+              addProject.ok,
+              `Failed to add Gitea repo acme/demo-app (${addProject.status}): ${JSON.stringify(addProject.data)}`,
+            );
+            projectId = addProject.data?.project?.id ?? addProject.data?.id;
+          }
+          assert(projectId, "Expected projectId for acme/demo-app");
+
+          // Prewarm an Alice-owned thread in the shared org hub
+          const threadId = `thr_e2e_${runSuffix}_${Math.random().toString(36).slice(2, 8)}`;
+          const prewarmRes = await alice1.apiJson<{
+            ok?: boolean;
+            threadId?: string;
+          }>("/api/dockyard/threads/prewarm", {
+            method: "POST",
+            body: { threadId, projectId },
+          });
+          assert(
+            prewarmRes.ok,
+            `Expected /api/dockyard/threads/prewarm to succeed (${prewarmRes.status}): ${JSON.stringify(prewarmRes.data)}`,
+          );
+
+          // Default accessMode is org_view: Alice (both sessions) = owner, Bob & Carol = view
+          const [a1Init, a2Init, bInit, cInit] = await Promise.all([
+            alice1.apiJson<ThreadAccessSummaryResponse>(
+              `/api/dockyard/threads/${encodeURIComponent(threadId)}/access`,
+            ),
+            alice2.apiJson<ThreadAccessSummaryResponse>(
+              `/api/dockyard/threads/${encodeURIComponent(threadId)}/access`,
+            ),
+            bob.apiJson<ThreadAccessSummaryResponse>(
+              `/api/dockyard/threads/${encodeURIComponent(threadId)}/access`,
+            ),
+            carol.apiJson<ThreadAccessSummaryResponse>(
+              `/api/dockyard/threads/${encodeURIComponent(threadId)}/access`,
+            ),
+          ]);
+          assert(
+            a1Init.ok && a1Init.data.access?.myRole === "owner",
+            `alice-1 should own the thread (status=${a1Init.status}, data=${JSON.stringify(a1Init.data)})`,
+          );
+          assert(
+            a2Init.ok && a2Init.data.access?.myRole === "owner",
+            "alice-2 should also own the thread",
+          );
+          assert(bInit.ok && bInit.data.access?.myRole === "view", "bob should default to view");
+          assert(cInit.ok && cInit.data.access?.myRole === "view", "carol should default to view");
+
+          // Non-owner Bob cannot mutate Alice's thread access
+          const bobMutate = await bob.apiJson(
+            `/api/dockyard/threads/${encodeURIComponent(threadId)}/access`,
+            { method: "PUT", body: { accessMode: "private" } },
+          );
+          assert(
+            bobMutate.status === 403,
+            `Expected 403 for Bob mutating access, got ${bobMutate.status}`,
+          );
+
+          // Switch to private: Bob & Carol lose access (404 masked), Alice-1 & Alice-2 keep owner
+          const setPrivate = await alice1.apiJson<ThreadAccessSummaryResponse>(
+            `/api/dockyard/threads/${encodeURIComponent(threadId)}/access`,
+            { method: "PUT", body: { accessMode: "private" } },
+          );
+          assert(
+            setPrivate.ok && setPrivate.data.access?.accessMode === "private",
+            "set private failed",
+          );
+
+          const [a2Priv, bPriv, cPriv] = await Promise.all([
+            alice2.apiJson<ThreadAccessSummaryResponse>(
+              `/api/dockyard/threads/${encodeURIComponent(threadId)}/access`,
+            ),
+            bob.apiJson<ThreadAccessSummaryResponse>(
+              `/api/dockyard/threads/${encodeURIComponent(threadId)}/access`,
+            ),
+            carol.apiJson<ThreadAccessSummaryResponse>(
+              `/api/dockyard/threads/${encodeURIComponent(threadId)}/access`,
+            ),
+          ]);
+          assert(
+            a2Priv.ok && a2Priv.data.access?.myRole === "owner",
+            "alice-2 retains owner on private",
+          );
+          assert(
+            bPriv.status === 404 || bPriv.status === 403 || bPriv.data?.access?.myRole === "none",
+            `bob must be blocked on private thread (status=${bPriv.status})`,
+          );
+          assert(
+            cPriv.status === 404 || cPriv.status === 403 || cPriv.data?.access?.myRole === "none",
+            `carol must be blocked on private thread (status=${cPriv.status})`,
+          );
+
+          // Grant core-eng team collaborator access on org_view: Bob (core-eng) gets collaborate, Carol (design only) stays view
+          const setTeam = await alice1.apiJson<ThreadAccessSummaryResponse>(
+            `/api/dockyard/threads/${encodeURIComponent(threadId)}/access`,
+            {
+              method: "PUT",
+              body: { accessMode: "org_view", collaboratorTeamIds: [coreEngTeam.teamId] },
+            },
+          );
+          assert(
+            setTeam.ok && setTeam.data.access?.accessMode === "org_view",
+            "set team collaborator access failed",
+          );
+
+          const [bTeam, cTeam] = await Promise.all([
+            bob.apiJson<ThreadAccessSummaryResponse>(
+              `/api/dockyard/threads/${encodeURIComponent(threadId)}/access`,
+            ),
+            carol.apiJson<ThreadAccessSummaryResponse>(
+              `/api/dockyard/threads/${encodeURIComponent(threadId)}/access`,
+            ),
+          ]);
+          assert(
+            bTeam.ok && bTeam.data.access?.myRole === "collaborate",
+            `bob in core-eng must get collaborate access, got ${JSON.stringify(bTeam.data)}`,
+          );
+          assert(
+            cTeam.ok && cTeam.data.access?.myRole === "view",
+            `carol outside core-eng must stay view, got ${JSON.stringify(cTeam.data)}`,
+          );
+
+          // Add Bob as explicit collaborator on org_view: Bob upgrades to collaborate, Carol = view
+          assert(bobCtx.user.userId, "bob userId must be present");
+          const setCollab = await alice1.apiJson<ThreadAccessSummaryResponse>(
+            `/api/dockyard/threads/${encodeURIComponent(threadId)}/access`,
+            {
+              method: "PUT",
+              body: {
+                accessMode: "org_view",
+                collaboratorUserIds: [bobCtx.user.userId],
+                collaboratorTeamIds: [],
+              },
+            },
+          );
+          assert(setCollab.ok, "grant collaborator failed");
+
+          const [bCollab, cCollab] = await Promise.all([
+            bob.apiJson<ThreadAccessSummaryResponse>(
+              `/api/dockyard/threads/${encodeURIComponent(threadId)}/access`,
+            ),
+            carol.apiJson<ThreadAccessSummaryResponse>(
+              `/api/dockyard/threads/${encodeURIComponent(threadId)}/access`,
+            ),
+          ]);
+          assert(
+            bCollab.ok && bCollab.data.access?.myRole === "collaborate",
+            `bob should upgrade to collaborate, got ${JSON.stringify(bCollab.data)}`,
+          );
+          assert(
+            cCollab.ok && cCollab.data.access?.myRole === "view",
+            `carol (${carolCtx.user.login}) should remain view, got ${JSON.stringify(cCollab.data)}`,
+          );
+
+          // Revoke Bob collaborator -> Bob downgrades back to view
+          const revokeCollab = await alice1.apiJson<ThreadAccessSummaryResponse>(
+            `/api/dockyard/threads/${encodeURIComponent(threadId)}/access`,
+            { method: "PUT", body: { accessMode: "org_view", collaboratorUserIds: [] } },
+          );
+          assert(revokeCollab.ok, "revoke collaborator failed");
+          const bAfter = await bob.apiJson<ThreadAccessSummaryResponse>(
+            `/api/dockyard/threads/${encodeURIComponent(threadId)}/access`,
+          );
+          assert(
+            bAfter.ok && bAfter.data.access?.myRole === "view",
+            "bob must downgrade back to view",
+          );
+        },
+      ),
+    });
+
+    suiteResults.push({
+      name: "6. Local-machine laptop startup gate, website approval, bottom-left signed-in user & sign-out",
+      status: await runSuite(
+        "6. Local-machine laptop startup gate, website approval, bottom-left signed-in user & sign-out",
+        async () => {
+          const laptop = await harness.startLocalLaptop("alice");
+
+          // 1. Fresh local laptop MUST show the non-dismissible startup login gate with an 8-char code
+          const gate = laptop.page.locator('[data-dockyard-startup-gate="true"]');
+          await gate.waitFor({ state: "visible", timeout: 25_000 });
+          const gateText = await gate.innerText();
+          assert(
+            gateText.includes("Sign in to Dockyard 7"),
+            `Expected startup gate heading, got ${JSON.stringify(gateText)}`,
+          );
+          const codeMatch = /\b([0-9a-f]{8})\b/.exec(gateText);
+          assert(codeMatch, `Expected 8-char confirmation code in startup gate: ${gateText}`);
+          const expectedCode = codeMatch[1]!;
+
+          // 2. Clicking "Sign in" opens the local cloud approval URL with ?d7Link= (which redirects
+          //    unauthenticated contexts through /api/auth/login?returnTo=/settings/connections?d7Link=...)
+          const [popup] = await Promise.all([
+            laptop.context.waitForEvent("page"),
+            gate.locator('button:has-text("Sign in")').click(),
+          ]);
+          const linkToken = await waitUntil(
+            "popup navigated to approval URL with d7Link token",
+            async () => {
+              const raw = popup.url();
+              if (!raw || raw === "about:blank") return false;
+              const parsed = new URL(raw);
+              const direct = parsed.searchParams.get("d7Link");
+              if (direct) return direct;
+              const returnTo = parsed.searchParams.get("returnTo");
+              if (returnTo) {
+                const nested = new URL(returnTo, parsed.origin).searchParams.get("d7Link");
+                if (nested) return nested;
+              }
+              return false;
+            },
+            15_000,
+          );
+          await popup.close();
+
+          // 3. Approve in Alice's logged-in browser session (alice-1) and verify matching 8-char code
+          await alice1.page.goto(
+            `${harness.cloudOrigin}/settings/connections?d7Link=${encodeURIComponent(linkToken)}`,
+            { waitUntil: "domcontentloaded" },
+          );
+          const approveDialog = alice1.page
+            .locator('[role="dialog"]')
+            .filter({ hasText: expectedCode })
+            .first();
+          await approveDialog.waitFor({ state: "visible", timeout: 15_000 });
+          await approveDialog.locator('button:has-text("Sign in")').click();
+
+          // 4. Local laptop automatically dismisses startup gate and unlocks!
+          await gate.waitFor({ state: "hidden", timeout: 20_000 });
+
+          // Dismiss /welcome if shown so we enter the main sidebar workspace
+          const startBtn = laptop.page.locator('button:has-text("Start")').first();
+          if (await startBtn.isVisible().catch(() => false)) {
+            await startBtn.click();
+          }
+
+          // 5. Bottom-left sidebar on the local laptop MUST show Alice Chen (@alice · Dockyard 7)!
+          const localSwitcher = laptop.page.locator('[data-dockyard-org-switcher="local"]');
+          await localSwitcher.waitFor({ state: "visible", timeout: 20_000 });
+          await waitUntil(
+            "local laptop bottom-left switcher displays Alice Chen and @alice",
+            async () => {
+              const text = await localSwitcher.innerText();
+              return text.includes("Alice Chen") && text.includes("@alice");
+            },
+            15_000,
+          );
+
+          // 6. Verify Alice's cloud session sees the linked laptop Online under Settings → Environments
+          await waitUntil(
+            "alice-1 Settings -> Environments lists the linked laptop Online",
+            async () => {
+              const text = await alice1.page.locator("body").innerText();
+              return text.includes("Online") && text.includes("Unlink");
+            },
+            20_000,
+          );
+
+          // 7. Sign out from the local laptop's bottom-left account menu -> startup gate MUST re-appear!
+          await localSwitcher.locator("button").first().click();
+          const signOutItem = laptop.page.locator('[role="menuitem"]:has-text("Sign out")').first();
+          await signOutItem.waitFor({ state: "visible", timeout: 10_000 });
+          await signOutItem.click();
+
+          await gate.waitFor({ state: "visible", timeout: 15_000 });
+          await localSwitcher.waitFor({ state: "hidden", timeout: 10_000 });
+        },
+      ),
+    });
+
+    const passedCount = suiteResults.filter((r) => r.status === "passed").length;
+    const skippedCount = suiteResults.filter((r) => r.status === "skipped").length;
+    console.log(
+      `\n========================================================\nMultiplayer E2E complete: ${passedCount} passed, ${skippedCount} skipped\n========================================================`,
+    );
+  } finally {
+    await harness.stop();
+  }
+}
+
+await main();

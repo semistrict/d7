@@ -50,11 +50,38 @@ export function isDockyardCloud(): boolean {
   );
 }
 
+function normalizeDockyardRelayUrl(value: string): string | null {
+  const secure = normalizeSecureRelayUrl(value);
+  if (secure) return secure;
+  const pageOrigin = typeof window !== "undefined" ? window.location?.origin : undefined;
+  if (!pageOrigin) return null;
+  try {
+    const url = new URL(value.trim());
+    const isLoopback =
+      url.hostname === "localhost" || url.hostname === "127.0.0.1" || url.hostname === "[::1]";
+    if (
+      url.protocol === "http:" &&
+      isLoopback &&
+      url.origin === pageOrigin &&
+      url.username.length === 0 &&
+      url.password.length === 0 &&
+      url.search.length === 0 &&
+      url.hash.length === 0 &&
+      /^\/+$/u.test(url.pathname)
+    ) {
+      return url.origin;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
 export function dockyardRelay() {
   if (!isDockyardCloud()) return null;
   const config = (window as { __D7_RELAY__?: { relayUrl: string; accountId: string } })
     .__D7_RELAY__;
-  const relayUrl = normalizeSecureRelayUrl(config?.relayUrl ?? "");
+  const relayUrl = normalizeDockyardRelayUrl(config?.relayUrl ?? "");
   return relayUrl && config?.accountId ? { relayUrl, accountId: config.accountId } : null;
 }
 
