@@ -1,6 +1,6 @@
 import { T, useGT, useMessages, Var } from "gt-react";
 import { ArrowUpIcon, PencilIcon, XIcon } from "lucide-react";
-import { useEffect, useState, type FormEvent, type KeyboardEvent } from "react";
+import { useEffect, useState, type KeyboardEvent } from "react";
 import { markdownProseDirection } from "~/textDirection";
 import { formatRelativeElapsed } from "~/timestampFormat";
 import { DockyardMemberAvatar } from "../DockyardMemberAvatar";
@@ -145,14 +145,10 @@ function ThreadPromptSuggestionsTrayConnected({
         ).label;
         const isOwnSuggestion = suggestion.authorUserId === currentUserId;
 
-        const handleEditSubmit = (event: FormEvent<HTMLFormElement>) => {
-          event.preventDefault();
-          void handleSend(suggestion, editedText);
-        };
-
         const handleEditKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
           if (event.key === "Escape") {
             event.preventDefault();
+            event.stopPropagation();
             if (!isRowBusy) {
               setEditing(null);
             }
@@ -165,6 +161,7 @@ function ThreadPromptSuggestionsTrayConnected({
             !event.nativeEvent.isComposing
           ) {
             event.preventDefault();
+            event.stopPropagation();
             if (!event.repeat) {
               void handleSend(suggestion, editedText);
             }
@@ -262,7 +259,7 @@ function ThreadPromptSuggestionsTrayConnected({
             </div>
 
             {isEditingRow ? (
-              <form onSubmit={handleEditSubmit} className="flex flex-col gap-1.5 pl-5.5">
+              <div className="flex flex-col gap-1.5 pl-5.5">
                 <MentionTextarea
                   autoFocus
                   size="sm"
@@ -290,7 +287,7 @@ function ThreadPromptSuggestionsTrayConnected({
                     <T context="verb, cancels editing a suggested prompt">Cancel</T>
                   </Button>
                   <Button
-                    type="submit"
+                    type="button"
                     size="xs"
                     variant="default"
                     data-suggestion-edit-send="true"
@@ -298,6 +295,7 @@ function ThreadPromptSuggestionsTrayConnected({
                       isAnyBusy || disabledSend || !onSendSuggestion || editedText.trim() === ""
                     }
                     aria-busy={isRowBusy && busySuggestion?.action === "send"}
+                    onClick={() => void handleSend(suggestion, editedText)}
                   >
                     {isRowBusy && busySuggestion?.action === "send" ? (
                       <Spinner size="xs" />
@@ -307,7 +305,7 @@ function ThreadPromptSuggestionsTrayConnected({
                     <T context="verb, sends the edited prompt suggestion">Send</T>
                   </Button>
                 </div>
-              </form>
+              </div>
             ) : (
               <div className="flex flex-col gap-0.5 pl-5.5">
                 <p

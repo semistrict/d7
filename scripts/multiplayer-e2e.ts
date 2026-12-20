@@ -974,8 +974,8 @@ async function main() {
             `Expected 403 for view-only prompt, got ${blockedPrompt.status}`,
           );
 
-          // 4. Alice upgrades thread access to Org: Collaborate -> Bob's composer unlocks LIVE without reload!
-          const shareCollab = await alice1.apiJson<ThreadAccessSummaryResponse>(
+          // 4. Alice upgrades thread access to Org: Suggest (org_collaborate) -> Bob's suggestion composer unlocks LIVE without reload!
+          const shareSuggest = await alice1.apiJson<ThreadAccessSummaryResponse>(
             `/api/dockyard/threads/${encodeURIComponent(aliceThreadId)}/access`,
             {
               method: "PUT",
@@ -983,56 +983,76 @@ async function main() {
             },
           );
           assert(
-            shareCollab.ok && shareCollab.data.access?.accessMode === "org_collaborate",
-            `Failed to upgrade thread to org_collaborate (${shareCollab.status})`,
+            shareSuggest.ok && shareSuggest.data.access?.accessMode === "org_collaborate",
+            `Failed to upgrade thread to org_collaborate (${shareSuggest.status})`,
           );
 
-          const collabComposer = bob.page.locator('[data-shared-thread-composer="true"]');
-          await collabComposer.waitFor({ state: "visible", timeout: 15_000 });
+          // Even with Can suggest access, direct POST /prompt from non-owner Bob MUST still be rejected with 403!
+          const blockedNonOwnerPrompt = await bob.apiJson(
+            `/api/dockyard/threads/${encodeURIComponent(aliceThreadId)}/prompt`,
+            {
+              method: "POST",
+              body: {
+                environmentId: aliceEnvId,
+                text: "Non-owner direct execution must be blocked",
+              },
+            },
+          );
+          assert(
+            blockedNonOwnerPrompt.status === 403,
+            `Expected 403 for non-owner direct prompt even with suggest access, got ${blockedNonOwnerPrompt.status}`,
+          );
 
-          // 5. Bob submits a collaborator prompt straight into Alice's local laptop!
-          const collabPrompt = `Also verify Stripe webhook signature headers ${runSuffix}`;
-          const collabTextarea = collabComposer.locator("textarea").first();
-          await collabTextarea.click();
-          await collabTextarea.fill(collabPrompt);
-          const [promptResponse] = await Promise.all([
+          const suggestionComposer = bob.page.locator(
+            '[data-shared-thread-suggestion-composer="true"]',
+          );
+          await suggestionComposer.waitFor({ state: "visible", timeout: 15_000 });
+
+          // 5. Bob submits Prompt Suggestion #1 -> appears live in Alice's laptop tray -> Alice sends in 1 click as herself!
+          const suggestedPrompt1 = `Also verify Stripe webhook signature headers ${runSuffix}`;
+          const suggestionTextarea = suggestionComposer.locator("textarea").first();
+          await suggestionTextarea.click();
+          await suggestionTextarea.fill(suggestedPrompt1);
+          const [suggestRes1] = await Promise.all([
             bob.page.waitForResponse(
               (res) =>
                 res
                   .url()
-                  .includes(`/api/dockyard/threads/${encodeURIComponent(aliceThreadId)}/prompt`) &&
-                res.request().method() === "POST",
+                  .includes(
+                    `/api/dockyard/threads/${encodeURIComponent(aliceThreadId)}/suggestions`,
+                  ) && res.request().method() === "POST",
               { timeout: 15_000 },
             ),
-            collabTextarea.press("Enter"),
+            suggestionTextarea.press("Enter"),
           ]);
-          const promptRespBody = await promptResponse.text();
+          const suggestBody1 = await suggestRes1.text();
           assert(
-            promptResponse.ok(),
-            `Bob collaborator prompt POST failed (${promptResponse.status()}): ${promptRespBody}`,
+            suggestRes1.ok(),
+            `Bob prompt suggestion #1 POST failed (${suggestRes1.status()}): ${suggestBody1}`,
           );
 
-          // Both Bob's SharedThreadView AND Alice's local ChatView receive Bob's message live with clean text & attribution!
+          // Suggestion #1 appears live in Alice's local MacBook tray above her composer!
+          const aliceTray = laptop.page.locator('[data-thread-prompt-suggestions="true"]');
+          await aliceTray.waitFor({ state: "visible", timeout: 15_000 });
           await waitUntil(
-            "Bob's SharedThreadView shows his collaborator message live",
-            async () => (await bob.page.locator("body").innerText()).includes(collabPrompt),
-            20_000,
+            "Alice's local laptop tray displays Bob's suggested prompt",
+            async () => (await aliceTray.innerText()).includes(suggestedPrompt1),
+            15_000,
           );
+
+          // Alice clicks 1-click Send -> dispatched as Alice herself (no collaborator prefix) & streams live to Bob!
+          await aliceTray.locator('[data-suggestion-send="true"]').first().click();
+          await aliceTray.waitFor({ state: "hidden", timeout: 15_000 });
+
           await waitUntil(
-            "Alice's local laptop shows Bob's collaborator message and Bob Rivera attribution live",
-            async () => {
-              const text = await laptop.page.locator("body").innerText();
-              const hasAuthorBadge =
-                (await laptop.page
-                  .locator("[data-user-message-author]")
-                  .filter({ hasText: "Bob Rivera" })
-                  .count()) > 0;
-              return text.includes(collabPrompt) && hasAuthorBadge;
-            },
+            "Both Alice's laptop and Bob's SharedThreadView show the 1-click sent prompt",
+            async () =>
+              (await laptop.page.locator("body").innerText()).includes(suggestedPrompt1) &&
+              (await bob.page.locator("body").innerText()).includes(suggestedPrompt1),
             20_000,
           );
 
-          // Verify MachineDO stamped authoritative non-owner collaborator framing into Alice's local SQLite DB!
+          // Verify SQLite stores the turn cleanly as Alice herself with ZERO collaborator framing prefix!
           const sqlitePath = NodePath.join(laptop.homeDir, "userdata", "statev2.sqlite");
           const db = new NodeSqlite.DatabaseSync(sqlitePath, { readOnly: true });
           try {
@@ -1045,25 +1065,42 @@ async function main() {
               (r) =>
                 JSON.parse(r.payload_json) as {
                   text: string;
-                  context?: { author?: { displayName?: string; text?: string } };
+                  context?: { author?: { displayName?: string } };
                 },
             );
-            const bobMsg = parsedMessages.find((m) => m.text.includes(collabPrompt));
-            assert(bobMsg, `Expected Bob's message stored in Alice's statev2.sqlite`);
+            const sentMsg = parsedMessages.find((m) => m.text.includes(suggestedPrompt1));
+            assert(sentMsg, `Expected Alice's sent suggestion stored in statev2.sqlite`);
             assert(
-              bobMsg.text.startsWith(
-                "[Collaborator message from Bob Rivera (@bob) — not the thread owner (Alice Chen)]:\n",
-              ),
-              `Expected MachineDO non-owner collaborator prefix on stored model text, got: ${JSON.stringify(bobMsg.text)}`,
-            );
-            assert(
-              bobMsg.context?.author?.displayName === "Bob Rivera" &&
-                bobMsg.context?.author?.text === collabPrompt,
-              `Expected server-verified context.author on stored message, got: ${JSON.stringify(bobMsg.context)}`,
+              sentMsg.text.trim() === suggestedPrompt1 &&
+                !sentMsg.text.includes("[Collaborator message from"),
+              `Expected clean owner-authored prompt text without collaborator prefix, got: ${JSON.stringify(sentMsg.text)}`,
             );
           } finally {
             db.close();
           }
+
+          // 5b. Bob submits Prompt Suggestion #2 -> Alice edits it inline before sending -> edited prompt is dispatched as Alice!
+          const suggestedPrompt2 = `Check retry backoff ${runSuffix}`;
+          const editedPrompt2 = `Check retry backoff and exponential jitter ${runSuffix}`;
+          await suggestionTextarea.click();
+          await suggestionTextarea.fill(suggestedPrompt2);
+          await suggestionTextarea.press("Enter");
+
+          await aliceTray.waitFor({ state: "visible", timeout: 15_000 });
+          await aliceTray.locator('[data-suggestion-edit="true"]').first().click();
+          const editTextarea = aliceTray.locator("textarea").first();
+          await editTextarea.waitFor({ state: "visible", timeout: 10_000 });
+          await editTextarea.fill(editedPrompt2);
+          await aliceTray.locator('[data-suggestion-edit-send="true"]').first().click();
+          await aliceTray.waitFor({ state: "hidden", timeout: 15_000 });
+
+          await waitUntil(
+            "Both screens display Alice's edited version of Suggestion #2",
+            async () =>
+              (await laptop.page.locator("body").innerText()).includes(editedPrompt2) &&
+              (await bob.page.locator("body").innerText()).includes(editedPrompt2),
+            20_000,
+          );
 
           // 6. Alice flips thread back to Private -> MachineDO immediately disconnects Bob!
           const revokePrivate = await alice1.apiJson<ThreadAccessSummaryResponse>(
@@ -1075,7 +1112,7 @@ async function main() {
           );
           assert(revokePrivate.ok, `Failed to revoke thread to private (${revokePrivate.status})`);
 
-          await collabComposer.waitFor({ state: "hidden", timeout: 15_000 });
+          await suggestionComposer.waitFor({ state: "hidden", timeout: 15_000 });
           await waitUntil(
             "Bob's SharedThreadView shows revoked/unavailable state immediately",
             async () => {
@@ -1265,9 +1302,9 @@ async function main() {
           await mentionRow.waitFor({ state: "visible", timeout: 10_000 });
           await mentionRow.click();
 
-          // Clicking the mention navigates Bob straight into Alice's live SharedThreadView with Collaborator Composer!
+          // Clicking the mention navigates Bob straight into Alice's live SharedThreadView with Suggestion Composer!
           await bob.page
-            .locator('[data-shared-thread-composer="true"]')
+            .locator('[data-shared-thread-suggestion-composer="true"]')
             .waitFor({ state: "visible", timeout: 20_000 });
 
           // Rich @mention pill renders inside the actual chat message bubble on BOTH Alice's laptop and Bob's SharedThreadView!
@@ -1308,9 +1345,9 @@ async function main() {
           await aliceInboxPopover.waitFor({ state: "visible", timeout: 10_000 });
           await aliceInboxPopover.locator('button:has-text("Approve")').first().click();
 
-          // Carol's private-thread screen unlocks LIVE straight into the Collaborator Composer without reload!
+          // Carol's private-thread screen unlocks LIVE straight into the Suggestion Composer without reload!
           await carol.page
-            .locator('[data-shared-thread-composer="true"]')
+            .locator('[data-shared-thread-suggestion-composer="true"]')
             .waitFor({ state: "visible", timeout: 20_000 });
 
           // Carol clicks Leave thread -> popover closes & renders calm "You left this thread" state!
