@@ -6,12 +6,15 @@ import {
   getWorkstreamDetail,
   listAccessRequests,
   listMentions,
+  listPromptSuggestions,
+  listThreadPromptSuggestions,
   listWorkstreams,
   type MultiplayerLiveClientMessage,
   type MultiplayerLiveServerEvent,
   type OrgMentionNotification,
   type OrgPresencePeer,
   type OrgThreadAccessRequest,
+  type OrgThreadPromptSuggestion,
   type ThreadAccessSummary,
   type WorkstreamDetail,
   type WorkstreamItemRecord,
@@ -36,6 +39,7 @@ const EMPTY_PEERS: ReadonlyArray<OrgPresencePeer> = [];
 const EMPTY_MENTIONS: ReadonlyArray<OrgMentionNotification> = [];
 const EMPTY_SHARED_THREADS: ReadonlyArray<ThreadAccessSummary> = [];
 const EMPTY_ACCESS_REQUESTS: ReadonlyArray<OrgThreadAccessRequest> = [];
+const EMPTY_PROMPT_SUGGESTIONS: ReadonlyArray<OrgThreadPromptSuggestion> = [];
 const EMPTY_WORKSTREAM_DETAIL_STATE: WorkstreamDetailState = {
   detail: null,
   loading: false,
@@ -78,6 +82,13 @@ let incomingAccessRequestsSnapshot: ReadonlyArray<OrgThreadAccessRequest> = EMPT
 let outgoingAccessRequestByThreadId = new Map<string, OrgThreadAccessRequest>();
 let accessRequestsHydrated = false;
 let accessRequestsFetchInFlight = false;
+let promptSuggestions: ReadonlyArray<OrgThreadPromptSuggestion> = EMPTY_PROMPT_SUGGESTIONS;
+let promptSuggestionsByThreadId = new Map<string, ReadonlyArray<OrgThreadPromptSuggestion>>();
+let incomingPromptSuggestionsSnapshot: ReadonlyArray<OrgThreadPromptSuggestion> =
+  EMPTY_PROMPT_SUGGESTIONS;
+let promptSuggestionsHydrated = false;
+let promptSuggestionsFetchInFlight = false;
+const threadPromptSuggestionsInFlight = new Set<string>();
 
 const presenceStack: PresenceStackFrame[] = [];
 let typingThreadId: string | null = null;
@@ -86,6 +97,7 @@ let typingClearTimer: ReturnType<typeof setTimeout> | null = null;
 const listeners = new Set<() => void>();
 const mentionCreatedListeners = new Set<(mention: OrgMentionNotification) => void>();
 const accessRequestCreatedListeners = new Set<(request: OrgThreadAccessRequest) => void>();
+const promptSuggestionCreatedListeners = new Set<(suggestion: OrgThreadPromptSuggestion) => void>();
 let unsubscribeContext: (() => void) | null = null;
 let activeOrgId: string | null = null;
 let activeUserId: string | null = null;
@@ -176,6 +188,46 @@ function rebuildAccessRequestIndexes(): void {
   incoming.sort((a, b) => b.createdAt - a.createdAt);
   incomingAccessRequestsSnapshot = incoming.length === 0 ? EMPTY_ACCESS_REQUESTS : incoming;
   outgoingAccessRequestByThreadId = outgoingByThread;
+}
+
+function dedupePromptSuggestions(
+  list: ReadonlyArray<OrgThreadPromptSuggestion>,
+): ReadonlyArray<OrgThreadPromptSuggestion> {
+  if (list.length === 0) return EMPTY_PROMPT_SUGGESTIONS;
+  const byId = new Map<string, OrgThreadPromptSuggestion>();
+  for (const item of list) {
+    byId.set(item.id, item);
+  }
+  return Array.from(byId.values());
+}
+
+function rebuildPromptSuggestionIndexes(): void {
+  const selfUserId = currentSelfUserId();
+  const byThread = new Map<string, OrgThreadPromptSuggestion[]>();
+  const incoming: OrgThreadPromptSuggestion[] = [];
+
+  for (const suggestion of promptSuggestions) {
+    if (suggestion.status !== "pending") continue;
+    let bucket = byThread.get(suggestion.threadId);
+    if (!bucket) {
+      bucket = [];
+      byThread.set(suggestion.threadId, bucket);
+    }
+    bucket.push(suggestion);
+    if (selfUserId && suggestion.ownerUserId === selfUserId) {
+      incoming.push(suggestion);
+    }
+  }
+
+  const nextByThread = new Map<string, ReadonlyArray<OrgThreadPromptSuggestion>>();
+  for (const [threadId, list] of byThread) {
+    list.sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id));
+    nextByThread.set(threadId, list);
+  }
+
+  incoming.sort((a, b) => b.createdAt - a.createdAt || a.id.localeCompare(b.id));
+  promptSuggestionsByThreadId = nextByThread;
+  incomingPromptSuggestionsSnapshot = incoming.length === 0 ? EMPTY_PROMPT_SUGGESTIONS : incoming;
 }
 
 function rebuildPeerIndexes(): void {
@@ -347,9 +399,14 @@ function clearCachedData(): void {
   accessRequests = EMPTY_ACCESS_REQUESTS;
   accessRequestsHydrated = false;
   accessRequestsFetchInFlight = false;
+  promptSuggestions = EMPTY_PROMPT_SUGGESTIONS;
+  promptSuggestionsHydrated = false;
+  promptSuggestionsFetchInFlight = false;
+  threadPromptSuggestionsInFlight.clear();
   rebuildPeerIndexes();
   rebuildSharedThreadsSnapshot();
   rebuildAccessRequestIndexes();
+  rebuildPromptSuggestionIndexes();
 }
 
 function countUnreadMentions(list: ReadonlyArray<OrgMentionNotification>): number {
@@ -382,9 +439,14 @@ function handleServerEvent(event: MultiplayerLiveServerEvent): void {
         accessRequests = event.accessRequests;
         accessRequestsHydrated = true;
       }
+      if (event.promptSuggestions !== undefined) {
+        promptSuggestions = dedupePromptSuggestions(event.promptSuggestions);
+        promptSuggestionsHydrated = true;
+      }
       rebuildPeerIndexes();
       rebuildSharedThreadsSnapshot();
       rebuildAccessRequestIndexes();
+      rebuildPromptSuggestionIndexes();
       notifyListeners();
       return;
     }
@@ -430,6 +492,23 @@ function handleServerEvent(event: MultiplayerLiveServerEvent): void {
       if (isNewIncomingPending) {
         for (const cb of accessRequestCreatedListeners) {
           cb(event.request);
+        }
+      }
+      return;
+    }
+    case "promptSuggestion.updated": {
+      const existing = promptSuggestions.find((item) => item.id === event.suggestion.id);
+      const selfUserId = currentSelfUserId();
+      const isNewIncomingPending =
+        event.suggestion.status === "pending" &&
+        selfUserId !== null &&
+        event.suggestion.ownerUserId === selfUserId &&
+        event.suggestion.authorUserId !== selfUserId &&
+        (!existing || existing.status !== "pending");
+      applyPromptSuggestionUpdated(event.suggestion);
+      if (isNewIncomingPending) {
+        for (const cb of promptSuggestionCreatedListeners) {
+          cb(event.suggestion);
         }
       }
       return;
@@ -512,9 +591,26 @@ function ensureAccessRequestsHydratedFallback(): void {
   });
 }
 
+function ensurePromptSuggestionsHydratedFallback(): void {
+  if (promptSuggestionsHydrated || promptSuggestionsFetchInFlight || !shouldBeActive()) return;
+  const epoch = storeEpoch;
+  promptSuggestionsFetchInFlight = true;
+  void listPromptSuggestions().then((result) => {
+    promptSuggestionsFetchInFlight = false;
+    if (epoch !== storeEpoch || !shouldBeActive()) return;
+    if (result.ok && !promptSuggestionsHydrated) {
+      promptSuggestions = dedupePromptSuggestions(result.data.suggestions);
+      promptSuggestionsHydrated = true;
+      rebuildPromptSuggestionIndexes();
+      notifyListeners();
+    }
+  });
+}
+
 function ensureWorkstreamsHydratedFallback(): void {
   ensureMentionsHydratedFallback();
   ensureAccessRequestsHydratedFallback();
+  ensurePromptSuggestionsHydratedFallback();
   if (workstreamsHydrated || workstreamsFetchInFlight || !shouldBeActive()) return;
   const epoch = storeEpoch;
   workstreamsFetchInFlight = true;
@@ -606,6 +702,7 @@ function handleDockyardContextChange(): void {
     rebuildPeerIndexes();
     rebuildSharedThreadsSnapshot();
     rebuildAccessRequestIndexes();
+    rebuildPromptSuggestionIndexes();
   }
 
   // Context cleared (local sign-out): close WS and reset cached org data.
@@ -617,7 +714,8 @@ function handleDockyardContextChange(): void {
       rawPeers.length > 0 ||
       mentions.length > 0 ||
       unreadMentionCount > 0 ||
-      accessRequests.length > 0;
+      accessRequests.length > 0 ||
+      promptSuggestions.length > 0;
     activeOrgId = null;
     closeSocket();
     clearCachedData();
@@ -709,6 +807,16 @@ export function getOutgoingAccessRequestForThreadSnapshot(
   return outgoingAccessRequestByThreadId.get(threadId) ?? null;
 }
 
+export function getThreadPromptSuggestionsSnapshot(
+  threadId: string,
+): ReadonlyArray<OrgThreadPromptSuggestion> {
+  return promptSuggestionsByThreadId.get(threadId) ?? EMPTY_PROMPT_SUGGESTIONS;
+}
+
+export function getIncomingPromptSuggestionsSnapshot(): ReadonlyArray<OrgThreadPromptSuggestion> {
+  return incomingPromptSuggestionsSnapshot;
+}
+
 export function getActivePresenceSnapshot(): {
   readonly workstreamId: string | null;
   readonly environmentId: string | null;
@@ -751,6 +859,15 @@ export function subscribeAccessRequestCreated(
   accessRequestCreatedListeners.add(cb);
   return () => {
     accessRequestCreatedListeners.delete(cb);
+  };
+}
+
+export function subscribePromptSuggestionCreated(
+  cb: (suggestion: OrgThreadPromptSuggestion) => void,
+): () => void {
+  promptSuggestionCreatedListeners.add(cb);
+  return () => {
+    promptSuggestionCreatedListeners.delete(cb);
   };
 }
 
@@ -825,6 +942,52 @@ export async function loadAccessRequests(options?: { readonly force?: boolean })
     accessRequests = result.data.requests;
     accessRequestsHydrated = true;
     rebuildAccessRequestIndexes();
+    notifyListeners();
+  }
+}
+
+export function applyPromptSuggestionUpdated(suggestion: OrgThreadPromptSuggestion): void {
+  const index = promptSuggestions.findIndex((item) => item.id === suggestion.id);
+  if (index === -1) {
+    promptSuggestions = [suggestion, ...promptSuggestions];
+  } else {
+    const copy = promptSuggestions.slice();
+    copy[index] = suggestion;
+    promptSuggestions = copy;
+  }
+  rebuildPromptSuggestionIndexes();
+  notifyListeners();
+}
+
+export async function loadPromptSuggestions(options?: { readonly force?: boolean }): Promise<void> {
+  if ((!options?.force && promptSuggestionsHydrated) || promptSuggestionsFetchInFlight) return;
+  const epoch = storeEpoch;
+  promptSuggestionsFetchInFlight = true;
+  const result = await listPromptSuggestions();
+  promptSuggestionsFetchInFlight = false;
+  if (epoch !== storeEpoch) return;
+  if (result.ok) {
+    promptSuggestions = dedupePromptSuggestions(result.data.suggestions);
+    promptSuggestionsHydrated = true;
+    rebuildPromptSuggestionIndexes();
+    notifyListeners();
+  }
+}
+
+export async function loadThreadPromptSuggestions(threadId: string): Promise<void> {
+  if (threadPromptSuggestionsInFlight.has(threadId)) return;
+  const epoch = storeEpoch;
+  threadPromptSuggestionsInFlight.add(threadId);
+  const result = await listThreadPromptSuggestions(threadId);
+  threadPromptSuggestionsInFlight.delete(threadId);
+  if (epoch !== storeEpoch) return;
+  if (result.ok) {
+    const incomingIds = new Set(result.data.suggestions.map((item) => item.id));
+    const remaining = promptSuggestions.filter(
+      (item) => item.threadId !== threadId && !incomingIds.has(item.id),
+    );
+    promptSuggestions = dedupePromptSuggestions([...remaining, ...result.data.suggestions]);
+    rebuildPromptSuggestionIndexes();
     notifyListeners();
   }
 }
@@ -1228,6 +1391,24 @@ export function useOutgoingAccessRequestForThread(threadId: string): OrgThreadAc
   );
 }
 
+export function useThreadPromptSuggestions(
+  threadId: string,
+): ReadonlyArray<OrgThreadPromptSuggestion> {
+  return useSyncExternalStore(
+    subscribeMultiplayerLiveStore,
+    () => getThreadPromptSuggestionsSnapshot(threadId),
+    () => EMPTY_PROMPT_SUGGESTIONS,
+  );
+}
+
+export function useIncomingPromptSuggestions(): ReadonlyArray<OrgThreadPromptSuggestion> {
+  return useSyncExternalStore(
+    subscribeMultiplayerLiveStore,
+    getIncomingPromptSuggestionsSnapshot,
+    () => EMPTY_PROMPT_SUGGESTIONS,
+  );
+}
+
 export function useFollowingUserId(): string | null {
   return useSyncExternalStore(
     subscribeMultiplayerLiveStore,
@@ -1262,6 +1443,7 @@ export function resetMultiplayerLiveStoreForTests(): void {
   listeners.clear();
   mentionCreatedListeners.clear();
   accessRequestCreatedListeners.clear();
+  promptSuggestionCreatedListeners.clear();
   closeSocket();
   presenceStack.length = 0;
   clearComposerTyping();

@@ -120,6 +120,24 @@ export interface OrgThreadAccessRequest {
   readonly resolvedAt: number | null;
 }
 
+export type ThreadPromptSuggestionStatus = "pending" | "sent" | "dismissed";
+
+export interface OrgThreadPromptSuggestion {
+  readonly id: string;
+  readonly orgId: string;
+  readonly threadId: string;
+  readonly environmentId: string | null;
+  readonly threadTitle: string;
+  readonly ownerUserId: string;
+  readonly authorUserId: string;
+  readonly authorDisplayName: string;
+  readonly authorAvatarUrl: string | null;
+  readonly text: string;
+  readonly status: ThreadPromptSuggestionStatus;
+  readonly createdAt: number;
+  readonly resolvedAt: number | null;
+}
+
 export interface OrgMentionNotification {
   readonly id: string;
   readonly orgId: string;
@@ -175,6 +193,7 @@ export type MultiplayerLiveServerEvent =
       readonly mentions?: ReadonlyArray<OrgMentionNotification>;
       readonly unreadMentionCount?: number;
       readonly accessRequests?: ReadonlyArray<OrgThreadAccessRequest>;
+      readonly promptSuggestions?: ReadonlyArray<OrgThreadPromptSuggestion>;
     }
   | {
       readonly type: "peers";
@@ -213,6 +232,10 @@ export type MultiplayerLiveServerEvent =
   | {
       readonly type: "accessRequest.updated";
       readonly request: OrgThreadAccessRequest;
+    }
+  | {
+      readonly type: "promptSuggestion.updated";
+      readonly suggestion: OrgThreadPromptSuggestion;
     }
   | {
       readonly type: "mention.created";
@@ -517,6 +540,51 @@ export function sendSharedThreadPrompt(
     method: "POST",
     body: JSON.stringify(input),
   });
+}
+
+export function listPromptSuggestions(): Promise<
+  DockyardApiResult<{ readonly suggestions: ReadonlyArray<OrgThreadPromptSuggestion> }>
+> {
+  return fetchMultiplayerJson("/api/dockyard/prompt-suggestions");
+}
+
+export function listThreadPromptSuggestions(
+  threadId: string,
+): Promise<DockyardApiResult<{ readonly suggestions: ReadonlyArray<OrgThreadPromptSuggestion> }>> {
+  return fetchMultiplayerJson(`/api/dockyard/threads/${encodeURIComponent(threadId)}/suggestions`);
+}
+
+export function createThreadPromptSuggestion(
+  threadId: string,
+  input: {
+    readonly text: string;
+    readonly environmentId?: string | null | undefined;
+    readonly threadTitle?: string | null | undefined;
+  },
+): Promise<
+  DockyardApiResult<{
+    readonly suggestion: OrgThreadPromptSuggestion;
+    readonly mentions?: RecordMentionsResult;
+  }>
+> {
+  return fetchMultiplayerJson(`/api/dockyard/threads/${encodeURIComponent(threadId)}/suggestions`, {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+}
+
+export function resolveThreadPromptSuggestion(
+  threadId: string,
+  suggestionId: string,
+  input: { readonly action: "sent" | "dismissed" },
+): Promise<DockyardApiResult<{ readonly suggestion: OrgThreadPromptSuggestion }>> {
+  return fetchMultiplayerJson(
+    `/api/dockyard/threads/${encodeURIComponent(threadId)}/suggestions/${encodeURIComponent(suggestionId)}/resolve`,
+    {
+      method: "POST",
+      body: JSON.stringify(input),
+    },
+  );
 }
 
 export function listMentions(): Promise<

@@ -6370,11 +6370,13 @@
   "f8fadae57de3b05e": [["actor"], " mentioned you in ", ["target"]],
   "da1bdf22b583851c": "Open",
   "756753b16a38b703": [["name"], " requested access to ", ["title"]],
-  "f510994343f97bc8": "Requested collaborator access",
+  "f8fbf35647b8fe92": "Requested prompt suggestion access",
   "6d212490d18ef596": "Requested view-only access",
   "cc0121d273331b8b": "Approve",
   "39924c0128dc34e5": "Could not approve access request",
   "41620be60e584380": ["Approved access for ", ["name"]],
+  "c61033845293f639": [["author"], " suggested a prompt on ", ["title"]],
+  "b829595dbcd2306c": "Open",
   "f914de0f2a4ba53e": "Stop following",
   "84e3afe64fd53ccc": [
     "Following ",
@@ -6399,6 +6401,7 @@
   ],
   "06f0bdb8a0d85b56": "Could not decline access request",
   "80427dc8beecb674": "Declined access request",
+  "dfbccfb81f0ffc7d": "Could not dismiss suggestion",
   "31a0b6b7b48a6b9c": "Could not mark mentions as read",
   "a8c6b646a0c6cc59": [
     "Mentions inbox (",
@@ -6470,7 +6473,7 @@
   "69ca105f6ec74436": "Clipboard API is unavailable while copying thread link.",
   "2b8f395c7181185b": "Failed to copy thread link to the clipboard.",
   "daafa02c70a7cce4": "Could not update thread access",
-  "f5b205a6e713f078": "Org: Collaborate",
+  "66f72b8bb56b409a": "Org: Suggest",
   "032f1c00e1286b8a": "Org: View",
   "99ea1b579f004578": [
     [
@@ -6483,20 +6486,22 @@
     ]
   ],
   "d78a89e115e555e4": "o proprietário",
+  "1632f8f7a4e0b65b": ["Suggest a prompt for ", ["owner"], "…"],
+  "5001066da2ea04a0": "Could not send prompt suggestion",
+  "52939461fbb8784f": "Suggest",
   "bce1c59bc8e9af67": "Send a prompt to your machine…",
-  "23f7821a0d28a53b": ["Enviar um prompt de colaborador para o tópico de ", ["owner"], "..."],
   "4281388ca1ded73d": "Could not send prompt",
-  "b375e25a48f3556f": "Não foi possível enviar o prompt de colaborador",
   "ae589d6338e686a9": "Tópico compartilhado",
+  "3604c9ce839f4fe5": "Dismiss suggestion",
   "0808e0e7501a2c74": "Could not leave thread",
   "deb93ffdf82d6ce6": "Left thread",
   "e2618ea327289284": "Could not request access",
   "67bd0ff6d6f4328d": "Access requested",
   "9fdf8d37a8427226": "Share and thread access",
-  "ee582c085bf4d489": "Only you and invited collaborators",
+  "1301f2ed3e521400": "Only you and invited people or teams",
   "19579888bd5367e4": "Org: View only",
   "6ba73e0d1d349bec": ["Everyone in ", ["org"], " can view"],
-  "c563eca63e13db00": ["Everyone in ", ["org"], " can send messages"],
+  "4e8fbdd0666d061e": ["Everyone in ", ["org"], " can watch and suggest prompts"],
   "f6e5ca31bca9451c": "Could not unlink thread from workstream",
   "880aed4c3441b7bf": ["Unlinked from ", ["workstream"]],
   "d12d59aa02c858a1": "Could not link thread to workstream",
@@ -6524,6 +6529,23 @@
   "1711aed1a86c1a6d": "Contributor",
   "c0c559a23a543707": "Participant",
   "6b5bf6bf08635d6e": "Reconnecting to live session… Sending will resume once reconnected.",
+  "c1f81ce9b1aacdac": [
+    "Showing last synced snapshot. You can still suggest prompts for",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "."
+  ],
+  "4f52825c48f24418": [
+    "Sent as a suggestion. ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " can edit or send it with one click."
+  ],
   "cc135286874e4cb2": "Following",
   "bc6cc3c6881bb16a": "Follow",
   "58f06080d06a55f6": "Shared Threads",
@@ -6537,20 +6559,11 @@
     ")"
   ],
   "29e55b2bddc9396f": "No shared threads yet.",
-  "b6da1d2354f5d5fb": [
-    "Enviado como colaborador: o agente é informado de que esta mensagem é sua, não de ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    "."
-  ],
   "9397aa7d017541a7": "Ao vivo",
   "43b6273a36bbbd78": "Reconectando…",
   "d70c6174bc2abce5": "Snapshot offline",
   "35ceed97ac0db1dd": "You left this thread",
-  "1d1d93c85787944d": "You are no longer a collaborator on this thread.",
-  "ce1387bab1671e27": "Colaborador",
+  "1ea77c1e26877272": "You are no longer a participant on this thread.",
   "53092121ca7de57b": "Somente visualização",
   "f415e2e31b1281aa": [
     {
@@ -6577,28 +6590,27 @@
   "8de303b31ca75cdf": "Você não tem mais acesso a este tópico compartilhado.",
   "fb0e492c7af522d3": "Voltar ao início",
   "59afba130fa04ddd": "Private thread",
-  "4fad3f83d8b03c36": "You don't have access to this thread yet. Request access from the thread owner to view and collaborate.",
+  "87c317669a461a4f": "You don't have access to this thread yet. Request access from the thread owner to view and suggest prompts.",
   "4be7eb3284111b5f": "Access requested",
   "2b6a21859038e045": "Request access",
   "4933663903b044b9": "Conectando ao tópico compartilhado…",
   "3c6c746fd9d96b14": "Queued",
-  "d5d659ce0bff5ca9": [
-    "A máquina de ",
+  "3ea74f55576693a4": [
     {
       "i": 1,
       "v": "v"
     },
-    " está offline no momento. Exibindo o último snapshot sincronizado; a colaboração será retomada quando ela reconectar."
+    "'s machine is currently offline. Showing last synced snapshot; live streaming resumes when it reconnects."
   ],
-  "fb63e38de1ed330c": [
-    "Acesso somente visualização: peça a ",
+  "5ee4dfa0dac1dd8e": [
+    "View-only access: ask ",
     {
       "i": 1,
       "v": "v"
     },
-    " para habilitar a colaboração para enviar prompts neste tópico."
+    " to allow prompt suggestions on this thread."
   ],
-  "7b968f0c52304c35": "Request collaborate",
+  "35402b4bb856e3f9": "Request suggest access",
   "9d59f6e0781f66d8": "Share & access",
   "b1ef4a7e4808eba6": [
     "Owned by ",
@@ -6608,10 +6620,10 @@
     },
     "."
   ],
-  "a7ae83c8ea124888": "You can view and collaborate on this thread.",
+  "7d00b883002a1f59": "You can view and suggest prompts on this thread.",
   "ef73780340d08585": "You have view-only access to this thread.",
-  "93c683578b348d83": "Team collaborators",
-  "76d54b2aa3356db0": "Member collaborators",
+  "ce00ba0b3adec8aa": "Teams who can suggest prompts",
+  "c22dddd3a33daf5b": "People who can suggest prompts",
   "935abeda0759a62a": "Link to workstream",
   "cf0d93d63e3c8705": "Share with workstream participants",
   "a7ec0882338effb2": [
@@ -6639,6 +6651,23 @@
       "v": "v"
     },
     " people are typing…"
+  ],
+  "fd758128bcd736b3": "Could not send suggested prompt",
+  "6b31fce5e673dd59": "Could not mark suggestion as sent",
+  "b63ee10d234ac578": "Could not cancel suggestion",
+  "284b5fc9fa08d657": "Edit suggested prompt",
+  "6e452023dc29e215": "suggested a prompt",
+  "1ba4514c3a4e3b76": "Send",
+  "2455a437dbb1cd66": "Edit",
+  "5613086bf55ef437": "Cancel",
+  "2cd105d341912715": "Cancel",
+  "ebd353f6807cecd9": "Send",
+  "9d892d8b20bb7879": [
+    "Waiting for ",
+    {
+      "i": 1,
+      "v": "v"
+    }
   ],
   "536e409e06396c6e": [
     ["target"],
@@ -6685,7 +6714,7 @@
     ],
     " have view-only access and were notified."
   ],
-  "cbb5efe4b638481d": [
+  "7ae3390c8b5cea1d": [
     ["target"],
     " and ",
     [
@@ -6696,14 +6725,14 @@
         "other": [["count"], " others"]
       }
     ],
-    " aren't collaborators on this thread yet."
+    " can't suggest prompts on this thread yet."
   ],
   "a513fe804629308e": "Add to workstream",
   "8731f71abcede8a1": "Add all to workstream",
   "a368a998d3326d5a": "Add & notify",
   "1c1916163423060a": "Add all & notify",
-  "a9b528e51a786899": "Add as collaborator",
-  "30c3459d2cef8a7f": "Add all as collaborators",
+  "5741dda747ce80a4": "Allow to suggest",
+  "c9d22c3e356adc50": "Allow all to suggest",
   "3a390f59eb7dc8f2": "Could not update workstream participants",
   "a38658ac69f74ec8": "Could not update task",
   "6ae5ca29f022cd56": "Could not delete task",
@@ -6731,8 +6760,8 @@
   "dc4dcb0516e9f9f9": "Could not unlink thread",
   "cc186907ca69ee1c": "Workstream",
   "4f0a52fe13627e6f": "Access requests",
-  "08529b2819f12067": "Collaborate",
   "00513a3b28638818": "View",
+  "360e36fa419ca023": "Prompt suggestions",
   "38a46867af3fe370": "Mentions",
   "01e0499110394de2": "Mark all read",
   "34ef403e58538506": "Unread",
@@ -6835,7 +6864,7 @@
       }
     ]
   ],
-  "b66ad023dfd71f3c": "Collaborate",
+  "8f67fd4c87aacd63": "Can suggest",
   "bed4914780a82415": "In a workstream",
   "beda7a52518591e7": "In a thread",
   "9d6960e219b5f5b2": "Shared Threads",
@@ -9273,6 +9302,7 @@
   "5e042a9c692125e7": "Mídia anterior",
   "5e082ee6394012c0": "Não foi possível arrastar o arquivo",
   "5e0c0354a6c8b204": "Owner",
+  "d1d41fc6a9f205ce": "Can suggest",
   "5e0da5abb10c02b6": "Desligado",
   "5e11277c0af743da": "Cole uma URL de pareamento completa aqui para preencher os dois campos automaticamente.",
   "5e1345a5470b935d": "Você não pode verificar segredos neste ambiente",
@@ -24012,9 +24042,9 @@
   "f89100d54ae622a7": "cancelado",
   "f8991a490732b907": "As threads arquivadas são excluídas do T3 Code. As sessões do provedor são mantidas.",
   "f8abce94738017ae": "Falha ao compactar o contexto.",
-  "0c0aeae04a85a158": "Could not add collaborators",
+  "23c28d751f2b19cb": "Could not add teammates",
   "8d9897d85608165d": "Added to thread and notified",
-  "3ee5984a20e3a673": "Added as collaborator",
+  "3f46b04b96054e24": "Added to thread",
   "f8aff030f772cdeb": "Máquina na qual continuar",
   "f8b3f2e302dc515d": "Escopo de ambiente",
   "f8bfe6b9e3a7d662": [

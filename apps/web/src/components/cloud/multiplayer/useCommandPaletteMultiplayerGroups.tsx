@@ -125,7 +125,7 @@ export function useCommandPaletteMultiplayerGroups(input: {
       thread.myRole === "owner"
         ? gt`Owner`
         : thread.myRole === "collaborate"
-          ? gt`Collaborate`
+          ? gt`Can suggest`
           : thread.myRole === "view"
             ? gt`View only`
             : "";

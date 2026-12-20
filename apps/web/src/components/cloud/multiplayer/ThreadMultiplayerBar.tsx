@@ -46,6 +46,7 @@ import {
   applyThreadAccessUpdated,
   applyWorkstreamThreadsUpdated,
   ensureThreadAccess,
+  loadThreadPromptSuggestions,
   popActivePresence,
   pushActivePresence,
   startFollowingPeer,
@@ -226,7 +227,7 @@ export function ThreadAccessSharePopover({
 
   const accessButtonLabel =
     effectiveAccessMode === "org_collaborate"
-      ? gt`Org: Collaborate`
+      ? gt`Org: Suggest`
       : effectiveAccessMode === "org_view"
         ? gt`Org: View`
         : gt`Private`;
@@ -280,7 +281,7 @@ export function ThreadAccessSharePopover({
                     mode: "private" as const,
                     icon: LockIcon,
                     title: gt`Private`,
-                    description: gt`Only you and invited collaborators`,
+                    description: gt`Only you and invited people or teams`,
                   },
                   {
                     mode: "org_view" as const,
@@ -291,8 +292,8 @@ export function ThreadAccessSharePopover({
                   {
                     mode: "org_collaborate" as const,
                     icon: GlobeIcon,
-                    title: gt`Org: Collaborate`,
-                    description: gt`Everyone in ${{ org: context.activeOrg.name }} can send messages`,
+                    title: gt`Org: Suggest`,
+                    description: gt`Everyone in ${{ org: context.activeOrg.name }} can watch and suggest prompts`,
                   },
                 ] as const
               ).map((option) => {
@@ -335,7 +336,7 @@ export function ThreadAccessSharePopover({
                 </p>
                 <p className="mt-0.5 text-2xs">
                   {access?.myRole === "collaborate" ? (
-                    <T>You can view and collaborate on this thread.</T>
+                    <T>You can view and suggest prompts on this thread.</T>
                   ) : (
                     <T>You have view-only access to this thread.</T>
                   )}
@@ -360,7 +361,7 @@ export function ThreadAccessSharePopover({
           {isOwner && effectiveAccessMode !== "org_collaborate" && context.teams.length > 0 ? (
             <div className="flex flex-col gap-1 border-t border-border pt-2">
               <span className="px-1 text-2xs font-semibold uppercase tracking-wide text-muted-foreground">
-                <T>Team collaborators</T>
+                <T>Teams who can suggest prompts</T>
               </span>
               <div className="flex max-h-32 flex-col gap-0.5 overflow-y-auto">
                 {context.teams.map((team) => {
@@ -390,7 +391,7 @@ export function ThreadAccessSharePopover({
           {isOwner && effectiveAccessMode !== "org_collaborate" && selectableMembers.length > 0 ? (
             <div className="flex flex-col gap-1 border-t border-border pt-2">
               <span className="px-1 text-2xs font-semibold uppercase tracking-wide text-muted-foreground">
-                <T>Member collaborators</T>
+                <T>People who can suggest prompts</T>
               </span>
               <div className="flex max-h-36 flex-col gap-0.5 overflow-y-auto">
                 {selectableMembers.map((member) => {
@@ -488,9 +489,10 @@ function ThreadMultiplayerBarConnected({
     };
   }, [environmentId, threadId]);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- loads thread access summary for the active thread
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- loads thread access summary and pending prompt suggestions for the active thread
   useEffect(() => {
     void ensureThreadAccess(threadId);
+    void loadThreadPromptSuggestions(threadId);
   }, [threadId]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- auto-marks unread mentions for the currently viewed thread as read
@@ -795,7 +797,7 @@ function ThreadMultiplayerBarConnected({
                             </Badge>
                           ) : participant.isCollaborator ? (
                             <Badge variant="info" size="sm">
-                              <T>Collaborator</T>
+                              <T>Can suggest</T>
                             </Badge>
                           ) : null}
                           {participant.isGuest ? (
@@ -812,7 +814,7 @@ function ThreadMultiplayerBarConnected({
                           ) : participant.hasContributed ? (
                             <T>Contributor</T>
                           ) : participant.isCollaborator ? (
-                            <T>Collaborator</T>
+                            <T>Can suggest</T>
                           ) : (
                             <T>Participant</T>
                           )}
@@ -854,7 +856,7 @@ function ThreadMultiplayerBarConnected({
                     </div>
                   </div>
                   <Badge variant="info" size="sm">
-                    <T>Collaborator</T>
+                    <T>Can suggest</T>
                   </Badge>
                 </div>
               ))}

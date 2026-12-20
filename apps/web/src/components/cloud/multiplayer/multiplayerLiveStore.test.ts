@@ -9,28 +9,34 @@ import type {
   OrgMentionNotification,
   OrgPresencePeer,
   OrgThreadAccessRequest,
+  OrgThreadPromptSuggestion,
   WorkstreamItemRecord,
   WorkstreamSummary,
 } from "./multiplayerApi";
 import {
   applyAccessRequestUpdated,
   applyMentionsRead,
+  applyPromptSuggestionUpdated,
   applyThreadAccessUpdated,
   clearComposerTyping,
   getFollowingPeerSnapshot,
   getFollowingUserIdSnapshot,
   getIncomingAccessRequestsSnapshot,
+  getIncomingPromptSuggestionsSnapshot,
   getMentionsSnapshot,
   getOnlineOrgPeersSnapshot,
   getOutgoingAccessRequestForThreadSnapshot,
   getSharedThreadsSnapshot,
   getThreadAccessSnapshot,
   getThreadPeersSnapshot,
+  getThreadPromptSuggestionsSnapshot,
   getThreadTypingPeersSnapshot,
   getUnreadMentionCountSnapshot,
   getWorkstreamDetailSnapshot,
   getWorkstreamPeersSnapshot,
   getWorkstreamsSnapshot,
+  loadPromptSuggestions,
+  loadThreadPromptSuggestions,
   loadWorkstreamDetail,
   popActivePresence,
   pushActivePresence,
@@ -41,6 +47,7 @@ import {
   subscribeAccessRequestCreated,
   subscribeMentionCreated,
   subscribeMultiplayerLiveStore,
+  subscribePromptSuggestionCreated,
 } from "./multiplayerLiveStore";
 
 class MockWebSocket {
@@ -193,6 +200,26 @@ function makeMention(
     matchedHandle: "alice",
     readAt: null,
     createdAt: 1_700_000_000_000,
+    ...partial,
+  };
+}
+
+function makePromptSuggestion(
+  partial: Partial<OrgThreadPromptSuggestion> & { id: string },
+): OrgThreadPromptSuggestion {
+  return {
+    orgId: "org_acme",
+    threadId: "thr_alice",
+    environmentId: "env_alice",
+    threadTitle: "Retry backoff cleanup",
+    ownerUserId: "usr_alice",
+    authorUserId: "usr_bob",
+    authorDisplayName: "Bob Rivera",
+    authorAvatarUrl: null,
+    text: "Also add a regression test for 429 jitter",
+    status: "pending",
+    createdAt: 1_700_000_000_000,
+    resolvedAt: null,
     ...partial,
   };
 }
@@ -662,6 +689,182 @@ describe("multiplayerLiveStore", () => {
       expect(getOutgoingAccessRequestForThreadSnapshot("thr_bob_private")).toBeNull();
     } finally {
       unsubscribeReqCreated();
+      unsubscribe();
+    }
+  });
+
+  it("tracks prompt suggestions from snapshot, live updates, resolution, REST loaders, and org-switch reset", async () => {
+    let activeContext: DockyardContext | null = makeContext("org_acme", "acme", "usr_alice");
+    const restThreadSuggestions = [
+      makePromptSuggestion({
+        id: "sug_rest_1",
+        threadId: "thr_other",
+        ownerUserId: "usr_bob",
+        authorUserId: "usr_alice",
+        authorDisplayName: "Alice Chen",
+        createdAt: 1_700_000_000_050,
+      }),
+    ];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url =
+          typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+        if (url.includes("/api/dockyard/context")) {
+          if (!activeContext) return new Response(null, { status: 401 });
+          return Response.json(activeContext);
+        }
+        if (url.includes("/api/dockyard/threads/thr_other/suggestions")) {
+          return Response.json({ suggestions: restThreadSuggestions });
+        }
+        if (url.includes("/api/dockyard/prompt-suggestions")) {
+          return Response.json({ suggestions: [] });
+        }
+        return Response.json({ suggestions: [] });
+      }),
+    );
+
+    await refreshDockyardContextNow();
+    const createdSuggestions: OrgThreadPromptSuggestion[] = [];
+    const unsubscribe = subscribeMultiplayerLiveStore(() => {});
+    const unsubscribeCreated = subscribePromptSuggestionCreated((suggestion) => {
+      createdSuggestions.push(suggestion);
+    });
+
+    try {
+      const ws1 = MockWebSocket.instances[0]!;
+      ws1.emitOpen();
+
+      const olderOwned = makePromptSuggestion({
+        id: "sug_1",
+        threadId: "thr_alice",
+        ownerUserId: "usr_alice",
+        authorUserId: "usr_bob",
+        createdAt: 1_700_000_000_100,
+      });
+      const newerOwned = makePromptSuggestion({
+        id: "sug_2",
+        threadId: "thr_alice",
+        ownerUserId: "usr_alice",
+        authorUserId: "usr_carol",
+        authorDisplayName: "Carol Patel",
+        createdAt: 1_700_000_000_300,
+      });
+      const bobThreadPending = makePromptSuggestion({
+        id: "sug_3",
+        threadId: "thr_bob",
+        ownerUserId: "usr_bob",
+        authorUserId: "usr_alice",
+        authorDisplayName: "Alice Chen",
+        createdAt: 1_700_000_000_400,
+      });
+      const alreadySent = makePromptSuggestion({
+        id: "sug_4",
+        threadId: "thr_alice",
+        ownerUserId: "usr_alice",
+        authorUserId: "usr_bob",
+        status: "sent",
+        createdAt: 1_700_000_000_050,
+        resolvedAt: 1_700_000_000_060,
+      });
+
+      ws1.emitEvent({
+        type: "snapshot",
+        workstreams: [],
+        peers: [],
+        threadAccess: [],
+        promptSuggestions: [newerOwned, olderOwned, bobThreadPending, alreadySent],
+      });
+
+      // Thread suggestions: pending only, ordered oldest-first (createdAt ASC), referentially stable
+      const threadSuggestions = getThreadPromptSuggestionsSnapshot("thr_alice");
+      expect(threadSuggestions.map((s) => s.id)).toEqual(["sug_1", "sug_2"]);
+      expect(getThreadPromptSuggestionsSnapshot("thr_alice")).toBe(threadSuggestions);
+
+      // Incoming suggestions: pending owned by self, ordered newest-first (createdAt DESC)
+      const incoming = getIncomingPromptSuggestionsSnapshot();
+      expect(incoming.map((s) => s.id)).toEqual(["sug_2", "sug_1"]);
+      expect(getIncomingPromptSuggestionsSnapshot()).toBe(incoming);
+
+      // Snapshot hydration does not fire created callback
+      expect(createdSuggestions).toHaveLength(0);
+
+      // Live new pending suggestion for owned thread authored by teammate -> fires callback
+      const liveIncoming = makePromptSuggestion({
+        id: "sug_5",
+        threadId: "thr_alice_2",
+        ownerUserId: "usr_alice",
+        authorUserId: "usr_bob",
+        createdAt: 1_700_000_000_500,
+      });
+      ws1.emitEvent({ type: "promptSuggestion.updated", suggestion: liveIncoming });
+      expect(createdSuggestions).toEqual([liveIncoming]);
+      expect(getIncomingPromptSuggestionsSnapshot().map((s) => s.id)).toEqual([
+        "sug_5",
+        "sug_2",
+        "sug_1",
+      ]);
+
+      // Self-authored suggestion on own thread does NOT fire created callback
+      const selfAuthored = makePromptSuggestion({
+        id: "sug_self",
+        threadId: "thr_alice",
+        ownerUserId: "usr_alice",
+        authorUserId: "usr_alice",
+        createdAt: 1_700_000_000_550,
+      });
+      ws1.emitEvent({ type: "promptSuggestion.updated", suggestion: selfAuthored });
+      expect(createdSuggestions).toHaveLength(1);
+
+      // Suggestion for another owner's thread does NOT fire created callback
+      const otherOwned = makePromptSuggestion({
+        id: "sug_other_owner",
+        threadId: "thr_bob",
+        ownerUserId: "usr_bob",
+        authorUserId: "usr_carol",
+        createdAt: 1_700_000_000_600,
+      });
+      ws1.emitEvent({ type: "promptSuggestion.updated", suggestion: otherOwned });
+      expect(createdSuggestions).toHaveLength(1);
+
+      // Resolving as "sent" or "dismissed" removes from pending selectors without firing created callback
+      ws1.emitEvent({
+        type: "promptSuggestion.updated",
+        suggestion: { ...olderOwned, status: "sent", resolvedAt: 1_700_000_000_700 },
+      });
+      applyPromptSuggestionUpdated({
+        ...newerOwned,
+        status: "dismissed",
+        resolvedAt: 1_700_000_000_750,
+      });
+      expect(getThreadPromptSuggestionsSnapshot("thr_alice").map((s) => s.id)).toEqual([
+        "sug_self",
+      ]);
+      expect(getIncomingPromptSuggestionsSnapshot().map((s) => s.id)).toEqual([
+        "sug_self",
+        "sug_5",
+      ]);
+      expect(createdSuggestions).toHaveLength(1);
+
+      // Per-thread REST loader merges cleanly
+      await loadThreadPromptSuggestions("thr_other");
+      expect(getThreadPromptSuggestionsSnapshot("thr_other").map((s) => s.id)).toEqual([
+        "sug_rest_1",
+      ]);
+
+      // Force-reloading all suggestions replaces list
+      await loadPromptSuggestions({ force: true });
+      expect(getIncomingPromptSuggestionsSnapshot()).toHaveLength(0);
+
+      // Re-add one and verify org switch resets everything
+      applyPromptSuggestionUpdated(liveIncoming);
+      expect(getIncomingPromptSuggestionsSnapshot()).toHaveLength(1);
+      activeContext = makeContext("org_beta", "beta", "usr_alice");
+      await refreshDockyardContextNow();
+      expect(getIncomingPromptSuggestionsSnapshot()).toHaveLength(0);
+      expect(getThreadPromptSuggestionsSnapshot("thr_alice_2")).toHaveLength(0);
+    } finally {
+      unsubscribeCreated();
       unsubscribe();
     }
   });

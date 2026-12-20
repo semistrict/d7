@@ -28,6 +28,7 @@ import { toastManager } from "../../ui/toast";
 import { MentionTextarea } from "./MentionField";
 import {
   createMentions,
+  createThreadPromptSuggestion,
   markMentionsRead,
   requestThreadAccess,
   sendSharedThreadPrompt,
@@ -38,10 +39,12 @@ import {
 import {
   applyAccessRequestUpdated,
   applyMentionsRead,
+  applyPromptSuggestionUpdated,
   applyThreadAccessUpdated,
   clearComposerTyping,
   ensureThreadAccess,
   loadAccessRequests,
+  loadThreadPromptSuggestions,
   popActivePresence,
   pushActivePresence,
   reportComposerTyping,
@@ -75,6 +78,7 @@ import {
   ThreadTypingIndicator,
   ThreadWorkstreamChip,
 } from "./ThreadMultiplayerBar";
+import { ThreadPromptSuggestionsTray } from "./ThreadPromptSuggestionsTray";
 import { UninvitedMentionsBanner } from "./UninvitedMentionsBanner";
 
 const EMPTY_ATTACHMENT_URLS: ReadonlyMap<string, string> = new Map();
@@ -323,7 +327,7 @@ function SharedThreadParticipantsPopover({
                           </Badge>
                         ) : participant.isCollaborator ? (
                           <Badge variant="info" size="sm">
-                            <T>Collaborator</T>
+                            <T>Can suggest</T>
                           </Badge>
                         ) : null}
                         {participant.isGuest ? (
@@ -340,7 +344,7 @@ function SharedThreadParticipantsPopover({
                         ) : participant.hasContributed ? (
                           <T>Contributor</T>
                         ) : participant.isCollaborator ? (
-                          <T>Collaborator</T>
+                          <T>Can suggest</T>
                         ) : (
                           <T>Participant</T>
                         )}
@@ -382,7 +386,7 @@ function SharedThreadParticipantsPopover({
                   </div>
                 </div>
                 <Badge variant="info" size="sm">
-                  <T>Collaborator</T>
+                  <T>Can suggest</T>
                 </Badge>
               </div>
             ))}
@@ -393,20 +397,16 @@ function SharedThreadParticipantsPopover({
   );
 }
 
-function SharedThreadCollaboratorComposer({
+function SharedThreadOwnerComposer({
   environmentId,
   threadId,
   threadTitle,
-  ownerDisplayName,
-  isOwner,
   reconnecting,
   onSent,
 }: {
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;
   readonly threadTitle: string;
-  readonly ownerDisplayName: string;
-  readonly isOwner: boolean;
   readonly reconnecting: boolean;
   readonly onSent: () => void;
 }) {
@@ -426,10 +426,7 @@ function SharedThreadCollaboratorComposer({
     };
   }, [threadId]);
 
-  const ownerLabel = ownerDisplayName.trim() || gt`the owner`;
-  const placeholder = isOwner
-    ? gt`Send a prompt to your machine…`
-    : gt`Send a collaborator prompt to ${{ owner: ownerLabel }}'s thread...`;
+  const placeholder = gt`Send a prompt to your machine…`;
 
   const submitPrompt = async () => {
     const trimmed = draft.trim();
@@ -447,7 +444,7 @@ function SharedThreadCollaboratorComposer({
       setDraft((current) => (current.trim() === "" ? previousDraft : current));
       toastManager.add({
         type: "error",
-        title: isOwner ? gt`Could not send prompt` : gt`Could not send collaborator prompt`,
+        title: gt`Could not send prompt`,
         description: result.error,
       });
       return;
@@ -465,7 +462,7 @@ function SharedThreadCollaboratorComposer({
   };
 
   const handleAddUninvited = async (candidatesToAdd: ReadonlyArray<UninvitedMentionCandidate>) => {
-    if (!isOwner || !uninvitedPrompt || addingUninvited || candidatesToAdd.length === 0) return;
+    if (!uninvitedPrompt || addingUninvited || candidatesToAdd.length === 0) return;
     const addParticipantUserIds = candidatesToAdd
       .filter((candidate) => candidate.kind === "user")
       .map((candidate) => candidate.id);
@@ -487,7 +484,7 @@ function SharedThreadCollaboratorComposer({
     if (!result.ok) {
       toastManager.add({
         type: "error",
-        title: gt`Could not add collaborators`,
+        title: gt`Could not add teammates`,
         description: result.error,
       });
       return;
@@ -509,7 +506,7 @@ function SharedThreadCollaboratorComposer({
       type: "success",
       title: candidatesToAdd.some((candidate) => !candidate.hasAccess)
         ? gt`Added to thread and notified`
-        : gt`Added as collaborator`,
+        : gt`Added to thread`,
     });
   };
 
@@ -543,9 +540,9 @@ function SharedThreadCollaboratorComposer({
           targetKind="thread"
           candidates={uninvitedPrompt.candidates}
           busy={addingUninvited}
-          canAdd={isOwner}
-          onAddAll={isOwner ? (candidates) => void handleAddUninvited(candidates) : undefined}
-          onAddSingle={isOwner ? (candidate) => void handleAddUninvited([candidate]) : undefined}
+          canAdd
+          onAddAll={(candidates) => void handleAddUninvited(candidates)}
+          onAddSingle={(candidate) => void handleAddUninvited([candidate])}
           onDismiss={() => setUninvitedPrompt(null)}
         />
       ) : null}
@@ -587,14 +584,155 @@ function SharedThreadCollaboratorComposer({
         >
           <T>Reconnecting to live session… Sending will resume once reconnected.</T>
         </p>
-      ) : !isOwner ? (
-        <p className="px-1 text-2xs text-muted-foreground">
-          <T>
-            Sent as collaborator: the agent is informed this message is from you, not{" "}
-            <Var>{ownerLabel}</Var>.
-          </T>
-        </p>
       ) : null}
+    </form>
+  );
+}
+
+function SharedThreadSuggestionComposer({
+  environmentId,
+  threadId,
+  threadTitle,
+  ownerDisplayName,
+  isLive,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly threadId: ThreadId;
+  readonly threadTitle: string;
+  readonly ownerDisplayName: string;
+  readonly isLive: boolean;
+}) {
+  const gt = useGT();
+  const [draft, setDraft] = useState("");
+  const [sending, setSending] = useState(false);
+  const [uninvitedCandidates, setUninvitedCandidates] = useState<
+    ReadonlyArray<UninvitedMentionCandidate>
+  >([]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- clears composer typing presence when unmounting or changing shared threads
+  useEffect(() => {
+    return () => {
+      clearComposerTyping(threadId);
+    };
+  }, [threadId]);
+
+  const ownerLabel = ownerDisplayName.trim() || gt`the owner`;
+  const placeholder = gt`Suggest a prompt for ${{ owner: ownerLabel }}…`;
+
+  const submitSuggestion = async () => {
+    const trimmed = draft.trim();
+    if (trimmed === "" || sending) return;
+    const previousDraft = draft;
+    setSending(true);
+    setDraft("");
+    clearComposerTyping(threadId);
+    const result = await createThreadPromptSuggestion(threadId, {
+      text: trimmed,
+      environmentId,
+      threadTitle,
+    });
+    setSending(false);
+    if (!result.ok) {
+      setDraft((current) => (current.trim() === "" ? previousDraft : current));
+      toastManager.add({
+        type: "error",
+        title: gt`Could not send prompt suggestion`,
+        description: result.error,
+      });
+      return;
+    }
+    applyPromptSuggestionUpdated(result.data.suggestion);
+    if (result.data.mentions?.access) {
+      applyThreadAccessUpdated(result.data.mentions.access);
+    }
+    if (result.data.mentions && result.data.mentions.uninvited.length > 0) {
+      setUninvitedCandidates(result.data.mentions.uninvited);
+    }
+  };
+
+  const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    void submitSuggestion();
+  };
+
+  const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (
+      event.key === "Enter" &&
+      !event.shiftKey &&
+      !event.altKey &&
+      !event.nativeEvent.isComposing
+    ) {
+      event.preventDefault();
+      if (!event.repeat) {
+        void submitSuggestion();
+      }
+    }
+  };
+
+  return (
+    <form
+      data-shared-thread-suggestion-composer="true"
+      onSubmit={handleSubmit}
+      className="flex flex-col gap-1.5"
+    >
+      {uninvitedCandidates.length > 0 ? (
+        <UninvitedMentionsBanner
+          targetKind="thread"
+          candidates={uninvitedCandidates}
+          canAdd={false}
+          onDismiss={() => setUninvitedCandidates([])}
+        />
+      ) : null}
+      {!isLive ? (
+        <div
+          data-shared-thread-offline-hint="true"
+          className="flex items-center gap-1.5 px-1 text-2xs text-muted-foreground"
+        >
+          <WifiOffIcon aria-hidden="true" className="size-3 shrink-0" />
+          <span>
+            <T>
+              Showing last synced snapshot. You can still suggest prompts for{" "}
+              <Var>{ownerLabel}</Var>.
+            </T>
+          </span>
+        </div>
+      ) : null}
+      <div className="flex items-end gap-2">
+        <div className="min-w-0 flex-1">
+          <MentionTextarea
+            aria-label={placeholder}
+            placeholder={placeholder}
+            rows={2}
+            menuSide="top"
+            dir={markdownProseDirection(draft)}
+            value={draft}
+            disabled={sending}
+            onValueChange={(nextValue) => {
+              setDraft(nextValue);
+              if (nextValue.trim() === "") {
+                clearComposerTyping(threadId);
+              } else {
+                reportComposerTyping(threadId);
+              }
+            }}
+            onKeyDown={handleKeyDown}
+          />
+        </div>
+        <Button
+          type="submit"
+          size="icon"
+          variant="default"
+          disabled={sending || draft.trim() === ""}
+          aria-label={gt({ context: "verb, submits a prompt suggestion" })`Suggest`}
+        >
+          {sending ? <Spinner size="sm" /> : <ArrowUpIcon />}
+        </Button>
+      </div>
+      <p className="px-1 text-2xs text-muted-foreground">
+        <T>
+          Sent as a suggestion. <Var>{ownerLabel}</Var> can edit or send it with one click.
+        </T>
+      </p>
     </form>
   );
 }
@@ -651,10 +789,11 @@ function SharedThreadViewSession({
     };
   }, [environmentId, hasLeft, threadId]);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- loads live thread access summary and pending access requests so permission changes apply immediately
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- loads live thread access summary, pending access requests, and prompt suggestions so updates apply immediately
   useEffect(() => {
     void ensureThreadAccess(threadId);
     void loadAccessRequests();
+    void loadThreadPromptSuggestions(threadId);
   }, [threadId]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- auto-marks unread mentions for the currently viewed thread as read
@@ -752,6 +891,32 @@ function SharedThreadViewSession({
     });
   };
 
+  const handleSendOwnerSuggestion = async (
+    text: string,
+    scrollToEnd: () => void,
+  ): Promise<boolean> => {
+    if (!isOwner || !stream.meta?.live || stream.connectionStatus !== "connected") {
+      return false;
+    }
+    const result = await sendSharedThreadPrompt(threadId, {
+      text,
+      environmentId,
+    });
+    if (!result.ok) {
+      toastManager.add({
+        type: "error",
+        title: gt`Could not send prompt`,
+        description: result.error,
+      });
+      return false;
+    }
+    if (result.data.mentions?.access) {
+      applyThreadAccessUpdated(result.data.mentions.access);
+    }
+    scrollToEnd();
+    return true;
+  };
+
   const participants = collectSharedThreadParticipants({
     context,
     threadId,
@@ -762,7 +927,7 @@ function SharedThreadViewSession({
     collaboratorUserIds: access?.collaboratorUserIds ?? [],
   });
 
-  const isCollaborator = effectiveRole === "collaborate" || effectiveRole === "owner";
+  const canSuggest = effectiveRole === "collaborate";
   const queuedMessages = (() => {
     const projection = stream.projection;
     if (!projection) return [];
@@ -823,7 +988,7 @@ function SharedThreadViewSession({
                   </Badge>
                 ) : effectiveRole === "collaborate" ? (
                   <Badge variant="info" size="sm">
-                    <T>Collaborator</T>
+                    <T>Can suggest</T>
                   </Badge>
                 ) : effectiveRole === "view" ? (
                   <Badge variant="outline" size="sm">
@@ -873,7 +1038,7 @@ function SharedThreadViewSession({
               <T>You left this thread</T>
             </EmptyTitle>
             <EmptyDescription>
-              <T>You are no longer a collaborator on this thread.</T>
+              <T>You are no longer a participant on this thread.</T>
             </EmptyDescription>
           </EmptyHeader>
           <EmptyContent>
@@ -894,7 +1059,7 @@ function SharedThreadViewSession({
             <EmptyDescription>
               <T>
                 You don&apos;t have access to this thread yet. Request access from the thread owner
-                to view and collaborate.
+                to view and suggest prompts.
               </T>
             </EmptyDescription>
           </EmptyHeader>
@@ -1006,31 +1171,56 @@ function SharedThreadViewSession({
                     {stream.lastError}
                   </p>
                 ) : null}
-                {isCollaborator ? (
-                  stream.meta?.live ? (
-                    <SharedThreadCollaboratorComposer
+                {isOwner ? (
+                  <>
+                    <div className="mb-2 empty:hidden">
+                      <ThreadPromptSuggestionsTray
+                        threadId={threadId}
+                        isOwner
+                        disabledSend={!stream.meta?.live || stream.connectionStatus !== "connected"}
+                        onSendSuggestion={(text) => handleSendOwnerSuggestion(text, scrollToEnd)}
+                      />
+                    </div>
+                    {stream.meta?.live ? (
+                      <SharedThreadOwnerComposer
+                        environmentId={environmentId}
+                        threadId={threadId}
+                        threadTitle={threadTitle}
+                        reconnecting={stream.connectionStatus !== "connected"}
+                        onSent={scrollToEnd}
+                      />
+                    ) : (
+                      <div
+                        data-shared-thread-offline="true"
+                        className="flex items-center gap-2 rounded-xl border border-border/70 bg-muted/40 px-3.5 py-2.5 text-xs text-muted-foreground"
+                      >
+                        <WifiOffIcon aria-hidden className="size-3.5 shrink-0" />
+                        <span>
+                          <T>
+                            <Var>{ownerLabel}</Var>&apos;s machine is currently offline. Showing
+                            last synced snapshot; live streaming resumes when it reconnects.
+                          </T>
+                        </span>
+                      </div>
+                    )}
+                  </>
+                ) : canSuggest ? (
+                  <>
+                    <div className="mb-2 empty:hidden">
+                      <ThreadPromptSuggestionsTray
+                        threadId={threadId}
+                        isOwner={false}
+                        ownerLabel={ownerLabel}
+                      />
+                    </div>
+                    <SharedThreadSuggestionComposer
                       environmentId={environmentId}
                       threadId={threadId}
                       threadTitle={threadTitle}
                       ownerDisplayName={ownerDisplayName}
-                      isOwner={isOwner}
-                      reconnecting={stream.connectionStatus !== "connected"}
-                      onSent={scrollToEnd}
+                      isLive={Boolean(stream.meta?.live)}
                     />
-                  ) : (
-                    <div
-                      data-shared-thread-offline="true"
-                      className="flex items-center gap-2 rounded-xl border border-border/70 bg-muted/40 px-3.5 py-2.5 text-xs text-muted-foreground"
-                    >
-                      <WifiOffIcon aria-hidden className="size-3.5 shrink-0" />
-                      <span>
-                        <T>
-                          <Var>{ownerLabel}</Var>&apos;s machine is currently offline. Showing last
-                          synced snapshot; co-prompting resumes when it reconnects.
-                        </T>
-                      </span>
-                    </div>
-                  )
+                  </>
                 ) : effectiveRole === "view" ? (
                   <div
                     data-shared-thread-readonly="true"
@@ -1040,8 +1230,8 @@ function SharedThreadViewSession({
                       <EyeIcon aria-hidden className="size-3.5 shrink-0" />
                       <span>
                         <T>
-                          View-only access: ask <Var>{ownerLabel}</Var> to enable collaboration to
-                          prompt this thread.
+                          View-only access: ask <Var>{ownerLabel}</Var> to allow prompt suggestions
+                          on this thread.
                         </T>
                       </span>
                     </div>
@@ -1057,7 +1247,7 @@ function SharedThreadViewSession({
                         onClick={() => void handleRequestAccess("collaborate")}
                       >
                         {requestingAccess ? <Spinner size="xs" /> : null}
-                        <T>Request collaborate</T>
+                        <T>Request suggest access</T>
                       </Button>
                     )}
                   </div>

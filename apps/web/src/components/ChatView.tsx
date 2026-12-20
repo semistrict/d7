@@ -95,7 +95,11 @@ import { ChatBannerLane } from "./chat/ChatBannerLane";
 import { getDockyardContextSnapshot } from "~/lib/dockyardApi";
 import { extractMentionHandles } from "./cloud/multiplayer/mentions";
 import { createMentions, type UninvitedMentionCandidate } from "./cloud/multiplayer/multiplayerApi";
-import { applyThreadAccessUpdated } from "./cloud/multiplayer/multiplayerLiveStore";
+import {
+  applyThreadAccessUpdated,
+  useThreadPromptSuggestions,
+} from "./cloud/multiplayer/multiplayerLiveStore";
+import { ThreadPromptSuggestionsTray } from "./cloud/multiplayer/ThreadPromptSuggestionsTray";
 import { UninvitedMentionsBanner } from "./cloud/multiplayer/UninvitedMentionsBanner";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -3717,7 +3721,7 @@ export default function ChatView(props: ChatViewProps) {
     if (!result.ok) {
       toastManager.add({
         type: "error",
-        title: gt`Could not add collaborators`,
+        title: gt`Could not add teammates`,
         description: result.error,
       });
       return;
@@ -3739,7 +3743,7 @@ export default function ChatView(props: ChatViewProps) {
       type: "success",
       title: candidatesToAdd.some((candidate) => !candidate.hasAccess)
         ? gt`Added to thread and notified`
-        : gt`Added as collaborator`,
+        : gt`Added to thread`,
     });
   };
 
@@ -3747,6 +3751,10 @@ export default function ChatView(props: ChatViewProps) {
     uninvitedMentionsPrompt !== null && uninvitedMentionsPrompt.threadId === activeThreadId
       ? uninvitedMentionsPrompt
       : null;
+  const activePromptSuggestionThreadId =
+    isServerThread && activeThreadId && dockyardContext !== null ? activeThreadId : null;
+  const hasPendingPromptSuggestions =
+    useThreadPromptSuggestions(activePromptSuggestionThreadId ?? "").length > 0;
 
   const { onSend, captureDetachedSend } = useComposerSend({
     environmentId,
@@ -3841,6 +3849,31 @@ export default function ChatView(props: ChatViewProps) {
   };
   const onWorktreeSetupWorkLocallyStable = useStableCallback(onWorktreeSetupWorkLocally);
   const onComposerSendStable = useStableCallback(onSend);
+  const handleSendPromptSuggestion = async (text: string): Promise<boolean> => {
+    const baseContext = composerRef.current?.getSendContext();
+    if (!baseContext) return false;
+    const sendContext = {
+      ...baseContext,
+      prompt: text,
+      images: [],
+      files: [],
+      terminalContexts: [],
+      previewAnnotations: [],
+      reviewComments: [],
+      threadContexts: [],
+      environmentContexts: [],
+      answeringPendingUserInput: false,
+      multipleModelSelections: null,
+    };
+    return Boolean(
+      await onSend(undefined, "auto", "foreground", undefined, {
+        prompt: text,
+        sendContext,
+        preserveDraft: true,
+      }),
+    );
+  };
+  const handleSendPromptSuggestionStable = useStableCallback(handleSendPromptSuggestion);
   const sendPreviewAnnotation = (
     annotation: PreviewAnnotationPayload,
     image: ComposerImageAttachment | null,
@@ -4668,19 +4701,39 @@ export default function ChatView(props: ChatViewProps) {
                                     : composerBannerItems
                                 }
                                 aboveComposerBanner={
-                                  activeUninvitedMentionsPrompt ? (
-                                    <UninvitedMentionsBanner
-                                      targetKind="thread"
-                                      candidates={activeUninvitedMentionsPrompt.candidates}
-                                      busy={addingUninvitedMentions}
-                                      onAddAll={(candidates) =>
-                                        void handleAddUninvitedMentions(candidates)
-                                      }
-                                      onAddSingle={(candidate) =>
-                                        void handleAddUninvitedMentions([candidate])
-                                      }
-                                      onDismiss={() => setUninvitedMentionsPrompt(null)}
-                                    />
+                                  hasPendingPromptSuggestions || activeUninvitedMentionsPrompt ? (
+                                    <div className="flex flex-col gap-2">
+                                      {activePromptSuggestionThreadId &&
+                                      hasPendingPromptSuggestions ? (
+                                        <ThreadPromptSuggestionsTray
+                                          threadId={activePromptSuggestionThreadId}
+                                          isOwner
+                                          disabledSend={
+                                            isSendBusy ||
+                                            activeEnvironmentUnavailable ||
+                                            !canOperateThread ||
+                                            missingWorkspace !== null ||
+                                            isRevertingCheckpoint ||
+                                            threadDetailLoading
+                                          }
+                                          onSendSuggestion={handleSendPromptSuggestionStable}
+                                        />
+                                      ) : null}
+                                      {activeUninvitedMentionsPrompt ? (
+                                        <UninvitedMentionsBanner
+                                          targetKind="thread"
+                                          candidates={activeUninvitedMentionsPrompt.candidates}
+                                          busy={addingUninvitedMentions}
+                                          onAddAll={(candidates) =>
+                                            void handleAddUninvitedMentions(candidates)
+                                          }
+                                          onAddSingle={(candidate) =>
+                                            void handleAddUninvitedMentions([candidate])
+                                          }
+                                          onDismiss={() => setUninvitedMentionsPrompt(null)}
+                                        />
+                                      ) : null}
+                                    </div>
                                   ) : undefined
                                 }
                                 resumeCompactionTokens={resumeCompactionTokens}

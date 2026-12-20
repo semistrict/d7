@@ -6,6 +6,8 @@ import {
   LayersIcon,
   LockOpenIcon,
   MessageSquareIcon,
+  MessageSquarePlusIcon,
+  XIcon,
 } from "lucide-react";
 import { useState } from "react";
 import { cn } from "~/lib/utils";
@@ -17,17 +19,22 @@ import { Popover, PopoverPopup, PopoverTrigger } from "../../ui/popover";
 import { toastManager } from "../../ui/toast";
 import {
   markMentionsRead,
+  resolveThreadPromptSuggestion,
   respondAccessRequest,
   type OrgMentionNotification,
   type OrgThreadAccessRequest,
+  type OrgThreadPromptSuggestion,
 } from "./multiplayerApi";
 import {
   applyAccessRequestUpdated,
   applyMentionsRead,
+  applyPromptSuggestionUpdated,
   applyThreadAccessUpdated,
   loadAccessRequests,
   loadMentions,
+  loadPromptSuggestions,
   useIncomingAccessRequests,
+  useIncomingPromptSuggestions,
   useMentions,
   useUnreadMentionCount,
 } from "./multiplayerLiveStore";
@@ -42,13 +49,16 @@ export function MentionsInboxButton({ onNavigate }: { readonly onNavigate?: () =
   const mentions = useMentions();
   const unreadCount = useUnreadMentionCount();
   const incomingRequests = useIncomingAccessRequests();
+  const incomingPromptSuggestions = useIncomingPromptSuggestions();
   const [open, setOpen] = useState(false);
   const [tab, setTab] = useState<InboxTab>("unread");
   const [markingAll, setMarkingAll] = useState(false);
   const [respondingRequestId, setRespondingRequestId] = useState<string | null>(null);
+  const [dismissingSuggestionId, setDismissingSuggestionId] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
-  const totalUnreadBadgeCount = unreadCount + incomingRequests.length;
+  const totalUnreadBadgeCount =
+    unreadCount + incomingRequests.length + incomingPromptSuggestions.length;
   const unreadMentions = mentions.filter((mention) => mention.readAt === null);
   const visibleMentions = tab === "unread" ? unreadMentions : mentions;
 
@@ -63,6 +73,7 @@ export function MentionsInboxButton({ onNavigate }: { readonly onNavigate?: () =
       }
       void loadMentions();
       void loadAccessRequests();
+      void loadPromptSuggestions();
     }
   };
 
@@ -95,6 +106,37 @@ export function MentionsInboxButton({ onNavigate }: { readonly onNavigate?: () =
         decision === "approve"
           ? gt`Approved access for ${{ name: request.requesterDisplayName }}`
           : gt`Declined access request`,
+    });
+  };
+
+  const handleDismissPromptSuggestion = async (suggestion: OrgThreadPromptSuggestion) => {
+    if (dismissingSuggestionId !== null) return;
+    setDismissingSuggestionId(suggestion.id);
+    const result = await resolveThreadPromptSuggestion(suggestion.threadId, suggestion.id, {
+      action: "dismissed",
+    });
+    setDismissingSuggestionId(null);
+    if (!result.ok) {
+      toastManager.add({
+        type: "error",
+        title: gt`Could not dismiss suggestion`,
+        description: result.error,
+      });
+      return;
+    }
+    applyPromptSuggestionUpdated(result.data.suggestion);
+  };
+
+  const handleOpenPromptSuggestion = (suggestion: OrgThreadPromptSuggestion) => {
+    if (!suggestion.environmentId) return;
+    setOpen(false);
+    onNavigate?.();
+    void navigate({
+      to: "/$environmentId/$threadId",
+      params: {
+        environmentId: suggestion.environmentId,
+        threadId: suggestion.threadId,
+      },
     });
   };
 
@@ -232,7 +274,7 @@ export function MentionsInboxButton({ onNavigate }: { readonly onNavigate?: () =
                             <span className="min-w-0 flex-1 truncate">{threadTitle}</span>
                             <Badge variant="outline" size="sm">
                               {request.requestedRole === "collaborate" ? (
-                                <T>Collaborate</T>
+                                <T>Can suggest</T>
                               ) : (
                                 <T>View</T>
                               )}
@@ -261,6 +303,86 @@ export function MentionsInboxButton({ onNavigate }: { readonly onNavigate?: () =
                           <T>Approve</T>
                         </Button>
                       </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          ) : null}
+
+          {incomingPromptSuggestions.length > 0 ? (
+            <div
+              data-prompt-suggestions-section="true"
+              className="flex flex-col gap-1.5 border-b border-border pb-2"
+            >
+              <div className="flex items-center gap-1.5 px-1">
+                <MessageSquarePlusIcon
+                  aria-hidden="true"
+                  className="size-3.5 text-muted-foreground"
+                />
+                <span className="text-xs font-semibold text-foreground">
+                  <T>Prompt suggestions</T>
+                </span>
+                <Badge variant="default" size="sm">
+                  {incomingPromptSuggestions.length}
+                </Badge>
+              </div>
+              <div className="flex max-h-48 flex-col gap-1 overflow-y-auto">
+                {incomingPromptSuggestions.map((suggestion) => {
+                  const busy = dismissingSuggestionId === suggestion.id;
+                  const threadTitle = suggestion.threadTitle.trim() || gt`Shared thread`;
+                  const relativeTime = formatRelativeElapsed(
+                    Math.max(0, nowMs - suggestion.createdAt),
+                    m,
+                  ).label;
+                  const canNavigate = Boolean(suggestion.environmentId);
+                  return (
+                    <div
+                      key={suggestion.id}
+                      data-prompt-suggestion-row={suggestion.id}
+                      className="flex items-start gap-1.5 rounded-md border border-border/70 bg-primary/5 px-2 py-1.5 text-xs"
+                    >
+                      <button
+                        type="button"
+                        disabled={!canNavigate}
+                        onClick={() => handleOpenPromptSuggestion(suggestion)}
+                        className="flex min-w-0 flex-1 cursor-pointer items-start gap-2 text-left transition-colors hover:opacity-90 disabled:cursor-default"
+                      >
+                        <DockyardMemberAvatar
+                          displayName={suggestion.authorDisplayName}
+                          avatarUrl={suggestion.authorAvatarUrl}
+                          size="sm"
+                          tone="info"
+                        />
+                        <div className="min-w-0 flex-1 space-y-0.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="truncate font-medium text-foreground">
+                              {suggestion.authorDisplayName}
+                            </span>
+                            <span className="shrink-0 text-2xs text-muted-foreground tabular-nums">
+                              {relativeTime}
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-1 text-2xs text-muted-foreground">
+                            <MessageSquareIcon aria-hidden="true" className="size-3 shrink-0" />
+                            <span className="truncate">{threadTitle}</span>
+                          </div>
+                          <p className="line-clamp-2 text-xs text-foreground/90">
+                            <RichMentionText text={suggestion.text} />
+                          </p>
+                        </div>
+                      </button>
+                      <Button
+                        type="button"
+                        size="icon-xs"
+                        variant="ghost-muted"
+                        disabled={dismissingSuggestionId !== null}
+                        aria-busy={busy}
+                        aria-label={gt`Dismiss suggestion`}
+                        onClick={() => void handleDismissPromptSuggestion(suggestion)}
+                      >
+                        <XIcon />
+                      </Button>
                     </div>
                   );
                 })}

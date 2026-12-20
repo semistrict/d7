@@ -483,19 +483,23 @@ export function useComposerSend(input: ComposerSendInput) {
     detachedOverride?: {
       readonly prompt: string;
       readonly sendContext: ReturnType<NonNullable<ComposerHandleRef["current"]>["getSendContext"]>;
+      readonly preserveDraft?: boolean;
     },
-  ) => {
+  ): Promise<boolean> => {
     e?.preventDefault();
+    const preserveDraft = detachedOverride?.preserveDraft === true;
     // What the user pressed send on; uploads below can take a while, and a redirect must not
     // decline approvals for a draft that changed meanwhile.
     let promptAtSend = detachedOverride ? detachedOverride.prompt : promptRef.current;
     const isCurrentRouteThread = () => currentRouteThreadKeyRef.current === routeThreadKey;
     const fork =
+      !preserveDraft &&
       !queuedRunEdit.isEditing &&
       !activePendingUserInput &&
       pendingApprovals.length === 0 &&
       isForkComposerCommand(promptAtSend);
     if (
+      !preserveDraft &&
       (fork ||
         (usageLimitsOffered && usageLimitsKey !== null && isUsageLimitsCommand(promptAtSend))) &&
       !directAnnotation &&
@@ -519,14 +523,14 @@ export function useComposerSend(input: ComposerSendInput) {
       };
       if (!fork) {
         if (openUsageLimits()) clearCommand();
-        return;
+        return false;
       }
       if (!isCurrentRouteThread() || !onForkLatest) {
         toastManager.add({ type: "info", title: m(FORK_UNAVAILABLE) });
-        return;
+        return false;
       }
       await onForkLatest(clearCommand);
-      return;
+      return false;
     }
 
     // Read before any wait; the composer on screen may belong to another thread after it.
@@ -535,7 +539,7 @@ export function useComposerSend(input: ComposerSendInput) {
       : composerRef.current?.getSendContext();
     // `/side` beats an open question and a plan follow-up, which would send the text to main.
     const sideChatCommand =
-      sendCtx && !directAnnotation && !queuedRunEdit.isEditing
+      !preserveDraft && sendCtx && !directAnnotation && !queuedRunEdit.isEditing
         ? parseSideChatCommand(promptAtSend)
         : null;
     const answeringQuestion =
@@ -548,7 +552,7 @@ export function useComposerSend(input: ComposerSendInput) {
       if (readEnvironmentScope(environmentId, AuthOrchestrationOperateScope) && activeThread) {
         onAdvanceActivePendingUserInput();
       }
-      return;
+      return false;
     }
 
     const notifyDirectAnnotationAttached = () => {
@@ -576,7 +580,7 @@ export function useComposerSend(input: ComposerSendInput) {
       feedbackUploadsInFlightRef.current.has(routeThreadKey)
     ) {
       notifyDirectAnnotationAttached();
-      return;
+      return false;
     }
     if ((isSendBusy && !sendQueuesBehindSetup) || sendInFlightRef.current) {
       if (directAnnotation) {
@@ -594,7 +598,7 @@ export function useComposerSend(input: ComposerSendInput) {
           }),
         );
       }
-      return;
+      return false;
     }
     if (needsLoadBalancing) {
       const draft = useComposerDraftStore.getState().getComposerDraft(composerDraftTarget);
@@ -613,7 +617,7 @@ export function useComposerSend(input: ComposerSendInput) {
           m,
         ),
       });
-      return;
+      return false;
     }
     if (activeEnvironmentUnavailable) {
       const toastSlot = environmentUnavailableSendToastSlotRef.current;
@@ -627,7 +631,7 @@ export function useComposerSend(input: ComposerSendInput) {
         }),
         id: `chat-send-environment-unavailable:${toastSlot}`,
       });
-      return;
+      return false;
     }
     // Where side chats are unavailable, `/side` text can still be a literal answer.
     if (sideChatDisabledReason !== null && sideChatCommand && !answeringQuestion) {
@@ -638,13 +642,14 @@ export function useComposerSend(input: ComposerSendInput) {
           description: sideChatDisabledReason,
         }),
       );
-      return;
+      return false;
     }
-    const heldForImages = directAnnotation ? null : holdComposerSend(composerDraftTarget);
+    const heldForImages =
+      directAnnotation || preserveDraft ? null : holdComposerSend(composerDraftTarget);
     if (heldForImages) {
-      if ((await heldForImages).status === "cancelled") return;
+      if ((await heldForImages).status === "cancelled") return false;
       const draftAfterHold = useComposerDraftStore.getState().getComposerDraft(composerDraftTarget);
-      if (!draftAfterHold) return;
+      if (!draftAfterHold) return false;
       // A dictation sent after leaving the thread carries its transcript outside the draft.
       promptAtSend = detachedOverride ? detachedOverride.prompt : draftAfterHold.prompt;
       if (sendCtx) {
@@ -735,9 +740,9 @@ export function useComposerSend(input: ComposerSendInput) {
             description: m(msg("Remove the attachments and context, then send it again.")),
           }),
         );
-        return;
+        return false;
       }
-      if (warnStrandedThreadContext(prompt, sendCtx.threadContexts)) return;
+      if (warnStrandedThreadContext(prompt, sendCtx.threadContexts)) return false;
       const snapshot = snapshotComposerSend({
         ...sendCtx,
         prompt,
@@ -747,7 +752,7 @@ export function useComposerSend(input: ComposerSendInput) {
       const capabilities = liveAttachmentCapabilities(environmentId, snapshot.files, m);
       if (capabilities.fileBlockReason !== null) {
         setThreadError(activeThread.id, capabilities.fileBlockReason);
-        return;
+        return false;
       }
       const sendsDraft = hasSendableContent && !sendCtx.answeringPendingUserInput;
       sendInFlightRef.current = true;
@@ -813,7 +818,7 @@ export function useComposerSend(input: ComposerSendInput) {
           promptRef.current = prompt;
           composerRef.current?.resetCursorState({ prompt });
         }
-        return;
+        return startedOk;
       }
       // Answering a question, the composer shows the answer, which lives apart from this draft.
       if (startedOk && currentRouteThreadKeyRef.current === routeThreadKey) {
@@ -823,19 +828,19 @@ export function useComposerSend(input: ComposerSendInput) {
         }
         composerRef.current?.resetCursorState();
       }
-      return;
+      return startedOk;
     }
     if (answeringQuestion) {
       if (directAnnotation) {
         notifyDirectAnnotationAttached();
-        return;
+        return false;
       }
       onAdvanceActivePendingUserInput();
-      return;
+      return false;
     }
     if (!sendCtx?.providerAvailable) {
       notifyDirectAnnotationAttached();
-      return;
+      return false;
     }
     const multipleModelSelections = sendCtx.multipleModelSelections;
     const approvalFeedbackTarget = pendingApprovalsRef.current.find(
@@ -859,7 +864,7 @@ export function useComposerSend(input: ComposerSendInput) {
         activeThread.id,
         m(msg("Update this server before starting multiple models.")),
       );
-      return;
+      return false;
     }
     if (multipleModelBlock === "needs-new-git-thread") {
       toastManager.add(
@@ -871,7 +876,7 @@ export function useComposerSend(input: ComposerSendInput) {
           ),
         }),
       );
-      return;
+      return false;
     }
     const {
       images: sendContextImages,
@@ -901,11 +906,12 @@ export function useComposerSend(input: ComposerSendInput) {
           previewAnnotationContextReference(directAnnotation.annotation),
         ])
       : promptAtSend;
-    const replyTo =
-      useComposerDraftStore.getState().getComposerDraft(composerDraftTarget)?.replyTo ?? null;
+    const replyTo = preserveDraft
+      ? null
+      : (useComposerDraftStore.getState().getComposerDraft(composerDraftTarget)?.replyTo ?? null);
     const promptForSend = withReplyReference(draftPrompt, replyTo);
-    if (warnStrandedThreadContext(promptForSend, composerThreadContexts)) return;
-    if (queuedRunEdit.isEditing) {
+    if (warnStrandedThreadContext(promptForSend, composerThreadContexts)) return false;
+    if (queuedRunEdit.isEditing && !preserveDraft) {
       // A queued message stays in its thread, so saving `/side` would send it to main.
       if (!directAnnotation && parseSideChatCommand(promptAtSend)) {
         toastManager.add(
@@ -917,7 +923,7 @@ export function useComposerSend(input: ComposerSendInput) {
             ),
           }),
         );
-        return;
+        return false;
       }
       // Edit mode repurposes the composer: sending saves the queued message
       // in place instead of dispatching a new turn.
@@ -937,7 +943,7 @@ export function useComposerSend(input: ComposerSendInput) {
         setThreadError,
         { dispatchMode, submissionIntent },
       );
-      return;
+      return true;
     }
     const {
       trimmedPrompt: trimmed,
@@ -965,7 +971,7 @@ export function useComposerSend(input: ComposerSendInput) {
       composerEnvironmentContexts.length === 0
         ? parseCodexFeedbackCommand(trimmed)
         : null;
-    if (feedbackCommand && multipleModelSelections === null) {
+    if (!preserveDraft && feedbackCommand && multipleModelSelections === null) {
       if (!isServerThread || activeThread.activeProviderThreadId === null) {
         toastManager.add(
           stackedThreadToast({
@@ -974,7 +980,7 @@ export function useComposerSend(input: ComposerSendInput) {
             description: m(msg("Send a message before you submit feedback.")),
           }),
         );
-        return;
+        return false;
       }
       feedbackUploadsInFlightRef.current.add(routeThreadKey);
       await submitCodexFeedback(
@@ -1016,7 +1022,7 @@ export function useComposerSend(input: ComposerSendInput) {
         feedbackUploadsInFlightRef.current.delete(routeThreadKey);
       });
 
-      return;
+      return true;
     }
     const composerHoldsOnlyText =
       composerImages.length === 0 &&
@@ -1027,14 +1033,19 @@ export function useComposerSend(input: ComposerSendInput) {
       composerThreadContexts.length === 0 &&
       composerEnvironmentContexts.length === 0 &&
       replyTo === null;
-    if (freshSessionAvailable && composerHoldsOnlyText && isClearComposerCommand(trimmed)) {
+    if (
+      !preserveDraft &&
+      freshSessionAvailable &&
+      composerHoldsOnlyText &&
+      isClearComposerCommand(trimmed)
+    ) {
       armFreshSession(routeThreadKey);
       clearComposerDraftContent(composerDraftTarget);
       if (currentRouteThreadKeyRef.current === routeThreadKey) {
         promptRef.current = "";
         composerRef.current?.resetCursorState();
       }
-      return;
+      return true;
     }
     // Read once: an arm made while this send is in flight belongs to the next message.
     const freshArm = freshSessionAvailable ? readFreshSessionArm(routeThreadKey) : undefined;
@@ -1053,7 +1064,7 @@ export function useComposerSend(input: ComposerSendInput) {
           }),
         );
       }
-      return;
+      return false;
     }
     if (!activeProject) {
       toastManager.add(
@@ -1063,7 +1074,7 @@ export function useComposerSend(input: ComposerSendInput) {
           description: m(msg("This draft no longer points to an available project.")),
         }),
       );
-      return;
+      return false;
     }
     const threadIdForSend = activeThread.id;
     const sendSnapshot = snapshotComposerSend({
@@ -1114,6 +1125,7 @@ export function useComposerSend(input: ComposerSendInput) {
         projectIsGitRepo = false;
       }
       if (
+        !preserveDraft &&
         composerDraftContentChanged(
           draftBeforeStatus,
           useComposerDraftStore.getState().getComposerDraft(composerDraftTarget),
@@ -1123,7 +1135,7 @@ export function useComposerSend(input: ComposerSendInput) {
           threadIdForSend,
           m(msg("Draft changed while preparing this message. Review it and send again.")),
         );
-        return;
+        return false;
       }
     }
     const plainProjectBaseBranch = readWorktreeBaseBranch(activeProject);
@@ -1155,7 +1167,7 @@ export function useComposerSend(input: ComposerSendInput) {
         threadIdForSend,
         m(msg("Select a base branch before sending in New worktree mode.")),
       );
-      return;
+      return false;
     }
     const prepareWorktree = baseBranchForWorktree !== null;
     // A project may set its worktrees up with its own commands, which run only once a person
@@ -1185,12 +1197,13 @@ export function useComposerSend(input: ComposerSendInput) {
         sendInFlightRef.current = false;
         if (showsWait && isCurrentRouteThread()) resetLocalDispatch();
       });
-      if (layoutApproval.status === "cancelled") return;
+      if (layoutApproval.status === "cancelled") return false;
       if (layoutApproval.status === "blocked") {
         setThreadError(threadIdForSend, layoutApproval.message);
-        return;
+        return false;
       }
       if (
+        !preserveDraft &&
         composerDraftContentChanged(
           draftBeforeApproval,
           useComposerDraftStore.getState().getComposerDraft(composerDraftTarget),
@@ -1200,7 +1213,7 @@ export function useComposerSend(input: ComposerSendInput) {
           threadIdForSend,
           m(msg("Draft changed while preparing this message. Review it and send again.")),
         );
-        return;
+        return false;
       }
     }
     // Records bind attachments by the id each side knows: the local id for the optimistic
@@ -1235,7 +1248,7 @@ export function useComposerSend(input: ComposerSendInput) {
       isCurrentRouteThread() &&
       composerRef.current?.validateProviderInput(outgoingMessageText) === false
     ) {
-      return;
+      return false;
     }
 
     const readLiveAttachmentCapabilities = () =>
@@ -1252,13 +1265,13 @@ export function useComposerSend(input: ComposerSendInput) {
     )) {
       if ("error" in resolved) {
         setThreadError(threadIdForSend, resolved.error);
-        return;
+        return false;
       }
       if (
         isCurrentRouteThread() &&
         composerRef.current?.validateProviderInput(resolved.text) === false
       )
-        return;
+        return false;
       multipleTargets.push(resolved);
     }
 
@@ -1266,6 +1279,7 @@ export function useComposerSend(input: ComposerSendInput) {
       .getState()
       .getComposerDraft(composerDraftTarget);
     const draftChangedDuringPreparation = () => {
+      if (preserveDraft) return false;
       if (isCurrentRouteThread() && composerRef.current?.hasPendingAttachments() === true)
         return true;
       const draft = useComposerDraftStore.getState().getComposerDraft(composerDraftTarget);
@@ -1277,7 +1291,7 @@ export function useComposerSend(input: ComposerSendInput) {
     if (attachmentCapabilitiesBeforeUpload.fileBlockReason !== null) {
       sendInFlightRef.current = false;
       setThreadError(threadIdForSend, attachmentCapabilitiesBeforeUpload.fileBlockReason);
-      return;
+      return false;
     }
     const turnUsesAttachmentUploads =
       composerFilesSnapshot.length > 0
@@ -1316,7 +1330,7 @@ export function useComposerSend(input: ComposerSendInput) {
       setDockedDraftHeroThreadKey((currentThreadKey) =>
         currentThreadKey === activeThreadKey ? null : currentThreadKey,
       );
-      return;
+      return false;
     }
     if (
       !readEnvironmentScope(environmentId, AuthOrchestrationOperateScope) ||
@@ -1331,7 +1345,7 @@ export function useComposerSend(input: ComposerSendInput) {
       setDockedDraftHeroThreadKey((currentThreadKey) =>
         currentThreadKey === activeThreadKey ? null : currentThreadKey,
       );
-      return;
+      return false;
     }
     // Declining is irreversible, so a redirect waits for its uploads instead of failing after.
     if (
@@ -1353,7 +1367,7 @@ export function useComposerSend(input: ComposerSendInput) {
         setDockedDraftHeroThreadKey((currentThreadKey) =>
           currentThreadKey === activeThreadKey ? null : currentThreadKey,
         );
-        return;
+        return false;
       }
       const uploadBlockReason =
         readLiveAttachmentCapabilities().fileBlockReason ??
@@ -1366,7 +1380,7 @@ export function useComposerSend(input: ComposerSendInput) {
         setDockedDraftHeroThreadKey((currentThreadKey) =>
           currentThreadKey === activeThreadKey ? null : currentThreadKey,
         );
-        return;
+        return false;
       }
     }
     // A message sent while approvals are pending redirects the agent. They are declined only
@@ -1392,6 +1406,7 @@ export function useComposerSend(input: ComposerSendInput) {
       const sameIds = (left: ReadonlyArray<string>, right: ReadonlyArray<string>) =>
         left.length === right.length && left.every((id, index) => id === right[index]);
       const draftChangedSinceSend = () => {
+        if (preserveDraft) return false;
         const liveDraft = useComposerDraftStore.getState().getComposerDraft(composerDraftTarget);
         const onCurrentThread = isCurrentRouteThread();
         if (onCurrentThread && composerRef.current?.hasPendingAttachments() === true) return true;
@@ -1430,7 +1445,7 @@ export function useComposerSend(input: ComposerSendInput) {
             m(msg("Send approval feedback without attachments or added context.")),
           );
           sendInFlightRef.current = false;
-          return;
+          return false;
         }
         if (
           changedBeforeDecline ||
@@ -1438,7 +1453,7 @@ export function useComposerSend(input: ComposerSendInput) {
           currentRouteThreadKeyRef.current !== routeThreadKey
         ) {
           sendInFlightRef.current = false;
-          return;
+          return false;
         }
         const sent = await sendApprovalFeedback(
           approvalFeedbackTarget,
@@ -1448,6 +1463,7 @@ export function useComposerSend(input: ComposerSendInput) {
         sendInFlightRef.current = false;
         if (
           sent &&
+          !preserveDraft &&
           !draftChangedSinceSend() &&
           currentRouteThreadKeyRef.current === routeThreadKey &&
           useComposerDraftStore.getState().getComposerDraft(composerDraftTarget) ===
@@ -1457,7 +1473,7 @@ export function useComposerSend(input: ComposerSendInput) {
           clearComposerDraftContent(composerDraftTarget);
           composerRef.current?.resetCursorState();
         }
-        return;
+        return sent;
       }
       const declined =
         !changedBeforeDecline &&
@@ -1466,10 +1482,11 @@ export function useComposerSend(input: ComposerSendInput) {
           () => false,
         ));
       const draftChanged =
-        changedBeforeDecline ||
-        draftChangedSinceSend() ||
-        useComposerDraftStore.getState().getComposerDraft(composerDraftTarget) !==
-          draftBeforeDecline;
+        !preserveDraft &&
+        (changedBeforeDecline ||
+          draftChangedSinceSend() ||
+          useComposerDraftStore.getState().getComposerDraft(composerDraftTarget) !==
+            draftBeforeDecline);
       // An approval that arrived during the decline would block the redirect; keep the draft so
       // the next send declines it too.
       const approvalArrived = pendingApprovalsRef.current.some(
@@ -1501,7 +1518,7 @@ export function useComposerSend(input: ComposerSendInput) {
             description: m(msg("Send again when it's ready.")),
           });
         }
-        return;
+        return false;
       }
     }
     if (sendQueuesBehindSetup) {
@@ -1544,7 +1561,7 @@ export function useComposerSend(input: ComposerSendInput) {
         isCurrentSend: () => composerSendGenerationRef.current === sendGeneration,
         draftChangedDuringPreparation,
       });
-      return;
+      return true;
     }
     const optimisticAttachments = optimisticMessageAttachments(composerAttachmentsSnapshot);
     if (!shouldQueueBehindActiveRun) {
@@ -1597,11 +1614,13 @@ export function useComposerSend(input: ComposerSendInput) {
       : null;
     // Keep new-thread flows from reusing this draft while attachments and worktree setup settle.
     if (sentDraftThreadRef) markPromotedDraftThreadByRef(sentDraftThreadRef);
-    clearComposerDraftContent(composerDraftTarget, { keepSavedUntil: turnAttachmentsPromise });
-    // The prompt ref and cursor belong to the thread on screen, which may no longer be this one.
-    if (currentRouteThreadKeyRef.current === routeThreadKey) {
-      promptRef.current = "";
-      composerRef.current?.resetCursorState();
+    if (!preserveDraft) {
+      clearComposerDraftContent(composerDraftTarget, { keepSavedUntil: turnAttachmentsPromise });
+      // The prompt ref and cursor belong to the thread on screen, which may no longer be this one.
+      if (currentRouteThreadKeyRef.current === routeThreadKey) {
+        promptRef.current = "";
+        composerRef.current?.resetCursorState();
+      }
     }
 
     const title = deriveComposerSendTitle(sendSnapshot, m);
@@ -1861,7 +1880,9 @@ export function useComposerSend(input: ComposerSendInput) {
       });
       // A restored draft clones its images, so the sent copies are no longer used.
       optimisticBlobPreviews.release(optimisticMessage);
-      if (
+      if (preserveDraft) {
+        // Leave the owner's main composer draft untouched; caller keeps the suggestion pending.
+      } else if (
         composerDraftHasUserContent(
           useComposerDraftStore.getState().getComposerDraft(composerDraftTarget),
         )
@@ -2023,6 +2044,7 @@ export function useComposerSend(input: ComposerSendInput) {
       );
       if (!sendQueuesBehindSetup && isCurrentRouteThread()) resetLocalDispatch();
     }
+    return turnStartSucceeded;
   };
 
   const onSendLatest = useStableCallback(onSend);
@@ -2056,26 +2078,32 @@ export function useComposerSend(input: ComposerSendInput) {
     if (draftStatus === "edited") reportDraftChangedBeforeSend();
     return { result, draftReady: draftStatus === "ready", sameRoute };
   };
-  const sendWithEnvironmentRefresh = async (...args: Parameters<typeof onSend>) => {
+  const sendWithEnvironmentRefresh = async (
+    ...args: Parameters<typeof onSend>
+  ): Promise<boolean> => {
     const refresh =
       args[3] || sendInFlightRef.current || readPendingEnvironmentChange() !== null
         ? null
         : refreshBeforeSend(isGitRepo);
     if (refresh === null) return onSend(...args);
     const { result, draftReady } = await waitBeforeSend(refresh);
-    if (!draftReady) return;
-    if (result === "changed") return reportDraftChangedBeforeSend();
+    if (!draftReady) return false;
+    if (result === "changed") {
+      reportDraftChangedBeforeSend();
+      return false;
+    }
     if (result) return onSendLatest(...args);
+    return false;
   };
   const sendWithEnvironmentRefreshLatest = useStableCallback(sendWithEnvironmentRefresh);
-  const onSendWithRouting = async (...args: Parameters<typeof onSend>) => {
+  const onSendWithRouting = async (...args: Parameters<typeof onSend>): Promise<boolean> => {
     args[0]?.preventDefault();
     const workspaceDefault =
       draftId && !sendInFlightRef.current ? readPendingWorkspaceDefault(draftId) : null;
     if (workspaceDefault === null) return sendWithEnvironmentRefresh(...args);
     const { result, draftReady, sameRoute } = await waitBeforeSend(workspaceDefault);
     if (result === "moved") reportDraftChangedBeforeSend();
-    if (result === false || result === "moved" || !draftReady || !sameRoute) return;
+    if (result === false || result === "moved" || !draftReady || !sameRoute) return false;
     return sendWithEnvironmentRefreshLatest(...args);
   };
   // No load-balancing refresh: it bails once the draft is no longer displayed, which is the

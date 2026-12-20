@@ -60,7 +60,7 @@ function OrgHubSharedThreadRow({ thread }: { readonly thread: ThreadAccessSummar
               </Badge>
             ) : thread.myRole === "collaborate" ? (
               <Badge variant="info" size="sm">
-                <T>Collaborator</T>
+                <T>Can suggest</T>
               </Badge>
             ) : thread.myRole === "view" ? (
               <Badge variant="outline" size="sm">

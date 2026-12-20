@@ -11,6 +11,7 @@ import {
   respondAccessRequest,
   type OrgMentionNotification,
   type OrgThreadAccessRequest,
+  type OrgThreadPromptSuggestion,
 } from "./multiplayerApi";
 import {
   applyAccessRequestUpdated,
@@ -20,6 +21,7 @@ import {
   stopFollowingPeer,
   subscribeAccessRequestCreated,
   subscribeMentionCreated,
+  subscribePromptSuggestionCreated,
   useFollowingPeer,
 } from "./multiplayerLiveStore";
 
@@ -179,7 +181,7 @@ function FollowNavigatorActive() {
       title: gt`${{ name: request.requesterDisplayName }} requested access to ${{ title }}`,
       description:
         request.requestedRole === "collaborate"
-          ? gt`Requested collaborator access`
+          ? gt`Requested prompt suggestion access`
           : gt`Requested view-only access`,
       timeout: 10_000,
       actionProps: {
@@ -208,11 +210,55 @@ function FollowNavigatorActive() {
     });
   });
 
+  const onPromptSuggestionCreated = useEffectEvent((suggestion: OrgThreadPromptSuggestion) => {
+    const activePresence = getActivePresenceSnapshot();
+    const isViewingThread =
+      activePresence.threadId === suggestion.threadId ||
+      pathname.endsWith(`/${encodeURIComponent(suggestion.threadId)}`) ||
+      pathname.endsWith(`/${suggestion.threadId}`);
+    if (isViewingThread) return;
+
+    const title = suggestion.threadTitle.trim() || gt`a thread`;
+    const normalizedText = suggestion.text.trim().replace(/\s+/g, " ");
+    const truncatedDescription =
+      normalizedText.length > 140 ? `${normalizedText.slice(0, 139)}…` : normalizedText;
+    const environmentId = suggestion.environmentId;
+
+    toastManager.add({
+      type: "info",
+      title: gt`${{ author: suggestion.authorDisplayName }} suggested a prompt on ${{ title }}`,
+      description: truncatedDescription || undefined,
+      timeout: 8_000,
+      ...(environmentId
+        ? {
+            actionProps: {
+              children: gt({ context: "verb, opens the thread with a prompt suggestion" })`Open`,
+              onClick: () => {
+                void navigate({
+                  to: "/$environmentId/$threadId",
+                  params: {
+                    environmentId,
+                    threadId: suggestion.threadId,
+                  },
+                });
+              },
+            },
+          }
+        : {}),
+    });
+  });
+
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to real-time mention notifications to pop an actionable toast
   useEffect(() => subscribeMentionCreated((mention) => onMentionCreated(mention)), []);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to real-time incoming access requests to pop a 1-click approve toast
   useEffect(() => subscribeAccessRequestCreated((request) => onAccessRequestCreated(request)), []);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to real-time incoming prompt suggestions to pop an actionable toast
+  useEffect(
+    () => subscribePromptSuggestionCreated((suggestion) => onPromptSuggestionCreated(suggestion)),
+    [],
+  );
 
   if (!followingPeer) return null;
 

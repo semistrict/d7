@@ -85,7 +85,7 @@ export function UninvitedMentionsBanner({
         one: part`${{ count: remainingCount }} other`,
         other: part`${{ count: remainingCount }} others`,
       },
-    )} aren't collaborators on this thread yet.`;
+    )} can't suggest prompts on this thread yet.`;
   })();
 
   const primaryActionLabel = (() => {
@@ -95,7 +95,7 @@ export function UninvitedMentionsBanner({
     if (anyMissingAccess) {
       return candidates.length === 1 ? gt`Add & notify` : gt`Add all & notify`;
     }
-    return candidates.length === 1 ? gt`Add as collaborator` : gt`Add all as collaborators`;
+    return candidates.length === 1 ? gt`Allow to suggest` : gt`Allow all to suggest`;
   })();
 
   return (
