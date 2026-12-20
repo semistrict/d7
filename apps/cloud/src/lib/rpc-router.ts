@@ -242,8 +242,14 @@ export const RPC_ROUTE_POLICY: Readonly<Record<AllT3RpcMethod, RpcRoutePolicy>> 
   [WS_METHODS.scheduledTasksListWebhookDeliveries]: "hub",
   [WS_METHODS.scheduledTasksGetWebhookDelivery]: "hub",
 
+  // ── Home Widgets ─────────────────────────────────────────────────────────
+  [WS_METHODS.homeWidgetsSubscribe]: "hub",
+  [WS_METHODS.homeWidgetsDelete]: "hub",
+  [WS_METHODS.homeWidgetsApplyEdits]: "hub",
+
   // ── Interactive Requests & Guest Share ──────────────────────────────────
   [WS_METHODS.secretsAnswerRequest]: "thread",
+  [WS_METHODS.secretsStorePasted]: "hub",
   [WS_METHODS.agentFeedbackAnswerRequest]: "thread",
   [WS_METHODS.guestShareCreate]: "thread",
 
@@ -259,6 +265,7 @@ export const RPC_ROUTE_POLICY: Readonly<Record<AllT3RpcMethod, RpcRoutePolicy>> 
   [WS_METHODS.pullRequestsDetail]: "thread_or_hub",
   [WS_METHODS.pullRequestsPreview]: "thread_or_hub",
   [WS_METHODS.pullRequestsChecks]: "thread_or_hub",
+  [WS_METHODS.pullRequestsArtifacts]: "thread_or_hub",
   [WS_METHODS.pullRequestsActivity]: "thread_or_hub",
   [WS_METHODS.pullRequestsReviewGuide]: "thread_or_hub",
   [WS_METHODS.pullRequestsGenerateReviewGuide]: "thread",
@@ -305,6 +312,7 @@ export const RPC_ROUTE_POLICY: Readonly<Record<AllT3RpcMethod, RpcRoutePolicy>> 
   [WS_METHODS.sourceControlLookupRepository]: "thread_or_hub",
   [WS_METHODS.sourceControlCloneRepository]: "thread",
   [WS_METHODS.sourceControlPublishRepository]: "thread",
+  [WS_METHODS.sourceControlPublishHost]: "hub",
   [WS_METHODS.sourceControlSignInStart]: "unsupported",
   [WS_METHODS.sourceControlSignInWait]: "unsupported",
   [WS_METHODS.sourceControlSignInCancel]: "unsupported",

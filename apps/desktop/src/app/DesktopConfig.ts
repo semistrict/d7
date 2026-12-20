@@ -42,6 +42,8 @@ export const DesktopConfig = Config.all({
   dockyardHome: trimmedString("D7_HOME"),
   dockyardPort: Config.Port("D7_PORT").pipe(Config.option),
   devServerUrl: Config.URL("VITE_DEV_SERVER_URL").pipe(Config.option),
+  /** Development only: its own profile, so side-by-side dev windows don't share one or its lock. */
+  userDataDirectoryOverride: trimmedString("T3CODE_DESKTOP_USER_DATA_DIR"),
   appUserModelIdOverride: trimmedString("D7_DESKTOP_APP_USER_MODEL_ID"),
   devRemoteT3ServerEntryPath: trimmedString("T3CODE_DEV_REMOTE_T3_SERVER_ENTRY_PATH"),
   configuredBackendPort: Config.Port("T3CODE_PORT").pipe(Config.option),

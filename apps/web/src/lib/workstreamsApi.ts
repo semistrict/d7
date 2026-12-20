@@ -1,5 +1,4 @@
-import { msg } from "gt-react";
-import { m } from "~/i18n/messages";
+import { getMessages, msg } from "gt-react";
 import type { DockyardApiResult } from "./dockyardApi";
 
 export type WorkstreamStatus = "active" | "paused" | "completed" | "archived";
@@ -210,7 +209,8 @@ async function fetchWorkstreamJson<T>(
   } catch (err) {
     return {
       ok: false,
-      error: err instanceof Error ? err.message : m(msg("Network request failed")),
+      error:
+        err instanceof Error ? err.message : (await getMessages())(msg("Network request failed")),
     };
   }
 }

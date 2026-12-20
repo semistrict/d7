@@ -397,7 +397,7 @@ interface PersistentMiniOrbSession {
   readonly providerSessionId: ProviderSessionId;
   readonly mcpProviderSessionId: string;
   readonly sessionScope: Scope.Closeable;
-  readonly runtime: ProviderAdapter.ProviderAdapterV2SessionRuntime;
+  readonly runtime: ProviderAdapter.ProviderAdapterSessionRuntime;
   readonly providerThread: OrchestrationV2ProviderThread;
   readonly createdAt: DateTime.Utc;
   turnCount: number;
@@ -876,7 +876,7 @@ const make = Effect.fn("OrbSubagentService.make")(function* () {
         const adapter = yield* adapterRegistry.get(candidate.selection.instanceId);
         const nowUtc = yield* DateTime.now;
         const providerSessionId = ProviderSessionId.make(credential.config.providerSessionId);
-        const runtimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy = {
+        const runtimePolicy: ProviderAdapter.ProviderAdapterRuntimePolicy = {
           runtimeMode,
           ...(maxRuntimeMode !== undefined ? { maxRuntimeMode } : {}),
           interactionMode: "default",
@@ -1075,7 +1075,7 @@ const make = Effect.fn("OrbSubagentService.make")(function* () {
         const runIdBranded = RunId.make(input.runId);
         const attemptId = RunAttemptId.make(yield* random.uuidV4());
         const rootNodeId = NodeId.make(yield* random.uuidV4());
-        const runtimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy = {
+        const runtimePolicy: ProviderAdapter.ProviderAdapterRuntimePolicy = {
           runtimeMode: session.runtimeMode,
           ...(session.maxRuntimeMode !== undefined
             ? { maxRuntimeMode: session.maxRuntimeMode }

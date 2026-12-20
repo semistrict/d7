@@ -34,7 +34,7 @@ import * as McpClientOAuth from "../mcp/McpClientOAuth.ts";
 import type { McpInvocationScope } from "../mcp/McpInvocationContext.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ServerSettings from "../serverSettings.ts";
-import { CodexProviderCapabilitiesV2 } from "./Adapters/CodexAdapterV2.ts";
+import { CodexProviderCapabilities } from "./Adapters/CodexAdapterSupport.ts";
 import * as CommandReceiptStore from "./CommandReceiptStore.ts";
 import * as EventSink from "./EventSink.ts";
 import * as EventStore from "./EventStore.ts";
@@ -47,8 +47,8 @@ import * as ThreadManagementService from "./ThreadManagementService.ts";
 import * as ThreadSettlementService from "./ThreadSettlementService.ts";
 import * as ThreadWatchReactor from "./ThreadWatchReactor.ts";
 import * as ThreadWatchService from "./ThreadWatchService.ts";
-import * as ProjectionReplay from "./testkit/ProjectionReplay.ts";
-import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
+import * as ProjectionReplay from "../../testkit/ProjectionReplay.ts";
+import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
 
 const decodeEventCall = Schema.decodeUnknownSync(
   Schema.Struct({
@@ -67,10 +67,10 @@ const driver = ProviderDriverKind.make("codex");
 const orchestrationAdapter = {
   instanceId: modelSelection.instanceId,
   driver,
-  getCapabilities: () => Effect.succeed(CodexProviderCapabilitiesV2),
+  getCapabilities: () => Effect.succeed(CodexProviderCapabilities),
   planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" }),
   openSession: () => Effect.die("sessions are not used by thread watch tests"),
-} as ProviderAdapter.ProviderAdapterV2["Service"];
+} as ProviderAdapter.ProviderAdapter["Service"];
 
 const layerDatabase = SqlitePersistence.layerMemory;
 const layerProjectionReplayTest = ProjectionReplay.layer.pipe(

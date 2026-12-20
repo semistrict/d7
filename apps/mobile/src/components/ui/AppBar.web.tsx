@@ -16,6 +16,8 @@ import { Menu } from "./Menu";
 import { SearchField } from "./SearchField";
 import { findAppBarMenuItem, menuActionsFromAppBarItems } from "./menuActionItems";
 
+export const listSearchMode = "inline";
+
 function selectMenuItem(items: ReadonlyArray<AppBarMenuItem>, id: string) {
   const action = findAppBarMenuItem(items, id);
   if (action && !action.disabled) action.onPress();

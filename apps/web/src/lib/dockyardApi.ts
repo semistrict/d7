@@ -1,7 +1,6 @@
 import { connectionDatabaseName, dockyardRelay, isDockyardCloud } from "../cloud/publicConfig";
 import type { BlockingRpcOperationKind } from "@t3tools/client-runtime/rpc";
-import { msg } from "gt-react";
-import { m } from "~/i18n/messages";
+import { getMessages, msg } from "gt-react";
 import { trackBlockingOperation } from "~/rpc/blockingOperationState";
 
 export function isDockyardCloudMode(): boolean {
@@ -224,7 +223,8 @@ async function fetchJson<T>(
   } catch (err) {
     return {
       ok: false,
-      error: err instanceof Error ? err.message : m(msg("Network request failed")),
+      error:
+        err instanceof Error ? err.message : (await getMessages())(msg("Network request failed")),
     };
   } finally {
     finishBlocking?.();

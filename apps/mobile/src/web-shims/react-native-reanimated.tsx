@@ -335,6 +335,10 @@ export function useAnimatedRef<T = unknown>() {
   return useRef<T | null>(null);
 }
 
+export function clamp(value: number, lowerBound: number, upperBound: number): number {
+  return Math.min(Math.max(value, lowerBound), upperBound);
+}
+
 export function scrollTo() {}
 export function measure() {
   return null;

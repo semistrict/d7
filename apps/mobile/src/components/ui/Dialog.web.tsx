@@ -1,8 +1,7 @@
-import { msg } from "gt-react-native";
+import { mSource, msg, useMessages } from "gt-react-native";
 import { useState, useSyncExternalStore } from "react";
 import { Pressable, TextInput, View, type Alert } from "react-native";
 
-import { m } from "../../i18n/messages";
 import { AppText } from "./AppText";
 import type { ConfirmDialogRequest, TextInputDialogRequest } from "./Dialog.types";
 import { OverlayPortal } from "./OverlayPortal";
@@ -44,7 +43,7 @@ function dismiss(id: number) {
 }
 
 export function alert(...[title, message, buttons, options]: Parameters<typeof Alert.alert>): void {
-  const actions = buttons?.length ? buttons : [{ text: m(msg("OK")) }];
+  const actions = buttons?.length ? buttons : [{ text: mSource(msg("OK")) }];
   submit({ kind: "alert", request: { title, message, buttons: actions, options } });
 }
 
@@ -57,6 +56,7 @@ export function prompt(request: TextInputDialogRequest): void {
 }
 
 export function Host() {
+  const m = useMessages();
   const current = useSyncExternalStore(
     (listener) => {
       listeners.add(listener);

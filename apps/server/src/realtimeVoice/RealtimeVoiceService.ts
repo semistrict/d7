@@ -65,7 +65,7 @@ const make = Effect.gen(function* () {
   const conversationStore = yield* RealtimeVoiceConversationStore.RealtimeVoiceConversationStore;
 
   const configuredKeys = Effect.all({
-    cloud: cloudSpeech.configured,
+    cloud: cloudSpeech.configured(),
     server: settings.getSettings,
   }).pipe(
     Effect.map(({ cloud, server }) => ({

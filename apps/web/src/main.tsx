@@ -1,3 +1,4 @@
+import "./i18n/initializeI18n";
 import React from "react";
 import ReactDOM from "react-dom/client";
 
@@ -7,7 +8,7 @@ import "@fontsource-variable/martian-mono";
 import "./index.css";
 import "./styles/dockyard-theme.css";
 
-import { trackKeyboardLayout } from "./keyboardLayout";
+import { trackKeyboardLayout } from "@t3tools/shared/keyboardLayout";
 import {
   dockyardRelay,
   hasCloudPublicConfig,

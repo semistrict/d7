@@ -90,7 +90,7 @@ export function ComposerEditor({
           node.setSelectionRange(nextSelection.start, nextSelection.end);
         }
       },
-      flushPendingInput: async () => {},
+      flushPendingInput: async () => false,
     }),
     [],
   );

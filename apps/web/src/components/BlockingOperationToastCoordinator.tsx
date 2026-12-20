@@ -1,6 +1,6 @@
 import { describeBlockingOperations } from "@t3tools/client-runtime/rpc";
+import { getMessages, mSource, onLocaleChange, type M } from "gt-react";
 
-import { m } from "../i18n/messages";
 import { subscribeBlockingOperations } from "../rpc/blockingOperationState";
 import { toastManager } from "./ui/toast";
 
@@ -10,9 +10,19 @@ import { toastManager } from "./ui/toast";
  */
 export function startBlockingOperationToasts(): () => void {
   let toastId: ReturnType<typeof toastManager.add> | null = null;
+  let resolveMessage: M = mSource;
+  let active = true;
+
+  const refreshMessages = () => {
+    void getMessages().then((next) => {
+      if (active) resolveMessage = next;
+    });
+  };
+  refreshMessages();
+  const stopLocale = onLocaleChange(refreshMessages);
 
   const unsubscribe = subscribeBlockingOperations((operations) => {
-    const summary = describeBlockingOperations(operations, m);
+    const summary = describeBlockingOperations(operations, resolveMessage);
     if (summary === null) {
       if (toastId !== null) {
         toastManager.close(toastId);
@@ -36,6 +46,8 @@ export function startBlockingOperationToasts(): () => void {
   });
 
   return () => {
+    active = false;
+    stopLocale();
     unsubscribe();
     if (toastId !== null) {
       toastManager.close(toastId);

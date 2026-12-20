@@ -33,7 +33,7 @@
   },
   "devDependencies": {
     "@cloudflare/vite-plugin": "^2.0.0-rc.6",
-    "@cloudflare/workers-types": "^4.20260616.1",
+    "@cloudflare/workers-types": "catalog:",
     "@types/node": "catalog:",
     "cf": "^1.0.0-rc.6",
     "vite": "catalog:",

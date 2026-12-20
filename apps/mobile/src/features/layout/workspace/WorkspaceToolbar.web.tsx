@@ -7,7 +7,7 @@ import { SearchField } from "../../../components/ui/SearchField";
 import { Toolbar } from "../../../components/ui/Toolbar";
 import { createNativeHeaderMenu } from "../../../components/ui/nativeHeaderMenu.ios";
 import { NativeStackScreenOptions } from "../../../native/StackHeader";
-import { useThreadSearchHistory } from "../../home/useThreadSearchHistory";
+import { useRememberThreadSearch } from "../../home/useThreadSearchHistory";
 import { useHardwareKeyboardCommand } from "../../keyboard/hardwareKeyboardCommands";
 import { useOpenPullRequestReference } from "../../pull-requests/useOpenPullRequestReference";
 import { useSettingsEnvironmentMenu } from "../../settings/components/SettingsEnvironmentFilterHeader";
@@ -86,20 +86,12 @@ export function WorkspaceToolbar(props: {
     requestAnimationFrame(() => inputRef.current?.focus());
   }, [workspace, selectedTab, props.sidebar, panes.primarySidebarVisible, togglePrimarySidebar]);
 
-  const searchHistory = useThreadSearchHistory(
-    (query) => {
-      enterSearch();
-      workspace.dispatch({ type: "query", query, tab: "threads" });
-    },
-    () => {
-      workspace.dispatch({ type: "query", query: "", tab: "threads" });
-    },
-  );
+  const rememberSearch = useRememberThreadSearch();
 
   const cancelSearch = useCallback(() => {
-    if (selectedTab === "threads") searchHistory.remember(tab.query);
+    if (selectedTab === "threads") rememberSearch(tab.query);
     workspace.cancelSearch(selectedTab);
-  }, [selectedTab, searchHistory, tab.query, workspace]);
+  }, [selectedTab, rememberSearch, tab.query, workspace]);
 
   useHardwareKeyboardCommand("focusSearch", () => {
     enterSearch();
@@ -126,7 +118,7 @@ export function WorkspaceToolbar(props: {
       query={tab.query}
       onChangeText={(query) => workspace.dispatch({ type: "query", query, tab: selectedTab })}
       onSubmit={() => {
-        if (selectedTab === "threads") searchHistory.remember(tab.query);
+        if (selectedTab === "threads") rememberSearch(tab.query);
         if (selectedTab === "pullRequests" && openPullRequestReference(tab.query)) {
           workspace.dispatch({ type: "query", query: "", tab: selectedTab });
         }
@@ -161,9 +153,6 @@ export function WorkspaceToolbar(props: {
         </Toolbar>
       ) : (
         <Toolbar placement="right">
-          {selectedTab === "threads" && searchHistory.menu
-            ? createNativeHeaderMenu(searchHistory.menu)
-            : null}
           {compose ? (
             <Toolbar.Button
               accessibilityLabel={compose.label}

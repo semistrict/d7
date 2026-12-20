@@ -1,5 +1,5 @@
 import { ORCHESTRATION_V2_WS_METHODS, WS_METHODS } from "@t3tools/contracts";
-import { mFallback, msg } from "gt-i18n";
+import { mSource, msg } from "gt-i18n";
 import type { M, Msg } from "gt-i18n";
 
 import type { EnvironmentRpcRequestObservation } from "./client.ts";
@@ -163,7 +163,7 @@ const BLOCKING_OPERATION_LABELS: Readonly<Record<BlockingRpcOperationKind, Msg |
 
 export function blockingOperationLabel(
   kind: BlockingRpcOperationKind,
-  resolve: M = mFallback,
+  resolve: M = mSource,
 ): string {
   return resolve(BLOCKING_OPERATION_LABELS[kind]);
 }
@@ -177,7 +177,7 @@ export interface BlockingOperationEntry {
 
 export function describeBlockingOperations(
   operations: ReadonlyArray<BlockingOperationEntry>,
-  resolve: M = mFallback,
+  resolve: M = mSource,
 ): { readonly title: string; readonly description: string | null } | null {
   const latest = operations.at(-1);
   if (latest === undefined) return null;

@@ -7,7 +7,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
-import { ClaudeProviderCapabilitiesV2 } from "../orchestration-v2/Adapters/ClaudeAdapterV2.ts";
+import { ClaudeProviderCapabilities } from "../orchestration-v2/Adapters/ClaudeAdapterSupport.ts";
 import { moveT3Threads } from "./t3ThreadMove.ts";
 import * as Sqlite from "./Sqlite.ts";
 
@@ -42,7 +42,7 @@ function bindSession(db: NodeSqlite.DatabaseSync, threadId: string) {
     status: "stopped",
     cwd: "/tmp/project",
     model: null,
-    capabilities: ClaudeProviderCapabilitiesV2,
+    capabilities: ClaudeProviderCapabilities,
     createdAt: updatedAt,
     updatedAt,
     lastError: null,

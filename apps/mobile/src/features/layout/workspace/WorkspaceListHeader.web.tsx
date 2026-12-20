@@ -4,7 +4,7 @@ import type { TextInputInstance } from "react-native";
 
 import { AppBar } from "../../../components/ui/AppBar";
 import { useWorkspaceConnectionState } from "../../../state/workspace";
-import { useThreadSearchHistory } from "../../home/useThreadSearchHistory";
+import { useRememberThreadSearch } from "../../home/useThreadSearchHistory";
 import { useHardwareKeyboardCommand } from "../../keyboard/hardwareKeyboardCommands";
 import { WorkspaceBrandTitle } from "./WorkspaceBrandTitle";
 import {
@@ -28,14 +28,7 @@ function SidebarWebHeader(
   const searchInputRef = useRef<TextInputInstance>(null);
   const [searchOpen, setSearchOpen] = useState(false);
   const searching = searchOpen || search.value.length > 0;
-  const searchHistory = useThreadSearchHistory(
-    (query) => {
-      search.onChangeText(query);
-      setSearchOpen(true);
-      requestAnimationFrame(() => searchInputRef.current?.focus());
-    },
-    () => search.onChangeText(""),
-  );
+  const rememberSearch = useRememberThreadSearch();
 
   const openSearch = () => {
     sidebar.onRequestVisibility();
@@ -45,7 +38,7 @@ function SidebarWebHeader(
   useHardwareKeyboardCommand("focusSearch", openSearch);
 
   const closeSearch = () => {
-    searchHistory.remember(search.value);
+    rememberSearch(search.value);
     search.onChangeText("");
     setSearchOpen(false);
   };
@@ -68,8 +61,8 @@ function SidebarWebHeader(
         active: searching,
         onOpen: openSearch,
         onClose: closeSearch,
-        onSubmit: () => searchHistory.remember(search.value),
-        onClear: () => searchHistory.remember(search.value),
+        onSubmit: () => rememberSearch(search.value),
+        onClear: () => rememberSearch(search.value),
       }}
       actions={
         props.onOpenSettings
@@ -88,18 +81,7 @@ function SidebarWebHeader(
               {
                 title: gt`Filter threads`,
                 icon: workspaceListFilterIcon(props.filter.customized),
-                items: [
-                  ...props.filter.items,
-                  ...(searchHistory.menu
-                    ? [
-                        {
-                          id: "search-history",
-                          title: searchHistory.menu.title,
-                          items: searchHistory.menu.items,
-                        },
-                      ]
-                    : []),
-                ],
+                items: props.filter.items,
               },
             ]
           : undefined

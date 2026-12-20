@@ -118,7 +118,7 @@ function CheckoutRepositories({ member }: { member: SidebarProjectGroupMember })
     change: { readonly track: ProjectTrackedFolder } | { readonly untrack: string },
     failureTitle: string,
   ) => {
-    if (checkProjectAccess([member], failureTitle)) return false;
+    if (checkProjectAccess([member], failureTitle, m)) return false;
     setSavingPath("track" in change ? change.track.path : change.untrack);
     const result = await updateProject({
       environmentId,
@@ -131,7 +131,7 @@ function CheckoutRepositories({ member }: { member: SidebarProjectGroupMember })
     });
     setSavingPath(null);
     if (result._tag === "Failure") {
-      reportProjectFailure(failureTitle, result);
+      reportProjectFailure(failureTitle, result, m);
       return false;
     }
     listQuery.refresh();
