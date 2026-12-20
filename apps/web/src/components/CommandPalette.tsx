@@ -1,6 +1,4 @@
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
-import { isDockyardCloud } from "../cloud/publicConfig";
-import { openDockyardAddRepoDialog } from "../commandPaletteBus";
 import { msg, T, useGT, useMessages, Var } from "gt-react";
 import { type MessageResolver } from "../i18n/messages";
 import { ThreadContextDragGhost } from "./chat/ThreadContextDragGhost";
@@ -1554,11 +1552,6 @@ function OpenCommandPaletteDialog(props: {
   );
 
   const openAddProjectFlow = () => {
-    if (isDockyardCloud()) {
-      setOpen(false);
-      openDockyardAddRepoDialog();
-      return;
-    }
     switch (addProjectEntry.kind) {
       case "connect-environment":
         openConnectionSettings();

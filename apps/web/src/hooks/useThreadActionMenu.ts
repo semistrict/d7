@@ -66,10 +66,6 @@ import { threadRuntimeCanArchive } from "@t3tools/client-runtime/state/models";
 import { useCopyToClipboard } from "./useCopyToClipboard";
 import { useNewThreadHandler } from "./useHandleNewThread";
 import { useClientSettings } from "./useSettings";
-import {
-  isDockyardNonOwnerRole,
-  readThreadRole,
-} from "../components/cloud/workstreams/workstreamsLiveStore";
 import { canTurnThreadIntoProject, useThreadActions } from "./useThreadActions";
 
 function failureToast(title: string, error: unknown, m: M) {
@@ -153,11 +149,9 @@ export function useThreadActionMenu(input: {
     const groups = joinableGroups([thread]);
     // The menu item the user reads decides the action, also when the pop-out closes meanwhile.
     const wasPoppedOut = isThreadPoppedOut(threadRef);
-    const isOwner = !isDockyardNonOwnerRole(readThreadRole(threadRef.threadId));
     const items = buildThreadActionMenuItems(
       {
         canOperate: readEnvironmentScope(threadRef.environmentId, AuthOrchestrationOperateScope),
-        isOwner,
         canTriage: threadTriagePermitted(threadRef.environmentId),
         canFind: onFind !== undefined,
         // With Labs off, an open window still offers its way back.
@@ -176,7 +170,7 @@ export function useThreadActionMenu(input: {
         hasCompletedRun: canMarkLatestRunUnread(thread.latestRun, thread.source),
         supports,
         snoozePresets,
-        canShareWithGuest: canShareWithGuest && isOwner,
+        canShareWithGuest,
         canMoveWorkspace: canMoveThreadWorkspace(thread),
         canContinueElsewhere:
           threadCanStartHandoff(thread.handoff) && readCanMoveThreads(threadRef.environmentId),
@@ -188,17 +182,6 @@ export function useThreadActionMenu(input: {
     const run = async (action: ThreadActionMenuId) => {
       const api = readLocalApi();
       if (!api) return;
-      if (
-        isDockyardNonOwnerRole(readThreadRole(threadRef.threadId)) &&
-        (threadActionRequiresOperate(action) || action === "share-guest")
-      ) {
-        failureToast(
-          m(msg("Thread action unavailable")),
-          new Error(m(msg("Only the thread owner can modify this thread."))),
-          m,
-        );
-        return;
-      }
       if (
         threadActionRequiresOperate(action) &&
         !(isThreadTriageAction(action)

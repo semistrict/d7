@@ -2,17 +2,13 @@ import type { AuthEnvironmentScope, ServerAuthSessionMethod } from "@t3tools/con
 import { verifyDpopProof, type DpopVerificationResult } from "@t3tools/shared/dpop";
 import type { OrgRecord } from "../durable-objects/org-registry-do.ts";
 import { orgStub, type AppEnv } from "../env.ts";
-import { decryptJson, encryptJson, randomToken } from "./crypto.ts";
+import { decryptJson, encryptJson } from "./crypto.ts";
 import { isDockyardOrgAdmin } from "./permissions.ts";
 
 export const SESSION_COOKIE_NAME = "dockyard7_session";
 export const OAUTH_STATE_COOKIE_NAME = "dockyard7_oauth_state";
-export const REMOTE_ACCESS_TOKEN_PREFIX = "d7s1.";
-export const WS_TICKET_PREFIX = "d7t1.";
-export const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
-export const OAUTH_STATE_TTL_MS = 10 * 60 * 1000;
-export const DPOP_ACCESS_TOKEN_TTL_MS = 60 * 60 * 1000;
-export const WS_TICKET_TTL_MS = 60 * 1000;
+const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+const OAUTH_STATE_TTL_MS = 10 * 60 * 1000;
 
 export interface OAuthStatePayload {
   readonly state: string;
@@ -20,16 +16,6 @@ export interface OAuthStatePayload {
   readonly returnTo: string;
   readonly requestedOrgSlug: string | null;
   readonly expiresAt: number;
-}
-
-export function publicCloudEnvironmentId(origin: string): string {
-  try {
-    const parsed = new URL(origin);
-    const normalized = parsed.host.toLowerCase().replace(/[^a-z0-9.-]/g, "_");
-    return `dy7_${normalized}`;
-  } catch {
-    return "dy7_cloud";
-  }
 }
 
 export interface CloudSession {
@@ -57,16 +43,6 @@ export interface CloudSession {
   readonly expiresAt: number;
   readonly sessionMethod?: ServerAuthSessionMethod;
   readonly scopes?: ReadonlyArray<AuthEnvironmentScope>;
-  readonly proofKeyThumbprint?: string;
-  /** Set for paired remote sessions (Bearer/DPoP/wsTicket) so environmentId matches /.well-known/t3/environment. */
-  readonly overrideEnvironmentId?: string;
-}
-
-export interface WsTicketPayload {
-  readonly ticketId: string;
-  readonly use: "rpc" | "media" | "any";
-  readonly session: CloudSession;
-  readonly exp: number;
 }
 
 export function parseCookies(cookieHeader: string | null): Record<string, string> {
@@ -245,197 +221,11 @@ export function verifyRequestDpop(
   });
 }
 
-export async function sealRemoteAccessToken(env: AppEnv, session: CloudSession): Promise<string> {
-  const sealed = await encryptJson(env.SESSION_SECRET, "dockyard7-remote-access", session);
-  return `${REMOTE_ACCESS_TOKEN_PREFIX}${sealed}`;
-}
-
-export async function unsealRemoteAccessToken(
-  env: AppEnv,
-  rawToken: string,
-): Promise<CloudSession | null> {
-  if (!rawToken.startsWith(REMOTE_ACCESS_TOKEN_PREFIX)) return null;
-  const decoded = await decryptJson<CloudSession>(
-    env.SESSION_SECRET,
-    "dockyard7-remote-access",
-    rawToken.slice(REMOTE_ACCESS_TOKEN_PREFIX.length),
-  );
-  if (!decoded || !decoded.userId || !decoded.orgId || !decoded.sessionId) return null;
-  if (decoded.expiresAt <= Date.now()) return null;
-  return normalizeLegacySessionFields(decoded);
-}
-
-export async function sealWebSocketTicket(
-  env: AppEnv,
-  input: {
-    readonly session: CloudSession;
-    readonly use: "rpc" | "media" | "any";
-    readonly ttlMs?: number;
-  },
-): Promise<{ readonly ticket: string; readonly expiresAt: number }> {
-  const exp = Date.now() + (input.ttlMs ?? WS_TICKET_TTL_MS);
-  const payload: WsTicketPayload = {
-    ticketId: `wst_${randomToken(12)}`,
-    use: input.use,
-    session: input.session,
-    exp,
-  };
-  const sealed = await encryptJson(env.SESSION_SECRET, "dockyard7-ws-ticket", payload);
-  return {
-    ticket: `${WS_TICKET_PREFIX}${sealed}`,
-    expiresAt: exp,
-  };
-}
-
-function isMediaTicketPath(pathname: string): boolean {
-  return (
-    pathname.startsWith("/api/assets/") ||
-    pathname.startsWith("/attachments/") ||
-    pathname.startsWith("/api/preview/")
-  );
-}
-
-export type RequestCredential =
-  | { readonly kind: "dpop"; readonly token: string }
-  | { readonly kind: "bearer"; readonly token: string }
-  | { readonly kind: "ws-ticket"; readonly ticket: string }
-  | { readonly kind: "cookie" }
-  | { readonly kind: "none" };
-
-/**
- * The one credential `readSessionFromRequest` authenticates a request with, in precedence
- * order. A WebSocket ticket carries a copy of the browser session it was minted from, so only
- * this (not `sessionMethod`) says whether the cookie itself is in play.
- */
-export function requestCredential(request: Request): RequestCredential {
-  const url = new URL(request.url);
-  const authHeader = request.headers.get("Authorization")?.trim() ?? "";
-  if (/^DPoP\s+/i.test(authHeader)) {
-    return { kind: "dpop", token: authHeader.replace(/^DPoP\s+/i, "").trim() };
-  }
-  if (/^Bearer\s+/i.test(authHeader)) {
-    const token = authHeader.replace(/^Bearer\s+/i, "").trim();
-    if (token.startsWith(REMOTE_ACCESS_TOKEN_PREFIX)) return { kind: "bearer", token };
-    // Leave external MCP OAuth bearer tokens (`d7m1.*`) on `/mcp` for t3-http-routes.ts.
-    if (!(url.pathname === "/mcp" || url.pathname.startsWith("/mcp/"))) return { kind: "none" };
-  }
-  const ticket = url.searchParams.get("wsTicket")?.trim() ?? "";
-  if (ticket) return { kind: "ws-ticket", ticket };
-  return { kind: "cookie" };
-}
-
 export async function readSessionFromRequest(
   request: Request,
   env: AppEnv,
   hostOrg?: OrgRecord | null,
 ): Promise<CloudSession | null> {
-  const url = new URL(request.url);
-  const credential = requestCredential(request);
-  if (credential.kind === "none") return null;
-
-  // 1. DPoP-bound remote access token (`Authorization: DPoP d7s1.*` + `DPoP` header)
-  if (credential.kind === "dpop") {
-    const rawToken = credential.token;
-    const decoded = await unsealRemoteAccessToken(env, rawToken);
-    if (!decoded || !decoded.proofKeyThumbprint) return null;
-    if (hostOrg && decoded.orgId !== hostOrg.orgId) return null;
-    const dpopCheck = verifyRequestDpop(request, {
-      expectedThumbprint: decoded.proofKeyThumbprint,
-      expectedAccessToken: rawToken,
-    });
-    if (!dpopCheck.ok) return null;
-    const check = await orgStub(env, decoded.orgId).validateActiveSession({
-      sessionId: decoded.sessionId,
-      userId: decoded.userId,
-    });
-    if (!check.valid) return null;
-    return {
-      ...decoded,
-      ...(hostOrg ? { orgSlug: hostOrg.slug, orgName: hostOrg.name } : {}),
-      role: check.role,
-      roles: check.roles,
-      permissions: check.permissions,
-      isAdmin: check.isAdmin,
-      sessionMethod: "dpop-access-token",
-      overrideEnvironmentId: decoded.overrideEnvironmentId ?? publicCloudEnvironmentId(url.origin),
-    };
-  }
-
-  // 2. Plain Bearer remote access token (`Authorization: Bearer d7s1.*`)
-  if (credential.kind === "bearer") {
-    const rawToken = credential.token;
-    const decoded = await unsealRemoteAccessToken(env, rawToken);
-    // DPoP-bound tokens must never authenticate as plain Bearer tokens.
-    if (!decoded || decoded.proofKeyThumbprint) return null;
-    if (hostOrg && decoded.orgId !== hostOrg.orgId) return null;
-    const check = await orgStub(env, decoded.orgId).validateActiveSession({
-      sessionId: decoded.sessionId,
-      userId: decoded.userId,
-    });
-    if (!check.valid) return null;
-    return {
-      ...decoded,
-      ...(hostOrg ? { orgSlug: hostOrg.slug, orgName: hostOrg.name } : {}),
-      role: check.role,
-      roles: check.roles,
-      permissions: check.permissions,
-      isAdmin: check.isAdmin,
-      sessionMethod: "bearer-access-token",
-      overrideEnvironmentId: decoded.overrideEnvironmentId ?? publicCloudEnvironmentId(url.origin),
-    };
-  }
-
-  // 3. Short-lived WebSocket / media ticket (`?wsTicket=d7t1.*`)
-  if (credential.kind === "ws-ticket") {
-    const rawWsTicket = credential.ticket;
-    const isRpcWsPath = url.pathname === "/ws" || url.pathname.startsWith("/ws/");
-    const isMediaPath = isMediaTicketPath(url.pathname);
-    if (!isRpcWsPath && !isMediaPath) return null;
-    if (!rawWsTicket.startsWith(WS_TICKET_PREFIX)) return null;
-    const payload = await decryptJson<WsTicketPayload>(
-      env.SESSION_SECRET,
-      "dockyard7-ws-ticket",
-      rawWsTicket.slice(WS_TICKET_PREFIX.length),
-    );
-    if (!payload || payload.exp <= Date.now()) return null;
-    if (isRpcWsPath && payload.use !== "rpc" && payload.use !== "any") return null;
-    if (isMediaPath && !isRpcWsPath && payload.use !== "media" && payload.use !== "any") {
-      return null;
-    }
-    const decoded = payload.session ? normalizeLegacySessionFields(payload.session) : null;
-    if (!decoded || decoded.expiresAt <= Date.now()) return null;
-    if (hostOrg && decoded.orgId !== hostOrg.orgId) return null;
-    if (isRpcWsPath && decoded.proofKeyThumbprint) {
-      const upgradeDpop = url.searchParams.get("dpop")?.trim() ?? "";
-      const dpopCheck = verifyRequestDpop(request, {
-        proofOverride: upgradeDpop,
-        expectedThumbprint: decoded.proofKeyThumbprint,
-        expectedAccessToken: rawWsTicket,
-      });
-      if (!dpopCheck.ok) return null;
-    }
-    const org = orgStub(env, decoded.orgId);
-    if (isRpcWsPath) {
-      const consumed = await org.consumeWsTicket(payload.ticketId, payload.exp);
-      if (!consumed) return null;
-    }
-    const check = await org.validateActiveSession({
-      sessionId: decoded.sessionId,
-      userId: decoded.userId,
-    });
-    if (!check.valid) return null;
-    return {
-      ...decoded,
-      ...(hostOrg ? { orgSlug: hostOrg.slug, orgName: hostOrg.name } : {}),
-      role: check.role,
-      roles: check.roles,
-      permissions: check.permissions,
-      isAdmin: check.isAdmin,
-      overrideEnvironmentId: decoded.overrideEnvironmentId ?? publicCloudEnvironmentId(url.origin),
-    };
-  }
-
-  // 4. Browser session cookie (`dockyard7_session`), scoped to hostOrg when on an org subdomain.
   const cookies = parseCookies(request.headers.get("Cookie"));
   const raw = cookies[SESSION_COOKIE_NAME];
   if (!raw) return null;

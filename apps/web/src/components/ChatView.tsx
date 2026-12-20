@@ -288,18 +288,7 @@ import { useNewThreadHandler } from "../hooks/useHandleNewThread";
 import { useWorktreeRepositoryChoices } from "../hooks/useWorktreeRepositoryChoices";
 import { useRememberedWorktreeRepositories } from "../worktreeRepositoryChoiceStore";
 import { useActiveCopyReferenceReader } from "../hooks/useActiveCopyReferenceTarget";
-import { useDockyardDraftPrewarm } from "./cloud/useDockyardDraftPrewarm";
 import { useDockyardContext } from "./cloud/DockyardOrgSwitcher";
-import { DockyardReadOnlyThreadBar } from "./cloud/DockyardThreadControls";
-import { DockyardThreadTypingStrip } from "./cloud/workstreams/DockyardThreadPresence";
-import {
-  ensureThreadAccessLoaded,
-  isDockyardPrimaryEnvironment,
-  useThreadAccess,
-  useThreadAccessHydrated,
-  useWorkstreamsHydrated,
-} from "./cloud/workstreams/workstreamsLiveStore";
-import { UsersIcon } from "lucide-react";
 import { isPreviewFocused } from "../lib/previewFocus";
 import { getTerminalFocusOwner } from "../lib/terminalFocus";
 import { draftModelSelectionApplies, threadHasStarted } from "../lib/chatThreadActions";
@@ -348,7 +337,6 @@ import {
   useEnvironmentProvidersIgnoringCheckedAt,
   useEnvironments,
   usePrimaryEnvironment,
-  usePrimaryEnvironmentId,
 } from "../state/environments";
 import {
   readThreadShell,
@@ -643,21 +631,7 @@ export default function ChatView(props: ChatViewProps) {
     parentPanel?.hostRef ?? null,
     selectShellWorktreePath,
   );
-  const primaryEnvironmentId = usePrimaryEnvironmentId();
-  const isDockyardPrimaryServerThread =
-    routeKind === "server" && isDockyardPrimaryEnvironment(environmentId, primaryEnvironmentId);
-  const envCanOperateThread = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
-  const dockyardThreadAccess = useThreadAccess(isDockyardPrimaryServerThread ? threadId : null);
-  const dockyardThreadAccessHydrated = useThreadAccessHydrated();
-  const dockyardWorkstreamsHydrated = useWorkstreamsHydrated();
-  const dockyardThreadRole = isDockyardPrimaryServerThread
-    ? (dockyardThreadAccess?.myRole ?? null)
-    : null;
-  const isDockyardReadOnly = dockyardThreadRole === "view" || dockyardThreadRole === "none";
-  const isDockyardCollaborator = dockyardThreadRole === "collaborate";
-  const isDockyardAccessPending =
-    isDockyardPrimaryServerThread && !dockyardThreadAccessHydrated && dockyardThreadAccess === null;
-  const canOperateThread = envCanOperateThread && !isDockyardReadOnly && !isDockyardAccessPending;
+  const canOperateThread = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
   const canOperateTerminal = useEnvironmentScope(environmentId, AuthTerminalOperateScope);
   const dockyardContext = useDockyardContext();
   const draftId = routeKind === "draft" ? props.draftId : null;
@@ -1312,23 +1286,6 @@ export default function ChatView(props: ChatViewProps) {
   const isLocalDraftThread = !isServerThread && localDraftThread !== undefined;
   const canCheckoutPullRequestIntoThread = canWriteSourceControl && isLocalDraftThread;
   const activeThreadId = activeThread?.id ?? null;
-  useDockyardDraftPrewarm({
-    isLocalDraftThread,
-    draftTarget: composerDraftTarget,
-    threadId: activeThreadId,
-    projectId: activeThread?.projectId ?? null,
-  });
-  const shouldFetchMissingDockyardAccess =
-    isDockyardPrimaryServerThread &&
-    isServerThread &&
-    activeThreadId !== null &&
-    dockyardThreadAccess === null &&
-    (dockyardThreadAccessHydrated || dockyardWorkstreamsHydrated);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- loads missing per-thread Dockyard access once after initial live-store hydration
-  useEffect(() => {
-    if (!shouldFetchMissingDockyardAccess || activeThreadId === null) return;
-    ensureThreadAccessLoaded(activeThreadId);
-  }, [activeThreadId, shouldFetchMissingDockyardAccess]);
   // Turn items can lag projection hydration; keep the environment locked through that gap.
   const activeMessageCount = isServerThread
     ? Math.max(committedServerMessageIds.size, serverProjection?.messages.length ?? 0)
@@ -2259,12 +2216,7 @@ export default function ChatView(props: ChatViewProps) {
     turnDiffSummaries.some((summary) => summary.repositories !== undefined);
   // Provider-native subagents cannot take messages; approvals and questions go to the top-level parent.
   const showProviderSubagentBar = isProviderSubagent;
-  const showDockyardReadOnlyBar =
-    !showProviderSubagentBar &&
-    isDockyardReadOnly &&
-    dockyardThreadAccess !== null &&
-    activeThreadId !== null;
-  const composerMounted = !showProviderSubagentBar && !showDockyardReadOnlyBar;
+  const composerMounted = !showProviderSubagentBar;
   const providerSubagentModels = selectedProviderEntry?.models ?? EMPTY_PROVIDER_MODELS;
   // Providers can report dated model ids or aliases.
   const providerSubagentModelSlug = selectedProviderEntry
@@ -2293,8 +2245,7 @@ export default function ChatView(props: ChatViewProps) {
     shouldShowComposerContextStrip({
       isDraftHeroState,
       persistInActiveThreads: settings.persistComposerContextStrip,
-      hasActiveProject:
-        activeProject !== null && !showProviderSubagentBar && !showDockyardReadOnlyBar,
+      hasActiveProject: activeProject !== null && !showProviderSubagentBar,
       isGitRepo,
       showEnvironmentIndicator: showComposerEnvironmentIndicator,
     });
@@ -2650,7 +2601,7 @@ export default function ChatView(props: ChatViewProps) {
     runtimeMode: RuntimeMode;
     interactionMode: ProviderInteractionMode;
   }): Promise<AtomCommandResult<void, unknown>> => {
-    if (!serverThread || isDockyardCollaborator) {
+    if (!serverThread) {
       return AsyncResult.success(undefined);
     }
 
@@ -2853,19 +2804,14 @@ export default function ChatView(props: ChatViewProps) {
       ? (pendingServerThreadStartFromOriginByThreadId[activeThread?.id ?? ""] ??
         activeProjectSettings.settings.newWorktreesStartFromOrigin)
       : false;
-  const isDockyardMode = dockyardContext !== null;
   const worktreeRepositoryChoices = useWorktreeRepositoryChoices(activeProject, {
     revalidateOnReturn: isLocalDraftThread || canOverrideServerThreadEnvMode,
   });
-  // Every Dockyard thread already has its own isolated VM/disk, so the local-vs-worktree
-  // ("Current checkout") selector is redundant in Dockyard mode.
-  const workspaceModesOffered =
-    !isDockyardMode &&
-    offersWorkspaceModes({
-      isScratchProject: activeProjectIsScratch,
-      isGitRepo,
-      tracksGitRepositories: worktreeRepositoryChoices.tracksGitRepositories,
-    });
+  const workspaceModesOffered = offersWorkspaceModes({
+    isScratchProject: activeProjectIsScratch,
+    isGitRepo,
+    tracksGitRepositories: worktreeRepositoryChoices.tracksGitRepositories,
+  });
   const rememberedWorktreeRepositories = useRememberedWorktreeRepositories(activeProject ?? null);
   const sendEnvMode = resolveSendEnvMode({
     requestedEnvMode: envMode,
@@ -3318,22 +3264,8 @@ export default function ChatView(props: ChatViewProps) {
           ),
         ]
       : [];
-    const collaboratorItems: ComposerBannerStackItem[] =
-      isDockyardCollaborator && dockyardThreadAccess && activeThreadId
-        ? [
-            {
-              id: `dockyard-collaborator:${activeThreadId}`,
-              variant: "info",
-              icon: <UsersIcon />,
-              title: dockyardThreadAccess.ownerDisplayName
-                ? gt`Collaborating on ${{ owner: dockyardThreadAccess.ownerDisplayName }}'s thread. Prompts are marked to the agent as from you (not the owner).`
-                : gt`Collaborating on a teammate's thread. Prompts are marked to the agent as from you (not the owner).`,
-            },
-          ]
-        : [];
     if (!localCheckoutBranchMismatch || !showBranchMismatchBanner || !activeBranchMismatchKey) {
       return [
-        ...collaboratorItems,
         ...feedbackBannerItems,
         ...fallbackItems,
         ...limitRecoveryItems,
@@ -3347,7 +3279,6 @@ export default function ChatView(props: ChatViewProps) {
       ];
     }
     return [
-      ...collaboratorItems,
       ...feedbackBannerItems,
       ...fallbackItems,
       ...limitRecoveryItems,
@@ -4284,7 +4215,6 @@ export default function ChatView(props: ChatViewProps) {
               activeThreadId={activeThread.id}
               isServerThread={isServerThread}
               activeThreadTitle={activeThread.title}
-              activeThreadBranch={activeThreadBranch}
               activeThreadPersistentIdentity={activeThreadShell?.persistentIdentity ?? null}
               activeThreadLinkOrigin={
                 activeThreadShell?.linkOrigin == null
@@ -4415,10 +4345,7 @@ export default function ChatView(props: ChatViewProps) {
                   footer={timelineFooter}
                   footerStatus={
                     shownThreadSyncPhase === null ? null : (
-                      <ThreadSyncStatus
-                        phase={shownThreadSyncPhase}
-                        errorMessage={threadSyncError}
-                      />
+                      <ThreadSyncStatus phase={shownThreadSyncPhase} />
                     )
                   }
                   listRef={legendListRef}
@@ -4537,9 +4464,6 @@ export default function ChatView(props: ChatViewProps) {
                   >
                     <ChildThreadApprovals threadRef={activeThreadRef} />
                     <div className="relative">
-                      {isDockyardPrimaryServerThread && isServerThread && activeThreadId ? (
-                        <DockyardThreadTypingStrip threadId={activeThreadId} />
-                      ) : null}
                       <ComposerSurface.Shell contextRow={showComposerContextStrip}>
                         <ComposerSurface.Host
                           inert={queuedRunEdit.isSaving}
@@ -4570,18 +4494,9 @@ export default function ChatView(props: ChatViewProps) {
                                 }
                               />
                             ) : null}
-                            {showDockyardReadOnlyBar ? (
-                              <DockyardReadOnlyThreadBar
-                                key={activeThreadId}
-                                environmentId={environmentId}
-                                threadId={activeThreadId}
-                                access={dockyardThreadAccess}
-                              />
-                            ) : null}
                             {!composerMounted ? null : (
                               <ChatComposer
                                 canOperateThread={canOperateThread}
-                                isCollaborator={isDockyardCollaborator}
                                 reportedModelSelection={reportedModelSelection}
                                 multipleModelSelections={multipleModelSelections}
                                 supportsMultipleModels={
@@ -4622,25 +4537,23 @@ export default function ChatView(props: ChatViewProps) {
                                 canResume={canResume && missingWorkspace === null}
                                 isRevertingCheckpoint={isRevertingCheckpoint}
                                 sendDisabledReason={
-                                  isDockyardAccessPending
-                                    ? gt`Loading thread access`
-                                    : !canOperateThread
-                                      ? gt`This connection cannot change threads.`
-                                      : ((missingWorkspace && !queuedRunEdit.isEditing
-                                          ? gt`Workspace folder missing`
-                                          : null) ??
-                                        threadHandoffSendBlockReason(activeThreadShell, messages) ??
-                                        (isEnvironmentChanging
-                                          ? gt`Preparing machine`
-                                          : isRevertingCheckpoint
-                                            ? gt`Rewinding conversation`
-                                            : feedbackUploading
-                                              ? gt`Sending feedback`
-                                              : threadDetailLoading
-                                                ? gt`Messages loading`
-                                                : worktreeSetupBlocksSend
-                                                  ? gt`Preparing worktree`
-                                                  : projectCloneSendBlockReason))
+                                  !canOperateThread
+                                    ? gt`This connection cannot change threads.`
+                                    : ((missingWorkspace && !queuedRunEdit.isEditing
+                                        ? gt`Workspace folder missing`
+                                        : null) ??
+                                      threadHandoffSendBlockReason(activeThreadShell, messages) ??
+                                      (isEnvironmentChanging
+                                        ? gt`Preparing machine`
+                                        : isRevertingCheckpoint
+                                          ? gt`Rewinding conversation`
+                                          : feedbackUploading
+                                            ? gt`Sending feedback`
+                                            : threadDetailLoading
+                                              ? gt`Messages loading`
+                                              : worktreeSetupBlocksSend
+                                                ? gt`Preparing worktree`
+                                                : projectCloneSendBlockReason))
                                 }
                                 isPreparingWorktree={isPreparingWorktree && !sendQueuesBehindSetup}
                                 scrollToEndShown={showScrollToBottom && !isThreadFindActive}

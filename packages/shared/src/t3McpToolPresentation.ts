@@ -430,28 +430,6 @@ const T3_MCP_TOOL_DEFINITIONS = {
     "thread-wait",
   ),
   t3_thread_update: tool(["Update", "Updating", "Updated", "T3 thread metadata"], "thread-update"),
-  workstream_list: tool(["List", "Listing", "Listed", "workstreams"], "thread-list"),
-  workstream_get: tool(["Read", "Reading", "Read", "a workstream"], "thread-read"),
-  workstream_create: tool(["Create", "Creating", "Created", "a workstream"], "thread-create"),
-  workstream_update: tool(["Update", "Updating", "Updated", "a workstream"], "thread-update"),
-  workstream_spawn_track: tool(
-    ["Spawn", "Spawning", "Spawned", "a workstream track"],
-    "thread-create",
-  ),
-  workstream_attach_thread: tool(
-    ["Attach", "Attaching", "Attached", "a thread to a workstream"],
-    "thread-organize",
-  ),
-  workstream_upsert_task: tool(
-    ["Update", "Updating", "Updated", "a workstream task"],
-    "thread-update",
-  ),
-  workstream_upsert_check: tool(
-    ["Update", "Updating", "Updated", "a workstream check"],
-    "thread-update",
-  ),
-  workstream_add_note: tool(["Add", "Adding", "Added", "a workstream note"], "thread-update"),
-  workstream_split: tool(["Split", "Splitting", "Split", "a workstream"], "thread-fork"),
   t3_worktree_list: tool(["List", "Listing", "Listed", "workspace branches"], "worktree-list"),
   t3_preview_list: tool(["List", "Listing", "Listed", "preview tabs"], "browser", "browser"),
   t3_preview_close: tool(["Close", "Closing", "Closed", "a preview tab"], "browser", "browser"),

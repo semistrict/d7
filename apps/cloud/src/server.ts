@@ -1,19 +1,12 @@
-import { DirectoryBackupGateway } from "@cloudflare/sandbox";
-import { DurablePiThreadDO } from "./durable-objects/durable-pi-thread-do.ts";
 import { MachineDO } from "./durable-objects/machine-do.ts";
 import { OrgDO } from "./durable-objects/org-do.ts";
-import { OrgMemberDO } from "./durable-objects/org-member-do.ts";
 import { OrgRegistryDO } from "./durable-objects/org-registry-do.ts";
-import { SandboxVmDO } from "./durable-objects/sandbox-vm-do.ts";
 import { UserProfileDO } from "./durable-objects/user-profile-do.ts";
 import { UserRegistryDO } from "./durable-objects/user-registry-do.ts";
-import { WorkspaceHubDO } from "./durable-objects/workspace-hub-do.ts";
-import { orgStub, userProfileStub, workspaceHubStub, type AppEnv } from "./env.ts";
+import { orgStub, userProfileStub, type AppEnv } from "./env.ts";
 import { handleAuthRoutes } from "./http/auth-routes.ts";
 import { handleDockyardRoutes } from "./http/dockyard-routes.ts";
 import { machineAccount, machineTransport } from "./http/machines.ts";
-import { handleSandboxBrokerRoutes } from "./http/sandbox-broker-routes.ts";
-import { handleT3HttpRoutes } from "./http/t3-http-routes.ts";
 import { DOCKYARD_HEAD_INJECTION, handleDockyardThemeAsset } from "./lib/dockyard-theme.ts";
 import {
   createForgeProvider,
@@ -22,32 +15,19 @@ import {
   resolveUserForgeAccess,
   syncUserForgeOrgs,
 } from "./lib/forge/index.ts";
-import { emitLog, extractThreadIdFromPathname } from "./lib/observability.ts";
+import { emitLog } from "./lib/observability.ts";
 import { buildOrgOrigin, parseRequestOrgHost, resolveOrgBySlug } from "./lib/org-host.ts";
-import { hubIdForOrg } from "./lib/sandbox-runner.ts";
 import {
   SESSION_COOKIE_NAME,
   clearSessionCookies,
   isSecureRequest,
   parseCookies,
   readSessionFromRequest,
-  requestCredential,
   sealSessionCookie,
   type CloudSession,
 } from "./lib/session.ts";
 
-export {
-  DirectoryBackupGateway,
-  DurablePiThreadDO,
-  MachineDO,
-  OrgDO,
-  OrgMemberDO,
-  OrgRegistryDO,
-  SandboxVmDO,
-  UserProfileDO,
-  UserRegistryDO,
-  WorkspaceHubDO,
-};
+export { MachineDO, OrgDO, OrgRegistryDO, UserProfileDO, UserRegistryDO };
 
 function injectDockyardHead(html: string): string {
   let out = html.replace(/<title>[^<]*<\/title>/, "<title>Dockyard 7</title>");
@@ -79,14 +59,13 @@ function shouldLogHttpRequest(request: Request, url: URL, status: number, isNav:
       "/api/dockyard/relay-session",
       "/api/dockyard/machines",
     ].includes(url.pathname)
-  )
+  ) {
     return false;
+  }
   if (status >= 400) return true;
   if (isNav) return true;
   if (
     url.pathname === "/health" ||
-    url.pathname === "/api/observability/v1/traces" ||
-    url.pathname === "/_sandbox-broker/orchestrator/shell-sync" ||
     url.pathname.startsWith("/assets/") ||
     url.pathname.startsWith("/mobile/assets/") ||
     url.pathname.startsWith("/_dockyard/")
@@ -95,11 +74,7 @@ function shouldLogHttpRequest(request: Request, url: URL, status: number, isNav:
   }
   const method = request.method.toUpperCase();
   if (method !== "GET" && method !== "HEAD" && method !== "OPTIONS") return true;
-  return (
-    url.pathname.startsWith("/api/dockyard/") ||
-    url.pathname.startsWith("/api/auth/") ||
-    url.pathname.startsWith("/api/orchestration/threads/")
-  );
+  return url.pathname.startsWith("/api/dockyard/") || url.pathname.startsWith("/api/auth/");
 }
 
 export default {
@@ -130,7 +105,6 @@ export default {
       const status = res.status;
       if (shouldLogHttpRequest(request, url, status, isNav)) {
         const durationMs = Math.round(performance.now() - startedAt);
-        const threadId = extractThreadIdFromPathname(url.pathname);
         const level = status >= 500 ? "error" : status >= 400 ? "warn" : "info";
         const event =
           status >= 400
@@ -138,7 +112,7 @@ export default {
             : isNav
               ? "dockyard.http.nav"
               : "dockyard.http.request";
-        const fields = {
+        emitLog(level, event, {
           method: request.method,
           host: url.host,
           pathname: url.pathname,
@@ -148,40 +122,7 @@ export default {
           orgSlug: activeSession?.orgSlug ?? resolvedOrgSlug,
           userId: activeSession?.userId ?? null,
           sessionId: activeSession?.sessionId ?? null,
-          ...(threadId ? { threadId } : {}),
-        };
-        emitLog(level, event, fields);
-        const shouldRecordInHub =
-          Boolean(activeSession?.orgId && activeSession?.userId) &&
-          url.pathname !== "/api/dockyard/diagnostics/activity" &&
-          (status >= 400 ||
-            isNav ||
-            (request.method.toUpperCase() !== "GET" &&
-              request.method.toUpperCase() !== "HEAD" &&
-              request.method.toUpperCase() !== "OPTIONS" &&
-              url.pathname.startsWith("/api/")));
-        if (shouldRecordInHub && activeSession) {
-          const hub = workspaceHubStub(env, hubIdForOrg(activeSession.orgId));
-          const recordWork = hub
-            .recordExternalActivity({
-              level,
-              event,
-              ok: status < 400,
-              threadId,
-              durationMs,
-              error: status >= 400 ? `HTTP ${status} ${request.method} ${url.pathname}` : null,
-              detailJson: JSON.stringify({
-                method: request.method,
-                host: url.host,
-                pathname: url.pathname,
-                status,
-              }),
-            })
-            .catch(() => {});
-          if (ctx) {
-            ctx.waitUntil(recordWork);
-          }
-        }
+        });
       }
       return res;
     };
@@ -195,15 +136,11 @@ export default {
         return Response.json({ status: "ok", service: "dockyard7" });
       }
 
-      // 2. Hotbed-style zero-disk-secret sandbox broker (`/_sandbox-broker/*`)
-      const brokerRes = await handleSandboxBrokerRoutes(request, env);
-      if (brokerRes) return finalize(brokerRes);
-
-      // 3. Dockyard 7 static theme & SVG brand assets
+      // 2. Dockyard 7 static theme & SVG brand assets
       const themeRes = handleDockyardThemeAsset(request);
       if (themeRes) return themeRes;
 
-      // 3b. Resolve per-org subdomain (`<org>.d7.semistrict.com` or `<org>.localhost`)
+      // 3. Resolve per-org subdomain (`<org>.d7.semistrict.com` or `<org>.localhost`)
       const hostInfo = parseRequestOrgHost(url, env);
       resolvedOrgSlug = hostInfo.orgSlug ?? null;
       const hostOrg =
@@ -231,15 +168,14 @@ export default {
       const authRes = await handleAuthRoutes(request, env, hostOrg);
       if (authRes) return finalize(authRes);
 
-      // 5. Verify session (DPoP / Bearer / WS ticket / browser cookie), bound to hostOrg on org subdomains
+      // 5. Verify browser session cookie, bound to hostOrg on org subdomains
       let session = await readSessionFromRequest(request, env, hostOrg);
-      const viaCookie = requestCredential(request).kind === "cookie";
       const hasBrowserCookie = Boolean(
         parseCookies(request.headers.get("Cookie"))[SESSION_COOKIE_NAME],
       );
 
       // 5a. Signed-in user visiting another org subdomain they belong to: seamlessly enter `hostOrg`.
-      if (!session && hostOrg && viaCookie && hasBrowserCookie) {
+      if (!session && hostOrg && hasBrowserCookie) {
         const previous = await readSessionFromRequest(request, env, null);
         if (previous && previous.orgId !== hostOrg.orgId) {
           const profileStub = userProfileStub(env, previous.userId);
@@ -433,7 +369,7 @@ export default {
         }
       }
 
-      // 6. Dockyard 7 multi-org / teams / repo-picker / workstreams API (`/api/dockyard/*`)
+      // 6. Dockyard 7 machine relay account endpoints & org/team API (`/api/dockyard/*`)
       if (
         session &&
         isForgeAuthProvider(session.authProvider) &&
@@ -445,11 +381,7 @@ export default {
       const dockyardRes = await handleDockyardRoutes(request, env, session, ctx);
       if (dockyardRes) return finalize(dockyardRes);
 
-      // 7. T3 Code HTTP & WebSocket RPC protocol (`/.well-known/t3/environment`, `/api/auth/session`, `/api/orchestration/*`, `/api/projects`, `/ws`)
-      const t3Res = await handleT3HttpRoutes(request, env, session, hostOrg, ctx);
-      if (t3Res) return finalize(t3Res);
-
-      // 8. Redirect unauthenticated HTML browser visits straight to Forge login
+      // 7. Redirect unauthenticated HTML browser visits straight to Forge login
       if (!session && isNav) {
         const returnTo = encodeURIComponent(`${url.pathname}${url.search}`);
         return finalize(
@@ -457,7 +389,7 @@ export default {
         );
       }
 
-      // 9. Serve the React Native Web mobile SPA at `/mobile` or the desktop web SPA from Cloudflare Static Assets
+      // 8. Serve the React Native Web mobile SPA at `/mobile` or the web SPA from Cloudflare Static Assets
       if (env.ASSETS) {
         const isMobileRoute = url.pathname === "/mobile" || url.pathname.startsWith("/mobile/");
         const lastSegment = url.pathname.slice(url.pathname.lastIndexOf("/") + 1);

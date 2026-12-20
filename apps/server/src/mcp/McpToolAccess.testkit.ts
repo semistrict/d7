@@ -60,7 +60,7 @@ export const liveThreadShell = (
   };
 };
 
-export const liveThreadsLayerWith = (
+const liveThreadsLayerWith = (
   getShell: (threadId: ThreadId) => OrchestrationV2ThreadShell | null,
 ) =>
   Layer.effect(

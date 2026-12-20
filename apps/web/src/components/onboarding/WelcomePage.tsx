@@ -51,9 +51,7 @@ import { isElectron } from "../../env";
 import { useLocalStorage } from "../../hooks/useLocalStorage";
 import { usePersistEnvironmentProviderInstanceMutation } from "../../hooks/useSettings";
 import { useCloudLinkState } from "../../cloud/cloudLinkState";
-import { hasCloudPublicConfig, isDockyardCloud } from "../../cloud/publicConfig";
-import { DockyardProviderConnectPanel } from "../cloud/DockyardProviderConnectPanel";
-import { useDockyardContext } from "../cloud/DockyardOrgSwitcher";
+import { hasCloudPublicConfig } from "../../cloud/publicConfig";
 import { PRIVACY_POLICY_URL } from "../../legalLinks";
 import { workspaceAreaProps } from "../../lib/workspaceFocus";
 import { retryClerkLoad, useClerkLoadFailed } from "../clerk/clerkLoadFailure";
@@ -395,7 +393,7 @@ export function WelcomePage({
                 </Button>
               </div>
             </div>
-            {isDockyardCloud() ? null : <TelemetryNotice environmentId={environmentId} />}
+            <TelemetryNotice environmentId={environmentId} />
           </div>
         </div>
       </div>
@@ -595,11 +593,6 @@ function AgentsSection({
   const [terminalSession, setTerminalSession] = useState<AgentTerminalSession | null>(null);
   const [moreOpen, setMoreOpen] = useState<boolean | null>(null);
   const [addingProvider, setAddingProvider] = useState(false);
-  const [dockyardSetupDriver, setDockyardSetupDriver] = useState<
-    "claudeAgent" | "codex" | "antigravity" | null
-  >(null);
-  const dockyardContext = useDockyardContext();
-  const isDockyard = isDockyardCloud();
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- asks the environment to refresh its provider list when the environment changes
   useEffect(() => {
@@ -757,31 +750,6 @@ function AgentsSection({
     // Settings updates a broken CLI the way it was installed, including a custom binary path.
     if (isBrokenVersion(provider))
       return settingsAction(provider, gt({ context: "verb, updates an agent CLI" })`Update`);
-    if (
-      isDockyard &&
-      (provider.driver === "claudeAgent" ||
-        provider.driver === "codex" ||
-        provider.driver === "antigravity")
-    ) {
-      const driver: "claudeAgent" | "codex" | "antigravity" =
-        provider.driver === "codex"
-          ? "codex"
-          : provider.driver === "antigravity"
-            ? "antigravity"
-            : "claudeAgent";
-      const open = dockyardSetupDriver === driver;
-      return (
-        <Button
-          size="xs"
-          variant="outline"
-          aria-label={gt`Sign in: ${{ agent: name }}`}
-          aria-expanded={open}
-          onClick={() => setDockyardSetupDriver(open ? null : driver)}
-        >
-          {open ? gt`Close` : gt`Sign in`}
-        </Button>
-      );
-    }
     const terminalStep = terminalStepOf(provider);
     if (terminalStep !== null) {
       return (
@@ -884,85 +852,55 @@ function AgentsSection({
               {note}
             </p>
           ))}
-          {isDockyard && dockyardSetupDriver !== null ? (
-            <div
-              key={`dockyard-setup-${dockyardSetupDriver}`}
-              className="mt-2 rounded-sm border border-border bg-card p-4"
-            >
-              <div className="mb-3 flex items-center justify-between gap-2">
-                <span className="text-sm font-medium text-foreground">
-                  {dockyardSetupDriver === "codex"
-                    ? "Codex"
-                    : dockyardSetupDriver === "antigravity"
-                      ? "Antigravity"
-                      : "Claude Code"}
-                </span>
-                <Button size="xs" variant="ghost" onClick={() => setDockyardSetupDriver(null)}>
-                  <T>Close</T>
-                </Button>
+          <Collapsible open={showMore} onOpenChange={setMoreOpen}>
+            <CollapsibleTrigger className="group flex min-h-10 w-full items-center gap-3 rounded-md text-left outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset">
+              <RowIcon>
+                <PlusIcon className="size-4" />
+              </RowIcon>
+              <span
+                className={cn(
+                  "text-sm group-hover:text-foreground",
+                  listsAgents ? "text-muted-foreground" : "text-foreground",
+                )}
+              >
+                {listsAgents ? gt`Add more agents` : gt`Set up an agent`}
+              </span>
+              {showMore ? null : <AgentLogoStack providers={available} acp={acpAllowed} />}
+              <ChevronDownIcon className="ml-auto size-4 text-muted-foreground group-data-panel-open:rotate-180" />
+            </CollapsibleTrigger>
+            <CollapsiblePanel>
+              <div className="grid grid-cols-1 gap-x-8 sm:grid-cols-2">
+                {available.map((provider) => (
+                  <AgentRow
+                    key={provider.instanceId}
+                    provider={provider}
+                    state={stateOf(provider)}
+                    compact
+                    action={actionFor(provider)}
+                  />
+                ))}
               </div>
-              <DockyardProviderConnectPanel
-                driver={dockyardSetupDriver}
-                connectedProvider={
-                  dockyardContext?.providers?.find((p) => p.driver === dockyardSetupDriver) ?? null
-                }
-                onChanged={() => {
-                  void refreshProviders({ environmentId, input: {} });
-                }}
-              />
-            </div>
-          ) : null}
-          {isDockyard ? null : (
-            <Collapsible open={showMore} onOpenChange={setMoreOpen}>
-              <CollapsibleTrigger className="group flex min-h-10 w-full items-center gap-3 rounded-md text-left outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset">
-                <RowIcon>
-                  <PlusIcon className="size-4" />
-                </RowIcon>
-                <span
-                  className={cn(
-                    "text-sm group-hover:text-foreground",
-                    listsAgents ? "text-muted-foreground" : "text-foreground",
-                  )}
-                >
-                  {listsAgents ? gt`Add more agents` : gt`Set up an agent`}
-                </span>
-                {showMore ? null : <AgentLogoStack providers={available} acp={acpAllowed} />}
-                <ChevronDownIcon className="ml-auto size-4 text-muted-foreground group-data-panel-open:rotate-180" />
-              </CollapsibleTrigger>
-              <CollapsiblePanel>
-                <div className="grid grid-cols-1 gap-x-8 sm:grid-cols-2">
-                  {available.map((provider) => (
-                    <AgentRow
-                      key={provider.instanceId}
-                      provider={provider}
-                      state={stateOf(provider)}
-                      compact
-                      action={actionFor(provider)}
-                    />
-                  ))}
+              {acpAllowed ? (
+                <div className="flex min-h-9 items-center gap-3">
+                  <RowIcon>
+                    <ACPRegistryIcon className="size-4" />
+                  </RowIcon>
+                  <span className="min-w-0 flex-1 text-sm text-muted-foreground">
+                    <T>More agents in the ACP Registry</T>
+                  </span>
+                  <Button
+                    size="xs"
+                    variant="outline"
+                    disabled={!canManageProviders}
+                    onClick={() => setAddingProvider(true)}
+                  >
+                    <T>Browse</T>
+                  </Button>
                 </div>
-                {acpAllowed ? (
-                  <div className="flex min-h-9 items-center gap-3">
-                    <RowIcon>
-                      <ACPRegistryIcon className="size-4" />
-                    </RowIcon>
-                    <span className="min-w-0 flex-1 text-sm text-muted-foreground">
-                      <T>More agents in the ACP Registry</T>
-                    </span>
-                    <Button
-                      size="xs"
-                      variant="outline"
-                      disabled={!canManageProviders}
-                      onClick={() => setAddingProvider(true)}
-                    >
-                      <T>Browse</T>
-                    </Button>
-                  </div>
-                ) : null}
-              </CollapsiblePanel>
-            </Collapsible>
-          )}
-          {isPrimary && !isDockyard ? <CliPathSetup /> : null}
+              ) : null}
+            </CollapsiblePanel>
+          </Collapsible>
+          {isPrimary ? <CliPathSetup /> : null}
           {terminalSession !== null ? (
             <AgentInstallTerminal
               key={`${terminalSession.environmentId}:${terminalSession.providerInstanceId}:${terminalSession.command}`}

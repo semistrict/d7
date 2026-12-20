@@ -29,13 +29,3 @@ DEV_ALLOW_LOCAL_LOGIN=true
 # WAITLIST_ALLOWED_LOGINS=alice
 # WAITLIST_ALLOWED_DOMAINS=acme.example
 # WAITLIST_DOMAIN_ORGS=acme.example=acme-org
-
-# Optional: switch sandbox compute backend from "cloudflare" (default) to "hotbed"
-# SANDBOX_BACKEND=hotbed
-# HOTBED_URL=https://hotbed.semistrict.com
-# HOTBED_TOKEN=hbu_...
-# HOTBED_PROJECT=dockyard7
-# HOTBED_ARCH=amd64
-# HOTBED_VM_CPUS=4
-# HOTBED_VM_MEM_MB=8192
-# HOTBED_T3_BIN=/opt/t3-server/dist/bin.mjs

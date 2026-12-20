@@ -1,11 +1,7 @@
-import { connectionDatabaseName, dockyardRelay, isDockyardCloud } from "../cloud/publicConfig";
+import { connectionDatabaseName, dockyardRelay } from "../cloud/publicConfig";
 import type { BlockingRpcOperationKind } from "@t3tools/client-runtime/rpc";
 import { getMessages, msg } from "gt-react";
 import { trackBlockingOperation } from "~/rpc/blockingOperationState";
-
-export function isDockyardCloudMode(): boolean {
-  return isDockyardCloud();
-}
 
 export type DockyardForgeKind = "github" | "gitlab" | "gitea";
 
@@ -63,53 +59,6 @@ export interface DockyardTeam {
   readonly memberLogins: ReadonlyArray<string>;
 }
 
-export interface DockyardProject {
-  readonly id: string;
-  readonly orgId: string;
-  readonly title: string;
-  readonly repoFullName: string | null;
-  readonly defaultBranch: string;
-  readonly workspaceRoot: string;
-  readonly scriptsJson: string;
-  readonly baseSnapshotId: string | null;
-  readonly baseSnapshotAt: number | null;
-  readonly createdAt: number;
-  readonly updatedAt: number;
-  readonly deletedAt: number | null;
-}
-
-export interface DockyardGitCredential {
-  readonly name: string;
-  readonly host: string;
-  readonly repos: ReadonlyArray<string>;
-  readonly username: string;
-  readonly refreshable: boolean;
-  readonly expiresAt: number;
-  readonly updatedAt: number;
-}
-
-export interface DockyardOrgSandboxConfig {
-  readonly backend: string;
-  readonly source: "org" | "system-allowlist" | "default";
-  readonly hotbedUrl: string | null;
-  readonly hasHotbedToken: boolean;
-  readonly hotbedProject: string | null;
-  readonly hotbedArch: string | null;
-  readonly syncHotbedProjects: boolean;
-  readonly updatedAt: number | null;
-}
-
-export type DockyardAuthDriver = "claudeAgent" | "codex" | "antigravity";
-
-export interface DockyardProviderStatus {
-  readonly instanceId: string;
-  readonly driver: DockyardAuthDriver | "opencode";
-  readonly connected: boolean;
-  readonly accountLabel: string | null;
-  readonly authType: string | null;
-  readonly updatedAt: number;
-}
-
 export interface DockyardContext {
   readonly forge: DockyardForgeInfo;
   readonly user: {
@@ -128,10 +77,6 @@ export interface DockyardContext {
   readonly orgs: ReadonlyArray<DockyardOrgSummary>;
   readonly members: ReadonlyArray<DockyardOrgMember>;
   readonly teams: ReadonlyArray<DockyardTeam>;
-  readonly projects: ReadonlyArray<DockyardProject>;
-  readonly gitCredentials: ReadonlyArray<DockyardGitCredential>;
-  readonly providers: ReadonlyArray<DockyardProviderStatus>;
-  readonly sandbox?: DockyardOrgSandboxConfig;
 }
 
 export interface DockyardGitHubRepo {
@@ -158,23 +103,6 @@ export interface DockyardProfileUpdateResult {
 export type DockyardApiResult<T> =
   | { readonly ok: true; readonly data: T }
   | { readonly ok: false; readonly error: string; readonly status?: number };
-
-export function hasDockyardOrgPermission(
-  org: Pick<DockyardOrgSummary, "role" | "roles" | "permissions" | "isAdmin">,
-  permission: string,
-): boolean {
-  if (
-    org.isAdmin ||
-    org.role === "admin" ||
-    org.role === "owner" ||
-    org.roles?.includes("admin") ||
-    org.roles?.includes("owner")
-  ) {
-    return true;
-  }
-  if (org.permissions?.includes("org:manage")) return true;
-  return Boolean(org.permissions?.includes(permission));
-}
 
 let cachedContext: DockyardContext | null = null;
 let contextError: string | null = null;
@@ -331,32 +259,6 @@ export function getDockyardTeamDetail(
   return fetchJson(`/api/dockyard/teams/${encodeURIComponent(teamSlug)}`);
 }
 
-export function listDockyardGitHubRepos(teamSlug?: string): Promise<
-  DockyardApiResult<{
-    readonly repos: ReadonlyArray<DockyardGitHubRepo>;
-    readonly connected: boolean;
-  }>
-> {
-  const qs = teamSlug ? `?team=${encodeURIComponent(teamSlug)}` : "";
-  return fetchJson(`/api/dockyard/github/repos${qs}`);
-}
-
-export function addDockyardProject(input: {
-  readonly repoFullName: string;
-  readonly defaultBranch?: string;
-}): Promise<
-  DockyardApiResult<{ readonly project: { readonly id: string; readonly title: string } }>
-> {
-  return fetchJson(
-    "/api/dockyard/projects",
-    {
-      method: "POST",
-      body: JSON.stringify(input),
-    },
-    "project.create",
-  );
-}
-
 export async function updateDockyardProfile(
   displayName: string,
 ): Promise<DockyardApiResult<DockyardProfileUpdateResult>> {
@@ -387,126 +289,8 @@ export async function updateDockyardProfile(
   return result;
 }
 
-export function startDockyardProviderOAuth(
-  driver: DockyardAuthDriver,
-): Promise<DockyardApiResult<{ readonly stateId: string; readonly authorizeUrl: string }>> {
-  return fetchJson(
-    `/api/dockyard/providers/${driver}/oauth/start`,
-    { method: "POST" },
-    "provider.auth",
-  );
-}
-
-export function completeDockyardProviderOAuth(
-  driver: DockyardAuthDriver,
-  input: { readonly stateId: string; readonly code: string },
-): Promise<DockyardApiResult<{ readonly provider: DockyardProviderStatus }>> {
-  return fetchJson(
-    `/api/dockyard/providers/${driver}/oauth/complete`,
-    {
-      method: "POST",
-      body: JSON.stringify(input),
-    },
-    "provider.auth",
-  );
-}
-
-export function startDockyardCodexDeviceLogin(): Promise<
-  DockyardApiResult<{
-    readonly stateId: string;
-    readonly userCode: string;
-    readonly verificationUri: string;
-    readonly intervalSeconds: number;
-  }>
-> {
-  return fetchJson(
-    "/api/dockyard/providers/codex/device/start",
-    { method: "POST" },
-    "provider.auth",
-  );
-}
-
-export function pollDockyardCodexDeviceLogin(
-  stateId: string,
-): Promise<
-  DockyardApiResult<
-    | { readonly status: "pending" }
-    | { readonly status: "expired" }
-    | { readonly status: "connected"; readonly provider: DockyardProviderStatus }
-  >
-> {
-  return fetchJson("/api/dockyard/providers/codex/device/poll", {
-    method: "POST",
-    body: JSON.stringify({ stateId }),
-  });
-}
-
-export function saveDockyardProviderToken(
-  driver: DockyardAuthDriver,
-  input: { readonly token: string; readonly authType?: "oauth" | "api-key" },
-): Promise<DockyardApiResult<{ readonly provider: DockyardProviderStatus }>> {
-  return fetchJson(
-    `/api/dockyard/providers/${driver}/token`,
-    {
-      method: "POST",
-      body: JSON.stringify(input),
-    },
-    "provider.auth",
-  );
-}
-
-export function disconnectDockyardProvider(
-  driver: DockyardAuthDriver,
-): Promise<DockyardApiResult<{ readonly removed: boolean }>> {
-  return fetchJson(`/api/dockyard/providers/${driver}`, { method: "DELETE" }, "provider.auth");
-}
-
 export async function refreshDockyardContextNow(): Promise<DockyardContext | null> {
   return refreshDockyardContext();
-}
-
-export function forkDockyardThread(
-  threadId: string,
-  options?: { readonly preserveWorkstream?: boolean },
-): Promise<DockyardApiResult<{ readonly threadId: string }>> {
-  return fetchJson(`/api/dockyard/threads/${encodeURIComponent(threadId)}/fork`, {
-    method: "POST",
-    ...(options?.preserveWorkstream !== undefined
-      ? { body: JSON.stringify({ preserveWorkstream: options.preserveWorkstream }) }
-      : {}),
-  });
-}
-
-export function prewarmDockyardDraftThread(input: {
-  readonly threadId: string;
-  readonly projectId: string;
-}): Promise<
-  DockyardApiResult<{ readonly sandboxId: string; readonly alreadyRegistered: boolean }>
-> {
-  return fetchJson("/api/dockyard/threads/prewarm", {
-    method: "POST",
-    body: JSON.stringify(input),
-  });
-}
-
-export interface DockyardPairingToken {
-  readonly id: string;
-  readonly credential: string;
-  readonly label?: string;
-  readonly expiresAt: string;
-}
-
-export function createDockyardPairingToken(
-  label?: string,
-): Promise<DockyardApiResult<DockyardPairingToken>> {
-  return fetchJson(
-    "/api/auth/pairing-token",
-    {
-      method: "POST",
-      body: JSON.stringify(label ? { label } : {}),
-    },
-    "environment.link",
-  );
 }
 
 async function clearDockyardBrowserCache(): Promise<void> {

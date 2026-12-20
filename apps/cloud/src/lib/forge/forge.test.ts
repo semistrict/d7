@@ -1,7 +1,6 @@
 import { describe, expect, it, vi } from "vite-plus/test";
 import type { AppEnv } from "../../env.ts";
 import { handleAuthRoutes } from "../../http/auth-routes.ts";
-import { normalizeRepoFullName } from "../github.ts";
 import { hasDockyardPermission, isDockyardOrgAdmin, permissionsForRole } from "../permissions.ts";
 import {
   OAUTH_STATE_COOKIE_NAME,
@@ -93,7 +92,7 @@ describe("Forge abstraction", () => {
         {
           state: "st_abc123",
           codeVerifier: "verifier_xyz",
-          returnTo: "/workstreams",
+          returnTo: "/settings/connections",
           requestedOrgSlug: "semistrict",
         },
         true,
@@ -111,7 +110,7 @@ describe("Forge abstraction", () => {
       expect(decoded).toMatchObject({
         state: "st_abc123",
         codeVerifier: "verifier_xyz",
-        returnTo: "/workstreams",
+        returnTo: "/settings/connections",
         requestedOrgSlug: "semistrict",
       });
 
@@ -126,29 +125,6 @@ describe("Forge abstraction", () => {
     } finally {
       vi.useRealTimers();
     }
-  });
-
-  it("normalizes repository names for GitHub and multi-segment GitLab subgroups", () => {
-    expect(normalizeRepoFullName("semistrict/d7")).toBe("semistrict/d7");
-    expect(normalizeRepoFullName("https://github.com/semistrict/d7.git")).toBe("semistrict/d7");
-    expect(normalizeRepoFullName("git@github.com:semistrict/d7.git")).toBe("semistrict/d7");
-    expect(normalizeRepoFullName("github.com/semistrict/d7")).toBe("semistrict/d7");
-    expect(normalizeRepoFullName("semistrict/sub/d7")).toBeNull();
-    expect(normalizeRepoFullName("semistrict/..")).toBeNull();
-    expect(normalizeRepoFullName("semistrict//d7")).toBeNull();
-
-    expect(normalizeRepoFullName("acme/platform/gateway", "gitlab.com")).toBe(
-      "acme/platform/gateway",
-    );
-    expect(
-      normalizeRepoFullName("https://gitlab.com/acme/platform/gateway.git", "gitlab.com"),
-    ).toBe("acme/platform/gateway");
-    expect(
-      normalizeRepoFullName("git@git.acme.internal:acme/eng/core/api.git", "git.acme.internal"),
-    ).toBe("acme/eng/core/api");
-    expect(normalizeRepoFullName("acme/../gateway", "gitlab.com")).toBeNull();
-    expect(normalizeRepoFullName("acme//gateway", "gitlab.com")).toBeNull();
-    expect(normalizeRepoFullName("only-one-segment", "gitlab.com")).toBeNull();
   });
 });
 

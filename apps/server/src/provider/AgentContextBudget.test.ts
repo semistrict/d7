@@ -373,8 +373,7 @@ it.layer(layerAdvertisedTools)("AgentContextBudget", (it) => {
                 const enabledWhen = Context.getOrUndefined(annotations, McpSchema.EnabledWhen);
                 return (
                   enabledWhen !== McpInvocationContext.hiddenFromThreads &&
-                  enabledWhen !== McpInvocationContext.linkedCallersOnly &&
-                  enabledWhen !== McpInvocationContext.hiddenOutsideDistributedSandbox
+                  enabledWhen !== McpInvocationContext.linkedCallersOnly
                 );
               })
               .map(({ tool }) => ({

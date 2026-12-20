@@ -6,30 +6,15 @@
   "scripts": {
     "build:web": "pnpm --dir ../.. --filter @t3tools/web build",
     "build:mobile": "pnpm --dir ../.. --filter @t3tools/mobile build:web",
-    "stage:server": "node scripts/stage-t3-server.mjs",
-    "hotbed:setup": "node scripts/setup-hotbed-base.mjs",
-    "dev": "pnpm run build:web && pnpm run build:mobile && node scripts/stage-t3-server.mjs && cf dev",
-    "build": "pnpm run build:web && pnpm run build:mobile && node scripts/stage-t3-server.mjs && cf build",
-    "deploy": "pnpm run build:web && pnpm run build:mobile && node scripts/stage-t3-server.mjs && cf deploy",
+    "dev": "pnpm run build:web && pnpm run build:mobile && cf dev",
+    "build": "pnpm run build:web && pnpm run build:mobile && cf build",
+    "deploy": "pnpm run build:web && pnpm run build:mobile && cf deploy",
     "typecheck": "effect-tsgo tsrs --noEmit"
   },
   "dependencies": {
-    "@cloudflare/computer": "0.11.5",
-    "@cloudflare/sandbox": "^1.0.3",
-    "@earendil-works/chord": "1.8.0",
-    "@earendil-works/pi-ai": "1.8.0",
-    "@earendil-works/pi-durable": "1.8.0",
-    "@earendil-works/pi-schema": "1.8.0",
-    "@earendil-works/pi-telemetry": "1.8.0",
-    "@platformatic/vfs": "^0.5.0",
     "@t3tools/contracts": "workspace:*",
     "@t3tools/shared": "workspace:*",
-    "agents": "0.35.0",
-    "diff": "^9.0.0",
-    "effect": "catalog:",
-    "isomorphic-git": "1.45.1",
-    "just-bash": "3.6.2",
-    "zod": "^4.6.7"
+    "effect": "catalog:"
   },
   "devDependencies": {
     "@cloudflare/vite-plugin": "^2.0.0-rc.6",

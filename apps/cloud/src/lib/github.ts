@@ -1,10 +1,8 @@
-export const HOTBED_GITHUB_CLIENT_ID = "Ov23liOPPdhyrNeJiWyP";
+export const DEFAULT_GITHUB_CLIENT_ID = "Ov23liOPPdhyrNeJiWyP";
 export const GITHUB_OAUTH_REFRESH_LEAD_MS = 5 * 60_000;
-export const GITHUB_TOKEN_LEASE_TTL_MS = 15 * 60_000;
-export const GIT_HTTPS_USERNAME = "x-access-token";
 
 export function resolveGitHubClientId(configured?: string): string {
-  return configured?.trim() || HOTBED_GITHUB_CLIENT_ID;
+  return configured?.trim() || DEFAULT_GITHUB_CLIENT_ID;
 }
 
 export async function refreshGitHubOAuthToken(
@@ -56,39 +54,4 @@ export async function refreshGitHubOAuthToken(
       ? now + data.refresh_token_expires_in * 1000
       : 0,
   };
-}
-
-function escapeRegExp(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-
-export function normalizeRepoFullName(raw: string, forgeHost = "github.com"): string | null {
-  const host =
-    forgeHost
-      .trim()
-      .replace(/^https?:\/\//i, "")
-      .replace(/\/+$/g, "")
-      .toLowerCase() || "github.com";
-  const hostRe = escapeRegExp(host);
-
-  let s = raw.trim();
-  s = s.replace(new RegExp(`^https?:\\/\\/${hostRe}\\/`, "i"), "");
-  s = s.replace(new RegExp(`^git@${hostRe}:`, "i"), "");
-  s = s.replace(new RegExp(`^${hostRe}\\/`, "i"), "");
-  s = s.replace(/^\/+|\/+$/g, "");
-  if (s.endsWith(".git")) s = s.slice(0, -4);
-  if (!s) return null;
-
-  const parts = s.split("/");
-  const isGitHub = host === "github.com";
-  if (isGitHub ? parts.length !== 2 : parts.length < 2) return null;
-  for (const part of parts) {
-    if (!part || part === "." || part === ".." || part.includes("..")) return null;
-    if (!/^[A-Za-z0-9_.-]+$/.test(part)) return null;
-  }
-  return parts.join("/");
-}
-
-export function workspaceRootForRepo(repoFullName: string): string {
-  return `/workspace/${repoFullName.replaceAll("/", "__")}`;
 }

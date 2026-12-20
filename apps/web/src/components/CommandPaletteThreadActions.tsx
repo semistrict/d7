@@ -26,7 +26,6 @@ import {
 } from "lucide-react";
 
 import { useThreadActionMenu } from "../hooks/useThreadActionMenu";
-import { useThreadRole } from "./cloud/workstreams/workstreamsLiveStore";
 import {
   ADDON_ICON_CLASS,
   ITEM_ICON_CLASS,
@@ -75,8 +74,6 @@ export function useCommandPaletteThreadActions(input: {
   readonly threadRef: ScopedThreadRef | null;
   readonly projectCwd: string | null;
 }): Array<CommandPaletteActionItem | CommandPaletteSubmenuItem> {
-  // Subscribe so live role transitions immediately update enabled/disabled palette actions.
-  useThreadRole(input.threadRef?.threadId ?? null);
   const { readMenu } = useThreadActionMenu({ ...input, canShareWithGuest: false });
   const menu = readMenu();
   if (!menu) return [];

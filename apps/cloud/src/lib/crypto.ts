@@ -28,6 +28,18 @@ export function randomToken(byteLength = 24): string {
   return toBase64Url(bytes);
 }
 
+export async function generatePkcePair(): Promise<{
+  readonly codeVerifier: string;
+  readonly codeChallenge: string;
+}> {
+  const bytes = new Uint8Array(32);
+  crypto.getRandomValues(bytes);
+  const codeVerifier = toBase64Url(bytes);
+  const digest = await crypto.subtle.digest("SHA-256", encoder.encode(codeVerifier));
+  const codeChallenge = toBase64Url(new Uint8Array(digest));
+  return { codeVerifier, codeChallenge };
+}
+
 export async function sha256Hex(value: string): Promise<string> {
   const digest = await crypto.subtle.digest("SHA-256", encoder.encode(value));
   return Array.from(new Uint8Array(digest))

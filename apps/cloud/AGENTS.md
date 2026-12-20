@@ -1,5 +1,7 @@
 # Dockyard 7 (`apps/cloud`)
 
+Dockyard 7 on Cloudflare Workers is a hosted web/mobile shell and relay control plane for threads running on users' real machines—it does **not** run threads, containers, or sandboxes inside Cloudflare.
+
 ## Authentication, Organizations & Teams (Forge Abstraction)
 
 - Primary user authentication, organizations, memberships, and teams are backed by a pluggable **Forge** abstraction (`src/lib/forge/`), defaulting to **GitHub** (`FORGE_PROVIDER=github`) with full **GitLab** (`FORGE_PROVIDER=gitlab`) provider support.
@@ -10,9 +12,7 @@
   - Organizations: `gh_org_<id>` / `gh_user_<id>` (GitHub) or `gl_group_<id>` / `gl_user_<id>` (GitLab). Real Forge orgs/groups are listed first, with the user's personal workspace included last.
   - Teams: `gh_team_<id>` (GitHub Teams) / `gl_team_<id>` (GitLab Subgroups).
 - Roles map directly from Forge organization membership (`admin` vs `member`, plus `viewer` for local dev), resolved into permissions via `src/lib/permissions.ts`.
-- The user's Forge OAuth token is stored AES-256-GCM encrypted in `UserProfileDO` (auto-refreshed on expiry) and automatically powers repo browsing (`GET /api/dockyard/github/repos`, `GET /api/dockyard/forge/repos`), org/team sync (`POST /api/dockyard/orgs/sync`), and in-sandbox git credentials across all orgs.
-- Teams are first-class across org directory (`GET /api/dockyard/teams`, `GET /api/dockyard/teams/:teamSlug`), Workstreams (`teamId`, `teamSlug`, `teamName`, optional `?team=` filter), and thread access (`collaboratorTeamIds` granting collaboration rights to all members of a team).
-- Optional env-driven waitlist & domain-to-org access policy (`src/lib/access-policy.ts`): controlled strictly by Worker env secrets `WAITLIST_ENABLED`, `WAITLIST_ALLOWED_LOGINS` (app admins with access to mapped orgs plus their live Forge orgs), `WAITLIST_ALLOWED_DOMAINS` (verified email domains allowed past the waitlist), and `WAITLIST_DOMAIN_ORGS` (`domain=org-login` mappings such as `acme.example=acme-org` that place domain-matched members into the shared org). Waitlisted sign-in attempts are stored in `UserRegistryDO` (`waitlist_entries`) and managed by app admins via `/api/dockyard/admin/waitlist`.
+- Optional env-driven waitlist & domain-to-org access policy (`src/lib/access-policy.ts`): controlled strictly by Worker env secrets `WAITLIST_ENABLED`, `WAITLIST_ALLOWED_LOGINS`, `WAITLIST_ALLOWED_DOMAINS`, and `WAITLIST_DOMAIN_ORGS`. Waitlisted sign-in attempts are stored in `UserRegistryDO` (`waitlist_entries`) and managed by app admins via `/api/dockyard/admin/waitlist`.
 
 ## Organization Naming & Subdomain Rule
 
@@ -23,10 +23,7 @@
 
 ## Durable Object Boundaries
 
-- **Per-org (`OrgDO`, key: `orgId`)**: cached Forge org metadata, members/roles/permissions, teams (`org_teams`), projects, git credentials, sandbox backend config, shared threads, pairing links, paired sessions, revoked sessions, and consumed WS tickets.
-- **Per-user (`UserProfileDO`, key: `userId`)**: encrypted Forge OAuth tokens, cached Forge org list, active org pointer, user profile metadata, client preferences, and linked relay machines.
-- **Per-(org, user) credentials (`OrgMemberDO`, key: `${orgId}:${userId}`)**: AI provider credentials (Claude, Codex, Antigravity) scoped per org.
-- **Per-org control plane (`WorkspaceHubDO`, key: `dy7-hub-org-<hash>`)**: WebSocket multiplexer, thread cache, workstreams (with team scoping), thread access (user & team collaborators), live presence, settings, keybindings, scheduled tasks.
-- **Per-thread compute (`DurablePiThreadDO`, key: `dy7-pi-<org>-<hash>-<thread>`)**: default for new orgs; DO-native `PiHarness` + `@cloudflare/computer` SQLite VFS + `just-bash` fast path with lazy Cloudflare Container (`dockyard7-pi-vm`) escalation.
-- **Per-thread VM (`SandboxVmDO`, key: `dy7-t-<org>-<hash>-<thread>`)**: isolated Cloudflare Container / Hotbed VM running headless `t3` (for Hotbed allowlist orgs or orgs configured for VM backends).
-- **Global singletons (`OrgRegistryDO`, `UserRegistryDO`)**: cold path only (Forge `orgId` <-> DNS-safe subdomain slug index, MCP OAuth PKCE codes)—never on steady-state chat or auth validation.
+- **Per-org (`OrgDO`, key: `orgId`)**: cached Forge org metadata, members/roles/permissions, teams (`org_teams`), and revoked sessions.
+- **Per-user (`UserProfileDO`, key: `userId`)**: encrypted Forge OAuth tokens, cached Forge org list, active org pointer, user profile metadata, synced client preferences, and linked relay machines.
+- **Per-machine (`MachineDO`, key: `machineId`)**: outbound WebSocket tunnel (`/_d7/host`) from a real T3 Code server on a user's machine, per-machine relay proxy (`m-<id>.<BASE_DOMAIN>`), DPoP credential issuance, and synced offline shell/thread snapshots.
+- **Global singletons (`OrgRegistryDO`, `UserRegistryDO`)**: cold path only (Forge `orgId` <-> DNS-safe subdomain slug index, waitlist entries).

@@ -37,7 +37,6 @@ import * as ThreadMessageIntake from "../../../orchestration-v2/ThreadMessageInt
 import * as ThreadSearch from "../../../orchestration-v2/ThreadSearch.ts";
 import * as ThreadWatchService from "../../../orchestration-v2/ThreadWatchService.ts";
 import * as ScheduledTasks from "../../../scheduledTasks/ScheduledTaskService.ts";
-import * as DistributedSandboxBridge from "../../../cloud/DistributedSandboxBridge.ts";
 import { queuedRunsInDeliveryOrder } from "../../../orchestration-v2/QueuedRunOrder.ts";
 import { pendingNextTurnMessagesInOrder } from "../../../orchestration-v2/NextTurnMessageDelivery.ts";
 import { rejectionText } from "../../../orchestration-v2/runOutput.ts";
@@ -272,25 +271,6 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
     Effect.gen(function* () {
       const { caller } = yield* readCaller();
       const scope = yield* McpInvocationContext.McpInvocationContext;
-      if (DistributedSandboxBridge.isDistributedSandboxMode()) {
-        const distributed = yield* DistributedSandboxBridge.searchDistributedThreads({
-          query: input.query,
-          projectId: input.projectId ?? caller?.projectId ?? null,
-          ...(input.limit === undefined ? {} : { limit: input.limit }),
-        });
-        return {
-          currentThreadId: scope.thread?.threadId ?? null,
-          matches: distributed.matches.map((match) => ({
-            threadId: match.threadId,
-            projectId: match.projectId,
-            title: match.title,
-            source: "user" as const,
-            snippet: match.snippet,
-            messageCreatedAt: match.updatedAt,
-            link: McpInvocationContext.threadLinkFor(scope, match.threadId, match.title),
-          })),
-        };
-      }
       const threadSearch = yield* ThreadSearch.ThreadSearch;
       const { matches } = yield* threadSearch
         .searchThreads({ ...input, projectId: input.projectId ?? caller?.projectId })
@@ -637,18 +617,6 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
   ),
   t3_thread_organize: writesThread((input) =>
     Effect.gen(function* () {
-      if (DistributedSandboxBridge.isDistributedSandboxMode() && input.threadId !== undefined) {
-        const localAttempt = yield* readThread(input.threadId).pipe(Effect.option);
-        if (localAttempt._tag === "None") {
-          const commandType =
-            input.action === "mark_unread" ? "thread.mark-unread" : `thread.${input.action}`;
-          return yield* DistributedSandboxBridge.organizeDistributedThread({
-            threadId: input.threadId,
-            commandType,
-            ...(input.snoozedUntil === undefined ? {} : { payload: { until: input.snoozedUntil } }),
-          });
-        }
-      }
       const { threads, projection, caller } = yield* readThread(input.threadId);
       const common = { commandId: yield* newCommandId(), threadId: projection.thread.id };
       if (input.action === "settle") {
@@ -740,37 +708,6 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
           message:
             "Provide `name` and `description` (or fields to update), or pass `clear: true` to remove persistent identity.",
         });
-      }
-      if (DistributedSandboxBridge.isDistributedSandboxMode() && input.threadId !== undefined) {
-        const localAttempt = yield* readThread(input.threadId).pipe(Effect.option);
-        if (localAttempt._tag === "None") {
-          const payload = input.clear === true ? { persistentIdentity: null } : { patch };
-          const distributed = yield* DistributedSandboxBridge.organizeDistributedThread({
-            threadId: input.threadId,
-            commandType: "thread.persistent-identity.set",
-            payload,
-          });
-          const resolvedIdentity =
-            distributed.persistentIdentity !== undefined
-              ? distributed.persistentIdentity
-              : input.clear === true
-                ? null
-                : input.name !== undefined && input.description !== undefined
-                  ? {
-                      name: input.name,
-                      description: input.description,
-                      ...(input.avatarSeed === undefined ? {} : { avatarSeed: input.avatarSeed }),
-                      ...(input.eventSubscriptions === undefined
-                        ? {}
-                        : { eventSubscriptions: input.eventSubscriptions }),
-                    }
-                  : null;
-          return {
-            sequence: distributed.sequence,
-            threadId: input.threadId,
-            persistentIdentity: resolvedIdentity,
-          };
-        }
       }
       const { threads, projection } = yield* readThread(input.threadId);
       const threadId = projection.thread.id;

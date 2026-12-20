@@ -113,8 +113,6 @@ import {
 } from "./toolkits/preview/tools.ts";
 import * as WorktreeHandlers from "./toolkits/worktree/handlers.ts";
 import { WorktreeToolkit } from "./toolkits/worktree/tools.ts";
-import * as WorkstreamHandlers from "./toolkits/workstream/handlers.ts";
-import { WorkstreamToolkit } from "./toolkits/workstream/tools.ts";
 import * as WorktreeMcpService from "./WorktreeMcpService.ts";
 import * as PullRequestsHandlers from "./toolkits/pullRequests/handlers.ts";
 import * as ToolSearchHandlers from "./toolkits/toolSearch/handlers.ts";
@@ -1706,11 +1704,6 @@ export const layerPullRequestsToolkit = servedToolkitRegistration(
 
 const layerIssuesToolkit = servedToolkitRegistration(IssuesToolkit, IssuesHandlers.layer);
 
-export const layerWorkstreamToolkit = servedToolkitRegistration(
-  WorkstreamToolkit,
-  WorkstreamHandlers.layer,
-);
-
 const layerDeviceStandardToolkitRegistration = servedToolkitRegistration(
   DeviceStandardToolkit,
   DeviceHandlers.layerStandard,
@@ -1771,7 +1764,6 @@ export const layerTools = Layer.mergeAll(
   layerWorktreeToolkitRegistration,
   layerPullRequestsToolkit,
   layerIssuesToolkit,
-  layerWorkstreamToolkit,
   layerDeviceToolkit,
   layerHtmlToolkit,
   layerMessageToolkit,
