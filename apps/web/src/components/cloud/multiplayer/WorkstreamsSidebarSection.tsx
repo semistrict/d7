@@ -1,5 +1,5 @@
 import { Link, useLocation, useNavigate } from "@tanstack/react-router";
-import { T, useGT } from "gt-react";
+import { T, useGT, Var } from "gt-react";
 import { ChevronDownIcon, EyeIcon, GlobeIcon, LayersIcon, LockIcon, PlusIcon } from "lucide-react";
 import { useState } from "react";
 import { DockyardMemberAvatar } from "../DockyardMemberAvatar";
@@ -384,9 +384,11 @@ function WorkstreamsSidebarSectionConnected({ context }: { readonly context: Doc
   const pathname = useLocation({ select: (location) => location.pathname });
   const [expanded, setExpanded] = useState(true);
   const [sharedThreadsExpanded, setSharedThreadsExpanded] = useState(true);
+  const [showAllSharedThreads, setShowAllSharedThreads] = useState(false);
   const [createOpen, setCreateOpen] = useState(false);
 
   const visibleWorkstreams = workstreams.filter((item) => item.status !== "archived");
+  const visibleSharedThreads = showAllSharedThreads ? sharedThreads : sharedThreads.slice(0, 8);
 
   const closeMobileSidebar = () => {
     if (isMobile) setOpenMobile(false);
@@ -496,7 +498,7 @@ function WorkstreamsSidebarSectionConnected({ context }: { readonly context: Doc
 
           {sharedThreadsExpanded ? (
             <SidebarMenu className="mt-0.5">
-              {sharedThreads.map((thread) => {
+              {visibleSharedThreads.map((thread) => {
                 const encodedPath = thread.environmentId
                   ? `/${encodeURIComponent(thread.environmentId)}/${encodeURIComponent(thread.threadId)}`
                   : null;
@@ -515,6 +517,23 @@ function WorkstreamsSidebarSectionConnected({ context }: { readonly context: Doc
                   />
                 );
               })}
+              {sharedThreads.length > 8 ? (
+                <SidebarMenuItem>
+                  <button
+                    type="button"
+                    onClick={() => setShowAllSharedThreads((value) => !value)}
+                    className="flex w-full cursor-pointer items-center justify-center rounded-md px-2 py-1 text-2xs text-sidebar-muted-foreground transition-colors hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
+                  >
+                    {showAllSharedThreads ? (
+                      <T>Show fewer</T>
+                    ) : (
+                      <T>
+                        Show all (<Var>{sharedThreads.length}</Var>)
+                      </T>
+                    )}
+                  </button>
+                </SidebarMenuItem>
+              ) : null}
             </SidebarMenu>
           ) : null}
         </SidebarGroup>

@@ -1080,6 +1080,8 @@ async function main() {
           const laptop = aliceLaptop;
 
           // 1. Workstream @mention autocomplete, live notification, rich pill & Slack-style "Add to workstream"
+          // Ensure Carol is away from wsOrgId (on home) so the mention isn't auto-read as an active-view mention.
+          await carol.page.goto(`${harness.cloudOrigin}/`, { waitUntil: "domcontentloaded" });
           await openWorkstream(alice1, harness.cloudOrigin, wsOrgId);
           await alice1.page.locator('[role="tab"]:has-text("Notes")').first().click();
 
@@ -1243,7 +1245,61 @@ async function main() {
             .locator('[data-shared-thread-composer="true"]')
             .waitFor({ state: "visible", timeout: 20_000 });
 
-          // 3. Sign out from the local laptop's bottom-left account menu -> startup gate MUST re-appear!
+          // Rich @mention pill renders inside the actual chat message bubble on BOTH Alice's laptop and Bob's SharedThreadView!
+          await waitUntil(
+            "Rich @mention pill renders inside user chat bubble",
+            async () =>
+              (await laptop.page
+                .locator('[data-user-message-body="true"] [data-mention-pill="true"]')
+                .count()) >= 1 &&
+              (await bob.page
+                .locator('[data-user-message-body="true"] [data-mention-pill="true"]')
+                .count()) >= 1,
+            15_000,
+          );
+
+          // 3. Carol hits Alice's private thread -> immediate Private thread state -> Request access -> Alice approves live -> Carol unlocks & Leaves cleanly!
+          const sharedThreadUrl = `${harness.cloudOrigin}/${encodeURIComponent(aliceLaptopEnvId)}/${encodeURIComponent(aliceLaptopThreadId)}`;
+          await carol.page.goto(sharedThreadUrl, { waitUntil: "domcontentloaded" });
+          const privateState = carol.page.locator('[data-shared-thread-private="true"]');
+          await privateState.waitFor({ state: "visible", timeout: 15_000 });
+          await privateState.locator('button:has-text("Request access")').click();
+          await waitUntil(
+            "Carol sees Access requested",
+            async () => (await carol.page.locator("body").innerText()).includes("Access requested"),
+            10_000,
+          );
+
+          // Alice receives the live access request in her local laptop inbox and clicks Approve!
+          const aliceInboxTrigger = laptop.page.locator('[data-mentions-inbox-trigger="true"]');
+          const aliceUnreadBadge = laptop.page.locator('[data-mentions-unread-badge="true"]');
+          await waitUntil(
+            "Alice's laptop inbox shows incoming access request badge",
+            async () => /\b[1-9]\d*\b/.test(await aliceUnreadBadge.innerText().catch(() => "")),
+            12_000,
+          );
+          await aliceInboxTrigger.click();
+          const aliceInboxPopover = laptop.page.locator('[data-mentions-inbox-popover="true"]');
+          await aliceInboxPopover.waitFor({ state: "visible", timeout: 10_000 });
+          await aliceInboxPopover.locator('button:has-text("Approve")').first().click();
+
+          // Carol's private-thread screen unlocks LIVE straight into the Collaborator Composer without reload!
+          await carol.page
+            .locator('[data-shared-thread-composer="true"]')
+            .waitFor({ state: "visible", timeout: 20_000 });
+
+          // Carol clicks Leave thread -> popover closes & renders calm "You left this thread" state!
+          await carol.page
+            .locator('[data-shared-thread-view="true"] header button')
+            .filter({ hasText: /\d+/ })
+            .first()
+            .click();
+          await carol.page.locator('button:has-text("Leave thread")').first().click();
+          await carol.page
+            .locator('[data-shared-thread-left="true"]')
+            .waitFor({ state: "visible", timeout: 10_000 });
+
+          // 4. Sign out from the local laptop's bottom-left account menu -> startup gate MUST re-appear!
           const unifiedSwitcher = laptop.page.locator('[data-dockyard-org-switcher="true"]');
           const gate = laptop.page.locator('[data-dockyard-startup-gate="true"]');
           await unifiedSwitcher.locator("button").first().click();

@@ -143,8 +143,10 @@ function OrgLiveHub({
   const sharedThreads = useSharedThreads();
   const workstreams = useWorkstreams();
   const followingUserId = useFollowingUserId();
+  const [showAllThreads, setShowAllThreads] = useState(false);
 
   const activeWorkstreams = workstreams.filter((item) => item.status !== "archived");
+  const visibleSharedThreads = showAllThreads ? sharedThreads : sharedThreads.slice(0, 6);
   const workstreamsById = new Map(workstreams.map((ws) => [ws.id, ws] as const));
   const sharedThreadsById = new Map(sharedThreads.map((t) => [t.threadId, t] as const));
 
@@ -248,29 +250,6 @@ function OrgLiveHub({
           )}
         </section>
 
-        <section data-org-hub-shared-threads="true" className="flex flex-col gap-2.5">
-          <div className="flex items-center gap-2">
-            <MessageSquareIcon className="size-3.5 text-muted-foreground" />
-            <h2 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-              <T>Shared Threads</T>
-            </h2>
-            <Badge variant="secondary" size="sm">
-              {sharedThreads.length}
-            </Badge>
-          </div>
-          {sharedThreads.length === 0 ? (
-            <p className="rounded-lg border border-dashed border-border px-3.5 py-3 text-xs text-muted-foreground">
-              <T>No shared threads yet.</T>
-            </p>
-          ) : (
-            <div className="flex flex-col gap-2">
-              {sharedThreads.map((thread) => (
-                <OrgHubSharedThreadRow key={thread.threadId} thread={thread} />
-              ))}
-            </div>
-          )}
-        </section>
-
         <section data-org-hub-workstreams="true" className="flex flex-col gap-2.5">
           <div className="flex items-center gap-2">
             <LayersIcon className="size-3.5 text-muted-foreground" />
@@ -289,6 +268,46 @@ function OrgLiveHub({
             <div className="grid gap-2.5 sm:grid-cols-2">
               {activeWorkstreams.map((ws) => (
                 <OrgHubWorkstreamCard key={ws.id} workstream={ws} />
+              ))}
+            </div>
+          )}
+        </section>
+
+        <section data-org-hub-shared-threads="true" className="flex flex-col gap-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <MessageSquareIcon className="size-3.5 text-muted-foreground" />
+              <h2 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                <T>Shared Threads</T>
+              </h2>
+              <Badge variant="secondary" size="sm">
+                {sharedThreads.length}
+              </Badge>
+            </div>
+            {sharedThreads.length > 6 ? (
+              <Button
+                size="xs"
+                variant="ghost-muted"
+                onClick={() => setShowAllThreads((value) => !value)}
+              >
+                {showAllThreads ? (
+                  <T>Show fewer</T>
+                ) : (
+                  <T>
+                    Show all (<Var>{sharedThreads.length}</Var>)
+                  </T>
+                )}
+              </Button>
+            ) : null}
+          </div>
+          {sharedThreads.length === 0 ? (
+            <p className="rounded-lg border border-dashed border-border px-3.5 py-3 text-xs text-muted-foreground">
+              <T>No shared threads yet.</T>
+            </p>
+          ) : (
+            <div className="flex flex-col gap-2">
+              {visibleSharedThreads.map((thread) => (
+                <OrgHubSharedThreadRow key={thread.threadId} thread={thread} />
               ))}
             </div>
           )}

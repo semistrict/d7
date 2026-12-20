@@ -6810,6 +6810,15 @@
   "cc135286874e4cb2": "Following",
   "bc6cc3c6881bb16a": "Follow",
   "58f06080d06a55f6": "Shared Threads",
+  "ace3070cbeb32e31": "Show fewer",
+  "472dded78d0487ee": [
+    "Show all (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ")"
+  ],
   "29e55b2bddc9396f": "No shared threads yet.",
   "b6da1d2354f5d5fb": [
     "Отправлено как соавтор: агент уведомлён, что это сообщение от вас, а не от ",

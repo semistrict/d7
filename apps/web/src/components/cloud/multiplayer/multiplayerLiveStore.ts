@@ -134,7 +134,7 @@ function rebuildSharedThreadsSnapshot(): void {
   const selfUserId = currentSelfUserId();
   const visible: ThreadAccessSummary[] = [];
   for (const access of threadAccessById.values()) {
-    if (!access || access.myRole === "none") continue;
+    if (!access || access.myRole === "none" || !access.environmentId) continue;
     const isSharedWithOthers =
       access.ownerUserId !== selfUserId ||
       access.accessMode !== "private" ||

@@ -2638,7 +2638,7 @@ function ChatMarkdown({
   const streamingBlocks = canSplitStreamingBlocks ? splitMarkdownStreamBlocks(text) : null;
   const { componentState, handleCopy, markdownRef, localMediaPreview, closeLocalMediaPreview } =
     useChatMarkdownState(
-      { text, inline, ...props },
+      { text, inline, extensions, ...props },
       canSplitStreamingBlocks ? streamingBlocks : undefined,
     );
   const Root = inline ? "span" : "div";
