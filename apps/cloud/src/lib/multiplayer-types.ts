@@ -31,6 +31,8 @@ export interface WorkstreamSummary {
   readonly template: WorkstreamTemplate;
   readonly teamId: string | null;
   readonly teamSlug: string | null;
+  readonly participantUserIds: ReadonlyArray<string>;
+  readonly participantTeamIds: ReadonlyArray<string>;
   readonly taskCount: number;
   readonly doneTaskCount: number;
   readonly checkCount: number;
@@ -82,12 +84,50 @@ export interface ThreadAccessSummary {
   readonly myRole: ThreadAccessRole;
 }
 
+export interface OrgMentionNotification {
+  readonly id: string;
+  readonly orgId: string;
+  readonly recipientUserId: string;
+  readonly actorUserId: string;
+  readonly actorDisplayName: string;
+  readonly actorAvatarUrl: string | null;
+  readonly targetKind: "thread" | "workstream";
+  readonly threadId: string | null;
+  readonly environmentId: string | null;
+  readonly workstreamId: string | null;
+  readonly workstreamItemId: string | null;
+  readonly targetTitle: string;
+  readonly snippet: string;
+  readonly matchedHandle: string;
+  readonly readAt: number | null;
+  readonly createdAt: number;
+}
+
+export interface UninvitedMentionCandidate {
+  readonly kind: "user" | "team";
+  readonly id: string;
+  readonly handle: string;
+  readonly displayName: string;
+  readonly avatarUrl: string | null;
+  readonly hasAccess: boolean;
+  readonly isParticipant: boolean;
+}
+
+export interface RecordMentionsResult {
+  readonly notified: ReadonlyArray<OrgMentionNotification>;
+  readonly uninvited: ReadonlyArray<UninvitedMentionCandidate>;
+  readonly access?: ThreadAccessSummary | undefined;
+  readonly workstream?: WorkstreamSummary | undefined;
+}
+
 export type MultiplayerLiveServerEvent =
   | {
       readonly type: "snapshot";
       readonly workstreams: ReadonlyArray<WorkstreamSummary>;
       readonly peers: ReadonlyArray<OrgPresencePeer>;
       readonly threadAccess: ReadonlyArray<ThreadAccessSummary>;
+      readonly mentions: ReadonlyArray<OrgMentionNotification>;
+      readonly unreadMentionCount: number;
     }
   | { readonly type: "peers"; readonly peers: ReadonlyArray<OrgPresencePeer> }
   | { readonly type: "workstream.upserted"; readonly workstream: WorkstreamSummary }
@@ -111,4 +151,15 @@ export type MultiplayerLiveServerEvent =
       readonly workstream: WorkstreamSummary;
     }
   | { readonly type: "threadAccess.updated"; readonly access: ThreadAccessSummary }
+  | {
+      readonly type: "mention.created";
+      readonly mention: OrgMentionNotification;
+      readonly unreadCount: number;
+    }
+  | {
+      readonly type: "mentions.read";
+      readonly mentionIds: ReadonlyArray<string>;
+      readonly all: boolean;
+      readonly unreadCount: number;
+    }
   | { readonly type: "pong"; readonly ts: number };

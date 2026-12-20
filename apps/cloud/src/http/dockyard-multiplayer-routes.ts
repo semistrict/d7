@@ -113,6 +113,22 @@ export async function handleDockyardMultiplayerRoutes(
           : body.teamSlug === null
             ? null
             : undefined;
+      let participantUserIds: ReadonlyArray<string> | undefined;
+      if (body.participantUserIds !== undefined) {
+        const parsed = parseStringArray(body.participantUserIds);
+        if (!parsed) {
+          return json({ error: "participantUserIds must be an array of strings." }, 400);
+        }
+        participantUserIds = parsed;
+      }
+      let participantTeamIds: ReadonlyArray<string> | undefined;
+      if (body.participantTeamIds !== undefined) {
+        const parsed = parseStringArray(body.participantTeamIds);
+        if (!parsed) {
+          return json({ error: "participantTeamIds must be an array of strings." }, 400);
+        }
+        participantTeamIds = parsed;
+      }
 
       const workstream = await orgDo.createWorkstream({
         title: body.title,
@@ -121,11 +137,50 @@ export async function handleDockyardMultiplayerRoutes(
         ...(template !== undefined ? { template } : {}),
         ...(teamId !== undefined ? { teamId } : {}),
         ...(teamSlug !== undefined ? { teamSlug } : {}),
+        ...(participantUserIds !== undefined ? { participantUserIds } : {}),
+        ...(participantTeamIds !== undefined ? { participantTeamIds } : {}),
         createdByUserId: session.userId,
       });
       return json({ workstream }, 201);
     }
     return json({ error: "Method not allowed." }, 405);
+  }
+
+  // PUT /api/dockyard/workstreams/:id/participants
+  const wsParticipantsMatch = /^\/api\/dockyard\/workstreams\/([^/]+)\/participants$/.exec(
+    pathname,
+  );
+  if (wsParticipantsMatch?.[1]) {
+    if (method !== "PUT") return json({ error: "Method not allowed." }, 405);
+    if (!canWrite) return json({ error: "Forbidden: write permission required." }, 403);
+    const wsId = decodeURIComponent(wsParticipantsMatch[1]);
+    const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
+    if (!body || typeof body !== "object") {
+      return json({ error: "Invalid JSON body." }, 400);
+    }
+    const fields = [
+      "participantUserIds",
+      "participantTeamIds",
+      "addUserIds",
+      "removeUserIds",
+      "addTeamIds",
+      "removeTeamIds",
+    ] as const;
+    const parsedFields: Partial<Record<(typeof fields)[number], ReadonlyArray<string>>> = {};
+    for (const field of fields) {
+      if (body[field] !== undefined) {
+        const parsed = parseStringArray(body[field]);
+        if (!parsed) {
+          return json({ error: `${field} must be an array of strings.` }, 400);
+        }
+        parsedFields[field] = parsed;
+      }
+    }
+    const workstream = await orgDo.updateWorkstreamParticipants(wsId, parsedFields);
+    if (!workstream) {
+      return json({ error: "Workstream not found." }, 404);
+    }
+    return json({ workstream }, 200);
   }
 
   // POST /api/dockyard/workstreams/:id/items
@@ -174,7 +229,25 @@ export async function handleDockyardMultiplayerRoutes(
     if (!created) {
       return json({ error: "Workstream not found." }, 404);
     }
-    return json(created, 201);
+    const mentionText = [created.item.title, created.item.body].filter(Boolean).join("\n");
+    const mentions =
+      mentionText.length > 0 && typeof orgDo.recordMentions === "function"
+        ? await orgDo
+            .recordMentions({
+              actorUserId: session.userId,
+              actorDisplayName: displayName,
+              actorAvatarUrl: session.avatarUrl,
+              actorLogin: session.githubLogin,
+              actorCanWrite: canWrite,
+              targetKind: "workstream",
+              workstreamId: wsId,
+              workstreamItemId: created.item.id,
+              targetTitle: created.workstream.title,
+              text: mentionText,
+            })
+            .catch(() => ({ notified: [], uninvited: [] }))
+        : { notified: [], uninvited: [] };
+    return json({ ...created, mentions }, 201);
   }
 
   // PATCH / DELETE /api/dockyard/workstreams/:id/items/:itemId
@@ -208,7 +281,26 @@ export async function handleDockyardMultiplayerRoutes(
         if (!updated) {
           return json({ error: "Workstream item not found." }, 404);
         }
-        return json(updated, 200);
+        const hasTextUpdate = typeof body.title === "string" || typeof body.body === "string";
+        const mentionText = [updated.item.title, updated.item.body].filter(Boolean).join("\n");
+        const mentions =
+          hasTextUpdate && mentionText.length > 0 && typeof orgDo.recordMentions === "function"
+            ? await orgDo
+                .recordMentions({
+                  actorUserId: session.userId,
+                  actorDisplayName: displayName,
+                  actorAvatarUrl: session.avatarUrl,
+                  actorLogin: session.githubLogin,
+                  actorCanWrite: canWrite,
+                  targetKind: "workstream",
+                  workstreamId: wsId,
+                  workstreamItemId: updated.item.id,
+                  targetTitle: updated.workstream.title,
+                  text: mentionText,
+                })
+                .catch(() => ({ notified: [], uninvited: [] }))
+            : { notified: [], uninvited: [] };
+        return json({ ...updated, mentions }, 200);
       } catch (err) {
         return json(
           { error: err instanceof Error ? err.message : "Invalid workstream item update." },
@@ -340,6 +432,143 @@ export async function handleDockyardMultiplayerRoutes(
     return json({ error: "Method not allowed." }, 405);
   }
 
+  // GET / POST /api/dockyard/mentions
+  if (pathname === "/api/dockyard/mentions") {
+    if (method === "GET") {
+      const unreadParam = url.searchParams.get("unreadOnly");
+      const unreadOnly = unreadParam === "1" || unreadParam === "true";
+      const limitParam = url.searchParams.get("limit");
+      const parsedLimit = limitParam ? Number(limitParam) : undefined;
+      const limit =
+        parsedLimit !== undefined && Number.isFinite(parsedLimit) && parsedLimit > 0
+          ? Math.floor(parsedLimit)
+          : undefined;
+      const result = await orgDo.listMentions(session.userId, {
+        unreadOnly,
+        ...(limit !== undefined ? { limit } : {}),
+      });
+      return json({ mentions: result.mentions, unreadCount: result.unreadCount }, 200);
+    }
+    if (method === "POST") {
+      if (!canWrite) return json({ error: "Forbidden: write permission required." }, 403);
+      const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
+      if (!body || typeof body !== "object") {
+        return json({ error: "Invalid JSON body." }, 400);
+      }
+      if (body.targetKind !== "thread" && body.targetKind !== "workstream") {
+        return json({ error: "targetKind must be thread or workstream." }, 400);
+      }
+      if (typeof body.text !== "string") {
+        return json({ error: "text must be a string." }, 400);
+      }
+      const optionalStringFields = [
+        "threadId",
+        "environmentId",
+        "workstreamId",
+        "workstreamItemId",
+        "targetTitle",
+      ] as const;
+      for (const field of optionalStringFields) {
+        if (body[field] !== undefined && body[field] !== null && typeof body[field] !== "string") {
+          return json({ error: `${field} must be a string or null.` }, 400);
+        }
+      }
+      if (body.respectThreadAccess !== undefined && typeof body.respectThreadAccess !== "boolean") {
+        return json({ error: "respectThreadAccess must be a boolean." }, 400);
+      }
+      let addParticipantUserIds: ReadonlyArray<string> | undefined;
+      if (body.addParticipantUserIds !== undefined) {
+        const parsed = parseStringArray(body.addParticipantUserIds);
+        if (!parsed) {
+          return json({ error: "addParticipantUserIds must be an array of strings." }, 400);
+        }
+        addParticipantUserIds = parsed;
+      }
+      let addParticipantTeamIds: ReadonlyArray<string> | undefined;
+      if (body.addParticipantTeamIds !== undefined) {
+        const parsed = parseStringArray(body.addParticipantTeamIds);
+        if (!parsed) {
+          return json({ error: "addParticipantTeamIds must be an array of strings." }, 400);
+        }
+        addParticipantTeamIds = parsed;
+      }
+
+      try {
+        const result = await orgDo.recordMentions({
+          actorUserId: session.userId,
+          actorDisplayName: displayName,
+          actorAvatarUrl: session.avatarUrl,
+          actorLogin: session.githubLogin,
+          actorCanWrite: canWrite,
+          targetKind: body.targetKind,
+          text: body.text,
+          ...(body.threadId !== undefined ? { threadId: body.threadId as string | null } : {}),
+          ...(body.environmentId !== undefined
+            ? { environmentId: body.environmentId as string | null }
+            : {}),
+          ...(body.workstreamId !== undefined
+            ? { workstreamId: body.workstreamId as string | null }
+            : {}),
+          ...(body.workstreamItemId !== undefined
+            ? { workstreamItemId: body.workstreamItemId as string | null }
+            : {}),
+          ...(body.targetTitle !== undefined
+            ? { targetTitle: body.targetTitle as string | null }
+            : {}),
+          ...(typeof body.respectThreadAccess === "boolean"
+            ? { respectThreadAccess: body.respectThreadAccess }
+            : {}),
+          ...(addParticipantUserIds !== undefined ? { addParticipantUserIds } : {}),
+          ...(addParticipantTeamIds !== undefined ? { addParticipantTeamIds } : {}),
+        });
+        return json(result, 200);
+      } catch (err) {
+        if (isMultiplayerForbiddenError(err)) {
+          return json(
+            {
+              error:
+                err instanceof Error
+                  ? err.message
+                  : "Only the thread owner can update access settings.",
+            },
+            403,
+          );
+        }
+        throw err;
+      }
+    }
+    return json({ error: "Method not allowed." }, 405);
+  }
+
+  // POST /api/dockyard/mentions/read
+  if (pathname === "/api/dockyard/mentions/read") {
+    if (method !== "POST") return json({ error: "Method not allowed." }, 405);
+    const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
+    if (!body || typeof body !== "object") {
+      return json({ error: "Invalid JSON body." }, 400);
+    }
+    if (body.all !== undefined && typeof body.all !== "boolean") {
+      return json({ error: "all must be a boolean." }, 400);
+    }
+    if (body.mentionId !== undefined && typeof body.mentionId !== "string") {
+      return json({ error: "mentionId must be a string." }, 400);
+    }
+    let mentionIds: ReadonlyArray<string> | undefined;
+    if (body.mentionIds !== undefined) {
+      const parsed = parseStringArray(body.mentionIds);
+      if (!parsed) {
+        return json({ error: "mentionIds must be an array of strings." }, 400);
+      }
+      mentionIds = parsed;
+    }
+    const result = await orgDo.markMentionsRead(session.userId, {
+      ...(typeof body.all === "boolean" ? { all: body.all } : {}),
+      ...(typeof body.mentionId === "string" ? { mentionId: body.mentionId } : {}),
+      ...(mentionIds !== undefined ? { mentionIds } : {}),
+    });
+    return json({ ok: true, unreadCount: result.unreadCount }, 200);
+  }
+
   // GET / PUT /api/dockyard/threads/:threadId/access
   const threadAccessMatch = /^\/api\/dockyard\/threads\/([^/]+)\/access$/.exec(pathname);
   if (threadAccessMatch?.[1]) {
@@ -368,21 +597,25 @@ export async function handleDockyardMultiplayerRoutes(
         }
         accessMode = body.accessMode;
       }
-      let collaboratorUserIds: ReadonlyArray<string> | undefined;
-      if (body.collaboratorUserIds !== undefined) {
-        const parsed = parseStringArray(body.collaboratorUserIds);
-        if (!parsed) {
-          return json({ error: "collaboratorUserIds must be an array of strings." }, 400);
+      const arrayFields = [
+        "collaboratorUserIds",
+        "collaboratorTeamIds",
+        "addCollaboratorUserIds",
+        "removeCollaboratorUserIds",
+        "addCollaboratorTeamIds",
+        "removeCollaboratorTeamIds",
+      ] as const;
+      const parsedArrayFields: Partial<
+        Record<(typeof arrayFields)[number], ReadonlyArray<string>>
+      > = {};
+      for (const field of arrayFields) {
+        if (body[field] !== undefined) {
+          const parsed = parseStringArray(body[field]);
+          if (!parsed) {
+            return json({ error: `${field} must be an array of strings.` }, 400);
+          }
+          parsedArrayFields[field] = parsed;
         }
-        collaboratorUserIds = parsed;
-      }
-      let collaboratorTeamIds: ReadonlyArray<string> | undefined;
-      if (body.collaboratorTeamIds !== undefined) {
-        const parsed = parseStringArray(body.collaboratorTeamIds);
-        if (!parsed) {
-          return json({ error: "collaboratorTeamIds must be an array of strings." }, 400);
-        }
-        collaboratorTeamIds = parsed;
       }
       if (
         body.environmentId !== undefined &&
@@ -403,8 +636,7 @@ export async function handleDockyardMultiplayerRoutes(
             ? { environmentId: body.environmentId as string | null }
             : {}),
           ...(accessMode !== undefined ? { accessMode } : {}),
-          ...(collaboratorUserIds !== undefined ? { collaboratorUserIds } : {}),
-          ...(collaboratorTeamIds !== undefined ? { collaboratorTeamIds } : {}),
+          ...parsedArrayFields,
         });
         if (access.accessMode === "private" && access.ownerUserId) {
           await resolveOwnerMachine(env, access.ownerUserId, {
@@ -541,7 +773,31 @@ export async function handleDockyardMultiplayerRoutes(
     if (!result.ok) {
       return json({ error: result.error }, result.status);
     }
-    return json({ ok: true, sequence: result.sequence, messageId: result.messageId }, 200);
+    const mentions =
+      typeof orgDo.recordMentions === "function"
+        ? await orgDo
+            .recordMentions({
+              actorUserId: session.userId,
+              actorDisplayName: displayName,
+              actorAvatarUrl: session.avatarUrl,
+              actorLogin: session.githubLogin,
+              actorCanWrite: canWrite,
+              targetKind: "thread",
+              threadId,
+              environmentId: requestedEnvId,
+              text: body.text,
+            })
+            .catch(() => undefined)
+        : undefined;
+    return json(
+      {
+        ok: true,
+        sequence: result.sequence,
+        messageId: result.messageId,
+        ...(mentions !== undefined ? { mentions } : {}),
+      },
+      200,
+    );
   }
 
   // GET /api/dockyard/threads/:threadId/shared-history?environmentId=...

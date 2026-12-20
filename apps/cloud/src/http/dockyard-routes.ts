@@ -144,7 +144,9 @@ export async function handleDockyardRoutes(
     pathname === "/api/dockyard/live/ws" ||
     pathname === "/api/dockyard/workstreams" ||
     pathname.startsWith("/api/dockyard/workstreams/") ||
-    pathname.startsWith("/api/dockyard/threads/")
+    pathname.startsWith("/api/dockyard/threads/") ||
+    pathname === "/api/dockyard/mentions" ||
+    pathname.startsWith("/api/dockyard/mentions/")
   ) {
     return handleDockyardMultiplayerRoutes(request, env, session);
   }

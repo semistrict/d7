@@ -1,7 +1,10 @@
+import * as NodeSqlite from "node:sqlite";
 import { describe, expect, it, vi } from "vite-plus/test";
 import type { AppEnv } from "../env.ts";
 import { handleDockyardMultiplayerRoutes } from "../http/dockyard-multiplayer-routes.ts";
+import { handleDockyardRoutes } from "../http/dockyard-routes.ts";
 import { authenticateMachineSession, resolveOwnerMachine } from "../http/machines.ts";
+import { buildMentionSnippet, extractMentionHandles } from "./mentions.ts";
 import {
   formatCollaboratorPromptText,
   MAX_COLLABORATOR_PROMPT_CHARS,
@@ -16,8 +19,28 @@ import {
   validateWorkstreamItemStatus,
 } from "./multiplayer.ts";
 import type { ForgeOrg } from "./forge/index.ts";
-import type { OrgPresencePeer, ThreadAccessSummary } from "./multiplayer-types.ts";
+import type {
+  MultiplayerLiveServerEvent,
+  OrgPresencePeer,
+  RecordMentionsResult,
+  ThreadAccessSummary,
+  WorkstreamSummary,
+} from "./multiplayer-types.ts";
 import type { CloudSession } from "./session.ts";
+
+// oxlint-disable-next-line t3code/no-mock-soup-in-tests -- cloudflare:workers is a Workers runtime virtual module unavailable in Node tests
+vi.mock("cloudflare:workers", () => ({
+  DurableObject: class MockDurableObject {
+    ctx: unknown;
+    env: unknown;
+    constructor(ctx: unknown, env: unknown) {
+      this.ctx = ctx;
+      this.env = env;
+    }
+  },
+}));
+
+const { OrgDO } = await import("../durable-objects/org-do.ts");
 
 const VALID_MACHINE_KEY = "A".repeat(43);
 
@@ -936,5 +959,782 @@ describe("collaborator live ws and prompt endpoints", () => {
       label: "Laptop",
       online: true,
     });
+  });
+});
+
+interface MockLiveSocket {
+  readyState: number;
+  readonly sent: Array<MultiplayerLiveServerEvent>;
+  accept(): void;
+  send(data: string): void;
+  addEventListener(type: string, handler: (...args: unknown[]) => void): void;
+}
+
+function createMockSocket(): MockLiveSocket {
+  const sent: MultiplayerLiveServerEvent[] = [];
+  return {
+    readyState: 1,
+    sent,
+    accept() {},
+    send(data: string) {
+      sent.push(JSON.parse(data) as MultiplayerLiveServerEvent);
+    },
+    addEventListener() {},
+  };
+}
+
+async function createTestOrgHarness() {
+  const db = new NodeSqlite.DatabaseSync(":memory:");
+  let inTx = false;
+  const sql = {
+    exec<T = Record<string, unknown>>(query: string, ...bindings: unknown[]) {
+      const stmt = db.prepare(query);
+      const isQuery = /^\s*(?:SELECT|PRAGMA|WITH)\b/i.test(query);
+      const rows = isQuery
+        ? (stmt.all(...(bindings as Array<string | number | null>)) as Array<T>)
+        : (stmt.run(...(bindings as Array<string | number | null>)), [] as Array<T>);
+      return {
+        toArray: () => rows,
+      };
+    },
+  };
+  const ctx = {
+    blockConcurrencyWhile: async (fn: () => Promise<void> | void) => {
+      await fn();
+    },
+    storage: {
+      sql,
+      transactionSync: <T>(fn: () => T): T => {
+        if (inTx) return fn();
+        inTx = true;
+        db.exec("BEGIN");
+        try {
+          const result = fn();
+          db.exec("COMMIT");
+          return result;
+        } catch (err) {
+          db.exec("ROLLBACK");
+          throw err;
+        } finally {
+          inTx = false;
+        }
+      },
+    },
+  };
+
+  const orgDo = new OrgDO(ctx as unknown as DurableObjectState, {} as AppEnv);
+  await orgDo.ensureOrg({
+    orgId: "gt_org_acme",
+    slug: "acme",
+    name: "Acme",
+    isPersonal: false,
+  });
+
+  await orgDo.upsertMember({
+    userId: "gt:alice",
+    githubLogin: "alice",
+    displayName: "Alice Chen",
+    avatarUrl: "https://forge.example/alice.png",
+    role: "admin",
+  });
+  await orgDo.upsertMember({
+    userId: "gt:bob",
+    githubLogin: "bob",
+    displayName: "Bob Rivera",
+    avatarUrl: "https://forge.example/bob.png",
+    role: "member",
+  });
+  await orgDo.upsertMember({
+    userId: "gt:carol",
+    githubLogin: "carol",
+    displayName: "Carol Diaz",
+    avatarUrl: null,
+    role: "member",
+  });
+  await orgDo.upsertMember({
+    userId: "gt:dave",
+    githubLogin: "dave",
+    displayName: "Dave Inactive",
+    avatarUrl: null,
+    role: "member",
+    status: "removed",
+  });
+
+  await orgDo.syncTeamsFromForge([
+    {
+      provider: "gitea",
+      externalId: "101",
+      orgId: "gt_org_acme",
+      teamId: "gt_team_core_eng",
+      slug: "core-eng",
+      name: "Core Engineering",
+      description: null,
+      privacy: "closed",
+      permission: "push",
+      htmlUrl: "https://forge.example/orgs/acme/teams/core-eng",
+      memberCount: 3,
+      repoCount: 2,
+      isMember: true,
+      memberUserIds: ["gt:alice", "gt:bob", "gt:dave"],
+      memberLogins: ["alice", "bob", "dave"],
+    },
+    {
+      provider: "gitea",
+      externalId: "102",
+      orgId: "gt_org_acme",
+      teamId: "gt_team_design",
+      slug: "design",
+      name: "Design",
+      description: null,
+      privacy: "closed",
+      permission: "pull",
+      htmlUrl: "https://forge.example/orgs/acme/teams/design",
+      memberCount: 1,
+      repoCount: 1,
+      isMember: false,
+      memberUserIds: ["gt:carol"],
+      memberLogins: ["carol"],
+    },
+  ]);
+
+  const makeSession = (
+    userId: string,
+    login: string,
+    displayName: string,
+    avatarUrl: string | null = null,
+    permissions: ReadonlyArray<string> = ["threads:read", "threads:write"],
+  ): CloudSession => ({
+    sessionId: `ses_${login}`,
+    userId,
+    orgId: "gt_org_acme",
+    orgSlug: "acme",
+    orgName: "Acme",
+    role: userId === "gt:alice" ? "admin" : "member",
+    roles: [userId === "gt:alice" ? "admin" : "member"],
+    permissions,
+    isAdmin: userId === "gt:alice",
+    githubLogin: login,
+    displayName,
+    avatarUrl,
+    email: null,
+    authProvider: "gitea",
+    issuedAt: 1,
+    expiresAt: 1_900_000_000_000,
+    sessionMethod: "machine-proxy",
+  });
+
+  const dispatchCollaboratorPrompt = vi.fn(async () => ({
+    ok: true as const,
+    sequence: 7,
+    messageId: "msg:7",
+  }));
+
+  const env = {
+    ORG_DO: {
+      getByName: () => orgDo,
+    },
+    USER_PROFILE_DO: {
+      getByName: () => ({
+        machineList: async () => [{ id: "m_alice", linked_at: "2026-01-01T00:00:00Z" }],
+      }),
+    },
+    MACHINE_DO: {
+      getByName: () => ({
+        describe: async () => ({
+          environmentId: "env_alice",
+          label: "Alice Laptop",
+          online: true,
+        }),
+        dispatchCollaboratorPrompt,
+        revokeCollabThreadAccess: vi.fn(async () => undefined),
+      }),
+    },
+  } as unknown as AppEnv;
+
+  const connectLiveSocket = async (user: {
+    readonly userId: string;
+    readonly login: string;
+    readonly displayName: string;
+  }): Promise<MockLiveSocket> => {
+    const serverSocket = createMockSocket();
+    const clientSocket = createMockSocket();
+    const prevWebSocketPair = (globalThis as Record<string, unknown>).WebSocketPair;
+    const prevResponse = globalThis.Response;
+    (globalThis as Record<string, unknown>).WebSocketPair = class {
+      0 = clientSocket;
+      1 = serverSocket;
+    };
+    globalThis.Response = class MockUpgradeResponse {
+      readonly status: number;
+      readonly webSocket: unknown;
+      constructor(_body: unknown, init?: { status?: number; webSocket?: unknown }) {
+        this.status = init?.status ?? 200;
+        this.webSocket = init?.webSocket;
+      }
+    } as unknown as typeof Response;
+    try {
+      await orgDo.fetch(
+        new Request("https://org.internal/live/ws", {
+          headers: {
+            Upgrade: "websocket",
+            "X-D7-User-Id": user.userId,
+            "X-D7-Session-Id": `ws_${user.login}`,
+            "X-D7-User-Login": encodeURIComponent(user.login),
+            "X-D7-Display-Name": encodeURIComponent(user.displayName),
+            "X-D7-Can-Write": "1",
+          },
+        }),
+      );
+    } finally {
+      (globalThis as Record<string, unknown>).WebSocketPair = prevWebSocketPair;
+      globalThis.Response = prevResponse;
+    }
+    return serverSocket;
+  };
+
+  return {
+    db,
+    orgDo,
+    env,
+    dispatchCollaboratorPrompt,
+    connectLiveSocket,
+    alice: makeSession("gt:alice", "alice", "Alice Chen", "https://forge.example/alice.png"),
+    bob: makeSession("gt:bob", "bob", "Bob Rivera", "https://forge.example/bob.png"),
+    carol: makeSession("gt:carol", "carol", "Carol Diaz", null),
+  };
+}
+
+describe("mention extraction and snippet builder", () => {
+  it("extracts deduplicated lowercase handles while ignoring emails, code, and trailing punctuation", () => {
+    const text = [
+      "@Alice please sync with @BOB, (@carol) and @core-eng: also @alice.",
+      "Email bob@acme.local or a.b@example.com should never match.",
+      "Inline `@inline-user` and ``@double-tick`` are ignored.",
+      "```ts",
+      "const mention = '@fenced-user';",
+      "// @another-fenced",
+      "```",
+      "Check @john.doe! And @jane_smith?",
+    ].join("\n");
+
+    expect(extractMentionHandles(text)).toEqual([
+      "alice",
+      "bob",
+      "carol",
+      "core-eng",
+      "john.doe",
+      "jane_smith",
+    ]);
+
+    const many = Array.from({ length: 30 }, (_, i) => `@user${i + 1}`).join(" ");
+    expect(extractMentionHandles(many)).toHaveLength(25);
+    expect(extractMentionHandles(many)[0]).toBe("user1");
+    expect(extractMentionHandles(many)[24]).toBe("user25");
+  });
+
+  it("collapses whitespace and truncates snippets cleanly", () => {
+    expect(buildMentionSnippet("  hello\n\n  world \t again  ")).toBe("hello world again");
+    expect(buildMentionSnippet("a".repeat(20), 10)).toBe(`${"a".repeat(9)}…`);
+    expect(buildMentionSnippet("short", 10)).toBe("short");
+  });
+});
+
+describe("workstream participants CRUD", () => {
+  it("auto-seeds creator + team, supports add/remove/replace, and auto-adds item authors", async () => {
+    const { db, orgDo, env, alice, bob, carol } = await createTestOrgHarness();
+
+    const createRes = await handleDockyardMultiplayerRoutes(
+      new Request("https://acme.d7.example/api/dockyard/workstreams", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          title: "Launch Q3",
+          teamSlug: "core-eng",
+          participantUserIds: ["gt:alice", "gt:bob"],
+        }),
+      }),
+      env,
+      alice,
+    );
+    expect(createRes?.status).toBe(201);
+    const { workstream: created } = (await createRes!.json()) as {
+      workstream: WorkstreamSummary;
+    };
+    expect(created.participantUserIds).toEqual(["gt:alice", "gt:bob"]);
+    expect(created.participantTeamIds).toEqual(["gt_team_core_eng"]);
+
+    // Additive & subtractive participant updates
+    const addRemoveRes = await handleDockyardMultiplayerRoutes(
+      new Request(`https://acme.d7.example/api/dockyard/workstreams/${created.id}/participants`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          addUserIds: ["gt:carol"],
+          removeUserIds: ["gt:bob"],
+          addTeamIds: ["design"],
+        }),
+      }),
+      env,
+      alice,
+    );
+    expect(addRemoveRes?.status).toBe(200);
+    const { workstream: updated } = (await addRemoveRes!.json()) as {
+      workstream: WorkstreamSummary;
+    };
+    expect(updated.participantUserIds).toEqual(["gt:alice", "gt:carol"]);
+    expect(updated.participantTeamIds).toEqual(["gt_team_core_eng", "gt_team_design"]);
+
+    // Full replacement
+    const replaceRes = await handleDockyardMultiplayerRoutes(
+      new Request(`https://acme.d7.example/api/dockyard/workstreams/${created.id}/participants`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          participantUserIds: ["gt:alice"],
+          participantTeamIds: [],
+        }),
+      }),
+      env,
+      alice,
+    );
+    expect(replaceRes?.status).toBe(200);
+    const { workstream: replaced } = (await replaceRes!.json()) as {
+      workstream: WorkstreamSummary;
+    };
+    expect(replaced.participantUserIds).toEqual(["gt:alice"]);
+    expect(replaced.participantTeamIds).toEqual([]);
+
+    // Adding an item auto-adds the author to participantUserIds
+    const itemRes = await handleDockyardMultiplayerRoutes(
+      new Request(`https://acme.d7.example/api/dockyard/workstreams/${created.id}/items`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          kind: "note",
+          title: "Progress update",
+          body: "Finished draft",
+        }),
+      }),
+      env,
+      bob,
+    );
+    expect(itemRes?.status).toBe(201);
+    const itemPayload = (await itemRes!.json()) as { workstream: WorkstreamSummary };
+    expect(itemPayload.workstream.participantUserIds).toEqual(["gt:alice", "gt:bob"]);
+
+    // Legacy row fallback when participant_user_ids_json is empty
+    db.prepare("UPDATE org_workstreams SET participant_user_ids_json = '[]' WHERE id = ?").run(
+      created.id,
+    );
+    const detail = await orgDo.getWorkstream(created.id);
+    expect(detail?.workstream.participantUserIds).toEqual(["gt:alice"]);
+
+    // Read-only user rejected on PUT /participants
+    const forbiddenRes = await handleDockyardMultiplayerRoutes(
+      new Request(`https://acme.d7.example/api/dockyard/workstreams/${created.id}/participants`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ addUserIds: [carol.userId] }),
+      }),
+      env,
+      { ...carol, permissions: ["threads:read"] },
+    );
+    expect(forbiddenRes?.status).toBe(403);
+  });
+});
+
+describe("thread additive/subtractive collaborators and self-leave", () => {
+  it("supports owner add/remove and non-owner self-leave while blocking other non-owner mutations", async () => {
+    const { env, alice, bob, carol } = await createTestOrgHarness();
+
+    const initRes = await handleDockyardMultiplayerRoutes(
+      new Request("https://acme.d7.example/api/dockyard/threads/thr_1/access", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          accessMode: "org_view",
+          addCollaboratorUserIds: ["gt:bob", "gt:carol"],
+          addCollaboratorTeamIds: ["core-eng"],
+        }),
+      }),
+      env,
+      alice,
+    );
+    expect(initRes?.status).toBe(200);
+    const { access: initial } = (await initRes!.json()) as { access: ThreadAccessSummary };
+    expect(initial.collaboratorUserIds).toEqual(["gt:bob", "gt:carol"]);
+    expect(initial.collaboratorTeamIds).toEqual(["gt_team_core_eng"]);
+
+    // Non-owner cannot remove someone else
+    const removeOtherRes = await handleDockyardMultiplayerRoutes(
+      new Request("https://acme.d7.example/api/dockyard/threads/thr_1/access", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ removeCollaboratorUserIds: ["gt:carol"] }),
+      }),
+      env,
+      bob,
+    );
+    expect(removeOtherRes?.status).toBe(403);
+
+    // Non-owner cannot add collaborators or change accessMode while leaving
+    const mixedLeaveRes = await handleDockyardMultiplayerRoutes(
+      new Request("https://acme.d7.example/api/dockyard/threads/thr_1/access", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          accessMode: "org_collaborate",
+          removeCollaboratorUserIds: ["gt:bob"],
+        }),
+      }),
+      env,
+      bob,
+    );
+    expect(mixedLeaveRes?.status).toBe(403);
+
+    // Non-owner self-leave succeeds and preserves owner + other collaborators
+    const selfLeaveRes = await handleDockyardMultiplayerRoutes(
+      new Request("https://acme.d7.example/api/dockyard/threads/thr_1/access", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ removeCollaboratorUserIds: ["gt:bob"] }),
+      }),
+      env,
+      bob,
+    );
+    expect(selfLeaveRes?.status).toBe(200);
+    const { access: afterLeave } = (await selfLeaveRes!.json()) as {
+      access: ThreadAccessSummary;
+    };
+    expect(afterLeave.ownerUserId).toBe("gt:alice");
+    expect(afterLeave.ownerDisplayName).toBe("Alice Chen");
+    expect(afterLeave.accessMode).toBe("org_view");
+    expect(afterLeave.collaboratorUserIds).toEqual(["gt:carol"]);
+
+    // Owner can remove a team collaborator subtractively
+    const removeTeamRes = await handleDockyardMultiplayerRoutes(
+      new Request("https://acme.d7.example/api/dockyard/threads/thr_1/access", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ removeCollaboratorTeamIds: ["core-eng"] }),
+      }),
+      env,
+      alice,
+    );
+    expect(removeTeamRes?.status).toBe(200);
+    const { access: afterTeamRemove } = (await removeTeamRes!.json()) as {
+      access: ThreadAccessSummary;
+    };
+    expect(afterTeamRemove.collaboratorTeamIds).toEqual([]);
+    expect(afterTeamRemove.collaboratorUserIds).toEqual(["gt:carol"]);
+
+    // Carol trying to replace collaboratorUserIds is forbidden
+    const replaceForbidden = await handleDockyardMultiplayerRoutes(
+      new Request("https://acme.d7.example/api/dockyard/threads/thr_1/access", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ collaboratorUserIds: [] }),
+      }),
+      env,
+      carol,
+    );
+    expect(replaceForbidden?.status).toBe(403);
+  });
+});
+
+describe("real-time @mention notification engine", () => {
+  it("protects private threads, invites without widening, expands teams, notifies workstream mentions, and tracks read state", async () => {
+    const { orgDo, env, alice, bob, carol, connectLiveSocket } = await createTestOrgHarness();
+
+    const bobSocket = await connectLiveSocket({
+      userId: "gt:bob",
+      login: "bob",
+      displayName: "Bob Rivera",
+    });
+    const carolSocket = await connectLiveSocket({
+      userId: "gt:carol",
+      login: "carol",
+      displayName: "Carol Diaz",
+    });
+
+    // Initial snapshots include mentions & unreadMentionCount
+    expect(bobSocket.sent[0]).toMatchObject({
+      type: "snapshot",
+      mentions: [],
+      unreadMentionCount: 0,
+    });
+
+    // 1. Tagging @bob on an unshared/private thread returns Bob in uninvited and does NOT leak a notification
+    const privateRes = await handleDockyardRoutes(
+      new Request("https://acme.d7.example/api/dockyard/mentions", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          targetKind: "thread",
+          threadId: "thr_priv",
+          environmentId: "env_alice",
+          targetTitle: "Secret Refactor",
+          text: "Hey @bob take a look",
+        }),
+      }),
+      env,
+      alice,
+    );
+    expect(privateRes?.status).toBe(200);
+    const privateResult = (await privateRes!.json()) as RecordMentionsResult;
+    expect(privateResult.notified).toEqual([]);
+    expect(privateResult.uninvited).toEqual([
+      {
+        kind: "user",
+        id: "gt:bob",
+        handle: "bob",
+        displayName: "Bob Rivera",
+        avatarUrl: "https://forge.example/bob.png",
+        hasAccess: false,
+        isParticipant: false,
+      },
+    ]);
+    expect(bobSocket.sent.some((e) => e.type === "mention.created")).toBe(false);
+
+    // 2. Calling again with addParticipantUserIds keeps thread private, adds Bob, and notifies ONLY Bob
+    const inviteRes = await handleDockyardRoutes(
+      new Request("https://acme.d7.example/api/dockyard/mentions", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          targetKind: "thread",
+          threadId: "thr_priv",
+          environmentId: "env_alice",
+          targetTitle: "Secret Refactor",
+          text: "Hey @bob take a look",
+          addParticipantUserIds: ["gt:bob"],
+        }),
+      }),
+      env,
+      alice,
+    );
+    expect(inviteRes?.status).toBe(200);
+    const inviteResult = (await inviteRes!.json()) as RecordMentionsResult;
+    expect(inviteResult.access?.accessMode).toBe("private");
+    expect(inviteResult.access?.collaboratorUserIds).toEqual(["gt:bob"]);
+    expect(inviteResult.uninvited).toEqual([]);
+    expect(inviteResult.notified).toHaveLength(1);
+    expect(inviteResult.notified[0]).toMatchObject({
+      recipientUserId: "gt:bob",
+      actorUserId: "gt:alice",
+      targetKind: "thread",
+      threadId: "thr_priv",
+      targetTitle: "Secret Refactor",
+      matchedHandle: "@bob",
+    });
+
+    const bobCreatedEvents = bobSocket.sent.filter((e) => e.type === "mention.created");
+    expect(bobCreatedEvents).toHaveLength(1);
+    expect(bobCreatedEvents[0]).toMatchObject({
+      type: "mention.created",
+      unreadCount: 1,
+      mention: { recipientUserId: "gt:bob", matchedHandle: "@bob" },
+    });
+    expect(carolSocket.sent.some((e) => e.type === "mention.created")).toBe(false);
+
+    // 3. Tagging @core-eng expands to active team members excluding actor (Alice) and removed Dave
+    const ws = await orgDo.createWorkstream({
+      title: "API Hardening",
+      createdByUserId: "gt:alice",
+    });
+    const teamMentionRes = await handleDockyardMultiplayerRoutes(
+      new Request("https://acme.d7.example/api/dockyard/mentions", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          targetKind: "workstream",
+          workstreamId: ws.id,
+          text: "Looping in @core-eng for review",
+        }),
+      }),
+      env,
+      alice,
+    );
+    expect(teamMentionRes?.status).toBe(200);
+    const teamResult = (await teamMentionRes!.json()) as RecordMentionsResult;
+    expect(teamResult.notified).toHaveLength(1);
+    expect(teamResult.notified[0]).toMatchObject({
+      recipientUserId: "gt:bob",
+      matchedHandle: "@core-eng",
+      workstreamId: ws.id,
+      targetTitle: "API Hardening",
+    });
+    expect(teamResult.uninvited).toEqual([
+      {
+        kind: "team",
+        id: "gt_team_core_eng",
+        handle: "core-eng",
+        displayName: "Core Engineering",
+        avatarUrl: null,
+        hasAccess: true,
+        isParticipant: false,
+      },
+    ]);
+
+    // 4. Tagging @carol in a Workstream item notifies Carol immediately AND lists Carol in uninvited until added
+    const wsItemRes = await handleDockyardMultiplayerRoutes(
+      new Request(`https://acme.d7.example/api/dockyard/workstreams/${ws.id}/items`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          kind: "task",
+          title: "Design polish",
+          body: "cc @carol for icons",
+        }),
+      }),
+      env,
+      alice,
+    );
+    expect(wsItemRes?.status).toBe(201);
+    const wsItemBody = (await wsItemRes!.json()) as {
+      item: { id: string };
+      mentions: RecordMentionsResult;
+    };
+    expect(wsItemBody.mentions.notified).toHaveLength(1);
+    expect(wsItemBody.mentions.notified[0]).toMatchObject({
+      recipientUserId: "gt:carol",
+      workstreamId: ws.id,
+      workstreamItemId: wsItemBody.item.id,
+      matchedHandle: "@carol",
+    });
+    expect(wsItemBody.mentions.uninvited).toEqual([
+      {
+        kind: "user",
+        id: "gt:carol",
+        handle: "carol",
+        displayName: "Carol Diaz",
+        avatarUrl: null,
+        hasAccess: true,
+        isParticipant: false,
+      },
+    ]);
+
+    // Adding Carol via design team makes her a participant -> no longer uninvited on PATCH
+    await orgDo.updateWorkstreamParticipants(ws.id, { addTeamIds: ["design"] });
+    const wsPatchRes = await handleDockyardMultiplayerRoutes(
+      new Request(
+        `https://acme.d7.example/api/dockyard/workstreams/${ws.id}/items/${wsItemBody.item.id}`,
+        {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ body: "Updated spec for @carol" }),
+        },
+      ),
+      env,
+      alice,
+    );
+    expect(wsPatchRes?.status).toBe(200);
+    const wsPatchBody = (await wsPatchRes!.json()) as { mentions: RecordMentionsResult };
+    expect(wsPatchBody.mentions.notified).toHaveLength(1);
+    expect(wsPatchBody.mentions.uninvited).toEqual([]);
+
+    // 5. POST /threads/:threadId/prompt triggers mention notifications and includes mentions in response
+    await orgDo.updateThreadAccess({
+      threadId: "thr_open",
+      actingUserId: "gt:alice",
+      actingDisplayName: "Alice Chen",
+      actingCanWrite: true,
+      environmentId: "env_alice",
+      accessMode: "org_collaborate",
+    });
+    const promptRes = await handleDockyardMultiplayerRoutes(
+      new Request("https://acme.d7.example/api/dockyard/threads/thr_open/prompt", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text: "Please check this @alice" }),
+      }),
+      env,
+      bob,
+    );
+    expect(promptRes?.status).toBe(200);
+    const promptBody = (await promptRes!.json()) as {
+      ok: boolean;
+      sequence: number;
+      messageId: string;
+      mentions: RecordMentionsResult;
+    };
+    expect(promptBody.ok).toBe(true);
+    expect(promptBody.mentions.notified).toHaveLength(1);
+    expect(promptBody.mentions.notified[0]?.recipientUserId).toBe("gt:alice");
+
+    // 6. GET /mentions and POST /mentions/read update unreadCount and push mentions.read to Bob
+    const bobListRes = await handleDockyardRoutes(
+      new Request("https://acme.d7.example/api/dockyard/mentions?unreadOnly=1"),
+      env,
+      bob,
+    );
+    expect(bobListRes?.status).toBe(200);
+    const bobList = (await bobListRes!.json()) as {
+      mentions: ReadonlyArray<{ id: string }>;
+      unreadCount: number;
+    };
+    expect(bobList.unreadCount).toBe(2);
+    expect(bobList.mentions).toHaveLength(2);
+
+    // Mark one read
+    const readOneRes = await handleDockyardRoutes(
+      new Request("https://acme.d7.example/api/dockyard/mentions/read", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ mentionId: bobList.mentions[0]!.id }),
+      }),
+      env,
+      bob,
+    );
+    expect(readOneRes?.status).toBe(200);
+    expect(await readOneRes!.json()).toEqual({ ok: true, unreadCount: 1 });
+
+    // Mark all read
+    const readAllRes = await handleDockyardRoutes(
+      new Request("https://acme.d7.example/api/dockyard/mentions/read", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ all: true }),
+      }),
+      env,
+      bob,
+    );
+    expect(readAllRes?.status).toBe(200);
+    expect(await readAllRes!.json()).toEqual({ ok: true, unreadCount: 0 });
+
+    const bobReadEvents = bobSocket.sent.filter((e) => e.type === "mentions.read");
+    expect(bobReadEvents).toHaveLength(2);
+    expect(bobReadEvents[1]).toEqual({
+      type: "mentions.read",
+      mentionIds: [],
+      all: true,
+      unreadCount: 0,
+    });
+    expect(carolSocket.sent.some((e) => e.type === "mentions.read")).toBe(false);
+
+    const carolListRes = await handleDockyardRoutes(
+      new Request("https://acme.d7.example/api/dockyard/mentions"),
+      env,
+      carol,
+    );
+    expect(carolListRes?.status).toBe(200);
+    expect(await carolListRes!.json()).toMatchObject({ unreadCount: 2 });
+
+    // Non-owner trying to invite via POST /mentions on Alice's thread gets 403
+    const forbiddenInviteRes = await handleDockyardRoutes(
+      new Request("https://acme.d7.example/api/dockyard/mentions", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          targetKind: "thread",
+          threadId: "thr_priv",
+          text: "cc @carol",
+          addParticipantUserIds: ["gt:carol"],
+        }),
+      }),
+      env,
+      bob,
+    );
+    expect(forbiddenInviteRes?.status).toBe(403);
   });
 });

@@ -8,6 +8,7 @@ import {
   type ForgeOrgMember,
   type ForgeTeam,
 } from "../lib/forge/index.ts";
+import { buildMentionSnippet, extractMentionHandles } from "../lib/mentions.ts";
 import {
   createMultiplayerForbiddenError,
   deduplicatePresencePeers,
@@ -22,9 +23,12 @@ import {
 } from "../lib/multiplayer.ts";
 import type {
   MultiplayerLiveServerEvent,
+  OrgMentionNotification,
   OrgPresencePeer,
+  RecordMentionsResult,
   ThreadAccessMode,
   ThreadAccessSummary,
+  UninvitedMentionCandidate,
   WorkstreamAuthor,
   WorkstreamCheckStatus,
   WorkstreamDetail,
@@ -362,6 +366,32 @@ const MIGRATIONS: ReadonlyArray<SqlMigration> = [
       `CREATE INDEX IF NOT EXISTS idx_org_thread_team_collaborators_team ON org_thread_team_collaborators (team_id)`,
     ],
   },
+  {
+    id: "012_org_participants_and_mentions",
+    statements: [
+      `ALTER TABLE org_workstreams ADD COLUMN participant_user_ids_json TEXT NOT NULL DEFAULT '[]'`,
+      `ALTER TABLE org_workstreams ADD COLUMN participant_team_ids_json TEXT NOT NULL DEFAULT '[]'`,
+      `CREATE TABLE IF NOT EXISTS org_mentions (
+        id TEXT PRIMARY KEY NOT NULL,
+        recipient_user_id TEXT NOT NULL,
+        actor_user_id TEXT NOT NULL,
+        actor_display_name TEXT NOT NULL,
+        actor_avatar_url TEXT,
+        target_kind TEXT NOT NULL,
+        thread_id TEXT,
+        environment_id TEXT,
+        workstream_id TEXT,
+        workstream_item_id TEXT,
+        target_title TEXT NOT NULL,
+        snippet TEXT NOT NULL,
+        matched_handle TEXT NOT NULL,
+        read_at INTEGER,
+        created_at INTEGER NOT NULL
+      )`,
+      `CREATE INDEX IF NOT EXISTS idx_org_mentions_recipient ON org_mentions (recipient_user_id, created_at DESC)`,
+      `CREATE INDEX IF NOT EXISTS idx_org_mentions_unread ON org_mentions (recipient_user_id, read_at)`,
+    ],
+  },
 ];
 
 interface LivePeerSocket {
@@ -387,9 +417,29 @@ type WorkstreamRow = {
   template: string;
   team_id: string | null;
   team_slug: string | null;
+  participant_user_ids_json?: string | null;
+  participant_team_ids_json?: string | null;
   created_by_user_id: string;
   created_at: number;
   updated_at: number;
+};
+
+type MentionRow = {
+  id: string;
+  recipient_user_id: string;
+  actor_user_id: string;
+  actor_display_name: string;
+  actor_avatar_url: string | null;
+  target_kind: string;
+  thread_id: string | null;
+  environment_id: string | null;
+  workstream_id: string | null;
+  workstream_item_id: string | null;
+  target_title: string;
+  snippet: string;
+  matched_handle: string;
+  read_at: number | null;
+  created_at: number;
 };
 
 type WorkstreamItemRow = {
@@ -428,6 +478,9 @@ interface StoredThreadAccessRow {
 }
 
 const PRESENCE_BROADCAST_THROTTLE_MS = 250;
+const MAX_WORKSTREAM_PARTICIPANT_USERS = 100;
+const MAX_WORKSTREAM_PARTICIPANT_TEAMS = 50;
+const MAX_MENTIONS_PER_RECIPIENT = 200;
 
 function decodeHeaderValue(raw: string | null): string {
   if (!raw) return "";
@@ -1139,11 +1192,14 @@ export class OrgDO extends DurableObject<AppEnv> {
     };
     this.liveSockets.set(server, peer);
 
+    const mentionSnapshot = this.listMentionsSync(userId, { limit: 50 });
     const snapshot: MultiplayerLiveServerEvent = {
       type: "snapshot",
       workstreams: this.listWorkstreamsSync(),
       peers: this.buildPeersForViewer(userId, userLogin, canWrite),
       threadAccess: this.listThreadAccessForViewerSync(userId, canWrite, userLogin),
+      mentions: mentionSnapshot.mentions,
+      unreadMentionCount: mentionSnapshot.unreadCount,
     };
     this.sendEvent(server, snapshot);
     this.broadcastPeersNow(server);
@@ -1209,6 +1265,22 @@ export class OrgDO extends DurableObject<AppEnv> {
   private broadcastEvent(event: MultiplayerLiveServerEvent): void {
     const payload = JSON.stringify(event);
     for (const socket of this.liveSockets.keys()) {
+      if (socket.readyState !== 1) {
+        this.liveSockets.delete(socket);
+        continue;
+      }
+      try {
+        socket.send(payload);
+      } catch {
+        this.liveSockets.delete(socket);
+      }
+    }
+  }
+
+  private pushEventToUser(userId: string, event: MultiplayerLiveServerEvent): void {
+    const payload = JSON.stringify(event);
+    for (const [socket, peer] of this.liveSockets.entries()) {
+      if (peer.userId !== userId) continue;
       if (socket.readyState !== 1) {
         this.liveSockets.delete(socket);
         continue;
@@ -1339,6 +1411,26 @@ export class OrgDO extends DurableObject<AppEnv> {
     return { teamId: rawId, teamSlug: rawSlug };
   }
 
+  private parseWorkstreamParticipantsSync(row: WorkstreamRow): {
+    readonly participantUserIds: Array<string>;
+    readonly participantTeamIds: Array<string>;
+  } {
+    const rawUsers = row.participant_user_ids_json
+      ? parseScopesJson(row.participant_user_ids_json)
+      : [];
+    const dedupedUsers = [...new Set(rawUsers.map((id) => id.trim()).filter(Boolean))];
+    const fallbackCreator = row.created_by_user_id.trim();
+    const participantUserIds =
+      dedupedUsers.length > 0 ? dedupedUsers : fallbackCreator ? [fallbackCreator] : [];
+
+    const rawTeams = row.participant_team_ids_json
+      ? parseScopesJson(row.participant_team_ids_json)
+      : [];
+    const participantTeamIds = [...new Set(rawTeams.map((id) => id.trim()).filter(Boolean))];
+
+    return { participantUserIds, participantTeamIds };
+  }
+
   private buildWorkstreamSummarySync(row: WorkstreamRow): WorkstreamSummary {
     const itemStats = this.ctx.storage.sql
       .exec<{ kind: string; status: string | null; count: number }>(
@@ -1371,6 +1463,7 @@ export class OrgDO extends DurableObject<AppEnv> {
         row.id,
       )
       .toArray()[0];
+    const { participantUserIds, participantTeamIds } = this.parseWorkstreamParticipantsSync(row);
 
     return {
       id: row.id,
@@ -1381,6 +1474,8 @@ export class OrgDO extends DurableObject<AppEnv> {
       template: isWorkstreamTemplate(row.template) ? row.template : "custom",
       teamId: row.team_id,
       teamSlug: row.team_slug,
+      participantUserIds,
+      participantTeamIds,
       taskCount,
       doneTaskCount,
       checkCount,
@@ -1474,6 +1569,8 @@ export class OrgDO extends DurableObject<AppEnv> {
     readonly template?: WorkstreamTemplate;
     readonly teamId?: string | null;
     readonly teamSlug?: string | null;
+    readonly participantUserIds?: ReadonlyArray<string>;
+    readonly participantTeamIds?: ReadonlyArray<string>;
     readonly createdByUserId: string;
   }): Promise<WorkstreamSummary> {
     const now = Date.now();
@@ -1488,11 +1585,26 @@ export class OrgDO extends DurableObject<AppEnv> {
       teamId: input.teamId ?? null,
       teamSlug: input.teamSlug ?? null,
     });
+    const participantUserIds = [
+      ...new Set(
+        [input.createdByUserId, ...(input.participantUserIds ?? [])]
+          .map((uid) => uid.trim())
+          .filter(Boolean),
+      ),
+    ].slice(0, MAX_WORKSTREAM_PARTICIPANT_USERS);
+    const participantTeamIds = this.canonicalizeTeamIdsSync([
+      ...(team.teamId ? [team.teamId] : []),
+      ...(input.participantTeamIds ?? []),
+    ]).slice(0, MAX_WORKSTREAM_PARTICIPANT_TEAMS);
+    const participantUserIdsJson = JSON.stringify(participantUserIds);
+    const participantTeamIdsJson = JSON.stringify(participantTeamIds);
 
     this.ctx.storage.sql.exec(
       `INSERT INTO org_workstreams (
-         id, title, goal, status, template, team_id, team_slug, created_by_user_id, created_at, updated_at
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         id, title, goal, status, template, team_id, team_slug,
+         participant_user_ids_json, participant_team_ids_json,
+         created_by_user_id, created_at, updated_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       id,
       title,
       goal,
@@ -1500,6 +1612,8 @@ export class OrgDO extends DurableObject<AppEnv> {
       template,
       team.teamId,
       team.teamSlug,
+      participantUserIdsJson,
+      participantTeamIdsJson,
       input.createdByUserId,
       now,
       now,
@@ -1513,6 +1627,8 @@ export class OrgDO extends DurableObject<AppEnv> {
       template,
       team_id: team.teamId,
       team_slug: team.teamSlug,
+      participant_user_ids_json: participantUserIdsJson,
+      participant_team_ids_json: participantTeamIdsJson,
       created_by_user_id: input.createdByUserId,
       created_at: now,
       updated_at: now,
@@ -1604,6 +1720,82 @@ export class OrgDO extends DurableObject<AppEnv> {
     return summary;
   }
 
+  async updateWorkstreamParticipants(
+    workstreamId: string,
+    input: {
+      readonly participantUserIds?: ReadonlyArray<string>;
+      readonly participantTeamIds?: ReadonlyArray<string>;
+      readonly addUserIds?: ReadonlyArray<string>;
+      readonly removeUserIds?: ReadonlyArray<string>;
+      readonly addTeamIds?: ReadonlyArray<string>;
+      readonly removeTeamIds?: ReadonlyArray<string>;
+    },
+  ): Promise<WorkstreamSummary | null> {
+    const existing = this.getWorkstreamRowSync(workstreamId);
+    if (!existing) return null;
+
+    const current = this.parseWorkstreamParticipantsSync(existing);
+    const userSet = new Set<string>(
+      (input.participantUserIds !== undefined
+        ? input.participantUserIds
+        : current.participantUserIds
+      )
+        .map((uid) => uid.trim())
+        .filter(Boolean),
+    );
+    if (input.addUserIds) {
+      for (const uid of input.addUserIds) {
+        const clean = uid.trim();
+        if (clean) userSet.add(clean);
+      }
+    }
+    if (input.removeUserIds) {
+      for (const uid of input.removeUserIds) {
+        const clean = uid.trim();
+        if (clean) userSet.delete(clean);
+      }
+    }
+    const nextUserIds = [...userSet].slice(0, MAX_WORKSTREAM_PARTICIPANT_USERS);
+
+    const teamSet = new Set<string>(
+      input.participantTeamIds !== undefined
+        ? this.canonicalizeTeamIdsSync(input.participantTeamIds)
+        : current.participantTeamIds,
+    );
+    if (input.addTeamIds) {
+      for (const tid of this.canonicalizeTeamIdsSync(input.addTeamIds)) {
+        teamSet.add(tid);
+      }
+    }
+    if (input.removeTeamIds) {
+      for (const rawTid of input.removeTeamIds) {
+        const clean = rawTid.trim();
+        if (clean) teamSet.delete(clean);
+      }
+      for (const tid of this.canonicalizeTeamIdsSync(input.removeTeamIds)) {
+        teamSet.delete(tid);
+      }
+    }
+    const nextTeamIds = [...teamSet].slice(0, MAX_WORKSTREAM_PARTICIPANT_TEAMS);
+
+    const now = Date.now();
+    this.ctx.storage.sql.exec(
+      `UPDATE org_workstreams
+       SET participant_user_ids_json = ?, participant_team_ids_json = ?, updated_at = ?
+       WHERE id = ?`,
+      JSON.stringify(nextUserIds),
+      JSON.stringify(nextTeamIds),
+      now,
+      workstreamId,
+    );
+
+    const updated = this.getWorkstreamRowSync(workstreamId);
+    if (!updated) return null;
+    const summary = this.buildWorkstreamSummarySync(updated);
+    this.broadcastEvent({ type: "workstream.upserted", workstream: summary });
+    return summary;
+  }
+
   async deleteWorkstream(id: string): Promise<boolean> {
     const existing = this.getWorkstreamRowSync(id);
     if (!existing) return false;
@@ -1645,6 +1837,16 @@ export class OrgDO extends DurableObject<AppEnv> {
     const body = (input.body ?? "").trim().slice(0, 16_000);
     const authorDisplayName = input.author.displayName.trim() || input.author.userId;
 
+    const authorUserId = input.author.userId.trim();
+    const existingParticipants = this.parseWorkstreamParticipantsSync(existingWs);
+    const shouldAddAuthor =
+      authorUserId.length > 0 &&
+      !existingParticipants.participantUserIds.includes(authorUserId) &&
+      existingParticipants.participantUserIds.length < MAX_WORKSTREAM_PARTICIPANT_USERS;
+    const nextParticipantUsersJson = shouldAddAuthor
+      ? JSON.stringify([...existingParticipants.participantUserIds, authorUserId])
+      : null;
+
     this.ctx.storage.transactionSync(() => {
       this.ctx.storage.sql.exec(
         `INSERT INTO org_workstream_items (
@@ -1663,11 +1865,20 @@ export class OrgDO extends DurableObject<AppEnv> {
         now,
         now,
       );
-      this.ctx.storage.sql.exec(
-        "UPDATE org_workstreams SET updated_at = ? WHERE id = ?",
-        now,
-        wsId,
-      );
+      if (nextParticipantUsersJson !== null) {
+        this.ctx.storage.sql.exec(
+          "UPDATE org_workstreams SET participant_user_ids_json = ?, updated_at = ? WHERE id = ?",
+          nextParticipantUsersJson,
+          now,
+          wsId,
+        );
+      } else {
+        this.ctx.storage.sql.exec(
+          "UPDATE org_workstreams SET updated_at = ? WHERE id = ?",
+          now,
+          wsId,
+        );
+      }
     });
 
     const item: WorkstreamItemRecord = {
@@ -2093,14 +2304,56 @@ export class OrgDO extends DurableObject<AppEnv> {
     readonly accessMode?: ThreadAccessMode;
     readonly collaboratorUserIds?: ReadonlyArray<string>;
     readonly collaboratorTeamIds?: ReadonlyArray<string>;
+    readonly addCollaboratorUserIds?: ReadonlyArray<string>;
+    readonly removeCollaboratorUserIds?: ReadonlyArray<string>;
+    readonly addCollaboratorTeamIds?: ReadonlyArray<string>;
+    readonly removeCollaboratorTeamIds?: ReadonlyArray<string>;
   }): Promise<ThreadAccessSummary> {
     const threadId = input.threadId.trim();
     const existing = this.readThreadAccessRowSync(threadId);
+    const cleanedRemoveUsers =
+      input.removeCollaboratorUserIds !== undefined
+        ? [...new Set(input.removeCollaboratorUserIds.map((id) => id.trim()).filter(Boolean))]
+        : [];
+    const now = Date.now();
+
     if (existing && existing.ownerUserId !== input.actingUserId) {
-      throw createMultiplayerForbiddenError();
+      const isSelfLeave =
+        input.accessMode === undefined &&
+        input.collaboratorUserIds === undefined &&
+        input.collaboratorTeamIds === undefined &&
+        input.addCollaboratorUserIds === undefined &&
+        input.addCollaboratorTeamIds === undefined &&
+        input.removeCollaboratorTeamIds === undefined &&
+        cleanedRemoveUsers.length === 1 &&
+        cleanedRemoveUsers[0] === input.actingUserId;
+      if (!isSelfLeave) {
+        throw createMultiplayerForbiddenError();
+      }
+      this.ctx.storage.transactionSync(() => {
+        this.ctx.storage.sql.exec(
+          "DELETE FROM org_thread_collaborators WHERE thread_id = ? AND user_id = ?",
+          threadId,
+          input.actingUserId,
+        );
+        this.ctx.storage.sql.exec(
+          "UPDATE org_thread_access SET updated_at = ? WHERE thread_id = ?",
+          now,
+          threadId,
+        );
+      });
+      const updated = this.readThreadAccessRowSync(threadId)!;
+      this.broadcastThreadAccessUpdated(updated);
+      const actingTeamIds = this.getUserTeamIds(input.actingUserId, input.actingUserLogin);
+      return this.buildThreadAccessSummary(
+        updated,
+        input.actingUserId,
+        actingTeamIds,
+        input.actingCanWrite,
+      );
     }
 
-    const now = Date.now();
+    const ownerUserId = existing?.ownerUserId ?? input.actingUserId;
     const nextMode: ThreadAccessMode =
       input.accessMode !== undefined && isThreadAccessMode(input.accessMode)
         ? input.accessMode
@@ -2110,22 +2363,62 @@ export class OrgDO extends DurableObject<AppEnv> {
         ? cleanOptionalId(input.environmentId)
         : (existing?.environmentId ?? null);
     const ownerDisplayName =
-      input.actingDisplayName.trim() || existing?.ownerDisplayName || input.actingUserId;
+      input.actingDisplayName.trim() || existing?.ownerDisplayName || ownerUserId;
 
-    const nextUserCollaborators =
-      input.collaboratorUserIds !== undefined
-        ? [
-            ...new Set(
-              input.collaboratorUserIds
-                .map((id) => id.trim())
-                .filter((id) => id.length > 0 && id !== input.actingUserId),
-            ),
-          ]
-        : null;
-    const nextTeamCollaborators =
-      input.collaboratorTeamIds !== undefined
-        ? this.canonicalizeTeamIdsSync(input.collaboratorTeamIds)
-        : null;
+    const hasUserMutations =
+      input.collaboratorUserIds !== undefined ||
+      input.addCollaboratorUserIds !== undefined ||
+      input.removeCollaboratorUserIds !== undefined;
+    let nextUserCollaborators: Array<string> | null = null;
+    if (hasUserMutations) {
+      const baseUsers =
+        input.collaboratorUserIds !== undefined
+          ? input.collaboratorUserIds
+          : (existing?.collaboratorUserIds ?? []);
+      const userSet = new Set<string>(
+        baseUsers.map((id) => id.trim()).filter((id) => id.length > 0 && id !== ownerUserId),
+      );
+      if (input.addCollaboratorUserIds) {
+        for (const id of input.addCollaboratorUserIds) {
+          const clean = id.trim();
+          if (clean.length > 0 && clean !== ownerUserId) {
+            userSet.add(clean);
+          }
+        }
+      }
+      for (const id of cleanedRemoveUsers) {
+        userSet.delete(id);
+      }
+      nextUserCollaborators = [...userSet];
+    }
+
+    const hasTeamMutations =
+      input.collaboratorTeamIds !== undefined ||
+      input.addCollaboratorTeamIds !== undefined ||
+      input.removeCollaboratorTeamIds !== undefined;
+    let nextTeamCollaborators: Array<string> | null = null;
+    if (hasTeamMutations) {
+      const baseTeams =
+        input.collaboratorTeamIds !== undefined
+          ? this.canonicalizeTeamIdsSync(input.collaboratorTeamIds)
+          : (existing?.collaboratorTeamIds ?? []);
+      const teamSet = new Set<string>(baseTeams);
+      if (input.addCollaboratorTeamIds) {
+        for (const teamId of this.canonicalizeTeamIdsSync(input.addCollaboratorTeamIds)) {
+          teamSet.add(teamId);
+        }
+      }
+      if (input.removeCollaboratorTeamIds) {
+        for (const rawTeamId of input.removeCollaboratorTeamIds) {
+          const clean = rawTeamId.trim();
+          if (clean) teamSet.delete(clean);
+        }
+        for (const teamId of this.canonicalizeTeamIdsSync(input.removeCollaboratorTeamIds)) {
+          teamSet.delete(teamId);
+        }
+      }
+      nextTeamCollaborators = [...teamSet];
+    }
 
     this.ctx.storage.transactionSync(() => {
       if (!existing) {
@@ -2135,7 +2428,7 @@ export class OrgDO extends DurableObject<AppEnv> {
            ) VALUES (?, ?, ?, ?, ?, ?, ?)`,
           threadId,
           nextEnvironmentId,
-          input.actingUserId,
+          ownerUserId,
           ownerDisplayName,
           nextMode,
           now,
@@ -2194,5 +2487,449 @@ export class OrgDO extends DurableObject<AppEnv> {
       actingTeamIds,
       input.actingCanWrite,
     );
+  }
+
+  private mapMentionRow(orgId: string, row: MentionRow): OrgMentionNotification {
+    return {
+      id: row.id,
+      orgId,
+      recipientUserId: row.recipient_user_id,
+      actorUserId: row.actor_user_id,
+      actorDisplayName: row.actor_display_name,
+      actorAvatarUrl: row.actor_avatar_url,
+      targetKind: row.target_kind === "workstream" ? "workstream" : "thread",
+      threadId: row.thread_id,
+      environmentId: row.environment_id,
+      workstreamId: row.workstream_id,
+      workstreamItemId: row.workstream_item_id,
+      targetTitle: row.target_title,
+      snippet: row.snippet,
+      matchedHandle: row.matched_handle,
+      readAt: row.read_at,
+      createdAt: row.created_at,
+    };
+  }
+
+  private countUnreadMentionsSync(userId: string): number {
+    const row = this.ctx.storage.sql
+      .exec<{ count: number }>(
+        "SELECT COUNT(*) AS count FROM org_mentions WHERE recipient_user_id = ? AND read_at IS NULL",
+        userId,
+      )
+      .toArray()[0];
+    return row?.count ?? 0;
+  }
+
+  private listMentionsSync(
+    userId: string,
+    options?: { readonly unreadOnly?: boolean; readonly limit?: number },
+  ): { readonly mentions: Array<OrgMentionNotification>; readonly unreadCount: number } {
+    const limit = Math.max(1, Math.min(200, Math.floor(options?.limit ?? 50)));
+    const orgId = this.getOrgId();
+    const rows = options?.unreadOnly
+      ? this.ctx.storage.sql
+          .exec<MentionRow>(
+            `SELECT * FROM org_mentions
+             WHERE recipient_user_id = ? AND read_at IS NULL
+             ORDER BY created_at DESC, id DESC
+             LIMIT ?`,
+            userId,
+            limit,
+          )
+          .toArray()
+      : this.ctx.storage.sql
+          .exec<MentionRow>(
+            `SELECT * FROM org_mentions
+             WHERE recipient_user_id = ?
+             ORDER BY created_at DESC, id DESC
+             LIMIT ?`,
+            userId,
+            limit,
+          )
+          .toArray();
+    return {
+      mentions: rows.map((row) => this.mapMentionRow(orgId, row)),
+      unreadCount: this.countUnreadMentionsSync(userId),
+    };
+  }
+
+  private lookupThreadTitleSync(threadId: string | null): string {
+    if (!threadId) return "";
+    const row = this.ctx.storage.sql
+      .exec<{ title: string }>(
+        "SELECT title FROM org_workstream_threads WHERE thread_id = ? AND title != '' ORDER BY linked_at DESC LIMIT 1",
+        threadId,
+      )
+      .toArray()[0];
+    return row?.title?.trim() ?? "";
+  }
+
+  async listMentions(
+    userId: string,
+    options?: { readonly unreadOnly?: boolean; readonly limit?: number },
+  ): Promise<{
+    readonly mentions: ReadonlyArray<OrgMentionNotification>;
+    readonly unreadCount: number;
+  }> {
+    return this.listMentionsSync(userId, options);
+  }
+
+  async markMentionsRead(
+    userId: string,
+    input: {
+      readonly mentionId?: string;
+      readonly mentionIds?: ReadonlyArray<string>;
+      readonly all?: boolean;
+    },
+  ): Promise<{
+    readonly unreadCount: number;
+    readonly mentionIds: ReadonlyArray<string>;
+    readonly all: boolean;
+  }> {
+    const now = Date.now();
+    const all = Boolean(input.all);
+    const idSet = new Set<string>();
+    if (typeof input.mentionId === "string" && input.mentionId.trim().length > 0) {
+      idSet.add(input.mentionId.trim());
+    }
+    if (Array.isArray(input.mentionIds)) {
+      for (const rawId of input.mentionIds) {
+        if (typeof rawId === "string" && rawId.trim().length > 0) {
+          idSet.add(rawId.trim());
+        }
+      }
+    }
+    const targetIds = all ? [] : [...idSet];
+
+    if (all) {
+      this.ctx.storage.sql.exec(
+        "UPDATE org_mentions SET read_at = ? WHERE recipient_user_id = ? AND read_at IS NULL",
+        now,
+        userId,
+      );
+    } else if (targetIds.length > 0) {
+      this.ctx.storage.transactionSync(() => {
+        for (const id of targetIds) {
+          this.ctx.storage.sql.exec(
+            "UPDATE org_mentions SET read_at = ? WHERE id = ? AND recipient_user_id = ? AND read_at IS NULL",
+            now,
+            id,
+            userId,
+          );
+        }
+      });
+    }
+
+    const unreadCount = this.countUnreadMentionsSync(userId);
+    this.pushEventToUser(userId, {
+      type: "mentions.read",
+      mentionIds: targetIds,
+      all,
+      unreadCount,
+    });
+    return { unreadCount, mentionIds: targetIds, all };
+  }
+
+  async recordMentions(input: {
+    readonly actorUserId: string;
+    readonly actorDisplayName: string;
+    readonly actorAvatarUrl: string | null;
+    readonly actorLogin?: string | null;
+    readonly actorCanWrite: boolean;
+    readonly targetKind: "thread" | "workstream";
+    readonly threadId?: string | null;
+    readonly environmentId?: string | null;
+    readonly workstreamId?: string | null;
+    readonly workstreamItemId?: string | null;
+    readonly targetTitle?: string | null;
+    readonly text: string;
+    readonly respectThreadAccess?: boolean;
+    readonly addParticipantUserIds?: ReadonlyArray<string>;
+    readonly addParticipantTeamIds?: ReadonlyArray<string>;
+  }): Promise<RecordMentionsResult> {
+    const cleanThreadId = cleanOptionalId(input.threadId);
+    const cleanWorkstreamId = cleanOptionalId(input.workstreamId);
+    const cleanWorkstreamItemId = cleanOptionalId(input.workstreamItemId);
+    const addUserIds = [
+      ...new Set((input.addParticipantUserIds ?? []).map((id) => id.trim()).filter(Boolean)),
+    ];
+    const addTeamIds = [
+      ...new Set((input.addParticipantTeamIds ?? []).map((id) => id.trim()).filter(Boolean)),
+    ];
+
+    let updatedAccess: ThreadAccessSummary | undefined;
+    let updatedWorkstream: WorkstreamSummary | undefined;
+
+    if (addUserIds.length > 0 || addTeamIds.length > 0) {
+      if (input.targetKind === "workstream" && cleanWorkstreamId) {
+        const ws = await this.updateWorkstreamParticipants(cleanWorkstreamId, {
+          ...(addUserIds.length > 0 ? { addUserIds } : {}),
+          ...(addTeamIds.length > 0 ? { addTeamIds } : {}),
+        });
+        if (ws) updatedWorkstream = ws;
+      } else if (input.targetKind === "thread" && cleanThreadId) {
+        const existingAccess = this.readThreadAccessRowSync(cleanThreadId);
+        updatedAccess = await this.updateThreadAccess({
+          threadId: cleanThreadId,
+          actingUserId: input.actorUserId,
+          actingDisplayName: input.actorDisplayName,
+          actingCanWrite: input.actorCanWrite,
+          actingUserLogin: input.actorLogin ?? null,
+          ...(input.environmentId !== undefined ? { environmentId: input.environmentId } : {}),
+          ...(!existingAccess ? { accessMode: "private" as const } : {}),
+          ...(addUserIds.length > 0 ? { addCollaboratorUserIds: addUserIds } : {}),
+          ...(addTeamIds.length > 0 ? { addCollaboratorTeamIds: addTeamIds } : {}),
+        });
+      }
+    }
+
+    const handles = extractMentionHandles(input.text);
+    if (handles.length === 0) {
+      return {
+        notified: [],
+        uninvited: [],
+        ...(updatedAccess ? { access: updatedAccess } : {}),
+        ...(updatedWorkstream ? { workstream: updatedWorkstream } : {}),
+      };
+    }
+
+    const activeMembers = await this.listMembers();
+    const memberByLogin = new Map<string, OrgMemberRecord>();
+    for (const member of activeMembers) {
+      const loginKey = member.githubLogin.trim().toLowerCase();
+      if (loginKey && !memberByLogin.has(loginKey)) {
+        memberByLogin.set(loginKey, member);
+      }
+    }
+
+    const teams = await this.listTeams();
+    const teamById = new Map<string, DockyardTeam>();
+    const teamBySlug = new Map<string, DockyardTeam>();
+    for (const team of teams) {
+      teamById.set(team.teamId, team);
+      const slugKey = team.slug.trim().toLowerCase();
+      if (slugKey && !teamBySlug.has(slugKey)) {
+        teamBySlug.set(slugKey, team);
+      }
+    }
+
+    const wsRow =
+      input.targetKind === "workstream" && cleanWorkstreamId
+        ? this.getWorkstreamRowSync(cleanWorkstreamId)
+        : null;
+    const wsSummary = updatedWorkstream ?? (wsRow ? this.buildWorkstreamSummarySync(wsRow) : null);
+    const wsParticipantUserIds = new Set<string>(wsSummary?.participantUserIds ?? []);
+    const wsParticipantTeamIds = new Set<string>(wsSummary?.participantTeamIds ?? []);
+
+    const threadRecord =
+      input.targetKind === "thread" && cleanThreadId
+        ? this.readThreadAccessRowSync(cleanThreadId)
+        : null;
+    const threadOwnerUserId = threadRecord?.ownerUserId ?? input.actorUserId;
+    const threadAccessMode: ThreadAccessMode = threadRecord?.accessMode ?? "private";
+    const threadCollaboratorUserIds = new Set<string>(threadRecord?.collaboratorUserIds ?? []);
+    const threadCollaboratorTeamIds = new Set<string>(threadRecord?.collaboratorTeamIds ?? []);
+
+    const isMemberInTeam = (member: OrgMemberRecord, team: DockyardTeam): boolean => {
+      if (team.memberUserIds.includes(member.userId)) return true;
+      const loginLower = member.githubLogin.trim().toLowerCase();
+      return loginLower.length > 0 && team.memberLogins.some((l) => l.toLowerCase() === loginLower);
+    };
+
+    const userBelongsToAnyTeam = (
+      member: OrgMemberRecord,
+      teamIdSet: ReadonlySet<string>,
+    ): boolean => {
+      for (const teamId of teamIdSet) {
+        const team = teamById.get(teamId);
+        if (team && isMemberInTeam(member, team)) return true;
+      }
+      return false;
+    };
+
+    const evaluateUser = (
+      member: OrgMemberRecord,
+    ): { readonly hasAccess: boolean; readonly isParticipant: boolean } => {
+      if (input.targetKind === "workstream") {
+        const isParticipant =
+          wsParticipantUserIds.has(member.userId) ||
+          userBelongsToAnyTeam(member, wsParticipantTeamIds);
+        return { hasAccess: true, isParticipant };
+      }
+      const isParticipant =
+        member.userId === threadOwnerUserId ||
+        threadCollaboratorUserIds.has(member.userId) ||
+        userBelongsToAnyTeam(member, threadCollaboratorTeamIds);
+      const hasAccess =
+        isParticipant || threadAccessMode === "org_view" || threadAccessMode === "org_collaborate";
+      return { hasAccess, isParticipant };
+    };
+
+    const evaluateTeam = (
+      team: DockyardTeam,
+    ): { readonly hasAccess: boolean; readonly isParticipant: boolean } => {
+      if (input.targetKind === "workstream") {
+        return { hasAccess: true, isParticipant: wsParticipantTeamIds.has(team.teamId) };
+      }
+      const isParticipant = threadCollaboratorTeamIds.has(team.teamId);
+      const hasAccess =
+        isParticipant || threadAccessMode === "org_view" || threadAccessMode === "org_collaborate";
+      return { hasAccess, isParticipant };
+    };
+
+    const respectThreadAccess = input.respectThreadAccess !== false;
+    const uninvitedByKey = new Map<string, UninvitedMentionCandidate>();
+    const recipientsByUserId = new Map<string, { readonly matchedHandle: string }>();
+
+    for (const handle of handles) {
+      const matchedMember = memberByLogin.get(handle);
+      if (matchedMember && matchedMember.userId !== input.actorUserId) {
+        const { hasAccess, isParticipant } = evaluateUser(matchedMember);
+        if (!isParticipant || !hasAccess) {
+          const key = `user:${matchedMember.userId}`;
+          if (!uninvitedByKey.has(key)) {
+            uninvitedByKey.set(key, {
+              kind: "user",
+              id: matchedMember.userId,
+              handle: matchedMember.githubLogin,
+              displayName: matchedMember.displayName || matchedMember.githubLogin,
+              avatarUrl: matchedMember.avatarUrl,
+              hasAccess,
+              isParticipant,
+            });
+          }
+        }
+        if ((hasAccess || !respectThreadAccess) && !recipientsByUserId.has(matchedMember.userId)) {
+          recipientsByUserId.set(matchedMember.userId, {
+            matchedHandle: `@${matchedMember.githubLogin}`,
+          });
+        }
+      }
+
+      const matchedTeam = teamBySlug.get(handle);
+      if (matchedTeam) {
+        const { hasAccess: teamHasAccess, isParticipant: teamIsParticipant } =
+          evaluateTeam(matchedTeam);
+        if (!teamIsParticipant || !teamHasAccess) {
+          const key = `team:${matchedTeam.teamId}`;
+          if (!uninvitedByKey.has(key)) {
+            uninvitedByKey.set(key, {
+              kind: "team",
+              id: matchedTeam.teamId,
+              handle: matchedTeam.slug,
+              displayName: matchedTeam.name || matchedTeam.slug,
+              avatarUrl: null,
+              hasAccess: teamHasAccess,
+              isParticipant: teamIsParticipant,
+            });
+          }
+        }
+        for (const member of activeMembers) {
+          if (member.userId === input.actorUserId) continue;
+          if (!isMemberInTeam(member, matchedTeam)) continue;
+          const memberEval = evaluateUser(member);
+          if (
+            (memberEval.hasAccess || !respectThreadAccess) &&
+            !recipientsByUserId.has(member.userId)
+          ) {
+            recipientsByUserId.set(member.userId, {
+              matchedHandle: `@${matchedTeam.slug}`,
+            });
+          }
+        }
+      }
+    }
+
+    const now = Date.now();
+    const orgId = this.getOrgId();
+    const actorDisplayName =
+      input.actorDisplayName.trim() || input.actorLogin?.trim() || input.actorUserId;
+    const resolvedEnvironmentId =
+      cleanOptionalId(input.environmentId) ??
+      (input.targetKind === "thread" ? (threadRecord?.environmentId ?? null) : null);
+    const resolvedTargetTitle = (
+      input.targetTitle?.trim() ||
+      (input.targetKind === "workstream"
+        ? (wsSummary?.title ?? "Workstream")
+        : this.lookupThreadTitleSync(cleanThreadId) || "Thread")
+    ).slice(0, 200);
+    const snippet = buildMentionSnippet(input.text);
+    const notified: OrgMentionNotification[] = [];
+
+    if (recipientsByUserId.size > 0) {
+      this.ctx.storage.transactionSync(() => {
+        for (const [recipientUserId, { matchedHandle }] of recipientsByUserId.entries()) {
+          const id = `mnt_${randomToken(12)}`;
+          this.ctx.storage.sql.exec(
+            `INSERT INTO org_mentions (
+               id, recipient_user_id, actor_user_id, actor_display_name, actor_avatar_url,
+               target_kind, thread_id, environment_id, workstream_id, workstream_item_id,
+               target_title, snippet, matched_handle, read_at, created_at
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)`,
+            id,
+            recipientUserId,
+            input.actorUserId,
+            actorDisplayName,
+            input.actorAvatarUrl ?? null,
+            input.targetKind,
+            cleanThreadId,
+            resolvedEnvironmentId,
+            cleanWorkstreamId,
+            cleanWorkstreamItemId,
+            resolvedTargetTitle,
+            snippet,
+            matchedHandle,
+            now,
+          );
+          this.ctx.storage.sql.exec(
+            `DELETE FROM org_mentions
+             WHERE recipient_user_id = ?
+               AND id NOT IN (
+                 SELECT id FROM org_mentions
+                 WHERE recipient_user_id = ?
+                 ORDER BY created_at DESC, id DESC
+                 LIMIT ?
+               )`,
+            recipientUserId,
+            recipientUserId,
+            MAX_MENTIONS_PER_RECIPIENT,
+          );
+          notified.push({
+            id,
+            orgId,
+            recipientUserId,
+            actorUserId: input.actorUserId,
+            actorDisplayName,
+            actorAvatarUrl: input.actorAvatarUrl ?? null,
+            targetKind: input.targetKind,
+            threadId: cleanThreadId,
+            environmentId: resolvedEnvironmentId,
+            workstreamId: cleanWorkstreamId,
+            workstreamItemId: cleanWorkstreamItemId,
+            targetTitle: resolvedTargetTitle,
+            snippet,
+            matchedHandle,
+            readAt: null,
+            createdAt: now,
+          });
+        }
+      });
+
+      for (const mention of notified) {
+        const unreadCount = this.countUnreadMentionsSync(mention.recipientUserId);
+        this.pushEventToUser(mention.recipientUserId, {
+          type: "mention.created",
+          mention,
+          unreadCount,
+        });
+      }
+    }
+
+    return {
+      notified,
+      uninvited: [...uninvitedByKey.values()],
+      ...(updatedAccess ? { access: updatedAccess } : {}),
+      ...(updatedWorkstream ? { workstream: updatedWorkstream } : {}),
+    };
   }
 }
