@@ -1,6 +1,6 @@
 # T3 Connect
 
-On Dockyard 7, Bouncer supplies the account identity. D7 implements the client relay contract
+On Dockyard 7, GitHub (via the Forge identity provider) supplies the account identity. D7 implements the client relay contract
 inside the existing Worker. Each host opens an outbound WebSocket to a SQLite Durable Object.
 The machine hostname must survive the local hop because the browser signs it in DPoP proofs.
 The account owns the machine directory and preferences across organizations. Each machine owns

@@ -1,3 +1,5 @@
+import type { ForgeKind } from "./forge/types.ts";
+
 function escapeHtml(value: string): string {
   return value
     .replaceAll("&", "&amp;")
@@ -22,8 +24,8 @@ const SHARED_STYLES = `
     --border-strong: #8e8b7d;
     --text: #14213d;
     --muted: #5b657a;
-    --accent: #1e44c8;
-    --accent-hover: #1736a3;
+    --accent: #14213d;
+    --accent-hover: #0d1629;
     --danger: #d4421e;
     --danger-bg: rgba(212, 66, 30, 0.08);
     --badge-bg: #14213d;
@@ -40,8 +42,8 @@ const SHARED_STYLES = `
       --border-strong: #344a75;
       --text: #eaecef;
       --muted: #7f8fa8;
-      --accent: #3b6ef5;
-      --accent-hover: #2d5ce0;
+      --accent: #eaecef;
+      --accent-hover: #ffffff;
       --danger: #e5534b;
       --danger-bg: rgba(229, 83, 75, 0.14);
       --badge-bg: #3b6ef5;
@@ -109,7 +111,7 @@ const SHARED_STYLES = `
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    gap: 8px;
+    gap: 9px;
     padding: 11px 16px;
     border-radius: 3px;
     border: 1px solid var(--accent);
@@ -121,13 +123,28 @@ const SHARED_STYLES = `
     cursor: pointer;
     text-decoration: none;
   }
+  @media (prefers-color-scheme: dark) {
+    .btn {
+      color: #0c1220;
+    }
+  }
   .btn:hover:not(:disabled) { background: var(--accent-hover); border-color: var(--accent-hover); }
   .btn:disabled { opacity: 0.55; cursor: default; }
+  .btn svg {
+    width: 18px;
+    height: 18px;
+    flex-shrink: 0;
+  }
   .btn-secondary {
     background: transparent;
     border: 1px solid var(--border);
     color: var(--text);
     margin-top: 10px;
+  }
+  @media (prefers-color-scheme: dark) {
+    .btn-secondary {
+      color: var(--text);
+    }
   }
   .btn-secondary:hover:not(:disabled) {
     background: var(--surface);
@@ -170,13 +187,6 @@ const SHARED_STYLES = `
   .dev-row .btn-secondary {
     margin-top: 0;
   }
-  label.field-label {
-    display: block;
-    font-size: 12px;
-    font-weight: 600;
-    color: var(--text);
-    margin-bottom: 6px;
-  }
   input[type="text"],
   select {
     width: 100%;
@@ -190,7 +200,7 @@ const SHARED_STYLES = `
   }
   input[type="text"]:focus,
   select:focus {
-    outline: 2px solid var(--accent);
+    outline: 2px solid var(--badge-bg);
     outline-offset: -1px;
   }
   .dev-team-form {
@@ -203,37 +213,34 @@ const SHARED_STYLES = `
     padding: 8px 10px;
     font-size: 12.5px;
   }
-  .field-hint {
-    margin: 6px 0 14px;
-    font-size: 12px;
-    color: var(--muted);
-  }
-  .check-row {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    margin: 0 0 16px;
-    font-size: 12.5px;
-    color: var(--muted);
-  }
 `;
 
-export function renderBouncerLoginPage(params: {
-  readonly returnTo: string;
+const GITHUB_ICON_SVG = `<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.57.11.78-.25.78-.55 0-.27-.01-1.16-.02-2.1-3.2.7-3.87-1.36-3.87-1.36-.52-1.33-1.28-1.69-1.28-1.69-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.77 2.7 1.26 3.36.96.1-.75.4-1.26.73-1.55-2.55-.29-5.24-1.28-5.24-5.69 0-1.26.45-2.28 1.19-3.09-.12-.29-.52-1.47.11-3.05 0 0 .97-.31 3.18 1.18a11.06 11.06 0 0 1 5.79 0c2.2-1.49 3.17-1.18 3.17-1.18.63 1.58.23 2.76.11 3.05.74.81 1.19 1.83 1.19 3.09 0 4.42-2.69 5.39-5.26 5.68.41.36.78 1.06.78 2.13 0 1.54-.01 2.78-.01 3.16 0 .31.21.67.79.55A11.51 11.51 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5z"/></svg>`;
+
+const GENERIC_FORGE_ICON_SVG = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="6" cy="6" r="3"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M6 9v6"/><path d="M18 9a9 9 0 0 1-9 9"/></svg>`;
+
+export function renderForgeLoginPage(params: {
+  readonly providerName: string;
+  readonly providerKind?: ForgeKind;
+  readonly providerHost?: string;
   readonly startHref: string;
-  readonly issuerHost: string;
+  readonly returnTo: string;
   readonly devLocalLoginEnabled: boolean;
   readonly error?: string | null;
 }): Response {
+  const providerKind: ForgeKind = params.providerKind ?? "github";
+  const providerNameEsc = escapeHtml(params.providerName);
   const returnToEsc = escapeHtml(params.returnTo);
   const startHrefEsc = escapeHtml(params.startHref);
-  const issuerHostEsc = escapeHtml(params.issuerHost);
+  const hostNote = params.providerHost ? ` (${escapeHtml(params.providerHost)})` : "";
+  const iconSvg = providerKind === "github" ? GITHUB_ICON_SVG : GENERIC_FORGE_ICON_SVG;
+
   const html = `<!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>dockyard 7: Sign in with Bouncer</title>
+  <title>dockyard 7: Sign in with ${providerNameEsc}</title>
   <link rel="icon" type="image/svg+xml" href="/_dockyard/favicon.svg" />
   ${FONT_LINKS}
   <style>${SHARED_STYLES}</style>
@@ -242,10 +249,10 @@ export function renderBouncerLoginPage(params: {
   <div id="login-card" class="card" data-return-to="${returnToEsc}">
     <div class="brand">DOCKYARD <span class="badge">7</span></div>
     <h1>Sign in to Dockyard 7</h1>
-    <p>Passwordless sign-in via <strong>${issuerHostEsc}</strong> with anonymous pairwise IDs, organizations, and role-based access control.</p>
+    <p>Authenticate with <strong>${providerNameEsc}</strong>${hostNote} to access your organizations, teams, and repositories.</p>
     ${params.error ? `<div class="error">${escapeHtml(params.error)}</div>` : ""}
-    <a id="start-btn" class="btn" href="${startHrefEsc}">Continue with Bouncer</a>
-    <p class="note">Your email address is never shared with Dockyard 7. You can connect GitHub repositories after signing in.</p>
+    <a id="start-btn" class="btn" href="${startHrefEsc}">${iconSvg}<span>Sign in with ${providerNameEsc}</span></a>
+    <p class="note">Organizations and team memberships are synced directly from ${providerNameEsc}.</p>
     ${
       params.devLocalLoginEnabled
         ? `<div class="dev-box">
@@ -254,12 +261,14 @@ export function renderBouncerLoginPage(params: {
         <form method="POST" action="/api/auth/dev-login">
           <input type="hidden" name="login" value="alice" />
           <input type="hidden" name="name" value="Alice Dev" />
+          <input type="hidden" name="teams" value="core,platform" />
           <input type="hidden" name="returnTo" value="${returnToEsc}" />
           <button class="btn btn-secondary" type="submit">Sign in as @alice</button>
         </form>
         <form method="POST" action="/api/auth/dev-login">
           <input type="hidden" name="login" value="bob" />
           <input type="hidden" name="name" value="Bob Teammate" />
+          <input type="hidden" name="teams" value="core,platform" />
           <input type="hidden" name="returnTo" value="${returnToEsc}" />
           <button class="btn btn-secondary" type="submit">Sign in as @bob</button>
         </form>
@@ -274,11 +283,11 @@ export function renderBouncerLoginPage(params: {
           <input type="text" name="org" placeholder="org slug (e.g. acme)" />
           <select name="role" aria-label="Role">
             <option value="admin">admin</option>
-            <option value="developer">developer</option>
             <option value="member">member</option>
             <option value="viewer">viewer</option>
           </select>
         </div>
+        <input type="text" name="teams" placeholder="teams CSV (e.g. core,platform)" value="core,platform" />
         <button class="btn btn-secondary" type="submit">Sign in to Dev Org</button>
       </form>
     </div>`
@@ -290,79 +299,6 @@ export function renderBouncerLoginPage(params: {
 
   return new Response(html, {
     status: 200,
-    headers: {
-      "Content-Type": "text/html; charset=utf-8",
-      "Cache-Control": "no-store",
-    },
-  });
-}
-
-export function renderOrgOnboardingPage(params: {
-  readonly userLabel: string;
-  readonly suggestedSlug: string;
-  readonly baseDomain: string;
-  /** `returnTo` / `org` query string carried by the form and the recheck link. */
-  readonly query: string;
-  readonly error?: string | null;
-  readonly status?: number;
-}): Response {
-  const queryEsc = escapeHtml(params.query);
-  const userLabelEsc = escapeHtml(params.userLabel);
-  const suggestedSlugEsc = escapeHtml(params.suggestedSlug);
-  const baseDomainEsc = escapeHtml(params.baseDomain);
-  const html = `<!doctype html>
-<html lang="en">
-<head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>dockyard 7: Create Organization</title>
-  <link rel="icon" type="image/svg+xml" href="/_dockyard/favicon.svg" />
-  ${FONT_LINKS}
-  <style>${SHARED_STYLES}</style>
-</head>
-<body>
-  <div class="card">
-    <div class="brand">DOCKYARD <span class="badge">7</span></div>
-    <h1>Create your organization</h1>
-    <p>Signed in via Bouncer as <strong>${userLabelEsc}</strong>. Pick a lowercase organization name for your Dockyard 7 workspace.</p>
-    ${params.error ? `<div class="error">${escapeHtml(params.error)}</div>` : ""}
-    <form method="POST" action="/api/auth/onboarding?${queryEsc}">
-      <label class="field-label" for="org-slug">Organization name</label>
-      <input
-        id="org-slug"
-        type="text"
-        name="slug"
-        value="${suggestedSlugEsc}"
-        placeholder="e.g. semistrict"
-        pattern="[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?"
-        autocomplete="off"
-        required
-        autofocus
-      />
-      <div class="field-hint">Your workspace will be hosted at <code>&lt;name&gt;.${baseDomainEsc}</code> (lowercase letters, numbers, and single hyphens).</div>
-      <label class="field-label" for="org-domains">Auto-join email domains (optional)</label>
-      <input
-        id="org-domains"
-        type="text"
-        name="domains"
-        placeholder="e.g. acme.com"
-        autocomplete="off"
-      />
-      <div class="field-hint">Optional comma-separated email domains for teammates.</div>
-      <label class="check-row">
-        <input type="checkbox" name="autoJoinDomains" value="1" />
-        <span>Automatically add teammates signing in with these email domains</span>
-      </label>
-      <button class="btn" type="submit">Create &amp; continue</button>
-    </form>
-    <a class="btn btn-secondary" href="/api/auth/onboarding?recheck=1&amp;${queryEsc}">Already accepted an invite? Continue</a>
-    <a class="btn btn-secondary" href="/api/auth/logout">Sign out</a>
-  </div>
-</body>
-</html>`;
-
-  return new Response(html, {
-    status: params.status ?? 200,
     headers: {
       "Content-Type": "text/html; charset=utf-8",
       "Cache-Control": "no-store",

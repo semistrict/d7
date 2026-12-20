@@ -1,21 +1,21 @@
 import { ProviderInstanceId } from "@t3tools/contracts";
 import { buildPairingAppLink, setPairingTokenOnUrl } from "@t3tools/shared/remote";
 import { useAtomValue } from "@effect/atom-react";
-import { T, useGT, Var } from "gt-react";
+import { part, plural, T, useGT, Var } from "gt-react";
 import {
-  Building2Icon,
   CheckIcon,
+  ChevronDownIcon,
+  ChevronRightIcon,
   ChevronsUpDownIcon,
   CopyIcon,
   ExternalLinkIcon,
   FolderGit2Icon,
   KeyRoundIcon,
+  LockIcon,
   LogOutIcon,
-  PlusIcon,
   RefreshCwIcon,
-  ShieldIcon,
   SmartphoneIcon,
-  Trash2Icon,
+  UserIcon,
   UsersIcon,
 } from "lucide-react";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
@@ -24,45 +24,30 @@ import { primaryServerConfigAtom, serverEnvironment } from "~/state/server";
 import { useAtomCommand } from "~/state/use-atom-command";
 import {
   addDockyardProject,
-  createDockyardOrg,
-  createDockyardOrgInvitation,
   createDockyardPairingToken,
-  deleteDockyardCurrentOrg,
-  deleteDockyardOrgRole,
   getDockyardContextError,
   getDockyardContextSnapshot,
+  getDockyardTeamDetail,
   hasDockyardOrgPermission,
   listDockyardGitHubRepos,
-  listDockyardOrgInvitations,
-  listDockyardOrgMembers,
-  listDockyardOrgRoles,
+  listDockyardTeams,
   logoutDockyardSession,
-  pollDockyardGitHubDeviceLogin,
   refreshDockyardContextNow,
   reloadDockyardWorkspace,
-  removeDockyardOrgMember,
-  revokeDockyardOrgInvitation,
-  startDockyardGitHubDeviceLogin,
   subscribeDockyardContext,
   switchDockyardOrg,
-  updateDockyardOrgMember,
+  syncDockyardOrg,
   updateDockyardProfile,
-  upsertDockyardOrgRole,
+  type DockyardContext,
   type DockyardGitHubRepo,
-  type DockyardOrgInvitation,
-  type DockyardOrgMember,
-  type DockyardOrgRolesList,
   type DockyardPairingToken,
+  type DockyardTeam,
+  type DockyardTeamDetail,
 } from "~/lib/dockyardApi";
-import {
-  DockyardMemberAvatar,
-  formatDockyardMemberLabel,
-  formatDockyardShortUserId,
-} from "./DockyardMemberAvatar";
+import { DockyardMemberAvatar, formatDockyardMemberLabel } from "./DockyardMemberAvatar";
 import { DockyardProviderConnectPanel } from "./DockyardProviderConnectPanel";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
-import { Checkbox } from "../ui/checkbox";
 import { QRCodeSvg } from "../ui/qr-code";
 import {
   Dialog,
@@ -87,15 +72,20 @@ import { SidebarMenu, SidebarMenuButton, SidebarMenuItem } from "../ui/sidebar";
 import { Spinner } from "../ui/spinner";
 import { toastManager } from "../ui/toast";
 
-type ActiveDialog = "create-org" | "team" | "add-repo" | "providers" | "pair-device" | null;
+type ActiveDialog = "team" | "add-repo" | "providers" | "pair-device" | null;
+type OrgDirectoryTab = "teams" | "members";
 
-type TeamTab = "invitations" | "members" | "roles";
+function sortTeamsWithYoursFirst(teams: ReadonlyArray<DockyardTeam>): ReadonlyArray<DockyardTeam> {
+  return [...teams].toSorted((a, b) => {
+    if (a.isMember !== b.isMember) return a.isMember ? -1 : 1;
+    return a.name.localeCompare(b.name);
+  });
+}
 
-interface GitHubDevicePending {
-  readonly stateId: string;
-  readonly userCode: string;
-  readonly verificationUri: string;
-  readonly intervalSeconds: number;
+function isOwnerOrAdminRole(role: string, isAdmin?: boolean): boolean {
+  if (isAdmin) return true;
+  const normalized = role.toLowerCase();
+  return normalized === "owner" || normalized === "admin";
 }
 
 export function useDockyardContext() {
@@ -137,11 +127,559 @@ export function DockyardOrgSwitcher() {
   return <DockyardOrgSwitcherConnected context={context} />;
 }
 
-function DockyardOrgSwitcherConnected({
+function OrgTeamsAndMembersDialog({
+  open,
   context,
+  onClose,
+  syncing,
+  onSyncFromForge,
+  canManageProjects,
 }: {
-  readonly context: NonNullable<ReturnType<typeof useDockyardContext>>;
+  readonly open: boolean;
+  readonly context: DockyardContext;
+  readonly onClose: () => void;
+  readonly syncing: boolean;
+  readonly onSyncFromForge: () => Promise<void>;
+  readonly canManageProjects: boolean;
 }) {
+  const gt = useGT();
+  const defaultTab: OrgDirectoryTab =
+    context.teams.length > 0 || !context.activeOrg.isPersonal ? "teams" : "members";
+  const [tab, setTab] = useState<OrgDirectoryTab>(defaultTab);
+  const [fetchedTeams, setFetchedTeams] = useState<ReadonlyArray<DockyardTeam> | null>(null);
+  const [loadingTeams, setLoadingTeams] = useState(open);
+  const [expandedSlug, setExpandedSlug] = useState<string | null>(null);
+  const [teamDetailsBySlug, setTeamDetailsBySlug] = useState<
+    Readonly<Record<string, DockyardTeamDetail>>
+  >({});
+  const [loadingTeamSlug, setLoadingTeamSlug] = useState<string | null>(null);
+  const [addingRepoName, setAddingRepoName] = useState<string | null>(null);
+  const [addedRepoNames, setAddedRepoNames] = useState<ReadonlyArray<string>>([]);
+  const [displayNameInput, setDisplayNameInput] = useState(context.user.displayName);
+  const [savingProfile, setSavingProfile] = useState(false);
+  const [dialogError, setDialogError] = useState<string | null>(null);
+
+  const teamsSource = fetchedTeams ?? context.teams;
+  const sortedTeams = sortTeamsWithYoursFirst(teamsSource);
+  const forgeName = context.forge.displayName;
+  const externalManageUrl =
+    tab === "teams"
+      ? context.forge.teamsUrl || context.forge.orgUrl
+      : context.forge.membersUrl || context.forge.orgUrl;
+
+  const existingProjectRepos = new Set<string>([
+    ...context.projects
+      .map((project) => project.repoFullName?.toLowerCase())
+      .filter((name): name is string => Boolean(name)),
+    ...addedRepoNames.map((name) => name.toLowerCase()),
+  ]);
+
+  const refreshTeamsList = async () => {
+    setLoadingTeams(true);
+    const result = await listDockyardTeams();
+    setLoadingTeams(false);
+    if (result.ok) {
+      setFetchedTeams(result.data.teams);
+    }
+  };
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- loads fresh team list when the Org & Teams dialog opens
+  useEffect(() => {
+    if (!open) return;
+    let cancelled = false;
+    void listDockyardTeams().then((result) => {
+      if (cancelled) return;
+      setLoadingTeams(false);
+      if (result.ok) {
+        setFetchedTeams(result.data.teams);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [open]);
+
+  const handleToggleTeam = async (team: DockyardTeam) => {
+    if (expandedSlug === team.slug) {
+      setExpandedSlug(null);
+      return;
+    }
+    setExpandedSlug(team.slug);
+    setDialogError(null);
+    if (teamDetailsBySlug[team.slug]) return;
+    setLoadingTeamSlug(team.slug);
+    const result = await getDockyardTeamDetail(team.slug);
+    setLoadingTeamSlug((current) => (current === team.slug ? null : current));
+    if (!result.ok) {
+      setDialogError(result.error);
+      return;
+    }
+    setTeamDetailsBySlug((prev) => ({
+      ...prev,
+      [team.slug]: result.data,
+    }));
+  };
+
+  const handleAddTeamRepo = async (repo: DockyardGitHubRepo) => {
+    if (addingRepoName !== null) return;
+    setAddingRepoName(repo.fullName);
+    setDialogError(null);
+    const result = await addDockyardProject({
+      repoFullName: repo.fullName,
+      ...(repo.defaultBranch ? { defaultBranch: repo.defaultBranch } : {}),
+    });
+    setAddingRepoName(null);
+    if (!result.ok) {
+      setDialogError(result.error);
+      return;
+    }
+    setAddedRepoNames((prev) => (prev.includes(repo.fullName) ? prev : [...prev, repo.fullName]));
+    toastManager.add({
+      type: "success",
+      title: gt`Added repository ${{ repo: repo.fullName }}`,
+    });
+    void refreshDockyardContextNow();
+  };
+
+  const handleSyncClick = async () => {
+    setDialogError(null);
+    setTeamDetailsBySlug({});
+    await onSyncFromForge();
+    await refreshTeamsList();
+  };
+
+  const handleSaveDisplayName = async () => {
+    const trimmed = displayNameInput.trim();
+    if (!trimmed || savingProfile || trimmed === context.user.displayName) return;
+    setSavingProfile(true);
+    setDialogError(null);
+    const result = await updateDockyardProfile(trimmed);
+    setSavingProfile(false);
+    if (!result.ok) {
+      setDialogError(result.error);
+      return;
+    }
+    setDisplayNameInput(result.data.displayName);
+    toastManager.add({
+      type: "success",
+      title: gt`Updated display name`,
+    });
+  };
+
+  return (
+    <Dialog
+      open={open}
+      onOpenChange={(nextOpen) => {
+        if (!nextOpen && !syncing && addingRepoName === null) onClose();
+      }}
+    >
+      <DialogPopup className="max-w-xl">
+        <DialogHeader>
+          <div className="flex flex-wrap items-start justify-between gap-2 pr-8">
+            <div className="min-w-0">
+              <DialogTitle>
+                <T>
+                  Teams &amp; members · <Var>{context.activeOrg.name}</Var>
+                </T>
+              </DialogTitle>
+              <DialogDescription>
+                <T>
+                  Synced from <Var>{forgeName}</Var>. Teams scope workstreams, repositories, and
+                  thread access.
+                </T>
+              </DialogDescription>
+            </div>
+            <div className="flex shrink-0 items-center gap-1.5">
+              <Button
+                size="xs"
+                variant="outline"
+                disabled={syncing}
+                aria-busy={syncing}
+                onClick={() => void handleSyncClick()}
+              >
+                {syncing ? <Spinner size="xs" /> : <RefreshCwIcon />}
+                <T>
+                  Sync from <Var>{forgeName}</Var>
+                </T>
+              </Button>
+              {externalManageUrl ? (
+                <Button
+                  size="xs"
+                  variant="ghost"
+                  render={
+                    <a href={externalManageUrl} target="_blank" rel="noopener noreferrer">
+                      <ExternalLinkIcon />
+                      <T>
+                        Manage on <Var>{forgeName}</Var>
+                      </T>
+                    </a>
+                  }
+                />
+              ) : null}
+            </div>
+          </div>
+        </DialogHeader>
+        <DialogPanel>
+          <div className="flex flex-col gap-3">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <Button
+                size="xs"
+                variant={tab === "teams" ? "default" : "outline"}
+                onClick={() => setTab("teams")}
+              >
+                <UsersIcon />
+                <T>Teams</T>
+                <Badge variant="secondary" size="sm">
+                  {sortedTeams.length}
+                </Badge>
+              </Button>
+              <Button
+                size="xs"
+                variant={tab === "members" ? "default" : "outline"}
+                onClick={() => setTab("members")}
+              >
+                <UserIcon />
+                <T>Members</T>
+                <Badge variant="secondary" size="sm">
+                  {context.members.length}
+                </Badge>
+              </Button>
+            </div>
+
+            {tab === "teams" ? (
+              <div className="flex max-h-80 flex-col gap-2 overflow-y-auto">
+                {loadingTeams && sortedTeams.length === 0 ? (
+                  <p className="flex items-center gap-2 text-xs text-muted-foreground">
+                    <Spinner size="xs" tone="muted" />
+                    <T>
+                      Loading teams from <Var>{forgeName}</Var>…
+                    </T>
+                  </p>
+                ) : sortedTeams.length === 0 ? (
+                  <div className="rounded-md border border-dashed border-border p-4 text-center text-xs text-muted-foreground">
+                    {context.activeOrg.isPersonal ? (
+                      <T>
+                        Personal workspaces do not have teams. Switch to a <Var>{forgeName}</Var>{" "}
+                        organization to collaborate with teams.
+                      </T>
+                    ) : (
+                      <T>
+                        No teams synced yet for <Var>{context.activeOrg.name}</Var>. Sync from{" "}
+                        <Var>{forgeName}</Var> or create a team there.
+                      </T>
+                    )}
+                  </div>
+                ) : (
+                  sortedTeams.map((team) => {
+                    const isExpanded = expandedSlug === team.slug;
+                    const detail = teamDetailsBySlug[team.slug] ?? null;
+                    const isLoadingDetail = loadingTeamSlug === team.slug;
+                    return (
+                      <div
+                        key={team.teamId}
+                        className="rounded-md border border-border bg-card text-xs"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => void handleToggleTeam(team)}
+                          aria-expanded={isExpanded}
+                          className="flex w-full cursor-pointer items-start justify-between gap-2 rounded-md p-2.5 text-left transition-colors hover:bg-accent/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                        >
+                          <div className="flex min-w-0 items-start gap-2">
+                            {isExpanded ? (
+                              <ChevronDownIcon className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" />
+                            ) : (
+                              <ChevronRightIcon className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" />
+                            )}
+                            <div className="min-w-0 space-y-0.5">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="truncate font-medium text-foreground">
+                                  {team.name}
+                                </span>
+                                <span className="font-mono text-2xs text-muted-foreground">
+                                  @{team.slug}
+                                </span>
+                                {team.isMember ? (
+                                  <Badge variant="info" size="sm">
+                                    <T>Yours</T>
+                                  </Badge>
+                                ) : null}
+                                <Badge variant="outline" size="sm">
+                                  {team.privacy === "secret" ? <LockIcon /> : null}
+                                  {team.privacy}
+                                </Badge>
+                              </div>
+                              {team.description ? (
+                                <p className="line-clamp-2 text-2xs text-muted-foreground">
+                                  {team.description}
+                                </p>
+                              ) : null}
+                            </div>
+                          </div>
+                          <div className="flex shrink-0 items-center gap-2 text-2xs tabular-nums text-muted-foreground">
+                            <span>
+                              {gt`${plural(
+                                { count: team.memberCount },
+                                {
+                                  one: part`${{ count: team.memberCount }} member`,
+                                  other: part`${{ count: team.memberCount }} members`,
+                                },
+                              )}`}
+                            </span>
+                            <span>·</span>
+                            <span>
+                              {gt`${plural(
+                                { count: team.repoCount },
+                                {
+                                  one: part`${{ count: team.repoCount }} repo`,
+                                  other: part`${{ count: team.repoCount }} repos`,
+                                },
+                              )}`}
+                            </span>
+                          </div>
+                        </button>
+
+                        {isExpanded ? (
+                          <div className="space-y-3 border-t border-border px-3 py-2.5">
+                            {isLoadingDetail ? (
+                              <p className="flex items-center gap-2 text-2xs text-muted-foreground">
+                                <Spinner size="xs" tone="muted" />
+                                <T>Loading team members and repositories…</T>
+                              </p>
+                            ) : detail ? (
+                              <>
+                                <div className="space-y-1.5">
+                                  <div className="flex items-center justify-between gap-2">
+                                    <span className="text-2xs font-semibold uppercase tracking-wide text-muted-foreground">
+                                      <T>Members</T>
+                                    </span>
+                                    {team.htmlUrl ? (
+                                      <a
+                                        href={team.htmlUrl}
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        className="inline-flex items-center gap-1 text-2xs text-muted-foreground hover:text-foreground hover:underline"
+                                      >
+                                        <T>
+                                          Open on <Var>{forgeName}</Var>
+                                        </T>
+                                        <ExternalLinkIcon className="size-3" />
+                                      </a>
+                                    ) : null}
+                                  </div>
+                                  {detail.members.length === 0 ? (
+                                    <p className="text-2xs text-muted-foreground">
+                                      <T>No members in this team.</T>
+                                    </p>
+                                  ) : (
+                                    <div className="flex flex-wrap gap-1.5">
+                                      {detail.members.map((member) => {
+                                        const label = formatDockyardMemberLabel(member);
+                                        return (
+                                          <div
+                                            key={member.userId}
+                                            className="inline-flex items-center gap-1.5 rounded-full border border-border bg-muted/30 py-0.5 pr-2 pl-1 text-2xs"
+                                          >
+                                            <DockyardMemberAvatar
+                                              displayName={label}
+                                              avatarUrl={member.avatarUrl}
+                                              size="xs"
+                                            />
+                                            <span className="font-medium text-foreground">
+                                              {label}
+                                            </span>
+                                            <span className="font-mono text-muted-foreground">
+                                              @{member.login}
+                                            </span>
+                                          </div>
+                                        );
+                                      })}
+                                    </div>
+                                  )}
+                                </div>
+
+                                <div className="space-y-1.5">
+                                  <span className="block text-2xs font-semibold uppercase tracking-wide text-muted-foreground">
+                                    <T>Repositories</T>
+                                  </span>
+                                  {detail.repos.length === 0 ? (
+                                    <p className="text-2xs text-muted-foreground">
+                                      <T>No repositories assigned to this team.</T>
+                                    </p>
+                                  ) : (
+                                    <div className="space-y-1">
+                                      {detail.repos.map((repo) => {
+                                        const isAdded = existingProjectRepos.has(
+                                          repo.fullName.toLowerCase(),
+                                        );
+                                        const isAdding = addingRepoName === repo.fullName;
+                                        return (
+                                          <div
+                                            key={repo.fullName}
+                                            className="flex items-center justify-between gap-2 rounded-sm border border-border/70 px-2 py-1.5"
+                                          >
+                                            <div className="min-w-0">
+                                              <div className="flex items-center gap-1.5">
+                                                <FolderGit2Icon className="size-3.5 shrink-0 text-muted-foreground" />
+                                                <span className="truncate font-medium text-foreground">
+                                                  {repo.fullName}
+                                                </span>
+                                                <span className="shrink-0 font-mono text-3xs text-muted-foreground">
+                                                  {repo.defaultBranch}
+                                                </span>
+                                              </div>
+                                              {repo.description ? (
+                                                <p className="truncate text-2xs text-muted-foreground">
+                                                  {repo.description}
+                                                </p>
+                                              ) : null}
+                                            </div>
+                                            {isAdded ? (
+                                              <Badge variant="success" size="sm">
+                                                <CheckIcon />
+                                                <T>Added</T>
+                                              </Badge>
+                                            ) : canManageProjects ? (
+                                              <Button
+                                                size="micro"
+                                                variant="outline"
+                                                disabled={addingRepoName !== null}
+                                                aria-busy={isAdding}
+                                                onClick={() => void handleAddTeamRepo(repo)}
+                                              >
+                                                {isAdding ? <Spinner size="xs" /> : null}
+                                                <T>Add repo</T>
+                                              </Button>
+                                            ) : null}
+                                          </div>
+                                        );
+                                      })}
+                                    </div>
+                                  )}
+                                </div>
+                              </>
+                            ) : null}
+                          </div>
+                        ) : null}
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+            ) : (
+              <div className="flex flex-col gap-3">
+                <div className="flex max-h-64 flex-col gap-1.5 overflow-y-auto">
+                  {context.members.length === 0 ? (
+                    <p className="text-xs text-muted-foreground">
+                      <T>No members synced yet.</T>
+                    </p>
+                  ) : (
+                    context.members.map((member) => {
+                      const isSelf = member.userId === context.user.userId;
+                      const label = formatDockyardMemberLabel(member);
+                      const isOwner = isOwnerOrAdminRole(member.role);
+                      return (
+                        <div
+                          key={member.userId}
+                          className="flex flex-wrap items-center justify-between gap-2 rounded-sm border border-border px-2.5 py-2 text-xs"
+                        >
+                          <div className="flex min-w-0 items-center gap-2">
+                            <DockyardMemberAvatar
+                              displayName={label}
+                              avatarUrl={member.avatarUrl}
+                              size="sm"
+                              alt={label}
+                            />
+                            <div className="flex min-w-0 flex-col">
+                              <div className="flex items-center gap-1.5">
+                                <span className="truncate font-medium text-foreground">
+                                  {label}
+                                </span>
+                                {isSelf ? (
+                                  <Badge variant="secondary" size="sm">
+                                    <T>You</T>
+                                  </Badge>
+                                ) : null}
+                              </div>
+                              <span className="truncate font-mono text-3xs text-muted-foreground">
+                                @{member.login}
+                              </span>
+                            </div>
+                          </div>
+                          <div className="flex flex-wrap items-center justify-end gap-1">
+                            {(member.teamSlugs ?? []).map((slug) => (
+                              <Badge key={slug} variant="secondary" size="sm">
+                                @{slug}
+                              </Badge>
+                            ))}
+                            <Badge variant={isOwner ? "info" : "outline"} size="sm">
+                              {isOwner ? <T>Owner</T> : <T>Member</T>}
+                            </Badge>
+                          </div>
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
+
+                <div className="flex flex-col gap-1.5 rounded-md border border-border bg-muted/20 p-2.5">
+                  <span className="text-xs font-medium text-foreground">
+                    <T>Display name</T>
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <div className="min-w-0 flex-1">
+                      <Input
+                        aria-label={gt`Display name`}
+                        placeholder={gt`How teammates see you in shared threads`}
+                        value={displayNameInput}
+                        onChange={(event) => setDisplayNameInput(event.target.value)}
+                        onKeyDown={(event) => {
+                          if (event.key === "Enter") void handleSaveDisplayName();
+                        }}
+                      />
+                    </div>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={
+                        savingProfile ||
+                        displayNameInput.trim().length === 0 ||
+                        displayNameInput.trim() === context.user.displayName
+                      }
+                      aria-busy={savingProfile}
+                      onClick={() => void handleSaveDisplayName()}
+                    >
+                      {savingProfile ? <Spinner size="xs" /> : null}
+                      <T>Save</T>
+                    </Button>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {dialogError ? (
+              <p role="alert" className="text-xs text-destructive">
+                {dialogError}
+              </p>
+            ) : null}
+          </div>
+        </DialogPanel>
+        <DialogFooter>
+          <Button
+            size="sm"
+            variant="ghost"
+            disabled={syncing || addingRepoName !== null}
+            onClick={onClose}
+          >
+            <T>Close</T>
+          </Button>
+        </DialogFooter>
+      </DialogPopup>
+    </Dialog>
+  );
+}
+
+function DockyardOrgSwitcherConnected({ context }: { readonly context: DockyardContext }) {
   const gt = useGT();
   const primaryServerConfig = useAtomValue(primaryServerConfigAtom);
   const primaryEnvironmentId = primaryServerConfig?.environment.environmentId ?? null;
@@ -150,94 +688,58 @@ function DockyardOrgSwitcherConnected({
     reportFailure: false,
   });
   const autoRefreshedAgyKeyRef = useRef<string | null>(null);
-  const [activeDialog, setActiveDialog] = useState<ActiveDialog>(null);
-  const [orgName, setOrgName] = useState("");
-  const [orgDomainsInput, setOrgDomainsInput] = useState("");
-  const [orgAutoJoin, setOrgAutoJoin] = useState(false);
+  const repoRequestSeqRef = useRef(0);
 
-  // Team & RBAC management dialog state (backed by Bouncer Organizations REST API)
-  const [teamTab, setTeamTab] = useState<TeamTab>("invitations");
-  const [teamLoading, setTeamLoading] = useState(false);
-  const [members, setMembers] = useState<ReadonlyArray<DockyardOrgMember>>(context.members ?? []);
-  const [rolesData, setRolesData] = useState<DockyardOrgRolesList | null>(context.roles ?? null);
-  const [invitations, setInvitations] = useState<ReadonlyArray<DockyardOrgInvitation>>(
-    context.invitations ?? [],
-  );
-  const [inviteEmailInput, setInviteEmailInput] = useState("");
-  const [inviteRoleSlug, setInviteRoleSlug] = useState("member");
-  const [latestInviteUrl, setLatestInviteUrl] = useState<string | null>(null);
-  const [copiedInviteUrl, setCopiedInviteUrl] = useState(false);
-  const [newRoleSlug, setNewRoleSlug] = useState("");
-  const [newRoleName, setNewRoleName] = useState("");
-  const [newRolePerms, setNewRolePerms] = useState<ReadonlyArray<string>>(["threads:read"]);
-  const [displayNameInput, setDisplayNameInput] = useState(context.user.displayName);
-  const [savingProfile, setSavingProfile] = useState(false);
+  const [activeDialog, setActiveDialog] = useState<ActiveDialog>(null);
+  const [syncingOrg, setSyncingOrg] = useState(false);
 
   // Device pairing state
   const [pairingToken, setPairingToken] = useState<DockyardPairingToken | null>(null);
   const [copiedPairingField, setCopiedPairingField] = useState<"url" | "code" | null>(null);
 
-  // GitHub repo picker + optional GitHub connect state
+  // Repository picker state
   const [repoInput, setRepoInput] = useState("");
+  const [selectedRepoTeamSlug, setSelectedRepoTeamSlug] = useState<string | null>(null);
   const [githubRepos, setGithubRepos] = useState<ReadonlyArray<DockyardGitHubRepo>>([]);
-  const [githubConnected, setGithubConnected] = useState(Boolean(context.user.githubConnected));
   const [loadingRepos, setLoadingRepos] = useState(false);
-  const [githubDevicePending, setGithubDevicePending] = useState<GitHubDevicePending | null>(null);
-  const [copiedGhCode, setCopiedGhCode] = useState(false);
   const [pendingRepoName, setPendingRepoName] = useState<string | null>(null);
 
   const [switchingOrgId, setSwitchingOrgId] = useState<string | null>(null);
-  const [confirmDeleteOrg, setConfirmDeleteOrg] = useState(false);
   const [busy, setBusy] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [providerDriver, setProviderDriver] = useState<"claudeAgent" | "codex" | "antigravity">(
     "claudeAgent",
   );
 
-  const canManageOrg = hasDockyardOrgPermission(context.activeOrg, "org:manage");
-  const canManageMembers = hasDockyardOrgPermission(context.activeOrg, "org:members:manage");
-  const canManageRoles = hasDockyardOrgPermission(context.activeOrg, "org:roles:manage");
   const canManageProjects = hasDockyardOrgPermission(context.activeOrg, "projects:manage");
+  const forgeName = context.forge.displayName;
+  const sortedTeams = sortTeamsWithYoursFirst(context.teams);
 
-  const loadTeamData = async () => {
-    setTeamLoading(true);
-    const [membersRes, rolesRes, invitationsRes] = await Promise.all([
-      listDockyardOrgMembers(),
-      listDockyardOrgRoles(),
-      canManageMembers ? listDockyardOrgInvitations() : Promise.resolve(null),
-    ]);
-    setTeamLoading(false);
-    if (membersRes.ok) setMembers(membersRes.data.members);
-    if (rolesRes.ok) setRolesData(rolesRes.data);
-    if (invitationsRes?.ok) setInvitations(invitationsRes.data.invitations);
+  const loadRepos = (teamSlug: string | null) => {
+    repoRequestSeqRef.current += 1;
+    const seq = repoRequestSeqRef.current;
+    setSelectedRepoTeamSlug(teamSlug);
+    setLoadingRepos(true);
+    setFormError(null);
+    void listDockyardGitHubRepos(teamSlug ?? undefined).then((result) => {
+      if (repoRequestSeqRef.current !== seq) return;
+      setLoadingRepos(false);
+      if (result.ok) {
+        setGithubRepos(result.data.repos);
+      } else {
+        setFormError(result.error);
+      }
+    });
   };
 
   const openDialog = (next: ActiveDialog) => {
     setFormError(null);
     setBusy(false);
-    setConfirmDeleteOrg(false);
     setPendingRepoName(null);
-    setCopiedInviteUrl(false);
-    setLatestInviteUrl(null);
-    setGithubDevicePending(null);
     setActiveDialog(next);
     if (next === "add-repo") {
       setRepoInput("");
-      setLoadingRepos(true);
-      void listDockyardGitHubRepos().then((result) => {
-        setLoadingRepos(false);
-        if (result.ok) {
-          setGithubRepos(result.data.repos);
-          setGithubConnected(result.data.connected);
-        }
-      });
-    }
-    if (next === "team") {
-      setTeamTab(canManageMembers ? "invitations" : "members");
-      setInviteEmailInput("");
-      setInviteRoleSlug(rolesData?.default_role ?? "member");
-      setDisplayNameInput(context.user.displayName);
-      void loadTeamData();
+      loadRepos(null);
     }
     if (next === "providers") {
       void refreshDockyardContextNow();
@@ -262,18 +764,22 @@ function DockyardOrgSwitcherConnected({
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to global add-project bus event in Dockyard cloud mode
   useEffect(() => {
     const onOpenAddRepo = () => {
+      repoRequestSeqRef.current += 1;
+      const seq = repoRequestSeqRef.current;
       setFormError(null);
       setBusy(false);
       setPendingRepoName(null);
-      setGithubDevicePending(null);
+      setSelectedRepoTeamSlug(null);
       setActiveDialog("add-repo");
       setRepoInput("");
       setLoadingRepos(true);
       void listDockyardGitHubRepos().then((result) => {
+        if (repoRequestSeqRef.current !== seq) return;
         setLoadingRepos(false);
         if (result.ok) {
           setGithubRepos(result.data.repos);
-          setGithubConnected(result.data.connected);
+        } else {
+          setFormError(result.error);
         }
       });
     };
@@ -283,61 +789,13 @@ function DockyardOrgSwitcherConnected({
     };
   }, []);
 
-  // Poll optional GitHub Device Flow while connecting GitHub inside the Add Repo dialog
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- polls GitHub OAuth device flow until approved or dialog closes
-  useEffect(() => {
-    if (!githubDevicePending || activeDialog !== "add-repo") return;
-    let cancelled = false;
-    let intervalMs = Math.max(4, githubDevicePending.intervalSeconds) * 1000;
-    let timer: number | null = null;
-    const poll = () => {
-      void pollDockyardGitHubDeviceLogin(githubDevicePending.stateId).then((res) => {
-        if (cancelled) return;
-        if (!res.ok) {
-          setFormError(res.error);
-          setGithubDevicePending(null);
-          return;
-        }
-        if (res.data.status === "connected") {
-          setGithubDevicePending(null);
-          setGithubConnected(true);
-          toastManager.add({
-            type: "success",
-            title: gt`Connected GitHub as @${{ login: res.data.githubLogin }}`,
-          });
-          void refreshDockyardContextNow();
-          setLoadingRepos(true);
-          void listDockyardGitHubRepos().then((repoRes) => {
-            setLoadingRepos(false);
-            if (repoRes.ok) {
-              setGithubRepos(repoRes.data.repos);
-              setGithubConnected(repoRes.data.connected);
-            }
-          });
-          return;
-        }
-        if (res.data.status === "expired") {
-          setGithubDevicePending(null);
-          setFormError(res.data.error ?? gt`GitHub device code expired. Please try again.`);
-          return;
-        }
-        if (res.data.slowDown) intervalMs += 5000;
-        timer = window.setTimeout(poll, intervalMs);
-      });
-    };
-    timer = window.setTimeout(poll, intervalMs);
-    return () => {
-      cancelled = true;
-      if (timer !== null) window.clearTimeout(timer);
-    };
-  }, [activeDialog, githubDevicePending, gt]);
-
   // AntigravityDriver skips spawning its ACP binary on routine probes; trigger one model refresh when Dockyard has a saved credential.
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- triggers a one-time server RPC to populate Antigravity models after credential sync
   useEffect(() => {
-    if (!primaryEnvironmentId || !context) return;
-    const dockyardAgyConnected =
-      context.providers?.some((p) => p.driver === "antigravity" && p.connected) === true;
+    if (!primaryEnvironmentId) return;
+    const dockyardAgyConnected = context.providers.some(
+      (p) => p.driver === "antigravity" && p.connected,
+    );
     if (!dockyardAgyConnected) return;
     const serverAgy = serverProviders?.find((p) => p.driver === "antigravity");
     if (!serverAgy || serverAgy.models.length > 0) return;
@@ -348,9 +806,13 @@ function DockyardOrgSwitcherConnected({
       environmentId: primaryEnvironmentId,
       input: { instanceId: serverAgy.instanceId, refreshModels: true },
     });
-  }, [context, primaryEnvironmentId, refreshProviders, serverProviders]);
-
-  const ORG_DNS_NAME_RE = /^[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?$/;
+  }, [
+    context.activeOrg.orgId,
+    context.providers,
+    primaryEnvironmentId,
+    refreshProviders,
+    serverProviders,
+  ]);
 
   const handleSwitchOrg = async (orgId: string) => {
     if (orgId === context.activeOrg.orgId || switchingOrgId !== null) return;
@@ -368,198 +830,25 @@ function DockyardOrgSwitcherConnected({
     await reloadDockyardWorkspace(result.data.redirectUrl);
   };
 
-  const handleCreateOrg = async () => {
-    const trimmed = orgName.trim().toLowerCase();
-    if (!trimmed || busy) return;
-    if (!ORG_DNS_NAME_RE.test(trimmed) || trimmed.includes("--") || trimmed.startsWith("xn--")) {
-      setFormError(
-        gt`Use lowercase letters, numbers, and single hyphens only (DNS-safe subdomain name).`,
-      );
-      return;
-    }
-    const domains = orgDomainsInput
-      .split(/[,\s]+/)
-      .map((d) => d.trim().toLowerCase())
-      .filter(Boolean);
-    setBusy(true);
-    setFormError(null);
-    const result = await createDockyardOrg(trimmed, {
-      ...(domains.length > 0 ? { domains } : {}),
-      ...(orgAutoJoin ? { autoJoinDomains: true } : {}),
-    });
-    setBusy(false);
+  const handleSyncFromForge = async () => {
+    if (syncingOrg) return;
+    setSyncingOrg(true);
+    const result = await syncDockyardOrg();
     if (!result.ok) {
-      setFormError(result.error);
+      setSyncingOrg(false);
+      toastManager.add({
+        type: "error",
+        title: gt`Could not sync from ${{ forge: forgeName }}`,
+        description: result.error,
+      });
       return;
     }
-    await reloadDockyardWorkspace(result.data.redirectUrl);
-  };
-
-  const handleDeleteCurrentOrg = async () => {
-    if (busy) return;
-    setBusy(true);
-    setFormError(null);
-    const result = await deleteDockyardCurrentOrg();
-    setBusy(false);
-    if (!result.ok) {
-      setFormError(result.error);
-      return;
-    }
-    await reloadDockyardWorkspace(result.data.redirectUrl);
-  };
-
-  const handleSendInvitation = async () => {
-    const email = inviteEmailInput.trim();
-    if (!email || busy) return;
-    setBusy(true);
-    setFormError(null);
-    setCopiedInviteUrl(false);
-    const result = await createDockyardOrgInvitation({
-      email,
-      roleSlugs: [inviteRoleSlug || "member"],
-      sendEmail: true,
-    });
-    setBusy(false);
-    if (!result.ok) {
-      setFormError(result.error);
-      return;
-    }
-    setInviteEmailInput("");
-    setLatestInviteUrl(result.data.invitation.accept_invitation_url ?? null);
+    await refreshDockyardContextNow();
+    setSyncingOrg(false);
     toastManager.add({
       type: "success",
-      title: gt`Invitation sent via Bouncer`,
+      title: gt`Synced from ${{ forge: forgeName }}`,
     });
-    await loadTeamData();
-  };
-
-  const handleRevokeInvitation = async (invitationId: string) => {
-    if (busy) return;
-    setBusy(true);
-    setFormError(null);
-    const result = await revokeDockyardOrgInvitation(invitationId);
-    setBusy(false);
-    if (!result.ok) {
-      setFormError(result.error);
-      return;
-    }
-    await loadTeamData();
-  };
-
-  const handleUpdateMemberRole = async (member: DockyardOrgMember, nextRole: string) => {
-    if (busy) return;
-    setBusy(true);
-    setFormError(null);
-    const result = await updateDockyardOrgMember(member.id, { roleSlugs: [nextRole] });
-    setBusy(false);
-    if (!result.ok) {
-      setFormError(result.error);
-      return;
-    }
-    await loadTeamData();
-  };
-
-  const handleToggleMemberStatus = async (member: DockyardOrgMember) => {
-    if (busy) return;
-    const nextStatus = member.status === "active" ? "inactive" : "active";
-    setBusy(true);
-    setFormError(null);
-    const result = await updateDockyardOrgMember(member.id, { status: nextStatus });
-    setBusy(false);
-    if (!result.ok) {
-      setFormError(result.error);
-      return;
-    }
-    await loadTeamData();
-  };
-
-  const handleRemoveMember = async (member: DockyardOrgMember) => {
-    if (busy) return;
-    setBusy(true);
-    setFormError(null);
-    const result = await removeDockyardOrgMember(member.id, member.user_sub);
-    setBusy(false);
-    if (!result.ok) {
-      setFormError(result.error);
-      return;
-    }
-    await loadTeamData();
-  };
-
-  const handleSaveCustomRole = async () => {
-    const slug = newRoleSlug.trim().toLowerCase();
-    if (!slug || busy) return;
-    setBusy(true);
-    setFormError(null);
-    const result = await upsertDockyardOrgRole({
-      slug,
-      ...(newRoleName.trim() ? { name: newRoleName.trim() } : {}),
-      permissions: newRolePerms,
-    });
-    setBusy(false);
-    if (!result.ok) {
-      setFormError(result.error);
-      return;
-    }
-    setNewRoleSlug("");
-    setNewRoleName("");
-    setNewRolePerms(["threads:read"]);
-    toastManager.add({
-      type: "success",
-      title: gt`Saved role ${{ role: result.data.role.slug }}`,
-    });
-    await loadTeamData();
-  };
-
-  const handleSaveDisplayName = async () => {
-    const trimmed = displayNameInput.trim();
-    if (!trimmed || savingProfile || trimmed === context.user.displayName) return;
-    setSavingProfile(true);
-    setFormError(null);
-    const result = await updateDockyardProfile(trimmed);
-    setSavingProfile(false);
-    if (!result.ok) {
-      setFormError(result.error);
-      return;
-    }
-    setDisplayNameInput(result.data.displayName);
-    setMembers((prev) =>
-      prev.map((member) =>
-        member.user_sub === result.data.userId
-          ? { ...member, displayName: result.data.displayName, avatarUrl: result.data.avatarUrl }
-          : member,
-      ),
-    );
-    toastManager.add({
-      type: "success",
-      title: gt`Updated display name`,
-    });
-  };
-
-  const handleDeleteCustomRole = async (slug: string) => {
-    if (busy) return;
-    setBusy(true);
-    setFormError(null);
-    const result = await deleteDockyardOrgRole(slug);
-    setBusy(false);
-    if (!result.ok) {
-      setFormError(result.error);
-      return;
-    }
-    await loadTeamData();
-  };
-
-  const handleStartGitHubConnect = async () => {
-    if (busy) return;
-    setBusy(true);
-    setFormError(null);
-    const res = await startDockyardGitHubDeviceLogin();
-    setBusy(false);
-    if (!res.ok) {
-      setFormError(res.error);
-      return;
-    }
-    setGithubDevicePending(res.data);
   };
 
   const handleGeneratePairingToken = async () => {
@@ -610,20 +899,27 @@ function DockyardOrgSwitcherConnected({
       type: "success",
       title: gt`Added repository ${{ repo: trimmed }}`,
     });
+    void refreshDockyardContextNow();
     setActiveDialog(null);
   };
 
   const userLabel = formatDockyardMemberLabel(context.user);
-  const availablePermissions = context.availablePermissions ?? [
-    "org:manage",
-    "org:members:manage",
-    "org:roles:manage",
-    "projects:manage",
-    "threads:read",
-    "threads:share",
-    "threads:write",
-  ];
-  const assignableRoles = rolesData?.roles ?? [];
+  const userHandle = context.user.login || context.user.githubLogin || context.user.username;
+  const activeOrgRoleLabel = isOwnerOrAdminRole(context.activeOrg.role, context.activeOrg.isAdmin)
+    ? gt`Owner`
+    : gt`Member`;
+  const orgWorkspaces = context.orgs.filter((org) => !org.isPersonal);
+  const personalWorkspaces = context.orgs.filter((org) => org.isPersonal);
+  const orderedOrgs = [...orgWorkspaces, ...personalWorkspaces];
+
+  const repoQuery = repoInput.trim().toLowerCase();
+  const filteredRepos = repoQuery
+    ? githubRepos.filter(
+        (repo) =>
+          repo.fullName.toLowerCase().includes(repoQuery) ||
+          (repo.description?.toLowerCase().includes(repoQuery) ?? false),
+      )
+    : githubRepos;
 
   return (
     <div data-dockyard-org-switcher="true">
@@ -644,7 +940,7 @@ function DockyardOrgSwitcherConnected({
               <div className="grid min-w-0 flex-1 text-left leading-tight">
                 <span className="truncate text-xs font-medium text-foreground">{userLabel}</span>
                 <span className="truncate text-2xs text-muted-foreground">
-                  {context.activeOrg.name} · {context.activeOrg.role}
+                  {context.activeOrg.slug} · {activeOrgRoleLabel}
                 </span>
               </div>
               <ChevronsUpDownIcon className="ml-auto size-3.5 shrink-0 text-muted-foreground" />
@@ -653,46 +949,55 @@ function DockyardOrgSwitcherConnected({
               <MenuGroup>
                 <MenuGroupLabel>
                   <T>
-                    Signed in via Bouncer (
-                    <Var>
-                      {context.user.username
-                        ? `@${context.user.username}`
-                        : formatDockyardShortUserId(context.user.userId)}
-                    </Var>
-                    )
+                    Signed in with <Var>{forgeName}</Var> (<Var>{`@${userHandle}`}</Var>)
                   </T>
                 </MenuGroupLabel>
-                {context.orgs.map((org) => (
-                  <MenuItem key={org.orgId} onClick={() => void handleSwitchOrg(org.orgId)}>
-                    <Building2Icon />
-                    <span className="flex-1 truncate">{org.name}</span>
-                    <span className="text-2xs text-muted-foreground">{org.role}</span>
-                    {org.orgId === context.activeOrg.orgId ? <CheckIcon /> : null}
-                  </MenuItem>
-                ))}
+                {orderedOrgs.map((org) => {
+                  const orgRoleLabel = org.isPersonal
+                    ? gt`Personal`
+                    : isOwnerOrAdminRole(org.role, org.isAdmin)
+                      ? gt`Owner`
+                      : gt`Member`;
+                  return (
+                    <MenuItem key={org.orgId} onClick={() => void handleSwitchOrg(org.orgId)}>
+                      <DockyardMemberAvatar
+                        displayName={org.name}
+                        avatarUrl={org.avatarUrl}
+                        size="xs"
+                      />
+                      <span className="flex-1 truncate">{org.name}</span>
+                      <Badge variant={org.isPersonal ? "secondary" : "outline"} size="sm">
+                        {orgRoleLabel}
+                      </Badge>
+                      {org.orgId === context.activeOrg.orgId ? <CheckIcon /> : null}
+                    </MenuItem>
+                  );
+                })}
+                <MenuItem disabled={syncingOrg} onClick={() => void handleSyncFromForge()}>
+                  {syncingOrg ? <Spinner size="xs" /> : <RefreshCwIcon />}
+                  <T>
+                    Sync from <Var>{forgeName}</Var>
+                  </T>
+                </MenuItem>
               </MenuGroup>
               <MenuSeparator />
-              <MenuItem onClick={() => openDialog("providers")}>
-                <KeyRoundIcon />
-                <T>Connect agents</T>
-              </MenuItem>
-              <MenuItem onClick={() => openDialog("pair-device")}>
-                <SmartphoneIcon />
-                <T>Pair mobile / desktop</T>
+              <MenuItem onClick={() => openDialog("team")}>
+                <UsersIcon />
+                <T>Teams &amp; members</T>
               </MenuItem>
               {canManageProjects ? (
                 <MenuItem onClick={() => openDialog("add-repo")}>
                   <FolderGit2Icon />
-                  <T>Add GitHub repository</T>
+                  <T>Add repository</T>
                 </MenuItem>
               ) : null}
-              <MenuItem onClick={() => openDialog("create-org")}>
-                <PlusIcon />
-                <T>Create organization</T>
+              <MenuItem onClick={() => openDialog("providers")}>
+                <KeyRoundIcon />
+                <T>AI providers</T>
               </MenuItem>
-              <MenuItem onClick={() => openDialog("team")}>
-                <UsersIcon />
-                <T>Team, roles &amp; invites</T>
+              <MenuItem onClick={() => openDialog("pair-device")}>
+                <SmartphoneIcon />
+                <T>Pair mobile / remote device</T>
               </MenuItem>
               <MenuSeparator />
               <MenuItem onClick={() => void logoutDockyardSession()}>
@@ -704,540 +1009,15 @@ function DockyardOrgSwitcherConnected({
         </SidebarMenuItem>
       </SidebarMenu>
 
-      <Dialog
-        open={activeDialog === "create-org"}
-        onOpenChange={(open) => {
-          if (!open && !busy) setActiveDialog(null);
-        }}
-      >
-        <DialogPopup className="max-w-md">
-          <DialogHeader>
-            <DialogTitle>
-              <T>Create organization</T>
-            </DialogTitle>
-            <DialogDescription>
-              <T>
-                Share repositories and read-only threads with teammates in a shared organization.
-              </T>
-            </DialogDescription>
-          </DialogHeader>
-          <DialogPanel>
-            <div className="flex flex-col gap-3">
-              <div className="flex flex-col gap-1.5">
-                <Input
-                  autoFocus
-                  aria-label={gt`Organization name`}
-                  placeholder={gt`e.g. semistrict`}
-                  value={orgName}
-                  onChange={(event) => setOrgName(event.target.value.toLowerCase())}
-                  onKeyDown={(event) => {
-                    if (event.key === "Enter") void handleCreateOrg();
-                  }}
-                />
-                <p className="text-xs text-muted-foreground">
-                  <T>
-                    Lowercase letters, numbers, and hyphens only. Each organization runs on its own
-                    subdomain.
-                  </T>
-                </p>
-              </div>
-              <div className="flex flex-col gap-1.5">
-                <Input
-                  aria-label={gt`Verified email domains (optional)`}
-                  placeholder={gt`Optional auto-join domains, e.g. acme.com`}
-                  value={orgDomainsInput}
-                  onChange={(event) => setOrgDomainsInput(event.target.value)}
-                />
-                <label className="flex items-center gap-2 text-xs text-muted-foreground">
-                  <Checkbox
-                    checked={orgAutoJoin}
-                    onCheckedChange={(checked) => setOrgAutoJoin(Boolean(checked))}
-                  />
-                  <T>Auto-join teammates signing in with matching email domains</T>
-                </label>
-              </div>
-              {formError ? (
-                <p role="alert" className="text-xs text-destructive">
-                  {formError}
-                </p>
-              ) : null}
-            </div>
-          </DialogPanel>
-          <DialogFooter>
-            <Button size="sm" variant="ghost" disabled={busy} onClick={() => setActiveDialog(null)}>
-              <T>Cancel</T>
-            </Button>
-            <Button
-              size="sm"
-              disabled={busy || orgName.trim().length === 0}
-              aria-busy={busy}
-              onClick={() => void handleCreateOrg()}
-            >
-              {busy ? <Spinner /> : null}
-              {busy ? <T>Creating…</T> : <T>Create</T>}
-            </Button>
-          </DialogFooter>
-        </DialogPopup>
-      </Dialog>
-
-      <Dialog
+      <OrgTeamsAndMembersDialog
+        key={`${context.activeOrg.orgId}:${activeDialog === "team" ? "open" : "closed"}`}
         open={activeDialog === "team"}
-        onOpenChange={(open) => {
-          if (!open && !busy) setActiveDialog(null);
-        }}
-      >
-        <DialogPopup className="max-w-xl">
-          <DialogHeader>
-            <DialogTitle>
-              <T>
-                Team, roles &amp; invites · <Var>{context.activeOrg.name}</Var>
-              </T>
-            </DialogTitle>
-            <DialogDescription>
-              <T>
-                Managed via Bouncer with pairwise user IDs and role-based permissions. Raw emails
-                are never stored by Dockyard 7.
-              </T>
-            </DialogDescription>
-          </DialogHeader>
-          <DialogPanel>
-            <div className="flex flex-col gap-3">
-              <div className="flex flex-col gap-1.5 rounded-md border border-border bg-muted/20 p-2.5">
-                <span className="text-xs font-medium text-foreground">
-                  <T>Display name</T>
-                </span>
-                <div className="flex items-center gap-2">
-                  <div className="min-w-0 flex-1">
-                    <Input
-                      aria-label={gt`Display name`}
-                      placeholder={gt`How teammates see you in shared threads`}
-                      value={displayNameInput}
-                      onChange={(event) => setDisplayNameInput(event.target.value)}
-                      onKeyDown={(event) => {
-                        if (event.key === "Enter") void handleSaveDisplayName();
-                      }}
-                    />
-                  </div>
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    disabled={
-                      savingProfile ||
-                      displayNameInput.trim().length === 0 ||
-                      displayNameInput.trim() === context.user.displayName
-                    }
-                    aria-busy={savingProfile}
-                    onClick={() => void handleSaveDisplayName()}
-                  >
-                    {savingProfile ? <Spinner size="xs" /> : null}
-                    <T>Save</T>
-                  </Button>
-                </div>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-1.5">
-                {canManageMembers ? (
-                  <Button
-                    size="xs"
-                    variant={teamTab === "invitations" ? "default" : "outline"}
-                    onClick={() => setTeamTab("invitations")}
-                  >
-                    <T>Invitations</T>
-                  </Button>
-                ) : null}
-                <Button
-                  size="xs"
-                  variant={teamTab === "members" ? "default" : "outline"}
-                  onClick={() => setTeamTab("members")}
-                >
-                  <T>Members</T>
-                </Button>
-                <Button
-                  size="xs"
-                  variant={teamTab === "roles" ? "default" : "outline"}
-                  onClick={() => setTeamTab("roles")}
-                >
-                  <ShieldIcon />
-                  <T>Roles</T>
-                </Button>
-              </div>
-
-              {teamLoading ? (
-                <p className="flex items-center gap-2 text-xs text-muted-foreground">
-                  <Spinner size="xs" tone="muted" />
-                  <T>Loading organization directory from Bouncer…</T>
-                </p>
-              ) : null}
-
-              {teamTab === "invitations" && canManageMembers ? (
-                <div className="flex flex-col gap-3">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <Input
-                      className="min-w-48 flex-1"
-                      type="email"
-                      aria-label={gt`Teammate email address`}
-                      placeholder={gt`teammate@company.com`}
-                      value={inviteEmailInput}
-                      onChange={(event) => setInviteEmailInput(event.target.value)}
-                      onKeyDown={(event) => {
-                        if (event.key === "Enter") void handleSendInvitation();
-                      }}
-                    />
-                    <select
-                      aria-label={gt`Invitation role`}
-                      value={inviteRoleSlug}
-                      onChange={(event) => setInviteRoleSlug(event.target.value)}
-                      className="h-8 rounded-md border border-input bg-background px-2 text-xs text-foreground"
-                    >
-                      {(assignableRoles.length > 0
-                        ? assignableRoles
-                        : [
-                            { slug: "member", name: "Member" },
-                            { slug: "developer", name: "Developer" },
-                            { slug: "admin", name: "Admin" },
-                            { slug: "viewer", name: "Viewer" },
-                          ]
-                      ).map((r) => (
-                        <option key={r.slug} value={r.slug}>
-                          {r.slug}
-                        </option>
-                      ))}
-                    </select>
-                    <Button
-                      size="sm"
-                      disabled={busy || inviteEmailInput.trim().length === 0}
-                      aria-busy={busy}
-                      onClick={() => void handleSendInvitation()}
-                    >
-                      {busy ? <Spinner /> : null}
-                      <T>Send invite</T>
-                    </Button>
-                  </div>
-
-                  {latestInviteUrl ? (
-                    <div className="flex flex-col gap-1.5 rounded-md border border-border bg-muted/30 p-2.5">
-                      <span className="text-xs font-medium text-foreground">
-                        <T>Direct Bouncer invite link (also emailed)</T>
-                      </span>
-                      <div className="flex items-center gap-2">
-                        <Input
-                          readOnly
-                          aria-label={gt`Bouncer invitation URL`}
-                          value={latestInviteUrl}
-                          onFocus={(event) => event.currentTarget.select()}
-                        />
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          onClick={() => {
-                            void navigator.clipboard.writeText(latestInviteUrl).then(() => {
-                              setCopiedInviteUrl(true);
-                            });
-                          }}
-                        >
-                          {copiedInviteUrl ? <CheckIcon /> : <CopyIcon />}
-                          {copiedInviteUrl ? gt`Copied` : gt`Copy`}
-                        </Button>
-                      </div>
-                    </div>
-                  ) : null}
-
-                  <div className="flex max-h-52 flex-col gap-1.5 overflow-y-auto">
-                    {invitations.length === 0 ? (
-                      <p className="text-xs text-muted-foreground">
-                        <T>No invitations sent yet.</T>
-                      </p>
-                    ) : (
-                      invitations.map((inv) => (
-                        <div
-                          key={inv.id}
-                          className="flex items-center justify-between gap-2 rounded-sm border border-border px-2.5 py-1.5 text-xs"
-                        >
-                          <div className="flex min-w-0 items-center gap-2">
-                            <span className="truncate font-mono text-foreground">
-                              {inv.invited_hint}
-                            </span>
-                            <Badge variant="secondary" size="sm">
-                              {inv.role_slugs.join(", ") || inv.role_slug}
-                            </Badge>
-                            <Badge
-                              variant={inv.state === "pending" ? "outline" : "secondary"}
-                              size="sm"
-                            >
-                              {inv.state}
-                            </Badge>
-                          </div>
-                          {inv.state === "pending" ? (
-                            <Button
-                              size="xs"
-                              variant="ghost"
-                              disabled={busy}
-                              onClick={() => void handleRevokeInvitation(inv.id)}
-                            >
-                              <Trash2Icon />
-                              <T>Revoke</T>
-                            </Button>
-                          ) : null}
-                        </div>
-                      ))
-                    )}
-                  </div>
-                </div>
-              ) : null}
-
-              {teamTab === "members" ? (
-                <div className="flex max-h-64 flex-col gap-1.5 overflow-y-auto">
-                  {members.length === 0 ? (
-                    <p className="text-xs text-muted-foreground">
-                      <T>No members found.</T>
-                    </p>
-                  ) : (
-                    members.map((member) => {
-                      const isSelf = member.user_sub === context.user.userId;
-                      const label = formatDockyardMemberLabel({
-                        displayName: member.displayName,
-                        username: member.username,
-                        githubLogin: member.githubLogin,
-                        userId: member.user_sub,
-                      });
-                      const subLabel = formatDockyardShortUserId(member.user_sub);
-                      const secondaryLabel =
-                        member.displayName?.trim() && member.githubLogin?.trim()
-                          ? `@${member.githubLogin.trim()}`
-                          : label !== subLabel
-                            ? subLabel
-                            : null;
-                      return (
-                        <div
-                          key={member.id}
-                          className="flex flex-wrap items-center justify-between gap-2 rounded-sm border border-border px-2.5 py-2 text-xs"
-                        >
-                          <div className="flex min-w-0 items-center gap-2">
-                            <div className="flex min-w-0 flex-col">
-                              <span className="truncate font-medium text-foreground">{label}</span>
-                              {secondaryLabel ? (
-                                <span className="truncate font-mono text-3xs text-muted-foreground">
-                                  {secondaryLabel}
-                                </span>
-                              ) : null}
-                            </div>
-                            {isSelf ? (
-                              <Badge variant="secondary" size="sm">
-                                <T>You</T>
-                              </Badge>
-                            ) : null}
-                            <Badge
-                              variant={member.status === "active" ? "success" : "secondary"}
-                              size="sm"
-                            >
-                              {member.status}
-                            </Badge>
-                          </div>
-                          <div className="flex items-center gap-1.5">
-                            {canManageMembers && !isSelf ? (
-                              <>
-                                <select
-                                  aria-label={gt`Member role`}
-                                  value={member.role.slug}
-                                  disabled={busy}
-                                  onChange={(event) =>
-                                    void handleUpdateMemberRole(member, event.target.value)
-                                  }
-                                  className="h-7 rounded-md border border-input bg-background px-2 text-xs text-foreground"
-                                >
-                                  {(assignableRoles.length > 0
-                                    ? assignableRoles
-                                    : [{ slug: member.role.slug, name: member.role.slug }]
-                                  ).map((r) => (
-                                    <option key={r.slug} value={r.slug}>
-                                      {r.slug}
-                                    </option>
-                                  ))}
-                                </select>
-                                <Button
-                                  size="xs"
-                                  variant="outline"
-                                  disabled={busy}
-                                  onClick={() => void handleToggleMemberStatus(member)}
-                                >
-                                  {member.status === "active" ? gt`Deactivate` : gt`Activate`}
-                                </Button>
-                                <Button
-                                  size="xs"
-                                  variant="ghost"
-                                  disabled={busy}
-                                  onClick={() => void handleRemoveMember(member)}
-                                  aria-label={gt`Remove member`}
-                                >
-                                  <Trash2Icon />
-                                </Button>
-                              </>
-                            ) : (
-                              <Badge variant="outline" size="sm">
-                                {member.roles.map((r) => r.slug).join(", ") || member.role.slug}
-                              </Badge>
-                            )}
-                          </div>
-                        </div>
-                      );
-                    })
-                  )}
-                </div>
-              ) : null}
-
-              {teamTab === "roles" ? (
-                <div className="flex flex-col gap-3">
-                  <div className="flex max-h-48 flex-col gap-1.5 overflow-y-auto">
-                    {assignableRoles.map((role) => (
-                      <div
-                        key={role.slug}
-                        className="flex items-start justify-between gap-2 rounded-sm border border-border px-2.5 py-2 text-xs"
-                      >
-                        <div className="flex min-w-0 flex-col gap-1">
-                          <div className="flex items-center gap-1.5">
-                            <span className="font-mono font-medium text-foreground">
-                              {role.slug}
-                            </span>
-                            <Badge variant="secondary" size="sm">
-                              {role.type}
-                            </Badge>
-                            {role.is_default ? (
-                              <Badge variant="outline" size="sm">
-                                <T>default</T>
-                              </Badge>
-                            ) : null}
-                          </div>
-                          <span className="text-2xs text-muted-foreground">
-                            {role.permissions.length > 0
-                              ? role.permissions.join(", ")
-                              : gt`No permissions`}
-                          </span>
-                        </div>
-                        {canManageRoles && role.type === "organization" ? (
-                          <Button
-                            size="xs"
-                            variant="ghost"
-                            disabled={busy}
-                            onClick={() => void handleDeleteCustomRole(role.slug)}
-                            aria-label={gt`Delete custom role`}
-                          >
-                            <Trash2Icon />
-                          </Button>
-                        ) : null}
-                      </div>
-                    ))}
-                  </div>
-
-                  {canManageRoles ? (
-                    <div className="flex flex-col gap-2 rounded-md border border-border bg-muted/20 p-2.5">
-                      <span className="text-xs font-medium text-foreground">
-                        <T>Create or update custom org role (org-*)</T>
-                      </span>
-                      <div className="flex flex-wrap items-center gap-2">
-                        <Input
-                          className="min-w-36 flex-1"
-                          aria-label={gt`Custom role slug`}
-                          placeholder={gt`org-reviewer`}
-                          value={newRoleSlug}
-                          onChange={(event) => setNewRoleSlug(event.target.value.toLowerCase())}
-                        />
-                        <Input
-                          className="min-w-36 flex-1"
-                          aria-label={gt`Custom role display name`}
-                          placeholder={gt`Reviewer (optional)`}
-                          value={newRoleName}
-                          onChange={(event) => setNewRoleName(event.target.value)}
-                        />
-                      </div>
-                      <div className="flex flex-wrap gap-2">
-                        {availablePermissions.map((perm) => {
-                          const checked = newRolePerms.includes(perm);
-                          return (
-                            <label
-                              key={perm}
-                              className="flex items-center gap-1.5 text-2xs text-foreground"
-                            >
-                              <Checkbox
-                                checked={checked}
-                                onCheckedChange={(next) => {
-                                  if (next) {
-                                    setNewRolePerms([...new Set([...newRolePerms, perm])]);
-                                  } else {
-                                    setNewRolePerms(newRolePerms.filter((p) => p !== perm));
-                                  }
-                                }}
-                              />
-                              <span className="font-mono">{perm}</span>
-                            </label>
-                          );
-                        })}
-                      </div>
-                      <div className="flex justify-end">
-                        <Button
-                          size="xs"
-                          disabled={busy || newRoleSlug.trim().length === 0}
-                          onClick={() => void handleSaveCustomRole()}
-                        >
-                          <T>Save custom role</T>
-                        </Button>
-                      </div>
-                    </div>
-                  ) : null}
-                </div>
-              ) : null}
-
-              {formError ? (
-                <p role="alert" className="text-xs text-destructive">
-                  {formError}
-                </p>
-              ) : null}
-            </div>
-          </DialogPanel>
-          <DialogFooter className="justify-between">
-            {canManageOrg ? (
-              confirmDeleteOrg ? (
-                <div className="flex flex-wrap items-center gap-2">
-                  <Button
-                    size="sm"
-                    variant="destructive"
-                    disabled={busy}
-                    aria-busy={busy}
-                    onClick={() => void handleDeleteCurrentOrg()}
-                  >
-                    {busy ? <Spinner /> : <Trash2Icon />}
-                    <T>
-                      Confirm delete <Var>{context.activeOrg.slug}</Var>
-                    </T>
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    disabled={busy}
-                    onClick={() => setConfirmDeleteOrg(false)}
-                  >
-                    <T>Cancel</T>
-                  </Button>
-                </div>
-              ) : (
-                <Button
-                  size="sm"
-                  variant="destructive-outline"
-                  disabled={busy}
-                  onClick={() => setConfirmDeleteOrg(true)}
-                >
-                  <Trash2Icon />
-                  <T>Delete organization</T>
-                </Button>
-              )
-            ) : (
-              <span />
-            )}
-            <Button size="sm" variant="ghost" disabled={busy} onClick={() => setActiveDialog(null)}>
-              <T>Close</T>
-            </Button>
-          </DialogFooter>
-        </DialogPopup>
-      </Dialog>
+        context={context}
+        onClose={() => setActiveDialog(null)}
+        syncing={syncingOrg}
+        onSyncFromForge={handleSyncFromForge}
+        canManageProjects={canManageProjects}
+      />
 
       <Dialog
         open={activeDialog === "add-repo"}
@@ -1248,30 +1028,35 @@ function DockyardOrgSwitcherConnected({
         <DialogPopup className="max-w-lg">
           <DialogHeader>
             <DialogTitle>
-              <T>Add GitHub repository</T>
+              <T>Add repository</T>
             </DialogTitle>
             <DialogDescription>
               <T>
-                Connect a GitHub repository as a project in <Var>{context.activeOrg.name}</Var>.
+                Connect a <Var>{forgeName}</Var> repository as a project in{" "}
+                <Var>{context.activeOrg.name}</Var>.
               </T>
             </DialogDescription>
           </DialogHeader>
           <DialogPanel>
             <div className="flex flex-col gap-3">
               <div className="flex items-center gap-2">
-                <Input
-                  autoFocus
-                  aria-label={gt`GitHub repository`}
-                  placeholder={gt`owner/repo`}
-                  value={repoInput}
-                  onChange={(event) => setRepoInput(event.target.value)}
-                  onKeyDown={(event) => {
-                    if (event.key === "Enter") void handleAddRepo(repoInput);
-                  }}
-                />
+                <div className="min-w-0 flex-1">
+                  <Input
+                    autoFocus
+                    aria-label={gt`Repository`}
+                    placeholder={gt`Search repositories or enter owner/repo`}
+                    value={repoInput}
+                    onChange={(event) => setRepoInput(event.target.value)}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter" && repoInput.includes("/")) {
+                        void handleAddRepo(repoInput);
+                      }
+                    }}
+                  />
+                </div>
                 <Button
                   size="sm"
-                  disabled={busy || repoInput.trim().length === 0}
+                  disabled={busy || !repoInput.trim().includes("/")}
                   aria-busy={pendingRepoName !== null}
                   onClick={() => void handleAddRepo(repoInput)}
                 >
@@ -1279,14 +1064,39 @@ function DockyardOrgSwitcherConnected({
                   {pendingRepoName !== null ? <T>Adding…</T> : <T>Add</T>}
                 </Button>
               </div>
+
+              {sortedTeams.length > 0 ? (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <Button
+                    size="xs-pill"
+                    variant={selectedRepoTeamSlug === null ? "default" : "outline"}
+                    onClick={() => loadRepos(null)}
+                  >
+                    <T>All org repos</T>
+                  </Button>
+                  {sortedTeams.map((team) => (
+                    <Button
+                      key={team.teamId}
+                      size="xs-pill"
+                      variant={selectedRepoTeamSlug === team.slug ? "default" : "outline"}
+                      onClick={() => loadRepos(team.slug)}
+                    >
+                      @{team.slug}
+                    </Button>
+                  ))}
+                </div>
+              ) : null}
+
               {loadingRepos ? (
                 <p className="flex items-center gap-2 text-xs text-muted-foreground">
                   <Spinner size="xs" tone="muted" />
-                  <T>Loading GitHub repositories…</T>
+                  <T>
+                    Loading <Var>{forgeName}</Var> repositories…
+                  </T>
                 </p>
-              ) : githubConnected && githubRepos.length > 0 ? (
+              ) : filteredRepos.length > 0 ? (
                 <div className="flex max-h-56 flex-col gap-1 overflow-y-auto rounded-md border border-border p-1">
-                  {githubRepos.slice(0, 30).map((repo) => {
+                  {filteredRepos.slice(0, 40).map((repo) => {
                     const isAddingThisRepo = pendingRepoName === repo.fullName;
                     return (
                       <button
@@ -1298,12 +1108,19 @@ function DockyardOrgSwitcherConnected({
                         className={
                           isAddingThisRepo
                             ? "flex cursor-wait items-center justify-between rounded-sm bg-accent/70 px-2 py-1.5 text-left text-xs"
-                            : "flex items-center justify-between rounded-sm px-2 py-1.5 text-left text-xs hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50"
+                            : "flex cursor-pointer items-center justify-between rounded-sm px-2 py-1.5 text-left text-xs hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50"
                         }
                       >
-                        <span className="truncate font-medium text-foreground">
-                          {repo.fullName}
-                        </span>
+                        <div className="min-w-0">
+                          <span className="block truncate font-medium text-foreground">
+                            {repo.fullName}
+                          </span>
+                          {repo.description ? (
+                            <span className="block truncate text-2xs text-muted-foreground">
+                              {repo.description}
+                            </span>
+                          ) : null}
+                        </div>
                         <span className="ml-2 flex shrink-0 items-center gap-1.5 text-muted-foreground">
                           {isAddingThisRepo ? (
                             <>
@@ -1318,71 +1135,22 @@ function DockyardOrgSwitcherConnected({
                     );
                   })}
                 </div>
-              ) : !githubConnected ? (
-                <div className="flex flex-col gap-2 rounded-md border border-border bg-muted/20 p-3 text-xs">
-                  <p className="text-muted-foreground">
-                    <T>Connect GitHub to browse your repositories and authorize git push/pull.</T>
-                  </p>
-                  {githubDevicePending ? (
-                    <div className="flex flex-col gap-2">
-                      <div className="flex items-center justify-between gap-2 rounded-sm border border-border bg-background px-3 py-2">
-                        <code className="font-mono text-sm font-bold tracking-widest text-foreground">
-                          {githubDevicePending.userCode}
-                        </code>
-                        <Button
-                          size="xs"
-                          variant="outline"
-                          onClick={() => {
-                            void navigator.clipboard
-                              .writeText(githubDevicePending.userCode)
-                              .then(() => setCopiedGhCode(true));
-                          }}
-                        >
-                          {copiedGhCode ? <CheckIcon /> : <CopyIcon />}
-                          {copiedGhCode ? gt`Copied` : gt`Copy`}
-                        </Button>
-                      </div>
-                      <div className="flex items-center gap-2">
-                        <Button
-                          size="xs"
-                          onClick={() => {
-                            void navigator.clipboard
-                              .writeText(githubDevicePending.userCode)
-                              .catch(() => {});
-                            window.open(
-                              githubDevicePending.verificationUri,
-                              "_blank",
-                              "noopener,noreferrer",
-                            );
-                          }}
-                        >
-                          <ExternalLinkIcon />
-                          <T>Open GitHub Verification</T>
-                        </Button>
-                        <Button
-                          size="xs"
-                          variant="ghost"
-                          onClick={() => setGithubDevicePending(null)}
-                        >
-                          <T>Cancel</T>
-                        </Button>
-                      </div>
-                    </div>
+              ) : (
+                <p className="text-xs text-muted-foreground">
+                  {repoQuery ? (
+                    <T>
+                      No matching repositories found. Enter <Var>{"owner/repo"}</Var> above to add
+                      directly.
+                    </T>
                   ) : (
-                    <div>
-                      <Button
-                        size="xs"
-                        variant="outline"
-                        disabled={busy}
-                        onClick={() => void handleStartGitHubConnect()}
-                      >
-                        <ExternalLinkIcon />
-                        <T>Connect GitHub account</T>
-                      </Button>
-                    </div>
+                    <T>
+                      No repositories found for this filter. Enter <Var>{"owner/repo"}</Var> above
+                      to add directly.
+                    </T>
                   )}
-                </div>
-              ) : null}
+                </p>
+              )}
+
               {formError ? (
                 <p role="alert" className="text-xs text-destructive">
                   {formError}
@@ -1407,7 +1175,7 @@ function DockyardOrgSwitcherConnected({
         <DialogPopup className="max-w-lg">
           <DialogHeader>
             <DialogTitle>
-              <T>Connect Claude Code &amp; Codex</T>
+              <T>AI providers</T>
             </DialogTitle>
             <DialogDescription>
               <T>
@@ -1427,7 +1195,7 @@ function DockyardOrgSwitcherConnected({
                   }}
                 >
                   {"Claude Code"}
-                  {context.providers?.some((p) => p.driver === "claudeAgent" && p.connected) ? (
+                  {context.providers.some((p) => p.driver === "claudeAgent" && p.connected) ? (
                     <Badge variant="success" size="sm">
                       <T>Connected</T>
                     </Badge>
@@ -1441,7 +1209,7 @@ function DockyardOrgSwitcherConnected({
                   }}
                 >
                   {"Codex"}
-                  {context.providers?.some((p) => p.driver === "codex" && p.connected) ? (
+                  {context.providers.some((p) => p.driver === "codex" && p.connected) ? (
                     <Badge variant="success" size="sm">
                       <T>Connected</T>
                     </Badge>
@@ -1455,7 +1223,7 @@ function DockyardOrgSwitcherConnected({
                   }}
                 >
                   {"Antigravity"}
-                  {context.providers?.some((p) => p.driver === "antigravity" && p.connected) ? (
+                  {context.providers.some((p) => p.driver === "antigravity" && p.connected) ? (
                     <Badge variant="success" size="sm">
                       <T>Connected</T>
                     </Badge>
@@ -1467,7 +1235,7 @@ function DockyardOrgSwitcherConnected({
                 key={providerDriver}
                 driver={providerDriver}
                 connectedProvider={
-                  context.providers?.find((p) => p.driver === providerDriver) ?? null
+                  context.providers.find((p) => p.driver === providerDriver) ?? null
                 }
                 onChanged={() => {
                   if (!primaryEnvironmentId) return;
@@ -1500,7 +1268,7 @@ function DockyardOrgSwitcherConnected({
         <DialogPopup className="max-w-md">
           <DialogHeader>
             <DialogTitle>
-              <T>Pair mobile or desktop</T>
+              <T>Pair mobile / remote device</T>
             </DialogTitle>
             <DialogDescription>
               <T>
@@ -1526,12 +1294,14 @@ function DockyardOrgSwitcherConnected({
                       <T>Pairing URL</T>
                     </span>
                     <div className="flex items-center gap-2">
-                      <Input
-                        readOnly
-                        aria-label={gt`Pairing URL`}
-                        value={pairingDirectUrl}
-                        onFocus={(event) => event.currentTarget.select()}
-                      />
+                      <div className="min-w-0 flex-1">
+                        <Input
+                          readOnly
+                          aria-label={gt`Pairing URL`}
+                          value={pairingDirectUrl}
+                          onFocus={(event) => event.currentTarget.select()}
+                        />
+                      </div>
                       <Button
                         size="sm"
                         variant="outline"
@@ -1549,12 +1319,14 @@ function DockyardOrgSwitcherConnected({
                       <T>One-time code</T>
                     </span>
                     <div className="flex items-center gap-2">
-                      <Input
-                        readOnly
-                        aria-label={gt`One-time pairing code`}
-                        value={pairingToken.credential}
-                        onFocus={(event) => event.currentTarget.select()}
-                      />
+                      <div className="min-w-0 flex-1">
+                        <Input
+                          readOnly
+                          aria-label={gt`One-time pairing code`}
+                          value={pairingToken.credential}
+                          onFocus={(event) => event.currentTarget.select()}
+                        />
+                      </div>
                       <Button
                         size="sm"
                         variant="outline"
@@ -1598,7 +1370,7 @@ function DockyardOrgSwitcherConnected({
               onClick={() => void handleGeneratePairingToken()}
             >
               {busy ? <Spinner /> : null}
-              <T>New code</T>
+              <T>Generate new code</T>
             </Button>
           </DialogFooter>
         </DialogPopup>

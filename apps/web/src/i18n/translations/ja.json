@@ -11688,109 +11688,178 @@
   "caaf2ca5395728f5": "今後表示しない",
   "fb4516dffeebe159": "完了",
   "a4461ecfdea68985": "あなたのアカウントに公開されている他の環境はまだありません。別のデバイスから公開すると、ここに表示されます。",
-  "90d53888a4bf2059": ["Connected GitHub as @", ["login"]],
-  "f13a15b8efa94084": "GitHub device code expired. Please try again.",
-  "fce3997c98da07ee": "Could not switch organization",
-  "9ec2964bbc058676": "Use lowercase letters, numbers, and single hyphens only (DNS-safe subdomain name).",
-  "35ee31518e6a6dbf": "Invitation sent via Bouncer",
-  "a3fa255e1b3e2c42": ["Saved role ", ["role"]],
-  "eb13eb40f5fddd4f": "Updated display name",
   "1b9c665aa54abba7": ["Added repository ", ["repo"]],
-  "107af192397b7cc9": "Account and organization menu",
-  "da4322cd004fd20e": "Organization name",
-  "7e48cd74f4c05fe1": "e.g. semistrict",
-  "e993a4dc4a70c0e4": "Verified email domains (optional)",
-  "4509cc389c290b69": "Optional auto-join domains, e.g. acme.com",
+  "eb13eb40f5fddd4f": "Updated display name",
+  "e9476900a798567a": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " member"],
+        "other": [["count"], " members"]
+      }
+    ]
+  ],
+  "b1152e77e67cb38d": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " repo"],
+        "other": [["count"], " repos"]
+      }
+    ]
+  ],
   "c2beebce85252a36": "表示名",
   "9119ca324431ba85": "How teammates see you in shared threads",
-  "18c88ab3b5f7bc13": "Teammate email address",
-  "b119f6226f615f20": "teammate@company.com",
-  "699a830a4fd82a7c": "Invitation role",
-  "9dc4c80147e6380d": "Bouncer invitation URL",
-  "5c7d644c592c4e7c": "Member role",
-  "034aeddf40215648": "Deactivate",
-  "ef834a9102077629": "Activate",
-  "5c9f42e61e834f2e": "Remove member",
-  "969a784b8585dbbb": "No permissions",
-  "181da042b1c883ca": "Delete custom role",
-  "0ba3b270f4c739ef": "Custom role slug",
-  "cd9eb3aedcf0af9e": "org-reviewer",
-  "28f1be942c4137dc": "Custom role display name",
-  "ec59fd13a5e30cd0": "Reviewer (optional)",
-  "7a0918f0362c33a1": "GitHub repository",
-  "2397bb67f038befd": "owner/repo",
+  "fce3997c98da07ee": "Could not switch organization",
+  "8c40be848b5d78fc": ["Could not sync from ", ["forge"]],
+  "22c6676605e3cfa0": ["Synced from ", ["forge"]],
+  "82e51b23022c7c0d": "Owner",
+  "cf96c16d2ed21fcc": "Member",
+  "107af192397b7cc9": "Account and organization menu",
+  "bb3d45845cb2f870": "個人",
+  "df79908c6a91ad0d": "Search repositories or enter owner/repo",
   "4baad988bce35cbd": "Pairing QR code",
   "0cb3dfd6d2f5649e": "Pairing URL",
   "806eaf62a0b12066": "Copy",
   "207351cabe949ecf": "One-time pairing code",
   "932d1d7ce7c71ac6": "Copy",
-  "d5fda3c6db3d3f06": [
-    "Signed in via Bouncer (",
+  "5cd911fa33d944b1": [
+    "Teams & members · ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "cd69e0c5aa3ab5ca": [
+    "Synced from ",
     {
       "i": 1,
       "v": "v"
     },
+    ". Teams scope workstreams, repositories, and thread access."
+  ],
+  "be5cfe731bc20293": [
+    "Sync from ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "b8b26290a04b55c0": [
+    "Manage on ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "27db937cba80a4da": "Teams",
+  "77778bad196b035f": "Members",
+  "27c83b582a731dce": [
+    "Loading teams from ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "…"
+  ],
+  "4ae7ec1cc1056a95": [
+    "Personal workspaces do not have teams. Switch to a ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " ",
+    "organization to collaborate with teams."
+  ],
+  "b2f93db25be13a8f": [
+    "No teams synced yet for ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ". Sync from",
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " or create a team there."
+  ],
+  "9c53ce96f283d197": "Yours",
+  "5aa43105fde5b099": "Loading team members and repositories…",
+  "eb0902f960552e9b": "No members in this team.",
+  "4e15e440ba9dc3f5": "Repositories",
+  "7d53cb5268867f96": "No repositories assigned to this team.",
+  "19d4b890532a5103": "Added",
+  "53b8c44872d1090f": "Add repo",
+  "6dd0c15b196bb08f": "No members synced yet.",
+  "e2f5a3551c85ac34": "You",
+  "5e0c0354a6c8b204": "Owner",
+  "f4f038071e366144": "Member",
+  "ee21fef822c4f18b": "表示名",
+  "9d331a4d6b561c21": [
+    "Signed in with ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " (",
+    {
+      "i": 2,
+      "v": "v"
+    },
     ")"
   ],
-  "4ea472ea9442f6d5": "Connect agents",
-  "1c45dc3eb70d3e8d": "モバイル / デスクトップをペアリング",
-  "ec572e729aa78ed9": "Add GitHub repository",
-  "204c023cd15adcb8": "Create organization",
-  "1baf10e6057a86d0": "Team, roles & invites",
+  "e2cfbd9f44a66756": "Teams & members",
+  "1f11836b94dee327": "Add repository",
+  "e10531e6011c3596": "AI providers",
+  "a703b781d474d3ae": "Pair mobile / remote device",
   "78a1a02732fc74e8": "サインアウト",
-  "eb2a257e2a4278eb": "Share repositories and read-only threads with teammates in a shared organization.",
-  "33b0af248ae8f25f": "小文字の英数字とハイフンのみ使用できます。各組織は独自のサブドメインで動作します。",
-  "36b0033b7b48b38e": "Auto-join teammates signing in with matching email domains",
-  "a9259586993dea80": "Creating…",
-  "baaf07d893736ec8": "Create",
-  "a8c67ea3045db00c": [
-    "Team, roles & invites · ",
+  "7e7b1dc2278a675d": [
+    "Connect a ",
     {
       "i": 1,
       "v": "v"
-    }
-  ],
-  "50b658ae33e8d01c": "Managed via Bouncer with pairwise user IDs and role-based permissions. Raw emails are never stored by Dockyard 7.",
-  "ee21fef822c4f18b": "表示名",
-  "eb3e97ac6073c52b": "Invitations",
-  "77778bad196b035f": "Members",
-  "354200e4ad063523": "Roles",
-  "61686504f5b9825d": "Loading organization directory from Bouncer…",
-  "0b1478a524777219": "Send invite",
-  "53fdac69ffb97957": "Direct Bouncer invite link (also emailed)",
-  "8b0fb0c1360974a6": "No invitations sent yet.",
-  "224e9839195b63b2": "取り消す",
-  "fa5ee077188abc76": "No members found.",
-  "e2f5a3551c85ac34": "You",
-  "a22ac05a0c821e91": "default",
-  "f15ab1f65c6936f4": "Create or update custom org role (org-*)",
-  "af9fc04f1b2c5cbc": "Save custom role",
-  "0bb16b22d9a772b0": [
-    "Confirm delete ",
+    },
+    " repository as a project in",
+    " ",
     {
-      "i": 1,
-      "v": "v"
-    }
-  ],
-  "914c669efc34f9d2": "Delete organization",
-  "4b1a8f92370357ce": [
-    "Connect a GitHub repository as a project in ",
-    {
-      "i": 1,
+      "i": 2,
       "v": "v"
     },
     "."
   ],
   "844d0b58acce190d": "Adding…",
   "2c5c798252f91fdc": "追加",
-  "d4fe742cf921c32f": "Loading GitHub repositories…",
-  "b219eba37ecf6a37": "Connect GitHub to browse your repositories and authorize git push/pull.",
-  "80b11f5eedc7884e": "Open GitHub Verification",
-  "998e924948b19f3e": "Connect GitHub account",
-  "864dde6b55ffc1f7": "Connect Claude Code & Codex",
+  "18303f69e85f2b8e": "All org repos",
+  "d639b55d3eb48dfc": [
+    "Loading ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " repositories…"
+  ],
+  "e0b1446940fb543a": [
+    "No matching repositories found. Enter ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " above to add directly."
+  ],
+  "51736b2f6ae8bcf1": [
+    "No repositories found for this filter. Enter ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " above to add directly."
+  ],
   "d8b89eadf953b4be": "Credentials are encrypted per user and injected only per turn inside isolated Cloudflare Sandboxes.",
   "6f07262f55e55748": "接続済み",
-  "70172d32e104aaee": "モバイルまたはデスクトップをペアリング",
   "938f57176038b929": [
     "Scan this QR code in T3 Code Mobile (Add environment → Scan QR code) or paste the pairing link for ",
     {
@@ -11803,7 +11872,7 @@
   "2b6476b4f5f0f35f": "ワンタイムコード",
   "d0e3a89e7c94f4b0": "1回限り有効（15分間）。ペアリング済みデバイスは設定 → 共有とアクセスで管理・取り消しできます。",
   "5b2ce9acd3596cb7": "ワンタイムペアリングコードを生成中…",
-  "c99799f32637c7c3": "新しいコード",
+  "c4827349af46a4fa": "Generate new code",
   "80a991cd61c1bb28": ["Connected ", ["provider"]],
   "2d31ab3b3680b25d": "ChatGPT device code expired. Please try again.",
   "5f7276556fa19b63": ["Saved ", ["provider"], " credential"],
@@ -11868,9 +11937,14 @@
   "55be39793e4544fa": "Thread open for org collaboration",
   "4334bc5df86a4fc1": ["Thread access: ", ["state"]],
   "daafa02c70a7cce4": "Could not update thread access",
+  "6f5eb637e91a9bf3": ["Remove team ", ["name"], " from collaborators"],
+  "b14ac3a02a07f0e0": "Could not remove team collaborator",
+  "87d67e87812bb341": ["Removed team ", ["name"], " from collaborators"],
   "88f95c962816a244": ["Remove ", ["name"], " from collaborators"],
   "e568d9a9c2ac5c67": "Could not remove collaborator",
   "e05cb7615dd7202b": ["Removed ", ["name"], " from collaborators"],
+  "c97eac3d4001d539": "Could not add team collaborator",
+  "11df9e89479043fc": ["Added team ", ["name"], " as collaborator"],
   "58dfbf1326662d63": "Could not add collaborator",
   "605970937d403df1": ["Added ", ["name"], " as collaborator"],
   "c6e9ad8bc6eb72a4": "Fork thread",
@@ -11895,7 +11969,14 @@
   "24de6d508faf0485": "Workspace visibility",
   "d070e21481685d3d": "All organization members with write access can already collaborate.",
   "19f9731b97f06650": "Collaborators",
-  "8e58190f06c796ad": "No other active teammates available to add.",
+  "c5ddab29115a131b": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " · team"
+  ],
+  "cd291094b90951c8": "No other active teammates or teams available to add.",
   "b6476188c394f85c": "Collaborators can prompt this thread; their messages are marked to the agent as not the owner.",
   "7dfeff3da973887b": "Forking…",
   "63378c6a7e8a04a0": "Fork",
@@ -12291,6 +12372,7 @@
   "b25636e34aa41729": "設定",
   "f21eb735087bb231": "クリア",
   "d1d5cdab2a13c3de": "許可",
+  "224e9839195b63b2": "取り消す",
   "8bea51fa3b1f895e": "リセット",
   "9ee41ab9bd4f0d86": "イベントログ",
   "ea2c2eef08b6ce84": "イベントはまだありません。",
@@ -16685,16 +16767,16 @@
     ["label"],
     " の連携を解除し、D7 から履歴を削除しますか？ローカルデータは残ります。"
   ],
-  "699c5dc2b29da963": "D7 にサインイン",
+  "b934673fc4846975": "Sign in to Dockyard 7",
   "34398209da47fcc5": "ローカルアプリでコードを確認してください。サインインすると、このアカウントはこのマシンでスレッドを実行し、同期履歴を閲覧できます。",
   "58b778f86e127213": "接続できませんでした。もう一度お試しください。",
-  "c215b89432bde83b": "パソコンで D7 を開いたら Bouncer でサインインしてください。スレッドとプロジェクトが自動的に同期されます。",
+  "ad06862fd51167a1": "Sign in with GitHub when you open D7 on a computer. Your threads and projects sync automatically.",
   "915c92ecde05b381": "保留中",
   "b700919b0b439148": "オンライン",
-  "ef2c9b58fc30b942": "スレッド履歴とプロジェクトの詳細を Bouncer アカウントに同期します。ファイルの保存と実行はこのマシンで行います。",
+  "2281ae68e6492358": "Sync thread history and project details with your GitHub account on Dockyard 7. Files and execution stay on this machine.",
+  "7ac5e3a3efb4d243": "Confirm this code in your browser:",
+  "8129af8df0db2105": "Waiting for browser…",
   "2f10652a23e9f2bb": "ブラウザでこのコードを確認してください。",
-  "9145a516edab8a43": "今はしない",
-  "71bf98f802894d5b": "Bouncer でサインイン",
   "85e1d7cf35860c1e": "サインアウトするとリモートアクセスと同期が停止します。履歴は D7 に残ります。",
   "505a2a9deaa8fa0e": "サインアウト",
   "b7081d2139dc9690": [
@@ -18863,7 +18945,6 @@
   "75302d75e5939d6a": "この名前のシークレットプロバイダーはすでに存在します。",
   "96f46fc6fb6f61f4": [["label"], " を編集"],
   "a6163bffd6001d73": "1Password プロバイダーを追加",
-  "bb3d45845cb2f870": "個人",
   "bfea440b9c1f4c9d": "変更を保存",
   "8fce5b783b71ed3f": [
     {
@@ -22819,6 +22900,9 @@
   "ca5f9da157b9e762": "Delete note",
   "7429901afc4865ea": "No connected environment available",
   "92d4ef1e3919906b": "Could not update status",
+  "1c0112daf415f335": "Could not update team",
+  "0639132b3b9db279": "Updated workstream team",
+  "c09f58198e8f49fc": "Workstream set to Org-wide",
   "ce9ac37b34cc0dde": "Started your thread in this workstream",
   "9865ff1d8d87e567": [["title"], " · Coordinator"],
   "87e0adbd9c1dfc8a": "Could not start coordinator",
@@ -22827,15 +22911,16 @@
   "86500f1b77b63e47": "Could not start thread for task",
   "dc4dcb0516e9f9f9": "Could not unlink thread",
   "dde4e112879f4fa4": "Could not delete workstream",
+  "9479eba708796d78": "Org-wide",
   "bfeb3d010a3df495": "Back to workspace",
   "cc186907ca69ee1c": "Workstream",
+  "c0166865edca0902": "Workstream team",
   "45554a3d98378c91": "Delete workstream",
   "9a451ce1df958e0e": "Team Threads",
   "7a19d834415252e7": "Shared Living Artifacts",
   "d14bb6e682ce27c3": "Workstream artifacts",
   "a9c2edbc3e3c9193": "e.g. Implement OAuth callback handler",
   "36c72fc051347bf0": "Instructions for your thread…",
-  "9c53ce96f283d197": "Yours",
   "ae3c0303a55d4fb2": "Needs Human",
   "570bff51f0e61a2c": "Branch collision",
   "f063cbd05f45646b": "A teammate or agent updated this brief.",
@@ -22887,6 +22972,11 @@
   "6a6930f598a2eef9": "Workspace is still connecting",
   "0bd3b04edf9cc857": "Wait a moment and try again.",
   "79ad20d1b5ea4f8e": "Could not start a workstream",
+  "54442abfb76d9120": [
+    "Help me start a new workstream. Ask any quick clarifying questions you need if I haven't described the goal yet, then call workstream_create to set up its title, goal, brief, starter tasks, and validation checks.\n\nTeam: @",
+    ["teamSlug"],
+    "\nGoal: "
+  ],
   "0717e8653ea1d769": "Help me start a new workstream. Ask any quick clarifying questions you need if I haven't described the goal yet, then call workstream_create to set up its title, goal, brief, starter tasks, and validation checks.\n\nGoal: ",
   "84e3afe64fd53ccc": [
     "Following ",
@@ -22897,6 +22987,7 @@
   ],
   "af172ccb18c2b5bd": "Unfollow",
   "2984f2fc750478b4": "Workstreams",
+  "a65ad03dda72be9a": "All",
   "2a88e3bb50717a7c": "Start a workstream",
   "2bc29a544b75a5f7": "Online Teammates",
   "cc135286874e4cb2": "Following",

@@ -23,6 +23,7 @@ import { useEnvironmentCanConfigureRelay, useEnvironmentScope } from "~/state/se
 import { ensureLocalApi } from "~/localApi";
 import { requestConfirmDialog } from "~/confirmDialog";
 import { Button } from "../ui/button";
+import { Spinner } from "../ui/spinner";
 import { SettingsRow, SettingsSection } from "./settingsLayout";
 
 type Machine = { id: string; label?: string; online: boolean; linkedAt: string };
@@ -128,7 +129,7 @@ export function DockyardMachines() {
         >
           <DialogPopup>
             <DialogHeader>
-              <DialogTitle>{gt`Sign in to D7`}</DialogTitle>
+              <DialogTitle>{gt`Sign in to Dockyard 7`}</DialogTitle>
               <DialogDescription>{gt`Check the code in your local app. Signing in lets this account run threads on this machine and read its synced history.`}</DialogDescription>
               <p className="text-sm font-medium">
                 {approval.label} · <span className="font-mono">{approval.code}</span>
@@ -148,7 +149,7 @@ export function DockyardMachines() {
         description={
           failed
             ? gt`Could not connect. Try again.`
-            : gt`Sign in with Bouncer when you open D7 on a computer. Your threads and projects sync automatically.`
+            : gt`Sign in with GitHub when you open D7 on a computer. Your threads and projects sync automatically.`
         }
       >
         <Button variant="outline" onClick={finish}>
@@ -200,18 +201,19 @@ export function LocalDockyardLink({
   const [state, setState] = useState<DockyardLinkState>();
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
-  const [dismissed, setDismissed] = useState(false);
   const opened = useRef(false);
   const status = state?.status;
   const waiting = status === "waiting";
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- A local server polls for the browser sign-in independently of this window.
   useEffect(() => {
-    if (!configure || !write || (startup && (dismissed || (status && !waiting)))) return;
+    if (!configure || !write || (startup && (status === "linked" || status === "disabled"))) {
+      return;
+    }
     let stale = false;
-    const check = async () => {
+    const check = async (initial: boolean) => {
       const result = await command({
         target: { environmentId },
-        action: startup && !waiting ? "startup" : "status",
+        action: startup && initial && !status ? "startup" : "status",
       });
       if (stale) return;
       if (result._tag === "Failure") {
@@ -225,24 +227,29 @@ export function LocalDockyardLink({
         await openSignIn(result.value.token).catch(() => setFailed(true));
       }
     };
-    void check();
-    const timer = waiting ? window.setInterval(() => void check(), 2500) : undefined;
-    window.addEventListener("focus", check);
-    window.addEventListener("online", check);
+    if (!status || waiting || !startup) {
+      void check(true);
+    }
+    const timer = waiting ? window.setInterval(() => void check(false), 2500) : undefined;
+    const onResume = () => void check(false);
+    window.addEventListener("focus", onResume);
+    window.addEventListener("online", onResume);
     return () => {
       stale = true;
       window.clearInterval(timer);
-      window.removeEventListener("focus", check);
-      window.removeEventListener("online", check);
+      window.removeEventListener("focus", onResume);
+      window.removeEventListener("online", onResume);
     };
-  }, [environmentId, command, configure, write, waiting, startup, dismissed, status]);
+  }, [environmentId, command, configure, write, waiting, startup, status]);
   if (!configure || !write || state?.status === "disabled") return null;
   const start = async () => {
-    if (state?.token) {
+    if (state?.status === "waiting" && state.token) {
+      setFailed(false);
       await openSignIn(state.token).catch(() => setFailed(true));
       return;
     }
     setBusy(true);
+    setFailed(false);
     const result = await command({ target: { environmentId }, action: "start" });
     if (result._tag === "Failure") setFailed(true);
     else {
@@ -263,29 +270,49 @@ export function LocalDockyardLink({
     setState(result.value);
   };
   const linked = state?.status === "linked";
-  const description = gt`Sync thread history and project details with your Bouncer account. Files and execution stay on this machine.`;
+  const description = gt`Sync thread history and project details with your GitHub account on Dockyard 7. Files and execution stay on this machine.`;
   if (startup) {
-    if (!waiting || dismissed) return null;
+    if (!state || linked) return null;
+    const actionLabel = failed
+      ? gt`Try again`
+      : waiting && isElectron
+        ? gt`Open in browser`
+        : gt`Sign in with GitHub`;
     return (
-      <Dialog
-        open
-        onOpenChange={(open) => {
-          if (!open) setDismissed(true);
-        }}
-      >
-        <DialogPopup>
+      <Dialog open disablePointerDismissal onOpenChange={() => undefined}>
+        <DialogPopup showCloseButton={false} data-dockyard-startup-gate="true">
           <DialogHeader>
-            <DialogTitle>{gt`Sign in to D7`}</DialogTitle>
+            <DialogTitle>{gt`Sign in to Dockyard 7`}</DialogTitle>
             <DialogDescription>{description}</DialogDescription>
-            <p className="text-sm">
-              {gt`Confirm this code in your browser.`}{" "}
-              <span className="font-mono font-medium">{state?.code}</span>
-            </p>
           </DialogHeader>
+          <div className="space-y-4 px-6 pb-2">
+            {waiting && state.code ? (
+              <div className="space-y-2 rounded-lg border border-border bg-muted/40 p-3.5">
+                <p className="text-xs text-muted-foreground">
+                  {gt`Confirm this code in your browser:`}
+                </p>
+                <div className="flex items-center justify-between gap-3">
+                  <span className="font-mono text-lg font-semibold tracking-widest text-foreground">
+                    {state.code}
+                  </span>
+                  <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
+                    <Spinner size="xs" tone="muted" />
+                    {gt`Waiting for browser…`}
+                  </span>
+                </div>
+              </div>
+            ) : null}
+
+            {failed ? (
+              <p role="alert" className="text-xs text-destructive">
+                {gt`Could not connect. Try again.`}
+              </p>
+            ) : null}
+          </div>
           <DialogFooter>
-            <Button variant="outline" onClick={() => setDismissed(true)}>{gt`Not now`}</Button>
-            <Button onClick={() => void start()}>
-              {failed ? gt`Try again` : isElectron ? gt`Open in browser` : gt`Sign in with Bouncer`}
+            <Button disabled={busy} aria-busy={busy} onClick={() => void start()}>
+              {busy ? <Spinner size="xs" /> : null}
+              {actionLabel}
             </Button>
           </DialogFooter>
         </DialogPopup>
@@ -295,7 +322,7 @@ export function LocalDockyardLink({
   return (
     <SettingsSection title="D7" id="d7-machines">
       <SettingsRow
-        title={waiting ? "D7 · " + state?.code : linked ? gt`Connected` : gt`Sign in to D7`}
+        title={waiting ? "D7 · " + state?.code : linked ? gt`Connected` : gt`Sign in to Dockyard 7`}
         description={
           failed
             ? gt`Could not connect. Try again.`
@@ -315,7 +342,11 @@ export function LocalDockyardLink({
             >{gt`Sign out`}</Button>
           ) : (
             <Button disabled={busy} onClick={() => void start()}>
-              {failed ? gt`Try again` : waiting ? gt`Open in browser` : gt`Sign in with Bouncer`}
+              {failed
+                ? gt`Try again`
+                : waiting && isElectron
+                  ? gt`Open in browser`
+                  : gt`Sign in with GitHub`}
             </Button>
           )}
           {linked || state?.status === "signedOut" ? (

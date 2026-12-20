@@ -43,7 +43,7 @@ import {
   workspaceHubStub,
   type AppEnv,
 } from "../env.ts";
-import { hasDockyardPermission } from "../lib/bouncer-config.ts";
+import { hasDockyardPermission } from "../lib/permissions.ts";
 import {
   createHubPendingAttachmentId,
   decodeDataUrl,
@@ -133,6 +133,7 @@ import {
 import { LivePresenceHub } from "./live-presence-hub.ts";
 import {
   THREAD_ACCESS_MIGRATION_STATEMENTS,
+  THREAD_ACCESS_TEAM_MIGRATION_STATEMENTS,
   ThreadAccessStore,
   buildThreadAccessSummary,
   isRowVisibleToViewer,
@@ -141,6 +142,7 @@ import {
 } from "./thread-access-store.ts";
 import {
   WORKSTREAM_MIGRATION_STATEMENTS,
+  WORKSTREAM_TEAM_MIGRATION_STATEMENTS,
   WorkstreamStore,
   createWorkstreamStoreError,
   isWorkstreamStoreError,
@@ -314,6 +316,13 @@ const MIGRATIONS: ReadonlyArray<SqlMigration> = [
   {
     id: "011_thread_access",
     statements: THREAD_ACCESS_MIGRATION_STATEMENTS,
+  },
+  {
+    id: "012_workstream_and_thread_teams",
+    statements: [
+      ...WORKSTREAM_TEAM_MIGRATION_STATEMENTS,
+      ...THREAD_ACCESS_TEAM_MIGRATION_STATEMENTS,
+    ],
   },
 ];
 
@@ -766,6 +775,10 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
   private readonly threadAccess: ThreadAccessStore;
   private readonly memberNameCache = new Map<string, string>();
   private memberNameCacheUpdatedAt = 0;
+  private readonly userTeamIdsCache = new Map<
+    string,
+    { readonly teamIds: ReadonlyArray<string>; readonly updatedAt: number }
+  >();
   private readonly pendingAgentTrackSpawns = new Map<string, number>();
   private readonly lastTrackBroadcastByThread = new Map<string, string>();
   private readonly upstreams = new Map<string, UpstreamConnection>();
@@ -1392,22 +1405,138 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
     }
   }
 
+  private getCachedUserTeamIds(userId: string): ReadonlyArray<string> {
+    return this.userTeamIdsCache.get(userId)?.teamIds ?? [];
+  }
+
+  private async refreshUserTeamIds(
+    orgId: string | null | undefined,
+    userId: string,
+    login?: string | null,
+    force = false,
+  ): Promise<ReadonlyArray<string>> {
+    if (!orgId || !userId) return [];
+    const now = Date.now();
+    const cached = this.userTeamIdsCache.get(userId);
+    if (!force && cached && now - cached.updatedAt <= 60_000) {
+      return cached.teamIds;
+    }
+    const teamIds = await orgStub(this.env, orgId)
+      .listTeamIdsForUser(userId, login)
+      .catch(() => cached?.teamIds ?? []);
+    this.userTeamIdsCache.set(userId, { teamIds, updatedAt: now });
+    return teamIds;
+  }
+
+  private static sameTeamIdSet(a: ReadonlyArray<string>, b: ReadonlyArray<string>): boolean {
+    if (a.length !== b.length) return false;
+    const setA = new Set(a);
+    for (const id of b) {
+      if (!setA.has(id)) return false;
+    }
+    return true;
+  }
+
+  private async refreshConnectedClientTeamIds(orgId: string): Promise<void> {
+    const users = new Map<string, string | null>();
+    for (const client of this.clients) {
+      if (client.userId) users.set(client.userId, client.githubLogin || null);
+    }
+    for (const live of this.livePresence.liveClients) {
+      if (live.userId && !users.has(live.userId)) {
+        users.set(live.userId, null);
+      }
+    }
+    if (users.size === 0) return;
+
+    let anyChanged = false;
+    await Promise.all(
+      [...users.entries()].map(async ([userId, login]) => {
+        const prev = this.getCachedUserTeamIds(userId);
+        const next = await this.refreshUserTeamIds(orgId, userId, login, true);
+        if (!WorkspaceHubDO.sameTeamIdSet(prev, next)) {
+          anyChanged = true;
+        }
+      }),
+    );
+
+    if (anyChanged && this.livePresence.size > 0) {
+      const memberNames = await this.refreshMemberNameCache(orgId);
+      const teamThreadIds = this.threadAccess.listThreadIdsWithTeamCollaborators();
+      const affectedWorkstreams = new Set<string>();
+      for (const threadId of teamThreadIds) {
+        this.broadcastThreadAccessForThread(threadId, memberNames);
+        const wsId = this.workstreams.getWorkstreamIdForThread(threadId);
+        if (wsId) affectedWorkstreams.add(wsId);
+      }
+      for (const wsId of affectedWorkstreams) {
+        this.emitTracksUpdated(wsId, memberNames);
+      }
+    }
+  }
+
+  async invalidateOrgDirectoryCache(): Promise<void> {
+    this.memberNameCacheUpdatedAt = 0;
+    for (const [userId, entry] of this.userTeamIdsCache.entries()) {
+      this.userTeamIdsCache.set(userId, { teamIds: entry.teamIds, updatedAt: 0 });
+    }
+    const orgId = this.readMeta().owner_org_id;
+    if (orgId && (this.clients.size > 0 || this.livePresence.size > 0)) {
+      this.ctx.waitUntil(this.refreshConnectedClientTeamIds(orgId).catch(() => {}));
+    }
+  }
+
+  private async resolveWorkstreamTeam(
+    orgId: string,
+    input: { readonly teamId?: string | null; readonly teamSlug?: string | null },
+  ): Promise<
+    | {
+        readonly teamId: string | null;
+        readonly teamSlug: string | null;
+        readonly teamName: string | null;
+      }
+    | undefined
+  > {
+    if (input.teamId === undefined && input.teamSlug === undefined) {
+      return undefined;
+    }
+    const rawId = typeof input.teamId === "string" ? input.teamId.trim() : "";
+    const rawSlug = typeof input.teamSlug === "string" ? input.teamSlug.trim() : "";
+    const lookup = rawId || rawSlug;
+    if (!lookup) {
+      return { teamId: null, teamSlug: null, teamName: null };
+    }
+    const team = await orgStub(this.env, orgId)
+      .getTeamBySlugOrId(lookup)
+      .catch(() => null);
+    if (!team) {
+      throw createWorkstreamStoreError(`Team "${lookup}" not found in this organization.`, 404);
+    }
+    return {
+      teamId: team.teamId,
+      teamSlug: team.slug,
+      teamName: team.name,
+    };
+  }
+
   private resolveThreadRoleForUser(
     threadId: string,
     userId: string,
     canWrite: boolean,
     existingRow?: ThreadRegistryRow | null,
+    viewerTeamIds?: ReadonlyArray<string>,
   ): ThreadAccessRole {
     const row = existingRow !== undefined ? existingRow : this.getThreadRow(threadId);
     if (!row || row.deleted_at !== null) return "none";
     const ownerUserId = row.created_by_user_id ?? null;
     const accessMode = normalizeAccessMode(row.access_mode);
+    const effectiveTeamIds = viewerTeamIds ?? this.getCachedUserTeamIds(userId);
     const isCollaborator =
       accessMode === "org_view" &&
       canWrite &&
       Boolean(ownerUserId) &&
       ownerUserId !== userId &&
-      this.threadAccess.isCollaborator(threadId, userId);
+      this.threadAccess.isCollaborator(threadId, userId, effectiveTeamIds);
     return resolveThreadAccessRole({
       ownerUserId,
       accessMode,
@@ -1527,6 +1656,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
     const ownerUserId = row.created_by_user_id ?? null;
     const accessMode = normalizeAccessMode(row.access_mode);
     const collaboratorUserIds = this.threadAccess.getCollaboratorUserIds(threadId);
+    const collaboratorTeamIds = this.threadAccess.getCollaboratorTeamIds(threadId);
     const transitionedToPrivate =
       options?.previousAccessMode !== undefined && options.previousAccessMode !== "private";
     const hideFromNonOwners =
@@ -1541,8 +1671,10 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
         ownerUserId,
         accessMode,
         collaboratorUserIds,
+        collaboratorTeamIds,
         viewerUserId: live.userId,
         viewerCanWrite: live.canWrite,
+        viewerTeamIds: this.getCachedUserTeamIds(live.userId),
         memberNames,
       });
     });
@@ -4747,7 +4879,14 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
     if (!row || row.deleted_at !== null) {
       return { code: "not_found", error: `Thread ${input.targetThreadId} was not found.` };
     }
-    const role = this.resolveThreadRoleForUser(input.targetThreadId, input.userId, true, row);
+    const viewerTeamIds = await this.refreshUserTeamIds(input.orgId, input.userId);
+    const role = this.resolveThreadRoleForUser(
+      input.targetThreadId,
+      input.userId,
+      true,
+      row,
+      viewerTeamIds,
+    );
     if (role === "none") {
       return { code: "not_found", error: `Thread ${input.targetThreadId} was not found.` };
     }
@@ -8422,6 +8561,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
         failedReqErrors: new Map(),
         clientToUpstream: new Map(),
       };
+      await this.refreshUserTeamIds(orgId, userId, githubLogin);
       this.attachWebSocketClient(client, serverWs);
       return new Response(null, { status: 101, webSocket: clientWs });
     }
@@ -8884,6 +9024,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
         const projected = prepared.forViewer({
           userId: live.userId,
           canWrite: live.canWrite,
+          teamIds: this.getCachedUserTeamIds(live.userId),
         });
         return {
           type: "tracks.updated",
@@ -8953,13 +9094,19 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
     const [clientWs, serverWs] = Object.values(pair) as [WebSocket, WebSocket];
     serverWs.accept();
 
-    const viewer: WorkstreamViewerContext = { userId: input.userId, canWrite };
+    const viewerTeamIds = await this.refreshUserTeamIds(input.orgId, input.userId, githubLogin);
+    const viewer: WorkstreamViewerContext = {
+      userId: input.userId,
+      canWrite,
+      teamIds: viewerTeamIds,
+    };
     const wsSnapshot = this.workstreams.listWorkstreams(this.memberNameCache, viewer);
     const threadAccess = this.threadAccess.listThreadAccessForViewer(
       input.userId,
       canWrite,
       this.memberNameCache,
       MINI_ORB_THREAD_ID,
+      viewerTeamIds,
     );
 
     this.livePresence.accept(
@@ -8985,19 +9132,27 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
   async listWorkstreams(
     orgId: string,
     viewer?: WorkstreamViewerContext,
+    filter?: { readonly teamSlug?: string | null; readonly teamId?: string | null },
   ): Promise<{
     readonly workstreams: Array<WorkstreamSummary>;
     readonly tracks: Array<WorkstreamTrackSummary>;
     readonly threadAccess: Array<ThreadAccessSummary>;
   }> {
-    const memberNames = await this.refreshMemberNameCache(orgId);
-    const wsSnapshot = this.workstreams.listWorkstreams(memberNames, viewer);
-    const threadAccess = viewer
+    const [memberNames, viewerTeamIds] = await Promise.all([
+      this.refreshMemberNameCache(orgId),
+      viewer ? this.refreshUserTeamIds(orgId, viewer.userId) : Promise.resolve(undefined),
+    ]);
+    const effectiveViewer: WorkstreamViewerContext | undefined = viewer
+      ? { ...viewer, ...(viewerTeamIds ? { teamIds: viewerTeamIds } : {}) }
+      : undefined;
+    const wsSnapshot = this.workstreams.listWorkstreams(memberNames, effectiveViewer, filter);
+    const threadAccess = effectiveViewer
       ? this.threadAccess.listThreadAccessForViewer(
-          viewer.userId,
-          viewer.canWrite,
+          effectiveViewer.userId,
+          effectiveViewer.canWrite,
           memberNames,
           MINI_ORB_THREAD_ID,
+          viewerTeamIds,
         )
       : [];
     return { ...wsSnapshot, threadAccess };
@@ -9008,8 +9163,14 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
     workstreamId: string,
     viewer?: WorkstreamViewerContext,
   ): Promise<WorkstreamDetail | null> {
-    const memberNames = await this.refreshMemberNameCache(orgId);
-    return this.workstreams.getWorkstreamDetail(workstreamId, memberNames, viewer);
+    const [memberNames, viewerTeamIds] = await Promise.all([
+      this.refreshMemberNameCache(orgId),
+      viewer ? this.refreshUserTeamIds(orgId, viewer.userId) : Promise.resolve(undefined),
+    ]);
+    const effectiveViewer: WorkstreamViewerContext | undefined = viewer
+      ? { ...viewer, ...(viewerTeamIds ? { teamIds: viewerTeamIds } : {}) }
+      : undefined;
+    return this.workstreams.getWorkstreamDetail(workstreamId, memberNames, effectiveViewer);
   }
 
   async createWorkstream(
@@ -9019,11 +9180,20 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
     readonly detail: WorkstreamDetail;
     readonly summary: WorkstreamSummary;
   }> {
-    const memberNames = await this.refreshMemberNameCache(orgId);
+    const [memberNames, resolvedTeam] = await Promise.all([
+      this.refreshMemberNameCache(orgId),
+      this.resolveWorkstreamTeam(orgId, {
+        ...(input.teamId !== undefined ? { teamId: input.teamId } : {}),
+        ...(input.teamSlug !== undefined ? { teamSlug: input.teamSlug } : {}),
+      }),
+    ]);
     if (input.createdByUserId && input.createdByName) {
       memberNames.set(input.createdByUserId, input.createdByName);
     }
-    const detail = this.workstreams.createWorkstream(input);
+    const detail = this.workstreams.createWorkstream({
+      ...input,
+      ...(resolvedTeam ? resolvedTeam : {}),
+    });
     const summary = this.workstreams.getWorkstreamSummary(detail.workstream.id, memberNames)!;
     this.livePresence.broadcastEvent({ type: "workstream.upserted", workstream: summary });
     return { detail, summary };
@@ -9034,7 +9204,14 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
     workstreamId: string,
     patch: UpdateWorkstreamPatch,
   ): Promise<WorkstreamSummary | null> {
-    const updated = this.workstreams.updateWorkstream(workstreamId, patch);
+    const resolvedTeam = await this.resolveWorkstreamTeam(orgId, {
+      ...(patch.teamId !== undefined ? { teamId: patch.teamId } : {}),
+      ...(patch.teamSlug !== undefined ? { teamSlug: patch.teamSlug } : {}),
+    });
+    const updated = this.workstreams.updateWorkstream(workstreamId, {
+      ...patch,
+      ...(resolvedTeam ? resolvedTeam : {}),
+    });
     if (!updated) return null;
     const memberNames = await this.refreshMemberNameCache(orgId);
     const summary = this.workstreams.getWorkstreamSummary(workstreamId, memberNames)!;
@@ -9284,7 +9461,14 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
     }
     const canWrite = input.canWrite ?? true;
     const prevMode = normalizeAccessMode(existingRow.access_mode);
-    const role = this.resolveThreadRoleForUser(input.threadId, input.userId, canWrite, existingRow);
+    const viewerTeamIds = await this.refreshUserTeamIds(input.orgId, input.userId);
+    const role = this.resolveThreadRoleForUser(
+      input.threadId,
+      input.userId,
+      canWrite,
+      existingRow,
+      viewerTeamIds,
+    );
     if (role === "none") {
       return { found: false, tracks: [], workstream: null };
     }
@@ -9330,6 +9514,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
     const { tracks, workstream } = this.emitTracksUpdated(input.workstreamId, memberNames, {
       userId: input.userId,
       canWrite,
+      teamIds: viewerTeamIds,
     });
     return { found: true, tracks, workstream };
   }
@@ -9354,12 +9539,16 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
       return { found: false, tracks: [], workstream: null };
     }
     const existingRow = this.getThreadRow(input.threadId);
+    const viewerTeamIds = input.userId
+      ? await this.refreshUserTeamIds(input.orgId, input.userId)
+      : undefined;
     if (input.userId && existingRow) {
       const role = this.resolveThreadRoleForUser(
         input.threadId,
         input.userId,
         input.canWrite ?? true,
         existingRow,
+        viewerTeamIds,
       );
       if (role === "none") {
         return { found: false, tracks: [], workstream: null };
@@ -9379,7 +9568,11 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
       this.syncDurablePiWorkstreamId(row.sandbox_id, null);
     }
     const viewer = input.userId
-      ? { userId: input.userId, canWrite: input.canWrite ?? true }
+      ? {
+          userId: input.userId,
+          canWrite: input.canWrite ?? true,
+          ...(viewerTeamIds ? { teamIds: viewerTeamIds } : {}),
+        }
       : undefined;
     const { tracks, workstream } = this.emitTracksUpdated(input.workstreamId, memberNames, viewer);
     return { found: true, tracks, workstream };
@@ -9390,7 +9583,9 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
     userId: string,
     canWrite: boolean,
   ): Promise<ThreadAccessRole> {
-    return this.resolveThreadRoleForUser(threadId, userId, canWrite);
+    const orgId = this.readMeta().owner_org_id;
+    const viewerTeamIds = orgId ? await this.refreshUserTeamIds(orgId, userId) : undefined;
+    return this.resolveThreadRoleForUser(threadId, userId, canWrite, undefined, viewerTeamIds);
   }
 
   async getThreadAccess(input: {
@@ -9399,12 +9594,16 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
     readonly userId: string;
     readonly canWrite: boolean;
   }): Promise<ThreadAccessSummary | null> {
-    const memberNames = await this.refreshMemberNameCache(input.orgId);
+    const [memberNames, viewerTeamIds] = await Promise.all([
+      this.refreshMemberNameCache(input.orgId),
+      this.refreshUserTeamIds(input.orgId, input.userId),
+    ]);
     const access = this.threadAccess.getThreadAccessForViewer(
       input.threadId,
       input.userId,
       input.canWrite,
       memberNames,
+      viewerTeamIds,
     );
     if (!access || access.myRole === "none") return null;
     return access;
@@ -9417,6 +9616,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
     readonly canWrite: boolean;
     readonly accessMode?: ThreadAccessMode;
     readonly collaboratorUserIds?: ReadonlyArray<string>;
+    readonly collaboratorTeamIds?: ReadonlyArray<string>;
   }): Promise<ThreadAccessSummary> {
     const row = this.getThreadRow(input.threadId);
     if (!row || row.deleted_at !== null) {
@@ -9444,10 +9644,16 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
       ...(input.collaboratorUserIds !== undefined
         ? { collaboratorUserIds: input.collaboratorUserIds }
         : {}),
+      ...(input.collaboratorTeamIds !== undefined
+        ? { collaboratorTeamIds: input.collaboratorTeamIds }
+        : {}),
       actingUserId: input.actingUserId,
     });
 
-    const memberNames = await this.refreshMemberNameCache(input.orgId);
+    const [memberNames, viewerTeamIds] = await Promise.all([
+      this.refreshMemberNameCache(input.orgId),
+      this.refreshUserTeamIds(input.orgId, input.actingUserId),
+    ]);
     const nextRow = this.getThreadRow(input.threadId)!;
     const nextMode = normalizeAccessMode(nextRow.access_mode);
 
@@ -9486,6 +9692,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
       input.actingUserId,
       input.canWrite,
       memberNames,
+      viewerTeamIds,
     )!;
   }
 
@@ -9815,11 +10022,18 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
       };
     }
 
-    const memberNames = await this.refreshMemberNameCache(orgId);
+    const [memberNames, viewerTeamIds] = await Promise.all([
+      this.refreshMemberNameCache(orgId),
+      this.refreshUserTeamIds(orgId, actingUserId),
+    ]);
     if (actingDisplayName) {
       memberNames.set(actingUserId, actingDisplayName);
     }
-    const viewer: WorkstreamViewerContext = { userId: actingUserId, canWrite };
+    const viewer: WorkstreamViewerContext = {
+      userId: actingUserId,
+      canWrite,
+      teamIds: viewerTeamIds,
+    };
 
     try {
       return await fn({
@@ -9981,6 +10195,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
     threadId: string,
     input?: {
       readonly status?: WorkstreamStatus | string | null;
+      readonly teamSlug?: string | null;
       readonly actingUserId?: string | null;
     },
   ): Promise<
@@ -10000,7 +10215,12 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
             code: "invalid",
           };
         }
-        const { workstreams } = this.workstreams.listWorkstreams(memberNames, viewer);
+        const teamSlug = typeof input?.teamSlug === "string" ? input.teamSlug.trim() : "";
+        const { workstreams } = this.workstreams.listWorkstreams(
+          memberNames,
+          viewer,
+          teamSlug ? { teamSlug } : undefined,
+        );
         const filtered = statusRaw
           ? workstreams.filter((w) => w.status === statusRaw)
           : workstreams;
@@ -10043,6 +10263,8 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
       readonly template?: WorkstreamTemplate | string | null;
       readonly defaultBranch?: string | null;
       readonly projectId?: string | null;
+      readonly teamId?: string | null;
+      readonly teamSlug?: string | null;
       readonly initialTasks?: ReadonlyArray<string | WorkstreamInitialItemInput>;
       readonly initialChecks?: ReadonlyArray<string | WorkstreamInitialItemInput>;
       readonly attachCurrentThread?: boolean;
@@ -10058,8 +10280,12 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
   > {
     return this.withAgentWorkstreamActor(
       threadId,
-      ({ row, memberNames, actingUserId, canWrite, viewer }) => {
+      async ({ row, meta, memberNames, actingUserId, canWrite, viewer }) => {
         const attachCurrentThread = input.attachCurrentThread !== false;
+        const resolvedTeam = await this.resolveWorkstreamTeam(meta.owner_org_id!, {
+          ...(input.teamId !== undefined ? { teamId: input.teamId } : {}),
+          ...(input.teamSlug !== undefined ? { teamSlug: input.teamSlug } : {}),
+        });
         let linkAuth: {
           readonly ok: true;
           readonly row: ThreadRegistryRow;
@@ -10120,6 +10346,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
             ...(input.template !== undefined ? { template: input.template } : {}),
             projectId,
             defaultBranch,
+            ...(resolvedTeam ? resolvedTeam : {}),
             ...(input.initialTasks !== undefined ? { initialTasks: input.initialTasks } : {}),
             ...(input.initialChecks !== undefined ? { initialChecks: input.initialChecks } : {}),
             createdByUserId: actingUserId,
@@ -10190,6 +10417,8 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
       readonly template?: WorkstreamTemplate | string;
       readonly defaultBranch?: string | null;
       readonly projectId?: string | null;
+      readonly teamId?: string | null;
+      readonly teamSlug?: string | null;
       readonly deleteItemIds?: ReadonlyArray<string>;
     },
   ): Promise<
@@ -10198,11 +10427,15 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
   > {
     return this.withAgentWorkstreamActor(
       threadId,
-      ({ workstreamId, memberNames, viewer }) => {
+      async ({ workstreamId, meta, memberNames, viewer }) => {
         const wsId = workstreamId!;
         if (!this.workstreams.getWorkstream(wsId)) {
           return { error: `Workstream "${wsId}" not found.`, code: "not_found" };
         }
+        const resolvedTeam = await this.resolveWorkstreamTeam(meta.owner_org_id!, {
+          ...(input.teamId !== undefined ? { teamId: input.teamId } : {}),
+          ...(input.teamSlug !== undefined ? { teamSlug: input.teamSlug } : {}),
+        });
 
         const patch: UpdateWorkstreamPatch = {
           ...(input.title !== undefined ? { title: input.title } : {}),
@@ -10212,6 +10445,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
           ...(input.template !== undefined ? { template: input.template } : {}),
           ...(input.defaultBranch !== undefined ? { defaultBranch: input.defaultBranch } : {}),
           ...(input.projectId !== undefined ? { projectId: input.projectId } : {}),
+          ...(resolvedTeam ? resolvedTeam : {}),
         };
         if (Object.keys(patch).length > 0) {
           this.workstreams.updateWorkstream(wsId, patch);
@@ -10496,8 +10730,16 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
       input.sourceWorkstreamId?.trim() || input.workstreamId?.trim() || undefined;
     return this.withAgentWorkstreamActor(
       threadId,
-      ({ row, workstreamId, memberNames, actingUserId, canWrite, viewer }) => {
+      async ({ row, workstreamId, meta, memberNames, actingUserId, canWrite, viewer }) => {
         const sourceWorkstreamId = workstreamId!;
+        const resolvedSplits: Array<WorkstreamSplitSpec> = [];
+        for (const spec of input.splits) {
+          const resolvedTeam = await this.resolveWorkstreamTeam(meta.owner_org_id!, {
+            ...(spec.teamId !== undefined ? { teamId: spec.teamId } : {}),
+            ...(spec.teamSlug !== undefined ? { teamSlug: spec.teamSlug } : {}),
+          });
+          resolvedSplits.push(resolvedTeam ? { ...spec, ...resolvedTeam } : spec);
+        }
         const pendingPromotions = new Map<string, ThreadRegistryRow>();
         const promotedDuringSplit: Array<{
           readonly threadId: string;
@@ -10508,7 +10750,7 @@ export class WorkspaceHubDO extends DurableObject<AppEnv> {
           this.workstreams.splitWorkstream(
             {
               sourceWorkstreamId,
-              splits: input.splits,
+              splits: resolvedSplits,
               ...(input.sourcePatch ? { sourcePatch: input.sourcePatch } : {}),
               ...(input.note !== undefined ? { note: input.note } : {}),
               createdByUserId: actingUserId,

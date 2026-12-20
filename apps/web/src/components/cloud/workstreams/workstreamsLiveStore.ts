@@ -687,18 +687,26 @@ export function reduceStopFollowingPeer(state: WorkstreamsLiveState): Workstream
 function threadAccessEqual(a: ThreadAccessSummary | undefined, b: ThreadAccessSummary): boolean {
   if (!a) return false;
   if (a === b) return true;
+  const aTeams = a.collaboratorTeamIds ?? [];
+  const bTeams = b.collaboratorTeamIds ?? [];
   if (
     a.threadId !== b.threadId ||
     a.ownerUserId !== b.ownerUserId ||
     a.ownerDisplayName !== b.ownerDisplayName ||
     a.accessMode !== b.accessMode ||
     a.myRole !== b.myRole ||
-    a.collaboratorUserIds.length !== b.collaboratorUserIds.length
+    a.collaboratorUserIds.length !== b.collaboratorUserIds.length ||
+    aTeams.length !== bTeams.length
   ) {
     return false;
   }
   for (let i = 0; i < a.collaboratorUserIds.length; i += 1) {
     if (a.collaboratorUserIds[i] !== b.collaboratorUserIds[i]) {
+      return false;
+    }
+  }
+  for (let i = 0; i < aTeams.length; i += 1) {
+    if (aTeams[i] !== bTeams[i]) {
       return false;
     }
   }

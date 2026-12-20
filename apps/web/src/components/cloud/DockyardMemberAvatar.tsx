@@ -2,33 +2,23 @@ import { formatAuthorInitials } from "@t3tools/client-runtime/user-message";
 import { useState } from "react";
 import { cn } from "~/lib/utils";
 
-export function formatDockyardShortUserId(userId: string | null | undefined): string {
-  const trimmed = userId?.trim();
-  if (!trimmed) return "pending";
-  return trimmed.startsWith("usr_") ? `usr_${trimmed.slice(4, 14)}` : trimmed.slice(0, 14);
-}
-
 export function formatDockyardMemberLabel(member: {
   readonly displayName?: string | null | undefined;
+  readonly login?: string | null | undefined;
   readonly username?: string | null | undefined;
   readonly githubLogin?: string | null | undefined;
   readonly userId?: string | null | undefined;
 }): string {
   const displayName = member.displayName?.trim();
-  const shortId = member.userId ? formatDockyardShortUserId(member.userId) : null;
-  const isPairwisePlaceholder =
-    Boolean(displayName) &&
-    Boolean(member.userId) &&
-    (displayName === member.userId?.trim() ||
-      displayName === shortId ||
-      displayName ===
-        `usr_${(member.userId!.startsWith("usr_") ? member.userId!.slice(4) : member.userId!).slice(0, 8)}`);
-  if (displayName && !isPairwisePlaceholder) return displayName;
-  const username = member.username?.trim().replace(/^@+/, "");
-  if (username) return username;
-  const login = member.githubLogin?.trim();
+  if (displayName) return displayName;
+  const login = member.login?.trim().replace(/^@+/, "");
   if (login) return `@${login}`;
-  return formatDockyardShortUserId(member.userId);
+  const username = member.username?.trim().replace(/^@+/, "");
+  if (username) return `@${username}`;
+  const githubLogin = member.githubLogin?.trim().replace(/^@+/, "");
+  if (githubLogin) return `@${githubLogin}`;
+  const userId = member.userId?.trim();
+  return userId || "member";
 }
 
 const AVATAR_SIZE_CLASSES = {

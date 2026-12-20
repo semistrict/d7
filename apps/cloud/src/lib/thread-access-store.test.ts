@@ -2,6 +2,7 @@ import * as NodeSqlite from "node:sqlite";
 import { describe, expect, it } from "vite-plus/test";
 import {
   THREAD_ACCESS_MIGRATION_STATEMENTS,
+  THREAD_ACCESS_TEAM_MIGRATION_STATEMENTS,
   ThreadAccessStore,
   isRowVisibleToViewer,
   normalizeAccessMode,
@@ -38,6 +39,9 @@ function createTestSql(): {
     )
   `);
   for (const stmt of THREAD_ACCESS_MIGRATION_STATEMENTS) {
+    db.exec(stmt);
+  }
+  for (const stmt of THREAD_ACCESS_TEAM_MIGRATION_STATEMENTS) {
     db.exec(stmt);
   }
   const sql: ThreadAccessSqlLike = {
@@ -322,6 +326,7 @@ describe("ThreadAccessStore", () => {
       ownerDisplayName: null,
       accessMode: "private",
       collaboratorUserIds: [],
+      collaboratorTeamIds: [],
       myRole: "none",
     });
     expect(
@@ -376,6 +381,7 @@ describe("ThreadAccessStore", () => {
       ownerDisplayName: "Alice",
       accessMode: "private",
       collaboratorUserIds: ["usr_bob"],
+      collaboratorTeamIds: [],
       myRole: "owner",
     });
 
@@ -383,5 +389,53 @@ describe("ThreadAccessStore", () => {
     expect(bobAccess?.myRole).toBe("none");
     expect(store.isThreadVisibleToViewer("thr_legacy", "usr_bob")).toBe(false);
     expect(store.isThreadVisibleToViewer("thr_legacy", "usr_alice")).toBe(true);
+  });
+
+  it("grants collaborate access via collaboratorTeamIds when viewer belongs to a matching team", () => {
+    const { sql } = createTestSql();
+    const store = new ThreadAccessStore(sql);
+    const memberNames = new Map([
+      ["gh:1", "Alice"],
+      ["gh:2", "Bob"],
+    ]);
+
+    insertThread(sql, {
+      threadId: "thr_team",
+      ownerUserId: "gh:1",
+      accessMode: "org_view",
+    });
+
+    store.setThreadAccess("thr_team", {
+      collaboratorTeamIds: ["gh_team_10", "gh_team_10", "  gh_team_20  "],
+      actingUserId: "gh:1",
+    });
+
+    expect(store.getCollaboratorTeamIds("thr_team")).toEqual(["gh_team_10", "gh_team_20"]);
+    expect(store.isCollaborator("thr_team", "gh:2", ["gh_team_20"])).toBe(true);
+    expect(store.isCollaborator("thr_team", "gh:2", ["gh_team_99"])).toBe(false);
+
+    const bobWithTeam = store.getThreadAccessForViewer("thr_team", "gh:2", true, memberNames, [
+      "gh_team_20",
+    ]);
+    expect(bobWithTeam?.myRole).toBe("collaborate");
+    expect(bobWithTeam?.collaboratorTeamIds).toEqual(["gh_team_10", "gh_team_20"]);
+
+    const bobWithoutTeam = store.getThreadAccessForViewer("thr_team", "gh:2", true, memberNames, [
+      "gh_team_99",
+    ]);
+    expect(bobWithoutTeam?.myRole).toBe("view");
+
+    // Read-only viewer stays view even with matching team
+    const readOnlyWithTeam = store.getThreadAccessForViewer(
+      "thr_team",
+      "gh:2",
+      false,
+      memberNames,
+      ["gh_team_10"],
+    );
+    expect(readOnlyWithTeam?.myRole).toBe("view");
+
+    store.deleteCollaboratorsForThread("thr_team");
+    expect(store.getCollaboratorTeamIds("thr_team")).toEqual([]);
   });
 });

@@ -16,7 +16,10 @@ import type {
 export interface WorkstreamToolHost {
   getWorkstreamId(): string | null;
   getThreadId(): string | null;
-  listWorkstreams(input?: { readonly status?: WorkstreamStatus }): Promise<
+  listWorkstreams(input?: {
+    readonly status?: WorkstreamStatus;
+    readonly teamSlug?: string;
+  }): Promise<
     | {
         readonly currentWorkstreamId: string | null;
         readonly workstreams: ReadonlyArray<WorkstreamSummary>;
@@ -33,6 +36,8 @@ export interface WorkstreamToolHost {
     readonly template?: WorkstreamTemplate;
     readonly defaultBranch?: string | null;
     readonly projectId?: string | null;
+    readonly teamId?: string | null;
+    readonly teamSlug?: string | null;
     readonly initialTasks?: ReadonlyArray<string | WorkstreamInitialItemInput>;
     readonly initialChecks?: ReadonlyArray<string | WorkstreamInitialItemInput>;
     readonly attachCurrentThread?: boolean;
@@ -53,6 +58,8 @@ export interface WorkstreamToolHost {
     readonly template?: WorkstreamTemplate;
     readonly defaultBranch?: string | null;
     readonly projectId?: string | null;
+    readonly teamId?: string | null;
+    readonly teamSlug?: string | null;
     readonly deleteItemIds?: ReadonlyArray<string>;
   }): Promise<
     | { readonly workstream: WorkstreamSummary; readonly deletedItemIds: ReadonlyArray<string> }
@@ -251,6 +258,22 @@ const splitSpecSchema = obj({
       }),
     ),
   ),
+  teamId: opt(
+    nullable(
+      str({
+        description:
+          "Optional owning Team ID for the new Workstream. Omit to inherit from source; pass null to make org-wide.",
+      }),
+    ),
+  ),
+  teamSlug: opt(
+    nullable(
+      str({
+        description:
+          "Optional owning Team slug for the new Workstream. Omit to inherit from source; pass null to make org-wide.",
+      }),
+    ),
+  ),
   itemIds: opt(
     arr(str(), {
       description:
@@ -289,10 +312,11 @@ export function createWorkstreamToolsExtension(host: WorkstreamToolHost): Extens
   const listTool = defineTool({
     name: "workstream_list",
     description:
-      "List Workstreams in this organization (along with the current thread's attached Workstream ID, if any).",
+      "List Workstreams in this organization (optionally filtered by status or teamSlug, along with the current thread's attached Workstream ID, if any).",
     replay: "safe",
     parameters: obj({
       status: opt(workstreamStatusSchema),
+      teamSlug: opt(str({ description: "Optional Forge team slug to filter Workstreams by." })),
     }),
     async execute(args) {
       return formatToolResult(
@@ -357,6 +381,12 @@ export function createWorkstreamToolsExtension(host: WorkstreamToolHost): Extens
           }),
         ),
       ),
+      teamId: opt(
+        nullable(str({ description: "Optional owning Team ID (pass null for org-wide)." })),
+      ),
+      teamSlug: opt(
+        nullable(str({ description: "Optional owning Team slug (pass null for org-wide)." })),
+      ),
       initialTasks: opt(
         arr(initialTaskItemSchema, {
           description: "Optional initial tasks (title strings or { title, body?, status? }).",
@@ -405,6 +435,12 @@ export function createWorkstreamToolsExtension(host: WorkstreamToolHost): Extens
         nullable(str({ description: "Updated default git branch (pass null to clear)." })),
       ),
       projectId: opt(nullable(str({ description: "Updated project ID (pass null to clear)." }))),
+      teamId: opt(
+        nullable(str({ description: "Updated owning Team ID (pass null to make org-wide)." })),
+      ),
+      teamSlug: opt(
+        nullable(str({ description: "Updated owning Team slug (pass null to make org-wide)." })),
+      ),
       deleteItemIds: opt(
         arr(str(), {
           description: "Optional list of item IDs (tasks, checks, or notes) to delete.",

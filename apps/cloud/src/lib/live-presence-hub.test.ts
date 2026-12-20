@@ -490,6 +490,7 @@ describe("LivePresenceHub", () => {
       ownerDisplayName: "Alice",
       accessMode: "org_view",
       collaboratorUserIds: [],
+      collaboratorTeamIds: [],
       myRole: live.userId === "usr_alice" ? "owner" : "view",
     }));
 
@@ -513,6 +514,7 @@ describe("LivePresenceHub", () => {
             ownerDisplayName: "Alice",
             accessMode: "private",
             collaboratorUserIds: [],
+            collaboratorTeamIds: [],
             myRole: "owner",
           }
         : null,

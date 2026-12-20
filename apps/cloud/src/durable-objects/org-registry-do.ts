@@ -9,7 +9,6 @@ export interface OrgRecord {
   readonly name: string;
   readonly isPersonal: boolean;
   readonly ownerUserId: string;
-  readonly bouncerManaged?: boolean;
   readonly createdAt: number;
   readonly updatedAt: number;
 }
@@ -29,11 +28,16 @@ const MIGRATIONS: ReadonlyArray<SqlMigration> = [
       )`,
     ],
   },
-  {
-    id: "002_bouncer_managed",
-    statements: [`ALTER TABLE orgs ADD COLUMN bouncer_managed INTEGER NOT NULL DEFAULT 0`],
-  },
 ];
+
+function isForgeOrgId(orgId: string): boolean {
+  return (
+    orgId.startsWith("gh_org_") ||
+    orgId.startsWith("gh_user_") ||
+    orgId.startsWith("gl_group_") ||
+    orgId.startsWith("gl_user_")
+  );
+}
 
 function mapOrgRow(row: {
   org_id: string;
@@ -41,7 +45,6 @@ function mapOrgRow(row: {
   name: string;
   is_personal: number;
   owner_user_id: string;
-  bouncer_managed?: number;
   created_at: number;
   updated_at: number;
 }): OrgRecord {
@@ -51,16 +54,15 @@ function mapOrgRow(row: {
     name: row.name,
     isPersonal: row.is_personal === 1,
     ownerUserId: row.owner_user_id,
-    bouncerManaged: row.bouncer_managed === 1,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
 }
 
 /**
- * Global SQLite Durable Object mapping Bouncer organization IDs (`org_...`)
- * to unique DNS-safe Dockyard 7 subdomain slugs (`<slug>.d7.semistrict.com`).
- * Authoritative org/membership/RBAC/invitation state lives in Bouncer.
+ * Global SQLite Durable Object mapping Forge organization IDs (`gh_org_*`, `gh_user_*`,
+ * `gl_group_*`, `gl_user_*`, or `org_dev_*`) to unique DNS-safe Dockyard 7 subdomain slugs
+ * (`<slug>.d7.semistrict.com`).
  */
 export class OrgRegistryDO extends DurableObject<AppEnv> {
   constructor(ctx: DurableObjectState, env: AppEnv) {
@@ -85,9 +87,9 @@ export class OrgRegistryDO extends DurableObject<AppEnv> {
   }
 
   /**
-   * Ensures a Bouncer organization (`orgId`) has a unique DNS-safe subdomain slug in Dockyard 7.
-   * When `claimLegacySlug` is true, an unclaimed pre-Bouncer row (`bouncer_managed = 0`) holding
-   * the exact requested slug is replaced so existing org names (e.g. `semistrict`) migrate cleanly.
+   * Ensures an organization (`orgId`) has a unique DNS-safe subdomain slug in Dockyard 7.
+   * When syncing a Forge org, any stale non-forge row holding the exact requested slug is replaced
+   * cleanly so real GitHub/GitLab org names claim their canonical subdomain.
    */
   async upsertOrgMapping(input: {
     readonly orgId: string;
@@ -95,19 +97,16 @@ export class OrgRegistryDO extends DurableObject<AppEnv> {
     readonly preferredSlug?: string;
     readonly isPersonal?: boolean;
     readonly ownerUserId?: string;
-    readonly bouncerManaged?: boolean;
-    readonly claimLegacySlug?: boolean;
+    readonly claimStaleSlug?: boolean;
   }): Promise<OrgRecord> {
     const now = Date.now();
-    const bouncerManaged = input.bouncerManaged !== false;
     const existing = await this.getOrg(input.orgId);
     if (existing) {
       const nextName = input.name.trim() || existing.name;
-      if (nextName !== existing.name || (bouncerManaged && !existing.bouncerManaged)) {
+      if (nextName !== existing.name) {
         this.ctx.storage.sql.exec(
-          "UPDATE orgs SET name = ?, bouncer_managed = ?, updated_at = ? WHERE org_id = ?",
+          "UPDATE orgs SET name = ?, updated_at = ? WHERE org_id = ?",
           nextName,
-          bouncerManaged ? 1 : existing.bouncerManaged ? 1 : 0,
           now,
           input.orgId,
         );
@@ -115,28 +114,22 @@ export class OrgRegistryDO extends DurableObject<AppEnv> {
       return {
         ...existing,
         name: nextName,
-        bouncerManaged: bouncerManaged || Boolean(existing.bouncerManaged),
         updatedAt: now,
       };
     }
 
     const rawPreferred = (input.preferredSlug ?? input.name).trim().toLowerCase();
     const exactCheck = validateOrgDnsName(rawPreferred);
+    const allowClaimStale = input.claimStaleSlug ?? isForgeOrgId(input.orgId);
     let slug: string;
     if (exactCheck.ok) {
       const existingBySlug = this.ctx.storage.sql
-        .exec<{ org_id: string; bouncer_managed: number }>(
-          "SELECT org_id, bouncer_managed FROM orgs WHERE slug = ? LIMIT 1",
-          exactCheck.slug,
-        )
+        .exec<{ org_id: string }>("SELECT org_id FROM orgs WHERE slug = ? LIMIT 1", exactCheck.slug)
         .toArray()[0];
       if (!existingBySlug) {
         slug = exactCheck.slug;
-      } else if (input.claimLegacySlug && existingBySlug.bouncer_managed === 0) {
-        this.ctx.storage.sql.exec(
-          "DELETE FROM orgs WHERE org_id = ? AND bouncer_managed = 0",
-          existingBySlug.org_id,
-        );
+      } else if (allowClaimStale && !isForgeOrgId(existingBySlug.org_id)) {
+        this.ctx.storage.sql.exec("DELETE FROM orgs WHERE org_id = ?", existingBySlug.org_id);
         slug = exactCheck.slug;
       } else {
         slug = this.allocateUniqueSlug(exactCheck.slug);
@@ -148,14 +141,13 @@ export class OrgRegistryDO extends DurableObject<AppEnv> {
     const displayName = input.name.trim() || slug;
     const ownerUserId = input.ownerUserId ?? "";
     this.ctx.storage.sql.exec(
-      `INSERT INTO orgs (org_id, slug, name, is_personal, owner_user_id, bouncer_managed, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO orgs (org_id, slug, name, is_personal, owner_user_id, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
       input.orgId,
       slug,
       displayName,
       input.isPersonal ? 1 : 0,
       ownerUserId,
-      bouncerManaged ? 1 : 0,
       now,
       now,
     );
@@ -166,7 +158,6 @@ export class OrgRegistryDO extends DurableObject<AppEnv> {
       name: displayName,
       isPersonal: Boolean(input.isPersonal),
       ownerUserId,
-      bouncerManaged,
       createdAt: now,
       updatedAt: now,
     };
@@ -202,8 +193,8 @@ export class OrgRegistryDO extends DurableObject<AppEnv> {
     }
 
     this.ctx.storage.sql.exec(
-      `INSERT INTO orgs (org_id, slug, name, is_personal, owner_user_id, bouncer_managed, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, 0, ?, ?)`,
+      `INSERT INTO orgs (org_id, slug, name, is_personal, owner_user_id, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
       orgId,
       slug,
       slug,
@@ -219,25 +210,20 @@ export class OrgRegistryDO extends DurableObject<AppEnv> {
       name: slug,
       isPersonal: Boolean(input.isPersonal),
       ownerUserId: input.ownerUserId,
-      bouncerManaged: false,
       createdAt: now,
       updatedAt: now,
     };
   }
 
-  /**
-   * Returns true if no Bouncer-managed org currently holds `slug`.
-   * Pre-Bouncer legacy rows (`bouncer_managed = 0`) remain claimable when creating a Bouncer org.
-   */
   async isSlugAvailable(slug: string): Promise<boolean> {
     const taken = this.ctx.storage.sql
-      .exec<{ org_id: string; bouncer_managed: number }>(
-        "SELECT org_id, bouncer_managed FROM orgs WHERE slug = ? LIMIT 1",
+      .exec<{ org_id: string }>(
+        "SELECT org_id FROM orgs WHERE slug = ? LIMIT 1",
         slug.trim().toLowerCase(),
       )
       .toArray()[0];
     if (!taken) return true;
-    return taken.bouncer_managed === 0;
+    return !isForgeOrgId(taken.org_id);
   }
 
   async deleteOrgMapping(orgId: string): Promise<{ readonly deletedSlug: string | null }> {
@@ -255,10 +241,12 @@ export class OrgRegistryDO extends DurableObject<AppEnv> {
         name: string;
         is_personal: number;
         owner_user_id: string;
-        bouncer_managed: number;
         created_at: number;
         updated_at: number;
-      }>("SELECT * FROM orgs WHERE org_id = ?", orgId)
+      }>(
+        "SELECT org_id, slug, name, is_personal, owner_user_id, created_at, updated_at FROM orgs WHERE org_id = ?",
+        orgId,
+      )
       .toArray();
     return rows[0] ? mapOrgRow(rows[0]) : null;
   }
@@ -271,10 +259,12 @@ export class OrgRegistryDO extends DurableObject<AppEnv> {
         name: string;
         is_personal: number;
         owner_user_id: string;
-        bouncer_managed: number;
         created_at: number;
         updated_at: number;
-      }>("SELECT * FROM orgs WHERE slug = ?", slug.trim().toLowerCase())
+      }>(
+        "SELECT org_id, slug, name, is_personal, owner_user_id, created_at, updated_at FROM orgs WHERE slug = ?",
+        slug.trim().toLowerCase(),
+      )
       .toArray();
     return rows[0] ? mapOrgRow(rows[0]) : null;
   }

@@ -4,7 +4,7 @@ Deployment and client configuration for T3 Connect. See [T3 Connect](../internal
 
 ## Dockyard 7
 
-Open Dockyard 7 on each computer and sign in with Bouncer. Check the machine name and
+Open Dockyard 7 on each computer and sign in with GitHub on `d7.semistrict.com`. Check the machine name and
 code in the browser against the local app. Sign-in registers the machine and starts sync.
 The server reconnects automatically on restart. You can keep working offline.
 In Settings → Environments, Sign out stops sync and remote access while keeping history.

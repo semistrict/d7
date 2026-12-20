@@ -29,7 +29,7 @@ import {
 } from "@t3tools/shared/realtimeVoiceTools";
 import type { WorkspaceHubDO } from "../durable-objects/workspace-hub-do.ts";
 import { threadComputeStub, type AppEnv } from "../env.ts";
-import { hasDockyardPermission } from "../lib/bouncer-config.ts";
+import { hasDockyardPermission } from "../lib/permissions.ts";
 import { emitLog } from "../lib/observability.ts";
 import { mintSandboxBrokerToken } from "../lib/sandbox-broker.ts";
 import { vmIdForThread } from "../lib/sandbox-runner.ts";

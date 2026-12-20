@@ -4,11 +4,8 @@ import { userProfileStub, type AppEnv } from "../env.ts";
 import { decryptJson, encryptJson } from "../lib/crypto.ts";
 import {
   GITHUB_OAUTH_REFRESH_LEAD_MS,
-  fetchGitHubUser,
-  pollGitHubDeviceToken,
   refreshGitHubOAuthToken,
   resolveGitHubClientId,
-  startGitHubDeviceFlow,
 } from "../lib/github.ts";
 import {
   buildHarnessAuthorizeUrl,
@@ -231,79 +228,6 @@ export class OrgMemberDO extends DurableObject<AppEnv> {
     }
 
     return { token: secret.accessToken, githubLogin: row.github_login };
-  }
-
-  async startGitHubDeviceLogin(): Promise<{
-    readonly stateId: string;
-    readonly userCode: string;
-    readonly verificationUri: string;
-    readonly intervalSeconds: number;
-  }> {
-    const clientId = resolveGitHubClientId(this.env.GITHUB_CLIENT_ID);
-    const challenge = await startGitHubDeviceFlow(clientId);
-    const stateId = `ghdev_${crypto.randomUUID().replaceAll("-", "")}`;
-    const now = Date.now();
-    this.ctx.storage.sql.exec("DELETE FROM provider_oauth_states WHERE expires_at < ?", now);
-    this.ctx.storage.sql.exec(
-      `INSERT INTO provider_oauth_states (state_id, driver, code_verifier, expires_at, created_at)
-       VALUES (?, 'github-device', ?, ?, ?)`,
-      stateId,
-      challenge.deviceCode,
-      now + challenge.expiresIn * 1000,
-      now,
-    );
-    return {
-      stateId,
-      userCode: challenge.userCode,
-      verificationUri: challenge.verificationUri,
-      intervalSeconds: challenge.interval,
-    };
-  }
-
-  async pollGitHubDeviceLogin(stateId: string): Promise<
-    | { readonly status: "pending"; readonly slowDown: boolean }
-    | { readonly status: "expired"; readonly error?: string }
-    | {
-        readonly status: "connected";
-        readonly githubLogin: string;
-        readonly avatarUrl: string | null;
-      }
-  > {
-    const row = this.ctx.storage.sql
-      .exec<{ code_verifier: string; expires_at: number }>(
-        "SELECT code_verifier, expires_at FROM provider_oauth_states WHERE state_id = ? AND driver = 'github-device'",
-        stateId,
-      )
-      .toArray()[0];
-    if (!row || row.expires_at <= Date.now()) {
-      this.ctx.storage.sql.exec("DELETE FROM provider_oauth_states WHERE state_id = ?", stateId);
-      return { status: "expired", error: "GitHub device code expired. Please try again." };
-    }
-    const clientId = resolveGitHubClientId(this.env.GITHUB_CLIENT_ID);
-    const polled = await pollGitHubDeviceToken(clientId, row.code_verifier);
-    if (polled.status === "authorization_pending") {
-      return { status: "pending", slowDown: false };
-    }
-    if (polled.status === "slow_down") {
-      return { status: "pending", slowDown: true };
-    }
-    this.ctx.storage.sql.exec("DELETE FROM provider_oauth_states WHERE state_id = ?", stateId);
-    if (polled.status !== "authorized" || !polled.accessToken) {
-      return { status: "expired", error: polled.error ?? "GitHub authorization failed." };
-    }
-    const ghUser = await fetchGitHubUser(polled.accessToken);
-    const now = Date.now();
-    await this.storeGitHubOAuth({
-      githubLogin: ghUser.login,
-      accessToken: polled.accessToken,
-      refreshToken: polled.refreshToken ?? null,
-      expiresAt: polled.expiresIn ? now + polled.expiresIn * 1000 : 0,
-    });
-    return {
-      status: "connected",
-      githubLogin: ghUser.login,
-      avatarUrl: ghUser.avatarUrl,
-    };
   }
 
   async storeProviderCredential(input: {

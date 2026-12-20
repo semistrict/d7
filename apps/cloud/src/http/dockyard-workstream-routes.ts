@@ -1,7 +1,7 @@
 import { isWorkstreamStoreError } from "../durable-objects/workstream-store.ts";
 import { orgStub, workspaceHubStub, type AppEnv } from "../env.ts";
 import { fromOwnPage } from "../lib/auth-request.ts";
-import { hasDockyardPermission } from "../lib/bouncer-config.ts";
+import { hasDockyardPermission } from "../lib/permissions.ts";
 import { formatOrgMemberLabel } from "../lib/message-author.ts";
 import { resolveContainerBrokerOrigin } from "../lib/sandbox-broker.ts";
 import { hubIdForOrg } from "../lib/sandbox-runner.ts";
@@ -82,6 +82,16 @@ export async function handleDockyardWorkstreamRoutes(
   const { pathname } = url;
   const method = request.method.toUpperCase();
 
+  if (
+    method !== "GET" &&
+    method !== "HEAD" &&
+    method !== "OPTIONS" &&
+    session.sessionMethod === "browser-session-cookie" &&
+    !fromOwnPage(request, false)
+  ) {
+    return json({ error: "Cross-origin request denied." }, 403);
+  }
+
   // ── Live Presence & Workstream Push WebSocket ───────────────────────────
   if (pathname === "/api/dockyard/live/ws") {
     if (method !== "GET" || request.headers.get("upgrade")?.toLowerCase() !== "websocket") {
@@ -155,6 +165,15 @@ export async function handleDockyardWorkstreamRoutes(
             (v): v is string => typeof v === "string",
           );
         }
+        let collaboratorTeamIds: Array<string> | undefined;
+        if (body.collaboratorTeamIds !== undefined) {
+          if (!Array.isArray(body.collaboratorTeamIds)) {
+            return json({ error: "collaboratorTeamIds must be an array of strings" }, 400);
+          }
+          collaboratorTeamIds = body.collaboratorTeamIds.filter(
+            (v): v is string => typeof v === "string",
+          );
+        }
         const access = await hub.updateThreadAccess({
           orgId: session.orgId,
           threadId,
@@ -162,6 +181,7 @@ export async function handleDockyardWorkstreamRoutes(
           canWrite,
           ...(accessMode !== undefined ? { accessMode } : {}),
           ...(collaboratorUserIds !== undefined ? { collaboratorUserIds } : {}),
+          ...(collaboratorTeamIds !== undefined ? { collaboratorTeamIds } : {}),
         });
         return json({ access }, 200);
       }
@@ -205,7 +225,12 @@ export async function handleDockyardWorkstreamRoutes(
   try {
     // GET /api/dockyard/workstreams
     if (pathname === "/api/dockyard/workstreams" && method === "GET") {
-      const result = await hub.listWorkstreams(session.orgId, viewer);
+      const teamSlug = url.searchParams.get("team")?.trim() || null;
+      const result = await hub.listWorkstreams(
+        session.orgId,
+        viewer,
+        teamSlug ? { teamSlug } : undefined,
+      );
       return json(result, 200);
     }
 
@@ -228,6 +253,10 @@ export async function handleDockyardWorkstreamRoutes(
           : {}),
         ...(body.defaultBranch === null || typeof body.defaultBranch === "string"
           ? { defaultBranch: body.defaultBranch }
+          : {}),
+        ...(body.teamId === null || typeof body.teamId === "string" ? { teamId: body.teamId } : {}),
+        ...(body.teamSlug === null || typeof body.teamSlug === "string"
+          ? { teamSlug: body.teamSlug }
           : {}),
         ...(typeof body.brief === "string" ? { brief: body.brief } : {}),
         ...(Array.isArray(body.initialTasks)
@@ -290,6 +319,12 @@ export async function handleDockyardWorkstreamRoutes(
             : {}),
           ...(body.defaultBranch === null || typeof body.defaultBranch === "string"
             ? { defaultBranch: body.defaultBranch }
+            : {}),
+          ...(body.teamId === null || typeof body.teamId === "string"
+            ? { teamId: body.teamId }
+            : {}),
+          ...(body.teamSlug === null || typeof body.teamSlug === "string"
+            ? { teamSlug: body.teamSlug }
             : {}),
           ...(typeof body.brief === "string" ? { brief: body.brief } : {}),
         };

@@ -1,5 +1,6 @@
 import { orgStub, workspaceHubStub, type AppEnv } from "../env.ts";
 import { loadCloudflareAiModels } from "../lib/cloudflare-models.ts";
+import { createForgeProvider } from "../lib/forge/index.ts";
 import { normalizeRepoFullName } from "../lib/github.ts";
 import { resolveContainerBrokerOrigin, verifySandboxBrokerToken } from "../lib/sandbox-broker.ts";
 import { hubIdForOrg } from "../lib/sandbox-runner.ts";
@@ -359,15 +360,18 @@ export async function handleSandboxBrokerRoutes(
 
   // POST /_sandbox-broker/git-credential — serves git-credential(1) protocol
   if (url.pathname === "/_sandbox-broker/git-credential" && method === "POST") {
+    const forge = createForgeProvider(env);
     const body = await request.text();
     const attrs = parseGitCredentialInput(body);
-    const host = (attrs.host ?? "github.com").toLowerCase();
-    if (host !== "github.com") {
+    const host = (attrs.host ?? forge.host).toLowerCase();
+    if (host !== forge.host) {
       return new Response(null, { status: 204 });
     }
     const rawPath = attrs.path?.trim() ?? "";
     const repoFromPath =
-      rawPath && rawPath.toLowerCase() !== "github/token" ? normalizeRepoFullName(rawPath) : null;
+      rawPath && rawPath.toLowerCase() !== "github/token"
+        ? normalizeRepoFullName(rawPath, forge.host)
+        : null;
     let repoFullName = claims.repoFullName ?? repoFromPath ?? "";
     if (claims.repoFullName) {
       if (repoFromPath && repoFromPath.toLowerCase() !== claims.repoFullName.toLowerCase()) {
@@ -778,9 +782,14 @@ export async function handleSandboxBrokerRoutes(
       const caller = await resolveWorkstreamCallerThreadId(url.searchParams.get("callerThreadId"));
       if (!caller.ok) return caller.response;
       const status = url.searchParams.get("status")?.trim() || undefined;
+      const teamSlug =
+        url.searchParams.get("teamSlug")?.trim() ||
+        url.searchParams.get("team")?.trim() ||
+        undefined;
       return workstreamBrokerResponse(
         await hub.agentWorkstreamList(caller.threadId, {
           ...(status ? { status } : {}),
+          ...(teamSlug ? { teamSlug } : {}),
           actingUserId: claims.userId,
         }),
         200,
@@ -807,7 +816,7 @@ export async function handleSandboxBrokerRoutes(
       const result = await hub.agentWorkstreamCreate(callerThreadId, {
         title: typeof body.title === "string" ? body.title : "",
         ...pickStrings(body, ["goal", "brief", "template"]),
-        ...pickNullableStrings(body, ["defaultBranch", "projectId"]),
+        ...pickNullableStrings(body, ["defaultBranch", "projectId", "teamId", "teamSlug"]),
         ...(Array.isArray(body.initialTasks)
           ? {
               initialTasks: body.initialTasks as ReadonlyArray<string | WorkstreamInitialItemInput>,
@@ -834,7 +843,7 @@ export async function handleSandboxBrokerRoutes(
       const { body, callerThreadId } = parsed;
       const result = await hub.agentWorkstreamUpdate(callerThreadId, {
         ...pickStrings(body, ["workstreamId", "title", "goal", "brief", "status", "template"]),
-        ...pickNullableStrings(body, ["defaultBranch", "projectId"]),
+        ...pickNullableStrings(body, ["defaultBranch", "projectId", "teamId", "teamSlug"]),
         ...(Array.isArray(body.deleteItemIds)
           ? {
               deleteItemIds: body.deleteItemIds.filter((v): v is string => typeof v === "string"),

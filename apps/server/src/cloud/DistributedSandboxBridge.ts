@@ -1049,6 +1049,7 @@ export const workstreamList = Effect.fn("DistributedSandboxBridge.workstreamList
   return yield* workstreamBrokerGet(
     `/workstreams${workstreamQuery([
       ["status", input?.status],
+      ["teamSlug", input?.teamSlug],
       ["callerThreadId", input?.callerThreadId],
     ])}`,
   );

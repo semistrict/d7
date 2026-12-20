@@ -3,14 +3,24 @@ import { verifyDpopProof, type DpopVerificationResult } from "@t3tools/shared/dp
 import type { OrgRecord } from "../durable-objects/org-registry-do.ts";
 import { orgStub, type AppEnv } from "../env.ts";
 import { decryptJson, encryptJson, randomToken } from "./crypto.ts";
-import { isDockyardOrgAdmin } from "./bouncer-config.ts";
+import { isDockyardOrgAdmin } from "./permissions.ts";
 
 export const SESSION_COOKIE_NAME = "dockyard7_session";
+export const OAUTH_STATE_COOKIE_NAME = "dockyard7_oauth_state";
 export const REMOTE_ACCESS_TOKEN_PREFIX = "d7s1.";
 export const WS_TICKET_PREFIX = "d7t1.";
 export const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+export const OAUTH_STATE_TTL_MS = 10 * 60 * 1000;
 export const DPOP_ACCESS_TOKEN_TTL_MS = 60 * 60 * 1000;
 export const WS_TICKET_TTL_MS = 60 * 1000;
+
+export interface OAuthStatePayload {
+  readonly state: string;
+  readonly codeVerifier: string;
+  readonly returnTo: string;
+  readonly requestedOrgSlug: string | null;
+  readonly expiresAt: number;
+}
 
 export function publicCloudEnvironmentId(origin: string): string {
   try {
@@ -24,26 +34,25 @@ export function publicCloudEnvironmentId(origin: string): string {
 
 export interface CloudSession {
   readonly sessionId: string;
-  /** Bouncer pairwise user subject (`usr_...`), or `usr_dev_*` in local dev quick-login. */
+  /** Canonical Forge user ID (`gh:<id>` or `gl:<id>`), or `usr_dev_*` in local dev quick-login. */
   readonly userId: string;
-  /** Bouncer organization ID (`org_...`). */
+  /** Canonical Forge organization ID (`gh_org_<id>`, `gh_user_<id>`, `gl_group_<id>`, `gl_user_<id>`, or `org_dev_*`). */
   readonly orgId: string;
   readonly orgSlug: string;
   readonly orgName: string;
-  /** Primary Bouncer role slug (e.g. "admin", "developer", "member", "viewer", "org-*"). */
+  /** Primary org role ("admin", "member", or "viewer"). */
   readonly role: string;
-  /** All assigned Bouncer role slugs for this organization. */
+  /** Assigned org roles. */
   readonly roles: ReadonlyArray<string>;
-  /** Flattened Bouncer permission slugs resolved from `roles`. */
+  /** Flattened permission slugs resolved from `roles`. */
   readonly permissions: ReadonlyArray<string>;
   readonly isAdmin: boolean;
-  /** Optional linked GitHub handle for repository integration (empty if not connected). */
+  /** Forge login handle (e.g. GitHub username). */
   readonly githubLogin: string;
   readonly displayName: string;
   readonly avatarUrl: string | null;
-  /** Always null for Bouncer sessions (privacy-first; Bouncer never shares raw emails). */
   readonly email: string | null;
-  readonly authProvider?: "bouncer" | "dev";
+  readonly authProvider?: "github" | "gitlab" | "dev";
   readonly issuedAt: number;
   readonly expiresAt: number;
   readonly sessionMethod?: ServerAuthSessionMethod;
@@ -153,6 +162,58 @@ export function clearSessionCookies(secure: boolean, cookieDomain?: string | nul
   if (cookieDomain) {
     out.push(
       serializeCookie(SESSION_COOKIE_NAME, "", {
+        maxAgeSeconds: 0,
+        secure,
+        domain: cookieDomain,
+      }),
+    );
+  }
+  return out;
+}
+
+export async function sealOAuthStateCookie(
+  env: Pick<AppEnv, "SESSION_SECRET">,
+  payload: Omit<OAuthStatePayload, "expiresAt"> & { readonly expiresAt?: number },
+  secure: boolean,
+  cookieDomain?: string | null,
+): Promise<string> {
+  const full: OAuthStatePayload = {
+    state: payload.state,
+    codeVerifier: payload.codeVerifier,
+    returnTo: payload.returnTo,
+    requestedOrgSlug: payload.requestedOrgSlug,
+    expiresAt: payload.expiresAt ?? Date.now() + OAUTH_STATE_TTL_MS,
+  };
+  const sealed = await encryptJson(env.SESSION_SECRET, "dockyard7-oauth-state", full);
+  return serializeCookie(OAUTH_STATE_COOKIE_NAME, sealed, {
+    maxAgeSeconds: Math.floor(OAUTH_STATE_TTL_MS / 1000),
+    secure,
+    domain: cookieDomain ?? null,
+  });
+}
+
+export async function readOAuthStateCookie(
+  request: Request,
+  env: Pick<AppEnv, "SESSION_SECRET">,
+): Promise<OAuthStatePayload | null> {
+  const cookies = parseCookies(request.headers.get("Cookie"));
+  const raw = cookies[OAUTH_STATE_COOKIE_NAME];
+  if (!raw) return null;
+  const decoded = await decryptJson<OAuthStatePayload>(
+    env.SESSION_SECRET,
+    "dockyard7-oauth-state",
+    raw,
+  );
+  if (!decoded || !decoded.state || !decoded.codeVerifier) return null;
+  if (decoded.expiresAt <= Date.now()) return null;
+  return decoded;
+}
+
+export function clearOAuthStateCookie(secure: boolean, cookieDomain?: string | null): string[] {
+  const out = [serializeCookie(OAUTH_STATE_COOKIE_NAME, "", { maxAgeSeconds: 0, secure })];
+  if (cookieDomain) {
+    out.push(
+      serializeCookie(OAUTH_STATE_COOKIE_NAME, "", {
         maxAgeSeconds: 0,
         secure,
         domain: cookieDomain,

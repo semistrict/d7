@@ -32,19 +32,14 @@ export interface AppEnv {
   SANDBOX_VM_DO: DurableObjectNamespace<SandboxVmDO>;
   DURABLE_PI_THREAD_DO?: DurableObjectNamespace<DurablePiThreadDO>;
 
-  /** Bouncer OIDC issuer URL (default: "https://bouncer.semistrict.com"). */
-  BOUNCER_ISSUER?: string;
-  /** Optional explicit OIDC client_id / origin override (defaults to canonical apex origin). */
-  BOUNCER_ORIGIN?: string;
-  /** Set "true" to require admin approval in Bouncer before issuing tokens. */
-  BOUNCER_WAITLIST?: string;
-  /** Optional comma-separated admin emails, sealed into `/.well-known/bouncer.json`. */
-  BOUNCER_ADMINS?: string;
-  /** ML-DSA-65 origin key seed (`bqs_...`): publishes `/.well-known/bouncer.json` and signs token requests. */
-  BOUNCER_ORIGIN_SEED?: string;
-
+  /** Forge OAuth provider: "github" (default) or "gitlab". */
+  FORGE_PROVIDER?: string;
   GITHUB_CLIENT_ID?: string;
   GITHUB_CLIENT_SECRET?: string;
+  GITHUB_HOST?: string;
+  GITLAB_CLIENT_ID?: string;
+  GITLAB_CLIENT_SECRET?: string;
+  GITLAB_HOST?: string;
   APP_DISPLAY_NAME?: string;
   BASE_DOMAIN?: string;
   PREVIEW_DOMAIN?: string;

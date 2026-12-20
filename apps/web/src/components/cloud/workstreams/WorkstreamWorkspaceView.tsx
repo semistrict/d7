@@ -86,6 +86,8 @@ import {
 
 type ArtifactTab = "brief" | "tasks" | "checks" | "notes";
 
+const ORG_WIDE_TEAM_VALUE = "__org_wide__";
+
 const STATUS_OPTIONS: ReadonlyArray<{ readonly value: WorkstreamStatus; readonly label: string }> =
   [
     { value: "active", label: msg("Active") },
@@ -1054,6 +1056,24 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
     applyWorkstreamRecord(result.data.workstream);
   };
 
+  const handleTeamChange = async (nextTeamId: string | null) => {
+    if (!workstream) return;
+    const result = await updateWorkstream(workstream.id, { teamId: nextTeamId });
+    if (!result.ok) {
+      toastManager.add({
+        type: "error",
+        title: gt`Could not update team`,
+        description: result.error,
+      });
+      return;
+    }
+    applyWorkstreamRecord(result.data.workstream);
+    toastManager.add({
+      type: "success",
+      title: nextTeamId ? gt`Updated workstream team` : gt`Workstream set to Org-wide`,
+    });
+  };
+
   const handleCreateTrack = async (openAfter: boolean) => {
     if (!workstream || creatingTrack) return;
     setCreatingTrack(true);
@@ -1225,6 +1245,16 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
   const doneTaskCount = tasks.filter((task) => task.status === "done").length;
   const passingCheckCount = checks.filter((check) => check.status === "passing").length;
 
+  const orgTeams = [...(dockyardContext?.teams ?? [])].toSorted((a, b) => {
+    if (a.isMember !== b.isMember) return a.isMember ? -1 : 1;
+    return a.name.localeCompare(b.name);
+  });
+  const currentTeam = workstream?.teamId
+    ? (orgTeams.find((team) => team.teamId === workstream.teamId) ?? null)
+    : null;
+  const currentTeamSlug = currentTeam?.slug ?? workstream?.teamSlug ?? null;
+  const currentTeamLabel = currentTeamSlug ? `@${currentTeamSlug}` : gt`Org-wide`;
+
   const currentStatusLabel = workstream
     ? m(
         STATUS_OPTIONS.find((option) => option.value === workstream.status)?.label ??
@@ -1277,6 +1307,37 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
                   </SelectPopup>
                 </Select>
               </div>
+            ) : null}
+            {workstream ? (
+              orgTeams.length > 0 ? (
+                <div className="min-w-28 shrink-0">
+                  <Select
+                    value={workstream.teamId ?? ORG_WIDE_TEAM_VALUE}
+                    onValueChange={(value) => {
+                      if (typeof value === "string") {
+                        void handleTeamChange(value === ORG_WIDE_TEAM_VALUE ? null : value);
+                      }
+                    }}
+                  >
+                    <SelectTrigger size="xs" aria-label={gt`Workstream team`}>
+                      <SelectValue>{currentTeamLabel}</SelectValue>
+                    </SelectTrigger>
+                    <SelectPopup>
+                      <SelectItem value={ORG_WIDE_TEAM_VALUE}>{gt`Org-wide`}</SelectItem>
+                      {orgTeams.map((team) => (
+                        <SelectItem key={team.teamId} value={team.teamId}>
+                          @{team.slug}
+                        </SelectItem>
+                      ))}
+                    </SelectPopup>
+                  </Select>
+                </div>
+              ) : (
+                <Badge variant="outline" size="sm">
+                  <UsersIcon />
+                  <span>{currentTeamLabel}</span>
+                </Badge>
+              )
             ) : null}
             {project ? (
               <Badge variant="outline" size="sm">

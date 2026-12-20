@@ -47,6 +47,8 @@ const WorkstreamSplitEntry = Schema.Struct({
   template: Schema.optional(WorkstreamTemplate),
   defaultBranch: Schema.optional(Schema.NullOr(Schema.String)),
   projectId: Schema.optional(Schema.NullOr(Schema.String)),
+  teamSlug: Schema.optional(Schema.NullOr(Schema.String)),
+  teamId: Schema.optional(Schema.NullOr(Schema.String)),
   itemIds: Schema.optional(Schema.Array(Schema.String)),
   threadIds: Schema.optional(Schema.Array(Schema.String)),
   initialTasks: Schema.optional(Schema.Array(WorkstreamInitialTaskInput)),
@@ -79,6 +81,11 @@ const WorkstreamListTool = Tool.make("workstream_list", {
     "List organization Workstreams (id, title, goal, status, branch, task/check/track counts) and see which Workstream this thread belongs to.",
   parameters: Schema.Struct({
     status: Schema.optional(WorkstreamStatus),
+    teamSlug: Schema.optional(
+      Schema.String.annotate({
+        description: "Filter workstreams by team slug (e.g. 'core-eng').",
+      }),
+    ),
   }),
 })
   .annotate(Tool.Readonly, true)
@@ -108,6 +115,16 @@ const WorkstreamCreateTool = Tool.make("workstream_create", {
     template: Schema.optional(WorkstreamTemplate),
     defaultBranch: ClearableString,
     projectId: ClearableString,
+    teamSlug: Schema.optionalKey(
+      Schema.NullOr(Schema.String).annotate({
+        description: "Optional organization team slug or ID to scope this workstream to.",
+      }),
+    ).annotateKey({ advertiseNull: true }),
+    teamId: Schema.optionalKey(
+      Schema.NullOr(Schema.String).annotate({
+        description: "Optional organization team slug or ID to scope this workstream to.",
+      }),
+    ).annotateKey({ advertiseNull: true }),
     initialTasks: Schema.optional(Schema.Array(WorkstreamInitialTaskInput)),
     initialChecks: Schema.optional(Schema.Array(WorkstreamInitialCheckInput)),
     attachCurrentThread: Schema.optional(
@@ -121,7 +138,7 @@ const WorkstreamCreateTool = Tool.make("workstream_create", {
 const WorkstreamUpdateTool = Tool.make("workstream_update", {
   ...shared,
   description:
-    "Modify any top-level aspect of a Workstream (title, goal, brief, status, template, defaultBranch, projectId) or delete obsolete tasks/checks/notes via deleteItemIds.",
+    "Modify any top-level aspect of a Workstream (title, goal, brief, status, template, defaultBranch, projectId, teamSlug, teamId) or delete obsolete tasks/checks/notes via deleteItemIds.",
   parameters: Schema.Struct({
     workstreamId: Schema.optional(Schema.String),
     title: Schema.optional(Schema.String),
@@ -131,6 +148,16 @@ const WorkstreamUpdateTool = Tool.make("workstream_update", {
     template: Schema.optional(WorkstreamTemplate),
     defaultBranch: ClearableString,
     projectId: ClearableString,
+    teamSlug: Schema.optionalKey(
+      Schema.NullOr(Schema.String).annotate({
+        description: 'Team slug to scope to, or null/"" to clear back to org-wide.',
+      }),
+    ).annotateKey({ advertiseNull: true }),
+    teamId: Schema.optionalKey(
+      Schema.NullOr(Schema.String).annotate({
+        description: 'Team ID to scope to, or null/"" to clear back to org-wide.',
+      }),
+    ).annotateKey({ advertiseNull: true }),
     deleteItemIds: Schema.optional(
       Schema.Array(Schema.String).annotate({ description: "Task/check/note IDs to delete." }),
     ),

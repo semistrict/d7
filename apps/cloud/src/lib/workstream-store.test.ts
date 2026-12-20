@@ -3,10 +3,12 @@ import { createRegistry } from "@earendil-works/pi-durable";
 import { describe, expect, it, vi } from "vite-plus/test";
 import {
   THREAD_ACCESS_MIGRATION_STATEMENTS,
+  THREAD_ACCESS_TEAM_MIGRATION_STATEMENTS,
   ThreadAccessStore,
 } from "../durable-objects/thread-access-store.ts";
 import {
   WORKSTREAM_MIGRATION_STATEMENTS,
+  WORKSTREAM_TEAM_MIGRATION_STATEMENTS,
   WorkstreamStore,
   detectTrackNeedsHuman,
   parseTrackSummaryFromShell,
@@ -62,6 +64,12 @@ function createTestSql(): {
     db.exec(stmt);
   }
   for (const stmt of THREAD_ACCESS_MIGRATION_STATEMENTS) {
+    db.exec(stmt);
+  }
+  for (const stmt of WORKSTREAM_TEAM_MIGRATION_STATEMENTS) {
+    db.exec(stmt);
+  }
+  for (const stmt of THREAD_ACCESS_TEAM_MIGRATION_STATEMENTS) {
     db.exec(stmt);
   }
   const sql: WorkstreamSqlLike = {
@@ -734,6 +742,48 @@ describe("WorkstreamStore", () => {
       store.listItemsForWorkstream(source.id).some((i) => i.id === sourceItemsBefore[0]!.id),
     ).toBe(true);
   });
+
+  it("supports team scoping, team filtering, and team inheritance/clearing across update and split", () => {
+    const { sql } = createTestSql();
+    const store = new WorkstreamStore(sql);
+
+    const coreWs = store.createWorkstream({
+      title: "Core API",
+      teamId: "gh_team_1",
+      teamSlug: "core",
+      teamName: "Core",
+    });
+    const orgWideWs = store.createWorkstream({
+      title: "Org Wide",
+    });
+
+    expect(coreWs.workstream.teamId).toBe("gh_team_1");
+    expect(coreWs.workstream.teamSlug).toBe("core");
+    expect(coreWs.workstream.teamName).toBe("Core");
+    expect(orgWideWs.workstream.teamId).toBeNull();
+
+    const filtered = store.listWorkstreams(undefined, undefined, { teamSlug: "core" });
+    expect(filtered.workstreams.map((w) => w.id)).toEqual([coreWs.workstream.id]);
+
+    const splitRes = store.splitWorkstream({
+      sourceWorkstreamId: coreWs.workstream.id,
+      splits: [
+        { title: "Inherited Team Split" },
+        { title: "Org-Wide Split", teamId: null, teamSlug: null, teamName: null },
+      ],
+    });
+    expect(splitRes.created[0]?.workstream.teamSlug).toBe("core");
+    expect(splitRes.created[1]?.workstream.teamId).toBeNull();
+
+    const cleared = store.updateWorkstream(coreWs.workstream.id, {
+      teamId: null,
+      teamSlug: null,
+      teamName: null,
+    });
+    expect(cleared?.teamId).toBeNull();
+    expect(cleared?.teamSlug).toBeNull();
+    expect(cleared?.teamName).toBeNull();
+  });
 });
 
 describe("createWorkstreamToolsExtension", () => {
@@ -745,6 +795,9 @@ describe("createWorkstreamToolsExtension", () => {
     status: "active",
     projectId: "prj_1",
     defaultBranch: "main",
+    teamId: null,
+    teamSlug: null,
+    teamName: null,
     brief: "Detailed brief",
     createdByUserId: "usr_1",
     createdByName: "Alice",

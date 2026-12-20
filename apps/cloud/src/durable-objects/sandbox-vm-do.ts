@@ -8,11 +8,13 @@ import { DurableObject } from "cloudflare:workers";
 import { runSqlMigrations, type SqlMigration } from "../db/migrate.ts";
 import {
   orgMemberStub,
+  userProfileStub,
   type AppEnv,
   type SandboxBackendKind,
   type SandboxVmExports,
 } from "../env.ts";
 import { loadCloudflareAiModels, OPENCODE_CATALOG_VERSION } from "../lib/cloudflare-models.ts";
+import { createForgeProvider } from "../lib/forge/index.ts";
 import {
   canReleaseSandbox,
   formatHotbedSessionId,
@@ -1579,14 +1581,23 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
             launchCtx.userId,
           ).catch(() => null),
           // Keep GIT_AUTHOR_* / GIT_COMMITTER_* tied to the acting user, not another org member.
-          orgMemberStub(this.env, launchCtx.orgId, launchCtx.userId)
-            .getFreshGitHubToken(launchCtx.userId)
-            .catch(() => null),
+          userProfileStub(this.env, launchCtx.userId)
+            .getFreshForgeToken()
+            .then((t) => (t ? { token: t.accessToken, githubLogin: t.login } : null))
+            .catch(() => null)
+            .then(
+              (forgeTok) =>
+                forgeTok ??
+                orgMemberStub(this.env, launchCtx.orgId, launchCtx.userId)
+                  .getFreshGitHubToken(launchCtx.userId)
+                  .catch(() => null),
+            ),
         ]);
 
+    const forge = createForgeProvider(this.env);
     const gitUserName = (githubAuth?.githubLogin || launchCtx.userId).trim();
     const gitUserEmail = githubAuth?.githubLogin
-      ? `${githubAuth.githubLogin}@users.noreply.github.com`
+      ? `${githubAuth.githubLogin}@users.noreply.${forge.host}`
       : `${launchCtx.userId}@users.noreply.d7.semistrict.com`;
 
     const brokerBase = launchCtx.brokerOrigin.replace(/\/+$/, "");
@@ -3145,10 +3156,12 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
             DOCKYARD_BROKER_URL: input.brokerOrigin,
             DOCKYARD_BROKER_TOKEN: input.brokerToken,
           };
+          const forge = createForgeProvider(this.env);
+          const repoCloneUrl = `https://${forge.host}/${input.repoFullName}.git`;
           if (input.githubToken) {
-            const authB64 = btoa(`x-access-token:${input.githubToken}`);
+            const authB64 = btoa(`${forge.gitHttpUsername}:${input.githubToken}`);
             gitEnv.GIT_CONFIG_COUNT = "1";
-            gitEnv.GIT_CONFIG_KEY_0 = "http.https://github.com/.extraheader";
+            gitEnv.GIT_CONFIG_KEY_0 = `http.https://${forge.host}/.extraheader`;
             gitEnv.GIT_CONFIG_VALUE_0 = `AUTHORIZATION: basic ${authB64}`;
           }
           const cloneOut = await this.runtimeExec(
@@ -3158,7 +3171,7 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
               "--depth=50",
               "--branch",
               input.defaultBranch,
-              `https://github.com/${input.repoFullName}.git`,
+              repoCloneUrl,
               targetDir,
             ],
             { env: gitEnv, timeoutMs: 120_000 },
@@ -3166,13 +3179,7 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
           if (cloneOut.exitCode !== 0) {
             await this.clearNonGitWorkspaceDir(targetDir);
             const retryOut = await this.runtimeExec(
-              [
-                "git",
-                "clone",
-                "--depth=50",
-                `https://github.com/${input.repoFullName}.git`,
-                targetDir,
-              ],
+              ["git", "clone", "--depth=50", repoCloneUrl, targetDir],
               { env: gitEnv, timeoutMs: 120_000 },
             );
             if (retryOut.exitCode !== 0) {
@@ -3731,10 +3738,12 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
           DOCKYARD_BROKER_URL: input.brokerOrigin,
           DOCKYARD_BROKER_TOKEN: input.brokerToken,
         };
+        const forge = createForgeProvider(this.env);
+        const repoCloneUrl = `https://${forge.host}/${input.repoFullName}.git`;
         if (input.githubToken) {
-          const authB64 = btoa(`x-access-token:${input.githubToken}`);
+          const authB64 = btoa(`${forge.gitHttpUsername}:${input.githubToken}`);
           gitEnv.GIT_CONFIG_COUNT = "1";
-          gitEnv.GIT_CONFIG_KEY_0 = "http.https://github.com/.extraheader";
+          gitEnv.GIT_CONFIG_KEY_0 = `http.https://${forge.host}/.extraheader`;
           gitEnv.GIT_CONFIG_VALUE_0 = `AUTHORIZATION: basic ${authB64}`;
         }
 
@@ -3747,7 +3756,7 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
               "--depth=50",
               "--branch",
               input.defaultBranch,
-              `https://github.com/${input.repoFullName}.git`,
+              repoCloneUrl,
               input.workspaceRoot,
             ],
             { env: gitEnv, timeoutMs: 120_000 },
@@ -3755,13 +3764,7 @@ export class SandboxVmDO extends DurableObject<AppEnv> {
           if (cloneOut.exitCode !== 0) {
             await this.clearNonGitWorkspaceDir(input.workspaceRoot);
             const retryOut = await this.runtimeExec(
-              [
-                "git",
-                "clone",
-                "--depth=50",
-                `https://github.com/${input.repoFullName}.git`,
-                input.workspaceRoot,
-              ],
+              ["git", "clone", "--depth=50", repoCloneUrl, input.workspaceRoot],
               { env: gitEnv, timeoutMs: 120_000 },
             );
             if (retryOut.exitCode !== 0) {

@@ -20,6 +20,7 @@ export interface ThreadAccessSummary {
   readonly ownerDisplayName: string | null;
   readonly accessMode: ThreadAccessMode;
   readonly collaboratorUserIds: ReadonlyArray<string>;
+  readonly collaboratorTeamIds: ReadonlyArray<string>;
   readonly myRole: ThreadAccessRole;
 }
 
@@ -95,6 +96,9 @@ export interface WorkstreamRecord {
   readonly status: WorkstreamStatus;
   readonly projectId: string | null;
   readonly defaultBranch: string | null;
+  readonly teamId: string | null;
+  readonly teamSlug: string | null;
+  readonly teamName: string | null;
   readonly brief: string;
   readonly createdByUserId: string | null;
   readonly createdByName: string | null;
@@ -176,6 +180,9 @@ export interface CreateWorkstreamInput {
   readonly status?: WorkstreamStatus | string | null;
   readonly projectId?: string | null;
   readonly defaultBranch?: string | null;
+  readonly teamId?: string | null;
+  readonly teamSlug?: string | null;
+  readonly teamName?: string | null;
   readonly brief?: string | null;
   readonly createdByUserId?: string | null;
   readonly createdByName?: string | null;
@@ -191,6 +198,9 @@ export interface UpdateWorkstreamPatch {
   readonly status?: WorkstreamStatus | string;
   readonly projectId?: string | null;
   readonly defaultBranch?: string | null;
+  readonly teamId?: string | null;
+  readonly teamSlug?: string | null;
+  readonly teamName?: string | null;
   readonly brief?: string;
 }
 
@@ -225,6 +235,9 @@ export interface WorkstreamSplitSpec {
   readonly template?: WorkstreamTemplate | string | null;
   readonly defaultBranch?: string | null;
   readonly projectId?: string | null;
+  readonly teamId?: string | null;
+  readonly teamSlug?: string | null;
+  readonly teamName?: string | null;
   readonly itemIds?: ReadonlyArray<string>;
   readonly threadIds?: ReadonlyArray<string>;
   readonly initialTasks?: ReadonlyArray<string | WorkstreamInitialItemInput>;

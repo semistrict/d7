@@ -17,7 +17,14 @@ export interface ThreadAccessSummary {
   readonly ownerDisplayName: string | null;
   readonly accessMode: ThreadAccessMode;
   readonly collaboratorUserIds: ReadonlyArray<string>;
+  readonly collaboratorTeamIds?: ReadonlyArray<string>;
   readonly myRole: ThreadAccessRole;
+}
+
+export interface UpdateThreadAccessInput {
+  readonly accessMode?: ThreadAccessMode;
+  readonly collaboratorUserIds?: ReadonlyArray<string>;
+  readonly collaboratorTeamIds?: ReadonlyArray<string>;
 }
 
 export interface ThreadForkContext {
@@ -49,6 +56,9 @@ export interface WorkstreamRecord {
   readonly projectId: string | null;
   readonly defaultBranch: string | null;
   readonly brief: string;
+  readonly teamId?: string | null;
+  readonly teamSlug?: string | null;
+  readonly teamName?: string | null;
   readonly createdByUserId: string | null;
   readonly createdByName: string | null;
   readonly createdAt: string;
@@ -130,6 +140,9 @@ export interface UpdateWorkstreamInput {
   readonly projectId?: string | null;
   readonly defaultBranch?: string | null;
   readonly brief?: string;
+  readonly teamId?: string | null;
+  readonly teamSlug?: string | null;
+  readonly teamName?: string | null;
 }
 
 export interface CreateWorkstreamItemInput {
@@ -328,10 +341,7 @@ export function getThreadAccess(
 
 export function updateThreadAccess(
   threadId: string,
-  input: {
-    readonly accessMode?: ThreadAccessMode;
-    readonly collaboratorUserIds?: ReadonlyArray<string>;
-  },
+  input: UpdateThreadAccessInput,
 ): Promise<DockyardApiResult<{ readonly access: ThreadAccessSummary }>> {
   return fetchWorkstreamJson(`/api/dockyard/threads/${encodeURIComponent(threadId)}/access`, {
     method: "PUT",

@@ -1,43 +1,41 @@
 import type { OrgRecord } from "../durable-objects/org-registry-do.ts";
-import { orgMemberStub, orgRegistryStub, orgStub, workspaceHubStub, type AppEnv } from "../env.ts";
-import { renderBouncerLoginPage, renderOrgOnboardingPage } from "../lib/auth-pages.ts";
-import { BouncerError, type BouncerClient, type BouncerUser } from "@bouncer/client";
 import {
-  BOUNCER_ROUTES_PATH,
-  DOCKYARD_BOUNCER_ROLES,
-  createDockyardBouncerClient,
-  formatPairwiseUserLabel,
-  resolveBouncerIssuer,
-  resolveBouncerOrigin,
-  serveBouncerRoutes,
-} from "../lib/bouncer-config.ts";
-import { enterBouncerOrg, syncBouncerOrgs, type ActiveBouncerOrg } from "../lib/bouncer-orgs.ts";
-import { randomToken } from "../lib/crypto.ts";
+  orgMemberStub,
+  orgRegistryStub,
+  orgStub,
+  userProfileStub,
+  workspaceHubStub,
+  type AppEnv,
+} from "../env.ts";
+import { renderForgeLoginPage } from "../lib/auth-pages.ts";
+import { fromOwnPage, sanitizeReturnTo } from "../lib/auth-request.ts";
+import { randomToken, timingSafeStringEqual } from "../lib/crypto.ts";
+import {
+  createForgeProvider,
+  enterForgeOrg,
+  syncOrgDirectoryFromForge,
+  syncUserForgeOrgs,
+  type ForgeTeam,
+} from "../lib/forge/index.ts";
+import { generatePkcePair } from "../lib/harness-oauth.ts";
 import {
   buildOrgOrigin,
   parseRequestOrgHost,
   primeOrgSlugCache,
-  validateOrgDnsName,
+  resolveCanonicalOrigin,
 } from "../lib/org-host.ts";
-import { fromOwnPage, sanitizeReturnTo } from "../lib/auth-request.ts";
+import { permissionsForRole } from "../lib/permissions.ts";
 import { hubIdForOrg } from "../lib/sandbox-runner.ts";
 import {
+  clearOAuthStateCookie,
   clearSessionCookies,
   isSecureRequest,
+  readOAuthStateCookie,
   readSessionFromRequest,
+  sealOAuthStateCookie,
   sealSessionCookie,
   type CloudSession,
 } from "../lib/session.ts";
-
-/** A signed-in SDK session: Dockyard keys its own session on the SDK's stable `sessionId`. */
-interface BouncerSignedIn {
-  readonly bouncer: BouncerClient;
-  readonly user: BouncerUser;
-  readonly sessionId: string;
-}
-
-/** Bouncer's `return_to` after sign-in: Dockyard picks the org and opens its own session here. */
-const LANDING_PATH = "/api/auth/landing";
 
 function json(data: unknown, status = 200, headers?: HeadersInit): Response {
   const h = new Headers(headers);
@@ -74,17 +72,29 @@ function isDevLocalLoginEnabled(env: AppEnv): boolean {
   return env.DEV_ALLOW_LOCAL_LOGIN === "true" || env.DEV_ALLOW_LOCAL_LOGIN === "1";
 }
 
-function bouncerIssuerHost(env: AppEnv): string {
-  try {
-    return new URL(resolveBouncerIssuer(env)).host;
-  } catch {
-    return "bouncer.semistrict.com";
-  }
+function errorMessage(err: unknown, fallback: string): string {
+  return err instanceof Error ? err.message : fallback;
 }
 
-function errorMessage(err: unknown, fallback: string): string {
-  if (err instanceof BouncerError) return `${err.message} (${err.code})`;
-  return err instanceof Error ? err.message : fallback;
+function parseDevTeams(raw: unknown): Array<string> {
+  const entries = Array.isArray(raw)
+    ? raw.filter((v): v is string => typeof v === "string")
+    : typeof raw === "string"
+      ? raw.split(/[,\n]+/)
+      : [];
+  const seen = new Set<string>();
+  const out: Array<string> = [];
+  for (const entry of entries) {
+    const slug = entry
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9-]+/g, "-")
+      .replace(/^-+|-+$/g, "");
+    if (!slug || seen.has(slug)) continue;
+    seen.add(slug);
+    out.push(slug);
+  }
+  return out;
 }
 
 export async function handleAuthRoutes(
@@ -97,31 +107,49 @@ export async function handleAuthRoutes(
   const method = request.method.toUpperCase();
   const secure = isSecureRequest(request);
   const hostInfo = parseRequestOrgHost(url, env);
-  const bouncerOrigin = resolveBouncerOrigin(url, env);
-
-  // `/.well-known/bouncer.json` and the SDK's sign-in, callback, session and logout routes
-  const bouncerRes = await serveBouncerRoutes(request, env);
-  if (bouncerRes) return bouncerRes;
+  const canonicalOrigin = resolveCanonicalOrigin(url, env);
+  const forge = createForgeProvider(env);
 
   const returnTo = sanitizeReturnTo(url.searchParams.get("returnTo"), url.origin);
   const requestedOrgSlug =
     url.searchParams.get("org")?.trim().toLowerCase() || hostOrg?.slug || null;
-  /** `returnTo` and the requested org, carried across Dockyard's sign-in pages. */
-  const signInQuery = (extra: Record<string, string> = {}): string => {
-    const params = new URLSearchParams({ ...extra, returnTo });
-    if (requestedOrgSlug) params.set("org", requestedOrgSlug);
+
+  const signInQuery = (
+    extra: Record<string, string> = {},
+    overrides?: { readonly returnTo?: string; readonly requestedOrgSlug?: string | null },
+  ): string => {
+    const effectiveReturnTo = overrides?.returnTo ?? returnTo;
+    const effectiveOrgSlug =
+      overrides?.requestedOrgSlug !== undefined ? overrides.requestedOrgSlug : requestedOrgSlug;
+    const params = new URLSearchParams({ ...extra, returnTo: effectiveReturnTo });
+    if (effectiveOrgSlug) params.set("org", effectiveOrgSlug);
     return params.toString();
   };
 
-  const loginPage = (error: string | null, status = 200): Response => {
-    const page = renderBouncerLoginPage({
-      returnTo,
-      startHref: `/api/auth/login?${signInQuery({ start: "1" })}`,
-      issuerHost: bouncerIssuerHost(env),
+  const loginPage = (
+    error: string | null,
+    status = 200,
+    cookies: ReadonlyArray<string> = [],
+    overrides?: { readonly returnTo?: string; readonly requestedOrgSlug?: string | null },
+  ): Response => {
+    const effectiveReturnTo = overrides?.returnTo
+      ? sanitizeReturnTo(overrides.returnTo, url.origin)
+      : returnTo;
+    const effectiveOrgSlug =
+      overrides?.requestedOrgSlug !== undefined ? overrides.requestedOrgSlug : requestedOrgSlug;
+    const page = renderForgeLoginPage({
+      providerName: forge.displayName,
+      providerKind: forge.kind,
+      providerHost: forge.host,
+      startHref: `/api/auth/login?${signInQuery(
+        { start: "1" },
+        { returnTo: effectiveReturnTo, requestedOrgSlug: effectiveOrgSlug },
+      )}`,
+      returnTo: effectiveReturnTo,
       devLocalLoginEnabled: isDevLocalLoginEnabled(env),
       error,
     });
-    return new Response(page.body, { status, headers: page.headers });
+    return withCookies(new Response(page.body, { status, headers: page.headers }), cookies);
   };
 
   const postLoginLocation = (orgSlug: string, path: string): string => {
@@ -134,217 +162,192 @@ export async function handleAuthRoutes(
     return path;
   };
 
-  /**
-   * Runs `handle` for the signed-in Bouncer user, or `signedOut`, and passes the SDK's refreshed
-   * (or cleared) session cookie on with whatever response comes back.
-   */
-  const withBouncerSession = async (
-    handle: (signedIn: BouncerSignedIn) => Promise<Response>,
-    signedOut: () => Response,
-  ): Promise<Response> => {
-    const bouncer = createDockyardBouncerClient(url, env);
-    const { user, sessionId, setCookie } = await bouncer.getSession(request);
-    // The SDK may have just rotated the refresh token: its cookie must reach the browser even
-    // when the handler fails.
-    const res = await (async () =>
-      user && sessionId ? handle({ bouncer, user, sessionId }) : signedOut())().catch(
-      (err: unknown) => loginPage(errorMessage(err, "Sign-in failed."), 502),
-    );
-    return withCookies(res, setCookie);
-  };
-
-  /** Opens Dockyard's session in the requested org (else the first), or sends the user to onboarding. */
-  const openDockyardSession = async (
-    { user, sessionId }: BouncerSignedIn,
-    active: ReadonlyArray<ActiveBouncerOrg>,
-  ): Promise<Response> => {
-    const target =
-      active.find(
-        ({ org, entry }) =>
-          org.slug === requestedOrgSlug || entry.organization.slug === requestedOrgSlug,
-      ) ?? active[0];
-    if (!target) {
-      return redirect(`/api/auth/onboarding?${signInQuery()}`);
-    }
-    const { cookie } = await enterBouncerOrg({
-      env,
-      userId: user.sub,
-      username: user.username ?? null,
-      name: user.name ?? null,
-      sessionId,
-      target,
-      secure,
-      cookieDomain: hostInfo.cookieDomain,
-    });
-    return redirect(postLoginLocation(target.org.slug, returnTo), [cookie]);
-  };
-
-  const onboardingPage = (
-    user: Pick<BouncerUser, "sub" | "username" | "name">,
-    suggestedSlug: string,
-    error?: string,
-    status?: number,
-  ): Response =>
-    renderOrgOnboardingPage({
-      userLabel: user.username?.trim() || user.name?.trim() || formatPairwiseUserLabel(user.sub),
-      suggestedSlug,
-      baseDomain: hostInfo.baseDomain,
-      query: signInQuery(),
-      ...(error ? { error } : {}),
-      ...(status ? { status } : {}),
-    });
-
-  // GET /api/auth/login — Dockyard's sign-in page (dev login / errors), then the SDK's Bouncer login
+  // GET /api/auth/login — Forge OAuth Web Application Flow (with PKCE S256)
   if (pathname === "/api/auth/login" && method === "GET") {
     const error = url.searchParams.get("error");
     const forceStart = url.searchParams.get("start") === "1";
-    const promptLogin = url.searchParams.get("prompt") === "login";
 
-    // Sign-in always runs on the apex origin, Bouncer's client_id and redirect_uri.
-    if (url.origin !== bouncerOrigin) {
-      const target = new URL("/api/auth/login", bouncerOrigin);
+    // Always run OAuth redirect/callback on the canonical apex origin so one callback URL works across all org subdomains.
+    if (url.origin !== canonicalOrigin) {
+      const target = new URL("/api/auth/login", canonicalOrigin);
       target.search = url.search;
       if (requestedOrgSlug) target.searchParams.set("org", requestedOrgSlug);
       return redirect(target.toString());
     }
 
-    if ((error || isDevLocalLoginEnabled(env)) && !forceStart) {
+    if (
+      (error || url.searchParams.get("signedOut") === "1" || isDevLocalLoginEnabled(env)) &&
+      !forceStart
+    ) {
       return loginPage(error);
     }
 
-    const login = new URLSearchParams({ return_to: `${LANDING_PATH}?${signInQuery()}` });
-    if (promptLogin) login.set("prompt", "login");
-    return redirect(`${BOUNCER_ROUTES_PATH}/login?${login.toString()}`);
+    try {
+      const state = randomToken(24);
+      const { codeVerifier, codeChallenge } = await generatePkcePair();
+      const stateCookie = await sealOAuthStateCookie(
+        env,
+        {
+          state,
+          codeVerifier,
+          returnTo,
+          requestedOrgSlug,
+        },
+        secure,
+        hostInfo.cookieDomain,
+      );
+      const authorizeUrl = forge.buildAuthorizeUrl({
+        redirectUri: `${canonicalOrigin}/api/auth/callback`,
+        state,
+        codeChallenge,
+      });
+      return redirect(authorizeUrl, [stateCookie]);
+    } catch (err) {
+      return loginPage(errorMessage(err, `Failed to start ${forge.displayName} sign-in.`), 500);
+    }
   }
 
-  // GET /api/auth/landing — after Bouncer sign-in: sync the user's orgs and open Dockyard's session
-  if (pathname === LANDING_PATH && method === "GET") {
-    const bouncerError = url.searchParams.get("bouncer_error");
-    if (bouncerError) return loginPage(`Sign-in failed (${bouncerError}).`, 400);
-    return withBouncerSession(
-      async (signedIn) => {
-        try {
-          const { active } = await syncBouncerOrgs({
-            env,
-            bouncer: signedIn.bouncer,
-            userId: signedIn.user.sub,
-          });
-          return await openDockyardSession(signedIn, active);
-        } catch (err) {
-          return loginPage(errorMessage(err, "Could not load your organizations."), 502);
+  // GET /api/auth/callback — OAuth code exchange, org & team sync, session seal
+  if (pathname === "/api/auth/callback" && method === "GET") {
+    const clearStateCookies = clearOAuthStateCookie(secure, hostInfo.cookieDomain);
+    const storedState = await readOAuthStateCookie(request, env);
+    const stateOverrides = storedState
+      ? {
+          returnTo: sanitizeReturnTo(storedState.returnTo, url.origin),
+          requestedOrgSlug: storedState.requestedOrgSlug,
         }
-      },
-      () => loginPage("Sign-in did not complete. Please try again.", 400),
-    );
+      : undefined;
+
+    const oauthError = url.searchParams.get("error");
+    if (oauthError) {
+      const desc = url.searchParams.get("error_description") || oauthError;
+      return loginPage(
+        `${forge.displayName} sign-in failed: ${desc}`,
+        400,
+        clearStateCookies,
+        stateOverrides,
+      );
+    }
+
+    const code = url.searchParams.get("code")?.trim() || "";
+    const state = url.searchParams.get("state")?.trim() || "";
+
+    if (
+      !code ||
+      !state ||
+      !storedState ||
+      !(await timingSafeStringEqual(storedState.state, state))
+    ) {
+      return loginPage(
+        "Sign-in session expired or state mismatch. Please try signing in again.",
+        400,
+        clearStateCookies,
+        stateOverrides,
+      );
+    }
+
+    try {
+      const tokens = await forge.exchangeCode({
+        code,
+        redirectUri: `${canonicalOrigin}/api/auth/callback`,
+        codeVerifier: storedState.codeVerifier,
+      });
+      const user = await forge.getCurrentUser(tokens.accessToken);
+      const profileStub = userProfileStub(env, user.userId);
+      await Promise.all([
+        profileStub.storeForgeOAuth({
+          provider: forge.kind,
+          login: user.login,
+          tokens,
+        }),
+        profileStub.updateProfile({
+          displayName: user.displayName,
+          avatarUrl: user.avatarUrl,
+          login: user.login,
+          profileUrl: user.profileUrl,
+        }),
+      ]);
+
+      const [{ orgs: syncedOrgs }, savedActiveOrgId] = await Promise.all([
+        syncUserForgeOrgs({ env, forge, user, accessToken: tokens.accessToken }),
+        profileStub.getActiveOrgId().catch(() => null),
+      ]);
+
+      const requested = storedState.requestedOrgSlug?.trim().toLowerCase() || null;
+      const target =
+        (requested
+          ? syncedOrgs.find(
+              ({ org, forgeOrg }) =>
+                org.slug.toLowerCase() === requested ||
+                forgeOrg.slug.toLowerCase() === requested ||
+                forgeOrg.login.toLowerCase() === requested,
+            )
+          : undefined) ??
+        (savedActiveOrgId
+          ? syncedOrgs.find(({ org }) => org.orgId === savedActiveOrgId)
+          : undefined) ??
+        syncedOrgs.find(({ forgeOrg }) => !forgeOrg.isPersonal) ??
+        syncedOrgs[0];
+
+      if (!target) {
+        return loginPage(
+          `Could not resolve a workspace for your ${forge.displayName} account.`,
+          500,
+          clearStateCookies,
+          stateOverrides,
+        );
+      }
+
+      await syncOrgDirectoryFromForge({
+        env,
+        forge,
+        orgId: target.org.orgId,
+        orgLogin: target.forgeOrg.login,
+        isPersonal: target.forgeOrg.isPersonal,
+        accessToken: tokens.accessToken,
+        currentUser: user,
+      }).catch(() => {});
+
+      const { cookie } = await enterForgeOrg({
+        env,
+        user,
+        forgeOrg: target.forgeOrg,
+        org: target.org,
+        secure,
+        cookieDomain: hostInfo.cookieDomain,
+      });
+
+      const finalReturnTo = sanitizeReturnTo(storedState.returnTo, url.origin);
+      return redirect(postLoginLocation(target.org.slug, finalReturnTo), [
+        ...clearStateCookies,
+        cookie,
+      ]);
+    } catch (err) {
+      return loginPage(
+        errorMessage(err, `${forge.displayName} sign-in failed.`),
+        502,
+        clearStateCookies,
+        stateOverrides,
+      );
+    }
   }
 
-  // GET /api/auth/onboarding — org creation for a signed-in Bouncer user with no organization
-  if (pathname === "/api/auth/onboarding" && method === "GET") {
-    return withBouncerSession(
-      async (signedIn) => {
-        if (url.searchParams.get("recheck") === "1") {
-          const { active } = await syncBouncerOrgs({
-            env,
-            bouncer: signedIn.bouncer,
-            userId: signedIn.user.sub,
-          });
-          if (active.length > 0) return openDockyardSession(signedIn, active);
-          return onboardingPage(
-            signedIn.user,
-            requestedOrgSlug ?? "",
-            "No organization membership found yet. Accept your invitation email or create an organization below.",
-          );
-        }
-        let suggestedSlug = "";
-        if (requestedOrgSlug) {
-          const check = validateOrgDnsName(requestedOrgSlug);
-          if (check.ok && (await orgRegistryStub(env).isSlugAvailable(check.slug))) {
-            suggestedSlug = check.slug;
-          }
-        }
-        return onboardingPage(signedIn.user, suggestedSlug);
-      },
-      () => redirect(`/api/auth/login?${signInQuery()}`),
-    );
-  }
-
-  // POST /api/auth/onboarding — create the chosen Bouncer org (claiming an unclaimed legacy slug) and enter it
-  if (pathname === "/api/auth/onboarding" && method === "POST") {
-    if (!fromOwnPage(request, false)) return json({ error: "forbidden" }, 403);
-    return withBouncerSession(
-      async (signedIn) => {
-        const userId = signedIn.user.sub;
-        const form = await request.formData();
-        const rawSlug = String(form.get("slug") ?? "")
-          .trim()
-          .toLowerCase();
-        const domains = String(form.get("domains") ?? "")
-          .split(/[,\s]+/)
-          .map((d) => d.trim().toLowerCase())
-          .filter(Boolean);
-        const autoJoinDomains = form.get("autoJoinDomains") === "1";
-
-        const validated = validateOrgDnsName(rawSlug);
-        if (!validated.ok) return onboardingPage(signedIn.user, rawSlug, validated.error, 400);
-        if (!(await orgRegistryStub(env).isSlugAvailable(validated.slug))) {
-          return onboardingPage(
-            signedIn.user,
-            rawSlug,
-            `Organization "${validated.slug}" already exists. Choose another name or ask an admin for an invite.`,
-            409,
-          );
-        }
-
-        try {
-          const created = await signedIn.bouncer.createOrg(
-            {
-              name: validated.slug,
-              slug: validated.slug,
-              ...(domains.length > 0 ? { domains } : {}),
-              ...(autoJoinDomains ? { auto_join_domains: true } : {}),
-            },
-            { actSub: userId },
-          );
-          primeOrgSlugCache(
-            await orgRegistryStub(env).upsertOrgMapping({
-              orgId: created.id,
-              name: created.name,
-              preferredSlug: validated.slug,
-              isPersonal: false,
-              ownerUserId: userId,
-              bouncerManaged: true,
-              claimLegacySlug: true,
-            }),
-          );
-          const { active } = await syncBouncerOrgs({ env, bouncer: signedIn.bouncer, userId });
-          return await openDockyardSession(
-            signedIn,
-            active.filter(({ org }) => org.orgId === created.id),
-          );
-        } catch (err) {
-          return onboardingPage(
-            signedIn.user,
-            rawSlug,
-            errorMessage(err, "Could not create organization."),
-            400,
-          );
-        }
-      },
-      () => redirect(`/api/auth/login?${signInQuery()}`, [], 303),
-    );
-  }
-
-  // GET / POST /api/auth/logout — end Dockyard's session, then the SDK revokes Bouncer's
+  // GET / POST /api/auth/logout — revoke Dockyard session and redirect to sign-in
   if (pathname === "/api/auth/logout" && (method === "GET" || method === "POST")) {
     if (!fromOwnPage(request, method === "GET")) return json({ error: "forbidden" }, 403);
     const current = await readSessionFromRequest(request, env, hostOrg).catch(() => null);
     if (current) await endDockyardSession(env, current);
-    const next =
-      current?.authProvider === "dev" ? "/api/auth/login" : `${BOUNCER_ROUTES_PATH}/logout`;
-    return redirect(next, clearSessionCookies(secure, hostInfo.cookieDomain), 303);
+    return redirect(
+      `${canonicalOrigin}/api/auth/login?signedOut=1`,
+      [
+        ...clearSessionCookies(secure, hostInfo.cookieDomain),
+        ...clearOAuthStateCookie(secure, hostInfo.cookieDomain),
+      ],
+      303,
+    );
   }
 
-  // Local development only: instant mock login for fast offline iteration & multi-user tests
+  // Local development only: instant mock login with multi-org and mock Teams seeding
   if (pathname === "/api/auth/dev-login" && method === "POST") {
     if (!isDevLocalLoginEnabled(env)) {
       return json({ error: "Local dev login is disabled." }, 403);
@@ -355,18 +358,21 @@ export async function handleAuthRoutes(
     let devReturnTo = "/";
     let rawOrg = "";
     let rawRole = "admin";
+    let rawTeams: unknown = "";
     if (contentType.includes("application/json")) {
       const body = (await request.json().catch(() => ({}))) as {
         login?: string;
         name?: string;
         org?: string;
         role?: string;
+        teams?: string | ReadonlyArray<string>;
         returnTo?: string;
       };
       login = (body.login || "alice").trim().toLowerCase();
       displayName = (body.name || login).trim();
       rawOrg = (body.org || "").trim().toLowerCase();
       rawRole = (body.role || "admin").trim().toLowerCase();
+      rawTeams = body.teams ?? "";
       devReturnTo = sanitizeReturnTo(body.returnTo, url.origin);
     } else {
       const form = await request.formData();
@@ -380,15 +386,18 @@ export async function handleAuthRoutes(
       rawRole = String(form.get("role") || "admin")
         .trim()
         .toLowerCase();
+      rawTeams = String(form.get("teams") || "");
       devReturnTo = sanitizeReturnTo(String(form.get("returnTo") || "/"), url.origin);
     }
 
     const cleanLogin = login.replace(/[^a-z0-9_-]/g, "") || "dev";
     const cleanOrg = rawOrg.replace(/[^a-z0-9-]/g, "");
-    const devRole: "admin" | "developer" | "member" | "viewer" =
-      rawRole === "admin" || rawRole === "developer" || rawRole === "member" || rawRole === "viewer"
+    const devRole: "admin" | "member" | "viewer" =
+      rawRole === "admin" || rawRole === "member" || rawRole === "viewer"
         ? rawRole
-        : "admin";
+        : rawRole === "developer"
+          ? "member"
+          : "admin";
     const isSharedDevOrg = cleanOrg.length > 0;
     const userId = `usr_dev_${cleanLogin}`;
     const orgId = isSharedDevOrg ? `org_dev_${cleanOrg}` : `org_dev_${cleanLogin}`;
@@ -402,18 +411,28 @@ export async function handleAuthRoutes(
       preferredSlug,
       isPersonal,
       ownerUserId: userId,
-      bouncerManaged: false,
+      claimStaleSlug: false,
     });
     primeOrgSlugCache(orgRecord);
 
     const org = orgStub(env, orgRecord.orgId);
-    await org.ensureOrg({
-      orgId: orgRecord.orgId,
-      slug: orgRecord.slug,
-      name: orgRecord.name,
-      isPersonal,
-    });
-    const rolePerms = DOCKYARD_BOUNCER_ROLES[devRole] ?? [];
+    const urls = forge.buildOrgUrls(orgRecord.slug, isPersonal);
+    await Promise.all([
+      org.ensureOrg({
+        orgId: orgRecord.orgId,
+        slug: orgRecord.slug,
+        name: orgRecord.name,
+        isPersonal,
+      }),
+      org.setForgeMeta({
+        provider: forge.kind,
+        login: orgRecord.slug,
+        htmlUrl: urls.orgUrl,
+        lastSyncedAt: Date.now(),
+      }),
+    ]);
+
+    const rolePerms = permissionsForRole(devRole);
     await org.upsertMember({
       userId,
       githubLogin: cleanLogin,
@@ -426,6 +445,98 @@ export async function handleAuthRoutes(
       status: "active",
     });
     await orgMemberStub(env, orgRecord.orgId, userId).markInitialized();
+
+    const parsedTeamSlugs = parseDevTeams(rawTeams);
+    const teamSlugs =
+      parsedTeamSlugs.length > 0 ? parsedTeamSlugs : isSharedDevOrg ? ["core", "platform"] : [];
+    if (teamSlugs.length > 0) {
+      const existingTeams = await org.listTeams().catch(() => []);
+      const existingBySlug = new Map(existingTeams.map((t) => [t.slug.toLowerCase(), t]));
+      const mergedTeams: ForgeTeam[] = [];
+      const seenSlugs = new Set<string>();
+
+      for (const existing of existingTeams) {
+        const lower = existing.slug.toLowerCase();
+        seenSlugs.add(lower);
+        const memberUserIds = new Set(existing.memberUserIds);
+        const memberLogins = new Set(existing.memberLogins);
+        if (teamSlugs.includes(lower)) {
+          memberUserIds.add(userId);
+          memberLogins.add(cleanLogin);
+        }
+        mergedTeams.push({
+          provider: forge.kind,
+          externalId: existing.teamId,
+          teamId: existing.teamId,
+          orgId: orgRecord.orgId,
+          slug: existing.slug,
+          name: existing.name,
+          description: existing.description,
+          privacy: existing.privacy,
+          permission: existing.permission,
+          htmlUrl: existing.htmlUrl,
+          memberCount: memberUserIds.size,
+          repoCount: existing.repoCount,
+          isMember: memberUserIds.has(userId),
+          memberUserIds: [...memberUserIds],
+          memberLogins: [...memberLogins],
+        });
+      }
+
+      for (const slug of teamSlugs) {
+        if (seenSlugs.has(slug) || existingBySlug.has(slug)) continue;
+        const teamId = `dev_team_${orgRecord.slug}_${slug}`;
+        const label = slug
+          .split("-")
+          .map((part) => (part ? part.charAt(0).toUpperCase() + part.slice(1) : ""))
+          .join(" ");
+        mergedTeams.push({
+          provider: forge.kind,
+          externalId: teamId,
+          teamId,
+          orgId: orgRecord.orgId,
+          slug,
+          name: label || slug,
+          description: `${label || slug} team`,
+          privacy: "closed",
+          permission: "push",
+          htmlUrl: `${urls.teamsUrl}/${encodeURIComponent(slug)}`,
+          memberCount: 1,
+          repoCount: 0,
+          isMember: true,
+          memberUserIds: [userId],
+          memberLogins: [cleanLogin],
+        });
+      }
+
+      await org.syncTeamsFromForge(mergedTeams);
+      await workspaceHubStub(env, hubIdForOrg(orgRecord.orgId))
+        .invalidateOrgDirectoryCache()
+        .catch(() => {});
+    }
+
+    const profileStub = userProfileStub(env, userId);
+    await Promise.all([
+      profileStub.updateProfile({
+        displayName,
+        login: cleanLogin,
+        profileUrl: urls.orgUrl,
+      }),
+      profileStub.upsertCachedOrg({
+        provider: forge.kind,
+        externalId: orgRecord.orgId,
+        orgId: orgRecord.orgId,
+        slug: orgRecord.slug,
+        login: orgRecord.slug,
+        name: orgRecord.name,
+        description: null,
+        avatarUrl: null,
+        htmlUrl: urls.orgUrl,
+        isPersonal,
+        role: devRole === "admin" ? "admin" : "member",
+      }),
+      profileStub.setActiveOrgId(orgRecord.orgId),
+    ]);
 
     const { cookie } = await sealSessionCookie(
       env,

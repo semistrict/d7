@@ -21,7 +21,7 @@ import {
   verifyHubAssetToken,
   verifyHubUploadToken,
 } from "./hub-attachments.ts";
-import { renderBouncerLoginPage } from "./auth-pages.ts";
+import { renderForgeLoginPage } from "./auth-pages.ts";
 import {
   buildCloudSourceControlDiscovery,
   fetchGitHubIssuesForProjects,
@@ -221,11 +221,13 @@ describe("Dockyard 7 per-user control plane", () => {
     ).toThrow(/webhook/i);
   });
 
-  it("escapes returnTo in Bouncer login page without raw script tag interpolation", async () => {
-    const html = await renderBouncerLoginPage({
+  it("escapes returnTo in Forge login page without raw script tag interpolation", async () => {
+    const html = await renderForgeLoginPage({
+      providerName: "GitHub",
+      providerKind: "github",
+      providerHost: "github.com",
       returnTo: "/chat?x=</script><script>alert(1)</script>",
       startHref: "/api/auth/login?start=1&returnTo=%2Fchat",
-      issuerHost: "bouncer.semistrict.com",
       devLocalLoginEnabled: false,
       error: null,
     }).text();
@@ -233,7 +235,7 @@ describe("Dockyard 7 per-user control plane", () => {
     expect(html).toContain(
       'data-return-to="/chat?x=&lt;/script&gt;&lt;script&gt;alert(1)&lt;/script&gt;"',
     );
-    expect(html).toContain("Continue with Bouncer");
+    expect(html).toContain("Sign in with GitHub");
   });
 
   it("produces schema-valid PullRequestListResult and IssueListResult entries from GitHub API responses", async () => {
@@ -343,13 +345,13 @@ describe("Dockyard 7 per-user control plane", () => {
         orgName: "Personal",
         role: "admin",
         roles: ["admin"],
-        permissions: ["org:manage", "org:members:manage", "org:roles:manage"],
+        permissions: ["org:manage", "org:members:manage", "projects:manage"],
         isAdmin: true,
         githubLogin: "ramon",
         displayName: "Ramon",
         avatarUrl: null,
         email: null,
-        authProvider: "bouncer",
+        authProvider: "github",
         issuedAt: fixedNow,
         expiresAt: fixedNow + 60_000,
         sessionMethod: "bearer-access-token",

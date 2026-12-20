@@ -30,11 +30,16 @@ import {
   type WorkstreamTemplate,
   type WorkstreamTrackSummary,
 } from "../lib/workstream-types.ts";
-import { normalizeAccessMode, resolveThreadAccessRole } from "./thread-access-store.ts";
+import {
+  hasMatchingTeamId,
+  normalizeAccessMode,
+  resolveThreadAccessRole,
+} from "./thread-access-store.ts";
 
 export interface WorkstreamViewerContext {
   readonly userId: string;
   readonly canWrite: boolean;
+  readonly teamIds?: ReadonlyArray<string> | ReadonlySet<string>;
 }
 
 export interface WorkstreamSqlLike {
@@ -80,6 +85,13 @@ export const WORKSTREAM_MIGRATION_STATEMENTS: ReadonlyArray<string> = [
   `CREATE INDEX IF NOT EXISTS idx_thread_registry_ws ON thread_registry (workstream_id)`,
 ];
 
+export const WORKSTREAM_TEAM_MIGRATION_STATEMENTS: ReadonlyArray<string> = [
+  `ALTER TABLE workstreams ADD COLUMN team_id TEXT`,
+  `ALTER TABLE workstreams ADD COLUMN team_slug TEXT`,
+  `ALTER TABLE workstreams ADD COLUMN team_name TEXT`,
+  `CREATE INDEX IF NOT EXISTS idx_workstreams_team ON workstreams (team_id)`,
+];
+
 const LIVE_TRACK_STATUSES = new Set(["queued", "preparing", "starting", "running", "waiting"]);
 
 export type WorkstreamStoreError = Error & {
@@ -113,6 +125,9 @@ type WorkstreamRow = {
   readonly status: string;
   readonly project_id: string | null;
   readonly default_branch: string | null;
+  readonly team_id?: string | null;
+  readonly team_slug?: string | null;
+  readonly team_name?: string | null;
   readonly brief: string;
   readonly created_by_user_id: string | null;
   readonly created_by_name: string | null;
@@ -253,6 +268,9 @@ function rowToWorkstream(row: WorkstreamRow): WorkstreamRecord {
     status: normalizeWorkstreamStatus(row.status),
     projectId: row.project_id ?? null,
     defaultBranch: row.default_branch ?? null,
+    teamId: row.team_id ?? null,
+    teamSlug: row.team_slug ?? null,
+    teamName: row.team_name ?? null,
     brief: row.brief,
     createdByUserId: row.created_by_user_id ?? null,
     createdByName: row.created_by_name ?? null,
@@ -498,6 +516,7 @@ export class WorkstreamStore {
   listWorkstreams(
     memberNames?: ReadonlyMap<string, string>,
     viewer?: WorkstreamViewerContext,
+    filter?: { readonly teamSlug?: string | null; readonly teamId?: string | null },
   ): {
     readonly workstreams: Array<WorkstreamSummary>;
     readonly tracks: Array<WorkstreamTrackSummary>;
@@ -527,7 +546,18 @@ export class WorkstreamStore {
       else tracksByWs.set(track.workstreamId, [track]);
     }
 
-    const workstreams = wsRows.map((row) => {
+    const filterTeamSlug = filter?.teamSlug?.trim().toLowerCase() || null;
+    const filterTeamId = filter?.teamId?.trim() || null;
+    const filteredRows =
+      filterTeamSlug || filterTeamId
+        ? wsRows.filter((row) => {
+            if (filterTeamId && row.team_id === filterTeamId) return true;
+            if (filterTeamSlug && row.team_slug?.toLowerCase() === filterTeamSlug) return true;
+            return false;
+          })
+        : wsRows;
+
+    const workstreams = filteredRows.map((row) => {
       const record = rowToWorkstream(row);
       return summarizeWorkstream(
         record,
@@ -536,7 +566,13 @@ export class WorkstreamStore {
       );
     });
 
-    return { workstreams, tracks };
+    const visibleWsIds =
+      filterTeamSlug || filterTeamId ? new Set(workstreams.map((w) => w.id)) : null;
+    const filteredTracks = visibleWsIds
+      ? tracks.filter((t) => visibleWsIds.has(t.workstreamId))
+      : tracks;
+
+    return { workstreams, tracks: filteredTracks };
   }
 
   getWorkstream(workstreamId: string): WorkstreamRecord | null {
@@ -624,6 +660,9 @@ export class WorkstreamStore {
     const status = normalizeWorkstreamStatus(input.status);
     const projectId = normalizeOptionalId(input.projectId);
     const defaultBranch = normalizeOptionalId(input.defaultBranch, 256);
+    const teamId = normalizeOptionalId(input.teamId);
+    const teamSlug = normalizeOptionalId(input.teamSlug, 128);
+    const teamName = normalizeOptionalId(input.teamName, 128);
     const createdByUserId = normalizeOptionalId(input.createdByUserId);
     const createdByName = normalizeOptionalId(input.createdByName, 128);
     const preparedTasks = prepareInitialItems("task", input.initialTasks);
@@ -644,6 +683,9 @@ export class WorkstreamStore {
       status,
       projectId,
       defaultBranch,
+      teamId,
+      teamSlug,
+      teamName,
       brief,
       createdByUserId,
       createdByName,
@@ -694,6 +736,9 @@ export class WorkstreamStore {
     readonly status: WorkstreamStatus;
     readonly projectId: string | null;
     readonly defaultBranch: string | null;
+    readonly teamId: string | null;
+    readonly teamSlug: string | null;
+    readonly teamName: string | null;
     readonly brief: string;
     readonly createdByUserId: string | null;
     readonly createdByName: string | null;
@@ -702,9 +747,10 @@ export class WorkstreamStore {
     const id = `ws_${crypto.randomUUID().replaceAll("-", "").slice(0, 16)}`;
     this.sql.exec(
       `INSERT INTO workstreams (
-         id, title, goal, template, status, project_id, default_branch, brief,
+         id, title, goal, template, status, project_id, default_branch,
+         team_id, team_slug, team_name, brief,
          created_by_user_id, created_by_name, created_at, updated_at
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       id,
       row.title,
       row.goal,
@@ -712,6 +758,9 @@ export class WorkstreamStore {
       row.status,
       row.projectId,
       row.defaultBranch,
+      row.teamId,
+      row.teamSlug,
+      row.teamName,
       row.brief,
       row.createdByUserId,
       row.createdByName,
@@ -726,6 +775,9 @@ export class WorkstreamStore {
       status: row.status,
       projectId: row.projectId,
       defaultBranch: row.defaultBranch,
+      teamId: row.teamId,
+      teamSlug: row.teamSlug,
+      teamName: row.teamName,
       brief: row.brief,
       createdByUserId: row.createdByUserId,
       createdByName: row.createdByName,
@@ -774,6 +826,11 @@ export class WorkstreamStore {
       patch.defaultBranch !== undefined
         ? normalizeOptionalId(patch.defaultBranch, 256)
         : existing.defaultBranch;
+    const teamId = patch.teamId !== undefined ? normalizeOptionalId(patch.teamId) : existing.teamId;
+    const teamSlug =
+      patch.teamSlug !== undefined ? normalizeOptionalId(patch.teamSlug, 128) : existing.teamSlug;
+    const teamName =
+      patch.teamName !== undefined ? normalizeOptionalId(patch.teamName, 128) : existing.teamName;
     const brief =
       patch.brief !== undefined
         ? clampString(patch.brief, WORKSTREAM_BRIEF_MAX_CHARS)
@@ -782,7 +839,8 @@ export class WorkstreamStore {
 
     this.sql.exec(
       `UPDATE workstreams
-       SET title = ?, goal = ?, template = ?, status = ?, project_id = ?, default_branch = ?, brief = ?, updated_at = ?
+       SET title = ?, goal = ?, template = ?, status = ?, project_id = ?, default_branch = ?,
+           team_id = ?, team_slug = ?, team_name = ?, brief = ?, updated_at = ?
        WHERE id = ?`,
       title,
       goal,
@@ -790,6 +848,9 @@ export class WorkstreamStore {
       status,
       projectId,
       defaultBranch,
+      teamId,
+      teamSlug,
+      teamName,
       brief,
       updatedAt,
       workstreamId,
@@ -803,6 +864,9 @@ export class WorkstreamStore {
       status,
       projectId,
       defaultBranch,
+      teamId,
+      teamSlug,
+      teamName,
       brief,
       updatedAt,
     };
@@ -903,6 +967,11 @@ export class WorkstreamStore {
         spec.defaultBranch !== undefined
           ? normalizeOptionalId(spec.defaultBranch, 256)
           : source.defaultBranch;
+      const teamTouched =
+        spec.teamId !== undefined || spec.teamSlug !== undefined || spec.teamName !== undefined;
+      const teamId = teamTouched ? normalizeOptionalId(spec.teamId) : source.teamId;
+      const teamSlug = teamTouched ? normalizeOptionalId(spec.teamSlug, 128) : source.teamSlug;
+      const teamName = teamTouched ? normalizeOptionalId(spec.teamName, 128) : source.teamName;
       const keepInSource = Boolean(spec.keepInSource);
 
       const seenItemIds = new Set<string>();
@@ -975,6 +1044,9 @@ export class WorkstreamStore {
         template,
         projectId,
         defaultBranch,
+        teamId,
+        teamSlug,
+        teamName,
         keepInSource,
         matchedItems,
         threadIds,
@@ -1014,6 +1086,9 @@ export class WorkstreamStore {
         status: "active",
         projectId: split.projectId,
         defaultBranch: split.defaultBranch,
+        teamId: split.teamId,
+        teamSlug: split.teamSlug,
+        teamName: split.teamName,
         brief: split.brief,
         createdByUserId,
         createdByName,
@@ -1464,6 +1539,33 @@ export class WorkstreamStore {
     return map;
   }
 
+  private loadTeamCollaboratorsByThread(
+    threadIds: ReadonlyArray<string>,
+  ): ReadonlyMap<string, ReadonlySet<string>> {
+    const map = new Map<string, Set<string>>();
+    if (threadIds.length === 0) return map;
+    const placeholders = threadIds.map(() => "?").join(", ");
+    try {
+      const rows = this.sql
+        .exec<{ thread_id: string; team_id: string }>(
+          `SELECT thread_id, team_id FROM thread_team_collaborators WHERE thread_id IN (${placeholders})`,
+          ...threadIds,
+        )
+        .toArray();
+      for (const row of rows) {
+        let set = map.get(row.thread_id);
+        if (!set) {
+          set = new Set<string>();
+          map.set(row.thread_id, set);
+        }
+        set.add(row.team_id);
+      }
+    } catch {
+      // ignore if migration has not run yet
+    }
+    return map;
+  }
+
   private parseTrackRows(
     rows: ReadonlyArray<ThreadTrackRow>,
     fallbackWorkstreamId: string | null,
@@ -1506,6 +1608,7 @@ export class WorkstreamStore {
       readonly baseTrack: Omit<WorkstreamTrackSummary, "myRole">;
     }>,
     collabsByThread: ReadonlyMap<string, ReadonlySet<string>>,
+    teamCollabsByThread: ReadonlyMap<string, ReadonlySet<string>>,
     viewer?: WorkstreamViewerContext,
   ): Array<WorkstreamTrackSummary> {
     const tracks: Array<WorkstreamTrackSummary> = [];
@@ -1516,6 +1619,10 @@ export class WorkstreamStore {
             ownerUserId: row.created_by_user_id ?? null,
             accessMode,
             isCollaborator: collabsByThread.get(row.thread_id)?.has(viewer.userId) ?? false,
+            isTeamCollaborator: hasMatchingTeamId(
+              teamCollabsByThread.get(row.thread_id),
+              viewer.teamIds,
+            ),
             viewerUserId: viewer.userId,
             viewerCanWrite: viewer.canWrite,
           })
@@ -1537,10 +1644,15 @@ export class WorkstreamStore {
     viewer?: WorkstreamViewerContext,
   ): Array<WorkstreamTrackSummary> {
     const parsedRows = this.parseTrackRows(rows, fallbackWorkstreamId, memberNames);
+    const threadIds = parsedRows.map((p) => p.row.thread_id);
     const collabsByThread = viewer
-      ? this.loadCollaboratorsByThread(parsedRows.map((p) => p.row.thread_id))
+      ? this.loadCollaboratorsByThread(threadIds)
       : new Map<string, ReadonlySet<string>>();
-    return this.projectTracksForViewer(parsedRows, collabsByThread, viewer);
+    const teamCollabsByThread =
+      viewer && viewer.teamIds
+        ? this.loadTeamCollaboratorsByThread(threadIds)
+        : new Map<string, ReadonlySet<string>>();
+    return this.projectTracksForViewer(parsedRows, collabsByThread, teamCollabsByThread, viewer);
   }
 
   private queryTrackRows(workstreamId?: string): Array<ThreadTrackRow> {
@@ -1573,10 +1685,17 @@ export class WorkstreamStore {
       workstreamId,
       memberNames,
     );
-    const collabsByThread = this.loadCollaboratorsByThread(parsedRows.map((p) => p.row.thread_id));
+    const threadIds = parsedRows.map((p) => p.row.thread_id);
+    const collabsByThread = this.loadCollaboratorsByThread(threadIds);
+    const teamCollabsByThread = this.loadTeamCollaboratorsByThread(threadIds);
     return {
       forViewer: (viewer?: WorkstreamViewerContext) => {
-        const tracks = this.projectTracksForViewer(parsedRows, collabsByThread, viewer);
+        const tracks = this.projectTracksForViewer(
+          parsedRows,
+          collabsByThread,
+          teamCollabsByThread,
+          viewer,
+        );
         return {
           tracks,
           workstream: summarizeWorkstream(workstream, items, tracks),

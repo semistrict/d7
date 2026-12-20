@@ -14,7 +14,6 @@
     "typecheck": "effect-tsgo tsrs --noEmit"
   },
   "dependencies": {
-    "@bouncer/client": "^0.12.0",
     "@cloudflare/computer": "0.11.5",
     "@cloudflare/sandbox": "^1.0.3",
     "@earendil-works/chord": "1.8.0",
@@ -35,7 +34,6 @@
   "devDependencies": {
     "@cloudflare/vite-plugin": "^2.0.0-rc.6",
     "@cloudflare/workers-types": "^4.20260616.1",
-    "@noble/post-quantum": "^0.7.1",
     "@types/node": "catalog:",
     "cf": "^1.0.0-rc.6",
     "vite": "catalog:",

@@ -3,7 +3,13 @@ import { DurableObject } from "cloudflare:workers";
 import { runSqlMigrations, type SqlMigration } from "../db/migrate.ts";
 import { type AppEnv, type OrgSandboxBackendKind } from "../env.ts";
 import { decryptJson, encryptJson, randomToken, sha256Hex } from "../lib/crypto.ts";
-import { isDockyardOrgAdmin } from "../lib/bouncer-config.ts";
+import { isDockyardOrgAdmin, permissionsForRole } from "../lib/permissions.ts";
+import {
+  createForgeProvider,
+  type ForgeKind,
+  type ForgeOrgMember,
+  type ForgeTeam,
+} from "../lib/forge/index.ts";
 import { resolveOrgGitHubToken } from "../lib/org-credentials.ts";
 import type { StoredOrgSandboxConfig } from "../lib/org-sandbox-config.ts";
 import {
@@ -35,6 +41,31 @@ export interface ActiveMemberAccess {
   readonly roles: ReadonlyArray<string>;
   readonly permissions: ReadonlyArray<string>;
   readonly isAdmin: boolean;
+}
+
+export interface OrgForgeMeta {
+  readonly provider: ForgeKind;
+  readonly login: string;
+  readonly avatarUrl: string | null;
+  readonly htmlUrl: string;
+  readonly lastSyncedAt: number;
+}
+
+export interface DockyardTeam {
+  readonly teamId: string;
+  readonly orgId: string;
+  readonly slug: string;
+  readonly name: string;
+  readonly description: string | null;
+  readonly privacy: "closed" | "secret" | "visible";
+  readonly permission: string | null;
+  readonly htmlUrl: string;
+  readonly memberCount: number;
+  readonly repoCount: number;
+  readonly isMember: boolean;
+  readonly memberUserIds: ReadonlyArray<string>;
+  readonly memberLogins: ReadonlyArray<string>;
+  readonly updatedAt: number;
 }
 
 export interface OrgGitCredentialSummary {
@@ -281,18 +312,47 @@ const MIGRATIONS: ReadonlyArray<SqlMigration> = [
       `ALTER TABLE org_shared_thread_grants ADD COLUMN role TEXT NOT NULL DEFAULT 'view'`,
     ],
   },
+  {
+    id: "010_forge_org_and_teams",
+    statements: [
+      `CREATE TABLE IF NOT EXISTS org_teams (
+        team_id TEXT PRIMARY KEY NOT NULL,
+        slug TEXT NOT NULL,
+        name TEXT NOT NULL,
+        description TEXT,
+        privacy TEXT NOT NULL DEFAULT 'closed',
+        permission TEXT,
+        html_url TEXT NOT NULL DEFAULT '',
+        member_count INTEGER NOT NULL DEFAULT 0,
+        repo_count INTEGER NOT NULL DEFAULT 0,
+        member_user_ids_json TEXT NOT NULL DEFAULT '[]',
+        member_logins_json TEXT NOT NULL DEFAULT '[]',
+        updated_at INTEGER NOT NULL
+      )`,
+      `CREATE INDEX IF NOT EXISTS idx_org_teams_slug ON org_teams (slug)`,
+      `CREATE TABLE IF NOT EXISTS org_forge_meta (
+        id TEXT PRIMARY KEY NOT NULL,
+        provider TEXT NOT NULL,
+        login TEXT NOT NULL,
+        avatar_url TEXT,
+        html_url TEXT NOT NULL,
+        last_synced_at INTEGER NOT NULL DEFAULT 0
+      )`,
+    ],
+  },
 ];
 
 function matchRepoScore(patterns: ReadonlyArray<string>, repoFullName: string): number {
   if (patterns.length === 0) return 1;
   const full = repoFullName.toLowerCase();
-  const [owner] = full.split("/");
-  const wild = owner ? `${owner}/*` : "";
   let best = 0;
   for (const raw of patterns) {
     const p = raw.trim().toLowerCase();
     if (p === full) return 3;
-    if (wild && p === wild && best < 2) best = 2;
+    if (p.endsWith("/*")) {
+      const prefix = p.slice(0, -1);
+      if (prefix.length > 1 && full.startsWith(prefix) && best < 2) best = 2;
+    }
   }
   return best;
 }
@@ -517,6 +577,362 @@ export class OrgDO extends DurableObject<AppEnv> {
           updatedAt: row.updated_at,
         };
       });
+  }
+
+  // ── Forge Directory & Teams ───────────────────────────────────────────
+
+  async setForgeMeta(input: {
+    readonly provider: ForgeKind;
+    readonly login: string;
+    readonly avatarUrl?: string | null;
+    readonly htmlUrl?: string;
+    readonly lastSyncedAt?: number;
+  }): Promise<OrgForgeMeta> {
+    const existing = await this.getForgeMeta();
+    const provider = input.provider;
+    const login = input.login.trim() || existing?.login || "";
+    const avatarUrl =
+      input.avatarUrl !== undefined ? input.avatarUrl : (existing?.avatarUrl ?? null);
+    const htmlUrl = input.htmlUrl !== undefined ? input.htmlUrl : (existing?.htmlUrl ?? "");
+    const lastSyncedAt =
+      input.lastSyncedAt !== undefined ? input.lastSyncedAt : (existing?.lastSyncedAt ?? 0);
+    this.ctx.storage.sql.exec(
+      `INSERT INTO org_forge_meta (id, provider, login, avatar_url, html_url, last_synced_at)
+       VALUES ('primary', ?, ?, ?, ?, ?)
+       ON CONFLICT(id) DO UPDATE SET
+         provider = excluded.provider,
+         login = excluded.login,
+         avatar_url = excluded.avatar_url,
+         html_url = excluded.html_url,
+         last_synced_at = excluded.last_synced_at`,
+      provider,
+      login,
+      avatarUrl,
+      htmlUrl,
+      lastSyncedAt,
+    );
+    return { provider, login, avatarUrl, htmlUrl, lastSyncedAt };
+  }
+
+  async getForgeMeta(): Promise<OrgForgeMeta | null> {
+    const row = this.ctx.storage.sql
+      .exec<{
+        provider: string;
+        login: string;
+        avatar_url: string | null;
+        html_url: string;
+        last_synced_at: number;
+      }>(
+        "SELECT provider, login, avatar_url, html_url, last_synced_at FROM org_forge_meta WHERE id = 'primary' LIMIT 1",
+      )
+      .toArray()[0];
+    if (!row) return null;
+    return {
+      provider: row.provider === "gitlab" ? "gitlab" : "github",
+      login: row.login,
+      avatarUrl: row.avatar_url,
+      htmlUrl: row.html_url,
+      lastSyncedAt: row.last_synced_at,
+    };
+  }
+
+  async syncMembersFromForge(
+    members: ReadonlyArray<ForgeOrgMember>,
+    options?: { readonly preserveUserId?: string | null; readonly complete?: boolean },
+  ): Promise<Array<OrgMemberRecord>> {
+    const now = Date.now();
+    const activeIds = new Set<string>();
+    const preserveUserId = options?.preserveUserId?.trim() || null;
+    if (preserveUserId) activeIds.add(preserveUserId);
+
+    this.ctx.storage.transactionSync(() => {
+      for (const m of members) {
+        if (!m.userId) continue;
+        activeIds.add(m.userId);
+        const role = m.role === "admin" ? "admin" : "member";
+        const roles = [role];
+        const permissions = permissionsForRole(role);
+        if (m.roleUnknown) {
+          this.ctx.storage.sql.exec(
+            `INSERT INTO org_members (user_id, github_login, display_name, avatar_url, email, role, roles_json, permissions_json, status, updated_at)
+             VALUES (?, ?, ?, ?, NULL, ?, ?, ?, 'active', ?)
+             ON CONFLICT(user_id) DO UPDATE SET
+               github_login = CASE WHEN excluded.github_login != '' THEN excluded.github_login ELSE org_members.github_login END,
+               display_name = CASE WHEN org_members.display_name = '' OR org_members.display_name = org_members.user_id THEN excluded.display_name ELSE org_members.display_name END,
+               avatar_url = COALESCE(excluded.avatar_url, org_members.avatar_url),
+               status = 'active',
+               updated_at = excluded.updated_at`,
+            m.userId,
+            m.login,
+            m.displayName || m.login,
+            m.avatarUrl ?? null,
+            role,
+            JSON.stringify(roles),
+            JSON.stringify(permissions),
+            now,
+          );
+        } else {
+          this.ctx.storage.sql.exec(
+            `INSERT INTO org_members (user_id, github_login, display_name, avatar_url, email, role, roles_json, permissions_json, status, updated_at)
+             VALUES (?, ?, ?, ?, NULL, ?, ?, ?, 'active', ?)
+             ON CONFLICT(user_id) DO UPDATE SET
+               github_login = CASE WHEN excluded.github_login != '' THEN excluded.github_login ELSE org_members.github_login END,
+               display_name = CASE WHEN org_members.display_name = '' OR org_members.display_name = org_members.user_id THEN excluded.display_name ELSE org_members.display_name END,
+               avatar_url = COALESCE(excluded.avatar_url, org_members.avatar_url),
+               role = excluded.role,
+               roles_json = excluded.roles_json,
+               permissions_json = excluded.permissions_json,
+               status = 'active',
+               updated_at = excluded.updated_at`,
+            m.userId,
+            m.login,
+            m.displayName || m.login,
+            m.avatarUrl ?? null,
+            role,
+            JSON.stringify(roles),
+            JSON.stringify(permissions),
+            now,
+          );
+        }
+      }
+
+      const isComplete = options?.complete ?? members.length < 100;
+      if (members.length > 0 && isComplete) {
+        const existingRows = this.ctx.storage.sql
+          .exec<{ user_id: string }>(
+            "SELECT user_id FROM org_members WHERE status = 'active' AND (user_id LIKE 'gh:%' OR user_id LIKE 'gl:%')",
+          )
+          .toArray();
+        for (const row of existingRows) {
+          if (!activeIds.has(row.user_id)) {
+            this.ctx.storage.sql.exec(
+              "UPDATE org_members SET status = 'removed', updated_at = ? WHERE user_id = ?",
+              now,
+              row.user_id,
+            );
+          }
+        }
+      }
+    });
+
+    return this.listMembers();
+  }
+
+  private mapTeamRow(
+    orgId: string,
+    row: {
+      team_id: string;
+      slug: string;
+      name: string;
+      description: string | null;
+      privacy: string;
+      permission: string | null;
+      html_url: string;
+      member_count: number;
+      repo_count: number;
+      member_user_ids_json: string;
+      member_logins_json: string;
+      updated_at: number;
+    },
+    viewerUserId?: string | null,
+    viewerLogin?: string | null,
+  ): DockyardTeam {
+    const memberUserIds = parseScopesJson(row.member_user_ids_json);
+    const memberLogins = parseScopesJson(row.member_logins_json);
+    const cleanViewerId = viewerUserId?.trim() || "";
+    const cleanViewerLogin = viewerLogin?.trim().toLowerCase() || "";
+    const isMember = Boolean(
+      (cleanViewerId && memberUserIds.includes(cleanViewerId)) ||
+      (cleanViewerLogin && memberLogins.some((l) => l.toLowerCase() === cleanViewerLogin)),
+    );
+    const privacy =
+      row.privacy === "secret"
+        ? ("secret" as const)
+        : row.privacy === "visible"
+          ? ("visible" as const)
+          : ("closed" as const);
+    return {
+      teamId: row.team_id,
+      orgId,
+      slug: row.slug,
+      name: row.name,
+      description: row.description,
+      privacy,
+      permission: row.permission,
+      htmlUrl: row.html_url,
+      memberCount: Math.max(row.member_count, memberUserIds.length),
+      repoCount: row.repo_count,
+      isMember,
+      memberUserIds,
+      memberLogins,
+      updatedAt: row.updated_at,
+    };
+  }
+
+  async syncTeamsFromForge(teams: ReadonlyArray<ForgeTeam>): Promise<Array<DockyardTeam>> {
+    const now = Date.now();
+    const keepIds = new Set<string>();
+    const sql = this.ctx.storage.sql;
+
+    this.ctx.storage.transactionSync(() => {
+      const existingById = new Map<
+        string,
+        { readonly memberUserIdsJson: string; readonly memberLoginsJson: string }
+      >();
+      for (const row of sql
+        .exec<{ team_id: string; member_user_ids_json: string; member_logins_json: string }>(
+          "SELECT team_id, member_user_ids_json, member_logins_json FROM org_teams",
+        )
+        .toArray()) {
+        existingById.set(row.team_id, {
+          memberUserIdsJson: row.member_user_ids_json,
+          memberLoginsJson: row.member_logins_json,
+        });
+      }
+
+      for (const team of teams) {
+        if (!team.teamId || !team.slug) continue;
+        keepIds.add(team.teamId);
+        const prev = existingById.get(team.teamId);
+        const memberUserIdsJson =
+          team.memberUserIds !== undefined
+            ? JSON.stringify([...new Set(team.memberUserIds)])
+            : (prev?.memberUserIdsJson ?? "[]");
+        const memberLoginsJson =
+          team.memberLogins !== undefined
+            ? JSON.stringify([...new Set(team.memberLogins)])
+            : (prev?.memberLoginsJson ?? "[]");
+        sql.exec(
+          `INSERT INTO org_teams (
+             team_id, slug, name, description, privacy, permission, html_url,
+             member_count, repo_count, member_user_ids_json, member_logins_json, updated_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(team_id) DO UPDATE SET
+             slug = excluded.slug,
+             name = excluded.name,
+             description = excluded.description,
+             privacy = excluded.privacy,
+             permission = excluded.permission,
+             html_url = excluded.html_url,
+             member_count = excluded.member_count,
+             repo_count = excluded.repo_count,
+             member_user_ids_json = excluded.member_user_ids_json,
+             member_logins_json = excluded.member_logins_json,
+             updated_at = excluded.updated_at`,
+          team.teamId,
+          team.slug,
+          team.name,
+          team.description ?? null,
+          team.privacy,
+          team.permission ?? null,
+          team.htmlUrl,
+          team.memberCount,
+          team.repoCount,
+          memberUserIdsJson,
+          memberLoginsJson,
+          now,
+        );
+      }
+
+      for (const existingId of existingById.keys()) {
+        if (!keepIds.has(existingId)) {
+          sql.exec("DELETE FROM org_teams WHERE team_id = ?", existingId);
+        }
+      }
+    });
+
+    return this.listTeams();
+  }
+
+  async updateTeamMembers(
+    teamSlug: string,
+    memberUserIds: ReadonlyArray<string>,
+    memberLogins: ReadonlyArray<string>,
+  ): Promise<DockyardTeam | null> {
+    const cleanSlug = teamSlug.trim();
+    if (!cleanSlug) return null;
+    const existing = this.ctx.storage.sql
+      .exec<{ team_id: string }>(
+        "SELECT team_id FROM org_teams WHERE lower(slug) = lower(?) OR team_id = ? LIMIT 1",
+        cleanSlug,
+        cleanSlug,
+      )
+      .toArray()[0];
+    if (!existing) return null;
+    const uniqueIds = [...new Set(memberUserIds.map((id) => id.trim()).filter(Boolean))];
+    const uniqueLogins = [...new Set(memberLogins.map((l) => l.trim()).filter(Boolean))];
+    const now = Date.now();
+    this.ctx.storage.sql.exec(
+      `UPDATE org_teams
+       SET member_user_ids_json = ?, member_logins_json = ?, member_count = ?, updated_at = ?
+       WHERE team_id = ?`,
+      JSON.stringify(uniqueIds),
+      JSON.stringify(uniqueLogins),
+      uniqueIds.length,
+      now,
+      existing.team_id,
+    );
+    return this.getTeamBySlugOrId(existing.team_id);
+  }
+
+  async listTeams(
+    viewerUserId?: string | null,
+    viewerLogin?: string | null,
+  ): Promise<Array<DockyardTeam>> {
+    const orgId = this.getOrgId();
+    return this.ctx.storage.sql
+      .exec<{
+        team_id: string;
+        slug: string;
+        name: string;
+        description: string | null;
+        privacy: string;
+        permission: string | null;
+        html_url: string;
+        member_count: number;
+        repo_count: number;
+        member_user_ids_json: string;
+        member_logins_json: string;
+        updated_at: number;
+      }>("SELECT * FROM org_teams ORDER BY name ASC, slug ASC")
+      .toArray()
+      .map((row) => this.mapTeamRow(orgId, row, viewerUserId, viewerLogin));
+  }
+
+  async getTeamBySlugOrId(
+    slugOrId: string,
+    viewerUserId?: string | null,
+    viewerLogin?: string | null,
+  ): Promise<DockyardTeam | null> {
+    const clean = slugOrId.trim();
+    if (!clean) return null;
+    const orgId = this.getOrgId();
+    const row = this.ctx.storage.sql
+      .exec<{
+        team_id: string;
+        slug: string;
+        name: string;
+        description: string | null;
+        privacy: string;
+        permission: string | null;
+        html_url: string;
+        member_count: number;
+        repo_count: number;
+        member_user_ids_json: string;
+        member_logins_json: string;
+        updated_at: number;
+      }>(
+        "SELECT * FROM org_teams WHERE team_id = ? OR lower(slug) = lower(?) LIMIT 1",
+        clean,
+        clean,
+      )
+      .toArray()[0];
+    return row ? this.mapTeamRow(orgId, row, viewerUserId, viewerLogin) : null;
+  }
+
+  async listTeamIdsForUser(userId: string, login?: string | null): Promise<Array<string>> {
+    const teams = await this.listTeams(userId, login);
+    return teams.filter((t) => t.isMember).map((t) => t.teamId);
   }
 
   // ── Projects (GitHub Repositories) ────────────────────────────────────
@@ -807,7 +1223,8 @@ export class OrgDO extends DurableObject<AppEnv> {
     readonly expiresAt?: number;
   }): Promise<OrgGitCredentialSummary> {
     const now = Date.now();
-    const host = (input.host ?? "github.com").trim().toLowerCase();
+    const defaultHost = createForgeProvider(this.env).host;
+    const host = (input.host ?? defaultHost).trim().toLowerCase();
     const repos = (input.repos ?? []).map((r) => r.trim()).filter(Boolean);
     const secret: StoredOrgGitSecret = {
       token: input.token,
@@ -887,7 +1304,8 @@ export class OrgDO extends DurableObject<AppEnv> {
     readonly expiresAt: number;
     readonly source: string;
   }> {
-    const normalized = normalizeRepoFullName(input.repoFullName) ?? input.repoFullName;
+    const forge = createForgeProvider(this.env);
+    const normalized = normalizeRepoFullName(input.repoFullName, forge.host) ?? input.repoFullName;
     const rows = this.ctx.storage.sql
       .exec<{
         name: string;
@@ -896,7 +1314,8 @@ export class OrgDO extends DurableObject<AppEnv> {
         username: string;
         encrypted_secret: string;
       }>(
-        "SELECT name, host, repos_json, username, encrypted_secret FROM org_git_credentials WHERE host = 'github.com'",
+        "SELECT name, host, repos_json, username, encrypted_secret FROM org_git_credentials WHERE lower(host) = ?",
+        forge.host,
       )
       .toArray();
 
@@ -919,6 +1338,7 @@ export class OrgDO extends DurableObject<AppEnv> {
       );
       if (secret?.token) {
         const now = Date.now();
+        const gitUsername = best.username || forge.gitHttpUsername || GIT_HTTPS_USERNAME;
         if (
           secret.refreshToken &&
           secret.tokenExpiresAt &&
@@ -941,7 +1361,7 @@ export class OrgDO extends DurableObject<AppEnv> {
           return {
             host: best.host,
             repository: normalized,
-            username: GIT_HTTPS_USERNAME,
+            username: gitUsername,
             token: refreshed.accessToken,
             expiresAt: refreshed.expiresAt || now + GITHUB_TOKEN_LEASE_TTL_MS,
             source: `org:${best.name}`,
@@ -950,7 +1370,7 @@ export class OrgDO extends DurableObject<AppEnv> {
         return {
           host: best.host,
           repository: normalized,
-          username: GIT_HTTPS_USERNAME,
+          username: gitUsername,
           token: secret.token,
           expiresAt: secret.tokenExpiresAt || now + GITHUB_TOKEN_LEASE_TTL_MS,
           source: `org:${best.name}`,
@@ -958,15 +1378,15 @@ export class OrgDO extends DurableObject<AppEnv> {
       }
     }
 
-    // Fallback to the org's pooled GitHub OAuth token in OrgMemberDO (preferring fallbackUserId)
+    // Fallback to the org's pooled Forge OAuth token (preferring fallbackUserId's UserProfileDO token)
     const orgId = this.getOrgId();
     if (orgId) {
       const userTok = await resolveOrgGitHubToken(this.env, orgId, input.fallbackUserId);
       if (userTok) {
         return {
-          host: "github.com",
+          host: forge.host,
           repository: normalized,
-          username: GIT_HTTPS_USERNAME,
+          username: forge.gitHttpUsername,
           token: userTok.token,
           expiresAt: Date.now() + GITHUB_TOKEN_LEASE_TTL_MS,
           source: `user:@${userTok.githubLogin}`,
@@ -974,7 +1394,7 @@ export class OrgDO extends DurableObject<AppEnv> {
       }
     }
 
-    throw new Error(`No GitHub credential configured for ${normalized}`);
+    throw new Error(`No ${forge.displayName} credential configured for ${normalized}`);
   }
 
   async proxyGitHubAPI(input: {

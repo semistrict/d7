@@ -6,10 +6,11 @@ import { AlertTriangleIcon, EyeIcon, LayersIcon, PlusIcon, UsersIcon, XIcon } fr
 import { useState } from "react";
 import { useNewThreadHandler } from "~/hooks/useHandleNewThread";
 import { useScratchProject } from "~/hooks/useScratchProject";
-import { isDockyardCloudMode } from "~/lib/dockyardApi";
+import { isDockyardCloudMode, type DockyardTeam } from "~/lib/dockyardApi";
 import type { WorkstreamSummary } from "~/lib/workstreamsApi";
 import { useConnectedEnvironmentIds, usePrimaryEnvironmentId } from "~/state/environments";
 import { DockyardMemberAvatar } from "../DockyardMemberAvatar";
+import { useDockyardContext } from "../DockyardOrgSwitcher";
 import { Badge } from "../../ui/badge";
 import { Button } from "../../ui/button";
 import { SidebarGroup } from "../../ui/sidebar";
@@ -155,7 +156,7 @@ function WorkstreamSidebarRow({
             />
           ) : null}
         </div>
-        <div className="mt-0.5 flex items-center gap-2 text-2xs text-sidebar-muted-foreground">
+        <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-2xs text-sidebar-muted-foreground">
           <span>
             <T>
               <Var>{workstream.activeTrackCount}</Var> active
@@ -166,6 +167,11 @@ function WorkstreamSidebarRow({
               {workstream.taskCounts.done}/{workstream.taskCounts.total}
             </span>
           ) : null}
+          {workstream.teamSlug ? (
+            <Badge variant="secondary" size="sm">
+              @{workstream.teamSlug}
+            </Badge>
+          ) : null}
         </div>
       </button>
       <WorkstreamPeerAvatarStack peers={viewers} size="xs" maxVisible={3} />
@@ -173,11 +179,24 @@ function WorkstreamSidebarRow({
   );
 }
 
+function sortSidebarTeams(teams: ReadonlyArray<DockyardTeam>): ReadonlyArray<DockyardTeam> {
+  return [...teams].toSorted((a, b) => {
+    if (a.isMember !== b.isMember) return a.isMember ? -1 : 1;
+    return a.name.localeCompare(b.name);
+  });
+}
+
 function WorkstreamsListBlock({
   starting,
+  teams,
+  selectedTeamId,
+  onSelectTeamId,
   onStartWorkstream,
 }: {
   readonly starting: boolean;
+  readonly teams: ReadonlyArray<DockyardTeam>;
+  readonly selectedTeamId: string | null;
+  readonly onSelectTeamId: (teamId: string | null) => void;
   readonly onStartWorkstream: () => void;
 }) {
   const gt = useGT();
@@ -187,7 +206,14 @@ function WorkstreamsListBlock({
     select: (params) => params.workstreamId ?? null,
   });
   const workstreams = useWorkstreamsList();
-  const visibleWorkstreams = workstreams.filter((entry) => entry.status !== "archived");
+  const selectedTeam = selectedTeamId
+    ? (teams.find((team) => team.teamId === selectedTeamId) ?? null)
+    : null;
+  const visibleWorkstreams = workstreams.filter((entry) => {
+    if (entry.status === "archived") return false;
+    if (!selectedTeam) return true;
+    return entry.teamId === selectedTeam.teamId || entry.teamSlug === selectedTeam.slug;
+  });
 
   const openWorkstream = (workstreamId: string) => {
     void navigate({
@@ -197,7 +223,7 @@ function WorkstreamsListBlock({
   };
 
   return (
-    <div className="space-y-1">
+    <div className="space-y-1.5">
       <div className="flex items-center justify-between px-1">
         <span className="inline-flex items-center gap-1.5 text-2xs font-semibold uppercase tracking-wide text-sidebar-muted-foreground">
           <LayersIcon className="size-3 shrink-0" />
@@ -213,6 +239,31 @@ function WorkstreamsListBlock({
           {starting ? <Spinner size="xs" /> : <PlusIcon />}
         </Button>
       </div>
+
+      {teams.length > 0 ? (
+        <div
+          data-workstreams-team-filters="true"
+          className="flex flex-wrap items-center gap-1 px-1"
+        >
+          <Button
+            size="micro"
+            variant={selectedTeam === null ? "secondary" : "ghost-muted"}
+            onClick={() => onSelectTeamId(null)}
+          >
+            <T>All</T>
+          </Button>
+          {teams.map((team) => (
+            <Button
+              key={team.teamId}
+              size="micro"
+              variant={selectedTeam?.teamId === team.teamId ? "secondary" : "ghost-muted"}
+              onClick={() => onSelectTeamId(team.teamId)}
+            >
+              @{team.slug}
+            </Button>
+          ))}
+        </div>
+      ) : null}
 
       {visibleWorkstreams.length === 0 ? (
         <button
@@ -304,6 +355,8 @@ function OnlinePeersStrip() {
 export function WorkstreamsSidebarSection() {
   const gt = useGT();
   const [starting, setStarting] = useState(false);
+  const [selectedTeamId, setSelectedTeamId] = useState<string | null>(null);
+  const dockyardContext = useDockyardContext();
   const primaryEnvironmentId = usePrimaryEnvironmentId();
   const connectedIds = useConnectedEnvironmentIds();
   const { openScratchProject } = useScratchProject();
@@ -312,6 +365,10 @@ export function WorkstreamsSidebarSection() {
   if (!isDockyardCloudMode()) return null;
 
   const environmentId = primaryEnvironmentId ?? connectedIds[0] ?? null;
+  const teams = sortSidebarTeams(dockyardContext?.teams ?? []);
+  const activeSelectedTeam = selectedTeamId
+    ? (teams.find((team) => team.teamId === selectedTeamId) ?? null)
+    : null;
 
   const handleStartWorkstream = async () => {
     if (starting) return;
@@ -327,8 +384,11 @@ export function WorkstreamsSidebarSection() {
     try {
       const project = await openScratchProject(environmentId, gt`Could not start a workstream`);
       if (project) {
+        const prompt = activeSelectedTeam
+          ? gt`Help me start a new workstream. Ask any quick clarifying questions you need if I haven't described the goal yet, then call workstream_create to set up its title, goal, brief, starter tasks, and validation checks.\n\nTeam: @${{ teamSlug: activeSelectedTeam.slug }}\nGoal: `
+          : gt`Help me start a new workstream. Ask any quick clarifying questions you need if I haven't described the goal yet, then call workstream_create to set up its title, goal, brief, starter tasks, and validation checks.\n\nGoal: `;
         await handleNewThread(scopeProjectRef(project.environmentId, project.id), {
-          prompt: gt`Help me start a new workstream. Ask any quick clarifying questions you need if I haven't described the goal yet, then call workstream_create to set up its title, goal, brief, starter tasks, and validation checks.\n\nGoal: `,
+          prompt,
         });
       }
     } catch (error) {
@@ -348,6 +408,9 @@ export function WorkstreamsSidebarSection() {
         <NeedsHumanQueue environmentId={environmentId} />
         <WorkstreamsListBlock
           starting={starting}
+          teams={teams}
+          selectedTeamId={activeSelectedTeam?.teamId ?? null}
+          onSelectTeamId={setSelectedTeamId}
           onStartWorkstream={() => void handleStartWorkstream()}
         />
         <OnlinePeersStrip />

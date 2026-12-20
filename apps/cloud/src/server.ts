@@ -1,5 +1,6 @@
 import { DirectoryBackupGateway } from "@cloudflare/sandbox";
 import { DurablePiThreadDO } from "./durable-objects/durable-pi-thread-do.ts";
+import { MachineDO } from "./durable-objects/machine-do.ts";
 import { OrgDO } from "./durable-objects/org-do.ts";
 import { OrgMemberDO } from "./durable-objects/org-member-do.ts";
 import { OrgRegistryDO } from "./durable-objects/org-registry-do.ts";
@@ -7,14 +8,19 @@ import { SandboxVmDO } from "./durable-objects/sandbox-vm-do.ts";
 import { UserProfileDO } from "./durable-objects/user-profile-do.ts";
 import { UserRegistryDO } from "./durable-objects/user-registry-do.ts";
 import { WorkspaceHubDO } from "./durable-objects/workspace-hub-do.ts";
-import { orgStub, workspaceHubStub, type AppEnv } from "./env.ts";
-import { endDockyardSession, handleAuthRoutes } from "./http/auth-routes.ts";
-import { machineTransport, machineAccount } from "./http/machines.ts";
-import { MachineDO } from "./durable-objects/machine-do.ts";
+import { orgStub, userProfileStub, workspaceHubStub, type AppEnv } from "./env.ts";
+import { handleAuthRoutes } from "./http/auth-routes.ts";
 import { handleDockyardRoutes } from "./http/dockyard-routes.ts";
+import { machineAccount, machineTransport } from "./http/machines.ts";
 import { handleSandboxBrokerRoutes } from "./http/sandbox-broker-routes.ts";
 import { handleT3HttpRoutes } from "./http/t3-http-routes.ts";
 import { DOCKYARD_HEAD_INJECTION, handleDockyardThemeAsset } from "./lib/dockyard-theme.ts";
+import {
+  createForgeProvider,
+  enterForgeOrg,
+  isForgeAuthProvider,
+  syncUserForgeOrgs,
+} from "./lib/forge/index.ts";
 import { emitLog, extractThreadIdFromPathname } from "./lib/observability.ts";
 import { buildOrgOrigin, parseRequestOrgHost, resolveOrgBySlug } from "./lib/org-host.ts";
 import { hubIdForOrg } from "./lib/sandbox-runner.ts";
@@ -25,10 +31,9 @@ import {
   parseCookies,
   readSessionFromRequest,
   requestCredential,
+  sealSessionCookie,
   type CloudSession,
 } from "./lib/session.ts";
-import { createDockyardBouncerClient } from "./lib/bouncer-config.ts";
-import { enterBouncerOrg, syncBouncerOrgs } from "./lib/bouncer-orgs.ts";
 
 export {
   DirectoryBackupGateway,
@@ -49,10 +54,6 @@ function injectDockyardHead(html: string): string {
     out = out.replace("</head>", `${DOCKYARD_HEAD_INJECTION}\n</head>`);
   }
   return out;
-}
-
-function isWebSocketUpgrade(request: Request): boolean {
-  return request.headers.get("Upgrade")?.toLowerCase() === "websocket";
 }
 
 function isSpaHtmlNavigation(request: Request, url: URL): boolean {
@@ -112,7 +113,7 @@ export default {
     const finalize = (res: Response): Response => {
       if (pendingSetCookies.length > 0 && res.status !== 101) {
         // The handler's own cookies go last so an explicit org switch or sign-out wins over
-        // the session entered or refreshed on the way in.
+        // the session entered on the way in.
         const headers = new Headers();
         for (const cookie of pendingSetCookies) headers.append("Set-Cookie", cookie);
         for (const [name, value] of res.headers) {
@@ -187,6 +188,7 @@ export default {
     try {
       const machine = await machineTransport(request, env, url);
       if (machine) return machine;
+
       // 1. Health check
       if (url.pathname === "/health" && request.method === "GET") {
         return Response.json({ status: "ok", service: "dockyard7" });
@@ -224,99 +226,110 @@ export default {
         );
       }
 
-      // 4. Bouncer OIDC login/callback, logout, and local dev quick-login
+      // 4. Forge OAuth Web Flow login/callback, logout, and local dev quick-login
       const authRes = await handleAuthRoutes(request, env, hostOrg);
       if (authRes) return finalize(authRes);
 
       // 5. Verify session (DPoP / Bearer / WS ticket / browser cookie), bound to hostOrg on org subdomains
       let session = await readSessionFromRequest(request, env, hostOrg);
       const viaCookie = requestCredential(request).kind === "cookie";
-      const cookieSession = viaCookie ? session : null;
       const hasBrowserCookie = Boolean(
         parseCookies(request.headers.get("Cookie"))[SESSION_COOKIE_NAME],
       );
-      const upgrade = isWebSocketUpgrade(request);
 
-      // A Bouncer browser session lives only as long as the SDK session it was opened in (same
-      // user, same SDK `sessionId`), which the SDK refreshes and Bouncer can end every few
-      // minutes. Only the SDK cookie is read here: an `Authorization` header on the same request
-      // (e.g. on /mcp) may carry some other session. `null` means Bouncer was unreachable.
-      const bouncerSession =
-        viaCookie && hasBrowserCookie && (session ? session.authProvider === "bouncer" : true)
-          ? await createDockyardBouncerClient(url, env)
-              .getSession(
-                new Request(url, { headers: { Cookie: request.headers.get("Cookie") ?? "" } }),
-                // A WebSocket upgrade cannot set cookies, so it never refreshes.
-                upgrade ? { refresh: false } : {},
-              )
-              .then((result) => {
-                pendingSetCookies.push(...result.setCookie);
-                return result;
-              })
-              .catch((err: unknown) => {
-                emitLog("warn", "dockyard.bouncer.session_unavailable", { error: String(err) });
-                return null;
-              })
-          : null;
-      if (cookieSession?.authProvider === "bouncer") {
-        const live =
-          bouncerSession?.user?.sub === cookieSession.userId &&
-          bouncerSession.sessionId === cookieSession.sessionId;
-        if (!live) {
-          session = null;
-          // A refreshing read that does not return this SDK session is final: Bouncer ended it,
-          // the SDK cookie is gone, or another session replaced it. Revoke the Dockyard session
-          // and cut its open hub connections, which authenticated once at upgrade. Not on a
-          // no-refresh upgrade read, whose claims may merely have aged out of a live session.
-          if (bouncerSession && (bouncerSession.user || bouncerSession.ended || !upgrade)) {
-            const ending = endDockyardSession(env, cookieSession);
-            if (ctx) ctx.waitUntil(ending);
-          }
-        }
-      }
-
-      // 5a. A Bouncer user on an org subdomain Dockyard has not seen them join yet (e.g. right after
-      // accepting an invitation): sync their Bouncer orgs and enter this one in the same session.
-      const bouncerUser = bouncerSession?.user;
-      if (!session && hostOrg && bouncerUser && bouncerSession.sessionId) {
+      // 5a. Signed-in user visiting another org subdomain they belong to: seamlessly enter `hostOrg`.
+      if (!session && hostOrg && viaCookie && hasBrowserCookie) {
         const previous = await readSessionFromRequest(request, env, null);
-        if (
-          previous?.authProvider === "bouncer" &&
-          previous.userId === bouncerUser.sub &&
-          previous.sessionId === bouncerSession.sessionId
-        ) {
-          const { active } = await syncBouncerOrgs({
-            env,
-            bouncer: createDockyardBouncerClient(url, env),
-            userId: bouncerUser.sub,
-          });
-          const target = active.find(({ org }) => org.orgId === hostOrg.orgId);
-          const access = target
-            ? await orgStub(env, hostOrg.orgId).validateActiveSession({
+        if (previous && previous.orgId !== hostOrg.orgId) {
+          const profileStub = userProfileStub(env, previous.userId);
+          if (isForgeAuthProvider(previous.authProvider)) {
+            const cachedOrgs = await profileStub.listCachedOrgs().catch(() => []);
+            let matchedForgeOrg = cachedOrgs.find((o) => o.orgId === hostOrg.orgId) ?? null;
+
+            if (!matchedForgeOrg) {
+              const token = await profileStub.getFreshForgeToken().catch(() => null);
+              if (token) {
+                const forge = createForgeProvider(env, { kind: token.provider });
+                const currentUser = await forge.getCurrentUser(token.accessToken).catch(() => null);
+                if (currentUser) {
+                  let liveSyncSucceeded = false;
+                  const synced = await syncUserForgeOrgs({
+                    env,
+                    forge,
+                    user: currentUser,
+                    accessToken: token.accessToken,
+                  })
+                    .then((res) => {
+                      liveSyncSucceeded = true;
+                      return res;
+                    })
+                    .catch(() => null);
+                  matchedForgeOrg =
+                    synced?.orgs.find(({ org }) => org.orgId === hostOrg.orgId)?.forgeOrg ?? null;
+                  if (liveSyncSucceeded && !matchedForgeOrg) {
+                    await orgStub(env, hostOrg.orgId)
+                      .setMemberStatus(previous.userId, "removed")
+                      .catch(() => {});
+                  }
+                }
+              }
+            }
+
+            if (matchedForgeOrg) {
+              const entered = await enterForgeOrg({
+                env,
+                user: {
+                  userId: previous.userId,
+                  login: previous.githubLogin,
+                  displayName: previous.displayName,
+                  avatarUrl: previous.avatarUrl,
+                  email: previous.email,
+                },
+                forgeOrg: matchedForgeOrg,
+                org: hostOrg,
                 sessionId: previous.sessionId,
-                userId: bouncerUser.sub,
-              })
-            : null;
-          if (target && access?.valid) {
-            const entered = await enterBouncerOrg({
-              env,
-              userId: bouncerUser.sub,
-              username: bouncerUser.username ?? null,
-              name: bouncerUser.name ?? null,
-              sessionId: previous.sessionId,
-              target,
-              secure: isSecureRequest(request),
-              cookieDomain: hostInfo.cookieDomain,
-            });
-            pendingSetCookies.push(entered.cookie);
-            session = { ...entered.session, sessionMethod: "browser-session-cookie" };
+                secure: isSecureRequest(request),
+                cookieDomain: hostInfo.cookieDomain,
+              });
+              pendingSetCookies.push(entered.cookie);
+              session = { ...entered.session, sessionMethod: "browser-session-cookie" };
+            }
+          } else {
+            // Local dev-login fallback only; Forge accounts never fall back to stale OrgDO rows.
+            const isLocalMember = await orgStub(env, hostOrg.orgId)
+              .isActiveMember(previous.userId)
+              .catch(() => false);
+            if (isLocalMember) {
+              const access = await orgStub(env, hostOrg.orgId).validateActiveSession({
+                sessionId: previous.sessionId,
+                userId: previous.userId,
+              });
+              if (access.valid) {
+                const entered = await sealSessionCookie(
+                  env,
+                  {
+                    ...previous,
+                    orgId: hostOrg.orgId,
+                    orgSlug: hostOrg.slug,
+                    orgName: hostOrg.name,
+                    role: access.role,
+                    roles: access.roles,
+                    permissions: access.permissions,
+                  },
+                  isSecureRequest(request),
+                  hostInfo.cookieDomain,
+                );
+                pendingSetCookies.push(entered.cookie);
+                session = { ...entered.session, sessionMethod: "browser-session-cookie" };
+              }
+            }
           }
         }
       }
       activeSession = session;
 
       // 5b. Redirect authenticated browser visits on apex (`d7.semistrict.com`) to `<org>.d7.semistrict.com`,
-      // verifying the org slug still exists so stale/deleted org cookies never trap users in a 404 loop.
+      // verifying the org slug still exists so stale org cookies never trap users in a 404 loop.
       if (
         hostInfo.kind === "apex" &&
         hostInfo.cookieDomain &&
@@ -326,31 +339,44 @@ export default {
       ) {
         const secure = isSecureRequest(request);
         let targetOrg = await resolveOrgBySlug(env, session.orgSlug);
-        if (!targetOrg && session.authProvider === "bouncer") {
-          const { active } = await syncBouncerOrgs({
-            env,
-            bouncer: createDockyardBouncerClient(url, env),
-            userId: session.userId,
-          }).catch(() => ({ active: [] }));
-          const target = active[0];
-          if (target) {
-            const entered = await enterBouncerOrg({
-              env,
-              userId: session.userId,
-              name: session.displayName,
-              sessionId: session.sessionId,
-              target,
-              secure,
-              cookieDomain: hostInfo.cookieDomain,
-            });
-            pendingSetCookies.push(entered.cookie);
-            targetOrg = target.org;
+        if (!targetOrg && isForgeAuthProvider(session.authProvider)) {
+          const token = await userProfileStub(env, session.userId)
+            .getFreshForgeToken()
+            .catch(() => null);
+          if (token) {
+            const forge = createForgeProvider(env, { kind: token.provider });
+            const currentUser = await forge.getCurrentUser(token.accessToken).catch(() => null);
+            if (currentUser) {
+              const { orgs } = await syncUserForgeOrgs({
+                env,
+                forge,
+                user: currentUser,
+                accessToken: token.accessToken,
+              }).catch(() => ({ orgs: [] }));
+              const fallback = orgs.find(({ forgeOrg }) => !forgeOrg.isPersonal) ?? orgs[0];
+              if (fallback) {
+                const entered = await enterForgeOrg({
+                  env,
+                  user: currentUser,
+                  forgeOrg: fallback.forgeOrg,
+                  org: fallback.org,
+                  sessionId: session.sessionId,
+                  secure,
+                  cookieDomain: hostInfo.cookieDomain,
+                });
+                pendingSetCookies.push(entered.cookie);
+                targetOrg = fallback.org;
+              }
+            }
           }
         }
 
         if (!targetOrg) {
           pendingSetCookies.push(...clearSessionCookies(secure, hostInfo.cookieDomain));
-          return finalize(Response.redirect(`${url.origin}/api/auth/login`, 302));
+          const returnTo = encodeURIComponent(`${url.pathname}${url.search}`);
+          return finalize(
+            Response.redirect(`${url.origin}/api/auth/login?returnTo=${returnTo}`, 302),
+          );
         }
 
         const targetOrigin = buildOrgOrigin(url, env, targetOrg.slug);
@@ -359,23 +385,23 @@ export default {
         }
       }
 
-      // 6. Dockyard 7 multi-org / repo-picker / read-only sharing API (`/api/dockyard/*`)
+      // 6. Dockyard 7 multi-org / teams / repo-picker / workstreams API (`/api/dockyard/*`)
       if (
         session &&
-        session.authProvider === "bouncer" &&
+        isForgeAuthProvider(session.authProvider) &&
         session.sessionMethod === "browser-session-cookie"
       ) {
         const response = await machineAccount(request, env, session.userId);
         if (response) return finalize(response);
       }
-      const dockyardRes = await handleDockyardRoutes(request, env, session);
+      const dockyardRes = await handleDockyardRoutes(request, env, session, ctx);
       if (dockyardRes) return finalize(dockyardRes);
 
       // 7. T3 Code HTTP & WebSocket RPC protocol (`/.well-known/t3/environment`, `/api/auth/session`, `/api/orchestration/*`, `/api/projects`, `/ws`)
       const t3Res = await handleT3HttpRoutes(request, env, session, hostOrg, ctx);
       if (t3Res) return finalize(t3Res);
 
-      // 8. Redirect unauthenticated HTML browser visits straight to Bouncer login
+      // 8. Redirect unauthenticated HTML browser visits straight to Forge login
       if (!session && isNav) {
         const returnTo = encodeURIComponent(`${url.pathname}${url.search}`);
         return finalize(
@@ -402,8 +428,8 @@ export default {
         if (contentType.includes("text/html")) {
           let html = injectDockyardHead(await assetRes.text());
           if (
-            session?.authProvider === "bouncer" &&
-            session.sessionMethod === "browser-session-cookie"
+            isForgeAuthProvider(session?.authProvider) &&
+            session?.sessionMethod === "browser-session-cookie"
           ) {
             const config = JSON.stringify({
               relayUrl: url.origin,

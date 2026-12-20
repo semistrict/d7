@@ -1,4 +1,4 @@
-import { orgMemberStub, orgStub, type AppEnv } from "../env.ts";
+import { orgMemberStub, orgStub, userProfileStub, type AppEnv } from "../env.ts";
 import type { CloudHarnessDriver } from "./harness-oauth.ts";
 import type { ProviderCredentialStatus } from "./t3-builders.ts";
 
@@ -125,8 +125,8 @@ export async function listOrgProviderStatuses(
 }
 
 /**
- * Resolves a fresh GitHub OAuth token for an org by checking `preferredUserId` first,
- * then falling back in parallel to other active members of the org.
+ * Resolves a fresh Forge (GitHub/GitLab) OAuth token for an org by checking `UserProfileDO`
+ * first (so every user's forge login token works across all orgs), falling back to `OrgMemberDO`.
  */
 export async function resolveOrgGitHubToken(
   env: AppEnv,
@@ -134,7 +134,17 @@ export async function resolveOrgGitHubToken(
   preferredUserId?: string | null,
 ): Promise<OrgGitHubToken | null> {
   return resolveAcrossOrgMembers(env, orgId, preferredUserId, async (uid) => {
-    const tok = await orgMemberStub(env, orgId, uid).getFreshGitHubToken(uid);
+    const forgeTok = await userProfileStub(env, uid)
+      .getFreshForgeToken()
+      .catch(() => null);
+    if (forgeTok?.accessToken) {
+      return { token: forgeTok.accessToken, githubLogin: forgeTok.login, userId: uid };
+    }
+    const tok = await orgMemberStub(env, orgId, uid)
+      .getFreshGitHubToken(uid)
+      .catch(() => null);
     return tok?.token ? { token: tok.token, githubLogin: tok.githubLogin, userId: uid } : null;
   });
 }
+
+export const resolveOrgForgeToken = resolveOrgGitHubToken;

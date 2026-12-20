@@ -170,6 +170,11 @@ export function parseRequestOrgHost(
   };
 }
 
+export function resolveCanonicalOrigin(url: URL, env: Pick<AppEnv, "BASE_DOMAIN">): string {
+  const hostInfo = parseRequestOrgHost(url, env);
+  return hostInfo.kind === "other" ? `https://${hostInfo.baseDomain}` : hostInfo.baseOrigin;
+}
+
 export function buildOrgOrigin(
   url: URL,
   env: Pick<AppEnv, "BASE_DOMAIN">,

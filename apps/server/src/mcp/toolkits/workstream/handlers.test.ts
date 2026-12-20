@@ -281,14 +281,21 @@ it.effect(
 
             const byName = new Map(payload.tools.map((tool) => [tool.name, tool]));
             const nullableString = { anyOf: [{ type: "string" }, { type: "null" }] };
+            expect(byName.get("workstream_list")?.inputSchema?.properties).toMatchObject({
+              teamSlug: { type: "string", description: expect.any(String) },
+            });
             expect(byName.get("workstream_create")?.inputSchema?.properties).toMatchObject({
               defaultBranch: nullableString,
               projectId: nullableString,
+              teamSlug: { ...nullableString, description: expect.any(String) },
+              teamId: { ...nullableString, description: expect.any(String) },
               attachCurrentThread: { type: "boolean", description: expect.any(String) },
             });
             expect(byName.get("workstream_update")?.inputSchema?.properties).toMatchObject({
               defaultBranch: nullableString,
               projectId: nullableString,
+              teamSlug: { ...nullableString, description: expect.any(String) },
+              teamId: { ...nullableString, description: expect.any(String) },
               deleteItemIds: { type: "array", description: expect.any(String) },
             });
             expect(byName.get("workstream_attach_thread")?.inputSchema?.properties).toMatchObject({
@@ -316,6 +323,8 @@ it.effect(
                 type: "array",
                 items: {
                   properties: {
+                    teamSlug: { type: "string" },
+                    teamId: { type: "string" },
                     keepInSource: { type: "boolean", description: expect.any(String) },
                   },
                 },
@@ -389,8 +398,14 @@ it.effect(
           currentWorkstreamId: null,
         });
 
-        const listActive = yield* call("workstream_list", { status: "active" });
+        const listActive = yield* call("workstream_list", {
+          status: "active",
+          teamSlug: "core-eng",
+        });
         expect(listActive.isError).toBe(false);
+
+        const listTeamEncoded = yield* call("workstream_list", { teamSlug: "core eng/1" });
+        expect(listTeamEncoded.isError).toBe(false);
 
         // 2. workstream_get (default, then explicit workstreamId)
         nextReply = { status: 200, body: { workstream: { id: "ws-1" } } };
@@ -412,18 +427,29 @@ it.effect(
         expect(
           (yield* call("workstream_create", {
             title: "Detached Stream",
+            teamSlug: "core-eng",
+            teamId: "team-123",
             attachCurrentThread: false,
           })).isError,
         ).toBe(false);
 
-        // 4. workstream_update
+        // 4. workstream_update (set, then clear with null and "")
         nextReply = { status: 200, body: { ok: true } };
         expect(
           (yield* call("workstream_update", {
             workstreamId: "ws-1",
             status: "paused",
             defaultBranch: "main",
+            teamSlug: "platform",
+            teamId: "team-456",
             deleteItemIds: ["item-1", "item-2"],
+          })).isError,
+        ).toBe(false);
+        expect(
+          (yield* call("workstream_update", {
+            workstreamId: "ws-1",
+            teamSlug: null,
+            teamId: "",
           })).isError,
         ).toBe(false);
 
@@ -482,6 +508,8 @@ it.effect(
             splits: [
               {
                 title: "Backend slice",
+                teamSlug: "core-eng",
+                teamId: "team-123",
                 itemIds: ["item-a"],
                 threadIds: ["t-1"],
                 keepInSource: false,
@@ -494,7 +522,7 @@ it.effect(
         expect(
           (yield* call("workstream_split", {
             workstreamId: "ws-alias",
-            splits: [{ title: "Frontend slice" }],
+            splits: [{ title: "Frontend slice", teamSlug: null, teamId: "" }],
           })).isError,
         ).toBe(false);
 
@@ -507,7 +535,13 @@ it.effect(
           },
           {
             method: "GET",
-            url: `/_sandbox-broker/orchestrator/workstreams?status=active&callerThreadId=${threadId}`,
+            url: `/_sandbox-broker/orchestrator/workstreams?status=active&teamSlug=core-eng&callerThreadId=${threadId}`,
+            authorization: "Bearer broker-secret-token",
+            body: undefined,
+          },
+          {
+            method: "GET",
+            url: `/_sandbox-broker/orchestrator/workstreams?teamSlug=core%20eng%2F1&callerThreadId=${threadId}`,
             authorization: "Bearer broker-secret-token",
             body: undefined,
           },
@@ -544,6 +578,8 @@ it.effect(
             authorization: "Bearer broker-secret-token",
             body: {
               title: "Detached Stream",
+              teamSlug: "core-eng",
+              teamId: "team-123",
               attachCurrentThread: false,
               callerThreadId: threadId,
             },
@@ -556,7 +592,20 @@ it.effect(
               workstreamId: "ws-1",
               status: "paused",
               defaultBranch: "main",
+              teamSlug: "platform",
+              teamId: "team-456",
               deleteItemIds: ["item-1", "item-2"],
+              callerThreadId: threadId,
+            },
+          },
+          {
+            method: "POST",
+            url: "/_sandbox-broker/orchestrator/workstream/update",
+            authorization: "Bearer broker-secret-token",
+            body: {
+              workstreamId: "ws-1",
+              teamSlug: null,
+              teamId: "",
               callerThreadId: threadId,
             },
           },
@@ -629,6 +678,8 @@ it.effect(
               splits: [
                 {
                   title: "Backend slice",
+                  teamSlug: "core-eng",
+                  teamId: "team-123",
                   itemIds: ["item-a"],
                   threadIds: ["t-1"],
                   keepInSource: false,
@@ -646,7 +697,7 @@ it.effect(
             body: {
               workstreamId: "ws-alias",
               sourceWorkstreamId: "ws-alias",
-              splits: [{ title: "Frontend slice" }],
+              splits: [{ title: "Frontend slice", teamSlug: null, teamId: "" }],
               callerThreadId: threadId,
             },
           },

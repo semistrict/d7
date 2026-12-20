@@ -1,21 +1,20 @@
 # Copy to .dev.vars for local `cf dev` (never commit .dev.vars)
-# Auth, Organizations, RBAC & Invitations are backed by Bouncer (https://bouncer.semistrict.com) — zero client secrets required.
+# Auth, Organizations & Teams are backed by GitHub OAuth Web Flow (or GitLab via FORGE_PROVIDER=gitlab).
 SESSION_SECRET=dev-session-secret-change-me-at-least-32-chars
 CREDENTIAL_ENCRYPTION_KEY=dev-credential-encryption-key-32-chars-minimum
 
-# Bouncer OIDC & policy settings (defaults to https://bouncer.semistrict.com and open access)
-# BOUNCER_ISSUER=https://bouncer.semistrict.com
-# BOUNCER_ORIGIN=http://localhost:8795
-# BOUNCER_WAITLIST=false
-# BOUNCER_ADMINS=owner@example.com
-# Required for Bouncer login: ML-DSA-65 origin key seed (generate with generateOriginKeyPair() from @bouncer/client).
-# A loopback origin is a Bouncer private app: the SDK registers it with Bouncer, so local sign-in needs no tunnel.
-# BOUNCER_ORIGIN_SEED=bqs_...
+# Forge OAuth configuration (default provider: github)
+# FORGE_PROVIDER=github
+# GITHUB_CLIENT_ID=Ov23li2OfqK7WCZDH6qU
+GITHUB_CLIENT_SECRET=your-github-oauth-client-secret
+# GITHUB_HOST=github.com
 
-# Optional: enable GitHub OAuth client secret for repo integration refresh (public Hotbed GitHub App client ID is set in cloudflare.config.ts)
-# GITHUB_CLIENT_SECRET=
+# Optional GitLab OAuth configuration (when FORGE_PROVIDER=gitlab)
+# GITLAB_CLIENT_ID=
+# GITLAB_CLIENT_SECRET=
+# GITLAB_HOST=gitlab.com
 
-# Local development only: enables instant local user switching at /api/auth/dev-login alongside Bouncer login
+# Local development only: enables instant local user/org/team switching at /api/auth/dev-login
 DEV_ALLOW_LOCAL_LOGIN=true
 
 # Optional: switch sandbox compute backend from "cloudflare" (default) to "hotbed"

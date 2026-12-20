@@ -1,5 +1,4 @@
 import type { MessageAuthorAttribution } from "@t3tools/contracts";
-import { formatPairwiseUserLabel, isPairwiseUserLabel } from "./bouncer-config.ts";
 
 export interface MessageAuthorIdentity {
   readonly userId: string;
@@ -42,6 +41,18 @@ function extractStr(obj: Record<string, unknown>, key: string): string | null {
   return typeof val === "string" && val.trim().length > 0 ? val.trim() : null;
 }
 
+function isSyntheticUserId(
+  value: string | null | undefined,
+  userId: string | null | undefined,
+): boolean {
+  const trimmed = value?.trim();
+  const cleanId = userId?.trim();
+  if (!trimmed || !cleanId) return false;
+  if (trimmed === cleanId) return true;
+  if (/^(?:gh|gl):\d+$/.test(trimmed)) return true;
+  return false;
+}
+
 export function formatOrgMemberLabel(input: {
   readonly userId: string;
   readonly displayName?: string | null | undefined;
@@ -50,14 +61,14 @@ export function formatOrgMemberLabel(input: {
   readonly githubLogin?: string | null | undefined;
 }): string {
   const primary = input.displayName?.trim();
-  if (primary && !isPairwiseUserLabel(primary, input.userId)) return primary;
+  if (primary && !isSyntheticUserId(primary, input.userId)) return primary;
   const username = input.username?.trim().replace(/^@+/, "");
-  if (username && !isPairwiseUserLabel(username, input.userId)) return username;
+  if (username && !isSyntheticUserId(username, input.userId)) return username;
   const secondary = input.fallbackDisplayName?.trim();
-  if (secondary && !isPairwiseUserLabel(secondary, input.userId)) return secondary;
+  if (secondary && !isSyntheticUserId(secondary, input.userId)) return secondary;
   const login = input.githubLogin?.trim();
   if (login) return login.startsWith("@") ? login : `@${login}`;
-  return formatPairwiseUserLabel(input.userId);
+  return input.userId.trim() || "user";
 }
 
 export function stripCollaboratorPrefix(text: string): string {

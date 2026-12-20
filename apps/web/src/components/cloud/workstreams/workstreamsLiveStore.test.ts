@@ -722,4 +722,86 @@ describe("workstreamsLiveStore reducers", () => {
     expect(partialSnapshot.threadAccessById).not.toBe(hydrated.threadAccessById);
     expect(partialSnapshot.threadAccessById.thr_2).toBe(hydrated.threadAccessById.thr_2);
   });
+
+  it("preserves workstream team metadata and thread collaboratorTeamIds across snapshots and live updates", () => {
+    const teamWs = makeWorkstream({
+      id: "ws_team",
+      teamId: "team_core",
+      teamSlug: "core-eng",
+      teamName: "Core Engineering",
+    });
+    const teamAccess = makeThreadAccess({
+      threadId: "thr_team",
+      accessMode: "org_view",
+      collaboratorUserIds: ["usr_bob"],
+      collaboratorTeamIds: ["team_core"],
+      myRole: "collaborate",
+    });
+
+    let state = reduceWorkstreamsLiveFrame(createInitialWorkstreamsLiveState(), {
+      type: "snapshot",
+      me: "usr_alice",
+      workstreams: [teamWs],
+      tracks: [
+        makeTrack({
+          threadId: "thr_team",
+          workstreamId: "ws_team",
+          accessMode: "org_view",
+          myRole: "collaborate",
+        }),
+      ],
+      peers: [],
+      threadAccess: [teamAccess],
+    });
+
+    expect(state.workstreams[0]?.teamId).toBe("team_core");
+    expect(state.workstreams[0]?.teamSlug).toBe("core-eng");
+    expect(state.workstreams[0]?.teamName).toBe("Core Engineering");
+    expect(state.threadAccessById.thr_team?.collaboratorTeamIds).toEqual(["team_core"]);
+
+    // Updating a workstream's team via local record update preserves the new team fields.
+    state = reduceLocalWorkstreamRecord(
+      state,
+      makeWorkstream({
+        id: "ws_team",
+        teamId: "team_infra",
+        teamSlug: "infra",
+        teamName: "Infrastructure",
+        updatedAt: "2026-12-02T10:00:00.000Z",
+      }),
+    );
+    expect(state.workstreams[0]?.teamId).toBe("team_infra");
+    expect(state.workstreams[0]?.teamSlug).toBe("infra");
+    expect(state.workstreams[0]?.teamName).toBe("Infrastructure");
+
+    // Identical collaboratorTeamIds keeps referential stability.
+    const echoed = reduceWorkstreamsLiveFrame(state, {
+      type: "threadAccess.updated",
+      access: makeThreadAccess({
+        threadId: "thr_team",
+        accessMode: "org_view",
+        collaboratorUserIds: ["usr_bob"],
+        collaboratorTeamIds: ["team_core"],
+        myRole: "collaborate",
+      }),
+    });
+    expect(echoed).toBe(state);
+
+    // Changing collaboratorTeamIds updates threadAccessById.
+    const withSecondTeam = reduceWorkstreamsLiveFrame(state, {
+      type: "threadAccess.updated",
+      access: makeThreadAccess({
+        threadId: "thr_team",
+        accessMode: "org_view",
+        collaboratorUserIds: ["usr_bob"],
+        collaboratorTeamIds: ["team_core", "team_infra"],
+        myRole: "collaborate",
+      }),
+    });
+    expect(withSecondTeam).not.toBe(state);
+    expect(withSecondTeam.threadAccessById.thr_team?.collaboratorTeamIds).toEqual([
+      "team_core",
+      "team_infra",
+    ]);
+  });
 });

@@ -25,13 +25,13 @@ describe("message-author", () => {
 
     expect(
       formatOrgMemberLabel({
-        userId: "usr_1234567890",
-        displayName: "usr_1234567890",
+        userId: "gh:1234567890",
+        displayName: "gh:1234567890",
         githubLogin: "alicegh",
       }),
     ).toBe("@alicegh");
 
-    expect(formatOrgMemberLabel({ userId: "usr_1234567890" })).toBe("usr_12345678");
+    expect(formatOrgMemberLabel({ userId: "gh:1234567890" })).toBe("gh:1234567890");
   });
 
   it("strips legacy [From ...] and collaborator prefixes cleanly", () => {
@@ -313,12 +313,12 @@ describe("message-author", () => {
     );
   });
 
-  it("prefers Bouncer username over synthetic pairwise usr_ placeholders", () => {
-    const sub = "usr_RjQNuFmY12345678";
+  it("prefers forge display name or login over synthetic user IDs", () => {
+    const sub = "gh:42";
     expect(
       formatOrgMemberLabel({
         userId: sub,
-        displayName: "usr_RjQNuFmY",
+        displayName: "gh:42",
         username: "ramon",
       }),
     ).toBe("ramon");
@@ -332,7 +332,7 @@ describe("message-author", () => {
     expect(
       formatOrgMemberLabel({
         userId: sub,
-        displayName: "usr_RjQNuFmY",
+        displayName: "gh:42",
         username: null,
         githubLogin: "ramon",
       }),

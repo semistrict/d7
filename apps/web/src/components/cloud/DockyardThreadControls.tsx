@@ -33,6 +33,7 @@ import {
   hasDockyardOrgPermission,
   refreshDockyardContextNow,
   type DockyardOrgMember,
+  type DockyardTeam,
 } from "~/lib/dockyardApi";
 import { randomUUID } from "~/lib/utils";
 import {
@@ -41,6 +42,7 @@ import {
   type ThreadAccessMode,
   type ThreadAccessSummary,
   type ThreadForkContext,
+  type UpdateThreadAccessInput,
 } from "~/lib/workstreamsApi";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { useProjects } from "~/state/entities";
@@ -61,11 +63,7 @@ import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
 import { Spinner } from "../ui/spinner";
 import { toastManager } from "../ui/toast";
-import {
-  DockyardMemberAvatar,
-  formatDockyardMemberLabel,
-  formatDockyardShortUserId,
-} from "./DockyardMemberAvatar";
+import { DockyardMemberAvatar, formatDockyardMemberLabel } from "./DockyardMemberAvatar";
 import { useDockyardContext } from "./DockyardOrgSwitcher";
 import { DockyardThreadHeaderWorkstreamExtras } from "./workstreams/DockyardThreadPresence";
 import {
@@ -78,15 +76,16 @@ function isEligibleCollaborator(
   member: DockyardOrgMember,
   selfUserId: string,
   existingIds: ReadonlySet<string>,
-): member is DockyardOrgMember & { readonly user_sub: string } {
-  if (!member.user_sub) return false;
-  if (member.user_sub === selfUserId) return false;
+): boolean {
+  if (!member.userId) return false;
+  if (member.userId === selfUserId) return false;
   if (member.status !== "active") return false;
-  if (existingIds.has(member.user_sub)) return false;
-  const allRoles = [member.role.slug, ...member.roles.map((role) => role.slug)].map((slug) =>
-    slug.toLowerCase(),
-  );
-  const isAdmin = allRoles.includes("admin") || member.permissions.includes("org:manage");
+  if (existingIds.has(member.userId)) return false;
+  const allRoles = [member.role, ...member.roles].map((slug) => slug.toLowerCase());
+  const isAdmin =
+    allRoles.includes("admin") ||
+    allRoles.includes("owner") ||
+    member.permissions.includes("org:manage");
   if (isAdmin) return true;
   if (member.permissions.length > 0) {
     return member.permissions.includes("threads:write");
@@ -387,40 +386,51 @@ function OwnerAccessPopover({
   access,
   selfUserId,
   members,
+  teams,
 }: {
   readonly threadId: ThreadId;
   readonly access: ThreadAccessSummary;
   readonly selfUserId: string;
   readonly members: ReadonlyArray<DockyardOrgMember>;
+  readonly teams: ReadonlyArray<DockyardTeam>;
 }) {
   const gt = useGT();
   const [open, setOpen] = useState(false);
   const [saving, setSaving] = useState(false);
 
-  const memberBySub = new Map<string, DockyardOrgMember>();
+  const memberByUserId = new Map<string, DockyardOrgMember>();
   for (const member of members) {
-    if (member.user_sub) {
-      memberBySub.set(member.user_sub, member);
+    if (member.userId) {
+      memberByUserId.set(member.userId, member);
     }
   }
+  const teamById = new Map<string, DockyardTeam>();
+  for (const team of teams) {
+    teamById.set(team.teamId, team);
+  }
 
+  const collaboratorTeamIds = access.collaboratorTeamIds ?? [];
   const collaboratorSet = new Set(access.collaboratorUserIds);
+  const collaboratorTeamSet = new Set(collaboratorTeamIds);
   const addableMembers = members.filter((member) =>
     isEligibleCollaborator(member, selfUserId, collaboratorSet),
   );
+  const addableTeams = [...teams]
+    .filter((team) => !collaboratorTeamSet.has(team.teamId))
+    .toSorted((a, b) => {
+      if (a.isMember !== b.isMember) return a.isMember ? -1 : 1;
+      return a.name.localeCompare(b.name);
+    });
 
   const handleOpenChange = (nextOpen: boolean) => {
     setOpen(nextOpen);
-    if (nextOpen && members.length === 0) {
+    if (nextOpen && members.length === 0 && teams.length === 0) {
       void refreshDockyardContextNow();
     }
   };
 
   const saveAccess = async (
-    patch: {
-      readonly accessMode?: ThreadAccessMode;
-      readonly collaboratorUserIds?: ReadonlyArray<string>;
-    },
+    patch: UpdateThreadAccessInput,
     messages: { readonly errorTitle: string; readonly successTitle: string },
   ) => {
     if (saving) return;
@@ -442,7 +452,7 @@ function OwnerAccessPopover({
     });
   };
 
-  const collaboratorCount = access.collaboratorUserIds.length;
+  const collaboratorCount = access.collaboratorUserIds.length + collaboratorTeamIds.length;
   const triggerIcon =
     access.accessMode === "private" ? (
       <LockIcon />
@@ -568,18 +578,54 @@ function OwnerAccessPopover({
                 <T>Collaborators</T>
               </div>
 
+              {collaboratorTeamIds.length > 0 ? (
+                <div className="flex flex-wrap gap-1 px-1">
+                  {collaboratorTeamIds.map((teamId) => {
+                    const team = teamById.get(teamId);
+                    const teamLabel = team ? `@${team.slug}` : teamId;
+                    return (
+                      <span
+                        key={teamId}
+                        className="inline-flex items-center gap-1 rounded-full border border-border bg-secondary/60 py-0.5 pr-1 pl-2 text-2xs text-foreground"
+                      >
+                        <UsersIcon className="size-3 shrink-0 text-muted-foreground" />
+                        <span className="truncate font-medium">
+                          <T>
+                            <Var>{teamLabel}</Var> · team
+                          </T>
+                        </span>
+                        <Button
+                          size="icon-tiny"
+                          variant="ghost-muted"
+                          disabled={saving}
+                          aria-label={gt`Remove team ${{ name: teamLabel }} from collaborators`}
+                          onClick={() =>
+                            void saveAccess(
+                              {
+                                collaboratorTeamIds: collaboratorTeamIds.filter(
+                                  (entry) => entry !== teamId,
+                                ),
+                              },
+                              {
+                                errorTitle: gt`Could not remove team collaborator`,
+                                successTitle: gt`Removed team ${{ name: teamLabel }} from collaborators`,
+                              },
+                            )
+                          }
+                        >
+                          <XIcon />
+                        </Button>
+                      </span>
+                    );
+                  })}
+                </div>
+              ) : null}
+
               {access.collaboratorUserIds.length > 0 ? (
                 <ul className="space-y-1">
                   {access.collaboratorUserIds.map((userId) => {
-                    const member = memberBySub.get(userId);
-                    const label = member
-                      ? formatDockyardMemberLabel({
-                          displayName: member.displayName,
-                          username: member.username,
-                          githubLogin: member.githubLogin,
-                          userId,
-                        })
-                      : formatDockyardShortUserId(userId);
+                    const member = memberByUserId.get(userId);
+                    const label = member ? formatDockyardMemberLabel(member) : userId;
                     return (
                       <li
                         key={userId}
@@ -620,49 +666,95 @@ function OwnerAccessPopover({
                 </ul>
               ) : null}
 
-              {addableMembers.length > 0 ? (
-                <div className="max-h-36 space-y-0.5 overflow-y-auto">
-                  {addableMembers.map((member) => {
-                    const label = formatDockyardMemberLabel({
-                      displayName: member.displayName,
-                      username: member.username,
-                      githubLogin: member.githubLogin,
-                      userId: member.user_sub,
-                    });
-                    return (
-                      <button
-                        key={member.user_sub}
-                        type="button"
-                        disabled={saving}
-                        onClick={() =>
-                          void saveAccess(
-                            {
-                              collaboratorUserIds: [...access.collaboratorUserIds, member.user_sub],
-                            },
-                            {
-                              errorTitle: gt`Could not add collaborator`,
-                              successTitle: gt`Added ${{ name: label }} as collaborator`,
-                            },
-                          )
-                        }
-                        className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-md px-1.5 py-1 text-left text-xs text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-60"
-                      >
-                        <span className="flex min-w-0 items-center gap-1.5">
-                          <DockyardMemberAvatar
-                            displayName={label}
-                            avatarUrl={member.avatarUrl}
-                            size="xs"
-                          />
-                          <span className="truncate">{label}</span>
-                        </span>
-                        <PlusIcon className="size-3.5 shrink-0 text-muted-foreground" />
-                      </button>
-                    );
-                  })}
+              {addableTeams.length > 0 || addableMembers.length > 0 ? (
+                <div className="max-h-44 space-y-2 overflow-y-auto">
+                  {addableTeams.length > 0 ? (
+                    <div className="space-y-0.5">
+                      <div className="px-1.5 text-3xs font-medium uppercase tracking-wide text-muted-foreground">
+                        <T>Teams</T>
+                      </div>
+                      {addableTeams.map((team) => {
+                        const teamLabel = `@${team.slug}`;
+                        return (
+                          <button
+                            key={team.teamId}
+                            type="button"
+                            disabled={saving}
+                            onClick={() =>
+                              void saveAccess(
+                                {
+                                  collaboratorTeamIds: [...collaboratorTeamIds, team.teamId],
+                                },
+                                {
+                                  errorTitle: gt`Could not add team collaborator`,
+                                  successTitle: gt`Added team ${{ name: teamLabel }} as collaborator`,
+                                },
+                              )
+                            }
+                            className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-md px-1.5 py-1 text-left text-xs text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-60"
+                          >
+                            <span className="flex min-w-0 items-center gap-1.5">
+                              <UsersIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                              <span className="truncate font-medium">{teamLabel}</span>
+                              <span className="truncate text-2xs text-muted-foreground">
+                                {team.name}
+                              </span>
+                            </span>
+                            <PlusIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                          </button>
+                        );
+                      })}
+                    </div>
+                  ) : null}
+
+                  {addableMembers.length > 0 ? (
+                    <div className="space-y-0.5">
+                      {teams.length > 0 ? (
+                        <div className="px-1.5 text-3xs font-medium uppercase tracking-wide text-muted-foreground">
+                          <T>Members</T>
+                        </div>
+                      ) : null}
+                      {addableMembers.map((member) => {
+                        const label = formatDockyardMemberLabel(member);
+                        return (
+                          <button
+                            key={member.userId}
+                            type="button"
+                            disabled={saving}
+                            onClick={() =>
+                              void saveAccess(
+                                {
+                                  collaboratorUserIds: [
+                                    ...access.collaboratorUserIds,
+                                    member.userId,
+                                  ],
+                                },
+                                {
+                                  errorTitle: gt`Could not add collaborator`,
+                                  successTitle: gt`Added ${{ name: label }} as collaborator`,
+                                },
+                              )
+                            }
+                            className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-md px-1.5 py-1 text-left text-xs text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-60"
+                          >
+                            <span className="flex min-w-0 items-center gap-1.5">
+                              <DockyardMemberAvatar
+                                displayName={label}
+                                avatarUrl={member.avatarUrl}
+                                size="xs"
+                              />
+                              <span className="truncate">{label}</span>
+                            </span>
+                            <PlusIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                          </button>
+                        );
+                      })}
+                    </div>
+                  ) : null}
                 </div>
-              ) : access.collaboratorUserIds.length === 0 ? (
+              ) : collaboratorCount === 0 ? (
                 <p className="px-1.5 text-2xs text-muted-foreground">
-                  <T>No other active teammates available to add.</T>
+                  <T>No other active teammates or teams available to add.</T>
                 </p>
               ) : null}
 
@@ -806,7 +898,8 @@ function DockyardThreadControlsInner({
           threadId={threadId}
           access={access}
           selfUserId={context.user.userId}
-          members={context.members ?? []}
+          members={context.members}
+          teams={context.teams}
         />
       ) : access ? (
         renderRoleBadge(access)
