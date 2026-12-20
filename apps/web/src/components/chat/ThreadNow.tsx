@@ -1,11 +1,10 @@
 import { CircleAlertIcon, RefreshCwIcon } from "lucide-react";
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useLayoutEffect, useRef, type ReactNode } from "react";
 
-import { isDockyardCloud } from "~/cloud/publicConfig";
 import { observeResize } from "~/lib/observeResize";
 import { threadSyncLabel, type ThreadSyncPhase } from "../../threadSync";
 import { cn } from "~/lib/utils";
-import { useGT, useMessages } from "gt-react";
+import { useMessages } from "gt-react";
 
 /** A line of thread state for the end of the timeline. */
 export interface ThreadNowItem {
@@ -70,72 +69,14 @@ function ThreadNowLine({
   );
 }
 
-function summarizeSyncError(
-  raw: string | null | undefined,
-  gt: ReturnType<typeof useGT>,
-): string | null {
-  if (!raw) return null;
-  const trimmed = raw.trim();
-  if (!trimmed) return null;
-  const queuedMatch = /\(queued on Hotbed:\s*([^)]+)\)/i.exec(trimmed);
-  if (queuedMatch?.[1]) {
-    return queuedMatch[1].trim().slice(0, 120);
-  }
-  if (/waiting for measurement/i.test(trimmed)) {
-    return gt`Cluster node is running a benchmark, retrying automatically.`;
-  }
-  if (
-    /cladefsd host memory full|waiting for memory|all eligible nodes are currently full/i.test(
-      trimmed,
-    )
-  ) {
-    return gt`Waiting for cluster capacity, retrying automatically.`;
-  }
-  if (/Timed out waiting for headless T3 Code server/i.test(trimmed)) {
-    return gt`Workspace startup timed out, retrying automatically.`;
-  }
-  return null;
-}
-
 /**
  * The sync status, last at the end of the timeline. It comes and goes within a second or two, so
  * it takes no height: it sits in the gap above the composer instead of moving the whole chat by a
  * line each time it shows and hides.
  */
-export function ThreadSyncStatus({
-  phase,
-  errorMessage,
-}: {
-  readonly phase: ThreadSyncPhase;
-  readonly errorMessage?: string | null | undefined;
-}) {
+export function ThreadSyncStatus({ phase }: { readonly phase: ThreadSyncPhase }) {
   const m = useMessages();
-  const gt = useGT();
-  const isCloud = isDockyardCloud();
-  const isWaiting = isCloud && (phase === "loading" || phase === "syncing");
-  const [waitTicks, setWaitTicks] = useState(0);
-
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- tracks wall-clock elapsed seconds while waking a cloud sandbox
-  useEffect(() => {
-    if (!isWaiting) return;
-    const startedAt = Date.now();
-    const timer = window.setInterval(() => {
-      setWaitTicks(Math.floor((Date.now() - startedAt) / 1000));
-    }, 1000);
-    return () => {
-      window.clearInterval(timer);
-    };
-  }, [isWaiting]);
-
-  const elapsedSeconds = isWaiting ? waitTicks : 0;
-
-  let label = threadSyncLabel(phase, m);
-  if (isWaiting && elapsedSeconds >= 15) {
-    label = gt`Waking cloud workspace, waiting for cluster capacity (${{ seconds: elapsedSeconds }}s)`;
-  } else if (isWaiting && elapsedSeconds >= 2) {
-    label = gt`Waking cloud workspace (${{ seconds: elapsedSeconds }}s)`;
-  }
-  const errorDetail = phase === "failed" ? summarizeSyncError(errorMessage, gt) : null;
+  const label = threadSyncLabel(phase, m);
 
   return (
     <div
@@ -144,12 +85,7 @@ export function ThreadSyncStatus({
       data-composer-sync-status={phase}
     >
       {phase === "failed" ? <CircleAlertIcon aria-hidden /> : <RefreshCwIcon aria-hidden />}
-      <span className="truncate">
-        {label}
-        {errorDetail ? (
-          <span className="ms-1 text-muted-foreground/70">({errorDetail})</span>
-        ) : null}
-      </span>
+      <span className="truncate">{label}</span>
     </div>
   );
 }

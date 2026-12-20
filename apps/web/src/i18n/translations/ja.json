@@ -6393,12 +6393,6 @@
   "730483f0d07d3c11": "入力欄がビジー状態です。準備ができてからもう一度お試しください。",
   "271a3606de81e9f3": "アプリからのメッセージには開始済みのスレッドが必要です。",
   "94dd8557c6472b2a": "アプリのメッセージを送信できませんでした。",
-  "f9d2938cf08213b0": [
-    "Collaborating on ",
-    ["owner"],
-    "'s thread. Prompts are marked to the agent as from you (not the owner)."
-  ],
-  "ef13a546fc1c5ea6": "Collaborating on a teammate's thread. Prompts are marked to the agent as from you (not the owner).",
   "a3bf0c85c10be78d": "サイドチャットからサイドチャットは開始できません。",
   "809d0e3585ae77f9": "サブエージェントのスレッドではサイドチャットを開始できません。",
   "2bf8fbd744403f7e": "サイドチャットの準備がまだできていません。しばらくしてからもう一度お試しください。",
@@ -6417,7 +6411,6 @@
       }
     ]
   ],
-  "ec4f4ca534bd4eea": "Loading thread access",
   "e45dcf348dd8213e": "この接続ではスレッドを変更できません。",
   "4cf9f622f256004d": "作業フォルダーが見つかりません",
   "4a57287a5c4bd4c6": "マシンを準備しています",
@@ -6808,7 +6801,6 @@
   "5ddb7a524b64a923": "このプロジェクトは git リポジトリではないため、ターンの差分を利用できません。",
   "bc426d9d8f686f71": "完了したターンはまだありません。",
   "2c7dd1701c1e4878": "プロバイダーは差分なしでファイルの内容を記録しました。",
-  "9c0d65849a874b91": ["Waking workspace to load changes (", ["seconds"], "s)"],
   "7af7238975f15a8f": "コードを読み込んでいます...",
   "0b9f7b7a24d4faf3": ["マシン、", ["label"]],
   "132601bd1fd2350f": "Dockyard 7 environment",
@@ -7152,6 +7144,7 @@
   "6df5a5badc04a75a": "このコンピューターは電源がオフです",
   "ae659281075cedc6": "コンピューターが接続されていません",
   "3ad17519c118edf8": "電源を入れ直すか、別のコンピューターを接続してください。",
+  "87c4ad4d2b9c91b2": "コンピューターで D7 を開いたときに GitHub でサインインしてください。スレッドとプロジェクトは自動的に同期されます。",
   "1fa714c0c7855545": "エージェントはあなたのコンピューターで実行されます。",
   "5ba39b13f1bfe4f5": "エージェントはあなたのコンピューターで実行されます。まずそのコンピューターで T3 Code を起動してください。",
   "0e2f68b7c6915c72": "環境を開く",
@@ -7647,7 +7640,6 @@
   "1afc6188772d29dd": "スレッドをスヌーズできませんでした",
   "feb74aaaa671c005": "そのスヌーズ時刻は過ぎています。別の時刻を選択してください。",
   "9fc9c45ad6a9bd17": "スレッドの操作を利用できません",
-  "7dbe853d6b2bb90e": "Only the thread owner can modify this thread.",
   "c09ae2eda0c0bdb5": "この接続では、選択した 1 つ以上のスレッドを変更できません。",
   "7f1ecb85ce32596b": "ブランチをコピーできませんでした",
   "373e4ba119612e4e": "スレッド ID をコピーできませんでした",
@@ -7739,7 +7731,6 @@
   ],
   "f9bc0acb1ca61d7a": "リクエストを非表示",
   "6e31427d97fded16": "リクエストを表示",
-  "211b3a5a3fcae622": "Workspace is taking longer than usual",
   "c53fad41bd81565b": "一部のリクエストが遅延しています",
   "66a2c5194e53910c": [
     "開始: ",
@@ -8111,7 +8102,6 @@
   "6a3e1703658aff72": "libghostty-vt を初期化できません",
   "8b9207fb5f694c45": [["message"], "。再試行するにはターミナルを閉じて開き直してください。"],
   "75564189a4660dd1": "ターミナル内を検索",
-  "ea91468f3682e8fa": ["Waking cloud workspace terminal (", ["seconds"], "s)"],
   "7ddf4a6c388df5f9": "単一",
   "8439849a7c713585": "上下に分割",
   "bceed73aed25e9b6": "左右に分割",
@@ -8901,11 +8891,6 @@
   "b3036052b23a9f21": "リンクを開けませんでした",
   "967eb96bfc72256f": ["プロバイダーを設定するには ", ["label"], " に再接続してください。"],
   "e005ab50ede7a5e6": "プロバイダーを設定するには環境を接続してください。",
-  "bea30a75ca5c63a6": "Cloud agents",
-  "5f6b7a5102095f84": "Connect Claude, Codex, or Google Antigravity, or run OpenCode immediately with built-in Cloudflare Workers AI.",
-  "c98e3543dd7bb278": "OpenCode (Workers AI)",
-  "e69e34d4f44d4136": "組み込み",
-  "473e6f1f4babe290": "Powered by Cloudflare Workers AI (GLM 4.7 Flash, GLM 5.3, DeepSeek V4.1, Qwen 3.8, GPT-OSS 120B). Ready out of the box with no API key required.",
   "a960069362011d15": [
     ["title"],
     " には対応する環境が必要です。続行するには環境を選択してください。"
@@ -10620,11 +10605,6 @@
   ],
   "14172f88d51d8511": "失敗",
   "2a61b633ec5035a5": "エージェントはまだいません",
-  "88cd835b535c09e0": ["Waking cloud workspace, waiting for cluster capacity (", ["seconds"], "s)"],
-  "d39cfce29b791fb8": ["Waking cloud workspace (", ["seconds"], "s)"],
-  "cf410247241e5473": "Cluster node is running a benchmark, retrying automatically.",
-  "17f6d469e0b108c9": "Waiting for cluster capacity, retrying automatically.",
-  "4d32bf9a60bcc445": "Workspace startup timed out, retrying automatically.",
   "46a1f59b084a6fbe": "開始中",
   "9d5919ee08628e3e": "実行中",
   "e5a415ec6e6134ad": "キュー内",
@@ -11699,7 +11679,6 @@
   ],
   "7e45112bb01019bc": "Could not unlink this machine",
   "9d4251d9244d0f84": "Dockyard 7 account menu",
-  "1b9c665aa54abba7": ["Added repository ", ["repo"]],
   "eb13eb40f5fddd4f": "Updated display name",
   "e9476900a798567a": [
     [
@@ -11730,12 +11709,6 @@
   "cf96c16d2ed21fcc": "Member",
   "107af192397b7cc9": "Account and organization menu",
   "bb3d45845cb2f870": "個人",
-  "df79908c6a91ad0d": "Search repositories or enter owner/repo",
-  "4baad988bce35cbd": "Pairing QR code",
-  "0cb3dfd6d2f5649e": "Pairing URL",
-  "806eaf62a0b12066": "Copy",
-  "207351cabe949ecf": "One-time pairing code",
-  "932d1d7ce7c71ac6": "Copy",
   "4b4fd2f44bb665db": "Open Dockyard 7",
   "47e3ea2b756b420e": "Connection settings",
   "78a1a02732fc74e8": "サインアウト",
@@ -11747,13 +11720,12 @@
       "v": "v"
     }
   ],
-  "cd69e0c5aa3ab5ca": [
-    "Synced from ",
+  "19338c6fbbb3e149": [
     {
       "i": 1,
       "v": "v"
     },
-    ". Teams scope workstreams, repositories, and thread access."
+    " から同期されました。"
   ],
   "be5cfe731bc20293": [
     "Sync from ",
@@ -11807,8 +11779,6 @@
   "eb0902f960552e9b": "No members in this team.",
   "4e15e440ba9dc3f5": "Repositories",
   "7d53cb5268867f96": "No repositories assigned to this team.",
-  "19d4b890532a5103": "Added",
-  "53b8c44872d1090f": "Add repo",
   "6dd0c15b196bb08f": "No members synced yet.",
   "e2f5a3551c85ac34": "You",
   "5e0c0354a6c8b204": "Owner",
@@ -11828,190 +11798,6 @@
     ")"
   ],
   "e2cfbd9f44a66756": "Teams & members",
-  "1f11836b94dee327": "Add repository",
-  "e10531e6011c3596": "AI providers",
-  "a703b781d474d3ae": "Pair mobile / remote device",
-  "7e7b1dc2278a675d": [
-    "Connect a ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " repository as a project in",
-    " ",
-    {
-      "i": 2,
-      "v": "v"
-    },
-    "."
-  ],
-  "844d0b58acce190d": "Adding…",
-  "2c5c798252f91fdc": "追加",
-  "18303f69e85f2b8e": "All org repos",
-  "d639b55d3eb48dfc": [
-    "Loading ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " repositories…"
-  ],
-  "e0b1446940fb543a": [
-    "No matching repositories found. Enter ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " above to add directly."
-  ],
-  "51736b2f6ae8bcf1": [
-    "No repositories found for this filter. Enter ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " above to add directly."
-  ],
-  "d8b89eadf953b4be": "Credentials are encrypted per user and injected only per turn inside isolated Cloudflare Sandboxes.",
-  "6f07262f55e55748": "接続済み",
-  "938f57176038b929": [
-    "Scan this QR code in T3 Code Mobile (Add environment → Scan QR code) or paste the pairing link for ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    "."
-  ],
-  "2e04269a44d78e44": "ペアリングURL",
-  "2b6476b4f5f0f35f": "ワンタイムコード",
-  "d0e3a89e7c94f4b0": "1回限り有効（15分間）。ペアリング済みデバイスは設定 → 共有とアクセスで管理・取り消しできます。",
-  "5b2ce9acd3596cb7": "ワンタイムペアリングコードを生成中…",
-  "c4827349af46a4fa": "Generate new code",
-  "80a991cd61c1bb28": ["Connected ", ["provider"]],
-  "2d31ab3b3680b25d": "ChatGPT device code expired. Please try again.",
-  "5f7276556fa19b63": ["Saved ", ["provider"], " credential"],
-  "77782eb525b2c7f3": ["Disconnected ", ["provider"]],
-  "2889229a7f156aff": "Sign in with ChatGPT (OAuth)",
-  "4755f0bd1387f725": "Sign in with Google (OAuth)",
-  "da0c5cc145d1a3b3": "Sign in with Claude (OAuth)",
-  "86cc89275674e9b1": "Copy",
-  "aafafbbfde52cf5b": "OAuth authorization code",
-  "b2e614aeb6f78b91": "Paste callback URL or code",
-  "19b1a9658e96281a": "Or paste an OpenAI API key:",
-  "5aa0dcf395b792b0": "Or paste a Gemini API key:",
-  "fd411629079fb0a0": "Or paste an Anthropic API key or Claude OAuth token:",
-  "8dad293a2b4fa34b": "Provider API key or token",
-  "20ab133e80a12025": "AIza...",
-  "d356add77d113720": "切断",
-  "877d9cf9846042cb": "1. Copy this code, then open ChatGPT verification to approve:",
-  "ed19007340cab6f1": "Open ChatGPT Verification",
-  "f3432b46cd938b98": [
-    "Waiting for authorization at",
-    " ",
-    {
-      "t": "a",
-      "i": 1,
-      "c": {
-        "i": 2,
-        "v": "v"
-      }
-    },
-    "…"
-  ],
-  "ad1872a1aba30a6c": "1. Authorize with Google, then paste the code below:",
-  "d713a44c0de0bf07": "1. Authorize on Claude, then paste the code below:",
-  "341fcf581b9be6b5": "Open sign-in",
-  "ae9758f6f27a0696": "Verify",
-  "7d91f0fddc51e423": "Creating your own copy of this thread",
-  "b0b9c47fe2a32731": "Could not fork thread",
-  "b47ebcc3cfb6b21d": "Forked thread into your workspace",
-  "062720271fa6a452": ["No provider ready on ", ["environment"]],
-  "fd717f0da83c2a03": "Connect a provider on that machine before forking.",
-  "254360ce6f1afa95": ["Forking to ", ["environment"], "..."],
-  "bfab52cdd07cabe2": ["Could not fork to ", ["environment"]],
-  "4627f2ccf80dd3f1": "Could not prepare workspace.",
-  "6f807cd9a3139e71": ["Forked thread to ", ["environment"]],
-  "f5b205a6e713f078": "Org: Collaborate",
-  "b3e4cd58462e3afe": [
-    [
-      "count",
-      "plural",
-      {
-        "one": [["count"], " collaborator"],
-        "other": [["count"], " collaborators"]
-      }
-    ]
-  ],
-  "19579888bd5367e4": "Org: View only",
-  "314215c4922deb2e": "Only you can see and prompt this thread",
-  "1a981f4218b65048": "Thread set to Private",
-  "45719cd27cad6fae": "Default: teammates can watch and fork",
-  "9729e5d86c0c5868": "Thread set to Org: View only",
-  "289f00ab49a93488": "Any org writer can prompt this thread",
-  "55be39793e4544fa": "Thread open for org collaboration",
-  "4334bc5df86a4fc1": ["Thread access: ", ["state"]],
-  "daafa02c70a7cce4": "Could not update thread access",
-  "6f5eb637e91a9bf3": ["Remove team ", ["name"], " from collaborators"],
-  "b14ac3a02a07f0e0": "Could not remove team collaborator",
-  "87d67e87812bb341": ["Removed team ", ["name"], " from collaborators"],
-  "88f95c962816a244": ["Remove ", ["name"], " from collaborators"],
-  "e568d9a9c2ac5c67": "Could not remove collaborator",
-  "e05cb7615dd7202b": ["Removed ", ["name"], " from collaborators"],
-  "c97eac3d4001d539": "Could not add team collaborator",
-  "11df9e89479043fc": ["Added team ", ["name"], " as collaborator"],
-  "58dfbf1326662d63": "Could not add collaborator",
-  "605970937d403df1": ["Added ", ["name"], " as collaborator"],
-  "c6e9ad8bc6eb72a4": "Fork thread",
-  "1a607c020ad013dc": ["Fork on ", ["environment"]],
-  "3f37eebc92249867": [
-    "View only · ",
-    {
-      "i": 1,
-      "v": "v"
-    }
-  ],
-  "53092121ca7de57b": "View only",
-  "4f3bd45cfc34e191": [
-    "Collaborator · ",
-    {
-      "i": 1,
-      "v": "v"
-    }
-  ],
-  "ce1387bab1671e27": "Collaborator",
-  "d65e8f7cd92684dc": "Private",
-  "24de6d508faf0485": "Workspace visibility",
-  "d070e21481685d3d": "All organization members with write access can already collaborate.",
-  "19f9731b97f06650": "Collaborators",
-  "c5ddab29115a131b": [
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " · team"
-  ],
-  "cd291094b90951c8": "No other active teammates or teams available to add.",
-  "b6476188c394f85c": "Collaborators can prompt this thread; their messages are marked to the agent as not the owner.",
-  "7dfeff3da973887b": "Forking…",
-  "63378c6a7e8a04a0": "Fork",
-  "f4f8857ec9d4fc0c": [
-    "Fork on ",
-    {
-      "i": 1,
-      "v": "v"
-    }
-  ],
-  "89868753de19bcf5": "Fork in Dockyard",
-  "6bbdade919e7a13b": "Fork on machine",
-  "90bafb5dbccb4ee0": "This thread is private",
-  "5054ac8906e1ab9b": [
-    "Read-only · Owned by ",
-    {
-      "i": 1,
-      "v": "v"
-    }
-  ],
-  "59c51babb146d743": "Read-only thread",
   "f86e7e678621647e": "マシンを追加できませんでした",
   "8b883c038d6b98a6": "マシンを拒否できませんでした",
   "d87189f4efe88d9a": "しばらくしてからもう一度お試しください。",
@@ -12540,10 +12326,9 @@
   "4a60f865b23293c1": [["projectName"], " のファイルを検索"],
   "2a318dcf1e4415f9": [["error"], " クリックして再試行してください。"],
   "2610f6db57c5e312": [["projectName"], " のファイル"],
-  "4e9f596bda7abf5a": ["Waking workspace to load files… (", ["seconds"], "s)"],
   "bb60a3700a8053c6": "他にも一致する項目があります。検索を絞り込んでください。",
-  "723d88a5fa7e2fdd": "一致するファイルはありません。",
   "ffe1f2305d0a274d": "ファイルを読み込んでいます…",
+  "723d88a5fa7e2fdd": "一致するファイルはありません。",
   "4f35510f82831e79": "ファイルエクスプローラー",
   "6e121d73fc197357": "ファイルエクスプローラーのサイズを変更",
   "d4f11bddd5433567": "ファイルのパスワード",
@@ -13353,7 +13138,6 @@
   "1c91c20dd24869e1": [["agent"], " をオンにできませんでした"],
   "3389f948f6b748a9": [["action"], ": ", ["agent"]],
   "1f0fe4c400e5f57d": ["オンにする: ", ["agent"]],
-  "c62eb53bc22caf3d": ["Sign in: ", ["agent"]],
   "d2c60c72dce56502": "サインイン",
   "c3d8d2c3bec5635f": "セットアップ",
   "5efc72c86adec3f5": "この接続ではターミナルを操作できません。",
@@ -16308,6 +16092,7 @@
   "90ad13e5c4703e22": "自動で戻るには T3 デスクトップを使用",
   "ee07cdc25d1562d0": "Codex を更新",
   "c4e68ca143d1cb28": "アカウントを変更",
+  "d356add77d113720": "切断",
   "ad6392ce4488c5dc": "既存の CLI を使用",
   "a9c6bd90569631c2": "D7 のデバイス",
   "9cadf972da80c2d7": [["name"], " を取り消しますか？"],
@@ -16614,6 +16399,7 @@
   "314f73e9224b0f02": "省略可能。環境ごとに個別に解決されます。",
   "3c19380bfa6b6f38": "接続をテスト",
   "0b94a344e96fcd76": "ローカルで利用可能",
+  "6f07262f55e55748": "接続済み",
   "d0ff3301635f91ab": "エラーを表示",
   "2a2a42b92a143046": "このデバイスホストはもう存在しません。",
   "22ae7f418a124cfb": "ホストを保存",
@@ -17896,6 +17682,7 @@
   "b7820a37d8ff1918": "このフォルダー内のリポジトリは、そこに置かれた時点でプロジェクトの一部になります。別の場所にあるリポジトリを取り込むには、フォルダーを追加してください。",
   "111a44209dc6e701": "削除",
   "daafb41c2b3c066f": "ワークスペースファイルに記載",
+  "2c5c798252f91fdc": "追加",
   "7e4d1ce9725c2327": "このプロジェクトのマシン上の任意の場所にあるリポジトリまたはフォルダーを追跡します。",
   "477d4252dc7c3df4": "フォルダーのパス",
   "d00aa47a947923ee": "フォルダーを読み込んでいます…",
@@ -17908,6 +17695,7 @@
     " 件あります。入力を続けて一覧を絞り込んでください。"
   ],
   "f08b0edca3adb547": "この接続ではフォルダーを参照できません。絶対パスを入力してください。",
+  "844d0b58acce190d": "Adding…",
   "0aed6e958d5fffcd": "グループ化ルールを保存できませんでした",
   "15acc9e2fc4d0919": [["environment"], " の ", ["path"], " のグループ化ルール"],
   "078a838cc1bfe7d2": ["デフォルト (", ["mode"], ")"],
@@ -20946,7 +20734,6 @@
   "0885a6c49002f4df": "Float on desktop",
   "940a142103b1e3a0": "Let Orb float freely outside the window across your desktop and apps.",
   "012668d5d54ffe67": "High (deep reasoning · recommended)",
-  "cdaef0f4bd2cdf25": "Powered by Google Gemini 4 Live via Dockyard 7. No personal API key required.",
   "65eb90a2bf48651e": "Choose between OpenAI Realtime (WebRTC) and Google Gemini Live.",
   "4384e15d84ffcdb9": "Orb provider",
   "4c5f457a832506bd": "Realtime model",
@@ -21018,12 +20805,12 @@
   "790951b4fc82052f": "モデルをテスト",
   "a3eda37e8d337ebb": "文を 1 つ話してください。整形はスキップされるため、モデルが聞き取った内容がそのまま表示されます。",
   "c613b9c5d54f3c91": "マイクを更新",
-  "e9293ead137a8768": "Included with Dockyard 7",
   "b333b8226228830b": "Set High (Recommended)",
   "fc118e9f667bfa31": "Configure Google AI key",
   "9f70b11e5a98a38a": "Configure OpenAI key",
   "1119a2b45988a069": "この Mac",
   "625f25278bc683ba": "選択した環境 (利用不可)",
+  "e69e34d4f44d4136": "組み込み",
   "cddc988a3dec56bf": "ベースブランチが追跡しているリモートブランチの最新コミットを使用します (名前が異なる場合も含む)。それ以外の場合は origin 上の同名ブランチを使用します。そのリモートブランチがない場合はローカルブランチを使用します。",
   "16c4d5f3c37666d0": "「新しいワークツリーをリモートから開始」をデフォルトにリセット",
   "d013fecdabd3c75f": "デフォルトで新しいワークツリーをリモートから開始",
@@ -22790,219 +22577,6 @@
   "819c3ca502415a0b": "ローカル環境は無効になっています。",
   "79183ccad52902e4": "ターミナルの入力",
   "44d5235a44eca3e1": "ターミナルのスクロールバック",
-  "a6c1dbf0313b4396": "Could not add thread to workstream",
-  "542cbd78b2008f5a": ["Added thread to ", ["title"]],
-  "bfd7dd7a4d87828b": ["Open workstream ", ["title"]],
-  "a513fe804629308e": "Add to workstream",
-  "ad57addf75c39ce4": ["Branch collision with ", ["title"]],
-  "6e411a0bc3bff6e9": [
-    "Open workstream ",
-    {
-      "i": 1,
-      "v": "v"
-    }
-  ],
-  "6dd1074ea1151f9c": "Add to workstream",
-  "0d7c368663b8725b": [
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " active"
-  ],
-  "8d509b086cd86b9c": [
-    "Another active track is using this branch: ",
-    {
-      "i": 1,
-      "v": "v"
-    }
-  ],
-  "f4c43b399ce818b2": [
-    "Branch collision · ",
-    {
-      "i": 1,
-      "v": "v"
-    }
-  ],
-  "a7ec0882338effb2": [
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " is typing…"
-  ],
-  "ce515252ff488b3e": [
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " and ",
-    {
-      "i": 2,
-      "v": "v"
-    },
-    " are typing…"
-  ],
-  "f642b37a4374a907": [
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " and ",
-    {
-      "i": 2,
-      "v": "v"
-    },
-    " others are typing…"
-  ],
-  "152fde6f7e82eb77": ["Stop following ", ["name"]],
-  "52576e2b22f09d4f": ["Follow ", ["name"]],
-  "c70a823a52fccd77": [
-    "Following ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " (click to unfollow)"
-  ],
-  "bae0324d2a20042b": [
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " (click to follow)"
-  ],
-  "0325345a208bc875": "Active",
-  "512c0fd8ae5f4b68": "Archived",
-  "4b155ec368397cd9": "Implementation",
-  "22e18a62399d020f": "Coordinator",
-  "0588d699be5977d1": "Validation",
-  "c88e416e195a76ea": "Research",
-  "f72899538de0d913": ["Shares branch with ", ["title"]],
-  "87c108a96e64ab57": "Fork thread into this workstream",
-  "e9eb55ae5bd949de": "Unlink thread from workstream",
-  "f5e1d7fec3f7dd46": "Could not save brief",
-  "0dfcc66f324c11b1": "Brief saved",
-  "5f89db68557b941a": "Clear outcome statement for this workstream",
-  "b94df81bc07e2e02": "Architecture notes, constraints, links, and shared context for humans and agents…",
-  "36598332160a35e8": "Could not add task",
-  "a38658ac69f74ec8": "Could not update task",
-  "6ae5ca29f022cd56": "Could not delete task",
-  "9318d11713a8237f": "Add a task to the plan…",
-  "a37dcc3021f46413": "In Progress",
-  "80eea8bf570080ab": "Review",
-  "254d5b7d7ebec043": "To Do",
-  "38143193fe5f9883": ["Advance status for ", ["title"]],
-  "a7c4adbccd99b157": "Delete task",
-  "4a79235d7d13cac1": "Could not add validation check",
-  "5f24db46a2fdf01d": "Could not update check",
-  "646eb2d5129e1f0a": "Could not save evidence",
-  "52476ece348569ca": "Could not delete check",
-  "03bdd62fc9dc813b": "Add an acceptance criterion or verification check…",
-  "550c00b6d539ad64": "Passing",
-  "51ee23bd33d228f4": "Failing",
-  "36e2fc98787cba56": ["Toggle check status for ", ["title"]],
-  "feaf92f3dde530f7": "Delete check",
-  "0599896fff681756": "Paste command output, test summary, or verification link…",
-  "8b3daa6cf06588ce": "Could not post note",
-  "f5f5efe1b07459b8": "Could not delete note",
-  "b66ba5ff8c6d37a7": "Decision or finding title (optional)",
-  "e71c22b8743810e2": "Record a decision, handoff note, or @mention a teammate…",
-  "ca5f9da157b9e762": "Delete note",
-  "7429901afc4865ea": "No connected environment available",
-  "92d4ef1e3919906b": "Could not update status",
-  "1c0112daf415f335": "Could not update team",
-  "0639132b3b9db279": "Updated workstream team",
-  "c09f58198e8f49fc": "Workstream set to Org-wide",
-  "ce9ac37b34cc0dde": "Started your thread in this workstream",
-  "9865ff1d8d87e567": [["title"], " · Coordinator"],
-  "87e0adbd9c1dfc8a": "Could not start coordinator",
-  "13e2308c6580ebc9": "Coordinator thread started",
-  "e9ff235f4be55858": "Forked thread into this workstream",
-  "86500f1b77b63e47": "Could not start thread for task",
-  "dc4dcb0516e9f9f9": "Could not unlink thread",
-  "dde4e112879f4fa4": "Could not delete workstream",
-  "9479eba708796d78": "Org-wide",
-  "bfeb3d010a3df495": "Back to workspace",
-  "cc186907ca69ee1c": "Workstream",
-  "c0166865edca0902": "Workstream team",
-  "45554a3d98378c91": "Delete workstream",
-  "9a451ce1df958e0e": "Team Threads",
-  "7a19d834415252e7": "Shared Living Artifacts",
-  "d14bb6e682ce27c3": "Workstream artifacts",
-  "a9c2edbc3e3c9193": "e.g. Implement OAuth callback handler",
-  "36c72fc051347bf0": "Instructions for your thread…",
-  "ae3c0303a55d4fb2": "Needs Human",
-  "570bff51f0e61a2c": "Branch collision",
-  "f063cbd05f45646b": "A teammate or agent updated this brief.",
-  "33edc76d6c33d209": "Load latest",
-  "6db6491ad27026c9": "Goal",
-  "455d27fe5364b401": "Shared Brief",
-  "f1c2b5efcc7cc7e7": "Unsaved changes",
-  "6edeb78ebc73e3ec": "Synced with your team",
-  "d94a775c47f0f9a1": "Save Brief",
-  "90f10d9558975f58": "No tasks yet. Add tasks above or start a coordinator to break down the plan.",
-  "6b7d91e89aafa124": "Open Thread",
-  "9e8b81f829fd981e": "Claim & start",
-  "8ea060dac070eb89": "No validation checks yet. Define acceptance criteria that agents and teammates verify independently.",
-  "2b4a12b89bffebd2": "Save Evidence",
-  "7900aaec45a4a0a0": "No evidence recorded",
-  "e6abddf83455a5bc": "Edit evidence",
-  "0ffb50b6ca5741de": "Add evidence",
-  "58b19d9992263758": "Post Note",
-  "3b255e54d955bca3": "No notes or decisions yet. Share findings and decisions with teammates and agents.",
-  "a3c5e627804a2895": [
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " Needs Human"
-  ],
-  "2aeb8e62a13eef54": "Start coordinator",
-  "a484a743b002e7e5": "Start my thread",
-  "859aae3168bc1373": "Loading workstream…",
-  "c98eedebf0d52c59": "Team Threads",
-  "72c1a9c553dc82f4": "No team threads yet",
-  "520823634b0d06a5": "Start your own thread in this workstream, or attach an existing thread from its header. Teammates see your thread read-only by default.",
-  "87d0b7005cf0bc62": "Brief",
-  "1ff922326a0613a5": "Plan & Tasks",
-  "bbf59f65a8a3b1a0": "Validation",
-  "134b0b0b4475cf60": "Notes & Decisions",
-  "8fd53fc0231394e5": "This workstream is no longer available.",
-  "94c9bdc548b3eb61": "Back to workspace",
-  "d13200c98820c7d0": "Start a thread owned by you in this workstream. Teammates see it read-only by default.",
-  "cfdcc3d4a4ffbf66": "Thread Title",
-  "43c3384a20089409": "Focus",
-  "997fabcfbedf6f56": "Initial Prompt",
-  "71eaa912d894c27a": "Start in workstream",
-  "4db4732dd2aeeb1b": "Start & Open",
-  "417e074242af8575": "Delete Workstream",
-  "a31b51e2851d6cc4": "Remove this workstream and its shared plan, validation checks, and notes. Linked agent threads stay accessible in your workspace.",
-  "f9ff043301f379a8": ["Unfollow ", ["name"]],
-  "23143becbbe47d3b": "New workstream",
-  "6a6930f598a2eef9": "Workspace is still connecting",
-  "0bd3b04edf9cc857": "Wait a moment and try again.",
-  "79ad20d1b5ea4f8e": "Could not start a workstream",
-  "54442abfb76d9120": [
-    "Help me start a new workstream. Ask any quick clarifying questions you need if I haven't described the goal yet, then call workstream_create to set up its title, goal, brief, starter tasks, and validation checks.\n\nTeam: @",
-    ["teamSlug"],
-    "\nGoal: "
-  ],
-  "0717e8653ea1d769": "Help me start a new workstream. Ask any quick clarifying questions you need if I haven't described the goal yet, then call workstream_create to set up its title, goal, brief, starter tasks, and validation checks.\n\nGoal: ",
-  "84e3afe64fd53ccc": [
-    "Following ",
-    {
-      "i": 1,
-      "v": "v"
-    }
-  ],
-  "af172ccb18c2b5bd": "Unfollow",
-  "2984f2fc750478b4": "Workstreams",
-  "a65ad03dda72be9a": "All",
-  "2a88e3bb50717a7c": "Start a workstream",
-  "2bc29a544b75a5f7": "Online Teammates",
-  "cc135286874e4cb2": "Following",
-  "bc6cc3c6881bb16a": "Follow",
   "b10c32722fb81062": ["スライド ", ["number"]],
   "d27c0abf15356201": "このブラウザーではスライドを描画できません。",
   "687612b219717474": "プレビューは 1〜500 枚のスライドのプレゼンテーションに限られます。",

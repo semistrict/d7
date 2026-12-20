@@ -2,7 +2,6 @@ import { Outlet, createFileRoute, redirect } from "@tanstack/react-router";
 
 import { ThreadRouteView } from "../components/ThreadRouteView";
 import { GlobalVoiceInputIndicator } from "../components/chat/GlobalVoiceInputIndicator";
-import { WorkstreamsFollowNavigator } from "../components/cloud/workstreams/WorkstreamsFollowNavigator";
 import { LiveVoiceHost } from "../components/liveVoice/LiveVoiceHost";
 import { isAppModalPage } from "../components/sidebar/mainAppLocation";
 import { SidebarInset } from "../components/ui/sidebar";
@@ -29,7 +28,6 @@ function ChatRouteLayout() {
       {modalOpen ? <Outlet /> : null}
       <GlobalVoiceInputIndicator hidden={modalOpen} />
       <LiveVoiceHost />
-      <WorkstreamsFollowNavigator />
     </>
   );
 }

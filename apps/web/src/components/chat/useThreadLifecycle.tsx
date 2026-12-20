@@ -73,7 +73,6 @@ import { ThreadStatusLine } from "./ThreadStatusLine";
 import { formatRelativeTimeLabel } from "../../timestampFormat";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { readEnvironmentScope } from "../../state/session";
-import { isDockyardNonOwnerRole, readThreadRole } from "../cloud/workstreams/workstreamsLiveStore";
 import { useAtomCommand } from "../../state/use-atom-command";
 import {
   threadTriagePermitted,
@@ -734,7 +733,6 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
       if (eventDocument(event).querySelector(TYPE_TO_FOCUS_FLOATING_LAYER_SELECTOR) !== null)
         return false;
       if (!threadTriagePermitted(environmentId)) return false;
-      if (isDockyardNonOwnerRole(readThreadRole(activeThreadId))) return false;
       // A held key would toggle back on every repeat; act on the first press only.
       if (event.repeat || !activeThreadShell || !activeThreadRef || !serverConfigLoaded) return;
       if (activeThreadSettled) {
@@ -757,7 +755,6 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
         return false;
       }
       if (!readEnvironmentScope(environmentId, AuthOrchestrationOperateScope)) return false;
-      if (isDockyardNonOwnerRole(readThreadRole(activeThreadId))) return false;
       if (event.repeat || !activeThreadShell || !activeThreadRef || !serverConfigLoaded) return;
       void (
         activeThreadPinned ? confirmAndUnpinThread(activeThreadRef) : pinThread(activeThreadRef)
@@ -783,7 +780,6 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
       if (eventDocument(event).querySelector(TYPE_TO_FOCUS_FLOATING_LAYER_SELECTOR) !== null)
         return false;
       if (!readEnvironmentScope(environmentId, AuthOrchestrationOperateScope)) return false;
-      if (isDockyardNonOwnerRole(readThreadRole(activeThreadId))) return false;
       if (event.repeat || !activeThreadShell || !activeThreadRef || !serverConfigLoaded) return;
       if (activeThreadShell.titleRegeneration != null) return;
       void regenerateThreadTitle({

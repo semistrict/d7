@@ -15,11 +15,6 @@ import {
   runtimeModeDenial,
 } from "./runtimeModeConfig";
 import { isLocalEnvironmentDisabled } from "../../localEnvironment";
-import {
-  clearComposerTyping,
-  isDockyardPrimaryEnvironment,
-  reportComposerTyping,
-} from "../cloud/workstreams/workstreamsLiveStore";
 import { usePrimaryEnvironmentId } from "../../state/environments";
 import { useRightPanelStore } from "~/rightPanelStore";
 import {
@@ -464,8 +459,6 @@ export interface ChatComposerProps {
   composerDraftTarget: ScopedThreadRef | DraftId;
   environmentId: EnvironmentId;
   canOperateThread: boolean;
-  /** True when the signed-in Dockyard user is a non-owner collaborator on this thread. */
-  isCollaborator?: boolean;
   attachmentUploadsCapabilityKnown: boolean;
   supportsAttachmentUploads: boolean;
   supportsQuestionAttachments: boolean;
@@ -697,7 +690,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     composerDraftTarget,
     environmentId,
     canOperateThread,
-    isCollaborator = false,
     attachmentUploadsCapabilityKnown,
     supportsAttachmentUploads,
     supportsQuestionAttachments,
@@ -1975,18 +1967,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       return;
     }
     onTypingGuardDraftChange();
-    if (
-      textChanged &&
-      routeKind === "server" &&
-      activeThreadId &&
-      isDockyardPrimaryEnvironment(environmentId, primaryEnvironmentId)
-    ) {
-      if (nextPrompt.trim().length > 0) {
-        reportComposerTyping(activeThreadId);
-      } else {
-        clearComposerTyping(activeThreadId);
-      }
-    }
     if (textChanged) pendingPromptHistoryRef.current = null;
     promptRef.current = nextPrompt;
     setPrompt(nextPrompt);
@@ -2501,7 +2481,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     }
     if (item.type === "slash-command") {
       if (item.command === "model") {
-        if (isCollaborator) return;
         const applied = applyPromptReplacement(trigger.rangeStart, trigger.rangeEnd, "", {
           expectedText: snapshot.value.slice(trigger.rangeStart, trigger.rangeEnd),
           focusEditorAfterReplace: false,
@@ -2869,12 +2848,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     });
     setComposerSubmissionError(submission.validationMessage);
     if (!submission.didDispatch) return false;
-    if (
-      routeKind === "server" &&
-      isDockyardPrimaryEnvironment(environmentId, primaryEnvironmentId)
-    ) {
-      clearComposerTyping(activeThreadId);
-    }
     onTypingGuardSend();
     if (shouldBlurMobileComposerOnSubmit()) {
       blurMobileComposerAfterSend();
@@ -3233,7 +3206,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         onModelPickerOpenChange={setIsComposerModelPickerOpen}
         modelPickerIconClassName={composerProviderState.modelPickerIconClassName}
         getModelDisabledReason={getModelDisabledReason}
-        isCollaborator={isCollaborator}
       />
     </RuntimeModeLimitsTargetContext>
   );
@@ -3304,7 +3276,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
             variant: "warning",
             icon: <BuildingIcon />,
             title: runtimeModeCeilingDenial,
-            ...(runtimeModeCeilingFallback === undefined || isCollaborator
+            ...(runtimeModeCeilingFallback === undefined
               ? {}
               : {
                   actions: (
@@ -4057,7 +4029,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   }, []);
 
   const openModelPicker = () => {
-    if (isCollaborator) return;
     if (composerControlsHidden) {
       if (composerBlurFrameRef.current !== null) {
         window.cancelAnimationFrame(composerBlurFrameRef.current);
@@ -4156,12 +4127,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       },
       openModelPicker: openModelPickerStable,
       stepReasoningEffort: (direction) => {
-        if (
-          isCollaborator ||
-          noProviderAvailable ||
-          pendingUserInputs.length > 0 ||
-          isEditingQueuedMessage
-        ) {
+        if (noProviderAvailable || pendingUserInputs.length > 0 || isEditingQueuedMessage) {
           return;
         }
         const change = getComposerReasoningStep({
@@ -4524,12 +4490,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         ) {
           pendingPromptHistoryRef.current = null;
           onTypingGuardBlur();
-          if (
-            routeKind === "server" &&
-            isDockyardPrimaryEnvironment(environmentId, primaryEnvironmentId)
-          ) {
-            clearComposerTyping(activeThreadId);
-          }
         }
         scheduleComposerCollapseCheck();
       }}

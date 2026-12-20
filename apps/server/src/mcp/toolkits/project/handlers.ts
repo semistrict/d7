@@ -32,7 +32,6 @@ import * as HandoffImport from "../../../peer/handoff/HandoffImport.ts";
 import * as ThreadMessageIntake from "../../../orchestration-v2/ThreadMessageIntake.ts";
 import * as Claims from "../../../orchestration-v2/AttachmentClaims.ts";
 import * as Project from "../../../project/ProjectService.ts";
-import * as DistributedSandboxBridge from "../../../cloud/DistributedSandboxBridge.ts";
 import * as ProjectCloneTracker from "../../../project/ProjectCloneTracker.ts";
 import { mutateProjectWithClone } from "../../../project/ProjectMutation.ts";
 import * as ManagedProjectFolders from "../../../project/ManagedProjectFolders.ts";
@@ -626,34 +625,6 @@ const launchesThread = McpToolAccess.startsThreads(
           )?.supportedRuntimeModes,
         });
       }
-      if (DistributedSandboxBridge.isDistributedSandboxMode()) {
-        const launched = yield* DistributedSandboxBridge.launchDistributedThread({
-          projectId,
-          title: input.title,
-          prompt: input.message ?? null,
-          ...(attachments.length > 0 ? { attachments } : {}),
-          ...(input.outputSchema === undefined ? {} : { outputSchema: input.outputSchema }),
-          ...(linkOrigin === undefined ? {} : { linkOrigin }),
-          ...(input.delegatedFrom === undefined ? {} : { delegatedFrom: input.delegatedFrom }),
-          ...(linkOrigin === undefined || input.workflowRun === undefined
-            ? {}
-            : { workflowRun: input.workflowRun }),
-          createdBy: "agent",
-          creationSource: "mcp",
-          modelSelection,
-          runtimeMode: startedRuntimeMode,
-          interactionMode,
-          workspaceStrategy: strategy ?? { type: "root" },
-        });
-        return {
-          threadId: launched.threadId,
-          link: McpInvocationContext.threadLinkFor(scope, launched.threadId, launched.title),
-          projectId,
-          modelSelection,
-          runId: null,
-          status: input.message || attachments.length > 0 ? ("running" as const) : null,
-        };
-      }
       const result = yield* ThreadMessageIntake.launchThread({
         commandId,
         threadId,
@@ -895,17 +866,6 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
   ),
   t3_project_list: McpToolAccess.reads((input) =>
     Effect.gen(function* () {
-      if (DistributedSandboxBridge.isDistributedSandboxMode()) {
-        const all = yield* DistributedSandboxBridge.listDistributedProjects();
-        const cursor = input.cursor ?? 0;
-        const limit = input.limit ?? 20;
-        const page = all.slice(cursor, cursor + limit);
-        const nextCursor = cursor + limit < all.length ? cursor + limit : null;
-        return {
-          projects: page.map(yield* withSavedProjectSettings),
-          nextCursor,
-        };
-      }
       const projects = yield* access;
       // Identities are resolved: linked environments find this side's project by repository.
       const page = yield* projects
@@ -966,13 +926,6 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
                 Option.match({ onNone: () => Effect.fail(unavailable()), onSome: Effect.succeed }),
               ),
             );
-          if (DistributedSandboxBridge.isDistributedSandboxMode()) {
-            yield* DistributedSandboxBridge.registerDistributedProject({
-              projectId: project.id,
-              title: project.title,
-              workspaceRoot: project.workspaceRoot,
-            });
-          }
           return {
             ...(yield* withSavedProjectSettingsAfterCreate)(project),
             ...(created.commitError === undefined ? {} : { commitError: created.commitError }),
@@ -988,13 +941,6 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
         const created = yield* projects
           .create({ ...input, workspaceRoot, commandId, projectId: ProjectId.make(commandId) })
           .pipe(Effect.mapError(projectFailure));
-        if (DistributedSandboxBridge.isDistributedSandboxMode()) {
-          yield* DistributedSandboxBridge.registerDistributedProject({
-            projectId: created.id,
-            title: created.title,
-            workspaceRoot: created.workspaceRoot,
-          });
-        }
         return (yield* withSavedProjectSettingsAfterCreate)(created);
       }),
     // Linked work may bring the repository it works in; an existing

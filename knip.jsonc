@@ -116,21 +116,9 @@
       "ignoreIssues": { "src/components/ui/*.tsx": ["exports", "nsExports", "duplicates"] },
     },
     "apps/cloud": {
-      // Cloudflare Worker entrypoint, cf CLI config, and container bridge scripts loaded via virtual modules / Dockerfile.
-      "entry": [
-        "src/server.ts!",
-        "cloudflare.config.ts",
-        "sandbox-bridge/runner.ts",
-        "sandbox-bridge/gh-shim.mjs",
-      ],
-      // diff, isomorphic-git, and @platformatic/vfs are dynamically imported by @cloudflare/computer/git.
-      "ignoreDependencies": [
-        "@cloudflare/workers-types",
-        "@platformatic/vfs",
-        "diff",
-        "isomorphic-git",
-        "vite-plus",
-      ],
+      // Cloudflare Worker entrypoint and cf CLI config.
+      "entry": ["src/server.ts!", "cloudflare.config.ts"],
+      "ignoreDependencies": ["@cloudflare/workers-types", "vite-plus"],
     },
     "apps/docs": {
       // The blume CLI loads its config and component overrides by file name.

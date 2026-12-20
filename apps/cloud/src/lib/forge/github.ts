@@ -1,5 +1,5 @@
 import { normalizePersonalOrgSlug } from "../org-host.ts";
-import { HOTBED_GITHUB_CLIENT_ID } from "../github.ts";
+import { DEFAULT_GITHUB_CLIENT_ID } from "../github.ts";
 import type {
   ForgeAuthorizeParams,
   ForgeExchangeCodeParams,
@@ -121,7 +121,7 @@ export class GitHubForgeProvider implements ForgeProvider {
     this.host = normalizeHost(options.host, "github.com");
     this.webBase = `https://${this.host}`;
     this.apiBase = this.host === "github.com" ? "https://api.github.com" : `${this.webBase}/api/v3`;
-    this.clientId = options.clientId?.trim() || HOTBED_GITHUB_CLIENT_ID;
+    this.clientId = options.clientId?.trim() || DEFAULT_GITHUB_CLIENT_ID;
     this.clientSecret = options.clientSecret?.trim() || "";
     this.fetchImpl = options.fetch ?? ((input, init) => fetch(input, init));
   }

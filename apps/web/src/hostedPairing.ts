@@ -32,6 +32,13 @@ function originFromUrl(value: string): string | null {
 }
 
 export function isHostedStaticApp(url?: URL): boolean {
+  if (
+    typeof window !== "undefined" &&
+    (window as { __DOCKYARD_CLOUD__?: boolean }).__DOCKYARD_CLOUD__ === true
+  ) {
+    return true;
+  }
+
   if (configuredBackendUrl()) {
     return false;
   }

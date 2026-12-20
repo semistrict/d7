@@ -1,7 +1,6 @@
 import type { TimestampFormat } from "@t3tools/contracts/settings";
 import { msg, T, Var, plural, part } from "gt-react";
 
-import { isDockyardCloud } from "../cloud/publicConfig";
 import { useClientSettings } from "../hooks/useSettings";
 import { m } from "../i18n/messages";
 import { type SlowRpcAckRequest, subscribeSlowRpcAckRequests } from "../rpc/requestLatencyState";
@@ -73,9 +72,7 @@ export function startSlowRpcRequestToasts(): () => void {
       },
       description: describeSlowRequests(slowRequests),
       timeout: 0,
-      title: isDockyardCloud()
-        ? m(msg("Workspace is taking longer than usual"))
-        : m(msg("Some requests are slow")),
+      title: m(msg("Some requests are slow")),
       type: "warning" as const,
     };
 

@@ -1,6 +1,3 @@
-import { ProviderInstanceId } from "@t3tools/contracts";
-import { buildPairingAppLink, setPairingTokenOnUrl } from "@t3tools/shared/remote";
-import { useAtomValue } from "@effect/atom-react";
 import { useNavigate } from "@tanstack/react-router";
 import { part, plural, T, useGT, Var } from "gt-react";
 import {
@@ -8,39 +5,30 @@ import {
   ChevronDownIcon,
   ChevronRightIcon,
   ChevronsUpDownIcon,
-  CopyIcon,
   ExternalLinkIcon,
   FolderGit2Icon,
-  KeyRoundIcon,
   LockIcon,
   LogOutIcon,
   RefreshCwIcon,
   SettingsIcon,
-  SmartphoneIcon,
   UnlinkIcon,
   UserIcon,
   UsersIcon,
 } from "lucide-react";
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { dockyardLink } from "~/cloud/linkEnvironmentAtoms";
 import { isDockyardCloud } from "~/cloud/publicConfig";
-import { DOCKYARD_OPEN_ADD_REPO_EVENT } from "~/commandPaletteBus";
 import { requestConfirmDialog } from "~/confirmDialog";
 import { isElectron } from "~/env";
 import { isLoopbackHostname } from "~/environments/primary/target";
 import { ensureLocalApi } from "~/localApi";
 import { usePrimaryEnvironment } from "~/state/environments";
-import { primaryServerConfigAtom, serverEnvironment } from "~/state/server";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { setLocalDockyardLinkState, useLocalDockyardLinkState } from "../settings/DockyardMachines";
 import {
-  addDockyardProject,
-  createDockyardPairingToken,
   getDockyardContextError,
   getDockyardContextSnapshot,
   getDockyardTeamDetail,
-  hasDockyardOrgPermission,
-  listDockyardGitHubRepos,
   listDockyardTeams,
   logoutDockyardSession,
   refreshDockyardContextNow,
@@ -50,16 +38,12 @@ import {
   syncDockyardOrg,
   updateDockyardProfile,
   type DockyardContext,
-  type DockyardGitHubRepo,
-  type DockyardPairingToken,
   type DockyardTeam,
   type DockyardTeamDetail,
 } from "~/lib/dockyardApi";
 import { DockyardMemberAvatar, formatDockyardMemberLabel } from "./DockyardMemberAvatar";
-import { DockyardProviderConnectPanel } from "./DockyardProviderConnectPanel";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
-import { QRCodeSvg } from "../ui/qr-code";
 import {
   Dialog,
   DialogDescription,
@@ -83,7 +67,6 @@ import { SidebarMenu, SidebarMenuButton, SidebarMenuItem } from "../ui/sidebar";
 import { Spinner } from "../ui/spinner";
 import { toastManager } from "../ui/toast";
 
-type ActiveDialog = "team" | "add-repo" | "providers" | "pair-device" | null;
 type OrgDirectoryTab = "teams" | "members";
 
 function sortTeamsWithYoursFirst(teams: ReadonlyArray<DockyardTeam>): ReadonlyArray<DockyardTeam> {
@@ -276,14 +259,12 @@ function OrgTeamsAndMembersDialog({
   onClose,
   syncing,
   onSyncFromForge,
-  canManageProjects,
 }: {
   readonly open: boolean;
   readonly context: DockyardContext;
   readonly onClose: () => void;
   readonly syncing: boolean;
   readonly onSyncFromForge: () => Promise<void>;
-  readonly canManageProjects: boolean;
 }) {
   const gt = useGT();
   const defaultTab: OrgDirectoryTab =
@@ -296,8 +277,6 @@ function OrgTeamsAndMembersDialog({
     Readonly<Record<string, DockyardTeamDetail>>
   >({});
   const [loadingTeamSlug, setLoadingTeamSlug] = useState<string | null>(null);
-  const [addingRepoName, setAddingRepoName] = useState<string | null>(null);
-  const [addedRepoNames, setAddedRepoNames] = useState<ReadonlyArray<string>>([]);
   const [displayNameInput, setDisplayNameInput] = useState(context.user.displayName);
   const [savingProfile, setSavingProfile] = useState(false);
   const [dialogError, setDialogError] = useState<string | null>(null);
@@ -309,13 +288,6 @@ function OrgTeamsAndMembersDialog({
     tab === "teams"
       ? context.forge.teamsUrl || context.forge.orgUrl
       : context.forge.membersUrl || context.forge.orgUrl;
-
-  const existingProjectRepos = new Set<string>([
-    ...context.projects
-      .map((project) => project.repoFullName?.toLowerCase())
-      .filter((name): name is string => Boolean(name)),
-    ...addedRepoNames.map((name) => name.toLowerCase()),
-  ]);
 
   const refreshTeamsList = async () => {
     setLoadingTeams(true);
@@ -363,27 +335,6 @@ function OrgTeamsAndMembersDialog({
     }));
   };
 
-  const handleAddTeamRepo = async (repo: DockyardGitHubRepo) => {
-    if (addingRepoName !== null) return;
-    setAddingRepoName(repo.fullName);
-    setDialogError(null);
-    const result = await addDockyardProject({
-      repoFullName: repo.fullName,
-      ...(repo.defaultBranch ? { defaultBranch: repo.defaultBranch } : {}),
-    });
-    setAddingRepoName(null);
-    if (!result.ok) {
-      setDialogError(result.error);
-      return;
-    }
-    setAddedRepoNames((prev) => (prev.includes(repo.fullName) ? prev : [...prev, repo.fullName]));
-    toastManager.add({
-      type: "success",
-      title: gt`Added repository ${{ repo: repo.fullName }}`,
-    });
-    void refreshDockyardContextNow();
-  };
-
   const handleSyncClick = async () => {
     setDialogError(null);
     setTeamDetailsBySlug({});
@@ -413,7 +364,7 @@ function OrgTeamsAndMembersDialog({
     <Dialog
       open={open}
       onOpenChange={(nextOpen) => {
-        if (!nextOpen && !syncing && addingRepoName === null) onClose();
+        if (!nextOpen && !syncing) onClose();
       }}
     >
       <DialogPopup className="max-w-xl">
@@ -427,8 +378,7 @@ function OrgTeamsAndMembersDialog({
               </DialogTitle>
               <DialogDescription>
                 <T>
-                  Synced from <Var>{forgeName}</Var>. Teams scope workstreams, repositories, and
-                  thread access.
+                  Synced from <Var>{forgeName}</Var>.
                 </T>
               </DialogDescription>
             </div>
@@ -651,52 +601,29 @@ function OrgTeamsAndMembersDialog({
                                     </p>
                                   ) : (
                                     <div className="space-y-1">
-                                      {detail.repos.map((repo) => {
-                                        const isAdded = existingProjectRepos.has(
-                                          repo.fullName.toLowerCase(),
-                                        );
-                                        const isAdding = addingRepoName === repo.fullName;
-                                        return (
-                                          <div
-                                            key={repo.fullName}
-                                            className="flex items-center justify-between gap-2 rounded-sm border border-border/70 px-2 py-1.5"
-                                          >
-                                            <div className="min-w-0">
-                                              <div className="flex items-center gap-1.5">
-                                                <FolderGit2Icon className="size-3.5 shrink-0 text-muted-foreground" />
-                                                <span className="truncate font-medium text-foreground">
-                                                  {repo.fullName}
-                                                </span>
-                                                <span className="shrink-0 font-mono text-3xs text-muted-foreground">
-                                                  {repo.defaultBranch}
-                                                </span>
-                                              </div>
-                                              {repo.description ? (
-                                                <p className="truncate text-2xs text-muted-foreground">
-                                                  {repo.description}
-                                                </p>
-                                              ) : null}
+                                      {detail.repos.map((repo) => (
+                                        <div
+                                          key={repo.fullName}
+                                          className="flex items-center justify-between gap-2 rounded-sm border border-border/70 px-2 py-1.5"
+                                        >
+                                          <div className="min-w-0">
+                                            <div className="flex items-center gap-1.5">
+                                              <FolderGit2Icon className="size-3.5 shrink-0 text-muted-foreground" />
+                                              <span className="truncate font-medium text-foreground">
+                                                {repo.fullName}
+                                              </span>
+                                              <span className="shrink-0 font-mono text-3xs text-muted-foreground">
+                                                {repo.defaultBranch}
+                                              </span>
                                             </div>
-                                            {isAdded ? (
-                                              <Badge variant="success" size="sm">
-                                                <CheckIcon />
-                                                <T>Added</T>
-                                              </Badge>
-                                            ) : canManageProjects ? (
-                                              <Button
-                                                size="micro"
-                                                variant="outline"
-                                                disabled={addingRepoName !== null}
-                                                aria-busy={isAdding}
-                                                onClick={() => void handleAddTeamRepo(repo)}
-                                              >
-                                                {isAdding ? <Spinner size="xs" /> : null}
-                                                <T>Add repo</T>
-                                              </Button>
+                                            {repo.description ? (
+                                              <p className="truncate text-2xs text-muted-foreground">
+                                                {repo.description}
+                                              </p>
                                             ) : null}
                                           </div>
-                                        );
-                                      })}
+                                        </div>
+                                      ))}
                                     </div>
                                   )}
                                 </div>
@@ -808,12 +735,7 @@ function OrgTeamsAndMembersDialog({
           </div>
         </DialogPanel>
         <DialogFooter>
-          <Button
-            size="sm"
-            variant="ghost"
-            disabled={syncing || addingRepoName !== null}
-            onClick={onClose}
-          >
+          <Button size="sm" variant="ghost" disabled={syncing} onClick={onClose}>
             <T>Close</T>
           </Button>
         </DialogFooter>
@@ -824,138 +746,11 @@ function OrgTeamsAndMembersDialog({
 
 function DockyardOrgSwitcherConnected({ context }: { readonly context: DockyardContext }) {
   const gt = useGT();
-  const primaryServerConfig = useAtomValue(primaryServerConfigAtom);
-  const primaryEnvironmentId = primaryServerConfig?.environment.environmentId ?? null;
-  const serverProviders = primaryServerConfig?.providers ?? null;
-  const refreshProviders = useAtomCommand(serverEnvironment.refreshProviders, {
-    reportFailure: false,
-  });
-  const autoRefreshedAgyKeyRef = useRef<string | null>(null);
-  const repoRequestSeqRef = useRef(0);
-
-  const [activeDialog, setActiveDialog] = useState<ActiveDialog>(null);
+  const [teamDialogOpen, setTeamDialogOpen] = useState(false);
   const [syncingOrg, setSyncingOrg] = useState(false);
-
-  // Device pairing state
-  const [pairingToken, setPairingToken] = useState<DockyardPairingToken | null>(null);
-  const [copiedPairingField, setCopiedPairingField] = useState<"url" | "code" | null>(null);
-
-  // Repository picker state
-  const [repoInput, setRepoInput] = useState("");
-  const [selectedRepoTeamSlug, setSelectedRepoTeamSlug] = useState<string | null>(null);
-  const [githubRepos, setGithubRepos] = useState<ReadonlyArray<DockyardGitHubRepo>>([]);
-  const [loadingRepos, setLoadingRepos] = useState(false);
-  const [pendingRepoName, setPendingRepoName] = useState<string | null>(null);
-
   const [switchingOrgId, setSwitchingOrgId] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [formError, setFormError] = useState<string | null>(null);
-  const [providerDriver, setProviderDriver] = useState<"claudeAgent" | "codex" | "antigravity">(
-    "claudeAgent",
-  );
 
-  const canManageProjects = hasDockyardOrgPermission(context.activeOrg, "projects:manage");
   const forgeName = context.forge.displayName;
-  const sortedTeams = sortTeamsWithYoursFirst(context.teams);
-
-  const loadRepos = (teamSlug: string | null) => {
-    repoRequestSeqRef.current += 1;
-    const seq = repoRequestSeqRef.current;
-    setSelectedRepoTeamSlug(teamSlug);
-    setLoadingRepos(true);
-    setFormError(null);
-    void listDockyardGitHubRepos(teamSlug ?? undefined).then((result) => {
-      if (repoRequestSeqRef.current !== seq) return;
-      setLoadingRepos(false);
-      if (result.ok) {
-        setGithubRepos(result.data.repos);
-      } else {
-        setFormError(result.error);
-      }
-    });
-  };
-
-  const openDialog = (next: ActiveDialog) => {
-    setFormError(null);
-    setBusy(false);
-    setPendingRepoName(null);
-    setActiveDialog(next);
-    if (next === "add-repo") {
-      setRepoInput("");
-      loadRepos(null);
-    }
-    if (next === "providers") {
-      void refreshDockyardContextNow();
-    }
-    if (next === "pair-device") {
-      setPairingToken(null);
-      setCopiedPairingField(null);
-      setBusy(true);
-      void createDockyardPairingToken(`Mobile / Remote · ${context.activeOrg.name}`).then(
-        (result) => {
-          setBusy(false);
-          if (!result.ok) {
-            setFormError(result.error);
-            return;
-          }
-          setPairingToken(result.data);
-        },
-      );
-    }
-  };
-
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to global add-project bus event in Dockyard cloud mode
-  useEffect(() => {
-    const onOpenAddRepo = () => {
-      repoRequestSeqRef.current += 1;
-      const seq = repoRequestSeqRef.current;
-      setFormError(null);
-      setBusy(false);
-      setPendingRepoName(null);
-      setSelectedRepoTeamSlug(null);
-      setActiveDialog("add-repo");
-      setRepoInput("");
-      setLoadingRepos(true);
-      void listDockyardGitHubRepos().then((result) => {
-        if (repoRequestSeqRef.current !== seq) return;
-        setLoadingRepos(false);
-        if (result.ok) {
-          setGithubRepos(result.data.repos);
-        } else {
-          setFormError(result.error);
-        }
-      });
-    };
-    window.addEventListener(DOCKYARD_OPEN_ADD_REPO_EVENT, onOpenAddRepo);
-    return () => {
-      window.removeEventListener(DOCKYARD_OPEN_ADD_REPO_EVENT, onOpenAddRepo);
-    };
-  }, []);
-
-  // AntigravityDriver skips spawning its ACP binary on routine probes; trigger one model refresh when Dockyard has a saved credential.
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- triggers a one-time server RPC to populate Antigravity models after credential sync
-  useEffect(() => {
-    if (!primaryEnvironmentId) return;
-    const dockyardAgyConnected = context.providers.some(
-      (p) => p.driver === "antigravity" && p.connected,
-    );
-    if (!dockyardAgyConnected) return;
-    const serverAgy = serverProviders?.find((p) => p.driver === "antigravity");
-    if (!serverAgy || serverAgy.models.length > 0) return;
-    const key = `${primaryEnvironmentId}:${context.activeOrg.orgId}`;
-    if (autoRefreshedAgyKeyRef.current === key) return;
-    autoRefreshedAgyKeyRef.current = key;
-    void refreshProviders({
-      environmentId: primaryEnvironmentId,
-      input: { instanceId: serverAgy.instanceId, refreshModels: true },
-    });
-  }, [
-    context.activeOrg.orgId,
-    context.providers,
-    primaryEnvironmentId,
-    refreshProviders,
-    serverProviders,
-  ]);
 
   const handleSwitchOrg = async (orgId: string) => {
     if (orgId === context.activeOrg.orgId || switchingOrgId !== null) return;
@@ -994,58 +789,6 @@ function DockyardOrgSwitcherConnected({ context }: { readonly context: DockyardC
     });
   };
 
-  const handleGeneratePairingToken = async () => {
-    if (busy) return;
-    setBusy(true);
-    setFormError(null);
-    setCopiedPairingField(null);
-    const result = await createDockyardPairingToken(`Mobile / Remote · ${context.activeOrg.name}`);
-    setBusy(false);
-    if (!result.ok) {
-      setFormError(result.error);
-      return;
-    }
-    setPairingToken(result.data);
-  };
-
-  const pairingOrigin = typeof window !== "undefined" ? window.location.origin : "";
-  const pairingDirectUrl =
-    pairingToken && pairingOrigin
-      ? setPairingTokenOnUrl(new URL(pairingOrigin), pairingToken.credential).toString()
-      : "";
-  const pairingAppLink = pairingDirectUrl ? buildPairingAppLink(pairingDirectUrl) : "";
-
-  const handleCopyPairing = (field: "url" | "code", value: string) => {
-    if (!value) return;
-    void navigator.clipboard.writeText(value).then(() => {
-      setCopiedPairingField(field);
-    });
-  };
-
-  const handleAddRepo = async (repoFullName: string, defaultBranch?: string) => {
-    const trimmed = repoFullName.trim();
-    if (!trimmed || busy) return;
-    setBusy(true);
-    setPendingRepoName(trimmed);
-    setFormError(null);
-    const result = await addDockyardProject({
-      repoFullName: trimmed,
-      ...(defaultBranch ? { defaultBranch } : {}),
-    });
-    setBusy(false);
-    setPendingRepoName(null);
-    if (!result.ok) {
-      setFormError(result.error);
-      return;
-    }
-    toastManager.add({
-      type: "success",
-      title: gt`Added repository ${{ repo: trimmed }}`,
-    });
-    void refreshDockyardContextNow();
-    setActiveDialog(null);
-  };
-
   const userLabel = formatDockyardMemberLabel(context.user);
   const userHandle = context.user.login || context.user.githubLogin || context.user.username;
   const activeOrgRoleLabel = isOwnerOrAdminRole(context.activeOrg.role, context.activeOrg.isAdmin)
@@ -1054,15 +797,6 @@ function DockyardOrgSwitcherConnected({ context }: { readonly context: DockyardC
   const orgWorkspaces = context.orgs.filter((org) => !org.isPersonal);
   const personalWorkspaces = context.orgs.filter((org) => org.isPersonal);
   const orderedOrgs = [...orgWorkspaces, ...personalWorkspaces];
-
-  const repoQuery = repoInput.trim().toLowerCase();
-  const filteredRepos = repoQuery
-    ? githubRepos.filter(
-        (repo) =>
-          repo.fullName.toLowerCase().includes(repoQuery) ||
-          (repo.description?.toLowerCase().includes(repoQuery) ?? false),
-      )
-    : githubRepos;
 
   return (
     <div data-dockyard-org-switcher="true">
@@ -1124,23 +858,9 @@ function DockyardOrgSwitcherConnected({ context }: { readonly context: DockyardC
                 </MenuItem>
               </MenuGroup>
               <MenuSeparator />
-              <MenuItem onClick={() => openDialog("team")}>
+              <MenuItem onClick={() => setTeamDialogOpen(true)}>
                 <UsersIcon />
                 <T>Teams &amp; members</T>
-              </MenuItem>
-              {canManageProjects ? (
-                <MenuItem onClick={() => openDialog("add-repo")}>
-                  <FolderGit2Icon />
-                  <T>Add repository</T>
-                </MenuItem>
-              ) : null}
-              <MenuItem onClick={() => openDialog("providers")}>
-                <KeyRoundIcon />
-                <T>AI providers</T>
-              </MenuItem>
-              <MenuItem onClick={() => openDialog("pair-device")}>
-                <SmartphoneIcon />
-                <T>Pair mobile / remote device</T>
               </MenuItem>
               <MenuSeparator />
               <MenuItem onClick={() => void logoutDockyardSession()}>
@@ -1153,371 +873,13 @@ function DockyardOrgSwitcherConnected({ context }: { readonly context: DockyardC
       </SidebarMenu>
 
       <OrgTeamsAndMembersDialog
-        key={`${context.activeOrg.orgId}:${activeDialog === "team" ? "open" : "closed"}`}
-        open={activeDialog === "team"}
+        key={`${context.activeOrg.orgId}:${teamDialogOpen ? "open" : "closed"}`}
+        open={teamDialogOpen}
         context={context}
-        onClose={() => setActiveDialog(null)}
+        onClose={() => setTeamDialogOpen(false)}
         syncing={syncingOrg}
         onSyncFromForge={handleSyncFromForge}
-        canManageProjects={canManageProjects}
       />
-
-      <Dialog
-        open={activeDialog === "add-repo"}
-        onOpenChange={(open) => {
-          if (!open && !busy) setActiveDialog(null);
-        }}
-      >
-        <DialogPopup className="max-w-lg">
-          <DialogHeader>
-            <DialogTitle>
-              <T>Add repository</T>
-            </DialogTitle>
-            <DialogDescription>
-              <T>
-                Connect a <Var>{forgeName}</Var> repository as a project in{" "}
-                <Var>{context.activeOrg.name}</Var>.
-              </T>
-            </DialogDescription>
-          </DialogHeader>
-          <DialogPanel>
-            <div className="flex flex-col gap-3">
-              <div className="flex items-center gap-2">
-                <div className="min-w-0 flex-1">
-                  <Input
-                    autoFocus
-                    aria-label={gt`Repository`}
-                    placeholder={gt`Search repositories or enter owner/repo`}
-                    value={repoInput}
-                    onChange={(event) => setRepoInput(event.target.value)}
-                    onKeyDown={(event) => {
-                      if (event.key === "Enter" && repoInput.includes("/")) {
-                        void handleAddRepo(repoInput);
-                      }
-                    }}
-                  />
-                </div>
-                <Button
-                  size="sm"
-                  disabled={busy || !repoInput.trim().includes("/")}
-                  aria-busy={pendingRepoName !== null}
-                  onClick={() => void handleAddRepo(repoInput)}
-                >
-                  {pendingRepoName !== null ? <Spinner /> : null}
-                  {pendingRepoName !== null ? <T>Adding…</T> : <T>Add</T>}
-                </Button>
-              </div>
-
-              {sortedTeams.length > 0 ? (
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <Button
-                    size="xs-pill"
-                    variant={selectedRepoTeamSlug === null ? "default" : "outline"}
-                    onClick={() => loadRepos(null)}
-                  >
-                    <T>All org repos</T>
-                  </Button>
-                  {sortedTeams.map((team) => (
-                    <Button
-                      key={team.teamId}
-                      size="xs-pill"
-                      variant={selectedRepoTeamSlug === team.slug ? "default" : "outline"}
-                      onClick={() => loadRepos(team.slug)}
-                    >
-                      @{team.slug}
-                    </Button>
-                  ))}
-                </div>
-              ) : null}
-
-              {loadingRepos ? (
-                <p className="flex items-center gap-2 text-xs text-muted-foreground">
-                  <Spinner size="xs" tone="muted" />
-                  <T>
-                    Loading <Var>{forgeName}</Var> repositories…
-                  </T>
-                </p>
-              ) : filteredRepos.length > 0 ? (
-                <div className="flex max-h-56 flex-col gap-1 overflow-y-auto rounded-md border border-border p-1">
-                  {filteredRepos.slice(0, 40).map((repo) => {
-                    const isAddingThisRepo = pendingRepoName === repo.fullName;
-                    return (
-                      <button
-                        key={repo.fullName}
-                        type="button"
-                        disabled={busy}
-                        aria-busy={isAddingThisRepo}
-                        onClick={() => void handleAddRepo(repo.fullName, repo.defaultBranch)}
-                        className={
-                          isAddingThisRepo
-                            ? "flex cursor-wait items-center justify-between rounded-sm bg-accent/70 px-2 py-1.5 text-left text-xs"
-                            : "flex cursor-pointer items-center justify-between rounded-sm px-2 py-1.5 text-left text-xs hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50"
-                        }
-                      >
-                        <div className="min-w-0">
-                          <span className="block truncate font-medium text-foreground">
-                            {repo.fullName}
-                          </span>
-                          {repo.description ? (
-                            <span className="block truncate text-2xs text-muted-foreground">
-                              {repo.description}
-                            </span>
-                          ) : null}
-                        </div>
-                        <span className="ml-2 flex shrink-0 items-center gap-1.5 text-muted-foreground">
-                          {isAddingThisRepo ? (
-                            <>
-                              <Spinner size="xs" tone="muted" />
-                              <T>Adding…</T>
-                            </>
-                          ) : (
-                            repo.defaultBranch
-                          )}
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-              ) : (
-                <p className="text-xs text-muted-foreground">
-                  {repoQuery ? (
-                    <T>
-                      No matching repositories found. Enter <Var>{"owner/repo"}</Var> above to add
-                      directly.
-                    </T>
-                  ) : (
-                    <T>
-                      No repositories found for this filter. Enter <Var>{"owner/repo"}</Var> above
-                      to add directly.
-                    </T>
-                  )}
-                </p>
-              )}
-
-              {formError ? (
-                <p role="alert" className="text-xs text-destructive">
-                  {formError}
-                </p>
-              ) : null}
-            </div>
-          </DialogPanel>
-          <DialogFooter>
-            <Button size="sm" variant="ghost" disabled={busy} onClick={() => setActiveDialog(null)}>
-              <T>Close</T>
-            </Button>
-          </DialogFooter>
-        </DialogPopup>
-      </Dialog>
-
-      <Dialog
-        open={activeDialog === "providers"}
-        onOpenChange={(open) => {
-          if (!open && !busy) setActiveDialog(null);
-        }}
-      >
-        <DialogPopup className="max-w-lg">
-          <DialogHeader>
-            <DialogTitle>
-              <T>AI providers</T>
-            </DialogTitle>
-            <DialogDescription>
-              <T>
-                Credentials are encrypted per user and injected only per turn inside isolated
-                Cloudflare Sandboxes.
-              </T>
-            </DialogDescription>
-          </DialogHeader>
-          <DialogPanel>
-            <div className="flex flex-col gap-4">
-              <div className="flex flex-wrap items-center gap-2">
-                <Button
-                  size="sm"
-                  variant={providerDriver === "claudeAgent" ? "default" : "outline"}
-                  onClick={() => {
-                    setProviderDriver("claudeAgent");
-                  }}
-                >
-                  {"Claude Code"}
-                  {context.providers.some((p) => p.driver === "claudeAgent" && p.connected) ? (
-                    <Badge variant="success" size="sm">
-                      <T>Connected</T>
-                    </Badge>
-                  ) : null}
-                </Button>
-                <Button
-                  size="sm"
-                  variant={providerDriver === "codex" ? "default" : "outline"}
-                  onClick={() => {
-                    setProviderDriver("codex");
-                  }}
-                >
-                  {"Codex"}
-                  {context.providers.some((p) => p.driver === "codex" && p.connected) ? (
-                    <Badge variant="success" size="sm">
-                      <T>Connected</T>
-                    </Badge>
-                  ) : null}
-                </Button>
-                <Button
-                  size="sm"
-                  variant={providerDriver === "antigravity" ? "default" : "outline"}
-                  onClick={() => {
-                    setProviderDriver("antigravity");
-                  }}
-                >
-                  {"Antigravity"}
-                  {context.providers.some((p) => p.driver === "antigravity" && p.connected) ? (
-                    <Badge variant="success" size="sm">
-                      <T>Connected</T>
-                    </Badge>
-                  ) : null}
-                </Button>
-              </div>
-
-              <DockyardProviderConnectPanel
-                key={providerDriver}
-                driver={providerDriver}
-                connectedProvider={
-                  context.providers.find((p) => p.driver === providerDriver) ?? null
-                }
-                onChanged={() => {
-                  if (!primaryEnvironmentId) return;
-                  void refreshProviders({
-                    environmentId: primaryEnvironmentId,
-                    input: {
-                      instanceId: ProviderInstanceId.make(providerDriver),
-                      refreshModels: true,
-                      reloadSecrets: true,
-                    },
-                  });
-                }}
-              />
-            </div>
-          </DialogPanel>
-          <DialogFooter>
-            <Button size="sm" variant="ghost" disabled={busy} onClick={() => setActiveDialog(null)}>
-              <T>Close</T>
-            </Button>
-          </DialogFooter>
-        </DialogPopup>
-      </Dialog>
-
-      <Dialog
-        open={activeDialog === "pair-device"}
-        onOpenChange={(open) => {
-          if (!open && !busy) setActiveDialog(null);
-        }}
-      >
-        <DialogPopup className="max-w-md">
-          <DialogHeader>
-            <DialogTitle>
-              <T>Pair mobile / remote device</T>
-            </DialogTitle>
-            <DialogDescription>
-              <T>
-                Scan this QR code in T3 Code Mobile (Add environment → Scan QR code) or paste the
-                pairing link for <Var>{context.activeOrg.name}</Var>.
-              </T>
-            </DialogDescription>
-          </DialogHeader>
-          <DialogPanel>
-            <div className="flex flex-col gap-3">
-              {pairingToken && pairingAppLink ? (
-                <>
-                  <div className="flex justify-center rounded-lg border border-border bg-white p-3">
-                    <QRCodeSvg
-                      value={pairingAppLink}
-                      size={184}
-                      marginSize={2}
-                      title={gt`Pairing QR code`}
-                    />
-                  </div>
-                  <div className="flex flex-col gap-1.5">
-                    <span className="text-xs font-medium text-muted-foreground">
-                      <T>Pairing URL</T>
-                    </span>
-                    <div className="flex items-center gap-2">
-                      <div className="min-w-0 flex-1">
-                        <Input
-                          readOnly
-                          aria-label={gt`Pairing URL`}
-                          value={pairingDirectUrl}
-                          onFocus={(event) => event.currentTarget.select()}
-                        />
-                      </div>
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        onClick={() => handleCopyPairing("url", pairingDirectUrl)}
-                      >
-                        {copiedPairingField === "url" ? <CheckIcon /> : <CopyIcon />}
-                        {copiedPairingField === "url"
-                          ? gt`Copied`
-                          : gt({ context: "verb, copy pairing link" })`Copy`}
-                      </Button>
-                    </div>
-                  </div>
-                  <div className="flex flex-col gap-1.5">
-                    <span className="text-xs font-medium text-muted-foreground">
-                      <T>One-time code</T>
-                    </span>
-                    <div className="flex items-center gap-2">
-                      <div className="min-w-0 flex-1">
-                        <Input
-                          readOnly
-                          aria-label={gt`One-time pairing code`}
-                          value={pairingToken.credential}
-                          onFocus={(event) => event.currentTarget.select()}
-                        />
-                      </div>
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        onClick={() => handleCopyPairing("code", pairingToken.credential)}
-                      >
-                        {copiedPairingField === "code" ? <CheckIcon /> : <CopyIcon />}
-                        {copiedPairingField === "code"
-                          ? gt`Copied`
-                          : gt({ context: "verb, copy pairing code" })`Copy`}
-                      </Button>
-                    </div>
-                  </div>
-                  <p className="text-xs text-muted-foreground">
-                    <T>
-                      Single-use code, valid for 15 minutes. Manage or revoke paired devices in
-                      Settings → Sharing &amp; access.
-                    </T>
-                  </p>
-                </>
-              ) : busy ? (
-                <p className="flex items-center gap-2 text-sm text-muted-foreground">
-                  <Spinner size="xs" tone="muted" />
-                  <T>Generating one-time pairing code…</T>
-                </p>
-              ) : null}
-              {formError ? (
-                <p role="alert" className="text-xs text-destructive">
-                  {formError}
-                </p>
-              ) : null}
-            </div>
-          </DialogPanel>
-          <DialogFooter>
-            <Button size="sm" variant="ghost" disabled={busy} onClick={() => setActiveDialog(null)}>
-              <T>Close</T>
-            </Button>
-            <Button
-              size="sm"
-              disabled={busy}
-              aria-busy={busy}
-              onClick={() => void handleGeneratePairingToken()}
-            >
-              {busy ? <Spinner /> : null}
-              <T>Generate new code</T>
-            </Button>
-          </DialogFooter>
-        </DialogPopup>
-      </Dialog>
     </div>
   );
 }

@@ -1,12 +1,10 @@
 import type { DockyardTeam, OrgMemberRecord } from "../../durable-objects/org-do.ts";
 import type { OrgRecord } from "../../durable-objects/org-registry-do.ts";
 import {
-  orgMemberStub,
   orgRegistryStub,
   orgStub,
   userProfileStub,
   userRegistryStub,
-  workspaceHubStub,
   type AppEnv,
 } from "../../env.ts";
 import {
@@ -17,7 +15,6 @@ import {
 import { randomToken } from "../crypto.ts";
 import { normalizePersonalOrgSlug, primeOrgSlugCache } from "../org-host.ts";
 import { permissionsForRole } from "../permissions.ts";
-import { hubIdForOrg } from "../sandbox-ids.ts";
 import { sealSessionCookie, type CloudSession } from "../session.ts";
 import type { ForgeOrg, ForgeProvider, ForgeTeam, ForgeUser } from "./types.ts";
 
@@ -214,7 +211,7 @@ export async function syncUserForgeOrgs(params: {
 
 /**
  * Syncs an organization's active members and teams (with team member rosters, batched safely)
- * from the configured Forge provider into `OrgDO` and invalidates `WorkspaceHubDO` caches.
+ * from the configured Forge provider into `OrgDO`.
  */
 export async function syncOrgDirectoryFromForge(params: {
   readonly env: AppEnv;
@@ -242,9 +239,6 @@ export async function syncOrgDirectoryFromForge(params: {
         lastSyncedAt: syncedAt,
       }),
     ]);
-    await workspaceHubStub(params.env, hubIdForOrg(params.orgId))
-      .invalidateOrgDirectoryCache()
-      .catch(() => {});
     const members = await orgDo.listMembers();
     return { members, teams: [], syncedAt };
   }
@@ -321,10 +315,6 @@ export async function syncOrgDirectoryFromForge(params: {
     lastSyncedAt: syncedAt,
   });
 
-  await workspaceHubStub(params.env, hubIdForOrg(params.orgId))
-    .invalidateOrgDirectoryCache()
-    .catch(() => {});
-
   const teamsForViewer = params.currentUser
     ? await orgDo.listTeams(params.currentUser.userId, params.currentUser.login)
     : teams;
@@ -362,7 +352,6 @@ export async function enterForgeOrg(params: {
       permissions,
       status: "active",
     }),
-    orgMemberStub(params.env, params.org.orgId, params.user.userId).markInitialized(),
   ]);
 
   return sealSessionCookie(

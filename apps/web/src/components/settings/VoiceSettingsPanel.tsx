@@ -108,7 +108,6 @@ import {
   chooseTranscriptCleanup,
   useCleanupGrant,
 } from "../../speech/voiceConsent";
-import { isDockyardCloud } from "../../cloud/publicConfig";
 import { updateClientSettings, useClientSettings } from "../../hooks/useSettings";
 import { liveVoiceController } from "../../liveVoice/realtimeClient";
 import { runEnvironmentSpeech } from "../../speech/runEnvironmentSpeech";
@@ -1846,10 +1845,8 @@ export function VoiceSettingsPanel() {
           />
         ) : null}
         {(() => {
-          const isCloudManagedOrb = isDockyardCloud();
-          const effectiveOrbProvider: RealtimeVoiceProvider = isCloudManagedOrb
-            ? "google"
-            : (settings.liveVoiceProvider ?? DEFAULT_REALTIME_VOICE_PROVIDER);
+          const effectiveOrbProvider: RealtimeVoiceProvider =
+            settings.liveVoiceProvider ?? DEFAULT_REALTIME_VOICE_PROVIDER;
           const effectiveOrbModel = normalizeRealtimeVoiceModel(
             effectiveOrbProvider,
             settings.liveVoiceModel ?? DEFAULT_REALTIME_VOICE_MODEL,
@@ -1868,55 +1865,43 @@ export function VoiceSettingsPanel() {
 
           return (
             <>
-              {isCloudManagedOrb ? (
-                <SettingsRow
-                  title={gt`Provider`}
-                  description={gt`Powered by Google Gemini 4 Live via Dockyard 7. No personal API key required.`}
-                  control={
-                    <Badge variant="success" size="sm">
-                      <T>Included with Dockyard 7</T>
-                    </Badge>
-                  }
-                />
-              ) : (
-                <SettingsRow
-                  title={gt`Provider`}
-                  description={gt`Choose between OpenAI Realtime (WebRTC) and Google Gemini Live.`}
-                  control={
-                    <Select
-                      value={effectiveOrbProvider}
-                      onValueChange={(value) => {
-                        if (!value) return;
-                        const nextProvider = value as RealtimeVoiceProvider;
-                        void updateClientSettings({
-                          liveVoiceProvider: nextProvider,
-                          liveVoiceModel: normalizeRealtimeVoiceModel(
-                            nextProvider,
-                            settings.liveVoiceModel,
-                          ),
-                          liveVoiceVoice: normalizeRealtimeVoiceName(
-                            nextProvider,
-                            settings.liveVoiceVoice,
-                          ),
-                        });
-                      }}
-                    >
-                      <SelectTrigger size="sm" aria-label={gt`Orb provider`}>
-                        <SelectValue>
-                          {REALTIME_VOICE_PROVIDER_LABELS[effectiveOrbProvider]}
-                        </SelectValue>
-                      </SelectTrigger>
-                      <SelectPopup align="end" alignItemWithTrigger={false}>
-                        {REALTIME_VOICE_PROVIDERS.map((providerId) => (
-                          <SelectItem key={providerId} value={providerId}>
-                            {REALTIME_VOICE_PROVIDER_LABELS[providerId]}
-                          </SelectItem>
-                        ))}
-                      </SelectPopup>
-                    </Select>
-                  }
-                />
-              )}
+              <SettingsRow
+                title={gt`Provider`}
+                description={gt`Choose between OpenAI Realtime (WebRTC) and Google Gemini Live.`}
+                control={
+                  <Select
+                    value={effectiveOrbProvider}
+                    onValueChange={(value) => {
+                      if (!value) return;
+                      const nextProvider = value as RealtimeVoiceProvider;
+                      void updateClientSettings({
+                        liveVoiceProvider: nextProvider,
+                        liveVoiceModel: normalizeRealtimeVoiceModel(
+                          nextProvider,
+                          settings.liveVoiceModel,
+                        ),
+                        liveVoiceVoice: normalizeRealtimeVoiceName(
+                          nextProvider,
+                          settings.liveVoiceVoice,
+                        ),
+                      });
+                    }}
+                  >
+                    <SelectTrigger size="sm" aria-label={gt`Orb provider`}>
+                      <SelectValue>
+                        {REALTIME_VOICE_PROVIDER_LABELS[effectiveOrbProvider]}
+                      </SelectValue>
+                    </SelectTrigger>
+                    <SelectPopup align="end" alignItemWithTrigger={false}>
+                      {REALTIME_VOICE_PROVIDERS.map((providerId) => (
+                        <SelectItem key={providerId} value={providerId}>
+                          {REALTIME_VOICE_PROVIDER_LABELS[providerId]}
+                        </SelectItem>
+                      ))}
+                    </SelectPopup>
+                  </Select>
+                }
+              />
               <SettingsRow
                 title={gt`Realtime model`}
                 description={gt`Model used for Orb.`}
@@ -2048,7 +2033,7 @@ export function VoiceSettingsPanel() {
                   value={settings.liveVoiceSubagentModelSelection ?? null}
                 />
               ) : null}
-              {!isCloudManagedOrb && environments[0] ? (
+              {environments[0] ? (
                 effectiveOrbProvider === "google" ? (
                   <SettingsRow
                     title={gt`Google AI API key`}

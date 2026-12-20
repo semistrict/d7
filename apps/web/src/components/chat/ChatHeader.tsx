@@ -54,13 +54,6 @@ import type { PersistentThreadIdentity } from "@t3tools/contracts";
 import { textDirection } from "~/textDirection";
 import { useClientSettings } from "../../hooks/useSettings";
 import { GuestShareIndicator } from "./GuestShareControls";
-import { DockyardThreadControls } from "../cloud/DockyardThreadControls";
-import {
-  isDockyardNonOwnerRole,
-  isDockyardPrimaryEnvironment,
-  useThreadRole,
-} from "../cloud/workstreams/workstreamsLiveStore";
-import { usePrimaryEnvironmentId } from "../../state/environments";
 import { PersistentAgentAvatar } from "../PersistentAgentAvatar";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
@@ -68,7 +61,6 @@ interface ChatHeaderProps {
   activeThreadEnvironmentId: EnvironmentId;
   activeThreadId: ThreadId;
   activeThreadTitle: string;
-  activeThreadBranch?: string | null | undefined;
   activeThreadPersistentIdentity?: PersistentThreadIdentity | null | undefined;
   activeThreadLinkOrigin?: string | null | undefined;
   isServerThread: boolean;
@@ -96,7 +88,6 @@ export const ChatHeader = memo(function ChatHeader({
   activeThreadEnvironmentId,
   activeThreadId,
   activeThreadTitle,
-  activeThreadBranch,
   activeThreadPersistentIdentity,
   activeThreadLinkOrigin,
   isServerThread,
@@ -125,13 +116,7 @@ export const ChatHeader = memo(function ChatHeader({
     activeThreadEnvironmentId,
     AuthOrchestrationOperateScope,
   );
-  const primaryEnvironmentId = usePrimaryEnvironmentId();
-  const dockyardThreadRole = useThreadRole(
-    isServerThread && isDockyardPrimaryEnvironment(activeThreadEnvironmentId, primaryEnvironmentId)
-      ? activeThreadId
-      : null,
-  );
-  const isOwnerEditable = canOperateThread && !isDockyardNonOwnerRole(dockyardThreadRole);
+  const isOwnerEditable = canOperateThread;
   const canShareWithGuest = useAtomValue(canShareWithGuestAtom(activeThreadEnvironmentId));
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
   const updateThreadMetadata = useOrchestrationCommand(threadEnvironment.updateMetadata, {
@@ -497,14 +482,6 @@ export const ChatHeader = memo(function ChatHeader({
           ) : null}
         </WorkspaceBreadcrumbItem>
       </WorkspaceBreadcrumb>
-      {isServerThread ? (
-        <DockyardThreadControls
-          environmentId={activeThreadEnvironmentId}
-          threadId={activeThreadId}
-          projectId={activeProject?.id ?? null}
-          branch={activeThreadBranch ?? null}
-        />
-      ) : null}
       {isServerThread ? <GuestShareIndicator threadRef={activeThreadRef} /> : null}
     </div>
   );

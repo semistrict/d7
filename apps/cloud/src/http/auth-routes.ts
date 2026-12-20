@@ -1,17 +1,15 @@
 import type { OrgRecord } from "../durable-objects/org-registry-do.ts";
 import {
-  orgMemberStub,
   orgRegistryStub,
   orgStub,
   userProfileStub,
   userRegistryStub,
-  workspaceHubStub,
   type AppEnv,
 } from "../env.ts";
 import { evaluateForgeAccess } from "../lib/access-policy.ts";
 import { renderForgeLoginPage, renderWaitlistPage } from "../lib/auth-pages.ts";
 import { fromOwnPage, sanitizeReturnTo } from "../lib/auth-request.ts";
-import { randomToken, timingSafeStringEqual } from "../lib/crypto.ts";
+import { generatePkcePair, randomToken, timingSafeStringEqual } from "../lib/crypto.ts";
 import {
   createForgeProvider,
   enterForgeOrg,
@@ -19,7 +17,6 @@ import {
   syncUserForgeOrgs,
   type ForgeTeam,
 } from "../lib/forge/index.ts";
-import { generatePkcePair } from "../lib/harness-oauth.ts";
 import {
   buildOrgOrigin,
   parseRequestOrgHost,
@@ -27,7 +24,6 @@ import {
   resolveCanonicalOrigin,
 } from "../lib/org-host.ts";
 import { permissionsForRole } from "../lib/permissions.ts";
-import { hubIdForOrg } from "../lib/sandbox-ids.ts";
 import {
   clearOAuthStateCookie,
   clearSessionCookies,
@@ -59,15 +55,11 @@ function withCookies(res: Response, cookies: ReadonlyArray<string>): Response {
   return new Response(res.body, { status: res.status, statusText: res.statusText, headers });
 }
 
-/** Revokes a Dockyard session in its org and closes its open hub connections. */
-export async function endDockyardSession(env: AppEnv, session: CloudSession): Promise<void> {
-  await Promise.allSettled([
-    orgStub(env, session.orgId).revokeSession(session.sessionId, session.userId),
-    workspaceHubStub(env, hubIdForOrg(session.orgId)).closeClientSessions({
-      userId: session.userId,
-      sessionId: session.sessionId,
-    }),
-  ]);
+/** Revokes a Dockyard session in its org. */
+async function endDockyardSession(env: AppEnv, session: CloudSession): Promise<void> {
+  await orgStub(env, session.orgId)
+    .revokeSession(session.sessionId, session.userId)
+    .catch(() => {});
 }
 
 function isDevLocalLoginEnabled(env: AppEnv): boolean {
@@ -488,7 +480,6 @@ export async function handleAuthRoutes(
       permissions: rolePerms,
       status: "active",
     });
-    await orgMemberStub(env, orgRecord.orgId, userId).markInitialized();
 
     const parsedTeamSlugs = parseDevTeams(rawTeams);
     const teamSlugs =
@@ -554,9 +545,6 @@ export async function handleAuthRoutes(
       }
 
       await org.syncTeamsFromForge(mergedTeams);
-      await workspaceHubStub(env, hubIdForOrg(orgRecord.orgId))
-        .invalidateOrgDirectoryCache()
-        .catch(() => {});
     }
 
     const profileStub = userProfileStub(env, userId);

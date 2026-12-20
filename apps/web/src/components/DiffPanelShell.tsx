@@ -1,7 +1,5 @@
-import { useGT } from "gt-react";
-import { useEffect, useState, type ReactNode } from "react";
+import type { ReactNode } from "react";
 
-import { isDockyardCloud } from "~/cloud/publicConfig";
 import { isElectron } from "~/env";
 import { cn } from "~/lib/utils";
 
@@ -92,39 +90,13 @@ function DiffCodeLineSkeleton({ width }: { width: "short" | "medium" | "long" })
 }
 
 export function DiffPanelLoadingState(props: { label: string }) {
-  const gt = useGT();
-  const isCloud = isDockyardCloud();
-  const [elapsedSeconds, setElapsedSeconds] = useState(0);
-
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- tracks wall-clock elapsed seconds while a cloud workspace wakes
-  useEffect(() => {
-    if (!isCloud) return;
-    const startedAt = Date.now();
-    const timer = window.setInterval(() => {
-      setElapsedSeconds(Math.floor((Date.now() - startedAt) / 1000));
-    }, 1000);
-    return () => {
-      window.clearInterval(timer);
-    };
-  }, [isCloud]);
-
-  const cloudWaitLabel =
-    isCloud && elapsedSeconds >= 2
-      ? gt`Waking workspace to load changes (${{ seconds: elapsedSeconds }}s)`
-      : null;
-
   return (
     <div
       className="min-h-0 flex-1 overflow-hidden bg-background"
       role="status"
       aria-live="polite"
-      aria-label={cloudWaitLabel ?? props.label}
+      aria-label={props.label}
     >
-      {cloudWaitLabel ? (
-        <div className="border-b border-border/50 px-3 py-1.5 text-xs text-muted-foreground">
-          {cloudWaitLabel}
-        </div>
-      ) : null}
       <DiffFileHeaderSkeleton titleWidth="medium" />
       <div className="flex h-6 items-center gap-2 px-2 pr-3">
         <div className="h-px flex-1 bg-border/40" />
@@ -138,7 +110,7 @@ export function DiffPanelLoadingState(props: { label: string }) {
       </div>
       <DiffFileHeaderSkeleton titleWidth="short" />
       <DiffFileHeaderSkeleton titleWidth="long" />
-      {cloudWaitLabel ? null : <span className="sr-only">{props.label}</span>}
+      <span className="sr-only">{props.label}</span>
     </div>
   );
 }

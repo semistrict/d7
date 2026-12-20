@@ -27,7 +27,6 @@ import { AudioLinesIcon, KeyRoundIcon, XIcon } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { T, useGT } from "gt-react";
 
-import { isDockyardCloud } from "../../cloud/publicConfig";
 import { useComposerDraftStore } from "../../composerDraftStore";
 import { updateClientSettings, useClientSettings } from "../../hooks/useSettings";
 import { useStableCallback } from "../../hooks/useStableCallback";
@@ -164,7 +163,7 @@ export function LiveVoiceHost({ hidden = false }: { readonly hidden?: boolean })
     (settings) => settings.liveVoiceThinkingLevel ?? DEFAULT_REALTIME_VOICE_THINKING_LEVEL,
   );
   const miniOrbEnabled = useClientSettings((settings) => settings.liveVoiceMiniOrbEnabled ?? true);
-  const effectiveProvider = isDockyardCloud() ? "google" : configuredProvider;
+  const effectiveProvider = configuredProvider;
   const configuredSubagentModelSelection = useClientSettings(
     (settings) => settings.liveVoiceSubagentModelSelection ?? null,
   );

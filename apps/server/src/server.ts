@@ -224,8 +224,6 @@ import * as EnvironmentAuth from "./auth/EnvironmentAuth.ts";
 import * as EnvironmentAuthPolicy from "./auth/EnvironmentAuthPolicy.ts";
 import * as CloudHttp from "./cloud/http.ts";
 import * as DockyardMachine from "./cloud/DockyardMachine.ts";
-import * as DistributedSandboxBridge from "./cloud/DistributedSandboxBridge.ts";
-import * as DistributedMcpHttp from "./mcp/DistributedMcpHttp.ts";
 import * as GuestHttp from "./guest/http.ts";
 import * as LinkThreadHttp from "./peer/linkThreadHttp.ts";
 import * as CloudLink from "./cloud/CloudLink.ts";
@@ -1021,13 +1019,6 @@ const layerMakeRoutes = Layer.mergeAll(
     ServerBrowserStream.routeLayer,
     PreviewTunnel.routeLayer,
     ServerHttp.layerStaticAndDevRoute,
-    Layer.unwrap(
-      Effect.sync(() =>
-        DistributedSandboxBridge.isDistributedSandboxMode()
-          ? DistributedSandboxBridge.layerDistributedSandboxHttp
-          : Layer.empty,
-      ),
-    ),
     Ws.layer,
     speechStreamRouteLayer,
     SpeechSynthesisStreams.speechSynthesisAudioRouteLayer,
@@ -1045,17 +1036,7 @@ const layerMakeRoutes = Layer.mergeAll(
     ),
   ),
   McpEventSubscriptions.layerWorker,
-  DistributedSandboxBridge.layerDistributedShellPublisher,
-  Layer.merge(
-    McpHttpServer.layer,
-    Layer.unwrap(
-      Effect.sync(() =>
-        DistributedSandboxBridge.isDistributedSandboxMode()
-          ? DistributedMcpHttp.layerDistributedMcpHttp
-          : Layer.empty,
-      ),
-    ),
-  ).pipe(
+  McpHttpServer.layer.pipe(
     Layer.provide(ProviderAdapterRegistry.layerFromProviderInstanceRegistry),
     Layer.provide(McpOAuth.layerMcpClientAuthenticator),
     Layer.provide(ProjectionStoreV2.layer),

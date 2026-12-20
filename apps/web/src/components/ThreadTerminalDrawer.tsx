@@ -1,5 +1,4 @@
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
-import { isDockyardCloud } from "../cloud/publicConfig";
 import { contextMenuSourceOf } from "../contextMenuSource";
 import { workspaceAreaProps } from "../lib/workspaceFocus";
 import { useAtomMount, useAtomValue } from "@effect/atom-react";
@@ -1398,7 +1397,6 @@ function TerminalSessionViewport({
         tabIndex={-1}
         className="relative h-full w-full overflow-hidden bg-(--terminal-background)"
       />
-      <CloudTerminalWakingOverlay terminalSessionAtom={terminalSessionAtom} />
       {find.open ? (
         <FindBar
           label={gt`Find in terminal`}
@@ -1414,59 +1412,6 @@ function TerminalSessionViewport({
           className="top-2 right-2"
         />
       ) : null}
-    </div>
-  );
-}
-
-function CloudTerminalWakingOverlay({
-  terminalSessionAtom,
-}: {
-  readonly terminalSessionAtom: ReturnType<typeof attachedTerminalSessionAtom>;
-}) {
-  const gt = useGT();
-  const isCloud = isDockyardCloud();
-  const [attached, setAttached] = useState(() => {
-    if (!isCloud) return true;
-    const current = appAtomRegistry.get(terminalSessionAtom);
-    return current.version > 0 || current.status === "running";
-  });
-  const [elapsedSeconds, setElapsedSeconds] = useState(0);
-
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes until a waking cloud terminal first attaches, then detaches cleanly
-  useEffect(() => {
-    if (!isCloud || attached) return;
-    const isReady = (session: TerminalSessionState) =>
-      session.version > 0 || session.status === "running";
-    const startedAt = Date.now();
-    const timer = window.setInterval(() => {
-      if (isReady(appAtomRegistry.get(terminalSessionAtom))) {
-        setAttached(true);
-        return;
-      }
-      setElapsedSeconds(Math.floor((Date.now() - startedAt) / 1000));
-    }, 1000);
-    const unsubscribe = appAtomRegistry.subscribe(terminalSessionAtom, (session) => {
-      if (isReady(session)) {
-        setAttached(true);
-      }
-    });
-    return () => {
-      window.clearInterval(timer);
-      unsubscribe();
-    };
-  }, [attached, isCloud, terminalSessionAtom]);
-
-  if (!isCloud || attached || elapsedSeconds < 2) {
-    return null;
-  }
-
-  return (
-    <div
-      role="status"
-      aria-live="polite"
-      className="pointer-events-none absolute inset-x-0 top-0 z-10 px-3 py-2 text-xs text-muted-foreground"
-    >
-      {gt`Waking cloud workspace terminal (${{ seconds: elapsedSeconds }}s)`}
     </div>
   );
 }

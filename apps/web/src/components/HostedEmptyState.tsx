@@ -6,7 +6,7 @@ import { CheckIcon } from "lucide-react";
 import { type ReactNode, useState } from "react";
 
 import { APP_DISPLAY_NAME, DESKTOP_DOWNLOAD_URL } from "~/branding";
-import { hasCloudPublicConfig } from "~/cloud/publicConfig";
+import { hasCloudPublicConfig, isDockyardCloud } from "~/cloud/publicConfig";
 import { isElectron } from "../env";
 import { isLocalEnvironmentDisabled } from "../localEnvironment";
 import { InstallT3Commands } from "./InstallT3Commands";
@@ -21,6 +21,7 @@ import { WorkspacePageHeader } from "./WorkspacePageHeader";
 /** Home screen for the hosted app before any computer is added. */
 export function HostedEmptyState() {
   const cloudEnabled = hasCloudPublicConfig();
+  const dockyardCloud = isDockyardCloud();
   const localEnvironmentOff = isLocalEnvironmentDisabled();
 
   return (
@@ -42,6 +43,11 @@ export function HostedEmptyState() {
             <EmptyDescription>
               {localEnvironmentOff ? (
                 <T>Turn it back on, or connect a different computer.</T>
+              ) : dockyardCloud ? (
+                <T>
+                  Sign in with GitHub when you open D7 on a computer. Your threads and projects sync
+                  automatically.
+                </T>
               ) : cloudEnabled ? (
                 <T>Your agents run on your computer.</T>
               ) : (
@@ -50,7 +56,7 @@ export function HostedEmptyState() {
             </EmptyDescription>
           </EmptyHeader>
           <EmptyContent>
-            {localEnvironmentOff ? (
+            {localEnvironmentOff || dockyardCloud ? (
               <Button render={<Link to="/settings/connections" />} size="sm">
                 <T>Open Environments</T>
               </Button>

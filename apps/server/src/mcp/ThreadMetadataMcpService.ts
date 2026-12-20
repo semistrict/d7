@@ -15,7 +15,6 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
-import * as DistributedSandboxBridge from "../cloud/DistributedSandboxBridge.ts";
 import { firstLineTitle } from "./firstLineTitle.ts";
 import { assertNotLinked } from "./linkOrigin.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
@@ -146,36 +145,6 @@ const make = Effect.gen(function* () {
         ),
       );
     if (shell === null || shell.deletedAt !== null) {
-      if (DistributedSandboxBridge.isDistributedSandboxMode()) {
-        const callerShell = scope.thread
-          ? yield* threadManagement
-              .getThreadShell(scope.thread.threadId)
-              .pipe(Effect.orElseSucceed(() => null))
-          : null;
-        return yield* DistributedSandboxBridge.invokeDistributedThreadMcp<ThreadMetadataMcpUpdateResult>(
-          {
-            targetThreadId: threadId,
-            method: "updateThreadMetadata",
-            payload: input,
-            callerScope: DistributedSandboxBridge.serializeMcpCallerScope(
-              scope,
-              callerShell
-                ? {
-                    limits: {
-                      runtimeMode: callerShell.runtimeMode,
-                      interactionMode: callerShell.interactionMode,
-                    },
-                    senderThread: {
-                      environmentId: scope.environmentId,
-                      threadId: callerShell.id,
-                      title: callerShell.title,
-                    },
-                  }
-                : undefined,
-            ),
-          },
-        );
-      }
       return yield* threadNotFound(
         threadManagement,
         scope,

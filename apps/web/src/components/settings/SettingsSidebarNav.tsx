@@ -74,7 +74,6 @@ import {
 } from "./useAvailableSettingsSearchItems";
 import { handleSettingsSectionKeyDown } from "./settingsSectionNavigation";
 import { workspaceAreaProps } from "../../lib/workspaceFocus";
-import { dockyardRelay, isDockyardCloud } from "../../cloud/publicConfig";
 import { DockyardOrgSwitcher } from "../cloud/DockyardOrgSwitcher";
 
 const SnapShotIcon = createLucideIcon("snap-shot", [
@@ -162,23 +161,10 @@ export function SettingsSidebarNav({ pathname }: { pathname: string }) {
   const [scrollActiveResult, setScrollActiveResult] = useState(true);
   const mcpIssues = useAtomValue(mcpFailuresByEnvironmentAtom);
   const searchableItems = useAvailableSettingsSearchItems();
-  const dockyardCloud = isDockyardCloud();
-  const baseNavGroups = settingsNavGroups(
+  const navGroups = settingsNavGroups(
     useHasSecretProvidersEnvironment(),
     useHasMcpGatewayEnvironment(),
   );
-  const navGroups = dockyardCloud
-    ? baseNavGroups
-        .map((group) => ({
-          ...group,
-          paths: group.paths.filter(
-            (path) =>
-              (path !== "/settings/connections" || dockyardRelay() !== null) &&
-              path !== "/settings/access",
-          ),
-        }))
-        .filter((group) => group.paths.length > 0)
-    : baseNavGroups;
   const results = searchSettings(query, searchableItems, m);
   const isSearching = query.trim().length > 0;
   const hasResults = results.length > 0;
