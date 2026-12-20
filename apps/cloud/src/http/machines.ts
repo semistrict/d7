@@ -111,7 +111,13 @@ export async function machineAccount(request: Request, env: AppEnv, owner: strin
     if (!(await host.enroll(owner))) return denied();
     if (!(await profile.addMachine(id))) {
       await host.revoke(owner);
-      return new Response(null, { status: 409 });
+      return Response.json(
+        {
+          error:
+            "Maximum linked computers reached (32). Unlink an unused computer in Connections first.",
+        },
+        { status: 409 },
+      );
     }
     return json({ ok: true });
   }

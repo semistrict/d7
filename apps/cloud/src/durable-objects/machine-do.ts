@@ -23,6 +23,8 @@ type CollabSocketAttachment = {
   userId: string;
   orgId: string;
   role: CollabRole;
+  ownerUserId?: string;
+  ownerDisplayName?: string;
 };
 
 const MAX_COLLAB_SOCKETS = 64;
@@ -320,7 +322,13 @@ export class MachineDO extends DurableObject<AppEnv> {
         id,
         url.searchParams.get("label") || id,
       );
-      for (const ws of this.ctx.getWebSockets()) ws.close(4001, "Host reconnecting");
+      for (const ws of this.ctx.getWebSockets()) {
+        try {
+          ws.close(4001, "Host reconnecting");
+        } catch {
+          // Ignore close errors on already-closing sockets.
+        }
+      }
       const pair = new WebSocketPair();
       this.ctx.acceptWebSocket(pair[1], ["host"]);
       return new Response(null, { status: 101, webSocket: pair[0] });
@@ -354,6 +362,8 @@ export class MachineDO extends DurableObject<AppEnv> {
         userId,
         orgId,
         role: rawRole,
+        ownerUserId,
+        ownerDisplayName,
       };
       this.ctx.acceptWebSocket(pair[1], ["collab", collabId, `collab-thread:${threadId}`]);
       pair[1].serializeAttachment(attachment);
@@ -491,16 +501,84 @@ export class MachineDO extends DurableObject<AppEnv> {
     else if (op === "text") client.send(value);
     else if (op === "bytes") client.send(Uint8Array.from(atob(value), (c) => c.charCodeAt(0)));
   }
-  override webSocketClose(ws: WebSocket) {
+  private handleHostDisconnect(closedWs: WebSocket) {
+    const machine = this.machine;
+    for (const client of this.ctx.getWebSockets()) {
+      if (client === closedWs) continue;
+      const attachment: unknown = client.deserializeAttachment();
+      if (isCollabAttachment(attachment)) {
+        const ownerUserId = attachment.ownerUserId || machine?.owner || "";
+        const ownerDisplayName = attachment.ownerDisplayName || ownerUserId;
+        const role: CollabRole = isCollabRole(attachment.role) ? attachment.role : "view";
+        try {
+          client.send(
+            JSON.stringify({
+              type: "meta",
+              live: false,
+              threadId: attachment.threadId,
+              environmentId: machine?.environmentId ?? null,
+              machineLabel: machine?.label ?? null,
+              ownerUserId,
+              ownerDisplayName,
+              role,
+            }),
+          );
+        } catch {
+          try {
+            client.close(4001, "Machine offline");
+          } catch {
+            // Ignore close errors on already-closing collab sockets.
+          }
+        }
+        continue;
+      }
+      try {
+        client.close(4001, "Machine offline");
+      } catch {
+        // Ignore close errors on already-closing sockets.
+      }
+    }
+    for (const finish of this.pending.values()) {
+      finish({ status: 503 });
+    }
+    this.pending.clear();
+  }
+  private handleSocketDisconnect(ws: WebSocket) {
+    const isHostTag =
+      typeof this.ctx.getTags === "function" && this.ctx.getTags(ws).includes("host");
+    if (isHostTag) {
+      const hasOtherLiveHost = this.ctx
+        .getWebSockets("host")
+        .some((socket) => socket !== ws && socket.readyState === 1);
+      if (!hasOtherLiveHost) {
+        this.handleHostDisconnect(ws);
+      }
+      return;
+    }
     const attachment: unknown = ws.deserializeAttachment();
     if (typeof attachment === "string") {
-      this.host?.send(JSON.stringify(["close", attachment]));
+      try {
+        this.host?.send(JSON.stringify(["close", attachment]));
+      } catch {
+        // Ignore host send errors on closing sockets.
+      }
     } else if (isCollabAttachment(attachment)) {
-      this.host?.send(JSON.stringify(["collab-close", attachment.id]));
-    } else if (!this.host) {
-      for (const client of this.ctx.getWebSockets()) client.close(4001, "Machine offline");
-      for (const finish of this.pending.values()) finish({ status: 503 });
+      try {
+        this.host?.send(JSON.stringify(["collab-close", attachment.id]));
+      } catch {
+        // Ignore host send errors on closing sockets.
+      }
+    } else if (
+      !this.ctx.getWebSockets("host").some((socket) => socket !== ws && socket.readyState === 1)
+    ) {
+      this.handleHostDisconnect(ws);
     }
+  }
+  override webSocketClose(ws: WebSocket) {
+    this.handleSocketDisconnect(ws);
+  }
+  override webSocketError(ws: WebSocket) {
+    this.handleSocketDisconnect(ws);
   }
 }
 function encode(body: ArrayBuffer) {

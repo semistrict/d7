@@ -77,6 +77,11 @@ export interface OrgPresencePeer {
   readonly updatedAt: number;
 }
 
+export interface ThreadLinkedWorkstreamRef {
+  readonly id: string;
+  readonly title: string;
+}
+
 export interface ThreadAccessSummary {
   readonly threadId: string;
   readonly environmentId: string | null;
@@ -89,6 +94,7 @@ export interface ThreadAccessSummary {
   readonly collaboratorTeamIds: ReadonlyArray<string>;
   readonly myRole: ThreadAccessRole;
   readonly updatedAt?: number;
+  readonly linkedWorkstreams?: ReadonlyArray<ThreadLinkedWorkstreamRef>;
 }
 
 export interface OrgThreadAccessRequest {

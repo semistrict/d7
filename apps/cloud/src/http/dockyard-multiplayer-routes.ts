@@ -410,6 +410,12 @@ export async function handleDockyardMultiplayerRoutes(
     if (!linked) {
       return json({ error: "Workstream not found." }, 404);
     }
+    if (sharedAccess) {
+      sharedAccess =
+        (await orgDo
+          .getThreadAccess(threadId, session.userId, canWrite, session.githubLogin)
+          .catch(() => null)) ?? sharedAccess;
+    }
     return json({ ...linked, ...(sharedAccess ? { access: sharedAccess } : {}) }, 200);
   }
 

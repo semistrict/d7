@@ -3,7 +3,12 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import type { AppEnv } from "../env.ts";
 import { handleDockyardMultiplayerRoutes } from "../http/dockyard-multiplayer-routes.ts";
 import { handleDockyardRoutes } from "../http/dockyard-routes.ts";
-import { authenticateMachineSession, resolveOwnerMachine } from "../http/machines.ts";
+import {
+  authenticateMachineSession,
+  machineAccount,
+  resolveOwnerMachine,
+} from "../http/machines.ts";
+import { encryptJson } from "./crypto.ts";
 import { buildMentionSnippet, extractMentionHandles } from "./mentions.ts";
 import {
   formatCollaboratorPromptText,
@@ -42,6 +47,7 @@ vi.mock("cloudflare:workers", () => ({
   },
 }));
 
+const { MachineDO } = await import("../durable-objects/machine-do.ts");
 const { OrgDO } = await import("../durable-objects/org-do.ts");
 
 const VALID_MACHINE_KEY = "A".repeat(43);
@@ -2340,6 +2346,571 @@ describe("Wave F: thread titles, linked thread privacy, access requests, and tar
       mentionIds: [mWsA.notified[0]!.id],
       all: false,
       unreadCount: 2,
+    });
+  });
+});
+
+interface MockHibernatedSocket {
+  readyState: number;
+  readonly sent: Array<string>;
+  closed: { readonly code: number; readonly reason: string } | null;
+  attachment: unknown;
+  send(data: string | ArrayBuffer): void;
+  close(code?: number, reason?: string): void;
+  serializeAttachment(value: unknown): void;
+  deserializeAttachment(): unknown;
+}
+
+function createMockHibernatedSocket(): MockHibernatedSocket {
+  const socket: MockHibernatedSocket = {
+    readyState: 1,
+    sent: [],
+    closed: null,
+    attachment: null,
+    send(data: string | ArrayBuffer) {
+      socket.sent.push(typeof data === "string" ? data : new TextDecoder().decode(data));
+    },
+    close(code = 1000, reason = "") {
+      socket.closed = { code, reason };
+      socket.readyState = 3;
+    },
+    serializeAttachment(value: unknown) {
+      socket.attachment = value;
+    },
+    deserializeAttachment() {
+      return socket.attachment;
+    },
+  };
+  return socket;
+}
+
+function createTestMachineHarness() {
+  const db = new NodeSqlite.DatabaseSync(":memory:");
+  let inTx = false;
+  const sockets = new Map<MockHibernatedSocket, Array<string>>();
+
+  const sql = {
+    exec<T = Record<string, unknown>>(query: string, ...bindings: unknown[]) {
+      const stmt = db.prepare(query);
+      const isQuery = /^\s*(?:SELECT|PRAGMA|WITH)\b|\bRETURNING\b/i.test(query);
+      const rows = isQuery
+        ? (stmt.all(...(bindings as Array<string | number | null>)) as Array<T>)
+        : (stmt.run(...(bindings as Array<string | number | null>)), [] as Array<T>);
+      return {
+        toArray: () => rows,
+      };
+    },
+  };
+
+  const ctx = {
+    acceptWebSocket(ws: MockHibernatedSocket, tags: ReadonlyArray<string> = []) {
+      sockets.set(ws, [...tags]);
+    },
+    getWebSockets(tag?: string) {
+      const all = [...sockets.keys()];
+      if (!tag) return all;
+      return all.filter((ws) => (sockets.get(ws) ?? []).includes(tag));
+    },
+    getTags(ws: MockHibernatedSocket) {
+      return sockets.get(ws) ?? [];
+    },
+    storage: {
+      sql,
+      transactionSync: <T>(fn: () => T): T => {
+        if (inTx) return fn();
+        inTx = true;
+        db.exec("BEGIN");
+        try {
+          const result = fn();
+          db.exec("COMMIT");
+          return result;
+        } catch (err) {
+          db.exec("ROLLBACK");
+          throw err;
+        } finally {
+          inTx = false;
+        }
+      },
+    },
+  };
+
+  const machineDo = new MachineDO(ctx as unknown as DurableObjectState, {} as AppEnv);
+  machineDo.enroll("gt:alice");
+
+  const runUpgradeFetch = async (request: Request): Promise<MockHibernatedSocket> => {
+    const serverSocket = createMockHibernatedSocket();
+    const clientSocket = createMockHibernatedSocket();
+    const prevWebSocketPair = (globalThis as Record<string, unknown>).WebSocketPair;
+    const prevResponse = globalThis.Response;
+    (globalThis as Record<string, unknown>).WebSocketPair = class {
+      0 = clientSocket;
+      1 = serverSocket;
+    };
+    globalThis.Response = class MockUpgradeResponse {
+      readonly status: number;
+      readonly webSocket: unknown;
+      constructor(_body: unknown, init?: { status?: number; webSocket?: unknown }) {
+        this.status = init?.status ?? 200;
+        this.webSocket = init?.webSocket;
+      }
+    } as unknown as typeof Response;
+    try {
+      const response = await machineDo.fetch(request);
+      expect(response.status).toBe(101);
+    } finally {
+      (globalThis as Record<string, unknown>).WebSocketPair = prevWebSocketPair;
+      globalThis.Response = prevResponse;
+    }
+    return serverSocket;
+  };
+
+  const connectHost = (environmentId = "env_alice", label = "Alice Laptop") =>
+    runUpgradeFetch(
+      new Request(
+        `https://host.internal/?id=${encodeURIComponent(environmentId)}&label=${encodeURIComponent(label)}`,
+        { headers: { Upgrade: "websocket" } },
+      ),
+    );
+
+  const connectCollab = (input: {
+    readonly threadId: string;
+    readonly userId: string;
+    readonly role: "owner" | "collaborate" | "view";
+    readonly ownerUserId?: string;
+    readonly ownerDisplayName?: string;
+  }) =>
+    runUpgradeFetch(
+      new Request("https://collab.internal/ws", {
+        headers: {
+          Upgrade: "websocket",
+          "X-D7-Thread-Id": input.threadId,
+          "X-D7-Owner-User-Id": input.ownerUserId ?? "gt:alice",
+          "X-D7-Owner-Display-Name": encodeURIComponent(input.ownerDisplayName ?? "Alice Chen"),
+          "X-D7-Role": input.role,
+          "X-D7-User-Id": input.userId,
+          "X-D7-Org-Id": "gt_org_acme",
+        },
+      }),
+    );
+
+  const connectRelay = () =>
+    runUpgradeFetch(
+      new Request("https://m-test.d7.example/ws?wsTicket=t&dpop=d", {
+        headers: { Upgrade: "websocket" },
+      }),
+    );
+
+  const removeSocket = (ws: MockHibernatedSocket) => {
+    sockets.delete(ws);
+  };
+
+  return {
+    machineDo,
+    sockets,
+    ctx,
+    connectHost,
+    connectCollab,
+    connectRelay,
+    removeSocket,
+  };
+}
+
+describe("Wave G: MachineDO host disconnect, OrgDO linkedWorkstreams, and machine limit JSON", () => {
+  it("pushes live:false meta to collab sockets on host webSocketClose even while closing host still reports readyState === 1", async () => {
+    const { machineDo, ctx, connectHost, connectCollab, connectRelay, removeSocket } =
+      createTestMachineHarness();
+
+    const hostWs = await connectHost("env_alice", "Alice MacBook");
+    const collabWs = await connectCollab({
+      threadId: "thr_1",
+      userId: "gt:bob",
+      role: "collaborate",
+      ownerUserId: "gt:alice",
+      ownerDisplayName: "Alice Chen",
+    });
+    const relayWs = await connectRelay();
+
+    // Simulate an already-hibernated legacy collab socket without ownerUserId/ownerDisplayName
+    const legacyCollabWs = createMockHibernatedSocket();
+    ctx.acceptWebSocket(legacyCollabWs, ["collab", "legacy_1", "collab-thread:thr_legacy"]);
+    legacyCollabWs.serializeAttachment({
+      kind: "collab",
+      id: "legacy_1",
+      threadId: "thr_legacy",
+      userId: "gt:carol",
+      orgId: "gt_org_acme",
+      role: "view",
+    });
+
+    expect(JSON.parse(collabWs.sent[0]!)).toEqual({
+      type: "meta",
+      live: true,
+      threadId: "thr_1",
+      environmentId: "env_alice",
+      machineLabel: "Alice MacBook",
+      ownerUserId: "gt:alice",
+      ownerDisplayName: "Alice Chen",
+      role: "collaborate",
+    });
+
+    const pendingCredential = machineDo.issueCredential("gt:alice", "thumb_1");
+
+    // In Workers/Miniflare Hibernation API, closing host socket can still report readyState === 1 inside webSocketClose
+    expect(hostWs.readyState).toBe(1);
+    machineDo.webSocketClose(hostWs as unknown as WebSocket);
+
+    expect(collabWs.closed).toBeNull();
+    expect(JSON.parse(collabWs.sent.at(-1)!)).toEqual({
+      type: "meta",
+      live: false,
+      threadId: "thr_1",
+      environmentId: "env_alice",
+      machineLabel: "Alice MacBook",
+      ownerUserId: "gt:alice",
+      ownerDisplayName: "Alice Chen",
+      role: "collaborate",
+    });
+
+    expect(legacyCollabWs.closed).toBeNull();
+    expect(JSON.parse(legacyCollabWs.sent.at(-1)!)).toEqual({
+      type: "meta",
+      live: false,
+      threadId: "thr_legacy",
+      environmentId: "env_alice",
+      machineLabel: "Alice MacBook",
+      ownerUserId: "gt:alice",
+      ownerDisplayName: "gt:alice",
+      role: "view",
+    });
+
+    expect(relayWs.closed).toEqual({ code: 4001, reason: "Machine offline" });
+    expect(await pendingCredential).toEqual({ status: 503 });
+
+    // When host reconnects, open offline collab sockets are closed with 4001 so clients reconnect live
+    removeSocket(hostWs);
+    removeSocket(relayWs);
+    const reconnectedHost = await connectHost("env_alice", "Alice MacBook");
+    expect(collabWs.closed).toEqual({ code: 4001, reason: "Host reconnecting" });
+    expect(legacyCollabWs.closed).toEqual({ code: 4001, reason: "Host reconnecting" });
+    expect(reconnectedHost.readyState).toBe(1);
+  });
+
+  it("handles host and client webSocketError identically and ignores stale host close after reconnect", async () => {
+    const { machineDo, connectHost, connectCollab, connectRelay, removeSocket } =
+      createTestMachineHarness();
+
+    const hostWs = await connectHost("env_alice", "Alice MacBook");
+    const collabWs = await connectCollab({
+      threadId: "thr_err",
+      userId: "gt:bob",
+      role: "view",
+    });
+    const relayWs = await connectRelay();
+    const pendingCredential = machineDo.issueCredential("gt:alice", "thumb_err");
+
+    // Host errors while readyState is still 1
+    expect(hostWs.readyState).toBe(1);
+    machineDo.webSocketError(hostWs as unknown as WebSocket);
+
+    expect(collabWs.closed).toBeNull();
+    expect(JSON.parse(collabWs.sent.at(-1)!)).toMatchObject({
+      type: "meta",
+      live: false,
+      threadId: "thr_err",
+      ownerUserId: "gt:alice",
+      ownerDisplayName: "Alice Chen",
+      role: "view",
+    });
+    expect(relayWs.closed).toEqual({ code: 4001, reason: "Machine offline" });
+    expect(await pendingCredential).toEqual({ status: 503 });
+
+    // Reconnect a new host while old host socket hasn't been removed yet; stale close must NOT affect new clients
+    removeSocket(collabWs);
+    removeSocket(relayWs);
+    const newHostWs = await connectHost("env_alice", "Alice MacBook");
+    const newCollabWs = await connectCollab({
+      threadId: "thr_fresh",
+      userId: "gt:bob",
+      role: "collaborate",
+    });
+    const sentCountBeforeStaleClose = newCollabWs.sent.length;
+    machineDo.webSocketClose(hostWs as unknown as WebSocket);
+    expect(newCollabWs.sent).toHaveLength(sentCountBeforeStaleClose);
+    expect(newCollabWs.closed).toBeNull();
+
+    // Collab error notifies active host with collab-close
+    machineDo.webSocketError(newCollabWs as unknown as WebSocket);
+    const lastHostFrame = JSON.parse(newHostWs.sent.at(-1)!) as [string, string];
+    expect(lastHostFrame[0]).toBe("collab-close");
+  });
+
+  it("populates ThreadAccessSummary.linkedWorkstreams and live-broadcasts on link, rename, unlink, and delete", async () => {
+    const { db, orgDo, env, alice, bob, carol, connectLiveSocket } = await createTestOrgHarness();
+
+    const wsAlpha = await orgDo.createWorkstream({
+      title: "Alpha Launch",
+      createdByUserId: alice.userId,
+    });
+    const wsBeta = await orgDo.createWorkstream({
+      title: "Beta Polish",
+      createdByUserId: alice.userId,
+    });
+    const wsArchived = await orgDo.createWorkstream({
+      title: "Archived Stream",
+      status: "archived",
+      createdByUserId: alice.userId,
+    });
+
+    await orgDo.updateThreadAccess({
+      threadId: "thr_shared",
+      environmentId: "env_alice",
+      title: "Shared Thread",
+      actingUserId: alice.userId,
+      actingDisplayName: alice.displayName,
+      actingAvatarUrl: alice.avatarUrl,
+      actingCanWrite: true,
+      accessMode: "org_view",
+    });
+    await orgDo.updateThreadAccess({
+      threadId: "thr_private",
+      environmentId: "env_alice",
+      title: "Private Thread",
+      actingUserId: alice.userId,
+      actingDisplayName: alice.displayName,
+      actingAvatarUrl: alice.avatarUrl,
+      actingCanWrite: true,
+      accessMode: "private",
+    });
+
+    const aliceSocket = await connectLiveSocket({
+      userId: alice.userId,
+      login: alice.githubLogin,
+      displayName: alice.displayName,
+    });
+    const bobSocket = await connectLiveSocket({
+      userId: bob.userId,
+      login: bob.githubLogin,
+      displayName: bob.displayName,
+    });
+    const carolSocket = await connectLiveSocket({
+      userId: carol.userId,
+      login: carol.githubLogin,
+      displayName: carol.displayName,
+    });
+
+    // Link archived first, then alpha, then beta (and ensure deterministic updated_at ordering)
+    await orgDo.linkWorkstreamThread(wsArchived.id, {
+      threadId: "thr_shared",
+      ownerUserId: alice.userId,
+      ownerDisplayName: alice.displayName,
+    });
+    await orgDo.linkWorkstreamThread(wsAlpha.id, {
+      threadId: "thr_shared",
+      ownerUserId: alice.userId,
+      ownerDisplayName: alice.displayName,
+    });
+    db.prepare("UPDATE org_workstreams SET updated_at = 1000 WHERE id = ?").run(wsAlpha.id);
+    db.prepare("UPDATE org_workstreams SET updated_at = 9999 WHERE id = ?").run(wsArchived.id);
+    await orgDo.linkWorkstreamThread(wsBeta.id, {
+      threadId: "thr_shared",
+      ownerUserId: alice.userId,
+      ownerDisplayName: alice.displayName,
+    });
+    db.prepare("UPDATE org_workstreams SET updated_at = 2000 WHERE id = ?").run(wsBeta.id);
+
+    // Non-archived ordered by updated_at DESC first, then archived after
+    const accessForBob = await orgDo.getThreadAccess(
+      "thr_shared",
+      bob.userId,
+      true,
+      bob.githubLogin,
+    );
+    expect(accessForBob?.linkedWorkstreams).toEqual([
+      { id: wsBeta.id, title: "Beta Polish" },
+      { id: wsAlpha.id, title: "Alpha Launch" },
+      { id: wsArchived.id, title: "Archived Stream" },
+    ]);
+
+    // listThreadAccessForViewer populates linkedWorkstreams via batch query
+    const listedForBob = await orgDo.listThreadAccessForViewer(bob.userId, true, bob.githubLogin);
+    expect(listedForBob.find((t) => t.threadId === "thr_shared")?.linkedWorkstreams).toEqual([
+      { id: wsBeta.id, title: "Beta Polish" },
+      { id: wsAlpha.id, title: "Alpha Launch" },
+      { id: wsArchived.id, title: "Archived Stream" },
+    ]);
+
+    // Fresh WS snapshot includes linkedWorkstreams
+    const bobSocket2 = await connectLiveSocket({
+      userId: bob.userId,
+      login: bob.githubLogin,
+      displayName: bob.displayName,
+    });
+    const snapshot = bobSocket2.sent[0];
+    expect(snapshot?.type).toBe("snapshot");
+    if (snapshot?.type === "snapshot") {
+      expect(
+        snapshot.threadAccess.find((t) => t.threadId === "thr_shared")?.linkedWorkstreams,
+      ).toEqual([
+        { id: wsBeta.id, title: "Beta Polish" },
+        { id: wsAlpha.id, title: "Alpha Launch" },
+        { id: wsArchived.id, title: "Archived Stream" },
+      ]);
+    }
+
+    // Live broadcast on linkWorkstreamThread updated Bob's socket
+    const bobAfterLink = bobSocket.sent.findLast(
+      (e) => e.type === "threadAccess.updated" && e.access.threadId === "thr_shared",
+    );
+    expect(bobAfterLink).toMatchObject({
+      type: "threadAccess.updated",
+      access: {
+        threadId: "thr_shared",
+        linkedWorkstreams: expect.arrayContaining([
+          { id: wsBeta.id, title: "Beta Polish" },
+          { id: wsAlpha.id, title: "Alpha Launch" },
+          { id: wsArchived.id, title: "Archived Stream" },
+        ]),
+      },
+    });
+
+    // Linking a private thread masks linkedWorkstreams for unauthorized viewers (Carol) while updating owner (Alice)
+    await orgDo.linkWorkstreamThread(wsAlpha.id, {
+      threadId: "thr_private",
+      ownerUserId: alice.userId,
+      ownerDisplayName: alice.displayName,
+    });
+    const alicePrivateEvent = aliceSocket.sent.findLast(
+      (e) => e.type === "threadAccess.updated" && e.access.threadId === "thr_private",
+    );
+    expect(alicePrivateEvent).toMatchObject({
+      type: "threadAccess.updated",
+      access: {
+        threadId: "thr_private",
+        myRole: "owner",
+        linkedWorkstreams: [{ id: wsAlpha.id, title: "Alpha Launch" }],
+      },
+    });
+    const carolPrivateEvent = carolSocket.sent.findLast(
+      (e) => e.type === "threadAccess.updated" && e.access.threadId === "thr_private",
+    );
+    expect(carolPrivateEvent).toEqual({
+      type: "threadAccess.updated",
+      access: maskedThreadAccessSummary("thr_private"),
+    });
+
+    // Renaming a workstream live-broadcasts updated title on linked threads
+    db.prepare("UPDATE org_workstreams SET updated_at = 1000 WHERE id = ?").run(wsAlpha.id);
+    await orgDo.updateWorkstream(wsBeta.id, { title: "Beta GA" });
+    const bobAfterRename = bobSocket.sent.findLast(
+      (e) => e.type === "threadAccess.updated" && e.access.threadId === "thr_shared",
+    );
+    expect(bobAfterRename).toMatchObject({
+      type: "threadAccess.updated",
+      access: {
+        threadId: "thr_shared",
+        linkedWorkstreams: [
+          { id: wsBeta.id, title: "Beta GA" },
+          { id: wsAlpha.id, title: "Alpha Launch" },
+          { id: wsArchived.id, title: "Archived Stream" },
+        ],
+      },
+    });
+
+    // Unlinking a thread live-broadcasts removal
+    await orgDo.unlinkWorkstreamThread(wsBeta.id, "thr_shared");
+    const bobAfterUnlink = bobSocket.sent.findLast(
+      (e) => e.type === "threadAccess.updated" && e.access.threadId === "thr_shared",
+    );
+    expect(bobAfterUnlink).toMatchObject({
+      type: "threadAccess.updated",
+      access: {
+        threadId: "thr_shared",
+        linkedWorkstreams: [
+          { id: wsAlpha.id, title: "Alpha Launch" },
+          { id: wsArchived.id, title: "Archived Stream" },
+        ],
+      },
+    });
+
+    // Deleting a workstream live-broadcasts removal from linked threads
+    await orgDo.deleteWorkstream(wsAlpha.id);
+    const bobAfterDelete = bobSocket.sent.findLast(
+      (e) => e.type === "threadAccess.updated" && e.access.threadId === "thr_shared",
+    );
+    expect(bobAfterDelete).toMatchObject({
+      type: "threadAccess.updated",
+      access: {
+        threadId: "thr_shared",
+        linkedWorkstreams: [{ id: wsArchived.id, title: "Archived Stream" }],
+      },
+    });
+
+    // HTTP link with shareWithWorkstream returns refreshed access including linkedWorkstreams
+    const wsGamma = await orgDo.createWorkstream({
+      title: "Gamma Stream",
+      createdByUserId: alice.userId,
+    });
+    const linkShareRes = await handleDockyardRoutes(
+      new Request(`https://acme.d7.example/api/dockyard/workstreams/${wsGamma.id}/threads`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          threadId: "thr_brand_new",
+          environmentId: "env_alice",
+          title: "Brand New",
+          shareWithWorkstream: true,
+        }),
+      }),
+      env,
+      alice,
+    );
+    expect(linkShareRes?.status).toBe(200);
+    const linkShareBody = (await linkShareRes!.json()) as { access?: ThreadAccessSummary };
+    expect(linkShareBody.access?.linkedWorkstreams).toEqual([
+      { id: wsGamma.id, title: "Gamma Stream" },
+    ]);
+  });
+
+  it("returns a clear JSON error message on 32-machine limit (409)", async () => {
+    const revoke = vi.fn(async () => undefined);
+    const env = {
+      SESSION_SECRET: "test-secret",
+      MACHINE_DO: {
+        getByName: () => ({
+          enroll: async () => true,
+          revoke,
+        }),
+      },
+      USER_PROFILE_DO: {
+        getByName: () => ({
+          addMachine: async () => false,
+        }),
+      },
+    } as unknown as AppEnv;
+
+    const grantToken = await encryptJson("test-secret", "d7-device", {
+      id: "m_33",
+      label: "Laptop 33",
+      expires: 4_102_444_800_000,
+    });
+    const response = await machineAccount(
+      new Request("https://acme.d7.example/api/dockyard/machines?action=approve", {
+        method: "POST",
+        headers: {
+          Origin: "https://acme.d7.example",
+          "X-D7-Account": "gt:alice",
+        },
+        body: grantToken,
+      }),
+      env,
+      "gt:alice",
+    );
+
+    expect(response?.status).toBe(409);
+    expect(revoke).toHaveBeenCalledWith("gt:alice");
+    expect(await response?.json()).toEqual({
+      error:
+        "Maximum linked computers reached (32). Unlink an unused computer in Connections first.",
     });
   });
 });

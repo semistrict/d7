@@ -32,6 +32,7 @@ import type {
   ThreadAccessRequestStatus,
   ThreadAccessRole,
   ThreadAccessSummary,
+  ThreadLinkedWorkstreamRef,
   UninvitedMentionCandidate,
   WorkstreamAuthor,
   WorkstreamCheckStatus,
@@ -533,6 +534,7 @@ const PRESENCE_BROADCAST_THROTTLE_MS = 250;
 const MAX_WORKSTREAM_PARTICIPANT_USERS = 100;
 const MAX_WORKSTREAM_PARTICIPANT_TEAMS = 50;
 const MAX_MENTIONS_PER_RECIPIENT = 200;
+const MAX_LINKED_WORKSTREAMS_PER_THREAD = 10;
 
 function decodeHeaderValue(raw: string | null): string {
   if (!raw) return "";
@@ -1829,6 +1831,11 @@ export class OrgDO extends DurableObject<AppEnv> {
     if (!updated) return null;
     const summary = this.buildWorkstreamSummarySync(updated);
     this.broadcastEvent({ type: "workstream.upserted", workstream: summary });
+    const titleChanged = title !== existing.title;
+    const archivedChanged = (status === "archived") !== (existing.status === "archived");
+    if (titleChanged || archivedChanged) {
+      this.broadcastLinkedThreadsAccessUpdated(id);
+    }
     return summary;
   }
 
@@ -1911,12 +1918,25 @@ export class OrgDO extends DurableObject<AppEnv> {
   async deleteWorkstream(id: string): Promise<boolean> {
     const existing = this.getWorkstreamRowSync(id);
     if (!existing) return false;
+    const affectedThreadIds = this.ctx.storage.sql
+      .exec<{ thread_id: string }>(
+        "SELECT thread_id FROM org_workstream_threads WHERE workstream_id = ?",
+        id,
+      )
+      .toArray()
+      .map((row) => row.thread_id);
     this.ctx.storage.transactionSync(() => {
       this.ctx.storage.sql.exec("DELETE FROM org_workstream_items WHERE workstream_id = ?", id);
       this.ctx.storage.sql.exec("DELETE FROM org_workstream_threads WHERE workstream_id = ?", id);
       this.ctx.storage.sql.exec("DELETE FROM org_workstreams WHERE id = ?", id);
     });
     this.broadcastEvent({ type: "workstream.deleted", workstreamId: id });
+    for (const threadId of affectedThreadIds) {
+      const record = this.readThreadAccessRowSync(threadId);
+      if (record) {
+        this.broadcastThreadAccessUpdated(record, { skipPeerBroadcast: true });
+      }
+    }
     return true;
   }
 
@@ -2160,7 +2180,6 @@ export class OrgDO extends DurableObject<AppEnv> {
     const title = (input.title ?? "").trim().slice(0, 300);
     const branch = cleanOptionalId(input.branch);
     const ownerDisplayName = input.ownerDisplayName.trim() || input.ownerUserId;
-    let accessTitleUpdated = false;
 
     this.ctx.storage.transactionSync(() => {
       this.ctx.storage.sql.exec(
@@ -2196,7 +2215,6 @@ export class OrgDO extends DurableObject<AppEnv> {
             now,
             threadId,
           );
-          accessTitleUpdated = true;
         }
       }
       this.ctx.storage.sql.exec(
@@ -2206,11 +2224,9 @@ export class OrgDO extends DurableObject<AppEnv> {
       );
     });
 
-    if (accessTitleUpdated) {
-      const updatedAccess = this.readThreadAccessRowSync(threadId);
-      if (updatedAccess) {
-        this.broadcastThreadAccessUpdated(updatedAccess);
-      }
+    const updatedAccess = this.readThreadAccessRowSync(threadId);
+    if (updatedAccess) {
+      this.broadcastThreadAccessUpdated(updatedAccess, { skipPeerBroadcast: true });
     }
 
     const threads = this.listWorkstreamThreadsSync(wsId, viewer);
@@ -2232,7 +2248,16 @@ export class OrgDO extends DurableObject<AppEnv> {
     if (!existingWs) return null;
 
     const now = Date.now();
+    let wasLinked = false;
     this.ctx.storage.transactionSync(() => {
+      const existingLink = this.ctx.storage.sql
+        .exec<{ thread_id: string }>(
+          "SELECT thread_id FROM org_workstream_threads WHERE workstream_id = ? AND thread_id = ? LIMIT 1",
+          wsId,
+          threadId,
+        )
+        .toArray()[0];
+      wasLinked = Boolean(existingLink);
       this.ctx.storage.sql.exec(
         "DELETE FROM org_workstream_threads WHERE workstream_id = ? AND thread_id = ?",
         wsId,
@@ -2244,6 +2269,13 @@ export class OrgDO extends DurableObject<AppEnv> {
         wsId,
       );
     });
+
+    if (wasLinked) {
+      const accessRecord = this.readThreadAccessRowSync(threadId);
+      if (accessRecord) {
+        this.broadcastThreadAccessUpdated(accessRecord, { skipPeerBroadcast: true });
+      }
+    }
 
     const threads = this.listWorkstreamThreadsSync(wsId, viewer);
     const updatedWs = this.getWorkstreamRowSync(wsId)!;
@@ -2313,11 +2345,66 @@ export class OrgDO extends DurableObject<AppEnv> {
     };
   }
 
+  private listLinkedWorkstreamsForThreadSync(threadId: string): Array<ThreadLinkedWorkstreamRef> {
+    return this.ctx.storage.sql
+      .exec<{ id: string; title: string }>(
+        `SELECT w.id, w.title
+         FROM org_workstream_threads wt
+         INNER JOIN org_workstreams w ON w.id = wt.workstream_id
+         WHERE wt.thread_id = ?
+         ORDER BY CASE WHEN w.status = 'archived' THEN 1 ELSE 0 END ASC, w.updated_at DESC, w.id ASC
+         LIMIT ?`,
+        threadId,
+        MAX_LINKED_WORKSTREAMS_PER_THREAD,
+      )
+      .toArray()
+      .map((row) => ({ id: row.id, title: row.title }));
+  }
+
+  private listAllLinkedWorkstreamsByThreadSync(): Map<string, Array<ThreadLinkedWorkstreamRef>> {
+    const rows = this.ctx.storage.sql
+      .exec<{ thread_id: string; id: string; title: string }>(
+        `SELECT wt.thread_id, w.id, w.title
+         FROM org_workstream_threads wt
+         INNER JOIN org_workstreams w ON w.id = wt.workstream_id
+         ORDER BY CASE WHEN w.status = 'archived' THEN 1 ELSE 0 END ASC, w.updated_at DESC, w.id ASC`,
+      )
+      .toArray();
+    const byThread = new Map<string, Array<ThreadLinkedWorkstreamRef>>();
+    for (const row of rows) {
+      let list = byThread.get(row.thread_id);
+      if (!list) {
+        list = [];
+        byThread.set(row.thread_id, list);
+      }
+      if (list.length < MAX_LINKED_WORKSTREAMS_PER_THREAD) {
+        list.push({ id: row.id, title: row.title });
+      }
+    }
+    return byThread;
+  }
+
+  private broadcastLinkedThreadsAccessUpdated(workstreamId: string): void {
+    const threadRows = this.ctx.storage.sql
+      .exec<{ thread_id: string }>(
+        "SELECT thread_id FROM org_workstream_threads WHERE workstream_id = ?",
+        workstreamId,
+      )
+      .toArray();
+    for (const row of threadRows) {
+      const record = this.readThreadAccessRowSync(row.thread_id);
+      if (record) {
+        this.broadcastThreadAccessUpdated(record, { skipPeerBroadcast: true });
+      }
+    }
+  }
+
   private buildThreadAccessSummary(
     record: StoredThreadAccessRow,
     viewerUserId: string,
     viewerTeamIds: ReadonlySet<string>,
     viewerCanWrite: boolean,
+    linkedWorkstreams?: ReadonlyArray<ThreadLinkedWorkstreamRef>,
   ): ThreadAccessSummary {
     const myRole = resolveThreadAccessRole(record, {
       viewerUserId,
@@ -2333,6 +2420,8 @@ export class OrgDO extends DurableObject<AppEnv> {
       (record.ownerAvatarUrl && record.ownerAvatarUrl.trim()) ||
       this.lookupMemberAvatarSync(record.ownerUserId) ||
       null;
+    const resolvedLinkedWorkstreams =
+      linkedWorkstreams ?? this.listLinkedWorkstreamsForThreadSync(record.threadId);
     return {
       threadId: record.threadId,
       environmentId: record.environmentId,
@@ -2345,6 +2434,7 @@ export class OrgDO extends DurableObject<AppEnv> {
       collaboratorTeamIds: record.collaboratorTeamIds,
       myRole,
       updatedAt: record.updatedAt,
+      linkedWorkstreams: resolvedLinkedWorkstreams,
     };
   }
 
@@ -2376,6 +2466,7 @@ export class OrgDO extends DurableObject<AppEnv> {
         "SELECT thread_id FROM org_thread_access ORDER BY updated_at DESC, thread_id ASC",
       )
       .toArray();
+    const linkedByThread = this.listAllLinkedWorkstreamsByThreadSync();
     const out: ThreadAccessSummary[] = [];
     for (const row of rows) {
       const record = this.readThreadAccessRowSync(row.thread_id);
@@ -2385,6 +2476,7 @@ export class OrgDO extends DurableObject<AppEnv> {
         viewerUserId,
         viewerTeamIds,
         viewerCanWrite,
+        linkedByThread.get(row.thread_id) ?? [],
       );
       if (summary.myRole !== "none") {
         out.push(summary);
@@ -2410,7 +2502,11 @@ export class OrgDO extends DurableObject<AppEnv> {
     return [...unique];
   }
 
-  private broadcastThreadAccessUpdated(record: StoredThreadAccessRow): void {
+  private broadcastThreadAccessUpdated(
+    record: StoredThreadAccessRow,
+    options?: { readonly skipPeerBroadcast?: boolean },
+  ): void {
+    const linkedWorkstreams = this.listLinkedWorkstreamsForThreadSync(record.threadId);
     for (const [socket, recipient] of this.liveSockets.entries()) {
       if (socket.readyState !== 1) {
         this.liveSockets.delete(socket);
@@ -2422,10 +2518,11 @@ export class OrgDO extends DurableObject<AppEnv> {
         recipient.userId,
         viewerTeamIds,
         recipient.canWrite,
+        linkedWorkstreams,
       );
       this.sendEvent(socket, { type: "threadAccess.updated", access: summary });
     }
-    if (record.accessMode === "private") {
+    if (record.accessMode === "private" && !options?.skipPeerBroadcast) {
       this.broadcastPeersNow();
     }
   }
