@@ -13293,6 +13293,46 @@
       }
     ]
   ],
+  "584c6799994d209b": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Leyó paneles laterales ", ["count"], " vez"],
+        "other": ["Leyó paneles laterales ", ["count"], " veces"]
+      }
+    ]
+  ],
+  "85ee75d30a59ece2": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Intentó leer paneles laterales ", ["count"], " vez"],
+        "other": ["Intentó leer paneles laterales ", ["count"], " veces"]
+      }
+    ]
+  ],
+  "075857bab0f5b9cb": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Usó paneles laterales ", ["count"], " vez"],
+        "other": ["Usó paneles laterales ", ["count"], " veces"]
+      }
+    ]
+  ],
+  "431bad7273f71eb0": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Intentó usar paneles laterales ", ["count"], " vez"],
+        "other": ["Intentó usar paneles laterales ", ["count"], " veces"]
+      }
+    ]
+  ],
   "8ec5c44b3f65f9b9": [
     [
       "count",

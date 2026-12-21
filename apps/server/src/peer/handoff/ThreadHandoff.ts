@@ -12,7 +12,6 @@ import {
   type OrchestratorMcpImportedMessage,
   type ProjectId,
   type RuntimeMode,
-  type ThreadGroup,
   type ThreadHandoffOption,
   type ThreadHandoffProjectChoice,
   type ThreadId,
@@ -29,6 +28,7 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
+import * as Struct from "effect/Struct";
 import * as HttpBody from "effect/http/HttpBody";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
@@ -784,18 +784,23 @@ const make = Effect.gen(function* () {
         ...(subagentBranches.length === 0 ? {} : { subagentBranches }),
         ...(bundle === undefined ? {} : { bundle }),
       };
-      const importWith = (args: typeof importArgs & { readonly group?: ThreadGroup }) =>
+      // An older receiver refuses these by name. The thread can arrive without them.
+      const optionalArgs = {
+        ...(thread.group ? { group: thread.group } : {}),
+        ...(thread.sidePanels?.length ? { sidePanels: thread.sidePanels } : {}),
+      };
+      const importWith = (args: typeof importArgs & typeof optionalArgs) =>
         forwarding.call(scope, ProjectToolkit.tools.t3_thread_import, handoff.environmentId, args);
-      const group = thread.group;
-      const importThere = group
-        ? importWith({ ...importArgs, group }).pipe(
-            Effect.catchIf(
-              (error) =>
-                refusesArgument(error, "group") && !refusesArgument(error, "subagentBranches"),
-              () => importWith(importArgs),
-            ),
-          )
-        : importWith(importArgs);
+      const refusedOptional = (error: OrchestratorMcpFailure) =>
+        (["group", "sidePanels"] as const).filter((name) => refusesArgument(error, name));
+      const importThere = importWith({ ...importArgs, ...optionalArgs }).pipe(
+        Effect.catchIf(
+          (error) =>
+            refusedOptional(error).length > 0 && !refusesArgument(error, "subagentBranches"),
+          (error) =>
+            importWith({ ...importArgs, ...Struct.omit(optionalArgs, refusedOptional(error)) }),
+        ),
+      );
       // Persist the fence before sending an import whose reply may be lost.
       if (handoff.confirmingImport !== true) {
         yield* setHandoff(

@@ -1,0 +1,182 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Launch checklist</title>
+    <link rel="stylesheet" href="/__flamingo/ui.css" />
+    <style>
+      body {
+        margin: 0;
+        padding: 16px;
+        color: var(--foreground);
+        font: 14px/1.5 var(--font-sans, system-ui);
+      }
+      header {
+        display: flex;
+        align-items: baseline;
+        justify-content: space-between;
+        gap: 12px;
+      }
+      h1 {
+        margin: 0;
+        font-size: 15px;
+      }
+      ul {
+        margin: 12px 0;
+        padding: 0;
+        list-style: none;
+        border: 1px solid var(--border);
+        border-radius: var(--radius, 8px);
+      }
+      li + li {
+        border-top: 1px solid var(--border);
+      }
+      label {
+        display: flex;
+        gap: 10px;
+        padding: 10px 12px;
+        overflow-wrap: anywhere;
+      }
+      .done {
+        color: var(--muted-foreground);
+        text-decoration: line-through;
+      }
+      small,
+      #empty {
+        color: var(--muted-foreground);
+      }
+      form {
+        display: flex;
+        gap: 8px;
+      }
+      form input {
+        flex: 1;
+        min-width: 0;
+      }
+      [hidden] {
+        display: none !important;
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <h1>Launch checklist</h1>
+      <small id="progress" role="status"></small>
+    </header>
+    <p id="empty" hidden>Nothing to do yet.</p>
+    <ul id="items" hidden></ul>
+    <form id="add">
+      <input
+        class="fl-input"
+        name="text"
+        aria-label="New item"
+        placeholder="Add an item"
+        required
+      />
+      <button class="fl-btn">Add</button>
+    </form>
+    <p id="error" role="alert"></p>
+    <button id="ask" class="fl-btn" type="button" hidden>Ask the agent for the next step</button>
+
+    <script type="module">
+      import { createSiteClient } from "/__flamingo/client.js";
+
+      const { db, site } = await createSiteClient();
+      const items = db.collection("items");
+      const byId = (id) => document.getElementById(id);
+      let current = [];
+
+      // The database's rules decide who may write. Say so instead of failing silently.
+      const save = async (write) => {
+        byId("error").textContent = "";
+        try {
+          await write();
+          return true;
+        } catch (error) {
+          byId("error").textContent = `Not saved: ${error.message}`;
+          render();
+          return false;
+        }
+      };
+
+      const row = ({ id, data }) => {
+        const checkbox = Object.assign(document.createElement("input"), {
+          type: "checkbox",
+          checked: data.done === true,
+        });
+        checkbox.onchange = () => save(() => items.update(id, { done: checkbox.checked }));
+        const text = Object.assign(document.createElement("span"), { textContent: data.text });
+        text.classList.toggle("done", data.done === true);
+        const label = document.createElement("label");
+        label.append(checkbox, text);
+        const item = document.createElement("li");
+        item.append(label);
+        return item;
+      };
+
+      const render = () => {
+        const done = current.filter(({ data }) => data.done).length;
+        byId("progress").textContent = `${done} of ${current.length} done`;
+        byId("items").replaceChildren(...current.map(row));
+        byId("items").hidden = current.length === 0;
+        byId("empty").hidden = current.length > 0;
+        byId("ask").hidden = !site.host.embedded || done === current.length;
+      };
+
+      // State lives in the database, so a reload, a teammate and a fork's copy all see it.
+      items.live({ orderBy: [{ field: "createdAt", dir: "asc" }] }).subscribe(({ records }) => {
+        current = records;
+        render();
+      });
+
+      byId("add").onsubmit = async (event) => {
+        event.preventDefault();
+        const form = event.currentTarget;
+        const text = form.elements.text.value.trim();
+        if (text && (await save(() => items.create({ text, done: false })))) form.reset();
+      };
+
+      byId("ask").onclick = () => {
+        const next = current.find(({ data }) => !data.done);
+        if (!next) return;
+        site.host.suggestPrompt(
+          `Do this item of the launch checklist, then check it off: ${next.data.text}`,
+          {
+            label: "Do the next item",
+          },
+        );
+      };
+
+      document.modelContext.registerTool({
+        name: "list_items",
+        description: "The checklist's items, with their ids and whether each is done.",
+        annotations: { readOnlyHint: true },
+        execute: async () => (await items.query()).records.map(({ id, data }) => ({ id, ...data })),
+      });
+      document.modelContext.registerTool({
+        name: "add_item",
+        description: "Add an item to the checklist. Returns its id.",
+        inputSchema: {
+          type: "object",
+          properties: { text: { type: "string" } },
+          required: ["text"],
+        },
+        execute: async ({ text }) => (await items.create({ text, done: false })).id,
+      });
+      document.modelContext.registerTool({
+        name: "set_done",
+        description: "Check an item off, or put it back.",
+        inputSchema: {
+          type: "object",
+          properties: { id: { type: "string" }, done: { type: "boolean" } },
+          required: ["id", "done"],
+        },
+        execute: async ({ id, done }) => {
+          await items.update(id, { done });
+          return { id, done };
+        },
+      });
+    </script>
+  </body>
+</html>

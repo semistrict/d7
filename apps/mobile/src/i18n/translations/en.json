@@ -13073,6 +13073,46 @@
       }
     ]
   ],
+  "584c6799994d209b": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Read side panels ", ["count"], " time"],
+        "other": ["Read side panels ", ["count"], " times"]
+      }
+    ]
+  ],
+  "85ee75d30a59ece2": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tried to read side panels ", ["count"], " time"],
+        "other": ["Tried to read side panels ", ["count"], " times"]
+      }
+    ]
+  ],
+  "075857bab0f5b9cb": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Used side panels ", ["count"], " time"],
+        "other": ["Used side panels ", ["count"], " times"]
+      }
+    ]
+  ],
+  "431bad7273f71eb0": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tried to use side panels ", ["count"], " time"],
+        "other": ["Tried to use side panels ", ["count"], " times"]
+      }
+    ]
+  ],
   "8ec5c44b3f65f9b9": [
     [
       "count",

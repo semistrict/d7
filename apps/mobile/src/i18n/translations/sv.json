@@ -13155,6 +13155,46 @@
       }
     ]
   ],
+  "584c6799994d209b": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Läste sidopaneler ", ["count"], " gång"],
+        "other": ["Läste sidopaneler ", ["count"], " gånger"]
+      }
+    ]
+  ],
+  "85ee75d30a59ece2": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Försökte läsa sidopaneler ", ["count"], " gång"],
+        "other": ["Försökte läsa sidopaneler ", ["count"], " gånger"]
+      }
+    ]
+  ],
+  "075857bab0f5b9cb": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Använde sidopaneler ", ["count"], " gång"],
+        "other": ["Använde sidopaneler ", ["count"], " gånger"]
+      }
+    ]
+  ],
+  "431bad7273f71eb0": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Försökte använda sidopaneler ", ["count"], " gång"],
+        "other": ["Försökte använda sidopaneler ", ["count"], " gånger"]
+      }
+    ]
+  ],
   "8ec5c44b3f65f9b9": [
     [
       "count",

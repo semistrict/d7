@@ -14,6 +14,8 @@ import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { useProjects, waitForThreadShell } from "~/state/entities";
 import { usePrimaryEnvironmentId } from "~/state/environments";
 import { environmentServerConfigsAtom } from "~/state/server";
+import { threadEnvironment } from "~/state/threads";
+import { useOrchestrationCommand } from "~/state/use-orchestration-command";
 import { buildThreadRouteParams } from "~/threadRoutes";
 import { toastManager } from "../../ui/toast";
 import { getThreadForkSource } from "./multiplayerApi";
@@ -42,6 +44,9 @@ export function useForkSharedThread(source: {
   const projects = useProjects();
   const primaryEnvironmentId = usePrimaryEnvironmentId();
   const launchOnTarget = useLaunchOnTarget();
+  const setSidePanel = useOrchestrationCommand(threadEnvironment.setSidePanel, {
+    reportFailure: false,
+  });
   const inFlightRef = useRef(false);
 
   /** Resolves to why the fork failed, or null once it exists. */
@@ -111,6 +116,21 @@ export function useForkSharedThread(source: {
     }
     if (!(await waitForThreadShell(threadRef))) {
       return gt`The fork was created, but it has not reached this window yet. Open it from the sidebar.`;
+    }
+    if (configs.get(launched.environmentId)?.environment.capabilities.sidePanels === true) {
+      for (const { id, name, url } of projection.thread.sidePanels ?? []) {
+        const added = await setSidePanel({
+          environmentId: launched.environmentId,
+          input: {
+            threadId: launched.threadId,
+            panelId: id,
+            panel: { name, url, copyPending: true },
+          },
+        });
+        if (added._tag === "Failure") {
+          toastManager.add({ type: "warning", title: gt`Could not add ${{ panel: name }}` });
+        }
+      }
     }
     if (router.latestLocation.pathname === sourcePathname) {
       await navigate({

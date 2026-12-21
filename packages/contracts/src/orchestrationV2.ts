@@ -14,6 +14,7 @@ import {
   AgentFeedbackTrace,
 } from "./agentFeedback.ts";
 import {
+  ForwardCompatibleArray,
   GitRefName,
   CheckpointId,
   CheckpointRef,
@@ -57,6 +58,7 @@ import { StoredThreadTags, ThreadTag } from "./threadTags.ts";
 import { ThreadWatch } from "./threadWatch.ts";
 import { ThreadTitleRegenerationOutcome } from "./threadTitle.ts";
 import { McpServerName, ThreadToolOverrides } from "./agentTools.ts";
+import { SidePanelId, SidePanelName, SidePanelUrl, ThreadSidePanel } from "./sidePanel.ts";
 import {
   OrchestrationSearchThreadsInput,
   OrchestrationSearchThreadsResult,
@@ -740,6 +742,8 @@ export const OrchestrationV2AppThread = Schema.Struct({
   toolOverrides: Schema.optional(ThreadToolOverrides),
   /** Persistent agent identity (name, description, avatar seed) injected into all other threads. */
   persistentIdentity: Schema.optional(Schema.NullOr(PersistentThreadIdentity)),
+  /** Flamingo pages shown beside this thread; absent reads as none. */
+  sidePanels: Schema.optional(ForwardCompatibleArray(ThreadSidePanel)),
   lastVisitedAt: Schema.NullOr(Schema.DateTimeUtc).pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),
   ),
@@ -3880,6 +3884,29 @@ export const OrchestrationV2Command = Schema.Union([
     threadId: ThreadId,
     persistentIdentity: Schema.optional(Schema.NullOr(PersistentThreadIdentity)),
     patch: Schema.optional(PersistentThreadIdentityPatch),
+  }),
+  Schema.Struct({
+    /** Adds a side panel to the thread, or replaces or removes (null) the one with this id. */
+    type: Schema.Literal("thread.side-panel.set"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    panelId: SidePanelId,
+    panel: Schema.NullOr(
+      Schema.Struct({
+        name: SidePanelName,
+        url: SidePanelUrl,
+        /** `url` is another thread's page, which this thread needs its own copy of. */
+        copyPending: Schema.optionalKey(Schema.Literal(true)),
+      }),
+    ),
+  }),
+  Schema.Struct({
+    /** Points a forked panel at its own copy. Changes nothing once a client has done so. */
+    type: Schema.Literal("thread.side-panel.copied"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    panelId: SidePanelId,
+    url: SidePanelUrl,
   }),
   Schema.Struct({
     type: Schema.Literal("thread.pin.reorder"),

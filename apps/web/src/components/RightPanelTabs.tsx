@@ -23,7 +23,9 @@ import type {
   ProjectId,
   PullRequestState,
   ResolvedKeybindingsConfig,
+  SidePanelId,
   ThreadId,
+  ThreadSidePanel,
 } from "@t3tools/contracts";
 import { getTerminalLabel } from "@t3tools/shared/terminalLabelsCopy";
 import { formatSubagentDisplayTitle } from "@t3tools/client-runtime/state/subagent-display";
@@ -44,6 +46,7 @@ import {
 } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import {
+  Blocks,
   Bot,
   CircleDotIcon,
   Smartphone,
@@ -94,8 +97,11 @@ import { AndroidIcon, AppleIcon } from "~/components/Icons";
 import { Kbd } from "~/components/ui/kbd";
 import {
   Menu,
+  MenuGroup,
+  MenuGroupLabel,
   MenuItem,
   MenuPopup,
+  MenuSeparator,
   MenuShortcut,
   MenuSub,
   MenuSubPopup,
@@ -135,6 +141,13 @@ import { SharedTooltipTrigger } from "~/components/ui/shared-tooltip";
 
 export interface RightPanelTabsHandle {
   closeSelectedTabs: () => boolean;
+}
+
+export interface SidePanelMenu {
+  readonly panels: ReadonlyArray<ThreadSidePanel>;
+  readonly onOpen: (panelId: SidePanelId) => void;
+  /** Absent for a viewer who may not change the thread. */
+  readonly onAdd?: (() => void) | undefined;
 }
 
 export interface RightPanelTabsProps {
@@ -187,6 +200,8 @@ export interface RightPanelTabsProps {
   onAddSubagents?: (() => void) | undefined;
   /** Absent where side chats are not offered. */
   onAddSideChat?: (() => void) | undefined;
+  /** Absent where the thread cannot have side panels. */
+  sidePanels?: SidePanelMenu | undefined;
   browserAvailable: boolean;
   terminalAvailable: boolean;
   diffAvailable: boolean;
@@ -366,6 +381,23 @@ function SurfaceMenuItem(props: {
   return <DisabledReasonTooltip reason={props.disabledReason} trigger={item} />;
 }
 
+function SidePanelLauncher(props: {
+  readonly icon: ReactNode;
+  readonly onClick: () => void;
+  readonly children: ReactNode;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={props.onClick}
+      className="flex h-8 w-full cursor-pointer items-center gap-2.5 rounded-(--control-radius) px-2.5 text-left text-sm transition-colors hover:bg-accent/60"
+    >
+      {props.icon}
+      <span className="min-w-0 flex-1 truncate">{props.children}</span>
+    </button>
+  );
+}
+
 function RightPanelEmptyState(props: {
   open: boolean;
   onAddBrowser: () => void;
@@ -381,6 +413,8 @@ function RightPanelEmptyState(props: {
   onAddSubagents?: (() => void) | undefined;
   /** Absent where side chats are not offered. */
   onAddSideChat?: (() => void) | undefined;
+  /** Absent where the thread cannot have side panels. */
+  sidePanels?: SidePanelMenu | undefined;
   browserAvailable: boolean;
   terminalAvailable: boolean;
   diffAvailable: boolean;
@@ -652,6 +686,32 @@ function RightPanelEmptyState(props: {
             ),
           )}
         </div>
+        {props.sidePanels ? (
+          <div className="mt-4 border-t border-border/60 pt-3">
+            <h4 className="mb-1.5 px-2.5 text-xs font-medium text-muted-foreground">
+              <T>Side panels</T>
+            </h4>
+            <div className="flex flex-col gap-0.5">
+              {props.sidePanels.panels.map((panel) => (
+                <SidePanelLauncher
+                  key={panel.id}
+                  icon={<Blocks className="size-4 shrink-0" />}
+                  onClick={() => props.sidePanels?.onOpen(panel.id)}
+                >
+                  <span dir={textDirection(panel.name)}>{panel.name}</span>
+                </SidePanelLauncher>
+              ))}
+              {props.sidePanels.onAdd ? (
+                <SidePanelLauncher
+                  icon={<Plus className="size-4 shrink-0" />}
+                  onClick={props.sidePanels.onAdd}
+                >
+                  <T>Add Flamingo page…</T>
+                </SidePanelLauncher>
+              ) : null}
+            </div>
+          </div>
+        ) : null}
       </div>
     </div>
   );
@@ -661,6 +721,7 @@ function surfaceTitle(
   surface: RightPanelSurface,
   sessions: Readonly<Record<string, PreviewSessionSnapshot>>,
   terminalLabelsById: ReadonlyMap<string, string>,
+  sidePanels: ReadonlyArray<ThreadSidePanel> | undefined,
   resolve: MessageResolver = mSource,
 ): string {
   switch (surface.kind) {
@@ -693,6 +754,11 @@ function surfaceTitle(
       return resolve(msg("Thread"));
     case "workflow-run":
       return surface.title;
+    case "side-panel":
+      return (
+        sidePanels?.find((panel) => panel.id === surface.panelId)?.name ??
+        resolve(msg("Side panel"))
+      );
     case "linked-thread":
       return linkedThreadTitle(surface, resolve(msg`Thread on ${{ label: surface.label }}`));
     case "preview": {
@@ -808,6 +874,8 @@ function SurfaceIcon({
       return <MessagesSquare className="size-3 shrink-0" />;
     case "workflow-run":
       return <WorkflowIcon className="size-3 shrink-0" />;
+    case "side-panel":
+      return <Blocks className="size-3 shrink-0" />;
     case "device":
       return surface.target?.platform === "ios" ? (
         <AppleIcon className="size-3 shrink-0" />
@@ -1455,7 +1523,10 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
         ]
       : []),
   ] as const;
-  const canAddSurface = addSurfaceActions.some((action) => action.available);
+  const canAddSurface =
+    addSurfaceActions.some((action) => action.available) ||
+    props.sidePanels?.onAdd !== undefined ||
+    (props.sidePanels?.panels.length ?? 0) > 0;
 
   if ((props.open === false || !canAddSurface) && addSurfaceMenuOpen) setAddSurfaceMenuOpen(false);
 
@@ -1725,6 +1796,7 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
                 focusedSurface,
                 props.previewSessions,
                 props.terminalLabelsById,
+                props.sidePanels?.panels,
                 messages,
               ),
             }}`
@@ -1804,6 +1876,7 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
                         surface,
                         props.previewSessions,
                         props.terminalLabelsById,
+                        props.sidePanels?.panels,
                         messages,
                       )}
                       audio={tabAudioState(
@@ -1920,6 +1993,37 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
                         </SurfaceMenuItem>
                       );
                     })}
+                    {props.sidePanels &&
+                    (props.sidePanels.onAdd || props.sidePanels.panels.length > 0) ? (
+                      <>
+                        <MenuSeparator />
+                        <MenuGroup>
+                          <MenuGroupLabel>
+                            <T>Side panels</T>
+                          </MenuGroupLabel>
+                          {props.sidePanels.panels.map((panel) => (
+                            <MenuItem
+                              key={panel.id}
+                              onClick={() => props.sidePanels?.onOpen(panel.id)}
+                            >
+                              <Blocks className="size-3.5 shrink-0" />
+                              <span
+                                className="min-w-0 flex-1 truncate"
+                                dir={textDirection(panel.name)}
+                              >
+                                {panel.name}
+                              </span>
+                            </MenuItem>
+                          ))}
+                          {props.sidePanels.onAdd ? (
+                            <MenuItem onClick={props.sidePanels.onAdd}>
+                              <Plus className="size-3.5 shrink-0" />
+                              <T>Add Flamingo page…</T>
+                            </MenuItem>
+                          ) : null}
+                        </MenuGroup>
+                      </>
+                    ) : null}
                   </MenuPopup>
                 </Menu>
               ) : null}
@@ -2001,6 +2105,7 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
             onAddDevice={props.onAddDevice}
             onAddSubagents={props.onAddSubagents}
             onAddSideChat={props.onAddSideChat}
+            sidePanels={props.sidePanels}
             browserAvailable={props.browserAvailable}
             terminalAvailable={props.terminalAvailable}
             diffAvailable={props.diffAvailable}

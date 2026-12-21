@@ -18,6 +18,7 @@ import {
   type ScheduledTaskId,
   type RuntimeMode,
   RuntimeRequestId,
+  SidePanelId,
   ThreadId,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
@@ -722,6 +723,38 @@ export const Thread = {
         commandId: ctx.nextCommandId("delete"),
         threadId: tid,
         ...(options.onlyIfUnused === undefined ? {} : { onlyIfUnused: options.onlyIfUnused }),
+      }),
+  }),
+
+  setSidePanel: (
+    threadId: ThreadId,
+    panelId: string,
+    panel: { readonly name: string; readonly url: string } | null,
+  ): CommandBuilder => ({
+    _tag: "CommandBuilder",
+    label: `thread.side-panel.set (${panelId})`,
+    threadId,
+    build: (ctx, tid) =>
+      Effect.succeed({
+        type: "thread.side-panel.set",
+        commandId: ctx.nextCommandId("side-panel"),
+        threadId: tid,
+        panelId: SidePanelId.make(panelId),
+        panel,
+      }),
+  }),
+
+  sidePanelCopied: (threadId: ThreadId, panelId: string, url: string): CommandBuilder => ({
+    _tag: "CommandBuilder",
+    label: `thread.side-panel.copied (${panelId})`,
+    threadId,
+    build: (ctx, tid) =>
+      Effect.succeed({
+        type: "thread.side-panel.copied",
+        commandId: ctx.nextCommandId("side-panel-copied"),
+        threadId: tid,
+        panelId: SidePanelId.make(panelId),
+        url,
       }),
   }),
 

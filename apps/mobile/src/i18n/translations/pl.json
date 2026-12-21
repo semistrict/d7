@@ -14336,6 +14336,54 @@
       }
     ]
   ],
+  "584c6799994d209b": [
+    [
+      "count",
+      "plural",
+      {
+        "few": ["Odczytano panele boczne ", ["count"], " razy"],
+        "many": ["Odczytano panele boczne ", ["count"], " razy"],
+        "one": ["Odczytano panele boczne ", ["count"], " raz"],
+        "other": ["Odczytano panele boczne ", ["count"], " razy"]
+      }
+    ]
+  ],
+  "85ee75d30a59ece2": [
+    [
+      "count",
+      "plural",
+      {
+        "few": ["Próbowano odczytać panele boczne ", ["count"], " razy"],
+        "many": ["Próbowano odczytać panele boczne ", ["count"], " razy"],
+        "one": ["Próbowano odczytać panele boczne ", ["count"], " raz"],
+        "other": ["Próbowano odczytać panele boczne ", ["count"], " razy"]
+      }
+    ]
+  ],
+  "075857bab0f5b9cb": [
+    [
+      "count",
+      "plural",
+      {
+        "few": ["Użyto paneli bocznych ", ["count"], " razy"],
+        "many": ["Użyto paneli bocznych ", ["count"], " razy"],
+        "one": ["Użyto paneli bocznych ", ["count"], " raz"],
+        "other": ["Użyto paneli bocznych ", ["count"], " razy"]
+      }
+    ]
+  ],
+  "431bad7273f71eb0": [
+    [
+      "count",
+      "plural",
+      {
+        "few": ["Próbowano użyć paneli bocznych ", ["count"], " razy"],
+        "many": ["Próbowano użyć paneli bocznych ", ["count"], " razy"],
+        "one": ["Próbowano użyć paneli bocznych ", ["count"], " raz"],
+        "other": ["Próbowano użyć paneli bocznych ", ["count"], " razy"]
+      }
+    ]
+  ],
   "8ec5c44b3f65f9b9": [
     [
       "count",

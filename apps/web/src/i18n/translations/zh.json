@@ -6108,6 +6108,15 @@
     },
     ")"
   ],
+  "32f5da388dfb2d58": [
+    [
+      "count",
+      "plural",
+      {
+        "other": [["count"], " 个侧边面板"]
+      }
+    ]
+  ],
   "69ca105f6ec74436": "Clipboard API is unavailable while copying thread link.",
   "2b8f395c7181185b": "Failed to copy thread link to the clipboard.",
   "daafa02c70a7cce4": "Could not update thread access",
@@ -6141,6 +6150,7 @@
   "4281388ca1ded73d": "Could not send prompt",
   "ae589d6338e686a9": "共享会话",
   "3604c9ce839f4fe5": "Dismiss suggestion",
+  "e23aeecb5c0a873e": "建议的提示词",
   "0808e0e7501a2c74": "Could not leave thread",
   "deb93ffdf82d6ce6": "Left thread",
   "e2618ea327289284": "Could not request access",
@@ -6721,6 +6731,7 @@
     "，因此分叉从您当前的提交开始。"
   ],
   "b8897f915dc682a8": "分叉已创建，但尚未到达此窗口。请从侧边栏打开。",
+  "e8a54e49ccf57dac": ["无法添加", ["panel"]],
   "b0b9c47fe2a32731": "无法分叉会话",
   "44d69927a8fbc618": "转写语言",
   "44d8a71d6a8af6ff": "发布渠道 稳定版 latest nightly 预发布",
@@ -8943,6 +8954,42 @@
   "5d74e0f8203d214e": "已解决或已撤销",
   "5d761add30f7c4ab": "TIFF 条带不完整。",
   "5d79960ab601b701": "选择快捷键",
+  "33e104e2ad70b97d": "请输入 Flamingo 页面的地址。",
+  "883341d8960bf8df": "Flamingo 页面",
+  "92c90ca9d74a6649": "添加 Flamingo 页面",
+  "b56df338e831ae9b": "页面会在此会话旁边打开。智能体可以使用其工具，能看到此会话的队友如果在 Flamingo 中有访问权限，也可以打开它。",
+  "3c485c889ab56b70": "添加页面",
+  "afe8c5ababe7780e": [["panel"], "的部分内容未复制"],
+  "9257c4999d2560d7": "该页面包含你无权访问的记录。",
+  "946460d877e49484": ["无法移除", ["panel"]],
+  "ddface16b6f5ccb2": ["已从此会话移除", ["panel"]],
+  "e776120dd1b742d8": "页面及其数据仍保留在 Flamingo 中。",
+  "950eea5fcee22343": "重新加载页面",
+  "946b8fdd732afa23": "在浏览器中打开页面",
+  "5621d208409b3e13": "从会话中移除",
+  "fdc1d111c1e2d0b6": [
+    [
+      "count",
+      "plural",
+      {
+        "other": [["count"], " 个工具"]
+      }
+    ]
+  ],
+  "25ea2071058b1949": "此侧边面板已从会话中移除",
+  "2c8367d3f03e52d4": "关闭",
+  "eb27c0af8733629a": "无法在此处显示该页面",
+  "d5d05e28b2c89caa": "侧边面板显示来自 Flamingo 的页面。",
+  "8ee623d0d9b7223b": "正在加载页面…",
+  "1b18e1d950e8733b": "页面未能加载",
+  "81bc10c92e0fff13": "请检查网络连接，或在浏览器中打开该页面。",
+  "bf9c3de0da15722b": "正在为分叉复制此页面…",
+  "10b1304371108f07": "此处的更改不会影响原会话。",
+  "5f89fc1f8220b357": "此页面尚未复制",
+  "e7b8db759cb1df28": "无法为分叉复制此页面",
+  "da69e5e855d86dde": "登录后，此分叉将获得自己的页面副本。",
+  "9578b6cf5fc61185": "面板打开时，此会话中的智能体可以使用这些工具。",
+  "6a676baee24c6d31": ["来自 ", ["panel"], " 的建议"],
   "5d812e275b4725a8": [
     [
       "status",
@@ -21310,6 +21357,42 @@
       }
     ]
   ],
+  "584c6799994d209b": [
+    [
+      "count",
+      "plural",
+      {
+        "other": ["读取侧边面板 ", ["count"], " 次"]
+      }
+    ]
+  ],
+  "85ee75d30a59ece2": [
+    [
+      "count",
+      "plural",
+      {
+        "other": ["尝试读取侧边面板 ", ["count"], " 次"]
+      }
+    ]
+  ],
+  "075857bab0f5b9cb": [
+    [
+      "count",
+      "plural",
+      {
+        "other": ["使用侧边面板 ", ["count"], " 次"]
+      }
+    ]
+  ],
+  "431bad7273f71eb0": [
+    [
+      "count",
+      "plural",
+      {
+        "other": ["尝试使用侧边面板 ", ["count"], " 次"]
+      }
+    ]
+  ],
   "8ec5c44b3f65f9b9": [
     [
       "count",
@@ -22852,6 +22935,8 @@
   "f8df23da823ee450": "无法获取环境关联凭证。",
   "f8dffda1d3226be0": "T3 Connect 暂时不可用，请重试。",
   "f8eb9982a2ef2897": "打开面板",
+  "0e1ab75da9e1ca9b": "侧边面板",
+  "ea4ef5a4aaed9b61": "添加 Flamingo 页面…",
   "f8eddc4f38cb578f": "已过滤",
   "f8f2d030df0575d0": "在预览浏览器中执行脚本",
   "f8f53a7be3e36bb7": [

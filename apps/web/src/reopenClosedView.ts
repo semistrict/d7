@@ -165,6 +165,9 @@ export async function reopenClosedView(
       break;
     case "workflow-run":
       return false;
+    case "side-panel":
+      panels.openSidePanel(ref, surface.panelId);
+      break;
     default:
       panels.open(ref, surface.kind);
   }

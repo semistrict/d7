@@ -12,6 +12,7 @@ import {
   type DockyardUserSession,
   type LocalLaptopInstance,
 } from "./multiplayer-e2e/harness.ts";
+import { startFlamingoStandIn } from "./multiplayer-e2e/flamingoStandIn.ts";
 
 interface ContextResponse {
   readonly user: {
@@ -179,19 +180,65 @@ async function linkLaptop(
   }
 }
 
+function openLaptopDatabase(laptop: LocalLaptopInstance) {
+  return new NodeSqlite.DatabaseSync(NodePath.join(laptop.homeDir, "userdata", "statev2.sqlite"), {
+    readOnly: true,
+  });
+}
+
 /** The latest state of a thread in a laptop's own database. */
 function readLaptopThread(laptop: LocalLaptopInstance, threadId: string) {
-  const db = new NodeSqlite.DatabaseSync(
-    NodePath.join(laptop.homeDir, "userdata", "statev2.sqlite"),
-    { readOnly: true },
-  );
+  const db = openLaptopDatabase(laptop);
   try {
     const row = db
       .prepare("SELECT payload_json FROM orchestration_v2_projection_threads WHERE thread_id = ?")
       .get(threadId) as { payload_json: string } | undefined;
     return row
-      ? (JSON.parse(row.payload_json) as { worktreePath: string | null; historyOrigin?: string })
+      ? (JSON.parse(row.payload_json) as {
+          worktreePath: string | null;
+          historyOrigin?: string;
+          modelSelection: { instanceId: string };
+          sidePanels?: ReadonlyArray<{ name: string; url: string; copyPending?: true }>;
+        })
       : null;
+  } finally {
+    db.close();
+  }
+}
+
+/** Waits for a thread on a laptop to have its own copy of its one side panel's page. */
+async function waitForCopiedPanel(laptop: LocalLaptopInstance, threadId: string) {
+  const panel = await waitUntil(
+    `${laptop.label}'s fork has its own copy of the page`,
+    async () => {
+      const panels = readLaptopThread(laptop, threadId)?.sidePanels;
+      if (panels?.length === 1 && panels[0]?.copyPending === undefined) return panels[0];
+      throw new Error(`the fork's panels are ${JSON.stringify(panels)}`);
+    },
+    20_000,
+  );
+  await laptop.page
+    .frameLocator(`iframe[title="${panel.name}"]`)
+    .getByText("Use one key per order")
+    .waitFor({ timeout: 15_000 });
+  return panel;
+}
+
+/** The agent's finished answers to `prompt`. A forked thread can hold the same words already. */
+function readAnswers(laptop: LocalLaptopInstance, prompt: string) {
+  const db = openLaptopDatabase(laptop);
+  try {
+    return db
+      .prepare(
+        `SELECT answer.payload_json ->> '$.text' AS text
+         FROM orchestration_v2_projection_messages AS answer
+         JOIN orchestration_v2_projection_messages AS prompt USING (thread_id)
+         WHERE answer.role = 'assistant' AND answer.streaming = 0
+           AND answer.created_at > prompt.created_at
+           AND prompt.role = 'user' AND prompt.payload_json ->> '$.text' = ?`,
+      )
+      .all(prompt)
+      .map((row) => String(row.text));
   } finally {
     db.close();
   }
@@ -206,7 +253,11 @@ async function sendPrompt(laptop: LocalLaptopInstance, text: string, answer: str
   await laptop.page.keyboard.press("Enter");
   await waitUntil(
     `${laptop.label}'s agent answers`,
-    async () => (await laptop.page.locator("body").innerText()).includes(answer),
+    async () => {
+      const answers = readAnswers(laptop, text);
+      if (answers.some((entry) => entry.includes(answer))) return true;
+      throw new Error(`the answers are ${JSON.stringify(answers)}`);
+    },
     30_000,
   );
 }
@@ -1503,6 +1554,21 @@ async function main() {
           harness.git(worktree, ["commit", "-m", "retry notes"]);
           harness.git(worktree, ["push", "origin", "feat/retries"]);
 
+          // Alice keeps a page beside the thread.
+          const flamingo = await startFlamingoStandIn({ board: ["Use one key per order"] });
+          harness.onStop(flamingo.stop);
+          const board = flamingo.pageUrl("board");
+          const boardFrame = (laptop: LocalLaptopInstance) =>
+            laptop.page.frameLocator('iframe[title="Retry board"]');
+          await aliceMac.page.locator('button[aria-label^="Toggle right panel"]').first().click();
+          await aliceMac.page.getByRole("button", { name: "Add Flamingo page…" }).click();
+          await aliceMac.page.getByLabel("Address").fill(board);
+          await aliceMac.page.getByLabel("Name", { exact: true }).fill("Retry board");
+          await aliceMac.page.getByRole("button", { name: "Add page", exact: true }).click();
+          await boardFrame(aliceMac)
+            .getByText("Use one key per order")
+            .waitFor({ timeout: 15_000 });
+
           const shared = await waitUntil(
             "Alice shares the thread as Org: View",
             async () => {
@@ -1533,11 +1599,22 @@ async function main() {
           // 1. In the app on their laptop, Bob forks from the agent's reply. (The website's relay client
           //    needs https to reach a laptop, so this local stack cannot start one from there.)
           await bobMac.page.goto(`${bobMac.url}${sharedPath}`, { waitUntil: "domcontentloaded" });
+          // Alice's page opens beside her thread. Only Flamingo decides what Bob may change in it.
+          await bobMac.page
+            .getByRole("button", { name: "1 side panel" })
+            .click({ timeout: 25_000 });
+          await bobMac.page.getByRole("menuitem", { name: "Retry board" }).click();
+          await boardFrame(bobMac).getByText("Use one key per order").waitFor({ timeout: 15_000 });
+          assert(
+            (await bobMac.page.getByRole("button", { name: "Remove from thread" }).count()) === 0,
+            "Bob must not be offered to remove Alice's panel",
+          );
+
           const forkReply = bobMac.page
             .locator('button[aria-label="Fork from this response"]')
             .last();
           await forkReply.waitFor({ state: "attached", timeout: 25_000 });
-          await forkReply.click({ force: true });
+          await forkReply.click();
           const fromReply = await waitForThreadPage(bobMac, sourceThreadId);
           assert(
             fromReply.envId === bobMac.environmentId,
@@ -1563,8 +1640,26 @@ async function main() {
             20_000,
           );
 
+          assert(
+            readLaptopThread(bobMac, fromReply.threadId)?.modelSelection.instanceId === "devReplay",
+            "The fork must use Bob's default model",
+          );
+
+          // The fork's page starts with Alice's cards, and what Bob adds stays in Bob's copy.
+          const replyPanel = await waitForCopiedPanel(bobMac, fromReply.threadId);
+          await boardFrame(bobMac).getByRole("button", { name: "Add card" }).click();
+          await waitUntil(
+            "Bob's card is in the copy",
+            async () => flamingo.cards(replyPanel.url)?.length === 2,
+          );
+          assert(flamingo.cards(board)?.length === 1, "Alice's page must not change");
+          assert(
+            readLaptopThread(aliceMac, sourceThreadId)?.sidePanels?.[0]?.url === board,
+            "Alice's thread must keep its page",
+          );
+
           const followUp = `Now add a test for it ${runSuffix}`;
-          await sendPrompt(bobMac, followUp, "This turn is a replay.");
+          await sendPrompt(bobMac, followUp, "first fixture turn complete");
 
           // 2. Forking from Alice's prompt hands it back to edit.
           await bobMac.page.goto(`${bobMac.url}${sharedPath}`, { waitUntil: "domcontentloaded" });
@@ -1572,9 +1667,14 @@ async function main() {
             .locator('button[aria-label="Fork from this message"]')
             .last();
           await forkPrompt.waitFor({ state: "attached", timeout: 25_000 });
-          await forkPrompt.click({ force: true });
+          await forkPrompt.click();
           const fromPrompt = await waitForThreadPage(bobMac, sourceThreadId);
           assert(fromPrompt.envId === bobMac.environmentId, "Expected the fork on Bob's laptop");
+          const promptPanel = await waitForCopiedPanel(bobMac, fromPrompt.threadId);
+          assert(
+            promptPanel.url !== replyPanel.url && flamingo.cards(promptPanel.url)?.length === 1,
+            "Each fork must get its own copy of Alice's page",
+          );
           await waitUntil(
             "Alice's prompt waits in Bob's composer",
             async () =>

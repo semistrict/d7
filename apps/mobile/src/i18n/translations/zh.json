@@ -12206,6 +12206,42 @@
       }
     ]
   ],
+  "584c6799994d209b": [
+    [
+      "count",
+      "plural",
+      {
+        "other": ["读取侧边面板 ", ["count"], " 次"]
+      }
+    ]
+  ],
+  "85ee75d30a59ece2": [
+    [
+      "count",
+      "plural",
+      {
+        "other": ["尝试读取侧边面板 ", ["count"], " 次"]
+      }
+    ]
+  ],
+  "075857bab0f5b9cb": [
+    [
+      "count",
+      "plural",
+      {
+        "other": ["使用侧边面板 ", ["count"], " 次"]
+      }
+    ]
+  ],
+  "431bad7273f71eb0": [
+    [
+      "count",
+      "plural",
+      {
+        "other": ["尝试使用侧边面板 ", ["count"], " 次"]
+      }
+    ]
+  ],
   "8ec5c44b3f65f9b9": [
     [
       "count",

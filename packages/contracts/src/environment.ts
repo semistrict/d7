@@ -114,6 +114,8 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   sideChats: Schema.optionalKey(Schema.Boolean),
   /** Serves `terminal.layoutConnect`, through which agents place and show terminals. */
   terminalLayout: Schema.optionalKey(Schema.Boolean),
+  /** Keeps Flamingo pages on threads as side panels and serves `sidePanels.connect`. */
+  sidePanels: Schema.optionalKey(Schema.Boolean),
   vcsBranchStatus: Schema.optionalKey(Schema.Boolean),
   /** Every protocol-2 server sends this; older mobile builds still read it. */
   inlineMessageContext: Schema.optionalKey(Schema.Boolean),

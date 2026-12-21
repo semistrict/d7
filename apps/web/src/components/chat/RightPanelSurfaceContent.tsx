@@ -10,6 +10,7 @@ import type {
   ScopedThreadRef,
   ThreadLinkedPullRequest,
   ThreadPullRequestLink,
+  ThreadSidePanel,
 } from "@t3tools/contracts";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { lazy, Suspense, useState } from "react";
@@ -47,6 +48,9 @@ const PreviewPanel = lazy(() =>
 const DiffPanel = lazy(() => import("../DiffPanel"));
 const DevicePanel = lazy(() =>
   import("../device/DevicePanel").then((module) => ({ default: module.DevicePanel })),
+);
+const SidePanelView = lazy(() =>
+  import("../sidePanels/SidePanelView").then((module) => ({ default: module.SidePanelView })),
 );
 const FilePreviewPanel = lazy(() => import("../files/FilePreviewPanel"));
 const PullRequestDetailPanel = lazy(() => trackRequiredChunkLoad(loadPullRequestDetailPanel));
@@ -104,6 +108,9 @@ interface RightPanelSurfaceContentProps {
   readonly terminal: RightPanelTerminalProps;
   readonly pullRequest: RightPanelPullRequestProps;
   readonly issuesSupported: boolean;
+  readonly sidePanels: ReadonlyArray<ThreadSidePanel>;
+  readonly threadTitle: string;
+  readonly canOperateThread: boolean;
   readonly files: RightPanelFileProps;
   readonly sideChatParentPanel: SideChatParentPanel;
   readonly onBackToSubagents?: (() => void) | undefined;
@@ -167,9 +174,40 @@ export function RightPanelSurfaceContent(props: RightPanelSurfaceContentProps) {
       };
     })
     .toSorted((left, right) => (left.key < right.key ? -1 : left.key > right.key ? 1 : 0));
+  // Ordered by id: a frame that moves in the document reloads its page.
+  const openSidePanels = props.surfaces
+    .filter((candidate) => candidate.kind === "side-panel")
+    .toSorted((left, right) => (left.id < right.id ? -1 : 1));
   return (
     <>
       <SelectedSurface key="selected" {...props} />
+      {openSidePanels.map((panelSurface) => {
+        const shown = panelSurface.id === surface?.id;
+        return (
+          // Every open page stays mounted, so agents can use it whichever tab is selected.
+          <div
+            key={panelSurface.id}
+            data-right-panel-kept-side-panel
+            inert={!shown}
+            className={
+              shown
+                ? "contents"
+                : "pointer-events-none invisible absolute inset-0 flex flex-col overflow-hidden"
+            }
+          >
+            <Suspense fallback={null}>
+              <SidePanelView
+                mode="embedded"
+                threadRef={props.threadRef}
+                threadTitle={props.threadTitle}
+                panel={props.sidePanels.find((panel) => panel.id === panelSurface.panelId)}
+                canOperate={props.canOperateThread}
+                onRemoved={() => props.onCloseSurface(panelSurface)}
+              />
+            </Suspense>
+          </div>
+        );
+      })}
       {panels.map(({ panel, attachment, key }) => {
         const shown = panel.id === surface?.id;
         return (
@@ -458,6 +496,7 @@ function SelectedSurface(props: RightPanelSurfaceContentProps) {
       );
     case "files":
     case "file":
+    case "side-panel":
       return null;
   }
 }

@@ -19,6 +19,8 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 
+import { forkedSidePanels } from "../sidePanels/threadSidePanels.ts";
+
 export interface ThreadForkPlanV2 {
   readonly targetThread: OrchestrationV2AppThread;
   readonly transfer: OrchestrationV2ContextTransfer;
@@ -112,12 +114,17 @@ export const layer: Layer.Layer<ThreadForkServiceV2> = Layer.succeed(
         mcpEventWatches: _mcpEventWatches,
         // A side chat or a hidden fork joins no group, and no fork does while Thread groups is off.
         group: _group,
+        sidePanels,
         ...inherited
       } = input.sourceProjection.thread;
       const contextThreadId = input.sideChat ? null : sideChatContextThreadId(sourceLineage);
       const targetThread: OrchestrationV2AppThread = {
         ...inherited,
         ...(input.group === undefined ? {} : { group: input.group }),
+        // A side chat is an aside about its parent, whose panels stay open beside it.
+        ...(sidePanels === undefined || input.sideChat
+          ? {}
+          : { sidePanels: forkedSidePanels(sidePanels) }),
         // PR context follows the conversation; watches and review ownership stay with the source.
         pullRequests: input.sourceProjection.thread.pullRequests?.map(
           ({ watch: _watch, reviewTarget: _reviewTarget, ...link }) => link,

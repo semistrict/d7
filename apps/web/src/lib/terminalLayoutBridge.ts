@@ -154,9 +154,10 @@ export function applyTerminalLayoutAction(
   return terminalLayout(ref);
 }
 
-const retainTerminalLayoutRequests = createServerRequestBridge<TerminalLayoutRequest>({
-  requests: (environmentId) =>
+const retainTerminalLayoutRequests = createServerRequestBridge({
+  messages: (environmentId) =>
     terminalEnvironment.layoutRequests({ environmentId, input: { clientId: WEB_CLIENT_ID } }),
+  requestsIn: (request: TerminalLayoutRequest) => [request],
   handle: (environmentId, { requestId, threadId, action }) => {
     const layout = applyTerminalLayoutAction(scopeThreadRef(environmentId, threadId), action);
     void runAtomCommand(

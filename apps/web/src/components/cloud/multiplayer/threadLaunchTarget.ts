@@ -11,6 +11,7 @@ import {
   type ServerProvider,
   type ThreadId,
 } from "@t3tools/contracts";
+import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { newThreadId, randomUUID } from "~/lib/utils";
 import {
   resolveDefaultProviderModelSelection,
@@ -131,11 +132,13 @@ function resolveLaunchModelSelection(
   serverConfig: ServerConfig | undefined,
   project: EnvironmentProject | null,
 ): ModelSelection | null {
-  if (project?.defaultModelSelection) {
-    const matched = resolveDefaultProviderModelSelection(providers, project.defaultModelSelection);
+  const settings = serverConfig?.settings ?? DEFAULT_SERVER_SETTINGS;
+  const chosen = resolveProjectSettings(settings, project?.id ?? null, project ?? undefined)
+    .settings.defaultModelSelection;
+  if (chosen) {
+    const matched = resolveDefaultProviderModelSelection(providers, chosen);
     if (matched) return matched;
   }
-  const settings = serverConfig?.settings ?? DEFAULT_SERVER_SETTINGS;
   return (
     resolveProjectDefaultProviderModelSelection(providers, settings, project?.id ?? null) ??
     resolveDefaultProviderModelSelection(providers, null)

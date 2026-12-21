@@ -6,6 +6,12 @@ import {
   OrchestrationV2SearchThreadsResult,
 } from "./orchestrationV2.ts";
 import {
+  SidePanelConnectInput,
+  SidePanelReportInput,
+  SidePanelRequests,
+  SidePanelRespondInput,
+} from "./sidePanel.ts";
+import {
   TerminalLayoutConnectInput,
   TerminalLayoutRequest,
   TerminalLayoutRespondInput,
@@ -725,6 +731,9 @@ export const WS_METHODS = {
   homeWidgetsSubscribe: "homeWidgets.subscribe",
   homeWidgetsDelete: "homeWidgets.delete",
   homeWidgetsApplyEdits: "homeWidgets.applyEdits",
+  sidePanelsConnect: "sidePanels.connect",
+  sidePanelsReport: "sidePanels.report",
+  sidePanelsRespond: "sidePanels.respond",
   scheduledTasksUpsert: "scheduledTasks.upsert",
   scheduledTasksSetEnabled: "scheduledTasks.setEnabled",
   scheduledTasksDelete: "scheduledTasks.delete",
@@ -2736,6 +2745,23 @@ const WsHomeWidgetsApplyEditsRpc = Rpc.make(WS_METHODS.homeWidgetsApplyEdits, {
   error: Schema.Union([HomeWidgetError, EnvironmentAuthorizationError]),
 });
 
+const WsSidePanelsConnectRpc = Rpc.make(WS_METHODS.sidePanelsConnect, {
+  payload: SidePanelConnectInput,
+  success: SidePanelRequests,
+  error: EnvironmentAuthorizationError,
+  stream: true,
+});
+
+const WsSidePanelsReportRpc = Rpc.make(WS_METHODS.sidePanelsReport, {
+  payload: SidePanelReportInput,
+  error: EnvironmentAuthorizationError,
+});
+
+const WsSidePanelsRespondRpc = Rpc.make(WS_METHODS.sidePanelsRespond, {
+  payload: SidePanelRespondInput,
+  error: EnvironmentAuthorizationError,
+});
+
 const WsGuestShareCreateRpc = Rpc.make(WS_METHODS.guestShareCreate, {
   payload: GuestShareCreateInput,
   success: GuestShareCreateResult,
@@ -2899,6 +2925,9 @@ export const WsRpcGroup = RpcGroup.make(
   WsHomeWidgetsSubscribeRpc,
   WsHomeWidgetsDeleteRpc,
   WsHomeWidgetsApplyEditsRpc,
+  WsSidePanelsConnectRpc,
+  WsSidePanelsReportRpc,
+  WsSidePanelsRespondRpc,
   WsScheduledTasksUpsertRpc,
   WsScheduledTasksSetEnabledRpc,
   WsScheduledTasksDeleteRpc,

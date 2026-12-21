@@ -1,5 +1,10 @@
 import { resolveUserMessagePresentation } from "@t3tools/client-runtime/user-message";
-import type { EnvironmentId, OrchestrationV2GetTurnItemResult, ThreadId } from "@t3tools/contracts";
+import type {
+  EnvironmentId,
+  OrchestrationV2GetTurnItemResult,
+  SidePanelId,
+  ThreadId,
+} from "@t3tools/contracts";
 import { Link } from "@tanstack/react-router";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { part, plural, T, useGT, Var } from "gt-react";
@@ -73,6 +78,7 @@ import {
   type SharedThreadParticipant,
   type SharedThreadStreamAction,
 } from "./SharedThreadView.logic";
+import { SharedThreadSidePanel, SharedThreadSidePanelMenu } from "./SharedThreadSidePanels";
 import {
   ThreadAccessSharePopover,
   ThreadTypingIndicator,
@@ -87,6 +93,7 @@ const noAttachmentUrls = () => EMPTY_ATTACHMENT_URLS;
 const ignore = () => {};
 const renderNoHtmlRender = () => null;
 const EMPTY_MESSAGES: ReadonlyArray<never> = [];
+const EMPTY_SIDE_PANELS: ReadonlyArray<never> = [];
 
 const EMPTY_TURN_ITEM_DETAIL_ATOM = Atom.make(
   AsyncResult.success<OrchestrationV2GetTurnItemResult, unknown>({ item: null }),
@@ -755,6 +762,8 @@ function SharedThreadViewSession({
     applySharedThreadStreamAction,
     initialSharedThreadStreamState,
   );
+  const sidePanels = stream.projection?.thread.sidePanels ?? EMPTY_SIDE_PANELS;
+  const [openSidePanelId, setOpenSidePanelId] = useState<SidePanelId | null>(null);
   const [participantsOpen, setParticipantsOpen] = useState(false);
   const [leaving, setLeaving] = useState(false);
   const [hasLeft, setHasLeft] = useState(false);
@@ -1017,6 +1026,7 @@ function SharedThreadViewSession({
         </div>
         {!isBlockedState ? (
           <div className="flex shrink-0 items-center gap-1.5">
+            <SharedThreadSidePanelMenu panels={sidePanels} onOpen={setOpenSidePanelId} />
             <PeerAvatarStack peers={threadPeers} size="sm" />
             <SharedThreadParticipantsPopover
               open={participantsOpen}
@@ -1133,142 +1143,159 @@ function SharedThreadViewSession({
           ) : null}
         </div>
       ) : (
-        <OwnerMessageAuthorContext value={ownerDisplayName.trim() || undefined}>
-          <ReadOnlyThreadTimeline
-            // No ":" so the timeline finds no local environment thread behind the key.
-            threadKey={`shared-${environmentId}-${threadId}`}
-            projection={stream.projection}
-            historyControls={undefined}
-            turnItemSource={NOOP_TURN_ITEM_SOURCE}
-            attachmentUrls={noAttachmentUrls}
-            onImageExpand={ignore}
-            onFileOpen={ignore}
-            renderHtmlRender={renderNoHtmlRender}
-            onForkFromMessage={forkFromMessage}
-          >
-            {({ scrollToEnd }) => (
-              <div className="chat-content-lane shrink-0 px-4 pt-2 pb-4">
-                {queuedMessages.length > 0 ? (
-                  <div
-                    data-shared-thread-queued="true"
-                    className="mb-2 flex flex-col gap-1.5 rounded-lg border border-border/70 bg-muted/35 px-3 py-2"
-                  >
-                    {queuedMessages.map((queued) => (
-                      <div key={queued.id} className="flex items-start gap-2 text-xs">
-                        <DockyardMemberAvatar
-                          displayName={queued.authorName}
-                          avatarUrl={queued.avatarUrl}
-                          size="xs"
-                          tone="info"
-                        />
-                        <div className="min-w-0 flex-1">
-                          <div className="flex items-center gap-1.5">
-                            <span className="truncate font-medium text-foreground">
-                              {queued.authorName}
-                            </span>
-                            <Badge variant="secondary" size="sm">
-                              <T>Queued</T>
-                            </Badge>
-                          </div>
-                          <p className="mt-0.5 line-clamp-2 whitespace-pre-wrap text-muted-foreground">
-                            <RichMentionText text={queued.text} />
-                          </p>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                ) : null}
-                <ThreadTypingIndicator threadId={threadId} />
-                {stream.lastError ? (
-                  <p role="alert" className="mb-2 px-1 text-xs text-destructive">
-                    {stream.lastError}
-                  </p>
-                ) : null}
-                {isOwner ? (
-                  <>
-                    <div className="mb-2 empty:hidden">
-                      <ThreadPromptSuggestionsTray
-                        threadId={threadId}
-                        isOwner
-                        disabledSend={!stream.meta?.live || stream.connectionStatus !== "connected"}
-                        onSendSuggestion={(text) => handleSendOwnerSuggestion(text, scrollToEnd)}
-                      />
-                    </div>
-                    {stream.meta?.live ? (
-                      <SharedThreadOwnerComposer
-                        environmentId={environmentId}
-                        threadId={threadId}
-                        threadTitle={threadTitle}
-                        reconnecting={stream.connectionStatus !== "connected"}
-                        onSent={scrollToEnd}
-                      />
-                    ) : (
+        <div className="relative flex min-h-0 flex-1">
+          <div className="flex min-w-0 flex-1 flex-col">
+            <OwnerMessageAuthorContext value={ownerDisplayName.trim() || undefined}>
+              <ReadOnlyThreadTimeline
+                // No ":" so the timeline finds no local environment thread behind the key.
+                threadKey={`shared-${environmentId}-${threadId}`}
+                projection={stream.projection}
+                historyControls={undefined}
+                turnItemSource={NOOP_TURN_ITEM_SOURCE}
+                attachmentUrls={noAttachmentUrls}
+                onImageExpand={ignore}
+                onFileOpen={ignore}
+                renderHtmlRender={renderNoHtmlRender}
+                onForkFromMessage={forkFromMessage}
+              >
+                {({ scrollToEnd }) => (
+                  <div className="chat-content-lane shrink-0 px-4 pt-2 pb-4">
+                    {queuedMessages.length > 0 ? (
                       <div
-                        data-shared-thread-offline="true"
-                        className="flex items-center gap-2 rounded-lg border border-border/70 bg-muted/40 px-3.5 py-2.5 text-xs text-muted-foreground"
+                        data-shared-thread-queued="true"
+                        className="mb-2 flex flex-col gap-1.5 rounded-lg border border-border/70 bg-muted/35 px-3 py-2"
                       >
-                        <WifiOffIcon aria-hidden className="size-3.5 shrink-0" />
-                        <span>
-                          <T>
-                            <Var>{ownerLabel}</Var>&apos;s machine is currently offline. Showing
-                            last synced snapshot; live streaming resumes when it reconnects.
-                          </T>
-                        </span>
+                        {queuedMessages.map((queued) => (
+                          <div key={queued.id} className="flex items-start gap-2 text-xs">
+                            <DockyardMemberAvatar
+                              displayName={queued.authorName}
+                              avatarUrl={queued.avatarUrl}
+                              size="xs"
+                              tone="info"
+                            />
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center gap-1.5">
+                                <span className="truncate font-medium text-foreground">
+                                  {queued.authorName}
+                                </span>
+                                <Badge variant="secondary" size="sm">
+                                  <T>Queued</T>
+                                </Badge>
+                              </div>
+                              <p className="mt-0.5 line-clamp-2 whitespace-pre-wrap text-muted-foreground">
+                                <RichMentionText text={queued.text} />
+                              </p>
+                            </div>
+                          </div>
+                        ))}
                       </div>
-                    )}
-                  </>
-                ) : canSuggest ? (
-                  <>
-                    <div className="mb-2 empty:hidden">
-                      <ThreadPromptSuggestionsTray
-                        threadId={threadId}
-                        isOwner={false}
-                        ownerLabel={ownerLabel}
-                      />
-                    </div>
-                    <SharedThreadSuggestionComposer
-                      environmentId={environmentId}
-                      threadId={threadId}
-                      threadTitle={threadTitle}
-                      ownerDisplayName={ownerDisplayName}
-                      isLive={Boolean(stream.meta?.live)}
-                    />
-                  </>
-                ) : effectiveRole === "view" ? (
-                  <div
-                    data-shared-thread-readonly="true"
-                    className="flex items-center justify-between gap-3 rounded-lg border border-border/70 bg-muted/40 px-3.5 py-2.5 text-xs text-muted-foreground"
-                  >
-                    <div className="flex min-w-0 items-center gap-2">
-                      <EyeIcon aria-hidden className="size-3.5 shrink-0" />
-                      <span>
-                        <T>
-                          View-only access: ask <Var>{ownerLabel}</Var> to allow prompt suggestions
-                          on this thread.
-                        </T>
-                      </span>
-                    </div>
-                    {outgoingRequest !== null ? (
-                      <Button size="xs" variant="outline" disabled>
-                        <T>Access requested</T>
-                      </Button>
-                    ) : (
-                      <Button
-                        size="xs"
-                        variant="outline"
-                        disabled={requestingAccess}
-                        onClick={() => void handleRequestAccess("collaborate")}
+                    ) : null}
+                    <ThreadTypingIndicator threadId={threadId} />
+                    {stream.lastError ? (
+                      <p role="alert" className="mb-2 px-1 text-xs text-destructive">
+                        {stream.lastError}
+                      </p>
+                    ) : null}
+                    {isOwner ? (
+                      <>
+                        <div className="mb-2 empty:hidden">
+                          <ThreadPromptSuggestionsTray
+                            threadId={threadId}
+                            isOwner
+                            disabledSend={
+                              !stream.meta?.live || stream.connectionStatus !== "connected"
+                            }
+                            onSendSuggestion={(text) =>
+                              handleSendOwnerSuggestion(text, scrollToEnd)
+                            }
+                          />
+                        </div>
+                        {stream.meta?.live ? (
+                          <SharedThreadOwnerComposer
+                            environmentId={environmentId}
+                            threadId={threadId}
+                            threadTitle={threadTitle}
+                            reconnecting={stream.connectionStatus !== "connected"}
+                            onSent={scrollToEnd}
+                          />
+                        ) : (
+                          <div
+                            data-shared-thread-offline="true"
+                            className="flex items-center gap-2 rounded-lg border border-border/70 bg-muted/40 px-3.5 py-2.5 text-xs text-muted-foreground"
+                          >
+                            <WifiOffIcon aria-hidden className="size-3.5 shrink-0" />
+                            <span>
+                              <T>
+                                <Var>{ownerLabel}</Var>&apos;s machine is currently offline. Showing
+                                last synced snapshot; live streaming resumes when it reconnects.
+                              </T>
+                            </span>
+                          </div>
+                        )}
+                      </>
+                    ) : canSuggest ? (
+                      <>
+                        <div className="mb-2 empty:hidden">
+                          <ThreadPromptSuggestionsTray
+                            threadId={threadId}
+                            isOwner={false}
+                            ownerLabel={ownerLabel}
+                          />
+                        </div>
+                        <SharedThreadSuggestionComposer
+                          environmentId={environmentId}
+                          threadId={threadId}
+                          threadTitle={threadTitle}
+                          ownerDisplayName={ownerDisplayName}
+                          isLive={Boolean(stream.meta?.live)}
+                        />
+                      </>
+                    ) : effectiveRole === "view" ? (
+                      <div
+                        data-shared-thread-readonly="true"
+                        className="flex items-center justify-between gap-3 rounded-lg border border-border/70 bg-muted/40 px-3.5 py-2.5 text-xs text-muted-foreground"
                       >
-                        {requestingAccess ? <Spinner size="xs" /> : null}
-                        <T>Request suggest access</T>
-                      </Button>
-                    )}
+                        <div className="flex min-w-0 items-center gap-2">
+                          <EyeIcon aria-hidden className="size-3.5 shrink-0" />
+                          <span>
+                            <T>
+                              View-only access: ask <Var>{ownerLabel}</Var> to allow prompt
+                              suggestions on this thread.
+                            </T>
+                          </span>
+                        </div>
+                        {outgoingRequest !== null ? (
+                          <Button size="xs" variant="outline" disabled>
+                            <T>Access requested</T>
+                          </Button>
+                        ) : (
+                          <Button
+                            size="xs"
+                            variant="outline"
+                            disabled={requestingAccess}
+                            onClick={() => void handleRequestAccess("collaborate")}
+                          >
+                            {requestingAccess ? <Spinner size="xs" /> : null}
+                            <T>Request suggest access</T>
+                          </Button>
+                        )}
+                      </div>
+                    ) : null}
                   </div>
-                ) : null}
-              </div>
-            )}
-          </ReadOnlyThreadTimeline>
-        </OwnerMessageAuthorContext>
+                )}
+              </ReadOnlyThreadTimeline>
+            </OwnerMessageAuthorContext>
+          </div>
+          {openSidePanelId === null ? null : (
+            <SharedThreadSidePanel
+              key={openSidePanelId}
+              threadRef={{ environmentId, threadId }}
+              threadTitle={threadTitle}
+              panel={sidePanels.find((panel) => panel.id === openSidePanelId)}
+              onClose={() => setOpenSidePanelId(null)}
+            />
+          )}
+        </div>
       )}
     </div>
   );

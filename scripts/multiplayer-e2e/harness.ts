@@ -164,6 +164,7 @@ export class MultiplayerHarness {
   private readonly sessions: DockyardUserSession[] = [];
   private readonly laptops: LocalLaptopInstance[] = [];
   private readonly options: MultiplayerHarnessOptions;
+  private readonly stopCallbacks: Array<() => void> = [];
 
   constructor(options: MultiplayerHarnessOptions) {
     this.options = options;
@@ -568,11 +569,17 @@ export class MultiplayerHarness {
     }
   }
 
+  /** Runs `callback` when the harness stops, also after a failed suite. */
+  onStop(callback: () => void): void {
+    this.stopCallbacks.push(callback);
+  }
+
   async stop(): Promise<void> {
     if (this.options.keepRunning) {
       console.log("[harness] --keep-running set; leaving servers and browsers alive.");
       return;
     }
+    for (const callback of this.stopCallbacks) callback();
     for (const laptop of this.laptops) {
       await laptop.stop().catch(() => {});
     }

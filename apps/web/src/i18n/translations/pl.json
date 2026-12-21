@@ -6909,6 +6909,18 @@
     },
     ")"
   ],
+  "32f5da388dfb2d58": [
+    [
+      "count",
+      "plural",
+      {
+        "few": [["count"], " panele boczne"],
+        "many": [["count"], " paneli bocznych"],
+        "one": [["count"], " panel boczny"],
+        "other": [["count"], " panelu bocznego"]
+      }
+    ]
+  ],
   "69ca105f6ec74436": "Clipboard API is unavailable while copying thread link.",
   "2b8f395c7181185b": "Failed to copy thread link to the clipboard.",
   "daafa02c70a7cce4": "Could not update thread access",
@@ -6942,6 +6954,7 @@
   "4281388ca1ded73d": "Could not send prompt",
   "ae589d6338e686a9": "Udostępniony wątek",
   "3604c9ce839f4fe5": "Dismiss suggestion",
+  "e23aeecb5c0a873e": "Sugerowany prompt",
   "0808e0e7501a2c74": "Could not leave thread",
   "deb93ffdf82d6ce6": "Left thread",
   "e2618ea327289284": "Could not request access",
@@ -7526,6 +7539,7 @@
     " nie ma w Twoim checkoucie ani na jego zdalnym repozytorium."
   ],
   "b8897f915dc682a8": "Fork został utworzony, ale nie dotarł jeszcze do tego okna. Otwórz go z paska bocznego.",
+  "e8a54e49ccf57dac": ["Nie udało się dodać: ", ["panel"]],
   "b0b9c47fe2a32731": "Nie udało się utworzyć forka wątku",
   "44d69927a8fbc618": "Język transkrypcji",
   "44d8a71d6a8af6ff": "kanał wydań stable najnowszy nightly przedpremierowy",
@@ -10052,6 +10066,45 @@
   "5d74e0f8203d214e": "Rozwiązane lub odrzucone",
   "5d761add30f7c4ab": "Obcięty pas TIFF.",
   "5d79960ab601b701": "Wybierz skrót",
+  "33e104e2ad70b97d": "Wpisz adres strony Flamingo.",
+  "883341d8960bf8df": "Strona Flamingo",
+  "92c90ca9d74a6649": "Dodaj stronę Flamingo",
+  "b56df338e831ae9b": "Strona otworzy się obok tego wątku. Agenci mogą używać jej narzędzi, a członkowie zespołu, którzy widzą wątek, mogą ją otworzyć, jeśli mają dostęp we Flamingo.",
+  "3c485c889ab56b70": "Dodaj stronę",
+  "afe8c5ababe7780e": ["Nie skopiowano części: ", ["panel"]],
+  "9257c4999d2560d7": "Strona zawiera rekordy, do których nie masz dostępu.",
+  "946460d877e49484": ["Nie udało się usunąć: ", ["panel"]],
+  "ddface16b6f5ccb2": ["Usunięto z tego wątku: ", ["panel"]],
+  "e776120dd1b742d8": "Strona i jej dane nadal są we Flamingo.",
+  "950eea5fcee22343": "Przeładuj stronę",
+  "946b8fdd732afa23": "Otwórz stronę w przeglądarce",
+  "5621d208409b3e13": "Usuń z wątku",
+  "fdc1d111c1e2d0b6": [
+    [
+      "count",
+      "plural",
+      {
+        "few": [["count"], " narzędzia"],
+        "many": [["count"], " narzędzi"],
+        "one": [["count"], " narzędzie"],
+        "other": [["count"], " narzędzia"]
+      }
+    ]
+  ],
+  "25ea2071058b1949": "Ten panel boczny został usunięty z wątku",
+  "2c8367d3f03e52d4": "Zamknij",
+  "eb27c0af8733629a": "Nie można tu wyświetlić tej strony",
+  "d5d05e28b2c89caa": "Panele boczne pokazują strony z Flamingo.",
+  "8ee623d0d9b7223b": "Ładowanie strony…",
+  "1b18e1d950e8733b": "Strona się nie załadowała",
+  "81bc10c92e0fff13": "Sprawdź połączenie lub otwórz stronę w przeglądarce.",
+  "bf9c3de0da15722b": "Kopiowanie tej strony dla forka…",
+  "10b1304371108f07": "Zmiany wprowadzone tutaj nie wpłyną na oryginalny wątek.",
+  "5f89fc1f8220b357": "Ta strona nie została jeszcze skopiowana",
+  "e7b8db759cb1df28": "Nie udało się skopiować tej strony dla forka",
+  "da69e5e855d86dde": "Zaloguj się, aby ten fork otrzymał własną kopię strony.",
+  "9578b6cf5fc61185": "Agenci w tym wątku mogą używać tych narzędzi, gdy panel jest otwarty.",
+  "6a676baee24c6d31": ["Sugestia od: ", ["panel"]],
   "5d812e275b4725a8": [
     [
       "status",
@@ -24317,6 +24370,54 @@
       }
     ]
   ],
+  "584c6799994d209b": [
+    [
+      "count",
+      "plural",
+      {
+        "few": ["Odczytano panele boczne ", ["count"], " razy"],
+        "many": ["Odczytano panele boczne ", ["count"], " razy"],
+        "one": ["Odczytano panele boczne ", ["count"], " raz"],
+        "other": ["Odczytano panele boczne ", ["count"], " razy"]
+      }
+    ]
+  ],
+  "85ee75d30a59ece2": [
+    [
+      "count",
+      "plural",
+      {
+        "few": ["Próbowano odczytać panele boczne ", ["count"], " razy"],
+        "many": ["Próbowano odczytać panele boczne ", ["count"], " razy"],
+        "one": ["Próbowano odczytać panele boczne ", ["count"], " raz"],
+        "other": ["Próbowano odczytać panele boczne ", ["count"], " razy"]
+      }
+    ]
+  ],
+  "075857bab0f5b9cb": [
+    [
+      "count",
+      "plural",
+      {
+        "few": ["Użyto paneli bocznych ", ["count"], " razy"],
+        "many": ["Użyto paneli bocznych ", ["count"], " razy"],
+        "one": ["Użyto paneli bocznych ", ["count"], " raz"],
+        "other": ["Użyto paneli bocznych ", ["count"], " razy"]
+      }
+    ]
+  ],
+  "431bad7273f71eb0": [
+    [
+      "count",
+      "plural",
+      {
+        "few": ["Próbowano użyć paneli bocznych ", ["count"], " razy"],
+        "many": ["Próbowano użyć paneli bocznych ", ["count"], " razy"],
+        "one": ["Próbowano użyć paneli bocznych ", ["count"], " raz"],
+        "other": ["Próbowano użyć paneli bocznych ", ["count"], " razy"]
+      }
+    ]
+  ],
   "8ec5c44b3f65f9b9": [
     [
       "count",
@@ -26068,6 +26169,8 @@
   "f8df23da823ee450": "Nie udało się uzyskać dowodu linku środowiska.",
   "f8dffda1d3226be0": "T3 Connect jest niedostępne. Spróbuj ponownie.",
   "f8eb9982a2ef2897": "Otwórz powierzchnię",
+  "0e1ab75da9e1ca9b": "Panele boczne",
+  "ea4ef5a4aaed9b61": "Dodaj stronę Flamingo…",
   "f8eddc4f38cb578f": "Odfiltrowane",
   "f8f2d030df0575d0": "Wykonaj skrypt w przeglądarce podglądu",
   "f8f53a7be3e36bb7": [

@@ -6536,6 +6536,16 @@
     },
     ")"
   ],
+  "32f5da388dfb2d58": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " Seitenpanel"],
+        "other": [["count"], " Seitenpanels"]
+      }
+    ]
+  ],
   "69ca105f6ec74436": "Clipboard API is unavailable while copying thread link.",
   "2b8f395c7181185b": "Failed to copy thread link to the clipboard.",
   "daafa02c70a7cce4": "Could not update thread access",
@@ -6569,6 +6579,7 @@
   "4281388ca1ded73d": "Could not send prompt",
   "ae589d6338e686a9": "Geteilter Thread",
   "3604c9ce839f4fe5": "Dismiss suggestion",
+  "e23aeecb5c0a873e": "Vorgeschlagener Prompt",
   "0808e0e7501a2c74": "Could not leave thread",
   "deb93ffdf82d6ce6": "Left thread",
   "e2618ea327289284": "Could not request access",
@@ -7153,6 +7164,7 @@
     " weder in deinem Checkout noch auf dessen Remote vorhanden ist."
   ],
   "b8897f915dc682a8": "Der Fork wurde erstellt, ist aber in diesem Fenster noch nicht angekommen. Öffne ihn über die Seitenleiste.",
+  "e8a54e49ccf57dac": [["panel"], " konnte nicht hinzugefügt werden"],
   "b0b9c47fe2a32731": "Thread konnte nicht geforkt werden",
   "44d69927a8fbc618": "Transkriptionssprache",
   "44d8a71d6a8af6ff": "release-kanal stabil latest nightly vorabversion",
@@ -9533,6 +9545,43 @@
   "5d74e0f8203d214e": "Gelöst oder verworfen",
   "5d761add30f7c4ab": "Abgeschnittener TIFF-Streifen.",
   "5d79960ab601b701": "Tastenkürzel wählen",
+  "33e104e2ad70b97d": "Gib die Adresse einer Flamingo-Seite ein.",
+  "883341d8960bf8df": "Flamingo-Seite",
+  "92c90ca9d74a6649": "Flamingo-Seite hinzufügen",
+  "b56df338e831ae9b": "Die Seite wird neben diesem Thread geöffnet. Agenten können ihre Tools verwenden, und Teammitglieder, die den Thread sehen, können sie öffnen, wenn sie in Flamingo Zugriff haben.",
+  "3c485c889ab56b70": "Seite hinzufügen",
+  "afe8c5ababe7780e": ["Ein Teil von ", ["panel"], " wurde nicht kopiert"],
+  "9257c4999d2560d7": "Die Seite enthält Einträge, auf die du keinen Zugriff hast.",
+  "946460d877e49484": [["panel"], " konnte nicht entfernt werden"],
+  "ddface16b6f5ccb2": [["panel"], " wurde aus diesem Thread entfernt"],
+  "e776120dd1b742d8": "Die Seite und ihre Daten sind weiterhin in Flamingo.",
+  "950eea5fcee22343": "Seite neu laden",
+  "946b8fdd732afa23": "Seite im Browser öffnen",
+  "5621d208409b3e13": "Aus Thread entfernen",
+  "fdc1d111c1e2d0b6": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " Tool"],
+        "other": [["count"], " Tools"]
+      }
+    ]
+  ],
+  "25ea2071058b1949": "Dieses Seitenpanel wurde aus dem Thread entfernt",
+  "2c8367d3f03e52d4": "Schließen",
+  "eb27c0af8733629a": "Diese Seite kann hier nicht angezeigt werden",
+  "d5d05e28b2c89caa": "Seitenpanels zeigen Seiten aus Flamingo.",
+  "8ee623d0d9b7223b": "Seite wird geladen…",
+  "1b18e1d950e8733b": "Die Seite wurde nicht geladen",
+  "81bc10c92e0fff13": "Prüfe deine Verbindung oder öffne die Seite im Browser.",
+  "bf9c3de0da15722b": "Diese Seite wird für den Fork kopiert…",
+  "10b1304371108f07": "Änderungen hier wirken sich nicht auf den ursprünglichen Thread aus.",
+  "5f89fc1f8220b357": "Diese Seite wurde noch nicht kopiert",
+  "e7b8db759cb1df28": "Diese Seite konnte nicht für den Fork kopiert werden",
+  "da69e5e855d86dde": "Melde dich an, damit dieser Fork eine eigene Kopie der Seite erhält.",
+  "9578b6cf5fc61185": "Agenten in diesem Thread können diese Tools verwenden, solange das Panel geöffnet ist.",
+  "6a676baee24c6d31": ["Vorgeschlagen von ", ["panel"]],
   "5d812e275b4725a8": [
     [
       "status",
@@ -22840,6 +22889,46 @@
       }
     ]
   ],
+  "584c6799994d209b": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Seitenpanels ", ["count"], "-mal gelesen"],
+        "other": ["Seitenpanels ", ["count"], "-mal gelesen"]
+      }
+    ]
+  ],
+  "85ee75d30a59ece2": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], "-mal versucht, Seitenpanels zu lesen"],
+        "other": [["count"], "-mal versucht, Seitenpanels zu lesen"]
+      }
+    ]
+  ],
+  "075857bab0f5b9cb": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Seitenpanels ", ["count"], "-mal verwendet"],
+        "other": ["Seitenpanels ", ["count"], "-mal verwendet"]
+      }
+    ]
+  ],
+  "431bad7273f71eb0": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], "-mal versucht, Seitenpanels zu verwenden"],
+        "other": [["count"], "-mal versucht, Seitenpanels zu verwenden"]
+      }
+    ]
+  ],
   "8ec5c44b3f65f9b9": [
     [
       "count",
@@ -24489,6 +24578,8 @@
   "f8df23da823ee450": "Der Nachweis für die Umgebungsverknüpfung konnte nicht abgerufen werden.",
   "f8dffda1d3226be0": "T3 Connect ist nicht verfügbar. Versuche es erneut.",
   "f8eb9982a2ef2897": "Eine Ansicht öffnen",
+  "0e1ab75da9e1ca9b": "Seitenpanels",
+  "ea4ef5a4aaed9b61": "Flamingo-Seite hinzufügen…",
   "f8eddc4f38cb578f": "Gefiltert",
   "f8f2d030df0575d0": "Skript im Vorschaubrowser auswerten",
   "f8f53a7be3e36bb7": [

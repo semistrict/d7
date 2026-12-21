@@ -13277,6 +13277,46 @@
       }
     ]
   ],
+  "584c6799994d209b": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Leu painéis laterais ", ["count"], " vez"],
+        "other": ["Leu painéis laterais ", ["count"], " vezes"]
+      }
+    ]
+  ],
+  "85ee75d30a59ece2": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tentou ler painéis laterais ", ["count"], " vez"],
+        "other": ["Tentou ler painéis laterais ", ["count"], " vezes"]
+      }
+    ]
+  ],
+  "075857bab0f5b9cb": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Usou painéis laterais ", ["count"], " vez"],
+        "other": ["Usou painéis laterais ", ["count"], " vezes"]
+      }
+    ]
+  ],
+  "431bad7273f71eb0": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tentou usar painéis laterais ", ["count"], " vez"],
+        "other": ["Tentou usar painéis laterais ", ["count"], " vezes"]
+      }
+    ]
+  ],
   "8ec5c44b3f65f9b9": [
     [
       "count",

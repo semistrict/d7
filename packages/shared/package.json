@@ -5,6 +5,10 @@
   "exports": {
     "./directoryEntries": "./src/directoryEntries.ts",
     "./read-aloud": "./src/readAloud.ts",
+    "./flamingoEmbed": {
+      "types": "./src/flamingoEmbed.ts",
+      "import": "./src/flamingoEmbed.ts"
+    },
     "./formatBytes": {
       "types": "./src/formatBytes.ts",
       "import": "./src/formatBytes.ts"

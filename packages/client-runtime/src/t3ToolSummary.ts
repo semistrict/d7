@@ -1666,6 +1666,52 @@ export function summarizeT3ToolCalls(
           );
       break;
     }
+    case "side-panel-read": {
+      const count = selected.length;
+      label = done
+        ? resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`Read side panels ${{ count }} time`,
+                other: part`Read side panels ${{ count }} times`,
+              },
+            )}`,
+          )
+        : resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`Tried to read side panels ${{ count }} time`,
+                other: part`Tried to read side panels ${{ count }} times`,
+              },
+            )}`,
+          );
+      break;
+    }
+    case "side-panel-use": {
+      const count = selected.length;
+      label = done
+        ? resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`Used side panels ${{ count }} time`,
+                other: part`Used side panels ${{ count }} times`,
+              },
+            )}`,
+          )
+        : resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`Tried to use side panels ${{ count }} time`,
+                other: part`Tried to use side panels ${{ count }} times`,
+              },
+            )}`,
+          );
+      break;
+    }
     case "terminal-read": {
       const count = selected.length;
       label = done

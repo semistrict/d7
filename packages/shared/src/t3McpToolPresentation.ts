@@ -60,6 +60,8 @@ export type T3McpToolSummaryAction =
   | "widget-set"
   | "widget-list"
   | "widget-delete"
+  | "side-panel-read"
+  | "side-panel-use"
   | "terminal-read"
   | "terminal-use"
   | "mcp-server-list"
@@ -470,6 +472,10 @@ const T3_MCP_TOOL_DEFINITIONS = {
     ["Delete", "Deleting", "Deleted", "a Home Screen widget"],
     "widget-delete",
   ),
+  side_panel_list: tool(["List", "Listing", "Listed", "side panels"], "side-panel-read"),
+  side_panel_open: tool(["Open", "Opening", "Opened", "a side panel"], "side-panel-use"),
+  side_panel_call: tool(["Use", "Using", "Used", "a side panel"], "side-panel-use"),
+  side_panel_remove: tool(["Remove", "Removing", "Removed", "a side panel"], "side-panel-use"),
   terminal_list: tool(["List", "Listing", "Listed", "terminals"], "terminal-read"),
   terminal_read: tool(["Read", "Reading", "Read", "a terminal"], "terminal-read"),
   terminal_open: tool(["Open", "Opening", "Opened", "a terminal"], "terminal-use"),

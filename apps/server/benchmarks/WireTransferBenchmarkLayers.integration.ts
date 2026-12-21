@@ -105,6 +105,7 @@ import * as SourceControlBuiltInDrivers from "../src/sourceControl/builtInDriver
 import * as SourceControlProviderRegistry from "../src/sourceControl/SourceControlProviderRegistry.ts";
 import * as SourceControlRepositoryService from "../src/sourceControl/SourceControlRepositoryService.ts";
 import * as AnalyticsService from "../src/telemetry/AnalyticsService.ts";
+import * as SidePanelBroker from "../src/sidePanels/SidePanelBroker.ts";
 import * as TerminalLayoutBroker from "../src/terminal/TerminalLayoutBroker.ts";
 import * as TerminalManager from "../src/terminal/Manager.ts";
 import * as TextGeneration from "../src/textGeneration/TextGeneration.ts";
@@ -330,6 +331,7 @@ export function makeWireBenchmarkServicesLayer(input: WireBenchmarkServicesInput
     ),
     Layer.succeed(TerminalManager.TerminalManager, input.terminalManager),
     TerminalLayoutBroker.layer,
+    SidePanelBroker.layer,
     Layer.succeed(
       HostResources.HostResources,
       HostResources.HostResources.of({

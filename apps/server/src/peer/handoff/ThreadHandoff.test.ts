@@ -8,6 +8,7 @@ import {
   NodeId,
   linkOriginIsFenced,
   MessageId,
+  SidePanelId,
   OrchestratorMcpFailure,
   OrchestrationV2TurnItem,
   type OrchestrationV2ThreadProjection,
@@ -569,6 +570,13 @@ it.live.each([
         const a = yield* makeLaptop(laptopRepo, laptopTurns, undefined, dropped);
         yield* linkTo(a.links, b, "full-access");
         yield* seedThread(a, laptopRepo);
+        yield* a.orchestrator.dispatch({
+          type: "thread.side-panel.set",
+          commandId: CommandId.make("command:panel:laptop-login"),
+          threadId,
+          panelId: SidePanelId.make("board"),
+          panel: { name: "Board", url: "https://flamingo.semistrict.com/s/acme/board/" },
+        });
 
         // The thread's work on the laptop: an unpushed commit, then uncommitted edits.
         yield* git(laptopRepo, ["checkout", "--quiet", "-b", "fix/login"]);
@@ -612,6 +620,10 @@ it.live.each([
         // On the box: the thread, its history, its first run with that context.
         const there = yield* idle(b.orchestrator, moved.threadId);
         expect(there.thread.historyOrigin).toBe("v1_import");
+        // The same page, not a copy of it.
+        expect(there.thread.sidePanels).toEqual([
+          { id: "board", name: "Board", url: "https://flamingo.semistrict.com/s/acme/board/" },
+        ]);
         expect(there.messages.some((message) => message.text.includes("LAPTOP_QUESTION"))).toBe(
           true,
         );

@@ -162,6 +162,7 @@ import * as Stream from "effect/Stream";
 
 import * as ProjectStore from "./ProjectStore.ts";
 import * as TaskFolderStore from "../workspace/TaskFolderStore.ts";
+import { applySidePanelCommand } from "../sidePanels/threadSidePanels.ts";
 import { remoteQuestionMessagePrefix } from "../peer/remoteQuestion.ts";
 import {
   isCheckpointRestoreIsolated,
@@ -815,6 +816,8 @@ function commandThreadId(command: OrchestrationV2ServerCommand): ThreadId {
     case "thread.active.reorder":
     case "thread.tag.set":
     case "thread.group.set":
+    case "thread.side-panel.set":
+    case "thread.side-panel.copied":
     case "thread.tool-overrides.set":
     case "thread.persistent-identity.set":
     case "thread.visit":
@@ -5396,6 +5399,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           | "thread.pin.reorder"
           | "thread.tag.set"
           | "thread.group.set"
+          | "thread.side-panel.set"
+          | "thread.side-panel.copied"
           | "thread.tool-overrides.set"
           | "thread.persistent-identity.set"
           | "thread.active.reorder"
@@ -5586,6 +5591,20 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         });
       }
       if (sameThreadGroup(command.group, thread.group)) return;
+    }
+    let sidePanels = thread.sidePanels;
+    if (command.type === "thread.side-panel.set" || command.type === "thread.side-panel.copied") {
+      const current = thread.sidePanels ?? [];
+      const applied = applySidePanelCommand(current, command);
+      if (typeof applied === "string") {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: applied,
+        });
+      }
+      if (applied === current) return;
+      sidePanels = applied;
     }
     if (
       command.type === "thread.metadata.update" &&
@@ -6404,6 +6423,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                 snoozedAt: now,
                 updatedAt: now,
               };
+        case "thread.side-panel.set":
+        case "thread.side-panel.copied":
+          return { ...thread, sidePanels };
         case "thread.tag.set": {
           const current = thread.tags ?? [];
           return {
@@ -6993,6 +7015,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           return "thread.tags-updated" as const;
         // Like a tag, a group is organization and not activity. Older clients decode this event.
         case "thread.group.set":
+          return "thread.tags-updated" as const;
+        // Older clients decode this event too, and keep what they do not know.
+        case "thread.side-panel.set":
+        case "thread.side-panel.copied":
           return "thread.tags-updated" as const;
         case "thread.tool-overrides.set":
           return "thread.tool-overrides-updated" as const;
@@ -19553,6 +19579,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       case "thread.active.reorder":
       case "thread.tag.set":
       case "thread.group.set":
+      case "thread.side-panel.set":
+      case "thread.side-panel.copied":
       case "thread.tool-overrides.set":
       case "thread.persistent-identity.set":
       case "thread.mark-unread":
@@ -20190,6 +20218,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           command.type === "queued-run.reorder" ||
           // A group the thread already has changes nothing; a launch claims its command id this way.
           command.type === "thread.group.set" ||
+          command.type === "thread.side-panel.set" ||
+          command.type === "thread.side-panel.copied" ||
           command.type === "thread.watch.set" ||
           (command.type === "thread.delete" && command.onlyIfUnused === true),
         (_planned) =>

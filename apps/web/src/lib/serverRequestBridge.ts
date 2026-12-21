@@ -11,14 +11,18 @@ const REMEMBERED_REQUESTS = 512;
 /**
  * Receives requests the server sends this tab for an environment. The returned `retain` keeps the
  * subscription open until every holder has released it. Each request is handled once, although a
- * new subscription can start with the last one again.
+ * new subscription can start with the last message again.
  */
-export function createServerRequestBridge<Request extends { readonly requestId: string }>(options: {
-  readonly requests: (
+export function createServerRequestBridge<
+  Message,
+  Request extends { readonly requestId: string },
+>(options: {
+  readonly messages: (
     environmentId: EnvironmentId,
-  ) => Atom.Atom<AsyncResult.AsyncResult<Request, unknown>>;
+  ) => Atom.Atom<AsyncResult.AsyncResult<Message, unknown>>;
+  readonly requestsIn: (message: Message) => ReadonlyArray<Request>;
   readonly handle: (environmentId: EnvironmentId, request: Request) => void;
-  readonly onConnect?: (environmentId: EnvironmentId) => void;
+  readonly onMessage?: (environmentId: EnvironmentId, message: Message) => void;
 }): (environmentId: EnvironmentId) => () => void {
   const connections = new Map<
     EnvironmentId,
@@ -51,14 +55,15 @@ export function createServerRequestBridge<Request extends { readonly requestId: 
       existing.holders += 1;
     } else {
       const unsubscribe = appAtomRegistry.subscribe(
-        options.requests(environmentId),
+        options.messages(environmentId),
         (result) => {
-          if (AsyncResult.isSuccess(result)) receive(environmentId, result.value);
+          if (!AsyncResult.isSuccess(result)) return;
+          options.onMessage?.(environmentId, result.value);
+          for (const request of options.requestsIn(result.value)) receive(environmentId, request);
         },
         { immediate: true },
       );
       connections.set(environmentId, { unsubscribe, holders: 1 });
-      options.onConnect?.(environmentId);
     }
     return () => release(environmentId);
   };

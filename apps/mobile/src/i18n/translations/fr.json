@@ -13321,6 +13321,46 @@
       }
     ]
   ],
+  "584c6799994d209b": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Panneaux latéraux lus ", ["count"], " fois"],
+        "other": ["Panneaux latéraux lus ", ["count"], " fois"]
+      }
+    ]
+  ],
+  "85ee75d30a59ece2": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " tentative de lecture des panneaux latéraux"],
+        "other": [["count"], " tentatives de lecture des panneaux latéraux"]
+      }
+    ]
+  ],
+  "075857bab0f5b9cb": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Panneaux latéraux utilisés ", ["count"], " fois"],
+        "other": ["Panneaux latéraux utilisés ", ["count"], " fois"]
+      }
+    ]
+  ],
+  "431bad7273f71eb0": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " tentative d’utilisation des panneaux latéraux"],
+        "other": [["count"], " tentatives d’utilisation des panneaux latéraux"]
+      }
+    ]
+  ],
   "8ec5c44b3f65f9b9": [
     [
       "count",

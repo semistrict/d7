@@ -35,6 +35,7 @@ import {
   ThreadPullRequestLinkSource,
 } from "./threadPullRequest.ts";
 import { secretRequestPageUrl } from "./secretRequest.ts";
+import { MAX_THREAD_SIDE_PANELS, ThreadSidePanel } from "./sidePanel.ts";
 import { hasOnlyPairedSurrogates } from "./threadMetadataMcp.ts";
 import { LastThreadTitleRegeneration, ThreadTitleRegeneration } from "./threadTitle.ts";
 import {
@@ -822,6 +823,10 @@ export const MAX_HANDOFF_SUBAGENT_BRANCHES = 500;
 
 export const OrchestratorMcpThreadImportInput = Schema.Struct({
   group: Schema.optional(ThreadGroup),
+  /** Moved as they are: the thread keeps its pages, unlike a fork. */
+  sidePanels: Schema.optional(
+    Schema.Array(ThreadSidePanel).check(Schema.isMaxLength(MAX_THREAD_SIDE_PANELS)),
+  ),
   /** Where the conversation comes from; with `handoffId`, this names the import. */
   source: Schema.Struct({
     environmentId: EnvironmentId,

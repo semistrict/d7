@@ -60,6 +60,13 @@ import { useLogicalProjectEnvironments } from "../hooks/useLogicalProjectEnviron
 import { useStableCallback } from "../hooks/useStableCallback";
 import { useProjectScriptEditing } from "./chat/useProjectScriptEditing";
 import { RightPanelSurfaceContent } from "./chat/RightPanelSurfaceContent";
+import { retainSidePanelBridge } from "../sidePanels/sidePanelBridge";
+import {
+  selectThreadSidePanelSuggestions,
+  useSidePanelSuggestionStore,
+} from "../sidePanels/sidePanelSuggestionStore";
+import { openAddSidePanelDialog } from "./sidePanels/AddSidePanelDialog";
+import { sidePanelSuggestionBannerItem } from "./sidePanels/sidePanelSuggestionBannerItem";
 import {
   filterNonRolledBackSubagentShells,
   hasAnyThreadSubagents,
@@ -125,6 +132,8 @@ import {
   type ServerProvider,
   type OrchestrationV2ProjectedTurnItem,
   type ScopedThreadRef,
+  SidePanelId,
+  type ThreadSidePanel,
   type ThreadContextRecord,
   type ThreadId,
   ProviderInteractionMode,
@@ -507,6 +516,7 @@ import {
 } from "./ChatView.logic";
 
 const EMPTY_PROVIDERS: ServerProvider[] = [];
+const EMPTY_SIDE_PANELS: ReadonlyArray<ThreadSidePanel> = [];
 const ACTIVE_RUN_STATUSES: ReadonlySet<string> = new Set([
   "preparing",
   "queued",
@@ -2350,6 +2360,15 @@ export default function ChatView(props: ChatViewProps) {
     () => (embedded || poppedOut ? undefined : subscribeSnapShotComposerFocus(focusComposerStable)),
     [embedded, poppedOut, focusComposerStable],
   );
+  const sidePanelsOffered =
+    !embedded &&
+    environmentById.get(environmentId)?.serverConfig?.environment.capabilities.sidePanels === true;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- holds the environment's side panel requests open, so its agents can open panels here
+  useEffect(
+    () =>
+      sidePanelsOffered && canOperateThread ? retainSidePanelBridge(environmentId) : undefined,
+    [canOperateThread, environmentId, sidePanelsOffered],
+  );
   const agentsArrangeTerminals =
     environmentById.get(environmentId)?.serverConfig?.environment.capabilities.terminalLayout ===
     true;
@@ -2361,21 +2380,52 @@ export default function ChatView(props: ChatViewProps) {
         : undefined,
     [agentsArrangeTerminals, environmentId, threadId],
   );
+  const sidePanels = serverProjection?.thread.sidePanels ?? EMPTY_SIDE_PANELS;
+  const openSidePanelStable = useStableCallback((panelId: SidePanelId) =>
+    useRightPanelStore.getState().openSidePanel(routeThreadRef, panelId),
+  );
+  const addSidePanelStable = useStableCallback(() => openAddSidePanelDialog(routeThreadRef));
+  const uncopiedSidePanelIds = canOperateThread
+    ? sidePanels.flatMap((panel) => (panel.copyPending ? [panel.id] : [])).join("\n")
+    : "";
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a fork's panels get their own copy from the page itself, which only an open panel can ask
+  useEffect(() => {
+    if (embedded || uncopiedSidePanelIds === "") return;
+    for (const panelId of uncopiedSidePanelIds.split("\n")) {
+      useRightPanelStore
+        .getState()
+        .openSidePanel(scopeThreadRef(environmentId, threadId), SidePanelId.make(panelId), true);
+    }
+  }, [embedded, environmentId, threadId, uncopiedSidePanelIds]);
+  const sidePanelSuggestionsByThreadKey = useSidePanelSuggestionStore((store) => store.byThreadKey);
+  const sidePanelSuggestions = selectThreadSidePanelSuggestions(
+    sidePanelSuggestionsByThreadKey,
+    activeThreadRef,
+  );
+  const appendToComposer = (text: string): boolean => {
+    if (!composerRef.current?.insertTextAtEnd(text, { ensureLeadingBoundary: true })) {
+      toastManager.add({
+        type: "error",
+        title: gt`Unable to add to chat`,
+        description: gt`The composer is busy; try again once it is ready.`,
+      });
+      return false;
+    }
+    scheduleComposerFocusStable();
+    return true;
+  };
+  const appendToComposerStable = useStableCallback(appendToComposer);
   const insertArtifactTemplate = (template: CodexArtifactTemplate) => {
     const composer = composerRef.current;
     if (!composer) return;
 
     const currentDraft = composer.getSendContext().prompt;
     const prompt = codexArtifactTemplatePromptToAppend(currentDraft, template);
-    if (prompt !== null && !composer.insertTextAtEnd(prompt, { ensureLeadingBoundary: true })) {
-      toastManager.add({
-        type: "error",
-        title: gt`Unable to add to chat`,
-        description: gt`The composer is busy; try again once it is ready.`,
-      });
+    if (prompt === null) {
+      scheduleComposerFocusStable();
       return;
     }
-    scheduleComposerFocusStable();
+    appendToComposer(prompt);
   };
   const insertArtifactTemplateStable = useStableCallback(insertArtifactTemplate);
   const sendAppMessage = async (text: string) => {
@@ -3218,7 +3268,7 @@ export default function ChatView(props: ChatViewProps) {
     messages,
   );
   const threadHandoffBannerItem = useThreadHandoffBannerItem(activeThreadShell);
-  const composerBannerItems = (() => {
+  const composerNoticeItems = (() => {
     const handoffItems = threadHandoffBannerItem === null ? [] : [threadHandoffBannerItem];
     const fallbackSelection = draftFallback?.selection;
     const defaultSelection =
@@ -3889,6 +3939,56 @@ export default function ChatView(props: ChatViewProps) {
     );
   };
   const handleSendPromptSuggestionStable = useStableCallback(handleSendPromptSuggestion);
+  const composerSendBusy =
+    (isSendBusy && !sendQueuesBehindSetup) ||
+    (setupQueueSendThreadKey !== null && setupQueueSendThreadKey === activeThreadKey) ||
+    queuedRunEdit.isSaving ||
+    isResuming;
+  const composerSendDisabledReason = !canOperateThread
+    ? gt`This connection cannot change threads.`
+    : ((missingWorkspace && !queuedRunEdit.isEditing ? gt`Workspace folder missing` : null) ??
+      threadHandoffSendBlockReason(activeThreadShell, messages) ??
+      (isEnvironmentChanging
+        ? gt`Preparing machine`
+        : isRevertingCheckpoint
+          ? gt`Rewinding conversation`
+          : feedbackUploading
+            ? gt`Sending feedback`
+            : threadDetailLoading
+              ? gt`Messages loading`
+              : worktreeSetupBlocksSend
+                ? gt`Preparing worktree`
+                : projectCloneSendBlockReason));
+  const suggestionSendDisabled =
+    composerSendBusy ||
+    composerSendDisabledReason !== null ||
+    missingWorkspace !== null ||
+    activeEnvironmentUnavailable;
+  const composerBannerItems = [
+    ...composerNoticeItems,
+    ...(activeThreadRef === null
+      ? []
+      : sidePanelSuggestions.map((suggestion) => {
+          const dismiss = () =>
+            useSidePanelSuggestionStore.getState().dismiss(activeThreadRef, suggestion.id);
+          return sidePanelSuggestionBannerItem(
+            {
+              suggestion,
+              sendDisabled: suggestionSendDisabled,
+              onSend: async () => {
+                const sent = await handleSendPromptSuggestionStable(suggestion.prompt);
+                if (sent) dismiss();
+                return sent;
+              },
+              onEdit: () => {
+                if (appendToComposerStable(suggestion.prompt)) dismiss();
+              },
+              onDismiss: dismiss,
+            },
+            messages,
+          );
+        })),
+  ];
   const sendPreviewAnnotation = (
     annotation: PreviewAnnotationPayload,
     image: ComposerImageAttachment | null,
@@ -4248,6 +4348,9 @@ export default function ChatView(props: ChatViewProps) {
             : undefined,
       }}
       issuesSupported={serverConfig?.environment.capabilities.issues === true}
+      sidePanels={sidePanels}
+      threadTitle={activeThread.title}
+      canOperateThread={canOperateThread}
       files={{
         projectId: activeProject?.id,
         projectName: activeProject?.title ?? null,
@@ -4632,18 +4735,7 @@ export default function ChatView(props: ChatViewProps) {
                         <ThreadPromptSuggestionsTray
                           threadId={activePromptSuggestionThreadId}
                           isOwner
-                          disabledSend={
-                            (isSendBusy && !sendQueuesBehindSetup) ||
-                            (setupQueueSendThreadKey !== null &&
-                              setupQueueSendThreadKey === activeThreadKey) ||
-                            queuedRunEdit.isSaving ||
-                            isResuming ||
-                            activeEnvironmentUnavailable ||
-                            !canOperateThread ||
-                            missingWorkspace !== null ||
-                            isRevertingCheckpoint ||
-                            threadDetailLoading
-                          }
+                          disabledSend={suggestionSendDisabled}
                           onSendSuggestion={handleSendPromptSuggestionStable}
                         />
                       ) : null}
@@ -4722,34 +4814,10 @@ export default function ChatView(props: ChatViewProps) {
                                 phase={phase}
                                 canSteer={canSteer}
                                 canInterrupt={canInterruptRunningThread}
-                                isSendBusy={
-                                  (isSendBusy && !sendQueuesBehindSetup) ||
-                                  (setupQueueSendThreadKey !== null &&
-                                    setupQueueSendThreadKey === activeThreadKey) ||
-                                  queuedRunEdit.isSaving ||
-                                  isResuming
-                                }
+                                isSendBusy={composerSendBusy}
                                 canResume={canResume && missingWorkspace === null}
                                 isRevertingCheckpoint={isRevertingCheckpoint}
-                                sendDisabledReason={
-                                  !canOperateThread
-                                    ? gt`This connection cannot change threads.`
-                                    : ((missingWorkspace && !queuedRunEdit.isEditing
-                                        ? gt`Workspace folder missing`
-                                        : null) ??
-                                      threadHandoffSendBlockReason(activeThreadShell, messages) ??
-                                      (isEnvironmentChanging
-                                        ? gt`Preparing machine`
-                                        : isRevertingCheckpoint
-                                          ? gt`Rewinding conversation`
-                                          : feedbackUploading
-                                            ? gt`Sending feedback`
-                                            : threadDetailLoading
-                                              ? gt`Messages loading`
-                                              : worktreeSetupBlocksSend
-                                                ? gt`Preparing worktree`
-                                                : projectCloneSendBlockReason))
-                                }
+                                sendDisabledReason={composerSendDisabledReason}
                                 isPreparingWorktree={isPreparingWorktree && !sendQueuesBehindSetup}
                                 scrollToEndShown={showScrollToBottom && !isThreadFindActive}
                                 bannerItems={
@@ -5147,6 +5215,15 @@ export default function ChatView(props: ChatViewProps) {
           onAddDevice={addDeviceSurfaceStable}
           onAddSubagents={isServerThread ? addSubagentsSurfaceStable : undefined}
           onAddSideChat={sideChatsOffered ? openSideChatStable : undefined}
+          sidePanels={
+            sidePanelsOffered && isServerThread
+              ? {
+                  panels: sidePanels,
+                  onOpen: openSidePanelStable,
+                  onAdd: canOperateThread ? addSidePanelStable : undefined,
+                }
+              : undefined
+          }
           browserAvailable={canOperatePreview && browserAvailable}
           terminalAvailable={activeProject !== null && canOperateTerminal}
           diffAvailable={diffAvailable}
