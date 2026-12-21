@@ -1,5 +1,5 @@
 import { useLocation, useNavigate } from "@tanstack/react-router";
-import { T, useGT, Var } from "gt-react";
+import { part, plural, T, useGT, Var } from "gt-react";
 import { EyeIcon, XIcon } from "lucide-react";
 import { useEffect, useEffectEvent, useRef } from "react";
 import { DockyardMemberAvatar } from "../DockyardMemberAvatar";
@@ -10,6 +10,7 @@ import {
   markMentionsRead,
   respondAccessRequest,
   type OrgMentionNotification,
+  type OrgPickupableTask,
   type OrgThreadAccessRequest,
   type OrgThreadPromptSuggestion,
 } from "./multiplayerApi";
@@ -22,6 +23,7 @@ import {
   subscribeAccessRequestCreated,
   subscribeMentionCreated,
   subscribePromptSuggestionCreated,
+  subscribeTaskDue,
   useFollowingPeer,
 } from "./multiplayerLiveStore";
 
@@ -248,6 +250,36 @@ function FollowNavigatorActive() {
     });
   });
 
+  const onTaskDue = useEffectEvent((task: OrgPickupableTask) => {
+    const workstreamLabel = task.workstreamTitle.trim() || gt`a workstream`;
+    const failingDescription =
+      task.failingCheckCount > 0
+        ? gt`${{ workstream: workstreamLabel }} · ${plural(
+            { count: task.failingCheckCount },
+            {
+              one: part`${{ count: task.failingCheckCount }} failing check`,
+              other: part`${{ count: task.failingCheckCount }} failing checks`,
+            },
+          )}`
+        : gt`Ready to pick up in ${{ workstream: workstreamLabel }}`;
+
+    toastManager.add({
+      type: task.failingCheckCount > 0 ? "warning" : "info",
+      title: gt`Task due: ${{ title: task.item.title }}`,
+      description: failingDescription,
+      timeout: 10_000,
+      actionProps: {
+        children: gt({ context: "verb, opens the workstream for a due task" })`Open`,
+        onClick: () => {
+          void navigate({
+            to: "/workstreams/$workstreamId",
+            params: { workstreamId: task.workstreamId },
+          });
+        },
+      },
+    });
+  });
+
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to real-time mention notifications to pop an actionable toast
   useEffect(() => subscribeMentionCreated((mention) => onMentionCreated(mention)), []);
 
@@ -259,6 +291,9 @@ function FollowNavigatorActive() {
     () => subscribePromptSuggestionCreated((suggestion) => onPromptSuggestionCreated(suggestion)),
     [],
   );
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to real-time scheduled task due notifications to pop an actionable toast
+  useEffect(() => subscribeTaskDue((task) => onTaskDue(task)), []);
 
   if (!followingPeer) return null;
 

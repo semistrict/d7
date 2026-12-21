@@ -4,28 +4,37 @@ import {
   refreshDockyardContextNow,
   type DockyardContext,
 } from "~/lib/dockyardApi";
-import type {
-  MultiplayerLiveServerEvent,
-  OrgMentionNotification,
-  OrgPresencePeer,
-  OrgThreadAccessRequest,
-  OrgThreadPromptSuggestion,
-  WorkstreamItemRecord,
-  WorkstreamSummary,
+import {
+  suggestOrgTask,
+  type MultiplayerLiveServerEvent,
+  type OrgMentionNotification,
+  type OrgPickupableTask,
+  type OrgPresencePeer,
+  type OrgThreadAccessRequest,
+  type OrgThreadPromptSuggestion,
+  type WorkstreamItemRecord,
+  type WorkstreamSummary,
 } from "./multiplayerApi";
 import {
   applyAccessRequestUpdated,
   applyMentionsRead,
   applyPromptSuggestionUpdated,
+  applyTaskDeleted,
+  applyTaskSuggested,
+  applyTaskSuggestionRemoved,
+  applyTaskUpdated,
   applyThreadAccessUpdated,
   clearComposerTyping,
+  getActiveClaimedTaskForThreadSnapshot,
   getFollowingPeerSnapshot,
   getFollowingUserIdSnapshot,
   getIncomingAccessRequestsSnapshot,
   getIncomingPromptSuggestionsSnapshot,
   getMentionsSnapshot,
   getOnlineOrgPeersSnapshot,
+  getOrgPickupTasksSnapshot,
   getOutgoingAccessRequestForThreadSnapshot,
+  getPendingTaskSuggestionsSnapshot,
   getSharedThreadsSnapshot,
   getThreadAccessSnapshot,
   getThreadPeersSnapshot,
@@ -35,6 +44,7 @@ import {
   getWorkstreamDetailSnapshot,
   getWorkstreamPeersSnapshot,
   getWorkstreamsSnapshot,
+  loadOrgTasks,
   loadPromptSuggestions,
   loadThreadPromptSuggestions,
   loadWorkstreamDetail,
@@ -48,7 +58,9 @@ import {
   subscribeMentionCreated,
   subscribeMultiplayerLiveStore,
   subscribePromptSuggestionCreated,
+  subscribeTaskDue,
 } from "./multiplayerLiveStore";
+import { buildTaskHandoffPrompt, matchProjectForTask } from "./taskExecution";
 
 class MockWebSocket {
   static readonly CONNECTING = 0;
@@ -867,5 +879,437 @@ describe("multiplayerLiveStore", () => {
       unsubscribeCreated();
       unsubscribe();
     }
+  });
+
+  it("tracks pickupTasks, pendingTaskSuggestions, task WS events, workstream detail sync, and org-switch reset", async () => {
+    let activeContext: DockyardContext | null = makeContext("org_acme", "acme", "usr_alice");
+    const makeOrgTask = (
+      id: string,
+      overrides?: Partial<Omit<OrgPickupableTask, "item">> & {
+        readonly item?: Partial<WorkstreamItemRecord>;
+      },
+    ): OrgPickupableTask => ({
+      workstreamId: overrides?.workstreamId ?? "ws_rollout",
+      workstreamTitle: overrides?.workstreamTitle ?? "Checkout Rollout",
+      workstreamTeamSlug: overrides?.workstreamTeamSlug ?? "core-eng",
+      failingCheckCount: overrides?.failingCheckCount ?? 0,
+      totalCheckCount: overrides?.totalCheckCount ?? 2,
+      passingCheckCount: overrides?.passingCheckCount ?? 2,
+      item: {
+        id,
+        workstreamId: overrides?.workstreamId ?? "ws_rollout",
+        kind: "task",
+        title: `Task ${id}`,
+        body: "Verify rollout metrics",
+        status: "todo",
+        filingState: "filed",
+        author: { userId: "usr_alice", displayName: "Alice Chen", avatarUrl: null },
+        ...overrides?.item,
+      },
+    });
+
+    const initialPickup = makeOrgTask("task_1", {
+      item: {
+        title: "Roll out to 10%",
+        schedule: {
+          triggerKind: "immediate",
+          state: "ready",
+          scheduledAt: null,
+          dependsOnTaskId: null,
+          delayMs: null,
+          avoidWeekends: true,
+          timezone: "UTC",
+          dueAt: 1_700_000_000_000,
+          gateMode: "warn_on_failing_checks",
+          snoozedUntil: null,
+          lastNotifiedAt: null,
+        },
+      },
+    });
+
+    const initialSuggestion = makeOrgTask("task_sug_1", {
+      item: {
+        title: "Follow up on retry metrics",
+        filingState: "pending",
+        autoFileAt: 1_700_000_006_000,
+        provenance: {
+          filedByKind: "agent",
+          controllingUserId: "usr_alice",
+          controllingUserDisplayName: "Alice Chen",
+          controllingUserAvatarUrl: null,
+          agent: {
+            provider: "claude",
+            providerInstanceId: "claude",
+            model: "Claude Opus 5.5",
+            effort: "high",
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            persistentAgentName: null,
+          },
+          source: {
+            threadId: "thr_source_1",
+            environmentId: "env_1",
+            machineLabel: "MacBook Pro",
+            threadTitle: "Retry audit",
+            turnId: "turn_1",
+          },
+          checkouts: [],
+          relevantPaths: ["apps/server/src/retry.ts"],
+        },
+      },
+    });
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url =
+          typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+        if (url.includes("/api/dockyard/context")) {
+          if (!activeContext) return new Response(null, { status: 401 });
+          return Response.json(activeContext);
+        }
+        if (url.includes("/api/dockyard/workstreams/ws_rollout")) {
+          return Response.json({
+            workstream: makeWorkstream("ws_rollout", "Checkout Rollout"),
+            items: [initialPickup.item],
+            threads: [],
+          });
+        }
+        if (url.includes("/api/dockyard/tasks")) {
+          return Response.json({
+            tasks: [initialPickup],
+            pendingSuggestions: [initialSuggestion],
+          });
+        }
+        return Response.json({ workstreams: [] });
+      }),
+    );
+
+    await refreshDockyardContextNow();
+    const dueEvents: OrgPickupableTask[] = [];
+    const unsubscribe = subscribeMultiplayerLiveStore(() => {});
+    const unsubscribeDue = subscribeTaskDue((task) => {
+      dueEvents.push(task);
+    });
+
+    try {
+      const ws1 = MockWebSocket.instances[0]!;
+      ws1.emitOpen();
+      ws1.emitEvent({
+        type: "snapshot",
+        workstreams: [makeWorkstream("ws_rollout", "Checkout Rollout")],
+        peers: [],
+        threadAccess: [],
+        pickupTasks: [initialPickup],
+        pendingTaskSuggestions: [initialSuggestion],
+      });
+
+      const pickupSnap = getOrgPickupTasksSnapshot();
+      expect(pickupSnap.map((t) => t.item.id)).toEqual(["task_1"]);
+      expect(getOrgPickupTasksSnapshot()).toBe(pickupSnap);
+
+      const pendingByThread = getPendingTaskSuggestionsSnapshot("thr_source_1");
+      expect(pendingByThread.map((t) => t.item.id)).toEqual(["task_sug_1"]);
+      expect(getPendingTaskSuggestionsSnapshot("thr_source_1")).toBe(pendingByThread);
+
+      // Load workstream detail so we can verify task.updated keeps detail items in sync
+      await loadWorkstreamDetail("ws_rollout");
+      expect(
+        getWorkstreamDetailSnapshot("ws_rollout").detail?.items.map((item) => item.id),
+      ).toEqual(["task_1"]);
+
+      // task.suggested adds a new pending suggestion
+      const liveSuggestion = makeOrgTask("task_sug_2", {
+        item: {
+          title: "Add alert threshold test",
+          filingState: "pending",
+          provenance: {
+            filedByKind: "agent",
+            controllingUserId: "usr_alice",
+            controllingUserDisplayName: "Alice Chen",
+            controllingUserAvatarUrl: null,
+            source: {
+              threadId: "thr_source_2",
+              environmentId: "env_1",
+              machineLabel: null,
+              threadTitle: null,
+              turnId: null,
+            },
+            checkouts: [],
+            relevantPaths: [],
+          },
+        },
+      });
+      ws1.emitEvent({ type: "task.suggested", task: liveSuggestion });
+      expect(getPendingTaskSuggestionsSnapshot().map((t) => t.item.id)).toEqual([
+        "task_sug_2",
+        "task_sug_1",
+      ]);
+
+      // task.suggestion.removed removes a dismissed suggestion
+      ws1.emitEvent({
+        type: "task.suggestion.removed",
+        workstreamId: "ws_rollout",
+        itemId: "task_sug_2",
+      });
+      expect(getPendingTaskSuggestionsSnapshot().map((t) => t.item.id)).toEqual(["task_sug_1"]);
+
+      // Filing a pending suggestion via task.updated moves it from pending -> pickup & syncs detail
+      const filedSuggestion: OrgPickupableTask = {
+        ...initialSuggestion,
+        item: {
+          ...initialSuggestion.item,
+          filingState: "filed",
+          autoFileAt: null,
+          claim: {
+            userId: "usr_alice",
+            displayName: "Alice Chen",
+            avatarUrl: null,
+            claimedAt: 1_700_000_001_000,
+            expiresAt: null,
+            linkedThreadId: "thr_exec_1",
+            linkedEnvironmentId: "env_1",
+          },
+        },
+      };
+      ws1.emitEvent({ type: "task.updated", task: filedSuggestion });
+      expect(getPendingTaskSuggestionsSnapshot()).toHaveLength(0);
+      expect(getOrgPickupTasksSnapshot().map((t) => t.item.id)).toEqual(["task_1", "task_sug_1"]);
+      expect(getActiveClaimedTaskForThreadSnapshot("thr_exec_1")?.item.id).toBe("task_sug_1");
+      expect(
+        getWorkstreamDetailSnapshot("ws_rollout").detail?.items.map((item) => item.id),
+      ).toEqual(["task_1", "task_sug_1"]);
+
+      // task.due updates the task AND notifies subscribeTaskDue listeners
+      const dueTask = makeOrgTask("task_50", {
+        failingCheckCount: 1,
+        passingCheckCount: 1,
+        item: {
+          title: "Roll out to 50%",
+          schedule: {
+            triggerKind: "after_task",
+            state: "ready",
+            scheduledAt: null,
+            dependsOnTaskId: "task_1",
+            delayMs: 24 * 60 * 60 * 1000,
+            avoidWeekends: true,
+            timezone: "UTC",
+            dueAt: 1_700_000_002_000,
+            gateMode: "warn_on_failing_checks",
+            snoozedUntil: null,
+            lastNotifiedAt: 1_700_000_002_000,
+          },
+        },
+      });
+      ws1.emitEvent({ type: "task.due", task: dueTask });
+      expect(dueEvents).toEqual([dueTask]);
+      expect(getOrgPickupTasksSnapshot().map((t) => t.item.id)).toContain("task_50");
+
+      // task.deleted removes from pickupTasks and workstream detail
+      ws1.emitEvent({
+        type: "task.deleted",
+        workstreamId: "ws_rollout",
+        itemId: "task_sug_1",
+      });
+      expect(getActiveClaimedTaskForThreadSnapshot("thr_exec_1")).toBeNull();
+      expect(getOrgPickupTasksSnapshot().map((t) => t.item.id)).not.toContain("task_sug_1");
+
+      // Imperative helpers + force REST reload work cleanly
+      applyTaskSuggested(liveSuggestion);
+      expect(getPendingTaskSuggestionsSnapshot().map((t) => t.item.id)).toEqual(["task_sug_2"]);
+      applyTaskSuggestionRemoved("ws_rollout", "task_sug_2");
+      expect(getPendingTaskSuggestionsSnapshot()).toHaveLength(0);
+      applyTaskUpdated(filedSuggestion);
+      expect(getActiveClaimedTaskForThreadSnapshot("thr_exec_1")?.item.id).toBe("task_sug_1");
+      applyTaskDeleted("ws_rollout", "task_sug_1");
+      expect(getActiveClaimedTaskForThreadSnapshot("thr_exec_1")).toBeNull();
+
+      await loadOrgTasks({ force: true });
+      expect(getOrgPickupTasksSnapshot().map((t) => t.item.id)).toEqual(["task_1"]);
+      expect(getPendingTaskSuggestionsSnapshot().map((t) => t.item.id)).toEqual(["task_sug_1"]);
+
+      // Org switch clears both pickupTasks and pendingTaskSuggestions
+      activeContext = makeContext("org_beta", "beta", "usr_alice");
+      await refreshDockyardContextNow();
+      expect(getOrgPickupTasksSnapshot()).toHaveLength(0);
+      expect(getPendingTaskSuggestionsSnapshot()).toHaveLength(0);
+    } finally {
+      unsubscribeDue();
+      unsubscribe();
+    }
+  });
+
+  it("builds a structured handoff prompt with workstream context, provenance, and dirty checkout warning", () => {
+    const prompt = buildTaskHandoffPrompt(
+      {
+        workstreamId: "ws_1",
+        workstreamTitle: "Checkout Rollout",
+        workstreamTeamSlug: "payments",
+        failingCheckCount: 1,
+        totalCheckCount: 3,
+        passingCheckCount: 2,
+        item: {
+          id: "task_1",
+          workstreamId: "ws_1",
+          kind: "task",
+          title: "Roll out to 50%",
+          body: "Verify p99 latency stays below 250ms.",
+          prompt: "Inspect error rates and bump the feature flag from 10% to 50%.",
+          status: "todo",
+          author: { userId: "usr_alice", displayName: "Alice Chen", avatarUrl: null },
+          provenance: {
+            filedByKind: "agent",
+            controllingUserId: "usr_alice",
+            controllingUserDisplayName: "Alice Chen",
+            controllingUserAvatarUrl: null,
+            agent: {
+              provider: "claude",
+              providerInstanceId: "claude",
+              model: "Claude Opus 5.5",
+              effort: "high",
+              runtimeMode: "full-access",
+              interactionMode: "default",
+              persistentAgentName: null,
+            },
+            source: {
+              threadId: "thr_origin",
+              environmentId: "env_mac",
+              machineLabel: "Alice MacBook",
+              threadTitle: "10% canary soak",
+              turnId: "turn_9",
+            },
+            checkouts: [
+              {
+                repoFullName: "acme/checkout",
+                remoteUrl: "https://github.com/acme/checkout.git",
+                branch: "feat/canary-rollout",
+                headSha: "abcdef1234567890",
+                upstreamBranch: "origin/feat/canary-rollout",
+                aheadCount: 2,
+                behindCount: 0,
+                isDirty: true,
+                stagedCount: 1,
+                unstagedCount: 1,
+                untrackedCount: 0,
+                dirtyFiles: ["src/flags.ts", "src/metrics.test.ts"],
+                isWorktree: true,
+              },
+            ],
+            relevantPaths: ["src/flags.ts"],
+          },
+        },
+      },
+      "Ship new checkout pipeline safely",
+    );
+
+    expect(prompt).toContain("# Task: Roll out to 50%");
+    expect(prompt).toContain("Inspect error rates and bump the feature flag from 10% to 50%.");
+    expect(prompt).toContain("Verify p99 latency stays below 250ms.");
+    expect(prompt).toContain("- Workstream: Checkout Rollout");
+    expect(prompt).toContain("- Goal: Ship new checkout pipeline safely");
+    expect(prompt).toContain("1 failing");
+    expect(prompt).toContain("Claude Opus 5.5");
+    expect(prompt).toContain("effort: high");
+    expect(prompt).toContain("Alice Chen");
+    expect(prompt).toContain("acme/checkout · branch feat/canary-rollout · @abcdef1");
+    expect(prompt).toContain("WARNING: Source checkout was dirty (2 uncommitted files");
+    expect(prompt).toContain("`src/flags.ts`, `src/metrics.test.ts`");
+    expect(prompt).toContain("`src/flags.ts`");
+    expect(prompt).toContain("10% canary soak");
+    expect(prompt).toContain("thread thr_origin");
+  });
+
+  it("matches local projects by repository slug/basename and posts suggested tasks with credentials", async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      expect(url).toBe("/api/dockyard/tasks/suggest");
+      expect(init?.method).toBe("POST");
+      expect(init?.credentials).toBe("include");
+      return Response.json({
+        workstream: makeWorkstream("ws_1", "Checkout Rollout"),
+        item: {
+          id: "task_s1",
+          kind: "task",
+          title: "Verify canary latency",
+          body: "",
+          status: "todo",
+          filingState: "pending",
+          author: { userId: "usr_alice", displayName: "Alice Chen", avatarUrl: null },
+        },
+        task: {
+          workstreamId: "ws_1",
+          workstreamTitle: "Checkout Rollout",
+          workstreamTeamSlug: null,
+          failingCheckCount: 0,
+          totalCheckCount: 0,
+          passingCheckCount: 0,
+          item: {
+            id: "task_s1",
+            kind: "task",
+            title: "Verify canary latency",
+            body: "",
+            status: "todo",
+            filingState: "pending",
+            author: { userId: "usr_alice", displayName: "Alice Chen", avatarUrl: null },
+          },
+        },
+      });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const suggestResult = await suggestOrgTask({
+      workstreamId: "ws_1",
+      title: "Verify canary latency",
+      autoFileAfterMs: 6_000,
+    });
+    expect(suggestResult.ok).toBe(true);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    const sampleTask: OrgPickupableTask = {
+      workstreamId: "ws_1",
+      workstreamTitle: "Checkout Rollout",
+      workstreamTeamSlug: null,
+      failingCheckCount: 0,
+      totalCheckCount: 0,
+      passingCheckCount: 0,
+      item: {
+        id: "task_m1",
+        kind: "task",
+        title: "Bump flag",
+        body: "",
+        status: "todo",
+        author: { userId: "usr_alice", displayName: "Alice Chen", avatarUrl: null },
+        provenance: {
+          filedByKind: "human",
+          controllingUserId: "usr_alice",
+          controllingUserDisplayName: "Alice Chen",
+          controllingUserAvatarUrl: null,
+          checkouts: [
+            {
+              repoFullName: "acme/checkout",
+              remoteUrl: "https://github.com/acme/checkout.git",
+              branch: "main",
+              headSha: "1234567",
+              upstreamBranch: null,
+              aheadCount: 0,
+              behindCount: 0,
+              isDirty: false,
+              stagedCount: 0,
+              unstagedCount: 0,
+              untrackedCount: 0,
+              dirtyFiles: [],
+              isWorktree: false,
+            },
+          ],
+          relevantPaths: [],
+        },
+      },
+    };
+
+    expect(matchProjectForTask(sampleTask, [], null)).toBeNull();
+    expect(matchProjectForTask(sampleTask, [], "env_local" as never)).toEqual({
+      kind: "scratch",
+      environmentId: "env_local",
+    });
   });
 });

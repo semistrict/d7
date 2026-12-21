@@ -1,19 +1,30 @@
 import { Link, useNavigate } from "@tanstack/react-router";
-import { part, plural, T, useGT } from "gt-react";
+import { part, plural, T, useGT, Var } from "gt-react";
 import {
+  BellRingIcon,
+  CalendarClockIcon,
   CheckCircle2Icon,
+  CheckIcon,
+  ChevronDownIcon,
+  ChevronRightIcon,
   CircleAlertIcon,
   CircleDashedIcon,
+  ClockIcon,
   GitBranchIcon,
+  HandIcon,
   LayersIcon,
   Link2Icon,
   LockIcon,
   LogOutIcon,
   MessageSquareIcon,
+  PauseIcon,
   PencilIcon,
+  PlayIcon,
   PlusIcon,
+  RocketIcon,
   StickyNoteIcon,
   Trash2Icon,
+  Undo2Icon,
   UnlinkIcon,
   UserPlusIcon,
   UsersIcon,
@@ -30,6 +41,7 @@ import { WorkspacePageHeader } from "../../WorkspacePageHeader";
 import { Badge } from "../../ui/badge";
 import { Button } from "../../ui/button";
 import { CheckboxMark } from "../../ui/checkbox";
+import { Input } from "../../ui/input";
 import { Popover, PopoverPopup, PopoverTrigger } from "../../ui/popover";
 import { ScrollArea } from "../../ui/scroll-area";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../../ui/select";
@@ -39,31 +51,41 @@ import { toastManager } from "../../ui/toast";
 import { MentionInput, MentionTextarea } from "./MentionField";
 import { extractMentionHandles } from "./mentions";
 import {
+  claimWorkstreamTask,
+  completeWorkstreamTask,
   createMentions,
   createWorkstreamItem,
   deleteWorkstream,
   deleteWorkstreamItem,
   linkWorkstreamThread,
   markMentionsRead,
+  pauseWorkstreamTask,
+  releaseWorkstreamTask,
+  snoozeWorkstreamTask,
   unlinkWorkstreamThread,
   updateWorkstream,
   updateWorkstreamItem,
   updateWorkstreamParticipants,
+  type OrgPickupableTask,
   type OrgPresencePeer,
   type UninvitedMentionCandidate,
   type WorkstreamCheckStatus,
   type WorkstreamItemRecord,
   type WorkstreamStatus,
   type WorkstreamSummary,
+  type WorkstreamTaskScheduleInput,
   type WorkstreamTaskStatus,
+  type WorkstreamTaskTriggerKind,
 } from "./multiplayerApi";
 import {
   applyMentionsRead,
+  applyTaskUpdated,
   applyWorkstreamDeleted,
   applyWorkstreamItemDeleted,
   applyWorkstreamItemUpserted,
   applyWorkstreamThreadsUpdated,
   applyWorkstreamUpserted,
+  loadOrgTasks,
   loadWorkstreamDetail,
   popActivePresence,
   pushActivePresence,
@@ -76,9 +98,122 @@ import {
 } from "./multiplayerLiveStore";
 import { PeerAvatarStack } from "./PeerAvatarStack";
 import { RichMentionText } from "./RichMentionText";
+import { useBeginWorkstreamTask } from "./taskExecution";
+import { TaskProvenanceDetails } from "./TaskProvenanceDetails";
 import { UninvitedMentionsBanner } from "./UninvitedMentionsBanner";
 
 type WorkstreamTab = "tasks" | "checks" | "notes";
+type DelayUnit = "hours" | "days";
+
+function computeTomorrowNineAmMs(): number {
+  const date = new Date();
+  date.setDate(date.getDate() + 1);
+  date.setHours(9, 0, 0, 0);
+  return date.getTime();
+}
+
+function formatShortScheduledTime(timestampMs: number): string {
+  return new Date(timestampMs).toLocaleString(undefined, {
+    weekday: "short",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  });
+}
+
+function formatDelayCompact(delayMs: number | null | undefined): string {
+  if (!delayMs || delayMs <= 0) return "";
+  const hours = Math.round(delayMs / (60 * 60 * 1000));
+  if (hours >= 24 && hours % 24 === 0) {
+    return `+${hours / 24}d`;
+  }
+  return `+${Math.max(1, hours)}h`;
+}
+
+function toOrgPickupableTask(
+  workstream: WorkstreamSummary,
+  item: WorkstreamItemRecord,
+): OrgPickupableTask {
+  return {
+    workstreamId: workstream.id,
+    workstreamTitle: workstream.title,
+    workstreamTeamSlug: workstream.teamSlug,
+    failingCheckCount: workstream.failingCheckCount ?? 0,
+    totalCheckCount: workstream.checkCount ?? 0,
+    passingCheckCount: workstream.passingCheckCount ?? 0,
+    item,
+  };
+}
+
+function TaskScheduleBadge({
+  item,
+  allTasks,
+}: {
+  readonly item: WorkstreamItemRecord;
+  readonly allTasks: ReadonlyArray<WorkstreamItemRecord>;
+}) {
+  const gt = useGT();
+  const schedule = item.schedule;
+  if (!schedule || schedule.state === "none" || item.status === "done") {
+    return null;
+  }
+
+  if (schedule.state === "ready") {
+    return (
+      <Badge variant="warning" size="sm" data-task-schedule-badge="ready">
+        <BellRingIcon />
+        <T>Ready now</T>
+      </Badge>
+    );
+  }
+
+  if (schedule.state === "paused") {
+    return (
+      <Badge variant="secondary" size="sm" data-task-schedule-badge="paused">
+        <PauseIcon />
+        <T>Paused</T>
+      </Badge>
+    );
+  }
+
+  if (schedule.state === "scheduled") {
+    const targetTs = schedule.dueAt ?? schedule.scheduledAt ?? schedule.snoozedUntil;
+    const label = targetTs ? formatShortScheduledTime(targetTs) : null;
+    return (
+      <Badge variant="info" size="sm" data-task-schedule-badge="scheduled">
+        <CalendarClockIcon />
+        {label ? (
+          <T>
+            Scheduled <Var>{label}</Var>
+          </T>
+        ) : (
+          <T>Scheduled</T>
+        )}
+      </Badge>
+    );
+  }
+
+  const upstreamTitle =
+    (schedule.dependsOnTaskId
+      ? allTasks.find((candidate) => candidate.id === schedule.dependsOnTaskId)?.title
+      : null) ?? gt`upstream task`;
+  const delayLabel = formatDelayCompact(schedule.delayMs);
+
+  return (
+    <Badge variant="outline" size="sm" data-task-schedule-badge="waiting">
+      <ClockIcon />
+      {delayLabel ? (
+        <T>
+          Waiting: <Var>{delayLabel}</Var> after <Var>{upstreamTitle}</Var>
+        </T>
+      ) : (
+        <T>
+          Waiting after <Var>{upstreamTitle}</Var>
+        </T>
+      )}
+    </Badge>
+  );
+}
 
 function taskStatusBadgeVariant(status: WorkstreamTaskStatus) {
   switch (status) {
@@ -419,24 +554,86 @@ function WorkstreamParticipantsPopover({
 }
 
 function WorkstreamTaskRow({
-  workstreamId,
+  workstream,
   item,
+  allTasks,
+  currentUserId,
+  isAdmin,
+  beginningTaskKey,
+  isBeginningAny,
+  onBeginTask,
   onUninvitedMentions,
 }: {
-  readonly workstreamId: string;
+  readonly workstream: WorkstreamSummary;
   readonly item: WorkstreamItemRecord;
+  readonly allTasks: ReadonlyArray<WorkstreamItemRecord>;
+  readonly currentUserId: string | null;
+  readonly isAdmin: boolean;
+  readonly beginningTaskKey: string | null;
+  readonly isBeginningAny: boolean;
+  readonly onBeginTask: (task: OrgPickupableTask) => Promise<boolean>;
   readonly onUninvitedMentions: (candidates: ReadonlyArray<UninvitedMentionCandidate>) => void;
 }) {
   const gt = useGT();
   const [busy, setBusy] = useState(false);
+  const [snoozeOpen, setSnoozeOpen] = useState(false);
+  const workstreamId = workstream.id;
+  const taskKey = `${workstreamId}:${item.id}`;
+  const isBeginning = beginningTaskKey === taskKey;
   const status: WorkstreamTaskStatus =
     item.status === "in_progress" || item.status === "review" || item.status === "done"
       ? item.status
       : "todo";
   const isDone = status === "done";
+  const schedule = item.schedule ?? null;
+  const claim = item.claim ?? null;
+  const canReleaseClaim =
+    claim !== null && (isAdmin || (currentUserId !== null && claim.userId === currentUserId));
+  const hasSchedule = schedule !== null && schedule.state !== "none";
+  const canSnooze = !isDone && (schedule?.state === "ready" || schedule?.state === "scheduled");
+
+  const handleComplete = async () => {
+    if (busy || isDone) return;
+    setBusy(true);
+    const result = await completeWorkstreamTask(workstreamId, item.id);
+    setBusy(false);
+    if (!result.ok) {
+      toastManager.add({
+        type: "error",
+        title: gt`Could not complete task`,
+        description: result.error,
+      });
+      return;
+    }
+    applyWorkstreamItemUpserted(workstreamId, result.data.item, result.data.workstream);
+    for (const activated of result.data.activatedTasks) {
+      applyWorkstreamItemUpserted(workstreamId, activated, result.data.workstream);
+    }
+    if (result.data.activatedTasks.length > 0) {
+      const firstActivated = result.data.activatedTasks[0]!;
+      toastManager.add({
+        type: "success",
+        title: gt`Completed "${{ title: item.title }}"`,
+        description:
+          result.data.activatedTasks.length === 1
+            ? gt`Next rollout step armed: "${{ title: firstActivated.title }}"`
+            : gt`${plural(
+                { count: result.data.activatedTasks.length },
+                {
+                  one: part`${{ count: result.data.activatedTasks.length }} downstream task armed`,
+                  other: part`${{ count: result.data.activatedTasks.length }} downstream tasks armed`,
+                },
+              )}`,
+      });
+    }
+  };
 
   const handleStatusChange = async (nextStatus: WorkstreamTaskStatus) => {
     if (busy || nextStatus === status) return;
+    if (nextStatus === "done") {
+      await handleComplete();
+      return;
+    }
     setBusy(true);
     const result = await updateWorkstreamItem(workstreamId, item.id, { status: nextStatus });
     setBusy(false);
@@ -452,6 +649,88 @@ function WorkstreamTaskRow({
     if (result.data.mentions && result.data.mentions.uninvited.length > 0) {
       onUninvitedMentions(result.data.mentions.uninvited);
     }
+  };
+
+  const handleClaim = async () => {
+    if (busy || isDone) return;
+    setBusy(true);
+    const result = await claimWorkstreamTask(workstreamId, item.id);
+    setBusy(false);
+    if (!result.ok) {
+      if (result.conflict || result.status === 409) {
+        const claimer = result.claim?.displayName;
+        toastManager.add({
+          type: "warning",
+          title: claimer
+            ? gt`Already claimed by ${{ name: claimer }}`
+            : gt`Task is already claimed`,
+          description: result.error,
+        });
+        void loadOrgTasks({ force: true });
+        return;
+      }
+      toastManager.add({
+        type: "error",
+        title: gt`Could not claim task`,
+        description: result.error,
+      });
+      return;
+    }
+    applyTaskUpdated(result.data.task);
+    applyWorkstreamItemUpserted(workstreamId, result.data.item, result.data.workstream);
+  };
+
+  const handleRelease = async () => {
+    if (busy) return;
+    setBusy(true);
+    const result = await releaseWorkstreamTask(workstreamId, item.id);
+    setBusy(false);
+    if (!result.ok) {
+      toastManager.add({
+        type: "error",
+        title: gt`Could not release task`,
+        description: result.error,
+      });
+      return;
+    }
+    applyTaskUpdated(result.data.task);
+    applyWorkstreamItemUpserted(workstreamId, result.data.item, result.data.workstream);
+  };
+
+  const handleSnooze = async (untilMs: number) => {
+    if (busy) return;
+    setBusy(true);
+    const result = await snoozeWorkstreamTask(workstreamId, item.id, { untilMs });
+    setBusy(false);
+    if (!result.ok) {
+      toastManager.add({
+        type: "error",
+        title: gt`Could not snooze task`,
+        description: result.error,
+      });
+      return;
+    }
+    setSnoozeOpen(false);
+    applyTaskUpdated(result.data.task);
+    applyWorkstreamItemUpserted(workstreamId, result.data.item, result.data.workstream);
+  };
+
+  const handleTogglePause = async () => {
+    if (busy || !schedule) return;
+    const nextPaused = schedule.state !== "paused";
+    setBusy(true);
+    const result = await pauseWorkstreamTask(workstreamId, item.id, { paused: nextPaused });
+    setBusy(false);
+    if (!result.ok) {
+      toastManager.add({
+        type: "error",
+        title: nextPaused ? gt`Could not pause task` : gt`Could not resume task`,
+        description: result.error,
+      });
+      return;
+    }
+    applyTaskUpdated(result.data.task);
+    applyWorkstreamItemUpserted(workstreamId, result.data.item, result.data.workstream);
   };
 
   const handleDelete = async () => {
@@ -471,91 +750,243 @@ function WorkstreamTaskRow({
   };
 
   return (
-    <div className="flex items-start justify-between gap-3 rounded-lg border border-border bg-card p-3">
-      <div className="flex min-w-0 flex-1 items-start gap-2.5">
-        <button
-          type="button"
-          disabled={busy}
-          aria-label={isDone ? gt`Mark task incomplete` : gt`Mark task complete`}
-          onClick={() => void handleStatusChange(isDone ? "todo" : "done")}
-          className="mt-0.5 cursor-pointer rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-        >
-          <CheckboxMark checked={isDone} />
-        </button>
-        <div className="min-w-0 flex-1 space-y-1">
-          <p
-            className={cn(
-              "text-sm font-medium text-foreground",
-              isDone && "line-through text-muted-foreground",
-            )}
+    <div
+      data-workstream-task-row={item.id}
+      className={cn(
+        "flex flex-col gap-2.5 rounded-lg border bg-card p-3",
+        schedule?.state === "ready" && !isDone ? "border-warning/40" : "border-border",
+      )}
+    >
+      <div className="flex items-start justify-between gap-3">
+        <div className="flex min-w-0 flex-1 items-start gap-2.5">
+          <button
+            type="button"
+            disabled={busy || isBeginning}
+            aria-label={isDone ? gt`Mark task incomplete` : gt`Mark task complete`}
+            onClick={() => void handleStatusChange(isDone ? "todo" : "done")}
+            className="mt-0.5 cursor-pointer rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
           >
-            <RichMentionText text={item.title} />
-          </p>
-          {item.body ? (
-            <p className="text-xs whitespace-pre-wrap text-muted-foreground">
-              <RichMentionText text={item.body} />
-            </p>
-          ) : null}
-          <div className="flex items-center gap-1.5 text-2xs text-muted-foreground">
-            <DockyardMemberAvatar
-              displayName={item.author.displayName}
-              avatarUrl={item.author.avatarUrl}
-              size="xs"
-            />
-            <span>{item.author.displayName}</span>
+            <CheckboxMark checked={isDone} />
+          </button>
+          <div className="min-w-0 flex-1 space-y-1.5">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <p
+                className={cn(
+                  "text-sm font-medium text-foreground",
+                  isDone && "line-through text-muted-foreground",
+                )}
+              >
+                <RichMentionText text={item.title} />
+              </p>
+              <TaskScheduleBadge item={item} allTasks={allTasks} />
+              {item.prompt?.trim() ? (
+                <Badge variant="outline" size="sm">
+                  <T>Runbook</T>
+                </Badge>
+              ) : null}
+            </div>
+            {item.body ? (
+              <p className="text-xs whitespace-pre-wrap text-muted-foreground">
+                <RichMentionText text={item.body} />
+              </p>
+            ) : null}
+            {isDone && item.outcomeSummary ? (
+              <p className="rounded bg-success/8 px-2 py-1 text-2xs text-success-foreground">
+                <T>
+                  Outcome: <Var>{item.outcomeSummary}</Var>
+                </T>
+              </p>
+            ) : null}
+            {item.provenance ? (
+              <TaskProvenanceDetails provenance={item.provenance} compact />
+            ) : null}
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-2xs text-muted-foreground">
+              <span className="inline-flex items-center gap-1.5">
+                <DockyardMemberAvatar
+                  displayName={item.author.displayName}
+                  avatarUrl={item.author.avatarUrl}
+                  size="xs"
+                />
+                <span>{item.author.displayName}</span>
+              </span>
+              {claim ? (
+                <span className="inline-flex items-center gap-1.5 text-foreground">
+                  <DockyardMemberAvatar
+                    displayName={claim.displayName}
+                    avatarUrl={claim.avatarUrl}
+                    size="xs"
+                    tone="primary"
+                  />
+                  <span>
+                    <T>
+                      Claimed by <Var>{claim.displayName}</Var>
+                    </T>
+                  </span>
+                  {claim.linkedEnvironmentId && claim.linkedThreadId ? (
+                    <Link
+                      to="/$environmentId/$threadId"
+                      params={{
+                        environmentId: claim.linkedEnvironmentId,
+                        threadId: claim.linkedThreadId,
+                      }}
+                      className="inline-flex items-center gap-1 rounded-sm border border-border bg-muted/40 px-1.5 py-0.5 text-3xs font-medium text-primary hover:bg-accent"
+                    >
+                      <MessageSquareIcon aria-hidden="true" className="size-3 shrink-0" />
+                      <T>Open thread</T>
+                    </Link>
+                  ) : null}
+                </span>
+              ) : null}
+            </div>
           </div>
         </div>
-      </div>
-      <div className="flex shrink-0 items-center gap-1.5">
-        <div className="w-36">
-          <Select
-            value={status}
-            disabled={busy}
-            onValueChange={(value) => {
-              if (value) void handleStatusChange(value as WorkstreamTaskStatus);
-            }}
+        <div className="flex shrink-0 items-center gap-1.5">
+          <div className="w-32">
+            <Select
+              value={status}
+              disabled={busy || isBeginning}
+              onValueChange={(value) => {
+                if (value) void handleStatusChange(value as WorkstreamTaskStatus);
+              }}
+            >
+              <SelectTrigger size="xs">
+                <SelectValue>
+                  <Badge variant={taskStatusBadgeVariant(status)} size="sm">
+                    {status === "todo" ? (
+                      <T>To do</T>
+                    ) : status === "in_progress" ? (
+                      <T>In progress</T>
+                    ) : status === "review" ? (
+                      <T>In review</T>
+                    ) : (
+                      <T>Done</T>
+                    )}
+                  </Badge>
+                </SelectValue>
+              </SelectTrigger>
+              <SelectPopup>
+                <SelectItem value="todo">
+                  <T>To do</T>
+                </SelectItem>
+                <SelectItem value="in_progress">
+                  <T>In progress</T>
+                </SelectItem>
+                <SelectItem value="review">
+                  <T>In review</T>
+                </SelectItem>
+                <SelectItem value="done">
+                  <T>Done</T>
+                </SelectItem>
+              </SelectPopup>
+            </Select>
+          </div>
+          <Button
+            size="icon-xs"
+            variant="ghost-destructive"
+            disabled={busy || isBeginning}
+            aria-label={gt`Delete task`}
+            onClick={() => void handleDelete()}
           >
-            <SelectTrigger size="xs">
-              <SelectValue>
-                <Badge variant={taskStatusBadgeVariant(status)} size="sm">
-                  {status === "todo" ? (
-                    <T>To do</T>
-                  ) : status === "in_progress" ? (
-                    <T>In progress</T>
-                  ) : status === "review" ? (
-                    <T>In review</T>
-                  ) : (
-                    <T>Done</T>
-                  )}
-                </Badge>
-              </SelectValue>
-            </SelectTrigger>
-            <SelectPopup>
-              <SelectItem value="todo">
-                <T>To do</T>
-              </SelectItem>
-              <SelectItem value="in_progress">
-                <T>In progress</T>
-              </SelectItem>
-              <SelectItem value="review">
-                <T>In review</T>
-              </SelectItem>
-              <SelectItem value="done">
-                <T>Done</T>
-              </SelectItem>
-            </SelectPopup>
-          </Select>
+            <Trash2Icon />
+          </Button>
         </div>
-        <Button
-          size="icon-xs"
-          variant="ghost-destructive"
-          disabled={busy}
-          aria-label={gt`Delete task`}
-          onClick={() => void handleDelete()}
-        >
-          <Trash2Icon />
-        </Button>
       </div>
+
+      {!isDone ? (
+        <div className="flex flex-wrap items-center gap-1.5 border-t border-border/60 pt-2 pl-6">
+          <Button
+            type="button"
+            size="xs"
+            variant={schedule?.state === "ready" || !claim ? "default" : "outline"}
+            data-task-begin-button={item.id}
+            disabled={busy || isBeginningAny}
+            aria-busy={isBeginning}
+            onClick={() => void onBeginTask(toOrgPickupableTask(workstream, item))}
+          >
+            {isBeginning ? <Spinner size="xs" /> : <PlayIcon />}
+            <T>Begin</T>
+          </Button>
+          {!claim ? (
+            <Button
+              type="button"
+              size="xs"
+              variant="outline"
+              disabled={busy || isBeginning}
+              onClick={() => void handleClaim()}
+            >
+              <HandIcon />
+              <T>Claim</T>
+            </Button>
+          ) : canReleaseClaim ? (
+            <Button
+              type="button"
+              size="xs"
+              variant="outline"
+              disabled={busy || isBeginning}
+              onClick={() => void handleRelease()}
+            >
+              <Undo2Icon />
+              <T>Release</T>
+            </Button>
+          ) : null}
+          {canSnooze ? (
+            <Popover open={snoozeOpen} onOpenChange={setSnoozeOpen}>
+              <PopoverTrigger
+                render={
+                  <Button type="button" size="xs" variant="outline" disabled={busy || isBeginning}>
+                    <ClockIcon />
+                    <T>Snooze</T>
+                  </Button>
+                }
+              />
+              <PopoverPopup align="start" width="auto" padding="compact">
+                <div className="flex flex-col gap-1">
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="ghost"
+                    disabled={busy}
+                    onClick={() => void handleSnooze(Date.now() + 2 * 60 * 60 * 1000)}
+                  >
+                    <T>+2h</T>
+                  </Button>
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="ghost"
+                    disabled={busy}
+                    onClick={() => void handleSnooze(computeTomorrowNineAmMs())}
+                  >
+                    <T>Tomorrow 9:00 AM</T>
+                  </Button>
+                </div>
+              </PopoverPopup>
+            </Popover>
+          ) : null}
+          {hasSchedule ? (
+            <Button
+              type="button"
+              size="xs"
+              variant="outline"
+              disabled={busy || isBeginning}
+              onClick={() => void handleTogglePause()}
+            >
+              {schedule.state === "paused" ? <PlayIcon /> : <PauseIcon />}
+              {schedule.state === "paused" ? <T>Resume</T> : <T>Pause</T>}
+            </Button>
+          ) : null}
+          <Button
+            type="button"
+            size="xs"
+            variant="outline"
+            disabled={busy || isBeginning}
+            onClick={() => void handleComplete()}
+          >
+            <CheckIcon />
+            <T>Done</T>
+          </Button>
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -764,8 +1195,20 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
   const [activeTab, setActiveTab] = useState<WorkstreamTab>("tasks");
   const [newTitle, setNewTitle] = useState("");
   const [newBody, setNewBody] = useState("");
+  const [newPrompt, setNewPrompt] = useState("");
+  const [showScheduleOptions, setShowScheduleOptions] = useState(false);
+  const [triggerKind, setTriggerKind] = useState<WorkstreamTaskTriggerKind>("immediate");
+  const [scheduledAtInput, setScheduledAtInput] = useState("");
+  const [dependsOnTaskId, setDependsOnTaskId] = useState<string>("");
+  const [delayAmount, setDelayAmount] = useState("24");
+  const [delayUnit, setDelayUnit] = useState<DelayUnit>("hours");
+  const [avoidWeekends, setAvoidWeekends] = useState(true);
+  const [warnOnFailingChecks, setWarnOnFailingChecks] = useState(true);
+  const [addingRolloutPreset, setAddingRolloutPreset] = useState(false);
+  const [snoozingBannerTaskId, setSnoozingBannerTaskId] = useState<string | null>(null);
   const [newCheckStatus, setNewCheckStatus] = useState<WorkstreamCheckStatus>("pending");
   const [addingItem, setAddingItem] = useState(false);
+  const { beginTask, beginningTaskKey, isBeginningAny } = useBeginWorkstreamTask();
   const [updatingStatus, setUpdatingStatus] = useState(false);
   const [editingGoal, setEditingGoal] = useState(false);
   const [goalDraft, setGoalDraft] = useState("");
@@ -820,10 +1263,14 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
   const items = detail?.items ?? [];
   const linkedThreads = detail?.threads ?? [];
 
-  const tasks = items.filter((item) => item.kind === "task");
+  const tasks = items.filter((item) => item.kind === "task" && item.filingState !== "pending");
+  const readyTasks = tasks.filter(
+    (item) => item.status !== "done" && item.schedule?.state === "ready",
+  );
   const checks = items.filter((item) => item.kind === "check");
   const notes = items.filter((item) => item.kind === "note");
   const passingChecks = checks.filter((item) => item.status === "passing").length;
+  const failingChecks = checks.filter((item) => item.status === "failing").length;
 
   const linkedThreadIds = new Set(linkedThreads.map((thread) => thread.threadId));
   const linkableThreads = allThreads
@@ -839,13 +1286,66 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
     event.preventDefault();
     const trimmedTitle = newTitle.trim();
     const trimmedBody = newBody.trim();
+    const trimmedPrompt = newPrompt.trim();
     const kind = activeTab === "tasks" ? "task" : activeTab === "checks" ? "check" : "note";
     if (addingItem || (kind === "note" ? !trimmedTitle && !trimmedBody : !trimmedTitle)) return;
+
+    let schedule: WorkstreamTaskScheduleInput | undefined;
+    if (kind === "task") {
+      const gateMode = warnOnFailingChecks ? "warn_on_failing_checks" : "none";
+      if (triggerKind === "at_time") {
+        const parsedMs = scheduledAtInput ? Date.parse(scheduledAtInput) : Number.NaN;
+        if (!Number.isFinite(parsedMs)) {
+          toastManager.add({
+            type: "warning",
+            title: gt`Pick a date and time`,
+            description: gt`Choose when this scheduled task should become ready.`,
+          });
+          return;
+        }
+        schedule = {
+          triggerKind: "at_time",
+          scheduledAt: parsedMs,
+          avoidWeekends,
+          timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || null,
+          gateMode,
+        };
+      } else if (triggerKind === "after_task") {
+        if (!dependsOnTaskId) {
+          toastManager.add({
+            type: "warning",
+            title: gt`Select an upstream task`,
+            description: gt`Choose which task must complete before this step arms.`,
+          });
+          return;
+        }
+        const numericDelay = Math.max(0, Number.parseFloat(delayAmount) || 0);
+        const delayMs = Math.round(
+          numericDelay * (delayUnit === "days" ? 24 * 60 * 60 * 1000 : 60 * 60 * 1000),
+        );
+        schedule = {
+          triggerKind: "after_task",
+          dependsOnTaskId,
+          delayMs,
+          avoidWeekends,
+          timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || null,
+          gateMode,
+        };
+      } else if (showScheduleOptions || trimmedPrompt) {
+        schedule = {
+          triggerKind: "immediate",
+          gateMode,
+        };
+      }
+    }
+
     setAddingItem(true);
     const result = await createWorkstreamItem(workstreamId, {
       kind,
       title: trimmedTitle,
       body: trimmedBody || undefined,
+      ...(kind === "task" && trimmedPrompt ? { prompt: trimmedPrompt } : {}),
+      ...(kind === "task" && schedule ? { schedule } : {}),
       ...(kind === "check" ? { status: newCheckStatus } : {}),
     });
     setAddingItem(false);
@@ -866,7 +1366,114 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
     }
     setNewTitle("");
     setNewBody("");
+    setNewPrompt("");
+    setTriggerKind("immediate");
+    setScheduledAtInput("");
+    setDependsOnTaskId("");
     setNewCheckStatus("pending");
+  };
+
+  const handleAddRolloutPreset = async () => {
+    if (addingRolloutPreset || addingItem) return;
+    setAddingRolloutPreset(true);
+    const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone || null;
+
+    const stage1 = await createWorkstreamItem(workstreamId, {
+      kind: "task",
+      title: gt`Roll out to 10%`,
+      body: gt`Initial 10% rollout stage. Verify metrics and checks before advancing.`,
+      prompt:
+        "Roll out the change to 10% of traffic/users, verify workstream checks and error rates, and summarize the rollout outcome.",
+      schedule: {
+        triggerKind: "immediate",
+        avoidWeekends: true,
+        timezone,
+        gateMode: "warn_on_failing_checks",
+      },
+    });
+    if (!stage1.ok) {
+      setAddingRolloutPreset(false);
+      toastManager.add({
+        type: "error",
+        title: gt`Could not create rollout stages`,
+        description: stage1.error,
+      });
+      return;
+    }
+    applyWorkstreamItemUpserted(workstreamId, stage1.data.item, stage1.data.workstream);
+
+    const stage2 = await createWorkstreamItem(workstreamId, {
+      kind: "task",
+      title: gt`Roll out to 50%`,
+      body: gt`Advance rollout from 10% to 50% after 24h soak (skipping weekends).`,
+      prompt:
+        "Verify the 10% soak metrics and checks, then advance the rollout to 50% and confirm health.",
+      schedule: {
+        triggerKind: "after_task",
+        dependsOnTaskId: stage1.data.item.id,
+        delayMs: 24 * 60 * 60 * 1000,
+        avoidWeekends: true,
+        timezone,
+        gateMode: "warn_on_failing_checks",
+      },
+    });
+    if (!stage2.ok) {
+      setAddingRolloutPreset(false);
+      toastManager.add({
+        type: "error",
+        title: gt`Could not create 50% rollout stage`,
+        description: stage2.error,
+      });
+      return;
+    }
+    applyWorkstreamItemUpserted(workstreamId, stage2.data.item, stage2.data.workstream);
+
+    const stage3 = await createWorkstreamItem(workstreamId, {
+      kind: "task",
+      title: gt`Roll out to 100%`,
+      body: gt`Complete rollout to 100% after 48h soak (skipping weekends).`,
+      prompt:
+        "Verify the 50% soak metrics and checks, then complete the rollout to 100% and clean up any temporary rollout guards.",
+      schedule: {
+        triggerKind: "after_task",
+        dependsOnTaskId: stage2.data.item.id,
+        delayMs: 48 * 60 * 60 * 1000,
+        avoidWeekends: true,
+        timezone,
+        gateMode: "warn_on_failing_checks",
+      },
+    });
+    setAddingRolloutPreset(false);
+    if (!stage3.ok) {
+      toastManager.add({
+        type: "error",
+        title: gt`Could not create 100% rollout stage`,
+        description: stage3.error,
+      });
+      return;
+    }
+    applyWorkstreamItemUpserted(workstreamId, stage3.data.item, stage3.data.workstream);
+    toastManager.add({
+      type: "success",
+      title: gt`Added 10% → 50% → 100% rollout stages`,
+    });
+  };
+
+  const handleBannerSnooze = async (item: WorkstreamItemRecord, untilMs: number) => {
+    if (snoozingBannerTaskId !== null) return;
+    setSnoozingBannerTaskId(item.id);
+    const result = await snoozeWorkstreamTask(workstreamId, item.id, { untilMs });
+    setSnoozingBannerTaskId(null);
+    if (!result.ok) {
+      toastManager.add({
+        type: "error",
+        title: gt`Could not snooze task`,
+        description: result.error,
+      });
+      return;
+    }
+    applyTaskUpdated(result.data.task);
+    applyWorkstreamItemUpserted(workstreamId, result.data.item, result.data.workstream);
   };
 
   const handleSaveGoal = async (event: React.FormEvent) => {
@@ -1191,6 +1798,137 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
                 />
               ) : null}
 
+              {readyTasks.length > 0 ? (
+                <section
+                  data-workstream-ready-banner="true"
+                  className="flex flex-col gap-2.5 rounded-lg border border-warning/40 bg-warning/8 p-3.5 text-xs"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <BellRingIcon
+                        aria-hidden="true"
+                        className="size-4 shrink-0 text-warning-foreground"
+                      />
+                      <h2 className="font-semibold text-foreground">
+                        <T>Ready to pick up</T>
+                      </h2>
+                      <Badge variant="warning" size="sm">
+                        {readyTasks.length}
+                      </Badge>
+                    </div>
+                    {checks.length > 0 ? (
+                      <Badge
+                        variant={
+                          failingChecks > 0
+                            ? "error"
+                            : passingChecks === checks.length
+                              ? "success"
+                              : "secondary"
+                        }
+                        size="sm"
+                      >
+                        {failingChecks > 0 ? <CircleAlertIcon /> : <CheckCircle2Icon />}
+                        {failingChecks > 0
+                          ? gt`${plural(
+                              { count: failingChecks },
+                              {
+                                one: part`${{ count: failingChecks }} failing check`,
+                                other: part`${{ count: failingChecks }} failing checks`,
+                              },
+                            )}`
+                          : gt`${{ passing: passingChecks }}/${{ total: checks.length }} checks passing`}
+                      </Badge>
+                    ) : null}
+                  </div>
+                  <div className="flex flex-col gap-1.5">
+                    {readyTasks.map((readyItem) => {
+                      const readyKey = `${workstreamId}:${readyItem.id}`;
+                      const isBeginning = beginningTaskKey === readyKey;
+                      const isSnoozing = snoozingBannerTaskId === readyItem.id;
+                      return (
+                        <div
+                          key={readyItem.id}
+                          className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border/70 bg-card px-3 py-2"
+                        >
+                          <div className="min-w-0 flex-1">
+                            <p className="truncate font-medium text-foreground">
+                              {readyItem.title}
+                            </p>
+                            {readyItem.claim ? (
+                              <p className="truncate text-2xs text-muted-foreground">
+                                <T>
+                                  Claimed by <Var>{readyItem.claim.displayName}</Var>
+                                </T>
+                              </p>
+                            ) : null}
+                          </div>
+                          <div className="flex shrink-0 items-center gap-1.5">
+                            <Button
+                              type="button"
+                              size="xs"
+                              variant="default"
+                              disabled={isBeginningAny || isSnoozing}
+                              aria-busy={isBeginning}
+                              onClick={() =>
+                                void beginTask(toOrgPickupableTask(workstream, readyItem), {
+                                  workstreamGoal: workstream.goal,
+                                })
+                              }
+                            >
+                              {isBeginning ? <Spinner size="xs" /> : <PlayIcon />}
+                              <T>Begin</T>
+                            </Button>
+                            <Popover>
+                              <PopoverTrigger
+                                render={
+                                  <Button
+                                    type="button"
+                                    size="xs"
+                                    variant="outline"
+                                    disabled={isSnoozing || isBeginningAny}
+                                    aria-busy={isSnoozing}
+                                  >
+                                    {isSnoozing ? <Spinner size="xs" /> : <ClockIcon />}
+                                    <T>Snooze</T>
+                                  </Button>
+                                }
+                              />
+                              <PopoverPopup align="end" width="auto" padding="compact">
+                                <div className="flex flex-col gap-1">
+                                  <Button
+                                    type="button"
+                                    size="xs"
+                                    variant="ghost"
+                                    onClick={() =>
+                                      void handleBannerSnooze(
+                                        readyItem,
+                                        Date.now() + 2 * 60 * 60 * 1000,
+                                      )
+                                    }
+                                  >
+                                    <T>+2h</T>
+                                  </Button>
+                                  <Button
+                                    type="button"
+                                    size="xs"
+                                    variant="ghost"
+                                    onClick={() =>
+                                      void handleBannerSnooze(readyItem, computeTomorrowNineAmMs())
+                                    }
+                                  >
+                                    <T>Tomorrow 9:00 AM</T>
+                                  </Button>
+                                </div>
+                              </PopoverPopup>
+                            </Popover>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </section>
+              ) : null}
+
               <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border pb-2">
                 <div
                   role="tablist"
@@ -1339,6 +2077,198 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
                       onValueChange={setNewBody}
                     />
                   ) : null}
+                  {activeTab === "tasks" ? (
+                    <div className="flex flex-col gap-2 pt-0.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="ghost-muted"
+                          data-toggle-task-schedule="true"
+                          onClick={() => setShowScheduleOptions((value) => !value)}
+                        >
+                          {showScheduleOptions ? <ChevronDownIcon /> : <ChevronRightIcon />}
+                          <CalendarClockIcon />
+                          <T>Runbook &amp; Schedule</T>
+                        </Button>
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="outline"
+                          data-add-rollout-preset="true"
+                          disabled={addingRolloutPreset || addingItem}
+                          aria-busy={addingRolloutPreset}
+                          onClick={() => void handleAddRolloutPreset()}
+                        >
+                          {addingRolloutPreset ? <Spinner size="xs" /> : <RocketIcon />}
+                          <T>Add 10% → 50% → 100% rollout</T>
+                        </Button>
+                      </div>
+
+                      {showScheduleOptions ? (
+                        <div
+                          data-task-schedule-options="true"
+                          className="flex flex-col gap-2.5 rounded-md border border-border/70 bg-background/60 p-2.5 text-xs"
+                        >
+                          <div className="flex flex-col gap-1">
+                            <span className="text-2xs font-medium text-muted-foreground">
+                              <T>Prompt / Runbook</T>
+                            </span>
+                            <MentionTextarea
+                              size="sm"
+                              rows={2}
+                              placeholder={gt`Optional agent prompt or step-by-step runbook…`}
+                              value={newPrompt}
+                              onValueChange={setNewPrompt}
+                            />
+                          </div>
+
+                          <div className="flex flex-wrap items-end gap-2">
+                            <div className="flex w-44 flex-col gap-1">
+                              <span className="text-2xs font-medium text-muted-foreground">
+                                <T>Trigger</T>
+                              </span>
+                              <Select
+                                value={triggerKind}
+                                onValueChange={(value) => {
+                                  if (value) setTriggerKind(value as WorkstreamTaskTriggerKind);
+                                }}
+                              >
+                                <SelectTrigger size="xs">
+                                  <SelectValue>
+                                    {triggerKind === "at_time" ? (
+                                      <T>At date &amp; time</T>
+                                    ) : triggerKind === "after_task" ? (
+                                      <T>After task completes</T>
+                                    ) : (
+                                      <T>Immediate</T>
+                                    )}
+                                  </SelectValue>
+                                </SelectTrigger>
+                                <SelectPopup>
+                                  <SelectItem value="immediate">
+                                    <T>Immediate</T>
+                                  </SelectItem>
+                                  <SelectItem value="at_time">
+                                    <T>At date &amp; time</T>
+                                  </SelectItem>
+                                  <SelectItem value="after_task">
+                                    <T>After task completes</T>
+                                  </SelectItem>
+                                </SelectPopup>
+                              </Select>
+                            </div>
+
+                            {triggerKind === "at_time" ? (
+                              <div className="flex min-w-48 flex-1 flex-col gap-1">
+                                <span className="text-2xs font-medium text-muted-foreground">
+                                  <T>Scheduled time</T>
+                                </span>
+                                <Input
+                                  type="datetime-local"
+                                  size="compact"
+                                  aria-label={gt`Scheduled date and time`}
+                                  value={scheduledAtInput}
+                                  onChange={(event) => setScheduledAtInput(event.target.value)}
+                                />
+                              </div>
+                            ) : null}
+
+                            {triggerKind === "after_task" ? (
+                              <>
+                                <div className="flex min-w-44 flex-1 flex-col gap-1">
+                                  <span className="text-2xs font-medium text-muted-foreground">
+                                    <T>Upstream task</T>
+                                  </span>
+                                  <Select
+                                    value={dependsOnTaskId}
+                                    onValueChange={(value) => setDependsOnTaskId(value ?? "")}
+                                  >
+                                    <SelectTrigger size="xs">
+                                      <SelectValue placeholder={gt`Select upstream task…`}>
+                                        {tasks.find((candidate) => candidate.id === dependsOnTaskId)
+                                          ?.title ?? gt`Select upstream task…`}
+                                      </SelectValue>
+                                    </SelectTrigger>
+                                    <SelectPopup>
+                                      {tasks.map((candidate) => (
+                                        <SelectItem key={candidate.id} value={candidate.id}>
+                                          {candidate.title}
+                                        </SelectItem>
+                                      ))}
+                                    </SelectPopup>
+                                  </Select>
+                                </div>
+                                <div className="flex w-20 flex-col gap-1">
+                                  <span className="text-2xs font-medium text-muted-foreground">
+                                    <T>Delay</T>
+                                  </span>
+                                  <Input
+                                    type="number"
+                                    size="compact"
+                                    min={0}
+                                    aria-label={gt`Delay amount`}
+                                    value={delayAmount}
+                                    onChange={(event) => setDelayAmount(event.target.value)}
+                                  />
+                                </div>
+                                <div className="flex w-24 flex-col gap-1">
+                                  <span className="text-2xs font-medium text-muted-foreground">
+                                    <T>Unit</T>
+                                  </span>
+                                  <Select
+                                    value={delayUnit}
+                                    onValueChange={(value) => {
+                                      if (value) setDelayUnit(value as DelayUnit);
+                                    }}
+                                  >
+                                    <SelectTrigger size="xs">
+                                      <SelectValue>
+                                        {delayUnit === "days" ? <T>Days</T> : <T>Hours</T>}
+                                      </SelectValue>
+                                    </SelectTrigger>
+                                    <SelectPopup>
+                                      <SelectItem value="hours">
+                                        <T>Hours</T>
+                                      </SelectItem>
+                                      <SelectItem value="days">
+                                        <T>Days</T>
+                                      </SelectItem>
+                                    </SelectPopup>
+                                  </Select>
+                                </div>
+                              </>
+                            ) : null}
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-4 pt-0.5">
+                            {triggerKind === "after_task" || triggerKind === "at_time" ? (
+                              <button
+                                type="button"
+                                onClick={() => setAvoidWeekends((value) => !value)}
+                                className="inline-flex cursor-pointer items-center gap-2 text-xs text-foreground"
+                              >
+                                <CheckboxMark checked={avoidWeekends} />
+                                <span>
+                                  <T>Avoid weekends</T>
+                                </span>
+                              </button>
+                            ) : null}
+                            <button
+                              type="button"
+                              onClick={() => setWarnOnFailingChecks((value) => !value)}
+                              className="inline-flex cursor-pointer items-center gap-2 text-xs text-foreground"
+                            >
+                              <CheckboxMark checked={warnOnFailingChecks} />
+                              <span>
+                                <T>Warn if checks are failing</T>
+                              </span>
+                            </button>
+                          </div>
+                        </div>
+                      ) : null}
+                    </div>
+                  ) : null}
                 </form>
 
                 {activeTab === "tasks" ? (
@@ -1351,8 +2281,16 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
                       {tasks.map((item) => (
                         <WorkstreamTaskRow
                           key={item.id}
-                          workstreamId={workstreamId}
+                          workstream={workstream}
                           item={item}
+                          allTasks={tasks}
+                          currentUserId={context?.user.userId ?? null}
+                          isAdmin={Boolean(context?.activeOrg.isAdmin)}
+                          beginningTaskKey={beginningTaskKey}
+                          isBeginningAny={isBeginningAny}
+                          onBeginTask={(task) =>
+                            beginTask(task, { workstreamGoal: workstream.goal })
+                          }
                           onUninvitedMentions={(candidates) =>
                             setUninvitedState({ workstreamId, candidates })
                           }

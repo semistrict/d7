@@ -6,12 +6,14 @@ import {
   getWorkstreamDetail,
   listAccessRequests,
   listMentions,
+  listOrgTasks,
   listPromptSuggestions,
   listThreadPromptSuggestions,
   listWorkstreams,
   type MultiplayerLiveClientMessage,
   type MultiplayerLiveServerEvent,
   type OrgMentionNotification,
+  type OrgPickupableTask,
   type OrgPresencePeer,
   type OrgThreadAccessRequest,
   type OrgThreadPromptSuggestion,
@@ -40,6 +42,7 @@ const EMPTY_MENTIONS: ReadonlyArray<OrgMentionNotification> = [];
 const EMPTY_SHARED_THREADS: ReadonlyArray<ThreadAccessSummary> = [];
 const EMPTY_ACCESS_REQUESTS: ReadonlyArray<OrgThreadAccessRequest> = [];
 const EMPTY_PROMPT_SUGGESTIONS: ReadonlyArray<OrgThreadPromptSuggestion> = [];
+const EMPTY_ORG_TASKS: ReadonlyArray<OrgPickupableTask> = [];
 const EMPTY_WORKSTREAM_DETAIL_STATE: WorkstreamDetailState = {
   detail: null,
   loading: false,
@@ -89,6 +92,12 @@ let incomingPromptSuggestionsSnapshot: ReadonlyArray<OrgThreadPromptSuggestion> 
 let promptSuggestionsHydrated = false;
 let promptSuggestionsFetchInFlight = false;
 const threadPromptSuggestionsInFlight = new Set<string>();
+let pickupTasks: ReadonlyArray<OrgPickupableTask> = EMPTY_ORG_TASKS;
+let pendingTaskSuggestions: ReadonlyArray<OrgPickupableTask> = EMPTY_ORG_TASKS;
+let pendingSuggestionsBySourceThreadId = new Map<string, ReadonlyArray<OrgPickupableTask>>();
+let activeClaimedTaskByThreadId = new Map<string, OrgPickupableTask>();
+let orgTasksHydrated = false;
+let orgTasksFetchInFlight = false;
 
 const presenceStack: PresenceStackFrame[] = [];
 let typingThreadId: string | null = null;
@@ -98,6 +107,7 @@ const listeners = new Set<() => void>();
 const mentionCreatedListeners = new Set<(mention: OrgMentionNotification) => void>();
 const accessRequestCreatedListeners = new Set<(request: OrgThreadAccessRequest) => void>();
 const promptSuggestionCreatedListeners = new Set<(suggestion: OrgThreadPromptSuggestion) => void>();
+const taskDueListeners = new Set<(task: OrgPickupableTask) => void>();
 let unsubscribeContext: (() => void) | null = null;
 let activeOrgId: string | null = null;
 let activeUserId: string | null = null;
@@ -228,6 +238,147 @@ function rebuildPromptSuggestionIndexes(): void {
   incoming.sort((a, b) => b.createdAt - a.createdAt || a.id.localeCompare(b.id));
   promptSuggestionsByThreadId = nextByThread;
   incomingPromptSuggestionsSnapshot = incoming.length === 0 ? EMPTY_PROMPT_SUGGESTIONS : incoming;
+}
+
+function orgTaskKey(workstreamId: string, itemId: string): string {
+  return `${workstreamId}:${itemId}`;
+}
+
+function dedupeOrgTasks(list: ReadonlyArray<OrgPickupableTask>): ReadonlyArray<OrgPickupableTask> {
+  if (list.length === 0) return EMPTY_ORG_TASKS;
+  const byKey = new Map<string, OrgPickupableTask>();
+  for (const task of list) {
+    byKey.set(orgTaskKey(task.workstreamId, task.item.id), task);
+  }
+  return Array.from(byKey.values());
+}
+
+function parseTimestampMs(value: string | number | undefined): number {
+  if (typeof value === "number" && Number.isFinite(value)) return value;
+  if (typeof value === "string") {
+    const parsed = Date.parse(value);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return 0;
+}
+
+function sortPickupTasks(list: ReadonlyArray<OrgPickupableTask>): ReadonlyArray<OrgPickupableTask> {
+  if (list.length <= 1) return list;
+  const scheduleRank = (task: OrgPickupableTask): number => {
+    const state = task.item.schedule?.state ?? "none";
+    if (state === "ready") return 0;
+    if (state === "none") return 1;
+    if (state === "scheduled") return 2;
+    if (state === "waiting") return 3;
+    return 4;
+  };
+  return list.toSorted((a, b) => {
+    const rankDiff = scheduleRank(a) - scheduleRank(b);
+    if (rankDiff !== 0) return rankDiff;
+    const claimDiff = Number(Boolean(a.item.claim)) - Number(Boolean(b.item.claim));
+    if (claimDiff !== 0) return claimDiff;
+    const dueA = a.item.schedule?.dueAt ?? a.item.schedule?.scheduledAt ?? null;
+    const dueB = b.item.schedule?.dueAt ?? b.item.schedule?.scheduledAt ?? null;
+    if (dueA !== null && dueB !== null && dueA !== dueB) return dueA - dueB;
+    const updatedDiff =
+      parseTimestampMs(b.item.updatedAt ?? b.item.createdAt) -
+      parseTimestampMs(a.item.updatedAt ?? a.item.createdAt);
+    if (updatedDiff !== 0) return updatedDiff;
+    return a.item.id.localeCompare(b.item.id);
+  });
+}
+
+function rebuildTaskIndexes(): void {
+  const bySourceThread = new Map<string, OrgPickupableTask[]>();
+  for (const suggestion of pendingTaskSuggestions) {
+    const sourceThreadId = suggestion.item.provenance?.source?.threadId;
+    if (!sourceThreadId) continue;
+    let bucket = bySourceThread.get(sourceThreadId);
+    if (!bucket) {
+      bucket = [];
+      bySourceThread.set(sourceThreadId, bucket);
+    }
+    bucket.push(suggestion);
+  }
+  const nextBySourceThread = new Map<string, ReadonlyArray<OrgPickupableTask>>();
+  for (const [threadId, list] of bySourceThread) {
+    nextBySourceThread.set(threadId, list);
+  }
+  pendingSuggestionsBySourceThreadId = nextBySourceThread;
+
+  const claimedByThread = new Map<string, OrgPickupableTask>();
+  for (const task of pickupTasks) {
+    const linkedThreadId = task.item.claim?.linkedThreadId;
+    if (!linkedThreadId || task.item.status === "done") continue;
+    claimedByThread.set(linkedThreadId, task);
+  }
+  activeClaimedTaskByThreadId = claimedByThread;
+}
+
+function syncWorkstreamDetailItem(
+  workstreamId: string,
+  item: WorkstreamItemRecord | null,
+  itemId: string,
+): void {
+  const existing = workstreamDetails.get(workstreamId);
+  if (!existing?.detail) return;
+  const shouldInclude = item !== null && item.filingState !== "pending";
+  const currentItems = existing.detail.items;
+  const idx = currentItems.findIndex((candidate) => candidate.id === itemId);
+  if (!shouldInclude) {
+    if (idx === -1) return;
+    const nextDetails = new Map(workstreamDetails);
+    nextDetails.set(workstreamId, {
+      ...existing,
+      detail: {
+        ...existing.detail,
+        items: currentItems.filter((candidate) => candidate.id !== itemId),
+      },
+    });
+    workstreamDetails = nextDetails;
+    return;
+  }
+  const nextItems =
+    idx === -1
+      ? [...currentItems, item]
+      : currentItems.map((candidate, i) => (i === idx ? item : candidate));
+  const nextDetails = new Map(workstreamDetails);
+  nextDetails.set(workstreamId, {
+    ...existing,
+    detail: {
+      ...existing.detail,
+      items: nextItems,
+    },
+  });
+  workstreamDetails = nextDetails;
+}
+
+function upsertOrgTaskInList(
+  list: ReadonlyArray<OrgPickupableTask>,
+  task: OrgPickupableTask,
+): ReadonlyArray<OrgPickupableTask> {
+  const key = orgTaskKey(task.workstreamId, task.item.id);
+  const index = list.findIndex((entry) => orgTaskKey(entry.workstreamId, entry.item.id) === key);
+  if (index === -1) {
+    return [task, ...list];
+  }
+  const copy = list.slice();
+  copy[index] = task;
+  return copy;
+}
+
+function removeOrgTaskFromList(
+  list: ReadonlyArray<OrgPickupableTask>,
+  workstreamId: string,
+  itemId: string,
+): ReadonlyArray<OrgPickupableTask> {
+  const key = orgTaskKey(workstreamId, itemId);
+  const filtered = list.filter((entry) => orgTaskKey(entry.workstreamId, entry.item.id) !== key);
+  return filtered.length === list.length
+    ? list
+    : filtered.length === 0
+      ? EMPTY_ORG_TASKS
+      : filtered;
 }
 
 function rebuildPeerIndexes(): void {
@@ -403,10 +554,15 @@ function clearCachedData(): void {
   promptSuggestionsHydrated = false;
   promptSuggestionsFetchInFlight = false;
   threadPromptSuggestionsInFlight.clear();
+  pickupTasks = EMPTY_ORG_TASKS;
+  pendingTaskSuggestions = EMPTY_ORG_TASKS;
+  orgTasksHydrated = false;
+  orgTasksFetchInFlight = false;
   rebuildPeerIndexes();
   rebuildSharedThreadsSnapshot();
   rebuildAccessRequestIndexes();
   rebuildPromptSuggestionIndexes();
+  rebuildTaskIndexes();
 }
 
 function countUnreadMentions(list: ReadonlyArray<OrgMentionNotification>): number {
@@ -443,10 +599,19 @@ function handleServerEvent(event: MultiplayerLiveServerEvent): void {
         promptSuggestions = dedupePromptSuggestions(event.promptSuggestions);
         promptSuggestionsHydrated = true;
       }
+      if (event.pickupTasks !== undefined) {
+        pickupTasks = sortPickupTasks(dedupeOrgTasks(event.pickupTasks));
+        orgTasksHydrated = true;
+      }
+      if (event.pendingTaskSuggestions !== undefined) {
+        pendingTaskSuggestions = dedupeOrgTasks(event.pendingTaskSuggestions);
+        orgTasksHydrated = true;
+      }
       rebuildPeerIndexes();
       rebuildSharedThreadsSnapshot();
       rebuildAccessRequestIndexes();
       rebuildPromptSuggestionIndexes();
+      rebuildTaskIndexes();
       notifyListeners();
       return;
     }
@@ -540,6 +705,29 @@ function handleServerEvent(event: MultiplayerLiveServerEvent): void {
       });
       return;
     }
+    case "task.suggested": {
+      applyTaskSuggested(event.task);
+      return;
+    }
+    case "task.suggestion.removed": {
+      applyTaskSuggestionRemoved(event.workstreamId, event.itemId);
+      return;
+    }
+    case "task.updated": {
+      applyTaskUpdated(event.task);
+      return;
+    }
+    case "task.deleted": {
+      applyTaskDeleted(event.workstreamId, event.itemId);
+      return;
+    }
+    case "task.due": {
+      applyTaskUpdated(event.task);
+      for (const cb of taskDueListeners) {
+        cb(event.task);
+      }
+      return;
+    }
     case "pong": {
       return;
     }
@@ -607,10 +795,28 @@ function ensurePromptSuggestionsHydratedFallback(): void {
   });
 }
 
+function ensureOrgTasksHydratedFallback(): void {
+  if (orgTasksHydrated || orgTasksFetchInFlight || !shouldBeActive()) return;
+  const epoch = storeEpoch;
+  orgTasksFetchInFlight = true;
+  void listOrgTasks().then((result) => {
+    orgTasksFetchInFlight = false;
+    if (epoch !== storeEpoch || !shouldBeActive()) return;
+    if (result.ok && !orgTasksHydrated) {
+      pickupTasks = sortPickupTasks(dedupeOrgTasks(result.data.tasks));
+      pendingTaskSuggestions = dedupeOrgTasks(result.data.pendingSuggestions);
+      orgTasksHydrated = true;
+      rebuildTaskIndexes();
+      notifyListeners();
+    }
+  });
+}
+
 function ensureWorkstreamsHydratedFallback(): void {
   ensureMentionsHydratedFallback();
   ensureAccessRequestsHydratedFallback();
   ensurePromptSuggestionsHydratedFallback();
+  ensureOrgTasksHydratedFallback();
   if (workstreamsHydrated || workstreamsFetchInFlight || !shouldBeActive()) return;
   const epoch = storeEpoch;
   workstreamsFetchInFlight = true;
@@ -715,7 +921,9 @@ function handleDockyardContextChange(): void {
       mentions.length > 0 ||
       unreadMentionCount > 0 ||
       accessRequests.length > 0 ||
-      promptSuggestions.length > 0;
+      promptSuggestions.length > 0 ||
+      pickupTasks.length > 0 ||
+      pendingTaskSuggestions.length > 0;
     activeOrgId = null;
     closeSocket();
     clearCachedData();
@@ -817,6 +1025,26 @@ export function getIncomingPromptSuggestionsSnapshot(): ReadonlyArray<OrgThreadP
   return incomingPromptSuggestionsSnapshot;
 }
 
+export function getOrgPickupTasksSnapshot(): ReadonlyArray<OrgPickupableTask> {
+  return pickupTasks;
+}
+
+export function getPendingTaskSuggestionsSnapshot(
+  sourceThreadId?: string | null,
+): ReadonlyArray<OrgPickupableTask> {
+  if (sourceThreadId) {
+    return pendingSuggestionsBySourceThreadId.get(sourceThreadId) ?? EMPTY_ORG_TASKS;
+  }
+  return pendingTaskSuggestions;
+}
+
+export function getActiveClaimedTaskForThreadSnapshot(
+  threadId: string | null | undefined,
+): OrgPickupableTask | null {
+  if (!threadId) return null;
+  return activeClaimedTaskByThreadId.get(threadId) ?? null;
+}
+
 export function getActivePresenceSnapshot(): {
   readonly workstreamId: string | null;
   readonly environmentId: string | null;
@@ -869,6 +1097,75 @@ export function subscribePromptSuggestionCreated(
   return () => {
     promptSuggestionCreatedListeners.delete(cb);
   };
+}
+
+export function subscribeTaskDue(cb: (task: OrgPickupableTask) => void): () => void {
+  taskDueListeners.add(cb);
+  return () => {
+    taskDueListeners.delete(cb);
+  };
+}
+
+export function applyTaskSuggested(task: OrgPickupableTask): void {
+  pendingTaskSuggestions = upsertOrgTaskInList(pendingTaskSuggestions, task);
+  pickupTasks = removeOrgTaskFromList(pickupTasks, task.workstreamId, task.item.id);
+  orgTasksHydrated = true;
+  rebuildTaskIndexes();
+  notifyListeners();
+}
+
+export function applyTaskSuggestionRemoved(workstreamId: string, itemId: string): void {
+  const next = removeOrgTaskFromList(pendingTaskSuggestions, workstreamId, itemId);
+  if (next === pendingTaskSuggestions) return;
+  pendingTaskSuggestions = next;
+  rebuildTaskIndexes();
+  notifyListeners();
+}
+
+export function applyTaskUpdated(task: OrgPickupableTask): void {
+  if (task.item.filingState === "pending") {
+    pendingTaskSuggestions = upsertOrgTaskInList(pendingTaskSuggestions, task);
+    pickupTasks = removeOrgTaskFromList(pickupTasks, task.workstreamId, task.item.id);
+  } else {
+    pendingTaskSuggestions = removeOrgTaskFromList(
+      pendingTaskSuggestions,
+      task.workstreamId,
+      task.item.id,
+    );
+    if (task.item.status === "done") {
+      pickupTasks = removeOrgTaskFromList(pickupTasks, task.workstreamId, task.item.id);
+    } else {
+      pickupTasks = sortPickupTasks(upsertOrgTaskInList(pickupTasks, task));
+    }
+  }
+  orgTasksHydrated = true;
+  syncWorkstreamDetailItem(task.workstreamId, task.item, task.item.id);
+  rebuildTaskIndexes();
+  notifyListeners();
+}
+
+export function applyTaskDeleted(workstreamId: string, itemId: string): void {
+  pickupTasks = removeOrgTaskFromList(pickupTasks, workstreamId, itemId);
+  pendingTaskSuggestions = removeOrgTaskFromList(pendingTaskSuggestions, workstreamId, itemId);
+  syncWorkstreamDetailItem(workstreamId, null, itemId);
+  rebuildTaskIndexes();
+  notifyListeners();
+}
+
+export async function loadOrgTasks(options?: { readonly force?: boolean }): Promise<void> {
+  if ((!options?.force && orgTasksHydrated) || orgTasksFetchInFlight) return;
+  const epoch = storeEpoch;
+  orgTasksFetchInFlight = true;
+  const result = await listOrgTasks();
+  orgTasksFetchInFlight = false;
+  if (epoch !== storeEpoch) return;
+  if (result.ok) {
+    pickupTasks = sortPickupTasks(dedupeOrgTasks(result.data.tasks));
+    pendingTaskSuggestions = dedupeOrgTasks(result.data.pendingSuggestions);
+    orgTasksHydrated = true;
+    rebuildTaskIndexes();
+    notifyListeners();
+  }
 }
 
 export function applyMentionsRead(input: {
@@ -1100,6 +1397,43 @@ export function applyWorkstreamUpserted(workstream: WorkstreamSummary): void {
     threadAccessById = nextAccess;
     rebuildSharedThreadsSnapshot();
   }
+  const syncMeta = (list: ReadonlyArray<OrgPickupableTask>) => {
+    let changed = false;
+    const next = list.map((entry) => {
+      if (entry.workstreamId !== workstream.id) return entry;
+      const nextTitle = workstream.title;
+      const nextTeamSlug = workstream.teamSlug;
+      const nextFailing = workstream.failingCheckCount ?? entry.failingCheckCount;
+      const nextTotal = workstream.checkCount ?? entry.totalCheckCount;
+      const nextPassing = workstream.passingCheckCount ?? entry.passingCheckCount;
+      if (
+        entry.workstreamTitle === nextTitle &&
+        entry.workstreamTeamSlug === nextTeamSlug &&
+        entry.failingCheckCount === nextFailing &&
+        entry.totalCheckCount === nextTotal &&
+        entry.passingCheckCount === nextPassing
+      ) {
+        return entry;
+      }
+      changed = true;
+      return {
+        ...entry,
+        workstreamTitle: nextTitle,
+        workstreamTeamSlug: nextTeamSlug,
+        failingCheckCount: nextFailing,
+        totalCheckCount: nextTotal,
+        passingCheckCount: nextPassing,
+      };
+    });
+    return changed ? next : list;
+  };
+  const nextPickup = syncMeta(pickupTasks);
+  const nextPending = syncMeta(pendingTaskSuggestions);
+  if (nextPickup !== pickupTasks || nextPending !== pendingTaskSuggestions) {
+    pickupTasks = nextPickup;
+    pendingTaskSuggestions = nextPending;
+    rebuildTaskIndexes();
+  }
   notifyListeners();
 }
 
@@ -1109,6 +1443,18 @@ export function applyWorkstreamDeleted(workstreamId: string): void {
     const nextDetails = new Map(workstreamDetails);
     nextDetails.delete(workstreamId);
     workstreamDetails = nextDetails;
+  }
+  const filteredPickup = pickupTasks.filter((entry) => entry.workstreamId !== workstreamId);
+  const filteredPending = pendingTaskSuggestions.filter(
+    (entry) => entry.workstreamId !== workstreamId,
+  );
+  if (
+    filteredPickup.length !== pickupTasks.length ||
+    filteredPending.length !== pendingTaskSuggestions.length
+  ) {
+    pickupTasks = filteredPickup.length === 0 ? EMPTY_ORG_TASKS : filteredPickup;
+    pendingTaskSuggestions = filteredPending.length === 0 ? EMPTY_ORG_TASKS : filteredPending;
+    rebuildTaskIndexes();
   }
   let accessChanged = false;
   const nextAccess = new Map(threadAccessById);
@@ -1152,6 +1498,42 @@ export function applyWorkstreamItemUpserted(
     });
     workstreamDetails = nextDetails;
   }
+  if (item.kind === "task") {
+    const orgTask: OrgPickupableTask = {
+      workstreamId,
+      workstreamTitle: workstream.title,
+      workstreamTeamSlug: workstream.teamSlug,
+      failingCheckCount: workstream.failingCheckCount ?? 0,
+      totalCheckCount: workstream.checkCount ?? 0,
+      passingCheckCount: workstream.passingCheckCount ?? 0,
+      item,
+    };
+    if (item.filingState === "pending") {
+      pendingTaskSuggestions = upsertOrgTaskInList(pendingTaskSuggestions, orgTask);
+      pickupTasks = removeOrgTaskFromList(pickupTasks, workstreamId, item.id);
+    } else {
+      pendingTaskSuggestions = removeOrgTaskFromList(pendingTaskSuggestions, workstreamId, item.id);
+      if (item.status === "done") {
+        pickupTasks = removeOrgTaskFromList(pickupTasks, workstreamId, item.id);
+      } else {
+        pickupTasks = sortPickupTasks(upsertOrgTaskInList(pickupTasks, orgTask));
+      }
+    }
+    rebuildTaskIndexes();
+  } else if (item.kind === "check") {
+    const nextPickup = pickupTasks.map((entry) =>
+      entry.workstreamId === workstreamId
+        ? {
+            ...entry,
+            failingCheckCount: workstream.failingCheckCount ?? entry.failingCheckCount,
+            totalCheckCount: workstream.checkCount ?? entry.totalCheckCount,
+            passingCheckCount: workstream.passingCheckCount ?? entry.passingCheckCount,
+          }
+        : entry,
+    );
+    pickupTasks = nextPickup;
+    rebuildTaskIndexes();
+  }
   notifyListeners();
 }
 
@@ -1174,6 +1556,13 @@ export function applyWorkstreamItemDeleted(
       },
     });
     workstreamDetails = nextDetails;
+  }
+  const nextPickup = removeOrgTaskFromList(pickupTasks, workstreamId, itemId);
+  const nextPending = removeOrgTaskFromList(pendingTaskSuggestions, workstreamId, itemId);
+  if (nextPickup !== pickupTasks || nextPending !== pendingTaskSuggestions) {
+    pickupTasks = nextPickup;
+    pendingTaskSuggestions = nextPending;
+    rebuildTaskIndexes();
   }
   notifyListeners();
 }
@@ -1437,6 +1826,34 @@ export function useUnreadMentionCount(): number {
   );
 }
 
+export function useOrgPickupTasks(): ReadonlyArray<OrgPickupableTask> {
+  return useSyncExternalStore(
+    subscribeMultiplayerLiveStore,
+    getOrgPickupTasksSnapshot,
+    () => EMPTY_ORG_TASKS,
+  );
+}
+
+export function usePendingTaskSuggestions(
+  sourceThreadId?: string | null,
+): ReadonlyArray<OrgPickupableTask> {
+  return useSyncExternalStore(
+    subscribeMultiplayerLiveStore,
+    () => getPendingTaskSuggestionsSnapshot(sourceThreadId),
+    () => EMPTY_ORG_TASKS,
+  );
+}
+
+export function useActiveClaimedTaskForThread(
+  threadId: string | null | undefined,
+): OrgPickupableTask | null {
+  return useSyncExternalStore(
+    subscribeMultiplayerLiveStore,
+    () => getActiveClaimedTaskForThreadSnapshot(threadId),
+    () => null,
+  );
+}
+
 export function resetMultiplayerLiveStoreForTests(): void {
   unsubscribeContext?.();
   unsubscribeContext = null;
@@ -1444,6 +1861,7 @@ export function resetMultiplayerLiveStoreForTests(): void {
   mentionCreatedListeners.clear();
   accessRequestCreatedListeners.clear();
   promptSuggestionCreatedListeners.clear();
+  taskDueListeners.clear();
   closeSocket();
   presenceStack.length = 0;
   clearComposerTyping();

@@ -2,10 +2,17 @@ import type { ConfirmDialogOptions, ConfirmDialogVariant } from "@t3tools/contra
 
 import { useThreadPopoutStore } from "./threadPopoutStore";
 
+export interface WebConfirmDialogOptions extends ConfirmDialogOptions {
+  readonly confirmLabel?: string | undefined;
+  readonly cancelLabel?: string | undefined;
+}
+
 type Confirmation = {
   readonly message: string;
   readonly variant: ConfirmDialogVariant;
   readonly initialFocus: ConfirmDialogOptions["initialFocus"];
+  readonly confirmLabel?: string | undefined;
+  readonly cancelLabel?: string | undefined;
 };
 
 type ConfirmDialogState =
@@ -27,8 +34,8 @@ function createConfirmDialogQueue() {
   function showNext() {
     const next = pending[0];
     if (!next) return publish(idleState);
-    const { message, variant, initialFocus } = next;
-    publish({ status: "confirming", message, variant, initialFocus });
+    const { message, variant, initialFocus, confirmLabel, cancelLabel } = next;
+    publish({ status: "confirming", message, variant, initialFocus, confirmLabel, cancelLabel });
   }
 
   function reset() {
@@ -45,13 +52,15 @@ function createConfirmDialogQueue() {
         if (listeners.delete(listener) && listeners.size === 0) reset();
       };
     },
-    request(message: string, options?: ConfirmDialogOptions) {
+    request(message: string, options?: WebConfirmDialogOptions) {
       if (listeners.size === 0) return undefined;
       return new Promise<boolean>((resolve) => {
         pending.push({
           message,
           variant: options?.variant ?? "default",
           initialFocus: options?.initialFocus,
+          confirmLabel: options?.confirmLabel,
+          cancelLabel: options?.cancelLabel,
           resolve,
         });
         if (state.status === "idle") showNext();
@@ -92,7 +101,7 @@ function workingWindow() {
 /** Undefined means no themed host is available. */
 export function requestConfirmDialog(
   message: string,
-  options?: ConfirmDialogOptions,
+  options?: WebConfirmDialogOptions,
   view = workingWindow(),
 ): Promise<boolean> | undefined {
   if (view?.closed) return undefined;

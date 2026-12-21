@@ -3,11 +3,13 @@ import type { EnvironmentId } from "@t3tools/contracts";
 import { Link } from "@tanstack/react-router";
 import { part, plural, T, useGT, Var } from "gt-react";
 import {
+  BellRingIcon,
   CheckIcon,
   CircleAlertIcon,
   LayersIcon,
   LaptopIcon,
   MessageSquareIcon,
+  PlayIcon,
   UsersIcon,
 } from "lucide-react";
 import { type ReactNode, useState } from "react";
@@ -29,19 +31,27 @@ import {
   stopFollowingPeer,
   useFollowingUserId,
   useOnlineOrgPeers,
+  useOrgPickupTasks,
   useSharedThreads,
   useThreadPeers,
   useWorkstreamPeers,
   useWorkstreams,
 } from "./cloud/multiplayer/multiplayerLiveStore";
-import type { ThreadAccessSummary, WorkstreamSummary } from "./cloud/multiplayer/multiplayerApi";
+import type {
+  OrgPickupableTask,
+  ThreadAccessSummary,
+  WorkstreamSummary,
+} from "./cloud/multiplayer/multiplayerApi";
 import { PeerAvatarStack } from "./cloud/multiplayer/PeerAvatarStack";
 import { RichMentionText } from "./cloud/multiplayer/RichMentionText";
+import { useBeginWorkstreamTask } from "./cloud/multiplayer/taskExecution";
+import { TaskProvenanceDetails } from "./cloud/multiplayer/TaskProvenanceDetails";
 import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle } from "./ui/empty";
 import { ScrollArea } from "./ui/scroll-area";
 import { SidebarInset } from "./ui/sidebar";
+import { Spinner } from "./ui/spinner";
 import { WorkspacePageHeader } from "./WorkspacePageHeader";
 
 function OrgHubSharedThreadRow({ thread }: { readonly thread: ThreadAccessSummary }) {
@@ -105,6 +115,7 @@ function OrgHubWorkstreamCard({ workstream }: { readonly workstream: WorkstreamS
   const peers = useWorkstreamPeers(workstream.id);
   const totalTasks = workstream.taskCount ?? 0;
   const doneTasks = workstream.doneTaskCount ?? 0;
+  const readyTasks = workstream.readyTaskCount ?? 0;
   const totalChecks = workstream.checkCount ?? 0;
   const passingChecks = workstream.passingCheckCount ?? 0;
   const failingChecks = workstream.failingCheckCount ?? 0;
@@ -125,11 +136,19 @@ function OrgHubWorkstreamCard({ workstream }: { readonly workstream: WorkstreamS
             <LayersIcon className="size-3.5 shrink-0 text-muted-foreground" />
             <span className="truncate font-medium text-foreground">{workstream.title}</span>
           </div>
-          {workstream.teamSlug ? (
-            <Badge variant="secondary" size="sm">
-              @{workstream.teamSlug}
-            </Badge>
-          ) : null}
+          <div className="flex shrink-0 items-center gap-1">
+            {readyTasks > 0 ? (
+              <Badge variant="warning" size="sm">
+                <BellRingIcon />
+                {gt`${{ count: readyTasks }} ready`}
+              </Badge>
+            ) : null}
+            {workstream.teamSlug ? (
+              <Badge variant="secondary" size="sm">
+                @{workstream.teamSlug}
+              </Badge>
+            ) : null}
+          </div>
         </div>
         {workstream.goal ? (
           <p className="line-clamp-2 text-2xs text-muted-foreground">
@@ -199,6 +218,107 @@ function OrgHubWorkstreamCard({ workstream }: { readonly workstream: WorkstreamS
   );
 }
 
+function OrgHubPickupTaskRow({
+  task,
+  isBeginning,
+  isBeginningAny,
+  onBegin,
+}: {
+  readonly task: OrgPickupableTask;
+  readonly isBeginning: boolean;
+  readonly isBeginningAny: boolean;
+  readonly onBegin: (task: OrgPickupableTask) => Promise<boolean>;
+}) {
+  const gt = useGT();
+  const isReady = task.item.schedule?.state === "ready";
+
+  return (
+    <div
+      data-org-hub-pickup-task={task.item.id}
+      className={cn(
+        "flex flex-wrap items-start justify-between gap-3 rounded-lg border bg-card px-3.5 py-2.5 text-xs",
+        isReady ? "border-warning/40" : "border-border",
+      )}
+    >
+      <div className="flex min-w-0 flex-1 flex-col gap-1.5">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <Link
+            to="/workstreams/$workstreamId"
+            params={{ workstreamId: task.workstreamId }}
+            className="inline-flex max-w-44 items-center gap-1 rounded-sm border border-border bg-muted/40 px-1.5 py-0.5 text-2xs font-medium text-foreground hover:bg-accent"
+          >
+            <LayersIcon aria-hidden="true" className="size-3 shrink-0 text-muted-foreground" />
+            <span className="truncate">{task.workstreamTitle}</span>
+          </Link>
+          {task.workstreamTeamSlug ? (
+            <Badge variant="secondary" size="sm">
+              @{task.workstreamTeamSlug}
+            </Badge>
+          ) : null}
+          {isReady ? (
+            <Badge variant="warning" size="sm">
+              <BellRingIcon />
+              <T>Ready now</T>
+            </Badge>
+          ) : null}
+          {task.failingCheckCount > 0 ? (
+            <Badge variant="error" size="sm">
+              <CircleAlertIcon />
+              {gt`${plural(
+                { count: task.failingCheckCount },
+                {
+                  one: part`${{ count: task.failingCheckCount }} failing check`,
+                  other: part`${{ count: task.failingCheckCount }} failing checks`,
+                },
+              )}`}
+            </Badge>
+          ) : null}
+        </div>
+        <p className="font-medium text-foreground">
+          <RichMentionText text={task.item.title} />
+        </p>
+        {task.item.body ? (
+          <p className="line-clamp-2 text-2xs text-muted-foreground">
+            <RichMentionText text={task.item.body} />
+          </p>
+        ) : null}
+        {task.item.provenance ? (
+          <TaskProvenanceDetails provenance={task.item.provenance} compact />
+        ) : null}
+        {task.item.claim ? (
+          <div className="inline-flex items-center gap-1.5 text-2xs text-muted-foreground">
+            <DockyardMemberAvatar
+              displayName={task.item.claim.displayName}
+              avatarUrl={task.item.claim.avatarUrl}
+              size="xs"
+              tone="primary"
+            />
+            <span>
+              <T>
+                Claimed by <Var>{task.item.claim.displayName}</Var>
+              </T>
+            </span>
+          </div>
+        ) : null}
+      </div>
+
+      <div className="flex shrink-0 items-center gap-1.5">
+        <Button
+          type="button"
+          size="xs"
+          variant={isReady || !task.item.claim ? "default" : "outline"}
+          disabled={isBeginningAny}
+          aria-busy={isBeginning}
+          onClick={() => void onBegin(task)}
+        >
+          {isBeginning ? <Spinner size="xs" /> : <PlayIcon />}
+          <T>Begin</T>
+        </Button>
+      </div>
+    </div>
+  );
+}
+
 function OrgLiveHub({
   context,
   forgeName,
@@ -209,10 +329,20 @@ function OrgLiveHub({
   const onlinePeers = useOnlineOrgPeers();
   const sharedThreads = useSharedThreads();
   const workstreams = useWorkstreams();
+  const pickupTasks = useOrgPickupTasks();
   const followingUserId = useFollowingUserId();
   const [showAllThreads, setShowAllThreads] = useState(false);
+  const { beginTask, beginningTaskKey, isBeginningAny } = useBeginWorkstreamTask();
 
   const activeWorkstreams = workstreams.filter((item) => item.status !== "archived");
+  const visiblePickupTasks = pickupTasks.filter(
+    (task) =>
+      task.item.status !== "done" &&
+      task.item.filingState !== "pending" &&
+      (task.item.schedule?.state === "ready" ||
+        !task.item.schedule ||
+        task.item.schedule.state === "none"),
+  );
   const visibleSharedThreads = showAllThreads ? sharedThreads : sharedThreads.slice(0, 6);
   const workstreamsById = new Map(workstreams.map((ws) => [ws.id, ws] as const));
   const sharedThreadsById = new Map(sharedThreads.map((t) => [t.threadId, t] as const));
@@ -317,6 +447,35 @@ function OrgLiveHub({
             </div>
           )}
         </section>
+
+        {visiblePickupTasks.length > 0 ? (
+          <section data-org-hub-pickup-tasks="true" className="flex flex-col gap-2.5">
+            <div className="flex items-center gap-2">
+              <BellRingIcon className="size-3.5 text-muted-foreground" />
+              <h2 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                <T>Ready to pick up</T>
+              </h2>
+              <Badge variant="warning" size="sm">
+                {visiblePickupTasks.length}
+              </Badge>
+            </div>
+            <div className="flex flex-col gap-2">
+              {visiblePickupTasks.map((task) => {
+                const key = `${task.workstreamId}:${task.item.id}`;
+                const workstreamGoal = workstreamsById.get(task.workstreamId)?.goal;
+                return (
+                  <OrgHubPickupTaskRow
+                    key={key}
+                    task={task}
+                    isBeginning={beginningTaskKey === key}
+                    isBeginningAny={isBeginningAny}
+                    onBegin={(targetTask) => beginTask(targetTask, { workstreamGoal })}
+                  />
+                );
+              })}
+            </div>
+          </section>
+        ) : null}
 
         <section data-org-hub-workstreams="true" className="flex flex-col gap-2.5">
           <div className="flex items-center gap-2">

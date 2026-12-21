@@ -9,6 +9,85 @@ export type WorkstreamCheckStatus = "pending" | "passing" | "failing";
 export type WorkstreamItemStatus = WorkstreamTaskStatus | WorkstreamCheckStatus | null;
 export type ThreadAccessMode = "private" | "org_view" | "org_collaborate";
 export type ThreadAccessRole = "owner" | "collaborate" | "view" | "none";
+export type WorkstreamTaskFilingState = "pending" | "filed";
+export type WorkstreamTaskTriggerKind = "immediate" | "at_time" | "after_task";
+export type WorkstreamTaskGateMode = "none" | "warn_on_failing_checks";
+export type WorkstreamTaskScheduleState = "none" | "waiting" | "scheduled" | "ready" | "paused";
+
+export interface WorkstreamTaskCheckoutSnapshot {
+  readonly repoFullName: string | null;
+  readonly remoteUrl: string | null;
+  readonly branch: string | null;
+  readonly headSha: string | null;
+  readonly upstreamBranch: string | null;
+  readonly aheadCount: number;
+  readonly behindCount: number;
+  readonly isDirty: boolean;
+  readonly stagedCount: number;
+  readonly unstagedCount: number;
+  readonly untrackedCount: number;
+  readonly dirtyFiles: ReadonlyArray<string>;
+  readonly isWorktree: boolean;
+}
+
+export interface WorkstreamTaskProvenance {
+  readonly filedByKind: "agent" | "human";
+  readonly controllingUserId: string;
+  readonly controllingUserDisplayName: string;
+  readonly controllingUserAvatarUrl: string | null;
+  readonly agent?: {
+    readonly provider: string;
+    readonly providerInstanceId: string | null;
+    readonly model: string;
+    readonly effort: string | null;
+    readonly runtimeMode: string | null;
+    readonly interactionMode: string | null;
+    readonly persistentAgentName: string | null;
+  } | null;
+  readonly source?: {
+    readonly threadId: string;
+    readonly environmentId: string;
+    readonly machineLabel: string | null;
+    readonly threadTitle: string | null;
+    readonly turnId: string | null;
+  } | null;
+  readonly checkouts: ReadonlyArray<WorkstreamTaskCheckoutSnapshot>;
+  readonly relevantPaths: ReadonlyArray<string>;
+}
+
+export interface WorkstreamTaskSchedule {
+  readonly triggerKind: WorkstreamTaskTriggerKind;
+  readonly state: WorkstreamTaskScheduleState;
+  readonly scheduledAt: number | null;
+  readonly dependsOnTaskId: string | null;
+  readonly delayMs: number | null;
+  readonly avoidWeekends: boolean;
+  readonly timezone: string | null;
+  readonly dueAt: number | null;
+  readonly gateMode: WorkstreamTaskGateMode;
+  readonly snoozedUntil: number | null;
+  readonly lastNotifiedAt: number | null;
+}
+
+export interface WorkstreamTaskScheduleInput {
+  readonly triggerKind?: WorkstreamTaskTriggerKind | undefined;
+  readonly scheduledAt?: number | null | undefined;
+  readonly dependsOnTaskId?: string | null | undefined;
+  readonly delayMs?: number | null | undefined;
+  readonly avoidWeekends?: boolean | undefined;
+  readonly timezone?: string | null | undefined;
+  readonly gateMode?: WorkstreamTaskGateMode | undefined;
+}
+
+export interface WorkstreamTaskClaim {
+  readonly userId: string;
+  readonly displayName: string;
+  readonly avatarUrl: string | null;
+  readonly claimedAt: number;
+  readonly expiresAt: number | null;
+  readonly linkedThreadId: string | null;
+  readonly linkedEnvironmentId: string | null;
+}
 
 export interface MultiplayerAuthor {
   readonly userId: string;
@@ -29,6 +108,7 @@ export interface WorkstreamSummary {
   readonly participantTeamIds?: ReadonlyArray<string>;
   readonly taskCount?: number;
   readonly doneTaskCount?: number;
+  readonly readyTaskCount?: number;
   readonly checkCount?: number;
   readonly passingCheckCount?: number;
   readonly failingCheckCount?: number;
@@ -47,8 +127,27 @@ export interface WorkstreamItemRecord {
   readonly body: string;
   readonly status: WorkstreamItemStatus;
   readonly author: MultiplayerAuthor;
-  readonly createdAt?: string;
-  readonly updatedAt?: string;
+  readonly prompt?: string | null;
+  readonly filingState?: WorkstreamTaskFilingState;
+  readonly autoFileAt?: number | null;
+  readonly provenance?: WorkstreamTaskProvenance | null;
+  readonly schedule?: WorkstreamTaskSchedule | null;
+  readonly claim?: WorkstreamTaskClaim | null;
+  readonly completedBy?: MultiplayerAuthor | null;
+  readonly completedAt?: number | null;
+  readonly outcomeSummary?: string | null;
+  readonly createdAt?: string | number;
+  readonly updatedAt?: string | number;
+}
+
+export interface OrgPickupableTask {
+  readonly workstreamId: string;
+  readonly workstreamTitle: string;
+  readonly workstreamTeamSlug: string | null;
+  readonly failingCheckCount: number;
+  readonly totalCheckCount: number;
+  readonly passingCheckCount: number;
+  readonly item: WorkstreamItemRecord;
 }
 
 export interface WorkstreamLinkedThread {
@@ -194,6 +293,8 @@ export type MultiplayerLiveServerEvent =
       readonly unreadMentionCount?: number;
       readonly accessRequests?: ReadonlyArray<OrgThreadAccessRequest>;
       readonly promptSuggestions?: ReadonlyArray<OrgThreadPromptSuggestion>;
+      readonly pickupTasks?: ReadonlyArray<OrgPickupableTask>;
+      readonly pendingTaskSuggestions?: ReadonlyArray<OrgPickupableTask>;
     }
   | {
       readonly type: "peers";
@@ -247,6 +348,28 @@ export type MultiplayerLiveServerEvent =
       readonly mentionIds: ReadonlyArray<string>;
       readonly all: boolean;
       readonly unreadCount: number;
+    }
+  | {
+      readonly type: "task.suggested";
+      readonly task: OrgPickupableTask;
+    }
+  | {
+      readonly type: "task.suggestion.removed";
+      readonly workstreamId: string;
+      readonly itemId: string;
+    }
+  | {
+      readonly type: "task.updated";
+      readonly task: OrgPickupableTask;
+    }
+  | {
+      readonly type: "task.deleted";
+      readonly workstreamId: string;
+      readonly itemId: string;
+    }
+  | {
+      readonly type: "task.due";
+      readonly task: OrgPickupableTask;
     }
   | {
       readonly type: "pong";
@@ -362,6 +485,10 @@ export function createWorkstreamItem(
     readonly title: string;
     readonly body?: string | undefined;
     readonly status?: WorkstreamItemStatus | undefined;
+    readonly prompt?: string | null | undefined;
+    readonly schedule?: WorkstreamTaskScheduleInput | null | undefined;
+    readonly autoFileAfterMs?: number | null | undefined;
+    readonly provenance?: WorkstreamTaskProvenance | null | undefined;
   },
 ): Promise<
   DockyardApiResult<{
@@ -386,6 +513,8 @@ export function updateWorkstreamItem(
     readonly title?: string | undefined;
     readonly body?: string | undefined;
     readonly status?: WorkstreamItemStatus | undefined;
+    readonly prompt?: string | null | undefined;
+    readonly schedule?: WorkstreamTaskScheduleInput | null | undefined;
   },
 ): Promise<
   DockyardApiResult<{
@@ -625,4 +754,248 @@ export function markMentionsRead(input: {
     method: "POST",
     body: JSON.stringify(input),
   });
+}
+
+export function listOrgTasks(): Promise<
+  DockyardApiResult<{
+    readonly tasks: ReadonlyArray<OrgPickupableTask>;
+    readonly pendingSuggestions: ReadonlyArray<OrgPickupableTask>;
+  }>
+> {
+  return fetchMultiplayerJson("/api/dockyard/tasks");
+}
+
+export function suggestOrgTask(input: {
+  readonly workstreamId?: string | null | undefined;
+  readonly workstreamTitle?: string | null | undefined;
+  readonly title: string;
+  readonly body?: string | undefined;
+  readonly prompt?: string | null | undefined;
+  readonly autoFileAfterMs?: number | null | undefined;
+  readonly schedule?: WorkstreamTaskScheduleInput | null | undefined;
+  readonly provenance?: WorkstreamTaskProvenance | null | undefined;
+}): Promise<
+  DockyardApiResult<{
+    readonly task: OrgPickupableTask;
+    readonly item: WorkstreamItemRecord;
+    readonly workstream: WorkstreamSummary;
+  }>
+> {
+  return fetchMultiplayerJson("/api/dockyard/tasks/suggest", {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+}
+
+export function holdPendingTaskSuggestion(
+  workstreamId: string,
+  itemId: string,
+  input: {
+    readonly paused: boolean;
+    readonly resumeAfterMs?: number | undefined;
+  },
+): Promise<
+  DockyardApiResult<{
+    readonly task: OrgPickupableTask;
+    readonly item: WorkstreamItemRecord;
+  }>
+> {
+  return fetchMultiplayerJson(
+    `/api/dockyard/workstreams/${encodeURIComponent(workstreamId)}/items/${encodeURIComponent(itemId)}/hold`,
+    {
+      method: "POST",
+      body: JSON.stringify(input),
+    },
+  );
+}
+
+export function filePendingTaskSuggestion(
+  workstreamId: string,
+  itemId: string,
+  body?: {
+    readonly title?: string | undefined;
+    readonly body?: string | undefined;
+    readonly prompt?: string | null | undefined;
+    readonly schedule?: WorkstreamTaskScheduleInput | null | undefined;
+  },
+): Promise<
+  DockyardApiResult<{
+    readonly task: OrgPickupableTask;
+    readonly item: WorkstreamItemRecord;
+    readonly workstream: WorkstreamSummary;
+  }>
+> {
+  return fetchMultiplayerJson(
+    `/api/dockyard/workstreams/${encodeURIComponent(workstreamId)}/items/${encodeURIComponent(itemId)}/file`,
+    {
+      method: "POST",
+      body: JSON.stringify(body ?? {}),
+    },
+  );
+}
+
+export type ClaimWorkstreamTaskResult =
+  | {
+      readonly ok: true;
+      readonly data: {
+        readonly task: OrgPickupableTask;
+        readonly item: WorkstreamItemRecord;
+        readonly workstream: WorkstreamSummary;
+      };
+    }
+  | {
+      readonly ok: false;
+      readonly error: string;
+      readonly status?: number;
+      readonly conflict?: true;
+      readonly claim?: WorkstreamTaskClaim | null;
+    };
+
+export async function claimWorkstreamTask(
+  workstreamId: string,
+  itemId: string,
+  body?: {
+    readonly linkedThreadId?: string | null | undefined;
+    readonly linkedEnvironmentId?: string | null | undefined;
+    readonly ttlMs?: number | null | undefined;
+  },
+): Promise<ClaimWorkstreamTaskResult> {
+  try {
+    const res = await fetch(
+      `/api/dockyard/workstreams/${encodeURIComponent(workstreamId)}/items/${encodeURIComponent(itemId)}/claim`,
+      {
+        method: "POST",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body ?? {}),
+      },
+    );
+    const contentType = res.headers.get("content-type") ?? "";
+    if (!contentType.includes("application/json")) {
+      return {
+        ok: false,
+        error: `HTTP ${res.status}`,
+        status: res.status,
+        ...(res.status === 409 ? { conflict: true as const } : {}),
+      };
+    }
+    const payload = (await res.json()) as {
+      readonly task?: OrgPickupableTask;
+      readonly item?: WorkstreamItemRecord;
+      readonly workstream?: WorkstreamSummary;
+      readonly error?: string;
+      readonly claim?: WorkstreamTaskClaim | null;
+      readonly claimedBy?: WorkstreamTaskClaim | null;
+    };
+    if (!res.ok) {
+      if (res.status === 409) {
+        return {
+          ok: false,
+          error: payload.error ?? (await getMessages())(msg("Task is already claimed")),
+          status: 409,
+          conflict: true,
+          claim: payload.claim ?? payload.claimedBy ?? null,
+        };
+      }
+      return {
+        ok: false,
+        error: payload.error ?? `HTTP ${res.status}`,
+        status: res.status,
+      };
+    }
+    return {
+      ok: true,
+      data: {
+        task: payload.task!,
+        item: payload.item!,
+        workstream: payload.workstream!,
+      },
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      error:
+        err instanceof Error ? err.message : (await getMessages())(msg("Network request failed")),
+    };
+  }
+}
+
+export function releaseWorkstreamTask(
+  workstreamId: string,
+  itemId: string,
+): Promise<
+  DockyardApiResult<{
+    readonly task: OrgPickupableTask;
+    readonly item: WorkstreamItemRecord;
+    readonly workstream: WorkstreamSummary;
+  }>
+> {
+  return fetchMultiplayerJson(
+    `/api/dockyard/workstreams/${encodeURIComponent(workstreamId)}/items/${encodeURIComponent(itemId)}/release`,
+    {
+      method: "POST",
+      body: JSON.stringify({}),
+    },
+  );
+}
+
+export function snoozeWorkstreamTask(
+  workstreamId: string,
+  itemId: string,
+  input: { readonly untilMs: number },
+): Promise<
+  DockyardApiResult<{
+    readonly task: OrgPickupableTask;
+    readonly item: WorkstreamItemRecord;
+    readonly workstream: WorkstreamSummary;
+  }>
+> {
+  return fetchMultiplayerJson(
+    `/api/dockyard/workstreams/${encodeURIComponent(workstreamId)}/items/${encodeURIComponent(itemId)}/snooze`,
+    {
+      method: "POST",
+      body: JSON.stringify(input),
+    },
+  );
+}
+
+export function pauseWorkstreamTask(
+  workstreamId: string,
+  itemId: string,
+  input: { readonly paused: boolean },
+): Promise<
+  DockyardApiResult<{
+    readonly task: OrgPickupableTask;
+    readonly item: WorkstreamItemRecord;
+    readonly workstream: WorkstreamSummary;
+  }>
+> {
+  return fetchMultiplayerJson(
+    `/api/dockyard/workstreams/${encodeURIComponent(workstreamId)}/items/${encodeURIComponent(itemId)}/pause`,
+    {
+      method: "POST",
+      body: JSON.stringify(input),
+    },
+  );
+}
+
+export function completeWorkstreamTask(
+  workstreamId: string,
+  itemId: string,
+  input?: { readonly outcomeSummary?: string | null | undefined },
+): Promise<
+  DockyardApiResult<{
+    readonly item: WorkstreamItemRecord;
+    readonly workstream: WorkstreamSummary;
+    readonly activatedTasks: ReadonlyArray<WorkstreamItemRecord>;
+    readonly task?: OrgPickupableTask;
+  }>
+> {
+  return fetchMultiplayerJson(
+    `/api/dockyard/workstreams/${encodeURIComponent(workstreamId)}/items/${encodeURIComponent(itemId)}/complete`,
+    {
+      method: "POST",
+      body: JSON.stringify(input ?? {}),
+    },
+  );
 }

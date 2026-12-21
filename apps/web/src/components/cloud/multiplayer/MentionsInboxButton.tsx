@@ -2,11 +2,14 @@ import { useNavigate } from "@tanstack/react-router";
 import { part, plural, T, useGT, useMessages } from "gt-react";
 import {
   AtSignIcon,
+  BellRingIcon,
   CheckCheckIcon,
+  CircleAlertIcon,
   LayersIcon,
   LockOpenIcon,
   MessageSquareIcon,
   MessageSquarePlusIcon,
+  PlayIcon,
   XIcon,
 } from "lucide-react";
 import { useState } from "react";
@@ -16,12 +19,14 @@ import { DockyardMemberAvatar } from "../DockyardMemberAvatar";
 import { Badge } from "../../ui/badge";
 import { Button } from "../../ui/button";
 import { Popover, PopoverPopup, PopoverTrigger } from "../../ui/popover";
+import { Spinner } from "../../ui/spinner";
 import { toastManager } from "../../ui/toast";
 import {
   markMentionsRead,
   resolveThreadPromptSuggestion,
   respondAccessRequest,
   type OrgMentionNotification,
+  type OrgPickupableTask,
   type OrgThreadAccessRequest,
   type OrgThreadPromptSuggestion,
 } from "./multiplayerApi";
@@ -32,13 +37,17 @@ import {
   applyThreadAccessUpdated,
   loadAccessRequests,
   loadMentions,
+  loadOrgTasks,
   loadPromptSuggestions,
   useIncomingAccessRequests,
   useIncomingPromptSuggestions,
   useMentions,
+  useOrgPickupTasks,
   useUnreadMentionCount,
 } from "./multiplayerLiveStore";
 import { RichMentionText } from "./RichMentionText";
+import { useBeginWorkstreamTask } from "./taskExecution";
+import { TaskProvenanceBadge } from "./TaskProvenanceDetails";
 
 type InboxTab = "unread" | "all";
 
@@ -50,6 +59,8 @@ export function MentionsInboxButton({ onNavigate }: { readonly onNavigate?: () =
   const unreadCount = useUnreadMentionCount();
   const incomingRequests = useIncomingAccessRequests();
   const incomingPromptSuggestions = useIncomingPromptSuggestions();
+  const pickupTasks = useOrgPickupTasks();
+  const { beginTask, beginningTaskKey, isBeginningAny } = useBeginWorkstreamTask();
   const [open, setOpen] = useState(false);
   const [tab, setTab] = useState<InboxTab>("unread");
   const [markingAll, setMarkingAll] = useState(false);
@@ -57,8 +68,11 @@ export function MentionsInboxButton({ onNavigate }: { readonly onNavigate?: () =
   const [dismissingSuggestionId, setDismissingSuggestionId] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
+  const dueTasks = pickupTasks.filter(
+    (task) => task.item.status !== "done" && task.item.schedule?.state === "ready",
+  );
   const totalUnreadBadgeCount =
-    unreadCount + incomingRequests.length + incomingPromptSuggestions.length;
+    unreadCount + incomingRequests.length + incomingPromptSuggestions.length + dueTasks.length;
   const unreadMentions = mentions.filter((mention) => mention.readAt === null);
   const visibleMentions = tab === "unread" ? unreadMentions : mentions;
 
@@ -74,7 +88,17 @@ export function MentionsInboxButton({ onNavigate }: { readonly onNavigate?: () =
       void loadMentions();
       void loadAccessRequests();
       void loadPromptSuggestions();
+      void loadOrgTasks();
     }
+  };
+
+  const handleOpenDueTaskWorkstream = (task: OrgPickupableTask) => {
+    setOpen(false);
+    onNavigate?.();
+    void navigate({
+      to: "/workstreams/$workstreamId",
+      params: { workstreamId: task.workstreamId },
+    });
   };
 
   const handleRespondAccessRequest = async (
@@ -225,6 +249,97 @@ export function MentionsInboxButton({ onNavigate }: { readonly onNavigate?: () =
       </span>
       <PopoverPopup align="start" width="lg" padding="compact" data-mentions-inbox-popover="true">
         <div className="flex flex-col gap-2">
+          {dueTasks.length > 0 ? (
+            <div
+              data-due-tasks-section="true"
+              className="flex flex-col gap-1.5 border-b border-border pb-2"
+            >
+              <div className="flex items-center gap-1.5 px-1">
+                <BellRingIcon aria-hidden="true" className="size-3.5 text-warning-foreground" />
+                <span className="text-xs font-semibold text-foreground">
+                  <T>Due tasks</T>
+                </span>
+                <Badge variant="warning" size="sm">
+                  {dueTasks.length}
+                </Badge>
+              </div>
+              <div className="flex max-h-44 flex-col gap-1 overflow-y-auto">
+                {dueTasks.map((task) => {
+                  const key = `${task.workstreamId}:${task.item.id}`;
+                  const isBeginning = beginningTaskKey === key;
+                  return (
+                    <div
+                      key={key}
+                      data-due-task-row={task.item.id}
+                      className="flex flex-col gap-1.5 rounded-md border border-warning/35 bg-warning/8 px-2 py-2 text-xs"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => handleOpenDueTaskWorkstream(task)}
+                        className="flex min-w-0 flex-col gap-0.5 text-left hover:underline"
+                      >
+                        <span className="truncate font-medium text-foreground">
+                          {task.item.title}
+                        </span>
+                        <span className="inline-flex items-center gap-1 text-2xs text-muted-foreground">
+                          <LayersIcon aria-hidden="true" className="size-3 shrink-0" />
+                          <span className="truncate">{task.workstreamTitle}</span>
+                        </span>
+                      </button>
+                      {task.item.provenance ? (
+                        <TaskProvenanceBadge provenance={task.item.provenance} />
+                      ) : null}
+                      <div className="flex items-center justify-between gap-2">
+                        {task.failingCheckCount > 0 ? (
+                          <Badge variant="error" size="sm">
+                            <CircleAlertIcon />
+                            {gt`${plural(
+                              { count: task.failingCheckCount },
+                              {
+                                one: part`${{ count: task.failingCheckCount }} failing check`,
+                                other: part`${{ count: task.failingCheckCount }} failing checks`,
+                              },
+                            )}`}
+                          </Badge>
+                        ) : (
+                          <span />
+                        )}
+                        <div className="flex shrink-0 items-center gap-1">
+                          <Button
+                            type="button"
+                            size="xs"
+                            variant="outline"
+                            onClick={() => handleOpenDueTaskWorkstream(task)}
+                          >
+                            <T context="verb, opens a workstream">Open</T>
+                          </Button>
+                          <Button
+                            type="button"
+                            size="xs"
+                            variant="default"
+                            disabled={isBeginningAny}
+                            aria-busy={isBeginning}
+                            onClick={() =>
+                              void beginTask(task, {
+                                onStarted: () => {
+                                  setOpen(false);
+                                  onNavigate?.();
+                                },
+                              })
+                            }
+                          >
+                            {isBeginning ? <Spinner size="xs" /> : <PlayIcon />}
+                            <T>Begin</T>
+                          </Button>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          ) : null}
+
           {incomingRequests.length > 0 ? (
             <div
               data-access-requests-section="true"

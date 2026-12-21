@@ -6395,6 +6395,26 @@
   "44d2da5f43eb82da": "Zurück zur Liste der Ausführungen",
   "44d341907571bd4f": "Thread konnte nicht umbenannt werden",
   "44d5235a44eca3e1": "Terminal-Verlauf",
+  "b441842a204f33d5": "Could not complete task",
+  "42e28f145d12d1a6": ["Completed \"", ["title"], "\""],
+  "992d3cf952fc36bd": ["Next rollout step armed: \"", ["title"], "\""],
+  "ad45e0bfa9c16d73": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " downstream task armed"],
+        "other": [["count"], " downstream tasks armed"]
+      }
+    ]
+  ],
+  "b9307991bec1677d": "Could not release task",
+  "e0fc6f8f4bd92f3c": ["Released \"", ["title"], "\""],
+  "5799eb2f21da08d2": "Optional outcome note…",
+  "1f073ce015393d8b": "Outcome note",
+  "33542386c56e1570": "Claimed task",
+  "d196bbded33998b4": "Mark done",
+  "bd88c7183bd05586": "Release",
   "7785284ca68a8431": "a workstream",
   "ba400c7c3881af91": "a thread",
   "f8fadae57de3b05e": [["actor"], " mentioned you in ", ["target"]],
@@ -6407,6 +6427,21 @@
   "41620be60e584380": ["Approved access for ", ["name"]],
   "c61033845293f639": [["author"], " suggested a prompt on ", ["title"]],
   "b829595dbcd2306c": "Open",
+  "736cab0baaa5f22a": [
+    ["workstream"],
+    " · ",
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " failing check"],
+        "other": [["count"], " failing checks"]
+      }
+    ]
+  ],
+  "5917451c97eb6e8a": ["Ready to pick up in ", ["workstream"]],
+  "dc56f22d6637f325": ["Task due: ", ["title"]],
+  "668f11d52217d694": "Open",
   "f914de0f2a4ba53e": "Stop following",
   "84e3afe64fd53ccc": [
     "Following ",
@@ -6515,6 +6550,16 @@
       }
     ]
   ],
+  "a31fcd30ec8bdd88": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " failing check"],
+        "other": [["count"], " failing checks"]
+      }
+    ]
+  ],
   "d78a89e115e555e4": "dem Eigentümer",
   "1632f8f7a4e0b65b": ["Suggest a prompt for ", ["owner"], "…"],
   "5001066da2ea04a0": "Could not send prompt suggestion",
@@ -6578,6 +6623,7 @@
   ],
   "cc135286874e4cb2": "Following",
   "bc6cc3c6881bb16a": "Follow",
+  "fd7e2d4e0582c663": "Ready to pick up",
   "58f06080d06a55f6": "Shared Threads",
   "ace3070cbeb32e31": "Show fewer",
   "472dded78d0487ee": [
@@ -6608,6 +6654,15 @@
     " tasks done"
   ],
   "9ed44b2f863b728f": "Active workstream",
+  "f0e728278035c3ac": "Ready now",
+  "5f9a5b79483dd191": [
+    "Claimed by ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "2acac0a91a7a20f6": "Begin",
   "a7d84498ef64e1a9": "Workspace overview",
   "b28e8123b5daccbf": "Online now",
   "74f72e846a85b041": "No teammates online right now.",
@@ -6641,6 +6696,70 @@
     " to allow prompt suggestions on this thread."
   ],
   "35402b4bb856e3f9": "Request suggest access",
+  "c78fdccdbbc4df55": "Could not file suggested task",
+  "3202d66c9f5df692": ["Filed \"", ["title"], "\" to ", ["workstream"]],
+  "54f9affac8efe1c3": "Could not file task",
+  "d8705cfcda7b10f5": ["Filed \"", ["title"], "\""],
+  "0348e1d9ed4c88b9": "Could not schedule task",
+  "d031a76e84da8049": ["Scheduled \"", ["title"], "\""],
+  "d85c5469f3db6d70": "Could not dismiss suggested task",
+  "54bae33961bc05d5": "Custom schedule date and time",
+  "f6daa91d0b7a5a00": "Dismiss suggested task",
+  "f13e64eed9694d09": "Suggested task",
+  "fd082956fd578d63": [
+    "Auto-filing in ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "s…"
+  ],
+  "4c073e28844e2879": "Begin now",
+  "fefa5deb828c1be2": "File now",
+  "2f3b426ee63879be": "Schedule task",
+  "4eaedd31aa1664cd": "In 2 hours",
+  "7d426ae664750ceb": "Tomorrow 9:00 AM",
+  "eede23c39e6e3d70": "+24h",
+  "02a72c35e731dc88": "Set time",
+  "15116593bac7a9e9": [
+    "Dirty (",
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " file"],
+        "other": [["count"], " files"]
+      }
+    ],
+    ")"
+  ],
+  "06833c1a3d034eac": "Source thread",
+  "5df6f81f58af296b": "Inspect task provenance",
+  "4fdc81a5eaf0ec77": [
+    "Dirty checkout (",
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " modified file"],
+        "other": [["count"], " modified files"]
+      }
+    ],
+    ")"
+  ],
+  "e21c6dc14a57e24a": "Task provenance",
+  "9107c79234caa034": "Agent-filed",
+  "9d0bad292259c403": "Human-filed",
+  "fc501b02d12be76c": [
+    "via ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "8dd0e7b79df436bd": "Source thread",
+  "aeac2348af9febfc": "Source checkouts",
+  "5a4d4e66a11066e5": "Relevant paths",
   "9d59f6e0781f66d8": "Share & access",
   "b1ef4a7e4808eba6": [
     "Owned by ",
@@ -6763,8 +6882,15 @@
   "1c1916163423060a": "Add all & notify",
   "5741dda747ce80a4": "Allow to suggest",
   "c9d22c3e356adc50": "Allow all to suggest",
+  "ed7ce5d49fe78b5c": "upstream task",
   "3a390f59eb7dc8f2": "Could not update workstream participants",
   "a38658ac69f74ec8": "Could not update task",
+  "587fe0fcaf6cd149": ["Already claimed by ", ["name"]],
+  "b61a410b98ead12a": "Task is already claimed",
+  "ddcb6247df9c41a4": "Could not claim task",
+  "e766967c829f07e9": "Could not snooze task",
+  "e1014b0e973e931c": "Could not pause task",
+  "55422920a9377556": "Could not resume task",
   "6ae5ca29f022cd56": "Could not delete task",
   "6253411588bd3b1e": "Mark task incomplete",
   "8a73e7257d335962": "Mark task complete",
@@ -6774,7 +6900,21 @@
   "feaf92f3dde530f7": "Delete check",
   "f5f5efe1b07459b8": "Could not delete note",
   "ca5f9da157b9e762": "Delete note",
+  "afb8cec3c2a90a43": "Pick a date and time",
+  "c3a0727288507315": "Choose when this scheduled task should become ready.",
+  "883b3ebd2220794e": "Select an upstream task",
+  "6437f58617609077": "Choose which task must complete before this step arms.",
   "f81e4df299c1bb3e": "Could not add item",
+  "bfa00956373eb840": "Roll out to 10%",
+  "7ec5e091ae6052a8": "Initial 10% rollout stage. Verify metrics and checks before advancing.",
+  "ce964f245ee87ac7": "Could not create rollout stages",
+  "b4ed8757304e2240": "Roll out to 50%",
+  "29e7d0b16325c41c": "Advance rollout from 10% to 50% after 24h soak (skipping weekends).",
+  "b2fc4adc8606c49e": "Could not create 50% rollout stage",
+  "b54d9ccb42cad316": "Roll out to 100%",
+  "a4c6689328b60b0b": "Complete rollout to 100% after 48h soak (skipping weekends).",
+  "54047a04e89fc9d7": "Could not create 100% rollout stage",
+  "b1f404249d0e0229": "Added 10% → 50% → 100% rollout stages",
   "4ae5ac137a95b084": "Could not update goal",
   "10610cc13465e5c5": "Could not add workstream participants",
   "729a22a1d2024320": "Added to workstream",
@@ -6789,6 +6929,8 @@
   "ae0bcbc5548ee0b4": "Could not link thread",
   "dc4dcb0516e9f9f9": "Could not unlink thread",
   "cc186907ca69ee1c": "Workstream",
+  "427f0bdf39ddbe16": "Due tasks",
+  "d0ca1e8436902c3c": "Open",
   "4f0a52fe13627e6f": "Access requests",
   "00513a3b28638818": "View",
   "360e36fa419ca023": "Prompt suggestions",
@@ -6802,12 +6944,17 @@
   "7dc8abab63347f44": "Describe the workstream goal and tag teammates with @…",
   "844cea36721e694a": "Edit goal",
   "34960c01f3247409": "Add goal",
+  "b55c13821cefeb73": [["passing"], "/", ["total"], " checks passing"],
   "e96228f0164d1edc": "Workstream sections",
   "80bb1d484e0801d1": "Add a task…",
   "935e95b52a5e0f6c": "Add a verification check…",
   "79baad84f93abd76": "Note or decision title…",
   "127a9ad8901097f1": "Share context, decisions, or handoff notes…",
   "b7243db15611eb23": "Optional details…",
+  "f3db8d61e122a512": "Optional agent prompt or step-by-step runbook…",
+  "48b333c4824fd208": "Scheduled date and time",
+  "0a35b019e7cdfd39": "Select upstream task…",
+  "d382510ba40ab0b2": "Delay amount",
   "2ac4c781146d4bde": "Unlink thread",
   "65f6e382810984ff": [
     [
@@ -6820,12 +6967,43 @@
       }
     ]
   ],
+  "b514297c900db804": [
+    "Scheduled ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "94490c7706243363": "Scheduled",
+  "d576030172204031": [
+    "Waiting: ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " after ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
+  "59408e6797280943": [
+    "Waiting after ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
   "fc6dd56e74518530": "Participants",
   "1eaa90d750a4d70d": "Leave",
   "c8a8ca9731495a25": "Join",
   "b2cb7f3819e8b980": "To do",
   "d253c334a4c485bf": "In progress",
   "1be1778e943fe158": "In review",
+  "caddf9a0e10ab9a3": "Claim",
+  "39b4070d872d2028": "Snooze",
+  "51a268a0baee0125": "+2h",
+  "6848686ec40ee487": "Pause",
   "84f3580465d5d90a": "Passing",
   "a0a9cd54974e129f": "Failing",
   "2543655df54b5176": "Active",
@@ -6842,6 +7020,19 @@
   "9f5028cc4b8fa000": "Add task",
   "151172a2a766c4b7": "Add check",
   "85a819c776e89936": "Post note",
+  "9518472a1acb43b7": "Runbook & Schedule",
+  "abcee22a17e2f926": "Add 10% → 50% → 100% rollout",
+  "080d7f93af617d6d": "Prompt / Runbook",
+  "eee48a76a4db9371": "Trigger",
+  "ac52b3a698624f24": "At date & time",
+  "078664b190e6d361": "After task completes",
+  "08a5ae60d0406e74": "Immediate",
+  "9f2d602ef3a9bbc8": "Scheduled time",
+  "a9bafb52077a7499": "Upstream task",
+  "e9e40b2d6bb2d402": "Delay",
+  "88aafb793b67fa90": "Unit",
+  "6df34abe8b67b3e4": "Avoid weekends",
+  "72ab6426a32f78c5": "Warn if checks are failing",
   "81374f12dd250750": "No tasks yet. Add one above to start tracking work together.",
   "16cf5fe7b00c7c88": "No checks yet. Add verification checks to track readiness.",
   "2832cce5099a459d": "No notes or decisions yet. Post handoffs and decisions here.",
@@ -6869,6 +7060,14 @@
   "aeb3e97bdc42aa73": "Team",
   "22cabf80670fc795": "Team participants",
   "028ab8c8e630d609": "Member participants",
+  "2495145368f200d0": "Runbook",
+  "9be8c77083faaec1": [
+    "Outcome: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
   "bbc34b80f416870e": "All org",
   "baaf07d893736ec8": "Create",
   "2984f2fc750478b4": "Workstreams",
@@ -6882,6 +7081,21 @@
     " when you open D7 on a computer."
   ],
   "6642d3644478bc5b": "Create first workstream",
+  "69cc42e954bdd703": [
+    "Begin \"",
+    ["title"],
+    "\" with ",
+    ["checks"],
+    "?\n",
+    ["workstream"],
+    " currently has ",
+    ["checks"],
+    ". Review the failing checks or continue anyway."
+  ],
+  "a33905cd6a752884": "Continue anyway",
+  "af109cf8c5b5e92a": "Task claimed",
+  "3ce9af9d35c961b9": "Claimed. Open Dockyard 7 on your computer to run with an agent, or mark complete manually.",
+  "15fa7e5d6eddd1ad": "Could not start an agent thread automatically. Open Dockyard 7 on your computer or mark complete manually.",
   "0325345a208bc875": "Active",
   "512c0fd8ae5f4b68": "Archived",
   "eb8c3acc7c789b48": [
@@ -16553,6 +16767,7 @@
   "a9aee54e6e438421": ["HTML-Ausgabe von Zelle ", ["number"]],
   "a9af05b578d4140b": "Standard-Distribution",
   "a9c009ddc444e832": "Verwerfen",
+  "e697bbad1db9f49c": [["count"], " ready"],
   "9682946958df8fb8": [
     [
       "count",
