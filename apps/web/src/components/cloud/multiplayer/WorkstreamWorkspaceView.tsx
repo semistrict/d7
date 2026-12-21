@@ -41,6 +41,8 @@ import { useNewThreadHandler } from "~/hooks/useHandleNewThread";
 import type { DockyardContext } from "~/lib/dockyardApi";
 import { useProjects, useQuietThreadShells } from "~/state/entities";
 import { usePrimaryEnvironmentId } from "~/state/environments";
+import { projectsEnsureScratchCommand } from "~/state/orchestration";
+import { useAtomCommand } from "~/state/use-atom-command";
 import { cn } from "~/lib/utils";
 import { DockyardMemberAvatar, formatDockyardMemberLabel } from "../DockyardMemberAvatar";
 import { useDockyardContext } from "../DockyardOrgSwitcher";
@@ -1224,6 +1226,7 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
   const handleNewThread = useNewThreadHandler();
   const projects = useProjects();
   const primaryEnvironmentId = usePrimaryEnvironmentId();
+  const runEnsureScratch = useAtomCommand(projectsEnsureScratchCommand, { reportFailure: false });
   const [updatingStatus, setUpdatingStatus] = useState(false);
   const [editingTitle, setEditingTitle] = useState(false);
   const [titleDraft, setTitleDraft] = useState("");
@@ -1698,27 +1701,58 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
     await handleUpdateProjectRepos([repo, ...rest]);
   };
 
-  const handleStartNewThread = async (explicitRepo?: string) => {
+  const handleStartNewThread = async (explicitRepo?: string | null) => {
     if (!workstream || startingThread) return;
-    const preferredRepo = explicitRepo ?? workstreamProjectRepos[0] ?? null;
-    const matchedProject =
-      (preferredRepo
-        ? matchLocalProjectByRepoSlug(preferredRepo, usableLocalProjects, primaryEnvironmentId)
-        : null) ??
-      usableLocalProjects[0] ??
-      null;
-    if (!matchedProject) {
+    setStartingThread(true);
+
+    let targetRef = (() => {
+      if (explicitRepo !== null) {
+        const preferredRepo = explicitRepo ?? workstreamProjectRepos[0] ?? null;
+        const matchedProject =
+          (preferredRepo
+            ? matchLocalProjectByRepoSlug(preferredRepo, usableLocalProjects, primaryEnvironmentId)
+            : null) ??
+          usableLocalProjects[0] ??
+          null;
+        if (matchedProject) {
+          return scopeProjectRef(matchedProject.environmentId, matchedProject.id);
+        }
+      }
+      const existingScratch =
+        projects.find(
+          (project) =>
+            project.archivedAt == null &&
+            project.isScratch === true &&
+            (primaryEnvironmentId === null || project.environmentId === primaryEnvironmentId),
+        ) ??
+        projects.find((project) => project.archivedAt == null && project.isScratch === true) ??
+        null;
+      return existingScratch
+        ? scopeProjectRef(existingScratch.environmentId, existingScratch.id)
+        : null;
+    })();
+
+    if (!targetRef && primaryEnvironmentId) {
+      const scratchResult = await runEnsureScratch({
+        environmentId: primaryEnvironmentId,
+        input: {},
+      });
+      if (scratchResult._tag === "Success") {
+        targetRef = scopeProjectRef(primaryEnvironmentId, scratchResult.value.projectId);
+      }
+    }
+
+    if (!targetRef) {
+      setStartingThread(false);
       toastManager.add({
         type: "info",
-        title: gt`No local project available`,
-        description: gt`Open or add a project on your computer to start a thread in this workstream.`,
+        title: gt`No connected environment available`,
+        description: gt`Open Dockyard 7 on a connected computer to start a thread in this workstream.`,
       });
       return;
     }
-    setStartingThread(true);
-    const created = await handleNewThread(
-      scopeProjectRef(matchedProject.environmentId, matchedProject.id),
-    ).catch(() => null);
+
+    const created = await handleNewThread(targetRef).catch(() => null);
     setStartingThread(false);
     if (created) {
       setPendingDraftWorkstream(created.threadId, {
@@ -2683,7 +2717,7 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
                       {startingThread ? <Spinner size="xs" /> : <MessageSquarePlusIcon />}
                       <T>New thread</T>
                     </Button>
-                    {workstreamProjectRepos.length > 1 ? (
+                    {workstreamProjectRepos.length > 0 ? (
                       <Popover>
                         <PopoverTrigger
                           render={
@@ -2718,6 +2752,16 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
                                 <span className="min-w-0 flex-1 truncate">{repo}</span>
                               </button>
                             ))}
+                            <button
+                              type="button"
+                              onClick={() => void handleStartNewThread(null)}
+                              className="flex w-full cursor-pointer items-center gap-2 rounded-md border-t border-border/60 px-2 py-1.5 text-left text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                            >
+                              <MessageSquarePlusIcon className="size-3.5 shrink-0" />
+                              <span className="min-w-0 flex-1 truncate">
+                                <T>No project</T>
+                              </span>
+                            </button>
                           </div>
                         </PopoverPopup>
                       </Popover>
