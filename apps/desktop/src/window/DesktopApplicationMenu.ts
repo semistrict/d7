@@ -4,7 +4,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
-import { desktopDownloadPage } from "@t3tools/shared/cliRelease";
+import { CLI_RELEASES_PAGE_URL } from "@t3tools/shared/cliRelease";
 import type { DesktopUpdateChannel } from "@t3tools/contracts";
 import * as Electron from "electron";
 import { msg } from "gt-i18n";
@@ -133,7 +133,7 @@ const checkForUpdatesFromMenu = Effect.gen(function* () {
     });
     if (response === 0) {
       const shell = yield* ElectronShell.ElectronShell;
-      yield* shell.openExternal(desktopDownloadPage(updateState.channel));
+      yield* shell.openExternal(CLI_RELEASES_PAGE_URL);
     }
   } else if (updateState.status === "available") {
     const { response } = yield* electronDialog.showMessageBox({

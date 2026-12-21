@@ -1,6 +1,18 @@
 # Release Runbook
 
+**Dockyard 7 ships from `.github/workflows/desktop-nightly.yml`** (see [Dockyard 7 nightlies](#dockyard-7-nightlies)). The rest of this page describes upstream's pipeline, which only runs in `pingdotgg/t3code`.
+
 Unified release workflow: `.github/workflows/release.yml`. Beta is a product label, not a release channel—channels remain `stable` and `nightly` (plus `preview` for maintainer test builds).
+
+## Dockyard 7 nightlies
+
+Every push to `main` that touches the app builds macOS arm64 and Linux (x64, arm64) and publishes a GitHub prerelease in `semistrict/d7`. Installed **Dockyard 7 (Nightly)** apps check that feed hourly and offer the update.
+
+- **Overlapping pushes:** a running build always finishes. Only the newest push that arrived meanwhile builds next, so some commits have no nightly of their own.
+- **Test without publishing:** `gh workflow run desktop-nightly.yml -R semistrict/d7 --ref <branch> -f publish=false` builds and launch-checks an app and needs no signing secrets. The app is signed only if they are set.
+- **Missing signing secrets:** the run ends with a warning and publishes nothing. macOS refuses to replace a signed app with an unsigned one, so an unsigned nightly would break updates for every install.
+- **Why Linux is included:** a desktop client updates its connected servers to its own version from the release's CLI archives.
+- **Moving from upstream's T3 Code app:** install the DMG by hand once. The updater cannot cross between the two, because they have different app IDs and signing teams.
 
 ## Channels and triggers
 
@@ -54,8 +66,9 @@ Configure `t3` on npm with GitHub Actions Trusted Publishing for `.github/workfl
 
 ### Apple signing and notarization (macOS)
 
-- **Secrets:** `CSC_LINK` (base64 `.p12`), `CSC_KEY_PASSWORD`, `APPLE_API_KEY` (raw `.p8`), `APPLE_API_KEY_ID`, `APPLE_API_ISSUER`, `MACOS_PROVISIONING_PROFILE` (base64 profile for `com.t3tools.t3code` with Associated Domains).
-- **Variables:** `APPLE_TEAM_ID`, optional `CLERK_PASSKEY_RP_DOMAINS`.
+- **Secrets:** `CSC_LINK` (base64 `.p12`), `CSC_KEY_PASSWORD`, `APPLE_API_KEY` (raw `.p8`), `APPLE_API_KEY_ID`, `APPLE_API_ISSUER`. Use an App Store Connect **team** API key; `notarytool` rejects individual keys.
+- **Passkeys (optional):** secret `MACOS_PROVISIONING_PROFILE` (base64 Developer ID profile for `com.semistrict.dockyard7` with Associated Domains), variable `APPLE_TEAM_ID`, and optional variable `CLERK_PASSKEY_RP_DOMAINS`. Without the profile, builds are signed and notarized but passkeys are off.
+- **Certificate renewal:** replace `CSC_LINK` and `CSC_KEY_PASSWORD` before the Developer ID certificate expires. Installed apps accept updates signed with a new certificate from the same team.
 - The packager only enables passkey entitlements (`keychain-access-groups`, `com.apple.developer.web-browser.public-key-credential`) present in the provisioning profile; regenerate and re-upload `MACOS_PROVISIONING_PROFILE` after Apple approves managed capabilities. Complete Clerk AASA setup per [Connect setup](./02_connect-setup.md#desktop-passkeys).
 
 ### Azure Trusted Signing (Windows)
