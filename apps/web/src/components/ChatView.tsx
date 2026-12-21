@@ -3306,46 +3306,8 @@ export default function ChatView(props: ChatViewProps) {
           ),
         ]
       : [];
-    if (!localCheckoutBranchMismatch || !showBranchMismatchBanner || !activeBranchMismatchKey) {
-      return [
-        ...feedbackBannerItems,
-        ...fallbackItems,
-        ...limitRecoveryItems,
-        ...extensionStatusItems,
-        ...usageLimitsItems,
-        ...projectCloneItems,
-        ...freshSessionItems,
-        ...heldSendItems,
-        ...systemComposerBannerItems,
-        ...handoffItems,
-      ];
-    }
-    return [
-      ...feedbackBannerItems,
-      ...fallbackItems,
-      ...limitRecoveryItems,
-      ...extensionStatusItems,
-      ...usageLimitsItems,
-      ...projectCloneItems,
-      ...freshSessionItems,
-      ...heldSendItems,
-      ...systemComposerBannerItems,
-      ...handoffItems,
-      branchMismatchBannerItem(
-        {
-          mismatchKey: activeBranchMismatchKey,
-          mismatch: localCheckoutBranchMismatch,
-          restoreDisabled: !canWriteSourceControl || isRestoringThreadBranch,
-          restoring: isRestoringThreadBranch,
-          onRestore: handleRestoreThreadBranchStable,
-          onDismiss: () => {
-            dismissBranchMismatchForSession(activeBranchMismatchKey);
-            setBranchMismatchDismissTick((tick) => tick + 1);
-          },
-        },
-        messages,
-      ),
-      ...sidePanelSuggestions.map((suggestion): ComposerBannerStackItem => ({
+    const sidePanelSuggestionItems = sidePanelSuggestions.map(
+      (suggestion): ComposerBannerStackItem => ({
         id: suggestion.id,
         variant: "info",
         icon: <BlocksIcon className="size-3.5" />,
@@ -3373,7 +3335,49 @@ export default function ChatView(props: ChatViewProps) {
               },
             }
           : {}),
-      })),
+      }),
+    );
+    if (!localCheckoutBranchMismatch || !showBranchMismatchBanner || !activeBranchMismatchKey) {
+      return [
+        ...feedbackBannerItems,
+        ...fallbackItems,
+        ...limitRecoveryItems,
+        ...extensionStatusItems,
+        ...usageLimitsItems,
+        ...projectCloneItems,
+        ...freshSessionItems,
+        ...heldSendItems,
+        ...systemComposerBannerItems,
+        ...handoffItems,
+        ...sidePanelSuggestionItems,
+      ];
+    }
+    return [
+      ...feedbackBannerItems,
+      ...fallbackItems,
+      ...limitRecoveryItems,
+      ...extensionStatusItems,
+      ...usageLimitsItems,
+      ...projectCloneItems,
+      ...freshSessionItems,
+      ...heldSendItems,
+      ...systemComposerBannerItems,
+      ...handoffItems,
+      branchMismatchBannerItem(
+        {
+          mismatchKey: activeBranchMismatchKey,
+          mismatch: localCheckoutBranchMismatch,
+          restoreDisabled: !canWriteSourceControl || isRestoringThreadBranch,
+          restoring: isRestoringThreadBranch,
+          onRestore: handleRestoreThreadBranchStable,
+          onDismiss: () => {
+            dismissBranchMismatchForSession(activeBranchMismatchKey);
+            setBranchMismatchDismissTick((tick) => tick + 1);
+          },
+        },
+        messages,
+      ),
+      ...sidePanelSuggestionItems,
     ];
   })() as ComposerBannerStackItem[];
 
