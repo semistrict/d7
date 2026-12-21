@@ -42,6 +42,9 @@
         color: var(--muted-foreground);
         text-decoration: line-through;
       }
+      label span {
+        flex: 1;
+      }
       small,
       #empty {
         color: var(--muted-foreground);
@@ -84,8 +87,10 @@
 
       const { db, site } = await createSiteClient();
       const items = db.collection("items");
+      const people = db.collection("people");
       const byId = (id) => document.getElementById(id);
       let current = [];
+      const names = new Map();
 
       // The database's rules decide who may write. Say so instead of failing silently.
       const save = async (write) => {
@@ -94,13 +99,17 @@
           await write();
           return true;
         } catch (error) {
-          byId("error").textContent = `Not saved: ${error.message}`;
+          byId("error").textContent =
+            error.code === "RULE_DENIED"
+              ? "You can look at this checklist, but not change it."
+              : `Not saved: ${error.message}`;
           render();
           return false;
         }
       };
 
-      const row = ({ id, data }) => {
+      // Flamingo stamps the id of whoever wrote each record. A page cannot fake it.
+      const row = ({ id, data, updatedBy }) => {
         const checkbox = Object.assign(document.createElement("input"), {
           type: "checkbox",
           checked: data.done === true,
@@ -109,7 +118,9 @@
         const text = Object.assign(document.createElement("span"), { textContent: data.text });
         text.classList.toggle("done", data.done === true);
         const label = document.createElement("label");
-        label.append(checkbox, text);
+        const by = document.createElement("small");
+        by.textContent = names.get(updatedBy?.actorId) ?? "";
+        label.append(checkbox, text, by);
         const item = document.createElement("li");
         item.append(label);
         return item;
@@ -129,6 +140,21 @@
         current = records;
         render();
       });
+
+      people.live({}).subscribe(({ records }) => {
+        for (const { id, data } of records) names.set(id, data.name);
+        render();
+      });
+
+      // Everyone keeps their own name here, under their own id. Without write access there is
+      // nothing to sign, so a refusal is fine.
+      const { uid, name } = site.viewer;
+      if (name && (await people.get(uid))?.data.name !== name) {
+        await people
+          .create({ name }, { id: uid })
+          .catch(() => people.update(uid, { name }))
+          .catch(() => {});
+      }
 
       byId("add").onsubmit = async (event) => {
         event.preventDefault();

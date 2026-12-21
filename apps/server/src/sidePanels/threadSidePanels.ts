@@ -39,3 +39,9 @@ export function applySidePanelCommand(
 /** A fork starts with its source's panels, each to be copied so the two threads share no state. */
 export const forkedSidePanels = (panels: SidePanels): SidePanels =>
   panels.map((panel) => ({ ...panel, copyPending: true }));
+
+/** Without it, an agent asked about a panel by name searches the project for a file instead. */
+export const sidePanelsNote = (panels: ReadonlyArray<Pick<ThreadSidePanel, "name">>): string =>
+  panels.length === 0
+    ? ""
+    : `Side panels beside this chat: ${panels.map((panel) => JSON.stringify(panel.name)).join(", ")}. If the user names one, or something it would show, look with side_panel_list first.`;

@@ -48,6 +48,7 @@ import * as EffectAcpErrors from "effect-acp/errors";
 
 import * as ServerConfig from "../config.ts";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
+import { sidePanelsNote } from "../sidePanels/threadSidePanels.ts";
 import { loadThreadWorkstreamSkills } from "../cloud/workstreamSkills.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import {
@@ -431,6 +432,23 @@ const RESUME_PROMPT = "Continue where you left off.";
 const START_GAVE_UP_MESSAGE =
   "T3 Code could not start this turn. Send the message again; if it keeps failing, check the server logs.";
 
+/** The context each provider thread was last given, so it is told again only when that changes. */
+const makeDeliveredContext = () => {
+  const delivered = new Map<string, string>();
+  return {
+    has: (providerThreadId: string, context: string) => delivered.get(providerThreadId) === context,
+    remember: (providerThreadId: string, context: string) => {
+      if (context === "") return;
+      delivered.delete(providerThreadId);
+      delivered.set(providerThreadId, context);
+      if (delivered.size > 256) {
+        const oldest = delivered.keys().next().value;
+        if (oldest !== undefined) delivered.delete(oldest);
+      }
+    },
+  };
+};
+
 const startFailureMessage = (error: Error): string => {
   const nestedCause = "cause" in error ? error.cause : undefined;
   return (
@@ -505,16 +523,8 @@ export const layer: Layer.Layer<
     const providerRegistry = yield* Effect.serviceOption(ProviderRegistry.ProviderRegistry);
     const serverSecrets = yield* Effect.serviceOption(ServerSecretStore.ServerSecretStore);
     const serverEnvironment = yield* Effect.serviceOption(ServerEnvironment.ServerEnvironment);
-    const deliveredWorkstreamSkills = new Map<string, string>();
-    const rememberWorkstreamSkills = (providerThreadId: string, fingerprint: string) => {
-      if (!fingerprint) return;
-      deliveredWorkstreamSkills.delete(providerThreadId);
-      deliveredWorkstreamSkills.set(providerThreadId, fingerprint);
-      if (deliveredWorkstreamSkills.size > 256) {
-        const oldest = deliveredWorkstreamSkills.keys().next().value;
-        if (oldest !== undefined) deliveredWorkstreamSkills.delete(oldest);
-      }
-    };
+    const deliveredWorkstreamSkills = makeDeliveredContext();
+    const deliveredSidePanels = makeDeliveredContext();
     const providerAuth = yield* ProviderAuthService.ProviderAuthService;
     const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
     const hooks = yield* SessionHooks.SessionHooks;
@@ -3086,7 +3096,7 @@ export const layer: Layer.Layer<
         });
         if (
           loaded.text === "" ||
-          deliveredWorkstreamSkills.get(targetProviderThreadId) === loaded.fingerprint
+          deliveredWorkstreamSkills.has(targetProviderThreadId, loaded.fingerprint)
         ) {
           return { text: "", fingerprint: "" };
         }
@@ -3095,6 +3105,13 @@ export const layer: Layer.Layer<
       const workstreamSkillsContext = yield* loadWorkstreamSkillsForProviderThread(
         providerThread.id,
       );
+      // Telling it would turn a native resume into a prompted one, so it waits for the next turn.
+      const sidePanels =
+        slashCommand || manualResume ? "" : sidePanelsNote(projection.thread.sidePanels ?? []);
+      const sidePanelsContext =
+        nativeThreadHasPromptedTurns && deliveredSidePanels.has(providerThread.id, sidePanels)
+          ? ""
+          : sidePanels;
       // A provider switch hands history over as text only, so files from a request another
       // provider thread never answered (e.g. a voice note that hit a usage limit) ride on this
       // prompt.
@@ -3179,6 +3196,7 @@ export const layer: Layer.Layer<
         hookContext !== "" ||
         persistentAgentsStartupContext !== "" ||
         workstreamSkillsContext.text !== "" ||
+        sidePanelsContext !== "" ||
         (!slashCommand && pendingNextTurnMessages.length > 0) ||
         noteContinuation;
       // Pending context turns the resume into a prompted turn, which needs no native resume.
@@ -3508,11 +3526,17 @@ export const layer: Layer.Layer<
           const workstreamSkillsText =
             compact || slashCommand ? "" : deliveryTarget.workstreamSkillsContext.text;
           if (workstreamSkillsText !== "") {
-            rememberWorkstreamSkills(
+            deliveredWorkstreamSkills.remember(
               targetThread.id,
               deliveryTarget.workstreamSkillsContext.fingerprint,
             );
           }
+          const sidePanelsText = compact
+            ? ""
+            : deliveryTarget.freshNativeThread
+              ? sidePanels
+              : sidePanelsContext;
+          deliveredSidePanels.remember(targetThread.id, sidePanelsText);
           const activeNextTurnMessages = compact || slashCommand ? [] : pendingNextTurnMessages;
           const formattedNextTurnMessages = deliveryTarget.freshNativeThread
             ? activeNextTurnMessages.filter(
@@ -3537,6 +3561,7 @@ export const layer: Layer.Layer<
             hookContext,
             startupPersistentAgents,
             workstreamSkillsText,
+            sidePanelsText,
             nextTurnContext,
           ]
             .filter((part) => part !== "")

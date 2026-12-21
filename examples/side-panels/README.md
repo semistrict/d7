@@ -11,9 +11,15 @@ To use one, ask the agent in a thread that has the Flamingo MCP server:
 By default only the owners of a page's database can change its data, and the rest of the organization can look. To let teammates check items off, add this to the database's rules:
 
 ```
+function isMember() {
+  return request.auth != null && request.auth.token.flamingo.org_member == true;
+}
 match /items/{itemId} {
-  allow create, update: if request.auth != null && request.auth.token.flamingo.org_member == true;
+  allow create, update: if isMember();
+}
+match /people/{uid} {
+  allow create, update: if isMember() && request.auth.uid == uid;
 }
 ```
 
-Flamingo stamps each record with who created and last changed it (`createdBy`, `updatedBy`).
+Each item then shows who changed it last. Flamingo stamps every record with the id of its writer (`updatedBy`), and the second rule lets people set only their own name. In a fork's copy, everything starts under the name of whoever forked.

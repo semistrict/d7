@@ -7,6 +7,7 @@ import {
   ProviderInstanceId,
   ProviderThreadId,
   ProviderTurnId,
+  SidePanelId,
   ThreadId,
   type OrchestrationV2DomainEvent,
 } from "@t3tools/contracts";
@@ -573,4 +574,61 @@ it.effect(
         }).pipe(Effect.provide(harness.layerTest));
       }),
     ),
+);
+
+it.effect("names a thread's side panels to its agent once, and again when they change", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const threadId = ThreadId.make("thread:side-panels");
+      const harness = yield* withHarness({ name: "side-panels" });
+
+      yield* Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+        yield* createThread(orchestrator, threadId, harness.cwd);
+        const addPanel = (name: string) =>
+          orchestrator.dispatch({
+            type: "thread.side-panel.set",
+            commandId: CommandId.make(`cmd:panel:${name}`),
+            threadId,
+            panelId: SidePanelId.make(name),
+            panel: { name, url: `http://127.0.0.1:4000/s/acme/${name}/` },
+          });
+        const prompt = Effect.fn("prompt")(function* (text: string) {
+          const running = yield* orchestrator.streamDomainEvents.pipe(
+            Stream.filter(
+              (event) =>
+                event.type === "provider-turn.updated" && event.payload.status === "running",
+            ),
+            Stream.take(1),
+            Stream.runDrain,
+            Effect.forkScoped,
+          );
+          yield* orchestrator.dispatch({
+            type: "message.dispatch",
+            commandId: CommandId.make(`cmd:${text}`),
+            threadId,
+            messageId: MessageId.make(`msg:${text}`),
+            text,
+            attachments: [],
+            dispatchMode: { type: "start_immediately" },
+            createdBy: "user",
+            creationSource: "web",
+          });
+          yield* worker.drain();
+          yield* Fiber.join(running);
+          const recorded = harness.turns.at(-1)!;
+          yield* completeTurn(orchestrator, threadId, recorded);
+          yield* worker.drain();
+          return recorded.turn.message.text;
+        });
+
+        yield* addPanel("checklist");
+        assert.include(yield* prompt("First"), 'Side panels beside this chat: "checklist".');
+        assert.equal(yield* prompt("Second"), "Second");
+        yield* addPanel("board");
+        assert.include(yield* prompt("Third"), '"checklist", "board"');
+      }).pipe(Effect.provide(harness.layerTest));
+    }),
+  ),
 );

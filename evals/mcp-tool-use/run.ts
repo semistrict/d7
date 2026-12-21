@@ -66,6 +66,7 @@ import {
   scheduledResponseContext,
   withInlineContext,
 } from "../../apps/server/src/orchestration-v2/ContextHandoffDelivery.ts";
+import { sidePanelsNote } from "../../apps/server/src/sidePanels/threadSidePanels.ts";
 import { AttachmentToolkit } from "../../apps/server/src/mcp/toolkits/attachment/tools.ts";
 import { DeviceToolkit } from "../../apps/server/src/mcp/toolkits/device/tools.ts";
 import { FeedbackToolkit } from "../../apps/server/src/mcp/toolkits/feedback/tools.ts";
@@ -429,6 +430,8 @@ export const McpToolUseCase = Schema.Struct({
     sideChat: Schema.optional(
       Schema.Struct({ parentThreadId: Schema.String, digest: Schema.Array(Schema.String) }),
     ),
+    /** Names of the thread's side panels, which T3 puts ahead of `prompt`. */
+    sidePanels: Schema.optional(Schema.Array(Schema.String)),
   }),
   /** Empty to resume a top-level thread without side-chat context after its last tool result. */
   prompt: Schema.String,
@@ -1339,7 +1342,12 @@ export const buildMessages = (sample: Sample) => {
       : projectComposerContextForProvider({ text: testCase.prompt, ...testCase.promptContext });
   const scheduled = testCase.setup.precedingScheduledResponse;
   const prompt = withInlineContext(
-    sideChatContext ?? (scheduled === undefined ? "" : scheduledResponseContext(scheduled)),
+    [
+      sideChatContext ?? (scheduled === undefined ? "" : scheduledResponseContext(scheduled)),
+      sidePanelsNote((testCase.setup.sidePanels ?? []).map((name) => ({ name }))),
+    ]
+      .filter((part) => part !== "")
+      .join("\n\n"),
     userText,
   );
   const childPrompt = () => taskPrompt({ task: prompt, role: delegateRole });
