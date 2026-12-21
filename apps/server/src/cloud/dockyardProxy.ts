@@ -1,5 +1,5 @@
 import * as NodeHttpServerRequest from "@effect/platform-node/NodeHttpServerRequest";
-import { AuthOrchestrationOperateScope, AuthStandardClientScopes } from "@t3tools/contracts";
+import { AuthAdministrativeClientScopes, AuthOrchestrationOperateScope } from "@t3tools/contracts";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
@@ -478,7 +478,8 @@ export const layerDockyardProxyRoutes = Layer.unwrap(
             purpose: "startup",
             subject: "dockyard-login",
             label: "Dockyard 7",
-            scopes: AuthStandardClientScopes,
+            // Without relay:configure this browser could sign out but never see the sign-in gate again.
+            scopes: AuthAdministrativeClientScopes,
             ttl: Duration.minutes(1),
           })
           .pipe(Effect.orElseSucceed(() => null));
