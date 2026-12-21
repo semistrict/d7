@@ -187,6 +187,21 @@ function rewritePath(input){
   return input;
 }
 
+// Storage throws in the opaque-origin sandbox, which breaks existing apps that read it at startup.
+// Each panel gets its own copy in memory, gone on reload.
+["localStorage","sessionStorage"].forEach(function(name){
+  try{if(window[name])return;}catch(_e){}
+  var proto={
+    getItem:function(key){return Object.hasOwn(this,key)?this[key]:null;},
+    setItem:function(key,value){this[key]=String(value);},
+    removeItem:function(key){delete this[key];},
+    clear:function(){for(var key in this)if(Object.hasOwn(this,key))delete this[key];},
+    key:function(index){return Object.keys(this)[index]??null;},
+    get length(){return Object.keys(this).length;}
+  };
+  Object.defineProperty(window,name,{value:Object.create(proto),configurable:true});
+});
+
 var origFetch=window.fetch;
 if(typeof origFetch==="function"){
   window.fetch=function(input,init){
