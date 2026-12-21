@@ -9583,6 +9583,8 @@
   ],
   "ddbffaa210fc3829": "Side panel failed to run",
   "7cb00338e5cafd36": "Start panel",
+  "9b7bc638f31d7ef2": "Side panel left its sandbox and was stopped",
+  "e2443f9d259bfaf4": "Side panels are isolated from the rest of T3 Code and external websites.",
   "5d812e275b4725a8": [
     [
       "status",

@@ -2,8 +2,10 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   buildSidePanelBootstrapScript,
+  buildSidePanelContentSecurityPolicy,
   injectSidePanelBootstrap,
   rewriteSidePanelHtmlPaths,
+  SIDE_PANEL_IFRAME_SANDBOX,
   SIDE_PANEL_WEBMCP_PROTOCOL,
 } from "./sidePanelWebMcp.ts";
 
@@ -49,7 +51,7 @@ describe("sidePanelWebMcp", () => {
     expect(injected).toContain("demo\\u003c/script\\u003e");
   });
 
-  it("exposes both document.modelContext and navigator.modelContext plus suggestPrompt", () => {
+  it("exposes both document.modelContext and navigator.modelContext plus theme tokens and suggestPrompt", () => {
     const script = buildSidePanelBootstrapScript({
       proxyBasePath: "/api/side-panels/t/tok/global%3Ademo",
       pluginKey: "global:demo",
@@ -58,6 +60,26 @@ describe("sidePanelWebMcp", () => {
     expect(script).toContain('Object.defineProperty(document,"modelContext"');
     expect(script).toContain('Object.defineProperty(navigator,"modelContext"');
     expect(script).toContain("window.t3SidePanel=");
+    expect(script).toContain("getThemeTokens");
     expect(script).toContain("suggestPrompt");
+    expect(script).toContain('root.style.setProperty("--t3-"+name,val)');
+    expect(script).toContain('root.style.setProperty("--"+name,val)');
+    expect(script).toContain("event.source!==window.parent");
+  });
+
+  it("builds a path-scoped CSP locking the iframe to its own proxy prefix", () => {
+    const csp = buildSidePanelContentSecurityPolicy({
+      origin: "https://remote.example:8443",
+      proxyBasePath: "/api/side-panels/t/tok.sig/repo%3Aproj%3Aboard",
+    });
+    const prefix = "https://remote.example:8443/api/side-panels/t/tok.sig/repo%3Aproj%3Aboard/";
+    const wsPrefix = "wss://remote.example:8443/api/side-panels/t/tok.sig/repo%3Aproj%3Aboard/";
+    expect(csp).toContain("default-src 'none'");
+    expect(csp).toContain(`script-src ${prefix} 'unsafe-inline' blob:`);
+    expect(csp).toContain(`connect-src ${prefix} ${wsPrefix} data: blob:`);
+    expect(csp).toContain("frame-src 'none'");
+    expect(csp).toContain("object-src 'none'");
+    expect(csp).toContain(`form-action ${prefix}`);
+    expect(csp).toContain(`sandbox ${SIDE_PANEL_IFRAME_SANDBOX}`);
   });
 });

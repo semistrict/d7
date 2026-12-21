@@ -8,8 +8,10 @@ import {
   SidePanelPluginKey,
 } from "@t3tools/contracts";
 import {
+  buildSidePanelContentSecurityPolicy,
   injectSidePanelBootstrap,
   SIDE_PANEL_MAX_HTML_BYTES,
+  SIDE_PANEL_PERMISSIONS_POLICY,
 } from "@t3tools/shared/sidePanelWebMcp";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -19,6 +21,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import {
+  FetchHttpClient,
   HttpClient,
   HttpClientRequest,
   HttpMethod,
@@ -157,6 +160,8 @@ const DROPPED_RESPONSE_HEADERS = new Set([
   "x-frame-options",
   "content-security-policy",
   "content-security-policy-report-only",
+  "permissions-policy",
+  "refresh",
 ]);
 
 const isWebSocketUpgrade = (request: HttpServerRequest.HttpServerRequest) =>
@@ -239,6 +244,29 @@ const proxyWebSocket = Effect.fn("SidePanelProxy.proxyWebSocket")(function* (
   );
   return HttpServerResponse.empty();
 });
+
+const rewriteRedirectLocation = (
+  value: string,
+  upstreamOrigin: string,
+  proxyBasePath: string,
+): string | null => {
+  if (value.startsWith("/") && !value.startsWith("//")) {
+    return value.startsWith(proxyBasePath) ? value : `${proxyBasePath}${value}`;
+  }
+  if (/^[a-z][a-z0-9+.-]*:/i.test(value) || value.startsWith("//")) {
+    try {
+      const target = new URL(value, upstreamOrigin);
+      if (target.origin !== upstreamOrigin) return null;
+      const pathWithQuery = `${target.pathname}${target.search}${target.hash}`;
+      return pathWithQuery.startsWith(proxyBasePath)
+        ? pathWithQuery
+        : `${proxyBasePath}${pathWithQuery}`;
+    } catch {
+      return null;
+    }
+  }
+  return value;
+};
 
 const parseProxyPath = (
   pathname: string,
@@ -349,9 +377,10 @@ const handler = Effect.gen(function* () {
         }),
   );
 
-  const response = yield* httpClient
-    .execute(upstreamRequest)
-    .pipe(Effect.orElseSucceed(() => null));
+  const response = yield* httpClient.execute(upstreamRequest).pipe(
+    Effect.provideService(FetchHttpClient.RequestInit, { redirect: "manual" }),
+    Effect.orElseSucceed(() => null),
+  );
   if (response === null) {
     return HttpServerResponse.text("Side panel upstream request failed.", {
       status: 502,
@@ -359,13 +388,30 @@ const handler = Effect.gen(function* () {
     });
   }
 
-  const headers: Record<string, string> = { ...SANDBOX_CORS_HEADERS };
+  const cspHeader = buildSidePanelContentSecurityPolicy({
+    origin: url.value.origin,
+    proxyBasePath: parsed.proxyBasePath,
+  });
+  const headers: Record<string, string> = {
+    ...SANDBOX_CORS_HEADERS,
+    "content-security-policy": cspHeader,
+    "permissions-policy": SIDE_PANEL_PERMISSIONS_POLICY,
+  };
   for (const [name, value] of Object.entries(response.headers)) {
     if (DROPPED_RESPONSE_HEADERS.has(name.toLowerCase()) || value === undefined) continue;
-    if (name.toLowerCase() === "location" && value.startsWith("/") && !value.startsWith("//")) {
-      headers[name] = value.startsWith(parsed.proxyBasePath)
-        ? value
-        : `${parsed.proxyBasePath}${value}`;
+    if (name.toLowerCase() === "location") {
+      const rewritten = rewriteRedirectLocation(value, upstreamOrigin, parsed.proxyBasePath);
+      if (rewritten === null) {
+        return HttpServerResponse.text("Side panel external redirect blocked.", {
+          status: 403,
+          headers: {
+            ...SANDBOX_CORS_HEADERS,
+            "content-security-policy": cspHeader,
+            "permissions-policy": SIDE_PANEL_PERMISSIONS_POLICY,
+          },
+        });
+      }
+      headers[name] = rewritten;
       continue;
     }
     headers[name] = value;

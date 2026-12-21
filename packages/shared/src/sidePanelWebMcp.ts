@@ -3,6 +3,47 @@ import type { SidePanelWebMcpTool } from "@t3tools/contracts";
 export const SIDE_PANEL_WEBMCP_PROTOCOL = "t3-side-panel-webmcp-v1" as const;
 export const SIDE_PANEL_MAX_HTML_BYTES = 8 * 1024 * 1024;
 export const SIDE_PANEL_MAX_PROMPT_SUGGESTION_CHARS = 8_000;
+export const SIDE_PANEL_IFRAME_SANDBOX = "allow-scripts allow-forms" as const;
+export const SIDE_PANEL_PERMISSIONS_POLICY =
+  "camera=(), microphone=(), geolocation=(), payment=(), usb=(), bluetooth=(), display-capture=(), fullscreen=(), clipboard-read=(), clipboard-write=()" as const;
+
+export const SIDE_PANEL_THEME_TOKEN_NAMES = [
+  "background",
+  "foreground",
+  "card",
+  "card-foreground",
+  "popover",
+  "popover-foreground",
+  "primary",
+  "primary-foreground",
+  "secondary",
+  "secondary-foreground",
+  "muted",
+  "muted-foreground",
+  "accent",
+  "accent-foreground",
+  "border",
+  "input",
+  "ring",
+  "destructive",
+  "destructive-foreground",
+  "success",
+  "success-foreground",
+  "warning",
+  "warning-foreground",
+  "info",
+  "info-foreground",
+  "code-background",
+  "code-foreground",
+  "radius",
+  "control-radius",
+  "font-sans",
+  "font-mono",
+  "app-scrollbar-thumb",
+  "app-scrollbar-thumb-hover",
+] as const;
+
+export type SidePanelThemeTokens = Readonly<Record<string, string>>;
 
 export type SidePanelHostToFrameMessage =
   | {
@@ -11,12 +52,14 @@ export type SidePanelHostToFrameMessage =
       readonly channelId: string;
       readonly threadId: string;
       readonly theme: "dark" | "light";
+      readonly themeTokens?: SidePanelThemeTokens;
     }
   | {
       readonly protocol: typeof SIDE_PANEL_WEBMCP_PROTOCOL;
       readonly type: "theme";
       readonly channelId: string;
       readonly theme: "dark" | "light";
+      readonly themeTokens?: SidePanelThemeTokens;
     }
   | {
       readonly protocol: typeof SIDE_PANEL_WEBMCP_PROTOCOL;
@@ -64,6 +107,35 @@ export interface SidePanelBootstrapOptions {
 
 const escapeInlineScriptJson = (value: unknown): string =>
   JSON.stringify(value).replace(/</g, "\\u003c").replace(/>/g, "\\u003e").replace(/&/g, "\\u0026");
+
+/**
+ * Builds a strict path-scoped CSP for a proxied side panel so the iframe can talk only to
+ * its own token-scoped proxy prefix—never to other T3 endpoints or external websites.
+ */
+export function buildSidePanelContentSecurityPolicy(options: {
+  readonly origin: string;
+  readonly proxyBasePath: string;
+}): string {
+  const normalizedOrigin = options.origin.replace(/\/+$/, "");
+  const normalizedBase = options.proxyBasePath.replace(/\/+$/, "");
+  const httpPrefix = `${normalizedOrigin}${normalizedBase}/`;
+  const wsPrefix = httpPrefix.replace(/^http(s?):\/\//i, "ws$1://");
+  return [
+    "default-src 'none'",
+    `script-src ${httpPrefix} 'unsafe-inline' blob:`,
+    `style-src ${httpPrefix} 'unsafe-inline' blob:`,
+    `img-src ${httpPrefix} data: blob:`,
+    `font-src ${httpPrefix} data: blob:`,
+    `media-src ${httpPrefix} data: blob:`,
+    `connect-src ${httpPrefix} ${wsPrefix} data: blob:`,
+    `worker-src ${httpPrefix} blob:`,
+    "frame-src 'none'",
+    "object-src 'none'",
+    `base-uri ${httpPrefix}`,
+    `form-action ${httpPrefix}`,
+    `sandbox ${SIDE_PANEL_IFRAME_SANDBOX}`,
+  ].join("; ");
+}
 
 /**
  * Rewrites root-relative HTML URL attributes (`href="/..."`, `src="/..."`, `action="/..."`)
@@ -168,6 +240,7 @@ if(typeof WebSocket!=="undefined"){
 var channelId=null;
 var threadId=null;
 var currentTheme="dark";
+var currentThemeTokens={};
 var themeListeners=new Set();
 var imperativeTools=new Map();
 var declarativeTools=new Map();
@@ -325,11 +398,18 @@ var modelContext={
 try{Object.defineProperty(document,"modelContext",{value:modelContext,configurable:true});}catch(_e){document.modelContext=modelContext;}
 try{Object.defineProperty(navigator,"modelContext",{value:modelContext,configurable:true});}catch(_e){navigator.modelContext=modelContext;}
 
+function copyThemeTokens(){
+  var copy={};
+  Object.keys(currentThemeTokens).forEach(function(k){copy[k]=currentThemeTokens[k];});
+  return copy;
+}
+
 window.t3SidePanel={
   pluginKey:CFG.pluginKey,
   pluginId:CFG.pluginId,
   getThreadId:function(){return threadId;},
   getTheme:function(){return currentTheme;},
+  getThemeTokens:copyThemeTokens,
   suggestPrompt:suggestPrompt,
   onThemeChange:function(cb){
     if(typeof cb!=="function")return function(){};
@@ -338,14 +418,59 @@ window.t3SidePanel={
   }
 };
 
-function applyTheme(theme){
+function applyTheme(theme,tokens){
   currentTheme=theme==="light"?"light":"dark";
   try{
-    document.documentElement.dataset.t3Theme=currentTheme;
-    document.documentElement.style.colorScheme=currentTheme;
+    var root=document.documentElement;
+    root.dataset.t3Theme=currentTheme;
+    root.style.colorScheme=currentTheme;
+    root.classList.toggle("dark",currentTheme==="dark");
+    if(tokens&&typeof tokens==="object"){
+      var nextTokens={};
+      Object.keys(tokens).forEach(function(name){
+        if(!/^[a-z0-9-]+$/i.test(name))return;
+        var val=tokens[name];
+        if(typeof val!=="string"||!val.trim())return;
+        nextTokens[name]=val;
+        root.style.setProperty("--t3-"+name,val);
+        root.style.setProperty("--"+name,val);
+      });
+      currentThemeTokens=nextTokens;
+    }
   }catch(_e){}
-  themeListeners.forEach(function(cb){try{cb(currentTheme);}catch(_e){}});
+  var snapshot=copyThemeTokens();
+  themeListeners.forEach(function(cb){try{cb(currentTheme,snapshot);}catch(_e){}});
 }
+
+function isAllowedPanelUrl(href){
+  if(typeof href!=="string"||!href)return false;
+  if(href.startsWith("#"))return true;
+  try{
+    var parsed=new URL(href,window.location.href);
+    if(parsed.protocol!=="http:"&&parsed.protocol!=="https:")return false;
+    if(parsed.host!==window.location.host)return false;
+    if(!BASE)return true;
+    return parsed.pathname===BASE||parsed.pathname.startsWith(BASE+"/");
+  }catch(_e){
+    return false;
+  }
+}
+
+try{window.open=function(){return null;};}catch(_e){}
+document.addEventListener("click",function(event){
+  var node=event.target;
+  while(node&&node.nodeType===1){
+    if(node.tagName==="A"&&node.hasAttribute("href")){
+      var href=node.getAttribute("href");
+      if(href&&!isAllowedPanelUrl(href)){
+        event.preventDefault();
+        event.stopPropagation();
+      }
+      return;
+    }
+    node=node.parentElement;
+  }
+},true);
 
 function toJsonSafe(value){
   if(value===undefined)return null;
@@ -353,19 +478,20 @@ function toJsonSafe(value){
 }
 
 window.addEventListener("message",function(event){
+  if(event.source!==window.parent)return;
   var data=event.data;
   if(!data||typeof data!=="object"||data.protocol!==PROTO)return;
   if(data.type==="init"&&typeof data.channelId==="string"){
     channelId=data.channelId;
     threadId=typeof data.threadId==="string"?data.threadId:null;
-    if(typeof data.theme==="string")applyTheme(data.theme);
+    if(typeof data.theme==="string")applyTheme(data.theme,data.themeTokens);
     scanDeclarativeForms();
     flushTools();
     return;
   }
   if(!channelId||data.channelId!==channelId)return;
   if(data.type==="theme"&&typeof data.theme==="string"){
-    applyTheme(data.theme);
+    applyTheme(data.theme,data.themeTokens);
     return;
   }
   if(data.type==="call"&&typeof data.requestId==="string"&&typeof data.name==="string"){

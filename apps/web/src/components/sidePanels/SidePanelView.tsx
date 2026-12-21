@@ -12,9 +12,12 @@ import {
   type SidePanelWebMcpTool,
 } from "@t3tools/contracts";
 import {
+  SIDE_PANEL_IFRAME_SANDBOX,
+  SIDE_PANEL_THEME_TOKEN_NAMES,
   SIDE_PANEL_WEBMCP_PROTOCOL,
   type SidePanelFrameToHostMessage,
   type SidePanelHostToFrameMessage,
+  type SidePanelThemeTokens,
 } from "@t3tools/shared/sidePanelWebMcp";
 import { T, useGT, useMessages, Var } from "gt-react";
 import {
@@ -69,9 +72,28 @@ interface PendingFrameCall {
 }
 
 const FRAME_CALL_TIMEOUT_MS = 28_000;
+const FRAME_NAVIGATION_HANDSHAKE_TIMEOUT_MS = 1_500;
 
 function makeChannelId(): string {
   return `${Math.random().toString(36).slice(2)}-${Date.now().toString(36)}`;
+}
+
+function readSidePanelThemeTokens(win: Window): SidePanelThemeTokens {
+  const root = win.document?.documentElement;
+  if (!root) return {};
+  const styles = win.getComputedStyle(root);
+  const tokens: Record<string, string> = {};
+  for (const name of SIDE_PANEL_THEME_TOKEN_NAMES) {
+    const value = styles.getPropertyValue(`--${name}`).trim();
+    if (value && !value.includes("var(")) {
+      tokens[name] = value;
+    }
+  }
+  if (!tokens["font-sans"]) {
+    const fontFamily = styles.fontFamily.trim();
+    if (fontFamily) tokens["font-sans"] = fontFamily;
+  }
+  return tokens;
 }
 
 function resolveProxyUrl(httpBaseUrl: string, relativeUrl: string): string | null {
@@ -138,11 +160,15 @@ export function SidePanelView({
   const [reloadNonce, setReloadNonce] = useState(0);
   const [tools, setTools] = useState<ReadonlyArray<SidePanelWebMcpTool>>([]);
   const [stoppedManually, setStoppedManually] = useState(false);
+  const [navigatedAway, setNavigatedAway] = useState(false);
 
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const channelIdRef = useRef<string>(makeChannelId());
   const pendingCallsRef = useRef<Map<string, PendingFrameCall>>(new Map());
   const bridgeHostRef = useRef<ReturnType<typeof registerMountedSidePanelHost> | null>(null);
+  const hasHandshakenRef = useRef(false);
+  const lastReadyAtRef = useRef(0);
+  const navigationGuardTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const panelStatus = panel?.status ?? "stopped";
   const panelRequiresApproval = panel?.requiresApproval ?? false;
@@ -249,6 +275,13 @@ export function SidePanelView({
         if (isCancelled()) return;
         if (result._tag === "Success") {
           channelIdRef.current = makeChannelId();
+          hasHandshakenRef.current = false;
+          lastReadyAtRef.current = 0;
+          if (navigationGuardTimerRef.current !== null) {
+            clearTimeout(navigationGuardTimerRef.current);
+            navigationGuardTimerRef.current = null;
+          }
+          setNavigatedAway(false);
           setProxyState({ forNonce: nonce, url: result.value.url });
           setActionError(null);
         } else if (!isAtomCommandInterrupted(result)) {
@@ -323,12 +356,21 @@ export function SidePanelView({
     const msg = event.data;
 
     if (msg.type === "ready") {
+      if (msg.pluginKey !== typedPluginKey) return;
+      hasHandshakenRef.current = true;
+      lastReadyAtRef.current = Date.now();
+      if (navigationGuardTimerRef.current !== null) {
+        clearTimeout(navigationGuardTimerRef.current);
+        navigationGuardTimerRef.current = null;
+      }
+      setNavigatedAway(false);
       postToFrame(frame, {
         protocol: SIDE_PANEL_WEBMCP_PROTOCOL,
         type: "init",
         channelId: channelIdRef.current,
         threadId: threadRef.threadId,
         theme: themeMode,
+        themeTokens: readSidePanelThemeTokens(ownerWindow),
       });
       return;
     }
@@ -377,17 +419,64 @@ export function SidePanelView({
     };
   }, [ownerWindow]);
 
-  // Sync host theme changes to the running iframe.
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- notifies the sandboxed iframe when host appearance switches dark/light
-  useEffect(() => {
+  const postThemeUpdate = useEffectEvent((mode: "dark" | "light") => {
     if (panelStatus !== "running") return;
     postToFrame(iframeRef.current, {
       protocol: SIDE_PANEL_WEBMCP_PROTOCOL,
       type: "theme",
       channelId: channelIdRef.current,
-      theme: themeMode,
+      theme: mode,
+      themeTokens: readSidePanelThemeTokens(ownerWindow),
     });
-  }, [panelStatus, themeMode]);
+  });
+
+  // Sync host theme & live CSS tokens to the running iframe whenever appearance or palette changes.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- notifies the sandboxed iframe when host appearance or CSS theme tokens change
+  useEffect(() => {
+    if (panelStatus !== "running") return;
+    postThemeUpdate(themeMode);
+    const root = ownerWindow.document?.documentElement;
+    if (!root || typeof MutationObserver === "undefined") return;
+    const observer = new MutationObserver(() => {
+      postThemeUpdate(themeMode);
+    });
+    observer.observe(root, {
+      attributes: true,
+      attributeFilter: ["class", "style", "data-theme-id"],
+    });
+    return () => {
+      observer.disconnect();
+    };
+  }, [ownerWindow, panelStatus, themeMode]);
+
+  // Clean up any pending navigation guard timer on unmount.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- clears iframe navigation guard timeout on unmount
+  useEffect(() => {
+    return () => {
+      if (navigationGuardTimerRef.current !== null) {
+        clearTimeout(navigationGuardTimerRef.current);
+        navigationGuardTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  const handleFrameLoad = () => {
+    if (!hasHandshakenRef.current) return;
+    // A legitimate in-panel navigation runs our injected bootstrap and sends `ready` before `load`.
+    const loadTimestamp = Date.now();
+    if (loadTimestamp - lastReadyAtRef.current < FRAME_NAVIGATION_HANDSHAKE_TIMEOUT_MS) return;
+    if (navigationGuardTimerRef.current !== null) {
+      clearTimeout(navigationGuardTimerRef.current);
+    }
+    navigationGuardTimerRef.current = setTimeout(() => {
+      navigationGuardTimerRef.current = null;
+      if (lastReadyAtRef.current < loadTimestamp) {
+        setTools([]);
+        bridgeHostRef.current?.updateTools([]);
+        setNavigatedAway(true);
+      }
+    }, FRAME_NAVIGATION_HANDSHAKE_TIMEOUT_MS);
+  };
 
   const activeProxyUrl =
     panelStatus === "running" && proxyState?.forNonce === reloadNonce ? proxyState.url : null;
@@ -478,6 +567,7 @@ export function SidePanelView({
                 aria-label={gt`Reload side panel`}
                 onClick={() => {
                   setTools([]);
+                  setNavigatedAway(false);
                   setReloadNonce((count) => count + 1);
                 }}
               >
@@ -624,16 +714,43 @@ export function SidePanelView({
                 <T>Start panel</T>
               </Button>
             </div>
+          ) : navigatedAway ? (
+            <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
+              <ShieldAlertIcon className="size-7 text-warning" />
+              <div className="flex max-w-sm flex-col gap-1">
+                <p className="text-sm font-medium text-foreground">
+                  <T>Side panel left its sandbox and was stopped</T>
+                </p>
+                <p className="text-xs text-muted-foreground">
+                  <T>Side panels are isolated from the rest of T3 Code and external websites.</T>
+                </p>
+              </div>
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => {
+                  setTools([]);
+                  setNavigatedAway(false);
+                  setReloadNonce((count) => count + 1);
+                }}
+              >
+                <RefreshCwIcon className="size-3.5" />
+                <T>Reload</T>
+              </Button>
+            </div>
           ) : iframeSrc ? (
             <iframe
               key={`${typedPluginKey}:${reloadNonce}`}
               ref={iframeRef}
               src={iframeSrc}
               title={displayName}
-              // Never allow-same-origin: keeps plugin code isolated from T3's session/cookies
-              // while token-scoped proxy CORS lets the panel's fetch/WS work locally and remotely.
-              sandbox="allow-scripts allow-forms allow-popups allow-downloads allow-modals"
+              // Opaque origin + no popups/top-navigation/modals/downloads; paired with proxy CSP
+              // so the panel cannot touch T3 Code or directly contact external websites.
+              sandbox={SIDE_PANEL_IFRAME_SANDBOX}
+              allow=""
               referrerPolicy="no-referrer"
+              style={{ colorScheme: themeMode }}
+              onLoad={handleFrameLoad}
               className="block min-h-0 w-full flex-1 border-0 bg-background"
               aria-hidden={!visible}
             />

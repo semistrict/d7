@@ -75,6 +75,11 @@ describe("SidePanelProxy", () => {
                 res.end(JSON.stringify({ ok: true }));
                 return;
               }
+              if (req.url === "/bounce-external") {
+                res.writeHead(302, { location: "https://evil.example/phish" });
+                res.end();
+                return;
+              }
               res.writeHead(200, {
                 "content-type": "text/html; charset=utf-8",
                 "x-frame-options": "DENY",
@@ -126,11 +131,21 @@ describe("SidePanelProxy", () => {
         );
 
         const htmlResp = yield* Effect.promise(() =>
-          handler(new Request(`https://remote.example${issued.url}`)),
+          handler(
+            new Request(`https://remote.example${issued.url}`, {
+              headers: { host: "remote.example" },
+            }),
+          ),
         );
         expect(htmlResp.status).toBe(200);
         expect(htmlResp.headers.get("access-control-allow-origin")).toBe("*");
         expect(htmlResp.headers.get("x-frame-options")).toBeNull();
+        const csp = htmlResp.headers.get("content-security-policy") ?? "";
+        expect(csp).toContain("default-src 'none'");
+        expect(csp).toContain(`connect-src https://remote.example${issued.url}`);
+        expect(csp).toContain(`wss://remote.example${issued.url}`);
+        expect(csp).toContain("sandbox allow-scripts allow-forms");
+        expect(htmlResp.headers.get("permissions-policy")).toContain("camera=()");
         const html = yield* Effect.promise(() => htmlResp.text());
         expect(html).toContain("data-t3-side-panel-bootstrap");
         expect(html).toContain(`src="${issued.url.slice(0, -1)}/app.js"`);
@@ -142,6 +157,12 @@ describe("SidePanelProxy", () => {
         expect(apiResp.status).toBe(200);
         expect(apiResp.headers.get("access-control-allow-origin")).toBe("*");
         expect(yield* Effect.promise(() => apiResp.json())).toEqual({ ok: true });
+
+        const bounceResp = yield* Effect.promise(() =>
+          handler(new Request(`https://remote.example${issued.url}bounce-external`)),
+        );
+        expect(bounceResp.status).toBe(403);
+        expect(bounceResp.headers.get("location")).toBeNull();
       }),
   );
 });
