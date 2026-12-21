@@ -6,7 +6,6 @@ import {
   AuthOrchestrationOperateScope,
   EnvironmentHttpApi,
   PROVIDER_SEND_TURN_MAX_FILE_BYTES,
-  SIDE_PANEL_PROXY_ROUTE_PREFIX,
 } from "@t3tools/contracts";
 import { isDevProxiedPath } from "@t3tools/shared/devProxy";
 import {
@@ -650,8 +649,6 @@ export const layerBrowserApiCors = Layer.unwrap(
         return Effect.flatMap(HttpServerRequest.HttpServerRequest, (request) => {
           const path = request.url.split("?", 1)[0];
           if (path === MCP_HTTP_PATH || path?.startsWith(`${MCP_HTTP_PATH}/up/`)) return httpEffect;
-          // Panels run at an opaque origin and send their own headers; the proxy answers for them.
-          if (path?.startsWith(`${SIDE_PANEL_PROXY_ROUTE_PREFIX}/`)) return httpEffect;
           if (!withDevCors) return withWildcardCors;
           if (request.headers.origin !== undefined) return withDevCors;
           if (request.method === "OPTIONS") {

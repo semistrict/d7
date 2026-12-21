@@ -5490,7 +5490,7 @@
   "3c13e8661fe5ee4c": ["Conectado como ", ["account"], " com o eas login do servidor."],
   "3c179a2c2a4a2564": "Aparência: alternar ciclicamente",
   "3c19380bfa6b6f38": "Testar conexão",
-  "3c1b66a2c683daa3": "Enviar",
+  "3c1b66a2c683daa3": "Send",
   "3c1b7cb5b0ae0669": "Olhe com atenção",
   "3c2aefa4cde218b7": "concluído",
   "3c2efcf4cb50041b": "Não foi possível renderizar esta página do PDF.",
@@ -6538,8 +6538,7 @@
   "bce1c59bc8e9af67": "Send a prompt to your machine…",
   "4281388ca1ded73d": "Could not send prompt",
   "ae589d6338e686a9": "Tópico compartilhado",
-  "3604c9ce839f4fe5": "Dispensar sugestão",
-  "e23aeecb5c0a873e": "Prompt sugerido",
+  "3604c9ce839f4fe5": "Dismiss suggestion",
   "0808e0e7501a2c74": "Could not leave thread",
   "deb93ffdf82d6ce6": "Left thread",
   "e2618ea327289284": "Could not request access",
@@ -6778,11 +6777,11 @@
   "b63ee10d234ac578": "Could not cancel suggestion",
   "284b5fc9fa08d657": "Edit suggested prompt",
   "6e452023dc29e215": "suggested a prompt",
-  "1ba4514c3a4e3b76": "Enviar",
-  "2455a437dbb1cd66": "Editar",
+  "1ba4514c3a4e3b76": "Send",
+  "2455a437dbb1cd66": "Edit",
   "5613086bf55ef437": "Cancel",
   "2cd105d341912715": "Cancel",
-  "ebd353f6807cecd9": "Enviar",
+  "ebd353f6807cecd9": "Send",
   "9d892d8b20bb7879": [
     "Waiting for ",
     {
@@ -9508,60 +9507,6 @@
   "5d74e0f8203d214e": "Resolvidos ou dispensados",
   "5d761add30f7c4ab": "Faixa TIFF truncada.",
   "5d79960ab601b701": "Escolher atalho",
-  "8d5447dbaa350e8b": "A operação do painel lateral falhou.",
-  "6a46201e651f5027": "Inspecionar ferramentas WebMCP",
-  "d6ec1dd877589ebd": "Recarregar painel lateral",
-  "f01cdd66e85f2261": "Reiniciar painel lateral",
-  "68c9419d7a234f9b": "Parar painel lateral",
-  "e79641526dfb0f28": "Repositório",
-  "481d0be0609cbb0e": [
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " ferramentas"
-  ],
-  "b724868064410e00": "Ferramentas WebMCP registradas",
-  "e0cccde47972437b": "Nenhuma ferramenta registrada ainda. Exponha ferramentas com document.modelContext.registerTool().",
-  "2a7dd4f7a4875efb": "Painel lateral não encontrado",
-  "1edc72c16d267edd": "Este plugin de painel lateral não está mais configurado no t3.json nem nas configurações do servidor.",
-  "54f7e67888b4e4f2": "Aprovar painel lateral adicionado por um agente",
-  "bb3082096ce8bd0f": "Aprovar painel lateral do repositório",
-  "e6e628a919aaaf43": [
-    "Um agente adicionou ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " a este projeto. Ele executará um processo de servidor web local no ambiente host."
-  ],
-  "a6c7ed6bccfed2f0": [
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " está definido no t3.json deste repositório e executará um processo de servidor web local no ambiente host."
-  ],
-  "77e3c1df9ecaaf11": [
-    "cwd: ",
-    {
-      "i": 1,
-      "v": "v"
-    }
-  ],
-  "74601fa042b27df5": "Confiar e iniciar",
-  "0208f851369dd82c": [
-    "Iniciando ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    "…"
-  ],
-  "ddbffaa210fc3829": "Não foi possível executar o painel lateral",
-  "7cb00338e5cafd36": "Iniciar painel",
-  "9b7bc638f31d7ef2": "O painel lateral saiu do sandbox e foi interrompido",
-  "e2443f9d259bfaf4": "Os painéis laterais ficam isolados do restante do T3 Code e de sites externos.",
   "5d812e275b4725a8": [
     [
       "status",
@@ -14764,7 +14709,6 @@
   "94c739ec3b0c58c9": "Microphone muted",
   "94d9357656f20c22": ["Aguardando você · ", ["tasks"]],
   "94dd8557c6472b2a": "Não foi possível enviar a mensagem do app.",
-  "6a676baee24c6d31": ["Sugerido por ", ["panel"]],
   "94e485621988ab44": ["Caminho: ", ["path"]],
   "94e68b57b9d38925": "Conexão somente leitura. As edições não salvas são mantidas até o acesso de gravação voltar.",
   "94e8ebe792f1028b": "O documento renderizado é grande demais para pré-visualizar.",
@@ -18587,23 +18531,6 @@
   "bab76e798ed2c746": "Nenhuma máquina consegue ler todas as threads anexadas. Escolha uma máquina no editor de mensagens ou remova as threads.",
   "bab82f0afb2e27af": "Permita o acesso ao uso para mostrar os limites deste agente.",
   "bad8d825cfbc6c4c": "Automático",
-  "c715754fde397642": "Adicionar painel lateral",
-  "ad3bb72896be3bbf": "Adicionado por um agente",
-  "b46c0a821b51dbe2": "t3.json",
-  "8baf8bea22ea7642": "Aprovação necessária",
-  "ff5092d594afcb31": "Editar painel lateral",
-  "af21863d70ef6bae": [
-    "O T3 executa um subprocesso por plugin, injeta ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    ", encaminha HTTP e WebSockets para acesso remoto e conecta as ferramentas WebMCP à thread."
-  ],
-  "093251c32394964b": "ID",
-  "1938f83479ad1616": "Descrição (opcional)",
-  "25dd9bfc957e5d4f": "Diretório de trabalho (opcional)",
-  "86ac2602925f193f": "Porta fixa (opcional)",
   "badd5d18a9ce67c5": "Enviar uma mensagem",
   "34ea7d625f83a21a": "List workstreams",
   "e1a0067bae0d2140": "Create a workstream",
@@ -18966,17 +18893,6 @@
   "be7ff035ead03fdb": [["shortcut"], " para enviar"],
   "be81ceabbb653b72": ["Editando ", ["label"]],
   "be82bbfef472ab44": "Nenhuma configuração encontrada",
-  "c695f2fb9cc3dc9a": "Digite um nome de exibição para o painel lateral.",
-  "8fd962318f2b085d": "O ID deve começar com uma letra ou um dígito e usar apenas a-z, 0-9, _ ou -.",
-  "954a58653178b158": "Digite o comando de shell que inicia o servidor web do painel lateral.",
-  "a6770042542b17a4": "A porta deve ser um número inteiro entre 1024 e 65535.",
-  "e522204c2b6feff2": ["Já existe um painel lateral com o ID \"", ["id"], "\" neste escopo."],
-  "4174640fb6159449": "Painéis laterais",
-  "549e1cbfa92f0462": "Processos web plugáveis exibidos no painel direito que expõem ferramentas WebMCP à thread.",
-  "f3e780cbb0c03dea": "Nenhum painel lateral configurado",
-  "3b7c8b53f62f546b": "Adicione um comando aqui ou declare sidePanels no t3.json do seu repositório. O T3 injeta PORT e encaminha a interface web local e remotamente.",
-  "2885ecd6b330d2cf": "Quadro de design",
-  "8a3a5f908742dae6": "Tela interativa ou inspetor",
   "be82c3e203203181": "Qualquer pessoa",
   "be844013061314d2": [
     [
@@ -22858,106 +22774,6 @@
       }
     ]
   ],
-  "fbbe8f78d6948893": [
-    [
-      "count",
-      "plural",
-      {
-        "one": ["Inspecionou painéis laterais ", ["count"], " vez"],
-        "other": ["Inspecionou painéis laterais ", ["count"], " vezes"]
-      }
-    ]
-  ],
-  "41d39195031de816": [
-    [
-      "count",
-      "plural",
-      {
-        "one": ["Tentou inspecionar painéis laterais ", ["count"], " vez"],
-        "other": ["Tentou inspecionar painéis laterais ", ["count"], " vezes"]
-      }
-    ]
-  ],
-  "a17c90bec5d0040a": [
-    [
-      "count",
-      "plural",
-      {
-        "one": ["Abriu um painel lateral ", ["count"], " vez"],
-        "other": ["Abriu painéis laterais ", ["count"], " vezes"]
-      }
-    ]
-  ],
-  "7ea6fc0b6a1cd695": [
-    [
-      "count",
-      "plural",
-      {
-        "one": ["Tentou abrir um painel lateral ", ["count"], " vez"],
-        "other": ["Tentou abrir painéis laterais ", ["count"], " vezes"]
-      }
-    ]
-  ],
-  "635e7e6efa397ae7": [
-    [
-      "count",
-      "plural",
-      {
-        "one": ["Adicionou um painel lateral ", ["count"], " vez"],
-        "other": ["Adicionou painéis laterais ", ["count"], " vezes"]
-      }
-    ]
-  ],
-  "90a0c392693e2601": [
-    [
-      "count",
-      "plural",
-      {
-        "one": ["Tentou adicionar um painel lateral ", ["count"], " vez"],
-        "other": ["Tentou adicionar painéis laterais ", ["count"], " vezes"]
-      }
-    ]
-  ],
-  "75164b9fb1439dca": [
-    [
-      "count",
-      "plural",
-      {
-        "one": ["Removeu um painel lateral ", ["count"], " vez"],
-        "other": ["Removeu painéis laterais ", ["count"], " vezes"]
-      }
-    ]
-  ],
-  "fe839950ae35ddb2": [
-    [
-      "count",
-      "plural",
-      {
-        "one": ["Tentou remover um painel lateral ", ["count"], " vez"],
-        "other": ["Tentou remover painéis laterais ", ["count"], " vezes"]
-      }
-    ]
-  ],
-  "06bd83d4e3dbacb2": [
-    [
-      "count",
-      "plural",
-      {
-        "one": ["Usou uma ferramenta de painel lateral ", ["count"], " vez"],
-        "other": ["Usou ferramentas de painel lateral ", ["count"], " vezes"]
-      }
-    ]
-  ],
-  "60c202c60862227b": [
-    [
-      "count",
-      "plural",
-      {
-        "one": ["Tentou usar uma ferramenta de painel lateral ", ["count"], " vez"],
-        "other": ["Tentou usar ferramentas de painel lateral ", ["count"], " vezes"]
-      }
-    ]
-  ],
   "8ec5c44b3f65f9b9": [
     [
       "count",
@@ -24622,7 +24438,6 @@
   "f8df23da823ee450": "Não foi possível obter a prova de vínculo do ambiente.",
   "f8dffda1d3226be0": "O T3 Connect não está disponível. Tente novamente.",
   "f8eb9982a2ef2897": "Abrir uma superfície",
-  "0e1ab75da9e1ca9b": "Painéis laterais",
   "f8eddc4f38cb578f": "Filtrada",
   "f8f2d030df0575d0": "Avaliar um script no navegador de pré-visualização",
   "f8f53a7be3e36bb7": [

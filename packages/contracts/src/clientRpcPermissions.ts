@@ -91,10 +91,6 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.scheduledTasksDelete]: AuthOrchestrationOperateScope,
   [WS_METHODS.homeWidgetsDelete]: AuthOrchestrationOperateScope,
   [WS_METHODS.homeWidgetsApplyEdits]: AuthOrchestrationOperateScope,
-  // Launching, stopping, or approving a side panel subprocess runs or signals code on the host.
-  [WS_METHODS.sidePanelsStart]: AuthTerminalOperateScope,
-  [WS_METHODS.sidePanelsStop]: AuthTerminalOperateScope,
-  [WS_METHODS.sidePanelsRestart]: AuthTerminalOperateScope,
   [WS_METHODS.scheduledTasksRunNow]: AuthOrchestrationOperateScope,
   [WS_METHODS.scheduledTasksRotateWebhookToken]: AuthOrchestrationOperateScope,
   [ORCHESTRATION_V2_WS_METHODS.stopWorkflow]: AuthOrchestrationOperateScope,

@@ -261,9 +261,6 @@ import { terminalOutputStream, withOutputWindow } from "./terminal/OutputProtoco
 import { withSocketHeartbeat } from "./socketHeartbeat.ts";
 import * as ServerBrowser from "./preview/ServerBrowser.ts";
 import * as DeviceService from "./device/DeviceService.ts";
-import * as SidePanelBroker from "./sidePanels/SidePanelBroker.ts";
-import * as SidePanelManager from "./sidePanels/SidePanelManager.ts";
-import * as SidePanelProxy from "./sidePanels/SidePanelProxy.ts";
 import { remoteSshDeviceHosts } from "./device/localSshDeviceHost.ts";
 import * as PreviewManager from "./preview/Manager.ts";
 import { issueAssetUrl } from "./assets/AssetAccess.ts";
@@ -3396,9 +3393,6 @@ const layerWsRpc = (
         const providerSessionManager = yield* ProviderSessionManager.ProviderSessionManagerV2;
         const scheduledTasks = yield* ScheduledTasks.ScheduledTaskService;
         const homeWidgets = yield* HomeWidgets.HomeWidgetService;
-        const sidePanelManager = yield* SidePanelManager.SidePanelManager;
-        const sidePanelBroker = yield* SidePanelBroker.SidePanelBroker;
-        const sidePanelProxyAuth = yield* SidePanelProxy.SidePanelProxyAuth;
         const workflows = yield* Workflows.Workflows;
         const workflowDefinitions = yield* WorkflowRuntime.WorkflowDefinitions;
         // The service's messages are built from its own attributes, so they are safe to send.
@@ -4002,31 +3996,6 @@ const layerWsRpc = (
             Effect.annotateCurrentSpan({ "home_widget.id": input.id }).pipe(
               Effect.andThen(homeWidgets.delete(input.id)),
             ),
-          [WS_METHODS.sidePanelsList]: (input) =>
-            sidePanelManager.list(input).pipe(Effect.map((panels) => ({ panels }))),
-          [WS_METHODS.sidePanelsSubscribe]: (input) =>
-            sidePanelManager.subscribe(input).pipe(Stream.map((panels) => ({ panels }))),
-          [WS_METHODS.sidePanelsStart]: (input) =>
-            Effect.annotateCurrentSpan({ "side_panel.key": input.pluginKey }).pipe(
-              Effect.andThen(sidePanelManager.start(input)),
-            ),
-          [WS_METHODS.sidePanelsStop]: (input) =>
-            Effect.annotateCurrentSpan({ "side_panel.key": input.pluginKey }).pipe(
-              Effect.andThen(sidePanelManager.stop(input)),
-            ),
-          [WS_METHODS.sidePanelsRestart]: (input) =>
-            Effect.annotateCurrentSpan({ "side_panel.key": input.pluginKey }).pipe(
-              Effect.andThen(sidePanelManager.restart(input)),
-            ),
-          [WS_METHODS.sidePanelsCreateProxyUrl]: (input) =>
-            sidePanelProxyAuth.createProxyUrl({
-              pluginKey: input.pluginKey,
-              sessionId: currentSessionId,
-            }),
-          [WS_METHODS.sidePanelsConnectBridge]: (input) =>
-            Stream.unwrap(sidePanelBroker.connect(input.clientId)),
-          [WS_METHODS.sidePanelsReportTools]: (input) => sidePanelBroker.reportTools(input),
-          [WS_METHODS.sidePanelsRespondBridge]: (input) => sidePanelBroker.respond(input),
           [WS_METHODS.scheduledTasksDelete]: (input) =>
             Effect.annotateCurrentSpan({ "scheduled_task.id": input.id }).pipe(
               Effect.andThen(scheduledTasks.delete(input)),

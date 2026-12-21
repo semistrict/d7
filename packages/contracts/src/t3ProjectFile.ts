@@ -4,7 +4,6 @@ import * as SchemaTransformation from "effect/SchemaTransformation";
 import { ThreadEnvMode, WorktreeSubmodules } from "./environment.ts";
 import { ProjectScriptIcon } from "./project.ts";
 import type { ProjectScopedServerSettingKey, ServerSettings } from "./settings.ts";
-import { SIDE_PANEL_MAX_PLUGINS_PER_SCOPE, SidePanelPluginConfig } from "./sidePanel.ts";
 
 export const T3_PROJECT_FILE_NAME = "t3.json";
 
@@ -148,14 +147,6 @@ export const T3ProjectFile = Schema.Struct({
         description: "Project scripts shared with everyone who opens this repository in T3 Code.",
       })
       .check(Schema.isMaxLength(T3_PROJECT_FILE_MAX_SCRIPTS)),
-  ),
-  sidePanels: Schema.optionalKey(
-    Schema.Array(SidePanelPluginConfig)
-      .annotate({
-        description:
-          "Pluggable side panels served by local web processes that expose WebMCP tools. Repo panels require clicking Launch to approve before running.",
-      })
-      .check(Schema.isMaxLength(SIDE_PANEL_MAX_PLUGINS_PER_SCOPE)),
   ),
 }).annotate({
   title: "T3 project file",

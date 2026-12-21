@@ -278,8 +278,6 @@ export const lintIgnorePatterns = [
   ".repos",
   ".repos/**",
   "infra/task-cache/vendor/**",
-  // Standalone sample projects with their own dependencies, outside the workspace.
-  "examples/**",
   "dist",
   "dist-electron",
   "node_modules",
