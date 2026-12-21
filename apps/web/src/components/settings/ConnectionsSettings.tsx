@@ -24,6 +24,7 @@ import {
   EnvironmentId,
   resolveEnvironmentMachineKind,
 } from "@t3tools/contracts";
+import { UPSTREAM_CONNECT_ENABLED } from "@t3tools/contracts/relay";
 import { orderPinnedEnvironmentsFirst } from "@t3tools/client-runtime/state/presentation";
 import {
   isAtomCommandInterrupted,
@@ -1444,6 +1445,7 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
                 canReadRelay={canReadRelay}
                 canManageRelay={canManageRelay}
                 connectDeviceApproval={
+                  !UPSTREAM_CONNECT_ENABLED ||
                   accessServerConfig?.settings.requireConnectDeviceApproval === undefined
                     ? null
                     : {
@@ -1543,7 +1545,8 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
               </ScrollArea>
             </FoldedSettingsSection>
           ) : null}
-          {canReadAccess &&
+          {UPSTREAM_CONNECT_ENABLED &&
+          canReadAccess &&
           connectDevices !== null &&
           (connectDeviceRequests.length > 0 || connectDevices.length > 0) ? (
             <ConnectDeviceApprovalSettings

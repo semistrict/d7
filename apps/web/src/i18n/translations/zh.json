@@ -2629,6 +2629,7 @@
     ]
   ],
   "1fc22d9ddebdebbc": "正在登录…",
+  "791745a0bfa43d1e": "Sign in with Dockyard 7",
   "1fc8349c3ff7e61a": "你的项目",
   "1fc9a5b50f2757e7": "无法打开会话窗口",
   "1fd1fd941607f813": "无法加载 t3 命令状态。",
@@ -2802,6 +2803,8 @@
     ]
   ],
   "2281ae68e6492358": "Sync thread history and project details with your GitHub account on Dockyard 7. Files and execution stay on this machine.",
+  "bca5cb7c2e10335d": "Waiting for browser sign-in…",
+  "0e693042fab66907": "Signing in to Dockyard 7…",
   "2281dc87b05d4a4c": "正在开始登录…",
   "228db7a2da45aef5": [["target"], " 无法反向关联：此应用没有可访问 ", ["source"], " 的地址。"],
   "228fbe1ed8abbc08": "Pull request 合并后将会话标为已搞定。已关闭的 pull request 仍会自动触发此操作。",
@@ -3916,7 +3919,6 @@
   "2f0365a92862cf13": "工具",
   "2f0c483a5aea8b35": "背景图",
   "2f0da542d4c7e9dc": "更多设备操作",
-  "2f10652a23e9f2bb": "请在浏览器中确认此验证码。",
   "2f138fe15b316411": "正在加载总计",
   "2f1833ad03b2c8e2": "之前的智能体",
   "2f1902bea5d4da3c": "删除会话失败",
@@ -4374,7 +4376,6 @@
     }
   ],
   "34396a05933bcb3e": "分别设置提示词、代码和终端字体，而非共用一种等宽字体。",
-  "34398209da47fcc5": "请核对本地应用中的验证码。登录后，此账户可在本机运行会话并读取同步的历史记录。",
   "343cc712edff0d9a": [
     [
       "workflows",
@@ -8520,6 +8521,7 @@
   "58ac05b9fbce58ce": "正在停止…",
   "58b486c702e22919": "总结你的审查（可选）",
   "58b778f86e127213": "无法连接，请重试。",
+  "a6a44f0eed7e400b": "Connect this computer to your Dockyard 7 account to sync threads, workstreams, and projects.",
   "58b82eb1b1c08051": ["已下载 ", ["fileName"]],
   "58be89b53188dea6": "这将永久清除此会话的对话历史。",
   "58c3051c49053aca": ["正在更新 ", ["environment"], " 服务器"],
@@ -11694,7 +11696,6 @@
   "7ac14f06dcc632f3": "选择托管位置，然后指定要推送到的仓库。",
   "7ac271fd763812bc": "排队消息",
   "7ac4455553fe632a": "继续",
-  "7ac5e3a3efb4d243": "Confirm this code in your browser:",
   "7ac83c5d3de4625e": [["names"], " 等另外 ", ["count"], " 个"],
   "7acaee18e3a7470e": ["需要在 ", ["provider"], " 中登录"],
   "7acdb0a46d9d1b5b": "无法加载工作树布局命令",
@@ -12221,7 +12222,6 @@
   ],
   "81149d282e60295a": "可能需要一点时间。",
   "81166a3a6d78cf1e": ["请先输入", ["field"], "。"],
-  "8129af8df0db2105": "Waiting for browser…",
   "812a2837be6f89a7": "此会话还没有子智能体。",
   "812f4df4864ba0f4": "命令",
   "813305a79643db0f": [
@@ -15097,6 +15097,7 @@
   "a268d27673dea311": "打开项目",
   "a271d28a9b70a68d": "预览 尺寸 宽度 高度 设备 桌面 移动 旋转",
   "a27785e04cae4305": "正在配对后端",
+  "b55dc8328725eb6b": "Use a CLI pairing token instead",
   "a279312cbf1d834e": "正在原始对话中等待",
   "a27e1df3756e7612": "运行此仓库的推送钩子？",
   "a294d1740aa48375": "按下快捷键…",
@@ -17234,6 +17235,7 @@
   "b92ed6e2a1ff7185": "工作树",
   "b92f8d767141ea49": "已停用自动合并",
   "b934673fc4846975": "Sign in to Dockyard 7",
+  "c0a33c2d7bf5ff02": "Sign in with your Dockyard 7 account to continue on this computer.",
   "b93a0fc300745519": "无法同步消息",
   "b94750dcbef2bb4d": ["取消置顶（", ["count"], "）"],
   "b9581c6450f30308": "设备工具",

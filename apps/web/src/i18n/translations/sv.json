@@ -2766,6 +2766,7 @@
     ]
   ],
   "1fc22d9ddebdebbc": "Loggar in...",
+  "791745a0bfa43d1e": "Sign in with Dockyard 7",
   "1fc8349c3ff7e61a": "Dina projekt",
   "1fc9a5b50f2757e7": "Det gick inte att öppna trådfönstret",
   "1fd1fd941607f813": "Det gick inte att läsa in statusen för kommandot t3.",
@@ -2955,6 +2956,8 @@
     ]
   ],
   "2281ae68e6492358": "Sync thread history and project details with your GitHub account on Dockyard 7. Files and execution stay on this machine.",
+  "bca5cb7c2e10335d": "Waiting for browser sign-in…",
+  "0e693042fab66907": "Signing in to Dockyard 7…",
   "2281dc87b05d4a4c": "Startar inloggningen…",
   "228db7a2da45aef5": [
     ["target"],
@@ -4119,7 +4122,6 @@
   "2f0365a92862cf13": "Verktyg",
   "2f0c483a5aea8b35": "Grafik",
   "2f0da542d4c7e9dc": "Fler enhetsåtgärder",
-  "2f10652a23e9f2bb": "Bekräfta koden i webbläsaren.",
   "2f138fe15b316411": "Läser in summor",
   "2f1833ad03b2c8e2": "Tidigare agenter",
   "2f1902bea5d4da3c": "Det gick inte att ta bort trådarna",
@@ -4586,7 +4588,6 @@
     }
   ],
   "34396a05933bcb3e": "Ange teckensnitt för prompt, kod och terminal separat i stället för ett teckensnitt med fast bredd.",
-  "34398209da47fcc5": "Kontrollera koden i den lokala appen. Efter inloggning kan kontot köra trådar på datorn och läsa den synkroniserade historiken.",
   "343cc712edff0d9a": [
     [
       "workflows",
@@ -9006,6 +9007,7 @@
   "58ac05b9fbce58ce": "Stoppar...",
   "58b486c702e22919": "Sammanfatta din granskning (valfritt)",
   "58b778f86e127213": "Det gick inte att ansluta. Försök igen.",
+  "a6a44f0eed7e400b": "Connect this computer to your Dockyard 7 account to sync threads, workstreams, and projects.",
   "58b82eb1b1c08051": ["Laddade ned ", ["fileName"]],
   "58be89b53188dea6": "Det här rensar konversationshistoriken för den här tråden permanent.",
   "58c3051c49053aca": ["Uppdaterar servern ", ["environment"]],
@@ -12383,7 +12385,6 @@
   "7ac14f06dcc632f3": "Välj var det ska ligga och peka oss sedan mot ett repo att pusha till.",
   "7ac271fd763812bc": "Köat meddelande",
   "7ac4455553fe632a": "Fortsätt",
-  "7ac5e3a3efb4d243": "Confirm this code in your browser:",
   "7ac83c5d3de4625e": [["names"], " och ", ["count"], " till"],
   "7acaee18e3a7470e": ["Inloggning krävs för ", ["provider"]],
   "7acdb0a46d9d1b5b": "Kunde inte läsa in layoutkommandona för worktrees",
@@ -12933,7 +12934,6 @@
   ],
   "81149d282e60295a": "Det här kan ta en stund.",
   "81166a3a6d78cf1e": ["Ange ", ["field"], " först."],
-  "8129af8df0db2105": "Waiting for browser…",
   "812a2837be6f89a7": "Den här tråden har inga subagenter ännu.",
   "812f4df4864ba0f4": "Kommando",
   "813305a79643db0f": [
@@ -15955,6 +15955,7 @@
   "a268d27673dea311": "Öppna projekt",
   "a271d28a9b70a68d": "förhandsvisning storlek bredd höjd enhet skrivbord mobil rotera",
   "a27785e04cae4305": "Parkopplar backend",
+  "b55dc8328725eb6b": "Use a CLI pairing token instead",
   "a279312cbf1d834e": "Väntar i den ursprungliga tråden",
   "a27e1df3756e7612": "Köra det här repositoryts push-hooks?",
   "a294d1740aa48375": "Tryck på kortkommando…",
@@ -18262,6 +18263,7 @@
   "b92ed6e2a1ff7185": "Worktree",
   "b92f8d767141ea49": "Automatisk merge inaktiverad",
   "b934673fc4846975": "Sign in to Dockyard 7",
+  "c0a33c2d7bf5ff02": "Sign in with your Dockyard 7 account to continue on this computer.",
   "b93a0fc300745519": "Det gick inte att synkronisera meddelanden",
   "b94750dcbef2bb4d": ["Lossa (", ["count"], ")"],
   "b9581c6450f30308": "Enhetsverktyg",

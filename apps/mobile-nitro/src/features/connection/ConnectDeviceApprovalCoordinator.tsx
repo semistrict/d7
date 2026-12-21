@@ -10,6 +10,7 @@ import {
   type AuthPairingLink,
   type EnvironmentId,
 } from "@t3tools/contracts";
+import { UPSTREAM_CONNECT_ENABLED } from "@t3tools/contracts/relay";
 import { AsyncResult } from "effect/reactivity";
 import { msg, part, plural } from "gt-i18n";
 import { Fragment, useEffect, useRef } from "react";
@@ -34,6 +35,11 @@ import {
  * do not.
  */
 export function ConnectDeviceApprovalCoordinator() {
+  if (!UPSTREAM_CONNECT_ENABLED) return null;
+  return <UpstreamConnectDeviceApprovalCoordinator />;
+}
+
+function UpstreamConnectDeviceApprovalCoordinator() {
   const presentations = useAtomValue(environmentPresentations.presentationsAtom);
   const connected = [...presentations.entries()].flatMap(([environmentId, presentation]) =>
     presentation.connection.phase === "connected" && presentation.serverConfig != null

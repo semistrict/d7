@@ -372,3 +372,114 @@ export function renderWaitlistPage(params: {
     },
   });
 }
+
+export function renderLocalBrowserConnectPage(params: {
+  readonly label: string;
+  readonly login: string;
+  readonly displayName: string;
+  readonly token: string;
+  readonly error?: string | null;
+}): Response {
+  const labelEsc = escapeHtml(params.label);
+  const loginEsc = escapeHtml(params.login);
+  const displayNameEsc = escapeHtml(params.displayName);
+  const tokenEsc = escapeHtml(params.token);
+  const errorEsc = params.error ? escapeHtml(params.error) : null;
+  const showDisplayName =
+    params.displayName.trim().length > 0 &&
+    params.displayName.trim().toLowerCase() !== params.login.trim().toLowerCase();
+
+  const html = `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>dockyard 7: Sign in ${labelEsc}</title>
+  <link rel="icon" type="image/svg+xml" href="/_dockyard/favicon.svg" />
+  ${FONT_LINKS}
+  <style>${SHARED_STYLES}
+  .meta-box {
+    margin-bottom: 20px;
+    padding: 12px 14px;
+    border-radius: 3px;
+    border: 1px solid var(--border);
+    background: var(--surface);
+    font-family: var(--font-mono);
+    font-size: 12.5px;
+    line-height: 1.5;
+  }
+  .meta-primary {
+    font-weight: 600;
+    color: var(--text);
+  }
+  .meta-secondary {
+    color: var(--muted);
+    margin-top: 2px;
+  }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <div class="brand">DOCKYARD <span class="badge">7</span></div>
+    <h1>Sign in to Dockyard 7</h1>
+    <p>Connect this computer to your Dockyard 7 account to sync threads, workstreams, and projects.</p>
+    ${errorEsc ? `<div class="error" role="alert">${errorEsc}</div>` : ""}
+    <div class="meta-box">
+      <div class="meta-primary">${labelEsc}</div>
+      <div class="meta-secondary">@${loginEsc}${showDisplayName ? ` · ${displayNameEsc}` : ""}</div>
+    </div>
+    <form method="POST" action="/api/auth/local-browser">
+      <input type="hidden" name="token" value="${tokenEsc}" />
+      <button type="submit" class="btn btn-primary">Continue as @${loginEsc}</button>
+    </form>
+  </div>
+</body>
+</html>`;
+
+  return new Response(html, {
+    status: errorEsc ? 409 : 200,
+    headers: {
+      "Content-Type": "text/html; charset=utf-8",
+      "Cache-Control": "no-store",
+    },
+  });
+}
+
+export function renderLocalBrowserErrorPage(params: {
+  readonly title: string;
+  readonly message: string;
+  readonly status: number;
+  readonly returnHref?: string;
+}): Response {
+  const titleEsc = escapeHtml(params.title);
+  const messageEsc = escapeHtml(params.message);
+  const returnHrefEsc = params.returnHref ? escapeHtml(params.returnHref) : "/api/auth/login";
+
+  const html = `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>dockyard 7: ${titleEsc}</title>
+  <link rel="icon" type="image/svg+xml" href="/_dockyard/favicon.svg" />
+  ${FONT_LINKS}
+  <style>${SHARED_STYLES}</style>
+</head>
+<body>
+  <div class="card">
+    <div class="brand">DOCKYARD <span class="badge">7</span></div>
+    <h1>${titleEsc}</h1>
+    <p>${messageEsc}</p>
+    <a class="btn btn-secondary" href="${returnHrefEsc}">Switch account</a>
+  </div>
+</body>
+</html>`;
+
+  return new Response(html, {
+    status: params.status,
+    headers: {
+      "Content-Type": "text/html; charset=utf-8",
+      "Cache-Control": "no-store",
+    },
+  });
+}

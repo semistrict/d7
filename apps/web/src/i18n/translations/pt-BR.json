@@ -2779,6 +2779,7 @@
     ]
   ],
   "1fc22d9ddebdebbc": "Entrando...",
+  "791745a0bfa43d1e": "Sign in with Dockyard 7",
   "1fc8349c3ff7e61a": "Seus projetos",
   "1fc9a5b50f2757e7": "Não foi possível abrir a janela da thread",
   "1fd1fd941607f813": "Falha ao carregar o estado do comando t3.",
@@ -2970,6 +2971,8 @@
     ]
   ],
   "2281ae68e6492358": "Sync thread history and project details with your GitHub account on Dockyard 7. Files and execution stay on this machine.",
+  "bca5cb7c2e10335d": "Waiting for browser sign-in…",
+  "0e693042fab66907": "Signing in to Dockyard 7…",
   "2281dc87b05d4a4c": "Iniciando o login…",
   "228db7a2da45aef5": [
     ["target"],
@@ -4132,7 +4135,6 @@
   "2f0365a92862cf13": "Ferramenta",
   "2f0c483a5aea8b35": "Arte",
   "2f0da542d4c7e9dc": "Mais ações do dispositivo",
-  "2f10652a23e9f2bb": "Confirme este código no navegador.",
   "2f138fe15b316411": "Carregando totais",
   "2f1833ad03b2c8e2": "Agentes anteriores",
   "2f1902bea5d4da3c": "Falha ao excluir as threads",
@@ -4601,7 +4603,6 @@
     }
   ],
   "34396a05933bcb3e": "Define as fontes do prompt, do código e do terminal separadamente em vez de uma única fonte monoespaçada.",
-  "34398209da47fcc5": "Confira o código no aplicativo local. Após o login, esta conta poderá executar conversas nesta máquina e ler o histórico sincronizado.",
   "343cc712edff0d9a": [
     [
       "workflows",
@@ -9041,6 +9042,7 @@
   "58ac05b9fbce58ce": "Parando...",
   "58b486c702e22919": "Resuma sua revisão (opcional)",
   "58b778f86e127213": "Não foi possível conectar. Tente novamente.",
+  "a6a44f0eed7e400b": "Connect this computer to your Dockyard 7 account to sync threads, workstreams, and projects.",
   "58b82eb1b1c08051": [["fileName"], " baixado"],
   "58be89b53188dea6": "Isso apaga permanentemente o histórico de conversa desta thread.",
   "58c3051c49053aca": ["Atualizando o servidor ", ["environment"]],
@@ -12454,7 +12456,6 @@
   "7ac14f06dcc632f3": "Escolha onde hospedar e depois indique um repositório para o push.",
   "7ac271fd763812bc": "Mensagem na fila",
   "7ac4455553fe632a": "Continuar",
-  "7ac5e3a3efb4d243": "Confirm this code in your browser:",
   "7ac83c5d3de4625e": [["names"], " e mais ", ["count"]],
   "7acaee18e3a7470e": ["É preciso entrar em ", ["provider"]],
   "7acdb0a46d9d1b5b": "Não foi possível carregar os comandos de layout de worktree",
@@ -13009,7 +13010,6 @@
   ],
   "81149d282e60295a": "Isso pode levar um momento.",
   "81166a3a6d78cf1e": ["Informe primeiro ", ["field"], "."],
-  "8129af8df0db2105": "Waiting for browser…",
   "812a2837be6f89a7": "Esta conversa ainda não tem subagentes.",
   "812f4df4864ba0f4": "Comando",
   "813305a79643db0f": [
@@ -16059,6 +16059,7 @@
   "a268d27673dea311": "Abrir projeto",
   "a271d28a9b70a68d": "pré-visualização tamanho largura altura dispositivo desktop celular girar",
   "a27785e04cae4305": "Pareando o backend",
+  "b55dc8328725eb6b": "Use a CLI pairing token instead",
   "a279312cbf1d834e": "Aguardando na thread original",
   "a27e1df3756e7612": "Executar os hooks de push deste repositório?",
   "a294d1740aa48375": "Pressione o atalho…",
@@ -18385,6 +18386,7 @@
   "b92ed6e2a1ff7185": "Worktree",
   "b92f8d767141ea49": "Merge automático desativado",
   "b934673fc4846975": "Sign in to Dockyard 7",
+  "c0a33c2d7bf5ff02": "Sign in with your Dockyard 7 account to continue on this computer.",
   "b93a0fc300745519": "Não foi possível sincronizar as mensagens",
   "b94750dcbef2bb4d": ["Desafixar (", ["count"], ")"],
   "b9581c6450f30308": "Ferramentas do dispositivo",

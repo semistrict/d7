@@ -199,6 +199,9 @@ const makeHandlerTestLayer = (options: {
     DockyardLink.DockyardLink.of({
       command: () => Effect.succeed({ status: "idle", origin: "https://d7.example.test" }),
       credentials: Effect.succeed(options.credentials),
+      prepareBrowserLogin: Effect.succeed(null),
+      completeBrowserLogin: () =>
+        Effect.succeed({ status: "idle", origin: "https://d7.example.test" }),
     }),
   );
   const orchestratorLayer = Layer.succeed(
@@ -681,6 +684,9 @@ it.effect(
           DockyardLink.DockyardLink.of({
             command: () => Effect.succeed({ status: "idle", origin: "https://d7.example.test" }),
             credentials: Ref.get(credentialsRef),
+            prepareBrowserLogin: Effect.succeed(null),
+            completeBrowserLogin: () =>
+              Effect.succeed({ status: "idle", origin: "https://d7.example.test" }),
           }),
         );
 

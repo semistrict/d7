@@ -11,6 +11,9 @@ import {
   stripPairingTokenFromUrl,
   submitServerAuthCredential,
 } from "../../environments/primary";
+import { isLoopbackHostname } from "../../environments/primary/target";
+import { isDockyardCloud } from "../../cloud/publicConfig";
+import { isElectron } from "../../env";
 import { readHostedPairingRequest } from "../../hostedPairing";
 import { resolveRemotePairingTarget } from "@t3tools/shared/remote";
 import { Button } from "../ui/button";
@@ -43,10 +46,21 @@ export function PairingRouteSurface({
   const gt = useGT();
   const messages = useMessages();
   const [autoPairToken] = useState(peekPairingTokenFromUrl);
+  const [d7LoginError] = useState(() => {
+    if (typeof window === "undefined") return "";
+    return new URLSearchParams(window.location.search).get("d7Error")?.trim() ?? "";
+  });
   const [credential, setCredential] = useState(autoPairToken ?? "");
   const [errorMessage, setErrorMessage] = useState(initialErrorMessage ?? "");
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [redirectingToD7, setRedirectingToD7] = useState(false);
   const autoSubmitAttemptedRef = useRef(false);
+  const supportsDockyardLogin =
+    typeof window !== "undefined" &&
+    !isElectron &&
+    !isDockyardCloud() &&
+    isLoopbackHostname(window.location.hostname) &&
+    !autoPairToken;
 
   const submitCredential = async (nextCredential: string) => {
     setIsSubmitting(true);
@@ -88,6 +102,70 @@ export function PairingRouteSurface({
     stripPairingTokenFromUrl();
     autoSubmit(autoPairToken);
   }, [autoPairToken]);
+
+  if (supportsDockyardLogin) {
+    const startDockyardLogin = () => {
+      setRedirectingToD7(true);
+      window.location.assign("/api/dockyard/browser-login");
+    };
+    const combinedError = d7LoginError || errorMessage;
+    return (
+      <StandalonePage>
+        <StandalonePageHeader
+          title={gt`Sign in to Dockyard 7`}
+          description={gt`Sign in with your Dockyard 7 account to continue on this computer.`}
+        />
+
+        <div className="mt-6 space-y-4">
+          {combinedError ? (
+            <Alert variant="error">
+              <AlertDescription>{combinedError}</AlertDescription>
+            </Alert>
+          ) : null}
+
+          <div className="flex flex-wrap gap-2">
+            <Button
+              disabled={redirectingToD7 || isSubmitting}
+              size="sm"
+              type="button"
+              onClick={startDockyardLogin}
+            >
+              {redirectingToD7 ? gt`Signing in...` : gt`Sign in with Dockyard 7`}
+            </Button>
+          </div>
+        </div>
+
+        <details className="mt-6 rounded-lg border border-border/70 bg-background/55 px-3 py-2.5 text-xs text-muted-foreground">
+          <summary className="cursor-pointer font-medium text-foreground/80">
+            <T>Use a CLI pairing token instead</T>
+          </summary>
+          <form className="mt-3 space-y-3" onSubmit={(event) => void handleSubmit(event)}>
+            <div className="space-y-1.5">
+              <label className="text-xs font-medium text-foreground" htmlFor="pairing-token">
+                <T>Pairing token</T>
+              </label>
+              <Input
+                id="pairing-token"
+                autoCapitalize="none"
+                autoComplete="off"
+                autoCorrect="off"
+                disabled={isSubmitting}
+                nativeInput
+                onChange={(event) => setCredential(event.currentTarget.value)}
+                placeholder={gt`Paste a one-time token or pairing secret`}
+                spellCheck={false}
+                data-broadcast-field
+                value={credential}
+              />
+            </div>
+            <Button disabled={isSubmitting} size="sm" type="submit" variant="outline">
+              {isSubmitting ? gt`Pairing...` : gt`Continue`}
+            </Button>
+          </form>
+        </details>
+      </StandalonePage>
+    );
+  }
 
   return (
     <StandalonePage>

@@ -47,6 +47,13 @@ export interface DockyardMachineCredentials {
   readonly environmentId: string;
 }
 
+export interface DockyardBrowserLoginContext {
+  readonly origin: string;
+  readonly key: string;
+  readonly environmentId: string;
+  readonly label: string;
+}
+
 class LinkFailure extends Schema.TaggedError<LinkFailure>()("DockyardLinkFailure", {
   cause: Schema.Defect(),
 }) {}
@@ -55,6 +62,11 @@ export class DockyardLink extends Context.Service<
   {
     readonly command: (action: DockyardLinkAction) => Effect.Effect<DockyardLinkState, LinkFailure>;
     readonly credentials: Effect.Effect<DockyardMachineCredentials | null>;
+    readonly prepareBrowserLogin: Effect.Effect<DockyardBrowserLoginContext | null, LinkFailure>;
+    readonly completeBrowserLogin: (input: {
+      readonly key: string;
+      readonly account?: unknown;
+    }) => Effect.Effect<DockyardLinkState, LinkFailure>;
   }
 >()("t3/cloud/DockyardLink") {}
 
@@ -226,5 +238,43 @@ export const makeLink = Effect.fn("DockyardLink.make")(function* (
         })),
       );
     }),
+    prepareBrowserLogin: lock.withPermits(1)(
+      Effect.gen(function* () {
+        const descriptor = yield* environment.getDescriptor;
+        const chosenKey =
+          key ??
+          paused ??
+          pending?.key ??
+          Buffer.from(yield* random.randomBytes(32)).toString("base64url");
+        return {
+          origin,
+          key: chosenKey,
+          environmentId: descriptor.environmentId,
+          label: descriptor.label,
+        } satisfies DockyardBrowserLoginContext;
+      }),
+    ),
+    completeBrowserLogin: Effect.fn("DockyardLink.completeBrowserLogin")(
+      (input: { readonly key: string; readonly account?: unknown }) =>
+        lock
+          .withPermits(1)(
+            Effect.gen(function* () {
+              const parsed = parseAccount(input.account);
+              if (parsed) account = parsed;
+              if (key !== input.key) {
+                if (active) yield* Fiber.interrupt(active);
+                active = undefined;
+                yield* secrets.set(secretName, Buffer.from(input.key, "base64url"));
+                yield* start(input.key);
+              }
+              return {
+                status: "linked" as const,
+                origin,
+                ...(account ? { account } : {}),
+              } satisfies DockyardLinkState;
+            }),
+          )
+          .pipe(Effect.mapError((cause) => new LinkFailure({ cause }))),
+    ),
   });
 });

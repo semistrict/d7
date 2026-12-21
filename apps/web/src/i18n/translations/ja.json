@@ -2683,6 +2683,7 @@
     ]
   ],
   "1fc22d9ddebdebbc": "サインインしています...",
+  "791745a0bfa43d1e": "Sign in with Dockyard 7",
   "1fc8349c3ff7e61a": "あなたのプロジェクト",
   "1fc9a5b50f2757e7": "スレッドのウィンドウを開けませんでした",
   "1fd1fd941607f813": "t3 コマンドの状態を読み込めませんでした。",
@@ -2854,6 +2855,8 @@
     ]
   ],
   "2281ae68e6492358": "Sync thread history and project details with your GitHub account on Dockyard 7. Files and execution stay on this machine.",
+  "bca5cb7c2e10335d": "Waiting for browser sign-in…",
+  "0e693042fab66907": "Signing in to Dockyard 7…",
   "2281dc87b05d4a4c": "サインインを開始しています…",
   "228db7a2da45aef5": [
     ["target"],
@@ -3988,7 +3991,6 @@
   "2f0365a92862cf13": "ツール",
   "2f0c483a5aea8b35": "アートワーク",
   "2f0da542d4c7e9dc": "その他のデバイス操作",
-  "2f10652a23e9f2bb": "ブラウザでこのコードを確認してください。",
   "2f138fe15b316411": "合計を読み込み中",
   "2f1833ad03b2c8e2": "以前のエージェント",
   "2f1902bea5d4da3c": "スレッドを削除できませんでした",
@@ -4442,7 +4444,6 @@
     }
   ],
   "34396a05933bcb3e": "1 つの等幅フォントの代わりに、プロンプト、コード、ターミナルのフォントを個別に設定します。",
-  "34398209da47fcc5": "ローカルアプリでコードを確認してください。サインインすると、このアカウントはこのマシンでスレッドを実行し、同期履歴を閲覧できます。",
   "343cc712edff0d9a": [
     [
       "workflows",
@@ -8689,6 +8690,7 @@
   "58ac05b9fbce58ce": "停止しています...",
   "58b486c702e22919": "レビューの概要 (省略可)",
   "58b778f86e127213": "接続できませんでした。もう一度お試しください。",
+  "a6a44f0eed7e400b": "Connect this computer to your Dockyard 7 account to sync threads, workstreams, and projects.",
   "58b82eb1b1c08051": [["fileName"], " をダウンロードしました"],
   "58be89b53188dea6": "このスレッドの会話履歴が完全に消去されます。",
   "58c3051c49053aca": [["environment"], " サーバーを更新しています"],
@@ -11911,7 +11913,6 @@
   "7ac14f06dcc632f3": "ホストする場所を選び、プッシュ先のリポジトリを指定してください。",
   "7ac271fd763812bc": "キュー内のメッセージ",
   "7ac4455553fe632a": "続行",
-  "7ac5e3a3efb4d243": "Confirm this code in your browser:",
   "7ac83c5d3de4625e": [["names"], " ほか ", ["count"], " 件"],
   "7acaee18e3a7470e": [["provider"], " でサインインが必要です"],
   "7acdb0a46d9d1b5b": "ワークツリーレイアウトのコマンドを読み込めませんでした",
@@ -12447,7 +12448,6 @@
   ],
   "81149d282e60295a": "しばらく時間がかかる場合があります。",
   "81166a3a6d78cf1e": ["先に ", ["field"], " を入力してください。"],
-  "8129af8df0db2105": "Waiting for browser…",
   "812a2837be6f89a7": "このスレッドにはまだサブエージェントがありません。",
   "812f4df4864ba0f4": "コマンド",
   "813305a79643db0f": [
@@ -15370,6 +15370,7 @@
   "a268d27673dea311": "プロジェクトを開く",
   "a271d28a9b70a68d": "プレビュー サイズ 幅 高さ デバイス デスクトップ モバイル 回転 viewport",
   "a27785e04cae4305": "ペアリング先のバックエンド",
+  "b55dc8328725eb6b": "Use a CLI pairing token instead",
   "a279312cbf1d834e": "元のスレッドで待機中",
   "a27e1df3756e7612": "このリポジトリのプッシュフックを実行しますか？",
   "a294d1740aa48375": "ショートカットを押してください…",
@@ -17565,6 +17566,7 @@
   "b92ed6e2a1ff7185": "ワークツリー",
   "b92f8d767141ea49": "自動マージを無効にしました",
   "b934673fc4846975": "Sign in to Dockyard 7",
+  "c0a33c2d7bf5ff02": "Sign in with your Dockyard 7 account to continue on this computer.",
   "b93a0fc300745519": "メッセージを同期できませんでした",
   "b94750dcbef2bb4d": ["ピン留めを解除 (", ["count"], ")"],
   "b9581c6450f30308": "デバイスツール",

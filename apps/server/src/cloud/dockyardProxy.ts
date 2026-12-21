@@ -1,10 +1,15 @@
 import * as NodeHttpServerRequest from "@effect/platform-node/NodeHttpServerRequest";
-import { AuthOrchestrationOperateScope } from "@t3tools/contracts";
+import { AuthOrchestrationOperateScope, AuthStandardClientScopes } from "@t3tools/contracts";
+import * as Clock from "effect/Clock";
+import * as DateTime from "effect/DateTime";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
+import * as SecureRandom from "effect/crypto/SecureRandom";
+import * as Cookies from "effect/http/Cookies";
 import {
   HttpRouter,
   HttpServerRequest,
@@ -14,9 +19,60 @@ import {
 import * as Socket from "effect/socket/Socket";
 import { fetch as undiciFetch, WebSocket as UndiciWebSocket } from "undici";
 
+import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
 import { authenticateMediaRequest, authenticateRawRouteWithScope } from "../auth/http.ts";
+import * as SessionStore from "../auth/SessionStore.ts";
+import { deriveAuthClientMetadata } from "../auth/utils.ts";
 import { requestUrl } from "../requestUrl.ts";
 import { DockyardLink, type DockyardMachineCredentials } from "./DockyardLink.ts";
+
+const LOCAL_LOGIN_NONCE_COOKIE = "d7_local_login_nonce";
+const LOCAL_LOGIN_TTL_MS = 5 * 60 * 1000;
+const MAX_PENDING_LOCAL_LOGINS = 32;
+
+const encodeBrowserAuthRequest = Schema.encodeEffect(
+  Schema.fromJsonString(Schema.Struct({ callbackUrl: Schema.String, nonce: Schema.String })),
+);
+const encodeBrowserVerifyRequest = Schema.encodeEffect(
+  Schema.fromJsonString(Schema.Struct({ receipt: Schema.String, nonce: Schema.String })),
+);
+
+function isLoopbackHostname(hostname: string): boolean {
+  const normalized = hostname.trim().toLowerCase();
+  return normalized === "127.0.0.1" || normalized === "localhost" || normalized === "::1";
+}
+
+function readCookieValue(cookieHeader: string | undefined, name: string): string | null {
+  if (!cookieHeader) return null;
+  for (const part of cookieHeader.split(";")) {
+    const idx = part.indexOf("=");
+    if (idx <= 0) continue;
+    const key = part.slice(0, idx).trim();
+    if (key === name) {
+      return decodeURIComponent(part.slice(idx + 1).trim());
+    }
+  }
+  return null;
+}
+
+function redirectToPairWithError(message: string, clearNonceCookie: boolean) {
+  const location = `/pair?d7Error=${encodeURIComponent(message)}`;
+  const response = HttpServerResponse.empty({
+    status: 302,
+    headers: { location, ...NO_STORE_HEADERS },
+  });
+  if (!clearNonceCookie) return Effect.succeed(response);
+  return Effect.fromResult(
+    Cookies.expireCookie(Cookies.empty, LOCAL_LOGIN_NONCE_COOKIE, {
+      httpOnly: true,
+      sameSite: "lax",
+      path: "/api/dockyard/browser-login/callback",
+    }),
+  ).pipe(
+    Effect.map((cookies) => HttpServerResponse.mergeCookies(response, cookies)),
+    Effect.orElseSucceed(() => response),
+  );
+}
 
 const NO_STORE_HEADERS = {
   "cache-control": "private, no-store",
@@ -251,9 +307,242 @@ const handleDockyardHttpProxy = Effect.fn("DockyardProxy.http")(function* (
 export const layerDockyardProxyRoutes = Layer.unwrap(
   Effect.gen(function* () {
     const dockyardLink = yield* DockyardLink;
+    const environmentAuth = yield* EnvironmentAuth.EnvironmentAuth;
+    const sessions = yield* SessionStore.SessionStore;
+    const random = yield* SecureRandom.SecureRandom;
+    const pendingLogins = new Map<
+      string,
+      {
+        readonly origin: string;
+        readonly key: string;
+        readonly environmentId: string;
+        readonly expiresAt: number;
+      }
+    >();
+
+    const prunePendingLogins = (now: number) => {
+      for (const [key, entry] of pendingLogins) {
+        if (entry.expiresAt <= now) pendingLogins.delete(key);
+      }
+      while (pendingLogins.size >= MAX_PENDING_LOCAL_LOGINS) {
+        const oldest = pendingLogins.keys().next().value;
+        if (oldest === undefined) break;
+        pendingLogins.delete(oldest);
+      }
+    };
+
+    const browserLoginHandler = Effect.fn("DockyardProxy.browserLogin")(function* () {
+      const request = yield* HttpServerRequest.HttpServerRequest;
+      const parsedUrl = requestUrl(request);
+      if (Option.isNone(parsedUrl) || !isLoopbackHostname(parsedUrl.value.hostname)) {
+        return jsonError("Dockyard 7 browser login is only available on localhost.", 403);
+      }
+      const loginCtx = yield* dockyardLink.prepareBrowserLogin.pipe(
+        Effect.orElseSucceed(() => null),
+      );
+      if (!loginCtx) {
+        return yield* redirectToPairWithError(
+          "Dockyard 7 sign-in is disabled on this machine.",
+          false,
+        );
+      }
+
+      const nonce = Buffer.from(yield* random.randomBytes(24)).toString("base64url");
+      const now = yield* Clock.currentTimeMillis;
+      prunePendingLogins(now);
+      pendingLogins.set(nonce, {
+        origin: loginCtx.origin,
+        key: loginCtx.key,
+        environmentId: loginCtx.environmentId,
+        expiresAt: now + LOCAL_LOGIN_TTL_MS,
+      });
+
+      const localOrigin = `http://${parsedUrl.value.hostname === "::1" ? "127.0.0.1" : parsedUrl.value.hostname}${parsedUrl.value.port ? `:${parsedUrl.value.port}` : ""}`;
+      const callbackUrl = `${localOrigin}/api/dockyard/browser-login/callback`;
+      const authUrl = `${loginCtx.origin}/_d7/browser-auth?id=${encodeURIComponent(loginCtx.environmentId)}&label=${encodeURIComponent(loginCtx.label)}`;
+      const authBody = yield* encodeBrowserAuthRequest({ callbackUrl, nonce }).pipe(
+        Effect.orElseSucceed(() => ""),
+      );
+
+      const upstream = yield* Effect.tryPromise({
+        try: async () => {
+          const response = await undiciFetch(authUrl, {
+            method: "POST",
+            headers: {
+              Authorization: `Bearer ${loginCtx.key}`,
+              "Content-Type": "application/json",
+            },
+            body: authBody,
+            redirect: "manual",
+          });
+          if (!response.ok) return null;
+          const payload = (await response.json()) as { readonly authorizeUrl?: unknown };
+          return typeof payload.authorizeUrl === "string" ? payload.authorizeUrl : null;
+        },
+        catch: (cause) => new DockyardUpstreamProxyError({ cause }),
+      }).pipe(Effect.orElseSucceed(() => null));
+
+      if (!upstream) {
+        pendingLogins.delete(nonce);
+        return yield* redirectToPairWithError(
+          "Could not reach Dockyard 7 to start sign-in. Try again.",
+          false,
+        );
+      }
+
+      const response = HttpServerResponse.empty({
+        status: 302,
+        headers: { location: upstream, ...NO_STORE_HEADERS },
+      });
+      const nonceCookie = yield* Effect.fromResult(
+        Cookies.set(Cookies.empty, LOCAL_LOGIN_NONCE_COOKIE, nonce, {
+          httpOnly: true,
+          sameSite: "lax",
+          path: "/api/dockyard/browser-login/callback",
+          maxAge: Duration.minutes(5),
+        }),
+      ).pipe(Effect.orElseSucceed(() => Cookies.empty));
+      return HttpServerResponse.mergeCookies(response, nonceCookie);
+    });
+
+    const browserLoginCallbackHandler = Effect.fn("DockyardProxy.browserLoginCallback")(
+      function* () {
+        const request = yield* HttpServerRequest.HttpServerRequest;
+        const parsedUrl = requestUrl(request);
+        if (Option.isNone(parsedUrl) || !isLoopbackHostname(parsedUrl.value.hostname)) {
+          return jsonError("Dockyard 7 browser login is only available on localhost.", 403);
+        }
+
+        const receipt = parsedUrl.value.searchParams.get("receipt")?.trim() ?? "";
+        const nonce = parsedUrl.value.searchParams.get("nonce")?.trim() ?? "";
+        const cookieNonce = readCookieValue(request.headers.cookie, LOCAL_LOGIN_NONCE_COOKIE);
+        const pending = nonce ? pendingLogins.get(nonce) : undefined;
+        if (nonce) pendingLogins.delete(nonce);
+
+        const now = yield* Clock.currentTimeMillis;
+        if (
+          !receipt ||
+          !nonce ||
+          !cookieNonce ||
+          cookieNonce !== nonce ||
+          !pending ||
+          pending.expiresAt <= now
+        ) {
+          return yield* redirectToPairWithError(
+            "Sign-in expired or did not match this browser. Try again.",
+            true,
+          );
+        }
+
+        const verifyUrl = `${pending.origin}/_d7/browser-auth/verify?id=${encodeURIComponent(pending.environmentId)}`;
+        const verifyBody = yield* encodeBrowserVerifyRequest({ receipt, nonce }).pipe(
+          Effect.orElseSucceed(() => ""),
+        );
+        const verified = yield* Effect.tryPromise({
+          try: async () => {
+            const response = await undiciFetch(verifyUrl, {
+              method: "POST",
+              headers: {
+                Authorization: `Bearer ${pending.key}`,
+                "Content-Type": "application/json",
+              },
+              body: verifyBody,
+              redirect: "manual",
+            });
+            if (!response.ok) return null;
+            const payload = (await response.json()) as {
+              readonly ok?: unknown;
+              readonly account?: unknown;
+            };
+            return payload.ok === true ? payload : null;
+          },
+          catch: (cause) => new DockyardUpstreamProxyError({ cause }),
+        }).pipe(Effect.orElseSucceed(() => null));
+
+        if (!verified) {
+          return yield* redirectToPairWithError(
+            "Could not verify Dockyard 7 sign-in. Try again.",
+            true,
+          );
+        }
+
+        yield* dockyardLink
+          .completeBrowserLogin({
+            key: pending.key,
+            account: verified.account,
+          })
+          .pipe(Effect.ignore);
+
+        const pairing = yield* environmentAuth
+          .createPairingLink({
+            purpose: "startup",
+            subject: "dockyard-login",
+            label: "Dockyard 7",
+            scopes: AuthStandardClientScopes,
+            ttl: Duration.minutes(1),
+          })
+          .pipe(Effect.orElseSucceed(() => null));
+        if (!pairing) {
+          return yield* redirectToPairWithError(
+            "Could not start local browser session. Try again.",
+            true,
+          );
+        }
+
+        const previousCredential = EnvironmentAuth.selectRequestCredential(
+          request,
+          sessions.cookieName,
+          sessions.legacyCookieName,
+        );
+        const sessionResult = yield* environmentAuth
+          .createBrowserSession(
+            pairing.credential,
+            deriveAuthClientMetadata({ request }),
+            previousCredential &&
+              EnvironmentAuth.isBrowserCookieCredential(previousCredential.source)
+              ? previousCredential.token
+              : undefined,
+          )
+          .pipe(Effect.orElseSucceed(() => null));
+        if (!sessionResult) {
+          return yield* redirectToPairWithError(
+            "Could not start local browser session. Try again.",
+            true,
+          );
+        }
+
+        const cookieName = sessionResult.cookieName ?? sessions.cookieName;
+        const secure = parsedUrl.value.protocol === "https:";
+        const sessionCookie = yield* Effect.fromResult(
+          Cookies.set(Cookies.empty, cookieName, sessionResult.sessionToken, {
+            httpOnly: true,
+            path: "/",
+            sameSite: "lax",
+            secure,
+            expires: DateTime.toDate(sessionResult.response.expiresAt),
+          }),
+        ).pipe(Effect.orElseSucceed(() => Cookies.empty));
+        const allCookies = yield* Effect.fromResult(
+          Cookies.expireCookie(sessionCookie, LOCAL_LOGIN_NONCE_COOKIE, {
+            httpOnly: true,
+            sameSite: "lax",
+            path: "/api/dockyard/browser-login/callback",
+          }),
+        ).pipe(Effect.orElseSucceed(() => sessionCookie));
+
+        const redirectResponse = HttpServerResponse.empty({
+          status: 302,
+          headers: { location: "/", ...NO_STORE_HEADERS },
+        });
+        return HttpServerResponse.mergeCookies(redirectResponse, allCookies);
+      },
+    );
+
     const wsHandler = handleDockyardLiveWs(dockyardLink.credentials);
     const httpHandler = handleDockyardHttpProxy(dockyardLink.credentials);
     return Layer.mergeAll(
+      HttpRouter.add("GET", "/api/dockyard/browser-login", browserLoginHandler),
+      HttpRouter.add("GET", "/api/dockyard/browser-login/callback", browserLoginCallbackHandler),
       HttpRouter.add("GET", "/api/dockyard/live/ws", wsHandler),
       HttpRouter.add("GET", "/api/dockyard/threads/:threadId/live/ws", wsHandler),
       HttpRouter.add("GET", "/api/dockyard/*", httpHandler),

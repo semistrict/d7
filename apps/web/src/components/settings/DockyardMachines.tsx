@@ -152,16 +152,13 @@ export function DockyardMachines() {
           <DialogPopup>
             <DialogHeader>
               <DialogTitle>{gt`Sign in to Dockyard 7`}</DialogTitle>
-              <DialogDescription>{gt`Check the code in your local app. Signing in lets this account run threads on this machine and read its synced history.`}</DialogDescription>
+              <DialogDescription>{gt`Connect this computer to your Dockyard 7 account to sync threads, workstreams, and projects.`}</DialogDescription>
             </DialogHeader>
             <DialogPanel>
               <div className="space-y-3">
                 <div className="flex items-center justify-between gap-3 rounded-lg border border-border bg-muted/40 px-3.5 py-3">
                   <span className="truncate text-sm font-medium text-foreground">
                     {approval.label}
-                  </span>
-                  <span className="shrink-0 font-mono text-base font-semibold tracking-widest text-foreground">
-                    {approval.code}
                   </span>
                 </div>
                 {errorMessage ? (
@@ -331,6 +328,11 @@ export function LocalDockyardLink({
   }, [environmentId, command, configure, write, waiting, startup, status]);
   if (!configure || !write || state?.status === "disabled") return null;
   const start = async () => {
+    if (!isElectron && isLoopbackHostname(location.hostname)) {
+      setBusy(true);
+      window.location.assign("/api/dockyard/browser-login");
+      return;
+    }
     if (state?.status === "waiting" && state.token) {
       setFailed(false);
       await openSignIn(state.token, state.origin).catch(() => setFailed(true));
@@ -383,20 +385,10 @@ export function LocalDockyardLink({
           </DialogHeader>
           <DialogPanel>
             <div className="space-y-3">
-              {waiting && state?.code ? (
-                <div className="space-y-2 rounded-lg border border-border bg-muted/40 p-3.5">
-                  <p className="text-xs text-muted-foreground">
-                    {gt`Confirm this code in your browser:`}
-                  </p>
-                  <div className="flex items-center justify-between gap-3">
-                    <span className="font-mono text-lg font-semibold tracking-widest text-foreground">
-                      {state.code}
-                    </span>
-                    <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
-                      <Spinner size="xs" tone="muted" />
-                      {gt`Waiting for browser…`}
-                    </span>
-                  </div>
+              {waiting && isElectron ? (
+                <div className="flex items-center gap-2 rounded-lg border border-border bg-muted/40 px-3.5 py-3 text-xs text-muted-foreground">
+                  <Spinner size="xs" tone="muted" />
+                  <span>{gt`Waiting for browser sign-in…`}</span>
                 </div>
               ) : null}
 
@@ -420,12 +412,14 @@ export function LocalDockyardLink({
   return (
     <SettingsSection title="D7" id="d7-machines">
       <SettingsRow
-        title={waiting ? "D7 · " + state?.code : linked ? linkedTitle : gt`Sign in to Dockyard 7`}
+        title={
+          waiting ? gt`Signing in to Dockyard 7…` : linked ? linkedTitle : gt`Sign in to Dockyard 7`
+        }
         description={
           failed
             ? gt`Could not connect. Try again.`
             : waiting
-              ? gt`Confirm this code in your browser.`
+              ? gt`Complete sign-in in your browser.`
               : linked
                 ? gt`Signing out stops remote access and sync. Your history stays in D7.`
                 : description

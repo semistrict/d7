@@ -6,6 +6,7 @@ import {
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import { AuthAccessWriteScope, type EnvironmentId } from "@t3tools/contracts";
+import { UPSTREAM_CONNECT_ENABLED } from "@t3tools/contracts/relay";
 import {
   mergeUnseenConnectDevices,
   unseenConnectDevices,
@@ -73,6 +74,11 @@ const connectedManagedHostsAtom = Atom.make((get) => {
  * them about devices that got in without approval.
  */
 export function ConnectDeviceApprovalCoordinator() {
+  if (!UPSTREAM_CONNECT_ENABLED) return null;
+  return <UpstreamConnectDeviceApprovalCoordinator />;
+}
+
+function UpstreamConnectDeviceApprovalCoordinator() {
   const connected = useAtomValue(connectedManagedHostsAtom);
   const managed = useEnvironmentsWithScope(connected, AuthAccessWriteScope);
   const hosts = connected.filter((host) => managed.has(host.environmentId));

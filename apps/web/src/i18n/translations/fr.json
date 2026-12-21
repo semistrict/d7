@@ -2802,6 +2802,7 @@
     ]
   ],
   "1fc22d9ddebdebbc": "Connexion...",
+  "791745a0bfa43d1e": "Sign in with Dockyard 7",
   "1fc8349c3ff7e61a": "Vos projets",
   "1fc9a5b50f2757e7": "Impossible d’ouvrir la fenêtre du fil",
   "1fd1fd941607f813": "Échec du chargement de l’état de la commande t3.",
@@ -2991,6 +2992,8 @@
     ]
   ],
   "2281ae68e6492358": "Sync thread history and project details with your GitHub account on Dockyard 7. Files and execution stay on this machine.",
+  "bca5cb7c2e10335d": "Waiting for browser sign-in…",
+  "0e693042fab66907": "Signing in to Dockyard 7…",
   "2281dc87b05d4a4c": "Démarrage de la connexion…",
   "228db7a2da45aef5": [
     ["target"],
@@ -4155,7 +4158,6 @@
   "2f0365a92862cf13": "Outil",
   "2f0c483a5aea8b35": "Illustration",
   "2f0da542d4c7e9dc": "Plus d’actions sur l’appareil",
-  "2f10652a23e9f2bb": "Confirmez ce code dans votre navigateur.",
   "2f138fe15b316411": "Chargement des totaux",
   "2f1833ad03b2c8e2": "Agents précédents",
   "2f1902bea5d4da3c": "Échec de la suppression des fils",
@@ -4620,7 +4622,6 @@
     }
   ],
   "34396a05933bcb3e": "Définit séparément les polices du prompt, du code et du terminal au lieu d’une seule police monospace.",
-  "34398209da47fcc5": "Vérifiez le code dans l’application locale. Une fois connecté, ce compte pourra exécuter des fils sur cette machine et lire son historique synchronisé.",
   "343cc712edff0d9a": [
     [
       "workflows",
@@ -9102,6 +9103,7 @@
   "58ac05b9fbce58ce": "Arrêt...",
   "58b486c702e22919": "Résumez votre revue (facultatif)",
   "58b778f86e127213": "Connexion impossible. Réessayez.",
+  "a6a44f0eed7e400b": "Connect this computer to your Dockyard 7 account to sync threads, workstreams, and projects.",
   "58b82eb1b1c08051": [["fileName"], " téléchargé"],
   "58be89b53188dea6": "Cela efface définitivement l’historique de conversation de ce fil.",
   "58c3051c49053aca": ["Mise à jour du serveur ", ["environment"]],
@@ -12518,7 +12520,6 @@
   "7ac14f06dcc632f3": "Choisissez où l’héberger, puis indiquez-nous un dépôt vers lequel pousser.",
   "7ac271fd763812bc": "Message en file d’attente",
   "7ac4455553fe632a": "Continuer",
-  "7ac5e3a3efb4d243": "Confirm this code in your browser:",
   "7ac83c5d3de4625e": [["names"], " et ", ["count"], " de plus"],
   "7acaee18e3a7470e": ["Connexion requise pour ", ["provider"]],
   "7acdb0a46d9d1b5b": "Impossible de charger les commandes de disposition des worktrees",
@@ -13073,7 +13074,6 @@
   ],
   "81149d282e60295a": "Cela peut prendre un moment.",
   "81166a3a6d78cf1e": ["Saisissez d’abord ", ["field"], "."],
-  "8129af8df0db2105": "Waiting for browser…",
   "812a2837be6f89a7": "Ce fil n’a pas encore de sous-agents.",
   "812f4df4864ba0f4": "Commande",
   "813305a79643db0f": [
@@ -16112,6 +16112,7 @@
   "a268d27673dea311": "Ouvrir le projet",
   "a271d28a9b70a68d": "aperçu taille largeur hauteur appareil bureau mobile pivoter",
   "a27785e04cae4305": "Backend d’appairage",
+  "b55dc8328725eb6b": "Use a CLI pairing token instead",
   "a279312cbf1d834e": "En attente dans le fil d'origine",
   "a27e1df3756e7612": "Exécuter les hooks de push de ce dépôt ?",
   "a294d1740aa48375": "Appuyez sur le raccourci…",
@@ -18455,6 +18456,7 @@
   "b92ed6e2a1ff7185": "Worktree",
   "b92f8d767141ea49": "Fusion automatique désactivée",
   "b934673fc4846975": "Sign in to Dockyard 7",
+  "c0a33c2d7bf5ff02": "Sign in with your Dockyard 7 account to continue on this computer.",
   "b93a0fc300745519": "Impossible de synchroniser les messages",
   "b94750dcbef2bb4d": ["Désépingler (", ["count"], ")"],
   "b9581c6450f30308": "Outils de l’appareil",

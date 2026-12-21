@@ -7,10 +7,12 @@ import {
 } from "@t3tools/contracts/relay";
 import { orgRegistryStub, orgStub, type AppEnv, userProfileStub } from "../env.ts";
 import type { ActiveMemberAccess } from "../durable-objects/org-do.ts";
+import { renderLocalBrowserConnectPage, renderLocalBrowserErrorPage } from "../lib/auth-pages.ts";
+import { fromOwnPage } from "../lib/auth-request.ts";
 import { decryptJson, encryptJson, randomToken, sha256Hex } from "../lib/crypto.ts";
 import type { ForgeOrg } from "../lib/forge/index.ts";
 import { parseRequestOrgHost, resolveBaseDomain } from "../lib/org-host.ts";
-import { type CloudSession, verifyRequestDpop } from "../lib/session.ts";
+import { type CloudSession, readSessionFromRequest, verifyRequestDpop } from "../lib/session.ts";
 
 const MACHINE_PROXY_BLOCKED_PATHS = new Set([
   "/api/dockyard/machines",
@@ -25,6 +27,153 @@ const json = (data: unknown) =>
   Response.json(data, { headers: { "Cache-Control": "private, no-store" } });
 const machineId = async (key: string) => (await sha256Hex(key)).slice(0, 48);
 type Grant = { owner: string; origin: string; expires: number; proof?: string; scope?: string };
+type LocalBrowserGrant = {
+  id: string;
+  environmentId: string;
+  label: string;
+  callbackUrl: string;
+  nonce: string;
+  mode: "existing" | "enroll";
+  expires: number;
+};
+type LocalBrowserReceipt = {
+  id: string;
+  environmentId: string;
+  nonce: string;
+  owner: string;
+  expires: number;
+};
+
+function isAllowedLocalBrowserCallbackUrl(raw: unknown): raw is string {
+  if (typeof raw !== "string" || raw.length === 0 || raw.length > 512) return false;
+  try {
+    const parsed = new URL(raw);
+    return (
+      parsed.protocol === "http:" &&
+      (parsed.hostname === "127.0.0.1" || parsed.hostname === "localhost") &&
+      parsed.pathname === "/api/dockyard/browser-login/callback" &&
+      parsed.search.length === 0 &&
+      parsed.hash.length === 0 &&
+      parsed.username.length === 0 &&
+      parsed.password.length === 0
+    );
+  } catch {
+    return false;
+  }
+}
+
+export async function handleLocalBrowserAuth(
+  request: Request,
+  env: AppEnv,
+  url: URL,
+): Promise<Response> {
+  const method = request.method.toUpperCase();
+  let token = "";
+  if (method === "GET") {
+    token = url.searchParams.get("token")?.trim() ?? "";
+  } else if (method === "POST") {
+    if (!fromOwnPage(request, false)) return denied();
+    const form = await request.formData().catch(() => null);
+    const raw = form?.get("token");
+    token = typeof raw === "string" ? raw.trim() : "";
+  } else {
+    return new Response(null, { status: 405 });
+  }
+
+  const grant = token
+    ? await decryptJson<LocalBrowserGrant>(env.SESSION_SECRET, "d7-local-browser", token)
+    : null;
+  const now = DateTime.nowUnsafe().epochMilliseconds;
+  if (
+    !grant ||
+    grant.expires <= now ||
+    !isAllowedLocalBrowserCallbackUrl(grant.callbackUrl) ||
+    !grant.nonce
+  ) {
+    return renderLocalBrowserErrorPage({
+      title: "Sign-in link expired",
+      message: "Return to your local Dockyard 7 tab and start sign-in again.",
+      status: 400,
+    });
+  }
+
+  const session = await readSessionFromRequest(request, env);
+  if (!session) {
+    const returnTo = `/api/auth/local-browser?token=${encodeURIComponent(token)}`;
+    return new Response(null, {
+      status: 302,
+      headers: {
+        Location: `/api/auth/login?returnTo=${encodeURIComponent(returnTo)}`,
+        "Cache-Control": "no-store",
+      },
+    });
+  }
+
+  const host = env.MACHINE_DO.getByName(grant.id);
+  const existingOwner = await host.linkedOwner(grant.environmentId);
+
+  const issueReceiptRedirect = async (ownerUserId: string) => {
+    const receipt = await encryptJson(env.SESSION_SECRET, "d7-local-receipt", {
+      id: grant.id,
+      environmentId: grant.environmentId,
+      nonce: grant.nonce,
+      owner: ownerUserId,
+      expires: DateTime.nowUnsafe().epochMilliseconds + 60_000,
+    } satisfies LocalBrowserReceipt);
+    const callback = new URL(grant.callbackUrl);
+    callback.searchParams.set("receipt", receipt);
+    callback.searchParams.set("nonce", grant.nonce);
+    return new Response(null, {
+      status: 302,
+      headers: {
+        Location: callback.toString(),
+        "Cache-Control": "no-store",
+      },
+    });
+  };
+
+  if (existingOwner) {
+    if (existingOwner !== session.userId) {
+      return renderLocalBrowserErrorPage({
+        title: "Account mismatch",
+        message: `${grant.label} is signed in to a different Dockyard 7 account. Sign in with the owning account or sign out on that computer first.`,
+        status: 403,
+        returnHref: `/api/auth/login?start=1&returnTo=${encodeURIComponent(`/api/auth/local-browser?token=${encodeURIComponent(token)}`)}`,
+      });
+    }
+    return issueReceiptRedirect(session.userId);
+  }
+
+  if (method === "GET") {
+    return renderLocalBrowserConnectPage({
+      label: grant.label,
+      login: session.githubLogin,
+      displayName: session.displayName,
+      token,
+    });
+  }
+
+  if (!(await host.enroll(session.userId))) {
+    return renderLocalBrowserErrorPage({
+      title: "Could not connect computer",
+      message: "Return to your local Dockyard 7 tab and try signing in again.",
+      status: 409,
+    });
+  }
+  const profile = userProfileStub(env, session.userId);
+  if (!(await profile.addMachine(grant.id))) {
+    await host.revoke(session.userId);
+    return renderLocalBrowserConnectPage({
+      label: grant.label,
+      login: session.githubLogin,
+      displayName: session.displayName,
+      token,
+      error:
+        "Maximum linked computers reached (32). Unlink an unused computer in Connections first.",
+    });
+  }
+  return issueReceiptRedirect(session.userId);
+}
 
 async function machines(env: AppEnv, owner: string, requestUrl?: URL) {
   const rows = await userProfileStub(env, owner).machineList();
@@ -443,6 +592,81 @@ export async function machineTransport(request: Request, env: AppEnv, url: URL) 
       if (value) headers.set(key, value);
     }
     return new Response(response.body, { status: response.status, headers });
+  }
+  if (
+    (url.pathname === "/_d7/browser-auth" || url.pathname === "/_d7/browser-auth/verify") &&
+    url.hostname === base
+  ) {
+    if (request.method !== "POST") return denied();
+    const key = request.headers.get("Authorization")?.match(/^Bearer ([\w-]{43})$/)?.[1];
+    const environmentId = url.searchParams.get("id")?.trim();
+    if (!key || !environmentId) return denied();
+    const id = await machineId(key);
+    const machine = env.MACHINE_DO.getByName(id);
+    const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
+    if (!body || typeof body !== "object") return denied();
+
+    if (url.pathname === "/_d7/browser-auth") {
+      const callbackUrl = body.callbackUrl;
+      const nonce = typeof body.nonce === "string" ? body.nonce.trim() : "";
+      if (
+        !isAllowedLocalBrowserCallbackUrl(callbackUrl) ||
+        nonce.length < 16 ||
+        nonce.length > 128
+      ) {
+        return denied();
+      }
+      const label = (url.searchParams.get("label") || environmentId).slice(0, 120);
+      const isLinked = await machine.linked(environmentId);
+      const token = await encryptJson(env.SESSION_SECRET, "d7-local-browser", {
+        id,
+        environmentId,
+        label,
+        callbackUrl,
+        nonce,
+        mode: isLinked ? "existing" : "enroll",
+        expires: DateTime.nowUnsafe().epochMilliseconds + 300_000,
+      } satisfies LocalBrowserGrant);
+      return json({
+        authorizeUrl: `${url.origin}/api/auth/local-browser?token=${encodeURIComponent(token)}`,
+      });
+    }
+
+    const receiptRaw = typeof body.receipt === "string" ? body.receipt.trim() : "";
+    const nonce = typeof body.nonce === "string" ? body.nonce.trim() : "";
+    if (!receiptRaw || !nonce) return denied();
+    const receipt = await decryptJson<LocalBrowserReceipt>(
+      env.SESSION_SECRET,
+      "d7-local-receipt",
+      receiptRaw,
+    );
+    if (
+      !receipt ||
+      receipt.expires <= DateTime.nowUnsafe().epochMilliseconds ||
+      receipt.id !== id ||
+      receipt.environmentId !== environmentId ||
+      receipt.nonce !== nonce
+    ) {
+      return denied();
+    }
+    const owner = await machine.linkedOwner(environmentId);
+    if (!owner || owner !== receipt.owner) return denied();
+    let profile: Awaited<ReturnType<ReturnType<typeof userProfileStub>["getProfile"]>> = null;
+    try {
+      profile = await userProfileStub(env, owner).getProfile();
+    } catch {
+      profile = null;
+    }
+    return json({
+      ok: true,
+      account: {
+        userId: owner,
+        ...(profile?.login ? { login: profile.login } : {}),
+        ...(profile?.displayName ? { displayName: profile.displayName } : {}),
+        ...(profile?.avatarUrl ? { avatarUrl: profile.avatarUrl } : {}),
+        ...(profile?.profileUrl ? { profileUrl: profile.profileUrl } : {}),
+      },
+    });
   }
   if (url.pathname === "/_d7/host" && url.hostname === base) {
     const key = request.headers.get("Authorization")?.match(/^Bearer ([\w-]{43})$/)?.[1];

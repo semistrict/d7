@@ -9,6 +9,7 @@ import {
   type AuthPairingLink,
   type EnvironmentId,
 } from "@t3tools/contracts";
+import { UPSTREAM_CONNECT_ENABLED } from "@t3tools/contracts/relay";
 import { Fragment, useEffect, useEffectEvent } from "react";
 
 import * as Dialog from "../../components/ui/Dialog";
@@ -30,6 +31,11 @@ import {
  * and tells it about devices that got in on hosts that do not.
  */
 export function ConnectDeviceApprovalCoordinator() {
+  if (!UPSTREAM_CONNECT_ENABLED) return null;
+  return <UpstreamConnectDeviceApprovalCoordinator />;
+}
+
+function UpstreamConnectDeviceApprovalCoordinator() {
   const { environments } = useEnvironments();
   const connected = environments.filter(
     (environment) =>

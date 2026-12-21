@@ -7,6 +7,7 @@ import {
   type AppEnv,
 } from "../env.ts";
 import { evaluateForgeAccess } from "../lib/access-policy.ts";
+import { handleLocalBrowserAuth } from "./machines.ts";
 import { renderForgeLoginPage, renderWaitlistPage } from "../lib/auth-pages.ts";
 import { fromOwnPage, sanitizeReturnTo } from "../lib/auth-request.ts";
 import { generatePkcePair, randomToken, timingSafeStringEqual } from "../lib/crypto.ts";
@@ -98,6 +99,9 @@ export async function handleAuthRoutes(
 ): Promise<Response | null> {
   const url = new URL(request.url);
   const { pathname } = url;
+  if (pathname === "/api/auth/local-browser") {
+    return handleLocalBrowserAuth(request, env, url);
+  }
   const method = request.method.toUpperCase();
   const secure = isSecureRequest(request);
   const hostInfo = parseRequestOrgHost(url, env);

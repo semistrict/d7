@@ -17,7 +17,6 @@ import * as DateTime from "effect/DateTime";
 import * as Stream from "effect/Stream";
 import { Agent, buildConnector, WebSocket, request, fetch } from "undici";
 import { ServerConfig } from "../config.ts";
-import { ServerSettingsService } from "../serverSettings.ts";
 import { EnvironmentAuth } from "../auth/EnvironmentAuth.ts";
 import { ServerEnvironment } from "../environment/ServerEnvironment.ts";
 import { OrchestratorV2 } from "../orchestration-v2/Orchestrator.ts";
@@ -289,10 +288,13 @@ export const layer = Layer.effect(
           Effect.succeed({ status: "disabled" as const }),
         ),
         credentials: Effect.succeed(null),
+        prepareBrowserLogin: Effect.succeed(null),
+        completeBrowserLogin: Effect.fn("DockyardLink.completeBrowserLogin.disabled")(() =>
+          Effect.succeed({ status: "disabled" as const }),
+        ),
       });
     const config = yield* ServerConfig;
     const auth = yield* EnvironmentAuth;
-    const settings = yield* ServerSettingsService;
     const environment = yield* ServerEnvironment;
     const orchestrator = yield* OrchestratorV2;
     const threads = yield* ThreadManagementService;
@@ -300,9 +302,10 @@ export const layer = Layer.effect(
     const events = yield* OrchestrationEventStore;
     const random = yield* SecureRandom.SecureRandom;
     const mint = Effect.fn("DockyardMachine.mint")(function* (thumbprint: string) {
+      // Dockyard 7 authenticates the machine owner before relaying here; never prompt for peer approval.
       const issued = yield* auth.issueConnectCredential({
         proofKeyThumbprint: thumbprint,
-        requireApproval: (yield* settings.getSettings).requireConnectDeviceApproval,
+        requireApproval: false,
       });
       return {
         status: 200,
