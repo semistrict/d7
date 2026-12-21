@@ -7,7 +7,7 @@ import * as McpToolExposure from "../../McpToolExposure.ts";
 
 const ToolSearchTool = Tool.make(McpToolExposure.TOOL_SEARCH, {
   description:
-    "Find T3 Code tools you do not have yet. If tool_call is available, pass it the returned tool's name and your arguments. Otherwise search loads the tools so you can call them by name. Search by name or purpose: threads (t3_thread_*, watch/monitor threads), projects (t3_project_*), worktrees, workstreams & team tasks (d7_create_workstream, d7_list_workstreams, d7_add_workstream_item, d7_suggest_task, d7_schedule_rollout, d7_list_tasks), side_panel_* (pluggable WebMCP side panels), terminal_* (this thread's terminals), preview_* browser, device_*, html_preview/html_render, schedule_task, pull requests and guides, attachments, request_secret, environment links. Exact names work too.",
+    "Find T3 Code tools you do not have yet. If tool_call is available, pass it the returned tool's name and your arguments. Otherwise search loads the tools so you can call them by name. Search by name or purpose: threads (t3_thread_*, watch/monitor threads), projects (t3_project_*), worktrees, workstreams & team tasks (d7_create_workstream, d7_list_workstreams, d7_add_workstream_item, d7_suggest_task, d7_schedule_rollout, d7_list_tasks), side_panel_* (build, add, open, use and remove side panels: web pages beside the chat), terminal_* (this thread's terminals), preview_* browser, device_*, html_preview/html_render, schedule_task, pull requests and guides, attachments, request_secret, environment links. Exact names work too.",
   parameters: Schema.Struct({ query: Schema.String.check(Schema.isMaxLength(500)) }),
   success: Schema.Struct({
     tools: Schema.Array(

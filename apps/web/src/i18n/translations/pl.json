@@ -10050,7 +10050,16 @@
   "e0cccde47972437b": "Nie zarejestrowano jeszcze żadnych narzędzi. Udostępnij je przez document.modelContext.registerTool().",
   "2a7dd4f7a4875efb": "Nie znaleziono panelu bocznego",
   "1edc72c16d267edd": "Ta wtyczka panelu bocznego nie jest już skonfigurowana w t3.json ani w ustawieniach serwera.",
+  "54f7e67888b4e4f2": "Zatwierdź panel boczny dodany przez agenta",
   "bb3082096ce8bd0f": "Zatwierdź panel boczny repozytorium",
+  "e6e628a919aaaf43": [
+    "Agent dodał ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " do tego projektu. Uruchomi lokalny proces serwera WWW w środowisku hosta."
+  ],
   "a6c7ed6bccfed2f0": [
     {
       "i": 1,
@@ -19741,6 +19750,7 @@
   "bab82f0afb2e27af": "Zezwól na dostęp do użycia, aby zobaczyć limity tego agenta.",
   "bad8d825cfbc6c4c": "Auto",
   "c715754fde397642": "Dodaj panel boczny",
+  "ad3bb72896be3bbf": "Dodany przez agenta",
   "b46c0a821b51dbe2": "t3.json",
   "8baf8bea22ea7642": "Wymagane zatwierdzenie",
   "ff5092d594afcb31": "Edytuj panel boczny",
@@ -24416,6 +24426,54 @@
         "many": ["Próbowano otworzyć panel boczny ", ["count"], " razy"],
         "one": ["Próbowano otworzyć panel boczny ", ["count"], " raz"],
         "other": ["Próbowano otworzyć panel boczny ", ["count"], " razy"]
+      }
+    ]
+  ],
+  "635e7e6efa397ae7": [
+    [
+      "count",
+      "plural",
+      {
+        "few": ["Dodano panel boczny ", ["count"], " razy"],
+        "many": ["Dodano panel boczny ", ["count"], " razy"],
+        "one": ["Dodano panel boczny ", ["count"], " raz"],
+        "other": ["Dodano panel boczny ", ["count"], " razy"]
+      }
+    ]
+  ],
+  "90a0c392693e2601": [
+    [
+      "count",
+      "plural",
+      {
+        "few": ["Próbowano dodać panel boczny ", ["count"], " razy"],
+        "many": ["Próbowano dodać panel boczny ", ["count"], " razy"],
+        "one": ["Próbowano dodać panel boczny ", ["count"], " raz"],
+        "other": ["Próbowano dodać panel boczny ", ["count"], " razy"]
+      }
+    ]
+  ],
+  "75164b9fb1439dca": [
+    [
+      "count",
+      "plural",
+      {
+        "few": ["Usunięto panel boczny ", ["count"], " razy"],
+        "many": ["Usunięto panel boczny ", ["count"], " razy"],
+        "one": ["Usunięto panel boczny ", ["count"], " raz"],
+        "other": ["Usunięto panel boczny ", ["count"], " razy"]
+      }
+    ]
+  ],
+  "fe839950ae35ddb2": [
+    [
+      "count",
+      "plural",
+      {
+        "few": ["Próbowano usunąć panel boczny ", ["count"], " razy"],
+        "many": ["Próbowano usunąć panel boczny ", ["count"], " razy"],
+        "one": ["Próbowano usunąć panel boczny ", ["count"], " raz"],
+        "other": ["Próbowano usunąć panel boczny ", ["count"], " razy"]
       }
     ]
   ],

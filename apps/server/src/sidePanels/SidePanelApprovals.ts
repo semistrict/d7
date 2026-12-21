@@ -27,8 +27,8 @@ export class SidePanelApprovals extends Context.Service<
   }
 >()("t3/sidePanels/SidePanelApprovals") {}
 
-/** Covers every execution-relevant field so editing a repo plugin's command/env re-prompts approval. */
-function sidePanelConfigDigest(config: SidePanelPluginConfig): string {
+/** Covers every execution-relevant field so editing a panel's command/env re-prompts approval. */
+export function sidePanelConfigDigest(config: SidePanelPluginConfig): string {
   const sortedEnv = config.env
     ? Object.fromEntries(Object.entries(config.env).toSorted(([a], [b]) => a.localeCompare(b)))
     : undefined;
@@ -39,6 +39,10 @@ function sidePanelConfigDigest(config: SidePanelPluginConfig): string {
     env: sortedEnv ?? null,
     port: config.port ?? null,
     readyPath: config.readyPath ?? null,
+    // Left out when absent, so approvals saved before this field existed still match.
+    ...(config.addedByAgent === undefined
+      ? {}
+      : { addedByAgent: { worktreePath: config.addedByAgent.worktreePath ?? null } }),
   });
 }
 

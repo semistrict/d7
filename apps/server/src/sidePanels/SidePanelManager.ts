@@ -3,6 +3,7 @@ import * as NodeNet from "node:net";
 import {
   type IsoDateTime,
   type ProjectId,
+  SIDE_PANEL_MAX_PLUGINS_PER_SCOPE,
   SIDE_PANEL_MAX_RECENT_LOGS,
   SidePanelError,
   type SidePanelPluginConfig,
@@ -10,6 +11,7 @@ import {
   type SidePanelPluginSource,
   type SidePanelSnapshot,
   type SidePanelRuntimeStatus,
+  T3_PROJECT_FILE_NAME,
   sidePanelPluginKey,
 } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -21,6 +23,7 @@ import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
@@ -30,6 +33,7 @@ import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
+import * as JsoncParser from "jsonc-parser";
 
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as T3ProjectFileLoader from "../project/T3ProjectFileLoader.ts";
@@ -45,8 +49,15 @@ export interface ResolvedSidePanelPlugin {
   readonly config: SidePanelPluginConfig;
   readonly source: SidePanelPluginSource;
   readonly projectId?: ProjectId;
+  /** The checkout it runs from: the project's folder, or the worktree of the thread that built it. */
   readonly workspaceRoot?: string;
 }
+
+/** Someone other than the user wrote the command, so the user approves it before it runs. */
+const approvalScope = (plugin: ResolvedSidePanelPlugin): ProjectId | undefined =>
+  plugin.source === "repo" || plugin.config.addedByAgent !== undefined
+    ? plugin.projectId
+    : undefined;
 
 export interface SidePanelUpstream {
   readonly pluginKey: SidePanelPluginKey;
@@ -81,6 +92,16 @@ export class SidePanelManager extends Context.Service<
       readonly panel: string;
       readonly projectId?: ProjectId | undefined;
     }) => Effect.Effect<Option.Option<ResolvedSidePanelPlugin>, SidePanelError>;
+    /** Saves an agent's panel to the project, replacing an earlier agent panel with its id. */
+    readonly addFromAgent: (input: {
+      readonly projectId: ProjectId;
+      readonly worktreePath: string | null;
+      readonly config: Omit<SidePanelPluginConfig, "addedByAgent" | "cwd"> & {
+        readonly cwd: string;
+      };
+    }) => Effect.Effect<ResolvedSidePanelPlugin, SidePanelError>;
+    /** Removes a panel from wherever it is declared and stops it. */
+    readonly remove: (plugin: ResolvedSidePanelPlugin) => Effect.Effect<void, SidePanelError>;
     readonly start: (input: {
       readonly pluginKey: SidePanelPluginKey;
       readonly projectId?: ProjectId | undefined;
@@ -177,17 +198,12 @@ const make = Effect.gen(function* () {
   const approvals = yield* SidePanelApprovals.SidePanelApprovals;
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const path = yield* Path.Path;
+  const fileSystem = yield* FileSystem.FileSystem;
   const homeDirectory = yield* HostProcess.HomeDirectory;
 
   const processes = yield* Ref.make(new Map<SidePanelPluginKey, ManagedProcess>());
   const changes = yield* PubSub.sliding<void>(1);
   const notifyChanged = PubSub.publish(changes, undefined).pipe(Effect.asVoid);
-
-  const settingsChanges = yield* serverSettings.subscribeChanges;
-  yield* settingsChanges.pipe(
-    Stream.runForEach(() => notifyChanged),
-    Effect.forkScoped,
-  );
 
   // Stop every spawned side panel process when the T3 server shuts down.
   yield* Effect.addFinalizer(() =>
@@ -201,6 +217,15 @@ const make = Effect.gen(function* () {
       ),
     ),
   );
+
+  const isDirectory = (directory: string) =>
+    fileSystem.stat(directory).pipe(
+      Effect.map((info) => info.type === "Directory"),
+      Effect.orElseSucceed(() => false),
+    );
+
+  const launchDirectory = ({ config, workspaceRoot }: ResolvedSidePanelPlugin) =>
+    path.resolve(workspaceRoot ?? homeDirectory, config.cwd ?? ".");
 
   const discoverPlugins = Effect.fn("SidePanelManager.discoverPlugins")(function* (
     projectId?: ProjectId,
@@ -251,12 +276,19 @@ const make = Effect.gen(function* () {
       }
       const projectPanels = settings.projectSettingsOverrides[projectId]?.sidePanels ?? [];
       for (const config of projectPanels) {
+        const worktreePath = config.addedByAgent?.worktreePath;
+        // Once the worktree is merged and removed, the same folder is in the project's own checkout.
+        const checkout =
+          worktreePath !== undefined &&
+          (yield* isDirectory(path.resolve(worktreePath, config.cwd ?? ".")))
+            ? worktreePath
+            : workspaceRoot;
         add({
           pluginKey: sidePanelPluginKey("project-settings", config.id, projectId),
           config,
           source: "project-settings",
           projectId,
-          ...(workspaceRoot === undefined ? {} : { workspaceRoot }),
+          ...(checkout === undefined ? {} : { workspaceRoot: checkout }),
         });
       }
     }
@@ -276,10 +308,11 @@ const make = Effect.gen(function* () {
     plugin: ResolvedSidePanelPlugin,
     proc: ManagedProcess | undefined,
   ) {
+    const projectId = approvalScope(plugin);
     const requiresApproval =
-      plugin.source === "repo" && plugin.projectId !== undefined
-        ? !(yield* approvals.isApproved({ projectId: plugin.projectId, config: plugin.config }))
-        : false;
+      projectId !== undefined &&
+      !(yield* approvals.isApproved({ projectId, config: plugin.config }));
+    const addedByAgent = plugin.config.addedByAgent !== undefined;
     const snapshot: SidePanelSnapshot = {
       pluginKey: plugin.pluginKey,
       id: plugin.config.id,
@@ -288,7 +321,11 @@ const make = Effect.gen(function* () {
         ? {}
         : { description: plugin.config.description }),
       command: plugin.config.command,
-      ...(plugin.config.cwd === undefined ? {} : { cwd: plugin.config.cwd }),
+      ...(addedByAgent
+        ? { cwd: launchDirectory(plugin), addedByAgent }
+        : plugin.config.cwd === undefined
+          ? {}
+          : { cwd: plugin.config.cwd }),
       source: plugin.source,
       ...(plugin.projectId === undefined ? {} : { projectId: plugin.projectId }),
       status: proc?.status ?? "stopped",
@@ -382,6 +419,152 @@ const make = Effect.gen(function* () {
     }
   });
 
+  // A panel deleted from settings has no tab left to stop it from.
+  const stopRemoved = Effect.gen(function* () {
+    for (const pluginKey of (yield* Ref.get(processes)).keys()) {
+      if (Option.isNone(yield* findByPluginKey(pluginKey))) yield* stopInternal(pluginKey);
+    }
+  });
+
+  const settingsChanges = yield* serverSettings.subscribeChanges;
+  yield* settingsChanges.pipe(
+    Stream.runForEach(() => stopRemoved.pipe(Effect.ignore, Effect.andThen(notifyChanged))),
+    Effect.forkScoped,
+  );
+
+  const saveFailed = (cause: unknown) =>
+    new SidePanelError({
+      reason: "execution-failed",
+      message: "Could not save the side panel settings.",
+      cause,
+    });
+
+  const addFromAgent: SidePanelManager["Service"]["addFromAgent"] = Effect.fn(
+    "SidePanelManager.addFromAgent",
+  )(function* ({ projectId, worktreePath, config: requested }) {
+    const pluginKey = sidePanelPluginKey("project-settings", requested.id, projectId);
+    const discovered = yield* discoverPlugins(projectId);
+    const sameId = discovered.filter((entry) => entry.config.id === requested.id);
+    const taken = sameId.find((entry) => entry.config.addedByAgent === undefined);
+    if (taken) {
+      return yield* new SidePanelError({
+        reason: "invalid-config",
+        message: `The id "${requested.id}" belongs to "${taken.config.name}", which no agent added. Use another id, or remove that panel first if the user wants it replaced.`,
+        pluginKey: taken.pluginKey,
+      });
+    }
+    const projectPanels = discovered.filter((entry) => entry.source === "project-settings");
+    if (sameId.length === 0 && projectPanels.length >= SIDE_PANEL_MAX_PLUGINS_PER_SCOPE) {
+      return yield* new SidePanelError({
+        reason: "invalid-config",
+        message: `This project already has ${SIDE_PANEL_MAX_PLUGINS_PER_SCOPE} side panels. Remove one first.`,
+      });
+    }
+
+    const project = yield* projectStore.get(projectId).pipe(Effect.mapError(saveFailed));
+    const checkout = worktreePath ?? Option.getOrUndefined(project)?.workspaceRoot;
+    if (checkout === undefined) {
+      return yield* new SidePanelError({
+        reason: "not-found",
+        message: "This thread's project was not found.",
+      });
+    }
+    const directory = path.resolve(checkout, requested.cwd);
+    const cwd = path.relative(checkout, directory) || ".";
+    if (cwd === ".." || cwd.startsWith(`..${path.sep}`) || path.isAbsolute(cwd)) {
+      return yield* new SidePanelError({
+        reason: "invalid-config",
+        message: `The panel's folder must be inside this thread's checkout, ${checkout}.`,
+      });
+    }
+    if (!(yield* isDirectory(directory))) {
+      return yield* new SidePanelError({
+        reason: "invalid-config",
+        message: `The folder ${directory} does not exist. Create the panel's files first.`,
+      });
+    }
+
+    const config: SidePanelPluginConfig = {
+      ...requested,
+      cwd,
+      addedByAgent: worktreePath === null ? {} : { worktreePath },
+    };
+    const previous = sameId[0]?.config;
+    yield* serverSettings
+      .updateProjectSettingsOverrides(projectId, (current) => ({
+        ...current,
+        sidePanels: [
+          ...(current?.sidePanels ?? []).filter((entry) => entry.id !== config.id),
+          config,
+        ],
+      }))
+      .pipe(Effect.mapError(saveFailed));
+    if (
+      previous !== undefined &&
+      SidePanelApprovals.sidePanelConfigDigest(previous) !==
+        SidePanelApprovals.sidePanelConfigDigest(config)
+    ) {
+      yield* stopInternal(pluginKey);
+    }
+    return {
+      pluginKey,
+      config,
+      source: "project-settings",
+      projectId,
+      workspaceRoot: checkout,
+    };
+  });
+
+  const removeFromProjectFile = Effect.fnUntraced(function* (
+    workspaceRoot: string,
+    id: SidePanelPluginConfig["id"],
+  ) {
+    const filePath = path.join(workspaceRoot, T3_PROJECT_FILE_NAME);
+    const contents = yield* fileSystem.readFileString(filePath);
+    const entries: ReadonlyArray<{ readonly id?: unknown }> =
+      JsoncParser.parse(contents)?.sidePanels ?? [];
+    const index = entries.findIndex((entry) => entry.id === id);
+    if (index === -1) return;
+    // Edits the text in place so the file keeps its comments and formatting.
+    const edits = JsoncParser.modify(contents, ["sidePanels", index], undefined, {});
+    yield* fileSystem.writeFileString(filePath, JsoncParser.applyEdits(contents, edits));
+  });
+
+  const remove: SidePanelManager["Service"]["remove"] = Effect.fn("SidePanelManager.remove")(
+    function* ({ pluginKey, config, source, projectId, workspaceRoot }) {
+      const without = (panels: ReadonlyArray<SidePanelPluginConfig>) =>
+        panels.filter((entry) => entry.id !== config.id);
+      if (source === "repo" && workspaceRoot !== undefined) {
+        yield* removeFromProjectFile(workspaceRoot, config.id).pipe(
+          Effect.mapError(
+            (cause) =>
+              new SidePanelError({
+                reason: "execution-failed",
+                message: `Could not edit ${T3_PROJECT_FILE_NAME} in ${workspaceRoot}.`,
+                pluginKey,
+                cause,
+              }),
+          ),
+        );
+      } else if (source === "project-settings" && projectId !== undefined) {
+        yield* serverSettings
+          .updateProjectSettingsOverrides(projectId, (current) => {
+            const { sidePanels, ...rest } = current ?? {};
+            const remaining = without(sidePanels ?? []);
+            return remaining.length === 0 ? rest : { ...rest, sidePanels: remaining };
+          })
+          .pipe(Effect.mapError(saveFailed));
+      } else {
+        const { sidePanels } = yield* serverSettings.getSettings.pipe(Effect.mapError(saveFailed));
+        yield* serverSettings
+          .updateSettings({ sidePanels: without(sidePanels) })
+          .pipe(Effect.mapError(saveFailed));
+      }
+      yield* stopInternal(pluginKey);
+      yield* notifyChanged;
+    },
+  );
+
   const start: SidePanelManager["Service"]["start"] = Effect.fn("SidePanelManager.start")(
     function* ({ pluginKey, projectId, approveRepoPlugin }) {
       const pluginOption = yield* findByPluginKey(pluginKey, projectId);
@@ -394,23 +577,19 @@ const make = Effect.gen(function* () {
       }
       const plugin = pluginOption.value;
 
-      if (plugin.source === "repo" && plugin.projectId !== undefined) {
-        const alreadyApproved = yield* approvals.isApproved({
-          projectId: plugin.projectId,
-          config: plugin.config,
-        });
+      const approvalProjectId = approvalScope(plugin);
+      if (approvalProjectId !== undefined) {
+        const approval = { projectId: approvalProjectId, config: plugin.config };
+        const alreadyApproved = yield* approvals.isApproved(approval);
         if (!alreadyApproved) {
           if (approveRepoPlugin !== true) {
             return yield* new SidePanelError({
               reason: "approval-required",
-              message: `Repo side panel "${plugin.config.name}" requires clicking Launch to approve before starting.`,
+              message: `Side panel "${plugin.config.name}" needs the user to click Trust & launch before it can start.`,
               pluginKey,
             });
           }
-          yield* approvals.approve({
-            projectId: plugin.projectId,
-            config: plugin.config,
-          });
+          yield* approvals.approve(approval);
           yield* notifyChanged;
         }
       }
@@ -432,11 +611,14 @@ const make = Effect.gen(function* () {
       }
 
       const port = plugin.config.port ?? (yield* allocateLoopbackPort);
-      const cwd = plugin.config.cwd
-        ? plugin.workspaceRoot && !path.isAbsolute(plugin.config.cwd)
-          ? path.resolve(plugin.workspaceRoot, plugin.config.cwd)
-          : plugin.config.cwd
-        : (plugin.workspaceRoot ?? homeDirectory);
+      const cwd = launchDirectory(plugin);
+      if (!(yield* isDirectory(cwd))) {
+        return yield* new SidePanelError({
+          reason: "start-failed",
+          message: `Side panel "${plugin.config.name}" cannot start because the folder ${cwd} does not exist.`,
+          pluginKey,
+        });
+      }
 
       const procScope = yield* Scope.make();
       const readyDeferred = yield* Deferred.make<void, SidePanelError>();
@@ -614,6 +796,8 @@ const make = Effect.gen(function* () {
     list,
     subscribe,
     resolvePlugin,
+    addFromAgent,
+    remove,
     start,
     stop,
     restart,

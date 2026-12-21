@@ -128,7 +128,10 @@ export function SidePanelsSettings() {
       return;
     }
 
+    const existing = editingIndex === "new" || editingIndex === null ? null : panels[editingIndex];
+    const { description: _description, cwd: _cwd, port: _port, ...unedited } = existing ?? {};
     const saved: SidePanelPluginConfig = {
+      ...unedited,
       id: SidePanelPluginId.make(idRaw),
       name,
       command,
@@ -177,6 +180,11 @@ export function SidePanelsSettings() {
               <Badge variant="outline" size="sm">
                 {panel.id}
               </Badge>
+              {panel.addedByAgent ? (
+                <Badge variant="outline" size="sm">
+                  <T>Added by an agent</T>
+                </Badge>
+              ) : null}
             </span>
           }
           description={<span className="font-mono text-xs">{panel.command}</span>}

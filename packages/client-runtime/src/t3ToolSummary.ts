@@ -1713,6 +1713,52 @@ export function summarizeT3ToolCalls(
           );
       break;
     }
+    case "side-panel-add": {
+      const count = selected.length;
+      label = done
+        ? resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`Added a side panel ${{ count }} time`,
+                other: part`Added side panels ${{ count }} times`,
+              },
+            )}`,
+          )
+        : resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`Tried to add a side panel ${{ count }} time`,
+                other: part`Tried to add side panels ${{ count }} times`,
+              },
+            )}`,
+          );
+      break;
+    }
+    case "side-panel-remove": {
+      const count = selected.length;
+      label = done
+        ? resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`Removed a side panel ${{ count }} time`,
+                other: part`Removed side panels ${{ count }} times`,
+              },
+            )}`,
+          )
+        : resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`Tried to remove a side panel ${{ count }} time`,
+                other: part`Tried to remove side panels ${{ count }} times`,
+              },
+            )}`,
+          );
+      break;
+    }
     case "side-panel-call": {
       const count = selected.length;
       label = done

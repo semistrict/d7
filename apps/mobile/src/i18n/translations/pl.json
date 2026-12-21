@@ -14384,6 +14384,54 @@
       }
     ]
   ],
+  "635e7e6efa397ae7": [
+    [
+      "count",
+      "plural",
+      {
+        "few": ["Dodano panel boczny ", ["count"], " razy"],
+        "many": ["Dodano panel boczny ", ["count"], " razy"],
+        "one": ["Dodano panel boczny ", ["count"], " raz"],
+        "other": ["Dodano panel boczny ", ["count"], " razy"]
+      }
+    ]
+  ],
+  "90a0c392693e2601": [
+    [
+      "count",
+      "plural",
+      {
+        "few": ["Próbowano dodać panel boczny ", ["count"], " razy"],
+        "many": ["Próbowano dodać panel boczny ", ["count"], " razy"],
+        "one": ["Próbowano dodać panel boczny ", ["count"], " raz"],
+        "other": ["Próbowano dodać panel boczny ", ["count"], " razy"]
+      }
+    ]
+  ],
+  "75164b9fb1439dca": [
+    [
+      "count",
+      "plural",
+      {
+        "few": ["Usunięto panel boczny ", ["count"], " razy"],
+        "many": ["Usunięto panel boczny ", ["count"], " razy"],
+        "one": ["Usunięto panel boczny ", ["count"], " raz"],
+        "other": ["Usunięto panel boczny ", ["count"], " razy"]
+      }
+    ]
+  ],
+  "fe839950ae35ddb2": [
+    [
+      "count",
+      "plural",
+      {
+        "few": ["Próbowano usunąć panel boczny ", ["count"], " razy"],
+        "many": ["Próbowano usunąć panel boczny ", ["count"], " razy"],
+        "one": ["Próbowano usunąć panel boczny ", ["count"], " raz"],
+        "other": ["Próbowano usunąć panel boczny ", ["count"], " razy"]
+      }
+    ]
+  ],
   "06bd83d4e3dbacb2": [
     [
       "count",

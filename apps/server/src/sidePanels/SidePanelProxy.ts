@@ -399,6 +399,8 @@ const handler = Effect.gen(function* () {
   };
   for (const [name, value] of Object.entries(response.headers)) {
     if (DROPPED_RESPONSE_HEADERS.has(name.toLowerCase()) || value === undefined) continue;
+    // The panel's server never sees the sandbox's opaque origin, so its own CORS answer is wrong.
+    if (name.toLowerCase().startsWith("access-control-")) continue;
     if (name.toLowerCase() === "location") {
       const rewritten = rewriteRedirectLocation(value, upstreamOrigin, parsed.proxyBasePath);
       if (rewritten === null) {

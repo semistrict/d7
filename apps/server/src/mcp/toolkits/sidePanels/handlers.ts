@@ -10,6 +10,8 @@ import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import { SidePanelToolkit } from "./tools.ts";
 
+const FAILED_PANEL_LOG_LINES = 20;
+
 const toFailure = (error: SidePanelError) =>
   new OrchestratorMcpFailure({
     code:
@@ -30,6 +32,68 @@ const resolveCallerProjectId = Effect.fnUntraced(function* (
   const shell = yield* threads.getThreadShell(threadId).pipe(Effect.orElseSucceed(() => null));
   const projectId: ProjectId | undefined = shell?.projectId ?? undefined;
   return projectId;
+});
+
+const openPlugin = Effect.fnUntraced(function* (
+  threadId: McpInvocationContext.McpThreadCaller["threadId"],
+  projectId: ProjectId | undefined,
+  plugin: SidePanelManager.ResolvedSidePanelPlugin,
+) {
+  const manager = yield* SidePanelManager.SidePanelManager;
+  const broker = yield* SidePanelBroker.SidePanelBroker;
+
+  // Never pass approveRepoPlugin: true from an agent MCP tool; only the user's click approves a panel.
+  const startResult = yield* manager
+    .start({
+      pluginKey: plugin.pluginKey,
+      projectId,
+      approveRepoPlugin: false,
+    })
+    .pipe(Effect.result);
+
+  if (Result.isFailure(startResult)) {
+    if (startResult.failure.reason === "approval-required") {
+      const openedInClient = yield* broker.openPanelOnClient({
+        threadId,
+        pluginKey: plugin.pluginKey,
+        title: plugin.config.name,
+      });
+      return {
+        pluginKey: plugin.pluginKey,
+        id: plugin.config.id,
+        name: plugin.config.name,
+        status: "approval_required" as const,
+        openedInClient,
+        tools: [],
+        message: openedInClient
+          ? `Opened the "${plugin.config.name}" side panel tab. Ask the user to click Trust & launch in it before calling side_panel_tools.`
+          : `Side panel "${plugin.config.name}" needs the user to open it in T3 Code and click Trust & launch before it can start.`,
+      };
+    }
+    return yield* toFailure(startResult.failure);
+  }
+
+  const openedInClient = yield* broker.openPanelOnClient({
+    threadId,
+    pluginKey: plugin.pluginKey,
+    title: plugin.config.name,
+  });
+  const live = yield* broker.getThreadTools({
+    threadId,
+    pluginKey: plugin.pluginKey,
+  });
+  const tools = live[0]?.tools ?? [];
+  return {
+    pluginKey: plugin.pluginKey,
+    id: plugin.config.id,
+    name: plugin.config.name,
+    status: startResult.success.status === "running" ? ("running" as const) : ("starting" as const),
+    openedInClient,
+    tools,
+    message: openedInClient
+      ? `Side panel "${plugin.config.name}" is running and open. Call side_panel_tools to inspect its WebMCP tools.`
+      : `Side panel "${plugin.config.name}" is running on the server, but no client is currently attached to mount its iframe.`,
+  };
 });
 
 export const layer = McpToolAccess.toLayer(SidePanelToolkit, {
@@ -59,6 +123,12 @@ export const layer = McpToolAccess.toLayer(SidePanelToolkit, {
             requiresApproval: panel.requiresApproval,
             openInThread: live !== undefined,
             toolCount: live?.tools.length ?? 0,
+            ...(panel.status === "error"
+              ? {
+                  ...(panel.error === null ? {} : { error: panel.error }),
+                  recentLogs: panel.recentLogs.slice(-FAILED_PANEL_LOG_LINES),
+                }
+              : {}),
           };
         }),
       };
@@ -71,7 +141,6 @@ export const layer = McpToolAccess.toLayer(SidePanelToolkit, {
       const { thread } = yield* McpInvocationContext.requireThreadScope(scope, "side_panel_open");
       const projectId = yield* resolveCallerProjectId(thread.threadId);
       const manager = yield* SidePanelManager.SidePanelManager;
-      const broker = yield* SidePanelBroker.SidePanelBroker;
 
       const resolved = yield* manager
         .resolvePlugin({ panel, projectId })
@@ -82,60 +151,59 @@ export const layer = McpToolAccess.toLayer(SidePanelToolkit, {
           message: `No side panel matching "${panel}" was found. Call side_panel_list to see available panels.`,
         });
       }
-      const plugin = resolved.value;
+      return yield* openPlugin(thread.threadId, projectId, resolved.value);
+    }),
+  ),
 
-      // Never pass approveRepoPlugin: true from an agent MCP tool; repo plugins require a human click.
-      const startResult = yield* manager
-        .start({
-          pluginKey: plugin.pluginKey,
-          projectId,
-          approveRepoPlugin: false,
-        })
-        .pipe(Effect.result);
-
-      if (Result.isFailure(startResult)) {
-        if (startResult.failure.reason === "approval-required") {
-          const openedInClient = yield* broker.openPanelOnClient({
-            threadId: thread.threadId,
-            pluginKey: plugin.pluginKey,
-            title: plugin.config.name,
-          });
-          return {
-            pluginKey: plugin.pluginKey,
-            id: plugin.config.id,
-            name: plugin.config.name,
-            status: "approval_required" as const,
-            openedInClient,
-            tools: [],
-            message: openedInClient
-              ? `Opened the "${plugin.config.name}" side panel tab. Because it comes from t3.json, ask the user to click Launch to trust and start it before calling side_panel_tools.`
-              : `Repo side panel "${plugin.config.name}" requires the user to open it in T3 Code and click Launch before it can start.`,
-          };
-        }
-        return yield* toFailure(startResult.failure);
+  side_panel_add: McpToolAccess.writesEnvironment(({ directory, ...config }) =>
+    Effect.gen(function* () {
+      const scope = yield* McpInvocationContext.McpInvocationContext;
+      const { thread } = yield* McpInvocationContext.requireThreadScope(scope, "side_panel_add");
+      const threads = yield* ThreadManagementService.ThreadManagementService;
+      const manager = yield* SidePanelManager.SidePanelManager;
+      const shell = yield* threads
+        .getThreadShell(thread.threadId)
+        .pipe(Effect.orElseSucceed(() => null));
+      if (!shell?.projectId) {
+        return yield* new OrchestratorMcpFailure({
+          code: "invalid_request",
+          message: "Side panels belong to a project, and this thread has none.",
+        });
       }
+      const plugin = yield* manager
+        .addFromAgent({
+          projectId: shell.projectId,
+          worktreePath: shell.worktreePath,
+          config: { ...config, cwd: directory },
+        })
+        .pipe(Effect.mapError(toFailure));
+      return yield* openPlugin(thread.threadId, shell.projectId, plugin);
+    }),
+  ),
 
-      const openedInClient = yield* broker.openPanelOnClient({
-        threadId: thread.threadId,
-        pluginKey: plugin.pluginKey,
-        title: plugin.config.name,
-      });
-      const live = yield* broker.getThreadTools({
-        threadId: thread.threadId,
-        pluginKey: plugin.pluginKey,
-      });
-      const tools = live[0]?.tools ?? [];
+  side_panel_remove: McpToolAccess.writesEnvironment(({ panel }) =>
+    Effect.gen(function* () {
+      const scope = yield* McpInvocationContext.McpInvocationContext;
+      const { thread } = yield* McpInvocationContext.requireThreadScope(scope, "side_panel_remove");
+      const projectId = yield* resolveCallerProjectId(thread.threadId);
+      const manager = yield* SidePanelManager.SidePanelManager;
+      const resolved = yield* manager
+        .resolvePlugin({ panel, projectId })
+        .pipe(Effect.mapError(toFailure));
+      if (Option.isNone(resolved)) {
+        return yield* new OrchestratorMcpFailure({
+          code: "invalid_request",
+          message: `No side panel matching "${panel}" was found. Call side_panel_list to see available panels.`,
+        });
+      }
+      const plugin = resolved.value;
+      yield* manager.remove(plugin).pipe(Effect.mapError(toFailure));
       return {
         pluginKey: plugin.pluginKey,
-        id: plugin.config.id,
-        name: plugin.config.name,
-        status:
-          startResult.success.status === "running" ? ("running" as const) : ("starting" as const),
-        openedInClient,
-        tools,
-        message: openedInClient
-          ? `Side panel "${plugin.config.name}" is running and open. Call side_panel_tools to inspect its WebMCP tools.`
-          : `Side panel "${plugin.config.name}" is running on the server, but no client is currently attached to mount its iframe.`,
+        message:
+          plugin.source === "repo"
+            ? `Removed "${plugin.config.name}" from t3.json in ${plugin.workspaceRoot}. That edit is not committed.`
+            : `Removed "${plugin.config.name}".`,
       };
     }),
   ),

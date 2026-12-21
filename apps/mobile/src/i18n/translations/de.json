@@ -13354,6 +13354,46 @@
       }
     ]
   ],
+  "635e7e6efa397ae7": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Seitenpanel ", ["count"], "-mal hinzugefügt"],
+        "other": ["Seitenpanel ", ["count"], "-mal hinzugefügt"]
+      }
+    ]
+  ],
+  "90a0c392693e2601": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Versucht, ein Seitenpanel ", ["count"], "-mal hinzuzufügen"],
+        "other": ["Versucht, ein Seitenpanel ", ["count"], "-mal hinzuzufügen"]
+      }
+    ]
+  ],
+  "75164b9fb1439dca": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Seitenpanel ", ["count"], "-mal entfernt"],
+        "other": ["Seitenpanel ", ["count"], "-mal entfernt"]
+      }
+    ]
+  ],
+  "fe839950ae35ddb2": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Versucht, ein Seitenpanel ", ["count"], "-mal zu entfernen"],
+        "other": ["Versucht, ein Seitenpanel ", ["count"], "-mal zu entfernen"]
+      }
+    ]
+  ],
   "06bd83d4e3dbacb2": [
     [
       "count",

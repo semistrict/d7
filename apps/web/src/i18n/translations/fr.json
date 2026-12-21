@@ -9558,7 +9558,16 @@
   "e0cccde47972437b": "Aucun outil enregistré pour l'instant. Exposez des outils via document.modelContext.registerTool().",
   "2a7dd4f7a4875efb": "Panneau latéral introuvable",
   "1edc72c16d267edd": "Ce plugin de panneau latéral n'est plus configuré dans t3.json ni dans les paramètres du serveur.",
+  "54f7e67888b4e4f2": "Approuver le panneau latéral ajouté par un agent",
   "bb3082096ce8bd0f": "Approuver le panneau latéral du dépôt",
+  "e6e628a919aaaf43": [
+    "Un agent a ajouté ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " à ce projet. Il exécutera un processus de serveur web local dans l'environnement hôte."
+  ],
   "a6c7ed6bccfed2f0": [
     {
       "i": 1,
@@ -18629,6 +18638,7 @@
   "bab82f0afb2e27af": "Autorisez l'accès à l'utilisation pour afficher les limites de cet agent.",
   "bad8d825cfbc6c4c": "Auto",
   "c715754fde397642": "Ajouter un panneau latéral",
+  "ad3bb72896be3bbf": "Ajouté par un agent",
   "b46c0a821b51dbe2": "t3.json",
   "8baf8bea22ea7642": "Approbation requise",
   "ff5092d594afcb31": "Modifier le panneau latéral",
@@ -22948,6 +22958,46 @@
       {
         "one": ["Tentative d'ouverture d'un panneau latéral ", ["count"], " fois"],
         "other": ["Tentative d'ouverture de panneaux latéraux ", ["count"], " fois"]
+      }
+    ]
+  ],
+  "635e7e6efa397ae7": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Panneau latéral ajouté ", ["count"], " fois"],
+        "other": ["Panneaux latéraux ajoutés ", ["count"], " fois"]
+      }
+    ]
+  ],
+  "90a0c392693e2601": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tentative d'ajout d'un panneau latéral ", ["count"], " fois"],
+        "other": ["Tentative d'ajout de panneaux latéraux ", ["count"], " fois"]
+      }
+    ]
+  ],
+  "75164b9fb1439dca": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Panneau latéral supprimé ", ["count"], " fois"],
+        "other": ["Panneaux latéraux supprimés ", ["count"], " fois"]
+      }
+    ]
+  ],
+  "fe839950ae35ddb2": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tentative de suppression d'un panneau latéral ", ["count"], " fois"],
+        "other": ["Tentative de suppression de panneaux latéraux ", ["count"], " fois"]
       }
     ]
   ],

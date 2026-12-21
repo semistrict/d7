@@ -9459,7 +9459,16 @@
   "e0cccde47972437b": "Inga verktyg har registrerats än. Exponera verktyg via document.modelContext.registerTool().",
   "2a7dd4f7a4875efb": "Sidopanelen hittades inte",
   "1edc72c16d267edd": "Det här sidopanelstillägget är inte längre konfigurerat i t3.json eller serverinställningarna.",
+  "54f7e67888b4e4f2": "Godkänn sidopanel som en agent har lagt till",
   "bb3082096ce8bd0f": "Godkänn sidopanel från repot",
+  "e6e628a919aaaf43": [
+    "En agent har lagt till ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " i det här projektet. Den kommer att köra en lokal webbserverprocess i värdmiljön."
+  ],
   "a6c7ed6bccfed2f0": [
     {
       "i": 1,
@@ -18435,6 +18444,7 @@
   "bab82f0afb2e27af": "Tillåt användningsåtkomst för att visa den här agentens gränser.",
   "bad8d825cfbc6c4c": "Auto",
   "c715754fde397642": "Lägg till sidopanel",
+  "ad3bb72896be3bbf": "Tillagd av en agent",
   "b46c0a821b51dbe2": "t3.json",
   "8baf8bea22ea7642": "Godkännande krävs",
   "ff5092d594afcb31": "Redigera sidopanel",
@@ -22716,6 +22726,46 @@
       {
         "one": ["Försökte öppna en sidopanel ", ["count"], " gång"],
         "other": ["Försökte öppna sidopaneler ", ["count"], " gånger"]
+      }
+    ]
+  ],
+  "635e7e6efa397ae7": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["La till en sidopanel ", ["count"], " gång"],
+        "other": ["La till sidopaneler ", ["count"], " gånger"]
+      }
+    ]
+  ],
+  "90a0c392693e2601": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Försökte lägga till en sidopanel ", ["count"], " gång"],
+        "other": ["Försökte lägga till sidopaneler ", ["count"], " gånger"]
+      }
+    ]
+  ],
+  "75164b9fb1439dca": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tog bort en sidopanel ", ["count"], " gång"],
+        "other": ["Tog bort sidopaneler ", ["count"], " gånger"]
+      }
+    ]
+  ],
+  "fe839950ae35ddb2": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Försökte ta bort en sidopanel ", ["count"], " gång"],
+        "other": ["Försökte ta bort sidopaneler ", ["count"], " gånger"]
       }
     ]
   ],

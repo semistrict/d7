@@ -887,6 +887,8 @@ function summaryActionPriority(action: ToolGroupAction | T3McpToolSummaryAction)
     case "widget-set":
     case "widget-delete":
     case "side-panel-open":
+    case "side-panel-add":
+    case "side-panel-remove":
     case "side-panel-call":
     case "terminal-use":
     case "mcp-server-update":

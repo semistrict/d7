@@ -62,6 +62,8 @@ export type T3McpToolSummaryAction =
   | "widget-delete"
   | "side-panel-list"
   | "side-panel-open"
+  | "side-panel-add"
+  | "side-panel-remove"
   | "side-panel-tools"
   | "side-panel-call"
   | "terminal-read"
@@ -476,6 +478,8 @@ const T3_MCP_TOOL_DEFINITIONS = {
   ),
   side_panel_list: tool(["List", "Listing", "Listed", "side panels"], "side-panel-list"),
   side_panel_open: tool(["Open", "Opening", "Opened", "a side panel"], "side-panel-open"),
+  side_panel_add: tool(["Add", "Adding", "Added", "a side panel"], "side-panel-add"),
+  side_panel_remove: tool(["Remove", "Removing", "Removed", "a side panel"], "side-panel-remove"),
   side_panel_tools: tool(
     ["List", "Listing", "Listed", "side panel WebMCP tools"],
     "side-panel-tools",

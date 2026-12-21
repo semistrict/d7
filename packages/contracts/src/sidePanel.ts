@@ -81,6 +81,14 @@ export const SidePanelPluginConfig = Schema.Struct({
       256,
     ),
   ),
+  addedByAgent: Schema.optionalKey(
+    Schema.Struct({
+      worktreePath: Schema.optionalKey(TrimmedNonEmptyString),
+    }).annotate({
+      description:
+        "Set by T3 Code when an agent added the panel. It runs from this worktree while the worktree has its folder, and needs the user's approval to start.",
+    }),
+  ),
 }).annotate({
   description:
     "A pluggable side panel backed by a single managed web server process that exposes WebMCP tools.",
@@ -115,6 +123,7 @@ export const SidePanelSnapshot = Schema.Struct({
   projectId: Schema.optionalKey(ProjectId),
   status: SidePanelRuntimeStatus,
   requiresApproval: Schema.Boolean,
+  addedByAgent: Schema.optionalKey(Schema.Boolean),
   port: Schema.NullOr(Schema.Int),
   pid: Schema.NullOr(Schema.Int),
   startedAt: Schema.NullOr(IsoDateTime),

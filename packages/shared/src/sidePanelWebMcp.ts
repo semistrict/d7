@@ -252,6 +252,26 @@ if(typeof WebSocket!=="undefined"){
   window.WebSocket.CLOSED=OrigWS.CLOSED;
 }
 
+// Dev servers hand scripts root-relative asset URLs: imported images, reloaded stylesheets, CSS url().
+var origSetAttribute=Element.prototype.setAttribute;
+Element.prototype.setAttribute=function(name,value){
+  return origSetAttribute.call(this,name,/^(?:src|href|poster|action)$/i.test(name)?rewritePath(String(value)):value);
+};
+function rewriteSetter(type,prop,rewrite){
+  var owner=type&&type.prototype;
+  while(owner&&!Object.hasOwn(owner,prop))owner=Object.getPrototypeOf(owner);
+  var desc=owner&&Object.getOwnPropertyDescriptor(owner,prop);
+  if(!desc||!desc.set)return;
+  Object.defineProperty(type.prototype,prop,{configurable:true,enumerable:desc.enumerable,get:desc.get,set:function(value){
+    desc.set.call(this,typeof value==="string"?rewrite(value):value);
+  }});
+}
+[window.HTMLImageElement,window.HTMLMediaElement,window.HTMLSourceElement,window.HTMLScriptElement].forEach(function(type){rewriteSetter(type,"src",rewritePath);});
+[window.HTMLLinkElement,window.HTMLAnchorElement].forEach(function(type){rewriteSetter(type,"href",rewritePath);});
+rewriteSetter(window.HTMLStyleElement,"textContent",function(css){
+  return css.replace(/(url\\(\\s*["']?)(\\/(?!\\/)[^"')]*)/g,function(_match,open,url){return open+rewritePath(url);});
+});
+
 var channelId=null;
 var threadId=null;
 var currentTheme="dark";
@@ -547,9 +567,22 @@ post({protocol:PROTO,type:"ready",pluginKey:CFG.pluginKey});
 })();</script>`;
 }
 
+/**
+ * Dev servers such as Vite import modules by root path (`/src/App.jsx`), also when hot reloading.
+ * The map sends those under the proxy prefix; the longer second key leaves prefixed ones alone.
+ */
+function buildSidePanelImportMap(proxyBasePath: string): string {
+  const base = `${proxyBasePath.replace(/\/+$/, "")}/`;
+  return `<script type="importmap">${escapeInlineScriptJson({ imports: { "/": base, [base]: base } })}</script>`;
+}
+
 export function injectSidePanelBootstrap(html: string, options: SidePanelBootstrapOptions): string {
   const rewritten = rewriteSidePanelHtmlPaths(html, options.proxyBasePath);
-  const script = buildSidePanelBootstrapScript(options);
+  // Browsers that allow one import map per page would drop the panel's own.
+  const importMap = /\btype\s*=\s*["']?importmap/i.test(rewritten)
+    ? ""
+    : buildSidePanelImportMap(options.proxyBasePath);
+  const script = `${buildSidePanelBootstrapScript(options)}${importMap}`;
   const headMatch = /<head(?:\s[^>]*)?>/i.exec(rewritten);
   if (headMatch) {
     const insertAt = headMatch.index + headMatch[0].length;

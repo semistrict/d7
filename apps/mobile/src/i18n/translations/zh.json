@@ -12242,6 +12242,42 @@
       }
     ]
   ],
+  "635e7e6efa397ae7": [
+    [
+      "count",
+      "plural",
+      {
+        "other": ["添加了 ", ["count"], " 次侧边面板"]
+      }
+    ]
+  ],
+  "90a0c392693e2601": [
+    [
+      "count",
+      "plural",
+      {
+        "other": ["尝试添加 ", ["count"], " 次侧边面板"]
+      }
+    ]
+  ],
+  "75164b9fb1439dca": [
+    [
+      "count",
+      "plural",
+      {
+        "other": ["移除了 ", ["count"], " 次侧边面板"]
+      }
+    ]
+  ],
+  "fe839950ae35ddb2": [
+    [
+      "count",
+      "plural",
+      {
+        "other": ["尝试移除 ", ["count"], " 次侧边面板"]
+      }
+    ]
+  ],
   "06bd83d4e3dbacb2": [
     [
       "count",

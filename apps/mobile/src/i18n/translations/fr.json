@@ -13361,6 +13361,46 @@
       }
     ]
   ],
+  "635e7e6efa397ae7": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Panneau latéral ajouté ", ["count"], " fois"],
+        "other": ["Panneaux latéraux ajoutés ", ["count"], " fois"]
+      }
+    ]
+  ],
+  "90a0c392693e2601": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tentative d'ajout d'un panneau latéral ", ["count"], " fois"],
+        "other": ["Tentative d'ajout de panneaux latéraux ", ["count"], " fois"]
+      }
+    ]
+  ],
+  "75164b9fb1439dca": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Panneau latéral supprimé ", ["count"], " fois"],
+        "other": ["Panneaux latéraux supprimés ", ["count"], " fois"]
+      }
+    ]
+  ],
+  "fe839950ae35ddb2": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tentative de suppression d'un panneau latéral ", ["count"], " fois"],
+        "other": ["Tentative de suppression de panneaux latéraux ", ["count"], " fois"]
+      }
+    ]
+  ],
   "06bd83d4e3dbacb2": [
     [
       "count",

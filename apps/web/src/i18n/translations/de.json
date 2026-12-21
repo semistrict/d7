@@ -9531,7 +9531,16 @@
   "e0cccde47972437b": "Noch keine Tools registriert. Stelle Tools über document.modelContext.registerTool() bereit.",
   "2a7dd4f7a4875efb": "Seitenpanel nicht gefunden",
   "1edc72c16d267edd": "Dieses Seitenpanel-Plugin ist weder in t3.json noch in den Servereinstellungen mehr konfiguriert.",
+  "54f7e67888b4e4f2": "Von einem Agenten hinzugefügtes Seitenpanel genehmigen",
   "bb3082096ce8bd0f": "Seitenpanel des Repositorys genehmigen",
+  "e6e628a919aaaf43": [
+    "Ein Agent hat ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " zu diesem Projekt hinzugefügt. Es startet einen lokalen Webserver-Prozess in der Host-Umgebung."
+  ],
   "a6c7ed6bccfed2f0": [
     {
       "i": 1,
@@ -18592,6 +18601,7 @@
   "bab82f0afb2e27af": "Erlaube den Nutzungszugriff, um die Limits dieses Agenten anzuzeigen.",
   "bad8d825cfbc6c4c": "Auto",
   "c715754fde397642": "Seitenpanel hinzufügen",
+  "ad3bb72896be3bbf": "Von einem Agenten hinzugefügt",
   "b46c0a821b51dbe2": "t3.json",
   "8baf8bea22ea7642": "Genehmigung erforderlich",
   "ff5092d594afcb31": "Seitenpanel bearbeiten",
@@ -22934,6 +22944,46 @@
       {
         "one": ["Versucht, ein Seitenpanel ", ["count"], "-mal zu öffnen"],
         "other": ["Versucht, ein Seitenpanel ", ["count"], "-mal zu öffnen"]
+      }
+    ]
+  ],
+  "635e7e6efa397ae7": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Seitenpanel ", ["count"], "-mal hinzugefügt"],
+        "other": ["Seitenpanel ", ["count"], "-mal hinzugefügt"]
+      }
+    ]
+  ],
+  "90a0c392693e2601": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Versucht, ein Seitenpanel ", ["count"], "-mal hinzuzufügen"],
+        "other": ["Versucht, ein Seitenpanel ", ["count"], "-mal hinzuzufügen"]
+      }
+    ]
+  ],
+  "75164b9fb1439dca": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Seitenpanel ", ["count"], "-mal entfernt"],
+        "other": ["Seitenpanel ", ["count"], "-mal entfernt"]
+      }
+    ]
+  ],
+  "fe839950ae35ddb2": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Versucht, ein Seitenpanel ", ["count"], "-mal zu entfernen"],
+        "other": ["Versucht, ein Seitenpanel ", ["count"], "-mal zu entfernen"]
       }
     ]
   ],

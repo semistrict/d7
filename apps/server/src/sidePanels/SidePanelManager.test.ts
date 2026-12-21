@@ -2,7 +2,6 @@ import * as NodeChildProcessSpawner from "@effect/platform-node/NodeChildProcess
 import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem";
 import * as NodePath from "@effect/platform-node/NodePath";
 import {
-  DEFAULT_SERVER_SETTINGS,
   ProjectId,
   SidePanelPluginId,
   sidePanelPluginKey,
@@ -10,10 +9,11 @@ import {
   type T3ProjectFile,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Path from "effect/Path";
 import * as Result from "effect/Result";
-import * as Stream from "effect/Stream";
 import { describe, expect, it } from "@effect/vitest";
 
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
@@ -28,11 +28,8 @@ const TINY_HTTP_SERVER_CMD = `${JSON.stringify(process.execPath)} -e "require('h
 function makeTestLayer(input: {
   readonly settings?: Partial<ServerSettings>;
   readonly projectFile?: T3ProjectFile;
+  readonly workspaceRoot?: string;
 }) {
-  const settings: ServerSettings = {
-    ...DEFAULT_SERVER_SETTINGS,
-    ...input.settings,
-  };
   const projectId = ProjectId.make("proj-1");
   const sqlite = SqlitePersistence.layerMemory;
   const base = Layer.mergeAll(
@@ -43,27 +40,29 @@ function makeTestLayer(input: {
       Layer.provide(NodeFileSystem.layer),
       Layer.provide(NodePath.layer),
     ),
-    Layer.succeed(ServerSettingsService, {
-      getSettings: Effect.succeed(settings),
-      subscribeChanges: Effect.succeed(Stream.empty),
-    } as unknown as ServerSettingsService["Service"]),
+    ServerSettingsService.layerTest(input.settings),
     Layer.succeed(ProjectStore.ProjectStoreV2, {
       get: (id: ProjectId) =>
         Effect.succeed(
           id === projectId
             ? Option.some({
                 projectId,
-                workspaceRoot: process.cwd(),
+                workspaceRoot: input.workspaceRoot ?? process.cwd(),
               } as ProjectStore.ProjectRow)
             : Option.none(),
         ),
     } as unknown as ProjectStore.ProjectStoreV2["Service"]),
-    Layer.succeed(
-      T3ProjectFileLoader.T3ProjectFileLoader,
-      T3ProjectFileLoader.T3ProjectFileLoader.of({
-        load: () => Effect.succeed(Option.fromNullishOr(input.projectFile)),
-      }),
-    ),
+    input.projectFile === undefined
+      ? T3ProjectFileLoader.layer.pipe(
+          Layer.provide(NodeFileSystem.layer),
+          Layer.provide(NodePath.layer),
+        )
+      : Layer.succeed(
+          T3ProjectFileLoader.T3ProjectFileLoader,
+          T3ProjectFileLoader.T3ProjectFileLoader.of({
+            load: () => Effect.succeed(Option.fromNullishOr(input.projectFile)),
+          }),
+        ),
   );
   return SidePanelManager.layer.pipe(Layer.provide(SidePanelApprovals.layer), Layer.provide(base));
 }
@@ -133,5 +132,108 @@ describe("SidePanelManager", () => {
           }),
         ),
       ),
+  );
+
+  it.live("runs an agent's panel from its worktree, only after the user approves the command", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* fileSystem.makeTempDirectoryScoped({ prefix: "side-panel-agent-" });
+      const workspaceRoot = path.join(root, "main");
+      const worktreePath = path.join(root, "worktree");
+      yield* fileSystem.makeDirectory(workspaceRoot);
+      yield* fileSystem.makeDirectory(path.join(worktreePath, "panels/board"), { recursive: true });
+
+      yield* Effect.gen(function* () {
+        const manager = yield* SidePanelManager.SidePanelManager;
+        const add = (command: string, cwd = "panels/board") =>
+          manager.addFromAgent({
+            projectId,
+            worktreePath,
+            config: { id: SidePanelPluginId.make("board"), name: "Board", command, cwd },
+          });
+        const only = manager.list({ projectId }).pipe(Effect.map((panels) => panels[0]!));
+
+        expect((yield* add(TINY_HTTP_SERVER_CMD, "../main").pipe(Effect.flip)).reason).toBe(
+          "invalid-config",
+        );
+        const { pluginKey } = yield* add(TINY_HTTP_SERVER_CMD);
+        expect(yield* only).toMatchObject({
+          requiresApproval: true,
+          addedByAgent: true,
+          cwd: path.join(worktreePath, "panels/board"),
+        });
+        const refused = yield* manager.start({ pluginKey, projectId }).pipe(Effect.flip);
+        expect(refused.reason).toBe("approval-required");
+        const started = yield* manager.start({ pluginKey, projectId, approveRepoPlugin: true });
+        expect(started.status).toBe("running");
+
+        // Installing the same panel again keeps it running; a new command stops it and asks again.
+        yield* add(TINY_HTTP_SERVER_CMD);
+        expect((yield* only).pid).toBe(started.pid);
+        yield* add(`${TINY_HTTP_SERVER_CMD} --changed`);
+        expect(yield* only).toMatchObject({ status: "stopped", requiresApproval: true });
+
+        // The worktree is merged and removed.
+        yield* fileSystem.remove(worktreePath, { recursive: true });
+        yield* fileSystem.makeDirectory(path.join(workspaceRoot, "panels/board"), {
+          recursive: true,
+        });
+        expect((yield* only).cwd).toBe(path.join(workspaceRoot, "panels/board"));
+      }).pipe(Effect.provide(makeTestLayer({ workspaceRoot })));
+    }).pipe(Effect.scoped, Effect.provide(Layer.merge(NodeFileSystem.layer, NodePath.layer))),
+  );
+
+  it.live("removes panels wherever they are declared and keeps the rest of t3.json", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const workspaceRoot = yield* fileSystem.makeTempDirectoryScoped({
+        prefix: "side-panel-remove-",
+      });
+      const projectFile = path.join(workspaceRoot, "t3.json");
+      yield* fileSystem.writeFileString(
+        projectFile,
+        `{
+  // Shared with the team.
+  "sidePanels": [
+    { "id": "repo-one", "name": "One", "command": "one" },
+    { "id": "repo-two", "name": "Two", "command": "two" }
+  ]
+}
+`,
+      );
+      const panel = (id: string) => ({ id: SidePanelPluginId.make(id), name: id, command: id });
+
+      yield* Effect.gen(function* () {
+        const manager = yield* SidePanelManager.SidePanelManager;
+        const ids = manager
+          .list({ projectId })
+          .pipe(Effect.map((panels) => panels.map((entry) => entry.id)));
+        expect(yield* ids).toEqual(["repo-one", "repo-two", "mine", "everywhere"]);
+        for (const id of ["repo-one", "mine", "everywhere"]) {
+          const resolved = yield* manager.resolvePlugin({ panel: id, projectId });
+          yield* manager.remove(Option.getOrThrow(resolved));
+        }
+        expect(yield* ids).toEqual(["repo-two"]);
+      }).pipe(
+        Effect.provide(
+          makeTestLayer({
+            workspaceRoot,
+            settings: {
+              sidePanels: [panel("everywhere")],
+              projectSettingsOverrides: { [projectId]: { sidePanels: [panel("mine")] } },
+            },
+          }),
+        ),
+      );
+      expect(yield* fileSystem.readFileString(projectFile)).toBe(`{
+  // Shared with the team.
+  "sidePanels": [
+    { "id": "repo-two", "name": "Two", "command": "two" }
+  ]
+}
+`);
+    }).pipe(Effect.scoped, Effect.provide(Layer.merge(NodeFileSystem.layer, NodePath.layer))),
   );
 });

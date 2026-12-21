@@ -9505,7 +9505,16 @@
   "e0cccde47972437b": "Nenhuma ferramenta registrada ainda. Exponha ferramentas com document.modelContext.registerTool().",
   "2a7dd4f7a4875efb": "Painel lateral não encontrado",
   "1edc72c16d267edd": "Este plugin de painel lateral não está mais configurado no t3.json nem nas configurações do servidor.",
+  "54f7e67888b4e4f2": "Aprovar painel lateral adicionado por um agente",
   "bb3082096ce8bd0f": "Aprovar painel lateral do repositório",
+  "e6e628a919aaaf43": [
+    "Um agente adicionou ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " a este projeto. Ele executará um processo de servidor web local no ambiente host."
+  ],
   "a6c7ed6bccfed2f0": [
     {
       "i": 1,
@@ -18559,6 +18568,7 @@
   "bab82f0afb2e27af": "Permita o acesso ao uso para mostrar os limites deste agente.",
   "bad8d825cfbc6c4c": "Automático",
   "c715754fde397642": "Adicionar painel lateral",
+  "ad3bb72896be3bbf": "Adicionado por um agente",
   "b46c0a821b51dbe2": "t3.json",
   "8baf8bea22ea7642": "Aprovação necessária",
   "ff5092d594afcb31": "Editar painel lateral",
@@ -22865,6 +22875,46 @@
       {
         "one": ["Tentou abrir um painel lateral ", ["count"], " vez"],
         "other": ["Tentou abrir painéis laterais ", ["count"], " vezes"]
+      }
+    ]
+  ],
+  "635e7e6efa397ae7": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Adicionou um painel lateral ", ["count"], " vez"],
+        "other": ["Adicionou painéis laterais ", ["count"], " vezes"]
+      }
+    ]
+  ],
+  "90a0c392693e2601": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tentou adicionar um painel lateral ", ["count"], " vez"],
+        "other": ["Tentou adicionar painéis laterais ", ["count"], " vezes"]
+      }
+    ]
+  ],
+  "75164b9fb1439dca": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Removeu um painel lateral ", ["count"], " vez"],
+        "other": ["Removeu painéis laterais ", ["count"], " vezes"]
+      }
+    ]
+  ],
+  "fe839950ae35ddb2": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tentou remover um painel lateral ", ["count"], " vez"],
+        "other": ["Tentou remover painéis laterais ", ["count"], " vezes"]
       }
     ]
   ],

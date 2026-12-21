@@ -233,7 +233,7 @@ export function SidePanelView({
     void startPanel(false);
   });
 
-  // Auto-start trusted settings plugins on first open; never auto-start untrusted repo (t3.json) plugins.
+  // Auto-start trusted settings plugins on first open; never auto-start repo (t3.json) or unapproved agent ones.
   const autoStartAttemptedRef = useRef(false);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- launches a trusted settings plugin process once when its panel tab mounts
   useEffect(() => {
@@ -621,13 +621,24 @@ export function SidePanelView({
               <ShieldAlertIcon className="size-8 text-warning" />
               <div className="flex max-w-md flex-col gap-1.5">
                 <h3 className="text-sm font-semibold text-foreground">
-                  <T>Approve repository side panel</T>
+                  {panel.addedByAgent ? (
+                    <T>Approve side panel added by an agent</T>
+                  ) : (
+                    <T>Approve repository side panel</T>
+                  )}
                 </h3>
                 <p className="text-xs text-muted-foreground">
-                  <T>
-                    <Var>{panel.name}</Var> is defined in this repository&apos;s t3.json and will
-                    run a local web server process on the host environment.
-                  </T>
+                  {panel.addedByAgent ? (
+                    <T>
+                      An agent added <Var>{panel.name}</Var> to this project. It will run a local
+                      web server process on the host environment.
+                    </T>
+                  ) : (
+                    <T>
+                      <Var>{panel.name}</Var> is defined in this repository&apos;s t3.json and will
+                      run a local web server process on the host environment.
+                    </T>
+                  )}
                 </p>
               </div>
               <div className="w-full max-w-md rounded-md border border-border bg-muted/40 p-3 text-left font-mono text-xs text-foreground">

@@ -74,7 +74,10 @@ describe("SidePanelProxy", () => {
           Effect.callback<{ readonly server: NodeHttp.Server; readonly port: number }>((resume) => {
             const server = NodeHttp.createServer((req, res) => {
               if (req.url === "/api/ping") {
-                res.writeHead(200, { "content-type": "application/json" });
+                res.writeHead(200, {
+                  "content-type": "application/json",
+                  "access-control-allow-origin": "http://127.0.0.1",
+                });
                 res.end(JSON.stringify({ ok: true }));
                 return;
               }
@@ -159,6 +162,9 @@ describe("SidePanelProxy", () => {
         expect(html).toContain("data-t3-side-panel-bootstrap");
         expect(html).toContain(`src="${issued.url.slice(0, -1)}/app.js"`);
         expect(html).toContain("Hello panel");
+        expect(html).toContain(
+          `<script type="importmap">{"imports":{"/":"${issued.url}","${issued.url}":"${issued.url}"}}</script>`,
+        );
 
         const apiResp = yield* Effect.promise(() =>
           handler(new Request(`https://remote.example${issued.url}api/ping`)),

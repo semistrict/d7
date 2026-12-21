@@ -1,5 +1,6 @@
 import {
   OrchestratorMcpFailure,
+  SidePanelPluginConfig,
   SidePanelPluginKey,
   SidePanelPluginSource,
   SidePanelRuntimeStatus,
@@ -31,11 +32,23 @@ const SidePanelListItem = Schema.Struct({
   requiresApproval: Schema.Boolean,
   openInThread: Schema.Boolean,
   toolCount: Schema.Int,
+  error: Schema.optionalKey(Schema.String),
+  recentLogs: Schema.optionalKey(Schema.Array(Schema.String)),
+});
+
+const SidePanelOpened = Schema.Struct({
+  pluginKey: SidePanelPluginKey,
+  id: Schema.String,
+  name: Schema.String,
+  status: Schema.Literals(["running", "approval_required", "starting"]),
+  openedInClient: Schema.Boolean,
+  tools: Schema.Array(SidePanelWebMcpTool),
+  message: Schema.String,
 });
 
 const SidePanelListTool = Tool.make("side_panel_list", {
   description:
-    "List pluggable side panels available in this thread (from t3.json and server settings), including process status, whether a repo plugin still needs user approval, and how many WebMCP tools are currently registered.",
+    "List pluggable side panels available in this thread (from t3.json, server settings and agents), including process status, whether a panel still needs user approval, how many WebMCP tools are registered, and the error and recent output of one that failed.",
   success: Schema.Struct({
     panels: Schema.Array(SidePanelListItem),
   }),
@@ -51,21 +64,13 @@ const SidePanelListTool = Tool.make("side_panel_list", {
 
 const SidePanelOpenTool = Tool.make("side_panel_open", {
   description:
-    "Open a pluggable side panel in this thread. Pass `panel` (its id, pluginKey, or name). Settings plugins start automatically; unapproved repo (t3.json) plugins open the tab and wait for the user to click Launch.",
+    "Open a pluggable side panel in this thread. Pass `panel` (its id, pluginKey, or name). Panels the user set up start automatically; an unapproved one from t3.json or an agent opens the tab and waits for the user to click Trust & launch.",
   parameters: Schema.Struct({
     panel: TrimmedNonEmptyString.annotate({
       description: "Plugin id, pluginKey, or display name from side_panel_list.",
     }),
   }),
-  success: Schema.Struct({
-    pluginKey: SidePanelPluginKey,
-    id: Schema.String,
-    name: Schema.String,
-    status: Schema.Literals(["running", "approval_required", "starting"]),
-    openedInClient: Schema.Boolean,
-    tools: Schema.Array(SidePanelWebMcpTool),
-    message: Schema.String,
-  }),
+  success: SidePanelOpened,
   failure: OrchestratorMcpFailure,
   failureMode: "return",
   dependencies,
@@ -73,6 +78,49 @@ const SidePanelOpenTool = Tool.make("side_panel_open", {
   .annotate(Tool.Title, "Open side panel")
   .annotate(Tool.Destructive, false)
   .annotate(Tool.OpenWorld, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
+const SidePanelAddTool = Tool.make("side_panel_add", {
+  description:
+    "Install a side panel you built in this thread for its project, and open it. A panel is a web page served by `command`, shown beside the chat. Give it its own folder in this thread's checkout. Serve it with a Vite dev server, so later edits to its files hot reload with no further call. Keep UI components out of the entry file, or each edit resets what the user typed. The page gives you tools with `document.modelContext.registerTool({ name, description, inputSchema, execute })`, takes the app's colors from CSS variables such as `var(--background)`, and reaches only its own server: bundle scripts and fonts, and read files or run commands in that server. The user clicks Trust & launch once, and again if the command, folder or port changes. The same `id` updates the panel.",
+  parameters: Schema.Struct({
+    id: SidePanelPluginConfig.fields.id,
+    name: SidePanelPluginConfig.fields.name,
+    description: SidePanelPluginConfig.fields.description,
+    directory: TrimmedNonEmptyString.annotate({
+      description: "The panel's folder in this thread's checkout.",
+    }),
+    command: TrimmedNonEmptyString.check(Schema.isMaxLength(4096)).annotate({
+      description:
+        "Only what starts the server, such as `npx vite --host 127.0.0.1 --port $PORT`. It already runs in `directory`, on every launch: no `cd`, and run `npm install` yourself before this call.",
+    }),
+    port: SidePanelPluginConfig.fields.port,
+  }),
+  success: SidePanelOpened,
+  failure: OrchestratorMcpFailure,
+  failureMode: "return",
+  dependencies,
+})
+  .annotate(Tool.Title, "Add side panel")
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.OpenWorld, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
+const SidePanelRemoveTool = Tool.make("side_panel_remove", {
+  description:
+    "Remove a side panel and stop it, whoever added it. One from server settings goes from every project; one from t3.json is deleted from that file in the project's main folder. The panel's own files stay.",
+  parameters: Schema.Struct({
+    panel: TrimmedNonEmptyString.annotate({
+      description: "Plugin id, pluginKey, or name from side_panel_list.",
+    }),
+  }),
+  success: Schema.Struct({ pluginKey: SidePanelPluginKey, message: Schema.String }),
+  failure: OrchestratorMcpFailure,
+  failureMode: "return",
+  dependencies,
+})
+  .annotate(Tool.Title, "Remove side panel")
+  .annotate(Tool.Destructive, true)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
 const SidePanelToolsTool = Tool.make("side_panel_tools", {
@@ -138,6 +186,8 @@ const SidePanelCallTool = Tool.make("side_panel_call", {
 export const SidePanelToolkit = Toolkit.make(
   SidePanelListTool,
   SidePanelOpenTool,
+  SidePanelAddTool,
+  SidePanelRemoveTool,
   SidePanelToolsTool,
   SidePanelCallTool,
 );
