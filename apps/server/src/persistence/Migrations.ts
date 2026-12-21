@@ -493,6 +493,7 @@ const migrationEntries = [
   [170, "RemoteDelegatedTaskIndex", () => import("./Migrations/170_RemoteDelegatedTaskIndex.ts")],
   [171, "TurnPlanningIndexes", () => import("./Migrations/171_TurnPlanningIndexes.ts")],
   [172, "LiveWindowReadIndexes", () => import("./Migrations/172_LiveWindowReadIndexes.ts")],
+  [173, "SidePanelApprovals", () => import("./Migrations/173_SidePanelApprovals.ts")],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);

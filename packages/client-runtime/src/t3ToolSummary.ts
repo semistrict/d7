@@ -1666,6 +1666,76 @@ export function summarizeT3ToolCalls(
           );
       break;
     }
+    case "side-panel-list":
+    case "side-panel-tools": {
+      const count = selected.length;
+      label = done
+        ? resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`Inspected side panels ${{ count }} time`,
+                other: part`Inspected side panels ${{ count }} times`,
+              },
+            )}`,
+          )
+        : resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`Tried to inspect side panels ${{ count }} time`,
+                other: part`Tried to inspect side panels ${{ count }} times`,
+              },
+            )}`,
+          );
+      break;
+    }
+    case "side-panel-open": {
+      const count = selected.length;
+      label = done
+        ? resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`Opened a side panel ${{ count }} time`,
+                other: part`Opened side panels ${{ count }} times`,
+              },
+            )}`,
+          )
+        : resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`Tried to open a side panel ${{ count }} time`,
+                other: part`Tried to open side panels ${{ count }} times`,
+              },
+            )}`,
+          );
+      break;
+    }
+    case "side-panel-call": {
+      const count = selected.length;
+      label = done
+        ? resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`Called a side panel tool ${{ count }} time`,
+                other: part`Called side panel tools ${{ count }} times`,
+              },
+            )}`,
+          )
+        : resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`Tried to call a side panel tool ${{ count }} time`,
+                other: part`Tried to call side panel tools ${{ count }} times`,
+              },
+            )}`,
+          );
+      break;
+    }
     case "theme-set": {
       const count = selected.length;
       label = done

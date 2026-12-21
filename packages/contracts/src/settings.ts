@@ -1,4 +1,5 @@
 import { ReadAloudPreference } from "./readAloud.ts";
+import { SIDE_PANEL_MAX_PLUGINS_PER_SCOPE, SidePanelPluginConfig } from "./sidePanel.ts";
 import { EasDeviceHostConfigs, SimlockDeviceHostConfigs, SshDeviceHostConfigs } from "./device.ts";
 import {
   AuthOrchestrationOperateScope,
@@ -1326,6 +1327,7 @@ export const PROJECT_SCOPED_SERVER_SETTING_KEYS = [
   "speechProjectCustomWords",
   "mcpServers",
   "disabledSkills",
+  "sidePanels",
 ] as const;
 export type ProjectScopedServerSettingKey = (typeof PROJECT_SCOPED_SERVER_SETTING_KEYS)[number];
 
@@ -1370,6 +1372,9 @@ export const ProjectSettingsOverrides = Schema.Struct({
   // Sparse: merged per name over the environment's value, not a replacement.
   mcpServers: ForwardCompatibleOptional(McpServerProjectOverrides),
   disabledSkills: ForwardCompatibleOptional(DisabledSkillsProjectOverride),
+  sidePanels: Schema.optionalKey(
+    Schema.Array(SidePanelPluginConfig).check(Schema.isMaxLength(SIDE_PANEL_MAX_PLUGINS_PER_SCOPE)),
+  ),
 } satisfies Record<ProjectScopedServerSettingKey | "providerInstances", unknown>);
 export type ProjectSettingsOverrides = typeof ProjectSettingsOverrides.Type;
 
@@ -1608,6 +1613,9 @@ export const ServerSettings = Schema.Struct({
   defaultProjectScripts: Schema.Array(ProjectScript).pipe(
     Schema.withDecodingDefault(Effect.succeed([])),
   ),
+  sidePanels: Schema.Array(SidePanelPluginConfig)
+    .check(Schema.isMaxLength(SIDE_PANEL_MAX_PLUGINS_PER_SCOPE))
+    .pipe(Schema.withDecodingDefault(Effect.succeed([]))),
   projectScriptOverrides: Schema.Record(ProjectId, Schema.NullOr(Schema.Array(ProjectScript))).pipe(
     Schema.withDecodingDefault(Effect.succeed({})),
   ),
@@ -2418,6 +2426,9 @@ export const ServerSettingsPatch = Schema.Struct({
   ),
   defaultAutoPull: Schema.optionalKey(Schema.Boolean),
   defaultProjectScripts: Schema.optionalKey(Schema.Array(ProjectScript)),
+  sidePanels: Schema.optionalKey(
+    Schema.Array(SidePanelPluginConfig).check(Schema.isMaxLength(SIDE_PANEL_MAX_PLUGINS_PER_SCOPE)),
+  ),
   projectScriptOverrides: Schema.optionalKey(
     Schema.Record(ProjectId, Schema.NullOr(Schema.Array(ProjectScript))),
   ),
@@ -2578,13 +2589,15 @@ export const ClientServerSettingsPatch = ServerSettingsPatch.mapFields(
   ]),
 );
 
-/** The host runs saved project scripts, some without anyone asking: on worktree creation and on settle. */
+/** The host runs saved project scripts and side panel plugins as subprocesses. */
 function carriesProjectScripts(patch: ServerSettingsPatch): boolean {
   return (
     patch.defaultProjectScripts !== undefined ||
+    patch.sidePanels !== undefined ||
     Object.values(patch.projectScriptOverrides ?? {}).some((scripts) => scripts !== null) ||
     Object.values(patch.projectSettingsOverrides ?? {}).some(
-      (overrides) => overrides?.defaultProjectScripts !== undefined,
+      (overrides) =>
+        overrides?.defaultProjectScripts !== undefined || overrides?.sidePanels !== undefined,
     )
   );
 }

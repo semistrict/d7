@@ -10032,6 +10032,49 @@
   "5d74e0f8203d214e": "Rozwiązane lub odrzucone",
   "5d761add30f7c4ab": "Obcięty pas TIFF.",
   "5d79960ab601b701": "Wybierz skrót",
+  "8d5447dbaa350e8b": "Side panel operation failed.",
+  "6a46201e651f5027": "Inspect WebMCP tools",
+  "d6ec1dd877589ebd": "Reload side panel",
+  "f01cdd66e85f2261": "Restart side panel",
+  "68c9419d7a234f9b": "Stop side panel",
+  "e79641526dfb0f28": "Repo",
+  "481d0be0609cbb0e": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " tools"
+  ],
+  "b724868064410e00": "Registered WebMCP tools",
+  "e0cccde47972437b": "No tools registered yet. Expose tools via document.modelContext.registerTool().",
+  "2a7dd4f7a4875efb": "Side panel not found",
+  "1edc72c16d267edd": "This side panel plugin is no longer configured in t3.json or server settings.",
+  "bb3082096ce8bd0f": "Approve repository side panel",
+  "a6c7ed6bccfed2f0": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " is defined in this repository's t3.json and will run a local web server process on the host environment."
+  ],
+  "77e3c1df9ecaaf11": [
+    "cwd: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "74601fa042b27df5": "Trust & launch",
+  "0208f851369dd82c": [
+    "Starting ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "…"
+  ],
+  "ddbffaa210fc3829": "Side panel failed to run",
+  "7cb00338e5cafd36": "Start panel",
   "5d812e275b4725a8": [
     [
       "status",
@@ -15560,6 +15603,8 @@
   "94c739ec3b0c58c9": "Microphone muted",
   "94d9357656f20c22": ["Czeka na ciebie · ", ["tasks"]],
   "94dd8557c6472b2a": "Nie udało się wysłać wiadomości aplikacji.",
+  "6a676baee24c6d31": ["Suggested by ", ["panel"]],
+  "4ab8dfd33b2fd73d": "Use prompt",
   "94e485621988ab44": ["Ścieżka: ", ["path"]],
   "94e68b57b9d38925": "Połączenie tylko do odczytu. Niezapisane edycje są przechowywane do czasu powrotu dostępu do zapisu.",
   "94e8ebe792f1028b": "Wyrenderowany dokument jest zbyt duży do podglądu.",
@@ -19693,6 +19738,22 @@
   "bab76e798ed2c746": "Żaden komputer nie może odczytać wszystkich załączonych wątków. Wybierz komputer w kompozytorze albo usuń wątki.",
   "bab82f0afb2e27af": "Zezwól na dostęp do użycia, aby zobaczyć limity tego agenta.",
   "bad8d825cfbc6c4c": "Auto",
+  "c715754fde397642": "Add side panel",
+  "b46c0a821b51dbe2": "t3.json",
+  "8baf8bea22ea7642": "Approval required",
+  "ff5092d594afcb31": "Edit side panel",
+  "af21863d70ef6bae": [
+    "T3 runs one subprocess per plugin, injects ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ", proxies HTTP & WebSockets for remote access, and bridges WebMCP tools to the thread."
+  ],
+  "093251c32394964b": "ID",
+  "1938f83479ad1616": "Description (optional)",
+  "25dd9bfc957e5d4f": "Working directory (optional)",
+  "86ac2602925f193f": "Fixed port (optional)",
   "badd5d18a9ce67c5": "Wyślij wiadomość",
   "34ea7d625f83a21a": "List workstreams",
   "e1a0067bae0d2140": "Create a workstream",
@@ -20087,6 +20148,17 @@
   "be7ff035ead03fdb": [["shortcut"], ", aby wysłać"],
   "be81ceabbb653b72": ["Edytowanie ", ["label"]],
   "be82bbfef472ab44": "Nie znaleziono ustawień",
+  "c695f2fb9cc3dc9a": "Enter a display name for the side panel.",
+  "8fd962318f2b085d": "ID must start with a letter or digit and use only a-z, 0-9, _ or -.",
+  "954a58653178b158": "Enter the shell command that starts the side panel web server.",
+  "a6770042542b17a4": "Port must be an integer between 1024 and 65535.",
+  "e522204c2b6feff2": ["A side panel with ID \"", ["id"], "\" already exists in this scope."],
+  "4174640fb6159449": "Side panels",
+  "549e1cbfa92f0462": "Pluggable web processes shown in the right panel that expose WebMCP tools to the thread.",
+  "f3e780cbb0c03dea": "No side panels configured",
+  "3b7c8b53f62f546b": "Add a command here or declare sidePanels in your repository's t3.json. T3 injects PORT and proxies the web UI locally and remotely.",
+  "2885ecd6b330d2cf": "Design Board",
+  "8a3a5f908742dae6": "Interactive canvas or inspector",
   "be82c3e203203181": "Każdy",
   "be844013061314d2": [
     [
@@ -24297,6 +24369,66 @@
       }
     ]
   ],
+  "fbbe8f78d6948893": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Inspected side panels ", ["count"], " time"],
+        "other": ["Inspected side panels ", ["count"], " times"]
+      }
+    ]
+  ],
+  "41d39195031de816": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tried to inspect side panels ", ["count"], " time"],
+        "other": ["Tried to inspect side panels ", ["count"], " times"]
+      }
+    ]
+  ],
+  "a17c90bec5d0040a": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Opened a side panel ", ["count"], " time"],
+        "other": ["Opened side panels ", ["count"], " times"]
+      }
+    ]
+  ],
+  "7ea6fc0b6a1cd695": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tried to open a side panel ", ["count"], " time"],
+        "other": ["Tried to open side panels ", ["count"], " times"]
+      }
+    ]
+  ],
+  "06bd83d4e3dbacb2": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Called a side panel tool ", ["count"], " time"],
+        "other": ["Called side panel tools ", ["count"], " times"]
+      }
+    ]
+  ],
+  "60c202c60862227b": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tried to call a side panel tool ", ["count"], " time"],
+        "other": ["Tried to call side panel tools ", ["count"], " times"]
+      }
+    ]
+  ],
   "e8026bc1ecebaeb9": "W dni robocze o 09:30",
   "e8077c880effb48e": "Kliknij, aby ukryć konto",
   "e80ac53c256085a3": "Pliki",
@@ -26001,6 +26133,7 @@
   "f8df23da823ee450": "Nie udało się uzyskać dowodu linku środowiska.",
   "f8dffda1d3226be0": "T3 Connect jest niedostępne. Spróbuj ponownie.",
   "f8eb9982a2ef2897": "Otwórz powierzchnię",
+  "0e1ab75da9e1ca9b": "Side panels",
   "f8eddc4f38cb578f": "Odfiltrowane",
   "f8f2d030df0575d0": "Wykonaj skrypt w przeglądarce podglądu",
   "f8f53a7be3e36bb7": [

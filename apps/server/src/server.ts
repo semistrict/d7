@@ -145,6 +145,10 @@ import * as McpGatewayHttp from "./mcp/McpGatewayHttp.ts";
 import * as PreviewAutomationBroker from "./mcp/PreviewAutomationBroker.ts";
 import * as DeviceService from "./device/DeviceService.ts";
 import * as DeviceHubProxy from "./device/DeviceHubProxy.ts";
+import * as SidePanelApprovals from "./sidePanels/SidePanelApprovals.ts";
+import * as SidePanelBroker from "./sidePanels/SidePanelBroker.ts";
+import * as SidePanelManager from "./sidePanels/SidePanelManager.ts";
+import * as SidePanelProxy from "./sidePanels/SidePanelProxy.ts";
 import * as PreviewManager from "./preview/Manager.ts";
 import * as PortScanner from "./preview/PortScanner.ts";
 import * as PreviewTunnel from "./preview/PreviewTunnel.ts";
@@ -627,6 +631,17 @@ const layerDevice = DeviceService.layer.pipe(
   Layer.provide(NetService.layer),
 );
 
+const layerSidePanels = Layer.mergeAll(
+  SidePanelManager.layer.pipe(
+    Layer.provide(layerServerSettings),
+    Layer.provide(ProjectStore.layer),
+    Layer.provide(T3ProjectFileLoader.layer),
+    Layer.provide(SidePanelApprovals.layer),
+  ),
+  SidePanelProxy.layerAuth.pipe(Layer.provide(AssetSigner.layer)),
+  SidePanelBroker.layer,
+);
+
 const layerWorkspaceEntries = WorkspaceEntries.layer.pipe(Layer.provide(WorkspacePaths.layer));
 
 const layerWorkspaceFileSystem = WorkspaceFileSystem.layer.pipe(
@@ -1043,6 +1058,7 @@ const layerMakeRoutes = Layer.mergeAll(
     GuestHttp.layer,
     LinkThreadHttp.layer,
     DeviceHubProxy.layer,
+    SidePanelProxy.routeLayer,
     ServerBrowserStream.routeLayer,
     PreviewTunnel.routeLayer,
     ServerHttp.layerStaticAndDevRoute,
@@ -1516,6 +1532,7 @@ const layerMakeServer = Layer.unwrap(
 
     return layerServerApplication.pipe(
       Layer.provide(CloudLink.layer.pipe(Layer.provideMerge(ConnectReachability.layer))),
+      Layer.provideMerge(layerSidePanels),
       Layer.provideMerge(layerRuntimeServices),
       // Serve and session recovery can shut down together while the HTTP listener still owns its port.
       Layer.merge(layerTailscaleServe),

@@ -131,6 +131,10 @@ vi.mock(import("./ProjectActionsSettings"), async (original) => ({
   ...(await original()),
   ProjectActionsSettings: (() => <div data-testid="project-actions" />) as never,
 }));
+vi.mock(import("./SidePanelsSettings"), async (original) => ({
+  ...(await original()),
+  SidePanelsSettings: (() => <div data-testid="side-panels-settings" />) as never,
+}));
 
 vi.mock(import("../files/projectFilesQueryState"), async (original) => ({
   ...(await original()),

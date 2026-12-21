@@ -14078,6 +14078,66 @@
       }
     ]
   ],
+  "fbbe8f78d6948893": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Inspected side panels ", ["count"], " time"],
+        "other": ["Inspected side panels ", ["count"], " times"]
+      }
+    ]
+  ],
+  "41d39195031de816": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tried to inspect side panels ", ["count"], " time"],
+        "other": ["Tried to inspect side panels ", ["count"], " times"]
+      }
+    ]
+  ],
+  "a17c90bec5d0040a": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Opened a side panel ", ["count"], " time"],
+        "other": ["Opened side panels ", ["count"], " times"]
+      }
+    ]
+  ],
+  "7ea6fc0b6a1cd695": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tried to open a side panel ", ["count"], " time"],
+        "other": ["Tried to open side panels ", ["count"], " times"]
+      }
+    ]
+  ],
+  "06bd83d4e3dbacb2": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Called a side panel tool ", ["count"], " time"],
+        "other": ["Called side panel tools ", ["count"], " times"]
+      }
+    ]
+  ],
+  "60c202c60862227b": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tried to call a side panel tool ", ["count"], " time"],
+        "other": ["Tried to call side panel tools ", ["count"], " times"]
+      }
+    ]
+  ],
   "e801fd29a6a00ce7": "Некоторые вложения не удалось скопировать. Переподключитесь к исходному окружению и скопируйте их снова.",
   "e80ac53c256085a3": "Файлы",
   "e80fbd234b8cb902": "журнал работы",

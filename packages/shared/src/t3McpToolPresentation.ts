@@ -60,6 +60,10 @@ export type T3McpToolSummaryAction =
   | "widget-set"
   | "widget-list"
   | "widget-delete"
+  | "side-panel-list"
+  | "side-panel-open"
+  | "side-panel-tools"
+  | "side-panel-call"
   | "mcp-server-list"
   | "mcp-server-update"
   | "mcp-server-remove"
@@ -467,6 +471,16 @@ const T3_MCP_TOOL_DEFINITIONS = {
   t3_widget_delete: tool(
     ["Delete", "Deleting", "Deleted", "a Home Screen widget"],
     "widget-delete",
+  ),
+  side_panel_list: tool(["List", "Listing", "Listed", "side panels"], "side-panel-list"),
+  side_panel_open: tool(["Open", "Opening", "Opened", "a side panel"], "side-panel-open"),
+  side_panel_tools: tool(
+    ["List", "Listing", "Listed", "side panel WebMCP tools"],
+    "side-panel-tools",
+  ),
+  side_panel_call: tool(
+    ["Call", "Calling", "Called", "a side panel WebMCP tool"],
+    "side-panel-call",
   ),
   t3_mcp_servers_read: tool(["List", "Listing", "Listed", "MCP servers"], "mcp-server-list"),
   t3_mcp_server_update: tool(

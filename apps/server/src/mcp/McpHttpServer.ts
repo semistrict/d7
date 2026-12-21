@@ -131,6 +131,8 @@ import {
   DeviceStandardToolkit,
 } from "./toolkits/device/tools.ts";
 import * as HtmlHandlers from "./toolkits/html/handlers.ts";
+import { SidePanelToolkit } from "./toolkits/sidePanels/tools.ts";
+import * as SidePanelHandlers from "./toolkits/sidePanels/handlers.ts";
 import { MessageToolkit } from "./toolkits/message/tools.ts";
 import * as MessageHandlers from "./toolkits/message/handlers.ts";
 import { HtmlPreviewTool, HtmlPreviewToolkit, HtmlRenderToolkit } from "./toolkits/html/tools.ts";
@@ -1660,6 +1662,8 @@ const layerWorkflowToolkit = servedToolkitRegistration(WorkflowToolkit, Workflow
 
 export const layerMessageToolkit = servedToolkitRegistration(MessageToolkit, MessageHandlers.layer);
 
+const layerSidePanelToolkit = servedToolkitRegistration(SidePanelToolkit, SidePanelHandlers.layer);
+
 export const layerDockyardTaskToolkit = servedToolkitRegistration(
   DockyardTaskToolkit,
   DockyardTaskHandlers.layer,
@@ -1786,6 +1790,7 @@ export const layerTools = Layer.mergeAll(
   layerIssuesToolkit,
   layerDeviceToolkit,
   layerHtmlToolkit,
+  layerSidePanelToolkit,
   layerMessageToolkit,
 );
 

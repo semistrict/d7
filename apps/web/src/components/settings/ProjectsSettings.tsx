@@ -7,6 +7,7 @@ import { openCommandPalette } from "../../commandPaletteBus";
 import { PageEmptyState } from "../PageEmptyState";
 import { Button } from "../ui/button";
 import { ProjectActionsSettings } from "./ProjectActionsSettings";
+import { SidePanelsSettings } from "./SidePanelsSettings";
 import { ProjectSettingsPanel } from "./ProjectSettingsPanel";
 import { useSettingsScope } from "./SettingsScopeContext";
 import { SettingsScopeNotice } from "./SettingsScopeNotice";
@@ -81,6 +82,7 @@ export function ProjectsSettings() {
               </SettingsSection>
             ) : null}
             <ProjectActionsSettings />
+            <SidePanelsSettings />
           </div>
         </SettingsPageContainer>
       )}

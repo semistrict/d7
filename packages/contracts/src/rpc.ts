@@ -5,6 +5,21 @@ import {
   OrchestrationV2SearchThreadsInput,
   OrchestrationV2SearchThreadsResult,
 } from "./orchestrationV2.ts";
+import {
+  SidePanelBridgeCommand,
+  SidePanelBridgeConnectInput,
+  SidePanelBridgeReportToolsInput,
+  SidePanelBridgeRespondInput,
+  SidePanelCreateProxyUrlInput,
+  SidePanelCreateProxyUrlResult,
+  SidePanelError,
+  SidePanelListInput,
+  SidePanelListResult,
+  SidePanelRestartInput,
+  SidePanelSnapshot,
+  SidePanelStartInput,
+  SidePanelStopInput,
+} from "./sidePanel.ts";
 import { OrchestrationDispatchCommandError } from "./orchestrationDispatch.ts";
 import {
   AgentMcpServers,
@@ -718,6 +733,15 @@ export const WS_METHODS = {
   homeWidgetsSubscribe: "homeWidgets.subscribe",
   homeWidgetsDelete: "homeWidgets.delete",
   homeWidgetsApplyEdits: "homeWidgets.applyEdits",
+  sidePanelsList: "sidePanels.list",
+  sidePanelsSubscribe: "sidePanels.subscribe",
+  sidePanelsStart: "sidePanels.start",
+  sidePanelsStop: "sidePanels.stop",
+  sidePanelsRestart: "sidePanels.restart",
+  sidePanelsCreateProxyUrl: "sidePanels.createProxyUrl",
+  sidePanelsConnectBridge: "sidePanels.connectBridge",
+  sidePanelsReportTools: "sidePanels.reportTools",
+  sidePanelsRespondBridge: "sidePanels.respondBridge",
   scheduledTasksUpsert: "scheduledTasks.upsert",
   scheduledTasksSetEnabled: "scheduledTasks.setEnabled",
   scheduledTasksDelete: "scheduledTasks.delete",
@@ -2717,6 +2741,60 @@ const WsHomeWidgetsApplyEditsRpc = Rpc.make(WS_METHODS.homeWidgetsApplyEdits, {
   error: Schema.Union([HomeWidgetError, EnvironmentAuthorizationError]),
 });
 
+const WsSidePanelsListRpc = Rpc.make(WS_METHODS.sidePanelsList, {
+  payload: SidePanelListInput,
+  success: SidePanelListResult,
+  error: Schema.Union([SidePanelError, EnvironmentAuthorizationError]),
+});
+
+const WsSidePanelsSubscribeRpc = Rpc.make(WS_METHODS.sidePanelsSubscribe, {
+  payload: SidePanelListInput,
+  success: SidePanelListResult,
+  error: Schema.Union([SidePanelError, EnvironmentAuthorizationError]),
+  stream: true,
+});
+
+const WsSidePanelsStartRpc = Rpc.make(WS_METHODS.sidePanelsStart, {
+  payload: SidePanelStartInput,
+  success: SidePanelSnapshot,
+  error: Schema.Union([SidePanelError, EnvironmentAuthorizationError]),
+});
+
+const WsSidePanelsStopRpc = Rpc.make(WS_METHODS.sidePanelsStop, {
+  payload: SidePanelStopInput,
+  success: SidePanelSnapshot,
+  error: Schema.Union([SidePanelError, EnvironmentAuthorizationError]),
+});
+
+const WsSidePanelsRestartRpc = Rpc.make(WS_METHODS.sidePanelsRestart, {
+  payload: SidePanelRestartInput,
+  success: SidePanelSnapshot,
+  error: Schema.Union([SidePanelError, EnvironmentAuthorizationError]),
+});
+
+const WsSidePanelsCreateProxyUrlRpc = Rpc.make(WS_METHODS.sidePanelsCreateProxyUrl, {
+  payload: SidePanelCreateProxyUrlInput,
+  success: SidePanelCreateProxyUrlResult,
+  error: Schema.Union([SidePanelError, EnvironmentAuthorizationError]),
+});
+
+const WsSidePanelsConnectBridgeRpc = Rpc.make(WS_METHODS.sidePanelsConnectBridge, {
+  payload: SidePanelBridgeConnectInput,
+  success: SidePanelBridgeCommand,
+  error: Schema.Union([SidePanelError, EnvironmentAuthorizationError]),
+  stream: true,
+});
+
+const WsSidePanelsReportToolsRpc = Rpc.make(WS_METHODS.sidePanelsReportTools, {
+  payload: SidePanelBridgeReportToolsInput,
+  error: Schema.Union([SidePanelError, EnvironmentAuthorizationError]),
+});
+
+const WsSidePanelsRespondBridgeRpc = Rpc.make(WS_METHODS.sidePanelsRespondBridge, {
+  payload: SidePanelBridgeRespondInput,
+  error: Schema.Union([SidePanelError, EnvironmentAuthorizationError]),
+});
+
 const WsGuestShareCreateRpc = Rpc.make(WS_METHODS.guestShareCreate, {
   payload: GuestShareCreateInput,
   success: GuestShareCreateResult,
@@ -2880,6 +2958,15 @@ export const WsRpcGroup = RpcGroup.make(
   WsHomeWidgetsSubscribeRpc,
   WsHomeWidgetsDeleteRpc,
   WsHomeWidgetsApplyEditsRpc,
+  WsSidePanelsListRpc,
+  WsSidePanelsSubscribeRpc,
+  WsSidePanelsStartRpc,
+  WsSidePanelsStopRpc,
+  WsSidePanelsRestartRpc,
+  WsSidePanelsCreateProxyUrlRpc,
+  WsSidePanelsConnectBridgeRpc,
+  WsSidePanelsReportToolsRpc,
+  WsSidePanelsRespondBridgeRpc,
   WsScheduledTasksUpsertRpc,
   WsScheduledTasksSetEnabledRpc,
   WsScheduledTasksDeleteRpc,

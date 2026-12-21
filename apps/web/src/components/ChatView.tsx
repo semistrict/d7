@@ -60,6 +60,14 @@ import { useLogicalProjectEnvironments } from "../hooks/useLogicalProjectEnviron
 import { useStableCallback } from "../hooks/useStableCallback";
 import { useProjectScriptEditing } from "./chat/useProjectScriptEditing";
 import { RightPanelSurfaceContent } from "./chat/RightPanelSurfaceContent";
+import { retainSidePanelBridge } from "../sidePanels/sidePanelBridge";
+import {
+  selectThreadSidePanelSuggestions,
+  useSidePanelSuggestionStore,
+} from "../sidePanels/sidePanelSuggestionStore";
+import { useSidePanels } from "../state/sidePanels";
+import { BlocksIcon } from "lucide-react";
+import { Button } from "./ui/button";
 import {
   filterNonRolledBackSubagentShells,
   hasAnyThreadSubagents,
@@ -125,6 +133,7 @@ import {
   type ServerProvider,
   type OrchestrationV2ProjectedTurnItem,
   type ScopedThreadRef,
+  type SidePanelSnapshot,
   type ThreadContextRecord,
   type ThreadId,
   ProviderInteractionMode,
@@ -2349,6 +2358,27 @@ export default function ChatView(props: ChatViewProps) {
     () => (embedded || poppedOut ? undefined : subscribeSnapShotComposerFocus(focusComposerStable)),
     [embedded, poppedOut, focusComposerStable],
   );
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keeps the WebMCP side panel bridge connected so agents can open panels in this environment
+  useEffect(
+    () => (embedded ? undefined : retainSidePanelBridge(environmentId)),
+    [embedded, environmentId],
+  );
+  const { panels: availableSidePanels } = useSidePanels(
+    embedded ? null : environmentId,
+    activeProject?.id ?? null,
+  );
+  const addSidePanelSurface = (panel: SidePanelSnapshot) => {
+    if (!activeThreadRef) return;
+    useRightPanelStore
+      .getState()
+      .openSidePanel(activeThreadRef, { pluginKey: panel.pluginKey, title: panel.name });
+  };
+  const addSidePanelSurfaceStable = useStableCallback(addSidePanelSurface);
+  const sidePanelSuggestionsByThreadKey = useSidePanelSuggestionStore((store) => store.byThreadKey);
+  const sidePanelSuggestions = selectThreadSidePanelSuggestions(
+    sidePanelSuggestionsByThreadKey,
+    activeThreadRef,
+  );
   const insertArtifactTemplate = (template: CodexArtifactTemplate) => {
     const composer = composerRef.current;
     if (!composer) return;
@@ -3315,6 +3345,35 @@ export default function ChatView(props: ChatViewProps) {
         },
         messages,
       ),
+      ...sidePanelSuggestions.map((suggestion): ComposerBannerStackItem => ({
+        id: suggestion.id,
+        variant: "info",
+        icon: <BlocksIcon className="size-3.5" />,
+        title: suggestion.label ?? gt`Suggested by ${{ panel: suggestion.panelName }}`,
+        description: suggestion.prompt,
+        actions: (
+          <Button
+            size="xs"
+            variant="secondary"
+            onClick={() => {
+              setComposerDraftPrompt(composerDraftTarget, suggestion.prompt);
+              if (activeThreadRef) {
+                useSidePanelSuggestionStore.getState().dismiss(activeThreadRef, suggestion.id);
+              }
+              focusComposerStable();
+            }}
+          >
+            {gt`Use prompt`}
+          </Button>
+        ),
+        ...(activeThreadRef
+          ? {
+              onDismiss: () => {
+                useSidePanelSuggestionStore.getState().dismiss(activeThreadRef, suggestion.id);
+              },
+            }
+          : {}),
+      })),
     ];
   })() as ComposerBannerStackItem[];
 
@@ -5135,6 +5194,8 @@ export default function ChatView(props: ChatViewProps) {
           onAddDevice={addDeviceSurfaceStable}
           onAddSubagents={isServerThread ? addSubagentsSurfaceStable : undefined}
           onAddSideChat={sideChatsOffered ? openSideChatStable : undefined}
+          sidePanels={availableSidePanels}
+          onAddSidePanel={addSidePanelSurfaceStable}
           browserAvailable={canOperatePreview && browserAvailable}
           terminalAvailable={activeProject !== null && canOperateTerminal}
           diffAvailable={diffAvailable}

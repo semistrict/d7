@@ -48,6 +48,9 @@ const DiffPanel = lazy(() => import("../DiffPanel"));
 const DevicePanel = lazy(() =>
   import("../device/DevicePanel").then((module) => ({ default: module.DevicePanel })),
 );
+const SidePanelView = lazy(() =>
+  import("../sidePanels/SidePanelView").then((module) => ({ default: module.SidePanelView })),
+);
 const FilePreviewPanel = lazy(() => import("../files/FilePreviewPanel"));
 const PullRequestDetailPanel = lazy(() => trackRequiredChunkLoad(loadPullRequestDetailPanel));
 const IssueDetailPanel = lazy(() => trackRequiredChunkLoad(loadIssueDetailPanel));
@@ -167,9 +170,40 @@ export function RightPanelSurfaceContent(props: RightPanelSurfaceContentProps) {
       };
     })
     .toSorted((left, right) => (left.key < right.key ? -1 : left.key > right.key ? 1 : 0));
+  const openSidePanels = props.surfaces.filter(
+    (candidate): candidate is Extract<RightPanelSurface, { kind: "side-panel" }> =>
+      candidate.kind === "side-panel",
+  );
   return (
     <>
       <SelectedSurface key="selected" {...props} />
+      {openSidePanels.map((panelSurface) => {
+        const shown = panelSurface.id === surface?.id;
+        return (
+          // Keep open side-panel iframes mounted when switching tabs so their WebMCP tools stay live.
+          <div
+            key={panelSurface.id}
+            data-right-panel-kept-side-panel
+            inert={!shown}
+            className={
+              shown
+                ? "contents"
+                : "pointer-events-none invisible absolute inset-0 flex flex-col overflow-hidden"
+            }
+          >
+            <Suspense fallback={null}>
+              <SidePanelView
+                mode="embedded"
+                threadRef={props.threadRef}
+                projectId={files.projectId ?? null}
+                pluginKey={panelSurface.pluginKey}
+                fallbackTitle={panelSurface.title}
+                visible={props.visible && shown}
+              />
+            </Suspense>
+          </div>
+        );
+      })}
       {panels.map(({ panel, attachment, key }) => {
         const shown = panel.id === surface?.id;
         return (
@@ -458,6 +492,7 @@ function SelectedSurface(props: RightPanelSurfaceContentProps) {
       );
     case "files":
     case "file":
+    case "side-panel":
       return null;
   }
 }

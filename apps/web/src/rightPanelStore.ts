@@ -33,6 +33,7 @@ const RIGHT_PANEL_KINDS = [
   "thread",
   "linked-thread",
   "workflow-run",
+  "side-panel",
 ] as const;
 export type RightPanelKind = (typeof RIGHT_PANEL_KINDS)[number];
 
@@ -121,6 +122,12 @@ export type RightPanelSurface =
       kind: "workflow-run";
       environmentId: string;
       runId: string;
+      title: string;
+    }
+  | {
+      id: `side-panel:${string}`;
+      kind: "side-panel";
+      pluginKey: string;
       title: string;
     };
 
@@ -213,8 +220,20 @@ interface RightPanelStoreState {
     ref: ScopedThreadRef,
     kind: Exclude<
       RightPanelKind,
-      "file" | "terminal" | "pull-request" | "issue" | "thread" | "linked-thread" | "workflow-run"
+      | "file"
+      | "terminal"
+      | "pull-request"
+      | "issue"
+      | "thread"
+      | "linked-thread"
+      | "workflow-run"
+      | "side-panel"
     >,
+  ) => void;
+  openSidePanel: (
+    ref: ScopedThreadRef,
+    target: { readonly pluginKey: string; readonly title: string },
+    automatic?: boolean,
   ) => void;
   /** Opens a side chat or subagent of `ref`'s environment as a tab; `ref` itself has no tab. */
   openThread: (ref: ScopedThreadRef, threadId: ThreadId) => void;
@@ -350,6 +369,7 @@ const singletonSurface = (
     | "thread"
     | "linked-thread"
     | "workflow-run"
+    | "side-panel"
   >,
 ): RightPanelSurface => {
   switch (kind) {
@@ -801,6 +821,31 @@ export function migratePersistedRightPanelState(persistedState: unknown): {
                       const decoded = decodeLinkedThreadSurface(surface);
                       return decoded === null ? [] : [decoded];
                     }
+                    if (surface.kind === "side-panel") {
+                      const candidate = surface as {
+                        pluginKey?: unknown;
+                        title?: unknown;
+                      };
+                      if (
+                        typeof candidate.pluginKey !== "string" ||
+                        candidate.pluginKey.trim() === ""
+                      ) {
+                        return [];
+                      }
+                      const pluginKey = candidate.pluginKey;
+                      const title =
+                        typeof candidate.title === "string" && candidate.title.trim() !== ""
+                          ? candidate.title
+                          : pluginKey;
+                      return [
+                        {
+                          id: `side-panel:${pluginKey}` as const,
+                          kind: "side-panel" as const,
+                          pluginKey,
+                          title,
+                        },
+                      ];
+                    }
                     if (
                       (surface.kind === "file" || surface.kind === "files") &&
                       "folderTrail" in surface &&
@@ -1148,6 +1193,27 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
               },
               existing ?? surface,
             );
+          }),
+        ),
+      openSidePanel: (ref, target, automatic = false) =>
+        set((state) =>
+          (automatic ? automaticUpdate : userAction)(state, scopedThreadKey(ref), (current) => {
+            const id = `side-panel:${target.pluginKey}` as const;
+            const surface: RightPanelSurface = {
+              id,
+              kind: "side-panel",
+              pluginKey: target.pluginKey,
+              title: target.title,
+            };
+            const next = upsertSurface(current, surface);
+            return {
+              ...next,
+              surfaces: next.surfaces.map((entry) =>
+                entry.id === id && entry.kind === "side-panel"
+                  ? { ...entry, title: target.title }
+                  : entry,
+              ),
+            };
           }),
         ),
       openThread: (ref, threadId) =>
