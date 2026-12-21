@@ -1048,9 +1048,6 @@ const layerMakeRoutes = Layer.mergeAll(
     Ws.layer,
     speechStreamRouteLayer,
     SpeechSynthesisStreams.speechSynthesisAudioRouteLayer,
-  ).pipe(
-    // Share a single DockyardMachine instance across CloudHttp (link commands) and DockyardProxy (credentials).
-    Layer.provide(DockyardMachine.layer),
   ),
   McpGatewayHttp.layer.pipe(
     Layer.provide(
@@ -1098,7 +1095,8 @@ const layerMakeRoutes = Layer.mergeAll(
     ),
   ),
   // Links agents ask for: shown in a thread from /mcp, answered over WebSocket.
-  Layer.provide(PeerLinkRequests.layer),
+  // Share a single DockyardMachine instance across CloudHttp, DockyardProxy, and McpHttpServer.
+  Layer.provide(Layer.merge(PeerLinkRequests.layer, DockyardMachine.layer)),
   // Moving a thread to a linked environment, from Settings, menus and agents,
   // and applying one moved here (t3_thread_import).
   Layer.provide(

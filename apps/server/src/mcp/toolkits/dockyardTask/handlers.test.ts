@@ -1,0 +1,778 @@
+import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
+import * as NodePath from "@effect/platform-node/NodePath";
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import { expect, it } from "@effect/vitest";
+import {
+  EnvironmentId,
+  ProjectId,
+  ProviderDriverKind,
+  ProviderInstanceId,
+  RunId,
+  ThreadId,
+  type ExecutionEnvironmentDescriptor,
+  type OrchestrationV2ThreadShell,
+  type Project,
+  type ServerProvider,
+} from "@t3tools/contracts";
+import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Ref from "effect/Ref";
+import * as Stream from "effect/Stream";
+import {
+  HttpBody,
+  HttpClient,
+  HttpClientResponse,
+  HttpRouter,
+  type HttpClientRequest,
+} from "effect/http";
+import { ChildProcessSpawner } from "effect/process";
+
+import * as DockyardLink from "../../../cloud/DockyardLink.ts";
+import * as DockyardTaskClient from "../../../cloud/DockyardTaskClient.ts";
+import * as ServerEnvironment from "../../../environment/ServerEnvironment.ts";
+import * as Orchestrator from "../../../orchestration-v2/Orchestrator.ts";
+import * as ProjectService from "../../../project/ProjectService.ts";
+import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
+import * as ServerSettings from "../../../serverSettings.ts";
+import * as GitVcsDriver from "../../../vcs/GitVcsDriver.ts";
+import { advertisedJsonSchema } from "../../advertisedJsonSchema.ts";
+import * as McpHttpServer from "../../McpHttpServer.ts";
+import * as McpInvocationContext from "../../McpInvocationContext.ts";
+import * as McpSessionRegistry from "../../McpSessionRegistry.ts";
+import * as McpToolAccess from "../../McpToolAccess.ts";
+import * as McpToolAccessTestkit from "../../McpToolAccess.testkit.ts";
+import * as DockyardTaskHandlers from "./handlers.ts";
+import { DockyardTaskToolkit } from "./tools.ts";
+
+const EPOCH = DateTime.makeUnsafe("2026-12-21T05:00:00.000Z");
+const TEST_ENV_ID = EnvironmentId.make("env-d7-test");
+const TEST_THREAD_ID = ThreadId.make("thread-d7-test");
+const TEST_PROJECT_ID = ProjectId.make("project-d7-test");
+const TEST_RUN_ID = RunId.make("run-d7-test");
+const TEST_INSTANCE_ID = ProviderInstanceId.make("claude-main");
+
+interface RecordedRequest {
+  readonly method: string;
+  readonly url: string;
+  readonly headers: Readonly<Record<string, string>>;
+  readonly body: unknown;
+}
+
+const makeDescriptor = (): ExecutionEnvironmentDescriptor =>
+  ({
+    environmentId: TEST_ENV_ID,
+    label: "ramon-mbp",
+  }) as unknown as ExecutionEnvironmentDescriptor;
+
+const makeThreadShell = (
+  overrides: Partial<OrchestrationV2ThreadShell> = {},
+): OrchestrationV2ThreadShell => ({
+  ...McpToolAccessTestkit.liveThreadShell(TEST_THREAD_ID, {
+    runtimeMode: "auto",
+    interactionMode: "default",
+    activeRunId: TEST_RUN_ID,
+  }),
+  projectId: TEST_PROJECT_ID,
+  title: "Investigate checkout flake",
+  providerInstanceId: TEST_INSTANCE_ID,
+  modelSelection: {
+    instanceId: TEST_INSTANCE_ID,
+    model: "claude-opus-5-5",
+    options: [{ id: "reasoningEffort", value: "high" }],
+  },
+  worktreePath: "/repo/worktrees/feature-a",
+  persistentIdentity: {
+    name: "triage-bot",
+    description: "Triages flakes",
+  },
+  ...overrides,
+});
+
+const makeProject = (workspaceRoot = "/repo/main"): Project =>
+  ({
+    id: TEST_PROJECT_ID,
+    title: "d7",
+    workspaceRoot,
+    scripts: [],
+  }) as unknown as Project;
+
+const makeProvider = (): ServerProvider =>
+  ({
+    instanceId: TEST_INSTANCE_ID,
+    driver: ProviderDriverKind.make("claudeAgent"),
+  }) as unknown as ServerProvider;
+
+const makeCredentials = (): DockyardLink.DockyardMachineCredentials => ({
+  origin: "https://d7.example.test",
+  key: "machine-secret-key",
+  environmentId: TEST_ENV_ID,
+});
+
+const decodeRequestBody = (request: HttpClientRequest.HttpClientRequest): unknown => {
+  if (request.body._tag === "Uint8Array") {
+    const text = Buffer.from(request.body.body).toString("utf8");
+    return text.length > 0 ? JSON.parse(text) : undefined;
+  }
+  return undefined;
+};
+
+const makeMockHttpClient = (
+  handler: (req: RecordedRequest) => { readonly status: number; readonly body: unknown },
+) => {
+  const requests: Array<RecordedRequest> = [];
+  const client = HttpClient.make((request) =>
+    Effect.sync(() => {
+      const headers = Object.fromEntries(
+        Object.entries(request.headers).map(([key, value]) => [key.toLowerCase(), value]),
+      );
+      const recorded: RecordedRequest = {
+        method: request.method,
+        url: request.url,
+        headers,
+        body: decodeRequestBody(request),
+      };
+      requests.push(recorded);
+      const reply = handler(recorded);
+      return HttpClientResponse.fromWeb(
+        request,
+        new Response(JSON.stringify(reply.body), {
+          status: reply.status,
+          headers: { "content-type": "application/json" },
+        }),
+      );
+    }),
+  );
+  return { requests, layer: Layer.succeed(HttpClient.HttpClient, client) };
+};
+
+const makeGitDriverLayer = (
+  execute: (
+    args: ReadonlyArray<string>,
+    cwd: string,
+  ) => {
+    readonly exitCode: number;
+    readonly stdout: string;
+  },
+) =>
+  Layer.succeed(
+    GitVcsDriver.GitVcsDriver,
+    GitVcsDriver.GitVcsDriver.of({
+      execute: (input: GitVcsDriver.ExecuteGitInput) =>
+        Effect.sync(() => {
+          const out = execute(input.args, input.cwd);
+          return {
+            exitCode: ChildProcessSpawner.ExitCode(out.exitCode),
+            stdout: out.stdout,
+            stderr: "",
+            stdoutTruncated: false,
+            stderrTruncated: false,
+          };
+        }),
+    } as unknown as GitVcsDriver.GitVcsDriver["Service"]),
+  );
+
+const callTool = <Name extends keyof typeof DockyardTaskToolkit.tools>(
+  name: Name,
+  input: Record<string, unknown>,
+) =>
+  Effect.gen(function* () {
+    const toolkit = yield* DockyardTaskToolkit;
+    return yield* toolkit.handle(name, input as never).pipe(
+      Stream.unwrap,
+      Stream.runCollect,
+      Effect.map((parts) => parts.at(-1)?.result),
+    );
+  });
+
+const makeHandlerTestLayer = (options: {
+  readonly credentials: DockyardLink.DockyardMachineCredentials | null;
+  readonly httpLayer: Layer.Layer<HttpClient.HttpClient>;
+  readonly threadShell?: OrchestrationV2ThreadShell | null;
+  readonly gitLayer?: Layer.Layer<GitVcsDriver.GitVcsDriver>;
+  readonly scope?: Partial<McpInvocationContext.McpInvocationScope>;
+}) => {
+  const shell = options.threadShell === undefined ? makeThreadShell() : options.threadShell;
+  const dockyardLinkLayer = Layer.succeed(
+    DockyardLink.DockyardLink,
+    DockyardLink.DockyardLink.of({
+      command: () => Effect.succeed({ status: "idle", origin: "https://d7.example.test" }),
+      credentials: Effect.succeed(options.credentials),
+    }),
+  );
+  const orchestratorLayer = Layer.succeed(
+    Orchestrator.OrchestratorV2,
+    Orchestrator.OrchestratorV2.of({
+      getThreadShell: () => Effect.succeed(shell),
+    } as unknown as Orchestrator.OrchestratorV2["Service"]),
+  );
+  const envLayer = Layer.succeed(
+    ServerEnvironment.ServerEnvironment,
+    ServerEnvironment.ServerEnvironment.of({
+      getEnvironmentId: Effect.succeed(TEST_ENV_ID),
+      getDescriptor: Effect.succeed(makeDescriptor()),
+    }),
+  );
+  const projectLayer = Layer.succeed(
+    ProjectService.ProjectService,
+    ProjectService.ProjectService.of({
+      getById: () => Effect.succeedSome(makeProject()),
+    } as unknown as ProjectService.ProjectService["Service"]),
+  );
+  const providerLayer = Layer.succeed(
+    ProviderRegistry.ProviderRegistry,
+    ProviderRegistry.ProviderRegistry.of({
+      getProviders: Effect.succeed([makeProvider()]),
+    } as unknown as ProviderRegistry.ProviderRegistry["Service"]),
+  );
+
+  const taskClientDeps = Layer.mergeAll(
+    NodePath.layer,
+    options.httpLayer,
+    dockyardLinkLayer,
+    orchestratorLayer,
+    envLayer,
+    projectLayer,
+    providerLayer,
+    ...(options.gitLayer ? [options.gitLayer] : []),
+  );
+
+  const clientLayer = DockyardTaskClient.layer.pipe(Layer.provide(taskClientDeps));
+
+  const threadScopeLayer = Layer.succeed(McpInvocationContext.McpInvocationContext, {
+    environmentId: TEST_ENV_ID,
+    requestNamespace: "thread:d7-test",
+    thread: {
+      threadId: TEST_THREAD_ID,
+      providerSessionId: "provider-session-1",
+      providerInstanceId: TEST_INSTANCE_ID,
+    },
+    client: undefined,
+    capabilities: new Set(["orchestration" as const]),
+    issuedAt: DateTime.toEpochMillis(EPOCH),
+    dockyardLinked: options.credentials !== null,
+    ...options.scope,
+  });
+
+  return McpToolAccess.HandlersLayer.layer(DockyardTaskHandlers.layer).pipe(
+    Layer.provideMerge(
+      Layer.mergeAll(clientLayer, threadScopeLayer, McpToolAccessTestkit.liveThreadsLayer),
+    ),
+  );
+};
+
+it("strips credentials from remote URLs and normalizes owner/repo names", () => {
+  expect(DockyardTaskClient.sanitizeGitRemoteUrl("https://github.com/owner/repo.git")).toBe(
+    "https://github.com/owner/repo.git",
+  );
+  expect(DockyardTaskClient.sanitizeGitRemoteUrl("https://token@github.com/owner/repo.git")).toBe(
+    "https://github.com/owner/repo.git",
+  );
+  expect(
+    DockyardTaskClient.sanitizeGitRemoteUrl("https://alice:s3cr3t@github.com/owner/repo.git"),
+  ).toBe("https://github.com/owner/repo.git");
+  expect(
+    DockyardTaskClient.sanitizeGitRemoteUrl("ssh://user:secret@github.com:22/owner/repo.git"),
+  ).toBe("ssh://github.com:22/owner/repo.git");
+  expect(DockyardTaskClient.sanitizeGitRemoteUrl("git@github.com:owner/repo.git")).toBe(
+    "git@github.com:owner/repo.git",
+  );
+  expect(DockyardTaskClient.sanitizeGitRemoteUrl("alice:secret@github.com:owner/repo.git")).toBe(
+    "github.com:owner/repo.git",
+  );
+
+  expect(DockyardTaskClient.extractRepoFullName("https://github.com/owner/repo.git")).toBe(
+    "owner/repo",
+  );
+  expect(DockyardTaskClient.extractRepoFullName("https://token@github.com/owner/repo.git")).toBe(
+    "owner/repo",
+  );
+  expect(DockyardTaskClient.extractRepoFullName("ssh://git@github.com/owner/repo.git")).toBe(
+    "owner/repo",
+  );
+  expect(DockyardTaskClient.extractRepoFullName("git@github.com:owner/repo.git")).toBe(
+    "owner/repo",
+  );
+  expect(DockyardTaskClient.extractRepoFullName("git@gitlab.com:org/team/repo.git")).toBe(
+    "org/team/repo",
+  );
+  expect(DockyardTaskClient.extractRepoFullName("/tmp/local-repo")).toBeNull();
+});
+
+it("keeps advertised JSON schemas compact and Gemini-compatible", () => {
+  const enumValues: Array<unknown> = [];
+  const collect = (node: unknown): void => {
+    if (Array.isArray(node)) return node.forEach(collect);
+    if (typeof node !== "object" || node === null) return;
+    for (const [key, value] of Object.entries(node)) {
+      if (key === "enum" && Array.isArray(value)) enumValues.push(...value);
+      else collect(value);
+    }
+  };
+
+  let totalBytes = 0;
+  for (const tool of Object.values(DockyardTaskToolkit.tools)) {
+    const schema = advertisedJsonSchema(tool);
+    collect(schema);
+    totalBytes += Buffer.byteLength(JSON.stringify(schema), "utf8");
+  }
+
+  expect(enumValues.filter((value) => typeof value !== "string")).toEqual([]);
+  expect(totalBytes).toBeLessThan(4_000);
+});
+
+it.effect(
+  "d7_suggest_task collects ground-truth provenance and forwards to /api/dockyard/tasks/suggest",
+  () =>
+    Effect.gen(function* () {
+      const porcelain = [
+        "# branch.oid 0123456789abcdef0123456789abcdef01234567",
+        "# branch.head feat/workstream-tasks",
+        "# branch.upstream origin/feat/workstream-tasks",
+        "# branch.ab +2 -1",
+        "1 M. N... 100644 100644 100644 aaa bbb apps/server/src/cloud/DockyardTaskClient.ts",
+        "1 .M N... 100644 100644 100644 aaa bbb apps/server/src/mcp/McpHttpServer.ts",
+        "? apps/server/src/mcp/toolkits/dockyardTask/tools.ts",
+        "",
+      ].join("\0");
+
+      const gitLayer = makeGitDriverLayer((args) => {
+        if (args[0] === "status") return { exitCode: 0, stdout: porcelain };
+        if (args[0] === "remote") {
+          return {
+            exitCode: 0,
+            stdout: "https://ghp_secret_token@github.com/semistrict/d7.git\n",
+          };
+        }
+        if (args[0] === "rev-parse") {
+          return {
+            exitCode: 0,
+            stdout: "/repo/main/.git/worktrees/feature-a\n/repo/main/.git\n",
+          };
+        }
+        return { exitCode: 1, stdout: "" };
+      });
+
+      const http = makeMockHttpClient(() => ({
+        status: 201,
+        body: { id: "task-123", workstreamId: "ws-1", status: "pending" },
+      }));
+
+      // Use codex instanceId matching McpToolAccessTestkit.liveThreadsLayer's live caller check.
+      const codexInstanceId = ProviderInstanceId.make("codex");
+      const threadShell = makeThreadShell({
+        providerInstanceId: codexInstanceId,
+        modelSelection: {
+          instanceId: codexInstanceId,
+          model: "claude-opus-5-5",
+          options: [{ id: "reasoningEffort", value: "high" }],
+        },
+      });
+
+      const result = yield* callTool("d7_suggest_task", {
+        title: "Fix retry backoff under rate limits",
+        summary: "Found while inspecting checkout failures",
+        prompt: "Add exponential backoff with jitter to checkout retries.",
+        workstreamId: "ws-1",
+        relevantPaths: [
+          " apps/server/src/cloud/DockyardTaskClient.ts:42 ",
+          "apps/server/src/cloud/DockyardTaskClient.ts:42",
+          "apps/server/src/mcp/McpHttpServer.ts",
+        ],
+        schedule: {
+          scheduledAtIso: "2026-12-22T15:00:00.000Z",
+          delayHours: 2.5,
+          avoidWeekends: true,
+          timezone: "America/New_York",
+          gateMode: "warn_on_failing_checks",
+        },
+      }).pipe(
+        Effect.provide(
+          makeHandlerTestLayer({
+            credentials: makeCredentials(),
+            httpLayer: http.layer,
+            threadShell,
+            gitLayer,
+            scope: {
+              thread: {
+                threadId: TEST_THREAD_ID,
+                providerSessionId: "provider-session-1",
+                providerInstanceId: codexInstanceId,
+              },
+            },
+          }),
+        ),
+      );
+
+      expect(result).toEqual({ id: "task-123", workstreamId: "ws-1", status: "pending" });
+      expect(http.requests).toHaveLength(1);
+      const req = http.requests[0]!;
+      expect(req.method).toBe("POST");
+      expect(req.url).toBe("https://d7.example.test/api/dockyard/tasks/suggest");
+      expect(req.headers.authorization).toBe("D7-Machine machine-secret-key");
+      expect(req.headers["x-d7-environment-id"]).toBe(TEST_ENV_ID);
+      expect(req.headers.origin).toBe("https://d7.example.test");
+
+      expect(req.body).toEqual({
+        title: "Fix retry backoff under rate limits",
+        summary: "Found while inspecting checkout failures",
+        prompt: "Add exponential backoff with jitter to checkout retries.",
+        workstreamId: "ws-1",
+        autoFileAfterMs: 6000,
+        schedule: {
+          triggerKind: "at_time",
+          scheduledAt: Date.parse("2026-12-22T15:00:00.000Z"),
+          delayMs: 9_000_000,
+          avoidWeekends: true,
+          timezone: "America/New_York",
+          gateMode: "warn_on_failing_checks",
+        },
+        provenance: {
+          filedByKind: "agent",
+          agent: {
+            provider: "codex",
+            model: "claude-opus-5-5",
+            effort: "high",
+            providerInstanceId: "codex",
+            runtimeMode: "auto",
+            interactionMode: "default",
+            persistentAgentName: "triage-bot",
+          },
+          source: {
+            threadId: TEST_THREAD_ID,
+            environmentId: TEST_ENV_ID,
+            machineLabel: "ramon-mbp",
+            threadTitle: "Investigate checkout flake",
+            turnId: TEST_RUN_ID,
+          },
+          checkouts: [
+            {
+              path: "/repo/worktrees/feature-a",
+              repoFullName: "semistrict/d7",
+              remoteUrl: "https://github.com/semistrict/d7.git",
+              branch: "feat/workstream-tasks",
+              headSha: "0123456789abcdef0123456789abcdef01234567",
+              upstreamBranch: "origin/feat/workstream-tasks",
+              aheadCount: 2,
+              behindCount: 1,
+              isDirty: true,
+              stagedCount: 1,
+              unstagedCount: 1,
+              untrackedCount: 1,
+              dirtyFiles: [
+                "apps/server/src/cloud/DockyardTaskClient.ts",
+                "apps/server/src/mcp/McpHttpServer.ts",
+                "apps/server/src/mcp/toolkits/dockyardTask/tools.ts",
+              ],
+              isWorktree: true,
+            },
+          ],
+          relevantPaths: [
+            "apps/server/src/cloud/DockyardTaskClient.ts:42",
+            "apps/server/src/mcp/McpHttpServer.ts",
+          ],
+        },
+      });
+    }),
+);
+
+it.effect(
+  "d7_schedule_rollout chains dependsOnTaskId across 3 stages with delayMs and avoidWeekends",
+  () =>
+    Effect.gen(function* () {
+      let nextId = 1;
+      const http = makeMockHttpClient(() => {
+        const id = `stage-item-${nextId++}`;
+        return {
+          status: 201,
+          body: {
+            item: { id, kind: "task" },
+            workstream: { id: "ws-rollout", title: "Billing rollout" },
+          },
+        };
+      });
+
+      const codexInstanceId = ProviderInstanceId.make("codex");
+      const threadShell = makeThreadShell({
+        providerInstanceId: codexInstanceId,
+        modelSelection: {
+          instanceId: codexInstanceId,
+          model: "gpt-6.3-astra",
+          options: [{ id: "effort", value: "medium" }],
+        },
+      });
+
+      const gitLayer = makeGitDriverLayer(() => ({ exitCode: 128, stdout: "" }));
+
+      const result = yield* callTool("d7_schedule_rollout", {
+        workstreamId: "ws-rollout",
+        relevantPaths: ["apps/billing/rollout.ts"],
+        stages: [
+          {
+            title: "Rollout 10%",
+            prompt: "Enable feature flag for 10% of orgs and verify error rates.",
+            scheduledAtIso: "2026-12-22T14:00:00.000Z",
+            avoidWeekends: true,
+            timezone: "UTC",
+            gateMode: "warn_on_failing_checks",
+          },
+          {
+            title: "Rollout 50%",
+            prompt: "Bump feature flag from 10% to 50% after 24h bake.",
+            delayHoursAfterPrevious: 24,
+            avoidWeekends: true,
+            timezone: "UTC",
+            gateMode: "warn_on_failing_checks",
+          },
+          {
+            title: "Rollout 100%",
+            prompt: "Complete rollout to 100% after 48h bake.",
+            delayHoursAfterPrevious: 48,
+            avoidWeekends: true,
+            timezone: "UTC",
+          },
+        ],
+      }).pipe(
+        Effect.provide(
+          makeHandlerTestLayer({
+            credentials: makeCredentials(),
+            httpLayer: http.layer,
+            threadShell,
+            gitLayer,
+            scope: {
+              thread: {
+                threadId: TEST_THREAD_ID,
+                providerSessionId: "provider-session-1",
+                providerInstanceId: codexInstanceId,
+              },
+            },
+          }),
+        ),
+      );
+
+      expect(result).toEqual({
+        workstreamId: "ws-rollout",
+        stages: [
+          {
+            index: 0,
+            taskId: "stage-item-1",
+            title: "Rollout 10%",
+            dependsOnTaskId: null,
+            scheduledAt: Date.parse("2026-12-22T14:00:00.000Z"),
+            delayMs: null,
+          },
+          {
+            index: 1,
+            taskId: "stage-item-2",
+            title: "Rollout 50%",
+            dependsOnTaskId: "stage-item-1",
+            scheduledAt: null,
+            delayMs: 24 * 3_600_000,
+          },
+          {
+            index: 2,
+            taskId: "stage-item-3",
+            title: "Rollout 100%",
+            dependsOnTaskId: "stage-item-2",
+            scheduledAt: null,
+            delayMs: 48 * 3_600_000,
+          },
+        ],
+      });
+
+      expect(http.requests).toHaveLength(3);
+      expect(http.requests.map((req) => req.url)).toEqual([
+        "https://d7.example.test/api/dockyard/workstreams/ws-rollout/items",
+        "https://d7.example.test/api/dockyard/workstreams/ws-rollout/items",
+        "https://d7.example.test/api/dockyard/workstreams/ws-rollout/items",
+      ]);
+
+      const bodies = http.requests.map((req) => req.body as Record<string, unknown>);
+      expect(bodies[0]?.schedule).toEqual({
+        triggerKind: "at_time",
+        scheduledAt: Date.parse("2026-12-22T14:00:00.000Z"),
+        avoidWeekends: true,
+        timezone: "UTC",
+        gateMode: "warn_on_failing_checks",
+      });
+      expect(bodies[1]?.schedule).toEqual({
+        triggerKind: "after_task",
+        dependsOnTaskId: "stage-item-1",
+        delayMs: 24 * 3_600_000,
+        avoidWeekends: true,
+        timezone: "UTC",
+        gateMode: "warn_on_failing_checks",
+      });
+      expect(bodies[2]?.schedule).toEqual({
+        triggerKind: "after_task",
+        dependsOnTaskId: "stage-item-2",
+        delayMs: 48 * 3_600_000,
+        avoidWeekends: true,
+        timezone: "UTC",
+      });
+
+      for (const body of bodies) {
+        expect(body.provenance).toMatchObject({
+          filedByKind: "agent",
+          agent: { model: "gpt-6.3-astra", effort: "medium" },
+          checkouts: [],
+          relevantPaths: ["apps/billing/rollout.ts"],
+        });
+      }
+    }),
+);
+
+it.effect("d7_list_tasks forwards filters and maps HTTP errors cleanly", () =>
+  Effect.gen(function* () {
+    const httpOk = makeMockHttpClient(() => ({
+      status: 200,
+      body: { tasks: [{ id: "t-1", title: "Ready task", status: "ready" }] },
+    }));
+
+    const listed = yield* callTool("d7_list_tasks", {
+      workstreamId: "ws-42",
+      status: "ready",
+    }).pipe(
+      Effect.provide(
+        makeHandlerTestLayer({
+          credentials: makeCredentials(),
+          httpLayer: httpOk.layer,
+        }),
+      ),
+    );
+
+    expect(listed).toEqual({ tasks: [{ id: "t-1", title: "Ready task", status: "ready" }] });
+    expect(httpOk.requests[0]?.url).toBe(
+      "https://d7.example.test/api/dockyard/tasks?workstreamId=ws-42&status=ready",
+    );
+
+    const httpDenied = makeMockHttpClient(() => ({
+      status: 403,
+      body: { error: "Organization write permission required." },
+    }));
+
+    const denied = yield* callTool("d7_list_tasks", {}).pipe(
+      Effect.provide(
+        makeHandlerTestLayer({
+          credentials: makeCredentials(),
+          httpLayer: httpDenied.layer,
+        }),
+      ),
+    );
+
+    expect(denied).toMatchObject({
+      code: "capability_denied",
+      message: "Organization write permission required.",
+    });
+  }),
+);
+
+it.effect(
+  "hides D7 task tools when DockyardLink.credentials returns null and shows them when linked",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const credentialsRef = yield* Ref.make<DockyardLink.DockyardMachineCredentials | null>(
+          null,
+        );
+        const dockyardLinkLayer = Layer.succeed(
+          DockyardLink.DockyardLink,
+          DockyardLink.DockyardLink.of({
+            command: () => Effect.succeed({ status: "idle", origin: "https://d7.example.test" }),
+            credentials: Ref.get(credentialsRef),
+          }),
+        );
+
+        const envLayer = Layer.succeed(
+          ServerEnvironment.ServerEnvironment,
+          ServerEnvironment.ServerEnvironment.of({
+            getEnvironmentId: Effect.succeed(TEST_ENV_ID),
+            getDescriptor: Effect.succeed(makeDescriptor()),
+          }),
+        );
+        const registryContext = yield* Layer.build(
+          McpSessionRegistry.layer.pipe(Layer.provide(envLayer), Layer.provide(NodeCrypto.layer)),
+        );
+        const registry = Context.get(registryContext, McpSessionRegistry.McpSessionRegistry);
+        const issued = yield* registry.issue({
+          threadId: TEST_THREAD_ID,
+          providerInstanceId: ProviderInstanceId.make("codex"),
+          capabilities: new Set(["orchestration"]),
+        });
+        const token = issued.config.authorizationHeader.slice("Bearer ".length);
+
+        const http = makeMockHttpClient(() => ({ status: 200, body: { tasks: [] } }));
+        const serverLayer = McpHttpServer.layerMcpTransport(
+          McpHttpServer.layerDockyardTaskToolkit,
+        ).pipe(
+          Layer.provide(dockyardLinkLayer),
+          Layer.provide(http.layer),
+          Layer.provide(NodePath.layer),
+          Layer.provide(envLayer),
+          Layer.provide(ServerSettings.layerTest()),
+          Layer.provide(McpToolAccessTestkit.liveThreadsLayer),
+          Layer.provide(Layer.succeedContext(registryContext)),
+        );
+
+        yield* HttpRouter.serve(serverLayer, { disableListenLog: true, disableLogger: true }).pipe(
+          Layer.build,
+        );
+
+        const httpClient = yield* HttpClient.HttpClient;
+        const listTools = Effect.gen(function* () {
+          const headers = {
+            accept: "application/json, text/event-stream",
+            authorization: `Bearer ${token}`,
+          };
+          const init = yield* httpClient.post("/mcp", {
+            headers,
+            body: HttpBody.text(
+              JSON.stringify({
+                jsonrpc: "2.0",
+                id: 1,
+                method: "initialize",
+                params: {
+                  protocolVersion: "2025-06-18",
+                  capabilities: {},
+                  clientInfo: { name: "probe", version: "1.0.0" },
+                },
+              }),
+              "application/json",
+            ),
+          });
+          const response = yield* httpClient.post("/mcp", {
+            headers: {
+              ...headers,
+              "mcp-session-id": init.headers["mcp-session-id"]!,
+              "mcp-protocol-version": "2025-06-18",
+            },
+            body: HttpBody.text(
+              JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} }),
+              "application/json",
+            ),
+          });
+          const text = yield* response.text;
+          const messages = text.startsWith("data:")
+            ? text
+                .split("\n")
+                .filter((line) => line.startsWith("data:"))
+                .map((line) => JSON.parse(line.slice(5)) as { readonly id?: number })
+            : [JSON.parse(text) as { readonly id?: number }];
+          const match = messages.find((message) => message.id === 2) as {
+            readonly result?: { readonly tools?: ReadonlyArray<{ readonly name: string }> };
+          };
+          return match.result?.tools?.map((tool) => tool.name) ?? [];
+        });
+
+        expect(yield* listTools).toEqual([]);
+
+        yield* Ref.set(credentialsRef, makeCredentials());
+        expect(yield* listTools).toEqual([
+          "d7_suggest_task",
+          "d7_schedule_rollout",
+          "d7_list_tasks",
+        ]);
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);

@@ -86,6 +86,10 @@ import * as PreviewControlsHandlers from "./toolkits/previewControls/handlers.ts
 import * as FeedbackHandlers from "./toolkits/feedback/handlers.ts";
 import { FeedbackToolkit } from "./toolkits/feedback/tools.ts";
 import * as Feedback from "../feedback/FeedbackService.ts";
+import * as DockyardLink from "../cloud/DockyardLink.ts";
+import * as DockyardTaskClient from "../cloud/DockyardTaskClient.ts";
+import * as DockyardTaskHandlers from "./toolkits/dockyardTask/handlers.ts";
+import { DockyardTaskToolkit } from "./toolkits/dockyardTask/tools.ts";
 import { EnvironmentToolkit } from "./toolkits/environment/tools.ts";
 import * as EnvironmentHandlers from "./toolkits/environment/handlers.ts";
 import { ThemeToolkit } from "./toolkits/theme/tools.ts";
@@ -358,6 +362,8 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
   const pullRequests = yield* Effect.serviceOption(PullRequestService.PullRequestService);
   const projections = yield* Effect.serviceOption(ProjectionStore.ProjectionStoreV2);
   const sessions = yield* Effect.serviceOption(SessionStore.SessionStore);
+  const dockyardTaskClient = yield* Effect.serviceOption(DockyardTaskClient.DockyardTaskClient);
+  const dockyardLink = yield* Effect.serviceOption(DockyardLink.DockyardLink);
   // Auth runs once per request, so a response that streams on ends when the outside client's
   // session is revoked or expires. `events/stream` ends itself first with
   // `notifications/events/terminated`, which cutting the body here would lose.
@@ -484,6 +490,14 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
     const origin = Option.getOrUndefined(Option.map(requestUrl(request), (url) => url.origin));
     const forge =
       limited.thread === undefined ? undefined : yield* lookupForge(limited.thread.threadId);
+    const dockyardLinked = Option.isSome(dockyardTaskClient)
+      ? yield* dockyardTaskClient.value.isLinked.pipe(Effect.orElseSucceed(() => false))
+      : Option.isSome(dockyardLink)
+        ? yield* dockyardLink.value.credentials.pipe(
+            Effect.map((creds) => creds !== null),
+            Effect.orElseSucceed(() => false),
+          )
+        : false;
     const toolExposure = parseMcpToolExposureMode(request.headers[MCP_TOOL_EXPOSURE_HEADER]);
     return {
       ...limited,
@@ -495,6 +509,7 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
       agentFeedback,
       workflows,
       threadGroups,
+      dockyardLinked,
       origin,
       ...(forge === undefined ? {} : { forge }),
       ...(toolExposure === undefined ? {} : { toolExposure }),
@@ -1645,6 +1660,11 @@ const layerWorkflowToolkit = servedToolkitRegistration(WorkflowToolkit, Workflow
 
 export const layerMessageToolkit = servedToolkitRegistration(MessageToolkit, MessageHandlers.layer);
 
+export const layerDockyardTaskToolkit = toolkitRegistration(
+  DockyardTaskToolkit,
+  DockyardTaskHandlers.layer,
+).pipe(Layer.provide(DockyardTaskClient.layer));
+
 const layerWorktreeToolkitRegistration = servedToolkitRegistration(
   WorktreeToolkit,
   WorktreeHandlers.layer,
@@ -2252,7 +2272,11 @@ export const layerMilestoneEvents = Layer.effectDiscard(
 );
 
 export const layer = layerMcpTransport(
-  Layer.mergeAll(layerTools, layerToolSearch, layerOrbTools, layerMilestoneEvents).pipe(
-    Layer.provide(ToolFailures.layer),
-  ),
+  Layer.mergeAll(
+    layerTools,
+    layerDockyardTaskToolkit,
+    layerToolSearch,
+    layerOrbTools,
+    layerMilestoneEvents,
+  ).pipe(Layer.provide(ToolFailures.layer)),
 );
