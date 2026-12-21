@@ -80,7 +80,7 @@ function WorkstreamSidebarRow({
         <LayersIcon className="size-3.5 shrink-0 text-muted-foreground" />
         <span className="min-w-0 flex-1 truncate">{workstream.title}</span>
         {workstream.teamSlug ? (
-          <span className="shrink-0 font-mono text-3xs text-muted-foreground">
+          <span className="max-w-20 shrink-0 truncate font-mono text-3xs text-muted-foreground">
             @{workstream.teamSlug}
           </span>
         ) : null}
@@ -89,7 +89,9 @@ function WorkstreamSidebarRow({
             {doneTasks}/{totalTasks}
           </span>
         ) : null}
-        {peers.length > 0 ? <PeerAvatarStack peers={peers} size="xs" maxVisible={3} /> : null}
+        {peers.length > 0 ? (
+          <PeerAvatarStack peers={peers} size="xs" maxVisible={2} surface="sidebar" />
+        ) : null}
       </SidebarMenuButton>
     </SidebarMenuItem>
   );
@@ -345,7 +347,9 @@ function SharedThreadSidebarRow({
         tone="info"
       />
       <span className="min-w-0 flex-1 truncate">{title}</span>
-      {peers.length > 0 ? <PeerAvatarStack peers={peers} size="xs" maxVisible={2} /> : null}
+      {peers.length > 0 ? (
+        <PeerAvatarStack peers={peers} size="xs" maxVisible={2} surface="sidebar" />
+      ) : null}
       {roleCue}
     </>
   );
@@ -417,9 +421,9 @@ function WorkstreamsSidebarSectionConnected({ context }: { readonly context: Doc
               </Badge>
             ) : null}
           </button>
-          <div className="flex shrink-0 items-center gap-1">
+          <div className="flex shrink-0 items-center gap-1.5">
             {onlinePeers.length > 0 ? (
-              <PeerAvatarStack peers={onlinePeers} size="xs" maxVisible={4} />
+              <PeerAvatarStack peers={onlinePeers} size="xs" maxVisible={2} surface="sidebar" />
             ) : null}
             <MentionsInboxButton onNavigate={closeMobileSidebar} />
             <Button

@@ -102,7 +102,7 @@ export function ThreadWorkstreamChip({
           render={<Link to="/workstreams/$workstreamId" params={{ workstreamId: primary.id }} />}
         >
           <LayersIcon aria-hidden="true" />
-          <span className="max-w-32 truncate">{primary.title}</span>
+          <span className="max-w-24 truncate sm:max-w-36">{primary.title}</span>
           {extraCount > 0 ? (
             <span className="tabular-nums text-muted-foreground">+{extraCount}</span>
           ) : null}

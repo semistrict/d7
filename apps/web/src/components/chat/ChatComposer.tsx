@@ -165,7 +165,6 @@ import {
 } from "./composerContextUndo";
 import { ComposerBanner } from "./ComposerBanner";
 import { ReadAloudBar } from "./ReadAloudBar";
-import { ThreadTypingIndicator } from "../cloud/multiplayer/ThreadMultiplayerBar";
 import {
   clearComposerTyping,
   reportComposerTyping,
@@ -531,7 +530,6 @@ export interface ChatComposerProps {
   isPreparingWorktree: boolean;
   canSteer: boolean;
   bannerItems: readonly ComposerBannerStackItem[];
-  aboveComposerBanner?: React.ReactNode;
   /** The Scroll to end button is showing just above the composer, where the level pill floats. */
   scrollToEndShown?: boolean;
   resumeCompactionTokens: number | null;
@@ -4961,8 +4959,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         // Zero height, so the composer and its banners keep their place under the floating meter.
         <div className="relative">{dictationPill}</div>
       )}
-      <ThreadTypingIndicator threadId={routeKind === "server" ? activeThreadId : null} />
-      {props.aboveComposerBanner ? <div className="mb-2">{props.aboveComposerBanner}</div> : null}
       <ComposerBanner.Dock>
         <ComposerBanner.Column>
           <ComposerBannerStack items={shelfItems} />

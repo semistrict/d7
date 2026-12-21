@@ -132,7 +132,7 @@ function ThreadPromptSuggestionsTrayConnected({
   return (
     <div
       data-thread-prompt-suggestions="true"
-      className="flex flex-col divide-y divide-border/60 rounded-xl border border-primary/25 bg-card/95 px-3 py-2 shadow-xs"
+      className="flex flex-col divide-y divide-border/60 rounded-lg border border-primary/30 bg-card px-3 py-2"
     >
       {suggestions.map((suggestion) => {
         const isRowBusy = busySuggestion?.id === suggestion.id;

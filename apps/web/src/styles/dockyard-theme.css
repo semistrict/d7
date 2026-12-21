@@ -177,21 +177,29 @@ html:root.dark [data-app-sidebar] {
   color: #162a68 !important;
 }
 
-/* Flat, crisp architectural drafting buttons (no chubby pill radii or glossy bevels) */
+/* Flat, crisp architectural drafting buttons (no glossy bevels; preserve circular/pill shapes and focus rings) */
+button:not(.rounded-full),
+[data-slot="button"]:not(.rounded-full),
+a[data-slot="button"]:not(.rounded-full) {
+  border-radius: 3px !important;
+}
+
 button,
 [data-slot="button"],
 a[data-slot="button"] {
-  border-radius: 3px !important;
-  box-shadow: none !important;
   --tw-shadow: 0 0 #0000 !important;
   --tw-inset-shadow: 0 0 #0000 !important;
-  --tw-ring-offset-shadow: 0 0 #0000 !important;
 }
 
 button::before,
 [data-slot="button"]::before,
 a[data-slot="button"]::before {
   box-shadow: none !important;
+}
+
+button:not(.rounded-full)::before,
+[data-slot="button"]:not(.rounded-full)::before,
+a[data-slot="button"]:not(.rounded-full)::before {
   border-radius: 2px !important;
 }
 
@@ -202,7 +210,6 @@ textarea,
 [role="menu"],
 [role="listbox"] {
   border-radius: 3px !important;
-  box-shadow: none !important;
   --tw-shadow: 0 0 #0000 !important;
   --tw-inset-shadow: 0 0 #0000 !important;
 }

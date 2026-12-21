@@ -42,6 +42,7 @@ export interface WorkstreamSummary {
   readonly doneTaskCount: number;
   readonly checkCount: number;
   readonly passingCheckCount: number;
+  readonly failingCheckCount: number;
   readonly noteCount: number;
   readonly threadCount: number;
   readonly createdByUserId: string;

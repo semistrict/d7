@@ -99,6 +99,7 @@ import {
   applyThreadAccessUpdated,
   useThreadPromptSuggestions,
 } from "./cloud/multiplayer/multiplayerLiveStore";
+import { ThreadTypingIndicator } from "./cloud/multiplayer/ThreadMultiplayerBar";
 import { ThreadPromptSuggestionsTray } from "./cloud/multiplayer/ThreadPromptSuggestionsTray";
 import { UninvitedMentionsBanner } from "./cloud/multiplayer/UninvitedMentionsBanner";
 import * as Option from "effect/Option";
@@ -4601,6 +4602,46 @@ export default function ChatView(props: ChatViewProps) {
                     }
                   >
                     <ChildThreadApprovals threadRef={activeThreadRef} />
+                    <div className="mx-auto w-full min-w-0 max-w-(--chat-content-max-width) empty:hidden">
+                      <ThreadTypingIndicator
+                        threadId={routeKind === "server" ? activeThreadId : null}
+                      />
+                    </div>
+                    {hasPendingPromptSuggestions || activeUninvitedMentionsPrompt ? (
+                      <div className="mx-auto mb-2 flex w-full min-w-0 max-w-(--chat-content-max-width) flex-col gap-2">
+                        {activePromptSuggestionThreadId && hasPendingPromptSuggestions ? (
+                          <ThreadPromptSuggestionsTray
+                            threadId={activePromptSuggestionThreadId}
+                            isOwner
+                            disabledSend={
+                              (isSendBusy && !sendQueuesBehindSetup) ||
+                              (setupQueueSendThreadKey !== null &&
+                                setupQueueSendThreadKey === activeThreadKey) ||
+                              queuedRunEdit.isSaving ||
+                              isResuming ||
+                              activeEnvironmentUnavailable ||
+                              !canOperateThread ||
+                              missingWorkspace !== null ||
+                              isRevertingCheckpoint ||
+                              threadDetailLoading
+                            }
+                            onSendSuggestion={handleSendPromptSuggestionStable}
+                          />
+                        ) : null}
+                        {activeUninvitedMentionsPrompt ? (
+                          <UninvitedMentionsBanner
+                            targetKind="thread"
+                            candidates={activeUninvitedMentionsPrompt.candidates}
+                            busy={addingUninvitedMentions}
+                            onAddAll={(candidates) => void handleAddUninvitedMentions(candidates)}
+                            onAddSingle={(candidate) =>
+                              void handleAddUninvitedMentions([candidate])
+                            }
+                            onDismiss={() => setUninvitedMentionsPrompt(null)}
+                          />
+                        ) : null}
+                      </div>
+                    ) : null}
                     <div className="relative">
                       <ComposerSurface.Shell contextRow={showComposerContextStrip}>
                         <ComposerSurface.Host
@@ -4699,42 +4740,6 @@ export default function ChatView(props: ChatViewProps) {
                                   isDraftHeroState || composerBannerItems.length === 0
                                     ? EMPTY_COMPOSER_BANNER_ITEMS
                                     : composerBannerItems
-                                }
-                                aboveComposerBanner={
-                                  hasPendingPromptSuggestions || activeUninvitedMentionsPrompt ? (
-                                    <div className="flex flex-col gap-2">
-                                      {activePromptSuggestionThreadId &&
-                                      hasPendingPromptSuggestions ? (
-                                        <ThreadPromptSuggestionsTray
-                                          threadId={activePromptSuggestionThreadId}
-                                          isOwner
-                                          disabledSend={
-                                            isSendBusy ||
-                                            activeEnvironmentUnavailable ||
-                                            !canOperateThread ||
-                                            missingWorkspace !== null ||
-                                            isRevertingCheckpoint ||
-                                            threadDetailLoading
-                                          }
-                                          onSendSuggestion={handleSendPromptSuggestionStable}
-                                        />
-                                      ) : null}
-                                      {activeUninvitedMentionsPrompt ? (
-                                        <UninvitedMentionsBanner
-                                          targetKind="thread"
-                                          candidates={activeUninvitedMentionsPrompt.candidates}
-                                          busy={addingUninvitedMentions}
-                                          onAddAll={(candidates) =>
-                                            void handleAddUninvitedMentions(candidates)
-                                          }
-                                          onAddSingle={(candidate) =>
-                                            void handleAddUninvitedMentions([candidate])
-                                          }
-                                          onDismiss={() => setUninvitedMentionsPrompt(null)}
-                                        />
-                                      ) : null}
-                                    </div>
-                                  ) : undefined
                                 }
                                 resumeCompactionTokens={resumeCompactionTokens}
                                 keepFullHistory={keepFullHistory}

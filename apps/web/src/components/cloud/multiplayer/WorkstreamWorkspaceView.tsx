@@ -1212,7 +1212,7 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
                     <span>
                       <T>Tasks</T>
                     </span>
-                    <Badge variant="secondary" size="sm">
+                    <Badge variant={activeTab === "tasks" ? "outline" : "secondary"} size="sm">
                       {tasks.length}
                     </Badge>
                   </button>
@@ -1231,7 +1231,7 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
                     <span>
                       <T>Checks</T>
                     </span>
-                    <Badge variant="secondary" size="sm">
+                    <Badge variant={activeTab === "checks" ? "outline" : "secondary"} size="sm">
                       {checks.length > 0 ? `${passingChecks}/${checks.length}` : 0}
                     </Badge>
                   </button>
@@ -1250,7 +1250,7 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
                     <span>
                       <T>Notes &amp; Decisions</T>
                     </span>
-                    <Badge variant="secondary" size="sm">
+                    <Badge variant={activeTab === "notes" ? "outline" : "secondary"} size="sm">
                       {notes.length}
                     </Badge>
                   </button>

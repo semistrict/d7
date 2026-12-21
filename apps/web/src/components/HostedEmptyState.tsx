@@ -2,7 +2,14 @@ import { useAuth } from "@clerk/react";
 import type { EnvironmentId } from "@t3tools/contracts";
 import { Link } from "@tanstack/react-router";
 import { part, plural, T, useGT, Var } from "gt-react";
-import { CheckIcon, LayersIcon, LaptopIcon, MessageSquareIcon, UsersIcon } from "lucide-react";
+import {
+  CheckIcon,
+  CircleAlertIcon,
+  LayersIcon,
+  LaptopIcon,
+  MessageSquareIcon,
+  UsersIcon,
+} from "lucide-react";
 import { type ReactNode, useState } from "react";
 
 import { APP_DISPLAY_NAME, DESKTOP_DOWNLOAD_URL } from "~/branding";
@@ -29,6 +36,7 @@ import {
 } from "./cloud/multiplayer/multiplayerLiveStore";
 import type { ThreadAccessSummary, WorkstreamSummary } from "./cloud/multiplayer/multiplayerApi";
 import { PeerAvatarStack } from "./cloud/multiplayer/PeerAvatarStack";
+import { RichMentionText } from "./cloud/multiplayer/RichMentionText";
 import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle } from "./ui/empty";
@@ -71,7 +79,9 @@ function OrgHubSharedThreadRow({ thread }: { readonly thread: ThreadAccessSummar
           <p className="truncate text-2xs text-muted-foreground">{thread.ownerDisplayName}</p>
         </div>
       </div>
-      {peers.length > 0 ? <PeerAvatarStack peers={peers} size="xs" maxVisible={3} /> : null}
+      {peers.length > 0 ? (
+        <PeerAvatarStack peers={peers} size="xs" maxVisible={3} surface="card" />
+      ) : null}
     </div>
   );
 
@@ -122,7 +132,9 @@ function OrgHubWorkstreamCard({ workstream }: { readonly workstream: WorkstreamS
           ) : null}
         </div>
         {workstream.goal ? (
-          <p className="line-clamp-2 text-2xs text-muted-foreground">{workstream.goal}</p>
+          <p className="line-clamp-2 text-2xs text-muted-foreground">
+            <RichMentionText text={workstream.goal} />
+          </p>
         ) : null}
       </div>
       <div className="flex items-center justify-between gap-2 pt-1 text-2xs text-muted-foreground">
@@ -150,6 +162,8 @@ function OrgHubWorkstreamCard({ workstream }: { readonly workstream: WorkstreamS
             >
               {allChecksPassing ? (
                 <CheckIcon aria-hidden="true" className="size-3 shrink-0" />
+              ) : failingChecks > 0 ? (
+                <CircleAlertIcon aria-hidden="true" className="size-3 shrink-0" />
               ) : null}
               {gt`${plural(
                 { count: totalChecks },
@@ -177,7 +191,9 @@ function OrgHubWorkstreamCard({ workstream }: { readonly workstream: WorkstreamS
             </span>
           ) : null}
         </div>
-        {peers.length > 0 ? <PeerAvatarStack peers={peers} size="xs" maxVisible={3} /> : null}
+        {peers.length > 0 ? (
+          <PeerAvatarStack peers={peers} size="xs" maxVisible={3} surface="card" />
+        ) : null}
       </div>
     </Link>
   );
@@ -220,6 +236,7 @@ function OrgLiveHub({
 
         <section data-org-hub-online="true" className="flex flex-col gap-2.5">
           <div className="flex items-center gap-2">
+            <UsersIcon className="size-3.5 text-muted-foreground" />
             <h2 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
               <T>Online now</T>
             </h2>

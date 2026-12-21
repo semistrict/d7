@@ -217,7 +217,7 @@ export function MentionsInboxButton({ onNavigate }: { readonly onNavigate?: () =
           <span
             aria-hidden="true"
             data-mentions-unread-badge="true"
-            className="pointer-events-none absolute -top-1 -right-1 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-primary px-1 text-3xs leading-none font-semibold text-primary-foreground tabular-nums"
+            className="pointer-events-none absolute -top-1.5 -right-1.5 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-primary px-1 text-3xs leading-none font-semibold text-primary-foreground ring-1 ring-sidebar tabular-nums"
           >
             {totalUnreadBadgeCount > 99 ? "99+" : totalUnreadBadgeCount}
           </span>
@@ -239,7 +239,7 @@ export function MentionsInboxButton({ onNavigate }: { readonly onNavigate?: () =
                   {incomingRequests.length}
                 </Badge>
               </div>
-              <div className="flex max-h-48 flex-col gap-1 overflow-y-auto">
+              <div className="flex max-h-40 flex-col gap-1 overflow-y-auto">
                 {incomingRequests.map((request) => {
                   const busy = respondingRequestId === request.id;
                   const threadTitle = request.threadTitle.trim() || gt`Shared thread`;
@@ -327,7 +327,7 @@ export function MentionsInboxButton({ onNavigate }: { readonly onNavigate?: () =
                   {incomingPromptSuggestions.length}
                 </Badge>
               </div>
-              <div className="flex max-h-48 flex-col gap-1 overflow-y-auto">
+              <div className="flex max-h-40 flex-col gap-1 overflow-y-auto">
                 {incomingPromptSuggestions.map((suggestion) => {
                   const busy = dismissingSuggestionId === suggestion.id;
                   const threadTitle = suggestion.threadTitle.trim() || gt`Shared thread`;
@@ -340,13 +340,13 @@ export function MentionsInboxButton({ onNavigate }: { readonly onNavigate?: () =
                     <div
                       key={suggestion.id}
                       data-prompt-suggestion-row={suggestion.id}
-                      className="flex items-start gap-1.5 rounded-md border border-border/70 bg-primary/5 px-2 py-1.5 text-xs"
+                      className="flex items-start gap-1.5 rounded-md border border-border/70 bg-primary/5 px-2 py-2 text-xs transition-colors hover:bg-accent/60"
                     >
                       <button
                         type="button"
                         disabled={!canNavigate}
                         onClick={() => handleOpenPromptSuggestion(suggestion)}
-                        className="flex min-w-0 flex-1 cursor-pointer items-start gap-2 text-left transition-colors hover:opacity-90 disabled:cursor-default"
+                        className="flex min-w-0 flex-1 cursor-pointer items-start gap-2 text-left disabled:cursor-default"
                       >
                         <DockyardMemberAvatar
                           displayName={suggestion.authorDisplayName}
@@ -435,7 +435,7 @@ export function MentionsInboxButton({ onNavigate }: { readonly onNavigate?: () =
                 <T>Unread</T>
               </span>
               {unreadMentions.length > 0 ? (
-                <Badge variant="secondary" size="sm">
+                <Badge variant={tab === "unread" ? "outline" : "secondary"} size="sm">
                   {unreadMentions.length}
                 </Badge>
               ) : null}
@@ -456,7 +456,7 @@ export function MentionsInboxButton({ onNavigate }: { readonly onNavigate?: () =
                 <T>All</T>
               </span>
               {mentions.length > 0 ? (
-                <Badge variant="secondary" size="sm">
+                <Badge variant={tab === "all" ? "outline" : "secondary"} size="sm">
                   {mentions.length}
                 </Badge>
               ) : null}
@@ -472,7 +472,7 @@ export function MentionsInboxButton({ onNavigate }: { readonly onNavigate?: () =
               )}
             </p>
           ) : (
-            <div className="flex max-h-80 flex-col gap-1 overflow-y-auto">
+            <div className="flex max-h-64 flex-col gap-1 overflow-y-auto">
               {visibleMentions.map((mention) => {
                 const unread = mention.readAt === null;
                 const relativeTime = formatRelativeElapsed(

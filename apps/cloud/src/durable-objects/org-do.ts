@@ -1545,6 +1545,7 @@ export class OrgDO extends DurableObject<AppEnv> {
     let doneTaskCount = 0;
     let checkCount = 0;
     let passingCheckCount = 0;
+    let failingCheckCount = 0;
     let noteCount = 0;
     for (const stat of itemStats) {
       if (stat.kind === "task") {
@@ -1553,6 +1554,7 @@ export class OrgDO extends DurableObject<AppEnv> {
       } else if (stat.kind === "check") {
         checkCount += stat.count;
         if (stat.status === "passing") passingCheckCount += stat.count;
+        else if (stat.status === "failing") failingCheckCount += stat.count;
       } else if (stat.kind === "note") {
         noteCount += stat.count;
       }
@@ -1580,6 +1582,7 @@ export class OrgDO extends DurableObject<AppEnv> {
       doneTaskCount,
       checkCount,
       passingCheckCount,
+      failingCheckCount,
       noteCount,
       threadCount: threadCountRow?.count ?? 0,
       createdByUserId: row.created_by_user_id,

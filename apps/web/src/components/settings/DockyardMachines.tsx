@@ -12,6 +12,7 @@ import {
   Dialog,
   DialogPopup,
   DialogHeader,
+  DialogPanel,
   DialogTitle,
   DialogDescription,
   DialogFooter,
@@ -152,19 +153,28 @@ export function DockyardMachines() {
             <DialogHeader>
               <DialogTitle>{gt`Sign in to Dockyard 7`}</DialogTitle>
               <DialogDescription>{gt`Check the code in your local app. Signing in lets this account run threads on this machine and read its synced history.`}</DialogDescription>
-              <p className="text-sm font-medium">
-                {approval.label} · <span className="font-mono">{approval.code}</span>
-              </p>
-              {errorMessage ? (
-                <p
-                  role="alert"
-                  data-dockyard-approval-error="true"
-                  className="text-xs text-destructive"
-                >
-                  {errorMessage}
-                </p>
-              ) : null}
             </DialogHeader>
+            <DialogPanel>
+              <div className="space-y-3">
+                <div className="flex items-center justify-between gap-3 rounded-lg border border-border bg-muted/40 px-3.5 py-3">
+                  <span className="truncate text-sm font-medium text-foreground">
+                    {approval.label}
+                  </span>
+                  <span className="shrink-0 font-mono text-base font-semibold tracking-widest text-foreground">
+                    {approval.code}
+                  </span>
+                </div>
+                {errorMessage ? (
+                  <p
+                    role="alert"
+                    data-dockyard-approval-error="true"
+                    className="text-xs text-destructive"
+                  >
+                    {errorMessage}
+                  </p>
+                ) : null}
+              </div>
+            </DialogPanel>
             <DialogFooter>
               <Button variant="outline" disabled={busy} onClick={finish}>{gt`Cancel`}</Button>
               <Button disabled={busy} onClick={() => void approve()}>
@@ -371,30 +381,32 @@ export function LocalDockyardLink({
             <DialogTitle>{gt`Sign in to Dockyard 7`}</DialogTitle>
             <DialogDescription>{description}</DialogDescription>
           </DialogHeader>
-          <div className="space-y-4 px-6 pb-2">
-            {waiting && state?.code ? (
-              <div className="space-y-2 rounded-lg border border-border bg-muted/40 p-3.5">
-                <p className="text-xs text-muted-foreground">
-                  {gt`Confirm this code in your browser:`}
-                </p>
-                <div className="flex items-center justify-between gap-3">
-                  <span className="font-mono text-lg font-semibold tracking-widest text-foreground">
-                    {state.code}
-                  </span>
-                  <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
-                    <Spinner size="xs" tone="muted" />
-                    {gt`Waiting for browser…`}
-                  </span>
+          <DialogPanel>
+            <div className="space-y-3">
+              {waiting && state?.code ? (
+                <div className="space-y-2 rounded-lg border border-border bg-muted/40 p-3.5">
+                  <p className="text-xs text-muted-foreground">
+                    {gt`Confirm this code in your browser:`}
+                  </p>
+                  <div className="flex items-center justify-between gap-3">
+                    <span className="font-mono text-lg font-semibold tracking-widest text-foreground">
+                      {state.code}
+                    </span>
+                    <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
+                      <Spinner size="xs" tone="muted" />
+                      {gt`Waiting for browser…`}
+                    </span>
+                  </div>
                 </div>
-              </div>
-            ) : null}
+              ) : null}
 
-            {failed ? (
-              <p role="alert" className="text-xs text-destructive">
-                {gt`Could not connect. Try again.`}
-              </p>
-            ) : null}
-          </div>
+              {failed ? (
+                <p role="alert" className="text-xs text-destructive">
+                  {gt`Could not connect. Try again.`}
+                </p>
+              ) : null}
+            </div>
+          </DialogPanel>
           <DialogFooter>
             <Button disabled={busy} aria-busy={busy} onClick={() => void start()}>
               {busy ? <Spinner size="xs" /> : null}

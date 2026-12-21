@@ -1138,7 +1138,7 @@ function SharedThreadViewSession({
                 {queuedMessages.length > 0 ? (
                   <div
                     data-shared-thread-queued="true"
-                    className="mb-2 flex flex-col gap-1.5 rounded-xl border border-border/70 bg-muted/35 px-3 py-2"
+                    className="mb-2 flex flex-col gap-1.5 rounded-lg border border-border/70 bg-muted/35 px-3 py-2"
                   >
                     {queuedMessages.map((queued) => (
                       <div key={queued.id} className="flex items-start gap-2 text-xs">
@@ -1192,7 +1192,7 @@ function SharedThreadViewSession({
                     ) : (
                       <div
                         data-shared-thread-offline="true"
-                        className="flex items-center gap-2 rounded-xl border border-border/70 bg-muted/40 px-3.5 py-2.5 text-xs text-muted-foreground"
+                        className="flex items-center gap-2 rounded-lg border border-border/70 bg-muted/40 px-3.5 py-2.5 text-xs text-muted-foreground"
                       >
                         <WifiOffIcon aria-hidden className="size-3.5 shrink-0" />
                         <span>
@@ -1224,7 +1224,7 @@ function SharedThreadViewSession({
                 ) : effectiveRole === "view" ? (
                   <div
                     data-shared-thread-readonly="true"
-                    className="flex items-center justify-between gap-3 rounded-xl border border-border/70 bg-muted/40 px-3.5 py-2.5 text-xs text-muted-foreground"
+                    className="flex items-center justify-between gap-3 rounded-lg border border-border/70 bg-muted/40 px-3.5 py-2.5 text-xs text-muted-foreground"
                   >
                     <div className="flex min-w-0 items-center gap-2">
                       <EyeIcon aria-hidden className="size-3.5 shrink-0" />

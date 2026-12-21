@@ -102,7 +102,7 @@ export function UninvitedMentionsBanner({
     <div
       data-uninvited-mentions-banner="true"
       role="status"
-      className="flex flex-col gap-2 rounded-xl border border-info/30 bg-info/8 px-3 py-2.5 text-xs text-foreground"
+      className="flex flex-col gap-2 rounded-lg border border-info/30 bg-info/8 px-3 py-2.5 text-xs text-foreground"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex min-w-0 flex-1 items-center gap-2">

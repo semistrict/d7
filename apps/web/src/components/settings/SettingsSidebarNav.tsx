@@ -564,15 +564,17 @@ export function SettingsSidebarNav({ pathname }: { pathname: string }) {
           </div>
         </SidebarGroup>
       </SidebarContent>
-      <SidebarFooter className="max-md:hidden">
-        <Suspense fallback={null}>
-          <T3ConnectSidebarSignIn />
-        </Suspense>
-        <Suspense fallback={null}>
-          <T3ConnectSidebarAvatar />
-        </Suspense>
-        <DockyardOrgSwitcher />
-      </SidebarFooter>
+      <div className="border-t border-sidebar-border/60 max-md:hidden">
+        <SidebarFooter>
+          <Suspense fallback={null}>
+            <T3ConnectSidebarSignIn />
+          </Suspense>
+          <Suspense fallback={null}>
+            <T3ConnectSidebarAvatar />
+          </Suspense>
+          <DockyardOrgSwitcher />
+        </SidebarFooter>
+      </div>
     </nav>
   );
 }
