@@ -78,6 +78,7 @@ import * as OrbSubagentService from "./realtimeVoice/OrbSubagentService.ts";
 import * as RealtimeVoiceConversationStore from "./realtimeVoice/RealtimeVoiceConversationStore.ts";
 import * as RealtimeVoiceService from "./realtimeVoice/RealtimeVoiceService.ts";
 import * as RealtimeVoiceTools from "./realtimeVoice/RealtimeVoiceTools.ts";
+import * as DockyardTaskClient from "./cloud/DockyardTaskClient.ts";
 import { realtimeVoiceHttpApiLayer } from "./realtimeVoice/http.ts";
 import * as SpeechSynthesisStreams from "./speech/synthesisStreams.ts";
 import * as PullRequestProviderRegistry from "./pullRequest/PullRequestProviderRegistry.ts";
@@ -1090,7 +1091,7 @@ const layerMakeRoutes = Layer.mergeAll(
   Layer.provide(
     OrbSubagentService.layer.pipe(
       Layer.provide(ProviderAdapterRegistry.layerFromProviderInstanceRegistry),
-      Layer.provideMerge(RealtimeVoiceTools.layer),
+      Layer.provideMerge(RealtimeVoiceTools.layer.pipe(Layer.provide(DockyardTaskClient.layer))),
       Layer.provideMerge(RealtimeVoiceConversationStore.layer),
     ),
   ),

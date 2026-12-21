@@ -2,6 +2,8 @@ import {
   type ModelSelection,
   OrchestratorMcpFailure,
   type OrchestrationV2ThreadShell,
+  type ProjectId,
+  type ThreadId,
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
@@ -417,6 +419,14 @@ function decodeJsonObject(
   );
 }
 
+export interface ContextProvenanceInput {
+  readonly threadId?: ThreadId | undefined;
+  readonly projectId?: ProjectId | undefined;
+  readonly relevantPaths?: ReadonlyArray<string> | undefined;
+  readonly agentProvider?: string | undefined;
+  readonly agentName?: string | undefined;
+}
+
 export class DockyardTaskClient extends Context.Service<
   DockyardTaskClient,
   {
@@ -424,6 +434,9 @@ export class DockyardTaskClient extends Context.Service<
     readonly collectProvenance: (
       scope: McpInvocationContext.McpInvocationScope,
       relevantPaths?: ReadonlyArray<string>,
+    ) => Effect.Effect<WorkstreamTaskProvenance>;
+    readonly collectContextProvenance: (
+      input: ContextProvenanceInput,
     ) => Effect.Effect<WorkstreamTaskProvenance>;
     readonly suggestTask: (
       payload: DockyardSuggestTaskPayload,
@@ -733,9 +746,78 @@ const make = Effect.gen(function* () {
     } satisfies WorkstreamTaskProvenance;
   });
 
+  const collectContextProvenance = Effect.fn("DockyardTaskClient.collectContextProvenance")(
+    function* (input: ContextProvenanceInput) {
+      const descriptor = Option.isSome(serverEnvironment)
+        ? yield* serverEnvironment.value.getDescriptor.pipe(Effect.orElseSucceed(() => null))
+        : null;
+      const cleanPaths = sanitizeRelevantPaths(input.relevantPaths);
+      const environmentId = descriptor?.environmentId ?? "";
+      const machineLabel = descriptor?.label ?? "";
+
+      const thread =
+        input.threadId !== undefined && Option.isSome(orchestrator)
+          ? yield* orchestrator.value
+              .getThreadShell(input.threadId)
+              .pipe(Effect.orElseSucceed(() => null))
+          : null;
+
+      let checkoutPaths: ReadonlyArray<string> = [];
+      if (thread !== null) {
+        checkoutPaths = yield* collectCheckoutPaths(thread);
+      } else if (input.projectId !== undefined && Option.isSome(projectService)) {
+        const project = yield* projectService.value
+          .getById(input.projectId)
+          .pipe(Effect.orElseSucceed(() => Option.none()));
+        if (Option.isSome(project)) {
+          const paths: Array<string> = [project.value.workspaceRoot];
+          if (project.value.trackedFolders !== undefined) {
+            for (const folder of project.value.trackedFolders) {
+              if (paths.length < MAX_CHECKOUTS && !paths.includes(folder.path)) {
+                paths.push(folder.path);
+              }
+            }
+          }
+          checkoutPaths = paths;
+        }
+      }
+
+      const inspected = yield* Effect.forEach(checkoutPaths, inspectCheckout, { concurrency: 4 });
+      const checkouts = inspected.filter(
+        (snapshot): snapshot is WorkstreamTaskCheckoutSnapshot => snapshot !== null,
+      );
+
+      const agentProvider = input.agentProvider ?? null;
+      return {
+        filedByKind: agentProvider ? ("agent" as const) : ("human" as const),
+        agent: agentProvider
+          ? {
+              provider: agentProvider,
+              model: null,
+              effort: null,
+              providerInstanceId: null,
+              runtimeMode: null,
+              interactionMode: null,
+              persistentAgentName: input.agentName ?? null,
+            }
+          : null,
+        source: {
+          threadId: input.threadId ?? null,
+          environmentId,
+          machineLabel,
+          threadTitle: thread?.title ?? null,
+          turnId: thread?.activeRunId ?? thread?.latestRunId ?? null,
+        },
+        checkouts,
+        relevantPaths: cleanPaths,
+      } satisfies WorkstreamTaskProvenance;
+    },
+  );
+
   return DockyardTaskClient.of({
     isLinked,
     collectProvenance,
+    collectContextProvenance,
     suggestTask: Effect.fn("DockyardTaskClient.suggestTask")(function* (payload) {
       return yield* requestJson("POST", "/api/dockyard/tasks/suggest", payload);
     }),

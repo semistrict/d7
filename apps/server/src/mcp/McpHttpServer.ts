@@ -2108,7 +2108,9 @@ const registerOrbTools = Effect.fn("McpHttpServer.registerOrbTools")(function* (
             readOnlyHint:
               def.name.startsWith("list_") ||
               def.name.startsWith("read_") ||
-              def.name.startsWith("search_"),
+              def.name.startsWith("search_") ||
+              def.name.startsWith("d7_list_") ||
+              def.name.startsWith("d7_get_"),
             openWorldHint: false,
           },
         }),

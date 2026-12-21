@@ -1093,6 +1093,386 @@ const ALL_REALTIME_VOICE_TOOLS: ReadonlyArray<RealtimeFunctionToolDefinition> = 
       },
     },
   },
+  {
+    type: "function",
+    name: "d7_list_workstreams",
+    description:
+      "List Dockyard 7 workstreams in the active organization, optionally filtered by team slug.",
+    parameters: {
+      type: "object",
+      properties: {
+        teamSlug: {
+          type: "string",
+          description: "Optional team slug filter.",
+        },
+      },
+    },
+  },
+  {
+    type: "function",
+    name: "d7_create_workstream",
+    description:
+      "Create a shared Dockyard 7 workstream. Defaults projectRepos to the active repo; if linkCurrentThread is omitted while a thread is active, offer to link that thread.",
+    parameters: {
+      type: "object",
+      properties: {
+        title: {
+          type: "string",
+          description: "Concise workstream title.",
+        },
+        goal: {
+          type: "string",
+          description: "Optional goal or summary for the workstream.",
+        },
+        template: {
+          type: "string",
+          enum: ["feature", "migration", "bug_sweep", "research", "custom"],
+          description: "Optional workstream template.",
+        },
+        teamSlug: {
+          type: "string",
+          description: "Optional team slug to associate with the workstream.",
+        },
+        teamId: {
+          type: "string",
+          description: "Optional team id to associate with the workstream.",
+        },
+        projectRepos: {
+          type: "array",
+          items: { type: "string" },
+          description: "Optional repo slugs (e.g. 'owner/repo'); first is primary.",
+        },
+        linkCurrentThread: {
+          type: "boolean",
+          description: "If true, link the currently active thread to this workstream immediately.",
+        },
+      },
+      required: ["title"],
+    },
+  },
+  {
+    type: "function",
+    name: "d7_get_workstream",
+    description:
+      "Read a Dockyard 7 workstream with its tasks, checks, skills/notes, participants, and linked threads.",
+    parameters: {
+      type: "object",
+      properties: {
+        workstreamId: {
+          type: "string",
+          description: "Workstream id to inspect.",
+        },
+      },
+      required: ["workstreamId"],
+    },
+  },
+  {
+    type: "function",
+    name: "d7_update_workstream",
+    description: "Update a Dockyard 7 workstream's title, goal, status, team, or project repos.",
+    parameters: {
+      type: "object",
+      properties: {
+        workstreamId: {
+          type: "string",
+          description: "Workstream id to update.",
+        },
+        title: {
+          type: "string",
+          description: "New workstream title.",
+        },
+        goal: {
+          type: "string",
+          description: "Updated goal description.",
+        },
+        status: {
+          type: "string",
+          enum: ["active", "paused", "completed", "archived"],
+          description: "Updated workstream status.",
+        },
+        teamSlug: {
+          type: "string",
+          description: "Team slug (pass empty string to clear).",
+        },
+        teamId: {
+          type: "string",
+          description: "Team id (pass empty string to clear).",
+        },
+        projectRepos: {
+          type: "array",
+          items: { type: "string" },
+          description: "Updated repo slugs (first is primary).",
+        },
+      },
+      required: ["workstreamId"],
+    },
+  },
+  {
+    type: "function",
+    name: "d7_add_workstream_item",
+    description:
+      "Add a task, check, or workstream-scoped skill note ('note') to a Dockyard 7 workstream.",
+    parameters: {
+      type: "object",
+      properties: {
+        workstreamId: {
+          type: "string",
+          description: "Target workstream id.",
+        },
+        kind: {
+          type: "string",
+          enum: ["task", "check", "note"],
+          description: "Item kind: 'task', 'check', or 'note' (shared skill note).",
+        },
+        title: {
+          type: "string",
+          description: "Concise item title.",
+        },
+        body: {
+          type: "string",
+          description: "Optional details or skill note body.",
+        },
+        status: {
+          type: "string",
+          description:
+            "Optional initial status (e.g. 'todo', 'in_progress', 'done', 'pending', 'passing', 'failing').",
+        },
+        prompt: {
+          type: "string",
+          description: "Optional self-contained executable prompt for a task.",
+        },
+        schedule: {
+          type: "object",
+          description: "Optional schedule for a task.",
+          properties: {
+            triggerKind: {
+              type: "string",
+              enum: ["immediate", "at_time", "after_task"],
+              description: "When the task becomes due.",
+            },
+            scheduledAtIso: {
+              type: "string",
+              description: "ISO-8601 timestamp when the task becomes due.",
+            },
+            dependsOnTaskId: {
+              type: "string",
+              description: "Task id this task waits on before becoming due.",
+            },
+            delayHours: {
+              type: "number",
+              description: "Hours to wait after the dependency completes.",
+            },
+            avoidWeekends: {
+              type: "boolean",
+              description: "Shift weekend due times to Monday morning.",
+            },
+            timezone: {
+              type: "string",
+              description: "IANA timezone (e.g. 'America/Los_Angeles').",
+            },
+            gateMode: {
+              type: "string",
+              enum: ["none", "warn_on_failing_checks"],
+              description: "Optional check gate before pickup.",
+            },
+          },
+        },
+        relevantPaths: {
+          type: "array",
+          items: { type: "string" },
+          description: "Optional relevant file paths or path:line refs.",
+        },
+      },
+      required: ["workstreamId", "kind", "title"],
+    },
+  },
+  {
+    type: "function",
+    name: "d7_link_workstream_thread",
+    description:
+      "Link a thread (defaults to the active thread) to a Dockyard 7 workstream. Linked threads are automatically shared with all workstream participants.",
+    parameters: {
+      type: "object",
+      properties: {
+        workstreamId: {
+          type: "string",
+          description: "Target workstream id.",
+        },
+        threadId: {
+          type: "string",
+          description: "Optional thread id (defaults to the active thread).",
+        },
+        title: {
+          type: "string",
+          description: "Optional thread title override.",
+        },
+        branch: {
+          type: "string",
+          description: "Optional git branch name.",
+        },
+      },
+      required: ["workstreamId"],
+    },
+  },
+  {
+    type: "function",
+    name: "d7_suggest_task",
+    description:
+      "Suggest a follow-up task or bug discovered outside the current job. Auto-files to the team's workstream after a 6-second countdown (unless dismissed or started now), stamped with provenance so any teammate can pick it up.",
+    parameters: {
+      type: "object",
+      properties: {
+        title: {
+          type: "string",
+          description: "Concise task title.",
+        },
+        summary: {
+          type: "string",
+          description: "Context and why this matters.",
+        },
+        prompt: {
+          type: "string",
+          description: "Self-contained instructions for whoever begins this task.",
+        },
+        workstreamId: {
+          type: "string",
+          description:
+            "Target workstream id. Omit for the active thread's linked workstream or team backlog.",
+        },
+        relevantPaths: {
+          type: "array",
+          items: { type: "string" },
+          description: "Relevant file paths or path:line refs.",
+        },
+        autoFileAfterMs: {
+          type: "number",
+          description: "Countdown before auto-filing (default 6000; 0 files immediately).",
+        },
+        schedule: {
+          type: "object",
+          description: "Optional task schedule.",
+          properties: {
+            triggerKind: {
+              type: "string",
+              enum: ["immediate", "at_time", "after_task"],
+              description: "When the task becomes due.",
+            },
+            scheduledAtIso: {
+              type: "string",
+              description: "ISO-8601 timestamp when the task becomes due.",
+            },
+            dependsOnTaskId: {
+              type: "string",
+              description: "Task id this task waits on.",
+            },
+            delayHours: {
+              type: "number",
+              description: "Hours to wait after the dependency completes.",
+            },
+            avoidWeekends: {
+              type: "boolean",
+              description: "Shift weekend due times to Monday morning.",
+            },
+            timezone: {
+              type: "string",
+              description: "IANA timezone.",
+            },
+            gateMode: {
+              type: "string",
+              enum: ["none", "warn_on_failing_checks"],
+              description: "Optional check gate before pickup.",
+            },
+          },
+        },
+      },
+      required: ["title", "prompt"],
+    },
+  },
+  {
+    type: "function",
+    name: "d7_schedule_rollout",
+    description:
+      "Schedule a multi-stage team rollout (e.g. 10% -> 50% -> 100% over several days) inside a Dockyard 7 workstream so any teammate can pick up each stage when due.",
+    parameters: {
+      type: "object",
+      properties: {
+        workstreamId: {
+          type: "string",
+          description: "Target workstream id.",
+        },
+        stages: {
+          type: "array",
+          description: "Ordered rollout stages (1-10).",
+          items: {
+            type: "object",
+            properties: {
+              title: {
+                type: "string",
+                description: "Stage title (e.g. 'Roll out to 10%').",
+              },
+              prompt: {
+                type: "string",
+                description: "Self-contained instructions for executing this stage.",
+              },
+              summary: {
+                type: "string",
+                description: "Optional short summary.",
+              },
+              scheduledAtIso: {
+                type: "string",
+                description: "Optional ISO-8601 timestamp when this stage becomes due.",
+              },
+              delayHoursAfterPrevious: {
+                type: "number",
+                description:
+                  "Hours after the previous stage completes before this stage becomes due (stage 2+).",
+              },
+              avoidWeekends: {
+                type: "boolean",
+                description: "Shift weekend due times to Monday morning.",
+              },
+              timezone: {
+                type: "string",
+                description: "IANA timezone.",
+              },
+              gateMode: {
+                type: "string",
+                enum: ["none", "warn_on_failing_checks"],
+                description: "Optional check gate before pickup.",
+              },
+            },
+            required: ["title", "prompt"],
+          },
+        },
+        relevantPaths: {
+          type: "array",
+          items: { type: "string" },
+          description: "Optional relevant file paths or path:line refs.",
+        },
+      },
+      required: ["workstreamId", "stages"],
+    },
+  },
+  {
+    type: "function",
+    name: "d7_list_tasks",
+    description:
+      "List active, scheduled, and ready-to-pick-up Dockyard 7 tasks across the organization or within a specific workstream.",
+    parameters: {
+      type: "object",
+      properties: {
+        workstreamId: {
+          type: "string",
+          description: "Optional workstream id filter.",
+        },
+        status: {
+          type: "string",
+          enum: ["ready", "scheduled", "claimed", "todo", "done", "all"],
+          description: "Optional status filter.",
+        },
+      },
+    },
+  },
 ];
 
 const MINI_ORB_TOOL_NAMES = new Set<string>(["send_to_mini_orb", "read_mini_orb"]);
@@ -1148,7 +1528,7 @@ const ORB_SUBAGENT_CLIENT_TOOL_NAMES = new Set<string>([
   "whistle_orb",
 ]);
 
-/** Server-side T3 workspace/thread/history tools exposed via `orb_*` MCP tools to internal Orb subagents. */
+/** Server-side T3 workspace/thread/history/D7 tools exposed via `orb_*` MCP tools to internal Orb subagents. */
 const ORB_SUBAGENT_SERVER_TOOL_NAMES = new Set<string>([
   "list_projects",
   "list_threads",
@@ -1159,6 +1539,15 @@ const ORB_SUBAGENT_SERVER_TOOL_NAMES = new Set<string>([
   "search_orb_history",
   "file_system_issue",
   "list_system_issues",
+  "d7_list_workstreams",
+  "d7_create_workstream",
+  "d7_get_workstream",
+  "d7_update_workstream",
+  "d7_add_workstream_item",
+  "d7_link_workstream_thread",
+  "d7_suggest_task",
+  "d7_schedule_rollout",
+  "d7_list_tasks",
 ]);
 
 /** Fast, direct tools exposed to the Realtime voice model when Mini-Orb is enabled. */
@@ -1251,8 +1640,9 @@ function buildRealtimeVoiceInstructions(
       : "- Guided tour skill (`guide_app_tour`): whenever the user asks for a tour or 'show me around', call `guide_app_tour` and walk through one stop at a time using `point_to_element` (and `draw_on_screen` or `show_visual` if they want a diagram or neon sketch).",
     "- Summon shortcut: the user can call you back anytime (even globally on desktop) with `Cmd+Shift+L` on macOS (`Ctrl+Shift+L` on Windows/Linux), or via the Command Palette (`Orb`).",
     "- On desktop, you float freely across the entire screen by default! Call `control_call` with `'float_desktop'`, `'dock_window'`, `'mute'`, `'end_call'`, or `'hide_orb'` when asked.",
-    "Workspace threads & system issues:",
+    "Workspace threads, Dockyard 7 workstreams, tasks & system issues:",
     "- You can list projects (`list_projects`), list threads (`list_threads`), or launch/steer dedicated workspace coding threads (`create_thread`, `send_to_thread`, `interrupt_thread`) when the user wants a persistent workspace thread in their sidebar; you will automatically be notified when watched threads finish!",
+    "- Dockyard 7 workstreams, skills/notes, tasks & rollouts: use `d7_list_workstreams`, `d7_create_workstream`, `d7_get_workstream`, `d7_update_workstream`, `d7_add_workstream_item` (tasks, checks, or workstream-scoped skill notes), `d7_link_workstream_thread`, `d7_suggest_task`, `d7_schedule_rollout`, and `d7_list_tasks` directly whenever the user asks about team workstreams, follow-up tasks, or multi-stage rollouts.",
     "- System issue filing (`file_system_issue`, `list_system_issues`): whenever the user reports a bug/friction in Orb, mini-orbs, voice, UI, or Dockyard 7 / T3 Code or asks to file a system issue, call `file_system_issue` right away.",
   ];
   const paceNote = describeSpeechRate(speechRate);
@@ -1297,7 +1687,7 @@ export function buildOpenAiLiveFrontendInstructions(input: {
     "- Delegate to the backend IMMEDIATELY whenever the user asks you to:",
     "  1. Look closely at or interact with the T3 Code UI (point/spotlight an element, move Orb, scroll, click/type, navigate pages, clear drawings/spotlights, dismiss visual cards, change Orb mood, dance, or run a guided app tour).",
     "  2. Change your voice, speaking speed, mute/stop/hide Orb, or float/dock Orb on desktop.",
-    "  3. Check projects or workspace threads, launch/steer/interrupt coding agent threads, or search older Orb memory.",
+    "  3. Check projects, workspace threads, Dockyard 7 workstreams, team tasks, or scheduled rollouts; launch/steer/interrupt coding agent threads; create/update workstreams, add tasks/checks/skill notes, link threads, suggest tasks, schedule rollouts, or search older Orb memory.",
     miniOrbEnabled
       ? "  4. Draw on screen, build a diagram/chart/visual card/written summary, play synth music/whistle, perform a custom animation, read/summarize threads, or inspect/edit code (the backend coordinates your persistent Mini-Orb)."
       : "  4. Draw on screen, build a diagram/chart/visual card/written summary, play synth music/whistle, perform a custom animation, read threads, or inspect/edit files, git, or shell commands.",
@@ -1344,7 +1734,7 @@ export function buildOpenAiLiveBackendInstructions(input: {
       : [
           "Direct creative & workspace tools (Mini-Orb disabled): call `show_visual`, `draw_on_screen`, `preview_drawing`, `express_orb`, `preview_orb_expression`, `whistle_orb`, `read_thread`, `list_files`, `read_file`, `search_code`, `write_file`, `edit_file`, `git_status`, `git_diff`, and `run_command` directly.",
         ]),
-    "Workspace orchestration & memory: use `list_projects`, `list_threads`, `create_thread`, `send_to_thread`, `interrupt_thread`, `search_orb_history`, `file_system_issue`, `list_system_issues`, and `web_search` for live external lookups.",
+    "Workspace orchestration, Dockyard 7 & memory: use `list_projects`, `list_threads`, `create_thread`, `send_to_thread`, `interrupt_thread`, `d7_list_workstreams`, `d7_create_workstream`, `d7_get_workstream`, `d7_update_workstream`, `d7_add_workstream_item`, `d7_link_workstream_thread`, `d7_suggest_task`, `d7_schedule_rollout`, `d7_list_tasks`, `search_orb_history`, `file_system_issue`, `list_system_issues`, and `web_search` for live external lookups.",
   ];
   if (input.memoryContext && input.memoryContext.trim().length > 0) {
     sections.push("", input.memoryContext.trim());

@@ -37,6 +37,7 @@ import * as RealtimeVoiceService from "./RealtimeVoiceService.ts";
 import * as RealtimeVoiceTools from "./RealtimeVoiceTools.ts";
 import {
   buildGeminiLiveSetupPayload,
+  DIRECT_REALTIME_SERVER_TOOL_NAMES,
   ORB_SUBAGENT_CLIENT_TOOLS,
   ORB_SUBAGENT_SERVER_TOOLS,
   REALTIME_VOICE_TOOLS,
@@ -687,6 +688,32 @@ effectIt.effect("moves advanced creative and code tools from Orb to the Orb suba
     expect(subagentServerNames.has("search_orb_history")).toBe(true);
     expect(subagentServerNames.has("file_system_issue")).toBe(true);
     expect(subagentServerNames.has("list_system_issues")).toBe(true);
+
+    const d7ReadTools = ["d7_list_workstreams", "d7_get_workstream", "d7_list_tasks"] as const;
+    const d7WriteTools = [
+      "d7_create_workstream",
+      "d7_update_workstream",
+      "d7_add_workstream_item",
+      "d7_link_workstream_thread",
+      "d7_suggest_task",
+      "d7_schedule_rollout",
+    ] as const;
+
+    for (const toolName of [...d7ReadTools, ...d7WriteTools]) {
+      expect(directNames.has(toolName)).toBe(true);
+      expect(DIRECT_REALTIME_SERVER_TOOL_NAMES.has(toolName)).toBe(true);
+      expect(subagentServerNames.has(toolName)).toBe(true);
+    }
+    for (const toolName of d7ReadTools) {
+      expect(RealtimeVoiceTools.requiredScopeForRealtimeTool(toolName)).toBe(
+        AuthOrchestrationReadScope,
+      );
+    }
+    for (const toolName of d7WriteTools) {
+      expect(RealtimeVoiceTools.requiredScopeForRealtimeTool(toolName)).toBe(
+        AuthOrchestrationOperateScope,
+      );
+    }
   }),
 );
 
