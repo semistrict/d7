@@ -1660,7 +1660,7 @@ const layerWorkflowToolkit = servedToolkitRegistration(WorkflowToolkit, Workflow
 
 export const layerMessageToolkit = servedToolkitRegistration(MessageToolkit, MessageHandlers.layer);
 
-export const layerDockyardTaskToolkit = toolkitRegistration(
+export const layerDockyardTaskToolkit = servedToolkitRegistration(
   DockyardTaskToolkit,
   DockyardTaskHandlers.layer,
 ).pipe(Layer.provide(DockyardTaskClient.layer));

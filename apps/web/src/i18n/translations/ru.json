@@ -16021,6 +16021,66 @@
       }
     ]
   ],
+  "d7e5f0ad08af25de": [
+    [
+      "count",
+      "plural",
+      {
+        "one": "Checked workstreams",
+        "other": ["Checked workstreams ", ["count"], " times"]
+      }
+    ]
+  ],
+  "debab960517ffa4c": [
+    [
+      "count",
+      "plural",
+      {
+        "one": "Tried to check workstreams",
+        "other": ["Tried to check workstreams ", ["count"], " times"]
+      }
+    ]
+  ],
+  "1b1191cb53d8068b": [
+    [
+      "count",
+      "plural",
+      {
+        "one": "Updated workstream",
+        "other": ["Updated workstreams ", ["count"], " times"]
+      }
+    ]
+  ],
+  "3f8f396ca244fd5b": [
+    [
+      "count",
+      "plural",
+      {
+        "one": "Tried to update workstream",
+        "other": ["Tried to update workstreams ", ["count"], " times"]
+      }
+    ]
+  ],
+  "82e07ae0a1df375a": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Filed ", ["count"], " workstream task"],
+        "other": ["Filed ", ["count"], " workstream tasks"]
+      }
+    ]
+  ],
+  "2016214a69c72e3e": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tried to file ", ["count"], " workstream task"],
+        "other": ["Tried to file ", ["count"], " workstream tasks"]
+      }
+    ]
+  ],
   "9a2efe20414f4b20": "Вывод терминала, независимо от блоков кода и диффов.",
   "9a31dcf7a4717ebd": ["Не удалось добавить «", ["name"], "»"],
   "9a31e29d56f5ffe8": "Вход",
@@ -19457,6 +19517,15 @@
   "bab82f0afb2e27af": "Разрешите доступ к использованию, чтобы показать лимиты этого агента.",
   "bad8d825cfbc6c4c": "Авто",
   "badd5d18a9ce67c5": "Отправить сообщение",
+  "34ea7d625f83a21a": "List workstreams",
+  "e1a0067bae0d2140": "Create a workstream",
+  "59fd41646f65f191": "Read a workstream",
+  "5e0a7dbbaf866e00": "Update a workstream",
+  "c3b16fd8561413c1": "Add a workstream item",
+  "400dc21e81a24d41": "Link a thread to a workstream",
+  "ddd253154b300626": "Suggest a task",
+  "44529036a92c5893": "Schedule a rollout",
+  "3813858f36711ab6": "List workstream tasks",
   "bae08e8a0a01c39a": "Отправьте сообщение, прежде чем оставлять отзыв.",
   "bae60e3f04d27020": "Обновить issue",
   "bae66b38e31db722": "Обновлять доступность, версии и состояние авторизации провайдеров. Каталог моделей обновляется вместе с проверкой обновлений провайдеров.",

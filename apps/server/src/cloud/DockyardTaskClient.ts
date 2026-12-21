@@ -101,6 +101,44 @@ export interface DockyardListTasksQuery {
   readonly status?: WorkstreamTaskListStatus | undefined;
 }
 
+export type WorkstreamTemplate = "feature" | "migration" | "bug_sweep" | "research" | "custom";
+export type WorkstreamStatus = "active" | "paused" | "completed" | "archived";
+export type WorkstreamItemKind = "task" | "check" | "note";
+
+export interface DockyardCreateWorkstreamPayload {
+  readonly title: string;
+  readonly goal?: string | undefined;
+  readonly template?: WorkstreamTemplate | undefined;
+  readonly teamSlug?: string | null | undefined;
+  readonly teamId?: string | null | undefined;
+}
+
+export interface DockyardUpdateWorkstreamPayload {
+  readonly title?: string | undefined;
+  readonly goal?: string | undefined;
+  readonly status?: WorkstreamStatus | undefined;
+  readonly teamSlug?: string | null | undefined;
+  readonly teamId?: string | null | undefined;
+}
+
+export interface DockyardAddWorkstreamItemPayload {
+  readonly kind: WorkstreamItemKind;
+  readonly title: string;
+  readonly body?: string | undefined;
+  readonly status?: string | null | undefined;
+  readonly prompt?: string | undefined;
+  readonly schedule?: WorkstreamTaskScheduleInput | undefined;
+  readonly provenance?: WorkstreamTaskProvenance | undefined;
+}
+
+export interface DockyardLinkWorkstreamThreadPayload {
+  readonly threadId: string;
+  readonly environmentId?: string | null | undefined;
+  readonly title?: string | undefined;
+  readonly branch?: string | null | undefined;
+  readonly shareWithWorkstream?: boolean | undefined;
+}
+
 export interface DockyardCreateWorkstreamTaskPayload {
   readonly kind: "task";
   readonly title: string;
@@ -393,6 +431,24 @@ export class DockyardTaskClient extends Context.Service<
     ) => Effect.Effect<DockyardJsonObject, OrchestratorMcpFailure>;
     readonly listWorkstreams: (
       teamSlug?: string,
+    ) => Effect.Effect<DockyardJsonObject, OrchestratorMcpFailure>;
+    readonly createWorkstream: (
+      payload: DockyardCreateWorkstreamPayload,
+    ) => Effect.Effect<DockyardJsonObject, OrchestratorMcpFailure>;
+    readonly getWorkstream: (
+      workstreamId: string,
+    ) => Effect.Effect<DockyardJsonObject, OrchestratorMcpFailure>;
+    readonly updateWorkstream: (
+      workstreamId: string,
+      payload: DockyardUpdateWorkstreamPayload,
+    ) => Effect.Effect<DockyardJsonObject, OrchestratorMcpFailure>;
+    readonly addWorkstreamItem: (
+      workstreamId: string,
+      payload: DockyardAddWorkstreamItemPayload,
+    ) => Effect.Effect<DockyardJsonObject, OrchestratorMcpFailure>;
+    readonly linkWorkstreamThread: (
+      workstreamId: string,
+      payload: DockyardLinkWorkstreamThreadPayload,
     ) => Effect.Effect<DockyardJsonObject, OrchestratorMcpFailure>;
     readonly createWorkstreamTask: (
       workstreamId: string,
@@ -696,6 +752,42 @@ const make = Effect.gen(function* () {
       const search = teamSlug ? `?teamSlug=${encodeURIComponent(teamSlug)}` : "";
       return yield* requestJson("GET", `/api/dockyard/workstreams${search}`);
     }),
+    createWorkstream: Effect.fn("DockyardTaskClient.createWorkstream")(function* (payload) {
+      return yield* requestJson("POST", "/api/dockyard/workstreams", payload);
+    }),
+    getWorkstream: Effect.fn("DockyardTaskClient.getWorkstream")(function* (workstreamId) {
+      return yield* requestJson(
+        "GET",
+        `/api/dockyard/workstreams/${encodeURIComponent(workstreamId)}`,
+      );
+    }),
+    updateWorkstream: Effect.fn("DockyardTaskClient.updateWorkstream")(
+      function* (workstreamId, payload) {
+        return yield* requestJson(
+          "PATCH",
+          `/api/dockyard/workstreams/${encodeURIComponent(workstreamId)}`,
+          payload,
+        );
+      },
+    ),
+    addWorkstreamItem: Effect.fn("DockyardTaskClient.addWorkstreamItem")(
+      function* (workstreamId, payload) {
+        return yield* requestJson(
+          "POST",
+          `/api/dockyard/workstreams/${encodeURIComponent(workstreamId)}/items`,
+          payload,
+        );
+      },
+    ),
+    linkWorkstreamThread: Effect.fn("DockyardTaskClient.linkWorkstreamThread")(
+      function* (workstreamId, payload) {
+        return yield* requestJson(
+          "POST",
+          `/api/dockyard/workstreams/${encodeURIComponent(workstreamId)}/threads`,
+          payload,
+        );
+      },
+    ),
     createWorkstreamTask: Effect.fn("DockyardTaskClient.createWorkstreamTask")(
       function* (workstreamId, payload) {
         return yield* requestJson(

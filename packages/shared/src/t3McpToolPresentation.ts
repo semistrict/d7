@@ -97,7 +97,10 @@ export type T3McpToolSummaryAction =
   | "html-render"
   | "send-to-user"
   | "feedback"
-  | "tool-search";
+  | "tool-search"
+  | "workstream-read"
+  | "workstream-write"
+  | "workstream-task";
 
 export interface T3McpToolDefinition {
   readonly displayName: string;
@@ -495,6 +498,21 @@ const T3_MCP_TOOL_DEFINITIONS = {
   send_to_user: tool(["Send", "Sending", "Sent", "a message"], "send-to-user"),
   t3_feedback: tool(["Write", "Writing", "Wrote", "T3 feedback"], "feedback"),
   tool_search: tool(["Search", "Searching", "Searched", "T3 tools"], "tool-search"),
+  d7_list_workstreams: tool(["List", "Listing", "Listed", "workstreams"], "workstream-read"),
+  d7_create_workstream: tool(["Create", "Creating", "Created", "a workstream"], "workstream-write"),
+  d7_get_workstream: tool(["Read", "Reading", "Read", "a workstream"], "workstream-read"),
+  d7_update_workstream: tool(["Update", "Updating", "Updated", "a workstream"], "workstream-write"),
+  d7_add_workstream_item: tool(["Add", "Adding", "Added", "a workstream item"], "workstream-write"),
+  d7_link_workstream_thread: tool(
+    ["Link", "Linking", "Linked", "a thread to a workstream"],
+    "workstream-write",
+  ),
+  d7_suggest_task: tool(["Suggest", "Suggesting", "Suggested", "a task"], "workstream-task"),
+  d7_schedule_rollout: tool(
+    ["Schedule", "Scheduling", "Scheduled", "a rollout"],
+    "workstream-task",
+  ),
+  d7_list_tasks: tool(["List", "Listing", "Listed", "workstream tasks"], "workstream-read"),
 } satisfies Record<string, T3McpToolDefinition>;
 
 /** Every T3 MCP tool with row and summary copy; the server type-checks its toolkits against it. */

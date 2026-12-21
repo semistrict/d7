@@ -2716,6 +2716,75 @@ export function summarizeT3ToolCalls(
           );
       break;
     }
+    case "workstream-read": {
+      const count = selected.length;
+      label = done
+        ? resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`Checked workstreams`,
+                other: part`Checked workstreams ${{ count }} times`,
+              },
+            )}`,
+          )
+        : resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`Tried to check workstreams`,
+                other: part`Tried to check workstreams ${{ count }} times`,
+              },
+            )}`,
+          );
+      break;
+    }
+    case "workstream-write": {
+      const count = selected.length;
+      label = done
+        ? resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`Updated workstream`,
+                other: part`Updated workstreams ${{ count }} times`,
+              },
+            )}`,
+          )
+        : resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`Tried to update workstream`,
+                other: part`Tried to update workstreams ${{ count }} times`,
+              },
+            )}`,
+          );
+      break;
+    }
+    case "workstream-task": {
+      const count = selected.length;
+      label = done
+        ? resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`Filed ${{ count }} workstream task`,
+                other: part`Filed ${{ count }} workstream tasks`,
+              },
+            )}`,
+          )
+        : resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`Tried to file ${{ count }} workstream task`,
+                other: part`Tried to file ${{ count }} workstream tasks`,
+              },
+            )}`,
+          );
+      break;
+    }
   }
   return { label, failedCount };
 }

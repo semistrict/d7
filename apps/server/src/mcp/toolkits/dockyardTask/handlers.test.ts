@@ -769,10 +769,118 @@ it.effect(
 
         yield* Ref.set(credentialsRef, makeCredentials());
         expect(yield* listTools).toEqual([
+          "d7_list_workstreams",
+          "d7_create_workstream",
+          "d7_get_workstream",
+          "d7_update_workstream",
+          "d7_add_workstream_item",
+          "d7_link_workstream_thread",
           "d7_suggest_task",
           "d7_schedule_rollout",
           "d7_list_tasks",
         ]);
       }),
     ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect(
+  "d7 workstream CRUD & link tools forward payloads and default link thread to caller scope",
+  () =>
+    Effect.gen(function* () {
+      const http = makeMockHttpClient((request) => {
+        const parsed = new URL(request.url);
+        if (parsed.pathname === "/api/dockyard/workstreams" && request.method === "POST") {
+          return { status: 201, body: { workstream: { id: "ws_1", title: "Polish" } } };
+        }
+        if (parsed.pathname === "/api/dockyard/workstreams" && request.method === "GET") {
+          return { status: 200, body: { workstreams: [{ id: "ws_1" }] } };
+        }
+        if (parsed.pathname === "/api/dockyard/workstreams/ws_1" && request.method === "GET") {
+          return { status: 200, body: { workstream: { id: "ws_1" }, items: [], threads: [] } };
+        }
+        if (parsed.pathname === "/api/dockyard/workstreams/ws_1" && request.method === "PATCH") {
+          return { status: 200, body: { workstream: { id: "ws_1", status: "paused" } } };
+        }
+        if (
+          parsed.pathname === "/api/dockyard/workstreams/ws_1/items" &&
+          request.method === "POST"
+        ) {
+          return { status: 201, body: { item: { id: "item_1", kind: "check" } } };
+        }
+        if (
+          parsed.pathname === "/api/dockyard/workstreams/ws_1/threads" &&
+          request.method === "POST"
+        ) {
+          return { status: 200, body: { threads: [{ threadId: TEST_THREAD_ID }] } };
+        }
+        return { status: 404, body: { error: "not found" } };
+      });
+      const codexInstanceId = ProviderInstanceId.make("codex");
+      const testLayer = makeHandlerTestLayer({
+        credentials: makeCredentials(),
+        httpLayer: http.layer,
+        threadShell: makeThreadShell({ providerInstanceId: codexInstanceId }),
+        scope: {
+          thread: {
+            threadId: TEST_THREAD_ID,
+            providerSessionId: "provider-session-1",
+            providerInstanceId: codexInstanceId,
+          },
+        },
+      });
+
+      yield* Effect.gen(function* () {
+        const created = yield* callTool("d7_create_workstream", {
+          title: "Collaborative features polish",
+          goal: "Polish workstream & multiplayer UX",
+          teamSlug: "core-eng",
+        });
+        expect(created).toEqual({ workstream: { id: "ws_1", title: "Polish" } });
+
+        const listed = yield* callTool("d7_list_workstreams", { teamSlug: "core-eng" });
+        expect(listed).toEqual({ workstreams: [{ id: "ws_1" }] });
+
+        const detail = yield* callTool("d7_get_workstream", { workstreamId: "ws_1" });
+        expect(detail).toEqual({ workstream: { id: "ws_1" }, items: [], threads: [] });
+
+        const updated = yield* callTool("d7_update_workstream", {
+          workstreamId: "ws_1",
+          status: "paused",
+        });
+        expect(updated).toEqual({ workstream: { id: "ws_1", status: "paused" } });
+
+        const addedItem = yield* callTool("d7_add_workstream_item", {
+          workstreamId: "ws_1",
+          kind: "check",
+          title: "CI green",
+          status: "passing",
+        });
+        expect(addedItem).toEqual({ item: { id: "item_1", kind: "check" } });
+
+        const linked = yield* callTool("d7_link_workstream_thread", {
+          workstreamId: "ws_1",
+          shareWithWorkstream: true,
+        });
+        expect(linked).toEqual({ threads: [{ threadId: TEST_THREAD_ID }] });
+      }).pipe(Effect.provide(testLayer));
+
+      expect(
+        http.requests.map((r) => {
+          const parsed = new URL(r.url);
+          return `${r.method} ${parsed.pathname}${parsed.search}`;
+        }),
+      ).toEqual([
+        "POST /api/dockyard/workstreams",
+        "GET /api/dockyard/workstreams?teamSlug=core-eng",
+        "GET /api/dockyard/workstreams/ws_1",
+        "PATCH /api/dockyard/workstreams/ws_1",
+        "POST /api/dockyard/workstreams/ws_1/items",
+        "POST /api/dockyard/workstreams/ws_1/threads",
+      ]);
+      expect(http.requests[5]?.body).toMatchObject({
+        threadId: TEST_THREAD_ID,
+        environmentId: TEST_ENV_ID,
+        shareWithWorkstream: true,
+      });
+    }),
 );

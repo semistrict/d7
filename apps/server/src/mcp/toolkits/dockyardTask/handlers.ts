@@ -36,6 +36,134 @@ function extractCreatedTaskId(response: DockyardTaskClient.DockyardJsonObject): 
 }
 
 const handlers = {
+  d7_list_workstreams: McpToolAccess.reads((input) =>
+    Effect.gen(function* () {
+      const client = yield* DockyardTaskClient.DockyardTaskClient;
+      return yield* client.listWorkstreams(input.teamSlug);
+    }),
+  ),
+
+  d7_create_workstream: McpToolAccess.writes(
+    (input) =>
+      Effect.gen(function* () {
+        const client = yield* DockyardTaskClient.DockyardTaskClient;
+        return yield* client.createWorkstream({
+          title: input.title,
+          ...(input.goal === undefined ? {} : { goal: input.goal }),
+          ...(input.template === undefined ? {} : { template: input.template }),
+          ...(input.teamSlug === undefined ? {} : { teamSlug: input.teamSlug }),
+          ...(input.teamId === undefined ? {} : { teamId: input.teamId }),
+        });
+      }),
+    { linkedCallers: { refused: "create D7 workstreams" } },
+  ),
+
+  d7_get_workstream: McpToolAccess.reads((input) =>
+    Effect.gen(function* () {
+      const client = yield* DockyardTaskClient.DockyardTaskClient;
+      return yield* client.getWorkstream(input.workstreamId);
+    }),
+  ),
+
+  d7_update_workstream: McpToolAccess.writes(
+    (input) =>
+      Effect.gen(function* () {
+        const client = yield* DockyardTaskClient.DockyardTaskClient;
+        return yield* client.updateWorkstream(input.workstreamId, {
+          ...(input.title === undefined ? {} : { title: input.title }),
+          ...(input.goal === undefined ? {} : { goal: input.goal }),
+          ...(input.status === undefined ? {} : { status: input.status }),
+          ...(input.teamSlug === undefined ? {} : { teamSlug: input.teamSlug }),
+          ...(input.teamId === undefined ? {} : { teamId: input.teamId }),
+        });
+      }),
+    { linkedCallers: { refused: "update D7 workstreams" } },
+  ),
+
+  d7_add_workstream_item: McpToolAccess.writes(
+    (input) =>
+      Effect.gen(function* () {
+        const scope = yield* McpInvocationContext.McpInvocationContext;
+        const client = yield* DockyardTaskClient.DockyardTaskClient;
+
+        let schedule: DockyardTaskClient.WorkstreamTaskScheduleInput | undefined;
+        if (input.schedule !== undefined) {
+          const scheduledAt =
+            input.schedule.scheduledAtIso === undefined
+              ? undefined
+              : yield* parseIsoTimestamp(input.schedule.scheduledAtIso, "schedule.scheduledAtIso");
+          const delayMs =
+            input.schedule.delayHours === undefined
+              ? undefined
+              : Math.round(input.schedule.delayHours * MS_PER_HOUR);
+          const triggerKind =
+            input.schedule.triggerKind ??
+            (input.schedule.dependsOnTaskId !== undefined
+              ? "after_task"
+              : scheduledAt !== undefined
+                ? "at_time"
+                : "immediate");
+          schedule = {
+            triggerKind,
+            ...(scheduledAt === undefined ? {} : { scheduledAt }),
+            ...(input.schedule.dependsOnTaskId === undefined
+              ? {}
+              : { dependsOnTaskId: input.schedule.dependsOnTaskId }),
+            ...(delayMs === undefined ? {} : { delayMs }),
+            ...(input.schedule.avoidWeekends === undefined
+              ? {}
+              : { avoidWeekends: input.schedule.avoidWeekends }),
+            ...(input.schedule.timezone === undefined ? {} : { timezone: input.schedule.timezone }),
+            ...(input.schedule.gateMode === undefined ? {} : { gateMode: input.schedule.gateMode }),
+          };
+        }
+
+        const provenance =
+          input.kind === "task"
+            ? yield* client.collectProvenance(scope, input.relevantPaths)
+            : undefined;
+
+        return yield* client.addWorkstreamItem(input.workstreamId, {
+          kind: input.kind,
+          title: input.title,
+          ...(input.body === undefined ? {} : { body: input.body }),
+          ...(input.status === undefined ? {} : { status: input.status }),
+          ...(input.prompt === undefined ? {} : { prompt: input.prompt }),
+          ...(schedule === undefined ? {} : { schedule }),
+          ...(provenance === undefined ? {} : { provenance }),
+        });
+      }),
+    { linkedCallers: { refused: "add D7 workstream items" } },
+  ),
+
+  d7_link_workstream_thread: McpToolAccess.writes(
+    (input) =>
+      Effect.gen(function* () {
+        const scope = yield* McpInvocationContext.McpInvocationContext;
+        const client = yield* DockyardTaskClient.DockyardTaskClient;
+        const provenance = yield* client.collectProvenance(scope);
+        const threadId = input.threadId ?? scope.thread?.threadId;
+        if (!threadId) {
+          return yield* new OrchestratorMcpFailure({
+            code: "invalid_request",
+            message: "threadId is required when calling outside a thread.",
+          });
+        }
+        const resolvedTitle = input.title ?? provenance.source.threadTitle ?? undefined;
+        const resolvedBranch = input.branch ?? provenance.checkouts[0]?.branch ?? undefined;
+        return yield* client.linkWorkstreamThread(input.workstreamId, {
+          threadId,
+          environmentId: provenance.source.environmentId,
+          ...(resolvedTitle === undefined ? {} : { title: resolvedTitle }),
+          ...(resolvedBranch === undefined ? {} : { branch: resolvedBranch }),
+          ...(input.shareWithWorkstream === undefined
+            ? {}
+            : { shareWithWorkstream: input.shareWithWorkstream }),
+        });
+      }),
+    { linkedCallers: { refused: "link threads to D7 workstreams" } },
+  ),
+
   d7_suggest_task: McpToolAccess.writes(
     (input) =>
       Effect.gen(function* () {
