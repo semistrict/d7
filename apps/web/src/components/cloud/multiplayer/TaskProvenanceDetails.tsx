@@ -170,6 +170,7 @@ export function TaskProvenanceDetails({
           />
           <PopoverPopup
             align="start"
+            side={compact ? "top" : "bottom"}
             width="md"
             padding="compact"
             data-task-provenance-popover="true"

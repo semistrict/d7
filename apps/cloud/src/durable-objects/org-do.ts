@@ -2893,13 +2893,28 @@ export class OrgDO extends DurableObject<AppEnv> {
     this.recomputeNextAlarmSync();
   }
 
-  private listOrgTasksSync(viewerUserId: string): {
+  private listOrgTasksSync(
+    viewerUserId: string,
+    filters?: {
+      readonly workstreamId?: string | null;
+      readonly status?: "ready" | "scheduled" | "claimed" | "todo" | "done" | "all" | null;
+    },
+  ): {
     readonly tasks: Array<OrgPickupableTask>;
     readonly pendingSuggestions: Array<OrgPickupableTask>;
   } {
-    const workstreamRows = this.ctx.storage.sql
-      .exec<WorkstreamRow>("SELECT * FROM org_workstreams WHERE status != 'archived'")
-      .toArray();
+    const filterWsId = cleanOptionalId(filters?.workstreamId);
+    const filterStatus = filters?.status ?? null;
+    const workstreamRows = filterWsId
+      ? this.ctx.storage.sql
+          .exec<WorkstreamRow>(
+            "SELECT * FROM org_workstreams WHERE id = ? AND status != 'archived'",
+            filterWsId,
+          )
+          .toArray()
+      : this.ctx.storage.sql
+          .exec<WorkstreamRow>("SELECT * FROM org_workstreams WHERE status != 'archived'")
+          .toArray();
     const wsById = new Map<string, WorkstreamRow>();
     for (const ws of workstreamRows) {
       wsById.set(ws.id, ws);
@@ -2907,15 +2922,44 @@ export class OrgDO extends DurableObject<AppEnv> {
     const checkStatsByWs = this.getAllWorkstreamCheckStatsSync();
     const emptyChecks = { totalCheckCount: 0, passingCheckCount: 0, failingCheckCount: 0 };
 
+    const whereClauses: Array<string> = [
+      "i.kind = 'task'",
+      "i.filing_state = 'filed'",
+      "w.status != 'archived'",
+    ];
+    const queryParams: Array<string | number> = [];
+    if (filterWsId) {
+      whereClauses.push("i.workstream_id = ?");
+      queryParams.push(filterWsId);
+    }
+    if (filterStatus === "done") {
+      whereClauses.push("i.status = 'done'");
+    } else if (filterStatus === "all") {
+      // Include both open and done filed tasks.
+    } else if (filterStatus === "ready") {
+      whereClauses.push("COALESCE(i.status, 'todo') != 'done'");
+      whereClauses.push(
+        "(i.schedule_state = 'ready' OR (i.schedule_state = 'none' AND i.prompt IS NOT NULL AND length(trim(i.prompt)) > 0))",
+      );
+    } else if (filterStatus === "scheduled") {
+      whereClauses.push("COALESCE(i.status, 'todo') != 'done'");
+      whereClauses.push("i.schedule_state IN ('scheduled', 'waiting', 'paused')");
+    } else if (filterStatus === "claimed") {
+      whereClauses.push("COALESCE(i.status, 'todo') != 'done'");
+      whereClauses.push("i.claimed_by_user_id IS NOT NULL");
+    } else if (filterStatus === "todo") {
+      whereClauses.push("COALESCE(i.status, 'todo') = 'todo'");
+    } else {
+      whereClauses.push("COALESCE(i.status, 'todo') != 'done'");
+    }
+    queryParams.push(MAX_ORG_PICKUP_TASKS);
+
     const filedRows = this.ctx.storage.sql
       .exec<WorkstreamItemRow>(
         `SELECT i.*
          FROM org_workstream_items i
          INNER JOIN org_workstreams w ON w.id = i.workstream_id
-         WHERE i.kind = 'task'
-           AND i.filing_state = 'filed'
-           AND COALESCE(i.status, 'todo') != 'done'
-           AND w.status != 'archived'
+         WHERE ${whereClauses.join(" AND ")}
          ORDER BY
            CASE
              WHEN i.schedule_state = 'ready' AND i.claimed_by_user_id IS NULL THEN 0
@@ -2932,7 +2976,7 @@ export class OrgDO extends DurableObject<AppEnv> {
            i.created_at DESC,
            i.id ASC
          LIMIT ?`,
-        MAX_ORG_PICKUP_TASKS,
+        ...queryParams,
       )
       .toArray();
 
@@ -2948,17 +2992,31 @@ export class OrgDO extends DurableObject<AppEnv> {
       if (pickup) tasks.push(pickup);
     }
 
-    const pendingRows = this.ctx.storage.sql
-      .exec<WorkstreamItemRow>(
-        `SELECT i.*
-         FROM org_workstream_items i
-         INNER JOIN org_workstreams w ON w.id = i.workstream_id
-         WHERE i.kind = 'task'
-           AND i.filing_state = 'pending'
-           AND w.status != 'archived'
-         ORDER BY i.created_at ASC, i.id ASC`,
-      )
-      .toArray();
+    const pendingRows = filterWsId
+      ? this.ctx.storage.sql
+          .exec<WorkstreamItemRow>(
+            `SELECT i.*
+             FROM org_workstream_items i
+             INNER JOIN org_workstreams w ON w.id = i.workstream_id
+             WHERE i.kind = 'task'
+               AND i.filing_state = 'pending'
+               AND i.workstream_id = ?
+               AND w.status != 'archived'
+             ORDER BY i.created_at ASC, i.id ASC`,
+            filterWsId,
+          )
+          .toArray()
+      : this.ctx.storage.sql
+          .exec<WorkstreamItemRow>(
+            `SELECT i.*
+             FROM org_workstream_items i
+             INNER JOIN org_workstreams w ON w.id = i.workstream_id
+             WHERE i.kind = 'task'
+               AND i.filing_state = 'pending'
+               AND w.status != 'archived'
+             ORDER BY i.created_at ASC, i.id ASC`,
+          )
+          .toArray();
 
     const pendingSuggestions: OrgPickupableTask[] = [];
     for (const row of pendingRows) {
@@ -2979,11 +3037,17 @@ export class OrgDO extends DurableObject<AppEnv> {
     return { tasks, pendingSuggestions };
   }
 
-  async listOrgTasks(viewerUserId: string): Promise<{
+  async listOrgTasks(
+    viewerUserId: string,
+    filters?: {
+      readonly workstreamId?: string | null;
+      readonly status?: "ready" | "scheduled" | "claimed" | "todo" | "done" | "all" | null;
+    },
+  ): Promise<{
     readonly tasks: ReadonlyArray<OrgPickupableTask>;
     readonly pendingSuggestions: ReadonlyArray<OrgPickupableTask>;
   }> {
-    return this.listOrgTasksSync(viewerUserId);
+    return this.listOrgTasksSync(viewerUserId, filters);
   }
 
   async addWorkstreamItem(

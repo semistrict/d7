@@ -4372,6 +4372,50 @@ describe("executable, scheduled, and agent-suggested workstream tasks", () => {
       const updatedDep = wsAfterDelete?.items.find((i) => i.id === depTask.id);
       expect(updatedDep?.schedule?.dependsOnTaskId).toBeNull();
       expect(updatedDep?.schedule?.state).toBe("none");
+
+      // MCP d7_suggest_task sends `summary` (mapped to item.body) and d7_list_tasks filters by workstreamId & status
+      const ws2 = await orgDo.createWorkstream({
+        title: "Secondary Stream",
+        createdByUserId: alice.userId,
+      });
+      const mcpSuggestRes = await handleDockyardRoutes(
+        new Request("https://acme.d7.example/api/dockyard/tasks/suggest", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            workstreamId: ws2.id,
+            title: "Clean up stale feature flag",
+            summary: "Found unused flag while auditing rollout paths.",
+            prompt: "Remove the stale feature flag and update tests.",
+            autoFileAfterMs: 0,
+          }),
+        }),
+        env,
+        alice,
+      );
+      expect(mcpSuggestRes?.status).toBe(201);
+      const mcpSuggested = (await mcpSuggestRes!.json()) as { item: WorkstreamItemRecord };
+      expect(mcpSuggested.item.body).toBe("Found unused flag while auditing rollout paths.");
+
+      const filteredByWsRes = await handleDockyardRoutes(
+        new Request(
+          `https://acme.d7.example/api/dockyard/tasks?workstreamId=${ws2.id}&status=ready`,
+        ),
+        env,
+        alice,
+      );
+      expect(filteredByWsRes?.status).toBe(200);
+      const filteredByWs = (await filteredByWsRes!.json()) as {
+        tasks: ReadonlyArray<OrgPickupableTask>;
+      };
+      expect(filteredByWs.tasks.map((entry) => entry.item.id)).toEqual([mcpSuggested.item.id]);
+
+      const invalidStatusRes = await handleDockyardRoutes(
+        new Request("https://acme.d7.example/api/dockyard/tasks?status=bogus"),
+        env,
+        alice,
+      );
+      expect(invalidStatusRes?.status).toBe(400);
     } finally {
       vi.useRealTimers();
     }

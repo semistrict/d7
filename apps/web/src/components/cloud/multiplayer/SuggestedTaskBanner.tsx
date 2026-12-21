@@ -271,6 +271,9 @@ function SuggestedTaskCard({
     const started = await onBegin(task);
     if (!started) {
       autoFileFiredRef.current = false;
+      if (!hovered && !focused && !scheduleOpen) {
+        resumeFreshCountdown();
+      }
     }
   };
 

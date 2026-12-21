@@ -159,7 +159,36 @@ export async function handleDockyardMultiplayerRoutes(
   // GET /api/dockyard/tasks
   if (pathname === "/api/dockyard/tasks") {
     if (method !== "GET") return json({ error: "Method not allowed." }, 405);
-    const result = await orgDo.listOrgTasks(session.userId);
+    const workstreamIdParam = url.searchParams.get("workstreamId")?.trim() || null;
+    const statusParam = url.searchParams.get("status")?.trim() || null;
+    const VALID_TASK_FILTERS = new Set(["ready", "scheduled", "claimed", "todo", "done", "all"]);
+    if (statusParam !== null && !VALID_TASK_FILTERS.has(statusParam)) {
+      return json(
+        {
+          error:
+            "Invalid status filter. Expected one of: ready, scheduled, claimed, todo, done, all.",
+        },
+        400,
+      );
+    }
+    const filters =
+      workstreamIdParam !== null || statusParam !== null
+        ? {
+            ...(workstreamIdParam !== null ? { workstreamId: workstreamIdParam } : {}),
+            ...(statusParam !== null
+              ? {
+                  status: statusParam as
+                    | "ready"
+                    | "scheduled"
+                    | "claimed"
+                    | "todo"
+                    | "done"
+                    | "all",
+                }
+              : {}),
+          }
+        : undefined;
+    const result = await orgDo.listOrgTasks(session.userId, filters);
     return json(result, 200);
   }
 
@@ -178,6 +207,15 @@ export async function handleDockyardMultiplayerRoutes(
     if (body.body !== undefined && typeof body.body !== "string") {
       return json({ error: "body must be a string." }, 400);
     }
+    if (body.summary !== undefined && typeof body.summary !== "string") {
+      return json({ error: "summary must be a string." }, 400);
+    }
+    const resolvedBody =
+      typeof body.body === "string"
+        ? body.body
+        : typeof body.summary === "string"
+          ? body.summary
+          : undefined;
     if (
       body.workstreamId !== undefined &&
       body.workstreamId !== null &&
@@ -196,7 +234,7 @@ export async function handleDockyardMultiplayerRoutes(
           ? { workstreamId: body.workstreamId as string | null }
           : {}),
         title: rawTitle,
-        ...(typeof body.body === "string" ? { body: body.body } : {}),
+        ...(resolvedBody !== undefined ? { body: resolvedBody } : {}),
         ...(taskFields.prompt !== undefined ? { prompt: taskFields.prompt } : {}),
         ...(taskFields.provenance !== undefined ? { provenance: taskFields.provenance } : {}),
         ...(taskFields.schedule !== undefined ? { schedule: taskFields.schedule } : {}),
