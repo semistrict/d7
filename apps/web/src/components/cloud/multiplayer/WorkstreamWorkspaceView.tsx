@@ -1,3 +1,4 @@
+import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { part, plural, T, useGT, Var } from "gt-react";
 import {
@@ -10,6 +11,7 @@ import {
   CircleAlertIcon,
   CircleDashedIcon,
   ClockIcon,
+  FolderGit2Icon,
   GitBranchIcon,
   HandIcon,
   LayersIcon,
@@ -17,23 +19,28 @@ import {
   LockIcon,
   LogOutIcon,
   MessageSquareIcon,
+  MessageSquarePlusIcon,
   PauseIcon,
   PencilIcon,
   PlayIcon,
   PlusIcon,
   RocketIcon,
+  StarIcon,
   StickyNoteIcon,
   Trash2Icon,
   Undo2Icon,
   UnlinkIcon,
   UserPlusIcon,
   UsersIcon,
+  XIcon,
 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { requestConfirmDialog } from "~/confirmDialog";
 import { isElectron } from "~/env";
+import { useNewThreadHandler } from "~/hooks/useHandleNewThread";
 import type { DockyardContext } from "~/lib/dockyardApi";
-import { useQuietThreadShells } from "~/state/entities";
+import { useProjects, useQuietThreadShells } from "~/state/entities";
+import { usePrimaryEnvironmentId } from "~/state/environments";
 import { cn } from "~/lib/utils";
 import { DockyardMemberAvatar, formatDockyardMemberLabel } from "../DockyardMemberAvatar";
 import { useDockyardContext } from "../DockyardOrgSwitcher";
@@ -89,6 +96,7 @@ import {
   loadWorkstreamDetail,
   popActivePresence,
   pushActivePresence,
+  setPendingDraftWorkstream,
   startFollowingPeer,
   stopFollowingPeer,
   useFollowingUserId,
@@ -98,7 +106,11 @@ import {
 } from "./multiplayerLiveStore";
 import { PeerAvatarStack } from "./PeerAvatarStack";
 import { RichMentionText } from "./RichMentionText";
-import { useBeginWorkstreamTask } from "./taskExecution";
+import {
+  getPrimaryProjectRepoSlug,
+  matchLocalProjectByRepoSlug,
+  useBeginWorkstreamTask,
+} from "./taskExecution";
 import { TaskProvenanceDetails } from "./TaskProvenanceDetails";
 import { UninvitedMentionsBanner } from "./UninvitedMentionsBanner";
 
@@ -1209,17 +1221,26 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
   const [newCheckStatus, setNewCheckStatus] = useState<WorkstreamCheckStatus>("pending");
   const [addingItem, setAddingItem] = useState(false);
   const { beginTask, beginningTaskKey, isBeginningAny } = useBeginWorkstreamTask();
+  const handleNewThread = useNewThreadHandler();
+  const projects = useProjects();
+  const primaryEnvironmentId = usePrimaryEnvironmentId();
   const [updatingStatus, setUpdatingStatus] = useState(false);
+  const [editingTitle, setEditingTitle] = useState(false);
+  const [titleDraft, setTitleDraft] = useState("");
+  const [savingTitle, setSavingTitle] = useState(false);
   const [editingGoal, setEditingGoal] = useState(false);
   const [goalDraft, setGoalDraft] = useState("");
   const [savingGoal, setSavingGoal] = useState(false);
+  const [projectPopoverOpen, setProjectPopoverOpen] = useState(false);
+  const [customProjectInput, setCustomProjectInput] = useState("");
+  const [savingProjects, setSavingProjects] = useState(false);
+  const [startingThread, setStartingThread] = useState(false);
   const [uninvitedState, setUninvitedState] = useState<{
     readonly workstreamId: string;
     readonly candidates: ReadonlyArray<UninvitedMentionCandidate>;
   } | null>(null);
   const [addingUninvited, setAddingUninvited] = useState(false);
   const [linkPopoverOpen, setLinkPopoverOpen] = useState(false);
-  const [shareWithWorkstream, setShareWithWorkstream] = useState(true);
   const [linkingThreadId, setLinkingThreadId] = useState<string | null>(null);
 
   const hasUnreadWorkstreamMentions = mentions.some(
@@ -1593,6 +1614,120 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
     void navigate({ to: "/" });
   };
 
+  const handleSaveTitle = async (event: React.FormEvent) => {
+    event.preventDefault();
+    const trimmed = titleDraft.trim();
+    if (!workstream || !trimmed || savingTitle) return;
+    if (trimmed === workstream.title) {
+      setEditingTitle(false);
+      return;
+    }
+    setSavingTitle(true);
+    const result = await updateWorkstream(workstreamId, { title: trimmed });
+    setSavingTitle(false);
+    if (!result.ok) {
+      toastManager.add({
+        type: "error",
+        title: gt`Could not rename workstream`,
+        description: result.error,
+      });
+      return;
+    }
+    applyWorkstreamUpserted(result.data.workstream);
+    setEditingTitle(false);
+  };
+
+  const workstreamProjectRepos = workstream?.projectRepos ?? [];
+  const usableLocalProjects = projects
+    .filter((project) => project.archivedAt == null && project.isScratch !== true)
+    .toSorted((a, b) => {
+      const aPrimary = primaryEnvironmentId !== null && a.environmentId === primaryEnvironmentId;
+      const bPrimary = primaryEnvironmentId !== null && b.environmentId === primaryEnvironmentId;
+      if (aPrimary !== bPrimary) return aPrimary ? -1 : 1;
+      return a.title.localeCompare(b.title);
+    });
+  const localRepoSlugs: Array<string> = [];
+  const seenLocalRepos = new Set<string>();
+  for (const project of usableLocalProjects) {
+    const slug = getPrimaryProjectRepoSlug(project);
+    const key = slug.toLowerCase();
+    if (!seenLocalRepos.has(key)) {
+      seenLocalRepos.add(key);
+      localRepoSlugs.push(slug);
+    }
+  }
+  const projectRepoLowerSet = new Set(workstreamProjectRepos.map((repo) => repo.toLowerCase()));
+  const addableLocalRepos = localRepoSlugs.filter(
+    (slug) => !projectRepoLowerSet.has(slug.toLowerCase()),
+  );
+
+  const handleUpdateProjectRepos = async (nextRepos: ReadonlyArray<string>) => {
+    if (!workstream || savingProjects) return;
+    setSavingProjects(true);
+    const result = await updateWorkstream(workstreamId, { projectRepos: nextRepos });
+    setSavingProjects(false);
+    if (!result.ok) {
+      toastManager.add({
+        type: "error",
+        title: gt`Could not update workstream projects`,
+        description: result.error,
+      });
+      return;
+    }
+    applyWorkstreamUpserted(result.data.workstream);
+  };
+
+  const handleAddProjectRepo = async (rawSlug: string) => {
+    const clean = rawSlug.trim().replace(/^\/+|\/+$/g, "");
+    if (!clean || projectRepoLowerSet.has(clean.toLowerCase())) return;
+    setCustomProjectInput("");
+    setProjectPopoverOpen(false);
+    await handleUpdateProjectRepos([...workstreamProjectRepos, clean]);
+  };
+
+  const handleRemoveProjectRepo = async (repo: string) => {
+    await handleUpdateProjectRepos(
+      workstreamProjectRepos.filter((entry) => entry.toLowerCase() !== repo.toLowerCase()),
+    );
+  };
+
+  const handleSetPrimaryProjectRepo = async (repo: string) => {
+    const rest = workstreamProjectRepos.filter(
+      (entry) => entry.toLowerCase() !== repo.toLowerCase(),
+    );
+    await handleUpdateProjectRepos([repo, ...rest]);
+  };
+
+  const handleStartNewThread = async (explicitRepo?: string) => {
+    if (!workstream || startingThread) return;
+    const preferredRepo = explicitRepo ?? workstreamProjectRepos[0] ?? null;
+    const matchedProject =
+      (preferredRepo
+        ? matchLocalProjectByRepoSlug(preferredRepo, usableLocalProjects, primaryEnvironmentId)
+        : null) ??
+      usableLocalProjects[0] ??
+      null;
+    if (!matchedProject) {
+      toastManager.add({
+        type: "info",
+        title: gt`No local project available`,
+        description: gt`Open or add a project on your computer to start a thread in this workstream.`,
+      });
+      return;
+    }
+    setStartingThread(true);
+    const created = await handleNewThread(
+      scopeProjectRef(matchedProject.environmentId, matchedProject.id),
+    ).catch(() => null);
+    setStartingThread(false);
+    if (created) {
+      setPendingDraftWorkstream(created.threadId, {
+        id: workstream.id,
+        title: workstream.title,
+      });
+    }
+  };
+
   const handleLinkThread = async (thread: {
     readonly id: string;
     readonly environmentId: string;
@@ -1606,7 +1741,6 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
       environmentId: thread.environmentId,
       title: thread.title,
       branch: thread.branch,
-      shareWithWorkstream,
     });
     setLinkingThreadId(null);
     if (!result.ok) {
@@ -1642,16 +1776,90 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
       <WorkspacePageHeader electron={isElectron} className="border-b border-border/60">
         <div className="flex min-w-0 flex-1 items-center gap-2">
           <LayersIcon className="size-4 shrink-0 text-muted-foreground" />
-          <h1 className="min-w-0 truncate text-sm font-semibold text-foreground">
-            {workstream?.title ?? gt`Workstream`}
-          </h1>
-          {workstream?.teamSlug ? (
-            <Badge variant="secondary" size="sm">
-              @{workstream.teamSlug}
-            </Badge>
-          ) : null}
+          {editingTitle && workstream ? (
+            <form
+              onSubmit={(event) => void handleSaveTitle(event)}
+              className="flex min-w-0 flex-1 items-center gap-1.5"
+            >
+              <div className="min-w-36 max-w-sm flex-1">
+                <Input
+                  size="compact"
+                  autoFocus
+                  aria-label={gt`Workstream title`}
+                  value={titleDraft}
+                  onChange={(event) => setTitleDraft(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === "Escape") {
+                      event.preventDefault();
+                      setEditingTitle(false);
+                    }
+                  }}
+                />
+              </div>
+              <Button
+                type="submit"
+                size="xs"
+                disabled={savingTitle || titleDraft.trim().length === 0}
+                aria-busy={savingTitle}
+              >
+                {savingTitle ? <Spinner size="xs" /> : <CheckIcon />}
+                <T>Save</T>
+              </Button>
+              <Button
+                type="button"
+                size="xs"
+                variant="ghost"
+                disabled={savingTitle}
+                onClick={() => setEditingTitle(false)}
+              >
+                <T>Cancel</T>
+              </Button>
+            </form>
+          ) : (
+            <>
+              <button
+                type="button"
+                disabled={!workstream}
+                onClick={() => {
+                  if (!workstream) return;
+                  setTitleDraft(workstream.title);
+                  setEditingTitle(true);
+                }}
+                className="group inline-flex min-w-0 cursor-pointer items-center gap-1.5 rounded-sm text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+              >
+                <h1 className="min-w-0 truncate text-sm font-semibold text-foreground group-hover:underline">
+                  {workstream?.title ?? gt`Workstream`}
+                </h1>
+                {workstream ? (
+                  <PencilIcon
+                    aria-label={gt`Rename workstream`}
+                    className="size-3 shrink-0 text-muted-foreground opacity-60 transition-opacity group-hover:opacity-100"
+                  />
+                ) : null}
+              </button>
+              {workstream?.teamSlug ? (
+                <Badge variant="secondary" size="sm">
+                  @{workstream.teamSlug}
+                </Badge>
+              ) : null}
+            </>
+          )}
         </div>
         <div className="flex shrink-0 items-center gap-2">
+          {workstream ? (
+            <Button
+              type="button"
+              size="xs"
+              variant="default"
+              data-workstream-new-thread="true"
+              disabled={startingThread}
+              aria-busy={startingThread}
+              onClick={() => void handleStartNewThread()}
+            >
+              {startingThread ? <Spinner size="xs" /> : <MessageSquarePlusIcon />}
+              <T>New thread</T>
+            </Button>
+          ) : null}
           <PeerAvatarStack peers={peers} size="sm" />
           {context && workstream ? (
             <WorkstreamParticipantsPopover
@@ -1787,6 +1995,117 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
                 </div>
               )}
 
+              <div
+                data-workstream-projects="true"
+                className="flex flex-wrap items-center gap-1.5 text-xs"
+              >
+                <span className="mr-0.5 text-2xs font-semibold uppercase tracking-wide text-muted-foreground">
+                  <T>Projects</T>
+                </span>
+                {workstreamProjectRepos.map((repo, index) => {
+                  const isPrimary = index === 0;
+                  return (
+                    <span
+                      key={repo}
+                      className={cn(
+                        "inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-xs",
+                        isPrimary
+                          ? "border-primary/40 bg-primary/8 text-foreground"
+                          : "border-border bg-muted/40 text-muted-foreground",
+                      )}
+                    >
+                      <button
+                        type="button"
+                        disabled={savingProjects || isPrimary}
+                        aria-label={
+                          isPrimary
+                            ? gt`Primary project (default for new threads): ${{ repo }}`
+                            : gt`Set ${{ repo }} as primary project`
+                        }
+                        onClick={() => void handleSetPrimaryProjectRepo(repo)}
+                        className={cn(
+                          "inline-flex items-center gap-1 font-mono text-2xs",
+                          !isPrimary && "cursor-pointer hover:text-foreground",
+                        )}
+                      >
+                        {isPrimary ? (
+                          <StarIcon className="size-3 fill-primary text-primary" />
+                        ) : (
+                          <FolderGit2Icon className="size-3 text-muted-foreground" />
+                        )}
+                        <span>{repo}</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={savingProjects}
+                        aria-label={gt`Remove project ${{ repo }}`}
+                        onClick={() => void handleRemoveProjectRepo(repo)}
+                        className="ml-0.5 cursor-pointer rounded-sm p-0.5 text-muted-foreground hover:text-foreground"
+                      >
+                        <XIcon className="size-3" />
+                      </button>
+                    </span>
+                  );
+                })}
+                <Popover open={projectPopoverOpen} onOpenChange={setProjectPopoverOpen}>
+                  <PopoverTrigger
+                    render={
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="ghost-muted"
+                        disabled={savingProjects}
+                      >
+                        {savingProjects ? <Spinner size="xs" /> : <PlusIcon />}
+                        <T>Add project</T>
+                      </Button>
+                    }
+                  />
+                  <PopoverPopup align="start" width="md" padding="compact">
+                    <div className="flex flex-col gap-2">
+                      {addableLocalRepos.length > 0 ? (
+                        <div className="flex max-h-40 flex-col gap-0.5 overflow-y-auto">
+                          {addableLocalRepos.map((slug) => (
+                            <button
+                              key={slug}
+                              type="button"
+                              onClick={() => void handleAddProjectRepo(slug)}
+                              className="flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left font-mono text-xs text-foreground transition-colors hover:bg-accent"
+                            >
+                              <FolderGit2Icon className="size-3.5 shrink-0 text-muted-foreground" />
+                              <span className="min-w-0 flex-1 truncate">{slug}</span>
+                            </button>
+                          ))}
+                        </div>
+                      ) : null}
+                      <form
+                        onSubmit={(event) => {
+                          event.preventDefault();
+                          void handleAddProjectRepo(customProjectInput);
+                        }}
+                        className="flex items-center gap-1.5"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <Input
+                            size="compact"
+                            placeholder={gt`owner/repo`}
+                            value={customProjectInput}
+                            onChange={(event) => setCustomProjectInput(event.target.value)}
+                          />
+                        </div>
+                        <Button
+                          type="submit"
+                          size="xs"
+                          disabled={customProjectInput.trim().length === 0 || savingProjects}
+                        >
+                          <T>Add</T>
+                        </Button>
+                      </form>
+                    </div>
+                  </PopoverPopup>
+                </Popover>
+              </div>
+
               {activeUninvitedCandidates.length > 0 ? (
                 <UninvitedMentionsBanner
                   targetKind="workstream"
@@ -1872,6 +2191,7 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
                               onClick={() =>
                                 void beginTask(toOrgPickupableTask(workstream, readyItem), {
                                   workstreamGoal: workstream.goal,
+                                  workstreamProjectRepos: workstream.projectRepos,
                                 })
                               }
                             >
@@ -1986,7 +2306,7 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
                     )}
                   >
                     <span>
-                      <T>Notes &amp; Decisions</T>
+                      <T>Skills &amp; Notes</T>
                     </span>
                     <Badge variant={activeTab === "notes" ? "outline" : "secondary"} size="sm">
                       {notes.length}
@@ -1996,6 +2316,14 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
               </div>
 
               <div role="tabpanel" className="flex flex-col gap-4">
+                {activeTab === "notes" ? (
+                  <p className="text-xs text-muted-foreground">
+                    <T>
+                      Workstream notes act as workstream-scoped skills and are automatically loaded
+                      into every thread linked to this workstream.
+                    </T>
+                  </p>
+                ) : null}
                 <form
                   onSubmit={(event) => void handleAddItem(event)}
                   className="flex flex-col gap-2 rounded-lg border border-border bg-muted/20 p-3"
@@ -2289,7 +2617,10 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
                           beginningTaskKey={beginningTaskKey}
                           isBeginningAny={isBeginningAny}
                           onBeginTask={(task) =>
-                            beginTask(task, { workstreamGoal: workstream.goal })
+                            beginTask(task, {
+                              workstreamGoal: workstream.goal,
+                              workstreamProjectRepos: workstream.projectRepos,
+                            })
                           }
                           onUninvitedMentions={(candidates) =>
                             setUninvitedState({ workstreamId, candidates })
@@ -2340,67 +2671,114 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
                       {linkedThreads.length}
                     </Badge>
                   </div>
-                  <Popover open={linkPopoverOpen} onOpenChange={setLinkPopoverOpen}>
-                    <PopoverTrigger
-                      render={
-                        <Button size="xs" variant="outline">
-                          <Link2Icon />
-                          <T>Link thread</T>
-                        </Button>
-                      }
-                    />
-                    <PopoverPopup align="end" width="md" padding="compact">
-                      <div className="flex flex-col gap-1.5">
-                        <p className="px-1.5 py-1 text-2xs font-semibold uppercase tracking-wide text-muted-foreground">
-                          <T>Select a thread to link</T>
-                        </p>
-                        <button
-                          type="button"
-                          onClick={() => setShareWithWorkstream((value) => !value)}
-                          className="flex w-full cursor-pointer items-center gap-2 rounded-md border border-border/70 bg-muted/25 px-2 py-1.5 text-left text-xs transition-colors hover:bg-accent/40"
-                        >
-                          <CheckboxMark checked={shareWithWorkstream} />
-                          <span className="min-w-0 flex-1 text-foreground">
-                            <T>Share with workstream participants</T>
-                          </span>
-                        </button>
-                        {linkableThreads.length === 0 ? (
-                          <p className="px-1.5 py-3 text-center text-xs text-muted-foreground">
-                            <T>No unlinked threads available.</T>
-                          </p>
-                        ) : (
-                          <div className="flex max-h-60 flex-col gap-0.5 overflow-y-auto">
-                            {linkableThreads.map((thread) => (
+                  <div className="flex items-center gap-1.5">
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="default"
+                      disabled={startingThread}
+                      aria-busy={startingThread}
+                      onClick={() => void handleStartNewThread()}
+                    >
+                      {startingThread ? <Spinner size="xs" /> : <MessageSquarePlusIcon />}
+                      <T>New thread</T>
+                    </Button>
+                    {workstreamProjectRepos.length > 1 ? (
+                      <Popover>
+                        <PopoverTrigger
+                          render={
+                            <Button
+                              type="button"
+                              size="icon-xs"
+                              variant="outline"
+                              disabled={startingThread}
+                              aria-label={gt`Start thread in another project`}
+                            >
+                              <ChevronDownIcon />
+                            </Button>
+                          }
+                        />
+                        <PopoverPopup align="end" width="md" padding="compact">
+                          <div className="flex flex-col gap-1">
+                            <p className="px-1.5 py-1 text-2xs font-semibold uppercase tracking-wide text-muted-foreground">
+                              <T>Start thread in project</T>
+                            </p>
+                            {workstreamProjectRepos.map((repo, index) => (
                               <button
-                                key={`${thread.environmentId}:${thread.id}`}
+                                key={repo}
                                 type="button"
-                                disabled={linkingThreadId !== null}
-                                onClick={() =>
-                                  void handleLinkThread({
-                                    id: thread.id,
-                                    environmentId: thread.environmentId,
-                                    title: thread.title,
-                                    branch: thread.branch,
-                                  })
-                                }
-                                className="flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs transition-colors hover:bg-accent"
+                                onClick={() => void handleStartNewThread(repo)}
+                                className="flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left font-mono text-xs text-foreground transition-colors hover:bg-accent"
                               >
-                                <MessageSquareIcon className="size-3.5 shrink-0 text-muted-foreground" />
-                                <span className="min-w-0 flex-1 truncate text-foreground">
-                                  {thread.title}
-                                </span>
-                                {thread.branch ? (
-                                  <span className="max-w-28 shrink-0 truncate font-mono text-3xs text-muted-foreground">
-                                    {thread.branch}
-                                  </span>
-                                ) : null}
+                                {index === 0 ? (
+                                  <StarIcon className="size-3.5 shrink-0 fill-primary text-primary" />
+                                ) : (
+                                  <FolderGit2Icon className="size-3.5 shrink-0 text-muted-foreground" />
+                                )}
+                                <span className="min-w-0 flex-1 truncate">{repo}</span>
                               </button>
                             ))}
                           </div>
-                        )}
-                      </div>
-                    </PopoverPopup>
-                  </Popover>
+                        </PopoverPopup>
+                      </Popover>
+                    ) : null}
+                    <Popover open={linkPopoverOpen} onOpenChange={setLinkPopoverOpen}>
+                      <PopoverTrigger
+                        render={
+                          <Button size="xs" variant="outline">
+                            <Link2Icon />
+                            <T>Link thread</T>
+                          </Button>
+                        }
+                      />
+                      <PopoverPopup align="end" width="md" padding="compact">
+                        <div className="flex flex-col gap-1.5">
+                          <p className="px-1.5 py-1 text-2xs font-semibold uppercase tracking-wide text-muted-foreground">
+                            <T>Select a thread to link</T>
+                          </p>
+                          <p className="px-1.5 text-2xs text-muted-foreground">
+                            <T>
+                              Linked threads are always shared with all workstream participants.
+                            </T>
+                          </p>
+                          {linkableThreads.length === 0 ? (
+                            <p className="px-1.5 py-3 text-center text-xs text-muted-foreground">
+                              <T>No unlinked threads available.</T>
+                            </p>
+                          ) : (
+                            <div className="flex max-h-60 flex-col gap-0.5 overflow-y-auto">
+                              {linkableThreads.map((thread) => (
+                                <button
+                                  key={`${thread.environmentId}:${thread.id}`}
+                                  type="button"
+                                  disabled={linkingThreadId !== null}
+                                  onClick={() =>
+                                    void handleLinkThread({
+                                      id: thread.id,
+                                      environmentId: thread.environmentId,
+                                      title: thread.title,
+                                      branch: thread.branch,
+                                    })
+                                  }
+                                  className="flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs transition-colors hover:bg-accent"
+                                >
+                                  <MessageSquareIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                                  <span className="min-w-0 flex-1 truncate text-foreground">
+                                    {thread.title}
+                                  </span>
+                                  {thread.branch ? (
+                                    <span className="max-w-28 shrink-0 truncate font-mono text-3xs text-muted-foreground">
+                                      {thread.branch}
+                                    </span>
+                                  ) : null}
+                                </button>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      </PopoverPopup>
+                    </Popover>
+                  </div>
                 </div>
 
                 {linkedThreads.length === 0 ? (

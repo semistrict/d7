@@ -119,6 +119,7 @@ export interface WorkstreamSummary {
   readonly template: WorkstreamTemplate;
   readonly teamId: string | null;
   readonly teamSlug: string | null;
+  readonly projectRepos?: ReadonlyArray<string>;
   readonly participantUserIds: ReadonlyArray<string>;
   readonly participantTeamIds: ReadonlyArray<string>;
   readonly taskCount: number;
@@ -159,6 +160,21 @@ export interface WorkstreamDetail {
   readonly workstream: WorkstreamSummary;
   readonly items: ReadonlyArray<WorkstreamItemRecord>;
   readonly threads: ReadonlyArray<WorkstreamLinkedThread>;
+}
+
+export interface WorkstreamSkillNote {
+  readonly id: string;
+  readonly title: string;
+  readonly body: string;
+  readonly updatedAt: number;
+}
+
+export interface ThreadWorkstreamContextEntry {
+  readonly workstreamId: string;
+  readonly title: string;
+  readonly goal: string;
+  readonly projectRepos: ReadonlyArray<string>;
+  readonly notes: ReadonlyArray<WorkstreamSkillNote>;
 }
 
 export interface OrgPresencePeer {

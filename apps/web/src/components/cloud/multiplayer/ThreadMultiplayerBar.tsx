@@ -53,6 +53,7 @@ import {
   stopFollowingPeer,
   useFollowingUserId,
   useMentions,
+  usePendingDraftWorkstream,
   useThreadAccess,
   useThreadPeers,
   useThreadTypingPeers,
@@ -462,13 +463,13 @@ function ThreadMultiplayerBarConnected({
   const threadBranch = useQuietThreadShellSelector(threadRef, selectShellBranch);
   const threadPeers = useThreadPeers(threadId);
   const access = useThreadAccess(threadId);
+  const pendingDraftWorkstream = usePendingDraftWorkstream(threadId);
   const workstreams = useWorkstreams();
   const mentions = useMentions();
   const followingUserId = useFollowingUserId();
   const [participantsOpen, setParticipantsOpen] = useState(false);
   const [savingLeave, setSavingLeave] = useState(false);
   const [linkWorkstreamOpen, setLinkWorkstreamOpen] = useState(false);
-  const [shareWithWorkstream, setShareWithWorkstream] = useState(true);
   const [linkingWorkstreamId, setLinkingWorkstreamId] = useState<string | null>(null);
 
   const visibleWorkstreams = workstreams.filter((item) => item.status !== "archived");
@@ -685,7 +686,6 @@ function ThreadMultiplayerBarConnected({
       environmentId,
       title: threadTitle.trim() || null,
       branch: threadBranch,
-      shareWithWorkstream,
     });
     setLinkingWorkstreamId(null);
     if (!result.ok) {
@@ -707,12 +707,19 @@ function ThreadMultiplayerBarConnected({
     });
   };
 
+  const effectiveLinkedWorkstreams =
+    access?.linkedWorkstreams && access.linkedWorkstreams.length > 0
+      ? access.linkedWorkstreams
+      : pendingDraftWorkstream
+        ? [pendingDraftWorkstream]
+        : undefined;
+
   return (
     <div
       className="flex shrink-0 items-center gap-1.5 [-webkit-app-region:no-drag]"
       data-thread-multiplayer-bar="true"
     >
-      <ThreadWorkstreamChip linkedWorkstreams={access?.linkedWorkstreams} />
+      <ThreadWorkstreamChip linkedWorkstreams={effectiveLinkedWorkstreams} />
       <PeerAvatarStack peers={threadPeers} size="sm" />
 
       <Popover open={participantsOpen} onOpenChange={setParticipantsOpen}>
@@ -890,16 +897,9 @@ function ThreadMultiplayerBarConnected({
                 </div>
                 {linkingWorkstreamId !== null ? <Spinner size="xs" tone="muted" /> : null}
               </div>
-              <button
-                type="button"
-                onClick={() => setShareWithWorkstream((value) => !value)}
-                className="flex w-full cursor-pointer items-center gap-2 rounded-md border border-border/70 bg-muted/25 px-2 py-1.5 text-left text-xs transition-colors hover:bg-accent/40"
-              >
-                <CheckboxMark checked={shareWithWorkstream} />
-                <span className="min-w-0 flex-1 text-foreground">
-                  <T>Share with workstream participants</T>
-                </span>
-              </button>
+              <p className="px-1 text-2xs text-muted-foreground">
+                <T>Linked threads are always shared with all workstream participants.</T>
+              </p>
               <div className="flex max-h-56 flex-col gap-0.5 overflow-y-auto">
                 {visibleWorkstreams.map((workstream) => {
                   const isLinked = linkedWorkstreamIds.has(workstream.id);

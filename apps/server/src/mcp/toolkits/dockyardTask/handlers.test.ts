@@ -834,8 +834,13 @@ it.effect(
           title: "Collaborative features polish",
           goal: "Polish workstream & multiplayer UX",
           teamSlug: "core-eng",
+          projectRepos: ["semistrict/d7"],
         });
-        expect(created).toEqual({ workstream: { id: "ws_1", title: "Polish" } });
+        expect(created).toMatchObject({
+          workstream: { id: "ws_1", title: "Polish" },
+          linkedCurrentThread: false,
+          offerLinkCurrentThread: true,
+        });
 
         const listed = yield* callTool("d7_list_workstreams", { teamSlug: "core-eng" });
         expect(listed).toEqual({ workstreams: [{ id: "ws_1" }] });
@@ -846,6 +851,7 @@ it.effect(
         const updated = yield* callTool("d7_update_workstream", {
           workstreamId: "ws_1",
           status: "paused",
+          projectRepos: ["semistrict/d7", "semistrict/web"],
         });
         expect(updated).toEqual({ workstream: { id: "ws_1", status: "paused" } });
 
@@ -859,7 +865,6 @@ it.effect(
 
         const linked = yield* callTool("d7_link_workstream_thread", {
           workstreamId: "ws_1",
-          shareWithWorkstream: true,
         });
         expect(linked).toEqual({ threads: [{ threadId: TEST_THREAD_ID }] });
       }).pipe(Effect.provide(testLayer));
@@ -877,10 +882,15 @@ it.effect(
         "POST /api/dockyard/workstreams/ws_1/items",
         "POST /api/dockyard/workstreams/ws_1/threads",
       ]);
+      expect(http.requests[0]?.body).toMatchObject({
+        projectRepos: ["semistrict/d7"],
+      });
+      expect(http.requests[3]?.body).toMatchObject({
+        projectRepos: ["semistrict/d7", "semistrict/web"],
+      });
       expect(http.requests[5]?.body).toMatchObject({
         threadId: TEST_THREAD_ID,
         environmentId: TEST_ENV_ID,
-        shareWithWorkstream: true,
       });
     }),
 );

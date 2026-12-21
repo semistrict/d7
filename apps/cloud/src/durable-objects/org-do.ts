@@ -44,6 +44,7 @@ import type {
   ThreadAccessSummary,
   ThreadLinkedWorkstreamRef,
   ThreadPromptSuggestionStatus,
+  ThreadWorkstreamContextEntry,
   UninvitedMentionCandidate,
   WorkstreamAuthor,
   WorkstreamCheckStatus,
@@ -51,6 +52,7 @@ import type {
   WorkstreamItemKind,
   WorkstreamItemRecord,
   WorkstreamLinkedThread,
+  WorkstreamSkillNote,
   WorkstreamStatus,
   WorkstreamSummary,
   WorkstreamTaskClaim,
@@ -495,7 +497,34 @@ const MIGRATIONS: ReadonlyArray<SqlMigration> = [
         ON org_workstream_items (claimed_by_user_id)`,
     ],
   },
+  {
+    id: "016_workstream_project_repos",
+    statements: [
+      `ALTER TABLE org_workstreams ADD COLUMN project_repos_json TEXT NOT NULL DEFAULT '[]'`,
+    ],
+  },
 ];
+
+const MAX_WORKSTREAM_PROJECT_REPOS = 12;
+
+function sanitizeWorkstreamProjectRepos(raw: ReadonlyArray<string> | undefined): Array<string> {
+  if (!raw || raw.length === 0) return [];
+  const seen = new Set<string>();
+  const out: Array<string> = [];
+  for (const entry of raw) {
+    const clean = entry
+      .trim()
+      .replace(/^\/+|\/+$/g, "")
+      .slice(0, 200);
+    if (!clean) continue;
+    const key = clean.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(clean);
+    if (out.length >= MAX_WORKSTREAM_PROJECT_REPOS) break;
+  }
+  return out;
+}
 
 interface LivePeerSocket {
   readonly socket: WebSocket;
@@ -520,6 +549,7 @@ type WorkstreamRow = {
   template: string;
   team_id: string | null;
   team_slug: string | null;
+  project_repos_json?: string | null;
   participant_user_ids_json?: string | null;
   participant_team_ids_json?: string | null;
   created_by_user_id: string;
@@ -1604,6 +1634,59 @@ export class OrgDO extends DurableObject<AppEnv> {
     return { participantUserIds, participantTeamIds };
   }
 
+  private parseWorkstreamProjectReposSync(row: WorkstreamRow): Array<string> {
+    if (!row.project_repos_json) return [];
+    return sanitizeWorkstreamProjectRepos(parseScopesJson(row.project_repos_json));
+  }
+
+  private isViewerLinkedWorkstreamParticipantSync(
+    threadId: string,
+    viewerUserId: string,
+    viewerTeamIds: ReadonlySet<string>,
+  ): boolean {
+    const rows = this.ctx.storage.sql
+      .exec<WorkstreamRow>(
+        `SELECT w.*
+         FROM org_workstream_threads wt
+         INNER JOIN org_workstreams w ON w.id = wt.workstream_id
+         WHERE wt.thread_id = ?`,
+        threadId,
+      )
+      .toArray();
+    for (const wsRow of rows) {
+      if (wsRow.created_by_user_id === viewerUserId) return true;
+      const { participantUserIds, participantTeamIds } =
+        this.parseWorkstreamParticipantsSync(wsRow);
+      if (participantUserIds.includes(viewerUserId)) return true;
+      for (const teamId of participantTeamIds) {
+        if (viewerTeamIds.has(teamId)) return true;
+      }
+    }
+    return false;
+  }
+
+  private resolveEffectiveThreadRoleSync(
+    record: StoredThreadAccessRow,
+    viewer: {
+      readonly viewerUserId: string;
+      readonly viewerTeamIds: ReadonlySet<string>;
+      readonly viewerCanWrite: boolean;
+    },
+  ): ThreadAccessRole {
+    const directRole = resolveThreadAccessRole(record, viewer);
+    if (directRole === "owner" || directRole === "collaborate") return directRole;
+    if (
+      this.isViewerLinkedWorkstreamParticipantSync(
+        record.threadId,
+        viewer.viewerUserId,
+        viewer.viewerTeamIds,
+      )
+    ) {
+      return viewer.viewerCanWrite ? "collaborate" : "view";
+    }
+    return directRole;
+  }
+
   private buildWorkstreamSummarySync(row: WorkstreamRow): WorkstreamSummary {
     const itemStats = this.ctx.storage.sql
       .exec<{
@@ -1658,6 +1741,7 @@ export class OrgDO extends DurableObject<AppEnv> {
       )
       .toArray()[0];
     const { participantUserIds, participantTeamIds } = this.parseWorkstreamParticipantsSync(row);
+    const projectRepos = this.parseWorkstreamProjectReposSync(row);
 
     return {
       id: row.id,
@@ -1668,6 +1752,7 @@ export class OrgDO extends DurableObject<AppEnv> {
       template: isWorkstreamTemplate(row.template) ? row.template : "custom",
       teamId: row.team_id,
       teamSlug: row.team_slug,
+      projectRepos,
       participantUserIds,
       participantTeamIds,
       taskCount,
@@ -1881,7 +1966,7 @@ export class OrgDO extends DurableObject<AppEnv> {
         const accessRecord = this.readThreadAccessRowSync(row.thread_id);
         if (accessRecord) {
           const myRole: ThreadAccessRole | null = viewer
-            ? resolveThreadAccessRole(accessRecord, {
+            ? this.resolveEffectiveThreadRoleSync(accessRecord, {
                 viewerUserId: viewer.userId,
                 viewerTeamIds: viewerTeamIds!,
                 viewerCanWrite: viewer.canWrite,
@@ -1904,7 +1989,15 @@ export class OrgDO extends DurableObject<AppEnv> {
         const myRole: ThreadAccessRole | null = viewer
           ? ownerUserId && viewer.userId === ownerUserId
             ? "owner"
-            : "none"
+            : this.isViewerLinkedWorkstreamParticipantSync(
+                  row.thread_id,
+                  viewer.userId,
+                  viewerTeamIds!,
+                )
+              ? viewer.canWrite
+                ? "collaborate"
+                : "view"
+              : "none"
           : null;
         return {
           threadId: row.thread_id,
@@ -1971,6 +2064,7 @@ export class OrgDO extends DurableObject<AppEnv> {
     readonly template?: WorkstreamTemplate;
     readonly teamId?: string | null;
     readonly teamSlug?: string | null;
+    readonly projectRepos?: ReadonlyArray<string>;
     readonly participantUserIds?: ReadonlyArray<string>;
     readonly participantTeamIds?: ReadonlyArray<string>;
     readonly createdByUserId: string;
@@ -1987,6 +2081,8 @@ export class OrgDO extends DurableObject<AppEnv> {
       teamId: input.teamId ?? null,
       teamSlug: input.teamSlug ?? null,
     });
+    const projectRepos = sanitizeWorkstreamProjectRepos(input.projectRepos);
+    const projectReposJson = JSON.stringify(projectRepos);
     const participantUserIds = [
       ...new Set(
         [input.createdByUserId, ...(input.participantUserIds ?? [])]
@@ -2004,9 +2100,9 @@ export class OrgDO extends DurableObject<AppEnv> {
     this.ctx.storage.sql.exec(
       `INSERT INTO org_workstreams (
          id, title, goal, status, template, team_id, team_slug,
-         participant_user_ids_json, participant_team_ids_json,
+         project_repos_json, participant_user_ids_json, participant_team_ids_json,
          created_by_user_id, created_at, updated_at
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       id,
       title,
       goal,
@@ -2014,6 +2110,7 @@ export class OrgDO extends DurableObject<AppEnv> {
       template,
       team.teamId,
       team.teamSlug,
+      projectReposJson,
       participantUserIdsJson,
       participantTeamIdsJson,
       input.createdByUserId,
@@ -2029,6 +2126,7 @@ export class OrgDO extends DurableObject<AppEnv> {
       template,
       team_id: team.teamId,
       team_slug: team.teamSlug,
+      project_repos_json: projectReposJson,
       participant_user_ids_json: participantUserIdsJson,
       participant_team_ids_json: participantTeamIdsJson,
       created_by_user_id: input.createdByUserId,
@@ -2068,6 +2166,7 @@ export class OrgDO extends DurableObject<AppEnv> {
       readonly template?: WorkstreamTemplate;
       readonly teamId?: string | null;
       readonly teamSlug?: string | null;
+      readonly projectRepos?: ReadonlyArray<string>;
     },
   ): Promise<WorkstreamSummary | null> {
     const existing = this.getWorkstreamRowSync(id);
@@ -2087,6 +2186,10 @@ export class OrgDO extends DurableObject<AppEnv> {
       patch.template !== undefined && isWorkstreamTemplate(patch.template)
         ? patch.template
         : existing.template;
+    const projectReposJson =
+      patch.projectRepos !== undefined
+        ? JSON.stringify(sanitizeWorkstreamProjectRepos(patch.projectRepos))
+        : (existing.project_repos_json ?? "[]");
 
     let teamId = existing.team_id;
     let teamSlug = existing.team_slug;
@@ -2106,7 +2209,7 @@ export class OrgDO extends DurableObject<AppEnv> {
 
     this.ctx.storage.sql.exec(
       `UPDATE org_workstreams
-       SET title = ?, goal = ?, status = ?, template = ?, team_id = ?, team_slug = ?, updated_at = ?
+       SET title = ?, goal = ?, status = ?, template = ?, team_id = ?, team_slug = ?, project_repos_json = ?, updated_at = ?
        WHERE id = ?`,
       title,
       goal,
@@ -2114,6 +2217,7 @@ export class OrgDO extends DurableObject<AppEnv> {
       template,
       teamId,
       teamSlug,
+      projectReposJson,
       now,
       id,
     );
@@ -2206,6 +2310,8 @@ export class OrgDO extends DurableObject<AppEnv> {
     if (!updated) return null;
     const summary = this.buildWorkstreamSummarySync(updated);
     this.broadcastEvent({ type: "workstream.upserted", workstream: summary });
+    this.broadcastLinkedThreadsAccessUpdated(workstreamId);
+    this.broadcastWorkstreamThreadsUpdated(workstreamId, summary);
     return summary;
   }
 
@@ -4627,6 +4733,47 @@ export class OrgDO extends DurableObject<AppEnv> {
     }
   }
 
+  async getThreadWorkstreamContext(threadId: string): Promise<Array<ThreadWorkstreamContextEntry>> {
+    const cleanThreadId = threadId.trim();
+    if (!cleanThreadId) return [];
+    const workstreams = this.ctx.storage.sql
+      .exec<WorkstreamRow>(
+        `SELECT w.*
+         FROM org_workstream_threads wt
+         INNER JOIN org_workstreams w ON w.id = wt.workstream_id
+         WHERE wt.thread_id = ? AND w.status != 'archived'
+         ORDER BY wt.linked_at ASC, w.id ASC
+         LIMIT ?`,
+        cleanThreadId,
+        MAX_LINKED_WORKSTREAMS_PER_THREAD,
+      )
+      .toArray();
+    return workstreams.map((wsRow) => {
+      const notes: Array<WorkstreamSkillNote> = this.ctx.storage.sql
+        .exec<{ id: string; title: string; body: string; updated_at: number }>(
+          `SELECT id, title, body, updated_at
+           FROM org_workstream_items
+           WHERE workstream_id = ? AND kind = 'note' AND filing_state = 'filed'
+           ORDER BY created_at ASC, id ASC`,
+          wsRow.id,
+        )
+        .toArray()
+        .map((noteRow) => ({
+          id: noteRow.id,
+          title: noteRow.title,
+          body: noteRow.body,
+          updatedAt: noteRow.updated_at,
+        }));
+      return {
+        workstreamId: wsRow.id,
+        title: wsRow.title,
+        goal: wsRow.goal,
+        projectRepos: this.parseWorkstreamProjectReposSync(wsRow),
+        notes,
+      };
+    });
+  }
+
   private buildThreadAccessSummary(
     record: StoredThreadAccessRow,
     viewerUserId: string,
@@ -4634,7 +4781,7 @@ export class OrgDO extends DurableObject<AppEnv> {
     viewerCanWrite: boolean,
     linkedWorkstreams?: ReadonlyArray<ThreadLinkedWorkstreamRef>,
   ): ThreadAccessSummary {
-    const myRole = resolveThreadAccessRole(record, {
+    const myRole = this.resolveEffectiveThreadRoleSync(record, {
       viewerUserId,
       viewerTeamIds,
       viewerCanWrite,
@@ -4675,7 +4822,7 @@ export class OrgDO extends DurableObject<AppEnv> {
     const record = this.readThreadAccessRowSync(threadId);
     if (!record) return true;
     return (
-      resolveThreadAccessRole(record, {
+      this.resolveEffectiveThreadRoleSync(record, {
         viewerUserId,
         viewerTeamIds,
         viewerCanWrite,
@@ -5298,7 +5445,7 @@ export class OrgDO extends DurableObject<AppEnv> {
     const record = this.readThreadAccessRowSync(threadId);
     if (!record) return null;
     const viewerTeamIds = this.getUserTeamIds(input.viewerUserId, input.viewerLogin);
-    const myRole = resolveThreadAccessRole(record, {
+    const myRole = this.resolveEffectiveThreadRoleSync(record, {
       viewerUserId: input.viewerUserId,
       viewerTeamIds,
       viewerCanWrite: input.viewerCanWrite,
@@ -5341,7 +5488,7 @@ export class OrgDO extends DurableObject<AppEnv> {
       return { ok: false, status: 404, error: "Thread not found." };
     }
     const authorTeamIds = this.getUserTeamIds(input.authorUserId, input.authorLogin);
-    const myRole = resolveThreadAccessRole(access, {
+    const myRole = this.resolveEffectiveThreadRoleSync(access, {
       viewerUserId: input.authorUserId,
       viewerTeamIds: authorTeamIds,
       viewerCanWrite: input.authorCanWrite,
@@ -5770,7 +5917,7 @@ export class OrgDO extends DurableObject<AppEnv> {
       const existingAccess = this.readThreadAccessRowSync(cleanThreadId);
       if (existingAccess && existingAccess.title !== cleanTargetTitle) {
         const actorTeamIds = this.getUserTeamIds(input.actorUserId, input.actorLogin);
-        const actorRole = resolveThreadAccessRole(existingAccess, {
+        const actorRole = this.resolveEffectiveThreadRoleSync(existingAccess, {
           viewerUserId: input.actorUserId,
           viewerTeamIds: actorTeamIds,
           viewerCanWrite: input.actorCanWrite,

@@ -111,6 +111,7 @@ export interface DockyardCreateWorkstreamPayload {
   readonly template?: WorkstreamTemplate | undefined;
   readonly teamSlug?: string | null | undefined;
   readonly teamId?: string | null | undefined;
+  readonly projectRepos?: ReadonlyArray<string> | undefined;
 }
 
 export interface DockyardUpdateWorkstreamPayload {
@@ -119,6 +120,7 @@ export interface DockyardUpdateWorkstreamPayload {
   readonly status?: WorkstreamStatus | undefined;
   readonly teamSlug?: string | null | undefined;
   readonly teamId?: string | null | undefined;
+  readonly projectRepos?: ReadonlyArray<string> | undefined;
 }
 
 export interface DockyardAddWorkstreamItemPayload {

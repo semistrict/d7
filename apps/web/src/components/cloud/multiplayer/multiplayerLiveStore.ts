@@ -1854,6 +1854,41 @@ export function useActiveClaimedTaskForThread(
   );
 }
 
+const pendingDraftWorkstreamByThreadId = new Map<
+  string,
+  { readonly id: string; readonly title: string }
+>();
+
+export function setPendingDraftWorkstream(
+  threadId: string,
+  workstream: { readonly id: string; readonly title: string },
+): void {
+  pendingDraftWorkstreamByThreadId.set(threadId, workstream);
+  notifyListeners();
+}
+
+export function getPendingDraftWorkstream(
+  threadId: string | null | undefined,
+): { readonly id: string; readonly title: string } | null {
+  if (!threadId) return null;
+  return pendingDraftWorkstreamByThreadId.get(threadId) ?? null;
+}
+
+export function clearPendingDraftWorkstream(threadId: string): void {
+  if (!pendingDraftWorkstreamByThreadId.delete(threadId)) return;
+  notifyListeners();
+}
+
+export function usePendingDraftWorkstream(
+  threadId: string | null | undefined,
+): { readonly id: string; readonly title: string } | null {
+  return useSyncExternalStore(
+    subscribeMultiplayerLiveStore,
+    () => getPendingDraftWorkstream(threadId),
+    () => null,
+  );
+}
+
 export function resetMultiplayerLiveStoreForTests(): void {
   unsubscribeContext?.();
   unsubscribeContext = null;
@@ -1862,6 +1897,7 @@ export function resetMultiplayerLiveStoreForTests(): void {
   accessRequestCreatedListeners.clear();
   promptSuggestionCreatedListeners.clear();
   taskDueListeners.clear();
+  pendingDraftWorkstreamByThreadId.clear();
   closeSocket();
   presenceStack.length = 0;
   clearComposerTyping();

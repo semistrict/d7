@@ -188,6 +188,55 @@ function normalizeRepoSlug(raw: string | null | undefined): string | null {
   return parts[0] ?? null;
 }
 
+export function getPrimaryProjectRepoSlug(project: EnvironmentProject): string {
+  const identity = project.repositoryIdentity;
+  if (identity?.owner && identity.name) {
+    return `${identity.owner}/${identity.name}`;
+  }
+  for (const candidate of [
+    identity?.displayName,
+    identity?.origin?.displayName,
+    identity?.locator.remoteUrl,
+    identity?.origin?.remoteUrl,
+  ]) {
+    const normalized = normalizeRepoSlug(candidate);
+    if (normalized) return normalized;
+  }
+  return project.title.trim() || workspaceBasename(project.workspaceRoot);
+}
+
+export function matchLocalProjectByRepoSlug(
+  repoSlug: string | null | undefined,
+  projects: ReadonlyArray<EnvironmentProject>,
+  primaryEnvironmentId: EnvironmentId | null,
+): EnvironmentProject | null {
+  const usableProjects = projects.filter(
+    (project) => project.archivedAt == null && project.isScratch !== true,
+  );
+  const preferredOrder = usableProjects.toSorted((a, b) => {
+    const aPrimary = primaryEnvironmentId !== null && a.environmentId === primaryEnvironmentId;
+    const bPrimary = primaryEnvironmentId !== null && b.environmentId === primaryEnvironmentId;
+    if (aPrimary !== bPrimary) return aPrimary ? -1 : 1;
+    return 0;
+  });
+  const targetSlug = normalizeRepoSlug(repoSlug);
+  const targetRepoName = targetSlug ? (targetSlug.split("/").at(-1) ?? targetSlug) : null;
+
+  if (targetSlug) {
+    const exactMatch = preferredOrder.find((project) => projectRepoSlugs(project).has(targetSlug));
+    if (exactMatch) return exactMatch;
+  }
+  if (targetRepoName) {
+    const basenameMatch = preferredOrder.find((project) => {
+      if (workspaceBasename(project.workspaceRoot) === targetRepoName) return true;
+      if (project.title.trim().toLowerCase() === targetRepoName) return true;
+      return project.repositoryIdentity?.name?.toLowerCase() === targetRepoName;
+    });
+    if (basenameMatch) return basenameMatch;
+  }
+  return null;
+}
+
 function workspaceBasename(workspaceRoot: string): string {
   const trimmed = workspaceRoot.replace(/[\\/]+$/, "");
   const lastSlash = Math.max(trimmed.lastIndexOf("/"), trimmed.lastIndexOf("\\"));
@@ -230,6 +279,7 @@ export function matchProjectForTask(
   task: OrgPickupableTask,
   projects: ReadonlyArray<EnvironmentProject>,
   primaryEnvironmentId: EnvironmentId | null,
+  workstreamProjectRepos?: ReadonlyArray<string>,
 ): TaskExecutionTarget | null {
   const usableProjects = projects.filter(
     (project) => project.archivedAt == null && project.isScratch !== true,
@@ -242,26 +292,15 @@ export function matchProjectForTask(
   });
 
   const primaryCheckout = task.item.provenance?.checkouts[0] ?? null;
-  const targetSlug =
-    normalizeRepoSlug(primaryCheckout?.repoFullName) ??
-    normalizeRepoSlug(primaryCheckout?.remoteUrl);
-  const targetRepoName = targetSlug ? (targetSlug.split("/").at(-1) ?? targetSlug) : null;
-
-  if (targetSlug) {
-    const exactMatch = preferredOrder.find((project) => projectRepoSlugs(project).has(targetSlug));
-    if (exactMatch) {
-      return { kind: "project", project: exactMatch };
-    }
-  }
-
-  if (targetRepoName) {
-    const basenameMatch = preferredOrder.find((project) => {
-      if (workspaceBasename(project.workspaceRoot) === targetRepoName) return true;
-      if (project.title.trim().toLowerCase() === targetRepoName) return true;
-      return project.repositoryIdentity?.name?.toLowerCase() === targetRepoName;
-    });
-    if (basenameMatch) {
-      return { kind: "project", project: basenameMatch };
+  const candidateSlugs = [
+    primaryCheckout?.repoFullName,
+    primaryCheckout?.remoteUrl,
+    ...(workstreamProjectRepos ?? []),
+  ];
+  for (const candidate of candidateSlugs) {
+    const matched = matchLocalProjectByRepoSlug(candidate, preferredOrder, primaryEnvironmentId);
+    if (matched) {
+      return { kind: "project", project: matched };
     }
   }
 
@@ -295,6 +334,7 @@ function resolveLaunchModelSelection(
 
 export interface BeginWorkstreamTaskOptions {
   readonly workstreamGoal?: string | null | undefined;
+  readonly workstreamProjectRepos?: ReadonlyArray<string> | undefined;
   readonly fileFirst?: boolean | undefined;
   readonly onStarted?: (() => void) | undefined;
 }
@@ -394,7 +434,12 @@ export function useBeginWorkstreamTask() {
 
     const serverConfigs = appAtomRegistry.get(environmentServerConfigsAtom);
     const providersByEnv = appAtomRegistry.get(environmentPresentations.providersByEnvironmentAtom);
-    const target = matchProjectForTask(claimedTask, projects, primaryEnvironmentId);
+    const target = matchProjectForTask(
+      claimedTask,
+      projects,
+      primaryEnvironmentId,
+      options?.workstreamProjectRepos,
+    );
 
     if (!target) {
       setBeginningTaskKey(null);

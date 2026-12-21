@@ -186,13 +186,22 @@ const ListWorkstreamsTool = Tool.make("d7_list_workstreams", {
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenWhenDockyardUnlinked);
 
 const CreateWorkstreamTool = Tool.make("d7_create_workstream", {
-  description: "Create a new shared workstream in the active organization.",
+  description:
+    "Create a shared workstream. Defaults projectRepos to the current repo; if linkCurrentThread is omitted, offer to link this thread.",
   parameters: Schema.Struct({
     title: TrimmedNonEmptyString.check(Schema.isMaxLength(200)),
     goal: Schema.optional(Schema.String.check(Schema.isMaxLength(2_000))),
     template: Schema.optional(WorkstreamTemplateSchema),
     teamSlug: Schema.optional(TrimmedNonEmptyString),
     teamId: Schema.optional(TrimmedNonEmptyString),
+    projectRepos: Schema.optional(
+      Schema.Array(TrimmedNonEmptyString)
+        .check(Schema.isMaxLength(12))
+        .annotate({ description: "Repo slugs (first is primary)." }),
+    ),
+    linkCurrentThread: Schema.optional(
+      Schema.Boolean.annotate({ description: "Link current thread immediately." }),
+    ),
   }),
   success: Schema.Record(Schema.String, Schema.Unknown),
   failure: OrchestratorMcpFailure,
@@ -224,7 +233,7 @@ const GetWorkstreamTool = Tool.make("d7_get_workstream", {
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenWhenDockyardUnlinked);
 
 const UpdateWorkstreamTool = Tool.make("d7_update_workstream", {
-  description: "Update a workstream's title, goal, status, or team.",
+  description: "Update a workstream's title, goal, status, team, or projects.",
   parameters: Schema.Struct({
     workstreamId: TrimmedNonEmptyString,
     title: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(200))),
@@ -232,6 +241,11 @@ const UpdateWorkstreamTool = Tool.make("d7_update_workstream", {
     status: Schema.optional(WorkstreamStatusSchema),
     teamSlug: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
     teamId: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
+    projectRepos: Schema.optional(
+      Schema.Array(TrimmedNonEmptyString)
+        .check(Schema.isMaxLength(12))
+        .annotate({ description: "Repo slugs (first is primary)." }),
+    ),
   }),
   success: Schema.Record(Schema.String, Schema.Unknown),
   failure: OrchestratorMcpFailure,
@@ -273,13 +287,12 @@ const AddWorkstreamItemTool = Tool.make("d7_add_workstream_item", {
 
 const LinkWorkstreamThreadTool = Tool.make("d7_link_workstream_thread", {
   description:
-    "Link a thread (defaults to the current thread) to a workstream, optionally sharing it with workstream participants.",
+    "Link a thread (defaults to the current thread) to a workstream. Linked threads are always shared with all workstream participants.",
   parameters: Schema.Struct({
     workstreamId: TrimmedNonEmptyString,
     threadId: Schema.optional(TrimmedNonEmptyString),
     title: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(200))),
     branch: Schema.optional(TrimmedNonEmptyString),
-    shareWithWorkstream: Schema.optional(Schema.Boolean),
   }),
   success: Schema.Record(Schema.String, Schema.Unknown),
   failure: OrchestratorMcpFailure,

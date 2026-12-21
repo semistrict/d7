@@ -104,6 +104,7 @@ export interface WorkstreamSummary {
   readonly template?: WorkstreamTemplate;
   readonly teamId: string | null;
   readonly teamSlug: string | null;
+  readonly projectRepos?: ReadonlyArray<string>;
   readonly participantUserIds?: ReadonlyArray<string>;
   readonly participantTeamIds?: ReadonlyArray<string>;
   readonly taskCount?: number;
@@ -421,6 +422,7 @@ export function createWorkstream(input: {
   readonly template?: WorkstreamTemplate | undefined;
   readonly teamId?: string | null | undefined;
   readonly teamSlug?: string | null | undefined;
+  readonly projectRepos?: ReadonlyArray<string> | undefined;
 }): Promise<DockyardApiResult<{ readonly workstream: WorkstreamSummary }>> {
   return fetchMultiplayerJson("/api/dockyard/workstreams", {
     method: "POST",
@@ -442,6 +444,7 @@ export function updateWorkstream(
     readonly status?: WorkstreamStatus | undefined;
     readonly teamId?: string | null | undefined;
     readonly teamSlug?: string | null | undefined;
+    readonly projectRepos?: ReadonlyArray<string> | undefined;
   },
 ): Promise<DockyardApiResult<{ readonly workstream: WorkstreamSummary }>> {
   return fetchMultiplayerJson(`/api/dockyard/workstreams/${encodeURIComponent(workstreamId)}`, {

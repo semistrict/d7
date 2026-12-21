@@ -80,6 +80,12 @@ import {
 import { newMessageId, newThreadId } from "~/lib/utils";
 import { planAdvanceToNextThread } from "../../advanceToNextThread";
 import { useNewThreadHandler } from "../../hooks/useHandleNewThread";
+import { linkWorkstreamThread } from "../cloud/multiplayer/multiplayerApi";
+import {
+  applyWorkstreamThreadsUpdated,
+  clearPendingDraftWorkstream,
+  getPendingDraftWorkstream,
+} from "../cloud/multiplayer/multiplayerLiveStore";
 import { readPendingWorkspaceDefault } from "../../lib/draftWorkspaceDefaults";
 import { buildThreadRouteParams } from "../../threadRoutes";
 import {
@@ -1690,6 +1696,29 @@ export function useComposerSend(input: ComposerSendInput) {
     let backgroundDraftOpened = false;
     let turnStartSucceeded = false;
     if (failure === null && turnAttachmentsResult._tag === "Success") {
+      if (isLocalDraftThread) {
+        const pendingWorkstream = getPendingDraftWorkstream(threadIdForSend);
+        if (pendingWorkstream) {
+          clearPendingDraftWorkstream(threadIdForSend);
+          // Link before turn start so turn 1 immediately inherits workstream notes as skills.
+          await linkWorkstreamThread(pendingWorkstream.id, {
+            threadId: threadIdForSend,
+            environmentId,
+            title,
+            branch: activeThreadBranch,
+          })
+            .then((linkResult) => {
+              if (linkResult.ok) {
+                applyWorkstreamThreadsUpdated(
+                  pendingWorkstream.id,
+                  linkResult.data.threads,
+                  linkResult.data.workstream,
+                );
+              }
+            })
+            .catch(() => undefined);
+        }
+      }
       const sendGroup = draftSendGroup(draftThread?.group, environmentId);
       const bootstrap =
         isLocalDraftThread || prepareWorktree

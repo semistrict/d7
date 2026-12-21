@@ -1,11 +1,25 @@
 import { Link, useLocation, useNavigate } from "@tanstack/react-router";
 import { T, useGT, Var } from "gt-react";
-import { ChevronDownIcon, EyeIcon, GlobeIcon, LayersIcon, LockIcon, PlusIcon } from "lucide-react";
+import {
+  ChevronDownIcon,
+  EyeIcon,
+  FolderGit2Icon,
+  GlobeIcon,
+  LayersIcon,
+  LockIcon,
+  PlusIcon,
+  StarIcon,
+  XIcon,
+} from "lucide-react";
 import { useState } from "react";
-import { DockyardMemberAvatar } from "../DockyardMemberAvatar";
-import { useDockyardContext } from "../DockyardOrgSwitcher";
+import { useThreadRouteTarget } from "~/hooks/useThreadRouteTarget";
+import type { DockyardContext } from "~/lib/dockyardApi";
+import { cn } from "~/lib/utils";
+import { useProjects, useQuietThreadShell } from "~/state/entities";
+import { usePrimaryEnvironmentId } from "~/state/environments";
 import { Badge } from "../../ui/badge";
 import { Button } from "../../ui/button";
+import { CheckboxMark } from "../../ui/checkbox";
 import {
   Dialog,
   DialogDescription,
@@ -27,19 +41,21 @@ import {
 } from "../../ui/sidebar";
 import { Spinner } from "../../ui/spinner";
 import { toastManager } from "../../ui/toast";
-import { cn } from "~/lib/utils";
-import type { DockyardContext } from "~/lib/dockyardApi";
+import { DockyardMemberAvatar } from "../DockyardMemberAvatar";
+import { useDockyardContext } from "../DockyardOrgSwitcher";
 import { MentionTextarea } from "./MentionField";
 import { extractMentionHandles } from "./mentions";
 import { MentionsInboxButton } from "./MentionsInboxButton";
 import {
   createMentions,
   createWorkstream,
+  linkWorkstreamThread,
   type ThreadAccessSummary,
   type WorkstreamSummary,
   type WorkstreamTemplate,
 } from "./multiplayerApi";
 import {
+  applyWorkstreamThreadsUpdated,
   applyWorkstreamUpserted,
   useOnlineOrgPeers,
   useSharedThreads,
@@ -48,8 +64,10 @@ import {
   useWorkstreams,
 } from "./multiplayerLiveStore";
 import { PeerAvatarStack } from "./PeerAvatarStack";
+import { getPrimaryProjectRepoSlug } from "./taskExecution";
 
 const ALL_ORG_TEAM_VALUE = "__org__";
+const ADD_PROJECT_PLACEHOLDER = "__add_project__";
 
 function WorkstreamSidebarRow({
   workstream,
@@ -108,12 +126,92 @@ function CreateWorkstreamDialog({
 }) {
   const gt = useGT();
   const navigate = useNavigate();
+  const projects = useProjects();
+  const primaryEnvironmentId = usePrimaryEnvironmentId();
+  const routeTarget = useThreadRouteTarget();
+  const routeThreadRef = routeTarget?.kind === "server" ? routeTarget.threadRef : null;
+  const currentThread = useQuietThreadShell(routeThreadRef);
+
   const [title, setTitle] = useState("");
   const [goal, setGoal] = useState("");
   const [template, setTemplate] = useState<WorkstreamTemplate>("feature");
   const [teamSlugValue, setTeamSlugValue] = useState<string>(ALL_ORG_TEAM_VALUE);
+  const [projectReposOverride, setProjectReposOverride] = useState<ReadonlyArray<string> | null>(
+    null,
+  );
+  const [linkCurrentThread, setLinkCurrentThread] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const usableProjects = projects
+    .filter((project) => project.archivedAt == null && project.isScratch !== true)
+    .toSorted((a, b) => {
+      const aPrimary = primaryEnvironmentId !== null && a.environmentId === primaryEnvironmentId;
+      const bPrimary = primaryEnvironmentId !== null && b.environmentId === primaryEnvironmentId;
+      if (aPrimary !== bPrimary) return aPrimary ? -1 : 1;
+      return a.title.localeCompare(b.title);
+    });
+
+  const availableRepoSlugs: Array<string> = [];
+  const seenSlugs = new Set<string>();
+  for (const project of usableProjects) {
+    const slug = getPrimaryProjectRepoSlug(project);
+    const key = slug.toLowerCase();
+    if (!seenSlugs.has(key)) {
+      seenSlugs.add(key);
+      availableRepoSlugs.push(slug);
+    }
+  }
+
+  const currentThreadProject = currentThread
+    ? (usableProjects.find(
+        (project) =>
+          project.environmentId === currentThread.environmentId &&
+          project.id === currentThread.projectId,
+      ) ?? null)
+    : null;
+  const defaultPrimaryRepo = currentThreadProject
+    ? getPrimaryProjectRepoSlug(currentThreadProject)
+    : (availableRepoSlugs[0] ?? null);
+
+  const selectedRepos = projectReposOverride ?? (defaultPrimaryRepo ? [defaultPrimaryRepo] : []);
+  const selectedRepoLowerSet = new Set(selectedRepos.map((repo) => repo.toLowerCase()));
+  const unselectedRepoSlugs = availableRepoSlugs.filter(
+    (slug) => !selectedRepoLowerSet.has(slug.toLowerCase()),
+  );
+
+  const resetForm = () => {
+    setTitle("");
+    setGoal("");
+    setTemplate("feature");
+    setTeamSlugValue(ALL_ORG_TEAM_VALUE);
+    setProjectReposOverride(null);
+    setLinkCurrentThread(true);
+    setError(null);
+  };
+
+  const handleClose = () => {
+    if (submitting) return;
+    resetForm();
+    onClose();
+  };
+
+  const handleAddRepo = (slug: string) => {
+    if (!slug || slug === ADD_PROJECT_PLACEHOLDER) return;
+    if (selectedRepoLowerSet.has(slug.toLowerCase())) return;
+    setProjectReposOverride([...selectedRepos, slug]);
+  };
+
+  const handleRemoveRepo = (slug: string) => {
+    setProjectReposOverride(
+      selectedRepos.filter((entry) => entry.toLowerCase() !== slug.toLowerCase()),
+    );
+  };
+
+  const handleMakePrimaryRepo = (slug: string) => {
+    const rest = selectedRepos.filter((entry) => entry.toLowerCase() !== slug.toLowerCase());
+    setProjectReposOverride([slug, ...rest]);
+  };
 
   const handleSubmit = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -131,25 +229,42 @@ function CreateWorkstreamDialog({
       goal: trimmedGoal || undefined,
       template,
       ...(selectedTeam ? { teamId: selectedTeam.teamId, teamSlug: selectedTeam.slug } : {}),
+      ...(selectedRepos.length > 0 ? { projectRepos: selectedRepos } : {}),
     });
-    setSubmitting(false);
     if (!result.ok) {
+      setSubmitting(false);
       setError(result.error);
       return;
     }
-    applyWorkstreamUpserted(result.data.workstream);
+    const createdWorkstream = result.data.workstream;
+    applyWorkstreamUpserted(createdWorkstream);
+
+    if (linkCurrentThread && currentThread) {
+      const linkResult = await linkWorkstreamThread(createdWorkstream.id, {
+        threadId: currentThread.id,
+        environmentId: currentThread.environmentId,
+        title: currentThread.title,
+        branch: currentThread.branch,
+      });
+      if (linkResult.ok) {
+        applyWorkstreamThreadsUpdated(
+          createdWorkstream.id,
+          linkResult.data.threads,
+          linkResult.data.workstream,
+        );
+      }
+    }
+
     if (trimmedGoal && extractMentionHandles(trimmedGoal).length > 0) {
       void createMentions({
         targetKind: "workstream",
-        workstreamId: result.data.workstream.id,
-        targetTitle: result.data.workstream.title,
+        workstreamId: createdWorkstream.id,
+        targetTitle: createdWorkstream.title,
         text: trimmedGoal,
       });
     }
-    setTitle("");
-    setGoal("");
-    setTemplate("feature");
-    setTeamSlugValue(ALL_ORG_TEAM_VALUE);
+    setSubmitting(false);
+    resetForm();
     onClose();
     toastManager.add({
       type: "success",
@@ -157,7 +272,7 @@ function CreateWorkstreamDialog({
     });
     void navigate({
       to: "/workstreams/$workstreamId",
-      params: { workstreamId: result.data.workstream.id },
+      params: { workstreamId: createdWorkstream.id },
     });
   };
 
@@ -165,17 +280,17 @@ function CreateWorkstreamDialog({
     <Dialog
       open={open}
       onOpenChange={(nextOpen) => {
-        if (!nextOpen && !submitting) onClose();
+        if (!nextOpen) handleClose();
       }}
     >
       <DialogPopup>
-        <form onSubmit={(event) => void handleSubmit(event)}>
+        <form className="flex min-h-0 flex-col" onSubmit={(event) => void handleSubmit(event)}>
           <DialogHeader>
             <DialogTitle>
               <T>New workstream</T>
             </DialogTitle>
             <DialogDescription>
-              <T>Coordinate shared tasks, checks, notes, and threads across your organization.</T>
+              <T>Coordinate shared tasks, skills, checks, and threads across your organization.</T>
             </DialogDescription>
           </DialogHeader>
           <DialogPanel>
@@ -205,6 +320,79 @@ function CreateWorkstreamDialog({
                   onValueChange={setGoal}
                 />
               </div>
+
+              {availableRepoSlugs.length > 0 || selectedRepos.length > 0 ? (
+                <div className="flex flex-col gap-1.5">
+                  <Label>
+                    <T>Projects</T>
+                  </Label>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {selectedRepos.map((repo, index) => {
+                      const isPrimary = index === 0;
+                      return (
+                        <span
+                          key={repo}
+                          className={cn(
+                            "inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-xs",
+                            isPrimary
+                              ? "border-primary/40 bg-primary/8 text-foreground"
+                              : "border-border bg-muted/40 text-muted-foreground",
+                          )}
+                        >
+                          <button
+                            type="button"
+                            aria-label={
+                              isPrimary
+                                ? gt`Primary project (default for new threads): ${{ repo }}`
+                                : gt`Make ${{ repo }} primary project`
+                            }
+                            onClick={() => handleMakePrimaryRepo(repo)}
+                            className="inline-flex cursor-pointer items-center gap-1 font-mono text-2xs"
+                          >
+                            {isPrimary ? (
+                              <StarIcon className="size-3 fill-primary text-primary" />
+                            ) : (
+                              <FolderGit2Icon className="size-3 text-muted-foreground" />
+                            )}
+                            <span>{repo}</span>
+                          </button>
+                          <button
+                            type="button"
+                            aria-label={gt`Remove ${{ repo }}`}
+                            onClick={() => handleRemoveRepo(repo)}
+                            className="ml-0.5 cursor-pointer rounded-sm p-0.5 text-muted-foreground hover:text-foreground"
+                          >
+                            <XIcon className="size-3" />
+                          </button>
+                        </span>
+                      );
+                    })}
+                    {unselectedRepoSlugs.length > 0 ? (
+                      <div className="w-44">
+                        <Select
+                          value={ADD_PROJECT_PLACEHOLDER}
+                          onValueChange={(value) => {
+                            if (value) handleAddRepo(value);
+                          }}
+                        >
+                          <SelectTrigger size="xs">
+                            <SelectValue>
+                              <T>+ Add project</T>
+                            </SelectValue>
+                          </SelectTrigger>
+                          <SelectPopup>
+                            {unselectedRepoSlugs.map((slug) => (
+                              <SelectItem key={slug} value={slug}>
+                                {slug}
+                              </SelectItem>
+                            ))}
+                          </SelectPopup>
+                        </Select>
+                      </div>
+                    ) : null}
+                  </div>
+                </div>
+              ) : null}
 
               <div className="grid grid-cols-2 gap-3">
                 <div className="flex flex-col gap-1.5">
@@ -287,6 +475,26 @@ function CreateWorkstreamDialog({
                 ) : null}
               </div>
 
+              {currentThread ? (
+                <button
+                  type="button"
+                  onClick={() => setLinkCurrentThread((value) => !value)}
+                  className="flex w-full cursor-pointer items-start gap-2 rounded-md border border-border/70 bg-muted/25 px-2.5 py-2 text-left text-xs transition-colors hover:bg-accent/40"
+                >
+                  <span className="mt-0.5 shrink-0">
+                    <CheckboxMark checked={linkCurrentThread} />
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <div className="truncate font-medium text-foreground">
+                      <T>Move current thread into this workstream</T>
+                    </div>
+                    <div className="truncate text-2xs text-muted-foreground">
+                      {currentThread.title} · <T>Shared with all workstream participants</T>
+                    </div>
+                  </div>
+                </button>
+              ) : null}
+
               {error ? (
                 <p role="alert" className="text-xs text-destructive">
                   {error}
@@ -295,7 +503,7 @@ function CreateWorkstreamDialog({
             </div>
           </DialogPanel>
           <DialogFooter>
-            <Button size="sm" variant="ghost" disabled={submitting} onClick={onClose}>
+            <Button size="sm" variant="ghost" disabled={submitting} onClick={handleClose}>
               <T>Cancel</T>
             </Button>
             <Button
@@ -383,23 +591,19 @@ function WorkstreamsSidebarSectionConnected({ context }: { readonly context: Doc
   const gt = useGT();
   const workstreams = useWorkstreams();
   const onlinePeers = useOnlineOrgPeers();
-  const sharedThreads = useSharedThreads();
   const { isMobile, setOpenMobile } = useSidebarMobile();
   const pathname = useLocation({ select: (location) => location.pathname });
   const [expanded, setExpanded] = useState(true);
-  const [sharedThreadsExpanded, setSharedThreadsExpanded] = useState(true);
-  const [showAllSharedThreads, setShowAllSharedThreads] = useState(false);
   const [createOpen, setCreateOpen] = useState(false);
 
   const visibleWorkstreams = workstreams.filter((item) => item.status !== "archived");
-  const visibleSharedThreads = showAllSharedThreads ? sharedThreads : sharedThreads.slice(0, 8);
 
   const closeMobileSidebar = () => {
     if (isMobile) setOpenMobile(false);
   };
 
   return (
-    <>
+    <div className="shrink-0 border-b border-sidebar-border/60 pb-1">
       <SidebarGroup data-multiplayer-workstreams-section="true">
         <div className="flex items-center justify-between gap-1 px-1">
           <button
@@ -438,7 +642,7 @@ function WorkstreamsSidebarSectionConnected({ context }: { readonly context: Doc
         </div>
 
         {expanded ? (
-          <SidebarMenu className="mt-0.5">
+          <SidebarMenu className="mt-0.5 max-h-48 overflow-y-auto">
             {visibleWorkstreams.length === 0 ? (
               <SidebarMenuItem>
                 <button
@@ -474,75 +678,90 @@ function WorkstreamsSidebarSectionConnected({ context }: { readonly context: Doc
           onClose={() => setCreateOpen(false)}
         />
       </SidebarGroup>
+    </div>
+  );
+}
 
-      {sharedThreads.length > 0 ? (
-        <SidebarGroup data-shared-threads-section="true">
-          <div className="flex items-center justify-between gap-1 px-1">
-            <button
-              type="button"
-              aria-expanded={sharedThreadsExpanded}
-              onClick={() => setSharedThreadsExpanded((value) => !value)}
-              className="flex h-7 min-w-0 flex-1 cursor-pointer items-center gap-1.5 rounded-md px-1 text-left text-2xs font-semibold tracking-wider text-sidebar-muted-foreground uppercase transition-colors hover:text-sidebar-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-            >
-              <ChevronDownIcon
-                aria-hidden
-                className={cn(
-                  "size-3 shrink-0 transition-transform",
-                  !sharedThreadsExpanded && "-rotate-90",
-                )}
+function SharedThreadsSidebarSectionConnected() {
+  const sharedThreads = useSharedThreads();
+  const { isMobile, setOpenMobile } = useSidebarMobile();
+  const pathname = useLocation({ select: (location) => location.pathname });
+  const [sharedThreadsExpanded, setSharedThreadsExpanded] = useState(true);
+  const [showAllSharedThreads, setShowAllSharedThreads] = useState(false);
+
+  if (sharedThreads.length === 0) return null;
+
+  const visibleSharedThreads = showAllSharedThreads ? sharedThreads : sharedThreads.slice(0, 8);
+  const closeMobileSidebar = () => {
+    if (isMobile) setOpenMobile(false);
+  };
+
+  return (
+    <SidebarGroup data-shared-threads-section="true">
+      <div className="flex items-center justify-between gap-1 px-1">
+        <button
+          type="button"
+          aria-expanded={sharedThreadsExpanded}
+          onClick={() => setSharedThreadsExpanded((value) => !value)}
+          className="flex h-7 min-w-0 flex-1 cursor-pointer items-center gap-1.5 rounded-md px-1 text-left text-2xs font-semibold tracking-wider text-sidebar-muted-foreground uppercase transition-colors hover:text-sidebar-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+        >
+          <ChevronDownIcon
+            aria-hidden
+            className={cn(
+              "size-3 shrink-0 transition-transform",
+              !sharedThreadsExpanded && "-rotate-90",
+            )}
+          />
+          <span className="truncate">
+            <T>Shared Threads</T>
+          </span>
+          <Badge variant="secondary" size="sm">
+            {sharedThreads.length}
+          </Badge>
+        </button>
+      </div>
+
+      {sharedThreadsExpanded ? (
+        <SidebarMenu className="mt-0.5">
+          {visibleSharedThreads.map((thread) => {
+            const encodedPath = thread.environmentId
+              ? `/${encodeURIComponent(thread.environmentId)}/${encodeURIComponent(thread.threadId)}`
+              : null;
+            const rawPath = thread.environmentId
+              ? `/${thread.environmentId}/${thread.threadId}`
+              : null;
+            return (
+              <SharedThreadSidebarRow
+                key={thread.threadId}
+                thread={thread}
+                active={
+                  (encodedPath !== null && pathname === encodedPath) ||
+                  (rawPath !== null && pathname === rawPath)
+                }
+                onSelect={closeMobileSidebar}
               />
-              <span className="truncate">
-                <T>Shared Threads</T>
-              </span>
-              <Badge variant="secondary" size="sm">
-                {sharedThreads.length}
-              </Badge>
-            </button>
-          </div>
-
-          {sharedThreadsExpanded ? (
-            <SidebarMenu className="mt-0.5">
-              {visibleSharedThreads.map((thread) => {
-                const encodedPath = thread.environmentId
-                  ? `/${encodeURIComponent(thread.environmentId)}/${encodeURIComponent(thread.threadId)}`
-                  : null;
-                const rawPath = thread.environmentId
-                  ? `/${thread.environmentId}/${thread.threadId}`
-                  : null;
-                return (
-                  <SharedThreadSidebarRow
-                    key={thread.threadId}
-                    thread={thread}
-                    active={
-                      (encodedPath !== null && pathname === encodedPath) ||
-                      (rawPath !== null && pathname === rawPath)
-                    }
-                    onSelect={closeMobileSidebar}
-                  />
-                );
-              })}
-              {sharedThreads.length > 8 ? (
-                <SidebarMenuItem>
-                  <button
-                    type="button"
-                    onClick={() => setShowAllSharedThreads((value) => !value)}
-                    className="flex w-full cursor-pointer items-center justify-center rounded-md px-2 py-1 text-2xs text-sidebar-muted-foreground transition-colors hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
-                  >
-                    {showAllSharedThreads ? (
-                      <T>Show fewer</T>
-                    ) : (
-                      <T>
-                        Show all (<Var>{sharedThreads.length}</Var>)
-                      </T>
-                    )}
-                  </button>
-                </SidebarMenuItem>
-              ) : null}
-            </SidebarMenu>
+            );
+          })}
+          {sharedThreads.length > 8 ? (
+            <SidebarMenuItem>
+              <button
+                type="button"
+                onClick={() => setShowAllSharedThreads((value) => !value)}
+                className="flex w-full cursor-pointer items-center justify-center rounded-md px-2 py-1 text-2xs text-sidebar-muted-foreground transition-colors hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
+              >
+                {showAllSharedThreads ? (
+                  <T>Show fewer</T>
+                ) : (
+                  <T>
+                    Show all (<Var>{sharedThreads.length}</Var>)
+                  </T>
+                )}
+              </button>
+            </SidebarMenuItem>
           ) : null}
-        </SidebarGroup>
+        </SidebarMenu>
       ) : null}
-    </>
+    </SidebarGroup>
   );
 }
 
@@ -550,4 +769,10 @@ export function WorkstreamsSidebarSection() {
   const context = useDockyardContext();
   if (!context) return null;
   return <WorkstreamsSidebarSectionConnected context={context} />;
+}
+
+export function SharedThreadsSidebarSection() {
+  const context = useDockyardContext();
+  if (!context) return null;
+  return <SharedThreadsSidebarSectionConnected />;
 }

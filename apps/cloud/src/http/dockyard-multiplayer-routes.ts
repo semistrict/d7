@@ -332,6 +332,14 @@ export async function handleDockyardMultiplayerRoutes(
         }
         participantTeamIds = parsed;
       }
+      let projectRepos: ReadonlyArray<string> | undefined;
+      if (body.projectRepos !== undefined) {
+        const parsed = parseStringArray(body.projectRepos);
+        if (!parsed) {
+          return json({ error: "projectRepos must be an array of strings." }, 400);
+        }
+        projectRepos = parsed;
+      }
 
       const workstream = await orgDo.createWorkstream({
         title: body.title,
@@ -340,6 +348,7 @@ export async function handleDockyardMultiplayerRoutes(
         ...(template !== undefined ? { template } : {}),
         ...(teamId !== undefined ? { teamId } : {}),
         ...(teamSlug !== undefined ? { teamSlug } : {}),
+        ...(projectRepos !== undefined ? { projectRepos } : {}),
         ...(participantUserIds !== undefined ? { participantUserIds } : {}),
         ...(participantTeamIds !== undefined ? { participantTeamIds } : {}),
         createdByUserId: session.userId,
@@ -791,7 +800,6 @@ export async function handleDockyardMultiplayerRoutes(
     if (body.shareWithWorkstream !== undefined && typeof body.shareWithWorkstream !== "boolean") {
       return json({ error: "shareWithWorkstream must be a boolean." }, 400);
     }
-    const shareWithWorkstream = body.shareWithWorkstream === true;
     const threadId = body.threadId.trim();
     const existingAccess = await orgDo
       .getThreadAccess(threadId, session.userId, canWrite, session.githubLogin)
@@ -810,29 +818,27 @@ export async function handleDockyardMultiplayerRoutes(
       canWrite,
     };
 
+    const wsDetail = await orgDo.getWorkstream(wsId);
+    if (!wsDetail) {
+      return json({ error: "Workstream not found." }, 404);
+    }
     let sharedAccess: ThreadAccessSummary | null = null;
-    if (shareWithWorkstream) {
-      const wsDetail = await orgDo.getWorkstream(wsId);
-      if (!wsDetail) {
-        return json({ error: "Workstream not found." }, 404);
-      }
-      if (!existingAccess || existingAccess.ownerUserId === session.userId) {
-        sharedAccess = await orgDo
-          .updateThreadAccess({
-            threadId,
-            environmentId: resolvedEnvironmentId,
-            ...(rawTitle.trim().length > 0 ? { title: rawTitle } : {}),
-            actingUserId: session.userId,
-            actingDisplayName: displayName,
-            actingAvatarUrl: session.avatarUrl,
-            actingCanWrite: canWrite,
-            actingUserLogin: session.githubLogin,
-            ...(!existingAccess ? { accessMode: "private" as const } : {}),
-            addCollaboratorUserIds: wsDetail.workstream.participantUserIds,
-            addCollaboratorTeamIds: wsDetail.workstream.participantTeamIds,
-          })
-          .catch(() => null);
-      }
+    if (!existingAccess || existingAccess.ownerUserId === session.userId) {
+      sharedAccess = await orgDo
+        .updateThreadAccess({
+          threadId,
+          environmentId: resolvedEnvironmentId,
+          ...(rawTitle.trim().length > 0 ? { title: rawTitle } : {}),
+          actingUserId: session.userId,
+          actingDisplayName: displayName,
+          actingAvatarUrl: session.avatarUrl,
+          actingCanWrite: canWrite,
+          actingUserLogin: session.githubLogin,
+          ...(!existingAccess ? { accessMode: "private" as const } : {}),
+          addCollaboratorUserIds: wsDetail.workstream.participantUserIds,
+          addCollaboratorTeamIds: wsDetail.workstream.participantTeamIds,
+        })
+        .catch(() => null);
     }
 
     const ownerUserId =
@@ -921,11 +927,20 @@ export async function handleDockyardMultiplayerRoutes(
       if (body.template !== undefined && !isWorkstreamTemplate(body.template)) {
         return json({ error: "Invalid workstream template." }, 400);
       }
+      let projectRepos: ReadonlyArray<string> | undefined;
+      if (body.projectRepos !== undefined) {
+        const parsed = parseStringArray(body.projectRepos);
+        if (!parsed) {
+          return json({ error: "projectRepos must be an array of strings." }, 400);
+        }
+        projectRepos = parsed;
+      }
       const updated = await orgDo.updateWorkstream(wsId, {
         ...(typeof body.title === "string" ? { title: body.title } : {}),
         ...(typeof body.goal === "string" ? { goal: body.goal } : {}),
         ...(isWorkstreamStatus(body.status) ? { status: body.status } : {}),
         ...(isWorkstreamTemplate(body.template) ? { template: body.template } : {}),
+        ...(projectRepos !== undefined ? { projectRepos } : {}),
         ...(body.teamId !== undefined
           ? { teamId: typeof body.teamId === "string" ? body.teamId : null }
           : {}),
@@ -1331,6 +1346,21 @@ export async function handleDockyardMultiplayerRoutes(
       }
     }
     return json({ error: "Method not allowed." }, 405);
+  }
+
+  // GET /api/dockyard/threads/:threadId/workstream-context
+  const wsContextMatch = /^\/api\/dockyard\/threads\/([^/]+)\/workstream-context$/.exec(pathname);
+  if (wsContextMatch?.[1]) {
+    if (method !== "GET") return json({ error: "Method not allowed." }, 405);
+    const threadId = decodeURIComponent(wsContextMatch[1]);
+    const existingAccess = await orgDo
+      .getThreadAccess(threadId, session.userId, canWrite, session.githubLogin)
+      .catch(() => null);
+    if (existingAccess && existingAccess.myRole === "none") {
+      return json({ error: "Thread not found." }, 404);
+    }
+    const workstreams = await orgDo.getThreadWorkstreamContext(threadId);
+    return json({ workstreams }, 200);
   }
 
   // GET /api/dockyard/threads/:threadId/live/ws?environmentId=...

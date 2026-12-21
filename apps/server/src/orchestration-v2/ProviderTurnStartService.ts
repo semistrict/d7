@@ -47,6 +47,9 @@ import * as Struct from "effect/Struct";
 import * as EffectAcpErrors from "effect-acp/errors";
 
 import * as ServerConfig from "../config.ts";
+import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
+import { loadThreadWorkstreamSkills } from "../cloud/workstreamSkills.ts";
+import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import {
   CLAUDE_PROVIDER,
   CLAUDE_QUERY_ENDED_BEFORE_TURN_DETAIL,
@@ -500,6 +503,18 @@ export const layer: Layer.Layer<
     const setupScripts = yield* ProjectSetupScriptRunner.ProjectSetupScriptRunner;
     // Optional so the orchestration core keeps running without the provider registry in tests.
     const providerRegistry = yield* Effect.serviceOption(ProviderRegistry.ProviderRegistry);
+    const serverSecrets = yield* Effect.serviceOption(ServerSecretStore.ServerSecretStore);
+    const serverEnvironment = yield* Effect.serviceOption(ServerEnvironment.ServerEnvironment);
+    const deliveredWorkstreamSkills = new Map<string, string>();
+    const rememberWorkstreamSkills = (providerThreadId: string, fingerprint: string) => {
+      if (!fingerprint) return;
+      deliveredWorkstreamSkills.delete(providerThreadId);
+      deliveredWorkstreamSkills.set(providerThreadId, fingerprint);
+      if (deliveredWorkstreamSkills.size > 256) {
+        const oldest = deliveredWorkstreamSkills.keys().next().value;
+        if (oldest !== undefined) deliveredWorkstreamSkills.delete(oldest);
+      }
+    };
     const providerAuth = yield* ProviderAuthService.ProviderAuthService;
     const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
     const hooks = yield* SessionHooks.SessionHooks;
@@ -3060,6 +3075,26 @@ export const layer: Layer.Layer<
       const persistentAgentsStartupContext = nativeThreadHasPromptedTurns
         ? ""
         : yield* loadPersistentAgentsStartupContext();
+      const loadWorkstreamSkillsForProviderThread = Effect.fn(
+        "ProviderTurnStartService.loadWorkstreamSkillsForProviderThread",
+      )(function* (targetProviderThreadId: string) {
+        if (slashCommand) return { text: "", fingerprint: "" };
+        const loaded = yield* loadThreadWorkstreamSkills({
+          secrets: serverSecrets,
+          environment: serverEnvironment,
+          threadId: projection.thread.id,
+        });
+        if (
+          loaded.text === "" ||
+          deliveredWorkstreamSkills.get(targetProviderThreadId) === loaded.fingerprint
+        ) {
+          return { text: "", fingerprint: "" };
+        }
+        return loaded;
+      });
+      const workstreamSkillsContext = yield* loadWorkstreamSkillsForProviderThread(
+        providerThread.id,
+      );
       // A provider switch hands history over as text only, so files from a request another
       // provider thread never answered (e.g. a voice note that hit a usage limit) ride on this
       // prompt.
@@ -3143,6 +3178,7 @@ export const layer: Layer.Layer<
         turnContext !== "" ||
         hookContext !== "" ||
         persistentAgentsStartupContext !== "" ||
+        workstreamSkillsContext.text !== "" ||
         (!slashCommand && pendingNextTurnMessages.length > 0) ||
         noteContinuation;
       // Pending context turns the resume into a prompted turn, which needs no native resume.
@@ -3422,6 +3458,7 @@ export const layer: Layer.Layer<
         retryHandoff,
         freshNativeThread: !nativeThreadHasPromptedTurns,
         persistentAgentsStartupContext,
+        workstreamSkillsContext,
       };
       const startWithHandoffs = Effect.fn("ProviderTurnStartService.startWithHandoffs")(
         function* (turnInput: Parameters<typeof session.startTurn>[0], compact = false) {
@@ -3468,6 +3505,14 @@ export const layer: Layer.Layer<
               : activeSideChatHandoff.summaryText;
           const startupPersistentAgents =
             compact || slashCommand ? "" : deliveryTarget.persistentAgentsStartupContext;
+          const workstreamSkillsText =
+            compact || slashCommand ? "" : deliveryTarget.workstreamSkillsContext.text;
+          if (workstreamSkillsText !== "") {
+            rememberWorkstreamSkills(
+              targetThread.id,
+              deliveryTarget.workstreamSkillsContext.fingerprint,
+            );
+          }
           const activeNextTurnMessages = compact || slashCommand ? [] : pendingNextTurnMessages;
           const formattedNextTurnMessages = deliveryTarget.freshNativeThread
             ? activeNextTurnMessages.filter(
@@ -3491,6 +3536,7 @@ export const layer: Layer.Layer<
             turnContext,
             hookContext,
             startupPersistentAgents,
+            workstreamSkillsText,
             nextTurnContext,
           ]
             .filter((part) => part !== "")
@@ -3709,6 +3755,9 @@ export const layer: Layer.Layer<
             persistentAgentsStartupContext !== ""
               ? persistentAgentsStartupContext
               : yield* loadPersistentAgentsStartupContext();
+          const recoveredWorkstreamSkillsContext = yield* loadWorkstreamSkillsForProviderThread(
+            recoveredThread.id,
+          );
           deliveryTarget = {
             providerThread: recoveredThread,
             budget: freshContext.budget,
@@ -3716,6 +3765,7 @@ export const layer: Layer.Layer<
             retryHandoff: yield* prepareRetryHandoff(freshContext),
             freshNativeThread: true,
             persistentAgentsStartupContext: recoveredPersistentAgentsStartupContext,
+            workstreamSkillsContext: recoveredWorkstreamSkillsContext,
           };
           yield* startWithHandoffs({ ...turnInput, providerThread: recoveredThread });
           return recoveredThread;

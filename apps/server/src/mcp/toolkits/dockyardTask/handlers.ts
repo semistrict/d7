@@ -46,14 +46,60 @@ const handlers = {
   d7_create_workstream: McpToolAccess.writes(
     (input) =>
       Effect.gen(function* () {
+        const scope = yield* McpInvocationContext.McpInvocationContext;
         const client = yield* DockyardTaskClient.DockyardTaskClient;
-        return yield* client.createWorkstream({
+        const provenance =
+          input.projectRepos === undefined || input.linkCurrentThread === true
+            ? yield* client.collectProvenance(scope)
+            : null;
+        const defaultRepo = provenance?.checkouts[0]?.repoFullName ?? null;
+        const resolvedProjectRepos =
+          input.projectRepos !== undefined
+            ? input.projectRepos
+            : defaultRepo
+              ? [defaultRepo]
+              : undefined;
+
+        const created = yield* client.createWorkstream({
           title: input.title,
           ...(input.goal === undefined ? {} : { goal: input.goal }),
           ...(input.template === undefined ? {} : { template: input.template }),
           ...(input.teamSlug === undefined ? {} : { teamSlug: input.teamSlug }),
           ...(input.teamId === undefined ? {} : { teamId: input.teamId }),
+          ...(resolvedProjectRepos === undefined ? {} : { projectRepos: resolvedProjectRepos }),
         });
+
+        const createdWorkstream = Predicate.isObject(created.workstream)
+          ? (created.workstream as Record<string, unknown>)
+          : null;
+        const createdWorkstreamId =
+          typeof createdWorkstream?.id === "string" ? createdWorkstream.id : null;
+        const currentThreadId = scope.thread?.threadId ?? null;
+
+        if (input.linkCurrentThread === true && createdWorkstreamId && currentThreadId) {
+          const resolvedTitle = provenance?.source.threadTitle ?? undefined;
+          const resolvedBranch = provenance?.checkouts[0]?.branch ?? undefined;
+          yield* client.linkWorkstreamThread(createdWorkstreamId, {
+            threadId: currentThreadId,
+            ...(provenance?.source.environmentId
+              ? { environmentId: provenance.source.environmentId }
+              : {}),
+            ...(resolvedTitle === undefined ? {} : { title: resolvedTitle }),
+            ...(resolvedBranch === undefined ? {} : { branch: resolvedBranch }),
+          });
+          return { ...created, linkedCurrentThread: true };
+        }
+
+        if (currentThreadId && input.linkCurrentThread !== false) {
+          return {
+            ...created,
+            linkedCurrentThread: false,
+            offerLinkCurrentThread: true,
+            hint: "Offer the user the option to move/link this thread into the new workstream using d7_link_workstream_thread.",
+          };
+        }
+
+        return created;
       }),
     { linkedCallers: { refused: "create D7 workstreams" } },
   ),
@@ -75,6 +121,7 @@ const handlers = {
           ...(input.status === undefined ? {} : { status: input.status }),
           ...(input.teamSlug === undefined ? {} : { teamSlug: input.teamSlug }),
           ...(input.teamId === undefined ? {} : { teamId: input.teamId }),
+          ...(input.projectRepos === undefined ? {} : { projectRepos: input.projectRepos }),
         });
       }),
     { linkedCallers: { refused: "update D7 workstreams" } },
@@ -156,9 +203,6 @@ const handlers = {
           environmentId: provenance.source.environmentId,
           ...(resolvedTitle === undefined ? {} : { title: resolvedTitle }),
           ...(resolvedBranch === undefined ? {} : { branch: resolvedBranch }),
-          ...(input.shareWithWorkstream === undefined
-            ? {}
-            : { shareWithWorkstream: input.shareWithWorkstream }),
         });
       }),
     { linkedCallers: { refused: "link threads to D7 workstreams" } },

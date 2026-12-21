@@ -1940,17 +1940,19 @@ describe("Wave F: thread titles, linked thread privacy, access requests, and tar
     }
   });
 
-  it("resolves per-viewer linked thread privacy and supports shareWithWorkstream", async () => {
+  it("always shares linked threads with workstream participants and exposes projectRepos + skill notes", async () => {
     const { orgDo, env, alice, bob, carol } = await createTestOrgHarness();
 
     const ws = await orgDo.createWorkstream({
       title: "Core Release",
       createdByUserId: alice.userId,
+      projectRepos: ["semistrict/d7", "semistrict/web"],
       participantUserIds: [alice.userId, bob.userId],
       participantTeamIds: ["gt_team_core_eng"],
     });
+    expect(ws.projectRepos).toEqual(["semistrict/d7", "semistrict/web"]);
 
-    // 1. Link unshared thread WITHOUT shareWithWorkstream: owner sees owner, others see none + private
+    // 1. Linking any thread to a workstream ALWAYS shares it with all workstream participants
     const linkUnshared = await handleDockyardRoutes(
       new Request(`https://acme.d7.example/api/dockyard/workstreams/${ws.id}/threads`, {
         method: "POST",
@@ -1989,53 +1991,79 @@ describe("Wave F: thread titles, linked thread privacy, access requests, and tar
     expect(bobDetail.threads[0]).toMatchObject({
       threadId: "thr_unshared",
       accessMode: "private",
-      myRole: "none",
-      ownerUserId: alice.userId,
-    });
-
-    // 2. Link unshared thread WITH shareWithWorkstream: stays private, grants workstream participants
-    const linkShared = await handleDockyardRoutes(
-      new Request(`https://acme.d7.example/api/dockyard/workstreams/${ws.id}/threads`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          threadId: "thr_shared_ws",
-          environmentId: "env_alice",
-          title: "Shared With Stream",
-          shareWithWorkstream: true,
-        }),
-      }),
-      env,
-      alice,
-    );
-    expect(linkShared?.status).toBe(200);
-
-    const bobAfterShare = (await (await handleDockyardRoutes(
-      new Request(`https://acme.d7.example/api/dockyard/workstreams/${ws.id}`),
-      env,
-      bob,
-    ))!.json()) as WorkstreamDetail;
-    const bobThread = bobAfterShare.threads.find((t) => t.threadId === "thr_shared_ws");
-    expect(bobThread).toMatchObject({
-      threadId: "thr_shared_ws",
-      accessMode: "private",
       myRole: "collaborate",
       ownerUserId: alice.userId,
     });
 
-    const carolAfterShare = (await (await handleDockyardRoutes(
+    // Carol is NOT a workstream participant yet -> still cannot see private thread
+    const carolBeforeJoin = (await (await handleDockyardRoutes(
       new Request(`https://acme.d7.example/api/dockyard/workstreams/${ws.id}`),
       env,
       carol,
     ))!.json()) as WorkstreamDetail;
-    const carolThread = carolAfterShare.threads.find((t) => t.threadId === "thr_shared_ws");
-    expect(carolThread).toMatchObject({
-      threadId: "thr_shared_ws",
+    expect(carolBeforeJoin.threads[0]).toMatchObject({
+      threadId: "thr_unshared",
       accessMode: "private",
       myRole: "none",
     });
 
-    // 3. Non-owner linking someone else's org_view thread with shareWithWorkstream never fails
+    // Once Carol joins the workstream, she automatically gets access to all linked threads
+    await orgDo.updateWorkstreamParticipants(ws.id, { addUserIds: [carol.userId] });
+    const carolAfterJoin = (await (await handleDockyardRoutes(
+      new Request(`https://acme.d7.example/api/dockyard/workstreams/${ws.id}`),
+      env,
+      carol,
+    ))!.json()) as WorkstreamDetail;
+    expect(carolAfterJoin.threads[0]).toMatchObject({
+      threadId: "thr_unshared",
+      myRole: "collaborate",
+    });
+
+    // Reset Carol out of participants for the remaining check
+    await orgDo.updateWorkstreamParticipants(ws.id, { removeUserIds: [carol.userId] });
+
+    // 2. Add a workstream note (skill) and verify GET /threads/:id/workstream-context
+    await orgDo.addWorkstreamItem(ws.id, {
+      kind: "note",
+      title: "Release safety rule",
+      body: "Always verify canary metrics before promoting.",
+      author: { userId: alice.userId, displayName: alice.displayName, avatarUrl: alice.avatarUrl },
+    });
+    const ctxRes = await handleDockyardRoutes(
+      new Request(`https://acme.d7.example/api/dockyard/threads/thr_unshared/workstream-context`),
+      env,
+      bob,
+    );
+    expect(ctxRes?.status).toBe(200);
+    const ctxJson = (await ctxRes!.json()) as {
+      workstreams: Array<{
+        title: string;
+        projectRepos: string[];
+        notes: Array<{ title: string }>;
+      }>;
+    };
+    expect(ctxJson.workstreams).toHaveLength(1);
+    expect(ctxJson.workstreams[0]).toMatchObject({
+      title: "Core Release",
+      projectRepos: ["semistrict/d7", "semistrict/web"],
+    });
+    expect(ctxJson.workstreams[0]?.notes[0]?.title).toBe("Release safety rule");
+
+    // 3. Update projectRepos order via PATCH
+    const patchRes = await handleDockyardRoutes(
+      new Request(`https://acme.d7.example/api/dockyard/workstreams/${ws.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ projectRepos: ["semistrict/web", "semistrict/d7"] }),
+      }),
+      env,
+      alice,
+    );
+    expect(patchRes?.status).toBe(200);
+    const patched = (await patchRes!.json()) as { workstream: WorkstreamSummary };
+    expect(patched.workstream.projectRepos).toEqual(["semistrict/web", "semistrict/d7"]);
+
+    // 4. Non-owner linking someone else's org_view thread never fails
     await orgDo.updateThreadAccess({
       threadId: "thr_org_view",
       environmentId: "env_alice",
@@ -2052,7 +2080,6 @@ describe("Wave F: thread titles, linked thread privacy, access requests, and tar
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           threadId: "thr_org_view",
-          shareWithWorkstream: true,
         }),
       }),
       env,
