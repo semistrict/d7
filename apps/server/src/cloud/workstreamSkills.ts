@@ -2,11 +2,13 @@ import type * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";
-import { fetch } from "undici";
 
 import type { ServerSecretStore } from "../auth/ServerSecretStore.ts";
 import type { ServerEnvironment } from "../environment/ServerEnvironment.ts";
+import { loadUndici } from "../outboundHttp.ts";
 import { origin as dockyardOrigin } from "./DockyardLink.ts";
+
+const { fetch } = loadUndici();
 
 const DOCKYARD_SECRET_NAME = "d7-machine";
 const FETCH_TIMEOUT_MS = 2_000;

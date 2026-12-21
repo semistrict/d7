@@ -17,14 +17,16 @@ import {
   HttpServerResponse,
 } from "effect/http";
 import * as Socket from "effect/socket/Socket";
-import { fetch as undiciFetch, WebSocket as UndiciWebSocket } from "undici";
 
 import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
 import { authenticateMediaRequest, authenticateRawRouteWithScope } from "../auth/http.ts";
 import * as SessionStore from "../auth/SessionStore.ts";
 import { deriveAuthClientMetadata } from "../auth/utils.ts";
+import { loadUndici } from "../outboundHttp.ts";
 import { requestUrl } from "../requestUrl.ts";
 import { DockyardLink, type DockyardMachineCredentials } from "./DockyardLink.ts";
+
+const { fetch: undiciFetch, WebSocket: UndiciWebSocket } = loadUndici();
 
 const LOCAL_LOGIN_NONCE_COOKIE = "d7_local_login_nonce";
 const LOCAL_LOGIN_TTL_MS = 5 * 60 * 1000;

@@ -15,10 +15,11 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as DateTime from "effect/DateTime";
 import * as Stream from "effect/Stream";
-import { Agent, buildConnector, WebSocket, request, fetch } from "undici";
+import type * as Undici from "undici";
 import { ServerConfig } from "../config.ts";
 import { EnvironmentAuth } from "../auth/EnvironmentAuth.ts";
 import { ServerEnvironment } from "../environment/ServerEnvironment.ts";
+import { loadUndici } from "../outboundHttp.ts";
 import { OrchestratorV2 } from "../orchestration-v2/Orchestrator.ts";
 import { ThreadManagementService } from "../orchestration-v2/ThreadManagementService.ts";
 import {
@@ -36,6 +37,8 @@ import { OrchestrationEventStore } from "../persistence/OrchestrationEventStore.
 import { ManagedPolicy } from "../policy/ManagedPolicy.ts";
 import { ProjectEnrichmentService } from "../project/ProjectEnrichmentService.ts";
 import { allowsConnect } from "../policy/managedLimits.ts";
+
+const { Agent, buildConnector, WebSocket, request, fetch } = loadUndici();
 
 const encodeShell = Schema.encodeEffect(OrchestrationV2ShellSnapshotJson);
 const encodeProjection = Schema.encodeEffect(OrchestrationV2ThreadProjectionJson);
@@ -127,7 +130,7 @@ function bridge(
       connect: (options, callback) =>
         connect({ ...options, hostname: "127.0.0.1", port: String(input.port) }, callback),
     });
-    const clients = new Map<string, WebSocket>();
+    const clients = new Map<string, Undici.WebSocket>();
     const collabs = new Map<string, AbortController>();
     const base = "http://127.0.0.1:" + input.port;
     const lifetime = new AbortController();

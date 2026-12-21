@@ -11,10 +11,12 @@ import * as Scope from "effect/Scope";
 import * as Fiber from "effect/Fiber";
 import * as Semaphore from "effect/Semaphore";
 import * as SecureRandom from "effect/crypto/SecureRandom";
-import { fetch } from "undici";
 import { ServerSecretStore } from "../auth/ServerSecretStore.ts";
 import { ServerEnvironment } from "../environment/ServerEnvironment.ts";
+import { loadUndici } from "../outboundHttp.ts";
 import { forkParkedFiber } from "../serverActivation.ts";
+
+const { fetch } = loadUndici();
 
 const DEFAULT_DOCKYARD_ORIGIN = "https://d7.semistrict.com";
 
