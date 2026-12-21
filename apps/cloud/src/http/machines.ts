@@ -421,12 +421,40 @@ export async function resolveOwnerMachine(
   return candidates.find((candidate) => candidate.online) ?? candidates[0] ?? null;
 }
 
-export async function readOwnerThreadHistory(
+interface SyncedShell {
+  readonly threads?: ReadonlyArray<{ readonly id: string; readonly projectId: string }>;
+  readonly archivedThreads?: SyncedShell["threads"];
+  readonly projects?: ReadonlyArray<{
+    readonly id: string;
+    readonly repositoryIdentity?: {
+      readonly canonicalKey: string;
+      readonly origin?: { readonly canonicalKey: string };
+    } | null;
+  }>;
+}
+
+/** The repository a synced thread's project checks out, or null when it has none or never said. */
+function syncedThreadRepository(shell: ArrayBuffer | null, threadId: string): string | null {
+  if (!shell) return null;
+  const { threads, archivedThreads, projects } = JSON.parse(
+    new TextDecoder().decode(shell),
+  ) as SyncedShell;
+  const thread = [...(threads ?? []), ...(archivedThreads ?? [])].find(
+    (item) => item.id === threadId,
+  );
+  const identity = projects?.find(
+    (project) => project.id === thread?.projectId,
+  )?.repositoryIdentity;
+  return identity?.origin?.canonicalKey ?? identity?.canonicalKey ?? null;
+}
+
+/** A thread's whole synced history and its repository: what a teammate's fork starts from. */
+export async function readOwnerThreadForkSource(
   env: AppEnv,
   ownerUserId: string,
   threadId: string,
   environmentId?: string | null,
-): Promise<ArrayBuffer | null> {
+): Promise<{ readonly repository: string | null; readonly snapshot: ArrayBuffer } | null> {
   const rows = await userProfileStub(env, ownerUserId).machineList();
   const cleanEnvId = environmentId?.trim() || null;
   const historyKey = `thread:${threadId}`;
@@ -436,8 +464,11 @@ export async function readOwnerThreadHistory(
     const desc = await machine.describe(ownerUserId);
     if (!desc) continue;
     if (cleanEnvId && desc.environmentId !== cleanEnvId) continue;
-    const data = await machine.history(ownerUserId, historyKey);
-    if (data) return data;
+    const snapshot = await machine.history(ownerUserId, historyKey);
+    if (snapshot) {
+      const shell = await machine.history(ownerUserId, "shell");
+      return { repository: syncedThreadRepository(shell, threadId), snapshot };
+    }
     if (cleanEnvId) return null;
   }
   return null;

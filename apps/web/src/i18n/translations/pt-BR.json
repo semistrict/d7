@@ -7087,6 +7087,7 @@
   "a33905cd6a752884": "Continue anyway",
   "af109cf8c5b5e92a": "Task claimed",
   "3ce9af9d35c961b9": "Claimed. Open Dockyard 7 on your computer to run with an agent, or mark complete manually.",
+  "9e3a503d6ff6556b": "Tarefa do Workstream",
   "15fa7e5d6eddd1ad": "Could not start an agent thread automatically. Open Dockyard 7 on your computer or mark complete manually.",
   "0325345a208bc875": "Active",
   "512c0fd8ae5f4b68": "Archived",
@@ -7105,6 +7106,25 @@
   "beda7a52518591e7": "In a thread",
   "9d6960e219b5f5b2": "Shared Threads",
   "c0a9796577be5a5d": "Online Teammates",
+  "54137343d1b1da95": "Esta thread ainda está carregando.",
+  "7d093be3c3e2318b": "Abra o Dockyard 7 no seu computador e faça o fork novamente.",
+  "4b96d6719e31d6ee": "Atualize o Dockyard 7 no seu computador e faça o fork novamente.",
+  "e35cd592489e5506": "Parte desta conversa ainda não foi sincronizada com o Dockyard 7. Tente novamente em instantes.",
+  "8d34868737130bf2": "O Dockyard 7 no seu computador não conseguiu iniciar a thread. Verifique se ele está em execução e tem um provedor configurado.",
+  "3f89c013300dbcc9": "Fork criado sem projeto",
+  "87fbbee9b98ffce5": [
+    "Nenhum dos seus projetos usa ",
+    ["repository"],
+    ". Adicione-o para trabalhar no código."
+  ],
+  "3e7f7938cf1ee5c8": "Branch não encontrada",
+  "1da1c12a546f7c9b": [
+    "O fork começa do seu commit atual porque ",
+    ["branch"],
+    " não está no seu checkout nem no remoto dele."
+  ],
+  "b8897f915dc682a8": "O fork foi criado, mas ainda não chegou a esta janela. Abra-o pela barra lateral.",
+  "b0b9c47fe2a32731": "Não foi possível fazer o fork da thread",
   "44d69927a8fbc618": "Idioma da transcrição",
   "44d8a71d6a8af6ff": "canal de versões estável latest nightly pré-lançamento",
   "44de1e00d6788061": "Nenhum pull request encontrado neste repositório.",
@@ -9886,7 +9906,6 @@
       }
     ]
   ],
-  "618f463f60ccda57": "Forking thread...",
   "61918b75e76d6335": "Equilibrado",
   "619892264737e0aa": "Consultando as máquinas vinculadas…",
   "61b6cb85c6bb0640": "O host recusou o cancelamento do merge automático. Atualize e tente novamente.",
@@ -11695,6 +11714,7 @@
   "737973f21881169b": "Localização",
   "737d3906ffff5cc6": "Não foi possível trocar o token de acesso DPoP do relay:",
   "7384f591e012e2a3": "Forking thread...",
+  "15baf90ceb8a2916": "Fazer fork a partir desta mensagem",
   "738ac7479292dfc6": "Adiadas",
   "738d62a1279097dd": "Um novo link encerra o atual.",
   "7396d44bd1e6a2d7": "Limpar pesquisa",
@@ -24436,7 +24456,6 @@
   "f6847180c0cc3391": ["Remover o checkout ", ["path"]],
   "f689ede1f84bc14f": "Não foi possível copiar a URL",
   "f68c98020a1dcb99": "Há mais pessoas do que as listadas aqui.",
-  "f6958f38dc87c712": "Criar fork a partir desta resposta",
   "f6984f01415c7949": "O Open VSX retornou detalhes de tema ilegíveis.",
   "f6a09d428343a9b9": ["Ver ", ["shortLabel"]],
   "f6a585a2fe150b40": "Destaca cliques e botões do mouse pressionados nas novas gravações.",

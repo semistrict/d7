@@ -3683,6 +3683,23 @@ export const OrchestrationV2DomainEventJson = Schema.Union([
 ]);
 export type OrchestrationV2DomainEventJson = typeof OrchestrationV2DomainEventJson.Type;
 
+/** One message of a conversation that happened before its thread was created here. */
+export const OrchestrationV2ThreadHistoryMessage = Schema.Struct({
+  role: Schema.Literals(["user", "assistant"]),
+  text: Schema.String.check(Schema.isMaxLength(200_000)),
+  createdAt: IsoDateTime,
+  /** Who wrote a user message, when it was not this thread's user. */
+  context: Schema.optional(OrchestrationMessageContext),
+});
+export type OrchestrationV2ThreadHistoryMessage = typeof OrchestrationV2ThreadHistoryMessage.Type;
+
+export const THREAD_HISTORY_MAX_MESSAGES = 2_000;
+
+/** The earlier conversation a new thread starts from, oldest first. Its first run gets it as context. */
+export const OrchestrationV2ThreadHistory = Schema.Array(OrchestrationV2ThreadHistoryMessage).check(
+  Schema.isMaxLength(THREAD_HISTORY_MAX_MESSAGES),
+);
+
 export const OrchestrationV2Command = Schema.Union([
   Schema.Struct({
     type: Schema.Literal("thread.stop"),
@@ -3733,6 +3750,8 @@ export const OrchestrationV2Command = Schema.Union([
         metadata: Schema.optional(OrchestrationV2ProviderThreadNativeMetadata),
       }),
     ),
+    /** Commits with the thread, so its first message always finds the history before it. */
+    history: Schema.optional(OrchestrationV2ThreadHistory),
     /**
      * Only the server sets this. The thread and its first run commit together, so no client sees
      * the thread idle before its run exists. The run waits for `workspaceStrategy` when given one.
@@ -4775,6 +4794,8 @@ export const OrchestrationV2ThreadLaunchInput = Schema.Struct({
   ]),
   /** The group a new thread starts in. Ignored for an existing thread or while Thread groups is off. */
   group: Schema.optional(ThreadGroup),
+  /** A new thread's earlier conversation. Servers without `threadLaunchHistory` drop it. */
+  history: Schema.optional(OrchestrationV2ThreadHistory),
   initialMessage: Schema.optional(
     Schema.Struct({
       messageId: Schema.optional(MessageId),

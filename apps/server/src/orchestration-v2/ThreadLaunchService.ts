@@ -15,6 +15,7 @@ import {
   type OrchestrationV2DelegatedFrom,
   type OrchestrationV2WorkflowOrigin,
   type OrchestrationV2LinkOrigin,
+  type OrchestrationV2ThreadHistoryMessage,
   type OrchestrationV2LinkedSender,
   type OrchestrationV2ProviderThreadNativeMetadata,
   type OrchestrationV2ThreadProjection,
@@ -127,6 +128,8 @@ export interface ThreadLaunchInput {
   /** The group a new thread starts in. */
   readonly group?: ThreadGroup;
   readonly workspaceStrategy: ThreadLaunchWorkspaceStrategy;
+  /** A new thread's earlier conversation, oldest first. */
+  readonly history?: ReadonlyArray<OrchestrationV2ThreadHistoryMessage>;
   readonly initialMessage?: ThreadLaunchInitialMessage;
   readonly importedNativeThread?: {
     readonly ref: {
@@ -1569,6 +1572,9 @@ const make = Effect.gen(function* () {
           "update-thread",
         )("Reusing an existing thread requires a thread id.");
       }
+      if (input.reuseExistingThread === true && input.history !== undefined) {
+        return yield* mapError(input, "update-thread")("Only a new thread can start with history.");
+      }
 
       const launchReceipt = yield* readReceipt(input, input.commandId);
       yield* threads.assertProviderInstanceEnabled({
@@ -1683,6 +1689,7 @@ const make = Effect.gen(function* () {
                 : { reviewPullRequest: input.reviewPullRequest }),
               ...(input.toolOverrides === undefined ? {} : { toolOverrides: input.toolOverrides }),
               ...(input.group === undefined ? {} : { group: input.group }),
+              ...(input.history === undefined ? {} : { history: input.history }),
               ...(input.importedNativeThread === undefined
                 ? {}
                 : { importedNativeThread: input.importedNativeThread }),

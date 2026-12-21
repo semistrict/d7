@@ -6816,6 +6816,7 @@
   "a33905cd6a752884": "Continue anyway",
   "af109cf8c5b5e92a": "Task claimed",
   "3ce9af9d35c961b9": "Claimed. Open Dockyard 7 on your computer to run with an agent, or mark complete manually.",
+  "9e3a503d6ff6556b": "Workstream 작업",
   "15fa7e5d6eddd1ad": "Could not start an agent thread automatically. Open Dockyard 7 on your computer or mark complete manually.",
   "0325345a208bc875": "Active",
   "512c0fd8ae5f4b68": "Archived",
@@ -6834,6 +6835,23 @@
   "beda7a52518591e7": "In a thread",
   "9d6960e219b5f5b2": "Shared Threads",
   "c0a9796577be5a5d": "Online Teammates",
+  "54137343d1b1da95": "이 스레드를 아직 불러오는 중입니다.",
+  "7d093be3c3e2318b": "컴퓨터에서 Dockyard 7을 연 다음 다시 포크하세요.",
+  "4b96d6719e31d6ee": "컴퓨터의 Dockyard 7을 업데이트한 다음 다시 포크하세요.",
+  "e35cd592489e5506": "이 대화의 일부가 아직 Dockyard 7에 동기화되지 않았습니다. 잠시 후 다시 시도하세요.",
+  "8d34868737130bf2": "컴퓨터의 Dockyard 7에서 스레드를 시작하지 못했습니다. 실행 중이고 제공자가 설정되어 있는지 확인하세요.",
+  "3f89c013300dbcc9": "프로젝트 없이 포크됨",
+  "87fbbee9b98ffce5": [
+    ["repository"],
+    " 저장소를 사용하는 프로젝트가 없습니다. 코드 작업을 하려면 추가하세요."
+  ],
+  "3e7f7938cf1ee5c8": "브랜치를 찾을 수 없음",
+  "1da1c12a546f7c9b": [
+    ["branch"],
+    " 브랜치가 체크아웃이나 원격에 없어 포크가 현재 커밋에서 시작됩니다."
+  ],
+  "b8897f915dc682a8": "포크가 생성되었지만 아직 이 창에 도착하지 않았습니다. 사이드바에서 여세요.",
+  "b0b9c47fe2a32731": "스레드를 포크할 수 없음",
   "44d69927a8fbc618": "받아쓰기 언어",
   "44d8a71d6a8af6ff": "릴리스 채널 안정 latest nightly 사전 릴리스",
   "44de1e00d6788061": "이 저장소에서 풀 리퀘스트를 찾을 수 없습니다.",
@@ -9490,7 +9508,6 @@
       }
     ]
   ],
-  "618f463f60ccda57": "Forking thread...",
   "61918b75e76d6335": "균형",
   "619892264737e0aa": "연결된 머신에 확인 중…",
   "61b6cb85c6bb0640": "호스트가 자동 병합 취소를 거부했습니다. 새로 고친 후 다시 시도하세요.",
@@ -11158,6 +11175,7 @@
   "737973f21881169b": "위치",
   "737d3906ffff5cc6": "릴레이 DPoP 액세스 토큰을 교환할 수 없습니다:",
   "7384f591e012e2a3": "Forking thread...",
+  "15baf90ceb8a2916": "이 메시지에서 포크",
   "738ac7479292dfc6": "다시 알림 설정됨",
   "738d62a1279097dd": "새 링크를 만들면 현재 링크가 종료됩니다.",
   "7396d44bd1e6a2d7": "검색어 지우기",
@@ -23221,7 +23239,6 @@
   "f6847180c0cc3391": ["체크아웃 ", ["path"], " 제거"],
   "f689ede1f84bc14f": "URL을 복사할 수 없습니다",
   "f68c98020a1dcb99": "여기에 표시된 것보다 사용자가 더 있습니다.",
-  "f6958f38dc87c712": "이 응답에서 포크",
   "f6984f01415c7949": "Open VSX에서 읽을 수 없는 테마 정보를 반환했습니다.",
   "f6a09d428343a9b9": [["shortLabel"], " 보기"],
   "f6a585a2fe150b40": "새 녹화에서 마우스 클릭과 누르고 있는 버튼을 강조 표시합니다.",

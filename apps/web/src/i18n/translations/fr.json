@@ -7124,6 +7124,7 @@
   "a33905cd6a752884": "Continue anyway",
   "af109cf8c5b5e92a": "Task claimed",
   "3ce9af9d35c961b9": "Claimed. Open Dockyard 7 on your computer to run with an agent, or mark complete manually.",
+  "9e3a503d6ff6556b": "Tâche de Workstream",
   "15fa7e5d6eddd1ad": "Could not start an agent thread automatically. Open Dockyard 7 on your computer or mark complete manually.",
   "0325345a208bc875": "Active",
   "512c0fd8ae5f4b68": "Archived",
@@ -7142,6 +7143,25 @@
   "beda7a52518591e7": "In a thread",
   "9d6960e219b5f5b2": "Shared Threads",
   "c0a9796577be5a5d": "Online Teammates",
+  "54137343d1b1da95": "Ce fil est encore en cours de chargement.",
+  "7d093be3c3e2318b": "Ouvrez Dockyard 7 sur votre ordinateur, puis relancez le fork.",
+  "4b96d6719e31d6ee": "Mettez à jour Dockyard 7 sur votre ordinateur, puis relancez le fork.",
+  "e35cd592489e5506": "Une partie de cette conversation n’est pas encore synchronisée avec Dockyard 7. Réessayez dans un instant.",
+  "8d34868737130bf2": "Dockyard 7 n’a pas pu démarrer le fil sur votre ordinateur. Vérifiez qu’il est lancé et qu’un fournisseur est configuré.",
+  "3f89c013300dbcc9": "Fork créé sans projet",
+  "87fbbee9b98ffce5": [
+    "Aucun de vos projets n’utilise ",
+    ["repository"],
+    ". Ajoutez-le pour travailler sur le code."
+  ],
+  "3e7f7938cf1ee5c8": "Branche introuvable",
+  "1da1c12a546f7c9b": [
+    "Le fork part de votre commit actuel, car ",
+    ["branch"],
+    " n’est ni dans votre checkout ni sur son dépôt distant."
+  ],
+  "b8897f915dc682a8": "Le fork a été créé, mais il n’est pas encore arrivé dans cette fenêtre. Ouvrez-le depuis la barre latérale.",
+  "b0b9c47fe2a32731": "Impossible de forker le fil",
   "44d69927a8fbc618": "Langue de transcription",
   "44d8a71d6a8af6ff": "canal de publication stable latest nightly préversion",
   "44de1e00d6788061": "Aucune pull request trouvée dans ce dépôt.",
@@ -9939,7 +9959,6 @@
       }
     ]
   ],
-  "618f463f60ccda57": "Forking thread...",
   "61918b75e76d6335": "Équilibré",
   "619892264737e0aa": "Interrogation des machines associées…",
   "61b6cb85c6bb0640": "L’hôte a refusé d’annuler la fusion automatique. Actualisez et réessayez.",
@@ -11755,6 +11774,7 @@
   "737973f21881169b": "Localisation",
   "737d3906ffff5cc6": "Impossible d’échanger le jeton d’accès DPoP du relais :",
   "7384f591e012e2a3": "Forking thread...",
+  "15baf90ceb8a2916": "Forker à partir de ce message",
   "738ac7479292dfc6": "Reportés",
   "738d62a1279097dd": "Un nouveau lien remplace le lien actuel.",
   "7396d44bd1e6a2d7": "Effacer la recherche",
@@ -24527,7 +24547,6 @@
   "f6847180c0cc3391": ["Supprimer le checkout ", ["path"]],
   "f689ede1f84bc14f": "Impossible de copier l’URL",
   "f68c98020a1dcb99": "Il existe plus de personnes que celles listées ici.",
-  "f6958f38dc87c712": "Créer un fork depuis cette réponse",
   "f6984f01415c7949": "Open VSX a renvoyé des détails de thème illisibles.",
   "f6a09d428343a9b9": ["Voir ", ["shortLabel"]],
   "f6a585a2fe150b40": "Met en évidence les clics et les boutons maintenus dans les nouveaux enregistrements.",

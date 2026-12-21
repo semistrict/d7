@@ -22,7 +22,7 @@ import type { ChatFileAttachment } from "~/types";
 import type { ExpandedImagePreview } from "./ExpandedImagePreview";
 import { MessagesTimeline, type MessagesTimelineHistoryControls } from "./MessagesTimeline";
 import { ScrollToEndButton } from "./TimelineOverlays";
-import type { TimelineRow, TurnItemSource } from "./timelineRowContext";
+import type { TimelineRow, TimelineRowSharedState, TurnItemSource } from "./timelineRowContext";
 import { useTimelineFollow } from "./useTimelineFollow";
 
 // The timeline needs an environment id to key its rows. No environment answers to this one, so a
@@ -52,6 +52,8 @@ export function ReadOnlyThreadTimeline(props: {
   readonly onImageExpand: (preview: ExpandedImagePreview) => void;
   readonly onFileOpen: (file: ChatFileAttachment) => void;
   readonly renderHtmlRender: (row: Extract<TimelineRow, { kind: "html-render" }>) => ReactNode;
+  /** Set where the viewer may continue the conversation in a thread of their own. */
+  readonly onForkFromMessage?: TimelineRowSharedState["onForkFromMessage"];
   readonly renderFooter?: (items: ReadonlyArray<OrchestrationV2ProjectedTurnItem>) => ReactNode;
   /** What stands below the timeline, where the composer would. */
   readonly children: (controls: { readonly scrollToEnd: () => void }) => ReactNode;
@@ -108,6 +110,7 @@ export function ReadOnlyThreadTimeline(props: {
             runs={projection.runs}
             routeThreadKey={threadKey}
             onOpenThread={ignore}
+            onForkFromMessage={props.onForkFromMessage}
             supportsConversationRollback={false}
             onRevertToTurnCount={ignore}
             isRevertingCheckpoint={false}

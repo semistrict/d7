@@ -13,14 +13,14 @@ import {
   agentWorkingDirectories,
 } from "@t3tools/client-runtime/workspace-basename-lookup";
 import { T, useGT, useMessages } from "gt-react";
-import { use, useState } from "react";
+import { use } from "react";
 import { type ChatMessage } from "../../types";
 import ChatMarkdown from "../ChatMarkdown";
-import { GitForkIcon, LayoutGridIcon, ReplyIcon } from "lucide-react";
+import { LayoutGridIcon, ReplyIcon } from "lucide-react";
 import { captureAssistantMessageOpening } from "~/lib/assistantTextSelection";
 import { responseContextRecord } from "~/lib/composerContextRecords";
 import { Button } from "../ui/button";
-import { Spinner } from "../ui/spinner";
+import { ForkButton, ForkFromMessageButton } from "./ForkButton";
 import { ProposedPlanCard } from "./ProposedPlanCard";
 import { HtmlRenderFrame } from "./HtmlRenderFrame";
 import { McpAppFrame } from "./McpAppFrame";
@@ -196,7 +196,6 @@ function AssistantForkButton({
 }) {
   const ctx = use(TimelineRowCtx);
   const gt = useGT();
-  const [busy, setBusy] = useState(false);
   const support = useV2ItemSupport({
     environmentId: ctx.activeThreadEnvironmentId,
     sourceThreadId: projectedItem.sourceThreadId,
@@ -212,46 +211,10 @@ function AssistantForkButton({
   const runId = projectedItem.item.runId;
 
   return (
-    <SharedTooltipTrigger
-      render={
-        <Button
-          type="button"
-          size="xs"
-          variant="ghost"
-          disabled={busy}
-          data-fork-busy={busy ? "true" : undefined}
-          onClick={() => {
-            setBusy(true);
-            void onForkFromRun({ sourceThreadId: projectedItem.sourceThreadId, runId }).finally(
-              () => setBusy(false),
-            );
-          }}
-          aria-label={busy ? gt`Forking thread...` : gt`Fork from this response`}
-        />
-      }
-      label={
-        busy ? (
-          <>
-            <T>Forking thread...</T>
-          </>
-        ) : (
-          <>
-            <T>Fork from this response</T>
-          </>
-        )
-      }
-    >
-      {busy ? (
-        <>
-          <Spinner className="size-3" />
-          <span>
-            <T>Forking...</T>
-          </span>
-        </>
-      ) : (
-        <GitForkIcon className="size-3" />
-      )}
-    </SharedTooltipTrigger>
+    <ForkButton
+      label={gt`Fork from this response`}
+      onFork={() => onForkFromRun({ sourceThreadId: projectedItem.sourceThreadId, runId })}
+    />
   );
 }
 
@@ -311,7 +274,11 @@ function AssistantMessageMeta({
         streaming={copyStreaming}
       />
       {projectedItem?.item.type === "assistant_message" ? (
-        <AssistantForkButton projectedItem={projectedItem} />
+        ctx.onForkFromMessage === undefined ? (
+          <AssistantForkButton projectedItem={projectedItem} />
+        ) : (
+          <ForkFromMessageButton projectedItem={projectedItem} />
+        )
       ) : null}
       {!message.streaming && projectedItem ? (
         <AssistantReplyButton message={message} itemId={projectedItem.sourceItemId} />

@@ -31,15 +31,18 @@ export interface SharedThreadMeta {
   readonly role: SharedThreadMetaRole;
 }
 
+/** A thread as its owner's machine last synced it to Dockyard 7. */
+export interface SyncedThreadSnapshot {
+  readonly snapshotSequence: number;
+  readonly projection: OrchestrationV2ThreadProjection;
+}
+
 export type SharedThreadServerFrame =
   | ({ readonly type: "meta" } & SharedThreadMeta)
   | { readonly type: "thread"; readonly item: OrchestrationV2ThreadStreamItem }
   | {
       readonly type: "cached-snapshot";
-      readonly snapshot: {
-        readonly snapshotSequence: number;
-        readonly projection: OrchestrationV2ThreadProjection;
-      };
+      readonly snapshot: SyncedThreadSnapshot;
     }
   | { readonly type: "revoked"; readonly reason: string }
   | { readonly type: "error"; readonly message: string }
@@ -85,6 +88,20 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function isSharedThreadMetaRole(value: unknown): value is SharedThreadMetaRole {
   return value === "owner" || value === "collaborate" || value === "view";
+}
+
+export function parseSyncedThreadSnapshot(value: unknown): SyncedThreadSnapshot | null {
+  if (!isRecord(value)) return null;
+  const { snapshotSequence, projection } = value;
+  if (
+    typeof snapshotSequence !== "number" ||
+    !Number.isInteger(snapshotSequence) ||
+    snapshotSequence < 0
+  ) {
+    return null;
+  }
+  const decoded = decodeThreadProjection(projection);
+  return Option.isNone(decoded) ? null : { snapshotSequence, projection: decoded.value };
 }
 
 export function buildSharedThreadWsUrl(
@@ -153,24 +170,8 @@ export function parseSharedThreadServerFrame(raw: string): SharedThreadServerFra
       };
     }
     case "cached-snapshot": {
-      if (!isRecord(parsed.snapshot)) return null;
-      const { snapshotSequence, projection } = parsed.snapshot;
-      if (
-        typeof snapshotSequence !== "number" ||
-        !Number.isInteger(snapshotSequence) ||
-        snapshotSequence < 0
-      ) {
-        return null;
-      }
-      const decoded = decodeThreadProjection(projection);
-      if (Option.isNone(decoded)) return null;
-      return {
-        type: "cached-snapshot",
-        snapshot: {
-          snapshotSequence,
-          projection: decoded.value,
-        },
-      };
+      const snapshot = parseSyncedThreadSnapshot(parsed.snapshot);
+      return snapshot === null ? null : { type: "cached-snapshot", snapshot };
     }
     case "revoked": {
       return {

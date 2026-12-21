@@ -7111,6 +7111,7 @@
   "a33905cd6a752884": "Continue anyway",
   "af109cf8c5b5e92a": "Task claimed",
   "3ce9af9d35c961b9": "Claimed. Open Dockyard 7 on your computer to run with an agent, or mark complete manually.",
+  "9e3a503d6ff6556b": "Tarea de Workstream",
   "15fa7e5d6eddd1ad": "Could not start an agent thread automatically. Open Dockyard 7 on your computer or mark complete manually.",
   "0325345a208bc875": "Active",
   "512c0fd8ae5f4b68": "Archived",
@@ -7129,6 +7130,25 @@
   "beda7a52518591e7": "In a thread",
   "9d6960e219b5f5b2": "Shared Threads",
   "c0a9796577be5a5d": "Online Teammates",
+  "54137343d1b1da95": "Este hilo aún se está cargando.",
+  "7d093be3c3e2318b": "Abre Dockyard 7 en tu ordenador y vuelve a bifurcar.",
+  "4b96d6719e31d6ee": "Actualiza Dockyard 7 en tu ordenador y vuelve a bifurcar.",
+  "e35cd592489e5506": "Parte de esta conversación aún no se ha sincronizado con Dockyard 7. Vuelve a intentarlo en un momento.",
+  "8d34868737130bf2": "Dockyard 7 no pudo iniciar el hilo en tu ordenador. Comprueba que esté en ejecución y que tenga un proveedor configurado.",
+  "3f89c013300dbcc9": "Bifurcado sin proyecto",
+  "87fbbee9b98ffce5": [
+    "Ninguno de tus proyectos usa ",
+    ["repository"],
+    ". Añádelo para trabajar en el código."
+  ],
+  "3e7f7938cf1ee5c8": "Rama no encontrada",
+  "1da1c12a546f7c9b": [
+    "La bifurcación parte de tu commit actual porque ",
+    ["branch"],
+    " no está en tu checkout ni en su remoto."
+  ],
+  "b8897f915dc682a8": "La bifurcación se creó, pero aún no ha llegado a esta ventana. Ábrela desde la barra lateral.",
+  "b0b9c47fe2a32731": "No se pudo bifurcar el hilo",
   "44d69927a8fbc618": "Idioma de transcripción",
   "44d8a71d6a8af6ff": "canal de versiones estable latest nightly preliminar",
   "44de1e00d6788061": "No se encontraron pull requests en este repositorio.",
@@ -9909,7 +9929,6 @@
       }
     ]
   ],
-  "618f463f60ccda57": "Forking thread...",
   "61918b75e76d6335": "Equilibrado",
   "619892264737e0aa": "Consultando las máquinas vinculadas…",
   "61b6cb85c6bb0640": "El host rechazó cancelar la fusión automática. Actualiza e inténtalo de nuevo.",
@@ -11716,6 +11735,7 @@
   "737973f21881169b": "Ubicación",
   "737d3906ffff5cc6": "No se pudo intercambiar el token de acceso DPoP del relay:",
   "7384f591e012e2a3": "Forking thread...",
+  "15baf90ceb8a2916": "Bifurcar desde este mensaje",
   "738ac7479292dfc6": "Pospuestos",
   "738d62a1279097dd": "Un enlace nuevo invalida el actual.",
   "7396d44bd1e6a2d7": "Borrar búsqueda",
@@ -24423,7 +24443,6 @@
   "f6847180c0cc3391": ["Quitar el checkout ", ["path"]],
   "f689ede1f84bc14f": "No se pudo copiar la URL",
   "f68c98020a1dcb99": "Hay más personas de las que se muestran aquí.",
-  "f6958f38dc87c712": "Bifurcar desde esta respuesta",
   "f6984f01415c7949": "Open VSX devolvió detalles del tema ilegibles.",
   "f6a09d428343a9b9": ["Ver ", ["shortLabel"]],
   "f6a585a2fe150b40": "Resalta los clics y botones mantenidos del ratón en las nuevas grabaciones.",

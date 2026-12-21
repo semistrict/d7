@@ -11,6 +11,7 @@ import type {
 import {
   type EnvironmentId,
   type MessageId,
+  type OrchestrationV2ProjectedTurnItem,
   type OrchestrationV2TurnItem,
   type RunAttemptId,
   type ScopedThreadRef,
@@ -96,6 +97,13 @@ export interface TimelineRowSharedState {
   /** Absent hides "Fork from this response", as in the guest view. */
   onForkFromRun:
     | ((input: { readonly sourceThreadId: ThreadId; readonly runId: RunId }) => Promise<void>)
+    | undefined;
+  /**
+   * Forks someone else's thread from any of its messages. Set only where the thread runs on a
+   * teammate's machine, in place of `onForkFromRun`.
+   */
+  onForkFromMessage:
+    | ((projectedItem: OrchestrationV2ProjectedTurnItem) => Promise<void>)
     | undefined;
   onToggleTurnFold: (runId: RunId) => void;
   onToggleAttemptFold: (attemptId: RunAttemptId) => void;

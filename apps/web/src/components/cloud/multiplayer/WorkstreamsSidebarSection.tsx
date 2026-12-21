@@ -64,7 +64,7 @@ import {
   useWorkstreams,
 } from "./multiplayerLiveStore";
 import { PeerAvatarStack } from "./PeerAvatarStack";
-import { getPrimaryProjectRepoSlug } from "./taskExecution";
+import { getPrimaryProjectRepoSlug } from "./threadLaunchTarget";
 
 const ALL_ORG_TEAM_VALUE = "__org__";
 const ADD_PROJECT_PLACEHOLDER = "__add_project__";

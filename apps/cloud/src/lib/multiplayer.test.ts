@@ -465,7 +465,21 @@ describe("thread access resolution", () => {
           history: async (_owner: string, key: string) =>
             key === "thread:thr_shared"
               ? new TextEncoder().encode(JSON.stringify({ threadId: "thr_shared" })).buffer
-              : null,
+              : key === "shell"
+                ? new TextEncoder().encode(
+                    JSON.stringify({
+                      threads: [
+                        { id: "thr_private", projectId: "secret" },
+                        { id: "thr_shared", projectId: "web" },
+                      ],
+                      archivedThreads: [],
+                      projects: [
+                        { id: "secret", repositoryIdentity: { canonicalKey: "forge/acme/secret" } },
+                        { id: "web", repositoryIdentity: { canonicalKey: "forge/acme/web" } },
+                      ],
+                    }),
+                  ).buffer
+                : null,
         }),
       },
     } as unknown as AppEnv;
@@ -488,24 +502,27 @@ describe("thread access resolution", () => {
     );
     expect(putForbidden?.status).toBe(403);
 
-    const sharedHistory = await handleDockyardMultiplayerRoutes(
+    const forkSource = await handleDockyardMultiplayerRoutes(
       new Request(
-        "https://acme.d7.example/api/dockyard/threads/thr_shared/shared-history?environmentId=env_alice",
+        "https://acme.d7.example/api/dockyard/threads/thr_shared/fork-source?environmentId=env_alice",
       ),
       env,
       bobSession,
     );
-    expect(sharedHistory?.status).toBe(200);
-    expect(await sharedHistory?.json()).toEqual({ threadId: "thr_shared" });
+    expect(forkSource?.status).toBe(200);
+    expect(await forkSource?.json()).toEqual({
+      repository: "forge/acme/web",
+      snapshot: { threadId: "thr_shared" },
+    });
 
-    const privateHistory = await handleDockyardMultiplayerRoutes(
+    const privateForkSource = await handleDockyardMultiplayerRoutes(
       new Request(
-        "https://acme.d7.example/api/dockyard/threads/thr_private/shared-history?environmentId=env_alice",
+        "https://acme.d7.example/api/dockyard/threads/thr_private/fork-source?environmentId=env_alice",
       ),
       env,
       bobSession,
     );
-    expect(privateHistory?.status).toBe(404);
+    expect(privateForkSource?.status).toBe(404);
   });
 });
 

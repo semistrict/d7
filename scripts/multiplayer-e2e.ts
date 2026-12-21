@@ -1,7 +1,9 @@
 // oxlint-disable effecttsgo/global-console, effecttsgo/global-timers, effecttsgo/global-date, effecttsgo/global-random, effecttsgo/node-builtin-import -- standalone Playwright multiplayer E2E test runner with no Effect runtime
+import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import * as NodeSqlite from "node:sqlite";
 import * as NodeUtil from "node:util";
+import type { Page } from "playwright-core";
 import {
   assert,
   GITEA_USERS,
@@ -127,6 +129,102 @@ async function runSuite(name: string, fn: () => Promise<void>): Promise<"passed"
   const elapsed = ((Date.now() - startedAt) / 1000).toFixed(1);
   console.log(`✓ PASS  ${name} (${elapsed}s)`);
   return "passed";
+}
+
+/** Signs a fresh laptop in through its startup gate, in a browser already signed in as its user. */
+async function linkLaptop(
+  harness: MultiplayerHarness,
+  session: DockyardUserSession,
+  laptop: LocalLaptopInstance,
+) {
+  // Clean up any stale offline test machines on the account before linking so repeated runs never hit the 32-machine cap.
+  const context = await session.apiJson<{ user?: { userId?: string } }>("/api/dockyard/context");
+  const accountId = context.ok ? context.data.user?.userId : null;
+  if (accountId) {
+    const listRes = await session.page.request.post(
+      `${harness.cloudOrigin}/api/dockyard/machines`,
+      { headers: { "X-D7-Account": accountId } },
+    );
+    if (listRes.ok()) {
+      const rows = (await listRes.json()) as Array<{ id: string; online: boolean }>;
+      for (const row of rows) {
+        if (!row.online) {
+          await session.page.request.post(
+            `${harness.cloudOrigin}/api/dockyard/machines?action=unlink&id=${encodeURIComponent(row.id)}`,
+            { headers: { "X-D7-Account": accountId } },
+          );
+        }
+      }
+    }
+  }
+
+  await laptop.context.addCookies(await session.context.cookies(harness.cloudOrigin));
+
+  const gate = laptop.page.locator('[data-dockyard-startup-gate="true"]');
+  await gate.waitFor({ state: "visible", timeout: 25_000 });
+  await gate.locator('button:has-text("Sign in with GitHub")').click();
+  // The gate sends this tab to the website, which confirms the account and returns it signed in.
+  await laptop.page.locator('button:has-text("Continue as @")').click({ timeout: 15_000 });
+  await laptop.page.waitForURL((url) => url.origin === laptop.url, { timeout: 20_000 });
+  await laptop.page
+    .locator('[aria-label="Threads"], button:has-text("Start")')
+    .first()
+    .waitFor({ timeout: 25_000 });
+  await gate.waitFor({ state: "hidden", timeout: 20_000 });
+
+  // Dismiss /welcome if shown so we enter the main sidebar workspace
+  const startBtn = laptop.page.locator('button:has-text("Start")').first();
+  if (await startBtn.isVisible().catch(() => false)) {
+    await startBtn.click();
+  }
+}
+
+/** The latest state of a thread in a laptop's own database. */
+function readLaptopThread(laptop: LocalLaptopInstance, threadId: string) {
+  const db = new NodeSqlite.DatabaseSync(
+    NodePath.join(laptop.homeDir, "userdata", "statev2.sqlite"),
+    { readOnly: true },
+  );
+  try {
+    const row = db
+      .prepare("SELECT payload_json FROM orchestration_v2_projection_threads WHERE thread_id = ?")
+      .get(threadId) as { payload_json: string } | undefined;
+    return row
+      ? (JSON.parse(row.payload_json) as { worktreePath: string | null; historyOrigin?: string })
+      : null;
+  } finally {
+    db.close();
+  }
+}
+
+/** Sends a message from the open thread and waits for the replay agent's scripted answer. */
+async function sendPrompt(laptop: LocalLaptopInstance, text: string, answer: string) {
+  const composer = laptop.page.locator('[contenteditable="true"]').first();
+  await composer.waitFor({ state: "visible", timeout: 15_000 });
+  await composer.click();
+  await laptop.page.keyboard.type(text);
+  await laptop.page.keyboard.press("Enter");
+  await waitUntil(
+    `${laptop.label}'s agent answers`,
+    async () => (await laptop.page.locator("body").innerText()).includes(answer),
+    30_000,
+  );
+}
+
+async function waitForThreadPage(session: { readonly page: Page }, sourceThreadId: string) {
+  return waitUntil(
+    "the fork opened",
+    async () => {
+      const [, envId, threadId, ...rest] = new URL(session.page.url()).pathname.split("/");
+      const id = decodeURIComponent(threadId ?? "");
+      if (!envId || !id || rest.length > 0 || id === sourceThreadId) {
+        const body = await session.page.locator("body").innerText();
+        throw new Error(`${session.page.url()} shows ${JSON.stringify(body.slice(-1_500))}`);
+      }
+      return { envId: decodeURIComponent(envId), threadId: id };
+    },
+    25_000,
+  );
 }
 
 async function openWorkstream(session: DockyardUserSession, cloudOrigin: string, wsId: string) {
@@ -716,7 +814,7 @@ async function main() {
           const laptop = await harness.startLocalLaptop("alice");
           aliceLaptop = laptop;
 
-          // 1. Fresh local laptop MUST show the non-dismissible startup login gate with an 8-char code
+          // 1. Fresh local laptop MUST show the non-dismissible startup login gate
           const gate = laptop.page.locator('[data-dockyard-startup-gate="true"]');
           await gate.waitFor({ state: "visible", timeout: 25_000 });
           const gateText = await gate.innerText();
@@ -724,80 +822,9 @@ async function main() {
             gateText.includes("Sign in to Dockyard 7"),
             `Expected startup gate heading, got ${JSON.stringify(gateText)}`,
           );
-          const codeMatch = /\b([0-9a-f]{8})\b/.exec(gateText);
-          assert(codeMatch, `Expected 8-char confirmation code in startup gate: ${gateText}`);
-          const expectedCode = codeMatch[1]!;
 
-          // 2. Clicking "Sign in" opens the local cloud approval URL with ?d7Link= (which redirects
-          //    unauthenticated contexts through /api/auth/login?returnTo=/settings/connections?d7Link=...)
-          const [popup] = await Promise.all([
-            laptop.context.waitForEvent("page"),
-            gate.locator('button:has-text("Sign in")').click(),
-          ]);
-          const linkToken = await waitUntil(
-            "popup navigated to approval URL with d7Link token",
-            async () => {
-              const raw = popup.url();
-              if (!raw || raw === "about:blank") return false;
-              const parsed = new URL(raw);
-              const direct = parsed.searchParams.get("d7Link");
-              if (direct) return direct;
-              const returnTo = parsed.searchParams.get("returnTo");
-              if (returnTo) {
-                const nested = new URL(returnTo, parsed.origin).searchParams.get("d7Link");
-                if (nested) return nested;
-              }
-              return false;
-            },
-            15_000,
-          );
-          await popup.close();
-
-          // Clean up any stale offline test machines on Alice's account before linking so repeated runs never hit the 32-machine cap.
-          const aliceCtxForCleanup = await alice1.apiJson<{ user?: { userId?: string } }>(
-            "/api/dockyard/context",
-          );
-          const aliceAccountId = aliceCtxForCleanup.ok
-            ? aliceCtxForCleanup.data.user?.userId
-            : null;
-          if (aliceAccountId) {
-            const listRes = await alice1.page.request.post(
-              `${harness.cloudOrigin}/api/dockyard/machines`,
-              { headers: { "X-D7-Account": aliceAccountId } },
-            );
-            if (listRes.ok()) {
-              const rows = (await listRes.json()) as Array<{ id: string; online: boolean }>;
-              for (const row of rows) {
-                if (!row.online) {
-                  await alice1.page.request.post(
-                    `${harness.cloudOrigin}/api/dockyard/machines?action=unlink&id=${encodeURIComponent(row.id)}`,
-                    { headers: { "X-D7-Account": aliceAccountId } },
-                  );
-                }
-              }
-            }
-          }
-
-          // 3. Approve in Alice's logged-in browser session (alice-1) and verify matching 8-char code
-          await alice1.page.goto(
-            `${harness.cloudOrigin}/settings/connections?d7Link=${encodeURIComponent(linkToken)}`,
-            { waitUntil: "domcontentloaded" },
-          );
-          const approveDialog = alice1.page
-            .locator('[role="dialog"]')
-            .filter({ hasText: expectedCode })
-            .first();
-          await approveDialog.waitFor({ state: "visible", timeout: 15_000 });
-          await approveDialog.locator('button:has-text("Sign in")').click();
-
-          // 4. Local laptop automatically dismisses startup gate and unlocks!
-          await gate.waitFor({ state: "hidden", timeout: 20_000 });
-
-          // Dismiss /welcome if shown so we enter the main sidebar workspace
-          const startBtn = laptop.page.locator('button:has-text("Start")').first();
-          if (await startBtn.isVisible().catch(() => false)) {
-            await startBtn.click();
-          }
+          // 2-4. Signing in from the gate goes through the website and unlocks the laptop.
+          await linkLaptop(harness, alice1, laptop);
 
           // 5. Verify DOCKYARD 7 wordmark AND unified bottom-left org switcher + live workstreams on the local laptop!
           const sidebarText = await laptop.page
@@ -861,6 +888,9 @@ async function main() {
           );
 
           // 6. Verify Alice's cloud session sees the linked laptop Online under Settings → Environments
+          await alice1.page.goto(`${harness.cloudOrigin}/settings/connections`, {
+            waitUntil: "domcontentloaded",
+          });
           await waitUntil(
             "alice-1 Settings -> Environments lists the linked laptop Online",
             async () => {
@@ -1415,6 +1445,152 @@ async function main() {
 
           await gate.waitFor({ state: "visible", timeout: 15_000 });
           await unifiedSwitcher.waitFor({ state: "hidden", timeout: 10_000 });
+        },
+      ),
+    });
+
+    suiteResults.push({
+      name: "9. Fork a teammate's shared thread onto your own laptop, from a reply and from their prompt",
+      status: await runSuite(
+        "9. Fork a teammate's shared thread onto your own laptop, from a reply and from their prompt",
+        async () => {
+          await Promise.all([alice1.switchToOrg("acme"), bob.switchToOrg("acme")]);
+          const [aliceMac, bobMac] = await Promise.all([
+            harness.startLocalLaptop("alice-fork"),
+            harness.startLocalLaptop("bob"),
+          ]);
+          await Promise.all(
+            (
+              [
+                [alice1, aliceMac],
+                [bob, bobMac],
+              ] as const
+            ).map(async ([session, laptop]) => linkLaptop(harness, session, laptop)),
+          );
+
+          // Both laptops hold a checkout of one repository. Alice's thread works on a pushed branch.
+          harness.shareRepository([aliceMac, bobMac]);
+          await Promise.all([
+            harness.runCli(aliceMac, ["project", "add", aliceMac.workspaceDir]),
+            harness.runCli(bobMac, ["project", "add", bobMac.workspaceDir]),
+          ]);
+          const prompt = `Why do checkout retries double charge ${runSuffix}?`;
+          const started = JSON.parse(
+            await harness.runCli(aliceMac, [
+              "thread",
+              "start",
+              aliceMac.workspaceDir,
+              prompt,
+              "--worktree",
+              "main",
+              "--branch",
+              "feat/retries",
+              "--wait",
+              "--json",
+            ]),
+          ) as { threadId: string };
+          const sourceThreadId = started.threadId;
+          const secondPrompt = `Should each attempt reuse one key ${runSuffix}?`;
+          await aliceMac.page.goto(
+            `${aliceMac.url}/${encodeURIComponent(aliceMac.environmentId)}/${encodeURIComponent(sourceThreadId)}`,
+            { waitUntil: "domcontentloaded" },
+          );
+          await sendPrompt(aliceMac, secondPrompt, "second fixture turn complete");
+          const worktree = readLaptopThread(aliceMac, sourceThreadId)?.worktreePath;
+          assert(worktree, "Alice's thread must run in a worktree");
+          NodeFS.writeFileSync(NodePath.join(worktree, "RETRY.md"), "Use idempotency keys.\n");
+          harness.git(worktree, ["add", "."]);
+          harness.git(worktree, ["commit", "-m", "retry notes"]);
+          harness.git(worktree, ["push", "origin", "feat/retries"]);
+
+          const shared = await waitUntil(
+            "Alice shares the thread as Org: View",
+            async () => {
+              const res = await alice1.apiJson<ThreadAccessSummaryResponse>(
+                `/api/dockyard/threads/${encodeURIComponent(sourceThreadId)}/access`,
+                {
+                  method: "PUT",
+                  body: { environmentId: aliceMac.environmentId, accessMode: "org_view" },
+                },
+              );
+              return res.ok && res.data.access?.accessMode === "org_view";
+            },
+            20_000,
+          );
+          assert(shared, "Alice's thread must be shared");
+          await waitUntil(
+            "Alice's laptop syncs the thread and its repository",
+            async () => {
+              const res = await bob.apiJson<{ repository: string | null }>(
+                `/api/dockyard/threads/${encodeURIComponent(sourceThreadId)}/fork-source`,
+              );
+              return res.ok && res.data.repository === "github.com/acme/demo-app";
+            },
+            20_000,
+          );
+          const sharedPath = `/${encodeURIComponent(aliceMac.environmentId)}/${encodeURIComponent(sourceThreadId)}`;
+
+          // 1. In the app on their laptop, Bob forks from the agent's reply. (The website's relay client
+          //    needs https to reach a laptop, so this local stack cannot start one from there.)
+          await bobMac.page.goto(`${bobMac.url}${sharedPath}`, { waitUntil: "domcontentloaded" });
+          const forkReply = bobMac.page
+            .locator('button[aria-label="Fork from this response"]')
+            .last();
+          await forkReply.waitFor({ state: "attached", timeout: 25_000 });
+          await forkReply.click({ force: true });
+          const fromReply = await waitForThreadPage(bobMac, sourceThreadId);
+          assert(
+            fromReply.envId === bobMac.environmentId,
+            `Expected the fork on Bob's laptop, got ${fromReply.envId}`,
+          );
+          await waitUntil(
+            "the fork shows Alice's prompt under her name",
+            async () => {
+              const body = await bobMac.page.locator("body").innerText();
+              return body.includes(prompt) && body.includes("Alice Chen");
+            },
+            15_000,
+          );
+          await waitUntil(
+            "the fork's worktree starts from Alice's pushed branch",
+            async () => {
+              const fork = readLaptopThread(bobMac, fromReply.threadId);
+              const path = fork?.worktreePath;
+              if (path && NodeFS.existsSync(NodePath.join(path, "RETRY.md"))) return true;
+              const body = await bobMac.page.locator("body").innerText();
+              throw new Error(`the fork is ${JSON.stringify(fork)}; the app shows ${body}`);
+            },
+            20_000,
+          );
+
+          const followUp = `Now add a test for it ${runSuffix}`;
+          await sendPrompt(bobMac, followUp, "This turn is a replay.");
+
+          // 2. Forking from Alice's prompt hands it back to edit.
+          await bobMac.page.goto(`${bobMac.url}${sharedPath}`, { waitUntil: "domcontentloaded" });
+          const forkPrompt = bobMac.page
+            .locator('button[aria-label="Fork from this message"]')
+            .last();
+          await forkPrompt.waitFor({ state: "attached", timeout: 25_000 });
+          await forkPrompt.click({ force: true });
+          const fromPrompt = await waitForThreadPage(bobMac, sourceThreadId);
+          assert(fromPrompt.envId === bobMac.environmentId, "Expected the fork on Bob's laptop");
+          await waitUntil(
+            "Alice's prompt waits in Bob's composer",
+            async () =>
+              (await bobMac.page.locator('[contenteditable="true"]').first().innerText()).includes(
+                secondPrompt,
+              ),
+            15_000,
+          );
+          await waitUntil(
+            "the fork carries the conversation before that prompt",
+            async () => {
+              const body = await bobMac.page.locator("body").innerText();
+              return body.includes(prompt) && body.includes("Alice Chen");
+            },
+            15_000,
+          );
         },
       ),
     });

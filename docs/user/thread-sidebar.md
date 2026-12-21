@@ -157,3 +157,13 @@ Ask a quick side question about a thread without polluting its history. A side c
 - **Find later**: Listed under **Side chats** in thread details (web/desktop) or above the composer (mobile); hidden from the main sidebar.
 - **Bring results back**: Click **Add to chat** in the side chat, or `@`-mention its title in the parent composer (not readable by external OpenCode servers).
 - **Lifecycle**: Closing an unused side chat deletes it. Deleting or archiving the parent thread deletes or archives its side chats.
+
+## Fork a teammate's thread
+
+On web and desktop, you can carry on from any point in a thread that a teammate shared with you in Dockyard 7. The fork is your own private thread on your computer. Your teammate's thread doesn't change.
+
+- **From a reply**: Choose **Fork from this response**. Your thread holds the conversation up to and including that reply.
+- **From a prompt**: Choose **Fork from this message**. Your thread stops just before the prompt, which waits in your composer to edit and send.
+- **Where it runs**: The fork opens in your project for the same repository, in a new worktree from your teammate's branch if they pushed it. If the branch isn't available, the fork starts from your current commit. If none of your projects uses that repository, the fork opens without a project.
+- **What comes along**: Messages keep their authors. Attached files, tool output, and commits your teammate hasn't pushed stay on their computer.
+- Dockyard 7 must be running on your computer. Before you fork, update it on both computers.

@@ -8,6 +8,7 @@ import {
   type OrchestrationV2LinkedSender,
   type OrchestrationV2Notification,
   type OrchestrationV2StoredEvent,
+  type OrchestrationV2ThreadHistoryMessage,
   type OrchestrationV2ThreadProjection,
   type ProjectId,
   type ProviderApprovalDecision,
@@ -160,6 +161,7 @@ export const Thread = {
       readonly interactionMode?: ProviderInteractionMode;
       readonly branch?: string;
       readonly worktreePath?: string;
+      readonly history?: ReadonlyArray<OrchestrationV2ThreadHistoryMessage>;
     } = {},
   ): CommandBuilder => ({
     _tag: "CommandBuilder",
@@ -177,6 +179,7 @@ export const Thread = {
         interactionMode: options.interactionMode ?? "default",
         branch: options.branch ?? null,
         worktreePath: options.worktreePath ?? null,
+        ...(options.history === undefined ? {} : { history: options.history }),
         createdBy: "user",
         creationSource: "web",
       }),

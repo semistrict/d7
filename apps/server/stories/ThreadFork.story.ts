@@ -79,6 +79,47 @@ describe("Spec: Thread Fork, Side Chats & Merge Back", () => {
     },
   );
 
+  it.effect("hands a teammate's conversation to the first run of the thread forked from it", () => {
+    const fork = Thread.ref("teammate-fork");
+    const author = { userId: "gt:alice", displayName: "Alice Chen" };
+    return story(
+      Story.when(
+        Thread.create(fork, {
+          history: [
+            {
+              role: "user",
+              text: "Why do retries double charge?",
+              createdAt: "2026-01-01T00:00:00.000Z",
+              context: { version: 1, author, records: [] },
+            },
+            {
+              role: "assistant",
+              text: "TEAMMATE_DISCOVERY_42",
+              createdAt: "2026-01-01T00:01:00.000Z",
+            },
+          ],
+        }),
+      ),
+      Story.projection(fork, (p) => {
+        assert.deepEqual(
+          p.visibleTurnItems.map(({ item }) =>
+            item.type === "user_message"
+              ? item.context?.author
+              : item.type === "assistant_message" && item.text,
+          ),
+          [author, "TEAMMATE_DISCOVERY_42"],
+        );
+      }),
+      Story.when(Thread.send(fork, "fix it on my machine")),
+      Story.turnStarts(
+        fork,
+        /double charge[\s\S]*TEAMMATE_DISCOVERY_42[\s\S]*fix it on my machine/,
+      ),
+      Story.emit(Provider.turnCompleted(fork)),
+      Story.runs(fork, ["completed"]),
+    );
+  });
+
   it.effect("leaves PR watching on the parent when a thread is forked", () => {
     const parent = Thread.ref("fork-pr-parent");
     const child = Thread.ref("fork-pr-child");

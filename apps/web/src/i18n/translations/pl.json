@@ -7490,6 +7490,7 @@
   "a33905cd6a752884": "Continue anyway",
   "af109cf8c5b5e92a": "Task claimed",
   "3ce9af9d35c961b9": "Claimed. Open Dockyard 7 on your computer to run with an agent, or mark complete manually.",
+  "9e3a503d6ff6556b": "Zadanie Workstream",
   "15fa7e5d6eddd1ad": "Could not start an agent thread automatically. Open Dockyard 7 on your computer or mark complete manually.",
   "0325345a208bc875": "Active",
   "512c0fd8ae5f4b68": "Archived",
@@ -7508,6 +7509,25 @@
   "beda7a52518591e7": "In a thread",
   "9d6960e219b5f5b2": "Shared Threads",
   "c0a9796577be5a5d": "Online Teammates",
+  "54137343d1b1da95": "Ten wątek nadal się wczytuje.",
+  "7d093be3c3e2318b": "Otwórz Dockyard 7 na swoim komputerze, a potem utwórz fork ponownie.",
+  "4b96d6719e31d6ee": "Zaktualizuj Dockyard 7 na swoim komputerze, a potem utwórz fork ponownie.",
+  "e35cd592489e5506": "Część tej rozmowy nie została jeszcze zsynchronizowana z Dockyard 7. Spróbuj ponownie za chwilę.",
+  "8d34868737130bf2": "Dockyard 7 na Twoim komputerze nie mógł uruchomić wątku. Sprawdź, czy działa i czy ma skonfigurowanego dostawcę.",
+  "3f89c013300dbcc9": "Utworzono fork bez projektu",
+  "87fbbee9b98ffce5": [
+    "Żaden z Twoich projektów nie używa ",
+    ["repository"],
+    ". Dodaj je, aby pracować nad kodem."
+  ],
+  "3e7f7938cf1ee5c8": "Nie znaleziono gałęzi",
+  "1da1c12a546f7c9b": [
+    "Fork zaczyna się od Twojego bieżącego commita, ponieważ ",
+    ["branch"],
+    " nie ma w Twoim checkoucie ani na jego zdalnym repozytorium."
+  ],
+  "b8897f915dc682a8": "Fork został utworzony, ale nie dotarł jeszcze do tego okna. Otwórz go z paska bocznego.",
+  "b0b9c47fe2a32731": "Nie udało się utworzyć forka wątku",
   "44d69927a8fbc618": "Język transkrypcji",
   "44d8a71d6a8af6ff": "kanał wydań stable najnowszy nightly przedpremierowy",
   "44de1e00d6788061": "Nie znaleziono pull requestów w tym repozytorium.",
@@ -10459,7 +10479,6 @@
       }
     ]
   ],
-  "618f463f60ccda57": "Tworzenie rozgałęzienia wątku...",
   "61918b75e76d6335": "Zrównoważony",
   "619892264737e0aa": "Odpytywanie powiązanych komputerów…",
   "61b6cb85c6bb0640": "Host odmówił anulowania automatycznego scalania. Odśwież i spróbuj ponownie.",
@@ -12421,6 +12440,7 @@
   "737973f21881169b": "Lokalizacja",
   "737d3906ffff5cc6": "Nie udało się wymienić tokena dostępu DPoP relay:",
   "7384f591e012e2a3": "Forking thread...",
+  "15baf90ceb8a2916": "Utwórz fork od tej wiadomości",
   "738ac7479292dfc6": "Uśpione",
   "738d62a1279097dd": "Nowy link kończy bieżący.",
   "7396d44bd1e6a2d7": "Wyczyść wyszukiwanie",
@@ -26080,7 +26100,6 @@
   "f6847180c0cc3391": ["Usuń checkout ", ["path"]],
   "f689ede1f84bc14f": "Nie udało się skopiować adresu URL",
   "f68c98020a1dcb99": "Istnieje więcej osób niż wymieniono tutaj.",
-  "f6958f38dc87c712": "Forkuj z tej odpowiedzi",
   "f6984f01415c7949": "Open VSX zwróciło nieczytelne szczegóły motywu.",
   "f6a09d428343a9b9": ["Wyświetl ", ["shortLabel"]],
   "f6a585a2fe150b40": "Wyróżnij nacisknięcia myszy i wciśnięte przyciski w nowych nagraniach.",

@@ -1,0 +1,239 @@
+import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
+import {
+  CommandId,
+  DEFAULT_SERVER_SETTINGS,
+  GitRefName,
+  TrimmedNonEmptyString,
+  type EnvironmentId,
+  type ModelSelection,
+  type OrchestrationV2ThreadLaunchInput,
+  type ServerConfig,
+  type ServerProvider,
+  type ThreadId,
+} from "@t3tools/contracts";
+import { newThreadId, randomUUID } from "~/lib/utils";
+import {
+  resolveDefaultProviderModelSelection,
+  resolveProjectDefaultProviderModelSelection,
+} from "~/providerInstances";
+import { appAtomRegistry } from "~/rpc/atomRegistry";
+import { orchestrationLaunchThread, projectsEnsureScratchCommand } from "~/state/orchestration";
+import { environmentPresentations } from "~/state/presentation";
+import { environmentServerConfigsAtom } from "~/state/server";
+import { useAtomCommand } from "~/state/use-atom-command";
+
+function normalizeRepoSlug(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  let value = raw.trim().toLowerCase();
+  if (!value) return null;
+  value = value.replace(/\.git$/i, "");
+  // Strip ssh/https host prefix if URL-like
+  const sshMatch = /^[^@]+@[^:]+:(.+)$/.exec(value);
+  if (sshMatch?.[1]) {
+    value = sshMatch[1];
+  } else if (/^[a-z]+:\/\//.test(value)) {
+    const withoutScheme = value.replace(/^[a-z]+:\/\/[^/]+\//, "");
+    if (withoutScheme !== value) {
+      value = withoutScheme;
+    }
+  }
+  const parts = value.split("/").filter(Boolean);
+  if (parts.length >= 2) {
+    return `${parts[parts.length - 2]}/${parts[parts.length - 1]}`;
+  }
+  return parts[0] ?? null;
+}
+
+export function getPrimaryProjectRepoSlug(project: EnvironmentProject): string {
+  const identity = project.repositoryIdentity;
+  if (identity?.owner && identity.name) {
+    return `${identity.owner}/${identity.name}`;
+  }
+  for (const candidate of [
+    identity?.displayName,
+    identity?.origin?.displayName,
+    identity?.locator.remoteUrl,
+    identity?.origin?.remoteUrl,
+  ]) {
+    const normalized = normalizeRepoSlug(candidate);
+    if (normalized) return normalized;
+  }
+  return project.title.trim() || workspaceBasename(project.workspaceRoot);
+}
+
+export function matchLocalProjectByRepoSlug(
+  repoSlug: string | null | undefined,
+  projects: ReadonlyArray<EnvironmentProject>,
+  primaryEnvironmentId: EnvironmentId | null,
+): EnvironmentProject | null {
+  const usableProjects = projects.filter(
+    (project) => project.archivedAt == null && project.isScratch !== true,
+  );
+  const preferredOrder = usableProjects.toSorted((a, b) => {
+    const aPrimary = primaryEnvironmentId !== null && a.environmentId === primaryEnvironmentId;
+    const bPrimary = primaryEnvironmentId !== null && b.environmentId === primaryEnvironmentId;
+    if (aPrimary !== bPrimary) return aPrimary ? -1 : 1;
+    return 0;
+  });
+  const targetSlug = normalizeRepoSlug(repoSlug);
+  const targetRepoName = targetSlug ? (targetSlug.split("/").at(-1) ?? targetSlug) : null;
+
+  if (targetSlug) {
+    const exactMatch = preferredOrder.find((project) => projectRepoSlugs(project).has(targetSlug));
+    if (exactMatch) return exactMatch;
+  }
+  if (targetRepoName) {
+    const basenameMatch = preferredOrder.find((project) => {
+      if (workspaceBasename(project.workspaceRoot) === targetRepoName) return true;
+      if (project.title.trim().toLowerCase() === targetRepoName) return true;
+      return project.repositoryIdentity?.name?.toLowerCase() === targetRepoName;
+    });
+    if (basenameMatch) return basenameMatch;
+  }
+  return null;
+}
+
+function workspaceBasename(workspaceRoot: string): string {
+  const trimmed = workspaceRoot.replace(/[\\/]+$/, "");
+  const lastSlash = Math.max(trimmed.lastIndexOf("/"), trimmed.lastIndexOf("\\"));
+  return (lastSlash >= 0 ? trimmed.slice(lastSlash + 1) : trimmed).toLowerCase();
+}
+
+function projectRepoSlugs(project: EnvironmentProject): ReadonlySet<string> {
+  const slugs = new Set<string>();
+  const identity = project.repositoryIdentity;
+  if (identity) {
+    if (identity.owner && identity.name) {
+      slugs.add(`${identity.owner}/${identity.name}`.toLowerCase());
+    }
+    for (const candidate of [
+      identity.displayName,
+      identity.canonicalKey,
+      identity.locator.remoteUrl,
+      identity.origin?.remoteUrl,
+      identity.origin?.displayName,
+      identity.origin?.canonicalKey,
+    ]) {
+      const normalized = normalizeRepoSlug(candidate);
+      if (normalized) slugs.add(normalized);
+    }
+  }
+  return slugs;
+}
+
+/** Where a thread that started from a teammate's work runs on this user's machines. */
+export type LaunchTarget =
+  | { readonly kind: "project"; readonly project: EnvironmentProject }
+  | { readonly kind: "scratch"; readonly environmentId: EnvironmentId };
+
+function resolveLaunchModelSelection(
+  providers: ReadonlyArray<ServerProvider>,
+  serverConfig: ServerConfig | undefined,
+  project: EnvironmentProject | null,
+): ModelSelection | null {
+  if (project?.defaultModelSelection) {
+    const matched = resolveDefaultProviderModelSelection(providers, project.defaultModelSelection);
+    if (matched) return matched;
+  }
+  const settings = serverConfig?.settings ?? DEFAULT_SERVER_SETTINGS;
+  return (
+    resolveProjectDefaultProviderModelSelection(providers, settings, project?.id ?? null) ??
+    resolveDefaultProviderModelSelection(providers, null)
+  );
+}
+
+export interface LaunchRequest extends Pick<
+  OrchestrationV2ThreadLaunchInput,
+  "history" | "initialMessage"
+> {
+  readonly title: string;
+  /**
+   * The branch the work was on; a checkout that lacks it starts from its current commit.
+   * `fromOrigin` prefers the pushed branch, for work that lives on someone else's machine.
+   */
+  readonly base: { readonly branch: string; readonly fromOrigin: boolean } | null;
+}
+
+export type LaunchOutcome =
+  | {
+      readonly ok: true;
+      readonly environmentId: EnvironmentId;
+      readonly threadId: ThreadId;
+      readonly branch: string | null;
+      /** False when the checkout has no copy of the requested base branch. */
+      readonly startedFromBase: boolean;
+    }
+  /** `unavailable`: the machine cannot run a thread now. `failed`: it refused this one. */
+  | { readonly ok: false; readonly reason: "unavailable" | "failed" };
+
+/** Starts a thread on a target with the user's own defaults, in a new worktree where it can. */
+export function useLaunchOnTarget() {
+  const runLaunchThread = useAtomCommand(orchestrationLaunchThread, { reportFailure: false });
+  const runEnsureScratch = useAtomCommand(projectsEnsureScratchCommand, { reportFailure: false });
+
+  return async (target: LaunchTarget, request: LaunchRequest): Promise<LaunchOutcome> => {
+    const project = target.kind === "project" ? target.project : null;
+    const environmentId =
+      target.kind === "project" ? target.project.environmentId : target.environmentId;
+    const serverConfig = appAtomRegistry.get(environmentServerConfigsAtom).get(environmentId);
+    const providers =
+      appAtomRegistry.get(environmentPresentations.providersByEnvironmentAtom).get(environmentId) ??
+      [];
+
+    let projectId = project?.id;
+    if (projectId === undefined) {
+      const scratch = await runEnsureScratch({ environmentId, input: {} });
+      if (scratch._tag !== "Success") return { ok: false, reason: "unavailable" };
+      projectId = scratch.value.projectId;
+    }
+    const modelSelection = resolveLaunchModelSelection(providers, serverConfig, project);
+    if (!modelSelection) return { ok: false, reason: "unavailable" };
+
+    const { base } = request;
+    const strategies: Array<OrchestrationV2ThreadLaunchInput["workspaceStrategy"]> = [];
+    if (project?.repositoryIdentity != null) {
+      if (base) {
+        strategies.push({
+          type: "worktree",
+          baseRef: GitRefName.make(base.branch),
+          startFromOrigin: base.fromOrigin,
+        });
+      }
+      strategies.push({ type: "worktree", baseRef: GitRefName.make("HEAD") });
+    }
+    strategies.push({ type: "root" });
+
+    const threadId = newThreadId();
+    for (const [index, workspaceStrategy] of strategies.entries()) {
+      const result = await runLaunchThread({
+        environmentId,
+        input: {
+          commandId: CommandId.make(`cmd-launch-${randomUUID()}`),
+          creationSource: "web",
+          threadId,
+          projectId,
+          title: TrimmedNonEmptyString.make(request.title),
+          generateTitle: false,
+          modelSelection,
+          runtimeMode: serverConfig?.managedPolicy?.limits?.maxRuntimeMode ?? "full-access",
+          interactionMode: "default",
+          workspaceStrategy,
+          ...(request.history === undefined ? {} : { history: request.history }),
+          ...(request.initialMessage === undefined
+            ? {}
+            : { initialMessage: request.initialMessage }),
+        },
+      });
+      if (result._tag === "Success") {
+        return {
+          ok: true,
+          environmentId,
+          threadId: result.value.threadId,
+          branch: result.value.projection.thread.branch ?? null,
+          startedFromBase: base === null || (index === 0 && workspaceStrategy.type === "worktree"),
+        };
+      }
+    }
+    return { ok: false, reason: "failed" };
+  };
+}

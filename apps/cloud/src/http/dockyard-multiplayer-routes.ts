@@ -22,7 +22,7 @@ import type {
 } from "../lib/multiplayer-types.ts";
 import { hasDockyardPermission } from "../lib/permissions.ts";
 import type { CloudSession } from "../lib/session.ts";
-import { readOwnerThreadHistory, resolveOwnerMachine } from "./machines.ts";
+import { readOwnerThreadForkSource, resolveOwnerMachine } from "./machines.ts";
 
 function json(data: unknown, status = 200): Response {
   return new Response(JSON.stringify(data), {
@@ -1614,11 +1614,11 @@ export async function handleDockyardMultiplayerRoutes(
     );
   }
 
-  // GET /api/dockyard/threads/:threadId/shared-history?environmentId=...
-  const sharedHistoryMatch = /^\/api\/dockyard\/threads\/([^/]+)\/shared-history$/.exec(pathname);
-  if (sharedHistoryMatch?.[1]) {
+  // GET /api/dockyard/threads/:threadId/fork-source?environmentId=...
+  const forkSourceMatch = /^\/api\/dockyard\/threads\/([^/]+)\/fork-source$/.exec(pathname);
+  if (forkSourceMatch?.[1]) {
     if (method !== "GET") return json({ error: "Method not allowed." }, 405);
-    const threadId = decodeURIComponent(sharedHistoryMatch[1]);
+    const threadId = decodeURIComponent(forkSourceMatch[1]);
     const access = await orgDo.getThreadAccess(
       threadId,
       session.userId,
@@ -1630,22 +1630,30 @@ export async function handleDockyardMultiplayerRoutes(
     }
     const requestedEnvId =
       url.searchParams.get("environmentId")?.trim() || access.environmentId || null;
-    const historyData = await readOwnerThreadHistory(
+    const source = await readOwnerThreadForkSource(
       env,
       access.ownerUserId,
       threadId,
       requestedEnvId,
     );
-    if (!historyData) {
+    if (!source) {
       return json({ error: "Shared thread history not found." }, 404);
     }
-    return new Response(historyData, {
-      status: 200,
-      headers: {
-        "Content-Type": "application/json",
-        "Cache-Control": "private, no-store",
+    // The snapshot is already JSON and can be large, so it is spliced in without a parse.
+    return new Response(
+      new Blob([
+        `{"repository":${JSON.stringify(source.repository)},"snapshot":`,
+        source.snapshot,
+        "}",
+      ]),
+      {
+        status: 200,
+        headers: {
+          "Content-Type": "application/json",
+          "Cache-Control": "private, no-store",
+        },
       },
-    });
+    );
   }
 
   return null;

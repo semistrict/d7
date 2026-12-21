@@ -183,6 +183,7 @@ import {
 } from "./CommandPolicy.ts";
 import { CommandReceiptStoreV2, type CommandReceiptV2 } from "./CommandReceiptStore.ts";
 import { idleCompactionWindow } from "./IdleCompaction.ts";
+import { importedMessageEvents } from "./importedHistory.ts";
 import {
   ContextHandoffServiceV2,
   readForkHistoryItems,
@@ -4842,6 +4843,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       worktreePath: command.worktreePath,
       ...(command.toolOverrides === undefined ? {} : { toolOverrides: command.toolOverrides }),
       ...(group === undefined ? {} : { group }),
+      ...(command.history?.length ? { historyOrigin: "v1_import" as const } : {}),
       activeProviderThreadId: null,
       pullRequests:
         command.reviewPullRequest === undefined
@@ -4887,6 +4889,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       occurredAt: now,
       payload: thread,
     });
+    const historyEvents = (command.history ?? []).flatMap((message, index) =>
+      importedMessageEvents({
+        prefix: "launch-history",
+        threadId: command.threadId,
+        index,
+        message,
+      }),
+    );
+    yield* Ref.update(events, (existing) => [...existing, ...historyEvents]);
     if (command.importedNativeThread !== undefined) {
       const providerThreadId = nativeImportProviderThreadId(
         command.modelSelection.instanceId,

@@ -34,6 +34,7 @@ import { threadStreamEventItem } from "../orchestration-v2/WireProjection.ts";
 import { ProjectStoreV2 } from "../orchestration-v2/ProjectStore.ts";
 import { OrchestrationEventStore } from "../persistence/OrchestrationEventStore.ts";
 import { ManagedPolicy } from "../policy/ManagedPolicy.ts";
+import { ProjectEnrichmentService } from "../project/ProjectEnrichmentService.ts";
 import { allowsConnect } from "../policy/managedLimits.ts";
 
 const encodeShell = Schema.encodeEffect(OrchestrationV2ShellSnapshotJson);
@@ -299,6 +300,7 @@ export const layer = Layer.effect(
     const orchestrator = yield* OrchestratorV2;
     const threads = yield* ThreadManagementService;
     const projects = yield* ProjectStoreV2;
+    const enrichment = yield* ProjectEnrichmentService;
     const events = yield* OrchestrationEventStore;
     const random = yield* SecureRandom.SecureRandom;
     const mint = Effect.fn("DockyardMachine.mint")(function* (thumbprint: string) {
@@ -315,7 +317,15 @@ export const layer = Layer.effect(
     });
     const readShell = Effect.fn("DockyardMachine.shell")(function* () {
       const snapshot = yield* threads.getShellSnapshot();
-      const list = yield* projects.listShells();
+      // A teammate's fork finds its own checkout of the same repository by this identity.
+      const list = yield* Effect.forEach(
+        yield* projects.listShells(),
+        (project) =>
+          enrichment
+            .readRepositoryIdentity(project.workspaceRoot)
+            .pipe(Effect.map((repositoryIdentity) => ({ ...project, repositoryIdentity }))),
+        { concurrency: 4 },
+      );
       return yield* encodeShell({ ...snapshot, projects: list });
     });
     const readThread = Effect.fn("DockyardMachine.thread")(function* (id: ThreadId) {

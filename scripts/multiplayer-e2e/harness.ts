@@ -530,6 +530,44 @@ export class MultiplayerHarness {
     return instance;
   }
 
+  /** Runs the app's own CLI against a laptop's server. */
+  runCli(laptop: LocalLaptopInstance, args: ReadonlyArray<string>): Promise<string> {
+    return new Promise((resolve, reject) => {
+      NodeChildProcess.execFile(
+        process.execPath,
+        [NodePath.join(REPO_ROOT, "apps/server/src/bin.ts"), ...args, "--base-dir", laptop.homeDir],
+        { cwd: laptop.workspaceDir, timeout: 60_000 },
+        (error, stdout, stderr) =>
+          error
+            ? reject(new Error(`t3 ${args.join(" ")} failed:\n${stderr || stdout}`))
+            : resolve(stdout),
+      );
+    });
+  }
+
+  git(cwd: string, args: ReadonlyArray<string>): void {
+    NodeChildProcess.execFileSync("git", [...args], { cwd, stdio: "pipe" });
+  }
+
+  /** Makes every laptop's checkout a clone of the first one's repository, named as on a forge. */
+  shareRepository(laptops: ReadonlyArray<LocalLaptopInstance>): void {
+    const [first, ...others] = laptops;
+    assert(first, "Sharing a repository needs a laptop");
+    const bare = NodePath.join(first.homeDir, "origin.git");
+    // Only a known forge's address identifies a repository whose traffic Git redirects to a folder.
+    const url = "https://github.com/acme/demo-app.git";
+    this.git(first.workspaceDir, ["init", "--bare", "-b", "main", bare]);
+    for (const laptop of laptops) {
+      this.git(laptop.workspaceDir, ["remote", "add", "origin", url]);
+      this.git(laptop.workspaceDir, ["config", `url.${bare}.insteadOf`, url]);
+    }
+    this.git(first.workspaceDir, ["push", "origin", "main"]);
+    for (const laptop of others) {
+      this.git(laptop.workspaceDir, ["fetch", "origin"]);
+      this.git(laptop.workspaceDir, ["reset", "--hard", "origin/main"]);
+    }
+  }
+
   async stop(): Promise<void> {
     if (this.options.keepRunning) {
       console.log("[harness] --keep-running set; leaving servers and browsers alive.");

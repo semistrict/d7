@@ -108,12 +108,9 @@ import {
 } from "./multiplayerLiveStore";
 import { PeerAvatarStack } from "./PeerAvatarStack";
 import { RichMentionText } from "./RichMentionText";
-import {
-  getPrimaryProjectRepoSlug,
-  matchLocalProjectByRepoSlug,
-  useBeginWorkstreamTask,
-} from "./taskExecution";
+import { useBeginWorkstreamTask } from "./taskExecution";
 import { TaskProvenanceDetails } from "./TaskProvenanceDetails";
+import { getPrimaryProjectRepoSlug, matchLocalProjectByRepoSlug } from "./threadLaunchTarget";
 import { UninvitedMentionsBanner } from "./UninvitedMentionsBanner";
 
 type WorkstreamTab = "tasks" | "checks" | "notes";

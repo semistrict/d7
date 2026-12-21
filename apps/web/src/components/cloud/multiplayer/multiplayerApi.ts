@@ -473,6 +473,16 @@ export function updateWorkstreamParticipants(
   );
 }
 
+/** What a fork of a teammate's thread starts from: its synced history and its repository. */
+export function getThreadForkSource(
+  threadId: string,
+  environmentId: string,
+): Promise<DockyardApiResult<{ readonly repository: string | null; readonly snapshot: unknown }>> {
+  return fetchMultiplayerJson(
+    `/api/dockyard/threads/${encodeURIComponent(threadId)}/fork-source?environmentId=${encodeURIComponent(environmentId)}`,
+  );
+}
+
 export function deleteWorkstream(
   workstreamId: string,
 ): Promise<DockyardApiResult<{ readonly ok: true }>> {

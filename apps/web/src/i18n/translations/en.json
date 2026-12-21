@@ -7032,6 +7032,7 @@
   "a33905cd6a752884": "Continue anyway",
   "af109cf8c5b5e92a": "Task claimed",
   "3ce9af9d35c961b9": "Claimed. Open Dockyard 7 on your computer to run with an agent, or mark complete manually.",
+  "9e3a503d6ff6556b": "Workstream task",
   "15fa7e5d6eddd1ad": "Could not start an agent thread automatically. Open Dockyard 7 on your computer or mark complete manually.",
   "0325345a208bc875": "Active",
   "512c0fd8ae5f4b68": "Archived",
@@ -7050,6 +7051,25 @@
   "beda7a52518591e7": "In a thread",
   "9d6960e219b5f5b2": "Shared Threads",
   "c0a9796577be5a5d": "Online Teammates",
+  "54137343d1b1da95": "This thread is still loading.",
+  "7d093be3c3e2318b": "Open Dockyard 7 on your computer, then fork again.",
+  "4b96d6719e31d6ee": "Update Dockyard 7 on your computer, then fork again.",
+  "e35cd592489e5506": "Part of this conversation has not synced to Dockyard 7 yet. Try again in a moment.",
+  "8d34868737130bf2": "Dockyard 7 on your computer could not start the thread. Check that it is running and has a provider set up.",
+  "3f89c013300dbcc9": "Forked without a project",
+  "87fbbee9b98ffce5": [
+    "None of your projects uses ",
+    ["repository"],
+    ". Add it to work on the code."
+  ],
+  "3e7f7938cf1ee5c8": "Branch not found",
+  "1da1c12a546f7c9b": [
+    "The fork starts from your current commit because ",
+    ["branch"],
+    " is not in your checkout or on its remote."
+  ],
+  "b8897f915dc682a8": "The fork was created, but it has not reached this window yet. Open it from the sidebar.",
+  "b0b9c47fe2a32731": "Could not fork thread",
   "44d69927a8fbc618": "Transcription language",
   "44d8a71d6a8af6ff": "release channel stable latest nightly prerelease",
   "44de1e00d6788061": "No pull requests found in this repository.",
@@ -9798,7 +9818,6 @@
       }
     ]
   ],
-  "618f463f60ccda57": "Forking thread...",
   "61918b75e76d6335": "Balanced",
   "619892264737e0aa": "Asking linked machines…",
   "61b6cb85c6bb0640": "The host refused to cancel auto-merge. Refresh and try again.",
@@ -11569,6 +11588,7 @@
   "737973f21881169b": "Location",
   "737d3906ffff5cc6": "Could not exchange relay DPoP access token:",
   "7384f591e012e2a3": "Forking thread...",
+  "15baf90ceb8a2916": "Fork from this message",
   "738ac7479292dfc6": "Snoozed",
   "738d62a1279097dd": "A new link ends the current one.",
   "7396d44bd1e6a2d7": "Clear search",
@@ -24122,7 +24142,6 @@
   "f6847180c0cc3391": ["Remove checkout ", ["path"]],
   "f689ede1f84bc14f": "Could not copy url",
   "f68c98020a1dcb99": "More people exist than are listed here.",
-  "f6958f38dc87c712": "Fork from this response",
   "f6984f01415c7949": "Open VSX returned unreadable theme details.",
   "f6a09d428343a9b9": ["View ", ["shortLabel"]],
   "f6a585a2fe150b40": "Highlight mouse presses and held buttons in new recordings.",

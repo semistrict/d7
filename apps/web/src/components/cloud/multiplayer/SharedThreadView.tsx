@@ -79,6 +79,7 @@ import {
   ThreadWorkstreamChip,
 } from "./ThreadMultiplayerBar";
 import { ThreadPromptSuggestionsTray } from "./ThreadPromptSuggestionsTray";
+import { useForkSharedThread } from "./useForkSharedThread";
 import { UninvitedMentionsBanner } from "./UninvitedMentionsBanner";
 
 const EMPTY_ATTACHMENT_URLS: ReadonlyMap<string, string> = new Map();
@@ -827,6 +828,17 @@ function SharedThreadViewSession({
   const ownerLabel = ownerDisplayName.trim() || gt`the owner`;
   const threadTitle =
     stream.projection?.thread.title.trim() || access?.title?.trim() || gt`Shared thread`;
+  const forkFromMessage = useForkSharedThread({
+    environmentId,
+    threadId,
+    title: threadTitle,
+    owner: {
+      userId: ownerUserId ?? ownerLabel,
+      displayName: ownerLabel,
+      avatarUrl: context?.members.find((member) => member.userId === ownerUserId)?.avatarUrl,
+    },
+    stream,
+  });
   const machineLabel = stream.meta?.machineLabel?.trim() || null;
   const subtitle =
     ownerDisplayName.trim() !== "" && machineLabel !== null
@@ -1132,6 +1144,7 @@ function SharedThreadViewSession({
             onImageExpand={ignore}
             onFileOpen={ignore}
             renderHtmlRender={renderNoHtmlRender}
+            onForkFromMessage={forkFromMessage}
           >
             {({ scrollToEnd }) => (
               <div className="chat-content-lane shrink-0 px-4 pt-2 pb-4">

@@ -1,32 +1,12 @@
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
-import {
-  CommandId,
-  DEFAULT_SERVER_SETTINGS,
-  GitRefName,
-  TrimmedNonEmptyString,
-  type EnvironmentId,
-  type ModelSelection,
-  type ProjectId,
-  type RuntimeMode,
-  type ServerConfig,
-  type ServerProvider,
-} from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts";
 import { useNavigate } from "@tanstack/react-router";
 import { part, plural, useGT } from "gt-react";
 import { useState } from "react";
 import { requestConfirmDialog } from "~/confirmDialog";
-import { newMessageId, newThreadId, randomUUID } from "~/lib/utils";
-import {
-  resolveDefaultProviderModelSelection,
-  resolveProjectDefaultProviderModelSelection,
-} from "~/providerInstances";
-import { appAtomRegistry } from "~/rpc/atomRegistry";
+import { newMessageId } from "~/lib/utils";
 import { useProjects } from "~/state/entities";
 import { usePrimaryEnvironmentId } from "~/state/environments";
-import { orchestrationLaunchThread, projectsEnsureScratchCommand } from "~/state/orchestration";
-import { environmentPresentations } from "~/state/presentation";
-import { environmentServerConfigsAtom } from "~/state/server";
-import { useAtomCommand } from "~/state/use-atom-command";
 import { toastManager } from "../../ui/toast";
 import {
   claimWorkstreamTask,
@@ -41,6 +21,11 @@ import {
   applyWorkstreamThreadsUpdated,
   loadOrgTasks,
 } from "./multiplayerLiveStore";
+import {
+  matchLocalProjectByRepoSlug,
+  useLaunchOnTarget,
+  type LaunchTarget,
+} from "./threadLaunchTarget";
 
 const MAX_DIRTY_FILES_IN_PROMPT = 20;
 
@@ -166,121 +151,12 @@ export function buildTaskHandoffPrompt(
   return sections.join("\n\n");
 }
 
-function normalizeRepoSlug(raw: string | null | undefined): string | null {
-  if (!raw) return null;
-  let value = raw.trim().toLowerCase();
-  if (!value) return null;
-  value = value.replace(/\.git$/i, "");
-  // Strip ssh/https host prefix if URL-like
-  const sshMatch = /^[^@]+@[^:]+:(.+)$/.exec(value);
-  if (sshMatch?.[1]) {
-    value = sshMatch[1];
-  } else if (/^[a-z]+:\/\//.test(value)) {
-    const withoutScheme = value.replace(/^[a-z]+:\/\/[^/]+\//, "");
-    if (withoutScheme !== value) {
-      value = withoutScheme;
-    }
-  }
-  const parts = value.split("/").filter(Boolean);
-  if (parts.length >= 2) {
-    return `${parts[parts.length - 2]}/${parts[parts.length - 1]}`;
-  }
-  return parts[0] ?? null;
-}
-
-export function getPrimaryProjectRepoSlug(project: EnvironmentProject): string {
-  const identity = project.repositoryIdentity;
-  if (identity?.owner && identity.name) {
-    return `${identity.owner}/${identity.name}`;
-  }
-  for (const candidate of [
-    identity?.displayName,
-    identity?.origin?.displayName,
-    identity?.locator.remoteUrl,
-    identity?.origin?.remoteUrl,
-  ]) {
-    const normalized = normalizeRepoSlug(candidate);
-    if (normalized) return normalized;
-  }
-  return project.title.trim() || workspaceBasename(project.workspaceRoot);
-}
-
-export function matchLocalProjectByRepoSlug(
-  repoSlug: string | null | undefined,
-  projects: ReadonlyArray<EnvironmentProject>,
-  primaryEnvironmentId: EnvironmentId | null,
-): EnvironmentProject | null {
-  const usableProjects = projects.filter(
-    (project) => project.archivedAt == null && project.isScratch !== true,
-  );
-  const preferredOrder = usableProjects.toSorted((a, b) => {
-    const aPrimary = primaryEnvironmentId !== null && a.environmentId === primaryEnvironmentId;
-    const bPrimary = primaryEnvironmentId !== null && b.environmentId === primaryEnvironmentId;
-    if (aPrimary !== bPrimary) return aPrimary ? -1 : 1;
-    return 0;
-  });
-  const targetSlug = normalizeRepoSlug(repoSlug);
-  const targetRepoName = targetSlug ? (targetSlug.split("/").at(-1) ?? targetSlug) : null;
-
-  if (targetSlug) {
-    const exactMatch = preferredOrder.find((project) => projectRepoSlugs(project).has(targetSlug));
-    if (exactMatch) return exactMatch;
-  }
-  if (targetRepoName) {
-    const basenameMatch = preferredOrder.find((project) => {
-      if (workspaceBasename(project.workspaceRoot) === targetRepoName) return true;
-      if (project.title.trim().toLowerCase() === targetRepoName) return true;
-      return project.repositoryIdentity?.name?.toLowerCase() === targetRepoName;
-    });
-    if (basenameMatch) return basenameMatch;
-  }
-  return null;
-}
-
-function workspaceBasename(workspaceRoot: string): string {
-  const trimmed = workspaceRoot.replace(/[\\/]+$/, "");
-  const lastSlash = Math.max(trimmed.lastIndexOf("/"), trimmed.lastIndexOf("\\"));
-  return (lastSlash >= 0 ? trimmed.slice(lastSlash + 1) : trimmed).toLowerCase();
-}
-
-function projectRepoSlugs(project: EnvironmentProject): ReadonlySet<string> {
-  const slugs = new Set<string>();
-  const identity = project.repositoryIdentity;
-  if (identity) {
-    if (identity.owner && identity.name) {
-      slugs.add(`${identity.owner}/${identity.name}`.toLowerCase());
-    }
-    for (const candidate of [
-      identity.displayName,
-      identity.canonicalKey,
-      identity.locator.remoteUrl,
-      identity.origin?.remoteUrl,
-      identity.origin?.displayName,
-      identity.origin?.canonicalKey,
-    ]) {
-      const normalized = normalizeRepoSlug(candidate);
-      if (normalized) slugs.add(normalized);
-    }
-  }
-  return slugs;
-}
-
-export type TaskExecutionTarget =
-  | {
-      readonly kind: "project";
-      readonly project: EnvironmentProject;
-    }
-  | {
-      readonly kind: "scratch";
-      readonly environmentId: EnvironmentId;
-    };
-
 export function matchProjectForTask(
   task: OrgPickupableTask,
   projects: ReadonlyArray<EnvironmentProject>,
   primaryEnvironmentId: EnvironmentId | null,
   workstreamProjectRepos?: ReadonlyArray<string>,
-): TaskExecutionTarget | null {
+): LaunchTarget | null {
   const usableProjects = projects.filter(
     (project) => project.archivedAt == null && project.isScratch !== true,
   );
@@ -316,22 +192,6 @@ export function matchProjectForTask(
   return null;
 }
 
-function resolveLaunchModelSelection(
-  providers: ReadonlyArray<ServerProvider>,
-  serverConfig: ServerConfig | undefined,
-  project: EnvironmentProject | null,
-): ModelSelection | null {
-  if (project?.defaultModelSelection) {
-    const matched = resolveDefaultProviderModelSelection(providers, project.defaultModelSelection);
-    if (matched) return matched;
-  }
-  const settings = serverConfig?.settings ?? DEFAULT_SERVER_SETTINGS;
-  return (
-    resolveProjectDefaultProviderModelSelection(providers, settings, project?.id ?? null) ??
-    resolveDefaultProviderModelSelection(providers, null)
-  );
-}
-
 export interface BeginWorkstreamTaskOptions {
   readonly workstreamGoal?: string | null | undefined;
   readonly workstreamProjectRepos?: ReadonlyArray<string> | undefined;
@@ -344,8 +204,7 @@ export function useBeginWorkstreamTask() {
   const navigate = useNavigate();
   const projects = useProjects();
   const primaryEnvironmentId = usePrimaryEnvironmentId();
-  const runLaunchThread = useAtomCommand(orchestrationLaunchThread, { reportFailure: false });
-  const runEnsureScratch = useAtomCommand(projectsEnsureScratchCommand, { reportFailure: false });
+  const launchOnTarget = useLaunchOnTarget();
   const [beginningTaskKey, setBeginningTaskKey] = useState<string | null>(null);
 
   const beginTask = async (
@@ -432,8 +291,6 @@ export function useBeginWorkstreamTask() {
       claimResult.data.workstream,
     );
 
-    const serverConfigs = appAtomRegistry.get(environmentServerConfigsAtom);
-    const providersByEnv = appAtomRegistry.get(environmentPresentations.providersByEnvironmentAtom);
     const target = matchProjectForTask(
       claimedTask,
       projects,
@@ -451,104 +308,36 @@ export function useBeginWorkstreamTask() {
       return true;
     }
 
-    const environmentId: EnvironmentId =
-      target.kind === "project" ? target.project.environmentId : target.environmentId;
-    const serverConfig = serverConfigs.get(environmentId);
-    const providers = providersByEnv.get(environmentId) ?? [];
-
-    let projectId: ProjectId;
-    const matchedProject = target.kind === "project" ? target.project : null;
-    if (matchedProject) {
-      projectId = matchedProject.id;
-    } else {
-      const scratchResult = await runEnsureScratch({ environmentId, input: {} });
-      if (scratchResult._tag !== "Success") {
-        setBeginningTaskKey(null);
-        toastManager.add({
-          type: "info",
-          title: gt`Task claimed`,
-          description: gt`Claimed. Open Dockyard 7 on your computer to run with an agent, or mark complete manually.`,
-        });
-        return true;
-      }
-      projectId = scratchResult.value.projectId;
-    }
-
-    const modelSelection = resolveLaunchModelSelection(providers, serverConfig, matchedProject);
-    if (!modelSelection) {
-      setBeginningTaskKey(null);
-      toastManager.add({
-        type: "info",
-        title: gt`Task claimed`,
-        description: gt`Claimed. Open Dockyard 7 on your computer to run with an agent, or mark complete manually.`,
-      });
-      return true;
-    }
-
-    const runtimeMode: RuntimeMode =
-      serverConfig?.managedPolicy?.limits?.maxRuntimeMode ?? "full-access";
-    const handoffPrompt = buildTaskHandoffPrompt(claimedTask, options?.workstreamGoal);
-    const threadId = newThreadId();
-    const messageId = newMessageId();
-    const threadTitleText = claimedTask.item.title.trim().slice(0, 120) || "Workstream task";
-    const threadTitle = TrimmedNonEmptyString.make(threadTitleText);
-
-    const canUseWorktree =
-      matchedProject !== null &&
-      matchedProject.repositoryIdentity != null &&
-      serverConfig?.environment.capabilities.worktreeLaunchWithoutBaseRef === true;
-    const sourceBranch = claimedTask.item.provenance?.checkouts[0]?.branch?.trim() || null;
-
-    const launchWithStrategy = async (
-      workspaceStrategy:
-        | { readonly type: "root" }
-        | { readonly type: "worktree"; readonly baseRef?: typeof GitRefName.Type },
-    ) =>
-      runLaunchThread({
-        environmentId,
-        input: {
-          commandId: CommandId.make(`cmd-task-${randomUUID()}`),
-          creationSource: "web",
-          threadId,
-          projectId,
-          title: threadTitle,
-          generateTitle: false,
-          modelSelection,
-          runtimeMode,
-          interactionMode: "default",
-          workspaceStrategy,
-          initialMessage: {
-            messageId,
-            text: handoffPrompt,
-            attachments: [],
-          },
-        },
-      });
-
-    let launchResult = canUseWorktree
-      ? await launchWithStrategy({
-          type: "worktree",
-          ...(sourceBranch ? { baseRef: GitRefName.make(sourceBranch) } : {}),
-        })
-      : await launchWithStrategy({ type: "root" });
-
-    if (launchResult._tag === "Failure" && canUseWorktree) {
-      launchResult = await launchWithStrategy({ type: "root" });
-    }
-
+    const sourceBranch = claimedTask.item.provenance?.checkouts[0]?.branch?.trim();
+    const launched = await launchOnTarget(target, {
+      title: claimedTask.item.title.trim().slice(0, 120) || gt`Workstream task`,
+      base: sourceBranch ? { branch: sourceBranch, fromOrigin: false } : null,
+      initialMessage: {
+        messageId: newMessageId(),
+        text: buildTaskHandoffPrompt(claimedTask, options?.workstreamGoal),
+        attachments: [],
+      },
+    });
     setBeginningTaskKey(null);
 
-    if (launchResult._tag !== "Success") {
-      toastManager.add({
-        type: "warning",
-        title: gt`Task claimed`,
-        description: gt`Could not start an agent thread automatically. Open Dockyard 7 on your computer or mark complete manually.`,
-      });
+    if (!launched.ok) {
+      toastManager.add(
+        launched.reason === "unavailable"
+          ? {
+              type: "info",
+              title: gt`Task claimed`,
+              description: gt`Claimed. Open Dockyard 7 on your computer to run with an agent, or mark complete manually.`,
+            }
+          : {
+              type: "warning",
+              title: gt`Task claimed`,
+              description: gt`Could not start an agent thread automatically. Open Dockyard 7 on your computer or mark complete manually.`,
+            },
+      );
       return true;
     }
 
-    const launchedThreadId = launchResult.value.threadId;
-    const launchedBranch = launchResult.value.projection.thread.branch ?? null;
+    const { environmentId, threadId: launchedThreadId, branch: launchedBranch } = launched;
 
     void claimWorkstreamTask(claimedTask.workstreamId, claimedTask.item.id, {
       linkedThreadId: launchedThreadId,

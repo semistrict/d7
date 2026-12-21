@@ -1,6 +1,7 @@
 import {
   EventId,
   MessageId,
+  type OrchestrationMessageContext,
   type ThreadId,
   TurnItemId,
   type OrchestrationV2ConversationMessage,
@@ -14,6 +15,8 @@ export interface ImportedHistoryMessage {
   readonly role: "user" | "assistant" | "reasoning";
   readonly text: string;
   readonly createdAt: string;
+  /** Who wrote a user message, when it was not this thread's user. */
+  readonly context?: OrchestrationMessageContext | undefined;
 }
 
 /**
@@ -59,6 +62,7 @@ export function importedMessageEvents(input: {
       turnItemEvent({ ...common, type: "reasoning", text: input.message.text, streaming: false }),
     ];
   }
+  const context = input.message.context === undefined ? {} : { context: input.message.context };
   const message: OrchestrationV2ConversationMessage = {
     createdBy: input.message.role === "user" ? "user" : "agent",
     creationSource: "server",
@@ -69,6 +73,7 @@ export function importedMessageEvents(input: {
     role: input.message.role,
     text: input.message.text,
     attachments: [],
+    ...context,
     streaming: false,
     createdAt: at,
     updatedAt: at,
@@ -84,6 +89,7 @@ export function importedMessageEvents(input: {
           inputIntent: "turn_start",
           text: input.message.text,
           attachments: [],
+          ...context,
         }
       : {
           ...common,
