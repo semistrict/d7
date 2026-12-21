@@ -13374,6 +13374,46 @@
       }
     ]
   ],
+  "8ec5c44b3f65f9b9": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Terminals ", ["count"], "-mal gelesen"],
+        "other": ["Terminals ", ["count"], "-mal gelesen"]
+      }
+    ]
+  ],
+  "81c82ff3289b42cf": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Terminals ", ["count"], " Leseversuch"],
+        "other": ["Terminals ", ["count"], " Leseversuche"]
+      }
+    ]
+  ],
+  "bdfc6bd6475496e1": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Terminals ", ["count"], "-mal verwendet"],
+        "other": ["Terminals ", ["count"], "-mal verwendet"]
+      }
+    ]
+  ],
+  "3e66e79052498a39": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Terminals ", ["count"], " Verwendungsversuch"],
+        "other": ["Terminals ", ["count"], " Verwendungsversuche"]
+      }
+    ]
+  ],
   "e801fd29a6a00ce7": "Einige Anhänge konnten nicht kopiert werden. Verbinde dich erneut mit der Quellumgebung und kopiere sie noch einmal.",
   "e80ac53c256085a3": "Dateien",
   "e80fbd234b8cb902": "arbeitsprotokoll",

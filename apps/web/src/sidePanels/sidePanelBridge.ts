@@ -7,8 +7,8 @@ import type {
   SidePanelWebMcpTool,
   ThreadId,
 } from "@t3tools/contracts";
-import { AsyncResult } from "effect/reactivity";
 
+import { createServerRequestBridge, WEB_CLIENT_ID } from "../lib/serverRequestBridge";
 import { useRightPanelStore } from "../rightPanelStore";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { sidePanelsEnvironment } from "../state/sidePanels";
@@ -27,31 +27,12 @@ interface MountedSidePanelHost {
   tools: ReadonlyArray<SidePanelWebMcpTool>;
 }
 
-const CLIENT_ID = `web:${Math.random().toString(36).slice(2)}${Date.now().toString(36)}`;
-
 const mountedHosts = new Map<string, MountedSidePanelHost>();
-const environmentSubscriptions = new Map<
-  EnvironmentId,
-  { readonly unsubscribe: () => void; refCount: number }
->();
-const handledCommandIds = new Set<string>();
 
 const hostKey = (environmentId: EnvironmentId, threadId: ThreadId, pluginKey: SidePanelPluginKey) =>
   `${environmentId}\u0000${threadId}\u0000${pluginKey}`;
 
-function rememberCommand(requestId: string): boolean {
-  if (handledCommandIds.has(requestId)) return false;
-  handledCommandIds.add(requestId);
-  if (handledCommandIds.size > 512) {
-    const oldest = handledCommandIds.values().next().value;
-    if (oldest !== undefined) handledCommandIds.delete(oldest);
-  }
-  return true;
-}
-
 function handleBridgeCommand(environmentId: EnvironmentId, command: SidePanelBridgeCommand): void {
-  if (!rememberCommand(command.requestId)) return;
-
   if (command._tag === "open-panel") {
     useRightPanelStore
       .getState()
@@ -71,7 +52,7 @@ function handleBridgeCommand(environmentId: EnvironmentId, command: SidePanelBri
       {
         environmentId,
         input: {
-          clientId: CLIENT_ID,
+          clientId: WEB_CLIENT_ID,
           requestId: command.requestId,
           ok: false,
           // oxlint-disable-next-line t3code/no-untranslated-copy -- MCP tool error returned to the agent on the server
@@ -92,7 +73,7 @@ function handleBridgeCommand(environmentId: EnvironmentId, command: SidePanelBri
         {
           environmentId,
           input: {
-            clientId: CLIENT_ID,
+            clientId: WEB_CLIENT_ID,
             requestId: command.requestId,
             ok: outcome.ok,
             ...(outcome.ok
@@ -111,7 +92,7 @@ function handleBridgeCommand(environmentId: EnvironmentId, command: SidePanelBri
         {
           environmentId,
           input: {
-            clientId: CLIENT_ID,
+            clientId: WEB_CLIENT_ID,
             requestId: command.requestId,
             ok: false,
             error: error instanceof Error ? error.message : String(error),
@@ -123,46 +104,17 @@ function handleBridgeCommand(environmentId: EnvironmentId, command: SidePanelBri
 }
 
 /** Keeps the server-push side panel bridge connected for `environmentId` while any consumer is mounted. */
-export function retainSidePanelBridge(environmentId: EnvironmentId): () => void {
-  const existing = environmentSubscriptions.get(environmentId);
-  if (existing) {
-    existing.refCount += 1;
-    return () => releaseSidePanelBridge(environmentId);
-  }
-
-  const atom = sidePanelsEnvironment.connectBridge({
-    environmentId,
-    input: { clientId: CLIENT_ID },
-  });
-  const unsubscribe = appAtomRegistry.subscribe(
-    atom,
-    (result) => {
-      if (AsyncResult.isSuccess(result)) {
-        handleBridgeCommand(environmentId, result.value);
-      }
-    },
-    { immediate: true },
-  );
-  environmentSubscriptions.set(environmentId, { unsubscribe, refCount: 1 });
-
+export const retainSidePanelBridge = createServerRequestBridge<SidePanelBridgeCommand>({
+  requests: (environmentId) =>
+    sidePanelsEnvironment.connectBridge({ environmentId, input: { clientId: WEB_CLIENT_ID } }),
+  handle: handleBridgeCommand,
   // Re-report any already-mounted panel hosts for this environment so server state catches up.
-  for (const host of mountedHosts.values()) {
-    if (host.environmentId !== environmentId) continue;
-    reportMountedTools(host, true);
-  }
-
-  return () => releaseSidePanelBridge(environmentId);
-}
-
-function releaseSidePanelBridge(environmentId: EnvironmentId): void {
-  const entry = environmentSubscriptions.get(environmentId);
-  if (!entry) return;
-  entry.refCount -= 1;
-  if (entry.refCount <= 0) {
-    entry.unsubscribe();
-    environmentSubscriptions.delete(environmentId);
-  }
-}
+  onConnect: (environmentId) => {
+    for (const host of mountedHosts.values()) {
+      if (host.environmentId === environmentId) reportMountedTools(host, true);
+    }
+  },
+});
 
 function reportMountedTools(host: MountedSidePanelHost, open: boolean): void {
   void runAtomCommand(
@@ -171,7 +123,7 @@ function reportMountedTools(host: MountedSidePanelHost, open: boolean): void {
     {
       environmentId: host.environmentId,
       input: {
-        clientId: CLIENT_ID,
+        clientId: WEB_CLIENT_ID,
         threadId: host.threadId,
         pluginKey: host.pluginKey,
         open,

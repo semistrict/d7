@@ -132,6 +132,9 @@ import {
 } from "./toolkits/device/tools.ts";
 import * as HtmlHandlers from "./toolkits/html/handlers.ts";
 import { SidePanelToolkit } from "./toolkits/sidePanels/tools.ts";
+import * as TerminalHandlers from "./toolkits/terminals/handlers.ts";
+import { TerminalToolkit } from "./toolkits/terminals/tools.ts";
+import * as ThreadTerminals from "../terminal/ThreadTerminals.ts";
 import * as SidePanelHandlers from "./toolkits/sidePanels/handlers.ts";
 import { MessageToolkit } from "./toolkits/message/tools.ts";
 import * as MessageHandlers from "./toolkits/message/handlers.ts";
@@ -1664,6 +1667,11 @@ export const layerMessageToolkit = servedToolkitRegistration(MessageToolkit, Mes
 
 const layerSidePanelToolkit = servedToolkitRegistration(SidePanelToolkit, SidePanelHandlers.layer);
 
+const layerTerminalToolkit = servedToolkitRegistration(
+  TerminalToolkit,
+  TerminalHandlers.layer,
+).pipe(Layer.provide(ThreadTerminals.layer));
+
 export const layerDockyardTaskToolkit = servedToolkitRegistration(
   DockyardTaskToolkit,
   DockyardTaskHandlers.layer,
@@ -1791,6 +1799,7 @@ export const layerTools = Layer.mergeAll(
   layerDeviceToolkit,
   layerHtmlToolkit,
   layerSidePanelToolkit,
+  layerTerminalToolkit,
   layerMessageToolkit,
 );
 

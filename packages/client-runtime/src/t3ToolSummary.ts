@@ -1736,6 +1736,52 @@ export function summarizeT3ToolCalls(
           );
       break;
     }
+    case "terminal-read": {
+      const count = selected.length;
+      label = done
+        ? resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`Read terminals ${{ count }} time`,
+                other: part`Read terminals ${{ count }} times`,
+              },
+            )}`,
+          )
+        : resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`Tried to read terminals ${{ count }} time`,
+                other: part`Tried to read terminals ${{ count }} times`,
+              },
+            )}`,
+          );
+      break;
+    }
+    case "terminal-use": {
+      const count = selected.length;
+      label = done
+        ? resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`Used terminals ${{ count }} time`,
+                other: part`Used terminals ${{ count }} times`,
+              },
+            )}`,
+          )
+        : resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`Tried to use terminals ${{ count }} time`,
+                other: part`Tried to use terminals ${{ count }} times`,
+              },
+            )}`,
+          );
+      break;
+    }
     case "theme-set": {
       const count = selected.length;
       label = done

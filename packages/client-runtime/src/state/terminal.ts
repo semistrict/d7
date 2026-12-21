@@ -23,6 +23,7 @@ import {
   type AtomCommand,
   createAtomCommandScheduler,
   createEnvironmentRpcCommand,
+  createEnvironmentRpcSubscriptionAtomFamily,
   createEnvironmentSubscriptionAtomFamily,
   isAtomCommandInterrupted,
   runAtomCommand,
@@ -314,6 +315,15 @@ export function createTerminalEnvironmentAtoms<R, E>(
       tag: WS_METHODS.terminalClose,
       scheduler: lifecycleScheduler,
       concurrency: lifecycleConcurrency,
+    }),
+    layoutRequests: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+      label: "environment-data:terminal:layoutRequests",
+      tag: WS_METHODS.terminalLayoutConnect,
+      idleTtlMs: 5_000,
+    }),
+    respondLayout: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:terminal:respondLayout",
+      tag: WS_METHODS.terminalLayoutRespond,
     }),
   };
   return {

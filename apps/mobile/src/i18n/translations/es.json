@@ -13353,6 +13353,46 @@
       }
     ]
   ],
+  "8ec5c44b3f65f9b9": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Terminales leídos ", ["count"], " vez"],
+        "other": ["Terminales leídos ", ["count"], " veces"]
+      }
+    ]
+  ],
+  "81c82ff3289b42cf": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Se intentó leer terminales ", ["count"], " vez"],
+        "other": ["Se intentó leer terminales ", ["count"], " veces"]
+      }
+    ]
+  ],
+  "bdfc6bd6475496e1": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Terminales usados ", ["count"], " vez"],
+        "other": ["Terminales usados ", ["count"], " veces"]
+      }
+    ]
+  ],
+  "3e66e79052498a39": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Se intentó usar terminales ", ["count"], " vez"],
+        "other": ["Se intentó usar terminales ", ["count"], " veces"]
+      }
+    ]
+  ],
   "e801fd29a6a00ce7": "No se pudieron copiar algunos adjuntos. Vuelve a conectarte al entorno de origen y cópialos de nuevo.",
   "e80ac53c256085a3": "Archivos",
   "e80fbd234b8cb902": "registro de trabajo",

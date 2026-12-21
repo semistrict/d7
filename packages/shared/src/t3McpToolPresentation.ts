@@ -64,6 +64,8 @@ export type T3McpToolSummaryAction =
   | "side-panel-open"
   | "side-panel-tools"
   | "side-panel-call"
+  | "terminal-read"
+  | "terminal-use"
   | "mcp-server-list"
   | "mcp-server-update"
   | "mcp-server-remove"
@@ -482,6 +484,13 @@ const T3_MCP_TOOL_DEFINITIONS = {
     ["Call", "Calling", "Called", "a side panel WebMCP tool"],
     "side-panel-call",
   ),
+  terminal_list: tool(["List", "Listing", "Listed", "terminals"], "terminal-read"),
+  terminal_read: tool(["Read", "Reading", "Read", "a terminal"], "terminal-read"),
+  terminal_open: tool(["Open", "Opening", "Opened", "a terminal"], "terminal-use"),
+  terminal_write: tool(["Type", "Typing", "Typed", "in a terminal"], "terminal-use"),
+  terminal_show: tool(["Show", "Showing", "Showed", "terminals"], "terminal-use"),
+  terminal_clear: tool(["Clear", "Clearing", "Cleared", "a terminal"], "terminal-use"),
+  terminal_close: tool(["Close", "Closing", "Closed", "a terminal"], "terminal-use"),
   t3_mcp_servers_read: tool(["List", "Listing", "Listed", "MCP servers"], "mcp-server-list"),
   t3_mcp_server_update: tool(
     ["Set up", "Setting up", "Set up", "an MCP server"],

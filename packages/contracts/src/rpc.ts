@@ -20,6 +20,11 @@ import {
   SidePanelStartInput,
   SidePanelStopInput,
 } from "./sidePanel.ts";
+import {
+  TerminalLayoutConnectInput,
+  TerminalLayoutRequest,
+  TerminalLayoutRespondInput,
+} from "./terminalLayout.ts";
 import { OrchestrationDispatchCommandError } from "./orchestrationDispatch.ts";
 import {
   AgentMcpServers,
@@ -636,6 +641,8 @@ export const WS_METHODS = {
   terminalResize: "terminal.resize",
   terminalClear: "terminal.clear",
   terminalClose: "terminal.close",
+  terminalLayoutConnect: "terminal.layoutConnect",
+  terminalLayoutRespond: "terminal.layoutRespond",
 
   previewOpen: "preview.open",
   previewResize: "preview.resize",
@@ -2223,6 +2230,18 @@ const WsTerminalObserveRpc = Rpc.make(WS_METHODS.terminalObserve, {
   stream: true,
 });
 
+const WsTerminalLayoutConnectRpc = Rpc.make(WS_METHODS.terminalLayoutConnect, {
+  payload: TerminalLayoutConnectInput,
+  success: TerminalLayoutRequest,
+  error: EnvironmentAuthorizationError,
+  stream: true,
+});
+
+const WsTerminalLayoutRespondRpc = Rpc.make(WS_METHODS.terminalLayoutRespond, {
+  payload: TerminalLayoutRespondInput,
+  error: EnvironmentAuthorizationError,
+});
+
 const WsTerminalWriteRpc = Rpc.make(WS_METHODS.terminalWrite, {
   payload: TerminalWriteInput,
   error: Schema.Union([TerminalError, EnvironmentAuthorizationError]),
@@ -3094,6 +3113,8 @@ export const WsRpcGroup = RpcGroup.make(
   WsTerminalResizeRpc,
   WsTerminalClearRpc,
   WsTerminalCloseRpc,
+  WsTerminalLayoutConnectRpc,
+  WsTerminalLayoutRespondRpc,
   WsSubscribeTerminalMetadataRpc,
   WsPreviewOpenRpc,
   WsPreviewResizeRpc,

@@ -296,14 +296,20 @@ interface RightPanelStoreState {
   ) => void;
   /** Clears the surface's pending link only while it is still `revealUrl`. */
   settlePullRequestReveal: (ref: ScopedThreadRef, surfaceId: string, revealUrl: string) => void;
-  openTerminal: (ref: ScopedThreadRef, terminalId: string) => void;
+  openTerminal: (ref: ScopedThreadRef, terminalId: string, automatic?: boolean) => void;
   splitTerminal: (
     ref: ScopedThreadRef,
     surfaceId: string,
     terminalId: string,
     direction?: "horizontal" | "vertical",
+    automatic?: boolean,
   ) => void;
-  activateTerminal: (ref: ScopedThreadRef, surfaceId: string, terminalId: string) => void;
+  activateTerminal: (
+    ref: ScopedThreadRef,
+    surfaceId: string,
+    terminalId: string,
+    automatic?: boolean,
+  ) => void;
   closeTerminal: (ref: ScopedThreadRef, surfaceId: string, terminalId: string) => void;
   activateSurface: (ref: ScopedThreadRef, surfaceId: string) => void;
   /** Agent-driven activation. Not a user action, so it does not move keyboard focus. */
@@ -1499,15 +1505,15 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
             );
           }),
         ),
-      openTerminal: (ref, terminalId) =>
+      openTerminal: (ref, terminalId, automatic = false) =>
         set((state) =>
-          userAction(state, scopedThreadKey(ref), (current) =>
+          (automatic ? automaticUpdate : userAction)(state, scopedThreadKey(ref), (current) =>
             upsertSurface(current, terminalSurface(terminalId)),
           ),
         ),
-      splitTerminal: (ref, surfaceId, terminalId, direction = "horizontal") =>
+      splitTerminal: (ref, surfaceId, terminalId, direction = "horizontal", automatic = false) =>
         set((state) =>
-          userAction(state, scopedThreadKey(ref), (current) => ({
+          (automatic ? automaticUpdate : userAction)(state, scopedThreadKey(ref), (current) => ({
             ...current,
             isOpen: true,
             activeSurfaceId: surfaceId,
@@ -1525,9 +1531,9 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
             }),
           })),
         ),
-      activateTerminal: (ref, surfaceId, terminalId) =>
+      activateTerminal: (ref, surfaceId, terminalId, automatic = false) =>
         set((state) =>
-          userAction(state, scopedThreadKey(ref), (current) => ({
+          (automatic ? automaticUpdate : userAction)(state, scopedThreadKey(ref), (current) => ({
             ...current,
             activeSurfaceId: surfaceId,
             surfaces: current.surfaces.map((surface) =>

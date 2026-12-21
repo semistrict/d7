@@ -22739,6 +22739,46 @@
       }
     ]
   ],
+  "8ec5c44b3f65f9b9": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Läste terminaler ", ["count"], " gång"],
+        "other": ["Läste terminaler ", ["count"], " gånger"]
+      }
+    ]
+  ],
+  "81c82ff3289b42cf": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Försökte läsa terminaler ", ["count"], " gång"],
+        "other": ["Försökte läsa terminaler ", ["count"], " gånger"]
+      }
+    ]
+  ],
+  "bdfc6bd6475496e1": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Använde terminaler ", ["count"], " gång"],
+        "other": ["Använde terminaler ", ["count"], " gånger"]
+      }
+    ]
+  ],
+  "3e66e79052498a39": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Försökte använda terminaler ", ["count"], " gång"],
+        "other": ["Försökte använda terminaler ", ["count"], " gånger"]
+      }
+    ]
+  ],
   "e8026bc1ecebaeb9": "Vardagar kl. 09:30",
   "e8077c880effb48e": "Klicka för att dölja kontot",
   "e80ac53c256085a3": "Filer",

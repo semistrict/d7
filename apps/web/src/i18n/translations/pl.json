@@ -24443,6 +24443,54 @@
       }
     ]
   ],
+  "8ec5c44b3f65f9b9": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Odczytano terminale ", ["count"], " raz"],
+        "few": ["Odczytano terminale ", ["count"], " razy"],
+        "many": ["Odczytano terminale ", ["count"], " razy"],
+        "other": ["Odczytano terminale ", ["count"], " razy"]
+      }
+    ]
+  ],
+  "81c82ff3289b42cf": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Próbowano odczytać terminale ", ["count"], " raz"],
+        "few": ["Próbowano odczytać terminale ", ["count"], " razy"],
+        "many": ["Próbowano odczytać terminale ", ["count"], " razy"],
+        "other": ["Próbowano odczytać terminale ", ["count"], " razy"]
+      }
+    ]
+  ],
+  "bdfc6bd6475496e1": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Użyto terminali ", ["count"], " raz"],
+        "few": ["Użyto terminali ", ["count"], " razy"],
+        "many": ["Użyto terminali ", ["count"], " razy"],
+        "other": ["Użyto terminali ", ["count"], " razy"]
+      }
+    ]
+  ],
+  "3e66e79052498a39": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Próbowano użyć terminali ", ["count"], " raz"],
+        "few": ["Próbowano użyć terminali ", ["count"], " razy"],
+        "many": ["Próbowano użyć terminali ", ["count"], " razy"],
+        "other": ["Próbowano użyć terminali ", ["count"], " razy"]
+      }
+    ]
+  ],
   "e8026bc1ecebaeb9": "W dni robocze o 09:30",
   "e8077c880effb48e": "Kliknij, aby ukryć konto",
   "e80ac53c256085a3": "Pliki",

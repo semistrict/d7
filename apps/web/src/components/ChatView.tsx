@@ -330,6 +330,7 @@ import {
   DraftId,
 } from "../composerDraftStore";
 import { type TerminalContextDraft } from "../lib/terminalContext";
+import { retainTerminalLayoutBridge } from "../lib/terminalLayoutBridge";
 import { collectInlineContextIds } from "@t3tools/client-runtime/composer-editor/inline-context-references";
 import { selectThreadTerminalUiState, useTerminalUiStateStore } from "../terminalUiStateStore";
 import { useKnownTerminalSessions, useThreadRunningTerminalIds } from "../state/terminalSessions";
@@ -2361,6 +2362,17 @@ export default function ChatView(props: ChatViewProps) {
   useEffect(
     () => (embedded ? undefined : retainSidePanelBridge(environmentId)),
     [embedded, environmentId],
+  );
+  const agentsArrangeTerminals =
+    environmentById.get(environmentId)?.serverConfig?.environment.capabilities.terminalLayout ===
+    true;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keeps the server request stream open so agents can arrange this thread's terminals
+  useEffect(
+    () =>
+      agentsArrangeTerminals
+        ? retainTerminalLayoutBridge(scopeThreadRef(environmentId, threadId))
+        : undefined,
+    [agentsArrangeTerminals, environmentId, threadId],
   );
   const { panels: availableSidePanels } = useSidePanels(
     embedded ? null : environmentId,

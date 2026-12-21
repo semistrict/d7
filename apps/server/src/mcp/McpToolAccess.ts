@@ -1,5 +1,6 @@
 import {
   type EnvironmentId,
+  isRuntimeModeAbove,
   type OrchestrationV2LinkOrigin,
   OrchestratorMcpEnvironmentTarget,
   OrchestratorMcpFailure,
@@ -178,6 +179,43 @@ export const actsAsCaller = <P, A, E, R>(
       ),
     undefined,
   );
+
+const terminalAccessRequired =
+  "Using this thread's terminals needs full access and the default interaction mode, because they run outside the provider's sandbox and approvals. Listing and reading them still works.";
+
+/**
+ * Controls the calling thread's terminals, which run commands as the user with none of the
+ * provider's sandbox or approvals. `check` runs again just before input reaches the shell.
+ */
+export const controlsOwnTerminals = <P, A, E, R>(
+  handle: (
+    params: P,
+    check: Effect.Effect<Caller, OrchestratorMcpFailure, Effect.Services<typeof writingCaller>>,
+  ) => Effect.Effect<A, E, R>,
+) => {
+  const check = writingCaller.pipe(
+    Effect.tap((caller) => assertNotLinked(caller, "use this environment's terminals")),
+    Effect.tap((caller) => assertFullAccess(caller, terminalAccessRequired)),
+    Effect.tap(({ limits, scope }) =>
+      isRuntimeModeAbove(limits.runtimeMode, scope.runtimeModeCeiling)
+        ? Effect.fail(
+            new OrchestratorMcpFailure({
+              code: "capability_denied",
+              message: terminalAccessRequired,
+            }),
+          )
+        : Effect.void,
+    ),
+  );
+  return declare(
+    (params: P) =>
+      requireThreadCaller.pipe(
+        Effect.andThen(check),
+        Effect.flatMap(() => handle(params, check)),
+      ),
+    undefined,
+  );
+};
 
 /**
  * Changes something that belongs to no thread, such as a pending upload or a

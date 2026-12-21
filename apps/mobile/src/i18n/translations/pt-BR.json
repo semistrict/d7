@@ -13337,6 +13337,46 @@
       }
     ]
   ],
+  "8ec5c44b3f65f9b9": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Terminais lidos ", ["count"], " vez"],
+        "other": ["Terminais lidos ", ["count"], " vezes"]
+      }
+    ]
+  ],
+  "81c82ff3289b42cf": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tentou ler terminais ", ["count"], " vez"],
+        "other": ["Tentou ler terminais ", ["count"], " vezes"]
+      }
+    ]
+  ],
+  "bdfc6bd6475496e1": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Terminais usados ", ["count"], " vez"],
+        "other": ["Terminais usados ", ["count"], " vezes"]
+      }
+    ]
+  ],
+  "3e66e79052498a39": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tentou usar terminais ", ["count"], " vez"],
+        "other": ["Tentou usar terminais ", ["count"], " vezes"]
+      }
+    ]
+  ],
   "e801fd29a6a00ce7": "Alguns anexos não puderam ser copiados. Reconecte ao ambiente de origem e copie-os novamente.",
   "e80ac53c256085a3": "Arquivos",
   "e80fbd234b8cb902": "registro de trabalho",

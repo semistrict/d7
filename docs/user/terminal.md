@@ -14,6 +14,15 @@ Example for Git Bash on Windows (PowerShell, then fully quit and reopen T3 Code)
 
 > Note: Use `bin\bash.exe`, not `git-bash.exe`. Remove with `$null` to restore the default.
 
+## Let an agent use your terminals
+
+Agents can work in the same terminals you see in their thread: open one, split it, type a command, press keys in an interactive program, read what it printed, switch your view to it, clear it or close it. Ask for it in plain words, such as "start the dev server in a terminal and tell me when it is ready" or "why did the command in my terminal fail?".
+
+- An agent only reaches terminals in its own thread. You can keep typing in them, including while the agent works.
+- Any agent can list and read them, so treat what you print there as visible to the agent.
+- Opening, typing in, clearing and closing terminals needs **Full access** outside plan mode, because terminals run outside the agent's sandbox and approvals.
+- Tabs, splits and the drawer change in web and desktop windows that are connected at that moment. On mobile, new terminals appear in the thread's terminal list.
+
 ## Links that open a browser
 
 When a command in a terminal on a Linux host opens a web page, such as `gh auth login --web` or a dev server's `--open`:

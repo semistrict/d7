@@ -22971,6 +22971,46 @@
       }
     ]
   ],
+  "8ec5c44b3f65f9b9": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Terminaux lus ", ["count"], " fois"],
+        "other": ["Terminaux lus ", ["count"], " fois"]
+      }
+    ]
+  ],
+  "81c82ff3289b42cf": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tentative de lecture des terminaux ", ["count"], " fois"],
+        "other": ["Tentative de lecture des terminaux ", ["count"], " fois"]
+      }
+    ]
+  ],
+  "bdfc6bd6475496e1": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Terminaux utilisés ", ["count"], " fois"],
+        "other": ["Terminaux utilisés ", ["count"], " fois"]
+      }
+    ]
+  ],
+  "3e66e79052498a39": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tentative d’utilisation des terminaux ", ["count"], " fois"],
+        "other": ["Tentative d’utilisation des terminaux ", ["count"], " fois"]
+      }
+    ]
+  ],
   "e8026bc1ecebaeb9": "En semaine à 09:30",
   "e8077c880effb48e": "Cliquez pour masquer le compte",
   "e80ac53c256085a3": "Fichiers",

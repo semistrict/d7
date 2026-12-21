@@ -211,6 +211,11 @@ export class TerminalManager extends Context.Service<
 
     readonly getShell: (input: TerminalObserveInput) => Effect.Effect<string, TerminalError>;
 
+    /** The retained output now, or what followed `afterSequence`. Never starts or resizes a shell. */
+    readonly read: (
+      input: TerminalObserveInput,
+    ) => Effect.Effect<TerminalSessionSnapshot, TerminalSessionLookupError>;
+
     /**
      * Attached viewers share one PTY sized to the smallest of them, so a narrow client
      * still sees the whole TUI. Streams and resizes with the same `viewerId` (one client
@@ -279,7 +284,11 @@ export class TerminalManager extends Context.Service<
       readonly expectedPid?: number;
     }) => Effect.Effect<void>;
 
-    readonly hasActiveSubprocess: (input: { readonly threadId: string }) => Effect.Effect<boolean>;
+    /** Whole-thread checks skip `stopOnSettle` terminals; naming one checks it regardless. */
+    readonly hasActiveSubprocess: (input: {
+      readonly threadId: string;
+      readonly terminalId?: string;
+    }) => Effect.Effect<boolean>;
 
     readonly subscribe: (
       listener: (event: TerminalEvent) => Effect.Effect<void>,
@@ -4216,6 +4225,17 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
     return session.shell;
   });
 
+  const read = Effect.fn("terminal.read")(function* (input: TerminalObserveInput) {
+    const session = yield* requireSession(input.threadId, input.terminalId);
+    const current = snapshotForAttach(session, input);
+    return input.maxHistoryBytes === undefined || current.incremental === true
+      ? current
+      : {
+          ...current,
+          history: retainTerminalSnapshotHistory(current.history, input.maxHistoryBytes).history,
+        };
+  });
+
   const openOrAttachForStream = Effect.fnUntraced(function* (requestedInput: TerminalAttachInput) {
     const terminalId = requestedInput.terminalId;
     const input = withSharedGrid(toSessionKey(requestedInput.threadId, terminalId), requestedInput);
@@ -5092,11 +5112,16 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
 
   const hasActiveSubprocess = Effect.fn("terminal.hasActiveSubprocess")(function* (input: {
     readonly threadId: string;
+    readonly terminalId?: string;
   }) {
     // Settling closes stopOnSettle sessions, so their work must not hold settlement back.
     const running = (yield* sessionsForThread(input.threadId)).filter(
       (session): session is TerminalSessionState & { pid: number } =>
-        session.status === "running" && Number.isInteger(session.pid) && !session.stopOnSettle,
+        session.status === "running" &&
+        Number.isInteger(session.pid) &&
+        (input.terminalId === undefined
+          ? !session.stopOnSettle
+          : session.terminalId === input.terminalId),
     );
     if (running.length === 0) return false;
     const { inspector } = yield* acquireSubprocessInspector(
@@ -5116,6 +5141,7 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
   return TerminalManager.of({
     open,
     getShell,
+    read,
     attachStream,
     attachOutputStream,
     observeStream,
