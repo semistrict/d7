@@ -1,6 +1,7 @@
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- the fake upstream plugin server is a plain node:http server reached over loopback
 import * as NodeHttp from "node:http";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import { AuthSessionId, SidePanelPluginId, SidePanelPluginKey } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -11,6 +12,8 @@ import { describe, expect, it } from "@effect/vitest";
 import * as AssetSigner from "../assets/AssetSigner.ts";
 import * as PayloadSigner from "../auth/PayloadSigner.ts";
 import * as SessionStore from "../auth/SessionStore.ts";
+import * as ServerConfig from "../config.ts";
+import * as ServerHttp from "../http.ts";
 import * as SidePanelManager from "./SidePanelManager.ts";
 import * as SidePanelProxy from "./SidePanelProxy.ts";
 
@@ -116,9 +119,15 @@ describe("SidePanelProxy", () => {
         } as unknown as SidePanelManager.SidePanelManager["Service"]);
 
         const envLayer = Layer.mergeAll(authAndSessions, managerLayer, FetchHttpClient.layer);
+        const corsLayer = ServerHttp.layerBrowserApiCors.pipe(
+          Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "side-panel-cors-test-" })),
+          Layer.provide(NodeServices.layer),
+        );
         const { handler } = yield* Effect.acquireRelease(
           Effect.sync(() =>
-            HttpRouter.toWebHandler(SidePanelProxy.routeLayer.pipe(Layer.provideMerge(envLayer))),
+            HttpRouter.toWebHandler(
+              Layer.merge(SidePanelProxy.routeLayer, corsLayer).pipe(Layer.provideMerge(envLayer)),
+            ),
           ),
           ({ dispose }) => Effect.promise(() => dispose()),
         );
@@ -157,6 +166,23 @@ describe("SidePanelProxy", () => {
         expect(apiResp.status).toBe(200);
         expect(apiResp.headers.get("access-control-allow-origin")).toBe("*");
         expect(yield* Effect.promise(() => apiResp.json())).toEqual({ ok: true });
+
+        const preflight = yield* Effect.promise(() =>
+          handler(
+            new Request(`https://remote.example${issued.url}api/ping`, {
+              method: "OPTIONS",
+              headers: {
+                origin: "null",
+                "access-control-request-method": "PUT",
+                "access-control-request-headers": "x-panel-header",
+              },
+            }),
+          ),
+        );
+        expect(preflight.status).toBe(204);
+        expect(preflight.headers.get("access-control-allow-origin")).toBe("*");
+        expect(preflight.headers.get("access-control-allow-methods")).toContain("PUT");
+        expect(preflight.headers.get("access-control-allow-headers")).toBe("*");
 
         const bounceResp = yield* Effect.promise(() =>
           handler(new Request(`https://remote.example${issued.url}bounce-external`)),
