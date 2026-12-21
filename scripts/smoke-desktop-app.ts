@@ -1,7 +1,8 @@
 // oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-console, effecttsgo/global-timers -- standalone script with no Effect runtime: spawns the packaged app, prints progress, uses plain deadlines
 // Launches a packaged desktop app against a seeded T3 home, opens a thread, and checks its
 // messages render. Release jobs run it so a build whose backend or bundle cannot start fails
-// before it is published.
+// before it is published. The Dockyard 7 sign-in blocks the window, so the machine needs a managed
+// policy that turns `connect` off, as release-desktop.yml installs.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
@@ -113,8 +114,6 @@ try {
     if (!(await page.evaluate(() => "desktopBridge" in window))) {
       throw new Error("The sandboxed preload did not expose the desktop bridge.");
     }
-    const deferSignIn = page.getByRole("dialog").getByRole("button", { name: "Not now" });
-    await page.addLocatorHandler(deferSignIn, () => deferSignIn.click());
     step = `finding "${THREAD_TITLE}" in the sidebar`;
     const thread = page.locator("li[data-thread-item]", { hasText: THREAD_TITLE });
     await thread.waitFor({ timeout: STEP_TIMEOUT_MS });
