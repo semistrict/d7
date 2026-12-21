@@ -142,6 +142,8 @@ export async function handleDockyardRoutes(
 
   if (
     pathname === "/api/dockyard/live/ws" ||
+    pathname === "/api/dockyard/tasks" ||
+    pathname.startsWith("/api/dockyard/tasks/") ||
     pathname === "/api/dockyard/workstreams" ||
     pathname.startsWith("/api/dockyard/workstreams/") ||
     pathname.startsWith("/api/dockyard/threads/") ||

@@ -16,22 +16,28 @@ import {
   stripCollaboratorPromptPrefix,
 } from "./message-author.ts";
 import {
+  computeChainedDueAt,
   createMultiplayerForbiddenError,
   deduplicatePresencePeers,
   maskedThreadAccessSummary,
   maskPresencePeersForViewer,
   resolveThreadAccessRole,
+  sanitizeWorkstreamTaskPrompt,
+  sanitizeWorkstreamTaskProvenance,
+  stripRemoteUrlCredentials,
   validateWorkstreamItemStatus,
 } from "./multiplayer.ts";
 import type { ForgeOrg } from "./forge/index.ts";
 import type {
   MultiplayerLiveServerEvent,
+  OrgPickupableTask,
   OrgPresencePeer,
   OrgThreadAccessRequest,
   OrgThreadPromptSuggestion,
   RecordMentionsResult,
   ThreadAccessSummary,
   WorkstreamDetail,
+  WorkstreamItemRecord,
   WorkstreamSummary,
 } from "./multiplayer-types.ts";
 import type { CloudSession } from "./session.ts";
@@ -1077,12 +1083,20 @@ async function createTestOrgHarness() {
       };
     },
   };
+  let scheduledAlarmAt: number | null = null;
   const ctx = {
     blockConcurrencyWhile: async (fn: () => Promise<void> | void) => {
       await fn();
     },
     storage: {
       sql,
+      setAlarm: async (ts: number | Date) => {
+        scheduledAlarmAt = ts instanceof Date ? ts.getTime() : ts;
+      },
+      deleteAlarm: async () => {
+        scheduledAlarmAt = null;
+      },
+      getAlarm: async () => scheduledAlarmAt,
       transactionSync: <T>(fn: () => T): T => {
         if (inTx) return fn();
         inTx = true;
@@ -1275,6 +1289,7 @@ async function createTestOrgHarness() {
     db,
     orgDo,
     env,
+    getScheduledAlarm: () => scheduledAlarmAt,
     dispatchCollaboratorPrompt,
     connectLiveSocket,
     alice: makeSession("gt:alice", "alice", "Alice Chen", "https://forge.example/alice.png"),
@@ -3451,5 +3466,914 @@ describe("prompt suggestions and owner-only prompt dispatch", () => {
       text: "Suggestion 51",
     });
     expect(overflowRes).toMatchObject({ ok: false, status: 409 });
+  });
+});
+
+describe("executable, scheduled, and agent-suggested workstream tasks", () => {
+  it("computes chained due timestamps with weekend avoidance across timezones and invalid tz fallback", () => {
+    // Friday 2026-01-02 15:00 UTC + 24h = Saturday 2026-01-03 15:00 UTC
+    const fridayAfternoonUtc = Date.UTC(2026, 0, 2, 15, 0, 0);
+    const oneDayMs = 24 * 60 * 60 * 1000;
+
+    // avoidWeekends=false keeps Saturday exact
+    expect(computeChainedDueAt(fridayAfternoonUtc, oneDayMs, false, "UTC")).toBe(
+      Date.UTC(2026, 0, 3, 15, 0, 0),
+    );
+
+    // avoidWeekends=true in UTC shifts Saturday -> Monday 2026-01-05 09:00 UTC
+    expect(computeChainedDueAt(fridayAfternoonUtc, oneDayMs, true, "UTC")).toBe(
+      Date.UTC(2026, 0, 5, 9, 0, 0),
+    );
+
+    // Sunday 2026-01-04 12:00 UTC in America/New_York (EST = UTC-5) -> Monday 2026-01-05 09:00 EST = 14:00 UTC
+    const sundayNoonUtc = Date.UTC(2026, 0, 4, 12, 0, 0);
+    expect(computeChainedDueAt(sundayNoonUtc, 0, true, "America/New_York")).toBe(
+      Date.UTC(2026, 0, 5, 14, 0, 0),
+    );
+
+    // Summer EDT (UTC-4): Saturday 2026-07-04 15:00 UTC -> Monday 2026-07-06 09:00 EDT = 13:00 UTC
+    const summerSaturdayUtc = Date.UTC(2026, 6, 4, 15, 0, 0);
+    expect(computeChainedDueAt(summerSaturdayUtc, 0, true, "America/New_York")).toBe(
+      Date.UTC(2026, 6, 6, 13, 0, 0),
+    );
+
+    // Friday 2026-01-02 16:00 UTC is Saturday 2026-01-03 01:00 JST (UTC+9) -> Monday 2026-01-05 09:00 JST = 00:00 UTC
+    const fridayLateUtc = Date.UTC(2026, 0, 2, 16, 0, 0);
+    expect(computeChainedDueAt(fridayLateUtc, 0, true, "Asia/Tokyo")).toBe(
+      Date.UTC(2026, 0, 5, 0, 0, 0),
+    );
+
+    // Sunday 2026-01-04 20:00 UTC is already Monday 2026-01-05 05:00 JST -> untouched
+    const sundayLateUtc = Date.UTC(2026, 0, 4, 20, 0, 0);
+    expect(computeChainedDueAt(sundayLateUtc, 0, true, "Asia/Tokyo")).toBe(sundayLateUtc);
+
+    // Invalid timezone falls back safely to UTC
+    expect(computeChainedDueAt(fridayAfternoonUtc, oneDayMs, true, "Mars/Olympus_Mons")).toBe(
+      Date.UTC(2026, 0, 5, 9, 0, 0),
+    );
+
+    // Weekday stays untouched; negative delay clamped to 0
+    const tuesdayUtc = Date.UTC(2026, 0, 6, 10, 30, 0);
+    expect(computeChainedDueAt(tuesdayUtc, -5000, true, "UTC")).toBe(tuesdayUtc);
+  });
+
+  it("sanitizes task prompts, remoteUrl credentials, and provenance bounds", () => {
+    expect(stripRemoteUrlCredentials("https://alice:ghp_secret@github.com/acme/app.git")).toBe(
+      "https://github.com/acme/app.git",
+    );
+    expect(stripRemoteUrlCredentials("https://x-access-token@gitea.example/acme/app.git")).toBe(
+      "https://gitea.example/acme/app.git",
+    );
+    expect(stripRemoteUrlCredentials("git@github.com:acme/app.git")).toBe(
+      "git@github.com:acme/app.git",
+    );
+    expect(sanitizeWorkstreamTaskPrompt("a".repeat(20_000))?.length).toBe(16_000);
+
+    const sanitized = sanitizeWorkstreamTaskProvenance(
+      {
+        filedByKind: "agent",
+        controllingUserId: "gt:spoofed",
+        controllingUserDisplayName: "Spoofed",
+        checkouts: Array.from({ length: 12 }, (_, idx) => ({
+          repoFullName: `acme/repo-${idx}`,
+          remoteUrl: `https://token:secret@github.com/acme/repo-${idx}.git`,
+          branch: "main",
+          headSha: "abc123",
+          upstreamBranch: "origin/main",
+          aheadCount: 1,
+          behindCount: 0,
+          isDirty: true,
+          stagedCount: 1,
+          unstagedCount: 0,
+          untrackedCount: 0,
+          dirtyFiles: Array.from({ length: 30 }, (__, fIdx) => `src/file-${fIdx}.ts`),
+          isWorktree: false,
+        })),
+        relevantPaths: Array.from({ length: 30 }, (_, idx) => `apps/cloud/file-${idx}.ts`),
+      },
+      {
+        userId: "gt:alice",
+        displayName: "Alice Chen",
+        avatarUrl: "https://forge.example/alice.png",
+      },
+      { forceControllingUser: true },
+    );
+
+    expect(sanitized?.controllingUserId).toBe("gt:alice");
+    expect(sanitized?.controllingUserDisplayName).toBe("Alice Chen");
+    expect(sanitized?.checkouts).toHaveLength(8);
+    expect(sanitized?.checkouts[0]?.remoteUrl).toBe("https://github.com/acme/repo-0.git");
+    expect(sanitized?.checkouts[0]?.dirtyFiles).toHaveLength(20);
+    expect(sanitized?.relevantPaths).toHaveLength(20);
+  });
+
+  it("keeps pending suggestions private until auto-filed by alarm(), supports hold/resume/file/dismiss, and resolves Team Backlog", async () => {
+    const baseTime = Date.UTC(2026, 5, 15, 12, 0, 0);
+    vi.useFakeTimers();
+    vi.setSystemTime(baseTime);
+    try {
+      const { orgDo, env, alice, bob, getScheduledAlarm, connectLiveSocket } =
+        await createTestOrgHarness();
+
+      const aliceSocket = await connectLiveSocket({
+        userId: alice.userId,
+        login: alice.githubLogin,
+        displayName: alice.displayName,
+      });
+      const bobSocket = await connectLiveSocket({
+        userId: bob.userId,
+        login: bob.githubLogin,
+        displayName: bob.displayName,
+      });
+
+      const bobInitialCount = bobSocket.sent.length;
+
+      // Suggest without workstreamId -> auto-creates "Team Backlog" and creates pending suggestion
+      const suggestRes = await handleDockyardRoutes(
+        new Request("https://acme.d7.example/api/dockyard/tasks/suggest", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            title: "Verify canary metrics",
+            body: "Check error rates after deploy",
+            prompt: "Inspect Cloudflare analytics and verify 5xx < 0.1%",
+            autoFileAfterMs: 6000,
+            schedule: { triggerKind: "immediate" },
+            provenance: {
+              filedByKind: "agent",
+              agent: {
+                provider: "codex",
+                providerInstanceId: null,
+                model: "gpt-5",
+                effort: "high",
+                runtimeMode: null,
+                interactionMode: null,
+                persistentAgentName: null,
+              },
+              checkouts: [
+                {
+                  repoFullName: "acme/app",
+                  remoteUrl: "https://u:p@github.com/acme/app.git",
+                  branch: "main",
+                  headSha: "deadbeef",
+                  upstreamBranch: null,
+                  aheadCount: 0,
+                  behindCount: 0,
+                  isDirty: false,
+                  stagedCount: 0,
+                  unstagedCount: 0,
+                  untrackedCount: 0,
+                  dirtyFiles: [],
+                  isWorktree: false,
+                },
+              ],
+              relevantPaths: ["apps/cloud/src/index.ts"],
+            },
+          }),
+        }),
+        env,
+        alice,
+      );
+      expect(suggestRes?.status).toBe(201);
+      const suggested = (await suggestRes!.json()) as {
+        item: WorkstreamItemRecord;
+        workstream: WorkstreamSummary;
+        task: OrgPickupableTask;
+      };
+      expect(suggested.workstream.title).toBe("Team Backlog");
+      expect(suggested.workstream.taskCount).toBe(0);
+      expect(suggested.workstream.readyTaskCount).toBe(0);
+      expect(suggested.item.filingState).toBe("pending");
+      expect(suggested.item.autoFileAt).toBe(baseTime + 6000);
+      expect(suggested.item.provenance?.controllingUserId).toBe(alice.userId);
+      expect(suggested.item.provenance?.checkouts[0]?.remoteUrl).toBe(
+        "https://github.com/acme/app.git",
+      );
+      expect(getScheduledAlarm()).toBe(baseTime + 6000);
+
+      // Alice got task.suggested; Bob got workstream.upserted for Team Backlog ONLY, never task.suggested or item.upserted
+      expect(aliceSocket.sent.findLast((e) => e.type === "task.suggested")).toMatchObject({
+        type: "task.suggested",
+        task: { item: { id: suggested.item.id, filingState: "pending" } },
+      });
+      const bobNewEvents = bobSocket.sent.slice(bobInitialCount);
+      expect(bobNewEvents.some((e) => e.type === "task.suggested")).toBe(false);
+      expect(bobNewEvents.some((e) => e.type === "workstream.item.upserted")).toBe(false);
+      expect(bobNewEvents.some((e) => e.type === "task.updated")).toBe(false);
+
+      // Privacy check: GET /workstreams/:id hides pending item from everyone (including taskCount)
+      const wsDetailRes = await handleDockyardRoutes(
+        new Request(`https://acme.d7.example/api/dockyard/workstreams/${suggested.workstream.id}`),
+        env,
+        bob,
+      );
+      const wsDetail = (await wsDetailRes!.json()) as WorkstreamDetail;
+      expect(wsDetail.items).toHaveLength(0);
+      expect(wsDetail.workstream.taskCount).toBe(0);
+
+      // Privacy check: GET /api/dockyard/tasks shows pendingSuggestions ONLY to Alice, NOT Bob
+      const aliceTasksRes = await handleDockyardRoutes(
+        new Request("https://acme.d7.example/api/dockyard/tasks"),
+        env,
+        alice,
+      );
+      expect(await aliceTasksRes!.json()).toMatchObject({
+        tasks: [],
+        pendingSuggestions: [{ item: { id: suggested.item.id, filingState: "pending" } }],
+      });
+
+      const bobTasksRes = await handleDockyardRoutes(
+        new Request("https://acme.d7.example/api/dockyard/tasks"),
+        env,
+        bob,
+      );
+      expect(await bobTasksRes!.json()).toEqual({ tasks: [], pendingSuggestions: [] });
+
+      // Fresh WS snapshot privacy check
+      const bobFreshSock = await connectLiveSocket({
+        userId: bob.userId,
+        login: bob.githubLogin,
+        displayName: bob.displayName,
+      });
+      expect(bobFreshSock.sent[0]).toMatchObject({
+        type: "snapshot",
+        pickupTasks: [],
+        pendingTaskSuggestions: [],
+      });
+
+      // Bob cannot hold, file, edit, delete, or claim Alice's pending suggestion
+      const bobHoldRes = await handleDockyardRoutes(
+        new Request(
+          `https://acme.d7.example/api/dockyard/workstreams/${suggested.workstream.id}/items/${suggested.item.id}/hold`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ paused: true }),
+          },
+        ),
+        env,
+        bob,
+      );
+      expect(bobHoldRes?.status).toBe(403);
+
+      const bobFileRes = await handleDockyardRoutes(
+        new Request(
+          `https://acme.d7.example/api/dockyard/workstreams/${suggested.workstream.id}/items/${suggested.item.id}/file`,
+          { method: "POST" },
+        ),
+        env,
+        bob,
+      );
+      expect(bobFileRes?.status).toBe(403);
+
+      const bobClaimPendingRes = await handleDockyardRoutes(
+        new Request(
+          `https://acme.d7.example/api/dockyard/workstreams/${suggested.workstream.id}/items/${suggested.item.id}/claim`,
+          { method: "POST" },
+        ),
+        env,
+        bob,
+      );
+      expect(bobClaimPendingRes?.status).toBe(404);
+
+      // Alice holds (pauses) auto-file -> autoFileAt becomes null & alarm cleared
+      const holdRes = await handleDockyardRoutes(
+        new Request(
+          `https://acme.d7.example/api/dockyard/workstreams/${suggested.workstream.id}/items/${suggested.item.id}/hold`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ paused: true }),
+          },
+        ),
+        env,
+        alice,
+      );
+      expect(holdRes?.status).toBe(200);
+      const held = (await holdRes!.json()) as { item: WorkstreamItemRecord };
+      expect(held.item.autoFileAt).toBeNull();
+      expect(getScheduledAlarm()).toBeNull();
+
+      // Alice resumes auto-file -> alarm re-armed
+      const resumeRes = await handleDockyardRoutes(
+        new Request(
+          `https://acme.d7.example/api/dockyard/workstreams/${suggested.workstream.id}/items/${suggested.item.id}/hold`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ paused: false, resumeAfterMs: 3000 }),
+          },
+        ),
+        env,
+        alice,
+      );
+      expect(resumeRes?.status).toBe(200);
+      const resumed = (await resumeRes!.json()) as { item: WorkstreamItemRecord };
+      expect(resumed.item.autoFileAt).toBe(baseTime + 3000);
+      expect(getScheduledAlarm()).toBe(baseTime + 3000);
+
+      // Advance clock past auto_file_at and invoke alarm()
+      vi.setSystemTime(baseTime + 3001);
+      await orgDo.alarm();
+
+      expect(aliceSocket.sent.findLast((e) => e.type === "task.suggestion.removed")).toEqual({
+        type: "task.suggestion.removed",
+        workstreamId: suggested.workstream.id,
+        itemId: suggested.item.id,
+      });
+      expect(bobSocket.sent.findLast((e) => e.type === "task.updated")).toMatchObject({
+        type: "task.updated",
+        task: { item: { id: suggested.item.id, filingState: "filed" } },
+      });
+      expect(bobSocket.sent.findLast((e) => e.type === "task.due")).toMatchObject({
+        type: "task.due",
+        task: { item: { id: suggested.item.id, schedule: { state: "ready" } } },
+      });
+
+      // Now Bob sees the filed task in GET /tasks and workstream summary
+      const bobTasksAfterRes = await handleDockyardRoutes(
+        new Request("https://acme.d7.example/api/dockyard/tasks"),
+        env,
+        bob,
+      );
+      const bobTasksAfter = (await bobTasksAfterRes!.json()) as {
+        tasks: ReadonlyArray<OrgPickupableTask>;
+        pendingSuggestions: ReadonlyArray<OrgPickupableTask>;
+      };
+      expect(bobTasksAfter.tasks).toHaveLength(1);
+      expect(bobTasksAfter.tasks[0]?.item.id).toBe(suggested.item.id);
+      expect(bobTasksAfter.pendingSuggestions).toHaveLength(0);
+
+      // Second suggestion reuses "Team Backlog" and dismissing it stays private from Bob
+      const bobCountBeforeDismissFlow = bobSocket.sent.length;
+      const secondSuggestRes = await handleDockyardRoutes(
+        new Request("https://acme.d7.example/api/dockyard/tasks/suggest", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            title: "Throwaway draft",
+            autoFileAfterMs: 6000,
+          }),
+        }),
+        env,
+        alice,
+      );
+      expect(secondSuggestRes?.status).toBe(201);
+      const secondSuggested = (await secondSuggestRes!.json()) as {
+        item: WorkstreamItemRecord;
+        workstream: WorkstreamSummary;
+      };
+      expect(secondSuggested.workstream.id).toBe(suggested.workstream.id);
+
+      const dismissRes = await handleDockyardRoutes(
+        new Request(
+          `https://acme.d7.example/api/dockyard/workstreams/${secondSuggested.workstream.id}/items/${secondSuggested.item.id}`,
+          { method: "DELETE" },
+        ),
+        env,
+        alice,
+      );
+      expect(dismissRes?.status).toBe(200);
+      expect(aliceSocket.sent.findLast((e) => e.type === "task.suggestion.removed")).toEqual({
+        type: "task.suggestion.removed",
+        workstreamId: secondSuggested.workstream.id,
+        itemId: secondSuggested.item.id,
+      });
+      expect(bobSocket.sent).toHaveLength(bobCountBeforeDismissFlow);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("enforces atomic claim conflict (409), force takeover, stale claim expiry, release, snooze, and pause/resume", async () => {
+    const baseTime = Date.UTC(2026, 5, 15, 12, 0, 0);
+    vi.useFakeTimers();
+    vi.setSystemTime(baseTime);
+    try {
+      const { orgDo, env, alice, bob, carol, getScheduledAlarm, connectLiveSocket } =
+        await createTestOrgHarness();
+
+      const ws = await orgDo.createWorkstream({
+        title: "API Hardening",
+        createdByUserId: alice.userId,
+      });
+      const aliceSocket = await connectLiveSocket({
+        userId: alice.userId,
+        login: alice.githubLogin,
+        displayName: alice.displayName,
+      });
+
+      const createRes = await handleDockyardRoutes(
+        new Request(`https://acme.d7.example/api/dockyard/workstreams/${ws.id}/items`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            kind: "task",
+            title: "Rotate signing keys",
+            prompt: "Run key rotation script and verify tokens",
+            schedule: { triggerKind: "immediate", gateMode: "warn_on_failing_checks" },
+          }),
+        }),
+        env,
+        alice,
+      );
+      expect(createRes?.status).toBe(201);
+      const { item: task } = (await createRes!.json()) as { item: WorkstreamItemRecord };
+
+      // Alice claims without linkedThreadId -> 45m expiry armed
+      const claimRes = await handleDockyardRoutes(
+        new Request(
+          `https://acme.d7.example/api/dockyard/workstreams/${ws.id}/items/${task.id}/claim`,
+          { method: "POST" },
+        ),
+        env,
+        alice,
+      );
+      expect(claimRes?.status).toBe(200);
+      const claimed = (await claimRes!.json()) as { item: WorkstreamItemRecord };
+      expect(claimed.item.status).toBe("in_progress");
+      expect(claimed.item.claim?.userId).toBe(alice.userId);
+      expect(claimed.item.claim?.expiresAt).toBe(baseTime + 45 * 60_000);
+      expect(getScheduledAlarm()).toBe(baseTime + 45 * 60_000);
+
+      // Bob hits 409 Conflict
+      const conflictRes = await handleDockyardRoutes(
+        new Request(
+          `https://acme.d7.example/api/dockyard/workstreams/${ws.id}/items/${task.id}/claim`,
+          { method: "POST" },
+        ),
+        env,
+        bob,
+      );
+      expect(conflictRes?.status).toBe(409);
+      expect(await conflictRes!.json()).toMatchObject({
+        conflict: true,
+        claimedBy: { userId: alice.userId, displayName: "Alice Chen" },
+      });
+
+      // Bob cannot release Alice's claim (non-admin) -> 403
+      const forbiddenRelease = await handleDockyardRoutes(
+        new Request(
+          `https://acme.d7.example/api/dockyard/workstreams/${ws.id}/items/${task.id}/release`,
+          { method: "POST" },
+        ),
+        env,
+        bob,
+      );
+      expect(forbiddenRelease?.status).toBe(403);
+
+      // Bob force-takes over with linkedThreadId -> expiresAt becomes null
+      const takeoverRes = await handleDockyardRoutes(
+        new Request(
+          `https://acme.d7.example/api/dockyard/workstreams/${ws.id}/items/${task.id}/claim`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              linkedThreadId: "thr_bob_work",
+              linkedEnvironmentId: "env_bob",
+              forceTakeover: true,
+            }),
+          },
+        ),
+        env,
+        bob,
+      );
+      expect(takeoverRes?.status).toBe(200);
+      const takenOver = (await takeoverRes!.json()) as { item: WorkstreamItemRecord };
+      expect(takenOver.item.claim).toMatchObject({
+        userId: bob.userId,
+        expiresAt: null,
+        linkedThreadId: "thr_bob_work",
+        linkedEnvironmentId: "env_bob",
+      });
+
+      // Admin (Alice) CAN release Bob's claim
+      const adminRelease = await handleDockyardRoutes(
+        new Request(
+          `https://acme.d7.example/api/dockyard/workstreams/${ws.id}/items/${task.id}/release`,
+          { method: "POST" },
+        ),
+        env,
+        alice,
+      );
+      expect(adminRelease?.status).toBe(200);
+      const released = (await adminRelease!.json()) as { item: WorkstreamItemRecord };
+      expect(released.item.claim).toBeNull();
+      expect(released.item.status).toBe("todo");
+
+      // Carol claims unlinked, then alarm() expires stale claim back to todo after 45m
+      await handleDockyardRoutes(
+        new Request(
+          `https://acme.d7.example/api/dockyard/workstreams/${ws.id}/items/${task.id}/claim`,
+          { method: "POST" },
+        ),
+        env,
+        carol,
+      );
+      const afterClaimExpiry = baseTime + 45 * 60_000 + 1;
+      vi.setSystemTime(afterClaimExpiry);
+      await orgDo.alarm();
+      const afterExpiry = await orgDo.getWorkstream(ws.id);
+      expect(afterExpiry?.items[0]?.claim).toBeNull();
+      expect(afterExpiry?.items[0]?.status).toBe("todo");
+
+      // Snooze rejects past timestamps (400) and accepts future timestamp
+      const badSnooze = await handleDockyardRoutes(
+        new Request(
+          `https://acme.d7.example/api/dockyard/workstreams/${ws.id}/items/${task.id}/snooze`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ untilMs: afterClaimExpiry - 1000 }),
+          },
+        ),
+        env,
+        alice,
+      );
+      expect(badSnooze?.status).toBe(400);
+
+      const snoozeUntil = afterClaimExpiry + 60_000;
+      const snoozeRes = await handleDockyardRoutes(
+        new Request(
+          `https://acme.d7.example/api/dockyard/workstreams/${ws.id}/items/${task.id}/snooze`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ untilMs: snoozeUntil }),
+          },
+        ),
+        env,
+        alice,
+      );
+      expect(snoozeRes?.status).toBe(200);
+      const snoozed = (await snoozeRes!.json()) as { item: WorkstreamItemRecord };
+      expect(snoozed.item.schedule?.state).toBe("scheduled");
+      expect(snoozed.item.schedule?.dueAt).toBe(snoozeUntil);
+      expect(snoozed.item.schedule?.snoozedUntil).toBe(snoozeUntil);
+      expect(getScheduledAlarm()).toBe(snoozeUntil);
+
+      // Pause clears alarm; resume restores scheduled & re-arms alarm
+      const pauseRes = await handleDockyardRoutes(
+        new Request(
+          `https://acme.d7.example/api/dockyard/workstreams/${ws.id}/items/${task.id}/pause`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ paused: true }),
+          },
+        ),
+        env,
+        alice,
+      );
+      expect(pauseRes?.status).toBe(200);
+      expect(
+        ((await pauseRes!.json()) as { item: WorkstreamItemRecord }).item.schedule?.state,
+      ).toBe("paused");
+      expect(getScheduledAlarm()).toBeNull();
+
+      const unpauseRes = await handleDockyardRoutes(
+        new Request(
+          `https://acme.d7.example/api/dockyard/workstreams/${ws.id}/items/${task.id}/pause`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ paused: false }),
+          },
+        ),
+        env,
+        alice,
+      );
+      expect(unpauseRes?.status).toBe(200);
+      expect(
+        ((await unpauseRes!.json()) as { item: WorkstreamItemRecord }).item.schedule?.state,
+      ).toBe("scheduled");
+      expect(getScheduledAlarm()).toBe(snoozeUntil);
+
+      // Snoozed task fires via alarm() -> ready + task.due
+      vi.setSystemTime(snoozeUntil + 1);
+      await orgDo.alarm();
+      expect(aliceSocket.sent.findLast((e) => e.type === "task.due")).toMatchObject({
+        type: "task.due",
+        task: { item: { id: task.id, schedule: { state: "ready" } } },
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("chains 10% -> 50% -> 100% rollout completion through alarm() and prevents dependency cycles", async () => {
+    const baseTime = Date.UTC(2026, 5, 15, 12, 0, 0);
+    const oneDayMs = 24 * 60 * 60 * 1000;
+    vi.useFakeTimers();
+    vi.setSystemTime(baseTime);
+    try {
+      const { orgDo, env, alice, getScheduledAlarm, connectLiveSocket } =
+        await createTestOrgHarness();
+
+      const ws = await orgDo.createWorkstream({
+        title: "Progressive Rollout",
+        createdByUserId: alice.userId,
+      });
+      const aliceSocket = await connectLiveSocket({
+        userId: alice.userId,
+        login: alice.githubLogin,
+        displayName: alice.displayName,
+      });
+
+      const addTask = async (payload: Record<string, unknown>) => {
+        const res = await handleDockyardRoutes(
+          new Request(`https://acme.d7.example/api/dockyard/workstreams/${ws.id}/items`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ kind: "task", ...payload }),
+          }),
+          env,
+          alice,
+        );
+        return res!;
+      };
+
+      const step10Res = await addTask({
+        title: "Roll out to 10%",
+        prompt: "Bump rollout_pct to 10",
+        schedule: { triggerKind: "immediate" },
+      });
+      expect(step10Res.status).toBe(201);
+      const { item: step10 } = (await step10Res.json()) as { item: WorkstreamItemRecord };
+      expect(step10.schedule?.state).toBe("ready");
+
+      const step50Res = await addTask({
+        title: "Roll out to 50%",
+        prompt: "Bump rollout_pct to 50",
+        schedule: {
+          triggerKind: "after_task",
+          dependsOnTaskId: step10.id,
+          delayMs: oneDayMs,
+          avoidWeekends: false,
+        },
+      });
+      expect(step50Res.status).toBe(201);
+      const { item: step50 } = (await step50Res.json()) as { item: WorkstreamItemRecord };
+      expect(step50.schedule?.state).toBe("waiting");
+      expect(step50.schedule?.dueAt).toBeNull();
+
+      const step100Res = await addTask({
+        title: "Roll out to 100%",
+        prompt: "Bump rollout_pct to 100",
+        schedule: {
+          triggerKind: "after_task",
+          dependsOnTaskId: step50.id,
+          delayMs: 0,
+        },
+      });
+      expect(step100Res.status).toBe(201);
+      const { item: step100 } = (await step100Res.json()) as { item: WorkstreamItemRecord };
+      expect(step100.schedule?.state).toBe("waiting");
+
+      // Cycle detection: step10 cannot depend on step100 or itself
+      const cycleRes = await handleDockyardRoutes(
+        new Request(
+          `https://acme.d7.example/api/dockyard/workstreams/${ws.id}/items/${step10.id}`,
+          {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              schedule: { triggerKind: "after_task", dependsOnTaskId: step100.id },
+            }),
+          },
+        ),
+        env,
+        alice,
+      );
+      expect(cycleRes?.status).toBe(400);
+
+      // Complete 10% -> arms 50% as scheduled (+24h) and sets alarm; 100% stays waiting
+      const complete10Res = await handleDockyardRoutes(
+        new Request(
+          `https://acme.d7.example/api/dockyard/workstreams/${ws.id}/items/${step10.id}/complete`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ outcomeSummary: "10% canary green for 24h" }),
+          },
+        ),
+        env,
+        alice,
+      );
+      expect(complete10Res?.status).toBe(200);
+      const completed10 = (await complete10Res!.json()) as {
+        item: WorkstreamItemRecord;
+        workstream: WorkstreamSummary;
+        activatedTasks: ReadonlyArray<WorkstreamItemRecord>;
+      };
+      expect(completed10.item.status).toBe("done");
+      expect(completed10.item.completedBy?.userId).toBe(alice.userId);
+      expect(completed10.item.outcomeSummary).toBe("10% canary green for 24h");
+      expect(completed10.activatedTasks).toHaveLength(1);
+      expect(completed10.activatedTasks[0]?.id).toBe(step50.id);
+      expect(completed10.activatedTasks[0]?.schedule?.state).toBe("scheduled");
+      expect(completed10.activatedTasks[0]?.schedule?.dueAt).toBe(baseTime + oneDayMs);
+      expect(getScheduledAlarm()).toBe(baseTime + oneDayMs);
+
+      // Advance clock by 24h and fire alarm() -> 50% becomes ready + emits task.due
+      vi.setSystemTime(baseTime + oneDayMs + 1);
+      await orgDo.alarm();
+
+      expect(aliceSocket.sent.findLast((e) => e.type === "task.due")).toMatchObject({
+        type: "task.due",
+        task: { item: { id: step50.id, schedule: { state: "ready" } } },
+      });
+
+      // Complete 50% -> delayMs=0 immediately transitions 100% to ready + emits task.due
+      const complete50Res = await handleDockyardRoutes(
+        new Request(
+          `https://acme.d7.example/api/dockyard/workstreams/${ws.id}/items/${step50.id}/complete`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ outcomeSummary: "50% steady" }),
+          },
+        ),
+        env,
+        alice,
+      );
+      expect(complete50Res?.status).toBe(200);
+      const completed50 = (await complete50Res!.json()) as {
+        activatedTasks: ReadonlyArray<WorkstreamItemRecord>;
+      };
+      expect(completed50.activatedTasks).toHaveLength(1);
+      expect(completed50.activatedTasks[0]?.id).toBe(step100.id);
+      expect(completed50.activatedTasks[0]?.schedule?.state).toBe("ready");
+      expect(aliceSocket.sent.findLast((e) => e.type === "task.due")).toMatchObject({
+        type: "task.due",
+        task: { item: { id: step100.id, schedule: { state: "ready" } } },
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("resolves suggestTask via linked thread workstream, supports manual file with schedule patch, atomic pending claim, and delete dependency cleanup", async () => {
+    const baseTime = Date.UTC(2026, 5, 15, 12, 0, 0);
+    vi.useFakeTimers();
+    vi.setSystemTime(baseTime);
+    try {
+      const { orgDo, env, alice, bob, connectLiveSocket } = await createTestOrgHarness();
+      const aliceSocket = await connectLiveSocket({
+        userId: alice.userId,
+        login: alice.githubLogin,
+        displayName: alice.displayName,
+      });
+      const bobSocket = await connectLiveSocket({
+        userId: bob.userId,
+        login: bob.githubLogin,
+        displayName: bob.displayName,
+      });
+
+      const ws = await orgDo.createWorkstream({
+        title: "Checkout Stream",
+        createdByUserId: alice.userId,
+      });
+      await orgDo.linkWorkstreamThread(ws.id, {
+        threadId: "thr_checkout_1",
+        environmentId: "env_alice",
+        title: "Checkout fix",
+        ownerUserId: alice.userId,
+        ownerDisplayName: alice.displayName,
+      });
+
+      // suggestTask with provenance.source.threadId resolves to linked active workstream
+      const suggestRes = await handleDockyardRoutes(
+        new Request("https://acme.d7.example/api/dockyard/tasks/suggest", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            title: "Run payment smoke test",
+            prompt: "Verify Stripe webhook replay",
+            autoFileAfterMs: 6000,
+            provenance: {
+              filedByKind: "agent",
+              source: {
+                threadId: "thr_checkout_1",
+                environmentId: "env_alice",
+                machineLabel: "Alice MacBook",
+                threadTitle: "Checkout fix",
+                turnId: "turn_1",
+              },
+            },
+          }),
+        }),
+        env,
+        alice,
+      );
+      expect(suggestRes?.status).toBe(201);
+      const suggested = (await suggestRes!.json()) as {
+        item: WorkstreamItemRecord;
+        workstream: WorkstreamSummary;
+      };
+      expect(suggested.workstream.id).toBe(ws.id);
+      expect(suggested.item.filingState).toBe("pending");
+
+      // Manual file with schedule patch promotes pending -> filed and applies schedule
+      const futureAt = baseTime + 120_000;
+      const fileRes = await handleDockyardRoutes(
+        new Request(
+          `https://acme.d7.example/api/dockyard/workstreams/${ws.id}/items/${suggested.item.id}/file`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              schedule: { triggerKind: "at_time", scheduledAt: futureAt },
+            }),
+          },
+        ),
+        env,
+        alice,
+      );
+      expect(fileRes?.status).toBe(200);
+      const filed = (await fileRes!.json()) as { item: WorkstreamItemRecord };
+      expect(filed.item.filingState).toBe("filed");
+      expect(filed.item.autoFileAt).toBeNull();
+      expect(filed.item.schedule?.state).toBe("scheduled");
+      expect(filed.item.schedule?.dueAt).toBe(futureAt);
+      expect(aliceSocket.sent.findLast((e) => e.type === "task.suggestion.removed")).toEqual({
+        type: "task.suggestion.removed",
+        workstreamId: ws.id,
+        itemId: suggested.item.id,
+      });
+
+      // Pending suggestion claimed directly by controlling user promotes atomically to filed
+      const suggest2Res = await handleDockyardRoutes(
+        new Request("https://acme.d7.example/api/dockyard/tasks/suggest", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            workstreamId: ws.id,
+            title: "Immediate follow-up",
+            autoFileAfterMs: 6000,
+          }),
+        }),
+        env,
+        alice,
+      );
+      const { item: pending2 } = (await suggest2Res!.json()) as { item: WorkstreamItemRecord };
+      const claimPendingRes = await handleDockyardRoutes(
+        new Request(
+          `https://acme.d7.example/api/dockyard/workstreams/${ws.id}/items/${pending2.id}/claim`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ linkedThreadId: "thr_exec_1" }),
+          },
+        ),
+        env,
+        alice,
+      );
+      expect(claimPendingRes?.status).toBe(200);
+      const claimedPending = (await claimPendingRes!.json()) as { item: WorkstreamItemRecord };
+      expect(claimedPending.item.filingState).toBe("filed");
+      expect(claimedPending.item.status).toBe("in_progress");
+      expect(claimedPending.item.claim?.linkedThreadId).toBe("thr_exec_1");
+
+      // Dependent waiting task has dependsOnTaskId cleared when upstream filed task is deleted
+      const depRes = await handleDockyardRoutes(
+        new Request(`https://acme.d7.example/api/dockyard/workstreams/${ws.id}/items`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            kind: "task",
+            title: "Post-smoke cleanup",
+            schedule: { triggerKind: "after_task", dependsOnTaskId: filed.item.id },
+          }),
+        }),
+        env,
+        alice,
+      );
+      const { item: depTask } = (await depRes!.json()) as { item: WorkstreamItemRecord };
+      expect(depTask.schedule?.dependsOnTaskId).toBe(filed.item.id);
+      expect(depTask.schedule?.state).toBe("waiting");
+
+      const delRes = await handleDockyardRoutes(
+        new Request(
+          `https://acme.d7.example/api/dockyard/workstreams/${ws.id}/items/${filed.item.id}`,
+          { method: "DELETE" },
+        ),
+        env,
+        alice,
+      );
+      expect(delRes?.status).toBe(200);
+      expect(bobSocket.sent.findLast((e) => e.type === "task.deleted")).toEqual({
+        type: "task.deleted",
+        workstreamId: ws.id,
+        itemId: filed.item.id,
+      });
+      const wsAfterDelete = await orgDo.getWorkstream(ws.id);
+      const updatedDep = wsAfterDelete?.items.find((i) => i.id === depTask.id);
+      expect(updatedDep?.schedule?.dependsOnTaskId).toBeNull();
+      expect(updatedDep?.schedule?.state).toBe("none");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

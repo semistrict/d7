@@ -8,6 +8,8 @@ import {
   isWorkstreamStatus,
   isWorkstreamTemplate,
   validateWorkstreamItemStatus,
+  validateWorkstreamTaskSchedulePatch,
+  type WorkstreamTaskSchedulePatch,
 } from "../lib/multiplayer.ts";
 import type {
   ThreadAccessMode,
@@ -36,6 +38,85 @@ function parseStringArray(value: unknown): ReadonlyArray<string> | null {
   if (!Array.isArray(value)) return null;
   if (!value.every((entry) => typeof entry === "string")) return null;
   return value;
+}
+
+async function readOptionalJsonObject(request: Request): Promise<Record<string, unknown> | null> {
+  const rawBody = await request.text();
+  if (rawBody.trim().length === 0) return {};
+  try {
+    const parsed = JSON.parse(rawBody);
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+function parseOptionalTaskFields(body: Record<string, unknown>):
+  | {
+      readonly ok: true;
+      readonly prompt?: string | null;
+      readonly provenance?: unknown;
+      readonly schedule?: WorkstreamTaskSchedulePatch | null;
+      readonly autoFileAfterMs?: number | null;
+    }
+  | { readonly ok: false; readonly error: string } {
+  let prompt: string | null | undefined;
+  if (body.prompt !== undefined) {
+    if (body.prompt !== null && typeof body.prompt !== "string") {
+      return { ok: false, error: "prompt must be a string or null." };
+    }
+    prompt = body.prompt;
+  }
+
+  let provenance: unknown;
+  const hasProvenance = body.provenance !== undefined;
+  if (hasProvenance) {
+    if (
+      body.provenance !== null &&
+      (typeof body.provenance !== "object" || Array.isArray(body.provenance))
+    ) {
+      return { ok: false, error: "provenance must be an object or null." };
+    }
+    provenance = body.provenance;
+  }
+
+  let schedule: WorkstreamTaskSchedulePatch | null | undefined;
+  if (body.schedule !== undefined) {
+    if (body.schedule === null) {
+      schedule = null;
+    } else {
+      const checked = validateWorkstreamTaskSchedulePatch(body.schedule);
+      if (!checked.ok) {
+        return { ok: false, error: checked.error };
+      }
+      schedule = checked.patch;
+    }
+  }
+
+  let autoFileAfterMs: number | null | undefined;
+  if (body.autoFileAfterMs !== undefined) {
+    if (body.autoFileAfterMs === null) {
+      autoFileAfterMs = null;
+    } else if (
+      typeof body.autoFileAfterMs === "number" &&
+      Number.isFinite(body.autoFileAfterMs) &&
+      body.autoFileAfterMs >= 0
+    ) {
+      autoFileAfterMs = Math.floor(body.autoFileAfterMs);
+    } else {
+      return { ok: false, error: "autoFileAfterMs must be a non-negative number or null." };
+    }
+  }
+
+  return {
+    ok: true,
+    ...(prompt !== undefined ? { prompt } : {}),
+    ...(hasProvenance ? { provenance } : {}),
+    ...(schedule !== undefined ? { schedule } : {}),
+    ...(autoFileAfterMs !== undefined ? { autoFileAfterMs } : {}),
+  };
 }
 
 export async function handleDockyardMultiplayerRoutes(
@@ -73,6 +154,87 @@ export async function handleDockyardMultiplayerRoutes(
         "X-D7-User-Login": encodeURIComponent(session.githubLogin ?? ""),
       },
     });
+  }
+
+  // GET /api/dockyard/tasks
+  if (pathname === "/api/dockyard/tasks") {
+    if (method !== "GET") return json({ error: "Method not allowed." }, 405);
+    const result = await orgDo.listOrgTasks(session.userId);
+    return json(result, 200);
+  }
+
+  // POST /api/dockyard/tasks/suggest
+  if (pathname === "/api/dockyard/tasks/suggest") {
+    if (method !== "POST") return json({ error: "Method not allowed." }, 405);
+    if (!canWrite) return json({ error: "Forbidden: write permission required." }, 403);
+    const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
+    if (!body || typeof body !== "object" || Array.isArray(body)) {
+      return json({ error: "Invalid JSON body." }, 400);
+    }
+    const rawTitle = typeof body.title === "string" ? body.title.trim() : "";
+    if (!rawTitle) {
+      return json({ error: "title is required." }, 400);
+    }
+    if (body.body !== undefined && typeof body.body !== "string") {
+      return json({ error: "body must be a string." }, 400);
+    }
+    if (
+      body.workstreamId !== undefined &&
+      body.workstreamId !== null &&
+      typeof body.workstreamId !== "string"
+    ) {
+      return json({ error: "workstreamId must be a string or null." }, 400);
+    }
+    const taskFields = parseOptionalTaskFields(body);
+    if (!taskFields.ok) {
+      return json({ error: taskFields.error }, 400);
+    }
+
+    try {
+      const created = await orgDo.suggestTask({
+        ...(body.workstreamId !== undefined
+          ? { workstreamId: body.workstreamId as string | null }
+          : {}),
+        title: rawTitle,
+        ...(typeof body.body === "string" ? { body: body.body } : {}),
+        ...(taskFields.prompt !== undefined ? { prompt: taskFields.prompt } : {}),
+        ...(taskFields.provenance !== undefined ? { provenance: taskFields.provenance } : {}),
+        ...(taskFields.schedule !== undefined ? { schedule: taskFields.schedule } : {}),
+        ...(taskFields.autoFileAfterMs !== undefined
+          ? { autoFileAfterMs: taskFields.autoFileAfterMs }
+          : {}),
+        author: {
+          userId: session.userId,
+          displayName,
+          avatarUrl: session.avatarUrl,
+        },
+      });
+      if (!created) {
+        return json({ error: "Workstream not found." }, 404);
+      }
+      if (created.item.filingState !== "pending" && typeof orgDo.recordMentions === "function") {
+        const mentionText = [created.item.title, created.item.body].filter(Boolean).join("\n");
+        if (mentionText.length > 0) {
+          await orgDo
+            .recordMentions({
+              actorUserId: session.userId,
+              actorDisplayName: displayName,
+              actorAvatarUrl: session.avatarUrl,
+              actorLogin: session.githubLogin,
+              actorCanWrite: canWrite,
+              targetKind: "workstream",
+              workstreamId: created.workstream.id,
+              workstreamItemId: created.item.id,
+              targetTitle: created.workstream.title,
+              text: mentionText,
+            })
+            .catch(() => undefined);
+        }
+      }
+      return json(created, 201);
+    } catch (err) {
+      return json({ error: err instanceof Error ? err.message : "Invalid task suggestion." }, 400);
+    }
   }
 
   // GET / POST /api/dockyard/workstreams
@@ -217,24 +379,41 @@ export async function handleDockyardMultiplayerRoutes(
     if (!statusCheck.ok) {
       return json({ error: statusCheck.error }, 400);
     }
+    const taskFields = parseOptionalTaskFields(body);
+    if (!taskFields.ok) {
+      return json({ error: taskFields.error }, 400);
+    }
 
-    const created = await orgDo.addWorkstreamItem(wsId, {
-      kind: body.kind,
-      title: rawTitle,
-      body: rawBody,
-      status: statusCheck.status,
-      author: {
-        userId: session.userId,
-        displayName,
-        avatarUrl: session.avatarUrl,
-      },
-    });
+    let created;
+    try {
+      created = await orgDo.addWorkstreamItem(wsId, {
+        kind: body.kind,
+        title: rawTitle,
+        body: rawBody,
+        status: statusCheck.status,
+        ...(taskFields.prompt !== undefined ? { prompt: taskFields.prompt } : {}),
+        ...(taskFields.provenance !== undefined ? { provenance: taskFields.provenance } : {}),
+        ...(taskFields.schedule !== undefined ? { schedule: taskFields.schedule } : {}),
+        ...(taskFields.autoFileAfterMs !== undefined
+          ? { autoFileAfterMs: taskFields.autoFileAfterMs }
+          : {}),
+        author: {
+          userId: session.userId,
+          displayName,
+          avatarUrl: session.avatarUrl,
+        },
+      });
+    } catch (err) {
+      return json({ error: err instanceof Error ? err.message : "Invalid workstream item." }, 400);
+    }
     if (!created) {
       return json({ error: "Workstream not found." }, 404);
     }
     const mentionText = [created.item.title, created.item.body].filter(Boolean).join("\n");
     const mentions =
-      mentionText.length > 0 && typeof orgDo.recordMentions === "function"
+      created.item.filingState !== "pending" &&
+      mentionText.length > 0 &&
+      typeof orgDo.recordMentions === "function"
         ? await orgDo
             .recordMentions({
               actorUserId: session.userId,
@@ -251,6 +430,190 @@ export async function handleDockyardMultiplayerRoutes(
             .catch(() => ({ notified: [], uninvited: [] }))
         : { notified: [], uninvited: [] };
     return json({ ...created, mentions }, 201);
+  }
+
+  // POST /api/dockyard/workstreams/:id/items/:itemId/(hold|file|claim|release|snooze|pause|complete)
+  const wsItemActionMatch =
+    /^\/api\/dockyard\/workstreams\/([^/]+)\/items\/([^/]+)\/(hold|file|claim|release|snooze|pause|complete)$/.exec(
+      pathname,
+    );
+  if (wsItemActionMatch?.[1] && wsItemActionMatch[2] && wsItemActionMatch[3]) {
+    if (method !== "POST") return json({ error: "Method not allowed." }, 405);
+    if (!canWrite) return json({ error: "Forbidden: write permission required." }, 403);
+    const wsId = decodeURIComponent(wsItemActionMatch[1]);
+    const itemId = decodeURIComponent(wsItemActionMatch[2]);
+    const action = wsItemActionMatch[3];
+    const actor = {
+      userId: session.userId,
+      displayName,
+      avatarUrl: session.avatarUrl,
+    };
+
+    if (action === "hold") {
+      const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
+      if (!body || typeof body !== "object" || Array.isArray(body)) {
+        return json({ error: "Invalid JSON body." }, 400);
+      }
+      if (typeof body.paused !== "boolean") {
+        return json({ error: "paused must be a boolean." }, 400);
+      }
+      let resumeAfterMs: number | undefined;
+      if (body.resumeAfterMs !== undefined) {
+        if (
+          typeof body.resumeAfterMs !== "number" ||
+          !Number.isFinite(body.resumeAfterMs) ||
+          body.resumeAfterMs <= 0
+        ) {
+          return json({ error: "resumeAfterMs must be a positive number." }, 400);
+        }
+        resumeAfterMs = body.resumeAfterMs;
+      }
+      const res = await orgDo.holdPendingTaskSuggestion(wsId, itemId, session.userId, {
+        paused: body.paused,
+        ...(resumeAfterMs !== undefined ? { resumeAfterMs } : {}),
+      });
+      if (!res.ok) return json({ error: res.error }, res.status);
+      return json({ item: res.item, workstream: res.workstream, task: res.task }, 200);
+    }
+
+    if (action === "file") {
+      const body = await readOptionalJsonObject(request);
+      if (!body) return json({ error: "Invalid JSON body." }, 400);
+      let schedulePatch: WorkstreamTaskSchedulePatch | null | undefined;
+      if (body.schedule !== undefined) {
+        if (body.schedule === null) {
+          schedulePatch = null;
+        } else {
+          const checked = validateWorkstreamTaskSchedulePatch(body.schedule);
+          if (!checked.ok) return json({ error: checked.error }, 400);
+          schedulePatch = checked.patch;
+        }
+      }
+      const res = await orgDo.filePendingTaskSuggestion(
+        wsId,
+        itemId,
+        session.userId,
+        schedulePatch,
+      );
+      if (!res.ok) return json({ error: res.error }, res.status);
+      const mentionText = [res.item.title, res.item.body].filter(Boolean).join("\n");
+      if (mentionText.length > 0 && typeof orgDo.recordMentions === "function") {
+        await orgDo
+          .recordMentions({
+            actorUserId: session.userId,
+            actorDisplayName: displayName,
+            actorAvatarUrl: session.avatarUrl,
+            actorLogin: session.githubLogin,
+            actorCanWrite: canWrite,
+            targetKind: "workstream",
+            workstreamId: wsId,
+            workstreamItemId: res.item.id,
+            targetTitle: res.workstream.title,
+            text: mentionText,
+          })
+          .catch(() => undefined);
+      }
+      return json({ item: res.item, workstream: res.workstream, task: res.task }, 200);
+    }
+
+    if (action === "claim") {
+      const body = await readOptionalJsonObject(request);
+      if (!body) return json({ error: "Invalid JSON body." }, 400);
+      if (
+        body.linkedThreadId !== undefined &&
+        body.linkedThreadId !== null &&
+        typeof body.linkedThreadId !== "string"
+      ) {
+        return json({ error: "linkedThreadId must be a string or null." }, 400);
+      }
+      if (
+        body.linkedEnvironmentId !== undefined &&
+        body.linkedEnvironmentId !== null &&
+        typeof body.linkedEnvironmentId !== "string"
+      ) {
+        return json({ error: "linkedEnvironmentId must be a string or null." }, 400);
+      }
+      if (body.forceTakeover !== undefined && typeof body.forceTakeover !== "boolean") {
+        return json({ error: "forceTakeover must be a boolean." }, 400);
+      }
+      const res = await orgDo.claimWorkstreamTask(wsId, itemId, actor, {
+        ...(body.linkedThreadId !== undefined
+          ? { linkedThreadId: body.linkedThreadId as string | null }
+          : {}),
+        ...(body.linkedEnvironmentId !== undefined
+          ? { linkedEnvironmentId: body.linkedEnvironmentId as string | null }
+          : {}),
+        ...(typeof body.forceTakeover === "boolean" ? { forceTakeover: body.forceTakeover } : {}),
+      });
+      if (!res.ok) {
+        if ("conflict" in res && res.conflict) {
+          return json({ error: res.error, conflict: true, claimedBy: res.claimedBy }, 409);
+        }
+        return json({ error: res.error }, res.status);
+      }
+      return json({ item: res.item, workstream: res.workstream, task: res.task }, 200);
+    }
+
+    if (action === "release") {
+      const res = await orgDo.releaseWorkstreamTask(wsId, itemId, actor, session.isAdmin);
+      if (!res.ok) return json({ error: res.error }, res.status);
+      return json({ item: res.item, workstream: res.workstream, task: res.task }, 200);
+    }
+
+    if (action === "snooze") {
+      const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
+      if (!body || typeof body !== "object" || Array.isArray(body)) {
+        return json({ error: "Invalid JSON body." }, 400);
+      }
+      if (typeof body.untilMs !== "number" || !Number.isFinite(body.untilMs)) {
+        return json({ error: "untilMs must be a valid timestamp." }, 400);
+      }
+      const res = await orgDo.snoozeWorkstreamTask(wsId, itemId, body.untilMs);
+      if (!res.ok) return json({ error: res.error }, res.status);
+      return json({ item: res.item, workstream: res.workstream, task: res.task }, 200);
+    }
+
+    if (action === "pause") {
+      const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
+      if (!body || typeof body !== "object" || Array.isArray(body)) {
+        return json({ error: "Invalid JSON body." }, 400);
+      }
+      if (typeof body.paused !== "boolean") {
+        return json({ error: "paused must be a boolean." }, 400);
+      }
+      const res = await orgDo.pauseWorkstreamTask(wsId, itemId, body.paused);
+      if (!res.ok) return json({ error: res.error }, res.status);
+      return json({ item: res.item, workstream: res.workstream, task: res.task }, 200);
+    }
+
+    // action === "complete"
+    const body = await readOptionalJsonObject(request);
+    if (!body) return json({ error: "Invalid JSON body." }, 400);
+    if (
+      body.outcomeSummary !== undefined &&
+      body.outcomeSummary !== null &&
+      typeof body.outcomeSummary !== "string"
+    ) {
+      return json({ error: "outcomeSummary must be a string or null." }, 400);
+    }
+    const res = await orgDo.completeWorkstreamTask(
+      wsId,
+      itemId,
+      actor,
+      body.outcomeSummary !== undefined
+        ? { outcomeSummary: body.outcomeSummary as string | null }
+        : undefined,
+    );
+    if (!res.ok) return json({ error: res.error }, res.status);
+    return json(
+      {
+        item: res.item,
+        workstream: res.workstream,
+        task: res.task,
+        activatedTasks: res.activatedTasks,
+      },
+      200,
+    );
   }
 
   // PATCH / DELETE /api/dockyard/workstreams/:id/items/:itemId
@@ -273,21 +636,44 @@ export async function handleDockyardMultiplayerRoutes(
       if (body.status !== undefined && body.status !== null && typeof body.status !== "string") {
         return json({ error: "status must be a string or null." }, 400);
       }
+      const taskFields = parseOptionalTaskFields(body);
+      if (!taskFields.ok) {
+        return json({ error: taskFields.error }, 400);
+      }
       try {
-        const updated = await orgDo.updateWorkstreamItem(wsId, itemId, {
-          ...(typeof body.title === "string" ? { title: body.title } : {}),
-          ...(typeof body.body === "string" ? { body: body.body } : {}),
-          ...(body.status !== undefined
-            ? { status: body.status as WorkstreamTaskStatus | WorkstreamCheckStatus | null }
-            : {}),
-        });
+        const updated = await orgDo.updateWorkstreamItem(
+          wsId,
+          itemId,
+          {
+            ...(typeof body.title === "string" ? { title: body.title } : {}),
+            ...(typeof body.body === "string" ? { body: body.body } : {}),
+            ...(body.status !== undefined
+              ? { status: body.status as WorkstreamTaskStatus | WorkstreamCheckStatus | null }
+              : {}),
+            ...(taskFields.prompt !== undefined ? { prompt: taskFields.prompt } : {}),
+            ...(taskFields.provenance !== undefined ? { provenance: taskFields.provenance } : {}),
+            ...(taskFields.schedule !== undefined ? { schedule: taskFields.schedule } : {}),
+            ...(taskFields.autoFileAfterMs !== undefined
+              ? { autoFileAfterMs: taskFields.autoFileAfterMs }
+              : {}),
+          },
+          {
+            userId: session.userId,
+            displayName,
+            avatarUrl: session.avatarUrl,
+            isAdmin: session.isAdmin,
+          },
+        );
         if (!updated) {
           return json({ error: "Workstream item not found." }, 404);
         }
         const hasTextUpdate = typeof body.title === "string" || typeof body.body === "string";
         const mentionText = [updated.item.title, updated.item.body].filter(Boolean).join("\n");
         const mentions =
-          hasTextUpdate && mentionText.length > 0 && typeof orgDo.recordMentions === "function"
+          updated.item.filingState !== "pending" &&
+          hasTextUpdate &&
+          mentionText.length > 0 &&
+          typeof orgDo.recordMentions === "function"
             ? await orgDo
                 .recordMentions({
                   actorUserId: session.userId,
@@ -305,6 +691,17 @@ export async function handleDockyardMultiplayerRoutes(
             : { notified: [], uninvited: [] };
         return json({ ...updated, mentions }, 200);
       } catch (err) {
+        if (isMultiplayerForbiddenError(err)) {
+          return json(
+            {
+              error:
+                err instanceof Error
+                  ? err.message
+                  : "Forbidden: cannot update this workstream item.",
+            },
+            403,
+          );
+        }
         return json(
           { error: err instanceof Error ? err.message : "Invalid workstream item update." },
           400,
@@ -313,11 +710,29 @@ export async function handleDockyardMultiplayerRoutes(
     }
     if (method === "DELETE") {
       if (!canWrite) return json({ error: "Forbidden: write permission required." }, 403);
-      const removed = await orgDo.deleteWorkstreamItem(wsId, itemId);
-      if (!removed) {
-        return json({ error: "Workstream item not found." }, 404);
+      try {
+        const removed = await orgDo.deleteWorkstreamItem(wsId, itemId, {
+          userId: session.userId,
+          isAdmin: session.isAdmin,
+        });
+        if (!removed) {
+          return json({ error: "Workstream item not found." }, 404);
+        }
+        return json({ deleted: true, ...removed }, 200);
+      } catch (err) {
+        if (isMultiplayerForbiddenError(err)) {
+          return json(
+            {
+              error:
+                err instanceof Error
+                  ? err.message
+                  : "Forbidden: cannot delete this workstream item.",
+            },
+            403,
+          );
+        }
+        throw err;
       }
-      return json({ deleted: true, ...removed }, 200);
     }
     return json({ error: "Method not allowed." }, 405);
   }

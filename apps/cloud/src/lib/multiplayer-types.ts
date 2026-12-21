@@ -3,11 +3,94 @@ export type WorkstreamTemplate = "feature" | "migration" | "bug_sweep" | "resear
 export type WorkstreamItemKind = "task" | "check" | "note";
 export type WorkstreamTaskStatus = "todo" | "in_progress" | "review" | "done";
 export type WorkstreamCheckStatus = "pending" | "passing" | "failing";
+export type WorkstreamTaskFilingState = "pending" | "filed";
+export type WorkstreamTaskTriggerKind = "immediate" | "at_time" | "after_task";
+export type WorkstreamTaskGateMode = "none" | "warn_on_failing_checks";
+export type WorkstreamTaskScheduleState = "none" | "waiting" | "scheduled" | "ready" | "paused";
 export type ThreadAccessMode = "private" | "org_view" | "org_collaborate";
 export type ThreadAccessRole = "owner" | "collaborate" | "view" | "none";
 export type ThreadAccessRequestStatus = "pending" | "approved" | "declined";
 export type ThreadAccessRequestedRole = "view" | "collaborate";
 export type ThreadPromptSuggestionStatus = "pending" | "sent" | "dismissed";
+
+export interface WorkstreamTaskCheckoutSnapshot {
+  readonly repoFullName: string | null;
+  readonly remoteUrl: string | null;
+  readonly branch: string | null;
+  readonly headSha: string | null;
+  readonly upstreamBranch: string | null;
+  readonly aheadCount: number;
+  readonly behindCount: number;
+  readonly isDirty: boolean;
+  readonly stagedCount: number;
+  readonly unstagedCount: number;
+  readonly untrackedCount: number;
+  readonly dirtyFiles: ReadonlyArray<string>;
+  readonly isWorktree: boolean;
+}
+
+export interface WorkstreamTaskAgentProvenance {
+  readonly provider: string;
+  readonly providerInstanceId: string | null;
+  readonly model: string;
+  readonly effort: string | null;
+  readonly runtimeMode: string | null;
+  readonly interactionMode: string | null;
+  readonly persistentAgentName: string | null;
+}
+
+export interface WorkstreamTaskSourceProvenance {
+  readonly threadId: string;
+  readonly environmentId: string;
+  readonly machineLabel: string | null;
+  readonly threadTitle: string | null;
+  readonly turnId: string | null;
+}
+
+export interface WorkstreamTaskProvenance {
+  readonly filedByKind: "agent" | "human";
+  readonly controllingUserId: string;
+  readonly controllingUserDisplayName: string;
+  readonly controllingUserAvatarUrl: string | null;
+  readonly agent?: WorkstreamTaskAgentProvenance | null;
+  readonly source?: WorkstreamTaskSourceProvenance | null;
+  readonly checkouts: ReadonlyArray<WorkstreamTaskCheckoutSnapshot>;
+  readonly relevantPaths: ReadonlyArray<string>;
+}
+
+export interface WorkstreamTaskSchedule {
+  readonly triggerKind: WorkstreamTaskTriggerKind;
+  readonly state: WorkstreamTaskScheduleState;
+  readonly scheduledAt: number | null;
+  readonly dependsOnTaskId: string | null;
+  readonly delayMs: number | null;
+  readonly avoidWeekends: boolean;
+  readonly timezone: string | null;
+  readonly dueAt: number | null;
+  readonly gateMode: WorkstreamTaskGateMode;
+  readonly snoozedUntil: number | null;
+  readonly lastNotifiedAt: number | null;
+}
+
+export interface WorkstreamTaskClaim {
+  readonly userId: string;
+  readonly displayName: string;
+  readonly avatarUrl: string | null;
+  readonly claimedAt: number;
+  readonly expiresAt: number | null;
+  readonly linkedThreadId: string | null;
+  readonly linkedEnvironmentId: string | null;
+}
+
+export interface OrgPickupableTask {
+  readonly workstreamId: string;
+  readonly workstreamTitle: string;
+  readonly workstreamTeamSlug: string | null;
+  readonly failingCheckCount: number;
+  readonly totalCheckCount: number;
+  readonly passingCheckCount: number;
+  readonly item: WorkstreamItemRecord;
+}
 
 export interface WorkstreamAuthor {
   readonly userId: string;
@@ -40,6 +123,7 @@ export interface WorkstreamSummary {
   readonly participantTeamIds: ReadonlyArray<string>;
   readonly taskCount: number;
   readonly doneTaskCount: number;
+  readonly readyTaskCount: number;
   readonly checkCount: number;
   readonly passingCheckCount: number;
   readonly failingCheckCount: number;
@@ -60,6 +144,15 @@ export interface WorkstreamItemRecord {
   readonly author: WorkstreamAuthor;
   readonly createdAt: number;
   readonly updatedAt: number;
+  readonly prompt?: string | null;
+  readonly filingState?: WorkstreamTaskFilingState;
+  readonly autoFileAt?: number | null;
+  readonly provenance?: WorkstreamTaskProvenance | null;
+  readonly schedule?: WorkstreamTaskSchedule | null;
+  readonly claim?: WorkstreamTaskClaim | null;
+  readonly completedBy?: WorkstreamAuthor | null;
+  readonly completedAt?: number | null;
+  readonly outcomeSummary?: string | null;
 }
 
 export interface WorkstreamDetail {
@@ -177,6 +270,8 @@ export type MultiplayerLiveServerEvent =
       readonly unreadMentionCount: number;
       readonly accessRequests?: ReadonlyArray<OrgThreadAccessRequest>;
       readonly promptSuggestions?: ReadonlyArray<OrgThreadPromptSuggestion>;
+      readonly pickupTasks: ReadonlyArray<OrgPickupableTask>;
+      readonly pendingTaskSuggestions: ReadonlyArray<OrgPickupableTask>;
     }
   | { readonly type: "peers"; readonly peers: ReadonlyArray<OrgPresencePeer> }
   | { readonly type: "workstream.upserted"; readonly workstream: WorkstreamSummary }
@@ -199,6 +294,19 @@ export type MultiplayerLiveServerEvent =
       readonly threads: ReadonlyArray<WorkstreamLinkedThread>;
       readonly workstream: WorkstreamSummary;
     }
+  | { readonly type: "task.suggested"; readonly task: OrgPickupableTask }
+  | {
+      readonly type: "task.suggestion.removed";
+      readonly workstreamId: string;
+      readonly itemId: string;
+    }
+  | { readonly type: "task.updated"; readonly task: OrgPickupableTask }
+  | {
+      readonly type: "task.deleted";
+      readonly workstreamId: string;
+      readonly itemId: string;
+    }
+  | { readonly type: "task.due"; readonly task: OrgPickupableTask }
   | { readonly type: "threadAccess.updated"; readonly access: ThreadAccessSummary }
   | { readonly type: "accessRequest.updated"; readonly request: OrgThreadAccessRequest }
   | { readonly type: "promptSuggestion.updated"; readonly suggestion: OrgThreadPromptSuggestion }
