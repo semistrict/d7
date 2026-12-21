@@ -302,10 +302,15 @@ export function assertLiveCaller({ caller, scope }: Caller) {
       );
 }
 
-export const assertFullAccess = (context: Caller, message: string) =>
-  context.limits.runtimeMode === "full-access" && context.limits.interactionMode === "default"
+/** The caller must be in `mode` or a broader one, outside plan mode. */
+export const assertAccessAtLeast = (context: Caller, mode: RuntimeMode, message: string) =>
+  !isRuntimeModeAbove(mode, context.limits.runtimeMode) &&
+  context.limits.interactionMode === "default"
     ? Effect.void
     : Effect.fail(new OrchestratorMcpFailure({ code: "capability_denied", message }));
+
+export const assertFullAccess = (context: Caller, message: string) =>
+  assertAccessAtLeast(context, "full-access", message);
 
 /**
  * For work whose definition picks its own modes: the caller must hold the broadest modes a

@@ -76,7 +76,7 @@ const TerminalListTool = Tool.make("terminal_list", {
 const TerminalOpenTool = Tool.make("terminal_open", {
   ...common,
   description:
-    "Open a new terminal the user can see and type in, in this thread's folder, optionally running `command`. Use it for work the user should watch or share, such as a dev server or an interactive program; use your own shell for everything else. Needs full access. `commandSent` is false when the shell was still starting: read it, then use terminal_write.",
+    "Open a new terminal the user can see and type in, in this thread's folder, optionally running `command`. Use it for work the user should watch or share, such as a dev server or an interactive program; use your own shell for everything else. Needs Auto or Full access. `commandSent` is false when the shell was still starting: read it, then use terminal_write.",
   parameters: Schema.Struct({
     command: Schema.optionalKey(
       Schema.String.check(Schema.isNonEmpty(), Schema.isMaxLength(32_768)),
@@ -118,7 +118,7 @@ const TerminalReadTool = Tool.make("terminal_read", {
 const TerminalWriteTool = Tool.make("terminal_write", {
   ...common,
   description:
-    "Type `text` and press `keys` in a terminal in this thread, then return the output that followed, optionally after waiting. Enter follows `text` unless you pass `keys` or `enter: false`. Read the terminal first: the user may be using it. Needs full access.",
+    "Type `text` and press `keys` in a terminal in this thread, then return the output that followed, optionally after waiting. Enter follows `text` unless you pass `keys` or `enter: false`. Read the terminal first: the user may be using it. Needs Auto or Full access.",
   parameters: Schema.Struct({
     terminalId,
     text: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(32_768))),
@@ -156,7 +156,7 @@ const TerminalShowTool = Tool.make("terminal_show", {
 const TerminalClearTool = Tool.make("terminal_clear", {
   ...common,
   description:
-    "Erase a terminal's screen and scrollback in this thread. What runs in it continues. Needs full access.",
+    "Erase a terminal's screen and scrollback in this thread. What runs in it continues. Needs Auto or Full access.",
   parameters: Schema.Struct({ terminalId }),
   success: Schema.Struct({ terminalId: Schema.String }),
 })
@@ -168,7 +168,7 @@ const TerminalClearTool = Tool.make("terminal_clear", {
 const TerminalCloseTool = Tool.make("terminal_close", {
   ...common,
   description:
-    "Close a terminal in this thread, stopping what runs in it and deleting its output. Close only terminals you opened, unless the user asks. Needs full access.",
+    "Close a terminal in this thread, stopping what runs in it and deleting its output. Close only terminals you opened, unless the user asks. Needs Auto or Full access.",
   parameters: Schema.Struct({ terminalId }),
   success: Schema.Struct({ terminalId: Schema.String }),
 })

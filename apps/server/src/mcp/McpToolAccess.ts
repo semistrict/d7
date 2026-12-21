@@ -36,6 +36,7 @@ import {
 import * as McpInvocationContext from "./McpInvocationContext.ts";
 import { resolveInteractionMode, resolveRuntimeMode } from "./delegatedTaskModes.ts";
 import {
+  assertAccessAtLeast,
   assertBroadestAccess,
   assertFullAccess,
   assertLiveCaller,
@@ -181,7 +182,7 @@ export const actsAsCaller = <P, A, E, R>(
   );
 
 const terminalAccessRequired =
-  "Using this thread's terminals needs full access and the default interaction mode, because they run outside the provider's sandbox and approvals. Listing and reading them still works.";
+  "Using this thread's terminals needs Auto or Full access and the default interaction mode, because they run outside the provider's sandbox. Listing and reading them still works.";
 
 /**
  * Controls the calling thread's terminals, which run commands as the user with none of the
@@ -195,7 +196,7 @@ export const controlsOwnTerminals = <P, A, E, R>(
 ) => {
   const check = writingCaller.pipe(
     Effect.tap((caller) => assertNotLinked(caller, "use this environment's terminals")),
-    Effect.tap((caller) => assertFullAccess(caller, terminalAccessRequired)),
+    Effect.tap((caller) => assertAccessAtLeast(caller, "auto", terminalAccessRequired)),
     Effect.tap(({ limits, scope }) =>
       isRuntimeModeAbove(limits.runtimeMode, scope.runtimeModeCeiling)
         ? Effect.fail(

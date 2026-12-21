@@ -143,7 +143,7 @@ const withTools = <A, E>(
 };
 
 it.effect.each([
-  { caller: "below full access", shell: { runtimeMode: "auto" as const } },
+  { caller: "below Auto", shell: { runtimeMode: "auto-accept-edits" as const } },
   { caller: "planning", shell: { interactionMode: "plan" as const } },
   { caller: "above the administrator's limit", runtimeModeCeiling: "auto" as const },
   {
@@ -173,8 +173,8 @@ it.effect.each([
   ),
 );
 
-it.effect("types nothing when the thread loses full access before the input lands", () =>
-  withTools({}, ({ call, effects, setShell, beforeInput }) =>
+it.effect("types in Auto, and nothing once the thread drops below it before the input lands", () =>
+  withTools({ shell: { runtimeMode: "auto" } }, ({ call, effects, setShell, beforeInput }) =>
     Effect.gen(function* () {
       yield* call("terminal_write", { terminalId, text: "echo one" });
       beforeInput(() => setShell({ runtimeMode: "approval-required" }));
