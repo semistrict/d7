@@ -13326,8 +13326,8 @@
       "count",
       "plural",
       {
-        "one": ["Inspected side panels ", ["count"], " time"],
-        "other": ["Inspected side panels ", ["count"], " times"]
+        "one": ["Panneaux latéraux inspectés ", ["count"], " fois"],
+        "other": ["Panneaux latéraux inspectés ", ["count"], " fois"]
       }
     ]
   ],
@@ -13336,8 +13336,8 @@
       "count",
       "plural",
       {
-        "one": ["Tried to inspect side panels ", ["count"], " time"],
-        "other": ["Tried to inspect side panels ", ["count"], " times"]
+        "one": ["Tentative d'inspection des panneaux latéraux ", ["count"], " fois"],
+        "other": ["Tentative d'inspection des panneaux latéraux ", ["count"], " fois"]
       }
     ]
   ],
@@ -13346,8 +13346,8 @@
       "count",
       "plural",
       {
-        "one": ["Opened a side panel ", ["count"], " time"],
-        "other": ["Opened side panels ", ["count"], " times"]
+        "one": ["Panneau latéral ouvert ", ["count"], " fois"],
+        "other": ["Panneaux latéraux ouverts ", ["count"], " fois"]
       }
     ]
   ],
@@ -13356,8 +13356,8 @@
       "count",
       "plural",
       {
-        "one": ["Tried to open a side panel ", ["count"], " time"],
-        "other": ["Tried to open side panels ", ["count"], " times"]
+        "one": ["Tentative d'ouverture d'un panneau latéral ", ["count"], " fois"],
+        "other": ["Tentative d'ouverture de panneaux latéraux ", ["count"], " fois"]
       }
     ]
   ],
@@ -13366,8 +13366,8 @@
       "count",
       "plural",
       {
-        "one": ["Called a side panel tool ", ["count"], " time"],
-        "other": ["Called side panel tools ", ["count"], " times"]
+        "one": ["Outil de panneau latéral appelé ", ["count"], " fois"],
+        "other": ["Outils de panneau latéral appelés ", ["count"], " fois"]
       }
     ]
   ],
@@ -13376,8 +13376,8 @@
       "count",
       "plural",
       {
-        "one": ["Tried to call a side panel tool ", ["count"], " time"],
-        "other": ["Tried to call side panel tools ", ["count"], " times"]
+        "one": ["Tentative d'appel d'un outil de panneau latéral ", ["count"], " fois"],
+        "other": ["Tentative d'appel d'outils de panneau latéral ", ["count"], " fois"]
       }
     ]
   ],

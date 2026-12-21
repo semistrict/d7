@@ -12595,8 +12595,7 @@
       "count",
       "plural",
       {
-        "one": ["Inspected side panels ", ["count"], " time"],
-        "other": ["Inspected side panels ", ["count"], " times"]
+        "other": ["サイドパネルを ", ["count"], " 回確認しました"]
       }
     ]
   ],
@@ -12605,8 +12604,7 @@
       "count",
       "plural",
       {
-        "one": ["Tried to inspect side panels ", ["count"], " time"],
-        "other": ["Tried to inspect side panels ", ["count"], " times"]
+        "other": ["サイドパネルの確認を ", ["count"], " 回試みました"]
       }
     ]
   ],
@@ -12615,8 +12613,7 @@
       "count",
       "plural",
       {
-        "one": ["Opened a side panel ", ["count"], " time"],
-        "other": ["Opened side panels ", ["count"], " times"]
+        "other": ["サイドパネルを ", ["count"], " 回開きました"]
       }
     ]
   ],
@@ -12625,8 +12622,7 @@
       "count",
       "plural",
       {
-        "one": ["Tried to open a side panel ", ["count"], " time"],
-        "other": ["Tried to open side panels ", ["count"], " times"]
+        "other": ["サイドパネルを開く操作を ", ["count"], " 回試みました"]
       }
     ]
   ],
@@ -12635,8 +12631,7 @@
       "count",
       "plural",
       {
-        "one": ["Called a side panel tool ", ["count"], " time"],
-        "other": ["Called side panel tools ", ["count"], " times"]
+        "other": ["サイドパネルのツールを ", ["count"], " 回呼び出しました"]
       }
     ]
   ],
@@ -12645,8 +12640,7 @@
       "count",
       "plural",
       {
-        "one": ["Tried to call a side panel tool ", ["count"], " time"],
-        "other": ["Tried to call side panel tools ", ["count"], " times"]
+        "other": ["サイドパネルのツールの呼び出しを ", ["count"], " 回試みました"]
       }
     ]
   ],

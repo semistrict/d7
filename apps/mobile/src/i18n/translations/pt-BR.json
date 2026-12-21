@@ -13282,8 +13282,8 @@
       "count",
       "plural",
       {
-        "one": ["Inspected side panels ", ["count"], " time"],
-        "other": ["Inspected side panels ", ["count"], " times"]
+        "one": ["Inspecionou painéis laterais ", ["count"], " vez"],
+        "other": ["Inspecionou painéis laterais ", ["count"], " vezes"]
       }
     ]
   ],
@@ -13292,8 +13292,8 @@
       "count",
       "plural",
       {
-        "one": ["Tried to inspect side panels ", ["count"], " time"],
-        "other": ["Tried to inspect side panels ", ["count"], " times"]
+        "one": ["Tentou inspecionar painéis laterais ", ["count"], " vez"],
+        "other": ["Tentou inspecionar painéis laterais ", ["count"], " vezes"]
       }
     ]
   ],
@@ -13302,8 +13302,8 @@
       "count",
       "plural",
       {
-        "one": ["Opened a side panel ", ["count"], " time"],
-        "other": ["Opened side panels ", ["count"], " times"]
+        "one": ["Abriu um painel lateral ", ["count"], " vez"],
+        "other": ["Abriu painéis laterais ", ["count"], " vezes"]
       }
     ]
   ],
@@ -13312,8 +13312,8 @@
       "count",
       "plural",
       {
-        "one": ["Tried to open a side panel ", ["count"], " time"],
-        "other": ["Tried to open side panels ", ["count"], " times"]
+        "one": ["Tentou abrir um painel lateral ", ["count"], " vez"],
+        "other": ["Tentou abrir painéis laterais ", ["count"], " vezes"]
       }
     ]
   ],
@@ -13322,8 +13322,8 @@
       "count",
       "plural",
       {
-        "one": ["Called a side panel tool ", ["count"], " time"],
-        "other": ["Called side panel tools ", ["count"], " times"]
+        "one": ["Usou uma ferramenta de painel lateral ", ["count"], " vez"],
+        "other": ["Usou ferramentas de painel lateral ", ["count"], " vezes"]
       }
     ]
   ],
@@ -13332,8 +13332,8 @@
       "count",
       "plural",
       {
-        "one": ["Tried to call a side panel tool ", ["count"], " time"],
-        "other": ["Tried to call side panel tools ", ["count"], " times"]
+        "one": ["Tentou usar uma ferramenta de painel lateral ", ["count"], " vez"],
+        "other": ["Tentou usar ferramentas de painel lateral ", ["count"], " vezes"]
       }
     ]
   ],

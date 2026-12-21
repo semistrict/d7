@@ -12211,8 +12211,7 @@
       "count",
       "plural",
       {
-        "one": ["Inspected side panels ", ["count"], " time"],
-        "other": ["Inspected side panels ", ["count"], " times"]
+        "other": ["查看了 ", ["count"], " 次侧边面板"]
       }
     ]
   ],
@@ -12221,8 +12220,7 @@
       "count",
       "plural",
       {
-        "one": ["Tried to inspect side panels ", ["count"], " time"],
-        "other": ["Tried to inspect side panels ", ["count"], " times"]
+        "other": ["尝试查看 ", ["count"], " 次侧边面板"]
       }
     ]
   ],
@@ -12231,8 +12229,7 @@
       "count",
       "plural",
       {
-        "one": ["Opened a side panel ", ["count"], " time"],
-        "other": ["Opened side panels ", ["count"], " times"]
+        "other": ["打开了 ", ["count"], " 次侧边面板"]
       }
     ]
   ],
@@ -12241,8 +12238,7 @@
       "count",
       "plural",
       {
-        "one": ["Tried to open a side panel ", ["count"], " time"],
-        "other": ["Tried to open side panels ", ["count"], " times"]
+        "other": ["尝试打开 ", ["count"], " 次侧边面板"]
       }
     ]
   ],
@@ -12251,8 +12247,7 @@
       "count",
       "plural",
       {
-        "one": ["Called a side panel tool ", ["count"], " time"],
-        "other": ["Called side panel tools ", ["count"], " times"]
+        "other": ["调用了 ", ["count"], " 次侧边面板工具"]
       }
     ]
   ],
@@ -12261,8 +12256,7 @@
       "count",
       "plural",
       {
-        "one": ["Tried to call a side panel tool ", ["count"], " time"],
-        "other": ["Tried to call side panel tools ", ["count"], " times"]
+        "other": ["尝试调用 ", ["count"], " 次侧边面板工具"]
       }
     ]
   ],

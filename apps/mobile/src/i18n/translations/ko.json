@@ -12512,8 +12512,7 @@
       "count",
       "plural",
       {
-        "one": ["Inspected side panels ", ["count"], " time"],
-        "other": ["Inspected side panels ", ["count"], " times"]
+        "other": ["사이드 패널을 ", ["count"], "번 확인함"]
       }
     ]
   ],
@@ -12522,8 +12521,7 @@
       "count",
       "plural",
       {
-        "one": ["Tried to inspect side panels ", ["count"], " time"],
-        "other": ["Tried to inspect side panels ", ["count"], " times"]
+        "other": ["사이드 패널 확인을 ", ["count"], "번 시도함"]
       }
     ]
   ],
@@ -12532,8 +12530,7 @@
       "count",
       "plural",
       {
-        "one": ["Opened a side panel ", ["count"], " time"],
-        "other": ["Opened side panels ", ["count"], " times"]
+        "other": ["사이드 패널을 ", ["count"], "번 엶"]
       }
     ]
   ],
@@ -12542,8 +12539,7 @@
       "count",
       "plural",
       {
-        "one": ["Tried to open a side panel ", ["count"], " time"],
-        "other": ["Tried to open side panels ", ["count"], " times"]
+        "other": ["사이드 패널 열기를 ", ["count"], "번 시도함"]
       }
     ]
   ],
@@ -12552,8 +12548,7 @@
       "count",
       "plural",
       {
-        "one": ["Called a side panel tool ", ["count"], " time"],
-        "other": ["Called side panel tools ", ["count"], " times"]
+        "other": ["사이드 패널 도구를 ", ["count"], "번 호출함"]
       }
     ]
   ],
@@ -12562,8 +12557,7 @@
       "count",
       "plural",
       {
-        "one": ["Tried to call a side panel tool ", ["count"], " time"],
-        "other": ["Tried to call side panel tools ", ["count"], " times"]
+        "other": ["사이드 패널 도구 호출을 ", ["count"], "번 시도함"]
       }
     ]
   ],

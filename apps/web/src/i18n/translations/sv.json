@@ -5462,7 +5462,7 @@
   "3c13e8661fe5ee4c": ["Inloggad som ", ["account"], " med serverns eas login."],
   "3c179a2c2a4a2564": "Utseende: växla mellan",
   "3c19380bfa6b6f38": "Testa anslutning",
-  "3c1b66a2c683daa3": "Send",
+  "3c1b66a2c683daa3": "Skicka",
   "3c1b7cb5b0ae0669": "Titta noga",
   "3c2aefa4cde218b7": "slutförd",
   "3c2efcf4cb50041b": "Den här PDF-sidan kunde inte renderas.",
@@ -6508,7 +6508,8 @@
   "bce1c59bc8e9af67": "Send a prompt to your machine…",
   "4281388ca1ded73d": "Could not send prompt",
   "ae589d6338e686a9": "Delad tråd",
-  "3604c9ce839f4fe5": "Dismiss suggestion",
+  "3604c9ce839f4fe5": "Avfärda förslag",
+  "e23aeecb5c0a873e": "Föreslagen prompt",
   "0808e0e7501a2c74": "Could not leave thread",
   "deb93ffdf82d6ce6": "Left thread",
   "e2618ea327289284": "Could not request access",
@@ -6747,11 +6748,11 @@
   "b63ee10d234ac578": "Could not cancel suggestion",
   "284b5fc9fa08d657": "Edit suggested prompt",
   "6e452023dc29e215": "suggested a prompt",
-  "1ba4514c3a4e3b76": "Send",
-  "2455a437dbb1cd66": "Edit",
+  "1ba4514c3a4e3b76": "Skicka",
+  "2455a437dbb1cd66": "Redigera",
   "5613086bf55ef437": "Cancel",
   "2cd105d341912715": "Cancel",
-  "ebd353f6807cecd9": "Send",
+  "ebd353f6807cecd9": "Skicka",
   "9d892d8b20bb7879": [
     "Waiting for ",
     {
@@ -9441,30 +9442,30 @@
   "5d74e0f8203d214e": "Lösta eller avfärdade",
   "5d761add30f7c4ab": "Avkortad TIFF-remsa.",
   "5d79960ab601b701": "Välj kortkommando",
-  "8d5447dbaa350e8b": "Side panel operation failed.",
-  "6a46201e651f5027": "Inspect WebMCP tools",
-  "d6ec1dd877589ebd": "Reload side panel",
-  "f01cdd66e85f2261": "Restart side panel",
-  "68c9419d7a234f9b": "Stop side panel",
+  "8d5447dbaa350e8b": "Åtgärden för sidopanelen misslyckades.",
+  "6a46201e651f5027": "Granska WebMCP-verktyg",
+  "d6ec1dd877589ebd": "Läs in sidopanelen igen",
+  "f01cdd66e85f2261": "Starta om sidopanelen",
+  "68c9419d7a234f9b": "Stoppa sidopanelen",
   "e79641526dfb0f28": "Repo",
   "481d0be0609cbb0e": [
     {
       "i": 1,
       "v": "v"
     },
-    " tools"
+    " verktyg"
   ],
-  "b724868064410e00": "Registered WebMCP tools",
-  "e0cccde47972437b": "No tools registered yet. Expose tools via document.modelContext.registerTool().",
-  "2a7dd4f7a4875efb": "Side panel not found",
-  "1edc72c16d267edd": "This side panel plugin is no longer configured in t3.json or server settings.",
-  "bb3082096ce8bd0f": "Approve repository side panel",
+  "b724868064410e00": "Registrerade WebMCP-verktyg",
+  "e0cccde47972437b": "Inga verktyg har registrerats än. Exponera verktyg via document.modelContext.registerTool().",
+  "2a7dd4f7a4875efb": "Sidopanelen hittades inte",
+  "1edc72c16d267edd": "Det här sidopanelstillägget är inte längre konfigurerat i t3.json eller serverinställningarna.",
+  "bb3082096ce8bd0f": "Godkänn sidopanel från repot",
   "a6c7ed6bccfed2f0": [
     {
       "i": 1,
       "v": "v"
     },
-    " is defined in this repository's t3.json and will run a local web server process on the host environment."
+    " definieras i det här repots t3.json och kommer att köra en lokal webbserverprocess i värdmiljön."
   ],
   "77e3c1df9ecaaf11": [
     "cwd: ",
@@ -9473,19 +9474,19 @@
       "v": "v"
     }
   ],
-  "74601fa042b27df5": "Trust & launch",
+  "74601fa042b27df5": "Lita på och starta",
   "0208f851369dd82c": [
-    "Starting ",
+    "Startar ",
     {
       "i": 1,
       "v": "v"
     },
     "…"
   ],
-  "ddbffaa210fc3829": "Side panel failed to run",
-  "7cb00338e5cafd36": "Start panel",
-  "9b7bc638f31d7ef2": "Side panel left its sandbox and was stopped",
-  "e2443f9d259bfaf4": "Side panels are isolated from the rest of T3 Code and external websites.",
+  "ddbffaa210fc3829": "Sidopanelen kunde inte köras",
+  "7cb00338e5cafd36": "Starta panel",
+  "9b7bc638f31d7ef2": "Sidopanelen lämnade sin sandlåda och stoppades",
+  "e2443f9d259bfaf4": "Sidopaneler är isolerade från resten av T3 Code och externa webbplatser.",
   "5d812e275b4725a8": [
     [
       "status",
@@ -14637,8 +14638,7 @@
   "94c739ec3b0c58c9": "Microphone muted",
   "94d9357656f20c22": ["Väntar på dig · ", ["tasks"]],
   "94dd8557c6472b2a": "Kunde inte skicka appens meddelande.",
-  "6a676baee24c6d31": ["Suggested by ", ["panel"]],
-  "4ab8dfd33b2fd73d": "Use prompt",
+  "6a676baee24c6d31": ["Föreslaget av ", ["panel"]],
   "94e485621988ab44": ["Sökväg: ", ["path"]],
   "94e68b57b9d38925": "Skrivskyddad anslutning. Osparade ändringar behålls tills skrivåtkomsten är tillbaka.",
   "94e8ebe792f1028b": "Det renderade dokumentet är för stort för att förhandsvisas.",
@@ -18434,22 +18434,22 @@
   "bab76e798ed2c746": "Ingen dator kan läsa alla bifogade trådar. Välj en dator i inmatningsfältet eller ta bort trådarna.",
   "bab82f0afb2e27af": "Tillåt användningsåtkomst för att visa den här agentens gränser.",
   "bad8d825cfbc6c4c": "Auto",
-  "c715754fde397642": "Add side panel",
+  "c715754fde397642": "Lägg till sidopanel",
   "b46c0a821b51dbe2": "t3.json",
-  "8baf8bea22ea7642": "Approval required",
-  "ff5092d594afcb31": "Edit side panel",
+  "8baf8bea22ea7642": "Godkännande krävs",
+  "ff5092d594afcb31": "Redigera sidopanel",
   "af21863d70ef6bae": [
-    "T3 runs one subprocess per plugin, injects ",
+    "T3 kör en underprocess per tillägg, skickar in ",
     {
       "i": 1,
       "v": "v"
     },
-    ", proxies HTTP & WebSockets for remote access, and bridges WebMCP tools to the thread."
+    ", vidarebefordrar HTTP och WebSockets för fjärråtkomst och kopplar WebMCP-verktyg till tråden."
   ],
   "093251c32394964b": "ID",
-  "1938f83479ad1616": "Description (optional)",
-  "25dd9bfc957e5d4f": "Working directory (optional)",
-  "86ac2602925f193f": "Fixed port (optional)",
+  "1938f83479ad1616": "Beskrivning (valfritt)",
+  "25dd9bfc957e5d4f": "Arbetskatalog (valfritt)",
+  "86ac2602925f193f": "Fast port (valfritt)",
   "badd5d18a9ce67c5": "Skicka ett meddelande",
   "34ea7d625f83a21a": "List workstreams",
   "e1a0067bae0d2140": "Create a workstream",
@@ -18810,17 +18810,17 @@
   "be7ff035ead03fdb": [["shortcut"], " för att skicka"],
   "be81ceabbb653b72": ["Redigerar ", ["label"]],
   "be82bbfef472ab44": "Inga inställningar hittades",
-  "c695f2fb9cc3dc9a": "Enter a display name for the side panel.",
-  "8fd962318f2b085d": "ID must start with a letter or digit and use only a-z, 0-9, _ or -.",
-  "954a58653178b158": "Enter the shell command that starts the side panel web server.",
-  "a6770042542b17a4": "Port must be an integer between 1024 and 65535.",
-  "e522204c2b6feff2": ["A side panel with ID \"", ["id"], "\" already exists in this scope."],
-  "4174640fb6159449": "Side panels",
-  "549e1cbfa92f0462": "Pluggable web processes shown in the right panel that expose WebMCP tools to the thread.",
-  "f3e780cbb0c03dea": "No side panels configured",
-  "3b7c8b53f62f546b": "Add a command here or declare sidePanels in your repository's t3.json. T3 injects PORT and proxies the web UI locally and remotely.",
-  "2885ecd6b330d2cf": "Design Board",
-  "8a3a5f908742dae6": "Interactive canvas or inspector",
+  "c695f2fb9cc3dc9a": "Ange ett visningsnamn för sidopanelen.",
+  "8fd962318f2b085d": "ID måste börja med en bokstav eller siffra och får bara innehålla a-z, 0-9, _ eller -.",
+  "954a58653178b158": "Ange skalkommandot som startar sidopanelens webbserver.",
+  "a6770042542b17a4": "Porten måste vara ett heltal mellan 1024 och 65535.",
+  "e522204c2b6feff2": ["Det finns redan en sidopanel med ID \"", ["id"], "\" i det här omfånget."],
+  "4174640fb6159449": "Sidopaneler",
+  "549e1cbfa92f0462": "Insticksbara webbprocesser som visas i högerpanelen och ger tråden WebMCP-verktyg.",
+  "f3e780cbb0c03dea": "Inga sidopaneler konfigurerade",
+  "3b7c8b53f62f546b": "Lägg till ett kommando här eller deklarera sidePanels i repots t3.json. T3 skickar in PORT och vidarebefordrar webbgränssnittet lokalt och på distans.",
+  "2885ecd6b330d2cf": "Designtavla",
+  "8a3a5f908742dae6": "Interaktiv arbetsyta eller inspektör",
   "be82c3e203203181": "Vem som helst",
   "be844013061314d2": [
     [
@@ -22684,8 +22684,8 @@
       "count",
       "plural",
       {
-        "one": ["Inspected side panels ", ["count"], " time"],
-        "other": ["Inspected side panels ", ["count"], " times"]
+        "one": ["Granskade sidopaneler ", ["count"], " gång"],
+        "other": ["Granskade sidopaneler ", ["count"], " gånger"]
       }
     ]
   ],
@@ -22694,8 +22694,8 @@
       "count",
       "plural",
       {
-        "one": ["Tried to inspect side panels ", ["count"], " time"],
-        "other": ["Tried to inspect side panels ", ["count"], " times"]
+        "one": ["Försökte granska sidopaneler ", ["count"], " gång"],
+        "other": ["Försökte granska sidopaneler ", ["count"], " gånger"]
       }
     ]
   ],
@@ -22704,8 +22704,8 @@
       "count",
       "plural",
       {
-        "one": ["Opened a side panel ", ["count"], " time"],
-        "other": ["Opened side panels ", ["count"], " times"]
+        "one": ["Öppnade en sidopanel ", ["count"], " gång"],
+        "other": ["Öppnade sidopaneler ", ["count"], " gånger"]
       }
     ]
   ],
@@ -22714,8 +22714,8 @@
       "count",
       "plural",
       {
-        "one": ["Tried to open a side panel ", ["count"], " time"],
-        "other": ["Tried to open side panels ", ["count"], " times"]
+        "one": ["Försökte öppna en sidopanel ", ["count"], " gång"],
+        "other": ["Försökte öppna sidopaneler ", ["count"], " gånger"]
       }
     ]
   ],
@@ -22724,8 +22724,8 @@
       "count",
       "plural",
       {
-        "one": ["Called a side panel tool ", ["count"], " time"],
-        "other": ["Called side panel tools ", ["count"], " times"]
+        "one": ["Anropade ett sidopanelsverktyg ", ["count"], " gång"],
+        "other": ["Anropade sidopanelsverktyg ", ["count"], " gånger"]
       }
     ]
   ],
@@ -22734,8 +22734,8 @@
       "count",
       "plural",
       {
-        "one": ["Tried to call a side panel tool ", ["count"], " time"],
-        "other": ["Tried to call side panel tools ", ["count"], " times"]
+        "one": ["Försökte anropa ett sidopanelsverktyg ", ["count"], " gång"],
+        "other": ["Försökte anropa sidopanelsverktyg ", ["count"], " gånger"]
       }
     ]
   ],
@@ -24340,7 +24340,7 @@
   "f8df23da823ee450": "Kunde inte hämta bevis för miljölänken.",
   "f8dffda1d3226be0": "T3 Connect är inte tillgängligt. Försök igen.",
   "f8eb9982a2ef2897": "Öppna en yta",
-  "0e1ab75da9e1ca9b": "Side panels",
+  "0e1ab75da9e1ca9b": "Sidopaneler",
   "f8eddc4f38cb578f": "Filtrerad",
   "f8f2d030df0575d0": "Kör skript i förhandsvisningswebbläsaren",
   "f8f53a7be3e36bb7": [

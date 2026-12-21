@@ -13160,8 +13160,8 @@
       "count",
       "plural",
       {
-        "one": ["Inspected side panels ", ["count"], " time"],
-        "other": ["Inspected side panels ", ["count"], " times"]
+        "one": ["Granskade sidopaneler ", ["count"], " gång"],
+        "other": ["Granskade sidopaneler ", ["count"], " gånger"]
       }
     ]
   ],
@@ -13170,8 +13170,8 @@
       "count",
       "plural",
       {
-        "one": ["Tried to inspect side panels ", ["count"], " time"],
-        "other": ["Tried to inspect side panels ", ["count"], " times"]
+        "one": ["Försökte granska sidopaneler ", ["count"], " gång"],
+        "other": ["Försökte granska sidopaneler ", ["count"], " gånger"]
       }
     ]
   ],
@@ -13180,8 +13180,8 @@
       "count",
       "plural",
       {
-        "one": ["Opened a side panel ", ["count"], " time"],
-        "other": ["Opened side panels ", ["count"], " times"]
+        "one": ["Öppnade en sidopanel ", ["count"], " gång"],
+        "other": ["Öppnade sidopaneler ", ["count"], " gånger"]
       }
     ]
   ],
@@ -13190,8 +13190,8 @@
       "count",
       "plural",
       {
-        "one": ["Tried to open a side panel ", ["count"], " time"],
-        "other": ["Tried to open side panels ", ["count"], " times"]
+        "one": ["Försökte öppna en sidopanel ", ["count"], " gång"],
+        "other": ["Försökte öppna sidopaneler ", ["count"], " gånger"]
       }
     ]
   ],
@@ -13200,8 +13200,8 @@
       "count",
       "plural",
       {
-        "one": ["Called a side panel tool ", ["count"], " time"],
-        "other": ["Called side panel tools ", ["count"], " times"]
+        "one": ["Anropade ett sidopanelsverktyg ", ["count"], " gång"],
+        "other": ["Anropade sidopanelsverktyg ", ["count"], " gånger"]
       }
     ]
   ],
@@ -13210,8 +13210,8 @@
       "count",
       "plural",
       {
-        "one": ["Tried to call a side panel tool ", ["count"], " time"],
-        "other": ["Tried to call side panel tools ", ["count"], " times"]
+        "one": ["Försökte anropa ett sidopanelsverktyg ", ["count"], " gång"],
+        "other": ["Försökte anropa sidopanelsverktyg ", ["count"], " gånger"]
       }
     ]
   ],

@@ -13319,8 +13319,8 @@
       "count",
       "plural",
       {
-        "one": ["Inspected side panels ", ["count"], " time"],
-        "other": ["Inspected side panels ", ["count"], " times"]
+        "one": ["Seitenpanels ", ["count"], "-mal geprüft"],
+        "other": ["Seitenpanels ", ["count"], "-mal geprüft"]
       }
     ]
   ],
@@ -13329,8 +13329,8 @@
       "count",
       "plural",
       {
-        "one": ["Tried to inspect side panels ", ["count"], " time"],
-        "other": ["Tried to inspect side panels ", ["count"], " times"]
+        "one": ["Versucht, Seitenpanels ", ["count"], "-mal zu prüfen"],
+        "other": ["Versucht, Seitenpanels ", ["count"], "-mal zu prüfen"]
       }
     ]
   ],
@@ -13339,8 +13339,8 @@
       "count",
       "plural",
       {
-        "one": ["Opened a side panel ", ["count"], " time"],
-        "other": ["Opened side panels ", ["count"], " times"]
+        "one": ["Seitenpanel ", ["count"], "-mal geöffnet"],
+        "other": ["Seitenpanel ", ["count"], "-mal geöffnet"]
       }
     ]
   ],
@@ -13349,8 +13349,8 @@
       "count",
       "plural",
       {
-        "one": ["Tried to open a side panel ", ["count"], " time"],
-        "other": ["Tried to open side panels ", ["count"], " times"]
+        "one": ["Versucht, ein Seitenpanel ", ["count"], "-mal zu öffnen"],
+        "other": ["Versucht, ein Seitenpanel ", ["count"], "-mal zu öffnen"]
       }
     ]
   ],
@@ -13359,8 +13359,8 @@
       "count",
       "plural",
       {
-        "one": ["Called a side panel tool ", ["count"], " time"],
-        "other": ["Called side panel tools ", ["count"], " times"]
+        "one": ["Seitenpanel-Tool ", ["count"], "-mal aufgerufen"],
+        "other": ["Seitenpanel-Tool ", ["count"], "-mal aufgerufen"]
       }
     ]
   ],
@@ -13369,8 +13369,8 @@
       "count",
       "plural",
       {
-        "one": ["Tried to call a side panel tool ", ["count"], " time"],
-        "other": ["Tried to call side panel tools ", ["count"], " times"]
+        "one": ["Versucht, ein Seitenpanel-Tool ", ["count"], "-mal aufzurufen"],
+        "other": ["Versucht, ein Seitenpanel-Tool ", ["count"], "-mal aufzurufen"]
       }
     ]
   ],

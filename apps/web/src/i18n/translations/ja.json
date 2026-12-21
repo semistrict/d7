@@ -5276,7 +5276,7 @@
   "3c13e8661fe5ee4c": ["サーバーの eas login で ", ["account"], " としてサインインしています。"],
   "3c179a2c2a4a2564": "外観: 順に切り替え",
   "3c19380bfa6b6f38": "接続をテスト",
-  "3c1b66a2c683daa3": "Send",
+  "3c1b66a2c683daa3": "送信",
   "3c1b7cb5b0ae0669": "よく確認してください",
   "3c2aefa4cde218b7": "完了",
   "3c2efcf4cb50041b": "この PDF ページをレンダリングできませんでした。",
@@ -6264,7 +6264,8 @@
   "bce1c59bc8e9af67": "Send a prompt to your machine…",
   "4281388ca1ded73d": "Could not send prompt",
   "ae589d6338e686a9": "共有スレッド",
-  "3604c9ce839f4fe5": "Dismiss suggestion",
+  "3604c9ce839f4fe5": "提案を閉じる",
+  "e23aeecb5c0a873e": "提案されたプロンプト",
   "0808e0e7501a2c74": "Could not leave thread",
   "deb93ffdf82d6ce6": "Left thread",
   "e2618ea327289284": "Could not request access",
@@ -6503,11 +6504,11 @@
   "b63ee10d234ac578": "Could not cancel suggestion",
   "284b5fc9fa08d657": "Edit suggested prompt",
   "6e452023dc29e215": "suggested a prompt",
-  "1ba4514c3a4e3b76": "Send",
-  "2455a437dbb1cd66": "Edit",
+  "1ba4514c3a4e3b76": "送信",
+  "2455a437dbb1cd66": "編集",
   "5613086bf55ef437": "Cancel",
   "2cd105d341912715": "Cancel",
-  "ebd353f6807cecd9": "Send",
+  "ebd353f6807cecd9": "送信",
   "9d892d8b20bb7879": [
     "Waiting for ",
     {
@@ -9115,30 +9116,30 @@
   "5d74e0f8203d214e": "解決済みまたは却下済み",
   "5d761add30f7c4ab": "TIFF のストリップが途中で切れています。",
   "5d79960ab601b701": "ショートカットを選択",
-  "8d5447dbaa350e8b": "Side panel operation failed.",
-  "6a46201e651f5027": "Inspect WebMCP tools",
-  "d6ec1dd877589ebd": "Reload side panel",
-  "f01cdd66e85f2261": "Restart side panel",
-  "68c9419d7a234f9b": "Stop side panel",
-  "e79641526dfb0f28": "Repo",
+  "8d5447dbaa350e8b": "サイドパネルの操作に失敗しました。",
+  "6a46201e651f5027": "WebMCP ツールを確認",
+  "d6ec1dd877589ebd": "サイドパネルを再読み込み",
+  "f01cdd66e85f2261": "サイドパネルを再起動",
+  "68c9419d7a234f9b": "サイドパネルを停止",
+  "e79641526dfb0f28": "リポジトリ",
   "481d0be0609cbb0e": [
     {
       "i": 1,
       "v": "v"
     },
-    " tools"
+    " 個のツール"
   ],
-  "b724868064410e00": "Registered WebMCP tools",
-  "e0cccde47972437b": "No tools registered yet. Expose tools via document.modelContext.registerTool().",
-  "2a7dd4f7a4875efb": "Side panel not found",
-  "1edc72c16d267edd": "This side panel plugin is no longer configured in t3.json or server settings.",
-  "bb3082096ce8bd0f": "Approve repository side panel",
+  "b724868064410e00": "登録済みの WebMCP ツール",
+  "e0cccde47972437b": "登録されたツールはまだありません。document.modelContext.registerTool() でツールを公開してください。",
+  "2a7dd4f7a4875efb": "サイドパネルが見つかりません",
+  "1edc72c16d267edd": "このサイドパネルプラグインは t3.json にもサーバー設定にも構成されていません。",
+  "bb3082096ce8bd0f": "リポジトリのサイドパネルを承認",
   "a6c7ed6bccfed2f0": [
     {
       "i": 1,
       "v": "v"
     },
-    " is defined in this repository's t3.json and will run a local web server process on the host environment."
+    " はこのリポジトリの t3.json で定義されており、ホスト環境でローカル Web サーバープロセスを実行します。"
   ],
   "77e3c1df9ecaaf11": [
     "cwd: ",
@@ -9147,19 +9148,18 @@
       "v": "v"
     }
   ],
-  "74601fa042b27df5": "Trust & launch",
+  "74601fa042b27df5": "信頼して起動",
   "0208f851369dd82c": [
-    "Starting ",
     {
       "i": 1,
       "v": "v"
     },
-    "…"
+    " を起動中…"
   ],
-  "ddbffaa210fc3829": "Side panel failed to run",
-  "7cb00338e5cafd36": "Start panel",
-  "9b7bc638f31d7ef2": "Side panel left its sandbox and was stopped",
-  "e2443f9d259bfaf4": "Side panels are isolated from the rest of T3 Code and external websites.",
+  "ddbffaa210fc3829": "サイドパネルを実行できませんでした",
+  "7cb00338e5cafd36": "パネルを開始",
+  "9b7bc638f31d7ef2": "サイドパネルがサンドボックスの外に移動したため停止しました",
+  "e2443f9d259bfaf4": "サイドパネルは T3 Code の他の部分や外部の Web サイトから隔離されています。",
   "5d812e275b4725a8": [
     [
       "status",
@@ -14101,8 +14101,7 @@
   "94c739ec3b0c58c9": "Microphone muted",
   "94d9357656f20c22": ["あなたの操作待ち · ", ["tasks"]],
   "94dd8557c6472b2a": "アプリのメッセージを送信できませんでした。",
-  "6a676baee24c6d31": ["Suggested by ", ["panel"]],
-  "4ab8dfd33b2fd73d": "Use prompt",
+  "6a676baee24c6d31": [["panel"], " からの提案"],
   "94e485621988ab44": ["パス: ", ["path"]],
   "94e68b57b9d38925": "読み取り専用の接続です。未保存の編集は、書き込みアクセスが戻るまで保持されます。",
   "94e8ebe792f1028b": "レンダリングしたドキュメントが大きすぎるため、プレビューできません。",
@@ -17733,22 +17732,22 @@
   "bab76e798ed2c746": "添付されたすべてのスレッドを読み取れるマシンがありません。入力欄でマシンを選択するか、スレッドを削除してください。",
   "bab82f0afb2e27af": "このエージェントの制限を表示するには、使用状況へのアクセスを許可してください。",
   "bad8d825cfbc6c4c": "自動",
-  "c715754fde397642": "Add side panel",
+  "c715754fde397642": "サイドパネルを追加",
   "b46c0a821b51dbe2": "t3.json",
-  "8baf8bea22ea7642": "Approval required",
-  "ff5092d594afcb31": "Edit side panel",
+  "8baf8bea22ea7642": "承認が必要です",
+  "ff5092d594afcb31": "サイドパネルを編集",
   "af21863d70ef6bae": [
-    "T3 runs one subprocess per plugin, injects ",
+    "T3 はプラグインごとに 1 つのサブプロセスを実行し、",
     {
       "i": 1,
       "v": "v"
     },
-    ", proxies HTTP & WebSockets for remote access, and bridges WebMCP tools to the thread."
+    " を渡し、リモートアクセス用に HTTP と WebSocket を中継し、WebMCP ツールをスレッドにつなぎます。"
   ],
   "093251c32394964b": "ID",
-  "1938f83479ad1616": "Description (optional)",
-  "25dd9bfc957e5d4f": "Working directory (optional)",
-  "86ac2602925f193f": "Fixed port (optional)",
+  "1938f83479ad1616": "説明 (任意)",
+  "25dd9bfc957e5d4f": "作業ディレクトリ (任意)",
+  "86ac2602925f193f": "固定ポート (任意)",
   "badd5d18a9ce67c5": "メッセージを送信",
   "34ea7d625f83a21a": "List workstreams",
   "e1a0067bae0d2140": "Create a workstream",
@@ -18094,17 +18093,17 @@
   "be7ff035ead03fdb": [["shortcut"], " で送信"],
   "be81ceabbb653b72": [["label"], " を編集中"],
   "be82bbfef472ab44": "一致する設定はありません",
-  "c695f2fb9cc3dc9a": "Enter a display name for the side panel.",
-  "8fd962318f2b085d": "ID must start with a letter or digit and use only a-z, 0-9, _ or -.",
-  "954a58653178b158": "Enter the shell command that starts the side panel web server.",
-  "a6770042542b17a4": "Port must be an integer between 1024 and 65535.",
-  "e522204c2b6feff2": ["A side panel with ID \"", ["id"], "\" already exists in this scope."],
-  "4174640fb6159449": "Side panels",
-  "549e1cbfa92f0462": "Pluggable web processes shown in the right panel that expose WebMCP tools to the thread.",
-  "f3e780cbb0c03dea": "No side panels configured",
-  "3b7c8b53f62f546b": "Add a command here or declare sidePanels in your repository's t3.json. T3 injects PORT and proxies the web UI locally and remotely.",
-  "2885ecd6b330d2cf": "Design Board",
-  "8a3a5f908742dae6": "Interactive canvas or inspector",
+  "c695f2fb9cc3dc9a": "サイドパネルの表示名を入力してください。",
+  "8fd962318f2b085d": "ID は英字または数字で始まり、a-z、0-9、_、- のみ使用できます。",
+  "954a58653178b158": "サイドパネルの Web サーバーを起動するシェルコマンドを入力してください。",
+  "a6770042542b17a4": "ポートは 1024 から 65535 までの整数にしてください。",
+  "e522204c2b6feff2": ["ID \"", ["id"], "\" のサイドパネルはこのスコープに既に存在します。"],
+  "4174640fb6159449": "サイドパネル",
+  "549e1cbfa92f0462": "右パネルに表示され、WebMCP ツールをスレッドに公開する、追加可能な Web プロセスです。",
+  "f3e780cbb0c03dea": "サイドパネルは構成されていません",
+  "3b7c8b53f62f546b": "ここにコマンドを追加するか、リポジトリの t3.json で sidePanels を宣言してください。T3 は PORT を渡し、Web UI をローカルとリモートの両方に中継します。",
+  "2885ecd6b330d2cf": "デザインボード",
+  "8a3a5f908742dae6": "インタラクティブなキャンバスやインスペクター",
   "be82c3e203203181": "すべてのユーザー",
   "be844013061314d2": [
     [
@@ -21837,8 +21836,7 @@
       "count",
       "plural",
       {
-        "one": ["Inspected side panels ", ["count"], " time"],
-        "other": ["Inspected side panels ", ["count"], " times"]
+        "other": ["サイドパネルを ", ["count"], " 回確認しました"]
       }
     ]
   ],
@@ -21847,8 +21845,7 @@
       "count",
       "plural",
       {
-        "one": ["Tried to inspect side panels ", ["count"], " time"],
-        "other": ["Tried to inspect side panels ", ["count"], " times"]
+        "other": ["サイドパネルの確認を ", ["count"], " 回試みました"]
       }
     ]
   ],
@@ -21857,8 +21854,7 @@
       "count",
       "plural",
       {
-        "one": ["Opened a side panel ", ["count"], " time"],
-        "other": ["Opened side panels ", ["count"], " times"]
+        "other": ["サイドパネルを ", ["count"], " 回開きました"]
       }
     ]
   ],
@@ -21867,8 +21863,7 @@
       "count",
       "plural",
       {
-        "one": ["Tried to open a side panel ", ["count"], " time"],
-        "other": ["Tried to open side panels ", ["count"], " times"]
+        "other": ["サイドパネルを開く操作を ", ["count"], " 回試みました"]
       }
     ]
   ],
@@ -21877,8 +21872,7 @@
       "count",
       "plural",
       {
-        "one": ["Called a side panel tool ", ["count"], " time"],
-        "other": ["Called side panel tools ", ["count"], " times"]
+        "other": ["サイドパネルのツールを ", ["count"], " 回呼び出しました"]
       }
     ]
   ],
@@ -21887,8 +21881,7 @@
       "count",
       "plural",
       {
-        "one": ["Tried to call a side panel tool ", ["count"], " time"],
-        "other": ["Tried to call side panel tools ", ["count"], " times"]
+        "other": ["サイドパネルのツールの呼び出しを ", ["count"], " 回試みました"]
       }
     ]
   ],
@@ -23464,7 +23457,7 @@
   "f8df23da823ee450": "環境リンク証明を取得できませんでした。",
   "f8dffda1d3226be0": "T3 Connect を利用できません。もう一度お試しください。",
   "f8eb9982a2ef2897": "サーフェスを開く",
-  "0e1ab75da9e1ca9b": "Side panels",
+  "0e1ab75da9e1ca9b": "サイドパネル",
   "f8eddc4f38cb578f": "フィルター済み",
   "f8f2d030df0575d0": "プレビューブラウザーでスクリプトを評価",
   "f8f53a7be3e36bb7": [

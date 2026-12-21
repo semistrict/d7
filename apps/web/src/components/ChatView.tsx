@@ -66,8 +66,7 @@ import {
   useSidePanelSuggestionStore,
 } from "../sidePanels/sidePanelSuggestionStore";
 import { useSidePanels } from "../state/sidePanels";
-import { BlocksIcon } from "lucide-react";
-import { Button } from "./ui/button";
+import { sidePanelSuggestionBannerItem } from "./sidePanels/sidePanelSuggestionBannerItem";
 import {
   filterNonRolledBackSubagentShells,
   hasAnyThreadSubagents,
@@ -2379,21 +2378,30 @@ export default function ChatView(props: ChatViewProps) {
     sidePanelSuggestionsByThreadKey,
     activeThreadRef,
   );
+  const appendToComposer = (text: string): boolean => {
+    if (!composerRef.current?.insertTextAtEnd(text, { ensureLeadingBoundary: true })) {
+      toastManager.add({
+        type: "error",
+        title: gt`Unable to add to chat`,
+        description: gt`The composer is busy; try again once it is ready.`,
+      });
+      return false;
+    }
+    scheduleComposerFocusStable();
+    return true;
+  };
+  const appendToComposerStable = useStableCallback(appendToComposer);
   const insertArtifactTemplate = (template: CodexArtifactTemplate) => {
     const composer = composerRef.current;
     if (!composer) return;
 
     const currentDraft = composer.getSendContext().prompt;
     const prompt = codexArtifactTemplatePromptToAppend(currentDraft, template);
-    if (prompt !== null && !composer.insertTextAtEnd(prompt, { ensureLeadingBoundary: true })) {
-      toastManager.add({
-        type: "error",
-        title: gt`Unable to add to chat`,
-        description: gt`The composer is busy; try again once it is ready.`,
-      });
+    if (prompt === null) {
+      scheduleComposerFocusStable();
       return;
     }
-    scheduleComposerFocusStable();
+    appendToComposer(prompt);
   };
   const insertArtifactTemplateStable = useStableCallback(insertArtifactTemplate);
   const sendAppMessage = async (text: string) => {
@@ -3236,7 +3244,7 @@ export default function ChatView(props: ChatViewProps) {
     messages,
   );
   const threadHandoffBannerItem = useThreadHandoffBannerItem(activeThreadShell);
-  const composerBannerItems = (() => {
+  const composerNoticeItems = (() => {
     const handoffItems = threadHandoffBannerItem === null ? [] : [threadHandoffBannerItem];
     const fallbackSelection = draftFallback?.selection;
     const defaultSelection =
@@ -3306,37 +3314,6 @@ export default function ChatView(props: ChatViewProps) {
           ),
         ]
       : [];
-    const sidePanelSuggestionItems = sidePanelSuggestions.map(
-      (suggestion): ComposerBannerStackItem => ({
-        id: suggestion.id,
-        variant: "info",
-        icon: <BlocksIcon className="size-3.5" />,
-        title: suggestion.label ?? gt`Suggested by ${{ panel: suggestion.panelName }}`,
-        description: suggestion.prompt,
-        actions: (
-          <Button
-            size="xs"
-            variant="secondary"
-            onClick={() => {
-              setComposerDraftPrompt(composerDraftTarget, suggestion.prompt);
-              if (activeThreadRef) {
-                useSidePanelSuggestionStore.getState().dismiss(activeThreadRef, suggestion.id);
-              }
-              focusComposerStable();
-            }}
-          >
-            {gt`Use prompt`}
-          </Button>
-        ),
-        ...(activeThreadRef
-          ? {
-              onDismiss: () => {
-                useSidePanelSuggestionStore.getState().dismiss(activeThreadRef, suggestion.id);
-              },
-            }
-          : {}),
-      }),
-    );
     if (!localCheckoutBranchMismatch || !showBranchMismatchBanner || !activeBranchMismatchKey) {
       return [
         ...feedbackBannerItems,
@@ -3349,7 +3326,6 @@ export default function ChatView(props: ChatViewProps) {
         ...heldSendItems,
         ...systemComposerBannerItems,
         ...handoffItems,
-        ...sidePanelSuggestionItems,
       ];
     }
     return [
@@ -3377,7 +3353,6 @@ export default function ChatView(props: ChatViewProps) {
         },
         messages,
       ),
-      ...sidePanelSuggestionItems,
     ];
   })() as ComposerBannerStackItem[];
 
@@ -3940,6 +3915,56 @@ export default function ChatView(props: ChatViewProps) {
     );
   };
   const handleSendPromptSuggestionStable = useStableCallback(handleSendPromptSuggestion);
+  const composerSendBusy =
+    (isSendBusy && !sendQueuesBehindSetup) ||
+    (setupQueueSendThreadKey !== null && setupQueueSendThreadKey === activeThreadKey) ||
+    queuedRunEdit.isSaving ||
+    isResuming;
+  const composerSendDisabledReason = !canOperateThread
+    ? gt`This connection cannot change threads.`
+    : ((missingWorkspace && !queuedRunEdit.isEditing ? gt`Workspace folder missing` : null) ??
+      threadHandoffSendBlockReason(activeThreadShell, messages) ??
+      (isEnvironmentChanging
+        ? gt`Preparing machine`
+        : isRevertingCheckpoint
+          ? gt`Rewinding conversation`
+          : feedbackUploading
+            ? gt`Sending feedback`
+            : threadDetailLoading
+              ? gt`Messages loading`
+              : worktreeSetupBlocksSend
+                ? gt`Preparing worktree`
+                : projectCloneSendBlockReason));
+  const suggestionSendDisabled =
+    composerSendBusy ||
+    composerSendDisabledReason !== null ||
+    missingWorkspace !== null ||
+    activeEnvironmentUnavailable;
+  const composerBannerItems = [
+    ...composerNoticeItems,
+    ...(activeThreadRef === null
+      ? []
+      : sidePanelSuggestions.map((suggestion) => {
+          const dismiss = () =>
+            useSidePanelSuggestionStore.getState().dismiss(activeThreadRef, suggestion.id);
+          return sidePanelSuggestionBannerItem(
+            {
+              suggestion,
+              sendDisabled: suggestionSendDisabled,
+              onSend: async () => {
+                const sent = await handleSendPromptSuggestionStable(suggestion.prompt);
+                if (sent) dismiss();
+                return sent;
+              },
+              onEdit: () => {
+                if (appendToComposerStable(suggestion.prompt)) dismiss();
+              },
+              onDismiss: dismiss,
+            },
+            messages,
+          );
+        })),
+  ];
   const sendPreviewAnnotation = (
     annotation: PreviewAnnotationPayload,
     image: ComposerImageAttachment | null,
@@ -4683,18 +4708,7 @@ export default function ChatView(props: ChatViewProps) {
                         <ThreadPromptSuggestionsTray
                           threadId={activePromptSuggestionThreadId}
                           isOwner
-                          disabledSend={
-                            (isSendBusy && !sendQueuesBehindSetup) ||
-                            (setupQueueSendThreadKey !== null &&
-                              setupQueueSendThreadKey === activeThreadKey) ||
-                            queuedRunEdit.isSaving ||
-                            isResuming ||
-                            activeEnvironmentUnavailable ||
-                            !canOperateThread ||
-                            missingWorkspace !== null ||
-                            isRevertingCheckpoint ||
-                            threadDetailLoading
-                          }
+                          disabledSend={suggestionSendDisabled}
                           onSendSuggestion={handleSendPromptSuggestionStable}
                         />
                       ) : null}
@@ -4773,34 +4787,10 @@ export default function ChatView(props: ChatViewProps) {
                                 phase={phase}
                                 canSteer={canSteer}
                                 canInterrupt={canInterruptRunningThread}
-                                isSendBusy={
-                                  (isSendBusy && !sendQueuesBehindSetup) ||
-                                  (setupQueueSendThreadKey !== null &&
-                                    setupQueueSendThreadKey === activeThreadKey) ||
-                                  queuedRunEdit.isSaving ||
-                                  isResuming
-                                }
+                                isSendBusy={composerSendBusy}
                                 canResume={canResume && missingWorkspace === null}
                                 isRevertingCheckpoint={isRevertingCheckpoint}
-                                sendDisabledReason={
-                                  !canOperateThread
-                                    ? gt`This connection cannot change threads.`
-                                    : ((missingWorkspace && !queuedRunEdit.isEditing
-                                        ? gt`Workspace folder missing`
-                                        : null) ??
-                                      threadHandoffSendBlockReason(activeThreadShell, messages) ??
-                                      (isEnvironmentChanging
-                                        ? gt`Preparing machine`
-                                        : isRevertingCheckpoint
-                                          ? gt`Rewinding conversation`
-                                          : feedbackUploading
-                                            ? gt`Sending feedback`
-                                            : threadDetailLoading
-                                              ? gt`Messages loading`
-                                              : worktreeSetupBlocksSend
-                                                ? gt`Preparing worktree`
-                                                : projectCloneSendBlockReason))
-                                }
+                                sendDisabledReason={composerSendDisabledReason}
                                 isPreparingWorktree={isPreparingWorktree && !sendQueuesBehindSetup}
                                 scrollToEndShown={showScrollToBottom && !isThreadFindActive}
                                 bannerItems={

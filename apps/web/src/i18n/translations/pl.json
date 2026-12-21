@@ -5796,7 +5796,7 @@
   "3c13e8661fe5ee4c": ["Zalogowano jako ", ["account"], " z loginem eas serwera."],
   "3c179a2c2a4a2564": "Wygląd: Przełączaj",
   "3c19380bfa6b6f38": "Przetestuj połączenie",
-  "3c1b66a2c683daa3": "Send",
+  "3c1b66a2c683daa3": "Wyślij",
   "3c1b7cb5b0ae0669": "Przyjrzyj się uważnie",
   "3c2aefa4cde218b7": "ukończone",
   "3c2efcf4cb50041b": "Nie udało się wyrenderować tej strony PDF.",
@@ -6941,7 +6941,8 @@
   "bce1c59bc8e9af67": "Send a prompt to your machine…",
   "4281388ca1ded73d": "Could not send prompt",
   "ae589d6338e686a9": "Udostępniony wątek",
-  "3604c9ce839f4fe5": "Dismiss suggestion",
+  "3604c9ce839f4fe5": "Odrzuć sugestię",
+  "e23aeecb5c0a873e": "Sugerowany prompt",
   "0808e0e7501a2c74": "Could not leave thread",
   "deb93ffdf82d6ce6": "Left thread",
   "e2618ea327289284": "Could not request access",
@@ -7180,11 +7181,11 @@
   "b63ee10d234ac578": "Could not cancel suggestion",
   "284b5fc9fa08d657": "Edit suggested prompt",
   "6e452023dc29e215": "suggested a prompt",
-  "1ba4514c3a4e3b76": "Send",
-  "2455a437dbb1cd66": "Edit",
+  "1ba4514c3a4e3b76": "Wyślij",
+  "2455a437dbb1cd66": "Edytuj",
   "5613086bf55ef437": "Cancel",
   "2cd105d341912715": "Cancel",
-  "ebd353f6807cecd9": "Send",
+  "ebd353f6807cecd9": "Wyślij",
   "9d892d8b20bb7879": [
     "Waiting for ",
     {
@@ -10032,30 +10033,30 @@
   "5d74e0f8203d214e": "Rozwiązane lub odrzucone",
   "5d761add30f7c4ab": "Obcięty pas TIFF.",
   "5d79960ab601b701": "Wybierz skrót",
-  "8d5447dbaa350e8b": "Side panel operation failed.",
-  "6a46201e651f5027": "Inspect WebMCP tools",
-  "d6ec1dd877589ebd": "Reload side panel",
-  "f01cdd66e85f2261": "Restart side panel",
-  "68c9419d7a234f9b": "Stop side panel",
-  "e79641526dfb0f28": "Repo",
+  "8d5447dbaa350e8b": "Operacja panelu bocznego nie powiodła się.",
+  "6a46201e651f5027": "Sprawdź narzędzia WebMCP",
+  "d6ec1dd877589ebd": "Przeładuj panel boczny",
+  "f01cdd66e85f2261": "Uruchom ponownie panel boczny",
+  "68c9419d7a234f9b": "Zatrzymaj panel boczny",
+  "e79641526dfb0f28": "Repozytorium",
   "481d0be0609cbb0e": [
+    "Narzędzia: ",
     {
       "i": 1,
       "v": "v"
-    },
-    " tools"
+    }
   ],
-  "b724868064410e00": "Registered WebMCP tools",
-  "e0cccde47972437b": "No tools registered yet. Expose tools via document.modelContext.registerTool().",
-  "2a7dd4f7a4875efb": "Side panel not found",
-  "1edc72c16d267edd": "This side panel plugin is no longer configured in t3.json or server settings.",
-  "bb3082096ce8bd0f": "Approve repository side panel",
+  "b724868064410e00": "Zarejestrowane narzędzia WebMCP",
+  "e0cccde47972437b": "Nie zarejestrowano jeszcze żadnych narzędzi. Udostępnij je przez document.modelContext.registerTool().",
+  "2a7dd4f7a4875efb": "Nie znaleziono panelu bocznego",
+  "1edc72c16d267edd": "Ta wtyczka panelu bocznego nie jest już skonfigurowana w t3.json ani w ustawieniach serwera.",
+  "bb3082096ce8bd0f": "Zatwierdź panel boczny repozytorium",
   "a6c7ed6bccfed2f0": [
     {
       "i": 1,
       "v": "v"
     },
-    " is defined in this repository's t3.json and will run a local web server process on the host environment."
+    " – panel zdefiniowany w t3.json tego repozytorium; uruchomi lokalny proces serwera WWW w środowisku hosta."
   ],
   "77e3c1df9ecaaf11": [
     "cwd: ",
@@ -10064,19 +10065,19 @@
       "v": "v"
     }
   ],
-  "74601fa042b27df5": "Trust & launch",
+  "74601fa042b27df5": "Zaufaj i uruchom",
   "0208f851369dd82c": [
-    "Starting ",
+    "Uruchamianie: ",
     {
       "i": 1,
       "v": "v"
     },
     "…"
   ],
-  "ddbffaa210fc3829": "Side panel failed to run",
-  "7cb00338e5cafd36": "Start panel",
-  "9b7bc638f31d7ef2": "Side panel left its sandbox and was stopped",
-  "e2443f9d259bfaf4": "Side panels are isolated from the rest of T3 Code and external websites.",
+  "ddbffaa210fc3829": "Nie udało się uruchomić panelu bocznego",
+  "7cb00338e5cafd36": "Uruchom panel",
+  "9b7bc638f31d7ef2": "Panel boczny opuścił sandbox i został zatrzymany",
+  "e2443f9d259bfaf4": "Panele boczne są odizolowane od reszty T3 Code i od zewnętrznych stron.",
   "5d812e275b4725a8": [
     [
       "status",
@@ -15605,8 +15606,7 @@
   "94c739ec3b0c58c9": "Microphone muted",
   "94d9357656f20c22": ["Czeka na ciebie · ", ["tasks"]],
   "94dd8557c6472b2a": "Nie udało się wysłać wiadomości aplikacji.",
-  "6a676baee24c6d31": ["Suggested by ", ["panel"]],
-  "4ab8dfd33b2fd73d": "Use prompt",
+  "6a676baee24c6d31": ["Sugestia od: ", ["panel"]],
   "94e485621988ab44": ["Ścieżka: ", ["path"]],
   "94e68b57b9d38925": "Połączenie tylko do odczytu. Niezapisane edycje są przechowywane do czasu powrotu dostępu do zapisu.",
   "94e8ebe792f1028b": "Wyrenderowany dokument jest zbyt duży do podglądu.",
@@ -19740,22 +19740,22 @@
   "bab76e798ed2c746": "Żaden komputer nie może odczytać wszystkich załączonych wątków. Wybierz komputer w kompozytorze albo usuń wątki.",
   "bab82f0afb2e27af": "Zezwól na dostęp do użycia, aby zobaczyć limity tego agenta.",
   "bad8d825cfbc6c4c": "Auto",
-  "c715754fde397642": "Add side panel",
+  "c715754fde397642": "Dodaj panel boczny",
   "b46c0a821b51dbe2": "t3.json",
-  "8baf8bea22ea7642": "Approval required",
-  "ff5092d594afcb31": "Edit side panel",
+  "8baf8bea22ea7642": "Wymagane zatwierdzenie",
+  "ff5092d594afcb31": "Edytuj panel boczny",
   "af21863d70ef6bae": [
-    "T3 runs one subprocess per plugin, injects ",
+    "T3 uruchamia jeden podproces na wtyczkę, przekazuje ",
     {
       "i": 1,
       "v": "v"
     },
-    ", proxies HTTP & WebSockets for remote access, and bridges WebMCP tools to the thread."
+    ", pośredniczy w ruchu HTTP i WebSocket przy zdalnym dostępie i łączy narzędzia WebMCP z wątkiem."
   ],
   "093251c32394964b": "ID",
-  "1938f83479ad1616": "Description (optional)",
-  "25dd9bfc957e5d4f": "Working directory (optional)",
-  "86ac2602925f193f": "Fixed port (optional)",
+  "1938f83479ad1616": "Opis (opcjonalnie)",
+  "25dd9bfc957e5d4f": "Katalog roboczy (opcjonalnie)",
+  "86ac2602925f193f": "Stały port (opcjonalnie)",
   "badd5d18a9ce67c5": "Wyślij wiadomość",
   "34ea7d625f83a21a": "List workstreams",
   "e1a0067bae0d2140": "Create a workstream",
@@ -20150,17 +20150,17 @@
   "be7ff035ead03fdb": [["shortcut"], ", aby wysłać"],
   "be81ceabbb653b72": ["Edytowanie ", ["label"]],
   "be82bbfef472ab44": "Nie znaleziono ustawień",
-  "c695f2fb9cc3dc9a": "Enter a display name for the side panel.",
-  "8fd962318f2b085d": "ID must start with a letter or digit and use only a-z, 0-9, _ or -.",
-  "954a58653178b158": "Enter the shell command that starts the side panel web server.",
-  "a6770042542b17a4": "Port must be an integer between 1024 and 65535.",
-  "e522204c2b6feff2": ["A side panel with ID \"", ["id"], "\" already exists in this scope."],
-  "4174640fb6159449": "Side panels",
-  "549e1cbfa92f0462": "Pluggable web processes shown in the right panel that expose WebMCP tools to the thread.",
-  "f3e780cbb0c03dea": "No side panels configured",
-  "3b7c8b53f62f546b": "Add a command here or declare sidePanels in your repository's t3.json. T3 injects PORT and proxies the web UI locally and remotely.",
-  "2885ecd6b330d2cf": "Design Board",
-  "8a3a5f908742dae6": "Interactive canvas or inspector",
+  "c695f2fb9cc3dc9a": "Podaj nazwę wyświetlaną panelu bocznego.",
+  "8fd962318f2b085d": "ID musi zaczynać się literą lub cyfrą i zawierać tylko znaki a-z, 0-9, _ lub -.",
+  "954a58653178b158": "Podaj polecenie powłoki, które uruchamia serwer WWW panelu bocznego.",
+  "a6770042542b17a4": "Port musi być liczbą całkowitą od 1024 do 65535.",
+  "e522204c2b6feff2": ["Panel boczny o ID \"", ["id"], "\" już istnieje w tym zakresie."],
+  "4174640fb6159449": "Panele boczne",
+  "549e1cbfa92f0462": "Dołączane procesy WWW widoczne w prawym panelu, które udostępniają wątkowi narzędzia WebMCP.",
+  "f3e780cbb0c03dea": "Brak skonfigurowanych paneli bocznych",
+  "3b7c8b53f62f546b": "Dodaj polecenie tutaj lub zadeklaruj sidePanels w t3.json repozytorium. T3 przekazuje PORT i udostępnia interfejs WWW lokalnie i zdalnie.",
+  "2885ecd6b330d2cf": "Tablica projektowa",
+  "8a3a5f908742dae6": "Interaktywne płótno lub inspektor",
   "be82c3e203203181": "Każdy",
   "be844013061314d2": [
     [
@@ -24376,8 +24376,10 @@
       "count",
       "plural",
       {
-        "one": ["Inspected side panels ", ["count"], " time"],
-        "other": ["Inspected side panels ", ["count"], " times"]
+        "few": ["Sprawdzono panele boczne ", ["count"], " razy"],
+        "many": ["Sprawdzono panele boczne ", ["count"], " razy"],
+        "one": ["Sprawdzono panele boczne ", ["count"], " raz"],
+        "other": ["Sprawdzono panele boczne ", ["count"], " razy"]
       }
     ]
   ],
@@ -24386,8 +24388,10 @@
       "count",
       "plural",
       {
-        "one": ["Tried to inspect side panels ", ["count"], " time"],
-        "other": ["Tried to inspect side panels ", ["count"], " times"]
+        "few": ["Próbowano sprawdzić panele boczne ", ["count"], " razy"],
+        "many": ["Próbowano sprawdzić panele boczne ", ["count"], " razy"],
+        "one": ["Próbowano sprawdzić panele boczne ", ["count"], " raz"],
+        "other": ["Próbowano sprawdzić panele boczne ", ["count"], " razy"]
       }
     ]
   ],
@@ -24396,8 +24400,10 @@
       "count",
       "plural",
       {
-        "one": ["Opened a side panel ", ["count"], " time"],
-        "other": ["Opened side panels ", ["count"], " times"]
+        "few": ["Otwarto panel boczny ", ["count"], " razy"],
+        "many": ["Otwarto panel boczny ", ["count"], " razy"],
+        "one": ["Otwarto panel boczny ", ["count"], " raz"],
+        "other": ["Otwarto panel boczny ", ["count"], " razy"]
       }
     ]
   ],
@@ -24406,8 +24412,10 @@
       "count",
       "plural",
       {
-        "one": ["Tried to open a side panel ", ["count"], " time"],
-        "other": ["Tried to open side panels ", ["count"], " times"]
+        "few": ["Próbowano otworzyć panel boczny ", ["count"], " razy"],
+        "many": ["Próbowano otworzyć panel boczny ", ["count"], " razy"],
+        "one": ["Próbowano otworzyć panel boczny ", ["count"], " raz"],
+        "other": ["Próbowano otworzyć panel boczny ", ["count"], " razy"]
       }
     ]
   ],
@@ -24416,8 +24424,10 @@
       "count",
       "plural",
       {
-        "one": ["Called a side panel tool ", ["count"], " time"],
-        "other": ["Called side panel tools ", ["count"], " times"]
+        "few": ["Wywołano narzędzie panelu bocznego ", ["count"], " razy"],
+        "many": ["Wywołano narzędzie panelu bocznego ", ["count"], " razy"],
+        "one": ["Wywołano narzędzie panelu bocznego ", ["count"], " raz"],
+        "other": ["Wywołano narzędzie panelu bocznego ", ["count"], " razy"]
       }
     ]
   ],
@@ -24426,8 +24436,10 @@
       "count",
       "plural",
       {
-        "one": ["Tried to call a side panel tool ", ["count"], " time"],
-        "other": ["Tried to call side panel tools ", ["count"], " times"]
+        "few": ["Próbowano wywołać narzędzie panelu bocznego ", ["count"], " razy"],
+        "many": ["Próbowano wywołać narzędzie panelu bocznego ", ["count"], " razy"],
+        "one": ["Próbowano wywołać narzędzie panelu bocznego ", ["count"], " raz"],
+        "other": ["Próbowano wywołać narzędzie panelu bocznego ", ["count"], " razy"]
       }
     ]
   ],
@@ -26135,7 +26147,7 @@
   "f8df23da823ee450": "Nie udało się uzyskać dowodu linku środowiska.",
   "f8dffda1d3226be0": "T3 Connect jest niedostępne. Spróbuj ponownie.",
   "f8eb9982a2ef2897": "Otwórz powierzchnię",
-  "0e1ab75da9e1ca9b": "Side panels",
+  "0e1ab75da9e1ca9b": "Panele boczne",
   "f8eddc4f38cb578f": "Odfiltrowane",
   "f8f2d030df0575d0": "Wykonaj skrypt w przeglądarce podglądu",
   "f8f53a7be3e36bb7": [

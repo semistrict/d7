@@ -14341,8 +14341,10 @@
       "count",
       "plural",
       {
-        "one": ["Inspected side panels ", ["count"], " time"],
-        "other": ["Inspected side panels ", ["count"], " times"]
+        "few": ["Sprawdzono panele boczne ", ["count"], " razy"],
+        "many": ["Sprawdzono panele boczne ", ["count"], " razy"],
+        "one": ["Sprawdzono panele boczne ", ["count"], " raz"],
+        "other": ["Sprawdzono panele boczne ", ["count"], " razy"]
       }
     ]
   ],
@@ -14351,8 +14353,10 @@
       "count",
       "plural",
       {
-        "one": ["Tried to inspect side panels ", ["count"], " time"],
-        "other": ["Tried to inspect side panels ", ["count"], " times"]
+        "few": ["Próbowano sprawdzić panele boczne ", ["count"], " razy"],
+        "many": ["Próbowano sprawdzić panele boczne ", ["count"], " razy"],
+        "one": ["Próbowano sprawdzić panele boczne ", ["count"], " raz"],
+        "other": ["Próbowano sprawdzić panele boczne ", ["count"], " razy"]
       }
     ]
   ],
@@ -14361,8 +14365,10 @@
       "count",
       "plural",
       {
-        "one": ["Opened a side panel ", ["count"], " time"],
-        "other": ["Opened side panels ", ["count"], " times"]
+        "few": ["Otwarto panel boczny ", ["count"], " razy"],
+        "many": ["Otwarto panel boczny ", ["count"], " razy"],
+        "one": ["Otwarto panel boczny ", ["count"], " raz"],
+        "other": ["Otwarto panel boczny ", ["count"], " razy"]
       }
     ]
   ],
@@ -14371,8 +14377,10 @@
       "count",
       "plural",
       {
-        "one": ["Tried to open a side panel ", ["count"], " time"],
-        "other": ["Tried to open side panels ", ["count"], " times"]
+        "few": ["Próbowano otworzyć panel boczny ", ["count"], " razy"],
+        "many": ["Próbowano otworzyć panel boczny ", ["count"], " razy"],
+        "one": ["Próbowano otworzyć panel boczny ", ["count"], " raz"],
+        "other": ["Próbowano otworzyć panel boczny ", ["count"], " razy"]
       }
     ]
   ],
@@ -14381,8 +14389,10 @@
       "count",
       "plural",
       {
-        "one": ["Called a side panel tool ", ["count"], " time"],
-        "other": ["Called side panel tools ", ["count"], " times"]
+        "few": ["Wywołano narzędzie panelu bocznego ", ["count"], " razy"],
+        "many": ["Wywołano narzędzie panelu bocznego ", ["count"], " razy"],
+        "one": ["Wywołano narzędzie panelu bocznego ", ["count"], " raz"],
+        "other": ["Wywołano narzędzie panelu bocznego ", ["count"], " razy"]
       }
     ]
   ],
@@ -14391,8 +14401,10 @@
       "count",
       "plural",
       {
-        "one": ["Tried to call a side panel tool ", ["count"], " time"],
-        "other": ["Tried to call side panel tools ", ["count"], " times"]
+        "few": ["Próbowano wywołać narzędzie panelu bocznego ", ["count"], " razy"],
+        "many": ["Próbowano wywołać narzędzie panelu bocznego ", ["count"], " razy"],
+        "one": ["Próbowano wywołać narzędzie panelu bocznego ", ["count"], " raz"],
+        "other": ["Próbowano wywołać narzędzie panelu bocznego ", ["count"], " razy"]
       }
     ]
   ],

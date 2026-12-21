@@ -5520,7 +5520,7 @@
   "3c13e8661fe5ee4c": ["Connecté en tant que ", ["account"], " avec le eas login du serveur."],
   "3c179a2c2a4a2564": "Apparence : alterner",
   "3c19380bfa6b6f38": "Tester la connexion",
-  "3c1b66a2c683daa3": "Send",
+  "3c1b66a2c683daa3": "Envoyer",
   "3c1b7cb5b0ae0669": "À regarder de près",
   "3c2aefa4cde218b7": "terminé",
   "3c2efcf4cb50041b": "Impossible d’afficher cette page du PDF.",
@@ -6575,7 +6575,8 @@
   "bce1c59bc8e9af67": "Send a prompt to your machine…",
   "4281388ca1ded73d": "Could not send prompt",
   "ae589d6338e686a9": "Fil partagé",
-  "3604c9ce839f4fe5": "Dismiss suggestion",
+  "3604c9ce839f4fe5": "Ignorer la suggestion",
+  "e23aeecb5c0a873e": "Prompt suggéré",
   "0808e0e7501a2c74": "Could not leave thread",
   "deb93ffdf82d6ce6": "Left thread",
   "e2618ea327289284": "Could not request access",
@@ -6814,11 +6815,11 @@
   "b63ee10d234ac578": "Could not cancel suggestion",
   "284b5fc9fa08d657": "Edit suggested prompt",
   "6e452023dc29e215": "suggested a prompt",
-  "1ba4514c3a4e3b76": "Send",
-  "2455a437dbb1cd66": "Edit",
+  "1ba4514c3a4e3b76": "Envoyer",
+  "2455a437dbb1cd66": "Modifier",
   "5613086bf55ef437": "Cancel",
   "2cd105d341912715": "Cancel",
-  "ebd353f6807cecd9": "Send",
+  "ebd353f6807cecd9": "Envoyer",
   "9d892d8b20bb7879": [
     "Waiting for ",
     {
@@ -9540,30 +9541,30 @@
   "5d74e0f8203d214e": "Résolus ou ignorés",
   "5d761add30f7c4ab": "Bande TIFF tronquée.",
   "5d79960ab601b701": "Choisir un raccourci",
-  "8d5447dbaa350e8b": "Side panel operation failed.",
-  "6a46201e651f5027": "Inspect WebMCP tools",
-  "d6ec1dd877589ebd": "Reload side panel",
-  "f01cdd66e85f2261": "Restart side panel",
-  "68c9419d7a234f9b": "Stop side panel",
-  "e79641526dfb0f28": "Repo",
+  "8d5447dbaa350e8b": "Échec de l'opération du panneau latéral.",
+  "6a46201e651f5027": "Inspecter les outils WebMCP",
+  "d6ec1dd877589ebd": "Recharger le panneau latéral",
+  "f01cdd66e85f2261": "Redémarrer le panneau latéral",
+  "68c9419d7a234f9b": "Arrêter le panneau latéral",
+  "e79641526dfb0f28": "Dépôt",
   "481d0be0609cbb0e": [
     {
       "i": 1,
       "v": "v"
     },
-    " tools"
+    " outils"
   ],
-  "b724868064410e00": "Registered WebMCP tools",
-  "e0cccde47972437b": "No tools registered yet. Expose tools via document.modelContext.registerTool().",
-  "2a7dd4f7a4875efb": "Side panel not found",
-  "1edc72c16d267edd": "This side panel plugin is no longer configured in t3.json or server settings.",
-  "bb3082096ce8bd0f": "Approve repository side panel",
+  "b724868064410e00": "Outils WebMCP enregistrés",
+  "e0cccde47972437b": "Aucun outil enregistré pour l'instant. Exposez des outils via document.modelContext.registerTool().",
+  "2a7dd4f7a4875efb": "Panneau latéral introuvable",
+  "1edc72c16d267edd": "Ce plugin de panneau latéral n'est plus configuré dans t3.json ni dans les paramètres du serveur.",
+  "bb3082096ce8bd0f": "Approuver le panneau latéral du dépôt",
   "a6c7ed6bccfed2f0": [
     {
       "i": 1,
       "v": "v"
     },
-    " is defined in this repository's t3.json and will run a local web server process on the host environment."
+    " est défini dans le fichier t3.json de ce dépôt et exécutera un processus de serveur web local dans l'environnement hôte."
   ],
   "77e3c1df9ecaaf11": [
     "cwd: ",
@@ -9572,19 +9573,19 @@
       "v": "v"
     }
   ],
-  "74601fa042b27df5": "Trust & launch",
+  "74601fa042b27df5": "Faire confiance et lancer",
   "0208f851369dd82c": [
-    "Starting ",
+    "Démarrage de ",
     {
       "i": 1,
       "v": "v"
     },
     "…"
   ],
-  "ddbffaa210fc3829": "Side panel failed to run",
-  "7cb00338e5cafd36": "Start panel",
-  "9b7bc638f31d7ef2": "Side panel left its sandbox and was stopped",
-  "e2443f9d259bfaf4": "Side panels are isolated from the rest of T3 Code and external websites.",
+  "ddbffaa210fc3829": "Le panneau latéral n'a pas pu s'exécuter",
+  "7cb00338e5cafd36": "Démarrer le panneau",
+  "9b7bc638f31d7ef2": "Le panneau latéral a quitté son sandbox et a été arrêté",
+  "e2443f9d259bfaf4": "Les panneaux latéraux sont isolés du reste de T3 Code et des sites web externes.",
   "5d812e275b4725a8": [
     [
       "status",
@@ -14791,8 +14792,7 @@
   "94c739ec3b0c58c9": "Microphone muted",
   "94d9357656f20c22": ["En attente de toi · ", ["tasks"]],
   "94dd8557c6472b2a": "Impossible d’envoyer le message de l’app.",
-  "6a676baee24c6d31": ["Suggested by ", ["panel"]],
-  "4ab8dfd33b2fd73d": "Use prompt",
+  "6a676baee24c6d31": ["Suggéré par ", ["panel"]],
   "94e485621988ab44": ["Chemin : ", ["path"]],
   "94e68b57b9d38925": "Connexion en lecture seule. Les modifications non enregistrées sont conservées jusqu’au retour de l’accès en écriture.",
   "94e8ebe792f1028b": "Le document rendu est trop volumineux pour l’aperçu.",
@@ -18628,22 +18628,22 @@
   "bab76e798ed2c746": "Aucune machine ne peut lire tous les fils joints. Choisissez une machine dans la zone de saisie ou retirez les fils.",
   "bab82f0afb2e27af": "Autorisez l'accès à l'utilisation pour afficher les limites de cet agent.",
   "bad8d825cfbc6c4c": "Auto",
-  "c715754fde397642": "Add side panel",
+  "c715754fde397642": "Ajouter un panneau latéral",
   "b46c0a821b51dbe2": "t3.json",
-  "8baf8bea22ea7642": "Approval required",
-  "ff5092d594afcb31": "Edit side panel",
+  "8baf8bea22ea7642": "Approbation requise",
+  "ff5092d594afcb31": "Modifier le panneau latéral",
   "af21863d70ef6bae": [
-    "T3 runs one subprocess per plugin, injects ",
+    "T3 exécute un sous-processus par plugin, injecte ",
     {
       "i": 1,
       "v": "v"
     },
-    ", proxies HTTP & WebSockets for remote access, and bridges WebMCP tools to the thread."
+    ", relaie HTTP et WebSockets pour l'accès à distance et relie les outils WebMCP au fil."
   ],
   "093251c32394964b": "ID",
-  "1938f83479ad1616": "Description (optional)",
-  "25dd9bfc957e5d4f": "Working directory (optional)",
-  "86ac2602925f193f": "Fixed port (optional)",
+  "1938f83479ad1616": "Description (facultatif)",
+  "25dd9bfc957e5d4f": "Répertoire de travail (facultatif)",
+  "86ac2602925f193f": "Port fixe (facultatif)",
   "badd5d18a9ce67c5": "Envoyer un message",
   "34ea7d625f83a21a": "List workstreams",
   "e1a0067bae0d2140": "Create a workstream",
@@ -19005,17 +19005,21 @@
   "be7ff035ead03fdb": [["shortcut"], " pour envoyer"],
   "be81ceabbb653b72": ["Modification de ", ["label"]],
   "be82bbfef472ab44": "Aucun paramètre trouvé",
-  "c695f2fb9cc3dc9a": "Enter a display name for the side panel.",
-  "8fd962318f2b085d": "ID must start with a letter or digit and use only a-z, 0-9, _ or -.",
-  "954a58653178b158": "Enter the shell command that starts the side panel web server.",
-  "a6770042542b17a4": "Port must be an integer between 1024 and 65535.",
-  "e522204c2b6feff2": ["A side panel with ID \"", ["id"], "\" already exists in this scope."],
-  "4174640fb6159449": "Side panels",
-  "549e1cbfa92f0462": "Pluggable web processes shown in the right panel that expose WebMCP tools to the thread.",
-  "f3e780cbb0c03dea": "No side panels configured",
-  "3b7c8b53f62f546b": "Add a command here or declare sidePanels in your repository's t3.json. T3 injects PORT and proxies the web UI locally and remotely.",
-  "2885ecd6b330d2cf": "Design Board",
-  "8a3a5f908742dae6": "Interactive canvas or inspector",
+  "c695f2fb9cc3dc9a": "Saisissez un nom d'affichage pour le panneau latéral.",
+  "8fd962318f2b085d": "L'ID doit commencer par une lettre ou un chiffre et n'utiliser que a-z, 0-9, _ ou -.",
+  "954a58653178b158": "Saisissez la commande shell qui démarre le serveur web du panneau latéral.",
+  "a6770042542b17a4": "Le port doit être un entier compris entre 1024 et 65535.",
+  "e522204c2b6feff2": [
+    "Un panneau latéral avec l'ID \"",
+    ["id"],
+    "\" existe déjà dans cette portée."
+  ],
+  "4174640fb6159449": "Panneaux latéraux",
+  "549e1cbfa92f0462": "Processus web enfichables affichés dans le panneau de droite, qui exposent des outils WebMCP au fil.",
+  "f3e780cbb0c03dea": "Aucun panneau latéral configuré",
+  "3b7c8b53f62f546b": "Ajoutez une commande ici ou déclarez sidePanels dans le fichier t3.json de votre dépôt. T3 injecte PORT et relaie l'interface web en local et à distance.",
+  "2885ecd6b330d2cf": "Tableau de design",
+  "8a3a5f908742dae6": "Canevas interactif ou inspecteur",
   "be82c3e203203181": "Tout le monde",
   "be844013061314d2": [
     [
@@ -22912,8 +22916,8 @@
       "count",
       "plural",
       {
-        "one": ["Inspected side panels ", ["count"], " time"],
-        "other": ["Inspected side panels ", ["count"], " times"]
+        "one": ["Panneaux latéraux inspectés ", ["count"], " fois"],
+        "other": ["Panneaux latéraux inspectés ", ["count"], " fois"]
       }
     ]
   ],
@@ -22922,8 +22926,8 @@
       "count",
       "plural",
       {
-        "one": ["Tried to inspect side panels ", ["count"], " time"],
-        "other": ["Tried to inspect side panels ", ["count"], " times"]
+        "one": ["Tentative d'inspection des panneaux latéraux ", ["count"], " fois"],
+        "other": ["Tentative d'inspection des panneaux latéraux ", ["count"], " fois"]
       }
     ]
   ],
@@ -22932,8 +22936,8 @@
       "count",
       "plural",
       {
-        "one": ["Opened a side panel ", ["count"], " time"],
-        "other": ["Opened side panels ", ["count"], " times"]
+        "one": ["Panneau latéral ouvert ", ["count"], " fois"],
+        "other": ["Panneaux latéraux ouverts ", ["count"], " fois"]
       }
     ]
   ],
@@ -22942,8 +22946,8 @@
       "count",
       "plural",
       {
-        "one": ["Tried to open a side panel ", ["count"], " time"],
-        "other": ["Tried to open side panels ", ["count"], " times"]
+        "one": ["Tentative d'ouverture d'un panneau latéral ", ["count"], " fois"],
+        "other": ["Tentative d'ouverture de panneaux latéraux ", ["count"], " fois"]
       }
     ]
   ],
@@ -22952,8 +22956,8 @@
       "count",
       "plural",
       {
-        "one": ["Called a side panel tool ", ["count"], " time"],
-        "other": ["Called side panel tools ", ["count"], " times"]
+        "one": ["Outil de panneau latéral appelé ", ["count"], " fois"],
+        "other": ["Outils de panneau latéral appelés ", ["count"], " fois"]
       }
     ]
   ],
@@ -22962,8 +22966,8 @@
       "count",
       "plural",
       {
-        "one": ["Tried to call a side panel tool ", ["count"], " time"],
-        "other": ["Tried to call side panel tools ", ["count"], " times"]
+        "one": ["Tentative d'appel d'un outil de panneau latéral ", ["count"], " fois"],
+        "other": ["Tentative d'appel d'outils de panneau latéral ", ["count"], " fois"]
       }
     ]
   ],
@@ -24600,7 +24604,7 @@
   "f8df23da823ee450": "Impossible d’obtenir la preuve d’association de l’environnement.",
   "f8dffda1d3226be0": "T3 Connect est indisponible. Réessayez.",
   "f8eb9982a2ef2897": "Ouvrir une surface",
-  "0e1ab75da9e1ca9b": "Side panels",
+  "0e1ab75da9e1ca9b": "Panneaux latéraux",
   "f8eddc4f38cb578f": "Filtrée",
   "f8f2d030df0575d0": "Évaluer un script dans le navigateur d’aperçu",
   "f8f53a7be3e36bb7": [

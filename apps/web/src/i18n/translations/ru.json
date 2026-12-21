@@ -5721,7 +5721,7 @@
   "3c13e8661fe5ee4c": ["Вход выполнен как ", ["account"], " через eas login на сервере."],
   "3c179a2c2a4a2564": "Оформление: переключить",
   "3c19380bfa6b6f38": "Проверить подключение",
-  "3c1b66a2c683daa3": "Send",
+  "3c1b66a2c683daa3": "Отправить",
   "3c1b7cb5b0ae0669": "Посмотрите внимательно",
   "3c2aefa4cde218b7": "завершён",
   "3c2efcf4cb50041b": "Не удалось отрисовать эту страницу PDF.",
@@ -6844,7 +6844,8 @@
   "bce1c59bc8e9af67": "Send a prompt to your machine…",
   "4281388ca1ded73d": "Could not send prompt",
   "ae589d6338e686a9": "Общая ветка",
-  "3604c9ce839f4fe5": "Dismiss suggestion",
+  "3604c9ce839f4fe5": "Отклонить предложение",
+  "e23aeecb5c0a873e": "Предложенный промпт",
   "0808e0e7501a2c74": "Could not leave thread",
   "deb93ffdf82d6ce6": "Left thread",
   "e2618ea327289284": "Could not request access",
@@ -7083,11 +7084,11 @@
   "b63ee10d234ac578": "Could not cancel suggestion",
   "284b5fc9fa08d657": "Edit suggested prompt",
   "6e452023dc29e215": "suggested a prompt",
-  "1ba4514c3a4e3b76": "Send",
-  "2455a437dbb1cd66": "Edit",
+  "1ba4514c3a4e3b76": "Отправить",
+  "2455a437dbb1cd66": "Изменить",
   "5613086bf55ef437": "Cancel",
   "2cd105d341912715": "Cancel",
-  "ebd353f6807cecd9": "Send",
+  "ebd353f6807cecd9": "Отправить",
   "9d892d8b20bb7879": [
     "Waiting for ",
     {
@@ -9917,30 +9918,30 @@
   "5d74e0f8203d214e": "Решённые или отклонённые",
   "5d761add30f7c4ab": "Обрезанная полоса TIFF.",
   "5d79960ab601b701": "Выбрать сочетание",
-  "8d5447dbaa350e8b": "Side panel operation failed.",
-  "6a46201e651f5027": "Inspect WebMCP tools",
-  "d6ec1dd877589ebd": "Reload side panel",
-  "f01cdd66e85f2261": "Restart side panel",
-  "68c9419d7a234f9b": "Stop side panel",
-  "e79641526dfb0f28": "Repo",
+  "8d5447dbaa350e8b": "Не удалось выполнить операцию с боковой панелью.",
+  "6a46201e651f5027": "Просмотреть инструменты WebMCP",
+  "d6ec1dd877589ebd": "Перезагрузить боковую панель",
+  "f01cdd66e85f2261": "Перезапустить боковую панель",
+  "68c9419d7a234f9b": "Остановить боковую панель",
+  "e79641526dfb0f28": "Репозиторий",
   "481d0be0609cbb0e": [
+    "Инструменты: ",
     {
       "i": 1,
       "v": "v"
-    },
-    " tools"
+    }
   ],
-  "b724868064410e00": "Registered WebMCP tools",
-  "e0cccde47972437b": "No tools registered yet. Expose tools via document.modelContext.registerTool().",
-  "2a7dd4f7a4875efb": "Side panel not found",
-  "1edc72c16d267edd": "This side panel plugin is no longer configured in t3.json or server settings.",
-  "bb3082096ce8bd0f": "Approve repository side panel",
+  "b724868064410e00": "Зарегистрированные инструменты WebMCP",
+  "e0cccde47972437b": "Инструменты ещё не зарегистрированы. Добавьте их через document.modelContext.registerTool().",
+  "2a7dd4f7a4875efb": "Боковая панель не найдена",
+  "1edc72c16d267edd": "Этот плагин боковой панели больше не настроен ни в t3.json, ни в настройках сервера.",
+  "bb3082096ce8bd0f": "Разрешить боковую панель репозитория",
   "a6c7ed6bccfed2f0": [
     {
       "i": 1,
       "v": "v"
     },
-    " is defined in this repository's t3.json and will run a local web server process on the host environment."
+    " — панель из t3.json этого репозитория; она запустит локальный процесс веб-сервера в среде хоста."
   ],
   "77e3c1df9ecaaf11": [
     "cwd: ",
@@ -9949,19 +9950,19 @@
       "v": "v"
     }
   ],
-  "74601fa042b27df5": "Trust & launch",
+  "74601fa042b27df5": "Доверять и запустить",
   "0208f851369dd82c": [
-    "Starting ",
+    "Запуск: ",
     {
       "i": 1,
       "v": "v"
     },
     "…"
   ],
-  "ddbffaa210fc3829": "Side panel failed to run",
-  "7cb00338e5cafd36": "Start panel",
-  "9b7bc638f31d7ef2": "Side panel left its sandbox and was stopped",
-  "e2443f9d259bfaf4": "Side panels are isolated from the rest of T3 Code and external websites.",
+  "ddbffaa210fc3829": "Не удалось запустить боковую панель",
+  "7cb00338e5cafd36": "Запустить панель",
+  "9b7bc638f31d7ef2": "Боковая панель вышла за пределы песочницы и была остановлена",
+  "e2443f9d259bfaf4": "Боковые панели изолированы от остальной части T3 Code и внешних сайтов.",
   "5d812e275b4725a8": [
     [
       "status",
@@ -15491,8 +15492,7 @@
   "94c739ec3b0c58c9": "Microphone muted",
   "94d9357656f20c22": ["Ждёт вас · ", ["tasks"]],
   "94dd8557c6472b2a": "Не удалось отправить сообщение приложения.",
-  "6a676baee24c6d31": ["Suggested by ", ["panel"]],
-  "4ab8dfd33b2fd73d": "Use prompt",
+  "6a676baee24c6d31": ["Предложено: ", ["panel"]],
   "94e485621988ab44": ["Путь: ", ["path"]],
   "94e68b57b9d38925": "Подключение только для чтения. Несохранённые правки сохранятся, пока не вернётся доступ на запись.",
   "94e8ebe792f1028b": "Отрисованный документ слишком велик для предпросмотра.",
@@ -19585,22 +19585,22 @@
   "bab76e798ed2c746": "Ни одна машина не может прочитать все прикреплённые треды. Выберите машину в поле ввода или удалите треды.",
   "bab82f0afb2e27af": "Разрешите доступ к использованию, чтобы показать лимиты этого агента.",
   "bad8d825cfbc6c4c": "Авто",
-  "c715754fde397642": "Add side panel",
+  "c715754fde397642": "Добавить боковую панель",
   "b46c0a821b51dbe2": "t3.json",
-  "8baf8bea22ea7642": "Approval required",
-  "ff5092d594afcb31": "Edit side panel",
+  "8baf8bea22ea7642": "Требуется разрешение",
+  "ff5092d594afcb31": "Изменить боковую панель",
   "af21863d70ef6bae": [
-    "T3 runs one subprocess per plugin, injects ",
+    "T3 запускает один подпроцесс на плагин, передаёт ",
     {
       "i": 1,
       "v": "v"
     },
-    ", proxies HTTP & WebSockets for remote access, and bridges WebMCP tools to the thread."
+    ", проксирует HTTP и WebSocket для удалённого доступа и связывает инструменты WebMCP с тредом."
   ],
   "093251c32394964b": "ID",
-  "1938f83479ad1616": "Description (optional)",
-  "25dd9bfc957e5d4f": "Working directory (optional)",
-  "86ac2602925f193f": "Fixed port (optional)",
+  "1938f83479ad1616": "Описание (необязательно)",
+  "25dd9bfc957e5d4f": "Рабочий каталог (необязательно)",
+  "86ac2602925f193f": "Фиксированный порт (необязательно)",
   "badd5d18a9ce67c5": "Отправить сообщение",
   "34ea7d625f83a21a": "List workstreams",
   "e1a0067bae0d2140": "Create a workstream",
@@ -19993,17 +19993,17 @@
   "be7ff035ead03fdb": [["shortcut"], " для отправки"],
   "be81ceabbb653b72": ["Редактирование ", ["label"]],
   "be82bbfef472ab44": "Настройки не найдены",
-  "c695f2fb9cc3dc9a": "Enter a display name for the side panel.",
-  "8fd962318f2b085d": "ID must start with a letter or digit and use only a-z, 0-9, _ or -.",
-  "954a58653178b158": "Enter the shell command that starts the side panel web server.",
-  "a6770042542b17a4": "Port must be an integer between 1024 and 65535.",
-  "e522204c2b6feff2": ["A side panel with ID \"", ["id"], "\" already exists in this scope."],
-  "4174640fb6159449": "Side panels",
-  "549e1cbfa92f0462": "Pluggable web processes shown in the right panel that expose WebMCP tools to the thread.",
-  "f3e780cbb0c03dea": "No side panels configured",
-  "3b7c8b53f62f546b": "Add a command here or declare sidePanels in your repository's t3.json. T3 injects PORT and proxies the web UI locally and remotely.",
-  "2885ecd6b330d2cf": "Design Board",
-  "8a3a5f908742dae6": "Interactive canvas or inspector",
+  "c695f2fb9cc3dc9a": "Введите отображаемое имя боковой панели.",
+  "8fd962318f2b085d": "ID должен начинаться с буквы или цифры и содержать только a-z, 0-9, _ или -.",
+  "954a58653178b158": "Введите команду оболочки, которая запускает веб-сервер боковой панели.",
+  "a6770042542b17a4": "Порт должен быть целым числом от 1024 до 65535.",
+  "e522204c2b6feff2": ["Боковая панель с ID \"", ["id"], "\" уже есть в этой области."],
+  "4174640fb6159449": "Боковые панели",
+  "549e1cbfa92f0462": "Подключаемые веб-процессы в правой панели, которые предоставляют треду инструменты WebMCP.",
+  "f3e780cbb0c03dea": "Боковые панели не настроены",
+  "3b7c8b53f62f546b": "Добавьте команду здесь или объявите sidePanels в t3.json репозитория. T3 передаёт PORT и проксирует веб-интерфейс локально и удалённо.",
+  "2885ecd6b330d2cf": "Доска дизайна",
+  "8a3a5f908742dae6": "Интерактивный холст или инспектор",
   "be82c3e203203181": "Любой",
   "be844013061314d2": [
     [
@@ -24224,8 +24224,10 @@
       "count",
       "plural",
       {
-        "one": ["Inspected side panels ", ["count"], " time"],
-        "other": ["Inspected side panels ", ["count"], " times"]
+        "few": ["Боковые панели просмотрены ", ["count"], " раза"],
+        "many": ["Боковые панели просмотрены ", ["count"], " раз"],
+        "one": ["Боковые панели просмотрены ", ["count"], " раз"],
+        "other": ["Боковые панели просмотрены ", ["count"], " раза"]
       }
     ]
   ],
@@ -24234,8 +24236,10 @@
       "count",
       "plural",
       {
-        "one": ["Tried to inspect side panels ", ["count"], " time"],
-        "other": ["Tried to inspect side panels ", ["count"], " times"]
+        "few": ["Не удалось просмотреть боковые панели ", ["count"], " раза"],
+        "many": ["Не удалось просмотреть боковые панели ", ["count"], " раз"],
+        "one": ["Не удалось просмотреть боковые панели ", ["count"], " раз"],
+        "other": ["Не удалось просмотреть боковые панели ", ["count"], " раза"]
       }
     ]
   ],
@@ -24244,8 +24248,10 @@
       "count",
       "plural",
       {
-        "one": ["Opened a side panel ", ["count"], " time"],
-        "other": ["Opened side panels ", ["count"], " times"]
+        "few": ["Боковая панель открыта ", ["count"], " раза"],
+        "many": ["Боковая панель открыта ", ["count"], " раз"],
+        "one": ["Боковая панель открыта ", ["count"], " раз"],
+        "other": ["Боковая панель открыта ", ["count"], " раза"]
       }
     ]
   ],
@@ -24254,8 +24260,10 @@
       "count",
       "plural",
       {
-        "one": ["Tried to open a side panel ", ["count"], " time"],
-        "other": ["Tried to open side panels ", ["count"], " times"]
+        "few": ["Не удалось открыть боковую панель ", ["count"], " раза"],
+        "many": ["Не удалось открыть боковую панель ", ["count"], " раз"],
+        "one": ["Не удалось открыть боковую панель ", ["count"], " раз"],
+        "other": ["Не удалось открыть боковую панель ", ["count"], " раза"]
       }
     ]
   ],
@@ -24264,8 +24272,10 @@
       "count",
       "plural",
       {
-        "one": ["Called a side panel tool ", ["count"], " time"],
-        "other": ["Called side panel tools ", ["count"], " times"]
+        "few": ["Инструмент боковой панели вызван ", ["count"], " раза"],
+        "many": ["Инструмент боковой панели вызван ", ["count"], " раз"],
+        "one": ["Инструмент боковой панели вызван ", ["count"], " раз"],
+        "other": ["Инструмент боковой панели вызван ", ["count"], " раза"]
       }
     ]
   ],
@@ -24274,8 +24284,10 @@
       "count",
       "plural",
       {
-        "one": ["Tried to call a side panel tool ", ["count"], " time"],
-        "other": ["Tried to call side panel tools ", ["count"], " times"]
+        "few": ["Не удалось вызвать инструмент боковой панели ", ["count"], " раза"],
+        "many": ["Не удалось вызвать инструмент боковой панели ", ["count"], " раз"],
+        "one": ["Не удалось вызвать инструмент боковой панели ", ["count"], " раз"],
+        "other": ["Не удалось вызвать инструмент боковой панели ", ["count"], " раза"]
       }
     ]
   ],
@@ -25974,7 +25986,7 @@
   "f8df23da823ee450": "Не удалось получить подтверждение привязки окружения.",
   "f8dffda1d3226be0": "T3 Connect недоступен. Повторите попытку.",
   "f8eb9982a2ef2897": "Открыть панель",
-  "0e1ab75da9e1ca9b": "Side panels",
+  "0e1ab75da9e1ca9b": "Боковые панели",
   "f8eddc4f38cb578f": "Отфильтрован",
   "f8f2d030df0575d0": "Выполнить скрипт в браузере предпросмотра",
   "f8f53a7be3e36bb7": [
