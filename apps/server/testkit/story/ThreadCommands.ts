@@ -18,6 +18,7 @@ import {
   type ScheduledTaskId,
   type RuntimeMode,
   RuntimeRequestId,
+  type SidePanelContent,
   SidePanelId,
   ThreadId,
 } from "@t3tools/contracts";
@@ -729,7 +730,7 @@ export const Thread = {
   setSidePanel: (
     threadId: ThreadId,
     panelId: string,
-    panel: { readonly name: string; readonly url: string } | null,
+    panel: SidePanelContent | null,
   ): CommandBuilder => ({
     _tag: "CommandBuilder",
     label: `thread.side-panel.set (${panelId})`,

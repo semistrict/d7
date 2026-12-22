@@ -44,6 +44,7 @@ import * as ManagedProjectFolders from "../../project/ManagedProjectFolders.ts";
 import * as ProjectService from "../../project/ProjectService.ts";
 import * as RepositoryIdentityResolver from "../../project/RepositoryIdentityResolver.ts";
 import { forkParked } from "../../serverActivation.ts";
+import { flamingoSidePanels } from "../../sidePanels/threadSidePanels.ts";
 import * as TaskFolders from "../../workspace/TaskFolders.ts";
 import { projectFolders } from "../../workspace/WorkspaceFolders.ts";
 import * as PeerForwarding from "../PeerForwarding.ts";
@@ -785,9 +786,10 @@ const make = Effect.gen(function* () {
         ...(bundle === undefined ? {} : { bundle }),
       };
       // An older receiver refuses these by name. The thread can arrive without them.
+      const pages = flamingoSidePanels(thread.sidePanels ?? []);
       const optionalArgs = {
         ...(thread.group ? { group: thread.group } : {}),
-        ...(thread.sidePanels?.length ? { sidePanels: thread.sidePanels } : {}),
+        ...(pages.length > 0 ? { sidePanels: pages } : {}),
       };
       const importWith = (args: typeof importArgs & typeof optionalArgs) =>
         forwarding.call(scope, ProjectToolkit.tools.t3_thread_import, handoff.environmentId, args);

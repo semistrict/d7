@@ -9,6 +9,10 @@
       "types": "./src/flamingoEmbed.ts",
       "import": "./src/flamingoEmbed.ts"
     },
+    "./sidePanelPage": {
+      "types": "./src/sidePanelPage.ts",
+      "import": "./src/sidePanelPage.ts"
+    },
     "./formatBytes": {
       "types": "./src/formatBytes.ts",
       "import": "./src/formatBytes.ts"

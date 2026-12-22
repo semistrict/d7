@@ -124,6 +124,10 @@ import {
 import { useEnvironmentQuery } from "~/state/query";
 import { COLLAPSED_SIDEBAR_TITLEBAR_INSET_CLASS } from "~/workspaceTitlebar";
 
+import {
+  InstalledSidePanels,
+  type InstalledSidePanelSource,
+} from "./sidePanels/installedSidePanels";
 import { PreviewPanelShell, type PreviewPanelMode } from "./preview/PreviewPanelShell";
 import { FaviconImage } from "./preview/PreviewFaviconIcon";
 import { previewBridge } from "./preview/previewBridge";
@@ -148,6 +152,8 @@ export interface SidePanelMenu {
   readonly onOpen: (panelId: SidePanelId) => void;
   /** Absent for a viewer who may not change the thread. */
   readonly onAdd?: (() => void) | undefined;
+  /** The project's local pages, for a viewer who may add one. */
+  readonly installed?: InstalledSidePanelSource | undefined;
 }
 
 export interface RightPanelTabsProps {
@@ -701,6 +707,22 @@ function RightPanelEmptyState(props: {
                   <span dir={textDirection(panel.name)}>{panel.name}</span>
                 </SidePanelLauncher>
               ))}
+              {props.sidePanels.installed ? (
+                <InstalledSidePanels
+                  {...props.sidePanels.installed}
+                  panels={props.sidePanels.panels}
+                >
+                  {(plugin, onAdd) => (
+                    <SidePanelLauncher
+                      key={plugin.id}
+                      icon={<Blocks className="size-4 shrink-0" />}
+                      onClick={onAdd}
+                    >
+                      <span dir={textDirection(plugin.name)}>{plugin.name}</span>
+                    </SidePanelLauncher>
+                  )}
+                </InstalledSidePanels>
+              ) : null}
               {props.sidePanels.onAdd ? (
                 <SidePanelLauncher
                   icon={<Plus className="size-4 shrink-0" />}
@@ -2015,6 +2037,24 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
                               </span>
                             </MenuItem>
                           ))}
+                          {props.sidePanels.installed ? (
+                            <InstalledSidePanels
+                              {...props.sidePanels.installed}
+                              panels={props.sidePanels.panels}
+                            >
+                              {(plugin, onAdd) => (
+                                <MenuItem key={plugin.id} onClick={onAdd}>
+                                  <Blocks className="size-3.5 shrink-0" />
+                                  <span
+                                    className="min-w-0 flex-1 truncate"
+                                    dir={textDirection(plugin.name)}
+                                  >
+                                    {plugin.name}
+                                  </span>
+                                </MenuItem>
+                              )}
+                            </InstalledSidePanels>
+                          ) : null}
                           {props.sidePanels.onAdd ? (
                             <MenuItem onClick={props.sidePanels.onAdd}>
                               <Plus className="size-3.5 shrink-0" />

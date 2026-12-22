@@ -6516,6 +6516,7 @@
       }
     ]
   ],
+  "7c26e39da5223207": "Ele é executado na máquina do proprietário da thread.",
   "69ca105f6ec74436": "Clipboard API is unavailable while copying thread link.",
   "2b8f395c7181185b": "Failed to copy thread link to the clipboard.",
   "daafa02c70a7cce4": "Could not update thread access",
@@ -9558,6 +9559,27 @@
   "08844bec126d4d2b": "O login no Dockyard 7 está desativado nesta máquina.",
   "adecf4013032e3c5": "Entre no Dockyard 7",
   "ac80762f91ec3577": "O Dockyard 7 informa à página quem você é, então ela abre sem outro login.",
+  "bc756bb05f07b1b8": "Ele continua instalado neste projeto.",
+  "f01cdd66e85f2261": "Reiniciar painel lateral",
+  "68c9419d7a234f9b": "Parar painel lateral",
+  "bba1e3a22505b87f": "Iniciando…",
+  "691770a9f0ea5382": "Este painel lateral está parado",
+  "7a4e5e17bc86fd03": "Iniciar",
+  "05edc7e46a9ee899": "Este painel lateral não está em execução",
+  "27523f86ee467200": "Este painel lateral não está mais instalado",
+  "3976923d603ca4c2": "O projeto não o contém mais.",
+  "de1f8890ce2d41e5": "Confiar neste painel lateral?",
+  "c445de99fd0a822d": "Um agente o adicionou. Ele executa este comando na máquina da thread, com o mesmo acesso que você tem aos arquivos e à rede.",
+  "2515943f0ee8d8ac": "Ele vem do t3.json deste repositório. Ele executa este comando na máquina da thread, com o mesmo acesso que você tem aos arquivos e à rede.",
+  "d5e6cdd3fc328a2f": [
+    "em ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "74601fa042b27df5": "Confiar e iniciar",
+  "6f0282f51c301ef5": "Só quem pode usar os terminais desta máquina pode iniciá-lo.",
   "9578b6cf5fc61185": "Os agentes desta thread podem usar estas ferramentas enquanto o painel estiver aberto.",
   "6a676baee24c6d31": ["Sugerido por ", ["panel"]],
   "5d812e275b4725a8": [
@@ -18946,6 +18968,23 @@
   "be7ff035ead03fdb": [["shortcut"], " para enviar"],
   "be81ceabbb653b72": ["Editando ", ["label"]],
   "be82bbfef472ab44": "Nenhuma configuração encontrada",
+  "4174640fb6159449": "Painéis laterais",
+  "91d08e4d1e90ad3a": "Páginas da web servidas por um comando nesta máquina e exibidas ao lado de uma thread. Os agentes podem usar as ferramentas que uma página oferece.",
+  "c9e4e9c7e7cd6873": "Nenhum painel lateral",
+  "e268efd59b4270fd": "Adicione um comando aqui ou no t3.json do repositório, ou peça a um agente para criar um.",
+  "981dab61a6324306": "Informe um nome e um comando.",
+  "1fd3056e3d85a986": "A porta deve ser um número de 1024 a 65535.",
+  "0231aaf3f84e825a": "Use pelo menos uma letra de a a z, ou um dígito, no nome.",
+  "efe78f6d5a0236fb": "Já existe um painel lateral com este nome.",
+  "c715754fde397642": "Adicionar painel lateral",
+  "ad3bb72896be3bbf": "Adicionado por um agente",
+  "026c4d6835cb9fd8": "Confiável",
+  "14790ca90ac2f2d2": "Ainda não confiável",
+  "ff5092d594afcb31": "Editar painel lateral",
+  "98563babd238936a": "O comando serve uma página da web na porta da variável PORT. Ele guarda os dados na pasta indicada por T3_SIDE_PANEL_STORAGE_DIR.",
+  "1938f83479ad1616": "Descrição (opcional)",
+  "165a5d734a29a5ef": "Pasta (opcional)",
+  "86ac2602925f193f": "Porta fixa (opcional)",
   "be82c3e203203181": "Qualquer pessoa",
   "be844013061314d2": [
     [

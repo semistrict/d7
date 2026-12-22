@@ -5,6 +5,7 @@ import {
   RelayEnvironmentConnectScope,
   RelayEnvironmentStatusScope,
 } from "@t3tools/contracts/relay";
+import { SIDE_PANEL_PAGE_ROUTE_PREFIX } from "@t3tools/contracts/sidePanel";
 import { orgRegistryStub, orgStub, type AppEnv, userProfileStub } from "../env.ts";
 import type { ActiveMemberAccess } from "../durable-objects/org-do.ts";
 import { renderLocalBrowserConnectPage, renderLocalBrowserErrorPage } from "../lib/auth-pages.ts";
@@ -574,12 +575,51 @@ async function relay(request: Request, env: AppEnv, url: URL) {
   });
 }
 
+const PAGE_RESPONSE_HEADERS = [
+  "content-type",
+  "etag",
+  "last-modified",
+  "cache-control",
+  "content-range",
+  "accept-ranges",
+  "content-security-policy",
+  "permissions-policy",
+  "referrer-policy",
+  "access-control-allow-origin",
+  "access-control-allow-methods",
+  "access-control-allow-headers",
+];
+
+/**
+ * A side panel's page, served by the machine. Frames load it with no credential but the token in
+ * its path, which the machine checks. Whatever the machine answers, it runs without an origin, and
+ * so without this site's cookies.
+ */
+async function sidePanelPage(request: Request, env: AppEnv, machine: string) {
+  const forwarded = new Request(request);
+  for (const name of ["Cookie", "Authorization", "DPoP"]) forwarded.headers.delete(name);
+  const response = await env.MACHINE_DO.getByName(machine).fetch(forwarded);
+  if (response.webSocket) return response;
+  const headers = new Headers({ "X-Content-Type-Options": "nosniff" });
+  for (const name of PAGE_RESPONSE_HEADERS) {
+    const value = response.headers.get(name);
+    if (value) headers.set(name, value);
+  }
+  const location = response.headers.get("location");
+  if (location?.startsWith(`${SIDE_PANEL_PAGE_ROUTE_PREFIX}/`)) headers.set("location", location);
+  headers.append("Content-Security-Policy", "sandbox allow-scripts allow-forms");
+  return new Response(response.body, { status: response.status, headers });
+}
+
 export async function machineTransport(request: Request, env: AppEnv, url: URL) {
   const base = url.hostname.endsWith(".localhost")
     ? "localhost"
     : parseRequestOrgHost(url, env).baseDomain;
   const id = /^m-([a-f0-9]{48})\./.exec(url.hostname)?.[1];
   if (id && url.hostname === `m-${id}.${base}`) {
+    if (url.pathname.startsWith(`${SIDE_PANEL_PAGE_ROUTE_PREFIX}/`)) {
+      return sidePanelPage(request, env, id);
+    }
     if (!["GET", "POST", "OPTIONS"].includes(request.method)) return denied();
     if (
       url.pathname !== "/.well-known/t3/environment" &&

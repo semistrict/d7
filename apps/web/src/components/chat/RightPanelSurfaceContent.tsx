@@ -109,6 +109,7 @@ interface RightPanelSurfaceContentProps {
   readonly pullRequest: RightPanelPullRequestProps;
   readonly issuesSupported: boolean;
   readonly sidePanels: ReadonlyArray<ThreadSidePanel>;
+  readonly sidePanelProjectId: ProjectId | null;
   readonly threadTitle: string;
   readonly canOperateThread: boolean;
   readonly files: RightPanelFileProps;
@@ -200,6 +201,7 @@ export function RightPanelSurfaceContent(props: RightPanelSurfaceContentProps) {
                 mode="embedded"
                 threadRef={props.threadRef}
                 threadTitle={props.threadTitle}
+                projectId={props.sidePanelProjectId}
                 panel={props.sidePanels.find((panel) => panel.id === panelSurface.panelId)}
                 canOperate={props.canOperateThread}
                 onRemoved={() => props.onCloseSurface(panelSurface)}

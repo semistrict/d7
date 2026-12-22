@@ -148,6 +148,9 @@ export const RPC_REQUIRED_SCOPES = {
   [WS_METHODS.sidePanelsConnect]: AuthOrchestrationOperateScope,
   [WS_METHODS.sidePanelsReport]: AuthOrchestrationOperateScope,
   [WS_METHODS.sidePanelsRespond]: AuthOrchestrationOperateScope,
+  [WS_METHODS.sidePanelsPlugins]: AuthOrchestrationReadScope,
+  // A session without terminal access gets a page it can only look at.
+  [WS_METHODS.sidePanelsPage]: AuthOrchestrationReadScope,
   [WS_METHODS.workflowsSubscribe]: AuthOrchestrationReadScope,
   [WS_METHODS.workflowsCounts]: AuthOrchestrationReadScope,
   [WS_METHODS.workflowsGet]: AuthOrchestrationReadScope,

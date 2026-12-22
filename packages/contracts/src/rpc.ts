@@ -7,9 +7,15 @@ import {
 } from "./orchestrationV2.ts";
 import {
   SidePanelConnectInput,
+  SidePanelError,
+  SidePanelPage,
+  SidePanelPluginInput,
+  SidePanelPlugins,
+  SidePanelPluginsInput,
   SidePanelReportInput,
   SidePanelRequests,
   SidePanelRespondInput,
+  SidePanelStartPluginInput,
 } from "./sidePanel.ts";
 import {
   TerminalLayoutConnectInput,
@@ -734,6 +740,10 @@ export const WS_METHODS = {
   sidePanelsConnect: "sidePanels.connect",
   sidePanelsReport: "sidePanels.report",
   sidePanelsRespond: "sidePanels.respond",
+  sidePanelsPlugins: "sidePanels.plugins",
+  sidePanelsStartPlugin: "sidePanels.startPlugin",
+  sidePanelsStopPlugin: "sidePanels.stopPlugin",
+  sidePanelsPage: "sidePanels.page",
   scheduledTasksUpsert: "scheduledTasks.upsert",
   scheduledTasksSetEnabled: "scheduledTasks.setEnabled",
   scheduledTasksDelete: "scheduledTasks.delete",
@@ -2762,6 +2772,29 @@ const WsSidePanelsRespondRpc = Rpc.make(WS_METHODS.sidePanelsRespond, {
   error: EnvironmentAuthorizationError,
 });
 
+const WsSidePanelsPluginsRpc = Rpc.make(WS_METHODS.sidePanelsPlugins, {
+  payload: SidePanelPluginsInput,
+  success: SidePanelPlugins,
+  error: Schema.Union([SidePanelError, EnvironmentAuthorizationError]),
+  stream: true,
+});
+
+const WsSidePanelsStartPluginRpc = Rpc.make(WS_METHODS.sidePanelsStartPlugin, {
+  payload: SidePanelStartPluginInput,
+  error: Schema.Union([SidePanelError, EnvironmentAuthorizationError]),
+});
+
+const WsSidePanelsStopPluginRpc = Rpc.make(WS_METHODS.sidePanelsStopPlugin, {
+  payload: SidePanelPluginInput,
+  error: Schema.Union([SidePanelError, EnvironmentAuthorizationError]),
+});
+
+const WsSidePanelsPageRpc = Rpc.make(WS_METHODS.sidePanelsPage, {
+  payload: SidePanelPluginInput,
+  success: SidePanelPage,
+  error: Schema.Union([SidePanelError, EnvironmentAuthorizationError]),
+});
+
 const WsGuestShareCreateRpc = Rpc.make(WS_METHODS.guestShareCreate, {
   payload: GuestShareCreateInput,
   success: GuestShareCreateResult,
@@ -2928,6 +2961,10 @@ export const WsRpcGroup = RpcGroup.make(
   WsSidePanelsConnectRpc,
   WsSidePanelsReportRpc,
   WsSidePanelsRespondRpc,
+  WsSidePanelsPluginsRpc,
+  WsSidePanelsStartPluginRpc,
+  WsSidePanelsStopPluginRpc,
+  WsSidePanelsPageRpc,
   WsScheduledTasksUpsertRpc,
   WsScheduledTasksSetEnabledRpc,
   WsScheduledTasksDeleteRpc,

@@ -27,9 +27,9 @@ import {
   type RunId,
   type RuntimeMode,
   type RuntimeRequestId,
+  type SidePanelContent,
   type SidePanelId,
   type ThreadGroup,
-  type ThreadSidePanel,
   type ThreadId,
   type ThreadToolOverrides,
   type ThreadEnvMode,
@@ -188,8 +188,8 @@ export interface SetThreadPersistentIdentityInput extends ThreadCommandInput {
 
 export interface SetThreadSidePanelInput extends ThreadCommandInput {
   readonly panelId: SidePanelId;
-  /** Null removes the panel from the thread; its page stays. */
-  readonly panel: Omit<ThreadSidePanel, "id"> | null;
+  /** Null removes the panel from the thread; its page or plugin stays. */
+  readonly panel: SidePanelContent | null;
 }
 
 export interface SidePanelCopiedInput extends ThreadCommandInput {

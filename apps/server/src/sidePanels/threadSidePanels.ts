@@ -1,4 +1,6 @@
 import {
+  type FlamingoSidePanel,
+  isPluginSidePanel,
   MAX_THREAD_SIDE_PANELS,
   type OrchestrationV2Command,
   type ThreadSidePanel,
@@ -12,23 +14,35 @@ export type SidePanelCommand = Extract<
 
 type SidePanels = ReadonlyArray<ThreadSidePanel>;
 
+/** The panels that work on any machine. The others need this one's plugin and its files. */
+export const flamingoSidePanels = (panels: SidePanels): ReadonlyArray<FlamingoSidePanel> =>
+  panels.filter((panel): panel is FlamingoSidePanel => !isPluginSidePanel(panel));
+
+const NOT_FLAMINGO = "This is not the address of a Flamingo page.";
+
 /** The thread's panels after `command`, `panels` itself when nothing changes, or why it is refused. */
 export function applySidePanelCommand(
   panels: SidePanels,
   command: SidePanelCommand,
 ): SidePanels | string {
   const current = panels.find((panel) => panel.id === command.panelId);
-  const next = command.type === "thread.side-panel.set" ? command.panel : command;
-  if (next === null) return current ? panels.filter((panel) => panel !== current) : panels;
-  const url = flamingoPageUrl(next.url);
-  if (url === null) return "A side panel shows a Flamingo page. This is not the address of one.";
   if (command.type === "thread.side-panel.copied") {
-    if (current?.copyPending !== true) return panels;
+    const url = flamingoPageUrl(command.url);
+    if (url === null) return NOT_FLAMINGO;
+    if (current === undefined || isPluginSidePanel(current) || !current.copyPending) return panels;
     return panels.map((panel) =>
       panel === current ? { id: panel.id, name: panel.name, url } : panel,
     );
   }
-  const panel = { ...command.panel!, id: command.panelId, url };
+  const next = command.panel;
+  if (next === null) return current ? panels.filter((panel) => panel !== current) : panels;
+  let panel: ThreadSidePanel;
+  if ("plugin" in next) panel = { ...next, id: command.panelId };
+  else {
+    const url = flamingoPageUrl(next.url);
+    if (url === null) return NOT_FLAMINGO;
+    panel = { ...next, id: command.panelId, url };
+  }
   if (current) return panels.map((entry) => (entry === current ? panel : entry));
   if (panels.length >= MAX_THREAD_SIDE_PANELS) {
     return `A thread can have at most ${MAX_THREAD_SIDE_PANELS} side panels. Remove one first.`;
@@ -36,9 +50,12 @@ export function applySidePanelCommand(
   return [...panels, panel];
 }
 
-/** A fork starts with its source's panels, each to be copied so the two threads share no state. */
+/**
+ * A fork starts with its source's panels. Each Flamingo page is to be copied, so the two threads
+ * share no state. A plugin has one process and one storage folder for all of a project's threads.
+ */
 export const forkedSidePanels = (panels: SidePanels): SidePanels =>
-  panels.map((panel) => ({ ...panel, copyPending: true }));
+  panels.map((panel) => (isPluginSidePanel(panel) ? panel : { ...panel, copyPending: true }));
 
 /** Without it, an agent asked about a panel by name searches the project for a file instead. */
 export const sidePanelsNote = (panels: ReadonlyArray<Pick<ThreadSidePanel, "name">>): string =>

@@ -1292,6 +1292,9 @@ function SharedThreadViewSession({
               threadRef={{ environmentId, threadId }}
               threadTitle={threadTitle}
               panel={sidePanels.find((panel) => panel.id === openSidePanelId)}
+              pageUrl={
+                stream.sidePanelPages.find(({ panelId }) => panelId === openSidePanelId)?.url
+              }
               onClose={() => setOpenSidePanelId(null)}
             />
           )}

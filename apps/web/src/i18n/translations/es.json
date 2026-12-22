@@ -6540,6 +6540,7 @@
       }
     ]
   ],
+  "7c26e39da5223207": "Se ejecuta en el equipo del propietario del hilo.",
   "69ca105f6ec74436": "Clipboard API is unavailable while copying thread link.",
   "2b8f395c7181185b": "Failed to copy thread link to the clipboard.",
   "daafa02c70a7cce4": "Could not update thread access",
@@ -9581,6 +9582,27 @@
   "08844bec126d4d2b": "El inicio de sesión en Dockyard 7 está desactivado en este equipo.",
   "adecf4013032e3c5": "Inicia sesión en Dockyard 7",
   "ac80762f91ec3577": "Dockyard 7 le dice a la página quién eres, así que se abre sin otro inicio de sesión.",
+  "bc756bb05f07b1b8": "Sigue instalado en este proyecto.",
+  "f01cdd66e85f2261": "Reiniciar panel lateral",
+  "68c9419d7a234f9b": "Detener panel lateral",
+  "bba1e3a22505b87f": "Iniciando…",
+  "691770a9f0ea5382": "Este panel lateral está detenido",
+  "7a4e5e17bc86fd03": "Iniciar",
+  "05edc7e46a9ee899": "Este panel lateral no está en ejecución",
+  "27523f86ee467200": "Este panel lateral ya no está instalado",
+  "3976923d603ca4c2": "Su proyecto ya no lo incluye.",
+  "de1f8890ce2d41e5": "¿Confiar en este panel lateral?",
+  "c445de99fd0a822d": "Lo añadió un agente. Ejecuta este comando en el equipo del hilo, con el mismo acceso que tú a los archivos y a la red.",
+  "2515943f0ee8d8ac": "Viene del t3.json de este repositorio. Ejecuta este comando en el equipo del hilo, con el mismo acceso que tú a los archivos y a la red.",
+  "d5e6cdd3fc328a2f": [
+    "en ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "74601fa042b27df5": "Confiar e iniciar",
+  "6f0282f51c301ef5": "Solo puede iniciarlo quien tenga permiso para usar los terminales de este equipo.",
   "9578b6cf5fc61185": "Los agentes de este hilo pueden usar estas herramientas mientras el panel está abierto.",
   "6a676baee24c6d31": ["Sugerido por ", ["panel"]],
   "5d812e275b4725a8": [
@@ -18958,6 +18980,23 @@
   "be7ff035ead03fdb": [["shortcut"], " para enviar"],
   "be81ceabbb653b72": ["Editando ", ["label"]],
   "be82bbfef472ab44": "No se encontraron ajustes",
+  "4174640fb6159449": "Paneles laterales",
+  "91d08e4d1e90ad3a": "Páginas web que sirve un comando en este equipo y que se muestran junto a un hilo. Los agentes pueden usar las herramientas que ofrece una página.",
+  "c9e4e9c7e7cd6873": "No hay paneles laterales",
+  "e268efd59b4270fd": "Añade un comando aquí o en el t3.json del repositorio, o pide a un agente que cree uno.",
+  "981dab61a6324306": "Introduce un nombre y un comando.",
+  "1fd3056e3d85a986": "El puerto debe ser un número entre 1024 y 65535.",
+  "0231aaf3f84e825a": "Usa al menos una letra de la a a la z, o un dígito, en el nombre.",
+  "efe78f6d5a0236fb": "Ya hay un panel lateral con este nombre.",
+  "c715754fde397642": "Añadir panel lateral",
+  "ad3bb72896be3bbf": "Añadido por un agente",
+  "026c4d6835cb9fd8": "De confianza",
+  "14790ca90ac2f2d2": "Aún no es de confianza",
+  "ff5092d594afcb31": "Editar panel lateral",
+  "98563babd238936a": "El comando sirve una página web en el puerto indicado por la variable PORT. Guarda sus datos en la carpeta que indica T3_SIDE_PANEL_STORAGE_DIR.",
+  "1938f83479ad1616": "Descripción (opcional)",
+  "165a5d734a29a5ef": "Carpeta (opcional)",
+  "86ac2602925f193f": "Puerto fijo (opcional)",
   "be82c3e203203181": "Cualquiera",
   "be844013061314d2": [
     [

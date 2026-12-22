@@ -1,0 +1,8 @@
+{
+  "name": "profiler-panel",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "speedscope": "1.25.0"
+  }
+}

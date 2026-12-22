@@ -1,6 +1,6 @@
 import { assert, describe, it } from "@effect/vitest";
 import { Provider, Story, Thread } from "../testkit/story/Story.ts";
-import { ProviderInstanceId, SidePanelId } from "@t3tools/contracts";
+import { ProviderInstanceId, SidePanelId, SidePanelPluginId } from "@t3tools/contracts";
 
 describe("Spec: Thread Fork, Side Chats & Merge Back", () => {
   const story = Story.make({ name: "thread-fork", threadGroupsEnabled: true });
@@ -35,7 +35,7 @@ describe("Spec: Thread Fork, Side Chats & Merge Back", () => {
   );
 
   it.effect(
-    "gives a fork its own copy of each side panel, once, and leaves the source alone",
+    "gives a fork its own copy of each Flamingo page, once, and the same local pages",
     () => {
       const parent = Thread.ref("panel-parent");
       const child = Thread.ref("panel-child");
@@ -43,11 +43,14 @@ describe("Spec: Thread Fork, Side Chats & Merge Back", () => {
       const page = (name: string) => `https://flamingo.semistrict.com/s/acme/${name}/`;
       const board = { id: SidePanelId.make("board"), name: "Board", url: page("board") };
       const copy = { ...board, url: page("board-copy") };
+      const plugin = SidePanelPluginId.make("logs");
+      const logs = { id: SidePanelId.make("logs"), name: "Logs", plugin };
       return story(
         Story.runningTurn(parent, "build a board"),
         Story.emit(Provider.turnCompleted(parent)),
         Story.when(Thread.setSidePanel(parent, "board", { name: "Board", url: page("board") })),
         Story.when(Thread.setSidePanel(parent, "notes", { name: "Notes", url: page("notes") })),
+        Story.when(Thread.setSidePanel(parent, "logs", { name: "Logs", plugin })),
 
         Story.when(Thread.fork(parent, child)),
         Story.when(Thread.fork(parent, side, { sideChat: true })),
@@ -56,8 +59,8 @@ describe("Spec: Thread Fork, Side Chats & Merge Back", () => {
         }),
         Story.projection(child, (p) => {
           assert.deepEqual(
-            p.thread.sidePanels?.map((panel) => panel.copyPending),
-            [true, true],
+            p.thread.sidePanels?.map((panel) => ("copyPending" in panel ? "copies" : panel)),
+            ["copies", "copies", logs],
           );
         }),
 
@@ -67,7 +70,7 @@ describe("Spec: Thread Fork, Side Chats & Merge Back", () => {
         Story.when(Thread.sidePanelCopied(child, "board", page("late-copy"))),
         Story.when(Thread.sidePanelCopied(child, "notes", page("notes-copy"))),
         Story.projection(child, (p) => {
-          assert.deepEqual(p.thread.sidePanels, [copy]);
+          assert.deepEqual(p.thread.sidePanels, [copy, logs]);
         }),
         Story.projection(parent, (p) => {
           assert.deepEqual(p.thread.sidePanels?.[0], board);

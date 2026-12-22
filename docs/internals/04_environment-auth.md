@@ -68,6 +68,21 @@ model.
   that prove the owner. Scopes do not: a paired guest can hold every one of them. Agents act as the
   owner through [`FlamingoClient`](../../apps/server/src/cloud/FlamingoClient.ts), whose tokens stay
   in this server. The statement for agents reaches more than a panel's, so no client can request it.
+- **A local side panel runs only a command a person saw.** Commands from `t3.json` or an agent run
+  as the server's OS user, so each starts only after a client session holding `terminal:operate`
+  approved the digest of its exact command, folder, and environment
+  ([`SidePanelApprovals`](../../apps/server/src/sidePanels/SidePanelApprovals.ts)). No MCP tool can
+  approve. The approval covers the command, not the files it runs: an agent that may edit those
+  files may already run commands.
+- **A side panel's page is untrusted, and its address is its credential.** The page is served from
+  this server's origin, so it is confined to an opaque origin by its own response headers, not only
+  by the frame around it: anything that forwards a page must keep
+  [that policy](../../apps/server/src/sidePanels/sidePanelPageScript.ts). A sandboxed page sends no
+  cookies, so the path holds a random grant tied to the session, the process run, and what the
+  viewer may do. Request logs leave the path out.
+- **Teammates only view a local side panel.** Their grant refuses every method but `GET` and `HEAD`
+  and drops what they send over a WebSocket. That is the boundary; blocking clicks in the page is
+  only courtesy. A page whose `GET` has effects still has them for a viewer.
 - **A project's worktree layout commands run only as a person approved them.** The commands come
   from the project folder's `t3.json` and run as the server's OS user, so each runs only after a
   client session holding `terminal:operate` approved its exact text for that project.

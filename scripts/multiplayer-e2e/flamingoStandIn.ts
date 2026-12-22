@@ -1,7 +1,7 @@
 // oxlint-disable effecttsgo/node-builtin-import -- standalone Playwright multiplayer E2E harness with no Effect runtime
 import * as NodeHttp from "node:http";
 import type * as NodeNet from "node:net";
-import { FLAMINGO_EMBED_PROTOCOL } from "../../packages/shared/src/flamingoEmbed.ts";
+import { SIDE_PANEL_PAGE_PROTOCOL } from "../../packages/shared/src/sidePanelPage.ts";
 
 /** A page that lists cards and lets anyone add one, speaking Flamingo's embed channel. */
 const pageHtml = (id: string) => `<!doctype html><meta charset="utf-8"><h3>${id}</h3>
@@ -14,7 +14,7 @@ const draw = ({ cards }) =>
   list.replaceChildren(...cards.map((card) => Object.assign(document.createElement("li"), { textContent: card })));
 document.querySelector("button").onclick = async () => draw(await api("add", { card: "Added on ${id}" }));
 addEventListener("message", async ({ data, ports: [port] }) => {
-  if (data?.protocol !== "${FLAMINGO_EMBED_PROTOCOL}" || data.type !== "init") return;
+  if (data?.protocol !== "${SIDE_PANEL_PAGE_PROTOCOL}" || data.type !== "init") return;
   port.onmessage = async ({ data: message }) => {
     if (message.type !== "clone") return;
     const { url } = await api("clone", { key: message.key });
@@ -23,7 +23,7 @@ addEventListener("message", async ({ data, ports: [port] }) => {
   draw(await api("read"));
   port.postMessage({ type: "state", state: "ready" });
 });
-parent.postMessage({ protocol: "${FLAMINGO_EMBED_PROTOCOL}", type: "ready" }, "*");
+parent.postMessage({ protocol: "${SIDE_PANEL_PAGE_PROTOCOL}", type: "ready" }, "*");
 </script>`;
 
 export interface FlamingoStandIn {

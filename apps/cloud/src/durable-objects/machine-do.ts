@@ -1,3 +1,5 @@
+import { SIDE_PANEL_PAGE_ROUTE_PREFIX } from "@t3tools/contracts/sidePanel";
+
 import { randomToken } from "../lib/crypto.ts";
 import { DurableObject } from "cloudflare:workers";
 import { userProfileStub, type AppEnv } from "../env.ts";
@@ -28,6 +30,23 @@ type CollabSocketAttachment = {
 };
 
 const MAX_COLLAB_SOCKETS = 64;
+
+const API_REQUEST_HEADERS = new Set([
+  "authorization",
+  "content-type",
+  "content-encoding",
+  "dpop",
+  "if-none-match",
+  "if-modified-since",
+  "accept",
+  "x-t3-orchestration-protocol",
+]);
+/**
+ * A side panel's page can send its own server any header. These are not from the page. Without
+ * `accept-encoding` the machine answers uncompressed, and the edge compresses for the browser.
+ */
+const EDGE_REQUEST_HEADER =
+  /^(?:cf-|x-forwarded-|x-real-ip$|host$|connection$|cdn-loop$|accept-encoding$)/;
 
 function isCollabRole(value: string): value is CollabRole {
   return value === "owner" || value === "collaborate" || value === "view";
@@ -405,29 +424,32 @@ export class MachineDO extends DurableObject<AppEnv> {
     const host = this.host;
     if (!host) return new Response(null, { status: 503 });
     const path = url.pathname + url.search;
-    if (url.pathname === "/ws" && request.headers.get("Upgrade")?.toLowerCase() === "websocket") {
+    const isSidePanel = url.pathname.startsWith(`${SIDE_PANEL_PAGE_ROUTE_PREFIX}/`);
+    if (
+      (url.pathname === "/ws" || isSidePanel) &&
+      request.headers.get("Upgrade")?.toLowerCase() === "websocket"
+    ) {
       const pair = new WebSocketPair();
       const id = randomToken();
       this.ctx.acceptWebSocket(pair[1], [id]);
       pair[1].serializeAttachment(id);
-      host.send(JSON.stringify(["open", id, path]));
-      return new Response(null, { status: 101, webSocket: pair[0] });
+      if (!isSidePanel) {
+        host.send(JSON.stringify(["open", id, path]));
+        return new Response(null, { status: 101, webSocket: pair[0] });
+      }
+      const offered = request.headers.get("Sec-WebSocket-Protocol");
+      const protocols = offered?.split(",").map((protocol) => protocol.trim()) ?? [];
+      host.send(JSON.stringify(["open", id, { path, protocols }]));
+      return new Response(null, {
+        status: 101,
+        webSocket: pair[0],
+        // The browser ends a connection that takes none of the protocols it offers.
+        headers: protocols[0] ? { "Sec-WebSocket-Protocol": protocols[0] } : {},
+      });
     }
     const headers: Record<string, string> = {};
     for (const [k, v] of request.headers) {
-      if (
-        [
-          "authorization",
-          "content-type",
-          "content-encoding",
-          "dpop",
-          "if-none-match",
-          "if-modified-since",
-          "accept",
-          "x-t3-orchestration-protocol",
-        ].includes(k)
-      )
-        headers[k] = v;
+      if (isSidePanel ? !EDGE_REQUEST_HEADER.test(k) : API_REQUEST_HEADERS.has(k)) headers[k] = v;
     }
     const body = request.body ? await request.arrayBuffer() : null;
     if (body && body.byteLength > 16 * 1024 * 1024) return new Response(null, { status: 413 });

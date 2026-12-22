@@ -43,8 +43,12 @@ export class SidePanelCallError extends Schema.TaggedError<SidePanelCallError>()
 ) {}
 
 const panelKey = (threadId: ThreadId, panelId: SidePanelId) => `${threadId}\u0000${panelId}`;
-const isSettled = (panel: ShownSidePanel) =>
-  panel.status !== "loading" && panel.status !== "copying";
+const UNSETTLED: ReadonlySet<ShownSidePanel["status"]> = new Set([
+  "loading",
+  "copying",
+  "starting",
+]);
+const isSettled = (panel: ShownSidePanel) => !UNSETTLED.has(panel.status);
 const failed = (error: string): SidePanelOutcome => ({ _tag: "failed", error });
 
 /**

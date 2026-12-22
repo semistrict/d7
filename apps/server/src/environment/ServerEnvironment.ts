@@ -242,6 +242,7 @@ export const make = Effect.gen(function* () {
       sideChats: true,
       terminalLayout: true,
       sidePanels: true,
+      sidePanelPlugins: true,
       vcsBranchStatus: true,
       inlineMessageContext: true,
       requiredWorktreeBootstrap: true,

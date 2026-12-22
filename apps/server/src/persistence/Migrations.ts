@@ -495,6 +495,7 @@ const migrationEntries = [
   [172, "LiveWindowReadIndexes", () => import("./Migrations/172_LiveWindowReadIndexes.ts")],
   [173, "SidePanelApprovals", () => import("./Migrations/173_SidePanelApprovals.ts")],
   [174, "DropSidePanelApprovals", () => import("./Migrations/174_DropSidePanelApprovals.ts")],
+  [175, "RestoreSidePanelApprovals", () => import("./Migrations/175_RestoreSidePanelApprovals.ts")],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);

@@ -120,7 +120,11 @@ import * as SecretResolver from "./secrets/SecretResolver.ts";
 import * as ProviderInstanceRegistryHydration from "./provider/ProviderInstanceRegistryHydration.ts";
 import * as ProviderHostPathWatcher from "./provider/ProviderHostPathWatcher.ts";
 import * as ProjectSettingsOverrideSweep from "./provider/ProjectSettingsOverrideSweep.ts";
+import * as SidePanelApprovals from "./sidePanels/SidePanelApprovals.ts";
 import * as SidePanelBroker from "./sidePanels/SidePanelBroker.ts";
+import * as SidePanelPages from "./sidePanels/SidePanelPages.ts";
+import * as SidePanelPlugins from "./sidePanels/SidePanelPlugins.ts";
+import * as SidePanelProcesses from "./sidePanels/SidePanelProcesses.ts";
 import * as TerminalLayoutBroker from "./terminal/TerminalLayoutBroker.ts";
 import * as TerminalManager from "./terminal/Manager.ts";
 import * as McpHttpServer from "./mcp/McpHttpServer.ts";
@@ -630,6 +634,19 @@ const layerDevice = DeviceService.layer.pipe(
   Layer.provide(NetService.layer),
 );
 
+const layerSidePanels = Layer.merge(
+  SidePanelBroker.layer,
+  Layer.merge(
+    SidePanelPages.layer,
+    SidePanelPlugins.layer.pipe(
+      Layer.provide(
+        Layer.mergeAll(ProjectStore.layer, T3ProjectFileLoader.layer, SidePanelApprovals.layer),
+      ),
+      Layer.provide(layerServerSettings),
+    ),
+  ).pipe(Layer.provide(SidePanelProcesses.layer.pipe(Layer.provide(NetService.layer)))),
+);
+
 const layerWorkspaceEntries = WorkspaceEntries.layer.pipe(Layer.provide(WorkspacePaths.layer));
 
 const layerWorkspaceFileSystem = WorkspaceFileSystem.layer.pipe(
@@ -1046,6 +1063,7 @@ const layerMakeRoutes = Layer.mergeAll(
     GuestHttp.layer,
     LinkThreadHttp.layer,
     DeviceHubProxy.layer,
+    SidePanelPages.routeLayer,
     ServerBrowserStream.routeLayer,
     PreviewTunnel.routeLayer,
     ServerHttp.layerStaticAndDevRoute,
@@ -1519,7 +1537,7 @@ const layerMakeServer = Layer.unwrap(
 
     return layerServerApplication.pipe(
       Layer.provide(CloudLink.layer.pipe(Layer.provideMerge(ConnectReachability.layer))),
-      Layer.provideMerge(SidePanelBroker.layer),
+      Layer.provideMerge(layerSidePanels),
       Layer.provideMerge(layerRuntimeServices),
       // Serve and session recovery can shut down together while the HTTP listener still owns its port.
       Layer.merge(layerTailscaleServe),

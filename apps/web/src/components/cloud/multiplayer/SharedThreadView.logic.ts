@@ -6,6 +6,8 @@ import {
 import {
   OrchestrationV2ThreadProjection,
   OrchestrationV2ThreadStreamItem,
+  SharedSidePanelPages,
+  SIDE_PANEL_PAGE_ROUTE_PREFIX,
 } from "@t3tools/contracts";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -44,6 +46,7 @@ export type SharedThreadServerFrame =
       readonly type: "cached-snapshot";
       readonly snapshot: SyncedThreadSnapshot;
     }
+  | SharedSidePanelPages
   | { readonly type: "revoked"; readonly reason: string }
   | { readonly type: "error"; readonly message: string }
   | { readonly type: "pong" };
@@ -59,6 +62,8 @@ export interface SharedThreadStreamState extends ThreadStreamState {
   readonly connectionStatus: SharedThreadConnectionStatus;
   readonly terminalError: SharedThreadTerminalError | null;
   readonly lastError: string | null;
+  /** Where to look at the thread's local pages that are running on its owner's machine. */
+  readonly sidePanelPages: SharedSidePanelPages["pages"];
 }
 
 export type SharedThreadStreamAction =
@@ -73,14 +78,25 @@ export const initialSharedThreadStreamState: SharedThreadStreamState = {
   connectionStatus: "connecting",
   terminalError: null,
   lastError: null,
+  sidePanelPages: [],
 };
 
 const decodeThreadStreamItem = Schema.decodeUnknownOption(
   Schema.toCodecJson(OrchestrationV2ThreadStreamItem),
 );
+const decodeSidePanelPages = Schema.decodeUnknownOption(SharedSidePanelPages);
 const decodeThreadProjection = Schema.decodeUnknownOption(
   Schema.toCodecJson(OrchestrationV2ThreadProjection),
 );
+
+const isSidePanelPageUrl = (input: string) => {
+  const url = URL.parse(input);
+  return (
+    url !== null &&
+    /^https?:$/.test(url.protocol) &&
+    url.pathname.startsWith(`${SIDE_PANEL_PAGE_ROUTE_PREFIX}/`)
+  );
+};
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
@@ -173,6 +189,14 @@ export function parseSharedThreadServerFrame(raw: string): SharedThreadServerFra
       const snapshot = parseSyncedThreadSnapshot(parsed.snapshot);
       return snapshot === null ? null : { type: "cached-snapshot", snapshot };
     }
+    case "side-panels": {
+      const decoded = decodeSidePanelPages(parsed);
+      if (Option.isNone(decoded)) return null;
+      return {
+        type: "side-panels",
+        pages: decoded.value.pages.filter(({ url }) => isSidePanelPageUrl(url)),
+      };
+    }
     case "revoked": {
       return {
         type: "revoked",
@@ -252,6 +276,8 @@ export function applySharedThreadStreamAction(
           role: action.role,
         },
         lastError: null,
+        // The machine says again once it is back.
+        ...(action.live ? {} : { sidePanelPages: [] }),
       };
     }
     case "thread": {
@@ -282,6 +308,9 @@ export function applySharedThreadStreamAction(
         ...next,
         lastError: null,
       };
+    }
+    case "side-panels": {
+      return { ...state, sidePanelPages: action.pages };
     }
     case "revoked": {
       return {

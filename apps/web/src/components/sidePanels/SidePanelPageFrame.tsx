@@ -1,23 +1,23 @@
 import {
-  FLAMINGO_THEME_TOKENS,
-  type FlamingoAppearance,
-  type FlamingoEmbedInit,
-} from "@t3tools/shared/flamingoEmbed";
+  SIDE_PANEL_THEME_TOKENS,
+  type SidePanelAppearance,
+  type SidePanelPageInit,
+} from "@t3tools/shared/sidePanelPage";
 import { useEffect, useEffectEvent, useLayoutEffect, useRef } from "react";
 
 import { useTheme } from "~/hooks/useTheme";
 import { identifyToFlamingo } from "~/lib/dockyardApi";
 import { useOwnerWindow } from "~/lib/ownerWindow";
 import {
-  connectFlamingoFrame,
-  type FlamingoFrame,
-  type FlamingoFrameEvents,
-} from "~/sidePanels/flamingoFrame";
+  connectSidePanelFrame,
+  type SidePanelFrame,
+  type SidePanelFrameEvents,
+} from "~/sidePanels/sidePanelFrame";
 
-function themeOf(view: Window, appearance: FlamingoAppearance) {
+function themeOf(view: Window, appearance: SidePanelAppearance) {
   const styles = view.getComputedStyle(view.document.documentElement);
   const tokens = Object.fromEntries(
-    FLAMINGO_THEME_TOKENS.flatMap((name) => {
+    SIDE_PANEL_THEME_TOKENS.flatMap((name) => {
       const value = styles.getPropertyValue(`--${name}`).trim();
       return value === "" ? [] : [[name, value]];
     }),
@@ -25,41 +25,58 @@ function themeOf(view: Window, appearance: FlamingoAppearance) {
   return { appearance, tokens };
 }
 
-/** A Flamingo page in the app's colors. `onConnect` gets null once the frame is gone. */
-export function FlamingoPageFrame({
+/**
+ * Flamingo's pages need their own origin to reach their data, and are never on the app's. A plugin's
+ * page comes from this environment's own address, so it gets no origin at all: with one it could
+ * act as the user.
+ */
+const SANDBOX = {
+  flamingo:
+    "allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox allow-downloads",
+  plugin: "allow-scripts allow-forms",
+};
+
+/** A side panel's page in the app's colors. `onConnect` gets null once the frame is gone. */
+export function SidePanelPageFrame({
+  kind,
   src,
   title,
   context,
   onConnect,
   ...events
-}: FlamingoFrameEvents & {
+}: SidePanelFrameEvents & {
+  readonly kind: keyof typeof SANDBOX;
   readonly src: string;
   readonly title: string;
-  readonly context: FlamingoEmbedInit["context"];
-  readonly onConnect: (frame: FlamingoFrame | null) => void;
+  readonly context: SidePanelPageInit["context"];
+  readonly onConnect?: (frame: SidePanelFrame | null) => void;
 }) {
   const view = useOwnerWindow();
   const appearance = useTheme().resolvedTheme === "light" ? "light" : "dark";
   const iframe = useRef<HTMLIFrameElement>(null);
-  const connection = useRef<FlamingoFrame>(null);
+  const connection = useRef<SidePanelFrame>(null);
 
   const initEvent = useEffectEvent(() => ({ ...themeOf(view, appearance), context }));
   const stateEvent = useEffectEvent(events.onState);
   const toolsEvent = useEffectEvent(events.onTools);
   const suggestPromptEvent = useEffectEvent(events.onSuggestPrompt);
   const connect = useEffectEvent((element: HTMLIFrameElement) => {
-    const frame = connectFlamingoFrame(element, {
+    const frame = connectSidePanelFrame(element, {
       init: initEvent,
-      identify: (organization) => identifyToFlamingo(element.src, organization),
+      ...(kind === "flamingo"
+        ? {
+            identify: (organization: string) => identifyToFlamingo(element.src, organization),
+          }
+        : {}),
       onState: stateEvent,
       onTools: toolsEvent,
       onSuggestPrompt: suggestPromptEvent,
     });
     connection.current = frame;
-    onConnect(frame);
+    onConnect?.(frame);
     return frame;
   });
-  const disconnected = useEffectEvent(() => onConnect(null));
+  const disconnected = useEffectEvent(() => onConnect?.(null));
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- listens for the page before it can load and speak
   useLayoutEffect(() => {
@@ -89,10 +106,9 @@ export function FlamingoPageFrame({
       ref={iframe}
       src={src}
       title={title}
-      // oxlint-disable-next-line react/iframe-missing-sandbox -- Flamingo needs its own origin to reach its data; `src` is never on the app's origin
-      sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox allow-downloads"
-      allow="clipboard-write; fullscreen"
-      referrerPolicy="origin"
+      sandbox={SANDBOX[kind]}
+      allow={kind === "flamingo" ? "clipboard-write; fullscreen" : "clipboard-write"}
+      referrerPolicy={kind === "flamingo" ? "origin" : "no-referrer"}
       style={{ colorScheme: appearance }}
       className="block size-full border-0 bg-background"
     />

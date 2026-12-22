@@ -262,6 +262,8 @@ import { withSocketHeartbeat } from "./socketHeartbeat.ts";
 import * as ServerBrowser from "./preview/ServerBrowser.ts";
 import * as DeviceService from "./device/DeviceService.ts";
 import * as SidePanelBroker from "./sidePanels/SidePanelBroker.ts";
+import * as SidePanelPages from "./sidePanels/SidePanelPages.ts";
+import * as SidePanelPlugins from "./sidePanels/SidePanelPlugins.ts";
 import { remoteSshDeviceHosts } from "./device/localSshDeviceHost.ts";
 import * as PreviewManager from "./preview/Manager.ts";
 import { issueAssetUrl } from "./assets/AssetAccess.ts";
@@ -3395,6 +3397,8 @@ const layerWsRpc = (
         const scheduledTasks = yield* ScheduledTasks.ScheduledTaskService;
         const homeWidgets = yield* HomeWidgets.HomeWidgetService;
         const sidePanels = yield* SidePanelBroker.SidePanelBroker;
+        const sidePanelPlugins = yield* SidePanelPlugins.SidePanelPlugins;
+        const sidePanelPages = yield* SidePanelPages.SidePanelPages;
         const workflows = yield* Workflows.Workflows;
         const workflowDefinitions = yield* WorkflowRuntime.WorkflowDefinitions;
         // The service's messages are built from its own attributes, so they are safe to send.
@@ -3992,6 +3996,16 @@ const layerWsRpc = (
           [WS_METHODS.sidePanelsConnect]: (input) => sidePanels.connect(input.clientId),
           [WS_METHODS.sidePanelsReport]: (input) => sidePanels.report(input),
           [WS_METHODS.sidePanelsRespond]: (input) => sidePanels.respond(input),
+          [WS_METHODS.sidePanelsPlugins]: ({ projectId }) =>
+            sidePanelPlugins.subscribe(projectId).pipe(Stream.map((plugins) => ({ plugins }))),
+          [WS_METHODS.sidePanelsStartPlugin]: (input) => sidePanelPlugins.start(input),
+          [WS_METHODS.sidePanelsStopPlugin]: (input) => sidePanelPlugins.stop(input),
+          [WS_METHODS.sidePanelsPage]: (input) =>
+            Effect.flatMap(sidePanelPlugins.run(input), (run) =>
+              sidePanelPages.forSession(run, currentSessionId, {
+                viewOnly: !currentSession.scopes.includes(AuthTerminalOperateScope),
+              }),
+            ),
           [WS_METHODS.homeWidgetsSubscribe]: (_input) => homeWidgets.subscribeList(),
           [WS_METHODS.homeWidgetsApplyEdits]: (input) =>
             Effect.annotateCurrentSpan({ "home_widget.id": input.id }).pipe(

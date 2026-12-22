@@ -60,6 +60,7 @@ Add `"$schema": "https://t3.codes/schema/t3.json"` for editor autocomplete and v
 | `ignoreRepositories`         | Repo-relative paths to exclude in [multi-repo projects](./multi-repo-projects.md).                                                                                                            |
 | `worktreeLayout`             | Custom `{ "create": "...", "remove": "..." }` commands for multi-repo or custom worktrees (requires approval; see [Custom worktree layout](./multi-repo-projects.md#custom-worktree-layout)). |
 | `scripts`                    | Up to 50 project actions (see below).                                                                                                                                                         |
+| `sidePanels`                 | Up to 50 [side panels](./side-panels.md): local web pages shown beside a thread. Each person approves one before it runs.                                                                     |
 
 ## Project actions (`scripts`)
 

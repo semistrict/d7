@@ -1,0 +1,25 @@
+{
+  "$schema": "https://t3.codes/schema/t3.json",
+  "sidePanels": [
+    {
+      "id": "gh-tests",
+      "name": "CI Test Results",
+      "description": "GitHub Actions CI test results viewer. Its tools inspect failing tests, filter by status, and re-run failed jobs.",
+      "command": "node ./panels/gh-test-results/server.mjs"
+    },
+    {
+      "id": "architecture",
+      "name": "Architecture",
+      "description": "Excalidraw canvas holding this repo's architecture diagram. Its tools read it, draw on it, and highlight parts of it.",
+      "command": "node ./server.mjs",
+      "cwd": "panels/architecture"
+    },
+    {
+      "id": "profiler",
+      "name": "Profiler",
+      "description": "speedscope flamegraph of this repo's search benchmark. Its tools record a CPU profile, read the hottest functions, and point at them.",
+      "command": "node ./server.mjs",
+      "cwd": "panels/profiler"
+    }
+  ]
+}

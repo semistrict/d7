@@ -18,6 +18,7 @@ import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as SessionStore from "../auth/SessionStore.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import * as LoopbackProxy from "../loopbackProxy.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -171,7 +172,7 @@ it.live("closes an upstream socket that is still connecting without an unhandled
     // Handshake headers, as Simlock's routes send, select the `ws` package over the global WebSocket.
     const upstream = yield* Socket.makeWebSocket(`ws://127.0.0.1:${address.port}`, {
       headers: { authorization: "Bearer test" },
-    }).pipe(Effect.provide(DeviceHubProxy.upstreamWebSocketConstructor));
+    }).pipe(Effect.provide(LoopbackProxy.layerUpstreamWebSocketConstructor));
     const reading = yield* Effect.forkChild(
       Effect.scoped(Effect.flatMap(upstream.reader, ({ pull }) => pull)),
     );

@@ -1,9 +1,10 @@
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
-import type {
-  EnvironmentId,
-  MessageAuthorAttribution,
-  OrchestrationV2ProjectedTurnItem,
-  ThreadId,
+import {
+  type EnvironmentId,
+  isPluginSidePanel,
+  type MessageAuthorAttribution,
+  type OrchestrationV2ProjectedTurnItem,
+  type ThreadId,
 } from "@t3tools/contracts";
 import { useNavigate, useRouter } from "@tanstack/react-router";
 import { useGT } from "gt-react";
@@ -118,7 +119,10 @@ export function useForkSharedThread(source: {
       return gt`The fork was created, but it has not reached this window yet. Open it from the sidebar.`;
     }
     if (configs.get(launched.environmentId)?.environment.capabilities.sidePanels === true) {
-      for (const { id, name, url } of projection.thread.sidePanels ?? []) {
+      for (const panel of projection.thread.sidePanels ?? []) {
+        // The other thread's local pages are on its owner's machine.
+        if (isPluginSidePanel(panel)) continue;
+        const { id, name, url } = panel;
         const added = await setSidePanel({
           environmentId: launched.environmentId,
           input: {

@@ -6553,6 +6553,7 @@
       }
     ]
   ],
+  "7c26e39da5223207": "Il s’exécute sur la machine du propriétaire du fil.",
   "69ca105f6ec74436": "Clipboard API is unavailable while copying thread link.",
   "2b8f395c7181185b": "Failed to copy thread link to the clipboard.",
   "daafa02c70a7cce4": "Could not update thread access",
@@ -9611,6 +9612,27 @@
   "08844bec126d4d2b": "La connexion à Dockyard 7 est désactivée sur cette machine.",
   "adecf4013032e3c5": "Connectez-vous à Dockyard 7",
   "ac80762f91ec3577": "Dockyard 7 indique à la page qui vous êtes : elle s’ouvre sans autre connexion.",
+  "bc756bb05f07b1b8": "Il reste installé dans ce projet.",
+  "f01cdd66e85f2261": "Redémarrer le panneau latéral",
+  "68c9419d7a234f9b": "Arrêter le panneau latéral",
+  "bba1e3a22505b87f": "Démarrage…",
+  "691770a9f0ea5382": "Ce panneau latéral est arrêté",
+  "7a4e5e17bc86fd03": "Démarrer",
+  "05edc7e46a9ee899": "Ce panneau latéral ne fonctionne pas",
+  "27523f86ee467200": "Ce panneau latéral n’est plus installé",
+  "3976923d603ca4c2": "Son projet ne le contient plus.",
+  "de1f8890ce2d41e5": "Faire confiance à ce panneau latéral ?",
+  "c445de99fd0a822d": "Un agent l’a ajouté. Il exécute cette commande sur la machine du fil, avec le même accès que vous aux fichiers et au réseau.",
+  "2515943f0ee8d8ac": "Il provient du t3.json de ce dépôt. Il exécute cette commande sur la machine du fil, avec le même accès que vous aux fichiers et au réseau.",
+  "d5e6cdd3fc328a2f": [
+    "dans ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "74601fa042b27df5": "Faire confiance et lancer",
+  "6f0282f51c301ef5": "Seule une personne autorisée à utiliser les terminaux de cette machine peut le démarrer.",
   "9578b6cf5fc61185": "Les agents de ce fil peuvent utiliser ces outils tant que le panneau est ouvert.",
   "6a676baee24c6d31": ["Suggéré par ", ["panel"]],
   "5d812e275b4725a8": [
@@ -19015,6 +19037,23 @@
   "be7ff035ead03fdb": [["shortcut"], " pour envoyer"],
   "be81ceabbb653b72": ["Modification de ", ["label"]],
   "be82bbfef472ab44": "Aucun paramètre trouvé",
+  "4174640fb6159449": "Panneaux latéraux",
+  "91d08e4d1e90ad3a": "Pages web servies par une commande sur cette machine et affichées à côté d’un fil. Les agents peuvent utiliser les outils qu’une page propose.",
+  "c9e4e9c7e7cd6873": "Aucun panneau latéral",
+  "e268efd59b4270fd": "Ajoutez une commande ici ou dans le t3.json du dépôt, ou demandez à un agent d’en créer un.",
+  "981dab61a6324306": "Saisissez un nom et une commande.",
+  "1fd3056e3d85a986": "Le port doit être un nombre compris entre 1024 et 65535.",
+  "0231aaf3f84e825a": "Utilisez au moins une lettre de a à z, ou un chiffre, dans le nom.",
+  "efe78f6d5a0236fb": "Un panneau latéral porte déjà ce nom.",
+  "c715754fde397642": "Ajouter un panneau latéral",
+  "ad3bb72896be3bbf": "Ajouté par un agent",
+  "026c4d6835cb9fd8": "Approuvé",
+  "14790ca90ac2f2d2": "Pas encore approuvé",
+  "ff5092d594afcb31": "Modifier le panneau latéral",
+  "98563babd238936a": "La commande sert une page web sur le port indiqué par la variable PORT. Elle conserve ses données dans le dossier indiqué par T3_SIDE_PANEL_STORAGE_DIR.",
+  "1938f83479ad1616": "Description (facultatif)",
+  "165a5d734a29a5ef": "Dossier (facultatif)",
+  "86ac2602925f193f": "Port fixe (facultatif)",
   "be82c3e203203181": "Tout le monde",
   "be844013061314d2": [
     [

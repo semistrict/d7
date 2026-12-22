@@ -474,6 +474,7 @@ const T3_MCP_TOOL_DEFINITIONS = {
   ),
   side_panel_list: tool(["List", "Listing", "Listed", "side panels"], "side-panel-read"),
   side_panel_open: tool(["Open", "Opening", "Opened", "a side panel"], "side-panel-use"),
+  side_panel_add: tool(["Add", "Adding", "Added", "a side panel"], "side-panel-use"),
   side_panel_call: tool(["Use", "Using", "Used", "a side panel"], "side-panel-use"),
   side_panel_remove: tool(["Remove", "Removing", "Removed", "a side panel"], "side-panel-use"),
   flamingo_search: tool(["Find", "Finding", "Found", "Flamingo tools"], "side-panel-read"),

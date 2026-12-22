@@ -1,9 +1,15 @@
-import type { OrchestratorMcpFailure, ThreadId, ThreadSidePanel } from "@t3tools/contracts";
+import type {
+  FlamingoSidePanel,
+  OrchestratorMcpFailure,
+  ThreadId,
+  ThreadSidePanel,
+} from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 
 import * as FlamingoClient from "../cloud/FlamingoClient.ts";
+import { flamingoSidePanels } from "./threadSidePanels.ts";
 
 type Client = typeof FlamingoClient.FlamingoClient.Service;
 type Panels = ReadonlyArray<ThreadSidePanel>;
@@ -11,7 +17,7 @@ type Panels = ReadonlyArray<ThreadSidePanel>;
 const MAX_THREADS = 500;
 
 /** The organization that owns a page, which Flamingo puts in its address. */
-const organizationOf = ({ url }: ThreadSidePanel) =>
+const organizationOf = ({ url }: FlamingoSidePanel) =>
   /^\/sites\/(tnt_[0-9a-f]{20})\//.exec(new URL(url).pathname)?.[1];
 
 /**
@@ -41,7 +47,7 @@ const make = Effect.gen(function* () {
     panels: Panels,
   ): Effect.fn.Return<string, OrchestratorMcpFailure> {
     const known = chosen.get(threadId);
-    const shown = panels.flatMap((panel) => organizationOf(panel) ?? []);
+    const shown = flamingoSidePanels(panels).flatMap((panel) => organizationOf(panel) ?? []);
     if (known !== undefined && (shown.length === 0 || shown.includes(known))) return known;
     const active = client.organization(null);
     // A page from a workspace the account is not in says nothing about where to build.

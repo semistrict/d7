@@ -66,6 +66,7 @@ import {
   useSidePanelSuggestionStore,
 } from "../sidePanels/sidePanelSuggestionStore";
 import { openAddSidePanelDialog } from "./sidePanels/AddSidePanelDialog";
+import { useAddInstalledSidePanel } from "./sidePanels/installedSidePanels";
 import { sidePanelSuggestionBannerItem } from "./sidePanels/sidePanelSuggestionBannerItem";
 import {
   filterNonRolledBackSubagentShells,
@@ -133,6 +134,7 @@ import {
   type OrchestrationV2ProjectedTurnItem,
   type ScopedThreadRef,
   SidePanelId,
+  isPluginSidePanel,
   type ThreadSidePanel,
   type ThreadContextRecord,
   type ThreadId,
@@ -2360,9 +2362,10 @@ export default function ChatView(props: ChatViewProps) {
     () => (embedded || poppedOut ? undefined : subscribeSnapShotComposerFocus(focusComposerStable)),
     [embedded, poppedOut, focusComposerStable],
   );
-  const sidePanelsOffered =
-    !embedded &&
-    environmentById.get(environmentId)?.serverConfig?.environment.capabilities.sidePanels === true;
+  const sidePanelCapabilities =
+    environmentById.get(environmentId)?.serverConfig?.environment.capabilities;
+  const sidePanelsOffered = !embedded && sidePanelCapabilities?.sidePanels === true;
+  const localSidePanelsOffered = sidePanelCapabilities?.sidePanelPlugins === true;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- holds the environment's side panel requests open, so its agents can open panels here
   useEffect(
     () =>
@@ -2385,8 +2388,11 @@ export default function ChatView(props: ChatViewProps) {
     useRightPanelStore.getState().openSidePanel(routeThreadRef, panelId),
   );
   const addSidePanelStable = useStableCallback(() => openAddSidePanelDialog(routeThreadRef));
+  const addInstalledSidePanel = useAddInstalledSidePanel(routeThreadRef);
   const uncopiedSidePanelIds = canOperateThread
-    ? sidePanels.flatMap((panel) => (panel.copyPending ? [panel.id] : [])).join("\n")
+    ? sidePanels
+        .flatMap((panel) => (!isPluginSidePanel(panel) && panel.copyPending ? [panel.id] : []))
+        .join("\n")
     : "";
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a fork's panels get their own copy from the page itself, which only an open panel can ask
   useEffect(() => {
@@ -4349,6 +4355,7 @@ export default function ChatView(props: ChatViewProps) {
       }}
       issuesSupported={serverConfig?.environment.capabilities.issues === true}
       sidePanels={sidePanels}
+      sidePanelProjectId={activeThread.projectId}
       threadTitle={activeThread.title}
       canOperateThread={canOperateThread}
       files={{
@@ -5221,6 +5228,14 @@ export default function ChatView(props: ChatViewProps) {
                   panels: sidePanels,
                   onOpen: openSidePanelStable,
                   onAdd: canOperateThread ? addSidePanelStable : undefined,
+                  installed:
+                    canOperateThread && activeThread.projectId !== null && localSidePanelsOffered
+                      ? {
+                          environmentId,
+                          projectId: activeThread.projectId,
+                          onAdd: addInstalledSidePanel,
+                        }
+                      : undefined,
                 }
               : undefined
           }

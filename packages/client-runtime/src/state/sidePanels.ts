@@ -24,5 +24,22 @@ export function createSidePanelEnvironmentAtoms<R, E>(
       label: "environment-data:side-panels:respond",
       tag: WS_METHODS.sidePanelsRespond,
     }),
+    plugins: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+      label: "environment-data:side-panels:plugins",
+      tag: WS_METHODS.sidePanelsPlugins,
+      idleTtlMs: 5_000,
+    }),
+    startPlugin: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:side-panels:start-plugin",
+      tag: WS_METHODS.sidePanelsStartPlugin,
+    }),
+    stopPlugin: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:side-panels:stop-plugin",
+      tag: WS_METHODS.sidePanelsStopPlugin,
+    }),
+    page: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:side-panels:page",
+      tag: WS_METHODS.sidePanelsPage,
+    }),
   };
 }

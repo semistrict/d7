@@ -5,6 +5,8 @@ import {
   OrchestrationV2ShellSnapshotJson,
   OrchestrationV2ThreadProjectionJson,
   OrchestrationV2ThreadStreamItem,
+  SharedSidePanelPages,
+  SIDE_PANEL_PAGE_ROUTE_PREFIX,
   ThreadId,
 } from "@t3tools/contracts";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -37,6 +39,7 @@ import { OrchestrationEventStore } from "../persistence/OrchestrationEventStore.
 import { ManagedPolicy } from "../policy/ManagedPolicy.ts";
 import { ProjectEnrichmentService } from "../project/ProjectEnrichmentService.ts";
 import { allowsConnect } from "../policy/managedLimits.ts";
+import * as ViewerSidePanels from "../sidePanels/ViewerSidePanels.ts";
 
 const { Agent, buildConnector, WebSocket, request, fetch } = loadUndici();
 
@@ -49,9 +52,36 @@ const CollabThreadFrame = Schema.Struct({
 const encodeCollabThreadFrame = Schema.encodeEffect(
   Schema.fromJsonString(Schema.toCodecJson(CollabThreadFrame)),
 );
+const encodeSharedSidePanelPages = Schema.encodeEffect(Schema.fromJsonString(SharedSidePanelPages));
 const decodeAuthorAttribution = Schema.decodeUnknownOption(MessageAuthorAttribution);
 
 const MAX_COLLAB_STREAMS = 64;
+
+const API_REQUEST_HEADERS = [
+  "authorization",
+  "dpop",
+  "content-type",
+  "content-encoding",
+  "x-t3-orchestration-protocol",
+  "if-none-match",
+  "if-modified-since",
+  "accept",
+];
+const decodeHttpMethod = Schema.decodeUnknownOption(
+  Schema.Literals(["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]),
+);
+const isSidePanelPath = (path: string) => path.startsWith(`${SIDE_PANEL_PAGE_ROUTE_PREFIX}/`);
+
+/** The app's own socket comes as its path. A side panel's also names its subprotocols. */
+const decodeSocketOpen = Schema.decodeUnknownOption(
+  Schema.Union([
+    Schema.String.check(Schema.isStartingWith("/ws?")),
+    Schema.Struct({
+      path: Schema.String.check(Schema.isStartingWith(`${SIDE_PANEL_PAGE_ROUTE_PREFIX}/`)),
+      protocols: Schema.Array(Schema.String),
+    }),
+  ]),
+);
 
 type HttpCall = {
   path: string;
@@ -75,22 +105,17 @@ async function localRequest(
     )
   )
     throw new Error("Unexpected machine request");
-  const headers: Record<string, string> = { host, "x-forwarded-proto": forwardedProto };
-  for (const key of [
-    "authorization",
-    "dpop",
-    "content-type",
-    "content-encoding",
-    "x-t3-orchestration-protocol",
-    "if-none-match",
-    "if-modified-since",
-    "accept",
-  ]) {
+  const isSidePanel = isSidePanelPath(url.pathname);
+  const headers: Record<string, string> = {};
+  for (const key of isSidePanel ? Object.keys(call.headers) : API_REQUEST_HEADERS) {
     const value = call.headers[key];
     if (value) headers[key] = value;
   }
+  headers.host = host;
+  headers["x-forwarded-proto"] = forwardedProto;
+  const method = Option.getOrElse(decodeHttpMethod(call.method), () => "GET" as const);
   const res = await request(url, {
-    method: call.method === "POST" ? "POST" : "GET",
+    method: isSidePanel || method === "POST" ? method : "GET",
     headers,
     body: call.body ? Buffer.from(call.body, "base64") : null,
     signal: AbortSignal.timeout(29000),
@@ -246,13 +271,18 @@ function bridge(
         return;
       }
       if (op === "open") {
-        const openPath = typeof value === "string" ? value : "";
-        if (!openPath.startsWith("/ws?") || clients.size >= 128) {
+        const opening = decodeSocketOpen(value);
+        if (Option.isNone(opening) || clients.size >= 128) {
           send("close", id);
           return;
         }
-        const client = new WebSocket("ws://" + input.host + openPath, {
+        const { path, protocols } =
+          typeof opening.value === "string"
+            ? { path: opening.value, protocols: [] }
+            : opening.value;
+        const client = new WebSocket("ws://" + input.host + path, {
           dispatcher,
+          protocols: [...protocols],
           headers: { "x-forwarded-proto": input.forwardedProto },
         });
         client.binaryType = "arraybuffer";
@@ -306,6 +336,7 @@ export const layer = Layer.effect(
     const enrichment = yield* ProjectEnrichmentService;
     const events = yield* OrchestrationEventStore;
     const random = yield* SecureRandom.SecureRandom;
+    const viewerSidePanels = yield* ViewerSidePanels.make;
     const mint = Effect.fn("DockyardMachine.mint")(function* (thumbprint: string) {
       // Dockyard 7 authenticates the machine owner before relaying here; never prompt for peer approval.
       const issued = yield* auth.issueConnectCredential({
@@ -340,6 +371,8 @@ export const layer = Layer.effect(
     });
     const openCollab = Effect.fn("DockyardMachine.openCollab")(function* (
       threadId: string,
+      /** Where the viewer's browser reaches this machine. */
+      machineOrigin: string,
       emit: (json: string) => void,
       close: (reason?: string) => void,
     ) {
@@ -397,10 +430,20 @@ export const layer = Layer.effect(
         Stream.concat(liveItems),
         withLiveTextDeltas,
       );
-      yield* Stream.runForEach(stream, (item) =>
+      const sidePanels = viewerSidePanels(id).pipe(
+        Stream.map((pages) =>
+          pages.map(({ panelId, path }) => ({ panelId, url: `${machineOrigin}${path}` })),
+        ),
+        Stream.runForEach((pages) =>
+          Effect.map(encodeSharedSidePanelPages({ type: "side-panels", pages }), emit),
+        ),
+      );
+      yield* Effect.scoped(
         Effect.gen(function* () {
-          const encoded = yield* encodeCollabThreadFrame({ type: "thread", item });
-          emit(encoded);
+          yield* Effect.forkScoped(sidePanels);
+          yield* Stream.runForEach(stream, (item) =>
+            Effect.map(encodeCollabThreadFrame({ type: "thread", item }), emit),
+          );
         }),
       );
       close(deleted ? "Thread deleted." : undefined);
@@ -556,7 +599,9 @@ export const layer = Layer.effect(
                   mint: (thumbprint) => run(mint(thumbprint)),
                   sync,
                   openCollab: (threadId, emit, close, collabSignal) =>
-                    run(openCollab(threadId, emit, close), { signal: collabSignal }),
+                    run(openCollab(threadId, `${url.protocol}//${host}`, emit, close), {
+                      signal: collabSignal,
+                    }),
                   promptCollab: (payload) => run(promptCollab(payload)),
                 },
                 signal,

@@ -198,7 +198,7 @@ function readLaptopThread(laptop: LocalLaptopInstance, threadId: string) {
           worktreePath: string | null;
           historyOrigin?: string;
           modelSelection: { instanceId: string };
-          sidePanels?: ReadonlyArray<{ name: string; url: string; copyPending?: true }>;
+          sidePanels?: ReadonlyArray<{ name: string; url?: string; copyPending?: true }>;
         })
       : null;
   } finally {
@@ -221,7 +221,8 @@ async function waitForCopiedPanel(laptop: LocalLaptopInstance, threadId: string)
     .frameLocator(`iframe[title="${panel.name}"]`)
     .getByText("Use one key per order")
     .waitFor({ timeout: 15_000 });
-  return panel;
+  assert(panel.url, "The copy must be a Flamingo page");
+  return { ...panel, url: panel.url };
 }
 
 /** The agent's finished answers to `prompt`. A forked thread can hold the same words already. */
@@ -1569,6 +1570,26 @@ async function main() {
             .getByText("Use one key per order")
             .waitFor({ timeout: 15_000 });
 
+          // And a local page, which the project's own command serves from her laptop.
+          NodeFS.writeFileSync(
+            NodePath.join(aliceMac.workspaceDir, "t3.json"),
+            JSON.stringify({
+              sidePanels: [
+                {
+                  id: "notes",
+                  name: "Notes",
+                  command: `"${process.execPath}" "${NodePath.join(import.meta.dirname, "multiplayer-e2e/localPanelServer.ts")}"`,
+                },
+              ],
+            }),
+          );
+          const notesFrame = (laptop: LocalLaptopInstance) =>
+            laptop.page.frameLocator('iframe[title="Notes"]');
+          await aliceMac.page.getByRole("button", { name: "Add panel surface" }).click();
+          await aliceMac.page.getByRole("menuitem", { name: "Notes" }).click();
+          await aliceMac.page.getByRole("button", { name: "Trust & launch" }).click();
+          await notesFrame(aliceMac).getByText("Messages received: 1").waitFor({ timeout: 15_000 });
+
           const shared = await waitUntil(
             "Alice shares the thread as Org: View",
             async () => {
@@ -1601,7 +1622,7 @@ async function main() {
           await bobMac.page.goto(`${bobMac.url}${sharedPath}`, { waitUntil: "domcontentloaded" });
           // Alice's page opens beside her thread. Only Flamingo decides what Bob may change in it.
           await bobMac.page
-            .getByRole("button", { name: "1 side panel" })
+            .getByRole("button", { name: "2 side panels" })
             .click({ timeout: 25_000 });
           await bobMac.page.getByRole("menuitem", { name: "Retry board" }).click();
           await boardFrame(bobMac).getByText("Use one key per order").waitFor({ timeout: 15_000 });
@@ -1609,6 +1630,37 @@ async function main() {
             (await bobMac.page.getByRole("button", { name: "Remove from thread" }).count()) === 0,
             "Bob must not be offered to remove Alice's panel",
           );
+
+          // Bob watches Alice's local page live. Nothing Bob does reaches it.
+          await bobMac.page.getByRole("button", { name: "2 side panels" }).click();
+          await bobMac.page.getByRole("menuitem", { name: "Notes" }).click();
+          await notesFrame(bobMac).getByText("Note 1").waitFor({ timeout: 15_000 });
+          await bobMac.page.locator("aside").getByText("View only").waitFor({ timeout: 5_000 });
+          await notesFrame(aliceMac).getByRole("button", { name: "Add note" }).click();
+          await notesFrame(bobMac).getByText("Note 2").waitFor({ timeout: 15_000 });
+          await notesFrame(bobMac).getByRole("button", { name: "Add note" }).click();
+          const bobPage = await (
+            await bobMac.page.locator('iframe[title="Notes"]').elementHandle()
+          )?.contentFrame();
+          const refused = await bobPage?.evaluate(
+            'fetch("/notes", { method: "POST" }).then(({ status }) => status)',
+          );
+          assert(refused === 403, `Bob's write must be refused, got ${refused}`);
+          await notesFrame(aliceMac).getByRole("button", { name: "Add note" }).click();
+          await notesFrame(bobMac).getByText("Note 3").waitFor({ timeout: 15_000 });
+          assert(
+            (await notesFrame(bobMac).locator("li").count()) === 3,
+            "Only Alice's notes may be on the page",
+          );
+          await notesFrame(bobMac).getByText("Messages received: 1").waitFor({ timeout: 5_000 });
+
+          // Stopped, it says so. It comes back by itself when Alice starts it again.
+          await aliceMac.page.getByRole("button", { name: "Stop side panel" }).click();
+          await bobMac.page
+            .getByText("This side panel is not running")
+            .waitFor({ timeout: 15_000 });
+          await aliceMac.page.getByRole("button", { name: "Start", exact: true }).click();
+          await notesFrame(bobMac).getByText("Note 1").waitFor({ timeout: 15_000 });
 
           const forkReply = bobMac.page
             .locator('button[aria-label="Fork from this response"]')
@@ -1645,7 +1697,8 @@ async function main() {
             "The fork must use Bob's default model",
           );
 
-          // The fork's page starts with Alice's cards, and what Bob adds stays in Bob's copy.
+          // The fork leaves the local page out, since it runs on Alice's laptop. The other page starts
+          // with Alice's cards, and what Bob adds stays in Bob's copy.
           const replyPanel = await waitForCopiedPanel(bobMac, fromReply.threadId);
           await boardFrame(bobMac).getByRole("button", { name: "Add card" }).click();
           await waitUntil(

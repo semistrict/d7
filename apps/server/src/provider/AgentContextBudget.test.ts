@@ -7,6 +7,7 @@ import * as SecretResolverCore from "@t3tools/secret-provider-core/server/Secret
 import * as FeatureFlags from "@t3tools/shared/FeatureFlags";
 import * as SourceControlRateLimit from "@t3tools/source-control-core/server/SourceControlRateLimit";
 import * as Context from "effect/Context";
+import * as NetService from "@t3tools/shared/Net";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -36,7 +37,10 @@ import * as McpHttpServer from "../mcp/McpHttpServer.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import * as McpSessionRegistryTestkit from "../mcp/McpSessionRegistry.testkit.ts";
 import * as PreviewAutomationBroker from "../mcp/PreviewAutomationBroker.ts";
+import * as SidePanelApprovals from "../sidePanels/SidePanelApprovals.ts";
 import * as SidePanelBroker from "../sidePanels/SidePanelBroker.ts";
+import * as SidePanelPlugins from "../sidePanels/SidePanelPlugins.ts";
+import * as SidePanelProcesses from "../sidePanels/SidePanelProcesses.ts";
 import * as MilestoneHub from "../milestones/MilestoneHub.ts";
 import {
   CLAUDE_PROVIDER,
@@ -201,6 +205,12 @@ const layerSecrets = Layer.mergeAll(
 
 const layerIdentityAndStores = Layer.mergeAll(
   ServerEnvironment.layer,
+  SidePanelPlugins.layer.pipe(
+    Layer.provide(
+      Layer.mergeAll(ProjectStore.layer, SidePanelApprovals.layer, SidePanelProcesses.layer),
+    ),
+    Layer.provide(NetService.layer),
+  ),
   AssetSigner.layer,
   AnalyticsService.layer,
   DocumentText.layer,

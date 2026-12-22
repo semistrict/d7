@@ -18,6 +18,7 @@ Dockyard 7 on Cloudflare Workers is a hosted web/mobile shell and relay control 
 
 - Side panels show Flamingo pages with no login of their own: Flamingo trusts this Worker as an identity issuer (`src/lib/flamingo-identity.ts`, keys at `/.well-known/jwks.json`).
 - Flamingo derives its user and organization ids from the issuer's origin and our `userId` / `orgId`. Changing the apex origin or the form of those ids orphans every page people made.
+- The other kind of side panel, a page served on the owner's machine, passes through `MachineDO` for teammates. It is someone else's page on our origin, so its responses always carry the `sandbox` policy and only allowlisted headers. Whether a viewer may write is decided on the owner's machine.
 - The signing key is derived from `SESSION_SECRET`, so rotating that also rotates this key.
 
 ## Organization Naming & Subdomain Rule

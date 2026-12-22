@@ -6461,6 +6461,7 @@
       }
     ]
   ],
+  "7c26e39da5223207": "It runs on the thread owner's machine.",
   "69ca105f6ec74436": "Clipboard API is unavailable while copying thread link.",
   "2b8f395c7181185b": "Failed to copy thread link to the clipboard.",
   "daafa02c70a7cce4": "Could not update thread access",
@@ -9470,6 +9471,27 @@
   "08844bec126d4d2b": "Signing in to Dockyard 7 is turned off on this machine.",
   "adecf4013032e3c5": "Sign in to Dockyard 7",
   "ac80762f91ec3577": "Dockyard 7 tells the page who you are, so it opens without another login.",
+  "bc756bb05f07b1b8": "It is still installed in this project.",
+  "f01cdd66e85f2261": "Restart side panel",
+  "68c9419d7a234f9b": "Stop side panel",
+  "bba1e3a22505b87f": "Starting…",
+  "691770a9f0ea5382": "This side panel is stopped",
+  "7a4e5e17bc86fd03": "Start",
+  "05edc7e46a9ee899": "This side panel is not running",
+  "27523f86ee467200": "This side panel is no longer installed",
+  "3976923d603ca4c2": "Its project does not have it any more.",
+  "de1f8890ce2d41e5": "Trust this side panel?",
+  "c445de99fd0a822d": "An agent added it. It runs this command on the thread's machine, with the same access to files and the network as you.",
+  "2515943f0ee8d8ac": "It comes from this repository's t3.json. It runs this command on the thread's machine, with the same access to files and the network as you.",
+  "d5e6cdd3fc328a2f": [
+    "in ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "74601fa042b27df5": "Trust & launch",
+  "6f0282f51c301ef5": "Only someone who may use this machine's terminals can start it.",
   "9578b6cf5fc61185": "Agents in this thread can use these tools while the panel is open.",
   "6a676baee24c6d31": ["Suggested by ", ["panel"]],
   "5d812e275b4725a8": [
@@ -18712,6 +18734,23 @@
   "be7ff035ead03fdb": [["shortcut"], " to send"],
   "be81ceabbb653b72": ["Editing ", ["label"]],
   "be82bbfef472ab44": "No settings found",
+  "4174640fb6159449": "Side panels",
+  "91d08e4d1e90ad3a": "Web pages served by a command on this machine and shown beside a thread. Agents can use the tools a page offers.",
+  "c9e4e9c7e7cd6873": "No side panels",
+  "e268efd59b4270fd": "Add a command here or in the repository's t3.json, or ask an agent to build one.",
+  "981dab61a6324306": "Enter a name and a command.",
+  "1fd3056e3d85a986": "The port must be a number from 1024 to 65535.",
+  "0231aaf3f84e825a": "Use at least one letter from a to z, or a digit, in the name.",
+  "efe78f6d5a0236fb": "There is already a side panel with this name.",
+  "c715754fde397642": "Add side panel",
+  "ad3bb72896be3bbf": "Added by an agent",
+  "026c4d6835cb9fd8": "Trusted",
+  "14790ca90ac2f2d2": "Not trusted yet",
+  "ff5092d594afcb31": "Edit side panel",
+  "98563babd238936a": "The command serves a web page on the port in the PORT variable. It keeps its data in the folder T3_SIDE_PANEL_STORAGE_DIR names.",
+  "1938f83479ad1616": "Description (optional)",
+  "165a5d734a29a5ef": "Folder (optional)",
+  "86ac2602925f193f": "Fixed port (optional)",
   "be82c3e203203181": "Anyone",
   "be844013061314d2": [
     [
