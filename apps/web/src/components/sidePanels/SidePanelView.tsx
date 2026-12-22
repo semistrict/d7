@@ -1,6 +1,7 @@
 import { errorDisplayMessage, thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import type {
+  EnvironmentId,
   ScopedThreadRef,
   SidePanelStatus,
   SidePanelTool,
@@ -11,14 +12,19 @@ import { part, plural, T, useGT, useMessages } from "gt-react";
 import {
   BlocksIcon,
   CircleAlertIcon,
-  ExternalLinkIcon,
+  LockIcon,
   RefreshCwIcon,
   Trash2Icon,
   WrenchIcon,
+  UserIcon,
   XIcon,
 } from "lucide-react";
 import { type ReactNode, useEffect, useEffectEvent, useRef, useState } from "react";
 
+import { isDockyardCloud } from "~/cloud/publicConfig";
+import { isElectron } from "~/env";
+import { isLoopbackHostname } from "~/environments/primary/target";
+import { DOCKYARD_ORIGIN } from "~/lib/dockyardApi";
 import type { FlamingoFrame, FlamingoFrameEvents } from "~/sidePanels/flamingoFrame";
 import { offerSidePanel } from "~/sidePanels/sidePanelBridge";
 import { useSidePanelSuggestionStore } from "~/sidePanels/sidePanelSuggestionStore";
@@ -27,6 +33,7 @@ import { useOrchestrationCommand } from "~/state/use-orchestration-command";
 import { textDirection } from "~/textDirection";
 
 import { PreviewPanelShell, type PreviewPanelMode } from "../preview/PreviewPanelShell";
+import { useLocalDockyardLinkState } from "../settings/DockyardMachines";
 import { Button } from "../ui/button";
 import {
   Empty,
@@ -220,13 +227,27 @@ function ThreadSidePanelView({
           <Notice
             icon={<CircleAlertIcon />}
             title={<T>The page did not load</T>}
-            description={<T>Check your connection, or open the page in your browser.</T>}
+            description={<T>Check your connection and try again.</T>}
           >
             <Button size="sm" variant="outline" onClick={reload}>
               <RefreshCwIcon />
               <T>Reload</T>
             </Button>
           </Notice>
+        );
+      case "sign-in":
+        return <SignInNotice environmentId={environmentId} onRetry={reload} />;
+      case "no-access":
+        return (
+          <Notice
+            icon={<LockIcon />}
+            title={<T>You do not have access to this page</T>}
+            description={
+              <T>
+                It may belong to a workspace you are not in, or have been made outside Dockyard 7.
+              </T>
+            }
+          />
         );
       case "copying":
         return canOperate ? (
@@ -272,16 +293,6 @@ function ThreadSidePanelView({
               <RefreshCwIcon />
             </Button>
           )}
-          {src === null ? null : (
-            <Button
-              variant="ghost"
-              size="icon-xs"
-              aria-label={gt`Open page in browser`}
-              render={<a href={panel.url} target="_blank" rel="noopener noreferrer" />}
-            >
-              <ExternalLinkIcon />
-            </Button>
-          )}
           {canOperate ? (
             <Button
               variant="ghost"
@@ -298,11 +309,6 @@ function ThreadSidePanelView({
             </Button>
           ) : null}
         </div>
-        {panel.copyPending && pageState === "sign-in" && canOperate ? (
-          <p className="shrink-0 border-b border-border bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
-            <T>Sign in to give this fork its own copy of the page.</T>
-          </p>
-        ) : null}
         <div className="relative min-h-0 flex-1">
           {src === null ? null : (
             <div className="size-full" inert={notice !== null}>
@@ -337,6 +343,59 @@ function ThreadSidePanelView({
         </div>
       </div>
     </PreviewPanelShell>
+  );
+}
+
+/** Dockyard 7 cannot say who the viewer is: a guest on this server, or a session that ended. */
+function SignInNotice({
+  environmentId,
+  onRetry,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly onRetry: () => void;
+}) {
+  const turnedOff = useLocalDockyardLinkState(environmentId)?.status === "disabled";
+  const startHere = !isElectron && isLoopbackHostname(window.location.hostname);
+  if (turnedOff) {
+    return (
+      <Notice
+        icon={<UserIcon />}
+        title={<T>This page needs Dockyard 7</T>}
+        description={<T>Signing in to Dockyard 7 is turned off on this machine.</T>}
+      />
+    );
+  }
+  return (
+    <Notice
+      icon={<UserIcon />}
+      title={<T>Sign in to Dockyard 7</T>}
+      description={<T>Dockyard 7 tells the page who you are, so it opens without another login.</T>}
+    >
+      {isDockyardCloud() ? (
+        <Button size="sm" onClick={() => window.location.reload()}>
+          <T>Sign in</T>
+        </Button>
+      ) : startHere ? (
+        <Button
+          size="sm"
+          onClick={() => {
+            window.location.assign("/api/dockyard/browser-login");
+          }}
+        >
+          <T>Sign in</T>
+        </Button>
+      ) : (
+        <Button
+          size="sm"
+          render={<a href={DOCKYARD_ORIGIN} target="_blank" rel="noopener noreferrer" />}
+        >
+          <T>Open Dockyard 7</T>
+        </Button>
+      )}
+      <Button size="sm" variant="outline" onClick={onRetry}>
+        <T>Try again</T>
+      </Button>
+    </Notice>
   );
 }
 

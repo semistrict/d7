@@ -2,6 +2,8 @@ import type { McpToolExposureMode } from "@t3tools/provider-core/server/mcpSessi
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 
+import { matchTools, searchTerms } from "./matchTools.ts";
+
 export const TOOL_SEARCH = "tool_search";
 export const TOOL_CALL = "tool_call";
 
@@ -51,21 +53,6 @@ export class McpToolExposure extends Context.Service<
   }
 >()("t3/mcp/McpToolExposure") {}
 
-const score = (
-  tool: Pick<SearchableTool, "name" | "description">,
-  terms: ReadonlyArray<string>,
-) => {
-  const name = tool.name.toLowerCase();
-  const description = tool.description.toLowerCase();
-  let total = 0;
-  for (const term of terms) {
-    if (term === name) total += 100;
-    else if (name.includes(term)) total += 3;
-    else if (description.includes(term)) total += 1;
-  }
-  return total;
-};
-
 const utf8Bytes = (value: unknown): number => {
   try {
     return Buffer.byteLength(JSON.stringify(value) ?? "", "utf8");
@@ -91,28 +78,20 @@ export const make = (
   };
   return McpToolExposure.of({
     search: Effect.fn("McpToolExposure.search")(function* (providerSessionId, query, options) {
-      const terms = query
-        .toLowerCase()
-        .split(/[^a-z0-9_]+/u)
-        .filter(Boolean);
+      const terms = searchTerms(query);
       if (
         options?.mode === "deferred-proxy" &&
         terms.some((term) => term === "remind" || term === "reminder" || term === "reminders")
       ) {
         terms.push("schedule_task");
       }
-      const found = tools()
-        .filter(
-          (tool) =>
-            tool.name !== TOOL_SEARCH &&
-            tool.name !== TOOL_CALL &&
-            (tool.isEnabled === undefined || tool.isEnabled()),
-        )
-        .map((tool) => ({ tool, score: score(tool, terms) }))
-        .filter((match) => match.score > 0)
-        .sort((a, b) => b.score - a.score)
-        .slice(0, MAX_RESULTS)
-        .map((match) => match.tool);
+      const enabled = tools().filter(
+        (tool) =>
+          tool.name !== TOOL_SEARCH &&
+          tool.name !== TOOL_CALL &&
+          (tool.isEnabled === undefined || tool.isEnabled()),
+      );
+      const found = matchTools(enabled, terms).slice(0, MAX_RESULTS);
       if (options?.mode === "deferred-proxy") {
         const results: Array<ListedTool> = [];
         for (const tool of found) {

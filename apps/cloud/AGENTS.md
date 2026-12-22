@@ -14,6 +14,12 @@ Dockyard 7 on Cloudflare Workers is a hosted web/mobile shell and relay control 
 - Roles map directly from Forge organization membership (`admin` vs `member`, plus `viewer` for local dev), resolved into permissions via `src/lib/permissions.ts`.
 - Optional env-driven waitlist & domain-to-org access policy (`src/lib/access-policy.ts`): controlled strictly by Worker env secrets `WAITLIST_ENABLED`, `WAITLIST_ALLOWED_LOGINS`, `WAITLIST_ALLOWED_DOMAINS`, and `WAITLIST_DOMAIN_ORGS`. Waitlisted sign-in attempts are stored in `UserRegistryDO` (`waitlist_entries`) and managed by app admins via `/api/dockyard/admin/waitlist`.
 
+## Identity for Flamingo
+
+- Side panels show Flamingo pages with no login of their own: Flamingo trusts this Worker as an identity issuer (`src/lib/flamingo-identity.ts`, keys at `/.well-known/jwks.json`).
+- Flamingo derives its user and organization ids from the issuer's origin and our `userId` / `orgId`. Changing the apex origin or the form of those ids orphans every page people made.
+- The signing key is derived from `SESSION_SECRET`, so rotating that also rotates this key.
+
 ## Organization Naming & Subdomain Rule
 
 - **Organization names must always be lowercase and valid DNS labels** (`^[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?$`, no `xn--` prefix, not a reserved subdomain such as `www`, `api`, `app`, `auth`, `login`, `admin`, `preview`, `static`, `assets`, `cdn`, `status`, `mcp`, `oauth`, `d7`, `localhost`).

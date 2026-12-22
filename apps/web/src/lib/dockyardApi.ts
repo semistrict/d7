@@ -1,5 +1,6 @@
 import { connectionDatabaseName, dockyardRelay } from "../cloud/publicConfig";
 import type { BlockingRpcOperationKind } from "@t3tools/client-runtime/rpc";
+import type { FlamingoIdentity } from "@t3tools/shared/flamingoEmbed";
 import { getMessages, msg } from "gt-react";
 import { trackBlockingOperation } from "~/rpc/blockingOperationState";
 
@@ -102,7 +103,14 @@ export interface DockyardProfileUpdateResult {
 
 export type DockyardApiResult<T> =
   | { readonly ok: true; readonly data: T }
-  | { readonly ok: false; readonly error: string; readonly status?: number };
+  | {
+      readonly ok: false;
+      readonly error: string;
+      readonly status?: number;
+      readonly code?: string;
+    };
+
+export const DOCKYARD_ORIGIN = "https://d7.semistrict.com";
 
 let cachedContext: DockyardContext | null = null;
 let contextError: string | null = null;
@@ -143,9 +151,14 @@ async function fetchJson<T>(
     if (!contentType.includes("application/json")) {
       return { ok: false, error: `HTTP ${res.status}`, status: res.status };
     }
-    const body = (await res.json()) as T & { error?: string };
+    const body = (await res.json()) as T & { error?: string; code?: string };
     if (!res.ok) {
-      return { ok: false, error: body.error ?? `HTTP ${res.status}`, status: res.status };
+      return {
+        ok: false,
+        error: body.error ?? `HTTP ${res.status}`,
+        status: res.status,
+        ...(body.code ? { code: body.code } : {}),
+      };
     }
     return { ok: true, data: body };
   } catch (err) {
@@ -256,6 +269,25 @@ export function syncDockyardOrg(): Promise<
   }>
 > {
   return fetchJson("/api/dockyard/orgs/sync", { method: "POST" });
+}
+
+/** Has Dockyard 7 vouch for the viewer to the Flamingo that serves `pageUrl`. */
+export async function identifyToFlamingo(
+  pageUrl: string,
+  organization: string,
+): Promise<FlamingoIdentity> {
+  const result = await fetchJson<{ readonly assertion?: string }>("/api/dockyard/flamingo/panel", {
+    method: "POST",
+    body: JSON.stringify({ flamingo: pageUrl, organization }),
+  });
+  if (result.ok) {
+    const { assertion } = result.data;
+    return assertion ? { ok: true, assertion } : { ok: false, reason: "unavailable" };
+  }
+  if (result.code === "not-member") return { ok: false, reason: "not-member" };
+  // A guest's session on this server says nothing about who they are in Dockyard 7.
+  const signedOut = result.status === 401 || result.status === 403;
+  return { ok: false, reason: signedOut ? "signed-out" : "unavailable" };
 }
 
 export function listDockyardTeams(): Promise<

@@ -19,7 +19,11 @@ import {
 } from "../ui/dialog";
 import { dockyardRelay, isDockyardCloud } from "~/cloud/publicConfig";
 import { dockyardLink } from "~/cloud/linkEnvironmentAtoms";
-import { clearDockyardContext, refreshDockyardContextNow } from "~/lib/dockyardApi";
+import {
+  clearDockyardContext,
+  DOCKYARD_ORIGIN,
+  refreshDockyardContextNow,
+} from "~/lib/dockyardApi";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { useEnvironmentCanConfigureRelay, useEnvironmentScope } from "~/state/session";
 import { ensureLocalApi } from "~/localApi";
@@ -209,8 +213,6 @@ export function DockyardMachines() {
   );
 }
 
-const DEFAULT_DOCKYARD_ORIGIN = "https://d7.semistrict.com";
-
 const localDockyardLinkStates = new Map<EnvironmentId, DockyardLinkState>();
 const localDockyardLinkListeners = new Set<() => void>();
 
@@ -268,7 +270,7 @@ export function DockyardSignIn() {
 
 function openSignIn(token: string, cloudOrigin?: string) {
   return ensureLocalApi().shell.openExternal(
-    `${(cloudOrigin ?? DEFAULT_DOCKYARD_ORIGIN).replace(/\/+$/g, "")}/settings/connections?d7Link=${encodeURIComponent(token)}`,
+    `${(cloudOrigin ?? DOCKYARD_ORIGIN).replace(/\/+$/g, "")}/settings/connections?d7Link=${encodeURIComponent(token)}`,
   );
 }
 

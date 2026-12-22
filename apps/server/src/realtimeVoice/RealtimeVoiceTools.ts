@@ -31,6 +31,7 @@ import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import * as ServerConfig from "../config.ts";
+import type { DockyardJsonObject } from "../cloud/dockyardApi.ts";
 import * as DockyardTaskClient from "../cloud/DockyardTaskClient.ts";
 import * as GitManager from "../git/GitManager.ts";
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
@@ -321,7 +322,7 @@ function parseDockyardSchedule(raw: unknown):
   };
 }
 
-function extractCreatedTaskId(response: DockyardTaskClient.DockyardJsonObject): string | null {
+function extractCreatedTaskId(response: DockyardJsonObject): string | null {
   const item = asRecord(response.item);
   if (item && typeof item.id === "string") return item.id;
   if (typeof response.id === "string") return response.id;

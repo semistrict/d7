@@ -8,18 +8,18 @@ Ask the agent in the thread:
 
 > Build me a side panel that charts our benchmark results, with a tool that lets you add a run.
 
-The agent publishes the page with Flamingo's tools and opens it beside the chat. For this it needs the [Flamingo MCP server](https://flamingo.semistrict.com/docs/mcp).
+The agent publishes the page in Flamingo and opens it beside the chat. There is nothing to set up: Dockyard 7 tells Flamingo who you are, so neither you nor the agent logs in to it.
 
 To show a page that exists already, open the right panel, choose **+ → Add Flamingo page…**, and enter its address.
 
-The first time, sign in to Flamingo inside the panel. Closing the tab keeps the panel on the thread, so you can open it again from **+**. **Remove from thread** takes it off the thread and leaves the page in Flamingo.
+Panels show pages made in Dockyard 7. A page you made with a separate Flamingo login does not open in one. Closing the tab keeps the panel on the thread, so you can open it again from **+**. **Remove from thread** takes it off the thread and leaves the page in Flamingo.
 
 ## Sharing a thread
 
 Teammates who can see your thread can open its panels from the panels button at the top. What they can do there is up to the page:
 
-- They see a page only if they are members of its Flamingo organization.
-- By default they can look and scroll, but not change anything. To let them, change the page's [Security Rules](https://flamingo.semistrict.com/docs/auth-and-permissions). Flamingo records who made each change.
+- They see a page only if they are members of the workspace it was made in, signed in to Dockyard 7 as themselves. By default every member can read it.
+- By default they can look and scroll, but not change anything. To let them, change the page's [Security Rules](https://flamingo.semistrict.com/docs/auth-and-permissions). Flamingo records who made each change. Admins of the GitHub organization can always change its pages.
 
 ## Forking a thread
 

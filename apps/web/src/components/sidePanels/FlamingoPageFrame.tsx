@@ -6,6 +6,7 @@ import {
 import { useEffect, useEffectEvent, useLayoutEffect, useRef } from "react";
 
 import { useTheme } from "~/hooks/useTheme";
+import { identifyToFlamingo } from "~/lib/dockyardApi";
 import { useOwnerWindow } from "~/lib/ownerWindow";
 import {
   connectFlamingoFrame,
@@ -49,6 +50,7 @@ export function FlamingoPageFrame({
   const connect = useEffectEvent((element: HTMLIFrameElement) => {
     const frame = connectFlamingoFrame(element, {
       init: initEvent,
+      identify: (organization) => identifyToFlamingo(element.src, organization),
       onState: stateEvent,
       onTools: toolsEvent,
       onSuggestPrompt: suggestPromptEvent,
@@ -87,7 +89,7 @@ export function FlamingoPageFrame({
       ref={iframe}
       src={src}
       title={title}
-      // oxlint-disable-next-line react/iframe-missing-sandbox -- Flamingo needs its own origin to keep its sign-in; `src` is never on the app's origin
+      // oxlint-disable-next-line react/iframe-missing-sandbox -- Flamingo needs its own origin to reach its data; `src` is never on the app's origin
       sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox allow-downloads"
       allow="clipboard-write; fullscreen"
       referrerPolicy="origin"

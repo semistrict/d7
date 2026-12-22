@@ -303,6 +303,10 @@ export const hiddenWhenDockyardUnlinked = (): boolean => {
   return scope?.dockyardLinked === true;
 };
 
+/** `McpSchema.EnabledWhen` for a thread's Flamingo tools, which act as the linked account. */
+export const hiddenWithoutDockyardThread = (): boolean =>
+  hiddenFromOutsideClients() && hiddenWhenDockyardUnlinked();
+
 export type McpCapabilityError<C extends McpCapability> = C extends "preview"
   ? PreviewAutomationUnavailableError
   : McpCapabilityUnavailableError;

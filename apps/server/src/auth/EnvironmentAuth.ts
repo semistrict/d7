@@ -64,6 +64,21 @@ const DEFAULT_SESSION_SUBJECT = "cli-issued-session";
 export const INTERNAL_ADMINISTRATIVE_BOOTSTRAP_SUBJECT = "administrative-bootstrap";
 /** Sessions and pairing links T3 Connect minted for a device signed in to the linked account. */
 export const CLOUD_CONNECT_SUBJECT = "cloud-connect";
+export const DOCKYARD_LOGIN_SUBJECT = "dockyard-login";
+/**
+ * Sessions only the machine's owner can have: opened by the desktop app, from the server's own
+ * startup link, or by signing in as the linked account. Everyone else, such as a paired guest, may
+ * hold the same scopes but is not the owner.
+ */
+const MACHINE_OWNER_SUBJECTS: ReadonlySet<string> = new Set([
+  "desktop-bootstrap",
+  INTERNAL_ADMINISTRATIVE_BOOTSTRAP_SUBJECT,
+  DOCKYARD_LOGIN_SUBJECT,
+  "reusable-dev-token",
+  "reusable-dev-token-child",
+]);
+
+export const isMachineOwnerSubject = (subject: string) => MACHINE_OWNER_SUBJECTS.has(subject);
 
 export interface IssuedPairingLink {
   readonly id: string;

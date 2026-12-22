@@ -7,7 +7,7 @@ import * as Schema from "effect/Schema";
  * which carries everything after that.
  */
 export const FLAMINGO_EMBED_PROTOCOL = "flamingo-embed-v1";
-const FLAMINGO_ORIGIN = "https://flamingo.semistrict.com";
+export const FLAMINGO_ORIGIN = "https://flamingo.semistrict.com";
 
 const EMBED_PARAMETER = "flamingo_embed";
 const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
@@ -30,6 +30,17 @@ export function flamingoPageUrl(input: string): string | null {
   if (!hosted && !local) return null;
   url.searchParams.delete(EMBED_PARAMETER);
   return url.href;
+}
+
+/**
+ * The Flamingo a page's address belongs to: the only one an identity for that page is meant for.
+ * Null for any other site.
+ */
+export function flamingoOriginOf(address: string): string | null {
+  const page = flamingoPageUrl(address);
+  if (page === null) return null;
+  const url = new URL(page);
+  return url.protocol === "https:" ? FLAMINGO_ORIGIN : url.origin;
 }
 
 /** The address to frame. Null when `pageUrl` came from elsewhere and is not a Flamingo page. */
@@ -55,6 +66,14 @@ export interface FlamingoEmbedInit extends FlamingoTheme {
   readonly context: { readonly threadId: string; readonly title: string };
 }
 
+/**
+ * Who the viewer is, in Dockyard 7's words, or why it cannot say. The frame exchanges `assertion`
+ * with Flamingo. A page's own code never sees it.
+ */
+export type FlamingoIdentity =
+  | { readonly ok: true; readonly assertion: string }
+  | { readonly ok: false; readonly reason: "signed-out" | "not-member" | "unavailable" };
+
 export type FlamingoHostMessage =
   | ({ readonly type: "theme" } & FlamingoTheme)
   | {
@@ -63,10 +82,11 @@ export type FlamingoHostMessage =
       readonly name: string;
       readonly arguments: Readonly<Record<string, unknown>>;
     }
+  | ({ readonly type: "identity"; readonly id: string } & FlamingoIdentity)
   /** Copies the page's database into one the viewer owns. The same `key` never makes a second. */
   | { readonly type: "clone"; readonly id: string; readonly name: string; readonly key: string };
 
-/** `ready` means the viewer is signed in and the page has loaded. */
+/** `ready` means Flamingo knows the viewer and the page has loaded. */
 export const FlamingoEmbedState = Schema.Literals([
   "loading",
   "sign-in",
@@ -103,6 +123,12 @@ const FlamingoFrameMessage = Schema.Union([
     type: Schema.Literal("suggest-prompt"),
     text: Schema.String,
     label: Schema.optionalKey(Schema.String),
+  }),
+  /** Asks who the viewer is, as a member of the organization that owns the page. */
+  Schema.Struct({
+    type: Schema.Literal("identity-request"),
+    id: Schema.String,
+    organization: Schema.String,
   }),
 ]);
 export type FlamingoFrameMessage = typeof FlamingoFrameMessage.Type;

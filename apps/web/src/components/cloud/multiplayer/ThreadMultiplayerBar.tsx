@@ -18,7 +18,7 @@ import {
 import { useEffect, useState } from "react";
 import { isDockyardCloud } from "~/cloud/publicConfig";
 import { useCopyToClipboard } from "~/hooks/useCopyToClipboard";
-import type { DockyardContext } from "~/lib/dockyardApi";
+import { DOCKYARD_ORIGIN, type DockyardContext } from "~/lib/dockyardApi";
 import { cn } from "~/lib/utils";
 import { useQuietThreadShellSelector } from "~/state/entities";
 import { environmentThreadDetails } from "~/state/threads";
@@ -61,7 +61,6 @@ import {
 } from "./multiplayerLiveStore";
 import { PeerAvatarStack } from "./PeerAvatarStack";
 
-const DEFAULT_DOCKYARD_ORIGIN = "https://d7.semistrict.com";
 const EMPTY_MESSAGES: NonNullable<EnvironmentThreadStructure["projection"]["messages"]> = [];
 
 const selectThreadMessages = (thread: EnvironmentThreadStructure | null) =>
@@ -153,11 +152,11 @@ export function ThreadAccessSharePopover({
 
   const shareOrigin = isDockyardCloud()
     ? window.location.origin
-    : linkState?.origin && linkState.origin !== DEFAULT_DOCKYARD_ORIGIN
+    : linkState?.origin && linkState.origin !== DOCKYARD_ORIGIN
       ? linkState.origin
       : context.activeOrg.slug
         ? `https://${context.activeOrg.slug}.d7.semistrict.com`
-        : DEFAULT_DOCKYARD_ORIGIN;
+        : DOCKYARD_ORIGIN;
   const shareUrl = `${shareOrigin.replace(/\/+$/g, "")}/${encodeURIComponent(environmentId)}/${encodeURIComponent(threadId)}`;
 
   const saveAccess = async (patch: {

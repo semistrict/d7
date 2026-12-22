@@ -85,7 +85,11 @@ const BLOCKED_DOCKYARD_PROXY_PATHS: ReadonlySet<string> = new Set([
   "/api/dockyard/relay-session",
   "/api/dockyard/history",
   "/api/dockyard/preferences",
+  "/api/dockyard/flamingo/agent",
 ]);
+
+/** The answer says who the machine's owner is to Flamingo, so a guest must not get it. */
+const FLAMINGO_PANEL_PATH = "/api/dockyard/flamingo/panel";
 
 class DockyardUpstreamProxyError extends Schema.TaggedError<DockyardUpstreamProxyError>()(
   "DockyardUpstreamProxyError",
@@ -235,7 +239,7 @@ const handleDockyardLiveWs = Effect.fn("DockyardProxy.liveWs")(function* (
 const handleDockyardHttpProxy = Effect.fn("DockyardProxy.http")(function* (
   readCredentials: Effect.Effect<DockyardMachineCredentials | null>,
 ) {
-  yield* authenticateRawRouteWithScope(AuthOrchestrationOperateScope);
+  const session = yield* authenticateRawRouteWithScope(AuthOrchestrationOperateScope);
   const request = yield* HttpServerRequest.HttpServerRequest;
   const parsedUrl = requestUrl(request);
   if (Option.isNone(parsedUrl)) {
@@ -245,6 +249,9 @@ const handleDockyardHttpProxy = Effect.fn("DockyardProxy.http")(function* (
   const { pathname, search } = parsedUrl.value;
   if (BLOCKED_DOCKYARD_PROXY_PATHS.has(pathname)) {
     return jsonError("Forbidden.", 403);
+  }
+  if (pathname === FLAMINGO_PANEL_PATH && !EnvironmentAuth.isMachineOwnerSubject(session.subject)) {
+    return jsonError("Sign in to Dockyard 7.", 401);
   }
 
   const creds = yield* readCredentials;
@@ -478,7 +485,7 @@ export const layerDockyardProxyRoutes = Layer.unwrap(
         const pairing = yield* environmentAuth
           .createPairingLink({
             purpose: "startup",
-            subject: "dockyard-login",
+            subject: EnvironmentAuth.DOCKYARD_LOGIN_SUBJECT,
             label: "Dockyard 7",
             // Without relay:configure this browser could sign out but never see the sign-in gate again.
             scopes: AuthAdministrativeClientScopes,

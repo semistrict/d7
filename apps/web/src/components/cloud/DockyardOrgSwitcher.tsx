@@ -27,6 +27,7 @@ import { useAtomCommand } from "~/state/use-atom-command";
 import { setLocalDockyardLinkState, useLocalDockyardLinkState } from "../settings/DockyardMachines";
 import {
   clearDockyardContext,
+  DOCKYARD_ORIGIN,
   getDockyardContextError,
   getDockyardContextSnapshot,
   getDockyardTeamDetail,
@@ -87,8 +88,6 @@ export function useDockyardContext() {
   return useSyncExternalStore(subscribeDockyardContext, getDockyardContextSnapshot, () => null);
 }
 
-const DEFAULT_DOCKYARD_ORIGIN = "https://d7.semistrict.com";
-
 function LocalDockyardAccountSwitcher() {
   const gt = useGT();
   const navigate = useNavigate();
@@ -115,7 +114,7 @@ function LocalDockyardAccountSwitcher() {
     ? gt`${{ login: `@${login}` }} · Dockyard 7`
     : gt`Dockyard 7 · Connected`;
   const groupLabel = login ? `@${login}` : gt`Dockyard 7`;
-  const cloudOrigin = linkState.origin ?? DEFAULT_DOCKYARD_ORIGIN;
+  const cloudOrigin = linkState.origin ?? DOCKYARD_ORIGIN;
 
   const handleOpenDockyard = () => {
     void ensureLocalApi()
@@ -760,11 +759,11 @@ function DockyardOrgSwitcherConnected({ context }: { readonly context: DockyardC
 
   const forgeName = context.forge.displayName;
   const webOrigin =
-    linkState?.origin && linkState.origin !== DEFAULT_DOCKYARD_ORIGIN
+    linkState?.origin && linkState.origin !== DOCKYARD_ORIGIN
       ? linkState.origin
       : context.activeOrg.slug
         ? `https://${context.activeOrg.slug}.d7.semistrict.com`
-        : DEFAULT_DOCKYARD_ORIGIN;
+        : DOCKYARD_ORIGIN;
 
   const handleSwitchOrg = async (orgId: string) => {
     if (orgId === context.activeOrg.orgId || switchingOrgId !== null) return;

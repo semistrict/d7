@@ -2,6 +2,7 @@ import { OrchestratorMcpFailure } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Predicate from "effect/Predicate";
 
+import type { DockyardJsonObject } from "../../../cloud/dockyardApi.ts";
 import * as DockyardTaskClient from "../../../cloud/DockyardTaskClient.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
@@ -26,7 +27,7 @@ function parseIsoTimestamp(
   return Effect.succeed(epochMs);
 }
 
-function extractCreatedTaskId(response: DockyardTaskClient.DockyardJsonObject): string | null {
+function extractCreatedTaskId(response: DockyardJsonObject): string | null {
   const item = response.item;
   if (Predicate.isObject(item) && typeof (item as Record<string, unknown>).id === "string") {
     return (item as Record<string, unknown>).id as string;

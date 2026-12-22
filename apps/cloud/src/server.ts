@@ -8,6 +8,7 @@ import { handleAuthRoutes } from "./http/auth-routes.ts";
 import { handleDockyardRoutes } from "./http/dockyard-routes.ts";
 import { authenticateMachineSession, machineAccount, machineTransport } from "./http/machines.ts";
 import { DOCKYARD_HEAD_INJECTION, handleDockyardThemeAsset } from "./lib/dockyard-theme.ts";
+import { FLAMINGO_JWKS_PATH, flamingoJwks } from "./lib/flamingo-identity.ts";
 import {
   createForgeProvider,
   enterForgeOrg,
@@ -134,6 +135,12 @@ export default {
       // 1. Health check
       if (url.pathname === "/health" && request.method === "GET") {
         return Response.json({ status: "ok", service: "dockyard7" });
+      }
+
+      if (url.pathname === FLAMINGO_JWKS_PATH && request.method === "GET") {
+        return Response.json(await flamingoJwks(env.SESSION_SECRET), {
+          headers: { "Cache-Control": "public, max-age=300" },
+        });
       }
 
       // 2. Dockyard 7 static theme & SVG brand assets

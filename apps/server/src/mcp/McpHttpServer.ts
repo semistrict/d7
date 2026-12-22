@@ -87,6 +87,8 @@ import * as FeedbackHandlers from "./toolkits/feedback/handlers.ts";
 import { FeedbackToolkit } from "./toolkits/feedback/tools.ts";
 import * as Feedback from "../feedback/FeedbackService.ts";
 import * as DockyardLink from "../cloud/DockyardLink.ts";
+import * as FlamingoClient from "../cloud/FlamingoClient.ts";
+import * as ThreadFlamingo from "../sidePanels/ThreadFlamingo.ts";
 import * as DockyardTaskClient from "../cloud/DockyardTaskClient.ts";
 import * as DockyardTaskHandlers from "./toolkits/dockyardTask/handlers.ts";
 import { DockyardTaskToolkit } from "./toolkits/dockyardTask/tools.ts";
@@ -1665,7 +1667,10 @@ const layerWorkflowToolkit = servedToolkitRegistration(WorkflowToolkit, Workflow
 
 export const layerMessageToolkit = servedToolkitRegistration(MessageToolkit, MessageHandlers.layer);
 
-const layerSidePanelToolkit = servedToolkitRegistration(SidePanelToolkit, SidePanelHandlers.layer);
+const layerSidePanelToolkit = servedToolkitRegistration(
+  SidePanelToolkit,
+  SidePanelHandlers.layer,
+).pipe(Layer.provide(ThreadFlamingo.layer), Layer.provide(FlamingoClient.layer));
 
 const layerTerminalToolkit = servedToolkitRegistration(
   TerminalToolkit,

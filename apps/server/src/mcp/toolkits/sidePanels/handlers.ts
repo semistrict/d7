@@ -9,9 +9,14 @@ import {
 import { flamingoPageUrl } from "@t3tools/shared/flamingoEmbed";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
 
+import { flamingoText, type FlamingoTool } from "../../../cloud/FlamingoClient.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as SidePanelBroker from "../../../sidePanels/SidePanelBroker.ts";
+import * as ThreadFlamingo from "../../../sidePanels/ThreadFlamingo.ts";
+import { matchTools, searchTerms } from "../../matchTools.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import { dispatchFailure, newCommandId } from "../../threadAccess.ts";
@@ -51,9 +56,10 @@ const requirePanel = Effect.fnUntraced(function* (reference: string) {
 
 const HINTS: Partial<Record<SidePanelStatus | "closed", string>> = {
   closed:
-    "The panel is on the thread, but its page runs only in a window that shows this thread, and none does now. Its tools appear when the user opens the thread. Until then, read and write the page's data with Flamingo's tools.",
-  "sign-in": "Ask the user to sign in to Flamingo in the panel.",
-  "no-access": "The user has no access to this page in Flamingo.",
+    "The panel is on the thread, but its page runs only in a window that shows this thread, and none does now. Its tools appear when the user opens the thread. Until then, read and write the page's data with flamingo_call.",
+  "sign-in": "Ask the user to sign in to Dockyard 7, which the panel offers.",
+  "no-access":
+    "The user cannot open this page: it belongs to a workspace they are not in, or was made outside Dockyard 7. Publish it again with flamingo_call.",
   "not-found": "Flamingo has no page at this URL.",
   "copy-failed": "The fork could not copy this page. Ask the user to try again in the panel.",
   unreachable: "The page did not load, or is not a Flamingo page.",
@@ -94,6 +100,22 @@ const setPanel = Effect.fnUntraced(function* (
     })
     .pipe(Effect.mapError(dispatchFailure));
 });
+
+const MAX_FLAMINGO_TOOLS = 5;
+/** Flamingo describes its tools at length. The best match always keeps its schema. */
+const MAX_FLAMINGO_SCHEMA_BYTES = 20_000;
+
+const describeFlamingoTools = (tools: ReadonlyArray<FlamingoTool>) => {
+  let left = MAX_FLAMINGO_SCHEMA_BYTES;
+  return tools.map(({ name, description, inputSchema }, index) => {
+    left -= JSON.stringify(inputSchema).length + description.length;
+    return index === 0 || left >= 0
+      ? { name, description, inputSchema }
+      : { name, description: description.slice(0, 200) };
+  });
+};
+
+const parseJson = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown));
 
 export const layer = McpToolAccess.toLayer(SidePanelToolkit, {
   side_panel_list: McpToolAccess.readsAsCaller(() =>
@@ -155,5 +177,23 @@ export const layer = McpToolAccess.toLayer(SidePanelToolkit, {
       yield* setPanel(threadId, panel.id, null);
       return { id: panel.id, name: panel.name };
     }),
+  ),
+  flamingo_search: McpToolAccess.readsAsCaller(({ query }) =>
+    Effect.gen(function* () {
+      const { threadId, panels } = yield* callingThread;
+      const flamingo = yield* ThreadFlamingo.ThreadFlamingo;
+      const found = matchTools(yield* flamingo.listTools(threadId, panels), searchTerms(query));
+      return { tools: describeFlamingoTools(found.slice(0, MAX_FLAMINGO_TOOLS)) };
+    }),
+  ),
+  flamingo_call: McpToolAccess.writes(
+    ({ tool, arguments: args }) =>
+      Effect.gen(function* () {
+        const { threadId, panels } = yield* callingThread;
+        const flamingo = yield* ThreadFlamingo.ThreadFlamingo;
+        const text = flamingoText(yield* flamingo.callTool(threadId, panels, tool, args ?? {}));
+        return { result: Option.getOrElse(parseJson(text), () => text) };
+      }),
+    { linkedCallers: { refused: "use Flamingo as this environment's owner" } },
   ),
 });

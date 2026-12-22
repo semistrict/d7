@@ -1,0 +1,124 @@
+import { OrchestratorMcpFailure } from "@t3tools/contracts";
+import * as Duration from "effect/Duration";
+import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
+import * as Predicate from "effect/Predicate";
+import * as Schema from "effect/Schema";
+import { HttpClient, HttpClientRequest } from "effect/http";
+
+import * as DockyardLink from "./DockyardLink.ts";
+
+const DOCKYARD_HTTP_TIMEOUT = Duration.seconds(30);
+
+export type DockyardJsonObject = Record<string, unknown>;
+
+const decodeJsonUnknownOption = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown));
+const decodeJsonObjectEffect = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(Schema.Record(Schema.String, Schema.Unknown)),
+);
+
+function extractErrorMessage(bodyText: string, status: number): string {
+  const trimmed = bodyText.trim();
+  if (trimmed.length > 0) {
+    const decoded = decodeJsonUnknownOption(trimmed);
+    if (Option.isSome(decoded) && Predicate.isObject(decoded.value)) {
+      const record = decoded.value as Record<string, unknown>;
+      const errorField = record.error;
+      if (typeof errorField === "string" && errorField.trim().length > 0) {
+        return errorField.trim();
+      }
+      const messageField = record.message;
+      if (typeof messageField === "string" && messageField.trim().length > 0) {
+        return messageField.trim();
+      }
+    } else if (Option.isNone(decoded)) {
+      return trimmed.slice(0, 300);
+    }
+  }
+  return `D7 request failed with HTTP ${status}.`;
+}
+
+function httpStatusToMcpCode(status: number): OrchestratorMcpFailure["code"] {
+  if (status === 400) return "invalid_request";
+  if (status === 401 || status === 403) return "capability_denied";
+  return "orchestration_error";
+}
+
+function decodeJsonObject(
+  bodyText: string,
+): Effect.Effect<DockyardJsonObject, OrchestratorMcpFailure> {
+  if (bodyText.trim().length === 0) return Effect.succeed({});
+  return decodeJsonObjectEffect(bodyText).pipe(
+    Effect.tapError((cause) => Effect.logWarning("D7 returned invalid JSON response", { cause })),
+    Effect.mapError(
+      () =>
+        new OrchestratorMcpFailure({
+          code: "orchestration_error",
+          message: "D7 returned an invalid JSON response.",
+        }),
+    ),
+  );
+}
+
+/** Calls Dockyard 7 as the account this machine is linked to. */
+export const makeDockyardApi = Effect.gen(function* () {
+  const http = yield* HttpClient.HttpClient;
+  const dockyardLink = yield* Effect.serviceOption(DockyardLink.DockyardLink);
+
+  const credentials = Option.isNone(dockyardLink)
+    ? Effect.succeed<DockyardLink.DockyardMachineCredentials | null>(null)
+    : dockyardLink.value.credentials.pipe(Effect.orElseSucceed(() => null));
+
+  const requestJson = Effect.fn("DockyardApi.requestJson")(function* (
+    method: "GET" | "POST" | "PATCH",
+    pathnameAndQuery: string,
+    body?: unknown,
+  ) {
+    const creds = yield* credentials;
+    if (creds === null) {
+      return yield* new OrchestratorMcpFailure({
+        code: "capability_denied",
+        message: "This machine is not linked to D7.",
+      });
+    }
+    const url = `${creds.origin}${pathnameAndQuery}`;
+    const baseRequest = HttpClientRequest.make(method)(url).pipe(
+      HttpClientRequest.setHeaders({
+        Authorization: `D7-Machine ${creds.key}`,
+        "X-D7-Environment-Id": creds.environmentId,
+        Origin: creds.origin,
+        Accept: "application/json",
+      }),
+    );
+    const request =
+      body === undefined ? baseRequest : HttpClientRequest.bodyJsonUnsafe(baseRequest, body);
+
+    const response = yield* http.execute(request).pipe(
+      Effect.timeout(DOCKYARD_HTTP_TIMEOUT),
+      Effect.tapError((cause) =>
+        Effect.logWarning("D7 request failed", {
+          method,
+          pathname: pathnameAndQuery.split("?", 1)[0],
+          cause,
+        }),
+      ),
+      Effect.mapError(
+        () =>
+          new OrchestratorMcpFailure({
+            code: "orchestration_error",
+            message: "Failed to reach D7.",
+          }),
+      ),
+    );
+    const text = yield* response.text.pipe(Effect.orElseSucceed(() => ""));
+    if (response.status < 200 || response.status >= 300) {
+      return yield* new OrchestratorMcpFailure({
+        code: httpStatusToMcpCode(response.status),
+        message: extractErrorMessage(text, response.status),
+      });
+    }
+    return yield* decodeJsonObject(text);
+  });
+
+  return { credentials, requestJson };
+});

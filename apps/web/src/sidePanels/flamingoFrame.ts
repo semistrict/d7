@@ -7,6 +7,7 @@ import {
   type FlamingoEmbedState,
   type FlamingoFrameMessage,
   type FlamingoHostMessage,
+  type FlamingoIdentity,
 } from "@t3tools/shared/flamingoEmbed";
 
 const LOAD_TIMEOUT_MS = 15_000;
@@ -14,7 +15,8 @@ const LOAD_TIMEOUT_MS = 15_000;
 const CALL_TIMEOUT_MS = 28_000;
 const CLONE_TIMEOUT_MS = 120_000;
 
-type Reply = Extract<FlamingoFrameMessage, { readonly id: string }>;
+type Reply = Extract<FlamingoFrameMessage, { readonly ok: boolean }>;
+type Request = Extract<FlamingoHostMessage, { readonly type: "call" | "clone" }>;
 export type FlamingoReply<Type extends Reply["type"]> =
   | Extract<Reply, { readonly type: Type; readonly ok: true }>
   | { readonly ok: false; readonly error: string };
@@ -39,11 +41,15 @@ export interface FlamingoFrame {
   readonly disconnect: () => void;
 }
 
+const sendIdentity = (port: MessagePort, id: string, identity: FlamingoIdentity) =>
+  port.postMessage({ type: "identity", id, ...identity } satisfies FlamingoHostMessage);
+
 /** Talks to the Flamingo page in `frame`, through its reloads, until `disconnect`. */
 export function connectFlamingoFrame(
   frame: HTMLIFrameElement,
   options: FlamingoFrameEvents & {
     readonly init: () => Omit<FlamingoEmbedInit, "protocol" | "type">;
+    readonly identify: (organization: string) => Promise<FlamingoIdentity>;
   },
 ): FlamingoFrame {
   const pageOrigin = new URL(frame.src).origin;
@@ -61,7 +67,7 @@ export function connectFlamingoFrame(
     for (const settle of pending.values()) settle({ ok: false, error });
   };
 
-  const receive = (data: unknown) => {
+  const receive = (from: MessagePort, data: unknown) => {
     const message = parseFlamingoFrameMessage(data);
     switch (message?.type) {
       case "state":
@@ -77,6 +83,12 @@ export function connectFlamingoFrame(
       case "clone-result":
         pending.get(message.id)?.(message);
         break;
+      case "identity-request":
+        // Answers only the document that asked, not one the frame loaded meanwhile.
+        void options
+          .identify(message.organization)
+          .then((identity) => sendIdentity(from, message.id, identity));
+        break;
     }
   };
 
@@ -89,8 +101,9 @@ export function connectFlamingoFrame(
     options.onState("loading");
     options.onTools([]);
     const channel = new MessageChannel();
-    port = channel.port1;
-    port.onmessage = ({ data }) => receive(data);
+    const ownPort = channel.port1;
+    port = ownPort;
+    ownPort.onmessage = ({ data }) => receive(ownPort, data);
     page.postMessage(
       {
         ...options.init(),
@@ -103,10 +116,7 @@ export function connectFlamingoFrame(
   };
   ownerWindow.addEventListener("message", onWindowMessage);
 
-  const request = <Type extends Reply["type"]>(
-    message: Extract<FlamingoHostMessage, { readonly id: string }>,
-    timeoutMs: number,
-  ) =>
+  const request = <Type extends Reply["type"]>(message: Request, timeoutMs: number) =>
     new Promise<FlamingoReply<Type>>((resolve) => {
       const settle = (reply: FlamingoReply<Reply["type"]>) => {
         clearTimeout(timer);

@@ -1,0 +1,33 @@
+interface NamedTool {
+  readonly name: string;
+  readonly description: string;
+}
+
+export const searchTerms = (query: string): Array<string> =>
+  query
+    .toLowerCase()
+    .split(/[^a-z0-9_]+/u)
+    .filter(Boolean);
+
+const score = (tool: NamedTool, terms: ReadonlyArray<string>) => {
+  const name = tool.name.toLowerCase();
+  const description = tool.description.toLowerCase();
+  let total = 0;
+  for (const term of terms) {
+    if (term === name) total += 100;
+    else if (name.includes(term)) total += 3;
+    else if (description.includes(term)) total += 1;
+  }
+  return total;
+};
+
+/** The tools any term matches, best first. */
+export const matchTools = <T extends NamedTool>(
+  tools: ReadonlyArray<T>,
+  terms: ReadonlyArray<string>,
+): Array<T> =>
+  tools
+    .map((tool) => ({ tool, score: score(tool, terms) }))
+    .filter((match) => match.score > 0)
+    .sort((a, b) => b.score - a.score)
+    .map((match) => match.tool);

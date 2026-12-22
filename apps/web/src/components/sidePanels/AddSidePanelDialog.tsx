@@ -113,8 +113,8 @@ function AddSidePanelDialog({
             </DialogTitle>
             <DialogDescription>
               <T>
-                The page opens beside this thread. Agents can use its tools, and teammates who can
-                see the thread can open it if they have access in Flamingo.
+                The page opens beside this thread. Agents can use its tools, and teammates in the
+                page&apos;s workspace can use it with you.
               </T>
             </DialogDescription>
           </DialogHeader>

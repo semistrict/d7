@@ -61,6 +61,13 @@ model.
   picks its own modes, so only a caller at the broadest mode a thread may run in here (full access,
   or an administrator's ceiling below it) can start or change runs, change what workflows store, or
   read webhook paths. Narrower callers can still read runs.
+- **Dockyard 7 vouches for people to Flamingo.** A [side panel's](../user/side-panels.md) page asks
+  who is looking, and [Dockyard 7](../../apps/cloud/src/http/flamingo-routes.ts) answers with a
+  short-lived signed statement for one workspace. This server passes the question on as the machine's
+  owner, so [`dockyardProxy`](../../apps/server/src/cloud/dockyardProxy.ts) does it only for sessions
+  that prove the owner. Scopes do not: a paired guest can hold every one of them. Agents act as the
+  owner through [`FlamingoClient`](../../apps/server/src/cloud/FlamingoClient.ts), whose tokens stay
+  in this server. The statement for agents reaches more than a panel's, so no client can request it.
 - **A project's worktree layout commands run only as a person approved them.** The commands come
   from the project folder's `t3.json` and run as the server's OS user, so each runs only after a
   client session holding `terminal:operate` approved its exact text for that project.
