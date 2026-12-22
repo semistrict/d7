@@ -139,7 +139,11 @@ const make = Effect.gen(function* () {
             url: `${origin}/mcp`,
             protocol: McpProtocol.v2025_11_25,
             maxMessageBytes: MAX_MESSAGE_BYTES,
-            headers: { authorization: `Bearer ${token}` },
+            // Flamingo shows it on what agents change. It would forget `clientInfo` between calls.
+            headers: {
+              authorization: `Bearer ${token}`,
+              "x-flamingo-agent-name": "Dockyard 7 agent",
+            },
           }),
         ),
         Effect.flatMap(use),
