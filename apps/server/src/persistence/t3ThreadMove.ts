@@ -5,6 +5,7 @@ import * as NodeSqlite from "node:sqlite";
 
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { MINI_ORB_THREAD_ID, OrchestrationV2AppThreadJson } from "@t3tools/contracts";
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -16,6 +17,7 @@ import {
 } from "../attachmentStore.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ServerOwnership from "../serverOwnership.ts";
+import { adoptT3MigrationHistory, planT3MigrationHistory } from "./adoptT3MigrationHistory.ts";
 import { BUILD_MIGRATION_HEAD } from "./Migrations.ts";
 import { initializeV2Database } from "./initializeV2Database.ts";
 import * as Sqlite from "./Sqlite.ts";
@@ -58,15 +60,26 @@ function checkDatabase(db: NodeSqlite.DatabaseSync) {
   }
 }
 
+function checkT3History(db: NodeSqlite.DatabaseSync) {
+  const plan = planT3MigrationHistory(
+    db
+      .prepare("SELECT migration_id AS id, name FROM effect_sql_migrations")
+      .all()
+      .map((row) => ({ id: Number(row.id), name: String(row.name) })),
+  );
+  if (plan.reason !== undefined) throw new Error(plan.reason);
+}
+
+function checkDockyardHead(path: string) {
+  using db = new NodeSqlite.DatabaseSync(path, { readOnly: true });
+  const head = db
+    .prepare("SELECT max(migration_id) AS head FROM effect_sql_migrations")
+    .get()?.head;
+  if (Number(head) > BUILD_MIGRATION_HEAD) throw new Error("Database is newer than this build");
+}
+
 async function snapshot(path: string, output: string) {
   using reader = new NodeSqlite.DatabaseSync(path, { readOnly: true });
-  if (
-    Number(
-      reader.prepare("SELECT max(migration_id) AS head FROM effect_sql_migrations").get()?.head,
-    ) > BUILD_MIGRATION_HEAD
-  ) {
-    throw new Error("Database is newer than this build");
-  }
   await NodeSqlite.backup(reader, output, { rate: 2048 });
   using saved = new NodeSqlite.DatabaseSync(output, { readOnly: true });
   checkDatabase(saved);
@@ -310,6 +323,7 @@ export const moveT3Threads = Effect.fn("moveT3Threads")(function* (
       db.exec(
         "PRAGMA synchronous = FULL; PRAGMA fullfsync = ON; PRAGMA cache_size = -65536; BEGIN IMMEDIATE",
       );
+      checkT3History(db);
       return selectThreads(db);
     },
     catch: (cause) => new ThreadMoveError({ stage: "select", cause }),
@@ -321,8 +335,10 @@ export const moveT3Threads = Effect.fn("moveT3Threads")(function* (
   yield* Effect.tryPromise({
     try: async () => {
       await snapshot(sourcePath, backupPath);
-      if (NodeFS.existsSync(destinationPath))
+      if (NodeFS.existsSync(destinationPath)) {
+        checkDockyardHead(destinationPath);
         await snapshot(destinationPath, NodePath.join(backupDir, "dockyard.sqlite"));
+      }
     },
     catch: (cause) => new ThreadMoveError({ stage: "backup", cause }),
   });
@@ -333,6 +349,9 @@ export const moveT3Threads = Effect.fn("moveT3Threads")(function* (
     try: () => NodeFS.copyFileSync(backupPath, staged, NodeFS.constants.COPYFILE_FICLONE),
     catch: (cause) => new ThreadMoveError({ stage: "stage", cause }),
   });
+  yield* adoptT3MigrationHistory().pipe(
+    Effect.provide(NodeSqliteClient.layer({ filename: staged })),
+  );
   for (const path of [staged, destinationPath]) {
     yield* Effect.void.pipe(Effect.provide(Sqlite.layerFromPath(path)));
   }

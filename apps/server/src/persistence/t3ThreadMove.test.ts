@@ -8,6 +8,7 @@ import { assert, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import { ClaudeProviderCapabilities } from "../orchestration-v2/Adapters/ClaudeAdapterSupport.ts";
+import { migrationEntries } from "./Migrations.ts";
 import { moveT3Threads } from "./t3ThreadMove.ts";
 import * as Sqlite from "./Sqlite.ts";
 
@@ -149,6 +150,41 @@ suite("T3 Code thread move", (it) => {
         assert.equal(count(original, "orchestration_v2_projection_messages"), 3);
         assert.equal(count(target, "orchestration_v2_projection_messages"), 3);
       }),
+  );
+
+  it.effect("moves threads from a database T3 Code migrated further with its own numbering", () =>
+    Effect.gen(function* () {
+      const { source, destination, backups, original, target } = yield* paths;
+      yield* Effect.void.pipe(Effect.provide(Sqlite.layerFromPath(original)));
+      const head = "ContextHandoffWindowIndex";
+      {
+        // Leave the file as T3 Code 179 does: no Dockyard tables, later ids shifted down.
+        using db = new NodeSqlite.DatabaseSync(original);
+        db.exec(`DROP TABLE orchestration_v2_projection_next_turn_messages;
+          DROP TABLE side_panel_approvals;
+          DROP INDEX orchestration_v2_projection_threads_thread_watches_idx;
+          DROP INDEX orchestration_v2_mcp_event_watches_idx;
+          DELETE FROM effect_sql_migrations WHERE migration_id IN (136,137,138,173,174,175,186);
+          UPDATE effect_sql_migrations SET migration_id = migration_id - 3 WHERE migration_id BETWEEN 139 AND 172;
+          UPDATE effect_sql_migrations SET migration_id = migration_id - 6 WHERE migration_id >= 176;`);
+        const last = "SELECT name FROM effect_sql_migrations ORDER BY migration_id DESC LIMIT 1";
+        assert.equal(db.prepare(last).get()?.name, head);
+        db.exec("INSERT INTO effect_sql_migrations(migration_id,name) VALUES (999,'Newer')");
+      }
+      const newer = yield* Effect.flip(moveT3Threads(source, destination, backups));
+      assert.equal(newer._tag === "ThreadMoveError" && newer.stage, "select");
+      assert.isFalse(NodeFS.existsSync(backups));
+      {
+        using db = new NodeSqlite.DatabaseSync(original);
+        db.exec("DELETE FROM effect_sql_migrations WHERE migration_id = 999");
+      }
+      yield* moveT3Threads(source, destination, backups);
+      assert.equal(count(original, "orchestration_v2_projection_threads"), 0);
+      assert.equal(count(original, "effect_sql_migrations WHERE migration_id = 179"), 1);
+      assert.equal(count(target, "orchestration_v2_projection_threads"), 2);
+      assert.equal(count(target, "orchestration_v2_projection_messages"), 3);
+      assert.equal(count(target, "effect_sql_migrations"), migrationEntries.length);
+    }),
   );
 
   it.effect("retains every original if Dockyard cannot decode an imported message", () =>
