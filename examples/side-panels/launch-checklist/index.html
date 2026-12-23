@@ -135,7 +135,7 @@
         byId("ask").hidden = !site.host.embedded || done === current.length;
       };
 
-      // State lives in the database, so a reload, a teammate and a fork's copy all see it.
+      // State lives in the database, so a reload and a teammate both see it.
       items.live({ orderBy: [{ field: "createdAt", dir: "asc" }] }).subscribe(({ records }) => {
         current = records;
         render();

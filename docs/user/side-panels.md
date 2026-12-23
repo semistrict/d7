@@ -7,7 +7,7 @@ A side panel shows a web page beside a thread: a board, a chart, a test viewer, 
 | Where it runs           | In [Flamingo](https://flamingo.semistrict.com), which hosts it | On the thread's machine, served by a command                         |
 | Good for                | Boards, trackers, and notes that people share                  | Anything that reads your files, runs programs, or wraps a local tool |
 | Teammates               | Can use it, as far as the page's rules let them                | Can look, but not click or type                                      |
-| When a thread is forked | The fork gets its own copy, with its data                      | Your own fork shows the same page; a teammate's fork leaves it out   |
+| When a thread is forked | Stays with the original thread                                 | Your own fork shows the same page; a teammate's fork leaves it out   |
 
 ## Add one
 
@@ -54,7 +54,9 @@ Teammates who can see your thread can open its panels from the panels button at 
 
 ## Forking a thread
 
-A fork gets its own copy of every Flamingo page with its data, made when you first open the fork. Changes in one thread do not reach the other. A message that a fork inherited belongs to the thread it came from, so forking from it copies that thread's panels.
+A fork starts without the original thread's Flamingo pages and their data, which Flamingo cannot copy. The original thread keeps them. To have one page beside both threads, open its address in the fork too: they then share its data.
+
+A message that a fork inherited belongs to the thread it came from, so forking from it brings that thread's local pages.
 
 ## What agents can do
 
@@ -70,7 +72,7 @@ Both kinds of page use the same few browser APIs:
 - **Match the app's colors:** use its CSS variables, such as `var(--background)`, `var(--foreground)`, and `var(--primary)`. `site.host.appearance` is `"light"` or `"dark"`, and `site.host.onChange(listener)` reports changes.
 - **Suggest a prompt:** `site.host.suggestPrompt(text, { label })`, from a button.
 
-A Flamingo page is an ordinary [Flamingo site](https://flamingo.semistrict.com/docs/hosted-sites). Keep its state in the database, not in the page. That is what a reload, a teammate, and a fork see.
+A Flamingo page is an ordinary [Flamingo site](https://flamingo.semistrict.com/docs/hosted-sites). Keep its state in the database, not in the page. That is what a reload and a teammate see.
 
 A local page is served by any web server that listens on `127.0.0.1` at the port in `PORT`:
 

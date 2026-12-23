@@ -38,9 +38,7 @@ export type SidePanelHostMessage =
       readonly arguments: Readonly<Record<string, unknown>>;
     }
   /** Answers a Flamingo page's `identity-request`. */
-  | ({ readonly type: "identity"; readonly id: string } & FlamingoIdentity)
-  /** Copies a Flamingo page's database into one the viewer owns. The same `key` never makes a second. */
-  | { readonly type: "clone"; readonly id: string; readonly name: string; readonly key: string };
+  | ({ readonly type: "identity"; readonly id: string } & FlamingoIdentity);
 
 /** `ready` means the page has loaded and, for Flamingo, that it knows the viewer. */
 export const SidePanelPageState = Schema.Literals([
@@ -62,15 +60,7 @@ const SidePanelPageMessage = Schema.Union([
     result: Schema.optionalKey(Schema.Unknown),
   }),
   Schema.Struct({
-    type: Schema.Literal("clone-result"),
-    id: Schema.String,
-    ok: Schema.Literal(true),
-    url: Schema.String,
-    /** Some records were left out, because the viewer may not read them. */
-    partial: Schema.optionalKey(Schema.Boolean),
-  }),
-  Schema.Struct({
-    type: Schema.Literals(["call-result", "clone-result"]),
+    type: Schema.Literal("call-result"),
     id: Schema.String,
     ok: Schema.Literal(false),
     error: Schema.String,

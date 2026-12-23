@@ -36,14 +36,14 @@ describe("Spec: Thread Fork, Side Chats & Merge Back", () => {
   );
 
   it.effect(
-    "gives a fork its own copy of each Flamingo page, once, and the same local pages",
+    "starts a fork with its source's local pages, and leaves each Flamingo page with the source",
     () => {
       const parent = Thread.ref("panel-parent");
       const child = Thread.ref("panel-child");
       const side = Thread.ref("panel-side");
       const page = (name: string) => `https://flamingo.semistrict.com/s/acme/${name}/`;
       const board = { id: SidePanelId.make("board"), name: "Board", url: page("board") };
-      const copy = { ...board, url: page("board-copy") };
+      const notes = { id: SidePanelId.make("notes"), name: "Notes", url: page("notes") };
       const plugin = SidePanelPluginId.make("logs");
       const logs = { id: SidePanelId.make("logs"), name: "Logs", plugin };
       return story(
@@ -59,22 +59,10 @@ describe("Spec: Thread Fork, Side Chats & Merge Back", () => {
           assert.isUndefined(p.thread.sidePanels);
         }),
         Story.projection(child, (p) => {
-          assert.deepEqual(
-            p.thread.sidePanels?.map((panel) => ("copyPending" in panel ? "copies" : panel)),
-            ["copies", "copies", logs],
-          );
-        }),
-
-        Story.when(Thread.setSidePanel(child, "notes", null)),
-        Story.when(Thread.sidePanelCopied(child, "board", copy.url)),
-        // A second window that copied too, or copied a panel that is gone, changes nothing.
-        Story.when(Thread.sidePanelCopied(child, "board", page("late-copy"))),
-        Story.when(Thread.sidePanelCopied(child, "notes", page("notes-copy"))),
-        Story.projection(child, (p) => {
-          assert.deepEqual(p.thread.sidePanels, [copy, logs]);
+          assert.deepEqual(p.thread.sidePanels, [logs]);
         }),
         Story.projection(parent, (p) => {
-          assert.deepEqual(p.thread.sidePanels?.[0], board);
+          assert.deepEqual(p.thread.sidePanels, [board, notes, logs]);
         }),
       );
     },

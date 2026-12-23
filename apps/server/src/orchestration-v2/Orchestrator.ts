@@ -863,7 +863,6 @@ function commandThreadId(command: OrchestrationV2ServerCommand): ThreadId {
     case "thread.tag.set":
     case "thread.group.set":
     case "thread.side-panel.set":
-    case "thread.side-panel.copied":
     case "thread.tool-overrides.set":
     case "thread.persistent-identity.set":
     case "thread.visit":
@@ -5644,7 +5643,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           | "thread.tag.set"
           | "thread.group.set"
           | "thread.side-panel.set"
-          | "thread.side-panel.copied"
           | "thread.tool-overrides.set"
           | "thread.persistent-identity.set"
           | "thread.active.reorder"
@@ -5837,7 +5835,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       if (sameThreadGroup(command.group, thread.group)) return;
     }
     let sidePanels = thread.sidePanels;
-    if (command.type === "thread.side-panel.set" || command.type === "thread.side-panel.copied") {
+    if (command.type === "thread.side-panel.set") {
       const current = thread.sidePanels ?? [];
       const applied = applySidePanelCommand(current, command);
       if (typeof applied === "string") {
@@ -6693,7 +6691,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                 updatedAt: now,
               };
         case "thread.side-panel.set":
-        case "thread.side-panel.copied":
           return { ...thread, sidePanels };
         case "thread.tag.set": {
           const current = thread.tags ?? [];
@@ -7266,7 +7263,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           return "thread.tags-updated" as const;
         // Older clients decode this event too, and keep what they do not know.
         case "thread.side-panel.set":
-        case "thread.side-panel.copied":
           return "thread.tags-updated" as const;
         case "thread.tool-overrides.set":
           return "thread.tool-overrides-updated" as const;
@@ -20089,7 +20085,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       case "thread.tag.set":
       case "thread.group.set":
       case "thread.side-panel.set":
-      case "thread.side-panel.copied":
       case "thread.tool-overrides.set":
       case "thread.persistent-identity.set":
       case "thread.mark-unread":
@@ -20728,7 +20723,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           // A group the thread already has changes nothing; a launch claims its command id this way.
           command.type === "thread.group.set" ||
           command.type === "thread.side-panel.set" ||
-          command.type === "thread.side-panel.copied" ||
           command.type === "thread.watch.set" ||
           (command.type === "thread.delete" && command.onlyIfUnused === true),
         (_planned) =>

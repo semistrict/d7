@@ -305,6 +305,33 @@ it.effect("reads the side chat digest without loading parent history past the ca
   }).pipe(Effect.provide(layerTest)),
 );
 
+it.effect("loads an old fork without the pages it was still waiting to copy", () =>
+  Effect.gen(function* () {
+    const store = yield* ProjectionStore.ProjectionStoreV2;
+    const sql = yield* SqlClient.SqlClient;
+    const threadId = ThreadId.make("thread:old-fork");
+    yield* store.apply(
+      threadCreatedEvent("event:old-fork", makeThread(threadId, yield* DateTime.now)),
+    );
+    const page = (name: string) => ({
+      id: name,
+      name,
+      url: `https://flamingo.semistrict.com/s/acme/${name}/`,
+    });
+    const logs = { id: "logs", name: "Logs", plugin: "logs" };
+    const saved = encodeUnknownJsonString([
+      { ...page("of-the-source"), copyPending: true },
+      page("copied"),
+      logs,
+    ]);
+    yield* sql`UPDATE orchestration_v2_projection_threads
+      SET payload_json = json_set(payload_json, '$.sidePanels', json(${saved}))
+      WHERE thread_id = ${threadId}`;
+    const { thread } = yield* store.getThreadProjection(threadId);
+    assert.deepEqual<unknown>(thread.sidePanels, [page("copied"), logs]);
+  }).pipe(Effect.provide(layerTest)),
+);
+
 // 2,000 rows older than the digest must not add to its cost. `short` ends before a full page and
 // must stop at the run's first row; `mixed` selects imported rows too and needs twelve pages.
 it.effect.each([

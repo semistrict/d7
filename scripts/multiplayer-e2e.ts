@@ -198,31 +198,12 @@ function readLaptopThread(laptop: LocalLaptopInstance, threadId: string) {
           worktreePath: string | null;
           historyOrigin?: string;
           modelSelection: { instanceId: string };
-          sidePanels?: ReadonlyArray<{ name: string; url?: string; copyPending?: true }>;
+          sidePanels?: ReadonlyArray<{ url?: string }>;
         })
       : null;
   } finally {
     db.close();
   }
-}
-
-/** Waits for a thread on a laptop to have its own copy of its one side panel's page. */
-async function waitForCopiedPanel(laptop: LocalLaptopInstance, threadId: string) {
-  const panel = await waitUntil(
-    `${laptop.label}'s fork has its own copy of the page`,
-    async () => {
-      const panels = readLaptopThread(laptop, threadId)?.sidePanels;
-      if (panels?.length === 1 && panels[0]?.copyPending === undefined) return panels[0];
-      throw new Error(`the fork's panels are ${JSON.stringify(panels)}`);
-    },
-    20_000,
-  );
-  await laptop.page
-    .frameLocator(`iframe[title="${panel.name}"]`)
-    .getByText("Use one key per order")
-    .waitFor({ timeout: 15_000 });
-  assert(panel.url, "The copy must be a Flamingo page");
-  return { ...panel, url: panel.url };
 }
 
 /** The agent's finished answers to `prompt`. A forked thread can hold the same words already. */
@@ -1697,15 +1678,11 @@ async function main() {
             "The fork must use Bob's default model",
           );
 
-          // The fork leaves the local page out, since it runs on Alice's laptop. The other page starts
-          // with Alice's cards, and what Bob adds stays in Bob's copy.
-          const replyPanel = await waitForCopiedPanel(bobMac, fromReply.threadId);
-          await boardFrame(bobMac).getByRole("button", { name: "Add card" }).click();
-          await waitUntil(
-            "Bob's card is in the copy",
-            async () => flamingo.cards(replyPanel.url)?.length === 2,
+          // Alice's pages stay with her thread, so nothing Bob does in the fork can change them.
+          assert(
+            !readLaptopThread(bobMac, fromReply.threadId)?.sidePanels?.length,
+            "The fork must start without Alice's panels",
           );
-          assert(flamingo.cards(board)?.length === 1, "Alice's page must not change");
           assert(
             readLaptopThread(aliceMac, sourceThreadId)?.sidePanels?.[0]?.url === board,
             "Alice's thread must keep its page",
@@ -1723,11 +1700,6 @@ async function main() {
           await forkPrompt.click();
           const fromPrompt = await waitForThreadPage(bobMac, sourceThreadId);
           assert(fromPrompt.envId === bobMac.environmentId, "Expected the fork on Bob's laptop");
-          const promptPanel = await waitForCopiedPanel(bobMac, fromPrompt.threadId);
-          assert(
-            promptPanel.url !== replyPanel.url && flamingo.cards(promptPanel.url)?.length === 1,
-            "Each fork must get its own copy of Alice's page",
-          );
           await waitUntil(
             "Alice's prompt waits in Bob's composer",
             async () =>

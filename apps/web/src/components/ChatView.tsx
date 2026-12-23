@@ -113,7 +113,7 @@ import { ProviderInteractionMode, RuntimeMode } from "@t3tools/contracts/provide
 import type { UsageLimitSourceSnapshots } from "@t3tools/contracts/providerUsageLimits";
 import type { ServerProvider } from "@t3tools/contracts/server";
 import { resolveIdleCompaction } from "@t3tools/contracts/settings";
-import { SidePanelId, type ThreadSidePanel, isPluginSidePanel } from "@t3tools/contracts/sidePanel";
+import type { SidePanelId, ThreadSidePanel } from "@t3tools/contracts/sidePanel";
 import { feedbackBannerItem } from "./chat/ComposerFeedback";
 import { freshSessionBannerItem } from "./chat/ComposerFreshSession";
 import { heldComposerSendBannerItem } from "./chat/ComposerHeldSendBanner";
@@ -2331,20 +2331,6 @@ export default function ChatView(props: ChatViewProps) {
   );
   const addSidePanelStable = useStableCallback(() => openAddSidePanelDialog(routeThreadRef));
   const addInstalledSidePanel = useAddInstalledSidePanel(routeThreadRef);
-  const uncopiedSidePanelIds = canOperateThread
-    ? sidePanels
-        .flatMap((panel) => (!isPluginSidePanel(panel) && panel.copyPending ? [panel.id] : []))
-        .join("\n")
-    : "";
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a fork's panels get their own copy from the page itself, which only an open panel can ask
-  useEffect(() => {
-    if (embedded || uncopiedSidePanelIds === "") return;
-    for (const panelId of uncopiedSidePanelIds.split("\n")) {
-      useRightPanelStore
-        .getState()
-        .openSidePanel(scopeThreadRef(environmentId, threadId), SidePanelId.make(panelId), true);
-    }
-  }, [embedded, environmentId, threadId, uncopiedSidePanelIds]);
   const sidePanelSuggestionsByThreadKey = useSidePanelSuggestionStore((store) => store.byThreadKey);
   const sidePanelSuggestions = selectThreadSidePanelSuggestions(
     sidePanelSuggestionsByThreadKey,

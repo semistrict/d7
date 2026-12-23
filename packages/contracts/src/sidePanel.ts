@@ -9,7 +9,7 @@ export const SidePanelId = TrimmedNonEmptyString.check(Schema.isMaxLength(64)).p
 export type SidePanelId = typeof SidePanelId.Type;
 
 export const SidePanelName = TrimmedNonEmptyString.check(Schema.isMaxLength(80));
-export const SidePanelUrl = TrimmedNonEmptyString.check(Schema.isMaxLength(2048));
+const SidePanelUrl = TrimmedNonEmptyString.check(Schema.isMaxLength(2048));
 
 export const MAX_THREAD_SIDE_PANELS = 20;
 
@@ -23,8 +23,11 @@ export type SidePanelPluginId = typeof SidePanelPluginId.Type;
 const flamingoPanelContent = {
   name: SidePanelName,
   url: SidePanelUrl,
-  /** `url` is still the page of the thread this one was forked from, waiting to be copied. */
-  copyPending: Schema.optionalKey(Schema.Literal(true)),
+  /**
+   * Makes the panel invalid. Forks were once saved with their source's panels and this set, `url`
+   * still being the source's page, so reading one without it would share that page's data.
+   */
+  copyPending: Schema.optionalKey(Schema.Never),
 };
 const pluginPanelContent = {
   name: SidePanelName,
@@ -42,6 +45,26 @@ export type SidePanelContent = typeof SidePanelContent.Type;
 /** A Flamingo page shown beside a thread. Its state lives in the page's own database. */
 export const FlamingoSidePanel = Schema.Struct({ id: SidePanelId, ...flamingoPanelContent });
 export type FlamingoSidePanel = typeof FlamingoSidePanel.Type;
+/** A thread's Flamingo panels as another machine hands them over. */
+export const MovedSidePanels = Schema.Array(
+  Schema.Struct({
+    ...FlamingoSidePanel.fields,
+    copyPending: Schema.optionalKey(Schema.Literal(true)),
+  }),
+)
+  .check(Schema.isMaxLength(MAX_THREAD_SIDE_PANELS))
+  .pipe(
+    Schema.decodeTo(
+      Schema.Array(Schema.toType(FlamingoSidePanel)),
+      SchemaTransformation.transform({
+        // An older machine still sends a fork's panels that were never copied.
+        decode: (panels): ReadonlyArray<FlamingoSidePanel> =>
+          panels.flatMap(({ copyPending, ...panel }) => (copyPending ? [] : [panel])),
+        encode: (panels) => panels.map(({ id, name, url }) => ({ id, name, url })),
+      }),
+    ),
+  );
+
 /** A page served by one of the project's side panel plugins. */
 const PluginSidePanel = Schema.Struct({ id: SidePanelId, ...pluginPanelContent });
 export type PluginSidePanel = typeof PluginSidePanel.Type;
@@ -209,8 +232,6 @@ export const SidePanelStatus = Schema.Literals([
   "sign-in",
   "no-access",
   "not-found",
-  "copying",
-  "copy-failed",
   "needs-approval",
   "starting",
   "stopped",

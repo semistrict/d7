@@ -15,11 +15,6 @@ const draw = ({ cards }) =>
 document.querySelector("button").onclick = async () => draw(await api("add", { card: "Added on ${id}" }));
 addEventListener("message", async ({ data, ports: [port] }) => {
   if (data?.protocol !== "${SIDE_PANEL_PAGE_PROTOCOL}" || data.type !== "init") return;
-  port.onmessage = async ({ data: message }) => {
-    if (message.type !== "clone") return;
-    const { url } = await api("clone", { key: message.key });
-    port.postMessage({ type: "clone-result", id: message.id, ok: true, url });
-  };
   draw(await api("read"));
   port.postMessage({ type: "state", state: "ready" });
 });
@@ -28,7 +23,6 @@ parent.postMessage({ protocol: "${SIDE_PANEL_PAGE_PROTOCOL}", type: "ready" }, "
 
 export interface FlamingoStandIn {
   readonly pageUrl: (id: string) => string;
-  readonly cards: (pageUrl: string) => ReadonlyArray<string> | undefined;
   readonly stop: () => void;
 }
 
@@ -37,21 +31,13 @@ export async function startFlamingoStandIn(
   pages: Readonly<Record<string, ReadonlyArray<string>>>,
 ): Promise<FlamingoStandIn> {
   const cardsByPage = new Map(Object.entries(pages).map(([id, cards]) => [id, [...cards]]));
-  const copyByKey = new Map<string, string>();
   const pageUrl = (id: string) =>
     `http://127.0.0.1:${(server.address() as NodeNet.AddressInfo).port}/s/acme/${id}/`;
 
-  const answer = (operation: string, id: string, body: { card?: string; key?: string }) => {
+  const answer = (operation: string, id: string, body: { card?: string }) => {
     const cards = cardsByPage.get(id) ?? [];
     if (operation === "add" && body.card) cards.push(body.card);
-    if (operation !== "clone") return { cards };
-    const key = body.key ?? "";
-    const copy = copyByKey.get(key) ?? `${id}-copy-${copyByKey.size + 1}`;
-    if (!copyByKey.has(key)) {
-      copyByKey.set(key, copy);
-      cardsByPage.set(copy, [...cards]);
-    }
-    return { url: pageUrl(copy) };
+    return { cards };
   };
 
   const server = NodeHttp.createServer(async (request, response) => {
@@ -70,7 +56,6 @@ export async function startFlamingoStandIn(
 
   return {
     pageUrl,
-    cards: (url) => cardsByPage.get(new URL(url).pathname.split("/")[3] ?? ""),
     stop: () => {
       server.closeAllConnections();
       server.close();

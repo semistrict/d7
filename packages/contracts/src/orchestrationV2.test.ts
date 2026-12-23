@@ -19,6 +19,7 @@ import {
   latestProviderTurnForAttempt,
   repositoryRewindCheckpoint,
   OrchestrationV2CheckpointScopeJson,
+  OrchestrationV2Command,
   OrchestrationV2ProviderCapabilities,
   OrchestrationV2ProviderThread,
   OrchestrationV2ProviderThreadJson,
@@ -30,6 +31,7 @@ import {
   OrchestrationV2TurnItemJson,
   withMessageSenderNote,
 } from "./orchestrationV2.ts";
+import { MovedSidePanels } from "./sidePanel.ts";
 
 const now = DateTime.makeUnsafe("2026-04-20T00:00:00.000Z");
 
@@ -793,5 +795,33 @@ describe("checkpoint scope and turn diff repository paths", () => {
     expect(() => decodeScopeJson({ ...scope, cwd: " ", repositoryPath: "/tmp/repo" })).toThrow();
     expect(() => decodeScopeJson({ ...scope, cwd: "/tmp/repo", repositoryPath: "\t" })).toThrow();
     expect(() => decodeRepoDiff({ ...repoDiff, repositoryPath: " " })).toThrow();
+  });
+});
+
+describe("side panels an older version left to be copied", () => {
+  const board = {
+    id: "board",
+    name: "Board",
+    url: "https://flamingo.semistrict.com/s/acme/board/",
+  };
+  const pending = { ...board, id: "pending", copyPending: true };
+
+  const decodeMovedSidePanels = Schema.decodeUnknownSync(MovedSidePanels);
+
+  it("refuses to add one, which would show the other thread's page", () => {
+    const decodeCommand = Schema.decodeUnknownSync(OrchestrationV2Command);
+    const add = ({ id, ...panel }: typeof board) => ({
+      type: "thread.side-panel.set",
+      commandId: "command-1",
+      threadId: "thread-1",
+      panelId: id,
+      panel,
+    });
+    expect(decodeCommand(add(board))).toEqual(add(board));
+    expect(() => decodeCommand(add(pending))).toThrow();
+  });
+
+  it("accepts a thread moved with one, and leaves only that panel out", () => {
+    expect(decodeMovedSidePanels([pending, board])).toEqual([board]);
   });
 });

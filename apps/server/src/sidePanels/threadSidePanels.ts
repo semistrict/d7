@@ -9,7 +9,7 @@ import { flamingoPageUrl } from "@t3tools/shared/flamingoEmbed";
 
 export type SidePanelCommand = Extract<
   OrchestrationV2Command,
-  { readonly type: "thread.side-panel.set" | "thread.side-panel.copied" }
+  { readonly type: "thread.side-panel.set" }
 >;
 
 type SidePanels = ReadonlyArray<ThreadSidePanel>;
@@ -18,29 +18,19 @@ type SidePanels = ReadonlyArray<ThreadSidePanel>;
 export const flamingoSidePanels = (panels: SidePanels): ReadonlyArray<FlamingoSidePanel> =>
   panels.filter((panel): panel is FlamingoSidePanel => !isPluginSidePanel(panel));
 
-const NOT_FLAMINGO = "This is not the address of a Flamingo page.";
-
 /** The thread's panels after `command`, `panels` itself when nothing changes, or why it is refused. */
 export function applySidePanelCommand(
   panels: SidePanels,
   command: SidePanelCommand,
 ): SidePanels | string {
   const current = panels.find((panel) => panel.id === command.panelId);
-  if (command.type === "thread.side-panel.copied") {
-    const url = flamingoPageUrl(command.url);
-    if (url === null) return NOT_FLAMINGO;
-    if (current === undefined || isPluginSidePanel(current) || !current.copyPending) return panels;
-    return panels.map((panel) =>
-      panel === current ? { id: panel.id, name: panel.name, url } : panel,
-    );
-  }
   const next = command.panel;
   if (next === null) return current ? panels.filter((panel) => panel !== current) : panels;
   let panel: ThreadSidePanel;
   if ("plugin" in next) panel = { ...next, id: command.panelId };
   else {
     const url = flamingoPageUrl(next.url);
-    if (url === null) return NOT_FLAMINGO;
+    if (url === null) return "This is not the address of a Flamingo page.";
     panel = { ...next, id: command.panelId, url };
   }
   if (current) return panels.map((entry) => (entry === current ? panel : entry));
@@ -51,11 +41,12 @@ export function applySidePanelCommand(
 }
 
 /**
- * A fork starts with its source's panels. Each Flamingo page is to be copied, so the two threads
- * share no state. A plugin has one process and one storage folder for all of a project's threads.
+ * The panels a fork starts with. A Flamingo page's data cannot be copied, and showing the same page
+ * would make the two threads share state, so those stay behind. A plugin has one process and one
+ * storage folder for all of a project's threads anyway.
  */
 export const forkedSidePanels = (panels: SidePanels): SidePanels =>
-  panels.map((panel) => (isPluginSidePanel(panel) ? panel : { ...panel, copyPending: true }));
+  panels.filter(isPluginSidePanel);
 
 /** Without it, an agent asked about a panel by name searches the project for a file instead. */
 export const sidePanelsNote = (panels: ReadonlyArray<Pick<ThreadSidePanel, "name">>): string =>

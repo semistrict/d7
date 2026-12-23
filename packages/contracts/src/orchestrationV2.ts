@@ -58,7 +58,7 @@ import { StoredThreadTags, ThreadTag } from "./threadTags.ts";
 import { ThreadWatch } from "./threadWatch.ts";
 import { ThreadTitleRegenerationOutcome } from "./threadTitle.ts";
 import { McpServerName, ThreadToolOverrides } from "./agentTools.ts";
-import { SidePanelContent, SidePanelId, SidePanelUrl, ThreadSidePanel } from "./sidePanel.ts";
+import { SidePanelContent, SidePanelId, ThreadSidePanel } from "./sidePanel.ts";
 import {
   OrchestrationSearchThreadsInput,
   OrchestrationSearchThreadsResult,
@@ -3970,14 +3970,6 @@ export const OrchestrationV2Command = Schema.Union([
     threadId: ThreadId,
     panelId: SidePanelId,
     panel: Schema.NullOr(SidePanelContent),
-  }),
-  Schema.Struct({
-    /** Points a forked panel at its own copy. Changes nothing once a client has done so. */
-    type: Schema.Literal("thread.side-panel.copied"),
-    commandId: CommandId,
-    threadId: ThreadId,
-    panelId: SidePanelId,
-    url: SidePanelUrl,
   }),
   Schema.Struct({
     type: Schema.Literal("thread.pin.reorder"),

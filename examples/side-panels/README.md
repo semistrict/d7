@@ -47,4 +47,4 @@ match /people/{uid} {
 }
 ```
 
-Each item then shows who changed it last. Flamingo stamps every record with the id of its writer (`updatedBy`), and the second rule lets people set only their own name. In a fork's copy, everything starts under the name of whoever forked.
+Each item then shows who changed it last. Flamingo stamps every record with the id of its writer (`updatedBy`), and the second rule lets people set only their own name.

@@ -189,11 +189,6 @@ export interface SetThreadSidePanelInput extends ThreadCommandInput {
   readonly panel: SidePanelContent | null;
 }
 
-export interface SidePanelCopiedInput extends ThreadCommandInput {
-  readonly panelId: SidePanelId;
-  readonly url: string;
-}
-
 export interface SetThreadGroupInput extends ThreadCommandInput {
   readonly group: ThreadGroup | null;
   /** The group the caller saw. A thread that changed group since then rejects the edit. */
@@ -932,18 +927,6 @@ export const setThreadSidePanel = Effect.fn("EnvironmentCommands.setThreadSidePa
     threadId: input.threadId,
     panelId: input.panelId,
     panel: input.panel,
-  });
-});
-
-export const sidePanelCopied = Effect.fn("EnvironmentCommands.sidePanelCopied")(function* (
-  input: SidePanelCopiedInput,
-) {
-  return yield* dispatch({
-    type: "thread.side-panel.copied",
-    commandId: yield* allocateCommandId(input),
-    threadId: input.threadId,
-    panelId: input.panelId,
-    url: input.url,
   });
 });
 

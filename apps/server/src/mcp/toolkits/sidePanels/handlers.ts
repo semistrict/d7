@@ -104,7 +104,6 @@ const HINTS: Partial<Record<PanelStatus, string>> = {
   "no-access":
     "The user cannot open this page: it belongs to a workspace they are not in, or was made outside Dockyard 7. Publish it again with flamingo_call.",
   "not-found": "Flamingo has no page at this URL.",
-  "copy-failed": "The fork could not copy this page. Ask the user to try again in the panel.",
   unreachable: "The page did not load, or is not a Flamingo page.",
 };
 
@@ -284,8 +283,7 @@ export const layer = McpToolAccess.toLayer(SidePanelToolkit, {
         name: name ?? known?.name ?? nameFromUrl(url),
         url,
       };
-      // Setting a panel replaces it, which would drop a copy a fork is still waiting for.
-      if (known === undefined || (known.name !== panel.name && !known.copyPending)) {
+      if (known?.name !== panel.name) {
         yield* setPanel(threadId, panel.id, { name: panel.name, url });
       }
       return describe(panel, yield* broker.open(threadId, panel.id), []);

@@ -763,20 +763,6 @@ export const Thread = {
       }),
   }),
 
-  sidePanelCopied: (threadId: ThreadId, panelId: string, url: string): CommandBuilder => ({
-    _tag: "CommandBuilder",
-    label: `thread.side-panel.copied (${panelId})`,
-    threadId,
-    build: (ctx, tid) =>
-      Effect.succeed({
-        type: "thread.side-panel.copied",
-        commandId: ctx.nextCommandId("side-panel-copied"),
-        threadId: tid,
-        panelId: SidePanelId.make(panelId),
-        url,
-      }),
-  }),
-
   fork: (
     sourceThreadId: ThreadId,
     targetThreadId: ThreadId,

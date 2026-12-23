@@ -1,12 +1,8 @@
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
-import type {
-  FlamingoSidePanel,
-  SidePanelStatus,
-  SidePanelTool,
-} from "@t3tools/contracts/sidePanel";
+import type { FlamingoSidePanel, SidePanelTool } from "@t3tools/contracts/sidePanel";
 import { flamingoEmbedUrl } from "@t3tools/shared/flamingoEmbed";
 import { T, useGT } from "gt-react";
-import { BlocksIcon, CircleAlertIcon, LockIcon, RefreshCwIcon, UserIcon } from "lucide-react";
+import { CircleAlertIcon, LockIcon, RefreshCwIcon, UserIcon } from "lucide-react";
 import { type ReactNode, useRef, useState } from "react";
 
 import { isDockyardCloud } from "~/cloud/publicConfig";
@@ -14,19 +10,15 @@ import { isElectron } from "~/env";
 import { isLoopbackHostname } from "~/environments/primary/target";
 import { DOCKYARD_ORIGIN } from "~/lib/dockyardApi";
 import type { SidePanelFrame, SidePanelFrameEvents } from "~/sidePanels/sidePanelFrame";
-import { threadEnvironment } from "~/state/threads";
-import { useOrchestrationCommand } from "~/state/use-orchestration-command";
 
 import { useLocalDockyardLinkState } from "../settings/DockyardMachines";
 import { Button } from "../ui/button";
 import { Spinner } from "../ui/spinner";
-import { toastManager } from "../ui/toast";
 import { SidePanelChrome, SidePanelNotice } from "./SidePanelChrome";
 import { SidePanelPageFrame } from "./SidePanelPageFrame";
 import type { SidePanelViewProps } from "./SidePanelView";
-import { useFailureText, useThreadSidePanel } from "./useThreadSidePanel";
+import { useThreadSidePanel } from "./useThreadSidePanel";
 
-const MAX_COPY_NAME_CHARS = 80;
 const NO_TOOLS: ReadonlyArray<SidePanelTool> = [];
 
 type PageState = Parameters<SidePanelFrameEvents["onState"]>[0];
@@ -50,25 +42,13 @@ export function FlamingoSidePanelView({
   onClose,
 }: SidePanelViewProps & { readonly panel: FlamingoSidePanel }) {
   const gt = useGT();
-  const failureText = useFailureText();
-  const [pageState, setPageState] = useState<PageState>("loading");
+  const [status, setStatus] = useState<PageState>("loading");
   const [tools, setTools] = useState(NO_TOOLS);
-  const [copyError, setCopyError] = useState<string | null>(null);
   const [reloads, setReloads] = useState(0);
   const frame = useRef<SidePanelFrame>(null);
-  const sidePanelCopied = useOrchestrationCommand(threadEnvironment.sidePanelCopied, {
-    reportFailure: false,
-  });
 
   const { environmentId, threadId } = threadRef;
   const src = framedUrl(panel.url);
-  const status: SidePanelStatus =
-    panel.copyPending && pageState === "ready"
-      ? copyError === null
-        ? "copying"
-        : "copy-failed"
-      : pageState;
-  // The tools of a page still to be copied would act on the other thread's page.
   const offeredTools = status === "ready" ? tools : NO_TOOLS;
   const { onRemove, suggestPrompt } = useThreadSidePanel({
     threadRef,
@@ -80,34 +60,6 @@ export function FlamingoSidePanelView({
     removedDescription: gt`The page and its data are still in Flamingo.`,
     onRemoved,
   });
-
-  const copyPage = async () => {
-    const page = frame.current;
-    if (page === null) return;
-    setCopyError(null);
-    const copy = await page.clone(
-      `${panel.name}: ${threadTitle}`.slice(0, MAX_COPY_NAME_CHARS),
-      `${threadRef.environmentId}:${threadRef.threadId}:${panel.id}`,
-    );
-    // Reloaded or closed meanwhile. The page that replaced it asks again, with the same key.
-    if (frame.current !== page) return;
-    if (!copy.ok) return setCopyError(copy.error);
-    const saved = await sidePanelCopied({
-      environmentId: threadRef.environmentId,
-      input: { threadId: threadRef.threadId, panelId: panel.id, url: copy.url },
-    });
-    if (saved._tag === "Failure") {
-      setCopyError(failureText(saved) ?? "");
-      return;
-    }
-    if (copy.partial) {
-      toastManager.add({
-        type: "warning",
-        title: gt`Part of ${{ panel: panel.name }} was not copied`,
-        description: gt`Its page holds records you do not have access to.`,
-      });
-    }
-  };
 
   const reload = () => setReloads((count) => count + 1);
 
@@ -151,29 +103,6 @@ export function FlamingoSidePanelView({
             }
           />
         );
-      case "copying":
-        return canOperate ? (
-          <SidePanelNotice
-            icon={<Spinner />}
-            title={<T>Copying this page for the fork…</T>}
-            description={<T>Changes here will not affect the original thread.</T>}
-          />
-        ) : (
-          <SidePanelNotice icon={<BlocksIcon />} title={<T>This page has not been copied yet</T>} />
-        );
-      case "copy-failed":
-        return (
-          <SidePanelNotice
-            icon={<CircleAlertIcon />}
-            title={<T>Could not copy this page for the fork</T>}
-            description={copyError}
-          >
-            <Button size="sm" variant="outline" onClick={() => void copyPage()}>
-              <RefreshCwIcon />
-              <T>Try again</T>
-            </Button>
-          </SidePanelNotice>
-        );
       default:
         return null;
     }
@@ -205,10 +134,7 @@ export function FlamingoSidePanelView({
           onConnect={(connected) => {
             frame.current = connected;
           }}
-          onState={(next) => {
-            setPageState(next);
-            if (next === "ready" && panel.copyPending && canOperate) void copyPage();
-          }}
+          onState={setStatus}
           onTools={setTools}
           onSuggestPrompt={suggestPrompt}
         />

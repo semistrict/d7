@@ -13,12 +13,9 @@ import {
 const LOAD_TIMEOUT_MS = 15_000;
 // Under the server's own limit, so an agent hears that the page did not answer.
 const CALL_TIMEOUT_MS = 28_000;
-const CLONE_TIMEOUT_MS = 120_000;
 
-type Reply = Extract<SidePanelPageMessage, { readonly ok: boolean }>;
-type Request = Extract<SidePanelHostMessage, { readonly type: "call" | "clone" }>;
-export type SidePanelReply<Type extends Reply["type"]> =
-  | Extract<Reply, { readonly type: Type; readonly ok: true }>
+type SidePanelReply =
+  | Extract<SidePanelPageMessage, { readonly type: "call-result"; readonly ok: true }>
   | { readonly ok: false; readonly error: string };
 
 export interface SidePanelFrameEvents {
@@ -33,11 +30,7 @@ export interface SidePanelFrameEvents {
 
 export interface SidePanelFrame {
   readonly setTheme: (theme: Pick<SidePanelPageInit, "appearance" | "tokens">) => void;
-  readonly call: (
-    name: string,
-    args: Readonly<Record<string, unknown>>,
-  ) => Promise<SidePanelReply<"call-result">>;
-  readonly clone: (name: string, key: string) => Promise<SidePanelReply<"clone-result">>;
+  readonly call: (name: string, args: Readonly<Record<string, unknown>>) => Promise<SidePanelReply>;
   readonly disconnect: () => void;
 }
 
@@ -57,7 +50,7 @@ export function connectSidePanelFrame(
   const hasOrigin = frame.sandbox.contains("allow-same-origin");
   const pageOrigin = hasOrigin ? new URL(frame.src).origin : "null";
   const ownerWindow = frame.ownerDocument.defaultView ?? window;
-  const pending = new Map<string, (reply: SidePanelReply<Reply["type"]>) => void>();
+  const pending = new Map<string, (reply: SidePanelReply) => void>();
   let port: MessagePort | null = null;
   let nextId = 0;
   /** The page that loads next has spoken, or the one that loaded has yet to. */
@@ -91,7 +84,6 @@ export function connectSidePanelFrame(
         options.onSuggestPrompt(message);
         break;
       case "call-result":
-      case "clone-result":
         pending.get(message.id)?.(message);
         break;
       case "identity-request":
@@ -138,34 +130,36 @@ export function connectSidePanelFrame(
   ownerWindow.addEventListener("message", onWindowMessage);
   frame.addEventListener("load", onLoad);
 
-  const request = <Type extends Reply["type"]>(message: Request, timeoutMs: number) =>
-    new Promise<SidePanelReply<Type>>((resolve) => {
-      const settle = (reply: SidePanelReply<Reply["type"]>) => {
+  const call: SidePanelFrame["call"] = (name, args) =>
+    new Promise((resolve) => {
+      const id = String(nextId++);
+      const settle = (reply: SidePanelReply) => {
         clearTimeout(timer);
-        pending.delete(message.id);
-        resolve(reply as SidePanelReply<Type>);
+        pending.delete(id);
+        resolve(reply);
       };
       const timer = setTimeout(
         // oxlint-disable-next-line t3code/no-untranslated-copy -- tool error returned to the agent
         () => settle({ ok: false, error: "The page did not answer in time." }),
-        timeoutMs,
+        CALL_TIMEOUT_MS,
       );
-      pending.set(message.id, settle);
+      pending.set(id, settle);
       // oxlint-disable-next-line t3code/no-untranslated-copy -- tool error returned to the agent
       if (port === null) settle({ ok: false, error: "The page has not loaded yet." });
-      else port.postMessage(message);
+      else {
+        port.postMessage({
+          type: "call",
+          id,
+          name,
+          arguments: args,
+        } satisfies SidePanelHostMessage);
+      }
     });
 
   return {
     setTheme: (theme) =>
       port?.postMessage({ type: "theme", ...theme } satisfies SidePanelHostMessage),
-    call: (name, args) =>
-      request<"call-result">(
-        { type: "call", id: String(nextId++), name, arguments: args },
-        CALL_TIMEOUT_MS,
-      ),
-    clone: (name, key) =>
-      request<"clone-result">({ type: "clone", id: String(nextId++), name, key }, CLONE_TIMEOUT_MS),
+    call,
     disconnect: () => {
       clearTimeout(loadTimer);
       ownerWindow.removeEventListener("message", onWindowMessage);

@@ -157,7 +157,6 @@ function commandThreadIds(command: OrchestrationV2Command): ReadonlyArray<Thread
     case "thread.tag.set":
     case "thread.group.set":
     case "thread.side-panel.set":
-    case "thread.side-panel.copied":
     case "thread.tool-overrides.set":
     case "thread.persistent-identity.set":
     case "thread.visit":

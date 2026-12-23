@@ -12,7 +12,7 @@ describe("parseSidePanelPageMessage", () => {
     expect(
       parseSidePanelPageMessage({ type: "suggest-prompt", text: "x".repeat(8_001) }),
     ).toBeNull();
-    expect(parseSidePanelPageMessage({ type: "clone-result", id: "1", ok: true })).toBeNull();
+    expect(parseSidePanelPageMessage({ type: "call-result", id: "1", ok: false })).toBeNull();
     expect(parseSidePanelPageMessage({ type: "from-a-later-version" })).toBeNull();
   });
 });
