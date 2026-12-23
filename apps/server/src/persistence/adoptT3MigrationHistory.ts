@@ -22,6 +22,9 @@ const t3Migrations = new Map(
     ]),
 );
 
+/** The migrations this build shares with T3 Code, under T3 Code's own ids. */
+export const t3MigrationManifest = [...t3Migrations].map(([id, { name }]) => [id, name] as const);
+
 /** Where each of T3 Code's recorded migrations sits in this build, or why the history is refused. */
 export function planT3MigrationHistory(recorded: ReadonlyArray<MigrationRow>) {
   const moves: Array<{ readonly from: number; readonly to: number }> = [];
