@@ -291,8 +291,8 @@ it.layer(NodeServices.layer)("DesktopCliCommand", (it) => {
       const path = yield* Path.Path;
       const home = yield* fs.makeTempDirectoryScoped();
       const launcherDir = DesktopCliShim.launcherPath(
-        environmentFor(path, { home, baseDir: `${home}/.t3`, platform: "win32" }),
-      ).replace(/[\\/]t3\.cmd$/, "");
+        environmentFor(path, { home, baseDir: `${home}/.d7`, platform: "win32" }),
+      ).replace(/[\\/]d7\.cmd$/, "");
       const native = { path: "C:\\Tools", fail: false };
       const store: DesktopCliCommand.WindowsUserPathStoreService = {
         read: async () => {
@@ -337,7 +337,7 @@ it.layer(NodeServices.layer)("DesktopCliCommand", (it) => {
     }),
   );
   it.effect.skipIf(!hasPosixShell)(
-    "in WSL-only mode installs t3 in the distro, where it follows the backend's runtime",
+    "in WSL-only mode installs d7 in the distro, where it follows the backend's runtime",
     () =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
@@ -362,8 +362,8 @@ it.layer(NodeServices.layer)("DesktopCliCommand", (it) => {
           );
         });
         const command = yield* commandIn({ home, platform: "win32", wslOnly: "Ubuntu" }, spawner);
-        const installed = `${linuxHome}/.local/bin/t3`;
-        const runT3 = () =>
+        const installed = `${linuxHome}/.local/bin/d7`;
+        const runD7 = () =>
           NodeChildProcess.spawnSync(installed, ["--version"], {
             env: distroEnv,
             encoding: "utf8",
@@ -378,17 +378,17 @@ it.layer(NodeServices.layer)("DesktopCliCommand", (it) => {
         });
         expect(yield* command.install).toMatchObject({ installedPath: installed, onPath: true });
         expect(wslArgs[0]).toEqual(["-d", "Ubuntu", "--exec", "sh", "-s"]);
-        expect(runT3()).toMatchObject({ status: 127 });
+        expect(runD7()).toMatchObject({ status: 127 });
 
-        // A link to the launcher earlier on PATH is the launcher, not another t3.
+        // A link to the launcher earlier on PATH is the launcher, not another d7.
         yield* fs.makeDirectory(aliasDir);
-        yield* fs.symlink(installed, `${aliasDir}/t3`);
+        yield* fs.symlink(installed, `${aliasDir}/d7`);
         expect(yield* command.state).toMatchObject({ installedPath: installed, onPath: true });
         expect(yield* command.install).toMatchObject({ installedPath: installed, onPath: true });
         yield* fs.remove(aliasDir, { recursive: true });
 
         // Each app version stages a new runtime and prunes old ones; the backend moves `current`.
-        const runtimes = path.join(linuxHome, ".t3", "wsl-runtime");
+        const runtimes = path.join(linuxHome, ".d7", "wsl-runtime");
         for (const id of ["sha256-old", "sha256-new"]) {
           yield* fs.makeDirectory(path.join(runtimes, id), { recursive: true });
           yield* fs.writeFileString(
@@ -401,18 +401,18 @@ it.layer(NodeServices.layer)("DesktopCliCommand", (it) => {
         }
         yield* fs.remove(path.join(runtimes, "sha256-old"), { recursive: true });
         // Pruning spares a runtime only while a process names its real folder.
-        expect(runT3().stdout).toBe(
+        expect(runD7().stdout).toBe(
           `${path.join(yield* fs.realPath(runtimes), "sha256-new", "t3")} --version via ${installed}\n`,
         );
 
-        const theirs = path.join(linuxHome, "bin", "t3");
+        const theirs = path.join(linuxHome, "bin", "d7");
         yield* fs.makeDirectory(path.dirname(theirs), { recursive: true });
-        yield* fs.writeFileString(theirs, "npm's t3\n");
+        yield* fs.writeFileString(theirs, "npm's d7\n");
         expect(yield* command.uninstall).toMatchObject({ installedPath: null, onPath: false });
         expect(yield* fs.exists(installed)).toBe(false);
-        expect(yield* fs.readFileString(theirs)).toBe("npm's t3\n");
+        expect(yield* fs.readFileString(theirs)).toBe("npm's d7\n");
         // The launcher the Windows command uses is never written in WSL-only mode.
-        expect(yield* fs.exists(path.join(home, ".t3", "bin", "t3.cmd"))).toBe(false);
+        expect(yield* fs.exists(path.join(home, ".d7", "bin", "d7.cmd"))).toBe(false);
       }),
   );
   it.effect.skipIf(!hasPosixShell)(
@@ -422,7 +422,7 @@ it.layer(NodeServices.layer)("DesktopCliCommand", (it) => {
         const fs = yield* FileSystem.FileSystem;
         const path = yield* Path.Path;
         const home = yield* fs.makeTempDirectoryScoped();
-        const launcher = path.join(home, ".t3", "bin", "t3.cmd");
+        const launcher = path.join(home, ".d7", "bin", "d7.cmd");
         yield* fs.makeDirectory(path.dirname(launcher), { recursive: true });
         yield* fs.writeFileString(launcher, "");
         // A distro that fails to start prints nothing.

@@ -83,6 +83,9 @@ model.
 - **Teammates only view a local side panel.** Their grant refuses every method but `GET` and `HEAD`
   and drops what they send over a WebSocket. That is the boundary; blocking clicks in the page is
   only courtesy. A page whose `GET` has effects still has them for a viewer.
+- **Local MCP commands belong to one provider session.** Only its current credential can use its
+  gateway routes. Worktrees of the same project share discovery replies on disk. Keep credentials,
+  command arguments and environment settings out of those files.
 - **A project's worktree layout commands run only as a person approved them.** The commands come
   from the project folder's `t3.json` and run as the server's OS user, so each runs only after a
   client session holding `terminal:operate` approved its exact text for that project.

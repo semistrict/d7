@@ -2,7 +2,7 @@ import { T, useGT, useMessages, Var } from "gt-react";
 import { ArrowUpIcon, PencilIcon, XIcon } from "lucide-react";
 import { useEffect, useState, type KeyboardEvent } from "react";
 import { markdownProseDirection } from "~/textDirection";
-import { formatRelativeElapsed } from "~/timestampFormat";
+import { formatRelativeElapsed } from "@t3tools/client-runtime/relative-time";
 import { DockyardMemberAvatar } from "../DockyardMemberAvatar";
 import { useDockyardContext } from "../DockyardOrgSwitcher";
 import { Badge } from "../../ui/badge";

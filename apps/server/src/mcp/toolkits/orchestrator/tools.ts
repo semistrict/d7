@@ -244,7 +244,7 @@ const CreateThreadsTool = Tool.make("create_threads", {
 
 const ThreadListTool = Tool.make("t3_thread_list", {
   description:
-    "Newest first by project, `allProjects`, or `threadIds` / `groupId`. Pass `includeLatestMessage: true` for a compact snippet of each thread's latest message. Page with `cursor`. `clientRequestId` finds your active launch (a miss may be in flight).",
+    "Newest first by project, `allProjects`, or `threadIds` / `groupId`. Pass `includeLatestMessage: true` for a compact snippet of each thread's latest message. `clientRequestId` finds your active launch (a miss may be in flight).",
   parameters: OrchestratorMcpThreadListInput,
   success: OrchestratorMcpThreadListResult,
   failure: OrchestratorMcpFailure,

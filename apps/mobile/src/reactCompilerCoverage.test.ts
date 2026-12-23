@@ -36,7 +36,9 @@ const metroCaller = {
 
 const sourceFiles = NodeFS.readdirSync(NodePath.join(mobileRoot, "src"), { recursive: true })
   .map(String)
-  .filter((file) => /\.tsx?$/.test(file) && !/\.(test\.tsx?|d\.ts)$/.test(file))
+  .filter((file) => /\.tsx?$/.test(file) && !/\.(test\.tsx?|web\.tsx?|d\.ts)$/.test(file))
+  // The browser build compiles these; Metro's iOS flags below say nothing about them.
+  .filter((file) => !file.startsWith(`web-shims${NodePath.sep}`))
   .map((file) => `src/${file.split(NodePath.sep).join("/")}`)
   .sort();
 

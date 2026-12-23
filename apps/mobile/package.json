@@ -50,8 +50,7 @@
     "generate:nitro": "cd modules/t3-highlights && nitrogen",
     "eas-build-on-success": "node scripts/upload-sourcemaps.mts build",
     "build:web": "vp build -c vite.web.config.ts",
-    "dev:web": "vp dev -c vite.web.config.ts",
-    "test": "vp test run --project unit --project react"
+    "dev:web": "vp dev -c vite.web.config.ts"
   },
   "dependencies": {
     "@clerk/expo": "catalog:",
@@ -125,7 +124,7 @@
     "expo-video": "58.0.14",
     "expo-web-browser": "~58.1.0",
     "expo-widgets": "58.0.29",
-    "gt-react-native": "12.0.0-samsara.21",
+    "gt-react-native": "12.0.0",
     "pele": "catalog:",
     "react": "catalog:",
     "react-dom": "catalog:",
@@ -152,7 +151,7 @@
   "devDependencies": {
     "@babel/core": "^7.29.7",
     "@effect/vitest": "catalog:",
-    "@generaltranslation/compiler": "12.0.0-samsara.21",
+    "@generaltranslation/compiler": "12.0.0",
     "@pierre/trees": "catalog:",
     "@tailwindcss/vite": "catalog:",
     "@types/mdast": "^4.0.4",
@@ -161,7 +160,7 @@
     "@vitejs/plugin-react": "^6.1.2",
     "aws4fetch": "1.0.20",
     "babel-preset-expo": "~58.0.26",
-    "gt": "12.0.0-samsara.21",
+    "gt": "12.0.0",
     "jsdom": "^30.0.1",
     "nitrogen": "0.37.2",
     "tailwindcss": "catalog:",

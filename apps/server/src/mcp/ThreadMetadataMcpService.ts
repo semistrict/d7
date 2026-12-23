@@ -19,7 +19,12 @@ import { firstLineTitle } from "./firstLineTitle.ts";
 import { assertNotLinked } from "./linkOrigin.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
 import type { McpInvocationScope } from "./McpInvocationContext.ts";
-import { assertBroadestAccess, type Caller, threadNotFound } from "./threadAccess.ts";
+import {
+  assertBroadestAccess,
+  type Caller,
+  targetRequired,
+  threadNotFound,
+} from "./threadAccess.ts";
 
 export class ThreadMetadataMcpService extends Context.Service<
   ThreadMetadataMcpService,
@@ -129,10 +134,7 @@ const make = Effect.gen(function* () {
 
     const threadId = input.threadId ?? scope.thread?.threadId;
     if (threadId === undefined) {
-      return yield* failure(
-        "target_required",
-        "Pass threadId: this MCP client is not running inside a T3 thread.",
-      );
+      return yield* targetRequired(scope, "threadId");
     }
     const shell = yield* threadManagement
       .getThreadShell(threadId)

@@ -14,7 +14,7 @@ import {
 } from "lucide-react";
 import { useState } from "react";
 import { cn } from "~/lib/utils";
-import { formatRelativeElapsed } from "~/timestampFormat";
+import { formatRelativeElapsed } from "@t3tools/client-runtime/relative-time";
 import { DockyardMemberAvatar } from "../DockyardMemberAvatar";
 import { Badge } from "../../ui/badge";
 import { Button } from "../../ui/button";

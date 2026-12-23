@@ -30,7 +30,7 @@ export interface ConnectionDiagnosis {
   readonly hops: ReadonlyArray<ConnectionDiagnosisHop>;
   readonly steps: ReadonlyArray<string>;
   readonly facts: ReadonlyArray<readonly [label: string, value: string]>;
-  /** The troubleshooting guide section for this failure. Null for direct routes, except a pending T3 Connect sign-in. */
+  /** The troubleshooting guide section for this failure. Null for direct routes, except a missing T3 Connect sign-in. */
   readonly moreInfoUrl: string | null;
 }
 
@@ -74,7 +74,7 @@ function locate(input: ConnectionDiagnosisInput): Located | null {
   if (failure?._tag === "ConnectionBlockedError" && failure.serverUpdateRequired) {
     return { hop: "server", cause: "outdated" };
   }
-  if (failure?.reason === "session-pending") {
+  if (failure?.reason === "session-pending" && failure.failureCause === undefined) {
     return { hop: "device", cause: "session_pending" };
   }
   if (failure?.hop !== undefined) {
@@ -110,6 +110,8 @@ function headline(
       return resolve(msg("This device is offline"));
     case "session_pending":
       return resolve(msg("This device is still loading its D7 sign-in"));
+    case "sign_in_missing":
+      return resolve(msg("This device's D7 sign-in did not load"));
     case "approval_pending":
       return resolve(msg`${{ host }} is waiting for someone to approve this device`);
     case "outdated":
@@ -130,6 +132,8 @@ function headline(
       return resolve(msg`${{ host }} is not linked to your D7 account`);
     case "relay_error":
       return resolve(msg("D7 returned an error"));
+    case "server_error":
+      return resolve(msg`T3 Code on ${{ host }} returned an error`);
     case "tunnel_pending":
       return resolve(msg`${{ host }}'s tunnel is still being set up`);
     case "tunnel_not_enabled":
@@ -194,6 +198,11 @@ function steps(
       return [
         resolve(msg("Wait a moment. T3 Code retries on its own.")),
         resolve(msg("If it keeps waiting, reload or restart T3 Code on this device.")),
+      ];
+    case "sign_in_missing":
+      return [
+        resolve(msg("Reload or restart T3 Code on this device.")),
+        resolve(msg("If it still does not load, sign in to D7 again in Settings.")),
       ];
     case "approval_pending": {
       const code =
@@ -266,6 +275,13 @@ function steps(
       return [
         resolve(msg("Wait a few minutes. T3 Code retries on its own.")),
         resolve(msg("If it keeps failing, copy the diagnostics and report it.")),
+      ];
+    case "server_error":
+      return [
+        resolve(msg`Retry. If it keeps failing, restart T3 Code on ${{ host }}.`),
+        resolve(
+          msg`If that doesn't help, copy the diagnostics and check T3 Code's log on ${{ host }} for the trace ID.`,
+        ),
       ];
     case "tunnel_not_enabled":
       return [resolve(msg`On ${{ host }}, open Settings > Sharing & access and turn D7 on.`)];
@@ -354,6 +370,7 @@ function helpSection(
     case "clock_skew":
       return "the-clock-is-off";
     case "session_pending":
+    case "sign_in_missing":
     case "approval_pending":
     case "session_expired":
     case "session_revoked":
@@ -368,6 +385,8 @@ function helpSection(
     case "tunnel_down":
     case "tunnel_pending":
       return "the-hosts-tunnel-is-offline";
+    case "server_error":
+      return "t3-code-on-the-host-returned-an-error";
     case "origin_unreachable":
     case "invalid_response":
       return "the-tunnel-works-but-t3-code-does-not-answer";
@@ -488,7 +507,7 @@ export function presentConnectionDiagnosis(
     steps: steps(host, located, failure, relayPath, resolve),
     facts,
     moreInfoUrl:
-      relayPath || located.cause === "session_pending"
+      relayPath || located.cause === "session_pending" || located.cause === "sign_in_missing"
         ? t3ConnectTroubleshootingUrl(helpSection(located, failure))
         : null,
   };

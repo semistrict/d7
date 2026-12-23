@@ -67,6 +67,8 @@ function makeWebDatabase() {
     ),
     saveCache: Effect.fn("MobileDatabase.saveCache")(
       function* (environmentId, kind, cacheKey, schemaVersion, payload) {
+        // `textCompression.web.ts` never compresses.
+        if (typeof payload !== "string") return;
         if (kind === "pull-request" && payload.length > 4 * 1024 * 1024) return;
         const updatedAt = yield* Clock.currentTimeMillis;
         cache.set(keyOf(environmentId, kind, cacheKey), {

@@ -20,6 +20,12 @@ import * as MobileStorage from "../../persistence/mobile-storage";
 
 import { linkEnvironmentToCloudWithPreference } from "./linkEnvironment";
 
+// D7 ships with upstream Connect off; this covers the relay code behind that switch.
+vi.mock("@t3tools/contracts/relay", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@t3tools/contracts/relay")>()),
+  UPSTREAM_CONNECT_ENABLED: true,
+}));
+
 vi.mock("expo-constants", () => ({
   default: {
     expoConfig: {

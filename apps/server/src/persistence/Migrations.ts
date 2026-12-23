@@ -496,6 +496,33 @@ const migrationEntries = [
   [173, "SidePanelApprovals", () => import("./Migrations/173_SidePanelApprovals.ts")],
   [174, "DropSidePanelApprovals", () => import("./Migrations/174_DropSidePanelApprovals.ts")],
   [175, "RestoreSidePanelApprovals", () => import("./Migrations/175_RestoreSidePanelApprovals.ts")],
+  [176, "TaskFolderBaseBranch", () => import("./Migrations/176_TaskFolderBaseBranch.ts")],
+  [
+    177,
+    "DeletedThreadWorktreeIndex",
+    () => import("./Migrations/177_DeletedThreadWorktreeIndex.ts"),
+  ],
+  [
+    178,
+    "PullRequestWatchCandidateIndex",
+    () => import("./Migrations/178_PullRequestWatchCandidateIndex.ts"),
+  ],
+  [179, "RemoteResultIndex", () => import("./Migrations/179_RemoteResultIndex.ts")],
+  [180, "DeletedThreadIndex", () => import("./Migrations/180_DeletedThreadIndex.ts")],
+  [181, "RunProviderInstanceIndex", () => import("./Migrations/181_RunProviderInstanceIndex.ts")],
+  [182, "WorkflowStepThreadIndexes", () => import("./Migrations/182_WorkflowStepThreadIndexes.ts")],
+  [
+    183,
+    "ProviderAutoUpdateReleases",
+    () => import("./Migrations/183_ProviderAutoUpdateReleases.ts"),
+  ],
+  [184, "ScheduledTaskCreatedFrom", () => import("./Migrations/184_ScheduledTaskCreatedFrom.ts")],
+  [185, "ContextHandoffWindowIndex", () => import("./Migrations/185_ContextHandoffWindowIndex.ts")],
+  [
+    186,
+    "ScopedMessageSearchThreadTriggers",
+    () => import("./Migrations/186_ScopedMessageSearchThreadTriggers.ts"),
+  ],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);
