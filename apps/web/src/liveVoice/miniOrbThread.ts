@@ -1,17 +1,14 @@
 /* oxlint-disable t3code/no-untranslated-copy -- model-facing Mini-Orb prompts and status labels */
-import {
-  DEFAULT_MODEL_BY_PROVIDER,
-  isProviderAvailable,
-  MINI_ORB_THREAD_ID,
-  PROVIDER_DISPLAY_NAMES,
-  ProviderDriverKind,
-  type ModelSelection,
-  type OrbSubagentRunSnapshot,
-  type OrchestrationV2Run,
-  type OrchestrationV2ThreadProjection,
-  type OrchestrationV2TurnItem,
-  type ServerProvider,
-} from "@t3tools/contracts";
+import { DEFAULT_MODEL_BY_PROVIDER, PROVIDER_DISPLAY_NAMES } from "@t3tools/contracts/model";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type {
+  OrchestrationV2Run,
+  OrchestrationV2ThreadProjection,
+  OrchestrationV2TurnItem,
+} from "@t3tools/contracts/orchestrationV2";
+import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
+import { MINI_ORB_THREAD_ID, type OrbSubagentRunSnapshot } from "@t3tools/contracts/realtimeVoice";
+import { type ServerProvider, isProviderAvailable } from "@t3tools/contracts/server";
 
 const PROVIDER_FALLBACK_ORDER: ReadonlyArray<string> = [
   "claudeAgent",

@@ -1,12 +1,10 @@
 import { resolveUserMessagePresentation } from "@t3tools/client-runtime/user-message";
-import type {
-  EnvironmentId,
-  OrchestrationV2GetTurnItemResult,
-  SidePanelId,
-  ThreadId,
-} from "@t3tools/contracts";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2GetTurnItemResult } from "@t3tools/contracts/orchestrationV2";
+import type { SidePanelId } from "@t3tools/contracts/sidePanel";
 import { Link } from "@tanstack/react-router";
-import { AsyncResult, Atom } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
 import { part, plural, T, useGT, Var } from "gt-react";
 import { ArrowUpIcon, EyeIcon, LockIcon, LogOutIcon, UsersIcon, WifiOffIcon } from "lucide-react";
 import { useEffect, useReducer, useState, type FormEvent, type KeyboardEvent } from "react";

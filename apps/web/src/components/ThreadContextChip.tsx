@@ -3,7 +3,8 @@ import { selectProjectGroupingSettings } from "@t3tools/client-runtime/state/pro
 import { resolvePersistentAgentAvatarSeed } from "@t3tools/shared/persistentAgentAvatar";
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
-import type { ThreadContextRecord, ProjectId } from "@t3tools/contracts";
+import type { ProjectId } from "@t3tools/contracts/baseSchemas";
+import type { ThreadContextRecord } from "@t3tools/contracts/composerContext";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { MessagesSquareIcon } from "lucide-react";
 import { useGT } from "gt-react";

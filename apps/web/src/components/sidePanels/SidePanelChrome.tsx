@@ -1,4 +1,4 @@
-import type { SidePanelTool } from "@t3tools/contracts";
+import type { SidePanelTool } from "@t3tools/contracts/sidePanel";
 import { part, plural, T, useGT } from "gt-react";
 import { Trash2Icon, WrenchIcon, XIcon } from "lucide-react";
 import type { ReactNode } from "react";

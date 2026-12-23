@@ -1,5 +1,5 @@
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { useNavigate } from "@tanstack/react-router";
 import { part, plural, useGT } from "gt-react";
 import { useState } from "react";

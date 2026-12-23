@@ -1,6 +1,6 @@
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { setGoogleRealtimeVoiceKey } from "@t3tools/client-runtime/voice-input";
-import { CloudSpeechApiKey } from "@t3tools/contracts";
+import { CloudSpeechApiKey } from "@t3tools/contracts/speech";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { useState } from "react";

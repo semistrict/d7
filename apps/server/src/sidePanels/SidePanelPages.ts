@@ -1,8 +1,5 @@
-import {
-  type AuthSessionId,
-  SIDE_PANEL_PAGE_ROUTE_PREFIX,
-  type SidePanelPage,
-} from "@t3tools/contracts";
+import type { AuthSessionId } from "@t3tools/contracts/baseSchemas";
+import { SIDE_PANEL_PAGE_ROUTE_PREFIX, type SidePanelPage } from "@t3tools/contracts/sidePanel";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Deferred from "effect/Deferred";
@@ -11,15 +8,13 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
-import {
-  FetchHttpClient,
-  HttpClient,
-  HttpClientRequest,
-  HttpMethod,
-  HttpRouter,
-  HttpServerRequest,
-  HttpServerResponse,
-} from "effect/http";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientRequest from "effect/http/HttpClientRequest";
+import * as HttpMethod from "effect/http/HttpMethod";
+import * as HttpRouter from "effect/http/HttpRouter";
+import * as HttpServerRequest from "effect/http/HttpServerRequest";
+import * as HttpServerResponse from "effect/http/HttpServerResponse";
 
 import * as SessionStore from "../auth/SessionStore.ts";
 import { forwardedHeaders, isWebSocketUpgrade, proxyWebSocket } from "../loopbackProxy.ts";

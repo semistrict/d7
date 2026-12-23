@@ -2,11 +2,13 @@ import type {
   DesktopLiveVoiceOrbExpressionFrame,
   DesktopLiveVoiceOrbExpressionTrack,
   DesktopLiveVoiceOrbPosition,
+} from "@t3tools/contracts/ipc";
+import type {
   OrbSubagentRunSnapshot,
   RealtimeVoiceConversationSnapshot,
   RealtimeVoiceModel,
   RealtimeVoiceName,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/realtimeVoice";
 import { create } from "zustand";
 
 export type LiveVoicePhase = "idle" | "connecting" | "active" | "error";

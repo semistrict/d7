@@ -1,9 +1,6 @@
-import {
-  isPluginSidePanel,
-  type ProjectId,
-  type ScopedThreadRef,
-  type ThreadSidePanel,
-} from "@t3tools/contracts";
+import type { ProjectId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import { type ThreadSidePanel, isPluginSidePanel } from "@t3tools/contracts/sidePanel";
 import { T } from "gt-react";
 import { BlocksIcon } from "lucide-react";
 

@@ -1,4 +1,7 @@
-import { TERMINAL_BRACKETED_PASTE_END, TERMINAL_BRACKETED_PASTE_START } from "@t3tools/contracts";
+import {
+  TERMINAL_BRACKETED_PASTE_END,
+  TERMINAL_BRACKETED_PASTE_START,
+} from "@t3tools/contracts/terminal";
 import { normalizeTerminalOutput, terminalOutputPlainText } from "@t3tools/shared/terminalOutput";
 
 import { lineEditorReading } from "./terminalModes.ts";

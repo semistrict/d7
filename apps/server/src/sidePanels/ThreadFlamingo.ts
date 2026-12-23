@@ -1,9 +1,6 @@
-import type {
-  FlamingoSidePanel,
-  OrchestratorMcpFailure,
-  ThreadId,
-  ThreadSidePanel,
-} from "@t3tools/contracts";
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
+import type { FlamingoSidePanel, ThreadSidePanel } from "@t3tools/contracts/sidePanel";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";

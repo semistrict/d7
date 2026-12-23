@@ -1,4 +1,5 @@
-import { MINI_ORB_THREAD_ID, ThreadId } from "@t3tools/contracts";
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
+import { MINI_ORB_THREAD_ID } from "@t3tools/contracts/realtimeVoice";
 import type { PersistentAgentContextEntry } from "@t3tools/provider-core/server/persistentAgentInstructions";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Effect from "effect/Effect";

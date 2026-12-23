@@ -1,13 +1,13 @@
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type {
-  EnvironmentId,
-  ScopedThreadRef,
   SidePanelId,
   SidePanelOutcome,
   SidePanelReportInput,
   SidePanelRequest,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/sidePanel";
 
 import { createServerRequestBridge, WEB_CLIENT_ID } from "../lib/serverRequestBridge";
 import { useRightPanelStore } from "../rightPanelStore";

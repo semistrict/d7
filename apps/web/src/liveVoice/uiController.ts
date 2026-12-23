@@ -1,6 +1,6 @@
 /* oxlint-disable t3code/no-untranslated-copy -- tool outputs in this module are JSON payloads sent back to the Realtime model, not user-facing UI copy */
 import type { AnyRouter } from "@tanstack/react-router";
-import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
+import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 
 import {
   clampOrbPosition,

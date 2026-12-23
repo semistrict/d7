@@ -2,9 +2,9 @@ import {
   AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
   AuthSettingsWriteScope,
-  EnvironmentHttpApi,
-  requiredScopesForServerSettingsPatch,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/auth";
+import { EnvironmentHttpApi } from "@t3tools/contracts/environmentHttp";
+import { requiredScopesForServerSettingsPatch } from "@t3tools/contracts/settings";
 import * as Effect from "effect/Effect";
 import * as Redacted from "effect/Redacted";
 import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";

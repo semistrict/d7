@@ -1,7 +1,7 @@
 // oxlint-disable effecttsgo/node-builtin-import -- The desktop probes local SQLite read-only and runs the offline worker in the bundled Node runtime.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeSqlite from "node:sqlite";
-import { MINI_ORB_THREAD_ID } from "@t3tools/contracts";
+import { MINI_ORB_THREAD_ID } from "@t3tools/contracts/realtimeVoice";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";

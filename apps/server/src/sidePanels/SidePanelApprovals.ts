@@ -1,4 +1,5 @@
-import { ProjectId, SidePanelPluginId } from "@t3tools/contracts";
+import { ProjectId } from "@t3tools/contracts/baseSchemas";
+import { SidePanelPluginId } from "@t3tools/contracts/sidePanel";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";

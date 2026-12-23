@@ -1,4 +1,4 @@
-import type { AuthEnvironmentScope, ServerAuthSessionMethod } from "@t3tools/contracts";
+import type { AuthEnvironmentScope, ServerAuthSessionMethod } from "@t3tools/contracts/auth";
 import { verifyDpopProof, type DpopVerificationResult } from "@t3tools/shared/dpop";
 import type { OrgRecord } from "../durable-objects/org-registry-do.ts";
 import { orgStub, type AppEnv } from "../env.ts";

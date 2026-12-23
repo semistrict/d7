@@ -1,4 +1,5 @@
-import { ForwardCompatibleArray, SidePanelTool } from "@t3tools/contracts";
+import { ForwardCompatibleArray } from "@t3tools/contracts/baseSchemas";
+import { SidePanelTool } from "@t3tools/contracts/sidePanel";
 import * as Schema from "effect/Schema";
 
 import type { FlamingoIdentity } from "./flamingoEmbed.ts";

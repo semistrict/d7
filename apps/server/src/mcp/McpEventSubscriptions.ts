@@ -1,13 +1,11 @@
+import { managedCapabilityDenial } from "@t3tools/contracts/managedPolicy";
+import { CommandId, MessageId, NonNegativeInt, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
-  CommandId,
   McpEventSubscription,
   McpEventWatch,
-  MessageId,
-  NonNegativeInt,
-  OrchestratorMcpFailure,
-  ThreadId,
   type OrchestrationV2AppThread,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -251,10 +249,10 @@ export const makeSweep = Effect.gen(function* () {
 export const layerWorker = Layer.effectDiscard(
   Effect.gen(function* () {
     const settings = yield* ServerSettings.ServerSettingsService;
+    if (managedCapabilityDenial(settings.managedPolicy, "mcpGateway") !== undefined) return;
     const sweep = yield* makeSweep;
     yield* forkParked(
-      settings.getSettings.pipe(
-        Effect.flatMap((config) => (config.mcpGatewayEnabled ? sweep() : Effect.void)),
+      sweep().pipe(
         Effect.catchCause(() => Effect.logWarning("MCP event subscription sweep failed")),
         Effect.repeat(Schedule.spaced("5 seconds")),
       ),

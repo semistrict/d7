@@ -1,5 +1,6 @@
 import { createSidePanelEnvironmentAtoms } from "@t3tools/client-runtime/state/sidePanels";
-import type { EnvironmentId, ProjectId, SidePanelPlugin } from "@t3tools/contracts";
+import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import type { SidePanelPlugin } from "@t3tools/contracts/sidePanel";
 
 import { connectionAtomRuntime } from "../connection/runtime";
 import { useEnvironmentQuery } from "./query";

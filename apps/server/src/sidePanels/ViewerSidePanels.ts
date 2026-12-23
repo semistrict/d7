@@ -1,4 +1,5 @@
-import { isPluginSidePanel, type SidePanelId, type ThreadId } from "@t3tools/contracts";
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
+import { type SidePanelId, isPluginSidePanel } from "@t3tools/contracts/sidePanel";
 import * as Effect from "effect/Effect";
 import * as Equal from "effect/Equal";
 import * as Exit from "effect/Exit";

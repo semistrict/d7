@@ -1,16 +1,15 @@
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import {
   CommandId,
-  DEFAULT_SERVER_SETTINGS,
-  GitRefName,
-  TrimmedNonEmptyString,
   type EnvironmentId,
-  type ModelSelection,
-  type OrchestrationV2ThreadLaunchInput,
-  type ServerConfig,
-  type ServerProvider,
+  GitRefName,
   type ThreadId,
-} from "@t3tools/contracts";
+  TrimmedNonEmptyString,
+} from "@t3tools/contracts/baseSchemas";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type { OrchestrationV2ThreadLaunchInput } from "@t3tools/contracts/orchestrationV2";
+import type { ServerConfig, ServerProvider } from "@t3tools/contracts/server";
+import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { newThreadId, randomUUID } from "~/lib/utils";
 import {

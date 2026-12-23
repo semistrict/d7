@@ -1,11 +1,11 @@
 import {
-  CloudSpeechApiKey,
-  isSecretReference,
-  RealtimeVoiceConversationMessage,
   type RealtimeVoiceConversationAppendEntry,
+  RealtimeVoiceConversationMessage,
   type RealtimeVoiceConversationSnapshot,
   type RealtimeVoiceProvider,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/realtimeVoice";
+import { isSecretReference } from "@t3tools/contracts/settingsSecretValue";
+import { CloudSpeechApiKey } from "@t3tools/contracts/speech";
 import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -17,7 +17,10 @@ import * as Path from "effect/Path";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
-import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientRequest from "effect/http/HttpClientRequest";
+import * as HttpClientResponse from "effect/http/HttpClientResponse";
 
 import * as ServerConfig from "../config.ts";
 import { requireSettingsSecret } from "../secrets/settingsSecretValue.ts";

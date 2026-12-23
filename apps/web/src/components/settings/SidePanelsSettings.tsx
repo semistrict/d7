@@ -1,4 +1,4 @@
-import { SidePanelPluginConfig, SidePanelPluginId } from "@t3tools/contracts";
+import { SidePanelPluginConfig, SidePanelPluginId } from "@t3tools/contracts/sidePanel";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { T, useGT } from "gt-react";

@@ -1,8 +1,10 @@
+import { CommandId, type ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
-  CommandId,
-  isProviderNativeSubagentThread,
-  OrchestratorMcpFailure,
   type OrchestrationV2ThreadShell,
+  isProviderNativeSubagentThread,
+} from "@t3tools/contracts/orchestrationV2";
+import {
+  OrchestratorMcpFailure,
   type OrchestratorMcpThreadPullRequest,
   type OrchestratorMcpThreadStatus,
   type OrchestratorMcpThreadUnwatchInput,
@@ -10,10 +12,8 @@ import {
   type OrchestratorMcpThreadWatchInput,
   type OrchestratorMcpThreadWatchResult,
   type OrchestratorMcpThreadWatchTargetStatus,
-  type ThreadId,
-  type ThreadWatch,
-  threadWatchTargetKey,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestratorMcp";
+import { type ThreadWatch, threadWatchTargetKey } from "@t3tools/contracts/threadWatch";
 import { formatThreadLink } from "@t3tools/shared/threadLinks";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";

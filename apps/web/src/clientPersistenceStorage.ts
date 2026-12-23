@@ -1,9 +1,9 @@
 import * as Schema from "effect/Schema";
 import {
-  DEFAULT_CLIENT_SETTINGS,
-  ClientSettingsSchema,
   type ClientSettings,
-} from "@t3tools/contracts";
+  ClientSettingsSchema,
+  DEFAULT_CLIENT_SETTINGS,
+} from "@t3tools/contracts/settings";
 
 import { getLocalStorageItem, setLocalStorageItem } from "./hooks/useLocalStorage";
 

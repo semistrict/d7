@@ -8,6 +8,7 @@ import { assert, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import { ClaudeProviderCapabilities } from "../orchestration-v2/Adapters/ClaudeAdapterSupport.ts";
+import { DOCKYARD_ONLY_MIGRATION_IDS } from "./adoptT3MigrationHistory.ts";
 import { migrationEntries } from "./Migrations.ts";
 import { moveT3Threads } from "./t3ThreadMove.ts";
 import * as Sqlite from "./Sqlite.ts";
@@ -156,19 +157,28 @@ suite("T3 Code thread move", (it) => {
     Effect.gen(function* () {
       const { source, destination, backups, original, target } = yield* paths;
       yield* Effect.void.pipe(Effect.provide(Sqlite.layerFromPath(original)));
-      const head = "ContextHandoffWindowIndex";
+      const dockyardOnly = [...DOCKYARD_ONLY_MIGRATION_IDS].join(",");
+      const t3Migrations = migrationEntries.length - DOCKYARD_ONLY_MIGRATION_IDS.size;
       {
-        // Leave the file as T3 Code 179 does: no Dockyard tables, later ids shifted down.
+        // Leave the file as T3 Code does: no Dockyard tables, and ids without theirs in between.
         using db = new NodeSqlite.DatabaseSync(original);
         db.exec(`DROP TABLE orchestration_v2_projection_next_turn_messages;
           DROP TABLE side_panel_approvals;
           DROP INDEX orchestration_v2_projection_threads_thread_watches_idx;
           DROP INDEX orchestration_v2_mcp_event_watches_idx;
-          DELETE FROM effect_sql_migrations WHERE migration_id IN (136,137,138,173,174,175,186);
-          UPDATE effect_sql_migrations SET migration_id = migration_id - 3 WHERE migration_id BETWEEN 139 AND 172;
-          UPDATE effect_sql_migrations SET migration_id = migration_id - 6 WHERE migration_id >= 176;`);
-        const last = "SELECT name FROM effect_sql_migrations ORDER BY migration_id DESC LIMIT 1";
-        assert.equal(db.prepare(last).get()?.name, head);
+          DELETE FROM effect_sql_migrations WHERE migration_id IN (${dockyardOnly});`);
+        const renumber = db.prepare(
+          "UPDATE effect_sql_migrations SET migration_id = ? WHERE migration_id = ?",
+        );
+        for (const [id] of migrationEntries) {
+          if (DOCKYARD_ONLY_MIGRATION_IDS.has(id)) continue;
+          const added = [...DOCKYARD_ONLY_MIGRATION_IDS].filter((own) => own < id).length;
+          if (added > 0) renumber.run(id - added, id);
+        }
+        assert.equal(
+          db.prepare("SELECT max(migration_id) AS id FROM effect_sql_migrations").get()?.id,
+          t3Migrations,
+        );
         db.exec("INSERT INTO effect_sql_migrations(migration_id,name) VALUES (999,'Newer')");
       }
       const newer = yield* Effect.flip(moveT3Threads(source, destination, backups));
@@ -180,7 +190,7 @@ suite("T3 Code thread move", (it) => {
       }
       yield* moveT3Threads(source, destination, backups);
       assert.equal(count(original, "orchestration_v2_projection_threads"), 0);
-      assert.equal(count(original, "effect_sql_migrations WHERE migration_id = 179"), 1);
+      assert.equal(count(original, "effect_sql_migrations"), t3Migrations);
       assert.equal(count(target, "orchestration_v2_projection_threads"), 2);
       assert.equal(count(target, "orchestration_v2_projection_messages"), 3);
       assert.equal(count(target, "effect_sql_migrations"), migrationEntries.length);

@@ -1,14 +1,15 @@
 import {
   CommandId,
-  MessageId,
   type EnvironmentId,
+  MessageId,
+  type ThreadId,
+} from "@t3tools/contracts/baseSchemas";
+import {
   type OrchestrationV2DomainEvent,
   type OrchestrationV2ThreadShell,
-  type ThreadId,
-  type ThreadWatch,
-  threadWatchTargetKey,
   isProviderNativeSubagentThread,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
+import { type ThreadWatch, threadWatchTargetKey } from "@t3tools/contracts/threadWatch";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import { turnItemUpdateCanEndBackgroundWork } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import * as Cause from "effect/Cause";

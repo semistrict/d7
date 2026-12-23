@@ -1,12 +1,11 @@
+import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import {
-  type EnvironmentId,
-  isPluginSidePanel,
-  type ProjectId,
-  type ScopedThreadRef,
   SidePanelId,
   type SidePanelPlugin,
   type ThreadSidePanel,
-} from "@t3tools/contracts";
+  isPluginSidePanel,
+} from "@t3tools/contracts/sidePanel";
 import { useGT } from "gt-react";
 import type { ReactNode } from "react";
 

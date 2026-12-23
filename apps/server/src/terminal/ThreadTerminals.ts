@@ -1,12 +1,11 @@
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   type TerminalError,
-  type TerminalLayout,
-  type TerminalPlacement,
   type TerminalSessionSnapshot,
   TerminalSessionStatus,
   type TerminalSummary,
-  type ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/terminal";
+import type { TerminalLayout, TerminalPlacement } from "@t3tools/contracts/terminalLayout";
 import { projectScriptCwd, projectScriptRuntimeEnv } from "@t3tools/shared/projectScripts";
 import { nextTerminalId } from "@t3tools/shared/terminalLabels";
 import * as Context from "effect/Context";

@@ -2,7 +2,7 @@ import {
   DockyardLinkAccount,
   type DockyardLinkAction,
   type DockyardLinkState,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/environmentHttp";
 import * as Schema from "effect/Schema";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";

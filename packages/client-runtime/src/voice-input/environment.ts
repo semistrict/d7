@@ -1,4 +1,36 @@
-import type { SpeechSynthesisProvider, SpeechSynthesisRequest } from "@t3tools/contracts";
+import {
+  EnvironmentInternalError,
+  EnvironmentRequestInvalidError,
+} from "@t3tools/contracts/environmentHttp";
+import {
+  SPEECH_SYNTHESIS_AUDIO_PATH,
+  SpeechSynthesisError,
+  type SpeechSynthesisProvider,
+  type SpeechSynthesisRequest,
+} from "@t3tools/contracts/readAloud";
+import type {
+  OrbClientToolResponseRequest,
+  OrbSubagentCancelRequest,
+  OrbSubagentPollRequest,
+  OrbSubagentStartRequest,
+  RealtimeVoiceConversationAppendRequest,
+  RealtimeVoiceLogEventRequest,
+  RealtimeVoiceSessionRequest,
+  RealtimeVoiceToolRequest,
+} from "@t3tools/contracts/realtimeVoice";
+import type { SettingsSecretValue } from "@t3tools/contracts/settingsSecretValue";
+import {
+  CloudSpeechError,
+  type CloudSpeechModelId,
+  type CloudSpeechProvider,
+  type EnvironmentSpeechModelDownload,
+  OpenRouterSignInError,
+  SPEECH_STREAM_PATH,
+  type SpeechAcceleration,
+  type SpeechModelUnloadTimeout,
+  type SpeechPostProcessingOptions,
+  type SpeechTranscriptionOptions,
+} from "@t3tools/contracts/speech";
 import {
   encodeSpeechPcmRequest,
   speechPcm16ToFloat32,
@@ -8,33 +40,6 @@ import { msg } from "gt-i18n";
 import * as Effect from "effect/Effect";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
-import {
-  CloudSpeechError,
-  EnvironmentInternalError,
-  EnvironmentRequestInvalidError,
-  OpenRouterSignInError,
-  SPEECH_STREAM_PATH,
-  SPEECH_SYNTHESIS_AUDIO_PATH,
-  SpeechSynthesisError,
-} from "@t3tools/contracts";
-import type {
-  CloudSpeechModelId,
-  CloudSpeechProvider,
-  EnvironmentSpeechModelDownload,
-  OrbClientToolResponseRequest,
-  OrbSubagentCancelRequest,
-  OrbSubagentPollRequest,
-  OrbSubagentStartRequest,
-  RealtimeVoiceConversationAppendRequest,
-  RealtimeVoiceLogEventRequest,
-  RealtimeVoiceSessionRequest,
-  RealtimeVoiceToolRequest,
-  SettingsSecretValue,
-  SpeechAcceleration,
-  SpeechModelUnloadTimeout,
-  SpeechTranscriptionOptions,
-  SpeechPostProcessingOptions,
-} from "@t3tools/contracts";
 
 import * as RemoteEnvironmentAuthorization from "../authorization/service.ts";
 import type { PreparedConnection } from "../connection/model.ts";

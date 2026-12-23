@@ -1,4 +1,4 @@
-import type { DesktopLiveVoiceOrbExpressionTrack } from "@t3tools/contracts";
+import type { DesktopLiveVoiceOrbExpressionTrack } from "@t3tools/contracts/ipc";
 
 import { scheduleResolvedDrawings } from "../components/liveVoice/LiveVoiceCanvasOverlay";
 import { paintOrb } from "../components/liveVoice/orbRenderer";

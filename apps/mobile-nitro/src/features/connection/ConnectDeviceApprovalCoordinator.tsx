@@ -1,3 +1,4 @@
+import { UPSTREAM_CONNECT_ENABLED } from "@t3tools/contracts/relay";
 import { useAtomValue } from "@effect/atom-react";
 import {
   mergeUnseenConnectDevices,
@@ -8,10 +9,9 @@ import {
   AuthAccessWriteScope,
   type AuthConnectDevice,
   type AuthPairingLink,
-  type EnvironmentId,
-} from "@t3tools/contracts";
-import { UPSTREAM_CONNECT_ENABLED } from "@t3tools/contracts/relay";
-import { AsyncResult } from "effect/reactivity";
+} from "@t3tools/contracts/auth";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { msg, part, plural } from "gt-i18n";
 import { Fragment, useEffect, useRef } from "react";
 

@@ -1,5 +1,6 @@
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
-import type { ScopedThreadRef, SidePanelId } from "@t3tools/contracts";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { SidePanelId } from "@t3tools/contracts/sidePanel";
 import { create } from "zustand";
 
 export interface SidePanelPromptSuggestion {

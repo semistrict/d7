@@ -1,15 +1,14 @@
+import type { ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import {
-  isPluginSidePanel,
-  OrchestratorMcpFailure,
-  type ProjectId,
   type SidePanelContent,
   type SidePanelError,
   SidePanelId,
   type SidePanelPlugin,
   type SidePanelStatus,
-  type ThreadId,
   type ThreadSidePanel,
-} from "@t3tools/contracts";
+  isPluginSidePanel,
+} from "@t3tools/contracts/sidePanel";
 import { flamingoPageUrl } from "@t3tools/shared/flamingoEmbed";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";

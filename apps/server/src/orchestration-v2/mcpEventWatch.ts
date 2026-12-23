@@ -1,10 +1,10 @@
 import {
-  isProviderNativeSubagentThread,
   type McpEventSubscription,
   type McpEventWatch,
   type OrchestrationV2AppThread,
   type PersistentThreadIdentity,
-} from "@t3tools/contracts";
+  isProviderNativeSubagentThread,
+} from "@t3tools/contracts/orchestrationV2";
 import { stableStringify } from "@t3tools/shared/relaySigning";
 
 export function acceptsMcpEvents(thread: OrchestrationV2AppThread) {

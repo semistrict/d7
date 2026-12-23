@@ -1,14 +1,11 @@
+import { CommandId, MessageId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { MessageAuthorAttribution } from "@t3tools/contracts/composerContext";
 import {
-  CommandId,
-  MessageAuthorAttribution,
-  MessageId,
   OrchestrationV2ShellSnapshotJson,
   OrchestrationV2ThreadProjectionJson,
   OrchestrationV2ThreadStreamItem,
-  SharedSidePanelPages,
-  SIDE_PANEL_PAGE_ROUTE_PREFIX,
-  ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
+import { SIDE_PANEL_PAGE_ROUTE_PREFIX, SharedSidePanelPages } from "@t3tools/contracts/sidePanel";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import { DockyardLink, makeLink, origin } from "./DockyardLink.ts";

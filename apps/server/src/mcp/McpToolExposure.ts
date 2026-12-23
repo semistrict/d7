@@ -29,6 +29,12 @@ export interface ListedTool {
   readonly inputSchema?: unknown;
 }
 
+export interface ToolSearchResult {
+  readonly tools: ReadonlyArray<ListedTool>;
+  /** Present when more tools matched than the caps let through. */
+  readonly notice?: string;
+}
+
 export interface SearchableTool {
   readonly name: string;
   readonly description: string;
@@ -44,7 +50,7 @@ export class McpToolExposure extends Context.Service<
       providerSessionId: string,
       query: string,
       options?: { readonly mode?: McpToolExposureMode | undefined },
-    ) => Effect.Effect<ReadonlyArray<ListedTool>>;
+    ) => Effect.Effect<ToolSearchResult>;
     readonly isListed: (
       providerSessionId: string,
       tool: string,
@@ -52,6 +58,15 @@ export class McpToolExposure extends Context.Service<
     ) => boolean;
   }
 >()("t3/mcp/McpToolExposure") {}
+
+const searchResult = (tools: ReadonlyArray<ListedTool>, matched: number): ToolSearchResult => {
+  const omitted = matched - tools.length;
+  if (omitted === 0) return { tools };
+  return {
+    tools,
+    notice: `More tools matched than shown (${omitted} omitted). Search a more specific name.`,
+  };
+};
 
 const utf8Bytes = (value: unknown): number => {
   try {
@@ -91,7 +106,8 @@ export const make = (
           tool.name !== TOOL_CALL &&
           (tool.isEnabled === undefined || tool.isEnabled()),
       );
-      const found = matchTools(enabled, terms).slice(0, MAX_RESULTS);
+      const matches = matchTools(enabled, terms);
+      const found = matches.slice(0, MAX_RESULTS);
       if (options?.mode === "deferred-proxy") {
         const results: Array<ListedTool> = [];
         for (const tool of found) {
@@ -117,7 +133,7 @@ export const make = (
           }
           break;
         }
-        return results;
+        return searchResult(results, matches.length);
       }
       if (found.length > 0) {
         load(
@@ -126,7 +142,10 @@ export const make = (
         );
         yield* announceListChanged();
       }
-      return found.map(({ name, description }) => ({ name, description }));
+      return searchResult(
+        found.map(({ name, description }) => ({ name, description })),
+        matches.length,
+      );
     }),
     isListed: (providerSessionId, tool, mode = "deferred") =>
       mode === "deferred-proxy"

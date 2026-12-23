@@ -1,11 +1,8 @@
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
-import {
-  type EnvironmentId,
-  isPluginSidePanel,
-  type MessageAuthorAttribution,
-  type OrchestrationV2ProjectedTurnItem,
-  type ThreadId,
-} from "@t3tools/contracts";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { MessageAuthorAttribution } from "@t3tools/contracts/composerContext";
+import type { OrchestrationV2ProjectedTurnItem } from "@t3tools/contracts/orchestrationV2";
+import { isPluginSidePanel } from "@t3tools/contracts/sidePanel";
 import { useNavigate, useRouter } from "@tanstack/react-router";
 import { useGT } from "gt-react";
 import { useRef } from "react";

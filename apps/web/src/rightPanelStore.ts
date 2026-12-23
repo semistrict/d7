@@ -3,13 +3,9 @@ import {
   scopedThreadKey,
   scopeThreadRef,
 } from "@t3tools/client-runtime/environment";
-import {
-  EnvironmentId,
-  RunId,
-  ThreadId,
-  type ScopedThreadRef,
-  type SidePanelId,
-} from "@t3tools/contracts";
+import { EnvironmentId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { SidePanelId } from "@t3tools/contracts/sidePanel";
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 

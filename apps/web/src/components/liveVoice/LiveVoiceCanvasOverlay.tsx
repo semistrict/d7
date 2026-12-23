@@ -1,7 +1,7 @@
 import type {
   DesktopLiveVoiceOrbExpressionPoint,
   DesktopLiveVoiceOrbExpressionTrack,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/ipc";
 import { useEffect, useState } from "react";
 import { EraserIcon } from "lucide-react";
 import { T, useGT } from "gt-react";

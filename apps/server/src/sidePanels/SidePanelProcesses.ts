@@ -1,6 +1,6 @@
 import * as NodeNet from "node:net";
 
-import { SidePanelError, type SidePanelPlugin } from "@t3tools/contracts";
+import { SidePanelError, type SidePanelPlugin } from "@t3tools/contracts/sidePanel";
 import { stripAppImageRuntimeEnv } from "@t3tools/shared/appImageRuntimeEnv";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Net from "@t3tools/shared/Net";

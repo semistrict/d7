@@ -1,12 +1,12 @@
-import {
-  AuthTerminalOperateScope,
-  type PluginSidePanel,
-  type ProjectId,
-  type SidePanelPlugin,
-  type SidePanelPluginInput,
-  type SidePanelStatus,
-  type SidePanelTool,
-} from "@t3tools/contracts";
+import { AuthTerminalOperateScope } from "@t3tools/contracts/auth";
+import type { ProjectId } from "@t3tools/contracts/baseSchemas";
+import type {
+  PluginSidePanel,
+  SidePanelPlugin,
+  SidePanelPluginInput,
+  SidePanelStatus,
+  SidePanelTool,
+} from "@t3tools/contracts/sidePanel";
 import * as Option from "effect/Option";
 import { T, useGT, Var } from "gt-react";
 import {

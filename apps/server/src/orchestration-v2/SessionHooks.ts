@@ -1,10 +1,11 @@
-import {
-  isMiniOrbThreadId,
-  type OrchestrationV2AppThread,
-  type ServerSettings,
-  type ThreadId,
-} from "@t3tools/contracts";
-import { McpClient, McpProtocol, McpSchema } from "effect/ai";
+import { managedCapabilityDenial } from "@t3tools/contracts/managedPolicy";
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2AppThread } from "@t3tools/contracts/orchestrationV2";
+import { isMiniOrbThreadId } from "@t3tools/contracts/realtimeVoice";
+import type { ServerSettings } from "@t3tools/contracts/settings";
+import * as McpClient from "effect/ai/McpClient";
+import * as McpProtocol from "effect/ai/McpProtocol";
+import * as McpSchema from "effect/ai/McpSchema";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -135,7 +136,7 @@ export const layer = Layer.effect(
               .pipe(Effect.flatMap(exchange), Effect.scoped)
           : yield* connections.http(
               server,
-              config.mcpGatewayEnabled,
+              managedCapabilityDenial(settings.managedPolicy, "mcpGateway") === undefined,
               {},
               exchange,
               timeoutMs(handler),

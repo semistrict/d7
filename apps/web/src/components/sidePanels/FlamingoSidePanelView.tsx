@@ -1,9 +1,9 @@
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type {
-  EnvironmentId,
   FlamingoSidePanel,
   SidePanelStatus,
   SidePanelTool,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/sidePanel";
 import { flamingoEmbedUrl } from "@t3tools/shared/flamingoEmbed";
 import { T, useGT } from "gt-react";
 import { BlocksIcon, CircleAlertIcon, LockIcon, RefreshCwIcon, UserIcon } from "lucide-react";

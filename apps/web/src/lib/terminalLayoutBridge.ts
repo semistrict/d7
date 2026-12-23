@@ -1,12 +1,12 @@
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type {
-  ScopedThreadRef,
   TerminalLayout,
   TerminalLayoutAction,
   TerminalLayoutGroup,
   TerminalLayoutRequest,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/terminalLayout";
 
 import {
   rightPanelHostRef,

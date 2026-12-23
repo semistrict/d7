@@ -1,12 +1,9 @@
-import {
-  MessageId,
-  RunId,
-  ThreadId,
-  TurnItemId,
-  type OrchestrationMessageContext,
-  type OrchestrationV2ProjectedTurnItem,
-  type OrchestrationV2Run,
-} from "@t3tools/contracts";
+import { MessageId, RunId, ThreadId, TurnItemId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationMessageContext } from "@t3tools/contracts/composerContext";
+import type {
+  OrchestrationV2ProjectedTurnItem,
+  OrchestrationV2Run,
+} from "@t3tools/contracts/orchestrationV2";
 import * as DateTime from "effect/DateTime";
 import { describe, expect, it } from "vite-plus/test";
 import { buildSharedThreadFork } from "./sharedThreadFork.logic";

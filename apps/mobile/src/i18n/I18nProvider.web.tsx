@@ -1,6 +1,6 @@
 import { resolveLocaleSelection } from "@t3tools/client-runtime/locales";
 import { useAtomValue } from "@effect/atom-react";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { getNativeLocales, GTProvider, initializeGT, useLocale } from "gt-react-native";
 import { useState, type ReactNode } from "react";
 import { View } from "react-native";

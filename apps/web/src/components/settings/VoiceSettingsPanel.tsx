@@ -17,53 +17,52 @@ import {
   updateEnvironmentSpeechModelUnloadTimeout,
 } from "@t3tools/client-runtime/voice-input";
 import type { PreparedConnection } from "@t3tools/client-runtime/connection";
+import { AuthFilesystemReadScope, AuthSettingsWriteScope } from "@t3tools/contracts/auth";
+import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import { DEFAULT_MODEL_BY_PROVIDER } from "@t3tools/contracts/model";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import {
-  AuthFilesystemReadScope,
-  AuthSettingsWriteScope,
-  clampRealtimeVoiceSpeechRate,
-  CLOUD_SPEECH_LABELS,
-  CloudSpeechProvider,
-  DEFAULT_MODEL_BY_PROVIDER,
-  DEFAULT_OPENROUTER_TRANSCRIPTION_MODEL,
   DEFAULT_REALTIME_VOICE_MODEL,
   DEFAULT_REALTIME_VOICE_NAME,
   DEFAULT_REALTIME_VOICE_PROVIDER,
   DEFAULT_REALTIME_VOICE_SPEECH_EAGERNESS,
   DEFAULT_REALTIME_VOICE_SPEECH_RATE,
   DEFAULT_REALTIME_VOICE_THINKING_LEVEL,
-  DEFAULT_SPEECH_POST_PROCESSING_PROMPT,
-  isProviderAvailable,
-  normalizeRealtimeVoiceModel,
-  normalizeRealtimeVoiceName,
   REALTIME_VOICE_MODEL_LABELS,
   REALTIME_VOICE_NAME_LABELS,
-  REALTIME_VOICE_PROVIDER_LABELS,
   REALTIME_VOICE_PROVIDERS,
+  REALTIME_VOICE_PROVIDER_LABELS,
   REALTIME_VOICE_SPEECH_EAGERNESS_LABELS,
   REALTIME_VOICE_SPEECH_EAGERNESS_LEVELS,
   REALTIME_VOICE_SPEECH_RATE_PRESETS,
-  REALTIME_VOICE_THINKING_LEVEL_LABELS,
   REALTIME_VOICE_THINKING_LEVELS,
-  realtimeVoiceModelsForProvider,
-  realtimeVoiceNamesForProvider,
-  type EnvironmentId,
-  type EnvironmentSpeechModel,
-  type EnvironmentSpeechStatus,
-  type ModelSelection,
-  type ProjectId,
-  ProviderDriverKind,
+  REALTIME_VOICE_THINKING_LEVEL_LABELS,
   type RealtimeVoiceModel,
   type RealtimeVoiceName,
   type RealtimeVoiceProvider,
   type RealtimeVoiceSpeechEagerness,
   type RealtimeVoiceThinkingLevel,
-  type ServerProvider,
+  clampRealtimeVoiceSpeechRate,
+  normalizeRealtimeVoiceModel,
+  normalizeRealtimeVoiceName,
+  realtimeVoiceModelsForProvider,
+  realtimeVoiceNamesForProvider,
+} from "@t3tools/contracts/realtimeVoice";
+import { type ServerProvider, isProviderAvailable } from "@t3tools/contracts/server";
+import type { VoiceShortcutMode } from "@t3tools/contracts/settings";
+import {
+  CLOUD_SPEECH_LABELS,
+  CloudSpeechProvider,
+  DEFAULT_OPENROUTER_TRANSCRIPTION_MODEL,
+  DEFAULT_SPEECH_POST_PROCESSING_PROMPT,
+  type EnvironmentSpeechModel,
+  type EnvironmentSpeechStatus,
   type SpeechAcceleration,
   type SpeechBenchmarkTier,
   type SpeechCustomWords,
   type SpeechModelUnloadTimeout,
-  type VoiceShortcutMode,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/speech";
 import * as Option from "effect/Option";
 import { createModelSelection, pickModelSelection } from "@t3tools/shared/model";
 import { resolveSpeechPostProcessingModelSelection } from "@t3tools/shared/serverSettings";

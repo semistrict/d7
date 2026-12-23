@@ -1,12 +1,14 @@
+import type {
+  MessageAuthorAttribution,
+  OrchestrationMessageContext,
+} from "@t3tools/contracts/composerContext";
 import {
-  THREAD_HISTORY_MAX_MESSAGES,
-  type MessageAuthorAttribution,
-  type OrchestrationMessageContext,
   type OrchestrationV2ProjectedTurnItem,
   type OrchestrationV2ThreadHistoryMessage,
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2TurnItem,
-} from "@t3tools/contracts";
+  THREAD_HISTORY_MAX_MESSAGES,
+} from "@t3tools/contracts/orchestrationV2";
 import { resolveUserMessagePresentation } from "@t3tools/client-runtime/user-message";
 import { replaceComposerContextReferences } from "@t3tools/shared/composerContextReferences";
 import * as DateTime from "effect/DateTime";

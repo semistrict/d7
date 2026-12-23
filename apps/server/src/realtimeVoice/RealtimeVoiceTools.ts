@@ -1,18 +1,17 @@
 import {
+  type AuthEnvironmentScope,
   AuthFilesystemReadScope,
   AuthFilesystemWriteScope,
   AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
   AuthTerminalOperateScope,
-  CommandId,
-  DEFAULT_RUNTIME_MODE,
-  MessageId,
-  ProjectId,
-  ThreadId,
-  type AuthEnvironmentScope,
-  type RealtimeVoiceToolRequest,
-  type RealtimeVoiceToolResult,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/auth";
+import { CommandId, MessageId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { DEFAULT_RUNTIME_MODE } from "@t3tools/contracts/providerPolicy";
+import type {
+  RealtimeVoiceToolRequest,
+  RealtimeVoiceToolResult,
+} from "@t3tools/contracts/realtimeVoice";
 import { randomUuidV4 } from "@t3tools/provider-core/server/randomUuid";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { createModelSelection } from "@t3tools/shared/model";

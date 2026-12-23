@@ -1,10 +1,10 @@
+import type { OrchestrationV2Command } from "@t3tools/contracts/orchestrationV2";
 import {
   type FlamingoSidePanel,
-  isPluginSidePanel,
   MAX_THREAD_SIDE_PANELS,
-  type OrchestrationV2Command,
   type ThreadSidePanel,
-} from "@t3tools/contracts";
+  isPluginSidePanel,
+} from "@t3tools/contracts/sidePanel";
 import { flamingoPageUrl } from "@t3tools/shared/flamingoEmbed";
 
 export type SidePanelCommand = Extract<

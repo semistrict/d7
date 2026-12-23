@@ -3,7 +3,7 @@ import type {
   DesktopLiveVoiceOrbExpressionFrame,
   DesktopLiveVoiceOrbExpressionPoint,
   DesktopLiveVoiceOrbExpressionTrack,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/ipc";
 
 export type OrbExpressionFrame = DesktopLiveVoiceOrbExpressionFrame;
 export type OrbExpressionPoint = DesktopLiveVoiceOrbExpressionPoint;

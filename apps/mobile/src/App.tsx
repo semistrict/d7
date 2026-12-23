@@ -20,7 +20,7 @@ import {
   type NavigationAction,
   type NavigationState,
 } from "@react-navigation/native";
-import { pipe } from "effect/Function";
+import * as Function from "effect/Function";
 import { DEFAULT_HOSTED_APP_URL } from "@t3tools/shared/connectAuth";
 
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
@@ -190,7 +190,7 @@ function withWebBasePath(path: string): string {
 
 function getAppStateFromPath(path: string, options: Parameters<typeof getStateFromPath>[1]) {
   const normalizedPath = stripWebBasePath(path);
-  return pipe(
+  return Function.pipe(
     getStateFromPath(normalizedPath, options),
     (state) => restoreDraftLinkState(state, normalizedPath),
     (state) => restoreSettingsLinkState(state, settingsLinkPage()),

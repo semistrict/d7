@@ -1,6 +1,7 @@
 import { errorDisplayMessage, thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
-import { type ScopedThreadRef, SidePanelId } from "@t3tools/contracts";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import { SidePanelId } from "@t3tools/contracts/sidePanel";
 import { flamingoPageUrl } from "@t3tools/shared/flamingoEmbed";
 import { T, useGT, useMessages } from "gt-react";
 import { useState } from "react";

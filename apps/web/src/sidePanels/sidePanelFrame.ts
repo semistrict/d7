@@ -1,4 +1,4 @@
-import type { SidePanelTool } from "@t3tools/contracts";
+import type { SidePanelTool } from "@t3tools/contracts/sidePanel";
 import type { FlamingoIdentity } from "@t3tools/shared/flamingoEmbed";
 import {
   isSidePanelPageReady,

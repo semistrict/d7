@@ -1,10 +1,8 @@
-import {
-  NonNegativeInt,
-  OrchestratorMcpFailure,
-  type McpEventWatch,
-  type McpStdioTransport,
-  type OrchestrationV2AppThread,
-} from "@t3tools/contracts";
+import { managedCapabilityDenial } from "@t3tools/contracts/managedPolicy";
+import type { McpStdioTransport } from "@t3tools/contracts/agentTools";
+import { NonNegativeInt } from "@t3tools/contracts/baseSchemas";
+import type { McpEventWatch, OrchestrationV2AppThread } from "@t3tools/contracts/orchestrationV2";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -12,7 +10,9 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as RcMap from "effect/RcMap";
 import * as Schema from "effect/Schema";
-import { McpSchema, McpProtocol, type McpClient } from "effect/ai";
+import * as McpSchema from "effect/ai/McpSchema";
+import * as McpProtocol from "effect/ai/McpProtocol";
+import type * as McpClient from "effect/ai/McpClient";
 import * as ServerSettings from "../serverSettings.ts";
 import { makeMcpConnections } from "./McpConnections.ts";
 import { gatewayServer } from "./mcpGatewayPolicy.ts";
@@ -77,9 +77,9 @@ const make = Effect.gen(function* () {
     method: "events/list" | "events/poll",
     params: Record<string, unknown>,
   ) {
+    const denial = managedCapabilityDenial(settings.managedPolicy, "mcpGateway");
+    if (denial !== undefined) return yield* invalid(denial);
     const config = yield* settings.getSettings.pipe(Effect.mapError(failed));
-    if (!config.mcpGatewayEnabled)
-      return yield* invalid("Enable MCP gateway in Settings → Labs first.");
     const configured = gatewayServer(config, thread, name);
     if (!configured)
       return yield* invalid("Choose an enabled MCP server available to this thread.");

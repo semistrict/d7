@@ -6,9 +6,8 @@ import {
 import {
   OrchestrationV2ThreadProjection,
   OrchestrationV2ThreadStreamItem,
-  SharedSidePanelPages,
-  SIDE_PANEL_PAGE_ROUTE_PREFIX,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
+import { SIDE_PANEL_PAGE_ROUTE_PREFIX, SharedSidePanelPages } from "@t3tools/contracts/sidePanel";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import type { DockyardContext } from "~/lib/dockyardApi";

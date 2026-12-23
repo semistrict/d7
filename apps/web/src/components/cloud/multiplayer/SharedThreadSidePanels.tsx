@@ -1,9 +1,9 @@
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import {
-  isPluginSidePanel,
-  type ScopedThreadRef,
   type SidePanelId,
   type ThreadSidePanel,
-} from "@t3tools/contracts";
+  isPluginSidePanel,
+} from "@t3tools/contracts/sidePanel";
 import { part, plural, T, useGT } from "gt-react";
 import { BlocksIcon, CircleAlertIcon, RefreshCwIcon } from "lucide-react";
 import { useState } from "react";

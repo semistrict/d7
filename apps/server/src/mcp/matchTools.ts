@@ -21,13 +21,16 @@ const score = (tool: NamedTool, terms: ReadonlyArray<string>) => {
   return total;
 };
 
-/** The tools any term matches, best first. */
+const startsWithTerm = (tool: NamedTool, terms: ReadonlyArray<string>) =>
+  terms.some((term) => tool.name.toLowerCase().startsWith(term));
+
+/** The tools any term matches, best first; a name that starts with a term wins a tie. */
 export const matchTools = <T extends NamedTool>(
   tools: ReadonlyArray<T>,
   terms: ReadonlyArray<string>,
 ): Array<T> =>
   tools
-    .map((tool) => ({ tool, score: score(tool, terms) }))
+    .map((tool) => ({ tool, score: score(tool, terms), prefixed: startsWithTerm(tool, terms) }))
     .filter((match) => match.score > 0)
-    .sort((a, b) => b.score - a.score)
+    .sort((a, b) => b.score - a.score || Number(b.prefixed) - Number(a.prefixed))
     .map((match) => match.tool);

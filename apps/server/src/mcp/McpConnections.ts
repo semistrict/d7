@@ -1,16 +1,18 @@
 import {
-  mcpServerVariableRecord,
-  OrchestratorMcpFailure,
   type McpStdioTransport,
   type ResolvedMcpServer,
-} from "@t3tools/contracts";
+  mcpServerVariableRecord,
+} from "@t3tools/contracts/agentTools";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
 import type * as Scope from "effect/Scope";
 import * as Struct from "effect/Struct";
 import * as ChildProcess from "effect/process/ChildProcess";
-import { McpClient, type McpClientError } from "effect/ai";
-import { FetchHttpClient, HttpClient } from "effect/http";
+import * as McpClient from "effect/ai/McpClient";
+import type * as McpClientError from "effect/ai/McpClientError";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import * as HttpClient from "effect/http/HttpClient";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import { readLoginShellVariables } from "../os-jank.ts";

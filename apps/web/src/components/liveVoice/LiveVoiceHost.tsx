@@ -1,27 +1,28 @@
 import { useAtomValue } from "@effect/atom-react";
 import { useLocation, useRouter } from "@tanstack/react-router";
 import {
-  clampRealtimeVoiceSpeechRate,
   CommandId,
+  type EnvironmentId,
+  MessageId,
+  type ProjectId,
+  type RunId,
+  type ThreadId,
+  TrimmedNonEmptyString,
+} from "@t3tools/contracts/baseSchemas";
+import type { DesktopLiveVoiceOrbAction, DesktopLiveVoiceOrbState } from "@t3tools/contracts/ipc";
+import type { KeybindingShortcut } from "@t3tools/contracts/keybindings";
+import {
   DEFAULT_REALTIME_VOICE_MODEL,
   DEFAULT_REALTIME_VOICE_NAME,
   DEFAULT_REALTIME_VOICE_PROVIDER,
   DEFAULT_REALTIME_VOICE_SPEECH_EAGERNESS,
   DEFAULT_REALTIME_VOICE_SPEECH_RATE,
   DEFAULT_REALTIME_VOICE_THINKING_LEVEL,
-  MessageId,
   MINI_ORB_THREAD_ID,
+  clampRealtimeVoiceSpeechRate,
   normalizeRealtimeVoiceModel,
   normalizeRealtimeVoiceName,
-  TrimmedNonEmptyString,
-  type DesktopLiveVoiceOrbAction,
-  type DesktopLiveVoiceOrbState,
-  type EnvironmentId,
-  type KeybindingShortcut,
-  type ProjectId,
-  type RunId,
-  type ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/realtimeVoice";
 import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import * as Option from "effect/Option";
 import { AudioLinesIcon, KeyRoundIcon, XIcon } from "lucide-react";

@@ -1,19 +1,23 @@
+import type {
+  EnvironmentId,
+  RunId,
+  RuntimeRequestId,
+  ThreadId,
+} from "@t3tools/contracts/baseSchemas";
+import type {
+  OrchestrationV2Notification,
+  OrchestrationV2PendingBackgroundTask,
+  OrchestrationV2PendingRuntimeRequestSummary,
+  OrchestrationV2ProviderFailureClass,
+  OrchestrationV2ThreadShell,
+  ThreadGroup,
+} from "@t3tools/contracts/orchestrationV2";
+import type { PullRequestState } from "@t3tools/contracts/pullRequest";
 import {
-  type EnvironmentId,
-  type OrchestrationV2Notification,
-  type OrchestrationV2PendingBackgroundTask,
-  type OrchestrationV2PendingRuntimeRequestSummary,
-  type OrchestrationV2ProviderFailureClass,
-  type OrchestrationV2ThreadShell,
-  type PullRequestState,
-  type RunId,
-  type RuntimeRequestId,
-  type ThreadGroup,
-  type ThreadId,
   type ThreadWatch,
   type ThreadWatchObservedThread,
   threadWatchTargetKey,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/threadWatch";
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { formatThreadLink } from "@t3tools/shared/threadLinks";
 import * as DateTime from "effect/DateTime";

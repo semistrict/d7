@@ -1,7 +1,7 @@
+import type { ProjectId } from "@t3tools/contracts/baseSchemas";
+import { canonicalJsonDigest } from "@t3tools/contracts/canonicalDigest";
 import {
-  canonicalJsonDigest,
   MAX_SIDE_PANEL_PLUGINS_PER_SCOPE,
-  type ProjectId,
   SidePanelError,
   type SidePanelPlugin,
   type SidePanelPluginConfig,
@@ -9,8 +9,8 @@ import {
   type SidePanelPluginInput,
   type SidePanelPluginSource,
   type SidePanelStartPluginInput,
-  T3_PROJECT_FILE_NAME,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/sidePanel";
+import { T3_PROJECT_FILE_NAME } from "@t3tools/contracts/t3ProjectFile";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";

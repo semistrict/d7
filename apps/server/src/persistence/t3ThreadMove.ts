@@ -4,7 +4,8 @@ import * as NodePath from "node:path";
 import * as NodeSqlite from "node:sqlite";
 
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
-import { MINI_ORB_THREAD_ID, OrchestrationV2AppThreadJson } from "@t3tools/contracts";
+import { OrchestrationV2AppThreadJson } from "@t3tools/contracts/orchestrationV2";
+import { MINI_ORB_THREAD_ID } from "@t3tools/contracts/realtimeVoice";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";

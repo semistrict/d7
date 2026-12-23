@@ -9,16 +9,15 @@ import {
   EnvironmentId,
   EventId,
   MessageId,
-  type ModelSelection,
   ProjectId,
-  ProviderDriverKind,
-  ProviderInstanceId,
   ProviderSessionId,
   ProviderThreadId,
   RuntimeRequestId,
   ThreadId,
   TurnItemId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
@@ -27,7 +26,7 @@ import * as Layer from "effect/Layer";
 import * as Scope from "effect/Scope";
 import * as TestClock from "effect/testing/TestClock";
 
-import { FetchHttpClient } from "effect/http";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as McpEventSubscriptions from "../mcp/McpEventSubscriptions.ts";
 import * as McpEventClient from "../mcp/McpEventClient.ts";
 import * as McpClientOAuth from "../mcp/McpClientOAuth.ts";
@@ -366,7 +365,6 @@ const eventClient = McpEventClient.layer.pipe(
   Layer.provide(
     Layer.mergeAll(
       ServerSettings.ServerSettingsService.layerTest({
-        mcpGatewayEnabled: true,
         mcpServers: {
           local: {
             enabled: true,

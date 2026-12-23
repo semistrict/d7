@@ -1,5 +1,6 @@
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
-import { EnvironmentId, type TerminalPlacement, ThreadId } from "@t3tools/contracts";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { TerminalPlacement } from "@t3tools/contracts/terminalLayout";
 import { beforeEach, expect, it } from "vite-plus/test";
 
 import { useRightPanelStore } from "../rightPanelStore";

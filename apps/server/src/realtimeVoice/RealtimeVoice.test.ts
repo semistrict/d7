@@ -2,22 +2,25 @@
 import { it as effectIt } from "@effect/vitest";
 import { expect } from "vite-plus/test";
 import {
+  type AuthEnvironmentScope,
   AuthFilesystemReadScope,
   AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
-  AuthSessionId,
   AuthTerminalOperateScope,
+} from "@t3tools/contracts/auth";
+import { AuthSessionId } from "@t3tools/contracts/baseSchemas";
+import {
   EnvironmentAuthenticatedAuth,
   EnvironmentAuthenticatedPrincipal,
   EnvironmentRealtimeVoiceHttpApi,
-  RealtimeVoiceModelSetting,
-  type AuthEnvironmentScope,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/environmentHttp";
+import { RealtimeVoiceModelSetting } from "@t3tools/contracts/realtimeVoice";
 import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
-import { HttpClient, HttpClientResponse } from "effect/http";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import * as HttpApi from "effect/http-api/HttpApi";
 import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 import * as HttpRouter from "effect/http/HttpRouter";
@@ -793,7 +796,7 @@ effectIt.effect(
           status: "ready",
           installed: true,
           models: models.map((slug) => ({ slug, name: slug })),
-        }) as unknown as import("@t3tools/contracts").ServerProvider;
+        }) as unknown as import("@t3tools/contracts/server").ServerProvider;
 
       const codex = mkProvider("codex", "codex", ["gpt-6-astra", "gpt-5.4"]);
       const claude = mkProvider("claudeAgent", "claudeAgent", [

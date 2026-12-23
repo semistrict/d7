@@ -1,10 +1,8 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useGT } from "gt-react";
-import {
-  AuthRelayWriteScope,
-  type DockyardLinkState,
-  type EnvironmentId,
-} from "@t3tools/contracts";
+import { AuthRelayWriteScope } from "@t3tools/contracts/auth";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { DockyardLinkState } from "@t3tools/contracts/environmentHttp";
 import { isElectron } from "~/env";
 import { isLoopbackHostname } from "~/environments/primary/target";
 import { usePrimaryEnvironment } from "~/state/environments";

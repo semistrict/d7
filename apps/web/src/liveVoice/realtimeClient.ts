@@ -10,17 +10,11 @@ import {
   pollOrbSubagentEvents,
   respondOrbClientTool,
 } from "@t3tools/client-runtime/voice-input";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import {
-  clampRealtimeVoiceSpeechRate,
   DEFAULT_REALTIME_VOICE_SPEECH_EAGERNESS,
   DEFAULT_REALTIME_VOICE_SPEECH_RATE,
   DEFAULT_REALTIME_VOICE_THINKING_LEVEL,
-  isRealtimeVoiceError,
-  normalizeRealtimeVoiceModel,
-  normalizeRealtimeVoiceName,
-  realtimeVoiceModelSupportsVideo,
-  realtimeVoiceNamesForProvider,
-  type ModelSelection,
   type OrbSubagentRunSnapshot,
   type RealtimeVoiceConversationAppendEntry,
   type RealtimeVoiceModel,
@@ -28,7 +22,13 @@ import {
   type RealtimeVoiceProvider,
   type RealtimeVoiceSpeechEagerness,
   type RealtimeVoiceThinkingLevel,
-} from "@t3tools/contracts";
+  clampRealtimeVoiceSpeechRate,
+  isRealtimeVoiceError,
+  normalizeRealtimeVoiceModel,
+  normalizeRealtimeVoiceName,
+  realtimeVoiceModelSupportsVideo,
+  realtimeVoiceNamesForProvider,
+} from "@t3tools/contracts/realtimeVoice";
 
 import {
   ALL_REALTIME_SERVER_TOOL_NAMES,

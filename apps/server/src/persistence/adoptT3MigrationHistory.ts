@@ -8,7 +8,9 @@ type MigrationRow = { readonly id: number; readonly name: string };
 
 // Migrations T3 Code does not have. T3 Code numbers everything after them lower than this build
 // does, so a new Dockyard-only migration must be listed here. Each must be safe to run late.
-const DOCKYARD_ONLY_MIGRATION_IDS: ReadonlySet<number> = new Set([136, 137, 138, 173, 174, 175]);
+export const DOCKYARD_ONLY_MIGRATION_IDS: ReadonlySet<number> = new Set([
+  136, 137, 138, 173, 174, 175,
+]);
 const FIRST_DIVERGENT_ID = Math.min(...DOCKYARD_ONLY_MIGRATION_IDS);
 
 const dockyardOnly = migrationEntries.filter(([id]) => DOCKYARD_ONLY_MIGRATION_IDS.has(id));

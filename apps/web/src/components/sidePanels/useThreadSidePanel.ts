@@ -1,11 +1,7 @@
 import { errorDisplayMessage, thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
-import type {
-  ScopedThreadRef,
-  SidePanelStatus,
-  SidePanelTool,
-  ThreadSidePanel,
-} from "@t3tools/contracts";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { SidePanelStatus, SidePanelTool, ThreadSidePanel } from "@t3tools/contracts/sidePanel";
 import { useGT, useMessages } from "gt-react";
 import { type RefObject, useEffect, useEffectEvent, useRef } from "react";
 

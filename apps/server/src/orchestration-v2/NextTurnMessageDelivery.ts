@@ -1,4 +1,7 @@
-import { withMessageSenderNote, type OrchestrationV2NextTurnMessage } from "@t3tools/contracts";
+import {
+  type OrchestrationV2NextTurnMessage,
+  withMessageSenderNote,
+} from "@t3tools/contracts/orchestrationV2";
 import * as DateTime from "effect/DateTime";
 
 export const PERSISTENT_AGENT_COALESCE_KEY_PREFIX = "persistent-agent:";
