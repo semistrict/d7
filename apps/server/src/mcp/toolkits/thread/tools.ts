@@ -26,6 +26,10 @@ import {
   OrchestratorMcpEnvironmentTarget,
   OrchestratorMcpFailure,
   OrchestratorMcpModelSelection,
+  OrchestratorMcpThreadAnswerInput,
+  OrchestratorMcpThreadAnswerResult,
+  OrchestratorMcpThreadAskInput,
+  OrchestratorMcpThreadAskResult,
   OrchestratorMcpThreadUnwatchInput,
   OrchestratorMcpThreadUnwatchResult,
   OrchestratorMcpThreadWatchInput,
@@ -49,6 +53,7 @@ import * as Tool from "effect/ai/Tool";
 import * as Toolkit from "effect/ai/Toolkit";
 
 import * as ThreadSearch from "../../../orchestration-v2/ThreadSearch.ts";
+import * as ThreadQuestionService from "../../../orchestration-v2/ThreadQuestionService.ts";
 import * as ThreadWatchService from "../../../orchestration-v2/ThreadWatchService.ts";
 import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
 import * as ScheduledTaskService from "../../../scheduledTasks/ScheduledTaskService.ts";
@@ -399,6 +404,44 @@ const ThreadUnwatchTool = Tool.make("t3_thread_unwatch", {
   .annotate(Tool.OpenWorld, false)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromSubagents);
 
+const questionTool = {
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: [
+    McpInvocationContext.McpInvocationContext,
+    ThreadManagementService.ThreadManagementService,
+    ThreadQuestionService.ThreadQuestionService,
+  ],
+};
+
+const ThreadAskTool = Tool.make("t3_thread_ask", {
+  ...questionTool,
+  description:
+    "Ask another T3 thread's agent a question and wait for its answer. End your turn after asking: T3 wakes this thread with the answer. T3 reminds the other agent after every turn until it answers or dismisses, and tells you if it no longer can, so do not poll or resend. Use `t3_thread_send` when you need no answer.",
+  parameters: OrchestratorMcpThreadAskInput,
+  success: OrchestratorMcpThreadAskResult,
+})
+  .annotate(Tool.Title, "Ask a T3 thread")
+  .annotate(Tool.Readonly, false)
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.Idempotent, false)
+  .annotate(Tool.OpenWorld, false)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromSubagentsAndOutsideClients);
+
+const ThreadAnswerTool = Tool.make("t3_thread_answer", {
+  ...questionTool,
+  description:
+    "Answer a question another T3 thread asked this one, by the question ID in its message. That thread is blocked until you do. Pass `dismissed: true` with the reason in `answer` when you cannot or should not answer. On a question this thread asked, `dismissed: true` stops waiting for it.",
+  parameters: OrchestratorMcpThreadAnswerInput,
+  success: OrchestratorMcpThreadAnswerResult,
+})
+  .annotate(Tool.Title, "Answer a T3 thread")
+  .annotate(Tool.Readonly, false)
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.Idempotent, false)
+  .annotate(Tool.OpenWorld, false)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
 export const ThreadToolkit = Toolkit.make(
   ScheduledTaskRunTool,
   ThreadSearchTool,
@@ -410,6 +453,8 @@ export const ThreadToolkit = Toolkit.make(
   ThreadGroupTool,
   ThreadWatchTool,
   ThreadUnwatchTool,
+  ThreadAskTool,
+  ThreadAnswerTool,
   PendingRequestTool,
   QueueTool,
   SubmitOutputTool,

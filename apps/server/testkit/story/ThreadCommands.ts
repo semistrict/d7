@@ -14,6 +14,7 @@ import type {
   OrchestrationV2Command,
   OrchestrationV2LinkedSender,
   OrchestrationV2Notification,
+  OrchestrationV2ServerCommand,
   OrchestrationV2StoredEvent,
   OrchestrationV2ThreadHistoryMessage,
   OrchestrationV2ThreadProjection,
@@ -40,7 +41,7 @@ export interface CommandContext {
   readonly nextMessageId: (prefix: string) => MessageId;
 }
 
-type Built = Effect.Effect<OrchestrationV2Command, StepFailed>;
+type Built = Effect.Effect<OrchestrationV2ServerCommand, StepFailed>;
 
 interface CommandBuilderBase {
   readonly _tag: "CommandBuilder";
@@ -703,6 +704,26 @@ export const Thread = {
         commandId: ctx.nextCommandId("mark-unread"),
         threadId: tid,
       }),
+  }),
+
+  /** Records a question without delivering it, as a server that dies right after does. */
+  recordQuestion: (asker: ThreadId, asked: ThreadId, question: string): CommandBuilder => ({
+    _tag: "CommandBuilder",
+    label: `thread.question.open (${asked})`,
+    threadId: asker,
+    peerId: asked,
+    build: (ctx, tid, peerId) =>
+      Effect.map(DateTime.now, (now) => ({
+        type: "thread.question.open",
+        commandId: ctx.nextCommandId("record-question"),
+        threadId: tid,
+        question: {
+          id: ctx.nextMessageId("question"),
+          threadId: peerId,
+          question,
+          askedAt: DateTime.formatIso(now),
+        },
+      })),
   }),
 
   archive: (threadId: ThreadId): CommandBuilder => ({

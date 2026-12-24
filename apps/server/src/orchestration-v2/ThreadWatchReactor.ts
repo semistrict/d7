@@ -4,10 +4,9 @@ import {
   MessageId,
   type ThreadId,
 } from "@t3tools/contracts/baseSchemas";
-import {
-  type OrchestrationV2DomainEvent,
-  type OrchestrationV2ThreadShell,
-  isProviderNativeSubagentThread,
+import type {
+  OrchestrationV2DomainEvent,
+  OrchestrationV2ThreadShell,
 } from "@t3tools/contracts/orchestrationV2";
 import { type ThreadWatch, threadWatchTargetKey } from "@t3tools/contracts/threadWatch";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
@@ -31,6 +30,7 @@ import { forkParked } from "../serverActivation.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import { isTerminalRunStatus } from "./ThreadManagementService.ts";
+import { hasEndedThreadWaits } from "./threadWaits.ts";
 import {
   evaluateThreadWatch,
   formatThreadWatchWake,
@@ -155,14 +155,6 @@ const make = Effect.gen(function* () {
   const isThreadWatched = (threadId: ThreadId): boolean =>
     watchersByTargetThread.has(threadId) || watchersByGroupId.size > 0;
 
-  const isWatcherInactive = (watcher: ProjectionStore.ProjectionThreadWatches): boolean =>
-    watcher.archivedAt !== null ||
-    watcher.settledOverride === "settled" ||
-    watcher.settledAt !== null ||
-    watcher.handoff?.state === "departed" ||
-    watcher.lineage.relationshipToParent === "subagent" ||
-    isProviderNativeSubagentThread(watcher);
-
   const pendingRequestIdsFor = Effect.fnUntraced(function* (shell: OrchestrationV2ThreadShell) {
     if (shell.pendingRuntimeRequest === null) return [] as ReadonlyArray<string>;
     return yield* projections.getThreadRecords(shell.id, ["runtimeRequests"]).pipe(
@@ -208,7 +200,7 @@ const make = Effect.gen(function* () {
       startedAt: watch.startedAt,
     }));
 
-    if (isWatcherInactive(watcher)) {
+    if (hasEndedThreadWaits(watcher)) {
       const uuid = yield* random.uuidV4().pipe(Effect.orDie);
       yield* engine
         .dispatch({

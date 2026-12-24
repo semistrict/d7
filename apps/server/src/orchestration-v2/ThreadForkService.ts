@@ -111,7 +111,10 @@ export const layer: Layer.Layer<ThreadForkServiceV2> = Layer.succeed(
         launchedFrom: _launchedFrom,
         workflowRun: _workflowRun,
         handoff: _handoff,
+        // The source keeps watching and waiting; an answer goes only to the thread that asked.
+        threadWatches: _threadWatches,
         mcpEventWatches: _mcpEventWatches,
+        openQuestions: _openQuestions,
         movedSubagentBranches: _movedSubagentBranches,
         // The source's rewind is not the fork's to wait on.
         rollbackRequestId: _rollbackRequestId,

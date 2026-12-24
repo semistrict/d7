@@ -7,10 +7,12 @@ import type {
 } from "@t3tools/contracts/orchestrationV2";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import type * as Duration from "effect/Duration";
-import type * as Effect from "effect/Effect";
+import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 
+import type { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import type * as Orchestrator from "../../src/orchestration-v2/Orchestrator.ts";
+import type * as ThreadQuestionService from "../../src/orchestration-v2/ThreadQuestionService.ts";
 import type { CallMatcher, CallOutcome, Calls } from "./Calls.ts";
 import { summarize } from "./Match.ts";
 import { type ProviderEventBuilder, ProviderEvents } from "./ProviderEvents.ts";
@@ -67,12 +69,24 @@ export type Step =
       readonly expected: boolean;
     }
   | { readonly _tag: "ResumeQueuedRuns" }
+  | {
+      readonly _tag: "Question";
+      readonly summary: string;
+      readonly refused?: RegExp;
+      readonly run: (story: QuestionStory) => Effect.Effect<void, OrchestratorMcpFailure>;
+    }
   | { readonly _tag: "Advance"; readonly by: Duration.Input }
   | {
       readonly _tag: "Reconcile";
       readonly trigger: "startup" | "shutdown";
       readonly abortInFlightCalls: boolean;
     };
+
+export interface QuestionStory {
+  readonly service: ThreadQuestionService.ThreadQuestionService["Service"];
+  /** Question ids by the name their `ask` step gave them. */
+  readonly ids: Map<string, string>;
+}
 
 /** Story steps may be grouped; the runner flattens groups so reports point at the inner step. */
 export type Steps = Step | ReadonlyArray<Step>;
@@ -162,6 +176,45 @@ export const browserFocus = (threadId: ThreadId, expected: boolean): Step => ({
 });
 
 export const resumeQueuedRuns = (): Step => ({ _tag: "ResumeQueuedRuns" });
+
+/** One agent asks another thread through `t3_thread_ask`. Needs the `threadQuestions` option. */
+export const ask = (
+  asker: ThreadId,
+  threadId: ThreadId,
+  question: string,
+  options: { readonly as: string; readonly refused?: RegExp },
+): Step => ({
+  _tag: "Question",
+  summary: `${asker} asks ${threadId}`,
+  ...(options.refused === undefined ? {} : { refused: options.refused }),
+  run: ({ service, ids }) =>
+    service.ask({ askerThreadId: asker, threadId, question }).pipe(
+      Effect.map(({ id }) => {
+        ids.set(options.as, id);
+      }),
+    ),
+});
+
+/** One agent answers a question by its `ask` step's name, through `t3_thread_answer`. */
+export const answerQuestion = (
+  threadId: ThreadId,
+  name: string,
+  text: string,
+  options: { readonly dismissed?: true; readonly refused?: RegExp } = {},
+): Step => ({
+  _tag: "Question",
+  summary: `${threadId} ${options.dismissed ? "dismisses" : "answers"} ${name}`,
+  ...(options.refused === undefined ? {} : { refused: options.refused }),
+  run: ({ service, ids }) =>
+    service
+      .answer({
+        callerThreadId: threadId,
+        questionId: ids.get(name) ?? name,
+        answer: text,
+        dismissed: options.dismissed === true,
+      })
+      .pipe(Effect.asVoid),
+});
 
 export const advance = (by: Duration.Input): Step => ({ _tag: "Advance", by });
 

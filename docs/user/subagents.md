@@ -19,3 +19,16 @@ T3 Code supports running parallel agents—either spawned natively by a provider
 - **Permissions**: A delegated subagent can never exceed its parent thread's [permission mode](./permission-modes.md).
 - **PR watching**: Subagents cannot watch pull requests—the parent thread watches PRs instead.
 - **Linked machines**: Delegating to a linked machine runs a regular thread on that host and wakes the parent when done; you can watch it live (read-only) without pairing directly ([Read a linked machine's threads](./remote-access.md#read-a-linked-machines-threads)).
+
+## Questions between threads
+
+Ask an agent to check something with another thread, such as "ask the relay thread which port it uses, then update the config".
+The asking thread waits for the answer, then continues on its own.
+
+The other agent is reminded each time it ends a turn without answering, up to 10 times.
+It can also dismiss the question with a reason.
+Either way the asking thread hears back: if the other thread is stopped, archived, settled or deleted, or its turn fails, it is told why, and if no answer ever comes it gets the other agent's last message.
+While the other thread waits for your input, the question waits too.
+
+Pressing **Stop** on the asking thread, or settling or archiving it, withdraws its questions.
+Both threads must be on the same machine, and subagents can answer questions but not ask them.

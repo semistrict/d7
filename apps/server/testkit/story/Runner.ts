@@ -1,3 +1,4 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { CommandId, MessageId, ProjectId, type ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type {
@@ -22,11 +23,17 @@ import * as TestClock from "effect/testing/TestClock";
 
 import * as SqlitePersistence from "../../src/persistence/Sqlite.ts";
 import * as PreviewAgentActivity from "../../src/preview/PreviewAgentActivity.ts";
+import * as CommandReceiptStore from "../../src/orchestration-v2/CommandReceiptStore.ts";
 import * as EffectWorker from "../../src/orchestration-v2/EffectWorker.ts";
 import * as EventSink from "../../src/orchestration-v2/EventSink.ts";
 import * as Orchestrator from "../../src/orchestration-v2/Orchestrator.ts";
+import * as ProjectionStore from "../../src/orchestration-v2/ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "../../src/orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ProviderRuntimeRecoveryService from "../../src/orchestration-v2/ProviderRuntimeRecoveryService.ts";
+import * as ThreadManagementService from "../../src/orchestration-v2/ThreadManagementService.ts";
+import * as ThreadQuestionReactor from "../../src/orchestration-v2/ThreadQuestionReactor.ts";
+import * as ThreadQuestionService from "../../src/orchestration-v2/ThreadQuestionService.ts";
+import * as ServerSettings from "../../src/serverSettings.ts";
 import * as ProviderReplayHarness from "../ProviderReplayHarness.ts";
 import * as Calls from "./Calls.ts";
 import { isRecord } from "./Match.ts";
@@ -54,6 +61,8 @@ export interface StoryOptions extends Pick<
   readonly name?: string;
   readonly defaultModel?: ModelSelection;
   readonly settings?: { readonly backgroundCompactionEnabled?: boolean };
+  /** Runs the reactor that follows up on questions between threads. */
+  readonly threadQuestions?: true;
 }
 
 export interface StoryRunner<Key extends string> {
@@ -77,6 +86,7 @@ const run = Effect.fn("Story.run")(function* (
     defaultModel,
     providers,
     settings,
+    threadQuestions,
     ...harnessOptions
   }: StoryOptions & {
     readonly providers: ReadonlyArray<readonly [string, StubAdapter.StoryProviderConfig]>;
@@ -171,6 +181,33 @@ const run = Effect.fn("Story.run")(function* (
     nextCommandId: (prefix) => CommandId.make(`${storyName}:${prefix}:${++commandSeq}`),
     nextMessageId: (prefix) => MessageId.make(`${storyName}:${prefix}:${++messageSeq}`),
   };
+
+  const questionIds = new Map<string, string>();
+  const questions =
+    threadQuestions === undefined
+      ? undefined
+      : yield* Effect.gen(function* () {
+          yield* (yield* ThreadQuestionReactor.ThreadQuestionReactor).start();
+          return yield* ThreadQuestionService.ThreadQuestionService;
+        }).pipe(
+          Effect.provide(
+            yield* Layer.build(
+              Layer.merge(ThreadQuestionReactor.layer, ThreadQuestionService.layer).pipe(
+                Layer.provide(ThreadManagementService.layer),
+                Layer.provide(
+                  Layer.mergeAll(
+                    CommandReceiptStore.layer,
+                    ProjectionStore.layer,
+                    ServerSettings.layerTest({}),
+                  ),
+                ),
+                Layer.provide(NodeCrypto.layer),
+                Layer.provide(Layer.succeedContext(runtime)),
+              ),
+            ).pipe(Effect.orDie),
+          ),
+          Effect.provideService(Quiescence.Quiescence, quiescence.tracker),
+        );
 
   const workers = yield* FiberSet.make<void, never>();
   let workerFailure: string | undefined;
@@ -411,6 +448,24 @@ const run = Effect.fn("Story.run")(function* (
         yield* orchestrator.resumeQueuedRuns.pipe(
           Effect.mapError((cause) => new StepFailed({ message: cause.message })),
         );
+        return yield* settle;
+      }
+      case "Question": {
+        if (questions === undefined) {
+          return yield* new StepFailed({ message: "set the threadQuestions story option" });
+        }
+        const refusal = yield* step.run({ service: questions, ids: questionIds }).pipe(
+          Effect.as(undefined),
+          Effect.catch(({ message }) => Effect.succeed(message)),
+        );
+        if (
+          step.refused === undefined ? refusal !== undefined : !step.refused.test(refusal ?? "")
+        ) {
+          return yield* new StepFailed({
+            message: refusal ?? "expected a refusal",
+            ...(step.refused === undefined ? {} : { expected: String(step.refused) }),
+          });
+        }
         return yield* settle;
       }
       case "Advance": {

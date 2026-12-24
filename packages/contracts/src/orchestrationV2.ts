@@ -55,6 +55,7 @@ import { AssetImageDimensions } from "./assets.ts";
 import { ChatAttachment } from "./chatAttachment.ts";
 import { ThreadGuestShare } from "./guestShare.ts";
 import { StoredThreadTags, ThreadTag } from "./threadTags.ts";
+import { ThreadQuestion, ThreadQuestionId } from "./threadQuestion.ts";
 import { ThreadWatch } from "./threadWatch.ts";
 import { ThreadTitleRegenerationOutcome } from "./threadTitle.ts";
 import { McpServerName, ThreadToolOverrides } from "./agentTools.ts";
@@ -703,6 +704,8 @@ export const OrchestrationV2AppThread = Schema.Struct({
   pullRequests: Schema.optional(Schema.Array(ThreadPullRequestLink)),
   threadWatches: Schema.optional(Schema.Array(ThreadWatch)),
   mcpEventWatches: Schema.optional(Schema.Array(McpEventWatch)),
+  /** Questions this thread asked other threads and still waits on. */
+  openQuestions: Schema.optional(Schema.Array(ThreadQuestion)),
   branchPullRequest: Schema.optional(Schema.NullOr(ThreadLinkedPullRequest)),
   /** Issues linked to this thread; optional so pre-linking servers still decode. */
   issues: Schema.optional(Schema.Array(ThreadIssueLink)),
@@ -4559,6 +4562,33 @@ const OrchestrationV2InternalCommand = Schema.Union([
         notification: OrchestrationV2Notification,
         watchedThreadIds: Schema.Array(ThreadId),
         watchStartedAt: IsoDateTime,
+      }),
+    ),
+  }),
+  /** Records a question on the asking thread. */
+  Schema.Struct({
+    type: Schema.Literal("thread.question.open"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    question: ThreadQuestion,
+  }),
+  /**
+   * Ends a question the asking thread has open and, in the same commit, sends it the reply it
+   * waits for. Without a `reply` the asker took the question back.
+   */
+  Schema.Struct({
+    type: Schema.Literal("thread.question.close"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    questionId: ThreadQuestionId,
+    reply: Schema.optional(
+      Schema.Struct({
+        messageId: MessageId,
+        text: Schema.String,
+        /** The thread whose agent wrote the reply. */
+        senderThreadId: Schema.optional(ThreadId),
+        /** Set when T3 Code wrote the reply because the asked thread could not. */
+        notification: Schema.optional(OrchestrationV2Notification),
       }),
     ),
   }),

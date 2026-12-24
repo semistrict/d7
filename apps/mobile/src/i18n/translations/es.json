@@ -4445,6 +4445,12 @@
   "7143e444132a8d5a": [["status", "select", { "completed": "Listó hilos de T3", "declined": "Se rechazó listar hilos de T3", "failed": "No se pudo listar hilos de T3", "inProgress": "Listando hilos de T3", "other": "Listando hilos de T3", "stopped": "Se dejó de listar hilos de T3" }]],
   "9361a5a94ab1a281": [["status", "select", { "completed": "Leyó un hilo de T3", "declined": "Se rechazó leer un hilo de T3", "failed": "No se pudo leer un hilo de T3", "inProgress": "Leyendo un hilo de T3", "other": "Leyendo un hilo de T3", "stopped": "Se dejó de leer un hilo de T3" }]],
   "6a0a61799496d235": [["status", "select", { "completed": "Envió a un hilo de T3", "declined": "Se rechazó enviar a un hilo de T3", "failed": "No se pudo enviar a un hilo de T3", "inProgress": "Enviando a un hilo de T3", "other": "Enviando a un hilo de T3", "stopped": "Se dejó de enviar a un hilo de T3" }]],
+  "303277eaad83850f": [
+    ["status", "select", { "completed": "Preguntó a un hilo de T3", "declined": "Se rechazó preguntar a un hilo de T3", "failed": "No se pudo preguntar a un hilo de T3", "inProgress": "Preguntando a un hilo de T3", "other": "Preguntando a un hilo de T3", "stopped": "Se dejó de preguntar a un hilo de T3" }]
+  ],
+  "bc184a81e1896e28": [
+    ["status", "select", { "completed": "Respondió a un hilo de T3", "declined": "Se rechazó responder a un hilo de T3", "failed": "No se pudo responder a un hilo de T3", "inProgress": "Respondiendo a un hilo de T3", "other": "Respondiendo a un hilo de T3", "stopped": "Se dejó de responder a un hilo de T3" }]
+  ],
   "3632732db1ce1416": [["status", "select", { "completed": "Esperó a un hilo de T3", "declined": "Se rechazó esperar a un hilo de T3", "failed": "No se pudo esperar a un hilo de T3", "inProgress": "Esperando a un hilo de T3", "other": "Esperando a un hilo de T3", "stopped": "Se dejó de esperar a un hilo de T3" }]],
   "f4dc2a76137673b2": [
     [

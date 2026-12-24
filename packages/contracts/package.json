@@ -86,6 +86,7 @@
     "./terminalLayout": "./src/terminalLayout.ts",
     "./threadMetadataMcp": "./src/threadMetadataMcp.ts",
     "./threadPullRequest": "./src/threadPullRequest.ts",
+    "./threadQuestion": "./src/threadQuestion.ts",
     "./threadSearch": "./src/threadSearch.ts",
     "./threadTitle": "./src/threadTitle.ts",
     "./threadWatch": "./src/threadWatch.ts",

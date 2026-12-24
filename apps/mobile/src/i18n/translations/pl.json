@@ -4812,6 +4812,10 @@
   ],
   "9361a5a94ab1a281": [["status", "select", { "completed": "Przeczytano wątek T3", "declined": "Odmówiono przeczytania wątku T3", "failed": "Nie udało się przeczytać wątku T3", "inProgress": "Czytanie wątku T3", "other": "Czytanie wątku T3", "stopped": "Zatrzymano czytanie wątku T3" }]],
   "6a0a61799496d235": [["status", "select", { "completed": "Wysłano do wątku T3", "declined": "Odmówiono wysłania do wątku T3", "failed": "Nie udało się wysłać do wątku T3", "inProgress": "Wysyłanie do wątku T3", "other": "Wysyłanie do wątku T3", "stopped": "Zatrzymano wysyłanie do wątku T3" }]],
+  "303277eaad83850f": [
+    ["status", "select", { "completed": "Zadano pytanie wątkowi T3", "declined": "Odrzucono zadanie pytania wątkowi T3", "failed": "Nie udało się zadać pytania wątkowi T3", "inProgress": "Zadawanie pytania wątkowi T3", "other": "Zadawanie pytania wątkowi T3", "stopped": "Zatrzymano zadawanie pytania wątkowi T3" }]
+  ],
+  "bc184a81e1896e28": [["status", "select", { "completed": "Odpowiedziano wątkowi T3", "declined": "Odrzucono odpowiedź wątkowi T3", "failed": "Nie udało się odpowiedzieć wątkowi T3", "inProgress": "Odpowiadanie wątkowi T3", "other": "Odpowiadanie wątkowi T3", "stopped": "Zatrzymano odpowiadanie wątkowi T3" }]],
   "3632732db1ce1416": [["status", "select", { "completed": "Oczekiwano na wątek T3", "declined": "Odmówiono oczekiwania na wątek T3", "failed": "Nie udało się doczekać na wątek T3", "inProgress": "Oczekiwanie na wątek T3", "other": "Oczekiwanie na wątek T3", "stopped": "Zatrzymano oczekiwanie na wątek T3" }]],
   "f4dc2a76137673b2": [["status", "select", { "completed": "Zażądano zatrzymania workflowa", "declined": "Odmówiono zatrzymania workflowa", "failed": "Nie udało się zatrzymać workflowa", "inProgress": "Zatrzymywanie workflowa", "other": "Zatrzymywanie workflowa", "stopped": "Zatrzymano zatrzymywanie workflowa" }]],
   "9570b80e9d58c1e2": [

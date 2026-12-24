@@ -298,6 +298,10 @@ export type ProjectionThreadWatches = Pick<
   | "threadWatches"
 >;
 
+export type ProjectionOpenThreadQuestions = Pick<OrchestrationV2AppThread, "id" | "title"> & {
+  readonly openQuestions: NonNullable<OrchestrationV2AppThread["openQuestions"]>;
+};
+
 export type ProjectionSettlementCandidate = Pick<
   OrchestrationV2ThreadShell,
   | "id"
@@ -1119,6 +1123,11 @@ export interface ProjectionStoreV2Shape {
     threadId?: ThreadId,
     options?: { readonly includeArchived?: boolean },
   ) => Effect.Effect<ReadonlyArray<ProjectionThreadWatches>, ProjectionStoreV2Error>;
+  /** Unarchived threads that wait for another thread's answer. */
+  readonly getThreadsWithOpenQuestions: () => Effect.Effect<
+    ReadonlyArray<ProjectionOpenThreadQuestions>,
+    ProjectionStoreV2Error
+  >;
   /** Titles of the given threads that exist, archived ones included. */
   readonly getThreadLinkMetadata: (
     threadIds: ReadonlyArray<ThreadId>,
@@ -2151,6 +2160,7 @@ const SweepThread = OrchestrationV2AppThreadJsonSchema.mapFields((fields) => ({
   snoozedAt: fields.snoozedAt,
   lastSnoozeWakeAt: fields.lastSnoozeWakeAt,
   threadWatches: fields.threadWatches,
+  openQuestions: fields.openQuestions,
   mcpEventWatches: fields.mcpEventWatches,
 }));
 const decodeSweepThread = Schema.decodeUnknownEffect(Schema.fromJsonString(SweepThread));
@@ -2705,6 +2715,7 @@ export function threadShellFromProjection(
     runs,
     pullRequests: projection.thread.pullRequests,
     threadWatches: projection.thread.threadWatches,
+    openQuestions: projection.thread.openQuestions,
     mcpEventWatches: projection.thread.mcpEventWatches,
   });
   const runningSubagentCount = deriveRunningSubagentCount({
@@ -13904,6 +13915,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                     hasActiveRun: false,
                     pullRequests: thread.pullRequests,
                     threadWatches: thread.threadWatches,
+                    openQuestions: thread.openQuestions,
                     mcpEventWatches: thread.mcpEventWatches,
                   }),
                 } satisfies ProjectionSettlementCandidate;
@@ -14112,6 +14124,25 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         Effect.mapError((cause) => new ProjectionStoreSetupError({ cause })),
       );
 
+    const getThreadsWithOpenQuestions: ProjectionStoreV2Shape["getThreadsWithOpenQuestions"] =
+      Effect.fn("ProjectionStore.getThreadsWithOpenQuestions")(
+        function* () {
+          // Keep the WHERE identical to migration 188 so this walks that partial index.
+          const rows = yield* sql<PayloadRow>`
+            SELECT payload_json
+            FROM orchestration_v2_projection_threads
+            WHERE deleted_at IS NULL AND archived_at IS NULL
+              AND (CASE WHEN json_valid(payload_json) THEN json_type(payload_json, '$.openQuestions[0]') END) IS NOT NULL
+          `;
+          return yield* Effect.forEach(rows, (row) =>
+            decodeThreadPayload(row.payload_json).pipe(
+              Effect.map(({ id, title, openQuestions = [] }) => ({ id, title, openQuestions })),
+            ),
+          );
+        },
+        Effect.mapError((cause) => new ProjectionStoreSetupError({ cause })),
+      );
+
     const getThreadWorktreePaths: ProjectionStoreV2Shape["getThreadWorktreePaths"] = (options) =>
       sql<{ readonly thread_id: string; readonly worktree_path: string }>`
         SELECT thread_id,
@@ -14258,6 +14289,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             hasActiveRun: row.active_run_id !== null,
             pullRequests: thread.pullRequests,
             threadWatches: thread.threadWatches,
+            openQuestions: thread.openQuestions,
             mcpEventWatches: thread.mcpEventWatches,
           }),
         ];
@@ -14555,6 +14587,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             ELSE 0 END
       )
       OR ${indexedField("$.threadWatches[0]", "json_type")} IS NOT NULL
+      OR ${indexedField("$.openQuestions[0]", "json_type")} IS NOT NULL
       OR ${indexedField("$.mcpEventWatches[0]", "json_type")} IS NOT NULL
     `;
 
@@ -15218,6 +15251,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       getSettlementCandidates: readOnReader(getSettlementCandidates),
       getThreadsWithPullRequests: readOnReader(getThreadsWithPullRequests),
       getThreadsWithThreadWatches: readOnReader(getThreadsWithThreadWatches),
+      getThreadsWithOpenQuestions: readOnReader(getThreadsWithOpenQuestions),
       getThreadTitles: readOnReader(getThreadTitles),
       getThreadLinkMetadata: readOnReader(getThreadLinkMetadata),
       getThreadWorktreePaths: readOnReader(getThreadWorktreePaths),

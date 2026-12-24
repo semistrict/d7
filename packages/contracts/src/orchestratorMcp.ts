@@ -53,6 +53,7 @@ import {
   type OrchestrationV2ThreadHandoff,
   isProviderNativeSubagentThread,
 } from "./orchestrationV2.ts";
+import { THREAD_QUESTION_MAX_CHARS, ThreadQuestionId } from "./threadQuestion.ts";
 import { THREAD_WATCH_MAX_PER_THREAD, THREAD_WATCH_MAX_STALL_MINUTES } from "./threadWatch.ts";
 import {
   ProviderOptionSelection,
@@ -1351,6 +1352,44 @@ export const OrchestratorMcpThreadUnwatchResult = Schema.Struct({
   next: Schema.optional(Schema.String),
 });
 export type OrchestratorMcpThreadUnwatchResult = typeof OrchestratorMcpThreadUnwatchResult.Type;
+
+export const OrchestratorMcpThreadAskInput = Schema.Struct({
+  threadId: ThreadId.annotate({ description: "Thread to ask, on this machine." }),
+  question: TrimmedNonEmptyString.check(Schema.isMaxLength(THREAD_QUESTION_MAX_CHARS)).annotate({
+    description: "Self-contained: that agent sees none of this thread's context.",
+  }),
+});
+export type OrchestratorMcpThreadAskInput = typeof OrchestratorMcpThreadAskInput.Type;
+
+export const OrchestratorMcpThreadAskResult = Schema.Struct({
+  questionId: ThreadQuestionId,
+  threadId: ThreadId,
+  link: Schema.String,
+  next: Schema.String,
+});
+export type OrchestratorMcpThreadAskResult = typeof OrchestratorMcpThreadAskResult.Type;
+
+export const OrchestratorMcpThreadAnswerInput = Schema.Struct({
+  questionId: ThreadQuestionId,
+  answer: TrimmedNonEmptyString.check(Schema.isMaxLength(100_000)).annotate({
+    description: "The answer, or with `dismissed` the reason there is none.",
+  }),
+  dismissed: Schema.optional(
+    Schema.Boolean.annotate({
+      description: "Decline the question. The asking thread is told why.",
+    }),
+  ),
+});
+export type OrchestratorMcpThreadAnswerInput = typeof OrchestratorMcpThreadAnswerInput.Type;
+
+export const OrchestratorMcpThreadAnswerResult = Schema.Struct({
+  questionId: ThreadQuestionId,
+  outcome: Schema.Literals(["answered", "dismissed", "withdrawn"]),
+  /** The thread that asked. */
+  threadId: ThreadId,
+  link: Schema.String,
+});
+export type OrchestratorMcpThreadAnswerResult = typeof OrchestratorMcpThreadAnswerResult.Type;
 
 export const OrchestratorMcpDeleteScheduledTaskInput = Schema.Struct({
   environmentId: OrchestratorMcpEnvironmentTarget,

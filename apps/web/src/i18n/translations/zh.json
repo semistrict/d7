@@ -1278,6 +1278,8 @@
   "7143e444132a8d5a": [["status", "select", { "completed": "已列出 T3 会话", "declined": "已拒绝列出 T3 会话", "failed": "列出 T3 会话失败", "inProgress": "正在列出 T3 会话", "other": "正在列出 T3 会话", "stopped": "已停止列出 T3 会话" }]],
   "9361a5a94ab1a281": [["status", "select", { "completed": "已读取 T3 会话", "declined": "已拒绝读取 T3 会话", "failed": "读取 T3 会话失败", "inProgress": "正在读取 T3 会话", "other": "正在读取 T3 会话", "stopped": "已停止读取 T3 会话" }]],
   "6a0a61799496d235": [["status", "select", { "completed": "已发送到 T3 会话", "declined": "已拒绝发送到 T3 会话", "failed": "发送到 T3 会话失败", "inProgress": "正在发送到 T3 会话", "other": "正在发送到 T3 会话", "stopped": "已停止发送到 T3 会话" }]],
+  "303277eaad83850f": [["status", "select", { "completed": "已向 T3 会话提问", "declined": "已拒绝向 T3 会话提问", "failed": "向 T3 会话提问失败", "inProgress": "正在向 T3 会话提问", "other": "正在向 T3 会话提问", "stopped": "已停止向 T3 会话提问" }]],
+  "bc184a81e1896e28": [["status", "select", { "completed": "已回答 T3 会话", "declined": "已拒绝回答 T3 会话", "failed": "回答 T3 会话失败", "inProgress": "正在回答 T3 会话", "other": "正在回答 T3 会话", "stopped": "已停止回答 T3 会话" }]],
   "3632732db1ce1416": [["status", "select", { "completed": "已等待 T3 会话", "declined": "已拒绝等待 T3 会话", "failed": "等待 T3 会话失败", "inProgress": "正在等待 T3 会话", "other": "正在等待 T3 会话", "stopped": "已停止等待 T3 会话" }]],
   "f4dc2a76137673b2": [["status", "select", { "completed": "已请求停止工作流", "declined": "已拒绝停止工作流", "failed": "停止工作流失败", "inProgress": "正在停止工作流", "other": "正在停止工作流", "stopped": "已中止停止工作流" }]],
   "9570b80e9d58c1e2": [["status", "select", { "completed": "已更新后台等待", "declined": "已拒绝更新后台等待", "failed": "更新后台等待失败", "inProgress": "正在更新后台等待", "other": "正在更新后台等待", "stopped": "已停止更新后台等待" }]],

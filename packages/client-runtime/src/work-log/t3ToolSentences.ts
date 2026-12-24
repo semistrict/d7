@@ -683,6 +683,40 @@ const T3_TOOL_SENTENCES: ReadonlyMap<string, T3ToolSentence> = new Map<string, T
     },
   ],
   [
+    "Ask\nAsking\nAsked\na T3 thread",
+    {
+      detail: ({ status }: { status: string }) =>
+        msg`${select(
+          { status },
+          {
+            inProgress: "Asking a T3 thread",
+            completed: "Asked a T3 thread",
+            failed: "Failed to ask a T3 thread",
+            declined: "Declined to ask a T3 thread",
+            stopped: "Stopped asking a T3 thread",
+            other: "Asking a T3 thread",
+          },
+        )}`,
+    },
+  ],
+  [
+    "Answer\nAnswering\nAnswered\na T3 thread",
+    {
+      detail: ({ status }: { status: string }) =>
+        msg`${select(
+          { status },
+          {
+            inProgress: "Answering a T3 thread",
+            completed: "Answered a T3 thread",
+            failed: "Failed to answer a T3 thread",
+            declined: "Declined to answer a T3 thread",
+            stopped: "Stopped answering a T3 thread",
+            other: "Answering a T3 thread",
+          },
+        )}`,
+    },
+  ],
+  [
     "Wait\nWaiting\nWaited\nfor a T3 thread",
     {
       detail: ({ status }: { status: string }) =>

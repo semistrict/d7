@@ -4436,6 +4436,20 @@
       { "completed": "Enviou para uma thread do T3", "declined": "Recusou-se a enviar para uma thread do T3", "failed": "Falha ao enviar para uma thread do T3", "inProgress": "Enviando para uma thread do T3", "other": "Enviando para uma thread do T3", "stopped": "Parou de enviar para uma thread do T3" }
     ]
   ],
+  "303277eaad83850f": [
+    [
+      "status",
+      "select",
+      { "completed": "Perguntou a uma thread do T3", "declined": "Recusou-se a perguntar a uma thread do T3", "failed": "Falha ao perguntar a uma thread do T3", "inProgress": "Perguntando a uma thread do T3", "other": "Perguntando a uma thread do T3", "stopped": "Parou de perguntar a uma thread do T3" }
+    ]
+  ],
+  "bc184a81e1896e28": [
+    [
+      "status",
+      "select",
+      { "completed": "Respondeu a uma thread do T3", "declined": "Recusou-se a responder a uma thread do T3", "failed": "Falha ao responder a uma thread do T3", "inProgress": "Respondendo a uma thread do T3", "other": "Respondendo a uma thread do T3", "stopped": "Parou de responder a uma thread do T3" }
+    ]
+  ],
   "3632732db1ce1416": [
     ["status", "select", { "completed": "Aguardou uma thread do T3", "declined": "Recusou-se a aguardar uma thread do T3", "failed": "Falha ao aguardar uma thread do T3", "inProgress": "Aguardando uma thread do T3", "other": "Aguardando uma thread do T3", "stopped": "Parou de aguardar uma thread do T3" }]
   ],

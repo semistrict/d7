@@ -1619,6 +1619,10 @@
       { "completed": "An einen T3-Thread gesendet", "declined": "Senden an einen T3-Thread abgelehnt", "failed": "Senden an einen T3-Thread fehlgeschlagen", "inProgress": "Wird an einen T3-Thread gesendet", "other": "Wird an einen T3-Thread gesendet", "stopped": "Senden an einen T3-Thread abgebrochen" }
     ]
   ],
+  "303277eaad83850f": [["status", "select", { "completed": "T3-Thread gefragt", "declined": "Frage an einen T3-Thread abgelehnt", "failed": "T3-Thread konnte nicht gefragt werden", "inProgress": "T3-Thread wird gefragt", "other": "T3-Thread wird gefragt", "stopped": "Frage an einen T3-Thread abgebrochen" }]],
+  "bc184a81e1896e28": [
+    ["status", "select", { "completed": "T3-Thread geantwortet", "declined": "Antwort an einen T3-Thread abgelehnt", "failed": "T3-Thread konnte nicht geantwortet werden", "inProgress": "T3-Thread wird geantwortet", "other": "T3-Thread wird geantwortet", "stopped": "Antwort an einen T3-Thread abgebrochen" }]
+  ],
   "3632732db1ce1416": [
     ["status", "select", { "completed": "Auf einen T3-Thread gewartet", "declined": "Warten auf einen T3-Thread abgelehnt", "failed": "Warten auf einen T3-Thread fehlgeschlagen", "inProgress": "Wartet auf einen T3-Thread", "other": "Wartet auf einen T3-Thread", "stopped": "Warten auf einen T3-Thread abgebrochen" }]
   ],

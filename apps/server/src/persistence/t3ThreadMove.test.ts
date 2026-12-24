@@ -166,6 +166,7 @@ suite("T3 Code thread move", (it) => {
           DROP TABLE side_panel_approvals;
           DROP INDEX orchestration_v2_projection_threads_thread_watches_idx;
           DROP INDEX orchestration_v2_mcp_event_watches_idx;
+          DROP INDEX orchestration_v2_projection_threads_open_questions_idx;
           DELETE FROM effect_sql_migrations WHERE migration_id IN (${dockyardOnly});`);
         const renumber = db.prepare(
           "UPDATE effect_sql_migrations SET migration_id = ? WHERE migration_id = ?",
