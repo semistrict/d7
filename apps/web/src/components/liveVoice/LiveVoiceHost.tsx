@@ -33,7 +33,11 @@ import { useComposerDraftStore } from "../../composerDraftStore";
 import { updateClientSettings, useClientSettings } from "../../hooks/useSettings";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import { findEffectiveShortcutForCommand } from "../../keybindings";
-import { liveVoiceController, type MiniOrbThreadBridge } from "../../liveVoice/realtimeClient";
+import {
+  canCallWithoutMachine,
+  liveVoiceController,
+  type MiniOrbThreadBridge,
+} from "../../liveVoice/realtimeClient";
 import {
   buildMiniOrbMessageText,
   deriveMiniOrbRunSnapshot,
@@ -773,7 +777,7 @@ export function LiveVoiceHost({ hidden = false }: { readonly hidden?: boolean })
       if (!orbVisible) {
         void updateClientSettings({ liveVoiceOrbVisible: true });
       }
-      if (!prepared) {
+      if (!prepared && !canCallWithoutMachine()) {
         useLiveVoiceStore.getState().setPhase("error", {
           errorMessage: gt`Connect to an environment before starting Orb.`,
           errorNeedsOpenAiKey: false,
@@ -1208,14 +1212,8 @@ export function LiveVoiceHost({ hidden = false }: { readonly hidden?: boolean })
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- flushes/stops any departing call first, clears stale drawer history, then hydrates the active environment
   useEffect(() => {
-    const storePhase = useLiveVoiceStore.getState().phase;
     const boundEnvId = liveVoiceController.getActiveEnvironmentId();
-    if (
-      (storePhase === "active" || storePhase === "connecting") &&
-      boundEnvId &&
-      activeEnvironmentId &&
-      boundEnvId !== activeEnvironmentId
-    ) {
+    if (isLive && boundEnvId && activeEnvironmentId && boundEnvId !== activeEnvironmentId) {
       liveVoiceController.stop();
     }
     if (!prepared || (activeEnvironmentId && prepared.environmentId !== activeEnvironmentId)) {
@@ -1223,7 +1221,8 @@ export function LiveVoiceHost({ hidden = false }: { readonly hidden?: boolean })
       return;
     }
     void liveVoiceController.hydrateConversation(prepared);
-  }, [activeEnvironmentId, prepared]);
+    // A call without a machine keeps its transcript until it ends, so look again then.
+  }, [activeEnvironmentId, prepared, isLive]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- pauses Orb mic/responses whenever the web tab loses foreground focus (Electron uses native appBlur/appFocus)
   useEffect(() => {

@@ -40,11 +40,14 @@ export const saveHostFolder = (folder: SavedHostFolder) =>
 export const deleteHostFolder = (path: string) =>
   withStore("readwrite", (store) => store.delete(path));
 
-/** Matches this computer's own layout, so paths copied from other tools work in Linux too. */
+const DEFAULT_PARENT = "/home/agent";
+
+/** Earlier versions saved their own default here when the user mounted a folder. */
+const FORMER_DEFAULTS = new Set(["/Users", "/home"]);
+
 export function loadHostMountParent(): string {
   const saved = localStorage.getItem(PARENT_KEY);
-  if (saved?.startsWith("/")) return saved;
-  return navigator.userAgent.includes("Macintosh") ? "/Users" : "/home";
+  return saved?.startsWith("/") && !FORMER_DEFAULTS.has(saved) ? saved : DEFAULT_PARENT;
 }
 
 export const saveHostMountParent = (path: string) => localStorage.setItem(PARENT_KEY, path);

@@ -1,7 +1,5 @@
 import {
   DEFAULT_REALTIME_VOICE_SPEECH_EAGERNESS,
-  type OpenAiLiveSessionInput,
-  type RealtimeVoiceConversationMessage,
   RealtimeVoiceError,
   type RealtimeVoiceKeys,
   type RealtimeVoiceProvider,
@@ -19,6 +17,7 @@ import type { ServerSettingsError } from "@t3tools/contracts/settings";
 import { isSecretReference } from "@t3tools/contracts/settingsSecretValue";
 import { CloudSpeechApiKey } from "@t3tools/contracts/speech";
 import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
+import { openAiLiveSessionInput, orbCallHistory } from "@t3tools/shared/orbOpenAi";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -36,9 +35,7 @@ import * as OrbOpenAi from "./OrbOpenAi.ts";
 import * as RealtimeVoiceConversationStore from "./RealtimeVoiceConversationStore.ts";
 import {
   buildGeminiLiveSetupPayload,
-  buildOpenAiLiveBackendInstructions,
-  buildOpenAiLiveFrontendInstructions,
-  realtimeVoiceToolsForMode,
+  realtimeVoiceToolsForReach,
 } from "./RealtimeVoiceToolDefinitions.ts";
 
 const GOOGLE_AUTH_TOKENS_URL = "https://generativelanguage.googleapis.com/v1beta/auth_tokens";
@@ -50,21 +47,6 @@ const encodeUnknownJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown
 const GoogleAuthTokenResponse = Schema.Struct({
   name: Schema.String,
 });
-
-function buildOpenAiLiveHistory(
-  messages: ReadonlyArray<RealtimeVoiceConversationMessage>,
-): OpenAiLiveSessionInput["history"] {
-  const recentTurns = messages
-    .flatMap(({ role, text }) =>
-      role === "tool" || text.trim().length === 0
-        ? []
-        : [{ role, text: text.trim().slice(0, 800) }],
-    )
-    .slice(-16);
-  // Never seed an unanswered trailing user turn as startup history.
-  while (recentTurns.at(-1)?.role === "user") recentTurns.pop();
-  return recentTurns;
-}
 
 export class RealtimeVoiceService extends Context.Service<
   RealtimeVoiceService,
@@ -123,19 +105,15 @@ const make = Effect.gen(function* () {
   const createOpenAiSession = Effect.fn("RealtimeVoiceService.createOpenAiSession")(function* (
     input: RealtimeVoiceSessionRequest,
   ) {
-    const rawSdp = input.sdp;
-    if (!rawSdp || !rawSdp.trim()) {
+    const { sdp } = input;
+    if (!sdp?.trim()) {
       return yield* new RealtimeVoiceError({ provider: "openai", reason: "invalid-sdp" });
     }
-    // pion/sdp requires CRLF line endings with a trailing CRLF; trimming strips it and causes EOF.
-    const sdp = `${rawSdp.replace(/\r?\n/g, "\r\n").replace(/(?:\r\n)+$/, "")}\r\n`;
     const model = normalizeRealtimeVoiceModel("openai", input.model);
     const voice = normalizeRealtimeVoiceName("openai", input.voice);
     const speechRate = clampRealtimeVoiceSpeechRate(input.speechRate);
     const speechEagerness = input.speechEagerness ?? DEFAULT_REALTIME_VOICE_SPEECH_EAGERNESS;
     const miniOrbEnabled = input.miniOrbEnabled !== false;
-    const supportsVideo = realtimeVoiceModelSupportsVideo(model);
-    const sessionTools = realtimeVoiceToolsForMode(miniOrbEnabled);
     const [memoryContext, conversationSnapshot] = yield* Effect.all([
       conversationStore.buildPromptMemory(),
       conversationStore.getSnapshot().pipe(
@@ -150,33 +128,21 @@ const make = Effect.gen(function* () {
     ]);
     yield* Effect.forkDetach(conversationStore.compactIfNeeded(false).pipe(Effect.ignore));
 
-    const history = buildOpenAiLiveHistory(conversationSnapshot.messages);
-    const frontendInstructions = buildOpenAiLiveFrontendInstructions({
-      ...(input.uiContext ? { uiContext: input.uiContext } : {}),
-      speechRate,
-      ...(memoryContext ? { memoryContext } : {}),
-      miniOrbEnabled,
-      supportsVideo,
-    });
-    const backendInstructions = buildOpenAiLiveBackendInstructions({
-      ...(input.uiContext ? { uiContext: input.uiContext } : {}),
-      ...(memoryContext ? { memoryContext } : {}),
-      miniOrbEnabled,
-    });
-
-    const session = yield* orbOpenAi.createSession({
-      sdp,
-      model,
-      voice,
-      speechEagerness,
-      instructions: frontendInstructions,
-      history,
-      delegation: {
-        instructions: backendInstructions,
-        effort: miniOrbEnabled ? "low" : "medium",
-        tools: sessionTools,
+    const history = orbCallHistory(conversationSnapshot.messages);
+    const sessionInput = openAiLiveSessionInput(
+      {
+        sdp,
+        model,
+        voice,
+        speechRate,
+        speechEagerness,
+        history,
+        memoryContext,
+        uiContext: input.uiContext,
       },
-    });
+      miniOrbEnabled ? "mini-orb" : "machine",
+    );
+    const session = yield* orbOpenAi.createSession(sessionInput);
     yield* Effect.logInfo("liveVoice.session.created", {
       provider: "openai",
       sessionId: session.sessionId,
@@ -185,11 +151,11 @@ const make = Effect.gen(function* () {
       speechRate,
       speechEagerness,
       miniOrbEnabled,
-      supportsVideo,
+      supportsVideo: realtimeVoiceModelSupportsVideo(model),
       initialHistoryCount: history.length,
       memoryChars: memoryContext.length,
       uiContextChars: input.uiContext?.length ?? 0,
-      toolCount: sessionTools.length,
+      toolCount: sessionInput.delegation.tools.length,
     });
     return {
       transport: "webrtc",
@@ -213,7 +179,7 @@ const make = Effect.gen(function* () {
 
     const speechRate = clampRealtimeVoiceSpeechRate(input.speechRate);
     const miniOrbEnabled = input.miniOrbEnabled !== false;
-    const sessionTools = realtimeVoiceToolsForMode(miniOrbEnabled);
+    const sessionTools = realtimeVoiceToolsForReach(miniOrbEnabled ? "mini-orb" : "machine");
     const memoryContext = yield* conversationStore.buildPromptMemory();
     yield* Effect.forkDetach(conversationStore.compactIfNeeded(false).pipe(Effect.ignore));
     const setupPayload = buildGeminiLiveSetupPayload({

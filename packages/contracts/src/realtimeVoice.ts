@@ -253,24 +253,28 @@ export const RealtimeVoiceSessionRequest = Schema.Struct({
 });
 export type RealtimeVoiceSessionRequest = typeof RealtimeVoiceSessionRequest.Type;
 
-/**
- * What the orb asks OpenAI GPT-Live for. A server linked to Dockyard 7 sends this there, and
- * Dockyard 7 adds the key, so it holds only what the orb may choose.
- */
-export const OpenAiLiveSessionInput = Schema.Struct({
+const openAiLiveCallFields = {
   sdp: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200_000)),
   model: RealtimeVoiceModel.check(
     Schema.makeFilter((model) => realtimeVoiceProviderForModel(model) === "openai"),
   ),
   voice: RealtimeVoiceName,
   speechEagerness: RealtimeVoiceSpeechEagerness,
-  instructions: Schema.String.check(Schema.isMaxLength(100_000)),
   history: Schema.Array(
     Schema.Struct({
       role: Schema.Literals(["user", "assistant"]),
       text: Schema.String.check(Schema.isMaxLength(2_000)),
     }),
   ).check(Schema.isMaxLength(32)),
+};
+
+/**
+ * What the orb asks OpenAI GPT-Live for. A server linked to Dockyard 7 sends this there, and
+ * Dockyard 7 adds the key, so it holds only what the orb may choose.
+ */
+export const OpenAiLiveSessionInput = Schema.Struct({
+  ...openAiLiveCallFields,
+  instructions: Schema.String.check(Schema.isMaxLength(100_000)),
   delegation: Schema.Struct({
     instructions: Schema.String.check(Schema.isMaxLength(100_000)),
     effort: Schema.Literals(["low", "medium"]),
@@ -285,6 +289,17 @@ export const OpenAiLiveSessionInput = Schema.Struct({
   }),
 });
 export type OpenAiLiveSessionInput = typeof OpenAiLiveSessionInput.Type;
+
+/**
+ * What a signed-in page asks Dockyard 7 for when no machine of the person's is connected.
+ * Dockyard 7 writes the instructions and tools itself.
+ */
+export const OrbCallInput = Schema.Struct({
+  ...openAiLiveCallFields,
+  speechRate: Schema.Finite,
+  uiContext: Schema.String.check(Schema.isMaxLength(16_000)),
+});
+export type OrbCallInput = typeof OrbCallInput.Type;
 
 export const OpenAiLiveSession = Schema.Struct({
   sessionId: Schema.String,

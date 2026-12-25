@@ -15,8 +15,10 @@ import {
   DEFAULT_REALTIME_VOICE_SPEECH_EAGERNESS,
   DEFAULT_REALTIME_VOICE_SPEECH_RATE,
   DEFAULT_REALTIME_VOICE_THINKING_LEVEL,
+  type OrbCallInput,
   type OrbSubagentRunSnapshot,
   type RealtimeVoiceConversationAppendEntry,
+  type RealtimeVoiceError,
   type RealtimeVoiceModel,
   type RealtimeVoiceName,
   type RealtimeVoiceProvider,
@@ -30,13 +32,16 @@ import {
   realtimeVoiceNamesForProvider,
 } from "@t3tools/contracts/realtimeVoice";
 
+import { orbCallHistory } from "@t3tools/shared/orbOpenAi";
 import {
   ALL_REALTIME_SERVER_TOOL_NAMES,
   DELEGATED_CLIENT_TOOL_NAMES,
   DIRECT_REALTIME_SERVER_TOOL_NAMES,
 } from "@t3tools/shared/realtimeVoiceTools";
 
+import { isDockyardCloud } from "../cloud/publicConfig";
 import { updateClientSettings } from "../hooks/useSettings";
+import { startDockyardOrbCall } from "../lib/dockyardApi";
 import { runEnvironmentSpeech } from "../speech/runEnvironmentSpeech";
 import {
   GeminiLiveTransport,
@@ -235,29 +240,25 @@ function pacingGuidanceForRate(rate: number): string {
   return "Speak at a natural, balanced normal pace.";
 }
 
+function realtimeVoiceErrorOf(error: unknown): RealtimeVoiceError | null {
+  if (isRealtimeVoiceError(error)) return error;
+  if (error === null || typeof error !== "object" || !("cause" in error)) return null;
+  return isRealtimeVoiceError(error.cause) ? error.cause : null;
+}
+
+/** Dockyard 7's own pages are always signed in, and it can run their calls without a machine. */
+export const canCallWithoutMachine = isDockyardCloud;
+
 function extractRealtimeErrorInfo(error: unknown): {
   readonly message: string;
   readonly needsApiKey: boolean;
 } {
-  if (isRealtimeVoiceError(error)) {
+  const voiceError = realtimeVoiceErrorOf(error);
+  if (voiceError !== null) {
     return {
-      message: error.message,
-      needsApiKey: error.reason === "missing-key" || error.reason === "rejected-key",
+      message: voiceError.message,
+      needsApiKey: voiceError.reason === "missing-key" || voiceError.reason === "rejected-key",
     };
-  }
-  if (
-    error !== null &&
-    typeof error === "object" &&
-    "cause" in error &&
-    isRealtimeVoiceError((error as { cause: unknown }).cause)
-  ) {
-    const inner = (error as { cause: unknown }).cause;
-    if (isRealtimeVoiceError(inner)) {
-      return {
-        message: inner.message,
-        needsApiKey: inner.reason === "missing-key" || inner.reason === "rejected-key",
-      };
-    }
   }
   const message = thrownErrorMessage(error) ?? "Could not start Live Voice session.";
   return {
@@ -307,6 +308,7 @@ class LiveVoiceSessionController {
   }> = [];
   private sessionToken = 0;
 
+  /** The call's machine. Null while a call runs without one, on Dockyard 7 and this page alone. */
   private prepared: PreparedConnection | null = null;
   private activeProvider: RealtimeVoiceProvider = "openai";
   private activeModel: RealtimeVoiceModel | null = null;
@@ -327,6 +329,16 @@ class LiveVoiceSessionController {
   private hydratedEnvironmentId: string | null = null;
   private hydrateGeneration = 0;
   private persistedTextById = new Map<string, string>();
+
+  private get usesMiniOrb(): boolean {
+    return this.miniOrbEnabled && this.prepared !== null;
+  }
+
+  /** Such a call's transcript exists only on this page, so another environment must not replace it. */
+  private get isLiveWithoutMachine(): boolean {
+    const { phase } = useLiveVoiceStore.getState();
+    return this.prepared === null && (phase === "active" || phase === "connecting");
+  }
 
   public getVideoStream(): MediaStream | null {
     return this.activeVideoStream;
@@ -383,6 +395,7 @@ class LiveVoiceSessionController {
   }
 
   public resetTranscriptForEnvironment(environmentId: string | null): void {
+    if (this.isLiveWithoutMachine) return;
     if (
       this.hydratedEnvironmentId === environmentId &&
       useLiveVoiceStore.getState().transcriptEnvironmentId === environmentId
@@ -396,6 +409,7 @@ class LiveVoiceSessionController {
   }
 
   public async hydrateConversation(prepared: PreparedConnection): Promise<void> {
+    if (this.isLiveWithoutMachine) return;
     if (this.hydratedEnvironmentId === prepared.environmentId) return;
     this.hydratedEnvironmentId = prepared.environmentId;
     const generation = ++this.hydrateGeneration;
@@ -508,7 +522,8 @@ class LiveVoiceSessionController {
   }
 
   public async start(options: {
-    readonly prepared: PreparedConnection;
+    /** Null only where `canCallWithoutMachine()`. */
+    readonly prepared: PreparedConnection | null;
     readonly provider: RealtimeVoiceProvider;
     readonly model: RealtimeVoiceModel;
     readonly voice: RealtimeVoiceName;
@@ -573,7 +588,8 @@ class LiveVoiceSessionController {
     }
 
     const token = ++this.sessionToken;
-    const provider = options.provider;
+    // A Gemini key lives on a machine, so a call without one runs on Dockyard 7's OpenAI key.
+    const provider = options.prepared === null ? "openai" : options.provider;
     const model = normalizeRealtimeVoiceModel(provider, options.model);
     const voice = normalizeRealtimeVoiceName(provider, options.voice);
     const speechRate = clampRealtimeVoiceSpeechRate(options.speechRate ?? this.speechRate);
@@ -591,7 +607,11 @@ class LiveVoiceSessionController {
     store.setBackgroundPaused(initiallyBackgrounded);
 
     this.prepared = options.prepared;
-    useLiveVoiceStore.getState().switchTranscriptEnvironment(options.prepared.environmentId);
+    useLiveVoiceStore
+      .getState()
+      .switchTranscriptEnvironment(
+        options.prepared?.environmentId ?? options.getRouteContext().environmentId,
+      );
     this.activeProvider = provider;
     this.activeModel = model;
     this.activeVoice = voice;
@@ -647,7 +667,10 @@ class LiveVoiceSessionController {
     );
 
     try {
-      if (this.hydratedEnvironmentId !== options.prepared.environmentId) {
+      if (
+        options.prepared !== null &&
+        this.hydratedEnvironmentId !== options.prepared.environmentId
+      ) {
         await this.hydrateConversation(options.prepared);
         if (token !== this.sessionToken) return;
       }
@@ -655,7 +678,7 @@ class LiveVoiceSessionController {
         await this.flushPendingTranscriptBounded();
         if (token !== this.sessionToken) return;
       }
-      if (provider === "google") {
+      if (options.prepared !== null && provider === "google") {
         await this.startGoogleSession(token, {
           prepared: options.prepared,
           model,
@@ -668,7 +691,6 @@ class LiveVoiceSessionController {
         });
       } else {
         await this.startOpenAiSession(token, {
-          prepared: options.prepared,
           model,
           voice,
           speechRate,
@@ -945,10 +967,53 @@ class LiveVoiceSessionController {
     });
   }
 
+  /**
+   * Starts the call through its machine, whose tools and memory it then has. Without a machine, or
+   * with one that cannot start a call, Dockyard 7 starts it and only this page's tools work.
+   */
+  private async createOpenAiCall(token: number, call: Omit<OrbCallInput, "history">) {
+    if (this.prepared !== null) {
+      try {
+        const session = await runEnvironmentSpeech(
+          createRealtimeVoiceSession(this.prepared, {
+            provider: "openai",
+            ...call,
+            miniOrbEnabled: this.miniOrbEnabled,
+          }),
+        );
+        if (session.transport !== "webrtc") {
+          throw new Error("Expected a WebRTC answer for OpenAI GPT-Live.");
+        }
+        return session;
+      } catch (error) {
+        const refusal = realtimeVoiceErrorOf(error)?.reason;
+        const machineCannotCall = refusal === undefined || refusal === "missing-key";
+        if (token !== this.sessionToken || !machineCannotCall || !canCallWithoutMachine()) {
+          throw error;
+        }
+        this.logEvent("warn", "session.machineCannotCall", {
+          error: thrownErrorMessage(error) ?? String(error),
+        });
+        this.prepared = null;
+      }
+    }
+    return startDockyardOrbCall({
+      ...call,
+      history: orbCallHistory(
+        useLiveVoiceStore
+          .getState()
+          .transcript.flatMap((entry) =>
+            entry.kind === "tool" || entry.id.startsWith("err-")
+              ? []
+              : [{ role: entry.kind, text: entry.text }],
+          ),
+      ),
+    });
+  }
+
   private async startOpenAiSession(
     token: number,
     options: {
-      readonly prepared: PreparedConnection;
       readonly model: RealtimeVoiceModel;
       readonly voice: RealtimeVoiceName;
       readonly speechRate: number;
@@ -1112,27 +1177,19 @@ class LiveVoiceSessionController {
     }
 
     const uiContext = this.buildSessionContext(options.getRouteContext, options.resumeNote);
-    const session = await runEnvironmentSpeech(
-      createRealtimeVoiceSession(options.prepared, {
-        provider: "openai",
-        sdp: offerSdp,
-        model: options.model,
-        voice: options.voice,
-        speechRate: options.speechRate,
-        speechEagerness: options.speechEagerness,
-        miniOrbEnabled: this.miniOrbEnabled,
-        uiContext,
-      }),
-    );
+    const session = await this.createOpenAiCall(token, {
+      sdp: offerSdp,
+      model: options.model,
+      voice: options.voice,
+      speechRate: options.speechRate,
+      speechEagerness: options.speechEagerness,
+      uiContext,
+    });
 
     if (token !== this.sessionToken || this.openAiTransport !== transport) {
       transport.close();
       return;
     }
-    if (session.transport !== "webrtc") {
-      throw new Error("Expected a WebRTC answer for OpenAI GPT-Live.");
-    }
-
     await transport.applyAnswer(session.answerSdp, session.sessionId);
   }
 
@@ -1507,7 +1564,7 @@ class LiveVoiceSessionController {
 
     const store = useLiveVoiceStore.getState();
     const isLive = store.phase === "active" || store.phase === "connecting";
-    if (!isLive || !this.prepared || !this.router || !this.getRouteContext) {
+    if (!isLive || !this.router || !this.getRouteContext) {
       return;
     }
     if (prevVoice === normalized && store.phase === "active") {
@@ -1924,7 +1981,7 @@ class LiveVoiceSessionController {
           });
         }
       } else if (name === "send_to_mini_orb") {
-        if (!this.miniOrbEnabled) {
+        if (!this.usesMiniOrb) {
           ok = false;
           outputJson = JSON.stringify({
             // oxlint-disable-next-line t3code/no-untranslated-copy -- tool error JSON sent to Realtime model
@@ -1980,7 +2037,7 @@ class LiveVoiceSessionController {
           }
         }
       } else if (name === "read_mini_orb") {
-        if (!this.miniOrbEnabled) {
+        if (!this.usesMiniOrb) {
           ok = false;
           outputJson = JSON.stringify({
             // oxlint-disable-next-line t3code/no-untranslated-copy -- tool error JSON sent to Realtime model
@@ -1999,7 +2056,7 @@ class LiveVoiceSessionController {
         }
       } else if (
         DIRECT_CLIENT_TOOL_NAMES.has(name) ||
-        (!this.miniOrbEnabled && DELEGATED_CLIENT_TOOL_NAMES.has(name))
+        (!this.usesMiniOrb && DELEGATED_CLIENT_TOOL_NAMES.has(name))
       ) {
         if (!this.router || !this.getRouteContext) {
           throw new Error("UI controller unavailable.");
@@ -2013,7 +2070,7 @@ class LiveVoiceSessionController {
         previewImage = response.previewImage;
       } else if (
         DIRECT_SERVER_TOOL_NAMES.has(name) ||
-        (!this.miniOrbEnabled && ALL_REALTIME_SERVER_TOOL_NAMES.has(name))
+        (!this.usesMiniOrb && ALL_REALTIME_SERVER_TOOL_NAMES.has(name))
       ) {
         if (!this.prepared || !this.getRouteContext) {
           throw new Error("Environment connection unavailable.");

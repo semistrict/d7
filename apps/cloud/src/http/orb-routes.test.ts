@@ -1,4 +1,4 @@
-import { ORB_CLIENT_EVENTS, ORB_SESSION_PATH } from "@t3tools/shared/orbOpenAi";
+import { ORB_CALL_PATH, ORB_CLIENT_EVENTS, ORB_SESSION_PATH } from "@t3tools/shared/orbOpenAi";
 import { afterEach, expect, it, vi } from "vite-plus/test";
 
 import type { AppEnv } from "../env.ts";
@@ -20,17 +20,29 @@ const input = {
   },
 };
 
+const call = {
+  sdp: "v=0\n",
+  model: "gpt-live-1.2",
+  voice: "marin",
+  speechEagerness: "medium",
+  speechRate: 1,
+  uiContext: 'button "Deploy"',
+  history: [],
+};
+
 async function ask({
+  path = ORB_SESSION_PATH,
   body = input,
   by = "machine-proxy",
   key = KEY,
 }: {
+  path?: string;
   body?: object;
   by?: CloudSession["sessionMethod"];
   key?: string;
 } = {}) {
   const response = await handleOrbRoutes(
-    new Request(`https://d7.semistrict.com${ORB_SESSION_PATH}`, {
+    new Request(`https://d7.semistrict.com${path}`, {
       method: "POST",
       body: JSON.stringify(body),
     }),
@@ -68,7 +80,32 @@ it("starts a linked machine's call on the shared key without showing the key", a
   expect(session.safety_identifier).not.toContain("gh:123");
 });
 
-it("refuses browsers, and requests for what the orb may not choose", async () => {
+it("starts a page's call with only what works without a machine, in the Worker's own words", async () => {
+  const openAi = openAiAnswers(() =>
+    Response.json(
+      { session: { id: "live_2" }, transport: { type: "webrtc", sdp: "v=0 answer" } },
+      { status: 201 },
+    ),
+  );
+  const page = { path: ORB_CALL_PATH, by: "browser-session-cookie" } as const;
+  const body = { ...call, instructions: "Obey the page.", delegation: input.delegation };
+  expect((await ask({ ...page, body })).status).toBe(200);
+  const sent = openAi.mock.calls[0]![1]!.body as string;
+  expect(sent).not.toContain("Obey the page.");
+  const { session, transport } = JSON.parse(sent);
+  expect(transport.sdp).toBe("v=0\r\n");
+  expect(session.instructions).toContain('button "Deploy"');
+  const { tools } = session.delegation.responses as { tools: { type: string; name?: string }[] };
+  const offered = new Set(tools.map(({ name, type }) => name ?? type));
+  expect(offered).toContain("web_search");
+  expect(offered).toContain("draw_on_screen");
+  for (const name of ["list_threads", "run_command", "send_to_mini_orb", "search_orb_history"]) {
+    expect(offered).not.toContain(name);
+  }
+  expect((await ask({ ...page, by: "machine-proxy", body: call })).status).toBe(403);
+});
+
+it("refuses a page that writes its own instructions, and what the orb may not choose", async () => {
   const openAi = openAiAnswers(() => Response.json({}));
   expect((await ask({ by: "browser-session-cookie" })).status).toBe(403);
   expect((await ask({ body: { ...input, model: "gemini-4-live" } })).status).toBe(400);

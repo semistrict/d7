@@ -86,6 +86,12 @@ export interface RekernelTailscale {
   readonly disconnect: (options: { readonly signOut: boolean }) => Promise<void>;
 }
 
+/** `window.__rekernelSetup`: set instead of `__rekernel` until the user has picked a network. */
+export interface RekernelSetup {
+  /** Saves how Linux reaches the network, null for the site's own relay, and starts it. */
+  readonly start: (tailscale: RekernelTailscaleSettings | null) => void;
+}
+
 export interface RekernelBridge {
   /** False where the browser has no folder picker (Firefox, Safari). */
   readonly hostDirectoryPickerAvailable: () => boolean;

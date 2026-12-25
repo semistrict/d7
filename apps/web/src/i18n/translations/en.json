@@ -1,4 +1,10 @@
 {
+  "ea1c1a4b1dbd4ffa": "Linux joins your own network. You can sign in and choose an exit node once it has started.",
+  "faa8ac03ee62ffc5": "Start Linux",
+  "0ec6c9a31da846d4": "Choose how Linux connects",
+  "f2a888bc2e4bb765": "Dockyard 7 runs on a small Linux computer inside this browser. Changing its network later restarts it.",
+  "683142dc133ce1b8": "This site's relay",
+  "9a676ec130931907": "Works right away. Internet traffic from Linux passes through this site.",
   "1918a65d7bdd851c": "Agents read and write the original files on this computer.",
   "9201fe9d9ae7586a": "Location in Linux",
   "506d838d0f4dae88": "New folders appear inside this one.",
