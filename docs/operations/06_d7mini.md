@@ -32,7 +32,7 @@ Browsers download the tools disk again whenever it changes. Everyone's files are
 
 Pushes to `main` that change `apps/d7mini` deploy through `deploy-d7mini.yml`. To ship a newer web client or server, run that workflow by hand, or `pnpm run deploy` in `apps/d7mini`.
 
-Before shipping a newer server, open it in a local preview and check that a project opens. It runs on the [unkernel fork's](../../apps/d7mini/deps/README.md) partial Node.js, not the real one, so a Node.js API or syntax that works everywhere else can stop it from starting.
+Before shipping a newer server, open it in a local preview, sign in (the startup dialog covers the page until you do) and check that a project opens. It runs on the [unkernel fork's](../../apps/d7mini/deps/README.md) partial Node.js, not the real one, so a Node.js API or syntax that works everywhere else can stop it from starting.
 
 ## Routes
 
