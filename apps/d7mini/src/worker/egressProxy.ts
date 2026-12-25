@@ -1,6 +1,9 @@
 import { isAllowedOrigin, isAllowedTarget } from "./access.ts";
+import type { Env } from "./env.ts";
 
 export const EGRESS_PROXY_PREFIX = "/proxy/";
+
+const DOCKYARD_HOST = "d7.semistrict.com";
 
 /** `cookie` is this site's own, attached by the browser; no program in Linux can set it. */
 const DROPPED_REQUEST_HEADERS =
@@ -22,7 +25,11 @@ function corsHeaders(request: Request, origin: string | null): Headers {
 }
 
 /** `/proxy/<host>/<path>`: HTTPS for programs in Linux that run on the page's JavaScript engine. */
-export async function handleEgressProxy(request: Request, url: URL): Promise<Response> {
+export async function handleEgressProxy(
+  request: Request,
+  url: URL,
+  env: Pick<Env, "DOCKYARD">,
+): Promise<Response> {
   const origin = request.headers.get("origin");
   // Same-origin GETs carry no Origin header.
   const allowed =
@@ -50,7 +57,9 @@ export async function handleEgressProxy(request: Request, url: URL): Promise<Res
     headers.delete(USER_AGENT_HEADER);
   }
 
-  const upstream = await fetch(`https://${host}${path || "/"}${url.search}`, {
+  const target = new URL(`https://${host}${path || "/"}${url.search}`);
+  const network = target.host === DOCKYARD_HOST ? env.DOCKYARD : globalThis;
+  const upstream = await network.fetch(target, {
     method: request.method,
     headers,
     body: request.body,

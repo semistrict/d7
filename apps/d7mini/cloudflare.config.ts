@@ -5,8 +5,6 @@ export default defineConfig({
     name: "d7mini",
     entrypoint: "./src/worker/index.ts",
     compatibilityDate: "2026-11-25",
-    // Without it, requests to d7.semistrict.com, on this same zone, skip that site's Worker.
-    compatibilityFlags: ["global_fetch_strictly_public"],
     domains: ["d7mini.semistrict.com"],
     assets: {
       notFoundHandling: "single-page-application",
@@ -17,6 +15,8 @@ export default defineConfig({
       ASSETS: bindings.assets(),
       // A deploy uploads the server image, the others are uploaded by hand. A local preview reads the live bucket.
       IMAGES: bindings.r2({ name: "d7mini-images", dev: { remote: true } }),
+      // A plain request to d7.semistrict.com, on this same zone, would skip that site's Worker.
+      DOCKYARD: bindings.worker({ worker: "dockyard7", dev: { remote: true } }),
     },
     observability: {
       enabled: true,
