@@ -211,6 +211,7 @@ export default defineConfig({
       { find: /^expo-speech$/, replacement: shim("expo-speech.ts") },
       { find: /^expo-splash-screen$/, replacement: shim("expo-splash-screen.ts") },
       { find: /^expo-sqlite$/, replacement: shim("expo-sqlite.ts") },
+      { find: /^expo-store-review$/, replacement: shim("expo-store-review.ts") },
       { find: /^expo-symbols$/, replacement: shim("expo-symbols.tsx") },
       { find: /^expo-updates$/, replacement: shim("expo-updates.ts") },
       { find: /^expo-video$/, replacement: shim("expo-video.tsx") },
