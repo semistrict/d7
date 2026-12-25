@@ -54,24 +54,26 @@ const layerServer = HttpRouter.serve(layerDockyardProxyRoutes, {
 it.effect("has Dockyard 7 vouch for the machine's owner, never for a guest", () =>
   Effect.gen(function* () {
     const sessions = yield* SessionStore.SessionStore;
-    const post = Effect.fnUntraced(function* (use: string, subject: string) {
+    const post = Effect.fnUntraced(function* (path: string, subject: string) {
       const { token } = yield* sessions.issue({
         subject,
         scopes: [AuthOrchestrationOperateScope],
       });
-      const response = yield* HttpClientRequest.post(`/api/dockyard/flamingo/${use}`).pipe(
+      const response = yield* HttpClientRequest.post(`/api/dockyard/${path}`).pipe(
         HttpClientRequest.bearerToken(token),
         HttpClient.execute,
       );
       return response.status;
     });
     const passedOn = 502;
-    expect(yield* post("panel", "desktop-bootstrap")).toBe(passedOn);
-    expect(yield* post("panel", "dockyard-login")).toBe(passedOn);
+    expect(yield* post("flamingo/panel", "desktop-bootstrap")).toBe(passedOn);
+    expect(yield* post("flamingo/panel", "dockyard-login")).toBe(passedOn);
     for (const guest of ["one-time-token", "cloud-connect", "cli-issued-session"]) {
-      expect(yield* post("panel", guest)).toBe(401);
+      expect(yield* post("flamingo/panel", guest)).toBe(401);
     }
-    // Only the server itself asks on behalf of agents.
-    expect(yield* post("agent", "desktop-bootstrap")).toBe(403);
+    // Only the server itself asks on behalf of agents, or for the orb.
+    expect(yield* post("flamingo/agent", "desktop-bootstrap")).toBe(403);
+    expect(yield* post("orb/session", "desktop-bootstrap")).toBe(403);
+    expect(yield* post("orb/summary", "desktop-bootstrap")).toBe(403);
   }).pipe(Effect.provide(layerServer)),
 );

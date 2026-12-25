@@ -21,6 +21,12 @@ Dockyard 7 on Cloudflare Workers is a hosted web/mobile shell and relay control 
 - The other kind of side panel, a page served on the owner's machine, passes through `MachineDO` for teammates. It is someone else's page on our origin, so its responses always carry the `sandbox` policy and only allowlisted headers. Whether a viewer may write is decided on the owner's machine.
 - The signing key is derived from `SESSION_SECRET`, so rotating that also rotates this key.
 
+## The orb's OpenAI key
+
+- Every linked machine's orb runs on this Worker's `OPENAI_API_KEY` (`src/http/orb-routes.ts`), in every organization. The key must never be sent to a machine: its owner could read it, and we pay for what it is used for.
+- A machine chooses the orb's instructions and tools, so treat them as untrusted. The Worker decides the models, OpenAI's own tools, and what the page may send (`packages/shared/src/orbOpenAi.ts`).
+- Without the secret, machines fall back to their own saved key.
+
 ## Organization Naming & Subdomain Rule
 
 - **Organization names must always be lowercase and valid DNS labels** (`^[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?$`, no `xn--` prefix, not a reserved subdomain such as `www`, `api`, `app`, `auth`, `login`, `admin`, `preview`, `static`, `assets`, `cdn`, `status`, `mcp`, `oauth`, `d7`, `localhost`).

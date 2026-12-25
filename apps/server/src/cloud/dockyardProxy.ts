@@ -3,6 +3,7 @@ import {
   AuthAdministrativeClientScopes,
   AuthOrchestrationOperateScope,
 } from "@t3tools/contracts/auth";
+import { ORB_SESSION_PATH, ORB_SUMMARY_PATH } from "@t3tools/shared/orbOpenAi";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
@@ -87,6 +88,8 @@ const BLOCKED_DOCKYARD_PROXY_PATHS: ReadonlySet<string> = new Set([
   "/api/dockyard/history",
   "/api/dockyard/preferences",
   "/api/dockyard/flamingo/agent",
+  ORB_SESSION_PATH,
+  ORB_SUMMARY_PATH,
 ]);
 
 /** The answer says who the machine's owner is to Flamingo, so a guest must not get it. */

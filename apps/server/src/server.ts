@@ -75,6 +75,7 @@ import { speechHttpApiLayer } from "./speech/http.ts";
 import * as OpenRouterSignIn from "./speech/OpenRouterSignIn.ts";
 import { speechStreamRouteLayer } from "./speech/stream.ts";
 import * as OrbSubagentService from "./realtimeVoice/OrbSubagentService.ts";
+import * as OrbOpenAi from "./realtimeVoice/OrbOpenAi.ts";
 import * as RealtimeVoiceConversationStore from "./realtimeVoice/RealtimeVoiceConversationStore.ts";
 import * as RealtimeVoiceService from "./realtimeVoice/RealtimeVoiceService.ts";
 import * as RealtimeVoiceTools from "./realtimeVoice/RealtimeVoiceTools.ts";
@@ -1145,6 +1146,7 @@ const layerMakeRoutes = Layer.mergeAll(
       Layer.provide(ProviderAdapterRegistry.layerFromProviderInstanceRegistry),
       Layer.provideMerge(RealtimeVoiceTools.layer.pipe(Layer.provide(DockyardTaskClient.layer))),
       Layer.provideMerge(RealtimeVoiceConversationStore.layer),
+      Layer.provideMerge(OrbOpenAi.layer),
     ),
   ),
   // Links agents ask for: shown in a thread from /mcp, answered over WebSocket.
