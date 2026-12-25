@@ -1,14 +1,14 @@
 // oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-console, effecttsgo/global-timers -- standalone script with no Effect runtime: spawns the packaged app, prints progress, uses plain deadlines
 // Launches a packaged desktop app against a seeded T3 home, opens a thread, and checks its
 // messages render. Release jobs run it so a build whose backend or bundle cannot start fails
-// before it is published. The Dockyard 7 sign-in blocks the window, so the machine needs a managed
-// policy that turns `connect` off, as release-desktop.yml installs.
+// before it is published.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeTimersPromises from "node:timers/promises";
 import * as NodeUtil from "node:util";
+import type { DockyardLinkState } from "@t3tools/contracts/environmentHttp";
 import { chromium, type Browser } from "playwright-core";
 
 // A snapshot from an older build on purpose: the packaged server must migrate it forward, as it
@@ -106,6 +106,11 @@ try {
   step = "waiting for the first window";
   const context = browser.contexts()[0];
   if (!context) throw new Error("The app exposed no browser context over DevTools.");
+  // Signed out, the app covers its window with the Dockyard 7 sign-in and opens a real browser,
+  // which outlives this check and keeps the job waiting.
+  await context.route("**/api/connect/dockyard", (route) =>
+    route.fulfill({ json: { status: "linked" } satisfies DockyardLinkState }),
+  );
   const page =
     context.pages()[0] ?? (await context.waitForEvent("page", { timeout: STEP_TIMEOUT_MS }));
   try {

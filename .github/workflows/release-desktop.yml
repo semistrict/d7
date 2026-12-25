@@ -860,13 +860,6 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          # The Dockyard 7 sign-in covers the window and opens the runner's browser. Release builds
-          # read a policy only from the machine's own location.
-          policy_dir=/etc/t3code
-          if [[ "${{ inputs.platform }}" == "mac" ]]; then policy_dir="/Library/Application Support/T3Code"; fi
-          sudo mkdir -p "$policy_dir"
-          echo '{"schemaVersion":1,"organization":"Launch check","limits":{"connect":false}}' |
-            sudo tee "$policy_dir/policy.json" >/dev/null
           check=(node scripts/smoke-desktop-app.ts --artifacts-dir "$RUNNER_TEMP/desktop-launch-check")
           if [[ "${{ inputs.platform }}" == "mac" ]]; then
             mount="$RUNNER_TEMP/desktop-launch-dmg"
