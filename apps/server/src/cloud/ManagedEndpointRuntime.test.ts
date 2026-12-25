@@ -974,7 +974,13 @@ describe.skipIf(!UPSTREAM_CONNECT_ENABLED)("CloudManagedEndpointRuntime", () => 
           return handle;
         }),
       );
-      const runtime = yield* buildCloudManagedEndpointRuntime(spawner);
+      const runtime = yield* buildCloudManagedEndpointRuntime(
+        spawner,
+        layerRelayClientAvailable,
+        unusedHttpClient,
+        emptySecretStoreLayer,
+        { GODEBUG: "tlskyber=0" },
+      );
 
       yield* runtime.applyConfig({
         providerKind: "cloudflare_tunnel",
@@ -1032,6 +1038,8 @@ describe.skipIf(!UPSTREAM_CONNECT_ENABLED)("CloudManagedEndpointRuntime", () => 
         "token-1",
         "token-2",
       ]);
+      // regression: #28453 a GODEBUG setting Go has removed stops cloudflared at startup
+      expect(spawned.map((command) => command.options.env?.GODEBUG)).toEqual(["", ""]);
       expect(spawned.map((command) => command.options.stdout)).toEqual(["pipe", "pipe"]);
       expect(spawned.map((command) => command.options.stderr)).toEqual(["pipe", "pipe"]);
       expect(spawned.map((command) => command.options.detached)).toEqual([false, false]);

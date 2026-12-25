@@ -16,7 +16,7 @@ import {
   DialogFooter,
 } from "../ui/dialog";
 import { dockyardRelay, isDockyardCloud } from "~/cloud/publicConfig";
-import { dockyardLink } from "~/cloud/linkEnvironmentAtoms";
+import { dockyardLink } from "~/cloud/dockyardLink";
 import {
   clearDockyardContext,
   DOCKYARD_ORIGIN,

@@ -579,6 +579,13 @@ it.live.each([
           panelId: SidePanelId.make("board"),
           panel: { name: "Board", url: "https://flamingo.semistrict.com/s/acme/board/" },
         });
+        yield* a.orchestrator.dispatch({
+          type: "thread.pin",
+          commandId: CommandId.make("command:pin:laptop-login"),
+          threadId,
+          orderKey: "gm",
+        });
+        const { pinnedAt } = (yield* a.orchestrator.getThreadProjection(threadId)).thread;
 
         // The thread's work on the laptop: an unpushed commit, then uncommitted edits.
         yield* git(laptopRepo, ["checkout", "--quiet", "-b", "fix/login"]);
@@ -626,6 +633,8 @@ it.live.each([
         expect(there.thread.sidePanels).toEqual([
           { id: "board", name: "Board", url: "https://flamingo.semistrict.com/s/acme/board/" },
         ]);
+        expect(pinnedAt).toBeDefined();
+        expect(there.thread).toMatchObject({ pinnedAt, pinOrderKey: "gm" });
         expect(there.messages.some((message) => message.text.includes("LAPTOP_QUESTION"))).toBe(
           true,
         );

@@ -1,4 +1,5 @@
 import { useGT } from "gt-react-native";
+import { useEffect, useEffectEvent } from "react";
 import { Pressable, View } from "react-native";
 
 import { AppActivityIndicator } from "./AppActivityIndicator";
@@ -12,10 +13,19 @@ export type { SheetProps } from "./Sheet.types";
 
 export function Sheet(props: SheetProps) {
   const gt = useGT();
-  const { confirm, page } = props;
+  const { pages = [] } = props;
+  const page = pages.at(-1);
+  const confirm = page ? page.confirm : props.confirm;
   const close = () => {
-    if (!props.dismissDisabled) props.onClose();
+    if (!props.dismissDisabled) (props.onCloseRequest ?? props.onClose)();
   };
+  const isOpen = props.open !== false;
+  const onClosed = useEffectEvent(props.onClose);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the native sheets report a close from code once they have left the screen; this one leaves at once
+  useEffect(() => {
+    if (!isOpen) onClosed();
+  }, [isOpen]);
+  if (!isOpen) return null;
 
   return (
     <OverlayPortal>
@@ -47,14 +57,14 @@ export function Sheet(props: SheetProps) {
             </AppText>
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel={confirm ? gt`Cancel` : gt`Close ${{ title: props.title }}`}
+              accessibilityLabel={props.confirm ? gt`Cancel` : gt`Close ${{ title: props.title }}`}
               disabled={props.dismissDisabled}
               onPress={close}
               className="size-8 items-center justify-center rounded-full bg-subtle active:opacity-70"
             >
               <SymbolView name="xmark" size={16} tintColorClassName="accent-foreground" />
             </Pressable>
-            {confirm && !page ? (
+            {confirm ? (
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel={confirm.label}
@@ -75,7 +85,11 @@ export function Sheet(props: SheetProps) {
             <SheetOpenContext value={true}>
               {/* Stays mounted under a page, so the form keeps its scroll position. */}
               <View className={page ? "hidden" : "flex-1"}>{props.children}</View>
-              {page?.children}
+              {pages.map((entry) => (
+                <View key={entry.key} className={entry === page ? "flex-1" : "hidden"}>
+                  {entry.children}
+                </View>
+              ))}
             </SheetOpenContext>
           </View>
         </View>

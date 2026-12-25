@@ -16,7 +16,7 @@ import {
   UsersIcon,
 } from "lucide-react";
 import { useEffect, useState, useSyncExternalStore } from "react";
-import { dockyardLink } from "~/cloud/linkEnvironmentAtoms";
+import { dockyardLink } from "~/cloud/dockyardLink";
 import { isDockyardCloud } from "~/cloud/publicConfig";
 import { requestConfirmDialog } from "~/confirmDialog";
 import { isElectron } from "~/env";

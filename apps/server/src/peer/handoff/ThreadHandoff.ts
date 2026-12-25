@@ -16,6 +16,7 @@ import {
 import {
   OrchestratorMcpFailure,
   type OrchestratorMcpImportedMessage,
+  type OrchestratorMcpThreadImportInput,
 } from "@t3tools/contracts/orchestratorMcp";
 import { ThreadHandoffError } from "@t3tools/contracts/peerLink";
 import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
@@ -154,7 +155,7 @@ const movedBranch = (handoffId: string, index: number, from: string | null) => {
   return `${HandoffGit.MOVED_BRANCH_PREFIX}${handoffId.slice(0, 8)}/${index + 1}-${slug || "subagent"}`;
 };
 
-// An older peer can omit the group, but must not silently lose the branches.
+// An older peer can omit the group or pin, but must not silently lose the branches.
 const refusesArgument = (failure: OrchestratorMcpFailure, name: string) =>
   failure.code === "invalid_request" &&
   /^Invalid parameters for tool 't3_thread_import': Unknown arguments? (.+?)\. Accepted arguments: /
@@ -869,11 +870,14 @@ const make = Effect.gen(function* () {
       };
       // An older receiver refuses these by name. The thread can arrive without them.
       const pages = flamingoSidePanels(thread.sidePanels ?? []);
-      const optionalArgs = {
+      const placement: Pick<OrchestratorMcpThreadImportInput, "group" | "pin" | "sidePanels"> = {
         ...(thread.group ? { group: thread.group } : {}),
+        ...(thread.pinnedAt
+          ? { pin: { pinnedAt: thread.pinnedAt, orderKey: thread.pinOrderKey ?? null } }
+          : {}),
         ...(pages.length > 0 ? { sidePanels: pages } : {}),
       };
-      const importWith = (args: typeof importArgs & typeof optionalArgs) =>
+      const importWith = (args: typeof importArgs & typeof placement) =>
         Effect.suspend(() =>
           forwarding.call(
             scope,
@@ -883,13 +887,13 @@ const make = Effect.gen(function* () {
           ),
         );
       const refusedOptional = (error: OrchestratorMcpFailure) =>
-        (["group", "sidePanels"] as const).filter((name) => refusesArgument(error, name));
-      const sendImport = importWith({ ...importArgs, ...optionalArgs }).pipe(
+        (["group", "pin", "sidePanels"] as const).filter((name) => refusesArgument(error, name));
+      const sendImport = importWith({ ...importArgs, ...placement }).pipe(
         Effect.catchIf(
           (error) =>
             refusedOptional(error).length > 0 && !refusesArgument(error, "subagentBranches"),
           (error) =>
-            importWith({ ...importArgs, ...Struct.omit(optionalArgs, refusedOptional(error)) }),
+            importWith({ ...importArgs, ...Struct.omit(placement, refusedOptional(error)) }),
         ),
       );
       // Older importers treated a failed shell lookup as absence. Their workspace

@@ -64,7 +64,7 @@ export function AppBar(props: AppBarProps) {
   const route = use(NavigationRouteContext);
   const [searchOpen, setSearchOpen] = useState(false);
   const localInputRef = useRef<TextInputInstance>(null);
-  const search = props.search;
+  const search = props.search ?? undefined;
   const inputRef = search?.inputRef ?? localInputRef;
   const inlineSearch = search?.mode === "inline";
   const controlled = search?.active !== undefined;
