@@ -5,6 +5,8 @@ export default defineConfig({
     name: "d7mini",
     entrypoint: "./src/worker/index.ts",
     compatibilityDate: "2026-11-25",
+    // Without it, requests to d7.semistrict.com, on this same zone, skip that site's Worker.
+    compatibilityFlags: ["global_fetch_strictly_public"],
     domains: ["d7mini.semistrict.com"],
     assets: {
       notFoundHandling: "single-page-application",

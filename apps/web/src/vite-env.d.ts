@@ -2,7 +2,7 @@
 
 import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { DesktopBridge } from "@t3tools/contracts/ipc";
-import type { RekernelBridge } from "@t3tools/contracts/rekernel";
+import type { RekernelBridge, RekernelSetup } from "@t3tools/contracts/rekernel";
 
 interface ImportMetaEnv {
   readonly VITE_HTTP_URL: string;
@@ -30,6 +30,8 @@ declare global {
     desktopBridge?: DesktopBridge;
     /** The browser-hosted runtime this page runs on, if any. */
     __rekernel?: RekernelBridge;
+    /** That runtime has not started yet: show its first questions instead of the app. */
+    __rekernelSetup?: RekernelSetup;
     /** Dev builds only, from DevReplayHost. Agents call these from the browser console. */
     t3dev?: {
       readonly replayScenarios: () => ReadonlyArray<string>;

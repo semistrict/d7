@@ -6,9 +6,12 @@ import { createKernel, opfsAvailable, serveJsPrograms, serveWasiPrograms } from 
 import { KERNEL_URL, prepareDisks } from "./disks.ts";
 import { findPairingToken, GuestServer } from "./guestServer.ts";
 import { HostFolders } from "./hostFolders.ts";
+import { isNetworkChosen } from "./networkConfig.ts";
+import { askForNetwork } from "./networkSetup.ts";
 import { showProgress } from "./progress.ts";
 import { claimDisk } from "./tabOwnership.ts";
 import { Tailscale } from "./tailscale.ts";
+import { startWebClient } from "./webClient.ts";
 
 declare global {
   interface Window {
@@ -22,10 +25,6 @@ declare global {
 
 const FLUSH_TIMEOUT_MS = 3_000;
 const MAX_CPUS = 4;
-
-/** The build points this at the web client's own entry; see `vite.config.ts`. */
-const appEntry = () =>
-  document.querySelector<HTMLMetaElement>('meta[name="rekernel-app-entry"]')?.content;
 
 async function requireBrowserSupport(): Promise<void> {
   if (!window.crossOriginIsolated) {
@@ -110,6 +109,7 @@ function watchPairingToken(kernel: WorkerKernel): Promise<string> {
 
 async function boot(): Promise<void> {
   await requireBrowserSupport();
+  if (!isNetworkChosen()) return askForNetwork();
   await claimDisk(() => void restart());
   window.addEventListener("pagehide", () => void linux?.stop({ code: 0, reason: "pagehide" }));
 
@@ -141,9 +141,7 @@ async function boot(): Promise<void> {
 
   showProgress("Opening Dockyard 7", "", 95);
   await foldersRestored;
-  const entry = appEntry();
-  if (!entry) throw new Error("This page was built without the web client.");
-  await import(/* @vite-ignore */ entry);
+  await startWebClient();
   window.__T3_BROWSER_BOOTED__ = { ok: true, bootMs, serverReadyMs };
 }
 

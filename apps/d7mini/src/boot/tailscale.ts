@@ -9,43 +9,15 @@ import type {
 } from "unkernel/web";
 import { loadTailscale } from "unkernel/web";
 
+import { readNetworkConfig, saveTailscaleSettings, updateNetworkConfig } from "./networkConfig.ts";
 import { Observable } from "./observable.ts";
-
-const STORAGE_KEY = "rekernel_tailscale_v1";
 
 /** Programs in Linux open their own TLS connections while this file exists, instead of using `/proxy/`. */
 const DIRECT_TLS_FLAG = "/run/rekernel/direct_tls";
 
-interface TailscaleConfig {
-  enabled?: boolean;
-  only?: boolean;
-  exitNode?: string;
-  hostname?: string;
-  authKey?: string;
-  controlURL?: string;
-  controlPublicKey?: string;
-  /** The node's keys, as the client last reported them. */
-  state?: TailscaleSpec["state"];
-}
-
-function readConfig(): TailscaleConfig {
-  try {
-    const parsed: unknown = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? "{}");
-    return typeof parsed === "object" && parsed !== null ? parsed : {};
-  } catch {
-    return {};
-  }
-}
-
-function updateConfig(change: (config: TailscaleConfig) => void): void {
-  const config = readConfig();
-  change(config);
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(config));
-}
-
 export class Tailscale {
   /** What Linux booted with; saved changes to these wait for the next boot. */
-  readonly #booted = readConfig();
+  readonly #booted = readNetworkConfig();
   readonly #restart: () => Promise<void>;
   readonly #state: Observable<RekernelTailscaleState>;
   #linux: Pick<KernelHandle, "exec" | "tailscale"> | null = null;
@@ -88,7 +60,7 @@ export class Tailscale {
 
   readonly onEvent = (event: TailscaleEvent): void => {
     if (event.type === "state") {
-      updateConfig((config) => {
+      updateNetworkConfig((config) => {
         config.state = event.state;
         if (event.state.authorized) delete config.authKey;
       });
@@ -109,7 +81,7 @@ export class Tailscale {
     getSnapshot: () => this.#state.get(),
     subscribe: (listener) => this.#state.subscribe(listener),
     setExitNode: (name) => {
-      updateConfig((config) => {
+      updateNetworkConfig((config) => {
         if (name === null) delete config.exitNode;
         else config.exitNode = name;
       });
@@ -117,22 +89,13 @@ export class Tailscale {
       this.#publish();
     },
     connect: async (settings) => {
-      updateConfig((config) => {
-        // A node key belongs to the server that accepted it.
-        if ((config.controlURL ?? "") !== settings.controlUrl) delete config.state;
-        config.enabled = true;
-        config.only = settings.tailscaleOnly;
-        config.controlURL = settings.controlUrl;
-        config.controlPublicKey = settings.controlPublicKey;
-        if (settings.authKey) config.authKey = settings.authKey;
-        else delete config.authKey;
-      });
+      saveTailscaleSettings(settings);
       await this.#restart();
     },
     disconnect: async ({ signOut }) => {
       // Offline, the key cannot be expired, but it is still forgotten here.
       if (signOut) await this.#linux?.tailscale?.logout().catch(() => {});
-      updateConfig((config) => {
+      updateNetworkConfig((config) => {
         config.enabled = false;
         if (!signOut) return;
         delete config.state;
@@ -148,7 +111,7 @@ export class Tailscale {
   }
 
   #snapshot(): RekernelTailscaleState {
-    const config = readConfig();
+    const config = readNetworkConfig();
     const status = this.#status();
     return {
       enabled: Boolean(this.#booted.enabled),

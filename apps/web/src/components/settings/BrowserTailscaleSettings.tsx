@@ -2,12 +2,11 @@ import type { RekernelTailscale, RekernelTailscaleState } from "@t3tools/contrac
 import { T, useGT } from "gt-react";
 import { useState, useSyncExternalStore } from "react";
 
+import { useTailscaleDraft } from "../../rekernel/tailscaleDraft";
+import { HeadscaleInputs, TailscaleAuthKeyInput, TailscaleOnlySwitch } from "../TailscaleInputs";
 import { Button } from "../ui/button";
-import { Input } from "../ui/input";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { Spinner } from "../ui/spinner";
-import { Switch } from "../ui/switch";
-import { SecretInput } from "./SecretInput";
 import { SettingsRow, SettingsSection } from "./settingsLayout";
 import { useSearchableSetting } from "./settingsSearch";
 
@@ -39,30 +38,12 @@ export function BrowserTailscaleSettings({ tailscale }: { readonly tailscale: Re
   const searchableSetting = useSearchableSetting();
   const state = useSyncExternalStore(tailscale.subscribe, tailscale.getSnapshot);
   const connectionLabel = useConnectionLabel(state);
-  const [draft, setDraft] = useState({
-    tailscaleOnly: state.settings.tailscaleOnly,
-    controlUrl: state.settings.controlUrl,
-    controlPublicKey: state.settings.controlPublicKey,
-    authKey: "",
-  });
+  const form = useTailscaleDraft(state.settings);
   const [restarting, setRestarting] = useState(false);
-
-  const settings = {
-    tailscaleOnly: draft.tailscaleOnly,
-    controlUrl: draft.controlUrl.trim(),
-    controlPublicKey: draft.controlPublicKey.trim(),
-    authKey: draft.authKey.trim(),
-  };
-  const changed =
-    settings.tailscaleOnly !== state.settings.tailscaleOnly ||
-    settings.controlUrl !== state.settings.controlUrl ||
-    settings.controlPublicKey !== state.settings.controlPublicKey ||
-    settings.authKey !== "";
-  const controlUrlValid = settings.controlUrl === "" || URL.canParse(settings.controlUrl);
 
   const connect = () => {
     setRestarting(true);
-    void tailscale.connect(settings);
+    void tailscale.connect(form.settings);
   };
   const disconnect = (signOut: boolean) => {
     setRestarting(true);
@@ -112,8 +93,8 @@ export function BrowserTailscaleSettings({ tailscale }: { readonly tailscale: Re
                   <T>Sign in</T>
                 </Button>
               ) : null}
-              {!state.enabled || changed ? (
-                <Button size="sm" disabled={!controlUrlValid} onClick={connect}>
+              {!state.enabled || form.changed ? (
+                <Button size="sm" disabled={!form.controlUrlValid} onClick={connect}>
                   {state.enabled ? gt`Apply and restart` : gt`Connect`}
                 </Button>
               ) : null}
@@ -156,56 +137,24 @@ export function BrowserTailscaleSettings({ tailscale }: { readonly tailscale: Re
       <SettingsRow
         title={gt`Use only Tailscale`}
         description={gt`Never use this site's relay. Without an exit node, Linux can only reach your own network.`}
-        control={
-          <Switch
-            aria-label={gt`Use only Tailscale`}
-            checked={draft.tailscaleOnly}
-            onCheckedChange={(tailscaleOnly) => setDraft({ ...draft, tailscaleOnly })}
-          />
-        }
+        control={<TailscaleOnlySwitch form={form} />}
       />
       {state.settings.signedIn ? null : (
         <SettingsRow
           title={gt`Auth key`}
           description={gt`Optional. Signs in without opening a browser page, and is deleted after use.`}
-          control={
-            <SecretInput
-              aria-label={gt`Auth key`}
-              placeholder="tskey-auth-…"
-              value={draft.authKey}
-              onChange={(event) => setDraft({ ...draft, authKey: event.target.value })}
-            />
-          }
+          control={<TailscaleAuthKeyInput form={form} />}
         />
       )}
       <SettingsRow
         title={gt`Headscale server`}
         description={gt`Optional. The address of your own control server, and its public key if it does not publish one.`}
         status={
-          controlUrlValid
+          form.controlUrlValid
             ? undefined
             : gt`Enter a full address, such as https://headscale.example.com.`
         }
-        control={
-          <div className="flex flex-col gap-2">
-            <Input
-              aria-label={gt`Headscale server`}
-              dir="ltr"
-              spellCheck={false}
-              placeholder="https://…"
-              value={draft.controlUrl}
-              onChange={(event) => setDraft({ ...draft, controlUrl: event.target.value })}
-            />
-            <Input
-              aria-label={gt`Headscale public key`}
-              dir="ltr"
-              spellCheck={false}
-              placeholder="mkey:…"
-              value={draft.controlPublicKey}
-              onChange={(event) => setDraft({ ...draft, controlPublicKey: event.target.value })}
-            />
-          </div>
-        }
+        control={<HeadscaleInputs form={form} />}
       />
     </SettingsSection>
   );
