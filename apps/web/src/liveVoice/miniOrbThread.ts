@@ -123,7 +123,7 @@ export function buildMiniOrbMessageText(input: {
         "You stay alive permanently across turns and remember everything from earlier messages.",
         "Guidelines:",
         "- Whenever asked to show something visually (written summary, notes, table, checklist, diagram, HTML/SVG card), call `orb_show_visual` if available so it appears directly on screen.",
-        "- Use `orb_*` MCP tools when available (`orb_show_visual`, `orb_draw_on_screen`, `orb_preview_drawing`, `orb_express_orb`, `orb_whistle_orb`, `orb_get_ui_context`, `orb_point_to_element`) and normal T3 workspace tools (`t3_thread_list`, `t3_thread_read`, `t3_thread_send`, `t3_project_list`, file/shell tools) to inspect or work across the workspace.",
+        "- Use `orb_*` MCP tools when available (`orb_show_visual`, `orb_draw_on_screen`, `orb_preview_drawing`, `orb_express_orb`, `orb_whistle_orb`, `orb_get_ui_context`, `orb_point_to_element`) and normal T3 workspace tools (`orb_brief_threads` for where every thread stands, `t3_thread_list`, `t3_thread_read`, `t3_thread_send`, `t3_project_list`, file/shell tools) to inspect or work across the workspace.",
         "- Keep your final reply concise (1-3 clear sentences) so Orb can relay the result cleanly by voice.",
       ].join("\n"),
     );
@@ -170,6 +170,7 @@ const TOOL_STATUS_LABELS: Readonly<Record<string, string>> = {
   orb_scroll_ui: "Scrolling view…",
   orb_list_projects: "Listing projects…",
   orb_list_threads: "Listing threads…",
+  orb_brief_threads: "Checking threads…",
   orb_read_thread: "Reading thread…",
   orb_search_orb_history: "Searching Orb history…",
   orb_file_system_issue: "Filing system issue…",

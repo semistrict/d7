@@ -8,7 +8,7 @@ import {
   AuthOrchestrationReadScope,
   AuthTerminalOperateScope,
 } from "@t3tools/contracts/auth";
-import { AuthSessionId } from "@t3tools/contracts/baseSchemas";
+import { AuthSessionId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   EnvironmentAuthenticatedAuth,
   EnvironmentAuthenticatedPrincipal,
@@ -40,6 +40,7 @@ import * as OrbSubagentService from "./OrbSubagentService.ts";
 import * as RealtimeVoiceConversationStore from "./RealtimeVoiceConversationStore.ts";
 import * as RealtimeVoiceService from "./RealtimeVoiceService.ts";
 import * as RealtimeVoiceTools from "./RealtimeVoiceTools.ts";
+import * as ThreadDesk from "./ThreadDesk.ts";
 import {
   buildGeminiLiveSetupPayload,
   DIRECT_REALTIME_SERVER_TOOL_NAMES,
@@ -100,6 +101,13 @@ const emptyConversationStoreLayer = Layer.succeed(
   },
 );
 
+const threadDeskLayer = (brief: ThreadDesk.ThreadDesk["Service"]["brief"]) =>
+  Layer.succeed(ThreadDesk.ThreadDesk, { brief, reply: () => Effect.die("unused") });
+
+const unreadableThreadDeskLayer = threadDeskLayer(() =>
+  Effect.fail(new ThreadDesk.ThreadDeskError({ message: "unreadable" })),
+);
+
 effectIt.effect("brokers WebRTC SDP offer to OpenAI GPT-Live sessions endpoint", () =>
   Effect.gen(function* () {
     let seenAuth = "";
@@ -155,6 +163,25 @@ effectIt.effect("brokers WebRTC SDP offer to OpenAI GPT-Live sessions endpoint",
       Effect.provide(
         RealtimeVoiceService.layer.pipe(
           Layer.provide(
+            threadDeskLayer(() =>
+              Effect.succeed({
+                needsYou: [
+                  {
+                    threadId: ThreadId.make("t-1"),
+                    title: "Deploy hotbed",
+                    project: "hotbed",
+                    minutesAgo: 4,
+                    request: { kind: "approval", requestId: "r-1", asks: "Run the deploy" },
+                  },
+                ],
+                failed: [],
+                running: [],
+                finished: [],
+                counts: { needsYou: 1, failed: 0, running: 0, finished: 0 },
+              }),
+            ),
+          ),
+          Layer.provide(
             speechLayer(fakeHttp, { cloudSpeechCredentials: { openai: "sk-test-realtime" } }),
           ),
           Layer.provide(seededConversationStoreLayer),
@@ -198,6 +225,8 @@ effectIt.effect("brokers WebRTC SDP offer to OpenAI GPT-Live sessions endpoint",
     expect(parsedBody.session?.speech_eagerness).toBe("high");
     expect(parsedBody.session?.audio?.output?.voice).toBe("marin");
     expect(parsedBody.session?.instructions).toContain("Full-duplex live vision");
+    expect(parsedBody.session?.instructions).toContain("Run the deploy");
+    expect(result.threadsNeedingUser).toBe(1);
     expect(parsedBody.session?.input).toHaveLength(2);
     expect(parsedBody.session?.input?.[0]?.role).toBe("user");
     expect(parsedBody.session?.input?.[1]?.role).toBe("assistant");
@@ -245,6 +274,7 @@ effectIt.effect("mints a constrained ephemeral token for Google Gemini 3.8 Live"
     const service = yield* RealtimeVoiceService.RealtimeVoiceService.pipe(
       Effect.provide(
         RealtimeVoiceService.layer.pipe(
+          Layer.provide(unreadableThreadDeskLayer),
           Layer.provide(
             speechLayer(fakeHttp, { realtimeVoiceCredentials: { google: "AIza-test-gemini-key" } }),
           ),
@@ -398,6 +428,7 @@ effectIt.effect(
         const service = yield* RealtimeVoiceService.RealtimeVoiceService.pipe(
           Effect.provide(
             RealtimeVoiceService.layer.pipe(
+              Layer.provide(unreadableThreadDeskLayer),
               Layer.provide(
                 speechLayer(fakeHttp, { cloudSpeechCredentials: { openai: "sk-own-key" } }).pipe(
                   Layer.provide(link),
@@ -442,6 +473,7 @@ effectIt.effect("maps missing OpenAI and Google keys to RealtimeVoiceError(missi
     const service = yield* RealtimeVoiceService.RealtimeVoiceService.pipe(
       Effect.provide(
         RealtimeVoiceService.layer.pipe(
+          Layer.provide(unreadableThreadDeskLayer),
           Layer.provide(speechLayer(fakeHttp)),
           Layer.provide(emptyConversationStoreLayer),
         ),
@@ -762,6 +794,16 @@ effectIt.effect("moves advanced creative and code tools from Orb to the Orb suba
     expect(subagentNames.has("express_orb")).toBe(true);
     expect(subagentNames.has("whistle_orb")).toBe(true);
     expect(subagentNames.has("get_ui_context")).toBe(true);
+
+    // The mini-orb is a coding agent, so it may see what waits on the user but never answer it.
+    expect(directNames.has("answer_thread")).toBe(true);
+    expect(DIRECT_REALTIME_SERVER_TOOL_NAMES.has("answer_thread")).toBe(true);
+    expect(subagentServerNames.has("answer_thread")).toBe(false);
+    expect(realtimeVoiceToolsForReach("page").some((t) => t.name === "answer_thread")).toBe(false);
+    expect(RealtimeVoiceTools.requiredScopeForRealtimeTool("answer_thread")).toBe(
+      AuthOrchestrationOperateScope,
+    );
+    expect(subagentServerNames.has("brief_threads")).toBe(true);
 
     expect(subagentServerNames.has("list_projects")).toBe(true);
     expect(subagentServerNames.has("list_threads")).toBe(true);

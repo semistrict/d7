@@ -6,7 +6,13 @@ import {
   AuthOrchestrationReadScope,
   AuthTerminalOperateScope,
 } from "@t3tools/contracts/auth";
-import { CommandId, MessageId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import {
+  CommandId,
+  MessageId,
+  ProjectId,
+  RuntimeRequestId,
+  ThreadId,
+} from "@t3tools/contracts/baseSchemas";
 import { DEFAULT_RUNTIME_MODE } from "@t3tools/contracts/providerPolicy";
 import type {
   RealtimeVoiceToolRequest,
@@ -40,12 +46,14 @@ import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as WorkspaceEntries from "../workspace/WorkspaceEntries.ts";
 import * as WorkspaceFileSystem from "../workspace/WorkspaceFileSystem.ts";
 import * as RealtimeVoiceConversationStore from "./RealtimeVoiceConversationStore.ts";
+import * as ThreadDesk from "./ThreadDesk.ts";
 
 const MAX_TOOL_OUTPUT_CHARS = 14_000;
 const COMMAND_TIMEOUT_DURATION = "25 seconds";
 
 const decodeProjectId = Schema.decodeUnknownOption(ProjectId);
 const decodeThreadId = Schema.decodeUnknownOption(ThreadId);
+const decodeRequestId = Schema.decodeUnknownOption(RuntimeRequestId);
 const decodeCommandId = Schema.decodeUnknownSync(CommandId);
 const decodeMessageId = Schema.decodeUnknownSync(MessageId);
 const encodeJsonLine = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
@@ -53,6 +61,8 @@ const decodeJsonLine = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.U
 
 const TOOL_REQUIRED_SCOPES: Readonly<Record<string, AuthEnvironmentScope>> = {
   list_projects: AuthOrchestrationReadScope,
+  brief_threads: AuthOrchestrationReadScope,
+  answer_thread: AuthOrchestrationOperateScope,
   list_threads: AuthOrchestrationReadScope,
   read_thread: AuthOrchestrationReadScope,
   create_thread: AuthOrchestrationOperateScope,
@@ -211,6 +221,20 @@ function asRecord(value: unknown): Record<string, unknown> | undefined {
     : undefined;
 }
 
+function parseThreadReply(args: Record<string, unknown>): ThreadDesk.ThreadReply | null {
+  if (args.decision === "approve" || args.decision === "decline") return { type: args.decision };
+  if (args.decision !== undefined || !Array.isArray(args.answers)) return null;
+  const answers: Array<ThreadDesk.SpokenAnswer> = [];
+  for (const entry of args.answers) {
+    const record = asRecord(entry);
+    const questionId = asRawString(record?.questionId);
+    const values = asStringArray(record?.values);
+    if (questionId === undefined || values === undefined) return null;
+    answers.push({ questionId, values });
+  }
+  return { type: "answer", answers };
+}
+
 const DEFAULT_AUTO_FILE_AFTER_MS = 6_000;
 const MS_PER_HOUR = 3_600_000;
 
@@ -347,6 +371,7 @@ const make = Effect.gen(function* () {
   const projects = yield* ProjectService.ProjectService;
   const threadManagement = yield* ThreadManagement.ThreadManagementService;
   const threadLaunch = yield* ThreadLaunchService.ThreadLaunchService;
+  const threadDesk = yield* ThreadDesk.ThreadDesk;
   const providerRegistry = yield* ProviderRegistry.ProviderRegistry;
   const workspaceFileSystem = yield* WorkspaceFileSystem.WorkspaceFileSystem;
   const workspaceEntries = yield* WorkspaceEntries.WorkspaceEntries;
@@ -522,6 +547,31 @@ const make = Effect.gen(function* () {
           ),
         );
         return okResult({ projects: enriched });
+      }
+
+      case "brief_threads":
+        return yield* threadDesk.brief().pipe(
+          Effect.map(okResult),
+          Effect.catchTags({
+            ThreadDeskError: (error) => Effect.succeed(errorResult(error.message)),
+          }),
+        );
+
+      case "answer_thread": {
+        const threadId = Option.getOrUndefined(decodeThreadId(args.threadId));
+        const requestId = Option.getOrUndefined(decodeRequestId(args.requestId));
+        const reply = parseThreadReply(args);
+        if (threadId === undefined || requestId === undefined || reply === null) {
+          return errorResult(
+            "Give threadId and requestId from brief_threads, and either decision or answers.",
+          );
+        }
+        return yield* threadDesk.reply({ threadId, requestId, reply }).pipe(
+          Effect.map((replied) => okResult({ ...replied, sent: reply.type })),
+          Effect.catchTags({
+            ThreadDeskError: (error) => Effect.succeed(errorResult(error.message)),
+          }),
+        );
       }
 
       case "list_threads": {
