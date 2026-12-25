@@ -28,7 +28,7 @@ export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
     if (url.pathname === "/wisp" || url.pathname === "/wisp/") return handleWisp(request, url);
-    if (url.pathname.startsWith(EGRESS_PROXY_PREFIX)) return handleEgressProxy(request, url, env);
+    if (url.pathname.startsWith(EGRESS_PROXY_PREFIX)) return handleEgressProxy(request, url);
     if (url.pathname.startsWith(GUEST_IMAGES_PREFIX)) {
       return handleGuestImage(request, url, env, ctx);
     }
