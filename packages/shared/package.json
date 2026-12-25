@@ -217,7 +217,8 @@
     "./flamingoEmbed": "./src/flamingoEmbed.ts",
     "./sidePanelPage": "./src/sidePanelPage.ts",
     "./persistentAgentAvatar": "./src/persistentAgentAvatar.ts",
-    "./realtimeVoiceTools": "./src/realtimeVoiceTools.ts"
+    "./realtimeVoiceTools": "./src/realtimeVoiceTools.ts",
+    "./orbOpenAi": "./src/orbOpenAi.ts"
   },
   "dependencies": {
     "@noble/curves": "catalog:",

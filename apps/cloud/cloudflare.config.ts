@@ -60,6 +60,7 @@ export default defineConfig((ctx) => {
         SESSION_SECRET: bindings.secret(),
         CREDENTIAL_ENCRYPTION_KEY: bindings.secret(),
         GITHUB_CLIENT_SECRET: bindings.secret(),
+        OPENAI_API_KEY: bindings.secret(),
         ...(isGiteaMode
           ? {
               GITEA_CLIENT_ID: bindings.secret(),

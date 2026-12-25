@@ -11,6 +11,8 @@ import * as DockyardLink from "./DockyardLink.ts";
 
 const DOCKYARD_HTTP_TIMEOUT = Duration.seconds(30);
 
+type DockyardMethod = "GET" | "POST" | "PATCH";
+
 export type DockyardJsonObject = Record<string, unknown>;
 
 const decodeJsonUnknownOption = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown));
@@ -70,8 +72,9 @@ export const makeDockyardApi = Effect.gen(function* () {
     ? Effect.succeed<DockyardLink.DockyardMachineCredentials | null>(null)
     : dockyardLink.value.credentials.pipe(Effect.orElseSucceed(() => null));
 
-  const requestJson = Effect.fn("DockyardApi.requestJson")(function* (
-    method: "GET" | "POST" | "PATCH",
+  /** Any answer Dockyard 7 gives, refusals included, for callers that act on the reason. */
+  const request = Effect.fn("DockyardApi.request")(function* (
+    method: DockyardMethod,
     pathnameAndQuery: string,
     body?: unknown,
   ) {
@@ -91,35 +94,45 @@ export const makeDockyardApi = Effect.gen(function* () {
         Accept: "application/json",
       }),
     );
-    const request =
-      body === undefined ? baseRequest : HttpClientRequest.bodyJsonUnsafe(baseRequest, body);
-
-    const response = yield* http.execute(request).pipe(
-      Effect.timeout(DOCKYARD_HTTP_TIMEOUT),
-      Effect.tapError((cause) =>
-        Effect.logWarning("D7 request failed", {
-          method,
-          pathname: pathnameAndQuery.split("?", 1)[0],
-          cause,
-        }),
-      ),
-      Effect.mapError(
-        () =>
-          new OrchestratorMcpFailure({
-            code: "orchestration_error",
-            message: "Failed to reach D7.",
+    const response = yield* http
+      .execute(
+        body === undefined ? baseRequest : HttpClientRequest.bodyJsonUnsafe(baseRequest, body),
+      )
+      .pipe(
+        Effect.timeout(DOCKYARD_HTTP_TIMEOUT),
+        Effect.tapError((cause) =>
+          Effect.logWarning("D7 request failed", {
+            method,
+            pathname: pathnameAndQuery.split("?", 1)[0],
+            cause,
           }),
-      ),
-    );
+        ),
+        Effect.mapError(
+          () =>
+            new OrchestratorMcpFailure({
+              code: "orchestration_error",
+              message: "Failed to reach D7.",
+            }),
+        ),
+      );
     const text = yield* response.text.pipe(Effect.orElseSucceed(() => ""));
-    if (response.status < 200 || response.status >= 300) {
+    return { status: response.status, text };
+  });
+
+  const requestJson = Effect.fn("DockyardApi.requestJson")(function* (
+    method: DockyardMethod,
+    pathnameAndQuery: string,
+    body?: unknown,
+  ) {
+    const { status, text } = yield* request(method, pathnameAndQuery, body);
+    if (status < 200 || status >= 300) {
       return yield* new OrchestratorMcpFailure({
-        code: httpStatusToMcpCode(response.status),
-        message: extractErrorMessage(text, response.status),
+        code: httpStatusToMcpCode(status),
+        message: extractErrorMessage(text, status),
       });
     }
     return yield* decodeJsonObject(text);
   });
 
-  return { credentials, requestJson };
+  return { credentials, request, requestJson };
 });
