@@ -267,7 +267,6 @@ export function LiveVoiceHost({ hidden = false }: { readonly hidden?: boolean })
         : null;
   const orbitingSubagentCountRef = useRef(orbitingSubagentCount);
   const subagentStatusTextRef = useRef(subagentStatusText);
-  const notifyingThreadIdsRef = useRef(new Set<string>());
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- mirrors latest subagent count and status into refs for the 20Hz desktop telemetry interval
   useEffect(() => {
@@ -1244,101 +1243,6 @@ export function LiveVoiceHost({ hidden = false }: { readonly hidden?: boolean })
       document.removeEventListener("visibilitychange", syncForeground);
     };
   }, [desktopOrbBridge]);
-
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- watches threads Orb launched or messaged and notifies Orb as soon as they finish working
-  useEffect(() => {
-    if (phase !== "active" || watchedThreads.length === 0) return;
-    let recheckTimer: number | null = null;
-
-    const inspectWatched = () => {
-      const now = Date.now();
-      let needsRecheck = false;
-      const latestWatched = useLiveVoiceStore.getState().watchedThreads;
-
-      for (const entry of latestWatched) {
-        const scopedKey = `${entry.environmentId}:${entry.threadId}`;
-        const shell = threadStatusSnapshot.statusByScopedThreadKey.get(scopedKey);
-        if (!shell) {
-          if (now - entry.addedAt < 10_000) needsRecheck = true;
-          continue;
-        }
-        if (isThreadStatusRunning(shell.status)) {
-          if (!entry.sawRunning) {
-            useLiveVoiceStore
-              .getState()
-              .markWatchedThreadRunning(entry.environmentId, entry.threadId);
-          }
-          continue;
-        }
-
-        const settledAfterDelay = now - entry.addedAt >= 2600;
-        if (!entry.sawRunning && !settledAfterDelay) {
-          needsRecheck = true;
-          continue;
-        }
-
-        if (notifyingThreadIdsRef.current.has(scopedKey)) continue;
-        notifyingThreadIdsRef.current.add(scopedKey);
-        useLiveVoiceStore.getState().unwatchThread(entry.environmentId, entry.threadId);
-
-        const finalTitle = shell.title || entry.title;
-        const finalStatus = shell.status;
-        const watchedEnvId = shell.environmentId;
-        const watchedThreadId = shell.threadId;
-        const originatingSessionGen = liveVoiceController.getSessionGeneration();
-
-        void (async () => {
-          let summary = "";
-          try {
-            const projectionResult = await readThreadProjection({
-              environmentId: watchedEnvId,
-              input: { threadId: watchedThreadId },
-            });
-            if (projectionResult._tag === "Success") {
-              const lastProjected = [...projectionResult.value.visibleTurnItems]
-                .reverse()
-                .find(
-                  (projected) =>
-                    projected.item.type === "assistant_message" &&
-                    typeof projected.item.text === "string" &&
-                    projected.item.text.trim().length > 0,
-                );
-              if (lastProjected && lastProjected.item.type === "assistant_message") {
-                summary = lastProjected.item.text.replace(/\s+/g, " ").trim().slice(0, 260);
-              }
-            }
-          } catch {
-            // Fall back to status-only notification if thread projection read fails.
-          }
-          if (
-            liveVoiceController.getSessionGeneration() !== originatingSessionGen ||
-            liveVoiceController.getActiveEnvironmentId() !== watchedEnvId
-          ) {
-            return;
-          }
-          liveVoiceController.notifyThreadFinished({
-            threadId: entry.threadId,
-            title: finalTitle,
-            status: finalStatus,
-            summary,
-          });
-        })().finally(() => {
-          notifyingThreadIdsRef.current.delete(scopedKey);
-        });
-      }
-
-      if (needsRecheck) {
-        recheckTimer = window.setTimeout(inspectWatched, 2700);
-      }
-    };
-
-    inspectWatched();
-    return () => {
-      if (recheckTimer !== null) {
-        window.clearTimeout(recheckTimer);
-      }
-    };
-  }, [phase, watchedThreads, threadStatusSnapshot, readThreadProjection]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- stops listening immediately whenever Orb is not visible on screen (hidden, unmounted, or docked in a hidden/minimized tab or window)
   useEffect(() => {

@@ -235,8 +235,6 @@ export interface LiveVoiceWatchedThread {
   readonly environmentId: string;
   readonly threadId: string;
   readonly title: string;
-  readonly addedAt: number;
-  readonly sawRunning: boolean;
 }
 
 export function clampOrbPosition(x: number, y: number): { readonly x: number; readonly y: number } {
@@ -298,7 +296,6 @@ interface LiveVoiceStoreState {
   readonly setSpeakerMuted: (muted: boolean) => void;
   readonly setVideoMode: (mode: LiveVoiceVideoMode) => void;
   readonly watchThread: (environmentId: string, threadId: string, title: string) => void;
-  readonly markWatchedThreadRunning: (environmentId: string, threadId: string) => void;
   readonly unwatchThread: (environmentId: string, threadId: string) => void;
   readonly setActiveOrbSubagents: (runs: ReadonlyArray<OrbSubagentRunSnapshot>) => void;
   readonly upsertOrbSubagent: (run: OrbSubagentRunSnapshot) => void;
@@ -434,8 +431,6 @@ export const useLiveVoiceStore = create<LiveVoiceStoreState>((set) => ({
         environmentId: trimmedEnv,
         threadId: trimmedId,
         title: title.trim() || existing?.title || trimmedId,
-        addedAt: Date.now(),
-        sawRunning: false,
       };
       return {
         watchedThreads: [
@@ -445,16 +440,6 @@ export const useLiveVoiceStore = create<LiveVoiceStoreState>((set) => ({
           nextItem,
         ],
       };
-    }),
-  markWatchedThreadRunning: (environmentId, threadId) =>
-    set((state) => {
-      const idx = state.watchedThreads.findIndex(
-        (t) => t.environmentId === environmentId && t.threadId === threadId,
-      );
-      if (idx === -1 || state.watchedThreads[idx]!.sawRunning) return state;
-      const next = [...state.watchedThreads];
-      next[idx] = { ...next[idx]!, sawRunning: true };
-      return { watchedThreads: next };
     }),
   unwatchThread: (environmentId, threadId) =>
     set((state) => {

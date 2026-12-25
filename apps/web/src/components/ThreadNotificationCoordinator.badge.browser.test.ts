@@ -102,6 +102,7 @@ vi.mock(import("../threadNotifications"), async (original) => ({
   setNotificationBadge: state.badge,
 }));
 
+import { subscribeThreadAlerts, type ThreadAlert } from "../threadAlertFeed";
 import { useUiStateStore } from "../uiStateStore";
 import { startThreadNotifications } from "./ThreadNotificationCoordinator";
 
@@ -580,6 +581,29 @@ it("follows this tab's project filter without replaying suppressed alerts", asyn
   useUiStateStore.setState({ sidebarProjectScopeKeys: ["one:/repo/other"] });
   expect(TestNotification.sent[0]!.close).toHaveBeenCalled();
   expect(state.badge).toHaveBeenLastCalledWith(0);
+});
+
+it("feeds alerts from every project to a listener while notifications are off", async () => {
+  await using app = setup();
+  state.mode = "off";
+  useUiStateStore.setState({ sidebarProjectScopeKeys: ["one:/repo/other"] });
+  app.start();
+  state.shells.set("one", shell({ hasPendingApprovals: true }));
+
+  const alerts: Array<ThreadAlert> = [];
+  const stop = subscribeThreadAlerts((alert) => alerts.push(alert));
+  // What already waited when listening began is not news.
+  expect(alerts).toEqual([]);
+  state.shells.set("one", shell({ hasPendingApprovals: true, pendingRequestId: "request-2" }));
+  expect(alerts).toMatchObject([
+    { environmentId: "one", threadId: "thread", kind: "input", requestId: "request-2" },
+  ]);
+
+  stop();
+  state.shells.set("one", shell({ hasPendingApprovals: true, pendingRequestId: "request-3" }));
+  expect(alerts).toHaveLength(1);
+  expect(TestNotification.sent).toEqual([]);
+  expect(state.sound).not.toHaveBeenCalled();
 });
 
 it("notifies like the sidebar when the filtered project has not loaded", async () => {

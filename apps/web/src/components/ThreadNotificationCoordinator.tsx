@@ -30,6 +30,11 @@ import { environmentSummaries } from "../state/presentation";
 import { environmentShell } from "../state/shell";
 import { environmentThreadShells } from "../state/threads";
 import {
+  hasThreadAlertListeners,
+  publishThreadAlert,
+  subscribeThreadAlertDemand,
+} from "../threadAlertFeed";
+import {
   hasDesktopNotifications,
   hasNotificationSound,
   playNotificationSound,
@@ -90,7 +95,8 @@ interface WatchedEnvironment {
 
 /**
  * Turns thread status transitions in every connected environment into sounds, in-app toasts,
- * and desktop notifications, and keeps the dock badge in step with the unread ones.
+ * and desktop notifications, and keeps the dock badge in step with the unread ones. Each
+ * transition also goes to the thread alert feed.
  */
 export function startThreadNotifications(
   registry: AtomRegistry.AtomRegistry,
@@ -243,6 +249,31 @@ export function startThreadNotifications(
   // leaves an empty banner with no click target. Let the user open or dismiss it.
   const clearOnFocus = macDesktop ? clearBadge : clearPending;
 
+  const isHidden = (environmentId: EnvironmentId, threadId: ThreadId) =>
+    registry
+      .get(environmentThreadShells.hiddenThreadKeysAtom)
+      .has(threadKey({ environmentId, threadId }));
+
+  // The sidebar's project scope narrows what is shown, not what a listener asked to hear.
+  const publish = (
+    environmentId: EnvironmentId,
+    { thread, raw, status, requestId }: NotificationState,
+    kind: ThreadNotificationKind,
+  ) => {
+    if (isHidden(environmentId, thread.id)) return;
+    const last = raw.latestVisibleMessage;
+    publishThreadAlert({
+      environmentId,
+      threadId: thread.id,
+      title: thread.title,
+      kind,
+      status,
+      requestId,
+      lastError: raw.lastError ?? null,
+      lastReply: last?.role === "assistant" ? last.text : null,
+    });
+  };
+
   const present = (
     environmentId: EnvironmentId,
     state: NotificationState,
@@ -250,13 +281,7 @@ export function startThreadNotifications(
     m: MessageResolver,
   ) => {
     const { thread, status } = state;
-    if (
-      !inProjectScope(environmentId, thread) ||
-      registry
-        .get(environmentThreadShells.hiddenThreadKeysAtom)
-        .has(threadKey({ environmentId, threadId: thread.id }))
-    )
-      return;
+    if (isHidden(environmentId, thread.id)) return;
     const { notificationMode, inAppNotificationsEnabled, notificationsOnlyWhenNeeded } =
       getClientSettings();
     // Only when needed quiets sounds and system notifications for finished turns; toasts are their own setting.
@@ -445,10 +470,7 @@ export function startThreadNotifications(
     for (const [prior, state] of changed) {
       entry.gate.observe(state.thread.id, prior, state, {
         archived: state.thread.archivedAt !== null,
-        quiet:
-          state.raw.latestRunStopRequested === true ||
-          state.raw.latestRunQuiet === true ||
-          !inProjectScope(environmentId, state.thread),
+        quiet: state.raw.latestRunStopRequested === true || state.raw.latestRunQuiet === true,
         snoozed: isSnoozedForNotification(state.thread, state.completedAt, now),
       });
     }
@@ -462,6 +484,9 @@ export function startThreadNotifications(
       gate: createThreadNotificationGate<ThreadId>((threadId, kind) => {
         const state = entry.previous.get(threadId);
         if (!state) return;
+        publish(environmentId, state, kind);
+        // Judged now, so widening the filter while messages load cannot replay it.
+        if (!inProjectScope(environmentId, state.thread)) return;
         void getMessages().then((m) => {
           if (watched.get(environmentId) !== entry) return;
           const current = entry.previous.get(threadId);
@@ -516,8 +541,9 @@ export function startThreadNotifications(
 
   const syncEnvironments = () => {
     const { notificationMode, inAppNotificationsEnabled } = getClientSettings();
-    const enabled = notificationMode !== "off" || inAppNotificationsEnabled;
-    if (!enabled) closeToasts(() => true);
+    const shown = notificationMode !== "off" || inAppNotificationsEnabled;
+    if (!shown) closeToasts(() => true);
+    const enabled = shown || hasThreadAlertListeners();
     const environmentIds = enabled ? registry.get(environmentSummaries.environmentIdsAtom) : [];
     const activeIds = new Set(environmentIds);
     for (const [environmentId, entry] of watched) {
@@ -602,6 +628,7 @@ export function startThreadNotifications(
     syncEnvironments();
   };
   const unsubscribeSettings = subscribeClientSettings(onSettings);
+  const unsubscribeAlertDemand = subscribeThreadAlertDemand(syncEnvironments);
   const unsubscribeEnvironmentIds = registry.subscribe(
     environmentSummaries.environmentIdsAtom,
     () => {
@@ -619,6 +646,7 @@ export function startThreadNotifications(
 
   return () => {
     unsubscribeSettings();
+    unsubscribeAlertDemand();
     unsubscribeProjectScope();
     for (const unsubscribe of unsubscribeProjects) unsubscribe();
     unsubscribeEnvironmentIds();

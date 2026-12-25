@@ -26,6 +26,7 @@ import {
   type RealtimeVoiceThinkingLevel,
   type RealtimeVoiceWebRtcSessionResult,
   clampRealtimeVoiceSpeechRate,
+  isMiniOrbThreadId,
   isRealtimeVoiceError,
   normalizeRealtimeVoiceModel,
   normalizeRealtimeVoiceName,
@@ -44,6 +45,7 @@ import { isDockyardCloud } from "../cloud/publicConfig";
 import { updateClientSettings } from "../hooks/useSettings";
 import { startDockyardOrbCall } from "../lib/dockyardApi";
 import { runEnvironmentSpeech } from "../speech/runEnvironmentSpeech";
+import { subscribeThreadAlerts, type ThreadAlert } from "../threadAlertFeed";
 import {
   GeminiLiveTransport,
   type GeminiLiveHistoryTurn,
@@ -53,6 +55,7 @@ import { OpenAiLiveTransport, type OpenAiLiveVideoMode } from "./openAiLiveSessi
 import { resetLiveVoiceAudioTelemetry, useLiveVoiceStore } from "./liveVoiceStore";
 import { isOrbWhistlePlaying, stopOrbWhistle, subscribeOrbWhistleState } from "./orbWhistleSynth";
 import { SpokenApprovalGate } from "./spokenApproval";
+import { describeThreadNeedingUser } from "./threadAlertSpeech";
 import {
   buildUiContextSummary,
   executeClientRealtimeTool,
@@ -108,6 +111,17 @@ function buildOpeningPrompt(
   // oxlint-disable-next-line t3code/no-untranslated-copy -- model-facing realtime prompt
   return `[System: The user just summoned you ${gapPhrase} (local time is ${localTime}). ${opening} Do not mention this system note.]`;
 }
+
+type ThreadNotice =
+  | ({ readonly type: "needs_user" } & ThreadAlert)
+  | {
+      readonly type: "finished";
+      readonly threadId: string;
+      readonly title: string;
+      readonly status: string;
+      readonly summary: string;
+      readonly source: "thread" | "orb_subagent";
+    };
 
 const DIRECT_CLIENT_TOOL_NAMES = new Set<string>([
   "get_ui_context",
@@ -308,13 +322,8 @@ class LiveVoiceSessionController {
   private unsubscribeWhistleState: (() => void) | null = null;
   private activeVideoStream: MediaStream | null = null;
   private videoStreamListeners = new Set<(stream: MediaStream | null) => void>();
-  private pendingThreadNotifications: Array<{
-    readonly threadId: string;
-    readonly title: string;
-    readonly status: string;
-    readonly summary: string;
-    readonly kind?: "thread" | "orb_subagent";
-  }> = [];
+  private unsubscribeThreadAlerts: (() => void) | null = null;
+  private pendingThreadNotices: Array<ThreadNotice> = [];
   private approvalGate = new SpokenApprovalGate();
   private sessionToken = 0;
 
@@ -398,10 +407,6 @@ class LiveVoiceSessionController {
 
   public getActiveEnvironmentId(): string | null {
     return this.prepared?.environmentId ?? null;
-  }
-
-  public getSessionGeneration(): number {
-    return this.sessionToken;
   }
 
   public resetTranscriptForEnvironment(environmentId: string | null): void {
@@ -568,6 +573,7 @@ class LiveVoiceSessionController {
       this.cleanupResources();
     });
 
+    this.unsubscribeThreadAlerts = subscribeThreadAlerts((alert) => this.handleThreadAlert(alert));
     this.unsubscribeWhistleState = subscribeOrbWhistleState((playing) => {
       if (token !== this.sessionToken) return;
       const current = useLiveVoiceStore.getState();
@@ -583,7 +589,7 @@ class LiveVoiceSessionController {
           current.setUserSpeaking(false, false);
         }
       } else {
-        this.flushPendingThreadNotifications();
+        this.flushPendingThreadNotices();
       }
     });
 
@@ -891,6 +897,7 @@ class LiveVoiceSessionController {
           } else if (!options.isTransparentResume && opening && !this.backgroundPaused) {
             transport.sendTextMessage(opening);
           }
+          this.flushPendingThreadNotices();
         },
         onError: (message) => {
           if (token !== this.sessionToken || this.geminiTransport !== transport) return;
@@ -1063,6 +1070,7 @@ class LiveVoiceSessionController {
           } else if (opening && !this.backgroundPaused) {
             transport.appendCommentary(opening);
           }
+          this.flushPendingThreadNotices();
         },
         onError: (message) => {
           if (token !== this.sessionToken || this.openAiTransport !== transport) return;
@@ -1266,7 +1274,7 @@ class LiveVoiceSessionController {
         store.setActivity("listening", null);
       }
     } else {
-      this.flushPendingThreadNotifications();
+      this.flushPendingThreadNotices();
     }
   }
 
@@ -1463,60 +1471,116 @@ class LiveVoiceSessionController {
     if (run.status === "cancelled") {
       return;
     }
-    this.notifyThreadFinished({
+    this.notify({
+      type: "finished",
       threadId: run.runId,
       title: `${run.label} (${run.providerName})`,
       status: run.status,
       summary: summaryText,
-      kind: "orb_subagent",
+      source: "orb_subagent",
     });
   }
 
-  public notifyThreadFinished(info: {
-    readonly threadId: string;
-    readonly title: string;
-    readonly status: string;
-    readonly summary: string;
-    readonly kind?: "thread" | "orb_subagent";
-  }): void {
-    const store = useLiveVoiceStore.getState();
-    if (store.phase !== "active") return;
-    if (this.backgroundPaused || isOrbWhistlePlaying()) {
-      const idx = this.pendingThreadNotifications.findIndex((n) => n.threadId === info.threadId);
-      if (idx !== -1) {
-        this.pendingThreadNotifications[idx] = info;
-      } else {
-        this.pendingThreadNotifications.push(info);
-      }
+  /** Any thread that needs the user is worth saying; only work Orb handed out is when it finishes. */
+  private handleThreadAlert(alert: ThreadAlert): void {
+    if (alert.environmentId !== this.prepared?.environmentId) return;
+    if (isMiniOrbThreadId(alert.threadId)) return;
+    if (alert.kind === "input") {
+      this.notify({ type: "needs_user", ...alert });
       return;
     }
-    this.deliverThreadNotification(info);
-  }
-
-  private flushPendingThreadNotifications(): void {
+    const store = useLiveVoiceStore.getState();
     if (
-      this.backgroundPaused ||
-      isOrbWhistlePlaying() ||
-      this.pendingThreadNotifications.length === 0
+      !store.watchedThreads.some(
+        (watched) =>
+          watched.environmentId === alert.environmentId && watched.threadId === alert.threadId,
+      )
     ) {
       return;
     }
-    const queued = this.pendingThreadNotifications.splice(0);
-    for (const item of queued) {
-      this.deliverThreadNotification(item);
+    store.unwatchThread(alert.environmentId, alert.threadId);
+    this.notify({
+      type: "finished",
+      threadId: alert.threadId,
+      title: alert.title,
+      status: "completed",
+      summary: alert.lastReply?.replace(/\s+/g, " ") ?? "",
+      source: "thread",
+    });
+  }
+
+  private get canSpeakNotices(): boolean {
+    return (
+      useLiveVoiceStore.getState().phase === "active" &&
+      !this.backgroundPaused &&
+      !isOrbWhistlePlaying()
+    );
+  }
+
+  /** Speaks the notice, or holds the thread's latest one until Orb can. */
+  private notify(notice: ThreadNotice): void {
+    if (this.canSpeakNotices) {
+      void this.deliverNotice(notice);
+      return;
+    }
+    this.pendingThreadNotices = [
+      ...this.pendingThreadNotices.filter(({ threadId }) => threadId !== notice.threadId),
+      notice,
+    ];
+  }
+
+  private flushPendingThreadNotices(): void {
+    if (!this.canSpeakNotices) return;
+    for (const notice of this.pendingThreadNotices.splice(0)) void this.deliverNotice(notice);
+  }
+
+  private async deliverNotice(notice: ThreadNotice): Promise<void> {
+    if (notice.type === "finished") {
+      this.speakFinished(notice);
+      return;
+    }
+    const token = this.sessionToken;
+    const waits = notice.status !== "failed" && notice.status !== "limited";
+    const briefingJson = waits ? await this.readThreadBriefing() : null;
+    if (token !== this.sessionToken) return;
+    if (!this.canSpeakNotices) {
+      this.notify(notice);
+      return;
+    }
+    const message = describeThreadNeedingUser(notice, briefingJson);
+    this.logEvent("info", "thread.needsUserNotified", {
+      threadId: notice.threadId,
+      status: notice.status,
+      spoken: message !== null,
+    });
+    if (message === null) return;
+    useLiveVoiceStore.getState().setMood("curious");
+    if (this.geminiTransport) {
+      this.geminiTransport.sendTextMessage(`[System: ${message} Do not mention this system note.]`);
+      return;
+    }
+    this.openAiTransport?.appendCommentary(message);
+  }
+
+  private async readThreadBriefing(): Promise<string | null> {
+    if (this.prepared === null) return null;
+    try {
+      const { ok, outputJson } = await runEnvironmentSpeech(
+        executeRealtimeVoiceTool(this.prepared, {
+          name: "brief_threads",
+          argumentsJson: "{}",
+          miniOrbEnabled: this.miniOrbEnabled,
+        }),
+      );
+      return ok ? outputJson : null;
+    } catch {
+      return null;
     }
   }
 
-  private deliverThreadNotification(info: {
-    readonly threadId: string;
-    readonly title: string;
-    readonly status: string;
-    readonly summary: string;
-    readonly kind?: "thread" | "orb_subagent";
-  }): void {
+  private speakFinished(info: Extract<ThreadNotice, { readonly type: "finished" }>): void {
     const store = useLiveVoiceStore.getState();
-    if (store.phase !== "active" || this.backgroundPaused) return;
-    const isOrbSubagent = info.kind === "orb_subagent";
+    const isOrbSubagent = info.source === "orb_subagent";
     const cleanSummary = info.summary.trim().slice(0, isOrbSubagent ? 3500 : 320);
     const prompt = isOrbSubagent
       ? info.status === "completed"
@@ -1527,7 +1591,7 @@ class LiveVoiceSessionController {
       threadId: info.threadId,
       title: info.title,
       status: info.status,
-      kind: info.kind ?? "thread",
+      kind: info.source,
       summaryChars: cleanSummary.length,
     });
     store.setMood(info.status === "error" || info.status === "failed" ? "curious" : "happy");
@@ -2237,9 +2301,11 @@ class LiveVoiceSessionController {
       this.unsubscribeWhistleState();
       this.unsubscribeWhistleState = null;
     }
+    this.unsubscribeThreadAlerts?.();
+    this.unsubscribeThreadAlerts = null;
     this.pendingEndAction = null;
     this.pendingUserTextMessages = [];
-    this.pendingThreadNotifications = [];
+    this.pendingThreadNotices = [];
     this.approvalGate = new SpokenApprovalGate();
     this.geminiResumptionHandle = null;
     this.geminiResumptionReconnectAttempts = 0;
