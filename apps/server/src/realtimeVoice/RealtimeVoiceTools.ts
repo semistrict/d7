@@ -13,14 +13,12 @@ import {
   RuntimeRequestId,
   ThreadId,
 } from "@t3tools/contracts/baseSchemas";
-import { DEFAULT_RUNTIME_MODE } from "@t3tools/contracts/providerPolicy";
 import type {
   RealtimeVoiceToolRequest,
   RealtimeVoiceToolResult,
 } from "@t3tools/contracts/realtimeVoice";
 import { randomUuidV4 } from "@t3tools/provider-core/server/randomUuid";
 import * as HostProcess from "@t3tools/shared/HostProcess";
-import { createModelSelection } from "@t3tools/shared/model";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -39,14 +37,13 @@ import * as ServerConfig from "../config.ts";
 import type { DockyardJsonObject } from "../cloud/dockyardApi.ts";
 import * as DockyardTaskClient from "../cloud/DockyardTaskClient.ts";
 import * as GitManager from "../git/GitManager.ts";
-import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as ProjectService from "../project/ProjectService.ts";
-import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as WorkspaceEntries from "../workspace/WorkspaceEntries.ts";
 import * as WorkspaceFileSystem from "../workspace/WorkspaceFileSystem.ts";
 import * as RealtimeVoiceConversationStore from "./RealtimeVoiceConversationStore.ts";
 import * as ThreadDesk from "./ThreadDesk.ts";
+import * as ThreadStarter from "./ThreadStarter.ts";
 
 const MAX_TOOL_OUTPUT_CHARS = 14_000;
 const COMMAND_TIMEOUT_DURATION = "25 seconds";
@@ -370,9 +367,8 @@ export class RealtimeVoiceTools extends Context.Service<
 const make = Effect.gen(function* () {
   const projects = yield* ProjectService.ProjectService;
   const threadManagement = yield* ThreadManagement.ThreadManagementService;
-  const threadLaunch = yield* ThreadLaunchService.ThreadLaunchService;
   const threadDesk = yield* ThreadDesk.ThreadDesk;
-  const providerRegistry = yield* ProviderRegistry.ProviderRegistry;
+  const threadStarter = yield* ThreadStarter.ThreadStarter;
   const workspaceFileSystem = yield* WorkspaceFileSystem.WorkspaceFileSystem;
   const workspaceEntries = yield* WorkspaceEntries.WorkspaceEntries;
   const gitManager = yield* GitManager.GitManager;
@@ -509,18 +505,6 @@ const make = Effect.gen(function* () {
     );
   });
 
-  const pickDefaultModelSelection = Effect.fnUntraced(function* () {
-    const providers = yield* providerRegistry.getProviders;
-    const ready =
-      providers.find(
-        (provider) => provider.enabled && provider.status === "ready" && provider.models.length > 0,
-      ) ?? providers.find((provider) => provider.enabled && provider.models.length > 0);
-    if (!ready) return null;
-    const model = ready.models[0];
-    if (!model) return null;
-    return createModelSelection(ready.instanceId, model.slug);
-  });
-
   const execute = Effect.fn("RealtimeVoiceTools.execute")(function* (
     input: RealtimeVoiceToolRequest,
   ): Effect.fn.Return<RealtimeVoiceToolResult> {
@@ -638,44 +622,16 @@ const make = Effect.gen(function* () {
         }
         const project = yield* resolveProject(requestedProjectId, input.projectId);
         if (!project) return errorResult("No project found to launch a thread in.");
-        const modelSelection = yield* pickDefaultModelSelection();
-        if (!modelSelection) {
-          return errorResult("No enabled provider with an available model is ready.");
-        }
-        const commandUuid = yield* randomUuidV4;
-        const messageUuid = yield* randomUuidV4;
-        const launched = yield* threadLaunch
-          .launch({
-            commandId: decodeCommandId(`live-voice-${commandUuid}`),
-            projectId: project.id,
-            title,
-            titleRenamed: true,
-            modelSelection,
-            runtimeMode: DEFAULT_RUNTIME_MODE,
-            interactionMode: "default",
-            workspaceStrategy: { type: "root" },
-            ...(prompt
-              ? {
-                  initialMessage: {
-                    messageId: decodeMessageId(`live-voice-msg-${messageUuid}`),
-                    text: prompt,
-                    attachments: [],
-                  },
-                }
-              : {}),
-            createdBy: "user",
-            creationSource: "web",
-          })
-          .pipe(Effect.result);
-        if (Result.isFailure(launched)) {
-          return errorResult(`Could not launch thread: ${launched.failure.message}`);
-        }
-        return okResult({
-          threadId: launched.success.threadId,
-          projectId: project.id,
-          title,
-          startedPrompt: Boolean(prompt),
-        });
+        const workspace =
+          args.workspace === "project_folder" ? ("project_folder" as const) : ("worktree" as const);
+        return yield* threadStarter.start({ project, title, prompt, workspace }).pipe(
+          Effect.map((started) =>
+            okResult({ ...started, projectId: project.id, title, startedPrompt: Boolean(prompt) }),
+          ),
+          Effect.catchTags({
+            ThreadStarterError: (error) => Effect.succeed(errorResult(error.message)),
+          }),
+        );
       }
 
       case "send_to_thread": {

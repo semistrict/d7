@@ -866,7 +866,7 @@ const ALL_REALTIME_VOICE_TOOLS: ReadonlyArray<RealtimeFunctionToolDefinition> = 
     type: "function",
     name: "create_thread",
     description:
-      "Create and launch a new coding agent thread in a project (optionally sending an initial prompt right away so a coding agent starts working in the background).",
+      "Start a new coding agent thread in a project, with the project's default model. It works in its own worktree on a fresh branch from the latest default branch, so it cannot collide with what the user has open; the result's `workspace` says where it really runs. That branch lacks the user's uncommitted and unpushed work: when the task builds on it, use `project_folder`.",
     parameters: {
       type: "object",
       properties: {
@@ -877,7 +877,14 @@ const ALL_REALTIME_VOICE_TOOLS: ReadonlyArray<RealtimeFunctionToolDefinition> = 
         title: { type: "string", description: "Short descriptive thread title." },
         prompt: {
           type: "string",
-          description: "Optional initial task prompt to immediately start an agent turn.",
+          description:
+            "The task, which the agent starts on right away. It has not heard this conversation, so include everything it needs.",
+        },
+        workspace: {
+          type: "string",
+          enum: ["worktree", "project_folder"],
+          description:
+            "Defaults to worktree. Use project_folder only when the user asks to work in their open checkout or on their current changes.",
         },
       },
       required: ["title"],
@@ -1715,7 +1722,7 @@ function buildRealtimeVoiceInstructions(
     "- Summon shortcut: the user can call you back anytime (even globally on desktop) with `Cmd+Shift+L` on macOS (`Ctrl+Shift+L` on Windows/Linux), or via the Command Palette (`Orb`).",
     "- On desktop, you float freely across the entire screen by default! Call `control_call` with `'float_desktop'`, `'dock_window'`, `'mute'`, `'end_call'`, or `'hide_orb'` when asked.",
     "Workspace threads, Dockyard 7 workstreams, tasks & system issues:",
-    "- You can list projects (`list_projects`), list threads (`list_threads`), or launch/steer dedicated workspace coding threads (`create_thread`, `send_to_thread`, `interrupt_thread`) when the user wants a persistent workspace thread in their sidebar; you will automatically be notified when watched threads finish!",
+    "- You can list projects (`list_projects`), list threads (`list_threads`), or launch/steer dedicated workspace coding threads (`create_thread`, `send_to_thread`, `interrupt_thread`) when the user wants a persistent workspace thread in their sidebar; you are told when a thread you started or messaged finishes, and when any thread needs the user or fails.",
     "- Dockyard 7 workstreams, skills/notes, tasks & rollouts: use `d7_list_workstreams`, `d7_create_workstream`, `d7_get_workstream`, `d7_update_workstream`, `d7_add_workstream_item` (tasks, checks, or workstream-scoped skill notes), `d7_link_workstream_thread`, `d7_suggest_task`, `d7_schedule_rollout`, and `d7_list_tasks` directly whenever the user asks about team workstreams, follow-up tasks, or multi-stage rollouts.",
     "- System issue filing (`file_system_issue`, `list_system_issues`): whenever the user reports a bug/friction in Orb, mini-orbs, voice, UI, or Dockyard 7 / T3 Code or asks to file a system issue, call `file_system_issue` right away.",
   ];
