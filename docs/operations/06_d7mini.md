@@ -8,7 +8,7 @@
 cd apps/d7mini && pnpm run preview
 ```
 
-The preview reads disk images from the live `d7mini-images` bucket, so you need to be signed in to `cf`, and a new server image has to be there first: `pnpm exec node scripts/server-image.ts --upload`. Each image has its own name, so an upload never changes what the live site uses. Restart the preview after every build, because it keeps the old file list.
+The preview has its own image bucket, which gets the server you just built and the live site's Linux. It needs no Cloudflare sign-in. Restart it after every build, because it keeps the old file list.
 
 Building an image needs `mke2fs` (`brew install e2fsprogs`).
 
@@ -30,9 +30,13 @@ Browsers download the tools disk again whenever it changes. Everyone's files are
 
 ## Deploy
 
-Pushes to `main` that change `apps/d7mini` deploy through `deploy-d7mini.yml`. To ship a newer web client or server, run that workflow by hand, or `pnpm run deploy` in `apps/d7mini`.
+Every push to `main` that changes the web client, the server, a shared package or `apps/d7mini` deploys through `deploy-d7mini.yml`. `pnpm run deploy` in `apps/d7mini` does the same by hand.
 
-Before shipping a newer server, open it in a local preview, sign in (the startup dialog covers the page until you do) and check that a project opens. It runs on the [unkernel fork's](../../apps/d7mini/deps/README.md) partial Node.js, not the real one, so a Node.js API or syntax that works everywhere else can stop it from starting.
+The server runs on the [unkernel fork's](../../apps/d7mini/deps/README.md) partial Node.js, not the real one, so a Node.js API or syntax that works everywhere else can stop it from starting. A deploy therefore first opens the build in Chromium and waits for a project to open. If that fails, the live site stays as it was, and the log ends with what Linux and the server printed. To run the same check on a build of your own:
+
+```sh
+cd apps/d7mini && pnpm run build && pnpm run test:boot
+```
 
 ## Routes
 

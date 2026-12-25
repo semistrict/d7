@@ -8,10 +8,12 @@
     "build:server": "pnpm --dir ../.. --filter t3 build:bundle && node scripts/server-image.ts",
     "build": "pnpm run build:web && pnpm run build:server && cf build",
     "upload:guest": "node scripts/guest-images.ts",
-    "preview": "pnpm run build && vp preview",
-    "deploy": "pnpm run build:web && pnpm run build:server && node scripts/server-image.ts --upload && cf deploy",
+    "preview": "pnpm run build && node scripts/preview-images.ts && vp preview",
+    "deploy": "pnpm run build && pnpm run test:boot && pnpm run deploy:built",
+    "deploy:built": "node scripts/server-image.ts --upload && cf deploy --prebuilt",
     "test": "vp test run --config ../../vite.config.ts --dir .",
-    "typecheck": "effect-tsgo tsrs --noEmit && effect-tsgo tsrs --noEmit -p src/boot",
+    "test:boot": "node scripts/preview-images.ts && node e2e/bootCheck.ts",
+    "typecheck": "effect-tsgo tsrs --noEmit && effect-tsgo tsrs --noEmit -p src/boot && effect-tsgo tsrs --noEmit -p e2e",
     "vendor:unkernel": "node scripts/vendor-unkernel.ts"
   },
   "dependencies": {
@@ -24,6 +26,7 @@
     "@cloudflare/workers-types": "catalog:",
     "@types/node": "catalog:",
     "cf": "^1.0.0-rc.6",
+    "playwright-core": "1.64.1",
     "vite": "catalog:",
     "vite-plus": "catalog:"
   }

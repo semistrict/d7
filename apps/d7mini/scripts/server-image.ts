@@ -7,7 +7,7 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
-import { contentName, root, run, upload } from "./images.ts";
+import { contentName, putImage, root, run } from "./images.ts";
 
 const serverDist = NodePath.resolve(root, "../server/dist");
 const images = NodePath.join(root, ".images");
@@ -91,5 +91,5 @@ function build(): string {
 const image = build();
 console.log(image);
 if (process.argv.includes("--upload")) {
-  upload(image, NodePath.basename(image), "application/octet-stream");
+  putImage(image, NodePath.basename(image), "application/octet-stream");
 }

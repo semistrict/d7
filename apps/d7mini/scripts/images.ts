@@ -15,9 +15,15 @@ export const run = (command: string, args: ReadonlyArray<string>) =>
 export const contentName = (hash: { digest(encoding: "hex"): string }) =>
   hash.digest("hex").slice(0, 16);
 
-/** Puts an image where the Worker's `/images/` route reads it. */
-export function upload(file: string, name: string, contentType: string): void {
+/** Puts an image in the bucket the Worker's `/images/` route reads: the live one, or a preview's. */
+export function putImage(
+  file: string,
+  name: string,
+  contentType: string,
+  bucketIn: "live" | "preview" = "live",
+): void {
   const bucket = ["--bucket-name", "d7mini-images"];
+  if (bucketIn === "preview") bucket.push("--local");
   run("cf", [
     "r2",
     "objects",

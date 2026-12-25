@@ -7,7 +7,7 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
-import { contentName, root, upload } from "./images.ts";
+import { contentName, putImage, root } from "./images.ts";
 
 const [result] = process.argv.slice(2);
 if (!result) throw new Error("Usage: node scripts/guest-images.ts <build result>");
@@ -16,15 +16,14 @@ function publish(file: string, prefix: string, extension: string, contentType: s
   const path = NodePath.resolve(result!, file);
   const hash = NodeCrypto.createHash("sha256").update(NodeFS.readFileSync(path));
   const name = `${prefix}-${contentName(hash)}.${extension}`;
-  upload(path, name, contentType);
+  putImage(path, name, contentType);
   return name;
 }
 
+const imagesFile = NodePath.join(root, "guest/images.json");
 const images = {
+  ...JSON.parse(NodeFS.readFileSync(imagesFile, "utf8")),
   kernel: publish("kernel.wasm", "d7mini-kernel", "wasm", "application/wasm"),
   tools: publish("tools.kwsparse.gz", "d7mini-tools", "kwsparse.gz", "application/octet-stream"),
 };
-NodeFS.writeFileSync(
-  NodePath.join(root, "guest/images.json"),
-  `${JSON.stringify(images, null, 2)}\n`,
-);
+NodeFS.writeFileSync(imagesFile, `${JSON.stringify(images, null, 2)}\n`);

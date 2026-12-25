@@ -1,14 +1,23 @@
 name: Deploy d7mini
 
-# Builds the web client, the page's boot layer and the server's disk image, and deploys them to
+# Every push to main that touches what d7mini ships (the page's boot layer, the web client, the
+# server that runs in the page, and the shared packages) is built and deployed to
 # d7mini.semistrict.com (apps/d7mini/cloudflare.config.ts).
-# Only d7mini's own changes deploy by themselves. The server runs there on a partial Node.js, so a
-# newer one needs a look in a browser first: see docs/operations/06_d7mini.md.
+# The server runs there on a partial Node.js, so the build has to start in a browser first.
 on:
   push:
     branches: [main]
     paths:
       - apps/d7mini/**
+      - apps/server/**
+      - apps/web/**
+      - packages/**
+      - scripts/lib/**
+      - package.json
+      - pnpm-lock.yaml
+      - pnpm-workspace.yaml
+      - .npmrc
+      - .github/actions/setup-ci-deps/**
       - .github/workflows/deploy-d7mini.yml
   workflow_dispatch:
     inputs:
@@ -53,6 +62,38 @@ jobs:
         with:
           install-args: --filter=@t3tools/d7mini... --filter=@t3tools/web... --filter=t3...
 
+      - name: Build
+        working-directory: apps/d7mini
+        run: pnpm run build
+
+      - name: Resolve Playwright version
+        id: playwright_version
+        run: echo "version=$(node -p "require('./apps/d7mini/node_modules/playwright-core/package.json').version")" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Chromium
+        id: chromium_cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-chromium-shell-${{ runner.os }}-${{ runner.arch }}-${{ steps.playwright_version.outputs.version }}
+
+      - name: Install Chromium
+        if: steps.chromium_cache.outputs.cache-hit != 'true'
+        run: node apps/d7mini/node_modules/playwright-core/cli.js install --only-shell chromium
+
+      - name: Check that it starts
+        working-directory: apps/d7mini
+        run: pnpm run test:boot
+
+      - name: Keep the failed page's screenshot
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: d7mini-boot-check
+          path: apps/d7mini/boot-check
+          if-no-files-found: ignore
+          retention-days: 7
+
       # Without --force, a deploy stops if the Worker was changed outside this workflow.
       - name: Deploy
         working-directory: apps/d7mini
@@ -66,4 +107,4 @@ jobs:
           set -euo pipefail
           first_line="${DEPLOY_MESSAGE%%$'\n'*}"
           # shellcheck disable=SC2086 # FORCE is empty or a single flag.
-          pnpm run deploy $FORCE --message "${first_line:0:88} (${SHORT_SHA:0:10})"
+          pnpm run deploy:built $FORCE --message "${first_line:0:88} (${SHORT_SHA:0:10})"

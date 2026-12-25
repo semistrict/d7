@@ -50,7 +50,7 @@ const megabytes = (bytes: number) => (bytes / 1_000_000).toFixed(0);
 /** The order is the guest's: data on the first disk, the server on the second, tools on the third. */
 export async function prepareDisks(): Promise<DiskSpec[]> {
   const [data, tools] = await Promise.all([
-    template(DATA_DISK, () => download(imageUrl("data-template-32g.kwsparse.gz"))),
+    template(DATA_DISK, () => download(imageUrl(guestImages.data))),
     template(TOOLS_DISK, () =>
       download(imageUrl(guestImages.tools), (loaded, total) =>
         showProgress(

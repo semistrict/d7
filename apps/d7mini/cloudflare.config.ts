@@ -16,8 +16,9 @@ export default defineConfig({
     },
     env: {
       ASSETS: bindings.assets(),
-      // A deploy uploads the server image, the others are uploaded by hand. A local preview reads the live bucket.
-      IMAGES: bindings.r2({ name: "d7mini-images", dev: { remote: true } }),
+      // A deploy uploads the server image, the others are uploaded by hand. scripts/preview-images.ts
+      // fills a local preview's own bucket.
+      IMAGES: bindings.r2({ name: "d7mini-images" }),
     },
     observability: {
       enabled: true,

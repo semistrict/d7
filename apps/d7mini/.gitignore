@@ -1,5 +1,7 @@
+*.tsbuildinfo
 .cloudflare/
+.guest-images/
 .images/
+boot-check/
 dist/
 worker-configuration.d.ts
-*.tsbuildinfo

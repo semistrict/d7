@@ -1,4 +1,5 @@
 {
+  "data": "data-template-32g.kwsparse.gz",
   "kernel": "d7mini-kernel-34158201fc57ceb2.wasm",
   "tools": "d7mini-tools-daf8d065a205354b.kwsparse.gz"
 }
