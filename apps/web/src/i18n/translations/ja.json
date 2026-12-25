@@ -1,4 +1,5 @@
 {
+  "f07348f243e7a931": "Dockyard 7 にリンクされた環境では、Orb はキーなしで動作します。それ以外の環境では、環境に保存された OpenAI API キーを使用します。",
   "aba00bc39c08e837": [["environments"], " に追加済み"],
   "6b938dd7b55e7e27": [["environments"], " では利用できません"],
   "a412efdadf33bfca": "このモデルは音声に対応しています。音声設定で「音声をそのまま送信」をオンにできます。",
@@ -13287,7 +13288,6 @@
   "1909a50dd8177a1f": ["D7 が ", ["host"], " のトンネルに接続できませんでした"],
   "19338c6fbbb3e149": [{ "i": 1, "v": "v" }, " から同期されました。"],
   "1938bd55c89b26c4": "Could not sign out",
-  "1adc3aa77a27e53e": "Orb reuses the OpenAI API key stored securely on your environment.",
   "1c046ce23ff6bc0d": "Thinking level",
   "1c6435b24d421c94": "Orb: Float on desktop",
   "1dd39176414ba7a7": "How fast Orb speaks. You can also ask Orb to speed up or slow down.",

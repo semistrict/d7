@@ -30,6 +30,8 @@ export interface AppEnv {
   SESSION_SECRET: string;
   CREDENTIAL_ENCRYPTION_KEY: string;
   DEV_ALLOW_LOCAL_LOGIN?: string;
+  /** Pays for the orb of every linked machine. Without it, each machine uses a key of its own. */
+  OPENAI_API_KEY?: string;
 
   /** Enables invite-only waitlist gating when set to "true", "1", or "yes". */
   WAITLIST_ENABLED?: string;

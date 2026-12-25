@@ -9,6 +9,9 @@ CREDENTIAL_ENCRYPTION_KEY=dev-credential-encryption-key-32-chars-minimum
 GITHUB_CLIENT_SECRET=your-github-oauth-client-secret
 # GITHUB_HOST=github.com
 
+# Optional: pays for the orb of every machine linked to this Worker
+# OPENAI_API_KEY=
+
 # Optional GitLab OAuth configuration (when FORGE_PROVIDER=gitlab)
 # GITLAB_CLIENT_ID=
 # GITLAB_CLIENT_SECRET=

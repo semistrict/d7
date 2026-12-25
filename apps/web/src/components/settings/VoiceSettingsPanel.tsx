@@ -2062,7 +2062,7 @@ export function VoiceSettingsPanel() {
                 ) : (
                   <SettingsRow
                     title={gt`OpenAI API key`}
-                    description={gt`Orb reuses the OpenAI API key stored securely on your environment.`}
+                    description={gt`Orb works without a key on environments linked to Dockyard 7. Others use the OpenAI API key saved on the environment.`}
                     control={
                       <Button
                         type="button"

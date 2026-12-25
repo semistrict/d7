@@ -26,6 +26,7 @@ import { isDockyardOrgAdmin, permissionsForRole } from "../lib/permissions.ts";
 import { isSecureRequest, sealSessionCookie, type CloudSession } from "../lib/session.ts";
 import { handleDockyardMultiplayerRoutes } from "./dockyard-multiplayer-routes.ts";
 import { handleFlamingoRoutes } from "./flamingo-routes.ts";
+import { handleOrbRoutes } from "./orb-routes.ts";
 
 const decodePatch = Schema.decodeOption(Schema.fromJsonString(ClientSettingsPatch));
 const ORG_DIRECTORY_STALE_MS = 5 * 60 * 1000;
@@ -160,6 +161,9 @@ export async function handleDockyardRoutes(
 
   const flamingoRes = await handleFlamingoRoutes(request, env, session);
   if (flamingoRes) return flamingoRes;
+
+  const orbRes = await handleOrbRoutes(request, env, session);
+  if (orbRes) return orbRes;
 
   const secure = isSecureRequest(request);
   const hostInfo = parseRequestOrgHost(url, env);

@@ -253,6 +253,50 @@ export const RealtimeVoiceSessionRequest = Schema.Struct({
 });
 export type RealtimeVoiceSessionRequest = typeof RealtimeVoiceSessionRequest.Type;
 
+/**
+ * What the orb asks OpenAI GPT-Live for. A server linked to Dockyard 7 sends this there, and
+ * Dockyard 7 adds the key, so it holds only what the orb may choose.
+ */
+export const OpenAiLiveSessionInput = Schema.Struct({
+  sdp: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200_000)),
+  model: RealtimeVoiceModel.check(
+    Schema.makeFilter((model) => realtimeVoiceProviderForModel(model) === "openai"),
+  ),
+  voice: RealtimeVoiceName,
+  speechEagerness: RealtimeVoiceSpeechEagerness,
+  instructions: Schema.String.check(Schema.isMaxLength(100_000)),
+  history: Schema.Array(
+    Schema.Struct({
+      role: Schema.Literals(["user", "assistant"]),
+      text: Schema.String.check(Schema.isMaxLength(2_000)),
+    }),
+  ).check(Schema.isMaxLength(32)),
+  delegation: Schema.Struct({
+    instructions: Schema.String.check(Schema.isMaxLength(100_000)),
+    effort: Schema.Literals(["low", "medium"]),
+    tools: Schema.Array(
+      Schema.Struct({
+        type: Schema.Literal("function"),
+        name: Schema.String.check(Schema.isMaxLength(120)),
+        description: Schema.String.check(Schema.isMaxLength(10_000)),
+        parameters: Schema.Record(Schema.String, Schema.Unknown),
+      }),
+    ).check(Schema.isMaxLength(128)),
+  }),
+});
+export type OpenAiLiveSessionInput = typeof OpenAiLiveSessionInput.Type;
+
+export const OpenAiLiveSession = Schema.Struct({
+  sessionId: Schema.String,
+  answerSdp: Schema.String,
+});
+export type OpenAiLiveSession = typeof OpenAiLiveSession.Type;
+
+export const OrbSummaryInput = Schema.Struct({
+  prompt: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200_000)),
+});
+export const OrbSummary = Schema.Struct({ text: Schema.String });
+
 export const RealtimeVoiceWebRtcSessionResult = Schema.Struct({
   transport: Schema.Literal("webrtc"),
   provider: Schema.Literal("openai"),

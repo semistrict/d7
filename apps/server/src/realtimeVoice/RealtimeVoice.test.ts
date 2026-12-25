@@ -31,9 +31,11 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as FileSystem from "effect/FileSystem";
 import type * as NetAddress from "effect/net/NetAddress";
 
+import * as DockyardLink from "../cloud/DockyardLink.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as CloudSpeech from "../speech/CloudSpeech.ts";
+import * as OrbOpenAi from "./OrbOpenAi.ts";
 import * as OrbSubagentService from "./OrbSubagentService.ts";
 import * as RealtimeVoiceConversationStore from "./RealtimeVoiceConversationStore.ts";
 import * as RealtimeVoiceService from "./RealtimeVoiceService.ts";
@@ -67,7 +69,8 @@ const speechLayer = (
   http: Layer.Layer<HttpClient.HttpClient>,
   settings: Parameters<typeof ServerSettings.layerTest>[0] = {},
 ) =>
-  CloudSpeech.layer.pipe(
+  OrbOpenAi.layer.pipe(
+    Layer.provideMerge(CloudSpeech.layer),
     Layer.provideMerge(
       Layer.mergeAll(
         http,
@@ -353,6 +356,81 @@ effectIt.effect("mints a constrained ephemeral token for Google Gemini 3.8 Live"
       expect(parsed.setup.tools[0]?.functionDeclarations?.[0]?.behavior).toBe("NON_BLOCKING");
     }
   }),
+);
+
+effectIt.effect(
+  "runs a linked machine's orb on Dockyard 7's key, and its own only without one",
+  () =>
+    Effect.gen(function* () {
+      const link = Layer.succeed(
+        DockyardLink.DockyardLink,
+        DockyardLink.DockyardLink.of({
+          command: () => Effect.succeed({ status: "linked", origin: "https://d7.test" }),
+          credentials: Effect.succeed({
+            origin: "https://d7.test",
+            key: "machine-key",
+            environmentId: "environment",
+          }),
+          prepareBrowserLogin: Effect.succeed(null),
+          completeBrowserLogin: () =>
+            Effect.succeed({ status: "linked", origin: "https://d7.test" }),
+        }),
+      );
+      const start = Effect.fnUntraced(function* (dockyard: { status: number; body: object }) {
+        const seen: Array<{ readonly url: string; readonly auth: string | undefined }> = [];
+        const fakeHttp = Layer.succeed(
+          HttpClient.HttpClient,
+          HttpClient.make((request) =>
+            Effect.sync(() => {
+              seen.push({ url: request.url, auth: request.headers.authorization });
+              return HttpClientResponse.fromWeb(
+                request,
+                request.url.startsWith("https://d7.test/")
+                  ? Response.json(dockyard.body, { status: dockyard.status })
+                  : Response.json({
+                      session: { id: "own" },
+                      transport: { type: "webrtc", sdp: "v=0\r\n" },
+                    }),
+              );
+            }),
+          ),
+        );
+        const service = yield* RealtimeVoiceService.RealtimeVoiceService.pipe(
+          Effect.provide(
+            RealtimeVoiceService.layer.pipe(
+              Layer.provide(
+                speechLayer(fakeHttp, { cloudSpeechCredentials: { openai: "sk-own-key" } }).pipe(
+                  Layer.provide(link),
+                ),
+              ),
+              Layer.provide(emptyConversationStoreLayer),
+            ),
+          ),
+        );
+        const result = yield* Effect.result(service.createSession({ sdp: "v=0\r\n" }));
+        return { seen, result };
+      });
+      const viaDockyard = {
+        url: "https://d7.test/api/dockyard/orb/session",
+        auth: "D7-Machine machine-key",
+      };
+
+      const shared = yield* start({ status: 200, body: { sessionId: "shared", answerSdp: "v=0" } });
+      expect(shared.seen).toEqual([viaDockyard]);
+      expect(shared.result).toMatchObject({ success: { sessionId: "shared" } });
+
+      const noSharedKey = yield* start({ status: 503, body: { reason: "missing-key" } });
+      expect(noSharedKey.seen).toEqual([
+        viaDockyard,
+        { url: "https://api.openai.com/v1/live/sessions", auth: "Bearer sk-own-key" },
+      ]);
+      expect(noSharedKey.result).toMatchObject({ success: { sessionId: "own" } });
+
+      // The person here cannot fix Dockyard 7's key, and must not be billed for its outage.
+      const badSharedKey = yield* start({ status: 502, body: { reason: "rejected-key" } });
+      expect(badSharedKey.seen).toEqual([viaDockyard]);
+      expect(badSharedKey.result).toMatchObject({ failure: { reason: "unavailable" } });
+    }),
 );
 
 effectIt.effect("maps missing OpenAI and Google keys to RealtimeVoiceError(missing-key)", () =>

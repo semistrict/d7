@@ -25,7 +25,7 @@ import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import * as ServerConfig from "../config.ts";
 import { requireSettingsSecret } from "../secrets/settingsSecretValue.ts";
 import * as ServerSettings from "../serverSettings.ts";
-import * as CloudSpeech from "../speech/CloudSpeech.ts";
+import * as OrbOpenAi from "./OrbOpenAi.ts";
 
 const CONVERSATION_FILE_NAME = "orb-conversation.json";
 const COMPACT_MIN_TURNS = 20;
@@ -38,8 +38,6 @@ const SNAPSHOT_DEFAULT_LIMIT = 80;
 const SUMMARY_REQUEST_TIMEOUT = "25 seconds";
 
 const GOOGLE_COMPACT_MODEL = "gemini-2.5-flash";
-const OPENAI_COMPACT_MODEL = "gpt-4.1-mini";
-const OPENAI_CHAT_COMPLETIONS_URL = "https://api.openai.com/v1/chat/completions";
 
 const isApiKey = Schema.is(CloudSpeechApiKey);
 
@@ -71,20 +69,6 @@ const GoogleGenerateContentResponse = Schema.Struct({
                 }),
               ),
             ),
-          }),
-        ),
-      }),
-    ),
-  ),
-});
-
-const OpenAiChatCompletionsResponse = Schema.Struct({
-  choices: Schema.optionalKey(
-    Schema.Array(
-      Schema.Struct({
-        message: Schema.optionalKey(
-          Schema.Struct({
-            content: Schema.optionalKey(Schema.NullOr(Schema.String)),
           }),
         ),
       }),
@@ -210,7 +194,7 @@ const make = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const settings = yield* ServerSettings.ServerSettingsService;
-  const cloudSpeech = yield* CloudSpeech.CloudSpeech;
+  const orbOpenAi = yield* OrbOpenAi.OrbOpenAi;
   const resolver = yield* SecretResolver.SecretResolver;
   const http = yield* HttpClient.HttpClient;
 
@@ -305,10 +289,6 @@ const make = Effect.gen(function* () {
     return Redacted.make(key);
   });
 
-  const resolveOpenAiKeyOptional = Effect.fnUntraced(function* () {
-    return yield* cloudSpeech.resolveKey("openai").pipe(Effect.orElseSucceed(() => null));
-  });
-
   const summarizeWithGoogle = Effect.fn("RealtimeVoiceConversationStore.summarizeWithGoogle")(
     function* (key: Redacted.Redacted<string>, prompt: string) {
       const url = `https://generativelanguage.googleapis.com/v1beta/models/${GOOGLE_COMPACT_MODEL}:generateContent`;
@@ -347,39 +327,6 @@ const make = Effect.gen(function* () {
     },
   );
 
-  const summarizeWithOpenAi = Effect.fn("RealtimeVoiceConversationStore.summarizeWithOpenAi")(
-    function* (key: Redacted.Redacted<string>, prompt: string) {
-      const request = HttpClientRequest.post(OPENAI_CHAT_COMPLETIONS_URL).pipe(
-        HttpClientRequest.bearerToken(key),
-        HttpClientRequest.bodyJsonUnsafe({
-          model: OPENAI_COMPACT_MODEL,
-          temperature: 0.2,
-          max_tokens: 700,
-          messages: [{ role: "user", content: prompt }],
-        }),
-      );
-      const response = yield* http.execute(request).pipe(
-        Effect.provideService(FetchHttpClient.RequestInit, { redirect: "error" }),
-        Effect.provideService(HttpClient.TracerPropagationEnabled, false),
-        Effect.timeoutOption(SUMMARY_REQUEST_TIMEOUT),
-        Effect.orElseSucceed(() => null),
-      );
-      if (
-        !response ||
-        response._tag === "None" ||
-        response.value.status < 200 ||
-        response.value.status >= 300
-      ) {
-        return null;
-      }
-      const parsed = yield* HttpClientResponse.schemaBodyJson(OpenAiChatCompletionsResponse)(
-        response.value,
-      ).pipe(Effect.orElseSucceed(() => null));
-      const text = parsed?.choices?.[0]?.message?.content?.trim();
-      return text && text.length > 0 ? text.slice(0, PROMPT_SUMMARY_MAX_CHARS) : null;
-    },
-  );
-
   const summarizeTurns = Effect.fn("RealtimeVoiceConversationStore.summarizeTurns")(function* (
     preferredProvider: RealtimeVoiceProvider | undefined,
     existingSummary: string,
@@ -391,16 +338,12 @@ const make = Effect.gen(function* () {
       if (!key) return null;
       return yield* summarizeWithGoogle(key, prompt);
     });
-    const tryOpenAi = Effect.gen(function* () {
-      const key = yield* resolveOpenAiKeyOptional();
-      if (!key) return null;
-      return yield* summarizeWithOpenAi(key, prompt);
-    });
     if (preferredProvider === "google") {
       return yield* tryGoogle;
     }
     if (preferredProvider === "openai") {
-      return yield* tryOpenAi;
+      const text = yield* orbOpenAi.summarize(prompt);
+      return text === null ? null : text.slice(0, PROMPT_SUMMARY_MAX_CHARS);
     }
     return null;
   });

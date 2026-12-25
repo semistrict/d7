@@ -1,4 +1,5 @@
 {
+  "f07348f243e7a931": "Orb funciona sin clave en los entornos vinculados a Dockyard 7. Los demás usan la clave de API de OpenAI guardada en el entorno.",
   "aba00bc39c08e837": ["Ya añadido en ", ["environments"]],
   "6b938dd7b55e7e27": ["No disponible en ", ["environments"]],
   "a412efdadf33bfca": "Este modelo admite audio. Puedes activar el audio original en los ajustes de voz.",
@@ -13205,7 +13206,6 @@
   "1909a50dd8177a1f": ["D7 no pudo acceder al túnel de ", ["host"]],
   "19338c6fbbb3e149": ["Sincronizado desde ", { "i": 1, "v": "v" }, "."],
   "1938bd55c89b26c4": "Could not sign out",
-  "1adc3aa77a27e53e": "Orb reuses the OpenAI API key stored securely on your environment.",
   "1c046ce23ff6bc0d": "Thinking level",
   "1c6435b24d421c94": "Orb: Float on desktop",
   "1dd39176414ba7a7": "How fast Orb speaks. You can also ask Orb to speed up or slow down.",
