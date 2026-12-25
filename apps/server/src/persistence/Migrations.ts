@@ -527,6 +527,16 @@ export const migrationEntries = [
   [188, "OpenThreadQuestionIndex", () => import("./Migrations/188_OpenThreadQuestionIndex.ts")],
   [189, "WorkflowStepMessage", () => import("./Migrations/189_WorkflowStepMessage.ts")],
   [190, "ThreadHolds", () => import("./Migrations/190_ThreadHolds.ts")],
+  [
+    191,
+    "DeletedThreadCleanupClaims",
+    () => import("./Migrations/191_DeletedThreadCleanupClaims.ts"),
+  ],
+  [
+    192,
+    "LatestAuthoredMessageIndex",
+    () => import("./Migrations/192_LatestAuthoredMessageIndex.ts"),
+  ],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);
@@ -534,7 +544,7 @@ export const migrationManifest = migrationEntries.map(([id, name]) => [id, name]
 // Startup screens warn before steps that scan or rewrite every turn item, event, or message.
 const LONG_MIGRATION_IDS: ReadonlySet<number> = new Set([
   60, 62, 64, 66, 68, 69, 72, 73, 81, 82, 85, 86, 88, 92, 94, 95, 99, 130, 133, 134, 142, 152, 156,
-  164, 166, 168, 171, 187,
+  164, 166, 168, 171, 187, 192,
 ]);
 
 // The newest migration that can outlast the fixed 30-minute deadline of older service launchers on

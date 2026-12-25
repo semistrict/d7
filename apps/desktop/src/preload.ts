@@ -234,6 +234,7 @@ if (!isLiveVoiceOrbOverlay) {
       ipcRenderer.on(IpcChannels.TRACKPAD_SCROLL_END_CHANNEL, handler);
       return () => ipcRenderer.removeListener(IpcChannels.TRACKPAD_SCROLL_END_CHANNEL, handler);
     },
+    flushLocalStorage: () => ipcRenderer.invoke(IpcChannels.FLUSH_LOCAL_STORAGE_CHANNEL),
     revealWindow: () => ipcRenderer.invoke(IpcChannels.REVEAL_WINDOW_CHANNEL),
     allowThreadPopout: (name) => ipcRenderer.invoke(IpcChannels.ALLOW_THREAD_POPOUT_CHANNEL, name),
     revealThreadPopout: (name) =>

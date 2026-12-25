@@ -19,7 +19,7 @@ export async function runCliCommand() {
   extendConnectionAttemptTimeout();
   if (command === "__remove-worktree-contents") {
     const { removeWorktreeContents } = await import("./vcs/worktreeContentsWorker.ts");
-    removeWorktreeContents(process.argv[3]!);
+    removeWorktreeContents(process.argv[3]!, process.argv[4]!, Number(process.argv[5]));
   } else if (command === "__move-t3-threads") {
     const { runThreadMove } = await import("./cli/moveT3Threads.ts");
     await runThreadMove(process.argv.slice(3));

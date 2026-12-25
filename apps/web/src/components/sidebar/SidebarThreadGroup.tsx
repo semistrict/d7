@@ -5,6 +5,7 @@ import {
   threadGroupPinnable,
   threadGroupPullRequestCount,
   threadGroups,
+  type ThreadGroupDestination,
 } from "@t3tools/client-runtime/state/thread-groups";
 import {
   canSnooze,
@@ -48,11 +49,7 @@ import { cn } from "~/lib/utils";
 import { textDirection } from "~/textDirection";
 import { ThreadGroupIcon } from "../ProjectFavicon";
 import { projectIconTintClassName } from "../../projectIconColors";
-import {
-  animateSidebarLayoutChanges,
-  resolveThreadLastVisitedAt,
-  type ThreadGroupDestination,
-} from "../Sidebar.logic";
+import { animateSidebarLayoutChanges, resolveThreadLastVisitedAt } from "../Sidebar.logic";
 import {
   SIDEBAR_GROUP_DRAG_OFFSET,
   SIDEBAR_SORTABLE_DRAG_DISABLED,
