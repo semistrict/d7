@@ -150,7 +150,7 @@ export interface QuestionsHost {
   readonly peer: (machineId: string) => QuestionPeer;
   /** The owner's machine that is the environment, or that has the thread. */
   readonly findMachine: (target: {
-    readonly environmentId?: string;
+    readonly environmentId?: string | undefined;
     readonly threadId: string;
   }) => Promise<{ readonly machineId: string; readonly environmentId: string } | null>;
   /** Call after anything changed when to look again. */
@@ -159,7 +159,7 @@ export interface QuestionsHost {
 
 const outcomeDeliveryId = (questionId: string) => `question-outcome:${questionId}`;
 
-const iso = (ms: number): typeof IsoDateTime.Type => new Date(ms).toISOString();
+const iso = (ms: number): IsoDateTime => new Date(ms).toISOString();
 
 const openQuestion = (row: ReceivedRow): OpenQuestion => ({
   askedAt: row.asked_at,

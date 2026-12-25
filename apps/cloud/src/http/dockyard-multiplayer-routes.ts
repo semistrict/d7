@@ -1606,12 +1606,32 @@ export async function handleDockyardMultiplayerRoutes(
     return json(
       {
         ok: true,
-        sequence: result.sequence,
-        messageId: result.messageId,
+        waiting: result.waiting,
         ...(mentions !== undefined ? { mentions } : {}),
       },
       200,
     );
+  }
+
+  // DELETE /api/dockyard/threads/:threadId/prompt/:promptId?environmentId=...
+  const waitingPromptMatch = /^\/api\/dockyard\/threads\/([^/]+)\/prompt\/([^/]+)$/.exec(pathname);
+  if (waitingPromptMatch?.[1] && waitingPromptMatch[2]) {
+    if (method !== "DELETE") return json({ error: "Method not allowed." }, 405);
+    const threadId = decodeURIComponent(waitingPromptMatch[1]);
+    const machine = await resolveOwnerMachine(env, session.userId, {
+      environmentId: url.searchParams.get("environmentId")?.trim() || null,
+      threadId,
+    });
+    const cancelled =
+      machine !== null &&
+      (await env.MACHINE_DO.getByName(machine.machineId).cancelPrompt(
+        session.userId,
+        threadId,
+        decodeURIComponent(waitingPromptMatch[2]),
+      ));
+    return cancelled
+      ? json({ ok: true }, 200)
+      : json({ error: "This prompt was already delivered or cancelled." }, 404);
   }
 
   // GET /api/dockyard/threads/:threadId/fork-source?environmentId=...

@@ -2,6 +2,7 @@ import { resolveUserMessagePresentation } from "@t3tools/client-runtime/user-mes
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { OrchestrationV2GetTurnItemResult } from "@t3tools/contracts/orchestrationV2";
 import type { SidePanelId } from "@t3tools/contracts/sidePanel";
+import type { WaitingPrompt } from "@t3tools/contracts/waitingPrompts";
 import { Link } from "@tanstack/react-router";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
@@ -9,6 +10,7 @@ import { part, plural, T, useGT, Var } from "gt-react";
 import { ArrowUpIcon, EyeIcon, LockIcon, LogOutIcon, UsersIcon, WifiOffIcon } from "lucide-react";
 import { useEffect, useReducer, useState, type FormEvent, type KeyboardEvent } from "react";
 import type { DockyardTeam } from "~/lib/dockyardApi";
+import { cn } from "~/lib/utils";
 import { markdownProseDirection, textDirection } from "~/textDirection";
 import { ReadOnlyThreadTimeline } from "../../chat/ReadOnlyThreadTimeline";
 import { OwnerMessageAuthorContext } from "../../chat/TimelineRowParts";
@@ -30,6 +32,7 @@ import { Spinner } from "../../ui/spinner";
 import { toastManager } from "../../ui/toast";
 import { MentionTextarea } from "./MentionField";
 import {
+  cancelWaitingPrompt,
   createMentions,
   createThreadPromptSuggestion,
   markMentionsRead,
@@ -400,6 +403,67 @@ function SharedThreadParticipantsPopover({
         </div>
       </PopoverPopup>
     </Popover>
+  );
+}
+
+function WaitingPromptRow({
+  environmentId,
+  threadId,
+  prompt,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly threadId: ThreadId;
+  readonly prompt: WaitingPrompt;
+}) {
+  const gt = useGT();
+  const [removing, setRemoving] = useState(false);
+  const failure = (() => {
+    switch (prompt.failure) {
+      case null:
+        return null;
+      case "expired":
+        return gt`Your machine did not come back online within 24 hours.`;
+      case "moved":
+        return gt`This thread moved to another machine.`;
+      case "refused":
+        return gt`This thread no longer takes messages.`;
+    }
+  })();
+
+  const remove = async () => {
+    setRemoving(true);
+    const result = await cancelWaitingPrompt(threadId, { promptId: prompt.id, environmentId });
+    setRemoving(false);
+    if (!result.ok) {
+      toastManager.add({
+        type: "error",
+        title: gt`Could not cancel prompt`,
+        description: result.error,
+      });
+    }
+  };
+
+  return (
+    <div data-shared-thread-waiting-prompt={prompt.id} className="flex items-start gap-2 text-xs">
+      <div className="min-w-0 flex-1">
+        <Badge variant={failure === null ? "secondary" : "error"} size="sm">
+          {failure === null ? <T>Queued</T> : <T>Not delivered</T>}
+        </Badge>
+        <p
+          className={cn(
+            "mt-0.5 whitespace-pre-wrap text-muted-foreground",
+            failure === null ? "line-clamp-2" : "max-h-40 overflow-y-auto",
+          )}
+          dir={markdownProseDirection(prompt.text)}
+        >
+          <RichMentionText text={prompt.text} />
+        </p>
+        {failure === null ? null : <p className="mt-0.5 text-destructive">{failure}</p>}
+      </div>
+      <Button size="xs" variant="ghost" disabled={removing} onClick={() => void remove()}>
+        {failure === null ? <T>Cancel</T> : <T>Dismiss</T>}
+      </Button>
+    </div>
   );
 }
 
@@ -914,7 +978,7 @@ function SharedThreadViewSession({
     text: string,
     scrollToEnd: () => void,
   ): Promise<boolean> => {
-    if (!isOwner || !stream.meta?.live || stream.connectionStatus !== "connected") {
+    if (!isOwner || stream.connectionStatus !== "connected") {
       return false;
     }
     const result = await sendSharedThreadPrompt(threadId, {
@@ -1200,36 +1264,48 @@ function SharedThreadViewSession({
                           <ThreadPromptSuggestionsTray
                             threadId={threadId}
                             isOwner
-                            disabledSend={
-                              !stream.meta?.live || stream.connectionStatus !== "connected"
-                            }
+                            disabledSend={stream.connectionStatus !== "connected"}
                             onSendSuggestion={(text) =>
                               handleSendOwnerSuggestion(text, scrollToEnd)
                             }
                           />
                         </div>
-                        {stream.meta?.live ? (
-                          <SharedThreadOwnerComposer
-                            environmentId={environmentId}
-                            threadId={threadId}
-                            threadTitle={threadTitle}
-                            reconnecting={stream.connectionStatus !== "connected"}
-                            onSent={scrollToEnd}
-                          />
-                        ) : (
+                        {stream.waitingPrompts.length > 0 ? (
+                          <div
+                            data-shared-thread-waiting="true"
+                            className="mb-2 flex flex-col gap-1.5 rounded-lg border border-border/70 bg-muted/35 px-3 py-2"
+                          >
+                            {stream.waitingPrompts.map((prompt) => (
+                              <WaitingPromptRow
+                                key={prompt.id}
+                                environmentId={environmentId}
+                                threadId={threadId}
+                                prompt={prompt}
+                              />
+                            ))}
+                          </div>
+                        ) : null}
+                        {stream.meta?.live ? null : (
                           <div
                             data-shared-thread-offline="true"
-                            className="flex items-center gap-2 rounded-lg border border-border/70 bg-muted/40 px-3.5 py-2.5 text-xs text-muted-foreground"
+                            className="mb-2 flex items-center gap-2 rounded-lg border border-border/70 bg-muted/40 px-3.5 py-2.5 text-xs text-muted-foreground"
                           >
                             <WifiOffIcon aria-hidden className="size-3.5 shrink-0" />
                             <span>
                               <T>
-                                <Var>{ownerLabel}</Var>&apos;s machine is currently offline. Showing
-                                last synced snapshot; live streaming resumes when it reconnects.
+                                Your machine is offline, so this is the thread as last synced.
+                                Prompts you send now wait up to 24 hours for it.
                               </T>
                             </span>
                           </div>
                         )}
+                        <SharedThreadOwnerComposer
+                          environmentId={environmentId}
+                          threadId={threadId}
+                          threadTitle={threadTitle}
+                          reconnecting={stream.connectionStatus !== "connected"}
+                          onSent={scrollToEnd}
+                        />
                       </>
                     ) : canSuggest ? (
                       <>

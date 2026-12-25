@@ -105,7 +105,7 @@ export async function upgradeSocket(run: () => Promise<Response>): Promise<FakeS
     0 = createFakeSocket();
     1 = server;
   };
-  globals.WebSocketRequestResponsePair = class {};
+  globals.WebSocketRequestResponsePair = Object;
   globals.Response = class {
     readonly status: number;
     constructor(_body: unknown, init?: { status?: number }) {

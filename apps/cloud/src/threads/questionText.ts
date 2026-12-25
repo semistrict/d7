@@ -21,7 +21,8 @@ export interface AskedQuestion {
 }
 
 export type QuestionOutcome =
-  | { readonly type: "answered" | "dismissed"; readonly text: string }
+  | { readonly type: "answered"; readonly text: string }
+  | { readonly type: "dismissed"; readonly text: string }
   | UnansweredOutcome;
 
 type Message = Pick<Delivery, "text" | "notice">;

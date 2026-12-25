@@ -673,8 +673,8 @@ export function sendSharedThreadPrompt(
 ): Promise<
   DockyardApiResult<{
     readonly ok: true;
-    readonly sequence: number;
-    readonly messageId: string;
+    /** The thread's machine is off; the prompt is delivered when it returns. */
+    readonly waiting: boolean;
     readonly mentions?: RecordMentionsResult;
   }>
 > {
@@ -682,6 +682,16 @@ export function sendSharedThreadPrompt(
     method: "POST",
     body: JSON.stringify(input),
   });
+}
+
+export function cancelWaitingPrompt(
+  threadId: string,
+  input: { readonly promptId: string; readonly environmentId: string },
+): Promise<DockyardApiResult<{ readonly ok: true }>> {
+  return fetchMultiplayerJson(
+    `/api/dockyard/threads/${encodeURIComponent(threadId)}/prompt/${encodeURIComponent(input.promptId)}?environmentId=${encodeURIComponent(input.environmentId)}`,
+    { method: "DELETE" },
+  );
 }
 
 export function listPromptSuggestions(): Promise<

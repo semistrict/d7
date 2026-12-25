@@ -90,6 +90,7 @@ const describe = (error: unknown) =>
   userFacingDispatchErrorMessage(error) ??
   (error instanceof Error ? error.message : "T3 Code hit an unknown error.");
 
+const accepted = (sequence: number): DeliveryOutcome => ({ type: "accepted", sequence });
 const refused = (reason: string): DeliveryOutcome => ({ type: "refused", reason });
 
 const make = Effect.gen(function* () {
@@ -232,10 +233,8 @@ const make = Effect.gen(function* () {
     };
   });
 
-  const accept = Effect.fn("DockyardThreads.accept")(function* (
-    delivery: Delivery,
-  ): Effect.fn.Return<DeliveryOutcome, unknown> {
-    const { threadId, releases, sender, notice } = delivery;
+  const accept = Effect.fn("DockyardThreads.accept")(function* (delivery: Delivery) {
+    const { threadId, releases, sender, notice, author } = delivery;
     let thread = yield* projections.findThread(threadId);
     // A move that fails leaves the thread here, and one that succeeds says where to follow it.
     while (thread?.handoff?.state === "departing") {
@@ -244,7 +243,7 @@ const make = Effect.gen(function* () {
     }
     if (thread === null || thread.deletedAt !== null) return refused("it was deleted.");
     const home = movedTo(thread);
-    if (home !== null) return { type: "moved", to: home };
+    if (home !== null) return { type: "moved", to: home } satisfies DeliveryOutcome;
     const commandId = `server:dockyard-delivery:${delivery.id}`;
     const messageId = deliveryMessageId(delivery.id);
     if (releases !== undefined) {
@@ -253,18 +252,18 @@ const make = Effect.gen(function* () {
         { id: releases },
         { commandId, message: { messageId, text: delivery.text, notice, sender } },
       );
-      return { type: "accepted", sequence };
+      return accepted(sequence);
     }
     if (thread.archivedAt !== null) return refused("it was archived.");
     const { messages } = yield* projections.getThreadRecords(threadId, ["messages"], {
       messageIds: [messageId],
     });
     if (messages.length > 0) {
-      return { type: "accepted", sequence: yield* events.latestApplicationSequence };
+      return accepted(yield* events.latestApplicationSequence);
     }
     yield* assertSendableThread(thread, undefined);
     if (sender?.limits !== undefined) yield* assertTargetWithinLimits(sender.limits, thread);
-    if (notice !== undefined) {
+    if (notice !== undefined || author !== undefined) {
       const { sequence } = yield* threads.dispatch({
         type: "message.dispatch",
         commandId: CommandId.make(commandId),
@@ -275,10 +274,15 @@ const make = Effect.gen(function* () {
         ...notificationFields(notice),
         attachments: [],
         dispatchMode: { type: "queue_after_active" },
-        createdBy: "agent",
-        creationSource: "server",
+        ...(author === undefined
+          ? { createdBy: "agent", creationSource: "server" }
+          : {
+              context: { version: 1, author, records: [] },
+              createdBy: "user",
+              creationSource: "web",
+            }),
       });
-      return { type: "accepted", sequence };
+      return accepted(sequence);
     }
     const { projectId } = thread;
     const send = (mode: Delivery["mode"]) =>
@@ -298,7 +302,7 @@ const make = Effect.gen(function* () {
     const { dispatch } = yield* send(delivery.mode).pipe(
       Effect.catchTags({ OrchestratorSteerBlockedByQuestionError: () => send("queue") }),
     );
-    return { type: "accepted", sequence: dispatch.sequence };
+    return accepted(dispatch.sequence);
   });
 
   /** What Dockyard 7 has asked for over one connection. It says all of it again on the next one. */
@@ -311,7 +315,7 @@ const make = Effect.gen(function* () {
     const knownHolds = new Map<ThreadId, ReadonlySet<string>>();
     let followed: ReadonlySet<ThreadId> = new Set();
 
-    const inBackground = (threadId: ThreadId, what: string, effect: Effect.Effect<void, unknown>) =>
+    const inBackground = <E>(threadId: ThreadId, what: string, effect: Effect.Effect<void, E>) =>
       effect.pipe(
         Effect.catchCause((cause) =>
           Effect.logWarning(`${what} for Dockyard 7 failed`, { threadId, cause }),

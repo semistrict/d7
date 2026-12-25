@@ -1,5 +1,7 @@
 import type { CloudCall, CloudCallResult } from "@t3tools/contracts/dockyardProtocol";
+import type { MessageAuthorAttribution } from "@t3tools/contracts/composerContext";
 import { SIDE_PANEL_PAGE_ROUTE_PREFIX } from "@t3tools/contracts/sidePanel";
+import type { WaitingPrompts } from "@t3tools/contracts/waitingPrompts";
 
 import { randomToken } from "../lib/crypto.ts";
 import { DurableObject } from "cloudflare:workers";
@@ -14,6 +16,7 @@ import {
   Questions,
   questionsMigration,
 } from "../threads/Questions.ts";
+import { WebPrompts, webPromptsMigration } from "../threads/WebPrompts.ts";
 
 type Reply = {
   status: number;
@@ -21,8 +24,6 @@ type Reply = {
   body?: string;
   credential?: string;
   expiresAt?: string;
-  sequence?: number;
-  messageId?: string;
   error?: string;
 };
 type Machine = { owner: string; environmentId: string | null; label: string | null };
@@ -85,6 +86,7 @@ export class MachineDO extends DurableObject<AppEnv> {
   private readonly pending = new Map<string, (reply: Reply) => void>();
   private readonly link: MachineLink;
   private readonly questions: Questions;
+  private readonly prompts: WebPrompts;
   constructor(ctx: DurableObjectState, env: AppEnv) {
     super(ctx, env);
     runSqlMigrations(ctx.storage.sql, [
@@ -108,25 +110,40 @@ export class MachineDO extends DurableObject<AppEnv> {
       },
       machineLinkMigration,
       questionsMigration,
+      webPromptsMigration,
     ]);
+    const wakeChanged = () => {
+      const wakes = [this.questions.nextWake(), this.prompts.nextWake()].filter(
+        (at) => at !== null,
+      );
+      void (wakes.length === 0
+        ? ctx.storage.deleteAlarm()
+        : ctx.storage.setAlarm(Math.min(...wakes)));
+    };
     this.questions = new Questions(ctx, {
       owner: () => this.machine?.owner ?? null,
       environmentId: () => this.machine?.environmentId ?? null,
       peer: (machineId) => env.MACHINE_DO.getByName(machineId),
       findMachine: (target) => this.findMachine(target),
-      wakeChanged: () => {
-        const at = this.questions.nextWake();
-        void (at === null ? ctx.storage.deleteAlarm() : ctx.storage.setAlarm(at));
-      },
+      wakeChanged,
+    });
+    this.prompts = new WebPrompts(ctx, {
+      wakeChanged,
+      changed: (threadId) => this.showWaitingPrompts(threadId),
     });
     this.link = new MachineLink(ctx, {
       followedThreads: () => this.questions.followedThreads(),
       holds: () => this.questions.holds(),
-      delivered: (delivery, outcome) => this.questions.delivered(delivery, outcome),
+      delivered: (delivery, outcome) =>
+        (delivery.author === undefined ? this.questions : this.prompts).delivered(
+          delivery,
+          outcome,
+        ),
       reported: (threadId) => this.questions.review(threadId),
       released: (threadId, holdIds) => this.questions.released(threadId, holdIds),
     });
     this.questions.link = this.link;
+    this.prompts.link = this.link;
   }
   private get machine() {
     return this.ctx.storage.sql
@@ -190,12 +207,14 @@ export class MachineDO extends DurableObject<AppEnv> {
       this.ctx.storage.sql.exec("DELETE FROM machine");
       this.ctx.storage.sql.exec("DELETE FROM history");
       this.ctx.storage.sql.exec("DELETE FROM revisions");
+      this.prompts.forget();
       this.link.forget();
     });
     await this.ctx.storage.deleteAlarm();
   }
 
   override alarm() {
+    this.prompts.tick();
     return this.questions.tick();
   }
   /** What a thread of this machine asks of the cloud. */
@@ -208,7 +227,10 @@ export class MachineDO extends DurableObject<AppEnv> {
     return this.questions.call(machineId, call);
   }
   /** This machine's environment, if it is the one with the thread. */
-  locate(owner: string, target: { readonly environmentId?: string; readonly threadId: string }) {
+  locate(
+    owner: string,
+    target: { readonly environmentId?: string | undefined; readonly threadId: string },
+  ) {
     const machine = this.machine;
     if (machine?.owner !== owner || !machine.environmentId) return null;
     const found =
@@ -220,7 +242,7 @@ export class MachineDO extends DurableObject<AppEnv> {
     return found ? machine.environmentId : null;
   }
   private async findMachine(target: {
-    readonly environmentId?: string;
+    readonly environmentId?: string | undefined;
     readonly threadId: string;
   }) {
     const owner = this.machine?.owner;
@@ -344,13 +366,6 @@ export class MachineDO extends DurableObject<AppEnv> {
     if (this.machine?.owner !== input.ownerUserId) {
       return { ok: false as const, status: 404, error: "Machine not found." };
     }
-    if (!this.host) {
-      return {
-        ok: false as const,
-        status: 503,
-        error: "The thread owner's machine is currently offline.",
-      };
-    }
     const formatted = formatCollaboratorPromptText({
       rawText: input.text,
       isOwner: true,
@@ -368,28 +383,77 @@ export class MachineDO extends DurableObject<AppEnv> {
     const cleanUserId = input.actingUserId.trim().slice(0, 128) || "user";
     const cleanDisplayName = input.actingDisplayName.trim().slice(0, 128) || cleanUserId;
     const cleanAvatarUrl = input.actingAvatarUrl?.trim().slice(0, 2048) || null;
-    const reply = await this.call("collab-prompt", {
-      threadId: input.threadId,
-      text: formatted.agentText,
-      author: {
-        userId: cleanUserId,
-        displayName: cleanDisplayName,
-        ...(cleanAvatarUrl ? { avatarUrl: cleanAvatarUrl } : {}),
-        text: formatted.displayText,
-      },
-    });
-    if (
-      reply.status === 200 &&
-      typeof reply.sequence === "number" &&
-      typeof reply.messageId === "string"
-    ) {
-      return { ok: true as const, sequence: reply.sequence, messageId: reply.messageId };
-    }
-    return {
-      ok: false as const,
-      status: reply.status || 502,
-      error: reply.error ?? "Failed to send prompt to the owner's machine.",
+    const author = {
+      userId: cleanUserId,
+      displayName: cleanDisplayName,
+      ...(cleanAvatarUrl ? { avatarUrl: cleanAvatarUrl } : {}),
+      text: formatted.displayText,
     };
+    const prompt = { threadId: input.threadId, text: formatted.agentText, author };
+    if (this.link.protocol === null) return this.promptOutdatedMachine(prompt);
+    const result = await this.prompts.send(prompt);
+    switch (result.type) {
+      case "delivered":
+      case "waiting":
+        return { ok: true as const, waiting: result.type === "waiting" };
+      case "full":
+        return {
+          ok: false as const,
+          status: 429,
+          error: "Too many prompts already wait for this thread.",
+        };
+      case "failed":
+        return {
+          ok: false as const,
+          status: 409,
+          error:
+            result.failure === "moved"
+              ? "This thread moved to another machine."
+              : "This thread no longer takes messages.",
+        };
+    }
+  }
+  /** A machine whose T3 Code is from before the threads connection takes prompts only while online. */
+  private async promptOutdatedMachine(prompt: {
+    readonly threadId: string;
+    readonly text: string;
+    readonly author: MessageAuthorAttribution;
+  }) {
+    if (!this.host) {
+      return {
+        ok: false as const,
+        status: 503,
+        error: "The thread owner's machine is currently offline.",
+      };
+    }
+    const reply = await this.call("collab-prompt", prompt);
+    return reply.status === 200
+      ? { ok: true as const, waiting: false }
+      : {
+          ok: false as const,
+          status: reply.status || 502,
+          error: reply.error ?? "Failed to send prompt to the owner's machine.",
+        };
+  }
+  /** Takes back a prompt that waits for the machine, or dismisses one that was not delivered. */
+  cancelPrompt(owner: string, threadId: string, promptId: string): boolean {
+    return this.machine?.owner === owner && this.prompts.cancel(threadId, promptId);
+  }
+  private showWaitingPrompts(threadId: string, socket?: WebSocket) {
+    const owner = this.machine?.owner;
+    const frame: WaitingPrompts = {
+      type: "waiting-prompts",
+      prompts: this.prompts.waiting(threadId),
+    };
+    for (const ws of socket ? [socket] : this.ctx.getWebSockets(`collab-thread:${threadId}`)) {
+      const attachment: unknown = ws.deserializeAttachment();
+      if (!isCollabAttachment(attachment) || attachment.userId !== owner) continue;
+      try {
+        ws.send(JSON.stringify(frame));
+      } catch {
+        // A closing socket gets the list again when it returns.
+      }
+    }
   }
   revokeCollabThreadAccess(input: {
     ownerUserId: string;
@@ -506,6 +570,7 @@ export class MachineDO extends DurableObject<AppEnv> {
           role: rawRole,
         }),
       );
+      this.showWaitingPrompts(threadId, pair[1]);
       if (liveHost) {
         liveHost.send(JSON.stringify(["collab-open", collabId, threadId]));
       } else {

@@ -1,12 +1,10 @@
-import { CommandId, MessageId, ThreadId } from "@t3tools/contracts/baseSchemas";
-import { MessageAuthorAttribution } from "@t3tools/contracts/composerContext";
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   OrchestrationV2ShellSnapshotJson,
   OrchestrationV2ThreadProjectionJson,
   OrchestrationV2ThreadStreamItem,
 } from "@t3tools/contracts/orchestrationV2";
 import { SIDE_PANEL_PAGE_ROUTE_PREFIX, SharedSidePanelPages } from "@t3tools/contracts/sidePanel";
-import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import { DockyardLink, makeLink, origin } from "./DockyardLink.ts";
 import * as DockyardThreads from "./DockyardThreads.ts";
@@ -52,7 +50,6 @@ const encodeCollabThreadFrame = Schema.encodeEffect(
   Schema.fromJsonString(Schema.toCodecJson(CollabThreadFrame)),
 );
 const encodeSharedSidePanelPages = Schema.encodeEffect(Schema.fromJsonString(SharedSidePanelPages));
-const decodeAuthorAttribution = Schema.decodeUnknownOption(MessageAuthorAttribution);
 
 const MAX_COLLAB_STREAMS = 64;
 
@@ -142,7 +139,6 @@ function bridge(
       close: (reason?: string) => void,
       signal: AbortSignal,
     ) => Promise<void>;
-    promptCollab: (payload: unknown) => Promise<unknown>;
   },
   signal: AbortSignal,
 ) {
@@ -200,13 +196,11 @@ function bridge(
         lastPong = true;
         return;
       }
-      if (op === "http" || op === "connect" || op === "collab-prompt") {
+      if (op === "http" || op === "connect") {
         const result =
           op === "http"
             ? localRequest(base, input.host, input.forwardedProto, value as HttpCall)
-            : op === "connect"
-              ? input.mint(value as string)
-              : input.promptCollab(value);
+            : input.mint(value as string);
         void result.then(
           (reply) => send("reply", id, JSON.stringify(reply)),
           () => send("reply", id, '{"status":503}'),
@@ -334,7 +328,6 @@ export const layer = Layer.effect(
     const projects = yield* ProjectStoreV2;
     const enrichment = yield* ProjectEnrichmentService;
     const events = yield* OrchestrationEventStore;
-    const random = yield* SecureRandom.SecureRandom;
     const viewerSidePanels = yield* ViewerSidePanels.make;
     const dockyardThreads = yield* DockyardThreads.DockyardThreads;
     const mint = Effect.fn("DockyardMachine.mint")(function* (thumbprint: string) {
@@ -448,65 +441,6 @@ export const layer = Layer.effect(
       );
       close(deleted ? "Thread deleted." : undefined);
     });
-    const promptCollab = Effect.fn("DockyardMachine.promptCollab")(function* (payload: unknown) {
-      if (!payload || typeof payload !== "object") {
-        return { status: 400, error: "Invalid collaborator prompt payload." };
-      }
-      const raw = payload as Record<string, unknown>;
-      const rawThreadId = typeof raw.threadId === "string" ? raw.threadId.trim() : "";
-      const text = typeof raw.text === "string" ? raw.text : "";
-      const authorOption = decodeAuthorAttribution(raw.author);
-      if (!rawThreadId || text.trim().length === 0 || Option.isNone(authorOption)) {
-        return { status: 400, error: "Invalid collaborator prompt payload." };
-      }
-      const threadId = ThreadId.make(rawThreadId);
-      const snapshotOption = yield* threads.getThreadSnapshot(threadId).pipe(Effect.option);
-      if (
-        Option.isNone(snapshotOption) ||
-        snapshotOption.value.projection.thread.deletedAt !== null ||
-        snapshotOption.value.projection.thread.archivedAt !== null
-      ) {
-        return { status: 404, error: "Thread not found." };
-      }
-      const hasActiveRun = snapshotOption.value.projection.runs.some(
-        (r) =>
-          r.status === "running" ||
-          r.status === "queued" ||
-          r.status === "preparing" ||
-          r.status === "starting" ||
-          r.status === "waiting",
-      );
-      const dispatchMode = hasActiveRun
-        ? ({ type: "queue_after_active" } as const)
-        : ({ type: "start_immediately" } as const);
-      const commandId = CommandId.make("collab:" + (yield* random.uuidV4().pipe(Effect.orDie)));
-      const messageId = MessageId.make("msg:" + (yield* random.uuidV4().pipe(Effect.orDie)));
-      const dispatched = yield* threads
-        .dispatch({
-          type: "message.dispatch",
-          commandId,
-          threadId,
-          messageId,
-          text,
-          attachments: [],
-          context: { version: 1, author: authorOption.value, records: [] },
-          createdBy: "user",
-          creationSource: "web",
-          dispatchMode,
-        })
-        .pipe(Effect.result);
-      if (dispatched._tag === "Failure") {
-        return {
-          status: 409,
-          error: dispatched.failure.message || "Failed to send prompt.",
-        };
-      }
-      return {
-        status: 200,
-        sequence: dispatched.success.sequence,
-        messageId,
-      };
-    });
     return yield* makeLink((key) =>
       Effect.scoped(
         Effect.gen(function* () {
@@ -606,7 +540,6 @@ export const layer = Layer.effect(
                     run(openCollab(threadId, `${url.protocol}//${host}`, emit, close), {
                       signal: collabSignal,
                     }),
-                  promptCollab: (payload) => run(promptCollab(payload)),
                 },
                 signal,
               ),

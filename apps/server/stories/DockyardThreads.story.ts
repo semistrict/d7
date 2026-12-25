@@ -5,6 +5,7 @@ describe("Spec: Dockyard 7 And Threads", () => {
   const story = Story.make({ name: "dockyard-threads", dockyard: true });
   const asker = Thread.ref("asker");
   const other = Thread.ref("other");
+  const author = { userId: "gh:1", displayName: "Alice Chen", text: "And the path?" };
 
   /** The asker has ended its turn on a question to the other thread. */
   const waiting = [
@@ -87,6 +88,10 @@ describe("Spec: Dockyard 7 And Threads", () => {
       Story.runs(other, ["running", "queued"]),
       Story.emit(Provider.turnCompleted(other)),
       Story.turnStarts(other, /And the host\?/),
+      Story.cloudDelivers(other, "from-the-web", "And the path?", { author }),
+      Story.runs(other, ["completed", "running", "queued"]),
+      Story.emit(Provider.turnCompleted(other)),
+      Story.turnStarts(other, /And the path\?/),
       Story.emit(Provider.turnCompleted(other)),
     ),
   );

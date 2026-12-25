@@ -737,14 +737,14 @@ describe("collaborator live ws and prompt endpoints", () => {
 
     const dispatchCollaboratorPrompt = vi.fn(
       async (input: { readonly threadId: string; readonly text: string }) => {
-        if (input.threadId === "thr_offline") {
+        if (input.threadId === "thr_gone") {
           return {
             ok: false as const,
-            status: 503,
-            error: "The thread owner's machine is currently offline.",
+            status: 409,
+            error: "This thread no longer takes messages.",
           };
         }
-        return { ok: true as const, sequence: 42, messageId: "msg:abc" };
+        return { ok: true as const, waiting: true };
       },
     );
 
@@ -778,7 +778,7 @@ describe("collaborator live ws and prompt endpoints", () => {
           myRole: viewerUserId === "gt:alice" ? "owner" : "view",
         };
       }
-      if (threadId === "thr_collab" || threadId === "thr_offline") {
+      if (threadId === "thr_collab" || threadId === "thr_gone") {
         return {
           threadId,
           environmentId: "env_alice",
@@ -897,7 +897,7 @@ describe("collaborator live ws and prompt endpoints", () => {
       aliceSession,
     );
     expect(okRes?.status).toBe(200);
-    expect(await okRes?.json()).toEqual({ ok: true, sequence: 42, messageId: "msg:abc" });
+    expect(await okRes?.json()).toEqual({ ok: true, waiting: true });
     expect(dispatchCollaboratorPrompt).toHaveBeenCalledWith({
       ownerUserId: "gt:alice",
       ownerDisplayName: "Alice Chen",
@@ -909,8 +909,8 @@ describe("collaborator live ws and prompt endpoints", () => {
       text: "Please run tests",
     });
 
-    const offlineRes = await handleDockyardMultiplayerRoutes(
-      new Request("https://acme.d7.example/api/dockyard/threads/thr_offline/prompt", {
+    const goneRes = await handleDockyardMultiplayerRoutes(
+      new Request("https://acme.d7.example/api/dockyard/threads/thr_gone/prompt", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ text: "Wake up" }),
@@ -918,7 +918,7 @@ describe("collaborator live ws and prompt endpoints", () => {
       env,
       aliceSession,
     );
-    expect(offlineRes?.status).toBe(503);
+    expect(goneRes?.status).toBe(409);
   });
 
   it("enforces ACLs on GET /live/ws and forwards verified headers to MachineDO", async () => {
@@ -2989,7 +2989,7 @@ describe("prompt suggestions and owner-only prompt dispatch", () => {
         JSON.stringify({ status: 200, sequence: 9, messageId: "msg:9" }),
       ]),
     );
-    expect(await dispatchPromise).toEqual({ ok: true, sequence: 9, messageId: "msg:9" });
+    expect(await dispatchPromise).toEqual({ ok: true, waiting: false });
   });
 
   it("supports creating, listing, mentioning, broadcasting, resolving, and isolating prompt suggestions", async () => {

@@ -11,6 +11,7 @@ import {
   MachineFrameJson,
 } from "@t3tools/contracts/dockyardProtocol";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
@@ -74,7 +75,7 @@ export function dockyardCloud(input: {
       }),
     ),
     connect: Effect.gen(function* () {
-      const frames = yield* Queue.unbounded<CloudFrame, never>();
+      const frames = yield* Queue.unbounded<CloudFrame, Cause.Done>();
       let answered = true;
       const socket = yield* Effect.acquireRelease(open, (opened) =>
         Effect.sync(() => opened.close()),

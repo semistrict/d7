@@ -237,7 +237,7 @@ export const cloudDelivers = (
   threadId: ThreadId,
   id: string,
   text: string,
-  options: Partial<Pick<Delivery, "mode" | "notice" | "sender">> & {
+  options: Partial<Pick<Delivery, "mode" | "notice" | "sender" | "author">> & {
     readonly releases?: string;
   } = {},
 ): Step =>

@@ -8,6 +8,7 @@ import {
   OrchestrationV2ThreadStreamItem,
 } from "@t3tools/contracts/orchestrationV2";
 import { SIDE_PANEL_PAGE_ROUTE_PREFIX, SharedSidePanelPages } from "@t3tools/contracts/sidePanel";
+import { WaitingPrompts } from "@t3tools/contracts/waitingPrompts";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import type { DockyardContext } from "~/lib/dockyardApi";
@@ -46,6 +47,7 @@ export type SharedThreadServerFrame =
       readonly snapshot: SyncedThreadSnapshot;
     }
   | SharedSidePanelPages
+  | WaitingPrompts
   | { readonly type: "revoked"; readonly reason: string }
   | { readonly type: "error"; readonly message: string }
   | { readonly type: "pong" };
@@ -63,6 +65,8 @@ export interface SharedThreadStreamState extends ThreadStreamState {
   readonly lastError: string | null;
   /** Where to look at the thread's local pages that are running on its owner's machine. */
   readonly sidePanelPages: SharedSidePanelPages["pages"];
+  /** The viewer's own prompts that the thread's machine has not taken yet. */
+  readonly waitingPrompts: WaitingPrompts["prompts"];
 }
 
 export type SharedThreadStreamAction =
@@ -78,12 +82,14 @@ export const initialSharedThreadStreamState: SharedThreadStreamState = {
   terminalError: null,
   lastError: null,
   sidePanelPages: [],
+  waitingPrompts: [],
 };
 
 const decodeThreadStreamItem = Schema.decodeUnknownOption(
   Schema.toCodecJson(OrchestrationV2ThreadStreamItem),
 );
 const decodeSidePanelPages = Schema.decodeUnknownOption(SharedSidePanelPages);
+const decodeWaitingPrompts = Schema.decodeUnknownOption(WaitingPrompts);
 const decodeThreadProjection = Schema.decodeUnknownOption(
   Schema.toCodecJson(OrchestrationV2ThreadProjection),
 );
@@ -196,6 +202,8 @@ export function parseSharedThreadServerFrame(raw: string): SharedThreadServerFra
         pages: decoded.value.pages.filter(({ url }) => isSidePanelPageUrl(url)),
       };
     }
+    case "waiting-prompts":
+      return Option.getOrNull(decodeWaitingPrompts(parsed));
     case "revoked": {
       return {
         type: "revoked",
@@ -310,6 +318,9 @@ export function applySharedThreadStreamAction(
     }
     case "side-panels": {
       return { ...state, sidePanelPages: action.pages };
+    }
+    case "waiting-prompts": {
+      return { ...state, waitingPrompts: action.prompts };
     }
     case "revoked": {
       return {

@@ -10,6 +10,7 @@ import {
   type ThreadState,
 } from "@t3tools/contracts/dockyardProtocol";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { WaitingPrompts } from "@t3tools/contracts/waitingPrompts";
 import * as Schema from "effect/Schema";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
@@ -121,7 +122,7 @@ function createCloud() {
     for (let round = 0; round < 20; round += 1) {
       const due = [...machines.values()].filter(({ state }) => {
         const at = state.alarmAt();
-        return at !== null && at <= Date.now();
+        return at !== null && at <= vi.getMockedSystemTime()!.getTime();
       });
       if (due.length === 0) return;
       for (const { record, state } of due) {
@@ -135,7 +136,7 @@ function createCloud() {
   return {
     settle,
     async pass(ms: number) {
-      vi.setSystemTime(Date.now() + ms);
+      vi.setSystemTime(vi.getMockedSystemTime()!.getTime() + ms);
       await settle();
     },
     /** An outdated machine is online, but its T3 Code is from before this connection. */
@@ -157,7 +158,7 @@ const finished = (id: string, text?: string): ThreadState => ({
   lastTurn: {
     id,
     outcome: "completed",
-    endedAt: new Date(Date.now()).toISOString(),
+    endedAt: vi.getMockedSystemTime()!.toISOString(),
     ...(text === undefined ? {} : { text }),
   },
 });
@@ -294,7 +295,7 @@ describe("questions between threads", () => {
         id: "turn-1",
         outcome: "failed",
         error: "No credit",
-        endedAt: new Date(Date.now()).toISOString(),
+        endedAt: vi.getMockedSystemTime()!.toISOString(),
       },
     });
     await cloud.settle();
@@ -382,5 +383,94 @@ describe("questions between threads", () => {
     expect(await a.call(askB())).toMatchObject({ type: "refused" });
     b.record.save(b.environmentId, "thread:asked", "1", new ArrayBuffer(1));
     expect(await a.call(askB())).toMatchObject({ type: "asked", to: { environmentId: "env-b" } });
+  });
+});
+
+describe("prompts from the web", () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.parse("2026-12-25T12:00:00Z") });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  /** The owner's thread page, and what it shows as waiting. */
+  async function openPage(machine: Awaited<ReturnType<ReturnType<typeof createCloud>["link"]>>) {
+    const socket = await upgradeSocket(() =>
+      machine.record.fetch(
+        new Request("https://collab.internal/", {
+          headers: {
+            Upgrade: "websocket",
+            "X-D7-Thread-Id": "t",
+            "X-D7-Owner-User-Id": OWNER,
+            "X-D7-User-Id": OWNER,
+            "X-D7-Org-Id": "org",
+            "X-D7-Role": "owner",
+          },
+        }),
+      ),
+    );
+    return {
+      send: (text: string) =>
+        machine.record.dispatchCollaboratorPrompt({
+          ownerUserId: OWNER,
+          ownerDisplayName: "Alice",
+          threadId: "t",
+          actingUserId: OWNER,
+          actingDisplayName: "Alice",
+          actingLogin: "alice",
+          actingAvatarUrl: null,
+          text,
+        }),
+      waiting: () =>
+        socket.sent
+          .map((raw) => JSON.parse(raw) as WaitingPrompts)
+          .findLast(({ type }) => type === "waiting-prompts")!.prompts,
+    };
+  }
+
+  it("shows a prompt as sent once the machine takes it, or gives it back when it cannot", async () => {
+    const machine = await createCloud().link("a");
+    const page = await openPage(machine);
+
+    const sent = page.send("Run the tests");
+    expect(machine.take("t")).toMatchObject([
+      { text: "Run the tests", mode: "queue", author: { userId: OWNER, displayName: "Alice" } },
+    ]);
+    expect(await sent).toEqual({ ok: true, waiting: false });
+
+    const refused = page.send("Run them again");
+    machine.take("t", "it was archived.");
+    expect(await refused).toMatchObject({ ok: false, status: 409 });
+    expect(page.waiting()).toEqual([]);
+  });
+
+  it("keeps prompts for a machine that is off until it returns, a day passes, or they are cancelled", async () => {
+    const cloud = createCloud();
+    const machine = await cloud.link("a");
+    machine.disconnect();
+    const page = await openPage(machine);
+
+    expect(await page.send("first")).toEqual({ ok: true, waiting: true });
+    expect(await page.send("second")).toEqual({ ok: true, waiting: true });
+    expect(page.waiting()).toMatchObject([
+      { text: "first", failure: null },
+      { text: "second", failure: null },
+    ]);
+    expect(machine.record.cancelPrompt("gh:mallory", "t", page.waiting()[0]!.id)).toBe(false);
+    expect(machine.record.cancelPrompt(OWNER, "t", page.waiting()[0]!.id)).toBe(true);
+    await machine.connect();
+    expect(machine.take("t")).toMatchObject([{ text: "second" }]);
+    expect(page.waiting()).toEqual([]);
+
+    machine.disconnect();
+    await page.send("third");
+    await cloud.pass(24 * HOUR);
+    expect(page.waiting()).toMatchObject([{ text: "third", failure: "expired" }]);
+    await machine.connect();
+    expect(machine.take("t")).toEqual([]);
+    machine.record.cancelPrompt(OWNER, "t", page.waiting()[0]!.id);
+    expect(page.waiting()).toEqual([]);
+    expect(machine.state.alarmAt()).toBeNull();
   });
 });

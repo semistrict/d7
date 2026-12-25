@@ -14,6 +14,7 @@ import {
   ThreadId,
   TrimmedNonEmptyString,
 } from "./baseSchemas.ts";
+import { MessageAuthorAttribution } from "./composerContext.ts";
 import { ProviderInteractionMode, RuntimeMode } from "./providerPolicy.ts";
 import { ThreadHold, ThreadHoldId } from "./threadHold.ts";
 
@@ -51,6 +52,8 @@ export const Delivery = Schema.Struct({
       outcome: Schema.Literals(["updated", "failed"]),
     }),
   ),
+  /** The person who wrote it. Without one the message is an agent's, or Dockyard 7's own. */
+  author: Schema.optional(MessageAuthorAttribution),
   /** The thread whose agent wrote it. */
   sender: Schema.optional(
     Schema.Struct({

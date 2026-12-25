@@ -96,6 +96,10 @@ export class MachineLink {
     );
   }
 
+  get connected(): boolean {
+    return this.ready !== undefined;
+  }
+
   private send(frame: CloudFrame) {
     try {
       this.ready?.send(encodeFrame(frame));
