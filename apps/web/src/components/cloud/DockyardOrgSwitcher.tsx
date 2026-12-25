@@ -22,11 +22,7 @@ import { requestConfirmDialog } from "~/confirmDialog";
 import { ensureLocalApi } from "~/localApi";
 import { usePrimaryEnvironment } from "~/state/environments";
 import { useAtomCommand } from "~/state/use-atom-command";
-import {
-  primaryLinkIsAppSignIn,
-  setLocalDockyardLinkState,
-  useLocalDockyardLinkState,
-} from "../settings/DockyardMachines";
+import { setLocalDockyardLinkState, useLocalDockyardLinkState } from "../settings/DockyardMachines";
 import {
   clearDockyardContext,
   DOCKYARD_ORIGIN,
@@ -101,12 +97,7 @@ function LocalDockyardAccountSwitcher() {
   const command = useAtomCommand(dockyardLink, { reportFailure: false });
   const [busy, setBusy] = useState(false);
 
-  if (
-    isDockyardCloud() ||
-    !primaryLinkIsAppSignIn() ||
-    !environmentId ||
-    linkState?.status !== "linked"
-  ) {
+  if (isDockyardCloud() || !environmentId || linkState?.status !== "linked") {
     return signInOffered ? (
       <SidebarMenu data-dockyard-org-switcher="signed-out">
         <DockyardSignInSidebarItem />

@@ -258,20 +258,17 @@ export function useLocalDockyardLinkState(
   );
 }
 
-/** The browser-hosted server works without an account, so signing in is only offered in Settings. */
-const signInOptional = rekernel !== undefined;
+/** The server runs in this page, on the Linux that `apps/d7mini` boots. */
+const serverRunsInPage = rekernel !== undefined;
 
 /** The server that served this page is on this computer, so it can finish a sign-in by redirect. */
 const servedFromThisComputer = () =>
-  !isElectron && !signInOptional && isLoopbackHostname(location.hostname);
+  !isElectron && !serverRunsInPage && isLoopbackHostname(location.hostname);
 
-/** The primary environment belongs to whoever uses this app, so its link is this app's sign-in. */
-export const primaryLinkIsAppSignIn = () =>
-  isElectron || signInOptional || servedFromThisComputer();
-
+/** Asks whoever may manage this app's server to sign in. The dialog stays until they have. */
 export function DockyardSignIn() {
   const primary = usePrimaryEnvironment();
-  if (!primary || isDockyardCloud() || !primaryLinkIsAppSignIn()) return null;
+  if (!primary || isDockyardCloud()) return null;
   return (
     <LocalDockyardLink key={primary.environmentId} environmentId={primary.environmentId} startup />
   );
@@ -309,7 +306,7 @@ export function LocalDockyardLink({
     const check = async () => {
       const result = await command({
         target: { environmentId },
-        action: startup && !status && !signInOptional ? "startup" : "status",
+        action: startup && !status ? "startup" : "status",
       });
       if (stale) return;
       if (result._tag === "Failure") {
@@ -380,11 +377,10 @@ export function LocalDockyardLink({
     ? gt`Connected as ${{ account: linkedAccountLabel }}`
     : gt`Connected`;
   // The browser-hosted server cannot hold open the connection that syncing needs.
-  const description = signInOptional
+  const description = serverRunsInPage
     ? gt`Use workstreams and the orb with your Dockyard 7 account. Threads and files stay in this browser.`
     : gt`Sync thread history and project details with your GitHub account on Dockyard 7. Files and execution stay on this machine.`;
   if (startup) {
-    if (signInOptional) return null;
     if ((!state && !failed && !busy) || linked) return null;
     const actionLabel = failed
       ? gt`Try again`
@@ -435,7 +431,7 @@ export function LocalDockyardLink({
             ? gt`Could not connect. Try again.`
             : waiting
               ? gt`Complete sign-in in your browser.`
-              : linked && !signInOptional
+              : linked && !serverRunsInPage
                 ? gt`Signing out stops remote access and sync. Your history stays in D7.`
                 : description
         }
