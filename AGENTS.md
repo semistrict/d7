@@ -94,6 +94,9 @@ For this project (`semistrict/d7`), push completed changes to `origin/main` and 
 Verify the production deployment of the pushed commit before handing back. Never force-push over
 someone else's work. If the user asks for discussion or a different delivery path, follow that request.
 
+Hotbed workspaces pre-install the pinned `node`, `pnpm`, `vp`, `node_modules`, and test runtimes via `.hotbed/steps/`.
+Run `hotbed run -- vp test run <files>` or `hotbed run -- vp run check <paths>` directly without installing Node or dependencies ad hoc.
+
 ## Pull requests
 
 - Never make a PR unless the developer explicitly asks you to do so.
