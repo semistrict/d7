@@ -23,7 +23,8 @@ Dockyard 7 on Cloudflare Workers is a hosted web/mobile shell and relay control 
 
 ## The orb's OpenAI key
 
-- Every linked machine's orb runs on this Worker's `OPENAI_API_KEY` (`src/http/orb-routes.ts`), in every organization. The key must never be sent to a machine: its owner could read it, and we pay for what it is used for.
+- Every linked machine's orb runs on this Worker's `OPENAI_API_KEY` (`src/http/orb-routes.ts`), in every organization. The key must never be sent to a machine or a page: whoever has it could read it, and we pay for what it is used for.
+- A page with no machine connected starts its call here itself, so the orb never depends on someone's computer being on. The Worker writes that call's instructions and tools; projects, threads and the orb's long-term memory live on machines, so it has none of them.
 - A machine chooses the orb's instructions and tools, so treat them as untrusted. The Worker decides the models, OpenAI's own tools, and what the page may send (`packages/shared/src/orbOpenAi.ts`).
 - Without the secret, machines fall back to their own saved key.
 

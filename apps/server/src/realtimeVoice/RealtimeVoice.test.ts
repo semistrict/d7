@@ -46,7 +46,7 @@ import {
   ORB_SUBAGENT_CLIENT_TOOLS,
   ORB_SUBAGENT_SERVER_TOOLS,
   REALTIME_VOICE_TOOLS,
-  realtimeVoiceToolsForMode,
+  realtimeVoiceToolsForReach,
 } from "./RealtimeVoiceToolDefinitions.ts";
 import { realtimeVoiceHttpApiLayer } from "./http.ts";
 
@@ -802,7 +802,7 @@ effectIt.effect(
   "gives all Mini-Orb tools directly to Orb and removes delegation tools when Mini-Orb is disabled",
   () =>
     Effect.sync(() => {
-      const directAll = realtimeVoiceToolsForMode(false);
+      const directAll = realtimeVoiceToolsForReach("machine");
       const names = new Set(directAll.map((t) => t.name));
 
       expect(names.has("send_to_mini_orb")).toBe(false);

@@ -1,6 +1,12 @@
 import { connectionDatabaseName, dockyardRelay } from "../cloud/publicConfig";
 import type { BlockingRpcOperationKind } from "@t3tools/client-runtime/rpc";
+import {
+  type OpenAiLiveSession,
+  type OrbCallInput,
+  RealtimeVoiceError,
+} from "@t3tools/contracts/realtimeVoice";
 import type { FlamingoIdentity } from "@t3tools/shared/flamingoEmbed";
+import { ORB_CALL_PATH } from "@t3tools/shared/orbOpenAi";
 import { getMessages, msg } from "gt-react";
 import { trackBlockingOperation } from "~/rpc/blockingOperationState";
 
@@ -151,13 +157,13 @@ async function fetchJson<T>(
     if (!contentType.includes("application/json")) {
       return { ok: false, error: `HTTP ${res.status}`, status: res.status };
     }
-    const body = (await res.json()) as T & { error?: string; code?: string };
+    const body = (await res.json()) as T & { error?: string; code?: string; reason?: string };
     if (!res.ok) {
       return {
         ok: false,
         error: body.error ?? `HTTP ${res.status}`,
         status: res.status,
-        ...(body.code ? { code: body.code } : {}),
+        ...((body.code ?? body.reason) ? { code: body.code ?? body.reason } : {}),
       };
     }
     return { ok: true, data: body };
@@ -288,6 +294,24 @@ export async function identifyToFlamingo(
   // A guest's session on this server says nothing about who they are in Dockyard 7.
   const signedOut = result.status === 401 || result.status === 403;
   return { ok: false, reason: signedOut ? "signed-out" : "unavailable" };
+}
+
+/** Starts an orb call that needs no machine, on Dockyard 7's own OpenAI key. */
+export async function startDockyardOrbCall(input: OrbCallInput): Promise<OpenAiLiveSession> {
+  const result = await fetchJson<OpenAiLiveSession>(ORB_CALL_PATH, {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+  if (result.ok) return result.data;
+  const { code } = result;
+  // The person here cannot fix Dockyard 7's key, so every other refusal reads as an outage.
+  throw new RealtimeVoiceError({
+    provider: "openai",
+    reason:
+      code === "rate-limit" || code === "model-unavailable" || code === "invalid-sdp"
+        ? code
+        : "unavailable",
+  });
 }
 
 export function listDockyardTeams(): Promise<

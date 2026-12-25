@@ -1,13 +1,25 @@
-import type {
-  OpenAiLiveSession,
-  OpenAiLiveSessionInput,
-  RealtimeVoiceErrorReason,
+import {
+  type OpenAiLiveSession,
+  type OpenAiLiveSessionInput,
+  type OrbCallInput,
+  type RealtimeVoiceErrorReason,
+  realtimeVoiceModelSupportsVideo,
 } from "@t3tools/contracts/realtimeVoice";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
+import {
+  type OrbReach,
+  buildOpenAiLiveBackendInstructions,
+  buildOpenAiLiveFrontendInstructions,
+  realtimeVoiceToolsForReach,
+} from "./realtimeVoiceTools.ts";
+
+/** A linked machine starts its page's call here. */
 export const ORB_SESSION_PATH = "/api/dockyard/orb/session";
 export const ORB_SUMMARY_PATH = "/api/dockyard/orb/summary";
+/** A signed-in page starts its own call here when no machine is connected. */
+export const ORB_CALL_PATH = "/api/dockyard/orb/call";
 
 const DELEGATION_MODEL = "gpt-5.4-mini";
 const SUMMARY_MODEL = "gpt-4.1-mini";
@@ -30,6 +42,55 @@ export const ORB_CLIENT_EVENTS = [
 export interface OrbOpenAiRequest {
   readonly url: string;
   readonly body: Readonly<Record<string, unknown>>;
+}
+
+/** The recent turns a new call starts from. Never ends on a user turn, which would get answered. */
+export function orbCallHistory(
+  messages: ReadonlyArray<{ readonly role: "user" | "assistant" | "tool"; readonly text: string }>,
+): OpenAiLiveSessionInput["history"] {
+  const recentTurns = messages
+    .flatMap(({ role, text }) =>
+      role === "tool" || text.trim().length === 0
+        ? []
+        : [{ role, text: text.trim().slice(0, 800) }],
+    )
+    .slice(-16);
+  while (recentTurns.at(-1)?.role === "user") recentTurns.pop();
+  return recentTurns;
+}
+
+/** Adds the orb's instructions and tools to a call. */
+export function openAiLiveSessionInput(
+  call: Omit<OrbCallInput, "uiContext"> & {
+    readonly uiContext?: string | undefined;
+    readonly memoryContext?: string;
+  },
+  reach: OrbReach,
+): OpenAiLiveSessionInput {
+  const { sdp, model, voice, speechEagerness, history, speechRate } = call;
+  const context = {
+    reach,
+    ...(call.uiContext ? { uiContext: call.uiContext } : {}),
+    ...(call.memoryContext ? { memoryContext: call.memoryContext } : {}),
+  };
+  return {
+    // pion/sdp requires CRLF line endings with a trailing CRLF; trimming strips it and causes EOF.
+    sdp: `${sdp.replace(/\r?\n/g, "\r\n").replace(/(?:\r\n)+$/, "")}\r\n`,
+    model,
+    voice,
+    speechEagerness,
+    history,
+    instructions: buildOpenAiLiveFrontendInstructions({
+      ...context,
+      speechRate,
+      supportsVideo: realtimeVoiceModelSupportsVideo(model),
+    }),
+    delegation: {
+      instructions: buildOpenAiLiveBackendInstructions(context),
+      effort: reach === "mini-orb" ? "low" : "medium",
+      tools: realtimeVoiceToolsForReach(reach),
+    },
+  };
 }
 
 /** `safetyIdentifier` names the person to OpenAI, so that abuse is not held against the whole key. */
