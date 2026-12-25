@@ -12,7 +12,7 @@ import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
-import { WifiOffIcon } from "lucide-react";
+import { FolderSyncIcon, WifiOffIcon } from "lucide-react";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import { environmentCatalog } from "../../connection/catalog";
 import { retryClerkLoad } from "../clerk/clerkLoadFailure";
@@ -22,6 +22,7 @@ import {
   useEnvironmentDisconnectDelay,
   useEnvironmentStateHeldFor,
 } from "../../hooks/useEnvironmentDisconnectDelay";
+import { usePendingHostFolder, useReconnectHostFolder } from "../../rekernel/hostFolders";
 import { serverEnvironment } from "../../state/server";
 import { type EnvironmentPresentation } from "../../state/environments";
 import type { ComposerBannerStackItem } from "./ComposerBannerStack";
@@ -55,6 +56,10 @@ interface SystemComposerBannersInput {
   readonly activeEnvironmentUnavailable: boolean;
   readonly activeEnvironmentUnavailableState: EnvironmentUnavailableState | null;
   readonly activeThreadEnvironmentId: EnvironmentId | null;
+  readonly activeProject: {
+    readonly environmentId: EnvironmentId;
+    readonly workspaceRoot: string;
+  } | null;
   readonly serverConfig: EnvironmentPresentation["serverConfig"] | null;
   readonly hasMultipleRegisteredEnvironments: boolean;
   readonly automaticEnvironment: boolean;
@@ -63,7 +68,8 @@ interface SystemComposerBannersInput {
 
 /**
  * The composer banners about the machine itself: offline or reconnecting,
- * a server update, and auto-balanced machines that need one.
+ * a server update, auto-balanced machines that need one, and a project folder
+ * the browser has to be allowed to open again.
  */
 export function useSystemComposerBanners(input: SystemComposerBannersInput) {
   const {
@@ -71,6 +77,7 @@ export function useSystemComposerBanners(input: SystemComposerBannersInput) {
     activeEnvironmentUnavailable,
     activeEnvironmentUnavailableState,
     activeThreadEnvironmentId,
+    activeProject,
     serverConfig,
     hasMultipleRegisteredEnvironments,
     automaticEnvironment,
@@ -81,6 +88,8 @@ export function useSystemComposerBanners(input: SystemComposerBannersInput) {
   const navigate = useNavigate();
   const router = useRouter();
   const onRoute = useOwnerWindow() === window;
+  const pendingFolder = usePendingHostFolder(activeProject === null ? [] : [activeProject]);
+  const reconnectFolder = useReconnectHostFolder();
   const retryEnvironment = useAtomCommand(environmentCatalog.retryNow, { reportFailure: false });
   const setEnvironmentEnabled = useAtomCommand(environmentCatalog.setEnabled, {
     reportFailure: false,
@@ -306,6 +315,21 @@ export function useSystemComposerBanners(input: SystemComposerBannersInput) {
               },
             }
           : {}),
+      });
+    }
+    if (pendingFolder !== null) {
+      items.push({
+        id: `host-folder:${pendingFolder.path}`,
+        variant: "warning",
+        group: "environment",
+        icon: <FolderSyncIcon />,
+        title: gt`${{ folder: pendingFolder.name }} is disconnected`,
+        description: pendingFolder.error ?? gt`Allow access so agents can use its files.`,
+        actions: (
+          <Button size="xs" variant="ghost" onClick={() => void reconnectFolder(pendingFolder)}>
+            <T>Reconnect</T>
+          </Button>
+        ),
       });
     }
     if (autoBalanceUpdateBanner) items.push(autoBalanceUpdateBanner);

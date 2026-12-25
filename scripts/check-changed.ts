@@ -601,6 +601,7 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
       file.startsWith("patches/") ||
       file.startsWith("apps/mobile/deps/") ||
       file.startsWith("apps/web/deps/") ||
+      file.startsWith("apps/d7mini/deps/") ||
       path.basename(file) === "package.json",
   );
 
@@ -630,6 +631,7 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
       for (const extra of [
         "apps/mobile/deps",
         "apps/web/deps",
+        "apps/d7mini/deps",
         "patches",
         ".pnpmfile.cjs",
         ".npmrc",

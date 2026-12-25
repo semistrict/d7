@@ -10,6 +10,7 @@ import { isWebUrl } from "@t3tools/shared/url";
 import { requestConfirmDialog } from "./confirmDialog";
 import { dismissContextMenu, showContextMenuFallback } from "./contextMenuFallback";
 import { syncBrowserPreferences } from "./clientPersistenceStorage";
+import { canMountHostFolders, rekernel } from "./rekernel/bridge";
 
 let cachedApi: LocalApi | undefined;
 
@@ -17,8 +18,12 @@ export function createLocalApi(): LocalApi {
   return {
     dialogs: {
       pickFolder: async (options) => {
-        if (!window.desktopBridge) return null;
-        return window.desktopBridge.pickFolder(options);
+        if (window.desktopBridge) return window.desktopBridge.pickFolder(options);
+        if (!canMountHostFolders) return null;
+        const folder = await rekernel?.mountHostFolder(
+          options?.initialPath ? { parentPath: options.initialPath } : undefined,
+        );
+        return folder?.path ?? null;
       },
       confirm: async (message, options?: ConfirmDialogOptions) => {
         return requestConfirmDialog(message, options) ?? false;

@@ -22,6 +22,7 @@ import {
   DOCKYARD_ORIGIN,
   refreshDockyardContextNow,
 } from "~/lib/dockyardApi";
+import { rekernel } from "~/rekernel/bridge";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { useEnvironmentCanConfigureRelay, useEnvironmentScope } from "~/state/session";
 import { ensureLocalApi } from "~/localApi";
@@ -257,10 +258,20 @@ export function useLocalDockyardLinkState(
   );
 }
 
+/** The browser-hosted server works without an account, so signing in is only offered in Settings. */
+const signInOptional = rekernel !== undefined;
+
+/** The server that served this page is on this computer, so it can finish a sign-in by redirect. */
+const servedFromThisComputer = () =>
+  !isElectron && !signInOptional && isLoopbackHostname(location.hostname);
+
+/** The primary environment belongs to whoever uses this app, so its link is this app's sign-in. */
+export const primaryLinkIsAppSignIn = () =>
+  isElectron || signInOptional || servedFromThisComputer();
+
 export function DockyardSignIn() {
   const primary = usePrimaryEnvironment();
-  if (!primary || isDockyardCloud() || (!isElectron && !isLoopbackHostname(location.hostname)))
-    return null;
+  if (!primary || isDockyardCloud() || !primaryLinkIsAppSignIn()) return null;
   return (
     <LocalDockyardLink key={primary.environmentId} environmentId={primary.environmentId} startup />
   );
@@ -298,7 +309,7 @@ export function LocalDockyardLink({
     const check = async () => {
       const result = await command({
         target: { environmentId },
-        action: startup && !status ? "startup" : "status",
+        action: startup && !status && !signInOptional ? "startup" : "status",
       });
       if (stale) return;
       if (result._tag === "Failure") {
@@ -328,7 +339,7 @@ export function LocalDockyardLink({
   }, [environmentId, command, configure, write, waiting, startup, status]);
   if (!configure || !write || state?.status === "disabled") return null;
   const start = async () => {
-    if (!isElectron && isLoopbackHostname(location.hostname)) {
+    if (servedFromThisComputer()) {
       setBusy(true);
       window.location.assign("/api/dockyard/browser-login");
       return;
@@ -368,8 +379,12 @@ export function LocalDockyardLink({
   const linkedTitle = linkedAccountLabel
     ? gt`Connected as ${{ account: linkedAccountLabel }}`
     : gt`Connected`;
-  const description = gt`Sync thread history and project details with your GitHub account on Dockyard 7. Files and execution stay on this machine.`;
+  // The browser-hosted server cannot hold open the connection that syncing needs.
+  const description = signInOptional
+    ? gt`Use the orb with your Dockyard 7 account. Threads and files stay in this browser.`
+    : gt`Sync thread history and project details with your GitHub account on Dockyard 7. Files and execution stay on this machine.`;
   if (startup) {
+    if (signInOptional) return null;
     if ((!state && !failed && !busy) || linked) return null;
     const actionLabel = failed
       ? gt`Try again`
@@ -420,7 +435,7 @@ export function LocalDockyardLink({
             ? gt`Could not connect. Try again.`
             : waiting
               ? gt`Complete sign-in in your browser.`
-              : linked
+              : linked && !signInOptional
                 ? gt`Signing out stops remote access and sync. Your history stays in D7.`
                 : description
         }

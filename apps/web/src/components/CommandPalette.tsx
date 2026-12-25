@@ -54,7 +54,11 @@ import {
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedProjectRef } from "@t3tools/contracts/environment";
 import type { FilesystemBrowseResult } from "@t3tools/contracts/filesystem";
-import { type DesktopWslState, PRIMARY_LOCAL_ENVIRONMENT_ID } from "@t3tools/contracts/ipc";
+import {
+  type DesktopWslState,
+  type PickFolderOptions,
+  PRIMARY_LOCAL_ENVIRONMENT_ID,
+} from "@t3tools/contracts/ipc";
 import type { Project } from "@t3tools/contracts/project";
 import { resolveEnvironmentMachineKind } from "@t3tools/contracts/server";
 import { SourceControlProviderKind } from "@t3tools/contracts/sourceControl";
@@ -72,6 +76,7 @@ import {
   CornerLeftUpIcon,
   FileSearchIcon,
   FolderGit2Icon,
+  FolderInputIcon,
   FolderIcon,
   FolderPlusIcon,
   MessageSquareDashedIcon,
@@ -131,6 +136,7 @@ import { dispatchLiveVoiceAction } from "./liveVoice/LiveVoiceHost";
 import { useLiveVoiceStore } from "../liveVoice/liveVoiceStore";
 import { useStableCallback } from "../hooks/useStableCallback";
 import { readLocalApi } from "../localApi";
+import { canMountHostFolders, rekernel } from "../rekernel/bridge";
 import { desktopLocalBackendId } from "../connection/desktopLocal";
 import { filesystemEnvironment, useFilesystemReadAccess } from "../state/filesystem";
 import { projectEnvironment } from "../state/projects";
@@ -1367,6 +1373,41 @@ function OpenCommandPaletteDialog(props: {
     void navigate({ to: "/settings/source-control" });
   };
 
+  const canMountIn = (environmentId: EnvironmentId | null) =>
+    canMountHostFolders && environmentId !== null && environmentId === primaryEnvironmentId;
+
+  async function pickLocalFolder(options?: PickFolderOptions): Promise<string | null> {
+    try {
+      return (await readLocalApi()?.dialogs.pickFolder(options)) ?? null;
+    } catch (error) {
+      toastManager.add(
+        stackedThreadToast({
+          type: "error",
+          title: gt`Could not open the folder`,
+          description: thrownErrorMessage(error, messages) ?? gt`An error occurred.`,
+        }),
+      );
+      return null;
+    }
+  }
+
+  /** Without a parent path, the folder goes where the last one did. */
+  const addMountedFolderProject = useStableCallback(async (environmentId: EnvironmentId) => {
+    const closeProjectView = captureProjectViewClose();
+    const path = await pickLocalFolder();
+    if (path === null) return;
+    await handleAddProjectForEnvironment(
+      {
+        environmentId,
+        rawCwd: path,
+        platform: "Linux",
+        currentProjectCwd: null,
+        pathSource: "picked",
+      },
+      closeProjectView,
+    );
+  });
+
   const buildAddProjectSourceGroups = (
     environmentId: EnvironmentId,
     readinessBySource: AddProjectRemoteSourceReadiness,
@@ -1377,8 +1418,10 @@ function OpenCommandPaletteDialog(props: {
         kind: "action",
         value: localActionValue,
         searchTerms: ["local", "folder", "directory", "browse"],
-        title: gt`Local folder`,
-        description: gt`Browse a folder on disk`,
+        title: canMountIn(environmentId) ? gt`Folder in Linux` : gt`Local folder`,
+        description: canMountIn(environmentId)
+          ? gt`Browse the disk of the Linux in this browser`
+          : gt`Browse a folder on disk`,
         icon:
           pendingBrowseItemValue === localActionValue ? (
             <Spinner size="md" tone="muted" aria-hidden />
@@ -1391,6 +1434,19 @@ function OpenCommandPaletteDialog(props: {
         },
       },
     ];
+
+    if (canMountIn(environmentId)) {
+      sourceItems.unshift({
+        kind: "action",
+        value: `action:add-project:${environmentId}:mount`,
+        searchTerms: ["local", "folder", "directory", "mount", "computer", "host"],
+        title: gt`Folder on this computer`,
+        description: gt`Mount the original files in ${{ path: rekernel?.getHostMountParent() ?? "/" }}`,
+        icon: <FolderInputIcon className={ITEM_ICON_CLASS} />,
+        keepOpen: true,
+        run: () => addMountedFolderProject(environmentId),
+      });
+    }
 
     if (newProjectsRootFor(environmentId) !== null) {
       sourceItems.unshift({
@@ -2430,10 +2486,10 @@ function OpenCommandPaletteDialog(props: {
   // would fail on the claimed folder and supersede the add that succeeds.
   const addProjectSubmission = useRef<AddProjectSubmission | null>(null);
   const pendingAddProjects = useRef(new Map<string, AddProjectSubmission>());
-  const handleAddProjectForEnvironment = async (
+  async function handleAddProjectForEnvironment(
     input: AddProjectInput,
     closeProjectView = captureProjectViewClose(),
-  ) => {
+  ) {
     // The trimmed path would name the folder's sibling and open or create the wrong project.
     if (
       input.pathSource === "picked" &&
@@ -2484,7 +2540,7 @@ function OpenCommandPaletteDialog(props: {
       setIsAddingProject(pendingAddProjects.current.size > 0);
       if (isLatest()) addProjectSubmission.current = null;
     }
-  };
+  }
   const addProjectForEnvironment = async (
     input: AddProjectInput,
     closeProjectView: () => void,
@@ -3296,8 +3352,8 @@ function OpenCommandPaletteDialog(props: {
       ? browseEnvironmentId === primaryEnvironmentId ||
         (browseEnvironmentIsDesktopLocal && browseDesktopInstanceId !== null)
       : workspaceCanUseFileManager) &&
-    typeof window !== "undefined" &&
-    window.desktopBridge !== undefined;
+    ((typeof window !== "undefined" && window.desktopBridge !== undefined) ||
+      canMountIn(browseEnvironmentId));
   const fileManagerInitialPath = (() => {
     if (!canOpenProjectFromFileManager) {
       return undefined;
@@ -3549,10 +3605,6 @@ function OpenCommandPaletteDialog(props: {
     if (!canOpenProjectFromFileManager || isPickingProjectFolder) {
       return;
     }
-    const api = readLocalApi();
-    if (!api) {
-      return;
-    }
 
     const closeProjectView = captureProjectViewClose();
     const paletteAtPick = useCommandPaletteStore.getState();
@@ -3564,32 +3616,26 @@ function OpenCommandPaletteDialog(props: {
 
     setIsPickingProjectFolder(true);
     let pickedPath: string | null = null;
-    let desktopWslState: DesktopWslState | null = null;
-    try {
-      desktopWslState =
-        browseEnvironmentId === primaryEnvironmentId && browseEnvironmentPlatform === "Linux"
-          ? ((await window.desktopBridge?.getWslState().catch(() => null)) ?? null)
-          : null;
-      // WSL-only primaries need their pool id from desktop settings; the native picker converts WSL UNC
-      // paths.
-      const pickerTargetEnvironmentId = resolveProjectPickerTarget({
-        browseEnvironmentId,
-        primaryEnvironmentId,
-        desktopInstanceId: browseDesktopInstanceId,
-        wslConfiguration: desktopWslState,
-      });
-      const pickerOptions = {
-        ...(fileManagerInitialPath ? { initialPath: fileManagerInitialPath } : {}),
-        ...(pickerTargetEnvironmentId ? { targetEnvironmentId: pickerTargetEnvironmentId } : {}),
-      };
-      if (!folderSelectionIsStale()) {
-        pickedPath = await api.dialogs.pickFolder(
-          Object.keys(pickerOptions).length > 0 ? pickerOptions : undefined,
-        );
-      }
-    } catch {
-      setIsPickingProjectFolder(false);
-      return;
+    let desktopWslState: DesktopWslState | null =
+      browseEnvironmentId === primaryEnvironmentId && browseEnvironmentPlatform === "Linux"
+        ? ((await window.desktopBridge?.getWslState().catch(() => null)) ?? null)
+        : null;
+    // WSL-only primaries need their pool id from desktop settings; the native picker converts WSL UNC
+    // paths.
+    const pickerTargetEnvironmentId = resolveProjectPickerTarget({
+      browseEnvironmentId,
+      primaryEnvironmentId,
+      desktopInstanceId: browseDesktopInstanceId,
+      wslConfiguration: desktopWslState,
+    });
+    const pickerOptions = {
+      ...(fileManagerInitialPath ? { initialPath: fileManagerInitialPath } : {}),
+      ...(pickerTargetEnvironmentId ? { targetEnvironmentId: pickerTargetEnvironmentId } : {}),
+    };
+    if (!folderSelectionIsStale()) {
+      pickedPath = await pickLocalFolder(
+        Object.keys(pickerOptions).length > 0 ? pickerOptions : undefined,
+      );
     }
     setIsPickingProjectFolder(false);
     if (!pickedPath || folderSelectionIsStale()) {
@@ -3796,7 +3842,9 @@ function OpenCommandPaletteDialog(props: {
         void handleOpenProjectFromFileManager();
       }}
     >
-      {gt`Open in ${{ app: fileManagerName }}`}
+      {canMountIn(browseEnvironmentId)
+        ? gt`Mount a folder here`
+        : gt`Open in ${{ app: fileManagerName }}`}
     </CommandFooterAction>
   ) : isThreadSearchPending &&
     !isLinkedThreadSearch &&
