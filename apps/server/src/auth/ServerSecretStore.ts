@@ -211,6 +211,16 @@ export const make = Effect.gen(function* () {
       Effect.withSpan("ServerSecretStore.get", { attributes: routineSpan }),
     );
 
+  // Synced before it gets its final name, so a power cut never leaves an empty or missing secret.
+  const writeTemporary = (tempPath: string, value: Uint8Array) =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const file = yield* fileSystem.open(tempPath, { flag: "wx", mode: 0o600 });
+        yield* file.writeAll(value);
+        yield* file.sync;
+      }),
+    ).pipe(Effect.andThen(fileSystem.chmod(tempPath, 0o600)));
+
   const set: ServerSecretStore["Service"]["set"] = (name, value) =>
     resolveSecretPath(name).pipe(
       Effect.flatMap((secretPath) => setAt(name, secretPath, value)),
@@ -229,8 +239,7 @@ export const make = Effect.gen(function* () {
       Effect.flatMap((uuid) => {
         const tempPath = `${secretPath}.${uuid}.tmp`;
         return Effect.gen(function* () {
-          yield* fileSystem.writeFile(tempPath, value);
-          yield* fileSystem.chmod(tempPath, 0o600);
+          yield* writeTemporary(tempPath, value);
           yield* fileSystem.rename(tempPath, secretPath);
           yield* fileSystem.chmod(secretPath, 0o600);
         }).pipe(
@@ -263,14 +272,7 @@ export const make = Effect.gen(function* () {
       Effect.flatMap((uuid) => {
         const tempPath = `${secretPath}.${uuid}.tmp`;
         return Effect.gen(function* () {
-          yield* Effect.scoped(
-            Effect.gen(function* () {
-              const file = yield* fileSystem.open(tempPath, { flag: "wx", mode: 0o600 });
-              yield* file.writeAll(value);
-              yield* file.sync;
-            }),
-          );
-          yield* fileSystem.chmod(tempPath, 0o600);
+          yield* writeTemporary(tempPath, value);
           yield* fileSystem.link(tempPath, secretPath);
         }).pipe(
           Effect.ensuring(fileSystem.remove(tempPath).pipe(Effect.ignore)),
