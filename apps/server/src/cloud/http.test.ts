@@ -38,6 +38,7 @@ import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ExternalLauncher from "../process/externalLauncher.ts";
 import * as CliTokenManager from "./CliTokenManager.ts";
 import * as CloudLink from "./CloudLink.ts";
+import * as DockyardLink from "./DockyardLink.ts";
 import * as ConnectHttp from "./http.ts";
 import * as ConnectReachability from "./ConnectReachability.ts";
 import * as ManagedEndpointRuntime from "./ManagedEndpointRuntime.ts";
@@ -118,6 +119,15 @@ const layerLinkProofRoutes = HttpApiBuilder.layer(LinkProofTestApi).pipe(
         tunnelConnected: Stream.never,
         tunnelWanted: Stream.empty,
         withLinkStateLock: (effect) => effect,
+      }),
+    ),
+    Layer.succeed(
+      DockyardLink.DockyardLink,
+      DockyardLink.DockyardLink.of({
+        command: () => Effect.succeed({ status: "idle" }),
+        credentials: Effect.succeed(null),
+        prepareBrowserLogin: Effect.succeed(null),
+        completeBrowserLogin: () => Effect.succeed({ status: "idle" }),
       }),
     ),
     Layer.succeed(

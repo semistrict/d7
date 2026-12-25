@@ -439,28 +439,29 @@ export function LocalDockyardLink({
                 ? gt`Signing out stops remote access and sync. Your history stays in D7.`
                 : description
         }
-      >
-        <div className="flex gap-2">
-          {linked ? (
-            <Button
-              variant="outline"
-              disabled={busy}
-              onClick={() => void stop("signOut")}
-            >{gt`Sign out`}</Button>
-          ) : (
-            <Button disabled={busy} onClick={() => void start()}>
-              {failed
-                ? gt`Try again`
-                : waiting && isElectron
-                  ? gt`Open in browser`
-                  : gt`Sign in with GitHub`}
-            </Button>
-          )}
-          {linked || state?.status === "signedOut" ? (
-            <Unlink label={gt`This machine`} onUnlink={() => stop("unlink")} />
-          ) : null}
-        </div>
-      </SettingsRow>
+        control={
+          <div className="flex gap-2">
+            {linked ? (
+              <Button
+                variant="outline"
+                disabled={busy}
+                onClick={() => void stop("signOut")}
+              >{gt`Sign out`}</Button>
+            ) : (
+              <Button disabled={busy} onClick={() => void start()}>
+                {failed
+                  ? gt`Try again`
+                  : waiting && isElectron
+                    ? gt`Open in browser`
+                    : gt`Sign in with GitHub`}
+              </Button>
+            )}
+            {linked || state?.status === "signedOut" ? (
+              <Unlink label={gt`This machine`} onUnlink={() => stop("unlink")} />
+            ) : null}
+          </div>
+        }
+      />
     </SettingsSection>
   );
 }
