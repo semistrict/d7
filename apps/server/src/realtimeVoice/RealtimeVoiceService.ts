@@ -33,6 +33,7 @@ import { requireSettingsSecret } from "../secrets/settingsSecretValue.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as OrbOpenAi from "./OrbOpenAi.ts";
 import * as RealtimeVoiceConversationStore from "./RealtimeVoiceConversationStore.ts";
+import * as ThreadDesk from "./ThreadDesk.ts";
 import {
   buildGeminiLiveSetupPayload,
   realtimeVoiceToolsForReach,
@@ -67,6 +68,19 @@ const make = Effect.gen(function* () {
   const resolver = yield* SecretResolver.SecretResolver;
   const http = yield* HttpClient.HttpClient;
   const conversationStore = yield* RealtimeVoiceConversationStore.RealtimeVoiceConversationStore;
+  const threadDesk = yield* ThreadDesk.ThreadDesk;
+
+  /** A call without a briefing still works, so an unreadable one never stops it. */
+  const readBriefing = threadDesk.brief().pipe(
+    Effect.map((briefing) => ({
+      threadBriefing: encodeUnknownJson(briefing),
+      threadsNeedingUser: briefing.counts.needsYou,
+    })),
+    Effect.tapError((error) =>
+      Effect.logWarning("liveVoice.briefing.failed", { reason: error.message }),
+    ),
+    Effect.orElseSucceed(() => null),
+  );
 
   const configuredKeys = Effect.all({
     openai: orbOpenAi.configured,
@@ -114,7 +128,8 @@ const make = Effect.gen(function* () {
     const speechRate = clampRealtimeVoiceSpeechRate(input.speechRate);
     const speechEagerness = input.speechEagerness ?? DEFAULT_REALTIME_VOICE_SPEECH_EAGERNESS;
     const miniOrbEnabled = input.miniOrbEnabled !== false;
-    const [memoryContext, conversationSnapshot] = yield* Effect.all([
+    const [briefing, memoryContext, conversationSnapshot] = yield* Effect.all([
+      readBriefing,
       conversationStore.buildPromptMemory(),
       conversationStore.getSnapshot().pipe(
         Effect.orElseSucceed(() => ({
@@ -139,6 +154,7 @@ const make = Effect.gen(function* () {
         history,
         memoryContext,
         uiContext: input.uiContext,
+        threadBriefing: briefing?.threadBriefing,
       },
       miniOrbEnabled ? "mini-orb" : "machine",
     );
@@ -164,6 +180,7 @@ const make = Effect.gen(function* () {
       answerSdp: session.answerSdp,
       model,
       voice,
+      ...(briefing === null ? {} : { threadsNeedingUser: briefing.threadsNeedingUser }),
     } satisfies RealtimeVoiceSessionResult;
   });
 
@@ -180,7 +197,10 @@ const make = Effect.gen(function* () {
     const speechRate = clampRealtimeVoiceSpeechRate(input.speechRate);
     const miniOrbEnabled = input.miniOrbEnabled !== false;
     const sessionTools = realtimeVoiceToolsForReach(miniOrbEnabled ? "mini-orb" : "machine");
-    const memoryContext = yield* conversationStore.buildPromptMemory();
+    const [briefing, memoryContext] = yield* Effect.all([
+      readBriefing,
+      conversationStore.buildPromptMemory(),
+    ]);
     yield* Effect.forkDetach(conversationStore.compactIfNeeded(false).pipe(Effect.ignore));
     const setupPayload = buildGeminiLiveSetupPayload({
       model,
@@ -189,6 +209,7 @@ const make = Effect.gen(function* () {
       miniOrbEnabled,
       ...(input.thinkingLevel ? { thinkingLevel: input.thinkingLevel } : {}),
       ...(memoryContext ? { memoryContext } : {}),
+      ...(briefing === null ? {} : { threadBriefing: briefing.threadBriefing }),
       ...(input.uiContext ? { uiContext: input.uiContext } : {}),
       ...(input.resumptionHandle ? { resumptionHandle: input.resumptionHandle } : {}),
       ...(input.seedInitialHistory !== undefined
@@ -293,6 +314,7 @@ const make = Effect.gen(function* () {
       setupPayloadJson: encodeUnknownJson(setupPayload),
       model,
       voice,
+      ...(briefing === null ? {} : { threadsNeedingUser: briefing.threadsNeedingUser }),
     } satisfies RealtimeVoiceSessionResult;
   });
 

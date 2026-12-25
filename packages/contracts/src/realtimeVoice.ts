@@ -312,7 +312,13 @@ export const OrbSummaryInput = Schema.Struct({
 });
 export const OrbSummary = Schema.Struct({ text: Schema.String });
 
+const sessionBriefingFields = {
+  /** Threads that waited on the user when the call started. Absent when unknown. */
+  threadsNeedingUser: Schema.optionalKey(Schema.Int),
+};
+
 export const RealtimeVoiceWebRtcSessionResult = Schema.Struct({
+  ...sessionBriefingFields,
   transport: Schema.Literal("webrtc"),
   provider: Schema.Literal("openai"),
   sessionId: Schema.optionalKey(Schema.String),
@@ -321,7 +327,10 @@ export const RealtimeVoiceWebRtcSessionResult = Schema.Struct({
   voice: RealtimeVoiceName,
 });
 
+export type RealtimeVoiceWebRtcSessionResult = typeof RealtimeVoiceWebRtcSessionResult.Type;
+
 export const RealtimeVoiceWebSocketSessionResult = Schema.Struct({
+  ...sessionBriefingFields,
   transport: Schema.Literal("websocket"),
   provider: Schema.Literal("google"),
   websocketUrl: Schema.String,

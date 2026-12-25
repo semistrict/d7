@@ -64,6 +64,7 @@ export function openAiLiveSessionInput(
   call: Omit<OrbCallInput, "uiContext"> & {
     readonly uiContext?: string | undefined;
     readonly memoryContext?: string;
+    readonly threadBriefing?: string | undefined;
   },
   reach: OrbReach,
 ): OpenAiLiveSessionInput {
@@ -72,6 +73,7 @@ export function openAiLiveSessionInput(
     reach,
     ...(call.uiContext ? { uiContext: call.uiContext } : {}),
     ...(call.memoryContext ? { memoryContext: call.memoryContext } : {}),
+    ...(call.threadBriefing ? { threadBriefing: call.threadBriefing } : {}),
   };
   return {
     // pion/sdp requires CRLF line endings with a trailing CRLF; trimming strips it and causes EOF.

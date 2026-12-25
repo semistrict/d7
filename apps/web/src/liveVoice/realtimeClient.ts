@@ -24,6 +24,7 @@ import {
   type RealtimeVoiceProvider,
   type RealtimeVoiceSpeechEagerness,
   type RealtimeVoiceThinkingLevel,
+  type RealtimeVoiceWebRtcSessionResult,
   clampRealtimeVoiceSpeechRate,
   isRealtimeVoiceError,
   normalizeRealtimeVoiceModel,
@@ -51,6 +52,7 @@ import {
 import { OpenAiLiveTransport, type OpenAiLiveVideoMode } from "./openAiLiveSession";
 import { resetLiveVoiceAudioTelemetry, useLiveVoiceStore } from "./liveVoiceStore";
 import { isOrbWhistlePlaying, stopOrbWhistle, subscribeOrbWhistleState } from "./orbWhistleSynth";
+import { SpokenApprovalGate } from "./spokenApproval";
 import {
   buildUiContextSummary,
   executeClientRealtimeTool,
@@ -81,25 +83,30 @@ function recordOrbActiveAt(now = Date.now()): void {
   }
 }
 
-function buildFirstInvocationGreetingPrompt(now: number, lastActiveAt: number | null): string {
-  const hour = new Date(now).getHours();
-  const partOfDay =
-    hour < 5
-      ? "late night"
-      : hour < 12
-        ? "morning"
-        : hour < 17
-          ? "afternoon"
-          : hour < 21
-            ? "evening"
-            : "night";
+type OpeningPrompt = (threadsNeedingUser: number) => string | undefined;
+
+/** Orb speaks first when threads wait on the user, or when the user has been away a while. */
+function buildOpeningPrompt(
+  now: number,
+  lastActiveAt: number | null,
+  threadsNeedingUser: number,
+): string | undefined {
+  const awayMs = lastActiveAt === null ? null : now - lastActiveAt;
+  const beenAway = awayMs === null || awayMs >= ORB_GREETING_COOLDOWN_MS;
+  if (!beenAway && threadsNeedingUser === 0) return undefined;
   const localTime = new Date(now).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
   const gapPhrase =
-    lastActiveAt === null
+    awayMs === null
       ? "for the first time"
-      : `after about ${Math.max(2, Math.round((now - lastActiveAt) / (60 * 60 * 1000)))} hours away`;
+      : beenAway
+        ? `after about ${Math.round(awayMs / (60 * 60 * 1000))} hours away`
+        : "again after a short break";
+  const opening =
+    threadsNeedingUser > 0
+      ? `${threadsNeedingUser} of their threads ${threadsNeedingUser === 1 ? "is" : "are"} waiting on them. Skip the small talk: in 1-3 short sentences, say what each waiting thread needs, using the thread status in your instructions, then offer to pass on their answer.`
+      : "Nothing is waiting on them. In 1-2 short sentences, greet them and say what failed, is running or finished, using the thread status in your instructions. If you have no thread status, just greet them briefly.";
   // oxlint-disable-next-line t3code/no-untranslated-copy -- model-facing realtime prompt
-  return `[System: The user just summoned you ${gapPhrase} (local time is ${localTime}, ${partOfDay}). Give a warm, brief, playful one-sentence greeting tailored to the time of day and invite them to jump in. Do not mention this system note.]`;
+  return `[System: The user just summoned you ${gapPhrase} (local time is ${localTime}). ${opening} Do not mention this system note.]`;
 }
 
 const DIRECT_CLIENT_TOOL_NAMES = new Set<string>([
@@ -141,6 +148,8 @@ const TOOL_STATUS_LABELS: Readonly<Record<string, string>> = {
   control_call: "Wrapping up…",
   list_projects: "Checking projects…",
   list_threads: "Checking threads…",
+  brief_threads: "Checking your threads…",
+  answer_thread: "Replying to thread…",
   read_thread: "Reading thread…",
   create_thread: "Launching agent thread…",
   send_to_thread: "Sending to thread…",
@@ -306,6 +315,7 @@ class LiveVoiceSessionController {
     readonly summary: string;
     readonly kind?: "thread" | "orb_subagent";
   }> = [];
+  private approvalGate = new SpokenApprovalGate();
   private sessionToken = 0;
 
   /** The call's machine. Null while a call runs without one, on Dockyard 7 and this page alone. */
@@ -633,16 +643,16 @@ class LiveVoiceSessionController {
 
     const now = Date.now();
     const lastActiveAt = readLastOrbActiveAt();
-    const shouldAutoGreet =
+    const mayOpen =
       !options.resumeNote &&
-      !options.greetOnReadyPrompt &&
       !options.startMuted &&
       !options.startSpeakerMuted &&
-      !options.initialTextMessage &&
-      (lastActiveAt === null || now - lastActiveAt >= ORB_GREETING_COOLDOWN_MS);
-    const greetOnReadyPrompt =
-      options.greetOnReadyPrompt ??
-      (shouldAutoGreet ? buildFirstInvocationGreetingPrompt(now, lastActiveAt) : undefined);
+      !options.initialTextMessage;
+    const openingPrompt: OpeningPrompt | undefined = options.greetOnReadyPrompt
+      ? () => options.greetOnReadyPrompt
+      : mayOpen
+        ? (threadsNeedingUser) => buildOpeningPrompt(now, lastActiveAt, threadsNeedingUser)
+        : undefined;
 
     this.logEvent("info", "session.start", {
       provider,
@@ -650,7 +660,7 @@ class LiveVoiceSessionController {
       voice,
       speechRate,
       speechEagerness,
-      autoGreet: shouldAutoGreet,
+      mayOpen,
     });
 
     store.setPhase("connecting", {
@@ -687,7 +697,7 @@ class LiveVoiceSessionController {
           thinkingLevel,
           getRouteContext: options.getRouteContext,
           ...(options.resumeNote ? { resumeNote: options.resumeNote } : {}),
-          ...(greetOnReadyPrompt ? { greetOnReadyPrompt } : {}),
+          ...(openingPrompt ? { openingPrompt } : {}),
         });
       } else {
         await this.startOpenAiSession(token, {
@@ -697,7 +707,7 @@ class LiveVoiceSessionController {
           speechEagerness,
           getRouteContext: options.getRouteContext,
           ...(options.resumeNote ? { resumeNote: options.resumeNote } : {}),
-          ...(greetOnReadyPrompt ? { greetOnReadyPrompt } : {}),
+          ...(openingPrompt ? { openingPrompt } : {}),
         });
       }
     } catch (error) {
@@ -823,7 +833,7 @@ class LiveVoiceSessionController {
       readonly thinkingLevel: RealtimeVoiceThinkingLevel;
       readonly getRouteContext: () => LiveVoiceRouteContext;
       readonly resumeNote?: string;
-      readonly greetOnReadyPrompt?: string;
+      readonly openingPrompt?: OpeningPrompt;
       readonly resumptionHandle?: string;
       readonly isTransparentResume?: boolean;
       readonly previousTransport?: GeminiLiveTransport | null;
@@ -850,6 +860,7 @@ class LiveVoiceSessionController {
     if (session.transport !== "websocket") {
       throw new Error("Expected a WebSocket session for Google Gemini Live.");
     }
+    const opening = options.openingPrompt?.(session.threadsNeedingUser ?? 0);
 
     const transport = new GeminiLiveTransport();
     this.geminiTransport = transport;
@@ -877,12 +888,8 @@ class LiveVoiceSessionController {
             for (const msg of queued) {
               this.sendTextMessage(msg);
             }
-          } else if (
-            !options.isTransparentResume &&
-            options.greetOnReadyPrompt &&
-            !this.backgroundPaused
-          ) {
-            transport.sendTextMessage(options.greetOnReadyPrompt);
+          } else if (!options.isTransparentResume && opening && !this.backgroundPaused) {
+            transport.sendTextMessage(opening);
           }
         },
         onError: (message) => {
@@ -971,7 +978,12 @@ class LiveVoiceSessionController {
    * Starts the call through its machine, whose tools and memory it then has. Without a machine, or
    * with one that cannot start a call, Dockyard 7 starts it and only this page's tools work.
    */
-  private async createOpenAiCall(token: number, call: Omit<OrbCallInput, "history">) {
+  private async createOpenAiCall(
+    token: number,
+    call: Omit<OrbCallInput, "history">,
+  ): Promise<
+    Pick<RealtimeVoiceWebRtcSessionResult, "answerSdp" | "sessionId" | "threadsNeedingUser">
+  > {
     if (this.prepared !== null) {
       try {
         const session = await runEnvironmentSpeech(
@@ -1020,11 +1032,12 @@ class LiveVoiceSessionController {
       readonly speechEagerness: RealtimeVoiceSpeechEagerness;
       readonly getRouteContext: () => LiveVoiceRouteContext;
       readonly resumeNote?: string;
-      readonly greetOnReadyPrompt?: string;
+      readonly openingPrompt?: OpeningPrompt;
     },
   ): Promise<void> {
     const storeState = useLiveVoiceStore.getState();
     const supportsVideo = realtimeVoiceModelSupportsVideo(options.model);
+    let opening: string | undefined;
     const transport = new OpenAiLiveTransport();
     this.openAiTransport = transport;
 
@@ -1047,8 +1060,8 @@ class LiveVoiceSessionController {
             for (const msg of queued) {
               this.sendTextMessage(msg);
             }
-          } else if (options.greetOnReadyPrompt && !this.backgroundPaused) {
-            transport.appendCommentary(options.greetOnReadyPrompt);
+          } else if (opening && !this.backgroundPaused) {
+            transport.appendCommentary(opening);
           }
         },
         onError: (message) => {
@@ -1190,6 +1203,7 @@ class LiveVoiceSessionController {
       transport.close();
       return;
     }
+    opening = options.openingPrompt?.(session.threadsNeedingUser ?? 0);
     await transport.applyAnswer(session.answerSdp, session.sessionId);
   }
 
@@ -1854,7 +1868,20 @@ class LiveVoiceSessionController {
     let previewImage: { readonly dataUrl: string; readonly caption: string } | undefined;
 
     try {
-      if (name === "set_speaking_speed") {
+      if (
+        name === "answer_thread" &&
+        parsedArgs.decision === "approve" &&
+        !this.approvalGate.confirm(
+          `${String(parsedArgs.threadId)}:${String(parsedArgs.requestId)}`,
+          useLiveVoiceStore.getState().transcript,
+        )
+      ) {
+        ok = true;
+        outputJson = JSON.stringify({
+          sent: false,
+          next: "Not approved yet. Tell the user which thread this is and exactly what it will be allowed to do, and ask for a yes or no. Call answer_thread again only after they say yes.",
+        });
+      } else if (name === "set_speaking_speed") {
         const rawSpeed =
           typeof parsedArgs.speed === "number" && Number.isFinite(parsedArgs.speed)
             ? parsedArgs.speed
@@ -2095,11 +2122,15 @@ class LiveVoiceSessionController {
         );
         ok = response.ok;
         outputJson = response.outputJson;
-        if (ok && (name === "send_to_thread" || name === "create_thread")) {
+        if (
+          ok &&
+          (name === "send_to_thread" || name === "create_thread" || name === "answer_thread")
+        ) {
           try {
             const parsedOut = JSON.parse(outputJson) as Record<string, unknown>;
             const hasWork =
               name === "send_to_thread" ||
+              name === "answer_thread" ||
               (typeof parsedArgs.prompt === "string" && parsedArgs.prompt.trim().length > 0) ||
               parsedOut.started === true;
             const watchedId =
@@ -2209,6 +2240,7 @@ class LiveVoiceSessionController {
     this.pendingEndAction = null;
     this.pendingUserTextMessages = [];
     this.pendingThreadNotifications = [];
+    this.approvalGate = new SpokenApprovalGate();
     this.geminiResumptionHandle = null;
     this.geminiResumptionReconnectAttempts = 0;
     this.geminiReconnecting = false;
