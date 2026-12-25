@@ -46,10 +46,12 @@ import { useAtomCommand } from "~/state/use-atom-command";
 import { cn } from "~/lib/utils";
 import { DockyardMemberAvatar, formatDockyardMemberLabel } from "../DockyardMemberAvatar";
 import { useDockyardContext } from "../DockyardOrgSwitcher";
+import { DOCKYARD_SIGN_IN_TARGET, useDockyardSignInOffered } from "../DockyardSignInLink";
 import { WorkspacePageHeader } from "../../WorkspacePageHeader";
 import { Badge } from "../../ui/badge";
 import { Button } from "../../ui/button";
 import { CheckboxMark } from "../../ui/checkbox";
+import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle } from "../../ui/empty";
 import { Input } from "../../ui/input";
 import { Popover, PopoverPopup, PopoverTrigger } from "../../ui/popover";
 import { ScrollArea } from "../../ui/scroll-area";
@@ -1197,6 +1199,7 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
   const gt = useGT();
   const navigate = useNavigate();
   const context = useDockyardContext();
+  const signInOffered = useDockyardSignInOffered();
   const activeOrgId = context?.activeOrg.orgId ?? null;
   const detailState = useWorkstreamDetail(workstreamId);
   const peers = useWorkstreamPeers(workstreamId);
@@ -1953,7 +1956,23 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
 
       <ScrollArea className="min-h-0 flex-1">
         <div className="mx-auto flex w-full max-w-4xl flex-col gap-6 px-6 py-6">
-          {detailState.loading && !detail ? (
+          {!context && signInOffered ? (
+            <Empty>
+              <EmptyHeader>
+                <EmptyTitle>
+                  <T>Sign in to Dockyard 7</T>
+                </EmptyTitle>
+                <EmptyDescription>
+                  <T>Workstreams keep your team's tasks, checks, notes, and threads together.</T>
+                </EmptyDescription>
+              </EmptyHeader>
+              <EmptyContent>
+                <Button size="sm" render={<Link {...DOCKYARD_SIGN_IN_TARGET} />}>
+                  <T>Sign in</T>
+                </Button>
+              </EmptyContent>
+            </Empty>
+          ) : detailState.loading && !detail ? (
             <div className="flex items-center gap-2 py-12 text-sm text-muted-foreground">
               <Spinner size="sm" tone="muted" />
               <T>Loading workstream…</T>

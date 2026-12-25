@@ -1263,7 +1263,7 @@ export const DockyardLinkAccount = Schema.Struct({
 });
 export type DockyardLinkAccount = typeof DockyardLinkAccount.Type;
 export const DockyardLinkState = Schema.Struct({
-  status: Schema.Literals(["idle", "waiting", "linked", "disabled", "signedOut"]),
+  status: Schema.Literals(["idle", "waiting", "linked", "signedOut"]),
   code: Schema.optionalKey(Schema.String),
   token: Schema.optionalKey(Schema.String),
   account: Schema.optionalKey(DockyardLinkAccount),

@@ -302,7 +302,7 @@ export function LocalDockyardLink({
   const waiting = status === "waiting";
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- A local server polls for the browser sign-in independently of this window.
   useEffect(() => {
-    if (!configure || !write || (startup && (status === "linked" || status === "disabled"))) {
+    if (!configure || !write || (startup && status === "linked")) {
       return;
     }
     let stale = false;
@@ -337,7 +337,7 @@ export function LocalDockyardLink({
       window.removeEventListener("online", onResume);
     };
   }, [environmentId, command, configure, write, waiting, startup, status]);
-  if (!configure || !write || state?.status === "disabled") return null;
+  if (!configure || !write) return null;
   const start = async () => {
     if (servedFromThisComputer()) {
       setBusy(true);
@@ -381,7 +381,7 @@ export function LocalDockyardLink({
     : gt`Connected`;
   // The browser-hosted server cannot hold open the connection that syncing needs.
   const description = signInOptional
-    ? gt`Use the orb with your Dockyard 7 account. Threads and files stay in this browser.`
+    ? gt`Use workstreams and the orb with your Dockyard 7 account. Threads and files stay in this browser.`
     : gt`Sync thread history and project details with your GitHub account on Dockyard 7. Files and execution stay on this machine.`;
   if (startup) {
     if (signInOptional) return null;

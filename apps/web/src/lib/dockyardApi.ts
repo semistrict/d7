@@ -120,6 +120,7 @@ export const DOCKYARD_ORIGIN = "https://d7.semistrict.com";
 
 let cachedContext: DockyardContext | null = null;
 let contextError: string | null = null;
+let signedOut = false;
 let loadInFlight = false;
 let nonDockyardHost = false;
 let retryCount = 0;
@@ -186,6 +187,7 @@ async function refreshDockyardContext(): Promise<DockyardContext | null> {
   loadInFlight = true;
   try {
     const result = await fetchJson<DockyardContext>("/api/dockyard/context");
+    signedOut = !result.ok && result.status === 401;
     if (result.ok) {
       cachedContext = result.data;
       contextError = null;
@@ -194,7 +196,7 @@ async function refreshDockyardContext(): Promise<DockyardContext | null> {
       notifyListeners();
       return cachedContext;
     }
-    // Unauthenticated local/proxied hosts return 401 before sign-in; stay quiet until linked.
+    // Unauthenticated local/proxied hosts return 401 before sign-in, which is not an error.
     if (result.status === 401) {
       cachedContext = null;
       contextError = null;
@@ -244,6 +246,11 @@ export function subscribeDockyardContext(listener: () => void): () => void {
 
 export function getDockyardContextSnapshot(): DockyardContext | null {
   return cachedContext;
+}
+
+/** Dockyard 7 is there, but this server has no account on it. False until that is known. */
+export function getDockyardSignedOutSnapshot(): boolean {
+  return signedOut;
 }
 
 export function getDockyardContextError(): string | null {
@@ -362,6 +369,7 @@ export function clearDockyardContext(): void {
     retryTimer = null;
   }
   cachedContext = null;
+  signedOut = true;
   contextError = null;
   nonDockyardHost = false;
   retryCount = 0;

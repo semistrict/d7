@@ -309,17 +309,7 @@ function bridge(
 export const layer = Layer.effect(
   DockyardLink,
   Effect.gen(function* () {
-    if (!allowsConnect(yield* ManagedPolicy))
-      return DockyardLink.of({
-        command: Effect.fn("DockyardLink.disabled")(() =>
-          Effect.succeed({ status: "disabled" as const }),
-        ),
-        credentials: Effect.succeed(null),
-        prepareBrowserLogin: Effect.succeed(null),
-        completeBrowserLogin: Effect.fn("DockyardLink.completeBrowserLogin.disabled")(() =>
-          Effect.succeed({ status: "disabled" as const }),
-        ),
-      });
+    const remoteControlAllowed = allowsConnect(yield* ManagedPolicy);
     const config = yield* ServerConfig;
     const auth = yield* EnvironmentAuth;
     const environment = yield* ServerEnvironment;
@@ -331,6 +321,8 @@ export const layer = Layer.effect(
     const viewerSidePanels = yield* ViewerSidePanels.make;
     const dockyardThreads = yield* DockyardThreads.DockyardThreads;
     const mint = Effect.fn("DockyardMachine.mint")(function* (thumbprint: string) {
+      // The policy limits who controls this machine, not signing in or sharing work.
+      if (!remoteControlAllowed) return { status: 403 };
       // Dockyard 7 authenticates the machine owner before relaying here; never prompt for peer approval.
       const issued = yield* auth.issueConnectCredential({
         proofKeyThumbprint: thumbprint,

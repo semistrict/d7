@@ -120,7 +120,7 @@ export const layer = HttpApiBuilder.group(
   EnvironmentHttpApi,
   "connect",
   Effect.fnUntraced(function* (handlers) {
-    const service = yield* Effect.serviceOption(DockyardLink);
+    const dockyardLink = yield* DockyardLink;
     const cloudLink = yield* CloudLink.CloudLink;
     const reachability = yield* ConnectReachability.ConnectReachability;
     return handlers
@@ -129,10 +129,12 @@ export const layer = HttpApiBuilder.group(
           const principal = yield* requireEnvironmentScope(AuthRelayConfigureScope);
           yield* requireEnvironmentScope(AuthRelayWriteScope);
 
-          if (service._tag === "None" || principal.proofKeyThumbprint)
-            return { status: "disabled" as const };
+          if (principal.proofKeyThumbprint)
+            return yield* new EnvironmentHttpForbiddenError({
+              message: "Sign in to Dockyard 7 from the machine itself.",
+            });
           yield* appendCloudCredentialResponseHeaders;
-          return yield* service.value
+          return yield* dockyardLink
             .command(payload.action)
             .pipe(
               Effect.catch((cause) =>

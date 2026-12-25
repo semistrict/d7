@@ -11,7 +11,7 @@ import {
   StarIcon,
   XIcon,
 } from "lucide-react";
-import { useState } from "react";
+import { type ComponentProps, type ReactNode, useState } from "react";
 import { useThreadRouteTarget } from "~/hooks/useThreadRouteTarget";
 import type { DockyardContext } from "~/lib/dockyardApi";
 import { cn } from "~/lib/utils";
@@ -43,6 +43,7 @@ import { Spinner } from "../../ui/spinner";
 import { toastManager } from "../../ui/toast";
 import { DockyardMemberAvatar } from "../DockyardMemberAvatar";
 import { useDockyardContext } from "../DockyardOrgSwitcher";
+import { DockyardSignInSidebarItem, useDockyardSignInOffered } from "../DockyardSignInLink";
 import { MentionTextarea } from "./MentionField";
 import { extractMentionHandles } from "./mentions";
 import { MentionsInboxButton } from "./MentionsInboxButton";
@@ -587,44 +588,118 @@ function SharedThreadSidebarRow({
   );
 }
 
+/** A sidebar group whose heading folds its rows. */
+function CollapsibleSidebarGroup({
+  title,
+  count,
+  actions,
+  scrolls = false,
+  children,
+  ...props
+}: {
+  readonly title: ReactNode;
+  readonly count: number;
+  readonly actions?: ReactNode;
+  /** Keeps a long list from pushing the threads below it out of view. */
+  readonly scrolls?: boolean;
+  readonly children: ReactNode;
+} & Omit<ComponentProps<typeof SidebarGroup>, "title" | "children">) {
+  const [expanded, setExpanded] = useState(true);
+  return (
+    <SidebarGroup {...props}>
+      <div className="flex items-center justify-between gap-1 px-1">
+        <button
+          type="button"
+          aria-expanded={expanded}
+          onClick={() => setExpanded((value) => !value)}
+          className="flex h-7 min-w-0 flex-1 cursor-pointer items-center gap-1.5 rounded-md px-1 text-left text-2xs font-semibold tracking-wider text-sidebar-muted-foreground uppercase transition-colors hover:text-sidebar-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+        >
+          <ChevronDownIcon
+            aria-hidden
+            className={cn("size-3 shrink-0 transition-transform", !expanded && "-rotate-90")}
+          />
+          <span className="truncate">{title}</span>
+          {count > 0 ? (
+            <Badge variant="secondary" size="sm">
+              {count}
+            </Badge>
+          ) : null}
+        </button>
+        {actions}
+      </div>
+      {expanded ? (
+        <SidebarMenu className={cn("mt-0.5", scrolls && "max-h-48 overflow-y-auto")}>
+          {children}
+        </SidebarMenu>
+      ) : null}
+    </SidebarGroup>
+  );
+}
+
+function useCloseMobileSidebar() {
+  const { isMobile, setOpenMobile } = useSidebarMobile();
+  return () => {
+    if (isMobile) setOpenMobile(false);
+  };
+}
+
+function WorkstreamsSidebarGroup({
+  count = 0,
+  actions,
+  children,
+}: {
+  readonly count?: number;
+  readonly actions?: ReactNode;
+  readonly children: ReactNode;
+}) {
+  return (
+    <div className="shrink-0 border-b border-sidebar-border/60 pb-1">
+      <CollapsibleSidebarGroup
+        data-multiplayer-workstreams-section="true"
+        title={<T>Workstreams</T>}
+        count={count}
+        actions={actions}
+        scrolls
+      >
+        {children}
+      </CollapsibleSidebarGroup>
+    </div>
+  );
+}
+
+function SharedThreadsSidebarGroup({
+  count = 0,
+  children,
+}: {
+  readonly count?: number;
+  readonly children: ReactNode;
+}) {
+  return (
+    <CollapsibleSidebarGroup
+      data-shared-threads-section="true"
+      title={<T>Shared Threads</T>}
+      count={count}
+    >
+      {children}
+    </CollapsibleSidebarGroup>
+  );
+}
+
 function WorkstreamsSidebarSectionConnected({ context }: { readonly context: DockyardContext }) {
   const gt = useGT();
   const workstreams = useWorkstreams();
   const onlinePeers = useOnlineOrgPeers();
-  const { isMobile, setOpenMobile } = useSidebarMobile();
+  const closeMobileSidebar = useCloseMobileSidebar();
   const pathname = useLocation({ select: (location) => location.pathname });
-  const [expanded, setExpanded] = useState(true);
   const [createOpen, setCreateOpen] = useState(false);
 
   const visibleWorkstreams = workstreams.filter((item) => item.status !== "archived");
 
-  const closeMobileSidebar = () => {
-    if (isMobile) setOpenMobile(false);
-  };
-
   return (
-    <div className="shrink-0 border-b border-sidebar-border/60 pb-1">
-      <SidebarGroup data-multiplayer-workstreams-section="true">
-        <div className="flex items-center justify-between gap-1 px-1">
-          <button
-            type="button"
-            aria-expanded={expanded}
-            onClick={() => setExpanded((value) => !value)}
-            className="flex h-7 min-w-0 flex-1 cursor-pointer items-center gap-1.5 rounded-md px-1 text-left text-2xs font-semibold tracking-wider text-sidebar-muted-foreground uppercase transition-colors hover:text-sidebar-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-          >
-            <ChevronDownIcon
-              aria-hidden
-              className={cn("size-3 shrink-0 transition-transform", !expanded && "-rotate-90")}
-            />
-            <span className="truncate">
-              <T>Workstreams</T>
-            </span>
-            {visibleWorkstreams.length > 0 ? (
-              <Badge variant="secondary" size="sm">
-                {visibleWorkstreams.length}
-              </Badge>
-            ) : null}
-          </button>
+    <>
+      <WorkstreamsSidebarGroup
+        count={visibleWorkstreams.length}
+        actions={
           <div className="flex shrink-0 items-center gap-1.5">
             {onlinePeers.length > 0 ? (
               <PeerAvatarStack peers={onlinePeers} size="xs" maxVisible={2} surface="sidebar" />
@@ -639,140 +714,121 @@ function WorkstreamsSidebarSectionConnected({ context }: { readonly context: Doc
               <PlusIcon />
             </Button>
           </div>
-        </div>
-
-        {expanded ? (
-          <SidebarMenu className="mt-0.5 max-h-48 overflow-y-auto">
-            {visibleWorkstreams.length === 0 ? (
-              <SidebarMenuItem>
-                <button
-                  type="button"
-                  onClick={() => setCreateOpen(true)}
-                  className="flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs text-sidebar-muted-foreground transition-colors hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
-                >
-                  <PlusIcon className="size-3 shrink-0" />
-                  <span className="truncate">
-                    <T>Create first workstream</T>
-                  </span>
-                </button>
-              </SidebarMenuItem>
-            ) : (
-              visibleWorkstreams.map((ws) => (
-                <WorkstreamSidebarRow
-                  key={ws.id}
-                  workstream={ws}
-                  active={
-                    pathname === `/workstreams/${encodeURIComponent(ws.id)}` ||
-                    pathname === `/workstreams/${ws.id}`
-                  }
-                  onSelect={closeMobileSidebar}
-                />
-              ))
-            )}
-          </SidebarMenu>
-        ) : null}
-
-        <CreateWorkstreamDialog
-          open={createOpen}
-          context={context}
-          onClose={() => setCreateOpen(false)}
-        />
-      </SidebarGroup>
-    </div>
+        }
+      >
+        {visibleWorkstreams.length === 0 ? (
+          <SidebarMenuItem>
+            <button
+              type="button"
+              onClick={() => setCreateOpen(true)}
+              className="flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs text-sidebar-muted-foreground transition-colors hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
+            >
+              <PlusIcon className="size-3 shrink-0" />
+              <span className="truncate">
+                <T>Create first workstream</T>
+              </span>
+            </button>
+          </SidebarMenuItem>
+        ) : (
+          visibleWorkstreams.map((ws) => (
+            <WorkstreamSidebarRow
+              key={ws.id}
+              workstream={ws}
+              active={
+                pathname === `/workstreams/${encodeURIComponent(ws.id)}` ||
+                pathname === `/workstreams/${ws.id}`
+              }
+              onSelect={closeMobileSidebar}
+            />
+          ))
+        )}
+      </WorkstreamsSidebarGroup>
+      <CreateWorkstreamDialog
+        open={createOpen}
+        context={context}
+        onClose={() => setCreateOpen(false)}
+      />
+    </>
   );
 }
 
 function SharedThreadsSidebarSectionConnected() {
   const sharedThreads = useSharedThreads();
-  const { isMobile, setOpenMobile } = useSidebarMobile();
+  const closeMobileSidebar = useCloseMobileSidebar();
   const pathname = useLocation({ select: (location) => location.pathname });
-  const [sharedThreadsExpanded, setSharedThreadsExpanded] = useState(true);
   const [showAllSharedThreads, setShowAllSharedThreads] = useState(false);
 
-  if (sharedThreads.length === 0) return null;
-
   const visibleSharedThreads = showAllSharedThreads ? sharedThreads : sharedThreads.slice(0, 8);
-  const closeMobileSidebar = () => {
-    if (isMobile) setOpenMobile(false);
-  };
 
   return (
-    <SidebarGroup data-shared-threads-section="true">
-      <div className="flex items-center justify-between gap-1 px-1">
-        <button
-          type="button"
-          aria-expanded={sharedThreadsExpanded}
-          onClick={() => setSharedThreadsExpanded((value) => !value)}
-          className="flex h-7 min-w-0 flex-1 cursor-pointer items-center gap-1.5 rounded-md px-1 text-left text-2xs font-semibold tracking-wider text-sidebar-muted-foreground uppercase transition-colors hover:text-sidebar-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-        >
-          <ChevronDownIcon
-            aria-hidden
-            className={cn(
-              "size-3 shrink-0 transition-transform",
-              !sharedThreadsExpanded && "-rotate-90",
-            )}
-          />
-          <span className="truncate">
-            <T>Shared Threads</T>
-          </span>
-          <Badge variant="secondary" size="sm">
-            {sharedThreads.length}
-          </Badge>
-        </button>
-      </div>
-
-      {sharedThreadsExpanded ? (
-        <SidebarMenu className="mt-0.5">
-          {visibleSharedThreads.map((thread) => {
-            const encodedPath = thread.environmentId
-              ? `/${encodeURIComponent(thread.environmentId)}/${encodeURIComponent(thread.threadId)}`
-              : null;
-            const rawPath = thread.environmentId
-              ? `/${thread.environmentId}/${thread.threadId}`
-              : null;
-            return (
-              <SharedThreadSidebarRow
-                key={thread.threadId}
-                thread={thread}
-                active={
-                  (encodedPath !== null && pathname === encodedPath) ||
-                  (rawPath !== null && pathname === rawPath)
-                }
-                onSelect={closeMobileSidebar}
-              />
-            );
-          })}
-          {sharedThreads.length > 8 ? (
-            <SidebarMenuItem>
-              <button
-                type="button"
-                onClick={() => setShowAllSharedThreads((value) => !value)}
-                className="flex w-full cursor-pointer items-center justify-center rounded-md px-2 py-1 text-2xs text-sidebar-muted-foreground transition-colors hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
-              >
-                {showAllSharedThreads ? (
-                  <T>Show fewer</T>
-                ) : (
-                  <T>
-                    Show all (<Var>{sharedThreads.length}</Var>)
-                  </T>
-                )}
-              </button>
-            </SidebarMenuItem>
-          ) : null}
-        </SidebarMenu>
+    <SharedThreadsSidebarGroup count={sharedThreads.length}>
+      {sharedThreads.length === 0 ? (
+        <SidebarMenuItem>
+          <p className="px-2 py-1.5 text-xs text-sidebar-muted-foreground">
+            <T>Threads you and your team share appear here.</T>
+          </p>
+        </SidebarMenuItem>
       ) : null}
-    </SidebarGroup>
+      {visibleSharedThreads.map((thread) => {
+        const encodedPath = thread.environmentId
+          ? `/${encodeURIComponent(thread.environmentId)}/${encodeURIComponent(thread.threadId)}`
+          : null;
+        const rawPath = thread.environmentId ? `/${thread.environmentId}/${thread.threadId}` : null;
+        return (
+          <SharedThreadSidebarRow
+            key={thread.threadId}
+            thread={thread}
+            active={
+              (encodedPath !== null && pathname === encodedPath) ||
+              (rawPath !== null && pathname === rawPath)
+            }
+            onSelect={closeMobileSidebar}
+          />
+        );
+      })}
+      {sharedThreads.length > 8 ? (
+        <SidebarMenuItem>
+          <button
+            type="button"
+            onClick={() => setShowAllSharedThreads((value) => !value)}
+            className="flex w-full cursor-pointer items-center justify-center rounded-md px-2 py-1 text-2xs text-sidebar-muted-foreground transition-colors hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
+          >
+            {showAllSharedThreads ? (
+              <T>Show fewer</T>
+            ) : (
+              <T>
+                Show all (<Var>{sharedThreads.length}</Var>)
+              </T>
+            )}
+          </button>
+        </SidebarMenuItem>
+      ) : null}
+    </SharedThreadsSidebarGroup>
   );
 }
 
 export function WorkstreamsSidebarSection() {
   const context = useDockyardContext();
-  if (!context) return null;
-  return <WorkstreamsSidebarSectionConnected context={context} />;
+  const signInOffered = useDockyardSignInOffered();
+  const closeMobileSidebar = useCloseMobileSidebar();
+  if (context) return <WorkstreamsSidebarSectionConnected context={context} />;
+  if (!signInOffered) return null;
+  return (
+    <WorkstreamsSidebarGroup>
+      <DockyardSignInSidebarItem onSelect={closeMobileSidebar} />
+    </WorkstreamsSidebarGroup>
+  );
 }
 
 export function SharedThreadsSidebarSection() {
   const context = useDockyardContext();
-  if (!context) return null;
-  return <SharedThreadsSidebarSectionConnected />;
+  const signInOffered = useDockyardSignInOffered();
+  const closeMobileSidebar = useCloseMobileSidebar();
+  if (context) return <SharedThreadsSidebarSectionConnected />;
+  if (!signInOffered) return null;
+  return (
+    <SharedThreadsSidebarGroup>
+      <DockyardSignInSidebarItem onSelect={closeMobileSidebar} />
+    </SharedThreadsSidebarGroup>
+  );
 }

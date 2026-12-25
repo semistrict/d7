@@ -54,6 +54,7 @@ const HEARTBEAT_INTERVAL_MS = 25_000;
 const TYPING_TTL_MS = 4_000;
 const INITIAL_RECONNECT_DELAY_MS = 500;
 const MAX_RECONNECT_DELAY_MS = 15_000;
+const HTTP_REFRESH_INTERVAL_MS = 60_000;
 
 interface PresenceStackFrame {
   readonly token: symbol;
@@ -114,11 +115,13 @@ let activeUserId: string | null = null;
 let ws: WebSocket | null = null;
 let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 let reconnectAttempt = 0;
+let lastHttpRefreshAt = 0;
 let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
 let presenceThrottleTimer: ReturnType<typeof setTimeout> | null = null;
 let lastPresenceSentAt = 0;
 let lastSentPresenceJson: string | null = null;
 let storeEpoch = 0;
+let snapshotsReceived = 0;
 
 function notifyListeners(): void {
   for (const listener of listeners) {
@@ -576,6 +579,7 @@ function countUnreadMentions(list: ReadonlyArray<OrgMentionNotification>): numbe
 function handleServerEvent(event: MultiplayerLiveServerEvent): void {
   switch (event.type) {
     case "snapshot": {
+      snapshotsReceived += 1;
       workstreams = event.workstreams;
       workstreamsHydrated = true;
       rawPeers = event.peers;
@@ -747,88 +751,38 @@ function scheduleReconnect(): void {
   }, delayMs);
 }
 
-function ensureMentionsHydratedFallback(): void {
-  if (mentionsHydrated || mentionsFetchInFlight || !shouldBeActive()) return;
+/** Whether an answer may still be stored: the data was not cleared, nor sent anew by the socket. */
+function trackLoad(): () => boolean {
   const epoch = storeEpoch;
-  mentionsFetchInFlight = true;
-  void listMentions().then((result) => {
-    mentionsFetchInFlight = false;
-    if (epoch !== storeEpoch || !shouldBeActive()) return;
-    if (result.ok && !mentionsHydrated) {
-      mentions = result.data.mentions;
-      unreadMentionCount = result.data.unreadCount;
-      mentionsHydrated = true;
-      notifyListeners();
-    }
-  });
+  const snapshots = snapshotsReceived;
+  return () => epoch === storeEpoch && snapshots === snapshotsReceived;
 }
 
-function ensureAccessRequestsHydratedFallback(): void {
-  if (accessRequestsHydrated || accessRequestsFetchInFlight || !shouldBeActive()) return;
-  const epoch = storeEpoch;
-  accessRequestsFetchInFlight = true;
-  void listAccessRequests().then((result) => {
-    accessRequestsFetchInFlight = false;
-    if (epoch !== storeEpoch || !shouldBeActive()) return;
-    if (result.ok && !accessRequestsHydrated) {
-      accessRequests = result.data.requests;
-      accessRequestsHydrated = true;
-      rebuildAccessRequestIndexes();
-      notifyListeners();
-    }
-  });
+/** Loads what the live socket would have sent, except presence, which only it has. */
+function loadOverHttp(options?: { readonly force?: boolean }): void {
+  if (!shouldBeActive()) return;
+  void loadWorkstreams(options);
+  void loadMentions(options);
+  void loadAccessRequests(options);
+  void loadPromptSuggestions(options);
+  void loadOrgTasks(options);
+  if (!options?.force) return;
+  for (const { workstreamId } of presenceStack) {
+    if (workstreamId) void loadWorkstreamDetail(workstreamId, options);
+  }
 }
 
-function ensurePromptSuggestionsHydratedFallback(): void {
-  if (promptSuggestionsHydrated || promptSuggestionsFetchInFlight || !shouldBeActive()) return;
-  const epoch = storeEpoch;
-  promptSuggestionsFetchInFlight = true;
-  void listPromptSuggestions().then((result) => {
-    promptSuggestionsFetchInFlight = false;
-    if (epoch !== storeEpoch || !shouldBeActive()) return;
-    if (result.ok && !promptSuggestionsHydrated) {
-      promptSuggestions = dedupePromptSuggestions(result.data.suggestions);
-      promptSuggestionsHydrated = true;
-      rebuildPromptSuggestionIndexes();
-      notifyListeners();
-    }
-  });
-}
-
-function ensureOrgTasksHydratedFallback(): void {
-  if (orgTasksHydrated || orgTasksFetchInFlight || !shouldBeActive()) return;
-  const epoch = storeEpoch;
-  orgTasksFetchInFlight = true;
-  void listOrgTasks().then((result) => {
-    orgTasksFetchInFlight = false;
-    if (epoch !== storeEpoch || !shouldBeActive()) return;
-    if (result.ok && !orgTasksHydrated) {
-      pickupTasks = sortPickupTasks(dedupeOrgTasks(result.data.tasks));
-      pendingTaskSuggestions = dedupeOrgTasks(result.data.pendingSuggestions);
-      orgTasksHydrated = true;
-      rebuildTaskIndexes();
-      notifyListeners();
-    }
-  });
-}
-
-function ensureWorkstreamsHydratedFallback(): void {
-  ensureMentionsHydratedFallback();
-  ensureAccessRequestsHydratedFallback();
-  ensurePromptSuggestionsHydratedFallback();
-  ensureOrgTasksHydratedFallback();
-  if (workstreamsHydrated || workstreamsFetchInFlight || !shouldBeActive()) return;
-  const epoch = storeEpoch;
-  workstreamsFetchInFlight = true;
-  void listWorkstreams().then((result) => {
-    workstreamsFetchInFlight = false;
-    if (epoch !== storeEpoch || !shouldBeActive()) return;
-    if (result.ok && !workstreamsHydrated) {
-      workstreams = result.data.workstreams;
-      workstreamsHydrated = true;
-      notifyListeners();
-    }
-  });
+/**
+ * A server that cannot reach Dockyard 7's live socket, such as the one inside the browser, accepts
+ * the page's socket and then closes it cleanly. HTTP still works there, so it stands in.
+ */
+function refreshWithoutLiveSocket(): void {
+  const now = Date.now();
+  const force =
+    now - lastHttpRefreshAt >= HTTP_REFRESH_INTERVAL_MS &&
+    globalThis.document?.visibilityState !== "hidden";
+  if (force) lastHttpRefreshAt = now;
+  loadOverHttp({ force });
 }
 
 function ensureConnected(): void {
@@ -840,7 +794,7 @@ function ensureConnected(): void {
     return;
   }
   if (typeof WebSocket === "undefined") {
-    ensureWorkstreamsHydratedFallback();
+    loadOverHttp();
     return;
   }
 
@@ -848,17 +802,17 @@ function ensureConnected(): void {
   try {
     socket = new WebSocket(buildLiveWsUrl());
   } catch {
-    ensureWorkstreamsHydratedFallback();
+    loadOverHttp();
     scheduleReconnect();
     return;
   }
 
   ws = socket;
   const epoch = storeEpoch;
+  let live = false;
 
   socket.onopen = () => {
     if (ws !== socket || epoch !== storeEpoch) return;
-    reconnectAttempt = 0;
     lastSentPresenceJson = null;
     flushPresenceNow(true);
     if (heartbeatTimer !== null) clearInterval(heartbeatTimer);
@@ -870,6 +824,8 @@ function ensureConnected(): void {
   socket.onmessage = (messageEvent) => {
     if (ws !== socket || epoch !== storeEpoch) return;
     if (typeof messageEvent.data !== "string") return;
+    live = true;
+    reconnectAttempt = 0;
     try {
       const parsed = JSON.parse(messageEvent.data) as MultiplayerLiveServerEvent;
       if (parsed && typeof parsed.type === "string") {
@@ -882,7 +838,7 @@ function ensureConnected(): void {
 
   socket.onerror = () => {
     if (ws !== socket || epoch !== storeEpoch) return;
-    ensureWorkstreamsHydratedFallback();
+    loadOverHttp();
   };
 
   socket.onclose = () => {
@@ -893,6 +849,7 @@ function ensureConnected(): void {
       heartbeatTimer = null;
     }
     if (epoch === storeEpoch && shouldBeActive()) {
+      if (!live) refreshWithoutLiveSocket();
       scheduleReconnect();
     }
   };
@@ -1154,11 +1111,11 @@ export function applyTaskDeleted(workstreamId: string, itemId: string): void {
 
 export async function loadOrgTasks(options?: { readonly force?: boolean }): Promise<void> {
   if ((!options?.force && orgTasksHydrated) || orgTasksFetchInFlight) return;
-  const epoch = storeEpoch;
+  const isCurrent = trackLoad();
   orgTasksFetchInFlight = true;
   const result = await listOrgTasks();
   orgTasksFetchInFlight = false;
-  if (epoch !== storeEpoch) return;
+  if (!isCurrent()) return;
   if (result.ok) {
     pickupTasks = sortPickupTasks(dedupeOrgTasks(result.data.tasks));
     pendingTaskSuggestions = dedupeOrgTasks(result.data.pendingSuggestions);
@@ -1230,11 +1187,11 @@ export function applyAccessRequestUpdated(request: OrgThreadAccessRequest): void
 
 export async function loadAccessRequests(options?: { readonly force?: boolean }): Promise<void> {
   if ((!options?.force && accessRequestsHydrated) || accessRequestsFetchInFlight) return;
-  const epoch = storeEpoch;
+  const isCurrent = trackLoad();
   accessRequestsFetchInFlight = true;
   const result = await listAccessRequests();
   accessRequestsFetchInFlight = false;
-  if (epoch !== storeEpoch) return;
+  if (!isCurrent()) return;
   if (result.ok) {
     accessRequests = result.data.requests;
     accessRequestsHydrated = true;
@@ -1258,11 +1215,11 @@ export function applyPromptSuggestionUpdated(suggestion: OrgThreadPromptSuggesti
 
 export async function loadPromptSuggestions(options?: { readonly force?: boolean }): Promise<void> {
   if ((!options?.force && promptSuggestionsHydrated) || promptSuggestionsFetchInFlight) return;
-  const epoch = storeEpoch;
+  const isCurrent = trackLoad();
   promptSuggestionsFetchInFlight = true;
   const result = await listPromptSuggestions();
   promptSuggestionsFetchInFlight = false;
-  if (epoch !== storeEpoch) return;
+  if (!isCurrent()) return;
   if (result.ok) {
     promptSuggestions = dedupePromptSuggestions(result.data.suggestions);
     promptSuggestionsHydrated = true;
@@ -1289,13 +1246,27 @@ export async function loadThreadPromptSuggestions(threadId: string): Promise<voi
   }
 }
 
+async function loadWorkstreams(options?: { readonly force?: boolean }): Promise<void> {
+  if ((!options?.force && workstreamsHydrated) || workstreamsFetchInFlight) return;
+  const isCurrent = trackLoad();
+  workstreamsFetchInFlight = true;
+  const result = await listWorkstreams();
+  workstreamsFetchInFlight = false;
+  if (!isCurrent()) return;
+  if (result.ok) {
+    workstreams = result.data.workstreams;
+    workstreamsHydrated = true;
+    notifyListeners();
+  }
+}
+
 export async function loadMentions(options?: { readonly force?: boolean }): Promise<void> {
   if ((!options?.force && mentionsHydrated) || mentionsFetchInFlight) return;
-  const epoch = storeEpoch;
+  const isCurrent = trackLoad();
   mentionsFetchInFlight = true;
   const result = await listMentions();
   mentionsFetchInFlight = false;
-  if (epoch !== storeEpoch) return;
+  if (!isCurrent()) return;
   if (result.ok) {
     mentions = result.data.mentions;
     unreadMentionCount = result.data.unreadCount;
@@ -1905,5 +1876,6 @@ export function resetMultiplayerLiveStoreForTests(): void {
   activeUserId = null;
   reconnectAttempt = 0;
   lastPresenceSentAt = 0;
+  lastHttpRefreshAt = 0;
   clearCachedData();
 }

@@ -134,6 +134,7 @@ When `maxRuntimeMode` is set, users cannot modify provider launch settings (`bin
 
 - Omitting `remote` restricts the server to loopback, revokes paired devices, disables LAN/Tailscale Serve/T3 Connect, and refuses startup if a Tailscale Serve route still forwards to T3 Code (or if a legacy service has LAN enabled—run `t3 up --no-lan`).
 - Set `"connect": false` to disable T3 Connect while allowing LAN/Tailscale remote access.
+- Either setting also stops anyone from controlling the machine through Dockyard 7. Signing in to Dockyard 7, workstreams, and shared threads stay available and cannot be turned off.
 
 ### Other capabilities
 

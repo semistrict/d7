@@ -1,9 +1,18 @@
+import { RegistryProvider } from "@effect/atom-react";
+import { AuthAdministrativeClientScopes, type AuthSessionState } from "@t3tools/contracts/auth";
 import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 import { AppAtomRegistryProvider } from "~/rpc/atomRegistry";
+import { primaryEnvironmentIdAtom } from "~/state/primaryEnvironment";
+import { environmentSession } from "~/state/session";
 import { act, render } from "../../../test/render";
 import { DockyardOrgSwitcher } from "../cloud/DockyardOrgSwitcher";
+import {
+  SharedThreadsSidebarSection,
+  WorkstreamsSidebarSection,
+} from "../cloud/multiplayer/WorkstreamsSidebarSection";
 import { SidebarProvider } from "../ui/sidebar";
 import { DockyardMachines, setLocalDockyardLinkState } from "./DockyardMachines";
 import "~/index.css";
@@ -82,6 +91,48 @@ it("renders the signed-in local Dockyard account in the sidebar switcher and hid
     await expect.element(screen.getByText("Mona Lisa")).not.toBeInTheDocument();
   } finally {
     setLocalDockyardLinkState(primaryEnvId, undefined);
+    vi.unstubAllGlobals();
+  }
+});
+
+it("shows workstreams and shared threads as a way to sign in while signed out", async () => {
+  const owner = EnvironmentId.make("owned-env");
+  const session: AuthSessionState = {
+    authenticated: true,
+    auth: {
+      policy: "loopback-browser",
+      bootstrapMethods: [],
+      sessionMethods: [],
+      sessionCookieName: "session",
+    },
+    scopes: AuthAdministrativeClientScopes,
+  };
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => Response.json({ error: "Not linked" }, { status: 401 })),
+  );
+  try {
+    await using screen = await render(
+      <RegistryProvider
+        initialValues={[
+          [primaryEnvironmentIdAtom, owner],
+          [environmentSession.sessionStateAtom(owner), AsyncResult.success(session)],
+        ]}
+      >
+        <SidebarProvider>
+          <WorkstreamsSidebarSection />
+          <SharedThreadsSidebarSection />
+        </SidebarProvider>
+      </RegistryProvider>,
+    );
+    await expect.element(screen.getByRole("button", { name: "Workstreams" })).toBeVisible();
+    await expect.element(screen.getByRole("button", { name: "Shared Threads" })).toBeVisible();
+    const links = screen.getByRole("link", { name: "Sign in to Dockyard 7" });
+    await expect
+      .element(links.first())
+      .toHaveAttribute("href", "/settings/connections#d7-machines");
+    expect(links.elements()).toHaveLength(2);
+  } finally {
     vi.unstubAllGlobals();
   }
 });

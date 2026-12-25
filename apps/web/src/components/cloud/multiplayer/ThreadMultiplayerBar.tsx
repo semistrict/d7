@@ -25,6 +25,7 @@ import { environmentThreadDetails } from "~/state/threads";
 import { useLocalDockyardLinkState } from "../../settings/DockyardMachines";
 import { DockyardMemberAvatar, formatDockyardMemberLabel } from "../DockyardMemberAvatar";
 import { useDockyardContext } from "../DockyardOrgSwitcher";
+import { DOCKYARD_SIGN_IN_TARGET, useDockyardSignInOffered } from "../DockyardSignInLink";
 import { Badge } from "../../ui/badge";
 import { Button } from "../../ui/button";
 import { CheckboxMark } from "../../ui/checkbox";
@@ -947,8 +948,25 @@ export function ThreadMultiplayerBar({
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;
 }) {
+  const gt = useGT();
   const context = useDockyardContext();
-  if (!context) return null;
+  const signInOffered = useDockyardSignInOffered();
+  if (!context) {
+    if (!signInOffered) return null;
+    return (
+      <Button
+        size="xs"
+        variant="ghost-muted"
+        aria-label={gt`Sign in to Dockyard 7 to share this thread`}
+        render={<Link {...DOCKYARD_SIGN_IN_TARGET} />}
+      >
+        <Share2Icon />
+        <span className="hidden sm:inline">
+          <T>Sign in to share</T>
+        </span>
+      </Button>
+    );
+  }
   return (
     <ThreadMultiplayerBarConnected
       key={context.activeOrg.orgId}

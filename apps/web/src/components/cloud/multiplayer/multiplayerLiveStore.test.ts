@@ -387,6 +387,39 @@ describe("multiplayerLiveStore", () => {
     }
   });
 
+  it("loads workstreams over HTTP when the server closes the live socket cleanly", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input instanceof Request ? input.url : input);
+        if (url.includes("/api/dockyard/context")) {
+          return Response.json(makeContext("org_acme", "acme"));
+        }
+        if (url.includes("/api/dockyard/workstreams")) {
+          return Response.json({ workstreams: [makeWorkstream("ws_1", "Ship Multiplayer")] });
+        }
+        return new Response(null, { status: 404 });
+      }),
+    );
+    await refreshDockyardContextNow();
+    const loaded = Promise.withResolvers<void>();
+    const unsubscribe = subscribeMultiplayerLiveStore(() => {
+      if (getWorkstreamsSnapshot().length > 0) loaded.resolve();
+    });
+
+    try {
+      const socket = MockWebSocket.instances[0]!;
+      socket.emitOpen();
+      socket.close();
+      socket.onclose?.({ code: 1000, wasClean: true } as CloseEvent);
+
+      await loaded.promise;
+      expect(getWorkstreamsSnapshot().map((item) => item.title)).toEqual(["Ship Multiplayer"]);
+    } finally {
+      unsubscribe();
+    }
+  });
+
   it("tracks mentions from snapshot, live mention.created/mentions.read events, and clears on org switch", async () => {
     let activeContext: DockyardContext | null = makeContext("org_acme", "acme");
     vi.stubGlobal(

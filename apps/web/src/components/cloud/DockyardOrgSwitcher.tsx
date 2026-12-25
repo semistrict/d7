@@ -46,6 +46,7 @@ import {
   type DockyardTeamDetail,
 } from "~/lib/dockyardApi";
 import { DockyardMemberAvatar, formatDockyardMemberLabel } from "./DockyardMemberAvatar";
+import { DockyardSignInSidebarItem, useDockyardSignInOffered } from "./DockyardSignInLink";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import {
@@ -96,6 +97,7 @@ function LocalDockyardAccountSwitcher() {
   const primary = usePrimaryEnvironment();
   const environmentId = primary?.environmentId ?? null;
   const linkState = useLocalDockyardLinkState(environmentId);
+  const signInOffered = useDockyardSignInOffered();
   const command = useAtomCommand(dockyardLink, { reportFailure: false });
   const [busy, setBusy] = useState(false);
 
@@ -105,7 +107,11 @@ function LocalDockyardAccountSwitcher() {
     !environmentId ||
     linkState?.status !== "linked"
   ) {
-    return null;
+    return signInOffered ? (
+      <SidebarMenu data-dockyard-org-switcher="signed-out">
+        <DockyardSignInSidebarItem />
+      </SidebarMenu>
+    ) : null;
   }
 
   const account = linkState.account;

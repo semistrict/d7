@@ -1,7 +1,8 @@
 import { useNavigate } from "@tanstack/react-router";
 import { part, plural, useGT } from "gt-react";
-import { EyeIcon, LayersIcon, MessageSquareIcon } from "lucide-react";
+import { EyeIcon, LayersIcon, LogInIcon, MessageSquareIcon } from "lucide-react";
 import { useDockyardContext } from "../DockyardOrgSwitcher";
+import { DOCKYARD_SIGN_IN_TARGET, useDockyardSignInOffered } from "../DockyardSignInLink";
 import {
   ITEM_ICON_CLASS,
   type CommandPaletteActionItem,
@@ -42,13 +43,33 @@ export function useCommandPaletteMultiplayerGroups(input: {
   const gt = useGT();
   const navigate = useNavigate();
   const context = useDockyardContext();
+  const signInOffered = useDockyardSignInOffered();
   const workstreams = useWorkstreams();
   const sharedThreads = useSharedThreads();
   const onlinePeers = useOnlineOrgPeers();
   const followingUserId = useFollowingUserId();
 
   if (context === null) {
-    return EMPTY_RESULT;
+    if (!signInOffered) return EMPTY_RESULT;
+    const signInItems: ReadonlyArray<CommandPaletteActionItem> = [
+      {
+        kind: "action",
+        value: "dockyard-sign-in",
+        title: gt`Sign in to Dockyard 7`,
+        description: gt`See workstreams, shared threads, and teammates`,
+        descriptionBelow: true,
+        searchTerms: ["Dockyard 7", "sign in", "workstream", "shared thread", "teammate", "follow"],
+        icon: <LogInIcon className={ITEM_ICON_CLASS} />,
+        run: async () => {
+          await navigate(DOCKYARD_SIGN_IN_TARGET);
+        },
+      },
+    ];
+    return {
+      ...EMPTY_RESULT,
+      rootWorkstreamItems: signInItems,
+      searchGroups: [{ value: "multiplayer:sign-in", label: gt`Workstreams`, items: signInItems }],
+    };
   }
 
   const localThreadIds = new Set<string>();

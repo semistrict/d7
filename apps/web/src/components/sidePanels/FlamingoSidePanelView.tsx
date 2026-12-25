@@ -1,4 +1,3 @@
-import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { FlamingoSidePanel, SidePanelTool } from "@t3tools/contracts/sidePanel";
 import { flamingoEmbedUrl } from "@t3tools/shared/flamingoEmbed";
 import { T, useGT } from "gt-react";
@@ -11,7 +10,6 @@ import { isLoopbackHostname } from "~/environments/primary/target";
 import { DOCKYARD_ORIGIN } from "~/lib/dockyardApi";
 import type { SidePanelFrame, SidePanelFrameEvents } from "~/sidePanels/sidePanelFrame";
 
-import { useLocalDockyardLinkState } from "../settings/DockyardMachines";
 import { Button } from "../ui/button";
 import { Spinner } from "../ui/spinner";
 import { SidePanelChrome, SidePanelNotice } from "./SidePanelChrome";
@@ -47,7 +45,7 @@ export function FlamingoSidePanelView({
   const [reloads, setReloads] = useState(0);
   const frame = useRef<SidePanelFrame>(null);
 
-  const { environmentId, threadId } = threadRef;
+  const { threadId } = threadRef;
   const src = framedUrl(panel.url);
   const offeredTools = status === "ready" ? tools : NO_TOOLS;
   const { onRemove, suggestPrompt } = useThreadSidePanel({
@@ -90,7 +88,7 @@ export function FlamingoSidePanelView({
           </SidePanelNotice>
         );
       case "sign-in":
-        return <SignInNotice environmentId={environmentId} onRetry={reload} />;
+        return <SignInNotice onRetry={reload} />;
       case "no-access":
         return (
           <SidePanelNotice
@@ -144,24 +142,8 @@ export function FlamingoSidePanelView({
 }
 
 /** Dockyard 7 cannot say who the viewer is: a guest on this server, or a session that ended. */
-function SignInNotice({
-  environmentId,
-  onRetry,
-}: {
-  readonly environmentId: EnvironmentId;
-  readonly onRetry: () => void;
-}) {
-  const turnedOff = useLocalDockyardLinkState(environmentId)?.status === "disabled";
+function SignInNotice({ onRetry }: { readonly onRetry: () => void }) {
   const startHere = !isElectron && isLoopbackHostname(window.location.hostname);
-  if (turnedOff) {
-    return (
-      <SidePanelNotice
-        icon={<UserIcon />}
-        title={<T>This page needs Dockyard 7</T>}
-        description={<T>Signing in to Dockyard 7 is turned off on this machine.</T>}
-      />
-    );
-  }
   return (
     <SidePanelNotice
       icon={<UserIcon />}
