@@ -1,5 +1,6 @@
 import { HOSTED_APP_CHANNEL } from "~/branding";
 import { isElectron } from "~/env";
+import { canMountHostFolders, rekernel } from "~/rekernel/bridge";
 import { isMacPlatform, isWindowsPlatform, normalizeSearchText } from "~/lib/utils";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { STATIC_KEYBINDING_COMMANDS, type KeybindingCommand } from "@t3tools/contracts/keybindings";
@@ -62,6 +63,9 @@ export interface SettingsSearchItem {
   readonly searchTerms?: ReadonlyArray<string | Msg>;
   readonly scope?: SettingsSearchScope;
   readonly desktopOnly?: boolean;
+  /** Needs the runtime that hosts Linux inside this page (`apps/d7mini`). */
+  readonly browserLinuxOnly?: boolean;
+  readonly hostFoldersOnly?: boolean;
   readonly macOnly?: boolean;
   readonly windowsOnly?: boolean;
   readonly releaseChannelOnly?: boolean;
@@ -1605,6 +1609,20 @@ const SETTINGS_SEARCH_ITEMS = [
     desktopOnly: true,
   },
   {
+    id: "host-folders",
+    title: msg("Folders on this computer"),
+    to: "/settings/connections",
+    searchTerms: [msg("mount local folder reconnect permission unmount forget linux path")],
+    hostFoldersOnly: true,
+  },
+  {
+    id: "browser-tailscale",
+    title: msg("Tailscale"),
+    to: "/settings/connections",
+    searchTerms: [msg("tailnet vpn exit node headscale auth key relay proxy network")],
+    browserLinuxOnly: true,
+  },
+  {
     id: "network-access",
     title: msg("Network access"),
     to: "/settings/access",
@@ -1937,6 +1955,8 @@ export function settingsForThisPlatform(
   return items.filter(
     (item) =>
       (isElectron || item.desktopOnly !== true) &&
+      (rekernel !== undefined || item.browserLinuxOnly !== true) &&
+      (canMountHostFolders || item.hostFoldersOnly !== true) &&
       (!item.releaseChannelOnly || isElectron || HOSTED_APP_CHANNEL !== null) &&
       (!item.macOnly || isMacPlatform(platform)) &&
       (!item.windowsOnly || isWindowsPlatform(platform)),

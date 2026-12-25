@@ -57,7 +57,10 @@ import { settingsScopeEnvironmentLabel } from "./settingsScopeAxis";
 import { useAccessEnvironment } from "./useAccessEnvironment";
 import { SettingsPageContainer, SettingsRow, SettingsSection } from "./settingsLayout";
 import { ManagedByOrganization } from "../ManagedPolicy";
+import { BrowserTailscaleSettings } from "./BrowserTailscaleSettings";
+import { HostFoldersSettings } from "./HostFoldersSettings";
 import { LocalEnvironmentSetting } from "./LocalEnvironmentSetting";
+import { canMountHostFolders, rekernel } from "../../rekernel/bridge";
 import { useSearchableSetting } from "./settingsSearch";
 import { ConnectDeviceApprovalSettings } from "./ConnectDeviceApprovalSettings";
 import { EnvironmentIconMenu } from "./EnvironmentIconPicker";
@@ -1825,6 +1828,8 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
           <LocalEnvironmentSetting />
         </SettingsSection>
       ) : null}
+      {rekernel && canMountHostFolders ? <HostFoldersSettings bridge={rekernel} /> : null}
+      {rekernel ? <BrowserTailscaleSettings tailscale={rekernel.tailscale} /> : null}
       {dockyardRelay() ? (
         <DockyardMachines />
       ) : primaryEnvironmentId && !isLocalEnvironmentDisabled() && !isDockyardCloud() ? (

@@ -1,0 +1,4 @@
+.cloudflare/
+dist/
+worker-configuration.d.ts
+*.tsbuildinfo

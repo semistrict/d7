@@ -130,6 +130,11 @@
       "entry": ["src/server.ts!", "cloudflare.config.ts"],
       "ignoreDependencies": ["@cloudflare/workers-types", "vite-plus"],
     },
+    "apps/d7mini": {
+      // Cloudflare Worker entrypoint, cf CLI config, and the page's boot layer.
+      "entry": ["src/worker/index.ts!", "src/boot/main.ts!", "cloudflare.config.ts"],
+      "ignoreDependencies": ["@cloudflare/workers-types", "vite-plus"],
+    },
     "apps/docs": {
       // The blume CLI loads its config and component overrides by file name.
       "entry": ["blume.config.ts!", "components.ts!"],

@@ -66,6 +66,7 @@
     "./pullRequestReviewGuide": "./src/pullRequestReviewGuide.ts",
     "./readAloud": "./src/readAloud.ts",
     "./realtimeVoice": "./src/realtimeVoice.ts",
+    "./rekernel": "./src/rekernel.ts",
     "./relay": "./src/relay.ts",
     "./relayClient": "./src/relayClient.ts",
     "./remoteAccess": "./src/remoteAccess.ts",
