@@ -13,12 +13,6 @@
 
       guest =
         system:
-        let
-          pkgs = nixpkgs.legacyPackages.${system};
-          unkernel = "${rekernel.inputs.unkernel}/kernel";
-          patches = "${unkernel}/patches/linux";
-          series = lib.filter (name: name != "") (lib.splitString "\n" (lib.readFile "${patches}/series"));
-        in
         rekernel.lib.${system}.mkBrowserGuest {
           name = "d7mini-guest";
           init = ./init.c;
@@ -55,24 +49,6 @@
             # What the page needs to run commands, JavaScript and WASI programs, and to mount folders.
             p.guestTools
           ];
-
-          # Clang as Linux's build system expects it, which knows no wasm.
-          kernelFakeLlvmDir = pkgs.runCommand "fake-llvm" { nativeBuildInputs = [ pkgs.python3 ]; } ''
-            cp -r ${unkernel}/tools/fake-llvm $out
-            chmod -R u+w $out
-            patchShebangs $out
-          '';
-          # rekernel adds the wasm-unikernel-* patches itself.
-          linuxSrc = pkgs.applyPatches {
-            name = "linux-wasm";
-            src = pkgs.fetchurl {
-              url = "https://cdn.kernel.org/pub/linux/kernel/v7.x/linux-7.4.tar.xz";
-              hash = "sha256-WeSkSScQEgwru7QwiiMBN9QOXDrd/aZW70QxU/AsXbY=";
-            };
-            patches = map (name: "${patches}/${name}") (
-              lib.filter (name: !lib.hasPrefix "wasm-unikernel-" name) series
-            );
-          };
         };
     in
     {

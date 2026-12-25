@@ -23,11 +23,11 @@
         "wabt": "wabt"
       },
       "locked": {
-        "lastModified": 1798193804,
-        "narHash": "sha256-LMTF8aSyLJdfVb0Fq2peey+sgd74V4krpb5qXKxq+N8=",
+        "lastModified": 1798197394,
+        "narHash": "sha256-cmWvGAUI26VJPh4XvdAjhX3JrMt7FgQChCiyzqUI62k=",
         "owner": "semistrict",
         "repo": "rekernel",
-        "rev": "4635ab1d394bf07b0fb55b9d6d179ae17f9be676",
+        "rev": "1e9823319675fc4d7156043591d901a847df0e0e",
         "type": "github"
       },
       "original": {
