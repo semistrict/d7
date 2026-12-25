@@ -149,6 +149,12 @@ function lastLines(text: string, lines: number) {
   return tail.length > MAX_OUTPUT_CHARS ? tail.slice(-MAX_OUTPUT_CHARS).toWellFormed() : tail;
 }
 
+const screenOf = ({ history, cols, rows }: TerminalSessionSnapshot) =>
+  terminalScreenText(history, {
+    cols: cols ?? TerminalManager.DEFAULT_OPEN_COLS,
+    rows: rows ?? TerminalManager.DEFAULT_OPEN_ROWS,
+  });
+
 const make = Effect.gen(function* () {
   const terminals = yield* TerminalManager.TerminalManager;
   const layouts = yield* TerminalLayoutBroker.TerminalLayoutBroker;
@@ -187,7 +193,7 @@ const make = Effect.gen(function* () {
 
   const observe = Effect.fnUntraced(function* (target: Target, since: Cursor | undefined) {
     const current = yield* snapshotOf(target);
-    const screen = terminalScreenText(current.history, current.rows);
+    const screen = yield* screenOf(current);
     // A full-screen program draws over itself, so only its whole screen makes sense.
     if (since === undefined || screen.fullScreen) {
       return { snapshot: current, screen, text: screen.text, expired: false };
@@ -201,7 +207,7 @@ const make = Effect.gen(function* () {
     return {
       snapshot: delta,
       screen,
-      text: terminalScreenText(delta.history).text,
+      text: (yield* screenOf(delta)).text,
       expired: delta.incremental !== true,
     };
   });
@@ -344,7 +350,7 @@ const make = Effect.gen(function* () {
   const write: ThreadTerminals["Service"]["write"] = Effect.fn("ThreadTerminals.write")(
     function* (input, check) {
       const before = yield* snapshotOf(input);
-      const screen = terminalScreenText(before.history);
+      const screen = yield* screenOf(before);
       const pressed: string[] = [];
       for (const key of input.keys ?? []) {
         const sequence = terminalKey(key, screen);
