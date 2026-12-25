@@ -1,23 +1,19 @@
 import type { DiskSpec } from "unkernel/web";
 import { dataDiskInfo, encodeKwsparse } from "unkernel/web";
 
+import guestImages from "../../guest/images.json" with { type: "json" };
 import { showProgress } from "./progress.ts";
 
 /** The build sets this to the server image it was built with. */
 declare const __SERVER_IMAGE__: string;
 
-/** Bump a version to make every browser start over from the new image in R2. */
+/** A browser starts a disk over when its version changes, so the data disk's must not. */
 const DATA_DISK = { name: "t3code-w64-data", version: "v3-32g" } as const;
-const TOOLS_DISK = { name: "rekernel-tools-w64", version: "v23" } as const;
-const KERNEL_VERSION = "linux74-2";
+const TOOLS_DISK = { name: "rekernel-tools-w64", version: guestImages.tools };
 
-const imageUrl = (name: string, version?: string) => {
-  const url = new URL(`/images/${name}`, location.origin);
-  if (version) url.searchParams.set("v", version);
-  return url;
-};
+const imageUrl = (name: string) => new URL(`/images/${name}`, location.origin);
 
-export const KERNEL_URL = imageUrl("rekernel-browser-wasm64.wasm", KERNEL_VERSION);
+export const KERNEL_URL = imageUrl(guestImages.kernel);
 
 async function download(url: URL, onProgress?: (loaded: number, total: number) => void) {
   const response = await fetch(url);
@@ -56,7 +52,7 @@ export async function prepareDisks(): Promise<DiskSpec[]> {
   const [data, tools] = await Promise.all([
     template(DATA_DISK, () => download(imageUrl("data-template-32g.kwsparse.gz"))),
     template(TOOLS_DISK, () =>
-      download(imageUrl("tools-wasm64.kwsparse.gz", TOOLS_DISK.version), (loaded, total) =>
+      download(imageUrl(guestImages.tools), (loaded, total) =>
         showProgress(
           "Downloading Linux tools",
           `${megabytes(loaded)} of ${megabytes(total)} MB`,

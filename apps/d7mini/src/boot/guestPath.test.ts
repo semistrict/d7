@@ -12,7 +12,7 @@ it.each([
   expect(hostFolderPath(parent, name)).toBe(path);
 });
 
-it("never mounts a second folder over the first one with the same name", () => {
+it("never mounts a second folder over the first one with the same name", async () => {
   const used = new Set(["/home/app", "/home/app-2"]);
-  expect(unusedPath("/home/app", (path) => used.has(path))).toBe("/home/app-3");
+  expect(await unusedPath("/home/app", async (path) => used.has(path))).toBe("/home/app-3");
 });

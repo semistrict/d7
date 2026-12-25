@@ -4,15 +4,16 @@ import type { Env } from "./env.ts";
 export const GUEST_IMAGES_PREFIX = "/images/";
 
 const IMAGE_KEYS = new Set([
-  "rekernel-browser-wasm64.wasm",
   "data-template-32g.kwsparse.gz",
-  // The mirror page's server.
+  // The mirror page's kernel, server and tools.
+  "rekernel-browser-wasm64.wasm",
   "t3-server.img",
   "tools-wasm64.kwsparse.gz",
 ]);
 
-/** Named after its content by `scripts/server-image.ts`. */
-const SERVER_IMAGE = /^t3-server-[0-9a-f]{16}\.img$/;
+/** What `scripts/server-image.ts` and `scripts/guest-images.ts` upload, named after its content. */
+const BUILT_IMAGE =
+  /^(?:t3-server-[0-9a-f]{16}\.img|d7mini-kernel-[0-9a-f]{16}\.wasm|d7mini-tools-[0-9a-f]{16}\.kwsparse\.gz)$/;
 
 /** Larger images are cached only when a request reads them whole anyway. */
 const MAX_WARM_BYTES = 64 * 1024 * 1024;
@@ -73,7 +74,7 @@ export async function handleGuestImage(
   ctx: ExecutionContext,
 ): Promise<Response> {
   const key = url.pathname.slice(GUEST_IMAGES_PREFIX.length);
-  if (!IMAGE_KEYS.has(key) && !SERVER_IMAGE.test(key))
+  if (!IMAGE_KEYS.has(key) && !BUILT_IMAGE.test(key))
     return new Response("Not found", { status: 404 });
   const requestOrigin = request.headers.get("origin");
   const origin = isAllowedOrigin(requestOrigin, url) ? requestOrigin : null;

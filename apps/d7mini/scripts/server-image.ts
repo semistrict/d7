@@ -3,20 +3,15 @@
  * Packs the built `apps/server` into the read-only disk Linux runs it from; `--upload` also puts it
  * in R2. Its name carries a hash of the server, so tabs open during a deploy keep their image.
  */
-import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
-import * as NodeURL from "node:url";
 
-const root = NodePath.resolve(NodePath.dirname(NodeURL.fileURLToPath(import.meta.url)), "..");
+import { contentName, root, run, upload } from "./images.ts";
+
 const serverDist = NodePath.resolve(root, "../server/dist");
 const images = NodePath.join(root, ".images");
-const BUCKET = "d7mini-images";
 const MEBIBYTE = 1024 * 1024;
-
-const run = (command: string, args: ReadonlyArray<string>) =>
-  NodeChildProcess.execFileSync(command, args, { stdio: "inherit", cwd: root });
 
 /** The page serves the web client itself, so the copy the server would serve is left out. */
 const isServerFile = (path: string) =>
@@ -55,7 +50,7 @@ function build(): string {
     hash.update(`${file}\0${content.length}\0`).update(content);
     bytes += Math.ceil(content.length / 4096) * 4096;
   }
-  const image = NodePath.join(images, `t3-server-${hash.digest("hex").slice(0, 16)}.img`);
+  const image = NodePath.join(images, `t3-server-${contentName(hash)}.img`);
   if (NodeFS.existsSync(image)) return image;
 
   NodeFS.rmSync(images, { recursive: true, force: true });
@@ -96,16 +91,5 @@ function build(): string {
 const image = build();
 console.log(image);
 if (process.argv.includes("--upload")) {
-  run("cf", [
-    "r2",
-    "objects",
-    "put",
-    NodePath.basename(image),
-    "--bucket-name",
-    BUCKET,
-    "--file",
-    image,
-    "--content-type",
-    "application/octet-stream",
-  ]);
+  upload(image, NodePath.basename(image), "application/octet-stream");
 }

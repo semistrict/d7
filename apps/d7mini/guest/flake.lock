@@ -1,0 +1,84 @@
+{
+  "nodes": {
+    "nixpkgs": {
+      "locked": {
+        "lastModified": 1797460341,
+        "narHash": "sha256-NxW4dvb9hbBje56jymYsBWiG0ychvcbDJknuLDnO7zE=",
+        "owner": "NixOS",
+        "repo": "nixpkgs",
+        "rev": "23bf3288d87fd6d46b0f2ef6e7050b770839f5d6",
+        "type": "github"
+      },
+      "original": {
+        "owner": "NixOS",
+        "ref": "nixos-unstable",
+        "repo": "nixpkgs",
+        "type": "github"
+      }
+    },
+    "rekernel": {
+      "inputs": {
+        "nixpkgs": "nixpkgs",
+        "unkernel": "unkernel",
+        "wabt": "wabt"
+      },
+      "locked": {
+        "lastModified": 1798193804,
+        "narHash": "sha256-LMTF8aSyLJdfVb0Fq2peey+sgd74V4krpb5qXKxq+N8=",
+        "owner": "semistrict",
+        "repo": "rekernel",
+        "rev": "4635ab1d394bf07b0fb55b9d6d179ae17f9be676",
+        "type": "github"
+      },
+      "original": {
+        "owner": "semistrict",
+        "repo": "rekernel",
+        "type": "github"
+      }
+    },
+    "root": {
+      "inputs": {
+        "nixpkgs": [
+          "rekernel",
+          "nixpkgs"
+        ],
+        "rekernel": "rekernel"
+      }
+    },
+    "unkernel": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1798193038,
+        "narHash": "sha256-gGS8Rpc9OICMzuhtQp494BnILqIN+/RRdKpoeqDGuo8=",
+        "owner": "semistrict",
+        "repo": "unkernel",
+        "rev": "22b58ddf2632d22ac659881c60a8daac9a339fbe",
+        "type": "github"
+      },
+      "original": {
+        "owner": "semistrict",
+        "ref": "t3/build-wasm-unikernels",
+        "repo": "unkernel",
+        "type": "github"
+      }
+    },
+    "wabt": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1798060732,
+        "narHash": "sha256-F9CvmgQ+snNeAal7zyyHCl4kI7R0O/mJh5rv5o9tQWM=",
+        "owner": "semistrict",
+        "repo": "wabt",
+        "rev": "5d0826aa9bbb9928e927c591d42b384dd9cb53a3",
+        "type": "github"
+      },
+      "original": {
+        "owner": "semistrict",
+        "repo": "wabt",
+        "type": "github"
+      }
+    }
+  },
+  "root": "root",
+  "version": 7
+}

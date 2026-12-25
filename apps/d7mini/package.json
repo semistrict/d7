@@ -7,6 +7,7 @@
     "build:web": "pnpm --dir ../.. --filter @t3tools/web build",
     "build:server": "pnpm --dir ../.. --filter t3 build:bundle && node scripts/server-image.ts",
     "build": "pnpm run build:web && pnpm run build:server && cf build",
+    "upload:guest": "node scripts/guest-images.ts",
     "preview": "pnpm run build && vp preview",
     "deploy": "pnpm run build:web && pnpm run build:server && node scripts/server-image.ts --upload && cf deploy",
     "test": "vp test run --config ../../vite.config.ts --dir .",

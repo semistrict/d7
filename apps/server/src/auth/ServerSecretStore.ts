@@ -211,6 +211,23 @@ export const make = Effect.gen(function* () {
       Effect.withSpan("ServerSecretStore.get", { attributes: routineSpan }),
     );
 
+  // The secret, and then its final name, are synced before a write succeeds, so that a power cut
+  // cannot take back a sign-in. Windows cannot sync directories.
+  const syncDirectory = Effect.scoped(
+    fileSystem
+      .open(serverConfig.secretsDir, { flag: "r" })
+      .pipe(Effect.flatMap((directory) => directory.sync)),
+  ).pipe(Effect.ignore);
+
+  const writeTemporary = (tempPath: string, value: Uint8Array) =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const file = yield* fileSystem.open(tempPath, { flag: "wx", mode: 0o600 });
+        yield* file.writeAll(value);
+        yield* file.sync;
+      }),
+    ).pipe(Effect.andThen(fileSystem.chmod(tempPath, 0o600)));
+
   const set: ServerSecretStore["Service"]["set"] = (name, value) =>
     resolveSecretPath(name).pipe(
       Effect.flatMap((secretPath) => setAt(name, secretPath, value)),
@@ -229,10 +246,10 @@ export const make = Effect.gen(function* () {
       Effect.flatMap((uuid) => {
         const tempPath = `${secretPath}.${uuid}.tmp`;
         return Effect.gen(function* () {
-          yield* fileSystem.writeFile(tempPath, value);
-          yield* fileSystem.chmod(tempPath, 0o600);
+          yield* writeTemporary(tempPath, value);
           yield* fileSystem.rename(tempPath, secretPath);
           yield* fileSystem.chmod(secretPath, 0o600);
+          yield* syncDirectory;
         }).pipe(
           Effect.ensuring(fileSystem.remove(tempPath, { force: true }).pipe(Effect.ignore)),
           Effect.mapError(
@@ -263,15 +280,9 @@ export const make = Effect.gen(function* () {
       Effect.flatMap((uuid) => {
         const tempPath = `${secretPath}.${uuid}.tmp`;
         return Effect.gen(function* () {
-          yield* Effect.scoped(
-            Effect.gen(function* () {
-              const file = yield* fileSystem.open(tempPath, { flag: "wx", mode: 0o600 });
-              yield* file.writeAll(value);
-              yield* file.sync;
-            }),
-          );
-          yield* fileSystem.chmod(tempPath, 0o600);
+          yield* writeTemporary(tempPath, value);
           yield* fileSystem.link(tempPath, secretPath);
+          yield* syncDirectory;
         }).pipe(
           Effect.ensuring(fileSystem.remove(tempPath).pipe(Effect.ignore)),
           Effect.mapError(
