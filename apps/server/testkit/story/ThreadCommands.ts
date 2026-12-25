@@ -742,26 +742,6 @@ export const Thread = {
       }),
   }),
 
-  /** Records a question without delivering it, as a server that dies right after does. */
-  recordQuestion: (asker: ThreadId, asked: ThreadId, question: string): CommandBuilder => ({
-    _tag: "CommandBuilder",
-    label: `thread.question.open (${asked})`,
-    threadId: asker,
-    peerId: asked,
-    build: (ctx, tid, peerId) =>
-      Effect.map(DateTime.now, (now) => ({
-        type: "thread.question.open",
-        commandId: ctx.nextCommandId("record-question"),
-        threadId: tid,
-        question: {
-          id: ctx.nextMessageId("question"),
-          threadId: peerId,
-          question,
-          askedAt: DateTime.formatIso(now),
-        },
-      })),
-  }),
-
   archive: (threadId: ThreadId): CommandBuilder => ({
     _tag: "CommandBuilder",
     label: "thread.archive",

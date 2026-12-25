@@ -9,6 +9,8 @@ import { SIDE_PANEL_PAGE_ROUTE_PREFIX, SharedSidePanelPages } from "@t3tools/con
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import { DockyardLink, makeLink, origin } from "./DockyardLink.ts";
+import * as DockyardThreads from "./DockyardThreads.ts";
+import { dockyardCloud } from "./dockyardThreadsSocket.ts";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -334,6 +336,7 @@ export const layer = Layer.effect(
     const events = yield* OrchestrationEventStore;
     const random = yield* SecureRandom.SecureRandom;
     const viewerSidePanels = yield* ViewerSidePanels.make;
+    const dockyardThreads = yield* DockyardThreads.DockyardThreads;
     const mint = Effect.fn("DockyardMachine.mint")(function* (thumbprint: string) {
       // Dockyard 7 authenticates the machine owner before relaying here; never prompt for peer approval.
       const issued = yield* auth.issueConnectCredential({
@@ -508,6 +511,10 @@ export const layer = Layer.effect(
       Effect.scoped(
         Effect.gen(function* () {
           const descriptor = yield* environment.getDescriptor;
+          const { environmentId } = descriptor;
+          yield* Effect.forkScoped(
+            dockyardThreads.serve(dockyardCloud({ origin, key, environmentId })),
+          );
           const url = new URL("/_d7/host", origin);
           url.searchParams.set("id", descriptor.environmentId);
           url.searchParams.set("label", descriptor.label);

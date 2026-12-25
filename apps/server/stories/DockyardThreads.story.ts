@@ -1,0 +1,144 @@
+import { assert, describe, it } from "@effect/vitest";
+import { Provider, Story, Thread } from "../testkit/story/Story.ts";
+
+describe("Spec: Dockyard 7 And Threads", () => {
+  const story = Story.make({ name: "dockyard-threads", dockyard: true });
+  const asker = Thread.ref("asker");
+  const other = Thread.ref("other");
+
+  /** The asker has ended its turn on a question to the other thread. */
+  const waiting = [
+    Story.runningTurn(asker, "plan the release"),
+    Story.when(Thread.create(other)),
+    Story.ask(asker, other, "Which port?", { as: "port" }),
+    Story.emit(Provider.turnCompleted(asker)),
+  ].flat();
+
+  const holds = (count: number) =>
+    Story.projection(asker, (p) => assert.lengthOf(p.thread.holds ?? [], count));
+
+  it.effect("keeps a thread waiting until the message that ends its hold, sent once", () =>
+    story(
+      waiting,
+      Story.shell(asker, (shell) =>
+        assert.deepEqual(
+          shell.pendingBackgroundTasks?.map(({ awaited }) => awaited),
+          [true],
+        ),
+      ),
+      Story.cloudDelivers(asker, "outcome", "The port is 8443.", { releases: "port" }),
+      Story.turnStarts(asker, /The port is 8443\./),
+      Story.cloudHears({ type: "delivered", deliveryId: "outcome", outcome: { type: "accepted" } }),
+      holds(0),
+      Story.emit(Provider.turnCompleted(asker)),
+      Story.cloudDelivers(asker, "outcome", "The port is 8443.", { releases: "port" }),
+      Story.cloudHears({ type: "delivered", deliveryId: "outcome", outcome: { type: "accepted" } }),
+      Story.runs(asker, ["completed", "completed"]),
+    ),
+  );
+
+  it.effect(
+    "reports a followed thread from the turn a message starts to that turn's last words",
+    () =>
+      story(
+        Story.when(Thread.create(other)),
+        Story.cloudFollows(other),
+        Story.cloudHears({
+          type: "report",
+          threadId: other,
+          state: { type: "idle", lastTurn: null },
+        }),
+        Story.cloudDelivers(other, "question", "Which port?"),
+        Story.turnStarts(other, /Which port\?/),
+        Story.cloudHears({ type: "report", threadId: other, state: { type: "working" } }),
+        Story.emit(Provider.assistantMessage(other, "It is 8443.")),
+        Story.emit(Provider.turnCompleted(other)),
+        Story.cloudHears({
+          type: "report",
+          state: {
+            type: "idle",
+            lastTurn: { outcome: "completed", deliveryId: "question", text: "It is 8443." },
+          },
+        }),
+        Story.advance("2 minutes"),
+        Story.cloudHears(null),
+        Story.when(Thread.archive(other)),
+        Story.cloudHears({ type: "report", state: { type: "gone", reason: "archived" } }),
+        Story.cloudDelivers(other, "late", "Still there?"),
+        Story.cloudHears({
+          type: "delivered",
+          deliveryId: "late",
+          outcome: { type: "refused", reason: /archived/ },
+        }),
+      ),
+  );
+
+  it.effect("steers a message into a running turn, and queues it behind one that waits", () =>
+    story(
+      Story.runningTurn(other, "build the relay"),
+      Story.cloudDelivers(other, "steered", "Which port?"),
+      Story.call(Provider.steerTurn, { threadId: other, text: /Which port\?/ }),
+      Story.succeed(Provider.steerTurn),
+      Story.emit(Provider.steerUpdated(other, { status: "completed" })),
+      Story.emit(Provider.userInputRequest(other, { id: "for-the-user" })),
+      Story.cloudFollows(other),
+      Story.cloudHears({ type: "report", state: { type: "waiting-for-user" } }),
+      Story.cloudDelivers(other, "queued", "And the host?"),
+      Story.runs(other, ["running", "queued"]),
+      Story.emit(Provider.turnCompleted(other)),
+      Story.turnStarts(other, /And the host\?/),
+      Story.emit(Provider.turnCompleted(other)),
+    ),
+  );
+
+  it.effect("tells the cloud when the user stops a waiting thread, and wakes it no more", () =>
+    story(
+      Story.runningTurn(asker, "plan the release"),
+      Story.when(Thread.create(other)),
+      Story.ask(asker, other, "Which port?", { as: "port" }),
+      Story.when(Thread.stop(asker)),
+      Story.turnInterrupts(asker),
+      holds(0),
+      Story.cloudHears({ type: "released", threadId: asker, holdIds: ["question-1"] }),
+      Story.cloudDelivers(asker, "outcome", "The port is 8443.", { releases: "port" }),
+      Story.runs(asker, ["interrupted"]),
+    ),
+  );
+
+  it.effect("lets the asker take its question back", () =>
+    story(
+      waiting,
+      Story.withdrawQuestion(asker, "port"),
+      holds(0),
+      Story.advance("2 days"),
+      Story.runs(asker, ["completed"]),
+    ),
+  );
+
+  it.effect("ends a hold by itself after its deadline, though not the moment it is due", () =>
+    story(
+      waiting,
+      Story.advance("23 hours"),
+      holds(1),
+      Story.advance("62 minutes"),
+      holds(1),
+      Story.advance("5 minutes"),
+      Story.turnStarts(asker, /No answer to question-1 arrived in time/),
+      Story.emit(Provider.turnCompleted(asker)),
+      holds(0),
+    ),
+  );
+
+  it.effect("agrees with the cloud on what is still waited for when it reconnects", () =>
+    story(
+      waiting,
+      Story.cloudReconnects({ holds: { [asker]: ["port", "never-told"] } }),
+      Story.cloudHears({ type: "released", threadId: asker, holdIds: ["never-told"] }),
+      holds(1),
+      Story.cloudReconnects({}),
+      Story.turnStarts(asker, /No answer to question-1 arrived in time/),
+      Story.emit(Provider.turnCompleted(asker)),
+      holds(0),
+    ),
+  );
+});

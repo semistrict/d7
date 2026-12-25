@@ -24,6 +24,7 @@ import { topOfPinnedRunOrderKey } from "@t3tools/shared/pinOrderKey";
 import * as McpEventSubscriptions from "../../McpEventSubscriptions.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
+import { assertNotLinked } from "../../linkOrigin.ts";
 import {
   dispatchFailure,
   newCommandId,
@@ -36,8 +37,8 @@ import { firstLineTitle } from "../../firstLineTitle.ts";
 import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
 import type * as ThreadManagement from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as ThreadMessageIntake from "../../../orchestration-v2/ThreadMessageIntake.ts";
+import * as ThreadQuestions from "../../../cloud/ThreadQuestions.ts";
 import * as ThreadSearch from "../../../orchestration-v2/ThreadSearch.ts";
-import * as ThreadQuestionService from "../../../orchestration-v2/ThreadQuestionService.ts";
 import * as ThreadWatchService from "../../../orchestration-v2/ThreadWatchService.ts";
 import * as ScheduledTasks from "../../../scheduledTasks/ScheduledTaskService.ts";
 import { queuedRunsInDeliveryOrder } from "../../../orchestration-v2/QueuedRunOrder.ts";
@@ -784,13 +785,23 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
     (input) => [input.threadId],
     (input) =>
       Effect.gen(function* () {
-        const { scope, callerThreadId } = yield* threadCaller;
-        const questions = yield* ThreadQuestionService.ThreadQuestionService;
-        const asked = yield* questions.ask({ ...input, askerThreadId: callerThreadId });
+        yield* threadCaller;
+        const context = yield* readCaller();
+        if (context.caller === undefined) return yield* unavailable();
+        const questions = yield* ThreadQuestions.ThreadQuestions;
+        const { hold, to } = yield* questions.ask({
+          ...input,
+          asker: context.caller,
+          assertMayLeave: assertNotLinked(context, "ask threads on other machines"),
+        });
         return {
-          questionId: asked.id,
-          threadId: asked.threadId,
-          link: McpInvocationContext.threadLinkFor(scope, asked.threadId, asked.title),
+          questionId: hold.id,
+          threadId: to.threadId,
+          link: McpInvocationContext.threadLinkFor(
+            { ...context.scope, environmentId: to.environmentId },
+            to.threadId,
+            to.title,
+          ),
           next: "Finish what does not need the answer, then end your turn. T3 wakes this thread with the answer, or with why there is none. If you no longer need it, call t3_thread_answer with this questionId and dismissed: true.",
         };
       }),
@@ -799,19 +810,21 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
   t3_thread_answer: McpToolAccess.actsAsCaller((input) =>
     Effect.gen(function* () {
       const { scope, callerThreadId } = yield* threadCaller;
-      const questions = yield* ThreadQuestionService.ThreadQuestionService;
-      const dismissed = input.dismissed === true;
-      const { asker } = yield* questions.answer({ ...input, dismissed, callerThreadId });
+      const questions = yield* ThreadQuestions.ThreadQuestions;
+      const { asker, outcome } = yield* questions.answer({
+        ...input,
+        dismissed: input.dismissed === true,
+        callerThreadId,
+      });
       return {
         questionId: input.questionId,
-        outcome:
-          asker.id === callerThreadId
-            ? ("withdrawn" as const)
-            : dismissed
-              ? ("dismissed" as const)
-              : ("answered" as const),
-        threadId: asker.id,
-        link: McpInvocationContext.threadLinkFor(scope, asker.id, asker.title),
+        outcome,
+        threadId: asker.threadId,
+        link: McpInvocationContext.threadLinkFor(
+          { ...scope, environmentId: asker.environmentId },
+          asker.threadId,
+          asker.title,
+        ),
       };
     }),
   ),

@@ -53,7 +53,6 @@ import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as PullRequestService from "../pullRequest/PullRequestService.ts";
 import * as PullRequestWatchService from "../pullRequest/PullRequestWatchService.ts";
 import * as McpEventSubscriptions from "./McpEventSubscriptions.ts";
-import * as ThreadQuestionService from "../orchestration-v2/ThreadQuestionService.ts";
 import * as ThreadWatchService from "../orchestration-v2/ThreadWatchService.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as AnalyticsService from "../telemetry/AnalyticsService.ts";
@@ -1696,11 +1695,7 @@ export const layerOrchestratorToolkit = servedToolkitRegistration(
 export const layerThreadToolkit = servedToolkitRegistration(
   ThreadToolkit,
   ThreadHandlers.layer,
-).pipe(
-  Layer.provide(ThreadWatchService.layer),
-  Layer.provide(ThreadQuestionService.layer),
-  Layer.provide(McpEventSubscriptions.layer),
-);
+).pipe(Layer.provide(ThreadWatchService.layer), Layer.provide(McpEventSubscriptions.layer));
 const layerWorkflowToolkit = servedToolkitRegistration(WorkflowToolkit, WorkflowHandlers.layer);
 
 export const layerMessageToolkit = servedToolkitRegistration(MessageToolkit, MessageHandlers.layer);

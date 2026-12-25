@@ -1,4 +1,5 @@
-import type { ThreadId } from "@t3tools/contracts/baseSchemas";
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { Delivery } from "@t3tools/contracts/dockyardProtocol";
 import type {
   OrchestrationV2DomainEvent,
   OrchestrationV2Run,
@@ -12,11 +13,11 @@ import * as Exit from "effect/Exit";
 
 import type { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import type * as Orchestrator from "../../src/orchestration-v2/Orchestrator.ts";
-import type * as ThreadQuestionService from "../../src/orchestration-v2/ThreadQuestionService.ts";
+import type * as ThreadQuestions from "../../src/cloud/ThreadQuestions.ts";
 import type { CallMatcher, CallOutcome, Calls } from "./Calls.ts";
-import { summarize } from "./Match.ts";
+import { partial, summarize } from "./Match.ts";
 import { type ProviderEventBuilder, ProviderEvents } from "./ProviderEvents.ts";
-import type { StepFailed } from "./Report.ts";
+import { StepFailed } from "./Report.ts";
 import {
   type CallReply,
   type CallView,
@@ -25,6 +26,7 @@ import {
   type ProviderOpName,
   type ProviderOps,
 } from "./ProviderOps.ts";
+import type { StoryCloud } from "./StoryCloud.ts";
 import { type CommandBuilder, Thread } from "./ThreadCommands.ts";
 
 export type RunStatusSpec = OrchestrationV2Run["status"] | `${OrchestrationV2Run["status"]}:held`;
@@ -74,10 +76,10 @@ export type Step =
     }
   | { readonly _tag: "ResumeQueuedRuns" }
   | {
-      readonly _tag: "Question";
+      readonly _tag: "Cloud";
       readonly summary: string;
       readonly refused?: RegExp;
-      readonly run: (story: QuestionStory) => Effect.Effect<void, OrchestratorMcpFailure>;
+      readonly run: (story: CloudStory) => Effect.Effect<void, OrchestratorMcpFailure | StepFailed>;
     }
   | { readonly _tag: "Advance"; readonly by: Duration.Input }
   | {
@@ -86,8 +88,10 @@ export type Step =
       readonly abortInFlightCalls: boolean;
     };
 
-export interface QuestionStory {
-  readonly service: ThreadQuestionService.ThreadQuestionService["Service"];
+export interface CloudStory {
+  readonly cloud: StoryCloud;
+  readonly questions: ThreadQuestions.ThreadQuestions["Service"];
+  readonly shell: (threadId: ThreadId) => Effect.Effect<OrchestrationV2ThreadShell>;
   /** Question ids by the name their `ask` step gave them. */
   readonly ids: Map<string, string>;
 }
@@ -188,44 +192,108 @@ export const browserFocus = (threadId: ThreadId, expected: boolean): Step => ({
 
 export const resumeQueuedRuns = (): Step => ({ _tag: "ResumeQueuedRuns" });
 
-/** One agent asks another thread through `t3_thread_ask`. Needs the `threadQuestions` option. */
+const cloudStep = (
+  summary: string,
+  run: (story: CloudStory) => Effect.Effect<void, OrchestratorMcpFailure | StepFailed>,
+  refused?: RegExp,
+): Step => ({ _tag: "Cloud", summary, run, ...(refused === undefined ? {} : { refused }) });
+
+/** One agent asks another thread through `t3_thread_ask`. Needs the `dockyard` option. */
 export const ask = (
   asker: ThreadId,
   threadId: ThreadId,
   question: string,
   options: { readonly as: string; readonly refused?: RegExp },
-): Step => ({
-  _tag: "Question",
-  summary: `${asker} asks ${threadId}`,
-  ...(options.refused === undefined ? {} : { refused: options.refused }),
-  run: ({ service, ids }) =>
-    service.ask({ askerThreadId: asker, threadId, question }).pipe(
-      Effect.map(({ id }) => {
-        ids.set(options.as, id);
-      }),
-    ),
-});
+): Step =>
+  cloudStep(
+    `${asker} asks ${threadId}`,
+    ({ questions, shell, ids }) =>
+      shell(asker).pipe(
+        Effect.flatMap((shell) =>
+          questions.ask({ asker: shell, assertMayLeave: Effect.void, threadId, question }),
+        ),
+        Effect.map(({ hold }) => {
+          ids.set(options.as, hold.id);
+        }),
+      ),
+    options.refused,
+  );
 
-/** One agent answers a question by its `ask` step's name, through `t3_thread_answer`. */
-export const answerQuestion = (
-  threadId: ThreadId,
-  name: string,
-  text: string,
-  options: { readonly dismissed?: true; readonly refused?: RegExp } = {},
-): Step => ({
-  _tag: "Question",
-  summary: `${threadId} ${options.dismissed ? "dismisses" : "answers"} ${name}`,
-  ...(options.refused === undefined ? {} : { refused: options.refused }),
-  run: ({ service, ids }) =>
-    service
+/** The asking agent takes back a question by its `ask` step's name, through `t3_thread_answer`. */
+export const withdrawQuestion = (asker: ThreadId, name: string): Step =>
+  cloudStep(`${asker} withdraws ${name}`, ({ questions, ids }) =>
+    questions
       .answer({
-        callerThreadId: threadId,
+        callerThreadId: asker,
         questionId: ids.get(name) ?? name,
-        answer: text,
-        dismissed: options.dismissed === true,
+        answer: "Found it.",
+        dismissed: true,
       })
       .pipe(Effect.asVoid),
-});
+  );
+
+/** Dockyard 7 brings a thread a message. `releases` names the `ask` step whose wait it ends. */
+export const cloudDelivers = (
+  threadId: ThreadId,
+  id: string,
+  text: string,
+  options: Partial<Pick<Delivery, "mode" | "notice" | "sender">> & {
+    readonly releases?: string;
+  } = {},
+): Step =>
+  cloudStep(`cloud delivers ${id} to ${threadId}`, ({ cloud, ids }) => {
+    const { releases, mode = "auto", ...rest } = options;
+    return cloud.say({
+      type: "deliver",
+      delivery: {
+        id,
+        threadId,
+        text,
+        mode,
+        ...rest,
+        ...(releases === undefined ? {} : { releases: ids.get(releases) ?? releases }),
+      },
+    });
+  });
+
+export const cloudFollows = (...threadIds: ReadonlyArray<ThreadId>): Step =>
+  cloudStep(`cloud follows ${threadIds.join(", ")}`, ({ cloud }) =>
+    cloud.say({ type: "follow", threadIds }),
+  );
+
+/** The connection drops and returns. `holds` names the `ask` steps the cloud still knows. */
+export const cloudReconnects = (welcome: {
+  readonly follow?: ReadonlyArray<ThreadId>;
+  readonly holds?: Readonly<Record<string, ReadonlyArray<string>>>;
+}): Step =>
+  cloudStep("cloud reconnects", ({ cloud, ids }) =>
+    cloud.reconnect({
+      follow: welcome.follow ?? [],
+      holds: Object.entries(welcome.holds ?? {}).map(([threadId, names]) => ({
+        threadId: ThreadId.make(threadId),
+        holdIds: names.map((name) => ids.get(name) ?? name),
+      })),
+    }),
+  );
+
+/** One of the frames since the last look matches. `null` when there should be none. */
+export const cloudHears = (expected: Readonly<Record<string, unknown>> | null): Step =>
+  cloudStep("cloud hears", ({ cloud }) =>
+    Effect.suspend(() => {
+      const heard = cloud.takeHeard();
+      const passed =
+        expected === null ? heard.length === 0 : heard.some((frame) => partial(expected, frame));
+      return passed
+        ? Effect.void
+        : Effect.fail(
+            new StepFailed({
+              message: "Dockyard 7 heard something else",
+              expected: expected === null ? "nothing" : summarize(expected),
+              actual: heard.map((frame) => summarize(frame)).join("\n"),
+            }),
+          );
+    }),
+  );
 
 export const advance = (by: Duration.Input): Step => ({ _tag: "Advance", by });
 

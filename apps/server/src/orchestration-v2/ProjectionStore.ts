@@ -298,9 +298,10 @@ export type ProjectionThreadWatches = Pick<
   | "threadWatches"
 >;
 
-export type ProjectionOpenThreadQuestions = Pick<OrchestrationV2AppThread, "id" | "title"> & {
-  readonly openQuestions: NonNullable<OrchestrationV2AppThread["openQuestions"]>;
-};
+export interface ProjectionHeldThread {
+  readonly id: ThreadId;
+  readonly holds: NonNullable<OrchestrationV2AppThread["holds"]>;
+}
 
 export type ProjectionSettlementCandidate = Pick<
   OrchestrationV2ThreadShell,
@@ -1128,8 +1129,8 @@ export interface ProjectionStoreV2Shape {
     options?: { readonly includeArchived?: boolean },
   ) => Effect.Effect<ReadonlyArray<ProjectionThreadWatches>, ProjectionStoreV2Error>;
   /** Unarchived threads that wait for another thread's answer. */
-  readonly getThreadsWithOpenQuestions: () => Effect.Effect<
-    ReadonlyArray<ProjectionOpenThreadQuestions>,
+  readonly getThreadsWithHolds: () => Effect.Effect<
+    ReadonlyArray<ProjectionHeldThread>,
     ProjectionStoreV2Error
   >;
   /** Titles of the given threads that exist, archived ones included. */
@@ -2174,7 +2175,7 @@ const SweepThread = OrchestrationV2AppThreadJsonSchema.mapFields((fields) => ({
   snoozedAt: fields.snoozedAt,
   lastSnoozeWakeAt: fields.lastSnoozeWakeAt,
   threadWatches: fields.threadWatches,
-  openQuestions: fields.openQuestions,
+  holds: fields.holds,
   mcpEventWatches: fields.mcpEventWatches,
 }));
 const decodeSweepThread = Schema.decodeUnknownEffect(Schema.fromJsonString(SweepThread));
@@ -2729,7 +2730,7 @@ export function threadShellFromProjection(
     runs,
     pullRequests: projection.thread.pullRequests,
     threadWatches: projection.thread.threadWatches,
-    openQuestions: projection.thread.openQuestions,
+    holds: projection.thread.holds,
     mcpEventWatches: projection.thread.mcpEventWatches,
   });
   const runningSubagentCount = deriveRunningSubagentCount({
@@ -14050,7 +14051,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                     hasActiveRun: false,
                     pullRequests: thread.pullRequests,
                     threadWatches: thread.threadWatches,
-                    openQuestions: thread.openQuestions,
+                    holds: thread.holds,
                     mcpEventWatches: thread.mcpEventWatches,
                   }),
                 } satisfies ProjectionSettlementCandidate;
@@ -14259,24 +14260,25 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         Effect.mapError((cause) => new ProjectionStoreSetupError({ cause })),
       );
 
-    const getThreadsWithOpenQuestions: ProjectionStoreV2Shape["getThreadsWithOpenQuestions"] =
-      Effect.fn("ProjectionStore.getThreadsWithOpenQuestions")(
-        function* () {
-          // Keep the WHERE identical to migration 188 so this walks that partial index.
-          const rows = yield* sql<PayloadRow>`
+    const getThreadsWithHolds: ProjectionStoreV2Shape["getThreadsWithHolds"] = Effect.fn(
+      "ProjectionStore.getThreadsWithHolds",
+    )(
+      function* () {
+        // Keep the WHERE identical to migration 190 so this walks that partial index.
+        const rows = yield* sql<PayloadRow>`
             SELECT payload_json
             FROM orchestration_v2_projection_threads
             WHERE deleted_at IS NULL AND archived_at IS NULL
-              AND (CASE WHEN json_valid(payload_json) THEN json_type(payload_json, '$.openQuestions[0]') END) IS NOT NULL
+              AND (CASE WHEN json_valid(payload_json) THEN json_type(payload_json, '$.holds[0]') END) IS NOT NULL
           `;
-          return yield* Effect.forEach(rows, (row) =>
-            decodeThreadPayload(row.payload_json).pipe(
-              Effect.map(({ id, title, openQuestions = [] }) => ({ id, title, openQuestions })),
-            ),
-          );
-        },
-        Effect.mapError((cause) => new ProjectionStoreSetupError({ cause })),
-      );
+        return yield* Effect.forEach(rows, (row) =>
+          decodeThreadPayload(row.payload_json).pipe(
+            Effect.map(({ id, holds = [] }) => ({ id, holds })),
+          ),
+        );
+      },
+      Effect.mapError((cause) => new ProjectionStoreSetupError({ cause })),
+    );
 
     const getThreadWorktreePaths: ProjectionStoreV2Shape["getThreadWorktreePaths"] = (options) =>
       sql<{ readonly thread_id: string; readonly worktree_path: string }>`
@@ -14424,7 +14426,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             hasActiveRun: row.active_run_id !== null,
             pullRequests: thread.pullRequests,
             threadWatches: thread.threadWatches,
-            openQuestions: thread.openQuestions,
+            holds: thread.holds,
             mcpEventWatches: thread.mcpEventWatches,
           }),
         ];
@@ -14722,7 +14724,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             ELSE 0 END
       )
       OR ${indexedField("$.threadWatches[0]", "json_type")} IS NOT NULL
-      OR ${indexedField("$.openQuestions[0]", "json_type")} IS NOT NULL
+      OR ${indexedField("$.holds[0]", "json_type")} IS NOT NULL
       OR ${indexedField("$.mcpEventWatches[0]", "json_type")} IS NOT NULL
     `;
 
@@ -15391,7 +15393,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       getSettlementCandidates: readOnReader(getSettlementCandidates),
       getThreadsWithPullRequests: readOnReader(getThreadsWithPullRequests),
       getThreadsWithThreadWatches: readOnReader(getThreadsWithThreadWatches),
-      getThreadsWithOpenQuestions: readOnReader(getThreadsWithOpenQuestions),
+      getThreadsWithHolds: readOnReader(getThreadsWithHolds),
       getThreadTitles: readOnReader(getThreadTitles),
       getThreadLinkMetadata: readOnReader(getThreadLinkMetadata),
       getThreadWorktreePaths: readOnReader(getThreadWorktreePaths),

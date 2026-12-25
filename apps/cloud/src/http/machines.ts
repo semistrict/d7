@@ -1,4 +1,11 @@
 import * as DateTime from "effect/DateTime";
+import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
+import {
+  CloudCall,
+  DOCKYARD_CALL_PATH,
+  DOCKYARD_THREADS_PATH,
+} from "@t3tools/contracts/dockyardProtocol";
 import {
   RelayAccessTokenType,
   RelayWebClientId,
@@ -14,6 +21,7 @@ import { decryptJson, encryptJson, randomToken, sha256Hex } from "../lib/crypto.
 import type { ForgeOrg } from "../lib/forge/index.ts";
 import { parseRequestOrgHost, resolveBaseDomain } from "../lib/org-host.ts";
 import { type CloudSession, readSessionFromRequest, verifyRequestDpop } from "../lib/session.ts";
+import { syncedThreadRepository } from "../lib/synced-shell.ts";
 
 const MACHINE_PROXY_BLOCKED_PATHS = new Set([
   "/api/dockyard/machines",
@@ -21,6 +29,8 @@ const MACHINE_PROXY_BLOCKED_PATHS = new Set([
   "/api/dockyard/history",
   "/api/dockyard/preferences",
 ]);
+
+const decodeCloudCall = Schema.decodeUnknownOption(Schema.fromJsonString(CloudCall));
 
 const denied = () => new Response(null, { status: 403 });
 const missing = () => new Response(null, { status: 404 });
@@ -422,33 +432,6 @@ export async function resolveOwnerMachine(
   return candidates.find((candidate) => candidate.online) ?? candidates[0] ?? null;
 }
 
-interface SyncedShell {
-  readonly threads?: ReadonlyArray<{ readonly id: string; readonly projectId: string }>;
-  readonly archivedThreads?: SyncedShell["threads"];
-  readonly projects?: ReadonlyArray<{
-    readonly id: string;
-    readonly repositoryIdentity?: {
-      readonly canonicalKey: string;
-      readonly origin?: { readonly canonicalKey: string };
-    } | null;
-  }>;
-}
-
-/** The repository a synced thread's project checks out, or null when it has none or never said. */
-function syncedThreadRepository(shell: ArrayBuffer | null, threadId: string): string | null {
-  if (!shell) return null;
-  const { threads, archivedThreads, projects } = JSON.parse(
-    new TextDecoder().decode(shell),
-  ) as SyncedShell;
-  const thread = [...(threads ?? []), ...(archivedThreads ?? [])].find(
-    (item) => item.id === threadId,
-  );
-  const identity = projects?.find(
-    (project) => project.id === thread?.projectId,
-  )?.repositoryIdentity;
-  return identity?.origin?.canonicalKey ?? identity?.canonicalKey ?? null;
-}
-
 /** A thread's whole synced history and its repository: what a teammate's fork starts from. */
 export async function readOwnerThreadForkSource(
   env: AppEnv,
@@ -738,6 +721,27 @@ export async function machineTransport(request: Request, env: AppEnv, url: URL) 
         ...(profile?.profileUrl ? { profileUrl: profile.profileUrl } : {}),
       },
     });
+  }
+  if (
+    (url.pathname === DOCKYARD_THREADS_PATH || url.pathname === DOCKYARD_CALL_PATH) &&
+    url.hostname === base
+  ) {
+    const key = request.headers.get("Authorization")?.match(/^Bearer ([\w-]{43})$/)?.[1];
+    const environmentId = url.searchParams.get("id");
+    if (!key || !environmentId) return denied();
+    const id = await machineId(key);
+    const machine = env.MACHINE_DO.getByName(id);
+    if (url.pathname === DOCKYARD_THREADS_PATH) {
+      if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") return denied();
+      return machine.fetch("https://threads.internal/" + url.search, {
+        headers: { Upgrade: "websocket" },
+      });
+    }
+    if (request.method !== "POST") return denied();
+    const call = Option.getOrNull(decodeCloudCall(await request.text()));
+    if (call === null) return new Response(null, { status: 400 });
+    const result = await machine.callFromThread(id, environmentId, call);
+    return result === null ? denied() : json(result);
   }
   if (url.pathname === "/_d7/host" && url.hostname === base) {
     const key = request.headers.get("Authorization")?.match(/^Bearer ([\w-]{43})$/)?.[1];

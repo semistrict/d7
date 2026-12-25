@@ -97,10 +97,7 @@ import {
   type ThreadPullRequestLink,
   type ThreadPullRequestWatch,
 } from "@t3tools/contracts/threadPullRequest";
-import {
-  THREAD_QUESTION_MAX_OPEN_PER_THREAD,
-  type ThreadQuestion,
-} from "@t3tools/contracts/threadQuestion";
+import { THREAD_HOLD_MAX_PER_THREAD, type ThreadHold } from "@t3tools/contracts/threadHold";
 import {
   THREAD_WATCH_MAX_PER_THREAD,
   type ThreadWatch,
@@ -849,9 +846,9 @@ export function threadHasUnfinishedWork(records: {
   );
 }
 
-type ThreadQuestionCommand = Extract<
+type ThreadHoldCommand = Extract<
   OrchestrationV2ServerCommand,
-  { readonly type: "thread.question.open" | "thread.question.close" }
+  { readonly type: "thread.hold.open" | "thread.hold.release" }
 >;
 
 function commandThreadId(command: OrchestrationV2ServerCommand): ThreadId {
@@ -895,8 +892,8 @@ function commandThreadId(command: OrchestrationV2ServerCommand): ThreadId {
     case "thread.mcp-events.sync":
     case "thread.persistent-identity.assume":
     case "thread.watch.sync":
-    case "thread.question.open":
-    case "thread.question.close":
+    case "thread.hold.open":
+    case "thread.hold.release":
     case "thread.pull-request.sync":
     case "thread.title.regeneration.complete":
     case "thread.workspace.move":
@@ -5550,8 +5547,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     );
   });
 
-  const loadAskingThread = Effect.fn("orchestrationV2.loadAskingThread")(function* (
-    command: ThreadQuestionCommand,
+  const loadHeldThread = Effect.fn("orchestrationV2.loadHeldThread")(function* (
+    command: ThreadHoldCommand,
   ) {
     const thread = yield* projectionStore
       .getThread(command.threadId)
@@ -5571,13 +5568,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     return thread;
   });
 
-  const emitOpenQuestions = Effect.fnUntraced(function* (
-    command: ThreadQuestionCommand,
+  const emitHolds = Effect.fnUntraced(function* (
+    command: ThreadHoldCommand,
     events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
     thread: OrchestrationV2AppThread,
-    openQuestions: ReadonlyArray<ThreadQuestion>,
+    holds: ReadonlyArray<ThreadHold>,
   ) {
-    const { openQuestions: _previous, ...rest } = thread;
+    const { holds: _previous, ...rest } = thread;
     yield* emit(
       events,
       command,
@@ -5586,70 +5583,56 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       threadId: thread.id,
       providerInstanceId: thread.providerInstanceId,
       occurredAt: yield* DateTime.now,
-      payload: openQuestions.length === 0 ? rest : { ...rest, openQuestions },
+      payload: holds.length === 0 ? rest : { ...rest, holds },
     });
   });
 
-  const dispatchThreadQuestionOpen = Effect.fn("orchestrationV2.dispatch.threadQuestionOpen")(
-    function* (
-      command: Extract<ThreadQuestionCommand, { readonly type: "thread.question.open" }>,
-      events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
-    ) {
-      const thread = yield* loadAskingThread(command);
-      const open = thread.openQuestions ?? [];
-      const refusal = hasEndedThreadWaits(thread)
-        ? "A settled, archived or subagent thread cannot wait for another thread's answer."
-        : command.question.threadId === thread.id
-          ? "A thread cannot ask itself."
-          : open.some((question) => question.id === command.question.id)
-            ? `Question ${command.question.id} is already open.`
-            : open.length >= THREAD_QUESTION_MAX_OPEN_PER_THREAD
-              ? `A thread can wait on at most ${THREAD_QUESTION_MAX_OPEN_PER_THREAD} questions at once.`
-              : null;
-      if (refusal !== null) {
-        return yield* new OrchestratorDispatchError({
-          commandId: command.commandId,
-          commandType: command.type,
-          cause: refusal,
-        });
-      }
-      yield* refuseStoppedAgent(command);
-      yield* emitOpenQuestions(command, events, thread, [...open, command.question]);
-    },
-  );
+  const dispatchThreadHoldOpen = Effect.fn("orchestrationV2.dispatch.threadHoldOpen")(function* (
+    command: Extract<ThreadHoldCommand, { readonly type: "thread.hold.open" }>,
+    events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
+  ) {
+    const thread = yield* loadHeldThread(command);
+    const holds = thread.holds ?? [];
+    if (holds.some(({ id }) => id === command.hold.id)) return;
+    const refusal = hasEndedThreadWaits(thread)
+      ? "A settled, archived or subagent thread cannot wait for an answer."
+      : holds.length >= THREAD_HOLD_MAX_PER_THREAD
+        ? `A thread can wait for at most ${THREAD_HOLD_MAX_PER_THREAD} answers at once.`
+        : null;
+    if (refusal !== null) {
+      return yield* new OrchestratorDispatchError({
+        commandId: command.commandId,
+        commandType: command.type,
+        cause: refusal,
+      });
+    }
+    yield* refuseStoppedAgent(command);
+    yield* emitHolds(command, events, thread, [...holds, command.hold]);
+  });
 
-  const dispatchThreadQuestionClose = Effect.fn("orchestrationV2.dispatch.threadQuestionClose")(
+  const dispatchThreadHoldRelease = Effect.fn("orchestrationV2.dispatch.threadHoldRelease")(
     function* (
-      command: Extract<ThreadQuestionCommand, { readonly type: "thread.question.close" }>,
+      command: Extract<ThreadHoldCommand, { readonly type: "thread.hold.release" }>,
       events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
       effects: Ref.Ref<Array<PendingOrchestrationEffectV2>>,
     ) {
-      const thread = yield* loadAskingThread(command);
-      const open = thread.openQuestions ?? [];
-      const remaining = open.filter((question) => question.id !== command.questionId);
-      if (remaining.length === open.length) {
-        return yield* new OrchestratorDispatchError({
-          commandId: command.commandId,
-          commandType: command.type,
-          cause: `Question ${command.questionId} is no longer open.`,
-        });
-      }
-      yield* emitOpenQuestions(command, events, thread, remaining);
-      const { reply } = command;
-      if (reply === undefined || hasEndedThreadWaits(thread)) return;
+      const thread = yield* loadHeldThread(command);
+      const holds = thread.holds ?? [];
+      const remaining = holds.filter(({ id }) => id !== command.holdId);
+      if (remaining.length === holds.length) return;
+      yield* emitHolds(command, events, thread, remaining);
+      const { message } = command;
+      if (message === undefined || hasEndedThreadWaits(thread)) return;
       yield* dispatchMessage(
         {
           type: "message.dispatch",
           commandId: command.commandId,
           threadId: command.threadId,
-          messageId: reply.messageId,
-          text: reply.text,
-          ...(reply.senderThreadId === undefined ? {} : { senderThreadId: reply.senderThreadId }),
-          ...(reply.notification === undefined ? {} : { notification: reply.notification }),
+          ...message,
           attachments: [],
           dispatchMode: { type: "queue_after_active" },
           createdBy: "agent",
-          creationSource: reply.senderThreadId === undefined ? "server" : "mcp",
+          creationSource: message.notification === undefined ? "mcp" : "server",
         },
         events,
         effects,
@@ -6653,7 +6636,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const updatedThread: OrchestrationV2AppThread = (() => {
       switch (command.type) {
         case "thread.archive": {
-          const { threadWatches: _watches, openQuestions: _questions, ...rest } = thread;
+          const { threadWatches: _watches, holds: _holds, ...rest } = thread;
           return {
             ...rest,
             archivedAt: now,
@@ -6669,7 +6652,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           const wasPinned = thread.pinnedAt != null;
           const alreadySettled =
             thread.settledOverride === "settled" && thread.settledAt !== null && !wasPinned;
-          const { threadWatches: _watches, openQuestions: _questions, ...rest } = thread;
+          const { threadWatches: _watches, holds: _holds, ...rest } = thread;
           return {
             ...rest,
             settledOverride: "settled",
@@ -17152,8 +17135,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         },
       });
     }
-    if ((thread.threadWatches?.length ?? 0) > 0 || (thread.openQuestions?.length ?? 0) > 0) {
-      const { threadWatches: _watches, openQuestions: _questions, ...rest } = thread;
+    if ((thread.threadWatches?.length ?? 0) > 0 || (thread.holds?.length ?? 0) > 0) {
+      const { threadWatches: _watches, holds: _holds, ...rest } = thread;
       yield* emitEvent({
         type: "thread.watch-updated",
         threadId: thread.id,
@@ -20416,11 +20399,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       case "thread.watch.sync":
         yield* dispatchThreadWatchSync(command, events, effects);
         break;
-      case "thread.question.open":
-        yield* dispatchThreadQuestionOpen(command, events);
+      case "thread.hold.open":
+        yield* dispatchThreadHoldOpen(command, events);
         break;
-      case "thread.question.close":
-        yield* dispatchThreadQuestionClose(command, events, effects);
+      case "thread.hold.release":
+        yield* dispatchThreadHoldRelease(command, events, effects);
         break;
       case "thread.guest-share.open":
       case "thread.guest-share.redeem":

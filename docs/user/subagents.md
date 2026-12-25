@@ -25,10 +25,15 @@ T3 Code supports running parallel agents—either spawned natively by a provider
 Ask an agent to check something with another thread, such as "ask the relay thread which port it uses, then update the config".
 The asking thread waits for the answer, then continues on its own.
 
+Questions go through Dockyard 7, so the machine must be signed in to it.
+The other thread can be on any machine linked to the same account.
+If that machine is off, the question waits for it.
+
 The other agent is reminded each time it ends a turn without answering, up to 10 times.
 It can also dismiss the question with a reason.
 Either way the asking thread hears back: if the other thread is stopped, archived, settled or deleted, or its turn fails, it is told why, and if no answer ever comes it gets the other agent's last message.
+A question waits up to 24 hours, or up to 7 days if you ask the agent for longer.
 While the other thread waits for your input, the question waits too.
 
 Pressing **Stop** on the asking thread, or settling or archiving it, withdraws its questions.
-Both threads must be on the same machine, and subagents can answer questions but not ask them.
+Subagents can answer questions but not ask them.

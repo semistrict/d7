@@ -1,0 +1,386 @@
+import {
+  type CloudCall,
+  type CloudCallResult,
+  type CloudFrame,
+  CloudFrameJson,
+  type Delivery,
+  type MachineFrame,
+  MachineFrameJson,
+  type ThreadAddress,
+  type ThreadState,
+} from "@t3tools/contracts/dockyardProtocol";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import * as Schema from "effect/Schema";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
+
+import type { AppEnv } from "../env.ts";
+import {
+  createDurableObjectState,
+  type FakeSocket,
+  upgradeSocket,
+} from "../testing/durableObject.ts";
+
+// oxlint-disable-next-line t3code/no-mock-soup-in-tests -- cloudflare:workers is a Workers runtime virtual module unavailable in Node tests
+vi.mock("cloudflare:workers", () => ({
+  DurableObject: class {
+    ctx: unknown;
+    env: unknown;
+    constructor(ctx: unknown, env: unknown) {
+      this.ctx = ctx;
+      this.env = env;
+    }
+  },
+}));
+
+const { MachineDO } = await import("../durable-objects/machine-do.ts");
+
+const OWNER = "gh:alice";
+const HOUR = 3_600_000;
+const encodeFrame = Schema.encodeSync(MachineFrameJson);
+const decodeFrame = Schema.decodeUnknownSync(CloudFrameJson);
+
+/** Real machine records of one owner, each with a machine that only speaks the protocol. */
+function createCloud() {
+  const machines = new Map<string, ReturnType<typeof createMachine>>();
+
+  function createMachine(id: string) {
+    const state = createDurableObjectState();
+    const record = new MachineDO(state, {
+      MACHINE_DO: { getByName: (name: string) => machines.get(name)!.record },
+      USER_PROFILE_DO: {
+        getByName: () => ({ machineList: async () => [...machines.keys()].map((id) => ({ id })) }),
+      },
+    } as unknown as AppEnv);
+    let socket: FakeSocket | null = null;
+    let sequence = 0;
+    const say = (frame: MachineFrame) =>
+      record.webSocketMessage(socket as unknown as WebSocket, encodeFrame(frame));
+    const frames = (): ReadonlyArray<CloudFrame> =>
+      (socket?.sent ?? []).map((raw) => decodeFrame(raw));
+    const confirmed = new Set<string>();
+    return {
+      record,
+      state,
+      environmentId: EnvironmentId.make(`env-${id}`),
+      async connect() {
+        socket = await upgradeSocket(() =>
+          record.fetch(new Request(`https://threads.internal/?id=env-${id}`)),
+        );
+        say({ type: "hello", protocol: 1 });
+      },
+      disconnect() {
+        socket?.close();
+        socket = null;
+      },
+      welcome: () => frames().findLast((frame) => frame.type === "welcome")!,
+      followed: () =>
+        frames().findLast((frame) => frame.type === "follow" || frame.type === "welcome"),
+      release(threadId: string, holdId: string) {
+        say({ type: "released", threadId: ThreadId.make(threadId), holdIds: [holdId] });
+      },
+      /** Takes the messages that wait for a thread, as their machine does. */
+      take(threadId: string, refuse?: string | ThreadAddress): ReadonlyArray<Delivery> {
+        const taken: Array<Delivery> = [];
+        for (;;) {
+          const next = frames().find(
+            (frame) =>
+              frame.type === "deliver" &&
+              frame.delivery.threadId === threadId &&
+              !confirmed.has(frame.delivery.id),
+          );
+          if (next?.type !== "deliver") return taken;
+          confirmed.add(next.delivery.id);
+          taken.push(next.delivery);
+          sequence += 1;
+          say({
+            type: "delivered",
+            deliveryId: next.delivery.id,
+            outcome:
+              refuse === undefined
+                ? { type: "accepted", sequence }
+                : typeof refuse === "string"
+                  ? { type: "refused", reason: refuse }
+                  : { type: "moved", to: refuse },
+          });
+        }
+      },
+      report(threadId: string, threadState: ThreadState) {
+        sequence += 1;
+        say({ type: "report", threadId: ThreadId.make(threadId), sequence, state: threadState });
+      },
+      async call(call: CloudCall): Promise<CloudCallResult> {
+        const result = await record.callFromThread(id, `env-${id}`, call);
+        await settle();
+        return result!;
+      },
+    };
+  }
+
+  /** Runs what is due on every machine record, until nothing is. */
+  async function settle() {
+    for (let round = 0; round < 20; round += 1) {
+      const due = [...machines.values()].filter(({ state }) => {
+        const at = state.alarmAt();
+        return at !== null && at <= Date.now();
+      });
+      if (due.length === 0) return;
+      for (const { record, state } of due) {
+        await state.storage.deleteAlarm();
+        await record.alarm();
+      }
+    }
+    throw new Error("The alarms never came to rest");
+  }
+
+  return {
+    settle,
+    async pass(ms: number) {
+      vi.setSystemTime(Date.now() + ms);
+      await settle();
+    },
+    /** An outdated machine is online, but its T3 Code is from before this connection. */
+    async link(id: string, { outdated = false } = {}) {
+      const machine = createMachine(id);
+      machines.set(id, machine);
+      machine.record.enroll(OWNER);
+      await upgradeSocket(() =>
+        machine.record.fetch(new Request(`https://host.internal/?id=env-${id}&label=${id}`)),
+      );
+      if (!outdated) await machine.connect();
+      return machine;
+    },
+  };
+}
+
+const finished = (id: string, text?: string): ThreadState => ({
+  type: "idle",
+  lastTurn: {
+    id,
+    outcome: "completed",
+    endedAt: new Date(Date.now()).toISOString(),
+    ...(text === undefined ? {} : { text }),
+  },
+});
+
+const askB = (environmentId?: EnvironmentId, waitHours = 24): CloudCall => ({
+  type: "ask",
+  from: {
+    threadId: ThreadId.make("asker"),
+    title: "Fix login",
+    limits: { runtimeMode: "full-access", interactionMode: "default" },
+  },
+  to: {
+    ...(environmentId ? { environmentId } : {}),
+    threadId: ThreadId.make("asked"),
+    title: "API",
+  },
+  question: "Which port?",
+  waitHours,
+});
+
+const answer = (questionId: string, dismissed = false, threadId = "asked"): CloudCall => ({
+  type: "answer",
+  threadId: ThreadId.make(threadId),
+  questionId,
+  answer: "Port 4000.",
+  dismissed,
+});
+
+const questionIdOf = (result: CloudCallResult) => {
+  if (result.type !== "asked") throw new Error(`Not asked: ${JSON.stringify(result)}`);
+  return result.hold.id;
+};
+
+describe("questions between threads", () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.parse("2026-12-25T12:00:00Z") });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("waits for a machine that is off, and brings its answer to one that is off by then", async () => {
+    const cloud = createCloud();
+    const a = await cloud.link("a");
+    const b = await cloud.link("b");
+    b.disconnect();
+
+    const asked = await a.call(askB(b.environmentId));
+    const id = questionIdOf(asked);
+    expect(asked).toMatchObject({ hold: { summary: "Waiting for an answer from API" } });
+
+    await cloud.pass(3 * HOUR);
+    await b.connect();
+    expect(b.welcome()).toMatchObject({ follow: ["asked"] });
+    expect(b.take("asked")).toMatchObject([{ mode: "auto", text: expect.stringContaining(id) }]);
+
+    a.disconnect();
+    expect(await b.call(answer(id))).toMatchObject({
+      type: "answered",
+      asker: { environmentId: "env-a", threadId: "asker", title: "Fix login" },
+    });
+    expect(b.followed()).toEqual({ type: "follow", threadIds: [] });
+
+    await a.connect();
+    expect(a.welcome()).toMatchObject({ holds: [{ threadId: "asker", holdIds: [id] }] });
+    const [outcome, ...others] = a.take("asker");
+    expect(others).toEqual([]);
+    expect(outcome).toMatchObject({ releases: id, text: expect.stringContaining("Port 4000.") });
+    await a.connect();
+    expect(a.welcome()).toMatchObject({ holds: [] });
+    expect(a.state.alarmAt()).toBeNull();
+    expect(b.state.alarmAt()).toBeNull();
+  });
+
+  it("reminds after every turn, then gives up with the agent's last message", async () => {
+    const cloud = createCloud();
+    const a = await cloud.link("a");
+    const id = questionIdOf(await a.call(askB(a.environmentId)));
+    // The turn that ended before the question arrived says nothing about it.
+    a.report("asked", finished("turn-before"));
+    expect(a.take("asked")).toHaveLength(1);
+
+    for (let turn = 1; turn <= 10; turn += 1) {
+      a.report("asked", { type: "working" });
+      expect(a.take("asked")).toEqual([]);
+      a.report("asked", finished(`turn-${turn}`, "It is 4000."));
+      a.report("asked", finished(`turn-${turn}`, "It is 4000."));
+      expect(a.take("asked")).toMatchObject([{ text: expect.stringContaining(id) }]);
+    }
+    a.report("asked", finished("turn-11", "It is 4000."));
+    await cloud.settle();
+    expect(a.take("asked")).toEqual([]);
+    expect(a.take("asker")).toMatchObject([
+      { releases: id, text: expect.stringContaining("It is 4000.") },
+    ]);
+  });
+
+  it("ends the wait at the deadline while the machine is off or the thread still works", async () => {
+    const cloud = createCloud();
+    const a = await cloud.link("a");
+    const b = await cloud.link("b");
+    b.disconnect();
+    await a.call(askB(b.environmentId, 48));
+    await cloud.pass(47 * HOUR);
+    expect(a.take("asker")).toEqual([]);
+    await cloud.pass(HOUR);
+    expect(a.take("asker")).toMatchObject([{ text: expect.stringContaining("never got") }]);
+    // The question is not brought to a thread whose asker no longer waits.
+    await b.connect();
+    expect(b.take("asked")).toEqual([]);
+  });
+
+  it("tells the asker why nobody will answer", async () => {
+    const cloud = createCloud();
+    const a = await cloud.link("a");
+    const b = await cloud.link("b");
+
+    await a.call(askB(b.environmentId));
+    b.take("asked", "it was deleted.");
+    await cloud.settle();
+    expect(a.take("asker")).toMatchObject([{ text: expect.stringContaining("it was deleted.") }]);
+
+    await a.call(askB(b.environmentId));
+    b.take("asked");
+    b.report("asked", { type: "gone", reason: "archived" });
+    await cloud.settle();
+    expect(a.take("asker")).toMatchObject([{ text: expect.stringContaining("archived") }]);
+
+    await a.call(askB(b.environmentId));
+    b.take("asked");
+    b.report("asked", {
+      type: "idle",
+      lastTurn: {
+        id: "turn-1",
+        outcome: "failed",
+        error: "No credit",
+        endedAt: new Date(Date.now()).toISOString(),
+      },
+    });
+    await cloud.settle();
+    // The user may start it again at once.
+    expect(a.take("asker")).toEqual([]);
+    await cloud.pass(60_000);
+    expect(a.take("asker")).toMatchObject([{ text: expect.stringContaining("No credit") }]);
+
+    const old = await cloud.link("old", { outdated: true });
+    expect(await a.call(askB(old.environmentId))).toMatchObject({
+      type: "refused",
+      message: expect.stringContaining('"old"'),
+    });
+
+    await a.call(askB(b.environmentId));
+    await b.record.revoke(OWNER);
+    await cloud.settle();
+    expect(a.take("asker")).toMatchObject([{ text: expect.stringContaining("unlinked") }]);
+  });
+
+  it("follows a thread that moved to another machine", async () => {
+    const cloud = createCloud();
+    const a = await cloud.link("a");
+    const b = await cloud.link("b");
+    const c = await cloud.link("c");
+    const id = questionIdOf(await a.call(askB(b.environmentId)));
+    b.take("asked");
+    b.report("asked", {
+      type: "gone",
+      reason: "moved",
+      movedTo: { environmentId: c.environmentId, threadId: ThreadId.make("moved") },
+    });
+    await vi.waitFor(() => expect(c.take("moved")).toHaveLength(1));
+    await cloud.settle();
+    expect(b.followed()).toEqual({ type: "follow", threadIds: [] });
+    await c.call(answer(id, false, "moved"));
+    expect(a.take("asker")).toMatchObject([{ releases: id }]);
+  });
+
+  it("follows an asking thread that moved, and forgets one whose user stopped it", async () => {
+    const cloud = createCloud();
+    const a = await cloud.link("a");
+    const b = await cloud.link("b");
+    const c = await cloud.link("c");
+    const moved = questionIdOf(await a.call(askB(b.environmentId)));
+    const stopped = questionIdOf(await a.call(askB(b.environmentId)));
+    b.take("asked");
+    a.release("asker", stopped);
+    await cloud.settle();
+    expect(await b.call(answer(stopped))).toMatchObject({ type: "refused" });
+
+    await b.call(answer(moved));
+    a.take("asker", { environmentId: c.environmentId, threadId: ThreadId.make("asker-moved") });
+    await vi.waitFor(async () => {
+      await cloud.settle();
+      const [late] = c.take("asker-moved");
+      expect(late).toMatchObject({ text: expect.stringContaining("Port 4000.") });
+      expect(late).not.toHaveProperty("releases");
+    });
+  });
+
+  it("lets the asker take a question back, and nobody else answer it", async () => {
+    const cloud = createCloud();
+    const a = await cloud.link("a");
+    const b = await cloud.link("b");
+    const id = questionIdOf(await a.call(askB(b.environmentId)));
+    b.take("asked");
+
+    expect(await a.call(answer(id, false, "asker"))).toMatchObject({ type: "refused" });
+    expect(await b.call(answer(id, false, "bystander"))).toMatchObject({ type: "refused" });
+    expect(await a.call(answer(id, true, "asker"))).toMatchObject({
+      type: "answered",
+      outcome: "withdrawn",
+    });
+    b.report("asked", finished("turn-1"));
+    expect(b.take("asked")).toEqual([]);
+    expect(await b.call(answer(id))).toMatchObject({ type: "refused" });
+    expect(a.take("asker")).toEqual([]);
+  });
+
+  it("finds a thread by its id alone, and refuses one it does not know", async () => {
+    const cloud = createCloud();
+    const a = await cloud.link("a");
+    const b = await cloud.link("b");
+    expect(await a.call(askB())).toMatchObject({ type: "refused" });
+    b.record.save(b.environmentId, "thread:asked", "1", new ArrayBuffer(1));
+    expect(await a.call(askB())).toMatchObject({ type: "asked", to: { environmentId: "env-b" } });
+  });
+});

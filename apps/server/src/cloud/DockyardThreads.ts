@@ -1,0 +1,553 @@
+import { CommandId, MessageId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import {
+  type CloudCall,
+  type CloudCallResult,
+  type CloudFrame,
+  type Delivery,
+  type DeliveryOutcome,
+  DOCKYARD_PROTOCOL_VERSION,
+  type MachineFrame,
+  type ThreadState,
+} from "@t3tools/contracts/dockyardProtocol";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
+import type { ThreadHold } from "@t3tools/contracts/threadHold";
+import * as KeyedLock from "@t3tools/shared/KeyedLock";
+import * as Clock from "effect/Clock";
+import * as Context from "effect/Context";
+import * as Duration from "effect/Duration";
+import * as Effect from "effect/Effect";
+import * as Equal from "effect/Equal";
+import * as Layer from "effect/Layer";
+import * as Schedule from "effect/Schedule";
+import * as Schema from "effect/Schema";
+import type * as Scope from "effect/Scope";
+import * as Stream from "effect/Stream";
+
+import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import { assertSendableThread, assertTargetWithinLimits } from "../mcp/threadAccess.ts";
+import * as EventStore from "../orchestration-v2/EventStore.ts";
+import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
+import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
+import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
+import { userFacingDispatchErrorMessage } from "../orchestration-v2/UserFacingErrors.ts";
+import { forkParked } from "../serverActivation.ts";
+import { deliveryMessageId, movedTo, threadState } from "./threadReport.ts";
+
+const RECONNECT_DELAY = Duration.seconds(10);
+const SWEEP_INTERVAL = Duration.minutes(1);
+const DEPARTING_RETRY = Duration.seconds(5);
+/**
+ * Counted in sweeps, not on the clock: a laptop that slept past a deadline first gets the time to
+ * reconnect and hear the answer that waits for it.
+ */
+const OVERDUE_SWEEPS = 5;
+/** Enough to see past the queued and withdrawn work around a thread's last turn. */
+const REPORT_RUN_LIMIT = 50;
+const REPORT_TEXT_MAX_CHARS = 20_000;
+
+export class DockyardUnreachableError extends Schema.TaggedError<DockyardUnreachableError>()(
+  "DockyardUnreachableError",
+  { cause: Schema.Defect() },
+) {
+  override get message(): string {
+    return "Dockyard 7 could not be reached. Try again in a minute.";
+  }
+}
+
+interface DockyardConnection {
+  readonly send: (frame: MachineFrame) => Effect.Effect<void>;
+  /** Ends when the connection does. */
+  readonly frames: Stream.Stream<CloudFrame>;
+}
+
+/** Dockyard 7 as one linked machine reaches it. */
+export interface DockyardCloud {
+  readonly call: (call: CloudCall) => Effect.Effect<CloudCallResult, DockyardUnreachableError>;
+  readonly connect: Effect.Effect<DockyardConnection, DockyardUnreachableError, Scope.Scope>;
+}
+
+/**
+ * This machine's side of the thread connection to Dockyard 7: brings its messages to threads,
+ * reports what the threads it follows are doing, and keeps threads waiting for what it will bring.
+ */
+export class DockyardThreads extends Context.Service<
+  DockyardThreads,
+  {
+    /** Stays connected until interrupted. */
+    readonly serve: (cloud: DockyardCloud) => Effect.Effect<never>;
+    /** Asks something of Dockyard 7 for a thread, and holds the thread if the answer comes later. */
+    readonly call: (
+      threadId: ThreadId,
+      call: CloudCall,
+    ) => Effect.Effect<Exclude<CloudCallResult, { type: "refused" }>, OrchestratorMcpFailure>;
+  }
+>()("t3/cloud/DockyardThreads") {}
+
+const failure = (code: OrchestratorMcpFailure["code"], message: string) =>
+  new OrchestratorMcpFailure({ code, message });
+
+const describe = (error: unknown) =>
+  userFacingDispatchErrorMessage(error) ??
+  (error instanceof Error ? error.message : "T3 Code hit an unknown error.");
+
+const refused = (reason: string): DeliveryOutcome => ({ type: "refused", reason });
+
+const make = Effect.gen(function* () {
+  const engine = yield* Orchestrator.OrchestratorV2;
+  const events = yield* EventStore.EventStoreV2;
+  const projections = yield* ProjectionStore.ProjectionStoreV2;
+  const threads = yield* ThreadManagementService.ThreadManagementService;
+  const environmentId = yield* (yield* ServerEnvironment.ServerEnvironment).getEnvironmentId;
+  let cloud: DockyardCloud | null = null;
+
+  /**
+   * One exchange with Dockyard 7 at a time per thread. Otherwise an answer could overtake the
+   * reply that opens the hold it ends, and the thread would wait for good.
+   */
+  const exchanges = yield* KeyedLock.make<ThreadId>();
+
+  const release = (
+    threadId: ThreadId,
+    hold: Pick<ThreadHold, "id">,
+    command: {
+      readonly commandId: string;
+      readonly message?: {
+        readonly messageId: MessageId;
+        readonly text: string;
+        readonly notice?: Delivery["notice"];
+        readonly sender?: Delivery["sender"];
+      };
+    },
+  ) =>
+    threads.dispatch({
+      type: "thread.hold.release",
+      commandId: CommandId.make(command.commandId),
+      threadId,
+      holdId: hold.id,
+      ...(command.message === undefined
+        ? {}
+        : {
+            message: {
+              messageId: command.message.messageId,
+              text: command.message.text,
+              ...senderFields(command.message.sender),
+              ...notificationFields(command.message.notice),
+            },
+          }),
+    });
+
+  const senderFields = (sender: Delivery["sender"]) =>
+    sender === undefined
+      ? {}
+      : sender.environmentId === environmentId
+        ? { senderThreadId: sender.threadId }
+        : {
+            linkedSender: {
+              environmentId: sender.environmentId,
+              threadId: sender.threadId,
+              title: sender.title,
+            },
+          };
+
+  const notificationFields = (notice: Delivery["notice"]) =>
+    notice === undefined
+      ? {}
+      : { notification: { source: { kind: "system" as const }, ...notice } };
+
+  const expire = Effect.fn("DockyardThreads.expire")(
+    function* (threadId: ThreadId, hold: ThreadHold) {
+      yield* exchanges.withLock(
+        threadId,
+        release(threadId, hold, {
+          commandId: `server:hold-expired:${hold.id}`,
+          message: {
+            messageId: MessageId.make(`message:hold-expired:${hold.id}`),
+            text: hold.expiredMessage,
+            notice: { outcome: "failed", summary: "No answer arrived in time" },
+          },
+        }),
+      );
+    },
+    (effect, threadId, hold) =>
+      effect.pipe(
+        Effect.catchCause((cause) =>
+          Effect.logWarning("ending an overdue thread hold failed", {
+            threadId,
+            holdId: hold.id,
+            cause,
+          }),
+        ),
+      ),
+  );
+
+  const overdueSweeps = new Map<string, number>();
+  const sweepHolds = Effect.fn("DockyardThreads.sweepHolds")(function* () {
+    const now = yield* Clock.currentTimeMillis;
+    const overdue = (yield* projections.getThreadsWithHolds()).flatMap(({ id, holds }) =>
+      holds
+        .filter(({ expiresAt }) => Date.parse(expiresAt) <= now)
+        .map((hold) => ({ threadId: id, hold })),
+    );
+    const ids = new Set<string>(overdue.map(({ hold }) => hold.id));
+    for (const id of overdueSweeps.keys()) {
+      if (!ids.has(id)) overdueSweeps.delete(id);
+    }
+    for (const { threadId, hold } of overdue) {
+      const sweeps = (overdueSweeps.get(hold.id) ?? 0) + 1;
+      overdueSweeps.set(hold.id, sweeps);
+      if (sweeps > OVERDUE_SWEEPS) yield* expire(threadId, hold);
+    }
+  });
+  yield* forkParked(
+    sweepHolds().pipe(
+      Effect.catchCause((cause) => Effect.logWarning("sweeping thread holds failed", { cause })),
+      Effect.repeat(Schedule.spaced(SWEEP_INTERVAL)),
+      Effect.asVoid,
+    ),
+  );
+
+  const readState = Effect.fn("DockyardThreads.readState")(function* (threadId: ThreadId) {
+    // Read first, so the state is never older than the sequence it is reported under.
+    const sequence = yield* events.latestApplicationSequence;
+    const thread = yield* projections.getThreadShell(threadId);
+    const { runs } =
+      thread === null
+        ? { runs: [] }
+        : yield* projections.getThreadRecords(threadId, ["runs"], {
+            latestRunLimit: REPORT_RUN_LIMIT,
+          });
+    const state = threadState(thread, runs);
+    if (state.type !== "idle" || state.lastTurn === null) return { sequence, state };
+    const { messages } = yield* projections.getThreadRecords(threadId, ["messages"], {
+      messageRoles: ["assistant"],
+      recentMessageLimit: 1,
+    });
+    const text = Array.from(messages.at(-1)?.text.trim() ?? "")
+      .slice(0, REPORT_TEXT_MAX_CHARS)
+      .join("");
+    return {
+      sequence,
+      state:
+        text === "" ? state : { ...state, lastTurn: { ...state.lastTurn, text } satisfies object },
+    };
+  });
+
+  const accept = Effect.fn("DockyardThreads.accept")(function* (
+    delivery: Delivery,
+  ): Effect.fn.Return<DeliveryOutcome, unknown> {
+    const { threadId, releases, sender, notice } = delivery;
+    let thread = yield* projections.findThread(threadId);
+    // A move that fails leaves the thread here, and one that succeeds says where to follow it.
+    while (thread?.handoff?.state === "departing") {
+      yield* Effect.sleep(DEPARTING_RETRY);
+      thread = yield* projections.findThread(threadId);
+    }
+    if (thread === null || thread.deletedAt !== null) return refused("it was deleted.");
+    const home = movedTo(thread);
+    if (home !== null) return { type: "moved", to: home };
+    const commandId = `server:dockyard-delivery:${delivery.id}`;
+    const messageId = deliveryMessageId(delivery.id);
+    if (releases !== undefined) {
+      const { sequence } = yield* release(
+        threadId,
+        { id: releases },
+        { commandId, message: { messageId, text: delivery.text, notice, sender } },
+      );
+      return { type: "accepted", sequence };
+    }
+    if (thread.archivedAt !== null) return refused("it was archived.");
+    const { messages } = yield* projections.getThreadRecords(threadId, ["messages"], {
+      messageIds: [messageId],
+    });
+    if (messages.length > 0) {
+      return { type: "accepted", sequence: yield* events.latestApplicationSequence };
+    }
+    yield* assertSendableThread(thread, undefined);
+    if (sender?.limits !== undefined) yield* assertTargetWithinLimits(sender.limits, thread);
+    if (notice !== undefined) {
+      const { sequence } = yield* threads.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make(commandId),
+        messageId,
+        threadId,
+        text: delivery.text,
+        ...senderFields(sender),
+        ...notificationFields(notice),
+        attachments: [],
+        dispatchMode: { type: "queue_after_active" },
+        createdBy: "agent",
+        creationSource: "server",
+      });
+      return { type: "accepted", sequence };
+    }
+    const { projectId } = thread;
+    const send = (mode: Delivery["mode"]) =>
+      threads.sendToThread({
+        projectId,
+        commandId: CommandId.make(`${commandId}:${mode}`),
+        threadId,
+        messageId,
+        text: delivery.text,
+        ...senderFields(sender),
+        attachments: [],
+        mode,
+        createdBy: "agent",
+        creationSource: "mcp",
+      });
+    // A turn waiting on its user takes no steer; the message then follows that turn.
+    const { dispatch } = yield* send(delivery.mode).pipe(
+      Effect.catchTags({ OrchestratorSteerBlockedByQuestionError: () => send("queue") }),
+    );
+    return { type: "accepted", sequence: dispatch.sequence };
+  });
+
+  /** What Dockyard 7 has asked for over one connection. It says all of it again on the next one. */
+  const openSession = Effect.fn("DockyardThreads.openSession")(function* (
+    send: DockyardConnection["send"],
+  ) {
+    const reports = yield* KeyedLock.makeRunner<ThreadId>();
+    const deliveries = yield* KeyedLock.makeRunner<ThreadId>();
+    const lastReports = new Map<ThreadId, ThreadState>();
+    const knownHolds = new Map<ThreadId, ReadonlySet<string>>();
+    let followed: ReadonlySet<ThreadId> = new Set();
+
+    const inBackground = (threadId: ThreadId, what: string, effect: Effect.Effect<void, unknown>) =>
+      effect.pipe(
+        Effect.catchCause((cause) =>
+          Effect.logWarning(`${what} for Dockyard 7 failed`, { threadId, cause }),
+        ),
+      );
+
+    const report = (threadId: ThreadId) =>
+      reports.run(
+        threadId,
+        inBackground(
+          threadId,
+          "reporting on a thread",
+          Effect.gen(function* () {
+            if (!followed.has(threadId)) return;
+            const { sequence, state } = yield* readState(threadId);
+            if (Equal.equals(lastReports.get(threadId), state)) return;
+            lastReports.set(threadId, state);
+            yield* send({ type: "report", threadId, sequence, state });
+          }),
+        ),
+      );
+
+    const liveHoldIds = (threadId: ThreadId) =>
+      projections
+        .findThread(threadId)
+        .pipe(
+          Effect.map(
+            (thread): ReadonlySet<string> =>
+              new Set(
+                thread === null || thread.deletedAt !== null
+                  ? []
+                  : (thread.holds ?? []).map(({ id }) => id),
+              ),
+          ),
+        );
+
+    /** Tells Dockyard 7 of holds that ended here, most often because the user stopped the thread. */
+    const reviewHolds = (threadId: ThreadId) =>
+      reports.run(
+        threadId,
+        inBackground(
+          threadId,
+          "reviewing the holds of a thread",
+          Effect.gen(function* () {
+            const holdIds = yield* liveHoldIds(threadId);
+            const ended = [...(knownHolds.get(threadId) ?? [])].filter((id) => !holdIds.has(id));
+            if (holdIds.size === 0) knownHolds.delete(threadId);
+            else knownHolds.set(threadId, holdIds);
+            if (ended.length > 0) yield* send({ type: "released", threadId, holdIds: ended });
+          }),
+        ),
+      );
+
+    yield* Effect.forkScoped(
+      Stream.runForEach(engine.streamReactorEvents("lifecycle"), (event) =>
+        Effect.gen(function* () {
+          if (followed.has(event.threadId)) yield* report(event.threadId);
+          if (event.type === "thread.watch-updated" || knownHolds.has(event.threadId)) {
+            yield* reviewHolds(event.threadId);
+          }
+        }),
+      ),
+    );
+    // Catches what no thread event tells, such as background work that ended.
+    yield* Effect.forkScoped(
+      Effect.suspend(() => Effect.forEach(followed, report, { discard: true })).pipe(
+        Effect.delay(SWEEP_INTERVAL),
+        Effect.forever,
+      ),
+    );
+
+    const receive = Effect.fn("DockyardThreads.receive")(function* (frame: CloudFrame) {
+      switch (frame.type) {
+        case "welcome": {
+          followed = new Set(frame.follow);
+          lastReports.clear();
+          yield* Effect.forEach(followed, report, { discard: true });
+          const expected = new Map(
+            frame.holds.map(({ threadId, holdIds }) => [threadId, new Set(holdIds)]),
+          );
+          for (const { id, holds } of yield* projections.getThreadsWithHolds()) {
+            knownHolds.set(id, new Set(holds.map((hold) => hold.id)));
+            for (const hold of holds) {
+              if (expected.get(id)?.has(hold.id) || hold.openedAt >= frame.now) continue;
+              yield* deliveries.run(id, expire(id, hold));
+            }
+          }
+          for (const [threadId, holdIds] of expected) {
+            yield* deliveries.run(
+              threadId,
+              inBackground(
+                threadId,
+                "comparing the holds of a thread",
+                exchanges.withLock(
+                  threadId,
+                  Effect.gen(function* () {
+                    const live = yield* liveHoldIds(threadId);
+                    const unknown = [...holdIds].filter((id) => !live.has(id));
+                    if (unknown.length > 0) {
+                      yield* send({ type: "released", threadId, holdIds: unknown });
+                    }
+                  }),
+                ),
+              ),
+            );
+          }
+          return;
+        }
+        case "follow": {
+          const before = followed;
+          followed = new Set(frame.threadIds);
+          for (const threadId of before) {
+            if (!followed.has(threadId)) lastReports.delete(threadId);
+          }
+          yield* Effect.forEach(followed, report, { discard: true });
+          return;
+        }
+        case "deliver": {
+          const { delivery } = frame;
+          const { threadId } = delivery;
+          yield* deliveries.run(
+            threadId,
+            inBackground(
+              threadId,
+              "delivering a message",
+              Effect.gen(function* () {
+                const outcome = yield* exchanges
+                  .withLock(threadId, accept(delivery))
+                  .pipe(
+                    Effect.catch((error) =>
+                      Effect.succeed(refused(`it could not be reached: ${describe(error)}`)),
+                    ),
+                  );
+                yield* send({ type: "delivered", deliveryId: delivery.id, outcome });
+                // Dockyard 7 trusts only reports from after the delivery, so repeat an equal one.
+                lastReports.delete(threadId);
+                yield* report(threadId);
+              }),
+            ),
+          );
+          return;
+        }
+      }
+    });
+    return { receive };
+  });
+
+  const connectOnce = (target: DockyardCloud) =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { send, frames } = yield* target.connect;
+        const { receive } = yield* openSession(send);
+        yield* send({ type: "hello", protocol: DOCKYARD_PROTOCOL_VERSION });
+        yield* Stream.runForEach(frames, receive);
+      }),
+    ).pipe(
+      Effect.catchTags({ DockyardUnreachableError: () => Effect.void }),
+      Effect.catchCause((cause) =>
+        Effect.logWarning("the thread connection to Dockyard 7 failed", { cause }),
+      ),
+    );
+
+  const serve: DockyardThreads["Service"]["serve"] = Effect.fn("DockyardThreads.serve")((target) =>
+    Effect.acquireUseRelease(
+      Effect.sync(() => {
+        cloud = target;
+      }),
+      () => connectOnce(target).pipe(Effect.andThen(Effect.sleep(RECONNECT_DELAY)), Effect.forever),
+      () =>
+        Effect.sync(() => {
+          if (cloud === target) cloud = null;
+        }),
+    ),
+  );
+
+  const call: DockyardThreads["Service"]["call"] = Effect.fn("DockyardThreads.call")(
+    function* (threadId, request) {
+      const target = cloud;
+      if (target === null) {
+        return yield* failure(
+          "capability_denied",
+          "This needs Dockyard 7, and this machine is not linked to it. The user can link it in Settings under Connections.",
+        );
+      }
+      const ask = (body: CloudCall) =>
+        target
+          .call(body)
+          .pipe(Effect.mapError(({ message }) => failure("orchestration_error", message)));
+      return yield* exchanges.withLock(
+        threadId,
+        Effect.gen(function* () {
+          const result = yield* ask(request);
+          switch (result.type) {
+            case "refused":
+              return yield* failure("invalid_request", result.message);
+            case "asked": {
+              const { hold } = result;
+              yield* threads
+                .dispatch({
+                  type: "thread.hold.open",
+                  commandId: CommandId.make(`server:hold-open:${hold.id}`),
+                  threadId,
+                  hold,
+                })
+                .pipe(
+                  Effect.catch((error) =>
+                    ask({
+                      type: "answer",
+                      threadId,
+                      questionId: hold.id,
+                      answer: "The asking thread cannot wait.",
+                      dismissed: true,
+                    }).pipe(
+                      Effect.ignore,
+                      Effect.andThen(Effect.fail(failure("invalid_request", describe(error)))),
+                    ),
+                  ),
+                );
+              return result;
+            }
+            case "answered":
+              if (result.outcome === "withdrawn" && request.type === "answer") {
+                yield* release(
+                  threadId,
+                  { id: request.questionId },
+                  { commandId: `server:hold-withdrawn:${request.questionId}` },
+                ).pipe(Effect.mapError((error) => failure("orchestration_error", describe(error))));
+              }
+              return result;
+          }
+        }),
+      );
+    },
+  );
+
+  return DockyardThreads.of({ serve, call });
+});
+
+export const layer = Layer.effect(DockyardThreads, make);

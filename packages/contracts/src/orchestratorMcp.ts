@@ -54,7 +54,12 @@ import {
   type OrchestrationV2ThreadHandoff,
   isProviderNativeSubagentThread,
 } from "./orchestrationV2.ts";
-import { THREAD_QUESTION_MAX_CHARS, ThreadQuestionId } from "./threadQuestion.ts";
+import {
+  QUESTION_DEFAULT_WAIT_HOURS,
+  QUESTION_MAX_CHARS,
+  QUESTION_MAX_WAIT_HOURS,
+} from "./dockyardProtocol.ts";
+import { ThreadHoldId } from "./threadHold.ts";
 import { THREAD_WATCH_MAX_PER_THREAD, THREAD_WATCH_MAX_STALL_MINUTES } from "./threadWatch.ts";
 import {
   ProviderOptionSelection,
@@ -1385,15 +1390,25 @@ export const OrchestratorMcpThreadUnwatchResult = Schema.Struct({
 export type OrchestratorMcpThreadUnwatchResult = typeof OrchestratorMcpThreadUnwatchResult.Type;
 
 export const OrchestratorMcpThreadAskInput = Schema.Struct({
-  threadId: ThreadId.annotate({ description: "Thread to ask, on this machine." }),
-  question: TrimmedNonEmptyString.check(Schema.isMaxLength(THREAD_QUESTION_MAX_CHARS)).annotate({
+  threadId: ThreadId.annotate({ description: "Thread to ask." }),
+  environmentId: Schema.optional(
+    EnvironmentId.annotate({
+      description: "That thread's environment, when it is on another machine.",
+    }),
+  ),
+  question: TrimmedNonEmptyString.check(Schema.isMaxLength(QUESTION_MAX_CHARS)).annotate({
     description: "Self-contained: that agent sees none of this thread's context.",
   }),
+  waitHours: Schema.optional(
+    clampedPositiveInt(QUESTION_MAX_WAIT_HOURS).annotate({
+      description: `Hours to wait for an answer, at most ${QUESTION_MAX_WAIT_HOURS}. Default ${QUESTION_DEFAULT_WAIT_HOURS}.`,
+    }),
+  ),
 });
 export type OrchestratorMcpThreadAskInput = typeof OrchestratorMcpThreadAskInput.Type;
 
 export const OrchestratorMcpThreadAskResult = Schema.Struct({
-  questionId: ThreadQuestionId,
+  questionId: ThreadHoldId,
   threadId: ThreadId,
   link: Schema.String,
   next: Schema.String,
@@ -1401,7 +1416,7 @@ export const OrchestratorMcpThreadAskResult = Schema.Struct({
 export type OrchestratorMcpThreadAskResult = typeof OrchestratorMcpThreadAskResult.Type;
 
 export const OrchestratorMcpThreadAnswerInput = Schema.Struct({
-  questionId: ThreadQuestionId,
+  questionId: ThreadHoldId,
   answer: TrimmedNonEmptyString.check(Schema.isMaxLength(100_000)).annotate({
     description: "The answer, or with `dismissed` the reason there is none.",
   }),
@@ -1414,7 +1429,7 @@ export const OrchestratorMcpThreadAnswerInput = Schema.Struct({
 export type OrchestratorMcpThreadAnswerInput = typeof OrchestratorMcpThreadAnswerInput.Type;
 
 export const OrchestratorMcpThreadAnswerResult = Schema.Struct({
-  questionId: ThreadQuestionId,
+  questionId: ThreadHoldId,
   outcome: Schema.Literals(["answered", "dismissed", "withdrawn"]),
   /** The thread that asked. */
   threadId: ThreadId,

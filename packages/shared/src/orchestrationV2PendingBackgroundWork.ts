@@ -9,7 +9,7 @@ import {
   isOrchestrationV2WorkActive,
 } from "@t3tools/contracts/orchestrationV2";
 import type { ThreadPullRequestLink } from "@t3tools/contracts/threadPullRequest";
-import type { ThreadQuestion } from "@t3tools/contracts/threadQuestion";
+import type { ThreadHold } from "@t3tools/contracts/threadHold";
 import { type ThreadWatch, threadWatchTargetKey } from "@t3tools/contracts/threadWatch";
 import * as Predicate from "effect/Predicate";
 
@@ -287,7 +287,7 @@ export function derivePendingBackgroundWork(input: {
   readonly pullRequests?: ReadonlyArray<PendingBackgroundWorkPullRequest> | undefined;
   readonly mcpEventWatches?: ReadonlyArray<McpEventWatch> | undefined;
   readonly threadWatches?: ReadonlyArray<Pick<ThreadWatch, "target">> | undefined;
-  readonly openQuestions?: ReadonlyArray<ThreadQuestion> | undefined;
+  readonly holds?: ReadonlyArray<ThreadHold> | undefined;
 }): ReadonlyArray<PendingBackgroundWorkTask> {
   const hasActiveRun =
     input.hasActiveRun ??
@@ -301,7 +301,7 @@ export function derivePendingBackgroundWork(input: {
   const watches = [
     ...pullRequestWatchTasks(input.pullRequests),
     ...threadWatchTasks(input.threadWatches),
-    ...openQuestionTasks(input.openQuestions),
+    ...holdTasks(input.holds),
     ...(input.mcpEventWatches ?? []).map((watch): PendingBackgroundWorkTask => ({
       taskId: `${THREAD_WATCH_TASK_ID}mcp:${watch.id}`,
       description: `${watch.subscription.server} · ${watch.subscription.event}${watch.error ? " · " + watch.error : ""}`,
@@ -502,13 +502,11 @@ function threadWatchTasks(
   }));
 }
 
-/** Named as thread watches so clients read both as waiting on another thread. */
-function openQuestionTasks(
-  openQuestions: ReadonlyArray<ThreadQuestion> | undefined,
-): Array<PendingBackgroundWorkTask> {
-  return (openQuestions ?? []).map((question) => ({
-    taskId: `${THREAD_WATCH_TASK_ID}question:${question.id}`,
-    description: `Waiting for an answer from ${question.title ?? question.threadId}`,
+/** Uses the thread-watch task ID, by which clients know a thread waits on another. */
+function holdTasks(holds: ReadonlyArray<ThreadHold> | undefined): Array<PendingBackgroundWorkTask> {
+  return (holds ?? []).map((hold) => ({
+    taskId: `${THREAD_WATCH_TASK_ID}hold:${hold.id}`,
+    description: hold.summary,
     kind: "monitor" as const,
     awaited: true as const,
   }));

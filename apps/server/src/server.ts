@@ -7,10 +7,10 @@ import * as AssetSigner from "./assets/AssetSigner.ts";
 import * as WorkspacePreviewRevisions from "./assets/WorkspacePreviewRevisions.ts";
 import * as DatabaseStorage from "./persistence/DatabaseStorage.ts";
 import * as StorageCleanup from "./storageCleanup.ts";
+import * as EventStoreV2 from "./orchestration-v2/EventStore.ts";
 import * as PullRequestSyncReactor from "./orchestration-v2/PullRequestSyncReactor.ts";
 import * as AgentPullRequestEnds from "./orchestration-v2/AgentPullRequestEnds.ts";
 import * as PullRequestWatchReactor from "./orchestration-v2/PullRequestWatchReactor.ts";
-import * as ThreadQuestionReactor from "./orchestration-v2/ThreadQuestionReactor.ts";
 import * as ThreadWatchReactor from "./orchestration-v2/ThreadWatchReactor.ts";
 import * as DelegatedTaskQuestionReactor from "./orchestration-v2/DelegatedTaskQuestionReactor.ts";
 import * as MilestoneHub from "./milestones/MilestoneHub.ts";
@@ -244,6 +244,8 @@ import * as EnvironmentAuth from "./auth/EnvironmentAuth.ts";
 import * as EnvironmentAuthPolicy from "./auth/EnvironmentAuthPolicy.ts";
 import * as CloudHttp from "./cloud/http.ts";
 import * as DockyardMachine from "./cloud/DockyardMachine.ts";
+import * as DockyardThreads from "./cloud/DockyardThreads.ts";
+import * as ThreadQuestions from "./cloud/ThreadQuestions.ts";
 import * as DockyardProxy from "./cloud/dockyardProxy.ts";
 import * as GuestHttp from "./guest/http.ts";
 import * as LinkThreadHttp from "./peer/linkThreadHttp.ts";
@@ -889,12 +891,6 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
   ).pipe(Layer.provide(ThreadWatchReactor.layer), Layer.provide(ProjectionStoreV2.layer)),
   Layer.effectDiscard(
     Effect.gen(function* () {
-      const service = yield* ThreadQuestionReactor.ThreadQuestionReactor;
-      yield* service.start();
-    }),
-  ).pipe(Layer.provide(ThreadQuestionReactor.layer), Layer.provide(ProjectionStoreV2.layer)),
-  Layer.effectDiscard(
-    Effect.gen(function* () {
       const service = yield* DelegatedTaskQuestionReactor.DelegatedTaskQuestionReactor;
       yield* service.start();
     }),
@@ -1163,7 +1159,15 @@ const layerMakeRoutes = Layer.mergeAll(
   ),
   // Links agents ask for: shown in a thread from /mcp, answered over WebSocket.
   // Share a single DockyardMachine instance across CloudHttp, DockyardProxy, and McpHttpServer.
-  Layer.provide(Layer.merge(PeerLinkRequests.layer, DockyardMachine.layer)),
+  Layer.provide(
+    Layer.mergeAll(PeerLinkRequests.layer, DockyardMachine.layer, ThreadQuestions.layer).pipe(
+      Layer.provide(
+        DockyardThreads.layer.pipe(
+          Layer.provide(Layer.merge(ProjectionStoreV2.layer, EventStoreV2.layer)),
+        ),
+      ),
+    ),
+  ),
   // Moving a thread to a linked environment, from Settings, menus and agents,
   // and applying one moved here (t3_thread_import).
   Layer.provide(

@@ -1,3 +1,4 @@
+import type { CloudCall, CloudCallResult } from "@t3tools/contracts/dockyardProtocol";
 import { SIDE_PANEL_PAGE_ROUTE_PREFIX } from "@t3tools/contracts/sidePanel";
 
 import { randomToken } from "../lib/crypto.ts";
@@ -5,6 +6,14 @@ import { DurableObject } from "cloudflare:workers";
 import { userProfileStub, type AppEnv } from "../env.ts";
 import { runSqlMigrations } from "../db/migrate.ts";
 import { formatCollaboratorPromptText } from "../lib/message-author.ts";
+import { syncedThreadTitle } from "../lib/synced-shell.ts";
+import { MachineLink, machineLinkMigration } from "../threads/MachineLink.ts";
+import {
+  type QuestionHandover,
+  type QuestionNews,
+  Questions,
+  questionsMigration,
+} from "../threads/Questions.ts";
 
 type Reply = {
   status: number;
@@ -74,6 +83,8 @@ function decodeHeaderValue(value: string | null): string {
 
 export class MachineDO extends DurableObject<AppEnv> {
   private readonly pending = new Map<string, (reply: Reply) => void>();
+  private readonly link: MachineLink;
+  private readonly questions: Questions;
   constructor(ctx: DurableObjectState, env: AppEnv) {
     super(ctx, env);
     runSqlMigrations(ctx.storage.sql, [
@@ -95,7 +106,27 @@ export class MachineDO extends DurableObject<AppEnv> {
           "CREATE TABLE IF NOT EXISTS revisions (name TEXT PRIMARY KEY, revision TEXT NOT NULL)",
         ],
       },
+      machineLinkMigration,
+      questionsMigration,
     ]);
+    this.questions = new Questions(ctx, {
+      owner: () => this.machine?.owner ?? null,
+      environmentId: () => this.machine?.environmentId ?? null,
+      peer: (machineId) => env.MACHINE_DO.getByName(machineId),
+      findMachine: (target) => this.findMachine(target),
+      wakeChanged: () => {
+        const at = this.questions.nextWake();
+        void (at === null ? ctx.storage.deleteAlarm() : ctx.storage.setAlarm(at));
+      },
+    });
+    this.link = new MachineLink(ctx, {
+      followedThreads: () => this.questions.followedThreads(),
+      holds: () => this.questions.holds(),
+      delivered: (delivery, outcome) => this.questions.delivered(delivery, outcome),
+      reported: (threadId) => this.questions.review(threadId),
+      released: (threadId, holdIds) => this.questions.released(threadId, holdIds),
+    });
+    this.questions.link = this.link;
   }
   private get machine() {
     return this.ctx.storage.sql
@@ -142,7 +173,7 @@ export class MachineDO extends DurableObject<AppEnv> {
     const current = this.machine;
     if (!current) return;
     await userProfileStub(this.env, current.owner).removeMachine(id);
-    this.revoke(current.owner);
+    await this.revoke(current.owner);
   }
   describe(owner: string) {
     const machine = this.machine;
@@ -150,15 +181,78 @@ export class MachineDO extends DurableObject<AppEnv> {
       ? { environmentId: machine.environmentId, label: machine.label, online: Boolean(this.host) }
       : null;
   }
-  revoke(owner: string) {
+  async revoke(owner: string) {
     if (this.machine?.owner !== owner) return;
+    await this.questions.close();
     for (const ws of this.ctx.getWebSockets()) ws.close(4003, "Unlinked");
     this.ctx.storage.transactionSync(() => {
       this.ctx.storage.sql.exec("DELETE FROM sign_in");
       this.ctx.storage.sql.exec("DELETE FROM machine");
       this.ctx.storage.sql.exec("DELETE FROM history");
       this.ctx.storage.sql.exec("DELETE FROM revisions");
+      this.link.forget();
     });
+    await this.ctx.storage.deleteAlarm();
+  }
+
+  override alarm() {
+    return this.questions.tick();
+  }
+  /** What a thread of this machine asks of the cloud. */
+  async callFromThread(
+    machineId: string,
+    environmentId: string,
+    call: CloudCall,
+  ): Promise<CloudCallResult | null> {
+    if (this.machine?.environmentId !== environmentId) return null;
+    return this.questions.call(machineId, call);
+  }
+  /** This machine's environment, if it is the one with the thread. */
+  locate(owner: string, target: { readonly environmentId?: string; readonly threadId: string }) {
+    const machine = this.machine;
+    if (machine?.owner !== owner || !machine.environmentId) return null;
+    const found =
+      target.environmentId === undefined
+        ? this.ctx.storage.sql
+            .exec("SELECT 1 FROM revisions WHERE name=?", `thread:${target.threadId}`)
+            .toArray().length > 0
+        : target.environmentId === machine.environmentId;
+    return found ? machine.environmentId : null;
+  }
+  private async findMachine(target: {
+    readonly environmentId?: string;
+    readonly threadId: string;
+  }) {
+    const owner = this.machine?.owner;
+    if (!owner) return null;
+    const machines = await userProfileStub(this.env, owner).machineList();
+    const found = await Promise.all(
+      machines.map(async ({ id }) => {
+        const environmentId = await this.env.MACHINE_DO.getByName(id).locate(owner, target);
+        return environmentId === null ? null : { machineId: id, environmentId };
+      }),
+    );
+    return found.find((machine) => machine !== null) ?? null;
+  }
+  async receiveQuestion(owner: string, question: QuestionHandover) {
+    const machine = this.machine;
+    if (machine?.owner !== owner) return null;
+    if (this.link.protocol === null) {
+      return { type: "outdated" as const, label: machine.label ?? "unnamed" };
+    }
+    this.questions.receive(question);
+    return {
+      type: "taken" as const,
+      title: await this.threadTitle(owner, question.threadId),
+    };
+  }
+  private async threadTitle(owner: string, threadId: string): Promise<string | null> {
+    const shell = await this.history(owner, "shell");
+    return shell === null ? null : syncedThreadTitle(shell, threadId);
+  }
+  async receiveQuestionNews(owner: string, questionId: string, news: QuestionNews) {
+    if (this.machine?.owner !== owner) return;
+    this.questions.receiveNews(questionId, news);
   }
 
   save(environmentId: string, name: string, revision: string, body: ArrayBuffer, keep?: string[]) {
@@ -339,6 +433,11 @@ export class MachineDO extends DurableObject<AppEnv> {
     const url = new URL(request.url);
     const machine = this.machine;
     if (!machine) return new Response(null, { status: 404 });
+    if (url.hostname === "threads.internal") {
+      return machine.environmentId === url.searchParams.get("id")
+        ? this.link.accept()
+        : new Response(null, { status: 409 });
+    }
     if (url.hostname === "host.internal") {
       const id = url.searchParams.get("id");
       if (!id || (machine.environmentId && machine.environmentId !== id))
@@ -349,6 +448,7 @@ export class MachineDO extends DurableObject<AppEnv> {
         url.searchParams.get("label") || id,
       );
       for (const ws of this.ctx.getWebSockets()) {
+        if (this.link.owns(ws)) continue;
         try {
           ws.close(4001, "Host reconnecting");
         } catch {
@@ -465,6 +565,10 @@ export class MachineDO extends DurableObject<AppEnv> {
     );
   }
   override webSocketMessage(ws: WebSocket, raw: string | ArrayBuffer) {
+    if (this.link.owns(ws)) {
+      this.link.receive(ws, raw);
+      return;
+    }
     const attachment: unknown = ws.deserializeAttachment();
     if (typeof attachment === "string") {
       this.host?.send(
@@ -533,7 +637,7 @@ export class MachineDO extends DurableObject<AppEnv> {
   private handleHostDisconnect(closedWs: WebSocket) {
     const machine = this.machine;
     for (const client of this.ctx.getWebSockets()) {
-      if (client === closedWs) continue;
+      if (client === closedWs || this.link.owns(client)) continue;
       const attachment: unknown = client.deserializeAttachment();
       if (isCollabAttachment(attachment)) {
         const ownerUserId = attachment.ownerUserId || machine?.owner || "";
@@ -573,8 +677,8 @@ export class MachineDO extends DurableObject<AppEnv> {
     this.pending.clear();
   }
   private handleSocketDisconnect(ws: WebSocket) {
-    const isHostTag =
-      typeof this.ctx.getTags === "function" && this.ctx.getTags(ws).includes("host");
+    if (this.link.owns(ws)) return;
+    const isHostTag = this.ctx.getTags(ws).includes("host");
     if (isHostTag) {
       const hasOtherLiveHost = this.ctx
         .getWebSockets("host")

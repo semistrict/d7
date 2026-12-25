@@ -1,0 +1,200 @@
+/**
+ * What a linked machine and the Dockyard 7 cloud say to each other about threads. The abilities are
+ * general on purpose: a cloud feature is built from them, so most need no release of the machine.
+ *
+ * Machines update when their owner does, so the cloud meets older ones for a long time. Add
+ * optional fields and new frame types only; each side ignores frames it does not know.
+ */
+import * as Schema from "effect/Schema";
+
+import {
+  EnvironmentId,
+  IsoDateTime,
+  NonNegativeInt,
+  ThreadId,
+  TrimmedNonEmptyString,
+} from "./baseSchemas.ts";
+import { ProviderInteractionMode, RuntimeMode } from "./providerPolicy.ts";
+import { ThreadHold, ThreadHoldId } from "./threadHold.ts";
+
+export const DOCKYARD_THREADS_PATH = "/_d7/threads";
+export const DOCKYARD_CALL_PATH = "/_d7/call";
+/** Their own words, because the cloud answers them for every socket of a machine, browsers' too. */
+export const DOCKYARD_THREADS_PING = "d7-threads-ping";
+export const DOCKYARD_THREADS_PONG = "d7-threads-pong";
+export const DOCKYARD_PROTOCOL_VERSION = 1;
+
+export const DeliveryId = TrimmedNonEmptyString.check(Schema.isMaxLength(200));
+export type DeliveryId = typeof DeliveryId.Type;
+
+/** A thread anywhere among the machines of one owner. */
+export const ThreadAddress = Schema.Struct({ environmentId: EnvironmentId, threadId: ThreadId });
+export type ThreadAddress = typeof ThreadAddress.Type;
+
+/** The modes an agent runs in, which bound the threads its messages may reach. */
+const AgentLimits = Schema.Struct({
+  runtimeMode: RuntimeMode,
+  interactionMode: ProviderInteractionMode,
+});
+
+/** A message for a thread. The cloud repeats it until the machine confirms it, under the same id. */
+export const Delivery = Schema.Struct({
+  id: DeliveryId,
+  threadId: ThreadId,
+  text: Schema.String,
+  /** "auto" may join the turn that runs; "queue" always starts a turn after it. */
+  mode: Schema.Literals(["auto", "queue"]),
+  /** How clients show the message instead of its text, for one that Dockyard 7 wrote. */
+  notice: Schema.optional(
+    Schema.Struct({
+      summary: TrimmedNonEmptyString,
+      outcome: Schema.Literals(["updated", "failed"]),
+    }),
+  ),
+  /** The thread whose agent wrote it. */
+  sender: Schema.optional(
+    Schema.Struct({
+      ...ThreadAddress.fields,
+      title: Schema.String,
+      /** Set when the message may not reach a thread that runs in broader modes. */
+      limits: Schema.optional(AgentLimits),
+    }),
+  ),
+  /** The hold this message ends, in the same step. Without that hold nobody waits for it. */
+  releases: Schema.optional(ThreadHoldId),
+});
+export type Delivery = typeof Delivery.Type;
+
+export const DeliveryOutcome = Schema.Union([
+  /** `sequence` orders the delivery against the thread's reports. */
+  Schema.Struct({ type: Schema.Literal("accepted"), sequence: NonNegativeInt }),
+  Schema.Struct({ type: Schema.Literal("refused"), reason: TrimmedNonEmptyString }),
+  Schema.Struct({ type: Schema.Literal("moved"), to: ThreadAddress }),
+]);
+export type DeliveryOutcome = typeof DeliveryOutcome.Type;
+
+/** The end of a turn. */
+export const FinishedTurn = Schema.Struct({
+  id: TrimmedNonEmptyString,
+  outcome: Schema.Literals(["completed", "failed", "stopped", "removed"]),
+  endedAt: IsoDateTime,
+  error: Schema.optional(Schema.String),
+  /** The delivery that started it, if one did. */
+  deliveryId: Schema.optional(DeliveryId),
+  /** The last message its agent wrote. */
+  text: Schema.optional(Schema.String),
+});
+export type FinishedTurn = typeof FinishedTurn.Type;
+
+export const ThreadState = Schema.Union([
+  Schema.Struct({ type: Schema.Literal("working") }),
+  Schema.Struct({ type: Schema.Literal("waiting-for-user") }),
+  Schema.Struct({
+    type: Schema.Literal("idle"),
+    lastTurn: Schema.NullOr(FinishedTurn),
+    /** The agent left something running, or waits for something, that wakes it again. */
+    backgroundWork: Schema.optional(Schema.Boolean),
+    /** Turns wait behind a pause that only the user ends. */
+    queuePaused: Schema.optional(Schema.Boolean),
+  }),
+  Schema.Struct({
+    type: Schema.Literal("gone"),
+    reason: Schema.Literals(["deleted", "archived", "settled", "moved"]),
+    movedTo: Schema.optional(ThreadAddress),
+  }),
+]);
+export type ThreadState = typeof ThreadState.Type;
+
+export const MachineFrame = Schema.Union([
+  Schema.Struct({
+    type: Schema.Literal("hello"),
+    protocol: Schema.Int,
+  }),
+  Schema.Struct({
+    type: Schema.Literal("delivered"),
+    deliveryId: DeliveryId,
+    outcome: DeliveryOutcome,
+  }),
+  Schema.Struct({
+    type: Schema.Literal("report"),
+    threadId: ThreadId,
+    /** Grows with every change on the machine, so an older report never replaces a newer one. */
+    sequence: NonNegativeInt,
+    state: ThreadState,
+  }),
+  /** Holds the thread does not have, because its user stopped the wait or it was never told. */
+  Schema.Struct({
+    type: Schema.Literal("released"),
+    threadId: ThreadId,
+    holdIds: Schema.Array(ThreadHoldId),
+  }),
+]);
+export type MachineFrame = typeof MachineFrame.Type;
+
+export const CloudFrame = Schema.Union([
+  /** Everything the machine should do for the cloud now, so nothing missed while apart matters. */
+  Schema.Struct({
+    type: Schema.Literal("welcome"),
+    protocol: Schema.Int,
+    follow: Schema.Array(ThreadId),
+    /** Every hold the cloud still means to end. The machine ends its others itself. */
+    holds: Schema.Array(Schema.Struct({ threadId: ThreadId, holdIds: Schema.Array(ThreadHoldId) })),
+    /** The cloud's clock, for a hold opened while this was on its way. */
+    now: IsoDateTime,
+  }),
+  /** The threads to report on, replacing the list before. */
+  Schema.Struct({ type: Schema.Literal("follow"), threadIds: Schema.Array(ThreadId) }),
+  Schema.Struct({ type: Schema.Literal("deliver"), delivery: Delivery }),
+]);
+export type CloudFrame = typeof CloudFrame.Type;
+
+export const MachineFrameJson = Schema.fromJsonString(MachineFrame);
+export const CloudFrameJson = Schema.fromJsonString(CloudFrame);
+
+export const QUESTION_MAX_CHARS = 8_000;
+export const QUESTION_DEFAULT_WAIT_HOURS = 24;
+export const QUESTION_MAX_WAIT_HOURS = 7 * 24;
+
+/** What a thread's agent asks of the cloud. The machine has already checked what it may do. */
+export const CloudCall = Schema.Union([
+  Schema.Struct({
+    type: Schema.Literal("ask"),
+    from: Schema.Struct({ threadId: ThreadId, title: Schema.String, limits: AgentLimits }),
+    /** Without an environment, Dockyard 7 looks for the thread among the owner's machines. */
+    to: Schema.Struct({
+      environmentId: Schema.optional(EnvironmentId),
+      threadId: ThreadId,
+      title: Schema.optional(Schema.String),
+    }),
+    question: TrimmedNonEmptyString.check(Schema.isMaxLength(QUESTION_MAX_CHARS)),
+    waitHours: Schema.Number.check(
+      Schema.isGreaterThan(0),
+      Schema.isLessThanOrEqualTo(QUESTION_MAX_WAIT_HOURS),
+    ),
+  }),
+  /** Answers a question this thread was asked, or takes back one it asked. */
+  Schema.Struct({
+    type: Schema.Literal("answer"),
+    threadId: ThreadId,
+    questionId: ThreadHoldId,
+    answer: TrimmedNonEmptyString,
+    dismissed: Schema.Boolean,
+  }),
+]);
+export type CloudCall = typeof CloudCall.Type;
+
+export const CloudCallResult = Schema.Union([
+  Schema.Struct({
+    type: Schema.Literal("asked"),
+    to: Schema.Struct({ ...ThreadAddress.fields, title: Schema.optional(Schema.String) }),
+    /** Named by the question. Opened before the agent hears back and can end its turn. */
+    hold: ThreadHold,
+  }),
+  Schema.Struct({
+    type: Schema.Literal("answered"),
+    outcome: Schema.Literals(["answered", "dismissed", "withdrawn"]),
+    asker: Schema.Struct({ ...ThreadAddress.fields, title: Schema.String }),
+  }),
+  Schema.Struct({ type: Schema.Literal("refused"), message: TrimmedNonEmptyString }),
+]);
+export type CloudCallResult = typeof CloudCallResult.Type;

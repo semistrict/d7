@@ -52,8 +52,8 @@ import * as McpSchema from "effect/ai/McpSchema";
 import * as Tool from "effect/ai/Tool";
 import * as Toolkit from "effect/ai/Toolkit";
 
+import * as ThreadQuestions from "../../../cloud/ThreadQuestions.ts";
 import * as ThreadSearch from "../../../orchestration-v2/ThreadSearch.ts";
-import * as ThreadQuestionService from "../../../orchestration-v2/ThreadQuestionService.ts";
 import * as ThreadWatchService from "../../../orchestration-v2/ThreadWatchService.ts";
 import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
 import * as ScheduledTaskService from "../../../scheduledTasks/ScheduledTaskService.ts";
@@ -410,14 +410,14 @@ const questionTool = {
   dependencies: [
     McpInvocationContext.McpInvocationContext,
     ThreadManagementService.ThreadManagementService,
-    ThreadQuestionService.ThreadQuestionService,
+    ThreadQuestions.ThreadQuestions,
   ],
 };
 
 const ThreadAskTool = Tool.make("t3_thread_ask", {
   ...questionTool,
   description:
-    "Ask another T3 thread's agent a question and wait for its answer. End your turn after asking: T3 wakes this thread with the answer. T3 reminds the other agent after every turn until it answers or dismisses, and tells you if it no longer can, so do not poll or resend. Use `t3_thread_send` when you need no answer.",
+    "Ask another T3 thread's agent a question, on this or another machine of the same Dockyard 7 account, and wait for its answer. End your turn after asking: T3 wakes this thread with the answer. T3 reminds the other agent after every turn until it answers or dismisses, and tells you if it no longer can, so do not poll or resend. Use `t3_thread_send` when you need no answer.",
   parameters: OrchestratorMcpThreadAskInput,
   success: OrchestratorMcpThreadAskResult,
 })

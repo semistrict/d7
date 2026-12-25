@@ -3,7 +3,6 @@ import * as SqlClient from "effect/sql/SqlClient";
 
 export default Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
-  // ProjectionStore.getThreadsWithOpenQuestions walks this instead of scanning every thread.
   yield* sql`
     CREATE INDEX IF NOT EXISTS orchestration_v2_projection_threads_open_questions_idx
     ON orchestration_v2_projection_threads(thread_id)

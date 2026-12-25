@@ -1,0 +1,225 @@
+import {
+  type CloudFrame,
+  CloudFrameJson,
+  type Delivery,
+  Delivery as DeliverySchema,
+  type DeliveryOutcome,
+  DOCKYARD_PROTOCOL_VERSION,
+  DOCKYARD_THREADS_PING,
+  DOCKYARD_THREADS_PONG,
+  MachineFrameJson,
+  ThreadState,
+} from "@t3tools/contracts/dockyardProtocol";
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
+import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
+
+import type { SqlMigration } from "../db/migrate.ts";
+
+const SOCKET_TAG = "threads";
+
+const encodeFrame = Schema.encodeSync(CloudFrameJson);
+const decodeFrame = Schema.decodeUnknownOption(MachineFrameJson);
+const DeliveryJson = Schema.fromJsonString(DeliverySchema);
+const encodeDelivery = Schema.encodeSync(DeliveryJson);
+const decodeDelivery = Schema.decodeUnknownSync(DeliveryJson);
+const ThreadStateJson = Schema.fromJsonString(ThreadState);
+const encodeState = Schema.encodeSync(ThreadStateJson);
+const decodeState = Schema.decodeUnknownSync(ThreadStateJson);
+
+export const machineLinkMigration: SqlMigration = {
+  id: "004_machine_link",
+  statements: [
+    `CREATE TABLE IF NOT EXISTS deliveries (
+      position INTEGER PRIMARY KEY AUTOINCREMENT,
+      id TEXT NOT NULL UNIQUE,
+      thread_id TEXT NOT NULL,
+      body TEXT NOT NULL
+    )`,
+    "CREATE TABLE IF NOT EXISTS machine_protocol (id INTEGER PRIMARY KEY CHECK (id = 1), version INTEGER NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS reports (thread_id TEXT PRIMARY KEY, sequence INTEGER NOT NULL, state TEXT NOT NULL)",
+  ],
+};
+
+/** The features above the link: which threads they follow and hold, and what they do with news. */
+export interface MachineLinkUser {
+  readonly followedThreads: () => ReadonlyArray<string>;
+  readonly holds: () => ReadonlyArray<{ threadId: string; holdIds: ReadonlyArray<string> }>;
+  readonly delivered: (delivery: Delivery, outcome: DeliveryOutcome) => void;
+  readonly reported: (threadId: string) => void;
+  readonly released: (threadId: string, holdIds: ReadonlyArray<string>) => void;
+}
+
+/**
+ * A linked machine as the cloud reaches it: messages for its threads, kept until it confirms them,
+ * and what the threads that matter are doing. Knows nothing of the features that use it.
+ */
+export class MachineLink {
+  private readonly ctx: DurableObjectState;
+  private readonly user: MachineLinkUser;
+  constructor(ctx: DurableObjectState, user: MachineLinkUser) {
+    this.ctx = ctx;
+    this.user = user;
+  }
+
+  private get sql() {
+    return this.ctx.storage.sql;
+  }
+
+  accept(): Response {
+    // Answered by the runtime, so a quiet machine does not keep this object awake.
+    this.ctx.setWebSocketAutoResponse(
+      new WebSocketRequestResponsePair(DOCKYARD_THREADS_PING, DOCKYARD_THREADS_PONG),
+    );
+    for (const socket of this.ctx.getWebSockets(SOCKET_TAG)) socket.close(4001, "Reconnecting");
+    const pair = new WebSocketPair();
+    this.ctx.acceptWebSocket(pair[1], [SOCKET_TAG]);
+    return new Response(null, { status: 101, webSocket: pair[0] });
+  }
+
+  owns(socket: WebSocket): boolean {
+    return this.ctx.getTags(socket).includes(SOCKET_TAG);
+  }
+
+  /** The socket of a machine that has said hello, so frames never overtake the welcome. */
+  private get ready() {
+    return this.ctx
+      .getWebSockets(SOCKET_TAG)
+      .find((socket) => socket.readyState === 1 && socket.deserializeAttachment() === "ready");
+  }
+
+  /** What the machine last spoke, online or not. Null for a T3 Code from before this connection. */
+  get protocol(): number | null {
+    return (
+      this.sql.exec<{ version: number }>("SELECT version FROM machine_protocol").toArray()[0]
+        ?.version ?? null
+    );
+  }
+
+  private send(frame: CloudFrame) {
+    try {
+      this.ready?.send(encodeFrame(frame));
+    } catch {
+      // A closing socket: the machine asks for everything again when it returns.
+    }
+  }
+
+  receive(socket: WebSocket, raw: string | ArrayBuffer): void {
+    const frame = Option.getOrNull(decodeFrame(raw));
+    if (frame === null) return;
+    switch (frame.type) {
+      case "hello":
+        socket.serializeAttachment("ready");
+        this.sql.exec("INSERT OR REPLACE INTO machine_protocol VALUES (1, ?)", frame.protocol);
+        this.send({
+          type: "welcome",
+          protocol: DOCKYARD_PROTOCOL_VERSION,
+          follow: this.user.followedThreads().map((id) => ThreadId.make(id)),
+          holds: this.user
+            .holds()
+            .map(({ threadId, holdIds }) => ({ threadId: ThreadId.make(threadId), holdIds })),
+          now: new Date(Date.now()).toISOString(),
+        });
+        for (const { thread_id } of this.sql
+          .exec<{ thread_id: string }>("SELECT DISTINCT thread_id FROM deliveries")
+          .toArray()) {
+          this.sendNext(thread_id);
+        }
+        return;
+      case "delivered": {
+        const [row] = this.sql
+          .exec<{ body: string }>(
+            "DELETE FROM deliveries WHERE id = ? RETURNING body",
+            frame.deliveryId,
+          )
+          .toArray();
+        // A repeated confirmation of something already dealt with.
+        if (row === undefined) return;
+        const delivery = decodeDelivery(row.body);
+        this.sendNext(delivery.threadId);
+        this.user.delivered(delivery, frame.outcome);
+        return;
+      }
+      case "report": {
+        const stored = this.report(frame.threadId);
+        if (stored !== null && stored.sequence > frame.sequence) return;
+        this.sql.exec(
+          "INSERT OR REPLACE INTO reports VALUES (?, ?, ?)",
+          frame.threadId,
+          frame.sequence,
+          encodeState(frame.state),
+        );
+        this.user.reported(frame.threadId);
+        return;
+      }
+      case "released":
+        this.user.released(frame.threadId, frame.holdIds);
+        return;
+    }
+  }
+
+  /** The oldest unconfirmed message of a thread; the next follows once the machine confirms it. */
+  private sendNext(threadId: string) {
+    const [row] = this.sql
+      .exec<{ body: string }>(
+        "SELECT body FROM deliveries WHERE thread_id = ? ORDER BY position LIMIT 1",
+        threadId,
+      )
+      .toArray();
+    if (row !== undefined) this.send({ type: "deliver", delivery: decodeDelivery(row.body) });
+  }
+
+  deliver(delivery: Delivery): void {
+    const waiting = this.sql
+      .exec("SELECT 1 FROM deliveries WHERE thread_id = ? LIMIT 1", delivery.threadId)
+      .toArray().length;
+    this.sql.exec(
+      "INSERT OR IGNORE INTO deliveries (id, thread_id, body) VALUES (?, ?, ?)",
+      delivery.id,
+      delivery.threadId,
+      encodeDelivery(delivery),
+    );
+    if (waiting === 0) this.sendNext(delivery.threadId);
+  }
+
+  /** Takes back a message the machine has not confirmed. It may still arrive. */
+  recall(deliveryId: string): void {
+    const [row] = this.sql
+      .exec<{ thread_id: string }>(
+        "DELETE FROM deliveries WHERE id = ? RETURNING thread_id",
+        deliveryId,
+      )
+      .toArray();
+    if (row !== undefined) this.sendNext(row.thread_id);
+  }
+
+  report(threadId: string): { readonly sequence: number; readonly state: ThreadState } | null {
+    const [row] = this.sql
+      .exec<{ sequence: number; state: string }>(
+        "SELECT sequence, state FROM reports WHERE thread_id = ?",
+        threadId,
+      )
+      .toArray();
+    return row === undefined ? null : { sequence: row.sequence, state: decodeState(row.state) };
+  }
+
+  /** Call after the followed threads changed. Reports of the others are dropped. */
+  followedChanged(): void {
+    const followed = this.user.followedThreads();
+    const kept = new Set(followed);
+    for (const { thread_id } of this.sql
+      .exec<{ thread_id: string }>("SELECT thread_id FROM reports")
+      .toArray()) {
+      if (!kept.has(thread_id)) {
+        this.sql.exec("DELETE FROM reports WHERE thread_id = ?", thread_id);
+      }
+    }
+    this.send({ type: "follow", threadIds: followed.map((id) => ThreadId.make(id)) });
+  }
+
+  forget(): void {
+    this.sql.exec("DELETE FROM deliveries");
+    this.sql.exec("DELETE FROM reports");
+    this.sql.exec("DELETE FROM machine_protocol");
+  }
+}

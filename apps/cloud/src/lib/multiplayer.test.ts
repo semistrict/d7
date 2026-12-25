@@ -8,6 +8,11 @@ import {
   machineAccount,
   resolveOwnerMachine,
 } from "../http/machines.ts";
+import {
+  createDurableObjectState,
+  createFakeSocket,
+  upgradeSocket,
+} from "../testing/durableObject.ts";
 import { encryptJson } from "./crypto.ts";
 import { buildMentionSnippet, extractMentionHandles } from "./mentions.ts";
 import {
@@ -2469,119 +2474,12 @@ describe("Wave F: thread titles, linked thread privacy, access requests, and tar
   });
 });
 
-interface MockHibernatedSocket {
-  readyState: number;
-  readonly sent: Array<string>;
-  closed: { readonly code: number; readonly reason: string } | null;
-  attachment: unknown;
-  send(data: string | ArrayBuffer): void;
-  close(code?: number, reason?: string): void;
-  serializeAttachment(value: unknown): void;
-  deserializeAttachment(): unknown;
-}
-
-function createMockHibernatedSocket(): MockHibernatedSocket {
-  const socket: MockHibernatedSocket = {
-    readyState: 1,
-    sent: [],
-    closed: null,
-    attachment: null,
-    send(data: string | ArrayBuffer) {
-      socket.sent.push(typeof data === "string" ? data : new TextDecoder().decode(data));
-    },
-    close(code = 1000, reason = "") {
-      socket.closed = { code, reason };
-      socket.readyState = 3;
-    },
-    serializeAttachment(value: unknown) {
-      socket.attachment = value;
-    },
-    deserializeAttachment() {
-      return socket.attachment;
-    },
-  };
-  return socket;
-}
-
 function createTestMachineHarness() {
-  const db = new NodeSqlite.DatabaseSync(":memory:");
-  let inTx = false;
-  const sockets = new Map<MockHibernatedSocket, Array<string>>();
-
-  const sql = {
-    exec<T = Record<string, unknown>>(query: string, ...bindings: unknown[]) {
-      const stmt = db.prepare(query);
-      const isQuery = /^\s*(?:SELECT|PRAGMA|WITH)\b|\bRETURNING\b/i.test(query);
-      const rows = isQuery
-        ? (stmt.all(...(bindings as Array<string | number | null>)) as Array<T>)
-        : (stmt.run(...(bindings as Array<string | number | null>)), [] as Array<T>);
-      return {
-        toArray: () => rows,
-      };
-    },
-  };
-
-  const ctx = {
-    acceptWebSocket(ws: MockHibernatedSocket, tags: ReadonlyArray<string> = []) {
-      sockets.set(ws, [...tags]);
-    },
-    getWebSockets(tag?: string) {
-      const all = [...sockets.keys()];
-      if (!tag) return all;
-      return all.filter((ws) => (sockets.get(ws) ?? []).includes(tag));
-    },
-    getTags(ws: MockHibernatedSocket) {
-      return sockets.get(ws) ?? [];
-    },
-    storage: {
-      sql,
-      transactionSync: <T>(fn: () => T): T => {
-        if (inTx) return fn();
-        inTx = true;
-        db.exec("BEGIN");
-        try {
-          const result = fn();
-          db.exec("COMMIT");
-          return result;
-        } catch (err) {
-          db.exec("ROLLBACK");
-          throw err;
-        } finally {
-          inTx = false;
-        }
-      },
-    },
-  };
-
-  const machineDo = new MachineDO(ctx as unknown as DurableObjectState, {} as AppEnv);
+  const ctx = createDurableObjectState();
+  const machineDo = new MachineDO(ctx, {} as AppEnv);
   machineDo.enroll("gt:alice");
 
-  const runUpgradeFetch = async (request: Request): Promise<MockHibernatedSocket> => {
-    const serverSocket = createMockHibernatedSocket();
-    const clientSocket = createMockHibernatedSocket();
-    const prevWebSocketPair = (globalThis as Record<string, unknown>).WebSocketPair;
-    const prevResponse = globalThis.Response;
-    (globalThis as Record<string, unknown>).WebSocketPair = class {
-      0 = clientSocket;
-      1 = serverSocket;
-    };
-    globalThis.Response = class MockUpgradeResponse {
-      readonly status: number;
-      readonly webSocket: unknown;
-      constructor(_body: unknown, init?: { status?: number; webSocket?: unknown }) {
-        this.status = init?.status ?? 200;
-        this.webSocket = init?.webSocket;
-      }
-    } as unknown as typeof Response;
-    try {
-      const response = await machineDo.fetch(request);
-      expect(response.status).toBe(101);
-    } finally {
-      (globalThis as Record<string, unknown>).WebSocketPair = prevWebSocketPair;
-      globalThis.Response = prevResponse;
-    }
-    return serverSocket;
-  };
+  const runUpgradeFetch = (request: Request) => upgradeSocket(() => machineDo.fetch(request));
 
   const connectHost = (environmentId = "env_alice", label = "Alice Laptop") =>
     runUpgradeFetch(
@@ -2619,25 +2517,18 @@ function createTestMachineHarness() {
       }),
     );
 
-  const removeSocket = (ws: MockHibernatedSocket) => {
-    sockets.delete(ws);
-  };
-
   return {
     machineDo,
-    sockets,
     ctx,
     connectHost,
     connectCollab,
     connectRelay,
-    removeSocket,
   };
 }
 
 describe("Wave G: MachineDO host disconnect, OrgDO linkedWorkstreams, and machine limit JSON", () => {
   it("pushes live:false meta to collab sockets on host webSocketClose even while closing host still reports readyState === 1", async () => {
-    const { machineDo, ctx, connectHost, connectCollab, connectRelay, removeSocket } =
-      createTestMachineHarness();
+    const { machineDo, ctx, connectHost, connectCollab, connectRelay } = createTestMachineHarness();
 
     const hostWs = await connectHost("env_alice", "Alice MacBook");
     const collabWs = await connectCollab({
@@ -2650,8 +2541,8 @@ describe("Wave G: MachineDO host disconnect, OrgDO linkedWorkstreams, and machin
     const relayWs = await connectRelay();
 
     // Simulate an already-hibernated legacy collab socket without ownerUserId/ownerDisplayName
-    const legacyCollabWs = createMockHibernatedSocket();
-    ctx.acceptWebSocket(legacyCollabWs, ["collab", "legacy_1", "collab-thread:thr_legacy"]);
+    const legacyCollabWs = createFakeSocket();
+    ctx.addSocket(legacyCollabWs, ["collab", "legacy_1", "collab-thread:thr_legacy"]);
     legacyCollabWs.serializeAttachment({
       kind: "collab",
       id: "legacy_1",
@@ -2706,8 +2597,8 @@ describe("Wave G: MachineDO host disconnect, OrgDO linkedWorkstreams, and machin
     expect(await pendingCredential).toEqual({ status: 503 });
 
     // When host reconnects, open offline collab sockets are closed with 4001 so clients reconnect live
-    removeSocket(hostWs);
-    removeSocket(relayWs);
+    ctx.removeSocket(hostWs);
+    ctx.removeSocket(relayWs);
     const reconnectedHost = await connectHost("env_alice", "Alice MacBook");
     expect(collabWs.closed).toEqual({ code: 4001, reason: "Host reconnecting" });
     expect(legacyCollabWs.closed).toEqual({ code: 4001, reason: "Host reconnecting" });
@@ -2715,8 +2606,7 @@ describe("Wave G: MachineDO host disconnect, OrgDO linkedWorkstreams, and machin
   });
 
   it("handles host and client webSocketError identically and ignores stale host close after reconnect", async () => {
-    const { machineDo, connectHost, connectCollab, connectRelay, removeSocket } =
-      createTestMachineHarness();
+    const { machineDo, ctx, connectHost, connectCollab, connectRelay } = createTestMachineHarness();
 
     const hostWs = await connectHost("env_alice", "Alice MacBook");
     const collabWs = await connectCollab({
@@ -2744,8 +2634,8 @@ describe("Wave G: MachineDO host disconnect, OrgDO linkedWorkstreams, and machin
     expect(await pendingCredential).toEqual({ status: 503 });
 
     // Reconnect a new host while old host socket hasn't been removed yet; stale close must NOT affect new clients
-    removeSocket(collabWs);
-    removeSocket(relayWs);
+    ctx.removeSocket(collabWs);
+    ctx.removeSocket(relayWs);
     const newHostWs = await connectHost("env_alice", "Alice MacBook");
     const newCollabWs = await connectCollab({
       threadId: "thr_fresh",

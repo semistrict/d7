@@ -21,18 +21,20 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
+import * as DockyardThreads from "../../src/cloud/DockyardThreads.ts";
+import * as ThreadQuestions from "../../src/cloud/ThreadQuestions.ts";
+import * as ServerEnvironment from "../../src/environment/ServerEnvironment.ts";
 import * as SqlitePersistence from "../../src/persistence/Sqlite.ts";
 import * as PreviewAgentActivity from "../../src/preview/PreviewAgentActivity.ts";
 import * as CommandReceiptStore from "../../src/orchestration-v2/CommandReceiptStore.ts";
 import * as EffectWorker from "../../src/orchestration-v2/EffectWorker.ts";
 import * as EventSink from "../../src/orchestration-v2/EventSink.ts";
+import * as EventStore from "../../src/orchestration-v2/EventStore.ts";
 import * as Orchestrator from "../../src/orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../../src/orchestration-v2/ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "../../src/orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ProviderRuntimeRecoveryService from "../../src/orchestration-v2/ProviderRuntimeRecoveryService.ts";
 import * as ThreadManagementService from "../../src/orchestration-v2/ThreadManagementService.ts";
-import * as ThreadQuestionReactor from "../../src/orchestration-v2/ThreadQuestionReactor.ts";
-import * as ThreadQuestionService from "../../src/orchestration-v2/ThreadQuestionService.ts";
 import * as ServerSettings from "../../src/serverSettings.ts";
 import * as ProviderReplayHarness from "../ProviderReplayHarness.ts";
 import * as Calls from "./Calls.ts";
@@ -40,7 +42,8 @@ import { isRecord } from "./Match.ts";
 import { makeProviderOps, type ProviderOps } from "./ProviderOps.ts";
 import { describeStep, renderReport, StepFailed, type StepReport, StoryFailure } from "./Report.ts";
 import type { ProviderEventBuilder } from "./ProviderEvents.ts";
-import type { Step, Steps } from "./Step.ts";
+import type { CloudStory, Step, Steps } from "./Step.ts";
+import { makeStoryCloud, STORY_ENVIRONMENT } from "./StoryCloud.ts";
 import * as StubAdapter from "./StubAdapter.ts";
 import { type CommandContext, projectionOf } from "./ThreadCommands.ts";
 
@@ -62,8 +65,8 @@ export interface StoryOptions extends Pick<
   readonly name?: string;
   readonly defaultModel?: ModelSelection;
   readonly settings?: { readonly backgroundCompactionEnabled?: boolean };
-  /** Runs the reactor that follows up on questions between threads. */
-  readonly threadQuestions?: true;
+  /** Links the server to a Dockyard 7 that says what the story's cloud steps say. */
+  readonly dockyard?: true;
 }
 
 export interface StoryRunner<Key extends string> {
@@ -87,7 +90,7 @@ const run = Effect.fn("Story.run")(function* (
     defaultModel,
     providers,
     settings,
-    threadQuestions,
+    dockyard,
     ...harnessOptions
   }: StoryOptions & {
     readonly providers: ReadonlyArray<readonly [string, StubAdapter.StoryProviderConfig]>;
@@ -183,19 +186,43 @@ const run = Effect.fn("Story.run")(function* (
     nextMessageId: (prefix) => MessageId.make(`${storyName}:${prefix}:${++messageSeq}`),
   };
 
-  const questionIds = new Map<string, string>();
-  const questions =
-    threadQuestions === undefined
+  const cloudStory: CloudStory | undefined =
+    dockyard === undefined
       ? undefined
       : yield* Effect.gen(function* () {
-          yield* (yield* ThreadQuestionReactor.ThreadQuestionReactor).start();
-          return yield* ThreadQuestionService.ThreadQuestionService;
+          const cloud = yield* makeStoryCloud;
+          const threads = yield* DockyardThreads.DockyardThreads;
+          const projections = yield* ProjectionStore.ProjectionStoreV2;
+          yield* Effect.forkScoped(threads.serve(cloud.dockyard));
+          return {
+            cloud,
+            questions: yield* ThreadQuestions.ThreadQuestions,
+            shell: (threadId) =>
+              projections.getThreadShell(threadId).pipe(
+                Effect.map((shell) => shell!),
+                Effect.orDie,
+              ),
+            ids: new Map(),
+          } satisfies CloudStory;
         }).pipe(
           Effect.provide(
             yield* Layer.build(
-              Layer.merge(ThreadQuestionReactor.layer, ThreadQuestionService.layer).pipe(
-                Layer.provide(ThreadManagementService.layer),
-                Layer.provide(
+              ThreadQuestions.layer.pipe(
+                Layer.provideMerge(DockyardThreads.layer),
+                Layer.provideMerge(
+                  Layer.mergeAll(
+                    ThreadManagementService.layer,
+                    EventStore.layer,
+                    Layer.succeed(
+                      ServerEnvironment.ServerEnvironment,
+                      ServerEnvironment.ServerEnvironment.of({
+                        getEnvironmentId: Effect.succeed(STORY_ENVIRONMENT),
+                        getDescriptor: Effect.die("not described in stories"),
+                      }),
+                    ),
+                  ),
+                ),
+                Layer.provideMerge(
                   Layer.mergeAll(
                     CommandReceiptStore.layer,
                     ProjectionStore.layer,
@@ -466,14 +493,16 @@ const run = Effect.fn("Story.run")(function* (
         );
         return yield* settle;
       }
-      case "Question": {
-        if (questions === undefined) {
-          return yield* new StepFailed({ message: "set the threadQuestions story option" });
+      case "Cloud": {
+        if (cloudStory === undefined) {
+          return yield* new StepFailed({ message: "set the dockyard story option" });
         }
-        const refusal = yield* step.run({ service: questions, ids: questionIds }).pipe(
-          Effect.as(undefined),
-          Effect.catch(({ message }) => Effect.succeed(message)),
-        );
+        const refusal = yield* step
+          .run(cloudStory)
+          .pipe(
+            Effect.as(undefined),
+            Effect.catchTags({ OrchestratorMcpFailure: ({ message }) => Effect.succeed(message) }),
+          );
         if (
           step.refused === undefined ? refusal !== undefined : !step.refused.test(refusal ?? "")
         ) {

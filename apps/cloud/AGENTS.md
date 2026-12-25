@@ -35,9 +35,18 @@ Dockyard 7 on Cloudflare Workers is a hosted web/mobile shell and relay control 
 - Never generate random org slug suffixes containing `_` or uppercase characters; use lowercase alphanumeric `[a-z0-9]` only.
 - Each organization is served as its own distinct Dockyard 7 instance at `https://<org>.<BASE_DOMAIN>` (and `http://<org>.localhost:<port>` in local dev).
 
+## Features between threads
+
+- What must work while a machine is off, or involves several machines or people, lives here. What needs files, processes or the model session lives on the machine. There is no local fallback for the first kind.
+- `src/threads/MachineLink.ts` is the general half: it keeps messages for a machine until the machine confirms them, and follows what a thread is doing. It knows no feature. The wire is `packages/contracts/src/dockyardProtocol.ts`; the machine's side is `apps/server/src/cloud/DockyardThreads.ts`.
+- `src/threads/Questions.ts` is the first feature. The asked machine's object decides how a question ends. The asking machine's object keeps the wait until its machine has confirmed the outcome. They tell each other through `question_news`, which is retried, so either may be told twice.
+- A waiting thread's machine is the authority on whether it still waits. It ends an expired wait itself, so a thread never waits on this Worker being up.
+- The Worker deploys before machines update. Keep accepting what older machines send, and send nothing new to a machine whose `hello` shows an older protocol.
+- `MachineDO` has one alarm. Anything that changes when it should next wake calls `wakeChanged()`.
+
 ## Durable Object Boundaries
 
 - **Per-org (`OrgDO`, key: `orgId`)**: cached Forge org metadata, members/roles/permissions, teams (`org_teams`), and revoked sessions.
 - **Per-user (`UserProfileDO`, key: `userId`)**: encrypted Forge OAuth tokens, cached Forge org list, active org pointer, user profile metadata, synced client preferences, and linked relay machines.
-- **Per-machine (`MachineDO`, key: `machineId`)**: outbound WebSocket tunnel (`/_d7/host`) from a real T3 Code server on a user's machine, per-machine relay proxy (`m-<id>.<BASE_DOMAIN>`), DPoP credential issuance, and synced offline shell/thread snapshots.
+- **Per-machine (`MachineDO`, key: `machineId`)**: outbound WebSocket tunnel (`/_d7/host`) from a real T3 Code server on a user's machine, per-machine relay proxy (`m-<id>.<BASE_DOMAIN>`), DPoP credential issuance, and synced offline shell/thread snapshots. Also the threads connection (`/_d7/threads`) and what is built on it, below.
 - **Global singletons (`OrgRegistryDO`, `UserRegistryDO`)**: cold path only (Forge `orgId` <-> DNS-safe subdomain slug index, waitlist entries).

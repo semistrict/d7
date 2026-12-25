@@ -55,7 +55,7 @@ import { AssetImageDimensions } from "./assets.ts";
 import { ChatAttachment } from "./chatAttachment.ts";
 import { ThreadGuestShare } from "./guestShare.ts";
 import { StoredThreadTags, ThreadTag } from "./threadTags.ts";
-import { ThreadQuestion, ThreadQuestionId } from "./threadQuestion.ts";
+import { ThreadHold, ThreadHoldId } from "./threadHold.ts";
 import { ThreadWatch } from "./threadWatch.ts";
 import { ThreadTitleRegenerationOutcome } from "./threadTitle.ts";
 import { McpServerName, ThreadToolOverrides } from "./agentTools.ts";
@@ -704,8 +704,8 @@ export const OrchestrationV2AppThread = Schema.Struct({
   pullRequests: Schema.optional(Schema.Array(ThreadPullRequestLink)),
   threadWatches: Schema.optional(Schema.Array(ThreadWatch)),
   mcpEventWatches: Schema.optional(Schema.Array(McpEventWatch)),
-  /** Questions this thread asked other threads and still waits on. */
-  openQuestions: Schema.optional(Schema.Array(ThreadQuestion)),
+  /** What this thread waits for from outside this environment. */
+  holds: Schema.optional(Schema.Array(ThreadHold)),
   branchPullRequest: Schema.optional(Schema.NullOr(ThreadLinkedPullRequest)),
   /** Issues linked to this thread; optional so pre-linking servers still decode. */
   issues: Schema.optional(Schema.Array(ThreadIssueLink)),
@@ -4584,29 +4584,30 @@ const OrchestrationV2InternalCommand = Schema.Union([
       }),
     ),
   }),
-  /** Records a question on the asking thread. */
+  /** Makes the thread wait for something outside this environment. */
   Schema.Struct({
-    type: Schema.Literal("thread.question.open"),
+    type: Schema.Literal("thread.hold.open"),
     commandId: CommandId,
     threadId: ThreadId,
-    question: ThreadQuestion,
+    hold: ThreadHold,
   }),
   /**
-   * Ends a question the asking thread has open and, in the same commit, sends it the reply it
-   * waits for. Without a `reply` the asker took the question back.
+   * Ends one of those waits and, in the same commit, sends the message it was for. Does nothing
+   * when the wait is already over. Without a `message` the thread itself gave up on it.
    */
   Schema.Struct({
-    type: Schema.Literal("thread.question.close"),
+    type: Schema.Literal("thread.hold.release"),
     commandId: CommandId,
     threadId: ThreadId,
-    questionId: ThreadQuestionId,
-    reply: Schema.optional(
+    holdId: ThreadHoldId,
+    message: Schema.optional(
       Schema.Struct({
         messageId: MessageId,
         text: Schema.String,
-        /** The thread whose agent wrote the reply. */
+        /** The thread whose agent wrote the text. */
         senderThreadId: Schema.optional(ThreadId),
-        /** Set when T3 Code wrote the reply because the asked thread could not. */
+        linkedSender: Schema.optional(OrchestrationV2LinkedSender),
+        /** Set when no agent wrote the text. */
         notification: Schema.optional(OrchestrationV2Notification),
       }),
     ),

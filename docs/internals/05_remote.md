@@ -45,6 +45,24 @@ side lists and revokes it in Sharing & access like any other session, and owns i
   [`PeerThreadRelay`](../../apps/server/src/peer/PeerThreadRelay.ts) proxies the same stream format
   read-only so there is no second transcript schema to maintain.
 
+## Dockyard 7 connection
+
+Features between threads that must work while a machine is off, or that span machines or people, live
+in the Dockyard 7 Worker rather than in the orchestrator. They have no local fallback: a second
+implementation here would have to agree with the Worker about every race.
+
+- **The machine offers abilities, not features.** [`DockyardThreads`](../../apps/server/src/cloud/DockyardThreads.ts)
+  delivers a message to a thread, reports what a followed thread is doing, and holds a thread as
+  waiting. A new feature should need none of its rules on the machine.
+- **The waiting thread is the authority on its holds.** A hold carries its own deadline and the words
+  for it, so the thread is woken even if the Worker never returns. When the two disagree after a
+  reconnect, the thread's own list wins and the Worker withdraws.
+- **Overdue holds are given time to reconnect first.** A laptop waking from sleep finds every deadline
+  passed at once, while the real answer may be waiting in the Worker.
+- **Deliveries repeat.** The command ID comes from the delivery ID, so a repeat does nothing.
+- **Senders' modes travel with the message.** A thread refuses a question from an agent whose modes are
+  narrower than its own, as a peer link would.
+
 ## Hosted web is a client
 
 The hosted web app stores its connection catalog in the browser and connects directly to each
