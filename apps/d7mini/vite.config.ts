@@ -32,7 +32,17 @@ function bootBeforeWebClient(): Plugin {
   };
 }
 
-export default defineConfig({
+function serverImage(): string {
+  const images = NodePath.join(root, ".images");
+  const files = NodeFS.existsSync(images) ? NodeFS.readdirSync(images) : [];
+  const image = files.find((file) => /^t3-server-.*\.img$/.test(file));
+  if (!image) throw new Error("Build the server image first: pnpm run build:server");
+  return image;
+}
+
+export default defineConfig(({ command }) => ({
+  // Previewing serves what is already built.
+  define: command === "build" ? { __SERVER_IMAGE__: JSON.stringify(serverImage()) } : {},
   publicDir: NodePath.resolve(root, "../web/dist"),
   plugins: [bootBeforeWebClient(), cloudflare()],
   environments: {
@@ -43,4 +53,4 @@ export default defineConfig({
       },
     },
   },
-});
+}));

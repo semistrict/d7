@@ -13,7 +13,7 @@ export default defineConfig({
     },
     env: {
       ASSETS: bindings.assets(),
-      // The kernel and disk images are uploaded by hand; a local preview reads the live bucket.
+      // A deploy uploads the server image, the others are uploaded by hand. A local preview reads the live bucket.
       IMAGES: bindings.r2({ name: "d7mini-images", dev: { remote: true } }),
     },
     observability: {

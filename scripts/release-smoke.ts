@@ -81,7 +81,7 @@ function copyWorkspaceManifestFixture(targetRoot: string): void {
   }
 
   // Fork tarballs that file: dependencies install from.
-  for (const forks of ["apps/mobile/deps", "apps/web/deps"]) {
+  for (const forks of ["apps/mobile/deps", "apps/web/deps", "apps/d7mini/deps"]) {
     const source = NodePath.resolve(repoRoot, forks);
     if (NodeFS.existsSync(source)) {
       NodeFS.cpSync(source, NodePath.resolve(targetRoot, forks), { recursive: true });

@@ -429,7 +429,7 @@ overrides:
 
 packageExtensionsChecksum: sha256-/aTpW48kFr3+BpwP90JCGT6W9cSLEJW36slUpshdY/Y=
 
-pnpmfileChecksum: sha256-G0L7+qfid3Wo9BlLIlMyF/+fqBnAnqHKSe0HlWAtlg8=
+pnpmfileChecksum: sha256-ZoJQmJkk9rj5WrBOrlr2BtlwqEA5gOTPBBj2Kda0Xx4=
 
 patchedDependencies:
   '@alchemy.run/test@2.0.0-beta.88': 29c0539ea71d9cc372f0b16558640599beb9bc609605feb2a493da268d72713e
@@ -549,8 +549,8 @@ importers:
         specifier: workspace:*
         version: link:../../packages/shared
       unkernel:
-        specifier: file:deps/unkernel-0.3.0-d7.1-179b21f7.tgz
-        version: file:apps/d7mini/deps/unkernel-0.3.0-d7.1-179b21f7.tgz
+        specifier: file:deps/unkernel-0.3.0-d7.2-80bc70b8.tgz
+        version: file:apps/d7mini/deps/unkernel-0.3.0-d7.2-80bc70b8.tgz
     devDependencies:
       '@cloudflare/vite-plugin':
         specifier: ^2.0.0-rc.6
@@ -15330,9 +15330,9 @@ packages:
       metro-transform-worker:
         optional: true
 
-  unkernel@file:apps/d7mini/deps/unkernel-0.3.0-d7.1-179b21f7.tgz:
-    resolution: {integrity: sha512-AZutIl7KMVUqHeuEV59Z3yBsfHWfRDxb5OYXbyDZjvszvM7pvRiIqEkE53XV5Hh3/lT9eCjdl/Ina24pDLVmTg==, tarball: file:apps/d7mini/deps/unkernel-0.3.0-d7.1-179b21f7.tgz}
-    version: 0.3.0-d7.1
+  unkernel@file:apps/d7mini/deps/unkernel-0.3.0-d7.2-80bc70b8.tgz:
+    resolution: {integrity: sha512-iORdWAXpnOMsURNsqlQKlSUgXnAXVPTb3rKoC9jc1Te4+raxTEFHatKf4q/+6+7g8amsq6BaPkZ/+G9t0R1QdA==, tarball: file:apps/d7mini/deps/unkernel-0.3.0-d7.2-80bc70b8.tgz}
+    version: 0.3.0-d7.2
 
   unpipe@1.0.0:
     resolution: {integrity: sha512-pjy2bYhSsufwWlKwPc+l3cN7+wuJlK6uz0YdJEOlQDbl6jo/YlPi4mb8agUkVC8BF7V8NuzeyPNqRksA3hztKQ==}
@@ -29503,7 +29503,7 @@ snapshots:
       '@expo/metro-config': 58.0.23(295eb3a88785ced637964e88999aa005)
       metro-transform-worker: 0.87.1(supports-color@8.1.1)
 
-  unkernel@file:apps/d7mini/deps/unkernel-0.3.0-d7.1-179b21f7.tgz: {}
+  unkernel@file:apps/d7mini/deps/unkernel-0.3.0-d7.2-80bc70b8.tgz: {}
 
   unpipe@1.0.0: {}
 

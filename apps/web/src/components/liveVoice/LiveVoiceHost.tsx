@@ -25,7 +25,7 @@ import {
 } from "@t3tools/contracts/realtimeVoice";
 import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import * as Option from "effect/Option";
-import { AudioLinesIcon, KeyRoundIcon, XIcon } from "lucide-react";
+import { AudioLinesIcon, XIcon } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { T, useGT } from "gt-react";
 
@@ -73,6 +73,7 @@ import { LiveVoiceCanvasOverlay } from "./LiveVoiceCanvasOverlay";
 import { LiveVoicePillLabel } from "./LiveVoicePillLabel";
 import { LiveVoiceSpotlight } from "./LiveVoiceSpotlight";
 import { LiveVoiceVisualCard } from "./LiveVoiceVisualCard";
+import { OrbErrorActions } from "./OrbErrorActions";
 
 type LiveVoiceAction =
   | { readonly _tag: "ToggleCall" }
@@ -232,7 +233,6 @@ export function LiveVoiceHost({ hidden = false }: { readonly hidden?: boolean })
 
   const phase = useLiveVoiceStore((state) => state.phase);
   const errorMessage = useLiveVoiceStore((state) => state.errorMessage);
-  const errorNeedsOpenAiKey = useLiveVoiceStore((state) => state.errorNeedsOpenAiKey);
   const startedAt = useLiveVoiceStore((state) => state.startedAt);
   const model = useLiveVoiceStore((state) => state.model);
   const muted = useLiveVoiceStore((state) => state.muted);
@@ -1665,27 +1665,7 @@ export function LiveVoiceHost({ hidden = false }: { readonly hidden?: boolean })
                   </Button>
                 </div>
                 <p className="mt-1.5 text-xs text-muted-foreground">{errorMessage}</p>
-                <div className="mt-2.5 flex items-center gap-1.5">
-                  {errorNeedsOpenAiKey ? (
-                    <Button
-                      type="button"
-                      size="xs"
-                      onClick={() => {
-                        useLiveVoiceStore.getState().setPhase("idle");
-                        void router.navigate({ to: "/settings/voice" });
-                      }}
-                    >
-                      <KeyRoundIcon className="size-3" />
-                      <span>
-                        <T>Open Voice Settings</T>
-                      </span>
-                    </Button>
-                  ) : (
-                    <Button type="button" size="xs" onClick={() => startSession()}>
-                      <T>Try again</T>
-                    </Button>
-                  )}
-                </div>
+                <OrbErrorActions onRetry={() => startSession()} />
               </div>
             ) : null}
           </div>
@@ -1714,27 +1694,7 @@ export function LiveVoiceHost({ hidden = false }: { readonly hidden?: boolean })
             </Button>
           </div>
           <p className="mt-1.5 text-xs text-muted-foreground">{errorMessage}</p>
-          <div className="mt-2.5 flex items-center gap-1.5">
-            {errorNeedsOpenAiKey ? (
-              <Button
-                type="button"
-                size="xs"
-                onClick={() => {
-                  useLiveVoiceStore.getState().setPhase("idle");
-                  void router.navigate({ to: "/settings/voice" });
-                }}
-              >
-                <KeyRoundIcon className="size-3" />
-                <span>
-                  <T>Open Voice Settings</T>
-                </span>
-              </Button>
-            ) : (
-              <Button type="button" size="xs" onClick={() => startSession()}>
-                <T>Try again</T>
-              </Button>
-            )}
-          </div>
+          <OrbErrorActions onRetry={() => startSession()} />
         </div>
       ) : null}
     </>

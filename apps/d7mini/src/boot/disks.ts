@@ -3,10 +3,12 @@ import { dataDiskInfo, encodeKwsparse } from "unkernel/web";
 
 import { showProgress } from "./progress.ts";
 
+/** The build sets this to the server image it was built with. */
+declare const __SERVER_IMAGE__: string;
+
 /** Bump a version to make every browser start over from the new image in R2. */
 const DATA_DISK = { name: "t3code-w64-data", version: "v3-32g" } as const;
 const TOOLS_DISK = { name: "rekernel-tools-w64", version: "v23" } as const;
-/** The kernel and server images are built as a pair. */
 const KERNEL_VERSION = "linux74-2";
 
 const imageUrl = (name: string, version?: string) => {
@@ -67,7 +69,7 @@ export async function prepareDisks(): Promise<DiskSpec[]> {
     { kind: "data", backend: "opfs", ...DATA_DISK, template: data },
     {
       kind: "http",
-      url: imageUrl("t3-server.img", KERNEL_VERSION).href,
+      url: imageUrl(__SERVER_IMAGE__).href,
       readOnly: true,
       ignoreValidator: true,
     },

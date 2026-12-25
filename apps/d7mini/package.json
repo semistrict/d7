@@ -5,16 +5,18 @@
   "type": "module",
   "scripts": {
     "build:web": "pnpm --dir ../.. --filter @t3tools/web build",
-    "build": "pnpm run build:web && cf build",
+    "build:server": "pnpm --dir ../.. --filter t3 build:bundle && node scripts/server-image.ts",
+    "build": "pnpm run build:web && pnpm run build:server && cf build",
     "preview": "pnpm run build && vp preview",
-    "deploy": "pnpm run build:web && cf deploy",
+    "deploy": "pnpm run build:web && pnpm run build:server && node scripts/server-image.ts --upload && cf deploy",
     "test": "vp test run --config ../../vite.config.ts --dir .",
-    "typecheck": "effect-tsgo tsrs --noEmit && effect-tsgo tsrs --noEmit -p src/boot"
+    "typecheck": "effect-tsgo tsrs --noEmit && effect-tsgo tsrs --noEmit -p src/boot",
+    "vendor:unkernel": "node scripts/vendor-unkernel.ts"
   },
   "dependencies": {
     "@t3tools/contracts": "workspace:*",
     "@t3tools/shared": "workspace:*",
-    "unkernel": "file:deps/unkernel-0.3.0-d7.1-179b21f7.tgz"
+    "unkernel": "file:deps/unkernel-0.3.0-d7.2-80bc70b8.tgz"
   },
   "devDependencies": {
     "@cloudflare/vite-plugin": "^2.0.0-rc.6",

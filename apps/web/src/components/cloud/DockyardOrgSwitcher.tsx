@@ -19,12 +19,14 @@ import { useEffect, useState, useSyncExternalStore } from "react";
 import { dockyardLink } from "~/cloud/linkEnvironmentAtoms";
 import { isDockyardCloud } from "~/cloud/publicConfig";
 import { requestConfirmDialog } from "~/confirmDialog";
-import { isElectron } from "~/env";
-import { isLoopbackHostname } from "~/environments/primary/target";
 import { ensureLocalApi } from "~/localApi";
 import { usePrimaryEnvironment } from "~/state/environments";
 import { useAtomCommand } from "~/state/use-atom-command";
-import { setLocalDockyardLinkState, useLocalDockyardLinkState } from "../settings/DockyardMachines";
+import {
+  primaryLinkIsAppSignIn,
+  setLocalDockyardLinkState,
+  useLocalDockyardLinkState,
+} from "../settings/DockyardMachines";
 import {
   clearDockyardContext,
   DOCKYARD_ORIGIN,
@@ -99,7 +101,7 @@ function LocalDockyardAccountSwitcher() {
 
   if (
     isDockyardCloud() ||
-    (!isElectron && !isLoopbackHostname(location.hostname)) ||
+    !primaryLinkIsAppSignIn() ||
     !environmentId ||
     linkState?.status !== "linked"
   ) {

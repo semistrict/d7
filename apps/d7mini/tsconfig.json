@@ -8,5 +8,5 @@
     "moduleResolution": "Bundler",
     "noEmit": true
   },
-  "include": ["src/worker/**/*.ts", "cloudflare.config.ts", "vite.config.ts"]
+  "include": ["src/worker/**/*.ts", "cloudflare.config.ts", "vite.config.ts", "scripts/**/*.ts"]
 }
