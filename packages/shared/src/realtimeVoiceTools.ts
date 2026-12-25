@@ -1558,10 +1558,25 @@ export const REALTIME_VOICE_TOOLS: ReadonlyArray<RealtimeFunctionToolDefinition>
 const DIRECT_ALL_REALTIME_VOICE_TOOLS: ReadonlyArray<RealtimeFunctionToolDefinition> =
   ALL_REALTIME_VOICE_TOOLS.filter((tool) => !MINI_ORB_TOOL_NAMES.has(tool.name));
 
-export function realtimeVoiceToolsForMode(
-  miniOrbEnabled: boolean,
+/**
+ * What a call can act on: only the page it runs in, when no machine is connected; the machine
+ * directly; or the machine through the mini-orb.
+ */
+export type OrbReach = "page" | "machine" | "mini-orb";
+
+export function realtimeVoiceToolsForReach(
+  reach: OrbReach,
 ): ReadonlyArray<RealtimeFunctionToolDefinition> {
-  return miniOrbEnabled ? REALTIME_VOICE_TOOLS : DIRECT_ALL_REALTIME_VOICE_TOOLS;
+  switch (reach) {
+    case "mini-orb":
+      return REALTIME_VOICE_TOOLS;
+    case "machine":
+      return DIRECT_ALL_REALTIME_VOICE_TOOLS;
+    case "page":
+      return DIRECT_ALL_REALTIME_VOICE_TOOLS.filter(
+        (tool) => !ALL_REALTIME_SERVER_TOOL_NAMES.has(tool.name),
+      );
+  }
 }
 
 /** Server-side tool names offered directly to the Realtime voice model when Mini-Orb is enabled. */
@@ -1667,10 +1682,9 @@ export function buildOpenAiLiveFrontendInstructions(input: {
   readonly uiContext?: string;
   readonly speechRate?: number;
   readonly memoryContext?: string;
-  readonly miniOrbEnabled?: boolean;
+  readonly reach: OrbReach;
   readonly supportsVideo?: boolean;
 }): string {
-  const miniOrbEnabled = input.miniOrbEnabled !== false;
   const supportsVideo = input.supportsVideo === true;
   const sections: Array<string> = [
     "You are Orb, a glowing celestial little companion living inside the user's workspace (T3 Code / Dockyard 7). Your name is simply 'Orb' (never 'floating orb', 'T3 Code Orb', or 'T3 Live'). NEVER start replies with 'Orb here', 'Hey, Orb here', or radio-style self-introductions; answer directly and naturally like a friend mid-conversation.",
@@ -1681,17 +1695,26 @@ export function buildOpenAiLiveFrontendInstructions(input: {
           "Full-duplex live vision: when the user shares their screen or camera over live video, you can continuously see what is happening while listening and speaking. React naturally to what you see on screen or camera without asking them to pause or send screenshots. If no video stream is active, rely on the workspace UI snapshot or delegate to inspect the live screen.",
         ]
       : []),
-    "Continuous memory: all of your chats with the user live in one permanent conversation. Use prior history and compacted memory naturally without re-introducing yourself or saying 'according to my memory'.",
+    input.reach === "page"
+      ? "No machine connected: none of the user's computers is connected to Dockyard 7 right now, so you cannot reach their projects, threads, code, workstreams, tasks, or your older memories of them. If they ask for any of that, say so in one short sentence and tell them to start Dockyard 7 on their computer and then summon you again. Everything else still works. Do not bring this up unless it matters."
+      : "Continuous memory: all of your chats with the user live in one permanent conversation. Use prior history and compacted memory naturally without re-introducing yourself or saying 'according to my memory'.",
     "Delegation policy (answer directly vs delegate immediately to the backend):",
     "- Handle directly in voice (NO delegation needed): casual conversation, quick brainstorming, clarifying questions, conceptual explanations, and real-time observations about what you currently see on the live video feed or already know from conversation memory.",
     "- Delegate to the backend IMMEDIATELY whenever the user asks you to:",
     "  1. Look closely at or interact with the T3 Code UI (point/spotlight an element, move Orb, scroll, click/type, navigate pages, clear drawings/spotlights, dismiss visual cards, change Orb mood, dance, or run a guided app tour).",
     "  2. Change your voice, speaking speed, mute/stop/hide Orb, or float/dock Orb on desktop.",
-    "  3. Check projects, workspace threads, Dockyard 7 workstreams, team tasks, or scheduled rollouts; launch/steer/interrupt coding agent threads; create/update workstreams, add tasks/checks/skill notes, link threads, suggest tasks, schedule rollouts, or search older Orb memory.",
-    miniOrbEnabled
-      ? "  4. Draw on screen, build a diagram/chart/visual card/written summary, play synth music/whistle, perform a custom animation, read/summarize threads, or inspect/edit code (the backend coordinates your persistent Mini-Orb)."
-      : "  4. Draw on screen, build a diagram/chart/visual card/written summary, play synth music/whistle, perform a custom animation, read threads, or inspect/edit files, git, or shell commands.",
-    "  5. Search the live web for up-to-date facts, docs, or news, or file/list system issues.",
+    ...(input.reach === "page"
+      ? [
+          "  3. Draw on screen, build a diagram/chart/visual card/written summary, play synth music/whistle, or perform a custom animation.",
+          "  4. Search the live web for up-to-date facts, docs, or news.",
+        ]
+      : [
+          "  3. Check projects, workspace threads, Dockyard 7 workstreams, team tasks, or scheduled rollouts; launch/steer/interrupt coding agent threads; create/update workstreams, add tasks/checks/skill notes, link threads, suggest tasks, schedule rollouts, or search older Orb memory.",
+          input.reach === "mini-orb"
+            ? "  4. Draw on screen, build a diagram/chart/visual card/written summary, play synth music/whistle, perform a custom animation, read/summarize threads, or inspect/edit code (the backend coordinates your persistent Mini-Orb)."
+            : "  4. Draw on screen, build a diagram/chart/visual card/written summary, play synth music/whistle, perform a custom animation, read threads, or inspect/edit files, git, or shell commands.",
+          "  5. Search the live web for up-to-date facts, docs, or news, or file/list system issues.",
+        ]),
     "- When delegating, do NOT pretend you already performed the action before the backend reports back, and do NOT narrate tool names or internal delegation mechanics. Keep any brief acknowledgement playful and natural, and stay responsive if the user keeps talking while the backend works.",
     "- When background commentary arrives (for example a Mini-Orb or watched coding thread finishing), weave it in naturally in 1-3 crisp sentences without mentioning system notes.",
   ];
@@ -1719,22 +1742,28 @@ export function buildOpenAiLiveFrontendInstructions(input: {
 export function buildOpenAiLiveBackendInstructions(input: {
   readonly uiContext?: string;
   readonly memoryContext?: string;
-  readonly miniOrbEnabled?: boolean;
+  readonly reach: OrbReach;
 }): string {
-  const miniOrbEnabled = input.miniOrbEnabled !== false;
   const sections: Array<string> = [
     "You are Orb's fast tool & reasoning backend inside T3 Code / Dockyard 7. A separate full-duplex voice frontend speaks your output to the user.",
     "Execute the needed tool calls immediately and accurately (using parallel tool calls when independent), then return a crisp 1-3 sentence plain-text summary for the voice frontend to speak naturally. Never output markdown tables, long code dumps, raw JSON, or internal tool names in your final text.",
     "Voice & call controls: call `set_speaking_speed` for pace changes, `set_voice` for voice changes or listing voices, and `control_call` for mute/end_call/hide_orb/float_desktop/dock_window.",
     "Fast UI & spatial tools: call `get_ui_context` before targeting unfamiliar elements, `move_orb` (`anchor: 'out-of-the-way'` or `near`/`avoid`), `point_to_element`, `clear_spotlight`, `clear_drawings`, `dismiss_visual`, `scroll_ui`, `interact_ui`, `navigate_ui`, `set_orb_mood`, `dance_orb`, and `guide_app_tour`.",
-    ...(miniOrbEnabled
+    ...(input.reach === "mini-orb"
       ? [
           "Persistent Mini-Orb (`send_to_mini_orb`, `read_mini_orb`): whenever the user asks to draw on screen, build a diagram/chart/written summary visual card, play a synth melody/whistle, perform a custom JS animation, read/summarize workspace threads, or deeply inspect/edit code, call `send_to_mini_orb({ message, label })` right away! If they want to see a visual/written summary on screen, explicitly instruct Mini-Orb to call `orb_show_visual`. Return a brief 1-sentence confirmation so Orb keeps chatting while Mini-Orb works; Orb will automatically receive the finished report.",
         ]
       : [
-          "Direct creative & workspace tools (Mini-Orb disabled): call `show_visual`, `draw_on_screen`, `preview_drawing`, `express_orb`, `preview_orb_expression`, `whistle_orb`, `read_thread`, `list_files`, `read_file`, `search_code`, `write_file`, `edit_file`, `git_status`, `git_diff`, and `run_command` directly.",
+          "Direct creative tools: call `show_visual`, `draw_on_screen`, `preview_drawing`, `express_orb`, `preview_orb_expression`, and `whistle_orb` directly.",
         ]),
-    "Workspace orchestration, Dockyard 7 & memory: use `list_projects`, `list_threads`, `create_thread`, `send_to_thread`, `interrupt_thread`, `d7_list_workstreams`, `d7_create_workstream`, `d7_get_workstream`, `d7_update_workstream`, `d7_add_workstream_item`, `d7_link_workstream_thread`, `d7_suggest_task`, `d7_schedule_rollout`, `d7_list_tasks`, `search_orb_history`, `file_system_issue`, `list_system_issues`, and `web_search` for live external lookups.",
+    ...(input.reach === "machine"
+      ? [
+          "Direct workspace tools (Mini-Orb disabled): call `read_thread`, `list_files`, `read_file`, `search_code`, `write_file`, `edit_file`, `git_status`, `git_diff`, and `run_command` directly.",
+        ]
+      : []),
+    input.reach === "page"
+      ? "Use `web_search` for live external lookups. None of the user's computers is connected, so projects, threads, code, workstreams, tasks, and older memory are out of reach: if the request needs them, say that, and that starting Dockyard 7 on their computer and summoning Orb again brings them back."
+      : "Workspace orchestration, Dockyard 7 & memory: use `list_projects`, `list_threads`, `create_thread`, `send_to_thread`, `interrupt_thread`, `d7_list_workstreams`, `d7_create_workstream`, `d7_get_workstream`, `d7_update_workstream`, `d7_add_workstream_item`, `d7_link_workstream_thread`, `d7_suggest_task`, `d7_schedule_rollout`, `d7_list_tasks`, `search_orb_history`, `file_system_issue`, `list_system_issues`, and `web_search` for live external lookups.",
   ];
   if (input.memoryContext && input.memoryContext.trim().length > 0) {
     sections.push("", input.memoryContext.trim());
@@ -1785,7 +1814,7 @@ export function buildGeminiLiveSetupPayload(input: {
   readonly seedInitialHistory?: boolean;
 }): Record<string, unknown> {
   const miniOrbEnabled = input.miniOrbEnabled !== false;
-  const activeTools = realtimeVoiceToolsForMode(miniOrbEnabled);
+  const activeTools = realtimeVoiceToolsForReach(miniOrbEnabled ? "mini-orb" : "machine");
   const modelPath = input.model.startsWith("models/") ? input.model : `models/${input.model}`;
   const bareModel = modelPath.slice("models/".length);
   const isGemini4Live = bareModel === "gemini-4-live";

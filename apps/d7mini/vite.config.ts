@@ -32,19 +32,24 @@ function bootBeforeWebClient(): Plugin {
   };
 }
 
-function serverImage(): string {
-  const images = NodePath.join(root, ".images");
-  const files = NodeFS.existsSync(images) ? NodeFS.readdirSync(images) : [];
-  const image = files.find((file) => /^t3-server-.*\.img$/.test(file));
-  if (!image) throw new Error("Build the server image first: pnpm run build:server");
-  return image;
+/** Tells the boot layer which server image to start. Only a build needs one to exist. */
+function serverImageName(): Plugin {
+  return {
+    name: "d7mini-server-image-name",
+    apply: "build",
+    config() {
+      const images = NodePath.join(root, ".images");
+      const files = NodeFS.existsSync(images) ? NodeFS.readdirSync(images) : [];
+      const image = files.find((file) => /^t3-server-.*\.img$/.test(file));
+      if (!image) throw new Error("Build the server image first: pnpm run build:server");
+      return { define: { __SERVER_IMAGE__: JSON.stringify(image) } };
+    },
+  };
 }
 
-export default defineConfig(({ command }) => ({
-  // Previewing serves what is already built.
-  define: command === "build" ? { __SERVER_IMAGE__: JSON.stringify(serverImage()) } : {},
+export default defineConfig({
   publicDir: NodePath.resolve(root, "../web/dist"),
-  plugins: [bootBeforeWebClient(), cloudflare()],
+  plugins: [serverImageName(), bootBeforeWebClient(), cloudflare()],
   environments: {
     client: {
       build: {
@@ -53,4 +58,4 @@ export default defineConfig(({ command }) => ({
       },
     },
   },
-}));
+});

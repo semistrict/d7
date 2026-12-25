@@ -1,12 +1,15 @@
 import {
   OpenAiLiveSessionInput,
+  OrbCallInput,
   OrbSummaryInput,
   type RealtimeVoiceErrorReason,
 } from "@t3tools/contracts/realtimeVoice";
 import {
+  ORB_CALL_PATH,
   ORB_SESSION_PATH,
   ORB_SUMMARY_PATH,
   openAiLiveFailureReason,
+  openAiLiveSessionInput,
   openAiLiveSessionRequest,
   openAiOrbSummaryRequest,
   readOpenAiLiveSession,
@@ -24,6 +27,7 @@ import type { CloudSession } from "../lib/session.ts";
 const OPENAI_TIMEOUT_MS = 25_000;
 
 const decodeSessionInput = Schema.decodeUnknownOption(OpenAiLiveSessionInput);
+const decodeCallInput = Schema.decodeUnknownOption(OrbCallInput);
 const decodeSummaryInput = Schema.decodeUnknownOption(OrbSummaryInput);
 
 const json = (data: unknown, status = 200) =>
@@ -47,9 +51,17 @@ async function askOpenAi(key: string, { url, body }: OrbOpenAiRequest) {
   }
 }
 
+/** Who may ask for what. A machine writes its call's instructions; a page only fills them in. */
+const CALLERS: Readonly<Record<string, CloudSession["sessionMethod"]>> = {
+  [ORB_SESSION_PATH]: "machine-proxy",
+  [ORB_SUMMARY_PATH]: "machine-proxy",
+  [ORB_CALL_PATH]: "browser-session-cookie",
+};
+
 /**
- * Runs the orb of every linked machine on this Worker's OpenAI key. The key stays here: a machine
- * sends its page's WebRTC offer and gets OpenAI's answer, and the call then goes page to OpenAI.
+ * Runs the orb on this Worker's OpenAI key, for every linked machine and for pages with no machine
+ * connected. The key stays here: whoever asks sends the page's WebRTC offer and gets OpenAI's
+ * answer, and the call then goes page to OpenAI.
  */
 export async function handleOrbRoutes(
   request: Request,
@@ -57,11 +69,10 @@ export async function handleOrbRoutes(
   session: CloudSession,
 ): Promise<Response | null> {
   const { pathname } = new URL(request.url);
-  if (pathname !== ORB_SESSION_PATH && pathname !== ORB_SUMMARY_PATH) return null;
+  const caller = CALLERS[pathname];
+  if (caller === undefined) return null;
   if (request.method !== "POST") return json({ error: "Method not allowed." }, 405);
-  if (session.sessionMethod !== "machine-proxy") {
-    return json({ error: "Only a linked machine can ask for this." }, 403);
-  }
+  if (session.sessionMethod !== caller) return json({ error: "Forbidden." }, 403);
   const key = env.OPENAI_API_KEY?.trim();
   if (!key) return failed("missing-key", 503);
 
@@ -84,7 +95,11 @@ export async function handleOrbRoutes(
     return json({ text });
   }
 
-  const input = Option.getOrNull(decodeSessionInput(body));
+  const input = Option.getOrNull(
+    pathname === ORB_CALL_PATH
+      ? Option.map(decodeCallInput(body), (call) => openAiLiveSessionInput(call, "page"))
+      : decodeSessionInput(body),
+  );
   if (input === null) return json({ error: "Invalid orb session request." }, 400);
   // Keyed, because a forge's user ids are few enough to guess from a plain hash.
   const person = await sha256Hex(`${env.SESSION_SECRET}|orb|${session.userId}`);
@@ -95,6 +110,7 @@ export async function handleOrbRoutes(
     const reason = openAiLiveFailureReason(answer.status, answer.text);
     emitLog("error", "dockyard.orb.sessionFailed", {
       ...who,
+      caller,
       status: answer.status,
       reason,
       detail: answer.text.slice(0, 600),
@@ -103,6 +119,7 @@ export async function handleOrbRoutes(
   }
   emitLog("info", "dockyard.orb.session", {
     ...who,
+    caller,
     openAiSessionId: live.sessionId,
     model: input.model,
   });
