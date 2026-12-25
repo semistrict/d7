@@ -118,7 +118,7 @@ it.layer(layerTest)("t3 uninstall command", (it) => {
         const launcher = path.join(binDir, "d7");
         yield* fs.makeDirectory(binDir, { recursive: true });
         yield* fs.symlink(installed, launcher);
-        const alias = path.join(home, "alias-bin/t3");
+        const alias = path.join(home, "alias-bin/d7");
         yield* fs.makeDirectory(path.dirname(alias), { recursive: true });
         yield* fs.symlink(launcher, alias);
         const bootServiceLayer = BootService.layer({
