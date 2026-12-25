@@ -1,0 +1,4 @@
+{
+  "kernel": "d7mini-kernel-f0163b1d5d36868d.wasm",
+  "tools": "d7mini-tools-daf8d065a205354b.kwsparse.gz"
+}

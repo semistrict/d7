@@ -22,6 +22,9 @@ import { Observable } from "./observable.ts";
 type HostFolder = SavedHostFolder &
   ({ readonly mount: Mount } | { readonly mount: null; readonly error: string | null });
 
+/** The user that `guest/init.c` sets up. */
+const AGENT = { uid: 1000, gid: 1000 } as const;
+
 interface HostFolderState {
   readonly mounted: ReadonlyArray<HostFolderMount>;
   readonly pending: ReadonlyArray<PendingHostFolder>;
@@ -40,7 +43,7 @@ const describe = ({ path, name, readOnly }: SavedHostFolder): HostFolderMount =>
 });
 
 export class HostFolders {
-  readonly #linux: Pick<KernelHandle, "mount">;
+  readonly #linux: Pick<KernelHandle, "mount" | "exec">;
   readonly #folders = new Map<string, HostFolder>();
   readonly #state = new Observable<HostFolderState>({
     mounted: [],
@@ -48,7 +51,7 @@ export class HostFolders {
     parentPath: loadHostMountParent(),
   });
 
-  constructor(linux: Pick<KernelHandle, "mount">) {
+  constructor(linux: Pick<KernelHandle, "mount" | "exec">) {
     this.#linux = linux;
   }
 
@@ -88,7 +91,10 @@ export class HostFolders {
         ? hostFolderPath(options.parentPath ?? this.#state.get().parentPath, handle.name)
         : normalizeGuestPath(options.path);
     const folder: SavedHostFolder = {
-      path: unusedPath(wanted, (path) => this.#folders.has(path)),
+      path: await unusedPath(
+        wanted,
+        async (path) => this.#folders.has(path) || (await this.#exists(path)),
+      ),
       name: handle.name,
       readOnly: false,
       handle,
@@ -97,6 +103,12 @@ export class HostFolders {
     await saveHostFolder(folder);
     this.#setParent(parentOf(folder.path));
     return describe(folder);
+  }
+
+  /** A mount hides what Linux has at its path, and unmounting removes the directory there. */
+  async #exists(path: string): Promise<boolean> {
+    const { exitCode } = await this.#linux.exec("/bin/ls", ["-d", path]);
+    return exitCode === 0;
   }
 
   async #pick(): Promise<FileSystemDirectoryHandle | null> {
@@ -141,8 +153,8 @@ export class HostFolders {
     const { path, name, readOnly, handle } = folder;
     const saved = { path, name, readOnly, handle };
     try {
-      // Everything in this Linux runs as root, and Git trusts only its own user's repositories.
-      const files = browserDirFs(handle, { readOnly, uid: 0, gid: 0 });
+      // The server and its terminals run as `agent`, and Git trusts only its own user's repositories.
+      const files = browserDirFs(handle, { readOnly, ...AGENT });
       const mount = await this.#linux.mount(path, files, { readOnly, inodes: "path" });
       this.#folders.set(path, { ...saved, mount });
     } catch (error) {
@@ -158,6 +170,8 @@ export class HostFolders {
 
   async #remove(path: string): Promise<void> {
     await this.#folders.get(path)?.mount?.unmount();
+    // Mounting made this directory, which is empty again now.
+    await this.#linux.exec("/bin/rmdir", [path]);
     this.#folders.delete(path);
     this.#publish();
     await deleteHostFolder(path);

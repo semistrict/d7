@@ -80,19 +80,6 @@ async function bootLinux(tailscale: Tailscale): Promise<WorkerKernel> {
   return kernel;
 }
 
-/**
- * The guest's init forbids linking the server to Dockyard 7. The server reads its policy when it
- * starts, which it does only once the page serves programs, so this must come before that.
- */
-async function allowDockyardLink(kernel: WorkerKernel): Promise<void> {
-  const policy = { schemaVersion: 1, organization: "rekernel", limits: { telemetry: false } };
-  const { exitCode, stderr } = await kernel.exec("/bin/sh", [
-    "-c",
-    `echo '${JSON.stringify(policy)}' > /etc/t3code/policy.json`,
-  ]);
-  if (exitCode !== 0) throw new Error(`Could not set up the Dockyard 7 server: ${stderr}`);
-}
-
 function watchPairingToken(kernel: WorkerKernel): Promise<string> {
   return new Promise((resolve) => {
     let output = "";
@@ -120,7 +107,7 @@ async function boot(): Promise<void> {
   const bootMs = Math.round(performance.now() - bootStart);
 
   const pairingToken = watchPairingToken(kernel);
-  await Promise.all([tailscale.attach(kernel), allowDockyardLink(kernel)]);
+  await tailscale.attach(kernel);
   if (!kernel.vsock) throw new Error("Linux started without its connection to the page.");
   serveJsPrograms(kernel.vsock);
   serveWasiPrograms(kernel.vsock);

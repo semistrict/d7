@@ -17,10 +17,11 @@ export function parentOf(path: string): string {
 }
 
 /** Two different folders can share a name, so the second becomes `name-2`. */
-export function unusedPath(path: string, isUsed: (path: string) => boolean): string {
-  if (!isUsed(path)) return path;
-  for (let suffix = 2; ; suffix += 1) {
-    const candidate = `${path}-${suffix}`;
-    if (!isUsed(candidate)) return candidate;
-  }
+export async function unusedPath(
+  path: string,
+  isUsed: (path: string) => Promise<boolean>,
+): Promise<string> {
+  let candidate = path;
+  for (let suffix = 2; await isUsed(candidate); suffix += 1) candidate = `${path}-${suffix}`;
+  return candidate;
 }
