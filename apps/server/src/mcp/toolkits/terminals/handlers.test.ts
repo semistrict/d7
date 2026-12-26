@@ -6,10 +6,12 @@ import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestrationV2";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
-import type { TerminalSessionSnapshot } from "@t3tools/contracts/terminal";
+import type { TerminalEvent, TerminalSessionSnapshot } from "@t3tools/contracts/terminal";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
+import { vi } from "vite-plus/test";
 
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as ProjectService from "../../../project/ProjectService.ts";
@@ -42,6 +44,12 @@ const snapshot: TerminalSessionSnapshot = {
   sessionGeneration: "generation",
 };
 
+interface ToolResult {
+  readonly code?: string;
+  readonly output?: string;
+  readonly waited?: string;
+}
+
 const withTools = <A, E>(
   caller: {
     readonly shell?: Partial<OrchestrationV2ThreadShell>;
@@ -51,12 +59,13 @@ const withTools = <A, E>(
     readonly call: (
       name: keyof typeof TerminalToolkit.tools,
       params: object,
-    ) => Effect.Effect<{ readonly code?: string; readonly output?: string }>;
+    ) => Effect.Effect<ToolResult>;
     /** What reached the terminal manager. */
     readonly effects: ReadonlyArray<string>;
     readonly setShell: (shell: Partial<OrchestrationV2ThreadShell>) => void;
     readonly beforeInput: (run: () => void) => void;
   }) => Effect.Effect<A, E>,
+  terminal: Partial<TerminalManager.TerminalManager["Service"]> = {},
 ) => {
   let shell = { ...liveThreadShell(threadId), ...caller.shell };
   let beforeInput = () => {};
@@ -76,6 +85,7 @@ const withTools = <A, E>(
         Effect.andThen(canWrite),
         Effect.tap((allowed) => (allowed ? record(`write:${data}`) : Effect.void)),
       ),
+    ...terminal,
   };
   const layerServices = Layer.mergeAll(
     Layer.succeed(
@@ -121,10 +131,7 @@ const withTools = <A, E>(
         toolkit.handle(name, params as never).pipe(
           Stream.unwrap,
           Stream.runCollect,
-          Effect.map(
-            (results) =>
-              results.at(-1)?.result as { readonly code?: string; readonly output?: string },
-          ),
+          Effect.map((results) => results.at(-1)?.result as ToolResult),
           Effect.orDie,
           Effect.provideContext(context),
         ),
@@ -182,3 +189,177 @@ it.effect("types in Auto, and nothing once the thread drops below it before the 
     }),
   ),
 );
+
+interface TerminalStep {
+  readonly atMs: number;
+  readonly prints?: string;
+  /** Whether a program runs in the shell from here on. */
+  readonly running?: boolean;
+}
+
+const scriptedTerminal = (initial: string) => {
+  const listeners = new Set<(event: TerminalEvent) => Effect.Effect<void>>();
+  const chunks = [initial];
+  let running = false;
+  const take = (step: TerminalStep) =>
+    Effect.gen(function* () {
+      running = step.running ?? running;
+      chunks.push(step.prints ?? "");
+      const event = { threadId, terminalId, sequence: chunks.length };
+      for (const listener of listeners) {
+        yield* listener(
+          step.prints === undefined
+            ? { ...event, type: "activity", hasRunningSubprocess: running, label: "run" }
+            : { ...event, type: "output", data: step.prints },
+        );
+      }
+    });
+  const manager = {
+    read: ({ afterSequence }) =>
+      Effect.sync(() => ({
+        ...snapshot,
+        sequence: chunks.length,
+        history: chunks.slice(afterSequence ?? 0).join(""),
+        ...(afterSequence === undefined ? {} : { incremental: true }),
+      })),
+    subscribe: (listener) =>
+      Effect.sync(() => {
+        listeners.add(listener);
+        return () => void listeners.delete(listener);
+      }),
+    hasActiveSubprocess: () => Effect.sync(() => running),
+    writeAuthorized: (_input, canWrite) => canWrite,
+  } satisfies Partial<TerminalManager.TerminalManager["Service"]>;
+  return { manager, take };
+};
+
+const PROMPT = "$ \x1b[?2004h";
+const ACCEPTED = "\x1b[?2004l\r\n";
+const forText = { waitFor: "text", waitText: "ready" };
+const spinner = Array.from({ length: 450 }, (_, tick) => ({
+  atMs: 100 + tick * 100,
+  prints: "\r-",
+}));
+
+it.live.each([
+  {
+    name: "a command that exits silently",
+    wait: forText,
+    steps: [
+      { atMs: 10, prints: `run${ACCEPTED}`, running: true },
+      { atMs: 900, prints: PROMPT, running: false },
+    ],
+    waited: "idle",
+  },
+  {
+    name: "the shell going on after a command, for an exit wait",
+    wait: { waitFor: "exit" },
+    steps: [{ atMs: 10, prints: `run${ACCEPTED}done\r\n${PROMPT}` }],
+    waited: "idle",
+  },
+  {
+    name: "text printed together with the next prompt",
+    wait: forText,
+    steps: [{ atMs: 10, prints: `run${ACCEPTED}ready\r\n${PROMPT}` }],
+    waited: "matched",
+  },
+  {
+    name: "a loaded shell that echoes a command long before it runs it",
+    wait: forText,
+    steps: [
+      { atMs: 1_500, prints: "run" },
+      { atMs: 6_000, prints: ACCEPTED, running: true },
+      { atMs: 7_000, prints: `ready\r\n${PROMPT}`, running: false },
+    ],
+    waited: "matched",
+  },
+  {
+    name: "a loaded shell with no line editor",
+    initial: "$ ",
+    wait: forText,
+    steps: [
+      { atMs: 1_500, prints: "run\r\n" },
+      { atMs: 3_500, running: true },
+      { atMs: 8_000, prints: "ready\r\n" },
+    ],
+    waited: "matched",
+  },
+  {
+    name: "a prompt with no line editor",
+    initial: "$ ",
+    wait: forText,
+    steps: [{ atMs: 10, prints: "run\r\n$ " }],
+    waited: "idle",
+  },
+  {
+    name: "a server that starts silently",
+    wait: forText,
+    steps: [
+      { atMs: 10, prints: `run${ACCEPTED}`, running: true },
+      { atMs: 9_000, prints: "ready\r\n" },
+    ],
+    waited: "matched",
+  },
+  {
+    name: "a program that stopped printing, for an idle wait",
+    wait: { waitFor: "idle" },
+    steps: [{ atMs: 10, prints: `run${ACCEPTED}listening\r\n`, running: true }],
+    waited: "quiet",
+  },
+  {
+    name: "a silent program the caller gives longer",
+    wait: { ...forText, quietMs: 20_000 },
+    steps: [
+      { atMs: 10, prints: `run${ACCEPTED}`, running: true },
+      { atMs: 18_000, prints: "ready\r\n" },
+    ],
+    waited: "matched",
+  },
+  {
+    name: "a program reading input, for an idle wait",
+    wait: { waitFor: "idle" },
+    steps: [{ atMs: 10, prints: `run${ACCEPTED}>>> \x1b[?2004h`, running: true }],
+    waited: "idle",
+  },
+  {
+    name: "a program reading input while it works, for a text wait",
+    wait: forText,
+    steps: [
+      { atMs: 10, prints: `run${ACCEPTED}> \x1b[?2004h`, running: true },
+      { atMs: 6_000, prints: "ready" },
+    ],
+    waited: "matched",
+  },
+  {
+    name: "a spinner",
+    wait: forText,
+    steps: [{ atMs: 10, prints: ACCEPTED, running: true }, ...spinner],
+    waited: "timed-out",
+  },
+])("a wait sees $name as $waited", ({ initial = PROMPT, wait, steps, waited }) => {
+  const terminal = scriptedTerminal(initial);
+  return withTools(
+    {},
+    ({ call }) =>
+      Effect.gen(function* () {
+        // The terminal emulator schedules on real timers, so a TestClock alone would not drive it.
+        vi.useFakeTimers({
+          toFake: ["setTimeout", "clearTimeout", "setImmediate", "clearImmediate"],
+        });
+        yield* Effect.addFinalizer(() => Effect.sync(() => vi.useRealTimers()));
+        const written = yield* Effect.forkScoped(
+          call("terminal_write", { terminalId, text: "run", ...wait }),
+        );
+        let now = 0;
+        for (const step of steps) {
+          const elapsed = step.atMs - now;
+          yield* Effect.promise(() => vi.advanceTimersByTimeAsync(elapsed));
+          now = step.atMs;
+          yield* terminal.take(step);
+        }
+        yield* Effect.promise(() => vi.advanceTimersByTimeAsync(45_000));
+        assert.strictEqual((yield* Fiber.join(written)).waited, waited);
+      }).pipe(Effect.scoped),
+    terminal.manager,
+  );
+});

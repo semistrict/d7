@@ -243,6 +243,7 @@ export const make = Effect.gen(function* () {
       issueTrackerAccounts: true,
       sideChats: true,
       terminalLayout: true,
+      terminalCommandReports: true,
       sidePanels: true,
       sidePanelPlugins: true,
       vcsBranchStatus: true,

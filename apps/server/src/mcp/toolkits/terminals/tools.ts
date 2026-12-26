@@ -8,7 +8,10 @@ import * as Tool from "effect/ai/Tool";
 import * as Toolkit from "effect/ai/Toolkit";
 
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
-import { ThreadTerminalOutput } from "../../../terminal/ThreadTerminals.ts";
+import {
+  DEFAULT_PROGRAM_QUIET_MS,
+  ThreadTerminalOutput,
+} from "../../../terminal/ThreadTerminals.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import { MAX_WAIT_TIMEOUT_MS } from "../../threadAccess.ts";
 
@@ -23,13 +26,18 @@ const waiting = {
   waitFor: Schema.optionalKey(
     Schema.Literals(["idle", "text", "exit"]).annotate({
       description:
-        "idle: the shell is back at a prompt. text: `waitText` appears, including in the echo of a command you typed. exit: the shell ends.",
+        "idle: the shell is back at a prompt. text: `waitText` appears, including in the echo of a command you typed. exit: the shell ends. Any wait ends early once nothing more is coming, and `waited` says so. idle: at a prompt without what you waited for; read the output. quiet: a program still runs but printed nothing for `quietMs`; it is working or waiting for input. exited: the shell ended.",
     }),
   ),
   waitText: Schema.optionalKey(Schema.String.check(Schema.isNonEmpty(), Schema.isMaxLength(500))),
   timeoutMs: Schema.optionalKey(
     Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: MAX_WAIT_TIMEOUT_MS })).annotate({
       description: "Longest wait. Default 30000.",
+    }),
+  ),
+  quietMs: Schema.optionalKey(
+    Schema.Int.check(Schema.isBetween({ minimum: 1_000, maximum: MAX_WAIT_TIMEOUT_MS })).annotate({
+      description: `Silence from a running program that ends the wait. Default ${DEFAULT_PROGRAM_QUIET_MS}; raise it for silent work such as compiling.`,
     }),
   ),
   lines: Schema.optionalKey(

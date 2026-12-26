@@ -124,7 +124,10 @@ import {
   encodeSparseServerSettings,
   type ServerSettings as ContractServerSettings,
 } from "@t3tools/contracts/settings";
-import type { TerminalMetadataStreamEvent } from "@t3tools/contracts/terminal";
+import {
+  type TerminalMetadataStreamEvent,
+  TerminalReportCommandError,
+} from "@t3tools/contracts/terminal";
 import { OrchestrationSearchThreadsError } from "@t3tools/contracts/threadSearch";
 import { WorkflowRequestError } from "@t3tools/contracts/workflow";
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- A synchronous digest inside the pure provider mapping.
@@ -280,6 +283,7 @@ import { invalidateSettingsSecrets } from "./sourceControl/sourceControlHostSecr
 import * as DatabaseStorage from "./persistence/DatabaseStorage.ts";
 import * as StorageCleanup from "./storageCleanup.ts";
 import * as TerminalLayoutBroker from "./terminal/TerminalLayoutBroker.ts";
+import * as ThreadTerminals from "./terminal/ThreadTerminals.ts";
 import * as TerminalManager from "./terminal/Manager.ts";
 import { makePrepareTerminalLaunch } from "./workspace/restoreMissingWorktree.ts";
 import { terminalOutputStream, withOutputWindow } from "./terminal/OutputProtocol.ts";
@@ -1323,6 +1327,7 @@ const TERMINAL_WS_RPC_TAGS = [
   WS_METHODS.terminalOpen,
   WS_METHODS.terminalAttach,
   WS_METHODS.terminalWrite,
+  WS_METHODS.terminalReportCommand,
   WS_METHODS.terminalResize,
   WS_METHODS.terminalClear,
   WS_METHODS.terminalClose,
@@ -3360,6 +3365,7 @@ export const layerTerminalWsRpc = TerminalWsRpcGroup.toLayer(
     const threadManagement = yield* ThreadManagementService.ThreadManagementService;
     const terminalManager = yield* TerminalManager.TerminalManager;
     const terminalLayouts = yield* TerminalLayoutBroker.TerminalLayoutBroker;
+    const threadTerminals = yield* ThreadTerminals.ThreadTerminals;
     const random = yield* SecureRandom.SecureRandom;
     // RPC client ids are only unique within one socket; terminals share viewers across sockets.
     const terminalViewerPrefix = yield* random.uuidV4();
@@ -3387,6 +3393,10 @@ export const layerTerminalWsRpc = TerminalWsRpcGroup.toLayer(
         ),
       [WS_METHODS.terminalWrite]: (input, metadata) =>
         terminalManager.write(input, terminalViewerId(metadata)),
+      [WS_METHODS.terminalReportCommand]: (input) =>
+        threadTerminals
+          .reportUserCommand(input)
+          .pipe(Effect.mapError(({ message }) => new TerminalReportCommandError({ message }))),
       [WS_METHODS.terminalResize]: (input, metadata) =>
         terminalManager.resize(input, terminalViewerId(metadata)),
       [WS_METHODS.terminalClear]: (input) => terminalManager.clear(input),
@@ -3409,7 +3419,7 @@ export const layerTerminalWsRpc = TerminalWsRpcGroup.toLayer(
         ),
     });
   }),
-);
+).pipe(Layer.provide(ThreadTerminals.layer));
 
 const layerWsRpc = (
   currentSession: EnvironmentAuth.AuthenticatedSession,

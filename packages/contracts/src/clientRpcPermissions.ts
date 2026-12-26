@@ -35,6 +35,8 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.serverCheckOtlpEndpoint]: AuthSettingsWriteScope,
   [WS_METHODS.serverSetTelemetryTier]: AuthSettingsWriteScope,
   [WS_METHODS.serverCheckSecretSource]: AuthSettingsWriteScope,
+  // It starts an agent turn, as sending a message does.
+  [WS_METHODS.terminalReportCommand]: AuthOrchestrationOperateScope,
   // The agent's commands can read the stored key, as they can read what a sent message names.
   [WS_METHODS.secretsStorePasted]: AuthOrchestrationOperateScope,
   // Listing models spends the stored API key, so only those who can choose a model may.

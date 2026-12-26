@@ -2418,6 +2418,9 @@ export default function ChatView(props: ChatViewProps) {
     activeTerminalLabelsById,
     panelTerminalIds,
     canReuseTerminal,
+    canReportCommands:
+      environmentById.get(environmentId)?.serverConfig?.environment.capabilities
+        .terminalCommandReports === true,
     gitCwd,
     setTerminalUiLaunchContext,
     setThreadError,
@@ -3589,7 +3592,8 @@ export default function ChatView(props: ChatViewProps) {
   // A maximized panel covers the terminal drawer the command runs in.
   const runSideChatShellCommandStable = useStableCallback((command: string) => {
     if (activeThreadRef) useRightPanelStore.getState().setMaximized(activeThreadRef, false);
-    runShellCommandStable(command);
+    // This thread's agent did not suggest it, and the side chat's cannot read this terminal.
+    runShellCommandStable(command, { reportToAgent: false });
   });
   // Main-thread surfaces show this reason; `/side` sent anyway gets it as a toast.
   const sideChatDisabledReason =

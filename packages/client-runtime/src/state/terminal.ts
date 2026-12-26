@@ -299,6 +299,10 @@ export function createTerminalEnvironmentAtoms<R, E>(
       label: "environment-data:terminal:write",
       tag: WS_METHODS.terminalWrite,
     }),
+    reportCommand: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:terminal:reportCommand",
+      tag: WS_METHODS.terminalReportCommand,
+    }),
     resize: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:terminal:resize",
       tag: WS_METHODS.terminalResize,

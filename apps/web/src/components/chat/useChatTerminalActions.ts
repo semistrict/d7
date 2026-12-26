@@ -11,7 +11,11 @@ import type { selectThreadTerminalUiState } from "../../terminalUiStateStore";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import { useThreadTerminalActions } from "../terminal/useThreadTerminalActions";
 import { getTerminalLabel } from "@t3tools/shared/terminalLabelsCopy";
-import { AuthTerminalReadScope, AuthTerminalOperateScope } from "@t3tools/contracts/auth";
+import {
+  AuthOrchestrationOperateScope,
+  AuthTerminalOperateScope,
+  AuthTerminalReadScope,
+} from "@t3tools/contracts/auth";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { ProjectScript } from "@t3tools/contracts/project";
@@ -52,6 +56,7 @@ import {
 import { useLocalStorage } from "~/hooks/useLocalStorage";
 import { previewEnvironment } from "../../state/preview";
 import { readEnvironmentScope } from "../../state/session";
+import { terminalEnvironment } from "../../state/terminal";
 import { useAtomCommand } from "../../state/use-atom-command";
 import type { ChatShortcutCommands } from "./useChatShortcuts";
 const SCRIPT_TERMINAL_COLS = 120;
@@ -77,6 +82,8 @@ interface ChatTerminalActionsInput {
   readonly activeTerminalLabelsById: ReadonlyMap<string, string>;
   readonly panelTerminalIds: ReadonlySet<string>;
   readonly canReuseTerminal: boolean;
+  /** Whether this server tells the agent about commands the user ran from its code blocks. */
+  readonly canReportCommands: boolean;
   readonly gitCwd: string | null;
   readonly setTerminalUiLaunchContext: Dispatch<SetStateAction<TerminalLaunchContext | null>>;
   readonly setThreadError: ReturnType<typeof makeThreadErrorSetter>;
@@ -103,11 +110,16 @@ export function useChatTerminalActions(input: ChatTerminalActionsInput) {
     activeTerminalLabelsById,
     panelTerminalIds,
     canReuseTerminal,
+    canReportCommands,
     gitCwd,
     setTerminalUiLaunchContext,
     setThreadError,
   } = input;
   const openPreview = useAtomCommand(previewEnvironment.open, { reportFailure: false });
+  const reportCommand = useAtomCommand(
+    terminalEnvironment.reportCommand,
+    "terminal report command",
+  );
 
   const hasTerminalWriteAccess = () =>
     readEnvironmentScope(environmentId, AuthTerminalOperateScope);
@@ -214,6 +226,7 @@ export function useChatTerminalActions(input: ChatTerminalActionsInput) {
       preferNewTerminal?: boolean;
       rememberAsLastInvoked?: boolean;
       shellHistory?: "preserve" | "suppress";
+      reportToAgent?: boolean;
     },
   ) => {
     if (!hasTerminalWriteAccess() || !activeThreadId || !activeProject || !activeThread) return;
@@ -296,6 +309,20 @@ export function useChatTerminalActions(input: ChatTerminalActionsInput) {
       return;
     }
     if (
+      options?.reportToAgent &&
+      canReportCommands &&
+      readEnvironmentScope(environmentId, AuthOrchestrationOperateScope)
+    ) {
+      void reportCommand({
+        environmentId,
+        input: {
+          threadId: activeThreadId,
+          terminalId: targetTerminalId,
+          command: script.command,
+        },
+      });
+    }
+    if (
       script.autoOpenPreview &&
       script.previewUrl &&
       isPreviewAvailableFor(activeThreadRef.environmentId)
@@ -320,7 +347,7 @@ export function useChatTerminalActions(input: ChatTerminalActionsInput) {
   };
   const runProjectScriptStable = useStableCallback(runProjectScript);
 
-  const runShellCommand = (command: string) => {
+  const runShellCommand = (command: string, options?: { readonly reportToAgent: boolean }) => {
     void runProjectScript(
       {
         id: "chat-code-block",
@@ -329,7 +356,11 @@ export function useChatTerminalActions(input: ChatTerminalActionsInput) {
         icon: "play",
         runOnWorktreeCreate: false,
       },
-      { rememberAsLastInvoked: false, shellHistory: "preserve" },
+      {
+        rememberAsLastInvoked: false,
+        shellHistory: "preserve",
+        reportToAgent: options?.reportToAgent ?? true,
+      },
     );
   };
   const runShellCommandStable = useStableCallback(runShellCommand);

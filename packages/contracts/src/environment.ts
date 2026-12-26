@@ -114,6 +114,8 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   sideChats: Schema.optionalKey(Schema.Boolean),
   /** Serves `terminal.layoutConnect`, through which agents place and show terminals. */
   terminalLayout: Schema.optionalKey(Schema.Boolean),
+  /** Serves `terminal.reportCommand`, which tells a thread's agent the user ran its code block. */
+  terminalCommandReports: Schema.optionalKey(Schema.Boolean),
   /** Keeps Flamingo pages on threads as side panels and serves `sidePanels.connect`. */
   sidePanels: Schema.optionalKey(Schema.Boolean),
   /** Side panels can also show a page served by a process here. */

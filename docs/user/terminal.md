@@ -19,6 +19,7 @@ Example for Git Bash on Windows (PowerShell, then fully quit and reopen T3 Code)
 Agents can work in the same terminals you see in their thread: open one, split it, type a command, press keys in an interactive program, read what it printed, switch your view to it, clear it or close it. Ask for it in plain words, such as "start the dev server in a terminal and tell me when it is ready" or "why did the command in my terminal fail?".
 
 - An agent only reaches terminals in its own thread. You can keep typing in them, including while the agent works.
+- When you click **Run in terminal** on a code block in a reply, the agent is told and reads the result, so you don't need to paste it back. If the agent is working, it hears once its turn ends. Blocks you run from a side chat are not reported.
 - Any agent can list and read them, so treat what you print there as visible to the agent.
 - Opening, typing in, clearing and closing terminals needs **Auto** or **Full access** outside plan mode, because terminals run outside the agent's sandbox. In **Auto**, some providers, including Claude, run these commands without their automatic review.
 - Tabs, splits and the drawer change in web and desktop windows that are connected at that moment. On mobile, new terminals appear in the thread's terminal list.

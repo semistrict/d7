@@ -1,4 +1,4 @@
-import type { ThreadId } from "@t3tools/contracts/baseSchemas";
+import { CommandId, MessageId, type ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   type TerminalError,
   type TerminalSessionSnapshot,
@@ -6,6 +6,7 @@ import {
   type TerminalSummary,
 } from "@t3tools/contracts/terminal";
 import type { TerminalLayout, TerminalPlacement } from "@t3tools/contracts/terminalLayout";
+import { graphemePrefix } from "@t3tools/shared/graphemes";
 import { projectScriptCwd, projectScriptRuntimeEnv } from "@t3tools/shared/projectScripts";
 import { nextTerminalId } from "@t3tools/shared/terminalLabels";
 import * as Context from "effect/Context";
@@ -17,31 +18,40 @@ import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
+import { truncateSnippet } from "../orchestration-v2/threadWatch.ts";
+import { userFacingDispatchErrorMessage } from "../orchestration-v2/UserFacingErrors.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import { makePrepareTerminalLaunch } from "../workspace/restoreMissingWorktree.ts";
 import * as TerminalManager from "./Manager.ts";
 import * as TerminalLayoutBroker from "./TerminalLayoutBroker.ts";
-import {
-  terminalKey,
-  terminalScreenText,
-  terminalTypedText,
-  type TerminalScreenText,
-} from "./terminalText.ts";
+import { BRACKETED_PASTE_OFF } from "./terminalModes.ts";
+import { terminalKey, terminalScreenText, terminalTypedText } from "./terminalText.ts";
 
 const READ_HISTORY_BYTES = 512 * 1024;
 const DEFAULT_LINES = 100;
 const MAX_OUTPUT_CHARS = 30_000;
 const DEFAULT_WAIT_MS = 30_000;
+// The agent wrote the command, so its start is enough to recognize a long one.
+const MAX_REPORTED_COMMAND_CHARS = 2_000;
 const COMMAND_START_WAIT_MS = 15_000;
-const QUIET = "500 millis";
-// A startup prompt with no line editor looks like a quiet shell, so typing into one waits longer.
-const STARTUP_QUIET = "3 seconds";
+const QUIET_MS = 500;
+// With no line editor to announce it, a prompt looks like a shell that is starting or still working.
+const UNANNOUNCED_PROMPT_QUIET_MS = 3_000;
 // The echo of what was just typed can lag on a loaded or remote shell.
-const FIRST_OUTPUT_WAIT = "2 seconds";
+const FIRST_OUTPUT_WAIT_MS = 2_000;
+// Compilers and servers often print nothing for a few seconds; a longer silence is worth a look.
+export const DEFAULT_PROGRAM_QUIET_MS = 10_000;
 // Reading renders the whole history, so a flood of output is checked a few times a second.
 const RECHECK_INTERVAL = "100 millis";
 
-export const TerminalWaitOutcome = Schema.Literals(["idle", "matched", "exited", "timed-out"]);
+/** `idle` is a shell back at its prompt, `quiet` something still running that stopped printing. */
+export const TerminalWaitOutcome = Schema.Literals([
+  "idle",
+  "matched",
+  "exited",
+  "quiet",
+  "timed-out",
+]);
 export type TerminalWaitOutcome = typeof TerminalWaitOutcome.Type;
 
 export const ThreadTerminalOutput = Schema.Struct({
@@ -72,6 +82,8 @@ export type TerminalWait =
 interface ReadOptions {
   readonly wait?: TerminalWait | undefined;
   readonly timeoutMs?: number | undefined;
+  /** How long a running program may print nothing before the wait ends as `quiet`. */
+  readonly quietMs?: number | undefined;
   readonly lines?: number | undefined;
 }
 
@@ -123,6 +135,10 @@ export class ThreadTerminals extends Context.Service<
         },
       check: Effect.Effect<unknown, E, R>,
     ) => Effect.Effect<ThreadTerminalOutput, ThreadTerminalsError | E, R>;
+    /** Tells the thread's agent that the user ran `command` from a code block in it. */
+    readonly reportUserCommand: (
+      input: Target & { readonly command: string },
+    ) => Effect.Effect<void, ThreadTerminalsError>;
     readonly show: (input: {
       readonly threadId: ThreadId;
       readonly terminalId?: string | undefined;
@@ -212,18 +228,19 @@ const make = Effect.gen(function* () {
     };
   });
 
-  const isIdle = (target: Target, screen: TerminalScreenText) =>
-    screen.bracketedPaste
-      ? Effect.succeed(true)
-      : Effect.map(terminals.hasActiveSubprocess(target), (active) => !active);
-
   const awaitTerminal = Effect.fnUntraced(function* (
     target: Target,
     wait: TerminalWait,
-    since: Cursor | undefined,
-    timeoutMs: number,
-    fallbackQuiet: typeof QUIET | typeof STARTUP_QUIET,
+    options: {
+      readonly since?: Cursor | undefined;
+      /** Enter was pressed in a line editor, which announces both taking the line and its return. */
+      readonly submitted: boolean;
+      readonly timeoutMs: number;
+      readonly quietMs: number;
+      readonly unannouncedPromptQuietMs: number;
+    },
   ) {
+    const { since } = options;
     const changes = yield* Queue.sliding<void>(1);
     yield* Effect.acquireRelease(
       terminals.subscribe((event) =>
@@ -233,34 +250,48 @@ const make = Effect.gen(function* () {
       ),
       (unsubscribe) => Effect.sync(unsubscribe),
     );
-    const quietFor = (duration: typeof QUIET | typeof STARTUP_QUIET | typeof FIRST_OUTPUT_WAIT) =>
-      Queue.take(changes).pipe(Effect.timeoutOption(duration), Effect.map(Option.isNone));
+    const quietFor = (durationMs: number) =>
+      (durationMs > 0
+        ? Queue.take(changes).pipe(Effect.timeoutOption(durationMs))
+        : Queue.poll(changes)
+      ).pipe(Effect.map(Option.isNone));
+
+    /** What a terminal that stopped printing is doing, and how much silence it takes to say so. */
+    const settling = Effect.gen(function* () {
+      const { snapshot, screen } = yield* observe(target, since);
+      const running = yield* terminals.hasActiveSubprocess(target);
+      if (screen.bracketedPaste) {
+        const lineTaken = !options.submitted || snapshot.history.includes(BRACKETED_PASTE_OFF);
+        // A program reading input is ready for more, but may still print what others wait for.
+        if (running ? wait.for === "idle" : lineTaken) {
+          return { outcome: "idle", afterMs: QUIET_MS } as const;
+        }
+      } else if (!running) {
+        return { outcome: "idle", afterMs: options.unannouncedPromptQuietMs } as const;
+      }
+      return { outcome: "quiet", afterMs: options.quietMs } as const;
+    });
+
     const settled: Effect.Effect<TerminalWaitOutcome, ThreadTerminalsError> = Effect.gen(
       function* () {
-        if (wait.for === "idle" && since !== undefined) {
-          const { sequence } = yield* snapshotOf(target);
-          if (sequence === since.afterSequence) yield* quietFor(FIRST_OUTPUT_WAIT);
-        }
         while (true) {
-          if (wait.for === "idle" && !(yield* quietFor(QUIET))) {
-            yield* Effect.sleep(RECHECK_INTERVAL);
-            continue;
+          const { status, sequence } = yield* snapshotOf(target);
+          if (wait.for === "text" && (yield* observe(target, since)).text.includes(wait.text)) {
+            return "matched";
           }
-          const { snapshot, screen, text } = yield* observe(target, since);
-          if (snapshot.status === "exited" || snapshot.status === "error") return "exited";
-          if (wait.for === "text" && text.includes(wait.text)) return "matched";
-          if (wait.for === "idle" && (yield* isIdle(target, screen))) {
-            if (screen.bracketedPaste || fallbackQuiet === QUIET) return "idle";
-            if (yield* quietFor(fallbackQuiet)) return "idle";
-            continue;
+          if (status === "exited" || status === "error") return "exited";
+          const unanswered = since !== undefined && sequence === since.afterSequence;
+          const pauseMs = unanswered ? FIRST_OUTPUT_WAIT_MS : QUIET_MS;
+          if (yield* quietFor(pauseMs)) {
+            const { outcome, afterMs } = yield* settling;
+            if (yield* quietFor(afterMs - pauseMs)) return outcome;
           }
-          yield* Queue.take(changes);
           yield* Effect.sleep(RECHECK_INTERVAL);
         }
       },
     );
     return yield* settled.pipe(
-      Effect.timeoutOption(timeoutMs),
+      Effect.timeoutOption(options.timeoutMs),
       Effect.map(Option.getOrElse((): TerminalWaitOutcome => "timed-out")),
     );
   }, Effect.scoped);
@@ -269,17 +300,19 @@ const make = Effect.gen(function* () {
     target: Target,
     options: ReadOptions,
     since: Cursor | undefined,
+    submitted = false,
   ) {
     const waited =
       options.wait === undefined
         ? undefined
-        : yield* awaitTerminal(
-            target,
-            options.wait,
+        : yield* awaitTerminal(target, options.wait, {
             since,
-            options.timeoutMs ?? DEFAULT_WAIT_MS,
-            QUIET,
-          );
+            submitted,
+            timeoutMs: options.timeoutMs ?? DEFAULT_WAIT_MS,
+            quietMs: options.quietMs ?? DEFAULT_PROGRAM_QUIET_MS,
+            unannouncedPromptQuietMs:
+              options.wait.for === "idle" && !submitted ? QUIET_MS : UNANNOUNCED_PROMPT_QUIET_MS,
+          });
     const { snapshot, screen, text, expired } = yield* observe(target, since);
     const output = lastLines(text, options.lines ?? DEFAULT_LINES);
     return {
@@ -366,7 +399,8 @@ const make = Effect.gen(function* () {
         terminalTypedText(input.text ?? "", screen) + pressed.join("") + (enter ? "\r" : "");
       if (data.length === 0) return yield* invalid("Pass `text`, `keys` or both.");
       yield* send(input, data, check);
-      return yield* readSince(input, input, decodeCursor(encodeCursor(before)));
+      const submitted = screen.bracketedPaste && data.endsWith("\r");
+      return yield* readSince(input, input, decodeCursor(encodeCursor(before)), submitted);
     },
   );
 
@@ -420,9 +454,12 @@ const make = Effect.gen(function* () {
       const ready = yield* awaitTerminal(
         target,
         { for: "idle" },
-        undefined,
-        COMMAND_START_WAIT_MS,
-        STARTUP_QUIET,
+        {
+          submitted: false,
+          timeoutMs: COMMAND_START_WAIT_MS,
+          quietMs: COMMAND_START_WAIT_MS,
+          unannouncedPromptQuietMs: UNANNOUNCED_PROMPT_QUIET_MS,
+        },
       );
       if (ready !== "idle") {
         return {
@@ -438,6 +475,45 @@ const make = Effect.gen(function* () {
       };
     },
   );
+
+  const reportUserCommand: ThreadTerminals["Service"]["reportUserCommand"] = Effect.fn(
+    "ThreadTerminals.reportUserCommand",
+  )(function* ({ threadId, terminalId, command }) {
+    yield* requireTerminal(threadId, terminalId);
+    const id = yield* random.uuidV4();
+    const shown =
+      command.length > MAX_REPORTED_COMMAND_CHARS
+        ? `${graphemePrefix(command, MAX_REPORTED_COMMAND_CHARS)}…`
+        : command;
+    yield* threads
+      .dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make(`server:user-command:${id}`),
+        threadId,
+        messageId: MessageId.make(`message:user-command:${id}`),
+        text: `The user clicked Run on a code block in this thread, which typed this command into terminal "${terminalId}":\n\n${shown}\n\nIt may still be running. Read its output with terminal_read (terminalId "${terminalId}", waitFor "idle"), then continue from what it shows.`,
+        notification: {
+          source: { kind: "system" },
+          outcome: "updated",
+          summary: `Ran "${truncateSnippet(command, 80)}" in the terminal`,
+        },
+        attachments: [],
+        dispatchMode: { type: "queue_after_active" },
+        createdBy: "agent",
+        creationSource: "server",
+      })
+      .pipe(
+        Effect.mapError(
+          (error) =>
+            new ThreadTerminalsError({
+              reason: "failed",
+              message:
+                userFacingDispatchErrorMessage(error) ??
+                "The agent could not be told about this command.",
+            }),
+        ),
+      );
+  });
 
   const show: ThreadTerminals["Service"]["show"] = Effect.fn("ThreadTerminals.show")(function* ({
     threadId,
@@ -472,7 +548,7 @@ const make = Effect.gen(function* () {
       .pipe(Effect.mapError(describe(terminalId)));
   });
 
-  return ThreadTerminals.of({ list, open, read, write, show, clear, close });
+  return ThreadTerminals.of({ list, open, read, write, reportUserCommand, show, clear, close });
 });
 
 export const layer = Layer.effect(ThreadTerminals, make);

@@ -1,5 +1,5 @@
 import * as Schema from "effect/Schema";
-import { NonBlankString, TrimmedNonEmptyString } from "./baseSchemas.ts";
+import { NonBlankString, ThreadId, TrimmedNonEmptyString } from "./baseSchemas.ts";
 import { ProviderInstanceId } from "./providerInstance.ts";
 
 export const DEFAULT_TERMINAL_ID = "term-1";
@@ -335,6 +335,19 @@ export const TerminalResizeInput = Schema.Struct({
   rows: TerminalRowsSchema,
 });
 export type TerminalResizeInput = typeof TerminalResizeInput.Encoded;
+
+/** The user ran `command` from a code block in the thread, and it was typed into this terminal. */
+export const TerminalReportCommandInput = Schema.Struct({
+  ...TerminalSessionInput.fields,
+  threadId: ThreadId,
+  command: Schema.String.check(Schema.isNonEmpty(), Schema.isMaxLength(TERMINAL_WRITE_MAX_LENGTH)),
+});
+export type TerminalReportCommandInput = typeof TerminalReportCommandInput.Type;
+
+export class TerminalReportCommandError extends Schema.TaggedError<TerminalReportCommandError>()(
+  "TerminalReportCommandError",
+  { message: Schema.String },
+) {}
 
 export const TerminalClearInput = TerminalSessionInput;
 export type TerminalClearInput = typeof TerminalClearInput.Encoded;
