@@ -257,6 +257,57 @@ describe("multiplayerLiveStore", () => {
     vi.unstubAllGlobals();
   });
 
+  it("reaches Dockyard 7 through the local server from the desktop page, which has no server of its own", async () => {
+    vi.stubGlobal("window", {
+      location: { protocol: "dockyard7:", host: "app", origin: "dockyard7://app" },
+      desktopBridge: {
+        getLocalEnvironmentEnabled: () => true,
+        getLocalEnvironmentBootstraps: () => [
+          {
+            id: "primary",
+            label: "Local environment",
+            httpBaseUrl: "http://127.0.0.1:3773",
+            wsBaseUrl: "ws://127.0.0.1:3773",
+          },
+        ],
+        getLocalEnvironmentBearerToken: async () => "desktop-token",
+      },
+    });
+    const requests: Array<{ url: string; authorization: string | null }> = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const request = new Request(input, init);
+        requests.push({ url: request.url, authorization: request.headers.get("authorization") });
+        if (request.url.endsWith("/api/dockyard/context")) {
+          return Response.json(makeContext("org_acme", "acme"));
+        }
+        return Response.json({ ticket: "one-ticket", expiresAt: "2030-01-01T00:00:00.000Z" });
+      }),
+    );
+
+    expect((await refreshDockyardContextNow())?.activeOrg.slug).toBe("acme");
+    const unsubscribe = subscribeMultiplayerLiveStore(() => {});
+    try {
+      await vi.waitFor(() => expect(MockWebSocket.instances).toHaveLength(1));
+      expect(MockWebSocket.instances[0]?.url).toBe(
+        "ws://127.0.0.1:3773/api/dockyard/live/ws?wsTicket=one-ticket",
+      );
+      expect(requests).toEqual([
+        {
+          url: "http://127.0.0.1:3773/api/dockyard/context",
+          authorization: "Bearer desktop-token",
+        },
+        {
+          url: "http://127.0.0.1:3773/api/auth/websocket-ticket/media",
+          authorization: "Bearer desktop-token",
+        },
+      ]);
+    } finally {
+      unsubscribe();
+    }
+  });
+
   it("connects on local context hydration, deduplicates peers, tracks presence/follow/typing, and reconnects on org switch", async () => {
     let activeContext: DockyardContext | null = makeContext("org_acme", "acme");
     vi.stubGlobal(

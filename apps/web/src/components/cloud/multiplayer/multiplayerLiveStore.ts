@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from "react";
 import { isDockyardCloud } from "~/cloud/publicConfig";
 import { getDockyardContextSnapshot, subscribeDockyardContext } from "~/lib/dockyardApi";
+import { withDockyardSocketUrl } from "~/lib/dockyardTransport";
 import {
   getThreadAccess,
   getWorkstreamDetail,
@@ -115,6 +116,8 @@ let unsubscribeContext: (() => void) | null = null;
 let activeOrgId: string | null = null;
 let activeUserId: string | null = null;
 let ws: WebSocket | null = null;
+/** The connection attempt still waiting for its address. */
+let pendingConnect: symbol | null = null;
 let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 let reconnectAttempt = 0;
 let lastHttpRefreshAt = 0;
@@ -133,11 +136,6 @@ function notifyListeners(): void {
 
 function shouldBeActive(): boolean {
   return listeners.size > 0 && (isDockyardCloud() || getDockyardContextSnapshot() !== null);
-}
-
-function buildLiveWsUrl(): string {
-  const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
-  return `${protocol}//${window.location.host}/api/dockyard/live/ws`;
 }
 
 function upsertWorkstreamList(
@@ -523,6 +521,7 @@ function stopTimers(): void {
 function closeSocket(): void {
   stopTimers();
   lastSentPresenceJson = null;
+  pendingConnect = null;
   const existing = ws;
   ws = null;
   if (existing) {
@@ -802,14 +801,26 @@ function ensureConnected(): void {
   if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) {
     return;
   }
+  if (pendingConnect !== null) return;
   if (typeof WebSocket === "undefined") {
     loadOverHttp();
     return;
   }
 
+  const attempt = Symbol("connect");
+  pendingConnect = attempt;
+  withDockyardSocketUrl("/api/dockyard/live/ws", (url) => {
+    if (pendingConnect !== attempt) return;
+    pendingConnect = null;
+    openLiveSocket(url);
+  });
+}
+
+function openLiveSocket(url: string | null): void {
   let socket: WebSocket;
   try {
-    socket = new WebSocket(buildLiveWsUrl());
+    if (url === null) throw new Error("No live socket address");
+    socket = new WebSocket(url);
   } catch {
     loadOverHttp();
     scheduleReconnect();

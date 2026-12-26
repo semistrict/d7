@@ -125,13 +125,8 @@ export function parseSyncedThreadSnapshot(value: unknown): SyncedThreadSnapshot 
   return Option.isNone(decoded) ? null : { snapshotSequence, projection: decoded.value };
 }
 
-export function buildSharedThreadWsUrl(
-  threadId: string,
-  environmentId: string,
-  location: { readonly protocol: string; readonly host: string } = window.location,
-): string {
-  const protocol = location.protocol === "https:" ? "wss:" : "ws:";
-  return `${protocol}//${location.host}/api/dockyard/threads/${encodeURIComponent(threadId)}/live/ws?environmentId=${encodeURIComponent(environmentId)}`;
+export function sharedThreadSocketPath(threadId: string, environmentId: string): string {
+  return `/api/dockyard/threads/${encodeURIComponent(threadId)}/live/ws?environmentId=${encodeURIComponent(environmentId)}`;
 }
 
 export function shouldReconnectSharedThreadClose(code: number): boolean {

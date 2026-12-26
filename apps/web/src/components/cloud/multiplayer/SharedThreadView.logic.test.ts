@@ -13,7 +13,7 @@ import { makeThreadProjectionFixture } from "~/test-fixtures";
 import type { OrgPresencePeer, ThreadAccessSummary } from "./multiplayerApi";
 import {
   applySharedThreadStreamAction,
-  buildSharedThreadWsUrl,
+  sharedThreadSocketPath,
   collectSharedThreadParticipants,
   initialSharedThreadStreamState,
   isSharedThreadPrivateBlocked,
@@ -126,13 +126,10 @@ function makeDockyardContext(): DockyardContext {
 }
 
 describe("SharedThreadView.logic", () => {
-  it("builds same-origin WebSocket URLs matching http/https protocol", () => {
-    expect(
-      buildSharedThreadWsUrl("thr/1", "env 2", { protocol: "https:", host: "acme.d7.example.com" }),
-    ).toBe("wss://acme.d7.example.com/api/dockyard/threads/thr%2F1/live/ws?environmentId=env%202");
-    expect(
-      buildSharedThreadWsUrl("thr_1", "env_1", { protocol: "http:", host: "localhost:3773" }),
-    ).toBe("ws://localhost:3773/api/dockyard/threads/thr_1/live/ws?environmentId=env_1");
+  it("escapes the ids in a live socket's path", () => {
+    expect(sharedThreadSocketPath("thr/1", "env 2")).toBe(
+      "/api/dockyard/threads/thr%2F1/live/ws?environmentId=env%202",
+    );
   });
 
   it("parses and reduces meta, live thread stream items, and pong frames", () => {

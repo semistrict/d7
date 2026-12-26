@@ -10,6 +10,7 @@ import { part, plural, T, useGT, Var } from "gt-react";
 import { ArrowUpIcon, EyeIcon, LockIcon, LogOutIcon, UsersIcon, WifiOffIcon } from "lucide-react";
 import { useEffect, useReducer, useState, type FormEvent, type KeyboardEvent } from "react";
 import type { DockyardTeam } from "~/lib/dockyardApi";
+import { withDockyardSocketUrl } from "~/lib/dockyardTransport";
 import { cn } from "~/lib/utils";
 import { markdownProseDirection, textDirection } from "~/textDirection";
 import { ReadOnlyThreadTimeline } from "../../chat/ReadOnlyThreadTimeline";
@@ -66,13 +67,13 @@ import { PeerAvatarStack } from "./PeerAvatarStack";
 import { RichMentionText } from "./RichMentionText";
 import {
   applySharedThreadStreamAction,
-  buildSharedThreadWsUrl,
   collectSharedThreadParticipants,
   initialSharedThreadStreamState,
   isSharedThreadPrivateBlocked,
   parseSharedThreadServerFrame,
   resolveEffectiveSharedThreadRole,
   SHARED_THREAD_HEARTBEAT_INTERVAL_MS,
+  sharedThreadSocketPath,
   sharedThreadReconnectDelayMs,
   shouldConnectSharedThreadSocket,
   shouldReconnectSharedThreadClose,
@@ -118,6 +119,7 @@ function connectSharedThreadSocket(
   let stopped = false;
   let reconnectAttempt = 0;
   let socket: WebSocket | null = null;
+  let attempt = 0;
   let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
   let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -168,10 +170,19 @@ function connectSharedThreadSocket(
       type: "connection",
       status: reconnectAttempt === 0 ? "connecting" : "reconnecting",
     });
+    attempt += 1;
+    const thisAttempt = attempt;
+    withDockyardSocketUrl(sharedThreadSocketPath(threadId, environmentId), (url) => {
+      if (disposed || stopped || attempt !== thisAttempt) return;
+      openSocket(url);
+    });
+  };
 
+  const openSocket = (url: string | null) => {
     let nextSocket: WebSocket;
     try {
-      nextSocket = new WebSocket(buildSharedThreadWsUrl(threadId, environmentId));
+      if (url === null) throw new Error("No live socket address");
+      nextSocket = new WebSocket(url);
     } catch {
       dispatch({ type: "connection", status: "reconnecting" });
       scheduleReconnect();

@@ -1,6 +1,7 @@
 import type { WorkstreamThreadReport } from "@t3tools/contracts/workstreams";
 import { getMessages, msg } from "gt-react";
 import type { DockyardApiResult } from "~/lib/dockyardApi";
+import { fetchDockyard } from "~/lib/dockyardTransport";
 
 export type WorkstreamStatus = "active" | "paused" | "completed" | "archived";
 export type WorkstreamTemplate = "feature" | "migration" | "bug_sweep" | "research" | "custom";
@@ -394,11 +395,7 @@ async function fetchMultiplayerJson<T>(
     if (init?.body && !headers.has("Content-Type")) {
       headers.set("Content-Type", "application/json");
     }
-    const res = await fetch(input, {
-      credentials: "include",
-      ...init,
-      headers,
-    });
+    const res = await fetchDockyard(input, { ...init, headers });
     const contentType = res.headers.get("content-type") ?? "";
     if (!contentType.includes("application/json")) {
       return { ok: false, error: `HTTP ${res.status}`, status: res.status };
@@ -903,11 +900,10 @@ export async function claimWorkstreamTask(
   },
 ): Promise<ClaimWorkstreamTaskResult> {
   try {
-    const res = await fetch(
+    const res = await fetchDockyard(
       `/api/dockyard/workstreams/${encodeURIComponent(workstreamId)}/items/${encodeURIComponent(itemId)}/claim`,
       {
         method: "POST",
-        credentials: "include",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body ?? {}),
       },

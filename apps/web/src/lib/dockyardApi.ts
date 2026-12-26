@@ -9,6 +9,7 @@ import type { FlamingoIdentity } from "@t3tools/shared/flamingoEmbed";
 import { ORB_CALL_PATH } from "@t3tools/shared/orbOpenAi";
 import { getMessages, msg } from "gt-react";
 import { trackBlockingOperation } from "~/rpc/blockingOperationState";
+import { fetchDockyard } from "./dockyardTransport";
 
 export type DockyardForgeKind = "github" | "gitlab" | "gitea";
 
@@ -149,11 +150,7 @@ async function fetchJson<T>(
     if (init?.body && !headers.has("Content-Type")) {
       headers.set("Content-Type", "application/json");
     }
-    const res = await fetch(input, {
-      credentials: "same-origin",
-      ...init,
-      headers,
-    });
+    const res = await fetchDockyard(input, { ...init, headers });
     const contentType = res.headers.get("content-type") ?? "";
     if (!contentType.includes("application/json")) {
       return { ok: false, error: `HTTP ${res.status}`, status: res.status };
