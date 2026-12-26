@@ -39,6 +39,8 @@ export function createFakeSocket(): FakeSocket {
 /** Durable Object storage on real SQLite. The alarm only fires when a test runs it. */
 export function createDurableObjectState(): DurableObjectState & {
   readonly alarmAt: () => number | null;
+  /** Ends when all work passed to `waitUntil` so far has. */
+  readonly background: () => Promise<unknown>;
   readonly addSocket: (socket: FakeSocket, tags: ReadonlyArray<string>) => void;
   readonly removeSocket: (socket: FakeSocket) => void;
 } {
@@ -46,8 +48,10 @@ export function createDurableObjectState(): DurableObjectState & {
   let inTransaction = false;
   let alarmAt: number | null = null;
   const sockets = new Map<FakeSocket, ReadonlyArray<string>>();
+  const background: Array<Promise<unknown>> = [];
   const state = {
     alarmAt: () => alarmAt,
+    background: () => Promise.all(background),
     addSocket: (socket: FakeSocket, tags: ReadonlyArray<string>) => sockets.set(socket, tags),
     removeSocket: (socket: FakeSocket) => sockets.delete(socket),
     acceptWebSocket(socket: FakeSocket, tags: ReadonlyArray<string> = []) {
@@ -57,6 +61,9 @@ export function createDurableObjectState(): DurableObjectState & {
       [...sockets].filter(([, tags]) => !tag || tags.includes(tag)).map(([socket]) => socket),
     getTags: (socket: FakeSocket) => sockets.get(socket) ?? [],
     setWebSocketAutoResponse() {},
+    waitUntil(promise: Promise<unknown>) {
+      background.push(promise);
+    },
     storage: {
       sql: {
         exec(query: string, ...bindings: Array<string | number | null>) {

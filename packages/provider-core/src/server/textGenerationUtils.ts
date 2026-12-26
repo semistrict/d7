@@ -4,6 +4,8 @@ import { TextGenerationError } from "@t3tools/contracts/git";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
+import type { ThreadRecapGenerationResult } from "./textGeneration.ts";
+
 const isTextGenerationError = Schema.is(TextGenerationError);
 const decodeJsonThreadTitle = Schema.decodeOption(
   Schema.fromJsonString(Schema.Struct({ title: Schema.String })),
@@ -72,6 +74,25 @@ export function sanitizeThreadTitle(raw: string): string {
 
   return `${graphemePrefix(normalized, MAX_THREAD_TITLE_CHARS - 3).trimEnd()}...`;
 }
+
+const MAX_RECAP_LINE_CHARS = 240;
+
+function recapLine(raw: string): string | null {
+  const line = raw.trim().replace(/\s+/g, " ");
+  // Models asked for an empty string still write one of these at times.
+  if (/^(?:|none|null|n\/a|nothing)\.?$/i.test(line)) return null;
+  return line.length <= MAX_RECAP_LINE_CHARS
+    ? line
+    : `${graphemePrefix(line, MAX_RECAP_LINE_CHARS - 1).trimEnd()}…`;
+}
+
+export const sanitizeThreadRecap = (raw: Record<keyof ThreadRecapGenerationResult, string>) =>
+  ({
+    done: recapLine(raw.done),
+    next: recapLine(raw.next),
+    blocked: recapLine(raw.blocked),
+    needsUser: recapLine(raw.needsUser),
+  }) satisfies ThreadRecapGenerationResult;
 
 function cliLabel(cliName: string): string {
   const capitalized = cliName.charAt(0).toUpperCase() + cliName.slice(1);

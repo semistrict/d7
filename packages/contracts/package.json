@@ -98,6 +98,7 @@
     "./waitingPrompts": "./src/waitingPrompts.ts",
     "./workflow": "./src/workflow.ts",
     "./workspaceFolders": "./src/workspaceFolders.ts",
+    "./workstreams": "./src/workstreams.ts",
     "./worktreeMcp": "./src/worktreeMcp.ts",
     "./worktreeSetup": "./src/worktreeSetup.ts"
   },

@@ -1,3 +1,4 @@
+import type { WorkstreamThreadReport } from "@t3tools/contracts/workstreams";
 import { getMessages, msg } from "gt-react";
 import type { DockyardApiResult } from "~/lib/dockyardApi";
 
@@ -162,6 +163,7 @@ export interface WorkstreamLinkedThread {
   readonly myRole?: ThreadAccessRole | null;
   readonly ownerUserId?: string | null;
   readonly ownerDisplayName?: string | null;
+  readonly report?: WorkstreamThreadReport | null;
 }
 
 export interface WorkstreamDetail {
@@ -308,6 +310,7 @@ export type MultiplayerLiveServerEvent =
   | {
       readonly type: "workstream.deleted";
       readonly workstreamId: string;
+      readonly mergedInto?: string;
     }
   | {
       readonly type: "workstream.item.upserted";
@@ -326,6 +329,11 @@ export type MultiplayerLiveServerEvent =
       readonly workstreamId: string;
       readonly threads: ReadonlyArray<WorkstreamLinkedThread>;
       readonly workstream: WorkstreamSummary;
+    }
+  | {
+      readonly type: "workstream.thread.updated";
+      readonly workstreamId: string;
+      readonly thread: WorkstreamLinkedThread;
     }
   | {
       readonly type: "threadAccess.updated";
@@ -489,6 +497,17 @@ export function deleteWorkstream(
   return fetchMultiplayerJson(`/api/dockyard/workstreams/${encodeURIComponent(workstreamId)}`, {
     method: "DELETE",
   });
+}
+
+/** Moves everything the others hold into the first, and deletes them. */
+export function mergeWorkstreams(
+  intoWorkstreamId: string,
+  workstreamIds: ReadonlyArray<string>,
+): Promise<DockyardApiResult<WorkstreamDetail>> {
+  return fetchMultiplayerJson(
+    `/api/dockyard/workstreams/${encodeURIComponent(intoWorkstreamId)}/merge`,
+    { method: "POST", body: JSON.stringify({ workstreamIds }) },
+  );
 }
 
 export function createWorkstreamItem(

@@ -1,6 +1,7 @@
 import { DurableObject } from "cloudflare:workers";
 import { runSqlMigrations, type SqlMigration } from "../db/migrate.ts";
-import type { AppEnv } from "../env.ts";
+import { userProfileStub, type AppEnv } from "../env.ts";
+import { formatWorkstreamHandoff } from "@t3tools/shared/workstreamBrief";
 import { randomToken } from "../lib/crypto.ts";
 import {
   resolveForgeKind,
@@ -47,6 +48,7 @@ import type {
   ThreadWorkstreamContextEntry,
   UninvitedMentionCandidate,
   WorkstreamAuthor,
+  WorkstreamCatchUp,
   WorkstreamCheckStatus,
   WorkstreamDetail,
   WorkstreamItemKind,
@@ -65,6 +67,9 @@ import type {
   WorkstreamWithThreads,
 } from "../lib/multiplayer-types.ts";
 import { isDockyardOrgAdmin, permissionsForRole } from "../lib/permissions.ts";
+import type { WorkstreamThreadNews, WorkstreamThreadsOrg } from "../threads/WorkstreamThreads.ts";
+import { mergedWorkstream } from "../workstreams/mergedWorkstream.ts";
+import { ThreadReports, threadReportsMigration } from "../workstreams/threadReports.ts";
 
 export interface OrgMemberRecord {
   readonly userId: string;
@@ -504,6 +509,7 @@ const MIGRATIONS: ReadonlyArray<SqlMigration> = [
       `ALTER TABLE org_workstreams ADD COLUMN project_repos_json TEXT NOT NULL DEFAULT '[]'`,
     ],
   },
+  threadReportsMigration,
 ];
 
 const MAX_WORKSTREAM_PROJECT_REPOS = 12;
@@ -680,6 +686,9 @@ const MAX_PROMPT_SUGGESTION_CHARS = 8_000;
 const UNLINKED_TASK_CLAIM_TTL_MS = 45 * 60_000;
 const MAX_ORG_PICKUP_TASKS = 100;
 const MAX_AUTO_FILE_DELAY_MS = 24 * 60 * 60_000;
+const MAX_CONTEXT_THREADS = 50;
+const MAX_CATCH_UP_WORKSTREAMS = 10;
+const MAX_CONTEXT_TASKS = 50;
 
 function decodeHeaderValue(raw: string | null): string {
   if (!raw) return "";
@@ -701,12 +710,14 @@ function cleanOptionalId(value: unknown): string | null {
  * Owns org profile, Forge metadata, members/roles/permissions, teams, revoked sessions,
  * live org presence, workstreams, and user-owned thread access controls.
  */
-export class OrgDO extends DurableObject<AppEnv> {
+export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg {
+  private readonly threadReports: ThreadReports;
   private readonly liveSockets = new Map<WebSocket, LivePeerSocket>();
   private presenceBroadcastTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(ctx: DurableObjectState, env: AppEnv) {
     super(ctx, env);
+    this.threadReports = new ThreadReports(ctx.storage.sql);
     ctx.blockConcurrencyWhile(async () => {
       runSqlMigrations(this.ctx.storage.sql, MIGRATIONS);
     });
@@ -1963,55 +1974,156 @@ export class OrgDO extends DurableObject<AppEnv> {
         wsId,
       )
       .toArray()
-      .map((row) => {
-        const accessRecord = this.readThreadAccessRowSync(row.thread_id);
-        if (accessRecord) {
-          const myRole: ThreadAccessRole | null = viewer
-            ? this.resolveEffectiveThreadRoleSync(accessRecord, {
-                viewerUserId: viewer.userId,
-                viewerTeamIds: viewerTeamIds!,
-                viewerCanWrite: viewer.canWrite,
-              })
-            : null;
-          return {
-            threadId: row.thread_id,
-            environmentId: row.environment_id ?? accessRecord.environmentId,
-            title: row.title || accessRecord.title,
-            ownerUserId: accessRecord.ownerUserId,
-            ownerDisplayName: accessRecord.ownerDisplayName,
-            branch: row.branch,
-            linkedAt: row.linked_at,
-            accessMode: accessRecord.accessMode,
-            myRole,
-          };
-        }
-        const ownerUserId = row.owner_user_id.trim() || null;
-        const ownerDisplayName = row.owner_display_name.trim() || null;
-        const myRole: ThreadAccessRole | null = viewer
-          ? ownerUserId && viewer.userId === ownerUserId
-            ? "owner"
-            : this.isViewerLinkedWorkstreamParticipantSync(
-                  row.thread_id,
-                  viewer.userId,
-                  viewerTeamIds!,
-                )
-              ? viewer.canWrite
-                ? "collaborate"
-                : "view"
-              : "none"
-          : null;
+      .map((row) => this.linkedThreadSync(row, viewer, viewerTeamIds));
+  }
+
+  private linkedThreadSync(
+    row: WorkstreamThreadRow,
+    viewer: WorkstreamThreadViewer | undefined,
+    viewerTeamIds: ReadonlySet<string> | null,
+  ): WorkstreamLinkedThread {
+    const access = this.readThreadAccessRowSync(row.thread_id);
+    const ownerUserId = (access?.ownerUserId ?? row.owner_user_id).trim() || null;
+    let myRole: ThreadAccessRole | null = null;
+    if (viewer && access) {
+      myRole = this.resolveEffectiveThreadRoleSync(access, {
+        viewerUserId: viewer.userId,
+        viewerTeamIds: viewerTeamIds!,
+        viewerCanWrite: viewer.canWrite,
+      });
+    } else if (viewer) {
+      const isParticipant = () =>
+        this.isViewerLinkedWorkstreamParticipantSync(row.thread_id, viewer.userId, viewerTeamIds!);
+      myRole =
+        viewer.userId === ownerUserId
+          ? "owner"
+          : isParticipant()
+            ? viewer.canWrite
+              ? "collaborate"
+              : "view"
+            : "none";
+    }
+    if (myRole === "none") {
+      return {
+        threadId: row.thread_id,
+        environmentId: null,
+        title: "",
+        ownerUserId: null,
+        ownerDisplayName: null,
+        branch: null,
+        linkedAt: row.linked_at,
+        accessMode: "private",
+        myRole,
+      };
+    }
+    return {
+      threadId: row.thread_id,
+      environmentId: row.environment_id ?? access?.environmentId ?? null,
+      title: row.title || access?.title || "",
+      ownerUserId,
+      ownerDisplayName: (access?.ownerDisplayName ?? row.owner_display_name).trim() || null,
+      branch: row.branch,
+      linkedAt: row.linked_at,
+      accessMode: access?.accessMode ?? "private",
+      myRole,
+      report: this.threadReports.get(row.thread_id),
+    };
+  }
+
+  /** The machines of these owners then ask which of their threads to report on. */
+  private tellMachinesOfLinks(threadIds: Iterable<string>, owners: Iterable<string> = []): void {
+    const ownerIds = new Set(owners);
+    for (const threadId of threadIds) {
+      for (const { owner_user_id } of this.threadLinksSync(threadId)) ownerIds.add(owner_user_id);
+    }
+    const tell = async (owner: string) => {
+      const machines = await userProfileStub(this.env, owner).machineList();
+      await Promise.all(
+        machines.map(({ id }) => this.env.MACHINE_DO.getByName(id).workstreamsChanged(owner)),
+      );
+    };
+    // A machine that misses this asks again when it next connects.
+    this.ctx.waitUntil(Promise.allSettled([...ownerIds].map(tell)));
+  }
+
+  /** Every link of a thread, with the owner its access record names if it has one. */
+  private threadLinksSync(threadId: string): Array<WorkstreamThreadRow> {
+    const access = this.readThreadAccessRowSync(threadId);
+    return this.ctx.storage.sql
+      .exec<WorkstreamThreadRow>(
+        "SELECT * FROM org_workstream_threads WHERE thread_id = ?",
+        threadId,
+      )
+      .toArray()
+      .map((row) => (access ? { ...row, owner_user_id: access.ownerUserId } : row));
+  }
+
+  async workstreamThreadsOf(owner: string) {
+    if (this.readActiveMemberAccessSync(owner) === null) return [];
+    return this.ctx.storage.sql
+      .exec<{ thread_id: string; environment_id: string | null }>(
+        `SELECT wt.thread_id, MAX(COALESCE(wt.environment_id, a.environment_id)) AS environment_id
+         FROM org_workstream_threads wt
+         INNER JOIN org_workstreams w ON w.id = wt.workstream_id
+         LEFT JOIN org_thread_access a ON a.thread_id = wt.thread_id
+         WHERE COALESCE(a.owner_user_id, wt.owner_user_id) = ? AND w.status != 'archived'
+         GROUP BY wt.thread_id`,
+        owner,
+      )
+      .toArray()
+      .map(({ thread_id, environment_id }) => {
+        const report = this.threadReports.get(thread_id);
         return {
-          threadId: row.thread_id,
-          environmentId: row.environment_id,
-          title: row.title,
-          ownerUserId,
-          ownerDisplayName,
-          branch: row.branch,
-          linkedAt: row.linked_at,
-          accessMode: "private",
-          myRole,
+          threadId: thread_id,
+          environmentId: environment_id,
+          recap: report?.recap ?? null,
+          reported: report !== null,
         };
       });
+  }
+
+  async recordWorkstreamThread(
+    owner: string,
+    threadId: string,
+    news: WorkstreamThreadNews,
+  ): Promise<void> {
+    if (this.readActiveMemberAccessSync(owner) === null) return;
+    const links = this.threadLinksSync(threadId);
+    if (!links.some(({ owner_user_id }) => owner_user_id === owner)) return;
+    const { sql } = this.ctx.storage;
+    const title = news.about?.title.trim().slice(0, 300) ?? "";
+    const accessBefore = this.readThreadAccessRowSync(threadId);
+    this.ctx.storage.transactionSync(() => {
+      this.threadReports.record(threadId, news);
+      if (news.about === undefined) return;
+      sql.exec(
+        `UPDATE org_workstream_threads
+         SET title = CASE WHEN ?1 != '' THEN ?1 ELSE title END, branch = ?2 WHERE thread_id = ?3`,
+        title,
+        cleanOptionalId(news.about.branch),
+        threadId,
+      );
+      if (title !== "") {
+        sql.exec("UPDATE org_thread_access SET title = ? WHERE thread_id = ?", title, threadId);
+      }
+    });
+    const access = this.readThreadAccessRowSync(threadId);
+    if (access && access.title !== accessBefore?.title) {
+      this.broadcastThreadAccessUpdated(access, { skipPeerBroadcast: true });
+    }
+    const updated = this.threadLinksSync(threadId);
+    for (const [socket, { userId, userLogin, canWrite }] of this.liveSockets) {
+      const viewerTeamIds = this.getUserTeamIds(userId, userLogin);
+      for (const row of updated) {
+        const thread = this.linkedThreadSync(row, { userId, userLogin, canWrite }, viewerTeamIds);
+        if (thread.myRole === "none") break;
+        this.sendEvent(socket, {
+          type: "workstream.thread.updated",
+          workstreamId: row.workstream_id,
+          thread,
+        });
+      }
+    }
   }
 
   private broadcastWorkstreamThreadsUpdated(wsId: string, workstream: WorkstreamSummary): void {
@@ -2245,6 +2357,7 @@ export class OrgDO extends DurableObject<AppEnv> {
     if (titleChanged || archivedChanged) {
       this.broadcastLinkedThreadsAccessUpdated(id);
     }
+    if (archivedChanged) this.tellMachinesOfLinks(this.linkedThreadIdsSync(id));
     if (status !== existing.status) {
       this.recomputeNextAlarmSync();
     }
@@ -2332,19 +2445,18 @@ export class OrgDO extends DurableObject<AppEnv> {
   async deleteWorkstream(id: string): Promise<boolean> {
     const existing = this.getWorkstreamRowSync(id);
     if (!existing) return false;
-    const affectedThreadIds = this.ctx.storage.sql
-      .exec<{ thread_id: string }>(
-        "SELECT thread_id FROM org_workstream_threads WHERE workstream_id = ?",
-        id,
-      )
-      .toArray()
-      .map((row) => row.thread_id);
+    const affectedThreadIds = this.linkedThreadIdsSync(id);
+    const owners = affectedThreadIds
+      .flatMap((threadId) => this.threadLinksSync(threadId))
+      .map(({ owner_user_id }) => owner_user_id);
     this.ctx.storage.transactionSync(() => {
       this.ctx.storage.sql.exec("DELETE FROM org_workstream_items WHERE workstream_id = ?", id);
       this.ctx.storage.sql.exec("DELETE FROM org_workstream_threads WHERE workstream_id = ?", id);
       this.ctx.storage.sql.exec("DELETE FROM org_workstreams WHERE id = ?", id);
+      this.threadReports.prune();
     });
     this.recomputeNextAlarmSync();
+    this.tellMachinesOfLinks([], owners);
     this.broadcastEvent({ type: "workstream.deleted", workstreamId: id });
     for (const threadId of affectedThreadIds) {
       const record = this.readThreadAccessRowSync(threadId);
@@ -2353,6 +2465,114 @@ export class OrgDO extends DurableObject<AppEnv> {
       }
     }
     return true;
+  }
+
+  private linkedThreadIdsSync(workstreamId: string): Array<string> {
+    return this.ctx.storage.sql
+      .exec<{ thread_id: string }>(
+        "SELECT thread_id FROM org_workstream_threads WHERE workstream_id = ?",
+        workstreamId,
+      )
+      .toArray()
+      .map(({ thread_id }) => thread_id);
+  }
+
+  /**
+   * Moves everything in the other workstreams to one and removes them. Throws a forbidden error
+   * unless the viewer can open every thread, since all participants can open all of them after.
+   */
+  async mergeWorkstreams(
+    targetId: string,
+    sourceIds: ReadonlyArray<string>,
+    viewer: WorkstreamThreadViewer & {
+      readonly displayName: string;
+      readonly avatarUrl: string | null;
+    },
+  ): Promise<WorkstreamDetail | null> {
+    const target = this.getWorkstreamRowSync(targetId);
+    const sources = [...new Set(sourceIds)].map((id) => this.getWorkstreamRowSync(id));
+    if (!target || !sources.every((source) => source !== null)) return null;
+    for (const { id } of [target, ...sources]) {
+      if (this.listWorkstreamThreadsSync(id, viewer).some(({ myRole }) => myRole === "none")) {
+        throw createMultiplayerForbiddenError(
+          "These workstreams have threads you cannot open, so someone who can has to merge them.",
+        );
+      }
+    }
+    const merged = mergedWorkstream(
+      [target, ...sources].map((row) => ({
+        title: row.title,
+        goal: row.goal,
+        projectRepos: this.parseWorkstreamProjectReposSync(row),
+        ...this.parseWorkstreamParticipantsSync(row),
+      })),
+    );
+    if (
+      merged.participantUserIds.length > MAX_WORKSTREAM_PARTICIPANT_USERS ||
+      merged.participantTeamIds.length > MAX_WORKSTREAM_PARTICIPANT_TEAMS
+    ) {
+      throw createMultiplayerForbiddenError("Together these workstreams have too many people.");
+    }
+
+    const now = Date.now();
+    const { sql } = this.ctx.storage;
+    this.ctx.storage.transactionSync(() => {
+      for (const { id } of sources) {
+        sql.exec(
+          "UPDATE org_workstream_items SET workstream_id = ? WHERE workstream_id = ?",
+          targetId,
+          id,
+        );
+        sql.exec(
+          "UPDATE OR IGNORE org_workstream_threads SET workstream_id = ? WHERE workstream_id = ?",
+          targetId,
+          id,
+        );
+        sql.exec("DELETE FROM org_workstream_threads WHERE workstream_id = ?", id);
+        sql.exec("UPDATE org_mentions SET workstream_id = ? WHERE workstream_id = ?", targetId, id);
+        sql.exec("DELETE FROM org_workstreams WHERE id = ?", id);
+      }
+      for (const { title, goal } of merged.otherGoals) {
+        sql.exec(
+          `INSERT INTO org_workstream_items (
+             id, workstream_id, kind, title, body, status,
+             author_user_id, author_display_name, author_avatar_url, created_at, updated_at
+           ) VALUES (?, ?, 'note', ?, ?, NULL, ?, ?, ?, ?, ?)`,
+          `wsi_${randomToken(12)}`,
+          targetId,
+          `Goal of "${title}"`,
+          goal,
+          viewer.userId,
+          viewer.displayName,
+          viewer.avatarUrl,
+          now,
+          now,
+        );
+      }
+      sql.exec(
+        `UPDATE org_workstreams
+         SET goal = ?, project_repos_json = ?, participant_user_ids_json = ?,
+           participant_team_ids_json = ?, updated_at = ?
+         WHERE id = ?`,
+        merged.goal,
+        JSON.stringify(sanitizeWorkstreamProjectRepos(merged.projectRepos)),
+        JSON.stringify(merged.participantUserIds),
+        JSON.stringify(merged.participantTeamIds),
+        now,
+        targetId,
+      );
+    });
+    this.recomputeNextAlarmSync();
+    this.tellMachinesOfLinks(this.linkedThreadIdsSync(targetId));
+
+    for (const { id } of sources) {
+      this.broadcastEvent({ type: "workstream.deleted", workstreamId: id, mergedInto: targetId });
+    }
+    const detail = (await this.getWorkstream(targetId, viewer))!;
+    this.broadcastWorkstreamThreadsUpdated(targetId, detail.workstream);
+    this.broadcastLinkedThreadsAccessUpdated(targetId);
+    this.broadcastPeersNow();
+    return detail;
   }
 
   private ensureWorkstreamParticipantSync(wsId: string, userId: string, now: number): void {
@@ -4581,6 +4801,7 @@ export class OrgDO extends DurableObject<AppEnv> {
     const updatedWs = this.getWorkstreamRowSync(wsId)!;
     const workstream = this.buildWorkstreamSummarySync(updatedWs);
     this.broadcastWorkstreamThreadsUpdated(wsId, workstream);
+    this.tellMachinesOfLinks([threadId]);
     return { threads, workstream };
   }
 
@@ -4597,6 +4818,7 @@ export class OrgDO extends DurableObject<AppEnv> {
 
     const now = Date.now();
     let wasLinked = false;
+    const owners = this.threadLinksSync(threadId).map(({ owner_user_id }) => owner_user_id);
     this.ctx.storage.transactionSync(() => {
       const existingLink = this.ctx.storage.sql
         .exec<{ thread_id: string }>(
@@ -4611,6 +4833,7 @@ export class OrgDO extends DurableObject<AppEnv> {
         wsId,
         threadId,
       );
+      this.threadReports.prune();
       this.ctx.storage.sql.exec(
         "UPDATE org_workstreams SET updated_at = ? WHERE id = ?",
         now,
@@ -4629,6 +4852,7 @@ export class OrgDO extends DurableObject<AppEnv> {
     const updatedWs = this.getWorkstreamRowSync(wsId)!;
     const workstream = this.buildWorkstreamSummarySync(updatedWs);
     this.broadcastWorkstreamThreadsUpdated(wsId, workstream);
+    this.tellMachinesOfLinks([], owners);
     return { threads, workstream };
   }
 
@@ -4733,21 +4957,18 @@ export class OrgDO extends DurableObject<AppEnv> {
   }
 
   private broadcastLinkedThreadsAccessUpdated(workstreamId: string): void {
-    const threadRows = this.ctx.storage.sql
-      .exec<{ thread_id: string }>(
-        "SELECT thread_id FROM org_workstream_threads WHERE workstream_id = ?",
-        workstreamId,
-      )
-      .toArray();
-    for (const row of threadRows) {
-      const record = this.readThreadAccessRowSync(row.thread_id);
+    for (const threadId of this.linkedThreadIdsSync(workstreamId)) {
+      const record = this.readThreadAccessRowSync(threadId);
       if (record) {
         this.broadcastThreadAccessUpdated(record, { skipPeerBroadcast: true });
       }
     }
   }
 
-  async getThreadWorkstreamContext(threadId: string): Promise<Array<ThreadWorkstreamContextEntry>> {
+  async getThreadWorkstreamContext(
+    threadId: string,
+    viewer: WorkstreamThreadViewer,
+  ): Promise<Array<ThreadWorkstreamContextEntry>> {
     const cleanThreadId = threadId.trim();
     if (!cleanThreadId) return [];
     const workstreams = this.ctx.storage.sql
@@ -4785,8 +5006,87 @@ export class OrgDO extends DurableObject<AppEnv> {
         goal: wsRow.goal,
         projectRepos: this.parseWorkstreamProjectReposSync(wsRow),
         notes,
+        threads: this.listWorkstreamThreadsSync(wsRow.id, viewer)
+          .filter(
+            (thread) =>
+              thread.threadId !== cleanThreadId &&
+              thread.myRole !== "none" &&
+              thread.report?.status !== "deleted",
+          )
+          .slice(0, MAX_CONTEXT_THREADS)
+          .map((thread) => ({
+            threadId: thread.threadId,
+            title: thread.title,
+            branch: thread.branch,
+            status: thread.report?.status ?? null,
+          })),
+        openTasks: this.ctx.storage.sql
+          .exec<{
+            id: string;
+            title: string;
+            status: string | null;
+            claimed_by_display_name: string | null;
+          }>(
+            `SELECT id, title, status, claimed_by_display_name
+             FROM org_workstream_items
+             WHERE workstream_id = ? AND kind = 'task' AND filing_state = 'filed'
+               AND COALESCE(status, 'todo') != 'done'
+             ORDER BY created_at ASC, id ASC
+             LIMIT ?`,
+            wsRow.id,
+            MAX_CONTEXT_TASKS,
+          )
+          .toArray()
+          .map((task) => ({
+            id: task.id,
+            title: task.title,
+            status: (task.status ?? "todo") as WorkstreamTaskStatus,
+            claimedBy: task.claimed_by_display_name,
+          })),
       };
     });
+  }
+
+  /** Where one workstream stands, or those of a thread, or else all active ones of the viewer. */
+  async catchUp(
+    target: { readonly workstreamId: string | null; readonly threadId: string | null },
+    viewer: WorkstreamThreadViewer,
+  ): Promise<Array<WorkstreamCatchUp> | null> {
+    const viewerTeamIds = this.getUserTeamIds(viewer.userId, viewer.userLogin);
+    const describe = async (id: string): Promise<WorkstreamCatchUp | null> => {
+      const detail = await this.getWorkstream(id, viewer);
+      if (!detail) return null;
+      const { workstream, threads, items } = detail;
+      const visible = threads.filter(({ myRole }) => myRole !== "none");
+      return {
+        workstreamId: id,
+        title: workstream.title,
+        summary: formatWorkstreamHandoff(workstream, visible, items),
+      };
+    };
+    if (target.workstreamId) {
+      const found = await describe(target.workstreamId);
+      return found && [found];
+    }
+    const { threadId } = target;
+    const ofThread =
+      threadId &&
+      this.canViewerSeeThreadSync(threadId, viewer.userId, viewerTeamIds, viewer.canWrite)
+        ? await this.getThreadWorkstreamContext(threadId, viewer)
+        : [];
+    const ids =
+      ofThread.length > 0
+        ? ofThread.map(({ workstreamId }) => workstreamId)
+        : this.listWorkstreamsSync()
+            .filter(
+              ({ status, participantUserIds, participantTeamIds }) =>
+                status === "active" &&
+                (participantUserIds.includes(viewer.userId) ||
+                  participantTeamIds.some((teamId) => viewerTeamIds.has(teamId))),
+            )
+            .slice(0, MAX_CATCH_UP_WORKSTREAMS)
+            .map(({ id }) => id);
+    return (await Promise.all(ids.map(describe))).filter((found) => found !== null);
   }
 
   private buildThreadAccessSummary(

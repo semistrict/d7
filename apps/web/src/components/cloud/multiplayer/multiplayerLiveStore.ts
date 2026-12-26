@@ -67,6 +67,8 @@ let workstreams: ReadonlyArray<WorkstreamSummary> = EMPTY_WORKSTREAMS;
 let workstreamsHydrated = false;
 let workstreamsFetchInFlight = false;
 let workstreamDetails = new Map<string, WorkstreamDetailState>();
+/** Which workstream took over from one that was merged away while this client watched. */
+const mergedInto = new Map<string, string>();
 let rawPeers: ReadonlyArray<OrgPresencePeer> = EMPTY_PEERS;
 let onlineOrgPeersSnapshot: ReadonlyArray<OrgPresencePeer> = EMPTY_PEERS;
 let peersByWorkstreamId = new Map<string, ReadonlyArray<OrgPresencePeer>>();
@@ -542,6 +544,7 @@ function clearCachedData(): void {
   workstreamsHydrated = false;
   workstreamsFetchInFlight = false;
   workstreamDetails = new Map();
+  mergedInto.clear();
   rawPeers = EMPTY_PEERS;
   threadAccessById = new Map();
   threadAccessInFlight.clear();
@@ -579,6 +582,7 @@ function countUnreadMentions(list: ReadonlyArray<OrgMentionNotification>): numbe
 function handleServerEvent(event: MultiplayerLiveServerEvent): void {
   switch (event.type) {
     case "snapshot": {
+      if (snapshotsReceived > 0) refreshWorkstreamDetails();
       snapshotsReceived += 1;
       workstreams = event.workstreams;
       workstreamsHydrated = true;
@@ -630,7 +634,8 @@ function handleServerEvent(event: MultiplayerLiveServerEvent): void {
       return;
     }
     case "workstream.deleted": {
-      applyWorkstreamDeleted(event.workstreamId);
+      if (event.mergedInto) applyWorkstreamMerged(event.workstreamId, event.mergedInto);
+      else applyWorkstreamDeleted(event.workstreamId);
       return;
     }
     case "workstream.item.upserted": {
@@ -643,6 +648,10 @@ function handleServerEvent(event: MultiplayerLiveServerEvent): void {
     }
     case "workstream.threads.updated": {
       applyWorkstreamThreadsUpdated(event.workstreamId, event.threads, event.workstream);
+      return;
+    }
+    case "workstream.thread.updated": {
+      applyWorkstreamThreadUpdated(event.workstreamId, event.thread);
       return;
     }
     case "threadAccess.updated": {
@@ -1598,6 +1607,41 @@ export function applyWorkstreamThreadsUpdated(
   notifyListeners();
 }
 
+/** What a thread's machine reported since; which threads are linked did not change. */
+function applyWorkstreamThreadUpdated(workstreamId: string, thread: WorkstreamLinkedThread): void {
+  const existing = workstreamDetails.get(workstreamId);
+  if (!existing?.detail) return;
+  workstreamDetails = new Map(workstreamDetails).set(workstreamId, {
+    ...existing,
+    detail: {
+      ...existing.detail,
+      threads: existing.detail.threads.map((known) =>
+        known.threadId === thread.threadId ? thread : known,
+      ),
+    },
+  });
+  notifyListeners();
+}
+
+export function applyWorkstreamMerged(workstreamId: string, intoWorkstreamId: string): void {
+  if (mergedInto.has(workstreamId)) return;
+  mergedInto.set(workstreamId, intoWorkstreamId);
+  applyWorkstreamDeleted(workstreamId);
+  // Tasks and mentions of the merged workstream now belong to the other one.
+  void loadOrgTasks({ force: true });
+  void loadMentions({ force: true });
+  if (workstreamDetails.has(intoWorkstreamId)) {
+    void loadWorkstreamDetail(intoWorkstreamId, { force: true });
+  }
+}
+
+/** After a gap in the live updates, only the workstream on screen is worth loading again. */
+function refreshWorkstreamDetails(): void {
+  const shown = new Set(presenceStack.map(({ workstreamId }) => workstreamId));
+  workstreamDetails = new Map([...workstreamDetails].filter(([id]) => shown.has(id)));
+  for (const id of workstreamDetails.keys()) void loadWorkstreamDetail(id, { force: true });
+}
+
 export function applyThreadAccessUpdated(access: ThreadAccessSummary): void {
   const nextAccess = new Map(threadAccessById);
   nextAccess.set(access.threadId, access);
@@ -1692,6 +1736,18 @@ export function useWorkstreamDetail(workstreamId: string): WorkstreamDetailState
     subscribeMultiplayerLiveStore,
     () => getWorkstreamDetailSnapshot(workstreamId),
     () => EMPTY_WORKSTREAM_DETAIL_STATE,
+  );
+}
+
+export function getWorkstreamMergedIntoSnapshot(workstreamId: string): string | null {
+  return mergedInto.get(workstreamId) ?? null;
+}
+
+export function useWorkstreamMergedInto(workstreamId: string): string | null {
+  return useSyncExternalStore(
+    subscribeMultiplayerLiveStore,
+    () => getWorkstreamMergedIntoSnapshot(workstreamId),
+    () => null,
   );
 }
 

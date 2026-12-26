@@ -11,11 +11,17 @@ import {
   EnvironmentId,
   IsoDateTime,
   NonNegativeInt,
+  PositiveInt,
   ThreadId,
   TrimmedNonEmptyString,
 } from "./baseSchemas.ts";
 import { MessageAuthorAttribution } from "./composerContext.ts";
 import { ProviderInteractionMode, RuntimeMode } from "./providerPolicy.ts";
+import {
+  PullRequestChecksState,
+  PullRequestReviewDecision,
+  PullRequestState,
+} from "./pullRequest.ts";
 import { ThreadHold, ThreadHoldId } from "./threadHold.ts";
 
 export const DOCKYARD_THREADS_PATH = "/_d7/threads";
@@ -108,6 +114,48 @@ export const ThreadState = Schema.Union([
 ]);
 export type ThreadState = typeof ThreadState.Type;
 
+/** Where a thread stands after a turn, one short sentence each, or null where nothing applies. */
+export const ThreadRecap = Schema.Struct({
+  /** The finished turn it was written after. */
+  turnId: TrimmedNonEmptyString,
+  done: Schema.NullOr(Schema.String),
+  next: Schema.NullOr(Schema.String),
+  blocked: Schema.NullOr(Schema.String),
+  needsUser: Schema.NullOr(Schema.String),
+});
+export type ThreadRecap = typeof ThreadRecap.Type;
+
+/** A pull request of a thread, as its machine last read it. */
+export const ReportedPullRequest = Schema.Struct({
+  url: TrimmedNonEmptyString,
+  repository: TrimmedNonEmptyString,
+  number: PositiveInt,
+  title: Schema.NullOr(Schema.String),
+  /** Null until the machine first reads the pull request. */
+  state: Schema.NullOr(PullRequestState),
+  isDraft: Schema.Boolean,
+  checks: Schema.NullOr(PullRequestChecksState),
+  review: Schema.NullOr(PullRequestReviewDecision),
+});
+export type ReportedPullRequest = typeof ReportedPullRequest.Type;
+
+/** What the cloud shows of a thread to people who may open it. */
+export const ThreadAbout = Schema.Struct({
+  title: Schema.String,
+  branch: Schema.NullOr(Schema.String),
+  pullRequests: Schema.Array(ReportedPullRequest),
+  /** Absent while none is written for the last turn; the cloud then keeps the one it has. */
+  recap: Schema.optional(ThreadRecap),
+});
+export type ThreadAbout = typeof ThreadAbout.Type;
+
+/** A followed thread to describe as well, with the recap the cloud has of it. */
+export const DescribedThread = Schema.Struct({
+  threadId: ThreadId,
+  recap: Schema.NullOr(ThreadRecap),
+});
+export type DescribedThread = typeof DescribedThread.Type;
+
 export const MachineFrame = Schema.Union([
   Schema.Struct({
     type: Schema.Literal("hello"),
@@ -124,6 +172,8 @@ export const MachineFrame = Schema.Union([
     /** Grows with every change on the machine, so an older report never replaces a newer one. */
     sequence: NonNegativeInt,
     state: ThreadState,
+    /** Set for the threads the cloud asked to have described, until they are deleted. */
+    about: Schema.optional(ThreadAbout),
   }),
   /** Holds the thread does not have, because its user stopped the wait or it was never told. */
   Schema.Struct({
@@ -140,13 +190,18 @@ export const CloudFrame = Schema.Union([
     type: Schema.Literal("welcome"),
     protocol: Schema.Int,
     follow: Schema.Array(ThreadId),
+    describe: Schema.optional(Schema.Array(DescribedThread)),
     /** Every hold the cloud still means to end. The machine ends its others itself. */
     holds: Schema.Array(Schema.Struct({ threadId: ThreadId, holdIds: Schema.Array(ThreadHoldId) })),
     /** The cloud's clock, for a hold opened while this was on its way. */
     now: IsoDateTime,
   }),
   /** The threads to report on, replacing the list before. */
-  Schema.Struct({ type: Schema.Literal("follow"), threadIds: Schema.Array(ThreadId) }),
+  Schema.Struct({
+    type: Schema.Literal("follow"),
+    threadIds: Schema.Array(ThreadId),
+    describe: Schema.optional(Schema.Array(DescribedThread)),
+  }),
   Schema.Struct({ type: Schema.Literal("deliver"), delivery: Delivery }),
 ]);
 export type CloudFrame = typeof CloudFrame.Type;

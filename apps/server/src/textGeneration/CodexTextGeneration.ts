@@ -74,6 +74,7 @@ const CODEX_THREAD_SOURCE = {
   generateCommitMessage: "commit_message",
   generatePrContent: "pr_content",
   generateBranchName: "branch_name",
+  generateThreadRecap: "thread_recap",
   generateReviewGuide: "review_guide",
   generateTranscriptionPostProcessing: "transcription_post_processing",
 } as const satisfies Record<TextGenerationOperations.Operation, string>;

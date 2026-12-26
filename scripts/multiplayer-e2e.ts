@@ -1720,6 +1720,103 @@ async function main() {
       ),
     });
 
+    const workstreamReportsSuite =
+      "10. A workstream shows what its threads report to those who may open them, and takes in a duplicate";
+    suiteResults.push({
+      name: workstreamReportsSuite,
+      status: await runSuite(workstreamReportsSuite, async () => {
+        await Promise.all([alice1.switchToOrg("acme"), bob.switchToOrg("acme")]);
+        const mac = await harness.startLocalLaptop("alice-reports");
+        await linkLaptop(harness, alice1, mac);
+        await harness.runCli(mac, ["project", "add", mac.workspaceDir]);
+        const threadTitle = `Stop double charges ${runSuffix}`;
+        const { threadId } = JSON.parse(
+          await harness.runCli(mac, [
+            "thread",
+            "start",
+            mac.workspaceDir,
+            "Why do checkout retries double charge?",
+            "--title",
+            threadTitle,
+            "--wait",
+            "--json",
+          ]),
+        ) as { threadId: string };
+
+        const createWorkstream = async (title: string) => {
+          const created = await alice1.apiJson<WorkstreamSummaryResponse>(
+            "/api/dockyard/workstreams",
+            { method: "POST", body: { title } },
+          );
+          assert(created.ok, `Could not create ${title} (${created.status})`);
+          return created.data.workstream.id;
+        };
+        const keptId = await createWorkstream(`Checkout retries ${runSuffix}`);
+        const copyTitle = `Retry checkout ${runSuffix}`;
+        const copyId = await createWorkstream(copyTitle);
+        const linked = await alice1.apiJson(`/api/dockyard/workstreams/${copyId}/threads`, {
+          method: "POST",
+          body: { threadId, environmentId: mac.environmentId, title: threadTitle },
+        });
+        assert(linked.ok, `Could not link the thread (${linked.status})`);
+
+        // Alice's laptop reports the finished thread by itself, to a page that is already open.
+        await openWorkstream(alice1, harness.cloudOrigin, copyId);
+        const summary = alice1.page.locator('[data-workstream-summary="true"]');
+        await summary.waitFor({ timeout: 15_000 });
+        const reported = await waitUntil(
+          "Alice's laptop reports the thread",
+          async () => {
+            const { data } = await alice1.apiJson<{
+              threads: ReadonlyArray<{ report?: { status: string } | null }>;
+            }>(`/api/dockyard/workstreams/${copyId}`);
+            return data.threads[0]?.report?.status;
+          },
+          20_000,
+        );
+        assert(reported === "idle", `Expected a finished thread at rest, got ${reported}`);
+
+        const catchUp = await alice1.apiJson<{
+          workstreams?: ReadonlyArray<{ workstreamId: string; summary: string }>;
+        }>(`/api/dockyard/catch-up?workstreamId=${copyId}`);
+        assert(
+          catchUp.data.workstreams?.[0]?.summary.includes(copyTitle),
+          `Expected the workstream's summary, got ${JSON.stringify(catchUp.data).slice(0, 200)}`,
+        );
+
+        // Bob is not in the workstream, so its page only says that there is a thread.
+        await openWorkstream(bob, harness.cloudOrigin, copyId);
+        await bob.page.getByText("Private thread", { exact: true }).waitFor({ timeout: 15_000 });
+
+        await openWorkstream(alice1, harness.cloudOrigin, keptId);
+        await alice1.page
+          .getByRole("button", { name: "More actions", exact: true })
+          .click({ timeout: 15_000 });
+        await alice1.page
+          .getByRole("menuitem", { name: "Merge another workstream into this one" })
+          .click();
+        await alice1.page.getByRole("menuitem", { name: copyTitle }).click();
+        await alice1.page.getByRole("button", { name: "Merge", exact: true }).click();
+        await alice1.page
+          .getByRole("link", { name: threadTitle })
+          .first()
+          .waitFor({ timeout: 15_000 });
+
+        // Bob's open page moves along, and still names nothing of the thread.
+        await bob.page.waitForURL(`**/workstreams/${keptId}`, { timeout: 15_000 });
+        await bob.page.getByText("Private thread", { exact: true }).waitFor({ timeout: 15_000 });
+        const seenByBob = await bob.apiJson(`/api/dockyard/workstreams/${keptId}`);
+        assert(
+          seenByBob.ok &&
+            !JSON.stringify(seenByBob.data).includes(threadTitle) &&
+            !(await bob.page.locator("body").innerText()).includes(threadTitle),
+          "Bob must not learn the title of a thread they cannot open",
+        );
+        const gone = await alice1.apiJson(`/api/dockyard/workstreams/${copyId}`);
+        assert(gone.status === 404, `The merged workstream must be gone, got ${gone.status}`);
+      }),
+    });
+
     const passedCount = suiteResults.filter((r) => r.status === "passed").length;
     const skippedCount = suiteResults.filter((r) => r.status === "skipped").length;
     console.log(

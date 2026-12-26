@@ -521,6 +521,8 @@ const T3_MCP_TOOL_DEFINITIONS = {
   d7_list_workstreams: tool(["List", "Listing", "Listed", "workstreams"], "workstream-read"),
   d7_create_workstream: tool(["Create", "Creating", "Created", "a workstream"], "workstream-write"),
   d7_get_workstream: tool(["Read", "Reading", "Read", "a workstream"], "workstream-read"),
+  d7_catch_up: tool(["Catch up", "Catching up", "Caught up", "on workstreams"], "workstream-read"),
+  d7_merge_workstreams: tool(["Merge", "Merging", "Merged", "workstreams"], "workstream-write"),
   d7_update_workstream: tool(["Update", "Updating", "Updated", "a workstream"], "workstream-write"),
   d7_add_workstream_item: tool(["Add", "Adding", "Added", "a workstream item"], "workstream-write"),
   d7_update_workstream_item: tool(

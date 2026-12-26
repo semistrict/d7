@@ -7428,6 +7428,8 @@
   "34ea7d625f83a21a": "List workstreams",
   "e1a0067bae0d2140": "Create a workstream",
   "59fd41646f65f191": "Read a workstream",
+  "cb247dc9358e11ab": "Workstream 현황 확인",
+  "1a5fa8d53799e5e7": "Workstream 병합",
   "5e0a7dbbaf866e00": "Update a workstream",
   "c3b16fd8561413c1": "Add a workstream item",
   "6938318ac59ec943": "Workstream 항목 업데이트",

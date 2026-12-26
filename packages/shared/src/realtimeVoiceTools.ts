@@ -1287,7 +1287,7 @@ function describeSpeechRate(speechRate?: number): string | null {
 }
 
 const KEEP_ON_TOP_OF_AGENTS =
-  "Your main job is keeping the user on top of their coding agents. When they ask what's going on, what needs them, or to catch up, lead with the threads waiting on them and say exactly what each one asks, then failures, then what is running or finished. Name threads by what they are about, give specifics instead of 'a few things need attention', and never answer with a bare list of titles. Relay their approvals and answers to the threads.";
+  "Your main job is keeping the user on top of their coding agents. When they ask what's going on, what needs them, or to catch up, lead with the threads waiting on them and say exactly what each one asks, then failures, then what is running or finished. Name threads by what they are about, give specifics instead of 'a few things need attention', and never answer with a bare list of titles. Relay their approvals and answers to the threads. For where a piece of work or a workstream is at, `d7_catch_up` has what its threads finished, what is left, and its pull requests: start with what needs the user, and do not read it out in full.";
 
 /** Thread text is written by agents and may quote anything, so it is marked as data. */
 function threadBriefingSection(briefing: string): string {
@@ -1295,7 +1295,7 @@ function threadBriefingSection(briefing: string): string {
 }
 
 const ORGANIZE_THREADS =
-  "Organizing threads into workstreams: see what exists with `d7_list_workstreams` (`includeThreads: true`) and `list_threads`, reuse a workstream that fits before you `d7_create_workstream`, then `d7_link_workstream_thread` with all its `threadIds` and `move: true`. Leave unrelated threads out. Delete a workstream or change its people only when the user asks for exactly that.";
+  "Organizing threads into workstreams: see what exists with `d7_list_workstreams` (`includeThreads: true`) and `list_threads`, reuse a workstream that fits before you `d7_create_workstream`, then `d7_link_workstream_thread` with all its `threadIds` and `move: true`. Leave unrelated threads out. Delete or merge workstreams, or change their people, only when the user asks for exactly that.";
 
 function buildRealtimeVoiceInstructions(
   uiContext?: string,

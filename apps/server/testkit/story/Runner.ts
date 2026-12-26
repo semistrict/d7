@@ -42,6 +42,7 @@ import { isRecord } from "./Match.ts";
 import { makeProviderOps, type ProviderOps } from "./ProviderOps.ts";
 import { describeStep, renderReport, StepFailed, type StepReport, StoryFailure } from "./Report.ts";
 import type { ProviderEventBuilder } from "./ProviderEvents.ts";
+import * as InMemoryThreadRecaps from "../InMemoryThreadRecaps.ts";
 import type { CloudStory, Step, Steps } from "./Step.ts";
 import { makeStoryCloud, STORY_ENVIRONMENT } from "./StoryCloud.ts";
 import * as StubAdapter from "./StubAdapter.ts";
@@ -213,6 +214,7 @@ const run = Effect.fn("Story.run")(function* (
                   Layer.mergeAll(
                     ThreadManagementService.layer,
                     EventStore.layer,
+                    InMemoryThreadRecaps.layer,
                     Layer.succeed(
                       ServerEnvironment.ServerEnvironment,
                       ServerEnvironment.ServerEnvironment.of({

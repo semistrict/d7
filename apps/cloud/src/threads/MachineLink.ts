@@ -4,9 +4,11 @@ import {
   type Delivery,
   Delivery as DeliverySchema,
   type DeliveryOutcome,
+  type DescribedThread,
   DOCKYARD_PROTOCOL_VERSION,
   DOCKYARD_THREADS_PING,
   DOCKYARD_THREADS_PONG,
+  type MachineFrame,
   MachineFrameJson,
   ThreadState,
 } from "@t3tools/contracts/dockyardProtocol";
@@ -41,12 +43,18 @@ export const machineLinkMigration: SqlMigration = {
   ],
 };
 
+export type ThreadReport = Extract<MachineFrame, { readonly type: "report" }>;
+
 /** The features above the link: which threads they follow and hold, and what they do with news. */
 export interface MachineLinkUser {
   readonly followedThreads: () => ReadonlyArray<string>;
+  /** Those of the followed threads whose reports should also say what the thread is about. */
+  readonly describedThreads: () => ReadonlyArray<DescribedThread>;
+  /** The machine is back, and has been told what to do. */
+  readonly connected: () => void;
   readonly holds: () => ReadonlyArray<{ threadId: string; holdIds: ReadonlyArray<string> }>;
   readonly delivered: (delivery: Delivery, outcome: DeliveryOutcome) => void;
-  readonly reported: (threadId: string) => void;
+  readonly reported: (report: ThreadReport) => void;
   readonly released: (threadId: string, holdIds: ReadonlyArray<string>) => void;
 }
 
@@ -119,6 +127,7 @@ export class MachineLink {
           type: "welcome",
           protocol: DOCKYARD_PROTOCOL_VERSION,
           follow: this.user.followedThreads().map((id) => ThreadId.make(id)),
+          describe: this.user.describedThreads(),
           holds: this.user
             .holds()
             .map(({ threadId, holdIds }) => ({ threadId: ThreadId.make(threadId), holdIds })),
@@ -129,6 +138,7 @@ export class MachineLink {
           .toArray()) {
           this.sendNext(thread_id);
         }
+        this.user.connected();
         return;
       case "delivered": {
         const [row] = this.sql
@@ -153,7 +163,7 @@ export class MachineLink {
           frame.sequence,
           encodeState(frame.state),
         );
-        this.user.reported(frame.threadId);
+        this.user.reported(frame);
         return;
       }
       case "released":
@@ -218,7 +228,11 @@ export class MachineLink {
         this.sql.exec("DELETE FROM reports WHERE thread_id = ?", thread_id);
       }
     }
-    this.send({ type: "follow", threadIds: followed.map((id) => ThreadId.make(id)) });
+    this.send({
+      type: "follow",
+      threadIds: followed.map((id) => ThreadId.make(id)),
+      describe: this.user.describedThreads(),
+    });
   }
 
   forget(): void {

@@ -1,3 +1,8 @@
+import type {
+  WorkstreamThreadReport,
+  WorkstreamThreadStatus,
+} from "@t3tools/contracts/workstreams";
+
 export type WorkstreamStatus = "active" | "paused" | "completed" | "archived";
 export type WorkstreamTemplate = "feature" | "migration" | "bug_sweep" | "research" | "custom";
 export type WorkstreamItemKind = "task" | "check" | "note";
@@ -108,6 +113,8 @@ export interface WorkstreamLinkedThread {
   readonly linkedAt: number;
   readonly accessMode?: ThreadAccessMode | null;
   readonly myRole?: ThreadAccessRole | null;
+  /** Null until the thread's machine reports on it. */
+  readonly report?: WorkstreamThreadReport | null;
 }
 
 export interface WorkstreamSummary {
@@ -166,11 +173,32 @@ export interface WorkstreamDetail {
   readonly threads: ReadonlyArray<WorkstreamLinkedThread>;
 }
 
+export interface WorkstreamCatchUp {
+  readonly workstreamId: string;
+  readonly title: string;
+  /** Markdown, in English, for agents. */
+  readonly summary: string;
+}
+
 export interface WorkstreamSkillNote {
   readonly id: string;
   readonly title: string;
   readonly body: string;
   readonly updatedAt: number;
+}
+
+export interface WorkstreamContextThread {
+  readonly threadId: string;
+  readonly title: string;
+  readonly branch: string | null;
+  readonly status: WorkstreamThreadStatus | null;
+}
+
+export interface WorkstreamContextTask {
+  readonly id: string;
+  readonly title: string;
+  readonly status: WorkstreamTaskStatus;
+  readonly claimedBy: string | null;
 }
 
 export interface ThreadWorkstreamContextEntry {
@@ -180,6 +208,9 @@ export interface ThreadWorkstreamContextEntry {
   readonly goal: string;
   readonly projectRepos: ReadonlyArray<string>;
   readonly notes: ReadonlyArray<WorkstreamSkillNote>;
+  /** The other threads in it that the viewer may open. */
+  readonly threads: ReadonlyArray<WorkstreamContextThread>;
+  readonly openTasks: ReadonlyArray<WorkstreamContextTask>;
 }
 
 export interface OrgPresencePeer {
@@ -296,7 +327,12 @@ export type MultiplayerLiveServerEvent =
     }
   | { readonly type: "peers"; readonly peers: ReadonlyArray<OrgPresencePeer> }
   | { readonly type: "workstream.upserted"; readonly workstream: WorkstreamSummary }
-  | { readonly type: "workstream.deleted"; readonly workstreamId: string }
+  | {
+      readonly type: "workstream.deleted";
+      readonly workstreamId: string;
+      /** The workstream that has all of its content now. */
+      readonly mergedInto?: string;
+    }
   | {
       readonly type: "workstream.item.upserted";
       readonly workstreamId: string;
@@ -314,6 +350,11 @@ export type MultiplayerLiveServerEvent =
       readonly workstreamId: string;
       readonly threads: ReadonlyArray<WorkstreamLinkedThread>;
       readonly workstream: WorkstreamSummary;
+    }
+  | {
+      readonly type: "workstream.thread.updated";
+      readonly workstreamId: string;
+      readonly thread: WorkstreamLinkedThread;
     }
   | { readonly type: "task.suggested"; readonly task: OrgPickupableTask }
   | {

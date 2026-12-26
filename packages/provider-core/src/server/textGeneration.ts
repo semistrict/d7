@@ -82,6 +82,27 @@ export interface ThreadTitleGenerationResult {
   declined?: boolean | undefined;
 }
 
+export interface ThreadRecapGenerationInput {
+  cwd: string;
+  title: string;
+  /** The end of the conversation, oldest first. */
+  messages: ReadonlyArray<{ readonly role: "user" | "assistant"; readonly text: string }>;
+  /** What the last recap said was done, so earlier work is not forgotten. */
+  previouslyDone?: string | undefined;
+  /** Why the last turn failed, if it did. */
+  failure?: string | undefined;
+  modelSelection: ModelSelection;
+  projectId?: ProjectId | null | undefined;
+}
+
+/** One short sentence each, or null where nothing applies. */
+export interface ThreadRecapGenerationResult {
+  done: string | null;
+  next: string | null;
+  blocked: string | null;
+  needsUser: string | null;
+}
+
 export interface ReviewGuideStackLayer {
   readonly number: number;
   readonly title: string | null;
@@ -141,6 +162,10 @@ export interface ProviderTextGeneration {
   readonly generateThreadTitle: (
     input: ThreadTitleGenerationInput,
   ) => Effect.Effect<ThreadTitleGenerationResult, TextGenerationError>;
+
+  readonly generateThreadRecap: (
+    input: ThreadRecapGenerationInput,
+  ) => Effect.Effect<ThreadRecapGenerationResult, TextGenerationError>;
 
   readonly generateReviewGuide: (
     input: ReviewGuideGenerationInput,

@@ -5,7 +5,7 @@ import type { WaitingPrompts } from "@t3tools/contracts/waitingPrompts";
 
 import { randomToken } from "../lib/crypto.ts";
 import { DurableObject } from "cloudflare:workers";
-import { userProfileStub, type AppEnv } from "../env.ts";
+import { orgStub, userProfileStub, type AppEnv } from "../env.ts";
 import { runSqlMigrations } from "../db/migrate.ts";
 import { formatCollaboratorPromptText } from "../lib/message-author.ts";
 import { syncedThreadTitle } from "../lib/synced-shell.ts";
@@ -17,6 +17,7 @@ import {
   questionsMigration,
 } from "../threads/Questions.ts";
 import { WebPrompts, webPromptsMigration } from "../threads/WebPrompts.ts";
+import { WorkstreamThreads, workstreamThreadsMigration } from "../threads/WorkstreamThreads.ts";
 
 type Reply = {
   status: number;
@@ -87,6 +88,7 @@ export class MachineDO extends DurableObject<AppEnv> {
   private readonly link: MachineLink;
   private readonly questions: Questions;
   private readonly prompts: WebPrompts;
+  private readonly workstreams: WorkstreamThreads;
   constructor(ctx: DurableObjectState, env: AppEnv) {
     super(ctx, env);
     runSqlMigrations(ctx.storage.sql, [
@@ -111,11 +113,12 @@ export class MachineDO extends DurableObject<AppEnv> {
       machineLinkMigration,
       questionsMigration,
       webPromptsMigration,
+      workstreamThreadsMigration,
     ]);
     const wakeChanged = () => {
-      const wakes = [this.questions.nextWake(), this.prompts.nextWake()].filter(
-        (at) => at !== null,
-      );
+      const wakes = [this.questions, this.prompts, this.workstreams]
+        .map((feature) => feature.nextWake())
+        .filter((at) => at !== null);
       void (wakes.length === 0
         ? ctx.storage.deleteAlarm()
         : ctx.storage.setAlarm(Math.min(...wakes)));
@@ -131,19 +134,36 @@ export class MachineDO extends DurableObject<AppEnv> {
       wakeChanged,
       changed: (threadId) => this.showWaitingPrompts(threadId),
     });
+    this.workstreams = new WorkstreamThreads(ctx, {
+      owner: () => this.machine?.owner ?? null,
+      environmentId: () => this.machine?.environmentId ?? null,
+      hasThread: (threadId) => this.hasThread(threadId),
+      orgIds: async (owner) =>
+        (await userProfileStub(env, owner).listCachedOrgs()).map(({ orgId }) => orgId),
+      org: (orgId) => orgStub(env, orgId),
+      wakeChanged,
+    });
     this.link = new MachineLink(ctx, {
-      followedThreads: () => this.questions.followedThreads(),
+      followedThreads: () => [
+        ...new Set([...this.questions.followedThreads(), ...this.workstreams.followedThreads()]),
+      ],
+      describedThreads: () => this.workstreams.describedThreads(),
+      connected: () => ctx.waitUntil(this.workstreams.refresh()),
       holds: () => this.questions.holds(),
       delivered: (delivery, outcome) =>
         (delivery.author === undefined ? this.questions : this.prompts).delivered(
           delivery,
           outcome,
         ),
-      reported: (threadId) => this.questions.review(threadId),
+      reported: (report) => {
+        this.questions.review(report.threadId);
+        this.workstreams.reported(report);
+      },
       released: (threadId, holdIds) => this.questions.released(threadId, holdIds),
     });
     this.questions.link = this.link;
     this.prompts.link = this.link;
+    this.workstreams.link = this.link;
   }
   private get machine() {
     return this.ctx.storage.sql
@@ -208,14 +228,26 @@ export class MachineDO extends DurableObject<AppEnv> {
       this.ctx.storage.sql.exec("DELETE FROM history");
       this.ctx.storage.sql.exec("DELETE FROM revisions");
       this.prompts.forget();
+      this.workstreams.forget();
       this.link.forget();
     });
     await this.ctx.storage.deleteAlarm();
   }
 
-  override alarm() {
+  override async alarm() {
     this.prompts.tick();
-    return this.questions.tick();
+    await Promise.all([this.questions.tick(), this.workstreams.tick()]);
+  }
+  /** Call when threads of the owner entered or left a workstream. */
+  async workstreamsChanged(owner: string) {
+    if (this.machine?.owner === owner) await this.workstreams.refresh();
+  }
+  private hasThread(threadId: string) {
+    return (
+      this.ctx.storage.sql
+        .exec("SELECT 1 FROM revisions WHERE name=?", `thread:${threadId}`)
+        .toArray().length > 0
+    );
   }
   /** What a thread of this machine asks of the cloud. */
   async callFromThread(
@@ -235,9 +267,7 @@ export class MachineDO extends DurableObject<AppEnv> {
     if (machine?.owner !== owner || !machine.environmentId) return null;
     const found =
       target.environmentId === undefined
-        ? this.ctx.storage.sql
-            .exec("SELECT 1 FROM revisions WHERE name=?", `thread:${target.threadId}`)
-            .toArray().length > 0
+        ? this.hasThread(target.threadId)
         : target.environmentId === machine.environmentId;
     return found ? machine.environmentId : null;
   }

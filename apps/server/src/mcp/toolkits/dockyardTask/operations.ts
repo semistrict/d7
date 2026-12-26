@@ -208,6 +208,22 @@ export const makeWorkstreamOperations = (
 
     d7_get_workstream: ({ workstreamId }) => client.getWorkstream(workstreamId),
 
+    d7_catch_up: ({ workstreamId, all }) =>
+      client.catchUp(
+        workstreamId !== undefined
+          ? { workstreamId }
+          : all === true
+            ? {}
+            : { threadId: caller.threadId },
+      ),
+
+    d7_merge_workstreams: ({ intoWorkstreamId, workstreamIds }) =>
+      workstreamIds.includes(intoWorkstreamId)
+        ? Effect.fail(
+            invalidRequest("workstreamIds names the workstreams that go away, not the one kept."),
+          )
+        : client.mergeWorkstreams(intoWorkstreamId, workstreamIds),
+
     d7_update_workstream: ({ workstreamId, ...patch }) =>
       client.updateWorkstream(workstreamId, patch),
 

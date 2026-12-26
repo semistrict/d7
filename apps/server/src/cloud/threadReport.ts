@@ -1,11 +1,21 @@
 import { MessageId, type ThreadId } from "@t3tools/contracts/baseSchemas";
-import type { Delivery, ThreadState } from "@t3tools/contracts/dockyardProtocol";
+import type {
+  Delivery,
+  ReportedPullRequest,
+  ThreadAbout,
+  ThreadState,
+} from "@t3tools/contracts/dockyardProtocol";
 import type {
   OrchestrationV2Run,
   OrchestrationV2ThreadShell,
 } from "@t3tools/contracts/orchestrationV2";
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import * as DateTime from "effect/DateTime";
+
+import {
+  threadPullRequestsOf,
+  visibleThreadPullRequests,
+} from "../sourceControl/threadPullRequests.ts";
 
 const DELIVERY_MESSAGE_PREFIX = "message:dockyard-delivery:";
 
@@ -115,3 +125,26 @@ export function threadState(
     ...(queuePaused ? { queuePaused: true } : {}),
   };
 }
+
+type DescribedThread = Pick<
+  OrchestrationV2ThreadShell,
+  "title" | "branch" | "pullRequests" | "linkedPullRequest"
+>;
+
+/** What Dockyard 7 shows of a thread in its workstreams. */
+export const threadAbout = (thread: DescribedThread): Omit<ThreadAbout, "recap"> => ({
+  title: thread.title,
+  branch: thread.branch,
+  pullRequests: visibleThreadPullRequests(threadPullRequestsOf(thread)).map(
+    ({ url, repository, number, snapshot }): ReportedPullRequest => ({
+      url,
+      repository,
+      number,
+      title: snapshot?.title ?? null,
+      state: snapshot?.state ?? null,
+      isDraft: snapshot?.isDraft ?? false,
+      checks: snapshot?.checksState ?? null,
+      review: snapshot?.reviewDecision ?? null,
+    }),
+  ),
+});

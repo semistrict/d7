@@ -1108,6 +1108,7 @@ async function createTestOrgHarness() {
   };
   let scheduledAlarmAt: number | null = null;
   const ctx = {
+    waitUntil: () => {},
     blockConcurrencyWhile: async (fn: () => Promise<void> | void) => {
       await fn();
     },
@@ -2024,8 +2025,14 @@ describe("Wave F: thread titles, linked thread privacy, access requests, and tar
       env,
       carol,
     ))!.json()) as WorkstreamDetail;
-    expect(carolBeforeJoin.threads[0]).toMatchObject({
+    expect(carolBeforeJoin.threads[0]).toEqual({
       threadId: "thr_unshared",
+      environmentId: null,
+      title: "",
+      ownerUserId: null,
+      ownerDisplayName: null,
+      branch: null,
+      linkedAt: expect.any(Number),
       accessMode: "private",
       myRole: "none",
     });
@@ -2132,6 +2139,111 @@ describe("Wave F: thread titles, linked thread privacy, access requests, and tar
       carol.githubLogin,
     );
     expect(carolOrgView?.myRole).toBe("view");
+  });
+
+  it("shows what machines report of linked threads only to people who can open them, and merges workstreams", async () => {
+    const { orgDo, env, alice, bob, carol, connectLiveSocket } = await createTestOrgHarness();
+    const request = (path: string, viewer: typeof alice, body?: unknown) =>
+      handleDockyardRoutes(
+        new Request(
+          `https://acme.d7.example/api/dockyard/${path}`,
+          body === undefined ? {} : { method: "POST", body: JSON.stringify(body) },
+        ),
+        env,
+        viewer,
+      ).then(async (res) => ({ status: res!.status, body: (await res!.json()) as any }));
+    const target = await orgDo.createWorkstream({
+      title: "Login",
+      goal: "Ship the new login.",
+      createdByUserId: alice.userId,
+    });
+    const source = await orgDo.createWorkstream({
+      title: "Sign-in",
+      goal: "Replace the old sign-in page.",
+      createdByUserId: alice.userId,
+      participantUserIds: [bob.userId],
+    });
+    await request(`workstreams/${target.id}/threads`, alice, { threadId: "ui", title: "Old" });
+    await request(`workstreams/${source.id}/threads`, alice, { threadId: "ui" });
+    await request(`workstreams/${source.id}/threads`, alice, { threadId: "api", title: "API" });
+    await request(`workstreams/${source.id}/items`, alice, { kind: "task", title: "Add tests" });
+
+    const carolSocket = await connectLiveSocket({ ...carol, login: "carol" });
+    const news = {
+      status: "idle" as const,
+      finishedAt: 1,
+      about: {
+        title: "Login page",
+        branch: "login",
+        pullRequests: [
+          {
+            url: "https://forge.example/acme/web/pulls/7",
+            repository: "acme/web",
+            number: 7,
+            title: "New login page",
+            state: "open" as const,
+            isDraft: false,
+            checks: "failing" as const,
+            review: null,
+          },
+        ],
+        recap: { turnId: "r", done: "Built the page.", next: null, blocked: null, needsUser: null },
+      },
+    };
+    await orgDo.recordWorkstreamThread(bob.userId, "ui", { ...news, status: "failed" });
+    await orgDo.recordWorkstreamThread(alice.userId, "ui", news);
+    // A machine that says less, as an older T3 Code does, takes nothing away.
+    await orgDo.recordWorkstreamThread(alice.userId, "ui", { status: "working", finishedAt: null });
+    const seen = await request(`workstreams/${target.id}`, alice);
+    expect(seen.body.threads[0]).toMatchObject({
+      title: "Login page",
+      branch: "login",
+      report: {
+        status: "working",
+        finishedAt: 1,
+        pullRequests: news.about.pullRequests,
+        recap: news.about.recap,
+      },
+    });
+    const hidden = JSON.stringify([
+      (await request(`workstreams/${target.id}`, carol)).body,
+      carolSocket.sent,
+    ]);
+    expect(hidden).not.toContain("Login page");
+    expect(hidden).not.toContain("New login page");
+    expect(hidden).not.toContain("Built the page.");
+
+    const context = await request("threads/api/workstream-context", bob);
+    expect(context.body.workstreams[0]).toMatchObject({
+      threads: [{ threadId: "ui", title: "Login page", branch: "login", status: "working" }],
+      openTasks: [{ title: "Add tests", status: "todo", claimedBy: null }],
+    });
+
+    const mergeAs = (viewer: typeof alice) =>
+      request(`workstreams/${target.id}/merge`, viewer, { workstreamIds: [source.id] });
+    expect((await mergeAs(carol)).status).toBe(403);
+    expect((await request(`workstreams/${source.id}`, alice)).status).toBe(200);
+    const merged = await mergeAs(alice);
+    expect(merged.status).toBe(200);
+    expect(merged.body.workstream).toMatchObject({
+      goal: "Ship the new login.",
+      participantUserIds: [alice.userId, bob.userId],
+      threadCount: 2,
+    });
+    expect(
+      merged.body.threads.map(({ threadId }: { threadId: string }) => threadId).sort(),
+    ).toEqual(["api", "ui"]);
+    expect(merged.body.items).toMatchObject([
+      { kind: "task", title: "Add tests" },
+      { kind: "note", title: 'Goal of "Sign-in"', body: "Replace the old sign-in page." },
+    ]);
+    expect((await request(`workstreams/${source.id}`, alice)).status).toBe(404);
+    expect(carolSocket.sent).toContainEqual({
+      type: "workstream.deleted",
+      workstreamId: source.id,
+      mergedInto: target.id,
+    });
+    expect((await request(`workstreams/${target.id}`, bob)).body.threads).toHaveLength(2);
   });
 
   it("handles thread access requests, live WS events, approval unlocking, decline, and owner checks", async () => {

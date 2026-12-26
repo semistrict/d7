@@ -439,6 +439,15 @@ export class DockyardTaskClient extends Context.Service<
       payload: DockyardUpdateWorkstreamPayload,
     ) => DockyardReply;
     readonly deleteWorkstream: (workstreamId: string) => DockyardReply;
+    readonly mergeWorkstreams: (
+      intoWorkstreamId: string,
+      workstreamIds: ReadonlyArray<string>,
+    ) => DockyardReply;
+    /** Where workstreams stand: one, or those of a thread, or all of the user's active ones. */
+    readonly catchUp: (query: {
+      readonly workstreamId?: string | undefined;
+      readonly threadId?: string | undefined;
+    }) => DockyardReply;
     readonly updateParticipants: (
       workstreamId: string,
       payload: DockyardParticipantsPayload,
@@ -795,6 +804,20 @@ const make = Effect.gen(function* () {
     ),
     deleteWorkstream: Effect.fn("DockyardTaskClient.deleteWorkstream")(function* (workstreamId) {
       return yield* requestJson("DELETE", workstreamPath(workstreamId));
+    }),
+    mergeWorkstreams: Effect.fn("DockyardTaskClient.mergeWorkstreams")(
+      function* (intoWorkstreamId, workstreamIds) {
+        return yield* requestJson("POST", workstreamPath(intoWorkstreamId, "merge"), {
+          workstreamIds,
+        });
+      },
+    ),
+    catchUp: Effect.fn("DockyardTaskClient.catchUp")(function* ({ workstreamId, threadId }) {
+      const params = new URLSearchParams();
+      if (workstreamId !== undefined) params.set("workstreamId", workstreamId);
+      if (threadId !== undefined) params.set("threadId", threadId);
+      const search = params.toString();
+      return yield* requestJson("GET", `/api/dockyard/catch-up${search ? `?${search}` : ""}`);
     }),
     updateParticipants: Effect.fn("DockyardTaskClient.updateParticipants")(
       function* (workstreamId, payload) {

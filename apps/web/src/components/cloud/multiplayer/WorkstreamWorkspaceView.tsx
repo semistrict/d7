@@ -1,5 +1,5 @@
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
-import { Link, useNavigate } from "@tanstack/react-router";
+import { Link, Navigate, useNavigate } from "@tanstack/react-router";
 import { part, plural, T, useGT, Var } from "gt-react";
 import {
   BellRingIcon,
@@ -12,11 +12,9 @@ import {
   CircleDashedIcon,
   ClockIcon,
   FolderGit2Icon,
-  GitBranchIcon,
   HandIcon,
   LayersIcon,
   Link2Icon,
-  LockIcon,
   LogOutIcon,
   MessageSquareIcon,
   MessageSquarePlusIcon,
@@ -29,7 +27,6 @@ import {
   StickyNoteIcon,
   Trash2Icon,
   Undo2Icon,
-  UnlinkIcon,
   UserPlusIcon,
   UsersIcon,
   XIcon,
@@ -106,6 +103,7 @@ import {
   useFollowingUserId,
   useMentions,
   useWorkstreamDetail,
+  useWorkstreamMergedInto,
   useWorkstreamPeers,
 } from "./multiplayerLiveStore";
 import { PeerAvatarStack } from "./PeerAvatarStack";
@@ -114,6 +112,9 @@ import { useBeginWorkstreamTask } from "./taskExecution";
 import { TaskProvenanceDetails } from "./TaskProvenanceDetails";
 import { getPrimaryProjectRepoSlug, matchLocalProjectByRepoSlug } from "./threadLaunchTarget";
 import { UninvitedMentionsBanner } from "./UninvitedMentionsBanner";
+import { WorkstreamActionsMenu } from "./WorkstreamActionsMenu";
+import { WorkstreamBriefSections } from "./WorkstreamBriefSections";
+import { WorkstreamThreadRow } from "./WorkstreamThreadRow";
 
 type WorkstreamTab = "tasks" | "checks" | "notes";
 type DelayUnit = "hours" | "days";
@@ -1202,6 +1203,7 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
   const signInOffered = useDockyardSignInOffered();
   const activeOrgId = context?.activeOrg.orgId ?? null;
   const detailState = useWorkstreamDetail(workstreamId);
+  const mergedInto = useWorkstreamMergedInto(workstreamId);
   const peers = useWorkstreamPeers(workstreamId);
   const mentions = useMentions();
   const allThreads = useQuietThreadShells();
@@ -1805,6 +1807,12 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
     applyWorkstreamThreadsUpdated(workstreamId, result.data.threads, result.data.workstream);
   };
 
+  if (mergedInto !== null) {
+    return (
+      <Navigate to="/workstreams/$workstreamId" params={{ workstreamId: mergedInto }} replace />
+    );
+  }
+
   return (
     <SidebarInset className="flex h-dvh min-w-0 flex-col">
       <WorkspacePageHeader electron={isElectron} className="border-b border-border/60">
@@ -1941,14 +1949,10 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
                   </SelectPopup>
                 </Select>
               </div>
-              <Button
-                size="icon-xs"
-                variant="ghost-destructive"
-                aria-label={gt`Delete workstream`}
-                onClick={() => void handleDeleteWorkstream()}
-              >
-                <Trash2Icon />
-              </Button>
+              <WorkstreamActionsMenu
+                workstream={workstream}
+                onDelete={() => void handleDeleteWorkstream()}
+              />
             </>
           ) : null}
         </div>
@@ -2166,6 +2170,12 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
                   onDismiss={() => setUninvitedState(null)}
                 />
               ) : null}
+
+              <WorkstreamBriefSections
+                workstream={workstream}
+                threads={linkedThreads}
+                items={items}
+              />
 
               {readyTasks.length > 0 ? (
                 <section
@@ -2847,62 +2857,15 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
                   </p>
                 ) : (
                   <div className="flex flex-col gap-1.5">
-                    {linkedThreads.map((thread) => {
-                      const title = thread.title?.trim() || thread.threadId;
-                      const isPrivateThread =
-                        thread.myRole === "none" || thread.accessMode === "private";
-                      const canUnlink =
-                        thread.myRole !== "none" || Boolean(context?.activeOrg.isAdmin);
-                      return (
-                        <div
-                          key={thread.threadId}
-                          className="flex items-center justify-between gap-2 rounded-md border border-border bg-card px-3 py-2 text-xs"
-                        >
-                          <div className="flex min-w-0 flex-1 items-center gap-2">
-                            <MessageSquareIcon className="size-3.5 shrink-0 text-muted-foreground" />
-                            {thread.environmentId ? (
-                              <Link
-                                to="/$environmentId/$threadId"
-                                params={{
-                                  environmentId: thread.environmentId,
-                                  threadId: thread.threadId,
-                                }}
-                                className="min-w-0 truncate font-medium text-foreground hover:underline"
-                              >
-                                {title}
-                              </Link>
-                            ) : (
-                              <span className="min-w-0 truncate font-medium text-foreground">
-                                {title}
-                              </span>
-                            )}
-                            {isPrivateThread ? (
-                              <Badge variant="outline" size="sm">
-                                <LockIcon />
-                                <T>Private</T>
-                              </Badge>
-                            ) : null}
-                            {thread.branch ? (
-                              <Badge variant="outline" size="sm">
-                                <GitBranchIcon />
-                                {thread.branch}
-                              </Badge>
-                            ) : null}
-                          </div>
-                          {canUnlink ? (
-                            <Button
-                              size="icon-xs"
-                              variant="ghost-muted"
-                              disabled={linkingThreadId === thread.threadId}
-                              aria-label={gt`Unlink thread`}
-                              onClick={() => void handleUnlinkThread(thread.threadId)}
-                            >
-                              <UnlinkIcon />
-                            </Button>
-                          ) : null}
-                        </div>
-                      );
-                    })}
+                    {linkedThreads.map((thread) => (
+                      <WorkstreamThreadRow
+                        key={thread.threadId}
+                        thread={thread}
+                        canUnlink={thread.myRole !== "none" || Boolean(context?.activeOrg.isAdmin)}
+                        unlinking={linkingThreadId === thread.threadId}
+                        onUnlink={() => void handleUnlinkThread(thread.threadId)}
+                      />
+                    ))}
                   </div>
                 )}
 

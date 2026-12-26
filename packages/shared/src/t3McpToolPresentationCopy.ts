@@ -126,6 +126,8 @@ const DISPLAY_NAMES: ReadonlyMap<string, string> = new Map([
   ["List workstreams", msg("List workstreams")],
   ["Create a workstream", msg("Create a workstream")],
   ["Read a workstream", msg("Read a workstream")],
+  ["Catch up on workstreams", msg("Catch up on workstreams")],
+  ["Merge workstreams", msg("Merge workstreams")],
   ["Update a workstream", msg("Update a workstream")],
   ["Add a workstream item", msg("Add a workstream item")],
   ["Update a workstream item", msg("Update a workstream item")],

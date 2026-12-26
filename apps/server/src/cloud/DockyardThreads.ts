@@ -5,11 +5,16 @@ import {
   type CloudFrame,
   type Delivery,
   type DeliveryOutcome,
+  type DescribedThread,
   DOCKYARD_PROTOCOL_VERSION,
+  type FinishedTurn,
   type MachineFrame,
+  type ThreadAbout,
+  type ThreadRecap,
   type ThreadState,
 } from "@t3tools/contracts/dockyardProtocol";
 import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
+import type { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestrationV2";
 import type { ThreadHold } from "@t3tools/contracts/threadHold";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import * as Clock from "effect/Clock";
@@ -31,7 +36,8 @@ import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import { userFacingDispatchErrorMessage } from "../orchestration-v2/UserFacingErrors.ts";
 import { forkParked } from "../serverActivation.ts";
-import { deliveryMessageId, movedTo, threadState } from "./threadReport.ts";
+import { deliveryMessageId, movedTo, threadAbout, threadState } from "./threadReport.ts";
+import * as ThreadRecaps from "./ThreadRecaps.ts";
 
 const RECONNECT_DELAY = Duration.seconds(10);
 const SWEEP_INTERVAL = Duration.minutes(1);
@@ -44,6 +50,8 @@ const OVERDUE_SWEEPS = 5;
 /** Enough to see past the queued and withdrawn work around a thread's last turn. */
 const REPORT_RUN_LIMIT = 50;
 const REPORT_TEXT_MAX_CHARS = 20_000;
+/** A thread that joins a workstream long after its last turn is not worth a model call. */
+const RECAP_MAX_AGE_MS = Duration.toMillis(Duration.days(7));
 
 export class DockyardUnreachableError extends Schema.TaggedError<DockyardUnreachableError>()(
   "DockyardUnreachableError",
@@ -98,6 +106,7 @@ const make = Effect.gen(function* () {
   const events = yield* EventStore.EventStoreV2;
   const projections = yield* ProjectionStore.ProjectionStoreV2;
   const threads = yield* ThreadManagementService.ThreadManagementService;
+  const recaps = yield* ThreadRecaps.ThreadRecaps;
   const environmentId = yield* (yield* ServerEnvironment.ServerEnvironment).getEnvironmentId;
   let cloud: DockyardCloud | null = null;
 
@@ -218,7 +227,7 @@ const make = Effect.gen(function* () {
             latestRunLimit: REPORT_RUN_LIMIT,
           });
     const state = threadState(thread, runs);
-    if (state.type !== "idle" || state.lastTurn === null) return { sequence, state };
+    if (state.type !== "idle" || state.lastTurn === null) return { sequence, state, thread };
     const { messages } = yield* projections.getThreadRecords(threadId, ["messages"], {
       messageRoles: ["assistant"],
       recentMessageLimit: 1,
@@ -228,6 +237,7 @@ const make = Effect.gen(function* () {
       .join("");
     return {
       sequence,
+      thread,
       state:
         text === "" ? state : { ...state, lastTurn: { ...state.lastTurn, text } satisfies object },
     };
@@ -311,7 +321,14 @@ const make = Effect.gen(function* () {
   ) {
     const reports = yield* KeyedLock.makeRunner<ThreadId>();
     const deliveries = yield* KeyedLock.makeRunner<ThreadId>();
-    const lastReports = new Map<ThreadId, ThreadState>();
+    const recapWriters = yield* KeyedLock.makeRunner<ThreadId>();
+    const lastReports = new Map<
+      ThreadId,
+      { readonly state: ThreadState; readonly about: ThreadAbout | undefined }
+    >();
+    /** The latest recap of each thread to describe. */
+    const described = new Map<ThreadId, ThreadRecap | null>();
+    const recappedTurns = new Map<ThreadId, FinishedTurn["id"]>();
     const knownHolds = new Map<ThreadId, ReadonlySet<string>>();
     let followed: ReadonlySet<ThreadId> = new Set();
 
@@ -322,7 +339,40 @@ const make = Effect.gen(function* () {
         ),
       );
 
-    const report = (threadId: ThreadId) =>
+    const aboutThread = (thread: OrchestrationV2ThreadShell): ThreadAbout | undefined => {
+      const known = described.get(thread.id);
+      if (known === undefined || thread.deletedAt !== null) return undefined;
+      return { ...threadAbout(thread), ...(known === null ? {} : { recap: known }) };
+    };
+
+    /** Writes the recap of a thread that came to rest, once per turn, and reports it when done. */
+    const recap = Effect.fn("DockyardThreads.recap")(function* (
+      thread: OrchestrationV2ThreadShell,
+      state: ThreadState,
+    ) {
+      if (state.type !== "idle" || state.backgroundWork === true || state.lastTurn === null) return;
+      const turn = state.lastTurn;
+      if (turn.outcome === "removed" || recappedTurns.get(thread.id) === turn.id) return;
+      if (described.get(thread.id)?.turnId === turn.id) return;
+      const age = (yield* Clock.currentTimeMillis) - Date.parse(turn.endedAt);
+      if (age > RECAP_MAX_AGE_MS) return;
+      recappedTurns.set(thread.id, turn.id);
+      yield* recapWriters.run(
+        thread.id,
+        Effect.gen(function* () {
+          const written = yield* recaps.write({
+            thread,
+            turn,
+            previous: described.get(thread.id) ?? null,
+          });
+          if (written === null || !described.has(thread.id)) return;
+          described.set(thread.id, written);
+          yield* report(thread.id);
+        }),
+      );
+    });
+
+    const report = (threadId: ThreadId): Effect.Effect<void> =>
       reports.run(
         threadId,
         inBackground(
@@ -330,10 +380,19 @@ const make = Effect.gen(function* () {
           "reporting on a thread",
           Effect.gen(function* () {
             if (!followed.has(threadId)) return;
-            const { sequence, state } = yield* readState(threadId);
-            if (Equal.equals(lastReports.get(threadId), state)) return;
-            lastReports.set(threadId, state);
-            yield* send({ type: "report", threadId, sequence, state });
+            const { sequence, state, thread } = yield* readState(threadId);
+            const about = thread === null ? undefined : aboutThread(thread);
+            const current = { state, about };
+            if (Equal.equals(lastReports.get(threadId), current)) return;
+            lastReports.set(threadId, current);
+            yield* send({
+              type: "report",
+              threadId,
+              sequence,
+              state,
+              ...(about === undefined ? {} : { about }),
+            });
+            if (thread !== null && about !== undefined) yield* recap(thread, state);
           }),
         ),
       );
@@ -387,12 +446,28 @@ const make = Effect.gen(function* () {
       ),
     );
 
+    const follow = Effect.fn("DockyardThreads.follow")(function* (
+      threadIds: ReadonlyArray<ThreadId>,
+      describe: ReadonlyArray<DescribedThread> = [],
+    ) {
+      followed = new Set(threadIds);
+      for (const threadId of lastReports.keys()) {
+        if (!followed.has(threadId)) lastReports.delete(threadId);
+      }
+      const known = new Map(described);
+      described.clear();
+      for (const { threadId, recap: stored } of describe) {
+        // A recap written here may still be on its way to the cloud.
+        described.set(threadId, known.get(threadId) ?? stored);
+      }
+      yield* Effect.forEach(followed, report, { discard: true });
+    });
+
     const receive = Effect.fn("DockyardThreads.receive")(function* (frame: CloudFrame) {
       switch (frame.type) {
         case "welcome": {
-          followed = new Set(frame.follow);
           lastReports.clear();
-          yield* Effect.forEach(followed, report, { discard: true });
+          yield* follow(frame.follow, frame.describe);
           const expected = new Map(
             frame.holds.map(({ threadId, holdIds }) => [threadId, new Set(holdIds)]),
           );
@@ -424,15 +499,9 @@ const make = Effect.gen(function* () {
           }
           return;
         }
-        case "follow": {
-          const before = followed;
-          followed = new Set(frame.threadIds);
-          for (const threadId of before) {
-            if (!followed.has(threadId)) lastReports.delete(threadId);
-          }
-          yield* Effect.forEach(followed, report, { discard: true });
+        case "follow":
+          yield* follow(frame.threadIds, frame.describe);
           return;
-        }
         case "deliver": {
           const { delivery } = frame;
           const { threadId } = delivery;

@@ -6,6 +6,7 @@ import {
   type Delivery,
   type MachineFrame,
   MachineFrameJson,
+  type ThreadAbout,
   type ThreadAddress,
   type ThreadState,
 } from "@t3tools/contracts/dockyardProtocol";
@@ -20,6 +21,7 @@ import {
   type FakeSocket,
   upgradeSocket,
 } from "../testing/durableObject.ts";
+import type { WorkstreamThreadNews } from "./WorkstreamThreads.ts";
 
 // oxlint-disable-next-line t3code/no-mock-soup-in-tests -- cloudflare:workers is a Workers runtime virtual module unavailable in Node tests
 vi.mock("cloudflare:workers", () => ({
@@ -43,14 +45,42 @@ const decodeFrame = Schema.decodeUnknownSync(CloudFrameJson);
 /** Real machine records of one owner, each with a machine that only speaks the protocol. */
 function createCloud() {
   const machines = new Map<string, ReturnType<typeof createMachine>>();
+  const orgs = new Map<string, ReturnType<typeof createOrg>>();
+
+  /** An organization with these threads of the owner in its workstreams. */
+  function createOrg(id: string) {
+    const org = {
+      linked: [] as Array<string>,
+      reachable: true,
+      news: new Map<string, WorkstreamThreadNews>(),
+      async workstreamThreadsOf() {
+        return org.linked.map((threadId) => ({
+          threadId,
+          environmentId: "env-a",
+          recap: org.news.get(threadId)?.about?.recap ?? null,
+          reported: org.news.has(threadId),
+        }));
+      },
+      async recordWorkstreamThread(_owner: string, threadId: string, news: WorkstreamThreadNews) {
+        if (!org.reachable) throw new Error("Unreachable");
+        org.news.set(threadId, news);
+      },
+    };
+    orgs.set(id, org);
+    return org;
+  }
 
   function createMachine(id: string) {
     const state = createDurableObjectState();
     const record = new MachineDO(state, {
       MACHINE_DO: { getByName: (name: string) => machines.get(name)!.record },
       USER_PROFILE_DO: {
-        getByName: () => ({ machineList: async () => [...machines.keys()].map((id) => ({ id })) }),
+        getByName: () => ({
+          machineList: async () => [...machines.keys()].map((id) => ({ id })),
+          listCachedOrgs: async () => [...orgs.keys()].map((orgId) => ({ orgId })),
+        }),
       },
+      ORG_DO: { getByName: (id: string) => orgs.get(id)! },
     } as unknown as AppEnv);
     let socket: FakeSocket | null = null;
     let sequence = 0;
@@ -68,6 +98,7 @@ function createCloud() {
           record.fetch(new Request(`https://threads.internal/?id=env-${id}`)),
         );
         say({ type: "hello", protocol: 1 });
+        await state.background();
       },
       disconnect() {
         socket?.close();
@@ -105,9 +136,15 @@ function createCloud() {
           });
         }
       },
-      report(threadId: string, threadState: ThreadState) {
+      report(threadId: string, threadState: ThreadState, about?: ThreadAbout) {
         sequence += 1;
-        say({ type: "report", threadId: ThreadId.make(threadId), sequence, state: threadState });
+        say({
+          type: "report",
+          threadId: ThreadId.make(threadId),
+          sequence,
+          state: threadState,
+          ...(about === undefined ? {} : { about }),
+        });
       },
       async call(call: CloudCall): Promise<CloudCallResult> {
         const result = await record.callFromThread(id, `env-${id}`, call);
@@ -134,6 +171,7 @@ function createCloud() {
   }
 
   return {
+    org: createOrg,
     settle,
     async pass(ms: number) {
       vi.setSystemTime(vi.getMockedSystemTime()!.getTime() + ms);
@@ -220,7 +258,7 @@ describe("questions between threads", () => {
       type: "answered",
       asker: { environmentId: "env-a", threadId: "asker", title: "Fix login" },
     });
-    expect(b.followed()).toEqual({ type: "follow", threadIds: [] });
+    expect(b.followed()).toMatchObject({ type: "follow", threadIds: [] });
 
     await a.connect();
     expect(a.welcome()).toMatchObject({ holds: [{ threadId: "asker", holdIds: [id] }] });
@@ -330,7 +368,7 @@ describe("questions between threads", () => {
     });
     await vi.waitFor(() => expect(c.take("moved")).toHaveLength(1));
     await cloud.settle();
-    expect(b.followed()).toEqual({ type: "follow", threadIds: [] });
+    expect(b.followed()).toMatchObject({ type: "follow", threadIds: [] });
     await c.call(answer(id, false, "moved"));
     expect(a.take("asker")).toMatchObject([{ releases: id }]);
   });
@@ -383,6 +421,59 @@ describe("questions between threads", () => {
     expect(await a.call(askB())).toMatchObject({ type: "refused" });
     b.record.save(b.environmentId, "thread:asked", "1", new ArrayBuffer(1));
     expect(await a.call(askB())).toMatchObject({ type: "asked", to: { environmentId: "env-b" } });
+  });
+});
+
+describe("threads in workstreams", () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.parse("2026-12-25T12:00:00Z") });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("tells every organization of its threads, also one that was unreachable or came later", async () => {
+    const cloud = createCloud();
+    const acme = cloud.org("acme");
+    acme.linked = ["t"];
+    const machine = await cloud.link("a");
+    expect(machine.followed()).toMatchObject({
+      type: "follow",
+      threadIds: ["t"],
+      describe: [{ threadId: "t", recap: null }],
+    });
+
+    const recap = {
+      turnId: "run-1",
+      done: "Fixed the login redirect.",
+      next: null,
+      blocked: null,
+      needsUser: null,
+    };
+    const about = { title: "Fix login", branch: "fix/login", pullRequests: [], recap };
+    acme.reachable = false;
+    machine.report("t", finished("run-1"), about);
+    acme.reachable = true;
+    await cloud.pass(HOUR);
+    expect(acme.news.get("t")).toEqual({
+      status: "idle",
+      finishedAt: Date.parse("2026-12-25T12:00:00Z"),
+      about,
+    });
+
+    const beta = cloud.org("beta");
+    beta.linked = ["t"];
+    await machine.record.workstreamsChanged("gh:mallory");
+    await cloud.settle();
+    expect(beta.news.size).toBe(0);
+    await machine.record.workstreamsChanged(OWNER);
+    await vi.waitFor(() => expect(beta.news.get("t")).toMatchObject({ about: { recap } }));
+
+    acme.linked = [];
+    beta.linked = [];
+    await machine.record.workstreamsChanged(OWNER);
+    expect(machine.followed()).toMatchObject({ threadIds: [], describe: [] });
+    expect(machine.state.alarmAt()).toBeNull();
   });
 });
 

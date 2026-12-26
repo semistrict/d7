@@ -1,5 +1,5 @@
 import { ThreadId } from "@t3tools/contracts/baseSchemas";
-import type { Delivery } from "@t3tools/contracts/dockyardProtocol";
+import type { Delivery, ThreadRecap } from "@t3tools/contracts/dockyardProtocol";
 import type {
   OrchestrationV2DomainEvent,
   OrchestrationV2Run,
@@ -259,6 +259,12 @@ export const cloudDelivers = (
 export const cloudFollows = (...threadIds: ReadonlyArray<ThreadId>): Step =>
   cloudStep(`cloud follows ${threadIds.join(", ")}`, ({ cloud }) =>
     cloud.say({ type: "follow", threadIds }),
+  );
+
+/** Dockyard 7 follows a thread in a workstream, and knows this of what it did before. */
+export const cloudDescribes = (threadId: ThreadId, recap: ThreadRecap | null = null): Step =>
+  cloudStep(`cloud has ${threadId} described`, ({ cloud }) =>
+    cloud.say({ type: "follow", threadIds: [threadId], describe: [{ threadId, recap }] }),
   );
 
 /** The connection drops and returns. `holds` names the `ask` steps the cloud still knows. */

@@ -77,6 +77,7 @@ import * as TaskFolderStore from "../src/workspace/TaskFolderStore.ts";
 import * as WorkspacePaths from "../src/workspace/WorkspacePaths.ts";
 import * as ProviderReplayHarness from "./ProviderReplayHarness.ts";
 import { makeProviderSession, makeProviderThread } from "./PersistenceFixtures.ts";
+import * as InMemoryThreadRecaps from "./InMemoryThreadRecaps.ts";
 
 const layerTerminalManager = Layer.effect(
   TerminalManager.TerminalManager,
@@ -166,6 +167,7 @@ export const layerMcpToolkitSupport = Layer.mergeAll(
   ScheduledTaskService.layer,
   ThreadQuestions.layer.pipe(
     Layer.provide(DockyardThreads.layer.pipe(Layer.provide(EventStore.layer))),
+    Layer.provide(InMemoryThreadRecaps.layer),
   ),
 ).pipe(Layer.provideMerge(layerLaunch));
 

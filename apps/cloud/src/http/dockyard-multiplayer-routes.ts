@@ -275,6 +275,20 @@ export async function handleDockyardMultiplayerRoutes(
     }
   }
 
+  // GET /api/dockyard/catch-up
+  if (pathname === "/api/dockyard/catch-up") {
+    if (method !== "GET") return json({ error: "Method not allowed." }, 405);
+    const workstreams = await orgDo.catchUp(
+      {
+        workstreamId: url.searchParams.get("workstreamId"),
+        threadId: url.searchParams.get("threadId"),
+      },
+      { userId: session.userId, userLogin: session.githubLogin, canWrite },
+    );
+    if (!workstreams) return json({ error: "Workstream not found." }, 404);
+    return json({ workstreams }, 200);
+  }
+
   // GET / POST /api/dockyard/workstreams
   if (pathname === "/api/dockyard/workstreams") {
     if (method === "GET") {
@@ -903,6 +917,33 @@ export async function handleDockyardMultiplayerRoutes(
     return json(unlinked, 200);
   }
 
+  // POST /api/dockyard/workstreams/:id/merge
+  const wsMergeMatch = /^\/api\/dockyard\/workstreams\/([^/]+)\/merge$/.exec(pathname);
+  if (wsMergeMatch?.[1]) {
+    if (method !== "POST") return json({ error: "Method not allowed." }, 405);
+    if (!canWrite) return json({ error: "Forbidden: write permission required." }, 403);
+    const wsId = decodeURIComponent(wsMergeMatch[1]);
+    const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
+    const sourceIds = parseStringArray(body?.workstreamIds);
+    if (!sourceIds || sourceIds.length === 0 || sourceIds.includes(wsId)) {
+      return json({ error: "workstreamIds must name the other workstreams to merge." }, 400);
+    }
+    try {
+      const merged = await orgDo.mergeWorkstreams(wsId, sourceIds, {
+        userId: session.userId,
+        userLogin: session.githubLogin,
+        canWrite,
+        displayName,
+        avatarUrl: session.avatarUrl,
+      });
+      if (!merged) return json({ error: "Workstream not found." }, 404);
+      return json(merged, 200);
+    } catch (err) {
+      if (!isMultiplayerForbiddenError(err)) throw err;
+      return json({ error: (err as Error).message }, 403);
+    }
+  }
+
   // GET / PATCH / DELETE /api/dockyard/workstreams/:id
   const wsMatch = /^\/api\/dockyard\/workstreams\/([^/]+)$/.exec(pathname);
   if (wsMatch?.[1]) {
@@ -1366,7 +1407,11 @@ export async function handleDockyardMultiplayerRoutes(
     if (existingAccess && existingAccess.myRole === "none") {
       return json({ error: "Thread not found." }, 404);
     }
-    const workstreams = await orgDo.getThreadWorkstreamContext(threadId);
+    const workstreams = await orgDo.getThreadWorkstreamContext(threadId, {
+      userId: session.userId,
+      userLogin: session.githubLogin,
+      canWrite,
+    });
     return json({ workstreams }, 200);
   }
 

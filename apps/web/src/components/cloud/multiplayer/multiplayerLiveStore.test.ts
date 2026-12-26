@@ -13,6 +13,7 @@ import {
   type OrgThreadAccessRequest,
   type OrgThreadPromptSuggestion,
   type WorkstreamItemRecord,
+  type WorkstreamLinkedThread,
   type WorkstreamSummary,
 } from "./multiplayerApi";
 import {
@@ -42,6 +43,7 @@ import {
   getThreadTypingPeersSnapshot,
   getUnreadMentionCountSnapshot,
   getWorkstreamDetailSnapshot,
+  getWorkstreamMergedIntoSnapshot,
   getWorkstreamPeersSnapshot,
   getWorkstreamsSnapshot,
   loadOrgTasks,
@@ -382,6 +384,67 @@ describe("multiplayerLiveStore", () => {
       // Signing out locally closes WebSocket and clears state
       clearDockyardContext();
       expect(MockWebSocket.instances[1]!.readyState).toBe(MockWebSocket.CLOSED);
+    } finally {
+      unsubscribe();
+    }
+  });
+
+  it("follows a merged workstream to the one that took its threads, and what they report", async () => {
+    const thread = {
+      threadId: "thr_1",
+      environmentId: "env_1",
+      title: "Fix the retries",
+      branch: null,
+    };
+    const report = { finishedAt: 1, pullRequests: [], recap: null };
+    let threadsOfTarget: ReadonlyArray<WorkstreamLinkedThread> = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input instanceof Request ? input.url : input);
+        if (url.includes("/api/dockyard/context")) {
+          return Response.json(makeContext("org_acme", "acme"));
+        }
+        const id = /\/workstreams\/(\w+)$/.exec(url)?.[1];
+        if (id) {
+          return Response.json({
+            workstream: makeWorkstream(id, id),
+            items: [],
+            threads: id === "ws_target" ? threadsOfTarget : [thread],
+          });
+        }
+        return new Response(null, { status: 404 });
+      }),
+    );
+    await refreshDockyardContextNow();
+    const merged = Promise.withResolvers<void>();
+    const unsubscribe = subscribeMultiplayerLiveStore(() => {
+      if (getWorkstreamDetailSnapshot("ws_target").detail?.threads.length) merged.resolve();
+    });
+
+    try {
+      await loadWorkstreamDetail("ws_target");
+      await loadWorkstreamDetail("ws_copy");
+      const socket = MockWebSocket.instances[0]!;
+      threadsOfTarget = [thread];
+      socket.emitEvent({
+        type: "workstream.deleted",
+        workstreamId: "ws_copy",
+        mergedInto: "ws_target",
+      });
+
+      await merged.promise;
+      expect(getWorkstreamMergedIntoSnapshot("ws_copy")).toBe("ws_target");
+      expect(getWorkstreamDetailSnapshot("ws_copy").detail).toBeNull();
+
+      socket.emitEvent({
+        type: "workstream.thread.updated",
+        workstreamId: "ws_target",
+        thread: { ...thread, report: { ...report, status: "working" } },
+      });
+      expect(getWorkstreamDetailSnapshot("ws_target").detail?.threads[0]?.report?.status).toBe(
+        "working",
+      );
     } finally {
       unsubscribe();
     }

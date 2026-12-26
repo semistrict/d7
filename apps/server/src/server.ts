@@ -248,6 +248,7 @@ import * as CloudHttp from "./cloud/http.ts";
 import * as DockyardMachine from "./cloud/DockyardMachine.ts";
 import * as DockyardThreads from "./cloud/DockyardThreads.ts";
 import * as ThreadQuestions from "./cloud/ThreadQuestions.ts";
+import * as ThreadRecaps from "./cloud/ThreadRecaps.ts";
 import * as DockyardProxy from "./cloud/dockyardProxy.ts";
 import * as GuestHttp from "./guest/http.ts";
 import * as LinkThreadHttp from "./peer/linkThreadHttp.ts";
@@ -1170,6 +1171,7 @@ const layerMakeRoutes = Layer.mergeAll(
     Layer.mergeAll(PeerLinkRequests.layer, DockyardMachine.layer, ThreadQuestions.layer).pipe(
       Layer.provide(
         DockyardThreads.layer.pipe(
+          Layer.provide(ThreadRecaps.layer.pipe(Layer.provide(ProjectStore.layer))),
           Layer.provide(Layer.merge(ProjectionStoreV2.layer, EventStoreV2.layer)),
         ),
       ),

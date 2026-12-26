@@ -14,11 +14,13 @@ import {
   buildCommitMessagePrompt,
   buildPrContentPrompt,
   buildReviewGuidePrompt,
+  buildThreadRecapPrompt,
   buildThreadTitlePrompt,
 } from "./textGenerationPrompts.ts";
 import {
   sanitizeCommitSubject,
   sanitizePrTitle,
+  sanitizeThreadRecap,
   sanitizeThreadTitle,
 } from "./textGenerationUtils.ts";
 
@@ -222,6 +224,19 @@ export function fromRunner(
     };
   });
 
+  const generateThreadRecap: ProviderTextGeneration["generateThreadRecap"] = Effect.fn(
+    `${name}.generateThreadRecap`,
+  )(function* (input) {
+    return sanitizeThreadRecap(
+      yield* run({
+        operation: "generateThreadRecap",
+        cwd: input.cwd,
+        modelSelection: input.modelSelection,
+        ...buildThreadRecapPrompt(input),
+      }),
+    );
+  });
+
   const generateTranscriptionPostProcessing: ProviderTextGeneration["generateTranscriptionPostProcessing"] =
     Effect.fn(`${name}.generateTranscriptionPostProcessing`)(function* (input) {
       return yield* run({
@@ -252,6 +267,7 @@ export function fromRunner(
     generatePrContent,
     generateBranchName,
     generateThreadTitle,
+    generateThreadRecap,
     generateReviewGuide,
     generateTranscriptionPostProcessing,
   } satisfies ProviderTextGeneration;

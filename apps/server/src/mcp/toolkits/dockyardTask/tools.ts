@@ -232,7 +232,8 @@ const CreateWorkstreamTool = Tool.make("d7_create_workstream", {
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenWhenDockyardUnlinked);
 
 const GetWorkstreamTool = Tool.make("d7_get_workstream", {
-  description: "Read a workstream with its tasks, checks, notes, and linked threads.",
+  description:
+    "Read a workstream: goal, tasks, checks, notes, and each thread's status, recap, and pull requests. For where it stands, `d7_catch_up` is shorter.",
   parameters: Schema.Struct({
     workstreamId: TrimmedNonEmptyString,
   }),
@@ -242,6 +243,25 @@ const GetWorkstreamTool = Tool.make("d7_get_workstream", {
   dependencies,
 })
   .annotate(Tool.Title, "Read a workstream")
+  .annotate(Tool.Readonly, true)
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.Idempotent, true)
+  .annotate(Tool.OpenWorld, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenWhenDockyardUnlinked);
+
+const CatchUpTool = Tool.make("d7_catch_up", {
+  description:
+    "Where work stands: done, in progress, blocked, needs the user, and pull requests with CI and review state. Use it for 'catch me up' or 'where is this at?' and to hand work over. Covers this thread's workstreams, or all active ones of the user when it has none.",
+  parameters: Schema.Struct({
+    workstreamId: Schema.optional(TrimmedNonEmptyString),
+    all: Schema.optional(Schema.Boolean.annotate({ description: "Not only this thread's." })),
+  }),
+  success: Schema.Record(Schema.String, Schema.Unknown),
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies,
+})
+  .annotate(Tool.Title, "Catch up on workstreams")
   .annotate(Tool.Readonly, true)
   .annotate(Tool.Destructive, false)
   .annotate(Tool.Idempotent, true)
@@ -455,6 +475,27 @@ const DeleteWorkstreamTool = Tool.make("d7_delete_workstream", {
   .annotate(Tool.OpenWorld, true)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenWhenDockyardUnlinked);
 
+const MergeWorkstreamsTool = Tool.make("d7_merge_workstreams", {
+  description:
+    "Combine duplicate workstreams: moves all threads, tasks, checks, notes, and people into one and removes the others. Cannot be undone, and everyone in any of them can then open all the threads, so merge only what the user names or confirms.",
+  parameters: Schema.Struct({
+    intoWorkstreamId: TrimmedNonEmptyString.annotate({ description: "The one that stays." }),
+    workstreamIds: Schema.Array(TrimmedNonEmptyString)
+      .check(Schema.isMinLength(1), Schema.isMaxLength(20))
+      .annotate({ description: "The ones that go." }),
+  }),
+  success: Schema.Record(Schema.String, Schema.Unknown),
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies,
+})
+  .annotate(Tool.Title, "Merge workstreams")
+  .annotate(Tool.Readonly, false)
+  .annotate(Tool.Destructive, true)
+  .annotate(Tool.Idempotent, false)
+  .annotate(Tool.OpenWorld, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenWhenDockyardUnlinked);
+
 const ParticipantIds = Schema.optional(
   Schema.Array(TrimmedNonEmptyString).check(Schema.isMaxLength(50)),
 );
@@ -507,7 +548,9 @@ export const DockyardTaskToolkit = Toolkit.make(
   ListWorkstreamsTool,
   CreateWorkstreamTool,
   GetWorkstreamTool,
+  CatchUpTool,
   UpdateWorkstreamTool,
+  MergeWorkstreamsTool,
   DeleteWorkstreamTool,
   UpdateParticipantsTool,
   ListMembersTool,

@@ -79,9 +79,28 @@ const TOOLS = {
   d7_get_workstream: {
     status: "Reading workstream…",
     description:
-      "Read a Dockyard 7 workstream with its tasks, checks, skills/notes, participants, and linked threads.",
+      "Read a Dockyard 7 workstream with its tasks, checks, skills/notes, participants, and the status, recap, and pull requests of its threads. For where it stands, d7_catch_up is shorter.",
     properties: { workstreamId: WORKSTREAM_ID },
     required: ["workstreamId"],
+  },
+  d7_catch_up: {
+    status: "Catching up…",
+    description:
+      "Where work stands: what is done, in progress, blocked, and needs the user, and the pull requests with CI and review state. Use it for 'catch me up on' a piece of work and 'where is this at?'. Covers the active thread's Dockyard 7 workstreams, or all of the user's active ones when it has none.",
+    properties: {
+      workstreamId: text("Only this workstream."),
+      all: flag("All of the user's active workstreams, not only the active thread's."),
+    },
+  },
+  d7_merge_workstreams: {
+    status: "Merging workstreams…",
+    description:
+      "Combine duplicate Dockyard 7 workstreams: moves all threads, tasks, checks, notes, and people into one and removes the others. It cannot be undone, and everyone in any of them can then open all the threads, so confirm with the user which one stays first.",
+    properties: {
+      intoWorkstreamId: text("The one that stays, with its title and goal."),
+      workstreamIds: list("The ones to merge into it."),
+    },
+    required: ["intoWorkstreamId", "workstreamIds"],
   },
   d7_update_workstream: {
     status: "Updating workstream…",

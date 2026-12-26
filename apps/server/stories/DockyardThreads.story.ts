@@ -74,6 +74,41 @@ describe("Spec: Dockyard 7 And Threads", () => {
       ),
   );
 
+  it.effect("describes a thread in a workstream, and sums up each of its turns once", () => {
+    const summedUp = (done: string) =>
+      Story.cloudHears({
+        type: "report",
+        threadId: other,
+        state: { type: "idle" },
+        about: { title: "Relay", recap: { done } },
+      });
+    return story(
+      Story.when(Thread.create(other, { title: "Relay" })),
+      Story.cloudDescribes(other, {
+        turnId: "run-before",
+        done: "Drew the plan.",
+        next: null,
+        blocked: null,
+        needsUser: null,
+      }),
+      Story.cloudHears({ type: "report", about: { title: "Relay", pullRequests: [] } }),
+      Story.when(Thread.send(other, "build the relay")),
+      Story.turnStarts(other, "build the relay"),
+      Story.cloudHears({ type: "report", state: { type: "working" } }),
+      Story.emit(Provider.turnCompleted(other)),
+      summedUp("Turn after: Drew the plan."),
+      Story.cloudDescribes(other),
+      Story.advance("2 minutes"),
+      Story.cloudHears(null),
+      Story.when(Thread.send(other, "test it")),
+      Story.turnStarts(other, "test it"),
+      Story.emit(Provider.turnCompleted(other)),
+      summedUp("Turn after: Turn after: Drew the plan."),
+      Story.cloudFollows(other),
+      Story.cloudHears({ type: "report", about: undefined }),
+    );
+  });
+
   it.effect("steers a message into a running turn, and queues it behind one that waits", () =>
     story(
       Story.runningTurn(other, "build the relay"),

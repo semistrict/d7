@@ -220,6 +220,7 @@
     "./persistentAgentAvatar": "./src/persistentAgentAvatar.ts",
     "./realtimeVoiceTools": "./src/realtimeVoiceTools.ts",
     "./realtimeVoiceWorkstreamTools": "./src/realtimeVoiceWorkstreamTools.ts",
+    "./workstreamBrief": "./src/workstreamBrief.ts",
     "./orbOpenAi": "./src/orbOpenAi.ts"
   },
   "dependencies": {

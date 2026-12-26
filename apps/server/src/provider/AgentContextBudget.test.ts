@@ -117,6 +117,7 @@ import * as ModelManifest from "./ModelManifest.ts";
 import * as ProviderInstallationGate from "./ProviderInstallationGate.ts";
 import * as ProviderInstanceRegistry from "./ProviderInstanceRegistry.ts";
 import * as ProviderRegistry from "./ProviderRegistry.ts";
+import * as InMemoryThreadRecaps from "../../testkit/InMemoryThreadRecaps.ts";
 import budget from "./agentContextBudget.json" with { type: "json" };
 
 const layerOfflineHttpClient = Layer.succeed(
@@ -326,6 +327,7 @@ const layerPeersAndHandoff = Layer.mergeAll(
   ThreadIssueService.layer,
   ThreadQuestions.layer.pipe(
     Layer.provide(DockyardThreads.layer.pipe(Layer.provide(EventStore.layer))),
+    Layer.provide(InMemoryThreadRecaps.layer),
   ),
 ).pipe(Layer.provideMerge(layerPeerForwarding));
 
