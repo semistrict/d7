@@ -23,6 +23,9 @@ export async function runCliCommand() {
   } else if (command === "__move-t3-threads") {
     const { runThreadMove } = await import("./cli/moveT3Threads.ts");
     await runThreadMove(process.argv.slice(3));
+  } else if (command === "__check-moved-threads") {
+    const { runMovedThreadCheck } = await import("./cli/moveT3Threads.ts");
+    await runMovedThreadCheck(process.argv.slice(3));
   } else if (command === "__remove-rebuildable-folders") {
     const { removeRebuildableFolders } = await import("./vcs/worktreeContentsWorker.ts");
     const { text } = await import("node:stream/consumers");

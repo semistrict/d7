@@ -921,6 +921,12 @@ export interface OlderSettledThreadsListing {
   readonly counts: ReadonlyArray<OrchestrationV2OlderSettledCount>;
 }
 
+/** One of `count` equal shares of the rows of a database. */
+export interface RowStripe {
+  readonly index: number;
+  readonly count: number;
+}
+
 export interface ProjectionStoreV2Shape {
   readonly searchThreadStream: (
     input: OrchestrationV2SearchThreadInput,
@@ -1429,10 +1435,11 @@ export interface ProjectionStoreV2Shape {
    * provider process is running.
    */
   readonly endDeletedThreadProviderWork: Effect.Effect<void, ProjectionStoreV2Error>;
-  readonly getUnreadableThreadIds: () => Effect.Effect<
-    ReadonlyArray<ThreadId>,
-    ProjectionStoreV2Error
-  >;
+  readonly getUnreadableThreadIds: (options?: {
+    /** Lets several processes check a large database together. */
+    readonly stripe?: RowStripe | undefined;
+    readonly onFraction?: ((fraction: number) => void) | undefined;
+  }) => Effect.Effect<ReadonlyArray<ThreadId>, ProjectionStoreV2Error>;
   readonly getThreadSnapshot: (threadId: ThreadId) => Effect.Effect<
     {
       readonly schemaVersion: number;
@@ -8195,7 +8202,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
     );
 
     const getUnreadableThreadIds = Effect.fn("ProjectionStore.getUnreadableThreadIds")(
-      function* () {
+      function* (options: Parameters<ProjectionStoreV2Shape["getUnreadableThreadIds"]>[0] = {}) {
+        const stripe = options.stripe ?? { index: 0, count: 1 };
         const actualThreadIds = new Set<ThreadId>();
         const unreadable = new Set<ThreadId>();
         const forkChildren = new Map<ThreadId, Array<ThreadId>>();
@@ -8290,59 +8298,66 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           },
         ];
         const pageSize = 500;
+        const pages: Array<{ readonly table: (typeof tables)[number]; readonly page: number }> = [];
         for (const table of tables) {
-          let afterRowId = 0;
-          while (true) {
-            const rows = yield* sql<{
-              readonly row_id: number;
-              readonly entity_id: string;
-              readonly thread_id: string | null;
-              readonly target_thread_id: string | null;
-              readonly payload_json: string;
-            }>`
-              SELECT rowid AS row_id, ${sql(table.id)} AS entity_id,
-                ${sql(table.name === "context_transfers" ? "source_thread_id" : "thread_id")} AS thread_id,
-                ${table.name === "context_transfers" ? sql`target_thread_id` : sql`NULL`} AS target_thread_id,
-                payload_json
-              FROM ${sql(`orchestration_v2_projection_${table.name}`)}
-              WHERE rowid > ${afterRowId}
-              ORDER BY rowid ASC LIMIT ${pageSize}
-            `;
-            for (const row of rows) {
-              if (table.name === "threads") actualThreadIds.add(ThreadId.make(row.entity_id));
-              const decoded = yield* Effect.exit(
-                Effect.suspend(() => table.decode(row.payload_json, row.entity_id)),
-              );
-              if (decoded._tag === "Success") continue;
-              if (table.name === "provider_sessions") {
-                const bindings = yield* sql<{ readonly thread_id: string }>`
-                  SELECT thread_id FROM orchestration_v2_projection_provider_session_bindings
-                  WHERE provider_session_id = ${row.entity_id}
-                `;
-                for (const binding of bindings) unreadable.add(ThreadId.make(binding.thread_id));
-              } else {
-                if (row.thread_id !== null) unreadable.add(ThreadId.make(row.thread_id));
-                if (row.target_thread_id !== null)
-                  unreadable.add(ThreadId.make(row.target_thread_id));
-              }
-              if (table.name === "provider_threads") {
-                const owners = yield* sql<{ readonly thread_id: string }>`
-                  SELECT thread_id FROM orchestration_v2_projection_nodes
-                  WHERE node_id = (
-                    SELECT owner_node_id FROM orchestration_v2_projection_provider_threads
-                    WHERE provider_thread_id = ${row.entity_id}
-                  )
-                  UNION
-                  SELECT thread_id FROM orchestration_v2_projection_subagents
-                  WHERE provider_thread_id = ${row.entity_id}
-                `;
-                for (const owner of owners) unreadable.add(ThreadId.make(owner.thread_id));
-              }
+          const [last] = yield* sql<{ readonly row_id: number | null }>`
+            SELECT max(rowid) AS row_id FROM ${sql(`orchestration_v2_projection_${table.name}`)}
+          `;
+          const pageCount = Math.ceil((last?.row_id ?? 0) / pageSize);
+          for (let page = 0; page < pageCount; page += 1) {
+            // Every reader needs all threads, to tell which ones are there and what they forked.
+            if (table.name === "threads" || page % stripe.count === stripe.index) {
+              pages.push({ table, page });
             }
-            if (rows.length < pageSize) break;
-            afterRowId = rows[rows.length - 1]!.row_id;
-            yield* Effect.yieldNow;
           }
+        }
+        for (const [done, { table, page }] of pages.entries()) {
+          const rows = yield* sql<{
+            readonly entity_id: string;
+            readonly thread_id: string | null;
+            readonly target_thread_id: string | null;
+            readonly payload_json: string;
+          }>`
+            SELECT ${sql(table.id)} AS entity_id,
+              ${sql(table.name === "context_transfers" ? "source_thread_id" : "thread_id")} AS thread_id,
+              ${table.name === "context_transfers" ? sql`target_thread_id` : sql`NULL`} AS target_thread_id,
+              payload_json
+            FROM ${sql(`orchestration_v2_projection_${table.name}`)}
+            WHERE rowid > ${page * pageSize} AND rowid <= ${(page + 1) * pageSize}
+          `;
+          for (const row of rows) {
+            if (table.name === "threads") actualThreadIds.add(ThreadId.make(row.entity_id));
+            const decoded = yield* Effect.exit(
+              Effect.suspend(() => table.decode(row.payload_json, row.entity_id)),
+            );
+            if (decoded._tag === "Success") continue;
+            if (table.name === "provider_sessions") {
+              const bindings = yield* sql<{ readonly thread_id: string }>`
+                SELECT thread_id FROM orchestration_v2_projection_provider_session_bindings
+                WHERE provider_session_id = ${row.entity_id}
+              `;
+              for (const binding of bindings) unreadable.add(ThreadId.make(binding.thread_id));
+            } else {
+              if (row.thread_id !== null) unreadable.add(ThreadId.make(row.thread_id));
+              if (row.target_thread_id !== null)
+                unreadable.add(ThreadId.make(row.target_thread_id));
+            }
+            if (table.name === "provider_threads") {
+              const owners = yield* sql<{ readonly thread_id: string }>`
+                SELECT thread_id FROM orchestration_v2_projection_nodes
+                WHERE node_id = (
+                  SELECT owner_node_id FROM orchestration_v2_projection_provider_threads
+                  WHERE provider_thread_id = ${row.entity_id}
+                )
+                UNION
+                SELECT thread_id FROM orchestration_v2_projection_subagents
+                WHERE provider_thread_id = ${row.entity_id}
+              `;
+              for (const owner of owners) unreadable.add(ThreadId.make(owner.thread_id));
+            }
+          }
+          options.onFraction?.((done + 1) / pages.length);
+          yield* Effect.yieldNow;
         }
         const pending = [
           ...unreadable,

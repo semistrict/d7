@@ -141,6 +141,12 @@ export type DesktopWindowError =
 export type MainWindowZoomDirection = "in" | "out" | "reset";
 export type MainWindowContentsCommand = "reload" | "forceReload" | "toggleDevTools";
 
+export interface SplashStatus {
+  readonly message: string;
+  /** Shows a progress bar in place of the spinner. From 0 to 1. */
+  readonly fraction?: number;
+}
+
 export class DesktopWindow extends Context.Service<
   DesktopWindow,
   {
@@ -149,7 +155,7 @@ export class DesktopWindow extends Context.Service<
     readonly revealOrCreateMain: Effect.Effect<Electron.BrowserWindow, DesktopWindowError>;
     readonly activate: Effect.Effect<void, DesktopWindowError>;
     readonly createMainIfBackendReady: Effect.Effect<void, DesktopWindowError>;
-    readonly showConnectingSplash: (status?: () => string) => Effect.Effect<void>;
+    readonly showConnectingSplash: (status?: () => SplashStatus) => Effect.Effect<void>;
     readonly handleBackendReady: (httpBaseUrl: URL) => Effect.Effect<void, DesktopWindowError>;
     readonly handleBackendNotReady: Effect.Effect<void>;
     readonly flushMainWindowBounds: Effect.Effect<void>;
@@ -375,7 +381,7 @@ function returnToDisplayAfterRestore(
 function buildConnectingSplashDataUrl(
   shouldUseDarkColors: boolean,
   progress: DatabaseMigrationProgress | null,
-  status?: () => string,
+  status?: SplashStatus,
 ): string {
   const background = getInitialWindowBackgroundColor(shouldUseDarkColors);
   const label = shouldUseDarkColors ? "#9ca3af" : "#6b7280";
@@ -383,8 +389,21 @@ function buildConnectingSplashDataUrl(
   const track = shouldUseDarkColors ? "rgba(248,250,252,0.18)" : "rgba(31,41,55,0.18)";
   const message = progress
     ? `Finishing update · step ${progress.current} of ${progress.total}<br><span${progress.long ? "" : ' style="visibility:hidden"'}>This step can take a while.</span>`
-    : escapeHtml(status?.() ?? "Connecting to WSL…");
-  const html = renderHtml(connectingTemplate, { background, label, accent, track, message });
+    : escapeHtml(status?.message ?? "Connecting to WSL…");
+  const percent =
+    progress || status?.fraction === undefined ? null : Math.floor(status.fraction * 100);
+  const indicator =
+    percent === null
+      ? '<div class="spinner"></div>'
+      : `<div class="bar" role="progressbar" aria-valuenow="${percent}"><div style="width:${percent}%"></div></div>`;
+  const html = renderHtml(connectingTemplate, {
+    background,
+    label,
+    accent,
+    track,
+    indicator,
+    message: percent === null ? message : `${message}<br>${percent}%`,
+  });
   return `data:text/html;charset=utf-8,${encodeURIComponent(html)}`;
 }
 
@@ -1383,7 +1402,7 @@ export const make = Effect.gen(function* () {
   }).pipe(Effect.withSpan("desktop.window.createMainIfBackendReady"));
 
   const showConnectingSplash = Effect.fn("desktop.window.showConnectingSplash")(
-    function* (status?: () => string) {
+    function* (status?: () => SplashStatus) {
       if (yield* Ref.get(desktopState.quitting)) return;
       const existingSplash = yield* Ref.get(splashWindowRef);
       if (Option.isSome(existingSplash)) return;
@@ -1422,7 +1441,7 @@ export const make = Effect.gen(function* () {
         Effect.gen(function* () {
           if (splash.isDestroyed() || (yield* Ref.get(desktopState.quitting))) return;
           const progress = yield* Ref.get(desktopState.databaseMigrationProgress);
-          const url = buildConnectingSplashDataUrl(shouldUseDarkColors, progress, status);
+          const url = buildConnectingSplashDataUrl(shouldUseDarkColors, progress, status?.());
           if (url === renderedUrl) return;
           const loaded = yield* Effect.promise(() =>
             splash.loadURL(url).then(

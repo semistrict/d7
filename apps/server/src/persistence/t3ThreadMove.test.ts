@@ -198,6 +198,67 @@ suite("T3 Code thread move", (it) => {
     }),
   );
 
+  it.effect("splits a whole database between a new Dockyard database and T3 Code", () =>
+    Effect.gen(function* () {
+      const { source, destination, backups, original, target } = yield* paths;
+      {
+        using db = new NodeSqlite.DatabaseSync(original);
+        bindSession(db, "launch-check-other");
+        // A deleted thread keeps its rows in T3 Code, which still has its worktree to clean up.
+        db.exec(`UPDATE orchestration_v2_projection_threads SET deleted_at='2026-12-01T00:00:00.000Z',
+            payload_json=json_set(payload_json,'$.deletedAt','2026-12-01T00:00:00.000Z')
+            WHERE thread_id='launch-check-other';
+          INSERT INTO auth_pairing_links(id,credential,method,scopes,subject,created_at,expires_at)
+            VALUES ('link','secret','one-time-token','[]','owner','2026-12-01','2026-12-02')`);
+      }
+      const steps: Array<string> = [];
+      let last = 0;
+      yield* moveT3Threads(source, destination, backups, {
+        onProgress: ({ step, fraction }) => {
+          assert.isAtLeast(fraction, last);
+          last = fraction;
+          if (steps.at(-1) !== step) steps.push(step);
+        },
+      });
+      assert.deepEqual(steps, ["backup", "import", "verify", "remove"]);
+      assert.equal(last, 1);
+
+      const backup = NodePath.join(backups, "t3.sqlite");
+      using saved = new NodeSqlite.DatabaseSync(backup, { readOnly: true });
+      // Dockyard's own migrations can add columns.
+      const rows = (path: string, table: string, threads: string) => {
+        const columns = saved.prepare("SELECT name FROM pragma_table_info(?)").all(table);
+        using db = new NodeSqlite.DatabaseSync(path, { readOnly: true });
+        return db
+          .prepare(
+            `SELECT ${columns.map(({ name }) => name).join()} FROM ${table} WHERE ${threads} ORDER BY rowid`,
+          )
+          .all();
+      };
+      const stays = "thread_id = 'launch-check-other'";
+      const moves = "thread_id <> 'launch-check-other'";
+      for (const table of [
+        "orchestration_v2_projection_threads",
+        "orchestration_v2_projection_messages",
+        "orchestration_v2_projection_turn_items",
+        "orchestration_v2_projection_provider_session_bindings",
+        "orchestration_v2_projection_provider_sessions",
+      ]) {
+        assert.deepEqual(rows(original, table, "true"), rows(backup, table, stays), table);
+        assert.deepEqual(rows(target, table, "true"), rows(backup, table, moves), table);
+      }
+      assert.equal(count(original, "auth_pairing_links"), 1);
+      assert.equal(count(target, "auth_pairing_links"), 0);
+      assert.equal(
+        count(
+          original,
+          "orchestration_events WHERE event_type = 'thread.deleted' AND stream_version = 0",
+        ),
+        1,
+      );
+    }),
+  );
+
   it.effect("retains every original if Dockyard cannot decode an imported message", () =>
     Effect.gen(function* () {
       const { source, destination, backups, original } = yield* paths;
@@ -214,17 +275,22 @@ suite("T3 Code thread move", (it) => {
     }),
   );
 
-  it.effect("rolls back source cleanup if interrupted after a durable import", () =>
+  it.effect("keeps T3 Code's database, and adds none, if removal fails", () =>
     Effect.gen(function* () {
       const { source, destination, backups, original, target } = yield* paths;
       {
         using db = new NodeSqlite.DatabaseSync(original);
-        db.exec(`CREATE TRIGGER stop_removal BEFORE DELETE ON orchestration_v2_projection_threads
-          BEGIN SELECT RAISE(ABORT,'cannot remove'); END`);
+        db.exec(`CREATE TRIGGER stop_removal BEFORE INSERT ON orchestration_events
+          WHEN new.event_type = 'thread.deleted' BEGIN SELECT RAISE(ABORT,'cannot remove'); END`);
       }
       const failure = yield* Effect.flip(moveT3Threads(source, destination, backups));
       assert.equal(failure._tag === "ThreadMoveError" && failure.stage, "remove");
-      for (const file of [original, target, NodePath.join(backups, "t3.sqlite")]) {
+      assert.isFalse(NodeFS.existsSync(target));
+      assert.deepEqual(
+        NodeFS.readdirSync(source).filter((name) => name.includes("dockyard-move")),
+        [],
+      );
+      for (const file of [original, NodePath.join(backups, "t3.sqlite")]) {
         assert.equal(count(file, "orchestration_v2_projection_messages"), 3);
         assert.equal(count(file, "orchestration_v2_projection_threads"), 2);
       }

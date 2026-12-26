@@ -2,6 +2,7 @@
 import * as NodeChildProcess from "node:child_process";
 import * as NodeSqlite from "node:sqlite";
 import { MINI_ORB_THREAD_ID } from "@t3tools/contracts/realtimeVoice";
+import type { ThreadMoveProgress } from "@t3tools/contracts/server";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
@@ -65,7 +66,13 @@ export const offerThreadMove = Effect.fn("desktop.offerThreadMove")(
     const backups = path.join(environment.stateDir, "thread-backups");
     yield* fs.makeDirectory(backups, { recursive: true, mode: 0o700 });
     const backup = path.join(backups, yield* (yield* SecureRandom.SecureRandom).uuidV4());
-    let status = m(msg("Backing up local data…"));
+    const messages = {
+      backup: m(msg("Backing up local data…")),
+      import: m(msg("Moving T3 Code threads…")),
+      verify: m(msg("Verifying imported threads…")),
+      remove: m(msg("Removing verified threads from T3 Code…")),
+    };
+    let status: DesktopWindow.SplashStatus = { message: messages.backup, fraction: 0 };
     yield* (yield* DesktopWindow.DesktopWindow).showConnectingSplash(() => status);
     const moved = yield* Effect.tryPromise({
       try: (signal) =>
@@ -81,10 +88,8 @@ export const offerThreadMove = Effect.fn("desktop.offerThreadMove")(
               signal,
             },
           );
-          worker.on("message", (step) => {
-            if (step === "import") status = m(msg("Moving T3 Code threads…"));
-            if (step === "verify") status = m(msg("Verifying imported threads…"));
-            if (step === "remove") status = m(msg("Removing verified threads from T3 Code…"));
+          worker.on("message", (progress: ThreadMoveProgress) => {
+            status = { message: messages[progress.step], fraction: progress.fraction };
           });
           worker.once("error", reject);
           worker.once("exit", (code) => {
@@ -97,7 +102,7 @@ export const offerThreadMove = Effect.fn("desktop.offerThreadMove")(
       Effect.tapError((error) => Effect.logWarning("Thread move failed", error)),
       Effect.isSuccess,
     );
-    status = environment.displayName;
+    status = { message: environment.displayName };
     yield* dialog.showMessageBox({
       type: moved ? "info" : "warning",
       message: moved

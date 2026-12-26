@@ -33,10 +33,23 @@
         border-radius: 50%;
         animation: spin 0.8s linear infinite;
       }
+      .bar {
+        width: 240px;
+        height: 6px;
+        border-radius: 3px;
+        background: __track__;
+        overflow: hidden;
+      }
+      .bar > div {
+        height: 100%;
+        border-radius: 3px;
+        background: __accent__;
+      }
       .label {
         font-size: 13px;
         text-align: center;
         line-height: 1.5;
+        font-variant-numeric: tabular-nums;
       }
       @keyframes spin {
         to {
@@ -46,7 +59,7 @@
     </style>
   </head>
   <body>
-    <div class="spinner"></div>
+    __indicator__
     <div class="label">__message__</div>
   </body>
 </html>

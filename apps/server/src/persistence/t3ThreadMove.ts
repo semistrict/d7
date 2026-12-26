@@ -2,14 +2,17 @@
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import * as NodeSqlite from "node:sqlite";
+import * as NodeStreamPromises from "node:stream/promises";
 
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { OrchestrationV2AppThreadJson } from "@t3tools/contracts/orchestrationV2";
-import { MINI_ORB_THREAD_ID } from "@t3tools/contracts/realtimeVoice";
+import type { ThreadMoveProgress } from "@t3tools/contracts/server";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Ref from "effect/Ref";
+import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 
 import {
@@ -19,47 +22,23 @@ import {
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ServerOwnership from "../serverOwnership.ts";
 import { adoptT3MigrationHistory, planT3MigrationHistory } from "./adoptT3MigrationHistory.ts";
+import * as DatabaseMigrationProgress from "./DatabaseMigrationProgress.ts";
 import { BUILD_MIGRATION_HEAD } from "./Migrations.ts";
 import { initializeV2Database } from "./initializeV2Database.ts";
+import {
+  advanceSnapshot,
+  beginOfflineWrite,
+  HISTORY_TABLES,
+  keepOnlyThreads,
+  selectMovingThreads,
+  THREADS,
+  TRANSFERS,
+  writeWithoutThreads,
+} from "./splitThreadHistory.ts";
 import * as Sqlite from "./Sqlite.ts";
 
-const threads = "orchestration_v2_projection_threads";
-// Counts and search are maintained by triggers. Never transplant queued effects, credentials,
-// scheduled tasks, or environment state into the receiving server.
-const historyTables = [
-  threads,
-  "orchestration_v2_projection_runs",
-  "orchestration_v2_projection_run_attempts",
-  "orchestration_v2_projection_nodes",
-  "orchestration_v2_projection_provider_session_bindings",
-  "orchestration_v2_projection_provider_threads",
-  "orchestration_v2_projection_provider_turns",
-  "orchestration_v2_projection_runtime_requests",
-  "orchestration_v2_projection_messages",
-  "orchestration_v2_projection_next_turn_messages",
-  "orchestration_v2_projection_plans",
-  "orchestration_v2_projection_turn_items",
-  "orchestration_v2_turn_item_positions",
-  "orchestration_v2_projection_subagents",
-  "orchestration_v2_projection_checkpoint_scopes",
-  "orchestration_v2_projection_checkpoints",
-  "orchestration_v2_projection_context_handoffs",
-  "orchestration_v2_legacy_imports",
-  "projection_thread_messages",
-  "projection_thread_pull_requests",
-  "projection_thread_sessions",
-  "projection_threads",
-  "mcp_app_model_context",
-];
-const transfers = "orchestration_v2_projection_context_transfers";
 const transferFilter = "source_thread_id IN moving OR target_thread_id IN moving";
 const decodeThread = Schema.decodeUnknownSync(Schema.fromJsonString(OrchestrationV2AppThreadJson));
-
-function checkDatabase(db: NodeSqlite.DatabaseSync) {
-  if (db.prepare("PRAGMA quick_check(1)").get()?.quick_check !== "ok") {
-    throw new Error("SQLite integrity check failed");
-  }
-}
 
 function checkT3History(db: NodeSqlite.DatabaseSync) {
   const plan = planT3MigrationHistory(
@@ -79,11 +58,45 @@ function checkDockyardHead(path: string) {
   if (Number(head) > BUILD_MIGRATION_HEAD) throw new Error("Database is newer than this build");
 }
 
-async function snapshot(path: string, output: string) {
-  using reader = new NodeSqlite.DatabaseSync(path, { readOnly: true });
-  await NodeSqlite.backup(reader, output, { rate: 2048 });
-  using saved = new NodeSqlite.DatabaseSync(output, { readOnly: true });
-  checkDatabase(saved);
+/** Leaves everything in the main file, so that it can be copied and replaced like any other. */
+function settleDatabaseFile(path: string) {
+  using db = new NodeSqlite.DatabaseSync(path);
+  if (Number(db.prepare("PRAGMA wal_checkpoint(TRUNCATE)").get()?.busy) !== 0) {
+    throw new Error("Another program is reading the database");
+  }
+}
+
+const fileStamp = (path: string) => {
+  const { mtimeNs, size } = NodeFS.statSync(path, { bigint: true });
+  return `${mtimeNs}:${size}`;
+};
+
+/** Copies a settled database file, at once where the file system can share the data. */
+async function copyDatabaseFile(from: string, to: string, onFraction?: (fraction: number) => void) {
+  try {
+    NodeFS.copyFileSync(
+      from,
+      to,
+      NodeFS.constants.COPYFILE_EXCL | NodeFS.constants.COPYFILE_FICLONE_FORCE,
+    );
+    return;
+  } catch {
+    // Not every platform and file system can. A real problem fails the copy below as well.
+    NodeFS.rmSync(to, { force: true });
+  }
+  const { size } = NodeFS.statSync(from);
+  let copied = 0;
+  await NodeStreamPromises.pipeline(
+    NodeFS.createReadStream(from, { highWaterMark: 8 * 1024 * 1024 }),
+    async function* (chunks) {
+      for await (const chunk of chunks) {
+        yield chunk;
+        copied += chunk.length;
+        onFraction?.(copied / size);
+      }
+    },
+    NodeFS.createWriteStream(to, { flags: "wx", flush: true }),
+  );
 }
 
 function copyAttachments(source: string, destination: string, backupDir: string, ids: string[]) {
@@ -112,46 +125,30 @@ function copyAttachments(source: string, destination: string, backupDir: string,
   }
 }
 
-function selectThreads(db: NodeSqlite.DatabaseSync) {
-  // Run forks read through their parents, even after the parent was deleted.
-  db.exec("CREATE TEMP TABLE moving(thread_id TEXT PRIMARY KEY)");
-  db.prepare(`
-    INSERT INTO moving
-    WITH RECURSIVE history(id) AS (
-      SELECT thread_id FROM ${threads} WHERE deleted_at IS NULL AND thread_id <> ?
-      UNION
-      SELECT parent.thread_id FROM history
-      JOIN ${threads} child ON child.thread_id = history.id
-      JOIN ${threads} parent ON parent.thread_id = json_extract(child.payload_json, '$.forkedFrom.threadId')
-      WHERE json_extract(child.payload_json, '$.forkedFrom.type') = 'run'
-    ) SELECT id FROM history
-  `).run(MINI_ORB_THREAD_ID);
-  return db
-    .prepare("SELECT thread_id FROM moving")
-    .all()
-    .map((row) => String(row.thread_id));
-}
-
-function advanceSnapshot(db: NodeSqlite.DatabaseSync) {
-  // Reconnecting clients need a fresh snapshot across an offline bulk change.
-  db.exec(`
-    INSERT INTO orchestration_v2_projection_metadata(projection_name, schema_version, last_sequence, updated_at)
-    SELECT 'event-log-pruned-through', schema_version, (SELECT max(sequence) FROM orchestration_events), datetime('now')
-    FROM orchestration_v2_projection_metadata WHERE projection_name = 'thread-projections'
-    ON CONFLICT(projection_name) DO UPDATE SET last_sequence = excluded.last_sequence, updated_at = excluded.updated_at;
-    UPDATE orchestration_v2_projection_metadata SET last_sequence = (SELECT max(sequence) FROM orchestration_events)
-    WHERE projection_name = 'thread-projections';
-  `);
+/** Checks that every moving thread is there, with its project. */
+function checkThreads(db: NodeSqlite.DatabaseSync, expected: number) {
+  let verified = 0;
+  for (const row of db
+    .prepare(`SELECT t.thread_id, t.project_id, t.payload_json, t.deleted_at
+    FROM ${THREADS} t JOIN projection_projects p USING(project_id)
+    WHERE t.thread_id IN moving AND (p.deleted_at IS NULL OR t.deleted_at IS NOT NULL)`)
+    .iterate()) {
+    const thread = decodeThread(row.payload_json);
+    if (
+      thread.id !== row.thread_id ||
+      thread.projectId !== row.project_id ||
+      (thread.deletedAt === null) !== (row.deleted_at === null)
+    ) {
+      throw new Error("Inconsistent imported thread");
+    }
+    verified++;
+  }
+  if (verified !== expected) throw new Error("Incomplete import");
 }
 
 function importHistory(db: NodeSqlite.DatabaseSync, staged: string, ids: string[]) {
   db.prepare("ATTACH DATABASE ? AS incoming").run(staged);
-  db.exec(
-    "PRAGMA synchronous = FULL; PRAGMA fullfsync = ON; PRAGMA cache_size = -65536; BEGIN IMMEDIATE",
-  );
-  db.exec("CREATE TEMP TABLE moving(thread_id TEXT PRIMARY KEY)");
-  const select = db.prepare("INSERT INTO moving VALUES (?)");
-  for (const id of ids) select.run(id);
+  beginOfflineWrite(db, ids);
   db.exec(`
     CREATE TEMP TABLE projects AS
     SELECT p.project_id, coalesce((
@@ -160,11 +157,11 @@ function importHistory(db: NodeSqlite.DatabaseSync, staged: string, ids: string[
       ORDER BY existing.project_id = p.project_id DESC, existing.created_at LIMIT 1
     ), p.project_id) AS target
     FROM incoming.projection_projects p
-    WHERE p.project_id IN (SELECT project_id FROM incoming.${threads} WHERE thread_id IN moving);
+    WHERE p.project_id IN (SELECT project_id FROM incoming.${THREADS} WHERE thread_id IN moving);
   `);
   if (
     db
-      .prepare(`SELECT 1 FROM incoming.${threads} t
+      .prepare(`SELECT 1 FROM incoming.${THREADS} t
     LEFT JOIN projects p USING(project_id) LEFT JOIN projection_projects existing ON existing.project_id = p.target
     JOIN incoming.projection_projects original ON original.project_id = t.project_id
     WHERE t.thread_id IN moving AND existing.project_id IS NOT NULL
@@ -187,8 +184,8 @@ function importHistory(db: NodeSqlite.DatabaseSync, staged: string, ids: string[
     ON CONFLICT(provider_session_id) DO NOTHING;
   `);
   const counts = new Map<string, number>();
-  for (const table of [...historyTables, transfers]) {
-    const where = table === transfers ? transferFilter : "thread_id IN moving";
+  for (const table of [...HISTORY_TABLES, TRANSFERS]) {
+    const where = table === TRANSFERS ? transferFilter : "thread_id IN moving";
     const expected = db
       .prepare(`SELECT count(*) AS n FROM incoming.${table} WHERE ${where}`)
       .get()?.n;
@@ -199,8 +196,8 @@ function importHistory(db: NodeSqlite.DatabaseSync, staged: string, ids: string[
     counts.set(table, Number(expected));
   }
   db.exec(`
-    UPDATE ${threads} SET project_id = p.target, payload_json = json_set(payload_json, '$.projectId', p.target)
-      FROM projects p WHERE ${threads}.project_id = p.project_id AND p.project_id <> p.target AND thread_id IN moving;
+    UPDATE ${THREADS} SET project_id = p.target, payload_json = json_set(payload_json, '$.projectId', p.target)
+      FROM projects p WHERE ${THREADS}.project_id = p.project_id AND p.project_id <> p.target AND thread_id IN moving;
     UPDATE projection_threads SET project_id = p.target FROM projects p
       WHERE projection_threads.project_id = p.project_id AND p.project_id <> p.target AND thread_id IN moving;
   `);
@@ -225,72 +222,25 @@ function importHistory(db: NodeSqlite.DatabaseSync, staged: string, ids: string[
   advanceSnapshot(db);
   const verify = () => {
     for (const [table, count] of counts) {
-      const where = table === transfers ? transferFilter : "thread_id IN moving";
+      const where = table === TRANSFERS ? transferFilter : "thread_id IN moving";
       if (db.prepare(`SELECT count(*) AS n FROM main.${table} WHERE ${where}`).get()?.n !== count) {
         throw new Error("Incomplete thread history");
       }
     }
-    let verified = 0;
-    for (const row of db
-      .prepare(`SELECT t.thread_id, t.project_id, t.payload_json, t.deleted_at
-      FROM ${threads} t JOIN projection_projects p USING(project_id)
-      WHERE t.thread_id IN moving AND (p.deleted_at IS NULL OR t.deleted_at IS NOT NULL)`)
-      .iterate()) {
-      const thread = decodeThread(row.payload_json);
-      if (
-        thread.id !== row.thread_id ||
-        thread.projectId !== row.project_id ||
-        (thread.deletedAt === null) !== (row.deleted_at === null)
-      ) {
-        throw new Error("Inconsistent imported thread");
-      }
-      verified++;
-    }
-    if (verified !== ids.length) throw new Error("Incomplete import");
+    checkThreads(db, ids.length);
   };
   verify();
   db.exec("COMMIT");
-  checkDatabase(db);
-  verify();
 }
 
-function removeHistory(db: NodeSqlite.DatabaseSync) {
-  // T3's cleanup considers deleted projections permission to remove worktrees and checkpoint
-  // refs. Leave only deletion events for reconnecting clients, never ownership tombstones.
-  db.exec(`
-    DELETE FROM orchestration_events WHERE aggregate_kind = 'thread' AND stream_id IN moving;
-    INSERT INTO orchestration_events(event_id, aggregate_kind, stream_id, stream_version, event_type,
-      occurred_at, actor_kind, payload_json, metadata_json, application_event_version)
-    SELECT lower(hex(randomblob(16))), 'thread', thread_id, 0, 'thread.deleted',
-      strftime('%Y-%m-%dT%H:%M:%fZ','now'), 'server',
-      json_remove(json_set(payload_json, '$.deletedAt', strftime('%Y-%m-%dT%H:%M:%fZ','now'), '$.title', 'Deleted thread'), '$.guestShare'),
-      '{}', 2 FROM ${threads} WHERE thread_id IN moving;
-    DELETE FROM orchestration_command_receipts WHERE aggregate_kind = 'thread' AND aggregate_id IN moving;
-    DELETE FROM ${transfers} WHERE ${transferFilter};
-  `);
-  const exists = db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name = ?");
-  for (const table of [
-    ...historyTables.toReversed(),
-    "orchestration_v2_thread_launch_workflows",
-    "orchestration_v2_effect_outbox",
-    "orchestration_v2_events",
-    "orchestration_v2_command_receipts",
-    "provider_session_runtime",
-    "pending_settle_scripts",
-  ]) {
-    if (exists.get(table)) db.exec(`DELETE FROM ${table} WHERE thread_id IN moving`);
-  }
-  db.exec(`
-    DELETE FROM orchestration_v2_projection_provider_sessions WHERE thread_id IN moving AND NOT EXISTS (
-      SELECT 1 FROM orchestration_v2_projection_provider_session_bindings b
-      WHERE b.provider_session_id = orchestration_v2_projection_provider_sessions.provider_session_id
-    );
-  `);
-  if (db.prepare(`SELECT 1 FROM ${threads} WHERE thread_id IN moving LIMIT 1`).get()) {
-    throw new Error("Incomplete source cleanup");
-  }
-  advanceSnapshot(db);
-  db.exec("COMMIT");
+/** Moves a settled database to where an app reads it, in place of any that is there. */
+function installDatabaseFile(from: string, path: string) {
+  const file = NodeFS.openSync(from, "r+");
+  NodeFS.fsyncSync(file);
+  NodeFS.closeSync(file);
+  // Empty once settled, and SQLite must not read them into the new file.
+  for (const suffix of ["-wal", "-shm"]) NodeFS.rmSync(path + suffix, { force: true });
+  NodeFS.renameSync(from, path);
 }
 
 export class ThreadMoveError extends Schema.TaggedError<ThreadMoveError>()("ThreadMoveError", {
@@ -298,82 +248,132 @@ export class ThreadMoveError extends Schema.TaggedError<ThreadMoveError>()("Thre
   cause: Schema.Defect(),
 }) {}
 
+// Each step's share of the whole, by the time it takes for a library of several gigabytes.
+const STEP_SPANS = {
+  backup: [0, 0.1],
+  import: [0.1, 0.5],
+  verify: [0.5, 0.85],
+  remove: [0.85, 1],
+} as const;
+
+const migrateDatabase = Effect.fn("migrateDatabase")(
+  function* (path: string, onFraction?: (fraction: number) => void) {
+    const { current } = yield* DatabaseMigrationProgress.DatabaseMigrationProgress;
+    yield* Ref.get(current).pipe(
+      Effect.map((step) => step && onFraction?.((step.current - 1) / step.total)),
+      Effect.repeat(Schedule.spaced("1 second")),
+      Effect.forkScoped,
+    );
+    yield* Effect.void.pipe(Effect.provide(Sqlite.layerFromPath(path)));
+  },
+  Effect.scoped,
+  Effect.provide(DatabaseMigrationProgress.layer),
+);
+
+/** The threads in a database that this build cannot show. */
+export type FindUnreadableThreads = (
+  path: string,
+  onFraction: (fraction: number) => void,
+) => Effect.Effect<ReadonlyArray<string>, ThreadMoveError>;
+
+export const findUnreadableThreads = Effect.fn("findUnreadableThreads")(
+  function* (
+    _path: string,
+    onFraction: (fraction: number) => void,
+    stripe?: ProjectionStore.RowStripe,
+  ) {
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    return yield* projections.getUnreadableThreadIds({ stripe, onFraction });
+  },
+  (effect, path) =>
+    effect.pipe(
+      Effect.provide(
+        ProjectionStore.layer.pipe(
+          Layer.provide(
+            Layer.merge(NodeCrypto.layerDigest, NodeSqliteClient.layer({ filename: path })),
+          ),
+        ),
+      ),
+      Effect.mapError((cause) => new ThreadMoveError({ stage: "verify", cause })),
+    ),
+);
+
 export const moveT3Threads = Effect.fn("moveT3Threads")(function* (
   source: string,
   destination: string,
   backupDir: string,
-  progress?: (step: "import" | "verify" | "remove") => void,
+  options: {
+    readonly onProgress?: (progress: ThreadMoveProgress) => void;
+    readonly findUnreadable?: FindUnreadableThreads;
+  } = {},
 ) {
   const fs = yield* FileSystem.FileSystem;
   const sourcePath = NodePath.join(source, "statev2.sqlite");
   const destinationPath = NodePath.join(destination, "statev2.sqlite");
+  const report = (step: ThreadMoveProgress["step"], within: number) => {
+    const [start, end] = STEP_SPANS[step];
+    options.onProgress?.({ step, fraction: start + (end - start) * within });
+  };
+  const attempt = <A>(stage: string, run: () => A | Promise<A>) =>
+    Effect.tryPromise({
+      try: async () => run(),
+      catch: (cause) => new ThreadMoveError({ stage, cause }),
+    });
+
   yield* ServerOwnership.holdServerOwnershipLock(NodePath.join(source, "server-runtime.json"));
   yield* ServerOwnership.holdServerOwnershipLock(NodePath.join(destination, "server-runtime.json"));
-  const db = yield* Effect.acquireRelease(
-    Effect.try({
-      try: () => {
-        if (!NodeFS.lstatSync(sourcePath).isFile()) throw new Error("Invalid source");
-        return new NodeSqlite.DatabaseSync(sourcePath);
-      },
-      catch: (cause) => new ThreadMoveError({ stage: "open", cause }),
-    }),
-    (db) => Effect.sync(() => db.close()),
-  );
-  const ids = yield* Effect.try({
-    try: () => {
-      db.exec(
-        "PRAGMA synchronous = FULL; PRAGMA fullfsync = ON; PRAGMA cache_size = -65536; BEGIN IMMEDIATE",
-      );
-      checkT3History(db);
-      return selectThreads(db);
-    },
-    catch: (cause) => new ThreadMoveError({ stage: "select", cause }),
+  yield* attempt("open", () => {
+    if (!NodeFS.lstatSync(sourcePath).isFile()) throw new Error("Invalid source");
+  });
+  const ids = yield* attempt("select", () => {
+    using db = new NodeSqlite.DatabaseSync(sourcePath, { readOnly: true });
+    checkT3History(db);
+    return selectMovingThreads(db);
   });
   if (ids.length === 0) return;
+
+  report("backup", 0);
   yield* fs.makeDirectory(backupDir, { mode: 0o700 });
   const backupPath = NodePath.join(backupDir, "t3.sqlite");
   yield* initializeV2Database(destinationPath);
-  yield* Effect.tryPromise({
-    try: async () => {
-      await snapshot(sourcePath, backupPath);
-      if (NodeFS.existsSync(destinationPath)) {
-        checkDockyardHead(destinationPath);
-        await snapshot(destinationPath, NodePath.join(backupDir, "dockyard.sqlite"));
-      }
-    },
-    catch: (cause) => new ThreadMoveError({ stage: "backup", cause }),
+  const merging = NodeFS.existsSync(destinationPath);
+  const sourceStamp = yield* attempt("backup", async () => {
+    settleDatabaseFile(sourcePath);
+    const stamp = fileStamp(sourcePath);
+    await copyDatabaseFile(sourcePath, backupPath, (fraction) => report("backup", fraction));
+    if (merging) {
+      checkDockyardHead(destinationPath);
+      settleDatabaseFile(destinationPath);
+      await copyDatabaseFile(destinationPath, NodePath.join(backupDir, "dockyard.sqlite"));
+    }
+    return stamp;
   });
-  progress?.("import");
+
+  report("import", 0);
   const workDir = yield* fs.makeTempDirectoryScoped({ directory: backupDir });
   const staged = NodePath.join(workDir, "staging.sqlite");
-  yield* Effect.try({
-    try: () => NodeFS.copyFileSync(backupPath, staged, NodeFS.constants.COPYFILE_FICLONE),
-    catch: (cause) => new ThreadMoveError({ stage: "stage", cause }),
-  });
+  yield* attempt("stage", () => copyDatabaseFile(backupPath, staged));
   yield* adoptT3MigrationHistory().pipe(
     Effect.provide(NodeSqliteClient.layer({ filename: staged })),
   );
-  for (const path of [staged, destinationPath]) {
-    yield* Effect.void.pipe(Effect.provide(Sqlite.layerFromPath(path)));
-  }
-  yield* Effect.try({
-    try: () => {
-      copyAttachments(source, destination, backupDir, ids);
-      using target = new NodeSqlite.DatabaseSync(destinationPath);
-      importHistory(target, staged, ids);
-    },
-    catch: (cause) => new ThreadMoveError({ stage: "import", cause }),
+  yield* migrateDatabase(staged, (fraction) => report("import", fraction / 2));
+  if (merging) yield* migrateDatabase(destinationPath);
+  report("import", 0.5);
+  yield* attempt("import", () => {
+    copyAttachments(source, destination, backupDir, ids);
+    using db = new NodeSqlite.DatabaseSync(merging ? destinationPath : staged);
+    if (merging) importHistory(db, staged, ids);
+    else {
+      keepOnlyThreads(db, ids);
+      checkThreads(db, ids.length);
+    }
   });
-  progress?.("verify");
-  const unreadable = yield* Effect.gen(function* () {
-    const projections = yield* ProjectionStore.ProjectionStoreV2;
-    return yield* projections.getUnreadableThreadIds();
-  }).pipe(
-    Effect.provide(
-      ProjectionStore.layer.pipe(
-        Layer.provide(Layer.merge(NodeCrypto.layerDigest, Sqlite.layerFromPath(destinationPath))),
-      ),
-    ),
+
+  report("verify", 0);
+  const imported = merging ? destinationPath : staged;
+  const unreadable = yield* (options.findUnreadable ?? findUnreadableThreads)(
+    imported,
+    (fraction) => report("verify", fraction),
   );
   const moved = new Set(ids);
   if (unreadable.some((id) => moved.has(id))) {
@@ -382,9 +382,25 @@ export const moveT3Threads = Effect.fn("moveT3Threads")(function* (
       cause: new Error("Unreadable imported history"),
     });
   }
-  progress?.("remove");
-  yield* Effect.try({
-    try: () => removeHistory(db),
-    catch: (cause) => new ThreadMoveError({ stage: "remove", cause }),
+
+  report("remove", 0);
+  yield* attempt("remove", () => {
+    // Beside the original, as only a rename within one file system replaces it in one step.
+    const remainder = `${sourcePath}.dockyard-move`;
+    NodeFS.rmSync(remainder, { force: true });
+    try {
+      writeWithoutThreads(backupPath, remainder, ids);
+      NodeFS.chmodSync(remainder, NodeFS.statSync(sourcePath).mode);
+      settleDatabaseFile(sourcePath);
+      if (fileStamp(sourcePath) !== sourceStamp) throw new Error("T3 Code changed during the move");
+      if (!merging) {
+        settleDatabaseFile(staged);
+        installDatabaseFile(staged, destinationPath);
+      }
+      installDatabaseFile(remainder, sourcePath);
+    } finally {
+      NodeFS.rmSync(remainder, { force: true });
+    }
   });
+  report("remove", 1);
 }, Effect.scoped);

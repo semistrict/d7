@@ -1756,6 +1756,13 @@ export const DatabaseMigrationProgress = Schema.Struct({
 });
 export type DatabaseMigrationProgress = typeof DatabaseMigrationProgress.Type;
 
+/** Sent to the desktop app by the worker that moves threads over from T3 Code. */
+export interface ThreadMoveProgress {
+  readonly step: "backup" | "import" | "verify" | "remove";
+  /** How far the whole move is, from 0 to 1. */
+  readonly fraction: number;
+}
+
 export const ServerStartupStatus = Schema.Struct({
   status: Schema.Literal("starting"),
   migration: Schema.NullOr(DatabaseMigrationProgress),
