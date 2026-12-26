@@ -27,6 +27,7 @@ import * as ProviderRegistryMock from "../../../provider/testUtils/providerRegis
 import * as GitVcsDriver from "../../../vcs/GitVcsDriver.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
+import * as SpawnWorkstreams from "../../SpawnWorkstreams.ts";
 import { idleThreadProjection, liveThreadShell } from "../../McpToolAccess.testkit.ts";
 import * as ProjectHandlers from "./handlers.ts";
 import { ProjectToolkit } from "./tools.ts";
@@ -54,6 +55,7 @@ const clientLaunchHarness = (input: {
   readonly callerThread?: OrchestrationV2ThreadShell;
   readonly isScratchProject?: (projectId: ProjectId) => boolean;
   readonly onDeleteProject?: (projectId: ProjectId) => void;
+  readonly shareWorkstream?: SpawnWorkstreams.SpawnWorkstreams["Service"]["share"];
   readonly importThread?: ThreadImportService.ThreadImportService["Service"]["importThread"];
 }) => {
   const projectId = ProjectId.make("project:client-target");
@@ -233,6 +235,9 @@ const clientLaunchHarness = (input: {
 
   const layerDependencies = Layer.mergeAll(
     layerSupport,
+    input.shareWorkstream === undefined
+      ? Layer.empty
+      : Layer.succeed(SpawnWorkstreams.SpawnWorkstreams, { share: input.shareWorkstream }),
     ProviderRegistryMock.layer(input.providers ?? []),
     layerWrappedThreads,
     layerWrappedLaunch,
@@ -510,10 +515,11 @@ it.effect("launches a review only with PR access and a recognized URL", () =>
   ),
 );
 
-it.effect("a worker launched by a thread starts with that thread's tool overrides", () =>
+it.effect("a worker launched by a thread takes its tool overrides and shares its workstream", () =>
   Effect.scoped(
     Effect.gen(function* () {
       const launched: Array<ThreadLaunch.ThreadLaunchInput> = [];
+      const shared: Array<ReadonlyArray<unknown>> = [];
       const toolOverrides = { mcpServers: { github: true }, skills: { "grill-me": false } };
       const { projectId, modelSelection, call } = yield* clientLaunchHarness({
         runtimeModeCeiling: "full-access",
@@ -532,10 +538,22 @@ it.effect("a worker launched by a thread starts with that thread's tool override
           },
           toolOverrides,
         },
+        shareWorkstream: ({ parent, child, request }) =>
+          Effect.sync(() => {
+            shared.push([parent.id, child.threadId, request?.title]);
+            return { workstream: { id: "ws_1", title: "Checkout", created: true } };
+          }),
       });
-      yield* call("t3_thread_launch", { projectId, title: "Worker", modelSelection });
+      const parts = yield* call("t3_thread_launch", {
+        projectId,
+        title: "Worker",
+        modelSelection,
+        workstream: { title: "Checkout" },
+      });
 
       expect(launched[0]?.toolOverrides).toEqual(toolOverrides);
+      expect(shared).toEqual([["thread:bot", launched[0]?.threadId, "Checkout"]]);
+      expect(parts.at(-1)?.result).toMatchObject({ workstream: { id: "ws_1" } });
     }),
   ),
 );

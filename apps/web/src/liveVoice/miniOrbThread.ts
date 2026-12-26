@@ -1,4 +1,5 @@
 /* oxlint-disable t3code/no-untranslated-copy -- model-facing Mini-Orb prompts and status labels */
+import { ORB_WORKSTREAM_TOOL_STATUS_LABELS } from "@t3tools/shared/realtimeVoiceWorkstreamTools";
 import { DEFAULT_MODEL_BY_PROVIDER, PROVIDER_DISPLAY_NAMES } from "@t3tools/contracts/model";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type {
@@ -175,15 +176,7 @@ const TOOL_STATUS_LABELS: Readonly<Record<string, string>> = {
   orb_search_orb_history: "Searching Orb history…",
   orb_file_system_issue: "Filing system issue…",
   orb_list_system_issues: "Listing system issues…",
-  orb_d7_list_workstreams: "Listing workstreams…",
-  orb_d7_create_workstream: "Creating workstream…",
-  orb_d7_get_workstream: "Reading workstream…",
-  orb_d7_update_workstream: "Updating workstream…",
-  orb_d7_add_workstream_item: "Adding workstream item…",
-  orb_d7_link_workstream_thread: "Linking thread to workstream…",
-  orb_d7_suggest_task: "Suggesting task…",
-  orb_d7_schedule_rollout: "Scheduling rollout…",
-  orb_d7_list_tasks: "Listing team tasks…",
+  ...ORB_WORKSTREAM_TOOL_STATUS_LABELS,
 };
 
 function labelForTurnItem(item: OrchestrationV2TurnItem): string | null {

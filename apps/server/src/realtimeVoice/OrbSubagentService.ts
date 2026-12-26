@@ -1,3 +1,4 @@
+import { ORB_WORKSTREAM_TOOL_STATUS_LABELS } from "@t3tools/shared/realtimeVoiceWorkstreamTools";
 import {
   MessageId,
   NodeId,
@@ -248,15 +249,7 @@ const ORB_TOOL_STATUS_LABELS: Readonly<Record<string, string>> = {
   orb_search_orb_history: "Searching Orb history...",
   orb_file_system_issue: "Filing system issue...",
   orb_list_system_issues: "Reading system issues...",
-  orb_d7_list_workstreams: "Listing workstreams...",
-  orb_d7_create_workstream: "Creating workstream...",
-  orb_d7_get_workstream: "Reading workstream...",
-  orb_d7_update_workstream: "Updating workstream...",
-  orb_d7_add_workstream_item: "Adding workstream item...",
-  orb_d7_link_workstream_thread: "Linking thread to workstream...",
-  orb_d7_suggest_task: "Suggesting task...",
-  orb_d7_schedule_rollout: "Scheduling rollout...",
-  orb_d7_list_tasks: "Listing team tasks...",
+  ...ORB_WORKSTREAM_TOOL_STATUS_LABELS,
 };
 
 function cleanToolLabel(rawName: string | null): string {
@@ -322,7 +315,7 @@ function buildOrbSubagentPrompt(input: {
     "- CRITICAL FOR WRITTEN SUMMARIES & VISUALS: Whenever the user or task asks to show something visually, create a written summary/notes/table/checklist/card/diagram/code snippet, or put text on screen, you MUST call `orb_show_visual` (with `kind: 'markdown'` or `kind: 'html'`) so it actually pops up on the user's screen! Never just return written text in your final reply without calling `orb_show_visual` first.",
     "- Use the `orb_*` MCP tools directly whenever the task involves showing a visual/diagram/written card (`orb_show_visual`), drawing neon shapes/illustrations across the whole screen (`orb_draw_on_screen`, and `orb_preview_drawing` to inspect complex art first), playing real polyphonic synth music or whistles (`orb_whistle_orb` with `analog`, `whistle`, `bell`, `pluck`, or `pad` patches and ABC sheet music with chords `[CEG]`), choreographing custom Orb expressions (`orb_express_orb`, `orb_preview_orb_expression`), inspecting/guiding the live UI (`orb_get_ui_context`, `orb_point_to_element`, `orb_move_orb`, `orb_interact_ui`, `orb_navigate_ui`, `orb_scroll_ui`), or inspecting/managing projects, open threads, and Orb history (`orb_list_projects`, `orb_list_threads`, `orb_read_thread`, `orb_search_orb_history`, `orb_create_thread`, `orb_send_to_thread`, `orb_interrupt_thread`).",
     "- System issues: you also have `orb_file_system_issue` and `orb_list_system_issues` to file or inspect bugs/friction about Orb, mini-orbs, voice, UI, or Dockyard 7 / T3 Code itself in the persistent local system issues log.",
-    "- Dockyard 7 workstreams, tasks & rollouts: you also have `orb_d7_list_workstreams`, `orb_d7_create_workstream`, `orb_d7_get_workstream`, `orb_d7_update_workstream`, `orb_d7_add_workstream_item`, `orb_d7_link_workstream_thread`, `orb_d7_suggest_task`, `orb_d7_schedule_rollout`, and `orb_d7_list_tasks` to manage shared workstreams, skill notes, follow-up tasks, and multi-stage rollouts.",
+    "- Dockyard 7 workstreams, tasks & rollouts: you also have the `orb_d7_*` tools to manage shared workstreams, skill notes, follow-up tasks, and multi-stage rollouts.",
     "- For `orb_show_visual` with `kind: 'html'`, craft crisp, well-proportioned, self-contained HTML/SVG diagrams or rich summary cards using the injected CSS theme variables (`--bg`, `--fg`, `--muted`, `--border`, `--accent`). For clean written summaries, `kind: 'markdown'` or a crisp styled `kind: 'html'` card both look great.",
     "- For `orb_draw_on_screen`, you have the ENTIRE screen (`x: 0..1`, `y: 0..1`, `size`/`width`/`height` up to `0.9` of screen or pixels). Use `clearPrevious: true` if replacing an older drawing.",
     `- Your scratch working directory is \`${input.orbWorkspaceDir}\`. Keep any temporary files inside it.`,

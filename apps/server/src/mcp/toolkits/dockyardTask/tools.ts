@@ -1,4 +1,4 @@
-import { TrimmedNonEmptyString } from "@t3tools/contracts/baseSchemas";
+import { ThreadId, TrimmedNonEmptyString } from "@t3tools/contracts/baseSchemas";
 import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import * as Schema from "effect/Schema";
 import * as McpSchema from "effect/ai/McpSchema";
@@ -27,6 +27,17 @@ const WorkstreamTemplateSchema = Schema.Literals([
 ]);
 const WorkstreamStatusSchema = Schema.Literals(["active", "paused", "completed", "archived"]);
 const WorkstreamItemKindSchema = Schema.Literals(["task", "check", "note"]);
+const WorkstreamTaskActionSchema = Schema.Literals([
+  "claim",
+  "release",
+  "complete",
+  "snooze",
+  "pause",
+  "resume",
+  "hold",
+  "unhold",
+  "file",
+]);
 
 const SuggestTaskScheduleInput = Schema.Struct({
   triggerKind: Schema.optional(TaskTriggerKind),
@@ -172,9 +183,11 @@ const ListTasksTool = Tool.make("d7_list_tasks", {
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenWhenDockyardUnlinked);
 
 const ListWorkstreamsTool = Tool.make("d7_list_workstreams", {
-  description: "List workstreams in the active organization, optionally filtered by team slug.",
+  description:
+    "List workstreams in the active organization. `includeThreads` adds each one's threads: use it to see what is already organized.",
   parameters: Schema.Struct({
     teamSlug: Schema.optional(TrimmedNonEmptyString),
+    includeThreads: Schema.optional(Schema.Boolean),
   }),
   success: Schema.Record(Schema.String, Schema.Unknown),
   failure: OrchestratorMcpFailure,
@@ -236,12 +249,14 @@ const GetWorkstreamTool = Tool.make("d7_get_workstream", {
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenWhenDockyardUnlinked);
 
 const UpdateWorkstreamTool = Tool.make("d7_update_workstream", {
-  description: "Update a workstream's title, goal, status, team, or projects.",
+  description:
+    "Update a workstream's title, goal, status, template, team, or projects. `status: archived` retires it and keeps its history.",
   parameters: Schema.Struct({
     workstreamId: TrimmedNonEmptyString,
     title: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(200))),
     goal: Schema.optional(Schema.String.check(Schema.isMaxLength(2_000))),
     status: Schema.optional(WorkstreamStatusSchema),
+    template: Schema.optional(WorkstreamTemplateSchema),
     teamSlug: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
     teamId: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
     projectRepos: Schema.optional(
@@ -288,22 +303,201 @@ const AddWorkstreamItemTool = Tool.make("d7_add_workstream_item", {
   .annotate(Tool.OpenWorld, true)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenWhenDockyardUnlinked);
 
-const LinkWorkstreamThreadTool = Tool.make("d7_link_workstream_thread", {
+const UpdateWorkstreamItemTool = Tool.make("d7_update_workstream_item", {
   description:
-    "Link a thread (defaults to the current thread) to a workstream. Linked threads are always shared with all workstream participants.",
+    "Edit a workstream's task, check, or note. Claiming, completing and pausing a task: `d7_task_action`.",
   parameters: Schema.Struct({
     workstreamId: TrimmedNonEmptyString,
-    threadId: Schema.optional(TrimmedNonEmptyString),
+    itemId: TrimmedNonEmptyString,
     title: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(200))),
-    branch: Schema.optional(TrimmedNonEmptyString),
+    body: Schema.optional(Schema.String.check(Schema.isMaxLength(4_000))),
+    status: Schema.optional(
+      TrimmedNonEmptyString.annotate({
+        description: "Task: todo, in_progress, review, done. Check: pending, passing, failing.",
+      }),
+    ),
+    prompt: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(50_000))),
+    schedule: Schema.optional(SuggestTaskScheduleInput),
   }),
   success: Schema.Record(Schema.String, Schema.Unknown),
   failure: OrchestratorMcpFailure,
   failureMode: "return" as const,
   dependencies,
 })
-  .annotate(Tool.Title, "Link thread to workstream")
+  .annotate(Tool.Title, "Update a workstream item")
   .annotate(Tool.Readonly, false)
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.Idempotent, true)
+  .annotate(Tool.OpenWorld, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenWhenDockyardUnlinked);
+
+const DeleteWorkstreamItemTool = Tool.make("d7_delete_workstream_item", {
+  description: "Delete a task, check, or note from a workstream, or dismiss a suggested task.",
+  parameters: Schema.Struct({
+    workstreamId: TrimmedNonEmptyString,
+    itemId: TrimmedNonEmptyString,
+  }),
+  success: Schema.Record(Schema.String, Schema.Unknown),
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies,
+})
+  .annotate(Tool.Title, "Delete a workstream item")
+  .annotate(Tool.Readonly, false)
+  .annotate(Tool.Destructive, true)
+  .annotate(Tool.Idempotent, true)
+  .annotate(Tool.OpenWorld, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenWhenDockyardUnlinked);
+
+const TaskActionTool = Tool.make("d7_task_action", {
+  description:
+    "Act on a workstream task. `claim` it for this thread, `release`, `complete`, `snooze` until `untilIso`, `pause`/`resume` its schedule. A suggested task counting down: `hold`, `unhold`, or `file` it now.",
+  parameters: Schema.Struct({
+    workstreamId: TrimmedNonEmptyString,
+    itemId: TrimmedNonEmptyString,
+    action: WorkstreamTaskActionSchema,
+    takeOver: Schema.optional(
+      Schema.Boolean.annotate({
+        description: "`claim` only: take it from who holds it, if the user asks.",
+      }),
+    ),
+    outcomeSummary: Schema.optional(
+      Schema.String.check(Schema.isMaxLength(4_000)).annotate({
+        description: "`complete` only.",
+      }),
+    ),
+    untilIso: Schema.optional(
+      TrimmedNonEmptyString.annotate({ description: "`snooze` only: ISO-8601 timestamp." }),
+    ),
+  }),
+  success: Schema.Record(Schema.String, Schema.Unknown),
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies,
+})
+  .annotate(Tool.Title, "Act on a workstream task")
+  .annotate(Tool.Readonly, false)
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.Idempotent, false)
+  .annotate(Tool.OpenWorld, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenWhenDockyardUnlinked);
+
+const LinkedThreadIds = Schema.Array(ThreadId).check(Schema.isMinLength(1), Schema.isMaxLength(50));
+
+const LinkWorkstreamThreadTool = Tool.make("d7_link_workstream_thread", {
+  description:
+    "Link threads to a workstream, which shares them with all its participants. `move` also unlinks them from every other workstream.",
+  parameters: Schema.Struct({
+    workstreamId: TrimmedNonEmptyString,
+    threadIds: Schema.optional(LinkedThreadIds.annotate({ description: "Default: this thread." })),
+    move: Schema.optional(Schema.Boolean),
+  }),
+  success: Schema.Struct({
+    workstreamId: Schema.String,
+    linked: Schema.Array(
+      Schema.Struct({
+        threadId: ThreadId,
+        title: Schema.optional(Schema.String),
+        movedFrom: Schema.Array(Schema.String),
+      }),
+    ),
+    failed: Schema.Array(Schema.Struct({ threadId: ThreadId, message: Schema.String })),
+  }),
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies,
+})
+  .annotate(Tool.Title, "Link threads to workstream")
+  .annotate(Tool.Readonly, false)
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.Idempotent, true)
+  .annotate(Tool.OpenWorld, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenWhenDockyardUnlinked);
+
+const UnlinkWorkstreamThreadTool = Tool.make("d7_unlink_workstream_thread", {
+  description:
+    "Take threads out of a workstream. People added to a thread while it was linked keep access.",
+  parameters: Schema.Struct({
+    workstreamId: TrimmedNonEmptyString,
+    threadIds: Schema.optional(LinkedThreadIds.annotate({ description: "Default: this thread." })),
+  }),
+  success: Schema.Struct({
+    workstreamId: Schema.String,
+    unlinked: Schema.Array(ThreadId),
+    failed: Schema.Array(Schema.Struct({ threadId: ThreadId, message: Schema.String })),
+  }),
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies,
+})
+  .annotate(Tool.Title, "Unlink threads from workstream")
+  .annotate(Tool.Readonly, false)
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.Idempotent, true)
+  .annotate(Tool.OpenWorld, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenWhenDockyardUnlinked);
+
+const DeleteWorkstreamTool = Tool.make("d7_delete_workstream", {
+  description:
+    "Permanently delete a workstream with its tasks, checks and notes, for everyone. Threads survive. Only when the user asks; otherwise archive it with `d7_update_workstream`.",
+  parameters: Schema.Struct({
+    workstreamId: TrimmedNonEmptyString,
+  }),
+  success: Schema.Record(Schema.String, Schema.Unknown),
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies,
+})
+  .annotate(Tool.Title, "Delete a workstream")
+  .annotate(Tool.Readonly, false)
+  .annotate(Tool.Destructive, true)
+  .annotate(Tool.Idempotent, true)
+  .annotate(Tool.OpenWorld, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenWhenDockyardUnlinked);
+
+const ParticipantIds = Schema.optional(
+  Schema.Array(TrimmedNonEmptyString).check(Schema.isMaxLength(50)),
+);
+
+const UpdateParticipantsTool = Tool.make("d7_update_workstream_participants", {
+  description:
+    "Add or remove a workstream's people and teams. Participants can open all its threads, so add only those the user names. Ids: `d7_list_members`.",
+  parameters: Schema.Struct({
+    workstreamId: TrimmedNonEmptyString,
+    addUserIds: ParticipantIds,
+    removeUserIds: ParticipantIds,
+    addTeamIds: ParticipantIds,
+    removeTeamIds: ParticipantIds,
+  }),
+  success: Schema.Record(Schema.String, Schema.Unknown),
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies,
+})
+  .annotate(Tool.Title, "Update workstream participants")
+  .annotate(Tool.Readonly, false)
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.Idempotent, true)
+  .annotate(Tool.OpenWorld, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenWhenDockyardUnlinked);
+
+const ListMembersTool = Tool.make("d7_list_members", {
+  description: "List the active organization's members and teams, with the ids workstreams use.",
+  success: Schema.Struct({
+    organization: Schema.NullOr(Schema.String),
+    members: Schema.Array(
+      Schema.Struct({ userId: Schema.String, login: Schema.String, displayName: Schema.String }),
+    ),
+    teams: Schema.Array(
+      Schema.Struct({ teamId: Schema.String, slug: Schema.String, name: Schema.String }),
+    ),
+  }),
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies,
+})
+  .annotate(Tool.Title, "List organization members")
+  .annotate(Tool.Readonly, true)
   .annotate(Tool.Destructive, false)
   .annotate(Tool.Idempotent, true)
   .annotate(Tool.OpenWorld, true)
@@ -314,9 +508,16 @@ export const DockyardTaskToolkit = Toolkit.make(
   CreateWorkstreamTool,
   GetWorkstreamTool,
   UpdateWorkstreamTool,
+  DeleteWorkstreamTool,
+  UpdateParticipantsTool,
+  ListMembersTool,
   AddWorkstreamItemTool,
+  UpdateWorkstreamItemTool,
+  DeleteWorkstreamItemTool,
   LinkWorkstreamThreadTool,
+  UnlinkWorkstreamThreadTool,
   SuggestTaskTool,
   ScheduleRolloutTool,
   ListTasksTool,
+  TaskActionTool,
 );

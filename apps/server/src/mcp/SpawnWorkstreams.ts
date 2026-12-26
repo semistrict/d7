@@ -1,0 +1,158 @@
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import {
+  linkOriginIsFenced,
+  type OrchestrationV2ThreadShell,
+} from "@t3tools/contracts/orchestrationV2";
+import type {
+  OrchestratorMcpSpawnedWorkstream,
+  OrchestratorMcpSpawnWorkstream,
+} from "@t3tools/contracts/orchestratorMcp";
+import * as KeyedLock from "@t3tools/shared/KeyedLock";
+import * as Context from "effect/Context";
+import * as Duration from "effect/Duration";
+import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Result from "effect/Result";
+
+import * as DockyardTaskClient from "../cloud/DockyardTaskClient.ts";
+import { linkThread, workstreamIn } from "../cloud/workstreamLinks.ts";
+import { canShareGroup } from "../orchestration-v2/threadGroups.ts";
+import type { McpInvocationScope } from "./McpInvocationContext.ts";
+
+/** A launch reports its thread after this long; the workstream is still finished behind it. */
+const LAUNCH_WAIT = Duration.seconds(10);
+const TITLE_MAX_LENGTH = 200;
+
+export type Spawned = OrchestratorMcpSpawnedWorkstream;
+
+export interface SpawnInput {
+  readonly scope: McpInvocationScope;
+  readonly parent: Pick<
+    OrchestrationV2ThreadShell,
+    "id" | "title" | "lineage" | "delegatedFrom" | "workflowRun" | "linkOrigin"
+  >;
+  readonly child:
+    | { readonly threadId: ThreadId }
+    /** In a linked environment, which only this launch can describe. */
+    | {
+        readonly threadId: ThreadId;
+        readonly environmentId: EnvironmentId;
+        readonly title: string;
+      };
+  readonly request: OrchestratorMcpSpawnWorkstream | undefined;
+}
+
+export class SpawnWorkstreams extends Context.Service<
+  SpawnWorkstreams,
+  {
+    /**
+     * Puts a thread that `parent` just started in its workstream, making one for both when the
+     * parent has none. Never fails: the thread is already running. Never call it for a retry.
+     */
+    readonly share: (input: SpawnInput) => Effect.Effect<Spawned>;
+  }
+>()("t3/mcp/SpawnWorkstreams") {}
+
+const make = Effect.gen(function* () {
+  const client = yield* DockyardTaskClient.DockyardTaskClient;
+  const layerScope = yield* Effect.scope;
+  // One launch at a time per parent, so launches that race share the workstream the first one makes.
+  const parents = yield* KeyedLock.make<ThreadId>();
+
+  const linkChild = (workstreamId: string, child: SpawnInput["child"]) =>
+    "environmentId" in child
+      ? client.linkWorkstreamThread(workstreamId, child)
+      : linkThread(client, { workstreamId, threadId: child.threadId });
+
+  const createFor = Effect.fn("SpawnWorkstreams.createFor")(function* ({
+    scope,
+    parent,
+    child,
+    request,
+  }: SpawnInput) {
+    const { checkouts } = yield* client.collectProvenance(scope);
+    const repo = checkouts[0]?.repoFullName;
+    const title = request?.title ?? parent.title.slice(0, TITLE_MAX_LENGTH);
+    const created = workstreamIn(
+      yield* client.createWorkstream({
+        title,
+        ...(request?.goal === undefined ? {} : { goal: request.goal }),
+        ...(repo ? { projectRepos: [repo] } : {}),
+      }),
+    );
+    if (created === undefined) return undefined;
+    // A workstream made only for these two is worth nothing without both.
+    yield* linkThread(client, { workstreamId: created.id, threadId: parent.id }).pipe(
+      Effect.andThen(linkChild(created.id, child)),
+      Effect.tapError(() => client.deleteWorkstream(created.id).pipe(Effect.ignore)),
+    );
+    return { id: created.id, title: created.title, created: true };
+  });
+
+  const join = Effect.fn("SpawnWorkstreams.join")(function* (input: SpawnInput) {
+    const { parent, child, request } = input;
+    const joined = (yield* client.listThreadWorkstreams(parent.id)).filter(
+      ({ status }) => status !== "completed",
+    );
+    if (request?.workstreamId !== undefined) {
+      const workstream = workstreamIn(yield* client.getWorkstream(request.workstreamId));
+      if (workstream === undefined) return undefined;
+      if (joined.length === 0) {
+        yield* linkThread(client, { workstreamId: workstream.id, threadId: parent.id });
+      }
+      yield* linkChild(workstream.id, child);
+      return { id: workstream.id, title: workstream.title, created: false };
+    }
+    // The newest link says best what the parent works on now.
+    const current = joined.findLast(({ status }) => status !== "paused") ?? joined.at(-1);
+    if (current === undefined) return yield* createFor(input);
+    yield* linkChild(current.workstreamId, child);
+    return { id: current.workstreamId, title: current.title, created: false };
+  });
+
+  const share = Effect.fn("SpawnWorkstreams.share")(function* (input: SpawnInput) {
+    const { parent, child, request } = input;
+    if (request?.related === false) return {};
+    // Fenced work may not act as this machine's owner, and a subagent or workflow step is part of
+    // a thread rather than one of its own.
+    if (parent.linkOrigin !== undefined && linkOriginIsFenced(parent.linkOrigin)) return {};
+    if (!canShareGroup(parent)) return {};
+    if (!(yield* client.isLinked)) {
+      return request?.workstreamId === undefined
+        ? {}
+        : { workstreamError: "This machine is not linked to D7." };
+    }
+    const sharing = yield* parents
+      .withLock(parent.id, join(input))
+      .pipe(Effect.result, Effect.forkIn(layerScope, { startImmediately: true }));
+    const outcome = yield* Fiber.join(sharing).pipe(Effect.timeoutOption(LAUNCH_WAIT));
+    if (Option.isNone(outcome)) {
+      return { workstreamError: "D7 is slow to answer. The thread joins its workstream later." };
+    }
+    if (Result.isFailure(outcome.value)) {
+      const { message } = outcome.value.failure;
+      yield* Effect.logWarning("Could not share a workstream with a new thread", {
+        parentThreadId: parent.id,
+        threadId: child.threadId,
+        message,
+      });
+      return { workstreamError: message };
+    }
+    const workstream = outcome.value.success;
+    return workstream === undefined
+      ? { workstreamError: "D7 returned a workstream this version cannot read." }
+      : { workstream };
+  });
+
+  return SpawnWorkstreams.of({ share });
+});
+
+export const layer = Layer.effect(SpawnWorkstreams, make);
+
+/** Does nothing on a server without Dockyard 7. */
+export const shareWorkstream = Effect.fnUntraced(function* (input: SpawnInput) {
+  const service = yield* Effect.serviceOption(SpawnWorkstreams);
+  return Option.isNone(service) ? {} : yield* service.value.share(input);
+});

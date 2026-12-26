@@ -8,6 +8,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Predicate from "effect/Predicate";
+import * as Schema from "effect/Schema";
 
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import type * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
@@ -16,8 +17,9 @@ import * as ProjectService from "../project/ProjectService.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as WorkspaceFolders from "../workspace/WorkspaceFolders.ts";
-import { type DockyardJsonObject, makeDockyardApi } from "./dockyardApi.ts";
+import { type DockyardJsonObject, makeDockyardApi, parseReply } from "./dockyardApi.ts";
 
+const WORKSTREAMS_PATH = "/api/dockyard/workstreams";
 const MAX_DIRTY_FILES = 20;
 const MAX_RELEVANT_PATHS = 20;
 const MAX_CHECKOUTS = 16;
@@ -113,6 +115,7 @@ export interface DockyardUpdateWorkstreamPayload {
   readonly title?: string | undefined;
   readonly goal?: string | undefined;
   readonly status?: WorkstreamStatus | undefined;
+  readonly template?: WorkstreamTemplate | undefined;
   readonly teamSlug?: string | null | undefined;
   readonly teamId?: string | null | undefined;
   readonly projectRepos?: ReadonlyArray<string> | undefined;
@@ -122,6 +125,7 @@ export interface DockyardAddWorkstreamItemPayload {
   readonly kind: WorkstreamItemKind;
   readonly title: string;
   readonly body?: string | undefined;
+  readonly summary?: string | undefined;
   readonly status?: string | null | undefined;
   readonly prompt?: string | undefined;
   readonly schedule?: WorkstreamTaskScheduleInput | undefined;
@@ -136,25 +140,64 @@ export interface DockyardLinkWorkstreamThreadPayload {
   readonly shareWithWorkstream?: boolean | undefined;
 }
 
-export interface DockyardCreateWorkstreamTaskPayload {
-  readonly kind: "task";
-  readonly title: string;
-  readonly body: string;
-  readonly summary?: string | undefined;
-  readonly prompt: string;
-  readonly status?: string | undefined;
-  readonly schedule?: WorkstreamTaskScheduleInput | undefined;
-  readonly provenance: WorkstreamTaskProvenance;
-}
-
-export interface DockyardUpdateWorkstreamTaskPayload {
+export interface DockyardUpdateWorkstreamItemPayload {
   readonly title?: string | undefined;
   readonly body?: string | undefined;
-  readonly summary?: string | undefined;
   readonly prompt?: string | undefined;
   readonly status?: string | null | undefined;
-  readonly schedule?: WorkstreamTaskScheduleInput | undefined;
+  readonly schedule?: WorkstreamTaskScheduleInput | null | undefined;
 }
+
+export interface DockyardParticipantsPayload {
+  readonly addUserIds?: ReadonlyArray<string> | undefined;
+  readonly removeUserIds?: ReadonlyArray<string> | undefined;
+  readonly addTeamIds?: ReadonlyArray<string> | undefined;
+  readonly removeTeamIds?: ReadonlyArray<string> | undefined;
+}
+
+export type WorkstreamTaskAction =
+  | "claim"
+  | "release"
+  | "complete"
+  | "snooze"
+  | "pause"
+  | "hold"
+  | "file";
+
+/** A workstream that a thread is linked to. Archived ones are never listed. */
+export interface ThreadWorkstream {
+  readonly workstreamId: string;
+  readonly title: string;
+  /** Absent from an older Dockyard 7. */
+  readonly status?: string | undefined;
+}
+
+const decodeThreadWorkstreams = Schema.decodeUnknownOption(
+  Schema.Struct({
+    workstreams: Schema.Array(
+      Schema.Struct({
+        workstreamId: Schema.String,
+        title: Schema.String,
+        status: Schema.optional(Schema.String),
+      }),
+    ),
+  }),
+);
+const decodeThreadAccess = Schema.decodeUnknownOption(
+  Schema.Struct({
+    access: Schema.optional(
+      Schema.Struct({
+        environmentId: Schema.optional(Schema.NullOr(Schema.String)),
+        title: Schema.optional(Schema.NullOr(Schema.String)),
+      }),
+    ),
+  }),
+);
+
+const workstreamPath = (workstreamId: string, ...segments: ReadonlyArray<string>) =>
+  [WORKSTREAMS_PATH, ...[workstreamId, ...segments].map(encodeURIComponent)].join("/");
+const threadPath = (threadId: string, resource: "access" | "workstream-context") =>
+  `/api/dockyard/threads/${encodeURIComponent(threadId)}/${resource}`;
 
 export function sanitizeGitRemoteUrl(rawUrl: string | null | undefined): string | null {
   if (typeof rawUrl !== "string") return null;
@@ -370,6 +413,8 @@ export interface ContextProvenanceInput {
   readonly agentName?: string | undefined;
 }
 
+type DockyardReply = Effect.Effect<DockyardJsonObject, OrchestratorMcpFailure>;
+
 export class DockyardTaskClient extends Context.Service<
   DockyardTaskClient,
   {
@@ -381,47 +426,63 @@ export class DockyardTaskClient extends Context.Service<
     readonly collectContextProvenance: (
       input: ContextProvenanceInput,
     ) => Effect.Effect<WorkstreamTaskProvenance>;
-    readonly suggestTask: (
-      payload: DockyardSuggestTaskPayload,
-    ) => Effect.Effect<DockyardJsonObject, OrchestratorMcpFailure>;
-    readonly listTasks: (
-      query?: DockyardListTasksQuery,
-    ) => Effect.Effect<DockyardJsonObject, OrchestratorMcpFailure>;
-    readonly listWorkstreams: (
-      teamSlug?: string,
-    ) => Effect.Effect<DockyardJsonObject, OrchestratorMcpFailure>;
-    readonly createWorkstream: (
-      payload: DockyardCreateWorkstreamPayload,
-    ) => Effect.Effect<DockyardJsonObject, OrchestratorMcpFailure>;
-    readonly getWorkstream: (
-      workstreamId: string,
-    ) => Effect.Effect<DockyardJsonObject, OrchestratorMcpFailure>;
+    readonly suggestTask: (payload: DockyardSuggestTaskPayload) => DockyardReply;
+    readonly listTasks: (query?: DockyardListTasksQuery) => DockyardReply;
+    readonly listWorkstreams: (query?: {
+      readonly teamSlug?: string | undefined;
+      readonly includeThreads?: boolean | undefined;
+    }) => DockyardReply;
+    readonly createWorkstream: (payload: DockyardCreateWorkstreamPayload) => DockyardReply;
+    readonly getWorkstream: (workstreamId: string) => DockyardReply;
     readonly updateWorkstream: (
       workstreamId: string,
       payload: DockyardUpdateWorkstreamPayload,
-    ) => Effect.Effect<DockyardJsonObject, OrchestratorMcpFailure>;
+    ) => DockyardReply;
+    readonly deleteWorkstream: (workstreamId: string) => DockyardReply;
+    readonly updateParticipants: (
+      workstreamId: string,
+      payload: DockyardParticipantsPayload,
+    ) => DockyardReply;
     readonly addWorkstreamItem: (
       workstreamId: string,
       payload: DockyardAddWorkstreamItemPayload,
-    ) => Effect.Effect<DockyardJsonObject, OrchestratorMcpFailure>;
+    ) => DockyardReply;
+    readonly updateWorkstreamItem: (
+      workstreamId: string,
+      itemId: string,
+      payload: DockyardUpdateWorkstreamItemPayload,
+    ) => DockyardReply;
+    readonly deleteWorkstreamItem: (workstreamId: string, itemId: string) => DockyardReply;
+    readonly runTaskAction: (
+      workstreamId: string,
+      itemId: string,
+      action: WorkstreamTaskAction,
+      payload: DockyardJsonObject,
+    ) => DockyardReply;
     readonly linkWorkstreamThread: (
       workstreamId: string,
       payload: DockyardLinkWorkstreamThreadPayload,
-    ) => Effect.Effect<DockyardJsonObject, OrchestratorMcpFailure>;
-    readonly createWorkstreamTask: (
-      workstreamId: string,
-      payload: DockyardCreateWorkstreamTaskPayload,
-    ) => Effect.Effect<DockyardJsonObject, OrchestratorMcpFailure>;
-    readonly updateWorkstreamTask: (
-      workstreamId: string,
-      itemId: string,
-      payload: DockyardUpdateWorkstreamTaskPayload,
-    ) => Effect.Effect<DockyardJsonObject, OrchestratorMcpFailure>;
+    ) => DockyardReply;
+    readonly unlinkWorkstreamThread: (workstreamId: string, threadId: string) => DockyardReply;
+    /** Oldest link first. */
+    readonly listThreadWorkstreams: (
+      threadId: string,
+    ) => Effect.Effect<ReadonlyArray<ThreadWorkstream>, OrchestratorMcpFailure>;
+    /** Dockyard 7's own record of a thread, or null when it has none this account may open. */
+    readonly getSharedThread: (
+      threadId: string,
+    ) => Effect.Effect<DockyardLinkWorkstreamThreadPayload | null, OrchestratorMcpFailure>;
+    /** How a thread on this machine is linked, or null when no such thread is here. */
+    readonly describeThread: (
+      threadId: ThreadId,
+    ) => Effect.Effect<DockyardLinkWorkstreamThreadPayload | null>;
+    /** The active organization, its members and its teams. */
+    readonly getOrganization: Effect.Effect<DockyardJsonObject, OrchestratorMcpFailure>;
   }
 >()("t3/cloud/DockyardTaskClient") {}
 
 const make = Effect.gen(function* () {
-  const { credentials, requestJson } = yield* makeDockyardApi;
+  const { credentials, request, requestJson } = yield* makeDockyardApi;
   const pathService = yield* Path.Path;
   const orchestrator = yield* Effect.serviceOption(Orchestrator.OrchestratorV2);
   const serverEnvironment = yield* Effect.serviceOption(ServerEnvironment.ServerEnvironment);
@@ -714,64 +775,112 @@ const make = Effect.gen(function* () {
       const search = params.toString();
       return yield* requestJson("GET", `/api/dockyard/tasks${search ? `?${search}` : ""}`);
     }),
-    listWorkstreams: Effect.fn("DockyardTaskClient.listWorkstreams")(function* (teamSlug) {
-      const search = teamSlug ? `?teamSlug=${encodeURIComponent(teamSlug)}` : "";
-      return yield* requestJson("GET", `/api/dockyard/workstreams${search}`);
+    listWorkstreams: Effect.fn("DockyardTaskClient.listWorkstreams")(function* (query) {
+      const params = new URLSearchParams();
+      if (query?.teamSlug !== undefined) params.set("teamSlug", query.teamSlug);
+      if (query?.includeThreads === true) params.set("include", "threads");
+      const search = params.toString();
+      return yield* requestJson("GET", `${WORKSTREAMS_PATH}${search ? `?${search}` : ""}`);
     }),
     createWorkstream: Effect.fn("DockyardTaskClient.createWorkstream")(function* (payload) {
-      return yield* requestJson("POST", "/api/dockyard/workstreams", payload);
+      return yield* requestJson("POST", WORKSTREAMS_PATH, payload);
     }),
     getWorkstream: Effect.fn("DockyardTaskClient.getWorkstream")(function* (workstreamId) {
-      return yield* requestJson(
-        "GET",
-        `/api/dockyard/workstreams/${encodeURIComponent(workstreamId)}`,
-      );
+      return yield* requestJson("GET", workstreamPath(workstreamId));
     }),
     updateWorkstream: Effect.fn("DockyardTaskClient.updateWorkstream")(
       function* (workstreamId, payload) {
-        return yield* requestJson(
-          "PATCH",
-          `/api/dockyard/workstreams/${encodeURIComponent(workstreamId)}`,
-          payload,
-        );
+        return yield* requestJson("PATCH", workstreamPath(workstreamId), payload);
+      },
+    ),
+    deleteWorkstream: Effect.fn("DockyardTaskClient.deleteWorkstream")(function* (workstreamId) {
+      return yield* requestJson("DELETE", workstreamPath(workstreamId));
+    }),
+    updateParticipants: Effect.fn("DockyardTaskClient.updateParticipants")(
+      function* (workstreamId, payload) {
+        return yield* requestJson("PUT", workstreamPath(workstreamId, "participants"), payload);
       },
     ),
     addWorkstreamItem: Effect.fn("DockyardTaskClient.addWorkstreamItem")(
       function* (workstreamId, payload) {
+        return yield* requestJson("POST", workstreamPath(workstreamId, "items"), payload);
+      },
+    ),
+    updateWorkstreamItem: Effect.fn("DockyardTaskClient.updateWorkstreamItem")(
+      function* (workstreamId, itemId, payload) {
+        return yield* requestJson("PATCH", workstreamPath(workstreamId, "items", itemId), payload);
+      },
+    ),
+    deleteWorkstreamItem: Effect.fn("DockyardTaskClient.deleteWorkstreamItem")(
+      function* (workstreamId, itemId) {
+        return yield* requestJson("DELETE", workstreamPath(workstreamId, "items", itemId));
+      },
+    ),
+    runTaskAction: Effect.fn("DockyardTaskClient.runTaskAction")(
+      function* (workstreamId, itemId, action, payload) {
         return yield* requestJson(
           "POST",
-          `/api/dockyard/workstreams/${encodeURIComponent(workstreamId)}/items`,
+          workstreamPath(workstreamId, "items", itemId, action),
           payload,
         );
       },
     ),
     linkWorkstreamThread: Effect.fn("DockyardTaskClient.linkWorkstreamThread")(
       function* (workstreamId, payload) {
-        return yield* requestJson(
-          "POST",
-          `/api/dockyard/workstreams/${encodeURIComponent(workstreamId)}/threads`,
-          payload,
-        );
+        return yield* requestJson("POST", workstreamPath(workstreamId, "threads"), payload);
       },
     ),
-    createWorkstreamTask: Effect.fn("DockyardTaskClient.createWorkstreamTask")(
-      function* (workstreamId, payload) {
-        return yield* requestJson(
-          "POST",
-          `/api/dockyard/workstreams/${encodeURIComponent(workstreamId)}/items`,
-          payload,
-        );
+    unlinkWorkstreamThread: Effect.fn("DockyardTaskClient.unlinkWorkstreamThread")(
+      function* (workstreamId, threadId) {
+        return yield* requestJson("DELETE", workstreamPath(workstreamId, "threads", threadId));
       },
     ),
-    updateWorkstreamTask: Effect.fn("DockyardTaskClient.updateWorkstreamTask")(
-      function* (workstreamId, itemId, payload) {
-        return yield* requestJson(
-          "PATCH",
-          `/api/dockyard/workstreams/${encodeURIComponent(workstreamId)}/items/${encodeURIComponent(itemId)}`,
-          payload,
-        );
+    listThreadWorkstreams: Effect.fn("DockyardTaskClient.listThreadWorkstreams")(
+      function* (threadId) {
+        const response = yield* requestJson("GET", threadPath(threadId, "workstream-context"));
+        return Option.match(decodeThreadWorkstreams(response), {
+          onNone: () => [],
+          onSome: ({ workstreams }) => workstreams,
+        });
       },
     ),
+    getSharedThread: Effect.fn("DockyardTaskClient.getSharedThread")(function* (threadId) {
+      const { status, text } = yield* request("GET", threadPath(threadId, "access"));
+      if (status === 404) return null;
+      const { access } = yield* parseReply({ status, text }).pipe(
+        Effect.map((reply) =>
+          Option.getOrElse(decodeThreadAccess(reply), () => ({ access: undefined })),
+        ),
+      );
+      if (access === undefined) return null;
+      return {
+        threadId,
+        environmentId: access.environmentId ?? null,
+        ...(access.title ? { title: access.title } : {}),
+      };
+    }),
+    describeThread: Effect.fn("DockyardTaskClient.describeThread")(function* (threadId) {
+      const thread = Option.isSome(orchestrator)
+        ? yield* orchestrator.value.getThreadShell(threadId).pipe(Effect.orElseSucceed(() => null))
+        : null;
+      if (thread === null || thread.deletedAt !== null) return null;
+      const environmentId = Option.isSome(serverEnvironment)
+        ? yield* serverEnvironment.value.getEnvironmentId
+        : undefined;
+      // Without a worktree the thread has no branch of its own, only its project's checkout.
+      const branch =
+        thread.branch ??
+        (thread.worktreePath === null
+          ? null
+          : ((yield* inspectCheckout(thread.worktreePath))?.branch ?? null));
+      return {
+        threadId,
+        ...(environmentId === undefined ? {} : { environmentId }),
+        title: thread.title,
+        ...(branch === null ? {} : { branch }),
+      };
+    }),
+    getOrganization: requestJson("GET", "/api/dockyard/context"),
   });
 });
 

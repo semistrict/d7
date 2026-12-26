@@ -11,7 +11,7 @@ import * as DockyardLink from "./DockyardLink.ts";
 
 const DOCKYARD_HTTP_TIMEOUT = Duration.seconds(30);
 
-type DockyardMethod = "GET" | "POST" | "PATCH";
+type DockyardMethod = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
 
 export type DockyardJsonObject = Record<string, unknown>;
 
@@ -62,6 +62,20 @@ function decodeJsonObject(
     ),
   );
 }
+
+/** The JSON object in a reply, or the refusal it carries. */
+export const parseReply = (reply: {
+  readonly status: number;
+  readonly text: string;
+}): Effect.Effect<DockyardJsonObject, OrchestratorMcpFailure> =>
+  reply.status < 200 || reply.status >= 300
+    ? Effect.fail(
+        new OrchestratorMcpFailure({
+          code: httpStatusToMcpCode(reply.status),
+          message: extractErrorMessage(reply.text, reply.status),
+        }),
+      )
+    : decodeJsonObject(reply.text);
 
 /** Calls Dockyard 7 as the account this machine is linked to. */
 export const makeDockyardApi = Effect.gen(function* () {
@@ -124,14 +138,7 @@ export const makeDockyardApi = Effect.gen(function* () {
     pathnameAndQuery: string,
     body?: unknown,
   ) {
-    const { status, text } = yield* request(method, pathnameAndQuery, body);
-    if (status < 200 || status >= 300) {
-      return yield* new OrchestratorMcpFailure({
-        code: httpStatusToMcpCode(status),
-        message: extractErrorMessage(text, status),
-      });
-    }
-    return yield* decodeJsonObject(text);
+    return yield* parseReply(yield* request(method, pathnameAndQuery, body));
   });
 
   return { credentials, request, requestJson };

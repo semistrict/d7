@@ -156,6 +156,10 @@ export interface WorkstreamItemRecord {
   readonly outcomeSummary?: string | null;
 }
 
+export interface WorkstreamWithThreads extends WorkstreamSummary {
+  readonly threads: ReadonlyArray<WorkstreamLinkedThread>;
+}
+
 export interface WorkstreamDetail {
   readonly workstream: WorkstreamSummary;
   readonly items: ReadonlyArray<WorkstreamItemRecord>;
@@ -172,6 +176,7 @@ export interface WorkstreamSkillNote {
 export interface ThreadWorkstreamContextEntry {
   readonly workstreamId: string;
   readonly title: string;
+  readonly status: WorkstreamStatus;
   readonly goal: string;
   readonly projectRepos: ReadonlyArray<string>;
   readonly notes: ReadonlyArray<WorkstreamSkillNote>;

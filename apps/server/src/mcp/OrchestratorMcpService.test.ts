@@ -101,6 +101,7 @@ import * as RemoteDelegation from "../peer/RemoteDelegation.ts";
 import type { McpInvocationScope } from "./McpInvocationContext.ts";
 import { idleThreadProjection, liveThreadShell } from "./McpToolAccess.testkit.ts";
 import * as OrchestratorMcpService from "./OrchestratorMcpService.ts";
+import * as SpawnWorkstreams from "./SpawnWorkstreams.ts";
 import { resolveRuntimeMode, taskPrompt } from "./delegatedTaskModes.ts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 
@@ -3229,10 +3230,23 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
           assert.deepEqual(before.runs[0]?.modelSelection, selection);
           assert.deepEqual(before.thread.launchedFrom, { threadId: scope.thread!.threadId });
           assert.equal(before.messages.length, 1);
-          const empty = yield* service.createThreads(scope, {
-            ...request,
-            clientRequestId: "empty",
-          });
+          const shared: Array<ThreadId> = [];
+          const createEmpty = service
+            .createThreads(scope, { ...request, clientRequestId: "empty" })
+            .pipe(
+              Effect.provideService(SpawnWorkstreams.SpawnWorkstreams, {
+                share: (input) =>
+                  Effect.sync(() => {
+                    shared.push(input.parent.id, input.child.threadId);
+                    return { workstream: { id: "ws_1", title: "Checkout", created: true } };
+                  }),
+              }),
+            );
+          const empty = yield* createEmpty;
+          assert.equal(empty.threads[0]?.workstream?.id, "ws_1");
+          // A retry leaves the thread where the user may have moved it.
+          yield* createEmpty;
+          assert.deepEqual(shared, [scope.thread!.threadId, empty.threads[0]!.threadId]);
           const raised = yield* service.createThreads(scope, {
             ...request,
             clientRequestId: "raised",

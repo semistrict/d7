@@ -128,10 +128,17 @@ const DISPLAY_NAMES: ReadonlyMap<string, string> = new Map([
   ["Read a workstream", msg("Read a workstream")],
   ["Update a workstream", msg("Update a workstream")],
   ["Add a workstream item", msg("Add a workstream item")],
-  ["Link a thread to a workstream", msg("Link a thread to a workstream")],
+  ["Update a workstream item", msg("Update a workstream item")],
+  ["Delete a workstream item", msg("Delete a workstream item")],
+  ["Link threads to a workstream", msg("Link threads to a workstream")],
+  ["Unlink threads from a workstream", msg("Unlink threads from a workstream")],
+  ["Delete a workstream", msg("Delete a workstream")],
+  ["Update who is in a workstream", msg("Update who is in a workstream")],
+  ["List organization members", msg("List organization members")],
   ["Suggest a task", msg("Suggest a task")],
   ["Schedule a rollout", msg("Schedule a rollout")],
   ["List workstream tasks", msg("List workstream tasks")],
+  ["Update a workstream task", msg("Update a workstream task")],
 ]);
 
 /** @public */

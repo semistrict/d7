@@ -1,0 +1,282 @@
+export interface RealtimeFunctionToolDefinition {
+  readonly type: "function";
+  readonly name: string;
+  readonly description: string;
+  readonly parameters: Readonly<Record<string, unknown>>;
+}
+
+const text = (description: string) => ({ type: "string", description });
+const flag = (description: string) => ({ type: "boolean", description });
+const count = (description: string) => ({ type: "number", description });
+const list = (description: string) => ({ type: "array", items: { type: "string" }, description });
+const choice = (values: ReadonlyArray<string>, description: string) => ({
+  type: "string",
+  enum: values,
+  description,
+});
+
+const WORKSTREAM_ID = text("Workstream id.");
+const ITEM_ID = text("Id of the task, check, or note.");
+const THREAD_IDS = list("Thread ids. Defaults to the active thread.");
+const PROJECT_REPOS = list("Repo slugs (e.g. 'owner/repo'); first is primary.");
+const RELEVANT_PATHS = list("Relevant file paths or path:line refs.");
+const TEMPLATE = choice(
+  ["feature", "migration", "bug_sweep", "research", "custom"],
+  "Workstream template.",
+);
+
+const TIMING = {
+  avoidWeekends: flag("Shift weekend due times to Monday morning."),
+  timezone: text("IANA timezone (e.g. 'America/Los_Angeles')."),
+  gateMode: choice(["none", "warn_on_failing_checks"], "Check gate before pickup."),
+};
+const SCHEDULE = {
+  type: "object",
+  description: "When a task becomes due.",
+  properties: {
+    triggerKind: choice(["immediate", "at_time", "after_task"], "What makes the task due."),
+    scheduledAtIso: text("ISO-8601 timestamp when the task becomes due."),
+    dependsOnTaskId: text("Task id this task waits on."),
+    delayHours: count("Hours to wait after the dependency completes."),
+    ...TIMING,
+  },
+};
+
+interface WorkstreamVoiceTool {
+  /** Shown while the tool runs. */
+  readonly status: string;
+  readonly description: string;
+  readonly properties?: Readonly<Record<string, unknown>>;
+  readonly required?: ReadonlyArray<string>;
+}
+
+/** The voice form of every tool in the server's `DockyardTaskToolkit`, which runs them all. */
+const TOOLS = {
+  d7_list_workstreams: {
+    status: "Listing workstreams…",
+    description:
+      "List Dockyard 7 workstreams in the active organization, optionally filtered by team slug.",
+    properties: {
+      teamSlug: text("Team slug filter."),
+      includeThreads: flag("Also list each workstream's threads."),
+    },
+  },
+  d7_create_workstream: {
+    status: "Creating workstream…",
+    description:
+      "Create a shared Dockyard 7 workstream. Defaults projectRepos to the active repo; if linkCurrentThread is omitted while a thread is active, offer to link that thread.",
+    properties: {
+      title: text("Concise workstream title."),
+      goal: text("Goal or summary for the workstream."),
+      template: TEMPLATE,
+      teamSlug: text("Team slug to associate with the workstream."),
+      teamId: text("Team id to associate with the workstream."),
+      projectRepos: PROJECT_REPOS,
+      linkCurrentThread: flag("Link the active thread to this workstream immediately."),
+    },
+    required: ["title"],
+  },
+  d7_get_workstream: {
+    status: "Reading workstream…",
+    description:
+      "Read a Dockyard 7 workstream with its tasks, checks, skills/notes, participants, and linked threads.",
+    properties: { workstreamId: WORKSTREAM_ID },
+    required: ["workstreamId"],
+  },
+  d7_update_workstream: {
+    status: "Updating workstream…",
+    description:
+      "Update a Dockyard 7 workstream's title, goal, status, template, team, or project repos. Status 'archived' retires it and keeps its history.",
+    properties: {
+      workstreamId: WORKSTREAM_ID,
+      title: text("New workstream title."),
+      goal: text("Updated goal description."),
+      status: choice(["active", "paused", "completed", "archived"], "Updated status."),
+      template: TEMPLATE,
+      teamSlug: text("Team slug (pass empty string to clear)."),
+      teamId: text("Team id (pass empty string to clear)."),
+      projectRepos: PROJECT_REPOS,
+    },
+    required: ["workstreamId"],
+  },
+  d7_delete_workstream: {
+    status: "Deleting workstream…",
+    description:
+      "Permanently delete a Dockyard 7 workstream with its tasks, checks, and notes, for everyone. Its threads survive. Only when the user asks for it to be deleted; otherwise archive it.",
+    properties: { workstreamId: WORKSTREAM_ID },
+    required: ["workstreamId"],
+  },
+  d7_update_workstream_participants: {
+    status: "Updating workstream people…",
+    description:
+      "Add or remove a Dockyard 7 workstream's people and teams. Participants can open all its threads, so add only those the user names. Look ids up with d7_list_members.",
+    properties: {
+      workstreamId: WORKSTREAM_ID,
+      addUserIds: list("User ids to add."),
+      removeUserIds: list("User ids to remove."),
+      addTeamIds: list("Team ids to add."),
+      removeTeamIds: list("Team ids to remove."),
+    },
+    required: ["workstreamId"],
+  },
+  d7_list_members: {
+    status: "Listing members…",
+    description: "List the active Dockyard 7 organization's members and teams, with their ids.",
+  },
+  d7_add_workstream_item: {
+    status: "Adding workstream item…",
+    description:
+      "Add a task, check, or workstream-scoped skill note ('note') to a Dockyard 7 workstream.",
+    properties: {
+      workstreamId: WORKSTREAM_ID,
+      kind: choice(["task", "check", "note"], "'note' is a shared skill note."),
+      title: text("Concise item title."),
+      body: text("Details or skill note body."),
+      status: text(
+        "Initial status. Task: todo, in_progress, review, done. Check: pending, passing, failing.",
+      ),
+      prompt: text("Self-contained executable prompt for a task."),
+      schedule: SCHEDULE,
+      relevantPaths: RELEVANT_PATHS,
+    },
+    required: ["workstreamId", "kind", "title"],
+  },
+  d7_update_workstream_item: {
+    status: "Updating workstream item…",
+    description:
+      "Edit a Dockyard 7 workstream's task, check, or note. To claim, complete, or pause a task use d7_task_action.",
+    properties: {
+      workstreamId: WORKSTREAM_ID,
+      itemId: ITEM_ID,
+      title: text("New title."),
+      body: text("New details or note body."),
+      status: text("Task: todo, in_progress, review, done. Check: pending, passing, failing."),
+      prompt: text("New executable prompt for a task."),
+      schedule: SCHEDULE,
+    },
+    required: ["workstreamId", "itemId"],
+  },
+  d7_delete_workstream_item: {
+    status: "Deleting workstream item…",
+    description:
+      "Delete a task, check, or note from a Dockyard 7 workstream, or dismiss a suggested task.",
+    properties: { workstreamId: WORKSTREAM_ID, itemId: ITEM_ID },
+    required: ["workstreamId", "itemId"],
+  },
+  d7_link_workstream_thread: {
+    status: "Linking threads to workstream…",
+    description:
+      "Link threads to a Dockyard 7 workstream, which shares them with all its participants.",
+    properties: {
+      workstreamId: WORKSTREAM_ID,
+      threadIds: THREAD_IDS,
+      move: flag("Also unlink them from every other workstream."),
+    },
+    required: ["workstreamId"],
+  },
+  d7_unlink_workstream_thread: {
+    status: "Unlinking threads from workstream…",
+    description: "Take threads out of a Dockyard 7 workstream.",
+    properties: { workstreamId: WORKSTREAM_ID, threadIds: THREAD_IDS },
+    required: ["workstreamId"],
+  },
+  d7_suggest_task: {
+    status: "Suggesting task…",
+    description:
+      "Suggest a follow-up task or bug discovered outside the current job. Auto-files to the team's workstream after a 6-second countdown (unless dismissed or started now), stamped with provenance so any teammate can pick it up.",
+    properties: {
+      title: text("Concise task title."),
+      summary: text("Context and why this matters."),
+      prompt: text("Self-contained instructions for whoever begins this task."),
+      workstreamId: text(
+        "Target workstream id. Omit for the active thread's linked workstream or team backlog.",
+      ),
+      relevantPaths: RELEVANT_PATHS,
+      autoFileAfterMs: count(
+        "Countdown before auto-filing, up to 60000 (default 6000; 0 files immediately).",
+      ),
+      schedule: SCHEDULE,
+    },
+    required: ["title", "prompt"],
+  },
+  d7_schedule_rollout: {
+    status: "Scheduling rollout…",
+    description:
+      "Schedule a multi-stage team rollout (e.g. 10% -> 50% -> 100% over several days) inside a Dockyard 7 workstream so any teammate can pick up each stage when due.",
+    properties: {
+      workstreamId: WORKSTREAM_ID,
+      stages: {
+        type: "array",
+        description: "Ordered rollout stages (1-10).",
+        items: {
+          type: "object",
+          properties: {
+            title: text("Stage title (e.g. 'Roll out to 10%')."),
+            prompt: text("Self-contained instructions for executing this stage."),
+            summary: text("Short summary."),
+            scheduledAtIso: text("ISO-8601 timestamp when this stage becomes due."),
+            delayHoursAfterPrevious: count(
+              "Hours after the previous stage completes before this stage becomes due (stage 2+).",
+            ),
+            ...TIMING,
+          },
+          required: ["title", "prompt"],
+        },
+      },
+      relevantPaths: RELEVANT_PATHS,
+    },
+    required: ["workstreamId", "stages"],
+  },
+  d7_list_tasks: {
+    status: "Listing team tasks…",
+    description:
+      "List active, scheduled, and ready-to-pick-up Dockyard 7 tasks across the organization or within a specific workstream.",
+    properties: {
+      workstreamId: text("Workstream id filter."),
+      status: choice(
+        ["ready", "scheduled", "claimed", "todo", "done", "all"],
+        "Task status filter.",
+      ),
+    },
+  },
+  d7_task_action: {
+    status: "Updating task…",
+    description:
+      "Act on a Dockyard 7 workstream task: claim it for the active thread, release, complete, or snooze it, or pause and resume its schedule. For a suggested task that is counting down: hold, unhold, or file it now.",
+    properties: {
+      workstreamId: WORKSTREAM_ID,
+      itemId: ITEM_ID,
+      action: choice(
+        ["claim", "release", "complete", "snooze", "pause", "resume", "hold", "unhold", "file"],
+        "What to do.",
+      ),
+      takeOver: flag("claim only: take it from whoever holds it, if the user asks."),
+      outcomeSummary: text("complete only: what came of it."),
+      untilIso: text("snooze only: ISO-8601 timestamp."),
+    },
+    required: ["workstreamId", "itemId", "action"],
+  },
+} satisfies Readonly<Record<string, WorkstreamVoiceTool>>;
+
+const ENTRIES = Object.entries<WorkstreamVoiceTool>(TOOLS);
+
+export const WORKSTREAM_VOICE_TOOLS: ReadonlyArray<RealtimeFunctionToolDefinition> = ENTRIES.map(
+  ([name, { description, properties, required }]) => ({
+    type: "function",
+    name,
+    description,
+    parameters: {
+      type: "object",
+      properties: properties ?? {},
+      ...(required === undefined ? {} : { required }),
+    },
+  }),
+);
+
+export const WORKSTREAM_TOOL_STATUS_LABELS: Readonly<Record<string, string>> = Object.fromEntries(
+  ENTRIES.map(([name, { status }]) => [name, status]),
+);
+
+/** The same labels under the names a mini-orb calls the tools by. */
+export const ORB_WORKSTREAM_TOOL_STATUS_LABELS: Readonly<Record<string, string>> =
+  Object.fromEntries(ENTRIES.map(([name, { status }]) => [`orb_${name}`, status]));

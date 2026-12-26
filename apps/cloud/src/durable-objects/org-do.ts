@@ -62,6 +62,7 @@ import type {
   WorkstreamTaskScheduleState,
   WorkstreamTaskStatus,
   WorkstreamTemplate,
+  WorkstreamWithThreads,
 } from "../lib/multiplayer-types.ts";
 import { isDockyardOrgAdmin, permissionsForRole } from "../lib/permissions.ts";
 
@@ -2055,6 +2056,19 @@ export class OrgDO extends DurableObject<AppEnv> {
 
   async listWorkstreams(teamSlug?: string | null): Promise<Array<WorkstreamSummary>> {
     return this.listWorkstreamsSync(teamSlug);
+  }
+
+  /** Leaves out threads the viewer cannot open. */
+  async listWorkstreamsWithThreads(
+    teamSlug: string | null,
+    viewer: WorkstreamThreadViewer,
+  ): Promise<Array<WorkstreamWithThreads>> {
+    return this.listWorkstreamsSync(teamSlug).map((workstream) => ({
+      ...workstream,
+      threads: this.listWorkstreamThreadsSync(workstream.id, viewer).filter(
+        ({ myRole }) => myRole !== "none",
+      ),
+    }));
   }
 
   async createWorkstream(input: {
@@ -4767,6 +4781,7 @@ export class OrgDO extends DurableObject<AppEnv> {
       return {
         workstreamId: wsRow.id,
         title: wsRow.title,
+        status: isWorkstreamStatus(wsRow.status) ? wsRow.status : "active",
         goal: wsRow.goal,
         projectRepos: this.parseWorkstreamProjectReposSync(wsRow),
         notes,

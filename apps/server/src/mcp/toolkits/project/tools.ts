@@ -18,6 +18,8 @@ import {
   clampedPositiveInt,
   OrchestratorMcpClientRequestId,
   OrchestratorMcpEnvironmentTarget,
+  OrchestratorMcpSpawnedWorkstream,
+  OrchestratorMcpSpawnWorkstream,
   OrchestratorMcpFailure,
   OrchestratorMcpModelSelection,
   OrchestratorMcpThreadImportInput,
@@ -240,6 +242,7 @@ const ThreadLaunchTool = Tool.make("t3_thread_launch", {
           "Wake you once when its first run ends, only to act on its result. Best effort.",
       }),
     ),
+    workstream: Schema.optional(OrchestratorMcpSpawnWorkstream),
     /** Set by a linked environment launching its agent's delegated task here; ignored otherwise. */
     delegatedFrom: Schema.optional(OrchestrationV2DelegatedFrom),
     /** Set by a linked environment whose workflow run this thread is a step of; ignored otherwise. */
@@ -252,6 +255,7 @@ const ThreadLaunchTool = Tool.make("t3_thread_launch", {
     modelSelection: ModelSelection,
     runId: Schema.NullOr(RunId),
     status: Schema.NullOr(OrchestrationV2RunStatus),
+    ...OrchestratorMcpSpawnedWorkstream.fields,
   }),
   dependencies: [
     ...shared.dependencies,

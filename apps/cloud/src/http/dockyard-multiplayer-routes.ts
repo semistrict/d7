@@ -279,7 +279,14 @@ export async function handleDockyardMultiplayerRoutes(
   if (pathname === "/api/dockyard/workstreams") {
     if (method === "GET") {
       const teamSlug = url.searchParams.get("teamSlug") ?? url.searchParams.get("team");
-      const workstreams = await orgDo.listWorkstreams(teamSlug);
+      const workstreams =
+        url.searchParams.get("include") === "threads"
+          ? await orgDo.listWorkstreamsWithThreads(teamSlug, {
+              userId: session.userId,
+              userLogin: session.githubLogin,
+              canWrite,
+            })
+          : await orgDo.listWorkstreams(teamSlug);
       return json({ workstreams }, 200);
     }
     if (method === "POST") {

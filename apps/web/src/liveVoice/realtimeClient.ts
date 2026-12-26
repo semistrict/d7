@@ -34,6 +34,7 @@ import {
   realtimeVoiceNamesForProvider,
 } from "@t3tools/contracts/realtimeVoice";
 
+import { WORKSTREAM_TOOL_STATUS_LABELS } from "@t3tools/shared/realtimeVoiceWorkstreamTools";
 import { orbCallHistory } from "@t3tools/shared/orbOpenAi";
 import {
   ALL_REALTIME_SERVER_TOOL_NAMES,
@@ -181,15 +182,7 @@ const TOOL_STATUS_LABELS: Readonly<Record<string, string>> = {
   read_mini_orb: "Reading mini-orb…",
   file_system_issue: "Filing system issue…",
   list_system_issues: "Reading system issues…",
-  d7_list_workstreams: "Checking workstreams…",
-  d7_create_workstream: "Creating workstream…",
-  d7_get_workstream: "Reading workstream…",
-  d7_update_workstream: "Updating workstream…",
-  d7_add_workstream_item: "Adding workstream item…",
-  d7_link_workstream_thread: "Linking thread to workstream…",
-  d7_suggest_task: "Suggesting task…",
-  d7_schedule_rollout: "Scheduling rollout…",
-  d7_list_tasks: "Checking team tasks…",
+  ...WORKSTREAM_TOOL_STATUS_LABELS,
 };
 
 export interface MiniOrbThreadBridge {

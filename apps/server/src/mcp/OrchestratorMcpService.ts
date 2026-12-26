@@ -170,6 +170,7 @@ import {
   threadLinkFor,
 } from "./McpInvocationContext.ts";
 import * as SpawnGroup from "./spawnGroup.ts";
+import * as SpawnWorkstreams from "./SpawnWorkstreams.ts";
 import * as Metrics from "../observability/Metrics.ts";
 import * as HistoryReads from "../diagnostics/HistoryReads.ts";
 import {
@@ -4124,13 +4125,21 @@ const make = Effect.gen(function* () {
                 );
               // A retry leaves the thread's group to the user. One that raced the first call
               // only shows as a replay.
-              if (!isRetryOfAcceptedCreation && !created.replayed)
+              let spawned: SpawnWorkstreams.Spawned = {};
+              if (!isRetryOfAcceptedCreation && !created.replayed) {
                 yield* SpawnGroup.groupSpawnedThread(
                   scope,
                   threadManagement,
                   scope.thread.threadId,
                   (group) => SpawnGroup.joinSpawnGroup(threadManagement, threadId, group),
                 );
+                spawned = yield* SpawnWorkstreams.shareWorkstream({
+                  scope,
+                  parent: parent.thread,
+                  child: { threadId },
+                  request: request.workstream,
+                });
+              }
               return {
                 threadId,
                 link: formatThreadLink(
@@ -4144,6 +4153,7 @@ const make = Effect.gen(function* () {
                 creationSource: projection.thread.creationSource,
                 providerInstanceId: resolvedModelSelection.instanceId,
                 model: resolvedModelSelection.model,
+                ...spawned,
               } satisfies OrchestratorMcpCreatedThread;
             }),
           { concurrency: 1 },

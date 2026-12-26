@@ -19,6 +19,7 @@ import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretReso
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
+import * as Tool from "effect/ai/Tool";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import * as HttpApi from "effect/http-api/HttpApi";
@@ -32,6 +33,8 @@ import * as FileSystem from "effect/FileSystem";
 import type * as NetAddress from "effect/net/NetAddress";
 
 import * as DockyardLink from "../cloud/DockyardLink.ts";
+import type * as DockyardTaskClient from "../cloud/DockyardTaskClient.ts";
+import { DockyardTaskToolkit } from "../mcp/toolkits/dockyardTask/tools.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as CloudSpeech from "../speech/CloudSpeech.ts";
@@ -40,6 +43,7 @@ import * as OrbSubagentService from "./OrbSubagentService.ts";
 import * as RealtimeVoiceConversationStore from "./RealtimeVoiceConversationStore.ts";
 import * as RealtimeVoiceService from "./RealtimeVoiceService.ts";
 import * as RealtimeVoiceTools from "./RealtimeVoiceTools.ts";
+import { runWorkstreamTool } from "./voiceWorkstreamTools.ts";
 import * as ThreadDesk from "./ThreadDesk.ts";
 import {
   buildGeminiLiveSetupPayload,
@@ -812,31 +816,26 @@ effectIt.effect("moves advanced creative and code tools from Orb to the Orb suba
     expect(subagentServerNames.has("file_system_issue")).toBe(true);
     expect(subagentServerNames.has("list_system_issues")).toBe(true);
 
-    const d7ReadTools = ["d7_list_workstreams", "d7_get_workstream", "d7_list_tasks"] as const;
-    const d7WriteTools = [
-      "d7_create_workstream",
-      "d7_update_workstream",
-      "d7_add_workstream_item",
-      "d7_link_workstream_thread",
-      "d7_suggest_task",
-      "d7_schedule_rollout",
-    ] as const;
-
-    for (const toolName of [...d7ReadTools, ...d7WriteTools]) {
-      expect(directNames.has(toolName)).toBe(true);
-      expect(DIRECT_REALTIME_SERVER_TOOL_NAMES.has(toolName)).toBe(true);
-      expect(subagentServerNames.has(toolName)).toBe(true);
+    // Voice offers every workstream tool the MCP server does, with the same arguments.
+    for (const tool of Object.values(DockyardTaskToolkit.tools)) {
+      const spoken = REALTIME_VOICE_TOOLS.find(({ name }) => name === tool.name);
+      const shape = (schema: unknown) => {
+        const { properties = {}, required = [] } = schema as {
+          properties?: object;
+          required?: ReadonlyArray<string>;
+        };
+        return { properties: Object.keys(properties).sort(), required: [...required].sort() };
+      };
+      expect(shape(spoken?.parameters), tool.name).toEqual(shape(Tool.getJsonSchema(tool)));
+      expect(DIRECT_REALTIME_SERVER_TOOL_NAMES.has(tool.name)).toBe(true);
+      expect(subagentServerNames.has(tool.name)).toBe(true);
     }
-    for (const toolName of d7ReadTools) {
-      expect(RealtimeVoiceTools.requiredScopeForRealtimeTool(toolName)).toBe(
-        AuthOrchestrationReadScope,
-      );
-    }
-    for (const toolName of d7WriteTools) {
-      expect(RealtimeVoiceTools.requiredScopeForRealtimeTool(toolName)).toBe(
-        AuthOrchestrationOperateScope,
-      );
-    }
+    expect(RealtimeVoiceTools.requiredScopeForRealtimeTool("d7_list_workstreams")).toBe(
+      AuthOrchestrationReadScope,
+    );
+    expect(RealtimeVoiceTools.requiredScopeForRealtimeTool("d7_delete_workstream")).toBe(
+      AuthOrchestrationOperateScope,
+    );
   }),
 );
 
@@ -955,4 +954,26 @@ effectIt.effect(
       });
       expect(unavailableExplicit).toEqual([]);
     }),
+);
+
+effectIt.effect("reads a voice model's blank arguments as unset and refuses unknown ones", () =>
+  Effect.gen(function* () {
+    const updates: Array<unknown> = [];
+    const client = {
+      updateWorkstream: (workstreamId: string, patch: unknown) =>
+        Effect.sync(() => {
+          updates.push({ workstreamId, patch });
+          return {};
+        }),
+    } as unknown as DockyardTaskClient.DockyardTaskClient["Service"];
+    const update = (args: Record<string, unknown>) =>
+      runWorkstreamTool(client, "d7_update_workstream", args, {});
+
+    yield* update({ workstreamId: " ws_1 ", title: "", goal: "", status: null, teamSlug: "" });
+    expect(updates).toEqual([{ workstreamId: "ws_1", patch: { goal: "", teamSlug: null } }]);
+
+    const refused = yield* Effect.flip(update({ workstreamId: "ws_1", threadId: "thread-1" }));
+    expect(refused.code).toBe("invalid_request");
+    expect(updates).toHaveLength(1);
+  }),
 );

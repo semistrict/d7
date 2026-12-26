@@ -59,6 +59,7 @@ import * as OrchestrationMcp from "../../OrchestratorMcpService.ts";
 import { firstLineTitle } from "../../firstLineTitle.ts";
 import * as PeerForwarding from "../../../peer/PeerForwarding.ts";
 import * as SpawnGroup from "../../spawnGroup.ts";
+import * as SpawnWorkstreams from "../../SpawnWorkstreams.ts";
 import {
   launchCommandId,
   loadCaller,
@@ -741,10 +742,18 @@ const launchesThread = McpToolAccess.startsThreads(
       const run = result.projection.runs.find((run) => run.userMessageId === messageId);
       // A retry leaves the thread's group to the user. One that raced the first call only
       // shows as resumed.
-      if (caller !== undefined && !replaying && !result.resumed)
+      let spawned: SpawnWorkstreams.Spawned = {};
+      if (caller !== undefined && !replaying && !result.resumed) {
         yield* SpawnGroup.groupSpawnedThread(scope, context.threads, caller.id, (group) =>
           SpawnGroup.joinSpawnGroup(context.threads, thread.id, group),
         );
+        spawned = yield* SpawnWorkstreams.shareWorkstream({
+          scope,
+          parent: caller,
+          child: { threadId: thread.id },
+          request: input.workstream,
+        });
+      }
       const link = McpInvocationContext.threadLinkFor(scope, thread.id, thread.title);
       if (input.notifyOnCompletion === true && caller !== undefined && run !== undefined)
         yield* notifyWhenLaunchEnds({
@@ -761,6 +770,7 @@ const launchesThread = McpToolAccess.startsThreads(
         modelSelection: thread.modelSelection,
         runId: run?.id ?? null,
         status: run?.status ?? null,
+        ...spawned,
       };
     }),
   // The launched thread carries the caller's link, if it has one.
@@ -806,7 +816,13 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
             }),
           `${environmentId}:${launched.threadId}`,
         );
-        return launched;
+        const spawned = yield* SpawnWorkstreams.shareWorkstream({
+          scope,
+          parent: caller,
+          child: { threadId: launched.threadId, environmentId, title: input.title },
+          request: input.workstream,
+        });
+        return { ...launched, ...spawned };
       }).pipe(Effect.orElseSucceed(() => launched)),
   ),
   t3_thread_import: McpToolAccess.startsThreads(

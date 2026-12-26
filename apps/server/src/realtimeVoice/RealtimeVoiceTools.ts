@@ -34,7 +34,6 @@ import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import * as ServerConfig from "../config.ts";
-import type { DockyardJsonObject } from "../cloud/dockyardApi.ts";
 import * as DockyardTaskClient from "../cloud/DockyardTaskClient.ts";
 import * as GitManager from "../git/GitManager.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
@@ -44,6 +43,11 @@ import * as WorkspaceFileSystem from "../workspace/WorkspaceFileSystem.ts";
 import * as RealtimeVoiceConversationStore from "./RealtimeVoiceConversationStore.ts";
 import * as ThreadDesk from "./ThreadDesk.ts";
 import * as ThreadStarter from "./ThreadStarter.ts";
+import {
+  isWorkstreamTool,
+  runWorkstreamTool,
+  workstreamToolScope,
+} from "./voiceWorkstreamTools.ts";
 
 const MAX_TOOL_OUTPUT_CHARS = 14_000;
 const COMMAND_TIMEOUT_DURATION = "25 seconds";
@@ -76,18 +80,10 @@ const TOOL_REQUIRED_SCOPES: Readonly<Record<string, AuthEnvironmentScope>> = {
   search_orb_history: AuthOrchestrationReadScope,
   file_system_issue: AuthOrchestrationOperateScope,
   list_system_issues: AuthOrchestrationReadScope,
-  d7_list_workstreams: AuthOrchestrationReadScope,
-  d7_create_workstream: AuthOrchestrationOperateScope,
-  d7_get_workstream: AuthOrchestrationReadScope,
-  d7_update_workstream: AuthOrchestrationOperateScope,
-  d7_add_workstream_item: AuthOrchestrationOperateScope,
-  d7_link_workstream_thread: AuthOrchestrationOperateScope,
-  d7_suggest_task: AuthOrchestrationOperateScope,
-  d7_schedule_rollout: AuthOrchestrationOperateScope,
-  d7_list_tasks: AuthOrchestrationReadScope,
 };
 
 export function requiredScopeForRealtimeTool(name: string): AuthEnvironmentScope | null {
+  if (isWorkstreamTool(name)) return workstreamToolScope(name);
   return TOOL_REQUIRED_SCOPES[name] ?? null;
 }
 
@@ -232,123 +228,6 @@ function parseThreadReply(args: Record<string, unknown>): ThreadDesk.ThreadReply
   return { type: "answer", answers };
 }
 
-const DEFAULT_AUTO_FILE_AFTER_MS = 6_000;
-const MS_PER_HOUR = 3_600_000;
-
-const VALID_WORKSTREAM_TEMPLATES = new Set<DockyardTaskClient.WorkstreamTemplate>([
-  "feature",
-  "migration",
-  "bug_sweep",
-  "research",
-  "custom",
-]);
-const VALID_WORKSTREAM_STATUSES = new Set<DockyardTaskClient.WorkstreamStatus>([
-  "active",
-  "paused",
-  "completed",
-  "archived",
-]);
-const VALID_WORKSTREAM_ITEM_KINDS = new Set<DockyardTaskClient.WorkstreamItemKind>([
-  "task",
-  "check",
-  "note",
-]);
-const VALID_TASK_TRIGGER_KINDS = new Set<DockyardTaskClient.WorkstreamTaskTriggerKind>([
-  "immediate",
-  "at_time",
-  "after_task",
-]);
-const VALID_TASK_GATE_MODES = new Set<DockyardTaskClient.WorkstreamTaskGateMode>([
-  "none",
-  "warn_on_failing_checks",
-]);
-const VALID_TASK_LIST_STATUSES = new Set<DockyardTaskClient.WorkstreamTaskListStatus>([
-  "ready",
-  "scheduled",
-  "claimed",
-  "todo",
-  "done",
-  "all",
-]);
-
-function parseDockyardSchedule(raw: unknown):
-  | {
-      readonly ok: true;
-      readonly schedule: DockyardTaskClient.WorkstreamTaskScheduleInput | undefined;
-    }
-  | { readonly ok: false; readonly error: string } {
-  if (raw === undefined) return { ok: true, schedule: undefined };
-  const record = asRecord(raw);
-  if (!record) {
-    return { ok: false, error: "schedule must be an object." };
-  }
-
-  let scheduledAt: number | undefined;
-  const scheduledAtIso = asString(record.scheduledAtIso);
-  if (scheduledAtIso !== undefined) {
-    const parsed = Date.parse(scheduledAtIso);
-    if (Number.isNaN(parsed)) {
-      return { ok: false, error: "schedule.scheduledAtIso must be a valid ISO-8601 timestamp." };
-    }
-    scheduledAt = parsed;
-  }
-
-  const delayHours = asNumber(record.delayHours);
-  if (delayHours !== undefined && delayHours < 0) {
-    return { ok: false, error: "schedule.delayHours must be >= 0." };
-  }
-  const delayMs = delayHours === undefined ? undefined : Math.round(delayHours * MS_PER_HOUR);
-
-  const dependsOnTaskId = asString(record.dependsOnTaskId);
-  const rawTriggerKind = asString(record.triggerKind);
-  if (
-    rawTriggerKind !== undefined &&
-    !VALID_TASK_TRIGGER_KINDS.has(rawTriggerKind as DockyardTaskClient.WorkstreamTaskTriggerKind)
-  ) {
-    return { ok: false, error: "schedule.triggerKind must be immediate, at_time, or after_task." };
-  }
-  const triggerKind: DockyardTaskClient.WorkstreamTaskTriggerKind =
-    (rawTriggerKind as DockyardTaskClient.WorkstreamTaskTriggerKind | undefined) ??
-    (dependsOnTaskId !== undefined
-      ? "after_task"
-      : scheduledAt !== undefined
-        ? "at_time"
-        : "immediate");
-
-  const rawGateMode = asString(record.gateMode);
-  if (
-    rawGateMode !== undefined &&
-    !VALID_TASK_GATE_MODES.has(rawGateMode as DockyardTaskClient.WorkstreamTaskGateMode)
-  ) {
-    return { ok: false, error: "schedule.gateMode must be none or warn_on_failing_checks." };
-  }
-
-  const avoidWeekends = asBoolean(record.avoidWeekends);
-  const timezone = asString(record.timezone);
-
-  return {
-    ok: true,
-    schedule: {
-      triggerKind,
-      ...(scheduledAt === undefined ? {} : { scheduledAt }),
-      ...(dependsOnTaskId === undefined ? {} : { dependsOnTaskId }),
-      ...(delayMs === undefined ? {} : { delayMs }),
-      ...(avoidWeekends === undefined ? {} : { avoidWeekends }),
-      ...(timezone === undefined ? {} : { timezone }),
-      ...(rawGateMode === undefined
-        ? {}
-        : { gateMode: rawGateMode as DockyardTaskClient.WorkstreamTaskGateMode }),
-    },
-  };
-}
-
-function extractCreatedTaskId(response: DockyardJsonObject): string | null {
-  const item = asRecord(response.item);
-  if (item && typeof item.id === "string") return item.id;
-  if (typeof response.id === "string") return response.id;
-  return null;
-}
-
 function okResult(payload: unknown): RealtimeVoiceToolResult {
   return { ok: true, outputJson: stringifyOutput(payload) };
 }
@@ -382,22 +261,6 @@ const make = Effect.gen(function* () {
   const dockyardTaskClientOption = yield* Effect.serviceOption(
     DockyardTaskClient.DockyardTaskClient,
   );
-
-  const runDockyard = Effect.fnUntraced(function* <A>(
-    run: (
-      client: Context.Service.Shape<typeof DockyardTaskClient.DockyardTaskClient>,
-    ) => Effect.Effect<A, { readonly message: string }>,
-  ): Effect.fn.Return<RealtimeVoiceToolResult> {
-    if (Option.isNone(dockyardTaskClientOption)) {
-      return errorResult("Dockyard 7 client is not available on this server.");
-    }
-    const client = dockyardTaskClientOption.value;
-    const outcome = yield* Effect.result(run(client));
-    if (Result.isFailure(outcome)) {
-      return errorResult(outcome.failure.message);
-    }
-    return okResult(outcome.success);
-  });
 
   const systemIssuesJsonlPath = path.join(serverConfig.stateDir, "system-issues.jsonl");
   const systemIssuesMarkdownPath = path.join(serverConfig.stateDir, "system-issues.md");
@@ -512,6 +375,15 @@ const make = Effect.gen(function* () {
     const args = parseArgs(input.argumentsJson);
     if (args === null) {
       return errorResult("Invalid JSON arguments.");
+    }
+
+    if (isWorkstreamTool(input.name)) {
+      if (Option.isNone(dockyardTaskClientOption)) {
+        return errorResult("Dockyard 7 client is not available on this server.");
+      }
+      return yield* runWorkstreamTool(dockyardTaskClientOption.value, input.name, args, input).pipe(
+        Effect.match({ onSuccess: okResult, onFailure: (error) => errorResult(error.message) }),
+      );
     }
 
     switch (input.name) {
@@ -1121,459 +993,6 @@ const make = Effect.gen(function* () {
           markdownPath: systemIssuesMarkdownPath,
           issues: recent,
         });
-      }
-
-      case "d7_list_workstreams": {
-        const teamSlug = asString(args.teamSlug);
-        return yield* runDockyard((client) => client.listWorkstreams(teamSlug));
-      }
-
-      case "d7_create_workstream": {
-        const title = asString(args.title);
-        if (!title) return errorResult("title is required.");
-        const goal = asRawString(args.goal);
-        const rawTemplate = asString(args.template);
-        if (
-          rawTemplate !== undefined &&
-          !VALID_WORKSTREAM_TEMPLATES.has(rawTemplate as DockyardTaskClient.WorkstreamTemplate)
-        ) {
-          return errorResult(
-            "template must be one of: feature, migration, bug_sweep, research, custom.",
-          );
-        }
-        const teamSlug = asString(args.teamSlug);
-        const teamId = asString(args.teamId);
-        const projectRepos = asStringArray(args.projectRepos, 12);
-        const linkCurrentThread = asBoolean(args.linkCurrentThread);
-
-        return yield* runDockyard((client) =>
-          Effect.gen(function* () {
-            const provenance =
-              projectRepos === undefined || linkCurrentThread === true
-                ? yield* client.collectContextProvenance({
-                    threadId: input.threadId,
-                    projectId: input.projectId,
-                    agentProvider: "orb",
-                    agentName: "Orb",
-                  })
-                : null;
-            const defaultRepo = provenance?.checkouts[0]?.repoFullName ?? null;
-            const resolvedProjectRepos =
-              projectRepos !== undefined ? projectRepos : defaultRepo ? [defaultRepo] : undefined;
-
-            const created = yield* client.createWorkstream({
-              title: title.slice(0, 200),
-              ...(goal === undefined ? {} : { goal: goal.slice(0, 2_000) }),
-              ...(rawTemplate === undefined
-                ? {}
-                : { template: rawTemplate as DockyardTaskClient.WorkstreamTemplate }),
-              ...(teamSlug === undefined ? {} : { teamSlug }),
-              ...(teamId === undefined ? {} : { teamId }),
-              ...(resolvedProjectRepos === undefined ? {} : { projectRepos: resolvedProjectRepos }),
-            });
-
-            const createdWorkstream = asRecord(created.workstream);
-            const createdWorkstreamId =
-              createdWorkstream && typeof createdWorkstream.id === "string"
-                ? createdWorkstream.id
-                : null;
-            const currentThreadId = input.threadId ?? null;
-
-            if (linkCurrentThread === true && createdWorkstreamId && currentThreadId) {
-              const resolvedTitle = provenance?.source.threadTitle ?? undefined;
-              const resolvedBranch = provenance?.checkouts[0]?.branch ?? undefined;
-              yield* client.linkWorkstreamThread(createdWorkstreamId, {
-                threadId: currentThreadId,
-                ...(provenance?.source.environmentId
-                  ? { environmentId: provenance.source.environmentId }
-                  : {}),
-                ...(resolvedTitle === undefined ? {} : { title: resolvedTitle }),
-                ...(resolvedBranch === undefined ? {} : { branch: resolvedBranch }),
-              });
-              return { ...created, linkedCurrentThread: true };
-            }
-
-            if (currentThreadId && linkCurrentThread !== false) {
-              return {
-                ...created,
-                linkedCurrentThread: false,
-                offerLinkCurrentThread: true,
-                hint: "Offer the user the option to link this active thread into the new workstream using d7_link_workstream_thread.",
-              };
-            }
-
-            return created;
-          }),
-        );
-      }
-
-      case "d7_get_workstream": {
-        const workstreamId = asString(args.workstreamId);
-        if (!workstreamId) return errorResult("workstreamId is required.");
-        return yield* runDockyard((client) => client.getWorkstream(workstreamId));
-      }
-
-      case "d7_update_workstream": {
-        const workstreamId = asString(args.workstreamId);
-        if (!workstreamId) return errorResult("workstreamId is required.");
-        const title = asString(args.title);
-        const goal = asRawString(args.goal);
-        const rawStatus = asString(args.status);
-        if (
-          rawStatus !== undefined &&
-          !VALID_WORKSTREAM_STATUSES.has(rawStatus as DockyardTaskClient.WorkstreamStatus)
-        ) {
-          return errorResult("status must be one of: active, paused, completed, archived.");
-        }
-        const rawTeamSlug = args.teamSlug === null ? null : asRawString(args.teamSlug);
-        const teamSlug =
-          rawTeamSlug === undefined
-            ? undefined
-            : rawTeamSlug === null || rawTeamSlug.trim() === ""
-              ? null
-              : rawTeamSlug.trim();
-        const rawTeamId = args.teamId === null ? null : asRawString(args.teamId);
-        const teamId =
-          rawTeamId === undefined
-            ? undefined
-            : rawTeamId === null || rawTeamId.trim() === ""
-              ? null
-              : rawTeamId.trim();
-        const projectRepos = asStringArray(args.projectRepos, 12);
-
-        return yield* runDockyard((client) =>
-          client.updateWorkstream(workstreamId, {
-            ...(title === undefined ? {} : { title: title.slice(0, 200) }),
-            ...(goal === undefined ? {} : { goal: goal.slice(0, 2_000) }),
-            ...(rawStatus === undefined
-              ? {}
-              : { status: rawStatus as DockyardTaskClient.WorkstreamStatus }),
-            ...(teamSlug === undefined ? {} : { teamSlug }),
-            ...(teamId === undefined ? {} : { teamId }),
-            ...(projectRepos === undefined ? {} : { projectRepos }),
-          }),
-        );
-      }
-
-      case "d7_add_workstream_item": {
-        const workstreamId = asString(args.workstreamId);
-        if (!workstreamId) return errorResult("workstreamId is required.");
-        const rawKind = asString(args.kind);
-        if (
-          !rawKind ||
-          !VALID_WORKSTREAM_ITEM_KINDS.has(rawKind as DockyardTaskClient.WorkstreamItemKind)
-        ) {
-          return errorResult("kind must be one of: task, check, note.");
-        }
-        const kind = rawKind as DockyardTaskClient.WorkstreamItemKind;
-        const title = asString(args.title);
-        if (!title) return errorResult("title is required.");
-        const body = asRawString(args.body);
-        const status = asString(args.status);
-        const prompt = asString(args.prompt);
-        const relevantPaths = asStringArray(args.relevantPaths, 20);
-        const parsedSchedule = parseDockyardSchedule(args.schedule);
-        if (!parsedSchedule.ok) {
-          return errorResult(parsedSchedule.error);
-        }
-
-        return yield* runDockyard((client) =>
-          Effect.gen(function* () {
-            const provenance =
-              kind === "task"
-                ? yield* client.collectContextProvenance({
-                    threadId: input.threadId,
-                    projectId: input.projectId,
-                    relevantPaths,
-                    agentProvider: "orb",
-                    agentName: "Orb",
-                  })
-                : undefined;
-            return yield* client.addWorkstreamItem(workstreamId, {
-              kind,
-              title: title.slice(0, 200),
-              ...(body === undefined ? {} : { body: body.slice(0, 4_000) }),
-              ...(status === undefined ? {} : { status }),
-              ...(prompt === undefined ? {} : { prompt: prompt.slice(0, 50_000) }),
-              ...(parsedSchedule.schedule === undefined
-                ? {}
-                : { schedule: parsedSchedule.schedule }),
-              ...(provenance === undefined ? {} : { provenance }),
-            });
-          }),
-        );
-      }
-
-      case "d7_link_workstream_thread": {
-        const workstreamId = asString(args.workstreamId);
-        if (!workstreamId) return errorResult("workstreamId is required.");
-        const requestedThreadId = asString(args.threadId);
-        const threadId = requestedThreadId ?? input.threadId;
-        if (!threadId) {
-          return errorResult("threadId is required when no thread is currently active.");
-        }
-        const title = asString(args.title);
-        const branch = asString(args.branch);
-
-        return yield* runDockyard((client) =>
-          Effect.gen(function* () {
-            const decodedThreadId = Option.getOrUndefined(decodeThreadId(threadId));
-            const provenance = yield* client.collectContextProvenance({
-              threadId: decodedThreadId,
-              projectId: input.projectId,
-              agentProvider: "orb",
-              agentName: "Orb",
-            });
-            const resolvedTitle = title ?? provenance.source.threadTitle ?? undefined;
-            const resolvedBranch = branch ?? provenance.checkouts[0]?.branch ?? undefined;
-            return yield* client.linkWorkstreamThread(workstreamId, {
-              threadId,
-              ...(provenance.source.environmentId
-                ? { environmentId: provenance.source.environmentId }
-                : {}),
-              ...(resolvedTitle === undefined ? {} : { title: resolvedTitle.slice(0, 200) }),
-              ...(resolvedBranch === undefined ? {} : { branch: resolvedBranch }),
-            });
-          }),
-        );
-      }
-
-      case "d7_suggest_task": {
-        const title = asString(args.title);
-        if (!title) return errorResult("title is required.");
-        const prompt = asString(args.prompt);
-        if (!prompt) return errorResult("prompt is required.");
-        const summary = asString(args.summary);
-        const workstreamId = asString(args.workstreamId);
-        const relevantPaths = asStringArray(args.relevantPaths, 20);
-        const rawAutoFileAfterMs = asNumber(args.autoFileAfterMs);
-        const autoFileAfterMs =
-          rawAutoFileAfterMs === undefined
-            ? DEFAULT_AUTO_FILE_AFTER_MS
-            : Math.max(0, Math.min(60_000, Math.round(rawAutoFileAfterMs)));
-        const parsedSchedule = parseDockyardSchedule(args.schedule);
-        if (!parsedSchedule.ok) {
-          return errorResult(parsedSchedule.error);
-        }
-
-        return yield* runDockyard((client) =>
-          Effect.gen(function* () {
-            const provenance = yield* client.collectContextProvenance({
-              threadId: input.threadId,
-              projectId: input.projectId,
-              relevantPaths,
-              agentProvider: "orb",
-              agentName: "Orb",
-            });
-            return yield* client.suggestTask({
-              title: title.slice(0, 200),
-              ...(summary ? { summary: summary.slice(0, 2_000) } : {}),
-              prompt: prompt.slice(0, 50_000),
-              ...(workstreamId === undefined ? {} : { workstreamId }),
-              autoFileAfterMs,
-              ...(parsedSchedule.schedule === undefined
-                ? {}
-                : { schedule: parsedSchedule.schedule }),
-              provenance,
-            });
-          }),
-        );
-      }
-
-      case "d7_schedule_rollout": {
-        const workstreamId = asString(args.workstreamId);
-        if (!workstreamId) return errorResult("workstreamId is required.");
-        if (!Array.isArray(args.stages) || args.stages.length === 0 || args.stages.length > 10) {
-          return errorResult("stages must be an array of 1 to 10 rollout stages.");
-        }
-        const relevantPaths = asStringArray(args.relevantPaths, 20);
-
-        interface ParsedStage {
-          readonly title: string;
-          readonly prompt: string;
-          readonly summary: string | undefined;
-          readonly scheduledAt: number | undefined;
-          readonly delayHoursAfterPrevious: number | undefined;
-          readonly avoidWeekends: boolean | undefined;
-          readonly timezone: string | undefined;
-          readonly gateMode: DockyardTaskClient.WorkstreamTaskGateMode | undefined;
-        }
-
-        const parsedStages: Array<ParsedStage> = [];
-        for (let index = 0; index < args.stages.length; index += 1) {
-          const stage = asRecord(args.stages[index]);
-          if (!stage) {
-            return errorResult(`stages[${index}] must be an object.`);
-          }
-          const stageTitle = asString(stage.title);
-          const stagePrompt = asString(stage.prompt);
-          if (!stageTitle || !stagePrompt) {
-            return errorResult(`stages[${index}] requires both title and prompt.`);
-          }
-          const delayHoursAfterPrevious = asNumber(stage.delayHoursAfterPrevious);
-          if (index === 0 && delayHoursAfterPrevious !== undefined) {
-            return errorResult(
-              "Stage 1 cannot set delayHoursAfterPrevious because there is no previous stage.",
-            );
-          }
-          if (delayHoursAfterPrevious !== undefined && delayHoursAfterPrevious < 0) {
-            return errorResult(`stages[${index}].delayHoursAfterPrevious must be >= 0.`);
-          }
-          let scheduledAt: number | undefined;
-          const scheduledAtIso = asString(stage.scheduledAtIso);
-          if (scheduledAtIso !== undefined) {
-            const parsed = Date.parse(scheduledAtIso);
-            if (Number.isNaN(parsed)) {
-              return errorResult(
-                `stages[${index}].scheduledAtIso must be a valid ISO-8601 timestamp.`,
-              );
-            }
-            scheduledAt = parsed;
-          }
-          const rawGateMode = asString(stage.gateMode);
-          if (
-            rawGateMode !== undefined &&
-            !VALID_TASK_GATE_MODES.has(rawGateMode as DockyardTaskClient.WorkstreamTaskGateMode)
-          ) {
-            return errorResult(`stages[${index}].gateMode must be none or warn_on_failing_checks.`);
-          }
-          parsedStages.push({
-            title: stageTitle.slice(0, 200),
-            prompt: stagePrompt.slice(0, 50_000),
-            summary: asString(stage.summary)?.slice(0, 2_000),
-            scheduledAt,
-            delayHoursAfterPrevious,
-            avoidWeekends: asBoolean(stage.avoidWeekends),
-            timezone: asString(stage.timezone),
-            gateMode: rawGateMode as DockyardTaskClient.WorkstreamTaskGateMode | undefined,
-          });
-        }
-
-        return yield* runDockyard((client) =>
-          Effect.gen(function* () {
-            const provenance = yield* client.collectContextProvenance({
-              threadId: input.threadId,
-              projectId: input.projectId,
-              relevantPaths,
-              agentProvider: "orb",
-              agentName: "Orb",
-            });
-            const createdStages: Array<{
-              readonly index: number;
-              readonly taskId: string;
-              readonly title: string;
-              readonly dependsOnTaskId: string | null;
-              readonly scheduledAt: number | null;
-              readonly delayMs: number | null;
-            }> = [];
-
-            for (let index = 0; index < parsedStages.length; index += 1) {
-              const stage = parsedStages[index]!;
-              const previousTaskId = index > 0 ? (createdStages[index - 1]?.taskId ?? null) : null;
-              const delayMs =
-                stage.delayHoursAfterPrevious === undefined
-                  ? undefined
-                  : Math.round(stage.delayHoursAfterPrevious * MS_PER_HOUR);
-
-              let dependsOnTaskId: string | null = null;
-              let schedule: DockyardTaskClient.WorkstreamTaskScheduleInput;
-              if (delayMs !== undefined && previousTaskId !== null) {
-                dependsOnTaskId = previousTaskId;
-                schedule = {
-                  triggerKind: "after_task",
-                  dependsOnTaskId,
-                  delayMs,
-                  ...(stage.scheduledAt === undefined ? {} : { scheduledAt: stage.scheduledAt }),
-                  ...(stage.avoidWeekends === undefined
-                    ? {}
-                    : { avoidWeekends: stage.avoidWeekends }),
-                  ...(stage.timezone === undefined ? {} : { timezone: stage.timezone }),
-                  ...(stage.gateMode === undefined ? {} : { gateMode: stage.gateMode }),
-                };
-              } else if (stage.scheduledAt !== undefined) {
-                schedule = {
-                  triggerKind: "at_time",
-                  scheduledAt: stage.scheduledAt,
-                  ...(stage.avoidWeekends === undefined
-                    ? {}
-                    : { avoidWeekends: stage.avoidWeekends }),
-                  ...(stage.timezone === undefined ? {} : { timezone: stage.timezone }),
-                  ...(stage.gateMode === undefined ? {} : { gateMode: stage.gateMode }),
-                };
-              } else if (previousTaskId !== null) {
-                dependsOnTaskId = previousTaskId;
-                schedule = {
-                  triggerKind: "after_task",
-                  dependsOnTaskId,
-                  delayMs: 0,
-                  ...(stage.avoidWeekends === undefined
-                    ? {}
-                    : { avoidWeekends: stage.avoidWeekends }),
-                  ...(stage.timezone === undefined ? {} : { timezone: stage.timezone }),
-                  ...(stage.gateMode === undefined ? {} : { gateMode: stage.gateMode }),
-                };
-              } else {
-                schedule = {
-                  triggerKind: "immediate",
-                  ...(stage.avoidWeekends === undefined
-                    ? {}
-                    : { avoidWeekends: stage.avoidWeekends }),
-                  ...(stage.timezone === undefined ? {} : { timezone: stage.timezone }),
-                  ...(stage.gateMode === undefined ? {} : { gateMode: stage.gateMode }),
-                };
-              }
-
-              const created = yield* client.createWorkstreamTask(workstreamId, {
-                kind: "task",
-                title: stage.title,
-                body: stage.summary || stage.prompt,
-                ...(stage.summary ? { summary: stage.summary } : {}),
-                prompt: stage.prompt,
-                schedule,
-                provenance,
-              });
-              const taskId = extractCreatedTaskId(created);
-              if (taskId === null) {
-                return yield* Effect.fail({
-                  message: `D7 did not return an item id for rollout stage ${index + 1}.`,
-                });
-              }
-
-              createdStages.push({
-                index,
-                taskId,
-                title: stage.title,
-                dependsOnTaskId,
-                scheduledAt: stage.scheduledAt ?? null,
-                delayMs: schedule.delayMs ?? null,
-              });
-            }
-
-            return {
-              workstreamId,
-              stages: createdStages,
-            };
-          }),
-        );
-      }
-
-      case "d7_list_tasks": {
-        const workstreamId = asString(args.workstreamId);
-        const rawStatus = asString(args.status);
-        if (
-          rawStatus !== undefined &&
-          !VALID_TASK_LIST_STATUSES.has(rawStatus as DockyardTaskClient.WorkstreamTaskListStatus)
-        ) {
-          return errorResult("status must be one of: ready, scheduled, claimed, todo, done, all.");
-        }
-        return yield* runDockyard((client) =>
-          client.listTasks({
-            ...(workstreamId === undefined ? {} : { workstreamId }),
-            ...(rawStatus === undefined
-              ? {}
-              : { status: rawStatus as DockyardTaskClient.WorkstreamTaskListStatus }),
-          }),
-        );
       }
 
       default:

@@ -367,12 +367,39 @@ export const OrchestratorMcpTaskCancelResult = Schema.Struct({
 });
 export type OrchestratorMcpTaskCancelResult = typeof OrchestratorMcpTaskCancelResult.Type;
 
+/** The Dockyard 7 workstream a new thread shares with the thread that starts it. */
+export const OrchestratorMcpSpawnWorkstream = Schema.Struct({
+  related: Schema.optional(
+    Schema.Boolean.annotate({ description: "false: separate work, so no shared workstream." }),
+  ),
+  workstreamId: Schema.optional(
+    TrimmedNonEmptyString.annotate({ description: "Join this one. Default: yours." }),
+  ),
+  title: Schema.optional(
+    TrimmedNonEmptyString.check(Schema.isMaxLength(200)).annotate({
+      description: "Names the common work, if you have no workstream yet.",
+    }),
+  ),
+  goal: Schema.optional(Schema.String.check(Schema.isMaxLength(2_000))),
+});
+export type OrchestratorMcpSpawnWorkstream = typeof OrchestratorMcpSpawnWorkstream.Type;
+
+/** What came of it. Neither field is set when the new thread shares no workstream. */
+export const OrchestratorMcpSpawnedWorkstream = Schema.Struct({
+  workstream: Schema.optional(
+    Schema.Struct({ id: Schema.String, title: Schema.String, created: Schema.Boolean }),
+  ),
+  workstreamError: Schema.optional(Schema.String),
+});
+export type OrchestratorMcpSpawnedWorkstream = typeof OrchestratorMcpSpawnedWorkstream.Type;
+
 export const OrchestratorMcpCreateThreadRequest = Schema.Struct({
   prompt: Schema.optional(OrchestratorMcpPrompt),
   title: Schema.optional(OrchestratorMcpTitle),
   target: Schema.optional(OrchestratorMcpTarget),
   runtimeMode: Schema.optional(OrchestratorMcpRuntimeMode),
   interactionMode: Schema.optional(OrchestratorMcpInteractionMode),
+  workstream: Schema.optional(OrchestratorMcpSpawnWorkstream),
 });
 export type OrchestratorMcpCreateThreadRequest = typeof OrchestratorMcpCreateThreadRequest.Type;
 
@@ -403,6 +430,7 @@ export const OrchestratorMcpCreatedThread = Schema.Struct({
   creationSource: OrchestrationV2CreationSource,
   providerInstanceId: ProviderInstanceId,
   model: Schema.String,
+  ...OrchestratorMcpSpawnedWorkstream.fields,
 });
 export type OrchestratorMcpCreatedThread = typeof OrchestratorMcpCreatedThread.Type;
 

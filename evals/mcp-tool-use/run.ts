@@ -78,6 +78,7 @@ import {
 import { sidePanelsNote } from "../../apps/server/src/sidePanels/threadSidePanels.ts";
 import { AttachmentToolkit } from "../../apps/server/src/mcp/toolkits/attachment/tools.ts";
 import { DeviceToolkit } from "../../apps/server/src/mcp/toolkits/device/tools.ts";
+import { DockyardTaskToolkit } from "../../apps/server/src/mcp/toolkits/dockyardTask/tools.ts";
 import { FeedbackToolkit } from "../../apps/server/src/mcp/toolkits/feedback/tools.ts";
 import {
   automaticFeedbackNote,
@@ -594,6 +595,7 @@ const t3SourceTools: ReadonlyArray<Tool.Any> = [
   HtmlToolkit,
   MessageToolkit,
   SidePanelToolkit,
+  DockyardTaskToolkit,
 ].flatMap((toolkit): ReadonlyArray<Tool.Any> => Object.values(toolkit.tools));
 // McpHttpServer decodes arguments with each tool's JSON codec, which drops undeclared keys.
 const t3InputDecoders = new Map(

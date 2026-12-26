@@ -144,6 +144,7 @@ import { TerminalToolkit } from "./toolkits/terminals/tools.ts";
 import * as ThreadTerminals from "../terminal/ThreadTerminals.ts";
 import { MessageToolkit } from "./toolkits/message/tools.ts";
 import * as MessageHandlers from "./toolkits/message/handlers.ts";
+import * as SpawnWorkstreams from "./SpawnWorkstreams.ts";
 import { HtmlPreviewTool, HtmlPreviewToolkit, HtmlRenderToolkit } from "./toolkits/html/tools.ts";
 import { MCP_HTTP_PATH } from "../httpCors.ts";
 import { requestUrl } from "../requestUrl.ts";
@@ -2344,5 +2345,8 @@ export const layer = layerMcpTransport(
     layerToolSearch,
     layerOrbTools,
     layerMilestoneEvents,
-  ).pipe(Layer.provide(ToolFailures.layer)),
+  ).pipe(
+    Layer.provide(ToolFailures.layer),
+    Layer.provide(SpawnWorkstreams.layer.pipe(Layer.provide(DockyardTaskClient.layer))),
+  ),
 );

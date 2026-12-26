@@ -523,16 +523,35 @@ const T3_MCP_TOOL_DEFINITIONS = {
   d7_get_workstream: tool(["Read", "Reading", "Read", "a workstream"], "workstream-read"),
   d7_update_workstream: tool(["Update", "Updating", "Updated", "a workstream"], "workstream-write"),
   d7_add_workstream_item: tool(["Add", "Adding", "Added", "a workstream item"], "workstream-write"),
-  d7_link_workstream_thread: tool(
-    ["Link", "Linking", "Linked", "a thread to a workstream"],
+  d7_update_workstream_item: tool(
+    ["Update", "Updating", "Updated", "a workstream item"],
     "workstream-write",
   ),
+  d7_delete_workstream_item: tool(
+    ["Delete", "Deleting", "Deleted", "a workstream item"],
+    "workstream-write",
+  ),
+  d7_link_workstream_thread: tool(
+    ["Link", "Linking", "Linked", "threads to a workstream"],
+    "workstream-write",
+  ),
+  d7_unlink_workstream_thread: tool(
+    ["Unlink", "Unlinking", "Unlinked", "threads from a workstream"],
+    "workstream-write",
+  ),
+  d7_delete_workstream: tool(["Delete", "Deleting", "Deleted", "a workstream"], "workstream-write"),
+  d7_update_workstream_participants: tool(
+    ["Update", "Updating", "Updated", "who is in a workstream"],
+    "workstream-write",
+  ),
+  d7_list_members: tool(["List", "Listing", "Listed", "organization members"], "workstream-read"),
   d7_suggest_task: tool(["Suggest", "Suggesting", "Suggested", "a task"], "workstream-task"),
   d7_schedule_rollout: tool(
     ["Schedule", "Scheduling", "Scheduled", "a rollout"],
     "workstream-task",
   ),
   d7_list_tasks: tool(["List", "Listing", "Listed", "workstream tasks"], "workstream-read"),
+  d7_task_action: tool(["Update", "Updating", "Updated", "a workstream task"], "workstream-task"),
 } satisfies Record<string, T3McpToolDefinition>;
 
 /** Every T3 MCP tool with row and summary copy; the server type-checks its toolkits against it. */

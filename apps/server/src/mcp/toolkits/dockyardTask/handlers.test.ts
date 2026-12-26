@@ -182,6 +182,8 @@ const makeHandlerTestLayer = (options: {
   readonly credentials: DockyardLink.DockyardMachineCredentials | null;
   readonly httpLayer: Layer.Layer<HttpClient.HttpClient>;
   readonly threadShell?: OrchestrationV2ThreadShell | null;
+  /** Other threads on this machine. When given, any id that is not listed is unknown. */
+  readonly otherThreads?: ReadonlyArray<OrchestrationV2ThreadShell>;
   readonly gitLayer?: Layer.Layer<GitVcsDriver.GitVcsDriver>;
   readonly scope?: Partial<McpInvocationContext.McpInvocationScope>;
 }) => {
@@ -199,7 +201,12 @@ const makeHandlerTestLayer = (options: {
   const orchestratorLayer = Layer.succeed(
     Orchestrator.OrchestratorV2,
     Orchestrator.OrchestratorV2.of({
-      getThreadShell: () => Effect.succeed(shell),
+      getThreadShell: (threadId: ThreadId) =>
+        Effect.succeed(
+          options.otherThreads === undefined || threadId === TEST_THREAD_ID
+            ? shell
+            : (options.otherThreads.find(({ id }) => id === threadId) ?? null),
+        ),
     } as unknown as Orchestrator.OrchestratorV2["Service"]),
   );
   const envLayer = Layer.succeed(
@@ -314,7 +321,7 @@ it("keeps advertised JSON schemas compact and Gemini-compatible", () => {
   }
 
   expect(enumValues.filter((value) => typeof value !== "string")).toEqual([]);
-  expect(totalBytes).toBeLessThan(4_000);
+  expect(totalBytes).toBeLessThan(6_500);
 });
 
 it.effect(
@@ -766,17 +773,7 @@ it.effect(
         expect(yield* listTools).toEqual([]);
 
         yield* Ref.set(credentialsRef, makeCredentials());
-        expect(yield* listTools).toEqual([
-          "d7_list_workstreams",
-          "d7_create_workstream",
-          "d7_get_workstream",
-          "d7_update_workstream",
-          "d7_add_workstream_item",
-          "d7_link_workstream_thread",
-          "d7_suggest_task",
-          "d7_schedule_rollout",
-          "d7_list_tasks",
-        ]);
+        expect(yield* listTools).toEqual(Object.keys(DockyardTaskToolkit.tools));
       }),
     ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
@@ -864,7 +861,13 @@ it.effect(
         const linked = yield* callTool("d7_link_workstream_thread", {
           workstreamId: "ws_1",
         });
-        expect(linked).toEqual({ threads: [{ threadId: TEST_THREAD_ID }] });
+        expect(linked).toEqual({
+          workstreamId: "ws_1",
+          linked: [
+            { threadId: TEST_THREAD_ID, title: "Investigate checkout flake", movedFrom: [] },
+          ],
+          failed: [],
+        });
       }).pipe(Effect.provide(testLayer));
 
       expect(
@@ -891,4 +894,82 @@ it.effect(
         environmentId: TEST_ENV_ID,
       });
     }),
+);
+
+it.effect("organizes several threads at once, each under its own title, and reports the rest", () =>
+  Effect.gen(function* () {
+    const localId = ThreadId.make("thread-local");
+    const sharedId = ThreadId.make("thread-shared");
+    const unknownId = ThreadId.make("thread-unknown");
+    const http = makeMockHttpClient(({ method, url }) => {
+      const { pathname } = new URL(url);
+      if (pathname === `/api/dockyard/threads/${sharedId}/access`) {
+        return {
+          status: 200,
+          body: { access: { environmentId: "env-other", title: "Shared elsewhere" } },
+        };
+      }
+      if (pathname === `/api/dockyard/threads/${localId}/workstream-context`) {
+        return {
+          status: 200,
+          body: {
+            workstreams: [
+              { workstreamId: "ws_old", title: "Old" },
+              { workstreamId: "ws_1", title: "New" },
+            ],
+          },
+        };
+      }
+      if (pathname.endsWith("/workstream-context"))
+        return { status: 200, body: { workstreams: [] } };
+      if (method === "POST" || method === "DELETE") return { status: 200, body: {} };
+      return { status: 404, body: { error: "not found" } };
+    });
+    const result = yield* callTool("d7_link_workstream_thread", {
+      workstreamId: "ws_1",
+      threadIds: [localId, sharedId, unknownId],
+      move: true,
+    }).pipe(
+      Effect.provide(
+        makeHandlerTestLayer({
+          credentials: makeCredentials(),
+          httpLayer: http.layer,
+          // Writes need a live caller, which `liveThreadsLayer` runs on Codex.
+          scope: {
+            thread: {
+              threadId: TEST_THREAD_ID,
+              providerSessionId: "provider-session-1",
+              providerInstanceId: ProviderInstanceId.make("codex"),
+            },
+          },
+          otherThreads: [
+            { ...makeThreadShell(), id: localId, title: "Fix the cart", branch: "fix/cart" },
+          ],
+        }),
+      ),
+    );
+
+    expect(result).toMatchObject({
+      linked: [
+        { threadId: localId, title: "Fix the cart", movedFrom: ["ws_old"] },
+        { threadId: sharedId, title: "Shared elsewhere", movedFrom: [] },
+      ],
+      failed: [{ threadId: unknownId }],
+    });
+    const writes = http.requests.filter(({ method }) => method !== "GET");
+    expect(writes.filter(({ method }) => method === "POST").map(({ body }) => body)).toEqual(
+      expect.arrayContaining([
+        {
+          threadId: localId,
+          environmentId: TEST_ENV_ID,
+          title: "Fix the cart",
+          branch: "fix/cart",
+        },
+        { threadId: sharedId, environmentId: "env-other", title: "Shared elsewhere" },
+      ]),
+    );
+    expect(
+      writes.filter(({ method }) => method === "DELETE").map(({ url }) => new URL(url).pathname),
+    ).toEqual([`/api/dockyard/workstreams/ws_old/threads/${localId}`]);
+  }),
 );

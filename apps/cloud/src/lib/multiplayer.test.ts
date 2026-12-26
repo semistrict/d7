@@ -44,6 +44,7 @@ import type {
   WorkstreamDetail,
   WorkstreamItemRecord,
   WorkstreamSummary,
+  WorkstreamWithThreads,
 } from "./multiplayer-types.ts";
 import type { CloudSession } from "./session.ts";
 
@@ -2044,6 +2045,21 @@ describe("Wave F: thread titles, linked thread privacy, access requests, and tar
     // Reset Carol out of participants for the remaining check
     await orgDo.updateWorkstreamParticipants(ws.id, { removeUserIds: [carol.userId] });
 
+    // The list with threads names only those the viewer can open.
+    const listedThreadIds = async (viewer: typeof alice) => {
+      const res = await handleDockyardRoutes(
+        new Request("https://acme.d7.example/api/dockyard/workstreams?include=threads"),
+        env,
+        viewer,
+      );
+      const { workstreams } = (await res!.json()) as {
+        workstreams: ReadonlyArray<WorkstreamWithThreads>;
+      };
+      return workstreams.find(({ id }) => id === ws.id)?.threads.map(({ threadId }) => threadId);
+    };
+    expect(await listedThreadIds(bob)).toEqual(["thr_unshared"]);
+    expect(await listedThreadIds(carol)).toEqual([]);
+
     // 2. Add a workstream note (skill) and verify GET /threads/:id/workstream-context
     await orgDo.addWorkstreamItem(ws.id, {
       kind: "note",
@@ -2067,6 +2083,7 @@ describe("Wave F: thread titles, linked thread privacy, access requests, and tar
     expect(ctxJson.workstreams).toHaveLength(1);
     expect(ctxJson.workstreams[0]).toMatchObject({
       title: "Core Release",
+      status: "active",
       projectRepos: ["semistrict/d7", "semistrict/web"],
     });
     expect(ctxJson.workstreams[0]?.notes[0]?.title).toBe("Release safety rule");
