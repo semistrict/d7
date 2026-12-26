@@ -2415,6 +2415,9 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
             .run({
               command: "stty",
               args: [platform === "linux" ? "-F" : "-f", process.device, "-a"],
+              // A session leader that opens the terminal before the shell has claimed it takes
+              // it, and hangs it up on exit: the shell then reads end-of-input and quits.
+              detached: false,
               timeout: CLOSE_IDLE_QUERY_TIMEOUT.posix,
               timeoutBehavior: "timedOutResult",
             })

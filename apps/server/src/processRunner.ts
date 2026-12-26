@@ -35,6 +35,8 @@ export interface ProcessRunInput {
   readonly pollSemaphore?: Semaphore.Semaphore | undefined;
   readonly env?: NodeJS.ProcessEnv | undefined;
   readonly stdin?: string | undefined;
+  /** POSIX children lead their own session unless this is `false`. */
+  readonly detached?: false | undefined;
   /** Receives every stdout chunk, including bytes beyond the buffered output limit. */
   readonly onStdoutChunk?: ((chunk: Uint8Array) => void) | undefined;
   /** Runs after successful spawn, before cancellation can interrupt acquisition. */
@@ -333,6 +335,7 @@ const runProcessCore = Effect.fn("processRunner.runProcessCore")(function* (
           extendEnv,
         }
       : {}),
+    ...(input.detached === undefined ? {} : { detached: input.detached }),
     forceKillAfter: FORCE_KILL_AFTER,
   } satisfies ChildProcess.CommandOptions;
   const spawn = spawner
