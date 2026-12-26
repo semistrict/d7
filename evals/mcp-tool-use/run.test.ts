@@ -12,6 +12,7 @@ import {
   answerToolCall,
   buildBase,
   buildMessages,
+  claudeCodeGap,
   failedEarly,
   executeCodex,
   gradeSample,
@@ -27,6 +28,7 @@ import {
   t3SystemAppend,
   withDevices,
 } from "./run.ts";
+import { readTurns } from "./claude-code.ts";
 import { briefRoute, gradeDevice } from "./device-grading.ts";
 import { taskPrompt } from "../../apps/server/src/mcp/delegatedTaskModes.ts";
 
@@ -845,6 +847,48 @@ it("requires successful managed open and a capture attempt for each UI case", ()
       );
     }
   }
+});
+
+it("reads a Claude Code run as the agent's own turns, without its subagents'", () => {
+  const block = (id: string, name: string) => ({ type: "tool_use", id, name, input: {} });
+  const said = (id: string, content: ReturnType<typeof block>, parent?: string) => ({
+    type: "assistant",
+    message: { id, content: [content] },
+    ...(parent === undefined ? {} : { parent_tool_use_id: parent }),
+  });
+  const result = { type: "tool_result", tool_use_id: "a", content: "ok" };
+  assert.deepEqual(
+    readTurns([
+      said("m1", block("a", "Read")),
+      said("m1", block("b", "Agent")),
+      said("m2", block("c", "Write"), "b"),
+      { type: "user", message: { content: [result] } },
+      said("m3", block("d", "Grep")),
+    ]),
+    {
+      responses: [[block("a", "Read"), block("b", "Agent")], [block("d", "Grep")]],
+      results: [result],
+    },
+  );
+});
+
+it("leaves cases Claude Code cannot replay out of its runs", () => {
+  const testCase = (patch: Partial<McpToolUseCase>): McpToolUseCase => ({
+    ...childCase,
+    setup: { role: "top", world: { files: { "src/a.ts": "" } } },
+    expect: { calls: [{ tool: "delegate_task" }, { tool: "Bash|Edit" }] },
+    ...patch,
+  });
+  const world = (value: Record<string, unknown>) =>
+    claudeCodeGap(testCase({ setup: { role: "top", world: value } }));
+  assert.isUndefined(claudeCodeGap(testCase({})));
+  assert.isDefined(claudeCodeGap(childCase));
+  assert.isDefined(world({ branch: "fix/a" }));
+  // The files are really written, so none may land outside the throwaway project.
+  assert.isDefined(world({ files: { "/etc/hosts": "" } }));
+  assert.isDefined(world({ files: { "src/../../a": "" } }));
+  assert.isDefined(claudeCodeGap(testCase({ expect: { calls: [{ tool: "Bash" }] } })));
+  assert.isDefined(claudeCodeGap(testCase({ expect: { shellMustNot: ["sleep"] } })));
 });
 
 it("leaves errored samples out of pass rates and lists them in the summary", () => {

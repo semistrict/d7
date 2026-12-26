@@ -114,6 +114,7 @@ import { proxyConfig } from "../shared/proxy.ts";
 import { changeRequestsCreatedBy } from "../../apps/server/src/orchestration-v2/PullRequestSyncReactor.ts";
 import { PULL_REQUEST_ENDED_CLOSING } from "../../apps/server/src/orchestration-v2/pullRequestWatch.ts";
 import { type BackgroundWait, makeBackgroundWait } from "./backgroundWait.ts";
+import { CLAUDE_CODE_TOOLS, ClaudeCodeError, runClaudeCode, serveMcp } from "./claude-code.ts";
 import { DeviceExpect, gradeDevice } from "./device-grading.ts";
 import { FileLinksExpect, gradeFileLinks } from "./file-link-grading.ts";
 import {
@@ -871,6 +872,8 @@ export const buildBase = (
     NATIVE_SCHEMAS[name] ?? { description: name, input_schema: open };
   return {
     model,
+    /** T3's part of `system`, for a harness that supplies the rest itself. */
+    append,
     system: system.map(text),
     reminders: reminders.filter((_, i) => i !== gitStatusAt).map((value) => text(anonymize(value))),
     gitStatusAt: gitStatusAt === -1 ? reminders.length : gitStatusAt,
@@ -975,6 +978,7 @@ const buildCodexBase = (
     throw new Error("Codex template needs code-mode exec.");
   return {
     model: options.model,
+    append: "",
     system: [],
     reminders: [],
     gitStatusAt: 0,
@@ -3512,6 +3516,134 @@ const runSample = Effect.fn("evaluateMcpToolUse.runSample")(function* (
   };
 }, Effect.scoped);
 
+/** Where Claude samples run: on the Messages API with an API key, or in the Claude Code CLI. */
+const VIAS = ["api", "claude-code"] as const;
+type Via = (typeof VIAS)[number];
+
+/** Every tool an expectation names, with alternatives kept together as `Edit|Write`. */
+const toolsNeeded = (expect: McpToolUseCase["expect"]): ReadonlyArray<string> => [
+  ...[...(expect.calls ?? []), ...(expect.distinctCalls ?? [])].map(({ tool }) => tool),
+  ...(expect.order ?? []),
+  ...Object.keys(expect.minCalls ?? {}),
+  ...(expect.endsTurnAfter === undefined ? [] : [expect.endsTurnAfter]),
+];
+
+const isTextFiles = Schema.is(Schema.Record(Schema.String, Schema.String));
+/** `world.files` a throwaway project can hold: text by path inside it. */
+const isProjectFiles = (files: unknown): files is Readonly<Record<string, string>> =>
+  isTextFiles(files) &&
+  Object.keys(files).every((file) => !file.startsWith("/") && !file.split("/").includes(".."));
+
+/**
+ * Why Claude Code cannot run a case, if it cannot. It starts a real thread from one prompt in a
+ * folder of real files, so the case may have no earlier turns, no shell and no made-up machine.
+ */
+export const claudeCodeGap = ({ setup, prompt, promptContext, expect }: McpToolUseCase) => {
+  const { role, mocks: _mocks, world, context: _context, harness: _harness, ...rest } = setup;
+  const extra = Object.entries(rest).find(
+    ([, value]) => value !== undefined && !(Array.isArray(value) && value.length === 0),
+  )?.[0];
+  if (role !== "top") return `role ${role}`;
+  if (extra !== undefined) return `setup.${extra}`;
+  if (prompt === "" || promptContext !== undefined) return "its prompt is built by T3";
+  const worldKey = Object.keys(world ?? {}).find((key) => key !== "files");
+  if (worldKey !== undefined) return `world.${worldKey}`;
+  if (world?.files !== undefined && !isProjectFiles(world.files))
+    return "world.files are not text files in the project";
+  const alternatives = [expect, ...(expect.anyOf ?? [])];
+  if (expect.shellMust ?? expect.shellMustNot ?? expect.secret ?? expect.device)
+    return "it grades shell commands";
+  const offered = (tool: string) => t3InputDecoders.has(tool) || CLAUDE_CODE_TOOLS.includes(tool);
+  const missing = alternatives
+    .flatMap(toolsNeeded)
+    .find((tools) => !tools.split("|").some(offered));
+  return missing === undefined ? undefined : `it needs ${missing}`;
+};
+
+/** Runs one sample in the Claude Code CLI, with T3's tools answered as `runSample` answers them. */
+const runInClaudeCode = Effect.fn("evaluateMcpToolUse.runInClaudeCode")(function* (
+  testCase: McpToolUseCase,
+  config: Config,
+  base: Base,
+  spent: { readonly usage: Usage; readonly shellUsage: Usage },
+) {
+  const sample = { ...makeSample(testCase, base), shellUsage: spent.shellUsage };
+  // The CLI itself refuses a deferred tool that the agent has not loaded.
+  sample.tools.push(...base.t3.filter((tool) => !hasTool(sample.tools, tool.name)));
+  let calls = 0;
+  const mcpUrl = yield* serveMcp(
+    base.t3.map((tool) => ({
+      name: tool.name.slice(T3_PREFIX.length),
+      description: valueText(tool.description),
+      inputSchema: tool.input_schema,
+      ...(alwaysLoaded.has(tool.name) ? { _meta: { "anthropic/alwaysLoad": true } } : {}),
+    })),
+    (name, input) =>
+      answerToolCall(sample, config, {
+        type: "tool_use",
+        id: `toolu_${calls++}`,
+        name: `${T3_PREFIX}${name}`,
+        input,
+      }).pipe(
+        Effect.map((result) => ({
+          text: valueText(result.content),
+          isError: result.is_error === true,
+        })),
+      ),
+  );
+  const { context, world } = testCase.setup;
+  const run = yield* runClaudeCode({
+    prompt: [...(context ? [valueText(reminder(context).text)] : []), testCase.prompt].join("\n\n"),
+    append: base.append,
+    model: config.model,
+    effort: config.effort,
+    maxTurns: testCase.maxSteps ?? config.maxSteps,
+    files: isProjectFiles(world?.files) ? world.files : undefined,
+    mcpUrl,
+  });
+  if (run.usage) addUsage(spent.usage, run.usage);
+  if (run.error !== undefined) return yield* new ClaudeCodeError({ reason: run.error });
+  const texts = run.responses.map((response) => response.filter(isText).map((block) => block.text));
+  const result = (use: typeof ToolUse.Type) =>
+    run.results.find((block) => block.tool_use_id === use.id);
+  // As in `ranCalls`, a call the CLI refused before it ran is not graded.
+  const refused = (use: typeof ToolUse.Type) =>
+    isT3Name(use.name) && valueText(result(use)?.content).includes("<tool_use_error>");
+  return {
+    calls: run.responses.flatMap((response, step) =>
+      response
+        .filter(isToolUse)
+        .filter((use) => !refused(use))
+        .map((use) => {
+          const call = recordedCall(step, use);
+          const answer = result(use);
+          if (answer !== undefined) settle(call, answer);
+          return call;
+        }),
+    ),
+    text: texts.flat().join("\n\n"),
+    stopReason: run.stopReason,
+    finalText: run.stopReason === "end_turn" ? (texts.at(-1) ?? []).join("\n\n") : "",
+    modelCalls: run.responses.length,
+    cwd: run.cwd,
+    linked: [...sample.linked],
+    ...spent,
+    transcript: [...run.responses, run.results],
+  };
+}, Effect.scoped);
+
+const runVia = Effect.fnUntraced(function* (
+  via: Via,
+  testCase: McpToolUseCase,
+  config: Config,
+  base: Base,
+  spent: { readonly usage: Usage; readonly shellUsage: Usage },
+) {
+  return via === "claude-code"
+    ? yield* runInClaudeCode(testCase, config, base, spent)
+    : yield* runSample(testCase, config, base, spent);
+});
+
 /**
  * Model requests a sample made. Rows from before `modelCalls` was recorded count up to the last
  * step with tool calls, plus the final answer's request when the turn ended.
@@ -3559,10 +3691,16 @@ const spend = (usages: ReadonlyArray<Usage>, model: ShellModel | undefined) => {
 /** Markdown report. With a baseline, each case shows its earlier pass rate and the change. */
 export const summarize = (
   rows: Array<ResultRow>,
-  options: { readonly header: string; readonly shellModel: ShellModel; readonly model: Model },
+  options: {
+    readonly header: string;
+    readonly shellModel: ShellModel;
+    readonly model: Model;
+    readonly via?: Via;
+  },
   before?: Map<string, number>,
 ) => {
   const codex = isCodex(options.model);
+  const claudeCode = options.via === "claude-code";
   const agent = spend(
     rows.map((row) => row.usage),
     codex ? undefined : options.model,
@@ -3605,14 +3743,18 @@ export const summarize = (
     ...(errors.length > 0 ? [errorNote] : []),
     codex
       ? "- Cost: the agent is not priced. The Codex model provider (see README) may use a subscription or bill an API key per token; agent tokens are below."
-      : `- Estimated cost $${cost.toFixed(2)}, $${(cost / rows.length).toFixed(3)} per sample.`,
+      : `- Estimated cost${claudeCode ? " at API prices (Claude Code's own login paid)" : ""} $${cost.toFixed(2)}, $${(cost / rows.length).toFixed(3)} per sample.`,
     `- Agent tokens: ${agent.tokens}${codex ? "." : ` ($${agent.cost.toFixed(2)}).`}`,
-    `- Shell simulator (${options.shellModel}) tokens: ${shell.tokens} (API-price estimate $${shell.cost.toFixed(2)}).`,
-    ...(codex
+    ...(claudeCode
       ? [
-          "- Code-mode tools use case mocks and a simulated machine. Native subagent prompts and asynchronous notifications are approximate.",
+          "- The installed Claude Code supplied the harness prompt and file tools, and the agent had no shell. Compare only with other claude-code runs.",
         ]
-      : [identityNote]),
+      : [
+          `- Shell simulator (${options.shellModel}) tokens: ${shell.tokens} (API-price estimate $${shell.cost.toFixed(2)}).`,
+          codex
+            ? "- Code-mode tools use case mocks and a simulated machine. Native subagent prompts and asynchronous notifications are approximate."
+            : identityNote,
+        ]),
     ...(rows.some((row) => row.role === "native-subagent") ? [nativeNote] : []),
     "",
     ...table("Cases", (row) => row.id, before !== undefined),
@@ -3634,7 +3776,7 @@ const Flags = Schema.Struct({
   baseline: Schema.optional(Schema.String),
   case: Schema.optional(Schema.Array(Schema.String)),
   samples: Schema.optional(PositiveInt),
-  concurrency: PositiveInt,
+  concurrency: Schema.optional(PositiveInt),
   "max-steps": Schema.optional(PositiveInt),
   effort: Schema.optional(Schema.Literals(EFFORTS)),
   "shell-model": Schema.Literals([
@@ -3642,6 +3784,7 @@ const Flags = Schema.Struct({
     ...PROXY_SHELL_MODELS,
   ]),
   "user-instructions": Schema.Literals(["keep", "drop"]),
+  via: Schema.Literals(VIAS),
   arm: Schema.Literals(ARMS),
   "diff-design": Schema.Literals(DIFF_DESIGNS),
   "dry-run": Schema.Boolean,
@@ -3676,14 +3819,16 @@ const main = Effect.gen(function* () {
       case: { ...string, multiple: true },
       // Unset: 2 samples per case, and a 3rd when those 2 disagree.
       samples: string,
-      // Samples in flight at once, across all cases.
-      concurrency: { ...string, default: "8" },
+      // Samples in flight at once, across all cases. Unset: 8, or 4 Claude Code processes.
+      concurrency: string,
       // Unset: 6 for Claude, 10 for Codex, whose code-mode cells take more steps.
       "max-steps": string,
       effort: string,
       "shell-model": { ...string, default: "claude-haiku-5-5" },
       // T3's text must work for every user, so the captured CLAUDE.md is dropped by default.
       "user-instructions": { ...string, default: "drop" },
+      // `claude-code` runs Claude samples in the CLI, on its own login instead of an API key.
+      via: { ...string, default: "api" },
       // `raw` runs without T3's PR, CI and issue tools, to compare against the CLIs.
       arm: { ...string, default: "tools" },
       // How pull_request_read returns a diff on a pull request machine, to compare designs.
@@ -3702,6 +3847,13 @@ const main = Effect.gen(function* () {
   }
   if (flags["stop-on-regression"] && flags.baseline === undefined) {
     return yield* Effect.die(new Error("--stop-on-regression needs --baseline."));
+  }
+  const inClaudeCode = flags.via === "claude-code";
+  const concurrency = flags.concurrency ?? (inClaudeCode ? 4 : 8);
+  if (inClaudeCode && (isCodex(flags.model) || flags["user-instructions"] === "keep")) {
+    return yield* Effect.die(
+      new Error("--via claude-code runs Claude models without the captured user instructions."),
+    );
   }
   const includeText = INCLUDE_TEXT[flags["diff-design"]];
   if (includeText !== undefined) {
@@ -3748,7 +3900,21 @@ const main = Effect.gen(function* () {
   const armCases = selectedCases.filter(({ id }) => !unreplayable.includes(id));
   if (armCases.length === 0)
     return yield* Effect.die(new Error("No selected case can run with --arm raw."));
-  const selected = yield* Effect.forEach(armCases, (testCase) =>
+  const gaps = inClaudeCode
+    ? armCases.flatMap((testCase) => {
+        const gap = claudeCodeGap(testCase);
+        return gap === undefined ? [] : [{ id: testCase.id, gap }];
+      })
+    : [];
+  if (gaps.length > 0) {
+    yield* Effect.logWarning(
+      `--via claude-code skips ${gaps.length} cases it cannot replay: ${gaps.map(({ id, gap }) => `${id} (${gap})`).join(", ")}`,
+    );
+  }
+  const runnable = armCases.filter(({ id }) => !gaps.some((skipped) => skipped.id === id));
+  if (runnable.length === 0)
+    return yield* Effect.die(new Error("No selected case can run with --via claude-code."));
+  const selected = yield* Effect.forEach(runnable, (testCase) =>
     Effect.gen(function* () {
       const priorTurns = yield* Effect.forEach(testCase.setup.priorTurns ?? [], (turn) =>
         Effect.gen(function* () {
@@ -3880,9 +4046,9 @@ const main = Effect.gen(function* () {
   // oxlint-disable-next-line t3code/prefer-redacted-config -- the runner strips this key from its own output through privateValues
   const apiKey = yield* Config.String("ANTHROPIC_API_KEY").pipe(Config.withDefault(""));
   const out = flags.out;
-  if ((!apiKey && !codex) || out === undefined) {
+  if ((!apiKey && !codex && !inClaudeCode) || out === undefined) {
     const message =
-      "Set ANTHROPIC_API_KEY and pass --out <directory>. ANTHROPIC_AUTH_TOKEN and ANTHROPIC_BASE_URL are never used; set T3CODE_EVAL_ANTHROPIC_URL to use another endpoint.";
+      "Set ANTHROPIC_API_KEY, or use --via claude-code to run on Claude Code's own login, and pass --out <directory>. ANTHROPIC_AUTH_TOKEN and ANTHROPIC_BASE_URL are never used; set T3CODE_EVAL_ANTHROPIC_URL to use another endpoint.";
     return yield* Effect.die(new Error(message));
   }
   const config: Config = {
@@ -3914,7 +4080,7 @@ const main = Effect.gen(function* () {
       () => "unknown",
     ),
   );
-  const inFlight = yield* Semaphore.make(flags.concurrency);
+  const inFlight = yield* Semaphore.make(concurrency);
   const runOne = (testCase: McpToolUseCase) => {
     const { id, kind, pattern } = testCase;
     const identity = {
@@ -3923,6 +4089,7 @@ const main = Effect.gen(function* () {
       pattern,
       role: testCase.setup.role,
       arm: flags.arm,
+      via: flags.via,
       ...(testCase.setup.world?.pullRequestMachine ? { diffDesign: config.diffDesign } : {}),
       shellModel: config.shellModel,
     };
@@ -3930,7 +4097,7 @@ const main = Effect.gen(function* () {
     const privateValues = [config.apiKey, ...Object.values(config.proxy?.headers ?? {})]
       .flatMap((value) => [value, value.replace(/^Bearer /i, "")])
       .filter(Boolean);
-    return runSample(testCase, config, baseFor(testCase), usage).pipe(
+    return runVia(flags.via, testCase, config, baseFor(testCase), usage).pipe(
       inFlight.withPermits(1),
       Effect.matchCause({
         // Not graded: a sample that errors is left out of pass rates, with its tokens so far.
@@ -3958,7 +4125,7 @@ const main = Effect.gen(function* () {
             // Not graded: how the agent handled a secret it needed, for a person reading the run.
             ...(secret ? { secret: secretDiagnostics(sample, secret) } : {}),
             ...sample,
-            ...(sample.unanswered
+            ...("unanswered" in sample && sample.unanswered
               ? { error: `The machine could not answer: ${sample.unanswered.join("; ")}` }
               : {}),
           };
@@ -4000,10 +4167,10 @@ const main = Effect.gen(function* () {
           return regressions.length > budget ? Effect.fail(testCase.id) : Effect.void;
         }),
       ),
-    { concurrency: flags.concurrency, discard: true },
+    { concurrency, discard: true },
   ).pipe(Effect.ignore);
   const samples = flags.samples === undefined ? "2-3 (adaptive)" : flags.samples;
-  const header = `Commit \`${commit}\`, ${flags.model} at ${effort} effort, user instructions ${flags["user-instructions"]}, arm ${flags.arm}, ${samples} samples per case, template \`${path.basename(templatePath)}\``;
+  const header = `Commit \`${commit}\`, ${flags.model} at ${effort} effort, user instructions ${flags["user-instructions"]}, arm ${flags.arm}, via ${flags.via}, ${samples} samples per case, template \`${path.basename(templatePath)}\``;
   const finished = new Set(rows.map((row) => row.id)).size;
   const stopped =
     regressions.length === 0
@@ -4017,6 +4184,7 @@ const main = Effect.gen(function* () {
       header: [header, t3ContextReport(flags.model), ...stopped].join("\n"),
       shellModel: config.shellModel,
       model: config.model,
+      via: flags.via,
     },
     flags.baseline === undefined ? undefined : baseline,
   );
