@@ -1,5 +1,9 @@
 import { useSyncExternalStore } from "react";
-import { isDockyardCloud } from "~/cloud/publicConfig";
+import {
+  WorkstreamCache,
+  workstreamStorage,
+  type WorkstreamDetailState,
+} from "@t3tools/client-runtime/workstream-cache";
 import { getDockyardContextSnapshot, subscribeDockyardContext } from "~/lib/dockyardApi";
 import { withDockyardSocketUrl } from "~/lib/dockyardTransport";
 import {
@@ -19,17 +23,12 @@ import {
   type OrgThreadAccessRequest,
   type OrgThreadPromptSuggestion,
   type ThreadAccessSummary,
-  type WorkstreamDetail,
   type WorkstreamItemRecord,
   type WorkstreamLinkedThread,
   type WorkstreamSummary,
 } from "./multiplayerApi";
 
-export interface WorkstreamDetailState {
-  readonly detail: WorkstreamDetail | null;
-  readonly loading: boolean;
-  readonly error: string | null;
-}
+export type { WorkstreamDetailState };
 
 export interface PresenceEntry {
   readonly workstreamId?: string | null | undefined;
@@ -64,10 +63,13 @@ interface PresenceStackFrame {
   readonly threadId: string | null;
 }
 
-let workstreams: ReadonlyArray<WorkstreamSummary> = EMPTY_WORKSTREAMS;
-let workstreamsHydrated = false;
+let workstreamCache = new WorkstreamCache({
+  userId: null,
+  orgId: null,
+  fetchDetail: getWorkstreamDetail,
+  notify: notifyListeners,
+});
 let workstreamsFetchInFlight = false;
-let workstreamDetails = new Map<string, WorkstreamDetailState>();
 /** Which workstream took over from one that was merged away while this client watched. */
 const mergedInto = new Map<string, string>();
 let rawPeers: ReadonlyArray<OrgPresencePeer> = EMPTY_PEERS;
@@ -135,20 +137,7 @@ function notifyListeners(): void {
 }
 
 function shouldBeActive(): boolean {
-  return listeners.size > 0 && (isDockyardCloud() || getDockyardContextSnapshot() !== null);
-}
-
-function upsertWorkstreamList(
-  list: ReadonlyArray<WorkstreamSummary>,
-  nextItem: WorkstreamSummary,
-): ReadonlyArray<WorkstreamSummary> {
-  const index = list.findIndex((item) => item.id === nextItem.id);
-  if (index === -1) {
-    return [nextItem, ...list];
-  }
-  const copy = list.slice();
-  copy[index] = nextItem;
-  return copy;
+  return listeners.size > 0 && getDockyardContextSnapshot() !== null;
 }
 
 function currentSelfUserId(): string | null {
@@ -316,44 +305,6 @@ function rebuildTaskIndexes(): void {
     claimedByThread.set(linkedThreadId, task);
   }
   activeClaimedTaskByThreadId = claimedByThread;
-}
-
-function syncWorkstreamDetailItem(
-  workstreamId: string,
-  item: WorkstreamItemRecord | null,
-  itemId: string,
-): void {
-  const existing = workstreamDetails.get(workstreamId);
-  if (!existing?.detail) return;
-  const shouldInclude = item !== null && item.filingState !== "pending";
-  const currentItems = existing.detail.items;
-  const idx = currentItems.findIndex((candidate) => candidate.id === itemId);
-  if (!shouldInclude) {
-    if (idx === -1) return;
-    const nextDetails = new Map(workstreamDetails);
-    nextDetails.set(workstreamId, {
-      ...existing,
-      detail: {
-        ...existing.detail,
-        items: currentItems.filter((candidate) => candidate.id !== itemId),
-      },
-    });
-    workstreamDetails = nextDetails;
-    return;
-  }
-  const nextItems =
-    idx === -1
-      ? [...currentItems, item]
-      : currentItems.map((candidate, i) => (i === idx ? item : candidate));
-  const nextDetails = new Map(workstreamDetails);
-  nextDetails.set(workstreamId, {
-    ...existing,
-    detail: {
-      ...existing.detail,
-      items: nextItems,
-    },
-  });
-  workstreamDetails = nextDetails;
 }
 
 function upsertOrgTaskInList(
@@ -539,10 +490,16 @@ function closeSocket(): void {
 
 function clearCachedData(): void {
   storeEpoch += 1;
-  workstreams = EMPTY_WORKSTREAMS;
-  workstreamsHydrated = false;
+  snapshotsReceived = 0;
   workstreamsFetchInFlight = false;
-  workstreamDetails = new Map();
+  workstreamCache.close();
+  workstreamCache = new WorkstreamCache({
+    userId: activeUserId,
+    orgId: activeOrgId,
+    fetchDetail: getWorkstreamDetail,
+    notify: notifyListeners,
+    storage: activeUserId ? workstreamStorage(activeUserId) : undefined,
+  });
   mergedInto.clear();
   rawPeers = EMPTY_PEERS;
   threadAccessById = new Map();
@@ -581,10 +538,16 @@ function countUnreadMentions(list: ReadonlyArray<OrgMentionNotification>): numbe
 function handleServerEvent(event: MultiplayerLiveServerEvent): void {
   switch (event.type) {
     case "snapshot": {
-      if (snapshotsReceived > 0) refreshWorkstreamDetails();
       snapshotsReceived += 1;
-      workstreams = event.workstreams;
-      workstreamsHydrated = true;
+      workstreamCache.snapshot(
+        event.workstreams,
+        shownWorkstreams(),
+        new Set(
+          event.threadAccess
+            .filter((access) => access.myRole !== "none")
+            .map((access) => access.threadId),
+        ),
+      );
       rawPeers = event.peers;
       const nextAccess = new Map(threadAccessById);
       for (const access of event.threadAccess) {
@@ -774,10 +737,6 @@ function loadOverHttp(options?: { readonly force?: boolean }): void {
   void loadAccessRequests(options);
   void loadPromptSuggestions(options);
   void loadOrgTasks(options);
-  if (!options?.force) return;
-  for (const { workstreamId } of presenceStack) {
-    if (workstreamId) void loadWorkstreamDetail(workstreamId, options);
-  }
 }
 
 /**
@@ -880,65 +839,21 @@ function handleDockyardContextChange(): void {
   const nextOrgId = ctx?.activeOrg.orgId ?? null;
   const nextUserId = ctx?.user.userId ?? null;
 
-  if (nextUserId !== activeUserId) {
+  if (nextUserId !== activeUserId || nextOrgId !== activeOrgId) {
     activeUserId = nextUserId;
-    rebuildPeerIndexes();
-    rebuildSharedThreadsSnapshot();
-    rebuildAccessRequestIndexes();
-    rebuildPromptSuggestionIndexes();
-  }
-
-  // Context cleared (local sign-out): close WS and reset cached org data.
-  if (ctx === null && !isDockyardCloud()) {
-    const hadOrg =
-      activeOrgId !== null ||
-      ws !== null ||
-      workstreams.length > 0 ||
-      rawPeers.length > 0 ||
-      mentions.length > 0 ||
-      unreadMentionCount > 0 ||
-      accessRequests.length > 0 ||
-      promptSuggestions.length > 0 ||
-      pickupTasks.length > 0 ||
-      pendingTaskSuggestions.length > 0;
-    activeOrgId = null;
-    closeSocket();
-    clearCachedData();
-    if (hadOrg) {
-      notifyListeners();
-    }
-    return;
-  }
-
-  // Switched orgs: flush old org's cached state and open a fresh WS for the new org.
-  if (nextOrgId !== null && activeOrgId !== null && nextOrgId !== activeOrgId) {
     activeOrgId = nextOrgId;
     closeSocket();
     clearCachedData();
     notifyListeners();
-    ensureConnected();
-    return;
   }
-
-  // First org hydration (e.g. local sign-in completed): connect immediately.
-  if (nextOrgId !== null && activeOrgId === null) {
-    activeOrgId = nextOrgId;
-    ensureConnected();
-    notifyListeners();
-    return;
-  }
-
   ensureConnected();
 }
 
 export function subscribeMultiplayerLiveStore(listener: () => void): () => void {
   listeners.add(listener);
   if (listeners.size === 1) {
-    const ctx = getDockyardContextSnapshot();
-    activeOrgId = ctx?.activeOrg.orgId ?? null;
-    activeUserId = ctx?.user.userId ?? null;
     unsubscribeContext = subscribeDockyardContext(handleDockyardContextChange);
-    ensureConnected();
+    handleDockyardContextChange();
   }
   return () => {
     listeners.delete(listener);
@@ -951,11 +866,11 @@ export function subscribeMultiplayerLiveStore(listener: () => void): () => void 
 }
 
 export function getWorkstreamsSnapshot(): ReadonlyArray<WorkstreamSummary> {
-  return workstreams;
+  return workstreamCache.list;
 }
 
 export function getWorkstreamDetailSnapshot(workstreamId: string): WorkstreamDetailState {
-  return workstreamDetails.get(workstreamId) ?? EMPTY_WORKSTREAM_DETAIL_STATE;
+  return workstreamCache.details.get(workstreamId) ?? EMPTY_WORKSTREAM_DETAIL_STATE;
 }
 
 export function getOnlineOrgPeersSnapshot(): ReadonlyArray<OrgPresencePeer> {
@@ -1116,7 +1031,7 @@ export function applyTaskUpdated(task: OrgPickupableTask): void {
     }
   }
   orgTasksHydrated = true;
-  syncWorkstreamDetailItem(task.workstreamId, task.item, task.item.id);
+  workstreamCache.item(task.workstreamId, task.item.id, task.item);
   rebuildTaskIndexes();
   notifyListeners();
 }
@@ -1124,7 +1039,7 @@ export function applyTaskUpdated(task: OrgPickupableTask): void {
 export function applyTaskDeleted(workstreamId: string, itemId: string): void {
   pickupTasks = removeOrgTaskFromList(pickupTasks, workstreamId, itemId);
   pendingTaskSuggestions = removeOrgTaskFromList(pendingTaskSuggestions, workstreamId, itemId);
-  syncWorkstreamDetailItem(workstreamId, null, itemId);
+  workstreamCache.item(workstreamId, itemId, null);
   rebuildTaskIndexes();
   notifyListeners();
 }
@@ -1267,15 +1182,16 @@ export async function loadThreadPromptSuggestions(threadId: string): Promise<voi
 }
 
 async function loadWorkstreams(options?: { readonly force?: boolean }): Promise<void> {
-  if ((!options?.force && workstreamsHydrated) || workstreamsFetchInFlight) return;
+  if ((!options?.force && workstreamCache.hydrated) || workstreamsFetchInFlight) return;
   const isCurrent = trackLoad();
   workstreamsFetchInFlight = true;
+  const cache = workstreamCache;
   const result = await listWorkstreams();
+  if (cache !== workstreamCache) return;
   workstreamsFetchInFlight = false;
   if (!isCurrent()) return;
   if (result.ok) {
-    workstreams = result.data.workstreams;
-    workstreamsHydrated = true;
+    workstreamCache.snapshot(result.data.workstreams, shownWorkstreams());
     notifyListeners();
   }
 }
@@ -1358,20 +1274,7 @@ export function stopFollowingPeer(): void {
 }
 
 export function applyWorkstreamUpserted(workstream: WorkstreamSummary): void {
-  workstreams = upsertWorkstreamList(workstreams, workstream);
-  workstreamsHydrated = true;
-  const existing = workstreamDetails.get(workstream.id);
-  if (existing?.detail) {
-    const nextDetails = new Map(workstreamDetails);
-    nextDetails.set(workstream.id, {
-      ...existing,
-      detail: {
-        ...existing.detail,
-        workstream,
-      },
-    });
-    workstreamDetails = nextDetails;
-  }
+  workstreamCache.upsert(workstream);
   let accessChanged = false;
   const nextAccess = new Map(threadAccessById);
   for (const [threadId, access] of threadAccessById) {
@@ -1429,12 +1332,7 @@ export function applyWorkstreamUpserted(workstream: WorkstreamSummary): void {
 }
 
 export function applyWorkstreamDeleted(workstreamId: string): void {
-  workstreams = workstreams.filter((item) => item.id !== workstreamId);
-  if (workstreamDetails.has(workstreamId)) {
-    const nextDetails = new Map(workstreamDetails);
-    nextDetails.delete(workstreamId);
-    workstreamDetails = nextDetails;
-  }
+  workstreamCache.remove(workstreamId);
   const filteredPickup = pickupTasks.filter((entry) => entry.workstreamId !== workstreamId);
   const filteredPending = pendingTaskSuggestions.filter(
     (entry) => entry.workstreamId !== workstreamId,
@@ -1469,26 +1367,7 @@ export function applyWorkstreamItemUpserted(
   item: WorkstreamItemRecord,
   workstream: WorkstreamSummary,
 ): void {
-  workstreams = upsertWorkstreamList(workstreams, workstream);
-  workstreamsHydrated = true;
-  const existing = workstreamDetails.get(workstreamId);
-  if (existing?.detail) {
-    const idx = existing.detail.items.findIndex((candidate) => candidate.id === item.id);
-    const nextItems =
-      idx === -1
-        ? [...existing.detail.items, item]
-        : existing.detail.items.map((candidate, i) => (i === idx ? item : candidate));
-    const nextDetails = new Map(workstreamDetails);
-    nextDetails.set(workstreamId, {
-      ...existing,
-      detail: {
-        ...existing.detail,
-        workstream,
-        items: nextItems,
-      },
-    });
-    workstreamDetails = nextDetails;
-  }
+  workstreamCache.item(workstreamId, item.id, item, workstream);
   if (item.kind === "task") {
     const orgTask: OrgPickupableTask = {
       workstreamId,
@@ -1533,21 +1412,7 @@ export function applyWorkstreamItemDeleted(
   itemId: string,
   workstream: WorkstreamSummary,
 ): void {
-  workstreams = upsertWorkstreamList(workstreams, workstream);
-  workstreamsHydrated = true;
-  const existing = workstreamDetails.get(workstreamId);
-  if (existing?.detail) {
-    const nextDetails = new Map(workstreamDetails);
-    nextDetails.set(workstreamId, {
-      ...existing,
-      detail: {
-        ...existing.detail,
-        workstream,
-        items: existing.detail.items.filter((candidate) => candidate.id !== itemId),
-      },
-    });
-    workstreamDetails = nextDetails;
-  }
+  workstreamCache.item(workstreamId, itemId, null, workstream);
   const nextPickup = removeOrgTaskFromList(pickupTasks, workstreamId, itemId);
   const nextPending = removeOrgTaskFromList(pendingTaskSuggestions, workstreamId, itemId);
   if (nextPickup !== pickupTasks || nextPending !== pendingTaskSuggestions) {
@@ -1563,21 +1428,7 @@ export function applyWorkstreamThreadsUpdated(
   threads: ReadonlyArray<WorkstreamLinkedThread>,
   workstream: WorkstreamSummary,
 ): void {
-  workstreams = upsertWorkstreamList(workstreams, workstream);
-  workstreamsHydrated = true;
-  const existing = workstreamDetails.get(workstreamId);
-  if (existing?.detail) {
-    const nextDetails = new Map(workstreamDetails);
-    nextDetails.set(workstreamId, {
-      ...existing,
-      detail: {
-        ...existing.detail,
-        workstream,
-        threads,
-      },
-    });
-    workstreamDetails = nextDetails;
-  }
+  workstreamCache.upsert(workstream, (detail) => ({ ...detail, threads }));
   const linkedThreadIds = new Set(threads.map((thread) => thread.threadId));
   let accessChanged = false;
   const nextAccess = new Map(threadAccessById);
@@ -1620,17 +1471,7 @@ export function applyWorkstreamThreadsUpdated(
 
 /** What a thread's machine reported since; which threads are linked did not change. */
 function applyWorkstreamThreadUpdated(workstreamId: string, thread: WorkstreamLinkedThread): void {
-  const existing = workstreamDetails.get(workstreamId);
-  if (!existing?.detail) return;
-  workstreamDetails = new Map(workstreamDetails).set(workstreamId, {
-    ...existing,
-    detail: {
-      ...existing.detail,
-      threads: existing.detail.threads.map((known) =>
-        known.threadId === thread.threadId ? thread : known,
-      ),
-    },
-  });
+  workstreamCache.thread(workstreamId, thread);
   notifyListeners();
 }
 
@@ -1641,19 +1482,17 @@ export function applyWorkstreamMerged(workstreamId: string, intoWorkstreamId: st
   // Tasks and mentions of the merged workstream now belong to the other one.
   void loadOrgTasks({ force: true });
   void loadMentions({ force: true });
-  if (workstreamDetails.has(intoWorkstreamId)) {
+  if (workstreamCache.details.has(intoWorkstreamId)) {
     void loadWorkstreamDetail(intoWorkstreamId, { force: true });
   }
 }
 
-/** After a gap in the live updates, only the workstream on screen is worth loading again. */
-function refreshWorkstreamDetails(): void {
-  const shown = new Set(presenceStack.map(({ workstreamId }) => workstreamId));
-  workstreamDetails = new Map([...workstreamDetails].filter(([id]) => shown.has(id)));
-  for (const id of workstreamDetails.keys()) void loadWorkstreamDetail(id, { force: true });
+function shownWorkstreams() {
+  return new Set(presenceStack.flatMap(({ workstreamId }) => (workstreamId ? [workstreamId] : [])));
 }
 
 export function applyThreadAccessUpdated(access: ThreadAccessSummary): void {
+  if (access.myRole === "none") workstreamCache.revoke(access.threadId);
   const nextAccess = new Map(threadAccessById);
   nextAccess.set(access.threadId, access);
   threadAccessById = nextAccess;
@@ -1665,42 +1504,7 @@ export async function loadWorkstreamDetail(
   workstreamId: string,
   options?: { readonly force?: boolean },
 ): Promise<void> {
-  const existing = workstreamDetails.get(workstreamId);
-  if (
-    !options?.force &&
-    (existing?.loading || (existing?.detail !== null && existing !== undefined))
-  ) {
-    return;
-  }
-  const epoch = storeEpoch;
-  const nextDetails = new Map(workstreamDetails);
-  nextDetails.set(workstreamId, {
-    detail: existing?.detail ?? null,
-    loading: true,
-    error: null,
-  });
-  workstreamDetails = nextDetails;
-  notifyListeners();
-
-  const result = await getWorkstreamDetail(workstreamId);
-  if (epoch !== storeEpoch) return;
-  const updated = new Map(workstreamDetails);
-  if (result.ok) {
-    workstreams = upsertWorkstreamList(workstreams, result.data.workstream);
-    updated.set(workstreamId, {
-      detail: result.data,
-      loading: false,
-      error: null,
-    });
-  } else {
-    updated.set(workstreamId, {
-      detail: existing?.detail ?? null,
-      loading: false,
-      error: result.error,
-    });
-  }
-  workstreamDetails = updated;
-  notifyListeners();
+  return workstreamCache.load(workstreamId, options?.force);
 }
 
 export async function ensureThreadAccess(
@@ -1715,15 +1519,14 @@ export async function ensureThreadAccess(
   const result = await getThreadAccess(threadId);
   threadAccessInFlight.delete(threadId);
   if (epoch !== storeEpoch) return;
-  const nextAccess = new Map(threadAccessById);
-  if (result.ok) {
-    nextAccess.set(threadId, result.data.access);
-  } else if (result.status === 404 || result.status === 403) {
-    nextAccess.set(threadId, null);
+  if (result.ok && result.data.access) {
+    applyThreadAccessUpdated(result.data.access);
+  } else if (result.ok || result.status === 404 || result.status === 403) {
+    workstreamCache.revoke(threadId);
+    threadAccessById = new Map(threadAccessById).set(threadId, null);
+    rebuildSharedThreadsSnapshot();
+    notifyListeners();
   }
-  threadAccessById = nextAccess;
-  rebuildSharedThreadsSnapshot();
-  notifyListeners();
 }
 
 export function useOnlineOrgPeers(): ReadonlyArray<OrgPresencePeer> {

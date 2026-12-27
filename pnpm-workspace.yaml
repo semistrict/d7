@@ -260,6 +260,17 @@ overrides:
   "@vercel/config>zod": 4.6.7
 
 packageExtensions:
+  # Lunora only uses the storage client's core upload API. Its framework adapters are separate entry points.
+  "@visulima/storage-client@1.0.9":
+    peerDependenciesMeta:
+      "@tanstack/react-query": { optional: true }
+      "@tanstack/solid-query": { optional: true }
+      "@tanstack/svelte-query": { optional: true }
+      "@tanstack/vue-query": { optional: true }
+      react: { optional: true }
+      solid-js: { optional: true }
+      svelte: { optional: true }
+      vue: { optional: true }
   # Our patch makes @effect/vitest import vite-plus/test. A catalog: spec here
   # resolves through the vite-plus override above.
   "@effect/vitest@*":

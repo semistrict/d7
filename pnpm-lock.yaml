@@ -438,7 +438,7 @@ overrides:
   '@vercel/routing-utils>path-to-regexp': 6.3.0
   '@vercel/config>zod': 4.6.7
 
-packageExtensionsChecksum: sha256-/aTpW48kFr3+BpwP90JCGT6W9cSLEJW36slUpshdY/Y=
+packageExtensionsChecksum: sha256-dLCGd7xu4r7B+nFuwq2s2xnbzLkBRI5FrF49GUrEyVk=
 
 pnpmfileChecksum: sha256-ZoJQmJkk9rj5WrBOrlr2BtlwqEA5gOTPBBj2Kda0Xx4=
 
@@ -1973,6 +1973,9 @@ importers:
 
   packages/client-runtime:
     dependencies:
+      '@lunora/client':
+        specifier: 1.0.0-alpha.354
+        version: 1.0.0-alpha.354(@lunora/runtime@1.0.0-alpha.345(7b16cb802bf5976415cb4e2bbee56529))(react@19.3.0)
       '@pierre/diffs':
         specifier: 1.7.0-beta.4
         version: 1.7.0-beta.4(patch_hash=dce6312bb5f59c8fab7ab754b65e206873158a9ff7c61066e853d0654c3ee080)(@shikijs/themes@4.6.0)(react-dom@19.3.0(react@19.3.0))(react@19.3.0)
@@ -6107,6 +6110,59 @@ packages:
       react-native:
         optional: true
 
+  '@lunora/bindings@1.0.0-alpha.160':
+    resolution: {integrity: sha512-vpAjqo4G8b4d4x0nMmv/y+L4BcpG45Lqi7ThyUzvFuioZcGMwg7V+44WLi3fzLL9T2eX4QNwzqOYoaYBHpY93A==}
+    engines: {node: ^22.15.0 || >=24.11.0}
+
+  '@lunora/client@1.0.0-alpha.354':
+    resolution: {integrity: sha512-YTLw3drDKj8vL5usfoi9ul8BoGDkR7h7CoZRfh7qs8RU/3gcxv3Sm0Ht4Za+kCmhDLu6oLl70o3g8Mw3DFyHYw==}
+    engines: {node: ^22.15.0 || >=24.11.0}
+    peerDependencies:
+      '@lunora/replica': '>=0.1.0-alpha.0 <1.0.0-0'
+      '@lunora/runtime': '>=1.0.0-alpha.76 <2.0.0-0'
+    peerDependenciesMeta:
+      '@lunora/replica':
+        optional: true
+
+  '@lunora/errors@1.0.0-alpha.124':
+    resolution: {integrity: sha512-3Ig0KLI5FXnxuHu4zM48fm8XDqxOBUMLvviK14zq7SQsLlvwDAylJoRJeHz+yq/Lowz6hRGRJYPUjyZhIzhr8g==}
+    engines: {node: ^22.15.0 || >=24.11.0}
+
+  '@lunora/fingerprint@1.0.0-alpha.13':
+    resolution: {integrity: sha512-Yf8cdj6A/5OjONX39SJen3EqdVpwg1V+oxTKPkw+ApqpxwFRyS99EUqYeugX7705fW6p5IdCtdh3oGloBixBcA==}
+    engines: {node: ^22.15.0 || >=24.11.0}
+
+  '@lunora/observability@1.0.0-alpha.221':
+    resolution: {integrity: sha512-eqRQPrOJ8HMY9LUbYhy0H/zaBSZXoHYybXQSgj4Eykh6cwpt2xz/05RcXx84Q97jACeke41XstLosBc9UK60TA==}
+    engines: {node: ^22.15.0 || >=24.11.0}
+
+  '@lunora/platform@1.0.0-alpha.103':
+    resolution: {integrity: sha512-p7MuPVomjoSA1brDiSL8Mj6MNcRXDpDGqwkUYaUoF1IfRBXkqfnD8Au0LtJjYe3CO5fXCE7kd+y8kSbm2UCSnw==}
+    engines: {node: ^22.15.0 || >=24.11.0}
+
+  '@lunora/runtime@1.0.0-alpha.345':
+    resolution: {integrity: sha512-fUDCGyutWB5NcbkAkHgJ0xyEcGkCtN40PeOFJtkjSpHH77zBR6lfoH4dCP/QpWr+SV8ZmoEeO9PzbgtOKAtUBQ==}
+    engines: {node: ^22.15.0 || >=24.11.0}
+    peerDependencies:
+      '@lunora/shard-engine': '>=1.0.0-alpha.135 <2.0.0-0'
+      '@lunora/workflow': '>=1.0.0-alpha.24 <2.0.0-0'
+
+  '@lunora/shard-engine@1.0.0-alpha.267':
+    resolution: {integrity: sha512-cjM77fnFYvyfMD5RmzaU+h/gjZw58ls6RGOoCb2a5jYEI2T+u2ImcYSX0Zm//ouzH48XQzqM2pJViOdQqXjkaA==}
+    engines: {node: ^22.15.0 || >=24.11.0}
+
+  '@lunora/values@1.0.0-alpha.103':
+    resolution: {integrity: sha512-gk6pCwVQH13R0HNV7m5hMJ7xfqLAi57gl+IFpsQLqlFuhZbj8K9BxPRk3OGFAAZsLaVQ77lfHFOlGd7Ne23FFg==}
+    engines: {node: ^22.15.0 || >=24.11.0}
+
+  '@lunora/wire@1.0.0-alpha.10':
+    resolution: {integrity: sha512-OT8AnC+UvsdKDOhAg7co7Je+mi1w4N/EhgnDlwMGMyI54ckd3ESonzJsLGAmJ7NEFsjkuf3m2C7P4hMx9JACYA==}
+    engines: {node: ^22.15.0 || >=24.11.0}
+
+  '@lunora/workflow@1.0.0-alpha.121':
+    resolution: {integrity: sha512-XNPac/HqYNcIdkBIOT5M1AOEQ68XxFvAV6UKnmxtHS/ratcvGjeVeFN3+U49PXwUc8vQOo4BF+O0XT5iwaVlOQ==}
+    engines: {node: ^22.15.0 || >=24.11.0}
+
   '@malept/cross-spawn-promise@2.0.0':
     resolution: {integrity: sha512-1DpKU0Z5ThltBwjNySMC14g0CkbyhCaz9FkhxqNsZI6uAPJXFS8cMXlBKo26FJ8ZuW6S9GCMcR9IO5k2X5/9Fg==}
     engines: {node: '>= 12.13.0'}
@@ -6430,6 +6486,10 @@ packages:
 
   '@noble/hashes@2.4.0':
     resolution: {integrity: sha512-X5XaVWZIBCT7HHZGm5I7ZQXDwLG+bGXuSrMQAW+7Zvl87h1kmc1ZB1VSRJcpUfoUrGQp4Fkoxm5kZ+Ms+aW+eA==}
+    engines: {node: '>= 20.19.0'}
+
+  '@noble/hashes@2.5.1':
+    resolution: {integrity: sha512-mhnBGOEFngMqupzVZ3fN0kiDrb5SMM9mXnG3FE4FlUSR+wRlaUr1P5GGvTc7aaiZfW5ZtDwPMILuy7IyNpIE4g==}
     engines: {node: '>= 20.19.0'}
 
   '@noble/post-quantum@0.7.1':
@@ -9522,6 +9582,45 @@ packages:
 
   '@vercel/routing-utils@6.6.1':
     resolution: {integrity: sha512-rIVybdiezAVE4KZVjXRrKHUEoUNW1RzNTkcUR/0v1rsOnxn2EqNjleNP7HFoPlr0vfWvXUUtUKPTM7AFxIcJnw==}
+
+  '@visulima/redact@5.0.0':
+    resolution: {integrity: sha512-gDofCBh9YdM7IFQk7m9GZzgVJXiIGhypto49RMwPjlPKxGE9kzL3bM2vwOYnzNX6ARjRUGgYZ7adG1vRmkGAmg==}
+    engines: {node: ^22.14.0 || >=24.10.0}
+    peerDependencies:
+      compromise: '>=14.15.1'
+    peerDependenciesMeta:
+      compromise:
+        optional: true
+
+  '@visulima/storage-client@1.0.9':
+    resolution: {integrity: sha512-BNdJvnLujMx7+YltfnI3KXYe0T1hW7Ug6ohT3jrNvCzFu483XAmDQXGfnlrw4L0J36T1ybPCo+8P/6G1BdXkzA==}
+    engines: {node: ^22.14.0 || >=24.10.0}
+    peerDependencies:
+      '@tanstack/react-query': '>=5.100.9'
+      '@tanstack/solid-query': '>=5.100.9'
+      '@tanstack/svelte-query': '>=6.1.28'
+      '@tanstack/vue-query': '>=5.100.9'
+      react: '>=19.2.6'
+      solid-js: '>=1.9.12'
+      svelte: '>=3.0.0'
+      vue: '>=3.5.34'
+    peerDependenciesMeta:
+      '@tanstack/react-query':
+        optional: true
+      '@tanstack/solid-query':
+        optional: true
+      '@tanstack/svelte-query':
+        optional: true
+      '@tanstack/vue-query':
+        optional: true
+      react:
+        optional: true
+      solid-js:
+        optional: true
+      svelte:
+        optional: true
+      vue:
+        optional: true
 
   '@vitejs/plugin-react@6.1.1':
     resolution: {integrity: sha512-yxLaQV9gkhS8ezJqCM6+ndU7mDY6gqAg75NQ+0IjwEI8IYOmQCgkRwHKVSfWXW076DsqMo0Dk+0FK1U+M5RgFw==}
@@ -19612,6 +19711,228 @@ snapshots:
       react-dom: 19.3.0(react@19.3.0)
       react-native: 0.88.1(@babel/core@7.29.7(supports-color@8.1.1))(@react-native/metro-config@0.88.1(@babel/core@7.29.7(supports-color@8.1.1))(supports-color@8.1.1))(@types/react@19.3.0)(react@19.3.0)(supports-color@8.1.1)
 
+  '@lunora/bindings@1.0.0-alpha.160':
+    dependencies:
+      '@lunora/errors': 1.0.0-alpha.124
+      '@lunora/platform': 1.0.0-alpha.103
+
+  '@lunora/client@1.0.0-alpha.354(@lunora/runtime@1.0.0-alpha.345(7b16cb802bf5976415cb4e2bbee56529))(react@19.3.0)':
+    dependencies:
+      '@lunora/errors': 1.0.0-alpha.124
+      '@lunora/runtime': 1.0.0-alpha.345(7b16cb802bf5976415cb4e2bbee56529)
+      '@lunora/wire': 1.0.0-alpha.10
+      '@visulima/storage-client': 1.0.9(react@19.3.0)
+    transitivePeerDependencies:
+      - '@tanstack/react-query'
+      - '@tanstack/solid-query'
+      - '@tanstack/svelte-query'
+      - '@tanstack/vue-query'
+      - react
+      - solid-js
+      - svelte
+      - vue
+
+  '@lunora/errors@1.0.0-alpha.124': {}
+
+  '@lunora/fingerprint@1.0.0-alpha.13': {}
+
+  '@lunora/observability@1.0.0-alpha.221(@cloudflare/workers-types@5.20261217.1)(@effect/sql-d1@4.2.1(effect@4.2.2(patch_hash=e1da98d4a21fddb18e560660e7d9cfb450961e1d793f208221c610750111f453)))(@effect/sql-pg@4.2.0(effect@4.2.2(patch_hash=e1da98d4a21fddb18e560660e7d9cfb450961e1d793f208221c610750111f453)))(@effect/sql-sqlite-do@4.2.0(effect@4.2.2(patch_hash=e1da98d4a21fddb18e560660e7d9cfb450961e1d793f208221c610750111f453)))(@electric-sql/pglite@0.3.15)(@types/sql.js@1.4.11)(effect@4.2.2(patch_hash=e1da98d4a21fddb18e560660e7d9cfb450961e1d793f208221c610750111f453))(expo-sqlite@58.0.18(12503aa6a87574a36af5c410483c6fdb))(pg@8.23.1)(sql.js@1.15.0)(typebox@1.3.27)(valibot@1.5.0(typescript@6.0.3))(zod@4.6.7)':
+    dependencies:
+      '@lunora/errors': 1.0.0-alpha.124
+      '@lunora/fingerprint': 1.0.0-alpha.13
+      '@lunora/shard-engine': 1.0.0-alpha.267(@cloudflare/workers-types@5.20261217.1)(@effect/sql-d1@4.2.1(effect@4.2.2(patch_hash=e1da98d4a21fddb18e560660e7d9cfb450961e1d793f208221c610750111f453)))(@effect/sql-pg@4.2.0(effect@4.2.2(patch_hash=e1da98d4a21fddb18e560660e7d9cfb450961e1d793f208221c610750111f453)))(@effect/sql-sqlite-do@4.2.0(effect@4.2.2(patch_hash=e1da98d4a21fddb18e560660e7d9cfb450961e1d793f208221c610750111f453)))(@electric-sql/pglite@0.3.15)(@types/sql.js@1.4.11)(effect@4.2.2(patch_hash=e1da98d4a21fddb18e560660e7d9cfb450961e1d793f208221c610750111f453))(expo-sqlite@58.0.18(12503aa6a87574a36af5c410483c6fdb))(pg@8.23.1)(sql.js@1.15.0)(typebox@1.3.27)(valibot@1.5.0(typescript@6.0.3))(zod@4.6.7)
+      '@lunora/wire': 1.0.0-alpha.10
+      '@visulima/redact': 5.0.0
+    transitivePeerDependencies:
+      - '@aws-sdk/client-rds-data'
+      - '@aws/aurora-dsql-node-postgres-connector'
+      - '@aws/aurora-dsql-postgresjs-connector'
+      - '@cloudflare/workers-types'
+      - '@drizzle-team/minipg'
+      - '@effect/sql-d1'
+      - '@effect/sql-libsql'
+      - '@effect/sql-mysql2'
+      - '@effect/sql-pg'
+      - '@effect/sql-pglite'
+      - '@effect/sql-sqlite-bun'
+      - '@effect/sql-sqlite-do'
+      - '@effect/sql-sqlite-node'
+      - '@effect/sql-sqlite-wasm'
+      - '@electric-sql/pglite'
+      - '@libsql/client'
+      - '@libsql/client-wasm'
+      - '@neondatabase/serverless'
+      - '@op-engineering/op-sqlite'
+      - '@opentelemetry/api'
+      - '@planetscale/database'
+      - '@sinclair/typebox'
+      - '@sqlitecloud/drivers'
+      - '@tidbcloud/serverless'
+      - '@tursodatabase/database'
+      - '@tursodatabase/database-common'
+      - '@tursodatabase/database-wasm'
+      - '@tursodatabase/serverless'
+      - '@tursodatabase/sync'
+      - '@types/better-sqlite3'
+      - '@types/mssql'
+      - '@types/pg'
+      - '@types/sql.js'
+      - '@upstash/redis'
+      - '@vercel/postgres'
+      - '@xata.io/client'
+      - arktype
+      - better-sqlite3
+      - bun-types
+      - compromise
+      - effect
+      - expo-sqlite
+      - mssql
+      - mysql2
+      - pg
+      - postgres
+      - sql.js
+      - sqlite3
+      - typebox
+      - valibot
+      - zod
+
+  '@lunora/platform@1.0.0-alpha.103': {}
+
+  '@lunora/runtime@1.0.0-alpha.345(7b16cb802bf5976415cb4e2bbee56529)':
+    dependencies:
+      '@lunora/bindings': 1.0.0-alpha.160
+      '@lunora/errors': 1.0.0-alpha.124
+      '@lunora/observability': 1.0.0-alpha.221(@cloudflare/workers-types@5.20261217.1)(@effect/sql-d1@4.2.1(effect@4.2.2(patch_hash=e1da98d4a21fddb18e560660e7d9cfb450961e1d793f208221c610750111f453)))(@effect/sql-pg@4.2.0(effect@4.2.2(patch_hash=e1da98d4a21fddb18e560660e7d9cfb450961e1d793f208221c610750111f453)))(@effect/sql-sqlite-do@4.2.0(effect@4.2.2(patch_hash=e1da98d4a21fddb18e560660e7d9cfb450961e1d793f208221c610750111f453)))(@electric-sql/pglite@0.3.15)(@types/sql.js@1.4.11)(effect@4.2.2(patch_hash=e1da98d4a21fddb18e560660e7d9cfb450961e1d793f208221c610750111f453))(expo-sqlite@58.0.18(12503aa6a87574a36af5c410483c6fdb))(pg@8.23.1)(sql.js@1.15.0)(typebox@1.3.27)(valibot@1.5.0(typescript@6.0.3))(zod@4.6.7)
+      '@lunora/platform': 1.0.0-alpha.103
+      '@lunora/shard-engine': 1.0.0-alpha.267(@cloudflare/workers-types@5.20261217.1)(@effect/sql-d1@4.2.1(effect@4.2.2(patch_hash=e1da98d4a21fddb18e560660e7d9cfb450961e1d793f208221c610750111f453)))(@effect/sql-pg@4.2.0(effect@4.2.2(patch_hash=e1da98d4a21fddb18e560660e7d9cfb450961e1d793f208221c610750111f453)))(@effect/sql-sqlite-do@4.2.0(effect@4.2.2(patch_hash=e1da98d4a21fddb18e560660e7d9cfb450961e1d793f208221c610750111f453)))(@electric-sql/pglite@0.3.15)(@types/sql.js@1.4.11)(effect@4.2.2(patch_hash=e1da98d4a21fddb18e560660e7d9cfb450961e1d793f208221c610750111f453))(expo-sqlite@58.0.18(12503aa6a87574a36af5c410483c6fdb))(pg@8.23.1)(sql.js@1.15.0)(typebox@1.3.27)(valibot@1.5.0(typescript@6.0.3))(zod@4.6.7)
+      '@lunora/wire': 1.0.0-alpha.10
+      '@lunora/workflow': 1.0.0-alpha.121
+      '@noble/hashes': 2.5.1
+    transitivePeerDependencies:
+      - '@aws-sdk/client-rds-data'
+      - '@aws/aurora-dsql-node-postgres-connector'
+      - '@aws/aurora-dsql-postgresjs-connector'
+      - '@cloudflare/workers-types'
+      - '@drizzle-team/minipg'
+      - '@effect/sql-d1'
+      - '@effect/sql-libsql'
+      - '@effect/sql-mysql2'
+      - '@effect/sql-pg'
+      - '@effect/sql-pglite'
+      - '@effect/sql-sqlite-bun'
+      - '@effect/sql-sqlite-do'
+      - '@effect/sql-sqlite-node'
+      - '@effect/sql-sqlite-wasm'
+      - '@electric-sql/pglite'
+      - '@libsql/client'
+      - '@libsql/client-wasm'
+      - '@neondatabase/serverless'
+      - '@op-engineering/op-sqlite'
+      - '@opentelemetry/api'
+      - '@planetscale/database'
+      - '@sinclair/typebox'
+      - '@sqlitecloud/drivers'
+      - '@tidbcloud/serverless'
+      - '@tursodatabase/database'
+      - '@tursodatabase/database-common'
+      - '@tursodatabase/database-wasm'
+      - '@tursodatabase/serverless'
+      - '@tursodatabase/sync'
+      - '@types/better-sqlite3'
+      - '@types/mssql'
+      - '@types/pg'
+      - '@types/sql.js'
+      - '@upstash/redis'
+      - '@vercel/postgres'
+      - '@xata.io/client'
+      - arktype
+      - better-sqlite3
+      - bun-types
+      - compromise
+      - effect
+      - expo-sqlite
+      - mssql
+      - mysql2
+      - pg
+      - postgres
+      - sql.js
+      - sqlite3
+      - typebox
+      - valibot
+      - zod
+
+  '@lunora/shard-engine@1.0.0-alpha.267(@cloudflare/workers-types@5.20261217.1)(@effect/sql-d1@4.2.1(effect@4.2.2(patch_hash=e1da98d4a21fddb18e560660e7d9cfb450961e1d793f208221c610750111f453)))(@effect/sql-pg@4.2.0(effect@4.2.2(patch_hash=e1da98d4a21fddb18e560660e7d9cfb450961e1d793f208221c610750111f453)))(@effect/sql-sqlite-do@4.2.0(effect@4.2.2(patch_hash=e1da98d4a21fddb18e560660e7d9cfb450961e1d793f208221c610750111f453)))(@electric-sql/pglite@0.3.15)(@types/sql.js@1.4.11)(effect@4.2.2(patch_hash=e1da98d4a21fddb18e560660e7d9cfb450961e1d793f208221c610750111f453))(expo-sqlite@58.0.18(12503aa6a87574a36af5c410483c6fdb))(pg@8.23.1)(sql.js@1.15.0)(typebox@1.3.27)(valibot@1.5.0(typescript@6.0.3))(zod@4.6.7)':
+    dependencies:
+      '@lunora/errors': 1.0.0-alpha.124
+      '@lunora/platform': 1.0.0-alpha.103
+      '@lunora/wire': 1.0.0-alpha.10
+      drizzle-orm: 1.0.0-rc.5(@cloudflare/workers-types@5.20261217.1)(@effect/sql-d1@4.2.1(effect@4.2.2(patch_hash=e1da98d4a21fddb18e560660e7d9cfb450961e1d793f208221c610750111f453)))(@effect/sql-pg@4.2.0(effect@4.2.2(patch_hash=e1da98d4a21fddb18e560660e7d9cfb450961e1d793f208221c610750111f453)))(@effect/sql-sqlite-do@4.2.0(effect@4.2.2(patch_hash=e1da98d4a21fddb18e560660e7d9cfb450961e1d793f208221c610750111f453)))(@electric-sql/pglite@0.3.15)(@types/sql.js@1.4.11)(effect@4.2.2(patch_hash=e1da98d4a21fddb18e560660e7d9cfb450961e1d793f208221c610750111f453))(expo-sqlite@58.0.18(12503aa6a87574a36af5c410483c6fdb))(pg@8.23.1)(sql.js@1.15.0)(typebox@1.3.27)(valibot@1.5.0(typescript@6.0.3))(zod@4.6.7)
+    transitivePeerDependencies:
+      - '@aws-sdk/client-rds-data'
+      - '@aws/aurora-dsql-node-postgres-connector'
+      - '@aws/aurora-dsql-postgresjs-connector'
+      - '@cloudflare/workers-types'
+      - '@drizzle-team/minipg'
+      - '@effect/sql-d1'
+      - '@effect/sql-libsql'
+      - '@effect/sql-mysql2'
+      - '@effect/sql-pg'
+      - '@effect/sql-pglite'
+      - '@effect/sql-sqlite-bun'
+      - '@effect/sql-sqlite-do'
+      - '@effect/sql-sqlite-node'
+      - '@effect/sql-sqlite-wasm'
+      - '@electric-sql/pglite'
+      - '@libsql/client'
+      - '@libsql/client-wasm'
+      - '@neondatabase/serverless'
+      - '@op-engineering/op-sqlite'
+      - '@opentelemetry/api'
+      - '@planetscale/database'
+      - '@sinclair/typebox'
+      - '@sqlitecloud/drivers'
+      - '@tidbcloud/serverless'
+      - '@tursodatabase/database'
+      - '@tursodatabase/database-common'
+      - '@tursodatabase/database-wasm'
+      - '@tursodatabase/serverless'
+      - '@tursodatabase/sync'
+      - '@types/better-sqlite3'
+      - '@types/mssql'
+      - '@types/pg'
+      - '@types/sql.js'
+      - '@upstash/redis'
+      - '@vercel/postgres'
+      - '@xata.io/client'
+      - arktype
+      - better-sqlite3
+      - bun-types
+      - effect
+      - expo-sqlite
+      - mssql
+      - mysql2
+      - pg
+      - postgres
+      - sql.js
+      - sqlite3
+      - typebox
+      - valibot
+      - zod
+
+  '@lunora/values@1.0.0-alpha.103':
+    dependencies:
+      '@lunora/errors': 1.0.0-alpha.124
+      '@standard-schema/spec': 1.1.0
+
+  '@lunora/wire@1.0.0-alpha.10': {}
+
+  '@lunora/workflow@1.0.0-alpha.121':
+    dependencies:
+      '@lunora/errors': 1.0.0-alpha.124
+      '@lunora/values': 1.0.0-alpha.103
+      '@lunora/wire': 1.0.0-alpha.10
+      '@standard-schema/spec': 1.1.0
+
   '@malept/cross-spawn-promise@2.0.0':
     dependencies:
       cross-spawn: 7.0.6
@@ -19879,6 +20200,8 @@ snapshots:
   '@noble/hashes@1.8.0': {}
 
   '@noble/hashes@2.4.0': {}
+
+  '@noble/hashes@2.5.1': {}
 
   '@noble/post-quantum@0.7.1':
     dependencies:
@@ -22212,6 +22535,12 @@ snapshots:
     optionalDependencies:
       ajv: 6.15.0
 
+  '@visulima/redact@5.0.0': {}
+
+  '@visulima/storage-client@1.0.9(react@19.3.0)':
+    optionalDependencies:
+      react: 19.3.0
+
   '@vitejs/plugin-react@6.1.1(@voidzero-dev/vite-plus-core@8.4.0(@types/node@24.12.4)(@volar/typescript@2.4.28(typescript@6.0.3))(esbuild@0.28.2)(jiti@2.7.0)(terser@5.48.0)(tsrs@7.1.0-beta.tsrs7)(typescript@6.0.3)(yaml@2.9.0))(babel-plugin-react-compiler@1.0.0)(oxc-transform-react@0.145.0)':
     dependencies:
       '@rolldown/pluginutils': 1.0.1
@@ -24086,6 +24415,22 @@ snapshots:
   drizzle-orm@1.0.0-rc.5(@cloudflare/workers-types@5.20261129.1)(@effect/sql-d1@4.2.1(effect@4.2.2(patch_hash=e1da98d4a21fddb18e560660e7d9cfb450961e1d793f208221c610750111f453)))(@effect/sql-pg@4.2.0(effect@4.2.2(patch_hash=e1da98d4a21fddb18e560660e7d9cfb450961e1d793f208221c610750111f453)))(@effect/sql-sqlite-do@4.2.0(effect@4.2.2(patch_hash=e1da98d4a21fddb18e560660e7d9cfb450961e1d793f208221c610750111f453)))(@electric-sql/pglite@0.3.15)(@types/sql.js@1.4.11)(effect@4.2.2(patch_hash=e1da98d4a21fddb18e560660e7d9cfb450961e1d793f208221c610750111f453))(expo-sqlite@58.0.18(12503aa6a87574a36af5c410483c6fdb))(pg@8.23.1)(sql.js@1.15.0)(typebox@1.3.27)(valibot@1.5.0(typescript@6.0.3))(zod@4.6.7):
     optionalDependencies:
       '@cloudflare/workers-types': 5.20261129.1
+      '@effect/sql-d1': 4.2.1(effect@4.2.2(patch_hash=e1da98d4a21fddb18e560660e7d9cfb450961e1d793f208221c610750111f453))
+      '@effect/sql-pg': 4.2.0(effect@4.2.2(patch_hash=e1da98d4a21fddb18e560660e7d9cfb450961e1d793f208221c610750111f453))
+      '@effect/sql-sqlite-do': 4.2.0(effect@4.2.2(patch_hash=e1da98d4a21fddb18e560660e7d9cfb450961e1d793f208221c610750111f453))
+      '@electric-sql/pglite': 0.3.15
+      '@types/sql.js': 1.4.11
+      effect: 4.2.2(patch_hash=e1da98d4a21fddb18e560660e7d9cfb450961e1d793f208221c610750111f453)
+      expo-sqlite: 58.0.18(12503aa6a87574a36af5c410483c6fdb)
+      pg: 8.23.1
+      sql.js: 1.15.0
+      typebox: 1.3.27
+      valibot: 1.5.0(typescript@6.0.3)
+      zod: 4.6.7
+
+  drizzle-orm@1.0.0-rc.5(@cloudflare/workers-types@5.20261217.1)(@effect/sql-d1@4.2.1(effect@4.2.2(patch_hash=e1da98d4a21fddb18e560660e7d9cfb450961e1d793f208221c610750111f453)))(@effect/sql-pg@4.2.0(effect@4.2.2(patch_hash=e1da98d4a21fddb18e560660e7d9cfb450961e1d793f208221c610750111f453)))(@effect/sql-sqlite-do@4.2.0(effect@4.2.2(patch_hash=e1da98d4a21fddb18e560660e7d9cfb450961e1d793f208221c610750111f453)))(@electric-sql/pglite@0.3.15)(@types/sql.js@1.4.11)(effect@4.2.2(patch_hash=e1da98d4a21fddb18e560660e7d9cfb450961e1d793f208221c610750111f453))(expo-sqlite@58.0.18(12503aa6a87574a36af5c410483c6fdb))(pg@8.23.1)(sql.js@1.15.0)(typebox@1.3.27)(valibot@1.5.0(typescript@6.0.3))(zod@4.6.7):
+    optionalDependencies:
+      '@cloudflare/workers-types': 5.20261217.1
       '@effect/sql-d1': 4.2.1(effect@4.2.2(patch_hash=e1da98d4a21fddb18e560660e7d9cfb450961e1d793f208221c610750111f453))
       '@effect/sql-pg': 4.2.0(effect@4.2.2(patch_hash=e1da98d4a21fddb18e560660e7d9cfb450961e1d793f208221c610750111f453))
       '@effect/sql-sqlite-do': 4.2.0(effect@4.2.2(patch_hash=e1da98d4a21fddb18e560660e7d9cfb450961e1d793f208221c610750111f453))

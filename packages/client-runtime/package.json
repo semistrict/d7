@@ -55,6 +55,8 @@
     "./acp-sessions": "./src/acpSessions.ts",
     "./environment-form": "./src/environmentForm.ts",
     "./environment-matrix": "./src/environmentMatrix.ts",
+    "./workstreams": "./src/workstreams.ts",
+    "./workstream-cache": "./src/workstreamCache.ts",
     "./workflows": "./src/workflows.ts",
     "./locales": "./src/locales.ts",
     "./model-search": "./src/modelSearch.ts",
@@ -306,6 +308,7 @@
     "./state/sidePanels": "./src/state/sidePanels.ts"
   },
   "dependencies": {
+    "@lunora/client": "1.0.0-alpha.354",
     "@pierre/diffs": "catalog:",
     "@t3tools/contracts": "workspace:*",
     "@t3tools/issue-tracker-linear": "workspace:*",

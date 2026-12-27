@@ -1202,6 +1202,7 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
   const context = useDockyardContext();
   const signInOffered = useDockyardSignInOffered();
   const activeOrgId = context?.activeOrg.orgId ?? null;
+  const userId = context?.user.userId;
   const detailState = useWorkstreamDetail(workstreamId);
   const mergedInto = useWorkstreamMergedInto(workstreamId);
   const peers = useWorkstreamPeers(workstreamId);
@@ -1269,9 +1270,9 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- loads workstream detail when opening or switching orgs
   useEffect(() => {
-    if (!activeOrgId) return;
+    if (!activeOrgId || !userId) return;
     void loadWorkstreamDetail(workstreamId);
-  }, [workstreamId, activeOrgId]);
+  }, [workstreamId, activeOrgId, userId]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- auto-marks unread mentions for the currently viewed workstream as read
   useEffect(() => {

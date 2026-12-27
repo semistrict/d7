@@ -1,3 +1,4 @@
+import { workstreamStorage } from "@t3tools/client-runtime/workstream-cache";
 import { connectionDatabaseName, dockyardRelay } from "../cloud/publicConfig";
 import type { BlockingRpcOperationKind } from "@t3tools/client-runtime/rpc";
 import {
@@ -195,6 +196,7 @@ async function refreshDockyardContext(): Promise<DockyardContext | null> {
     }
     // Unauthenticated local/proxied hosts return 401 before sign-in, which is not an error.
     if (result.status === 401) {
+      void clearWorkstreamStorage();
       cachedContext = null;
       contextError = null;
       retryCount = 0;
@@ -205,6 +207,7 @@ async function refreshDockyardContext(): Promise<DockyardContext | null> {
     if (result.status === 404 || result.status === 200) {
       nonDockyardHost = true;
       contextError = null;
+      void clearWorkstreamStorage();
       cachedContext = null;
       notifyListeners();
       return null;
@@ -360,7 +363,19 @@ export async function updateDockyardProfile(
   return result;
 }
 
+function clearWorkstreamStorage() {
+  if (!cachedContext) return;
+  return workstreamStorage(cachedContext.user.userId)
+    ?.clear()
+    .catch(() => {});
+}
+
 export function clearDockyardContext(): void {
+  void resetDockyardSession();
+}
+
+function resetDockyardSession() {
+  const cleared = clearWorkstreamStorage();
   if (retryTimer !== null) {
     clearTimeout(retryTimer);
     retryTimer = null;
@@ -371,6 +386,7 @@ export function clearDockyardContext(): void {
   nonDockyardHost = false;
   retryCount = 0;
   notifyListeners();
+  return cleared;
 }
 
 export async function refreshDockyardContextNow(): Promise<DockyardContext | null> {
@@ -421,7 +437,7 @@ export async function logoutDockyardSession(): Promise<void> {
       console.error("Relay cleanup failed", error),
     );
   }
-  await clearDockyardBrowserCache();
+  await Promise.all([resetDockyardSession(), clearDockyardBrowserCache()]);
   // Top-level navigation clears the server session cookie and returns to Dockyard's sign-in page.
   window.location.assign("/api/auth/logout");
 }
