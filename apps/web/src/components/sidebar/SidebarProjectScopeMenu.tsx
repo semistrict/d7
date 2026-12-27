@@ -64,17 +64,23 @@ function ProjectScopeRowIcon(props: {
   );
 }
 
-export interface SidebarProjectScopeMenuProps {
+interface ProjectPickerProps {
+  readonly scopeGroups: readonly SidebarProjectSnapshot[];
+  readonly showProjectEnvironments: boolean;
+  readonly primaryEnvironmentId: EnvironmentId | null;
+  readonly environmentMachineById: ReadonlyMap<EnvironmentId, EnvironmentMachineKind>;
+}
+
+export interface SidebarProjectScopeMenuProps extends ProjectPickerProps, ProjectScopeActions {
   readonly triggerRef: RefObject<HTMLButtonElement | null>;
   readonly environments: readonly { environmentId: EnvironmentId; label: string }[];
   readonly excludedEnvironmentIds: ReadonlySet<EnvironmentId>;
   readonly onChangeEnvironmentFilter: (next: ReadonlySet<EnvironmentId>) => void;
-  readonly scopeGroups: readonly SidebarProjectSnapshot[];
   readonly scopedProjectGroups: readonly SidebarProjectSnapshot[];
+}
+
+interface ProjectScopeActions {
   readonly projectScopeKeys: readonly string[];
-  readonly showProjectEnvironments: boolean;
-  readonly primaryEnvironmentId: EnvironmentId | null;
-  readonly environmentMachineById: ReadonlyMap<EnvironmentId, EnvironmentMachineKind>;
   readonly keybindings: ResolvedKeybindingsConfig;
   readonly onSetProjectScopeKeys: (keys: readonly string[]) => void;
   readonly onToggleProjectScopeKey: (key: string) => void;
@@ -93,15 +99,10 @@ export function SidebarProjectScopeMenu({
   onChangeEnvironmentFilter,
   scopeGroups,
   scopedProjectGroups,
-  projectScopeKeys,
   showProjectEnvironments,
   primaryEnvironmentId,
   environmentMachineById,
-  keybindings,
-  onSetProjectScopeKeys,
-  onToggleProjectScopeKey,
-  onOpenProjectSettings,
-  onOpenAddProject,
+  ...scope
 }: SidebarProjectScopeMenuProps) {
   const gt = useGT();
   const selected = environments.filter(
@@ -127,147 +128,26 @@ export function SidebarProjectScopeMenu({
     scopedProjectGroups.length > 0
       ? gt`Projects: ${{ projects: scopedProjectGroups.map((project) => project.displayName).join(", ") }}`
       : gt`Projects`;
-  const [menuState, dispatchMenu] = useReducer(reduceSidebarProjectScopeMenuState, {
-    open: false,
-    query: "",
-  });
-  const [popupMounted, setPopupMounted] = useState(false);
-  const hasPopupContent = menuState.open || popupMounted;
-  const baseFilter = ComboboxPrimitive.useFilter();
-  const { canPinProjectGroup, toggleProjectGroupPin } = useProjectPin();
-  const combobox = useVirtualizedCombobox();
-  // Safari may click after Ctrl+click opens settings; suppress that selection until the picker reopens.
-  const suppressNextScopeChangeRef = useRef(false);
-
-  // Keeping string keys available while closed lets Base UI track selectedIndex before open
-  // without allocating row maps or search sets.
-  const baseKeys: readonly string[] = [
-    ADD_PROJECT_SCOPE_ITEM_VALUE,
-    ALL_PROJECTS_SCOPE_VALUE,
-    ...scopeGroups.map((project) => project.projectKey),
-  ];
-  const projectGroupByScopeKey: ReadonlyMap<string, SidebarProjectSnapshot> = hasPopupContent
-    ? new Map(scopeGroups.map((project) => [project.projectKey, project] as const))
-    : EMPTY_PROJECT_GROUP_MAP;
-
-  // Pinning from a row keeps rows in place while the menu is open.
-  const orderedKeys = useOrderWhileOpen(baseKeys, identityKey, hasPopupContent);
-
-  const projectScopeKeySet: ReadonlySet<string> = hasPopupContent
-    ? new Set(projectScopeKeys)
-    : EMPTY_STRING_SET;
-
-  const selectedKey =
-    projectScopeKeys.length > 1
-      ? null
-      : (orderedKeys.find((key) => key === (projectScopeKeys[0] ?? ALL_PROJECTS_SCOPE_VALUE)) ??
-        ALL_PROJECTS_SCOPE_VALUE);
-
-  const initialSelectedIndex =
-    hasPopupContent && projectScopeKeys.length > 0 ? orderedKeys.indexOf(projectScopeKeys[0]!) : -1;
-
-  const normalizedQuery = hasPopupContent ? menuState.query.trim().normalize("NFC") : "";
-  const filteredKeys: readonly string[] =
-    !hasPopupContent || normalizedQuery.length === 0
-      ? orderedKeys
-      : orderedKeys.filter((key) => {
-          if (key === ALL_PROJECTS_SCOPE_VALUE || key === ADD_PROJECT_SCOPE_ITEM_VALUE) {
-            return false;
-          }
-          const project = projectGroupByScopeKey.get(key);
-          return (
-            project !== undefined &&
-            baseFilter.contains(project.displayName.normalize("NFC"), normalizedQuery)
-          );
-        });
-
-  const labelForKey = (key: string) => {
-    if (key === ADD_PROJECT_SCOPE_ITEM_VALUE) return gt`Add project`;
-    if (key === ALL_PROJECTS_SCOPE_VALUE) return gt`All projects`;
-    return projectGroupByScopeKey.get(key)?.displayName ?? key;
-  };
-
-  const pinShortcutLabel = hasPopupContent
-    ? shortcutLabelForCommand(keybindings, "thread.pin")
-    : null;
-
-  const handleProjectSettings = (
-    event: ReactMouseEvent<HTMLElement> | ReactKeyboardEvent<HTMLInputElement>,
-    projectGroup: SidebarProjectSnapshot,
-  ) => {
-    event.preventDefault();
-    event.stopPropagation();
-    suppressNextScopeChangeRef.current = true;
-    combobox.clearHighlight();
-    dispatchMenu({ type: "project-settings-opened" });
-    onOpenProjectSettings(projectGroup);
-  };
-
-  const commitKeySelection = (key: string) => {
-    if (key === ADD_PROJECT_SCOPE_ITEM_VALUE) {
-      dispatchMenu({ type: "open-changed", open: false });
-      onOpenAddProject();
-      return;
-    }
-    if (key === ALL_PROJECTS_SCOPE_VALUE) {
-      onSetProjectScopeKeys([]);
-    } else {
-      onSetProjectScopeKeys([key]);
-    }
-  };
-
-  const listExtraData = {
-    projectScopeKeys,
-    showProjectEnvironments,
-    primaryEnvironmentId,
-    environmentMachineById,
-    pinShortcutLabel,
-    scopeGroups,
-  };
-
   return (
-    <Combobox
-      items={orderedKeys}
-      filteredItems={filteredKeys}
-      autoHighlight
-      virtualized
-      itemToStringLabel={labelForKey}
-      open={menuState.open}
-      onOpenChange={(open, eventDetails) => {
-        if (eventDetails.isCanceled) return;
-        if (open) {
-          suppressNextScopeChangeRef.current = false;
-          setPopupMounted(true);
-        }
-        if (!open) combobox.clearHighlight();
-        dispatchMenu({ type: "open-changed", open });
-      }}
-      onOpenChangeComplete={(open) => {
-        if (!open) setPopupMounted(false);
-      }}
-      onItemHighlighted={(key, eventDetails) => {
-        combobox.onItemHighlighted(menuState.open, key, eventDetails);
-      }}
-      value={selectedKey}
-      onValueChange={(key, eventDetails) => {
-        if (suppressNextScopeChangeRef.current) {
-          suppressNextScopeChangeRef.current = false;
-          return;
-        }
-        if (!key) return;
-        if (
-          key !== ADD_PROJECT_SCOPE_ITEM_VALUE &&
-          key !== ALL_PROJECTS_SCOPE_VALUE &&
-          eventDetails.event instanceof MouseEvent &&
-          eventDetails.event.shiftKey
-        ) {
-          // Canceling skips Base UI's commit, which would freeze the search query, and its close.
-          eventDetails.cancel();
-          onToggleProjectScopeKey(key);
-          return;
-        }
-        commitKeySelection(key);
-      }}
+    <ProjectPicker
+      scopeGroups={scopeGroups}
+      primaryEnvironmentId={primaryEnvironmentId}
+      environmentMachineById={environmentMachineById}
+      showProjectEnvironments={showProjectEnvironments}
+      scope={scope}
+      footer={
+        showEnvironmentFilter ? (
+          <SidebarEnvironmentFilter
+            label={environmentLabel}
+            selectedCount={selected.length}
+            environments={environments}
+            excludedEnvironmentIds={excludedEnvironmentIds}
+            machineByEnvironmentId={environmentMachineById}
+            primaryEnvironmentId={primaryEnvironmentId}
+            onChange={onChangeEnvironmentFilter}
+          />
+        ) : null
+      }
     >
       <ComboboxTrigger
         ref={triggerRef}
@@ -319,9 +199,181 @@ export function SidebarProjectScopeMenu({
           />
         ) : null}
       </ComboboxTrigger>
+    </ProjectPicker>
+  );
+}
+
+type ProjectPickerSelection =
+  | { readonly scope: ProjectScopeActions; readonly onPick?: never }
+  | { readonly scope?: never; readonly onPick: (project: SidebarProjectSnapshot) => void };
+
+export function ProjectPicker({
+  children,
+  footer,
+  scopeGroups,
+  showProjectEnvironments,
+  primaryEnvironmentId,
+  environmentMachineById,
+  scope,
+  onPick,
+}: ProjectPickerProps &
+  ProjectPickerSelection & {
+    readonly children: ReactNode;
+    readonly footer?: ReactNode;
+  }) {
+  const gt = useGT();
+  const projectScopeKeys = scope?.projectScopeKeys ?? [];
+  const [menuState, dispatchMenu] = useReducer(reduceSidebarProjectScopeMenuState, {
+    open: false,
+    query: "",
+  });
+  const [popupMounted, setPopupMounted] = useState(false);
+  const hasPopupContent = menuState.open || popupMounted;
+  const baseFilter = ComboboxPrimitive.useFilter();
+  const { canPinProjectGroup, toggleProjectGroupPin } = useProjectPin();
+  const combobox = useVirtualizedCombobox();
+  // Safari may click after Ctrl+click opens settings; suppress that selection until the picker reopens.
+  const suppressNextScopeChangeRef = useRef(false);
+
+  // Keeping string keys available while closed lets Base UI track selectedIndex before open
+  // without allocating row maps or search sets.
+  const baseKeys: readonly string[] = [
+    ...(scope ? [ADD_PROJECT_SCOPE_ITEM_VALUE, ALL_PROJECTS_SCOPE_VALUE] : []),
+    ...scopeGroups.map((project) => project.projectKey),
+  ];
+  const projectGroupByScopeKey: ReadonlyMap<string, SidebarProjectSnapshot> = hasPopupContent
+    ? new Map(scopeGroups.map((project) => [project.projectKey, project] as const))
+    : EMPTY_PROJECT_GROUP_MAP;
+
+  // Pinning from a row keeps rows in place while the menu is open.
+  const orderedKeys = useOrderWhileOpen(baseKeys, identityKey, hasPopupContent);
+
+  const projectScopeKeySet: ReadonlySet<string> = hasPopupContent
+    ? new Set(projectScopeKeys)
+    : EMPTY_STRING_SET;
+
+  const selectedKey =
+    !scope || projectScopeKeys.length > 1
+      ? null
+      : (orderedKeys.find((key) => key === (projectScopeKeys[0] ?? ALL_PROJECTS_SCOPE_VALUE)) ??
+        ALL_PROJECTS_SCOPE_VALUE);
+
+  const initialSelectedIndex =
+    hasPopupContent && projectScopeKeys.length > 0 ? orderedKeys.indexOf(projectScopeKeys[0]!) : -1;
+
+  const normalizedQuery = hasPopupContent ? menuState.query.trim().normalize("NFC") : "";
+  const filteredKeys: readonly string[] =
+    !hasPopupContent || normalizedQuery.length === 0
+      ? orderedKeys
+      : orderedKeys.filter((key) => {
+          if (key === ALL_PROJECTS_SCOPE_VALUE || key === ADD_PROJECT_SCOPE_ITEM_VALUE) {
+            return false;
+          }
+          const project = projectGroupByScopeKey.get(key);
+          return (
+            project !== undefined &&
+            baseFilter.contains(project.displayName.normalize("NFC"), normalizedQuery)
+          );
+        });
+
+  const labelForKey = (key: string) => {
+    if (key === ADD_PROJECT_SCOPE_ITEM_VALUE) return gt`Add project`;
+    if (key === ALL_PROJECTS_SCOPE_VALUE) return gt`All projects`;
+    return projectGroupByScopeKey.get(key)?.displayName ?? key;
+  };
+
+  const pinShortcutLabel =
+    hasPopupContent && scope ? shortcutLabelForCommand(scope.keybindings, "thread.pin") : null;
+
+  const handleProjectSettings = (
+    event: ReactMouseEvent<HTMLElement> | ReactKeyboardEvent<HTMLInputElement>,
+    projectGroup: SidebarProjectSnapshot,
+  ) => {
+    if (!scope) return;
+    event.preventDefault();
+    event.stopPropagation();
+    suppressNextScopeChangeRef.current = true;
+    combobox.clearHighlight();
+    dispatchMenu({ type: "project-settings-opened" });
+    scope.onOpenProjectSettings(projectGroup);
+  };
+
+  const commitKeySelection = (key: string) => {
+    if (!scope) {
+      const project = projectGroupByScopeKey.get(key);
+      if (project) onPick(project);
+      return;
+    }
+    if (key === ADD_PROJECT_SCOPE_ITEM_VALUE) {
+      dispatchMenu({ type: "open-changed", open: false });
+      scope.onOpenAddProject();
+      return;
+    }
+    if (key === ALL_PROJECTS_SCOPE_VALUE) {
+      scope.onSetProjectScopeKeys([]);
+    } else {
+      scope.onSetProjectScopeKeys([key]);
+    }
+  };
+
+  const listExtraData = {
+    projectScopeKeys,
+    showProjectEnvironments,
+    primaryEnvironmentId,
+    environmentMachineById,
+    pinShortcutLabel,
+    scopeGroups,
+  };
+
+  return (
+    <Combobox
+      items={orderedKeys}
+      filteredItems={filteredKeys}
+      autoHighlight
+      virtualized
+      itemToStringLabel={labelForKey}
+      open={menuState.open}
+      onOpenChange={(open, eventDetails) => {
+        if (eventDetails.isCanceled) return;
+        if (open) {
+          suppressNextScopeChangeRef.current = false;
+          setPopupMounted(true);
+        }
+        if (!open) combobox.clearHighlight();
+        dispatchMenu({ type: "open-changed", open });
+      }}
+      onOpenChangeComplete={(open) => {
+        if (!open) setPopupMounted(false);
+      }}
+      onItemHighlighted={(key, eventDetails) => {
+        combobox.onItemHighlighted(menuState.open, key, eventDetails);
+      }}
+      value={selectedKey}
+      onValueChange={(key, eventDetails) => {
+        if (suppressNextScopeChangeRef.current) {
+          suppressNextScopeChangeRef.current = false;
+          return;
+        }
+        if (!key) return;
+        if (
+          scope &&
+          key !== ADD_PROJECT_SCOPE_ITEM_VALUE &&
+          key !== ALL_PROJECTS_SCOPE_VALUE &&
+          eventDetails.event instanceof MouseEvent &&
+          eventDetails.event.shiftKey
+        ) {
+          // Canceling skips Base UI's commit, which would freeze the search query, and its close.
+          eventDetails.cancel();
+          scope.onToggleProjectScopeKey(key);
+          return;
+        }
+        commitKeySelection(key);
+      }}
+    >
+      {children}
       {/* Refocusing the trigger after a pointer close shows its focus ring and opens its tooltip. */}
       <ComboboxPopup
-        maxHeight={showEnvironmentFilter ? "available" : "default"}
+        maxHeight={footer ? "available" : "default"}
         aria-label={gt`Projects`}
         align="start"
         collisionAvoidance={{ side: "flip", align: "shift" }}
@@ -334,7 +386,12 @@ export function SidebarProjectScopeMenu({
           placeholder={gt`Search projects...`}
           value={menuState.query}
           onKeyDown={(event) => {
-            if (event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229) {
+            if (
+              !scope ||
+              event.defaultPrevented ||
+              event.nativeEvent.isComposing ||
+              event.keyCode === 229
+            ) {
               return;
             }
             const scopeKey = combobox.getHighlightedKey();
@@ -343,7 +400,7 @@ export function SidebarProjectScopeMenu({
             if (
               project &&
               canPinProjectGroup(project) &&
-              isProjectPinShortcut(event, keybindings)
+              isProjectPinShortcut(event, scope.keybindings)
             ) {
               event.preventDefault();
               event.stopPropagation();
@@ -354,7 +411,7 @@ export function SidebarProjectScopeMenu({
             if (event.shiftKey && event.key === "Enter") {
               if (!project) return;
               event.preventDefault();
-              onToggleProjectScopeKey(project.projectKey);
+              scope.onToggleProjectScopeKey(project.projectKey);
               return;
             }
             if (event.key !== "ContextMenu" && !(event.shiftKey && event.key === "F10")) {
@@ -378,7 +435,7 @@ export function SidebarProjectScopeMenu({
           extraData={listExtraData}
           initialSelectedIndex={initialSelectedIndex}
           searchQuery={menuState.query}
-          aria-multiselectable
+          aria-multiselectable={!!scope}
           aria-label={gt`Projects`}
           renderItem={(key, index) => {
             const label = labelForKey(key);
@@ -445,7 +502,7 @@ export function SidebarProjectScopeMenu({
                     machineByEnvironmentId={environmentMachineById}
                   />
                 ) : null}
-                {project ? (
+                {project && scope ? (
                   <ProjectRowActions
                     pin={
                       canPinProjectGroup(project) ? (
@@ -481,17 +538,7 @@ export function SidebarProjectScopeMenu({
             );
           }}
         />
-        {showEnvironmentFilter ? (
-          <SidebarEnvironmentFilter
-            label={environmentLabel}
-            selectedCount={selected.length}
-            environments={environments}
-            excludedEnvironmentIds={excludedEnvironmentIds}
-            machineByEnvironmentId={environmentMachineById}
-            primaryEnvironmentId={primaryEnvironmentId}
-            onChange={onChangeEnvironmentFilter}
-          />
-        ) : null}
+        {footer}
       </ComboboxPopup>
     </Combobox>
   );

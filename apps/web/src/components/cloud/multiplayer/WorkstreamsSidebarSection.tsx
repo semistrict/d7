@@ -1,4 +1,6 @@
 import { Link, useLocation, useNavigate } from "@tanstack/react-router";
+import { pickableProjectGroups } from "@t3tools/client-runtime/state/project-grouping";
+import * as Arr from "effect/Array";
 import { T, useGT, Var } from "gt-react";
 import {
   ChevronDownIcon,
@@ -12,14 +14,21 @@ import {
   XIcon,
 } from "lucide-react";
 import { type ComponentProps, type ReactNode, useState } from "react";
+import { useSidebarProjectGroups } from "~/hooks/useSidebarProjectGroups";
 import { useThreadRouteTarget } from "~/hooks/useThreadRouteTarget";
 import type { DockyardContext } from "~/lib/dockyardApi";
 import { cn } from "~/lib/utils";
+import {
+  projectGroupsSpanEnvironments,
+  type SidebarProjectSnapshot,
+} from "~/sidebarProjectGrouping";
 import { useProjects, useQuietThreadShell } from "~/state/entities";
-import { usePrimaryEnvironmentId } from "~/state/environments";
+import { useEnvironmentMachines, usePrimaryEnvironmentId } from "~/state/environments";
+import { ProjectPicker } from "../../sidebar/SidebarProjectScopeMenu";
 import { Badge } from "../../ui/badge";
 import { Button } from "../../ui/button";
 import { CheckboxMark } from "../../ui/checkbox";
+import { ComboboxTrigger } from "../../ui/combobox";
 import {
   Dialog,
   DialogDescription,
@@ -68,7 +77,6 @@ import { PeerAvatarStack } from "./PeerAvatarStack";
 import { getPrimaryProjectRepoSlug } from "./threadLaunchTarget";
 
 const ALL_ORG_TEAM_VALUE = "__org__";
-const ADD_PROJECT_PLACEHOLDER = "__add_project__";
 
 function WorkstreamSidebarRow({
   workstream,
@@ -116,6 +124,63 @@ function WorkstreamSidebarRow({
   );
 }
 
+function WorkstreamProjectPicker({
+  selectedRepos,
+  onAdd,
+}: {
+  readonly selectedRepos: readonly string[];
+  readonly onAdd: (slug: string) => void;
+}) {
+  const gt = useGT();
+  const groups = useSidebarProjectGroups();
+  const primaryEnvironmentId = usePrimaryEnvironmentId();
+  const environmentMachineById = useEnvironmentMachines();
+  const seen = new Set(selectedRepos.map((repo) => repo.toLowerCase()));
+  const options: SidebarProjectSnapshot[] = [];
+  for (const group of pickableProjectGroups(groups)) {
+    if (group.isScratch) continue;
+    // A sidebar group can include forks, while a workstream stores each owner/repo separately.
+    const membersByRepo = Arr.groupBy(
+      group.memberProjects.filter((member) => member.archivedAt == null),
+      (member) => getPrimaryProjectRepoSlug(member).toLowerCase(),
+    );
+    const repos = Object.entries(membersByRepo);
+    for (const [key, members] of repos) {
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const project = members[0];
+      const repo = getPrimaryProjectRepoSlug(project);
+      const name = repos.length > 1 ? project.title : group.displayName;
+      options.push({
+        ...group,
+        ...project,
+        projectKey: `repo:${key}`,
+        displayName:
+          key === name.toLowerCase() || key.endsWith(`/${name.toLowerCase()}`)
+            ? repo
+            : `${name} · ${repo}`,
+        memberProjects: members,
+      });
+    }
+  }
+
+  if (options.length === 0) return null;
+  return (
+    <ProjectPicker
+      scopeGroups={options}
+      primaryEnvironmentId={primaryEnvironmentId}
+      environmentMachineById={environmentMachineById}
+      showProjectEnvironments={projectGroupsSpanEnvironments(groups)}
+      onPick={(project) => onAdd(getPrimaryProjectRepoSlug(project))}
+    >
+      <ComboboxTrigger aria-label={gt`Add project`} render={<Button variant="outline" size="xs" />}>
+        <T>+ Add project</T>
+        <ChevronDownIcon />
+      </ComboboxTrigger>
+    </ProjectPicker>
+  );
+}
+
 function CreateWorkstreamDialog({
   open,
   context,
@@ -153,17 +218,6 @@ function CreateWorkstreamDialog({
       return a.title.localeCompare(b.title);
     });
 
-  const availableRepoSlugs: Array<string> = [];
-  const seenSlugs = new Set<string>();
-  for (const project of usableProjects) {
-    const slug = getPrimaryProjectRepoSlug(project);
-    const key = slug.toLowerCase();
-    if (!seenSlugs.has(key)) {
-      seenSlugs.add(key);
-      availableRepoSlugs.push(slug);
-    }
-  }
-
   const currentThreadProject = currentThread
     ? (usableProjects.find(
         (project) =>
@@ -171,15 +225,9 @@ function CreateWorkstreamDialog({
           project.id === currentThread.projectId,
       ) ?? null)
     : null;
-  const defaultPrimaryRepo = currentThreadProject
-    ? getPrimaryProjectRepoSlug(currentThreadProject)
-    : (availableRepoSlugs[0] ?? null);
-
-  const selectedRepos = projectReposOverride ?? (defaultPrimaryRepo ? [defaultPrimaryRepo] : []);
-  const selectedRepoLowerSet = new Set(selectedRepos.map((repo) => repo.toLowerCase()));
-  const unselectedRepoSlugs = availableRepoSlugs.filter(
-    (slug) => !selectedRepoLowerSet.has(slug.toLowerCase()),
-  );
+  const defaultProject = currentThreadProject ?? usableProjects[0];
+  const selectedRepos =
+    projectReposOverride ?? (defaultProject ? [getPrimaryProjectRepoSlug(defaultProject)] : []);
 
   const resetForm = () => {
     setTitle("");
@@ -195,12 +243,6 @@ function CreateWorkstreamDialog({
     if (submitting) return;
     resetForm();
     onClose();
-  };
-
-  const handleAddRepo = (slug: string) => {
-    if (!slug || slug === ADD_PROJECT_PLACEHOLDER) return;
-    if (selectedRepoLowerSet.has(slug.toLowerCase())) return;
-    setProjectReposOverride([...selectedRepos, slug]);
   };
 
   const handleRemoveRepo = (slug: string) => {
@@ -322,7 +364,7 @@ function CreateWorkstreamDialog({
                 />
               </div>
 
-              {availableRepoSlugs.length > 0 || selectedRepos.length > 0 ? (
+              {usableProjects.length > 0 || selectedRepos.length > 0 ? (
                 <div className="flex flex-col gap-1.5">
                   <Label>
                     <T>Projects</T>
@@ -368,29 +410,10 @@ function CreateWorkstreamDialog({
                         </span>
                       );
                     })}
-                    {unselectedRepoSlugs.length > 0 ? (
-                      <div className="w-44">
-                        <Select
-                          value={ADD_PROJECT_PLACEHOLDER}
-                          onValueChange={(value) => {
-                            if (value) handleAddRepo(value);
-                          }}
-                        >
-                          <SelectTrigger size="xs">
-                            <SelectValue>
-                              <T>+ Add project</T>
-                            </SelectValue>
-                          </SelectTrigger>
-                          <SelectPopup>
-                            {unselectedRepoSlugs.map((slug) => (
-                              <SelectItem key={slug} value={slug}>
-                                {slug}
-                              </SelectItem>
-                            ))}
-                          </SelectPopup>
-                        </Select>
-                      </div>
-                    ) : null}
+                    <WorkstreamProjectPicker
+                      selectedRepos={selectedRepos}
+                      onAdd={(repo) => setProjectReposOverride([...selectedRepos, repo])}
+                    />
                   </div>
                 </div>
               ) : null}
