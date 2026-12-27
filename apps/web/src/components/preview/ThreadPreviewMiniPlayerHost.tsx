@@ -1,8 +1,7 @@
-import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { lazy, Suspense } from "react";
 
 import { preloadChunk, trackRequiredChunkLoad } from "~/lib/chunkReloadGuard";
-import type { PreviewMiniPlayerState } from "~/previewMiniPlayerStore";
+import type { MiniPlayerProps } from "./ThreadPreviewMiniPlayer";
 
 const loadThreadPreviewMiniPlayer = () =>
   import("./ThreadPreviewMiniPlayer").then((module) => ({
@@ -15,15 +14,10 @@ export function preloadThreadPreviewMiniPlayer(): void {
   preloadChunk(loadThreadPreviewMiniPlayer);
 }
 
-interface Props {
-  readonly threadRef: ScopedThreadRef;
-  readonly miniPlayer: PreviewMiniPlayerState;
-}
-
-export function ThreadPreviewMiniPlayerHost({ threadRef, miniPlayer }: Props) {
+export function ThreadPreviewMiniPlayerHost(props: MiniPlayerProps) {
   return (
     <Suspense fallback={null}>
-      <LazyThreadPreviewMiniPlayer threadRef={threadRef} miniPlayer={miniPlayer} />
+      <LazyThreadPreviewMiniPlayer {...props} />
     </Suspense>
   );
 }

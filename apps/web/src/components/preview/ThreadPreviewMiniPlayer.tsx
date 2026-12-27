@@ -50,6 +50,7 @@ import { useDeviceState } from "~/state/device";
 
 import { deviceStreamScreenAtom } from "../device/deviceStreamScreen";
 import { DeviceStreamView } from "../device/DeviceStreamView";
+import { PreviewAnnotationButton, type SendPreviewAnnotation } from "./PreviewAnnotationButton";
 import { previewBridge } from "./previewBridge";
 import { PreviewUnreachable } from "./PreviewUnreachable";
 import { showPreviewPopup } from "./showPreviewPopup";
@@ -81,6 +82,10 @@ interface Props {
   readonly miniPlayer: PreviewMiniPlayerState;
 }
 
+export interface MiniPlayerProps extends Props {
+  readonly onSendAnnotation: SendPreviewAnnotation;
+}
+
 const frameCornerRadius = () => PREVIEW_MINI_PLAYER_CORNER_RADIUS;
 
 const RESIZE_HANDLES: ReadonlyArray<{
@@ -97,11 +102,16 @@ const RESIZE_HANDLES: ReadonlyArray<{
   { direction: "southeast", className: "-bottom-2 -right-2 size-4 cursor-nwse-resize" },
 ];
 
-export function ThreadPreviewMiniPlayer({ threadRef, miniPlayer }: Props) {
+export function ThreadPreviewMiniPlayer({
+  threadRef,
+  miniPlayer,
+  onSendAnnotation,
+}: MiniPlayerProps) {
   const { source } = miniPlayer;
   return source.kind === "browser" ? (
     <BrowserMiniPlayer
       key={source.tabId}
+      onSendAnnotation={onSendAnnotation}
       threadRef={threadRef}
       tabId={source.tabId}
       miniPlayer={miniPlayer}
@@ -120,7 +130,8 @@ function BrowserMiniPlayer({
   threadRef: hostRef,
   tabId,
   miniPlayer,
-}: Props & { readonly tabId: string }) {
+  onSendAnnotation,
+}: MiniPlayerProps & { readonly tabId: string }) {
   const m = useMessages();
   const gt = useGT();
   const threadRef = previewMiniPlayerSourceThreadRef(hostRef, miniPlayer.source);
@@ -191,25 +202,37 @@ function BrowserMiniPlayer({
       recording={recording}
       onOpenInPanel={foreign ? undefined : openInPanel}
       pillActions={
-        canPopOut ? (
-          <SharedTooltipTrigger
-            render={
-              <Button
-                variant={poppedOut ? "secondary" : "ghost"}
-                size="icon-xs"
-                aria-label={
-                  poppedOut ? gt`Close popped-out preview` : gt`Pop preview into separate window`
-                }
-                disabled={!serverTab && !desktopOverlay?.hasWebContents}
-                onPointerDown={(event) => event.stopPropagation()}
-                onClick={toggleNativePictureInPicture}
-              />
-            }
-            label={poppedOut ? gt`Close separate window` : gt`Pop into separate window`}
-          >
-            <PictureInPicture2 />
-          </SharedTooltipTrigger>
-        ) : null
+        <>
+          {!foreign && !serverTab && previewBridge && desktopOverlay?.hasWebContents ? (
+            <PreviewAnnotationButton
+              threadRef={threadRef}
+              runtimeTabId={runtimeTabId}
+              visible
+              floating
+              unreachable={Boolean(loadFailed)}
+              onSendAnnotation={onSendAnnotation}
+            />
+          ) : null}
+          {canPopOut ? (
+            <SharedTooltipTrigger
+              render={
+                <Button
+                  variant={poppedOut ? "secondary" : "ghost"}
+                  size="icon-xs"
+                  aria-label={
+                    poppedOut ? gt`Close popped-out preview` : gt`Pop preview into separate window`
+                  }
+                  disabled={!serverTab && !desktopOverlay?.hasWebContents}
+                  onPointerDown={(event) => event.stopPropagation()}
+                  onClick={toggleNativePictureInPicture}
+                />
+              }
+              label={poppedOut ? gt`Close separate window` : gt`Pop into separate window`}
+            >
+              <PictureInPicture2 />
+            </SharedTooltipTrigger>
+          ) : null}
+        </>
       }
     >
       {(frame) =>

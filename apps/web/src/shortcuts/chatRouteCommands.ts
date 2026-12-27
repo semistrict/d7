@@ -219,6 +219,7 @@ export function installChatRouteCommands(router: AnyRouter, m: M = mSource): () 
         dispatchPreviewAction("toggle-panel");
       },
       "preview.refresh": previewCommand("refresh"),
+      "preview.annotate": previewCommand("annotate"),
       "preview.focusUrl": previewCommand("focus-url"),
       "preview.zoomIn": previewCommand("zoom-in"),
       "preview.zoomOut": previewCommand("zoom-out"),

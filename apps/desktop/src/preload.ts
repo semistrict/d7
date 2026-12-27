@@ -525,6 +525,7 @@ if (!isLiveVoiceOrbOverlay) {
       },
     },
     preview: {
+      supportsAnnotationShortcut: true,
       setForwardedShortcuts: (shortcuts) =>
         ipcRenderer.invoke(IpcChannels.PREVIEW_SET_FORWARDED_SHORTCUTS_CHANNEL, shortcuts),
       createTab: (tabId, defaults) =>

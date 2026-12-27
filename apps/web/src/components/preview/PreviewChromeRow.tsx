@@ -1,12 +1,5 @@
 import { RefreshIcon } from "~/components/ui/refresh-icon";
-import {
-  ArrowLeft,
-  ArrowRight,
-  Camera,
-  ExternalLink,
-  MousePointerClick,
-  PictureInPicture2,
-} from "lucide-react";
+import { ArrowLeft, ArrowRight, Camera, ExternalLink, PictureInPicture2 } from "lucide-react";
 import {
   type FormEvent,
   type KeyboardEvent,
@@ -44,10 +37,7 @@ interface Props {
   onPictureInPicture?: (() => void) | undefined;
   pictureInPicture?: boolean | undefined;
   pictureInPictureDisabled?: boolean | undefined;
-  onPickElement?: (() => void) | undefined;
-  pickActive?: boolean | undefined;
-  pickDisabled?: boolean | undefined;
-  pickDisabledReason?: string | undefined;
+  annotationButton?: ReactNode;
   trailingActions?: ReactNode;
   leadingActions?: ReactNode;
 }
@@ -74,10 +64,7 @@ export function PreviewChromeRow({
   onPictureInPicture,
   pictureInPicture,
   pictureInPictureDisabled,
-  onPickElement,
-  pickActive,
-  pickDisabled,
-  pickDisabledReason,
+  annotationButton,
   trailingActions,
   leadingActions,
 }: Props) {
@@ -225,33 +212,7 @@ export function PreviewChromeRow({
           ) : null}
         </InputGroup>
 
-        {onPickElement ? (
-          <SharedTooltipTrigger
-            render={
-              <Button
-                variant={pickActive ? "secondary" : "ghost"}
-                size="icon-xs"
-                onClick={pickDisabled ? undefined : onPickElement}
-                aria-disabled={pickDisabled || undefined}
-                aria-description={
-                  pickDisabled && pickDisabledReason ? pickDisabledReason : undefined
-                }
-                aria-label={pickActive ? gt`Cancel annotation` : gt`Annotate preview`}
-                aria-pressed={pickActive ? "true" : "false"}
-                type="button"
-              />
-            }
-            label={
-              pickDisabled && pickDisabledReason
-                ? pickDisabledReason
-                : pickActive
-                  ? gt`Cancel annotation (Esc)`
-                  : gt`Annotate elements, regions, and drawings`
-            }
-          >
-            <MousePointerClick className={cn(pickActive && "text-primary")} />
-          </SharedTooltipTrigger>
-        ) : null}
+        {annotationButton}
         {onCapture ? (
           <SharedTooltipTrigger
             render={

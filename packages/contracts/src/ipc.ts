@@ -1578,6 +1578,7 @@ export const DesktopPreviewPickElementInputSchema = Schema.Struct({
 });
 
 export interface DesktopPreviewBridge {
+  readonly supportsAnnotationShortcut?: boolean;
   setForwardedShortcuts: (shortcuts: ReadonlyArray<PreviewForwardedShortcut>) => Promise<void>;
   createTab: (tabId: string, defaults?: DesktopPreviewTabDefaults) => Promise<void>;
   closeTab: (tabId: string) => Promise<void>;

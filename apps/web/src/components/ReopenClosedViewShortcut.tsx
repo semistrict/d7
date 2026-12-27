@@ -430,6 +430,8 @@ export function ReopenClosedViewShortcut() {
     const commands = [
       ...(hasHistory ? (["view.reopenClosed"] as const) : []),
       ...PREVIEW_FORWARDED_COMMANDS,
+      // Older desktop hosts reject the entire shortcut list for one unknown command.
+      ...(preview.supportsAnnotationShortcut ? (["preview.annotate"] as const) : []),
     ];
     void preview
       .setForwardedShortcuts(

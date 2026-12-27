@@ -1,9 +1,8 @@
 import { useGT } from "gt-react";
 import { AuthPreviewOperateScope } from "@t3tools/contracts/auth";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
-import type { PreviewAnnotationPayload } from "@t3tools/contracts/ipc";
 
-import type { ComposerImageAttachment } from "~/composerDraftStore";
+import type { SendPreviewAnnotation } from "./PreviewAnnotationButton";
 import { usePreviewAvailable } from "~/browser/previewRuntime";
 import { useEnvironmentScope } from "~/state/session";
 
@@ -16,10 +15,7 @@ interface Props {
   tabId?: string | null;
   configuredUrls?: ReadonlyArray<string> | undefined;
   visible: boolean;
-  onSendAnnotation?: (
-    annotation: PreviewAnnotationPayload,
-    image: ComposerImageAttachment | null,
-  ) => void;
+  onSendAnnotation?: SendPreviewAnnotation;
 }
 
 export function PreviewPanel({

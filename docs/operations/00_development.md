@@ -40,9 +40,11 @@ With `origin` on the mirror, use `src` instead of `gh`. PRs into `main` still me
 
 Import **Preview UI** and **Build UI** from `t3.json` in **Settings → Projects → Actions**, or use the commands below.
 
-Run `vp run dev:ui` from a trusted checkout on the same computer as the running desktop app. It needs the installed `d7` CLI, `agent-browser` on your PATH and a local Chrome or Chromium. It opens a separate browser window with hot reload. The desktop window stays on its current frontend. Vite forwards API calls and WebSockets to the app’s local server.
+Run **Preview UI** or `vp run dev:ui` in a Dockyard 7 thread on the same computer as the desktop app. From an outside terminal, use `vp run dev:ui --thread <id>`. Use a trusted checkout and the installed `d7` CLI. Vite hot reloads the UI in a new incognito tab in that thread’s built-in browser. The tab uses the running app’s local server. The main window keeps its current frontend.
 
-Use the printed `agent-browser --session … snapshot -i` command to drive that window. The default pairing can read threads and files. Use `vp run dev:ui --interactive` for Workstreams or to test edits. This grants the regular client permissions, including running commands. Changes affect your real data. Press Ctrl+C in the preview terminal to close it and revoke the session.
+The agent can inspect the tab with the built-in preview tools. Hover over the floating preview’s top-right corner to annotate, dock it or pop it into a separate window. To give feedback, click **Annotate preview** or focus the page and press **Cmd+Shift+Y** (**Ctrl+Shift+Y** on Windows and Linux). Pick an element or region, then type or dictate with **Cmd/Ctrl+Shift+D**. Press **Enter** to attach it to the thread’s draft or **Cmd/Ctrl+Enter** to send it directly. **Esc** cancels.
+
+The default preview can read threads and files. Use `vp run dev:ui --interactive` for Workstreams or to test edits. This grants regular client permissions, including running commands. Changes affect your real data. Press Ctrl+C in the preview terminal to close its tab and revoke its session.
 
 When ready, run `vp run build:ui`. The first time for this checkout, save drafts, choose **View → Use Custom Frontend…** in Dockyard 7, paste the printed folder path and choose **Trust and Use**. Only trust a checkout whose future builds should have desktop permissions. Each successful build replaces that folder and reloads the window. A failed build leaves the previous UI in place. Choose **View → Restore Bundled Frontend** to switch back.
 

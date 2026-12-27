@@ -90,6 +90,7 @@ import {
   PinOffIcon,
   PlugIcon,
   SquarePenIcon,
+  MousePointerClickIcon,
   TextSearchIcon,
   UserPlusIcon,
   WorkflowIcon,
@@ -1809,6 +1810,18 @@ function OpenCommandPaletteDialog(props: {
   }
 
   if (activeThreadPreviewOpen && previewBridge) {
+    actionItems.push({
+      kind: "action",
+      value: "annotate-preview",
+      title: gt`Annotate preview`,
+      searchTerms: ["pick", "feedback", "browser", "preview"],
+      icon: <MousePointerClickIcon className={ITEM_ICON_CLASS} />,
+      shortcutCommand: "preview.annotate",
+      shortcutContext: { previewFocus: true },
+      run: async () => {
+        dispatchPreviewAction("annotate");
+      },
+    });
     actionItems.push({
       kind: "action",
       value: "find-in-browser-page",

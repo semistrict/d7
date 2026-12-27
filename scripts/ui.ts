@@ -1,7 +1,14 @@
 #!/usr/bin/env node
 
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
+import { INCOGNITO_BROWSER_PROFILE_ID } from "@t3tools/contracts/browserProfile";
+import {
+  ORCHESTRATION_PROTOCOL_HEADER,
+  ORCHESTRATION_PROTOCOL_VERSION,
+} from "@t3tools/contracts/environment";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Clock from "effect/Clock";
 import * as Console from "effect/Console";
@@ -10,14 +17,19 @@ import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
-import * as Stream from "effect/Stream";
 import * as Command from "effect/cli/Command";
 import * as Flag from "effect/cli/Flag";
+import * as SecureRandom from "effect/crypto/SecureRandom";
+import * as Cookies from "effect/http/Cookies";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import { build, createServer } from "vite-plus";
 
 import { readLiveServerRuntimeState } from "../apps/server/src/serverRuntimeState.ts";
+import { connectRpc } from "./lib/connectRpc.ts";
 
 class UiError extends Schema.TaggedError<UiError>()("UiError", {
   message: Schema.String,
@@ -29,12 +41,12 @@ const webRoot = Effect.map(Path.Path, (path) => path.resolve(import.meta.dirname
 const viteOperation = <A>(message: string, run: () => Promise<A>) =>
   Effect.tryPromise({ try: run, catch: (cause) => new UiError({ message, cause }) });
 
-const encodeCommands = Schema.encodeEffect(
-  Schema.fromJsonString(Schema.Array(Schema.Array(Schema.String))),
+const decodeOperator = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(Schema.Struct({ sessionId: Schema.String, token: Schema.String })),
 );
 
 const decodePairing = Schema.decodeUnknownEffect(
-  Schema.fromJsonString(Schema.Struct({ pairUrl: Schema.String })),
+  Schema.fromJsonString(Schema.Struct({ credential: Schema.String })),
 );
 
 const decodeSessions = Schema.decodeUnknownEffect(
@@ -59,15 +71,61 @@ const revokePreview = Effect.fn("ui.revokePreview")(function* (cli: string, labe
     (s) => s.method === "browser-session-cookie" && s.client.label === label,
   );
   if (!own) return;
+  yield* revokeSession(cli, own.sessionId);
+});
+
+const revokeSession = Effect.fn("ui.revokeSession")(function* (cli: string, sessionId: string) {
+  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const status = yield* spawner.exitCode(
-    ChildProcess.make(cli, ["auth", "session", "revoke", own.sessionId]),
+    ChildProcess.make(cli, ["auth", "session", "revoke", sessionId]),
   );
   if (status !== 0) return yield* new UiError({ message: "Could not revoke preview session." });
 });
 
-export const previewUi = Effect.fn("ui.preview")(function* (interactive: boolean) {
+// Only the launcher controls tabs. The page itself can stay read-only.
+const browserClient = Effect.fn("ui.browserClient")(function* (cli: string, origin: string) {
+  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+  const session = yield* Effect.acquireRelease(
+    spawner
+      .string(
+        ChildProcess.make(cli, [
+          "auth",
+          "session",
+          "issue",
+          "--scope",
+          "preview:operate",
+          "--ttl",
+          "1m",
+          "--json",
+        ]),
+      )
+      .pipe(Effect.flatMap(decodeOperator)),
+    ({ sessionId }) => revokeSession(cli, sessionId).pipe(Effect.ignore),
+  );
+  const http = (yield* HttpClient.HttpClient).pipe(
+    HttpClient.mapRequest((request) =>
+      request.pipe(
+        HttpClientRequest.bearerToken(session.token),
+        HttpClientRequest.setHeader(
+          ORCHESTRATION_PROTOCOL_HEADER,
+          String(ORCHESTRATION_PROTOCOL_VERSION),
+        ),
+      ),
+    ),
+    HttpClient.filterStatusOk,
+  );
+  return yield* connectRpc(http, origin);
+});
+
+export const previewUi = Effect.fn("ui.preview")(function* (interactive: boolean, thread?: string) {
   const path = yield* Path.Path;
   const env = yield* HostProcess.Environment;
+  const id = thread?.trim() || env.T3CODE_THREAD_ID?.trim();
+  if (!id)
+    return yield* new UiError({
+      message: "Run Preview UI from a Dockyard 7 thread or pass --thread <id>.",
+    });
+  const threadId = ThreadId.make(id);
   const home = env.D7_HOME?.trim() || path.join(yield* HostProcess.HomeDirectory, ".d7");
   const state = yield* readLiveServerRuntimeState(
     path.join(home, "userdata", "server-runtime.json"),
@@ -83,9 +141,33 @@ export const previewUi = Effect.fn("ui.preview")(function* (interactive: boolean
     T3CODE_HOST: state.value.host ?? "127.0.0.1",
   });
   const root = yield* webRoot;
+  const entry = `/launch/${yield* (yield* SecureRandom.SecureRandom).uuidV4()}`;
+  let cookies: string[] | undefined;
   const server = yield* Effect.acquireRelease(
     viteOperation("Could not create the Vite server.", () =>
-      createServer({ root, server: { port: 0, host: "127.0.0.1" } }),
+      createServer({
+        root,
+        server: { port: 0, host: "127.0.0.1" },
+        plugins: [
+          {
+            name: "d7-preview-launch",
+            configureServer(vite) {
+              // Never put pairing credentials in a tab URL, browser history or terminal output.
+              vite.middlewares.use((req, res, next) => {
+                if (req.method !== "GET" || req.url !== entry || !cookies) return next();
+                res.writeHead(303, {
+                  Location: "/",
+                  "Set-Cookie": cookies,
+                  "Cache-Control": "no-store",
+                  "Referrer-Policy": "no-referrer",
+                });
+                cookies = undefined;
+                res.end();
+              });
+            },
+          },
+        ],
+      }),
     ),
     (vite) => Effect.promise(() => vite.close()),
   );
@@ -94,10 +176,11 @@ export const previewUi = Effect.fn("ui.preview")(function* (interactive: boolean
   if (!address || typeof address === "string" || address.address !== "127.0.0.1") {
     return yield* new UiError({ message: "Could not start a local Vite server." });
   }
-  const url = `http://127.0.0.1:${address.port}`;
+  // Cookies ignore ports, so simultaneous previews need distinct loopback hosts.
+  const url = `http://d7-ui-${address.port}.localhost:${address.port}`;
+  const origin = state.value.origin;
   const session = `d7-ui-${address.port}`;
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-  const browser = ["--session", session];
   const cli = path.join(home, "bin", "d7");
   const label = `${session}-${yield* Clock.currentTimeMillis}`;
   yield* Console.log(
@@ -116,8 +199,6 @@ export const previewUi = Effect.fn("ui.preview")(function* (interactive: boolean
           "pairing",
           "create",
           "--json",
-          "--base-url",
-          url,
           "--ttl",
           "2m",
           "--label",
@@ -139,36 +220,51 @@ export const previewUi = Effect.fn("ui.preview")(function* (interactive: boolean
     );
 
   if (Option.isNone(pairing))
-    return yield* new UiError({ message: "The installed d7 CLI did not return a pairing URL." });
+    return yield* new UiError({
+      message: "The installed d7 CLI did not return a pairing credential.",
+    });
 
   yield* Effect.addFinalizer(() =>
     revokePreview(cli, label).pipe(
       Effect.catch(() => Effect.logWarning(`Revoke ${label} in Settings → Sharing & access.`)),
     ),
   );
-  yield* Effect.addFinalizer(() =>
-    spawner.exitCode(ChildProcess.make("agent-browser", [...browser, "close"])).pipe(Effect.ignore),
-  );
+  const http = yield* HttpClient.HttpClient;
+  const response = yield* http
+    .pipe(HttpClient.filterStatusOk)
+    .execute(
+      HttpClientRequest.post(`${origin}/api/auth/browser-session`).pipe(
+        HttpClientRequest.bodyJsonUnsafe(pairing.value),
+      ),
+    );
+  cookies = Cookies.toSetCookieHeaders(response.cookies);
+  if (!cookies.length) return yield* new UiError({ message: "Could not sign in to Dockyard 7." });
 
-  // The single-use URL must stay out of process arguments and terminal output.
-  const commands = yield* encodeCommands([
-    ["open", pairing.value.pairUrl],
-    ["wait", "--fn", "location.pathname !== '/pair' && !location.hash.includes('token=')"],
-  ]);
-  const status = yield* spawner.exitCode(
-    ChildProcess.make("agent-browser", [...browser, "--headed", "batch", "--bail"], {
-      stdin: Stream.make(new TextEncoder().encode(commands)),
-      stdout: "ignore",
-      stderr: "ignore",
-    }),
+  const browser = browserClient(cli, origin);
+  const tab = yield* Effect.acquireRelease(
+    browser.pipe(
+      Effect.flatMap((client) =>
+        client["preview.open"]({
+          threadId,
+          runtime: "server",
+          reveal: true,
+          profileId: INCOGNITO_BROWSER_PROFILE_ID,
+          url: url + entry,
+        }),
+      ),
+      Effect.timeout("20 seconds"),
+      Effect.scoped,
+    ),
+    ({ tabId }) =>
+      browser.pipe(
+        Effect.flatMap((client) => client["preview.close"]({ threadId, tabId })),
+        Effect.timeout("5 seconds"),
+        Effect.scoped,
+        Effect.catch(() => Effect.logWarning("Close the preview tab in Dockyard 7.")),
+      ),
   );
-  if (status !== 0)
-    return yield* new UiError({
-      message:
-        "Could not open and pair the preview. Check that agent-browser and Chrome are installed.",
-    });
-  yield* Console.log(`Preview ${url} → Dockyard 7 on port ${state.value.port}`);
-  yield* Console.log(`agent-browser ${browser.join(" ")} snapshot -i`);
+  yield* Console.log(`Preview ${url} → Dockyard 7 on port ${state.value.port} (tab ${tab.tabId})`);
+  yield* Console.log("Choose Annotate preview to send feedback to this thread.");
   return yield* Effect.never;
 });
 
@@ -203,11 +299,19 @@ export const buildUi = Effect.fn("ui.build")(function* () {
 const cli = Command.make("ui").pipe(
   Command.withSubcommands([
     Command.make("preview", {
+      thread: Flag.String("thread").pipe(
+        Flag.optional,
+        Flag.withDescription("Dockyard 7 thread ID (defaults to this terminal's thread)."),
+      ),
       interactive: Flag.Boolean("interactive").pipe(
         Flag.withDefault(false),
         Flag.withDescription("Allow actions against your live Dockyard 7 server."),
       ),
-    }).pipe(Command.withHandler(({ interactive }) => previewUi(interactive))),
+    }).pipe(
+      Command.withHandler(({ interactive, thread }) =>
+        previewUi(interactive, Option.getOrUndefined(thread)),
+      ),
+    ),
     Command.make("build").pipe(Command.withHandler(() => buildUi())),
   ]),
 );
@@ -215,7 +319,7 @@ const cli = Command.make("ui").pipe(
 if (import.meta.main) {
   Command.run(cli, { version: "0.0.0" }).pipe(
     Effect.scoped,
-    Effect.provide(NodeServices.layer),
+    Effect.provide([NodeServices.layer, NodeCrypto.layer, FetchHttpClient.layer]),
     NodeRuntime.runMain,
   );
 }

@@ -21,7 +21,7 @@ Configure defaults in **Settings → Browser**:
 
 ## Pick elements, annotate, and record
 
-- **Element picker & annotations**: Pick elements or annotate regions on the page to attach them directly into the composer as inline context chips.
+- **Element picker & annotations**: In a local desktop tab, choose **Annotate preview** or press `mod+shift+y` with the page focused. For a floating tab, hover over the top-right corner to see its controls. Pick an element or region, then type or dictate with `mod+shift+d`. Press Enter to attach your feedback to the draft or `mod+enter` to send it to the thread. Press Esc to cancel.
 - **Screen recordings**: Record browser interactions directly from the tab toolbar. Configure **Browser recording frame rate**, **Show key presses in recordings**, and **Show mouse presses in recordings** in **Settings → Browser**.
 
 ## Agent browser access
