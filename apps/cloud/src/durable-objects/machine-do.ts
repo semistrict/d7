@@ -3,6 +3,7 @@ import {
   type CloudCall,
   type CloudCallResult,
   type Delivery,
+  type DeliveryPolicy,
   WORKSTREAM_WATCH_PREFIX,
 } from "@t3tools/contracts/dockyardProtocol";
 import type { MessageAuthorAttribution } from "@t3tools/contracts/composerContext";
@@ -155,12 +156,18 @@ export class MachineDO extends DurableObject<AppEnv> {
       return match ? { link: env.INTEGRATION_DO.getByName(match[1]!), id: match[2]! } : null;
     };
     this.link = new MachineLink(ctx, {
-      authorize: (delivery) => {
+      authorize: (delivery, defer) => {
         const target = integration(delivery.id);
         if (!target) return;
         const machine = this.machine;
         return machine?.environmentId
-          ? target.link.claim(target.id, machine.owner, machine.environmentId, delivery.threadId)
+          ? target.link.claim(
+              target.id,
+              machine.owner,
+              machine.environmentId,
+              delivery.threadId,
+              defer,
+            )
           : Promise.resolve(false);
       },
       confirm: (delivery, outcome) => {
@@ -306,7 +313,12 @@ export class MachineDO extends DurableObject<AppEnv> {
     if (location?.environmentId)
       return { environmentId: location.environmentId, threadId: location.threadId, moved: true };
     if (!location && !this.hasThread(threadId)) return null;
-    return { environmentId: machine.environmentId, threadId, moved: false };
+    return {
+      environmentId: machine.environmentId,
+      threadId,
+      moved: false,
+      activeRunId: location?.activeRunId,
+    };
   }
 
   queueIntegration(
@@ -316,6 +328,7 @@ export class MachineDO extends DurableObject<AppEnv> {
     environmentId: string,
     threadId: string,
     text: string,
+    policy?: DeliveryPolicy,
   ) {
     if (this.machine?.owner !== owner || this.machine.environmentId !== environmentId) return false;
     this.link.deliver({
@@ -323,7 +336,21 @@ export class MachineDO extends DurableObject<AppEnv> {
       threadId: ThreadId.make(threadId),
       mode: "queue",
       text,
-      notice: { summary: "Hotbed review", outcome: "updated" },
+      ...(policy ? { policy } : {}),
+      notice: {
+        summary: policy
+          ? {
+              question: "Hotbed question",
+              intervention: "Hotbed intervention",
+              agent_message: "Hotbed agent message",
+              memory: "Hotbed memory",
+              agent: "Hotbed agent update",
+              ci_failure: "Hotbed CI failure",
+              launch: "Hotbed failure watch",
+            }[policy.event]
+          : "Hotbed review",
+        outcome: policy?.event === "ci_failure" ? "failed" : "updated",
+      },
     });
     return true;
   }

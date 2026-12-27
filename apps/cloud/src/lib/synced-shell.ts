@@ -1,6 +1,7 @@
 interface SyncedThread {
   readonly id: string;
   readonly projectId: string;
+  readonly activeRunId?: string | null;
   readonly title?: string;
   readonly handoff?: { state: string; environmentId: string; threadId?: string };
 }
@@ -47,5 +48,5 @@ export function syncedThreadLocation(shell: ArrayBuffer, threadId: string) {
   const move = thread.handoff;
   return move?.state === "departed" && move.threadId
     ? { environmentId: move.environmentId, threadId: move.threadId }
-    : { threadId };
+    : { threadId, activeRunId: thread.activeRunId };
 }

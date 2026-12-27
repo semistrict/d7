@@ -1,6 +1,7 @@
 import { MessageId, type ThreadId } from "@t3tools/contracts/baseSchemas";
 import type {
   Delivery,
+  DeliveryPolicy,
   ReportedPullRequest,
   ThreadAbout,
   ThreadState,
@@ -148,3 +149,75 @@ export const threadAbout = (thread: DescribedThread): Omit<ThreadAbout, "recap">
     }),
   ),
 });
+
+type NotificationThread = Pick<
+  OrchestrationV2ThreadShell,
+  | "archivedAt"
+  | "deletedAt"
+  | "handoff"
+  | "activeRunId"
+  | "pendingRuntimeRequest"
+  | "blockedOnThreadWait"
+  | "pendingBackgroundTasks"
+  | "status"
+  | "settledAt"
+  | "settledOverride"
+  | "pullRequests"
+  | "linkedPullRequest"
+>;
+
+export function deferNotice(thread: NotificationThread, event: DeliveryPolicy["event"]) {
+  if (
+    thread.archivedAt !== null ||
+    thread.deletedAt !== null ||
+    thread.handoff?.state === "departed"
+  )
+    return false;
+  if (thread.handoff?.state === "departing") return true;
+  if (event === "ci_failure") return thread.pendingRuntimeRequest !== null;
+  if (event !== "question" && event !== "intervention") return false;
+  return (
+    thread.activeRunId !== null ||
+    thread.pendingRuntimeRequest !== null ||
+    !!thread.blockedOnThreadWait ||
+    !!thread.pendingBackgroundTasks?.length ||
+    ["preparing", "starting", "running", "waiting", "queued"].includes(thread.status)
+  );
+}
+
+/** Re-evaluate after the cloud grants dispatch. A question never acts as a reply to a prompt. */
+export function deliveryReadiness(thread: NotificationThread, policy: DeliveryPolicy, now: number) {
+  if (
+    thread.archivedAt !== null ||
+    thread.deletedAt !== null ||
+    thread.handoff?.state === "departed"
+  )
+    return "skip";
+  if (deferNotice(thread, policy.event)) return "defer";
+  const settled = thread.settledOverride === "settled" || thread.settledAt !== null;
+  switch (policy.event) {
+    case "question":
+    case "intervention":
+      return "ready";
+    case "memory":
+    case "agent":
+      return !settled && thread.activeRunId === policy.runId ? "ready" : "skip";
+    case "ci_failure": {
+      if (settled || policy.expiresAt <= now) return "skip";
+      const pr = visibleThreadPullRequests(threadPullRequestsOf(thread)).find(
+        (item) => item.url.toLowerCase() === policy.pullRequest.url.toLowerCase(),
+      );
+      // Hotbed verifies the failing attempt and head before granting dispatch. A newer local watch also vetoes it.
+      if (
+        pr?.snapshot?.state !== "open" ||
+        (pr.watch?.headSha &&
+          pr.watch.headSha.toLowerCase() !== policy.pullRequest.headSha.toLowerCase())
+      )
+        return "skip";
+      return "ready";
+    }
+    case "launch":
+    case "agent_message":
+      return "ready";
+  }
+}

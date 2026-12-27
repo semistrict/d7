@@ -6,6 +6,9 @@ const link = {
     id: string,
     status: { enum: ["pending", "active", "revoked", "expired"] },
     organizationId: string,
+    notifications: { type: "boolean" },
+    launches: { type: "boolean" },
+    managementUrl: { type: "string", format: "uri" },
     approvalUrl: {
       type: "string",
       format: "uri",
@@ -24,22 +27,85 @@ const receipt = {
         "Accepted means the machine acknowledged delivery. The agent may still be working.",
     },
     reason: string,
+    validationRequired: {
+      type: "boolean",
+      description:
+        "Recheck the source, then validate or cancel. Poll queued receipts until terminal.",
+    },
+    threadId: string,
+    environmentId: string,
   },
 };
 const thread = {
   type: "object",
   required: ["id", "environmentId", "url"],
-  properties: { id: string, environmentId: string, url: { type: "string", format: "uri" } },
-};
-const notice = {
-  type: "object",
-  additionalProperties: false,
-  required: ["kind", "mode", "wake", "text"],
   properties: {
+    id: string,
+    environmentId: string,
+    activeRunId: string,
+    url: { type: "string", format: "uri" },
+  },
+};
+const idempotency = {
+  name: "Idempotency-Key",
+  in: "header",
+  required: true,
+  schema: { type: "string", pattern: "^[!-~]{1,512}$" },
+  description:
+    "Unique per link. Replay the same request for its receipt. Different content returns 409.",
+};
+const text = { type: "string", description: "Nonblank text up to 65536 UTF-8 bytes." };
+function noticeShape(wake: string, extra: Record<string, object> = {}) {
+  const properties = {
     kind: { const: "notice" },
     mode: { const: "queue" },
-    wake: { const: "always" },
-    text: { type: "string", description: "Nonblank review feedback, up to 65536 UTF-8 bytes." },
+    wake: { const: wake },
+    text,
+    ...extra,
+  };
+  return {
+    type: "object",
+    additionalProperties: false,
+    required: Object.keys(properties),
+    properties,
+  };
+}
+const notice = {
+  description:
+    "Omit event for a review. Other events require notifications consent and a compatible desktop. Questions and interventions wait for idle. Memory and agent changes require the same active run.",
+  oneOf: [
+    noticeShape("always"),
+    noticeShape("always", { event: { const: "agent_message" } }),
+    noticeShape("idle", { event: { enum: ["question", "intervention"] } }),
+    noticeShape("running", { event: { enum: ["memory", "agent"] }, runId: string }),
+    noticeShape("always", {
+      event: { const: "ci_failure" },
+      expiresAt: {
+        type: "integer",
+        description: "Epoch milliseconds, at most five minutes ahead.",
+      },
+      pullRequest: {
+        type: "object",
+        additionalProperties: false,
+        required: ["url", "headSha"],
+        properties: {
+          url: { type: "string", format: "uri" },
+          headSha: { type: "string", pattern: "^(?:[a-fA-F0-9]{40}|[a-fA-F0-9]{64})$" },
+        },
+      },
+    }),
+  ],
+};
+const launch = {
+  type: "object",
+  additionalProperties: false,
+  required: ["threadId", "environmentId", "title", "text", "base"],
+  properties: {
+    threadId: string,
+    environmentId: string,
+    title: { type: "string", maxLength: 200 },
+    text,
+    base: { type: "string", maxLength: 200, description: "Branch to base the new worktree on." },
   },
 };
 const pathId = { name: "id", in: "path", required: true, schema: string };
@@ -63,9 +129,9 @@ export function integrationSpec(resource: string) {
     openapi: "3.1.0",
     info: {
       title: "Dockyard 7 integrations",
-      version: "1.0.0",
+      version: "1.1.0",
       description:
-        "Use a short-lived Bouncer workload proof for this API and the linked Hotbed organization. Only approved organizations can send reviews.",
+        "Use a short-lived Bouncer workload proof for this API and the linked Hotbed organization. Notifications and failure watches require separate grants from the D7 administrator.",
     },
     servers: [{ url: resource }],
     components: { securitySchemes: { workload: { type: "http", scheme: "bearer" } } },
@@ -92,6 +158,16 @@ export function integrationSpec(resource: string) {
           responses: response(link),
         },
       },
+      "/threads": {
+        post: {
+          summary: "Queue a failure-watch launch in a new worktree",
+          description:
+            "Requires launches consent. The named source thread supplies the project, model and permissions. Poll the receipt for the new thread and environment.",
+          parameters: [linkId, idempotency],
+          requestBody: { required: true, content: { "application/json": { schema: launch } } },
+          responses: response(receipt, 202),
+        },
+      },
       "/threads/{id}": {
         parameters: address,
         get: { summary: "Resolve a synced thread and its D7 URL", responses: response(thread) },
@@ -99,19 +175,19 @@ export function integrationSpec(resource: string) {
       "/threads/{id}/messages": {
         parameters: address,
         post: {
-          summary: "Queue a review even if the desktop is offline",
-          parameters: [
-            {
-              name: "Idempotency-Key",
-              in: "header",
-              required: true,
-              schema: { type: "string", pattern: "^[!-~]{1,512}$" },
-              description:
-                "Unique per link. Replay the same request for its receipt. Different content returns 409.",
-            },
-          ],
+          summary: "Queue a notice even if the desktop is offline",
+          parameters: [idempotency],
           requestBody: { required: true, content: { "application/json": { schema: notice } } },
           responses: response(receipt, 202),
+        },
+      },
+      "/deliveries/{id}/validate": {
+        parameters: [pathId, linkId],
+        post: {
+          summary: "Confirm that an answer, dismissal, failure or watch is still current",
+          description:
+            "Only when validationRequired is true. Recheck the source revision, suppression, watch or failing attempt and head before each confirmation. Authorizes dispatch for 30 seconds. Cancel stale deliveries instead.",
+          responses: response(receipt),
         },
       },
       "/deliveries/{id}": {

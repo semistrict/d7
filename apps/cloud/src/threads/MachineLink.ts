@@ -53,7 +53,10 @@ export interface MachineLinkUser {
   /** The machine is back, and has been told what to do. */
   readonly connected: () => void;
   readonly holds: () => ReadonlyArray<{ threadId: string; holdIds: ReadonlyArray<string> }>;
-  readonly authorize?: (delivery: Delivery) => Promise<boolean> | undefined;
+  readonly authorize?: (
+    delivery: Delivery,
+    defer?: boolean,
+  ) => Promise<boolean | number> | undefined;
   readonly confirm?: (delivery: Delivery, outcome: DeliveryOutcome) => Promise<void> | undefined;
   readonly delivered: (delivery: Delivery, outcome: DeliveryOutcome) => void;
   readonly reported: (report: ThreadReport) => void;
@@ -142,6 +145,16 @@ export class MachineLink {
         }
         this.user.connected();
         return;
+      case "availability": {
+        if (socket !== this.ready || (this.protocol ?? 0) < 2) return;
+        const row = this.sql
+          .exec<{ body: string }>("SELECT body FROM deliveries WHERE id=?", frame.deliveryId)
+          .toArray()[0];
+        if (!row) return;
+        const delivery = decodeDelivery(row.body);
+        if (delivery.policy) this.dispatch(socket, delivery, !frame.ready);
+        return;
+      }
       case "delivered": {
         const row = this.sql
           .exec<{ body: string }>("SELECT body FROM deliveries WHERE id=?", frame.deliveryId)
@@ -149,12 +162,7 @@ export class MachineLink {
         if (!row) return;
         const delivery = decodeDelivery(row.body);
         const commit = () => {
-          if (
-            this.sql.exec("DELETE FROM deliveries WHERE id=? RETURNING id", delivery.id).toArray()
-              .length === 0
-          )
-            return;
-          this.sendNext(delivery.threadId);
+          if (!this.remove(delivery.id)) return;
           this.user.delivered(delivery, frame.outcome);
         };
         const confirmation = this.user.confirm?.(delivery, frame.outcome);
@@ -196,33 +204,54 @@ export class MachineLink {
     const socket = this.ready;
     if (!row || !socket) return;
     const delivery = decodeDelivery(row.body);
-    const authorization = this.user.authorize?.(delivery);
+    if (delivery.policy) {
+      if ((this.protocol ?? 0) >= 2)
+        this.send({
+          type: "offer",
+          deliveryId: delivery.id,
+          threadId: delivery.threadId,
+          event: delivery.policy.event,
+        });
+      return;
+    }
+    this.dispatch(socket, delivery);
+  }
+
+  private dispatch(socket: WebSocket, delivery: Delivery, defer = false) {
+    const authorization = this.user.authorize?.(delivery, defer);
+    if (delivery.policy && !authorization) return;
     if (!authorization) this.send({ type: "deliver", delivery });
     else
       this.after(
         socket,
         authorization.then((allowed) => {
-          if (!allowed) this.recall(delivery.id);
+          if (!allowed || defer) this.recall(delivery.id);
           else if (
             socket === this.ready &&
             this.sql.exec("SELECT 1 FROM deliveries WHERE id=?", delivery.id).toArray().length
           )
-            this.send({ type: "deliver", delivery });
+            this.send({
+              type: "deliver",
+              delivery:
+                typeof allowed === "number" ? { ...delivery, dispatchUntil: allowed } : delivery,
+            });
         }),
       );
   }
 
   deliver(delivery: Delivery): void {
+    // An older desktop cannot handle offers. Never block its normal messages behind one.
+    const lane = delivery.policy ? "conditional:" + delivery.id : delivery.threadId;
     const waiting = this.sql
-      .exec("SELECT 1 FROM deliveries WHERE thread_id = ? LIMIT 1", delivery.threadId)
+      .exec("SELECT 1 FROM deliveries WHERE thread_id = ? LIMIT 1", lane)
       .toArray().length;
     this.sql.exec(
       "INSERT OR IGNORE INTO deliveries (id, thread_id, body) VALUES (?, ?, ?)",
       delivery.id,
-      delivery.threadId,
+      lane,
       encodeDelivery(delivery),
     );
-    if (waiting === 0) this.sendNext(delivery.threadId);
+    if (waiting === 0) this.sendNext(lane);
   }
 
   recallMatching(threadId: string, prefix: string): void {
@@ -239,6 +268,9 @@ export class MachineLink {
 
   /** Takes back a message the machine has not confirmed. It may still arrive. */
   recall(deliveryId: string): void {
+    this.remove(deliveryId);
+  }
+  private remove(deliveryId: string) {
     const [row] = this.sql
       .exec<{ thread_id: string }>(
         "DELETE FROM deliveries WHERE id = ? RETURNING thread_id",
@@ -246,6 +278,7 @@ export class MachineLink {
       )
       .toArray();
     if (row !== undefined) this.sendNext(row.thread_id);
+    return row !== undefined;
   }
 
   report(threadId: string): { readonly sequence: number; readonly state: ThreadState } | null {

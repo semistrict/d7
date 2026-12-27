@@ -5,6 +5,7 @@ import {
   type CloudFrame,
   type Delivery,
   type DeliveryOutcome,
+  launchThreadId,
   type DescribedThread,
   DOCKYARD_PROTOCOL_VERSION,
   WORKSTREAM_WATCH_PREFIX,
@@ -34,11 +35,19 @@ import { assertSendableThread, assertTargetWithinLimits } from "../mcp/threadAcc
 import * as EventStore from "../orchestration-v2/EventStore.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
+import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import { userFacingDispatchErrorMessage } from "../orchestration-v2/UserFacingErrors.ts";
 import { hasEndedThreadWaits } from "../orchestration-v2/threadWaits.ts";
 import { forkParked } from "../serverActivation.ts";
-import { deliveryMessageId, movedTo, threadAbout, threadState } from "./threadReport.ts";
+import {
+  deferNotice,
+  deliveryReadiness,
+  deliveryMessageId,
+  movedTo,
+  threadAbout,
+  threadState,
+} from "./threadReport.ts";
 import * as ThreadRecaps from "./ThreadRecaps.ts";
 
 const RECONNECT_DELAY = Duration.seconds(10);
@@ -103,7 +112,11 @@ const describe = (error: unknown) =>
 const accepted = (sequence: number): DeliveryOutcome => ({ type: "accepted", sequence });
 const refused = (reason: string): DeliveryOutcome => ({ type: "refused", reason });
 
-const make = Effect.gen(function* () {
+type Launches = Pick<
+  ThreadLaunchService.ThreadLaunchService["Service"],
+  "launch" | "childWorktreeRepositories" | "checkWorktreeBase"
+>;
+export const make = Effect.fn("DockyardThreads.make")(function* (launches: Launches | null) {
   const engine = yield* Orchestrator.OrchestratorV2;
   const events = yield* EventStore.EventStoreV2;
   const projections = yield* ProjectionStore.ProjectionStoreV2;
@@ -245,6 +258,16 @@ const make = Effect.gen(function* () {
     };
   });
 
+  const alreadyReceived = Effect.fn("DockyardThreads.alreadyReceived")(function* (
+    threadId: ThreadId,
+    id: string,
+  ) {
+    const { messages } = yield* projections.getThreadRecords(threadId, ["messages"], {
+      messageIds: [deliveryMessageId(id)],
+    });
+    return messages.length > 0;
+  });
+
   const accept = Effect.fn("DockyardThreads.accept")(function* (delivery: Delivery) {
     const { threadId, releases, sender, notice, author } = delivery;
     let thread = yield* projections.findThread(threadId);
@@ -269,14 +292,55 @@ const make = Effect.gen(function* () {
     if (delivery.id.startsWith(WORKSTREAM_WATCH_PREFIX) && hasEndedThreadWaits(thread))
       return refused("it is no longer waiting.");
     if (thread.archivedAt !== null) return refused("it was archived.");
-    const { messages } = yield* projections.getThreadRecords(threadId, ["messages"], {
-      messageIds: [messageId],
-    });
-    if (messages.length > 0) {
+    if (yield* alreadyReceived(threadId, delivery.id)) {
       return accepted(yield* events.latestApplicationSequence);
     }
     yield* assertSendableThread(thread, undefined);
     if (sender?.limits !== undefined) yield* assertTargetWithinLimits(sender.limits, thread);
+    if (delivery.policy) {
+      const shell = yield* projections.getThreadShell(threadId);
+      const now = yield* Clock.currentTimeMillis;
+      if (!delivery.dispatchUntil || delivery.dispatchUntil <= now) return "defer" as const;
+      if (!shell) return refused("Thread unavailable");
+      const ready = deliveryReadiness(shell, delivery.policy, now);
+      if (ready === "defer") return "defer" as const;
+      if (ready === "skip") return refused("Notification no longer applies");
+      if (delivery.policy.event === "launch") {
+        if (!launches) return refused("This machine cannot launch threads");
+        const repositories = yield* launches.childWorktreeRepositories({
+          projectId: thread.projectId,
+          parentWorktreePath: thread.worktreePath,
+        });
+        const workspaceStrategy = {
+          type: "worktree" as const,
+          baseRef: delivery.policy.base,
+          startFromOrigin: true,
+          repositories,
+        };
+        yield* launches.checkWorktreeBase({
+          projectId: thread.projectId,
+          workspaceStrategy,
+          commandId: CommandId.make(commandId),
+        });
+        if (delivery.dispatchUntil <= (yield* Clock.currentTimeMillis)) return "defer" as const;
+        const result = yield* launches.launch({
+          commandId: CommandId.make(commandId),
+          threadId: launchThreadId(delivery.id),
+          title: delivery.policy.title,
+          titleRenamed: true,
+          projectId: thread.projectId,
+          modelSelection: thread.modelSelection,
+          runtimeMode: thread.runtimeMode,
+          interactionMode: thread.interactionMode,
+          ...(thread.toolOverrides ? { toolOverrides: thread.toolOverrides } : {}),
+          workspaceStrategy,
+          initialMessage: { messageId, text: delivery.text, attachments: [] },
+          createdBy: "agent",
+          creationSource: "server",
+        });
+        return accepted(result.sequence ?? (yield* events.latestApplicationSequence));
+      }
+    }
     if (notice !== undefined || author !== undefined) {
       const { sequence } = yield* threads.dispatch({
         type: "message.dispatch",
@@ -506,6 +570,34 @@ const make = Effect.gen(function* () {
         case "follow":
           yield* follow(frame.threadIds, frame.describe);
           return;
+        case "offer": {
+          const { threadId, deliveryId, event } = frame;
+          yield* deliveries.run(
+            threadId,
+            inBackground(
+              threadId,
+              "checking delivery availability",
+              Effect.gen(function* () {
+                const target = event === "launch" ? launchThreadId(deliveryId) : threadId;
+                const shell = yield* projections.getThreadShell(threadId);
+                if (
+                  (target === threadId ? shell : yield* projections.findThread(target)) &&
+                  (yield* alreadyReceived(target, deliveryId))
+                ) {
+                  yield* send({
+                    type: "delivered",
+                    deliveryId,
+                    outcome: accepted(yield* events.latestApplicationSequence),
+                  });
+                  return;
+                }
+                const ready = !shell || !deferNotice(shell, event);
+                yield* send({ type: "availability", deliveryId, ready });
+              }).pipe(Effect.catch(() => send({ type: "availability", deliveryId, ready: false }))),
+            ),
+          );
+          return;
+        }
         case "deliver": {
           const { delivery } = frame;
           const { threadId } = delivery;
@@ -522,6 +614,10 @@ const make = Effect.gen(function* () {
                       Effect.succeed(refused(`it could not be reached: ${describe(error)}`)),
                     ),
                   );
+                if (outcome === "defer") {
+                  yield* send({ type: "availability", deliveryId: delivery.id, ready: false });
+                  return;
+                }
                 yield* send({ type: "delivered", deliveryId: delivery.id, outcome });
                 // Dockyard 7 trusts only reports from after the delivery, so repeat an equal one.
                 lastReports.delete(threadId);
@@ -627,4 +723,7 @@ const make = Effect.gen(function* () {
   return DockyardThreads.of({ serve, call });
 });
 
-export const layer = Layer.effect(DockyardThreads, make);
+export const layer = Layer.effect(
+  DockyardThreads,
+  Effect.flatMap(ThreadLaunchService.ThreadLaunchService, make),
+);

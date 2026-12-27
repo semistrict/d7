@@ -237,7 +237,9 @@ export const cloudDelivers = (
   threadId: ThreadId,
   id: string,
   text: string,
-  options: Partial<Pick<Delivery, "mode" | "notice" | "sender" | "author">> & {
+  options: Partial<
+    Pick<Delivery, "mode" | "notice" | "sender" | "author" | "policy" | "dispatchUntil">
+  > & {
     readonly releases?: string;
   } = {},
 ): Step =>
@@ -255,6 +257,15 @@ export const cloudDelivers = (
       },
     });
   });
+
+export const cloudOffers = (
+  threadId: ThreadId,
+  deliveryId: string,
+  policy: NonNullable<Delivery["policy"]>,
+): Step =>
+  cloudStep("cloud offers a notification", ({ cloud }) =>
+    cloud.say({ type: "offer", threadId, deliveryId, event: policy.event }),
+  );
 
 export const cloudFollows = (...threadIds: ReadonlyArray<ThreadId>): Step =>
   cloudStep(`cloud follows ${threadIds.join(", ")}`, ({ cloud }) =>

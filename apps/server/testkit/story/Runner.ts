@@ -209,7 +209,9 @@ const run = Effect.fn("Story.run")(function* (
           Effect.provide(
             yield* Layer.build(
               ThreadQuestions.layer.pipe(
-                Layer.provideMerge(DockyardThreads.layer),
+                Layer.provideMerge(
+                  Layer.effect(DockyardThreads.DockyardThreads, DockyardThreads.make(null)),
+                ),
                 Layer.provideMerge(
                   Layer.mergeAll(
                     ThreadManagementService.layer,

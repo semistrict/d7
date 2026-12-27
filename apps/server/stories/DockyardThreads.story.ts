@@ -15,6 +15,53 @@ describe("Spec: Dockyard 7 And Threads", () => {
     Story.emit(Provider.turnCompleted(asker)),
   ].flat();
 
+  it.effect(
+    "waits for idle, accepts an answer once and acknowledges its replay while running",
+    () =>
+      story(
+        Story.runningTurn(asker, "investigate"),
+        Story.cloudOffers(asker, "answer", { event: "question" }),
+        Story.cloudHears({ type: "availability", deliveryId: "answer", ready: false }),
+        Story.emit(Provider.turnCompleted(asker)),
+        Story.cloudOffers(asker, "answer", { event: "question" }),
+        Story.cloudHears({ type: "availability", deliveryId: "answer", ready: true }),
+        Story.cloudDelivers(asker, "answer", "Question 826 was answered.", {
+          mode: "queue",
+          notice: { summary: "Hotbed question", outcome: "updated" },
+          policy: { event: "question" },
+          dispatchUntil: Number.MAX_SAFE_INTEGER,
+        }),
+        Story.turnStarts(asker, /Question 826/),
+        Story.cloudHears({
+          type: "delivered",
+          deliveryId: "answer",
+          outcome: { type: "accepted" },
+        }),
+        Story.cloudOffers(asker, "answer", { event: "question" }),
+        Story.cloudHears({
+          type: "delivered",
+          deliveryId: "answer",
+          outcome: { type: "accepted" },
+        }),
+        Story.runs(asker, ["completed", "running"]),
+      ),
+  );
+
+  it.effect("never wakes an idle thread with a stale memory or agent roster change", () =>
+    story(
+      Story.when(Thread.create(asker)),
+      ...(["agent", "memory"] as const).flatMap((event) => [
+        Story.cloudDelivers(asker, event, "update", {
+          notice: { summary: "Update", outcome: "updated" },
+          policy: { event, runId: "previous" },
+          dispatchUntil: Number.MAX_SAFE_INTEGER,
+        }),
+        Story.cloudHears({ type: "delivered", deliveryId: event, outcome: { type: "refused" } }),
+      ]),
+      Story.runs(asker, []),
+    ),
+  );
+
   const holds = (count: number) =>
     Story.projection(asker, (p) => assert.lengthOf(p.thread.holds ?? [], count));
 

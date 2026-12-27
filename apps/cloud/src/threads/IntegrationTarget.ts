@@ -63,7 +63,12 @@ export async function resolveTarget(env: AppEnv, destination: Destination, addre
     if (!first.moved)
       return {
         slug,
-        target: { machineId: first.machineId, environmentId: first.environmentId, threadId },
+        target: {
+          machineId: first.machineId,
+          environmentId: first.environmentId,
+          threadId,
+          activeRunId: first.activeRunId,
+        },
       };
     current = { environmentId: first.environmentId, threadId: first.threadId };
   }
