@@ -9,6 +9,17 @@
       "stopOnSettle": true
     },
     {
+      "name": "Preview UI",
+      "command": "vp run dev:ui",
+      "icon": "play",
+      "stopOnSettle": true
+    },
+    {
+      "name": "Build UI",
+      "command": "vp run build:ui",
+      "icon": "build"
+    },
+    {
       "name": "Setup Worktree",
       "command": "node scripts/setup-worktree.ts",
       "icon": "configure",

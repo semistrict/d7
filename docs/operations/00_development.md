@@ -36,6 +36,16 @@ src auth login --web && src auth setup-git
 
 With `origin` on the mirror, use `src` instead of `gh`. PRs into `main` still merge on GitHub, and numbers can differ between forges—use the GitHub number in text that reaches GitHub.
 
+## Preview UI changes in Dockyard 7
+
+Import **Preview UI** and **Build UI** from `t3.json` in **Settings → Projects → Actions**, or use the commands below.
+
+Run `vp run dev:ui` from a trusted checkout on the same computer as the running desktop app. It needs the installed `d7` CLI, `agent-browser` on your PATH and a local Chrome or Chromium. It opens a separate browser window with hot reload. The desktop window stays on its current frontend. Vite forwards API calls and WebSockets to the app’s local server.
+
+Use the printed `agent-browser --session … snapshot -i` command to drive that window. The default pairing can read threads and files. Use `vp run dev:ui --interactive` for Workstreams or to test edits. This grants the regular client permissions, including running commands. Changes affect your real data. Press Ctrl+C in the preview terminal to close it and revoke the session.
+
+When ready, run `vp run build:ui`. The first time for this checkout, save drafts, choose **View → Use Custom Frontend…** in Dockyard 7, paste the printed folder path and choose **Trust and Use**. Only trust a checkout whose future builds should have desktop permissions. Each successful build replaces that folder and reloads the window. A failed build leaves the previous UI in place. Choose **View → Restore Bundled Frontend** to switch back.
+
 ## Running dev servers
 
 - `vp run dev` (server + web), `vp run dev:desktop` (Electron), `vp run dev:server`, `vp run dev:web`. See [apps/mobile/README.md](../../apps/mobile/README.md) for mobile.
