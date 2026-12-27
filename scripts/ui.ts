@@ -100,8 +100,6 @@ export const previewUi = Effect.fn("ui.preview")(function* (interactive: boolean
   const browser = ["--session", session];
   const cli = path.join(home, "bin", "d7");
   const label = `${session}-${yield* Clock.currentTimeMillis}`;
-  yield* Console.log(`Preview ${url} → Dockyard 7 on port ${state.value.port}`);
-  yield* Console.log(`agent-browser ${browser.join(" ")} snapshot -i`);
   yield* Console.log(
     interactive
       ? "Actions affect the running app."
@@ -169,6 +167,8 @@ export const previewUi = Effect.fn("ui.preview")(function* (interactive: boolean
       message:
         "Could not open and pair the preview. Check that agent-browser and Chrome are installed.",
     });
+  yield* Console.log(`Preview ${url} → Dockyard 7 on port ${state.value.port}`);
+  yield* Console.log(`agent-browser ${browser.join(" ")} snapshot -i`);
   return yield* Effect.never;
 });
 
