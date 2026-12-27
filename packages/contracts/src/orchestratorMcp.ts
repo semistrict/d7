@@ -36,6 +36,7 @@ import {
   ThreadPullRequestLinkSource,
 } from "./threadPullRequest.ts";
 import { secretRequestPageUrl } from "./secretRequest.ts";
+import { UserQuestionAnswersRecord, UserQuestionId } from "./userQuestion.ts";
 import { MovedSidePanels } from "./sidePanel.ts";
 import { hasOnlyPairedSurrogates } from "./threadMetadataMcp.ts";
 import { LastThreadTitleRegeneration, ThreadTitleRegeneration } from "./threadTitle.ts";
@@ -1250,6 +1251,111 @@ export const OrchestratorMcpRequestSecretResult = Schema.Union([
   }),
 ]);
 export type OrchestratorMcpRequestSecretResult = typeof OrchestratorMcpRequestSecretResult.Type;
+
+export const OrchestratorMcpAskUserQuestionOption = Schema.Struct({
+  label: TrimmedNonEmptyString.check(Schema.isMaxLength(160)).annotate({
+    description: "Concise choice label (1-6 words).",
+  }),
+  description: Schema.String.check(Schema.isMaxLength(400)).annotate({
+    description: "Brief explanation of what this option means or its tradeoff.",
+  }),
+  preview: Schema.optional(Schema.String.check(Schema.isMaxLength(4_000))).annotate({
+    description:
+      "Optional markdown preview (code snippet, mockup, or layout) shown for this option.",
+  }),
+  recommended: Schema.optional(Schema.Boolean).annotate({
+    description:
+      "Set true on your recommended option instead of adding '(Recommended)' to the label.",
+  }),
+});
+
+export const OrchestratorMcpAskUserQuestionEntry = Schema.Struct({
+  id: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(120))).annotate({
+    description: "Optional stable key for answers (defaults to `header` or `question`).",
+  }),
+  header: TrimmedNonEmptyString.check(Schema.isMaxLength(24)).annotate({
+    description: "Short tab/chip label (e.g. 'Store', 'Auth', 'Layout'). Aim for <= 12 chars.",
+  }),
+  question: TrimmedNonEmptyString.check(Schema.isMaxLength(1_000)).annotate({
+    description: "Clear, self-contained question ending with '?'.",
+  }),
+  body: Schema.optional(Schema.String.check(Schema.isMaxLength(4_000))).annotate({
+    description: "Optional markdown context, findings, or stakes shown under the question.",
+  }),
+  options: Schema.Array(OrchestratorMcpAskUserQuestionOption)
+    .check(Schema.isMinLength(2), Schema.isMaxLength(8))
+    .annotate({
+      description: "2-8 choices. An 'Other' free-text option is always provided automatically.",
+    }),
+  multiSelect: Schema.optional(Schema.Boolean).annotate({
+    description: "Set true when multiple options can be selected together.",
+  }),
+});
+export type OrchestratorMcpAskUserQuestionEntry = typeof OrchestratorMcpAskUserQuestionEntry.Type;
+
+export const OrchestratorMcpAskUserQuestionInput = Schema.Struct({
+  questions: Schema.Array(OrchestratorMcpAskUserQuestionEntry)
+    .check(Schema.isMinLength(1), Schema.isMaxLength(6))
+    .annotate({
+      description: "1-6 questions to ask the user.",
+    }),
+  clientRequestId: Schema.optional(OrchestratorMcpClientRequestId).annotate({
+    description: "Optional idempotency key.",
+  }),
+});
+export type OrchestratorMcpAskUserQuestionInput = typeof OrchestratorMcpAskUserQuestionInput.Type;
+
+export const OrchestratorMcpAskUserQuestionResult = Schema.Union([
+  Schema.Struct({
+    status: Schema.Literal("answered"),
+    questionId: UserQuestionId,
+    answers: UserQuestionAnswersRecord.annotate({
+      description:
+        "Map of question id (or question text) to the user's selected option label(s) or custom text.",
+    }),
+  }),
+  Schema.Struct({
+    status: Schema.Literals(["user_inactive", "dismissed", "cancelled"]).annotate({
+      description:
+        "user_inactive: user did not answer after 3 minutes and is away from the app; call `record_question_assumption` if you can continue autonomously with your best assumption. dismissed: user dismissed without answering. cancelled: closed because the run ended or was steered.",
+    }),
+    questionId: UserQuestionId,
+    note: Schema.String.annotate({ description: "What to do next." }),
+  }),
+]);
+export type OrchestratorMcpAskUserQuestionResult = typeof OrchestratorMcpAskUserQuestionResult.Type;
+
+export const OrchestratorMcpRecordQuestionAssumptionInput = Schema.Struct({
+  questionId: Schema.optional(UserQuestionId).annotate({
+    description:
+      "The `questionId` returned by `ask_user_question`. Omit only when recording a decision made without asking first (then pass `questions`).",
+  }),
+  questions: Schema.optional(
+    Schema.Array(OrchestratorMcpAskUserQuestionEntry).check(
+      Schema.isMinLength(1),
+      Schema.isMaxLength(6),
+    ),
+  ).annotate({
+    description: "Required when `questionId` is omitted: the question(s) and options considered.",
+  }),
+  selections: UserQuestionAnswersRecord.annotate({
+    description:
+      "Map of each question's id/header/question to the option label (or array of labels for multiSelect) you are proceeding with.",
+  }),
+  reasoning: TrimmedNonEmptyString.check(Schema.isMaxLength(4_000)).annotate({
+    description: "Concise explanation of why you chose this assumption and how to change it later.",
+  }),
+});
+export type OrchestratorMcpRecordQuestionAssumptionInput =
+  typeof OrchestratorMcpRecordQuestionAssumptionInput.Type;
+
+export const OrchestratorMcpRecordQuestionAssumptionResult = Schema.Struct({
+  status: Schema.Literal("recorded"),
+  questionId: UserQuestionId,
+  note: Schema.String,
+});
+export type OrchestratorMcpRecordQuestionAssumptionResult =
+  typeof OrchestratorMcpRecordQuestionAssumptionResult.Type;
 
 export const OrchestratorMcpEnvironmentLinkInput = Schema.Struct({
   environmentId: Schema.optional(EnvironmentId).annotate({

@@ -198,6 +198,8 @@ import * as ScheduledTasks from "./scheduledTasks/ScheduledTaskService.ts";
 import * as Workflows from "./workflows/Workflows.ts";
 import * as WorkflowRuntime from "./workflows/WorkflowRuntime.ts";
 import * as SecretRequests from "./secrets/SecretRequests.ts";
+import * as ClientActivity from "./environment/ClientActivity.ts";
+import * as UserQuestions from "./questions/UserQuestions.ts";
 import * as FeedbackStore from "./feedback/FeedbackStore.ts";
 import * as GuestShareService from "./guest/GuestShareService.ts";
 import {
@@ -2921,6 +2923,7 @@ export const layerServerLifecycleAndTelemetryWsRpc = (currentSessionId: AuthSess
       const lifecycleEvents = yield* ServerLifecycleEvents.ServerLifecycleEvents;
       const backgroundPolicy = yield* BackgroundPolicy.BackgroundPolicy;
       const resourceTelemetry = yield* ResourceTelemetry.ResourceTelemetry;
+      const clientActivity = yield* Effect.serviceOption(ClientActivity.ClientActivity);
       const rpcClientIds = yield* Ref.make(new Set<RpcClientId>());
       yield* Effect.addFinalizer(() =>
         Ref.get(rpcClientIds).pipe(
@@ -2930,6 +2933,11 @@ export const layerServerLifecycleAndTelemetryWsRpc = (currentSessionId: AuthSess
               (clientId) => backgroundPolicy.removeRpcClient(currentSessionId, clientId),
               { discard: true },
             ),
+          ),
+          Effect.andThen(
+            Option.isSome(clientActivity)
+              ? clientActivity.value.onClientDisconnect(String(currentSessionId))
+              : Effect.void,
           ),
           Effect.ignore,
         ),
@@ -2953,6 +2961,14 @@ export const layerServerLifecycleAndTelemetryWsRpc = (currentSessionId: AuthSess
                 RpcClientId.make(metadata.client.id),
                 input,
               ),
+            ),
+            Effect.andThen(
+              Option.isSome(clientActivity)
+                ? clientActivity.value.reportClientActivity(
+                    String(currentSessionId),
+                    input.visible && input.recentlyInteracted,
+                  )
+                : Effect.void,
             ),
           ),
         [WS_METHODS.subscribeServerLifecycle]: (_input) =>
@@ -3251,10 +3267,14 @@ export const layerOrchestrationDispatchWsRpc = (options: {
       const threadLaunch = yield* ThreadLaunchService.ThreadLaunchService;
       const startup = yield* ServerRuntimeStartup.ServerRuntimeStartup;
       const analytics = yield* AnalyticsService.AnalyticsService;
+      const clientActivity = yield* Effect.serviceOption(ClientActivity.ClientActivity);
       const recordClientCommandAnalytics = (command: OrchestrationV2Command) => {
         const usage = commandFeatureUsage(command);
         return Effect.all(
           [
+            Option.isSome(clientActivity)
+              ? clientActivity.value.recordActivity(String(currentSession.sessionId))
+              : Effect.void,
             command.type === "message.dispatch"
               ? analytics.record("client.turn.requested", originProps)
               : Effect.void,
@@ -3485,6 +3505,8 @@ const layerWsRpc = (
         const toWorkflowRequestError = (error: Workflows.WorkflowError) =>
           new WorkflowRequestError({ message: error.message });
         const secretRequests = yield* SecretRequests.SecretRequests;
+        const clientActivity = yield* ClientActivity.ClientActivity;
+        const userQuestions = yield* UserQuestions.UserQuestions;
         const feedbackStore = yield* FeedbackStore.FeedbackStore;
         const guestShares = yield* GuestShareService.GuestShareService;
         const pullRequests = yield* PullRequestService.PullRequestService;
@@ -4131,6 +4153,28 @@ const layerWsRpc = (
               Effect.map((file) => ({ file })),
             ),
           [WS_METHODS.agentFeedbackAnswerRequest]: (input) => feedbackStore.answer(input),
+          [WS_METHODS.userQuestionsList]: (input) => userQuestions.list(input),
+          [WS_METHODS.userQuestionsSubscribe]: (_input) => userQuestions.subscribe(),
+          [WS_METHODS.userQuestionsAnswer]: (input) =>
+            Effect.annotateCurrentSpan({ "user_question.id": input.questionId }).pipe(
+              Effect.andThen(clientActivity.recordActivity(String(currentSessionId))),
+              Effect.andThen(userQuestions.answer(input)),
+            ),
+          [WS_METHODS.userQuestionsAcceptAssumption]: (input) =>
+            Effect.annotateCurrentSpan({ "user_question.id": input.questionId }).pipe(
+              Effect.andThen(clientActivity.recordActivity(String(currentSessionId))),
+              Effect.andThen(userQuestions.acceptAssumption(input)),
+            ),
+          [WS_METHODS.userQuestionsDismiss]: (input) =>
+            Effect.annotateCurrentSpan({ "user_question.id": input.questionId }).pipe(
+              Effect.andThen(clientActivity.recordActivity(String(currentSessionId))),
+              Effect.andThen(userQuestions.dismiss(input)),
+            ),
+          [WS_METHODS.userQuestionsReopen]: (input) =>
+            Effect.annotateCurrentSpan({ "user_question.id": input.questionId }).pipe(
+              Effect.andThen(clientActivity.recordActivity(String(currentSessionId))),
+              Effect.andThen(userQuestions.reopen(input)),
+            ),
           [WS_METHODS.scheduledTasksListWebhookDeliveries]: (input) =>
             Effect.annotateCurrentSpan({ "scheduled_task.id": input.id }).pipe(
               Effect.andThen(scheduledTasks.listWebhookDeliveries(input)),

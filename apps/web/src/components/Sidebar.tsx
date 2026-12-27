@@ -277,6 +277,7 @@ import {
   SharedThreadsSidebarSection,
   WorkstreamsSidebarSection,
 } from "./cloud/multiplayer/WorkstreamsSidebarSection";
+import { SidebarQuestionsSection } from "./sidebar/SidebarQuestionsSection";
 import { isSidebarUtilityPage } from "./sidebar/mainAppLocation";
 import { onNavigationBlocked } from "../lib/navigationBlockers";
 import { restoreFocusOnThreadReenter } from "../lib/terminalFocus";
@@ -3922,6 +3923,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           </SidebarGroup>
         }
       >
+        <SidebarQuestionsSection />
         <SharedThreadsSidebarSection />
         <SidebarGroup className="flex-1" role="presentation">
           {showRecentSearches ? (

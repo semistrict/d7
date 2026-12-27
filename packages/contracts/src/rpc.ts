@@ -532,6 +532,17 @@ import {
 } from "./secretRequest.ts";
 import { AgentFeedbackAnswerInput, AgentFeedbackRequestError } from "./agentFeedback.ts";
 import {
+  UserQuestionAcceptAssumptionInput,
+  UserQuestionAnswerInput,
+  UserQuestionDismissInput,
+  UserQuestionError,
+  UserQuestionRecord,
+  UserQuestionReopenInput,
+  UserQuestionsListInput,
+  UserQuestionsListResult,
+  UserQuestionsStreamEvent,
+} from "./userQuestion.ts";
+import {
   ProjectCloneActionInput,
   ProjectCloneActionResult,
   ProjectCloneListEvent,
@@ -761,6 +772,12 @@ export const WS_METHODS = {
   secretsAnswerRequest: "secrets.answerRequest",
   secretsStorePasted: "secrets.storePasted",
   agentFeedbackAnswerRequest: "agentFeedback.answerRequest",
+  userQuestionsList: "userQuestions.list",
+  userQuestionsSubscribe: "userQuestions.subscribe",
+  userQuestionsAnswer: "userQuestions.answer",
+  userQuestionsAcceptAssumption: "userQuestions.acceptAssumption",
+  userQuestionsDismiss: "userQuestions.dismiss",
+  userQuestionsReopen: "userQuestions.reopen",
   guestShareCreate: "guestShare.create",
   scheduledTasksListWebhookDeliveries: "scheduledTasks.listWebhookDeliveries",
   scheduledTasksGetWebhookDelivery: "scheduledTasks.getWebhookDelivery",
@@ -2844,6 +2861,43 @@ const WsAgentFeedbackAnswerRequestRpc = Rpc.make(WS_METHODS.agentFeedbackAnswerR
   error: Schema.Union([AgentFeedbackRequestError, EnvironmentAuthorizationError]),
 });
 
+const WsUserQuestionsListRpc = Rpc.make(WS_METHODS.userQuestionsList, {
+  payload: UserQuestionsListInput,
+  success: UserQuestionsListResult,
+  error: Schema.Union([UserQuestionError, EnvironmentAuthorizationError]),
+});
+
+const WsUserQuestionsSubscribeRpc = Rpc.make(WS_METHODS.userQuestionsSubscribe, {
+  payload: Schema.Struct({}),
+  success: UserQuestionsStreamEvent,
+  error: Schema.Union([UserQuestionError, EnvironmentAuthorizationError]),
+  stream: true,
+});
+
+const WsUserQuestionsAnswerRpc = Rpc.make(WS_METHODS.userQuestionsAnswer, {
+  payload: UserQuestionAnswerInput,
+  success: UserQuestionRecord,
+  error: Schema.Union([UserQuestionError, EnvironmentAuthorizationError]),
+});
+
+const WsUserQuestionsAcceptAssumptionRpc = Rpc.make(WS_METHODS.userQuestionsAcceptAssumption, {
+  payload: UserQuestionAcceptAssumptionInput,
+  success: UserQuestionRecord,
+  error: Schema.Union([UserQuestionError, EnvironmentAuthorizationError]),
+});
+
+const WsUserQuestionsDismissRpc = Rpc.make(WS_METHODS.userQuestionsDismiss, {
+  payload: UserQuestionDismissInput,
+  success: UserQuestionRecord,
+  error: Schema.Union([UserQuestionError, EnvironmentAuthorizationError]),
+});
+
+const WsUserQuestionsReopenRpc = Rpc.make(WS_METHODS.userQuestionsReopen, {
+  payload: UserQuestionReopenInput,
+  success: UserQuestionRecord,
+  error: Schema.Union([UserQuestionError, EnvironmentAuthorizationError]),
+});
+
 const WsScheduledTasksListWebhookDeliveriesRpc = Rpc.make(
   WS_METHODS.scheduledTasksListWebhookDeliveries,
   {
@@ -3152,6 +3206,12 @@ export const WsRpcGroup = RpcGroup.make(
   WsSubscribeServerLifecycleRpc,
   WsSubscribeAuthAccessRpc,
   WsSubscribeResourceTelemetryRpc,
+  WsUserQuestionsListRpc,
+  WsUserQuestionsSubscribeRpc,
+  WsUserQuestionsAnswerRpc,
+  WsUserQuestionsAcceptAssumptionRpc,
+  WsUserQuestionsDismissRpc,
+  WsUserQuestionsReopenRpc,
   WsOrchestrationV2DispatchCommandRpc,
   WsOrchestrationV2GetWorkflowScriptRpc,
   WsOrchestrationV2GetNativeChildWorkRpc,

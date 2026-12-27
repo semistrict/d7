@@ -2202,7 +2202,14 @@ export const makeCopilotAdapter = Effect.fn("makeCopilotAdapter")(function* (
               ? {}
               : { programmaticToolCalling: { enabled: config.user.programmaticToolCalling } }),
             // It starts whatever command the project's `.github/lsp.json` names.
-            ...(config.trusted ? {} : { excludedTools: ["lsp"] }),
+            // Prefer T3 Code's `ask_user_question` MCP tool over Copilot's native `ask_user`.
+            ...(() => {
+              const excludedTools = [
+                ...(config.trusted ? [] : ["lsp"]),
+                ...(config.mcp !== undefined ? ["ask_user"] : []),
+              ];
+              return excludedTools.length > 0 ? { excludedTools } : {};
+            })(),
           },
           hooks: { enableRepositoryHooks: config.trusted },
           filesystem: {

@@ -41,6 +41,10 @@ import {
   type OrchestratorMcpDeleteScheduledTaskInput,
   type OrchestratorMcpRequestSecretInput,
   type OrchestratorMcpRequestSecretResult,
+  type OrchestratorMcpAskUserQuestionInput,
+  type OrchestratorMcpAskUserQuestionResult,
+  type OrchestratorMcpRecordQuestionAssumptionInput,
+  type OrchestratorMcpRecordQuestionAssumptionResult,
   type OrchestratorMcpDeleteScheduledTaskResult,
   type OrchestratorMcpListScheduledTasksResult,
   type OrchestratorMcpScheduledTask,
@@ -196,6 +200,7 @@ import {
 } from "./threadAccess.ts";
 import { WITHHELD, withoutWebhookUrlToken } from "../scheduledTasks/webhookUrlToken.ts";
 import * as SecretRequests from "../secrets/SecretRequests.ts";
+import * as UserQuestions from "../questions/UserQuestions.ts";
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
 import * as RemoteDelegation from "../peer/RemoteDelegation.ts";
 
@@ -278,6 +283,14 @@ export interface OrchestratorMcpServiceShape {
     scope: McpInvocationScope,
     input: OrchestratorMcpRequestSecretInput,
   ) => Effect.Effect<OrchestratorMcpRequestSecretResult, OrchestratorMcpFailure>;
+  readonly askUserQuestion: (
+    scope: McpInvocationScope,
+    input: OrchestratorMcpAskUserQuestionInput,
+  ) => Effect.Effect<OrchestratorMcpAskUserQuestionResult, OrchestratorMcpFailure>;
+  readonly recordQuestionAssumption: (
+    scope: McpInvocationScope,
+    input: OrchestratorMcpRecordQuestionAssumptionInput,
+  ) => Effect.Effect<OrchestratorMcpRecordQuestionAssumptionResult, OrchestratorMcpFailure>;
   readonly listThreads: (
     scope: McpInvocationScope,
     input: OrchestratorMcpThreadListInput,
@@ -1779,6 +1792,7 @@ const make = Effect.gen(function* () {
     return selection;
   });
   const secretRequests = yield* SecretRequests.SecretRequests;
+  const userQuestionsOption = yield* Effect.serviceOption(UserQuestions.UserQuestions);
 
   const requireCapability = (scope: McpInvocationScope) =>
     scope.capabilities.has("orchestration")
@@ -3297,6 +3311,70 @@ const make = Effect.gen(function* () {
       }
       return { status, secretRef: secretRef.value };
     }),
+    askUserQuestion: Effect.fn("OrchestratorMcpService.askUserQuestion")(function* (scope, input) {
+      if (Option.isNone(userQuestionsOption)) {
+        return yield* failure("orchestration_error", "User questions service is not available.");
+      }
+      const { scope: threadScope, parent } = yield* loadThreadCaller(scope, "ask_user_question");
+      const threadId = threadScope.thread.threadId;
+      const run = ThreadManagementService.latestActiveRun(parent);
+      if (
+        run === undefined ||
+        run.rootNodeId === null ||
+        run.providerInstanceId !== threadScope.thread.providerInstanceId
+      ) {
+        return yield* failure(
+          "parent_not_active",
+          "Asking the user a question requires an active run owned by this MCP provider session.",
+        );
+      }
+      const key = yield* requestKey(input.clientRequestId);
+      return yield* userQuestionsOption.value
+        .askAndWait({
+          threadId,
+          projectId: parent.thread.projectId,
+          runId: run.id,
+          nodeId: run.rootNodeId,
+          requestKey: key,
+          questions: input.questions,
+        })
+        .pipe(Effect.mapError((error) => failure("orchestration_error", error.message)));
+    }),
+    recordQuestionAssumption: Effect.fn("OrchestratorMcpService.recordQuestionAssumption")(
+      function* (scope, input) {
+        if (Option.isNone(userQuestionsOption)) {
+          return yield* failure("orchestration_error", "User questions service is not available.");
+        }
+        const { scope: threadScope, parent } = yield* loadThreadCaller(
+          scope,
+          "record_question_assumption",
+        );
+        const run = ThreadManagementService.latestActiveRun(parent);
+        return yield* userQuestionsOption.value
+          .recordAssumption({
+            threadId: threadScope.thread.threadId,
+            projectId: parent.thread.projectId,
+            runId: run?.id ?? null,
+            nodeId: run?.rootNodeId ?? null,
+            ...(input.questionId === undefined ? {} : { questionId: input.questionId }),
+            ...(input.questions === undefined ? {} : { questions: input.questions }),
+            selections: input.selections,
+            reasoning: input.reasoning,
+          })
+          .pipe(
+            Effect.mapError((error) =>
+              failure(
+                error.reason === "not_found"
+                  ? "thread_not_found"
+                  : error.reason === "invalid_answers"
+                    ? "invalid_request"
+                    : "orchestration_error",
+                error.message,
+              ),
+            ),
+          );
+      },
+    ),
 
     capabilities: Effect.fn("OrchestratorMcpService.capabilities")(function* (scope, input = {}) {
       const { parent, limits } = yield* loadCaller(scope, []);

@@ -1,0 +1,277 @@
+import { assert, it } from "@effect/vitest";
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import { NodeId, ProjectId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type {
+  OrchestrationV2Command,
+  OrchestrationV2InternalCommand,
+  OrchestrationV2RuntimeRequest,
+  OrchestrationV2TurnItem,
+} from "@t3tools/contracts/orchestrationV2";
+import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
+import * as Layer from "effect/Layer";
+import * as Ref from "effect/Ref";
+import * as TestClock from "effect/testing/TestClock";
+
+import * as ClientActivity from "../environment/ClientActivity.ts";
+import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
+import * as Sqlite from "../persistence/Sqlite.ts";
+import * as UserQuestions from "./UserQuestions.ts";
+
+interface FakeThreadState {
+  readonly dispatched: Array<OrchestrationV2Command | OrchestrationV2InternalCommand>;
+  readonly runtimeRequests: Array<OrchestrationV2RuntimeRequest>;
+  readonly turnItems: Array<OrchestrationV2TurnItem>;
+}
+
+const makeFakeThreadManagement = (stateRef: Ref.Ref<FakeThreadState>) =>
+  Layer.succeed(ThreadManagementService.ThreadManagementService, {
+    dispatch: (command: OrchestrationV2Command | OrchestrationV2InternalCommand) =>
+      Effect.gen(function* () {
+        const now = yield* DateTime.now;
+        yield* Ref.update(stateRef, (state) => {
+          const dispatched = [...state.dispatched, command];
+          if (command.type === "user_question.record") {
+            if (command.action === "open") {
+              const request: OrchestrationV2RuntimeRequest = {
+                id: command.requestId,
+                nodeId: command.nodeId,
+                providerTurnId: null,
+                nativeRequestRef: null,
+                kind: "user_input",
+                status: "pending",
+                responseCapability: { type: "live", providerSessionId: null },
+                createdAt: now,
+                resolvedAt: null,
+              };
+              const item: OrchestrationV2TurnItem = {
+                id: command.turnItemId,
+                threadId: command.threadId,
+                runId: command.runId,
+                nodeId: command.nodeId,
+                providerThreadId: null,
+                providerTurnId: null,
+                nativeItemRef: null,
+                parentItemId: null,
+                ordinal: 1,
+                status: "waiting",
+                title: command.questions[0]?.header ?? "Question",
+                startedAt: now,
+                completedAt: null,
+                updatedAt: now,
+                type: "user_input_request",
+                requestId: command.requestId,
+                questions: [...command.questions],
+              };
+              return {
+                dispatched,
+                runtimeRequests: [
+                  ...state.runtimeRequests.filter((entry) => entry.id !== command.requestId),
+                  request,
+                ],
+                turnItems: [
+                  ...state.turnItems.filter((entry) => entry.id !== command.turnItemId),
+                  item,
+                ],
+              };
+            }
+            return {
+              dispatched,
+              runtimeRequests: state.runtimeRequests.map((entry) =>
+                entry.id === command.requestId
+                  ? { ...entry, status: "cancelled" as const, resolvedAt: now }
+                  : entry,
+              ),
+              turnItems: state.turnItems.map((entry) =>
+                entry.id === command.turnItemId
+                  ? { ...entry, status: "cancelled" as const, completedAt: now, updatedAt: now }
+                  : entry,
+              ),
+            };
+          }
+          if (command.type === "runtime-request.respond") {
+            return {
+              dispatched,
+              runtimeRequests: state.runtimeRequests.map((entry) =>
+                entry.id === command.requestId
+                  ? {
+                      ...entry,
+                      status: "resolved" as const,
+                      resolvedAt: now,
+                      ...(command.decision === undefined ? {} : { decision: command.decision }),
+                      ...(command.answers === undefined ? {} : { answers: command.answers }),
+                    }
+                  : entry,
+              ),
+              turnItems: state.turnItems,
+            };
+          }
+          return { ...state, dispatched };
+        });
+        return { commandId: command.commandId, sequence: 1 };
+      }),
+    getThreadRecords: () =>
+      Ref.get(stateRef).pipe(
+        Effect.map((state) => ({
+          runs: [
+            {
+              id: RunId.make("run-1"),
+              status: "running" as const,
+              rootNodeId: NodeId.make("node-1"),
+            },
+          ],
+          runtimeRequests: state.runtimeRequests,
+          turnItems: state.turnItems,
+        })),
+      ),
+    awaitActiveSteerDelivery: () => Effect.void,
+  } as unknown as ThreadManagementService.ThreadManagementService["Service"]);
+
+const sampleQuestions = [
+  {
+    header: "Store",
+    question: "Which store should sessions use?",
+    body: "Sessions grew past JSON file limits.",
+    options: [
+      { label: "SQLite", description: "Single file, zero extra services", recommended: true },
+      { label: "Postgres", description: "Separate server process" },
+    ],
+  },
+] as const;
+
+it.effect(
+  "returns user_inactive after 3min of inactivity, records assumption, accepts, reopens, and overturns",
+  () =>
+    Effect.gen(function* () {
+      const stateRef = yield* Ref.make<FakeThreadState>({
+        dispatched: [],
+        runtimeRequests: [],
+        turnItems: [],
+      });
+      const envLayer = UserQuestions.layer.pipe(
+        Layer.provideMerge(ClientActivity.layer),
+        Layer.provide(makeFakeThreadManagement(stateRef)),
+        Layer.provide(Layer.merge(Sqlite.layerMemory, NodeCrypto.layerSecureRandom)),
+      );
+
+      yield* Effect.gen(function* () {
+        const questions = yield* UserQuestions.UserQuestions;
+        const fiber = yield* Effect.forkChild(
+          questions.askAndWait({
+            threadId: ThreadId.make("thread-1"),
+            projectId: ProjectId.make("project-1"),
+            runId: RunId.make("run-1"),
+            nodeId: NodeId.make("node-1"),
+            requestKey: "req-1",
+            questions: sampleQuestions,
+          }),
+        );
+
+        yield* TestClock.adjust("2 minutes");
+        yield* TestClock.adjust("1 minute");
+        yield* TestClock.adjust("2 seconds");
+        const result = yield* Fiber.join(fiber);
+
+        assert.strictEqual(result.status, "user_inactive");
+        const listedBefore = yield* questions.list({ threadId: ThreadId.make("thread-1") });
+        assert.strictEqual(listedBefore.questions.length, 1);
+        assert.strictEqual(listedBefore.questions[0]?.status, "unanswered");
+
+        // Model records its assumption and continues autonomously.
+        const recorded = yield* questions.recordAssumption({
+          threadId: ThreadId.make("thread-1"),
+          projectId: ProjectId.make("project-1"),
+          runId: RunId.make("run-1"),
+          nodeId: NodeId.make("node-1"),
+          questionId: result.questionId,
+          selections: { Store: "SQLite" },
+          reasoning: "Zero extra infrastructure and easy to migrate later.",
+        });
+        assert.strictEqual(recorded.status, "recorded");
+
+        const afterAssumption = yield* questions.list({ threadId: ThreadId.make("thread-1") });
+        assert.strictEqual(afterAssumption.questions[0]?.status, "assumed");
+        assert.deepStrictEqual(afterAssumption.questions[0]?.assumption?.selections, {
+          Store: "SQLite",
+        });
+
+        // User accepts, then reopens, then overrides with Postgres.
+        const accepted = yield* questions.acceptAssumption({ questionId: result.questionId });
+        assert.strictEqual(accepted.status, "accepted");
+
+        const reopened = yield* questions.reopen({ questionId: result.questionId });
+        assert.strictEqual(reopened.status, "assumed");
+
+        const answered = yield* questions.answer({
+          questionId: result.questionId,
+          answers: { Store: "Postgres" },
+        });
+        assert.strictEqual(answered.status, "answered");
+        assert.strictEqual(answered.answer?.overturnedAssumption, true);
+        assert.deepStrictEqual(answered.answer?.answers, { Store: "Postgres" });
+
+        const finalState = yield* Ref.get(stateRef);
+        const followUp = finalState.dispatched.find((cmd) => cmd.type === "message.dispatch");
+        assert.isDefined(followUp);
+        if (followUp?.type === "message.dispatch") {
+          assert.include(followUp.text, "Previously assumed: SQLite");
+          assert.include(followUp.text, "User's answer: Postgres");
+        }
+      }).pipe(Effect.provide(envLayer));
+    }),
+);
+
+it.effect(
+  "waits past 3min while the user is actively using the app, then resolves live on answer",
+  () =>
+    Effect.gen(function* () {
+      const stateRef = yield* Ref.make<FakeThreadState>({
+        dispatched: [],
+        runtimeRequests: [],
+        turnItems: [],
+      });
+      const envLayer = UserQuestions.layer.pipe(
+        Layer.provideMerge(ClientActivity.layer),
+        Layer.provide(makeFakeThreadManagement(stateRef)),
+        Layer.provide(Layer.merge(Sqlite.layerMemory, NodeCrypto.layerSecureRandom)),
+      );
+
+      yield* Effect.gen(function* () {
+        const questions = yield* UserQuestions.UserQuestions;
+        const activity = yield* ClientActivity.ClientActivity;
+
+        const fiber = yield* Effect.forkChild(
+          questions.askAndWait({
+            threadId: ThreadId.make("thread-2"),
+            projectId: ProjectId.make("project-1"),
+            runId: RunId.make("run-1"),
+            nodeId: NodeId.make("node-1"),
+            requestKey: "req-2",
+            questions: sampleQuestions,
+          }),
+        );
+
+        yield* TestClock.adjust("2 minutes");
+        yield* activity.reportClientActivity("client-1", true);
+        yield* TestClock.adjust("2 minutes");
+
+        const listed = yield* questions.list({ threadId: ThreadId.make("thread-2") });
+        assert.strictEqual(listed.questions[0]?.status, "pending");
+        const questionId = listed.questions[0]!.id;
+
+        // User answers while live; should resolve directly without timing out.
+        yield* questions.answer({
+          questionId,
+          answers: { Store: "SQLite" },
+        });
+        yield* TestClock.adjust("1 second");
+        const result = yield* Fiber.join(fiber);
+
+        assert.strictEqual(result.status, "answered");
+        if (result.status === "answered") {
+          assert.deepStrictEqual(result.answers, { Store: "SQLite" });
+        }
+      }).pipe(Effect.provide(envLayer));
+    }),
+);

@@ -94,6 +94,7 @@
     "./threadWatch": "./src/threadWatch.ts",
     "./usage": "./src/usage.ts",
     "./usageLimitSourceId": "./src/usageLimitSourceId.ts",
+    "./userQuestion": "./src/userQuestion.ts",
     "./vcs": "./src/vcs.ts",
     "./waitingPrompts": "./src/waitingPrompts.ts",
     "./workflow": "./src/workflow.ts",

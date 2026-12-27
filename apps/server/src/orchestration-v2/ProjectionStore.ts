@@ -9728,7 +9728,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             AND json_extract(payload_json, '$.requestId') = ${requestId}
           ORDER BY ordinal ASC LIMIT 1`;
             const sessionRows =
-              request.responseCapability.type !== "live"
+              request.responseCapability.type !== "live" ||
+              request.responseCapability.providerSessionId === null
                 ? []
                 : yield* sql<PayloadRow>`
           SELECT session.payload_json FROM orchestration_v2_projection_provider_sessions AS session

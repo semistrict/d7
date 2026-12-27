@@ -944,6 +944,7 @@ function commandThreadId(command: OrchestrationV2ServerCommand): ThreadId {
     case "thread.created.record":
       return command.parentThreadId;
     case "secret_request.record":
+    case "user_question.record":
     case "link_request.record":
     case "feedback_request.record":
     case "handoff_request.record":
@@ -13946,6 +13947,131 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     },
   );
 
+  /** Opens or closes a live D7 MCP `ask_user_question` prompt on a thread. */
+  const dispatchUserQuestionRecord = Effect.fn("orchestrationV2.dispatch.userQuestionRecord")(
+    function* (
+      command: Extract<OrchestrationV2InternalCommand, { readonly type: "user_question.record" }>,
+      events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
+    ) {
+      const projection = yield* projectionStore
+        .getThreadRecords(
+          command.threadId,
+          ["runs", "nodes", "runtimeRequests", "turnItems", "attempts", "providerTurns"],
+          { runIds: [command.runId], turnItemTypes: ["user_input_request"], messageRoles: [] },
+        )
+        .pipe(
+          Effect.mapError(
+            (cause) => new OrchestratorProjectionError({ threadId: command.threadId, cause }),
+          ),
+        );
+      const run = projection.runs.find((candidate) => candidate.id === command.runId);
+      if (run === undefined) {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: `Run ${command.runId} was not found.`,
+        });
+      }
+      const existingRequest = projection.runtimeRequests.find(
+        (candidate) => candidate.id === command.requestId,
+      );
+      const existingItem = projection.turnItems.find(
+        (candidate) => candidate.id === command.turnItemId,
+      );
+      const now = yield* DateTime.now;
+      const emitEvent = emit(events, command);
+
+      if (command.action === "open") {
+        if (existingRequest !== undefined && existingRequest.status !== "pending") return;
+        const providerTurnId = providerTurnForRun(projection, run)?.id ?? null;
+        const runtimeRequest: OrchestrationV2RuntimeRequest = existingRequest ?? {
+          id: command.requestId,
+          nodeId: command.nodeId,
+          providerTurnId,
+          nativeRequestRef: null,
+          kind: "user_input",
+          status: "pending",
+          responseCapability: { type: "live", providerSessionId: null },
+          createdAt: now,
+          resolvedAt: null,
+        };
+        const turnItem: OrchestrationV2TurnItem =
+          existingItem?.type === "user_input_request"
+            ? existingItem
+            : {
+                id: command.turnItemId,
+                threadId: command.threadId,
+                runId: command.runId,
+                nodeId: command.nodeId,
+                providerThreadId: run.providerThreadId,
+                providerTurnId,
+                nativeItemRef: null,
+                parentItemId: null,
+                ordinal: yield* nextTurnItemOrdinal(projection),
+                status: "waiting",
+                title: command.questions[0]?.header ?? "Question",
+                startedAt: now,
+                completedAt: null,
+                updatedAt: now,
+                type: "user_input_request",
+                requestId: command.requestId,
+                questions: [...command.questions],
+              };
+        yield* emitEvent({
+          type: "runtime-request.updated",
+          threadId: command.threadId,
+          runId: command.runId,
+          nodeId: command.nodeId,
+          providerInstanceId: run.providerInstanceId,
+          occurredAt: now,
+          payload: runtimeRequest,
+        });
+        yield* emitEvent({
+          type: "turn-item.updated",
+          threadId: command.threadId,
+          runId: command.runId,
+          nodeId: command.nodeId,
+          providerInstanceId: run.providerInstanceId,
+          occurredAt: now,
+          payload: turnItem,
+        });
+        return;
+      }
+
+      if (existingRequest !== undefined && existingRequest.status === "pending") {
+        yield* emitEvent({
+          type: "runtime-request.updated",
+          threadId: command.threadId,
+          runId: command.runId,
+          nodeId: existingRequest.nodeId,
+          providerInstanceId: run.providerInstanceId,
+          occurredAt: now,
+          payload: {
+            ...existingRequest,
+            status: "cancelled",
+            resolvedAt: now,
+          },
+        });
+      }
+      if (existingItem?.type === "user_input_request" && existingItem.status === "waiting") {
+        yield* emitEvent({
+          type: "turn-item.updated",
+          threadId: command.threadId,
+          runId: command.runId,
+          nodeId: existingItem.nodeId ?? command.nodeId,
+          providerInstanceId: run.providerInstanceId,
+          occurredAt: now,
+          payload: {
+            ...existingItem,
+            status: "cancelled",
+            completedAt: now,
+            updatedAt: now,
+          },
+        });
+      }
+    },
+  );
+
   /** Records or updates the card for a feedback report the user asked the agent to send. */
   const dispatchFeedbackRequestRecord = Effect.fn("orchestrationV2.dispatch.feedbackRequestRecord")(
     function* (
@@ -14817,7 +14943,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           mapDispatchError(answer),
         );
       }
-      if (providerSessionId === null) return;
       if (runtimeRequest.kind === "user_input" && resolvedNodeStatus === "completed") {
         const thread = yield* projectionStore
           .getThread(command.threadId)
@@ -14832,6 +14957,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           });
         }
       }
+      if (providerSessionId === null) return;
       yield* Ref.update(effects, (existing) => [
         ...existing,
         {
@@ -14930,7 +15056,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           cause: "This question has already been answered.",
         });
       }
-      if (request.kind !== "user_input" || request.responseCapability.type !== "message") {
+      const isMcpLiveQuestion =
+        request.responseCapability.type === "live" &&
+        request.responseCapability.providerSessionId === null;
+      if (
+        request.kind !== "user_input" ||
+        (request.responseCapability.type !== "message" && !isMcpLiveQuestion)
+      ) {
         return yield* new OrchestratorDispatchError({
           commandId: command.commandId,
           commandType: command.type,
@@ -20728,6 +20860,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         break;
       case "secret_request.record":
         yield* dispatchSecretRequestRecord(command, events);
+        break;
+      case "user_question.record":
+        yield* dispatchUserQuestionRecord(command, events);
         break;
       case "feedback_request.record":
         yield* dispatchFeedbackRequestRecord(command, events);

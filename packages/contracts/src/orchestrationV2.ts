@@ -1736,7 +1736,7 @@ export const OrchestrationV2RuntimeRequest = Schema.Struct({
   responseCapability: Schema.Union([
     Schema.Struct({
       type: Schema.Literal("live"),
-      providerSessionId: ProviderSessionId,
+      providerSessionId: Schema.NullOr(ProviderSessionId),
       supportsFeedback: Schema.optional(Schema.Boolean),
     }),
     Schema.Struct({ type: Schema.Literal("message") }),
@@ -1961,12 +1961,14 @@ export const OrchestrationV2UserInputQuestion = Schema.Struct({
   id: TrimmedNonEmptyString,
   header: TrimmedNonEmptyString,
   question: TrimmedNonEmptyString,
+  body: Schema.optional(Schema.String),
   options: Schema.Array(
     Schema.Struct({
       label: TrimmedNonEmptyString,
       description: TrimmedNonEmptyString,
       value: Schema.optional(Schema.String),
       preview: Schema.optional(Schema.String),
+      recommended: Schema.optional(Schema.Boolean),
     }),
   ),
   multiSelect: Schema.optional(Schema.Boolean),
@@ -4761,6 +4763,18 @@ const OrchestrationV2InternalCommand = Schema.Union([
     delivery: Schema.optional(OrchestrationV2SecretRequestDelivery),
     fields: Schema.optional(Schema.Array(OrchestrationV2SecretRequestField)),
     secretStatus: OrchestrationV2SecretRequestStatus,
+  }),
+  /** Internal: opens or closes a live D7 MCP `ask_user_question` prompt on a thread. */
+  Schema.Struct({
+    type: Schema.Literal("user_question.record"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    runId: RunId,
+    nodeId: NodeId,
+    requestId: RuntimeRequestId,
+    turnItemId: TurnItemId,
+    questions: Schema.Array(OrchestrationV2UserInputQuestion),
+    action: Schema.Literals(["open", "close"]),
   }),
   /** Internal so no client can mark a report sent without it being stored and sent. */
   Schema.Struct({

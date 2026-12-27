@@ -83,6 +83,7 @@ import { useUiStateStore } from "../../uiStateStore";
 import { useThreadSelectionStore } from "../../threadSelectionStore";
 import { useNowMinute } from "../../hooks/useNowMinute";
 import { vcsEnvironment, vcsBranchRevalidation } from "../../state/vcs";
+import { useThreadQuestionBadgeCounts } from "../../state/userQuestions";
 import { useEnvironmentQuery } from "../../state/query";
 import { threadEnvironment } from "../../state/threads";
 import {
@@ -1510,6 +1511,40 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
       onThreadActivate={onThreadActivate}
     />
   );
+  const questionBadgeCounts = useThreadQuestionBadgeCounts(thread.environmentId, thread.id);
+  const questionBadgeTotal = questionBadgeCounts.assumed + questionBadgeCounts.unanswered;
+  const questionBadgeIndicator =
+    questionBadgeTotal > 0 ? (
+      <SharedTooltipTrigger
+        render={
+          <span
+            role="img"
+            aria-label={
+              questionBadgeCounts.assumed > 0
+                ? gt`${{ count: questionBadgeTotal }} recorded question assumption to review`
+                : gt`${{ count: questionBadgeTotal }} unanswered question`
+            }
+            data-testid={`sidebar-question-indicator-${thread.id}`}
+            className="inline-flex shrink-0 items-center"
+          />
+        }
+        label={
+          questionBadgeCounts.assumed > 0 ? (
+            <T>Recorded assumption to review</T>
+          ) : (
+            <T>Unanswered question</T>
+          )
+        }
+      >
+        <CircleHelpFilledIcon
+          aria-hidden
+          className={cn(
+            "size-3 shrink-0",
+            questionBadgeCounts.assumed > 0 ? "text-info" : "text-warning",
+          )}
+        />
+      </SharedTooltipTrigger>
+    ) : null;
   const draftIndicator = hasUnsentDraft ? (
     <SharedTooltipTrigger
       render={
@@ -2033,6 +2068,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
               </span>
             )}
             {outline && shows("projectIcon") ? projectFavicon : null}
+            {questionBadgeIndicator}
             {draftIndicator}
             {title}
             {outline ? (
@@ -2263,6 +2299,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                 LINE_BADGE_ROOM_CLASS_NAME,
               )}
             >
+              {questionBadgeIndicator}
               {draftIndicator}
               {renderLine("top", topTokens.slice(0, leadingTopTokens))}
               {/* Left of the status slot, the pin would slide when hover swaps the

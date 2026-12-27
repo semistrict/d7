@@ -28,6 +28,8 @@ import {
   UsageSummary,
   type UsageSummaryInput,
 } from "@t3tools/contracts/usage";
+import type { UserQuestionRecord } from "@t3tools/contracts/userQuestion";
+import { applyUserQuestionsStreamEvent } from "../userQuestion.ts";
 import {
   applyWorkflowRunsUpdate,
   type WorkflowRunsAboutInput,
@@ -1779,6 +1781,14 @@ export function createServerEnvironmentAtoms<R, E>(
       label: "environment-data:server:home-widgets:live",
       tag: WS_METHODS.homeWidgetsSubscribe,
     }),
+    userQuestionsLive: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+      label: "environment-data:server:user-questions:live",
+      tag: WS_METHODS.userQuestionsSubscribe,
+      transform: (stream) =>
+        stream.pipe(
+          Stream.scan(() => [] as ReadonlyArray<UserQuestionRecord>, applyUserQuestionsStreamEvent),
+        ),
+    }),
     // A cold transcript scan is measured in seconds, so persist settled daily summaries
     // locally and keep results warm across window switches and revisits. Automatic reads
     // allow the server to reuse a recent superset scan; explicit Refresh forces a fresh scan.
@@ -2223,6 +2233,38 @@ export function createServerEnvironmentAtoms<R, E>(
         mode: "singleFlight",
         key: ({ environmentId, input }) =>
           JSON.stringify([environmentId, input.threadId, input.turnItemId]),
+      },
+    }),
+    answerUserQuestion: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:user-questions:answer",
+      tag: WS_METHODS.userQuestionsAnswer,
+      concurrency: {
+        mode: "singleFlight",
+        key: ({ environmentId, input }) => JSON.stringify([environmentId, input.questionId]),
+      },
+    }),
+    acceptUserQuestionAssumption: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:user-questions:accept-assumption",
+      tag: WS_METHODS.userQuestionsAcceptAssumption,
+      concurrency: {
+        mode: "singleFlight",
+        key: ({ environmentId, input }) => JSON.stringify([environmentId, input.questionId]),
+      },
+    }),
+    dismissUserQuestion: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:user-questions:dismiss",
+      tag: WS_METHODS.userQuestionsDismiss,
+      concurrency: {
+        mode: "singleFlight",
+        key: ({ environmentId, input }) => JSON.stringify([environmentId, input.questionId]),
+      },
+    }),
+    reopenUserQuestion: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:user-questions:reopen",
+      tag: WS_METHODS.userQuestionsReopen,
+      concurrency: {
+        mode: "singleFlight",
+        key: ({ environmentId, input }) => JSON.stringify([environmentId, input.questionId]),
       },
     }),
     /**

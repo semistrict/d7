@@ -22,6 +22,10 @@ import {
   OrchestratorMcpEnvironmentTarget,
   OrchestratorMcpRequestSecretInput,
   OrchestratorMcpRequestSecretResult,
+  OrchestratorMcpAskUserQuestionInput,
+  OrchestratorMcpAskUserQuestionResult,
+  OrchestratorMcpRecordQuestionAssumptionInput,
+  OrchestratorMcpRecordQuestionAssumptionResult,
   OrchestratorMcpFailure,
   OrchestratorMcpListScheduledTasksInput,
   OrchestratorMcpListScheduledTasksResult,
@@ -234,6 +238,34 @@ const RequestSecretTool = Tool.make("request_secret", {
   .annotate(Tool.Meta, { "anthropic/alwaysLoad": true })
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
+const AskUserQuestionTool = Tool.make("ask_user_question", {
+  description:
+    "Ask the user 1-6 structured multiple-choice questions when a missing decision materially affects the work. Each question has a short `header` (<=12 chars), `question`, optional markdown `body`, `options` (2-8 choices with `label`, `description`, optional markdown `preview`, optional `recommended: true`), and optional `multiSelect`. An 'Other' free-text option is provided automatically. Waits 3 minutes if the user is inactive; if it returns `user_inactive`, continue autonomously with your best assumption when safe and call `record_question_assumption` to record what you chose.",
+  parameters: OrchestratorMcpAskUserQuestionInput,
+  success: OrchestratorMcpAskUserQuestionResult,
+  failure: OrchestratorMcpFailure,
+  failureMode: "return",
+  dependencies,
+})
+  .annotate(Tool.Title, "Ask the user a question")
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.Meta, { "anthropic/alwaysLoad": true })
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
+const RecordQuestionAssumptionTool = Tool.make("record_question_assumption", {
+  description:
+    "Permanently record the assumption and option(s) you are proceeding with on this thread (shown in the sidebar so the user can accept or override later). Call this after `ask_user_question` returns `user_inactive` (passing its `questionId`), or omit `questionId` and pass `questions` to record an autonomous decision made without asking first.",
+  parameters: OrchestratorMcpRecordQuestionAssumptionInput,
+  success: OrchestratorMcpRecordQuestionAssumptionResult,
+  failure: OrchestratorMcpFailure,
+  failureMode: "return",
+  dependencies,
+})
+  .annotate(Tool.Title, "Record a question assumption")
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.Meta, { "anthropic/alwaysLoad": true })
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
 const CreateThreadsTool = Tool.make("create_threads", {
   description:
     "Top-level threads in this checkout, never delegates. For one or a new worktree use `t3_thread_launch`. Shared D7 launches wake you.",
@@ -413,6 +445,8 @@ export const OrchestratorToolkit = Toolkit.make(
   ListScheduledTasksTool,
   DeleteScheduledTaskTool,
   RequestSecretTool,
+  AskUserQuestionTool,
+  RecordQuestionAssumptionTool,
   CreateThreadsTool,
   ThreadListTool,
   ThreadReadTool,

@@ -537,6 +537,7 @@ export const migrationEntries = [
     "LatestAuthoredMessageIndex",
     () => import("./Migrations/192_LatestAuthoredMessageIndex.ts"),
   ],
+  [193, "UserQuestions", () => import("./Migrations/193_UserQuestions.ts")],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);
