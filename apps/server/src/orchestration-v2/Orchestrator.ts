@@ -13981,23 +13981,34 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const now = yield* DateTime.now;
       const emitEvent = emit(events, command);
 
-      if (command.action === "open") {
+      if (command.action === "open" || command.action === "defer") {
         if (existingRequest !== undefined && existingRequest.status !== "pending") return;
         const providerTurnId = providerTurnForRun(projection, run)?.id ?? null;
-        const runtimeRequest: OrchestrationV2RuntimeRequest = existingRequest ?? {
-          id: command.requestId,
-          nodeId: command.nodeId,
-          providerTurnId,
-          nativeRequestRef: null,
-          kind: "user_input",
-          status: "pending",
-          responseCapability: { type: "live", providerSessionId: null },
-          createdAt: now,
-          resolvedAt: null,
-        };
+        const responseCapability: OrchestrationV2RuntimeRequest["responseCapability"] =
+          command.action === "defer"
+            ? { type: "message" }
+            : { type: "live", providerSessionId: null };
+        const runtimeRequest: OrchestrationV2RuntimeRequest =
+          existingRequest !== undefined
+            ? { ...existingRequest, responseCapability }
+            : {
+                id: command.requestId,
+                nodeId: command.nodeId,
+                providerTurnId,
+                nativeRequestRef: null,
+                kind: "user_input",
+                status: "pending",
+                responseCapability,
+                createdAt: now,
+                resolvedAt: null,
+              };
         const turnItem: OrchestrationV2TurnItem =
           existingItem?.type === "user_input_request"
-            ? existingItem
+            ? {
+                ...existingItem,
+                ...(command.action === "defer" ? { responseMode: "message" as const } : {}),
+                updatedAt: now,
+              }
             : {
                 id: command.turnItemId,
                 threadId: command.threadId,
@@ -14016,6 +14027,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                 type: "user_input_request",
                 requestId: command.requestId,
                 questions: [...command.questions],
+                ...(command.action === "defer" ? { responseMode: "message" as const } : {}),
               };
         yield* emitEvent({
           type: "runtime-request.updated",

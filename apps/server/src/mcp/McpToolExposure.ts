@@ -14,6 +14,7 @@ const DIRECT_TOOLS: ReadonlySet<string> = new Set([
   "task_status",
   "ask_user_question",
   "record_question_assumption",
+  "keep_question_open",
   TOOL_SEARCH,
 ]);
 

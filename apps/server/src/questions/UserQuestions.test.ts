@@ -33,18 +33,28 @@ const makeFakeThreadManagement = (stateRef: Ref.Ref<FakeThreadState>) =>
         yield* Ref.update(stateRef, (state) => {
           const dispatched = [...state.dispatched, command];
           if (command.type === "user_question.record") {
-            if (command.action === "open") {
-              const request: OrchestrationV2RuntimeRequest = {
-                id: command.requestId,
-                nodeId: command.nodeId,
-                providerTurnId: null,
-                nativeRequestRef: null,
-                kind: "user_input",
-                status: "pending",
-                responseCapability: { type: "live", providerSessionId: null },
-                createdAt: now,
-                resolvedAt: null,
-              };
+            if (command.action === "open" || command.action === "defer") {
+              const responseCapability: OrchestrationV2RuntimeRequest["responseCapability"] =
+                command.action === "defer"
+                  ? { type: "message" }
+                  : { type: "live", providerSessionId: null };
+              const existingRequest = state.runtimeRequests.find(
+                (entry) => entry.id === command.requestId,
+              );
+              const request: OrchestrationV2RuntimeRequest =
+                existingRequest !== undefined
+                  ? { ...existingRequest, responseCapability }
+                  : {
+                      id: command.requestId,
+                      nodeId: command.nodeId,
+                      providerTurnId: null,
+                      nativeRequestRef: null,
+                      kind: "user_input",
+                      status: "pending",
+                      responseCapability,
+                      createdAt: now,
+                      resolvedAt: null,
+                    };
               const item: OrchestrationV2TurnItem = {
                 id: command.turnItemId,
                 threadId: command.threadId,
@@ -63,6 +73,7 @@ const makeFakeThreadManagement = (stateRef: Ref.Ref<FakeThreadState>) =>
                 type: "user_input_request",
                 requestId: command.requestId,
                 questions: [...command.questions],
+                ...(command.action === "defer" ? { responseMode: "message" as const } : {}),
               };
               return {
                 dispatched,
@@ -178,7 +189,12 @@ it.effect(
         assert.strictEqual(listedBefore.questions.length, 1);
         assert.strictEqual(listedBefore.questions[0]?.status, "unanswered");
 
-        // Model records its assumption and continues autonomously.
+        // After 3min inactivity, the live request defers to message mode until assumed or answered.
+        const deferredState = yield* Ref.get(stateRef);
+        assert.strictEqual(deferredState.runtimeRequests[0]?.status, "pending");
+        assert.strictEqual(deferredState.runtimeRequests[0]?.responseCapability.type, "message");
+
+        // Model records its assumption and continues autonomously (closes the pending composer prompt).
         const recorded = yield* questions.recordAssumption({
           threadId: ThreadId.make("thread-1"),
           projectId: ProjectId.make("project-1"),
@@ -189,6 +205,8 @@ it.effect(
           reasoning: "Zero extra infrastructure and easy to migrate later.",
         });
         assert.strictEqual(recorded.status, "recorded");
+        const closedState = yield* Ref.get(stateRef);
+        assert.strictEqual(closedState.runtimeRequests[0]?.status, "cancelled");
 
         const afterAssumption = yield* questions.list({ threadId: ThreadId.make("thread-1") });
         assert.strictEqual(afterAssumption.questions[0]?.status, "assumed");
@@ -272,6 +290,75 @@ it.effect(
         if (result.status === "answered") {
           assert.deepStrictEqual(result.answers, { Store: "SQLite" });
         }
+      }).pipe(Effect.provide(envLayer));
+    }),
+);
+
+it.effect(
+  "lets the agent keep a question open after 3min inactivity when a user answer is required",
+  () =>
+    Effect.gen(function* () {
+      const stateRef = yield* Ref.make<FakeThreadState>({
+        dispatched: [],
+        runtimeRequests: [],
+        turnItems: [],
+      });
+      const envLayer = UserQuestions.layer.pipe(
+        Layer.provideMerge(ClientActivity.layer),
+        Layer.provide(makeFakeThreadManagement(stateRef)),
+        Layer.provide(Layer.merge(Sqlite.layerMemory, NodeCrypto.layerSecureRandom)),
+      );
+
+      yield* Effect.gen(function* () {
+        const questions = yield* UserQuestions.UserQuestions;
+        const fiber = yield* Effect.forkChild(
+          questions.askAndWait({
+            threadId: ThreadId.make("thread-3"),
+            projectId: ProjectId.make("project-1"),
+            runId: RunId.make("run-1"),
+            nodeId: NodeId.make("node-1"),
+            requestKey: "req-3",
+            questions: sampleQuestions,
+          }),
+        );
+
+        yield* TestClock.adjust("3 minutes");
+        yield* TestClock.adjust("2 seconds");
+        const result = yield* Fiber.join(fiber);
+        assert.strictEqual(result.status, "user_inactive");
+
+        // Agent chooses to keep the question open instead of assuming an answer.
+        const kept = yield* questions.keepQuestionOpen({
+          threadId: ThreadId.make("thread-3"),
+          questionId: result.questionId,
+          reason: "Cannot pick the production database without confirmation.",
+        });
+        assert.strictEqual(kept.status, "waiting");
+
+        const listed = yield* questions.list({ threadId: ThreadId.make("thread-3") });
+        assert.strictEqual(listed.questions[0]?.status, "awaiting_user");
+        assert.strictEqual(
+          listed.questions[0]?.waitingReason,
+          "Cannot pick the production database without confirmation.",
+        );
+        assert.strictEqual(listed.questions[0]?.assumption, null);
+
+        const openState = yield* Ref.get(stateRef);
+        assert.strictEqual(openState.runtimeRequests[0]?.status, "pending");
+        assert.strictEqual(openState.runtimeRequests[0]?.responseCapability.type, "message");
+
+        // Answering later resolves the deferred message-mode request directly (no duplicate message.dispatch).
+        const answered = yield* questions.answer({
+          questionId: result.questionId,
+          answers: { Store: "Postgres" },
+        });
+        assert.strictEqual(answered.status, "answered");
+        assert.strictEqual(answered.waitingReason, null);
+        assert.deepStrictEqual(answered.answer?.answers, { Store: "Postgres" });
+
+        const finalState = yield* Ref.get(stateRef);
+        assert.strictEqual(finalState.runtimeRequests[0]?.status, "resolved");
+        assert.isUndefined(finalState.dispatched.find((cmd) => cmd.type === "message.dispatch"));
       }).pipe(Effect.provide(envLayer));
     }),
 );

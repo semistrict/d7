@@ -6,15 +6,21 @@ import type {
 
 const STATUS_PRIORITY: Record<UserQuestionStatus, number> = {
   pending: 0,
-  unanswered: 1,
-  assumed: 2,
-  answered: 3,
-  accepted: 4,
-  dismissed: 5,
+  awaiting_user: 1,
+  unanswered: 2,
+  assumed: 3,
+  answered: 4,
+  accepted: 5,
+  dismissed: 6,
 };
 
 export function isUserQuestionAttentionStatus(status: UserQuestionStatus): boolean {
-  return status === "pending" || status === "unanswered" || status === "assumed";
+  return (
+    status === "pending" ||
+    status === "awaiting_user" ||
+    status === "unanswered" ||
+    status === "assumed"
+  );
 }
 
 export function sortUserQuestions(

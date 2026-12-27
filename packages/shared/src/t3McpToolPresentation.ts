@@ -259,6 +259,10 @@ const T3_MCP_TOOL_DEFINITIONS = {
     ["Record", "Recording", "Recorded", "a question assumption"],
     "question-respond",
   ),
+  keep_question_open: tool(
+    ["Keep", "Keeping", "Kept", "a question open for the user"],
+    "question-respond",
+  ),
   create_threads: tool(["Create", "Creating", "Created", "T3 threads"], "thread-create"),
   t3_thread_start: tool(["Start", "Starting", "Started", "a T3 thread"], "thread-create"),
   t3_thread_list: tool(["List", "Listing", "Listed", "T3 threads"], "thread-list"),

@@ -8,10 +8,14 @@ import {
   ThreadId,
   TurnItemId,
 } from "@t3tools/contracts/baseSchemas";
-import { OrchestrationV2UserInputQuestion } from "@t3tools/contracts/orchestrationV2";
+import {
+  OrchestrationV2UserInputQuestion,
+  type OrchestrationV2DomainEvent,
+} from "@t3tools/contracts/orchestrationV2";
 import type {
   OrchestratorMcpAskUserQuestionEntry,
   OrchestratorMcpAskUserQuestionResult,
+  OrchestratorMcpKeepQuestionOpenResult,
   OrchestratorMcpRecordQuestionAssumptionResult,
 } from "@t3tools/contracts/orchestratorMcp";
 import {
@@ -41,12 +45,14 @@ import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as PubSub from "effect/PubSub";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 
 import * as ClientActivity from "../environment/ClientActivity.ts";
+import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 
 const USER_QUESTION_INACTIVE_WAIT_MS = 3 * 60 * 1_000;
@@ -72,6 +78,7 @@ const StoredRow = Schema.Struct({
   requestId: Schema.NullOr(RuntimeRequestId),
   status: UserQuestionStatus,
   questions: QuestionsJson,
+  waitingReason: Schema.NullOr(Schema.String),
   assumption: Schema.NullOr(AssumptionJson),
   answer: Schema.NullOr(AnswerJson),
   acceptedAt: Schema.NullOr(Schema.String),
@@ -92,6 +99,7 @@ const toRecord = (row: typeof StoredRow.Type): UserQuestionRecord => ({
   requestId: row.requestId,
   status: row.status,
   questions: row.questions,
+  waitingReason: row.waitingReason,
   assumption: row.assumption,
   answer: row.answer,
   acceptedAt: row.acceptedAt,
@@ -102,6 +110,9 @@ const toRecord = (row: typeof StoredRow.Type): UserQuestionRecord => ({
 
 const stablePart = (value: string) =>
   value.replace(/[^a-zA-Z0-9:_-]+/g, "_").slice(0, 64) || "item";
+
+const isOpenPromptStatus = (status: UserQuestionStatus): boolean =>
+  status === "pending" || status === "unanswered" || status === "awaiting_user";
 
 function normalizeAskQuestions(
   entries: ReadonlyArray<OrchestratorMcpAskUserQuestionEntry>,
@@ -220,6 +231,11 @@ export class UserQuestions extends Context.Service<
       readonly selections: UserQuestionAnswersRecord;
       readonly reasoning: string;
     }) => Effect.Effect<OrchestratorMcpRecordQuestionAssumptionResult, UserQuestionError>;
+    readonly keepQuestionOpen: (input: {
+      readonly threadId: ThreadId;
+      readonly questionId: UserQuestionId;
+      readonly reason?: string | undefined;
+    }) => Effect.Effect<OrchestratorMcpKeepQuestionOpenResult, UserQuestionError>;
     readonly answer: (
       input: UserQuestionAnswerInput,
     ) => Effect.Effect<UserQuestionRecord, UserQuestionError>;
@@ -240,6 +256,7 @@ const make = Effect.gen(function* () {
   const random = yield* SecureRandom.SecureRandom;
   const threadManagement = yield* ThreadManagementService.ThreadManagementService;
   const clientActivity = yield* ClientActivity.ClientActivity;
+  const orchestratorOption = yield* Effect.serviceOption(Orchestrator.OrchestratorV2);
   const updates = yield* PubSub.unbounded<UserQuestionsStreamEvent>();
   const nextUuid = () => random.uuidV4().pipe(Effect.orDie);
 
@@ -258,6 +275,7 @@ const make = Effect.gen(function* () {
         q.request_id AS "requestId",
         q.status AS "status",
         q.questions_json AS "questions",
+        q.waiting_reason AS "waitingReason",
         q.assumption_json AS "assumption",
         q.answer_json AS "answer",
         q.accepted_at AS "acceptedAt",
@@ -268,6 +286,37 @@ const make = Effect.gen(function* () {
       LEFT JOIN orchestration_v2_projection_threads t
         ON t.thread_id = q.thread_id
       WHERE q.id = ${questionId}
+    `.pipe(Effect.flatMap(decodeRows), Effect.mapError(storageError));
+    const row = rows[0];
+    return row === undefined ? undefined : toRecord(row);
+  });
+
+  const loadByRequestId = Effect.fn("UserQuestions.loadByRequestId")(function* (
+    requestId: RuntimeRequestId,
+  ) {
+    const rows = yield* sql`
+      SELECT
+        q.id AS "id",
+        q.thread_id AS "threadId",
+        q.project_id AS "projectId",
+        json_extract(t.payload_json, '$.title') AS "threadTitle",
+        q.run_id AS "runId",
+        q.node_id AS "nodeId",
+        q.request_id AS "requestId",
+        q.status AS "status",
+        q.questions_json AS "questions",
+        q.waiting_reason AS "waitingReason",
+        q.assumption_json AS "assumption",
+        q.answer_json AS "answer",
+        q.accepted_at AS "acceptedAt",
+        q.dismissed_at AS "dismissedAt",
+        q.created_at AS "createdAt",
+        q.updated_at AS "updatedAt"
+      FROM user_questions q
+      LEFT JOIN orchestration_v2_projection_threads t
+        ON t.thread_id = q.thread_id
+      WHERE q.request_id = ${requestId}
+      LIMIT 1
     `.pipe(Effect.flatMap(decodeRows), Effect.mapError(storageError));
     const row = rows[0];
     return row === undefined ? undefined : toRecord(row);
@@ -291,6 +340,7 @@ const make = Effect.gen(function* () {
                 q.request_id AS "requestId",
                 q.status AS "status",
                 q.questions_json AS "questions",
+                q.waiting_reason AS "waitingReason",
                 q.assumption_json AS "assumption",
                 q.answer_json AS "answer",
                 q.accepted_at AS "acceptedAt",
@@ -305,9 +355,10 @@ const make = Effect.gen(function* () {
               ORDER BY
                 CASE q.status
                   WHEN 'pending' THEN 0
-                  WHEN 'unanswered' THEN 1
-                  WHEN 'assumed' THEN 2
-                  ELSE 3
+                  WHEN 'awaiting_user' THEN 1
+                  WHEN 'unanswered' THEN 2
+                  WHEN 'assumed' THEN 3
+                  ELSE 4
                 END ASC,
                 q.updated_at DESC
             `
@@ -322,6 +373,7 @@ const make = Effect.gen(function* () {
                 q.request_id AS "requestId",
                 q.status AS "status",
                 q.questions_json AS "questions",
+                q.waiting_reason AS "waitingReason",
                 q.assumption_json AS "assumption",
                 q.answer_json AS "answer",
                 q.accepted_at AS "acceptedAt",
@@ -332,14 +384,15 @@ const make = Effect.gen(function* () {
               LEFT JOIN orchestration_v2_projection_threads t
                 ON t.thread_id = q.thread_id
               WHERE q.thread_id = ${input.threadId}
-                AND q.status IN ('pending', 'unanswered', 'assumed')
+                AND q.status IN ('pending', 'awaiting_user', 'unanswered', 'assumed')
                 AND (t.deleted_at IS NULL)
               ORDER BY
                 CASE q.status
                   WHEN 'pending' THEN 0
-                  WHEN 'unanswered' THEN 1
-                  WHEN 'assumed' THEN 2
-                  ELSE 3
+                  WHEN 'awaiting_user' THEN 1
+                  WHEN 'unanswered' THEN 2
+                  WHEN 'assumed' THEN 3
+                  ELSE 4
                 END ASC,
                 q.updated_at DESC
             `
@@ -355,6 +408,7 @@ const make = Effect.gen(function* () {
                 q.request_id AS "requestId",
                 q.status AS "status",
                 q.questions_json AS "questions",
+                q.waiting_reason AS "waitingReason",
                 q.assumption_json AS "assumption",
                 q.answer_json AS "answer",
                 q.accepted_at AS "acceptedAt",
@@ -368,9 +422,10 @@ const make = Effect.gen(function* () {
               ORDER BY
                 CASE q.status
                   WHEN 'pending' THEN 0
-                  WHEN 'unanswered' THEN 1
-                  WHEN 'assumed' THEN 2
-                  ELSE 3
+                  WHEN 'awaiting_user' THEN 1
+                  WHEN 'unanswered' THEN 2
+                  WHEN 'assumed' THEN 3
+                  ELSE 4
                 END ASC,
                 q.updated_at DESC
               LIMIT 200
@@ -386,6 +441,7 @@ const make = Effect.gen(function* () {
                 q.request_id AS "requestId",
                 q.status AS "status",
                 q.questions_json AS "questions",
+                q.waiting_reason AS "waitingReason",
                 q.assumption_json AS "assumption",
                 q.answer_json AS "answer",
                 q.accepted_at AS "acceptedAt",
@@ -395,14 +451,15 @@ const make = Effect.gen(function* () {
               FROM user_questions q
               LEFT JOIN orchestration_v2_projection_threads t
                 ON t.thread_id = q.thread_id
-              WHERE q.status IN ('pending', 'unanswered', 'assumed')
+              WHERE q.status IN ('pending', 'awaiting_user', 'unanswered', 'assumed')
                 AND (t.deleted_at IS NULL)
               ORDER BY
                 CASE q.status
                   WHEN 'pending' THEN 0
-                  WHEN 'unanswered' THEN 1
-                  WHEN 'assumed' THEN 2
-                  ELSE 3
+                  WHEN 'awaiting_user' THEN 1
+                  WHEN 'unanswered' THEN 2
+                  WHEN 'assumed' THEN 3
+                  ELSE 4
                 END ASC,
                 q.updated_at DESC
               LIMIT 200
@@ -419,6 +476,70 @@ const make = Effect.gen(function* () {
           : PubSub.publish(updates, { type: "upsert", question: record }),
       ),
     );
+
+  // Sync deferred / open composer answers or dismissals back into `user_questions` + sidebar.
+  const syncFromRuntimeRequestEvent = Effect.fnUntraced(function* (
+    event: OrchestrationV2DomainEvent,
+  ) {
+    if (event.type !== "runtime-request.updated") return;
+    const request = event.payload;
+    if (request.kind !== "user_input" || request.status === "pending") return;
+    const record = yield* loadByRequestId(request.id).pipe(Effect.orElseSucceed(() => undefined));
+    if (record === undefined || !isOpenPromptStatus(record.status)) return;
+    const nowIso = DateTime.formatIso(yield* DateTime.now);
+    if (
+      request.status === "resolved" &&
+      request.decision !== "cancel" &&
+      request.decision !== "decline" &&
+      request.answers !== undefined
+    ) {
+      const normalizedAnswers = normalizeAnswerRecord(
+        record.questions,
+        request.answers as Record<string, unknown>,
+      );
+      const answerPayload: UserQuestionAnswer = {
+        answers: normalizedAnswers,
+        answeredAt: nowIso,
+      };
+      const answerJson = yield* encodeAnswer(answerPayload).pipe(
+        Effect.orElseSucceed(() => undefined),
+      );
+      if (answerJson === undefined) return;
+      yield* sql`
+        UPDATE user_questions
+        SET status = 'answered', answer_json = ${answerJson}, waiting_reason = NULL, accepted_at = NULL, dismissed_at = NULL, updated_at = ${nowIso}
+        WHERE id = ${record.id} AND status IN ('pending', 'unanswered', 'awaiting_user')
+      `.pipe(Effect.ignore);
+      yield* publishUpsert(record.id).pipe(Effect.ignore);
+      return;
+    }
+    if (
+      request.decision === "cancel" ||
+      request.decision === "decline" ||
+      request.status === "cancelled"
+    ) {
+      // Do not overwrite an `unanswered` / `awaiting_user` row unless the user dismissed it;
+      // internal closes from `recordAssumption` already moved status to `assumed`.
+      yield* sql`
+        UPDATE user_questions
+        SET status = 'dismissed', dismissed_at = ${nowIso}, updated_at = ${nowIso}
+        WHERE id = ${record.id} AND status IN ('pending', 'unanswered', 'awaiting_user')
+      `.pipe(Effect.ignore);
+      yield* publishUpsert(record.id).pipe(Effect.ignore);
+    }
+  });
+
+  if (Option.isSome(orchestratorOption)) {
+    yield* Stream.runForEach(
+      orchestratorOption.value.streamReactorEvents("lifecycle"),
+      syncFromRuntimeRequestEvent,
+    ).pipe(
+      Effect.catchCause((cause) =>
+        Effect.logWarning("user questions runtime-request sync stream failed", { cause }),
+      ),
+      Effect.forkScoped,
+    );
+  }
 
   const subscribe: UserQuestions["Service"]["subscribe"] = () =>
     Stream.unwrap(
@@ -441,7 +562,7 @@ const make = Effect.gen(function* () {
     readonly requestId: RuntimeRequestId;
     readonly turnItemId: TurnItemId;
     readonly questions: ReadonlyArray<OrchestrationV2UserInputQuestion>;
-    readonly action: "open" | "close";
+    readonly action: "open" | "defer" | "close";
   }) =>
     nextUuid().pipe(
       Effect.flatMap((suffix) =>
@@ -482,12 +603,12 @@ const make = Effect.gen(function* () {
       yield* sql`
         INSERT INTO user_questions (
           id, thread_id, project_id, run_id, node_id, request_id,
-          status, questions_json, assumption_json, answer_json,
+          status, questions_json, waiting_reason, assumption_json, answer_json,
           accepted_at, dismissed_at, created_at, updated_at
         )
         VALUES (
           ${questionId}, ${input.threadId}, ${input.projectId}, ${input.runId}, ${input.nodeId}, ${requestId},
-          'pending', ${questionsJson}, NULL, NULL,
+          'pending', ${questionsJson}, NULL, NULL, NULL,
           NULL, NULL, ${nowIso}, ${nowIso}
         )
         ON CONFLICT(id) DO UPDATE SET
@@ -495,6 +616,22 @@ const make = Effect.gen(function* () {
           updated_at = ${nowIso}
       `.pipe(Effect.mapError(storageError));
       yield* publishUpsert(questionId);
+
+      const deferLiveCard = dispatchQuestionCard({
+        threadId: input.threadId,
+        runId: input.runId,
+        nodeId: input.nodeId,
+        requestId,
+        turnItemId,
+        questions: normalizedQuestions,
+        action: "defer",
+      }).pipe(
+        Effect.catch((error) =>
+          Effect.logWarning("Could not defer a user question card to message mode", {
+            error: error.message,
+          }),
+        ),
+      );
 
       const closeLiveCard = dispatchQuestionCard({
         threadId: input.threadId,
@@ -595,25 +732,32 @@ const make = Effect.gen(function* () {
               yield* Effect.sleep(Duration.millis(USER_QUESTION_POLL_INTERVAL_MS));
             }
           }),
-        (_, exit) =>
-          Exit.isSuccess(exit) &&
-          (exit.value.kind === "answered" || exit.value.kind === "dismissed")
-            ? Effect.void
-            : closeLiveCard.pipe(
-                Effect.andThen(
-                  !Exit.isSuccess(exit)
-                    ? Effect.gen(function* () {
-                        const closedAt = DateTime.formatIso(yield* DateTime.now);
-                        yield* sql`
-                          UPDATE user_questions
-                          SET status = 'dismissed', dismissed_at = ${closedAt}, updated_at = ${closedAt}
-                          WHERE id = ${questionId} AND status = 'pending'
-                        `.pipe(Effect.ignore);
-                        yield* publishUpsert(questionId).pipe(Effect.ignore);
-                      })
-                    : Effect.void,
-                ),
-              ),
+        (_, exit) => {
+          if (Exit.isSuccess(exit)) {
+            if (exit.value.kind === "answered" || exit.value.kind === "dismissed") {
+              return Effect.void;
+            }
+            if (exit.value.kind === "user_inactive") {
+              // Keep the question open in message mode so the agent can choose to keep waiting
+              // for a real user answer, or call `record_question_assumption` to close it and proceed.
+              return deferLiveCard;
+            }
+            return closeLiveCard;
+          }
+          return closeLiveCard.pipe(
+            Effect.andThen(
+              Effect.gen(function* () {
+                const closedAt = DateTime.formatIso(yield* DateTime.now);
+                yield* sql`
+                  UPDATE user_questions
+                  SET status = 'dismissed', dismissed_at = ${closedAt}, updated_at = ${closedAt}
+                  WHERE id = ${questionId} AND status = 'pending'
+                `.pipe(Effect.ignore);
+                yield* publishUpsert(questionId).pipe(Effect.ignore);
+              }),
+            ),
+          );
+        },
       );
 
       const finishedIso = DateTime.formatIso(yield* DateTime.now);
@@ -625,8 +769,8 @@ const make = Effect.gen(function* () {
         const answerJson = yield* encodeAnswer(answerPayload).pipe(Effect.mapError(storageError));
         yield* sql`
           UPDATE user_questions
-          SET status = 'answered', answer_json = ${answerJson}, updated_at = ${finishedIso}
-          WHERE id = ${questionId} AND status = 'pending'
+          SET status = 'answered', answer_json = ${answerJson}, waiting_reason = NULL, updated_at = ${finishedIso}
+          WHERE id = ${questionId} AND status IN ('pending', 'unanswered', 'awaiting_user')
         `.pipe(Effect.mapError(storageError));
         yield* publishUpsert(questionId);
         return {
@@ -715,8 +859,14 @@ const make = Effect.gen(function* () {
     const assumptionJson = yield* encodeAssumption(assumption).pipe(Effect.mapError(storageError));
 
     if (existingRecord !== undefined) {
+      // Update SQLite first so the runtime-request close event does not mark this row dismissed.
+      yield* sql`
+        UPDATE user_questions
+        SET status = 'assumed', waiting_reason = NULL, assumption_json = ${assumptionJson}, updated_at = ${nowIso}
+        WHERE id = ${questionId}
+      `.pipe(Effect.mapError(storageError));
       if (
-        existingRecord.status === "pending" &&
+        isOpenPromptStatus(existingRecord.status) &&
         existingRecord.requestId !== null &&
         existingRecord.runId !== null &&
         existingRecord.nodeId !== null
@@ -733,22 +883,17 @@ const make = Effect.gen(function* () {
           action: "close",
         }).pipe(Effect.ignore);
       }
-      yield* sql`
-        UPDATE user_questions
-        SET status = 'assumed', assumption_json = ${assumptionJson}, updated_at = ${nowIso}
-        WHERE id = ${questionId}
-      `.pipe(Effect.mapError(storageError));
     } else {
       const questionsJson = yield* encodeQuestions(questions).pipe(Effect.mapError(storageError));
       yield* sql`
         INSERT INTO user_questions (
           id, thread_id, project_id, run_id, node_id, request_id,
-          status, questions_json, assumption_json, answer_json,
+          status, questions_json, waiting_reason, assumption_json, answer_json,
           accepted_at, dismissed_at, created_at, updated_at
         )
         VALUES (
           ${questionId}, ${input.threadId}, ${input.projectId}, ${input.runId}, ${input.nodeId}, NULL,
-          'assumed', ${questionsJson}, ${assumptionJson}, NULL,
+          'assumed', ${questionsJson}, NULL, ${assumptionJson}, NULL,
           NULL, NULL, ${nowIso}, ${nowIso}
         )
       `.pipe(Effect.mapError(storageError));
@@ -759,6 +904,51 @@ const make = Effect.gen(function* () {
       status: "recorded" as const,
       questionId,
       note: "Recorded your assumption on this thread and surfaced it in the sidebar. Continue working; if the user later overrides it, you will receive a message in this thread.",
+    };
+  });
+
+  const keepQuestionOpen: UserQuestions["Service"]["keepQuestionOpen"] = Effect.fn(
+    "UserQuestions.keepQuestionOpen",
+  )(function* (input) {
+    const existingRecord = yield* loadById(input.questionId);
+    if (existingRecord === undefined || existingRecord.threadId !== input.threadId) {
+      return yield* new UserQuestionError({ reason: "not_found" });
+    }
+    if (!isOpenPromptStatus(existingRecord.status)) {
+      return yield* new UserQuestionError({ reason: "invalid_state" });
+    }
+    const nowIso = DateTime.formatIso(yield* DateTime.now);
+    const waitingReason = input.reason?.trim() || null;
+
+    if (
+      existingRecord.requestId !== null &&
+      existingRecord.runId !== null &&
+      existingRecord.nodeId !== null
+    ) {
+      yield* dispatchQuestionCard({
+        threadId: existingRecord.threadId,
+        runId: existingRecord.runId,
+        nodeId: existingRecord.nodeId,
+        requestId: existingRecord.requestId,
+        turnItemId: TurnItemId.make(
+          `turn-item:user-question:${existingRecord.requestId.replace(/^req:user-question:/, "")}`,
+        ),
+        questions: existingRecord.questions,
+        action: "defer",
+      }).pipe(Effect.ignore);
+    }
+
+    yield* sql`
+      UPDATE user_questions
+      SET status = 'awaiting_user', waiting_reason = ${waitingReason}, updated_at = ${nowIso}
+      WHERE id = ${existingRecord.id}
+    `.pipe(Effect.mapError(storageError));
+
+    yield* publishUpsert(existingRecord.id);
+    return {
+      status: "waiting" as const,
+      questionId: existingRecord.id,
+      note: "The question remains open in this thread and the sidebar. End your turn now; the user's answer will arrive as a message in this thread when they respond.",
     };
   });
 
@@ -778,8 +968,25 @@ const make = Effect.gen(function* () {
 
       const nowIso = DateTime.formatIso(yield* DateTime.now);
       const overturnedAssumption = record.status === "assumed" || record.assumption !== null;
+      const hasOpenComposerCard = isOpenPromptStatus(record.status) && record.requestId !== null;
 
-      if (record.status === "pending" && record.requestId !== null) {
+      const answerPayload: UserQuestionAnswer = {
+        answers: normalizedAnswers,
+        answeredAt: nowIso,
+        ...(overturnedAssumption ? { overturnedAssumption: true } : {}),
+      };
+      const answerJson = yield* encodeAnswer(answerPayload).pipe(Effect.mapError(storageError));
+
+      // Update SQLite before dispatching so live `askAndWait` and the reactor see the final answer.
+      yield* sql`
+        UPDATE user_questions
+        SET status = 'answered', answer_json = ${answerJson}, waiting_reason = NULL, accepted_at = NULL, dismissed_at = NULL, updated_at = ${nowIso}
+        WHERE id = ${record.id}
+      `.pipe(Effect.mapError(storageError));
+
+      if (hasOpenComposerCard && record.requestId !== null) {
+        // For `pending` (live), this resolves the live wait directly.
+        // For `unanswered` / `awaiting_user` (message mode), Orchestrator also dispatches the reply message.
         yield* threadManagement
           .dispatch({
             type: "runtime-request.respond",
@@ -793,21 +1000,7 @@ const make = Effect.gen(function* () {
           .pipe(
             Effect.mapError((cause) => new UserQuestionError({ reason: "dispatch_failed", cause })),
           );
-      }
-
-      const answerPayload: UserQuestionAnswer = {
-        answers: normalizedAnswers,
-        answeredAt: nowIso,
-        ...(overturnedAssumption ? { overturnedAssumption: true } : {}),
-      };
-      const answerJson = yield* encodeAnswer(answerPayload).pipe(Effect.mapError(storageError));
-      yield* sql`
-        UPDATE user_questions
-        SET status = 'answered', answer_json = ${answerJson}, accepted_at = NULL, dismissed_at = NULL, updated_at = ${nowIso}
-        WHERE id = ${record.id}
-      `.pipe(Effect.mapError(storageError));
-
-      if (record.status !== "pending") {
+      } else {
         const text = formatQuestionFollowUpMessage(record, normalizedAnswers, overturnedAssumption);
         const runsProjection = yield* threadManagement
           .getThreadRecords(record.threadId, ["runs"], { messageRoles: [], turnItemTypes: [] })
@@ -891,7 +1084,13 @@ const make = Effect.gen(function* () {
       if (record === undefined) {
         return yield* new UserQuestionError({ reason: "not_found" });
       }
-      if (record.status === "pending" && record.requestId !== null) {
+      const nowIso = DateTime.formatIso(yield* DateTime.now);
+      yield* sql`
+        UPDATE user_questions
+        SET status = 'dismissed', dismissed_at = ${nowIso}, updated_at = ${nowIso}
+        WHERE id = ${record.id}
+      `.pipe(Effect.mapError(storageError));
+      if (isOpenPromptStatus(record.status) && record.requestId !== null) {
         yield* threadManagement
           .dispatch({
             type: "runtime-request.respond",
@@ -902,12 +1101,6 @@ const make = Effect.gen(function* () {
           })
           .pipe(Effect.ignore);
       }
-      const nowIso = DateTime.formatIso(yield* DateTime.now);
-      yield* sql`
-        UPDATE user_questions
-        SET status = 'dismissed', dismissed_at = ${nowIso}, updated_at = ${nowIso}
-        WHERE id = ${record.id}
-      `.pipe(Effect.mapError(storageError));
       const updated = yield* publishUpsert(record.id);
       if (updated === undefined) {
         return yield* new UserQuestionError({ reason: "not_found" });
@@ -925,7 +1118,12 @@ const make = Effect.gen(function* () {
       if (record.status === "pending") {
         return yield* new UserQuestionError({ reason: "invalid_state" });
       }
-      const nextStatus: UserQuestionStatus = record.assumption !== null ? "assumed" : "unanswered";
+      const nextStatus: UserQuestionStatus =
+        record.assumption !== null
+          ? "assumed"
+          : record.waitingReason !== null
+            ? "awaiting_user"
+            : "unanswered";
       const nowIso = DateTime.formatIso(yield* DateTime.now);
       yield* sql`
         UPDATE user_questions
@@ -945,6 +1143,7 @@ const make = Effect.gen(function* () {
     subscribe,
     askAndWait,
     recordAssumption,
+    keepQuestionOpen,
     answer,
     acceptAssumption,
     dismiss,

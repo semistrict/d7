@@ -328,7 +328,13 @@ const layerSecretRequestsProvided = SecretRequests.layer.pipe(
 );
 const layerClientActivityProvided = ClientActivity.layer;
 const layerUserQuestionsProvided = UserQuestions.layer.pipe(
-  Layer.provide(Layer.merge(layerThreadManagementProvided, layerClientActivityProvided)),
+  Layer.provide(
+    Layer.mergeAll(
+      layerThreadManagementProvided,
+      layerClientActivityProvided,
+      layerOrchestratorProvided,
+    ),
+  ),
 );
 // Cards are shown from /mcp and answered over WebSocket; one instance serializes both.
 const layerFeedbackStoreProvided = FeedbackStore.layer.pipe(

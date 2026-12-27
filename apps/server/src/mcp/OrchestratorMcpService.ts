@@ -45,6 +45,8 @@ import {
   type OrchestratorMcpAskUserQuestionResult,
   type OrchestratorMcpRecordQuestionAssumptionInput,
   type OrchestratorMcpRecordQuestionAssumptionResult,
+  type OrchestratorMcpKeepQuestionOpenInput,
+  type OrchestratorMcpKeepQuestionOpenResult,
   type OrchestratorMcpDeleteScheduledTaskResult,
   type OrchestratorMcpListScheduledTasksResult,
   type OrchestratorMcpScheduledTask,
@@ -291,6 +293,10 @@ export interface OrchestratorMcpServiceShape {
     scope: McpInvocationScope,
     input: OrchestratorMcpRecordQuestionAssumptionInput,
   ) => Effect.Effect<OrchestratorMcpRecordQuestionAssumptionResult, OrchestratorMcpFailure>;
+  readonly keepQuestionOpen: (
+    scope: McpInvocationScope,
+    input: OrchestratorMcpKeepQuestionOpenInput,
+  ) => Effect.Effect<OrchestratorMcpKeepQuestionOpenResult, OrchestratorMcpFailure>;
   readonly listThreads: (
     scope: McpInvocationScope,
     input: OrchestratorMcpThreadListInput,
@@ -3367,6 +3373,32 @@ const make = Effect.gen(function* () {
                 error.reason === "not_found"
                   ? "thread_not_found"
                   : error.reason === "invalid_answers"
+                    ? "invalid_request"
+                    : "orchestration_error",
+                error.message,
+              ),
+            ),
+          );
+      },
+    ),
+    keepQuestionOpen: Effect.fn("OrchestratorMcpService.keepQuestionOpen")(
+      function* (scope, input) {
+        if (Option.isNone(userQuestionsOption)) {
+          return yield* failure("orchestration_error", "User questions service is not available.");
+        }
+        const { scope: threadScope } = yield* loadThreadCaller(scope, "keep_question_open");
+        return yield* userQuestionsOption.value
+          .keepQuestionOpen({
+            threadId: threadScope.thread.threadId,
+            questionId: input.questionId,
+            ...(input.reason === undefined ? {} : { reason: input.reason }),
+          })
+          .pipe(
+            Effect.mapError((error) =>
+              failure(
+                error.reason === "not_found"
+                  ? "thread_not_found"
+                  : error.reason === "invalid_state"
                     ? "invalid_request"
                     : "orchestration_error",
                 error.message,

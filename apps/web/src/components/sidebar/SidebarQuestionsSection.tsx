@@ -59,6 +59,8 @@ function statusLabel(status: UserQuestionRecord["status"], gt: ReturnType<typeof
   switch (status) {
     case "pending":
       return gt`Waiting`;
+    case "awaiting_user":
+      return gt`Needs answer`;
     case "unanswered":
       return gt`Unanswered`;
     case "assumed":
@@ -77,6 +79,7 @@ function statusBadgeVariant(
 ): "warning" | "info" | "success" | "secondary" {
   switch (status) {
     case "pending":
+    case "awaiting_user":
     case "unanswered":
       return "warning";
     case "assumed":
@@ -92,6 +95,7 @@ function statusBadgeVariant(
 function QuestionStatusIcon({ status }: { readonly status: UserQuestionRecord["status"] }) {
   switch (status) {
     case "pending":
+    case "awaiting_user":
     case "unanswered":
       return <CircleHelpIcon className="size-3.5 shrink-0 text-warning" aria-hidden />;
     case "assumed":
@@ -222,7 +226,10 @@ function UserQuestionDetailDialog({
   const boundedIndex = Math.min(activeIndex, Math.max(record.questions.length - 1, 0));
   const activeQuestion = record.questions[boundedIndex];
   const isEditable =
-    record.status === "pending" || record.status === "unanswered" || record.status === "assumed";
+    record.status === "pending" ||
+    record.status === "awaiting_user" ||
+    record.status === "unanswered" ||
+    record.status === "assumed";
   const threadRef = { environmentId, threadId: record.threadId };
 
   const activeSelected = activeQuestion ? (selectedByQuestionId[activeQuestion.id] ?? []) : [];
@@ -452,6 +459,21 @@ function UserQuestionDetailDialog({
 
         <DialogPanel>
           <div className="space-y-4">
+            {record.status === "awaiting_user" ? (
+              <div className="rounded-lg border border-warning/30 bg-warning/8 p-3 text-xs">
+                <div className="flex items-center gap-1.5 font-medium text-foreground">
+                  <CircleHelpIcon className="size-3.5 shrink-0 text-warning" aria-hidden />
+                  <span>
+                    <T>Agent is waiting for your answer</T>
+                  </span>
+                </div>
+                {record.waitingReason ? (
+                  <p className="mt-1 whitespace-pre-wrap text-muted-foreground">
+                    {record.waitingReason}
+                  </p>
+                ) : null}
+              </div>
+            ) : null}
             {record.assumption !== null ? (
               <div className="rounded-lg border border-info/30 bg-info/6 p-3 text-xs">
                 <div className="flex items-center gap-1.5 font-medium text-foreground">

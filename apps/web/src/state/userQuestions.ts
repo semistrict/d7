@@ -75,7 +75,8 @@ const threadQuestionBadgeAtom = Atom.family((key: string) =>
     for (const question of result.value) {
       if (question.threadId !== threadId) continue;
       if (question.status === "assumed") assumed++;
-      else if (question.status === "unanswered") unanswered++;
+      else if (question.status === "unanswered" || question.status === "awaiting_user")
+        unanswered++;
     }
     return `${assumed}:${unanswered}`;
   }),

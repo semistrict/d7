@@ -1317,7 +1317,7 @@ export const OrchestratorMcpAskUserQuestionResult = Schema.Union([
   Schema.Struct({
     status: Schema.Literals(["user_inactive", "dismissed", "cancelled"]).annotate({
       description:
-        "user_inactive: user did not answer after 3 minutes and is away from the app; call `record_question_assumption` if you can continue autonomously with your best assumption. dismissed: user dismissed without answering. cancelled: closed because the run ended or was steered.",
+        "user_inactive: user did not answer after 3 minutes and is away from the app; either call `record_question_assumption` to proceed autonomously with your best assumption, or call `keep_question_open` and end your turn if the user's answer is required. dismissed: user dismissed without answering. cancelled: closed because the run ended or was steered.",
     }),
     questionId: UserQuestionId,
     note: Schema.String.annotate({ description: "What to do next." }),
@@ -1356,6 +1356,25 @@ export const OrchestratorMcpRecordQuestionAssumptionResult = Schema.Struct({
 });
 export type OrchestratorMcpRecordQuestionAssumptionResult =
   typeof OrchestratorMcpRecordQuestionAssumptionResult.Type;
+
+export const OrchestratorMcpKeepQuestionOpenInput = Schema.Struct({
+  questionId: UserQuestionId.annotate({
+    description: "The `questionId` returned by `ask_user_question`.",
+  }),
+  reason: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(1_000))).annotate({
+    description:
+      "Optional brief note explaining why the user's answer is required before continuing.",
+  }),
+});
+export type OrchestratorMcpKeepQuestionOpenInput = typeof OrchestratorMcpKeepQuestionOpenInput.Type;
+
+export const OrchestratorMcpKeepQuestionOpenResult = Schema.Struct({
+  status: Schema.Literal("waiting"),
+  questionId: UserQuestionId,
+  note: Schema.String,
+});
+export type OrchestratorMcpKeepQuestionOpenResult =
+  typeof OrchestratorMcpKeepQuestionOpenResult.Type;
 
 export const OrchestratorMcpEnvironmentLinkInput = Schema.Struct({
   environmentId: Schema.optional(EnvironmentId).annotate({

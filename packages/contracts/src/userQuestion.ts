@@ -16,6 +16,7 @@ export type UserQuestionId = typeof UserQuestionId.Type;
 
 export const UserQuestionStatus = Schema.Literals([
   "pending",
+  "awaiting_user",
   "unanswered",
   "assumed",
   "answered",
@@ -54,6 +55,7 @@ export const UserQuestionRecord = Schema.Struct({
   requestId: Schema.NullOr(RuntimeRequestId),
   status: UserQuestionStatus,
   questions: Schema.Array(OrchestrationV2UserInputQuestion),
+  waitingReason: Schema.NullOr(Schema.String),
   assumption: Schema.NullOr(UserQuestionAssumption),
   answer: Schema.NullOr(UserQuestionAnswer),
   acceptedAt: Schema.NullOr(IsoDateTime),
@@ -112,7 +114,9 @@ export const UserQuestionReopenInput = Schema.Struct({
 export type UserQuestionReopenInput = typeof UserQuestionReopenInput.Type;
 
 export const USER_QUESTION_INACTIVE_NOTE =
-  "The user has not answered after 3 minutes and appears inactive (away from the app). If you can safely continue autonomously using your best assumption, call `record_question_assumption` with this `questionId`, the option(s) you are proceeding with, and your reasoning, then continue working. If you genuinely cannot proceed safely without the user's input, explain what is blocked and wait.";
+  "The user has not answered after 3 minutes and appears inactive (away from the app). Choose one of two options:\n" +
+  "1. If you can safely continue autonomously with your best assumption, call `record_question_assumption` with this `questionId`, the option(s) you are proceeding with, and your reasoning. This clears the blocking prompt and records your assumption in the sidebar for later review.\n" +
+  "2. If this question genuinely requires the user's answer before you can proceed, call `keep_question_open` with this `questionId` (and an optional `reason` explaining what is blocked) and end your turn. The question will stay open in this thread and the sidebar until they answer.";
 
 export const USER_QUESTION_OUTCOME_NOTE = {
   dismissed: "The user dismissed this question without answering. Continue without an answer.",

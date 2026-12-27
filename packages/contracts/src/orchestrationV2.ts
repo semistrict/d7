@@ -4764,7 +4764,7 @@ const OrchestrationV2InternalCommand = Schema.Union([
     fields: Schema.optional(Schema.Array(OrchestrationV2SecretRequestField)),
     secretStatus: OrchestrationV2SecretRequestStatus,
   }),
-  /** Internal: opens or closes a live D7 MCP `ask_user_question` prompt on a thread. */
+  /** Internal: opens, defers to message mode, or closes a D7 MCP `ask_user_question` prompt. */
   Schema.Struct({
     type: Schema.Literal("user_question.record"),
     commandId: CommandId,
@@ -4774,7 +4774,7 @@ const OrchestrationV2InternalCommand = Schema.Union([
     requestId: RuntimeRequestId,
     turnItemId: TurnItemId,
     questions: Schema.Array(OrchestrationV2UserInputQuestion),
-    action: Schema.Literals(["open", "close"]),
+    action: Schema.Literals(["open", "defer", "close"]),
   }),
   /** Internal so no client can mark a report sent without it being stored and sent. */
   Schema.Struct({
