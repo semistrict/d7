@@ -1,3 +1,4 @@
+import { randomToken } from "./crypto.ts";
 import type { ForgeKind } from "./forge/types.ts";
 
 function escapeHtml(value: string): string {
@@ -490,7 +491,7 @@ export function renderLinkApproval(input: {
   login: string;
   status: string;
   personal: boolean;
-  choices: ReadonlyArray<{ name: string; href: string }>;
+  choices: ReadonlyArray<{ name: string; personal: boolean; href: string }>;
   action: string;
 }) {
   const active = input.status === "active";
@@ -502,22 +503,66 @@ export function renderLinkApproval(input: {
       : input.status === "expired"
         ? "Request expired"
         : "Hotbed disconnected";
-  const choices = input.choices
-    .map(
-      ({ name, href }) =>
-        `<a class="btn btn-secondary" href="${escapeHtml(href)}">${escapeHtml(name)}</a>`,
-    )
-    .join("");
+  const label = (name: string, personal: boolean) =>
+    escapeHtml(name) + (personal ? " (personal)" : "");
+  const current = label(input.organization, input.personal);
+  const nonce = pending && input.choices.length ? randomToken() : null;
+  const workspace = nonce
+    ? `<div class="workspace">
+      <label for="workspace">Dockyard 7 workspace</label>
+      <select id="workspace" autocomplete="off" disabled>
+        <option value="" selected>${current}</option>
+        ${input.choices
+          .map(
+            ({ name, personal, href }) =>
+              `<option value="${escapeHtml(href)}">${label(name, personal)}</option>`,
+          )
+          .join("")}
+      </select>
+      <noscript>${input.choices
+        .map(
+          ({ name, personal, href }) =>
+            `<a class="btn btn-secondary" href="${escapeHtml(href)}">${label(name, personal)}</a>`,
+        )
+        .join("")}</noscript>
+      <script nonce="${nonce}">
+        const workspace = document.getElementById("workspace");
+        workspace.disabled = false;
+        workspace.addEventListener("change", () => {
+          if (!workspace.value) return;
+          workspace.disabled = true;
+          const confirm = document.querySelector('button[type="submit"]');
+          if (confirm) confirm.disabled = true;
+          location.replace(workspace.value);
+        });
+      </script>
+    </div>`
+    : `<p>Dockyard 7 workspace <strong>${current}</strong></p>`;
   return new Response(
     `<!doctype html><html lang="en"><head><meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>${title} · Dockyard 7</title>
-    <style>${SHARED_STYLES} strong {color:var(--text);overflow-wrap:anywhere} .note {overflow-wrap:anywhere}</style>
+    <style>${SHARED_STYLES}
+      strong { color: var(--text); overflow-wrap: anywhere; }
+      .note { overflow-wrap: anywhere; }
+      .workspace { margin-bottom: 20px; }
+      .workspace label { display: block; font-size: 14px; font-weight: 600; margin-bottom: 7px; }
+      .workspace select {
+        color-scheme: light dark;
+        font: 600 16px var(--font-sans);
+        border-color: var(--border-strong);
+        cursor: pointer;
+      }
+      @media (max-width: 480px) {
+        body { padding: 12px; }
+        .card { padding: 20px; }
+      }
+    </style>
     </head><body><main class="card">
     <div class="brand">Dockyard <span class="badge">7</span></div>
     <h1>${title}</h1>
-    <p>Hotbed organization <strong>${escapeHtml(input.source)}</strong><br>
-    Dockyard 7 workspace <strong>${escapeHtml(input.organization)}</strong></p>
+    <p>Hotbed organization <strong>${escapeHtml(input.source)}</strong></p>
+    ${workspace}
     ${
       pending || active
         ? `<p>Hotbed can look up links and send reviews to ${input.personal ? "all your synced threads" : "your shared and workstream threads in this workspace"}. Reviews can start agents with the thread’s permissions, including after your computer reconnects.</p>
@@ -528,8 +573,7 @@ export function renderLinkApproval(input: {
     <button class="btn" type="submit">${active ? "Disconnect Hotbed" : "Connect Hotbed"}</button></form>`
         : '<p class="error">Only a workspace administrator can manage this connection.</p>'
     }
-    ${pending ? `<a class="btn btn-secondary" href="/">Cancel</a>` : ""}
-    ${pending && choices ? `<div class="dev-box"><div class="dev-label">Other workspaces</div>${choices}</div>` : ""}`
+    ${pending ? `<a class="btn btn-secondary" href="/">Cancel</a>` : ""}`
         : "<p>Return to Hotbed to start a new request.</p>"
     }
     <p class="note">Signed in as ${escapeHtml(input.login)}</p>
@@ -540,7 +584,8 @@ export function renderLinkApproval(input: {
         "Cache-Control": "no-store",
         "Referrer-Policy": "same-origin",
         "Content-Security-Policy":
-          "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+          `default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'` +
+          (nonce ? `; script-src 'nonce-${nonce}'` : ""),
       },
     },
   );

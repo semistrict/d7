@@ -82,6 +82,7 @@ async function approval(
               return other
                 ? {
                     name: other.name,
+                    personal: other.isPersonal,
                     href: buildOrgOrigin(url, env, other.slug) + url.pathname + url.search,
                   }
                 : null;
