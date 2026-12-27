@@ -1,3 +1,4 @@
+import { DOCKYARD_THREAD_TOOLS_PATH } from "@t3tools/contracts/dockyardProtocol";
 import { ClientSettingsPatch } from "@t3tools/contracts/settings";
 import * as Schema from "effect/Schema";
 import type { DockyardTeam, OrgMemberRecord } from "../durable-objects/org-do.ts";
@@ -143,6 +144,7 @@ export async function handleDockyardRoutes(
   }
 
   if (
+    pathname === DOCKYARD_THREAD_TOOLS_PATH ||
     pathname === "/api/dockyard/live/ws" ||
     pathname === "/api/dockyard/tasks" ||
     pathname.startsWith("/api/dockyard/tasks/") ||

@@ -2290,7 +2290,31 @@ describe("Wave F: thread titles, linked thread privacy, access requests, and tar
       title: "Design",
       author: { userId: alice.userId, displayName: alice.displayName, avatarUrl: null },
     });
-    expect(await (await send("observer", "watch", "PUT"))!.json()).toMatchObject({
+    const tools = (body?: unknown, viewer = bob) =>
+      handleDockyardRoutes(
+        new Request("https://acme.d7.example/api/dockyard/thread-tools", {
+          headers: {
+            Authorization: `D7-Machine ${VALID_MACHINE_KEY}`,
+            "X-D7-Thread-Id": "observer",
+          },
+          ...(body ? { method: "POST", body: JSON.stringify(body) } : {}),
+        }),
+        env,
+        viewer,
+      );
+    expect(await (await tools())!.json()).toMatchObject({
+      tools: expect.arrayContaining([
+        expect.objectContaining({ name: "d7_watch_workstream" }),
+        expect.objectContaining({ name: "d7_unwatch_workstream" }),
+      ]),
+    });
+    const watch = { name: "d7_watch_workstream", arguments: { workstreamId: ws.id } };
+    expect((await tools(watch, { ...bob, permissions: ["threads:read"] }))?.status).toBe(403);
+    expect(
+      (await tools({ ...watch, arguments: { workstreamId: ws.id, threadId: "other" } }))?.status,
+    ).toBe(400);
+    expect((await tools({ ...watch, name: "d7_unknown" }))?.status).toBe(404);
+    expect(await (await tools(watch))!.json()).toMatchObject({
       watching: true,
       items: [note],
     });

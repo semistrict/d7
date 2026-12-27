@@ -1,0 +1,50 @@
+import type { DockyardThreadTool } from "@t3tools/contracts/dockyardProtocol";
+import type { orgStub } from "../env.ts";
+import type { Watcher } from "./workstreamWatches.ts";
+
+interface ThreadTool extends DockyardThreadTool {
+  execute: (
+    org: ReturnType<typeof orgStub>,
+    caller: Watcher,
+    args: Readonly<Record<string, unknown>>,
+  ) => Promise<Response>;
+}
+
+const watch = (watching: boolean): ThreadTool => ({
+  name: watching ? "d7_watch_workstream" : "d7_unwatch_workstream",
+  description: watching
+    ? "Wake this thread for workstream notes, tasks, checks, membership, PR changes, blockers and results across projects. Does not share this thread. Act on the returned snapshot now, then end your turn. Shared launches already notify you of their results. Stop with d7_unwatch_workstream."
+    : "Stop this thread's workstream watch, including pending launch follow-ups. Leaves links and other watchers alone.",
+  annotations: { idempotentHint: true, destructiveHint: false },
+  inputSchema: {
+    type: "object",
+    properties: { workstreamId: { type: "string", minLength: 1 } },
+    required: ["workstreamId"],
+    additionalProperties: false,
+  },
+  async execute(org, caller, args) {
+    const id = typeof args.workstreamId === "string" ? args.workstreamId.trim() : "";
+    if (!id || Object.keys(args).length !== 1)
+      return Response.json({ error: "Pass only workstreamId." }, { status: 400 });
+    const result = await org.setWorkstreamWatch(id, caller, watching);
+    return result
+      ? Response.json(result)
+      : Response.json({ error: "Active workstream not found." }, { status: 404 });
+  },
+});
+
+const tools = [watch(true), watch(false)];
+export const threadToolCatalog = tools.map(({ execute: _, ...tool }) => tool);
+
+export function callThreadTool(
+  org: ReturnType<typeof orgStub>,
+  caller: Watcher,
+  body: Record<string, unknown> | null,
+) {
+  const tool = tools.find(({ name }) => name === body?.name);
+  if (!tool) return Response.json({ error: "Unknown D7 thread tool." }, { status: 404 });
+  const args = body?.arguments;
+  if (!args || typeof args !== "object" || Array.isArray(args))
+    return Response.json({ error: "Expected a tool arguments object." }, { status: 400 });
+  return tool.execute(org, caller, args as Record<string, unknown>);
+}

@@ -26,7 +26,6 @@ export type WorkstreamOperations = {
 
 /** Who a workstream operation is made for: an agent's thread, or the voice assistant beside one. */
 export interface WorkstreamCaller {
-  readonly subagent?: boolean | undefined;
   readonly threadId: ThreadId | undefined;
   readonly provenance: (
     relevantPaths?: ReadonlyArray<string>,
@@ -128,11 +127,6 @@ export const makeWorkstreamOperations = (
       : Effect.succeed([caller.threadId]);
   };
 
-  const watch = (workstreamId: string, watching: boolean) =>
-    caller.threadId === undefined || caller.subagent
-      ? Effect.fail(invalidRequest("A top-level thread is required to watch a workstream."))
-      : client.setWorkstreamWatch(workstreamId, watching);
-
   const taskAction = Effect.fnUntraced(function* (
     input: Tool.Parameters<Tools["d7_task_action"]>,
   ): Effect.fn.Return<
@@ -214,8 +208,6 @@ export const makeWorkstreamOperations = (
 
     d7_get_workstream: ({ workstreamId }) => client.getWorkstream(workstreamId),
 
-    d7_watch_workstream: ({ workstreamId }) => watch(workstreamId, true),
-    d7_unwatch_workstream: ({ workstreamId }) => watch(workstreamId, false),
     d7_catch_up: ({ workstreamId, all }) =>
       client.catchUp(
         workstreamId !== undefined

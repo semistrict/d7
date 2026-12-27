@@ -170,6 +170,11 @@ const writingCaller = refuseReadOnlyClient.pipe(Effect.andThen(liveCaller(loadCa
 
 const orchestratingCaller = refuseReadOnlyClient.pipe(Effect.andThen(liveCaller(readCaller())));
 
+/** Cloud tools may change shared work. Apply the same limits as local D7 writes. */
+export const checkCloudThreadTool = orchestratingCaller.pipe(
+  Effect.flatMap((caller) => assertNotLinked(caller, "use D7 thread tools")),
+);
+
 const requireThreadCaller = McpInvocationContext.McpInvocationContext.pipe(
   Effect.flatMap((scope) => McpInvocationContext.requireThreadScope(scope, "This tool")),
 );

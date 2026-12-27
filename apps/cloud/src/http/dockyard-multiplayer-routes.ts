@@ -1,3 +1,5 @@
+import { DOCKYARD_THREAD_TOOLS_PATH } from "@t3tools/contracts/dockyardProtocol";
+import { callThreadTool, threadToolCatalog } from "../workstreams/threadTools.ts";
 import { orgStub, type AppEnv } from "../env.ts";
 import { formatCollaboratorPromptText, formatOrgMemberLabel } from "../lib/message-author.ts";
 import {
@@ -144,6 +146,15 @@ export async function handleDockyardMultiplayerRoutes(
     machine && watcher
       ? { machine, watcher, owner: session.userId, login: session.githubLogin }
       : undefined;
+
+  if (pathname === DOCKYARD_THREAD_TOOLS_PATH) {
+    if (!source || !canWrite)
+      return json({ error: "A thread on a linked machine with write access is required." }, 403);
+    if (method === "GET") return json({ tools: threadToolCatalog });
+    if (method === "POST")
+      return callThreadTool(orgDo, source, await readOptionalJsonObject(request));
+    return json({ error: "Method not allowed." }, 405);
+  }
 
   const watchMatch = /^\/api\/dockyard\/workstreams\/([^/]+)\/watch$/.exec(pathname);
   if (watchMatch?.[1]) {

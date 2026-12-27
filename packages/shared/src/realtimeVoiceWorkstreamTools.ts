@@ -50,7 +50,7 @@ interface WorkstreamVoiceTool {
   readonly required?: ReadonlyArray<string>;
 }
 
-/** The voice form of every tool in the server's `DockyardTaskToolkit`, which runs them all. */
+/** Workstream operations available in a voice session. */
 const TOOLS = {
   d7_list_workstreams: {
     status: "Listing workstreams…",
@@ -289,6 +289,8 @@ const TOOLS = {
     required: ["workstreamId", "itemId", "action"],
   },
 } satisfies Readonly<Record<string, WorkstreamVoiceTool>>;
+
+export type VoiceWorkstreamToolName = keyof typeof TOOLS;
 
 const ENTRIES = Object.entries<WorkstreamVoiceTool>(TOOLS);
 

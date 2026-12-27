@@ -248,41 +248,6 @@ const GetWorkstreamTool = Tool.make("d7_get_workstream", {
   .annotate(Tool.OpenWorld, true)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenWhenDockyardUnlinked);
 
-const canWatch = () =>
-  McpInvocationContext.hiddenWithoutDockyardThread() && McpInvocationContext.hiddenFromSubagents();
-
-const watchOptions = {
-  parameters: Schema.Struct({ workstreamId: TrimmedNonEmptyString }),
-  success: Schema.Record(Schema.String, Schema.Unknown),
-  failure: OrchestratorMcpFailure,
-  failureMode: "return" as const,
-  dependencies,
-};
-
-const WatchWorkstreamTool = Tool.make("d7_watch_workstream", {
-  ...watchOptions,
-  description:
-    "Wake this thread for workstream notes, tasks, checks, membership, PR changes, blockers and results across projects. Does not share this thread. Act on the returned snapshot now, then end your turn. Shared launches already notify you of their results. Stop with d7_unwatch_workstream.",
-})
-  .annotate(Tool.Title, "Watch workstream")
-  .annotate(Tool.Readonly, false)
-  .annotate(Tool.Destructive, false)
-  .annotate(Tool.Idempotent, true)
-  .annotate(Tool.OpenWorld, true)
-  .annotate(McpSchema.EnabledWhen, canWatch);
-
-const UnwatchWorkstreamTool = Tool.make("d7_unwatch_workstream", {
-  ...watchOptions,
-  description:
-    "Stop this thread's workstream watch, including pending launch follow-ups. Leaves links and other watchers alone.",
-})
-  .annotate(Tool.Title, "Stop watching workstream")
-  .annotate(Tool.Readonly, false)
-  .annotate(Tool.Destructive, false)
-  .annotate(Tool.Idempotent, true)
-  .annotate(Tool.OpenWorld, true)
-  .annotate(McpSchema.EnabledWhen, canWatch);
-
 const CatchUpTool = Tool.make("d7_catch_up", {
   description:
     "Where work stands: done, in progress, blocked, needs the user, and pull requests with CI and review state. Use it for 'catch me up' or 'where is this at?' and to hand work over. Covers this thread's workstreams, or all active ones of the user when it has none.",
@@ -582,8 +547,6 @@ export const DockyardTaskToolkit = Toolkit.make(
   ListWorkstreamsTool,
   CreateWorkstreamTool,
   GetWorkstreamTool,
-  WatchWorkstreamTool,
-  UnwatchWorkstreamTool,
   CatchUpTool,
   UpdateWorkstreamTool,
   MergeWorkstreamsTool,

@@ -84,6 +84,7 @@ const utf8Bytes = (value: unknown): number => {
 export const make = (
   tools: () => ReadonlyArray<SearchableTool>,
   announceListChanged: () => Effect.Effect<void>,
+  additional: Effect.Effect<ReadonlyArray<SearchableTool>> = Effect.succeed([]),
 ) => {
   const loaded = new Map<string, Set<string>>();
   const load = (providerSessionId: string, names: ReadonlyArray<string>) => {
@@ -105,7 +106,7 @@ export const make = (
       ) {
         terms.push("schedule_task");
       }
-      const enabled = tools().filter(
+      const enabled = [...tools(), ...(yield* additional)].filter(
         (tool) =>
           tool.name !== TOOL_SEARCH &&
           tool.name !== TOOL_CALL &&

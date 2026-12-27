@@ -1,3 +1,8 @@
+import {
+  DOCKYARD_THREAD_TOOLS_PATH,
+  DockyardThreadTool,
+} from "@t3tools/contracts/dockyardProtocol";
+import * as Cache from "effect/Cache";
 import type { ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestrationV2";
@@ -17,8 +22,16 @@ import * as ProjectService from "../project/ProjectService.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as WorkspaceFolders from "../workspace/WorkspaceFolders.ts";
-import { type DockyardJsonObject, makeDockyardApi, parseReply } from "./dockyardApi.ts";
+import {
+  CallingThread,
+  type DockyardJsonObject,
+  makeDockyardApi,
+  parseReply,
+} from "./dockyardApi.ts";
 
+const decodeThreadTools = Schema.decodeUnknownEffect(
+  Schema.Struct({ tools: Schema.Array(DockyardThreadTool).check(Schema.isMaxLength(64)) }),
+);
 const WORKSTREAMS_PATH = "/api/dockyard/workstreams";
 const MAX_DIRTY_FILES = 20;
 const MAX_RELEVANT_PATHS = 20;
@@ -434,7 +447,13 @@ export class DockyardTaskClient extends Context.Service<
       readonly includeThreads?: boolean | undefined;
     }) => DockyardReply;
     readonly createWorkstream: (payload: DockyardCreateWorkstreamPayload) => DockyardReply;
-    readonly setWorkstreamWatch: (workstreamId: string, watching: boolean) => DockyardReply;
+    readonly listThreadTools: (
+      threadId: ThreadId,
+    ) => Effect.Effect<ReadonlyArray<DockyardThreadTool>>;
+    readonly callThreadTool: (
+      name: string,
+      args: Readonly<Record<string, unknown>>,
+    ) => DockyardReply;
     readonly getWorkstream: (workstreamId: string) => DockyardReply;
     readonly updateWorkstream: (
       workstreamId: string,
@@ -494,6 +513,20 @@ export class DockyardTaskClient extends Context.Service<
 
 const make = Effect.gen(function* () {
   const { credentials, request, requestJson } = yield* makeDockyardApi;
+  // A new thread gets a fresh list. Repeated deferred searches share its lookup.
+  const catalogs = yield* Cache.makeWith(
+    (threadId: ThreadId) =>
+      requestJson("GET", DOCKYARD_THREAD_TOOLS_PATH).pipe(
+        Effect.provideService(CallingThread, threadId),
+        Effect.flatMap(decodeThreadTools),
+        Effect.map(({ tools }) => tools),
+        Effect.timeout("2 seconds"),
+      ),
+    {
+      capacity: 256,
+      timeToLive: (exit) => (exit._tag === "Success" ? "5 minutes" : "5 seconds"),
+    },
+  );
   const pathService = yield* Path.Path;
   const orchestrator = yield* Effect.serviceOption(Orchestrator.OrchestratorV2);
   const serverEnvironment = yield* Effect.serviceOption(ServerEnvironment.ServerEnvironment);
@@ -796,13 +829,11 @@ const make = Effect.gen(function* () {
     createWorkstream: Effect.fn("DockyardTaskClient.createWorkstream")(function* (payload) {
       return yield* requestJson("POST", WORKSTREAMS_PATH, payload);
     }),
-    setWorkstreamWatch: Effect.fn("DockyardTaskClient.setWorkstreamWatch")(
-      function* (workstreamId, watching) {
-        return yield* requestJson(
-          watching ? "PUT" : "DELETE",
-          workstreamPath(workstreamId, "watch"),
-        );
-      },
+    listThreadTools: Effect.fn("DockyardTaskClient.listThreadTools")((threadId) =>
+      Cache.get(catalogs, threadId).pipe(Effect.orElseSucceed(() => [])),
+    ),
+    callThreadTool: Effect.fn("DockyardTaskClient.callThreadTool")((name, args) =>
+      requestJson("POST", DOCKYARD_THREAD_TOOLS_PATH, { name, arguments: args }),
     ),
     getWorkstream: Effect.fn("DockyardTaskClient.getWorkstream")(function* (workstreamId) {
       return yield* requestJson("GET", workstreamPath(workstreamId));

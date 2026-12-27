@@ -22,7 +22,6 @@ const run =
       const client = yield* DockyardTaskClient.DockyardTaskClient;
       const operations: WorkstreamOperations = makeWorkstreamOperations(client, {
         threadId: scope.thread?.threadId,
-        subagent: scope.thread?.subagent,
         provenance: (relevantPaths) => client.collectProvenance(scope, relevantPaths),
       });
       return yield* operations[name](input).pipe(
@@ -38,8 +37,6 @@ const handlers = {
   d7_list_workstreams: read("d7_list_workstreams"),
   d7_create_workstream: write("d7_create_workstream", "create D7 workstreams"),
   d7_get_workstream: read("d7_get_workstream"),
-  d7_watch_workstream: write("d7_watch_workstream", "watch D7 workstreams"),
-  d7_unwatch_workstream: write("d7_unwatch_workstream", "stop watching D7 workstreams"),
   d7_catch_up: read("d7_catch_up"),
   d7_merge_workstreams: write("d7_merge_workstreams", "merge D7 workstreams"),
   d7_update_workstream: write("d7_update_workstream", "update D7 workstreams"),

@@ -78,6 +78,7 @@ import {
 import { sidePanelsNote } from "../../apps/server/src/sidePanels/threadSidePanels.ts";
 import { AttachmentToolkit } from "../../apps/server/src/mcp/toolkits/attachment/tools.ts";
 import { DeviceToolkit } from "../../apps/server/src/mcp/toolkits/device/tools.ts";
+import { threadToolCatalog } from "../../apps/cloud/src/workstreams/threadTools.ts";
 import { DockyardTaskToolkit } from "../../apps/server/src/mcp/toolkits/dockyardTask/tools.ts";
 import { FeedbackToolkit } from "../../apps/server/src/mcp/toolkits/feedback/tools.ts";
 import {
@@ -607,11 +608,18 @@ const t3InputDecoders = new Map(
     ),
   ]),
 );
-const t3Tools: ReadonlyArray<ApiTool> = t3SourceTools.map((tool) => ({
-  name: `${T3_PREFIX}${tool.name}`,
-  description: Tool.getDescription(tool) ?? "",
-  input_schema: advertisedJsonSchema(tool),
-}));
+const t3Tools: ReadonlyArray<ApiTool> = [
+  ...t3SourceTools.map((tool) => ({
+    name: `${T3_PREFIX}${tool.name}`,
+    description: Tool.getDescription(tool) ?? "",
+    input_schema: advertisedJsonSchema(tool),
+  })),
+  ...threadToolCatalog.map(({ name, description, inputSchema }) => ({
+    name: T3_PREFIX + name,
+    description,
+    input_schema: inputSchema,
+  })),
+];
 // T3 gates these on the `preview` capability, which agent browser access decides.
 const PREVIEW_TOOLS = new Set(
   [PreviewToolkit, PreviewControlsToolkit].flatMap((toolkit) =>
@@ -651,6 +659,7 @@ const pastedSecret = (name: string, input: Readonly<Record<string, unknown>>) =>
   savesPastedSecrets && name === "request_secret" && typeof input.value === "string";
 // T3 does not offer these to a delegated child, so its harness never lists them.
 const hiddenFromSubagents = enabledWhen(McpInvocationContext.hiddenFromSubagents);
+for (const tool of threadToolCatalog) hiddenFromSubagents.add(T3_PREFIX + tool.name);
 const defaultAgentFeedback = DEFAULT_SERVER_SETTINGS.agentFeedback.mode;
 const hiddenWhileFeedbackOff = enabledWhen(McpInvocationContext.hiddenWhileFeedbackOff);
 // T3 lists PR and CI tools only to a thread whose project is on a forge it reads.
@@ -3553,7 +3562,8 @@ export const claudeCodeGap = ({ setup, prompt, promptContext, expect }: McpToolU
   const alternatives = [expect, ...(expect.anyOf ?? [])];
   if (expect.shellMust ?? expect.shellMustNot ?? expect.secret ?? expect.device)
     return "it grades shell commands";
-  const offered = (tool: string) => t3InputDecoders.has(tool) || CLAUDE_CODE_TOOLS.includes(tool);
+  const offered = (tool: string) =>
+    t3Tools.some(({ name }) => name === T3_PREFIX + tool) || CLAUDE_CODE_TOOLS.includes(tool);
   const missing = alternatives
     .flatMap(toolsNeeded)
     .find((tools) => !tools.split("|").some(offered));

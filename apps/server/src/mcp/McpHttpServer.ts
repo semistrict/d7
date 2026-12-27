@@ -94,6 +94,7 @@ import * as Feedback from "../feedback/FeedbackService.ts";
 import * as DockyardLink from "../cloud/DockyardLink.ts";
 import * as FlamingoClient from "../cloud/FlamingoClient.ts";
 import * as ThreadFlamingo from "../sidePanels/ThreadFlamingo.ts";
+import { CallingThread } from "../cloud/dockyardApi.ts";
 import * as DockyardTaskClient from "../cloud/DockyardTaskClient.ts";
 import * as DockyardTaskHandlers from "./toolkits/dockyardTask/handlers.ts";
 import { DockyardTaskToolkit } from "./toolkits/dockyardTask/tools.ts";
@@ -1715,9 +1716,73 @@ const layerTerminalToolkit = servedToolkitRegistration(
   TerminalHandlers.layer,
 ).pipe(Layer.provide(ThreadTerminals.layer));
 
-export const layerDockyardTaskToolkit = servedToolkitRegistration(
-  DockyardTaskToolkit,
-  DockyardTaskHandlers.layer,
+const cloudThread = Effect.gen(function* () {
+  const scope = Option.getOrUndefined(
+    yield* Effect.serviceOption(McpInvocationContext.McpInvocationContext),
+  );
+  return scope?.dockyardLinked && scope.capabilities.has("orchestration") && !scope.thread?.subagent
+    ? scope.thread
+    : undefined;
+});
+
+const cloudTools = Effect.fn("McpHttpServer.cloudTools")(function* (
+  client: DockyardTaskClient.DockyardTaskClient["Service"],
+) {
+  const thread = yield* cloudThread;
+  if (!thread) return [];
+  const tools = yield* client.listThreadTools(thread.threadId);
+  return tools.filter(({ name }) => !Object.hasOwn(DockyardTaskToolkit.tools, name));
+});
+
+const registerCloudTools = Effect.gen(function* () {
+  const client = yield* DockyardTaskClient.DockyardTaskClient;
+  const list = cloudTools(client);
+  yield* McpServer.registerToolSource({
+    owns: (name) => name.startsWith("d7_"),
+    list: list.pipe(
+      Effect.map((tools) =>
+        tools.map(
+          (tool) =>
+            new McpSchema.Tool({
+              ...tool,
+              annotations: { ...tool.annotations, readOnlyHint: false, openWorldHint: true },
+            }),
+        ),
+      ),
+    ),
+    call: Effect.fn("McpHttpServer.callCloudTool")(function* (name, payload) {
+      const thread = yield* cloudThread;
+      if (!thread) return yield* new Cause.NoSuchElementError();
+      const tool = (yield* list).find((candidate) => candidate.name === name);
+      if (!tool) return yield* new Cause.NoSuchElementError();
+      const args = withoutUndeclaredToolSummary(payload, tool.inputSchema);
+      return yield* McpToolAccess.checkCloudThreadTool.pipe(
+        Effect.andThen(client.callThreadTool(name, args)),
+        Effect.provideService(CallingThread, thread.threadId),
+        Effect.match({
+          onSuccess: (result) =>
+            new McpSchema.CallToolResult({
+              content: [{ type: "text", text: encodeJsonText(result) }],
+              structuredContent: result,
+            }),
+          onFailure: (error) =>
+            new McpSchema.CallToolResult({
+              isError: true,
+              content: [{ type: "text", text: error.message }],
+            }),
+        }),
+      );
+    }),
+  });
+});
+
+export const layerDockyardTaskToolkit = Layer.merge(
+  servedToolkitRegistration(DockyardTaskToolkit, DockyardTaskHandlers.layer),
+  Layer.effectDiscard(registerCloudTools).pipe(
+    Layer.provide(
+      provideRegistrationServices<ThreadManagementService.ThreadManagementService>().layer,
+    ),
+  ),
 ).pipe(Layer.provide(DockyardTaskClient.layer));
 
 const layerWorktreeToolkitRegistration = servedToolkitRegistration(
@@ -1886,6 +1951,7 @@ const layerToolExposure = Layer.effect(
   McpToolExposure.McpToolExposure,
   Effect.gen(function* () {
     const server = yield* McpServer.McpServer;
+    const dockyard = yield* Effect.serviceOption(DockyardTaskClient.DockyardTaskClient);
     return McpToolExposure.make(
       () =>
         server.tools.map(({ tool, annotations }) => ({
@@ -1902,6 +1968,7 @@ const layerToolExposure = Layer.effect(
           },
         })),
       () => server.notifications["notifications/tools/list_changed"]({}),
+      Option.isSome(dockyard) ? cloudTools(dockyard.value) : Effect.succeed([]),
     );
   }),
 );
@@ -2346,7 +2413,7 @@ export const layer = layerMcpTransport(
   Layer.mergeAll(
     layerTools,
     layerDockyardTaskToolkit,
-    layerToolSearch,
+    layerToolSearch.pipe(Layer.provide(DockyardTaskClient.layer)),
     layerOrbTools,
     layerMilestoneEvents,
   ).pipe(

@@ -31,6 +31,27 @@ export const DOCKYARD_THREADS_PING = "d7-threads-ping";
 export const DOCKYARD_THREADS_PONG = "d7-threads-pong";
 export const DOCKYARD_PROTOCOL_VERSION = 1;
 
+export const DOCKYARD_THREAD_TOOLS_PATH = "/api/dockyard/thread-tools";
+export const DockyardThreadTool = Schema.Struct({
+  name: Schema.String.check(Schema.isPattern(/^d7_[a-z][a-z0-9_]{0,60}$/)),
+  description: TrimmedNonEmptyString.check(Schema.isMaxLength(2048)),
+  annotations: Schema.optional(
+    Schema.Struct({
+      idempotentHint: Schema.Boolean,
+      destructiveHint: Schema.Boolean,
+    }),
+  ),
+  inputSchema: Schema.StructWithRest(
+    Schema.Struct({
+      type: Schema.Literal("object"),
+      properties: Schema.Record(Schema.String, Schema.Record(Schema.String, Schema.Unknown)),
+      required: Schema.optional(Schema.Array(Schema.String)),
+    }),
+    [Schema.Record(Schema.String, Schema.Unknown)],
+  ),
+});
+export type DockyardThreadTool = typeof DockyardThreadTool.Type;
+
 export const WORKSTREAM_WATCH_PREFIX = "workstream-watch:";
 export const DeliveryId = TrimmedNonEmptyString.check(Schema.isMaxLength(200));
 export type DeliveryId = typeof DeliveryId.Type;

@@ -671,7 +671,7 @@ it.effect("d7_list_tasks forwards filters and maps HTTP errors cleanly", () =>
 );
 
 it.effect(
-  "hides D7 task tools when DockyardLink.credentials returns null and shows them when linked",
+  "discovers new D7 tools per linked thread, including deferred calls, without restarting",
   () =>
     Effect.scoped(
       Effect.gen(function* () {
@@ -700,16 +700,29 @@ it.effect(
           McpSessionRegistry.layer.pipe(Layer.provide(envLayer), Layer.provide(NodeCrypto.layer)),
         );
         const registry = Context.get(registryContext, McpSessionRegistry.McpSessionRegistry);
-        const issued = yield* registry.issue({
-          threadId: TEST_THREAD_ID,
-          providerInstanceId: ProviderInstanceId.make("codex"),
-          capabilities: new Set(["orchestration"]),
+        const offered = (name: string) => ({
+          name,
+          description: "Review design notes",
+          inputSchema: {
+            type: "object",
+            properties: { workstreamId: { type: "string" } },
+            required: ["workstreamId"],
+          },
         });
-        const token = issued.config.authorizationHeader.slice("Bearer ".length);
-
-        const http = makeMockHttpClient(() => ({ status: 200, body: { tasks: [] } }));
+        let catalog = [offered("d7_watch_workstream")];
+        const http = makeMockHttpClient((request) => {
+          if (request.url !== "https://d7.example.test/api/dockyard/thread-tools")
+            return { status: 404, body: {} };
+          return {
+            status: 200,
+            body: request.method === "GET" ? { tools: catalog } : { delivered: true },
+          };
+        });
         const serverLayer = McpHttpServer.layerMcpTransport(
-          McpHttpServer.layerDockyardTaskToolkit,
+          Layer.merge(
+            McpHttpServer.layerDockyardTaskToolkit,
+            McpHttpServer.layerToolSearch.pipe(Layer.provide(DockyardTaskClient.layer)),
+          ),
         ).pipe(
           Layer.provide(dockyardLinkLayer),
           Layer.provide(http.layer),
@@ -725,55 +738,115 @@ it.effect(
         );
 
         const httpClient = yield* HttpClient.HttpClient;
-        const listTools = Effect.gen(function* () {
-          const headers = {
-            accept: "application/json, text/event-stream",
-            authorization: `Bearer ${token}`,
-          };
-          const init = yield* httpClient.post("/mcp", {
-            headers,
-            body: HttpBody.text(
-              JSON.stringify({
-                jsonrpc: "2.0",
-                id: 1,
-                method: "initialize",
-                params: {
-                  protocolVersion: "2025-06-18",
-                  capabilities: {},
-                  clientInfo: { name: "probe", version: "1.0.0" },
-                },
-              }),
-              "application/json",
-            ),
+        const rpc = (
+          credential: string,
+          method = "tools/list",
+          params: object = {},
+          proxy = false,
+        ) =>
+          Effect.gen(function* () {
+            const headers = {
+              accept: "application/json, text/event-stream",
+              authorization: `Bearer ${credential}`,
+              ...(proxy ? { "t3-tool-exposure": "deferred-proxy" } : {}),
+            };
+            const init = yield* httpClient.post("/mcp", {
+              headers,
+              body: HttpBody.text(
+                JSON.stringify({
+                  jsonrpc: "2.0",
+                  id: 1,
+                  method: "initialize",
+                  params: {
+                    protocolVersion: "2025-06-18",
+                    capabilities: {},
+                    clientInfo: { name: "probe", version: "1.0.0" },
+                  },
+                }),
+                "application/json",
+              ),
+            });
+            const response = yield* httpClient.post("/mcp", {
+              headers: {
+                ...headers,
+                "mcp-session-id": init.headers["mcp-session-id"]!,
+                "mcp-protocol-version": "2025-06-18",
+              },
+              body: HttpBody.text(
+                JSON.stringify({ jsonrpc: "2.0", id: 2, method, params }),
+                "application/json",
+              ),
+            });
+            const text = yield* response.text;
+            const messages = text.startsWith("data:")
+              ? text
+                  .split("\n")
+                  .filter((line) => line.startsWith("data:"))
+                  .map((line) => JSON.parse(line.slice(5)) as { readonly id?: number })
+              : [JSON.parse(text) as { readonly id?: number }];
+            return messages.find((message) => message.id === 2) as {
+              readonly result?: { readonly tools?: ReadonlyArray<{ readonly name: string }> };
+            };
           });
-          const response = yield* httpClient.post("/mcp", {
-            headers: {
-              ...headers,
-              "mcp-session-id": init.headers["mcp-session-id"]!,
-              "mcp-protocol-version": "2025-06-18",
-            },
-            body: HttpBody.text(
-              JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} }),
-              "application/json",
-            ),
-          });
-          const text = yield* response.text;
-          const messages = text.startsWith("data:")
-            ? text
-                .split("\n")
-                .filter((line) => line.startsWith("data:"))
-                .map((line) => JSON.parse(line.slice(5)) as { readonly id?: number })
-            : [JSON.parse(text) as { readonly id?: number }];
-          const match = messages.find((message) => message.id === 2) as {
-            readonly result?: { readonly tools?: ReadonlyArray<{ readonly name: string }> };
-          };
-          return match.result?.tools?.map((tool) => tool.name) ?? [];
-        });
-
-        expect(yield* listTools).toEqual([]);
-
+        const listed = (credential: string) =>
+          rpc(credential).pipe(
+            Effect.map((response) => response.result?.tools?.map((tool) => tool.name)),
+          );
+        const issue = (id: string, subagent = false) =>
+          registry
+            .issue({
+              threadId: ThreadId.make(id),
+              providerInstanceId:
+                McpToolAccessTestkit.liveThreadShell(TEST_THREAD_ID).providerInstanceId,
+              capabilities: new Set(["orchestration"]),
+              subagent,
+            })
+            .pipe(Effect.map(({ config }) => config.authorizationHeader.slice("Bearer ".length)));
+        const token = yield* issue(TEST_THREAD_ID);
+        const local = Object.keys(DockyardTaskToolkit.tools);
+        expect(yield* listed(token)).toEqual([]);
+        expect(http.requests).toEqual([]);
         yield* Ref.set(credentialsRef, makeCredentials());
-        expect(yield* listTools).toEqual(Object.keys(DockyardTaskToolkit.tools));
+        expect(yield* listed(token)).toEqual([...local, "d7_watch_workstream"]);
+        const watch = { name: "d7_watch_workstream", arguments: { workstreamId: "ws_1" } };
+        expect(yield* rpc(token, "tools/call", watch)).toMatchObject({
+          result: { structuredContent: { delivered: true } },
+        });
+        expect(http.requests.at(-1)).toMatchObject({
+          method: "POST",
+          headers: { "x-d7-thread-id": TEST_THREAD_ID },
+          body: watch,
+        });
+        catalog = [offered("d7_design_decisions"), offered("d7_get_workstream")];
+        const fresh = yield* issue("fresh");
+        expect(yield* listed(fresh)).toEqual([...local, "d7_design_decisions"]);
+        const search = yield* rpc(
+          fresh,
+          "tools/call",
+          { name: "tool_search", arguments: { query: "d7_design_decisions" } },
+          true,
+        );
+        expect(JSON.stringify(search)).toContain("d7_design_decisions");
+        const call = { name: "d7_design_decisions", arguments: { workstreamId: "ws_1" } };
+        expect(
+          yield* rpc(fresh, "tools/call", { name: "tool_call", arguments: call }, true),
+        ).toMatchObject({ result: { structuredContent: { delivered: true } } });
+        expect(http.requests.at(-1)).toMatchObject({
+          method: "POST",
+          headers: { "x-d7-thread-id": "fresh" },
+          body: call,
+        });
+        expect(http.requests.filter((req) => req.method === "GET")).toHaveLength(2);
+        catalog = [offered("t3_thread_launch")];
+        const malformed = yield* issue("malformed");
+        expect(yield* listed(malformed)).toEqual(local);
+        expect(yield* rpc(malformed, "tools/call", call)).toHaveProperty("error");
+        const child = yield* issue("child", true);
+        expect(yield* listed(child)).toEqual(local);
+        expect(yield* rpc(child, "tools/call", call)).toHaveProperty("error");
+        yield* Ref.set(credentialsRef, null);
+        expect(yield* rpc(fresh, "tools/call", call)).toHaveProperty("error");
+        expect(http.requests.filter((req) => req.method === "POST")).toHaveLength(2);
       }),
     ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
@@ -792,9 +865,6 @@ it.effect(
         }
         if (parsed.pathname === "/api/dockyard/workstreams/ws_1" && request.method === "GET") {
           return { status: 200, body: { workstream: { id: "ws_1" }, items: [], threads: [] } };
-        }
-        if (parsed.pathname === "/api/dockyard/workstreams/ws_1/watch") {
-          return { status: 200, body: { watching: request.method === "PUT" } };
         }
         if (parsed.pathname === "/api/dockyard/workstreams/ws_1" && request.method === "PATCH") {
           return { status: 200, body: { workstream: { id: "ws_1", status: "paused" } } };
@@ -871,12 +941,6 @@ it.effect(
           ],
           failed: [],
         });
-        expect(yield* callTool("d7_watch_workstream", { workstreamId: "ws_1" })).toEqual({
-          watching: true,
-        });
-        expect(yield* callTool("d7_unwatch_workstream", { workstreamId: "ws_1" })).toEqual({
-          watching: false,
-        });
       }).pipe(Effect.provide(testLayer));
 
       expect(
@@ -891,11 +955,9 @@ it.effect(
         "PATCH /api/dockyard/workstreams/ws_1",
         "POST /api/dockyard/workstreams/ws_1/items",
         "POST /api/dockyard/workstreams/ws_1/threads",
-        "PUT /api/dockyard/workstreams/ws_1/watch",
-        "DELETE /api/dockyard/workstreams/ws_1/watch",
       ]);
       expect(http.requests.slice(4).map((r) => r.headers["x-d7-thread-id"])).toEqual(
-        Array(4).fill(TEST_THREAD_ID),
+        Array(2).fill(TEST_THREAD_ID),
       );
       expect(http.requests[0]?.body).toMatchObject({
         projectRepos: ["semistrict/d7"],

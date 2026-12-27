@@ -1,4 +1,8 @@
 import {
+  WORKSTREAM_TOOL_STATUS_LABELS,
+  type VoiceWorkstreamToolName,
+} from "@t3tools/shared/realtimeVoiceWorkstreamTools";
+import {
   type AuthEnvironmentScope,
   AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
@@ -25,11 +29,13 @@ const decodeInput = Record.map(tools, (tool) =>
   Schema.decodeUnknownEffect<Schema.Decoder<unknown>>(tool.parametersSchema),
 );
 
-export const isWorkstreamTool = (name: string): name is WorkstreamToolName =>
-  Object.hasOwn(tools, name);
+export const isWorkstreamTool = (name: string): name is VoiceWorkstreamToolName =>
+  Object.hasOwn(WORKSTREAM_TOOL_STATUS_LABELS, name);
 
-export const workstreamToolScope = (name: WorkstreamToolName): AuthEnvironmentScope =>
-  Context.get(tools[name].annotations, Tool.Readonly)
+const isLocal = (name: string): name is WorkstreamToolName => Object.hasOwn(tools, name);
+
+export const workstreamToolScope = (name: VoiceWorkstreamToolName): AuthEnvironmentScope =>
+  isLocal(name) && Context.get(tools[name].annotations, Tool.Readonly)
     ? AuthOrchestrationReadScope
     : AuthOrchestrationOperateScope;
 
@@ -53,14 +59,22 @@ function withoutBlanks(value: unknown, name: WorkstreamToolName): unknown {
   return kept;
 }
 
-export const runWorkstreamTool = Effect.fn("voiceWorkstreamTools.runWorkstreamTool")(function* <
-  Name extends WorkstreamToolName,
->(
+export const runWorkstreamTool = Effect.fn("voiceWorkstreamTools.runWorkstreamTool")(function* (
   client: DockyardTaskClient.DockyardTaskClient["Service"],
-  name: Name,
+  name: VoiceWorkstreamToolName,
   args: Record<string, unknown>,
   { threadId, projectId }: Pick<RealtimeVoiceToolRequest, "threadId" | "projectId">,
 ) {
+  if (!isLocal(name)) {
+    if (!threadId)
+      return yield* new OrchestratorMcpFailure({
+        code: "invalid_request",
+        message: "Open a thread to use this tool.",
+      });
+    return yield* client
+      .callThreadTool(name, args)
+      .pipe(Effect.provideService(CallingThread, threadId));
+  }
   // An unknown argument is refused: ignored, it would let the call act on the active thread instead.
   const input = yield* decodeInput[name](withoutBlanks(args, name), {
     onExcessProperty: "error",
@@ -80,7 +94,15 @@ export const runWorkstreamTool = Effect.fn("voiceWorkstreamTools.runWorkstreamTo
         agentName: "Orb",
       }),
   });
-  return yield* operations[name](input as Tool.Parameters<(typeof tools)[Name]>).pipe(
+  return yield* runLocal(operations, name, input).pipe(
     Effect.provideService(CallingThread, threadId),
   );
 });
+
+function runLocal<Name extends WorkstreamToolName>(
+  operations: ReturnType<typeof makeWorkstreamOperations>,
+  name: Name,
+  input: unknown,
+) {
+  return operations[name](input as Tool.Parameters<(typeof tools)[Name]>);
+}
