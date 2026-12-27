@@ -1,0 +1,193 @@
+import { defineSchema, defineTable, v, type Infer } from "@lunora/server";
+import {
+  createShardCtxDb,
+  runShardMigrations,
+  type SchemaLike,
+  type SqlExec,
+} from "@lunora/shard-engine";
+import { runSqlMigrations } from "../db/migrate.ts";
+
+const nullableText = v.union(v.string(), v.null());
+const nullableNumber = v.union(v.number(), v.null());
+
+const schema = defineSchema({
+  workstreams: defineTable({
+    title: v.string(),
+    goal: v.string(),
+    status: v.string(),
+    template: v.string(),
+    team_id: nullableText,
+    team_slug: nullableText,
+    project_repos_json: v.string(),
+    participant_user_ids_json: v.string(),
+    participant_team_ids_json: v.string(),
+    created_by_user_id: v.string(),
+    created_at: v.number(),
+    updated_at: v.number(),
+  })
+    .commitOrdered()
+    .index("byTeam", ["team_slug"]),
+  workstreamItems: defineTable({
+    workstream_id: v.string(),
+    kind: v.string(),
+    title: v.string(),
+    body: v.string(),
+    status: nullableText,
+    author_user_id: v.string(),
+    author_display_name: v.string(),
+    author_avatar_url: nullableText,
+    created_at: v.number(),
+    updated_at: v.number(),
+    prompt: v.optional(nullableText),
+    filing_state: v.string(),
+    auto_file_at: v.optional(nullableNumber),
+    provenance_json: v.optional(nullableText),
+    schedule_json: v.optional(nullableText),
+    due_at: v.optional(nullableNumber),
+    depends_on_task_id: v.optional(nullableText),
+    schedule_state: v.string(),
+    claimed_by_user_id: v.optional(nullableText),
+    claimed_by_display_name: v.optional(nullableText),
+    claimed_by_avatar_url: v.optional(nullableText),
+    claimed_at: v.optional(nullableNumber),
+    claim_expires_at: v.optional(nullableNumber),
+    linked_thread_id: v.optional(nullableText),
+    linked_environment_id: v.optional(nullableText),
+    completed_by_user_id: v.optional(nullableText),
+    completed_by_display_name: v.optional(nullableText),
+    completed_by_avatar_url: v.optional(nullableText),
+    completed_at: v.optional(nullableNumber),
+    outcome_summary: v.optional(nullableText),
+  })
+    .index("byWorkstream", ["workstream_id", "created_at"])
+    .index("byFiling", ["filing_state", "auto_file_at"])
+    .index("bySchedule", ["schedule_state", "due_at"])
+    .index("byDependency", ["depends_on_task_id"])
+    .index("byClaim", ["claimed_by_user_id"]),
+  workstreamThreads: defineTable({
+    workstream_id: v.string(),
+    thread_id: v.string(),
+    environment_id: nullableText,
+    title: v.string(),
+    owner_user_id: v.string(),
+    owner_display_name: v.string(),
+    branch: nullableText,
+    linked_at: v.number(),
+  })
+    .index("byWorkstream", ["workstream_id", "linked_at"])
+    .index("byThread", ["thread_id"]),
+  workstreamWatches: defineTable({
+    workstream: v.string(),
+    machine: v.string(),
+    watcher: v.string(),
+    owner: v.string(),
+    login: v.string(),
+    ongoing: v.number(),
+    launches: v.string(),
+    changes: v.string(),
+    delivery: nullableText,
+    due: nullableNumber,
+  })
+    .index("byWatcher", ["workstream", "machine", "watcher"])
+    .index("byDue", ["due"])
+    .index("byDelivery", ["delivery"]),
+  workstreamReports: defineTable({
+    thread_id: v.string(),
+    status: v.string(),
+    finished_at: nullableNumber,
+    pull_requests_json: v.string(),
+    recap_json: nullableText,
+  }).index("byThread", ["thread_id"]),
+});
+
+type Tables = typeof schema.tables;
+type Projection<T extends keyof Tables> = {
+  [K in keyof Tables[T]["shape"]]: Exclude<Infer<Tables[T]["shape"][K]>, undefined>;
+};
+
+export type WorkstreamRow = Projection<"workstreams"> & { id: string; sync_revision: number };
+export type WorkstreamItemRow = Projection<"workstreamItems"> & { id: string };
+export type WorkstreamThreadRow = Projection<"workstreamThreads">;
+export type WorkstreamWatchRow = Projection<"workstreamWatches"> & { id: string };
+export type WorkstreamReportRow = Projection<"workstreamReports">;
+
+// The engine accepts the server builder at runtime but its generic trigger context is narrower.
+const shardSchema = schema as unknown as SchemaLike;
+
+export const linkId = (workstream: string, thread: string) => workstream + ":" + thread;
+
+function importTable(table: keyof typeof schema.tables, legacy: string, id: string, time: string) {
+  const fields = Object.keys(schema.tables[table].shape);
+  const pairs = fields.map((field) => `'${field}', ${field}`);
+  const columns = fields.map((field) => `json_extract(__doc__, '$.${field}') AS ${field}`);
+  if (table === "workstreams") {
+    pairs.push("'_commitSeq', 0");
+    columns.push("json_extract(__doc__, '$._commitSeq') AS sync_revision");
+  }
+  if (table === "workstreams" || table === "workstreamItems" || table === "workstreamWatches")
+    columns.unshift("id");
+  // Preserve permission joins and alarm queries as read-only projections of the shard.
+  return [
+    `ALTER TABLE ${legacy} RENAME TO ${legacy}_pre_lunora`,
+    `INSERT INTO ${table} (id, _creationTime, __doc__)
+       SELECT ${id}, ${time}, json_object('_id', ${id}, '_creationTime', ${time}, ${pairs.join(", ")})
+       FROM ${legacy}_pre_lunora`,
+    `CREATE VIEW ${legacy} AS SELECT ${columns.join(", ")} FROM ${table}`,
+  ];
+}
+
+const cutover = {
+  id: "019_lunora_workstreams",
+  statements: [
+    ...importTable(
+      "workstreamWatches",
+      "org_workstream_watches",
+      "json_array(workstream,machine,watcher)",
+      "COALESCE(due,0)",
+    ),
+    ...importTable("workstreams", "org_workstreams", "id", "created_at"),
+    ...importTable("workstreamItems", "org_workstream_items", "id", "created_at"),
+    ...importTable(
+      "workstreamThreads",
+      "org_workstream_threads",
+      "workstream_id || ':' || thread_id",
+      "linked_at",
+    ),
+    ...importTable(
+      "workstreamReports",
+      "org_thread_reports",
+      "'report:' || thread_id",
+      "COALESCE(finished_at, 0)",
+    ),
+  ],
+};
+
+export type WorkstreamWriter = ReturnType<typeof createShardCtxDb>;
+
+export class WorkstreamShard {
+  private readonly sql: SqlExec;
+  private readonly storage: DurableObjectStorage;
+  constructor(storage: DurableObjectStorage) {
+    this.storage = storage;
+    this.sql = storage.sql as unknown as SqlExec;
+  }
+
+  migrate() {
+    this.storage.transactionSync(() => {
+      runShardMigrations(this.sql, shardSchema);
+      runSqlMigrations(this.storage.sql, [cutover]);
+    });
+  }
+
+  write<T>(run: (db: WorkstreamWriter) => Promise<T>) {
+    return this.storage.transaction(() =>
+      run(
+        createShardCtxDb({
+          sql: this.sql,
+          schema: shardSchema,
+          inTransaction: () => true,
+        }),
+      ),
+    );
+  }
+}

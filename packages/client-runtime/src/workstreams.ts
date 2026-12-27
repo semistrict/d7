@@ -1,4 +1,4 @@
-import type { WorkstreamThreadReport } from "@t3tools/contracts/workstreams";
+import type { WorkstreamRevision, WorkstreamThreadReport } from "@t3tools/contracts/workstreams";
 
 export type WorkstreamStatus = "active" | "paused" | "completed" | "archived";
 export type WorkstreamTemplate = "feature" | "migration" | "bug_sweep" | "research" | "custom";
@@ -94,7 +94,7 @@ export interface MultiplayerAuthor {
   readonly avatarUrl?: string | null | undefined;
 }
 
-export interface WorkstreamSummary {
+export interface WorkstreamSummary extends WorkstreamRevision {
   readonly id: string;
   readonly orgId?: string;
   readonly title: string;

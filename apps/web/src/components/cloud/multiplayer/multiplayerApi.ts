@@ -306,6 +306,14 @@ export function createWorkstream(input: {
   });
 }
 
+export function syncWorkstreams(ids: readonly string[]) {
+  const query = new URLSearchParams({ include: "details" });
+  for (const id of ids) query.append("id", id);
+  return fetchMultiplayerJson<{ readonly details: readonly (WorkstreamDetail | null)[] }>(
+    `/api/dockyard/workstreams?${query}`,
+  );
+}
+
 export function getWorkstreamDetail(
   workstreamId: string,
 ): Promise<DockyardApiResult<WorkstreamDetail>> {

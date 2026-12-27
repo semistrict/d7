@@ -1,3 +1,4 @@
+import { runSqlMigrations } from "../db/migrate.ts";
 import { CloudFrameJson, MachineFrameJson } from "@t3tools/contracts/dockyardProtocol";
 import * as Schema from "effect/Schema";
 import * as NodeSqlite from "node:sqlite";
@@ -63,7 +64,7 @@ vi.mock("cloudflare:workers", () => ({
 }));
 
 const { MachineDO } = await import("../durable-objects/machine-do.ts");
-const { OrgDO } = await import("../durable-objects/org-do.ts");
+const { OrgDO, orgMigrations } = await import("../durable-objects/org-do.ts");
 
 const VALID_MACHINE_KEY = "A".repeat(43);
 const encodeMachineFrame = Schema.encodeSync(MachineFrameJson);
@@ -1095,26 +1096,33 @@ function createMockSocket(): MockLiveSocket {
   };
 }
 
-async function createTestOrgHarness() {
-  const db = new NodeSqlite.DatabaseSync(":memory:");
+async function createTestOrgHarness(
+  db = new NodeSqlite.DatabaseSync(":memory:"),
+  legacyData?: string,
+) {
   let inTx = false;
   const sql = {
     exec<T = Record<string, unknown>>(query: string, ...bindings: unknown[]) {
       const stmt = db.prepare(query);
-      const isQuery = /^\s*(?:SELECT|PRAGMA|WITH)\b/i.test(query);
-      const rows = isQuery
-        ? (stmt.all(...(bindings as Array<string | number | null>)) as Array<T>)
-        : (stmt.run(...(bindings as Array<string | number | null>)), [] as Array<T>);
+      const rows = stmt.all(...(bindings as Array<string | number | null>)) as Array<T>;
       return {
+        [Symbol.iterator]: () => rows[Symbol.iterator](),
+        one: () => rows[0],
         toArray: () => rows,
       };
     },
   };
+  if (legacyData) {
+    runSqlMigrations(sql as unknown as SqlStorage, orgMigrations);
+    db.exec(legacyData);
+  }
+  let ready: Promise<void> | undefined;
   let scheduledAlarmAt: number | null = null;
   const ctx = {
     waitUntil: () => {},
     blockConcurrencyWhile: async (fn: () => Promise<void> | void) => {
-      await fn();
+      ready = Promise.resolve(fn());
+      await ready;
     },
     storage: {
       sql,
@@ -1125,6 +1133,17 @@ async function createTestOrgHarness() {
         scheduledAlarmAt = null;
       },
       getAlarm: async () => scheduledAlarmAt,
+      transaction: async <T>(fn: () => Promise<T>) => {
+        db.exec("BEGIN");
+        try {
+          const result = await fn();
+          db.exec("COMMIT");
+          return result;
+        } catch (err) {
+          db.exec("ROLLBACK");
+          throw err;
+        }
+      },
       transactionSync: <T>(fn: () => T): T => {
         if (inTx) return fn();
         inTx = true;
@@ -1145,6 +1164,7 @@ async function createTestOrgHarness() {
 
   const orgEnv = {} as AppEnv;
   const orgDo = new OrgDO(ctx as unknown as DurableObjectState, orgEnv);
+  await ready;
   await orgDo.ensureOrg({
     orgId: "gt_org_acme",
     slug: "acme",
@@ -1447,9 +1467,9 @@ describe("workstream participants CRUD", () => {
     expect(itemPayload.workstream.participantUserIds).toEqual(["gt:alice", "gt:bob"]);
 
     // Legacy row fallback when participant_user_ids_json is empty
-    db.prepare("UPDATE org_workstreams SET participant_user_ids_json = '[]' WHERE id = ?").run(
-      created.id,
-    );
+    db.prepare(
+      "UPDATE workstreams SET __doc__ = json_set(__doc__, '$.participant_user_ids_json', '[]') WHERE id = ?",
+    ).run(created.id);
     const detail = await orgDo.getWorkstream(created.id);
     expect(detail?.workstream.participantUserIds).toEqual(["gt:alice"]);
 
@@ -3053,14 +3073,20 @@ describe("Wave G: MachineDO host disconnect, OrgDO linkedWorkstreams, and machin
       ownerUserId: alice.userId,
       ownerDisplayName: alice.displayName,
     });
-    db.prepare("UPDATE org_workstreams SET updated_at = 1000 WHERE id = ?").run(wsAlpha.id);
-    db.prepare("UPDATE org_workstreams SET updated_at = 9999 WHERE id = ?").run(wsArchived.id);
+    db.prepare(
+      "UPDATE workstreams SET __doc__ = json_set(__doc__, '$.updated_at', 1000) WHERE id = ?",
+    ).run(wsAlpha.id);
+    db.prepare(
+      "UPDATE workstreams SET __doc__ = json_set(__doc__, '$.updated_at', 9999) WHERE id = ?",
+    ).run(wsArchived.id);
     await orgDo.linkWorkstreamThread(wsBeta.id, {
       threadId: "thr_shared",
       ownerUserId: alice.userId,
       ownerDisplayName: alice.displayName,
     });
-    db.prepare("UPDATE org_workstreams SET updated_at = 2000 WHERE id = ?").run(wsBeta.id);
+    db.prepare(
+      "UPDATE workstreams SET __doc__ = json_set(__doc__, '$.updated_at', 2000) WHERE id = ?",
+    ).run(wsBeta.id);
 
     // Non-archived ordered by updated_at DESC first, then archived after
     const accessForBob = await orgDo.getThreadAccess(
@@ -3143,7 +3169,9 @@ describe("Wave G: MachineDO host disconnect, OrgDO linkedWorkstreams, and machin
     });
 
     // Renaming a workstream live-broadcasts updated title on linked threads
-    db.prepare("UPDATE org_workstreams SET updated_at = 1000 WHERE id = ?").run(wsAlpha.id);
+    db.prepare(
+      "UPDATE workstreams SET __doc__ = json_set(__doc__, '$.updated_at', 1000) WHERE id = ?",
+    ).run(wsAlpha.id);
     await orgDo.updateWorkstream(wsBeta.id, { title: "Beta GA" });
     const bobAfterRename = bobSocket.sent.findLast(
       (e) => e.type === "threadAccess.updated" && e.access.threadId === "thr_shared",
@@ -4688,5 +4716,68 @@ describe("executable, scheduled, and agent-suggested workstream tasks", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+it("imports existing workstreams once, retaining claims, private reports and pending watches across restarts", async () => {
+  const { orgDo, db, env, alice, bob } = await createTestOrgHarness(
+    undefined,
+    `
+    INSERT INTO org_workstreams(id,title,created_by_user_id,created_at,updated_at,participant_user_ids_json,project_repos_json)
+    VALUES ('ws_old','Launch','gt:alice',10,20,'["gt:alice"]','["team/app"]');
+    INSERT INTO org_workstream_items(id,workstream_id,kind,title,status,author_user_id,author_display_name,created_at,updated_at,claimed_by_user_id,claimed_by_display_name,claimed_at,linked_thread_id)
+    VALUES ('item','ws_old','task','Ship','in_progress','gt:alice','Alice',12,20,'gt:alice','Alice',18,'thread');
+    INSERT INTO org_workstream_threads(workstream_id,thread_id,title,owner_user_id,owner_display_name,linked_at)
+    VALUES ('ws_old','thread','Private launch','gt:alice','Alice',17);
+    INSERT INTO org_thread_reports(thread_id,status,finished_at) VALUES ('thread','failed',19);
+    INSERT INTO org_workstream_watches(workstream,machine,watcher,owner,login,ongoing,launches,changes,delivery,due)
+    VALUES ('ws_old','machine','watcher','gt:alice','alice',1,'["thread"]','[{"topic":"failed"}]','queued',25);
+  `,
+  );
+  const read = async (session: typeof alice) => {
+    const res = await handleDockyardMultiplayerRoutes(
+      new Request("https://acme.d7.example/api/dockyard/workstreams?include=details&id=ws_old"),
+      env,
+      session,
+    );
+    return res!.json();
+  };
+  expect(await read(alice)).toMatchObject({
+    details: [
+      {
+        workstream: {
+          id: "ws_old",
+          syncRevision: 0,
+          projectRepos: ["team/app"],
+          createdAt: 10,
+          updatedAt: 20,
+        },
+        items: [{ id: "item", claim: { linkedThreadId: "thread", claimedAt: 18 } }],
+        threads: [{ title: "Private launch", report: { status: "failed", finishedAt: 19 } }],
+      },
+    ],
+  });
+  expect(JSON.stringify(await read(bob))).not.toMatch(/Private launch|finishedAt/);
+  expect(db.prepare("SELECT delivery,due FROM org_workstream_watches").get()).toEqual({
+    delivery: "queued",
+    due: 25,
+  });
+  const updated = await orgDo.updateWorkstream("ws_old", { title: "Shipped" });
+  expect(updated?.syncRevision).toBeGreaterThan(0);
+  await orgDo.recordWorkstreamThread(alice.userId, "thread", { status: "idle", finishedAt: 30 });
+  const restarted = await createTestOrgHarness(db);
+  const [current] = await restarted.orgDo.listWorkstreams();
+  expect(current?.title).toBe("Shipped");
+  expect(current?.syncRevision).toBeGreaterThan(updated!.syncRevision!);
+  expect(
+    await restarted.orgDo.getWorkstream("ws_old", undefined, {
+      owner: "gt:alice",
+      machine: "machine",
+      watcher: "watcher",
+      login: "alice",
+    }),
+  ).toMatchObject({ watching: true, threads: [{ report: { finishedAt: 30 } }] });
+  expect(db.prepare("SELECT title FROM org_workstreams_pre_lunora").get()).toEqual({
+    title: "Launch",
   });
 });

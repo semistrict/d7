@@ -1,3 +1,4 @@
+import { WORKSTREAM_SYNC_BATCH } from "@t3tools/contracts/workstreams";
 import { createIndexedDbQueryCache, type QueryCacheAdapter } from "@lunora/client";
 import type {
   WorkstreamDetail,
@@ -23,7 +24,7 @@ const VERSION = "1";
 export function workstreamStorage(userId: string) {
   try {
     if (typeof indexedDB === "undefined") return undefined;
-    return createIndexedDbQueryCache({ databaseName: "d7:workstreams:" + userId, maxEntries: 64 });
+    return createIndexedDbQueryCache({ databaseName: "d7:workstreams:" + userId });
   } catch {
     return undefined;
   }
@@ -64,6 +65,13 @@ function isDetail(value: unknown): value is WorkstreamDetail {
 interface WorkstreamCacheOptions {
   readonly userId: string | null;
   readonly orgId: string | null;
+  readonly fetchBatch?: (ids: readonly string[]) => Promise<
+    | {
+        readonly ok: true;
+        readonly data: { readonly details: readonly (WorkstreamDetail | null)[] };
+      }
+    | { readonly ok: false; readonly error: string; readonly status?: number }
+  >;
   readonly fetchDetail: (id: string) => Promise<DetailResult>;
   readonly notify: () => void;
   readonly storage?: QueryCacheAdapter | undefined;
@@ -73,6 +81,8 @@ export class WorkstreamCache {
   list: readonly WorkstreamSummary[] = [];
   hydrated = false;
   readonly details = new Map<string, WorkstreamDetailState>();
+  private syncGeneration = 0;
+  private readonly confirmed = new Map<string, number>();
   private readonly fresh = new Set<string>();
   private readonly pending = new Map<string, Update[]>();
   private readonly options: WorkstreamCacheOptions;
@@ -114,6 +124,8 @@ export class WorkstreamCache {
       const state = this.details.get(id);
       if (!summary || key !== this.key(id) || state?.detail) continue;
       const restored = { ...value, workstream: summary };
+      this.confirm(value);
+      if (this.hydrated && this.current(summary)) this.fresh.add(id);
       const updates = this.pending.get(id);
       this.details.set(id, {
         detail: updates?.reduce((detail, change) => change(detail), restored) ?? restored,
@@ -136,12 +148,34 @@ export class WorkstreamCache {
       .catch(() => {});
   }
 
+  // Only a full read proves completeness. Live events can carry a newer summary
+  // before the other changes in the same commit have arrived.
+  private confirm(detail: WorkstreamDetail) {
+    const { id, syncRevision, threadCount } = detail.workstream;
+    this.confirmed.delete(id);
+    if (
+      syncRevision !== undefined &&
+      detail.threads.length === threadCount &&
+      detail.threads.every((t) => t.myRole === "owner" && t.ownerUserId === this.options.userId)
+    ) {
+      this.confirmed.set(id, syncRevision);
+    }
+  }
+
+  private current(summary: WorkstreamSummary) {
+    return (
+      summary.syncRevision !== undefined && this.confirmed.get(summary.id) === summary.syncRevision
+    );
+  }
+
   private setDetail(detail: WorkstreamDetail) {
     const id = detail.workstream.id;
     this.details.set(id, { detail, loading: this.pending.has(id), error: null });
     // Shared thread access can expire between sessions. Only persist reports the viewer owns.
+    const { syncRevision: _syncRevision, ...summary } = detail.workstream;
     this.save(id, {
       ...detail,
+      workstream: this.current(detail.workstream) ? detail.workstream : summary,
       threads: detail.threads.filter(
         (t) =>
           t.myRole === "none" || (t.ownerUserId === this.options.userId && t.myRole === "owner"),
@@ -152,6 +186,7 @@ export class WorkstreamCache {
   private forget(id: string) {
     this.pending.delete(id);
     this.details.delete(id);
+    this.confirmed.delete(id);
     this.fresh.delete(id);
     void this.options.storage?.remove(this.key(id)).catch(() => {});
   }
@@ -167,23 +202,18 @@ export class WorkstreamCache {
     shown: ReadonlySet<string>,
     access?: ReadonlySet<string>,
   ) {
-    const first = !this.hydrated;
     if (list.some((ws) => ws.orgId && ws.orgId !== this.options.orgId)) return;
     const current = new Map(list.map((ws) => [ws.id, ws]));
     this.fresh.clear();
     // A request from before a disconnect may predate missed edits or an access revocation.
-    if (!first) {
-      for (const id of this.pending.keys()) {
-        const state = this.details.get(id);
-        if (state) this.details.set(id, { ...state, loading: false });
-      }
-      this.pending.clear();
-    }
+    const requested = new Set([...shown, ...this.pending.keys()]);
+    for (const id of this.pending.keys()) this.cancel(id);
     for (const [id, state] of this.details) {
       const summary = current.get(id);
       if (!summary) {
         this.forget(id);
       } else if (state.detail) {
+        if (this.current(summary)) this.fresh.add(id);
         const threads = state.detail.threads.filter(
           (t) =>
             !access ||
@@ -200,25 +230,70 @@ export class WorkstreamCache {
     this.list = list;
     this.hydrated = true;
     this.save(LIST, list);
-    for (const id of shown) {
-      if (current.has(id)) void this.load(id);
-    }
-    if (first && this.options.storage) {
-      void this.warmRecent(list);
-    }
+    void this.sync(list, requested, ++this.syncGeneration);
   }
 
-  private async warmRecent(list: readonly WorkstreamSummary[]) {
+  private cancel(id: string) {
+    this.pending.delete(id);
+    const state = this.details.get(id);
+    if (state) this.details.set(id, { ...state, loading: false });
+  }
+
+  private async sync(
+    list: readonly WorkstreamSummary[],
+    shown: ReadonlySet<string>,
+    generation: number,
+  ) {
     await this.restored;
-    for (const { id } of list.filter((ws) => ws.status === "active").slice(0, 4)) {
-      if (this.closed) return;
-      if (this.list.some((ws) => ws.id === id)) await this.load(id);
+    if (this.closed || generation !== this.syncGeneration) return;
+    for (const id of shown) if (this.list.some((ws) => ws.id === id)) void this.load(id);
+    if (!this.options.storage) return;
+    const fetchBatch = this.options.fetchBatch;
+    const remaining = list
+      .filter((ws) => ws.status !== "archived")
+      .map((ws) => ws.id)
+      .reverse();
+    while (remaining.length && !this.closed && generation === this.syncGeneration) {
+      const batch: string[] = [];
+      while (remaining.length && batch.length < WORKSTREAM_SYNC_BATCH) {
+        const id = remaining.pop()!;
+        if (!this.fresh.has(id) && !this.pending.has(id) && this.list.some((ws) => ws.id === id))
+          batch.push(id);
+      }
+      if (!batch.length) return;
+      if (!fetchBatch || list[0]?.syncRevision === undefined) {
+        for (const id of batch) {
+          if (this.closed || generation !== this.syncGeneration) return;
+          if (this.list.some((ws) => ws.id === id)) await this.load(id);
+        }
+        continue;
+      }
+
+      const requests = batch.map((id) => this.begin(id));
+      this.options.notify();
+      const result = await fetchBatch(batch);
+      if (this.closed || generation !== this.syncGeneration) return;
+      const details = result.ok ? result.data.details : undefined;
+      for (const [index, id] of batch.entries()) {
+        const updates = requests[index]!;
+        if (this.pending.get(id) !== updates) continue;
+        const detail = details?.[index];
+        if (!result.ok) this.finish(id, updates, result);
+        else if (detail === undefined) this.cancel(id);
+        else if (detail === null) this.remove(id);
+        else this.finish(id, updates, { ok: true, data: detail });
+      }
+      this.options.notify();
+      if (!details?.length) return;
+      // A large workstream can fill the response budget before the end of the batch.
+      remaining.push(...batch.slice(details.length).reverse());
     }
   }
 
   private update(id: string, change: Update) {
     // Replay events that arrived while the server read was in flight, even on a cold open.
     this.pending.get(id)?.push(change);
+    this.confirmed.delete(id);
     const detail = this.details.get(id)?.detail;
     if (detail) this.setDetail(change(detail));
   }
@@ -228,6 +303,12 @@ export class WorkstreamCache {
     this.list = upsert(this.list, workstream, true);
     this.save(LIST, this.list);
     this.update(workstream.id, (detail) => ({ ...(change?.(detail) ?? detail), workstream }));
+    if (
+      this.options.storage &&
+      workstream.status !== "archived" &&
+      !this.details.has(workstream.id)
+    )
+      void this.load(workstream.id);
   }
 
   item(id: string, itemId: string, item: WorkstreamItemRecord | null, summary?: WorkstreamSummary) {
@@ -263,6 +344,15 @@ export class WorkstreamCache {
 
   async load(id: string, force = false) {
     if (this.closed || (!force && (this.pending.has(id) || this.fresh.has(id)))) return;
+    const updates = this.begin(id);
+    this.options.notify();
+    const result = await this.options.fetchDetail(id);
+    if (this.pending.get(id) !== updates) return;
+    this.finish(id, updates, result);
+    this.options.notify();
+  }
+
+  private begin(id: string) {
     const updates: Update[] = [];
     this.pending.set(id, updates);
     this.details.set(id, {
@@ -270,9 +360,10 @@ export class WorkstreamCache {
       loading: true,
       error: null,
     });
-    this.options.notify();
+    return updates;
+  }
 
-    const result = await this.options.fetchDetail(id);
+  private finish(id: string, updates: Update[], result: DetailResult) {
     if (this.pending.get(id) !== updates) return;
     this.pending.delete(id);
     if (
@@ -282,8 +373,14 @@ export class WorkstreamCache {
     ) {
       const detail = updates.reduce((value, change) => change(value), result.data);
       this.fresh.add(id);
+      if (!updates.length) this.confirm(detail);
       const summary = this.list.find((entry) => entry.id === id);
-      if (!summary || !summary.updatedAt || summary.updatedAt !== detail.workstream.updatedAt) {
+      if (
+        !summary ||
+        !summary.updatedAt ||
+        summary.updatedAt !== detail.workstream.updatedAt ||
+        summary.syncRevision !== detail.workstream.syncRevision
+      ) {
         this.list = upsert(this.list, detail.workstream, true);
         this.save(LIST, this.list);
       }
@@ -299,6 +396,5 @@ export class WorkstreamCache {
         error: result.ok ? null : result.error,
       });
     }
-    this.options.notify();
   }
 }

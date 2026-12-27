@@ -1,6 +1,7 @@
 import { ThreadId } from "@t3tools/contracts/baseSchemas";
 import { type Delivery, WORKSTREAM_WATCH_PREFIX } from "@t3tools/contracts/dockyardProtocol";
 import type { WorkstreamThreadReport } from "@t3tools/contracts/workstreams";
+import type { WorkstreamShard, WorkstreamWatchRow as Row } from "./lunora.ts";
 import type { SqlMigration } from "../db/migrate.ts";
 
 export const workstreamWatchesMigration: SqlMigration = {
@@ -18,21 +19,7 @@ export const workstreamWatchesMigration: SqlMigration = {
   ],
 };
 
-export type Watcher = {
-  machine: string;
-  watcher: string;
-  owner: string;
-  login: string;
-};
-
-type Row = Watcher & {
-  workstream: string;
-  ongoing: number;
-  launches: string;
-  changes: string;
-  delivery: string | null;
-  due: number | null;
-};
+export type Watcher = Pick<Row, "machine" | "watcher" | "owner" | "login">;
 
 interface WatchHost {
   visible: (row: Watcher, workstream: string, threadId: string) => boolean;
@@ -44,7 +31,6 @@ interface WatchHost {
 type Change = { topic: string; threadId?: string };
 const launchesOf = (row: Row) => JSON.parse(row.launches) as string[];
 const changesOf = (row: Row) => JSON.parse(row.changes) as Change[];
-const key = (row: Row) => [row.workstream, row.machine, row.watcher] as const;
 const WHERE = "WHERE workstream = ? AND machine = ? AND watcher = ?";
 export const watchPrefix = (workstream: string) => WORKSTREAM_WATCH_PREFIX + workstream + ":";
 
@@ -59,7 +45,9 @@ export class WorkstreamWatches {
   private readonly sql: SqlStorage;
   private readonly host: WatchHost;
 
-  constructor(sql: SqlStorage, host: WatchHost) {
+  private readonly shard: WorkstreamShard;
+  constructor(sql: SqlStorage, shard: WorkstreamShard, host: WatchHost) {
+    this.shard = shard;
     this.sql = sql;
     this.host = host;
   }
@@ -86,78 +74,75 @@ export class WorkstreamWatches {
     return { watching: row?.ongoing === 1, outstandingLaunches: row ? launchesOf(row).length : 0 };
   }
 
-  watch(workstream: string, who: Watcher, launch?: string) {
+  async watch(workstream: string, who: Watcher, launch?: string) {
     if (launch === who.watcher) return;
-    this.sql.exec(
-      `INSERT INTO org_workstream_watches (workstream,machine,watcher,owner,login,ongoing)
-       VALUES (?,?,?,?,?,?) ON CONFLICT(workstream,machine,watcher)
-       DO UPDATE SET ongoing = MAX(ongoing, excluded.ongoing), login = excluded.login`,
-      workstream,
-      who.machine,
-      who.watcher,
-      who.owner,
-      who.login,
-      launch === undefined ? 1 : 0,
-    );
-    if (launch === undefined) return;
-    const row = this.lookup(workstream, who);
-    if (!row) return;
-    const launches = launchesOf(row);
-    if (!launches.includes(launch)) {
-      this.sql.exec(
-        `UPDATE org_workstream_watches SET launches = ? ${WHERE}`,
-        JSON.stringify([...launches, launch]),
-        ...key(row),
-      );
-    }
+    await this.shard.write(async (db) => {
+      const row = this.lookup(workstream, who);
+      const launches = new Set(row ? launchesOf(row) : []);
+      if (launch !== undefined) launches.add(launch);
+      const fields = {
+        login: who.login,
+        ongoing: launch === undefined ? 1 : (row?.ongoing ?? 0),
+        launches: JSON.stringify([...launches]),
+      };
+      if (row) await db.patch("workstreamWatches", row.id, fields);
+      else
+        await db.insert("workstreamWatches", {
+          workstream,
+          machine: who.machine,
+          watcher: who.watcher,
+          owner: who.owner,
+          ...fields,
+          changes: "[]",
+          delivery: null,
+          due: null,
+        });
+    });
   }
 
-  stop(workstream: string, who?: Watcher) {
-    if (who)
-      this.sql.exec(
-        `DELETE FROM org_workstream_watches ${WHERE}`,
-        workstream,
-        who.machine,
-        who.watcher,
-      );
-    else this.sql.exec("DELETE FROM org_workstream_watches WHERE workstream = ?", workstream);
+  async stop(workstream: string, who?: Watcher) {
+    const rows = this.rows(workstream).filter(
+      (row) => !who || (row.machine === who.machine && row.watcher === who.watcher),
+    );
+    if (!rows.length) return;
+    await this.shard.write(async (db) => {
+      for (const row of rows) await db.delete("workstreamWatches", row.id);
+    });
     this.host.wakeChanged();
   }
 
-  unlinked(workstream: string, threadId: string, actor?: Watcher) {
+  async unlinked(workstream: string, threadId: string, actor?: Watcher) {
     for (const row of this.rows(workstream)) {
       const launches = launchesOf(row);
       const remaining = launches.filter((id) => id !== threadId);
       const launched = remaining.length !== launches.length;
       if (row.watcher !== actor?.watcher && row.watcher !== threadId) {
         if (launched || row.ongoing) {
-          this.queue(
+          await this.queue(
             row,
             { topic: launched ? "Launched thread left the workstream" : "thread unlinked" },
             remaining,
           );
         }
       } else if (launched) {
-        if (!row.ongoing && !remaining.length && !row.delivery) this.stop(workstream, row);
+        if (!row.ongoing && !remaining.length && !row.delivery) await this.stop(workstream, row);
         else
-          this.sql.exec(
-            `UPDATE org_workstream_watches SET launches = ? ${WHERE}`,
-            JSON.stringify(remaining),
-            ...key(row),
+          await this.shard.write((db) =>
+            db.patch("workstreamWatches", row.id, { launches: JSON.stringify(remaining) }),
           );
       }
     }
   }
 
-  changed(workstream: string, topic: string, actor?: Watcher) {
+  async changed(workstream: string, topic: string, actor?: Watcher) {
     for (const row of this.rows(workstream)) {
       if (!row.ongoing || (row.machine === actor?.machine && row.watcher === actor.watcher))
         continue;
-      this.queue(row, { topic });
+      await this.queue(row, { topic });
     }
   }
 
-  report(
+  async report(
     workstream: string,
     threadId: string,
     report: WorkstreamThreadReport,
@@ -184,7 +169,7 @@ export class WorkstreamWatches {
       if (!row.ongoing && !(launched && newResult)) continue;
       if (!this.host.visible(row, workstream, threadId)) continue;
       const finished = newResult && result !== "needs-user";
-      this.queue(
+      await this.queue(
         row,
         { topic: newResult ? result : "pull requests", threadId },
         finished ? launches.filter((id) => id !== threadId) : launches,
@@ -192,7 +177,7 @@ export class WorkstreamWatches {
     }
   }
 
-  private queue(row: Row, change: Change, launches = launchesOf(row)) {
+  private async queue(row: Row, change: Change, launches = launchesOf(row)) {
     const changes = changesOf(row).filter(
       (entry) =>
         !change.threadId ||
@@ -205,13 +190,13 @@ export class WorkstreamWatches {
     )
       changes.push(change);
     // A change arriving during delivery must survive the acknowledgement of the older batch.
-    this.sql.exec(
-      `UPDATE org_workstream_watches SET changes = ?, launches = ?, delivery = ?, due = COALESCE(due, ?) ${WHERE}`,
-      JSON.stringify(changes.slice(-50)),
-      JSON.stringify(launches),
-      watchPrefix(row.workstream) + crypto.randomUUID(),
-      Date.now() + 2500,
-      ...key(row),
+    await this.shard.write((db) =>
+      db.patch("workstreamWatches", row.id, {
+        changes: JSON.stringify(changes.slice(-50)),
+        launches: JSON.stringify(launches),
+        delivery: watchPrefix(row.workstream) + crypto.randomUUID(),
+        due: row.due ?? Date.now() + 2500,
+      }),
     );
     if (row.due === null) this.host.wakeChanged();
   }
@@ -237,35 +222,29 @@ export class WorkstreamWatches {
       )
         continue;
       if (!this.host.active(row.owner)) {
-        this.stop(row.workstream, row);
+        await this.stop(row.workstream, row);
         continue;
       }
       const changes = changesOf(row).filter(
         ({ threadId }) => !threadId || this.host.visible(row, row.workstream, threadId),
       );
+      let result: "delivered" | "retry" | "gone" = "delivered";
       if (changes.length) {
         try {
-          if (!(await this.host.deliver(row, wake(row, row.delivery, changes)))) {
-            this.stop(row.workstream, row);
-            continue;
-          }
+          if (!(await this.host.deliver(row, wake(row, row.delivery, changes)))) result = "gone";
         } catch {
-          this.sql.exec(
-            "UPDATE org_workstream_watches SET due = ? WHERE delivery = ?",
-            now + 60_000,
-            row.delivery,
-          );
-          continue;
+          result = "retry";
         }
       }
-      this.sql.exec(
-        "DELETE FROM org_workstream_watches WHERE delivery = ? AND ongoing = 0 AND launches = '[]'",
-        row.delivery,
-      );
-      this.sql.exec(
-        "UPDATE org_workstream_watches SET changes = '[]', delivery = NULL, due = NULL WHERE delivery = ?",
-        row.delivery,
-      );
+      await this.shard.write(async (db) => {
+        const current = this.lookup(row.workstream, row);
+        if (current?.delivery !== row.delivery) return;
+        if (result === "retry") await db.patch("workstreamWatches", row.id, { due: now + 60000 });
+        else if (result === "gone" || (!current.ongoing && !launchesOf(current).length))
+          await db.delete("workstreamWatches", row.id);
+        else
+          await db.patch("workstreamWatches", row.id, { changes: "[]", delivery: null, due: null });
+      });
     }
   }
 }

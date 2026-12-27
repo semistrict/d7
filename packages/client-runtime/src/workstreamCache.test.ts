@@ -105,3 +105,56 @@ it("keeps a workstream readable across reconnects without letting delayed reads 
   expect(cache.list).toEqual([]);
   expect(cache.details.has(id)).toBe(false);
 });
+
+it("syncs active workstreams in bounded pages and reuses complete Lunora revisions after restart", async () => {
+  const storage = createInMemoryQueryCache();
+  const list = Array.from({ length: 10 }, (_, n) => ({
+    ...workstream,
+    id: "ws_" + n,
+    threadCount: 0,
+    syncRevision: n,
+  }));
+  const fetchDetail = vi.fn(async () => ({ ok: true, data: detail }) as const);
+  const fetchBatch = vi.fn(
+    async (ids: readonly string[]) =>
+      ({
+        ok: true,
+        data: {
+          details: ids.slice(0, 3).map((id) => ({
+            workstream: list.find((ws) => ws.id === id)!,
+            items: [task],
+            threads: [],
+          })),
+        },
+      }) as const,
+  );
+  const options = { storage, userId: "alice", orgId: "team", fetchBatch, fetchDetail };
+  const synced = Promise.withResolvers<void>();
+  const first = new WorkstreamCache({
+    ...options,
+    notify: () => {
+      if (list.every((ws) => first.details.get(ws.id)?.detail)) synced.resolve();
+    },
+  });
+  first.snapshot(list, new Set());
+  await synced.promise;
+  expect(fetchBatch.mock.calls.map(([ids]) => ids.length)).toEqual([8, 7, 4, 1]);
+  first.close();
+  fetchBatch.mockClear();
+  const changed = list[2]!;
+  list[2] = { ...changed, syncRevision: 11 };
+  const ready = Promise.withResolvers<void>();
+  const next = new WorkstreamCache({
+    ...options,
+    notify: () => {
+      if (fetchBatch.mock.calls.length && next.details.get(changed.id)?.loading === false)
+        ready.resolve();
+    },
+  });
+  next.snapshot(list, new Set());
+  await ready.promise;
+  expect(fetchBatch).toHaveBeenCalledExactlyOnceWith([changed.id]);
+  await next.load(list[0]!.id);
+  expect(fetchDetail).not.toHaveBeenCalled();
+  expect(next.details.get(list[0]!.id)?.detail?.items).toEqual([task]);
+});

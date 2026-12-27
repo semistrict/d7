@@ -9,6 +9,7 @@ import { withDockyardSocketUrl } from "~/lib/dockyardTransport";
 import {
   getThreadAccess,
   getWorkstreamDetail,
+  syncWorkstreams,
   listAccessRequests,
   listMentions,
   listOrgTasks,
@@ -497,6 +498,7 @@ function clearCachedData(): void {
     userId: activeUserId,
     orgId: activeOrgId,
     fetchDetail: getWorkstreamDetail,
+    fetchBatch: syncWorkstreams,
     notify: notifyListeners,
     storage: activeUserId ? workstreamStorage(activeUserId) : undefined,
   });

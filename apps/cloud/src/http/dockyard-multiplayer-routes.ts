@@ -1,3 +1,4 @@
+import { WORKSTREAM_SYNC_BATCH } from "@t3tools/contracts/workstreams";
 import { DOCKYARD_THREAD_TOOLS_PATH } from "@t3tools/contracts/dockyardProtocol";
 import { callThreadTool, threadToolCatalog } from "../workstreams/threadTools.ts";
 import { orgStub, type AppEnv } from "../env.ts";
@@ -326,6 +327,17 @@ export async function handleDockyardMultiplayerRoutes(
   // GET / POST /api/dockyard/workstreams
   if (pathname === "/api/dockyard/workstreams") {
     if (method === "GET") {
+      if (url.searchParams.get("include") === "details") {
+        const ids = url.searchParams.getAll("id");
+        if (!ids.length || ids.length > WORKSTREAM_SYNC_BATCH)
+          return json({ error: "Invalid workstream batch." }, 400);
+        const details = await orgDo.syncWorkstreams(ids, {
+          userId: session.userId,
+          userLogin: session.githubLogin,
+          canWrite,
+        });
+        return json({ details });
+      }
       const teamSlug = url.searchParams.get("teamSlug") ?? url.searchParams.get("team");
       const workstreams =
         url.searchParams.get("include") === "threads"

@@ -1,3 +1,4 @@
+import type { WorkstreamWriter, WorkstreamReportRow } from "./lunora.ts";
 import type { ReportedPullRequest, ThreadRecap } from "@t3tools/contracts/dockyardProtocol";
 import type {
   WorkstreamThreadReport,
@@ -21,13 +22,6 @@ export const threadReportsMigration: SqlMigration = {
       recap_json TEXT
     )`,
   ],
-};
-
-type ReportRow = {
-  status: string;
-  finished_at: number | null;
-  pull_requests_json: string;
-  recap_json: string | null;
 };
 
 const clip = (text: string | null) => (text === null ? null : text.trim().slice(0, MAX_LINE_CHARS));
@@ -56,8 +50,8 @@ export class ThreadReports {
 
   get(threadId: string): WorkstreamThreadReport | null {
     const [row] = this.sql
-      .exec<ReportRow>(
-        `SELECT status, finished_at, pull_requests_json, recap_json
+      .exec<WorkstreamReportRow>(
+        `SELECT *
          FROM org_thread_reports WHERE thread_id = ?`,
         threadId,
       )
@@ -72,27 +66,40 @@ export class ThreadReports {
   }
 
   /** News without a description or a recap leaves the ones from before. */
-  record(threadId: string, { status, finishedAt, about }: WorkstreamThreadNews): void {
-    this.sql.exec(
-      `INSERT INTO org_thread_reports (thread_id, status, finished_at, pull_requests_json, recap_json)
-       VALUES (?1, ?2, ?3, COALESCE(?4, '[]'), ?5)
-       ON CONFLICT(thread_id) DO UPDATE SET
-         status = ?2,
-         finished_at = COALESCE(?3, finished_at),
-         pull_requests_json = COALESCE(?4, pull_requests_json),
-         recap_json = COALESCE(?5, recap_json)`,
-      threadId,
+  async record(
+    db: WorkstreamWriter,
+    threadId: string,
+    { status, finishedAt, about }: WorkstreamThreadNews,
+  ) {
+    const id = "report:" + threadId;
+    const previous = this.get(threadId);
+    const fields = {
       status,
-      finishedAt,
-      about === undefined ? null : JSON.stringify(boundedPullRequests(about.pullRequests)),
-      about?.recap === undefined ? null : JSON.stringify(boundedRecap(about.recap)),
-    );
+      finished_at: finishedAt ?? previous?.finishedAt ?? null,
+      pull_requests_json: JSON.stringify(
+        about ? boundedPullRequests(about.pullRequests) : (previous?.pullRequests ?? []),
+      ),
+      recap_json: about?.recap
+        ? JSON.stringify(boundedRecap(about.recap))
+        : previous?.recap
+          ? JSON.stringify(previous.recap)
+          : null,
+    };
+    if (previous) await db.patch("workstreamReports", id, fields);
+    else
+      await db.insert(
+        "workstreamReports",
+        { _id: id, thread_id: threadId, ...fields },
+        { allowExplicitId: true },
+      );
   }
 
-  /** Forgets threads that left their last workstream. */
-  prune(): void {
-    this.sql.exec(
-      "DELETE FROM org_thread_reports WHERE thread_id NOT IN (SELECT thread_id FROM org_workstream_threads)",
-    );
+  async prune(db: WorkstreamWriter) {
+    const orphans = this.sql
+      .exec<{ thread_id: string }>(
+        "SELECT thread_id FROM org_thread_reports WHERE thread_id NOT IN (SELECT thread_id FROM org_workstream_threads)",
+      )
+      .toArray();
+    for (const row of orphans) await db.delete("workstreamReports", "report:" + row.thread_id);
   }
 }

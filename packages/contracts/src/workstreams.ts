@@ -1,5 +1,11 @@
 import type { ReportedPullRequest, ThreadRecap } from "./dockyardProtocol.ts";
 
+export const WORKSTREAM_SYNC_BATCH = 8;
+
+export interface WorkstreamRevision {
+  readonly syncRevision?: number;
+}
+
 /** What a thread in a workstream is doing. The last four are threads nobody works in anymore. */
 export type WorkstreamThreadStatus =
   | "working"

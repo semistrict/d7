@@ -1,4 +1,5 @@
 import type {
+  WorkstreamRevision,
   WorkstreamThreadReport,
   WorkstreamThreadStatus,
 } from "@t3tools/contracts/workstreams";
@@ -117,7 +118,7 @@ export interface WorkstreamLinkedThread {
   readonly report?: WorkstreamThreadReport | null;
 }
 
-export interface WorkstreamSummary {
+export interface WorkstreamSummary extends WorkstreamRevision {
   readonly id: string;
   readonly orgId: string;
   readonly title: string;
