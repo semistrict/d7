@@ -16,6 +16,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Result from "effect/Result";
 
+import { CallingThread } from "../cloud/dockyardApi.ts";
 import * as DockyardTaskClient from "../cloud/DockyardTaskClient.ts";
 import { linkThread, workstreamIn } from "../cloud/workstreamLinks.ts";
 import { canShareGroup } from "../orchestration-v2/threadGroups.ts";
@@ -41,6 +42,7 @@ export interface SpawnInput {
         readonly environmentId: EnvironmentId;
         readonly title: string;
       };
+  readonly followLaunch?: boolean;
   readonly request: OrchestratorMcpSpawnWorkstream | undefined;
 }
 
@@ -61,16 +63,17 @@ const make = Effect.gen(function* () {
   // One launch at a time per parent, so launches that race share the workstream the first one makes.
   const parents = yield* KeyedLock.make<ThreadId>();
 
-  const linkChild = (workstreamId: string, child: SpawnInput["child"]) =>
+  const linkChild = (workstreamId: string, child: SpawnInput["child"], followLaunch?: boolean) =>
     "environmentId" in child
-      ? client.linkWorkstreamThread(workstreamId, child)
-      : linkThread(client, { workstreamId, threadId: child.threadId });
+      ? client.linkWorkstreamThread(workstreamId, { ...child, followLaunch })
+      : linkThread(client, { workstreamId, threadId: child.threadId, followLaunch });
 
   const createFor = Effect.fn("SpawnWorkstreams.createFor")(function* ({
     scope,
     parent,
     child,
     request,
+    followLaunch,
   }: SpawnInput) {
     const { checkouts } = yield* client.collectProvenance(scope);
     const repo = checkouts[0]?.repoFullName;
@@ -85,7 +88,7 @@ const make = Effect.gen(function* () {
     if (created === undefined) return undefined;
     // A workstream made only for these two is worth nothing without both.
     yield* linkThread(client, { workstreamId: created.id, threadId: parent.id }).pipe(
-      Effect.andThen(linkChild(created.id, child)),
+      Effect.andThen(linkChild(created.id, child, followLaunch)),
       Effect.tapError(() => client.deleteWorkstream(created.id).pipe(Effect.ignore)),
     );
     return { id: created.id, title: created.title, created: true };
@@ -102,13 +105,13 @@ const make = Effect.gen(function* () {
       if (joined.length === 0) {
         yield* linkThread(client, { workstreamId: workstream.id, threadId: parent.id });
       }
-      yield* linkChild(workstream.id, child);
+      yield* linkChild(workstream.id, child, input.followLaunch);
       return { id: workstream.id, title: workstream.title, created: false };
     }
     // The newest link says best what the parent works on now.
     const current = joined.findLast(({ status }) => status !== "paused") ?? joined.at(-1);
     if (current === undefined) return yield* createFor(input);
-    yield* linkChild(current.workstreamId, child);
+    yield* linkChild(current.workstreamId, child, input.followLaunch);
     return { id: current.workstreamId, title: current.title, created: false };
   });
 
@@ -126,7 +129,11 @@ const make = Effect.gen(function* () {
     }
     const sharing = yield* parents
       .withLock(parent.id, join(input))
-      .pipe(Effect.result, Effect.forkIn(layerScope, { startImmediately: true }));
+      .pipe(
+        Effect.provideService(CallingThread, parent.id),
+        Effect.result,
+        Effect.forkIn(layerScope, { startImmediately: true }),
+      );
     const outcome = yield* Fiber.join(sharing).pipe(Effect.timeoutOption(LAUNCH_WAIT));
     if (Option.isNone(outcome)) {
       return { workstreamError: "D7 is slow to answer. The thread joins its workstream later." };

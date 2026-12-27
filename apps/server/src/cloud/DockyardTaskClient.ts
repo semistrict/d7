@@ -137,6 +137,7 @@ export interface DockyardLinkWorkstreamThreadPayload {
   readonly environmentId?: string | null | undefined;
   readonly title?: string | undefined;
   readonly branch?: string | null | undefined;
+  readonly followLaunch?: boolean | undefined;
   readonly shareWithWorkstream?: boolean | undefined;
 }
 
@@ -433,6 +434,7 @@ export class DockyardTaskClient extends Context.Service<
       readonly includeThreads?: boolean | undefined;
     }) => DockyardReply;
     readonly createWorkstream: (payload: DockyardCreateWorkstreamPayload) => DockyardReply;
+    readonly setWorkstreamWatch: (workstreamId: string, watching: boolean) => DockyardReply;
     readonly getWorkstream: (workstreamId: string) => DockyardReply;
     readonly updateWorkstream: (
       workstreamId: string,
@@ -794,6 +796,14 @@ const make = Effect.gen(function* () {
     createWorkstream: Effect.fn("DockyardTaskClient.createWorkstream")(function* (payload) {
       return yield* requestJson("POST", WORKSTREAMS_PATH, payload);
     }),
+    setWorkstreamWatch: Effect.fn("DockyardTaskClient.setWorkstreamWatch")(
+      function* (workstreamId, watching) {
+        return yield* requestJson(
+          watching ? "PUT" : "DELETE",
+          workstreamPath(workstreamId, "watch"),
+        );
+      },
+    ),
     getWorkstream: Effect.fn("DockyardTaskClient.getWorkstream")(function* (workstreamId) {
       return yield* requestJson("GET", workstreamPath(workstreamId));
     }),

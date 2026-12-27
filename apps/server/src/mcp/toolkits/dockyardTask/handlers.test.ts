@@ -793,6 +793,9 @@ it.effect(
         if (parsed.pathname === "/api/dockyard/workstreams/ws_1" && request.method === "GET") {
           return { status: 200, body: { workstream: { id: "ws_1" }, items: [], threads: [] } };
         }
+        if (parsed.pathname === "/api/dockyard/workstreams/ws_1/watch") {
+          return { status: 200, body: { watching: request.method === "PUT" } };
+        }
         if (parsed.pathname === "/api/dockyard/workstreams/ws_1" && request.method === "PATCH") {
           return { status: 200, body: { workstream: { id: "ws_1", status: "paused" } } };
         }
@@ -868,6 +871,12 @@ it.effect(
           ],
           failed: [],
         });
+        expect(yield* callTool("d7_watch_workstream", { workstreamId: "ws_1" })).toEqual({
+          watching: true,
+        });
+        expect(yield* callTool("d7_unwatch_workstream", { workstreamId: "ws_1" })).toEqual({
+          watching: false,
+        });
       }).pipe(Effect.provide(testLayer));
 
       expect(
@@ -882,7 +891,12 @@ it.effect(
         "PATCH /api/dockyard/workstreams/ws_1",
         "POST /api/dockyard/workstreams/ws_1/items",
         "POST /api/dockyard/workstreams/ws_1/threads",
+        "PUT /api/dockyard/workstreams/ws_1/watch",
+        "DELETE /api/dockyard/workstreams/ws_1/watch",
       ]);
+      expect(http.requests.slice(4).map((r) => r.headers["x-d7-thread-id"])).toEqual(
+        Array(4).fill(TEST_THREAD_ID),
+      );
       expect(http.requests[0]?.body).toMatchObject({
         projectRepos: ["semistrict/d7"],
       });

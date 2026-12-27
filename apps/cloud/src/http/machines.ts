@@ -291,6 +291,11 @@ export async function machineAccount(request: Request, env: AppEnv, owner: strin
   return json(await machines(env, owner, url));
 }
 
+export async function requestingMachineId(request: Request) {
+  const key = request.headers.get("Authorization")?.match(/^D7-Machine ([\w-]{43})$/)?.[1];
+  return key ? machineId(key) : null;
+}
+
 export async function authenticateMachineSession(
   request: Request,
   env: AppEnv,
@@ -300,11 +305,10 @@ export async function authenticateMachineSession(
     return null;
   }
 
-  const key = request.headers.get("Authorization")?.match(/^D7-Machine ([\w-]{43})$/)?.[1];
+  const id = await requestingMachineId(request);
   const environmentId = request.headers.get("X-D7-Environment-Id")?.trim();
-  if (!key || !environmentId) return null;
+  if (!id || !environmentId) return null;
 
-  const id = await machineId(key);
   const owner = await env.MACHINE_DO.getByName(id).linkedOwner(environmentId);
   if (!owner) return null;
 

@@ -12,6 +12,7 @@ import * as Record from "effect/Record";
 import * as Schema from "effect/Schema";
 import * as Tool from "effect/ai/Tool";
 
+import { CallingThread } from "../cloud/dockyardApi.ts";
 import type * as DockyardTaskClient from "../cloud/DockyardTaskClient.ts";
 import {
   makeWorkstreamOperations,
@@ -79,5 +80,7 @@ export const runWorkstreamTool = Effect.fn("voiceWorkstreamTools.runWorkstreamTo
         agentName: "Orb",
       }),
   });
-  return yield* operations[name](input as Tool.Parameters<(typeof tools)[Name]>);
+  return yield* operations[name](input as Tool.Parameters<(typeof tools)[Name]>).pipe(
+    Effect.provideService(CallingThread, threadId),
+  );
 });

@@ -43,17 +43,17 @@ const SuggestTaskScheduleInput = Schema.Struct({
   triggerKind: Schema.optional(TaskTriggerKind),
   scheduledAtIso: Schema.optional(
     TrimmedNonEmptyString.annotate({
-      description: "ISO-8601 timestamp when the task becomes due.",
+      description: "Due time (ISO-8601).",
     }),
   ),
   dependsOnTaskId: Schema.optional(
     TrimmedNonEmptyString.annotate({
-      description: "Task id this task waits on before becoming due.",
+      description: "Prerequisite task id.",
     }),
   ),
   delayHours: Schema.optional(
     Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0)).annotate({
-      description: "Hours to wait after the dependency completes.",
+      description: "Hours after dependency.",
     }),
   ),
   avoidWeekends: Schema.optional(Schema.Boolean),
@@ -67,12 +67,12 @@ const RolloutStageInput = Schema.Struct({
   summary: Schema.optional(Schema.String.check(Schema.isMaxLength(2_000))),
   scheduledAtIso: Schema.optional(
     TrimmedNonEmptyString.annotate({
-      description: "ISO-8601 timestamp when this stage becomes due.",
+      description: "Due time (ISO-8601).",
     }),
   ),
   delayHoursAfterPrevious: Schema.optional(
     Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0)).annotate({
-      description: "Hours after the previous stage completes before this stage becomes due.",
+      description: "Hours after previous stage ends.",
     }),
   ),
   avoidWeekends: Schema.optional(Schema.Boolean),
@@ -93,22 +93,21 @@ const SuggestTaskTool = Tool.make("d7_suggest_task", {
       }),
     ),
     prompt: TrimmedNonEmptyString.check(Schema.isMaxLength(50_000)).annotate({
-      description: "Self-contained instructions for whoever begins this task.",
+      description: "Self-contained instructions.",
     }),
     workstreamId: Schema.optional(
       TrimmedNonEmptyString.annotate({
-        description:
-          "Target workstream id. Omit for this thread's linked workstream or team backlog.",
+        description: "Defaults to linked workstream or backlog.",
       }),
     ),
     relevantPaths: Schema.optional(
       Schema.Array(TrimmedNonEmptyString)
         .check(Schema.isMaxLength(20))
-        .annotate({ description: "Relevant file paths or path:line refs." }),
+        .annotate({ description: "Paths or path:line." }),
     ),
     autoFileAfterMs: Schema.optional(
       Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 60_000 })).annotate({
-        description: "Countdown before auto-filing (default 6000; 0 files immediately).",
+        description: "Default 6000 ms, 0 for immediate.",
       }),
     ),
     schedule: Schema.optional(SuggestTaskScheduleInput),
@@ -136,7 +135,7 @@ const ScheduleRolloutTool = Tool.make("d7_schedule_rollout", {
     relevantPaths: Schema.optional(
       Schema.Array(TrimmedNonEmptyString)
         .check(Schema.isMaxLength(20))
-        .annotate({ description: "Relevant file paths or path:line refs." }),
+        .annotate({ description: "Paths or path:line." }),
     ),
   }),
   success: Schema.Struct({
@@ -248,6 +247,41 @@ const GetWorkstreamTool = Tool.make("d7_get_workstream", {
   .annotate(Tool.Idempotent, true)
   .annotate(Tool.OpenWorld, true)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenWhenDockyardUnlinked);
+
+const canWatch = () =>
+  McpInvocationContext.hiddenWithoutDockyardThread() && McpInvocationContext.hiddenFromSubagents();
+
+const watchOptions = {
+  parameters: Schema.Struct({ workstreamId: TrimmedNonEmptyString }),
+  success: Schema.Record(Schema.String, Schema.Unknown),
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies,
+};
+
+const WatchWorkstreamTool = Tool.make("d7_watch_workstream", {
+  ...watchOptions,
+  description:
+    "Wake this thread for workstream notes, tasks, checks, membership, PR changes, blockers and results across projects. Does not share this thread. Act on the returned snapshot now, then end your turn. Shared launches already notify you of their results. Stop with d7_unwatch_workstream.",
+})
+  .annotate(Tool.Title, "Watch workstream")
+  .annotate(Tool.Readonly, false)
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.Idempotent, true)
+  .annotate(Tool.OpenWorld, true)
+  .annotate(McpSchema.EnabledWhen, canWatch);
+
+const UnwatchWorkstreamTool = Tool.make("d7_unwatch_workstream", {
+  ...watchOptions,
+  description:
+    "Stop this thread's workstream watch, including pending launch follow-ups. Leaves links and other watchers alone.",
+})
+  .annotate(Tool.Title, "Stop watching workstream")
+  .annotate(Tool.Readonly, false)
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.Idempotent, true)
+  .annotate(Tool.OpenWorld, true)
+  .annotate(McpSchema.EnabledWhen, canWatch);
 
 const CatchUpTool = Tool.make("d7_catch_up", {
   description:
@@ -406,7 +440,7 @@ const LinkedThreadIds = Schema.Array(ThreadId).check(Schema.isMinLength(1), Sche
 
 const LinkWorkstreamThreadTool = Tool.make("d7_link_workstream_thread", {
   description:
-    "Link threads to a workstream, which shares them with all its participants. `move` also unlinks them from every other workstream.",
+    "Link threads and share them with all workstream participants. When organizing use `move:true` to unlink them from other workstreams.",
   parameters: Schema.Struct({
     workstreamId: TrimmedNonEmptyString,
     threadIds: Schema.optional(LinkedThreadIds.annotate({ description: "Default: this thread." })),
@@ -548,6 +582,8 @@ export const DockyardTaskToolkit = Toolkit.make(
   ListWorkstreamsTool,
   CreateWorkstreamTool,
   GetWorkstreamTool,
+  WatchWorkstreamTool,
+  UnwatchWorkstreamTool,
   CatchUpTool,
   UpdateWorkstreamTool,
   MergeWorkstreamsTool,

@@ -74,6 +74,34 @@ describe("Spec: Dockyard 7 And Threads", () => {
       ),
   );
 
+  it.effect(
+    "queues a workstream wake behind the launch turn and accepts a replay only once",
+    () => {
+      const id = "workstream-watch:ws_design:batch";
+      const update = Story.cloudDelivers(asker, id, "Combine the design notes.", {
+        mode: "queue",
+        notice: { summary: "Workstream update", outcome: "updated" },
+      });
+      const accepted = Story.cloudHears({
+        type: "delivered",
+        deliveryId: id,
+        outcome: { type: "accepted" },
+      });
+      return story(
+        Story.runningTurn(asker, "Coordinate the design"),
+        update,
+        accepted,
+        Story.runs(asker, ["running", "queued"]),
+        Story.emit(Provider.turnCompleted(asker)),
+        Story.turnStarts(asker, /Combine the design notes/),
+        Story.emit(Provider.turnCompleted(asker)),
+        update,
+        accepted,
+        Story.runs(asker, ["completed", "completed"]),
+      );
+    },
+  );
+
   it.effect("describes a thread in a workstream, and sums up each of its turns once", () => {
     const summedUp = (done: string) =>
       Story.cloudHears({

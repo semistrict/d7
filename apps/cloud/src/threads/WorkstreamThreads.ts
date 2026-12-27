@@ -1,5 +1,6 @@
 import { ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
+  WORKSTREAM_WATCH_PREFIX,
   type DescribedThread,
   type ThreadAbout,
   ThreadRecap,
@@ -36,6 +37,7 @@ export const workstreamThreadsMigration: SqlMigration = {
 /** What an organization is told of a thread in its workstreams. */
 export interface WorkstreamThreadNews {
   readonly status: WorkstreamThreadStatus;
+  readonly fromWatch?: boolean;
   /** When the last turn ended, for a thread at rest after one. */
   readonly finishedAt: number | null;
   /** Absent from a machine whose T3 Code is too old to describe its threads. */
@@ -87,6 +89,9 @@ const statusOf = (state: ThreadState): WorkstreamThreadStatus => {
 
 const newsOf = ({ state, about }: ThreadReport): WorkstreamThreadNews => ({
   status: statusOf(state),
+  ...(state.type === "idle" && state.lastTurn?.deliveryId?.startsWith(WORKSTREAM_WATCH_PREFIX)
+    ? { fromWatch: true }
+    : {}),
   finishedAt:
     state.type === "idle" && state.lastTurn !== null ? Date.parse(state.lastTurn.endedAt) : null,
   ...(about === undefined ? {} : { about }),

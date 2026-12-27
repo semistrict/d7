@@ -1,3 +1,5 @@
+import { CloudFrameJson, MachineFrameJson } from "@t3tools/contracts/dockyardProtocol";
+import * as Schema from "effect/Schema";
 import * as NodeSqlite from "node:sqlite";
 import { describe, expect, it, vi } from "vite-plus/test";
 import type { AppEnv } from "../env.ts";
@@ -64,6 +66,8 @@ const { MachineDO } = await import("../durable-objects/machine-do.ts");
 const { OrgDO } = await import("../durable-objects/org-do.ts");
 
 const VALID_MACHINE_KEY = "A".repeat(43);
+const encodeMachineFrame = Schema.encodeSync(MachineFrameJson);
+const decodeCloudFrame = Schema.decodeSync(CloudFrameJson);
 
 function makeForgeOrg(overrides: Partial<ForgeOrg> & { orgId: string }): ForgeOrg {
   return {
@@ -1139,7 +1143,8 @@ async function createTestOrgHarness() {
     },
   };
 
-  const orgDo = new OrgDO(ctx as unknown as DurableObjectState, {} as AppEnv);
+  const orgEnv = {} as AppEnv;
+  const orgDo = new OrgDO(ctx as unknown as DurableObjectState, orgEnv);
   await orgDo.ensureOrg({
     orgId: "gt_org_acme",
     slug: "acme",
@@ -1311,6 +1316,7 @@ async function createTestOrgHarness() {
 
   return {
     db,
+    orgEnv,
     orgDo,
     env,
     getScheduledAlarm: () => scheduledAlarmAt,
@@ -2139,6 +2145,182 @@ describe("Wave F: thread titles, linked thread privacy, access requests, and tar
       carol.githubLogin,
     );
     expect(carolOrgView?.myRole).toBe("view");
+  });
+
+  it("wakes only the launcher for cross-project results, including a fast finish and replay after reconnect", async () => {
+    const { orgDo, orgEnv, env, alice, getScheduledAlarm } = await createTestOrgHarness();
+    const state = createDurableObjectState();
+    const machine = new MachineDO(state, env);
+    machine.enroll(alice.userId);
+    Object.assign(orgEnv, { MACHINE_DO: { getByName: () => machine } });
+    await upgradeSocket(() =>
+      machine.fetch(new Request("https://host.internal/?id=env_alice&label=Alice")),
+    );
+    const connect = async () => {
+      const socket = await upgradeSocket(() =>
+        machine.fetch(new Request("https://threads.internal/?id=env_alice")),
+      );
+      machine.webSocketMessage(
+        socket as unknown as WebSocket,
+        encodeMachineFrame({ type: "hello", protocol: 1 }),
+      );
+      const frames = socket.sent.map((raw) => decodeCloudFrame(raw));
+      return {
+        socket,
+        deliveries: frames.flatMap((frame) => (frame.type === "deliver" ? [frame.delivery] : [])),
+      };
+    };
+    const ws = await orgDo.createWorkstream({
+      title: "Checkout",
+      projectRepos: ["acme/ui", "acme/api"],
+      createdByUserId: alice.userId,
+    });
+    const link = async (threadId: string, followLaunch = false) => {
+      const response = await handleDockyardRoutes(
+        new Request(`https://acme.d7.example/api/dockyard/workstreams/${ws.id}/threads`, {
+          method: "POST",
+          headers: {
+            Authorization: `D7-Machine ${VALID_MACHINE_KEY}`,
+            "X-D7-Thread-Id": "coordinator",
+          },
+          body: JSON.stringify({ threadId, followLaunch }),
+        }),
+        env,
+        alice,
+      );
+      expect(response?.status).toBe(200);
+    };
+    await link("coordinator");
+    await link("passive");
+    const other = await orgDo.createWorkstream({
+      title: "Earlier work",
+      createdByUserId: alice.userId,
+    });
+    await orgDo.linkWorkstreamThread(other.id, {
+      threadId: "ui",
+      ownerUserId: alice.userId,
+      ownerDisplayName: alice.displayName,
+    });
+    const done = { status: "idle" as const, finishedAt: 100 };
+    await orgDo.recordWorkstreamThread(alice.userId, "ui", done);
+    await link("ui", true);
+    await link("api", true);
+    await orgDo.recordWorkstreamThread(alice.userId, "api", {
+      status: "needs-user",
+      finishedAt: null,
+    });
+    await orgDo.recordWorkstreamThread(alice.userId, "coordinator", done);
+    await orgDo.recordWorkstreamThread(alice.userId, "passive", done);
+    const flush = async () => {
+      const due = getScheduledAlarm();
+      expect(due).not.toBeNull();
+      using _time = vi.spyOn(Date, "now").mockReturnValue(due!);
+      await orgDo.alarm();
+    };
+    await flush();
+    const first = await connect();
+    expect(first.deliveries).toHaveLength(1);
+    expect(first.deliveries[0]).toMatchObject({ threadId: "coordinator", mode: "queue" });
+    expect(first.deliveries[0]?.text).toContain('"threadId":"ui"');
+    expect(first.deliveries[0]?.text).toContain("needs-user");
+    expect(first.deliveries[0]?.text).not.toContain("passive");
+    first.socket.close();
+    const replay = await connect();
+    expect(replay.deliveries).toEqual(first.deliveries);
+    machine.webSocketMessage(
+      replay.socket as unknown as WebSocket,
+      encodeMachineFrame({
+        type: "delivered",
+        deliveryId: replay.deliveries[0]!.id,
+        outcome: { type: "accepted", sequence: 1 },
+      }),
+    );
+    replay.socket.close();
+    await link("ui", true);
+    await orgDo.recordWorkstreamThread(alice.userId, "ui", done);
+    expect(getScheduledAlarm()).toBeNull();
+    await link("mobile", true);
+    await orgDo.recordWorkstreamThread(alice.userId, "mobile", done);
+    const failed = { status: "failed" as const, finishedAt: 200 };
+    await orgDo.recordWorkstreamThread(alice.userId, "api", failed);
+    await flush();
+    const last = await connect();
+    expect(last.deliveries).toMatchObject([
+      { threadId: "coordinator", notice: { outcome: "failed" } },
+    ]);
+    expect(last.deliveries[0]?.text).toContain("Outstanding launches here: 0");
+    expect(last.deliveries[0]?.text).toContain('"threadId":"mobile"');
+    expect(last.deliveries[0]?.text).toContain('"threadId":"api"');
+    await orgDo.recordWorkstreamThread(alice.userId, "api", failed);
+    await orgDo.recordWorkstreamThread(alice.userId, "ui", { ...done, finishedAt: 300 });
+    expect(getScheduledAlarm()).toBeNull();
+  });
+
+  it("lets an unlinked thread watch notes without echoing its own edits, private results or watch turns", async () => {
+    const { orgDo, orgEnv, env, alice, bob, getScheduledAlarm } = await createTestOrgHarness();
+    const state = createDurableObjectState();
+    const machine = new MachineDO(state, env);
+    machine.enroll(bob.userId);
+    await orgDo.upsertMember({ userId: bob.userId, role: bob.role, permissions: bob.permissions });
+    Object.assign(orgEnv, { MACHINE_DO: { getByName: () => machine } });
+    const ws = await orgDo.createWorkstream({ title: "API", createdByUserId: alice.userId });
+    const send = (threadId: string, path: string, method: string, body?: unknown) =>
+      handleDockyardRoutes(
+        new Request(`https://acme.d7.example/api/dockyard/workstreams/${ws.id}/${path}`, {
+          method,
+          headers: { Authorization: `D7-Machine ${VALID_MACHINE_KEY}`, "X-D7-Thread-Id": threadId },
+          ...(body ? { body: JSON.stringify(body) } : {}),
+        }),
+        env,
+        bob,
+      );
+    await orgDo.linkWorkstreamThread(ws.id, {
+      threadId: "private",
+      ownerUserId: alice.userId,
+      ownerDisplayName: alice.displayName,
+    });
+    await orgDo.linkWorkstreamThread(ws.id, {
+      threadId: "api",
+      ownerUserId: bob.userId,
+      ownerDisplayName: bob.displayName,
+    });
+    const note = { kind: "note", title: "Design" };
+    await orgDo.addWorkstreamItem(ws.id, {
+      kind: "note",
+      title: "Design",
+      author: { userId: alice.userId, displayName: alice.displayName, avatarUrl: null },
+    });
+    expect(await (await send("observer", "watch", "PUT"))!.json()).toMatchObject({
+      watching: true,
+      items: [note],
+    });
+    await orgDo.recordWorkstreamThread(alice.userId, "private", {
+      status: "failed",
+      finishedAt: 100,
+    });
+    await orgDo.recordWorkstreamThread(bob.userId, "api", {
+      status: "idle",
+      finishedAt: 200,
+      fromWatch: true,
+    });
+    await send("observer", "items", "POST", note);
+    expect(getScheduledAlarm()).toBeNull();
+    const pending = () => state.storage.sql.exec("SELECT id FROM deliveries").toArray();
+    for (const title of ["First update", "Second update"]) {
+      await send("api", "items", "POST", { ...note, title });
+      const due = getScheduledAlarm();
+      expect(due).not.toBeNull();
+      using _time = vi.spyOn(Date, "now").mockReturnValue(due!);
+      await orgDo.alarm();
+      expect(pending()).toHaveLength(1);
+    }
+    await send("observer", "watch", "DELETE");
+    expect(pending()).toHaveLength(0);
+    await send("api", "items", "POST", note);
+    expect(getScheduledAlarm()).toBeNull();
+    expect((await orgDo.getWorkstream(ws.id))?.threads.map((t) => t.threadId)).not.toContain(
+      "observer",
+    );
   });
 
   it("shows what machines report of linked threads only to people who can open them, and merges workstreams", async () => {

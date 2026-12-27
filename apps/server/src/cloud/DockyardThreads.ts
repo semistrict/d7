@@ -7,6 +7,7 @@ import {
   type DeliveryOutcome,
   type DescribedThread,
   DOCKYARD_PROTOCOL_VERSION,
+  WORKSTREAM_WATCH_PREFIX,
   type FinishedTurn,
   type MachineFrame,
   type ThreadAbout,
@@ -35,6 +36,7 @@ import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import { userFacingDispatchErrorMessage } from "../orchestration-v2/UserFacingErrors.ts";
+import { hasEndedThreadWaits } from "../orchestration-v2/threadWaits.ts";
 import { forkParked } from "../serverActivation.ts";
 import { deliveryMessageId, movedTo, threadAbout, threadState } from "./threadReport.ts";
 import * as ThreadRecaps from "./ThreadRecaps.ts";
@@ -264,6 +266,8 @@ const make = Effect.gen(function* () {
       );
       return accepted(sequence);
     }
+    if (delivery.id.startsWith(WORKSTREAM_WATCH_PREFIX) && hasEndedThreadWaits(thread))
+      return refused("it is no longer waiting.");
     if (thread.archivedAt !== null) return refused("it was archived.");
     const { messages } = yield* projections.getThreadRecords(threadId, ["messages"], {
       messageIds: [messageId],

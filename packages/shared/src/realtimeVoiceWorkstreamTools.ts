@@ -83,6 +83,19 @@ const TOOLS = {
     properties: { workstreamId: WORKSTREAM_ID },
     required: ["workstreamId"],
   },
+  d7_watch_workstream: {
+    status: "Watching workstream…",
+    description:
+      "Wake the active thread on workstream changes without sharing it. Returns the current workstream.",
+    properties: { workstreamId: WORKSTREAM_ID },
+    required: ["workstreamId"],
+  },
+  d7_unwatch_workstream: {
+    status: "Stopping workstream watch…",
+    description: "Stop the active thread's workstream watch and pending launch notifications.",
+    properties: { workstreamId: WORKSTREAM_ID },
+    required: ["workstreamId"],
+  },
   d7_catch_up: {
     status: "Catching up…",
     description:

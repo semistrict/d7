@@ -66,9 +66,18 @@ import type {
   WorkstreamTemplate,
   WorkstreamWithThreads,
 } from "../lib/multiplayer-types.ts";
-import { isDockyardOrgAdmin, permissionsForRole } from "../lib/permissions.ts";
+import {
+  hasDockyardPermission,
+  isDockyardOrgAdmin,
+  permissionsForRole,
+} from "../lib/permissions.ts";
 import type { WorkstreamThreadNews, WorkstreamThreadsOrg } from "../threads/WorkstreamThreads.ts";
 import { mergedWorkstream } from "../workstreams/mergedWorkstream.ts";
+import {
+  WorkstreamWatches,
+  workstreamWatchesMigration,
+  type Watcher,
+} from "../workstreams/workstreamWatches.ts";
 import { ThreadReports, threadReportsMigration } from "../workstreams/threadReports.ts";
 
 export interface OrgMemberRecord {
@@ -510,6 +519,7 @@ const MIGRATIONS: ReadonlyArray<SqlMigration> = [
     ],
   },
   threadReportsMigration,
+  workstreamWatchesMigration,
 ];
 
 const MAX_WORKSTREAM_PROJECT_REPOS = 12;
@@ -711,6 +721,7 @@ function cleanOptionalId(value: unknown): string | null {
  * live org presence, workstreams, and user-owned thread access controls.
  */
 export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg {
+  private readonly watches: WorkstreamWatches;
   private readonly threadReports: ThreadReports;
   private readonly liveSockets = new Map<WebSocket, LivePeerSocket>();
   private presenceBroadcastTimer: ReturnType<typeof setTimeout> | null = null;
@@ -718,6 +729,28 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
   constructor(ctx: DurableObjectState, env: AppEnv) {
     super(ctx, env);
     this.threadReports = new ThreadReports(ctx.storage.sql);
+    this.watches = new WorkstreamWatches(ctx.storage.sql, {
+      active: (owner) => {
+        const access = this.readActiveMemberAccessSync(owner);
+        return access !== null && hasDockyardPermission(access, "threads:write");
+      },
+      visible: ({ owner, login }, workstream, threadId) => {
+        const row = this.threadLinksSync(threadId).find(
+          (link) => link.workstream_id === workstream,
+        );
+        return (
+          row !== undefined &&
+          this.linkedThreadSync(
+            row,
+            { userId: owner, userLogin: login, canWrite: true },
+            this.getUserTeamIds(owner, login),
+          ).myRole !== "none"
+        );
+      },
+      deliver: ({ machine, owner, workstream }, delivery) =>
+        this.env.MACHINE_DO.getByName(machine).queueWorkstreamNotice(owner, workstream, delivery),
+      wakeChanged: () => this.recomputeNextAlarmSync(),
+    });
     ctx.blockConcurrencyWhile(async () => {
       runSqlMigrations(this.ctx.storage.sql, MIGRATIONS);
     });
@@ -1477,7 +1510,33 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     }
   }
 
-  private broadcastEvent(event: MultiplayerLiveServerEvent): void {
+  private broadcastItem(
+    workstream: WorkstreamSummary,
+    item: WorkstreamItemRecord,
+    source?: Watcher,
+  ) {
+    this.broadcastEvent(
+      { type: "workstream.item.upserted", workstreamId: workstream.id, item, workstream },
+      source,
+    );
+  }
+
+  private broadcastEvent(event: MultiplayerLiveServerEvent, source?: Watcher): void {
+    switch (event.type) {
+      case "workstream.upserted":
+        if (event.workstream.status === "archived") this.watches.stop(event.workstream.id);
+        else this.watches.changed(event.workstream.id, "workstream", source);
+        break;
+      case "workstream.deleted":
+        this.watches.stop(event.workstreamId);
+        break;
+      case "workstream.item.upserted":
+        this.watches.changed(event.workstreamId, event.item.kind, source);
+        break;
+      case "workstream.item.deleted":
+        this.watches.changed(event.workstreamId, "item removed", source);
+        break;
+    }
     const payload = JSON.stringify(event);
     for (const socket of this.liveSockets.keys()) {
       if (socket.readyState !== 1) {
@@ -2082,6 +2141,28 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       });
   }
 
+  async setWorkstreamWatch(workstream: string, who: Watcher, watching: boolean) {
+    if (!watching) {
+      this.watches.stop(workstream, who);
+      await this.env.MACHINE_DO.getByName(who.machine).recallWorkstreamNotice(
+        who.owner,
+        who.watcher,
+        workstream,
+      );
+      return { workstreamId: workstream, watching };
+    }
+    const current = this.getWorkstreamRowSync(workstream);
+    if (!current || current.status === "archived") return null;
+    this.watches.watch(workstream, who);
+    // The snapshot and subscription overlap so results that beat registration are visible now.
+    const detail = await this.getWorkstream(workstream, {
+      userId: who.owner,
+      userLogin: who.login,
+      canWrite: true,
+    });
+    return { workstreamId: workstream, watching, ...detail };
+  }
+
   async recordWorkstreamThread(
     owner: string,
     threadId: string,
@@ -2093,6 +2174,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     const { sql } = this.ctx.storage;
     const title = news.about?.title.trim().slice(0, 300) ?? "";
     const accessBefore = this.readThreadAccessRowSync(threadId);
+    const previous = this.threadReports.get(threadId);
     this.ctx.storage.transactionSync(() => {
       this.threadReports.record(threadId, news);
       if (news.about === undefined) return;
@@ -2112,6 +2194,12 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       this.broadcastThreadAccessUpdated(access, { skipPeerBroadcast: true });
     }
     const updated = this.threadLinksSync(threadId);
+    const report = this.threadReports.get(threadId)!;
+    for (const row of updated) {
+      this.watches.report(row.workstream_id, threadId, report, previous, {
+        fromWatch: news.fromWatch,
+      });
+    }
     for (const [socket, { userId, userLogin, canWrite }] of this.liveSockets) {
       const viewerTeamIds = this.getUserTeamIds(userId, userLogin);
       for (const row of updated) {
@@ -2266,6 +2354,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
   async getWorkstream(
     id: string,
     viewer?: WorkstreamThreadViewer,
+    source?: Watcher,
   ): Promise<WorkstreamDetail | null> {
     const row = this.getWorkstreamRowSync(id);
     if (!row) return null;
@@ -2280,7 +2369,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       .toArray()
       .map((itemRow) => this.mapWorkstreamItemRow(itemRow));
     const threads = this.listWorkstreamThreadsSync(id, viewer);
-    return { workstream, items, threads };
+    return { workstream, items, threads, ...(source ? this.watches.status(id, source) : {}) };
   }
 
   async updateWorkstream(
@@ -2294,6 +2383,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       readonly teamSlug?: string | null;
       readonly projectRepos?: ReadonlyArray<string>;
     },
+    source?: Watcher,
   ): Promise<WorkstreamSummary | null> {
     const existing = this.getWorkstreamRowSync(id);
     if (!existing) return null;
@@ -2351,7 +2441,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     const updated = this.getWorkstreamRowSync(id);
     if (!updated) return null;
     const summary = this.buildWorkstreamSummarySync(updated);
-    this.broadcastEvent({ type: "workstream.upserted", workstream: summary });
+    this.broadcastEvent({ type: "workstream.upserted", workstream: summary }, source);
     const titleChanged = title !== existing.title;
     const archivedChanged = (status === "archived") !== (existing.status === "archived");
     if (titleChanged || archivedChanged) {
@@ -2374,6 +2464,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       readonly addTeamIds?: ReadonlyArray<string>;
       readonly removeTeamIds?: ReadonlyArray<string>;
     },
+    source?: Watcher,
   ): Promise<WorkstreamSummary | null> {
     const existing = this.getWorkstreamRowSync(workstreamId);
     if (!existing) return null;
@@ -2436,7 +2527,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     const updated = this.getWorkstreamRowSync(workstreamId);
     if (!updated) return null;
     const summary = this.buildWorkstreamSummarySync(updated);
-    this.broadcastEvent({ type: "workstream.upserted", workstream: summary });
+    this.broadcastEvent({ type: "workstream.upserted", workstream: summary }, source);
     this.broadcastLinkedThreadsAccessUpdated(workstreamId);
     this.broadcastWorkstreamThreadsUpdated(workstreamId, summary);
     return summary;
@@ -2488,6 +2579,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       readonly displayName: string;
       readonly avatarUrl: string | null;
     },
+    source?: Watcher,
   ): Promise<WorkstreamDetail | null> {
     const target = this.getWorkstreamRowSync(targetId);
     const sources = [...new Set(sourceIds)].map((id) => this.getWorkstreamRowSync(id));
@@ -2566,9 +2658,13 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     this.tellMachinesOfLinks(this.linkedThreadIdsSync(targetId));
 
     for (const { id } of sources) {
-      this.broadcastEvent({ type: "workstream.deleted", workstreamId: id, mergedInto: targetId });
+      this.broadcastEvent(
+        { type: "workstream.deleted", workstreamId: id, mergedInto: targetId },
+        source,
+      );
     }
     const detail = (await this.getWorkstream(targetId, viewer))!;
+    this.watches.changed(targetId, "merged", source);
     this.broadcastWorkstreamThreadsUpdated(targetId, detail.workstream);
     this.broadcastLinkedThreadsAccessUpdated(targetId);
     this.broadcastPeersNow();
@@ -3012,9 +3108,12 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       )
       .toArray()[0];
 
-    const candidates = [autoFileRow?.next_at, scheduledRow?.next_at, claimRow?.next_at].filter(
-      (ts): ts is number => typeof ts === "number" && Number.isFinite(ts) && ts > 0,
-    );
+    const candidates = [
+      this.watches.nextWake(),
+      autoFileRow?.next_at,
+      scheduledRow?.next_at,
+      claimRow?.next_at,
+    ].filter((ts): ts is number => typeof ts === "number" && Number.isFinite(ts) && ts > 0);
 
     if (candidates.length === 0) {
       if (typeof this.ctx.storage.deleteAlarm === "function") {
@@ -3090,12 +3189,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
         workstreamId: row.workstream_id,
         itemId: row.id,
       });
-      this.broadcastEvent({
-        type: "workstream.item.upserted",
-        workstreamId: row.workstream_id,
-        item,
-        workstream,
-      });
+      this.broadcastItem(workstream, item);
       if (pickupTask) {
         this.broadcastEvent({ type: "task.updated", task: pickupTask });
         if (item.schedule?.state === "ready") {
@@ -3161,12 +3255,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       const workstream = this.buildWorkstreamSummarySync(updatedWsRow);
       const pickupTask = this.buildOrgPickupableTaskSync(updatedRow, updatedWsRow);
 
-      this.broadcastEvent({
-        type: "workstream.item.upserted",
-        workstreamId: row.workstream_id,
-        item,
-        workstream,
-      });
+      this.broadcastItem(workstream, item);
       if (pickupTask) {
         this.broadcastEvent({ type: "task.updated", task: pickupTask });
         this.broadcastEvent({ type: "task.due", task: pickupTask });
@@ -3218,18 +3307,13 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       const workstream = this.buildWorkstreamSummarySync(updatedWsRow);
       const pickupTask = this.buildOrgPickupableTaskSync(updatedRow, updatedWsRow);
 
-      this.broadcastEvent({
-        type: "workstream.item.upserted",
-        workstreamId: row.workstream_id,
-        item,
-        workstream,
-      });
+      this.broadcastItem(workstream, item);
       if (pickupTask) {
         this.broadcastEvent({ type: "task.updated", task: pickupTask });
       }
     }
 
-    // 4. Recompute next alarm
+    await this.watches.flush(now);
     this.recomputeNextAlarmSync();
   }
 
@@ -3403,6 +3487,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       readonly schedule?: WorkstreamTaskSchedulePatch | null;
       readonly autoFileAfterMs?: number | null;
     },
+    source?: Watcher,
   ): Promise<{
     readonly item: WorkstreamItemRecord;
     readonly workstream: WorkstreamSummary;
@@ -3504,12 +3589,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
         }
         return { item, workstream };
       }
-      this.broadcastEvent({
-        type: "workstream.item.upserted",
-        workstreamId: wsId,
-        item,
-        workstream,
-      });
+      this.broadcastItem(workstream, item, source);
       if (pickupTask) {
         this.broadcastEvent({ type: "task.updated", task: pickupTask });
         if (item.schedule?.state === "ready") {
@@ -3519,12 +3599,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       return { item, workstream };
     }
 
-    this.broadcastEvent({
-      type: "workstream.item.upserted",
-      workstreamId: wsId,
-      item,
-      workstream,
-    });
+    this.broadcastItem(workstream, item, source);
     return { item, workstream };
   }
 
@@ -3546,6 +3621,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       readonly avatarUrl: string | null;
       readonly isAdmin?: boolean;
     },
+    source?: Watcher,
   ): Promise<{
     readonly item: WorkstreamItemRecord;
     readonly workstream: WorkstreamSummary;
@@ -3718,12 +3794,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
         }
         return { item, workstream };
       }
-      this.broadcastEvent({
-        type: "workstream.item.upserted",
-        workstreamId: wsId,
-        item,
-        workstream,
-      });
+      this.broadcastItem(workstream, item, source);
       if (pickupTask) {
         this.broadcastEvent({ type: "task.updated", task: pickupTask });
         if (prevSchedule?.state !== "ready" && item.schedule?.state === "ready") {
@@ -3735,12 +3806,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
         if (!depRow) continue;
         const depItem = this.mapWorkstreamItemRow(depRow);
         const depPickup = this.buildOrgPickupableTaskSync(depRow, updatedWs);
-        this.broadcastEvent({
-          type: "workstream.item.upserted",
-          workstreamId: wsId,
-          item: depItem,
-          workstream,
-        });
+        this.broadcastItem(workstream, depItem, source);
         if (depPickup) {
           this.broadcastEvent({ type: "task.updated", task: depPickup });
           if (depItem.schedule?.state === "ready") {
@@ -3751,12 +3817,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       return { item, workstream };
     }
 
-    this.broadcastEvent({
-      type: "workstream.item.upserted",
-      workstreamId: wsId,
-      item,
-      workstream,
-    });
+    this.broadcastItem(workstream, item, source);
     return { item, workstream };
   }
 
@@ -3764,6 +3825,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     wsId: string,
     itemId: string,
     actor?: { readonly userId: string; readonly isAdmin?: boolean },
+    source?: Watcher,
   ): Promise<{ readonly itemId: string; readonly workstream: WorkstreamSummary } | null> {
     const existing = this.getWorkstreamItemRowSync(wsId, itemId);
     if (!existing) return null;
@@ -3849,12 +3911,15 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     this.recomputeNextAlarmSync();
     const updatedWs = this.getWorkstreamRowSync(wsId)!;
     const workstream = this.buildWorkstreamSummarySync(updatedWs);
-    this.broadcastEvent({
-      type: "workstream.item.deleted",
-      workstreamId: wsId,
-      itemId,
-      workstream,
-    });
+    this.broadcastEvent(
+      {
+        type: "workstream.item.deleted",
+        workstreamId: wsId,
+        itemId,
+        workstream,
+      },
+      source,
+    );
     if (existing.kind === "task") {
       this.broadcastEvent({
         type: "task.deleted",
@@ -3867,12 +3932,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       if (!depRow) continue;
       const depItem = this.mapWorkstreamItemRow(depRow);
       const depPickup = this.buildOrgPickupableTaskSync(depRow, updatedWs);
-      this.broadcastEvent({
-        type: "workstream.item.upserted",
-        workstreamId: wsId,
-        item: depItem,
-        workstream,
-      });
+      this.broadcastItem(workstream, depItem, source);
       if (depPickup) {
         this.broadcastEvent({ type: "task.updated", task: depPickup });
       }
@@ -4042,6 +4102,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     itemId: string,
     actorUserId: string,
     schedulePatch?: WorkstreamTaskSchedulePatch | null,
+    source?: Watcher,
   ): Promise<
     | {
         readonly ok: true;
@@ -4142,12 +4203,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
         itemId,
       });
     }
-    this.broadcastEvent({
-      type: "workstream.item.upserted",
-      workstreamId: wsId,
-      item,
-      workstream,
-    });
+    this.broadcastItem(workstream, item, source);
     this.broadcastEvent({ type: "task.updated", task });
     if (item.schedule?.state === "ready") {
       this.broadcastEvent({ type: "task.due", task });
@@ -4164,6 +4220,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       readonly linkedEnvironmentId?: string | null;
       readonly forceTakeover?: boolean;
     },
+    source?: Watcher,
   ): Promise<
     | {
         readonly ok: true;
@@ -4306,12 +4363,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
         itemId,
       });
     }
-    this.broadcastEvent({
-      type: "workstream.item.upserted",
-      workstreamId: wsId,
-      item,
-      workstream,
-    });
+    this.broadcastItem(workstream, item, source);
     this.broadcastEvent({ type: "task.updated", task });
     return { ok: true, item, workstream, task };
   }
@@ -4321,6 +4373,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     itemId: string,
     actor: WorkstreamAuthor,
     isAdmin: boolean,
+    source?: Watcher,
   ): Promise<
     | {
         readonly ok: true;
@@ -4374,12 +4427,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     const workstream = this.buildWorkstreamSummarySync(wsRow);
     const task = this.buildOrgPickupableTaskSync(updatedRow, wsRow)!;
 
-    this.broadcastEvent({
-      type: "workstream.item.upserted",
-      workstreamId: wsId,
-      item,
-      workstream,
-    });
+    this.broadcastItem(workstream, item, source);
     this.broadcastEvent({ type: "task.updated", task });
     return { ok: true, item, workstream, task };
   }
@@ -4388,6 +4436,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     wsId: string,
     itemId: string,
     untilMs: number,
+    source?: Watcher,
   ): Promise<
     | {
         readonly ok: true;
@@ -4474,12 +4523,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     const workstream = this.buildWorkstreamSummarySync(wsRow);
     const task = this.buildOrgPickupableTaskSync(updatedRow, wsRow)!;
 
-    this.broadcastEvent({
-      type: "workstream.item.upserted",
-      workstreamId: wsId,
-      item,
-      workstream,
-    });
+    this.broadcastItem(workstream, item, source);
     this.broadcastEvent({ type: "task.updated", task });
     return { ok: true, item, workstream, task };
   }
@@ -4488,6 +4532,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     wsId: string,
     itemId: string,
     paused: boolean,
+    source?: Watcher,
   ): Promise<
     | {
         readonly ok: true;
@@ -4602,12 +4647,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     const workstream = this.buildWorkstreamSummarySync(wsRow);
     const task = this.buildOrgPickupableTaskSync(updatedRow, wsRow)!;
 
-    this.broadcastEvent({
-      type: "workstream.item.upserted",
-      workstreamId: wsId,
-      item,
-      workstream,
-    });
+    this.broadcastItem(workstream, item, source);
     this.broadcastEvent({ type: "task.updated", task });
     if (!paused && nextSchedule.state === "ready") {
       this.broadcastEvent({ type: "task.due", task });
@@ -4620,6 +4660,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     itemId: string,
     actor: WorkstreamAuthor,
     options?: { readonly outcomeSummary?: string | null },
+    source?: Watcher,
   ): Promise<
     | {
         readonly ok: true;
@@ -4692,12 +4733,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     const workstream = this.buildWorkstreamSummarySync(wsRow);
     const task = this.buildOrgPickupableTaskSync(updatedRow, wsRow)!;
 
-    this.broadcastEvent({
-      type: "workstream.item.upserted",
-      workstreamId: wsId,
-      item,
-      workstream,
-    });
+    this.broadcastItem(workstream, item, source);
     this.broadcastEvent({ type: "task.updated", task });
 
     const activatedTasks: WorkstreamItemRecord[] = [];
@@ -4707,12 +4743,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       const depItem = this.mapWorkstreamItemRow(depRow);
       activatedTasks.push(depItem);
       const depPickup = this.buildOrgPickupableTaskSync(depRow, wsRow);
-      this.broadcastEvent({
-        type: "workstream.item.upserted",
-        workstreamId: wsId,
-        item: depItem,
-        workstream,
-      });
+      this.broadcastItem(workstream, depItem, source);
       if (depPickup) {
         this.broadcastEvent({ type: "task.updated", task: depPickup });
         if (depItem.schedule?.state === "ready") {
@@ -4728,6 +4759,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     wsId: string,
     input: {
       readonly threadId: string;
+      readonly followLaunch?: boolean;
       readonly environmentId?: string | null;
       readonly title?: string;
       readonly ownerUserId: string;
@@ -4735,6 +4767,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       readonly branch?: string | null;
     },
     viewer?: WorkstreamThreadViewer,
+    source?: Watcher,
   ): Promise<{
     readonly threads: Array<WorkstreamLinkedThread>;
     readonly workstream: WorkstreamSummary;
@@ -4749,6 +4782,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     const branch = cleanOptionalId(input.branch);
     const ownerDisplayName = input.ownerDisplayName.trim() || input.ownerUserId;
 
+    const newLink = !this.threadLinksSync(threadId).some((link) => link.workstream_id === wsId);
     this.ctx.storage.transactionSync(() => {
       this.ctx.storage.sql.exec(
         `INSERT INTO org_workstream_threads (
@@ -4801,6 +4835,12 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     const updatedWs = this.getWorkstreamRowSync(wsId)!;
     const workstream = this.buildWorkstreamSummarySync(updatedWs);
     this.broadcastWorkstreamThreadsUpdated(wsId, workstream);
+    if (newLink) this.watches.changed(wsId, "thread linked", source);
+    if (input.followLaunch && source && newLink && existingWs.status !== "archived") {
+      this.watches.watch(wsId, source, threadId);
+      const report = this.threadReports.get(threadId);
+      if (report) this.watches.report(wsId, threadId, report, null, { registering: source });
+    }
     this.tellMachinesOfLinks([threadId]);
     return { threads, workstream };
   }
@@ -4809,6 +4849,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     wsId: string,
     threadId: string,
     viewer?: WorkstreamThreadViewer,
+    source?: Watcher,
   ): Promise<{
     readonly threads: Array<WorkstreamLinkedThread>;
     readonly workstream: WorkstreamSummary;
@@ -4842,6 +4883,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     });
 
     if (wasLinked) {
+      this.watches.unlinked(wsId, threadId, source);
       const accessRecord = this.readThreadAccessRowSync(threadId);
       if (accessRecord) {
         this.broadcastThreadAccessUpdated(accessRecord, { skipPeerBroadcast: true });

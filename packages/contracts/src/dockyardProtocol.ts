@@ -31,6 +31,7 @@ export const DOCKYARD_THREADS_PING = "d7-threads-ping";
 export const DOCKYARD_THREADS_PONG = "d7-threads-pong";
 export const DOCKYARD_PROTOCOL_VERSION = 1;
 
+export const WORKSTREAM_WATCH_PREFIX = "workstream-watch:";
 export const DeliveryId = TrimmedNonEmptyString.check(Schema.isMaxLength(200));
 export type DeliveryId = typeof DeliveryId.Type;
 

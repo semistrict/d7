@@ -1,5 +1,10 @@
 import { ThreadId } from "@t3tools/contracts/baseSchemas";
-import type { CloudCall, CloudCallResult } from "@t3tools/contracts/dockyardProtocol";
+import {
+  type CloudCall,
+  type CloudCallResult,
+  type Delivery,
+  WORKSTREAM_WATCH_PREFIX,
+} from "@t3tools/contracts/dockyardProtocol";
 import type { MessageAuthorAttribution } from "@t3tools/contracts/composerContext";
 import { SIDE_PANEL_PAGE_ROUTE_PREFIX } from "@t3tools/contracts/sidePanel";
 import type { WaitingPrompts } from "@t3tools/contracts/waitingPrompts";
@@ -10,6 +15,7 @@ import { orgStub, userProfileStub, type AppEnv } from "../env.ts";
 import { runSqlMigrations } from "../db/migrate.ts";
 import { formatCollaboratorPromptText } from "../lib/message-author.ts";
 import { syncedThreadLocation, syncedThreadTitle } from "../lib/synced-shell.ts";
+import { watchPrefix } from "../workstreams/workstreamWatches.ts";
 import { MachineLink, machineLinkMigration } from "../threads/MachineLink.ts";
 import {
   type QuestionHandover,
@@ -170,7 +176,11 @@ export class MachineDO extends DurableObject<AppEnv> {
       connected: () => ctx.waitUntil(this.workstreams.refresh()),
       holds: () => this.questions.holds(),
       delivered: (delivery, outcome) => {
-        if (delivery.id.startsWith("integration:")) return;
+        if (
+          delivery.id.startsWith("integration:") ||
+          delivery.id.startsWith(WORKSTREAM_WATCH_PREFIX)
+        )
+          return;
         (delivery.author === undefined ? this.questions : this.prompts).delivered(
           delivery,
           outcome,
@@ -259,6 +269,19 @@ export class MachineDO extends DurableObject<AppEnv> {
     this.prompts.tick();
     await Promise.all([this.questions.tick(), this.workstreams.tick()]);
   }
+
+  queueWorkstreamNotice(owner: string, workstream: string, delivery: Delivery): boolean {
+    if (this.machine?.owner !== owner) return false;
+    // Only the latest catch-up is needed after time offline. Leave in-flight deliveries alone.
+    if (!this.link.connected) this.link.recallMatching(delivery.threadId, watchPrefix(workstream));
+    this.link.deliver(delivery);
+    return true;
+  }
+
+  recallWorkstreamNotice(owner: string, threadId: string, workstream: string) {
+    if (this.machine?.owner === owner) this.link.recallMatching(threadId, watchPrefix(workstream));
+  }
+
   /** Call when threads of the owner entered or left a workstream. */
   async workstreamsChanged(owner: string) {
     if (this.machine?.owner === owner) await this.workstreams.refresh();

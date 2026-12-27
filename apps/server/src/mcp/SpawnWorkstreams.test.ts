@@ -7,6 +7,7 @@ import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as TestClock from "effect/testing/TestClock";
 
+import { CallingThread } from "../cloud/dockyardApi.ts";
 import * as DockyardTaskClient from "../cloud/DockyardTaskClient.ts";
 import type * as McpInvocationContext from "./McpInvocationContext.ts";
 import * as McpToolAccessTestkit from "./McpToolAccess.testkit.ts";
@@ -38,6 +39,7 @@ const fakeDockyard = (options?: {
   readonly createGate?: Effect.Effect<void>;
 }) => {
   const workstreams = new Map((options?.workstreams ?? []).map((entry) => [entry.id, entry]));
+  const follows: Array<[string | undefined, string]> = [];
   const client = {
     isLinked: Effect.succeed(true),
     collectProvenance: () => Effect.succeed({ checkouts: [{ repoFullName: "acme/app" }] }),
@@ -65,15 +67,20 @@ const fakeDockyard = (options?: {
         ),
       ),
     deleteWorkstream: (id: string) => Effect.sync(() => workstreams.delete(id)),
-    linkWorkstreamThread: (id: string, { threadId }: { readonly threadId: string }) =>
+    linkWorkstreamThread: (
+      id: string,
+      { threadId, followLaunch }: DockyardTaskClient.DockyardLinkWorkstreamThreadPayload,
+    ) =>
       threadId === options?.refuses
         ? Effect.fail(new OrchestratorMcpFailure({ code: "capability_denied", message: "No." }))
-        : Effect.sync(() => {
+        : Effect.gen(function* () {
+            if (followLaunch) follows.push([yield* CallingThread, threadId]);
             workstreams.get(id)?.threads.push(threadId);
             return {};
           }),
   } as unknown as DockyardTaskClient.DockyardTaskClient["Service"];
   return {
+    follows,
     members: () => [...workstreams.values()].map(({ title, threads }) => ({ title, threads })),
     layer: SpawnWorkstreams.layer.pipe(
       Layer.provide(Layer.succeed(DockyardTaskClient.DockyardTaskClient, client)),
@@ -98,9 +105,10 @@ it.effect("launches that race from one thread share the one workstream the first
   return Effect.gen(function* () {
     const results = yield* Effect.all(
       [
-        share({ child: child("a"), request: { title: "Checkout" } }),
+        share({ child: child("a"), request: { title: "Checkout" }, followLaunch: true }),
         share({ child: child("b") }),
         share({
+          followLaunch: true,
           child: { ...child("c"), environmentId: EnvironmentId.make("env-linked"), title: "C" },
         }),
       ],
@@ -108,6 +116,10 @@ it.effect("launches that race from one thread share the one workstream the first
     );
     expect(dockyard.members()).toEqual([
       { title: "Checkout", threads: [PARENT, "thread-a", "thread-b", "thread-c"] },
+    ]);
+    expect(dockyard.follows).toEqual([
+      [PARENT, "thread-a"],
+      [PARENT, "thread-c"],
     ]);
     expect(results.map(({ workstream }) => workstream?.created)).toEqual([true, false, false]);
   }).pipe(Effect.provide(dockyard.layer));

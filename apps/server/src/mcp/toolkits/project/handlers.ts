@@ -674,6 +674,7 @@ const launchesThread = McpToolAccess.startsThreads(
         });
       }
       const launchedFrom = McpInvocationContext.callerThread(scope);
+      const startsRun = Boolean(input.message?.trim()) || attachments.length > 0;
       const result = yield* ThreadMessageIntake.launchThread({
         commandId,
         threadId,
@@ -689,7 +690,7 @@ const launchesThread = McpToolAccess.startsThreads(
         ...(caller?.toolOverrides === undefined ? {} : { toolOverrides: caller.toolOverrides }),
         workspaceStrategy: strategy ?? { type: "root" },
         // A blank message is no message: clients that fill every optional field send "".
-        ...(!input.message?.trim() && attachments.length === 0
+        ...(!startsRun
           ? {}
           : {
               initialMessage: {
@@ -752,6 +753,7 @@ const launchesThread = McpToolAccess.startsThreads(
           parent: caller,
           child: { threadId: thread.id },
           request: input.workstream,
+          followLaunch: startsRun && input.notifyOnCompletion === undefined,
         });
       }
       const link = McpInvocationContext.threadLinkFor(scope, thread.id, thread.title);
@@ -821,6 +823,7 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
           parent: caller,
           child: { threadId: launched.threadId, environmentId, title: input.title },
           request: input.workstream,
+          followLaunch: launched.runId !== null && input.notifyOnCompletion === undefined,
         });
         return { ...launched, ...spawned };
       }).pipe(Effect.orElseSucceed(() => launched)),

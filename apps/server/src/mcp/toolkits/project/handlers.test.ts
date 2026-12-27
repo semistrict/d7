@@ -530,7 +530,7 @@ it.effect("a worker launched by a thread takes its tool overrides and shares its
             interactionMode: "default",
             activeRunId: RunId.make("run:bot"),
           }),
-          projectId: ProjectId.make("project:client-target"),
+          projectId: ProjectId.make("project:coordinator"),
           providerInstanceId: ProviderInstanceId.make("claudeAgent"),
           modelSelection: {
             instanceId: ProviderInstanceId.make("claudeAgent"),
@@ -538,21 +538,34 @@ it.effect("a worker launched by a thread takes its tool overrides and shares its
           },
           toolOverrides,
         },
-        shareWorkstream: ({ parent, child, request }) =>
+        shareWorkstream: ({ parent, child, request, followLaunch }) =>
           Effect.sync(() => {
-            shared.push([parent.id, child.threadId, request?.title]);
+            shared.push([parent.id, child.threadId, request?.title, followLaunch]);
             return { workstream: { id: "ws_1", title: "Checkout", created: true } };
           }),
       });
       const parts = yield* call("t3_thread_launch", {
         projectId,
         title: "Worker",
+        message: "Design the checkout API.",
         modelSelection,
         workstream: { title: "Checkout" },
       });
 
+      yield* call("t3_thread_launch", { projectId, title: "Idle", modelSelection });
+      yield* call("t3_thread_launch", {
+        projectId,
+        title: "Independent",
+        modelSelection,
+        message: "Test",
+        notifyOnCompletion: false,
+      });
       expect(launched[0]?.toolOverrides).toEqual(toolOverrides);
-      expect(shared).toEqual([["thread:bot", launched[0]?.threadId, "Checkout"]]);
+      expect(shared).toEqual([
+        ["thread:bot", launched[0]?.threadId, "Checkout", true],
+        ["thread:bot", launched[1]?.threadId, undefined, false],
+        ["thread:bot", launched[2]?.threadId, undefined, false],
+      ]);
       expect(parts.at(-1)?.result).toMatchObject({ workstream: { id: "ws_1" } });
     }),
   ),

@@ -10,9 +10,17 @@ Everyone in a workstream can open its threads, and your organization can see its
 
 Subagents and workflow steps never join on their own. They belong to the thread that runs them.
 
+When a new thread starts work, D7 wakes the thread that launched it for questions, failures and results. That lets it combine answers from different projects and bring you the next steps. Say “no follow-up” to skip these updates.
+
+## Watch a workstream
+
+Ask any thread to “watch the Checkout workstream and tell me when a design decision needs me.” It can watch without joining or sharing its own conversation. It sees the current work first, then wakes for changes to notes, tasks, checks, people, linked threads and pull requests. It can only see results from threads you can open.
+
+Ask the same thread to “stop watching Checkout” to end its watch and pending launch follow-ups. Other watchers keep their subscriptions.
+
 ## What threads know about each other
 
-A thread in a workstream is told its goal, its open tasks and notes, and which other threads work in it, with their branch and status. It hears about changes when you next send it a message. A thread only learns about threads that its owner can open.
+A thread in a workstream is told its goal, its open tasks and notes, and which other threads work in it, with their branch and status. Unless it is watching or expecting a result, it hears about changes when you next send it a message. A thread only learns about threads that its owner can open.
 
 ## See where the work is at
 

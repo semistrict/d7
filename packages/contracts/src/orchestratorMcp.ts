@@ -394,6 +394,9 @@ export const OrchestratorMcpSpawnedWorkstream = Schema.Struct({
 export type OrchestratorMcpSpawnedWorkstream = typeof OrchestratorMcpSpawnedWorkstream.Type;
 
 export const OrchestratorMcpCreateThreadRequest = Schema.Struct({
+  notifyOnCompletion: Schema.optional(
+    Schema.Boolean.annotate({ description: "Set false for no follow-up on a shared D7 launch." }),
+  ),
   prompt: Schema.optional(OrchestratorMcpPrompt),
   title: Schema.optional(OrchestratorMcpTitle),
   target: Schema.optional(OrchestratorMcpTarget),

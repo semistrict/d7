@@ -4138,6 +4138,7 @@ const make = Effect.gen(function* () {
                   parent: parent.thread,
                   child: { threadId },
                   request: request.workstream,
+                  followLaunch: run !== undefined && request.notifyOnCompletion !== false,
                 });
               }
               return {

@@ -366,7 +366,7 @@ const ThreadIdentityTool = Tool.make("t3_thread_identity", {
 
 const ThreadWatchTool = Tool.make("t3_thread_watch", {
   description:
-    "Watch and monitor one or more other T3 threads (or a thread group) reactively across turns. T3 wakes this thread on run failures/errors/interrupts, completions, pending user questions/approvals, newly linked PRs, and optional stall timeouts (`stallAfterMinutes`). Prefer this over polling with `schedule_task` or `t3_thread_wait` loops. After calling this, end your turn; watches stay on until unwatched.",
+    "Watch threads or a group for failures, stops, completions, questions, approvals, PRs or stalls (stallAfterMinutes). Act on current results, then yield. No polling. Unwatch when done.",
   parameters: OrchestratorMcpThreadWatchInput,
   success: OrchestratorMcpThreadWatchResult,
   failure: OrchestratorMcpFailure,

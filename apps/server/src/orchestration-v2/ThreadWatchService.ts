@@ -431,13 +431,14 @@ const make = Effect.gen(function* () {
       const watchingCount = updated.threadWatches?.length ?? 0;
       const needsImmediateAttention = targetStatuses.some(
         (target) =>
+          target.status === "completed" ||
           target.status === "failed" ||
           target.status === "interrupted" ||
           target.status === "cancelled" ||
           target.waitingForInput,
       );
       const next = needsImmediateAttention
-        ? "Some watched threads already failed, stopped, or need input (see targets). Act on those now; active watches will still wake you on later changes."
+        ? "Check the finished or blocked targets now. Watches wake you only on later changes. Unwatch when done."
         : "End your turn to wait for updates. T3 Code will wake you automatically on failures, completions, input requests, or new PRs. Call t3_thread_unwatch before handing back to the user.";
 
       return {

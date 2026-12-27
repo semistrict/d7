@@ -1,4 +1,5 @@
 import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
+import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -8,6 +9,11 @@ import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
 
 import * as DockyardLink from "./DockyardLink.ts";
+
+export const CallingThread = Context.Reference<string | undefined>(
+  "t3/cloud/DockyardApi/CallingThread",
+  { defaultValue: () => undefined },
+);
 
 const DOCKYARD_HTTP_TIMEOUT = Duration.seconds(30);
 
@@ -99,11 +105,13 @@ export const makeDockyardApi = Effect.gen(function* () {
         message: "This machine is not linked to D7.",
       });
     }
+    const threadId = yield* CallingThread;
     const url = `${creds.origin}${pathnameAndQuery}`;
     const baseRequest = HttpClientRequest.make(method)(url).pipe(
       HttpClientRequest.setHeaders({
         Authorization: `D7-Machine ${creds.key}`,
         "X-D7-Environment-Id": creds.environmentId,
+        ...(threadId ? { "X-D7-Thread-Id": threadId } : {}),
         Origin: creds.origin,
         Accept: "application/json",
       }),

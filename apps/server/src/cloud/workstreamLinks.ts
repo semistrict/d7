@@ -18,6 +18,7 @@ export const linkThread = Effect.fn("workstreamLinks.linkThread")(function* (
   input: {
     readonly workstreamId: string;
     readonly threadId: ThreadId;
+    readonly followLaunch?: boolean | undefined;
     /** Also unlinks it from its other workstreams, once it is in this one. */
     readonly move?: boolean | undefined;
   },
@@ -37,7 +38,10 @@ export const linkThread = Effect.fn("workstreamLinks.linkThread")(function* (
           .map((workstream) => workstream.workstreamId)
           .filter((id) => id !== workstreamId)
       : [];
-  yield* client.linkWorkstreamThread(workstreamId, thread);
+  yield* client.linkWorkstreamThread(
+    workstreamId,
+    input.followLaunch ? { ...thread, followLaunch: true } : thread,
+  );
   yield* Effect.forEach(others, (id) => client.unlinkWorkstreamThread(id, threadId), {
     discard: true,
   });
