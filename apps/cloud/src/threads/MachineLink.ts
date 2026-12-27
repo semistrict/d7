@@ -53,6 +53,8 @@ export interface MachineLinkUser {
   /** The machine is back, and has been told what to do. */
   readonly connected: () => void;
   readonly holds: () => ReadonlyArray<{ threadId: string; holdIds: ReadonlyArray<string> }>;
+  readonly authorize?: (delivery: Delivery) => Promise<boolean> | undefined;
+  readonly confirm?: (delivery: Delivery, outcome: DeliveryOutcome) => Promise<void> | undefined;
   readonly delivered: (delivery: Delivery, outcome: DeliveryOutcome) => void;
   readonly reported: (report: ThreadReport) => void;
   readonly released: (threadId: string, holdIds: ReadonlyArray<string>) => void;
@@ -141,17 +143,23 @@ export class MachineLink {
         this.user.connected();
         return;
       case "delivered": {
-        const [row] = this.sql
-          .exec<{ body: string }>(
-            "DELETE FROM deliveries WHERE id = ? RETURNING body",
-            frame.deliveryId,
-          )
-          .toArray();
-        // A repeated confirmation of something already dealt with.
-        if (row === undefined) return;
+        const row = this.sql
+          .exec<{ body: string }>("SELECT body FROM deliveries WHERE id=?", frame.deliveryId)
+          .toArray()[0];
+        if (!row) return;
         const delivery = decodeDelivery(row.body);
-        this.sendNext(delivery.threadId);
-        this.user.delivered(delivery, frame.outcome);
+        const commit = () => {
+          if (
+            this.sql.exec("DELETE FROM deliveries WHERE id=? RETURNING id", delivery.id).toArray()
+              .length === 0
+          )
+            return;
+          this.sendNext(delivery.threadId);
+          this.user.delivered(delivery, frame.outcome);
+        };
+        const confirmation = this.user.confirm?.(delivery, frame.outcome);
+        if (confirmation) this.after(socket, confirmation.then(commit));
+        else commit();
         return;
       }
       case "report": {
@@ -172,6 +180,11 @@ export class MachineLink {
     }
   }
 
+  // Leave the row intact on RPC failure. The machine replays the same delivery on reconnect.
+  private after(socket: WebSocket, work: Promise<void>) {
+    this.ctx.waitUntil(work.catch(() => socket.close(1011, "Delivery unavailable")));
+  }
+
   /** The oldest unconfirmed message of a thread; the next follows once the machine confirms it. */
   private sendNext(threadId: string) {
     const [row] = this.sql
@@ -180,7 +193,23 @@ export class MachineLink {
         threadId,
       )
       .toArray();
-    if (row !== undefined) this.send({ type: "deliver", delivery: decodeDelivery(row.body) });
+    const socket = this.ready;
+    if (!row || !socket) return;
+    const delivery = decodeDelivery(row.body);
+    const authorization = this.user.authorize?.(delivery);
+    if (!authorization) this.send({ type: "deliver", delivery });
+    else
+      this.after(
+        socket,
+        authorization.then((allowed) => {
+          if (!allowed) this.recall(delivery.id);
+          else if (
+            socket === this.ready &&
+            this.sql.exec("SELECT 1 FROM deliveries WHERE id=?", delivery.id).toArray().length
+          )
+            this.send({ type: "deliver", delivery });
+        }),
+      );
   }
 
   deliver(delivery: Delivery): void {

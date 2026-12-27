@@ -483,3 +483,65 @@ export function renderLocalBrowserErrorPage(params: {
     },
   });
 }
+
+export function renderLinkApproval(input: {
+  source: string;
+  organization: string;
+  login: string;
+  status: string;
+  personal: boolean;
+  choices: ReadonlyArray<{ name: string; href: string }>;
+  action: string;
+}) {
+  const active = input.status === "active";
+  const pending = input.status === "pending";
+  const title = active
+    ? "Hotbed is connected"
+    : pending
+      ? "Connect Hotbed?"
+      : input.status === "expired"
+        ? "Request expired"
+        : "Hotbed disconnected";
+  const choices = input.choices
+    .map(
+      ({ name, href }) =>
+        `<a class="btn btn-secondary" href="${escapeHtml(href)}">${escapeHtml(name)}</a>`,
+    )
+    .join("");
+  return new Response(
+    `<!doctype html><html lang="en"><head><meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>${title} · Dockyard 7</title>
+    <style>${SHARED_STYLES} strong {color:var(--text);overflow-wrap:anywhere} .note {overflow-wrap:anywhere}</style>
+    </head><body><main class="card">
+    <div class="brand">Dockyard <span class="badge">7</span></div>
+    <h1>${title}</h1>
+    <p>Hotbed organization <strong>${escapeHtml(input.source)}</strong><br>
+    Dockyard 7 workspace <strong>${escapeHtml(input.organization)}</strong></p>
+    ${
+      pending || active
+        ? `<p>Hotbed can look up links and send reviews to ${input.personal ? "all your synced threads" : "your shared and workstream threads in this workspace"}. Reviews can start agents with the thread’s permissions, including after your computer reconnects.</p>
+    ${pending ? "<p>Only connect if you started this request in Hotbed and trust its organization.</p>" : "<p>You can return to Hotbed. Disconnecting cancels waiting reviews. It cannot recall a review already sent to your machine.</p>"}
+    ${
+      input.action
+        ? `<form method="post" action="${escapeHtml(input.action)}">
+    <button class="btn" type="submit">${active ? "Disconnect Hotbed" : "Connect Hotbed"}</button></form>`
+        : '<p class="error">Only a workspace administrator can manage this connection.</p>'
+    }
+    ${pending ? `<a class="btn btn-secondary" href="/">Cancel</a>` : ""}
+    ${pending && choices ? `<div class="dev-box"><div class="dev-label">Other workspaces</div>${choices}</div>` : ""}`
+        : "<p>Return to Hotbed to start a new request.</p>"
+    }
+    <p class="note">Signed in as ${escapeHtml(input.login)}</p>
+    </main></body></html>`,
+    {
+      headers: {
+        "Content-Type": "text/html; charset=utf-8",
+        "Cache-Control": "no-store",
+        "Referrer-Policy": "same-origin",
+        "Content-Security-Policy":
+          "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+      },
+    },
+  );
+}

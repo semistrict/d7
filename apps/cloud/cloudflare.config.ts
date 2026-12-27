@@ -17,6 +17,7 @@ export default defineConfig((ctx) => {
       exports: {
         OrgRegistryDO: cfExports.durableObject({ storage: "sqlite" }),
         UserRegistryDO: cfExports.durableObject({ storage: "sqlite" }),
+        IntegrationDO: cfExports.durableObject({ storage: "sqlite" }),
         MachineDO: cfExports.durableObject({ storage: "sqlite" }),
         UserProfileDO: cfExports.durableObject({ storage: "sqlite" }),
         OrgDO: cfExports.durableObject({ storage: "sqlite" }),
@@ -36,6 +37,10 @@ export default defineConfig((ctx) => {
         USER_REGISTRY_DO: bindings.durableObject({
           worker: "dockyard7",
           exportName: "UserRegistryDO",
+        }),
+        INTEGRATION_DO: bindings.durableObject({
+          worker: "dockyard7",
+          exportName: "IntegrationDO",
         }),
         MACHINE_DO: bindings.durableObject({
           worker: "dockyard7",

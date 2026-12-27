@@ -1,3 +1,4 @@
+import type { IntegrationDO } from "./durable-objects/integration-do.ts";
 import type { MachineDO } from "./durable-objects/machine-do.ts";
 import type { OrgDO } from "./durable-objects/org-do.ts";
 import type { OrgRegistryDO } from "./durable-objects/org-registry-do.ts";
@@ -10,6 +11,7 @@ export interface AppEnv {
   ORG_REGISTRY_DO: DurableObjectNamespace<OrgRegistryDO>;
   USER_REGISTRY_DO: DurableObjectNamespace<UserRegistryDO>;
   USER_PROFILE_DO: DurableObjectNamespace<UserProfileDO>;
+  INTEGRATION_DO: DurableObjectNamespace<IntegrationDO>;
   MACHINE_DO: DurableObjectNamespace<MachineDO>;
   ORG_DO: DurableObjectNamespace<OrgDO>;
 

@@ -16,6 +16,9 @@ import * as Schema from "effect/Schema";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import type { AppEnv } from "../env.ts";
+import { parseRequestOrgHost } from "../lib/org-host.ts";
+import { sealSessionCookie } from "../lib/session.ts";
+import { integrationApi } from "../http/integration-api.ts";
 import {
   createDurableObjectState,
   type FakeSocket,
@@ -35,6 +38,15 @@ vi.mock("cloudflare:workers", () => ({
   },
 }));
 
+// oxlint-disable-next-line t3code/no-mock-soup-in-tests -- Isolate the external issuer while exercising the Worker and its real delivery stores.
+vi.mock("@bouncer/client", () => ({
+  verifyWorkloadToken: async (proof: string) => ({
+    client_id: "https://hotbed.semistrict.com",
+    org_id: proof === "primary" ? "hotbed-org" : "other-org",
+  }),
+}));
+
+const { IntegrationDO } = await import("../durable-objects/integration-do.ts");
 const { MachineDO } = await import("../durable-objects/machine-do.ts");
 
 const OWNER = "gh:alice";
@@ -70,16 +82,48 @@ function createCloud() {
     return org;
   }
 
+  let admin = true;
+  const env = {
+    SESSION_SECRET: "fixture",
+    INTEGRATION_DO: { getByName: () => integration },
+    MACHINE_DO: { getByName: (name: string) => machines.get(name)!.record },
+    USER_PROFILE_DO: {
+      getByName: () => ({
+        machineList: async () => [...machines.keys()].map((id) => ({ id })),
+        listCachedOrgs: async () => [...orgs.keys()].map((orgId) => ({ orgId })),
+      }),
+    },
+    ORG_DO: {
+      getByName: (orgId: string) => ({
+        workstreamThreadsOf: async () => orgs.get(orgId)?.workstreamThreadsOf() ?? [],
+        validateActiveSession: async () => ({
+          valid: true,
+          role: "admin",
+          roles: ["admin"],
+          permissions: [],
+          isAdmin: true,
+        }),
+        getActiveMemberAccess: async () => ({ isAdmin: admin }),
+        getThreadAccess: async () => null,
+      }),
+    },
+    ORG_REGISTRY_DO: {
+      getByName: () => ({
+        getOrg: async (orgId: string) => ({
+          orgId,
+          ownerUserId: OWNER,
+          isPersonal: orgId === "org",
+          slug: "alice",
+          name: "Alice",
+        }),
+      }),
+    },
+  } as unknown as AppEnv;
+  const integration = new IntegrationDO(createDurableObjectState(), env);
   function createMachine(id: string) {
     const state = createDurableObjectState();
     const record = new MachineDO(state, {
-      MACHINE_DO: { getByName: (name: string) => machines.get(name)!.record },
-      USER_PROFILE_DO: {
-        getByName: () => ({
-          machineList: async () => [...machines.keys()].map((id) => ({ id })),
-          listCachedOrgs: async () => [...orgs.keys()].map((orgId) => ({ orgId })),
-        }),
-      },
+      ...env,
       ORG_DO: { getByName: (id: string) => orgs.get(id)! },
     } as unknown as AppEnv);
     let socket: FakeSocket | null = null;
@@ -104,6 +148,8 @@ function createCloud() {
         socket?.close();
         socket = null;
       },
+      deliveries: () =>
+        frames().flatMap((frame) => (frame.type === "deliver" ? [frame.delivery] : [])),
       welcome: () => frames().findLast((frame) => frame.type === "welcome")!,
       followed: () =>
         frames().findLast((frame) => frame.type === "follow" || frame.type === "welcome"),
@@ -171,7 +217,12 @@ function createCloud() {
   }
 
   return {
+    env,
     org: createOrg,
+    integration,
+    removeAdmin() {
+      admin = false;
+    },
     settle,
     async pass(ms: number) {
       vi.setSystemTime(vi.getMockedSystemTime()!.getTime() + ms);
@@ -563,5 +614,188 @@ describe("prompts from the web", () => {
     machine.record.cancelPrompt(OWNER, "t", page.waiting()[0]!.id);
     expect(page.waiting()).toEqual([]);
     expect(machine.state.alarmAt()).toBeNull();
+  });
+});
+
+describe("Hotbed reviews", () => {
+  it("binds review submissions to the consenting administrator and Hotbed organization", async () => {
+    const cloud = createCloud();
+    const machine = await cloud.link("a");
+    machine.record.save(machine.environmentId, "thread:reviewed", "1", new ArrayBuffer(1));
+    machine.disconnect();
+    const origin = "https://d7.semistrict.com";
+    const api = origin + "/api/v1";
+    const host = parseRequestOrgHost(new URL(origin), cloud.env);
+    const send = (path: string, init?: RequestInit) =>
+      integrationApi(new Request(path, init), cloud.env, host, null);
+    const headers = { Authorization: "Bearer primary", "Content-Type": "application/json" };
+    expect((await send(api + "/workload")).status).toBe(401);
+    expect(await (await send(api + "/workload", { headers })).json()).toEqual({
+      clientId: "https://hotbed.semistrict.com",
+      organizationId: "hotbed-org",
+    });
+    const start = await send(api + "/links", { method: "POST", headers });
+    expect(start.status).toBe(201);
+    const { id, approvalUrl } = (await start.json()) as { id: string; approvalUrl: string };
+    const { cookie } = await sealSessionCookie(
+      cloud.env,
+      {
+        userId: OWNER,
+        sessionId: "alice",
+        orgId: "org",
+        orgName: "Alice",
+        orgSlug: "alice",
+        role: "admin",
+        displayName: "Alice",
+        githubLogin: "alice",
+        email: null,
+        avatarUrl: null,
+        authProvider: "github",
+      },
+      true,
+    );
+    expect((await send(approvalUrl + "wrong", { headers: { cookie } })).status).toBe(404);
+    const read = await send(approvalUrl, { headers: { cookie } });
+    const form = (await read.text())
+      .match(/<form method="post" action="([^"]+)"/)?.[1]
+      ?.replaceAll("&amp;", "&");
+    if (!form) throw new Error("Missing consent form");
+    const approve = (from: string) =>
+      send(form, { method: "POST", headers: { Origin: from, cookie } });
+    expect((await approve("https://other.d7.semistrict.com")).status).toBe(403);
+    expect((await approve(origin)).status).toBe(303);
+    expect((await approve(origin)).status).toBe(409);
+    const thread = api + "/threads/reviewed";
+    const linkHeaders = { ...headers, "D7-Link-Id": id, "Idempotency-Key": "batch" };
+    expect(
+      (await send(thread, { headers: { ...linkHeaders, Authorization: "Bearer other" } })).status,
+    ).toBe(403);
+    expect(await (await send(thread, { headers: linkHeaders })).json()).toEqual({
+      id: "reviewed",
+      environmentId: "env-a",
+      url: "https://alice.d7.semistrict.com/env-a/reviewed",
+    });
+    const post = () =>
+      send(thread + "/messages", {
+        method: "POST",
+        headers: linkHeaders,
+        body: JSON.stringify({ kind: "notice", mode: "queue", wake: "always", text: "review" }),
+      });
+    const first = await post();
+    expect(first.status).toBe(202);
+    const queued = (await first.json()) as { id: string };
+    expect(await (await post()).json()).toEqual(queued);
+    await cloud.integration.alarm();
+    await machine.connect();
+    expect(machine.take("reviewed")).toMatchObject([{ text: "review" }]);
+    await machine.state.background();
+    expect(
+      await (await send(api + "/deliveries/" + queued.id, { headers: linkHeaders })).json(),
+    ).toEqual({ id: queued.id, status: "accepted" });
+    expect((await send(api + "/links/" + id, { headers, method: "DELETE" })).status).toBe(200);
+    expect((await post()).status).toBe(403);
+  });
+
+  const address = { threadId: "reviewed" };
+  async function linked() {
+    const cloud = createCloud();
+    const machine = await cloud.link("a");
+    machine.record.save(machine.environmentId, "thread:reviewed", "1", new ArrayBuffer(1));
+    machine.disconnect();
+    const link = cloud.integration;
+    link.propose("link", "hotbed-org", "proof");
+    expect(link.approve("wrong", { orgId: "org", owner: OWNER })).toBe(false);
+    expect(link.approve("proof", { orgId: "org", owner: OWNER })).toBe(true);
+    expect(link.approve("proof", { orgId: "other", owner: "other" })).toBe(false);
+    const result = await link.submit("batch", address, "review");
+    if (typeof result === "number") throw new Error("Review rejected " + result);
+    await link.alarm();
+    return { cloud, link, machine, id: result.id };
+  }
+
+  it("keeps the receipt across HTTP retries, lost acknowledgements and later batches", async () => {
+    const { machine, link, id } = await linked();
+    expect(await link.submit("batch", address, "different")).toBe(409);
+    expect(await link.submit("batch", address, "review")).toEqual({ id, status: "queued" });
+    await link.submit("next", address, "next review");
+    await machine.connect();
+    const first = machine.deliveries();
+    expect(first).toMatchObject([
+      { text: "review", notice: { summary: "Hotbed review" }, mode: "queue" },
+    ]);
+    expect(link.delivery(id, true)).toBe(409);
+    machine.disconnect();
+    await machine.connect();
+    expect(machine.take("reviewed")).toEqual(first);
+    await machine.state.background();
+    expect(await link.submit("batch", address, "review")).toEqual({ id, status: "accepted" });
+    await link.alarm();
+    await machine.state.background();
+    expect(machine.take("reviewed")).toMatchObject([{ text: "next review" }]);
+    await machine.state.background();
+  });
+
+  it.each(["cancel", "revoke", "lose access"])(
+    "never dispatches waiting reviews after %s",
+    async (action) => {
+      const { machine, link, id, cloud } = await linked();
+      if (action === "cancel") expect(link.delivery(id, true)).toEqual({ id, status: "cancelled" });
+      if (action === "revoke") link.revoke();
+      if (action === "lose access") cloud.removeAdmin();
+      await machine.connect();
+      expect(machine.deliveries()).toEqual([]);
+      expect(link.delivery(id, false)).toMatchObject({
+        status: action === "lose access" ? "failed" : "cancelled",
+      });
+    },
+  );
+
+  it("limits team consent to the administrator’s threads within the team", async () => {
+    const cloud = createCloud();
+    const team = cloud.org("team");
+    const machine = await cloud.link("a");
+    machine.record.save(machine.environmentId, "thread:reviewed", "1", new ArrayBuffer(1));
+    machine.disconnect();
+    const link = cloud.integration;
+    link.propose("link", "hotbed-org", "proof");
+    link.approve("proof", { orgId: "team", owner: OWNER });
+    expect(await link.submit("batch", address, "review")).toBe(403);
+    team.linked.push("reviewed");
+    expect(await link.submit("batch", address, "review")).toMatchObject({ status: "queued" });
+    await link.alarm();
+    team.linked.length = 0;
+    await machine.connect();
+    expect(machine.deliveries()).toEqual([]);
+  });
+
+  it("releases a waiting review if the desktop was unlinked while offline", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      const { link, machine, id } = await linked();
+      await machine.record.revoke(OWNER);
+      vi.setSystemTime(Date.now() + 6 * HOUR);
+      await link.alarm();
+      expect(link.delivery(id, false)).toMatchObject({ status: "failed" });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("refuses ambiguous addresses and follows a confirmed move under the same delivery id", async () => {
+    const { machine, link, id, cloud } = await linked();
+    const other = await cloud.link("b");
+    other.record.save(other.environmentId, "thread:reviewed", "1", new ArrayBuffer(1));
+    expect(await link.submit("collision", address, "new")).toBe(409);
+    await machine.connect();
+    const [original] = machine.take("reviewed", {
+      environmentId: other.environmentId,
+      threadId: ThreadId.make("reviewed"),
+    });
+    await machine.state.background();
+    await link.alarm();
+    await other.state.background();
+    expect(other.take("reviewed")).toEqual([original]);
+    await other.state.background();
+    expect(link.delivery(id, false)).toEqual({ id, status: "accepted" });
   });
 });

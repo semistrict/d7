@@ -2,6 +2,7 @@ interface SyncedThread {
   readonly id: string;
   readonly projectId: string;
   readonly title?: string;
+  readonly handoff?: { state: string; environmentId: string; threadId?: string };
 }
 
 /** The parts the cloud reads of the thread list that a machine keeps synced. */
@@ -38,4 +39,13 @@ export function syncedThreadRepository(shell: ArrayBuffer | null, threadId: stri
     (project) => project.id === thread?.projectId,
   )?.repositoryIdentity;
   return identity?.origin?.canonicalKey ?? identity?.canonicalKey ?? null;
+}
+
+export function syncedThreadLocation(shell: ArrayBuffer, threadId: string) {
+  const { thread } = findThread(shell, threadId);
+  if (!thread) return null;
+  const move = thread.handoff;
+  return move?.state === "departed" && move.threadId
+    ? { environmentId: move.environmentId, threadId: move.threadId }
+    : { threadId };
 }

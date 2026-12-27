@@ -1,3 +1,4 @@
+import { DEFAULT_HOSTED_APP_URL } from "@t3tools/shared/connectAuth";
 import { graphemePrefix } from "@t3tools/shared/graphemes";
 import * as Cache from "effect/Cache";
 import * as Cause from "effect/Cause";
@@ -522,6 +523,9 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
       workflows,
       threadGroups,
       dockyardLinked,
+      ...(dockyardLinked && limited.client?.hostedAppUrl === DEFAULT_HOSTED_APP_URL
+        ? { client: { ...limited.client, hostedAppUrl: DockyardLink.origin } }
+        : {}),
       origin,
       ...(forge === undefined ? {} : { forge }),
       ...(toolExposure === undefined ? {} : { toolExposure }),

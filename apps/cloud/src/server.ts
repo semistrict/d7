@@ -1,3 +1,5 @@
+import { IntegrationDO } from "./durable-objects/integration-do.ts";
+import { integrationApi } from "./http/integration-api.ts";
 import { MachineDO } from "./durable-objects/machine-do.ts";
 import { OrgDO } from "./durable-objects/org-do.ts";
 import { OrgRegistryDO } from "./durable-objects/org-registry-do.ts";
@@ -28,7 +30,7 @@ import {
   type CloudSession,
 } from "./lib/session.ts";
 
-export { MachineDO, OrgDO, OrgRegistryDO, UserProfileDO, UserRegistryDO };
+export { IntegrationDO, MachineDO, OrgDO, OrgRegistryDO, UserProfileDO, UserRegistryDO };
 
 function injectDockyardHead(html: string): string {
   let out = html.replace(/<title>[^<]*<\/title>/, "<title>Dockyard 7</title>");
@@ -169,6 +171,10 @@ export default {
             { status: 404 },
           ),
         );
+      }
+
+      if (url.pathname.startsWith("/api/v1/")) {
+        return finalize(await integrationApi(request, env, hostInfo, hostOrg));
       }
 
       // 4. Forge OAuth Web Flow login/callback, logout, and local dev quick-login
@@ -464,6 +470,9 @@ export default {
         error: message,
         ...(stack ? { stack } : {}),
       });
+      if (url.pathname.startsWith("/api/v1/")) {
+        return finalize(Response.json({ error: "Service unavailable" }, { status: 503 }));
+      }
       return Response.json({ error: message }, { status: 500 });
     }
   },

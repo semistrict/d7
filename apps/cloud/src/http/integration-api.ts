@@ -1,0 +1,241 @@
+import { BouncerError, verifyWorkloadToken } from "@bouncer/client";
+import type { OrgRecord } from "../durable-objects/org-registry-do.ts";
+import { orgRegistryStub, orgStub, userProfileStub, type AppEnv } from "../env.ts";
+import { renderLinkApproval } from "../lib/auth-pages.ts";
+import { randomToken, sha256Hex } from "../lib/crypto.ts";
+import { buildOrgOrigin, type ParsedRequestOrgHost } from "../lib/org-host.ts";
+import { readSessionFromRequest } from "../lib/session.ts";
+import { resolveTarget } from "../threads/IntegrationTarget.ts";
+import { integrationSpec } from "./integration-spec.ts";
+
+const issuer = "https://bouncer.semistrict.com";
+const clientId = "https://hotbed.semistrict.com";
+const linkPattern = /^link_[a-f0-9-]{36}$/;
+const json = (body: unknown, status = 200) =>
+  Response.json(body, { status, headers: { "Cache-Control": "no-store" } });
+const errors = {
+  400: "Invalid request",
+  401: "Invalid workload proof",
+  403: "Access denied",
+  404: "Not found",
+  405: "Method not allowed",
+  409: "Conflicting request, address or delivery state",
+  413: "Message too large",
+  503: "Service unavailable",
+};
+const error = (status: keyof typeof errors) => json({ error: errors[status] }, status);
+
+async function approval(
+  request: Request,
+  env: AppEnv,
+  url: URL,
+  hostOrg: OrgRecord | null,
+  id: string,
+) {
+  if (request.method !== "GET" && request.method !== "POST") return error(405);
+  const session = await readSessionFromRequest(request, env, hostOrg);
+  if (!session) {
+    if (request.method !== "GET") return error(403);
+    const login = new URL("/api/auth/login", url);
+    login.searchParams.set("returnTo", url.pathname + url.search);
+    return Response.redirect(login.href, 302);
+  }
+  const link = env.INTEGRATION_DO.getByName(id);
+  const code = url.searchParams.get("code") ?? "";
+  const proof = await sha256Hex(code);
+  const info = await link.info(proof);
+  if (!info) return error(404);
+  if (info.organizationId && info.organizationId !== session.orgId) return error(403);
+  const admin = session.isAdmin;
+  if (request.method === "POST") {
+    if (
+      !admin ||
+      request.headers.get("Origin") !== url.origin ||
+      url.searchParams.get("org") !== session.orgId ||
+      url.searchParams.get("user") !== session.userId
+    )
+      return error(403);
+    if (url.searchParams.get("action") === "disconnect" && info.status === "active") {
+      await link.revoke();
+    } else if (url.searchParams.get("action") === "approve" && info.status === "pending" && code) {
+      if (
+        !(await link.approve(proof, {
+          orgId: session.orgId,
+          owner: session.userId,
+        }))
+      )
+        return error(409);
+    } else return error(409);
+    return Response.redirect(new URL(url.pathname, url).href, 303);
+  }
+  const profile = userProfileStub(env, session.userId);
+  const registry = orgRegistryStub(env);
+  const org = await registry.getOrg(session.orgId);
+  if (!org) return error(403);
+  const choices =
+    info.status === "pending"
+      ? await Promise.all(
+          (await profile.listCachedOrgs())
+            .filter((o) => o.orgId !== org.orgId)
+            .map(async (o) => {
+              const other = await orgRegistryStub(env).getOrg(o.orgId);
+              return other
+                ? {
+                    name: other.name,
+                    href: buildOrgOrigin(url, env, other.slug) + url.pathname + url.search,
+                  }
+                : null;
+            }),
+        )
+      : [];
+  const action = new URL(url);
+  action.searchParams.set("org", session.orgId);
+  action.searchParams.set("user", session.userId);
+  action.searchParams.set("action", info.status === "active" ? "disconnect" : "approve");
+  return renderLinkApproval({
+    source: info.source,
+    organization: org.name,
+    login: session.githubLogin,
+    personal: org.isPersonal,
+    status: info.status,
+    choices: choices.filter((o) => o !== null),
+    action: admin ? action.href : "",
+  });
+}
+
+async function readNotice(request: Request) {
+  if (
+    !request.body ||
+    request.headers.get("Content-Type")?.split(";")[0]?.trim() !== "application/json"
+  )
+    return 400;
+  const reader = request.body.getReader();
+  const decoder = new TextDecoder();
+  let raw = "";
+  let bytes = 0;
+  for (;;) {
+    const chunk = await reader.read();
+    if (chunk.done) break;
+    bytes += chunk.value.byteLength;
+    if (bytes > 400_000) {
+      await reader.cancel();
+      return 413;
+    }
+    raw += decoder.decode(chunk.value, { stream: true });
+  }
+  try {
+    const body = JSON.parse(raw + decoder.decode()) as Record<string, unknown>;
+    if (
+      body?.kind !== "notice" ||
+      body.mode !== "queue" ||
+      body.wake !== "always" ||
+      typeof body.text !== "string" ||
+      !body.text.trim() ||
+      Object.keys(body).length !== 4
+    )
+      return 400;
+    return new TextEncoder().encode(body.text).length > 65536 ? 413 : body.text;
+  } catch {
+    return 400;
+  }
+}
+
+export async function integrationApi(
+  request: Request,
+  env: AppEnv,
+  host: ParsedRequestOrgHost,
+  hostOrg: OrgRecord | null,
+) {
+  const url = new URL(request.url);
+  const { pathname, origin } = url;
+  const method = request.method;
+  if (host.kind === "other") return error(404);
+  const manage = /^\/api\/v1\/links\/(link_[a-f0-9-]{36})\/approve$/.exec(pathname);
+  if (manage) return approval(request, env, url, hostOrg, manage[1]!);
+  if (host.kind !== "apex") return error(404);
+  const resource = "https://d7.semistrict.com/api/v1";
+  if (origin + "/api/v1" !== resource) return error(404);
+  if (pathname === "/api/v1/openapi.json" && method === "GET")
+    return json(integrationSpec(resource));
+  const bearer = request.headers.get("Authorization")?.match(/^Bearer (\S+)$/i)?.[1];
+  if (!bearer) return error(401);
+  const claims = await verifyWorkloadToken(bearer, { issuer, resource, clientId }).catch(
+    (cause: unknown) =>
+      error(cause instanceof BouncerError && cause.code !== "jwks_failed" ? 401 : 503),
+  );
+  if (claims instanceof Response) return claims;
+  const source = claims.org_id;
+  if (pathname === "/api/v1/workload") {
+    if (method !== "GET") return error(405);
+    return json({ clientId: claims.client_id, organizationId: source });
+  }
+  if (pathname === "/api/v1/links") {
+    if (method !== "POST") return error(405);
+    const id = "link_" + crypto.randomUUID();
+    const code = randomToken();
+    const link = env.INTEGRATION_DO.getByName(id);
+    if (!(await link.propose(id, source, await sha256Hex(code)))) return error(409);
+    return json(
+      { id, status: "pending", approvalUrl: `${resource}/links/${id}/approve?code=${code}` },
+      201,
+    );
+  }
+  const byId = /^\/api\/v1\/links\/([^/]+)$/.exec(pathname);
+  const id = byId?.[1] ?? request.headers.get("D7-Link-Id");
+  if (!id || !linkPattern.test(id)) return error(403);
+  const link = env.INTEGRATION_DO.getByName(id);
+  const info = await link.info();
+  if (!info || info.source !== source) return error(403);
+  if (byId) {
+    if (method === "DELETE") {
+      await link.revoke();
+      return json({ id, status: "revoked" });
+    }
+    if (method !== "GET") return error(405);
+    return json({
+      id,
+      status: info.status,
+      ...(info.organizationId ? { organizationId: info.organizationId } : {}),
+    });
+  }
+  if (info.status !== "active" || !info.organizationId || !info.owner) return error(403);
+  const dest = { orgId: info.organizationId, owner: info.owner };
+  const member = await orgStub(env, dest.orgId).getActiveMemberAccess(dest.owner);
+  if (!member?.isAdmin) return error(403);
+  const delivery = /^\/api\/v1\/deliveries\/([^/]+)$/.exec(pathname);
+  if (delivery) {
+    if (method !== "GET" && method !== "DELETE") return error(405);
+    const result = await link.delivery(delivery[1]!, method === "DELETE");
+    return typeof result === "number" ? error(result) : json(result);
+  }
+  const thread = /^\/api\/v1\/threads\/([^/]+)(\/messages)?$/.exec(pathname);
+  if (!thread) return error(404);
+  let threadId: string;
+  try {
+    threadId = decodeURIComponent(thread[1]!);
+  } catch {
+    return error(400);
+  }
+  if (!threadId.trim() || threadId.length > 1024 || threadId === "." || threadId === "..")
+    return error(400);
+  const environmentId = url.searchParams.get("environmentId");
+  const address = { threadId, ...(environmentId ? { environmentId } : {}) };
+  if (!thread[2]) {
+    if (method !== "GET") return error(405);
+    const result = await resolveTarget(env, dest, address);
+    if (typeof result === "number") return error(result);
+    const { target, slug } = result;
+    return json({
+      id: target.threadId,
+      environmentId: target.environmentId,
+      url: `${buildOrgOrigin(url, env, slug)}/${encodeURIComponent(target.environmentId)}/${encodeURIComponent(target.threadId)}`,
+    });
+  }
+  if (method !== "POST") return error(405);
+  const key = request.headers.get("Idempotency-Key");
+  if (!key || !/^[!-~]{1,512}$/.test(key)) return error(400);
+  const notice = await readNotice(request);
+  if (typeof notice === "number") return error(notice);
+  const result = await link.submit(key, address, notice);
+  return typeof result === "number" ? error(result) : json(result, 202);
+}

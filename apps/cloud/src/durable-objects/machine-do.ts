@@ -1,3 +1,4 @@
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { CloudCall, CloudCallResult } from "@t3tools/contracts/dockyardProtocol";
 import type { MessageAuthorAttribution } from "@t3tools/contracts/composerContext";
 import { SIDE_PANEL_PAGE_ROUTE_PREFIX } from "@t3tools/contracts/sidePanel";
@@ -8,7 +9,7 @@ import { DurableObject } from "cloudflare:workers";
 import { orgStub, userProfileStub, type AppEnv } from "../env.ts";
 import { runSqlMigrations } from "../db/migrate.ts";
 import { formatCollaboratorPromptText } from "../lib/message-author.ts";
-import { syncedThreadTitle } from "../lib/synced-shell.ts";
+import { syncedThreadLocation, syncedThreadTitle } from "../lib/synced-shell.ts";
 import { MachineLink, machineLinkMigration } from "../threads/MachineLink.ts";
 import {
   type QuestionHandover,
@@ -143,18 +144,38 @@ export class MachineDO extends DurableObject<AppEnv> {
       org: (orgId) => orgStub(env, orgId),
       wakeChanged,
     });
+    const integration = (id: string) => {
+      const match = /^integration:([^:]+):([^:]+)$/.exec(id);
+      return match ? { link: env.INTEGRATION_DO.getByName(match[1]!), id: match[2]! } : null;
+    };
     this.link = new MachineLink(ctx, {
+      authorize: (delivery) => {
+        const target = integration(delivery.id);
+        if (!target) return;
+        const machine = this.machine;
+        return machine?.environmentId
+          ? target.link.claim(target.id, machine.owner, machine.environmentId, delivery.threadId)
+          : Promise.resolve(false);
+      },
+      confirm: (delivery, outcome) => {
+        const target = integration(delivery.id);
+        if (target)
+          return target.link.confirm(target.id, this.machine?.environmentId ?? "", outcome);
+        return;
+      },
       followedThreads: () => [
         ...new Set([...this.questions.followedThreads(), ...this.workstreams.followedThreads()]),
       ],
       describedThreads: () => this.workstreams.describedThreads(),
       connected: () => ctx.waitUntil(this.workstreams.refresh()),
       holds: () => this.questions.holds(),
-      delivered: (delivery, outcome) =>
+      delivered: (delivery, outcome) => {
+        if (delivery.id.startsWith("integration:")) return;
         (delivery.author === undefined ? this.questions : this.prompts).delivered(
           delivery,
           outcome,
-        ),
+        );
+      },
       reported: (report) => {
         this.questions.review(report.threadId);
         this.workstreams.reported(report);
@@ -249,6 +270,41 @@ export class MachineDO extends DurableObject<AppEnv> {
         .toArray().length > 0
     );
   }
+  async integrationLocation(owner: string, threadId: string, hint?: string) {
+    const machine = this.machine;
+    if (
+      !machine?.environmentId ||
+      machine.owner !== owner ||
+      (hint && hint !== machine.environmentId)
+    )
+      return null;
+    const shell = await this.history(owner, "shell");
+    const location = shell && syncedThreadLocation(shell, threadId);
+    if (location?.environmentId)
+      return { environmentId: location.environmentId, threadId: location.threadId, moved: true };
+    if (!location && !this.hasThread(threadId)) return null;
+    return { environmentId: machine.environmentId, threadId, moved: false };
+  }
+
+  queueIntegration(
+    owner: string,
+    linkId: string,
+    id: string,
+    environmentId: string,
+    threadId: string,
+    text: string,
+  ) {
+    if (this.machine?.owner !== owner || this.machine.environmentId !== environmentId) return false;
+    this.link.deliver({
+      id: `integration:${linkId}:${id}`,
+      threadId: ThreadId.make(threadId),
+      mode: "queue",
+      text,
+      notice: { summary: "Hotbed review", outcome: "updated" },
+    });
+    return true;
+  }
+
   /** What a thread of this machine asks of the cloud. */
   async callFromThread(
     machineId: string,
