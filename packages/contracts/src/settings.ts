@@ -694,7 +694,7 @@ export const ClientSettingsSchema = Schema.Struct({
     ),
   ),
   speechCorrectionWord: SpeechCorrectionCue.pipe(Schema.withDecodingDefault(Effect.succeed(""))),
-  liveVoiceOrbVisible: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+  liveVoiceOrbVisible: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   liveVoiceDesktopFloat: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
   liveVoiceProvider: RealtimeVoiceProvider.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_REALTIME_VOICE_PROVIDER)),

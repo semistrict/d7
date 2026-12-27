@@ -38,7 +38,6 @@ import {
   DESKTOP_PANEL_EXPANDED_WIDTH,
 } from "./panelOverlayHtml.ts";
 
-const SUMMON_ACCELERATOR = "CommandOrControl+Shift+L";
 const HALF_WINDOW = DESKTOP_ORB_WINDOW_SIZE / 2;
 const MAX_COAST_SPEED = 1400;
 const SETTLE_SPEED = 5;
@@ -171,7 +170,7 @@ const make = Effect.gen(function* () {
   let lastBlackHoleBounds: Electron.Rectangle | null = null;
   let lastPanelExpanded = false;
   let registeredAccelerator: string | null = null;
-  let desiredAccelerator: string | null = SUMMON_ACCELERATOR;
+  let desiredAccelerator: string | null = null;
   let disposed = false;
   let watchedMainWindow: Electron.BrowserWindow | null = null;
 
