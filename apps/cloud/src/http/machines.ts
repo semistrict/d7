@@ -15,7 +15,7 @@ import {
 import { SIDE_PANEL_PAGE_ROUTE_PREFIX } from "@t3tools/contracts/sidePanel";
 import { orgRegistryStub, orgStub, type AppEnv, userProfileStub } from "../env.ts";
 import type { ActiveMemberAccess } from "../durable-objects/org-do.ts";
-import { renderLocalBrowserConnectPage, renderLocalBrowserErrorPage } from "../lib/auth-pages.ts";
+import { renderLocalBrowserConnectPage, renderLocalBrowserErrorPage } from "../lib/auth-pages.tsx";
 import { fromOwnPage } from "../lib/auth-request.ts";
 import { decryptJson, encryptJson, randomToken, sha256Hex } from "../lib/crypto.ts";
 import type { ForgeOrg } from "../lib/forge/index.ts";

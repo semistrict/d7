@@ -8,7 +8,7 @@ import {
 } from "../env.ts";
 import { evaluateForgeAccess } from "../lib/access-policy.ts";
 import { handleLocalBrowserAuth } from "./machines.ts";
-import { renderForgeLoginPage, renderWaitlistPage } from "../lib/auth-pages.ts";
+import { renderForgeLoginPage, renderWaitlistPage } from "../lib/auth-pages.tsx";
 import { fromOwnPage, sanitizeReturnTo } from "../lib/auth-request.ts";
 import { generatePkcePair, randomToken, timingSafeStringEqual } from "../lib/crypto.ts";
 import {

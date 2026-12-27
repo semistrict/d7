@@ -5,8 +5,13 @@
     "lib": ["ESNext", "WebWorker"],
     "types": ["@cloudflare/workers-types", "node"],
     "module": "ESNext",
+    "jsx": "react-jsx",
+    "paths": {
+      "~/lib/utils": ["./src/lib/ui-classes.ts"],
+      "~/components/ui/*": ["../web/src/components/ui/*"]
+    },
     "moduleResolution": "Bundler",
     "noEmit": true
   },
-  "include": ["src/**/*.ts", "cloudflare.config.ts", "vite.config.ts"]
+  "include": ["src/**/*.ts", "src/**/*.tsx", "cloudflare.config.ts", "vite.config.ts"]
 }

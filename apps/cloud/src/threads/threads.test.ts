@@ -657,7 +657,7 @@ describe("Hotbed reviews", () => {
     expect((await send(approvalUrl + "wrong", { headers: { cookie } })).status).toBe(404);
     const read = await send(approvalUrl, { headers: { cookie } });
     const form = (await read.text())
-      .match(/<form method="post" action="([^"]+)"/)?.[1]
+      .match(/<form\b(?=[^>]*\bmethod="post")[^>]*\baction="([^"]+)"/)?.[1]
       ?.replaceAll("&amp;", "&");
     if (!form) throw new Error("Missing consent form");
     const approve = (from: string) =>

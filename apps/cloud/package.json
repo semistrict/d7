@@ -16,12 +16,22 @@
     "@bouncer/client": "0.23.0",
     "@t3tools/contracts": "workspace:*",
     "@t3tools/shared": "workspace:*",
-    "effect": "catalog:"
+    "class-variance-authority": "^0.7.1",
+    "effect": "catalog:",
+    "lucide-react": "^0.564.0",
+    "react": "catalog:",
+    "react-dom": "catalog:",
+    "tailwind-merge": "^3.4.0"
   },
   "devDependencies": {
     "@cloudflare/vite-plugin": "^2.0.0-rc.6",
     "@cloudflare/workers-types": "catalog:",
+    "@fontsource-variable/archivo": "^5.3.0",
+    "@fontsource-variable/martian-mono": "^5.3.0",
+    "@tailwindcss/vite": "catalog:",
     "@types/node": "catalog:",
+    "@types/react": "catalog:",
+    "@types/react-dom": "catalog:",
     "cf": "^1.0.0-rc.6",
     "vite": "catalog:",
     "vite-plus": "catalog:"

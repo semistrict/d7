@@ -1,7 +1,7 @@
 import { BouncerError, verifyWorkloadToken } from "@bouncer/client";
 import type { OrgRecord } from "../durable-objects/org-registry-do.ts";
 import { orgRegistryStub, orgStub, userProfileStub, type AppEnv } from "../env.ts";
-import { renderLinkApproval } from "../lib/auth-pages.ts";
+import { renderLinkApproval } from "../lib/link-approval.tsx";
 import { randomToken, sha256Hex } from "../lib/crypto.ts";
 import { buildOrgOrigin, type ParsedRequestOrgHost } from "../lib/org-host.ts";
 import { readSessionFromRequest } from "../lib/session.ts";

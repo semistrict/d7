@@ -2,6 +2,7 @@
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
+import tailwindcss from "@tailwindcss/vite";
 import { cloudflare } from "@cloudflare/vite-plugin";
 import { defineConfig, type Plugin } from "vite";
 
@@ -41,18 +42,8 @@ function stageMobileWebDist(targetDir: string): void {
  * and copies them into the Cloudflare Worker's static assets bundle in `cf build`.
  */
 function t3WebUiAssetsPlugin(): Plugin {
-  const virtualEntry = "\0dockyard7-prebuilt-web-entry";
-
   return {
     name: "dockyard7-t3-web-ui",
-    resolveId(id) {
-      if (id === virtualEntry) return virtualEntry;
-      return null;
-    },
-    load(id) {
-      if (id === virtualEntry) return "export {};";
-      return null;
-    },
     configureServer(server) {
       server.middlewares.use((req, res, next) => {
         const reqPath = (req.url ?? "").split("?")[0] ?? "";
@@ -81,13 +72,6 @@ function t3WebUiAssetsPlugin(): Plugin {
         NodeFS.createReadStream(filePath).pipe(res);
       });
     },
-    generateBundle(_options, bundle) {
-      for (const key of Object.keys(bundle)) {
-        if (key.includes("dockyard7-prebuilt-web-entry")) {
-          delete bundle[key];
-        }
-      }
-    },
     writeBundle(options) {
       if (!options.dir) return;
       const builtIndexPath = NodePath.join(options.dir, "index.html");
@@ -102,17 +86,31 @@ function t3WebUiAssetsPlugin(): Plugin {
 
 export default defineConfig({
   publicDir: WEB_UI_DIST,
+  resolve: {
+    alias: {
+      "~/lib/utils": NodeURL.fileURLToPath(new URL("./src/lib/ui-classes.ts", import.meta.url)),
+      "~/components/ui": NodePath.resolve(__dirname, "../web/src/components/ui"),
+    },
+  },
   server: {
     allowedHosts: ["host.docker.internal", ".localhost"],
     // Let the Worker handle CORS preflight (OPTIONS) so cross-origin clients like app.t3.codes behave identically in dev and production.
     cors: false,
   },
-  plugins: [t3WebUiAssetsPlugin(), cloudflare()],
+  plugins: [t3WebUiAssetsPlugin(), tailwindcss(), cloudflare()],
   environments: {
     client: {
       build: {
         rollupOptions: {
-          input: "\0dockyard7-prebuilt-web-entry",
+          input: {
+            "dockyard-auth": NodeURL.fileURLToPath(new URL("./src/lib/auth.css", import.meta.url)),
+          },
+          output: {
+            assetFileNames: (asset) =>
+              asset.names.includes("dockyard-auth.css")
+                ? "assets/[name][extname]"
+                : "assets/[name]-[hash][extname]",
+          },
         },
       },
     },
