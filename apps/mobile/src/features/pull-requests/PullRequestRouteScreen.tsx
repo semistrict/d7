@@ -150,6 +150,7 @@ import { usePullRequestMaintainerEdits } from "./usePullRequestMaintainerEdits";
 import { PullRequestDescription } from "./PullRequestDescription";
 import { PullRequestMediaVisibleContext } from "./PullRequestMedia";
 import { PullRequestMarkdown, PullRequestMarkdownRepository } from "./PullRequestMarkdown";
+import { usePullRequestThreads } from "./usePullRequestThreads";
 import {
   PullRequestStatusMenu,
   PullRequestChecksRow,
@@ -1021,8 +1022,17 @@ export function PullRequestRouteScreen({ route }: StaticScreenProps<PullRequestP
     guide: guideBody,
     activity: activityBody,
   };
+  const pullRequestThreads = usePullRequestThreads(params, pr);
   return (
-    <PullRequestMarkdownRepository params={params} changeRequest={pr}>
+    <PullRequestMarkdownRepository
+      params={params}
+      changeRequest={pr}
+      onCiteQuote={
+        pullRequestThreads.canAsk && pr
+          ? (text, sourceLabel) => void pullRequestThreads.cite(text, sourceLabel)
+          : undefined
+      }
+    >
       <View className="flex-1 android:bg-header ios:bg-screen">
         <AppBar
           title={`#${params.number}`}

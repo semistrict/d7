@@ -3875,6 +3875,7 @@
   "5c6a6009aedbf1d0": "Selecionar tudo",
   "24c98c5086b8e76e": "Selecionar nenhum",
   "bbc5a6605d82655d": [["status"], ": ", ["title"]],
+  "36bd559ea72760f6": "Texto citado",
   "d5fee41d56b41893": "Trecho do arquivo",
   "ebabfd5ade14ab44": "Comentário de revisão",
   "46514921584caa25": [["count", "plural", { "one": [["count"], " elemento"], "other": [["count"], " elementos"] }]],

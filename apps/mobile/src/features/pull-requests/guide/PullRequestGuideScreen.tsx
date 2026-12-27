@@ -20,6 +20,7 @@ import { ScreenScrollView } from "../../../components/ui/ScreenScrollView";
 import { useAppearancePreferences } from "../../settings/appearance/AppearancePreferencesProvider";
 import { PullRequestCardGroup, PullRequestCardRow } from "../PullRequestControls";
 import { PullRequestMarkdown, PullRequestMarkdownRepository } from "../PullRequestMarkdown";
+import { usePullRequestThreads } from "../usePullRequestThreads";
 import { usePullRequestDiff, type PullRequestParams } from "../usePullRequestDiff";
 import { ReviewGuideExcerpt } from "./ReviewGuideExcerpt";
 import { GuideNotice } from "./GuideNotice";
@@ -130,6 +131,7 @@ export function PullRequestGuideStopScreen({ route }: StaticScreenProps<GuideSto
     (guide.headSha !== route.params.guideHeadSha ||
       guide.generatedAt !== route.params.guideGeneratedAt);
   const { appearance, setCodeWordBreak } = useAppearancePreferences();
+  const pullRequestThreads = usePullRequestThreads(route.params, detail.data ?? null);
   const notes = stop ? letterStopNotes(stop).lettered : [];
   return (
     <View className="flex-1 bg-screen">
@@ -152,7 +154,15 @@ export function PullRequestGuideStopScreen({ route }: StaticScreenProps<GuideSto
           },
         ]}
       />
-      <PullRequestMarkdownRepository params={route.params} changeRequest={detail.data}>
+      <PullRequestMarkdownRepository
+        params={route.params}
+        changeRequest={detail.data}
+        onCiteQuote={
+          pullRequestThreads.canAsk && detail.data
+            ? (text, sourceLabel) => void pullRequestThreads.cite(text, sourceLabel ?? "guide")
+            : undefined
+        }
+      >
         <ScreenScrollView
           contentInsetAdjustmentBehavior="automatic"
           contentContainerStyle={{ padding: 16, paddingBottom: insets.bottom + 24, gap: 20 }}

@@ -14,6 +14,7 @@ import type {
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { lazy, Suspense, useState } from "react";
 import { LinkedThreadPane } from "./LinkedThreadPane";
+import type { RightPanelSelectionQuoteActions } from "./ProseSelectionToolbar";
 import SideThreadPane from "./SideThreadPane";
 import { ThreadSubagentsPanel } from "./ThreadSubagentsPanel";
 import type { ComposerImageAttachment, DraftId } from "../../composerDraftStore";
@@ -112,6 +113,7 @@ interface RightPanelSurfaceContentProps {
   readonly canOperateThread: boolean;
   readonly files: RightPanelFileProps;
   readonly sideChatParentPanel: SideChatParentPanel;
+  readonly selectionQuoteActions?: RightPanelSelectionQuoteActions | undefined;
   readonly onBackToSubagents?: (() => void) | undefined;
   readonly onOpenInMainView?:
     | ((surface: Extract<RightPanelSurface, { kind: "thread" | "linked-thread" }>) => void)
@@ -386,6 +388,7 @@ function SelectedSurface(props: RightPanelSurfaceContentProps) {
               surface,
             )}
             composerDraftTarget={props.composerDraftTarget}
+            selectionQuoteActions={props.selectionQuoteActions}
             onBack={pullRequest.onBack}
           />
         </Suspense>
@@ -418,6 +421,8 @@ function SelectedSurface(props: RightPanelSurfaceContentProps) {
             }}
             url={surface.url}
             threadRef={threadRef}
+            getShortcutContext={props.getShortcutContext}
+            selectionQuoteActions={props.selectionQuoteActions}
             onSelectPullRequest={(reference) => {
               useRightPanelStore.getState().openPullRequest(threadRef, {
                 ...(surface.environmentId === undefined

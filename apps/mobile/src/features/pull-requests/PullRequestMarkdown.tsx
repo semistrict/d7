@@ -48,6 +48,9 @@ const AutolinksContext = createContext<((text: string) => ReadonlyArray<Referenc
 );
 const LineBreaksContext = createContext(false);
 const GithubEmojiContext = createContext(false);
+const CiteQuoteContext = createContext<
+  ((text: string, sourceLabel: string | undefined) => void) | null
+>(null);
 export const ChangeRequestContext = createContext<{
   readonly provider: string;
   readonly url: string;
@@ -57,6 +60,7 @@ export function PullRequestMarkdownRepository(props: {
   /** The change request the markdown belongs to, whose host decides what its text links. */
   readonly changeRequest: { readonly provider: string; readonly url: string } | null | undefined;
   readonly params: PullRequestParams;
+  readonly onCiteQuote?: ((text: string, sourceLabel: string | undefined) => void) | undefined;
   readonly children: ReactNode;
 }) {
   const provider = props.changeRequest?.provider;
@@ -79,11 +83,13 @@ export function PullRequestMarkdownRepository(props: {
     <AutolinksContext value={autolinks}>
       <GithubEmojiContext value={host?.githubEmoji ?? false}>
         <LineBreaksContext value={host?.hardLineBreaks ?? false}>
-          <ChangeRequestContext
-            value={provider === undefined || url === undefined ? null : { provider, url }}
-          >
-            <PullRequestMediaContext value={media}>{props.children}</PullRequestMediaContext>
-          </ChangeRequestContext>
+          <CiteQuoteContext value={props.onCiteQuote ?? null}>
+            <ChangeRequestContext
+              value={provider === undefined || url === undefined ? null : { provider, url }}
+            >
+              <PullRequestMediaContext value={media}>{props.children}</PullRequestMediaContext>
+            </ChangeRequestContext>
+          </CiteQuoteContext>
         </LineBreaksContext>
       </GithubEmojiContext>
     </AutolinksContext>
@@ -131,6 +137,7 @@ export function PullRequestMarkdown(props: {
   readonly artifactUrl?: string;
   readonly imageGroupMarkdown?: string;
   readonly lineBreaks?: boolean;
+  readonly sourceLabel?: string | undefined;
   /**
    * `markerOffset` is into `markdown`. Returning false, or a tap that can't be traced back to
    * the source, undoes the tick the renderer already drew.
@@ -164,6 +171,7 @@ export function PullRequestMarkdown(props: {
     gallery,
     artifactUrl: props.artifactUrl,
     lineBreaks: props.lineBreaks,
+    sourceLabel: props.sourceLabel,
     undoneTicks,
     onTaskListChange: props.onTaskListChange,
     onTaskListUndone: () => setUndoneTicks((count) => count + 1),
@@ -182,6 +190,7 @@ function PullRequestBodySegmentView(props: {
   readonly artifactUrl: string | undefined;
   readonly gallery: FilePreviewItem[];
   readonly lineBreaks: boolean | undefined;
+  readonly sourceLabel: string | undefined;
   readonly undoneTicks: number;
   readonly onTaskListChange:
     | ((input: { readonly markerOffset: number; readonly checked: boolean }) => boolean)
@@ -200,6 +209,7 @@ function PullRequestBodySegmentView(props: {
         artifactUrl={props.artifactUrl}
         gallery={props.gallery}
         lineBreaks={props.lineBreaks}
+        sourceLabel={props.sourceLabel}
         onTaskListItemPress={
           onTaskListChange
             ? (event) => {
@@ -256,11 +266,13 @@ function PullRequestMarkdownContent(props: {
   readonly artifactUrl: string | undefined;
   readonly gallery: FilePreviewItem[];
   readonly lineBreaks: boolean | undefined;
+  readonly sourceLabel: string | undefined;
   readonly onTaskListItemPress?: SelectableMarkdownTextProps["onTaskListItemPress"];
 }) {
   const hostLineBreaks = useContext(LineBreaksContext);
   const mediaContext = useContext(PullRequestMediaContext);
   const changeRequest = useContext(ChangeRequestContext);
+  const onCiteQuote = useContext(CiteQuoteContext);
   const resolveMediaUrl = (href: string) => resolvePullRequestMediaUrl(href, changeRequest);
   const openPullRequest = useOpenPullRequest();
   const openLink = (href: string) => {
@@ -281,6 +293,7 @@ function PullRequestMarkdownContent(props: {
         preserveSoftBreaks={props.lineBreaks ?? hostLineBreaks}
         textStyle={styles.nativeTextStyle}
         onLinkPress={openLink}
+        onCiteText={onCiteQuote ? (text) => onCiteQuote(text, props.sourceLabel) : undefined}
         renderImage={renderImage}
         onImagePress={(href) =>
           setPreview(pullRequestImageSource(resolveMediaUrl(href), mediaContext))

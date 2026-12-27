@@ -3405,6 +3405,7 @@
   "5c6a6009aedbf1d0": "Select all",
   "24c98c5086b8e76e": "Select none",
   "bbc5a6605d82655d": [["status"], ": ", ["title"]],
+  "36bd559ea72760f6": "Quoted text",
   "d5fee41d56b41893": "File excerpt",
   "ebabfd5ade14ab44": "Review comment",
   "46514921584caa25": [["count", "plural", { "one": [["count"], " element"], "other": [["count"], " elements"] }]],

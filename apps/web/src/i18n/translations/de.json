@@ -4066,6 +4066,7 @@
   "5c6a6009aedbf1d0": "Alles auswählen",
   "24c98c5086b8e76e": "Keine auswählen",
   "bbc5a6605d82655d": [["status"], ": ", ["title"]],
+  "36bd559ea72760f6": "Zitierter Text",
   "d5fee41d56b41893": "Dateiauszug",
   "ebabfd5ade14ab44": "Review-Kommentar",
   "46514921584caa25": [["count", "plural", { "one": [["count"], " Element"], "other": [["count"], " Elemente"] }]],

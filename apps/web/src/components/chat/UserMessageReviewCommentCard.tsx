@@ -2,6 +2,7 @@ import { use } from "react";
 import { useMessages } from "gt-react";
 import { FileDiff } from "@pierre/diffs/react";
 import {
+  isTextQuoteReviewComment,
   isUserAuthoredReviewComment,
   resolveReviewCommentSectionTitle,
 } from "@t3tools/shared/reviewCommentFormat";
@@ -32,6 +33,29 @@ export default function UserMessageReviewCommentCard({
   const renderedAppearance = useRenderedAppearance();
   const diffThemeName = useDiffThemeName(renderedAppearance);
   const ctx = use(TimelineRowCtx);
+  if (isTextQuoteReviewComment(comment)) {
+    return (
+      <div className="space-y-2 rounded-lg border border-border/70 bg-background/70 p-3">
+        <div className="text-xs font-medium text-foreground">{comment.filePath}</div>
+        <blockquote className="max-h-64 overflow-y-auto whitespace-pre-wrap wrap-break-word border-s-2 border-border ps-3 text-sm text-muted-foreground">
+          {comment.diff.trim()}
+        </blockquote>
+        {comment.text.trim().length > 0 && (
+          <div className="wrap-break-word text-sm">
+            <ChatMarkdown
+              text={comment.text.trim()}
+              cwd={ctx.markdownCwd}
+              threadRef={ctx.threadRef ?? undefined}
+              skills={ctx.skills}
+              parseRawHtml={false}
+              lineBreaks
+              extensions={USER_MESSAGE_MARKDOWN}
+            />
+          </div>
+        )}
+      </div>
+    );
+  }
   const patch = buildReviewCommentRenderablePatch(comment);
   const renderablePatch = getRenderablePatch(patch, `review-comment:${comment.id}`, undefined, m);
   const sectionTitle = resolveReviewCommentSectionTitle(comment);

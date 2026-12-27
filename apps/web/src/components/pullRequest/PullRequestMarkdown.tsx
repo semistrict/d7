@@ -267,6 +267,8 @@ export function PullRequestMarkdown({
   threadRef,
   lineBreaks,
   className,
+  quoteSourceLabel,
+  citeable = true,
   onTaskListChange,
 }: {
   text: string;
@@ -275,6 +277,10 @@ export function PullRequestMarkdown({
   threadRef?: ScopedThreadRef | null;
   lineBreaks?: boolean;
   className?: string;
+  /** Identifies which section of a pull request or issue a cited excerpt came from. */
+  quoteSourceLabel?: string | undefined;
+  /** `false` in edit previews where text selection should not offer quote actions. */
+  citeable?: boolean | undefined;
   /** `markerOffset` is into `text`. Checkboxes stay read-only without it. */
   onTaskListChange?: ((input: { markerOffset: number; checked: boolean }) => void) | undefined;
 }) {
@@ -288,6 +294,7 @@ export function PullRequestMarkdown({
         className,
       )}
       data-image-gallery
+      data-quote-source={citeable ? (quoteSourceLabel ?? "") : undefined}
     >
       {segments.map((segment) => (
         <PullRequestBodySegmentView

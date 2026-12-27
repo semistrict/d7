@@ -415,6 +415,8 @@ import type {
   MessagesTimelineHistoryControls,
   TimelineTurnNavigation,
 } from "./chat/MessagesTimeline";
+import type { ReviewCommentContext } from "../reviewCommentContext";
+import type { RightPanelSelectionQuoteActions } from "./chat/ProseSelectionToolbar";
 import { ThreadTimeline } from "./chat/ThreadTimeline";
 import { NativeChildWorkDialog } from "./chat/NativeChildWorkDialog";
 import { ProviderSubagentBar } from "./chat/ProviderSubagentBar";
@@ -942,6 +944,33 @@ export default function ChatView(props: ChatViewProps) {
     return inserted;
   };
   const citeAssistantTextStable = useStableCallback(citeAssistantText);
+  const citeRightPanelQuoteStable = useStableCallback(
+    (quote: ReviewCommentContext, options?: { readonly focus?: boolean }) => {
+      const inserted = composerRef.current?.citeReviewComment(quote, options) ?? false;
+      if (!inserted) {
+        toastManager.add({
+          type: "warning",
+          title: gt`The composer is not ready`,
+          description: gt`Try citing the selection after the connection or pending input is resolved.`,
+        });
+      }
+      return inserted;
+    },
+  );
+  const updateRightPanelQuoteStable = useStableCallback((quote: ReviewCommentContext) => {
+    useComposerDraftStore
+      .getState()
+      .addReviewComment(composerDraftTarget, quote, { appendReference: false });
+  });
+  const removeRightPanelQuoteStable = useStableCallback((quoteId: string) => {
+    useComposerDraftStore.getState().removeReviewComment(composerDraftTarget, quoteId);
+  });
+  const submitRightPanelQuoteStable = useStableCallback(
+    () => composerRef.current?.submitCitationAndSend() ?? false,
+  );
+  const focusComposerFromRightPanelStable = useStableCallback(() => {
+    composerRef.current?.focusComposer();
+  });
   const replyToResponseStable = useStableCallback((response: ResponseContextRecord) => {
     const accepted = composerRef.current?.replyToResponse(response) ?? false;
     if (!accepted) {
@@ -3621,6 +3650,9 @@ export default function ChatView(props: ChatViewProps) {
   const askInSideChatStable = useStableCallback((citation: AssistantCitation) =>
     sideChat.openDraft(formatAssistantCitationForComposer(citation)),
   );
+  const askQuoteInSideChatStable = useStableCallback((quote: ReviewCommentContext) =>
+    sideChat.openDraft({ reviewComments: [quote] }),
+  );
   const openSurfaceInMainView = useOpenSurfaceInMainView(activeThreadRef);
   const sendSideChatStable = useStableCallback(sideChat.open);
   const { onConfirmRevertStable, onForkFromRunStable, onRevertTimelineTurnStable } =
@@ -4310,6 +4342,16 @@ export default function ChatView(props: ChatViewProps) {
     openToolDiff: onOpenToolDiffStable,
     runShellCommand: runSideChatShellCommandStable,
   };
+  const selectionQuoteActions: RightPanelSelectionQuoteActions = {
+    cite: citeRightPanelQuoteStable,
+    updateComment: updateRightPanelQuoteStable,
+    remove: removeRightPanelQuoteStable,
+    submitAndSend: submitRightPanelQuoteStable,
+    focusComposer: focusComposerFromRightPanelStable,
+    ...(sideChat.available && sideChatDisabledReason === null
+      ? { askInSideChat: askQuoteInSideChatStable }
+      : {}),
+  };
 
   if (!activeThread) {
     return embedded ? null : <NoActiveThreadState />;
@@ -4333,6 +4375,7 @@ export default function ChatView(props: ChatViewProps) {
       onSendAnnotation={sendPreviewAnnotationStable}
       onCloseSurface={closeRightPanelSurface}
       sideChatParentPanel={sideChatParentPanel}
+      selectionQuoteActions={selectionQuoteActions}
       onBackToSubagents={subagentsSurfaceAvailable ? addSubagentsSurfaceStable : undefined}
       onOpenInMainView={openSurfaceInMainView}
       terminal={{

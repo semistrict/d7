@@ -112,6 +112,7 @@ export function PullRequestMarkdownEditor({
               cwd={cwd}
               environmentId={environmentId}
               threadRef={threadRef}
+              citeable={false}
             />
           )}
         </div>

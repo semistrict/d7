@@ -5,6 +5,7 @@ import { ScrollView, StyleSheet, Text as NativeText, View, type ColorValue } fro
 import {
   isFileQuoteReviewComment,
   isFileReviewSectionId,
+  isTextQuoteReviewComment,
   isUserAuthoredReviewComment,
   resolveReviewCommentSectionTitle,
 } from "@t3tools/shared/reviewCommentFormat";
@@ -81,6 +82,7 @@ export const ReviewCommentCard = memo(function ReviewCommentCard(props: {
       ? props.comment.fenceLanguage
       : getFiletypeFromFileName(props.comment.filePath);
   const isFileQuote = isFileQuoteReviewComment(props.comment);
+  const isTextQuote = isTextQuoteReviewComment(props.comment);
   const sectionTitle = resolveReviewCommentSectionTitle(props.comment);
   const addedRows = useMemo(
     () => compactNativeRows.filter((row) => row.kind === "line" && row.change !== "delete"),
@@ -161,7 +163,7 @@ export const ReviewCommentCard = memo(function ReviewCommentCard(props: {
           style={{ backgroundColor: props.colors.mutedBackground }}
         >
           <SymbolView
-            name={isFileQuote ? "quote.bubble" : "doc.text"}
+            name={isFileQuote || isTextQuote ? "quote.bubble" : "doc.text"}
             size={13}
             tintColor={props.colors.mutedText}
             type="monochrome"
@@ -189,7 +191,19 @@ export const ReviewCommentCard = memo(function ReviewCommentCard(props: {
           />
         </View>
       ) : null}
-      {shouldRenderNativeDiff ? (
+      {isTextQuote && props.comment.diff.trim().length > 0 ? (
+        <View className="border-t px-3 py-3" style={{ borderColor: props.colors.border }}>
+          <View className="border-l-2 pl-2.5" style={{ borderColor: props.colors.border }}>
+            <NativeText
+              selectable
+              className="text-sm leading-5"
+              style={{ color: props.colors.mutedText }}
+            >
+              {props.comment.diff.trim()}
+            </NativeText>
+          </View>
+        </View>
+      ) : shouldRenderNativeDiff ? (
         <View
           className="border-t"
           collapsable={false}

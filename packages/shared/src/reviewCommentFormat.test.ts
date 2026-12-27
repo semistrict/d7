@@ -9,7 +9,9 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   buildReviewCommentContextRecord,
   clampReviewCommentText,
+  isTextQuoteReviewComment,
   relocateReviewComment,
+  textQuoteReviewCommentLabel,
 } from "./reviewCommentFormat.ts";
 
 function fileQuoteDiff(contents: ReadonlyArray<string>): string {
@@ -84,5 +86,35 @@ describe("relocateReviewComment", () => {
     const movedAgain = relocateReviewComment(moved!, [line(1001, content)]);
     expect(movedAgain?.rangeLabel).toBe("+1001");
     expect(isReviewCommentRecord(movedAgain)).toBe(true);
+  });
+});
+
+describe("text quote review comments", () => {
+  it("identifies prose text quotes and builds concise labels with PR or issue prefixes", () => {
+    const quote = {
+      sectionId: "pull-request:458",
+      filePath: "PR #458 · Description",
+      rangeLabel: "quote",
+      diff: "Remove the source's old copy of each moved cell:\nDropCell for a persistent one.",
+      text: "",
+      fenceLanguage: "text",
+    };
+    expect(isTextQuoteReviewComment(quote)).toBe(true);
+    expect(isTextQuoteReviewComment({ ...quote, fenceLanguage: "diff" })).toBe(false);
+    expect(isTextQuoteReviewComment({ ...quote, rangeLabel: "L1" })).toBe(false);
+    expect(textQuoteReviewCommentLabel(quote)).toBe(
+      "#458 · Remove the source's old copy of each moved cell: DropCell…",
+    );
+    expect(textQuoteReviewCommentLabel({ ...quote, text: "Why both calls?" })).toBe(
+      "#458 · Why both calls?",
+    );
+    expect(
+      textQuoteReviewCommentLabel({
+        ...quote,
+        sectionId: "issue:ENG-42",
+        filePath: "ENG-42 · Description",
+        diff: "Short excerpt",
+      }),
+    ).toBe("ENG-42 · Short excerpt");
   });
 });

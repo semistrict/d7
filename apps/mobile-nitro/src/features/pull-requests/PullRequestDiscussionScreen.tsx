@@ -6,7 +6,7 @@ import {
 } from "@t3tools/contracts/pullRequest";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { msg } from "gt-i18n";
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { type StackNavigationProp, useNavigation, useRoute } from "nitro-ui-navigation";
 import { ListDataSource, List, type ListRenderers, Text, View } from "nitro-ui-renderer";
 
@@ -23,6 +23,7 @@ import { useTheme } from "../../ui/theme.ts";
 import { CommentComposer, ListMessage, TextButton } from "../forge/ForgeUI.tsx";
 import { formatCompactRelativeTime } from "@t3tools/client-runtime/relative-time";
 import { ForgeChangeRequest, ForgeMarkdown } from "../forge/ForgeMarkdown.tsx";
+import { usePullRequestAgent } from "./pullRequestAgent.ts";
 import { pullRequestTarget } from "./pullRequestDiff.ts";
 import { usePullRequestPermissions } from "./pullRequestPermissions.ts";
 import { CommentFooter } from "./PullRequestTimeline.tsx";
@@ -294,8 +295,17 @@ export function PullRequestDiscussionScreen() {
     />
   );
 
+  const agent = usePullRequestAgent(params, pr);
+  const onCiteQuote = useMemo(
+    () =>
+      agent.canAsk && pr !== null
+        ? (text: string, sourceLabel: string | undefined) => void agent.cite(text, sourceLabel)
+        : undefined,
+    [agent, pr],
+  );
+
   return (
-    <ForgeChangeRequest changeRequest={pr}>
+    <ForgeChangeRequest changeRequest={pr} onCiteQuote={onCiteQuote}>
       <View layout={{ flex: 1 }} style={{ background: theme.screen }}>
         <NavigationBar
           title={{ text: m(msg("Discussion")), subtitle: `#${params.number}` }}

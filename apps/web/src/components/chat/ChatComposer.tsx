@@ -474,6 +474,12 @@ export interface ChatComposerHandle {
     citation: AssistantCitation,
     sourceAnchor?: AssistantCitationSourceAnchor,
   ) => boolean;
+  citeReviewComment: (
+    comment: ReviewCommentContext,
+    options?: { readonly focus?: boolean },
+  ) => boolean;
+  focusComposer: () => void;
+  submitCitationAndSend: () => boolean;
   replyToResponse: (response: ResponseContextRecord) => boolean;
   openModelPicker: () => void;
   stepReasoningEffort: (direction: 1 | -1) => void;
@@ -4404,9 +4410,11 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const onComposerPasteStable = useStableCallback(onComposerPaste);
   const insertContextReferencesAtCaret = (
     references: ReadonlyArray<ComposerContextReference>,
+    options?: { readonly focus?: boolean },
   ): boolean =>
     insertComposerText(`${references.map(formatInlineContextReference).join(" ")} `, "cursor", {
       ensureLeadingBoundary: true,
+      ...(options?.focus === undefined ? {} : { focus: options.focus }),
     });
   const insertContextReferencesAtCaretStable = useStableCallback(insertContextReferencesAtCaret);
   const setContextInsertionHandler = useComposerDraftStore(
@@ -4736,6 +4744,15 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
             ...(sourceAnchor ? { citationCommentAnchor: sourceAnchor } : {}),
           },
         ),
+      citeReviewComment: (comment, options) => {
+        const reference = reviewCommentContextReference(comment);
+        const inserted = insertContextReferencesAtCaret([reference], options);
+        if (!inserted) return false;
+        addComposerDraftReviewComment(composerDraftTarget, comment, { appendReference: false });
+        return true;
+      },
+      focusComposer,
+      submitCitationAndSend: submitCitationAndSendStable,
       replyToResponse: (response) => {
         // An open question owns the composer, and its answer would not carry the reply.
         if (speechInput.freezesEditor || pendingUserInputs.length > 0 || projectSelectionRequired)

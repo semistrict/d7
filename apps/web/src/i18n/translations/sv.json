@@ -3657,6 +3657,7 @@
   "5c6a6009aedbf1d0": "Markera allt",
   "24c98c5086b8e76e": "Välj ingen",
   "bbc5a6605d82655d": [["status"], ": ", ["title"]],
+  "36bd559ea72760f6": "Citerad text",
   "d5fee41d56b41893": "Filutdrag",
   "ebabfd5ade14ab44": "Granskningskommentar",
   "46514921584caa25": [["count", "plural", { "one": [["count"], " element"], "other": [["count"], " element"] }]],

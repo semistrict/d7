@@ -27,6 +27,7 @@ import { newMessageId, newThreadId, randomUUID } from "~/lib/utils";
 import { requestConfirmDialog } from "../../confirmDialog";
 import { useComposerDraftStore } from "../../composerDraftStore";
 import { useStableCallback } from "../../hooks/useStableCallback";
+import type { ReviewCommentContext } from "../../reviewCommentContext";
 import { startPanelOpen, useRightPanelStore } from "../../rightPanelStore";
 import { readThreadShell, waitForThreadShell } from "../../state/entities";
 import { threadEnvironment } from "../../state/threads";
@@ -43,8 +44,15 @@ export type SideChatMessage = Pick<
   readonly draftAttachments: ReadonlyArray<{ readonly id: string }>;
 };
 
+export type SideChatDraft =
+  | string
+  | {
+      readonly prompt?: string | undefined;
+      readonly reviewComments?: ReadonlyArray<ReviewCommentContext> | undefined;
+    };
+
 /** What a new side chat starts with: a message it sends, or a prompt left unsent in its composer. */
-type SideChatStart = { readonly message?: SideChatMessage; readonly draft?: string };
+type SideChatStart = { readonly message?: SideChatMessage; readonly draft?: SideChatDraft };
 
 /**
  * Starts side chats from `threadRef`, or offers none when it is null. `open` forks the thread,
@@ -212,7 +220,14 @@ export function useSideChat(input: {
     } else {
       const drafts = useComposerDraftStore.getState();
       if (modelSelection !== undefined) drafts.setModelSelection(targetRef, modelSelection);
-      if (draft !== undefined) drafts.setPrompt(targetRef, draft);
+      if (typeof draft === "string") {
+        drafts.setPrompt(targetRef, draft);
+      } else if (draft !== undefined) {
+        if (draft.prompt !== undefined) drafts.setPrompt(targetRef, draft.prompt);
+        if (draft.reviewComments && draft.reviewComments.length > 0) {
+          drafts.setReviewComments(targetRef, draft.reviewComments);
+        }
+      }
     }
     openPanel(() => useRightPanelStore.getState().openThread(threadRef, targetThreadId));
     return true;
@@ -228,7 +243,7 @@ export function useSideChat(input: {
   return {
     available: input.threadRef !== null,
     open: useStableCallback((message?: SideChatMessage) => begin(message ? { message } : {})),
-    openDraft: useStableCallback((draft: string) => {
+    openDraft: useStableCallback((draft: SideChatDraft) => {
       if (!input.threadRef || pendingRef.current) return false;
       void begin({ draft });
       return true;

@@ -8,6 +8,7 @@ import { PULL_REQUEST_ACTIVITY_STALE_TIME_MS } from "@t3tools/client-runtime/sta
 import { normalizeThreadPullRequestKey } from "@t3tools/client-runtime/thread-pull-requests";
 import { useAtomValue } from "@effect/atom-react";
 import { usePullRequestStack } from "~/state/usePullRequestStack";
+import { pullRequestTextQuoteContext } from "@t3tools/client-runtime/pull-request-agent-tasks";
 import { pullRequestReferenceHostTarget } from "@t3tools/client-runtime/change-request-links";
 import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
@@ -73,7 +74,8 @@ import {
 } from "./usePullRequestActions";
 import { offHeadPullRequestCheckoutToast } from "./pullRequestCheckoutToast";
 import { usePreparePullRequestThreadAction } from "~/state/sourceControlActions";
-import { cn } from "~/lib/utils";
+import { cn, randomUUID } from "~/lib/utils";
+import { reviewCommentFromRecord } from "~/lib/composerContextRecords";
 import { useOwnerWindow } from "~/lib/ownerWindow";
 import { readLocalApi } from "~/localApi";
 import type { ReviewCommentContext } from "~/reviewCommentContext";
@@ -98,6 +100,10 @@ import { RelativeTime } from "~/components/RelativeTime";
 import { useUiStateStore } from "~/uiStateStore";
 
 import { BackgroundThreadContext } from "../chat/backgroundThread";
+import {
+  ProseSelectionToolbar,
+  type RightPanelSelectionQuoteActions,
+} from "../chat/ProseSelectionToolbar";
 import { Alert, AlertAction, AlertDescription } from "../ui/alert";
 import { Button } from "../ui/button";
 import { toastManager } from "../ui/toast";
@@ -421,6 +427,7 @@ export function PullRequestDetailPanel({
   onClose,
   context = "page",
   composerDraftTarget,
+  selectionQuoteActions,
   onBack,
   onSelectPullRequest,
   onGuideShown,
@@ -450,6 +457,7 @@ export function PullRequestDetailPanel({
   onClose?: () => void;
   context?: "page" | "thread";
   composerDraftTarget?: ScopedThreadRef | DraftId;
+  selectionQuoteActions?: RightPanelSelectionQuoteActions | undefined;
   onBack?: (() => void) | undefined;
   onGuideShown?: (() => void) | undefined;
   /** A clicked link into this pull request, waiting to be shown. */
@@ -502,6 +510,7 @@ export function PullRequestDetailPanel({
   useEnvironmentQuery(pullRequestEnvironment.changeBreakdown({ environmentId, input: reference }));
   const [threadPickerOpen, setThreadPickerOpen] = useState(false);
   const [openReviewRequest, setOpenReviewRequest] = useState(0);
+  const [tabContentElement, setTabContentElement] = useState<HTMLDivElement | null>(null);
   const backgroundThread = use(BackgroundThreadContext);
   // The panel's own window: a thread pop-out's panel must not take the main window's keys.
   const view = useOwnerWindow();
@@ -2358,6 +2367,7 @@ export function PullRequestDetailPanel({
         className="border-b border-border/60"
       />
       <div
+        ref={setTabContentElement}
         className="relative flex min-h-0 flex-1 flex-col overflow-hidden"
         onScrollCapture={(event) => {
           const scroller = scrollerByTab.current[tab];
@@ -2565,6 +2575,26 @@ export function PullRequestDetailPanel({
               </div>
             ) : null}
           </PullRequestMarkdownContext>
+        ) : null}
+        {detail && selectionQuoteActions ? (
+          <ProseSelectionToolbar
+            viewport={tabContentElement}
+            environmentId={environmentId}
+            projectId={reference.projectId}
+            getShortcutContext={getShortcutContext}
+            actions={selectionQuoteActions}
+            buildQuote={({ text, sourceLabel }) =>
+              reviewCommentFromRecord(
+                pullRequestTextQuoteContext({
+                  id: `pull-request-quote:${detail.url}:${randomUUID()}`,
+                  number: detail.number,
+                  url: detail.url,
+                  sourceLabel,
+                  quote: text,
+                }),
+              )
+            }
+          />
         ) : null}
       </div>
 

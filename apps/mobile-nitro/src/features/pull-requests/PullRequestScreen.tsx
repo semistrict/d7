@@ -141,6 +141,7 @@ import {
   TimelineDiscussionRow,
 } from "./PullRequestTimeline.tsx";
 import { PullRequestAgentCard } from "./PullRequestAgentCard.tsx";
+import { usePullRequestAgent } from "./pullRequestAgent.ts";
 import { PullRequestFilesScreen } from "./PullRequestFilesScreen.tsx";
 import { ForgeChangeRequest, ForgeMarkdown } from "../forge/ForgeMarkdown.tsx";
 import { CardGroup, CardRow, DiffStats, PrimaryButton, SectionHeading } from "./PullRequestUI.tsx";
@@ -1456,8 +1457,17 @@ export function PullRequestScreen() {
     else split.showInspector();
   };
 
+  const agent = usePullRequestAgent(params, pr);
+  const onCiteQuote = useMemo(
+    () =>
+      agent.canAsk && pr !== null
+        ? (text: string, sourceLabel: string | undefined) => void agent.cite(text, sourceLabel)
+        : undefined,
+    [agent, pr],
+  );
+
   return (
-    <ForgeChangeRequest changeRequest={link}>
+    <ForgeChangeRequest changeRequest={link} onCiteQuote={onCiteQuote}>
       <OverviewContext.Provider value={overview}>
         <ActionsContext.Provider value={actions}>
           <OpenFileContext.Provider value={openFile}>

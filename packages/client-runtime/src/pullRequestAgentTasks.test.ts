@@ -1,10 +1,14 @@
 import { IsoDateTime, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { ReviewCommentContextRecord } from "@t3tools/contracts/composerContext";
+import * as Schema from "effect/Schema";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
   appendPullRequestAgentPrompt,
+  issueTextQuoteContext,
   pullRequestAgentPrompt,
   pullRequestAgentThread,
+  pullRequestTextQuoteContext,
 } from "./pullRequestAgentTasks.ts";
 import { sourceControlClients } from "./sourceControlClients.ts";
 
@@ -66,5 +70,36 @@ describe("PR agent tasks", () => {
     ).toContain(
       "Resolve this merge request's conflicts with its base branch. First confirm this thread is on the MR's branch; if it isn't, prepare the MR in its own worktree.",
     );
+  });
+
+  it("builds schema-valid text quote context records for pull requests and issues", () => {
+    const isRecord = Schema.is(ReviewCommentContextRecord);
+    const prQuote = pullRequestTextQuoteContext({
+      id: "pull-request-quote:https://github.com/org/repo/pull/458:1",
+      number: 458,
+      url: "https://github.com/org/repo/pull/458",
+      sourceLabel: "Description",
+      quote: "Remove the source's old copy of each moved cell",
+    });
+    expect(isRecord(prQuote)).toBe(true);
+    expect(prQuote.sectionId).toBe("pull-request:458");
+    expect(prQuote.filePath).toBe("PR #458 · Description");
+    expect(prQuote.rangeLabel).toBe("quote");
+    expect(prQuote.fenceLanguage).toBe("text");
+    expect(prQuote.diff).toBe("Remove the source's old copy of each moved cell");
+    expect(prQuote.label).toBe("#458 · Remove the source's old copy of each moved cell");
+
+    const issueQuote = issueTextQuoteContext({
+      id: "issue-quote:https://github.com/org/repo/issues/12:1",
+      key: "#12",
+      url: "https://github.com/org/repo/issues/12",
+      sourceLabel: "@alice",
+      quote: "Repro steps",
+      comment: "Check step 2",
+    });
+    expect(isRecord(issueQuote)).toBe(true);
+    expect(issueQuote.sectionId).toBe("issue:#12");
+    expect(issueQuote.filePath).toBe("#12 · @alice");
+    expect(issueQuote.text).toBe("Check step 2");
   });
 });

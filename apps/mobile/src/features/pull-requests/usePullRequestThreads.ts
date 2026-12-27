@@ -47,7 +47,9 @@ import { pullRequestTarget, type PullRequestParams } from "./usePullRequestDiff"
 import {
   appendPullRequestAgentPrompt,
   pullRequestAgentPrompt,
+  pullRequestAgentThread,
   pullRequestComposerContext,
+  pullRequestTextQuoteContext,
   type PullRequestAgentTask,
 } from "@t3tools/client-runtime/pull-request-agent-tasks";
 
@@ -199,6 +201,77 @@ export function usePullRequestThreads(
       );
     }
   };
+  const cite = async (quote: string, sourceLabel?: string) => {
+    const trimmed = quote.trim();
+    if (!pr || !canAsk || !trimmed || pending.current) return;
+    const thread = pullRequestAgentThread(threads);
+    const terminology = sourceControlClients.get(pr.provider).changeRequest;
+    pending.current = true;
+    setBusy(true);
+    const result = await settlePromise(async () => {
+      if (connected && !thread && !canCheckout)
+        throw new Error(
+          gt`Starting work from this ${select(
+            { term: changeRequestTermKind(terminology) },
+            {
+              mr: "MR",
+              cr: "change request",
+              other: "PR",
+            },
+          )} requires source control write access.`,
+        );
+      await waitForComposerDraftsLoaded();
+      const draftKey = thread
+        ? scopedThreadKey(target.environmentId, ThreadId.make(thread.id))
+        : createNewTaskDraft({
+            environmentId: target.environmentId,
+            projectId: target.input.projectId,
+          });
+      if (!thread)
+        updateComposerDraftSettings(draftKey, {
+          workspaceSelection: {
+            mode: "worktree",
+            branch: pr.headBranch,
+            worktreePath: null,
+            startFromOrigin: false,
+            pullRequestReference: pr.url,
+          },
+        });
+      const context = pullRequestTextQuoteContext({
+        id: uuidv4(),
+        number: pr.number,
+        url: pr.url,
+        sourceLabel,
+        quote: trimmed,
+      });
+      const draft = getComposerDraftSnapshot(draftKey);
+      if (
+        !insertComposerDraftContext(
+          draftKey,
+          {
+            text: `${formatComposerContextReference(context)} `,
+            context: { version: 1, records: [context] },
+          },
+          { text: draft.text, start: draft.text.length, end: draft.text.length },
+        )
+      )
+        throw new Error(gt`Remove some context from this thread's draft, then try again.`);
+      if (thread) openThread(thread);
+      else
+        openThreadRoute({
+          draft: { draftId: draftKey, title: gt`Ask about #${{ number: pr.number }}` },
+        });
+    });
+    pending.current = false;
+    setBusy(false);
+    if (AsyncResult.isFailure(result)) {
+      const cause = squashAtomCommandFailure(result);
+      Dialog.alert(
+        gt`Couldn't open a thread`,
+        cause instanceof Error ? (errorDisplayMessage(cause, m) ?? cause.message) : gt`Try again.`,
+      );
+    }
+  };
   return {
     ...relations,
     threads,
@@ -206,6 +279,7 @@ export function usePullRequestThreads(
     canWatch: config?.environment.capabilities.threadPullRequestWatch === true,
     busy,
     ask,
+    cite,
     openThread,
   };
 }

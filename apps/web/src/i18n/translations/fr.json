@@ -3932,6 +3932,7 @@
   "5c6a6009aedbf1d0": "Tout sélectionner",
   "24c98c5086b8e76e": "Tout désélectionner",
   "bbc5a6605d82655d": [["status"], " : ", ["title"]],
+  "36bd559ea72760f6": "Texte cité",
   "d5fee41d56b41893": "Extrait de fichier",
   "ebabfd5ade14ab44": "Commentaire de revue",
   "46514921584caa25": [["count", "plural", { "one": [["count"], " élément"], "other": [["count"], " éléments"] }]],

@@ -107,12 +107,14 @@ function TimelineBody({
   cwd,
   environmentId,
   threadRef,
+  quoteSourceLabel,
 }: {
   body: string;
   markdown: boolean;
   cwd: string;
   environmentId: EnvironmentId;
   threadRef: ScopedThreadRef | null;
+  quoteSourceLabel?: string | undefined;
 }) {
   return (
     <div className="mt-3">
@@ -122,9 +124,15 @@ function TimelineBody({
           cwd={cwd}
           environmentId={environmentId}
           threadRef={threadRef}
+          quoteSourceLabel={quoteSourceLabel}
         />
       ) : (
-        <p className="whitespace-pre-wrap text-xs text-muted-foreground">{body}</p>
+        <p
+          className="whitespace-pre-wrap text-xs text-muted-foreground"
+          data-quote-source={quoteSourceLabel ?? ""}
+        >
+          {body}
+        </p>
       )}
     </div>
   );
@@ -400,6 +408,7 @@ function ConversationCard({
             cwd={cwd}
             environmentId={reactions.environmentId}
             threadRef={reactions.threadRef}
+            quoteSourceLabel={event.actor ? `@${event.actor.login}` : "comment"}
           />
         </div>
       ) : null}
@@ -906,6 +915,7 @@ function ReviewVerdictEvent({
           cwd={cwd}
           environmentId={reactions.environmentId}
           threadRef={reactions.threadRef}
+          quoteSourceLabel={event.actor ? `@${event.actor.login}` : "comment"}
         />
       ) : null}
     </div>

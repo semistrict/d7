@@ -1,6 +1,9 @@
 import { useAtomValue } from "@effect/atom-react";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
-import { isFileQuoteReviewComment } from "@t3tools/shared/reviewCommentFormat";
+import {
+  isFileQuoteReviewComment,
+  isTextQuoteReviewComment,
+} from "@t3tools/shared/reviewCommentFormat";
 import { Platform } from "nitro-ui-core";
 import { Text, View } from "nitro-ui-renderer";
 import { msg } from "gt-i18n";
@@ -35,7 +38,11 @@ export function PendingReviewComments(props: {
             layout={{ flexDirection: "row", alignItems: "center", gap: 6, paddingLeft: 12 }}
           >
             <Icon
-              name={isFileQuoteReviewComment(record) ? quoteIcon : "text.bubble"}
+              name={
+                isFileQuoteReviewComment(record) || isTextQuoteReviewComment(record)
+                  ? quoteIcon
+                  : "text.bubble"
+              }
               size={12}
               color={theme.foreground}
             />

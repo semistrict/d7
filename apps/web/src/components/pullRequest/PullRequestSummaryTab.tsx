@@ -265,6 +265,7 @@ function CommentBody({
         cwd={editing.cwd}
         environmentId={editing.environmentId}
         threadRef={editing.threadRef}
+        quoteSourceLabel={comment.author ? `@${comment.author.login}` : "comment"}
       />
       {editing.canEdit(comment) ? (
         <PullRequestEditButton
@@ -1155,6 +1156,8 @@ export const PullRequestSummaryTab = memo(function PullRequestSummaryTab({
                 cwd={detail.workspaceRoot}
                 environmentId={environmentId}
                 threadRef={threadRef}
+                quoteSourceLabel="description"
+                citeable={description.trim().length > 0}
                 onTaskListChange={canEditDescription ? toggleTask : undefined}
               />
               {canEditDescription ? (

@@ -188,6 +188,7 @@ export default function PullRequestArtifactsTab({
                 text={item.markdown}
                 cwd={cwd}
                 environmentId={environmentId}
+                quoteSourceLabel={item.name || "artifact"}
                 className="p-2"
               />
             ) : null}

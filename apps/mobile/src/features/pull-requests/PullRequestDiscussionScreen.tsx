@@ -32,6 +32,7 @@ import { composerPullRequests } from "../../state/pull-requests";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useEnvironmentQuery } from "../../state/query";
 import { PullRequestMarkdown, PullRequestMarkdownRepository } from "./PullRequestMarkdown";
+import { usePullRequestThreads } from "./usePullRequestThreads";
 import { PullRequestAvatar } from "./PullRequestPresentation";
 import { PullRequestCommentFooter } from "./PullRequestReactions";
 import { pullRequestTarget, type PullRequestParams } from "./usePullRequestDiff";
@@ -175,8 +176,17 @@ function Discussion({ params }: { params: PullRequestParams & { readonly discuss
   const resolveLabel = thread?.isResolved
     ? gt({ context: "review thread" })`Unresolve`
     : gt({ context: "review thread" })`Resolve`;
+  const pullRequestThreads = usePullRequestThreads(params, detail.data ?? null);
   return (
-    <PullRequestMarkdownRepository params={params} changeRequest={detail.data}>
+    <PullRequestMarkdownRepository
+      params={params}
+      changeRequest={detail.data}
+      onCiteQuote={
+        pullRequestThreads.canAsk && detail.data
+          ? (text, sourceLabel) => void pullRequestThreads.cite(text, sourceLabel)
+          : undefined
+      }
+    >
       <KeyboardAvoidingView
         automaticOffset
         behavior="height"

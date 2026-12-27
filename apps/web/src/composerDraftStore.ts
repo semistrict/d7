@@ -537,10 +537,13 @@ export interface ComposerContextAddOptions {
   allowDuplicateReference?: boolean;
   /** `false` to append synchronously instead of asking a mounted editor for its current caret. */
   insertAtCaret?: boolean;
+  /** `false` to keep focus where it is after inserting into the mounted editor. */
+  focus?: boolean;
 }
 
 export type ComposerContextInsertionHandler = (
   references: ReadonlyArray<ComposerContextReference>,
+  options?: { readonly focus?: boolean },
 ) => boolean;
 const contextInsertionHandlers = new Map<string, ComposerContextInsertionHandler>();
 
@@ -4495,21 +4498,32 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
           const placedAtCaret =
             shouldPlaceReference &&
             options?.insertAtCaret !== false &&
-            (contextInsertionHandlers.get(threadKey)?.([reference]) ?? false);
+            (contextInsertionHandlers.get(threadKey)?.(
+              [reference],
+              options?.focus === undefined ? undefined : { focus: options.focus },
+            ) ??
+              false);
           set((state) => {
             const existing = state.draftsByThreadKey[threadKey] ?? createEmptyThreadDraft();
             const reviewComments = existing.reviewComments.filter(
               (entry) => entry.id !== comment.id,
             );
+            const prompt =
+              !shouldPlaceReference || placedAtCaret
+                ? alreadyPresent
+                  ? replaceComposerContextReferences(existing.prompt, (occurrence) =>
+                      occurrence.contextId === reference.contextId
+                        ? formatInlineContextReference(reference)
+                        : occurrence.source,
+                    )
+                  : existing.prompt
+                : appendInlineContextReference(existing.prompt, reference);
             return {
               draftsByThreadKey: {
                 ...state.draftsByThreadKey,
                 [threadKey]: {
                   ...existing,
-                  prompt:
-                    !shouldPlaceReference || placedAtCaret
-                      ? existing.prompt
-                      : appendInlineContextReference(existing.prompt, reference),
+                  prompt,
                   reviewComments: [...reviewComments, { ...comment }],
                 },
               },

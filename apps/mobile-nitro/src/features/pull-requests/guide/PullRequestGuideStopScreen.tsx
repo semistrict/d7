@@ -24,6 +24,7 @@ import { Pressable } from "../../../ui/Pressable.tsx";
 import { ScrollPage } from "../../../ui/ScrollPage.tsx";
 import { useTheme } from "../../../ui/theme.ts";
 import { ForgeChangeRequest, ForgeMarkdown } from "../../forge/ForgeMarkdown.tsx";
+import { usePullRequestAgent } from "../pullRequestAgent.ts";
 import type { PullRequestDiffPage } from "../../review/pullRequestDiffPages.ts";
 import { pullRequestTarget, usePullRequestDiff } from "../pullRequestDiff.ts";
 import { usePullRequestPermissions } from "../pullRequestPermissions.ts";
@@ -277,8 +278,18 @@ export function PullRequestGuideStopScreen() {
     </>
   );
 
+  const agent = usePullRequestAgent(params, pr);
+  const onCiteQuote = useMemo(
+    () =>
+      agent.canAsk && pr !== null
+        ? (text: string, sourceLabel: string | undefined) =>
+            void agent.cite(text, sourceLabel ?? "guide")
+        : undefined,
+    [agent, pr],
+  );
+
   return (
-    <ForgeChangeRequest changeRequest={pr}>
+    <ForgeChangeRequest changeRequest={pr} onCiteQuote={onCiteQuote}>
       <View layout={{ flex: 1 }} style={{ background: theme.screen }}>
         <NavigationBar
           title={{

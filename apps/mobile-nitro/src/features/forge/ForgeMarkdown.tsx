@@ -81,9 +81,14 @@ const ForgeChangeRequestContext = createContext<{
   readonly url: string;
 } | null>(null);
 
+const ForgeCiteQuoteContext = createContext<
+  ((text: string, sourceLabel: string | undefined) => void) | null
+>(null);
+
 /** Names the change request or issue the markdown inside belongs to, whose forge its root-relative URLs mean. */
 export function ForgeChangeRequest(props: {
   readonly changeRequest: { readonly provider: string; readonly url: string } | null;
+  readonly onCiteQuote?: ((text: string, sourceLabel: string | undefined) => void) | undefined;
   readonly children: ReactNode;
 }) {
   const provider = props.changeRequest?.provider;
@@ -94,7 +99,9 @@ export function ForgeChangeRequest(props: {
   );
   return (
     <ForgeChangeRequestContext.Provider value={value}>
-      {props.children}
+      <ForgeCiteQuoteContext.Provider value={props.onCiteQuote ?? null}>
+        {props.children}
+      </ForgeCiteQuoteContext.Provider>
     </ForgeChangeRequestContext.Provider>
   );
 }
@@ -304,6 +311,7 @@ function collectGalleryItems(
 export const ForgeMarkdown = memo(function ForgeMarkdown(props: {
   readonly text: string;
   readonly artifactUrl?: string;
+  readonly sourceLabel?: string | undefined;
   readonly onTaskListItemPress?: (index: number, checked: boolean, text: string) => void;
 }) {
   const navigation = useNavigation<StackNavigationProp<DetailRoutes>>();
@@ -314,6 +322,11 @@ export const ForgeMarkdown = memo(function ForgeMarkdown(props: {
   const projectId = params?.projectId;
   const location = useForgeMediaLocation();
   const changeRequest = useContext(ForgeChangeRequestContext);
+  const onCiteQuote = useContext(ForgeCiteQuoteContext);
+  const onCite = useMemo(
+    () => (onCiteQuote ? (text: string) => onCiteQuote(text, props.sourceLabel) : undefined),
+    [onCiteQuote, props.sourceLabel],
+  );
   const resolveUrl = useCallback(
     (url: string) =>
       changeRequest === null ? url : resolveChangeRequestMediaUrl(url, changeRequest),
@@ -369,6 +382,7 @@ export const ForgeMarkdown = memo(function ForgeMarkdown(props: {
             key={segment.id}
             variant="forge"
             text={segment.text}
+            onCite={onCite}
             onLinkPress={onLinkPress}
             onTaskListItemPress={props.onTaskListItemPress}
             renderImage={renderImage}
@@ -415,6 +429,7 @@ export const ForgeMarkdown = memo(function ForgeMarkdown(props: {
       <Markdown
         variant="forge"
         text={segments[0].text}
+        onCite={onCite}
         onLinkPress={onLinkPress}
         onTaskListItemPress={props.onTaskListItemPress}
         renderImage={renderImage}

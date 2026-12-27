@@ -90,6 +90,7 @@ export function PullRequestDescription(props: {
               >
                 <PullRequestMarkdown
                   markdown={props.markdown}
+                  sourceLabel="description"
                   onTaskListChange={props.onTaskListChange}
                 />
               </View>
