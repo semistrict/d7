@@ -308,6 +308,15 @@ export async function handleDockyardMultiplayerRoutes(
     return assigned ? json(assigned, 200) : json({ error: "Active workstream not found." }, 404);
   }
 
+  // GET /api/dockyard/machines/status — server-side org machine online/offline statuses
+  if (pathname === "/api/dockyard/machines/status") {
+    if (method !== "GET") {
+      return json({ error: "Method not allowed." }, 405);
+    }
+    const machines = await orgDo.listMachineStatuses(session.userId);
+    return json({ machines }, 200);
+  }
+
   // GET /api/dockyard/live/ws — live org presence + workstream/ACL push WebSocket
   if (pathname === "/api/dockyard/live/ws") {
     if (method !== "GET") {

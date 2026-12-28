@@ -1711,13 +1711,78 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
     yield* Effect.addFinalizer(() => historyController.value.unregister(registration));
   }
 
+  const refreshFromCacheIfDisconnected = Effect.fn(
+    "EnvironmentThreadState.refreshFromCacheIfDisconnected",
+  )(function* () {
+    const connectionState = yield* SubscriptionRef.get(supervisor.state);
+    if (connectionState.phase === "connected") return;
+    const current = yield* SubscriptionRef.get(state);
+    if (current.status === "live" || current.status === "deleted") return;
+    const loadedSnapshot = yield* cache
+      .loadThread(environmentId, threadId)
+      .pipe(Effect.orElseSucceed(() => Option.none<OrchestrationV2ThreadDetailSnapshot>()));
+    const nextCached = Option.filter(
+      loadedSnapshot,
+      (snapshot) => !hasMissingPendingQuestionCard(snapshot.projection),
+    );
+    if (Option.isNone(nextCached)) return;
+    const snapshot = nextCached.value;
+    yield* applyLock.withPermits(1)(
+      Effect.gen(function* () {
+        const latest = yield* SubscriptionRef.get(state);
+        if (latest.status === "live" || latest.status === "deleted") return;
+        const currentSeq = yield* SubscriptionRef.get(lastSequence);
+        if (
+          Option.isSome(latest.data) &&
+          snapshot.snapshotSequence <= currentSeq &&
+          (snapshot.eventLogId === undefined || snapshot.eventLogId === eventLogId)
+        ) {
+          return;
+        }
+        const projection = restoreCachedProjectionVisibility(snapshot.projection);
+        eventLogId = snapshot.eventLogId;
+        yield* SubscriptionRef.set(lastSequence, snapshot.snapshotSequence);
+        snapshotGeneration += 1;
+        yield* SubscriptionRef.update(state, (previous) => ({
+          ...previous,
+          data: Option.some(projection),
+          status:
+            previous.status === "synchronizing" ? ("synchronizing" as const) : ("cached" as const),
+          history: historyMetaFromSnapshot(snapshot),
+          sequence: snapshot.snapshotSequence,
+        }));
+        yield* remember();
+      }),
+    );
+  });
+
+  const cacheRefreshRequests = yield* Queue.sliding<void>(1);
+  yield* Queue.take(cacheRefreshRequests).pipe(
+    Effect.andThen(refreshFromCacheIfDisconnected()),
+    Effect.forever,
+    Effect.forkScoped,
+  );
+  const requestCacheRefresh = Queue.offer(cacheRefreshRequests, undefined).pipe(Effect.asVoid);
+
+  let refreshedOnBackoff = false;
   yield* SubscriptionRef.changes(supervisor.state).pipe(
     Stream.runForEach((connectionState) => {
+      if (connectionState.phase === "connected") {
+        refreshedOnBackoff = false;
+      }
       switch (connectionProjectionPhase(connectionState)) {
         case "synchronizing":
           return setConnecting;
         case "disconnected":
-          return setDisconnected;
+          return setDisconnected.pipe(
+            Effect.andThen(
+              connectionState.phase === "backoff" && !refreshedOnBackoff
+                ? Effect.sync(() => {
+                    refreshedOnBackoff = true;
+                  }).pipe(Effect.andThen(requestCacheRefresh))
+                : Effect.void,
+            ),
+          );
         case "ready":
           return setReady;
       }
@@ -1728,7 +1793,16 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
   const foregroundResubscriptions = Option.match(wakeups, {
     onNone: () => Stream.never,
     onSome: (service) =>
-      service.changes.pipe(Stream.filter(ConnectionWakeups.shouldResubscribeAfterWakeup)),
+      service.changes.pipe(
+        Stream.tap((reason) =>
+          reason === "application-active" ||
+          reason === "application-active-probe" ||
+          reason === "application-active-long"
+            ? requestCacheRefresh
+            : Effect.void,
+        ),
+        Stream.filter(ConnectionWakeups.shouldResubscribeAfterWakeup),
+      ),
   });
 
   // Only the first subscription after a warm live resume keeps the retained

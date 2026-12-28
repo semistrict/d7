@@ -1035,12 +1035,64 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
     Effect.forkScoped,
   );
 
+  const refreshShellFromCacheIfDisconnected = Effect.fn(
+    "EnvironmentShellState.refreshShellFromCacheIfDisconnected",
+  )(function* () {
+    const connectionState = yield* SubscriptionRef.get(supervisor.state);
+    if (connectionState.phase === "connected") return;
+    const current = yield* SubscriptionRef.get(state);
+    if (current.status === "live") return;
+    const loadedShell = yield* cache
+      .loadShell(environmentId)
+      .pipe(Effect.orElseSucceed(() => Option.none<Persistence.CachedShellSnapshot>()));
+    if (Option.isNone(loadedShell)) return;
+    const { origin: loadedOrigin, ...rows } = loadedShell.value;
+    const nextSnapshot = withoutDeferredPullRequests(rows);
+    yield* snapshotWriteLock.withPermit(
+      Effect.gen(function* () {
+        const latest = yield* SubscriptionRef.get(state);
+        if (latest.status === "live") return;
+        const currentSeq = Option.match(latest.snapshot, {
+          onNone: () => -1,
+          onSome: (snapshot) => snapshot.snapshotSequence,
+        });
+        if (nextSnapshot.snapshotSequence <= currentSeq) return;
+        yield* Ref.set(origin, loadedOrigin);
+        yield* SubscriptionRef.update(state, (previous) => ({
+          ...previous,
+          snapshot: Option.some(nextSnapshot),
+          status:
+            previous.status === "synchronizing" ? ("synchronizing" as const) : ("cached" as const),
+        }));
+      }),
+    );
+  });
+
+  const shellCacheRefreshRequests = yield* Queue.sliding<void>(1);
+  yield* Queue.take(shellCacheRefreshRequests).pipe(
+    Effect.andThen(refreshShellFromCacheIfDisconnected()),
+    Effect.forever,
+    Effect.forkScoped,
+  );
+  const requestShellCacheRefresh = Queue.offer(shellCacheRefreshRequests, undefined).pipe(
+    Effect.asVoid,
+  );
+
   const resubscriptions = Stream.merge(
     Stream.fromQueue(reloadRequests),
     Option.match(wakeups, {
       onNone: () => Stream.never,
       onSome: (service) =>
-        service.changes.pipe(Stream.filter(ConnectionWakeups.shouldResubscribeAfterWakeup)),
+        service.changes.pipe(
+          Stream.tap((reason) =>
+            reason === "application-active" ||
+            reason === "application-active-probe" ||
+            reason === "application-active-long"
+              ? requestShellCacheRefresh
+              : Effect.void,
+          ),
+          Stream.filter(ConnectionWakeups.shouldResubscribeAfterWakeup),
+        ),
     }),
   );
 

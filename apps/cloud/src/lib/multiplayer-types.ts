@@ -233,6 +233,14 @@ export interface OrgPresencePeer {
   readonly updatedAt: number;
 }
 
+export interface OrgMachineStatus {
+  readonly environmentId: string;
+  readonly ownerUserId: string;
+  readonly label: string | null;
+  readonly online: boolean;
+  readonly updatedAt: number;
+}
+
 export interface ThreadLinkedWorkstreamRef {
   readonly id: string;
   readonly title: string;
@@ -327,6 +335,7 @@ export type MultiplayerLiveServerEvent =
       readonly workstreams: ReadonlyArray<WorkstreamSummary>;
       readonly projects?: ReadonlyArray<CloudProject>;
       readonly memories?: ReadonlyArray<CloudMemory>;
+      readonly machineStatuses?: ReadonlyArray<OrgMachineStatus>;
       readonly peers: ReadonlyArray<OrgPresencePeer>;
       readonly threadAccess: ReadonlyArray<ThreadAccessSummary>;
       readonly mentions: ReadonlyArray<OrgMentionNotification>;
@@ -337,6 +346,7 @@ export type MultiplayerLiveServerEvent =
       readonly pendingTaskSuggestions: ReadonlyArray<OrgPickupableTask>;
     }
   | { readonly type: "peers"; readonly peers: ReadonlyArray<OrgPresencePeer> }
+  | { readonly type: "machine.status"; readonly machine: OrgMachineStatus }
   | { readonly type: "project.upserted"; readonly project: CloudProject }
   | { readonly type: "project.deleted"; readonly projectId: string }
   | { readonly type: "memory.upserted"; readonly memory: CloudMemory }

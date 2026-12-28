@@ -79,6 +79,7 @@ import {
 } from "../lib/multiplayer.ts";
 import type {
   MultiplayerLiveServerEvent,
+  OrgMachineStatus,
   OrgMentionNotification,
   OrgPickupableTask,
   OrgPresencePeer,
@@ -578,6 +579,21 @@ export const orgMigrations: ReadonlyArray<SqlMigration> = [
     id: "016_workstream_project_repos",
     statements: [
       `ALTER TABLE org_workstreams ADD COLUMN project_repos_json TEXT NOT NULL DEFAULT '[]'`,
+    ],
+  },
+  {
+    id: "017_org_machine_status",
+    statements: [
+      `CREATE TABLE IF NOT EXISTS org_machine_status (
+        environment_id TEXT PRIMARY KEY,
+        machine_id TEXT NOT NULL,
+        owner_user_id TEXT NOT NULL,
+        label TEXT,
+        online INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      )`,
+      `CREATE INDEX IF NOT EXISTS idx_org_machine_status_machine
+        ON org_machine_status (machine_id, owner_user_id)`,
     ],
   },
   threadReportsMigration,
@@ -1678,6 +1694,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     };
     this.liveSockets.set(server, peer);
 
+    await this.reconcileUserMachines(userId).catch(() => undefined);
     const mentionSnapshot = this.listMentionsSync(userId, { limit: 50 });
     const taskSnapshot = this.listOrgTasksSync(userId);
     const snapshot: MultiplayerLiveServerEvent = {
@@ -1685,6 +1702,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       workstreams: this.listWorkstreamsSync(),
       projects: this.projects.listSync(this.getOrgId(), userId),
       memories: this.memories.listSync(this.getOrgId()),
+      machineStatuses: this.listMachineStatusesSync(),
       peers: this.buildPeersForViewer(userId, userLogin, canWrite),
       threadAccess: this.listThreadAccessForViewerSync(userId, canWrite, userLogin),
       mentions: mentionSnapshot.mentions,
@@ -2775,18 +2793,201 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     );
   }
 
+  private listMachineStatusesSync(): ReadonlyArray<OrgMachineStatus> {
+    return this.ctx.storage.sql
+      .exec<{
+        environment_id: string;
+        owner_user_id: string;
+        label: string | null;
+        online: number;
+        updated_at: number;
+      }>(
+        "SELECT environment_id, owner_user_id, label, online, updated_at FROM org_machine_status ORDER BY updated_at DESC",
+      )
+      .toArray()
+      .map((row) => ({
+        environmentId: row.environment_id,
+        ownerUserId: row.owner_user_id,
+        label: row.label ?? null,
+        online: row.online === 1,
+        updatedAt: row.updated_at,
+      }));
+  }
+
+  private upsertMachineStatusSync(input: {
+    readonly environmentId: string;
+    readonly machineId: string;
+    readonly ownerUserId: string;
+    readonly label: string | null;
+    readonly online: boolean;
+    readonly now: number;
+  }): OrgMachineStatus | null {
+    const existing = this.ctx.storage.sql
+      .exec<{
+        machine_id: string;
+        owner_user_id: string;
+        label: string | null;
+        online: number;
+      }>(
+        "SELECT machine_id, owner_user_id, label, online FROM org_machine_status WHERE environment_id = ? LIMIT 1",
+        input.environmentId,
+      )
+      .toArray()[0];
+    const nextOnline = input.online ? 1 : 0;
+    const nextLabel = input.label ?? existing?.label ?? null;
+    if (
+      existing &&
+      existing.machine_id === input.machineId &&
+      existing.owner_user_id === input.ownerUserId &&
+      existing.label === nextLabel &&
+      existing.online === nextOnline
+    ) {
+      return null;
+    }
+    this.ctx.storage.sql.exec(
+      `INSERT INTO org_machine_status (environment_id, machine_id, owner_user_id, label, online, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?)
+       ON CONFLICT(environment_id) DO UPDATE SET
+         machine_id = excluded.machine_id,
+         owner_user_id = excluded.owner_user_id,
+         label = excluded.label,
+         online = excluded.online,
+         updated_at = excluded.updated_at`,
+      input.environmentId,
+      input.machineId,
+      input.ownerUserId,
+      nextLabel,
+      nextOnline,
+      input.now,
+    );
+    return {
+      environmentId: input.environmentId,
+      ownerUserId: input.ownerUserId,
+      label: nextLabel,
+      online: input.online,
+      updatedAt: input.now,
+    };
+  }
+
+  private async reconcileUserMachines(userId: string): Promise<ReadonlyArray<OrgMachineStatus>> {
+    if (!userId || !this.env.USER_PROFILE_DO || !this.env.MACHINE_DO) {
+      return this.listMachineStatusesSync();
+    }
+    const rows = await userProfileStub(this.env, userId)
+      .machineList()
+      .catch(() => null);
+    if (!rows) return this.listMachineStatusesSync();
+    const now = Date.now();
+    const activeMachineIds = new Set(rows.map((row) => row.id));
+    const described = await Promise.all(
+      rows.map(async (row) => {
+        const desc = await this.env.MACHINE_DO.getByName(row.id)
+          .describe(userId)
+          .catch(() => null);
+        return desc?.environmentId ? { machineId: row.id, desc } : null;
+      }),
+    );
+    const changed: OrgMachineStatus[] = [];
+    for (const item of described) {
+      if (!item?.desc.environmentId) continue;
+      const updated = this.upsertMachineStatusSync({
+        environmentId: item.desc.environmentId,
+        machineId: item.machineId,
+        ownerUserId: userId,
+        label: item.desc.label ?? null,
+        online: item.desc.online,
+        now,
+      });
+      if (updated) changed.push(updated);
+    }
+    const staleRows = this.ctx.storage.sql
+      .exec<{ environment_id: string; machine_id: string }>(
+        "SELECT environment_id, machine_id FROM org_machine_status WHERE owner_user_id = ?",
+        userId,
+      )
+      .toArray();
+    for (const stale of staleRows) {
+      if (!activeMachineIds.has(stale.machine_id)) {
+        this.ctx.storage.sql.exec(
+          "DELETE FROM org_machine_status WHERE environment_id = ?",
+          stale.environment_id,
+        );
+      }
+    }
+    for (const machine of changed) {
+      await this.broadcastEvent({ type: "machine.status", machine }, undefined, {
+        skipWatch: true,
+      });
+    }
+    return this.listMachineStatusesSync();
+  }
+
+  async listMachineStatuses(userId?: string): Promise<ReadonlyArray<OrgMachineStatus>> {
+    if (userId) {
+      return this.reconcileUserMachines(userId);
+    }
+    return this.listMachineStatusesSync();
+  }
+
   async handleMachineConnectivityChanged(
     owner: string,
     machineId: string,
     online: boolean,
+    details?: {
+      readonly environmentId?: string | null;
+      readonly label?: string | null;
+      readonly kind?: "threads" | "host" | "both";
+    },
   ): Promise<void> {
     if (!owner || !machineId) return;
+    const now = Date.now();
+    const kind = details?.kind ?? "both";
+    if (kind !== "threads") {
+      if (details?.environmentId) {
+        const updated = this.upsertMachineStatusSync({
+          environmentId: details.environmentId,
+          machineId,
+          ownerUserId: owner,
+          label: details.label ?? null,
+          online,
+          now,
+        });
+        if (updated) {
+          await this.broadcastEvent({ type: "machine.status", machine: updated }, undefined, {
+            skipWatch: true,
+          });
+        }
+      } else {
+        const matching = this.ctx.storage.sql
+          .exec<{ environment_id: string; label: string | null }>(
+            "SELECT environment_id, label FROM org_machine_status WHERE machine_id = ? AND owner_user_id = ?",
+            machineId,
+            owner,
+          )
+          .toArray();
+        for (const match of matching) {
+          const updated = this.upsertMachineStatusSync({
+            environmentId: match.environment_id,
+            machineId,
+            ownerUserId: owner,
+            label: details?.label ?? match.label,
+            online,
+            now,
+          });
+          if (updated) {
+            await this.broadcastEvent({ type: "machine.status", machine: updated }, undefined, {
+              skipWatch: true,
+            });
+          }
+        }
+      }
+    }
+    if (kind === "host") return;
     const rows = this.ctx.storage.sql
       .exec<WorkstreamRow>(
         "SELECT * FROM org_workstreams WHERE status = 'active' AND coordinator_json IS NOT NULL",
       )
       .toArray();
-    const now = Date.now();
     let changedAlarm = false;
     for (const row of rows) {
       const coord = parseStoredCoordinator(row.coordinator_json);

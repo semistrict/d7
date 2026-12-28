@@ -7,21 +7,61 @@ import {
   createEnvironmentPresentationAtoms,
   createEnvironmentSummaryAtoms,
 } from "@t3tools/client-runtime/state/presentation";
+import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import { createMcpFailuresAtom } from "@t3tools/client-runtime/tools-settings";
-import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { HostPressure } from "@t3tools/contracts/resourceTelemetry";
 import type { ServerConfig } from "@t3tools/contracts/server";
 import * as Option from "effect/Option";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 import { shallow } from "zustand/shallow";
 
+import type { OrgMachineStatus } from "../components/cloud/multiplayer/multiplayerApi";
+import {
+  getOrgMachineStatusesSnapshot,
+  onOrgMachineOnline,
+  subscribeOrgMachineStatuses,
+} from "../components/cloud/multiplayer/multiplayerLiveStore";
 import { environmentCatalog } from "../connection/catalog";
+import { appAtomRegistry } from "../rpc/atomRegistry";
 import {
   environmentServerConfigsAtom,
   providersByEnvironmentIgnoringCheckedAtAtom,
   serverEnvironment,
 } from "./server";
 import { expectsPrimaryEnvironment } from "./shell";
+
+const orgMachineStatusesAtom = Atom.make<ReadonlyMap<string, OrgMachineStatus>>((get) => {
+  const unsubscribeStatuses = subscribeOrgMachineStatuses(() => {
+    get.setSelf(getOrgMachineStatusesSnapshot());
+  });
+  const unsubscribeOnline = onOrgMachineOnline((rawEnvironmentId) => {
+    const environmentId = EnvironmentId.make(rawEnvironmentId);
+    const entry = appAtomRegistry
+      .get(environmentCatalog.catalogValueAtom)
+      .entries.get(environmentId);
+    if (!entry?.enabled) return;
+    const stateResult = appAtomRegistry.get(environmentCatalog.stateAtom(environmentId));
+    if (AsyncResult.isSuccess(stateResult) && stateResult.value.phase === "backoff") {
+      void runAtomCommand(appAtomRegistry, environmentCatalog.retryNow, environmentId, {
+        reportFailure: false,
+        reportDefect: false,
+      });
+    }
+  });
+  get.addFinalizer(() => {
+    unsubscribeStatuses();
+    unsubscribeOnline();
+  });
+  return getOrgMachineStatusesSnapshot();
+}).pipe(Atom.withLabel("web-org-machine-statuses"));
+
+const serverMachineOnlineAtom = Atom.family((environmentId: EnvironmentId) =>
+  Atom.make((get) => get(orgMachineStatusesAtom).get(environmentId)?.online).pipe(
+    Atom.withLabel(`web-server-machine-online:${environmentId}`),
+  ),
+);
 
 const presentationConfigAtom = Atom.family((environmentId: EnvironmentId) =>
   Atom.make((get) => {
@@ -37,6 +77,7 @@ export const environmentPresentations = createEnvironmentPresentationAtoms({
   catalogValueAtom: environmentCatalog.catalogValueAtom,
   stateAtom: environmentCatalog.stateAtom,
   serverConfigValueAtom: presentationConfigAtom,
+  serverMachineOnlineAtom,
 });
 
 export const mcpFailuresByEnvironmentAtom = createMcpFailuresAtom({

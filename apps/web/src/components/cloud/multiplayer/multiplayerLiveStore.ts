@@ -40,6 +40,7 @@ import {
   importCloudMemories,
   listCloudMemories,
   listCloudProjects,
+  listOrgMachineStatuses,
   syncWorkstreams,
   listAccessRequests,
   listMentions,
@@ -53,6 +54,7 @@ import {
   updateCloudProject,
   type MultiplayerLiveClientMessage,
   type MultiplayerLiveServerEvent,
+  type OrgMachineStatus,
   type OrgMentionNotification,
   type OrgPickupableTask,
   type OrgPresencePeer,
@@ -83,6 +85,7 @@ const EMPTY_SHARED_THREADS: ReadonlyArray<ThreadAccessSummary> = [];
 const EMPTY_ACCESS_REQUESTS: ReadonlyArray<OrgThreadAccessRequest> = [];
 const EMPTY_PROMPT_SUGGESTIONS: ReadonlyArray<OrgThreadPromptSuggestion> = [];
 const EMPTY_ORG_TASKS: ReadonlyArray<OrgPickupableTask> = [];
+const EMPTY_MACHINE_STATUSES: ReadonlyMap<string, OrgMachineStatus> = new Map();
 const EMPTY_WORKSTREAM_DETAIL_STATE: WorkstreamDetailState = {
   detail: null,
   loading: false,
@@ -91,6 +94,7 @@ const EMPTY_WORKSTREAM_DETAIL_STATE: WorkstreamDetailState = {
 
 const PRESENCE_COALESCE_MS = 150;
 const HEARTBEAT_INTERVAL_MS = 25_000;
+const LONG_HIDDEN_RECONNECT_MS = 10_000;
 const TYPING_TTL_MS = 4_000;
 const INITIAL_RECONNECT_DELAY_MS = 500;
 const MAX_RECONNECT_DELAY_MS = 15_000;
@@ -156,20 +160,27 @@ let pendingSuggestionsBySourceThreadId = new Map<string, ReadonlyArray<OrgPickup
 let activeClaimedTaskByThreadId = new Map<string, OrgPickupableTask>();
 let orgTasksHydrated = false;
 let orgTasksFetchInFlight = false;
+let machineStatusesByEnvironmentId: ReadonlyMap<string, OrgMachineStatus> = EMPTY_MACHINE_STATUSES;
+let machineStatusesFetchInFlight = false;
 
 const presenceStack: PresenceStackFrame[] = [];
 let typingThreadId: string | null = null;
 let typingClearTimer: ReturnType<typeof setTimeout> | null = null;
 
 const listeners = new Set<() => void>();
+const machineStatusListeners = new Set<() => void>();
+const machineOnlineListeners = new Set<(environmentId: string) => void>();
 const mentionCreatedListeners = new Set<(mention: OrgMentionNotification) => void>();
 const accessRequestCreatedListeners = new Set<(request: OrgThreadAccessRequest) => void>();
 const promptSuggestionCreatedListeners = new Set<(suggestion: OrgThreadPromptSuggestion) => void>();
 const taskDueListeners = new Set<(task: OrgPickupableTask) => void>();
 let unsubscribeContext: (() => void) | null = null;
+let unsubscribeLifecycle: (() => void) | null = null;
 let activeOrgId: string | null = null;
 let activeUserId: string | null = null;
 let ws: WebSocket | null = null;
+let awaitingPong = false;
+let hiddenAtMs: number | null = null;
 /** The connection attempt still waiting for its address. */
 let pendingConnect: symbol | null = null;
 let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
@@ -188,8 +199,70 @@ function notifyListeners(): void {
   }
 }
 
+function notifyMachineStatusListeners(): void {
+  for (const listener of machineStatusListeners) {
+    listener();
+  }
+}
+
+function applyMachineStatusesSnapshot(machines: ReadonlyArray<OrgMachineStatus>): void {
+  const previous = machineStatusesByEnvironmentId;
+  const next = new Map<string, OrgMachineStatus>();
+  const cameOnline: string[] = [];
+  for (const machine of machines) {
+    next.set(machine.environmentId, machine);
+    const prior = previous.get(machine.environmentId);
+    if (machine.online && prior !== undefined && !prior.online) {
+      cameOnline.push(machine.environmentId);
+    }
+  }
+  const unchanged =
+    previous.size === next.size &&
+    Array.from(next.entries()).every(([id, value]) => {
+      const prior = previous.get(id);
+      return (
+        prior !== undefined &&
+        prior.online === value.online &&
+        prior.label === value.label &&
+        prior.ownerUserId === value.ownerUserId
+      );
+    });
+  if (unchanged) return;
+  machineStatusesByEnvironmentId = next;
+  notifyMachineStatusListeners();
+  for (const environmentId of cameOnline) {
+    for (const cb of machineOnlineListeners) {
+      cb(environmentId);
+    }
+  }
+}
+
+function applyMachineStatusUpdate(machine: OrgMachineStatus): void {
+  const prior = machineStatusesByEnvironmentId.get(machine.environmentId);
+  if (
+    prior !== undefined &&
+    prior.online === machine.online &&
+    prior.label === machine.label &&
+    prior.ownerUserId === machine.ownerUserId
+  ) {
+    return;
+  }
+  const next = new Map(machineStatusesByEnvironmentId);
+  next.set(machine.environmentId, machine);
+  machineStatusesByEnvironmentId = next;
+  notifyMachineStatusListeners();
+  notifyListeners();
+  if (machine.online && prior !== undefined && !prior.online) {
+    for (const cb of machineOnlineListeners) {
+      cb(machine.environmentId);
+    }
+  }
+}
+
 function shouldBeActive(): boolean {
-  return listeners.size > 0 && getDockyardContextSnapshot() !== null;
+  return (
+    (listeners.size > 0 || machineStatusListeners.size > 0) && getDockyardContextSnapshot() !== null
+  );
 }
 
 function currentSelfUserId(): string | null {
@@ -523,6 +596,7 @@ function stopTimers(): void {
 
 function closeSocket(): void {
   stopTimers();
+  awaitingPong = false;
   lastSentPresenceJson = null;
   pendingConnect = null;
   const existing = ws;
@@ -595,6 +669,9 @@ function clearCachedData(): void {
   pendingTaskSuggestions = EMPTY_ORG_TASKS;
   orgTasksHydrated = false;
   orgTasksFetchInFlight = false;
+  machineStatusesByEnvironmentId = EMPTY_MACHINE_STATUSES;
+  machineStatusesFetchInFlight = false;
+  notifyMachineStatusListeners();
   rebuildPeerIndexes();
   rebuildSharedThreadsSnapshot();
   rebuildAccessRequestIndexes();
@@ -628,6 +705,9 @@ function handleServerEvent(event: MultiplayerLiveServerEvent): void {
       }
       if (event.memories !== undefined) {
         cloudMemoriesCache.snapshot(event.memories);
+      }
+      if (event.machineStatuses !== undefined) {
+        applyMachineStatusesSnapshot(event.machineStatuses);
       }
       rawPeers = event.peers;
       const nextAccess = new Map(threadAccessById);
@@ -670,6 +750,10 @@ function handleServerEvent(event: MultiplayerLiveServerEvent): void {
       rawPeers = event.peers;
       rebuildPeerIndexes();
       notifyListeners();
+      return;
+    }
+    case "machine.status": {
+      applyMachineStatusUpdate(event.machine);
       return;
     }
     case "project.upserted": {
@@ -801,6 +885,7 @@ function handleServerEvent(event: MultiplayerLiveServerEvent): void {
       return;
     }
     case "pong": {
+      awaitingPong = false;
       return;
     }
   }
@@ -826,12 +911,31 @@ function trackLoad(): () => boolean {
   return () => epoch === storeEpoch && snapshots === snapshotsReceived;
 }
 
+function loadOrgMachineStatuses(options?: { readonly force?: boolean }): Promise<void> {
+  if (machineStatusesFetchInFlight) return Promise.resolve();
+  if (!options?.force && machineStatusesByEnvironmentId.size > 0) return Promise.resolve();
+  machineStatusesFetchInFlight = true;
+  const stillValid = trackLoad();
+  return listOrgMachineStatuses()
+    .then((result) => {
+      if (!stillValid()) return;
+      if (result.ok) {
+        applyMachineStatusesSnapshot(result.data.machines);
+        notifyListeners();
+      }
+    })
+    .finally(() => {
+      machineStatusesFetchInFlight = false;
+    });
+}
+
 /** Loads what the live socket would have sent, except presence, which only it has. */
 function loadOverHttp(options?: { readonly force?: boolean }): void {
   if (!shouldBeActive()) return;
   void loadWorkstreams(options);
   void loadCloudProjects(options);
   void loadCloudMemories(options);
+  void loadOrgMachineStatuses(options);
   void loadMentions(options);
   void loadAccessRequests(options);
   void loadPromptSuggestions(options);
@@ -891,10 +995,20 @@ function openLiveSocket(url: string | null): void {
 
   socket.onopen = () => {
     if (ws !== socket || epoch !== storeEpoch) return;
+    awaitingPong = false;
     lastSentPresenceJson = null;
     flushPresenceNow(true);
     if (heartbeatTimer !== null) clearInterval(heartbeatTimer);
     heartbeatTimer = setInterval(() => {
+      if (awaitingPong) {
+        closeSocket();
+        if (epoch === storeEpoch && shouldBeActive()) {
+          reconnectAttempt = 0;
+          ensureConnected();
+        }
+        return;
+      }
+      awaitingPong = true;
       sendWsMessage({ type: "ping" });
     }, HEARTBEAT_INTERVAL_MS);
   };
@@ -948,19 +1062,115 @@ function handleDockyardContextChange(): void {
   ensureConnected();
 }
 
-export function subscribeMultiplayerLiveStore(listener: () => void): () => void {
-  listeners.add(listener);
-  if (listeners.size === 1) {
+function handlePageResume(forceReplace: boolean): void {
+  if (!shouldBeActive()) return;
+  if (forceReplace && ws !== null) {
+    // iOS Safari silently drops suspended WebSockets without delivering onclose; replace after long suspension.
+    closeSocket();
+    reconnectAttempt = 0;
+    ensureConnected();
+    return;
+  }
+  if (ws === null || ws.readyState === WebSocket.CLOSED || ws.readyState === WebSocket.CLOSING) {
+    if (reconnectTimer !== null) {
+      clearTimeout(reconnectTimer);
+      reconnectTimer = null;
+    }
+    reconnectAttempt = 0;
+    ensureConnected();
+    return;
+  }
+  if (ws.readyState === WebSocket.OPEN) {
+    awaitingPong = true;
+    sendWsMessage({ type: "ping" });
+  }
+}
+
+function attachLifecycleListeners(): () => void {
+  if (typeof window === "undefined" || typeof document === "undefined") return () => {};
+  const onVisibilityChange = () => {
+    if (document.visibilityState === "hidden") {
+      hiddenAtMs = Date.now();
+      return;
+    }
+    if (document.visibilityState === "visible") {
+      const longHidden = hiddenAtMs !== null && Date.now() - hiddenAtMs >= LONG_HIDDEN_RECONNECT_MS;
+      hiddenAtMs = null;
+      handlePageResume(longHidden);
+    }
+  };
+  const onPageHide = () => {
+    hiddenAtMs = Date.now();
+  };
+  const onPageShow = (event: PageTransitionEvent) => {
+    const longHidden =
+      event.persisted ||
+      (hiddenAtMs !== null && Date.now() - hiddenAtMs >= LONG_HIDDEN_RECONNECT_MS);
+    hiddenAtMs = null;
+    if (document.visibilityState === "visible") {
+      handlePageResume(longHidden);
+    }
+  };
+  const onOnline = () => {
+    handlePageResume(false);
+  };
+  document.addEventListener("visibilitychange", onVisibilityChange);
+  window.addEventListener("pagehide", onPageHide);
+  window.addEventListener("pageshow", onPageShow);
+  window.addEventListener("online", onOnline);
+  return () => {
+    document.removeEventListener("visibilitychange", onVisibilityChange);
+    window.removeEventListener("pagehide", onPageHide);
+    window.removeEventListener("pageshow", onPageShow);
+    window.removeEventListener("online", onOnline);
+  };
+}
+
+function ensureStoreStarted(): void {
+  if (unsubscribeContext === null) {
     unsubscribeContext = subscribeDockyardContext(handleDockyardContextChange);
+    unsubscribeLifecycle = attachLifecycleListeners();
     handleDockyardContextChange();
   }
+}
+
+function maybeStopStore(): void {
+  if (listeners.size === 0 && machineStatusListeners.size === 0) {
+    unsubscribeContext?.();
+    unsubscribeContext = null;
+    unsubscribeLifecycle?.();
+    unsubscribeLifecycle = null;
+    hiddenAtMs = null;
+    closeSocket();
+  }
+}
+
+export function subscribeMultiplayerLiveStore(listener: () => void): () => void {
+  listeners.add(listener);
+  ensureStoreStarted();
   return () => {
     listeners.delete(listener);
-    if (listeners.size === 0) {
-      unsubscribeContext?.();
-      unsubscribeContext = null;
-      closeSocket();
-    }
+    maybeStopStore();
+  };
+}
+
+export function subscribeOrgMachineStatuses(listener: () => void): () => void {
+  machineStatusListeners.add(listener);
+  ensureStoreStarted();
+  return () => {
+    machineStatusListeners.delete(listener);
+    maybeStopStore();
+  };
+}
+
+export function getOrgMachineStatusesSnapshot(): ReadonlyMap<string, OrgMachineStatus> {
+  return machineStatusesByEnvironmentId;
+}
+
+export function onOrgMachineOnline(listener: (environmentId: string) => void): () => void {
+  machineOnlineListeners.add(listener);
+  return () => {
+    machineOnlineListeners.delete(listener);
   };
 }
 
@@ -2115,7 +2325,12 @@ export function usePendingDraftAccessMode(threadId: string | null | undefined): 
 export function resetMultiplayerLiveStoreForTests(): void {
   unsubscribeContext?.();
   unsubscribeContext = null;
+  unsubscribeLifecycle?.();
+  unsubscribeLifecycle = null;
+  hiddenAtMs = null;
   listeners.clear();
+  machineStatusListeners.clear();
+  machineOnlineListeners.clear();
   mentionCreatedListeners.clear();
   accessRequestCreatedListeners.clear();
   promptSuggestionCreatedListeners.clear();

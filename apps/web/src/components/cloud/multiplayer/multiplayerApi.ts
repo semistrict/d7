@@ -92,6 +92,14 @@ export interface OrgPresencePeer {
   readonly updatedAt: number | string;
 }
 
+export interface OrgMachineStatus {
+  readonly environmentId: string;
+  readonly ownerUserId: string;
+  readonly label: string | null;
+  readonly online: boolean;
+  readonly updatedAt: number;
+}
+
 export interface ThreadLinkedWorkstreamRef {
   readonly id: string;
   readonly title: string;
@@ -201,6 +209,7 @@ export type MultiplayerLiveServerEvent =
       readonly workstreams: ReadonlyArray<WorkstreamSummary>;
       readonly projects?: ReadonlyArray<CloudProject>;
       readonly memories?: ReadonlyArray<CloudMemory>;
+      readonly machineStatuses?: ReadonlyArray<OrgMachineStatus>;
       readonly peers: ReadonlyArray<OrgPresencePeer>;
       readonly threadAccess: ReadonlyArray<ThreadAccessSummary>;
       readonly mentions?: ReadonlyArray<OrgMentionNotification>;
@@ -213,6 +222,10 @@ export type MultiplayerLiveServerEvent =
   | {
       readonly type: "peers";
       readonly peers: ReadonlyArray<OrgPresencePeer>;
+    }
+  | {
+      readonly type: "machine.status";
+      readonly machine: OrgMachineStatus;
     }
   | {
       readonly type: "project.upserted";
@@ -345,6 +358,12 @@ export function listWorkstreams(options?: {
 }): Promise<DockyardApiResult<{ readonly workstreams: ReadonlyArray<WorkstreamSummary> }>> {
   const query = options?.teamSlug ? `?teamSlug=${encodeURIComponent(options.teamSlug)}` : "";
   return fetchMultiplayerJson(`/api/dockyard/workstreams${query}`);
+}
+
+export function listOrgMachineStatuses(): Promise<
+  DockyardApiResult<{ readonly machines: ReadonlyArray<OrgMachineStatus> }>
+> {
+  return fetchMultiplayerJson("/api/dockyard/machines/status");
 }
 
 export function createWorkstream(input: {

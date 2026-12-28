@@ -5869,3 +5869,81 @@ it("defaults new threads to org_collaborate via ensureDefaultThreadAccess and wo
   const patchedBody = (await patchRes!.json()) as { workstream: WorkstreamSummary };
   expect(patchedBody.workstream.threadDefaults).toBeNull();
 });
+
+it("tracks and broadcasts server-side machine online/offline status across org users", async () => {
+  const { orgDo, env, alice, bob, connectLiveSocket } = await createTestOrgHarness();
+
+  const bobSocket = await connectLiveSocket({
+    userId: bob.userId,
+    login: bob.githubLogin,
+    displayName: bob.displayName,
+  });
+
+  await orgDo.handleMachineConnectivityChanged(alice.userId, "m_mac", true, {
+    environmentId: "env_mac",
+    label: "Ramon's MacBook Pro",
+    kind: "host",
+  });
+
+  expect(bobSocket.sent).toContainEqual({
+    type: "machine.status",
+    machine: expect.objectContaining({
+      environmentId: "env_mac",
+      ownerUserId: alice.userId,
+      label: "Ramon's MacBook Pro",
+      online: true,
+    }),
+  });
+
+  await orgDo.handleMachineConnectivityChanged(alice.userId, "m_mac", false, {
+    environmentId: "env_mac",
+    label: "Ramon's MacBook Pro",
+    kind: "host",
+  });
+
+  expect(bobSocket.sent).toContainEqual({
+    type: "machine.status",
+    machine: expect.objectContaining({
+      environmentId: "env_mac",
+      ownerUserId: alice.userId,
+      label: "Ramon's MacBook Pro",
+      online: false,
+    }),
+  });
+
+  // Reconnecting clients receive the latest server-side status in their initial snapshot.
+  const aliceSocket = await connectLiveSocket({
+    userId: alice.userId,
+    login: alice.githubLogin,
+    displayName: alice.displayName,
+  });
+  const initialSnapshot = aliceSocket.sent[0] as {
+    type: string;
+    machineStatuses?: Array<{ environmentId: string; online: boolean; label: string | null }>;
+  };
+  expect(initialSnapshot.type).toBe("snapshot");
+  expect(initialSnapshot.machineStatuses).toContainEqual(
+    expect.objectContaining({
+      environmentId: "env_mac",
+      label: "Ramon's MacBook Pro",
+      online: false,
+    }),
+  );
+
+  const statusRes = await handleDockyardRoutes(
+    new Request("https://acme.d7.example/api/dockyard/machines/status", { method: "GET" }),
+    env,
+    bob,
+  );
+  expect(statusRes?.status).toBe(200);
+  const statusBody = (await statusRes!.json()) as {
+    machines: Array<{ environmentId: string; online: boolean; label: string | null }>;
+  };
+  expect(statusBody.machines).toContainEqual(
+    expect.objectContaining({
+      environmentId: "env_mac",
+      label: "Ramon's MacBook Pro",
+      online: false,
+    }),
+  );
+});

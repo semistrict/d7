@@ -221,7 +221,7 @@ export class MachineDO extends DurableObject<AppEnv> {
       describedThreads: () => this.workstreams.describedThreads(),
       connected: () => {
         ctx.waitUntil(this.workstreams.refresh());
-        this.notifyOrgsConnectivity(true);
+        this.notifyOrgsConnectivity(true, { kind: "threads" });
       },
       holds: () => this.questions.holds(),
       delivered: (delivery, outcome) => {
@@ -361,10 +361,24 @@ export class MachineDO extends DurableObject<AppEnv> {
         }
       : null;
   }
-  private notifyOrgsConnectivity(online: boolean): void {
-    const owner = this.machine?.owner;
+  private notifyOrgsConnectivity(
+    online: boolean,
+    options?: {
+      readonly kind?: "threads" | "host" | "both";
+      readonly environmentId?: string | null;
+      readonly label?: string | null;
+    },
+  ): void {
+    const machine = this.machine;
+    const owner = machine?.owner;
     const machineId = this.ctx.id?.name ?? null;
     if (!owner || !machineId || !this.env.USER_PROFILE_DO || !this.env.ORG_DO) return;
+    const environmentId =
+      options?.environmentId !== undefined
+        ? options.environmentId
+        : (machine.environmentId ?? null);
+    const label = options?.label !== undefined ? options.label : (machine.label ?? null);
+    const kind = options?.kind ?? "both";
     this.ctx.waitUntil(
       (async () => {
         const orgIds = (await userProfileStub(this.env, owner).listCachedOrgs()).map(
@@ -373,7 +387,11 @@ export class MachineDO extends DurableObject<AppEnv> {
         await Promise.all(
           orgIds.map((orgId) =>
             orgStub(this.env, orgId)
-              .handleMachineConnectivityChanged(owner, machineId, online)
+              .handleMachineConnectivityChanged(owner, machineId, online, {
+                environmentId,
+                label,
+                kind,
+              })
               .catch(() => undefined),
           ),
         );
@@ -383,7 +401,7 @@ export class MachineDO extends DurableObject<AppEnv> {
 
   async revoke(owner: string) {
     if (this.machine?.owner !== owner) return;
-    this.notifyOrgsConnectivity(false);
+    this.notifyOrgsConnectivity(false, { kind: "both" });
     await this.questions.close();
     for (const ws of this.ctx.getWebSockets()) ws.close(4003, "Unlinked");
     this.ctx.storage.transactionSync(() => {
@@ -989,11 +1007,8 @@ export class MachineDO extends DurableObject<AppEnv> {
       const id = url.searchParams.get("id");
       if (!id || (machine.environmentId && machine.environmentId !== id))
         return new Response(null, { status: 409 });
-      this.ctx.storage.sql.exec(
-        "UPDATE machine SET environmentId=?, label=?",
-        id,
-        url.searchParams.get("label") || id,
-      );
+      const label = url.searchParams.get("label") || id;
+      this.ctx.storage.sql.exec("UPDATE machine SET environmentId=?, label=?", id, label);
       for (const ws of this.ctx.getWebSockets()) {
         if (this.link.owns(ws)) continue;
         try {
@@ -1004,6 +1019,7 @@ export class MachineDO extends DurableObject<AppEnv> {
       }
       const pair = new WebSocketPair();
       this.ctx.acceptWebSocket(pair[1], ["host"]);
+      this.notifyOrgsConnectivity(true, { kind: "host", environmentId: id, label });
       return new Response(null, { status: 101, webSocket: pair[0] });
     }
     if (url.hostname === "collab.internal") {
@@ -1184,6 +1200,11 @@ export class MachineDO extends DurableObject<AppEnv> {
   }
   private handleHostDisconnect(closedWs: WebSocket) {
     const machine = this.machine;
+    this.notifyOrgsConnectivity(false, {
+      kind: "host",
+      environmentId: machine?.environmentId ?? null,
+      label: machine?.label ?? null,
+    });
     for (const client of this.ctx.getWebSockets()) {
       if (client === closedWs || this.link.owns(client)) continue;
       const attachment: unknown = client.deserializeAttachment();
@@ -1230,7 +1251,7 @@ export class MachineDO extends DurableObject<AppEnv> {
         .getWebSockets("threads")
         .some((socket) => socket !== ws && socket.readyState === 1);
       if (!hasOtherLiveThreads) {
-        this.notifyOrgsConnectivity(false);
+        this.notifyOrgsConnectivity(false, { kind: "threads" });
       }
       return;
     }

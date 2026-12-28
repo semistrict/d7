@@ -12,6 +12,7 @@ import { translatableDetail } from "@t3tools/client-runtime/errors";
 import { fetchRemoteEnvironmentDescriptor } from "@t3tools/client-runtime/environment";
 import { managedRelayAccountChanges, managedRelaySessionAtom } from "@t3tools/client-runtime/relay";
 import { EnvironmentRpcRequestObserver, layerRemoteHttpClient } from "@t3tools/client-runtime/rpc";
+import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -55,24 +56,50 @@ const layerConnectivity = Connectivity.layer({
   ),
 });
 
+const WEB_LONG_HIDDEN_AFTER_MS = 10_000;
+
 const layerWakeups = Wakeups.layer({
   changes: Stream.mergeAll(
     [
-      Stream.callback<"application-active-probe">((queue) =>
+      Stream.callback<"application-active-probe" | "application-active-long">((queue) =>
         Effect.acquireRelease(
-          Effect.sync(() => {
-            const listener = () => {
+          Effect.gen(function* () {
+            const nowMs = yield* Clock.currentTimeMillis;
+            let hiddenAtMs: number | null = document.visibilityState === "hidden" ? nowMs : null;
+            const onVisibilityChange = () => {
+              if (document.visibilityState === "hidden") {
+                if (hiddenAtMs === null) hiddenAtMs = Date.now();
+                return;
+              }
               if (document.visibilityState === "visible") {
-                Queue.offerUnsafe(queue, "application-active-probe");
+                const longHidden =
+                  hiddenAtMs !== null && Date.now() - hiddenAtMs >= WEB_LONG_HIDDEN_AFTER_MS;
+                hiddenAtMs = null;
+                Queue.offerUnsafe(
+                  queue,
+                  longHidden ? "application-active-long" : "application-active-probe",
+                );
               }
             };
-            document.addEventListener("visibilitychange", listener);
-            return listener;
+            const onPageHide = () => {
+              if (hiddenAtMs === null) hiddenAtMs = Date.now();
+            };
+            const onPageShow = (event: PageTransitionEvent) => {
+              if (event.persisted && document.visibilityState === "visible") {
+                hiddenAtMs = null;
+                Queue.offerUnsafe(queue, "application-active-long");
+              }
+            };
+            document.addEventListener("visibilitychange", onVisibilityChange);
+            window.addEventListener("pagehide", onPageHide);
+            window.addEventListener("pageshow", onPageShow);
+            return () => {
+              document.removeEventListener("visibilitychange", onVisibilityChange);
+              window.removeEventListener("pagehide", onPageHide);
+              window.removeEventListener("pageshow", onPageShow);
+            };
           }),
-          (listener) =>
-            Effect.sync(() => {
-              document.removeEventListener("visibilitychange", listener);
-            }),
+          (unsubscribe) => Effect.sync(() => unsubscribe()),
         ).pipe(Effect.asVoid),
       ),
       managedRelayAccountChanges(appAtomRegistry).pipe(

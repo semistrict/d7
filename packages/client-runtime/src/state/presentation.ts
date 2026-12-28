@@ -21,7 +21,7 @@ import {
   type EnvironmentServerConfig,
 } from "../connection/presentation.ts";
 import { type EnvironmentCatalogState, enabledEnvironmentIds } from "./connections.ts";
-import { hasRelayRoute } from "../connection/routes.ts";
+import { connectionRoutes, hasRelayRoute, isRelayLearnedRoute } from "../connection/routes.ts";
 
 function mapsEqual<K, V>(left: ReadonlyMap<K, V>, right: ReadonlyMap<K, V>): boolean {
   if (left.size !== right.size) {
@@ -82,7 +82,15 @@ function sameConnection(
     left.phase === right.phase &&
     left.error === right.error &&
     left.traceId === right.traceId &&
-    left.signInMissing === right.signInMissing
+    left.signInMissing === right.signInMissing &&
+    left.hostOffline === right.hostOffline
+  );
+}
+
+function isRelayOnlyEntry(entry: ConnectionCatalogEntry): boolean {
+  if (!hasRelayRoute(entry)) return false;
+  return connectionRoutes(entry).every(
+    (route) => route.target._tag === "RelayConnectionTarget" || isRelayLearnedRoute(route),
   );
 }
 
@@ -121,6 +129,10 @@ export function createEnvironmentPresentationAtoms<E>(input: {
     environmentId: EnvironmentId,
   ) => Atom.Atom<AsyncResult.AsyncResult<SupervisorConnectionState, E>>;
   readonly serverConfigValueAtom: (environmentId: EnvironmentId) => Atom.Atom<ServerConfig | null>;
+  /** Server-maintained host reachability, when available (e.g. from Dockyard 7 OrgDO). */
+  readonly serverMachineOnlineAtom?: (
+    environmentId: EnvironmentId,
+  ) => Atom.Atom<boolean | undefined>;
 }) {
   const presentationAtom = Atom.family((environmentId: EnvironmentId) =>
     Atom.make((get) => {
@@ -132,14 +144,30 @@ export function createEnvironmentPresentationAtoms<E>(input: {
         get(input.stateAtom(environmentId)),
         () => AVAILABLE_CONNECTION_STATE,
       );
+      const serverMachineOnline =
+        input.serverMachineOnlineAtom === undefined
+          ? undefined
+          : get(input.serverMachineOnlineAtom(environmentId));
       const previous = Option.getOrNull(get.self<EnvironmentPresentation | null>());
       // The supervisor never publishes this placeholder; an enabled one starts out connecting.
-      const connection: EnvironmentConnectionPresentation =
+      const baseConnection: EnvironmentConnectionPresentation =
         entry.unsupportedReason !== undefined
           ? { phase: "unsupported", error: entry.unsupportedReason, traceId: null }
           : state === AVAILABLE_CONNECTION_STATE && entry.enabled
             ? { phase: "connecting", error: null, traceId: null }
             : presentConnectionState(state);
+      // When the server already knows a relay-only host is offline, show Offline instead of a
+      // perpetual client-side Reconnecting loop while this device itself is online.
+      const connection: EnvironmentConnectionPresentation =
+        serverMachineOnline === false &&
+        entry.enabled &&
+        isRelayOnlyEntry(entry) &&
+        state.network !== "offline" &&
+        !baseConnection.awaitingApproval &&
+        !baseConnection.signInMissing &&
+        (baseConnection.phase === "connecting" || baseConnection.phase === "reconnecting")
+          ? { phase: "offline", error: null, traceId: null, hostOffline: true }
+          : baseConnection;
       const next = {
         entry,
         connection:

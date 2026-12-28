@@ -40,6 +40,11 @@ export function useConnectionDiagnosis(environment: EnvironmentPresentation) {
   const routes = connectionRoutes(environment.entry);
   const relayOnly = routes.length === 1 && hasRelayRoute(environment.entry);
   const phase = environment.connection.phase;
+  const effectiveRelayStatus =
+    Option.getOrNull(relayStatus ?? Option.none()) ??
+    (environment.connection.hostOffline === true
+      ? { status: "offline" as const, endpointFailure: "tunnel_down" as const }
+      : null);
   const diagnosis =
     environment.entry.enabled && phase !== "connected" && phase !== "unsupported"
       ? presentConnectionDiagnosis(
@@ -48,7 +53,7 @@ export function useConnectionDiagnosis(environment: EnvironmentPresentation) {
             state,
             via: relayOnly ? "relay" : "direct",
             // With a direct route as well, the relay's health says nothing about the route in use.
-            relayStatus: relayOnly ? Option.getOrNull(relayStatus ?? Option.none()) : null,
+            relayStatus: relayOnly ? effectiveRelayStatus : null,
             clientVersion: APP_VERSION,
             serverVersion: environment.serverConfig?.environment.serverVersion,
           },
