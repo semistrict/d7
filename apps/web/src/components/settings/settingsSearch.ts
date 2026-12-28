@@ -332,6 +332,14 @@ const SETTINGS_ROWS = [
     searchTerms: [msg("model workspace environments projects inheritance checkout")],
   },
   {
+    id: "cloud-memories",
+    title: msg("Cloud memories"),
+    to: "/settings/threads",
+    searchTerms: [
+      msg("memories org team teammate shared guidance hotbed import rules preferences injection"),
+    ],
+  },
+  {
     id: "project-overview",
     title: msg("Project overview"),
     to: "/settings/projects",

@@ -74,6 +74,7 @@ import { useScopedModelDisabledReason } from "./useScopedModelAvailability";
 import { useOptionalSettingsScope, useSettingsScope } from "./SettingsScopeContext";
 import { localSidebarRowLayoutSetAt } from "../../hooks/useDefaultTheme";
 import { ProjectDefaultsSettings } from "./ProjectDefaultsSettings";
+import { CloudMemoriesSection } from "./CloudMemoriesSection";
 import { ThreadTitleInstructionsSettings } from "./ThreadTitleInstructionsSettings";
 import { SnoozePresetsRow, sameSnoozePresets } from "./SnoozePresetsSettings";
 import { useDesktopUpdateState, useRunningAppVersion } from "../../state/desktopUpdate";
@@ -2574,6 +2575,7 @@ export function ThreadsSettingsPanel() {
           />
         </AdvancedSettings>
       </SettingsSection>
+      {!isProjectScope ? <CloudMemoriesSection id="cloud-memories" /> : null}
     </SettingsPageContainer>
   );
 }

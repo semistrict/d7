@@ -1761,7 +1761,7 @@
   "643ce90b70e3e880": "Worktrees",
   "bc8eac5a8919c85d": "Maintenance",
   "e6535d88f90039cc": "Hériter",
-  "750644884d474a34": "Utilise le t3.json du dépôt, ou le checkout actuel.",
+  "1760916e1ecbb266": "Utilise le t3.json du dépôt, ou un nouveau worktree.",
   "5d846b3658d199c0": "Démarre les nouveaux fils dans l’espace de travail existant.",
   "8026905e4e0749c4": "Donne à chaque nouveau fil un checkout distinct.",
   "112aa42155af0019": "Demander avant les commandes et les modifications de fichiers.",

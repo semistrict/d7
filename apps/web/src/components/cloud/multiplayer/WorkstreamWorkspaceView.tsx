@@ -8,6 +8,7 @@ import {
 import { Link, Navigate, useNavigate } from "@tanstack/react-router";
 import { part, plural, T, useGT, Var } from "gt-react";
 import {
+  ArrowUpIcon,
   BellRingIcon,
   CalendarClockIcon,
   CheckCircle2Icon,
@@ -18,17 +19,19 @@ import {
   CircleCheckIcon,
   CircleDashedIcon,
   ClockIcon,
+  EllipsisIcon,
+  ExternalLinkIcon,
   FolderGit2Icon,
   HandIcon,
   LayersIcon,
   Link2Icon,
   LogOutIcon,
   MessageSquareIcon,
-  MessageSquarePlusIcon,
   PauseIcon,
   PencilIcon,
   PlayIcon,
   PlusIcon,
+  SlidersHorizontalIcon,
   StarIcon,
   StickyNoteIcon,
   Trash2Icon,
@@ -46,7 +49,7 @@ import { useProjects, useQuietThreadShells } from "~/state/entities";
 import { useConnectedEnvironmentIds, usePrimaryEnvironmentId } from "~/state/environments";
 import { projectsEnsureScratchCommand } from "~/state/orchestration";
 import { useAtomCommand } from "~/state/use-atom-command";
-import { cn } from "~/lib/utils";
+import { cn, newMessageId } from "~/lib/utils";
 import { DockyardMemberAvatar, formatDockyardMemberLabel } from "../DockyardMemberAvatar";
 import { useDockyardContext } from "../DockyardOrgSwitcher";
 import { DOCKYARD_SIGN_IN_TARGET, useDockyardSignInOffered } from "../DockyardSignInLink";
@@ -56,15 +59,27 @@ import { Button } from "../../ui/button";
 import { CheckboxMark } from "../../ui/checkbox";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle } from "../../ui/empty";
 import { Input } from "../../ui/input";
+import {
+  Menu,
+  MenuItem,
+  MenuPopup,
+  MenuRadioGroup,
+  MenuRadioItem,
+  MenuSeparator,
+  MenuTrigger,
+} from "../../ui/menu";
 import { Popover, PopoverPopup, PopoverTrigger } from "../../ui/popover";
 import { ScrollArea } from "../../ui/scroll-area";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../../ui/select";
+import { SharedTooltipTrigger } from "../../ui/shared-tooltip";
 import { SidebarInset } from "../../ui/sidebar";
 import { Spinner } from "../../ui/spinner";
 import { toastManager } from "../../ui/toast";
+import { applyWorkstreamThreadDefaultsToDraft } from "./ComposerDraftMultiplayerControls";
 import { MentionInput, MentionTextarea } from "./MentionField";
 import { extractMentionHandles } from "./mentions";
 import {
+  DEFAULT_THREAD_ACCESS_MODE,
   claimWorkstreamTask,
   completeWorkstreamTask,
   createMentions,
@@ -77,6 +92,7 @@ import {
   releaseWorkstreamTask,
   snoozeWorkstreamTask,
   unlinkWorkstreamThread,
+  updateThreadAccess,
   updateWorkstream,
   updateWorkstreamItem,
   updateWorkstreamParticipants,
@@ -94,6 +110,7 @@ import {
 import {
   applyMentionsRead,
   applyTaskUpdated,
+  applyThreadAccessUpdated,
   applyWorkstreamDeleted,
   applyWorkstreamItemDeleted,
   applyWorkstreamItemUpserted,
@@ -117,11 +134,20 @@ import { PeerAvatarStack } from "./PeerAvatarStack";
 import { RichMentionText } from "./RichMentionText";
 import { useBeginWorkstreamTask } from "./taskExecution";
 import { TaskProvenanceDetails } from "./TaskProvenanceDetails";
-import { getPrimaryProjectRepoSlug, matchLocalProjectByRepoSlug } from "./threadLaunchTarget";
+import {
+  getPrimaryProjectRepoSlug,
+  matchLocalProjectByRepoSlug,
+  useLaunchOnTarget,
+  type LaunchTarget,
+} from "./threadLaunchTarget";
 import { UninvitedMentionsBanner } from "./UninvitedMentionsBanner";
 import { WorkstreamActionsMenu } from "./WorkstreamActionsMenu";
 import { WorkstreamBriefSections } from "./WorkstreamBriefSections";
 import { WorkstreamCoordinatorCard } from "./WorkstreamCoordinatorCard";
+import {
+  hasCustomWorkstreamThreadDefaults,
+  WorkstreamThreadDefaultsDialog,
+} from "./WorkstreamThreadDefaultsDialog";
 
 type WorkstreamTab = "tasks" | "checks" | "notes";
 type DelayUnit = "hours" | "days";
@@ -656,7 +682,6 @@ function WorkstreamTaskRow({
   readonly onUninvitedMentions: (candidates: ReadonlyArray<UninvitedMentionCandidate>) => void;
 }) {
   const gt = useGT();
-  const [snoozeOpen, setSnoozeOpen] = useState(false);
   const workstreamId = workstream.id;
   const isOptimistic = isOptimisticWorkstreamItemId(item.id);
   const taskKey = `${workstreamId}:${item.id}`;
@@ -851,7 +876,6 @@ function WorkstreamTaskRow({
         });
         return;
       }
-      setSnoozeOpen(false);
       applyTaskUpdated(result.data.task);
       applyWorkstreamItemUpserted(workstreamId, result.data.item, result.data.workstream);
     });
@@ -909,18 +933,28 @@ function WorkstreamTaskRow({
   };
 
   const rowDisabled = isMutating || isBeginning || isOptimistic;
+  const statusLabel =
+    status === "todo" ? (
+      <T>To do</T>
+    ) : status === "in_progress" ? (
+      <T>In progress</T>
+    ) : status === "review" ? (
+      <T>In review</T>
+    ) : (
+      <T>Done</T>
+    );
 
   return (
     <div
       data-workstream-task-row={item.id}
       data-optimistic-item={isOptimistic ? "true" : undefined}
       className={cn(
-        "flex flex-col gap-2.5 rounded-lg border bg-card p-3",
+        "group/task-row flex flex-col gap-1.5 rounded-lg border bg-card px-3 py-2.5",
         schedule?.state === "ready" && !isDone ? "border-warning/40" : "border-border",
         isOptimistic && "opacity-80",
       )}
     >
-      <div className="flex items-start justify-between gap-3">
+      <div className="flex items-start justify-between gap-2.5">
         <div className="flex min-w-0 flex-1 items-start gap-2.5">
           <button
             type="button"
@@ -931,7 +965,7 @@ function WorkstreamTaskRow({
           >
             <CheckboxMark checked={isDone} />
           </button>
-          <div className="min-w-0 flex-1 space-y-1.5">
+          <div className="min-w-0 flex-1 space-y-1">
             <div className="flex flex-wrap items-center gap-1.5">
               <p
                 className={cn(
@@ -946,6 +980,19 @@ function WorkstreamTaskRow({
                 <Badge variant="outline" size="sm">
                   <T>Runbook</T>
                 </Badge>
+              ) : null}
+              {claim?.linkedEnvironmentId && claim.linkedThreadId ? (
+                <Link
+                  to="/$environmentId/$threadId"
+                  params={{
+                    environmentId: claim.linkedEnvironmentId,
+                    threadId: claim.linkedThreadId,
+                  }}
+                  className="inline-flex items-center gap-1 rounded-sm border border-border bg-muted/40 px-1.5 py-0.5 text-3xs font-medium text-primary hover:bg-accent"
+                >
+                  <MessageSquareIcon aria-hidden="true" className="size-3 shrink-0" />
+                  <T>Open thread</T>
+                </Link>
               ) : null}
             </div>
             {item.body ? (
@@ -963,193 +1010,134 @@ function WorkstreamTaskRow({
             {item.provenance ? (
               <TaskProvenanceDetails provenance={item.provenance} compact />
             ) : null}
-            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-2xs text-muted-foreground">
-              <span className="inline-flex items-center gap-1.5">
+            {claim ? (
+              <div className="flex items-center gap-1.5 text-2xs text-muted-foreground">
                 <DockyardMemberAvatar
-                  displayName={item.author.displayName}
-                  avatarUrl={item.author.avatarUrl}
+                  displayName={claim.displayName}
+                  avatarUrl={claim.avatarUrl}
                   size="xs"
+                  tone="primary"
                 />
-                <span>{item.author.displayName}</span>
-              </span>
-              {claim ? (
-                <span className="inline-flex items-center gap-1.5 text-foreground">
-                  <DockyardMemberAvatar
-                    displayName={claim.displayName}
-                    avatarUrl={claim.avatarUrl}
-                    size="xs"
-                    tone="primary"
-                  />
-                  <span>
-                    <T>
-                      Claimed by <Var>{claim.displayName}</Var>
-                    </T>
-                  </span>
-                  {claim.linkedEnvironmentId && claim.linkedThreadId ? (
-                    <Link
-                      to="/$environmentId/$threadId"
-                      params={{
-                        environmentId: claim.linkedEnvironmentId,
-                        threadId: claim.linkedThreadId,
-                      }}
-                      className="inline-flex items-center gap-1 rounded-sm border border-border bg-muted/40 px-1.5 py-0.5 text-3xs font-medium text-primary hover:bg-accent"
-                    >
-                      <MessageSquareIcon aria-hidden="true" className="size-3 shrink-0" />
-                      <T>Open thread</T>
-                    </Link>
-                  ) : null}
+                <span>
+                  <T>
+                    Claimed by <Var>{claim.displayName}</Var>
+                  </T>
                 </span>
-              ) : null}
-            </div>
+              </div>
+            ) : null}
           </div>
         </div>
-        <div className="flex shrink-0 items-center gap-1.5">
-          <div className="w-36">
-            <Select
-              value={status}
-              disabled={rowDisabled}
-              onValueChange={(value) => {
-                if (value) void handleStatusChange(value as WorkstreamTaskStatus);
-              }}
-            >
-              <SelectTrigger size="xs">
-                <SelectValue>
+        <div className="flex shrink-0 items-center gap-1">
+          {!isDone ? (
+            <SharedTooltipTrigger
+              label={<T>Start thread for this task</T>}
+              render={
+                <Button
+                  type="button"
+                  size="icon-xs"
+                  variant={schedule?.state === "ready" ? "secondary" : "ghost-muted"}
+                  data-task-begin-button={item.id}
+                  disabled={rowDisabled || isBeginningAny}
+                  aria-busy={isBeginning}
+                  aria-label={gt`Start thread for "${{ title: item.title }}"`}
+                  onClick={() => void onBeginTask(toOrgPickupableTask(workstream, item))}
+                >
+                  {isBeginning ? <Spinner size="xs" /> : <PlayIcon />}
+                </Button>
+              }
+            />
+          ) : null}
+          <Menu>
+            <MenuTrigger
+              render={
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="ghost"
+                  disabled={rowDisabled}
+                  aria-label={gt`Change task status`}
+                >
                   <Badge variant={taskStatusBadgeVariant(status)} size="sm">
-                    {status === "todo" ? (
-                      <T>To do</T>
-                    ) : status === "in_progress" ? (
-                      <T>In progress</T>
-                    ) : status === "review" ? (
-                      <T>In review</T>
-                    ) : (
-                      <T>Done</T>
-                    )}
+                    {statusLabel}
                   </Badge>
-                </SelectValue>
-              </SelectTrigger>
-              <SelectPopup>
-                <SelectItem value="todo">
+                </Button>
+              }
+            />
+            <MenuPopup align="end">
+              <MenuRadioGroup
+                value={status}
+                onValueChange={(value) => void handleStatusChange(value as WorkstreamTaskStatus)}
+              >
+                <MenuRadioItem value="todo" closeOnClick>
                   <T>To do</T>
-                </SelectItem>
-                <SelectItem value="in_progress">
+                </MenuRadioItem>
+                <MenuRadioItem value="in_progress" closeOnClick>
                   <T>In progress</T>
-                </SelectItem>
-                <SelectItem value="review">
+                </MenuRadioItem>
+                <MenuRadioItem value="review" closeOnClick>
                   <T>In review</T>
-                </SelectItem>
-                <SelectItem value="done">
+                </MenuRadioItem>
+                <MenuRadioItem value="done" closeOnClick>
                   <T>Done</T>
-                </SelectItem>
-              </SelectPopup>
-            </Select>
-          </div>
-          <Button
-            size="icon-xs"
-            variant="ghost-destructive"
-            disabled={rowDisabled}
-            aria-label={gt`Delete task`}
-            onClick={() => void handleDelete()}
-          >
-            <Trash2Icon />
-          </Button>
+                </MenuRadioItem>
+              </MenuRadioGroup>
+            </MenuPopup>
+          </Menu>
+          <Menu>
+            <MenuTrigger
+              render={
+                <Button
+                  type="button"
+                  size="icon-xs"
+                  variant="ghost-muted"
+                  disabled={rowDisabled}
+                  aria-label={gt`Task actions`}
+                >
+                  <EllipsisIcon />
+                </Button>
+              }
+            />
+            <MenuPopup align="end">
+              {!isDone && !claim ? (
+                <MenuItem onClick={() => void handleClaim()}>
+                  <HandIcon />
+                  <T>Claim</T>
+                </MenuItem>
+              ) : !isDone && canReleaseClaim ? (
+                <MenuItem onClick={() => void handleRelease()}>
+                  <Undo2Icon />
+                  <T>Release claim</T>
+                </MenuItem>
+              ) : null}
+              {canSnooze ? (
+                <>
+                  <MenuItem onClick={() => void handleSnooze(Date.now() + 2 * 60 * 60 * 1000)}>
+                    <ClockIcon />
+                    <T>Snooze 2 hours</T>
+                  </MenuItem>
+                  <MenuItem onClick={() => void handleSnooze(computeTomorrowNineAmMs())}>
+                    <ClockIcon />
+                    <T>Snooze until tomorrow 9:00 AM</T>
+                  </MenuItem>
+                </>
+              ) : null}
+              {!isDone && hasSchedule ? (
+                <MenuItem onClick={() => void handleTogglePause()}>
+                  {schedule.state === "paused" ? <PlayIcon /> : <PauseIcon />}
+                  {schedule.state === "paused" ? <T>Resume schedule</T> : <T>Pause schedule</T>}
+                </MenuItem>
+              ) : null}
+              {!isDone && (!claim || canReleaseClaim || canSnooze || hasSchedule) ? (
+                <MenuSeparator />
+              ) : null}
+              <MenuItem variant="destructive" onClick={() => void handleDelete()}>
+                <Trash2Icon />
+                <T>Delete task</T>
+              </MenuItem>
+            </MenuPopup>
+          </Menu>
         </div>
       </div>
-
-      {!isDone ? (
-        <div className="flex flex-wrap items-center gap-1.5 border-t border-border/60 pt-2 pl-6">
-          <Button
-            type="button"
-            size="xs"
-            variant={schedule?.state === "ready" || !claim ? "default" : "outline"}
-            data-task-begin-button={item.id}
-            disabled={rowDisabled || isBeginningAny}
-            aria-busy={isBeginning}
-            onClick={() => void onBeginTask(toOrgPickupableTask(workstream, item))}
-          >
-            {isBeginning ? <Spinner size="xs" /> : <PlayIcon />}
-            <T>Begin</T>
-          </Button>
-          {!claim ? (
-            <Button
-              type="button"
-              size="xs"
-              variant="outline"
-              disabled={rowDisabled}
-              onClick={() => void handleClaim()}
-            >
-              <HandIcon />
-              <T>Claim</T>
-            </Button>
-          ) : canReleaseClaim ? (
-            <Button
-              type="button"
-              size="xs"
-              variant="outline"
-              disabled={rowDisabled}
-              onClick={() => void handleRelease()}
-            >
-              <Undo2Icon />
-              <T>Release</T>
-            </Button>
-          ) : null}
-          {canSnooze ? (
-            <Popover open={snoozeOpen} onOpenChange={setSnoozeOpen}>
-              <PopoverTrigger
-                render={
-                  <Button type="button" size="xs" variant="outline" disabled={rowDisabled}>
-                    <ClockIcon />
-                    <T>Snooze</T>
-                  </Button>
-                }
-              />
-              <PopoverPopup align="start" width="auto" padding="compact">
-                <div className="flex flex-col gap-1">
-                  <Button
-                    type="button"
-                    size="xs"
-                    variant="ghost"
-                    disabled={rowDisabled}
-                    onClick={() => void handleSnooze(Date.now() + 2 * 60 * 60 * 1000)}
-                  >
-                    <T>+2h</T>
-                  </Button>
-                  <Button
-                    type="button"
-                    size="xs"
-                    variant="ghost"
-                    disabled={rowDisabled}
-                    onClick={() => void handleSnooze(computeTomorrowNineAmMs())}
-                  >
-                    <T>Tomorrow 9:00 AM</T>
-                  </Button>
-                </div>
-              </PopoverPopup>
-            </Popover>
-          ) : null}
-          {hasSchedule ? (
-            <Button
-              type="button"
-              size="xs"
-              variant="outline"
-              disabled={rowDisabled}
-              onClick={() => void handleTogglePause()}
-            >
-              {schedule.state === "paused" ? <PlayIcon /> : <PauseIcon />}
-              {schedule.state === "paused" ? <T>Resume</T> : <T>Pause</T>}
-            </Button>
-          ) : null}
-          <Button
-            type="button"
-            size="xs"
-            variant="outline"
-            disabled={rowDisabled}
-            onClick={() => void handleComplete()}
-          >
-            <CheckIcon />
-            <T>Done</T>
-          </Button>
-        </div>
-      ) : null}
     </div>
   );
 }
@@ -1502,8 +1490,8 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
         setInFlightItemIds(new Set(inFlightItemIdsRef.current));
       });
   };
-  const [snoozingBannerTaskId, setSnoozingBannerTaskId] = useState<string | null>(null);
   const { beginTask, beginningTaskKey, isBeginningAny } = useBeginWorkstreamTask();
+  const launchOnTarget = useLaunchOnTarget();
   const handleNewThread = useNewThreadHandler();
   const projects = useProjects();
   const primaryEnvironmentId = usePrimaryEnvironmentId();
@@ -1519,6 +1507,9 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
   const [customProjectInput, setCustomProjectInput] = useState("");
   const [savingProjects, setSavingProjects] = useState(false);
   const [startingThread, setStartingThread] = useState(false);
+  const [quickPrompt, setQuickPrompt] = useState("");
+  const [startingQuickThread, setStartingQuickThread] = useState(false);
+  const [threadDefaultsOpen, setThreadDefaultsOpen] = useState(false);
   const [uninvitedState, setUninvitedState] = useState<{
     readonly workstreamId: string;
     readonly candidates: ReadonlyArray<UninvitedMentionCandidate>;
@@ -1579,7 +1570,6 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
   const checks = items.filter((item) => item.kind === "check");
   const notes = items.filter((item) => item.kind === "note");
   const passingChecks = checks.filter((item) => item.status === "passing").length;
-  const failingChecks = checks.filter((item) => item.status === "failing").length;
 
   const linkedThreadIds = new Set(linkedThreads.map((thread) => thread.threadId));
   const linkableThreads = allThreads
@@ -1762,23 +1752,6 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
         candidates: result.data.mentions.uninvited,
       });
     }
-  };
-
-  const handleBannerSnooze = async (item: WorkstreamItemRecord, untilMs: number) => {
-    if (snoozingBannerTaskId !== null) return;
-    setSnoozingBannerTaskId(item.id);
-    const result = await snoozeWorkstreamTask(workstreamId, item.id, { untilMs });
-    setSnoozingBannerTaskId(null);
-    if (!result.ok) {
-      toastManager.add({
-        type: "error",
-        title: gt`Could not snooze task`,
-        description: result.error,
-      });
-      return;
-    }
-    applyTaskUpdated(result.data.task);
-    applyWorkstreamItemUpserted(workstreamId, result.data.item, result.data.workstream);
   };
 
   const handleSaveGoal = async (event: React.FormEvent) => {
@@ -1982,7 +1955,26 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
     await handleUpdateProjectRepos([repo, ...rest]);
   };
 
-  const handleStartNewThread = async (explicitRepo?: string | null) => {
+  const resolveWorkstreamLaunchTarget = (explicitRepo?: string | null): LaunchTarget | null => {
+    if (explicitRepo !== null) {
+      const preferredRepo = explicitRepo ?? workstreamProjectRepos[0] ?? null;
+      const matchedProject =
+        (preferredRepo
+          ? matchLocalProjectByRepoSlug(preferredRepo, usableLocalProjects, primaryEnvironmentId)
+          : null) ??
+        usableLocalProjects[0] ??
+        null;
+      if (matchedProject) {
+        return { kind: "project", project: matchedProject };
+      }
+    }
+    if (primaryEnvironmentId) {
+      return { kind: "scratch", environmentId: primaryEnvironmentId };
+    }
+    return null;
+  };
+
+  const handleStartNewThread = async (explicitRepo?: string | null, initialPrompt?: string) => {
     if (!workstream || startingThread) return;
     setStartingThread(true);
 
@@ -2033,14 +2025,117 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
       return;
     }
 
-    const created = await handleNewThread(targetRef).catch(() => null);
+    const defaults = workstream.threadDefaults ?? null;
+    const trimmedPrompt = initialPrompt?.trim();
+    const created = await handleNewThread(targetRef, {
+      ...(defaults?.envMode !== undefined ? { envMode: defaults.envMode } : {}),
+      ...(defaults?.baseBranch ? { branch: defaults.baseBranch } : {}),
+      ...(defaults?.startFromOrigin !== undefined
+        ? { startFromOrigin: defaults.startFromOrigin }
+        : {}),
+      ...(trimmedPrompt ? { prompt: trimmedPrompt } : {}),
+    }).catch(() => null);
     setStartingThread(false);
     if (created) {
+      if (trimmedPrompt) {
+        setQuickPrompt("");
+      }
       setPendingDraftWorkstream(created.threadId, {
         id: workstream.id,
         title: workstream.title,
       });
+      applyWorkstreamThreadDefaultsToDraft({
+        environmentId: targetRef.environmentId,
+        threadId: created.threadId,
+        draftId: created.draftId,
+        threadDefaults: defaults,
+      });
     }
+  };
+
+  const handleQuickStartThread = async (event: React.FormEvent) => {
+    event.preventDefault();
+    const prompt = quickPrompt.trim();
+    if (!workstream || !prompt || startingQuickThread) return;
+    const target = resolveWorkstreamLaunchTarget();
+    if (!target) {
+      toastManager.add({
+        type: "info",
+        title: gt`No connected environment available`,
+        description: gt`Open Dockyard 7 on a connected computer to start a thread in this workstream.`,
+      });
+      return;
+    }
+
+    setStartingQuickThread(true);
+    const title = prompt.split("\n")[0]?.trim().slice(0, 120) || workstream.title;
+    const accessMode = workstream.threadDefaults?.accessMode ?? DEFAULT_THREAD_ACCESS_MODE;
+    const launched = await launchOnTarget(target, {
+      title,
+      base: null,
+      threadDefaults: workstream.threadDefaults,
+      initialMessage: {
+        messageId: newMessageId(),
+        text: prompt,
+        attachments: [],
+      },
+    });
+    setStartingQuickThread(false);
+
+    if (!launched.ok) {
+      toastManager.add({
+        type: "warning",
+        title: gt`Could not start thread`,
+        description:
+          launched.reason === "unavailable"
+            ? gt`Open Dockyard 7 on a connected computer and make sure a provider is ready.`
+            : gt`Try opening the full thread composer instead.`,
+      });
+      return;
+    }
+
+    setQuickPrompt("");
+    const accessResult = await updateThreadAccess(launched.threadId, {
+      environmentId: launched.environmentId,
+      title,
+      accessMode,
+    }).catch(() => null);
+    if (accessResult?.ok) {
+      applyThreadAccessUpdated(accessResult.data.access);
+    }
+
+    const linkResult = await linkWorkstreamThread(workstream.id, {
+      threadId: launched.threadId,
+      environmentId: launched.environmentId,
+      title,
+      branch: launched.branch,
+      shareWithWorkstream: true,
+      accessMode,
+    }).catch(() => null);
+    if (linkResult?.ok) {
+      applyWorkstreamThreadsUpdated(
+        workstream.id,
+        linkResult.data.threads,
+        linkResult.data.workstream,
+      );
+    }
+
+    toastManager.add({
+      type: "success",
+      title: gt`Started "${{ title }}"`,
+      actionProps: {
+        children: gt`Open`,
+        onClick: () => {
+          void navigate({
+            to: "/$environmentId/$threadId",
+            params: {
+              environmentId: launched.environmentId,
+              threadId: launched.threadId,
+            },
+          });
+        },
+      },
+    });
   };
 
   const handleLinkThread = async (thread: {
@@ -2154,7 +2249,7 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
                 {workstream ? (
                   <PencilIcon
                     aria-label={gt`Rename workstream`}
-                    className="size-3 shrink-0 text-muted-foreground opacity-60 transition-opacity group-hover:opacity-100"
+                    className="size-3 shrink-0 text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100"
                   />
                 ) : null}
               </button>
@@ -2167,71 +2262,6 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
           )}
         </div>
         <div className="flex shrink-0 items-center gap-2">
-          {workstream ? (
-            <div className="flex items-center gap-1">
-              <Button
-                type="button"
-                size="xs"
-                variant="default"
-                data-workstream-new-thread="true"
-                disabled={startingThread}
-                aria-busy={startingThread}
-                onClick={() => void handleStartNewThread()}
-              >
-                {startingThread ? <Spinner size="xs" /> : <MessageSquarePlusIcon />}
-                <T>New thread</T>
-              </Button>
-              {workstreamProjectRepos.length > 0 ? (
-                <Popover>
-                  <PopoverTrigger
-                    render={
-                      <Button
-                        type="button"
-                        size="icon-xs"
-                        variant="outline"
-                        disabled={startingThread}
-                        aria-label={gt`Start thread in another project`}
-                      >
-                        <ChevronDownIcon />
-                      </Button>
-                    }
-                  />
-                  <PopoverPopup align="end" width="md" padding="compact">
-                    <div className="flex flex-col gap-1">
-                      <p className="px-1.5 py-1 text-2xs font-semibold uppercase tracking-wide text-muted-foreground">
-                        <T>Start thread in project</T>
-                      </p>
-                      {workstreamProjectRepos.map((repo, index) => (
-                        <button
-                          key={repo}
-                          type="button"
-                          onClick={() => void handleStartNewThread(repo)}
-                          className="flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left font-mono text-xs text-foreground transition-colors hover:bg-accent"
-                        >
-                          {index === 0 ? (
-                            <StarIcon className="size-3.5 shrink-0 fill-primary text-primary" />
-                          ) : (
-                            <FolderGit2Icon className="size-3.5 shrink-0 text-muted-foreground" />
-                          )}
-                          <span className="min-w-0 flex-1 truncate">{repo}</span>
-                        </button>
-                      ))}
-                      <button
-                        type="button"
-                        onClick={() => void handleStartNewThread(null)}
-                        className="flex w-full cursor-pointer items-center gap-2 rounded-md border-t border-border/60 px-2 py-1.5 text-left text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-                      >
-                        <MessageSquarePlusIcon className="size-3.5 shrink-0" />
-                        <span className="min-w-0 flex-1 truncate">
-                          <T>No project</T>
-                        </span>
-                      </button>
-                    </div>
-                  </PopoverPopup>
-                </Popover>
-              ) : null}
-            </div>
-          ) : null}
           <PeerAvatarStack peers={peers} size="sm" />
           {context && workstream ? (
             <WorkstreamParticipantsPopover
@@ -2242,7 +2272,7 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
           ) : null}
           {workstream ? (
             <>
-              <div className="w-36">
+              <div className="w-32">
                 <Select
                   value={workstream.status}
                   disabled={updatingStatus}
@@ -2281,6 +2311,8 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
               </div>
               <WorkstreamActionsMenu
                 workstream={workstream}
+                onOpenThreadDefaults={() => setThreadDefaultsOpen(true)}
+                onOpenFullNewThread={() => void handleStartNewThread()}
                 onDelete={() => void handleDeleteWorkstream()}
               />
             </>
@@ -2363,19 +2395,27 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
                       <T>No goal yet.</T>
                     </p>
                   )}
-                  <Button
-                    type="button"
-                    size="xs"
-                    variant="ghost-muted"
-                    aria-label={workstream.goal ? gt`Edit goal` : gt`Add goal`}
-                    onClick={() => {
-                      setGoalDraft(workstream.goal);
-                      setEditingGoal(true);
-                    }}
+                  <div
+                    className={cn(
+                      "shrink-0 transition-opacity",
+                      workstream.goal &&
+                        "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100",
+                    )}
                   >
-                    <PencilIcon />
-                    {workstream.goal ? <T>Edit goal</T> : <T>Add goal</T>}
-                  </Button>
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="ghost-muted"
+                      aria-label={workstream.goal ? gt`Edit goal` : gt`Add goal`}
+                      onClick={() => {
+                        setGoalDraft(workstream.goal);
+                        setEditingGoal(true);
+                      }}
+                    >
+                      <PencilIcon />
+                      {workstream.goal ? <T>Edit goal</T> : <T>Add goal</T>}
+                    </Button>
+                  </div>
                 </div>
               )}
 
@@ -2392,10 +2432,10 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
                     <span
                       key={repo}
                       className={cn(
-                        "inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-xs",
+                        "group/repo inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-xs",
                         isPrimary
-                          ? "border-primary/40 bg-primary/8 text-foreground"
-                          : "border-border bg-muted/40 text-muted-foreground",
+                          ? "border-primary/30 bg-primary/5 text-foreground"
+                          : "border-border/70 bg-muted/30 text-muted-foreground",
                       )}
                     >
                       <button
@@ -2424,7 +2464,7 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
                         disabled={savingProjects}
                         aria-label={gt`Remove project ${{ repo }}`}
                         onClick={() => void handleRemoveProjectRepo(repo)}
-                        className="ml-0.5 cursor-pointer rounded-sm p-0.5 text-muted-foreground hover:text-foreground"
+                        className="ml-0.5 cursor-pointer rounded-sm p-0.5 text-muted-foreground opacity-0 transition-opacity hover:text-foreground group-hover/repo:opacity-100 focus-visible:opacity-100"
                       >
                         <XIcon className="size-3" />
                       </button>
@@ -2517,6 +2557,76 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
                 }
                 unlinkingThreadId={linkingThreadId}
                 onUnlinkThread={(threadId) => void handleUnlinkThread(threadId)}
+                quickThreadComposer={
+                  workstream.status !== "archived" ? (
+                    <form
+                      onSubmit={(event) => void handleQuickStartThread(event)}
+                      data-workstream-quick-thread="true"
+                      className="flex items-center gap-1.5 border-b border-border/60 pb-3"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <Input
+                          size="sm"
+                          placeholder={gt`Start a thread in this workstream…`}
+                          value={quickPrompt}
+                          disabled={startingQuickThread}
+                          onChange={(event) => setQuickPrompt(event.target.value)}
+                        />
+                      </div>
+                      <SharedTooltipTrigger
+                        label={<T>Workstream thread defaults</T>}
+                        render={
+                          <Button
+                            type="button"
+                            size="icon-xs"
+                            variant={
+                              hasCustomWorkstreamThreadDefaults(workstream.threadDefaults)
+                                ? "secondary"
+                                : "ghost-muted"
+                            }
+                            data-workstream-thread-defaults-trigger="true"
+                            aria-label={gt`Workstream thread defaults`}
+                            onClick={() => setThreadDefaultsOpen(true)}
+                          >
+                            <SlidersHorizontalIcon />
+                          </Button>
+                        }
+                      />
+                      <SharedTooltipTrigger
+                        label={<T>Open full thread composer</T>}
+                        render={
+                          <Button
+                            type="button"
+                            size="icon-xs"
+                            variant="ghost-muted"
+                            data-workstream-new-thread="true"
+                            disabled={startingThread}
+                            aria-busy={startingThread}
+                            aria-label={gt`Open full thread composer`}
+                            onClick={() => void handleStartNewThread(undefined, quickPrompt)}
+                          >
+                            {startingThread ? <Spinner size="xs" /> : <ExternalLinkIcon />}
+                          </Button>
+                        }
+                      />
+                      <SharedTooltipTrigger
+                        label={<T>Start thread</T>}
+                        render={
+                          <Button
+                            type="submit"
+                            size="icon-xs"
+                            variant="default"
+                            disabled={startingQuickThread || quickPrompt.trim().length === 0}
+                            aria-busy={startingQuickThread}
+                            aria-label={gt`Start thread`}
+                          >
+                            {startingQuickThread ? <Spinner size="xs" /> : <ArrowUpIcon />}
+                          </Button>
+                        }
+                      />
+                    </form>
+                  ) : null
+                }
                 linkThreadControl={
                   <Popover open={linkPopoverOpen} onOpenChange={setLinkPopoverOpen}>
                     <PopoverTrigger
@@ -2575,138 +2685,6 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
                 }
               />
 
-              {readyTasks.length > 0 ? (
-                <section
-                  data-workstream-ready-banner="true"
-                  className="flex flex-col gap-2.5 rounded-lg border border-warning/40 bg-warning/8 p-3.5 text-xs"
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-2">
-                      <BellRingIcon
-                        aria-hidden="true"
-                        className="size-4 shrink-0 text-warning-foreground"
-                      />
-                      <h2 className="font-semibold text-foreground">
-                        <T>Ready to pick up</T>
-                      </h2>
-                      <Badge variant="warning" size="sm">
-                        {readyTasks.length}
-                      </Badge>
-                    </div>
-                    {checks.length > 0 ? (
-                      <Badge
-                        variant={
-                          failingChecks > 0
-                            ? "error"
-                            : passingChecks === checks.length
-                              ? "success"
-                              : "secondary"
-                        }
-                        size="sm"
-                      >
-                        {failingChecks > 0 ? <CircleAlertIcon /> : <CheckCircle2Icon />}
-                        {failingChecks > 0
-                          ? gt`${plural(
-                              { count: failingChecks },
-                              {
-                                one: part`${{ count: failingChecks }} failing check`,
-                                other: part`${{ count: failingChecks }} failing checks`,
-                              },
-                            )}`
-                          : gt`${{ passing: passingChecks }}/${{ total: checks.length }} checks passing`}
-                      </Badge>
-                    ) : null}
-                  </div>
-                  <div className="flex flex-col gap-1.5">
-                    {readyTasks.map((readyItem) => {
-                      const readyKey = `${workstreamId}:${readyItem.id}`;
-                      const isBeginning = beginningTaskKey === readyKey;
-                      const isSnoozing = snoozingBannerTaskId === readyItem.id;
-                      return (
-                        <div
-                          key={readyItem.id}
-                          className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border/70 bg-card px-3 py-2"
-                        >
-                          <div className="min-w-0 flex-1">
-                            <p className="truncate font-medium text-foreground">
-                              {readyItem.title}
-                            </p>
-                            {readyItem.claim ? (
-                              <p className="truncate text-2xs text-muted-foreground">
-                                <T>
-                                  Claimed by <Var>{readyItem.claim.displayName}</Var>
-                                </T>
-                              </p>
-                            ) : null}
-                          </div>
-                          <div className="flex shrink-0 items-center gap-1.5">
-                            <Button
-                              type="button"
-                              size="xs"
-                              variant="default"
-                              disabled={isBeginningAny || isSnoozing}
-                              aria-busy={isBeginning}
-                              onClick={() =>
-                                void beginTask(toOrgPickupableTask(workstream, readyItem), {
-                                  workstreamGoal: workstream.goal,
-                                  workstreamProjectRepos: workstream.projectRepos,
-                                })
-                              }
-                            >
-                              {isBeginning ? <Spinner size="xs" /> : <PlayIcon />}
-                              <T>Begin</T>
-                            </Button>
-                            <Popover>
-                              <PopoverTrigger
-                                render={
-                                  <Button
-                                    type="button"
-                                    size="xs"
-                                    variant="outline"
-                                    disabled={isSnoozing || isBeginningAny}
-                                    aria-busy={isSnoozing}
-                                  >
-                                    {isSnoozing ? <Spinner size="xs" /> : <ClockIcon />}
-                                    <T>Snooze</T>
-                                  </Button>
-                                }
-                              />
-                              <PopoverPopup align="end" width="auto" padding="compact">
-                                <div className="flex flex-col gap-1">
-                                  <Button
-                                    type="button"
-                                    size="xs"
-                                    variant="ghost"
-                                    onClick={() =>
-                                      void handleBannerSnooze(
-                                        readyItem,
-                                        Date.now() + 2 * 60 * 60 * 1000,
-                                      )
-                                    }
-                                  >
-                                    <T>+2h</T>
-                                  </Button>
-                                  <Button
-                                    type="button"
-                                    size="xs"
-                                    variant="ghost"
-                                    onClick={() =>
-                                      void handleBannerSnooze(readyItem, computeTomorrowNineAmMs())
-                                    }
-                                  >
-                                    <T>Tomorrow 9:00 AM</T>
-                                  </Button>
-                                </div>
-                              </PopoverPopup>
-                            </Popover>
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                </section>
-              ) : null}
-
               <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border pb-2">
                 <div
                   role="tablist"
@@ -2728,7 +2706,16 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
                     <span>
                       <T>Tasks</T>
                     </span>
-                    <Badge variant={activeTab === "tasks" ? "outline" : "secondary"} size="sm">
+                    <Badge
+                      variant={
+                        readyTasks.length > 0 && activeTab !== "tasks"
+                          ? "warning"
+                          : activeTab === "tasks"
+                            ? "outline"
+                            : "secondary"
+                      }
+                      size="sm"
+                    >
                       {tasks.length}
                     </Badge>
                   </button>
@@ -3077,6 +3064,8 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
                                 beginTask(task, {
                                   workstreamGoal: workstream.goal,
                                   workstreamProjectRepos: workstream.projectRepos,
+                                  workstreamThreadDefaults: workstream.threadDefaults,
+                                  stayInWorkstream: true,
                                 })
                               }
                               onUninvitedMentions={(candidates) =>
@@ -3130,6 +3119,8 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
                                     beginTask(task, {
                                       workstreamGoal: workstream.goal,
                                       workstreamProjectRepos: workstream.projectRepos,
+                                      workstreamThreadDefaults: workstream.threadDefaults,
+                                      stayInWorkstream: true,
                                     })
                                   }
                                   onUninvitedMentions={(candidates) =>
@@ -3184,16 +3175,17 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
                 )}
               </div>
 
-              <p className="text-2xs text-muted-foreground">
-                {gt`${plural(
-                  { count: peers.length },
-                  {
-                    "=0": "Only you are viewing this workstream right now.",
-                    one: part`${{ count: peers.length }} teammate viewing now.`,
-                    other: part`${{ count: peers.length }} teammates viewing now.`,
-                  },
-                )}`}
-              </p>
+              <WorkstreamThreadDefaultsDialog
+                open={threadDefaultsOpen}
+                workstream={workstream}
+                environmentId={(() => {
+                  const target = resolveWorkstreamLaunchTarget();
+                  return target?.kind === "project"
+                    ? target.project.environmentId
+                    : (target?.environmentId ?? primaryEnvironmentId);
+                })()}
+                onClose={() => setThreadDefaultsOpen(false)}
+              />
             </>
           ) : null}
         </div>

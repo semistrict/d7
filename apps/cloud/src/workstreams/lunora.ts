@@ -22,6 +22,7 @@ const schema = defineSchema({
     participant_user_ids_json: v.string(),
     participant_team_ids_json: v.string(),
     coordinator_json: v.optional(nullableText),
+    thread_defaults_json: v.optional(nullableText),
     created_by_user_id: v.string(),
     created_at: v.number(),
     updated_at: v.number(),
@@ -151,6 +152,49 @@ const schema = defineSchema({
     .index("byProject", ["cloud_project_id", "updated_at"])
     .index("byEnvironment", ["environment_id", "local_project_id"])
     .index("byOwner", ["owner_user_id", "updated_at"]),
+  cloudMemories: defineTable({
+    slug: v.string(),
+    summary: v.string(),
+    body: v.string(),
+    rationale: v.string(),
+    scope: v.string(),
+    project_id: nullableText,
+    target_user_id: nullableText,
+    target_user_display_name: nullableText,
+    when_files_json: v.string(),
+    author_user_id: v.string(),
+    author_display_name: v.string(),
+    author_avatar_url: nullableText,
+    updated_by_user_id: v.string(),
+    updated_by_display_name: v.string(),
+    revision: v.number(),
+    archived_at: nullableNumber,
+    archived_reason: nullableText,
+    created_at: v.number(),
+    updated_at: v.number(),
+  })
+    .commitOrdered()
+    .index("byScope", ["scope", "updated_at"])
+    .index("byProject", ["project_id", "updated_at"])
+    .index("byTargetUser", ["target_user_id", "updated_at"])
+    .index("bySlug", ["slug"]),
+  cloudMemoryRevisions: defineTable({
+    memory_id: v.string(),
+    revision: v.number(),
+    slug: v.string(),
+    summary: v.string(),
+    body: v.string(),
+    rationale: v.string(),
+    scope: v.string(),
+    project_id: nullableText,
+    target_user_id: nullableText,
+    when_files_json: v.string(),
+    editor_user_id: v.string(),
+    editor_display_name: v.string(),
+    action: v.string(),
+    reason: nullableText,
+    created_at: v.number(),
+  }).index("byMemory", ["memory_id", "revision"]),
 });
 
 type Tables = typeof schema.tables;
@@ -166,6 +210,8 @@ export type WorkstreamReportRow = Projection<"workstreamReports">;
 export type WorkstreamEventRow = Projection<"workstreamEvents"> & { id: string };
 export type CloudProjectRow = Projection<"cloudProjects"> & { id: string; sync_revision: number };
 export type CloudProjectCheckoutRow = Projection<"cloudProjectCheckouts"> & { id: string };
+export type CloudMemoryRow = Projection<"cloudMemories"> & { id: string; sync_revision: number };
+export type CloudMemoryRevisionRow = Projection<"cloudMemoryRevisions"> & { id: string };
 
 // The engine accepts the server builder at runtime but its generic trigger context is narrower.
 const shardSchema = schema as unknown as SchemaLike;
@@ -225,7 +271,7 @@ const cutover = {
       "org_workstreams",
       "id",
       "created_at",
-      new Set(["coordinator_json"]),
+      new Set(["coordinator_json", "thread_defaults_json"]),
     ),
     ...importTable("workstreamItems", "org_workstream_items", "id", "created_at"),
     ...importTable(
@@ -261,6 +307,14 @@ const eventsAndDebounceView = {
   ],
 };
 
+const threadDefaultsView = {
+  id: "022_workstream_thread_defaults",
+  statements: [
+    "DROP VIEW IF EXISTS org_workstreams",
+    `CREATE VIEW org_workstreams AS SELECT ${viewColumns("workstreams").join(", ")} FROM workstreams`,
+  ],
+};
+
 export type WorkstreamWriter = ReturnType<typeof createShardCtxDb>;
 
 export class WorkstreamShard {
@@ -274,7 +328,12 @@ export class WorkstreamShard {
   migrate() {
     this.storage.transactionSync(() => {
       runShardMigrations(this.sql, shardSchema);
-      runSqlMigrations(this.storage.sql, [cutover, coordinatorView, eventsAndDebounceView]);
+      runSqlMigrations(this.storage.sql, [
+        cutover,
+        coordinatorView,
+        eventsAndDebounceView,
+        threadDefaultsView,
+      ]);
     });
   }
 

@@ -427,9 +427,12 @@ export function defaultWorkspaceMode(
   config: ServerConfig | null,
   project: EnvironmentProject | null,
 ): "local" | "worktree" {
-  return projectSettingsOf(config, project).defaultThreadEnvMode === "worktree"
-    ? "worktree"
-    : "local";
+  return resolveProjectSettings(
+    config?.settings ?? DEFAULT_SERVER_SETTINGS,
+    project?.id ?? null,
+    project,
+    null,
+  ).settings.defaultThreadEnvMode;
 }
 
 /**
@@ -476,7 +479,9 @@ export async function startNewChat(input: {
     managedRuntimeModeDenial(config?.managedPolicy, settings.runtimeMode) === undefined
       ? settings.runtimeMode
       : defaultNewThreadRuntimeMode(config, project);
-  const canWorktree = input.isGitRepo !== false || input.tracksGitRepositories;
+  const canWorktree =
+    !isScratchProject(project, config?.scratchWorkspaceRoot) &&
+    (input.isGitRepo !== false || input.tracksGitRepositories);
   const workspaceMode = canWorktree
     ? (draft.workspaceMode ?? defaultWorkspaceMode(config, project))
     : "local";

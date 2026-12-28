@@ -1,5 +1,12 @@
 import { useGT } from "gt-react";
-import { EllipsisIcon, LayersIcon, MergeIcon, Trash2Icon } from "lucide-react";
+import {
+  EllipsisIcon,
+  LayersIcon,
+  MergeIcon,
+  MessageSquarePlusIcon,
+  SlidersHorizontalIcon,
+  Trash2Icon,
+} from "lucide-react";
 import { useState } from "react";
 
 import { requestConfirmDialog } from "~/confirmDialog";
@@ -9,6 +16,7 @@ import {
   MenuItem,
   MenuItemLabel,
   MenuPopup,
+  MenuSeparator,
   MenuSub,
   MenuSubPopup,
   MenuSubTrigger,
@@ -21,9 +29,13 @@ import { applyWorkstreamMerged, useWorkstreams } from "./multiplayerLiveStore";
 
 export function WorkstreamActionsMenu({
   workstream,
+  onOpenThreadDefaults,
+  onOpenFullNewThread,
   onDelete,
 }: {
   readonly workstream: WorkstreamSummary;
+  readonly onOpenThreadDefaults?: () => void;
+  readonly onOpenFullNewThread?: () => void;
   readonly onDelete: () => void;
 }) {
   const gt = useGT();
@@ -68,6 +80,19 @@ export function WorkstreamActionsMenu({
         }
       />
       <MenuPopup align="end">
+        {onOpenThreadDefaults ? (
+          <MenuItem onClick={onOpenThreadDefaults}>
+            <SlidersHorizontalIcon />
+            {gt`Thread defaults…`}
+          </MenuItem>
+        ) : null}
+        {onOpenFullNewThread ? (
+          <MenuItem onClick={onOpenFullNewThread}>
+            <MessageSquarePlusIcon />
+            {gt`Open full thread composer`}
+          </MenuItem>
+        ) : null}
+        {onOpenThreadDefaults || onOpenFullNewThread ? <MenuSeparator /> : null}
         {others.length > 0 ? (
           <MenuSub>
             <MenuSubTrigger>

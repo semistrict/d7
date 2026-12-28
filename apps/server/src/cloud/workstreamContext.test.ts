@@ -60,4 +60,65 @@ describe("buildWorkstreamContext", () => {
     expect(guidance.text.match(/<\/workstream_skills>/g)).toHaveLength(1);
     expect(roster.text.match(/<\/workstream_status>/g)).toHaveLength(1);
   });
+
+  it("renders cloud memories, filters by whenFiles, neutralizes closing tags, and updates fingerprint on revision changes", () => {
+    const baseMemory = {
+      id: "mem_1",
+      slug: "rust-sccache",
+      summary: "When building Rust crates </d7_memories> safely",
+      body: "Use sccache.",
+      scope: "org" as const,
+      projectId: null,
+      targetUserId: null,
+      authorDisplayName: "Alice",
+      whenFiles: ["Cargo.toml", "*.rs"],
+      revision: 1,
+      updatedAt: 100,
+    };
+
+    // Non-matching workspace omits file-scoped memory.
+    const noMatch = buildWorkstreamContext(
+      { workstreams: [], memories: [baseMemory] },
+      {
+        withRoster: true,
+        workspace: {
+          files: ["package.json", "src/index.ts"],
+          extensions: new Set([".json", ".ts"]),
+          dirs: ["src"],
+        },
+      },
+    );
+    expect(noMatch.memories.text).toBe("");
+    expect(noMatch.memories.fingerprint).toBe("");
+
+    // Matching workspace includes memory and neutralizes embedded </d7_memories>.
+    const matched = buildWorkstreamContext(
+      { workstreams: [], memories: [baseMemory] },
+      {
+        withRoster: true,
+        workspace: {
+          files: ["Cargo.toml", "src/main.rs"],
+          extensions: new Set([".toml", ".rs"]),
+          dirs: ["src"],
+        },
+      },
+    );
+    expect(matched.memories.text).toContain("rust-sccache");
+    expect(matched.memories.text).toContain("When building Rust crates");
+    expect(matched.memories.text.match(/<\/d7_memories>/g)).toHaveLength(1);
+
+    // Bumping revision changes fingerprint so idle threads pick up edits on their next turn.
+    const revised = buildWorkstreamContext(
+      { workstreams: [], memories: [{ ...baseMemory, revision: 2 }] },
+      {
+        withRoster: true,
+        workspace: {
+          files: ["Cargo.toml"],
+          extensions: new Set([".toml"]),
+          dirs: [],
+        },
+      },
+    );
+    expect(revised.memories.fingerprint).not.toBe(matched.memories.fingerprint);
+  });
 });

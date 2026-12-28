@@ -26,6 +26,7 @@ import {
   applyTaskUpdated,
   applyThreadAccessUpdated,
   clearComposerTyping,
+  clearPendingDraftAccessMode,
   getActiveClaimedTaskForThreadSnapshot,
   getFollowingPeerSnapshot,
   getFollowingUserIdSnapshot,
@@ -35,6 +36,7 @@ import {
   getOnlineOrgPeersSnapshot,
   getOrgPickupTasksSnapshot,
   getOutgoingAccessRequestForThreadSnapshot,
+  getPendingDraftAccessMode,
   getPendingTaskSuggestionsSnapshot,
   getSharedThreadsSnapshot,
   getThreadAccessSnapshot,
@@ -54,6 +56,7 @@ import {
   pushActivePresence,
   reportComposerTyping,
   resetMultiplayerLiveStoreForTests,
+  setPendingDraftAccessMode,
   startFollowingPeer,
   stopFollowingPeer,
   subscribeAccessRequestCreated,
@@ -1458,5 +1461,20 @@ describe("multiplayerLiveStore", () => {
       kind: "scratch",
       environmentId: "env_local",
     });
+  });
+
+  it("defaults pending draft access mode to org_collaborate and tracks per-thread overrides", () => {
+    expect(getPendingDraftAccessMode("thr_draft_1")).toBe("org_collaborate");
+    expect(getPendingDraftAccessMode(null)).toBe("org_collaborate");
+
+    setPendingDraftAccessMode("thr_draft_1", "private");
+    expect(getPendingDraftAccessMode("thr_draft_1")).toBe("private");
+    expect(getPendingDraftAccessMode("thr_draft_2")).toBe("org_collaborate");
+
+    setPendingDraftAccessMode("thr_draft_1", "org_view");
+    expect(getPendingDraftAccessMode("thr_draft_1")).toBe("org_view");
+
+    clearPendingDraftAccessMode("thr_draft_1");
+    expect(getPendingDraftAccessMode("thr_draft_1")).toBe("org_collaborate");
   });
 });

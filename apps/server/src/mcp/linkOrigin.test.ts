@@ -81,7 +81,7 @@ const makeTestLayer = () => {
   const layerConfig = ServerConfig.layerTest(process.cwd(), { prefix: "t3-link-origin-" }).pipe(
     Layer.provide(NodeServices.layer),
   );
-  const layerSettings = ServerSettings.layerTest();
+  const layerSettings = ServerSettings.layerTest({ defaultThreadEnvMode: "local" });
   const layerEnvironment = Layer.succeed(
     ServerEnvironment.ServerEnvironment,
     ServerEnvironment.ServerEnvironment.of({

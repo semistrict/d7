@@ -5,6 +5,7 @@ import { useAtomValue } from "@effect/atom-react";
 import { use } from "react";
 import { T, useGT, useMessages } from "gt-react";
 
+import { cn } from "~/lib/utils";
 import { shortcutLabelForCommand } from "../keybindings";
 import { useManagedPolicy } from "../state/managedPolicy";
 import {
@@ -35,6 +36,7 @@ export function ComposerContextPermissions(props: {
   instanceId: ProviderInstanceId | undefined;
   cwd: string | null;
   onRuntimeModeChange: (mode: RuntimeMode) => void;
+  className?: string;
 }) {
   const gt = useGT();
   const messages = useMessages();
@@ -65,7 +67,7 @@ export function ComposerContextPermissions(props: {
             render={
               <ComposerControl
                 size="xs"
-                className="ms-auto min-w-0 shrink-0"
+                className={cn("ms-auto min-w-0 shrink-0", props.className)}
                 aria-label={gt`Permissions: ${{ label }}`}
                 data-composer-context-control
               />

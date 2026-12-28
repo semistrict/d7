@@ -423,7 +423,7 @@ export function createNewThreadHandler(router: AnyRouter) {
     const createdAt = new Date().toISOString();
     return (async () => {
       const defaultEnvMode = options?.envMode === undefined ? resolveDefaultEnvMode() : null;
-      const initialEnvMode = options?.envMode ?? defaultEnvMode?.envMode ?? "local";
+      const initialEnvMode = options?.envMode ?? defaultEnvMode?.envMode ?? "worktree";
       setLogicalProjectDraftThreadId(logicalProjectKey, projectRef, draftId, {
         threadId,
         createdAt,

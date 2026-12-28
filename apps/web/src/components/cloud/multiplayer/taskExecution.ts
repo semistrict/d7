@@ -9,16 +9,21 @@ import { useProjects } from "~/state/entities";
 import { usePrimaryEnvironmentId } from "~/state/environments";
 import { toastManager } from "../../ui/toast";
 import {
+  DEFAULT_THREAD_ACCESS_MODE,
   claimWorkstreamTask,
   filePendingTaskSuggestion,
   linkWorkstreamThread,
+  updateThreadAccess,
   type OrgPickupableTask,
   type WorkstreamTaskCheckoutSnapshot,
+  type WorkstreamThreadDefaults,
 } from "./multiplayerApi";
 import {
   applyTaskUpdated,
+  applyThreadAccessUpdated,
   applyWorkstreamItemUpserted,
   applyWorkstreamThreadsUpdated,
+  getWorkstreamsSnapshot,
   loadOrgTasks,
 } from "./multiplayerLiveStore";
 import {
@@ -195,6 +200,8 @@ export function matchProjectForTask(
 export interface BeginWorkstreamTaskOptions {
   readonly workstreamGoal?: string | null | undefined;
   readonly workstreamProjectRepos?: ReadonlyArray<string> | undefined;
+  readonly workstreamThreadDefaults?: WorkstreamThreadDefaults | null | undefined;
+  readonly stayInWorkstream?: boolean | undefined;
   readonly fileFirst?: boolean | undefined;
   readonly onStarted?: (() => void) | undefined;
 }
@@ -291,11 +298,19 @@ export function useBeginWorkstreamTask() {
       claimResult.data.workstream,
     );
 
+    const liveWorkstream =
+      getWorkstreamsSnapshot().find((ws) => ws.id === claimedTask.workstreamId) ?? null;
+    const effectiveProjectRepos = options?.workstreamProjectRepos ?? liveWorkstream?.projectRepos;
+    const effectiveThreadDefaults =
+      options?.workstreamThreadDefaults !== undefined
+        ? options.workstreamThreadDefaults
+        : (liveWorkstream?.threadDefaults ?? null);
+
     const target = matchProjectForTask(
       claimedTask,
       projects,
       primaryEnvironmentId,
-      options?.workstreamProjectRepos,
+      effectiveProjectRepos,
     );
 
     if (!target) {
@@ -312,9 +327,10 @@ export function useBeginWorkstreamTask() {
     const launched = await launchOnTarget(target, {
       title: claimedTask.item.title.trim().slice(0, 120) || gt`Workstream task`,
       base: sourceBranch ? { branch: sourceBranch, fromOrigin: false } : null,
+      threadDefaults: effectiveThreadDefaults,
       initialMessage: {
         messageId: newMessageId(),
-        text: buildTaskHandoffPrompt(claimedTask, options?.workstreamGoal),
+        text: buildTaskHandoffPrompt(claimedTask, options?.workstreamGoal ?? liveWorkstream?.goal),
         attachments: [],
       },
     });
@@ -338,6 +354,7 @@ export function useBeginWorkstreamTask() {
     }
 
     const { environmentId, threadId: launchedThreadId, branch: launchedBranch } = launched;
+    const accessMode = effectiveThreadDefaults?.accessMode ?? DEFAULT_THREAD_ACCESS_MODE;
 
     void claimWorkstreamTask(claimedTask.workstreamId, claimedTask.item.id, {
       linkedThreadId: launchedThreadId,
@@ -353,30 +370,61 @@ export function useBeginWorkstreamTask() {
       }
     });
 
-    void linkWorkstreamThread(claimedTask.workstreamId, {
-      threadId: launchedThreadId,
+    void updateThreadAccess(launchedThreadId, {
       environmentId,
       title: claimedTask.item.title,
-      branch: launchedBranch,
-      shareWithWorkstream: true,
-    }).then((linkThreadResult) => {
-      if (linkThreadResult.ok) {
-        applyWorkstreamThreadsUpdated(
-          claimedTask.workstreamId,
-          linkThreadResult.data.threads,
-          linkThreadResult.data.workstream,
-        );
-      }
-    });
+      accessMode,
+    })
+      .then((accessResult) => {
+        if (accessResult.ok) {
+          applyThreadAccessUpdated(accessResult.data.access);
+        }
+        return linkWorkstreamThread(claimedTask.workstreamId, {
+          threadId: launchedThreadId,
+          environmentId,
+          title: claimedTask.item.title,
+          branch: launchedBranch,
+          shareWithWorkstream: true,
+          accessMode,
+        });
+      })
+      .then((linkThreadResult) => {
+        if (linkThreadResult.ok) {
+          applyWorkstreamThreadsUpdated(
+            claimedTask.workstreamId,
+            linkThreadResult.data.threads,
+            linkThreadResult.data.workstream,
+          );
+        }
+      });
 
     options?.onStarted?.();
-    void navigate({
-      to: "/$environmentId/$threadId",
-      params: {
-        environmentId,
-        threadId: launchedThreadId,
-      },
-    });
+    if (options?.stayInWorkstream) {
+      toastManager.add({
+        type: "success",
+        title: gt`Started thread for "${{ title: claimedTask.item.title }}"`,
+        actionProps: {
+          children: gt`Open`,
+          onClick: () => {
+            void navigate({
+              to: "/$environmentId/$threadId",
+              params: {
+                environmentId,
+                threadId: launchedThreadId,
+              },
+            });
+          },
+        },
+      });
+    } else {
+      void navigate({
+        to: "/$environmentId/$threadId",
+        params: {
+          environmentId,
+          threadId: launchedThreadId,
+        },
+      });
+    }
     return true;
   };
 

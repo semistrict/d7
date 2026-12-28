@@ -1,8 +1,18 @@
 import { useSyncExternalStore } from "react";
 import {
+  CloudMemoriesCache,
+  cloudMemoriesStorage,
+} from "@t3tools/client-runtime/cloud-memories-cache";
+import {
   CloudProjectsCache,
   cloudProjectsStorage,
 } from "@t3tools/client-runtime/cloud-projects-cache";
+import type {
+  CloudMemory,
+  CloudMemoryCreateInput,
+  CloudMemoryImportEntry,
+  CloudMemoryUpdatePatch,
+} from "@t3tools/contracts/cloudMemories";
 import {
   cloudProjectCheckoutId,
   type CloudProject,
@@ -19,10 +29,16 @@ import {
 import { getDockyardContextSnapshot, subscribeDockyardContext } from "~/lib/dockyardApi";
 import { withDockyardSocketUrl } from "~/lib/dockyardTransport";
 import {
+  DEFAULT_THREAD_ACCESS_MODE,
+  archiveCloudMemory,
   bindCloudProjectCheckout,
+  createCloudMemory,
   createCloudProject,
+  deleteCloudMemory,
   getThreadAccess,
   getWorkstreamDetail,
+  importCloudMemories,
+  listCloudMemories,
   listCloudProjects,
   syncWorkstreams,
   listAccessRequests,
@@ -31,7 +47,9 @@ import {
   listPromptSuggestions,
   listThreadPromptSuggestions,
   listWorkstreams,
+  restoreCloudMemory,
   unbindCloudProjectCheckout,
+  updateCloudMemory,
   updateCloudProject,
   type MultiplayerLiveClientMessage,
   type MultiplayerLiveServerEvent,
@@ -40,6 +58,7 @@ import {
   type OrgPresencePeer,
   type OrgThreadAccessRequest,
   type OrgThreadPromptSuggestion,
+  type ThreadAccessMode,
   type ThreadAccessSummary,
   type WorkstreamDetail,
   type WorkstreamItemRecord,
@@ -57,6 +76,7 @@ export interface PresenceEntry {
 
 const EMPTY_WORKSTREAMS: ReadonlyArray<WorkstreamSummary> = [];
 const EMPTY_CLOUD_PROJECTS: ReadonlyArray<CloudProject> = [];
+const EMPTY_CLOUD_MEMORIES: ReadonlyArray<CloudMemory> = [];
 const EMPTY_PEERS: ReadonlyArray<OrgPresencePeer> = [];
 const EMPTY_MENTIONS: ReadonlyArray<OrgMentionNotification> = [];
 const EMPTY_SHARED_THREADS: ReadonlyArray<ThreadAccessSummary> = [];
@@ -96,6 +116,12 @@ let cloudProjectsCache = new CloudProjectsCache({
   notify: notifyListeners,
 });
 let cloudProjectsFetchInFlight = false;
+let cloudMemoriesCache = new CloudMemoriesCache({
+  userId: null,
+  orgId: null,
+  notify: notifyListeners,
+});
+let cloudMemoriesFetchInFlight = false;
 /** Which workstream took over from one that was merged away while this client watched. */
 const mergedInto = new Map<string, string>();
 let rawPeers: ReadonlyArray<OrgPresencePeer> = EMPTY_PEERS;
@@ -538,6 +564,17 @@ function clearCachedData(): void {
     notify: notifyListeners,
     storage: activeUserId ? cloudProjectsStorage(activeUserId) : undefined,
   });
+  cloudMemoriesFetchInFlight = false;
+  if (!activeUserId) {
+    cloudMemoriesCache.clearPersisted();
+  }
+  cloudMemoriesCache.close();
+  cloudMemoriesCache = new CloudMemoriesCache({
+    userId: activeUserId,
+    orgId: activeOrgId,
+    notify: notifyListeners,
+    storage: activeUserId ? cloudMemoriesStorage(activeUserId) : undefined,
+  });
   mergedInto.clear();
   rawPeers = EMPTY_PEERS;
   threadAccessById = new Map();
@@ -589,6 +626,9 @@ function handleServerEvent(event: MultiplayerLiveServerEvent): void {
       if (event.projects !== undefined) {
         cloudProjectsCache.snapshot(event.projects);
       }
+      if (event.memories !== undefined) {
+        cloudMemoriesCache.snapshot(event.memories);
+      }
       rawPeers = event.peers;
       const nextAccess = new Map(threadAccessById);
       for (const access of event.threadAccess) {
@@ -638,6 +678,14 @@ function handleServerEvent(event: MultiplayerLiveServerEvent): void {
     }
     case "project.deleted": {
       cloudProjectsCache.remove(event.projectId);
+      return;
+    }
+    case "memory.upserted": {
+      cloudMemoriesCache.upsert(event.memory);
+      return;
+    }
+    case "memory.deleted": {
+      cloudMemoriesCache.remove(event.memoryId);
       return;
     }
     case "workstream.upserted": {
@@ -783,6 +831,7 @@ function loadOverHttp(options?: { readonly force?: boolean }): void {
   if (!shouldBeActive()) return;
   void loadWorkstreams(options);
   void loadCloudProjects(options);
+  void loadCloudMemories(options);
   void loadMentions(options);
   void loadAccessRequests(options);
   void loadPromptSuggestions(options);
@@ -923,6 +972,90 @@ function getCloudProjectsSnapshot(): ReadonlyArray<CloudProject> {
   return cloudProjectsCache.list;
 }
 
+function getCloudMemoriesSnapshot(): ReadonlyArray<CloudMemory> {
+  return cloudMemoriesCache.list;
+}
+
+export async function createCloudMemoryOptimistic(input: CloudMemoryCreateInput) {
+  const ctx = getDockyardContextSnapshot();
+  const actorUserId = ctx?.user.userId ?? activeUserId ?? "";
+  const actorDisplayName = ctx?.user.displayName ?? ctx?.user.githubLogin ?? actorUserId;
+  const actorAvatarUrl = ctx?.user.avatarUrl ?? null;
+  const targetMember = input.targetUserId
+    ? ctx?.members.find((member) => member.userId === input.targetUserId)
+    : undefined;
+  const handle = cloudMemoriesCache.beginOptimisticCreate(input, {
+    userId: actorUserId,
+    displayName: actorDisplayName,
+    avatarUrl: actorAvatarUrl,
+    targetUserDisplayName: targetMember?.displayName ?? targetMember?.login ?? null,
+  });
+  const result = await createCloudMemory(input);
+  if (result.ok) {
+    handle.commit(result.data.memory);
+  } else {
+    handle.rollback();
+  }
+  return result;
+}
+
+export async function updateCloudMemoryOptimistic(memoryId: string, patch: CloudMemoryUpdatePatch) {
+  const ctx = getDockyardContextSnapshot();
+  const actorUserId = ctx?.user.userId ?? activeUserId ?? "";
+  const actorDisplayName = ctx?.user.displayName ?? ctx?.user.githubLogin ?? actorUserId;
+  const handle = cloudMemoriesCache.beginOptimisticUpdate(memoryId, patch, {
+    userId: actorUserId,
+    displayName: actorDisplayName,
+  });
+  const result = await updateCloudMemory(memoryId, patch);
+  if (result.ok) {
+    handle.commit(result.data.memory);
+  } else {
+    handle.rollback();
+  }
+  return result;
+}
+
+export async function archiveCloudMemoryOptimistic(memoryId: string, reason?: string) {
+  const handle = cloudMemoriesCache.beginOptimisticArchive(memoryId, reason ?? null);
+  const result = await archiveCloudMemory(memoryId, reason);
+  if (result.ok) {
+    handle.commit(result.data.memory);
+  } else {
+    handle.rollback();
+  }
+  return result;
+}
+
+export async function restoreCloudMemoryOptimistic(memoryId: string) {
+  const handle = cloudMemoriesCache.beginOptimisticRestore(memoryId);
+  const result = await restoreCloudMemory(memoryId);
+  if (result.ok) {
+    handle.commit(result.data.memory);
+  } else {
+    handle.rollback();
+  }
+  return result;
+}
+
+export async function deleteCloudMemoryOptimistic(memoryId: string) {
+  const handle = cloudMemoriesCache.beginOptimisticDelete(memoryId);
+  const result = await deleteCloudMemory(memoryId);
+  if (result.ok) {
+    handle.commit();
+  } else {
+    handle.rollback();
+  }
+  return result;
+}
+
+export async function importCloudMemoriesAndApply(entries: ReadonlyArray<CloudMemoryImportEntry>) {
+  const result = await importCloudMemories(entries);
+  if (result.ok && result.data.imported.length > 0) {
+    cloudMemoriesCache.applyDelta(result.data.imported);
+  }
+  return result;
+}
 export async function createCloudProjectOptimistic(input: CloudProjectCreateInput) {
   const handle = cloudProjectsCache.beginOptimisticCreate(input);
   const result = await createCloudProject(input);
@@ -1348,6 +1481,39 @@ async function loadCloudProjects(options?: { readonly force?: boolean }): Promis
   }
 }
 
+export async function loadCloudMemories(options?: {
+  readonly force?: boolean;
+  readonly includeArchived?: boolean;
+}): Promise<void> {
+  if (
+    (!options?.force && !options?.includeArchived && cloudMemoriesCache.hydrated) ||
+    cloudMemoriesFetchInFlight
+  ) {
+    return;
+  }
+  const isCurrent = trackLoad();
+  cloudMemoriesFetchInFlight = true;
+  const cache = cloudMemoriesCache;
+  const sinceRevision =
+    !options?.force && !options?.includeArchived && cache.hydrated && cache.maxSyncRevision > 0
+      ? cache.maxSyncRevision
+      : undefined;
+  const result = await listCloudMemories({
+    ...(options?.includeArchived ? { includeArchived: true } : {}),
+    ...(sinceRevision !== undefined ? { sinceRevision } : {}),
+  });
+  if (cache !== cloudMemoriesCache) return;
+  cloudMemoriesFetchInFlight = false;
+  if (!isCurrent()) return;
+  if (result.ok) {
+    if (sinceRevision !== undefined) {
+      cloudMemoriesCache.applyDelta(result.data.memories);
+    } else {
+      cloudMemoriesCache.snapshot(result.data.memories);
+    }
+  }
+}
+
 export async function loadMentions(options?: { readonly force?: boolean }): Promise<void> {
   if ((!options?.force && mentionsHydrated) || mentionsFetchInFlight) return;
   const isCurrent = trackLoad();
@@ -1732,6 +1898,13 @@ export function useCloudProjects(): ReadonlyArray<CloudProject> {
   );
 }
 
+export function useCloudMemories(): ReadonlyArray<CloudMemory> {
+  return useSyncExternalStore(
+    subscribeMultiplayerLiveStore,
+    getCloudMemoriesSnapshot,
+    () => EMPTY_CLOUD_MEMORIES,
+  );
+}
 export function getWorkstreamMergedIntoSnapshot(workstreamId: string): string | null {
   return mergedInto.get(workstreamId) ?? null;
 }
@@ -1909,6 +2082,36 @@ export function usePendingDraftWorkstream(
   );
 }
 
+const pendingDraftAccessModeByThreadId = new Map<string, ThreadAccessMode>();
+
+export function setPendingDraftAccessMode(threadId: string, accessMode: ThreadAccessMode): void {
+  if (accessMode === DEFAULT_THREAD_ACCESS_MODE) {
+    if (!pendingDraftAccessModeByThreadId.delete(threadId)) return;
+  } else {
+    if (pendingDraftAccessModeByThreadId.get(threadId) === accessMode) return;
+    pendingDraftAccessModeByThreadId.set(threadId, accessMode);
+  }
+  notifyListeners();
+}
+
+export function getPendingDraftAccessMode(threadId: string | null | undefined): ThreadAccessMode {
+  if (!threadId) return DEFAULT_THREAD_ACCESS_MODE;
+  return pendingDraftAccessModeByThreadId.get(threadId) ?? DEFAULT_THREAD_ACCESS_MODE;
+}
+
+export function clearPendingDraftAccessMode(threadId: string): void {
+  if (!pendingDraftAccessModeByThreadId.delete(threadId)) return;
+  notifyListeners();
+}
+
+export function usePendingDraftAccessMode(threadId: string | null | undefined): ThreadAccessMode {
+  return useSyncExternalStore(
+    subscribeMultiplayerLiveStore,
+    () => getPendingDraftAccessMode(threadId),
+    () => DEFAULT_THREAD_ACCESS_MODE,
+  );
+}
+
 export function resetMultiplayerLiveStoreForTests(): void {
   unsubscribeContext?.();
   unsubscribeContext = null;
@@ -1918,6 +2121,7 @@ export function resetMultiplayerLiveStoreForTests(): void {
   promptSuggestionCreatedListeners.clear();
   taskDueListeners.clear();
   pendingDraftWorkstreamByThreadId.clear();
+  pendingDraftAccessModeByThreadId.clear();
   closeSocket();
   presenceStack.length = 0;
   clearComposerTyping();

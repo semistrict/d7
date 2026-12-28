@@ -1,7 +1,14 @@
 import { useNavigate } from "@tanstack/react-router";
 import { reconcileCloudAndLocalProjects } from "@t3tools/client-runtime/cloud-projects";
 import { part, plural, useGT } from "gt-react";
-import { CloudIcon, EyeIcon, LayersIcon, LogInIcon, MessageSquareIcon } from "lucide-react";
+import {
+  BookOpenIcon,
+  CloudIcon,
+  EyeIcon,
+  LayersIcon,
+  LogInIcon,
+  MessageSquareIcon,
+} from "lucide-react";
 import { useProjects } from "~/state/entities";
 import { useDockyardContext } from "../DockyardOrgSwitcher";
 import { DOCKYARD_SIGN_IN_TARGET, useDockyardSignInOffered } from "../DockyardSignInLink";
@@ -13,6 +20,7 @@ import {
 import {
   startFollowingPeer,
   stopFollowingPeer,
+  useCloudMemories,
   useCloudProjects,
   useFollowingUserId,
   useOnlineOrgPeers,
@@ -49,6 +57,7 @@ export function useCommandPaletteMultiplayerGroups(input: {
   const signInOffered = useDockyardSignInOffered();
   const workstreams = useWorkstreams();
   const cloudProjects = useCloudProjects();
+  const cloudMemories = useCloudMemories();
   const localProjects = useProjects();
   const sharedThreads = useSharedThreads();
   const onlinePeers = useOnlineOrgPeers();
@@ -263,6 +272,45 @@ export function useCommandPaletteMultiplayerGroups(input: {
       };
     });
 
+  const cloudProjectById = new Map(cloudProjects.map((project) => [project.id, project] as const));
+  const cloudMemoryItems: CommandPaletteActionItem[] = cloudMemories
+    .filter((memory) => memory.archivedAt === null)
+    .map((memory) => {
+      const project = memory.projectId ? cloudProjectById.get(memory.projectId) : null;
+      const scopeLabel =
+        memory.scope === "org"
+          ? gt`Org`
+          : memory.scope === "project"
+            ? (project?.title ?? gt`Project`)
+            : gt`For ${{
+                name: memory.targetUserDisplayName ?? memory.targetUserId ?? gt`teammate`,
+              }}`;
+      return {
+        kind: "action" as const,
+        value: `cloud-memory:${memory.id}`,
+        title: memory.slug,
+        description: `${scopeLabel} · ${memory.summary}`,
+        descriptionBelow: true,
+        searchTerms: [
+          memory.slug,
+          memory.summary,
+          memory.body,
+          memory.authorDisplayName,
+          memory.targetUserDisplayName ?? "",
+          project?.title ?? "",
+          "memory",
+          "cloud memory",
+        ].filter((term) => term.length > 0),
+        icon: <BookOpenIcon className={ITEM_ICON_CLASS} />,
+        run: async () => {
+          await navigate({
+            to: "/settings/threads",
+            hash: "cloud-memories",
+          });
+        },
+      };
+    });
+
   const searchGroups: CommandPaletteGroup[] = [];
   if (workstreamItems.length > 0) {
     searchGroups.push({
@@ -276,6 +324,13 @@ export function useCommandPaletteMultiplayerGroups(input: {
       value: "multiplayer:cloud-projects",
       label: gt`Cloud Projects`,
       items: cloudProjectItems,
+    });
+  }
+  if (cloudMemoryItems.length > 0) {
+    searchGroups.push({
+      value: "multiplayer:cloud-memories",
+      label: gt`Cloud Memories`,
+      items: cloudMemoryItems,
     });
   }
   if (sharedThreadItems.length > 0) {

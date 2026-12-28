@@ -10,6 +10,14 @@ interface SyncedThread {
   readonly projectId: string;
   readonly activeRunId?: string | null;
   readonly title?: string;
+  readonly archivedAt?: string | null;
+  readonly deletedAt?: string | null;
+  readonly delegatedFrom?: unknown;
+  readonly lineage?: {
+    readonly relationshipToParent?: string | null;
+    readonly sideChat?: boolean;
+    readonly workflowStep?: boolean;
+  } | null;
   readonly handoff?: { state: string; environmentId: string; threadId?: string };
 }
 
@@ -87,4 +95,66 @@ export function syncedShellProjects(
     });
   }
   return checkouts;
+}
+
+export function syncedRunningThreadsForMemory(
+  shell: ArrayBuffer,
+  filter: {
+    readonly excludeThreadId?: string | undefined;
+    readonly scopedToProject: boolean;
+    readonly localProjectIds: ReadonlySet<string>;
+    readonly repoCanonicalKey: string | null;
+  },
+): ReadonlyArray<{ readonly threadId: string; readonly activeRunId: string }> {
+  const parsed = JSON.parse(new TextDecoder().decode(shell)) as SyncedShell;
+  const projectsById = new Map<string, SyncedProject>();
+  for (const project of parsed.projects ?? []) {
+    projectsById.set(project.id, project);
+  }
+  const matches: Array<{ readonly threadId: string; readonly activeRunId: string }> = [];
+  for (const thread of parsed.threads ?? []) {
+    if (!thread.activeRunId) continue;
+    if (filter.excludeThreadId && thread.id === filter.excludeThreadId) continue;
+    if (thread.handoff?.state === "departed") continue;
+    if (filter.scopedToProject) {
+      let matched = filter.localProjectIds.has(thread.projectId);
+      if (!matched && filter.repoCanonicalKey) {
+        const localProject = projectsById.get(thread.projectId);
+        const repo = cloudProjectRepoInfoFromIdentity(localProject?.repositoryIdentity);
+        matched = repo.repoCanonicalKey === filter.repoCanonicalKey;
+      }
+      if (!matched) continue;
+    }
+    matches.push({ threadId: thread.id, activeRunId: thread.activeRunId });
+  }
+  return matches;
+}
+
+export interface SyncedListedThread {
+  readonly threadId: string;
+  readonly title: string;
+}
+
+/** Active top-level threads in a machine's shell (excludes subagents, side chats, workflow steps, and departed threads). */
+export function syncedShellListedThreads(shell: ArrayBuffer): ReadonlyArray<SyncedListedThread> {
+  const parsed = JSON.parse(new TextDecoder().decode(shell)) as SyncedShell;
+  const out: SyncedListedThread[] = [];
+  for (const thread of parsed.threads ?? []) {
+    if (!thread.id) continue;
+    if (thread.deletedAt != null || thread.archivedAt != null) continue;
+    if (thread.handoff?.state === "departed") continue;
+    if (thread.delegatedFrom != null) continue;
+    if (
+      thread.lineage?.relationshipToParent === "subagent" ||
+      thread.lineage?.sideChat === true ||
+      thread.lineage?.workflowStep === true
+    ) {
+      continue;
+    }
+    out.push({
+      threadId: thread.id,
+      title: thread.title?.trim() ?? "",
+    });
+  }
+  return out;
 }

@@ -200,6 +200,7 @@ export function WorkstreamCoordinatorCard({
     const launched = await launchOnTarget(target, {
       title: identity.name,
       base: null,
+      threadDefaults: workstream.threadDefaults,
       ...(launchSelection.modelSelection ? { modelSelection: launchSelection.modelSelection } : {}),
     });
     if (!launched.ok) {

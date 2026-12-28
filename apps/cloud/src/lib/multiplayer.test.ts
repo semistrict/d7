@@ -2002,7 +2002,7 @@ describe("Wave F: thread titles, linked thread privacy, access requests, and tar
     });
     expect(ws.projectRepos).toEqual(["semistrict/d7", "semistrict/web"]);
 
-    // 1. Linking any thread to a workstream ALWAYS shares it with all workstream participants
+    // 1. Linking a private thread to a workstream ALWAYS shares it with all workstream participants
     const linkUnshared = await handleDockyardRoutes(
       new Request(`https://acme.d7.example/api/dockyard/workstreams/${ws.id}/threads`, {
         method: "POST",
@@ -2011,6 +2011,7 @@ describe("Wave F: thread titles, linked thread privacy, access requests, and tar
           threadId: "thr_unshared",
           environmentId: "env_alice",
           title: "Private Scratchpad",
+          accessMode: "private",
         }),
       }),
       env,
@@ -3340,9 +3341,17 @@ describe("Wave F: thread titles, linked thread privacy, access requests, and tar
       createdByUserId: alice.userId,
       participantUserIds: [bob.userId],
     });
-    await request(`workstreams/${target.id}/threads`, alice, { threadId: "ui", title: "Old" });
+    await request(`workstreams/${target.id}/threads`, alice, {
+      threadId: "ui",
+      title: "Old",
+      accessMode: "private",
+    });
     await request(`workstreams/${source.id}/threads`, alice, { threadId: "ui" });
-    await request(`workstreams/${source.id}/threads`, alice, { threadId: "api", title: "API" });
+    await request(`workstreams/${source.id}/threads`, alice, {
+      threadId: "api",
+      title: "API",
+      accessMode: "private",
+    });
     await request(`workstreams/${source.id}/items`, alice, { kind: "task", title: "Add tests" });
 
     const carolSocket = await connectLiveSocket({ ...carol, login: "carol" });
@@ -5731,4 +5740,132 @@ it("imports existing workstreams once, retaining claims, private reports and pen
   expect(db.prepare("SELECT title FROM org_workstreams_pre_lunora").get()).toEqual({
     title: "Launch",
   });
+});
+
+it("defaults new threads to org_collaborate via ensureDefaultThreadAccess and workstream linking, preserves explicit Private, and persists workstream threadDefaults", async () => {
+  const { orgDo, env, alice, carol } = await createTestOrgHarness();
+
+  // Explicit private choice is preserved by ensureDefaultThreadAccess
+  await orgDo.updateThreadAccess({
+    threadId: "thr_explicit_private",
+    environmentId: "env_alice",
+    title: "Secret Draft",
+    actingUserId: alice.userId,
+    actingDisplayName: alice.displayName,
+    actingCanWrite: true,
+    accessMode: "private",
+  });
+
+  const inserted = await orgDo.ensureDefaultThreadAccess({
+    environmentId: "env_alice",
+    ownerUserId: alice.userId,
+    ownerDisplayName: alice.displayName,
+    threads: [
+      { threadId: "thr_explicit_private", title: "Secret Draft" },
+      { threadId: "thr_auto_public", title: "Auto Public Thread" },
+    ],
+  });
+  expect(inserted).toBe(1);
+
+  const privateForCarol = await orgDo.getThreadAccess(
+    "thr_explicit_private",
+    carol.userId,
+    true,
+    carol.githubLogin,
+  );
+  expect(privateForCarol?.myRole).toBe("none");
+
+  const publicForCarol = await orgDo.getThreadAccess(
+    "thr_auto_public",
+    carol.userId,
+    true,
+    carol.githubLogin,
+  );
+  expect(publicForCarol).toMatchObject({
+    threadId: "thr_auto_public",
+    accessMode: "org_collaborate",
+    myRole: "collaborate",
+  });
+
+  // Workstream creation & PATCH persist sanitized threadDefaults and allow clearing back to null
+  const createRes = await handleDockyardRoutes(
+    new Request("https://acme.d7.example/api/dockyard/workstreams", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        title: "Public Launch",
+        threadDefaults: {
+          accessMode: "org_view",
+          envMode: "worktree",
+          runtimeMode: "auto-accept-edits",
+          modelSelection: {
+            instanceId: "codex",
+            model: "gpt-5.3-codex",
+            effort: "high",
+          },
+          baseBranch: "main",
+          startFromOrigin: true,
+        },
+      }),
+    }),
+    env,
+    alice,
+  );
+  expect(createRes?.status).toBe(201);
+  const createdBody = (await createRes!.json()) as { workstream: WorkstreamSummary };
+  expect(createdBody.workstream.threadDefaults).toEqual({
+    accessMode: "org_view",
+    envMode: "worktree",
+    runtimeMode: "auto-accept-edits",
+    modelSelection: {
+      instanceId: "codex",
+      model: "gpt-5.3-codex",
+      effort: "high",
+    },
+    baseBranch: "main",
+    startFromOrigin: true,
+  });
+
+  // Linking a thread without an explicit access row defaults it to org_collaborate
+  const linkRes = await handleDockyardRoutes(
+    new Request(
+      `https://acme.d7.example/api/dockyard/workstreams/${createdBody.workstream.id}/threads`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          threadId: "thr_ws_default_public",
+          environmentId: "env_alice",
+          title: "Default Public Link",
+        }),
+      },
+    ),
+    env,
+    alice,
+  );
+  expect(linkRes?.status).toBe(200);
+  const wsDefaultAccess = await orgDo.getThreadAccess(
+    "thr_ws_default_public",
+    carol.userId,
+    true,
+    carol.githubLogin,
+  );
+  expect(wsDefaultAccess).toMatchObject({
+    accessMode: "org_collaborate",
+    myRole: "collaborate",
+  });
+
+  // Clearing threadDefaults with null resets it cleanly
+  const patchRes = await handleDockyardRoutes(
+    new Request(`https://acme.d7.example/api/dockyard/workstreams/${createdBody.workstream.id}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ threadDefaults: null }),
+    }),
+    env,
+    alice,
+  );
+  expect(patchRes?.status).toBe(200);
+  const patchedBody = (await patchRes!.json()) as { workstream: WorkstreamSummary };
+  expect(patchedBody.workstream.threadDefaults).toBeNull();
 });

@@ -1,4 +1,12 @@
 import type {
+  CloudMemory,
+  CloudMemoryCreateInput,
+  CloudMemoryImportEntry,
+  CloudMemoryRevision,
+  CloudMemoryScope,
+  CloudMemoryUpdatePatch,
+} from "@t3tools/contracts/cloudMemories";
+import type {
   CloudProject,
   CloudProjectCheckoutBindInput,
   CloudProjectCreateInput,
@@ -20,11 +28,20 @@ import type {
   OrgPickupableTask,
   WorkstreamLinkedThread,
   WorkstreamDetail,
+  WorkstreamThreadDefaults,
 } from "@t3tools/client-runtime/workstreams";
 import { getMessages, msg } from "gt-react";
 import type { DockyardApiResult } from "~/lib/dockyardApi";
 import { fetchDockyard } from "~/lib/dockyardTransport";
 
+export type {
+  CloudMemory,
+  CloudMemoryCreateInput,
+  CloudMemoryImportEntry,
+  CloudMemoryRevision,
+  CloudMemoryScope,
+  CloudMemoryUpdatePatch,
+} from "@t3tools/contracts/cloudMemories";
 export type {
   CloudProject,
   CloudProjectCheckout,
@@ -32,31 +49,36 @@ export type {
   CloudProjectCreateInput,
   CloudProjectUpdatePatch,
 } from "@t3tools/contracts/cloudProjects";
-export type {
-  WorkstreamStatus,
-  WorkstreamTemplate,
-  WorkstreamItemKind,
-  WorkstreamTaskStatus,
-  WorkstreamCheckStatus,
-  WorkstreamItemStatus,
-  ThreadAccessMode,
-  ThreadAccessRole,
-  WorkstreamTaskFilingState,
-  WorkstreamTaskTriggerKind,
-  WorkstreamTaskGateMode,
-  WorkstreamTaskScheduleState,
-  WorkstreamTaskCheckoutSnapshot,
-  WorkstreamTaskProvenance,
-  WorkstreamTaskSchedule,
-  WorkstreamTaskScheduleInput,
-  WorkstreamTaskClaim,
-  MultiplayerAuthor,
-  WorkstreamSummary,
-  WorkstreamCoordinatorHandoff,
-  WorkstreamItemRecord,
-  OrgPickupableTask,
-  WorkstreamLinkedThread,
-  WorkstreamDetail,
+export {
+  DEFAULT_THREAD_ACCESS_MODE,
+  type WorkstreamStatus,
+  type WorkstreamTemplate,
+  type WorkstreamItemKind,
+  type WorkstreamTaskStatus,
+  type WorkstreamCheckStatus,
+  type WorkstreamItemStatus,
+  type ThreadAccessMode,
+  type ThreadAccessRole,
+  type WorkstreamTaskFilingState,
+  type WorkstreamTaskTriggerKind,
+  type WorkstreamTaskGateMode,
+  type WorkstreamTaskScheduleState,
+  type WorkstreamTaskCheckoutSnapshot,
+  type WorkstreamTaskProvenance,
+  type WorkstreamTaskSchedule,
+  type WorkstreamTaskScheduleInput,
+  type WorkstreamTaskClaim,
+  type MultiplayerAuthor,
+  type WorkstreamSummary,
+  type WorkstreamCoordinatorHandoff,
+  type WorkstreamItemRecord,
+  type OrgPickupableTask,
+  type WorkstreamLinkedThread,
+  type WorkstreamDetail,
+  type WorkstreamThreadDefaults,
+  type WorkstreamThreadDefaultsModelSelection,
+  type WorkstreamThreadEnvMode,
+  type WorkstreamThreadRuntimeMode,
 } from "@t3tools/client-runtime/workstreams";
 
 export interface OrgPresencePeer {
@@ -178,6 +200,7 @@ export type MultiplayerLiveServerEvent =
       readonly type: "snapshot";
       readonly workstreams: ReadonlyArray<WorkstreamSummary>;
       readonly projects?: ReadonlyArray<CloudProject>;
+      readonly memories?: ReadonlyArray<CloudMemory>;
       readonly peers: ReadonlyArray<OrgPresencePeer>;
       readonly threadAccess: ReadonlyArray<ThreadAccessSummary>;
       readonly mentions?: ReadonlyArray<OrgMentionNotification>;
@@ -198,6 +221,14 @@ export type MultiplayerLiveServerEvent =
   | {
       readonly type: "project.deleted";
       readonly projectId: string;
+    }
+  | {
+      readonly type: "memory.upserted";
+      readonly memory: CloudMemory;
+    }
+  | {
+      readonly type: "memory.deleted";
+      readonly memoryId: string;
     }
   | {
       readonly type: "workstream.upserted";
@@ -323,6 +354,7 @@ export function createWorkstream(input: {
   readonly teamId?: string | null | undefined;
   readonly teamSlug?: string | null | undefined;
   readonly projectRepos?: ReadonlyArray<string> | undefined;
+  readonly threadDefaults?: WorkstreamThreadDefaults | null | undefined;
 }): Promise<DockyardApiResult<{ readonly workstream: WorkstreamSummary }>> {
   return fetchMultiplayerJson("/api/dockyard/workstreams", {
     method: "POST",
@@ -353,6 +385,7 @@ export function updateWorkstream(
     readonly teamId?: string | null | undefined;
     readonly teamSlug?: string | null | undefined;
     readonly projectRepos?: ReadonlyArray<string> | undefined;
+    readonly threadDefaults?: WorkstreamThreadDefaults | null | undefined;
   },
 ): Promise<DockyardApiResult<{ readonly workstream: WorkstreamSummary }>> {
   return fetchMultiplayerJson(`/api/dockyard/workstreams/${encodeURIComponent(workstreamId)}`, {
@@ -492,6 +525,7 @@ export function linkWorkstreamThread(
     readonly title?: string | null | undefined;
     readonly branch?: string | null | undefined;
     readonly shareWithWorkstream?: boolean | undefined;
+    readonly accessMode?: ThreadAccessMode | undefined;
   },
 ): Promise<
   DockyardApiResult<{
@@ -1045,5 +1079,93 @@ export function unbindCloudProjectCheckout(
   return fetchMultiplayerJson(`/api/dockyard/projects/${encodeURIComponent(projectId)}/checkouts`, {
     method: "DELETE",
     body: JSON.stringify(input),
+  });
+}
+
+export function listCloudMemories(options?: {
+  readonly scope?: CloudMemoryScope;
+  readonly projectId?: string;
+  readonly targetUserId?: string;
+  readonly query?: string;
+  readonly includeArchived?: boolean;
+  readonly sinceRevision?: number;
+}): Promise<DockyardApiResult<{ readonly memories: ReadonlyArray<CloudMemory> }>> {
+  const params = new URLSearchParams();
+  if (options?.scope) params.set("scope", options.scope);
+  if (options?.projectId) params.set("projectId", options.projectId);
+  if (options?.targetUserId) params.set("targetUserId", options.targetUserId);
+  if (options?.query) params.set("q", options.query);
+  if (options?.includeArchived) params.set("includeArchived", "1");
+  if (options?.sinceRevision !== undefined) {
+    params.set("sinceRevision", String(options.sinceRevision));
+  }
+  const query = params.toString();
+  return fetchMultiplayerJson(`/api/dockyard/memories${query ? `?${query}` : ""}`);
+}
+
+export function getCloudMemoryDetail(memoryId: string): Promise<
+  DockyardApiResult<{
+    readonly memory: CloudMemory;
+    readonly revisions: ReadonlyArray<CloudMemoryRevision>;
+  }>
+> {
+  return fetchMultiplayerJson(`/api/dockyard/memories/${encodeURIComponent(memoryId)}`);
+}
+
+export function createCloudMemory(
+  input: CloudMemoryCreateInput,
+): Promise<DockyardApiResult<{ readonly memory: CloudMemory }>> {
+  return fetchMultiplayerJson("/api/dockyard/memories", {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+}
+
+export function updateCloudMemory(
+  memoryId: string,
+  patch: CloudMemoryUpdatePatch,
+): Promise<DockyardApiResult<{ readonly memory: CloudMemory }>> {
+  return fetchMultiplayerJson(`/api/dockyard/memories/${encodeURIComponent(memoryId)}`, {
+    method: "PATCH",
+    body: JSON.stringify(patch),
+  });
+}
+
+export function archiveCloudMemory(
+  memoryId: string,
+  reason?: string,
+): Promise<DockyardApiResult<{ readonly memory: CloudMemory }>> {
+  return fetchMultiplayerJson(`/api/dockyard/memories/${encodeURIComponent(memoryId)}/archive`, {
+    method: "POST",
+    body: JSON.stringify(reason ? { reason } : {}),
+  });
+}
+
+export function restoreCloudMemory(
+  memoryId: string,
+): Promise<DockyardApiResult<{ readonly memory: CloudMemory }>> {
+  return fetchMultiplayerJson(`/api/dockyard/memories/${encodeURIComponent(memoryId)}/restore`, {
+    method: "POST",
+    body: JSON.stringify({}),
+  });
+}
+
+export function deleteCloudMemory(
+  memoryId: string,
+): Promise<DockyardApiResult<{ readonly deleted: boolean; readonly memoryId: string }>> {
+  return fetchMultiplayerJson(`/api/dockyard/memories/${encodeURIComponent(memoryId)}`, {
+    method: "DELETE",
+  });
+}
+
+export function importCloudMemories(entries: ReadonlyArray<CloudMemoryImportEntry>): Promise<
+  DockyardApiResult<{
+    readonly imported: ReadonlyArray<CloudMemory>;
+    readonly skipped: number;
+  }>
+> {
+  return fetchMultiplayerJson("/api/dockyard/memories/import", {
+    method: "POST",
+    body: JSON.stringify({ memories: entries }),
   });
 }

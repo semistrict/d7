@@ -414,6 +414,7 @@ function WorkstreamSummarySection({
   unlinkingThreadId,
   onUnlinkThread,
   linkThreadControl,
+  quickThreadComposer,
 }: {
   readonly workstream: WorkstreamSummary;
   readonly threads: ReadonlyArray<WorkstreamLinkedThread>;
@@ -422,6 +423,7 @@ function WorkstreamSummarySection({
   readonly unlinkingThreadId: string | null;
   readonly onUnlinkThread: (threadId: string) => void;
   readonly linkThreadControl?: ReactNode;
+  readonly quickThreadComposer?: ReactNode;
 }) {
   const gt = useGT();
   const { copyToClipboard, isCopied } = useCopyToClipboard();
@@ -487,6 +489,7 @@ function WorkstreamSummarySection({
       }
     >
       <div className="flex flex-col gap-3.5 rounded-lg border border-border bg-card p-4">
+        {quickThreadComposer}
         {!hasBriefLines && threads.length === 0 ? (
           <p className="text-xs text-muted-foreground">
             <T>No threads linked to this workstream yet.</T>
@@ -630,6 +633,7 @@ export function WorkstreamBriefSections({
   unlinkingThreadId,
   onUnlinkThread,
   linkThreadControl,
+  quickThreadComposer,
 }: {
   readonly workstream: WorkstreamSummary;
   readonly threads: ReadonlyArray<WorkstreamLinkedThread>;
@@ -638,6 +642,7 @@ export function WorkstreamBriefSections({
   readonly unlinkingThreadId: string | null;
   readonly onUnlinkThread: (threadId: string) => void;
   readonly linkThreadControl?: ReactNode;
+  readonly quickThreadComposer?: ReactNode;
 }) {
   const visible = threads
     .filter(({ myRole }) => myRole !== "none")
@@ -652,6 +657,7 @@ export function WorkstreamBriefSections({
         unlinkingThreadId={unlinkingThreadId}
         onUnlinkThread={onUnlinkThread}
         linkThreadControl={linkThreadControl}
+        quickThreadComposer={quickThreadComposer}
       />
       <WorkstreamPullRequestsSection
         workstreamId={workstream.id}

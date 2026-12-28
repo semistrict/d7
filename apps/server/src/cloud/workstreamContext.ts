@@ -1,6 +1,12 @@
+import {
+  cloudMemoryMatchesWorkspace,
+  type WorkspaceFileSummary,
+} from "@t3tools/contracts/cloudMemories";
 import type * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
+import type * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
+import type * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 
 import type { ServerSecretStore } from "../auth/ServerSecretStore.ts";
@@ -14,6 +20,7 @@ const DOCKYARD_SECRET_NAME = "d7-machine";
 const FETCH_TIMEOUT_MS = 2_000;
 const MAX_CONTEXT_BYTES = 16_000;
 const MAX_ROSTER_BYTES = 4_000;
+const MAX_MEMORIES_BYTES = 12_000;
 const MAX_GOAL_CHARS = 2_000;
 /** Shared by the goals of all workstreams, so that notes still fit after them. */
 const MAX_GOALS_CHARS = 6_000;
@@ -49,8 +56,25 @@ const ContextWorkstream = Schema.Struct({
   openTasks: Schema.optional(Schema.Array(ContextTask)),
 });
 type ContextWorkstream = typeof ContextWorkstream.Type;
+const ContextMemory = Schema.Struct({
+  id: Schema.String,
+  slug: Schema.String,
+  summary: Schema.String,
+  body: Schema.String,
+  scope: Schema.Literals(["org", "project", "user"]),
+  projectId: Schema.NullOr(Schema.String),
+  targetUserId: Schema.NullOr(Schema.String),
+  authorDisplayName: Schema.String,
+  whenFiles: Schema.Array(Schema.String),
+  revision: Schema.Finite,
+  updatedAt: Schema.Finite,
+});
+type ContextMemory = typeof ContextMemory.Type;
 const decodeContext = Schema.decodeUnknownOption(
-  Schema.Struct({ workstreams: Schema.Array(ContextWorkstream) }),
+  Schema.Struct({
+    workstreams: Schema.Array(ContextWorkstream),
+    memories: Schema.optional(Schema.Array(ContextMemory)),
+  }),
 );
 
 /** Text for the agent, told again when its fingerprint changes. */
@@ -64,12 +88,15 @@ export interface ThreadWorkstreamContext {
   readonly guidance: WorkstreamContextPart;
   /** Who and what else is in them. */
   readonly roster: WorkstreamContextPart;
+  /** Native Dockyard 7 cloud memories applicable to this thread's org, project, and user. */
+  readonly memories: WorkstreamContextPart;
 }
 
 const EMPTY_PART: WorkstreamContextPart = { text: "", fingerprint: "" };
 export const EMPTY_WORKSTREAM_CONTEXT: ThreadWorkstreamContext = {
   guidance: EMPTY_PART,
   roster: EMPTY_PART,
+  memories: EMPTY_PART,
 };
 
 const clip = (text: string, maxChars: number) => {
@@ -79,7 +106,7 @@ const clip = (text: string, maxChars: number) => {
 
 /** Other people wrote these, so they must not be able to end the block they are in. */
 const inertTags = (text: string) =>
-  text.replaceAll(/<(\/?workstream_(?:skills|status))>/g, "‹$1›").trim();
+  text.replaceAll(/<(\/?(?:workstream_(?:skills|status)|d7_memories))>/g, "‹$1›").trim();
 
 const singleLine = (text: string, maxChars: number) =>
   clip(text.replaceAll("<", "‹").replaceAll(">", "›").replaceAll(/\s+/g, " ").trim(), maxChars);
@@ -183,17 +210,121 @@ function buildRoster(workstreams: ReadonlyArray<ContextWorkstream>): WorkstreamC
   };
 }
 
+const scanWorkspaceForWhenFiles = Effect.fn("workstreamContext.scanWorkspaceForWhenFiles")(
+  function* (
+    fileSystem: FileSystem.FileSystem,
+    pathService: Path.Path,
+    cwd: string,
+  ): Effect.fn.Return<WorkspaceFileSummary | null> {
+    const extensions = new Set<string>();
+    const files: string[] = [];
+    const dirs: string[] = [];
+    const SKIP_DIRS = new Set([
+      ".git",
+      "node_modules",
+      "dist",
+      "build",
+      "target",
+      ".next",
+      ".turbo",
+    ]);
+    const MAX_FILES = 512;
+    const MAX_DIRS = 256;
+
+    const topEntries = yield* fileSystem.readDirectory(cwd).pipe(Effect.orElseSucceed(() => null));
+    if (!topEntries) return null;
+
+    for (const name of topEntries) {
+      if (SKIP_DIRS.has(name)) continue;
+      const fullPath = pathService.join(cwd, name);
+      const stat = yield* fileSystem.stat(fullPath).pipe(Effect.orElseSucceed(() => null));
+      if (!stat) continue;
+      if (stat.type === "Directory") {
+        if (dirs.length < MAX_DIRS) dirs.push(name);
+        const childEntries = yield* fileSystem
+          .readDirectory(fullPath)
+          .pipe(Effect.orElseSucceed(() => null));
+        if (!childEntries) continue;
+        for (const child of childEntries) {
+          const rel = `${name}/${child}`;
+          if (files.length < MAX_FILES) files.push(rel);
+          const ext = pathService.extname(child).toLowerCase();
+          if (ext) extensions.add(ext);
+        }
+      } else if (stat.type === "File") {
+        if (files.length < MAX_FILES) files.push(name);
+        const ext = pathService.extname(name).toLowerCase();
+        if (ext) extensions.add(ext);
+      }
+    }
+    return { extensions, files, dirs };
+  },
+);
+
+function buildMemoriesContext(
+  memories: ReadonlyArray<ContextMemory>,
+  workspace: WorkspaceFileSummary | null,
+): WorkstreamContextPart {
+  const matched = memories.filter((memory) =>
+    cloudMemoryMatchesWorkspace(memory.whenFiles, workspace),
+  );
+  if (matched.length === 0) return EMPTY_PART;
+
+  const lines: string[] = [];
+  let bytes = 0;
+  let omitted = 0;
+  for (const memory of matched) {
+    const tag =
+      memory.scope === "user"
+        ? `[for you · by ${singleLine(memory.authorDisplayName, 40)}]`
+        : memory.scope === "project"
+          ? "[project]"
+          : "[org]";
+    const line = `- ${singleLine(memory.slug, 96)} ${tag}: ${singleLine(memory.summary, 300)} (id: ${memory.id})`;
+    const lineBytes = byteLength(line) + 1;
+    if (bytes + lineBytes > MAX_MEMORIES_BYTES) {
+      omitted += 1;
+      continue;
+    }
+    bytes += lineBytes;
+    lines.push(line);
+  }
+  const footer =
+    omitted === 0
+      ? ""
+      : `\n\n(${omitted} additional ${omitted === 1 ? "memory" : "memories"} omitted for size; call \`d7_list_memories\` to search all.)`;
+
+  return {
+    text: `<d7_memories>\nDockyard 7 organization, project, and user memories that apply to this thread. Read any entry whose summary applies with \`d7_get_memory\`, and save durable team or project lessons with \`d7_add_memory\`:\n\n${lines.join("\n")}${footer}\n</d7_memories>`,
+    fingerprint: JSON.stringify(matched.map((memory) => [memory.id, memory.revision])),
+  };
+}
+
 /** @internal - exported for tests */
 export function buildWorkstreamContext(
   payload: unknown,
-  { withRoster }: { readonly withRoster: boolean },
+  {
+    withRoster,
+    workspace = null,
+  }: {
+    readonly withRoster: boolean;
+    readonly workspace?: WorkspaceFileSummary | null | undefined;
+  },
 ): ThreadWorkstreamContext {
-  const workstreams = Option.getOrUndefined(decodeContext(payload))?.workstreams ?? [];
-  if (workstreams.length === 0) return EMPTY_WORKSTREAM_CONTEXT;
+  const decoded = Option.getOrUndefined(decodeContext(payload));
+  const workstreams = decoded?.workstreams ?? [];
+  const rawMemories = decoded?.memories ?? [];
+  const memories = buildMemoriesContext(rawMemories, workspace);
+  if (workstreams.length === 0) {
+    return memories.text === ""
+      ? EMPTY_WORKSTREAM_CONTEXT
+      : { guidance: EMPTY_PART, roster: EMPTY_PART, memories };
+  }
   const roster = withRoster ? buildRoster(workstreams) : EMPTY_PART;
   return {
     guidance: buildGuidance(workstreams, MAX_CONTEXT_BYTES - byteLength(roster.text)),
     roster,
+    memories,
   };
 }
 
@@ -203,6 +334,10 @@ export const loadThreadWorkstreamContext = Effect.fn(
   readonly secrets: Option.Option<Context.Service.Shape<typeof ServerSecretStore>>;
   readonly environment: Option.Option<Context.Service.Shape<typeof ServerEnvironment>>;
   readonly threadId: string;
+  readonly projectId?: string | null | undefined;
+  readonly cwd?: string | null | undefined;
+  readonly fileSystem?: FileSystem.FileSystem | undefined;
+  readonly path?: Path.Path | undefined;
   /** False for a thread that must not learn about other threads. */
   readonly withRoster: boolean;
 }): Effect.fn.Return<ThreadWorkstreamContext> {
@@ -227,7 +362,10 @@ export const loadThreadWorkstreamContext = Effect.fn(
     return EMPTY_WORKSTREAM_CONTEXT;
   }
   const environmentId = descriptor.environmentId;
-  const url = `${dockyardOrigin}/api/dockyard/threads/${encodeURIComponent(input.threadId)}/workstream-context`;
+  const query = new URLSearchParams();
+  if (input.projectId) query.set("projectId", input.projectId);
+  const qs = query.toString();
+  const url = `${dockyardOrigin}/api/dockyard/threads/${encodeURIComponent(input.threadId)}/workstream-context${qs ? `?${qs}` : ""}`;
 
   const fetched = yield* Effect.tryPromise({
     try: async () => {
@@ -250,5 +388,13 @@ export const loadThreadWorkstreamContext = Effect.fn(
   if (!fetched) {
     return EMPTY_WORKSTREAM_CONTEXT;
   }
-  return buildWorkstreamContext(fetched, input);
+  const decoded = Option.getOrUndefined(decodeContext(fetched));
+  const needsWorkspaceScan =
+    Boolean(input.cwd) &&
+    (decoded?.memories?.some((memory) => memory.whenFiles.length > 0) ?? false);
+  const workspace =
+    needsWorkspaceScan && input.cwd && input.fileSystem && input.path
+      ? yield* scanWorkspaceForWhenFiles(input.fileSystem, input.path, input.cwd)
+      : null;
+  return buildWorkstreamContext(fetched, { withRoster: input.withRoster, workspace });
 });

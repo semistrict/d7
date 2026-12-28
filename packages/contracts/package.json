@@ -23,6 +23,7 @@
     "./chatAttachment": "./src/chatAttachment.ts",
     "./checkpointDiff": "./src/checkpointDiff.ts",
     "./clientRpcPermissions": "./src/clientRpcPermissions.ts",
+    "./cloudMemories": "./src/cloudMemories.ts",
     "./cloudProjects": "./src/cloudProjects.ts",
     "./composerContext": "./src/composerContext.ts",
     "./composerContextClipboard": "./src/composerContextClipboard.ts",

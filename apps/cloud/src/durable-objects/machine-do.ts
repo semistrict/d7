@@ -18,9 +18,12 @@ import { orgStub, userProfileStub, type AppEnv } from "../env.ts";
 import { runSqlMigrations } from "../db/migrate.ts";
 import { formatCollaboratorPromptText } from "../lib/message-author.ts";
 import {
+  syncedRunningThreadsForMemory,
+  syncedShellListedThreads,
   syncedShellProjects,
   syncedThreadLocation,
   syncedThreadTitle,
+  type SyncedListedThread,
 } from "../lib/synced-shell.ts";
 import { watchPrefix } from "../workstreams/workstreamWatches.ts";
 import { parseWatchDeliverySeq } from "../workstreams/coordinatorHandoff.ts";
@@ -165,6 +168,9 @@ export class MachineDO extends DurableObject<AppEnv> {
     };
     this.link = new MachineLink(ctx, {
       authorize: (delivery, defer) => {
+        if (delivery.id.startsWith("cloud-memory:")) {
+          return Promise.resolve(defer ? false : Date.now() + 30_000);
+        }
         const target = integration(delivery.id);
         if (!target) return;
         const machine = this.machine;
@@ -453,6 +459,42 @@ export class MachineDO extends DurableObject<AppEnv> {
     return { started: true, environmentId: this.machine.environmentId };
   }
 
+  async deliverCloudMemoryNotice(input: {
+    readonly owner: string;
+    readonly memoryId: string;
+    readonly revision: number;
+    readonly event: "created" | "updated" | "archived" | "restored";
+    readonly text: string;
+    readonly excludeThreadId?: string | undefined;
+    readonly scopedToProject: boolean;
+    readonly localProjectIds: ReadonlyArray<string>;
+    readonly repoCanonicalKey: string | null;
+  }): Promise<number> {
+    if (this.machine?.owner !== input.owner || !this.link.connected) return 0;
+    const shell = await this.history(input.owner, "shell");
+    if (!shell) return 0;
+    const targets = syncedRunningThreadsForMemory(shell, {
+      excludeThreadId: input.excludeThreadId,
+      scopedToProject: input.scopedToProject,
+      localProjectIds: new Set(input.localProjectIds),
+      repoCanonicalKey: input.repoCanonicalKey,
+    });
+    for (const target of targets) {
+      this.link.deliver({
+        id: `cloud-memory:${input.memoryId}:${input.revision}:${input.event}:${target.threadId}`,
+        threadId: ThreadId.make(target.threadId),
+        mode: "queue",
+        text: input.text,
+        policy: { event: "memory", runId: target.activeRunId },
+        notice: {
+          summary: "Dockyard 7 memory",
+          outcome: "updated",
+        },
+      });
+    }
+    return targets.length;
+  }
+
   /** Call when threads of the owner entered or left a workstream. */
   async workstreamsChanged(owner: string) {
     if (this.machine?.owner === owner) await this.workstreams.refresh();
@@ -581,6 +623,9 @@ export class MachineDO extends DurableObject<AppEnv> {
     if (this.machine?.environmentId !== environmentId) return false;
     const sql = this.ctx.storage.sql;
     let changedProjects: ReturnType<typeof syncedShellProjects> | null = null;
+    let seedKnownThreadsJson: string | null = null;
+    let newThreadsForDefaultAccess: ReadonlyArray<SyncedListedThread> = [];
+    let nextKnownThreadsJson: string | null = null;
     if (name === "shell") {
       try {
         const extracted = syncedShellProjects(body);
@@ -596,6 +641,38 @@ export class MachineDO extends DurableObject<AppEnv> {
       } catch {
         changedProjects = null;
       }
+      try {
+        const listedThreads = syncedShellListedThreads(body);
+        const currentIds = listedThreads.map((entry) => entry.threadId);
+        const previousKnownRaw = sql
+          .exec<{ revision: string }>(
+            "SELECT revision FROM revisions WHERE name = '__known_threads_v1'",
+          )
+          .toArray()[0]?.revision;
+        if (previousKnownRaw === undefined) {
+          // First upload after deploy: record pre-existing threads without retroactively publishing them.
+          seedKnownThreadsJson = JSON.stringify(currentIds);
+        } else {
+          const parsedKnown = JSON.parse(previousKnownRaw);
+          const knownSet = new Set<string>(
+            Array.isArray(parsedKnown)
+              ? parsedKnown.filter((id): id is string => typeof id === "string")
+              : [],
+          );
+          const discovered = listedThreads.filter((entry) => !knownSet.has(entry.threadId));
+          const serializedIds = JSON.stringify(currentIds);
+          if (discovered.length > 0) {
+            newThreadsForDefaultAccess = discovered;
+            nextKnownThreadsJson = serializedIds;
+          } else if (serializedIds !== previousKnownRaw) {
+            seedKnownThreadsJson = serializedIds;
+          }
+        }
+      } catch {
+        seedKnownThreadsJson = null;
+        newThreadsForDefaultAccess = [];
+        nextKnownThreadsJson = null;
+      }
     }
     this.ctx.storage.transactionSync(() => {
       sql.exec("DELETE FROM history WHERE name=?", name);
@@ -608,11 +685,17 @@ export class MachineDO extends DurableObject<AppEnv> {
         );
       }
       sql.exec("INSERT OR REPLACE INTO revisions VALUES(?,?)", name, revision);
+      if (seedKnownThreadsJson !== null) {
+        sql.exec(
+          "INSERT OR REPLACE INTO revisions VALUES('__known_threads_v1', ?)",
+          seedKnownThreadsJson,
+        );
+      }
       if (keep && name === "shell") {
         const keys = new Set(keep);
         for (const row of sql
           .exec<{ name: string }>(
-            "SELECT name FROM revisions WHERE name <> 'shell' AND name <> '__projects_fingerprint'",
+            "SELECT name FROM revisions WHERE name <> 'shell' AND name <> '__projects_fingerprint' AND name <> '__known_threads_v1'",
           )
           .toArray()) {
           if (keys.has(row.name)) continue;
@@ -624,7 +707,49 @@ export class MachineDO extends DurableObject<AppEnv> {
     if (changedProjects !== null) {
       this.ctx.waitUntil(this.syncCloudProjectsToOrgs(environmentId, changedProjects));
     }
+    if (newThreadsForDefaultAccess.length > 0 && nextKnownThreadsJson !== null) {
+      this.ctx.waitUntil(
+        this.syncNewThreadsDefaultAccessToOrgs(
+          environmentId,
+          newThreadsForDefaultAccess,
+          nextKnownThreadsJson,
+        ),
+      );
+    }
     return true;
+  }
+
+  private async syncNewThreadsDefaultAccessToOrgs(
+    environmentId: string,
+    threads: ReadonlyArray<SyncedListedThread>,
+    nextKnownThreadsJson: string,
+  ): Promise<void> {
+    const machine = this.machine;
+    if (!machine || machine.environmentId !== environmentId) return;
+    try {
+      const profile = userProfileStub(this.env, machine.owner);
+      const [user, orgs] = await Promise.all([profile.getProfile(), profile.listCachedOrgs()]);
+      const ownerDisplayName = user?.displayName?.trim() || user?.login?.trim() || machine.owner;
+      const results = await Promise.allSettled(
+        orgs.map((org) =>
+          orgStub(this.env, org.orgId).ensureDefaultThreadAccess({
+            environmentId,
+            ownerUserId: machine.owner,
+            ownerDisplayName,
+            ownerAvatarUrl: user?.avatarUrl ?? null,
+            threads,
+          }),
+        ),
+      );
+      if (results.every((result) => result.status === "fulfilled")) {
+        this.ctx.storage.sql.exec(
+          "INSERT OR REPLACE INTO revisions VALUES('__known_threads_v1', ?)",
+          nextKnownThreadsJson,
+        );
+      }
+    } catch {
+      // Next shell upload retries automatically because __known_threads_v1 is not yet advanced.
+    }
   }
 
   private async syncCloudProjectsToOrgs(
@@ -664,7 +789,7 @@ export class MachineDO extends DurableObject<AppEnv> {
     return Object.fromEntries(
       this.ctx.storage.sql
         .exec<{ name: string; revision: string }>(
-          "SELECT * FROM revisions WHERE name <> '__projects_fingerprint'",
+          "SELECT * FROM revisions WHERE name <> '__projects_fingerprint' AND name <> '__known_threads_v1'",
         )
         .toArray()
         .map((r) => [r.name, r.revision]),

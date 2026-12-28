@@ -326,6 +326,278 @@ const updateProject: ThreadTool = {
   },
 };
 
+const listMemories: ThreadTool = {
+  name: "d7_list_memories",
+  description:
+    "List Dockyard 7 cloud memories across the organization, scoped by org, project, or target user.",
+  annotations: { idempotentHint: true, destructiveHint: false },
+  inputSchema: {
+    type: "object",
+    properties: {
+      scope: { type: "string", enum: ["org", "project", "user"] },
+      projectId: { type: "string" },
+      targetUserId: { type: "string" },
+      query: { type: "string" },
+      includeArchived: { type: "boolean" },
+    },
+    additionalProperties: false,
+  },
+  async execute(org, _caller, args) {
+    const scope =
+      args.scope === "org" || args.scope === "project" || args.scope === "user"
+        ? args.scope
+        : undefined;
+    const memories = await org.listCloudMemories({
+      ...(scope ? { scope } : {}),
+      ...(typeof args.projectId === "string" && args.projectId.trim()
+        ? { projectId: args.projectId.trim() }
+        : {}),
+      ...(typeof args.targetUserId === "string" && args.targetUserId.trim()
+        ? { targetUserId: args.targetUserId.trim() }
+        : {}),
+      ...(typeof args.query === "string" && args.query.trim() ? { query: args.query.trim() } : {}),
+      includeArchived: args.includeArchived === true,
+    });
+    return Response.json({ memories });
+  },
+};
+
+const getMemory: ThreadTool = {
+  name: "d7_get_memory",
+  description:
+    "Read the full body, rationale, and revision history of one Dockyard 7 cloud memory by id or slug.",
+  annotations: { idempotentHint: true, destructiveHint: false },
+  inputSchema: {
+    type: "object",
+    properties: {
+      memoryId: { type: "string", minLength: 1, description: "Memory id (mem_...) or slug." },
+      projectId: {
+        type: "string",
+        description: "Optional cloud project id to disambiguate a slug.",
+      },
+    },
+    required: ["memoryId"],
+    additionalProperties: false,
+  },
+  async execute(org, caller, args) {
+    const idOrSlug = typeof args.memoryId === "string" ? args.memoryId.trim() : "";
+    if (!idOrSlug) return Response.json({ error: "memoryId is required." }, { status: 400 });
+    const detail = await org.getCloudMemoryDetail(idOrSlug, {
+      projectId: typeof args.projectId === "string" ? args.projectId.trim() || null : null,
+      targetUserId: caller.owner,
+    });
+    return detail
+      ? Response.json(detail)
+      : Response.json({ error: "Cloud memory not found." }, { status: 404 });
+  },
+};
+
+const addMemory: ThreadTool = {
+  name: "d7_add_memory",
+  description:
+    "Save a native Dockyard 7 cloud memory (org-wide, project-scoped, or targeted to a specific user) with optional whenFiles globs. Automatically injects into matching threads.",
+  annotations: { idempotentHint: false, destructiveHint: false },
+  inputSchema: {
+    type: "object",
+    properties: {
+      slug: { type: "string", minLength: 1, maxLength: 96 },
+      summary: {
+        type: "string",
+        minLength: 1,
+        maxLength: 300,
+        description: "One-line summary of when this memory applies.",
+      },
+      body: { type: "string", minLength: 1, maxLength: 32000 },
+      rationale: { type: "string", maxLength: 2000 },
+      scope: { type: "string", enum: ["org", "project", "user"] },
+      projectId: {
+        type: "string",
+        description: "Cloud project id (required for project scope; optional for user scope).",
+      },
+      targetUserId: {
+        type: "string",
+        description: "Target org member userId (required for user scope).",
+      },
+      whenFiles: { type: "array", items: { type: "string" }, maxItems: 16 },
+    },
+    required: ["slug", "summary", "body"],
+    additionalProperties: false,
+  },
+  async execute(org, caller, args) {
+    const slug = typeof args.slug === "string" ? args.slug : "";
+    const summary = typeof args.summary === "string" ? args.summary : "";
+    const body = typeof args.body === "string" ? args.body : "";
+    const scope =
+      args.scope === "org" || args.scope === "project" || args.scope === "user"
+        ? args.scope
+        : undefined;
+    const whenFiles = Array.isArray(args.whenFiles)
+      ? args.whenFiles.filter((item): item is string => typeof item === "string")
+      : undefined;
+    try {
+      const memory = await org.createCloudMemory(
+        {
+          slug,
+          summary,
+          body,
+          ...(typeof args.rationale === "string" ? { rationale: args.rationale } : {}),
+          ...(scope ? { scope } : {}),
+          ...(typeof args.projectId === "string" ? { projectId: args.projectId } : {}),
+          ...(typeof args.targetUserId === "string" ? { targetUserId: args.targetUserId } : {}),
+          ...(whenFiles ? { whenFiles } : {}),
+        },
+        {
+          userId: caller.owner,
+          displayName: caller.login || caller.owner,
+          avatarUrl: null,
+        },
+        caller.watcher,
+      );
+      return Response.json({ memory }, { status: 201 });
+    } catch (error) {
+      return Response.json(
+        { error: error instanceof Error ? error.message : "Could not create cloud memory." },
+        { status: 400 },
+      );
+    }
+  },
+};
+
+const updateMemory: ThreadTool = {
+  name: "d7_update_memory",
+  description: "Update an existing Dockyard 7 cloud memory and append a revision.",
+  annotations: { idempotentHint: true, destructiveHint: false },
+  inputSchema: {
+    type: "object",
+    properties: {
+      memoryId: { type: "string", minLength: 1 },
+      slug: { type: "string", minLength: 1, maxLength: 96 },
+      summary: { type: "string", minLength: 1, maxLength: 300 },
+      body: { type: "string", minLength: 1, maxLength: 32000 },
+      rationale: { type: "string", maxLength: 2000 },
+      scope: { type: "string", enum: ["org", "project", "user"] },
+      projectId: { type: ["string", "null"] },
+      targetUserId: { type: ["string", "null"] },
+      whenFiles: { type: "array", items: { type: "string" }, maxItems: 16 },
+    },
+    required: ["memoryId"],
+    additionalProperties: false,
+  },
+  async execute(org, caller, args) {
+    const memoryId = typeof args.memoryId === "string" ? args.memoryId.trim() : "";
+    if (!memoryId) return Response.json({ error: "memoryId is required." }, { status: 400 });
+    const scope =
+      args.scope === "org" || args.scope === "project" || args.scope === "user"
+        ? args.scope
+        : undefined;
+    const whenFiles = Array.isArray(args.whenFiles)
+      ? args.whenFiles.filter((item): item is string => typeof item === "string")
+      : undefined;
+    try {
+      const memory = await org.updateCloudMemory(
+        memoryId,
+        {
+          ...(typeof args.slug === "string" ? { slug: args.slug } : {}),
+          ...(typeof args.summary === "string" ? { summary: args.summary } : {}),
+          ...(typeof args.body === "string" ? { body: args.body } : {}),
+          ...(typeof args.rationale === "string" ? { rationale: args.rationale } : {}),
+          ...(scope ? { scope } : {}),
+          ...(args.projectId === null || typeof args.projectId === "string"
+            ? { projectId: args.projectId }
+            : {}),
+          ...(args.targetUserId === null || typeof args.targetUserId === "string"
+            ? { targetUserId: args.targetUserId }
+            : {}),
+          ...(whenFiles ? { whenFiles } : {}),
+        },
+        {
+          userId: caller.owner,
+          displayName: caller.login || caller.owner,
+          avatarUrl: null,
+        },
+        caller.watcher,
+      );
+      return memory
+        ? Response.json({ memory })
+        : Response.json({ error: "Cloud memory not found." }, { status: 404 });
+    } catch (error) {
+      return Response.json(
+        { error: error instanceof Error ? error.message : "Could not update cloud memory." },
+        { status: 400 },
+      );
+    }
+  },
+};
+
+const archiveMemory: ThreadTool = {
+  name: "d7_archive_memory",
+  description: "Archive an obsolete Dockyard 7 cloud memory so it stops injecting into threads.",
+  annotations: { idempotentHint: true, destructiveHint: false },
+  inputSchema: {
+    type: "object",
+    properties: {
+      memoryId: { type: "string", minLength: 1 },
+      reason: { type: "string", maxLength: 500 },
+    },
+    required: ["memoryId"],
+    additionalProperties: false,
+  },
+  async execute(org, caller, args) {
+    const memoryId = typeof args.memoryId === "string" ? args.memoryId.trim() : "";
+    if (!memoryId) return Response.json({ error: "memoryId is required." }, { status: 400 });
+    const memory = await org.archiveCloudMemory(
+      memoryId,
+      typeof args.reason === "string" ? args.reason : null,
+      {
+        userId: caller.owner,
+        displayName: caller.login || caller.owner,
+        avatarUrl: null,
+      },
+      caller.watcher,
+    );
+    return memory
+      ? Response.json({ memory })
+      : Response.json({ error: "Cloud memory not found." }, { status: 404 });
+  },
+};
+
+const restoreMemory: ThreadTool = {
+  name: "d7_restore_memory",
+  description: "Restore an archived Dockyard 7 cloud memory.",
+  annotations: { idempotentHint: true, destructiveHint: false },
+  inputSchema: {
+    type: "object",
+    properties: {
+      memoryId: { type: "string", minLength: 1 },
+    },
+    required: ["memoryId"],
+    additionalProperties: false,
+  },
+  async execute(org, caller, args) {
+    const memoryId = typeof args.memoryId === "string" ? args.memoryId.trim() : "";
+    if (!memoryId) return Response.json({ error: "memoryId is required." }, { status: 400 });
+    try {
+      const memory = await org.restoreCloudMemory(
+        memoryId,
+        {
+          userId: caller.owner,
+          displayName: caller.login || caller.owner,
+          avatarUrl: null,
+        },
+        caller.watcher,
+      );
+      return memory
+        ? Response.json({ memory })
+        : Response.json({ error: "Cloud memory not found." }, { status: 404 });
+    } catch (error) {
+      return Response.json(
+        { error: error instanceof Error ? error.message : "Could not restore cloud memory." },
+        { status: 409 },
+      );
+    }
+  },
+};
+
 const tools = [
   watch(true),
   watch(false),
@@ -336,6 +608,12 @@ const tools = [
   getProject,
   createProject,
   updateProject,
+  listMemories,
+  getMemory,
+  addMemory,
+  updateMemory,
+  archiveMemory,
+  restoreMemory,
 ];
 export const threadToolCatalog = tools.map(({ execute: _, ...tool }) => tool);
 

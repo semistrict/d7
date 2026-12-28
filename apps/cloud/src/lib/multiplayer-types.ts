@@ -1,12 +1,16 @@
+import type { CloudMemory } from "@t3tools/contracts/cloudMemories";
 import type { CloudProject } from "@t3tools/contracts/cloudProjects";
 import type {
+  ThreadAccessMode,
+  ThreadAccessRole,
   WorkstreamCoordinator,
   WorkstreamRevision,
+  WorkstreamThreadDefaults,
   WorkstreamThreadReport,
   WorkstreamThreadStatus,
 } from "@t3tools/contracts/workstreams";
 
-export type { WorkstreamCoordinator };
+export type { ThreadAccessMode, ThreadAccessRole, WorkstreamCoordinator, WorkstreamThreadDefaults };
 
 export type WorkstreamStatus = "active" | "paused" | "completed" | "archived";
 export type WorkstreamTemplate = "feature" | "migration" | "bug_sweep" | "research" | "custom";
@@ -17,8 +21,6 @@ export type WorkstreamTaskFilingState = "pending" | "filed";
 export type WorkstreamTaskTriggerKind = "immediate" | "at_time" | "after_task";
 export type WorkstreamTaskGateMode = "none" | "warn_on_failing_checks";
 export type WorkstreamTaskScheduleState = "none" | "waiting" | "scheduled" | "ready" | "paused";
-export type ThreadAccessMode = "private" | "org_view" | "org_collaborate";
-export type ThreadAccessRole = "owner" | "collaborate" | "view" | "none";
 export type ThreadAccessRequestStatus = "pending" | "approved" | "declined";
 export type ThreadAccessRequestedRole = "view" | "collaborate";
 export type ThreadPromptSuggestionStatus = "pending" | "sent" | "dismissed";
@@ -132,6 +134,7 @@ export interface WorkstreamSummary extends WorkstreamRevision {
   readonly teamId: string | null;
   readonly teamSlug: string | null;
   readonly projectRepos?: ReadonlyArray<string>;
+  readonly threadDefaults?: WorkstreamThreadDefaults | null;
   readonly participantUserIds: ReadonlyArray<string>;
   readonly participantTeamIds: ReadonlyArray<string>;
   readonly taskCount: number;
@@ -323,6 +326,7 @@ export type MultiplayerLiveServerEvent =
       readonly type: "snapshot";
       readonly workstreams: ReadonlyArray<WorkstreamSummary>;
       readonly projects?: ReadonlyArray<CloudProject>;
+      readonly memories?: ReadonlyArray<CloudMemory>;
       readonly peers: ReadonlyArray<OrgPresencePeer>;
       readonly threadAccess: ReadonlyArray<ThreadAccessSummary>;
       readonly mentions: ReadonlyArray<OrgMentionNotification>;
@@ -335,6 +339,8 @@ export type MultiplayerLiveServerEvent =
   | { readonly type: "peers"; readonly peers: ReadonlyArray<OrgPresencePeer> }
   | { readonly type: "project.upserted"; readonly project: CloudProject }
   | { readonly type: "project.deleted"; readonly projectId: string }
+  | { readonly type: "memory.upserted"; readonly memory: CloudMemory }
+  | { readonly type: "memory.deleted"; readonly memoryId: string }
   | { readonly type: "workstream.upserted"; readonly workstream: WorkstreamSummary }
   | {
       readonly type: "workstream.deleted";
