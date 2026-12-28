@@ -167,6 +167,10 @@ import { settingsTargetsAtom } from "../settings/EnvironmentPicker.tsx";
 import { ThreadTerminalScreen } from "../terminal/ThreadTerminalScreen.tsx";
 import { useThreadTerminalMenu } from "../terminal/useThreadTerminalMenu.ts";
 import { ChildThreadApprovals } from "./ChildThreadApprovals.tsx";
+import {
+  useNitroThreadUserQuestions,
+  type NitroUserInputItemsByRequestId,
+} from "./AnsweredQuestionSheet.tsx";
 import { Composer, insertComposerCitation, useComposerQuoteLocked } from "./Composer.tsx";
 import { useThreadContentInsets, useTimelineEmbedWidth } from "./embedWidth.ts";
 import { GitOverviewScreen } from "./git/GitOverviewScreen.tsx";
@@ -2156,6 +2160,22 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
 
   const quoteLocked = useComposerQuoteLocked(threadRef);
   const canQuote = canQuoteBase && !quoteLocked;
+  const threadUserQuestions = useNitroThreadUserQuestions(environmentId, threadId);
+  const userInputItemsByRequestId = useMemo<NitroUserInputItemsByRequestId>(() => {
+    const map = new Map<
+      import("@t3tools/contracts/baseSchemas").RuntimeRequestId,
+      Extract<
+        import("@t3tools/contracts/orchestrationV2").OrchestrationV2TurnItem,
+        { readonly type: "user_input_request" }
+      >
+    >();
+    for (const projected of items) {
+      if (projected.item.type === "user_input_request") {
+        map.set(projected.item.requestId, projected.item);
+      }
+    }
+    return map;
+  }, [items]);
 
   const actions = useMemo<TimelineActions>(
     () => ({
@@ -2201,8 +2221,21 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
           environmentId,
           input: { threadId },
         }),
+      threadUserQuestions,
+      userInputItemsByRequestId,
     }),
-    [canQuote, canQuoteBase, cwd, environmentId, foldExpansion, openAgents, threadId, threadRef],
+    [
+      canQuote,
+      canQuoteBase,
+      cwd,
+      environmentId,
+      foldExpansion,
+      openAgents,
+      threadId,
+      threadRef,
+      threadUserQuestions,
+      userInputItemsByRequestId,
+    ],
   );
 
   const timeline = useMemo(

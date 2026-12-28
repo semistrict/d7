@@ -21,6 +21,12 @@ import {
   resolveUserMessagePresentation,
   splitUserMessageFileQuotes,
 } from "@t3tools/client-runtime/user-message";
+import {
+  resolveAnsweredQuestionMessage,
+  type AnsweredQuestionPresentation,
+} from "@t3tools/client-runtime/user-question";
+import { AnsweredQuestionCard } from "./AnsweredQuestionCard";
+import type { QuestionDialogTarget } from "./UserQuestionDetailDialog";
 import { DockyardMemberAvatar, formatDockyardMemberLabel } from "../cloud/DockyardMemberAvatar";
 import { useDockyardContext } from "../cloud/DockyardOrgSwitcher";
 import { Link } from "@tanstack/react-router";
@@ -457,8 +463,20 @@ function UserVideoAttachment({
   );
 }
 
+const EMPTY_USER_QUESTIONS: ReadonlyArray<
+  import("@t3tools/contracts/userQuestion").UserQuestionRecord
+> = [];
+const EMPTY_USER_INPUT_ITEMS = new Map<
+  import("@t3tools/contracts/baseSchemas").RuntimeRequestId,
+  Extract<
+    import("@t3tools/contracts/orchestrationV2").OrchestrationV2TurnItem,
+    { readonly type: "user_input_request" }
+  >
+>();
+
 export function UserMessageRow({ row }: { row: Extract<TimelineRow, { kind: "message" }> }) {
   const ctx = use(TimelineRowCtx);
+  const m = useMessages();
   const item = row.projectedItem?.item;
   const modelSwitch = item?.type === "user_message" ? item.modelSwitch : undefined;
   const note = useModelSwitchNote(ctx.activeThreadEnvironmentId, modelSwitch);
@@ -478,6 +496,15 @@ export function UserMessageRow({ row }: { row: Extract<TimelineRow, { kind: "mes
         onOpenThread={ctx.onOpenThread}
       />
     ) : null;
+  const answeredQuestion =
+    specialRow === null
+      ? resolveAnsweredQuestionMessage({
+          message: row.message,
+          userQuestions: ctx.threadUserQuestions ?? EMPTY_USER_QUESTIONS,
+          userInputItemsByRequestId: ctx.userInputItemsByRequestId ?? EMPTY_USER_INPUT_ITEMS,
+          resolve: m,
+        })
+      : null;
   return (
     <>
       {item?.type === "user_message" && item.freshContext ? <FreshSessionRow /> : null}
@@ -486,12 +513,108 @@ export function UserMessageRow({ row }: { row: Extract<TimelineRow, { kind: "mes
           {specialRow}
           {note ? <div className="flex justify-end pe-1 pt-1">{note}</div> : null}
         </>
+      ) : answeredQuestion !== null ? (
+        <AnsweredQuestionMessageRow row={row} presentation={answeredQuestion} note={note} />
       ) : resolveUserMessagePresentation(row.message).attribution === "automation" ? (
         <AutomationMessageRow row={row} note={note} />
       ) : (
         <UserTimelineRow row={row} note={note} />
       )}
     </>
+  );
+}
+
+function AnsweredQuestionMessageRow({
+  row,
+  presentation,
+  note,
+}: {
+  readonly row: Extract<TimelineRow, { kind: "message" }>;
+  readonly presentation: AnsweredQuestionPresentation;
+  readonly note: ReactNode;
+}) {
+  const ctx = use(TimelineRowCtx);
+  const gt = useGT();
+  const m = useMessages();
+  const ownerAuthorFromContext = use(OwnerMessageAuthorContext);
+  const author = ownerAuthorFromContext ?? gt({ context: "author of the user's own message" })`You`;
+  const dialogTarget: QuestionDialogTarget | null =
+    presentation.record !== null
+      ? {
+          kind: "record",
+          environmentId: ctx.activeThreadEnvironmentId,
+          question: presentation.record,
+          showThreadLink: false,
+        }
+      : presentation.editableQuestions.length > 0 && ctx.threadRef !== null
+        ? {
+            kind: "native",
+            environmentId: ctx.activeThreadEnvironmentId,
+            threadId: ctx.threadRef.threadId,
+            questions: presentation.editableQuestions,
+            currentAnswers: presentation.currentAnswers,
+          }
+        : null;
+  const revertTurnCount = row.revertTurnCount;
+  const footerActions = (
+    <div
+      className={cn(
+        "flex justify-end",
+        note ? "max-w-full shrink-0" : "w-full max-w-[min(85%,36rem)] pe-1",
+        ACTIONS_REVEAL_CLASS_NAME,
+      )}
+    >
+      <div className="flex shrink-0 items-center justify-end gap-x-2 gap-y-0.5">
+        <SharedTooltipTrigger
+          render={<p className="text-muted-foreground text-xs tabular-nums" />}
+          label={formatChatTimestampTooltip(row.message.createdAt, ctx.timestampFormat, m)}
+        >
+          {formatDayAwareTimestamp(
+            row.message.createdAt,
+            ctx.timestampFormat,
+            undefined,
+            undefined,
+            m,
+          )}
+        </SharedTooltipTrigger>
+        <div className="flex items-center gap-0.5">
+          {typeof revertTurnCount === "number" && (
+            <RevertUserMessageButton turnCount={revertTurnCount} messageId={row.message.id} />
+          )}
+          {row.projectedItem ? <ForkFromMessageButton projectedItem={row.projectedItem} /> : null}
+          {row.message.text ? <MessageCopyButton text={row.message.text} variant="ghost" /> : null}
+        </div>
+      </div>
+    </div>
+  );
+  return (
+    <div className="flex flex-col items-end gap-1">
+      <UserMessageDeliveryMarker row={row} />
+      <div className="w-full">
+        <AnsweredQuestionCard
+          environmentId={ctx.activeThreadEnvironmentId}
+          presentation={presentation}
+          canOpen={dialogTarget !== null && ctx.onOpenQuestionDialog !== undefined}
+          canOperate={ctx.canOperateThread}
+          onOpen={
+            dialogTarget !== null && ctx.onOpenQuestionDialog !== undefined
+              ? () => ctx.onOpenQuestionDialog?.(dialogTarget)
+              : undefined
+          }
+          heading={<MessageAuthorHeading>{author}</MessageAuthorHeading>}
+          footer={
+            note ? (
+              <div className="flex w-full max-w-[min(85%,36rem)] min-w-0 flex-wrap-reverse items-center justify-end gap-x-2 pe-1">
+                {footerActions}
+                {note}
+              </div>
+            ) : (
+              footerActions
+            )
+          }
+        />
+      </div>
+    </div>
   );
 }
 

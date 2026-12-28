@@ -21,6 +21,7 @@ import {
 } from "@t3tools/shared/composerContextReferences";
 import { filePreviewKind } from "@t3tools/shared/filePreview";
 import { imageMimeType } from "@t3tools/shared/image";
+import { parseAnsweredQuestionMessageId } from "@t3tools/shared/questionAnswers";
 import { isFileQuoteReviewComment } from "@t3tools/shared/reviewCommentFormat";
 import { voiceMessageDuration } from "@t3tools/shared/speech";
 import { videoMimeType } from "@t3tools/shared/video";
@@ -277,6 +278,7 @@ export function resolveUserMessageGrouping(
 ) {
   const isGroupableHuman = (value: GroupableUserMessage | undefined) => {
     if (value?.role !== "user") return false;
+    if (parseAnsweredQuestionMessageId(value.id) !== null) return false;
     const pres = resolveUserMessagePresentation(value, options);
     return pres.attribution === null || pres.attribution === "collaborator";
   };

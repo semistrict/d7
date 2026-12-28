@@ -1,7 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import { sortUserQuestions } from "@t3tools/client-runtime/user-question";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
-import type { UserQuestionRecord } from "@t3tools/contracts/userQuestion";
+import type { UserQuestionId, UserQuestionRecord } from "@t3tools/contracts/userQuestion";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 
@@ -13,6 +13,8 @@ export interface ScopedUserQuestion {
   readonly environmentId: EnvironmentId;
   readonly question: UserQuestionRecord;
 }
+
+const EMPTY_USER_QUESTIONS: ReadonlyArray<UserQuestionRecord> = [];
 
 const connectedEnvironmentIdsAtom = Atom.make((get) => {
   const ids: Array<EnvironmentId> = [];
@@ -60,6 +62,58 @@ const allUserQuestionsAtom = Atom.make((get): ReadonlyArray<ScopedUserQuestion> 
 
 export function useAllUserQuestions(): ReadonlyArray<ScopedUserQuestion> {
   return useAtomValue(allUserQuestionsAtom);
+}
+
+const EMPTY_THREAD_QUESTIONS_ATOM =
+  Atom.make<ReadonlyArray<UserQuestionRecord>>(EMPTY_USER_QUESTIONS);
+
+const threadUserQuestionsAtom = Atom.family((key: string) =>
+  Atom.make((get): ReadonlyArray<UserQuestionRecord> => {
+    const separator = key.indexOf(":");
+    if (separator === -1) return EMPTY_USER_QUESTIONS;
+    const environmentId = key.slice(0, separator) as EnvironmentId;
+    const threadId = key.slice(separator + 1) as ThreadId;
+    const result = get(serverEnvironment.userQuestionsLive({ environmentId, input: {} }));
+    if (!AsyncResult.isSuccess(result)) return EMPTY_USER_QUESTIONS;
+    const matching = result.value.filter((question) => question.threadId === threadId);
+    return matching.length === 0 ? EMPTY_USER_QUESTIONS : matching;
+  }),
+);
+
+export function useThreadUserQuestions(
+  environmentId: EnvironmentId,
+  threadId: ThreadId | null,
+): ReadonlyArray<UserQuestionRecord> {
+  return useAtomValue(
+    threadId === null
+      ? EMPTY_THREAD_QUESTIONS_ATOM
+      : threadUserQuestionsAtom(`${environmentId}:${threadId}`),
+  );
+}
+
+const NO_QUESTION_RECORD_ATOM = Atom.make<UserQuestionRecord | null>(null);
+
+const userQuestionRecordAtom = Atom.family((key: string) =>
+  Atom.make((get): UserQuestionRecord | null => {
+    const separator = key.indexOf("\0");
+    if (separator === -1) return null;
+    const environmentId = key.slice(0, separator) as EnvironmentId;
+    const questionId = key.slice(separator + 1) as UserQuestionId;
+    const result = get(serverEnvironment.userQuestionsLive({ environmentId, input: {} }));
+    if (!AsyncResult.isSuccess(result)) return null;
+    return result.value.find((question) => question.id === questionId) ?? null;
+  }),
+);
+
+export function useUserQuestionRecord(
+  environmentId: EnvironmentId,
+  questionId: UserQuestionId | null,
+): UserQuestionRecord | null {
+  return useAtomValue(
+    questionId === null
+      ? NO_QUESTION_RECORD_ATOM
+      : userQuestionRecordAtom(`${environmentId}\0${questionId}`),
+  );
 }
 
 const threadQuestionBadgeAtom = Atom.family((key: string) =>

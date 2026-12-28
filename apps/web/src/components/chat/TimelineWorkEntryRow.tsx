@@ -6,6 +6,9 @@ import {
   getQuestionTextPreview,
   userInputRequestQuestions,
 } from "@t3tools/client-runtime/work-log/user-input";
+import { normalizeRawQuestionAnswers } from "@t3tools/client-runtime/user-question";
+import { AnsweredQuestionEntries } from "./AnsweredQuestionCard";
+import type { QuestionDialogTarget } from "./UserQuestionDetailDialog";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE,
@@ -52,13 +55,13 @@ import {
   ChevronRightIcon,
   CircleAlertIcon,
   ExternalLinkIcon,
+  PencilIcon,
   XIcon,
   RotateCcwIcon,
 } from "lucide-react";
 import type { SideThreadOpenIntent } from "@t3tools/client-runtime/side-thread";
 import { Button, InlineButton } from "../ui/button";
 import { SideThreadsOpenContext, useSideThreadTrigger } from "../../hooks/useSideThreadTrigger";
-import { useAssetUrls } from "../../assets/assetUrls";
 import { observeResize } from "../../lib/observeResize";
 import { useThreadTitle } from "../../state/threadTitles";
 import { useAtomValue } from "@effect/atom-react";
@@ -609,6 +612,33 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
         m,
       ).preview
     : null;
+  const questionDialogTarget: QuestionDialogTarget | null = (() => {
+    if (!workEntry.questionAnswer || !ctx.onOpenQuestionDialog) return null;
+    const requestId =
+      item?.type === "user_input_request" ? item.requestId : workEntry.questionAnswer.requestId;
+    const matchedRecord = ctx.threadUserQuestions?.find(
+      (candidate) => candidate.requestId === requestId,
+    );
+    if (matchedRecord) {
+      return {
+        kind: "record",
+        environmentId: ctx.activeThreadEnvironmentId,
+        question: matchedRecord,
+        showThreadLink: false,
+      };
+    }
+    const questions = userInputRequestQuestions(workEntry.structuredPayload);
+    if (questions && questions.length > 0 && ctx.threadRef !== null) {
+      return {
+        kind: "native",
+        environmentId: ctx.activeThreadEnvironmentId,
+        threadId: ctx.threadRef.threadId,
+        questions,
+        currentAnswers: normalizeRawQuestionAnswers(questions, workEntry.questionAnswer.answers),
+      };
+    }
+    return null;
+  })();
   const viewedImagePath = workEntryViewedImagePath(workEntry);
   const payload = workEntry.structuredPayload;
   const mcpSignIn =
@@ -867,6 +897,22 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
               className="leading-6"
             />
           ) : null}
+          {questionDialogTarget !== null && ctx.onOpenQuestionDialog ? (
+            <button
+              type="button"
+              className="shrink-0 cursor-pointer rounded-sm text-xs font-medium text-muted-foreground opacity-0 transition-opacity hover:text-foreground hover:underline focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring group-hover/timeline-row:opacity-100 group-focus-within/timeline-row:opacity-100 pointer-coarse:opacity-100"
+              aria-label={
+                ctx.canOperateThread ? gt`Reopen or change answer` : gt`View question details`
+              }
+              onClick={(event) => {
+                event.stopPropagation();
+                ctx.onOpenQuestionDialog?.(questionDialogTarget);
+              }}
+              onKeyDown={stopRowToggle}
+            >
+              {ctx.canOperateThread ? <T>Re-answer</T> : <T>Details</T>}
+            </button>
+          ) : null}
           {createdThread ? (
             <button
               type="button"
@@ -940,6 +986,11 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
           revealRef={findRevealRef(() => {
             if (!expanded) toggleExpanded();
           })}
+          onOpenDialog={
+            questionDialogTarget !== null && ctx.onOpenQuestionDialog !== undefined
+              ? () => ctx.onOpenQuestionDialog?.(questionDialogTarget)
+              : undefined
+          }
         />
       ) : null}
       {expanded && isReasoning ? <ReasoningTraceContent entries={[workEntry]} /> : null}
@@ -989,67 +1040,48 @@ function QuestionAnswerHistory({
   questions,
   hidden,
   revealRef,
+  onOpenDialog,
 }: {
   answer: import("@t3tools/contracts/providerPolicy").UserInputAttachmentAnswerPayload;
   questions: ReturnType<typeof userInputRequestQuestions>;
   hidden: boolean;
   revealRef: ReturnType<typeof findRevealRef>;
+  onOpenDialog?: (() => void) | undefined;
 }) {
-  const { activeThreadEnvironmentId } = use(TimelineRowCtx);
+  const { activeThreadEnvironmentId, canOperateThread } = use(TimelineRowCtx);
   const { entries } = getQuestionAnswerHistory(answer, questions, useMessages());
-  const attachments = Object.values(answer.attachmentsByQuestionId).flat();
-  const resources = attachments.map((attachment) => ({
-    _tag: "attachment" as const,
-    attachmentId: attachment.id,
+  const mappedEntries = entries.map((entry) => ({
+    id: entry.id,
+    header: entry.header,
+    question: entry.question ?? "",
+    answerText: entry.text,
+    selectedOptionLabels: entry.selectedOptionLabels,
+    customAnswerText: entry.customAnswerText,
+    noneSelected: entry.noneSelected,
+    attachments: entry.attachments,
   }));
-  const urls = useAssetUrls(activeThreadEnvironmentId, resources);
   return (
     // Mounted while find is open so a collapsed card's matches exist; `beforematch` does not bubble.
     <div
       ref={revealRef}
       hidden={hidden}
-      className="ms-7.5 mt-2 space-y-2"
+      className="ms-7.5 mt-2 rounded-xl border border-border/65 bg-card/70 p-3 select-text"
       onClick={stopRowToggle}
       data-thread-find-text="true"
     >
-      {entries.map((entry) => {
-        return (
-          <div key={entry.id} className="space-y-1">
-            {answer.questionTextById?.[entry.id] ? (
-              <p className="whitespace-pre-wrap text-sm text-muted-foreground">
-                {answer.questionTextById[entry.id]}
-              </p>
-            ) : null}
-            {entry.text ? (
-              <p className="ms-3 whitespace-pre-wrap text-sm text-muted-foreground">{entry.text}</p>
-            ) : null}
-            <div className="flex flex-wrap gap-2">
-              {entry.attachments.map((attachment) => {
-                const url = urls[attachments.indexOf(attachment)];
-                return (
-                  <a
-                    key={attachment.id}
-                    href={url ?? undefined}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="text-sm underline"
-                  >
-                    {attachment.type === "image" && url ? (
-                      <img
-                        src={url}
-                        alt={attachment.name}
-                        className="h-20 max-w-32 rounded object-contain"
-                      />
-                    ) : (
-                      attachment.name
-                    )}
-                  </a>
-                );
-              })}
-            </div>
-          </div>
-        );
-      })}
+      <AnsweredQuestionEntries
+        environmentId={activeThreadEnvironmentId}
+        entries={mappedEntries}
+        compact
+      />
+      {onOpenDialog ? (
+        <div className="mt-2.5 flex justify-end border-t border-border/45 pt-2">
+          <Button type="button" size="xs" variant="outline" onClick={onOpenDialog}>
+            <PencilIcon aria-hidden />
+            {canOperateThread ? <T>Reopen or change answer</T> : <T>View question</T>}
+          </Button>
+        </div>
+      ) : null}
     </div>
   );
 }
