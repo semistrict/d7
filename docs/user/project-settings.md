@@ -50,7 +50,20 @@ Enable automatic cleanup in **Settings → Worktrees → Cleanup** (off by defau
 
 ## Hotbed sessions
 
-To bind a Hotbed session to each thread, configure [MCP tool hooks](tools.md#mcp-tool-hooks) on the environment. Installing the Hotbed skill alone leaves automatic session management off.
+When the environment has the Hotbed CLI on its path and the `hotbed-session-start` skill in `~/.agents/skills`, the first prompt in a Git checkout starts or reuses a Hotbed session for that thread.
+The agent gets the Hotbed briefing at startup and when the provider session reopens.
+Later prompts renew the binding.
+If Hotbed is unavailable, the turn can still run.
+
+Settling, archiving or deleting the thread ends its managed session, stops its commands and releases its workspaces.
+Closing the app or stopping the provider leaves the session available until Hotbed’s idle timeout.
+Sending another prompt after reopening the thread starts a session again.
+Manually started sessions and sessions shared through a worktree stay open.
+
+Disable the skill for a project or thread to skip automatic starts there.
+Set `T3CODE_HOTBED=0` on the server to disable automatic management or `T3CODE_HOTBED=1` to enable it without installing the skill.
+Restart the server after changing its environment or installing Hotbed.
+An explicit `HOTBED_SESSION` or the [standalone Hotbed hooks](tools.md#mcp-tool-hooks) takes precedence.
 
 Dockyard manages hosted Hotbed workspaces separately. Once all threads sharing a VM settle or are archived and their work finishes, Dockyard saves a snapshot and releases the VM. Returning to the thread restores the snapshot.
 

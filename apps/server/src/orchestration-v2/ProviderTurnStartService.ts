@@ -1851,6 +1851,20 @@ export const layer: Layer.Layer<
       const wasLive = yield* providerSessions.isLive(providerSessionId);
       const opensFreshSession =
         brokenNativeThread && providerThread.nativeThreadRef !== null && !wasLive;
+      const slashCommand = isSlashCommandMessage(providerMessage);
+      const hookTurn: SessionHooks.Turn | undefined =
+        !slashCommand && !isCompactionCommandMessage(providerMessage) && resolvedRuntimePolicy.cwd
+          ? {
+              thread: projection.thread,
+              cwd: resolvedRuntimePolicy.cwd,
+              model: run.modelSelection.model,
+              source:
+                projection.providerTurns.length === 0 ? "startup" : wasLive ? "continue" : "resume",
+            }
+          : undefined;
+      // Eager MCP servers can bind a session themselves as soon as the provider opens.
+      const preparedContext = hookTurn ? yield* hooks.prepare(hookTurn) : undefined;
+      if (preparedContext !== undefined && !(yield* isCurrentAttemptInStatus("starting"))) return;
       const sessionResult = yield* Effect.result(
         providerSessions.open({
           threadId: projection.thread.id,
@@ -2105,20 +2119,9 @@ export const layer: Layer.Layer<
       });
       let effectiveHandoffs = handoffs;
       let resumeFellBack = false;
-      const slashCommand = isSlashCommandMessage(providerMessage);
       let hookContext = "";
-      if (
-        !slashCommand &&
-        !isCompactionCommandMessage(providerMessage) &&
-        resolvedRuntimePolicy.cwd
-      ) {
-        const output = yield* hooks.start({
-          thread: projection.thread,
-          cwd: resolvedRuntimePolicy.cwd,
-          model: run.modelSelection.model,
-          source:
-            projection.providerTurns.length === 0 ? "startup" : wasLive ? "continue" : "resume",
-        });
+      if (hookTurn) {
+        const output = yield* hooks.start(hookTurn);
         if (output.blocked) {
           yield* settleStartFailure({
             signal: "session-hook-blocked",
@@ -2127,7 +2130,7 @@ export const layer: Layer.Layer<
           });
           return;
         }
-        hookContext = output.context;
+        hookContext = [preparedContext, output.context].filter(Boolean).join("\n\n");
         if (!(yield* isCurrentAttemptInStatus("starting"))) return;
       }
       const goalDriver =

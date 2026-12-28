@@ -480,7 +480,9 @@ export const layerProduction = Layer.mergeAll(
   layerAgentSessionImporterProvided,
   EffectOutbox.layerPruneWorker.pipe(Layer.provide(EffectOutbox.layer)),
 ).pipe(
-  Layer.provide(SessionHooks.layer.pipe(Layer.provide(ProjectStore.layer))),
+  Layer.provide(
+    SessionHooks.layer.pipe(Layer.provide(Layer.merge(ProjectStore.layer, ProcessRunner.layer))),
+  ),
   Layer.provide(ResourceCleanupService.layer.pipe(Layer.provide(layerScheduledTaskProvided))),
   Layer.provideMerge(layerLeaves),
   Layer.provideMerge(layerProjectService),

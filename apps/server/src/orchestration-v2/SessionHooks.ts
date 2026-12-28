@@ -15,6 +15,7 @@ import * as Schema from "effect/Schema";
 import { makeMcpConnections } from "../mcp/McpConnections.ts";
 import { resolveAgentTools } from "../mcp/resolveAgentTools.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
+import * as HotbedSessions from "./HotbedSessions.ts";
 import { ProjectStoreV2 } from "./ProjectStore.ts";
 import { ProjectionStoreV2 } from "./ProjectionStore.ts";
 
@@ -22,7 +23,7 @@ type Hooks = NonNullable<ServerSettings["hooks"]>;
 type Handler = NonNullable<Hooks["SessionStart"]>[number]["hooks"][number];
 type EventName = keyof Hooks;
 type Fields = Readonly<Record<string, string>>;
-interface Turn {
+export interface Turn {
   readonly thread: OrchestrationV2AppThread;
   readonly cwd: string;
   readonly model: string;
@@ -75,13 +76,18 @@ interface Outcome {
 const empty: Outcome = { context: "" };
 
 export class SessionHooks extends Context.Reference<{
+  readonly prepare: (turn: Turn) => Effect.Effect<string | undefined>;
   readonly start: (turn: Turn) => Effect.Effect<Outcome>;
   readonly end: (
     threadId: ThreadId,
     reason: "settled" | "archived" | "deleted" | "other",
   ) => Effect.Effect<void>;
 }>("t3/orchestration-v2/SessionHooks", {
-  defaultValue: () => ({ start: () => Effect.succeed(empty), end: () => Effect.void }),
+  defaultValue: () => ({
+    prepare: () => Effect.undefined,
+    start: () => Effect.succeed(empty),
+    end: () => Effect.void,
+  }),
 }) {}
 
 export const layer = Layer.effect(
@@ -90,6 +96,7 @@ export const layer = Layer.effect(
     const settings = yield* ServerSettingsService;
     const projects = yield* ProjectStoreV2;
     const threads = yield* ProjectionStoreV2;
+    const hotbed = yield* HotbedSessions.automatic;
     const connections = yield* makeMcpConnections(McpProtocol.v2025_11_25);
 
     const call = Effect.fn("SessionHooks.call")(function* (
@@ -205,6 +212,17 @@ export const layer = Layer.effect(
     });
 
     return SessionHooks.of({
+      prepare: Effect.fn("SessionHooks.prepare")(function* ({ thread, cwd, source, model }) {
+        if (!hotbed || isMiniOrbThreadId(thread.id)) return undefined;
+        const config = yield* settings.getSettings.pipe(Effect.orElseSucceed(() => undefined));
+        if (!config || !HotbedSessions.enabled(config, thread)) return undefined;
+        const context = yield* hotbed
+          .start(thread.id, cwd, model, source === "continue")
+          .pipe(Effect.orElseSucceed(() => undefined));
+        if (context !== undefined) return context;
+        yield* Effect.logWarning("Could not start Hotbed session", { threadId: thread.id });
+        return "";
+      }),
       start: Effect.fn("SessionHooks.start")(function* ({ thread, cwd, source, model }) {
         if (isMiniOrbThreadId(thread.id)) return empty;
         const config = yield* settings.getSettings.pipe(Effect.orElseSucceed(() => undefined));
@@ -223,6 +241,10 @@ export const layer = Layer.effect(
         function* (threadId, reason) {
           if (isMiniOrbThreadId(threadId)) return;
           const config = yield* settings.getSettings;
+          if (hotbed && !HotbedSessions.usesAdapter(config)) {
+            const ended = yield* hotbed.end(threadId).pipe(Effect.orElseSucceed(() => false));
+            if (!ended) yield* Effect.logWarning("Could not close Hotbed session", { threadId });
+          }
           if (!config.hooks?.SessionEnd?.length) return;
           const thread = yield* threads.getThread(threadId);
           const cwd =

@@ -8101,7 +8101,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       (command.type === "thread.archive" || command.type === "thread.settle") &&
       thread.archivedAt === null &&
       thread.settledOverride !== "settled" &&
-      detachSessionIds.size > 0
+      // A provider can detach or fail to open after the thread's start hooks ran.
+      (detachSessionIds.size > 0 ||
+        (yield* projectionStore.getRunCount(command.threadId).pipe(mapDispatchError(command))) > 0)
     ) {
       yield* Ref.update(effects, (existing) => [
         ...existing,

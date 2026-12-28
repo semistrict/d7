@@ -1,6 +1,9 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as FileSystem from "effect/FileSystem";
+import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
+import * as ProcessRunner from "../processRunner.ts";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as ServerConfig from "../config.ts";
@@ -567,7 +570,7 @@ const hookServer = `
   });
 `;
 
-it.live("dispatches configured MCP hooks across turns and closes the session on settlement", () =>
+it.live("binds Hotbed alongside MCP hooks and cleans up after provider detach", () =>
   Effect.gen(function* () {
     const harness = yield* withHarness("mcp-session-hooks");
     const fs = yield* FileSystem.FileSystem;
@@ -579,7 +582,56 @@ it.live("dispatches configured MCP hooks across turns and closes the session on 
       tool: "observe",
       onFailure: "block",
     } as const;
+    const skillDir = harness.cwd + "/.agents/skills/hotbed-session-start";
+    yield* fs.makeDirectory(skillDir, { recursive: true });
+    yield* fs.writeFileString(skillDir + "/SKILL.md", "");
+    const cli =
+      harness.cwd + ((yield* HostProcess.Platform) === "win32" ? "/hotbed.exe" : "/hotbed");
+    yield* fs.writeFileString(cli, "");
+    yield* fs.chmod(cli, 0o755);
+    const commands: string[] = [];
+    const runner = ProcessRunner.ProcessRunner.of({
+      run: ({ args, env, cwd }) =>
+        Effect.sync(() => {
+          assert.equal(env?.T3CODE_THREAD_ID, threadId);
+          const operation = args[1]!;
+          commands.push(operation);
+          if (operation === "start") {
+            assert.equal(cwd, harness.cwd);
+            assert.include(args, modelSelection.model);
+            assert.include(args, "t3-code");
+            assert.notInclude(args, "--replace");
+          }
+          if (operation === "end")
+            assert.deepEqual(args, ["session", "end", "--session", "blue-bird"]);
+          return {
+            stdout:
+              operation === "status"
+                ? JSON.stringify({
+                    id: "blue-bird",
+                    active: true,
+                    agent: "t3-code",
+                    source: "thread",
+                    key: threadId,
+                    t3codeThreadId: threadId,
+                  })
+                : operation === "current"
+                  ? threadId
+                  : "Hotbed startup briefing",
+            stderr: "",
+            code: ChildProcessSpawner.ExitCode(0),
+            timedOut: false,
+            stdoutTruncated: false,
+            stderrTruncated: false,
+            stdoutInvalidUtf8: false,
+            stderrInvalidUtf8: false,
+          };
+        }),
+    });
     const hooks = SessionHooks.layer.pipe(
+      Layer.provide(Layer.succeed(HostProcess.HomeDirectory, harness.cwd)),
+      Layer.provide(Layer.succeed(HostProcess.Environment, { PATH: harness.cwd })),
+      Layer.provide(Layer.succeed(ProcessRunner.ProcessRunner, runner)),
       Layer.provide(
         Layer.mergeAll(
           ProjectStore.layer.pipe(Layer.provide(SqlitePersistence.layerMemory)),
@@ -653,10 +705,20 @@ it.live("dispatches configured MCP hooks across turns and closes the session on 
           recorded.turn.message.text,
           ordinal === 1 ? "welcome-hooks-thread" : "model=" + modelSelection.model,
         );
+        assert.equal(recorded.turn.message.text.includes("Hotbed startup briefing"), ordinal === 1);
         if (ordinal === 2) assert.notInclude(recorded.turn.message.text, "welcome-hooks-thread");
         yield* completeTurn(orchestrator, threadId, recorded);
         yield* worker.drain();
       }
+      const projection = yield* orchestrator.getThreadProjection(threadId);
+      yield* orchestrator.dispatch({
+        type: "provider-session.detach",
+        commandId: CommandId.make("detach-hooks"),
+        threadId,
+        providerSessionId: projection.providerSessions[0]!.id,
+      });
+      yield* worker.drain();
+      assert.deepEqual(commands, ["start", "current"]);
       yield* orchestrator.dispatch({
         type: "thread.settle",
         threadId,
@@ -669,10 +731,28 @@ it.live("dispatches configured MCP hooks across turns and closes the session on 
         commandId: CommandId.make("archive-hooks"),
       });
       yield* worker.drain();
+      assert.deepEqual(commands, ["start", "current", "status", "end"]);
       assert.equal(
         yield* fs.readFileString(harness.cwd + "/calls"),
         "SessionStart:startup\nTurnStart:hooks-thread\nSessionEnd:settled\n",
       );
+      yield* orchestrator.dispatch({
+        type: "thread.unarchive",
+        commandId: CommandId.make("reopen-hooks"),
+        threadId,
+      });
+      yield* startTurnAndAwaitRunning(threadId, "start-3", "msg-3", "welcome back", 3);
+      const resumed = harness.turns[2]!;
+      assert.include(resumed.turn.message.text, "Hotbed startup briefing");
+      yield* completeTurn(orchestrator, threadId, resumed);
+      yield* worker.drain();
+      yield* orchestrator.dispatch({
+        type: "thread.delete",
+        commandId: CommandId.make("delete-hooks"),
+        threadId,
+      });
+      yield* worker.drain();
+      assert.deepEqual(commands, ["start", "current", "status", "end", "start", "status", "end"]);
     }).pipe(Effect.provide(harness.layerTest.pipe(Layer.provide(hooks))));
   }).pipe(Effect.scoped, Effect.provide(Layer.merge(NodeServices.layer, NodeCrypto.layer))),
 );
