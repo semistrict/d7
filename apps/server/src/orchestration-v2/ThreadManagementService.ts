@@ -32,6 +32,7 @@ import {
   type OrchestrationV2NextTurnMessage,
   type OrchestrationV2CreationSource,
   type OrchestrationV2LinkedSender,
+  type OrchestrationV2Notification,
   type OrchestrationV2ThreadReference,
   type OrchestrationV2Run,
   type OrchestrationV2ThreadShellSnapshot,
@@ -224,6 +225,7 @@ export interface ThreadManagementSendInput {
   readonly scheduledTaskId?: ScheduledTaskId;
   readonly senderThreadId?: ThreadId;
   readonly linkedSender?: OrchestrationV2LinkedSender;
+  readonly notification?: OrchestrationV2Notification;
   readonly text: string;
   readonly attachments: ReadonlyArray<ChatAttachment>;
   readonly modelSelection?: ModelSelection;
@@ -254,6 +256,7 @@ export interface ThreadManagementEnqueueNextTurnMessageInput {
   readonly coalesceKey?: string;
   readonly senderThreadId?: ThreadId;
   readonly linkedSender?: OrchestrationV2LinkedSender;
+  readonly notification?: OrchestrationV2Notification;
   readonly text: string;
   readonly createdBy: OrchestrationV2Actor;
   readonly creationSource: OrchestrationV2CreationSource;
@@ -1198,6 +1201,7 @@ const make = Effect.gen(function* () {
       ...(input.scheduledTaskId === undefined ? {} : { scheduledTaskId: input.scheduledTaskId }),
       ...(input.senderThreadId === undefined ? {} : { senderThreadId: input.senderThreadId }),
       ...(input.linkedSender === undefined ? {} : { linkedSender: input.linkedSender }),
+      ...(input.notification === undefined ? {} : { notification: input.notification }),
       text: input.text,
       attachments: input.attachments,
       ...(input.modelSelection === undefined ? {} : { modelSelection: input.modelSelection }),
@@ -1229,7 +1233,7 @@ const make = Effect.gen(function* () {
     if (
       message === undefined ||
       run === undefined ||
-      (turnItem === null && run.status !== "queued")
+      (turnItem === null && run.status !== "queued" && input.notification === undefined)
     ) {
       return yield* new ThreadManagementDurableRunProjectionError({
         threadId: input.threadId,

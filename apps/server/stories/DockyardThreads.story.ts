@@ -147,6 +147,26 @@ describe("Spec: Dockyard 7 And Threads", () => {
   );
 
   it.effect(
+    "steers a workstream wake with mode auto into a running turn instead of queuing behind it",
+    () => {
+      const id = "workstream-watch:ws_design:steer";
+      return story(
+        Story.runningTurn(asker, "Coordinate the design"),
+        Story.cloudDelivers(asker, id, "New task added to the workstream.", {
+          mode: "auto",
+          notice: { summary: "Workstream update", outcome: "updated" },
+        }),
+        Story.call(Provider.steerTurn, { threadId: asker, text: /New task added/ }),
+        Story.succeed(Provider.steerTurn),
+        Story.emit(Provider.steerUpdated(asker, { status: "completed" })),
+        Story.runs(asker, ["running"]),
+        Story.emit(Provider.turnCompleted(asker)),
+        Story.runs(asker, ["completed"]),
+      );
+    },
+  );
+
+  it.effect(
     "queues a workstream wake behind the launch turn and accepts a replay only once",
     () => {
       const id = "workstream-watch:ws_design:batch";

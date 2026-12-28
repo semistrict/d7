@@ -2240,7 +2240,7 @@ describe("Wave F: thread titles, linked thread privacy, access requests, and tar
     await flush();
     const first = await connect();
     expect(first.deliveries).toHaveLength(1);
-    expect(first.deliveries[0]).toMatchObject({ threadId: "coordinator", mode: "queue" });
+    expect(first.deliveries[0]).toMatchObject({ threadId: "coordinator", mode: "auto" });
     expect(first.deliveries[0]?.text).toContain('"threadId":"ui"');
     expect(first.deliveries[0]?.text).toContain("needs-user");
     expect(first.deliveries[0]?.text).not.toContain("passive");
@@ -2484,6 +2484,317 @@ describe("Wave F: thread titles, linked thread privacy, access requests, and tar
     const archived = await orgDo.updateWorkstream(ws.id, { status: "archived" });
     expect(archived?.coordinator).toBeNull();
     expect(retired.map(({ threadId }) => threadId)).toEqual(["coord-1", "coord-2", "coord-3"]);
+  });
+
+  it("records unified workstream events, debounces steering wakes with a max-wait cap, auto-starts coordinators on tasks, and routes PR events to open threads", async () => {
+    const { orgDo, orgEnv, env, alice, bob, carol, getScheduledAlarm } =
+      await createTestOrgHarness();
+    const state = createDurableObjectState();
+    const machine = new MachineDO(state, env);
+    machine.enroll(alice.userId);
+    Object.assign(orgEnv, { MACHINE_DO: { getByName: () => machine } });
+    const envWithMachine = {
+      ...env,
+      USER_PROFILE_DO: {
+        getByName: () => ({
+          machineList: async () => [{ id: "m_alice", linked_at: "2026-01-01T00:00:00Z" }],
+        }),
+      },
+      MACHINE_DO: { getByName: () => machine },
+    } as unknown as typeof env;
+    Object.assign(orgEnv, {
+      USER_PROFILE_DO: envWithMachine.USER_PROFILE_DO,
+      MACHINE_DO: envWithMachine.MACHINE_DO,
+    });
+
+    const hostSocket = await upgradeSocket(() =>
+      machine.fetch(new Request("https://host.internal/?id=env_alice&label=Mac")),
+    );
+    const threadsSocket = await upgradeSocket(() =>
+      machine.fetch(new Request("https://threads.internal/?id=env_alice")),
+    );
+    machine.webSocketMessage(
+      threadsSocket as unknown as WebSocket,
+      encodeMachineFrame({ type: "hello", protocol: 3 }),
+    );
+    const frames = () => threadsSocket.sent.map((raw) => decodeCloudFrame(raw));
+    const acked = new Set<string>();
+    let seq = 0;
+    const ackAll = () => {
+      for (;;) {
+        let progressed = false;
+        for (const frame of frames()) {
+          const id =
+            frame.type === "deliver"
+              ? frame.delivery.id
+              : frame.type === "start-coordinator"
+                ? frame.id
+                : null;
+          if (!id || acked.has(id)) continue;
+          acked.add(id);
+          progressed = true;
+          seq += 1;
+          machine.webSocketMessage(
+            threadsSocket as unknown as WebSocket,
+            encodeMachineFrame({
+              type: "delivered",
+              deliveryId: id,
+              outcome: { type: "accepted", sequence: seq },
+            }),
+          );
+        }
+        if (!progressed) break;
+      }
+    };
+
+    const baseNow = 1_700_000_000_000;
+    let clock = baseNow;
+    using _clock = vi.spyOn(Date, "now").mockImplementation(() => clock);
+
+    const ws = await orgDo.createWorkstream({
+      title: "Unified Events",
+      goal: "Ship event-driven coordination",
+      projectRepos: ["semistrict/d7"],
+      createdByUserId: alice.userId,
+      participantUserIds: [bob.userId],
+    });
+
+    // Posting a note does NOT auto-start a coordinator when none is running.
+    const noteRes = await handleDockyardRoutes(
+      new Request(`https://acme.d7.example/api/dockyard/workstreams/${ws.id}/items`, {
+        method: "POST",
+        headers: { "X-D7-Environment-Id": "env_alice" },
+        body: JSON.stringify({ kind: "note", title: "Context note" }),
+      }),
+      envWithMachine,
+      alice,
+    );
+    expect(noteRes?.status).toBe(201);
+    expect(
+      ((await noteRes!.json()) as { workstream: WorkstreamSummary }).workstream.coordinator,
+    ).toBeNull();
+    expect(frames().filter((f) => f.type === "start-coordinator")).toHaveLength(0);
+
+    // Adding a task auto-starts a coordinator on Alice's online v3 machine.
+    const taskRes = await handleDockyardRoutes(
+      new Request(`https://acme.d7.example/api/dockyard/workstreams/${ws.id}/items`, {
+        method: "POST",
+        headers: { "X-D7-Environment-Id": "env_alice" },
+        body: JSON.stringify({ kind: "task", title: "test task" }),
+      }),
+      envWithMachine,
+      alice,
+    );
+    expect(taskRes?.status).toBe(201);
+    const taskBody = (await taskRes!.json()) as { workstream: WorkstreamSummary };
+    const coordThreadId = taskBody.workstream.coordinator?.threadId;
+    expect(coordThreadId).toMatch(/^d7:coordinator:/);
+    const startFrames = frames().filter((f) => f.type === "start-coordinator");
+    expect(startFrames).toHaveLength(1);
+    expect(startFrames[0]).toMatchObject({
+      type: "start-coordinator",
+      workstreamId: ws.id,
+      threadId: coordThreadId,
+      projectRepos: ["semistrict/d7"],
+      prompt: expect.stringContaining('Task created: "test task"'),
+    });
+
+    // Subsequent events slide the 15s debounce forward but cap at 60s max wait.
+    for (let i = 1; i <= 6; i++) {
+      clock = baseNow + i * 10_000;
+      await orgDo.addWorkstreamItem(ws.id, {
+        kind: "note",
+        title: `Burst note ${i}`,
+        author: { userId: alice.userId, displayName: alice.displayName, avatarUrl: null },
+      });
+      const due = getScheduledAlarm();
+      if (i <= 5) {
+        // Still sliding forward by 15s (baseNow + 10s + 15s = 25s, ..., baseNow + 50s + 15s = 65s)
+        expect(due).toBe(baseNow + i * 10_000 + 15_000);
+      } else {
+        // Capped at first_change_at (baseNow + 10_000) + 60_000 = baseNow + 70_000
+        expect(due).toBe(baseNow + 70_000);
+      }
+    }
+
+    clock = baseNow + 70_000;
+    await orgDo.alarm();
+    const coordDeliveries = frames().filter(
+      (f) => f.type === "deliver" && f.delivery.threadId === coordThreadId,
+    );
+    expect(coordDeliveries).toHaveLength(1);
+    expect(coordDeliveries[0]).toMatchObject({
+      type: "deliver",
+      delivery: {
+        threadId: coordThreadId,
+        mode: "auto",
+        notice: { summary: "Workstream update", outcome: "updated" },
+      },
+    });
+
+    // Link an open thread with a PR: PR check failure delivers to the open thread, NOT the coordinator.
+    await orgDo.linkWorkstreamThread(ws.id, {
+      threadId: "feature-thread",
+      environmentId: "env_alice",
+      title: "Feature PR",
+      ownerUserId: alice.userId,
+      ownerDisplayName: alice.displayName,
+    });
+    const pr = {
+      url: "https://github.com/semistrict/d7/pull/123",
+      repository: "semistrict/d7",
+      number: 123,
+      title: "Add feature",
+      state: "open" as const,
+      isDraft: false,
+      checks: "pending" as const,
+      review: null,
+    };
+    await orgDo.recordWorkstreamThread(
+      alice.userId,
+      "feature-thread",
+      {
+        status: "idle",
+        finishedAt: clock,
+        about: { title: "Feature PR", branch: "feat/x", pullRequests: [pr] },
+      },
+      "m_alice",
+    );
+    // Flush the thread.linked / initial status wake to clear coordinator queue.
+    clock += 20_000;
+    await orgDo.alarm();
+    ackAll();
+    const beforePrCount = frames().length;
+
+    // Now PR checks fail while feature-thread is still open and unsettled.
+    clock += 1_000;
+    await orgDo.recordWorkstreamThread(
+      alice.userId,
+      "feature-thread",
+      {
+        status: "idle",
+        finishedAt: clock - 21_000,
+        about: {
+          title: "Feature PR",
+          branch: "feat/x",
+          pullRequests: [{ ...pr, checks: "failing" }],
+        },
+      },
+      "m_alice",
+    );
+    clock += 16_000;
+    await orgDo.alarm();
+    const newDeliveries = frames()
+      .slice(beforePrCount)
+      .filter((f) => f.type === "deliver");
+    expect(newDeliveries).toHaveLength(1);
+    expect(newDeliveries[0]).toMatchObject({
+      type: "deliver",
+      delivery: {
+        threadId: "feature-thread",
+        mode: "auto",
+        notice: { summary: "Pull request update", outcome: "failed" },
+        text: expect.stringContaining("semistrict/d7#123 checks: failing"),
+      },
+    });
+
+    // Now settle feature-thread, then PR review requests changes -> routes to coordinator instead!
+    clock += 1_000;
+    await orgDo.recordWorkstreamThread(
+      alice.userId,
+      "feature-thread",
+      {
+        status: "settled",
+        finishedAt: clock,
+        about: {
+          title: "Feature PR",
+          branch: "feat/x",
+          pullRequests: [{ ...pr, checks: "failing" }],
+        },
+      },
+      "m_alice",
+    );
+    clock += 20_000;
+    await orgDo.alarm();
+    ackAll();
+    const afterSettleCount = frames().length;
+
+    clock += 1_000;
+    await orgDo.recordWorkstreamThread(
+      alice.userId,
+      "feature-thread",
+      {
+        status: "settled",
+        finishedAt: clock,
+        about: {
+          title: "Feature PR",
+          branch: "feat/x",
+          pullRequests: [{ ...pr, checks: "failing", review: "changes-requested" }],
+        },
+      },
+      "m_alice",
+    );
+    clock += 16_000;
+    await orgDo.alarm();
+    const settledPrDeliveries = frames()
+      .slice(afterSettleCount)
+      .filter((f) => f.type === "deliver");
+    expect(settledPrDeliveries).toHaveLength(1);
+    expect(settledPrDeliveries[0]).toMatchObject({
+      type: "deliver",
+      delivery: {
+        threadId: coordThreadId,
+        mode: "auto",
+        notice: { summary: "Workstream update", outcome: "failed" },
+        text: expect.stringContaining("pr.review_changed"),
+      },
+    });
+
+    // Unified event log is queryable over HTTP and respects private thread visibility.
+    const aliceEventsRes = await handleDockyardRoutes(
+      new Request(`https://acme.d7.example/api/dockyard/workstreams/${ws.id}/events`),
+      envWithMachine,
+      alice,
+    );
+    expect(aliceEventsRes?.status).toBe(200);
+    const aliceEvents = (await aliceEventsRes!.json()) as {
+      events: Array<{ type: string; seq: number }>;
+      latestSeq: number;
+    };
+    const types = aliceEvents.events.map((e) => e.type);
+    expect(types).toContain("workstream.created");
+    expect(types).toContain("task.created");
+    expect(types).toContain("pr.checks_changed");
+    expect(types).toContain("pr.review_changed");
+    expect(aliceEvents.latestSeq).toBeGreaterThan(0);
+
+    // Bob is a workstream participant, so he can see feature-thread's events; Carol is not, so she cannot.
+    const bobEventsRes = await handleDockyardRoutes(
+      new Request(`https://acme.d7.example/api/dockyard/workstreams/${ws.id}/events`),
+      envWithMachine,
+      bob,
+    );
+    expect(bobEventsRes?.status).toBe(200);
+    const bobEvents = (await bobEventsRes!.json()) as {
+      events: Array<{ type: string; threadId: string | null }>;
+    };
+    expect(bobEvents.events.some((e) => e.threadId === "feature-thread")).toBe(true);
+    expect(bobEvents.events.some((e) => e.type === "task.created")).toBe(true);
+
+    const carolEventsRes = await handleDockyardRoutes(
+      new Request(`https://acme.d7.example/api/dockyard/workstreams/${ws.id}/events`),
+      envWithMachine,
+      carol,
+    );
+    expect(carolEventsRes?.status).toBe(200);
+    const carolEvents = (await carolEventsRes!.json()) as {
+      events: Array<{ type: string; threadId: string | null }>;
+    };
+    expect(carolEvents.events.some((e) => e.threadId === "feature-thread")).toBe(false);
+    expect(carolEvents.events.some((e) => e.type === "task.created")).toBe(true);
+
+    hostSocket.close();
+    threadsSocket.close();
   });
 
   it("shows what machines report of linked threads only to people who can open them, and merges workstreams", async () => {

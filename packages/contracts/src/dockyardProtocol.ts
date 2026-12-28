@@ -29,7 +29,7 @@ export const DOCKYARD_CALL_PATH = "/_d7/call";
 /** Their own words, because the cloud answers them for every socket of a machine, browsers' too. */
 export const DOCKYARD_THREADS_PING = "d7-threads-ping";
 export const DOCKYARD_THREADS_PONG = "d7-threads-pong";
-export const DOCKYARD_PROTOCOL_VERSION = 2;
+export const DOCKYARD_PROTOCOL_VERSION = 3;
 
 export const DOCKYARD_THREAD_TOOLS_PATH = "/api/dockyard/thread-tools";
 export const DockyardThreadTool = Schema.Struct({
@@ -53,6 +53,7 @@ export const DockyardThreadTool = Schema.Struct({
 export type DockyardThreadTool = typeof DockyardThreadTool.Type;
 
 export const WORKSTREAM_WATCH_PREFIX = "workstream-watch:";
+export const WORKSTREAM_PR_PREFIX = "workstream-pr:";
 export const DeliveryId = TrimmedNonEmptyString.check(Schema.isMaxLength(200));
 export type DeliveryId = typeof DeliveryId.Type;
 
@@ -242,8 +243,23 @@ export const RetireCoordinator = Schema.Struct({
 });
 export type RetireCoordinator = typeof RetireCoordinator.Type;
 
+/** Delivered until acknowledged to auto-start a coordinator thread on a v3+ machine. */
+export const StartCoordinator = Schema.Struct({
+  type: Schema.Literal("start-coordinator"),
+  id: DeliveryId,
+  threadId: ThreadId,
+  workstreamId: TrimmedNonEmptyString,
+  title: TrimmedNonEmptyString,
+  goal: Schema.String,
+  projectRepos: Schema.Array(Schema.String),
+  avatarSeed: TrimmedNonEmptyString,
+  prompt: Schema.String,
+});
+export type StartCoordinator = typeof StartCoordinator.Type;
+
 export const CloudFrame = Schema.Union([
   RetireCoordinator,
+  StartCoordinator,
   /** Everything the machine should do for the cloud now, so nothing missed while apart matters. */
   Schema.Struct({
     type: Schema.Literal("welcome"),

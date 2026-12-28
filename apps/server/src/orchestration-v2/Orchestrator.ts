@@ -9056,7 +9056,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         turnStartedModes(input.projection.attempts, targetRun),
       );
       // An agent's steer never reaches a live question the turn waits on; queued promotions still steer.
-      if (input.command.type === "message.dispatch" && input.creationSource === "mcp") {
+      if (
+        input.command.type === "message.dispatch" &&
+        (input.creationSource === "mcp" || input.notification !== undefined)
+      ) {
         const requestIds = liveQuestionRequestIds({
           runtimeRequests: input.projection.runtimeRequests,
           providerTurns: [providerTurn],
@@ -10386,15 +10389,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       (command.createdBy !== "agent" ||
         (command.creationSource !== "server" && command.creationSource !== "provider") ||
         (dispatchMode.type !== "queue_after_active" &&
-          !(
-            command.restartContinuationOfRunId !== undefined &&
-            dispatchMode.type === "start_immediately"
-          )))
+          dispatchMode.type !== "steer_active" &&
+          dispatchMode.type !== "start_immediately"))
     ) {
       return yield* new OrchestratorDispatchError({
         commandId: command.commandId,
         commandType: command.type,
-        cause: "Notifications must be server- or provider-created queued messages.",
+        cause: "Notifications must be server- or provider-created messages.",
       });
     }
     let delegatedCompletion: OrchestrationV2ConversationMessage["delegatedCompletion"] | undefined;

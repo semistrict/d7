@@ -60,12 +60,14 @@ export interface WorkstreamThreadsOrg {
     owner: string,
     threadId: string,
     news: WorkstreamThreadNews,
+    machineId?: string,
   ): Promise<void>;
 }
 
 export interface WorkstreamThreadsHost {
   readonly owner: () => string | null;
   readonly environmentId: () => string | null;
+  readonly machineId?: () => string | null;
   readonly hasThread: (threadId: string) => boolean;
   readonly orgIds: (owner: string) => Promise<ReadonlyArray<string>>;
   readonly org: (orgId: string) => WorkstreamThreadsOrg;
@@ -233,12 +235,14 @@ export class WorkstreamThreads {
       }
       this.retry("send", Date.now() + RETRY_MS);
       try {
+        const machineId = this.host.machineId?.() ?? undefined;
         await this.host
           .org(row.org_id)
           .recordWorkstreamThread(
             owner,
             row.thread_id,
             JSON.parse(row.news) as WorkstreamThreadNews,
+            machineId,
           );
       } catch {
         return;

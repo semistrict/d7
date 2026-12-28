@@ -4,8 +4,10 @@ import { expect, it, vi } from "vite-plus/test";
 import { WorkstreamCache } from "./workstreamCache.ts";
 import {
   overlayLocalWorkstreamThreads,
+  partitionWorkstreamTasks,
   type LocalWorkstreamThreadShell,
   type WorkstreamDetail,
+  type WorkstreamItemRecord,
   type WorkstreamLinkedThread,
 } from "./workstreams.ts";
 
@@ -268,4 +270,116 @@ it("overlays live local thread status and drops stale recap blockers on connecte
     needsUser: null,
   });
   expect(overlaid[2]).toEqual(threads[2]);
+});
+
+it("layers optimistic mutations over live workstream updates without persisting unconfirmed items", async () => {
+  const storage = createInMemoryQueryCache();
+  const cache = new WorkstreamCache({
+    userId: "alice",
+    orgId: "team",
+    storage,
+    fetchDetail: async () => ({ ok: true, data: detail }) as const,
+    notify: () => {},
+  });
+  await cache.load(workstream.id);
+
+  const optimisticTask: WorkstreamItemRecord = {
+    id: "optimistic:temp-1",
+    kind: "task",
+    status: "todo",
+    title: "Optimistic task",
+    body: "",
+    author: { userId: "alice", displayName: "Alice" },
+  };
+  const tx = cache.beginOptimistic(workstream.id, (current) => ({
+    ...current,
+    workstream: { ...current.workstream, taskCount: (current.workstream.taskCount ?? 1) + 1 },
+    items: [...current.items, optimisticTask],
+  }));
+
+  expect(cache.details.get(workstream.id)?.detail?.items.map((i) => i.id)).toEqual([
+    "task",
+    "optimistic:temp-1",
+  ]);
+  expect(cache.list[0]?.taskCount).toBe(2);
+
+  // A concurrent live update from another peer must not wipe out the pending optimistic item.
+  const peerTask: WorkstreamItemRecord = {
+    id: "peer-task",
+    kind: "task",
+    status: "in_progress",
+    title: "Peer task",
+    body: "",
+    author: { userId: "bob", displayName: "Bob" },
+  };
+  cache.item(workstream.id, peerTask.id, peerTask);
+  expect(cache.details.get(workstream.id)?.detail?.items.map((i) => i.id)).toEqual([
+    "task",
+    "peer-task",
+    "optimistic:temp-1",
+  ]);
+
+  // Persistent storage must not contain the unconfirmed optimistic row.
+  const storedRows = await storage.load();
+  const storedDetail = storedRows.find((r) => r.key === JSON.stringify(["team", workstream.id]))
+    ?.value as WorkstreamDetail | undefined;
+  expect(storedDetail?.items.map((i) => i.id)).toEqual(["task", "peer-task"]);
+
+  // Rollback removes only the optimistic layer and keeps authoritative peer updates.
+  tx.rollback();
+  expect(cache.details.get(workstream.id)?.detail?.items.map((i) => i.id)).toEqual([
+    "task",
+    "peer-task",
+  ]);
+
+  // Commit atomically swaps the optimistic item with the server-confirmed item.
+  const tx2 = cache.beginOptimistic(workstream.id, (current) => ({
+    ...current,
+    items: [...current.items, optimisticTask],
+  }));
+  const realTask: WorkstreamItemRecord = { ...optimisticTask, id: "wsi_real" };
+  tx2.commit(() => cache.item(workstream.id, realTask.id, realTask));
+  expect(cache.details.get(workstream.id)?.detail?.items.map((i) => i.id)).toEqual([
+    "task",
+    "peer-task",
+    "wsi_real",
+  ]);
+});
+
+it("orders active tasks with in-progress first, then review, then newest todo, and separates done tasks", () => {
+  const makeTask = (
+    id: string,
+    status: "todo" | "in_progress" | "review" | "done",
+    createdAt: number,
+    completedAt?: number,
+  ): WorkstreamItemRecord => ({
+    id,
+    kind: "task",
+    status,
+    title: id,
+    body: "",
+    author: { userId: "alice", displayName: "Alice" },
+    createdAt,
+    updatedAt: createdAt,
+    ...(completedAt !== undefined ? { completedAt } : {}),
+  });
+
+  const { active, done } = partitionWorkstreamTasks([
+    makeTask("done-old", "done", 100, 150),
+    makeTask("todo-old", "todo", 200),
+    makeTask("review-1", "review", 300),
+    makeTask("in-prog-old", "in_progress", 250),
+    makeTask("todo-new", "todo", 500),
+    makeTask("in-prog-new", "in_progress", 400),
+    makeTask("done-new", "done", 120, 600),
+  ]);
+
+  expect(active.map((t) => t.id)).toEqual([
+    "in-prog-new",
+    "in-prog-old",
+    "review-1",
+    "todo-new",
+    "todo-old",
+  ]);
+  expect(done.map((t) => t.id)).toEqual(["done-new", "done-old"]);
 });

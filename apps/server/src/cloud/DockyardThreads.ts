@@ -1,4 +1,9 @@
-import { CommandId, MessageId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import {
+  CommandId,
+  MessageId,
+  ThreadId,
+  TrimmedNonEmptyString,
+} from "@t3tools/contracts/baseSchemas";
 import {
   type CloudCall,
   type CloudCallResult,
@@ -6,9 +11,11 @@ import {
   type Delivery,
   type DeliveryOutcome,
   type RetireCoordinator,
+  type StartCoordinator,
   launchThreadId,
   type DescribedThread,
   DOCKYARD_PROTOCOL_VERSION,
+  WORKSTREAM_PR_PREFIX,
   WORKSTREAM_WATCH_PREFIX,
   type FinishedTurn,
   type MachineFrame,
@@ -16,18 +23,25 @@ import {
   type ThreadRecap,
   type ThreadState,
 } from "@t3tools/contracts/dockyardProtocol";
+import { DEFAULT_MODEL } from "@t3tools/contracts/model";
 import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import type { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestrationV2";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { DEFAULT_PROVIDER_INTERACTION_MODE } from "@t3tools/contracts/providerPolicy";
+import { resolveProjectProviderInstanceEnabled } from "@t3tools/contracts/settings";
 import type { ThreadHold } from "@t3tools/contracts/threadHold";
 import { workstreamCoordinatorAvatarSeed } from "@t3tools/contracts/workstreams";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
+import { replaceHiddenModel } from "@t3tools/shared/listedModels";
 import { turnItemUpdateCanEndBackgroundWork } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
+import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Equal from "effect/Equal";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
@@ -38,11 +52,19 @@ import { assertSendableThread, assertTargetWithinLimits } from "../mcp/threadAcc
 import * as EventStore from "../orchestration-v2/EventStore.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
+import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import { userFacingDispatchErrorMessage } from "../orchestration-v2/UserFacingErrors.ts";
 import { hasEndedThreadWaits } from "../orchestration-v2/threadWaits.ts";
+import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
+import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
+import * as ServerSettings from "../serverSettings.ts";
 import { forkParked } from "../serverActivation.ts";
+import {
+  threadPullRequestsOf,
+  visibleThreadPullRequests,
+} from "../sourceControl/threadPullRequests.ts";
 import {
   deferNotice,
   deliveryReadiness,
@@ -121,7 +143,59 @@ type Launches = Pick<
   ThreadLaunchService.ThreadLaunchService["Service"],
   "launch" | "childWorktreeRepositories" | "checkWorktreeBase"
 >;
-export const make = Effect.fn("DockyardThreads.make")(function* (launches: Launches | null) {
+export interface CoordinatorLaunchEnv {
+  readonly projectStore?: ProjectStore.ProjectStoreV2["Service"] | undefined;
+  readonly serverSettings?: ServerSettings.ServerSettingsService["Service"] | undefined;
+  readonly providerRegistry?: ProviderRegistry.ProviderRegistry["Service"] | undefined;
+  readonly managedFolders?: ManagedProjectFolders.ManagedProjectFolders["Service"] | undefined;
+}
+
+const COORDINATOR_NAME_MAX_CHARS = 80;
+const COORDINATOR_DESCRIPTION_MAX_CHARS = 500;
+
+function formatCoordinatorIdentity(frame: StartCoordinator) {
+  const cleanTitle = frame.title.trim() || "Workstream";
+  const suffix = " Coordinator";
+  const maxTitleChars = Math.max(1, COORDINATOR_NAME_MAX_CHARS - suffix.length);
+  const name =
+    cleanTitle.length > maxTitleChars
+      ? `${cleanTitle.slice(0, maxTitleChars - 1).trimEnd()}…${suffix}`
+      : `${cleanTitle}${suffix}`;
+  const description =
+    `Coordinates workstream "${cleanTitle}" (${frame.workstreamId}): keeps tasks, checks, notes, and linked thread states accurate and drives work forward.`.slice(
+      0,
+      COORDINATOR_DESCRIPTION_MAX_CHARS,
+    );
+  return { name, description, avatarSeed: frame.avatarSeed };
+}
+
+function projectMatchesRepoSlug(
+  project: { readonly title: string; readonly workspaceRoot: string },
+  repoSlug: string,
+): boolean {
+  const clean = repoSlug
+    .trim()
+    .toLowerCase()
+    .replace(/^\/+|\/+$/g, "");
+  if (!clean) return false;
+  const repoLeaf = clean.split("/").at(-1) ?? clean;
+  const normalizedRoot = project.workspaceRoot
+    .replace(/\\/g, "/")
+    .replace(/\/+$/, "")
+    .toLowerCase();
+  const rootLeaf = normalizedRoot.split("/").at(-1) ?? "";
+  return (
+    normalizedRoot.endsWith(`/${clean}`) ||
+    rootLeaf === repoLeaf ||
+    project.title.trim().toLowerCase() === clean ||
+    project.title.trim().toLowerCase() === repoLeaf
+  );
+}
+
+export const make = Effect.fn("DockyardThreads.make")(function* (
+  launches: Launches | null,
+  coordinatorEnv?: CoordinatorLaunchEnv | null,
+) {
   const engine = yield* Orchestrator.OrchestratorV2;
   const events = yield* EventStore.EventStoreV2;
   const projections = yield* ProjectionStore.ProjectionStoreV2;
@@ -306,6 +380,114 @@ export const make = Effect.fn("DockyardThreads.make")(function* (launches: Launc
     return accepted(sequence);
   });
 
+  const startCoordinator = Effect.fn("DockyardThreads.startCoordinator")(function* (
+    frame: StartCoordinator,
+  ) {
+    const existing = yield* projections.findThread(frame.threadId);
+    if (existing !== null && existing.deletedAt === null) {
+      return accepted(yield* events.latestApplicationSequence);
+    }
+    if (!launches) return refused("This machine cannot launch threads");
+
+    const projectStore = coordinatorEnv?.projectStore;
+    const allProjects = projectStore
+      ? yield* projectStore.list({ includeDeleted: false }).pipe(Effect.orElseSucceed(() => []))
+      : [];
+    const activeProjects = allProjects.filter((project) => project.archivedAt === null);
+
+    let chosenProject = activeProjects.find((project) =>
+      frame.projectRepos.some((repo) => projectMatchesRepoSlug(project, repo)),
+    );
+    chosenProject ??= activeProjects[0];
+
+    let projectId = chosenProject?.projectId ?? null;
+    if (projectId === null && coordinatorEnv?.managedFolders) {
+      const scratch = yield* coordinatorEnv.managedFolders.ensureScratchProject.pipe(
+        Effect.orElseSucceed(() => null),
+      );
+      if (scratch) projectId = scratch.projectId;
+    }
+    if (projectId === null) {
+      return refused("No project available to start coordinator.");
+    }
+
+    const settings = coordinatorEnv?.serverSettings
+      ? yield* coordinatorEnv.serverSettings.getSettings.pipe(Effect.orElseSucceed(() => null))
+      : null;
+    const providers = coordinatorEnv?.providerRegistry
+      ? yield* coordinatorEnv.providerRegistry.getProviders
+      : [];
+
+    const projectSettings =
+      settings && chosenProject
+        ? resolveProjectSettings(settings, chosenProject.projectId, chosenProject).settings
+        : null;
+    const configuredSelection =
+      settings && projectSettings
+        ? replaceHiddenModel(
+            { settings, providers },
+            projectId,
+            projectSettings.defaultModelSelection,
+          )
+        : null;
+    const fallbackProvider = providers.find(
+      (provider) =>
+        provider.status !== "disabled" &&
+        (!settings ||
+          resolveProjectProviderInstanceEnabled(settings, projectId, provider.instanceId)) &&
+        provider.models.length > 0,
+    );
+    const modelSelection =
+      configuredSelection ??
+      (fallbackProvider && fallbackProvider.models[0]
+        ? {
+            instanceId: fallbackProvider.instanceId,
+            model: fallbackProvider.models[0].slug,
+          }
+        : {
+            instanceId: ProviderInstanceId.make("codex"),
+            model: DEFAULT_MODEL,
+          });
+    const runtimeMode =
+      projectSettings?.defaultRuntimeMode ?? settings?.defaultRuntimeMode ?? "full-access";
+    const identity = formatCoordinatorIdentity(frame);
+    const commandId = CommandId.make(`server:dockyard-start-coordinator:${frame.id}`);
+
+    const launched = yield* launches.launch({
+      commandId,
+      threadId: frame.threadId,
+      title: identity.name,
+      titleRenamed: true,
+      projectId,
+      modelSelection,
+      runtimeMode,
+      interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+      workspaceStrategy: { type: "root" },
+      initialMessage: {
+        messageId: deliveryMessageId(frame.id),
+        text: frame.prompt,
+        attachments: [],
+      },
+      createdBy: "system",
+      creationSource: "server",
+    });
+
+    yield* threads
+      .dispatch({
+        type: "thread.persistent-identity.set",
+        commandId: CommandId.make(`server:${frame.id}:identify`),
+        threadId: frame.threadId,
+        persistentIdentity: {
+          name: TrimmedNonEmptyString.make(identity.name),
+          description: TrimmedNonEmptyString.make(identity.description),
+          avatarSeed: TrimmedNonEmptyString.make(identity.avatarSeed),
+        },
+      })
+      .pipe(Effect.catch(() => Effect.void));
+
+    return accepted(launched.sequence ?? (yield* events.latestApplicationSequence));
+  });
+
   const accept = Effect.fn("DockyardThreads.accept")(function* (delivery: Delivery) {
     const { threadId, releases, sender, notice, author } = delivery;
     let thread = yield* projections.findThread(threadId);
@@ -327,8 +509,27 @@ export const make = Effect.fn("DockyardThreads.make")(function* (launches: Launc
       );
       return accepted(sequence);
     }
-    if (delivery.id.startsWith(WORKSTREAM_WATCH_PREFIX) && hasEndedThreadWaits(thread))
+    if (
+      (delivery.id.startsWith(WORKSTREAM_WATCH_PREFIX) ||
+        delivery.id.startsWith(WORKSTREAM_PR_PREFIX)) &&
+      hasEndedThreadWaits(thread)
+    )
       return refused("it is no longer waiting.");
+    if (delivery.id.startsWith(WORKSTREAM_PR_PREFIX)) {
+      const watchedUrls = new Set(
+        visibleThreadPullRequests(threadPullRequestsOf(thread))
+          .filter((link) => link.watch !== undefined)
+          .map((link) => link.url.toLowerCase()),
+      );
+      if (watchedUrls.size > 0) {
+        const mentioned = [...delivery.text.matchAll(/https?:\/\/[^\s),]+/gi)].map((m) =>
+          m[0].toLowerCase(),
+        );
+        if (mentioned.length > 0 && mentioned.every((url) => watchedUrls.has(url))) {
+          return accepted(yield* events.latestApplicationSequence);
+        }
+      }
+    }
     if (thread.archivedAt !== null) return refused("it was archived.");
     if (yield* alreadyReceived(threadId, delivery.id)) {
       return accepted(yield* events.latestApplicationSequence);
@@ -379,7 +580,7 @@ export const make = Effect.fn("DockyardThreads.make")(function* (launches: Launc
         return accepted(result.sequence ?? (yield* events.latestApplicationSequence));
       }
     }
-    if (notice !== undefined || author !== undefined) {
+    if (author !== undefined) {
       const { sequence } = yield* threads.dispatch({
         type: "message.dispatch",
         commandId: CommandId.make(commandId),
@@ -390,13 +591,25 @@ export const make = Effect.fn("DockyardThreads.make")(function* (launches: Launc
         ...notificationFields(notice),
         attachments: [],
         dispatchMode: { type: "queue_after_active" },
-        ...(author === undefined
-          ? { createdBy: "agent", creationSource: "server" }
-          : {
-              context: { version: 1, author, records: [] },
-              createdBy: "user",
-              creationSource: "web",
-            }),
+        context: { version: 1, author, records: [] },
+        createdBy: "user",
+        creationSource: "web",
+      });
+      return accepted(sequence);
+    }
+    if (notice !== undefined && delivery.mode === "queue") {
+      const { sequence } = yield* threads.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make(commandId),
+        messageId,
+        threadId,
+        text: delivery.text,
+        ...senderFields(sender),
+        ...notificationFields(notice),
+        attachments: [],
+        dispatchMode: { type: "queue_after_active" },
+        createdBy: "agent",
+        creationSource: "server",
       });
       return accepted(sequence);
     }
@@ -409,10 +622,11 @@ export const make = Effect.fn("DockyardThreads.make")(function* (launches: Launc
         messageId,
         text: delivery.text,
         ...senderFields(sender),
+        ...notificationFields(notice),
         attachments: [],
         mode,
         createdBy: "agent",
-        creationSource: "mcp",
+        creationSource: notice !== undefined ? "server" : "mcp",
       });
     // A turn waiting on its user takes no steer; the message then follows that turn.
     const { dispatch } = yield* send(delivery.mode).pipe(
@@ -685,6 +899,7 @@ export const make = Effect.fn("DockyardThreads.make")(function* (launches: Launc
           return;
         }
         case "retire-coordinator":
+        case "start-coordinator":
         case "deliver": {
           const delivery = frame.type === "deliver" ? frame.delivery : frame;
           const { threadId } = delivery;
@@ -697,7 +912,11 @@ export const make = Effect.fn("DockyardThreads.make")(function* (launches: Launc
                 const outcome = yield* exchanges
                   .withLock(
                     threadId,
-                    "type" in delivery ? retireCoordinator(delivery) : accept(delivery),
+                    "type" in delivery
+                      ? delivery.type === "start-coordinator"
+                        ? startCoordinator(delivery)
+                        : retireCoordinator(delivery)
+                      : accept(delivery),
                   )
                   .pipe(
                     Effect.catch((error) =>
@@ -815,5 +1034,25 @@ export const make = Effect.fn("DockyardThreads.make")(function* (launches: Launc
 
 export const layer = Layer.effect(
   DockyardThreads,
-  Effect.flatMap(ThreadLaunchService.ThreadLaunchService, make),
+  Effect.gen(function* () {
+    const launches = yield* ThreadLaunchService.ThreadLaunchService;
+    const projectStore = Option.getOrUndefined(
+      yield* Effect.serviceOption(ProjectStore.ProjectStoreV2),
+    );
+    const serverSettings = Option.getOrUndefined(
+      yield* Effect.serviceOption(ServerSettings.ServerSettingsService),
+    );
+    const providerRegistry = Option.getOrUndefined(
+      yield* Effect.serviceOption(ProviderRegistry.ProviderRegistry),
+    );
+    const managedFolders = Option.getOrUndefined(
+      yield* Effect.serviceOption(ManagedProjectFolders.ManagedProjectFolders),
+    );
+    return yield* make(launches, {
+      projectStore,
+      serverSettings,
+      providerRegistry,
+      managedFolders,
+    });
+  }),
 );

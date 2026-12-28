@@ -82,7 +82,56 @@ const coordinator: ThreadTool = {
   },
 };
 
-const tools = [watch(true), watch(false), coordinator];
+const eventsTool: ThreadTool = {
+  name: "d7_list_workstream_events",
+  description:
+    "Query the unified event log for a workstream (tasks, checks, notes, thread updates, PR changes, membership, and coordinator changes), optionally after sinceSeq.",
+  annotations: { idempotentHint: true, destructiveHint: false },
+  inputSchema: {
+    type: "object",
+    properties: {
+      workstreamId: { type: "string", minLength: 1 },
+      sinceSeq: {
+        type: "integer",
+        minimum: 0,
+        description: "Return events with seq strictly greater than sinceSeq.",
+      },
+      limit: {
+        type: "integer",
+        minimum: 1,
+        maximum: 200,
+        description: "Maximum events to return (default 50).",
+      },
+    },
+    required: ["workstreamId"],
+    additionalProperties: false,
+  },
+  async execute(org, caller, args) {
+    const id = typeof args.workstreamId === "string" ? args.workstreamId.trim() : "";
+    if (!id) return Response.json({ error: "workstreamId is required." }, { status: 400 });
+    const sinceSeq =
+      typeof args.sinceSeq === "number" && Number.isFinite(args.sinceSeq)
+        ? Math.max(0, Math.floor(args.sinceSeq))
+        : undefined;
+    const limit =
+      typeof args.limit === "number" && Number.isFinite(args.limit)
+        ? Math.max(1, Math.min(200, Math.floor(args.limit)))
+        : undefined;
+    const result = await org.listWorkstreamEvents(
+      id,
+      { userId: caller.owner, userLogin: caller.login, canWrite: true },
+      {
+        ...(sinceSeq !== undefined ? { sinceSeq } : {}),
+        ...(limit !== undefined ? { limit } : {}),
+      },
+    );
+    return result
+      ? Response.json(result)
+      : Response.json({ error: "Workstream not found." }, { status: 404 });
+  },
+};
+
+const tools = [watch(true), watch(false), coordinator, eventsTool];
 export const threadToolCatalog = tools.map(({ execute: _, ...tool }) => tool);
 
 export function callThreadTool(

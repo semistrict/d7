@@ -398,7 +398,15 @@ export async function resolveOwnerMachine(
     readonly environmentId: string | null;
     readonly label: string | null;
     readonly online: boolean;
+    readonly protocol: number | null;
   }> = [];
+
+  const toPublic = (candidate: (typeof candidates)[number]) => ({
+    machineId: candidate.machineId,
+    environmentId: candidate.environmentId,
+    label: candidate.label,
+    online: candidate.online,
+  });
 
   for (const row of rows) {
     const desc = await env.MACHINE_DO.getByName(row.id).describe(ownerUserId);
@@ -408,9 +416,10 @@ export async function resolveOwnerMachine(
       environmentId: desc.environmentId,
       label: desc.label,
       online: desc.online,
+      protocol: "protocol" in desc && typeof desc.protocol === "number" ? desc.protocol : null,
     };
     if (cleanEnvId) {
-      if (desc.environmentId === cleanEnvId) return candidate;
+      if (desc.environmentId === cleanEnvId) return toPublic(candidate);
       continue;
     }
     candidates.push(candidate);
@@ -426,14 +435,19 @@ export async function resolveOwnerMachine(
         .history(ownerUserId, historyKey)
         .catch(() => null);
       if (data) {
-        if (candidate.online) return candidate;
+        if (candidate.online) return toPublic(candidate);
         offlineWithHistory ??= candidate;
       }
     }
-    if (offlineWithHistory) return offlineWithHistory;
+    if (offlineWithHistory) return toPublic(offlineWithHistory);
   }
 
-  return candidates.find((candidate) => candidate.online) ?? candidates[0] ?? null;
+  const picked =
+    candidates.find((candidate) => candidate.online && (candidate.protocol ?? 0) >= 3) ??
+    candidates.find((candidate) => candidate.online) ??
+    candidates[0] ??
+    null;
+  return picked ? toPublic(picked) : null;
 }
 
 /** A thread's whole synced history and its repository: what a teammate's fork starts from. */

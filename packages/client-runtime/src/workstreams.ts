@@ -357,6 +357,70 @@ export function buildWorkstreamCoordinatorPrompt(input: {
   ].join("\n");
 }
 
+const OPTIMISTIC_ITEM_ID_PREFIX = "optimistic:";
+let nextOptimisticItemSeq = 0;
+
+export function isOptimisticWorkstreamItemId(itemId: string): boolean {
+  return itemId.startsWith(OPTIMISTIC_ITEM_ID_PREFIX);
+}
+
+export function newOptimisticWorkstreamItemId(): string {
+  nextOptimisticItemSeq += 1;
+  return `${OPTIMISTIC_ITEM_ID_PREFIX}${nextOptimisticItemSeq}`;
+}
+
+function itemTimestampMs(value: string | number | null | undefined): number {
+  if (typeof value === "number" && Number.isFinite(value)) return value;
+  if (typeof value === "string") {
+    const parsed = Date.parse(value);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return 0;
+}
+
+function activeTaskStatusRank(status: WorkstreamItemStatus): number {
+  switch (status) {
+    case "in_progress":
+      return 0;
+    case "review":
+      return 1;
+    default:
+      return 2;
+  }
+}
+
+/**
+ * Splits workstream tasks into active (in-progress first, then review, then to-do, newest first)
+ * and completed (most recently completed first) so done tasks can be collapsed at the bottom.
+ */
+export function partitionWorkstreamTasks(tasks: ReadonlyArray<WorkstreamItemRecord>): {
+  readonly active: ReadonlyArray<WorkstreamItemRecord>;
+  readonly done: ReadonlyArray<WorkstreamItemRecord>;
+} {
+  const active: WorkstreamItemRecord[] = [];
+  const done: WorkstreamItemRecord[] = [];
+  for (const task of tasks) {
+    if (task.status === "done") done.push(task);
+    else active.push(task);
+  }
+  active.sort((a, b) => {
+    const rankDiff = activeTaskStatusRank(a.status) - activeTaskStatusRank(b.status);
+    if (rankDiff !== 0) return rankDiff;
+    const timeDiff =
+      itemTimestampMs(b.createdAt ?? b.updatedAt) - itemTimestampMs(a.createdAt ?? a.updatedAt);
+    if (timeDiff !== 0) return timeDiff;
+    return a.id.localeCompare(b.id);
+  });
+  done.sort((a, b) => {
+    const timeDiff =
+      itemTimestampMs(b.completedAt ?? b.updatedAt ?? b.createdAt) -
+      itemTimestampMs(a.completedAt ?? a.updatedAt ?? a.createdAt);
+    if (timeDiff !== 0) return timeDiff;
+    return a.id.localeCompare(b.id);
+  });
+  return { active, done };
+}
+
 export function buildPersistentAgentRestartPrompt(input: {
   readonly name: string;
   readonly description: string;

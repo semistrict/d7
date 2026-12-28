@@ -2,6 +2,7 @@ import { useSyncExternalStore } from "react";
 import {
   WorkstreamCache,
   workstreamStorage,
+  type OptimisticWorkstreamHandle,
   type WorkstreamDetailState,
 } from "@t3tools/client-runtime/workstream-cache";
 import { getDockyardContextSnapshot, subscribeDockyardContext } from "~/lib/dockyardApi";
@@ -24,6 +25,7 @@ import {
   type OrgThreadAccessRequest,
   type OrgThreadPromptSuggestion,
   type ThreadAccessSummary,
+  type WorkstreamDetail,
   type WorkstreamItemRecord,
   type WorkstreamLinkedThread,
   type WorkstreamSummary,
@@ -1362,6 +1364,13 @@ export function applyWorkstreamDeleted(workstreamId: string): void {
     rebuildSharedThreadsSnapshot();
   }
   notifyListeners();
+}
+
+export function beginOptimisticWorkstreamUpdate(
+  workstreamId: string,
+  update: (detail: WorkstreamDetail) => WorkstreamDetail,
+): OptimisticWorkstreamHandle {
+  return workstreamCache.beginOptimistic(workstreamId, update);
 }
 
 export function applyWorkstreamItemUpserted(

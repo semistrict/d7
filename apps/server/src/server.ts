@@ -1189,6 +1189,7 @@ const layerMakeRoutes = Layer.mergeAll(
       Layer.provide(
         DockyardThreads.layer.pipe(
           Layer.provide(ThreadRecaps.layer.pipe(Layer.provide(ProjectStore.layer))),
+          Layer.provide(ProjectStore.layer),
           Layer.provide(Layer.merge(ProjectionStoreV2.layer, EventStoreV2.layer)),
         ),
       ),

@@ -147,6 +147,15 @@ export async function handleDockyardMultiplayerRoutes(
     machine && watcher
       ? { machine, watcher, owner: session.userId, login: session.githubLogin }
       : undefined;
+  const triggeringEnvironmentId = request.headers.get("X-D7-Environment-Id")?.trim() || null;
+  const eventOrigin = {
+    userId: session.userId,
+    displayName,
+    avatarUrl: session.avatarUrl,
+    login: session.githubLogin,
+    environmentId: triggeringEnvironmentId,
+    machineId: source?.machine ?? null,
+  };
 
   if (pathname === DOCKYARD_THREAD_TOOLS_PATH) {
     if (!source || !canWrite)
@@ -168,6 +177,30 @@ export async function handleDockyardMultiplayerRoutes(
       method === "PUT",
     );
     return result ? json(result) : json({ error: "Active workstream not found." }, 404);
+  }
+
+  // GET /api/dockyard/workstreams/:id/events
+  const eventsMatch = /^\/api\/dockyard\/workstreams\/([^/]+)\/events$/.exec(pathname);
+  if (eventsMatch?.[1]) {
+    if (method !== "GET") return json({ error: "Method not allowed." }, 405);
+    const wsId = decodeURIComponent(eventsMatch[1]);
+    const rawSinceSeq = url.searchParams.get("sinceSeq");
+    const rawLimit = url.searchParams.get("limit");
+    const parsedSinceSeq = rawSinceSeq !== null ? Number(rawSinceSeq) : undefined;
+    const parsedLimit = rawLimit !== null ? Number(rawLimit) : undefined;
+    const result = await orgDo.listWorkstreamEvents(
+      wsId,
+      { userId: session.userId, userLogin: session.githubLogin, canWrite },
+      {
+        ...(parsedSinceSeq !== undefined && Number.isFinite(parsedSinceSeq)
+          ? { sinceSeq: Math.max(0, Math.floor(parsedSinceSeq)) }
+          : {}),
+        ...(parsedLimit !== undefined && Number.isFinite(parsedLimit)
+          ? { limit: Math.max(1, Math.min(200, Math.floor(parsedLimit))) }
+          : {}),
+      },
+    );
+    return result ? json(result, 200) : json({ error: "Workstream not found." }, 404);
   }
 
   // PUT / DELETE /api/dockyard/workstreams/:id/coordinator
@@ -342,24 +375,28 @@ export async function handleDockyardMultiplayerRoutes(
     }
 
     try {
-      const created = await orgDo.suggestTask({
-        ...(body.workstreamId !== undefined
-          ? { workstreamId: body.workstreamId as string | null }
-          : {}),
-        title: rawTitle,
-        ...(resolvedBody !== undefined ? { body: resolvedBody } : {}),
-        ...(taskFields.prompt !== undefined ? { prompt: taskFields.prompt } : {}),
-        ...(taskFields.provenance !== undefined ? { provenance: taskFields.provenance } : {}),
-        ...(taskFields.schedule !== undefined ? { schedule: taskFields.schedule } : {}),
-        ...(taskFields.autoFileAfterMs !== undefined
-          ? { autoFileAfterMs: taskFields.autoFileAfterMs }
-          : {}),
-        author: {
-          userId: session.userId,
-          displayName,
-          avatarUrl: session.avatarUrl,
+      const created = await orgDo.suggestTask(
+        {
+          ...(body.workstreamId !== undefined
+            ? { workstreamId: body.workstreamId as string | null }
+            : {}),
+          title: rawTitle,
+          ...(resolvedBody !== undefined ? { body: resolvedBody } : {}),
+          ...(taskFields.prompt !== undefined ? { prompt: taskFields.prompt } : {}),
+          ...(taskFields.provenance !== undefined ? { provenance: taskFields.provenance } : {}),
+          ...(taskFields.schedule !== undefined ? { schedule: taskFields.schedule } : {}),
+          ...(taskFields.autoFileAfterMs !== undefined
+            ? { autoFileAfterMs: taskFields.autoFileAfterMs }
+            : {}),
+          author: {
+            userId: session.userId,
+            displayName,
+            avatarUrl: session.avatarUrl,
+          },
         },
-      });
+        source,
+        eventOrigin,
+      );
       if (!created) {
         return json({ error: "Workstream not found." }, 404);
       }
@@ -598,6 +635,7 @@ export async function handleDockyardMultiplayerRoutes(
           },
         },
         source,
+        eventOrigin,
       );
     } catch (err) {
       return json({ error: err instanceof Error ? err.message : "Invalid workstream item." }, 400);
@@ -691,6 +729,7 @@ export async function handleDockyardMultiplayerRoutes(
         session.userId,
         schedulePatch,
         source,
+        eventOrigin,
       );
       if (!res.ok) return json({ error: res.error }, res.status);
       const mentionText = [res.item.title, res.item.body].filter(Boolean).join("\n");
@@ -868,6 +907,7 @@ export async function handleDockyardMultiplayerRoutes(
             isAdmin: session.isAdmin,
           },
           source,
+          eventOrigin,
         );
         if (!updated) {
           return json({ error: "Workstream item not found." }, 404);

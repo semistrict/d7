@@ -9,13 +9,7 @@ import { ThreadId, TrimmedNonEmptyString } from "@t3tools/contracts/baseSchemas"
 import type { WorkstreamThreadStatus } from "@t3tools/contracts/workstreams";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { T, useGT, Var } from "gt-react";
-import {
-  ArrowRightLeftIcon,
-  ExternalLinkIcon,
-  PlayIcon,
-  RefreshCwIcon,
-  SquareIcon,
-} from "lucide-react";
+import { ArrowRightLeftIcon, PlayIcon, RefreshCwIcon, SquareIcon } from "lucide-react";
 import { useState } from "react";
 
 import { newMessageId } from "~/lib/utils";
@@ -294,48 +288,65 @@ export function WorkstreamCoordinatorCard({
     }
   };
 
+  const coordinatorInfo = (
+    <>
+      <PersistentAgentAvatar
+        seed={avatarSeed}
+        name={identity.name}
+        size={30}
+        className="rounded-md"
+      />
+      <div className="flex min-w-0 flex-col gap-0.5">
+        <div className="flex flex-wrap items-center gap-2">
+          <h2 className="text-xs font-semibold text-foreground group-hover:underline">
+            <T>Coordinator</T>
+          </h2>
+          {activeThreadId ? <CoordinatorStatusBadge status={status} /> : null}
+        </div>
+        {activeThreadId ? (
+          <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
+            <DockyardMemberAvatar
+              displayName={coordinator?.ownerDisplayName ?? gt`Member`}
+              avatarUrl={coordinator?.ownerAvatarUrl}
+              size="xs"
+            />
+            <span className="truncate">
+              <T>
+                Run by <Var>{coordinator?.ownerDisplayName ?? gt`a teammate`}</Var>
+              </T>
+            </span>
+          </div>
+        ) : (
+          <p className="text-xs text-muted-foreground">
+            <T>Keeps tasks, checks, and linked threads accurate and in flight.</T>
+          </p>
+        )}
+      </div>
+    </>
+  );
+
   return (
     <section
       data-workstream-coordinator="true"
-      className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-card px-4 py-3"
+      className="flex flex-wrap items-center justify-between gap-2 overflow-hidden rounded-lg border border-border bg-card"
     >
-      <div className="flex min-w-0 items-center gap-3">
-        <PersistentAgentAvatar
-          seed={avatarSeed}
-          name={identity.name}
-          size={30}
-          className="rounded-md"
-        />
-        <div className="flex min-w-0 flex-col gap-0.5">
-          <div className="flex flex-wrap items-center gap-2">
-            <h2 className="text-xs font-semibold text-foreground">
-              <T>Coordinator</T>
-            </h2>
-            {activeThreadId ? <CoordinatorStatusBadge status={status} /> : null}
-          </div>
-          {activeThreadId ? (
-            <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
-              <DockyardMemberAvatar
-                displayName={coordinator?.ownerDisplayName ?? gt`Member`}
-                avatarUrl={coordinator?.ownerAvatarUrl}
-                size="xs"
-              />
-              <span className="truncate">
-                <T>
-                  Run by <Var>{coordinator?.ownerDisplayName ?? gt`a teammate`}</Var>
-                </T>
-              </span>
-            </div>
-          ) : (
-            <p className="text-xs text-muted-foreground">
-              <T>Keeps tasks, checks, and linked threads accurate and in flight.</T>
-            </p>
-          )}
+      {canOpen && openEnvironmentId && activeThreadId ? (
+        <Link
+          to="/$environmentId/$threadId"
+          params={{ environmentId: openEnvironmentId, threadId: activeThreadId }}
+          data-workstream-coordinator-open="true"
+          className="group flex min-w-0 flex-1 items-center gap-3 py-3 pl-4 pr-2 transition-colors hover:bg-accent/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+        >
+          {coordinatorInfo}
+        </Link>
+      ) : (
+        <div className="flex min-w-0 flex-1 items-center gap-3 py-3 pl-4 pr-2">
+          {coordinatorInfo}
         </div>
-      </div>
+      )}
 
       {!isArchived ? (
-        <div className="flex flex-wrap items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-1.5 py-3 pr-4 pl-2">
           {!activeThreadId ? (
             canWrite ? (
               <Button
@@ -353,34 +364,25 @@ export function WorkstreamCoordinatorCard({
             ) : null
           ) : (
             <>
-              {canOpen && openEnvironmentId ? (
-                <Button
-                  size="xs"
-                  variant="outline"
-                  render={
-                    <Link
-                      to="/$environmentId/$threadId"
-                      params={{ environmentId: openEnvironmentId, threadId: activeThreadId }}
-                    />
-                  }
-                >
-                  <ExternalLinkIcon />
-                  <T>Open</T>
-                </Button>
-              ) : null}
               {canWrite ? (
-                isOwner && !threadGone ? (
+                isOwner ? (
                   <Button
                     type="button"
                     size="xs"
-                    variant="ghost-muted"
+                    variant={threadGone ? "outline" : "ghost-muted"}
                     data-workstream-coordinator-restart="true"
                     disabled={busyAction !== null}
                     aria-busy={busyAction === "restart"}
                     onClick={() => void handleAssignCoordinator("restart")}
                   >
-                    {busyAction === "restart" ? <Spinner size="xs" /> : <RefreshCwIcon />}
-                    <T>Restart fresh</T>
+                    {busyAction === "restart" ? (
+                      <Spinner size="xs" />
+                    ) : threadGone ? (
+                      <PlayIcon />
+                    ) : (
+                      <RefreshCwIcon />
+                    )}
+                    {threadGone ? <T>Start coordinator</T> : <T>Restart fresh</T>}
                   </Button>
                 ) : (
                   <Button

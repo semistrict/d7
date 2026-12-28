@@ -1,6 +1,59 @@
 import type { ReportedPullRequest, ThreadRecap } from "./dockyardProtocol.ts";
 
 export const WORKSTREAM_SYNC_BATCH = 8;
+/** Sliding debounce window for coalescing workstream events before steering a coordinator or thread. */
+export const WORKSTREAM_EVENT_DEBOUNCE_MS = 15_000;
+/** Hard upper bound from the first un-flushed event so continuous bursts never starve delivery. */
+export const WORKSTREAM_EVENT_MAX_WAIT_MS = 60_000;
+
+export type WorkstreamEventType =
+  | "workstream.created"
+  | "workstream.updated"
+  | "workstream.participants_updated"
+  | "workstream.merged"
+  | "workstream.coordinator_assigned"
+  | "workstream.coordinator_cleared"
+  | "task.created"
+  | "task.updated"
+  | "task.claimed"
+  | "task.released"
+  | "task.completed"
+  | "task.ready"
+  | "task.snoozed"
+  | "task.paused"
+  | "task.resumed"
+  | "task.deleted"
+  | "check.created"
+  | "check.updated"
+  | "check.deleted"
+  | "note.created"
+  | "note.updated"
+  | "note.deleted"
+  | "thread.linked"
+  | "thread.unlinked"
+  | "thread.status_changed"
+  | "thread.recap_updated"
+  | "pr.opened"
+  | "pr.state_changed"
+  | "pr.checks_changed"
+  | "pr.review_changed"
+  | "pr.updated";
+
+export interface WorkstreamEventRecord {
+  readonly id: string;
+  readonly workstreamId: string;
+  readonly seq: number;
+  readonly type: WorkstreamEventType;
+  readonly summary: string;
+  readonly actorUserId: string | null;
+  readonly actorDisplayName: string | null;
+  readonly sourceThreadId: string | null;
+  readonly itemId: string | null;
+  readonly threadId: string | null;
+  readonly prUrl: string | null;
+  readonly payload: Readonly<Record<string, unknown>> | null;
+  readonly createdAt: number;
+}
 
 export interface WorkstreamRevision {
   readonly syncRevision?: number;
