@@ -176,6 +176,30 @@ export class MachineDO extends DurableObject<AppEnv> {
         const target = integration(delivery.id);
         if (target)
           return target.link.confirm(target.id, this.machine?.environmentId ?? "", outcome);
+        if (
+          delivery.id.startsWith(WORKSTREAM_PR_PREFIX) &&
+          (outcome.type === "refused" || outcome.type === "moved")
+        ) {
+          const owner = this.machine?.owner;
+          const wsId = delivery.id.slice(WORKSTREAM_PR_PREFIX.length).split(":")[0];
+          if (owner && wsId) {
+            return (async () => {
+              const orgIds = (await userProfileStub(env, owner).listCachedOrgs()).map(
+                ({ orgId }) => orgId,
+              );
+              await Promise.all(
+                orgIds.map((orgId) =>
+                  orgStub(env, orgId).handlePrNoticeRefused(
+                    wsId,
+                    delivery.threadId,
+                    delivery.text,
+                    delivery.notice?.outcome === "failed",
+                  ),
+                ),
+              );
+            })();
+          }
+        }
         return;
       },
       followedThreads: () => [
@@ -199,20 +223,16 @@ export class MachineDO extends DurableObject<AppEnv> {
       coordinatorStartRefused: (frame) => {
         const owner = this.machine?.owner;
         if (!owner) return;
-        ctx.waitUntil(
-          (async () => {
-            const orgIds = (await userProfileStub(env, owner).listCachedOrgs()).map(
-              ({ orgId }) => orgId,
-            );
-            await Promise.all(
-              orgIds.map((orgId) =>
-                orgStub(env, orgId)
-                  .handleCoordinatorStartRefused(frame.workstreamId, frame.threadId)
-                  .catch(() => undefined),
-              ),
-            );
-          })(),
-        );
+        return (async () => {
+          const orgIds = (await userProfileStub(env, owner).listCachedOrgs()).map(
+            ({ orgId }) => orgId,
+          );
+          await Promise.all(
+            orgIds.map((orgId) =>
+              orgStub(env, orgId).handleCoordinatorStartRefused(frame.workstreamId, frame.threadId),
+            ),
+          );
+        })();
       },
       reported: (report) => {
         this.questions.review(report.threadId);
@@ -305,6 +325,10 @@ export class MachineDO extends DurableObject<AppEnv> {
 
   queueWorkstreamNotice(owner: string, workstream: string, delivery: Delivery): boolean {
     if (this.machine?.owner !== owner) return false;
+    // Direct PR notices rely on v3 settled-thread handling and local watch deduplication.
+    if (delivery.id.startsWith(WORKSTREAM_PR_PREFIX) && (this.link.protocol ?? 0) < 3) {
+      return false;
+    }
     // Only the latest catch-up is needed after time offline. Leave in-flight deliveries alone.
     if (!this.link.connected) this.link.recallMatching(delivery.threadId, watchPrefix(workstream));
     this.link.deliver(delivery);

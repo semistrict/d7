@@ -10294,9 +10294,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     ) {
       dispatchMode = { type: "start_immediately" };
     }
-    // A scheduled steer-or-start send never stops, restarts or skips the turn it would join.
+    // A scheduled or automatic notification steer-or-start send never stops, restarts or skips the turn it would join.
     // Decided under the thread lock, so a request or model switch since the scheduler's read counts.
-    const unattended = command.scheduledTaskId !== undefined && command.deliveryIntent === "auto";
+    const unattended =
+      (command.scheduledTaskId !== undefined || command.notification !== undefined) &&
+      command.deliveryIntent === "auto";
     if (
       unattended &&
       (dispatchMode.type === "steer_active" || dispatchMode.type === "restart_active") &&

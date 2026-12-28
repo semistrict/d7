@@ -211,50 +211,50 @@ export class WorkstreamEvents {
     );
   }
 
-  async record(input: RecordWorkstreamEventInput): Promise<WorkstreamEventRecord> {
+  async recordInTx(
+    db: WorkstreamWriter,
+    input: RecordWorkstreamEventInput,
+  ): Promise<WorkstreamEventRecord> {
     const now = input.createdAt ?? Date.now();
     const id = `evt_${crypto.randomUUID()}`;
     const summary = input.summary.trim().slice(0, MAX_SUMMARY_CHARS) || input.type;
     const payloadJson = input.payload ? JSON.stringify(input.payload) : null;
+    const seq = this.latestSeq(input.workstreamId) + 1;
 
-    let seq = 1;
-    await this.shard.write(async (db) => {
-      seq = this.latestSeq(input.workstreamId) + 1;
-      await db.insert(
-        "workstreamEvents",
-        {
-          _id: id,
-          _creationTime: now,
-          workstream_id: input.workstreamId,
-          seq,
-          type: input.type,
-          summary,
-          actor_user_id: input.actorUserId ?? null,
-          actor_display_name: input.actorDisplayName ?? null,
-          source_thread_id: input.sourceThreadId ?? null,
-          item_id: input.itemId ?? null,
-          thread_id: input.threadId ?? null,
-          pr_url: input.prUrl ?? null,
-          payload_json: payloadJson,
-          created_at: now,
-        },
-        { allowExplicitId: true },
-      );
+    await db.insert(
+      "workstreamEvents",
+      {
+        _id: id,
+        _creationTime: now,
+        workstream_id: input.workstreamId,
+        seq,
+        type: input.type,
+        summary,
+        actor_user_id: input.actorUserId ?? null,
+        actor_display_name: input.actorDisplayName ?? null,
+        source_thread_id: input.sourceThreadId ?? null,
+        item_id: input.itemId ?? null,
+        thread_id: input.threadId ?? null,
+        pr_url: input.prUrl ?? null,
+        payload_json: payloadJson,
+        created_at: now,
+      },
+      { allowExplicitId: true },
+    );
 
-      const cutoff = seq - MAX_EVENTS_PER_WORKSTREAM;
-      if (cutoff > 0) {
-        const stale = this.sql
-          .exec<{ id: string }>(
-            "SELECT id FROM org_workstream_events WHERE workstream_id = ? AND seq <= ?",
-            input.workstreamId,
-            cutoff,
-          )
-          .toArray();
-        for (const row of stale) {
-          await db.delete("workstreamEvents", row.id);
-        }
+    const cutoff = seq - MAX_EVENTS_PER_WORKSTREAM;
+    if (cutoff > 0) {
+      const stale = this.sql
+        .exec<{ id: string }>(
+          "SELECT id FROM org_workstream_events WHERE workstream_id = ? AND seq <= ?",
+          input.workstreamId,
+          cutoff,
+        )
+        .toArray();
+      for (const row of stale) {
+        await db.delete("workstreamEvents", row.id);
       }
-    });
+    }
 
     return {
       id,
@@ -271,6 +271,14 @@ export class WorkstreamEvents {
       payload: input.payload ?? null,
       createdAt: now,
     };
+  }
+
+  async record(input: RecordWorkstreamEventInput): Promise<WorkstreamEventRecord> {
+    let recorded!: WorkstreamEventRecord;
+    await this.shard.write(async (db) => {
+      recorded = await this.recordInTx(db, input);
+    });
+    return recorded;
   }
 
   list(
@@ -316,7 +324,12 @@ export class WorkstreamEvents {
       if (row.thread_id !== null && visibleThread && !visibleThread(row.thread_id)) {
         continue;
       }
-      filtered.push(mapEventRow(row));
+      const mapped = mapEventRow(row);
+      const redacted =
+        mapped.sourceThreadId !== null && visibleThread && !visibleThread(mapped.sourceThreadId)
+          ? { ...mapped, sourceThreadId: null }
+          : mapped;
+      filtered.push(redacted);
       if (filtered.length >= limit) break;
     }
 

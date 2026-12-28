@@ -169,14 +169,31 @@ function formatCoordinatorIdentity(frame: StartCoordinator) {
   return { name, description, avatarSeed: frame.avatarSeed };
 }
 
-function projectMatchesRepoSlug(
-  project: { readonly title: string; readonly workspaceRoot: string },
-  repoSlug: string,
-): boolean {
-  const clean = repoSlug
+function normalizeRepoSlug(repoSlug: string): string {
+  return repoSlug
     .trim()
     .toLowerCase()
     .replace(/^\/+|\/+$/g, "");
+}
+
+function projectMatchesFullRepoSlug(
+  project: { readonly title: string; readonly workspaceRoot: string },
+  repoSlug: string,
+): boolean {
+  const clean = normalizeRepoSlug(repoSlug);
+  if (!clean) return false;
+  const normalizedRoot = project.workspaceRoot
+    .replace(/\\/g, "/")
+    .replace(/\/+$/, "")
+    .toLowerCase();
+  return normalizedRoot.endsWith(`/${clean}`) || project.title.trim().toLowerCase() === clean;
+}
+
+function projectMatchesRepoLeaf(
+  project: { readonly title: string; readonly workspaceRoot: string },
+  repoSlug: string,
+): boolean {
+  const clean = normalizeRepoSlug(repoSlug);
   if (!clean) return false;
   const repoLeaf = clean.split("/").at(-1) ?? clean;
   const normalizedRoot = project.workspaceRoot
@@ -184,12 +201,40 @@ function projectMatchesRepoSlug(
     .replace(/\/+$/, "")
     .toLowerCase();
   const rootLeaf = normalizedRoot.split("/").at(-1) ?? "";
-  return (
-    normalizedRoot.endsWith(`/${clean}`) ||
-    rootLeaf === repoLeaf ||
-    project.title.trim().toLowerCase() === clean ||
-    project.title.trim().toLowerCase() === repoLeaf
-  );
+  return rootLeaf === repoLeaf || project.title.trim().toLowerCase() === repoLeaf;
+}
+
+function filterLocallyWatchedPrNotice(
+  text: string,
+  watchedUrls: ReadonlySet<string>,
+): { readonly text: string; readonly remainingCount: number; readonly hasFailure: boolean } | null {
+  if (watchedUrls.size === 0) return null;
+  const lines = text.split("\n");
+  let sawBullet = false;
+  let removedAny = false;
+  const keptLines: string[] = [];
+  let remainingCount = 0;
+  let hasFailure = false;
+  for (const line of lines) {
+    const bulletMatch = /^- \[?(https?:\/\/[^\s\],)]+)\]?\s*(.*)$/i.exec(line);
+    if (!bulletMatch) {
+      keptLines.push(line);
+      continue;
+    }
+    sawBullet = true;
+    const url = bulletMatch[1]!.toLowerCase();
+    if (watchedUrls.has(url)) {
+      removedAny = true;
+      continue;
+    }
+    remainingCount += 1;
+    if (/\bfailing\b|\bchanges-requested\b|\bclosed\b/i.test(line)) {
+      hasFailure = true;
+    }
+    keptLines.push(line);
+  }
+  if (!sawBullet || !removedAny) return null;
+  return { text: keptLines.join("\n"), remainingCount, hasFailure };
 }
 
 export const make = Effect.fn("DockyardThreads.make")(function* (
@@ -396,10 +441,17 @@ export const make = Effect.fn("DockyardThreads.make")(function* (
     const activeProjects = allProjects.filter((project) => project.archivedAt === null);
 
     let chosenProject = activeProjects.find((project) =>
-      frame.projectRepos.some((repo) => projectMatchesRepoSlug(project, repo)),
+      frame.projectRepos.some((repo) => projectMatchesFullRepoSlug(project, repo)),
     );
-    chosenProject ??= activeProjects[0];
-
+    if (!chosenProject && frame.projectRepos.length > 0) {
+      const leafMatches = activeProjects.filter((project) =>
+        frame.projectRepos.some((repo) => projectMatchesRepoLeaf(project, repo)),
+      );
+      if (leafMatches.length === 1) {
+        chosenProject = leafMatches[0];
+      }
+    }
+    // Never start a repo-scoped workstream coordinator inside an unrelated repository checkout.
     let projectId = chosenProject?.projectId ?? null;
     if (projectId === null && coordinatorEnv?.managedFolders) {
       const scratch = yield* coordinatorEnv.managedFolders.ensureScratchProject.pipe(
@@ -407,8 +459,12 @@ export const make = Effect.fn("DockyardThreads.make")(function* (
       );
       if (scratch) projectId = scratch.projectId;
     }
+    if (projectId === null && frame.projectRepos.length === 0) {
+      chosenProject = activeProjects[0];
+      projectId = chosenProject?.projectId ?? null;
+    }
     if (projectId === null) {
-      return refused("No project available to start coordinator.");
+      return refused("No matching project or scratch folder available to start coordinator.");
     }
 
     const settings = coordinatorEnv?.serverSettings
@@ -515,18 +571,25 @@ export const make = Effect.fn("DockyardThreads.make")(function* (
       hasEndedThreadWaits(thread)
     )
       return refused("it is no longer waiting.");
+    let deliveryText = delivery.text;
+    let deliveryNotice = notice;
     if (delivery.id.startsWith(WORKSTREAM_PR_PREFIX)) {
       const watchedUrls = new Set(
         visibleThreadPullRequests(threadPullRequestsOf(thread))
           .filter((link) => link.watch !== undefined)
           .map((link) => link.url.toLowerCase()),
       );
-      if (watchedUrls.size > 0) {
-        const mentioned = [...delivery.text.matchAll(/https?:\/\/[^\s),]+/gi)].map((m) =>
-          m[0].toLowerCase(),
-        );
-        if (mentioned.length > 0 && mentioned.every((url) => watchedUrls.has(url))) {
+      const filtered = filterLocallyWatchedPrNotice(deliveryText, watchedUrls);
+      if (filtered !== null) {
+        if (filtered.remainingCount === 0) {
           return accepted(yield* events.latestApplicationSequence);
+        }
+        deliveryText = filtered.text;
+        if (deliveryNotice) {
+          deliveryNotice = {
+            ...deliveryNotice,
+            outcome: filtered.hasFailure ? "failed" : "updated",
+          };
         }
       }
     }
@@ -586,9 +649,9 @@ export const make = Effect.fn("DockyardThreads.make")(function* (
         commandId: CommandId.make(commandId),
         messageId,
         threadId,
-        text: delivery.text,
+        text: deliveryText,
         ...senderFields(sender),
-        ...notificationFields(notice),
+        ...notificationFields(deliveryNotice),
         attachments: [],
         dispatchMode: { type: "queue_after_active" },
         context: { version: 1, author, records: [] },
@@ -597,15 +660,15 @@ export const make = Effect.fn("DockyardThreads.make")(function* (
       });
       return accepted(sequence);
     }
-    if (notice !== undefined && delivery.mode === "queue") {
+    if (deliveryNotice !== undefined && delivery.mode === "queue") {
       const { sequence } = yield* threads.dispatch({
         type: "message.dispatch",
         commandId: CommandId.make(commandId),
         messageId,
         threadId,
-        text: delivery.text,
+        text: deliveryText,
         ...senderFields(sender),
-        ...notificationFields(notice),
+        ...notificationFields(deliveryNotice),
         attachments: [],
         dispatchMode: { type: "queue_after_active" },
         createdBy: "agent",
@@ -620,13 +683,13 @@ export const make = Effect.fn("DockyardThreads.make")(function* (
         commandId: CommandId.make(`${commandId}:${mode}`),
         threadId,
         messageId,
-        text: delivery.text,
+        text: deliveryText,
         ...senderFields(sender),
-        ...notificationFields(notice),
+        ...notificationFields(deliveryNotice),
         attachments: [],
         mode,
         createdBy: "agent",
-        creationSource: notice !== undefined ? "server" : "mcp",
+        creationSource: deliveryNotice !== undefined ? "server" : "mcp",
       });
     // A turn waiting on its user takes no steer; the message then follows that turn.
     const { dispatch } = yield* send(delivery.mode).pipe(

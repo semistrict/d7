@@ -2797,6 +2797,303 @@ describe("Wave F: thread titles, linked thread privacy, access requests, and tar
     threadsSocket.close();
   });
 
+  it("hardens event privacy, watch recap loops, refused coordinator cleanup, multi-workstream PR dedupe, and superseded PR wakes", async () => {
+    const { orgDo, orgEnv, env, db, alice, carol } = await createTestOrgHarness();
+    const state = createDurableObjectState();
+    let machine!: InstanceType<typeof MachineDO>;
+    const machineEnv = {
+      ...env,
+      ORG_DO: { getByName: () => orgDo },
+      USER_PROFILE_DO: {
+        getByName: () => ({
+          machineList: async () => [{ id: "m_alice", linked_at: "2026-01-01T00:00:00Z" }],
+          listCachedOrgs: async () => [{ orgId: "org_acme" }],
+        }),
+      },
+      MACHINE_DO: { getByName: () => machine },
+    } as unknown as typeof env;
+    machine = new MachineDO(state, machineEnv);
+    machine.enroll(alice.userId);
+    Object.assign(orgEnv, {
+      USER_PROFILE_DO: machineEnv.USER_PROFILE_DO,
+      MACHINE_DO: machineEnv.MACHINE_DO,
+    });
+
+    const hostSocket = await upgradeSocket(() =>
+      machine.fetch(new Request("https://host.internal/?id=env_alice&label=Mac")),
+    );
+    const threadsSocket = await upgradeSocket(() =>
+      machine.fetch(new Request("https://threads.internal/?id=env_alice")),
+    );
+    machine.webSocketMessage(
+      threadsSocket as unknown as WebSocket,
+      encodeMachineFrame({ type: "hello", protocol: 3 }),
+    );
+    const frames = () => threadsSocket.sent.map((raw) => decodeCloudFrame(raw));
+    const baseNow = 1_700_100_000_000;
+    let clock = baseNow;
+    using _clock = vi.spyOn(Date, "now").mockImplementation(() => clock);
+
+    // 1. Refused start-coordinator cleans up provisional coordinator assignment, link, and access.
+    const wsRefuse = await orgDo.createWorkstream({
+      title: "Refused Coord",
+      createdByUserId: alice.userId,
+    });
+    const refuseTaskRes = await handleDockyardRoutes(
+      new Request(`https://acme.d7.example/api/dockyard/workstreams/${wsRefuse.id}/items`, {
+        method: "POST",
+        headers: { "X-D7-Environment-Id": "env_alice" },
+        body: JSON.stringify({ kind: "task", title: "Trigger refused start" }),
+      }),
+      machineEnv,
+      alice,
+    );
+    expect(refuseTaskRes?.status).toBe(201);
+    const startFrame = frames().find(
+      (f) => f.type === "start-coordinator" && f.workstreamId === wsRefuse.id,
+    );
+    expect(startFrame?.type).toBe("start-coordinator");
+    if (startFrame?.type === "start-coordinator") {
+      machine.webSocketMessage(
+        threadsSocket as unknown as WebSocket,
+        encodeMachineFrame({
+          type: "delivered",
+          deliveryId: startFrame.id,
+          outcome: { type: "refused", reason: "No matching checkout" },
+        }),
+      );
+      await state.background();
+      const afterRefuse = await orgDo.getWorkstream(wsRefuse.id);
+      expect(afterRefuse?.workstream.coordinator).toBeNull();
+      expect(afterRefuse?.threads.some((t) => t.threadId === startFrame.threadId)).toBe(false);
+      expect(
+        await orgDo.getThreadAccess(startFrame.threadId, alice.userId, true, alice.githubLogin),
+      ).toBeNull();
+    }
+
+    // 2. sourceThreadId is redacted for viewers without access to the private source thread.
+    const ws1 = await orgDo.createWorkstream({
+      title: "Primary Stream",
+      createdByUserId: alice.userId,
+    });
+    const ws2 = await orgDo.createWorkstream({
+      title: "Secondary Stream",
+      createdByUserId: alice.userId,
+    });
+    const wsArchived = await orgDo.createWorkstream({
+      title: "Archived Stream",
+      createdByUserId: alice.userId,
+    });
+    await orgDo.linkWorkstreamThread(ws1.id, {
+      threadId: "private-source",
+      environmentId: "env_alice",
+      title: "Private Source",
+      ownerUserId: alice.userId,
+      ownerDisplayName: alice.displayName,
+    });
+    await orgDo.addWorkstreamItem(
+      ws1.id,
+      {
+        kind: "note",
+        title: "Public note from private thread",
+        author: { userId: alice.userId, displayName: alice.displayName, avatarUrl: null },
+      },
+      {
+        owner: alice.userId,
+        machine: "m_alice",
+        watcher: "private-source",
+        login: alice.githubLogin,
+      },
+    );
+    const carolEvents = orgDo.listWorkstreamEvents(ws1.id, {
+      userId: carol.userId,
+      userLogin: carol.githubLogin,
+      canWrite: false,
+    });
+    const noteEvent = carolEvents?.events.find((e) => e.type === "note.created");
+    expect(noteEvent).toBeDefined();
+    expect(noteEvent?.sourceThreadId).toBeNull();
+    const aliceEvents = orgDo.listWorkstreamEvents(ws1.id, {
+      userId: alice.userId,
+      userLogin: alice.githubLogin,
+      canWrite: true,
+    });
+    expect(aliceEvents?.events.find((e) => e.type === "note.created")?.sourceThreadId).toBe(
+      "private-source",
+    );
+
+    // 3. Watch-originated recaps (fromWatch: true) do not ping-pong watchers,
+    // and unlinking a thread still wakes the watcher.
+    await orgDo.setWorkstreamWatch(
+      ws1.id,
+      {
+        owner: alice.userId,
+        machine: "m_alice",
+        watcher: "watcher-1",
+        login: alice.githubLogin,
+      },
+      true,
+    );
+    clock += 20_000;
+    await orgDo.alarm();
+    const beforeFromWatchCount = frames().length;
+    await orgDo.recordWorkstreamThread(
+      alice.userId,
+      "private-source",
+      {
+        status: "idle",
+        finishedAt: clock,
+        fromWatch: true,
+        about: {
+          title: "Private Source",
+          branch: null,
+          pullRequests: [],
+          recap: {
+            turnId: "turn-from-watch",
+            done: "Checked status.",
+            next: null,
+            blocked: null,
+            needsUser: null,
+          },
+        },
+      },
+      "m_alice",
+    );
+    clock += 20_000;
+    await orgDo.alarm();
+    expect(
+      frames()
+        .slice(beforeFromWatchCount)
+        .filter((f) => f.type === "deliver" && f.delivery.threadId === "watcher-1"),
+    ).toHaveLength(0);
+
+    // Unlinking private-source wakes watcher-1.
+    const beforeUnlinkCount = frames().length;
+    await orgDo.unlinkWorkstreamThread(ws1.id, "private-source");
+    clock += 20_000;
+    await orgDo.alarm();
+    const unlinkWakes = frames()
+      .slice(beforeUnlinkCount)
+      .filter((f) => f.type === "deliver" && f.delivery.threadId === "watcher-1");
+    expect(unlinkWakes).toHaveLength(1);
+
+    // 4. Multi-workstream thread gets ONE direct PR notice and superseded failures drop.
+    const sharedPr = {
+      url: "https://github.com/semistrict/d7/pull/777",
+      repository: "semistrict/d7",
+      number: 777,
+      title: "Shared PR",
+      state: "open" as const,
+      isDraft: false,
+      checks: "pending" as const,
+      review: null,
+    };
+    for (const target of [ws1, ws2, wsArchived]) {
+      await orgDo.linkWorkstreamThread(target.id, {
+        threadId: "multi-ws-thread",
+        environmentId: "env_alice",
+        title: "Multi WS",
+        ownerUserId: alice.userId,
+        ownerDisplayName: alice.displayName,
+      });
+    }
+    await orgDo.updateWorkstream(wsArchived.id, { status: "archived" });
+    await orgDo.recordWorkstreamThread(
+      alice.userId,
+      "multi-ws-thread",
+      {
+        status: "idle",
+        finishedAt: clock,
+        about: { title: "Multi WS", branch: "feat/multi", pullRequests: [sharedPr] },
+      },
+      "m_alice",
+    );
+    clock += 20_000;
+    await orgDo.alarm();
+
+    // PR checks fail -> then quickly return to pending before debounce fires -> dropped.
+    const beforeSuperseded = frames().length;
+    clock += 1_000;
+    await orgDo.recordWorkstreamThread(
+      alice.userId,
+      "multi-ws-thread",
+      {
+        status: "idle",
+        finishedAt: clock - 20_000,
+        about: {
+          title: "Multi WS",
+          branch: "feat/multi",
+          pullRequests: [{ ...sharedPr, checks: "failing" }],
+        },
+      },
+      "m_alice",
+    );
+    clock += 5_000;
+    await orgDo.recordWorkstreamThread(
+      alice.userId,
+      "multi-ws-thread",
+      {
+        status: "idle",
+        finishedAt: clock - 25_000,
+        about: {
+          title: "Multi WS",
+          branch: "feat/multi",
+          pullRequests: [{ ...sharedPr, checks: "pending" }],
+        },
+      },
+      "m_alice",
+    );
+    clock += 20_000;
+    await orgDo.alarm();
+    expect(
+      frames()
+        .slice(beforeSuperseded)
+        .filter((f) => f.type === "deliver" && f.delivery.threadId === "multi-ws-thread"),
+    ).toHaveLength(0);
+
+    // PR checks fail and stay failing -> only ONE direct PR delivery across ws1 + ws2 + archived.
+    const beforeDedupe = frames().length;
+    clock += 1_000;
+    await orgDo.recordWorkstreamThread(
+      alice.userId,
+      "multi-ws-thread",
+      {
+        status: "idle",
+        finishedAt: clock - 45_000,
+        about: {
+          title: "Multi WS",
+          branch: "feat/multi",
+          pullRequests: [{ ...sharedPr, checks: "failing" }],
+        },
+      },
+      "m_alice",
+    );
+    clock += 20_000;
+    await orgDo.alarm();
+    expect(
+      frames()
+        .slice(beforeDedupe)
+        .filter((f) => f.type === "deliver" && f.delivery.threadId === "multi-ws-thread"),
+    ).toHaveLength(1);
+
+    // 5. Merging workstreams deletes orphan event rows from the merged source.
+    const merged = await orgDo.mergeWorkstreams(ws1.id, [ws2.id], {
+      userId: alice.userId,
+      userLogin: alice.githubLogin,
+      canWrite: true,
+      displayName: alice.displayName,
+      avatarUrl: null,
+    });
+    expect(merged).not.toBeNull();
+    const orphanEvents = db
+      .prepare("SELECT COUNT(*) as c FROM org_workstream_events WHERE workstream_id = ?")
+      .get(ws2.id) as { c: number };
+    expect(orphanEvents.c).toBe(0);
+
+    hostSocket.close();
+    threadsSocket.close();
+  });
+
   it("shows what machines report of linked threads only to people who can open them, and merges workstreams", async () => {
     const { orgDo, env, alice, bob, carol, connectLiveSocket } = await createTestOrgHarness();
     const request = (path: string, viewer: typeof alice, body?: unknown) =>

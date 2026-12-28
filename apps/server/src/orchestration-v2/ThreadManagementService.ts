@@ -1250,15 +1250,35 @@ const make = Effect.gen(function* () {
           event.payload.type === "run_interrupt_request" &&
           event.payload.runId !== run.id,
       );
+    const notificationStarted =
+      input.notification !== undefined &&
+      run.status !== "queued" &&
+      dispatched.storedEvents.some(
+        ({ event }) => event.type === "run.created" && event.payload.id === run.id,
+      );
+    const notificationSteered =
+      input.notification !== undefined &&
+      !notificationStarted &&
+      run.status === "running" &&
+      dispatched.storedEvents.some(
+        ({ event }) =>
+          event.type === "turn-item.updated" &&
+          event.payload.type === "notification" &&
+          event.payload.runId === run.id,
+      );
     const delivery: ThreadManagementSendResult["delivery"] = restartedAsNextTurn
       ? "restarted"
-      : turnItem === null || turnItem.inputIntent === "queued_turn"
-        ? "queued"
-        : turnItem.inputIntent === "turn_start"
-          ? "started"
-          : mode === "restart"
-            ? "restarted"
-            : "steered";
+      : notificationStarted
+        ? "started"
+        : notificationSteered
+          ? "steered"
+          : turnItem === null || turnItem.inputIntent === "queued_turn"
+            ? "queued"
+            : turnItem.inputIntent === "turn_start"
+              ? "started"
+              : mode === "restart"
+                ? "restarted"
+                : "steered";
     // Dispatch writes a steer as completed at once; only a provider's later completion is a read.
     const read =
       delivery !== "steered" || turnItem === null

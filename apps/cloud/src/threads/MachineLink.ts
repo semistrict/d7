@@ -13,6 +13,7 @@ import {
   RetireCoordinator,
   StartCoordinator,
   ThreadState,
+  WORKSTREAM_PR_PREFIX,
 } from "@t3tools/contracts/dockyardProtocol";
 import { ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as Option from "effect/Option";
@@ -63,7 +64,10 @@ export interface MachineLinkUser {
   ) => Promise<boolean | number> | undefined;
   readonly confirm?: (delivery: Delivery, outcome: DeliveryOutcome) => Promise<void> | undefined;
   readonly delivered: (delivery: Delivery, outcome: DeliveryOutcome) => void;
-  readonly coordinatorStartRefused?: (frame: StartCoordinator, reason: string) => void;
+  readonly coordinatorStartRefused?: (
+    frame: StartCoordinator,
+    reason: string,
+  ) => Promise<void> | undefined;
   readonly reported: (report: ThreadReport) => void;
   readonly released: (threadId: string, holdIds: ReadonlyArray<string>) => void;
 }
@@ -167,14 +171,19 @@ export class MachineLink {
         if (!row) return;
         const delivery = decodeDelivery(row.body);
         if ("type" in delivery) {
-          const removed = this.remove(delivery.id);
-          if (
-            removed &&
-            delivery.type === "start-coordinator" &&
-            frame.outcome.type === "refused"
-          ) {
-            this.user.coordinatorStartRefused?.(delivery, frame.outcome.reason);
+          if (delivery.type === "start-coordinator" && frame.outcome.type === "refused") {
+            const cleanup = this.user.coordinatorStartRefused?.(delivery, frame.outcome.reason);
+            if (cleanup) {
+              this.after(
+                socket,
+                cleanup.then(() => {
+                  this.remove(delivery.id);
+                }),
+              );
+              return;
+            }
           }
+          this.remove(delivery.id);
           return;
         }
         const commit = () => {
@@ -223,6 +232,20 @@ export class MachineLink {
     if ("type" in delivery) {
       if (delivery.type === "start-coordinator" && (this.protocol ?? 0) < 3) return;
       this.send(delivery);
+      return;
+    }
+    if (delivery.id.startsWith(WORKSTREAM_PR_PREFIX) && (this.protocol ?? 0) < 3) {
+      const outcome: DeliveryOutcome = {
+        type: "refused",
+        reason: "Machine protocol predates workstream PR delivery.",
+      };
+      const commit = () => {
+        if (!this.remove(delivery.id)) return;
+        this.user.delivered(delivery, outcome);
+      };
+      const confirmation = this.user.confirm?.(delivery, outcome);
+      if (confirmation) this.after(socket, confirmation.then(commit));
+      else commit();
       return;
     }
     if (delivery.policy) {

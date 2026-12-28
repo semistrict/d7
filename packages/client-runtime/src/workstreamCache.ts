@@ -35,6 +35,38 @@ export function workstreamStorage(userId: string) {
   }
 }
 
+function parseTimestampMs(value: string | number | null | undefined): number | null {
+  if (typeof value === "number" && Number.isFinite(value)) return value;
+  if (typeof value === "string") {
+    const parsed = Date.parse(value);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return null;
+}
+
+function isStaleSummary(
+  existing: WorkstreamSummary | undefined,
+  incoming: WorkstreamSummary,
+): boolean {
+  if (!existing) return false;
+  if (existing.syncRevision !== undefined && incoming.syncRevision !== undefined) {
+    return incoming.syncRevision < existing.syncRevision;
+  }
+  const existingMs = parseTimestampMs(existing.updatedAt);
+  const incomingMs = parseTimestampMs(incoming.updatedAt);
+  return existingMs !== null && incomingMs !== null && incomingMs < existingMs;
+}
+
+function isStaleItem(
+  existing: WorkstreamItemRecord | undefined,
+  incoming: WorkstreamItemRecord,
+): boolean {
+  if (!existing) return false;
+  const existingMs = parseTimestampMs(existing.updatedAt);
+  const incomingMs = parseTimestampMs(incoming.updatedAt);
+  return existingMs !== null && incomingMs !== null && incomingMs < existingMs;
+}
+
 function upsert<T extends { readonly id: string }>(list: readonly T[], item: T, first = false) {
   const index = list.findIndex((entry) => entry.id === item.id);
   if (index < 0) return first ? [item, ...list] : [...list, item];
@@ -259,6 +291,8 @@ export class WorkstreamCache {
     this.options.notify();
 
     let settled = false;
+    const hasLayer = () =>
+      this.optimisticLayers.get(id)?.some((entry) => entry.token === token) ?? false;
     const clearLayer = () => {
       const current = this.optimisticLayers.get(id);
       if (!current) return;
@@ -271,6 +305,7 @@ export class WorkstreamCache {
       commit: (applyAuthoritative) => {
         if (settled) return;
         settled = true;
+        if (this.closed || !hasLayer()) return;
         clearLayer();
         if (applyAuthoritative) {
           applyAuthoritative();
@@ -282,6 +317,7 @@ export class WorkstreamCache {
       rollback: () => {
         if (settled) return;
         settled = true;
+        if (this.closed || !hasLayer()) return;
         clearLayer();
         this.project(id);
         this.projectList();
@@ -387,18 +423,36 @@ export class WorkstreamCache {
   private update(id: string, change: Update) {
     // Replay events that arrived while the server read was in flight, even on a cold open.
     this.pending.get(id)?.push(change);
-    this.confirmed.delete(id);
     const detail = this.rawDetails.get(id)?.detail;
-    if (detail) this.setDetail(change(detail));
+    if (!detail) {
+      this.confirmed.delete(id);
+      return;
+    }
+    const next = change(detail);
+    if (next === detail) return;
+    this.confirmed.delete(id);
+    this.setDetail(next);
   }
 
   upsert(workstream: WorkstreamSummary, change?: Update) {
     if (workstream.orgId && workstream.orgId !== this.options.orgId) return;
-    this.rawList = upsert(this.rawList, workstream, true);
-    this.projectList();
-    this.save(LIST, this.rawList);
-    this.update(workstream.id, (detail) => ({ ...(change?.(detail) ?? detail), workstream }));
+    const existingSummary =
+      this.rawDetails.get(workstream.id)?.detail?.workstream ??
+      this.rawList.find((entry) => entry.id === workstream.id);
+    const staleSummary = isStaleSummary(existingSummary, workstream);
+    if (staleSummary && !change) return;
+    if (!staleSummary) {
+      this.rawList = upsert(this.rawList, workstream, true);
+      this.projectList();
+      this.save(LIST, this.rawList);
+    }
+    this.update(workstream.id, (detail) => {
+      const updated = change?.(detail) ?? detail;
+      if (staleSummary || isStaleSummary(detail.workstream, workstream)) return updated;
+      return { ...updated, workstream };
+    });
     if (
+      !staleSummary &&
       this.options.storage &&
       workstream.status !== "archived" &&
       !this.rawDetails.has(workstream.id)
@@ -407,13 +461,23 @@ export class WorkstreamCache {
   }
 
   item(id: string, itemId: string, item: WorkstreamItemRecord | null, summary?: WorkstreamSummary) {
-    const change = (detail: WorkstreamDetail) => ({
-      ...detail,
-      items:
-        item && item.filingState !== "pending"
-          ? upsert(detail.items, item)
-          : detail.items.filter((entry) => entry.id !== itemId),
-    });
+    const change = (detail: WorkstreamDetail) => {
+      const staleBySummary = summary !== undefined && isStaleSummary(detail.workstream, summary);
+      const existing = detail.items.find((entry) => entry.id === itemId);
+      if (item && item.filingState !== "pending") {
+        if (isStaleItem(existing, item) || staleBySummary) return detail;
+        return {
+          ...detail,
+          items: upsert(detail.items, item),
+        };
+      }
+      if (staleBySummary || (item && isStaleItem(existing, item))) return detail;
+      if (!existing) return detail;
+      return {
+        ...detail,
+        items: detail.items.filter((entry) => entry.id !== itemId),
+      };
+    };
     if (summary) this.upsert(summary, change);
     else this.update(id, change);
   }

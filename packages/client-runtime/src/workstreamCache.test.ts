@@ -383,3 +383,68 @@ it("orders active tasks with in-progress first, then review, then newest todo, a
   ]);
   expect(done.map((t) => t.id)).toEqual(["done-new", "done-old"]);
 });
+
+it("ignores stale optimistic commits after cache close or workstream removal and rejects older item revisions", async () => {
+  const storage = createInMemoryQueryCache();
+  const baseWorkstream = {
+    ...workstream,
+    syncRevision: 2,
+    updatedAt: "2026-01-01T00:00:02.000Z",
+  } as const;
+  const baseTask: WorkstreamItemRecord = {
+    ...task,
+    updatedAt: 200,
+  };
+  const cache = new WorkstreamCache({
+    userId: "alice",
+    orgId: "team",
+    storage,
+    fetchDetail: async () =>
+      ({
+        ok: true,
+        data: { workstream: baseWorkstream, items: [baseTask], threads: [] },
+      }) as const,
+    notify: () => {},
+  });
+  await cache.load(workstream.id);
+
+  // Stale HTTP response with an older updatedAt / syncRevision must not overwrite newer live state.
+  const newerSummary = {
+    ...baseWorkstream,
+    syncRevision: 4,
+    updatedAt: "2026-01-01T00:00:04.000Z",
+  };
+  const newerTask: WorkstreamItemRecord = { ...baseTask, status: "todo", updatedAt: 400 };
+  cache.item(workstream.id, baseTask.id, newerTask, newerSummary);
+
+  const staleSummary = {
+    ...baseWorkstream,
+    syncRevision: 3,
+    updatedAt: "2026-01-01T00:00:03.000Z",
+  };
+  const staleTask: WorkstreamItemRecord = { ...baseTask, status: "done", updatedAt: 300 };
+  cache.item(workstream.id, baseTask.id, staleTask, staleSummary);
+
+  expect(cache.details.get(workstream.id)?.detail?.items[0]?.status).toBe("todo");
+  expect(cache.details.get(workstream.id)?.detail?.workstream.syncRevision).toBe(4);
+  expect(cache.list[0]?.syncRevision).toBe(4);
+
+  // Removing the workstream invalidates pending optimistic handles so commit cannot resurrect it.
+  const commitSpy = vi.fn();
+  const txRemoved = cache.beginOptimistic(workstream.id, (current) => ({
+    ...current,
+    items: current.items.map((i) => ({ ...i, status: "done" })),
+  }));
+  cache.remove(workstream.id);
+  txRemoved.commit(commitSpy);
+  expect(commitSpy).not.toHaveBeenCalled();
+  expect(cache.details.has(workstream.id)).toBe(false);
+
+  // Closing the cache invalidates pending optimistic handles as well.
+  await cache.load(workstream.id, true);
+  const closeSpy = vi.fn();
+  const txClosed = cache.beginOptimistic(workstream.id, (current) => current);
+  cache.close();
+  txClosed.commit(closeSpy);
+  expect(closeSpy).not.toHaveBeenCalled();
+});

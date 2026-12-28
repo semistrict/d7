@@ -1370,7 +1370,19 @@ export function beginOptimisticWorkstreamUpdate(
   workstreamId: string,
   update: (detail: WorkstreamDetail) => WorkstreamDetail,
 ): OptimisticWorkstreamHandle {
-  return workstreamCache.beginOptimistic(workstreamId, update);
+  const cache = workstreamCache;
+  const epoch = storeEpoch;
+  const handle = cache.beginOptimistic(workstreamId, update);
+  return {
+    commit: (applyAuthoritative) => {
+      if (cache !== workstreamCache || epoch !== storeEpoch) return;
+      handle.commit(applyAuthoritative);
+    },
+    rollback: () => {
+      if (cache !== workstreamCache || epoch !== storeEpoch) return;
+      handle.rollback();
+    },
+  };
 }
 
 export function applyWorkstreamItemUpserted(
