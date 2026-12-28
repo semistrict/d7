@@ -42,7 +42,8 @@ export const make = Effect.fn("HotbedSessions.make")(function* (command: string)
       env: { T3CODE_THREAD_ID: threadId },
       args: ["session", ...args],
       timeout: "6 seconds",
-      maxOutputBytes: 48 * 1024,
+      // Shared and private memory summaries alone can fill 48 KiB, before skills and reminders.
+      maxOutputBytes: args[0] === "start" ? 96 * 1024 : 48 * 1024,
     });
     return result.code === 0 ? result.stdout.trim() : undefined;
   });
