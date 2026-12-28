@@ -112,6 +112,12 @@ export class MachineDO extends DurableObject<AppEnv> {
     super(ctx, env);
     runSqlMigrations(ctx.storage.sql, [
       {
+        id: "004_status_seq",
+        statements: [
+          "CREATE TABLE IF NOT EXISTS machine_status_seq (id INTEGER PRIMARY KEY CHECK(id=1), seq INTEGER NOT NULL)",
+        ],
+      },
+      {
         id: "003_sign_in",
         statements: [
           "CREATE TABLE IF NOT EXISTS sign_in (id INTEGER PRIMARY KEY, challenge TEXT NOT NULL)",
@@ -351,19 +357,15 @@ export class MachineDO extends DurableObject<AppEnv> {
     await this.revoke(current.owner);
   }
   private readStatusSeqSync(): number {
-    const raw = this.ctx.storage.sql
-      .exec<{ revision: string }>("SELECT revision FROM revisions WHERE name = '__status_seq'")
-      .toArray()[0]?.revision;
-    const parsed = raw ? Number.parseInt(raw, 10) : 0;
-    return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+    const row = this.ctx.storage.sql
+      .exec<{ seq: number }>("SELECT seq FROM machine_status_seq WHERE id = 1")
+      .toArray()[0];
+    return row && Number.isFinite(row.seq) && row.seq > 0 ? row.seq : 0;
   }
 
   private nextStatusSeqSync(): number {
     const next = this.readStatusSeqSync() + 1;
-    this.ctx.storage.sql.exec(
-      "INSERT OR REPLACE INTO revisions VALUES('__status_seq', ?)",
-      String(next),
-    );
+    this.ctx.storage.sql.exec("INSERT OR REPLACE INTO machine_status_seq VALUES(1, ?)", next);
     return next;
   }
 
@@ -390,6 +392,8 @@ export class MachineDO extends DurableObject<AppEnv> {
   ): void {
     const machine = this.machine;
     const owner = machine?.owner;
+    const kind = options?.kind ?? "both";
+    const seq = owner && kind !== "threads" ? this.nextStatusSeqSync() : undefined;
     const machineId = this.ctx.id?.name ?? null;
     if (!owner || !machineId || !this.env.USER_PROFILE_DO || !this.env.ORG_DO) return;
     const environmentId =
@@ -397,8 +401,6 @@ export class MachineDO extends DurableObject<AppEnv> {
         ? options.environmentId
         : (machine.environmentId ?? null);
     const label = options?.label !== undefined ? options.label : (machine.label ?? null);
-    const kind = options?.kind ?? "both";
-    const seq = kind === "threads" ? undefined : this.nextStatusSeqSync();
     const removed = options?.removed === true;
     this.ctx.waitUntil(
       (async () => {
@@ -831,7 +833,7 @@ export class MachineDO extends DurableObject<AppEnv> {
     return Object.fromEntries(
       this.ctx.storage.sql
         .exec<{ name: string; revision: string }>(
-          "SELECT * FROM revisions WHERE name <> '__projects_fingerprint' AND name <> '__known_threads_v1' AND name <> '__status_seq'",
+          "SELECT * FROM revisions WHERE name <> '__projects_fingerprint' AND name <> '__known_threads_v1'",
         )
         .toArray()
         .map((r) => [r.name, r.revision]),

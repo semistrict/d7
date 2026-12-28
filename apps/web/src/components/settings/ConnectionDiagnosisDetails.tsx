@@ -38,11 +38,11 @@ export function useConnectionDiagnosis(environment: EnvironmentPresentation) {
   const relayStatus = useRelayEnvironmentDiscovery().environments.get(environmentId)?.status;
   const relayOnly = isRelayOnlyEntry(environment.entry);
   const phase = environment.connection.phase;
+  const discoveredStatus = Option.getOrNull(relayStatus ?? Option.none());
   const effectiveRelayStatus =
-    Option.getOrNull(relayStatus ?? Option.none()) ??
-    (environment.connection.hostOffline === true
+    environment.connection.hostOffline === true && discoveredStatus?.status !== "offline"
       ? { status: "offline" as const, endpointFailure: "tunnel_down" as const }
-      : null);
+      : discoveredStatus;
   const diagnosis =
     environment.entry.enabled && phase !== "connected" && phase !== "unsupported"
       ? presentConnectionDiagnosis(

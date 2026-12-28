@@ -239,9 +239,10 @@ export async function machineAccount(request: Request, env: AppEnv, owner: strin
   }
   const profile = userProfileStub(env, owner);
   if (url.pathname.endsWith("/history")) {
-    const machine = (await machines(env, owner, url)).find(
+    const matching = (await machines(env, owner, url)).filter(
       (item) => item.environmentId === url.searchParams.get("environment"),
     );
+    const machine = matching.find((item) => item.online) ?? matching[0];
     if (!machine) return missing();
     const thread = url.searchParams.get("thread");
     const data = await env.MACHINE_DO.getByName(machine.id).history(
@@ -541,9 +542,10 @@ async function relay(request: Request, env: AppEnv, url: URL) {
   )
     return denied();
   const environmentId = decodeURIComponent(match[1]!);
-  const machine = (await machines(env, grant.owner, url)).find(
+  const matching = (await machines(env, grant.owner, url)).filter(
     (m) => m.environmentId === environmentId,
   );
+  const machine = matching.find((m) => m.online) ?? matching[0];
   if (!machine) return missing();
   const endpoint = machine.endpoint;
   if (match[2] === "status")

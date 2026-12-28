@@ -619,6 +619,10 @@ export const orgMigrations: ReadonlyArray<SqlMigration> = [
         ON org_machine_status (environment_id)`,
     ],
   },
+  {
+    id: "019_org_machine_status_tombstone",
+    statements: [`ALTER TABLE org_machine_status ADD COLUMN removed INTEGER NOT NULL DEFAULT 0`],
+  },
   threadReportsMigration,
   workstreamWatchesMigration,
 ];
@@ -1716,6 +1720,9 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     // Reconcile before registering the socket so this client always receives snapshot as frame 0
     // with no interleaved machine.status deltas arriving ahead of it.
     await this.reconcileUserMachines(userId).catch(() => undefined);
+    if (!this.isActiveMemberSync(userId)) {
+      return new Response("Forbidden", { status: 403 });
+    }
 
     const pair = new WebSocketPair();
     const client = pair[0];
@@ -2846,14 +2853,19 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
 
   private async retireNonActiveMemberLiveState(userId: string): Promise<void> {
     this.bumpMachineReconcileEpoch(userId);
+    const now = Date.now();
     const removedRows = this.ctx.storage.sql
       .exec<{ machine_id: string; environment_id: string }>(
-        "SELECT machine_id, environment_id FROM org_machine_status WHERE owner_user_id = ?",
+        "SELECT machine_id, environment_id FROM org_machine_status WHERE owner_user_id = ? AND removed = 0",
         userId,
       )
       .toArray();
     if (removedRows.length > 0) {
-      this.ctx.storage.sql.exec("DELETE FROM org_machine_status WHERE owner_user_id = ?", userId);
+      this.ctx.storage.sql.exec(
+        "UPDATE org_machine_status SET online = 0, removed = 1, updated_at = ? WHERE owner_user_id = ? AND removed = 0",
+        now,
+        userId,
+      );
     }
     let closedPeer = false;
     for (const [socket, peer] of Array.from(this.liveSockets.entries())) {
@@ -2896,6 +2908,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
         `SELECT s.machine_id, s.environment_id, s.owner_user_id, s.label, s.online, s.updated_at
          FROM org_machine_status s
          INNER JOIN org_members m ON m.user_id = s.owner_user_id AND m.status = 'active'
+         WHERE s.removed = 0
          ORDER BY s.updated_at DESC`,
       )
       .toArray()
@@ -2907,6 +2920,61 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
         online: row.online === 1,
         updatedAt: row.updated_at,
       }));
+  }
+
+  private markMachineRemovedSync(input: {
+    readonly ownerUserId: string;
+    readonly machineId: string;
+    readonly environmentId?: string | null;
+    readonly seq?: number | undefined;
+    readonly now: number;
+  }): {
+    readonly machineId: string;
+    readonly ownerUserId: string;
+    readonly environmentId: string | null;
+  } | null {
+    const existing = this.ctx.storage.sql
+      .exec<{ environment_id: string; label: string | null; source_seq: number; removed: number }>(
+        "SELECT environment_id, label, source_seq, removed FROM org_machine_status WHERE owner_user_id = ? AND machine_id = ? LIMIT 1",
+        input.ownerUserId,
+        input.machineId,
+      )
+      .toArray()[0];
+    const incomingSeq =
+      input.seq !== undefined && Number.isFinite(input.seq) && input.seq >= 0
+        ? Math.floor(input.seq)
+        : undefined;
+    if (existing && incomingSeq !== undefined && incomingSeq < existing.source_seq) {
+      return null;
+    }
+    const nextSeq =
+      incomingSeq !== undefined
+        ? Math.max(existing?.source_seq ?? 0, incomingSeq)
+        : (existing?.source_seq ?? 0);
+    const environmentId = input.environmentId ?? existing?.environment_id ?? null;
+    this.ctx.storage.sql.exec(
+      `INSERT INTO org_machine_status (owner_user_id, machine_id, environment_id, label, online, source_seq, removed, updated_at)
+       VALUES (?, ?, ?, ?, 0, ?, 1, ?)
+       ON CONFLICT(owner_user_id, machine_id) DO UPDATE SET
+         environment_id = CASE WHEN excluded.environment_id <> '' THEN excluded.environment_id ELSE org_machine_status.environment_id END,
+         online = 0,
+         source_seq = excluded.source_seq,
+         removed = 1,
+         updated_at = excluded.updated_at`,
+      input.ownerUserId,
+      input.machineId,
+      environmentId ?? "",
+      existing?.label ?? null,
+      nextSeq,
+      input.now,
+    );
+    if (existing?.removed === 1) return null;
+    if (!existing && environmentId === null) return null;
+    return {
+      machineId: input.machineId,
+      ownerUserId: input.ownerUserId,
+      environmentId,
+    };
   }
 
   private upsertMachineStatusSync(input: {
@@ -2924,8 +2992,9 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
         label: string | null;
         online: number;
         source_seq: number;
+        removed: number;
       }>(
-        "SELECT environment_id, label, online, source_seq FROM org_machine_status WHERE owner_user_id = ? AND machine_id = ? LIMIT 1",
+        "SELECT environment_id, label, online, source_seq, removed FROM org_machine_status WHERE owner_user_id = ? AND machine_id = ? LIMIT 1",
         input.ownerUserId,
         input.machineId,
       )
@@ -2937,6 +3006,13 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     if (existing && incomingSeq !== undefined && incomingSeq < existing.source_seq) {
       return null;
     }
+    // Preserve unlink tombstones against stale reconciliation scans or out-of-order notifications.
+    if (
+      existing?.removed === 1 &&
+      (incomingSeq === undefined || incomingSeq <= existing.source_seq)
+    ) {
+      return null;
+    }
     const nextOnline = input.online ? 1 : 0;
     const nextLabel = input.label ?? existing?.label ?? null;
     const nextSeq =
@@ -2945,6 +3021,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
         : (existing?.source_seq ?? 0);
     if (
       existing &&
+      existing.removed === 0 &&
       existing.environment_id === input.environmentId &&
       existing.label === nextLabel &&
       existing.online === nextOnline &&
@@ -2953,13 +3030,14 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       return null;
     }
     this.ctx.storage.sql.exec(
-      `INSERT INTO org_machine_status (owner_user_id, machine_id, environment_id, label, online, source_seq, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?)
+      `INSERT INTO org_machine_status (owner_user_id, machine_id, environment_id, label, online, source_seq, removed, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, 0, ?)
        ON CONFLICT(owner_user_id, machine_id) DO UPDATE SET
          environment_id = excluded.environment_id,
          label = excluded.label,
          online = excluded.online,
          source_seq = excluded.source_seq,
+         removed = 0,
          updated_at = excluded.updated_at`,
       input.ownerUserId,
       input.machineId,
@@ -2971,6 +3049,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     );
     if (
       existing &&
+      existing.removed === 0 &&
       existing.environment_id === input.environmentId &&
       existing.label === nextLabel &&
       existing.online === nextOnline
@@ -3032,23 +3111,26 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       });
       if (updated) changed.push(updated);
     }
-    const removed: Array<{ machineId: string; environmentId: string }> = [];
+    const removed: Array<{ machineId: string; environmentId: string | null }> = [];
     // Only prune absent machines if no connectivity event arrived for this owner during the scan.
     if ((this.machineReconcileEpochByOwner.get(userId) ?? 0) === startEpoch) {
       const staleRows = this.ctx.storage.sql
         .exec<{ environment_id: string; machine_id: string }>(
-          "SELECT environment_id, machine_id FROM org_machine_status WHERE owner_user_id = ?",
+          "SELECT environment_id, machine_id FROM org_machine_status WHERE owner_user_id = ? AND removed = 0",
           userId,
         )
         .toArray();
       for (const stale of staleRows) {
         if (!activeMachineIds.has(stale.machine_id)) {
-          this.ctx.storage.sql.exec(
-            "DELETE FROM org_machine_status WHERE owner_user_id = ? AND machine_id = ?",
-            userId,
-            stale.machine_id,
-          );
-          removed.push({ machineId: stale.machine_id, environmentId: stale.environment_id });
+          const marked = this.markMachineRemovedSync({
+            ownerUserId: userId,
+            machineId: stale.machine_id,
+            environmentId: stale.environment_id,
+            now,
+          });
+          if (marked) {
+            removed.push({ machineId: marked.machineId, environmentId: marked.environmentId });
+          }
         }
       }
     }
@@ -3072,9 +3154,17 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     return this.listMachineStatusesSync();
   }
 
-  async listMachineStatuses(userId?: string): Promise<ReadonlyArray<OrgMachineStatus>> {
+  async listMachineStatuses(userId?: string): Promise<ReadonlyArray<OrgMachineStatus> | null> {
     if (userId) {
-      return this.reconcileUserMachines(userId);
+      if (!this.isActiveMemberSync(userId)) {
+        await this.retireNonActiveMemberLiveState(userId);
+        return null;
+      }
+      const statuses = await this.reconcileUserMachines(userId);
+      if (!this.isActiveMemberSync(userId)) {
+        return null;
+      }
+      return statuses;
     }
     return this.listMachineStatusesSync();
   }
@@ -3099,26 +3189,20 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       if (!this.isActiveMemberSync(owner)) {
         await this.retireNonActiveMemberLiveState(owner);
       } else if (details?.removed === true) {
-        const existing = this.ctx.storage.sql
-          .exec<{ environment_id: string }>(
-            "SELECT environment_id FROM org_machine_status WHERE owner_user_id = ? AND machine_id = ? LIMIT 1",
-            owner,
-            machineId,
-          )
-          .toArray()[0];
-        this.ctx.storage.sql.exec(
-          "DELETE FROM org_machine_status WHERE owner_user_id = ? AND machine_id = ?",
-          owner,
+        const removed = this.markMachineRemovedSync({
+          ownerUserId: owner,
           machineId,
-        );
-        const environmentId = details.environmentId ?? existing?.environment_id ?? null;
-        if (existing || environmentId !== null) {
+          environmentId: details.environmentId ?? null,
+          seq: details.seq,
+          now,
+        });
+        if (removed) {
           await this.broadcastEvent(
             {
               type: "machine.removed",
-              machineId,
-              ownerUserId: owner,
-              environmentId,
+              machineId: removed.machineId,
+              ownerUserId: removed.ownerUserId,
+              environmentId: removed.environmentId,
             },
             undefined,
             { skipWatch: true },
@@ -3142,7 +3226,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       } else {
         const matching = this.ctx.storage.sql
           .exec<{ environment_id: string; label: string | null }>(
-            "SELECT environment_id, label FROM org_machine_status WHERE owner_user_id = ? AND machine_id = ?",
+            "SELECT environment_id, label FROM org_machine_status WHERE owner_user_id = ? AND machine_id = ? AND removed = 0",
             owner,
             machineId,
           )

@@ -347,12 +347,13 @@ export const layer = Layer.effect(
             .pipe(Effect.map((repositoryIdentity) => ({ ...project, repositoryIdentity }))),
         { concurrency: 4 },
       );
-      return yield* encodeShell({ ...snapshot, projects: list });
+      return yield* encodeShell({ ...snapshot, eventLogId: events.eventLogId, projects: list });
     });
     const readThread = Effect.fn("DockyardMachine.thread")(function* (id: ThreadId) {
       const snapshot = yield* threads.getThreadSnapshot(id);
       return {
         snapshotSequence: snapshot.snapshotSequence,
+        eventLogId: events.eventLogId,
         projection: yield* encodeProjection(snapshot.projection),
       };
     });

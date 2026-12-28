@@ -314,6 +314,9 @@ export async function handleDockyardMultiplayerRoutes(
       return json({ error: "Method not allowed." }, 405);
     }
     const machines = await orgDo.listMachineStatuses(session.userId);
+    if (machines === null) {
+      return json({ error: "Forbidden." }, 403);
+    }
     return json({ machines }, 200);
   }
 

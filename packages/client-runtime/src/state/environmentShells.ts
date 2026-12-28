@@ -1035,36 +1035,36 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
     Effect.forkScoped,
   );
 
+  let refreshedShellOnBackoff = false;
   const refreshShellFromCacheIfDisconnected = Effect.fn(
     "EnvironmentShellState.refreshShellFromCacheIfDisconnected",
-  )(function* () {
+  )(function* (): Effect.fn.Return<boolean> {
     const connectionState = yield* SubscriptionRef.get(supervisor.state);
-    if (connectionState.phase === "connected") return;
+    if (connectionState.phase === "connected") return false;
     const current = yield* SubscriptionRef.get(state);
-    if (current.status === "live" || current.status === "synchronizing") return;
+    if (current.status === "live" || current.status === "synchronizing") return false;
     const startAttemptId = syncAttemptId;
     const loadedShell = yield* cache
       .loadShell(environmentId)
       .pipe(Effect.orElseSucceed(() => Option.none<Persistence.CachedShellSnapshot>()));
-    if (Option.isNone(loadedShell)) return;
-    const { origin: loadedOrigin, ...rows } = loadedShell.value;
-    const nextSnapshot = withoutDeferredPullRequests(rows);
-    yield* snapshotWriteLock.withPermit(
+    return yield* snapshotWriteLock.withPermit(
       Effect.gen(function* () {
-        if (syncAttemptId !== startAttemptId) return;
-        if ((yield* SubscriptionRef.get(supervisor.state)).phase === "connected") return;
-        if ((yield* Ref.get(activeSubscription)) !== null) return;
+        if (syncAttemptId !== startAttemptId) return false;
+        if ((yield* SubscriptionRef.get(supervisor.state)).phase === "connected") return false;
+        if ((yield* Ref.get(activeSubscription)) !== null) return false;
         const latest = yield* SubscriptionRef.get(state);
-        if (latest.status === "live" || latest.status === "synchronizing") return;
+        if (latest.status === "live" || latest.status === "synchronizing") return false;
+        if (Option.isNone(loadedShell)) return true;
+        const { origin: loadedOrigin, ...rows } = loadedShell.value;
+        const nextSnapshot = withoutDeferredPullRequests(rows);
         if (Option.isSome(latest.snapshot)) {
           const currentSnapshot = latest.snapshot.value;
-          if (nextSnapshot.snapshotSequence <= currentSnapshot.snapshotSequence) return;
+          if (nextSnapshot.snapshotSequence <= currentSnapshot.snapshotSequence) return true;
           if (
             currentSnapshot.eventLogId !== undefined &&
-            nextSnapshot.eventLogId !== undefined &&
             nextSnapshot.eventLogId !== currentSnapshot.eventLogId
           ) {
-            return;
+            return true;
           }
         }
         yield* Ref.set(origin, loadedOrigin);
@@ -1073,13 +1073,24 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
           snapshot: Option.some(nextSnapshot),
           status: "cached" as const,
         }));
+        return true;
       }),
     );
   });
 
   const shellCacheRefreshRequests = yield* Queue.sliding<void>(1);
   yield* Queue.take(shellCacheRefreshRequests).pipe(
-    Effect.andThen(refreshShellFromCacheIfDisconnected()),
+    Effect.andThen(
+      refreshShellFromCacheIfDisconnected().pipe(
+        Effect.tap((completed) =>
+          completed
+            ? Effect.sync(() => {
+                refreshedShellOnBackoff = true;
+              })
+            : Effect.void,
+        ),
+      ),
+    ),
     Effect.forever,
     Effect.forkScoped,
   );
@@ -1097,7 +1108,9 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
             reason === "application-active" ||
             reason === "application-active-probe" ||
             reason === "application-active-long"
-              ? requestShellCacheRefresh
+              ? Effect.sync(() => {
+                  refreshedShellOnBackoff = false;
+                }).pipe(Effect.andThen(requestShellCacheRefresh))
               : Effect.void,
           ),
           Stream.filter(ConnectionWakeups.shouldResubscribeAfterWakeup),
@@ -1387,7 +1400,6 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
       ),
     ),
   );
-  let refreshedShellOnBackoff = false;
   yield* SubscriptionRef.changes(supervisor.state).pipe(
     Stream.runForEach((connectionState) => {
       if (connectionState.phase === "connected") {
@@ -1417,9 +1429,7 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
           return setDisconnected.pipe(
             Effect.andThen(
               connectionState.phase === "backoff" && !refreshedShellOnBackoff
-                ? Effect.sync(() => {
-                    refreshedShellOnBackoff = true;
-                  }).pipe(Effect.andThen(requestShellCacheRefresh))
+                ? requestShellCacheRefresh
                 : Effect.void,
             ),
           );

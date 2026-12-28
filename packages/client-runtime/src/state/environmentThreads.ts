@@ -240,6 +240,7 @@ interface ThreadResumeSnapshot {
   readonly state: EnvironmentThreadState;
   readonly sequence: number;
   readonly eventLogId?: string | undefined;
+  readonly forceSnapshot?: boolean;
   readonly persisted: boolean;
   readonly acceptsBoundedSnapshots?: boolean;
 }
@@ -449,10 +450,19 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
   const lastSequence = yield* SubscriptionRef.make(initialSequence);
   // Read and written with `lastSequence`: the server checks the two together on a resume.
   let eventLogId = retained ? retained.eventLogId : Option.getOrUndefined(cached)?.eventLogId;
+  // A subagent can settle on the server without an event a replay would carry, so a cached
+  // live subagent opens with a snapshot rather than resuming from the saved cursor.
+  const initialForceSnapshot =
+    (retained?.forceSnapshot ?? false) ||
+    Option.exists(cachedThread, (thread) =>
+      thread.subagents.some((subagent) => isOrchestrationV2WorkActive(subagent.status)),
+    );
+  const forceSnapshot = yield* Ref.make(initialForceSnapshot);
   let committed: ThreadResumeSnapshot = {
     state: initialState,
     sequence: initialSequence,
     eventLogId,
+    forceSnapshot: initialForceSnapshot,
     persisted: retained?.persisted ?? Option.isSome(cached),
     acceptsBoundedSnapshots: canLoadHistory,
   };
@@ -480,6 +490,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
       state: current,
       sequence,
       eventLogId,
+      forceSnapshot: yield* Ref.get(forceSnapshot),
       acceptsBoundedSnapshots: yield* Ref.get(acceptsBoundedSocketSnapshots),
       persisted:
         committed.persisted &&
@@ -1715,16 +1726,16 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
 
   const refreshFromCacheIfDisconnected = Effect.fn(
     "EnvironmentThreadState.refreshFromCacheIfDisconnected",
-  )(function* () {
+  )(function* (): Effect.fn.Return<boolean> {
     const connectionState = yield* SubscriptionRef.get(supervisor.state);
-    if (connectionState.phase === "connected") return;
+    if (connectionState.phase === "connected") return false;
     const current = yield* SubscriptionRef.get(state);
     if (
       current.status === "live" ||
       current.status === "deleted" ||
       current.status === "synchronizing"
     ) {
-      return;
+      return false;
     }
     const startGen = syncAttemptGeneration;
     const loadedSnapshot = yield* cache
@@ -1734,34 +1745,49 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
       loadedSnapshot,
       (snapshot) => !hasMissingPendingQuestionCard(snapshot.projection),
     );
-    if (Option.isNone(nextCached)) return;
-    const snapshot = nextCached.value;
-    yield* applyLock.withPermits(1)(
+    return yield* applyLock.withPermits(1)(
       Effect.gen(function* () {
-        if (syncAttemptGeneration !== startGen) return;
-        if ((yield* SubscriptionRef.get(supervisor.state)).phase === "connected") return;
+        if (syncAttemptGeneration !== startGen) return false;
+        if ((yield* SubscriptionRef.get(supervisor.state)).phase === "connected") return false;
         const latest = yield* SubscriptionRef.get(state);
         if (
           latest.status === "live" ||
           latest.status === "deleted" ||
           latest.status === "synchronizing"
         ) {
-          return;
+          return false;
         }
+        if (Option.isNone(nextCached)) return true;
+        const snapshot = nextCached.value;
         const currentSeq = yield* SubscriptionRef.get(lastSequence);
+        let untaggedOverKnownLog = false;
         if (Option.isSome(latest.data)) {
-          if (snapshot.snapshotSequence <= currentSeq) return;
-          if (
-            eventLogId !== undefined &&
-            snapshot.eventLogId !== undefined &&
-            snapshot.eventLogId !== eventLogId
-          ) {
-            return;
+          if (snapshot.snapshotSequence <= currentSeq) return true;
+          if (eventLogId !== undefined) {
+            if (snapshot.eventLogId !== undefined && snapshot.eventLogId !== eventLogId) {
+              return true;
+            }
+            if (snapshot.eventLogId === undefined) {
+              if (
+                !DateTime.isGreaterThan(
+                  snapshot.projection.thread.updatedAt,
+                  latest.data.value.thread.updatedAt,
+                )
+              ) {
+                return true;
+              }
+              untaggedOverKnownLog = true;
+            }
           }
         }
         const projection = restoreCachedProjectionVisibility(snapshot.projection);
-        eventLogId = snapshot.eventLogId;
-        yield* SubscriptionRef.set(lastSequence, snapshot.snapshotSequence);
+        if (untaggedOverKnownLog) {
+          // Never drop a known eventLogId or resume from an untagged cloud sequence.
+          yield* Ref.set(forceSnapshot, true);
+        } else {
+          eventLogId = snapshot.eventLogId;
+          yield* SubscriptionRef.set(lastSequence, snapshot.snapshotSequence);
+        }
         snapshotGeneration += 1;
         yield* SubscriptionRef.update(state, (previous) => ({
           ...previous,
@@ -1771,19 +1797,30 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
           sequence: snapshot.snapshotSequence,
         }));
         yield* remember();
+        return true;
       }),
     );
   });
 
+  let refreshedOnBackoff = false;
   const cacheRefreshRequests = yield* Queue.sliding<void>(1);
   yield* Queue.take(cacheRefreshRequests).pipe(
-    Effect.andThen(refreshFromCacheIfDisconnected()),
+    Effect.andThen(
+      refreshFromCacheIfDisconnected().pipe(
+        Effect.tap((completed) =>
+          completed
+            ? Effect.sync(() => {
+                refreshedOnBackoff = true;
+              })
+            : Effect.void,
+        ),
+      ),
+    ),
     Effect.forever,
     Effect.forkScoped,
   );
   const requestCacheRefresh = Queue.offer(cacheRefreshRequests, undefined).pipe(Effect.asVoid);
 
-  let refreshedOnBackoff = false;
   yield* SubscriptionRef.changes(supervisor.state).pipe(
     Stream.runForEach((connectionState) => {
       if (connectionState.phase === "connected") {
@@ -1796,9 +1833,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
           return setDisconnected.pipe(
             Effect.andThen(
               connectionState.phase === "backoff" && !refreshedOnBackoff
-                ? Effect.sync(() => {
-                    refreshedOnBackoff = true;
-                  }).pipe(Effect.andThen(requestCacheRefresh))
+                ? requestCacheRefresh
                 : Effect.void,
             ),
           );
@@ -1817,7 +1852,9 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
           reason === "application-active" ||
           reason === "application-active-probe" ||
           reason === "application-active-long"
-            ? requestCacheRefresh
+            ? Effect.sync(() => {
+                refreshedOnBackoff = false;
+              }).pipe(Effect.andThen(requestCacheRefresh))
             : Effect.void,
         ),
         Stream.filter(ConnectionWakeups.shouldResubscribeAfterWakeup),
@@ -1843,13 +1880,6 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
   // A resumed replay that dies (an event this client cannot decode) dies the same
   // way from the same cursor, so later attempts reload the full snapshot until one applies.
   const resuming = yield* Ref.make(false);
-  // A subagent can settle on the server without an event a replay would carry, so a cached
-  // live subagent opens with a snapshot rather than resuming from the saved cursor.
-  const forceSnapshot = yield* Ref.make(
-    Option.exists(cachedThread, (thread) =>
-      thread.subagents.some((subagent) => isOrchestrationV2WorkActive(subagent.status)),
-    ),
-  );
   const deltaResyncs = yield* Ref.make(0);
   const pendingDeltaResyncDelay = yield* Ref.make<Duration.Duration | undefined>(undefined);
   // Retries run several times a second, so a thread that never loaded keeps its error through

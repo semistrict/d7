@@ -6011,7 +6011,8 @@ it("tracks and broadcasts server-side machine online/offline status across org u
     }),
   );
 
-  // Unlink removes the row and broadcasts machine.removed.
+  // Unlink removes the row and broadcasts machine.removed, and preserves a tombstone
+  // so stale notifications with older sequence numbers cannot resurrect the machine.
   await orgDo.handleMachineConnectivityChanged(bob.userId, "m_bob_mac", false, {
     environmentId: "env_mac",
     kind: "both",
@@ -6024,8 +6025,15 @@ it("tracks and broadcasts server-side machine online/offline status across org u
     ownerUserId: bob.userId,
     environmentId: "env_mac",
   });
+  await orgDo.handleMachineConnectivityChanged(bob.userId, "m_bob_mac", true, {
+    environmentId: "env_mac",
+    label: "Bob's MacBook Pro",
+    kind: "host",
+    seq: 1,
+  });
+  expect((await orgDo.listMachineStatuses())?.some((m) => m.machineId === "m_bob_mac")).toBe(false);
 
-  // Removing a member retires their machine statuses and broadcasts removal.
+  // Removing a member retires their machine statuses, broadcasts removal, and denies status GET.
   await orgDo.setMemberStatus(alice.userId, "removed");
   expect(bobSocket.sent).toContainEqual({
     type: "machine.removed",
@@ -6040,9 +6048,16 @@ it("tracks and broadcasts server-side machine online/offline status across org u
     kind: "host",
     seq: 10,
   });
-  expect(
-    (await orgDo.listMachineStatuses()).some((m) => m.ownerUserId === alice.userId),
-  ).toBe(false);
+  expect((await orgDo.listMachineStatuses())?.some((m) => m.ownerUserId === alice.userId)).toBe(
+    false,
+  );
+
+  const removedAliceStatusRes = await handleDockyardRoutes(
+    new Request("https://acme.d7.example/api/dockyard/machines/status", { method: "GET" }),
+    env,
+    alice,
+  );
+  expect(removedAliceStatusRes?.status).toBe(403);
 
   const statusRes = await handleDockyardRoutes(
     new Request("https://acme.d7.example/api/dockyard/machines/status", { method: "GET" }),
@@ -6050,4 +6065,21 @@ it("tracks and broadcasts server-side machine online/offline status across org u
     bob,
   );
   expect(statusRes?.status).toBe(200);
+
+  // MachineDO statusSeq survives shell upload pruning and stays monotonic across disconnect.
+  const machineState = createDurableObjectState();
+  const machineDo = new MachineDO(machineState, env);
+  machineDo.enroll(bob.userId);
+  const hostWs = await upgradeSocket(() =>
+    machineDo.fetch(new Request("https://host.internal/?id=env_bob_seq&label=Bob%20Mac")),
+  );
+  const seqAfterConnect = machineDo.describe(bob.userId)?.statusSeq ?? 0;
+  expect(seqAfterConnect).toBeGreaterThan(0);
+  const shellBody = new TextEncoder().encode(
+    JSON.stringify({ projects: [], threads: [], archivedThreads: [] }),
+  ).buffer;
+  machineDo.save("env_bob_seq", "shell", "1", shellBody, []);
+  expect(machineDo.describe(bob.userId)?.statusSeq).toBe(seqAfterConnect);
+  machineDo.webSocketClose(hostWs as unknown as WebSocket);
+  expect(machineDo.describe(bob.userId)?.statusSeq).toBeGreaterThan(seqAfterConnect);
 });
