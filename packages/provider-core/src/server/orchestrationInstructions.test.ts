@@ -126,6 +126,22 @@ describe("T3 device instructions", () => {
     assert.include(withProxy, "including `delegate_task`");
     assert.include(withProxy, "tool_call({ name, arguments })");
     assert.notInclude(t3AcpPromptWithInstructions({ prompt: "Hi.", state }), "tool_call(");
+
+    for (const interactionMode of ["default", "plan"] as const) {
+      const withMcp = t3AcpPromptWithInstructions({
+        prompt: "Hi.",
+        state: { ...state, interactionMode, hasT3Mcp: true },
+      });
+      const withoutMcp = t3AcpPromptWithInstructions({
+        prompt: "Hi.",
+        state: { ...state, interactionMode, hasT3Mcp: false },
+      });
+      assert.include(
+        withMcp,
+        "call T3 Code's `ask_user_question` tool instead of ending your turn",
+      );
+      assert.notInclude(withoutMcp, "ask_user_question");
+    }
   });
 
   it("strips echoed T3 prompt-instruction envelopes without mangling normal prose", () => {

@@ -10,7 +10,7 @@ describe("buildCodexAdditionalContext", () => {
   it("keeps every entry within Codex's per-entry cap with browser and device tools", () => {
     const context = buildCodexAdditionalContext(
       { model: "custom-model", modelName: "Custom 🦊 Model", reasoningEffort: "xhigh" },
-      { browser: true, device: true },
+      { browser: true, device: true, homeWidgets: true },
     );
 
     for (const [key, entry] of Object.entries(context)) {

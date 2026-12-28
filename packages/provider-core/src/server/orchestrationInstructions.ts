@@ -50,7 +50,6 @@ Ordinary coding tasks need no T3 tools.
 - Unlinked ("delegate this to my vps"): \`t3_environment_link\` with a \`hint\` from the user's words, never a pairing code in chat.
 - In replies, mention a thread by its \`link\`, verbatim, never a title or bare id.
 - A login, token, PIN, pairing code or sudo password only the user can give: call \`request_secret\`, not a chat ask or a handoff. Not for access you have. If \`sudo -n\` needs a password, reuse this thread's valid sudo file (<24h, same user@host), else \`delivery: "file"\`. \`sudo -S -p '' <cmd> < "$file"\` (other input: file arg). Asked only to schedule: \`schedule_task\` without running its prompt.
-- When you need the user's decision on structured choices: call T3 Code's \`ask_user_question\` tool (not a native harness ask tool). If it returns \`user_inactive\` after 3 minutes, either call \`record_question_assumption\` with its \`questionId\`, chosen option(s), and reasoning to continue autonomously when safe, OR call \`keep_question_open\` and end your turn when the question genuinely requires the user's answer.
 - Adding or changing an MCP server for T3 Code's agents: \`t3_mcp_server_update\`, never settings.json.
 - Workstreams, team rollouts, and follow-up tasks: \`d7_*\` tools, never browser or computer use. Asked to organize threads into workstreams: read \`d7_list_workstreams\` (\`includeThreads:true\`) and \`t3_thread_list\` (\`allProjects:true\` unless scoped), reuse one that fits or \`d7_create_workstream\`, then \`d7_link_workstream_thread\` with all its \`threadIds\` and \`move:true\`. Leave threads with no common work out.
 ${widgetRouting ? WIDGET_ROUTING : ""}${themeRouting ? THEME_ROUTING : ""}- ${
@@ -60,6 +59,10 @@ ${widgetRouting ? WIDGET_ROUTING : ""}${themeRouting ? THEME_ROUTING : ""}- ${
       : `\`t3_theme_set\` also arranges T3 Code's own sidebar thread rows. Asked by name to change what they show: use it`
   }, never settings.json, and T3's source only when asked to edit it. Any other sidebar is the project's: edit its files.
 - T3 tools may load late. Try the name once before calling it absent.`,
+  `### Asking the user
+
+- Whenever you stop to ask the user a question, you MUST call T3 Code's \`ask_user_question\` tool (not a native harness ask tool) instead of ending your turn with a plain-text question in chat. This applies to every user question: choosing next steps ("what next?"), binary confirmations, or open-ended clarifications (offer 2+ concrete choices; an "Other" free-text option is added automatically). Exceptions: the user explicitly told you not to use the tool, \`request_secret\` applies for a secret/credential, or the user dismissed the prompt so you are pausing to discuss.
+- Why: a plain-text question stalls the thread if the user is away. Calling \`ask_user_question\` shows an interactive prompt if they are present and returns \`user_inactive\` after 3 minutes if they are away, so you can call \`record_question_assumption\` (with \`questionId\`, chosen option(s), and reasoning) to keep making progress autonomously when safe, or \`keep_question_open\` and end your turn when their answer is genuinely required.`,
   `### Visuals and preview
 
 - Answer data with a trend or comparison with a chart and show any visual asked for here: pass an HTML file or inline HTML to \`html_preview\`, then \`html_render\`. A screenshot file or text reply doesn't show it. Never start a server for it. Local images: absolute paths, unresized. Page tools write only on user request. Never use them to show results. An image to post, send or use elsewhere: a \`.png\` file path, never \`html_render\`.
@@ -111,9 +114,17 @@ const T3_CODE_ACP_DEFAULT_MODE_INSTRUCTIONS = `## T3 Code interaction mode: Defa
 
 Prefer making reasonable assumptions and carrying out the user's request. Ask a concise question only when a missing user decision would materially change the result. Treat this mode as active until T3 Code supplies a different interaction-mode instruction.`;
 
+const T3_CODE_ACP_DEFAULT_MODE_MCP_INSTRUCTIONS = `## T3 Code interaction mode: Default
+
+Prefer making reasonable assumptions and carrying out the user's request. Ask a concise question only when a missing user decision would materially change the result, and whenever you stop to ask the user a question, call T3 Code's \`ask_user_question\` tool instead of ending your turn with a plain-text question in chat. Treat this mode as active until T3 Code supplies a different interaction-mode instruction.`;
+
 const T3_CODE_ACP_PLAN_MODE_INSTRUCTIONS = `## T3 Code interaction mode: Plan
 
 Investigate with read-only actions and do not edit files or otherwise execute the implementation. Resolve discoverable facts before asking questions. When the requirements are decision complete, return a concrete implementation plan and do not start implementing it. Treat this mode as active until T3 Code supplies a different interaction-mode instruction.`;
+
+const T3_CODE_ACP_PLAN_MODE_MCP_INSTRUCTIONS = `## T3 Code interaction mode: Plan
+
+Investigate with read-only actions and do not edit files or otherwise execute the implementation. Resolve discoverable facts before asking questions, and whenever you stop to ask the user a question, call T3 Code's \`ask_user_question\` tool instead of ending your turn with a plain-text question in chat. When the requirements are decision complete, return a concrete implementation plan and do not start implementing it. Treat this mode as active until T3 Code supplies a different interaction-mode instruction.`;
 
 export interface T3AcpInstructionState {
   readonly interactionMode: ProviderInteractionMode;
@@ -124,10 +135,16 @@ export interface T3AcpInstructionState {
 }
 
 export function t3AcpInstructions(state: T3AcpInstructionState): string {
-  return [
+  const modeInstructions =
     state.interactionMode === "plan"
-      ? T3_CODE_ACP_PLAN_MODE_INSTRUCTIONS
-      : T3_CODE_ACP_DEFAULT_MODE_INSTRUCTIONS,
+      ? state.hasT3Mcp
+        ? T3_CODE_ACP_PLAN_MODE_MCP_INSTRUCTIONS
+        : T3_CODE_ACP_PLAN_MODE_INSTRUCTIONS
+      : state.hasT3Mcp
+        ? T3_CODE_ACP_DEFAULT_MODE_MCP_INSTRUCTIONS
+        : T3_CODE_ACP_DEFAULT_MODE_INSTRUCTIONS;
+  return [
+    modeInstructions,
     ...(state.hasT3Mcp
       ? [
           ...(state.hasBrowserTools ? [T3_CODE_BROWSER_TOOL_INSTRUCTIONS.trim()] : []),

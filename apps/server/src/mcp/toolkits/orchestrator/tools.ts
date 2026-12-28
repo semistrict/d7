@@ -242,7 +242,7 @@ const RequestSecretTool = Tool.make("request_secret", {
 
 const AskUserQuestionTool = Tool.make("ask_user_question", {
   description:
-    "Ask the user 1-6 structured multiple-choice questions when a missing decision materially affects the work. Each question has a short `header` (<=12 chars), `question`, optional markdown `body`, `options` (2-8 choices with `label`, `description`, optional markdown `preview`, optional `recommended: true`), and optional `multiSelect`. An 'Other' free-text option is provided automatically. Waits 3 minutes if the user is inactive; if it returns `user_inactive`, either call `record_question_assumption` to continue autonomously with your best assumption, or call `keep_question_open` and end your turn when the question genuinely requires the user's answer.",
+    "REQUIRED whenever you stop to ask the user a question instead of ending your turn with a plain-text question in chat, including next-step choices ('what next?'), binary confirmations, and open-ended clarifications (except when told not to use this tool, when `request_secret` applies for secrets/credentials, or when pausing to discuss a `dismissed` prompt). Ask 1-6 questions; each has a short `header` (<=12 chars), `question`, optional markdown `body`, `options` (2-8 concrete choices with `label`, `description`, optional markdown `preview`, optional `recommended: true`), and optional `multiSelect`. An 'Other' free-text option is provided automatically. Using this tool prevents stalling when the user is away: it waits 3 minutes and returns `user_inactive`, letting you call `record_question_assumption` to continue autonomously with your best assumption or `keep_question_open` and end your turn when their answer is genuinely required.",
   parameters: OrchestratorMcpAskUserQuestionInput,
   success: OrchestratorMcpAskUserQuestionResult,
   failure: OrchestratorMcpFailure,
@@ -256,7 +256,7 @@ const AskUserQuestionTool = Tool.make("ask_user_question", {
 
 const RecordQuestionAssumptionTool = Tool.make("record_question_assumption", {
   description:
-    "Permanently record the assumption and option(s) you are proceeding with on this thread (shown in the sidebar so the user can accept or override later) and clear the pending prompt. Call this after `ask_user_question` returns `user_inactive` when you can safely continue autonomously, or omit `questionId` and pass `questions` to record an autonomous decision made without asking first.",
+    "Permanently record the assumption and option(s) you are proceeding with on this thread (shown in the sidebar so the user can accept or override later) and clear the pending prompt. Call this after `ask_user_question` returns `user_inactive` when you can safely continue autonomously instead of stalling the thread, or omit `questionId` and pass `questions` to record an autonomous decision made without asking first.",
   parameters: OrchestratorMcpRecordQuestionAssumptionInput,
   success: OrchestratorMcpRecordQuestionAssumptionResult,
   failure: OrchestratorMcpFailure,
@@ -270,7 +270,7 @@ const RecordQuestionAssumptionTool = Tool.make("record_question_assumption", {
 
 const KeepQuestionOpenTool = Tool.make("keep_question_open", {
   description:
-    "Keep an unanswered `ask_user_question` open in this thread and the sidebar when the user is inactive and you cannot safely proceed without their answer. Pass `questionId` (and optionally `reason` explaining what is blocked), then end your turn; their answer will arrive as a message in this thread.",
+    "Keep an unanswered `ask_user_question` open in this thread and the sidebar when `ask_user_question` returns `user_inactive` and you cannot safely proceed with an assumption. Pass `questionId` (and optionally `reason` explaining what is blocked), then end your turn; their answer will arrive as a message in this thread.",
   parameters: OrchestratorMcpKeepQuestionOpenInput,
   success: OrchestratorMcpKeepQuestionOpenResult,
   failure: OrchestratorMcpFailure,
