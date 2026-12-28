@@ -297,8 +297,12 @@ export async function saveCodexOAuthCredential(
   sql: DoSqlStorage,
   secret: string,
   cred: StoredCodexOAuthCredential,
-): Promise<void> {
+  options?: { readonly shouldCommit?: () => boolean },
+): Promise<boolean> {
   const ciphertext = await encryptJson(secret, CODEX_AUTH_ENC_PURPOSE, cred);
+  if (options?.shouldCommit && !options.shouldCommit()) {
+    return false;
+  }
   sql.exec(
     `INSERT OR REPLACE INTO d7_cloud_do_provider_credentials (provider_id, ciphertext, account_label, updated_at)
      VALUES ('openai-codex', ?, ?, ?)`,
@@ -306,6 +310,7 @@ export async function saveCodexOAuthCredential(
     cred.email ?? cred.accountId,
     Date.now(),
   );
+  return true;
 }
 
 export async function loadCodexOAuthCredential(

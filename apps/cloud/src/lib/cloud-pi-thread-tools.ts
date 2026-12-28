@@ -73,6 +73,13 @@ export interface CloudScheduledTaskRow {
   readonly thread_id: string | null;
   readonly thread_mode?: "new_thread" | "continue" | "fresh_session" | null;
   readonly last_thread_id?: string | null;
+  readonly project_id?: string | null;
+  readonly model_selection_json?: string | null;
+  readonly runtime_mode?: string | null;
+  readonly interaction_mode?: string | null;
+  readonly gate_script?: string | null;
+  readonly active_occurrence_key?: string | null;
+  readonly active_occurrence_thread_id?: string | null;
   readonly schedule_kind: "cron" | "interval" | "once";
   readonly cron_expression: string | null;
   readonly interval_minutes: number | null;
@@ -195,6 +202,19 @@ export const CLOUD_THREAD_TOOLS_MIGRATIONS = [
       `ALTER TABLE d7_cloud_do_scheduled_tasks ADD COLUMN thread_mode TEXT NOT NULL DEFAULT 'new_thread'`,
       `ALTER TABLE d7_cloud_do_scheduled_tasks ADD COLUMN last_thread_id TEXT`,
       `UPDATE d7_cloud_do_scheduled_tasks SET thread_mode = 'continue' WHERE thread_id IS NOT NULL`,
+    ],
+  },
+  {
+    id: "012_cloud_machine_scheduled_task_options",
+    statements: [
+      `ALTER TABLE d7_cloud_do_scheduled_tasks ADD COLUMN project_id TEXT`,
+      `ALTER TABLE d7_cloud_do_scheduled_tasks ADD COLUMN model_selection_json TEXT`,
+      `ALTER TABLE d7_cloud_do_scheduled_tasks ADD COLUMN runtime_mode TEXT NOT NULL DEFAULT 'full-access'`,
+      `ALTER TABLE d7_cloud_do_scheduled_tasks ADD COLUMN interaction_mode TEXT NOT NULL DEFAULT 'default'`,
+      `ALTER TABLE d7_cloud_do_scheduled_tasks ADD COLUMN gate_script TEXT`,
+      `ALTER TABLE d7_cloud_do_scheduled_tasks ADD COLUMN active_occurrence_key TEXT`,
+      `ALTER TABLE d7_cloud_do_scheduled_tasks ADD COLUMN active_occurrence_thread_id TEXT`,
+      `ALTER TABLE d7_cloud_do_user_questions ADD COLUMN delivered INTEGER NOT NULL DEFAULT 1`,
     ],
   },
 ] as const;
@@ -370,20 +390,43 @@ export function toContractScheduledTask(
       : row.thread_id
         ? "continue"
         : "new_thread";
+  let modelSelection = options.defaultModelSelection;
+  if (row.model_selection_json) {
+    try {
+      const parsed = JSON.parse(row.model_selection_json) as {
+        instanceId?: string;
+        model?: string;
+      };
+      if (parsed.instanceId && parsed.model) {
+        modelSelection = { instanceId: parsed.instanceId, model: parsed.model };
+      }
+    } catch {
+      // Fall back to default model selection.
+    }
+  }
+  const runtimeMode =
+    row.runtime_mode === "full-access" ||
+    row.runtime_mode === "auto" ||
+    row.runtime_mode === "auto-accept-edits" ||
+    row.runtime_mode === "approval-required"
+      ? row.runtime_mode
+      : "full-access";
+  const interactionMode = row.interaction_mode === "plan" ? "plan" : "default";
   return {
     id: row.id,
     title: row.title.trim() || "Scheduled Task",
     prompt: row.prompt.trim() || "Run scheduled task",
     enabled: row.enabled === 1,
     schedule,
-    projectId: options.defaultProjectId,
+    projectId: row.project_id?.trim() || options.defaultProjectId,
     threadId: threadMode === "new_thread" ? null : row.thread_id,
     threadMode,
     sendMode: "queue",
     workspaceStrategy: { type: "root" },
-    modelSelection: options.defaultModelSelection,
-    runtimeMode: "full-access",
-    interactionMode: "default",
+    modelSelection,
+    runtimeMode,
+    interactionMode,
+    ...(row.gate_script?.trim() ? { gateScript: row.gate_script.trim() } : {}),
     createdBy: "agent",
     creationSource: "mcp",
     createdAt: new Date(row.created_at).toISOString(),
@@ -458,9 +501,63 @@ async function triggerCloudScheduledTask(
   rpcCtx: DoWsRpcContext,
   task: CloudScheduledTaskRow,
   nowMs: number,
+  occurrenceKeyOverride?: string,
 ): Promise<{ readonly threadId: string; readonly nextRunAt: number | null }> {
-  const projectId = await ensureDefaultProjectId(runtime, rpcCtx);
-  const defaultSel = rpcCtx.getDefaultModelSelection?.();
+  const occKey = occurrenceKeyOverride ?? `${task.id}:${task.next_run_at ?? nowMs}`;
+
+  if (task.gate_script?.trim()) {
+    if (!rpcCtx.getVm) {
+      throw new Error("Scheduled task gateScript requires an attached Linux guest.");
+    }
+    const vm = await rpcCtx.getVm();
+    const gateRes = await vm.exec("/bin/bash", ["-c", task.gate_script.trim()], {
+      cwd: "/home/agent/workspace",
+      timeout: 25_000,
+    });
+    if ((gateRes.exitCode ?? 1) !== 0) {
+      let nextRunAt: number | null = null;
+      let enabled = task.enabled;
+      if (task.enabled === 1) {
+        if (task.schedule_kind === "cron" && task.cron_expression) {
+          nextRunAt = computeNextCronRunAt(task.cron_expression, nowMs);
+        } else if (task.schedule_kind === "interval" && task.interval_minutes) {
+          nextRunAt = nowMs + Math.max(1, task.interval_minutes) * 60_000;
+        } else if (task.schedule_kind === "once") {
+          enabled = 0;
+          nextRunAt = null;
+        }
+      }
+      sql.exec(
+        `UPDATE d7_cloud_do_scheduled_tasks
+         SET active_occurrence_key = NULL, active_occurrence_thread_id = NULL, enabled = ?, next_run_at = ?, last_run_at = ?, last_run_status = 'succeeded', last_run_error = NULL, updated_at = ?
+         WHERE id = ?`,
+        enabled,
+        nextRunAt,
+        nowMs,
+        nowMs,
+        task.id,
+      );
+      return { threadId: task.thread_id ?? task.last_thread_id ?? "", nextRunAt };
+    }
+  }
+
+  const projectId = task.project_id?.trim() || (await ensureDefaultProjectId(runtime, rpcCtx));
+  let modelSelection = rpcCtx.getDefaultModelSelection?.();
+  if (task.model_selection_json) {
+    try {
+      const parsed = JSON.parse(task.model_selection_json) as {
+        instanceId?: string;
+        model?: string;
+      };
+      if (parsed.instanceId && parsed.model) {
+        modelSelection = { instanceId: parsed.instanceId, model: parsed.model };
+      }
+    } catch {
+      // Fall back to default model selection.
+    }
+  }
+  const runtimeMode = task.runtime_mode?.trim() || "full-access";
+  const interactionMode = task.interaction_mode === "plan" ? "plan" : "default";
   const threadMode =
     task.thread_mode === "continue" ||
     task.thread_mode === "fresh_session" ||
@@ -469,26 +566,46 @@ async function triggerCloudScheduledTask(
       : task.thread_id
         ? "continue"
         : "new_thread";
-  let threadId = threadMode === "new_thread" ? null : task.thread_id;
+
+  // Persist stable occurrence target before dispatch so alarm retries reuse the exact thread & receipt.
+  let threadId =
+    task.active_occurrence_key === occKey && task.active_occurrence_thread_id
+      ? task.active_occurrence_thread_id
+      : threadMode === "new_thread"
+        ? null
+        : task.thread_id;
+  const needsCreate = !threadId || task.active_occurrence_key === occKey;
   if (!threadId) {
     threadId = `sched-${crypto.randomUUID().slice(0, 12)}`;
+  }
+  if (task.active_occurrence_key !== occKey || task.active_occurrence_thread_id !== threadId) {
+    sql.exec(
+      "UPDATE d7_cloud_do_scheduled_tasks SET active_occurrence_key = ?, active_occurrence_thread_id = ? WHERE id = ?",
+      occKey,
+      threadId,
+      task.id,
+    );
+  }
+  if (needsCreate && (threadMode === "new_thread" || !task.thread_id)) {
     await dispatchCloudDoCommand(rpcCtx, {
       type: "thread.create",
-      commandId: `cmd-sched-create-${crypto.randomUUID().slice(0, 12)}`,
+      commandId: `cmd-sched-create-${occKey}`,
       threadId,
       projectId,
       title: task.title,
-      ...(defaultSel ? { modelSelection: defaultSel } : {}),
-      runtimeMode: "full-access",
-      interactionMode: "default",
+      ...(modelSelection ? { modelSelection } : {}),
+      runtimeMode,
+      interactionMode,
     });
   }
   await dispatchCloudDoCommand(rpcCtx, {
     type: "message.dispatch",
-    commandId: `cmd-sched-msg-${crypto.randomUUID().slice(0, 12)}`,
+    commandId: `cmd-sched-msg-${occKey}`,
     threadId,
     text: task.prompt,
-    ...(defaultSel ? { modelSelection: defaultSel } : {}),
+    ...(modelSelection ? { modelSelection } : {}),
+    runtimeMode,
+    interactionMode,
   });
 
   let nextRunAt: number | null = null;
@@ -506,7 +623,7 @@ async function triggerCloudScheduledTask(
   const storedThreadId = threadMode === "new_thread" ? null : threadId;
   sql.exec(
     `UPDATE d7_cloud_do_scheduled_tasks
-     SET thread_id = ?, last_thread_id = ?, enabled = ?, next_run_at = ?, last_run_at = ?, last_run_status = 'succeeded', last_run_error = NULL, run_count = run_count + 1, updated_at = ?
+     SET thread_id = ?, last_thread_id = ?, active_occurrence_key = NULL, active_occurrence_thread_id = NULL, enabled = ?, next_run_at = ?, last_run_at = ?, last_run_status = 'succeeded', last_run_error = NULL, run_count = run_count + 1, updated_at = ?
      WHERE id = ?`,
     storedThreadId,
     threadId,
@@ -525,6 +642,7 @@ export interface CloudScheduledTaskRpcDeps {
   readonly getRpcContext: () => DoWsRpcContext;
   readonly defaultProjectId: string;
   readonly getDefaultModelSelection: () => { readonly instanceId: string; readonly model: string };
+  readonly hasVm?: () => boolean;
   readonly scheduleAlarm: (atMs: number | null) => Promise<void>;
   readonly onScheduledTasksChanged?: () => void;
 }
@@ -617,15 +735,67 @@ export async function upsertCloudScheduledTaskRpc(
         : (existing?.thread_mode ?? "new_thread");
   const threadId = rawThreadMode === "new_thread" ? null : rawThreadId;
 
+  const runtimeMode =
+    typeof payload.runtimeMode === "string"
+      ? payload.runtimeMode
+      : (existing?.runtime_mode ?? "full-access");
+  if (runtimeMode !== "full-access") {
+    throw new Error(
+      `Unsupported runtimeMode "${runtimeMode}" on CloudMachineDO (only "full-access" is supported; use interactionMode "plan" for read-only runs).`,
+    );
+  }
+  const interactionMode =
+    payload.interactionMode === "plan" || payload.interactionMode === "default"
+      ? payload.interactionMode
+      : (existing?.interaction_mode ?? "default");
+
+  const projectId =
+    typeof payload.projectId === "string" && payload.projectId.trim()
+      ? payload.projectId.trim()
+      : (existing?.project_id ?? deps.defaultProjectId);
+
+  let modelSelectionJson = existing?.model_selection_json ?? null;
+  if (payload.modelSelection && typeof payload.modelSelection === "object") {
+    const rawSel = payload.modelSelection as { instanceId?: unknown; model?: unknown };
+    if (typeof rawSel.instanceId === "string" && typeof rawSel.model === "string") {
+      modelSelectionJson = JSON.stringify({
+        instanceId: rawSel.instanceId,
+        model: rawSel.model,
+      });
+    }
+  }
+
+  let gateScript: string | null = existing?.gate_script ?? null;
+  if (payload.gateScript === null) {
+    gateScript = null;
+  } else if (typeof payload.gateScript === "string") {
+    const trimmedGate = payload.gateScript.trim();
+    if (trimmedGate) {
+      if (deps.hasVm && !deps.hasVm()) {
+        throw new Error(
+          "Scheduled task gateScript is not supported on CloudMachineDO without an attached Linux guest.",
+        );
+      }
+      gateScript = trimmedGate;
+    } else {
+      gateScript = null;
+    }
+  }
+
   if (existing) {
     deps.sql.exec(
       `UPDATE d7_cloud_do_scheduled_tasks
-       SET title = ?, prompt = ?, thread_id = ?, thread_mode = ?, schedule_kind = ?, cron_expression = ?, interval_minutes = ?, run_at_ms = ?, enabled = ?, next_run_at = ?, updated_at = ?
+       SET title = ?, prompt = ?, thread_id = ?, thread_mode = ?, project_id = ?, model_selection_json = ?, runtime_mode = ?, interaction_mode = ?, gate_script = ?, schedule_kind = ?, cron_expression = ?, interval_minutes = ?, run_at_ms = ?, enabled = ?, next_run_at = ?, updated_at = ?
        WHERE id = ?`,
       title,
       prompt,
       threadId,
       rawThreadMode,
+      projectId,
+      modelSelectionJson,
+      runtimeMode,
+      interactionMode,
+      gateScript,
       scheduleKind,
       cronExpression,
       intervalMinutes,
@@ -638,13 +808,18 @@ export async function upsertCloudScheduledTaskRpc(
   } else {
     deps.sql.exec(
       `INSERT INTO d7_cloud_do_scheduled_tasks
-       (id, title, prompt, thread_id, thread_mode, last_thread_id, schedule_kind, cron_expression, interval_minutes, run_at_ms, enabled, next_run_at, last_run_at, last_run_status, last_run_error, run_count, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, 0, ?, ?)`,
+       (id, title, prompt, thread_id, thread_mode, last_thread_id, project_id, model_selection_json, runtime_mode, interaction_mode, gate_script, active_occurrence_key, active_occurrence_thread_id, schedule_kind, cron_expression, interval_minutes, run_at_ms, enabled, next_run_at, last_run_at, last_run_status, last_run_error, run_count, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, 0, ?, ?)`,
       id,
       title,
       prompt,
       threadId,
       rawThreadMode,
+      projectId,
+      modelSelectionJson,
+      runtimeMode,
+      interactionMode,
+      gateScript,
       scheduleKind,
       cronExpression,
       intervalMinutes,
@@ -717,12 +892,14 @@ export async function runCloudScheduledTaskNowRpc(
   const id = typeof payload.id === "string" ? payload.id.trim() : "";
   const task = id ? readCloudScheduledTaskRow(deps.sql, id) : null;
   if (!task) throw new Error(`Scheduled task ${id || "(missing id)"} not found.`);
+  const now = Date.now();
   await triggerCloudScheduledTask(
     deps.sql,
     deps.getServerRuntime(),
     deps.getRpcContext(),
     task,
-    Date.now(),
+    now,
+    `${task.id}:manual:${now}`,
   );
   await deps.scheduleAlarm(nextCloudScheduledTaskWake(deps.sql));
   deps.onScheduledTasksChanged?.();
@@ -2061,12 +2238,14 @@ export function createCloudPiThreadExtension(host: CloudPiThreadHost): Extension
           const task = rows[0];
           if (!task) throw new Error(`Scheduled task ${args.taskId} not found.`);
           const rpcCtx = requireRpcContext();
+          const now = Date.now();
           const res = await triggerCloudScheduledTask(
             host.sql,
             host.getServerRuntime(),
             rpcCtx,
             task,
-            Date.now(),
+            now,
+            `${task.id}:manual:${now}`,
           );
           await host.scheduleAlarm(nextCloudScheduledTaskWake(host.sql));
           host.onScheduledTasksChanged?.();

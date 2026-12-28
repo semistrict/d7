@@ -173,6 +173,8 @@ export interface DoWsRpcContext {
   readonly providerAuth?: DoWsRpcProviderAuthHandler;
   readonly runTurn?: (input: DoWsRpcTurnInput) => Promise<DoWsRpcTurnResult>;
   readonly abortRun?: (threadId: ThreadId, runId?: RunId) => Promise<boolean>;
+  readonly canExecuteTurn?: (runId: RunId) => boolean;
+  readonly enqueueDurableTurn?: (intent: CloudDoTurnIntent) => void;
   readonly onTurnCommitted?: (intent: CloudDoTurnIntent) => void;
   readonly onTurnFinalized?: (runId: RunId) => void;
   readonly ensureRecoveryAlarm?: () => Promise<void>;
@@ -181,11 +183,17 @@ export interface DoWsRpcContext {
     threadId: ThreadId,
     snapshot: { readonly snapshotSequence: number; readonly projection: unknown },
   ) => void;
+  readonly onRuntimeRequestResolved?: (
+    threadId: ThreadId,
+    requestId: string,
+    answers: ProviderUserInputAnswers,
+  ) => void;
   readonly onRuntimeRequestResponded?: (
     threadId: ThreadId,
     requestId: string,
     answers: ProviderUserInputAnswers,
   ) => boolean;
+  readonly onRuntimeRequestDelivered?: (requestId: string) => void;
   readonly isDeliverySeen?: (deliveryId: string) => boolean;
   readonly markDeliverySeen?: (deliveryId: string) => void;
   readonly checkRpcAccess?: (
@@ -706,6 +714,9 @@ export async function executeCloudDoTurn(
   ctx: DoWsRpcContext,
   input: CloudDoTurnIntent,
 ): Promise<void> {
+  if (ctx.canExecuteTurn && !ctx.canExecuteTurn(input.runId)) {
+    return;
+  }
   const assistantMsgId = input.assistantMessageId;
   const assistantItemId = input.assistantItemId;
   const startedAt = DateTime.nowUnsafe();
@@ -874,7 +885,7 @@ export async function executeCloudDoTurn(
 
   const finalAssistantOrdinal = Math.max(input.assistantItemOrdinal, nextToolOrdinal + 100);
   const finishedAt = DateTime.nowUnsafe();
-  const wasInterrupted = await ctx.runtime.runPromise(
+  const finalized = await ctx.runtime.runPromise(
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
       const projections = yield* ProjectionStore.ProjectionStoreV2;
@@ -883,7 +894,14 @@ export async function executeCloudDoTurn(
         Effect.gen(function* () {
           const proj = yield* projections.getThreadProjection(input.threadId);
           const existingRun = proj?.runs.find((r) => r.id === input.runId);
-          const alreadyInterrupted = existingRun?.status === "interrupted" || aborted;
+          if (
+            !existingRun ||
+            (existingRun.status !== "running" && existingRun.status !== "queued")
+          ) {
+            ctx.onTurnFinalized?.(input.runId);
+            return { committed: false as const, alreadyInterrupted: true };
+          }
+          const alreadyInterrupted = aborted;
           const finalRunStatus = alreadyInterrupted
             ? "interrupted"
             : failed
@@ -974,17 +992,18 @@ export async function executeCloudDoTurn(
           });
           yield* sink.write({ events });
           ctx.onTurnFinalized?.(input.runId);
-          return alreadyInterrupted;
+          return { committed: true as const, alreadyInterrupted };
         }),
       );
     }),
   );
 
+  if (!finalized.committed) return;
   await broadcastThreadUpdate(ctx, input.threadId);
   await broadcastShellUpdate(ctx);
   ctx.onThreadLifecycle?.({
     threadId: input.threadId,
-    status: !wasInterrupted && failed ? "failed" : "idle",
+    status: !finalized.alreadyInterrupted && failed ? "failed" : "idle",
     deliveryId: input.deliveryId ?? null,
     finishedAt: finishedAt.epochMilliseconds,
   });
@@ -1346,15 +1365,23 @@ export async function updateCloudUserInputQuestion(
         }
       }
       if (input.commandId) {
-        const { committed } = yield* sink.commitCommand({
-          commandId: input.commandId,
-          threadId: input.threadId,
-          commandType: "runtime-request.respond",
-          acceptedAt: now,
-          events,
-          effects: [],
-        });
-        return committed;
+        const sql = yield* SqlClient.SqlClient;
+        return yield* sql.withTransaction(
+          Effect.gen(function* () {
+            const { committed } = yield* sink.commitCommand({
+              commandId: input.commandId!,
+              threadId: input.threadId,
+              commandType: "runtime-request.respond",
+              acceptedAt: now,
+              events,
+              effects: [],
+            });
+            if (committed && input.action === "resolve") {
+              ctx.onRuntimeRequestResolved?.(input.threadId, input.requestId, input.answers ?? {});
+            }
+            return committed;
+          }),
+        );
       }
       yield* sink.write({ events });
       return true;
@@ -1762,12 +1789,13 @@ async function handleDispatchCommand(
       deliveryId,
     });
 
-    // Serialize turns on the same thread so concurrent follow-ups never overwrite active context.
-    const startTurn = () => executeCloudDoTurn(ctx, intent);
-    if (ctx.hub) {
-      void ctx.hub.enqueueThreadWork(String(threadId), startTurn);
+    // Serialize turns on the same thread through the durable FIFO queue when available.
+    if (ctx.enqueueDurableTurn) {
+      ctx.enqueueDurableTurn(intent);
+    } else if (ctx.hub) {
+      void ctx.hub.enqueueThreadWork(String(threadId), () => executeCloudDoTurn(ctx, intent));
     } else {
-      void startTurn();
+      void executeCloudDoTurn(ctx, intent);
     }
 
     return { sequence: seq };
@@ -1908,9 +1936,12 @@ async function handleDispatchCommand(
       commandId,
     });
     if (resolved) {
+      await ctx.ensureRecoveryAlarm?.().catch(() => {});
       const consumedByLiveWaiter =
         ctx.onRuntimeRequestResponded?.(threadId, requestId, answers) ?? false;
-      if (!consumedByLiveWaiter) {
+      if (consumedByLiveWaiter) {
+        ctx.onRuntimeRequestDelivered?.(requestId);
+      } else {
         const summary = Object.entries(answers)
           .map(([k, v]) => `${k}: ${Array.isArray(v) ? v.join(", ") : String(v)}`)
           .join("\n");
@@ -1922,6 +1953,7 @@ async function handleDispatchCommand(
             text: `[Answer to question ${requestId}]\n${summary}`,
           });
         }
+        ctx.onRuntimeRequestDelivered?.(requestId);
       }
     }
     const latest = await ctx.runtime.runPromise(

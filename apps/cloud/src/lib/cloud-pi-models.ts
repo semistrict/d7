@@ -315,8 +315,15 @@ export function parseCloudPiModelSlug(
   };
 }
 
-export function createCloudPiCredentialStore(env: AppEnv, sql?: DoSqlStorage): CredentialStore {
+export function createCloudPiCredentialStore(
+  env: AppEnv,
+  sql?: DoSqlStorage,
+  options?: { readonly shouldCommitCredential?: () => boolean },
+): CredentialStore {
   const encryptionSecret = env.CREDENTIAL_ENCRYPTION_KEY || env.SESSION_SECRET;
+  const commitOptions = options?.shouldCommitCredential
+    ? { shouldCommit: options.shouldCommitCredential }
+    : undefined;
 
   const read = async (providerId: string): Promise<Credential | undefined> => {
     if (providerId === "openai-codex" && sql) {
@@ -325,7 +332,7 @@ export function createCloudPiCredentialStore(env: AppEnv, sql?: DoSqlStorage): C
       if (stored.expires <= Date.now() + 60_000 && stored.refresh) {
         try {
           stored = await refreshCodexOAuthToken(stored.refresh);
-          await saveCodexOAuthCredential(sql, encryptionSecret, stored);
+          await saveCodexOAuthCredential(sql, encryptionSecret, stored, commitOptions);
         } catch {
           // Return existing token if refresh transiently fails.
         }
@@ -372,12 +379,17 @@ export function createCloudPiCredentialStore(env: AppEnv, sql?: DoSqlStorage): C
             ? String((next as { accountId?: string }).accountId)
             : ((await loadCodexOAuthCredential(sql, encryptionSecret))?.accountId ?? "");
         if (accountId) {
-          await saveCodexOAuthCredential(sql, encryptionSecret, {
-            access: next.access,
-            refresh: next.refresh,
-            expires: next.expires,
-            accountId,
-          });
+          await saveCodexOAuthCredential(
+            sql,
+            encryptionSecret,
+            {
+              access: next.access,
+              refresh: next.refresh,
+              expires: next.expires,
+              accountId,
+            },
+            commitOptions,
+          );
         }
       }
       return next;
@@ -386,9 +398,13 @@ export function createCloudPiCredentialStore(env: AppEnv, sql?: DoSqlStorage): C
   };
 }
 
-export function createCloudPiModels(env: AppEnv, sql?: DoSqlStorage): MutableModels {
+export function createCloudPiModels(
+  env: AppEnv,
+  sql?: DoSqlStorage,
+  options?: { readonly shouldCommitCredential?: () => boolean },
+): MutableModels {
   const models = createModels({
-    credentials: createCloudPiCredentialStore(env, sql),
+    credentials: createCloudPiCredentialStore(env, sql, options),
     authContext: {
       env: async () => undefined,
       fileExists: async () => false,

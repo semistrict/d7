@@ -1800,7 +1800,40 @@ describe("CloudMachineDO", () => {
     });
     expect(searchRes?.value).toMatchObject({ matches: [] });
 
-    // scheduledTasks.upsert -> setEnabled -> delete all work over RPC.
+    // scheduledTasks.upsert rejects unsupported runtimeMode and gateScript without VM, and persists interactionMode/project/model.
+    const badRuntime = await rpcCall("st0a", WS_METHODS.scheduledTasksUpsert, {
+      title: "Bad runtime",
+      prompt: "Check",
+      enabled: true,
+      schedule: { type: "interval", everyMs: 300_000 },
+      projectId: "proj-idemp",
+      workspaceStrategy: { type: "root" },
+      modelSelection: {
+        instanceId: "pi",
+        model: "cloudflare/@cf/deepseek-ai/deepseek-v4.1-flash-1214",
+      },
+      runtimeMode: "approval-required",
+      interactionMode: "default",
+    });
+    expect(badRuntime?._tag).toBe("Failure");
+    const badGate = await rpcCall("st0b", WS_METHODS.scheduledTasksUpsert, {
+      title: "Bad gate",
+      prompt: "Check",
+      enabled: true,
+      schedule: { type: "interval", everyMs: 300_000 },
+      projectId: "proj-idemp",
+      workspaceStrategy: { type: "root" },
+      modelSelection: {
+        instanceId: "pi",
+        model: "cloudflare/@cf/deepseek-ai/deepseek-v4.1-flash-1214",
+      },
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      gateScript: "test -f /tmp/go",
+    });
+    expect(badGate?._tag).toBe("Failure");
+
+    // scheduledTasks.upsert -> setEnabled -> delete all work over RPC and preserve interactionMode: "plan".
     const upserted = await rpcCall("st1", WS_METHODS.scheduledTasksUpsert, {
       title: "Cloud Cron",
       prompt: "Check health",
@@ -1813,10 +1846,15 @@ describe("CloudMachineDO", () => {
         model: "cloudflare/@cf/deepseek-ai/deepseek-v4.1-flash-1214",
       },
       runtimeMode: "full-access",
-      interactionMode: "default",
+      interactionMode: "plan",
     });
     expect(upserted?._tag).toBe("Success");
-    const taskId = (upserted!.value as { task: { id: string } }).task.id;
+    const upsertedTask = (
+      upserted!.value as { task: { id: string; interactionMode: string; projectId: string } }
+    ).task;
+    expect(upsertedTask.interactionMode).toBe("plan");
+    expect(upsertedTask.projectId).toBe("proj-idemp");
+    const taskId = upsertedTask.id;
     const paused = await rpcCall("st2", WS_METHODS.scheduledTasksSetEnabled, {
       id: taskId,
       enabled: false,
@@ -1825,6 +1863,21 @@ describe("CloudMachineDO", () => {
     expect((paused!.value as { task: { enabled: boolean } }).task.enabled).toBe(false);
     const deleted = await rpcCall("st3", WS_METHODS.scheduledTasksDelete, { id: taskId });
     expect(deleted?.value).toEqual({ id: taskId });
+
+    // Undelivered user answer persists with delivered=0 and alarm() recovers & delivers it once.
+    state.storage.sql.exec(
+      `INSERT INTO d7_cloud_do_user_questions
+       (question_id, thread_id, questions_json, status, answers_json, reasoning, delivered, created_at, updated_at)
+       VALUES ('uq-recover-1', ?, '[]', 'answered', '{"Deploy":"Yes"}', NULL, 0, 1, 1)`,
+      l1Val.threadId,
+    );
+    await machine.alarm();
+    const deliveredRow = state.storage.sql
+      .exec<{ delivered: number }>(
+        "SELECT delivered FROM d7_cloud_do_user_questions WHERE question_id = 'uq-recover-1'",
+      )
+      .toArray()[0];
+    expect(deliveredRow?.delivered).toBe(1);
 
     // Revoke signals offline to orgs and wipes persisted threads & tasks so re-enroll starts clean.
     await machine.revoke("usr_alice");

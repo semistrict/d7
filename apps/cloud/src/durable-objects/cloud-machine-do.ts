@@ -294,11 +294,13 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
     cancelled: boolean;
   } | null = null;
   #authState: ProviderAuthState | null = null;
+  #enrollmentEpoch = 0;
   readonly #activeTurns = new Map<string, ActiveTurnContext>();
   readonly #activeSessionByThread = new Map<
     string,
     { readonly piSessionId: string; readonly runId: string }
   >();
+  readonly #runningRunIds = new Set<string>();
   readonly #pendingUserQuestions = new Map<string, (answers: ProviderUserInputAnswers) => void>();
 
   constructor(ctx: DurableObjectState, env: AppEnv) {
@@ -434,7 +436,7 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
   }
 
   async #setAlarmSource(
-    source: "pi" | "agent_loop" | "scheduled_tasks",
+    source: "pi" | "agent_loop" | "scheduled_tasks" | "recovery",
     atMs: number | null,
   ): Promise<void> {
     if (!this.#machine) return;
@@ -450,12 +452,43 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
     await this.#syncNextAlarm();
   }
 
+  #hasRecoverableWork(): boolean {
+    const hasActiveRuns =
+      this.ctx.storage.sql
+        .exec<{ run_id: string }>("SELECT run_id FROM d7_cloud_do_active_pi_runs LIMIT 1")
+        .toArray().length > 0;
+    if (hasActiveRuns) return true;
+    return (
+      this.ctx.storage.sql
+        .exec<{ question_id: string }>(
+          "SELECT question_id FROM d7_cloud_do_user_questions WHERE status = 'answered' AND delivered = 0 LIMIT 1",
+        )
+        .toArray().length > 0
+    );
+  }
+
   async #syncNextAlarm(): Promise<void> {
     if (!this.#machine) {
       if (typeof this.ctx.storage.deleteAlarm === "function") {
         await this.ctx.storage.deleteAlarm();
       }
       return;
+    }
+    if (this.#hasRecoverableWork()) {
+      const now = Date.now();
+      const existing = this.ctx.storage.sql
+        .exec<{ due_at: number }>(
+          "SELECT due_at FROM d7_cloud_do_alarm_sources WHERE source = 'recovery'",
+        )
+        .toArray()[0];
+      if (!existing || existing.due_at <= now) {
+        this.ctx.storage.sql.exec(
+          "INSERT OR REPLACE INTO d7_cloud_do_alarm_sources (source, due_at) VALUES ('recovery', ?)",
+          now + 10_000,
+        );
+      }
+    } else {
+      this.ctx.storage.sql.exec("DELETE FROM d7_cloud_do_alarm_sources WHERE source = 'recovery'");
     }
     const scheduledWake = nextCloudScheduledTaskWake(this.#sql);
     if (scheduledWake !== null) {
@@ -521,9 +554,22 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
       getRpcContext: () => this.#makeRpcContext(machine),
       defaultProjectId: "cloud-do-workspace",
       getDefaultModelSelection: () => this.#defaultModelSelection(),
+      hasVm: () => registeredVmFactory !== null,
       scheduleAlarm: (atMs) => this.#setAlarmSource("scheduled_tasks", atMs),
       onScheduledTasksChanged: () => this.#broadcastScheduledTasks(),
     };
+  }
+
+  #makeCredentialCommitGuard(
+    expectedEpoch: number,
+    expectedEnrollmentId: string | null,
+    flow?: { readonly cancelled: boolean },
+  ): () => boolean {
+    return () =>
+      this.#enrollmentEpoch === expectedEpoch &&
+      this.#machine !== undefined &&
+      this.#readMeta("enrollment_id") === expectedEnrollmentId &&
+      (!flow || (!flow.cancelled && this.#activeAuthFlow === flow));
   }
 
   #defaultModelSelection(): { readonly instanceId: string; readonly model: string } {
@@ -655,6 +701,7 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
   ): boolean {
     return this.ctx.storage.transactionSync(() => {
       if (this.#machine) return false;
+      this.#enrollmentEpoch += 1;
       const envId = environmentId ?? `cloud-do-${crypto.randomUUID().slice(0, 12)}`;
       this.ctx.storage.sql.exec(
         "INSERT INTO d7_cloud_machine (id, owner, environment_id, label) VALUES (1, ?, ?, ?)",
@@ -662,6 +709,7 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
         envId,
         label,
       );
+      this.#writeMeta("enrollment_id", randomToken());
       if (machineId) {
         this.#writeMeta("machine_id", machineId);
       }
@@ -1255,7 +1303,8 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
       );
     }
 
-    // Quiesce in-flight operations, auth flows, user question waiters, and sockets.
+    // Fence any in-flight OAuth / refresh writes and quiesce active flows & sockets.
+    this.#enrollmentEpoch += 1;
     if (this.#activeAuthFlow) {
       this.#activeAuthFlow.cancelled = true;
       this.#activeAuthFlow = null;
@@ -1284,6 +1333,7 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
     }
     this.#activeTurns.clear();
     this.#activeSessionByThread.clear();
+    this.#runningRunIds.clear();
 
     for (const ws of this.ctx.getWebSockets()) {
       this.#wsHub.removeSocket(ws);
@@ -1294,11 +1344,20 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
       }
     }
 
+    const oldLifecycle = this.#lifecycle;
+    const oldRuntime = this.#serverRuntime;
     this.#serverRuntime = null;
     this.#piHarness = null;
     this.#lifecycle = null;
     this.#lifecycleStarted = false;
     this.#vmPromise = null;
+    if (oldLifecycle) {
+      await oldLifecycle.disableAlarms().catch(() => {});
+      await oldLifecycle.dispose().catch(() => {});
+    }
+    if (oldRuntime) {
+      await oldRuntime.dispose().catch(() => {});
+    }
 
     this.ctx.storage.transactionSync(() => {
       const tables = this.ctx.storage.sql
@@ -1461,17 +1520,24 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
             credentialOwner: "t3",
           });
 
+          const pollEpoch = this.#enrollmentEpoch;
+          const pollEnrollmentId = this.#readMeta("enrollment_id");
+          const shouldCommitPoll = this.#makeCredentialCommitGuard(
+            pollEpoch,
+            pollEnrollmentId,
+            flow,
+          );
           const pollLoop = (async () => {
             let intervalMs = device.intervalSeconds * 1000;
             while (!flow.cancelled && Date.now() < deadlineMs) {
               await new Promise((resolve) => setTimeout(resolve, intervalMs));
-              if (flow.cancelled) return;
+              if (!shouldCommitPoll()) return;
               try {
                 const res = await pollCodexDeviceAuthOnce({
                   deviceAuthId: device.deviceAuthId,
                   userCode: device.userCode,
                 });
-                if (flow.cancelled) return;
+                if (!shouldCommitPoll()) return;
                 if (res.status === "pending") continue;
                 if (res.status === "slow_down") {
                   intervalMs = Math.min(intervalMs + 5_000, 30_000);
@@ -1492,7 +1558,13 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
                   });
                   return;
                 }
-                await saveCodexOAuthCredential(this.#sql, encryptionSecret, res.credential);
+                const saved = await saveCodexOAuthCredential(
+                  this.#sql,
+                  encryptionSecret,
+                  res.credential,
+                  { shouldCommit: shouldCommitPoll },
+                );
+                if (!saved) return;
                 this.#activeAuthFlow = null;
                 this.#publishAuthState({
                   instanceId: ProviderInstanceId.make(instanceId),
@@ -1601,12 +1673,24 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
             credentialOwner: "t3",
           });
         }
+        const completeEpoch = this.#enrollmentEpoch;
+        const completeEnrollmentId = this.#readMeta("enrollment_id");
+        const shouldCommitComplete = this.#makeCredentialCommitGuard(
+          completeEpoch,
+          completeEnrollmentId,
+          flow,
+        );
         try {
           const cred = await exchangeCodexAuthorizationCode({
             code: parsed.code,
             verifier: flow.verifier,
           });
-          await saveCodexOAuthCredential(this.#sql, encryptionSecret, cred);
+          const saved = await saveCodexOAuthCredential(this.#sql, encryptionSecret, cred, {
+            shouldCommit: shouldCommitComplete,
+          });
+          if (!saved) {
+            return this.#idleAuthState(instanceId);
+          }
           this.#activeAuthFlow = null;
           const done = this.#publishAuthState({
             instanceId: ProviderInstanceId.make(instanceId),
@@ -1737,7 +1821,14 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
           model: { provider: defaultModel.provider, id: defaultModel.id },
         },
         harness: async ({ storage, context, instrument }) => {
-          const models = createCloudPiModels(this.env, this.#sql);
+          const harnessEpoch = this.#enrollmentEpoch;
+          const harnessEnrollmentId = this.#readMeta("enrollment_id");
+          const models = createCloudPiModels(this.env, this.#sql, {
+            shouldCommitCredential: this.#makeCredentialCommitGuard(
+              harnessEpoch,
+              harnessEnrollmentId,
+            ),
+          });
           const registry = createRegistry();
           if (registeredVmFactory) {
             registry.install(
@@ -1849,21 +1940,103 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
     return this.#piHarness;
   }
 
-  #isRunCancelling(runId: string): boolean {
+  #readPendingTurnRow(runId: string): DurablePiRunRow | null {
+    if (!this.#machine) return null;
     const row = this.ctx.storage.sql
-      .exec<{ state: string }>(
-        "SELECT state FROM d7_cloud_do_active_pi_runs WHERE run_id = ?",
-        runId,
+      .exec<DurablePiRunRow>("SELECT * FROM d7_cloud_do_active_pi_runs WHERE run_id = ?", runId)
+      .toArray()[0];
+    return row ?? null;
+  }
+
+  #canExecuteTurn(runId: string): boolean {
+    const row = this.#readPendingTurnRow(runId);
+    return row !== null && row.state !== "cancelling";
+  }
+
+  #rowToTurnIntent(row: DurablePiRunRow): CloudDoTurnIntent {
+    const defaultSel = this.#defaultModelSelection();
+    let parsedSel: CloudDoTurnIntent["modelSelection"] = {
+      instanceId: ProviderInstanceId.make(defaultSel.instanceId),
+      model: defaultSel.model,
+    };
+    if (row.model_selection_json) {
+      try {
+        const raw = JSON.parse(row.model_selection_json) as {
+          instanceId?: string;
+          model?: string;
+          options?: ReadonlyArray<{ readonly id: string; readonly value: string | boolean }>;
+        };
+        if (raw.model) {
+          parsedSel = {
+            instanceId: ProviderInstanceId.make(raw.instanceId || defaultSel.instanceId),
+            model: raw.model,
+            ...(raw.options ? { options: raw.options } : {}),
+          };
+        }
+      } catch {
+        // Fall back to default model selection.
+      }
+    }
+    return {
+      threadId: ThreadId.make(row.thread_id),
+      runId: RunId.make(row.run_id),
+      runOrdinal: row.run_ordinal,
+      assistantItemOrdinal: row.assistant_item_ordinal,
+      userMessageId: MessageId.make(row.user_message_id ?? `msg-usr-${row.run_id}`),
+      assistantMessageId: MessageId.make(row.assistant_msg_id ?? `msg-asst-${row.run_id}`),
+      assistantItemId: TurnItemId.make(row.assistant_item_id ?? `item-asst-${row.run_id}`),
+      text: row.prompt_text,
+      modelSelection: parsedSel,
+      runtimeMode: row.runtime_mode as RuntimeMode,
+      interactionMode: row.interaction_mode as ProviderInteractionMode,
+      deliveryId: row.delivery_id,
+    };
+  }
+
+  /** Drives the oldest pending durable turn for `threadId` so live & recovered turns never overlap. */
+  #pumpThreadQueue(threadId: string, machine?: CloudMachineRow): void {
+    const activeMachine = machine ?? this.#machine;
+    if (!activeMachine) return;
+    const head = this.ctx.storage.sql
+      .exec<DurablePiRunRow>(
+        "SELECT * FROM d7_cloud_do_active_pi_runs WHERE thread_id = ? ORDER BY created_at ASC, rowid ASC LIMIT 1",
+        threadId,
       )
       .toArray()[0];
-    return row?.state === "cancelling";
+    if (!head || head.state !== "pending") return;
+    if (this.#runningRunIds.has(head.run_id)) return;
+
+    this.#runningRunIds.add(head.run_id);
+    const intent = this.#rowToTurnIntent(head);
+    const rpcCtx = this.#makeRpcContext(activeMachine);
+    const expectedEpoch = this.#enrollmentEpoch;
+    void this.#wsHub
+      .enqueueThreadWork(threadId, async () => {
+        try {
+          if (this.#enrollmentEpoch !== expectedEpoch || !this.#machine) return;
+          await executeCloudDoTurn(rpcCtx, intent);
+        } catch (err) {
+          if (this.#enrollmentEpoch === expectedEpoch && this.#machine) {
+            console.error("[CloudMachineDO] Unhandled error in turn queue:", err);
+          }
+        } finally {
+          this.#runningRunIds.delete(head.run_id);
+          if (this.#enrollmentEpoch === expectedEpoch && this.#machine) {
+            this.#pumpThreadQueue(threadId);
+          }
+        }
+      })
+      .catch(() => {});
   }
 
   async #runPiDurableTurn(input: DoWsRpcTurnInput): Promise<DoWsRpcTurnResult> {
     const trimmed = input.text.trim();
     const canMutate = input.interactionMode !== "plan" && input.runtimeMode !== "approval-required";
+    const runIdStr = String(input.runId);
+    const expectedEpoch = this.#enrollmentEpoch;
 
-    if (this.#isRunCancelling(String(input.runId))) {
+    const initialRow = this.#readPendingTurnRow(runIdStr);
+    if (!initialRow || initialRow.state !== "pending") {
       return { text: "", aborted: true };
     }
 
@@ -1882,7 +2055,12 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
         };
       }
       const vm = await this.#getVm();
-      if (this.#isRunCancelling(String(input.runId))) {
+      const rowBeforeExec = this.#readPendingTurnRow(runIdStr);
+      if (
+        this.#enrollmentEpoch !== expectedEpoch ||
+        !rowBeforeExec ||
+        rowBeforeExec.state !== "pending"
+      ) {
         return { text: "", aborted: true };
       }
       const command = trimmed.replace(/^!\s*/, "");
@@ -1922,7 +2100,12 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
     }
 
     const harness = await this.#ensurePiHarness();
-    if (this.#isRunCancelling(String(input.runId))) {
+    const rowAfterHarness = this.#readPendingTurnRow(runIdStr);
+    if (
+      this.#enrollmentEpoch !== expectedEpoch ||
+      !rowAfterHarness ||
+      rowAfterHarness.state !== "pending"
+    ) {
       return { text: "", aborted: true };
     }
     const existingRow = this.ctx.storage.sql
@@ -1937,6 +2120,9 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
       : await harness.sessions.create({
           agent: { model: { provider: target.provider, modelId: target.id } },
         });
+    if (this.#enrollmentEpoch !== expectedEpoch || !this.#machine) {
+      return { text: "", aborted: true };
+    }
     if (!existingRow) {
       this.ctx.storage.sql.exec(
         "INSERT OR REPLACE INTO d7_cloud_do_pi_sessions (thread_id, pi_session_id) VALUES (?, ?)",
@@ -1947,45 +2133,11 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
 
     await session.setModel({ provider: target.provider, id: target.id });
 
-    // Atomically claim transition pending -> submitted; abort if cancelled during async setup.
-    const claimed = this.ctx.storage.transactionSync(() => {
-      const existing = this.ctx.storage.sql
-        .exec<{ state: string }>(
-          "SELECT state FROM d7_cloud_do_active_pi_runs WHERE run_id = ?",
-          String(input.runId),
-        )
-        .toArray()[0];
-      if (existing) {
-        if (existing.state === "cancelling") return false;
-        this.ctx.storage.sql.exec(
-          "UPDATE d7_cloud_do_active_pi_runs SET pi_session_id = ?, state = 'submitted' WHERE run_id = ?",
-          session.id,
-          String(input.runId),
-        );
-        return true;
-      }
-      this.ctx.storage.sql.exec(
-        `INSERT INTO d7_cloud_do_active_pi_runs
-         (run_id, thread_id, pi_session_id, runtime_mode, interaction_mode, state, created_at)
-         VALUES (?, ?, ?, ?, ?, 'submitted', ?)`,
-        String(input.runId),
-        String(input.threadId),
-        session.id,
-        input.runtimeMode,
-        input.interactionMode,
-        Date.now(),
-      );
-      return true;
-    });
-    if (!claimed) {
-      return { text: "", aborted: true };
-    }
-
     let toolSeq = 0;
     const activeToolIds = new Map<string, string>();
     const turnCtx: ActiveTurnContext = {
       threadId: String(input.threadId),
-      runId: String(input.runId),
+      runId: runIdStr,
       piSessionId: session.id,
       canMutate,
       isLiveCaller: true,
@@ -2014,7 +2166,7 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
     this.#activeTurns.set(session.id, turnCtx);
     this.#activeSessionByThread.set(String(input.threadId), {
       piSessionId: session.id,
-      runId: String(input.runId),
+      runId: runIdStr,
     });
 
     let lastStreamed = "";
@@ -2042,19 +2194,38 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
         }
       });
 
-      const response = await session.prompt(input.text, { operationId: input.runId });
+      // Verify the durable pending row still exists right before idempotent Pi submission.
+      const rowBeforeSubmit = this.#readPendingTurnRow(runIdStr);
+      if (
+        this.#enrollmentEpoch !== expectedEpoch ||
+        !rowBeforeSubmit ||
+        rowBeforeSubmit.state !== "pending"
+      ) {
+        return { text: "", aborted: true };
+      }
+
+      // Idempotently admit to PiDurable FIRST, then atomically record submitted state.
+      await session.submit(input.text, { operationId: runIdStr });
+
+      const transitioned = this.ctx.storage.transactionSync(() => {
+        if (this.#enrollmentEpoch !== expectedEpoch || !this.#machine) return false;
+        const updated = this.ctx.storage.sql
+          .exec<{ run_id: string }>(
+            "UPDATE d7_cloud_do_active_pi_runs SET pi_session_id = ?, state = 'submitted' WHERE run_id = ? AND state = 'pending' RETURNING run_id",
+            session.id,
+            runIdStr,
+          )
+          .toArray();
+        return updated.length > 0;
+      });
+      if (!transitioned) {
+        await session.abort(runIdStr).catch(() => false);
+        return { text: "", aborted: true };
+      }
+
+      const response = await session.wait(runIdStr);
       if (response.status !== "done") {
-        let detail = lastFailureDetail;
-        if (!detail) {
-          const msgs = response.messages ?? [];
-          for (let i = msgs.length - 1; i >= 0; i--) {
-            const data = msgs[i]?.data as { errorMessage?: string; error?: string } | undefined;
-            if (data?.errorMessage || data?.error) {
-              detail = data.errorMessage || data.error || "";
-              break;
-            }
-          }
-        }
+        const detail = lastFailureDetail;
         const isAborted = response.reason === "aborted" || response.reason === "cancelled";
         if (!isAborted) {
           console.error("[CloudMachineDO] PiDurable turn failed:", {
@@ -2076,11 +2247,11 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
       }
       return { text: response.text || lastStreamed || "(completed)" };
     } finally {
-      if (this.#activeTurns.get(session.id)?.runId === String(input.runId)) {
+      if (this.#activeTurns.get(session.id)?.runId === runIdStr) {
         this.#activeTurns.delete(session.id);
       }
       const currentForThread = this.#activeSessionByThread.get(String(input.threadId));
-      if (currentForThread?.runId === String(input.runId)) {
+      if (currentForThread?.runId === runIdStr) {
         this.#activeSessionByThread.delete(String(input.threadId));
       }
       await watchHandle?.stop().catch(() => {});
@@ -2090,7 +2261,7 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
   #rehydrateActivePiTurns(): void {
     const rows = this.ctx.storage.sql
       .exec<DurablePiRunRow>(
-        "SELECT * FROM d7_cloud_do_active_pi_runs WHERE state = 'submitted' AND pi_session_id <> ''",
+        "SELECT * FROM d7_cloud_do_active_pi_runs WHERE state = 'submitted' AND pi_session_id <> '' ORDER BY created_at ASC, rowid ASC",
       )
       .toArray();
     for (const row of rows) {
@@ -2114,14 +2285,26 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
 
   async #reconcileOrphanedPiRuns(machine: CloudMachineRow): Promise<void> {
     const rows = this.ctx.storage.sql
-      .exec<DurablePiRunRow>("SELECT * FROM d7_cloud_do_active_pi_runs ORDER BY created_at ASC")
+      .exec<DurablePiRunRow>(
+        "SELECT * FROM d7_cloud_do_active_pi_runs ORDER BY created_at ASC, rowid ASC",
+      )
       .toArray();
     if (rows.length === 0) return;
     const rpcCtx = this.#makeRpcContext(machine);
     const harness = await this.#ensurePiHarness();
+    const blockedThreads = new Set<string>();
+
     for (const row of rows) {
+      if (blockedThreads.has(row.thread_id)) continue;
+
       const liveEntry = row.pi_session_id ? this.#activeTurns.get(row.pi_session_id) : undefined;
-      if (liveEntry?.isLiveCaller && liveEntry.runId === row.run_id) continue;
+      if (
+        (liveEntry?.isLiveCaller && liveEntry.runId === row.run_id) ||
+        this.#runningRunIds.has(row.run_id)
+      ) {
+        blockedThreads.add(row.thread_id);
+        continue;
+      }
 
       const assistantMessageId = row.assistant_msg_id
         ? MessageId.make(row.assistant_msg_id)
@@ -2137,6 +2320,12 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
               .session(row.pi_session_id)
               .abort(row.run_id)
               .catch(() => false);
+            const stillPending = await harness.pending({ session: row.pi_session_id });
+            if (stillPending.some((op) => op.operationId === row.run_id)) {
+              // Keep cancelling row and block later turns until Pi confirms operation stopped.
+              blockedThreads.add(row.thread_id);
+              continue;
+            }
           }
           await reconcileCloudDoRunCompletion(rpcCtx, {
             threadId: ThreadId.make(row.thread_id),
@@ -2150,62 +2339,54 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
           if (row.pi_session_id && this.#activeTurns.get(row.pi_session_id)?.runId === row.run_id) {
             this.#activeTurns.delete(row.pi_session_id);
           }
+          if (this.#activeSessionByThread.get(row.thread_id)?.runId === row.run_id) {
+            this.#activeSessionByThread.delete(row.thread_id);
+          }
           continue;
         }
 
         if (row.state === "pending") {
-          const defaultSel = this.#defaultModelSelection();
-          let parsedSel: CloudDoTurnIntent["modelSelection"] = {
-            instanceId: ProviderInstanceId.make(defaultSel.instanceId),
-            model: defaultSel.model,
-          };
-          if (row.model_selection_json) {
-            try {
-              const raw = JSON.parse(row.model_selection_json) as {
-                instanceId?: string;
-                model?: string;
-                options?: ReadonlyArray<{ readonly id: string; readonly value: string | boolean }>;
-              };
-              if (raw.model) {
-                parsedSel = {
-                  instanceId: ProviderInstanceId.make(raw.instanceId || defaultSel.instanceId),
-                  model: raw.model,
-                  ...(raw.options ? { options: raw.options } : {}),
-                };
-              }
-            } catch {
-              // Fall back to default model selection.
-            }
-          }
-          const intent: CloudDoTurnIntent = {
-            threadId: ThreadId.make(row.thread_id),
-            runId: RunId.make(row.run_id),
-            runOrdinal: row.run_ordinal,
-            assistantItemOrdinal: row.assistant_item_ordinal,
-            userMessageId: MessageId.make(row.user_message_id ?? `msg-usr-${row.run_id}`),
-            assistantMessageId: assistantMessageId ?? MessageId.make(`msg-asst-${row.run_id}`),
-            assistantItemId: assistantItemId ?? TurnItemId.make(`item-asst-${row.run_id}`),
-            text: row.prompt_text,
-            modelSelection: parsedSel,
-            runtimeMode: row.runtime_mode as RuntimeMode,
-            interactionMode: row.interaction_mode as ProviderInteractionMode,
-            deliveryId: row.delivery_id,
-          };
-          void this.#wsHub.enqueueThreadWork(row.thread_id, () =>
-            executeCloudDoTurn(rpcCtx, intent),
-          );
+          blockedThreads.add(row.thread_id);
+          this.#pumpThreadQueue(row.thread_id, machine);
           continue;
         }
 
-        if (!row.pi_session_id) continue;
+        if (!row.pi_session_id) {
+          // Submitted row without session ID cannot have been admitted; reset to pending.
+          this.ctx.storage.sql.exec(
+            "UPDATE d7_cloud_do_active_pi_runs SET state = 'pending', pi_session_id = '' WHERE run_id = ? AND state = 'submitted'",
+            row.run_id,
+          );
+          blockedThreads.add(row.thread_id);
+          this.#pumpThreadQueue(row.thread_id, machine);
+          continue;
+        }
+
         const pendingOps = await harness.pending({ session: row.pi_session_id });
         if (pendingOps.some((op) => op.operationId === row.run_id)) {
-          // Operation is still running inside PiDurable; keep tracking until a later alarm.
+          // Still running inside PiDurable; block later turns on this thread until it finishes.
+          blockedThreads.add(row.thread_id);
           continue;
         }
         const opResult = await harness
           .session(row.pi_session_id)
           .wait(row.run_id, AbortSignal.timeout(1_000));
+        if (opResult.status === "unanswered" && opResult.reason === "not_found") {
+          // Crash occurred before PiDurable admitted the operation; resume from persisted intent.
+          this.ctx.storage.sql.exec(
+            "UPDATE d7_cloud_do_active_pi_runs SET state = 'pending', pi_session_id = '' WHERE run_id = ? AND state = 'submitted'",
+            row.run_id,
+          );
+          if (this.#activeTurns.get(row.pi_session_id)?.runId === row.run_id) {
+            this.#activeTurns.delete(row.pi_session_id);
+          }
+          if (this.#activeSessionByThread.get(row.thread_id)?.runId === row.run_id) {
+            this.#activeSessionByThread.delete(row.thread_id);
+          }
+          blockedThreads.add(row.thread_id);
+          this.#pumpThreadQueue(row.thread_id, machine);
+          continue;
+        }
         let status: "completed" | "failed" | "interrupted";
         let finalText = opResult.text ?? "";
         if (opResult.status === "done") {
@@ -2234,7 +2415,42 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
           this.#activeSessionByThread.delete(row.thread_id);
         }
       } catch {
-        // Retry reconciliation on next alarm if PiDurable inspection transiently fails.
+        // Keep thread blocked and let the dedicated recovery alarm retry on the next tick.
+        blockedThreads.add(row.thread_id);
+      }
+    }
+  }
+
+  async #reconcileUndeliveredUserAnswers(machine: CloudMachineRow): Promise<void> {
+    const rows = this.ctx.storage.sql
+      .exec<{ question_id: string; thread_id: string; answers_json: string | null }>(
+        "SELECT question_id, thread_id, answers_json FROM d7_cloud_do_user_questions WHERE status = 'answered' AND delivered = 0 ORDER BY updated_at ASC",
+      )
+      .toArray();
+    if (rows.length === 0) return;
+    const rpcCtx = this.#makeRpcContext(machine);
+    for (const row of rows) {
+      try {
+        const answers = row.answers_json
+          ? (JSON.parse(row.answers_json) as Record<string, unknown>)
+          : {};
+        const summary = Object.entries(answers)
+          .map(([k, v]) => `${k}: ${Array.isArray(v) ? v.join(", ") : String(v)}`)
+          .join("\n");
+        if (summary) {
+          await dispatchCloudDoCommand(rpcCtx, {
+            type: "message.dispatch",
+            commandId: `cmd-req-ans-${row.question_id}`,
+            threadId: row.thread_id,
+            text: `[Answer to question ${row.question_id}]\n${summary}`,
+          });
+        }
+        this.ctx.storage.sql.exec(
+          "UPDATE d7_cloud_do_user_questions SET delivered = 1 WHERE question_id = ?",
+          row.question_id,
+        );
+      } catch {
+        // Retry on next recovery alarm tick.
       }
     }
   }
@@ -2267,6 +2483,8 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
     this.ctx.storage.sql.exec("DELETE FROM d7_cloud_do_alarm_sources WHERE source = 'agent_loop'");
     await this.#agentLoop.stepNext();
 
+    this.ctx.storage.sql.exec("DELETE FROM d7_cloud_do_alarm_sources WHERE source = 'recovery'");
+    await this.#reconcileUndeliveredUserAnswers(machine);
     if (hasActivePiRuns) {
       await this.#reconcileOrphanedPiRuns(machine);
     }
@@ -2441,6 +2659,8 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
       getSettings: () => buildCloudPiServerSettings(),
       providerAuth: this.#providerAuthHandler(),
       runTurn: (turnInput) => this.#runPiDurableTurn(turnInput),
+      canExecuteTurn: (runId) => this.#canExecuteTurn(String(runId)),
+      enqueueDurableTurn: (intent) => this.#pumpThreadQueue(String(intent.threadId), machine),
       onTurnCommitted: (intent) => {
         this.ctx.storage.sql.exec(
           `INSERT OR REPLACE INTO d7_cloud_do_active_pi_runs
@@ -2467,7 +2687,7 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
           String(runId),
         );
       },
-      ensureRecoveryAlarm: () => this.#setAlarmSource("pi", Date.now() + 10_000),
+      ensureRecoveryAlarm: () => this.#setAlarmSource("recovery", Date.now() + 10_000),
       abortRun: async (threadId, runId) => {
         const row = runId
           ? this.ctx.storage.sql
@@ -2510,19 +2730,47 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
       onThreadProjectionUpdated: (threadId, snapshot) => {
         this.#broadcastCollabSnapshot(String(threadId), snapshot);
       },
+      onRuntimeRequestResolved: (threadId, requestId, answers) => {
+        const now = Date.now();
+        const existing = this.ctx.storage.sql
+          .exec<{ question_id: string }>(
+            "SELECT question_id FROM d7_cloud_do_user_questions WHERE question_id = ?",
+            requestId,
+          )
+          .toArray();
+        if (existing.length > 0) {
+          this.ctx.storage.sql.exec(
+            "UPDATE d7_cloud_do_user_questions SET status = 'answered', answers_json = ?, delivered = 0, updated_at = ? WHERE question_id = ?",
+            JSON.stringify(answers),
+            now,
+            requestId,
+          );
+        } else {
+          this.ctx.storage.sql.exec(
+            `INSERT INTO d7_cloud_do_user_questions
+             (question_id, thread_id, questions_json, status, answers_json, reasoning, delivered, created_at, updated_at)
+             VALUES (?, ?, '[]', 'answered', ?, NULL, 0, ?, ?)`,
+            requestId,
+            String(threadId),
+            JSON.stringify(answers),
+            now,
+            now,
+          );
+        }
+      },
       onRuntimeRequestResponded: (_threadId, requestId, answers) => {
-        this.ctx.storage.sql.exec(
-          "UPDATE d7_cloud_do_user_questions SET status = 'answered', answers_json = ?, updated_at = ? WHERE question_id = ?",
-          JSON.stringify(answers),
-          Date.now(),
-          requestId,
-        );
         const waiter = this.#pendingUserQuestions.get(requestId);
         if (waiter) {
           waiter(answers);
           return true;
         }
         return false;
+      },
+      onRuntimeRequestDelivered: (requestId) => {
+        this.ctx.storage.sql.exec(
+          "UPDATE d7_cloud_do_user_questions SET delivered = 1 WHERE question_id = ?",
+          requestId,
+        );
       },
       isDeliverySeen: (deliveryId) => {
         return (
