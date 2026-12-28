@@ -29,6 +29,7 @@ import * as ServerConfig from "../config.ts";
 import { databaseMigrationHead } from "../persistence/databaseMigrationHead.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import { resolveHotbedCommand } from "../hotbed/HotbedCommands.ts";
 import { isSpeechPlatformSupported } from "../speech/platform.ts";
 import { opensWindowsDrivePaths } from "../workspace/hostDrivePath.ts";
 import { resolveServerEnvironmentLabel } from "./ServerEnvironmentLabel.ts";
@@ -238,6 +239,7 @@ export const make = Effect.gen(function* () {
       issues: true,
       linkedThreadRefreshes: true,
       issueLinkedThreads: true,
+      guestShareList: true,
       gitLabIssueSummaries: true,
       reviewFileGroups: true,
       issueTrackerAccounts: true,
@@ -265,7 +267,9 @@ export const make = Effect.gen(function* () {
       projectWorktreeCleanup: true,
       settledWorktreeCleanup: true,
       worktreesDirectory: true,
-      ...(hostPlatform === "darwin" ? { fastWorktreeCheckout: true } : {}),
+      fastWorktreeCheckout: true,
+      // A Mac clones its cached checkout instead, which is about as fast.
+      ...(hostPlatform === "darwin" ? {} : { createWorktreeAhead: true }),
       threadAutoSettlementScope: true,
       threadRestartContinuation: true,
       projectSettingsOverrides: true,
@@ -295,6 +299,7 @@ export const make = Effect.gen(function* () {
       threadStop: true,
       threadWorkspaceMoves: true,
       ...(hostPlatform === "win32" ? {} : { localServerStop: true }),
+      ...((yield* resolveHotbedCommand) !== undefined ? { hotbedCommands: true } : {}),
       previewTunnelSetting: true,
       environmentIcon: true,
       environmentName: true,
@@ -302,6 +307,7 @@ export const make = Effect.gen(function* () {
       projectOrganization: true,
       ignoredFileListing: true,
       ignoredFileSearch: true,
+      base64FileTransfer: true,
       windowsDrivePaths,
       triage: true,
       oneTimeSchedules: true,
@@ -337,6 +343,7 @@ export const make = Effect.gen(function* () {
       mcpHostedApproval: true,
       shellThreadFamilies: true,
       shellOlderSettled: true,
+      wrappedHistory: true,
       htmlPreviewTheme: true,
       agentFeedback: true,
       cloudMintKeyManifests: true,

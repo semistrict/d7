@@ -78,10 +78,11 @@ const make = Effect.gen(function* () {
     const { checkouts } = yield* client.collectProvenance(scope);
     const repo = checkouts[0]?.repoFullName;
     const title = request?.title ?? parent.title.slice(0, TITLE_MAX_LENGTH);
+    const goal = request?.goal?.trim();
     const created = workstreamIn(
       yield* client.createWorkstream({
         title,
-        ...(request?.goal === undefined ? {} : { goal: request.goal }),
+        ...(goal ? { goal } : {}),
         ...(repo ? { projectRepos: [repo] } : {}),
       }),
     );

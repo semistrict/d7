@@ -81,6 +81,12 @@ import {
 import { SecretSourceCheckResult } from "./settingsSecretValue.ts";
 import { SecretReference } from "./secretReference.ts";
 import {
+  HotbedCommandError,
+  HotbedStopCommandInput,
+  HotbedThreadCommandsInput,
+  HotbedThreadCommandsResult,
+} from "./hotbed.ts";
+import {
   ProviderAuthCancelInput,
   ProviderAuthCompleteInput,
   ProviderAuthState,
@@ -269,6 +275,7 @@ import {
   GuestShareCreateError,
   GuestShareCreateInput,
   GuestShareCreateResult,
+  GuestShareListResult,
 } from "./guestShare.ts";
 import { PullRequestReviewGuideResult } from "./pullRequestReviewGuide.ts";
 import {
@@ -468,6 +475,7 @@ import {
   ProviderConsumeResetCreditResult,
 } from "./providerUsageLimits.ts";
 import { UsagePricing, UsageReadError, UsageSummary, UsageSummaryInput } from "./usage.ts";
+import { WrappedHistory, WrappedReadError } from "./wrapped.ts";
 import {
   StorageCleanupReport,
   DatabaseReclaimError,
@@ -531,6 +539,17 @@ import {
   SecretStorePastedResult,
 } from "./secretRequest.ts";
 import { AgentFeedbackAnswerInput, AgentFeedbackRequestError } from "./agentFeedback.ts";
+import {
+  UserQuestionAcceptAssumptionInput,
+  UserQuestionAnswerInput,
+  UserQuestionDismissInput,
+  UserQuestionError,
+  UserQuestionRecord,
+  UserQuestionReopenInput,
+  UserQuestionsListInput,
+  UserQuestionsListResult,
+  UserQuestionsStreamEvent,
+} from "./userQuestion.ts";
 import {
   ProjectCloneActionInput,
   ProjectCloneActionResult,
@@ -657,6 +676,8 @@ export const WS_METHODS = {
   previewReportProfiles: "preview.reportProfiles",
   previewReportStatus: "preview.reportStatus",
   previewStopLocalServer: "preview.stopLocalServer",
+  hotbedGetThreadCommands: "hotbed.getThreadCommands",
+  hotbedStopCommand: "hotbed.stopCommand",
 
   deviceConfigure: "device.configure",
   deviceList: "device.list",
@@ -730,6 +751,7 @@ export const WS_METHODS = {
   serverReportClientActivity: "server.reportClientActivity",
   serverGetUsageSummary: "server.getUsageSummary",
   serverRefreshUsageRates: "server.refreshUsageRates",
+  serverGetWrappedHistory: "server.getWrappedHistory",
 
   workflowsSubscribe: "workflows.subscribe",
   workflowsCounts: "workflows.counts",
@@ -761,7 +783,14 @@ export const WS_METHODS = {
   secretsAnswerRequest: "secrets.answerRequest",
   secretsStorePasted: "secrets.storePasted",
   agentFeedbackAnswerRequest: "agentFeedback.answerRequest",
+  userQuestionsList: "userQuestions.list",
+  userQuestionsSubscribe: "userQuestions.subscribe",
+  userQuestionsAnswer: "userQuestions.answer",
+  userQuestionsAcceptAssumption: "userQuestions.acceptAssumption",
+  userQuestionsDismiss: "userQuestions.dismiss",
+  userQuestionsReopen: "userQuestions.reopen",
   guestShareCreate: "guestShare.create",
+  guestShareList: "guestShare.list",
   scheduledTasksListWebhookDeliveries: "scheduledTasks.listWebhookDeliveries",
   scheduledTasksGetWebhookDelivery: "scheduledTasks.getWebhookDelivery",
 
@@ -1401,6 +1430,12 @@ const WsServerRefreshUsageRatesRpc = Rpc.make(WS_METHODS.serverRefreshUsageRates
   payload: Schema.Struct({}),
   success: UsagePricing,
   error: EnvironmentAuthorizationError,
+});
+
+const WsServerGetWrappedHistoryRpc = Rpc.make(WS_METHODS.serverGetWrappedHistory, {
+  payload: Schema.Struct({}),
+  success: WrappedHistory,
+  error: Schema.Union([EnvironmentAuthorizationError, WrappedReadError]),
 });
 
 const WsServerSignalProcessRpc = Rpc.make(WS_METHODS.serverSignalProcess, {
@@ -2347,6 +2382,17 @@ const WsPreviewStopLocalServerRpc = Rpc.make(WS_METHODS.previewStopLocalServer, 
   error: Schema.Union([PreviewStopLocalServerError, EnvironmentAuthorizationError]),
 });
 
+const WsHotbedGetThreadCommandsRpc = Rpc.make(WS_METHODS.hotbedGetThreadCommands, {
+  payload: HotbedThreadCommandsInput,
+  success: HotbedThreadCommandsResult,
+  error: Schema.Union([HotbedCommandError, EnvironmentAuthorizationError]),
+});
+
+const WsHotbedStopCommandRpc = Rpc.make(WS_METHODS.hotbedStopCommand, {
+  payload: HotbedStopCommandInput,
+  error: Schema.Union([HotbedCommandError, EnvironmentAuthorizationError]),
+});
+
 const WsSubscribeDiscoveredLocalServersRpc = Rpc.make(WS_METHODS.subscribeDiscoveredLocalServers, {
   payload: Schema.Struct({
     configuredUrls: Schema.optional(ConfiguredLocalServerUrls),
@@ -2828,6 +2874,12 @@ const WsGuestShareCreateRpc = Rpc.make(WS_METHODS.guestShareCreate, {
   error: Schema.Union([GuestShareCreateError, EnvironmentAuthorizationError]),
 });
 
+const WsGuestShareListRpc = Rpc.make(WS_METHODS.guestShareList, {
+  payload: Schema.Struct({}),
+  success: GuestShareListResult,
+  error: Schema.Union([OrchestrationV2GetShellSnapshotError, EnvironmentAuthorizationError]),
+});
+
 const WsSecretsAnswerRequestRpc = Rpc.make(WS_METHODS.secretsAnswerRequest, {
   payload: SecretRequestAnswerInput,
   error: Schema.Union([SecretRequestError, EnvironmentAuthorizationError]),
@@ -2842,6 +2894,43 @@ const WsSecretsStorePastedRpc = Rpc.make(WS_METHODS.secretsStorePasted, {
 const WsAgentFeedbackAnswerRequestRpc = Rpc.make(WS_METHODS.agentFeedbackAnswerRequest, {
   payload: AgentFeedbackAnswerInput,
   error: Schema.Union([AgentFeedbackRequestError, EnvironmentAuthorizationError]),
+});
+
+const WsUserQuestionsListRpc = Rpc.make(WS_METHODS.userQuestionsList, {
+  payload: UserQuestionsListInput,
+  success: UserQuestionsListResult,
+  error: Schema.Union([UserQuestionError, EnvironmentAuthorizationError]),
+});
+
+const WsUserQuestionsSubscribeRpc = Rpc.make(WS_METHODS.userQuestionsSubscribe, {
+  payload: Schema.Struct({}),
+  success: UserQuestionsStreamEvent,
+  error: Schema.Union([UserQuestionError, EnvironmentAuthorizationError]),
+  stream: true,
+});
+
+const WsUserQuestionsAnswerRpc = Rpc.make(WS_METHODS.userQuestionsAnswer, {
+  payload: UserQuestionAnswerInput,
+  success: UserQuestionRecord,
+  error: Schema.Union([UserQuestionError, EnvironmentAuthorizationError]),
+});
+
+const WsUserQuestionsAcceptAssumptionRpc = Rpc.make(WS_METHODS.userQuestionsAcceptAssumption, {
+  payload: UserQuestionAcceptAssumptionInput,
+  success: UserQuestionRecord,
+  error: Schema.Union([UserQuestionError, EnvironmentAuthorizationError]),
+});
+
+const WsUserQuestionsDismissRpc = Rpc.make(WS_METHODS.userQuestionsDismiss, {
+  payload: UserQuestionDismissInput,
+  success: UserQuestionRecord,
+  error: Schema.Union([UserQuestionError, EnvironmentAuthorizationError]),
+});
+
+const WsUserQuestionsReopenRpc = Rpc.make(WS_METHODS.userQuestionsReopen, {
+  payload: UserQuestionReopenInput,
+  success: UserQuestionRecord,
+  error: Schema.Union([UserQuestionError, EnvironmentAuthorizationError]),
 });
 
 const WsScheduledTasksListWebhookDeliveriesRpc = Rpc.make(
@@ -2898,6 +2987,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsIssueTrackersConnectRpc,
   WsIssueTrackersBindProjectRpc,
   WsGuestShareCreateRpc,
+  WsGuestShareListRpc,
   WsServerProbeRpc,
   WsServerGetConfigRpc,
   WsServerRefreshProvidersRpc,
@@ -2972,6 +3062,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsServerPrepareTriageRpc,
   WsServerGetUsageSummaryRpc,
   WsServerRefreshUsageRatesRpc,
+  WsServerGetWrappedHistoryRpc,
   WsServerSignalProcessRpc,
   WsWorkflowsSubscribeRpc,
   WsWorkflowsCountsRpc,
@@ -3136,6 +3227,8 @@ export const WsRpcGroup = RpcGroup.make(
   WsSubscribePreviewEventsRpc,
   WsSubscribeHtmlPreviewThemeRpc,
   WsPreviewStopLocalServerRpc,
+  WsHotbedGetThreadCommandsRpc,
+  WsHotbedStopCommandRpc,
   WsSubscribeDiscoveredLocalServersRpc,
   WsDeviceConfigureRpc,
   WsDeviceListRpc,
@@ -3152,6 +3245,12 @@ export const WsRpcGroup = RpcGroup.make(
   WsSubscribeServerLifecycleRpc,
   WsSubscribeAuthAccessRpc,
   WsSubscribeResourceTelemetryRpc,
+  WsUserQuestionsListRpc,
+  WsUserQuestionsSubscribeRpc,
+  WsUserQuestionsAnswerRpc,
+  WsUserQuestionsAcceptAssumptionRpc,
+  WsUserQuestionsDismissRpc,
+  WsUserQuestionsReopenRpc,
   WsOrchestrationV2DispatchCommandRpc,
   WsOrchestrationV2GetWorkflowScriptRpc,
   WsOrchestrationV2GetNativeChildWorkRpc,

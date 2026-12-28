@@ -1,6 +1,6 @@
 {
   "name": "@t3tools/contracts",
-  "version": "0.1.17",
+  "version": "0.1.18",
   "private": true,
   "files": [
     "dist"
@@ -23,6 +23,7 @@
     "./chatAttachment": "./src/chatAttachment.ts",
     "./checkpointDiff": "./src/checkpointDiff.ts",
     "./clientRpcPermissions": "./src/clientRpcPermissions.ts",
+    "./cloudProjects": "./src/cloudProjects.ts",
     "./composerContext": "./src/composerContext.ts",
     "./composerContextClipboard": "./src/composerContextClipboard.ts",
     "./desktopAppActivation": "./src/desktopAppActivation.ts",
@@ -39,6 +40,7 @@
     "./guestShare": "./src/guestShare.ts",
     "./guestStream": "./src/guestStream.ts",
     "./homeWidget": "./src/homeWidget.ts",
+    "./hotbed": "./src/hotbed.ts",
     "./ipc": "./src/ipc.ts",
     "./issue": "./src/issue.ts",
     "./keybindings": "./src/keybindings.ts",
@@ -94,13 +96,15 @@
     "./threadWatch": "./src/threadWatch.ts",
     "./usage": "./src/usage.ts",
     "./usageLimitSourceId": "./src/usageLimitSourceId.ts",
+    "./userQuestion": "./src/userQuestion.ts",
     "./vcs": "./src/vcs.ts",
     "./waitingPrompts": "./src/waitingPrompts.ts",
     "./workflow": "./src/workflow.ts",
     "./workspaceFolders": "./src/workspaceFolders.ts",
     "./workstreams": "./src/workstreams.ts",
     "./worktreeMcp": "./src/worktreeMcp.ts",
-    "./worktreeSetup": "./src/worktreeSetup.ts"
+    "./worktreeSetup": "./src/worktreeSetup.ts",
+    "./wrapped": "./src/wrapped.ts"
   },
   "dependencies": {
     "effect": "catalog:"

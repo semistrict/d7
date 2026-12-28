@@ -36,6 +36,7 @@ import {
   ThreadPullRequestLinkSource,
 } from "./threadPullRequest.ts";
 import { secretRequestPageUrl } from "./secretRequest.ts";
+import { UserQuestionAnswersRecord, UserQuestionId } from "./userQuestion.ts";
 import { MovedSidePanels } from "./sidePanel.ts";
 import { hasOnlyPairedSurrogates } from "./threadMetadataMcp.ts";
 import { LastThreadTitleRegeneration, ThreadTitleRegeneration } from "./threadTitle.ts";
@@ -49,6 +50,7 @@ import {
   OrchestrationV2ProviderFailureClass,
   OrchestrationV2RunStatus,
   OrchestrationV2RuntimeRequest,
+  OrchestrationV2ThreadShell,
   PersistentThreadIdentity,
   OrchestrationV2TurnItemStatus,
   type OrchestrationV2ThreadHandoff,
@@ -380,7 +382,11 @@ export const OrchestratorMcpSpawnWorkstream = Schema.Struct({
       description: "Names the common work, if you have no workstream yet.",
     }),
   ),
-  goal: Schema.optional(Schema.String.check(Schema.isMaxLength(2_000))),
+  goal: Schema.optional(
+    Schema.String.check(Schema.isMaxLength(2_000)).annotate({
+      description: "Brief goal for the common work; set alongside `title`.",
+    }),
+  ),
 });
 export type OrchestratorMcpSpawnWorkstream = typeof OrchestratorMcpSpawnWorkstream.Type;
 
@@ -497,6 +503,10 @@ export const OrchestratorMcpThreadListInput = Schema.Struct({
   snoozed: Schema.optional(Schema.Boolean),
   includeSubagents: Schema.optional(Schema.Boolean),
   includeLatestMessage: Schema.optional(Schema.Boolean),
+  excludeLocalSubagents: Schema.optional(Schema.Boolean).annotate({
+    description:
+      "Skip local subagent threads while keeping tasks delegated from linked environments.",
+  }),
   archived: Schema.optional(Schema.Boolean),
   cursor: Schema.optional(NonNegativeInt),
   limit: Schema.optional(clampedPositiveInt(100)),
@@ -651,6 +661,8 @@ export const OrchestratorMcpThreadDetail = Schema.Struct({
   creationSource: OrchestrationV2CreationSource,
   status: OrchestratorMcpThreadStatus,
   latestRunId: Schema.NullOr(RunId),
+  lastErrorClass: OrchestrationV2ThreadShell.fields.lastErrorClass,
+  usageLimitResetAt: OrchestrationV2ThreadShell.fields.usageLimitResetAt,
   activeRunId: Schema.NullOr(RunId),
   providerInstanceId: ProviderInstanceId,
   model: Schema.String,
@@ -748,6 +760,40 @@ export const OrchestratorMcpThreadReadResult = Schema.Struct({
 });
 export type OrchestratorMcpThreadReadResult = typeof OrchestratorMcpThreadReadResult.Type;
 
+/** A read item. An agent's leave out unset and default fields, and `text` that the command fields repeat. */
+export const OrchestratorMcpThreadReadItem = OrchestratorMcpThreadTimelineItem.mapFields(
+  Struct.mapPick(
+    [
+      "visibility",
+      "sourceThreadId",
+      "messageId",
+      "createdBy",
+      "creationSource",
+      "status",
+      "title",
+      "text",
+      "textTruncated",
+    ],
+    Schema.optional,
+  ),
+);
+export type OrchestratorMcpThreadReadItem = typeof OrchestratorMcpThreadReadItem.Type;
+
+/**
+ * What `t3_thread_read` returns. Clients outside a thread (the CLI, linked environments on other
+ * versions) get every `OrchestratorMcpThreadReadResult` field. An agent's items are short, and its
+ * later pages only identify the thread.
+ */
+export const OrchestratorMcpThreadReadPage = Schema.Struct({
+  ...OrchestratorMcpThreadReadResult.fields,
+  thread: Schema.Struct({
+    ...Struct.map(OrchestratorMcpThreadDetail.fields, Schema.optional),
+    ...Struct.pick(OrchestratorMcpThreadDetail.fields, ["threadId", "title", "link"]),
+  }),
+  items: Schema.Array(OrchestratorMcpThreadReadItem),
+});
+export type OrchestratorMcpThreadReadPage = typeof OrchestratorMcpThreadReadPage.Type;
+
 export const OrchestratorMcpThreadSendInput = Schema.Struct({
   environmentId: OrchestratorMcpEnvironmentTarget,
   threadId: ThreadId,
@@ -769,6 +815,22 @@ export const OrchestratorMcpThreadSendInput = Schema.Struct({
 });
 export type OrchestratorMcpThreadSendInput = typeof OrchestratorMcpThreadSendInput.Type;
 
+/**
+ * `next` for a `queue` send. Agents repeat the mode of their earlier sends, so the result is where
+ * one that queued an urgent message can still deliver it, and where the habit is broken.
+ */
+export const orchestratorMcpQueueSendNext = (
+  delivery: string,
+  promote: {
+    readonly environmentId?: string;
+    readonly threadId: string;
+    readonly queuedRunId: string;
+  },
+) =>
+  delivery === "queued"
+    ? `Not delivered yet: the thread is mid-turn and will finish that turn without seeing this. If the turn is waiting for it, or it changes or informs what the turn is doing (a go-ahead, a release, an answer, a contract, a correction), call \`t3_queue\` with ${JSON.stringify({ action: "promote_to_steer", ...promote })} now. Leave it queued only if it is separate, later work. Omit \`mode\` on your next message, so a running turn sees it, unless that one is later work too.`
+    : "The thread was idle, so this started at once and `queue` had no effect. Omit `mode` on your next message, unless it is later work: `queue` hides it from a running turn until that turn ends.";
+
 export const OrchestratorMcpThreadSendResult = Schema.Struct({
   threadId: ThreadId,
   link: Schema.optional(Schema.String),
@@ -782,6 +844,7 @@ export const OrchestratorMcpThreadSendResult = Schema.Struct({
   delivery: Schema.Literals(["started", "queued", "steered", "restarted", "on_next_turn"]),
   /** With `steered`: whether the provider has read the message yet. */
   read: Schema.optional(Schema.Boolean),
+  next: Schema.optional(Schema.String),
 });
 export type OrchestratorMcpThreadSendResult = typeof OrchestratorMcpThreadSendResult.Type;
 
@@ -1250,6 +1313,130 @@ export const OrchestratorMcpRequestSecretResult = Schema.Union([
   }),
 ]);
 export type OrchestratorMcpRequestSecretResult = typeof OrchestratorMcpRequestSecretResult.Type;
+
+export const OrchestratorMcpAskUserQuestionOption = Schema.Struct({
+  label: TrimmedNonEmptyString.check(Schema.isMaxLength(160)).annotate({
+    description: "Concise choice label (1-6 words).",
+  }),
+  description: Schema.String.check(Schema.isMaxLength(400)).annotate({
+    description: "Brief explanation of what this option means or its tradeoff.",
+  }),
+  preview: Schema.optional(Schema.String.check(Schema.isMaxLength(4_000))).annotate({
+    description:
+      "Optional markdown preview (code snippet, mockup, or layout) shown for this option.",
+  }),
+  recommended: Schema.optional(Schema.Boolean).annotate({
+    description:
+      "Set true on your recommended option instead of adding '(Recommended)' to the label.",
+  }),
+});
+
+export const OrchestratorMcpAskUserQuestionEntry = Schema.Struct({
+  id: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(120))).annotate({
+    description: "Optional stable key for answers (defaults to `header` or `question`).",
+  }),
+  header: TrimmedNonEmptyString.check(Schema.isMaxLength(24)).annotate({
+    description: "Short tab/chip label (e.g. 'Store', 'Auth', 'Layout'). Aim for <= 12 chars.",
+  }),
+  question: TrimmedNonEmptyString.check(Schema.isMaxLength(1_000)).annotate({
+    description: "Clear, self-contained question ending with '?'.",
+  }),
+  body: Schema.optional(Schema.String.check(Schema.isMaxLength(4_000))).annotate({
+    description: "Optional markdown context, findings, or stakes shown under the question.",
+  }),
+  options: Schema.Array(OrchestratorMcpAskUserQuestionOption)
+    .check(Schema.isMinLength(2), Schema.isMaxLength(8))
+    .annotate({
+      description: "2-8 choices. An 'Other' free-text option is always provided automatically.",
+    }),
+  multiSelect: Schema.optional(Schema.Boolean).annotate({
+    description: "Set true when multiple options can be selected together.",
+  }),
+});
+export type OrchestratorMcpAskUserQuestionEntry = typeof OrchestratorMcpAskUserQuestionEntry.Type;
+
+export const OrchestratorMcpAskUserQuestionInput = Schema.Struct({
+  questions: Schema.Array(OrchestratorMcpAskUserQuestionEntry)
+    .check(Schema.isMinLength(1), Schema.isMaxLength(6))
+    .annotate({
+      description: "1-6 questions to ask the user.",
+    }),
+  clientRequestId: Schema.optional(OrchestratorMcpClientRequestId).annotate({
+    description: "Optional idempotency key.",
+  }),
+});
+export type OrchestratorMcpAskUserQuestionInput = typeof OrchestratorMcpAskUserQuestionInput.Type;
+
+export const OrchestratorMcpAskUserQuestionResult = Schema.Union([
+  Schema.Struct({
+    status: Schema.Literal("answered"),
+    questionId: UserQuestionId,
+    answers: UserQuestionAnswersRecord.annotate({
+      description:
+        "Map of question id (or question text) to the user's selected option label(s) or custom text.",
+    }),
+  }),
+  Schema.Struct({
+    status: Schema.Literals(["user_inactive", "dismissed", "cancelled"]).annotate({
+      description:
+        "user_inactive: user is away after 3 min; call `record_question_assumption` if safe to proceed, or `keep_question_open` and end your turn. dismissed: user rejected the prompt without answering; do not execute, stop and discuss in chat. cancelled: run ended or was steered.",
+    }),
+    questionId: UserQuestionId,
+    note: Schema.String.annotate({ description: "What to do next." }),
+  }),
+]);
+export type OrchestratorMcpAskUserQuestionResult = typeof OrchestratorMcpAskUserQuestionResult.Type;
+
+export const OrchestratorMcpRecordQuestionAssumptionInput = Schema.Struct({
+  questionId: Schema.optional(UserQuestionId).annotate({
+    description:
+      "The `questionId` returned by `ask_user_question`. Omit only when recording a decision made without asking first (then pass `questions`).",
+  }),
+  questions: Schema.optional(
+    Schema.Array(OrchestratorMcpAskUserQuestionEntry).check(
+      Schema.isMinLength(1),
+      Schema.isMaxLength(6),
+    ),
+  ).annotate({
+    description: "Required when `questionId` is omitted: the question(s) and options considered.",
+  }),
+  selections: UserQuestionAnswersRecord.annotate({
+    description:
+      "Map of each question's id/header/question to the option label (or array of labels for multiSelect) you are proceeding with.",
+  }),
+  reasoning: TrimmedNonEmptyString.check(Schema.isMaxLength(4_000)).annotate({
+    description: "Concise explanation of why you chose this assumption and how to change it later.",
+  }),
+});
+export type OrchestratorMcpRecordQuestionAssumptionInput =
+  typeof OrchestratorMcpRecordQuestionAssumptionInput.Type;
+
+export const OrchestratorMcpRecordQuestionAssumptionResult = Schema.Struct({
+  status: Schema.Literal("recorded"),
+  questionId: UserQuestionId,
+  note: Schema.String,
+});
+export type OrchestratorMcpRecordQuestionAssumptionResult =
+  typeof OrchestratorMcpRecordQuestionAssumptionResult.Type;
+
+export const OrchestratorMcpKeepQuestionOpenInput = Schema.Struct({
+  questionId: UserQuestionId.annotate({
+    description: "The `questionId` returned by `ask_user_question`.",
+  }),
+  reason: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(1_000))).annotate({
+    description:
+      "Optional brief note explaining why the user's answer is required before continuing.",
+  }),
+});
+export type OrchestratorMcpKeepQuestionOpenInput = typeof OrchestratorMcpKeepQuestionOpenInput.Type;
+
+export const OrchestratorMcpKeepQuestionOpenResult = Schema.Struct({
+  status: Schema.Literal("waiting"),
+  questionId: UserQuestionId,
+  note: Schema.String,
+});
+export type OrchestratorMcpKeepQuestionOpenResult =
+  typeof OrchestratorMcpKeepQuestionOpenResult.Type;
 
 export const OrchestratorMcpEnvironmentLinkInput = Schema.Struct({
   environmentId: Schema.optional(EnvironmentId).annotate({

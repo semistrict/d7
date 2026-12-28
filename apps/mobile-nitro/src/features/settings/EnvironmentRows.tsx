@@ -83,9 +83,9 @@ export function setEnvironmentPinned(environmentId: EnvironmentId, pinned: boole
 }
 
 const RELAY_REMOVAL_ACCOUNT_NOTE: Record<Discovery.RelayEnvironmentRegistration, string | Msg> = {
-  registered: msg`It stays on your ${{ connect: "T3 Connect" }} account and keeps its host space. Deregister it under ${{ account: "T3 Account" }} → ${{ connect: "T3 Connect" }} to free it.`,
-  unregistered: msg`It's no longer on your ${{ connect: "T3 Connect" }} account.`,
-  unknown: msg`This doesn't change your ${{ connect: "T3 Connect" }} account. To deregister it there, use ${{ account: "T3 Account" }} → ${{ connect: "T3 Connect" }}.`,
+  registered: msg`It stays on your ${{ connect: "D7" }} account and keeps its host space. Deregister it under ${{ account: "D7 Account" }} → ${{ connect: "D7" }} to free it.`,
+  unregistered: msg`It's no longer on your ${{ connect: "D7" }} account.`,
+  unknown: msg`This doesn't change your ${{ connect: "D7" }} account. To deregister it there, use ${{ account: "D7 Account" }} → ${{ connect: "D7" }}.`,
 };
 
 /** apps/mobile's onRemoveEnvironmentPress: confirms, and resolves whether it removed. */
@@ -109,7 +109,7 @@ export async function removeEnvironment(environmentId: EnvironmentId): Promise<b
       `${mNow(msg`Forget ${{ name }} and its cached threads on this device.`)}\n\n${mNow(RELAY_REMOVAL_ACCOUNT_NOTE[registration])}`,
       [
         { title: mNow(msg("Cancel")), style: "cancel" },
-        ...(withAccount ? [{ title: mNow(msg`Open ${{ account: "T3 Account" }}`) }] : []),
+        ...(withAccount ? [{ title: mNow(msg`Open ${{ account: "D7 Account" }}`) }] : []),
         { title: mNow(msg("Remove")), style: "destructive" },
       ],
     );
@@ -468,9 +468,7 @@ export function ConnectionEnvironmentRow(props: {
           )}
           {relay ? (
             <Text fontSize={14} color={theme.secondary} numberOfLines={0}>
-              {m(
-                msg`Managed by ${{ product: "T3 Connect" }}. Tunnel details update automatically.`,
-              )}
+              {m(msg`Managed by ${{ product: "D7" }}. Tunnel details update automatically.`)}
             </Text>
           ) : (
             <FormField
@@ -782,8 +780,7 @@ export function CloudEnvironmentRows(props: {
     <View layout={{ gap: 12, paddingTop: showHeader ? 20 : 0 }}>
       {showHeader ? (
         <Text fontSize={14} fontWeight="bold" color={theme.secondary} layout={{ paddingLeft: 4 }}>
-          {/* oxlint-disable-next-line t3code/no-untranslated-copy -- product name */}
-          T3 CONNECT
+          D7
         </Text>
       ) : null}
       {hasRows ? (
@@ -817,7 +814,7 @@ export function CloudEnvironmentRows(props: {
       {discoveryError !== null && !discovery.refreshing ? (
         <Card padding={20}>
           <Text fontSize={16} fontWeight="bold" color={theme.foreground}>
-            {m(msg`Could not load ${{ product: "T3 Connect" }} environments`)}
+            {m(msg`Could not load ${{ product: "D7" }} environments`)}
           </Text>
           <Text fontSize={14} color={theme.secondary} numberOfLines={0}>
             {errorDisplayMessage(discoveryError, m) ?? discoveryError.message}

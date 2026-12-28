@@ -1,0 +1,783 @@
+import { useAtomValue } from "@effect/atom-react";
+import {
+  isAtomCommandInterrupted,
+  squashAtomCommandFailure,
+} from "@t3tools/client-runtime/state/runtime";
+import {
+  buildQuestionSubmissionAnswers,
+  formatUserQuestionSelectionSummary,
+  haveQuestionAnswersChanged,
+  initialQuestionCustomText,
+  initialQuestionSelections,
+  questionSelectionIncludes,
+  type AnsweredQuestionEntry,
+  type AnsweredQuestionPresentation,
+} from "@t3tools/client-runtime/user-question";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import {
+  CommandId,
+  type EnvironmentId,
+  type RuntimeRequestId,
+  type ThreadId,
+} from "@t3tools/contracts/baseSchemas";
+import type {
+  OrchestrationV2TurnItem,
+  OrchestrationV2UserInputQuestion,
+} from "@t3tools/contracts/orchestrationV2";
+import type {
+  UserQuestionAnswersRecord,
+  UserQuestionId,
+  UserQuestionRecord,
+} from "@t3tools/contracts/userQuestion";
+import {
+  buildUserQuestionFollowUpMessageId,
+  formatUserQuestionFollowUpMessage,
+} from "@t3tools/shared/questionAnswers";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
+import { Image } from "expo-image";
+import { part, plural, T, useGT } from "gt-react-native";
+import { createContext, useState } from "react";
+import { Alert, Pressable, TextInput, View } from "react-native";
+
+import { SymbolView } from "../../components/ui/AppSymbol";
+import { AppText as Text } from "../../components/ui/AppText";
+import { Button } from "../../components/ui/Button";
+import { RadioIndicator } from "../../components/ui/RadioIndicator";
+import { Sheet } from "../../components/ui/Sheet";
+import { SheetScrollView } from "../../components/ui/SheetScrollView";
+import { assetImageSource } from "../../lib/assetImageSource";
+import { cn } from "../../lib/cn";
+import { tryOpenExternalUrl } from "../../lib/openExternalUrl";
+import { useAssetUrl } from "../../state/assets";
+import { orchestrationDispatchCommand } from "../../state/orchestration";
+import { serverEnvironment } from "../../state/server";
+import { useEnvironmentScope } from "../../state/session";
+import { useAtomCommand } from "../../state/use-atom-command";
+
+export type MobileQuestionSheetTarget =
+  | {
+      readonly kind: "record";
+      readonly environmentId: EnvironmentId;
+      readonly question: UserQuestionRecord;
+    }
+  | {
+      readonly kind: "native";
+      readonly environmentId: EnvironmentId;
+      readonly threadId: ThreadId;
+      readonly questions: ReadonlyArray<OrchestrationV2UserInputQuestion>;
+      readonly currentAnswers: UserQuestionAnswersRecord;
+    };
+
+export interface MobileAnsweredQuestionContextValue {
+  readonly threadUserQuestions: ReadonlyArray<UserQuestionRecord>;
+  readonly userInputItemsByRequestId: ReadonlyMap<
+    RuntimeRequestId,
+    Extract<OrchestrationV2TurnItem, { readonly type: "user_input_request" }>
+  >;
+  readonly openQuestionSheet: (target: MobileQuestionSheetTarget) => void;
+}
+
+export const MobileAnsweredQuestionContext =
+  createContext<MobileAnsweredQuestionContextValue | null>(null);
+
+const EMPTY_USER_QUESTIONS: ReadonlyArray<UserQuestionRecord> = [];
+
+const threadUserQuestionsAtom = Atom.family((key: string) =>
+  Atom.make((get): ReadonlyArray<UserQuestionRecord> => {
+    const separator = key.indexOf("\0");
+    if (separator === -1) return EMPTY_USER_QUESTIONS;
+    const environmentId = key.slice(0, separator) as EnvironmentId;
+    const threadId = key.slice(separator + 1) as ThreadId;
+    const result = get(serverEnvironment.userQuestionsLive({ environmentId, input: {} }));
+    if (!AsyncResult.isSuccess(result)) return EMPTY_USER_QUESTIONS;
+    const matching = result.value.filter((question) => question.threadId === threadId);
+    return matching.length === 0 ? EMPTY_USER_QUESTIONS : matching;
+  }),
+);
+
+export function useMobileThreadUserQuestions(
+  environmentId: EnvironmentId,
+  threadId: ThreadId,
+): ReadonlyArray<UserQuestionRecord> {
+  return useAtomValue(threadUserQuestionsAtom(`${environmentId}\0${threadId}`));
+}
+
+const NO_QUESTION_ATOM = Atom.make<UserQuestionRecord | null>(null);
+
+const userQuestionRecordAtom = Atom.family((key: string) =>
+  Atom.make((get): UserQuestionRecord | null => {
+    const separator = key.indexOf("\0");
+    if (separator === -1) return null;
+    const environmentId = key.slice(0, separator) as EnvironmentId;
+    const questionId = key.slice(separator + 1) as UserQuestionId;
+    const result = get(serverEnvironment.userQuestionsLive({ environmentId, input: {} }));
+    if (!AsyncResult.isSuccess(result)) return null;
+    return result.value.find((question) => question.id === questionId) ?? null;
+  }),
+);
+
+function statusLabel(status: UserQuestionRecord["status"], gt: ReturnType<typeof useGT>): string {
+  switch (status) {
+    case "pending":
+      return gt`Waiting`;
+    case "awaiting_user":
+      return gt`Needs answer`;
+    case "unanswered":
+      return gt`Unanswered`;
+    case "assumed":
+      return gt`Assumed`;
+    case "accepted":
+      return gt`Accepted`;
+    case "answered":
+      return gt`Answered`;
+    case "dismissed":
+      return gt`Dismissed`;
+  }
+}
+
+function cardTitle(
+  presentation: AnsweredQuestionPresentation,
+  gt: ReturnType<typeof useGT>,
+): string {
+  const count = presentation.entries.length;
+  if (presentation.kind === "overturned") {
+    return gt`Updated assumption`;
+  }
+  if (presentation.kind === "updated") {
+    return gt`${plural(
+      { count },
+      {
+        one: "Updated answer",
+        other: part`Updated ${{ count }} answers`,
+      },
+    )}`;
+  }
+  return gt`${plural(
+    { count },
+    {
+      one: "Answered question",
+      other: part`Answered ${{ count }} questions`,
+    },
+  )}`;
+}
+
+function AnswerAttachmentRow(props: {
+  readonly environmentId: EnvironmentId;
+  readonly attachment: AnsweredQuestionEntry["attachments"][number];
+}) {
+  const resource = { _tag: "attachment", attachmentId: props.attachment.id } as const;
+  const url = useAssetUrl(props.environmentId, resource);
+  return (
+    <Pressable
+      accessibilityRole="link"
+      accessibilityLabel={props.attachment.name}
+      disabled={!url}
+      onPress={() => {
+        if (url) void tryOpenExternalUrl(url);
+      }}
+      className="gap-1"
+    >
+      {props.attachment.type === "image" && url ? (
+        <Image
+          source={assetImageSource(props.environmentId, resource, url)}
+          cachePolicy="memory-disk"
+          style={{ width: 160, height: 96, borderRadius: 8 }}
+          contentFit="contain"
+        />
+      ) : null}
+      <Text className="text-sm text-foreground underline">{props.attachment.name}</Text>
+    </Pressable>
+  );
+}
+
+export function AnsweredQuestionEntriesList(props: {
+  readonly environmentId: EnvironmentId;
+  readonly entries: ReadonlyArray<AnsweredQuestionEntry>;
+}) {
+  return (
+    <View className="gap-3">
+      {props.entries.map((entry, index) => {
+        const hasOptionChips = entry.selectedOptionLabels.length > 0;
+        const customText = entry.customAnswerText?.trim() ?? "";
+        const fallbackText =
+          !hasOptionChips && !customText && !entry.noneSelected ? entry.answerText.trim() : "";
+        const previousText = entry.previousAnswerText ?? entry.previousAssumptionText;
+        return (
+          <View
+            key={entry.id}
+            className={cn("gap-1.5", index > 0 && "border-t border-border-subtle pt-3")}
+          >
+            {entry.header && props.entries.length > 1 ? (
+              <Text className="self-start rounded bg-subtle-strong px-1.5 py-0.5 text-2xs font-t3-semibold text-foreground-muted">
+                {entry.header.toUpperCase()}
+              </Text>
+            ) : null}
+            {entry.question ? (
+              <Text className="text-xs leading-5 text-foreground-muted">{entry.question}</Text>
+            ) : null}
+            {previousText ? (
+              <Text className="text-xs text-foreground-muted line-through">{previousText}</Text>
+            ) : null}
+            {hasOptionChips ? (
+              <View className="flex-row flex-wrap gap-1.5">
+                {entry.selectedOptionLabels.map((label) => (
+                  <View
+                    key={label}
+                    className="flex-row items-center gap-1.5 rounded-lg border border-primary/30 bg-primary/12 px-2.5 py-1"
+                  >
+                    <SymbolView name="checkmark" size={12} tintColorClassName="accent-primary" />
+                    <Text className="text-sm font-t3-medium text-foreground">{label}</Text>
+                  </View>
+                ))}
+              </View>
+            ) : null}
+            {customText || fallbackText ? (
+              <View className="border-l-2 border-primary/50 pl-2.5">
+                <Text className="text-sm font-t3-medium leading-5 text-foreground">
+                  {customText || fallbackText}
+                </Text>
+              </View>
+            ) : null}
+            {entry.noneSelected ? (
+              <Text className="text-xs italic text-foreground-muted">{entry.answerText}</Text>
+            ) : null}
+            {entry.attachments.map((attachment) => (
+              <AnswerAttachmentRow
+                key={attachment.id}
+                environmentId={props.environmentId}
+                attachment={attachment}
+              />
+            ))}
+          </View>
+        );
+      })}
+    </View>
+  );
+}
+
+export function MobileAnsweredQuestionCard(props: {
+  readonly environmentId: EnvironmentId;
+  readonly threadId: ThreadId;
+  readonly presentation: AnsweredQuestionPresentation;
+  readonly maxWidth: number | `${number}%`;
+  readonly onOpenSheet: (target: MobileQuestionSheetTarget) => void;
+}) {
+  const gt = useGT();
+  const canOperate = useEnvironmentScope(props.environmentId, AuthOrchestrationOperateScope);
+  const { presentation } = props;
+  const dialogTarget: MobileQuestionSheetTarget | null =
+    presentation.record !== null
+      ? {
+          kind: "record",
+          environmentId: props.environmentId,
+          question: presentation.record,
+        }
+      : presentation.editableQuestions.length > 0
+        ? {
+            kind: "native",
+            environmentId: props.environmentId,
+            threadId: props.threadId,
+            questions: presentation.editableQuestions,
+            currentAnswers: presentation.currentAnswers,
+          }
+        : null;
+  const recordStatus = presentation.record?.status;
+  const showLiveStatus =
+    recordStatus !== undefined && recordStatus !== "answered" && recordStatus !== "accepted";
+  const headerIcon =
+    recordStatus === "assumed" || presentation.kind === "overturned"
+      ? "arrow.triangle.branch"
+      : recordStatus === "unanswered" ||
+          recordStatus === "awaiting_user" ||
+          recordStatus === "pending"
+        ? "questionmark.circle.fill"
+        : presentation.kind === "updated"
+          ? "arrow.clockwise"
+          : "checkmark.circle.fill";
+  const headerTint =
+    recordStatus === "assumed" || presentation.kind === "overturned"
+      ? "accent-primary"
+      : recordStatus === "unanswered" ||
+          recordStatus === "awaiting_user" ||
+          recordStatus === "pending"
+        ? "accent-warning"
+        : "accent-success";
+
+  const content = (
+    <View
+      style={{ maxWidth: props.maxWidth }}
+      className="w-full overflow-hidden rounded-2xl border border-border-subtle bg-card"
+    >
+      <View className="flex-row items-center justify-between gap-2 border-b border-border-subtle bg-subtle px-3.5 py-2">
+        <View className="min-w-0 flex-1 flex-row items-center gap-1.5">
+          <SymbolView name={headerIcon} size={14} tintColorClassName={headerTint} />
+          <Text numberOfLines={1} className="shrink text-xs font-t3-semibold text-foreground">
+            {cardTitle(presentation, gt)}
+          </Text>
+          {showLiveStatus && recordStatus ? (
+            <View className="rounded-full bg-warning/15 px-2 py-0.5">
+              <Text className="text-2xs font-t3-medium text-warning">
+                {statusLabel(recordStatus, gt)}
+              </Text>
+            </View>
+          ) : null}
+        </View>
+        {dialogTarget !== null ? (
+          <View className="flex-row items-center gap-1">
+            <Text className="text-xs font-t3-medium text-primary">
+              {canOperate ? gt`Re-answer` : gt`Details`}
+            </Text>
+            <SymbolView name="chevron.right" size={11} tintColorClassName="accent-primary" />
+          </View>
+        ) : null}
+      </View>
+      <View className="px-3.5 py-3">
+        <AnsweredQuestionEntriesList
+          environmentId={props.environmentId}
+          entries={presentation.entries}
+        />
+      </View>
+    </View>
+  );
+
+  if (dialogTarget === null) return content;
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={canOperate ? gt`Reopen or change answer` : gt`View question details`}
+      onPress={() => props.onOpenSheet(dialogTarget)}
+      className="w-full items-end active:opacity-80"
+    >
+      {content}
+    </Pressable>
+  );
+}
+
+export function AnsweredQuestionSheet(props: {
+  readonly target: MobileQuestionSheetTarget;
+  readonly onClose: () => void;
+}) {
+  const gt = useGT();
+  const { target } = props;
+  const environmentId = target.environmentId;
+  const liveRecord = useAtomValue(
+    target.kind === "record"
+      ? userQuestionRecordAtom(`${environmentId}\0${target.question.id}`)
+      : NO_QUESTION_ATOM,
+  );
+  const record = target.kind === "record" ? (liveRecord ?? target.question) : null;
+  const questions = record ? record.questions : target.kind === "native" ? target.questions : [];
+  const baselineAnswers = record
+    ? (record.answer?.answers ?? record.assumption?.selections)
+    : target.kind === "native"
+      ? target.currentAnswers
+      : undefined;
+  const canOperate = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
+
+  const answerUserQuestion = useAtomCommand(serverEnvironment.answerUserQuestion);
+  const acceptAssumption = useAtomCommand(serverEnvironment.acceptUserQuestionAssumption);
+  const dismissUserQuestion = useAtomCommand(serverEnvironment.dismissUserQuestion);
+  const reopenUserQuestion = useAtomCommand(serverEnvironment.reopenUserQuestion);
+  const dispatchCommand = useAtomCommand(orchestrationDispatchCommand);
+
+  const [activeIndex, setActiveIndex] = useState(0);
+  const [selectedByQuestionId, setSelectedByQuestionId] = useState<
+    Record<string, ReadonlyArray<string>>
+  >(() => initialQuestionSelections(questions, baselineAnswers));
+  const [customTextByQuestionId, setCustomTextByQuestionId] = useState<Record<string, string>>(() =>
+    initialQuestionCustomText(questions, baselineAnswers),
+  );
+  const [submitting, setSubmitting] = useState(false);
+
+  const boundedIndex = Math.min(activeIndex, Math.max(questions.length - 1, 0));
+  const activeQuestion = questions[boundedIndex];
+  const status: UserQuestionRecord["status"] = record ? record.status : "answered";
+  const isOpenOrAssumed =
+    status === "pending" ||
+    status === "awaiting_user" ||
+    status === "unanswered" ||
+    status === "assumed";
+  const isEditable = isOpenOrAssumed || status === "accepted" || status === "answered";
+
+  const activeSelected = activeQuestion ? (selectedByQuestionId[activeQuestion.id] ?? []) : [];
+  const activeCustomText = activeQuestion ? (customTextByQuestionId[activeQuestion.id] ?? "") : "";
+  const submissionAnswers = buildQuestionSubmissionAnswers(
+    questions,
+    selectedByQuestionId,
+    customTextByQuestionId,
+  );
+  const previousAnswersSource = record
+    ? record.answer?.answers
+    : target.kind === "native"
+      ? target.currentAnswers
+      : undefined;
+  const answersChanged = haveQuestionAnswersChanged(
+    questions,
+    previousAnswersSource,
+    submissionAnswers,
+  );
+
+  const handleToggleOption = (question: OrchestrationV2UserInputQuestion, optionValue: string) => {
+    if (!isEditable || !canOperate || submitting) return;
+    setSelectedByQuestionId((existing) => {
+      const current = existing[question.id] ?? [];
+      if (question.multiSelect) {
+        const next = current.includes(optionValue)
+          ? current.filter((item) => item !== optionValue)
+          : [...current, optionValue];
+        return { ...existing, [question.id]: next };
+      }
+      return { ...existing, [question.id]: [optionValue] };
+    });
+    if (!question.multiSelect) {
+      setCustomTextByQuestionId((existing) => ({ ...existing, [question.id]: "" }));
+    }
+  };
+
+  const handleSubmit = async () => {
+    if (!submissionAnswers || submitting || !canOperate) return;
+    setSubmitting(true);
+    await (async () => {
+      if (record !== null) {
+        const result = await answerUserQuestion({
+          environmentId,
+          input: { questionId: record.id, answers: submissionAnswers },
+        });
+        if (result._tag === "Failure") {
+          if (!isAtomCommandInterrupted(result)) {
+            const error = squashAtomCommandFailure(result);
+            Alert.alert(
+              gt`Could not submit answer`,
+              error instanceof Error ? error.message : String(error),
+            );
+          }
+          return;
+        }
+        props.onClose();
+        return;
+      }
+      if (target.kind !== "native") return;
+      const text = formatUserQuestionFollowUpMessage({
+        questions: target.questions,
+        answers: submissionAnswers,
+        previousAnswers:
+          Object.keys(target.currentAnswers).length > 0 ? target.currentAnswers : null,
+      });
+      const suffix = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+      const result = await dispatchCommand({
+        environmentId,
+        input: {
+          type: "message.dispatch",
+          commandId: CommandId.make(`cmd:user-question-followup:${suffix}`),
+          threadId: target.threadId,
+          messageId: buildUserQuestionFollowUpMessageId(null, suffix),
+          text,
+          attachments: [],
+          createdBy: "user",
+          creationSource: "mobile",
+          dispatchMode: { type: "queue_after_active" },
+        },
+      });
+      if (result._tag === "Failure") {
+        if (!isAtomCommandInterrupted(result)) {
+          const error = squashAtomCommandFailure(result);
+          Alert.alert(
+            gt`Could not submit answer`,
+            error instanceof Error ? error.message : String(error),
+          );
+        }
+        return;
+      }
+      props.onClose();
+    })().finally(() => {
+      setSubmitting(false);
+    });
+  };
+
+  const handleReopen = async () => {
+    if (!record || submitting || !canOperate) return;
+    setSubmitting(true);
+    await reopenUserQuestion({
+      environmentId,
+      input: { questionId: record.id },
+    })
+      .then((result) => {
+        if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+          const error = squashAtomCommandFailure(result);
+          Alert.alert(
+            gt`Could not reopen question`,
+            error instanceof Error ? error.message : String(error),
+          );
+        }
+      })
+      .finally(() => {
+        setSubmitting(false);
+      });
+  };
+
+  const handleAcceptAssumption = async () => {
+    if (!record || submitting || !canOperate) return;
+    setSubmitting(true);
+    await acceptAssumption({
+      environmentId,
+      input: { questionId: record.id },
+    })
+      .then((result) => {
+        if (result._tag === "Failure") {
+          if (!isAtomCommandInterrupted(result)) {
+            const error = squashAtomCommandFailure(result);
+            Alert.alert(
+              gt`Could not accept assumption`,
+              error instanceof Error ? error.message : String(error),
+            );
+          }
+          return;
+        }
+        props.onClose();
+      })
+      .finally(() => {
+        setSubmitting(false);
+      });
+  };
+
+  const handleDismiss = async () => {
+    if (!record || submitting || !canOperate) return;
+    setSubmitting(true);
+    await dismissUserQuestion({
+      environmentId,
+      input: { questionId: record.id },
+    })
+      .then((result) => {
+        if (result._tag === "Failure") {
+          if (!isAtomCommandInterrupted(result)) {
+            const error = squashAtomCommandFailure(result);
+            Alert.alert(
+              gt`Could not dismiss question`,
+              error instanceof Error ? error.message : String(error),
+            );
+          }
+          return;
+        }
+        props.onClose();
+      })
+      .finally(() => {
+        setSubmitting(false);
+      });
+  };
+
+  return (
+    <Sheet title={activeQuestion?.header ?? gt`Question`} onClose={props.onClose} fullHeight>
+      <SheetScrollView contentContainerClassName="gap-4 px-4 pb-8 pt-3">
+        <View className="flex-row items-center gap-2">
+          <View className="rounded-full bg-subtle-strong px-2.5 py-0.5">
+            <Text className="text-xs font-t3-medium text-foreground">
+              {statusLabel(status, gt)}
+            </Text>
+          </View>
+        </View>
+
+        {questions.length > 1 ? (
+          <View className="flex-row flex-wrap gap-1.5">
+            {questions.map((question, index) => {
+              const isActive = index === boundedIndex;
+              return (
+                <Pressable
+                  key={question.id}
+                  accessibilityRole="tab"
+                  accessibilityState={{ selected: isActive }}
+                  onPress={() => setActiveIndex(index)}
+                  className={cn(
+                    "rounded-lg px-2.5 py-1",
+                    isActive ? "bg-primary/15 border border-primary/40" : "bg-subtle",
+                  )}
+                >
+                  <Text
+                    className={cn(
+                      "text-xs font-t3-medium",
+                      isActive ? "text-foreground" : "text-foreground-muted",
+                    )}
+                  >
+                    {question.header}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </View>
+        ) : null}
+
+        {record?.assumption ? (
+          <View className="gap-1 rounded-xl border border-primary/30 bg-primary/8 p-3">
+            <Text className="text-xs font-t3-semibold text-foreground">
+              <T>Agent proceeded with assumption</T>
+            </Text>
+            {activeQuestion ? (
+              <Text className="text-xs font-t3-medium text-foreground">
+                {formatUserQuestionSelectionSummary(
+                  record.assumption.selections[activeQuestion.id],
+                ) || gt`Custom assumption`}
+              </Text>
+            ) : null}
+            <Text className="text-xs text-foreground-muted">{record.assumption.reasoning}</Text>
+          </View>
+        ) : null}
+
+        {activeQuestion ? (
+          <View className="gap-3">
+            <Text className="text-base font-t3-medium leading-6 text-foreground">
+              {activeQuestion.question}
+            </Text>
+            {activeQuestion.body ? (
+              <Text className="text-sm leading-5 text-foreground-muted">{activeQuestion.body}</Text>
+            ) : null}
+
+            <View className="gap-2">
+              {activeQuestion.options.map((option) => {
+                const optionValue = option.value ?? option.label;
+                const isSelected = activeQuestion.multiSelect
+                  ? activeSelected.includes(optionValue)
+                  : activeCustomText.trim().length === 0 && activeSelected.includes(optionValue);
+                const wasAnswered = questionSelectionIncludes(
+                  previousAnswersSource?.[activeQuestion.id],
+                  optionValue,
+                  option.label,
+                );
+                return (
+                  <Pressable
+                    key={optionValue}
+                    accessibilityRole={activeQuestion.multiSelect ? "checkbox" : "radio"}
+                    accessibilityState={{
+                      checked: isSelected,
+                      disabled: !isEditable || !canOperate || submitting,
+                    }}
+                    disabled={!isEditable || !canOperate || submitting}
+                    onPress={() => handleToggleOption(activeQuestion, optionValue)}
+                    className={cn(
+                      "flex-row items-start gap-3 rounded-xl border px-3 py-2.5",
+                      isSelected
+                        ? "border-primary/45 bg-primary/10"
+                        : "border-border-subtle bg-card",
+                    )}
+                  >
+                    <View className="pt-0.5">
+                      <RadioIndicator selected={isSelected} />
+                    </View>
+                    <View className="min-w-0 flex-1 gap-0.5">
+                      <View className="flex-row flex-wrap items-center gap-1.5">
+                        <Text className="text-sm font-t3-medium text-foreground">
+                          {option.label}
+                        </Text>
+                        {wasAnswered ? (
+                          <View className="rounded bg-success/15 px-1.5 py-0.5">
+                            <Text className="text-2xs font-t3-medium text-success">
+                              <T>Your answer</T>
+                            </Text>
+                          </View>
+                        ) : null}
+                      </View>
+                      {option.description && option.description !== option.label ? (
+                        <Text className="text-xs leading-4 text-foreground-muted">
+                          {option.description}
+                        </Text>
+                      ) : null}
+                    </View>
+                  </Pressable>
+                );
+              })}
+            </View>
+
+            {isEditable && canOperate ? (
+              <View className="gap-1.5">
+                <Text className="text-xs font-t3-medium text-foreground-muted">
+                  <T>Other (custom answer)</T>
+                </Text>
+                <TextInput
+                  multiline
+                  editable={!submitting}
+                  value={activeCustomText}
+                  onChangeText={(nextValue) =>
+                    setCustomTextByQuestionId((existing) => ({
+                      ...existing,
+                      [activeQuestion.id]: nextValue,
+                    }))
+                  }
+                  placeholder={gt`Type a custom answer or extra guidance…`}
+                  placeholderTextColorClassName="accent-foreground-muted"
+                  className="min-h-20 rounded-xl border border-border-subtle bg-card px-3 py-2.5 text-sm text-foreground"
+                  textAlignVertical="top"
+                />
+              </View>
+            ) : activeCustomText.trim().length > 0 ? (
+              <View className="gap-1.5">
+                <Text className="text-xs font-t3-medium text-foreground-muted">
+                  <T>Other (custom answer)</T>
+                </Text>
+                <View className="rounded-xl border border-border-subtle bg-card px-3 py-2.5">
+                  <Text className="text-sm text-foreground">{activeCustomText}</Text>
+                </View>
+              </View>
+            ) : null}
+          </View>
+        ) : null}
+
+        <View className="gap-2 pt-2">
+          {isOpenOrAssumed && record !== null ? (
+            <>
+              <Button
+                tone="primary"
+                fullWidth
+                label={
+                  record.status === "assumed" ? gt`Override & send to thread` : gt`Submit answer`
+                }
+                disabled={submitting || !canOperate || submissionAnswers === null}
+                loading={submitting}
+                onPress={() => void handleSubmit()}
+              />
+              {record.status === "assumed" ? (
+                <Button
+                  tone="secondary"
+                  fullWidth
+                  label={gt`Accept assumption`}
+                  disabled={submitting || !canOperate}
+                  onPress={() => void handleAcceptAssumption()}
+                />
+              ) : null}
+              <Button
+                tone="text"
+                fullWidth
+                label={gt`Dismiss`}
+                disabled={submitting || !canOperate}
+                onPress={() => void handleDismiss()}
+              />
+            </>
+          ) : (
+            <>
+              {isEditable && submissionAnswers !== null ? (
+                <Button
+                  tone="primary"
+                  fullWidth
+                  label={
+                    status === "accepted" ? gt`Override & send to thread` : gt`Send updated answer`
+                  }
+                  disabled={submitting || !canOperate || (status === "answered" && !answersChanged)}
+                  loading={submitting}
+                  onPress={() => void handleSubmit()}
+                />
+              ) : null}
+              {record !== null ? (
+                <Button
+                  tone="secondary"
+                  fullWidth
+                  icon="arrow.clockwise"
+                  label={gt`Reopen`}
+                  disabled={submitting || !canOperate}
+                  onPress={() => void handleReopen()}
+                />
+              ) : null}
+            </>
+          )}
+        </View>
+      </SheetScrollView>
+    </Sheet>
+  );
+}

@@ -536,7 +536,13 @@ export function ProviderInstanceDetail({
 
         {advisory ? (
           <Alert variant={strongAdvisory ? "warning" : "info"} role="status">
-            {strongAdvisory ? <AlertTriangleIcon /> : <ArrowUpCircleIcon />}
+            {strongAdvisory ? (
+              <AlertTriangleIcon />
+            ) : advisory.checkFailed ? (
+              <InfoIcon />
+            ) : (
+              <ArrowUpCircleIcon />
+            )}
             <AlertTitle>{advisory.title}</AlertTitle>
             <AlertDescription>
               {advisory.detail ? (
@@ -653,7 +659,7 @@ export function ProviderInstanceDetail({
                     <code className="text-foreground">
                       <Var>{String(instance.driver)}</Var>
                     </code>
-                    , which this version of T3 Code doesn't include. Its settings are kept.
+                    , which this version of D7 doesn't include. Its settings are kept.
                   </T>
                 )
               }

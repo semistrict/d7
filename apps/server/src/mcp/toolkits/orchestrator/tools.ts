@@ -22,6 +22,12 @@ import {
   OrchestratorMcpEnvironmentTarget,
   OrchestratorMcpRequestSecretInput,
   OrchestratorMcpRequestSecretResult,
+  OrchestratorMcpAskUserQuestionInput,
+  OrchestratorMcpAskUserQuestionResult,
+  OrchestratorMcpRecordQuestionAssumptionInput,
+  OrchestratorMcpRecordQuestionAssumptionResult,
+  OrchestratorMcpKeepQuestionOpenInput,
+  OrchestratorMcpKeepQuestionOpenResult,
   OrchestratorMcpFailure,
   OrchestratorMcpListScheduledTasksInput,
   OrchestratorMcpListScheduledTasksResult,
@@ -36,7 +42,7 @@ import {
   OrchestratorMcpThreadListInput,
   OrchestratorMcpThreadListResult,
   OrchestratorMcpThreadReadInput,
-  OrchestratorMcpThreadReadResult,
+  OrchestratorMcpThreadReadPage,
   OrchestratorMcpThreadSendInput,
   OrchestratorMcpThreadSendResult,
   OrchestratorMcpThreadWaitInput,
@@ -234,6 +240,48 @@ const RequestSecretTool = Tool.make("request_secret", {
   .annotate(Tool.Meta, { "anthropic/alwaysLoad": true })
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
+const AskUserQuestionTool = Tool.make("ask_user_question", {
+  description:
+    "REQUIRED whenever you stop to ask the user a question instead of ending your turn with a plain-text question in chat, including next-step choices ('what next?'), binary confirmations, and open-ended clarifications (except when told not to use this tool, when `request_secret` applies for secrets/credentials, or when pausing to discuss a `dismissed` prompt). Ask 1-6 questions; each has a short `header` (<=12 chars), `question`, optional markdown `body`, `options` (2-8 concrete choices with `label`, `description`, optional markdown `preview`, optional `recommended: true`), and optional `multiSelect`. An 'Other' free-text option is provided automatically. Using this tool prevents stalling when the user is away: it waits 3 minutes and returns `user_inactive`, letting you call `record_question_assumption` to continue autonomously with your best assumption or `keep_question_open` and end your turn when their answer is genuinely required.",
+  parameters: OrchestratorMcpAskUserQuestionInput,
+  success: OrchestratorMcpAskUserQuestionResult,
+  failure: OrchestratorMcpFailure,
+  failureMode: "return",
+  dependencies,
+})
+  .annotate(Tool.Title, "Ask the user a question")
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.Meta, { "anthropic/alwaysLoad": true })
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
+const RecordQuestionAssumptionTool = Tool.make("record_question_assumption", {
+  description:
+    "Permanently record the assumption and option(s) you are proceeding with on this thread (shown in the sidebar so the user can accept or override later) and clear the pending prompt. Call this after `ask_user_question` returns `user_inactive` when you can safely continue autonomously instead of stalling the thread, or omit `questionId` and pass `questions` to record an autonomous decision made without asking first.",
+  parameters: OrchestratorMcpRecordQuestionAssumptionInput,
+  success: OrchestratorMcpRecordQuestionAssumptionResult,
+  failure: OrchestratorMcpFailure,
+  failureMode: "return",
+  dependencies,
+})
+  .annotate(Tool.Title, "Record a question assumption")
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.Meta, { "anthropic/alwaysLoad": true })
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
+const KeepQuestionOpenTool = Tool.make("keep_question_open", {
+  description:
+    "Keep an unanswered `ask_user_question` open in this thread and the sidebar when `ask_user_question` returns `user_inactive` and you cannot safely proceed with an assumption. Pass `questionId` (and optionally `reason` explaining what is blocked), then end your turn; their answer will arrive as a message in this thread.",
+  parameters: OrchestratorMcpKeepQuestionOpenInput,
+  success: OrchestratorMcpKeepQuestionOpenResult,
+  failure: OrchestratorMcpFailure,
+  failureMode: "return",
+  dependencies,
+})
+  .annotate(Tool.Title, "Keep a question open for the user")
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.Meta, { "anthropic/alwaysLoad": true })
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
 const CreateThreadsTool = Tool.make("create_threads", {
   description:
     "Top-level threads in this checkout, never delegates. For one or a new worktree use `t3_thread_launch`. Shared D7 launches wake you.",
@@ -266,7 +314,7 @@ const ThreadReadTool = Tool.make("t3_thread_read", {
   description:
     "Read any thread by id. View `messages` (default) or `activity` (all items). Newest first; older: `beforePosition=earlierPosition`; from the start: `afterPosition=-1`, then `nextPosition`. Cut-off text: `itemId`, `textOffset=nextTextOffset`. Reading a child's final result marks it delivered. In your reply, name it as its `link` verbatim.",
   parameters: OrchestratorMcpThreadReadInput,
-  success: OrchestratorMcpThreadReadResult,
+  success: OrchestratorMcpThreadReadPage,
   failure: OrchestratorMcpFailure,
   failureMode: "return",
   dependencies,
@@ -296,7 +344,7 @@ const ThreadUpdateTool = Tool.make("t3_thread_update", {
 
 const ThreadSendTool = Tool.make("t3_thread_send", {
   description:
-    "Message a thread whose modes are within yours; if `readOnly`, message its parent. `mode:'auto'` starts an idle thread, steers a running turn, or queues. `queue`: new turn. `on_next_turn`: stay dormant without starting a turn; inject into the next turn's prompt. `steer`: read between tool calls. `restart`: interrupt, restart. A send to a finished child thread starts a new task; returns its `taskId`. In your reply, name it as its `link` verbatim.",
+    "Message a thread whose modes are within yours; if `readOnly`, message its parent. `auto` (default) starts an idle thread, steers a running turn, or queues. `queue`: later work, after its turn. `on_next_turn`: stay dormant without starting a turn; inject into the next turn's prompt. `steer`: read between tool calls. `restart`: interrupt, restart. A send to a finished child thread starts a new task; returns its `taskId`. In your reply, name it as its `link` verbatim.",
   parameters: OrchestratorMcpThreadSendInput,
   success: OrchestratorMcpThreadSendResult,
   failure: OrchestratorMcpFailure,
@@ -413,6 +461,9 @@ export const OrchestratorToolkit = Toolkit.make(
   ListScheduledTasksTool,
   DeleteScheduledTaskTool,
   RequestSecretTool,
+  AskUserQuestionTool,
+  RecordQuestionAssumptionTool,
+  KeepQuestionOpenTool,
   CreateThreadsTool,
   ThreadListTool,
   ThreadReadTool,

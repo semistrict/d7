@@ -98,13 +98,13 @@ export function providerAccountStatus(
   if (signsInOutsideApp(provider, auth)) {
     return resolve(
       provider.auth.status === "unauthenticated"
-        ? msg`Sign in to ${{ provider: name }} outside T3 Code.`
-        : msg`If ${{ provider: name }} needs an account, sign in outside T3 Code.`,
+        ? msg`Sign in to ${{ provider: name }} outside D7.`
+        : msg`If ${{ provider: name }} needs an account, sign in outside D7.`,
     );
   }
   if (!provider.installed) return resolve(msg`Install ${{ provider: program }} to sign in.`);
   if (provider.auth.status === "unknown") {
-    return resolve(msg("T3 Code can't tell whether you're signed in."));
+    return resolve(msg("D7 can't tell whether you're signed in."));
   }
   if (providerUsesCredentials(provider)) return resolve(msg("Not connected."));
   return resolve(
@@ -121,6 +121,25 @@ export const providerSignOutNote = (
 ): Msg | string | null =>
   provider.driver === "githubCopilot"
     ? msg`This also signs out Copilot in the terminal and every other GitHub Copilot provider that uses this login on ${{ environment }}.`
+    : null;
+
+/**
+ * Why an account the provider borrows from another program can't be signed out. T3 Code ignores
+ * inherited GitHub tokens and an instance's own token can't sign in here, so a login that isn't
+ * Copilot's to remove is the GitHub CLI's.
+ */
+export const providerSignOutBlocked = ({
+  driver,
+  auth,
+  setup,
+}: Pick<ServerProvider, "driver" | "auth" | "setup">): string | null =>
+  driver === "githubCopilot" &&
+  auth.status === "authenticated" &&
+  auth.canLogout === false &&
+  setup?.canAuthenticate !== false
+    ? msg(
+        "Copilot is using your GitHub CLI login, so you can't sign out here. Use Switch account to give Copilot its own login.",
+      )
     : null;
 
 /** Asks before a provider keeps a login unencrypted, on a computer without a keychain. */

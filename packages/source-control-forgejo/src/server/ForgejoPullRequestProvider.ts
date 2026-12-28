@@ -6,6 +6,7 @@ import {
   type PullRequestViewerPermissions,
 } from "@t3tools/contracts/pullRequest";
 import { SourceControlProviderKind } from "@t3tools/contracts/sourceControl";
+import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as Result from "effect/Result";
@@ -94,7 +95,7 @@ const UNAVAILABLE_REQUIREMENT = {
   missing:
     "Install Forgejo CLI (`fj` 0.6 or later) from https://codeberg.org/forgejo-contrib/forgejo-cli or Gitea CLI (`gt` 2.0 or later) from https://gitea.com/gitea/cli to browse Forgejo pull requests.",
   unauthenticated:
-    "Authenticate your Forgejo or Gitea server with `fj --host <server-url> auth add-token` on the T3 Code server. If fj is missing or unconfigured for that server, use `gt auth login`. A configured fj account must be repaired with fj.",
+    "Authenticate your Forgejo or Gitea server with `fj --host <server-url> auth add-token` on the D7 server. If fj is missing or unconfigured for that server, use `gt auth login`. A configured fj account must be repaired with fj.",
 };
 
 const repoPath = (input: ProviderRepositoryRef) =>
@@ -437,7 +438,7 @@ export const make = Effect.gen(function* () {
           "ready",
           patched
             ? "Forgejo still marks this pull request as a draft after removing the WIP prefix. Edit the pull request title to remove any remaining server WIP prefix."
-            : "Forgejo marks this pull request as a draft with a prefix T3 Code does not recognize. Edit the pull request title to remove the server's WIP prefix.",
+            : "Forgejo marks this pull request as a draft with a prefix D7 does not recognize. Edit the pull request title to remove the server's WIP prefix.",
         );
       }
       if (title.trim() === "") {
@@ -663,10 +664,26 @@ export const make = Effect.gen(function* () {
           commentCount: timeline.length,
           commentsTruncated:
             comments.truncated || reviews.truncated || allInline.length > inline.length,
-          reviewThreads: inline.map((comment) => ({
-            ...forgejoReviewThread(comment),
-            comments: [byId.get(String(comment.id)) ?? forgejoComment(comment)],
-          })),
+          // Forgejo groups a review's comments by side and last line, and resolves only the first.
+          reviewThreads: reviewComments.flatMap((review) =>
+            Object.values(
+              Arr.groupBy(
+                review.filter((comment) => byId.has(String(comment.id))),
+                (comment) =>
+                  JSON.stringify([
+                    comment.path,
+                    comment.position === 0,
+                    // Only the commented side has a line; the other is 0.
+                    comment.position + comment.original_position + (comment.extra_lines_count ?? 0),
+                  ]),
+              ),
+            ).map((conversation) => ({
+              ...forgejoReviewThread(conversation[0]),
+              comments: conversation.map(
+                (comment) => byId.get(String(comment.id)) ?? forgejoComment(comment),
+              ),
+            })),
+          ),
           commits: commits.items.map(forgejoCommit),
           reactions: forgejoReactions(reactions.items, viewer),
         };

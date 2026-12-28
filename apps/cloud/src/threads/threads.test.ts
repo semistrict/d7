@@ -137,17 +137,26 @@ function createCloud() {
       record,
       state,
       environmentId: EnvironmentId.make(`env-${id}`),
-      async connect() {
+      async availability(ready: boolean) {
+        const offer = frames().findLast((frame) => frame.type === "offer");
+        if (!offer) throw new Error("No conditional delivery offered");
+        say({ type: "availability", deliveryId: offer.deliveryId, ready });
+        await state.background();
+      },
+      offers: () => frames().filter((f) => f.type === "offer"),
+      async connect(protocol = 1) {
         socket = await upgradeSocket(() =>
           record.fetch(new Request(`https://threads.internal/?id=env-${id}`)),
         );
-        say({ type: "hello", protocol: 1 });
+        say({ type: "hello", protocol });
         await state.background();
       },
       disconnect() {
         socket?.close();
         socket = null;
       },
+      frames,
+      say,
       deliveries: () =>
         frames().flatMap((frame) => (frame.type === "deliver" ? [frame.delivery] : [])),
       welcome: () => frames().findLast((frame) => frame.type === "welcome")!,
@@ -483,6 +492,24 @@ describe("threads in workstreams", () => {
     vi.useRealTimers();
   });
 
+  it("keeps coordinator retirement until acknowledged without sending a chat message", async () => {
+    const machine = await createCloud().link("a");
+    machine.disconnect();
+    machine.record.retireWorkstreamCoordinator(OWNER, "coord", "ws_rollout");
+    await machine.connect();
+    const retirement = machine.frames().find((frame) => frame.type === "retire-coordinator");
+    expect(retirement).toMatchObject({ threadId: "coord", workstreamId: "ws_rollout" });
+    expect(machine.deliveries()).toEqual([]);
+    machine.say({
+      type: "delivered",
+      deliveryId: retirement!.id,
+      outcome: { type: "accepted", sequence: 1 },
+    });
+    machine.disconnect();
+    await machine.connect();
+    expect(machine.frames().some((frame) => frame.type === "retire-coordinator")).toBe(false);
+  });
+
   it("tells every organization of its threads, also one that was unreachable or came later", async () => {
     const cloud = createCloud();
     const acme = cloud.org("acme");
@@ -617,8 +644,14 @@ describe("prompts from the web", () => {
   });
 });
 
-describe("Hotbed reviews", () => {
-  it("binds review submissions to the consenting administrator and Hotbed organization", async () => {
+describe("Hotbed deliveries", () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.parse("2026-12-25T12:00:00Z") });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+  async function approvedLink() {
     const cloud = createCloud();
     const machine = await cloud.link("a");
     machine.record.save(machine.environmentId, "thread:reviewed", "1", new ArrayBuffer(1));
@@ -675,6 +708,15 @@ describe("Hotbed reviews", () => {
       environmentId: "env-a",
       url: "https://alice.d7.semistrict.com/env-a/reviewed",
     });
+    const enable = (scope: string) =>
+      send(form.replace("action=approve", "action=" + scope), {
+        method: "POST",
+        headers: { Origin: origin, cookie },
+      });
+    return { cloud, machine, send, thread, linkHeaders, api, headers, id, enable };
+  }
+  it("binds review submissions to the consenting administrator and Hotbed organization", async () => {
+    const { cloud, machine, send, thread, linkHeaders, api, headers, id } = await approvedLink();
     const post = () =>
       send(thread + "/messages", {
         method: "POST",
@@ -695,6 +737,134 @@ describe("Hotbed reviews", () => {
     expect((await send(api + "/links/" + id, { headers, method: "DELETE" })).status).toBe(200);
     expect((await post()).status).toBe(403);
   });
+  it("keeps answers queued on older or busy desktops and validates before dispatch", async () => {
+    const { cloud, machine, send, thread, linkHeaders, api, enable } = await approvedLink();
+    await machine.connect();
+    const question = (wake: string) =>
+      send(thread + "/messages", {
+        method: "POST",
+        headers: { ...linkHeaders, "Idempotency-Key": "question:826:2" },
+        body: JSON.stringify({
+          kind: "notice",
+          mode: "queue",
+          event: "question",
+          wake,
+          text: "An answer arrived",
+        }),
+      });
+    expect((await question("idle")).status).toBe(403);
+    expect((await enable("notifications")).status).toBe(303);
+    expect((await question("always")).status).toBe(400);
+    const response = await question("idle");
+    expect(response.status).toBe(202);
+    const answer = (await response.json()) as { id: string };
+    await cloud.integration.alarm();
+    expect(machine.offers()).toEqual([]);
+    machine.disconnect();
+    await machine.connect(2);
+    expect(machine.deliveries()).toEqual([]);
+    await machine.availability(false);
+    await cloud.pass(5000);
+    await cloud.integration.alarm();
+    expect(machine.offers()).toHaveLength(2);
+    await machine.availability(true);
+    expect(machine.deliveries()).toEqual([]);
+    expect(await (await question("idle")).json()).toMatchObject({
+      id: answer.id,
+      status: "queued",
+      validationRequired: true,
+    });
+    const validate = () =>
+      send(api + "/deliveries/" + answer.id + "/validate", {
+        method: "POST",
+        headers: linkHeaders,
+      });
+    expect((await validate()).status).toBe(200);
+    await cloud.integration.alarm();
+    await machine.availability(true);
+    expect(machine.take("reviewed")).toMatchObject([
+      {
+        text: "An answer arrived",
+        policy: { event: "question" },
+        notice: { summary: "Hotbed question" },
+      },
+    ]);
+    await machine.state.background();
+    expect(await (await question("idle")).json()).toEqual({ id: answer.id, status: "accepted" });
+  });
+  it("requires separate consent for watches and returns one launch address on replay", async () => {
+    const { cloud, machine, send, linkHeaders, api, enable } = await approvedLink();
+    await machine.connect(2);
+    const launch = (base: string) =>
+      send(api + "/threads", {
+        method: "POST",
+        headers: { ...linkHeaders, "Idempotency-Key": "watch:1" },
+        body: JSON.stringify({
+          threadId: "reviewed",
+          environmentId: "env-a",
+          title: "Fix build",
+          text: "Investigate",
+          base,
+        }),
+      });
+    expect((await launch("main")).status).toBe(403);
+    expect((await enable("launches")).status).toBe(303);
+    expect((await launch("../path")).status).toBe(400);
+    const launched = await launch("main");
+    expect(launched.status).toBe(202);
+    const watch = (await launched.json()) as { id: string };
+    await cloud.integration.alarm();
+    await machine.availability(true);
+    cloud.integration.validate(watch.id);
+    await cloud.integration.alarm();
+    await machine.availability(true);
+    expect(machine.take("reviewed")).toMatchObject([{ policy: { event: "launch", base: "main" } }]);
+    await machine.state.background();
+    expect(await (await launch("main")).json()).toEqual({
+      id: watch.id,
+      status: "accepted",
+      threadId: "d7:launch:" + watch.id,
+      environmentId: "env-a",
+    });
+  });
+
+  it("expires a CI failure waiting for source validation and unblocks the next message", async () => {
+    const { cloud, machine, send, linkHeaders, thread, enable } = await approvedLink();
+    await enable("notifications");
+    const post = async (key: string, fields: object) =>
+      send(thread + "/messages", {
+        method: "POST",
+        headers: { ...linkHeaders, "Idempotency-Key": key },
+        body: JSON.stringify({
+          kind: "notice",
+          mode: "queue",
+          text: "failure",
+          wake: "always",
+          ...fields,
+        }),
+      });
+    const expiresAt = vi.getMockedSystemTime()!.getTime() + 30000;
+    const ci = await post("failure", {
+      event: "ci_failure",
+      pullRequest: { url: "https://github.com/owner/repo/pull/1", headSha: "a".repeat(40) },
+      expiresAt,
+    });
+    expect(ci.status).toBe(202);
+    const { id } = (await ci.json()) as { id: string };
+    expect((await post("failure", { event: "agent_message" })).status).toBe(409);
+    expect((await post("message", { event: "agent_message" })).status).toBe(202);
+    await machine.connect(2);
+    await cloud.integration.alarm();
+    await machine.availability(true);
+    expect(cloud.integration.delivery(id, false)).toMatchObject({ validationRequired: true });
+    await cloud.pass(30001);
+    await cloud.integration.alarm();
+    expect(cloud.integration.delivery(id, false)).toMatchObject({ status: "failed" });
+    await cloud.integration.alarm();
+    await machine.availability(true);
+    expect(machine.take("reviewed")).toMatchObject([{ policy: { event: "agent_message" } }]);
+    await machine.state.background();
+  });
 
   const address = { threadId: "reviewed" };
   async function linked() {
@@ -713,6 +883,24 @@ describe("Hotbed reviews", () => {
     return { cloud, link, machine, id: result.id };
   }
 
+  it("requires fresh confirmation after sleep and drops a superseded answer before dispatch", async () => {
+    const { link, machine, cloud, id } = await linked();
+    link.delivery(id, true);
+    link.enable({ owner: OWNER, orgId: "org" }, "notifications");
+    const answer = await link.submit("question", address, "answer", { event: "question" });
+    if (typeof answer === "number") throw new Error("Question rejected");
+    await link.alarm();
+    await machine.connect(2);
+    await machine.availability(true);
+    link.validate(answer.id);
+    await link.alarm();
+    await cloud.pass(31000);
+    await machine.availability(true);
+    expect(link.delivery(answer.id, false)).toMatchObject({ validationRequired: true });
+    expect(link.delivery(answer.id, true)).toMatchObject({ status: "cancelled" });
+    expect(link.validate(answer.id)).toMatchObject({ status: "cancelled" });
+    expect(machine.deliveries()).toEqual([]);
+  });
   it("keeps the receipt across HTTP retries, lost acknowledgements and later batches", async () => {
     const { machine, link, id } = await linked();
     expect(await link.submit("batch", address, "different")).toBe(409);

@@ -173,11 +173,11 @@ function McpServerForm({
             ? gt`Add an MCP server`
             : mode.kind === "edit"
               ? gt`Edit ${{ server: mode.name }}`
-              : gt`Add ${{ server: mode.name }} to T3 Code`}
+              : gt`Add ${{ server: mode.name }} to D7`}
         </DialogTitle>
         <DialogDescription>
           {mode.kind === "import" ? (
-            <T>Every agent gets it from T3 Code. The agent's own config stays as it is.</T>
+            <T>Every agent gets it from D7. The agent's own config stays as it is.</T>
           ) : (
             m(mode.kind === "edit" && mode.projectId ? PROJECT_AGENTS_NOTE : EVERY_AGENT_NOTE)
           )}
@@ -205,7 +205,7 @@ function McpServerForm({
           </Field>
           {mode.kind === "add" ? (
             <ToggleGroup
-              aria-label={gt`How T3 Code reaches it`}
+              aria-label={gt`How D7 reaches it`}
               value={[draft.kind]}
               onValueChange={(values) => {
                 const kind = values[0];
@@ -341,12 +341,11 @@ function McpServerForm({
                 {draft.oauth.manual ? (
                   <T>
                     Use a client you registered with the server, for servers such as Google's that
-                    don't let T3 Code register one.
+                    don't let D7 register one.
                   </T>
                 ) : (
                   <T>
-                    T3 Code registers a client itself when the server signs in with OAuth and allows
-                    it.
+                    D7 registers a client itself when the server signs in with OAuth and allows it.
                   </T>
                 )}
               </p>
@@ -420,7 +419,7 @@ function McpServerForm({
           ) : null}
           {mode.kind === "import" && mode.server.dropped.length > 0 ? (
             <p className="text-xs text-muted-foreground">
-              {gt`T3 Code doesn't keep these settings: ${{ settings: mode.server.dropped.join(", ") }}.`}
+              {gt`D7 doesn't keep these settings: ${{ settings: mode.server.dropped.join(", ") }}.`}
             </p>
           ) : null}
           {removed ? (

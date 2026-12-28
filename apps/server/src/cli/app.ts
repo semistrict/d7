@@ -25,6 +25,7 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as Argument from "effect/cli/Argument";
+import * as CliError from "effect/cli/CliError";
 import * as Command from "effect/cli/Command";
 
 import { expandHomePath, resolveBaseDir } from "../os-jank.ts";
@@ -42,6 +43,10 @@ export class DesktopAppSshUnsupportedError extends Schema.TaggedError<DesktopApp
   override get message(): string {
     return "`t3 app` only controls a desktop app on the same machine. It cannot run over SSH.";
   }
+
+  override get [CliError.userMessage]() {
+    return this.message;
+  }
 }
 
 export class DesktopAppPlatformUnsupportedError extends Schema.TaggedError<DesktopAppPlatformUnsupportedError>()(
@@ -50,6 +55,10 @@ export class DesktopAppPlatformUnsupportedError extends Schema.TaggedError<Deskt
 ) {
   override get message(): string {
     return `\`t3 app\` is not supported on ${this.platform}.`;
+  }
+
+  override get [CliError.userMessage]() {
+    return this.message;
   }
 }
 
@@ -63,7 +72,7 @@ export class DesktopAppUnreachableError extends Schema.TaggedError<DesktopAppUnr
   },
 ) {
   override get message(): string {
-    return "Could not reach the T3 Code desktop app. Start or update the desktop app on this machine, then run `t3 app` again. A running T3 Code server is not enough.";
+    return "Could not reach the D7 desktop app. Start or update the desktop app on this machine, then run `t3 app` again. A running D7 server is not enough.";
   }
 }
 
@@ -77,9 +86,14 @@ export class DesktopAppRequestFailedError extends Schema.TaggedError<DesktopAppR
   },
 ) {
   override get message(): string {
-    return `T3 Code could not open ${this.workspaceRoot} (${this.code}).`;
+    return `D7 could not open ${this.workspaceRoot} (${this.code}).`;
   }
 }
+
+const isSocketUnavailable = (cause: unknown) =>
+  cause instanceof Error &&
+  "code" in cause &&
+  (cause.code === "ENOENT" || cause.code === "ECONNREFUSED");
 
 function isDesktopPlatform(platform: NodeJS.Platform): platform is DesktopAppActivationPlatform {
   return platform === "darwin" || platform === "linux" || platform === "win32";
@@ -269,7 +283,13 @@ const runAppCommand = Effect.fn("cli.app")(function* (flags: {
         workspaceRoot,
         cause,
       }),
-  });
+  }).pipe(
+    // A desktop app that is not running is an expected outcome: print its message, not a stack.
+    Effect.catchIf(
+      (error) => isSocketUnavailable(error.cause),
+      (error) => Effect.fail(new CliError.UserError({ cause: error, userMessage: error.message })),
+    ),
+  );
   if (!response.ok) {
     return yield* new DesktopAppRequestFailedError({
       code: response.code,
@@ -279,7 +299,7 @@ const runAppCommand = Effect.fn("cli.app")(function* (flags: {
     });
   }
 
-  yield* Console.log(`Opened ${workspaceRoot} in T3 Code.`);
+  yield* Console.log(`Opened ${workspaceRoot} in D7.`);
 });
 
 export const appCommand = Command.make("app", {
@@ -289,6 +309,6 @@ export const appCommand = Command.make("app", {
     Argument.optional,
   ),
 }).pipe(
-  Command.withDescription("Open a project in the running T3 Code desktop app."),
+  Command.withDescription("Open a project in the running D7 desktop app."),
   Command.withHandler(runAppCommand),
 );

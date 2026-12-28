@@ -301,7 +301,7 @@ export class Questions {
       this.sql.exec("DELETE FROM asked_questions WHERE id = ?", id);
       this.host.wakeChanged();
       return refused(
-        `The machine "${taken.label}" runs a T3 Code from before questions between machines. Ask the user to update it.`,
+        `The machine "${taken.label}" runs a D7 from before questions between machines. Ask the user to update it.`,
       );
     }
     const title = given ?? taken.title;
@@ -651,7 +651,7 @@ export class Questions {
     if (taken.type === "outdated") {
       this.settle(row, {
         type: "closed",
-        reason: `it moved to the machine "${taken.label}", whose T3 Code is too old for questions.`,
+        reason: `it moved to the machine "${taken.label}", whose D7 is too old for questions.`,
       });
       return;
     }

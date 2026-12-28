@@ -1177,7 +1177,7 @@ function ThreadRouteContent(
     armAgentAwarenessLiveActivityForLocalWork({
       environmentId: selectedThread.environmentId,
       threadTitle: selectedThread.title,
-      projectTitle: selectedEnvironmentConnection?.environmentLabel ?? "T3 Code",
+      projectTitle: selectedEnvironmentConnection?.environmentLabel ?? "D7",
     });
   };
 
@@ -1456,7 +1456,7 @@ function ThreadRouteContent(
     armAgentAwarenessLiveActivityForLocalWork({
       environmentId: selectedThread.environmentId,
       threadTitle: selectedThread.title,
-      projectTitle: selectedEnvironmentConnection?.environmentLabel ?? "T3 Code",
+      projectTitle: selectedEnvironmentConnection?.environmentLabel ?? "D7",
     });
     navigation.dispatch(
       StackActions.replace("Thread", {
@@ -1619,6 +1619,23 @@ function ThreadRouteContent(
       onPress: () => toggleActivity("background"),
     });
   }
+  if (
+    !props.inspectorPresentation &&
+    environmentId &&
+    threadId &&
+    routeEnvironmentRuntime?.serverConfig?.environment.capabilities.hotbedCommands === true
+  ) {
+    activityItems.push({
+      id: "thread-hotbed-commands",
+      title: gt`Hotbed`,
+      icon: "terminal",
+      onPress: () =>
+        navigation.navigate("ThreadBackgroundWork", {
+          environmentId,
+          threadId: ThreadId.make(threadId),
+        }),
+    });
+  }
   const activityMenu: AppBarMenu | null = activityItems.length
     ? { title: gt`More actions`, icon: "ellipsis", items: activityItems }
     : null;
@@ -1721,6 +1738,7 @@ function ThreadRouteContent(
         worktreeSetup={
           worktreeSetup
             ? {
+                environmentId: selectedThread.environmentId,
                 snapshot: worktreeSetup,
                 turnStarted: setupTurnStartedAt !== null,
                 onCancel: () => void handleCancelWorktreeSetup(),

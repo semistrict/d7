@@ -111,88 +111,89 @@ export function AccessSettingsSection() {
   const environments = settings.map(({ environment }) => environment);
   const summary = permissionsSummary(environments);
   const descriptions: Record<AccessSettingId, string> = {
-    approval: gt`Devices that sign in to your T3 Connect account wait until someone already connected approves them.`,
-    tunnel: gt`Makes environments available to your other devices through T3 Connect.`,
+    approval: gt`Devices that sign in to your D7 account wait until someone already connected approves them.`,
+    tunnel: gt`Makes environments available to your other devices through D7.`,
     preview: gt`Lets other devices open an environment's local servers. Off: browser tabs stream from it instead.`,
-    activity: gt`Sends activity to mobile notifications and Live Activities. Works without T3 Connect.`,
+    activity: gt`Sends activity to mobile notifications and Live Activities. Works without D7.`,
     webhooks: gt`Keeps webhook requests for up to 24 hours while an environment is offline, then delivers them.`,
   };
   return (
     <>
-      <SettingsSection
-        id={ACCESS_SETTINGS_SECTION_ID}
-        title={gt`Settings`}
-        description={gt`A change applies to every environment that is connected and allows it.`}
-      >
-        {ACCESS_SETTINGS.map(({ id }) => {
-          const { title } = setting(SEARCH_IDS[id]);
-          const presence = accessSettingPresence(id, settings);
-          if (presence === "hidden") return null;
-          if (id !== "approval" && id !== "preview" && !signedIn) {
-            return id === "tunnel" ? (
-              <SettingsRow
-                key={id}
-                title={title}
-                description={descriptions[id]}
-                control={<SignInButton />}
-              />
-            ) : null;
-          }
-          return (
-            <AccessSwitch
-              key={id}
-              id={id}
-              title={title}
-              description={presence === "checking" ? gt`Checking…` : descriptions[id]}
-              settings={settings}
-            />
-          );
-        })}
-        {tunnelProblems(settings, m).map(({ environmentId, label, message, helpUrl }) => (
-          <SettingsRow
-            key={environmentId}
-            title={gt`Tunnel not working`}
-            description={label}
-            status={
-              <span className="block whitespace-pre-line text-destructive">
-                {message}{" "}
-                <a
-                  href={helpUrl}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="underline underline-offset-2"
-                >
-                  <T>More info</T>
-                </a>
-              </span>
+      {environments.length === 0 ? null : (
+        <SettingsSection
+          id={ACCESS_SETTINGS_SECTION_ID}
+          title={gt`Settings`}
+          description={gt`A change applies to every environment that is connected and allows it.`}
+        >
+          {ACCESS_SETTINGS.map(({ id }) => {
+            const { title } = setting(SEARCH_IDS[id]);
+            const presence = accessSettingPresence(id, settings);
+            if (presence === "hidden") return null;
+            if (id !== "approval" && id !== "preview" && !signedIn) {
+              return id === "tunnel" ? (
+                <SettingsRow
+                  key={id}
+                  title={title}
+                  description={descriptions[id]}
+                  control={<SignInButton />}
+                />
+              ) : null;
             }
-          />
-        ))}
-        {settings.map(({ environment: { environmentId, label }, linkFailure }) =>
-          linkFailure === null ? null : (
+            return (
+              <AccessSwitch
+                key={id}
+                id={id}
+                title={title}
+                description={presence === "checking" ? gt`Checking…` : descriptions[id]}
+                settings={settings}
+              />
+            );
+          })}
+          {tunnelProblems(settings, m).map(({ environmentId, label, message, helpUrl }) => (
             <SettingsRow
               key={environmentId}
-              title={gt`Couldn't check T3 Connect`}
+              title={gt`Tunnel not working`}
               description={label}
               status={
-                <span className="block text-destructive">
-                  {errorDisplayMessage(linkFailure.error, m) ?? gt`The environment request failed.`}
+                <span className="block whitespace-pre-line text-destructive">
+                  {message}{" "}
+                  <a
+                    href={helpUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="underline underline-offset-2"
+                  >
+                    <T>More info</T>
+                  </a>
                 </span>
               }
-              control={
-                <Button
-                  size="xs"
-                  variant="outline"
-                  disabled={linkFailure.retrying}
-                  onClick={() => refreshLink(environmentId)}
-                >
-                  {linkFailure.retrying ? gt`Checking…` : gt`Try again`}
-                </Button>
-              }
             />
-          ),
-        )}
-        {environments.length === 0 ? null : (
+          ))}
+          {settings.map(({ environment: { environmentId, label }, linkFailure }) =>
+            linkFailure === null ? null : (
+              <SettingsRow
+                key={environmentId}
+                title={gt`Couldn't check D7`}
+                description={label}
+                status={
+                  <span className="block text-destructive">
+                    {errorDisplayMessage(linkFailure.error, m) ??
+                      gt`The environment request failed.`}
+                  </span>
+                }
+                control={
+                  <Button
+                    size="xs"
+                    variant="outline"
+                    disabled={linkFailure.retrying}
+                    onClick={() => refreshLink(environmentId)}
+                  >
+                    {linkFailure.retrying ? gt`Checking…` : gt`Try again`}
+                  </Button>
+                }
+              />
+            ),
+          )}
           <SettingsRow
             title={gt`Your permissions`}
             description={summary === null ? gt`Checking…` : m(summary)}
@@ -202,8 +203,8 @@ export function AccessSettingsSection() {
               </Button>
             }
           />
-        )}
-      </SettingsSection>
+        </SettingsSection>
+      )}
       <Dialog open={showsPermissions} onOpenChange={setShowsPermissions}>
         <DialogPopup className="max-w-2xl">
           <DialogHeader>

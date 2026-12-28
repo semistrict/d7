@@ -45,6 +45,7 @@ import {
   createMemoizedSettledThreadSorter,
   deriveThreadListShelves,
   partitionThreadList,
+  separatePersistentAgents,
   PROJECT_FOLDER_PREVIEW_COUNT,
   resolveOlderSettledScopes,
   canLeadThreadList,
@@ -143,6 +144,7 @@ import {
   useMarkThreadVisited,
   useThreadActions,
 } from "../hooks/useThreadActions";
+import { useRestartPersistentAgent } from "../hooks/useRestartPersistentAgent";
 import { useHandleNewThread } from "../hooks/useHandleNewThread";
 import { useProjectPin } from "../hooks/useProjectGroupUpdate";
 import { useSidebarProjectGroups } from "../hooks/useSidebarProjectGroups";
@@ -277,6 +279,7 @@ import {
   SharedThreadsSidebarSection,
   WorkstreamsSidebarSection,
 } from "./cloud/multiplayer/WorkstreamsSidebarSection";
+import { SidebarQuestionsSection } from "./sidebar/SidebarQuestionsSection";
 import { isSidebarUtilityPage } from "./sidebar/mainAppLocation";
 import { onNavigationBlocked } from "../lib/navigationBlockers";
 import { restoreFocusOnThreadReenter } from "../lib/terminalFocus";
@@ -834,27 +837,8 @@ function partitionSidebarThreads(input: SidebarThreadPartitionInput) {
     serverConfigs,
     connectedEnvironmentIds: input.connectedEnvironmentIds,
   });
-  const persistent: EnvironmentThreadShell[] = [];
-  const takeNonPersistent = (list: ReadonlyArray<EnvironmentThreadShell>) =>
-    list.filter((thread) => {
-      if (thread.persistentIdentity != null && thread.pinnedAt == null) {
-        persistent.push(thread);
-        return false;
-      }
-      return true;
-    });
-  const activeThreads = takeNonPersistent(partition.activeThreads);
-  const workingThreads = takeNonPersistent(partition.workingThreads);
-  const snoozedThreads = takeNonPersistent(partition.snoozedThreads);
-  const settledThreads = takeNonPersistent(partition.settledThreads);
-  const sortedPersistent = persistent.toSorted(
-    (left, right) =>
-      (left.persistentIdentity?.name ?? left.title).localeCompare(
-        right.persistentIdentity?.name ?? right.title,
-        undefined,
-        { sensitivity: "base" },
-      ) || left.id.localeCompare(right.id),
-  );
+  const { persistentThreads, activeThreads, workingThreads, snoozedThreads, settledThreads } =
+    separatePersistentAgents(partition);
   return {
     pinnedThreads:
       optimisticDrop?.section !== "pinned" || optimisticDrop.order === null
@@ -864,7 +848,7 @@ function partitionSidebarThreads(input: SidebarThreadPartitionInput) {
             preferredIds: optimisticDrop.order,
             getId: threadShellKey,
           }),
-    persistentThreads: sortedPersistent,
+    persistentThreads,
     draggableThreadKeys,
     activeThreads:
       optimisticDrop?.section !== "active" || optimisticDrop.order === null
@@ -1089,6 +1073,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     archiveThread,
     deleteThread,
   } = useThreadActions();
+  const restartPersistentAgent = useRestartPersistentAgent();
   const updateThreadMetadata = useOrchestrationCommand(threadEnvironment.updateMetadata, {
     reportFailure: false,
   });
@@ -1597,8 +1582,11 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     ? filterSearchableThreads(searchableThreads)
     : searchableThreads;
   const searchProjectTitleOf = (thread: EnvironmentThreadShell) => {
-    const project = projectByKey.get(`${thread.environmentId}:${thread.projectId}`);
-    return project && !project.isScratch ? project.title : null;
+    const key = `${thread.environmentId}:${thread.projectId}` as const;
+    const project = projectByKey.get(key);
+    return project && !project.isScratch
+      ? (projectDisplayNameByKey.get(key) ?? project.title)
+      : null;
   };
   const searchEnvironmentLabelOf =
     environmentLabelById.size > 1
@@ -3495,6 +3483,11 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                   threadCanStartHandoff(thread.handoff) &&
                   readCanMoveThreads(threadRef.environmentId),
                 canTurnIntoProject: canTurnThreadIntoProject(threadRef),
+                canRestartPersistentAgent:
+                  thread.persistentIdentity != null &&
+                  thread.lineage.parentThreadId == null &&
+                  thread.handoff?.state !== "departing" &&
+                  thread.handoff?.state !== "departed",
                 canRename: !fromSearch,
                 // With Labs off, an open window still offers its way back.
                 canPopout: threadPopoutsSupported && (threadPopoutWindowsEnabled || wasPoppedOut),
@@ -3541,6 +3534,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         switch (clicked.value) {
           case "group":
             openThreadGroupDialog({ kind: "add", threads: [thread] });
+            return;
+          case "restart-persistent-agent":
+            void restartPersistentAgent(thread);
             return;
           case "ungroup":
             void setThreadGroups(ungrouped([thread]));
@@ -3922,6 +3918,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           </SidebarGroup>
         }
       >
+        <SidebarQuestionsSection />
         <SharedThreadsSidebarSection />
         <SidebarGroup className="flex-1" role="presentation">
           {showRecentSearches ? (

@@ -3,6 +3,7 @@ import {
   type CloudCall,
   type CloudCallResult,
   type Delivery,
+  type DeliveryPolicy,
   WORKSTREAM_WATCH_PREFIX,
 } from "@t3tools/contracts/dockyardProtocol";
 import type { MessageAuthorAttribution } from "@t3tools/contracts/composerContext";
@@ -15,7 +16,11 @@ import { DurableObject } from "cloudflare:workers";
 import { orgStub, userProfileStub, type AppEnv } from "../env.ts";
 import { runSqlMigrations } from "../db/migrate.ts";
 import { formatCollaboratorPromptText } from "../lib/message-author.ts";
-import { syncedThreadLocation, syncedThreadTitle } from "../lib/synced-shell.ts";
+import {
+  syncedShellProjects,
+  syncedThreadLocation,
+  syncedThreadTitle,
+} from "../lib/synced-shell.ts";
 import { watchPrefix } from "../workstreams/workstreamWatches.ts";
 import { MachineLink, machineLinkMigration } from "../threads/MachineLink.ts";
 import {
@@ -156,12 +161,18 @@ export class MachineDO extends DurableObject<AppEnv> {
       return match ? { link: env.INTEGRATION_DO.getByName(match[1]!), id: match[2]! } : null;
     };
     this.link = new MachineLink(ctx, {
-      authorize: (delivery) => {
+      authorize: (delivery, defer) => {
         const target = integration(delivery.id);
         if (!target) return;
         const machine = this.machine;
         return machine?.environmentId
-          ? target.link.claim(target.id, machine.owner, machine.environmentId, delivery.threadId)
+          ? target.link.claim(
+              target.id,
+              machine.owner,
+              machine.environmentId,
+              delivery.threadId,
+              defer,
+            )
           : Promise.resolve(false);
       },
       confirm: (delivery, outcome) => {
@@ -283,6 +294,17 @@ export class MachineDO extends DurableObject<AppEnv> {
     if (this.machine?.owner === owner) this.link.recallMatching(threadId, watchPrefix(workstream));
   }
 
+  retireWorkstreamCoordinator(owner: string, threadId: string, workstreamId: string) {
+    if (this.machine?.owner !== owner) return;
+    this.recallWorkstreamNotice(owner, threadId, workstreamId);
+    this.link.deliver({
+      type: "retire-coordinator",
+      id: "retire-coordinator:" + randomToken(),
+      threadId: ThreadId.make(threadId),
+      workstreamId,
+    });
+  }
+
   /** Call when threads of the owner entered or left a workstream. */
   async workstreamsChanged(owner: string) {
     if (this.machine?.owner === owner) await this.workstreams.refresh();
@@ -307,7 +329,12 @@ export class MachineDO extends DurableObject<AppEnv> {
     if (location?.environmentId)
       return { environmentId: location.environmentId, threadId: location.threadId, moved: true };
     if (!location && !this.hasThread(threadId)) return null;
-    return { environmentId: machine.environmentId, threadId, moved: false };
+    return {
+      environmentId: machine.environmentId,
+      threadId,
+      moved: false,
+      activeRunId: location?.activeRunId,
+    };
   }
 
   queueIntegration(
@@ -317,6 +344,7 @@ export class MachineDO extends DurableObject<AppEnv> {
     environmentId: string,
     threadId: string,
     text: string,
+    policy?: DeliveryPolicy,
   ) {
     if (this.machine?.owner !== owner || this.machine.environmentId !== environmentId) return false;
     this.link.deliver({
@@ -324,7 +352,21 @@ export class MachineDO extends DurableObject<AppEnv> {
       threadId: ThreadId.make(threadId),
       mode: "queue",
       text,
-      notice: { summary: "Hotbed review", outcome: "updated" },
+      ...(policy ? { policy } : {}),
+      notice: {
+        summary: policy
+          ? {
+              question: "Hotbed question",
+              intervention: "Hotbed intervention",
+              agent_message: "Hotbed agent message",
+              memory: "Hotbed memory",
+              agent: "Hotbed agent update",
+              ci_failure: "Hotbed CI failure",
+              launch: "Hotbed failure watch",
+            }[policy.event]
+          : "Hotbed review",
+        outcome: policy?.event === "ci_failure" ? "failed" : "updated",
+      },
     });
     return true;
   }
@@ -390,6 +432,23 @@ export class MachineDO extends DurableObject<AppEnv> {
   save(environmentId: string, name: string, revision: string, body: ArrayBuffer, keep?: string[]) {
     if (this.machine?.environmentId !== environmentId) return false;
     const sql = this.ctx.storage.sql;
+    let changedProjects: ReturnType<typeof syncedShellProjects> | null = null;
+    if (name === "shell") {
+      try {
+        const extracted = syncedShellProjects(body);
+        const fingerprint = JSON.stringify(extracted);
+        const previous = sql
+          .exec<{ revision: string }>(
+            "SELECT revision FROM revisions WHERE name = '__projects_fingerprint'",
+          )
+          .toArray()[0]?.revision;
+        if (previous !== fingerprint) {
+          changedProjects = extracted;
+        }
+      } catch {
+        changedProjects = null;
+      }
+    }
     this.ctx.storage.transactionSync(() => {
       sql.exec("DELETE FROM history WHERE name=?", name);
       for (let start = 0; start < body.byteLength; start += 512 * 1024) {
@@ -404,7 +463,9 @@ export class MachineDO extends DurableObject<AppEnv> {
       if (keep && name === "shell") {
         const keys = new Set(keep);
         for (const row of sql
-          .exec<{ name: string }>("SELECT name FROM revisions WHERE name <> 'shell'")
+          .exec<{ name: string }>(
+            "SELECT name FROM revisions WHERE name <> 'shell' AND name <> '__projects_fingerprint'",
+          )
           .toArray()) {
           if (keys.has(row.name)) continue;
           sql.exec("DELETE FROM history WHERE name=?", row.name);
@@ -412,13 +473,51 @@ export class MachineDO extends DurableObject<AppEnv> {
         }
       }
     });
+    if (changedProjects !== null) {
+      this.ctx.waitUntil(this.syncCloudProjectsToOrgs(environmentId, changedProjects));
+    }
     return true;
+  }
+
+  private async syncCloudProjectsToOrgs(
+    environmentId: string,
+    checkouts: ReturnType<typeof syncedShellProjects>,
+  ): Promise<void> {
+    const machine = this.machine;
+    if (!machine || machine.environmentId !== environmentId) return;
+    const fingerprint = JSON.stringify(checkouts);
+    try {
+      const profile = userProfileStub(this.env, machine.owner);
+      const [user, orgs] = await Promise.all([profile.getProfile(), profile.listCachedOrgs()]);
+      const ownerDisplayName = user?.displayName?.trim() || user?.login?.trim() || machine.owner;
+      const results = await Promise.allSettled(
+        orgs.map((org) =>
+          orgStub(this.env, org.orgId).syncMachineCloudProjects({
+            environmentId,
+            machineLabel: machine.label,
+            ownerUserId: machine.owner,
+            ownerDisplayName,
+            checkouts,
+          }),
+        ),
+      );
+      if (results.every((result) => result.status === "fulfilled")) {
+        this.ctx.storage.sql.exec(
+          "INSERT OR REPLACE INTO revisions VALUES('__projects_fingerprint', ?)",
+          fingerprint,
+        );
+      }
+    } catch {
+      // Next shell upload retries automatically because the fingerprint is not yet persisted.
+    }
   }
   revisions(environmentId: string) {
     if (this.machine?.environmentId !== environmentId) return null;
     return Object.fromEntries(
       this.ctx.storage.sql
-        .exec<{ name: string; revision: string }>("SELECT * FROM revisions")
+        .exec<{ name: string; revision: string }>(
+          "SELECT * FROM revisions WHERE name <> '__projects_fingerprint'",
+        )
         .toArray()
         .map((r) => [r.name, r.revision]),
     );

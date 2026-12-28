@@ -219,7 +219,7 @@ function settingsSections(input: {
               {
                 id: "account",
                 icon: "person.crop.circle",
-                title: m(msg("T3 Account")),
+                title: m(msg("D7 Account")),
                 detail: input.accountLabel,
                 disabled: !input.accountLoaded,
                 terms: [
@@ -419,6 +419,8 @@ function settingsSections(input: {
           icon: "mic",
           title: m(msg("Voice")),
           terms: [
+            msg("Model memory"),
+            msg("Unload now"),
             msg("Raw audio"),
             msg({ context: "settings search keyword" })`microphone`,
             msg({ context: "settings search keyword" })`dictation`,
@@ -440,6 +442,16 @@ function settingsSections(input: {
           title: m(msg("Providers")),
           disabled: noServer,
           terms: [
+            msg("Show in Usage"),
+            msg("Native sessions"),
+            msg({ context: "settings field, the program a provider runs" })`Command`,
+            msg("Display name"),
+            msg("Config folder"),
+            msg("Account folder"),
+            msg("Name"),
+            msg("Automatic updates"),
+            msg("Status checks"),
+            msg("Compact idle threads"),
             msg({ context: "settings search keyword" })`provider accounts`,
             "codex",
             "claude",
@@ -462,6 +474,7 @@ function settingsSections(input: {
           disabled: noServer,
           terms: [
             msg("Auto-settle"),
+            msg("Usage limits"),
             msg({ context: "settings search keyword" })`new threads`,
             msg({ context: "settings search keyword" })`default workspace`,
             msg({ context: "settings search keyword" })`default permissions`,
@@ -528,6 +541,7 @@ function settingsSections(input: {
             msg({ context: "settings search keyword" })`delete project`,
             msg({ context: "settings search keyword" })`pin`,
             msg({ context: "settings search keyword" })`archive`,
+            msg("Archive project"),
           ],
           open: openPage("Projects"),
         },
@@ -595,6 +609,7 @@ function settingsSections(input: {
             msg({ context: "settings search keyword" })`linked environments`,
             msg({ context: "settings search keyword" })`fast worktree checkout`,
             msg({ context: "settings search keyword" })`background compaction`,
+            msg("Fold background updates"),
             msg("Delete old tool calls"),
           ],
           open: openPage("Labs"),
@@ -691,7 +706,7 @@ export function SettingsScreen() {
   const page = (
     <View layout={{ flex: 1 }}>
       <NavigationBar
-        title={showsBrandHeader ? { text: "T3 Code", brand: true } : { text: m(msg("Settings")) }}
+        title={showsBrandHeader ? { text: "D7", brand: true } : { text: m(msg("Settings")) }}
         railCompose
         search={{ placeholder: m(msg("Search settings")), onChange: setQuery }}
         {...(environmentMenu.filters === null ? {} : { filters: environmentMenu.filters })}

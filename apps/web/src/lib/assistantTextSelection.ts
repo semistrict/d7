@@ -1,6 +1,8 @@
 import type { AssistantCitation } from "@t3tools/contracts/assistantCitations";
 
+import type { readHtmlRenderSelection } from "@t3tools/shared/htmlRender";
 import { MARKDOWN_CHROME_SELECTOR, mathWrapperOf } from "@t3tools/shared/markdownClipboard";
+import type { MouseEvent } from "react";
 
 export {
   createAssistantTextSelector,
@@ -14,13 +16,50 @@ import {
 } from "@t3tools/shared/assistantCitations";
 export type { AssistantTextSelector } from "@t3tools/shared/assistantCitations";
 
+/** A quote in a sandboxed frame, whose text this page can place but not reach. */
+type FrameQuote = { frame: HTMLIFrameElement; getBoundingClientRect: () => DOMRect };
+
 export type AssistantCitationSourceAnchor = {
   source: HTMLElement;
-  range: Range;
+  range: Range | FrameQuote;
   viewport: HTMLElement;
   /** Where Cite was clicked, relative to `source`. */
   clickedAt?: { x: number; y: number };
 };
+
+/** Undefined for the full-screen preview, which is outside the timeline and closes on Cite. */
+export function frameCitationSourceAnchor(
+  frame: HTMLIFrameElement,
+  selection: NonNullable<ReturnType<typeof readHtmlRenderSelection>>,
+): AssistantCitationSourceAnchor | undefined {
+  const source = frame.closest<HTMLElement>("[data-assistant-citation-source]");
+  const viewport = source?.closest<HTMLElement>("[data-assistant-citation-viewport]");
+  if (!source || !viewport) return undefined;
+  const { left, right, top, bottom } = selection;
+  const getBoundingClientRect = () => {
+    const box = frame.getBoundingClientRect();
+    return new DOMRect(box.left + left, box.top + top, (right ?? box.width) - left, bottom - top);
+  };
+  return { source, viewport, range: { frame, getBoundingClientRect } };
+}
+
+/** Keyboard activation reports detail 0. Keep the editor clear of a tapping finger. */
+export function withCiteClick(
+  anchor: AssistantCitationSourceAnchor,
+  event: MouseEvent<HTMLButtonElement>,
+): AssistantCitationSourceAnchor {
+  if (
+    event.detail === 0 ||
+    ("pointerType" in event.nativeEvent && event.nativeEvent.pointerType === "touch")
+  ) {
+    return anchor;
+  }
+  const source = anchor.source.getBoundingClientRect();
+  return {
+    ...anchor,
+    clickedAt: { x: event.clientX - source.left, y: event.clientY - source.top },
+  };
+}
 
 export function findAssistantCitationSourceAnchor(
   document: Document,
@@ -135,16 +174,17 @@ function selectedTextBoundary(range: Range, node: Node, last: boolean): Text | n
   return null;
 }
 
-export function captureAssistantTextSelection(
+export function captureCitedTextSelection(
   viewport: HTMLElement,
   selection: Selection | null,
+  sourceSelector: string,
 ): { source: HTMLElement; selector: AssistantTextSelector; range: Range } | null {
   if (selection === null || selection.isCollapsed || selection.rangeCount !== 1) return null;
   const range = selection.getRangeAt(0).cloneRange();
   const first = selectedTextBoundary(range, range.commonAncestorContainer, false);
   const last = selectedTextBoundary(range, range.commonAncestorContainer, true);
   if (first === null || last === null) return null;
-  const source = first.parentElement?.closest<HTMLElement>("[data-assistant-citation-source]");
+  const source = first.parentElement?.closest<HTMLElement>(sourceSelector);
   if (!source || !viewport.contains(source)) return null;
 
   // Paragraph selection can end at the next block's offset 0 or a parent
@@ -172,6 +212,13 @@ export function captureAssistantTextSelection(
   if (rawStart === null) return null;
   const selector = createAssistantTextSelector(stream.text, rawStart, rawEnd);
   return selector === null ? null : { source, selector, range };
+}
+
+export function captureAssistantTextSelection(
+  viewport: HTMLElement,
+  selection: Selection | null,
+): { source: HTMLElement; selector: AssistantTextSelector; range: Range } | null {
+  return captureCitedTextSelection(viewport, selection, "[data-assistant-citation-source]");
 }
 
 /** How much of a response a reply carries: enough to recognise it, not to resend it. */

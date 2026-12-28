@@ -3,6 +3,7 @@ import type { MarkdownExtensions } from "~/markdown/wordsHast";
 import {
   isFileQuoteReviewComment,
   isFileReviewSectionId,
+  isTextQuoteReviewComment,
   isUserAuthoredReviewComment,
   resolveReviewCommentSectionTitle,
 } from "@t3tools/shared/reviewCommentFormat";
@@ -379,12 +380,13 @@ function ReviewCommentContextChip(props: {
 }) {
   const messages = useMessages();
   const isFileQuote = !props.isPullRequest && isFileQuoteReviewComment(props.record);
+  const isTextQuote = !props.isPullRequest && isTextQuoteReviewComment(props.record);
   return (
     <ContextChip
       icon={
         props.isPullRequest ? (
           <PullRequestGlyph.pullRequest />
-        ) : isFileQuote ? (
+        ) : isFileQuote || isTextQuote ? (
           <QuoteIcon />
         ) : (
           <MessageCircleIcon />
@@ -394,13 +396,15 @@ function ReviewCommentContextChip(props: {
       kindLabel={
         props.isPullRequest
           ? pullRequestContextKindLabel(props.record, messages)
-          : isFileQuote
-            ? msg("File excerpt")
-            : msg("Review comment")
+          : isTextQuote
+            ? msg("Quoted text")
+            : isFileQuote
+              ? msg("File excerpt")
+              : msg("Review comment")
       }
       details={<ComposerReviewCommentDetails comment={props.record} />}
       detailsMode={props.detailsMode}
-      kind={props.kind}
+      kind={isTextQuote ? "citation" : props.kind}
     />
   );
 }
@@ -473,6 +477,25 @@ const USER_MESSAGE_MARKDOWN: MarkdownExtensions = { userMessage: true, leadingWh
 
 function ComposerReviewCommentDetails({ comment }: { comment: ReviewCommentContext }) {
   const messages = useMessages();
+  if (isTextQuoteReviewComment(comment)) {
+    return (
+      <div className="space-y-2 overflow-hidden rounded-lg border border-border/70 bg-background/70 p-3">
+        <div className="truncate text-xs font-medium text-foreground">{comment.filePath}</div>
+        <blockquote className="max-h-64 overflow-y-auto whitespace-pre-wrap wrap-break-word border-s-2 border-border ps-3 text-sm text-muted-foreground">
+          {comment.diff.trim()}
+        </blockquote>
+        {comment.text.trim() ? (
+          <ChatMarkdown
+            text={comment.text.trim()}
+            cwd={undefined}
+            parseRawHtml={false}
+            lineBreaks
+            extensions={USER_MESSAGE_MARKDOWN}
+          />
+        ) : null}
+      </div>
+    );
+  }
   const sectionTitle = resolveReviewCommentSectionTitle(comment);
   const previewName =
     isFileReviewSectionId(comment.sectionId) || (comment.fenceLanguage ?? "diff") !== "diff"

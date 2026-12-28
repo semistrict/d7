@@ -1,6 +1,8 @@
 import { useNavigate } from "@tanstack/react-router";
+import { reconcileCloudAndLocalProjects } from "@t3tools/client-runtime/cloud-projects";
 import { part, plural, useGT } from "gt-react";
-import { EyeIcon, LayersIcon, LogInIcon, MessageSquareIcon } from "lucide-react";
+import { CloudIcon, EyeIcon, LayersIcon, LogInIcon, MessageSquareIcon } from "lucide-react";
+import { useProjects } from "~/state/entities";
 import { useDockyardContext } from "../DockyardOrgSwitcher";
 import { DOCKYARD_SIGN_IN_TARGET, useDockyardSignInOffered } from "../DockyardSignInLink";
 import {
@@ -11,6 +13,7 @@ import {
 import {
   startFollowingPeer,
   stopFollowingPeer,
+  useCloudProjects,
   useFollowingUserId,
   useOnlineOrgPeers,
   useSharedThreads,
@@ -45,6 +48,8 @@ export function useCommandPaletteMultiplayerGroups(input: {
   const context = useDockyardContext();
   const signInOffered = useDockyardSignInOffered();
   const workstreams = useWorkstreams();
+  const cloudProjects = useCloudProjects();
+  const localProjects = useProjects();
   const sharedThreads = useSharedThreads();
   const onlinePeers = useOnlineOrgPeers();
   const followingUserId = useFollowingUserId();
@@ -209,12 +214,68 @@ export function useCommandPaletteMultiplayerGroups(input: {
     };
   });
 
+  const reconciledProjects = reconcileCloudAndLocalProjects(cloudProjects, localProjects);
+  const cloudProjectItems: CommandPaletteActionItem[] = cloudProjects
+    .filter((project) => project.archivedAt === null)
+    .map((project) => {
+      const localMatches = reconciledProjects.localCheckoutsFor(project.id);
+      const descriptionParts: string[] = [];
+      if (project.repoFullName) descriptionParts.push(project.repoFullName);
+      descriptionParts.push(
+        gt`${plural(
+          { count: project.checkouts.length },
+          {
+            one: part`${{ count: project.checkouts.length }} checkout`,
+            other: part`${{ count: project.checkouts.length }} checkouts`,
+          },
+        )}`,
+      );
+      return {
+        kind: "action" as const,
+        value: `cloud-project:${project.id}`,
+        title: project.title,
+        description: descriptionParts.join(" · "),
+        descriptionBelow: true,
+        searchTerms: [
+          project.title,
+          project.repoFullName ?? "",
+          project.description,
+          "cloud project",
+          "project",
+        ].filter((term) => term.length > 0),
+        icon: <CloudIcon className={ITEM_ICON_CLASS} />,
+        run: async () => {
+          const firstLocal = localMatches[0];
+          await navigate({
+            to: "/settings/projects",
+            search: firstLocal
+              ? {
+                  project:
+                    firstLocal.repositoryIdentity?.origin?.canonicalKey ??
+                    firstLocal.repositoryIdentity?.canonicalKey ??
+                    `${firstLocal.environmentId}:${firstLocal.workspaceRoot}`,
+                  machine: firstLocal.environmentId,
+                  checkout: undefined,
+                }
+              : { project: undefined, machine: undefined, checkout: undefined },
+          });
+        },
+      };
+    });
+
   const searchGroups: CommandPaletteGroup[] = [];
   if (workstreamItems.length > 0) {
     searchGroups.push({
       value: "multiplayer:workstreams",
       label: gt`Workstreams`,
       items: workstreamItems,
+    });
+  }
+  if (cloudProjectItems.length > 0) {
+    searchGroups.push({
+      value: "multiplayer:cloud-projects",
+      label: gt`Cloud Projects`,
+      items: cloudProjectItems,
     });
   }
   if (sharedThreadItems.length > 0) {

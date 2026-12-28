@@ -1,0 +1,116 @@
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { pullRequestTextQuoteContext } from "@t3tools/client-runtime/pull-request-agent-tasks";
+import { useRef, useState } from "react";
+import { describe, expect, it, vi } from "vite-plus/test";
+import { page, userEvent } from "vite-plus/test/browser";
+
+import "~/index.css";
+import { reviewCommentFromRecord } from "~/lib/composerContextRecords";
+import type { ReviewCommentContext } from "~/reviewCommentContext";
+import { render } from "../../../test/render";
+import {
+  ProseSelectionToolbar,
+  type RightPanelSelectionQuoteActions,
+} from "./ProseSelectionToolbar";
+
+function ProseSelectionHarness(props: { readonly actions: RightPanelSelectionQuoteActions }) {
+  const [viewport, setViewport] = useState<HTMLDivElement | null>(null);
+  const counterRef = useRef(0);
+  return (
+    <div ref={setViewport} data-testid="pr-viewport" style={{ height: 320, overflowY: "auto" }}>
+      <div data-quote-source="description">
+        <p>Remove the source copy with DropCell for persistent cells.</p>
+      </div>
+      <div className="invisible">
+        <div data-quote-source="hidden">
+          <p>HiddenTabText</p>
+        </div>
+      </div>
+      <ProseSelectionToolbar
+        viewport={viewport}
+        environmentId={EnvironmentId.make("env-1")}
+        actions={props.actions}
+        buildQuote={({ text, sourceLabel }) =>
+          reviewCommentFromRecord(
+            pullRequestTextQuoteContext({
+              id: `pull-request-quote:458:${++counterRef.current}`,
+              number: 458,
+              url: "https://github.com/org/repo/pull/458",
+              sourceLabel,
+              quote: text,
+            }),
+          )
+        }
+      />
+    </div>
+  );
+}
+
+describe("ProseSelectionToolbar", () => {
+  it("offers Cite (with comment popover) and Ask in side chat for selected prose", async () => {
+    const cited: ReviewCommentContext[] = [];
+    const updated: ReviewCommentContext[] = [];
+    const removed: string[] = [];
+    const askedInSideChat: ReviewCommentContext[] = [];
+    const actions: RightPanelSelectionQuoteActions = {
+      cite: vi.fn((quote) => {
+        cited.push(quote);
+        return true;
+      }),
+      updateComment: vi.fn((quote) => {
+        updated.push(quote);
+      }),
+      remove: vi.fn((id) => {
+        removed.push(id);
+      }),
+      askInSideChat: vi.fn((quote) => {
+        askedInSideChat.push(quote);
+        return true;
+      }),
+      focusComposer: vi.fn(),
+    };
+    await using screen = await render(<ProseSelectionHarness actions={actions} />);
+
+    const paragraph = screen.getByText(
+      "Remove the source copy with DropCell for persistent cells.",
+    );
+    await paragraph.dblClick();
+
+    const menu = page.getByRole("toolbar", { name: "Selection actions" });
+    await expect.element(menu).toBeVisible();
+    await expect.element(menu.getByRole("button", { name: "Ask in side chat" })).toBeVisible();
+    await expect
+      .element(menu.getByRole("button", { name: "Cite selection in composer" }))
+      .toBeVisible();
+
+    await menu.getByRole("button", { name: "Ask in side chat" }).click();
+    expect(askedInSideChat).toHaveLength(1);
+    expect(askedInSideChat[0]?.filePath).toBe("PR #458 · Description");
+    expect(askedInSideChat[0]?.rangeLabel).toBe("quote");
+    expect(askedInSideChat[0]?.diff.trim().length).toBeGreaterThan(0);
+    await expect.element(menu).not.toBeInTheDocument();
+
+    await paragraph.dblClick();
+    await expect.element(menu).toBeVisible();
+    await menu.getByRole("button", { name: "Cite selection in composer" }).click();
+    expect(cited).toHaveLength(1);
+
+    const commentBox = page.getByRole("textbox", { name: "Comment on selected text" });
+    await expect.element(commentBox).toBeVisible();
+    await userEvent.type(commentBox, "Why DropCell here?");
+    await userEvent.keyboard("{Enter}");
+    expect(updated).toHaveLength(1);
+    expect(updated[0]?.text).toBe("Why DropCell here?");
+    expect(removed).toHaveLength(0);
+    await expect.element(commentBox).not.toBeInTheDocument();
+
+    await paragraph.dblClick();
+    await expect.element(menu).toBeVisible();
+    await menu.getByRole("button", { name: "Cite selection in composer" }).click();
+    expect(cited).toHaveLength(2);
+    const secondCommentBox = page.getByRole("textbox", { name: "Comment on selected text" });
+    await expect.element(secondCommentBox).toBeVisible();
+    await userEvent.keyboard("{Escape}");
+    expect(removed).toEqual([cited[1]!.id]);
+  });
+});

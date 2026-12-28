@@ -1,5 +1,6 @@
-import { HStack, Image, Spacer, Text, VStack } from "@expo/ui/swift-ui";
+import { HStack, Image, Link, Spacer, Text, VStack } from "@expo/ui/swift-ui";
 import {
+  buttonStyle,
   containerBackground,
   font,
   foregroundStyle,
@@ -95,15 +96,15 @@ export function AgentActivityWidget(
   const summaryTint = rows[0] ? phaseTint(rows[0].phase) : secondaryForeground;
   const emptyMessage = loaded
     ? (props.subtitle ?? text?.noActiveAgents ?? "No active agents")
-    : "Open T3 Code to load agent activity";
+    : "Open D7 to load agent activity";
 
   // Widget taps open the containing app, and every build accepts the prod
   // scheme as a link prefix, so dev and preview builds route this too.
-  const linkRow = rows[0];
-  const deepLink =
-    linkRow && linkRow.deepLink.startsWith("/") && !linkRow.deepLink.startsWith("//")
-      ? `t3code://${linkRow.deepLink.slice(1)}`
+  const rowDeepLink = (row: AgentActivityRowProps | undefined): string | null =>
+    row && row.deepLink.startsWith("/") && !row.deepLink.startsWith("//")
+      ? `t3code://${row.deepLink.slice(1)}`
       : null;
+  const deepLink = rowDeepLink(rows[0]);
 
   const background = accessory ? "clear" : isLightScheme ? "#ffffff" : "#1c1c1e";
   const rootModifiers = [
@@ -170,6 +171,18 @@ export function AgentActivityWidget(
       </HStack>
     );
 
+  // Only the medium family supports a link per row; the others open widgetURL.
+  const renderLinkedRow = (row: AgentActivityRowProps, key: string) => {
+    const destination = small || accessory ? null : rowDeepLink(row);
+    return destination ? (
+      <Link key={key} destination={destination} modifiers={[buttonStyle("plain")]}>
+        {renderRow(row, key)}
+      </Link>
+    ) : (
+      renderRow(row, key)
+    );
+  };
+
   return (
     <VStack alignment="leading" spacing={accessory ? 2 : 8} modifiers={rootModifiers}>
       <HStack spacing={6} alignment="center">
@@ -181,13 +194,13 @@ export function AgentActivityWidget(
             lineLimit(1),
           ]}
         >
-          {summary || (accessory ? "T3 Code" : "")}
+          {summary || (accessory ? "D7" : "")}
         </Text>
         <Spacer minLength={0} />
       </HStack>
       {shown.length > 0 ? (
         <VStack alignment="leading" spacing={accessory ? 1 : small ? 6 : 5}>
-          {shown.map((row, index) => renderRow(row, `${row.threadId}:${index}`))}
+          {shown.map((row, index) => renderLinkedRow(row, `${row.threadId}:${index}`))}
         </VStack>
       ) : (
         <Text modifiers={[font({ size: 12 }), foregroundStyle(secondaryForeground), lineLimit(2)]}>

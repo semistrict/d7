@@ -15,10 +15,6 @@ import * as OrchestratorMcpService from "../../OrchestratorMcpService.ts";
 import * as ThreadMetadataMcpService from "../../ThreadMetadataMcpService.ts";
 
 // A linked machine with Thread groups on answers with groups; this machine's setting still decides.
-const groupsHidden = Effect.map(
-  McpInvocationContext.McpInvocationContext,
-  (scope) => scope.threadGroups !== true,
-);
 const withoutGroup = <T extends { readonly group?: unknown }>({ group: _, ...thread }: T) => thread;
 
 const UNMATCHED_WAIT_CODES = {
@@ -179,6 +175,27 @@ const handlers = {
       return yield* service.requestSecret(scope, input);
     }),
   ),
+  ask_user_question: McpToolAccess.actsAsCaller((input) =>
+    Effect.gen(function* () {
+      const scope = yield* McpInvocationContext.McpInvocationContext;
+      const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+      return yield* service.askUserQuestion(scope, input);
+    }),
+  ),
+  record_question_assumption: McpToolAccess.actsAsCaller((input) =>
+    Effect.gen(function* () {
+      const scope = yield* McpInvocationContext.McpInvocationContext;
+      const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+      return yield* service.recordQuestionAssumption(scope, input);
+    }),
+  ),
+  keep_question_open: McpToolAccess.actsAsCaller((input) =>
+    Effect.gen(function* () {
+      const scope = yield* McpInvocationContext.McpInvocationContext;
+      const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+      return yield* service.keepQuestionOpen(scope, input);
+    }),
+  ),
   create_threads: McpToolAccess.actsAsCaller((input) =>
     Effect.gen(function* () {
       const scope = yield* McpInvocationContext.McpInvocationContext;
@@ -211,10 +228,11 @@ const handlers = {
         return yield* service.readThread(scope, input);
       }),
     ),
-    (_input, _environmentId, read) =>
-      Effect.map(groupsHidden, (hidden) =>
-        hidden ? { ...read, thread: withoutGroup(read.thread) } : read,
-      ),
+    (input, _environmentId, read) =>
+      Effect.map(McpInvocationContext.McpInvocationContext, (scope) => {
+        const page = OrchestratorMcpService.threadReadPageFor(scope, input, read);
+        return scope.threadGroups === true ? page : { ...page, thread: withoutGroup(page.thread) };
+      }),
   ),
   t3_thread_update: McpToolAccess.writesThreads(
     (input) => [input.threadId],

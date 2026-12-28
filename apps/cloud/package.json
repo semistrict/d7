@@ -18,6 +18,8 @@
     "@earendil-works/pi-ai": "~1.11.0",
     "@earendil-works/pi-durable": "~1.11.0",
     "@earendil-works/pi-schema": "~1.11.0",
+    "@lunora/server": "1.0.0-alpha.336",
+    "@lunora/shard-engine": "1.0.0-alpha.267",
     "@t3tools/contracts": "workspace:*",
     "@t3tools/shared": "workspace:*",
     "agents": "0.38.1",

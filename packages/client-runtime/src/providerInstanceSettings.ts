@@ -17,6 +17,7 @@ import {
   type ProviderInstanceEnvironmentVariable,
   type ProviderInstanceMutation,
 } from "@t3tools/contracts/providerInstance";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type { ServerConfig, ServerProvider } from "@t3tools/contracts/server";
 import {
   DEFAULT_SERVER_SETTINGS,
@@ -488,6 +489,24 @@ export function resolveTextGenerationProvider(
   return usable.find((provider) => provider.instanceId === instanceId) ?? usable[0];
 }
 
+/**
+ * The model a "use a separate model" switch starts from: the first of `candidates`, which come in
+ * order of preference, that every target has, else the first the shown target has.
+ */
+export function chooseSeparateModel<Target>(input: {
+  readonly candidates: readonly [ModelSelection, ...ModelSelection[]];
+  readonly shownTarget: Target;
+  readonly targetsLacking: (selection: ModelSelection) => readonly Target[];
+}): ModelSelection {
+  const { candidates, shownTarget, targetsLacking } = input;
+  const usable = candidates.filter((selection) => selection.model !== "");
+  return (
+    usable.find((selection) => targetsLacking(selection).length === 0) ??
+    usable.find((selection) => !targetsLacking(selection).includes(shownTarget)) ??
+    candidates[0]
+  );
+}
+
 type ProviderInstanceUpsert = Extract<ProviderInstanceMutation, { readonly operation: "upsert" }>;
 
 /** The write that saves `next`. Turning off the text generation provider also resets that choice. */
@@ -535,9 +554,7 @@ export function settleProviderInstanceSave(
   return providerInstanceFieldsDropped(sent.instance, instance)
     ? {
         saved: false,
-        error: resolve(
-          msg("This environment does not support this setting. Update T3 Code on it."),
-        ),
+        error: resolve(msg("This environment does not support this setting. Update D7 on it.")),
       }
     : { saved: true, instance };
 }
@@ -674,7 +691,7 @@ export function describeProviderInstance(
             msg`The selected project has no checkout on ${{ environment: config.environment.label }}.`,
           )
         : enablement.projectDenial === "unsupported"
-          ? resolve(msg("This environment does not support this setting. Update T3 Code on it."))
+          ? resolve(msg("This environment does not support this setting. Update D7 on it."))
           : enablement.mixed
             ? resolve(msg("On in some of this project's checkouts, off in others."))
             : enablement.overridden

@@ -1,7 +1,27 @@
+import type {
+  CloudProject,
+  CloudProjectCheckoutBindInput,
+  CloudProjectCreateInput,
+  CloudProjectMachineCheckoutInput,
+  CloudProjectUpdatePatch,
+} from "@t3tools/contracts/cloudProjects";
+import { CloudProjects, maskCloudProjectForViewer } from "../projects/cloudProjects.ts";
 import { DurableObject } from "cloudflare:workers";
+import {
+  WorkstreamShard,
+  linkId,
+  type WorkstreamWriter,
+  type WorkstreamRow,
+  type WorkstreamItemRow,
+  type WorkstreamThreadRow,
+} from "../workstreams/lunora.ts";
 import { runSqlMigrations, type SqlMigration } from "../db/migrate.ts";
 import { userProfileStub, type AppEnv } from "../env.ts";
 import { machineStub } from "../http/machines.ts";
+import {
+  workstreamCoordinatorAvatarSeed,
+  type WorkstreamCoordinator,
+} from "@t3tools/contracts/workstreams";
 import { formatWorkstreamHandoff } from "@t3tools/shared/workstreamBrief";
 import { randomToken } from "../lib/crypto.ts";
 import {
@@ -137,7 +157,7 @@ function parseScopesJson(raw: string): ReadonlyArray<string> {
   }
 }
 
-const MIGRATIONS: ReadonlyArray<SqlMigration> = [
+export const orgMigrations: ReadonlyArray<SqlMigration> = [
   {
     id: "001_org_do_init",
     statements: [
@@ -525,6 +545,73 @@ const MIGRATIONS: ReadonlyArray<SqlMigration> = [
 
 const MAX_WORKSTREAM_PROJECT_REPOS = 12;
 
+interface StoredWorkstreamCoordinator {
+  readonly avatarSeed: string;
+  readonly threadId: string;
+  readonly environmentId: string | null;
+  readonly ownerUserId: string;
+  readonly ownerDisplayName: string;
+  readonly ownerAvatarUrl: string | null;
+  readonly ownerLogin: string;
+  readonly machineId: string | null;
+  readonly assignedAt: number;
+}
+
+function parseStoredCoordinator(
+  raw: string | null | undefined,
+): StoredWorkstreamCoordinator | null {
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as Partial<StoredWorkstreamCoordinator> | null;
+    if (!parsed || typeof parsed.threadId !== "string" || !parsed.threadId.trim()) return null;
+    if (typeof parsed.ownerUserId !== "string" || !parsed.ownerUserId.trim()) return null;
+    return {
+      avatarSeed:
+        typeof parsed.avatarSeed === "string" && parsed.avatarSeed.trim()
+          ? parsed.avatarSeed.trim()
+          : parsed.threadId.trim(),
+      threadId: parsed.threadId.trim(),
+      environmentId: typeof parsed.environmentId === "string" ? parsed.environmentId : null,
+      ownerUserId: parsed.ownerUserId.trim(),
+      ownerDisplayName:
+        typeof parsed.ownerDisplayName === "string" && parsed.ownerDisplayName.trim()
+          ? parsed.ownerDisplayName.trim()
+          : parsed.ownerUserId.trim(),
+      ownerAvatarUrl: typeof parsed.ownerAvatarUrl === "string" ? parsed.ownerAvatarUrl : null,
+      ownerLogin: typeof parsed.ownerLogin === "string" ? parsed.ownerLogin : "",
+      machineId: typeof parsed.machineId === "string" ? parsed.machineId : null,
+      assignedAt: typeof parsed.assignedAt === "number" ? parsed.assignedAt : 0,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function toPublicCoordinator(
+  stored: StoredWorkstreamCoordinator | null,
+): WorkstreamCoordinator | null {
+  if (!stored) return null;
+  return {
+    avatarSeed: stored.avatarSeed,
+    threadId: stored.threadId,
+    environmentId: stored.environmentId,
+    ownerUserId: stored.ownerUserId,
+    ownerDisplayName: stored.ownerDisplayName,
+    ownerAvatarUrl: stored.ownerAvatarUrl,
+    assignedAt: stored.assignedAt,
+  };
+}
+
+function toWatcher(stored: StoredWorkstreamCoordinator): Watcher | null {
+  if (!stored.machineId) return null;
+  return {
+    machine: stored.machineId,
+    watcher: stored.threadId,
+    owner: stored.ownerUserId,
+    login: stored.ownerLogin,
+  };
+}
+
 function sanitizeWorkstreamProjectRepos(raw: ReadonlyArray<string> | undefined): Array<string> {
   if (!raw || raw.length === 0) return [];
   const seen = new Set<string>();
@@ -559,22 +646,6 @@ interface LivePeerSocket {
   updatedAt: number;
 }
 
-type WorkstreamRow = {
-  id: string;
-  title: string;
-  goal: string;
-  status: string;
-  template: string;
-  team_id: string | null;
-  team_slug: string | null;
-  project_repos_json?: string | null;
-  participant_user_ids_json?: string | null;
-  participant_team_ids_json?: string | null;
-  created_by_user_id: string;
-  created_at: number;
-  updated_at: number;
-};
-
 type MentionRow = {
   id: string;
   recipient_user_id: string;
@@ -591,51 +662,6 @@ type MentionRow = {
   matched_handle: string;
   read_at: number | null;
   created_at: number;
-};
-
-type WorkstreamItemRow = {
-  id: string;
-  workstream_id: string;
-  kind: string;
-  title: string;
-  body: string;
-  status: string | null;
-  author_user_id: string;
-  author_display_name: string;
-  author_avatar_url: string | null;
-  created_at: number;
-  updated_at: number;
-  prompt?: string | null;
-  filing_state?: string | null;
-  auto_file_at?: number | null;
-  provenance_json?: string | null;
-  schedule_json?: string | null;
-  due_at?: number | null;
-  depends_on_task_id?: string | null;
-  schedule_state?: string | null;
-  claimed_by_user_id?: string | null;
-  claimed_by_display_name?: string | null;
-  claimed_by_avatar_url?: string | null;
-  claimed_at?: number | null;
-  claim_expires_at?: number | null;
-  linked_thread_id?: string | null;
-  linked_environment_id?: string | null;
-  completed_by_user_id?: string | null;
-  completed_by_display_name?: string | null;
-  completed_by_avatar_url?: string | null;
-  completed_at?: number | null;
-  outcome_summary?: string | null;
-};
-
-type WorkstreamThreadRow = {
-  workstream_id: string;
-  thread_id: string;
-  environment_id: string | null;
-  title: string;
-  owner_user_id: string;
-  owner_display_name: string;
-  branch: string | null;
-  linked_at: number;
 };
 
 interface StoredThreadAccessRow {
@@ -723,14 +749,18 @@ function cleanOptionalId(value: unknown): string | null {
  */
 export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg {
   private readonly watches: WorkstreamWatches;
+  private readonly workstreams: WorkstreamShard;
+  private readonly projects: CloudProjects;
   private readonly threadReports: ThreadReports;
   private readonly liveSockets = new Map<WebSocket, LivePeerSocket>();
   private presenceBroadcastTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(ctx: DurableObjectState, env: AppEnv) {
     super(ctx, env);
+    this.workstreams = new WorkstreamShard(ctx.storage);
+    this.projects = new CloudProjects(ctx.storage.sql, this.workstreams);
     this.threadReports = new ThreadReports(ctx.storage.sql);
-    this.watches = new WorkstreamWatches(ctx.storage.sql, {
+    this.watches = new WorkstreamWatches(ctx.storage.sql, this.workstreams, {
       active: (owner) => {
         const access = this.readActiveMemberAccessSync(owner);
         return access !== null && hasDockyardPermission(access, "threads:write");
@@ -753,7 +783,8 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       wakeChanged: () => this.recomputeNextAlarmSync(),
     });
     ctx.blockConcurrencyWhile(async () => {
-      runSqlMigrations(this.ctx.storage.sql, MIGRATIONS);
+      runSqlMigrations(this.ctx.storage.sql, orgMigrations);
+      this.workstreams.migrate();
     });
   }
 
@@ -1441,6 +1472,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     const snapshot: MultiplayerLiveServerEvent = {
       type: "snapshot",
       workstreams: this.listWorkstreamsSync(),
+      projects: this.projects.listSync(this.getOrgId(), userId),
       peers: this.buildPeersForViewer(userId, userLogin, canWrite),
       threadAccess: this.listThreadAccessForViewerSync(userId, canWrite, userLogin),
       mentions: mentionSnapshot.mentions,
@@ -1511,31 +1543,31 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     }
   }
 
-  private broadcastItem(
+  private async broadcastItem(
     workstream: WorkstreamSummary,
     item: WorkstreamItemRecord,
     source?: Watcher,
   ) {
-    this.broadcastEvent(
+    await this.broadcastEvent(
       { type: "workstream.item.upserted", workstreamId: workstream.id, item, workstream },
       source,
     );
   }
 
-  private broadcastEvent(event: MultiplayerLiveServerEvent, source?: Watcher): void {
+  private async broadcastEvent(event: MultiplayerLiveServerEvent, source?: Watcher) {
     switch (event.type) {
       case "workstream.upserted":
-        if (event.workstream.status === "archived") this.watches.stop(event.workstream.id);
-        else this.watches.changed(event.workstream.id, "workstream", source);
+        if (event.workstream.status === "archived") await this.watches.stop(event.workstream.id);
+        else await this.watches.changed(event.workstream.id, "workstream", source);
         break;
       case "workstream.deleted":
-        this.watches.stop(event.workstreamId);
+        await this.watches.stop(event.workstreamId);
         break;
       case "workstream.item.upserted":
-        this.watches.changed(event.workstreamId, event.item.kind, source);
+        await this.watches.changed(event.workstreamId, event.item.kind, source);
         break;
       case "workstream.item.deleted":
-        this.watches.changed(event.workstreamId, "item removed", source);
+        await this.watches.changed(event.workstreamId, "item removed", source);
         break;
     }
     const payload = JSON.stringify(event);
@@ -1549,6 +1581,19 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       } catch {
         this.liveSockets.delete(socket);
       }
+    }
+  }
+
+  private broadcastProject(project: CloudProject): void {
+    for (const [socket, peer] of this.liveSockets.entries()) {
+      if (socket.readyState !== 1) {
+        this.liveSockets.delete(socket);
+        continue;
+      }
+      this.sendEvent(socket, {
+        type: "project.upserted",
+        project: maskCloudProjectForViewer(project, peer.userId),
+      });
     }
   }
 
@@ -1814,9 +1859,11 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       .toArray()[0];
     const { participantUserIds, participantTeamIds } = this.parseWorkstreamParticipantsSync(row);
     const projectRepos = this.parseWorkstreamProjectReposSync(row);
+    const coordinator = toPublicCoordinator(parseStoredCoordinator(row.coordinator_json));
 
     return {
       id: row.id,
+      syncRevision: row.sync_revision,
       orgId: this.getOrgId(),
       title: row.title,
       goal: row.goal,
@@ -1835,6 +1882,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       failingCheckCount,
       noteCount,
       threadCount: threadCountRow?.count ?? 0,
+      coordinator,
       createdByUserId: row.created_by_user_id,
       createdAt: row.created_at,
       updatedAt: row.updated_at,
@@ -2142,9 +2190,141 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       });
   }
 
+  private async releaseCoordinator(
+    wsId: string,
+    stored: StoredWorkstreamCoordinator | null,
+  ): Promise<void> {
+    const watcher = stored ? toWatcher(stored) : null;
+    if (!watcher) return;
+    await this.watches.stop(wsId, watcher);
+    const machine = machineStub(this.env, watcher.machine);
+    await machine
+      .retireWorkstreamCoordinator(watcher.owner, watcher.watcher, wsId)
+      .catch(() => undefined);
+  }
+
+  async setWorkstreamCoordinator(
+    wsId: string,
+    input: {
+      readonly threadId: string;
+      readonly environmentId?: string | null;
+      readonly title?: string;
+      readonly branch?: string | null;
+      readonly avatarSeed?: string | null;
+      readonly ownerUserId: string;
+      readonly ownerDisplayName: string;
+      readonly ownerAvatarUrl: string | null;
+      readonly ownerLogin: string;
+      readonly machineId: string | null;
+    } | null,
+    viewer?: WorkstreamThreadViewer,
+    source?: Watcher,
+  ): Promise<{
+    readonly workstream: WorkstreamSummary;
+    readonly threads: Array<WorkstreamLinkedThread>;
+    readonly previousThreadId: string | null;
+  } | null> {
+    const existing = this.getWorkstreamRowSync(wsId);
+    if (!existing) return null;
+    const previous = parseStoredCoordinator(existing.coordinator_json);
+    const now = Date.now();
+
+    if (input === null) {
+      await this.workstreams.write((db) =>
+        db.patch("workstreams", wsId, {
+          coordinator_json: null,
+          updated_at: now,
+        }),
+      );
+      await this.releaseCoordinator(wsId, previous);
+      const updated = this.getWorkstreamRowSync(wsId)!;
+      const workstream = this.buildWorkstreamSummarySync(updated);
+      const threads = this.listWorkstreamThreadsSync(wsId, viewer);
+      await this.broadcastEvent({ type: "workstream.upserted", workstream }, source);
+      return { workstream, threads, previousThreadId: previous?.threadId ?? null };
+    }
+
+    if (existing.status === "archived") return null;
+
+    const threadId = input.threadId.trim();
+    const environmentId = cleanOptionalId(input.environmentId);
+    const title = (input.title ?? "").trim().slice(0, 300);
+    const branch = cleanOptionalId(input.branch);
+    const ownerDisplayName = input.ownerDisplayName.trim() || input.ownerUserId;
+    const avatarSeed =
+      input.avatarSeed?.trim() || previous?.avatarSeed || workstreamCoordinatorAvatarSeed(wsId);
+
+    const next: StoredWorkstreamCoordinator = {
+      avatarSeed,
+      threadId,
+      environmentId,
+      ownerUserId: input.ownerUserId,
+      ownerDisplayName,
+      ownerAvatarUrl: input.ownerAvatarUrl,
+      ownerLogin: input.ownerLogin,
+      machineId: cleanOptionalId(input.machineId),
+      assignedAt: now,
+    };
+
+    const existingLink = this.threadLinksSync(threadId).find((link) => link.workstream_id === wsId);
+    await this.workstreams.write(async (db) => {
+      const fields = {
+        environment_id: environmentId ?? existingLink?.environment_id ?? null,
+        title: title || existingLink?.title || `${existing.title} Coordinator`,
+        branch: branch ?? existingLink?.branch ?? null,
+        owner_user_id: input.ownerUserId,
+        owner_display_name: ownerDisplayName,
+      };
+      const id = linkId(wsId, threadId);
+      if (existingLink) await db.patch("workstreamThreads", id, fields);
+      else
+        await db.insert(
+          "workstreamThreads",
+          {
+            _id: id,
+            _creationTime: now,
+            workstream_id: wsId,
+            thread_id: threadId,
+            ...fields,
+            linked_at: now,
+          },
+          { allowExplicitId: true },
+        );
+      await this.ensureWorkstreamParticipant(db, wsId, input.ownerUserId, now);
+      await db.patch("workstreams", wsId, {
+        coordinator_json: JSON.stringify(next),
+        updated_at: now,
+      });
+    });
+
+    if (
+      previous &&
+      (previous.threadId !== next.threadId || previous.machineId !== next.machineId)
+    ) {
+      await this.releaseCoordinator(wsId, previous);
+    }
+
+    const nextWatcher = toWatcher(next);
+    if (nextWatcher) {
+      await this.watches.watch(wsId, nextWatcher);
+    }
+
+    const updatedAccess = this.readThreadAccessRowSync(threadId);
+    if (updatedAccess) {
+      this.broadcastThreadAccessUpdated(updatedAccess, { skipPeerBroadcast: true });
+    }
+    const updated = this.getWorkstreamRowSync(wsId)!;
+    const workstream = this.buildWorkstreamSummarySync(updated);
+    const threads = this.listWorkstreamThreadsSync(wsId, viewer);
+    await this.broadcastEvent({ type: "workstream.upserted", workstream }, source);
+    this.broadcastWorkstreamThreadsUpdated(wsId, workstream);
+    this.tellMachinesOfLinks([threadId]);
+    return { workstream, threads, previousThreadId: previous?.threadId ?? null };
+  }
+
   async setWorkstreamWatch(workstream: string, who: Watcher, watching: boolean) {
     if (!watching) {
-      this.watches.stop(workstream, who);
+      await this.watches.stop(workstream, who);
       await machineStub(this.env, who.machine).recallWorkstreamNotice(
         who.owner,
         who.watcher,
@@ -2154,7 +2334,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     }
     const current = this.getWorkstreamRowSync(workstream);
     if (!current || current.status === "archived") return null;
-    this.watches.watch(workstream, who);
+    await this.watches.watch(workstream, who);
     // The snapshot and subscription overlap so results that beat registration are visible now.
     const detail = await this.getWorkstream(workstream, {
       userId: who.owner,
@@ -2176,16 +2356,17 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     const title = news.about?.title.trim().slice(0, 300) ?? "";
     const accessBefore = this.readThreadAccessRowSync(threadId);
     const previous = this.threadReports.get(threadId);
-    this.ctx.storage.transactionSync(() => {
-      this.threadReports.record(threadId, news);
-      if (news.about === undefined) return;
-      sql.exec(
-        `UPDATE org_workstream_threads
-         SET title = CASE WHEN ?1 != '' THEN ?1 ELSE title END, branch = ?2 WHERE thread_id = ?3`,
-        title,
-        cleanOptionalId(news.about.branch),
-        threadId,
-      );
+    await this.workstreams.write(async (db) => {
+      await this.threadReports.record(db, threadId, news);
+      for (const link of links) {
+        if (news.about) {
+          await db.patch("workstreamThreads", linkId(link.workstream_id, threadId), {
+            title: title || link.title,
+            branch: cleanOptionalId(news.about.branch),
+          });
+        }
+        await db.patch("workstreams", link.workstream_id, {});
+      }
       if (title !== "") {
         sql.exec("UPDATE org_thread_access SET title = ? WHERE thread_id = ?", title, threadId);
       }
@@ -2197,7 +2378,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     const updated = this.threadLinksSync(threadId);
     const report = this.threadReports.get(threadId)!;
     for (const row of updated) {
-      this.watches.report(row.workstream_id, threadId, report, previous, {
+      await this.watches.report(row.workstream_id, threadId, report, previous, {
         fromWatch: news.fromWatch,
       });
     }
@@ -2312,44 +2493,43 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     const participantUserIdsJson = JSON.stringify(participantUserIds);
     const participantTeamIdsJson = JSON.stringify(participantTeamIds);
 
-    this.ctx.storage.sql.exec(
-      `INSERT INTO org_workstreams (
-         id, title, goal, status, template, team_id, team_slug,
-         project_repos_json, participant_user_ids_json, participant_team_ids_json,
-         created_by_user_id, created_at, updated_at
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      id,
-      title,
-      goal,
-      status,
-      template,
-      team.teamId,
-      team.teamSlug,
-      projectReposJson,
-      participantUserIdsJson,
-      participantTeamIdsJson,
-      input.createdByUserId,
-      now,
-      now,
+    await this.workstreams.write((db) =>
+      db.insert(
+        "workstreams",
+        {
+          _id: id,
+          _creationTime: now,
+          title,
+          goal,
+          status,
+          template,
+          team_id: team.teamId,
+          team_slug: team.teamSlug,
+          project_repos_json: projectReposJson,
+          participant_user_ids_json: participantUserIdsJson,
+          participant_team_ids_json: participantTeamIdsJson,
+          created_by_user_id: input.createdByUserId,
+          created_at: now,
+          updated_at: now,
+        },
+        { allowExplicitId: true },
+      ),
     );
-
-    const summary = this.buildWorkstreamSummarySync({
-      id,
-      title,
-      goal,
-      status,
-      template,
-      team_id: team.teamId,
-      team_slug: team.teamSlug,
-      project_repos_json: projectReposJson,
-      participant_user_ids_json: participantUserIdsJson,
-      participant_team_ids_json: participantTeamIdsJson,
-      created_by_user_id: input.createdByUserId,
-      created_at: now,
-      updated_at: now,
-    });
-    this.broadcastEvent({ type: "workstream.upserted", workstream: summary });
+    const summary = this.buildWorkstreamSummarySync(this.getWorkstreamRowSync(id)!);
+    await this.broadcastEvent({ type: "workstream.upserted", workstream: summary });
     return summary;
+  }
+
+  async syncWorkstreams(ids: readonly string[], viewer: WorkstreamThreadViewer) {
+    const details: Array<WorkstreamDetail | null> = [];
+    let size = 0;
+    for (const id of ids) {
+      const detail = await this.getWorkstream(id, viewer);
+      details.push(detail);
+      size += JSON.stringify(detail).length;
+      if (size >= 512 * 1024) break;
+    }
+    return details;
   }
 
   async getWorkstream(
@@ -2424,25 +2604,29 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       }
     }
 
-    this.ctx.storage.sql.exec(
-      `UPDATE org_workstreams
-       SET title = ?, goal = ?, status = ?, template = ?, team_id = ?, team_slug = ?, project_repos_json = ?, updated_at = ?
-       WHERE id = ?`,
-      title,
-      goal,
-      status,
-      template,
-      teamId,
-      teamSlug,
-      projectReposJson,
-      now,
-      id,
+    const archivedNow = status === "archived" && existing.status !== "archived";
+
+    await this.workstreams.write((db) =>
+      db.patch("workstreams", id, {
+        title,
+        goal,
+        status,
+        template,
+        team_id: teamId,
+        team_slug: teamSlug,
+        project_repos_json: projectReposJson,
+        ...(archivedNow ? { coordinator_json: null } : {}),
+        updated_at: now,
+      }),
     );
 
+    if (archivedNow) {
+      await this.releaseCoordinator(id, parseStoredCoordinator(existing.coordinator_json));
+    }
     const updated = this.getWorkstreamRowSync(id);
     if (!updated) return null;
     const summary = this.buildWorkstreamSummarySync(updated);
-    this.broadcastEvent({ type: "workstream.upserted", workstream: summary }, source);
+    await this.broadcastEvent({ type: "workstream.upserted", workstream: summary }, source);
     const titleChanged = title !== existing.title;
     const archivedChanged = (status === "archived") !== (existing.status === "archived");
     if (titleChanged || archivedChanged) {
@@ -2515,20 +2699,18 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     const nextTeamIds = [...teamSet].slice(0, MAX_WORKSTREAM_PARTICIPANT_TEAMS);
 
     const now = Date.now();
-    this.ctx.storage.sql.exec(
-      `UPDATE org_workstreams
-       SET participant_user_ids_json = ?, participant_team_ids_json = ?, updated_at = ?
-       WHERE id = ?`,
-      JSON.stringify(nextUserIds),
-      JSON.stringify(nextTeamIds),
-      now,
-      workstreamId,
+    await this.workstreams.write((db) =>
+      db.patch("workstreams", workstreamId, {
+        participant_user_ids_json: JSON.stringify(nextUserIds),
+        participant_team_ids_json: JSON.stringify(nextTeamIds),
+        updated_at: now,
+      }),
     );
 
     const updated = this.getWorkstreamRowSync(workstreamId);
     if (!updated) return null;
     const summary = this.buildWorkstreamSummarySync(updated);
-    this.broadcastEvent({ type: "workstream.upserted", workstream: summary }, source);
+    await this.broadcastEvent({ type: "workstream.upserted", workstream: summary }, source);
     this.broadcastLinkedThreadsAccessUpdated(workstreamId);
     this.broadcastWorkstreamThreadsUpdated(workstreamId, summary);
     return summary;
@@ -2541,15 +2723,17 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     const owners = affectedThreadIds
       .flatMap((threadId) => this.threadLinksSync(threadId))
       .map(({ owner_user_id }) => owner_user_id);
-    this.ctx.storage.transactionSync(() => {
-      this.ctx.storage.sql.exec("DELETE FROM org_workstream_items WHERE workstream_id = ?", id);
-      this.ctx.storage.sql.exec("DELETE FROM org_workstream_threads WHERE workstream_id = ?", id);
-      this.ctx.storage.sql.exec("DELETE FROM org_workstreams WHERE id = ?", id);
-      this.threadReports.prune();
+    await this.workstreams.write(async (db) => {
+      for (const item of this.workstreamItemIds(id)) await db.delete("workstreamItems", item.id);
+      for (const thread of this.linkedThreadIdsSync(id))
+        await db.delete("workstreamThreads", linkId(id, thread));
+      await db.delete("workstreams", id);
+      await this.threadReports.prune(db);
     });
+    await this.releaseCoordinator(id, parseStoredCoordinator(existing.coordinator_json));
     this.recomputeNextAlarmSync();
     this.tellMachinesOfLinks([], owners);
-    this.broadcastEvent({ type: "workstream.deleted", workstreamId: id });
+    await this.broadcastEvent({ type: "workstream.deleted", workstreamId: id });
     for (const threadId of affectedThreadIds) {
       const record = this.readThreadAccessRowSync(threadId);
       if (record) {
@@ -2557,6 +2741,12 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       }
     }
     return true;
+  }
+
+  private workstreamItemIds(id: string) {
+    return this.ctx.storage.sql
+      .exec<{ id: string }>("SELECT id FROM org_workstream_items WHERE workstream_id = ?", id)
+      .toArray();
   }
 
   private linkedThreadIdsSync(workstreamId: string): Array<string> {
@@ -2609,70 +2799,91 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
 
     const now = Date.now();
     const { sql } = this.ctx.storage;
-    this.ctx.storage.transactionSync(() => {
+    await this.workstreams.write(async (db) => {
+      const linked = new Set(this.linkedThreadIdsSync(targetId));
       for (const { id } of sources) {
-        sql.exec(
-          "UPDATE org_workstream_items SET workstream_id = ? WHERE workstream_id = ?",
-          targetId,
-          id,
-        );
-        sql.exec(
-          "UPDATE OR IGNORE org_workstream_threads SET workstream_id = ? WHERE workstream_id = ?",
-          targetId,
-          id,
-        );
-        sql.exec("DELETE FROM org_workstream_threads WHERE workstream_id = ?", id);
+        for (const item of this.workstreamItemIds(id))
+          await db.patch("workstreamItems", item.id, { workstream_id: targetId });
+        for (const link of sql
+          .exec<WorkstreamThreadRow>(
+            "SELECT * FROM org_workstream_threads WHERE workstream_id = ?",
+            id,
+          )
+          .toArray()) {
+          if (!linked.has(link.thread_id)) {
+            await db.insert(
+              "workstreamThreads",
+              {
+                ...link,
+                _id: linkId(targetId, link.thread_id),
+                _creationTime: link.linked_at,
+                workstream_id: targetId,
+              },
+              { allowExplicitId: true },
+            );
+            linked.add(link.thread_id);
+          }
+          await db.delete("workstreamThreads", linkId(id, link.thread_id));
+        }
         sql.exec("UPDATE org_mentions SET workstream_id = ? WHERE workstream_id = ?", targetId, id);
-        sql.exec("DELETE FROM org_workstreams WHERE id = ?", id);
+        await db.delete("workstreams", id);
       }
       for (const { title, goal } of merged.otherGoals) {
-        sql.exec(
-          `INSERT INTO org_workstream_items (
-             id, workstream_id, kind, title, body, status,
-             author_user_id, author_display_name, author_avatar_url, created_at, updated_at
-           ) VALUES (?, ?, 'note', ?, ?, NULL, ?, ?, ?, ?, ?)`,
-          `wsi_${randomToken(12)}`,
-          targetId,
-          `Goal of "${title}"`,
-          goal,
-          viewer.userId,
-          viewer.displayName,
-          viewer.avatarUrl,
-          now,
-          now,
+        await db.insert(
+          "workstreamItems",
+          {
+            _id: `wsi_${randomToken(12)}`,
+            _creationTime: now,
+            workstream_id: targetId,
+            kind: "note",
+            title: `Goal of "${title}"`,
+            body: goal,
+            status: null,
+            author_user_id: viewer.userId,
+            author_display_name: viewer.displayName,
+            author_avatar_url: viewer.avatarUrl,
+            created_at: now,
+            updated_at: now,
+            filing_state: "filed",
+            schedule_state: "none",
+          },
+          { allowExplicitId: true },
         );
       }
-      sql.exec(
-        `UPDATE org_workstreams
-         SET goal = ?, project_repos_json = ?, participant_user_ids_json = ?,
-           participant_team_ids_json = ?, updated_at = ?
-         WHERE id = ?`,
-        merged.goal,
-        JSON.stringify(sanitizeWorkstreamProjectRepos(merged.projectRepos)),
-        JSON.stringify(merged.participantUserIds),
-        JSON.stringify(merged.participantTeamIds),
-        now,
-        targetId,
-      );
+      await db.patch("workstreams", targetId, {
+        goal: merged.goal,
+        project_repos_json: JSON.stringify(sanitizeWorkstreamProjectRepos(merged.projectRepos)),
+        participant_user_ids_json: JSON.stringify(merged.participantUserIds),
+        participant_team_ids_json: JSON.stringify(merged.participantTeamIds),
+        updated_at: now,
+      });
     });
+    for (const src of sources) {
+      await this.releaseCoordinator(src.id, parseStoredCoordinator(src.coordinator_json));
+    }
     this.recomputeNextAlarmSync();
     this.tellMachinesOfLinks(this.linkedThreadIdsSync(targetId));
 
     for (const { id } of sources) {
-      this.broadcastEvent(
+      await this.broadcastEvent(
         { type: "workstream.deleted", workstreamId: id, mergedInto: targetId },
         source,
       );
     }
     const detail = (await this.getWorkstream(targetId, viewer))!;
-    this.watches.changed(targetId, "merged", source);
+    await this.watches.changed(targetId, "merged", source);
     this.broadcastWorkstreamThreadsUpdated(targetId, detail.workstream);
     this.broadcastLinkedThreadsAccessUpdated(targetId);
     this.broadcastPeersNow();
     return detail;
   }
 
-  private ensureWorkstreamParticipantSync(wsId: string, userId: string, now: number): void {
+  private async ensureWorkstreamParticipant(
+    db: WorkstreamWriter,
+    wsId: string,
+    userId: string,
+    now: number,
+  ) {
     const cleanUserId = userId.trim();
     if (!cleanUserId) return;
     const wsRow = this.getWorkstreamRowSync(wsId);
@@ -2684,12 +2895,13 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     ) {
       return;
     }
-    this.ctx.storage.sql.exec(
-      "UPDATE org_workstreams SET participant_user_ids_json = ?, updated_at = ? WHERE id = ?",
-      JSON.stringify([...existingParticipants.participantUserIds, cleanUserId]),
-      now,
-      wsId,
-    );
+    await db.patch("workstreams", wsId, {
+      participant_user_ids_json: JSON.stringify([
+        ...existingParticipants.participantUserIds,
+        cleanUserId,
+      ]),
+      updated_at: now,
+    });
   }
 
   private getWorkstreamCheckStatsSync(wsId: string): {
@@ -3018,11 +3230,12 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     return schedule;
   }
 
-  private activateDependentTasksSync(
+  private async activateDependentTasks(
+    db: WorkstreamWriter,
     wsId: string,
     completedItemId: string,
     now: number,
-  ): Array<string> {
+  ): Promise<Array<string>> {
     const dependents = this.ctx.storage.sql
       .exec<WorkstreamItemRow>(
         `SELECT * FROM org_workstream_items
@@ -3056,20 +3269,12 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
         snoozedUntil: null,
         lastNotifiedAt: nextState === "ready" ? now : (depSchedule?.lastNotifiedAt ?? null),
       };
-      this.ctx.storage.sql.exec(
-        `UPDATE org_workstream_items
-         SET schedule_state = ?,
-             due_at = ?,
-             schedule_json = ?,
-             updated_at = ?
-         WHERE workstream_id = ? AND id = ?`,
-        nextState,
-        dueAt,
-        JSON.stringify(nextSchedule),
-        now,
-        wsId,
-        depRow.id,
-      );
+      await db.patch("workstreamItems", depRow.id, {
+        schedule_state: nextState,
+        due_at: dueAt,
+        schedule_json: JSON.stringify(nextSchedule),
+        updated_at: now,
+      });
       activatedIds.push(depRow.id);
     }
     return activatedIds;
@@ -3134,15 +3339,23 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
 
     // 1. Auto-file expired pending suggestions
     const expiredSuggestions = this.ctx.storage.sql
-      .exec<WorkstreamItemRow>(
-        `SELECT * FROM org_workstream_items
+      .exec<Pick<WorkstreamItemRow, "id" | "workstream_id">>(
+        `SELECT id,workstream_id FROM org_workstream_items
          WHERE filing_state = 'pending' AND auto_file_at IS NOT NULL AND auto_file_at <= ?
          ORDER BY auto_file_at ASC, id ASC`,
         now,
       )
       .toArray();
 
-    for (const row of expiredSuggestions) {
+    for (const pending of expiredSuggestions) {
+      const row = this.getWorkstreamItemRowSync(pending.workstream_id, pending.id);
+      if (
+        !row ||
+        row.filing_state !== "pending" ||
+        row.auto_file_at == null ||
+        row.auto_file_at > now
+      )
+        continue;
       const wsRow = this.getWorkstreamRowSync(row.workstream_id);
       if (!wsRow) continue;
       const controllingUserId = this.getControllingUserIdSync(row);
@@ -3152,30 +3365,18 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
         now,
       );
 
-      this.ctx.storage.transactionSync(() => {
-        this.ctx.storage.sql.exec(
-          `UPDATE org_workstream_items
-           SET filing_state = 'filed',
-               auto_file_at = NULL,
-               schedule_json = ?,
-               schedule_state = ?,
-               due_at = ?,
-               depends_on_task_id = ?,
-               updated_at = ?
-           WHERE id = ? AND filing_state = 'pending'`,
-          resolvedSchedule ? JSON.stringify(resolvedSchedule) : null,
-          resolvedSchedule?.state ?? "none",
-          resolvedSchedule?.dueAt ?? null,
-          resolvedSchedule?.dependsOnTaskId ?? null,
-          now,
-          row.id,
-        );
-        this.ctx.storage.sql.exec(
-          "UPDATE org_workstreams SET updated_at = ? WHERE id = ?",
-          now,
-          row.workstream_id,
-        );
-        this.ensureWorkstreamParticipantSync(row.workstream_id, row.author_user_id, now);
+      await this.workstreams.write(async (db) => {
+        await db.patch("workstreamItems", row.id, {
+          filing_state: "filed",
+          auto_file_at: null,
+          schedule_json: resolvedSchedule ? JSON.stringify(resolvedSchedule) : null,
+          schedule_state: resolvedSchedule?.state ?? "none",
+          due_at: resolvedSchedule?.dueAt ?? null,
+          depends_on_task_id: resolvedSchedule?.dependsOnTaskId ?? null,
+          updated_at: now,
+        });
+        await db.patch("workstreams", row.workstream_id, { updated_at: now });
+        await this.ensureWorkstreamParticipant(db, row.workstream_id, row.author_user_id, now);
       });
 
       const updatedRow = this.getWorkstreamItemRowSync(row.workstream_id, row.id);
@@ -3190,19 +3391,19 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
         workstreamId: row.workstream_id,
         itemId: row.id,
       });
-      this.broadcastItem(workstream, item);
+      await this.broadcastItem(workstream, item);
       if (pickupTask) {
-        this.broadcastEvent({ type: "task.updated", task: pickupTask });
+        await this.broadcastEvent({ type: "task.updated", task: pickupTask });
         if (item.schedule?.state === "ready") {
-          this.broadcastEvent({ type: "task.due", task: pickupTask });
+          await this.broadcastEvent({ type: "task.due", task: pickupTask });
         }
       }
     }
 
     // 2. Activate due scheduled tasks in active workstreams
     const dueRows = this.ctx.storage.sql
-      .exec<WorkstreamItemRow>(
-        `SELECT i.*
+      .exec<Pick<WorkstreamItemRow, "id" | "workstream_id">>(
+        `SELECT i.id,i.workstream_id
          FROM org_workstream_items i
          INNER JOIN org_workstreams w ON w.id = i.workstream_id
          WHERE i.filing_state = 'filed'
@@ -3215,7 +3416,16 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       )
       .toArray();
 
-    for (const row of dueRows) {
+    for (const scheduled of dueRows) {
+      const row = this.getWorkstreamItemRowSync(scheduled.workstream_id, scheduled.id);
+      if (
+        !row ||
+        row.schedule_state !== "scheduled" ||
+        row.due_at == null ||
+        row.due_at > now ||
+        this.getWorkstreamRowSync(row.workstream_id)?.status !== "active"
+      )
+        continue;
       const prevSchedule = this.parseScheduleRowSync(row);
       const nextSchedule: WorkstreamTaskSchedule = {
         triggerKind: prevSchedule?.triggerKind ?? "at_time",
@@ -3231,22 +3441,13 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
         lastNotifiedAt: now,
       };
 
-      this.ctx.storage.transactionSync(() => {
-        this.ctx.storage.sql.exec(
-          `UPDATE org_workstream_items
-           SET schedule_state = 'ready',
-               schedule_json = ?,
-               updated_at = ?
-           WHERE id = ? AND schedule_state = 'scheduled'`,
-          JSON.stringify(nextSchedule),
-          now,
-          row.id,
-        );
-        this.ctx.storage.sql.exec(
-          "UPDATE org_workstreams SET updated_at = ? WHERE id = ?",
-          now,
-          row.workstream_id,
-        );
+      await this.workstreams.write(async (db) => {
+        await db.patch("workstreamItems", row.id, {
+          schedule_state: "ready",
+          schedule_json: JSON.stringify(nextSchedule),
+          updated_at: now,
+        });
+        await db.patch("workstreams", row.workstream_id, { updated_at: now });
       });
 
       const updatedRow = this.getWorkstreamItemRowSync(row.workstream_id, row.id);
@@ -3256,17 +3457,17 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       const workstream = this.buildWorkstreamSummarySync(updatedWsRow);
       const pickupTask = this.buildOrgPickupableTaskSync(updatedRow, updatedWsRow);
 
-      this.broadcastItem(workstream, item);
+      await this.broadcastItem(workstream, item);
       if (pickupTask) {
-        this.broadcastEvent({ type: "task.updated", task: pickupTask });
-        this.broadcastEvent({ type: "task.due", task: pickupTask });
+        await this.broadcastEvent({ type: "task.updated", task: pickupTask });
+        await this.broadcastEvent({ type: "task.due", task: pickupTask });
       }
     }
 
     // 3. Expire unlinked stale claims
     const staleClaims = this.ctx.storage.sql
-      .exec<WorkstreamItemRow>(
-        `SELECT * FROM org_workstream_items
+      .exec<Pick<WorkstreamItemRow, "id" | "workstream_id">>(
+        `SELECT id,workstream_id FROM org_workstream_items
          WHERE filing_state = 'filed'
            AND claimed_by_user_id IS NOT NULL
            AND linked_thread_id IS NULL
@@ -3277,28 +3478,28 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       )
       .toArray();
 
-    for (const row of staleClaims) {
+    for (const claimed of staleClaims) {
+      const row = this.getWorkstreamItemRowSync(claimed.workstream_id, claimed.id);
+      if (
+        !row ||
+        row.linked_thread_id != null ||
+        !row.claimed_by_user_id ||
+        row.claim_expires_at == null ||
+        row.claim_expires_at > now
+      )
+        continue;
       const nextStatus = row.status === "in_progress" ? "todo" : row.status;
-      this.ctx.storage.transactionSync(() => {
-        this.ctx.storage.sql.exec(
-          `UPDATE org_workstream_items
-           SET claimed_by_user_id = NULL,
-               claimed_by_display_name = NULL,
-               claimed_by_avatar_url = NULL,
-               claimed_at = NULL,
-               claim_expires_at = NULL,
-               status = ?,
-               updated_at = ?
-           WHERE id = ? AND linked_thread_id IS NULL`,
-          nextStatus,
-          now,
-          row.id,
-        );
-        this.ctx.storage.sql.exec(
-          "UPDATE org_workstreams SET updated_at = ? WHERE id = ?",
-          now,
-          row.workstream_id,
-        );
+      await this.workstreams.write(async (db) => {
+        await db.patch("workstreamItems", row.id, {
+          claimed_by_user_id: null,
+          claimed_by_display_name: null,
+          claimed_by_avatar_url: null,
+          claimed_at: null,
+          claim_expires_at: null,
+          status: nextStatus,
+          updated_at: now,
+        });
+        await db.patch("workstreams", row.workstream_id, { updated_at: now });
       });
 
       const updatedRow = this.getWorkstreamItemRowSync(row.workstream_id, row.id);
@@ -3308,9 +3509,9 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       const workstream = this.buildWorkstreamSummarySync(updatedWsRow);
       const pickupTask = this.buildOrgPickupableTaskSync(updatedRow, updatedWsRow);
 
-      this.broadcastItem(workstream, item);
+      await this.broadcastItem(workstream, item);
       if (pickupTask) {
-        this.broadcastEvent({ type: "task.updated", task: pickupTask });
+        await this.broadcastEvent({ type: "task.updated", task: pickupTask });
       }
     }
 
@@ -3535,41 +3736,36 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     const filingState: WorkstreamTaskFilingState = autoFileDelay > 0 ? "pending" : "filed";
     const autoFileAt = autoFileDelay > 0 ? now + autoFileDelay : null;
 
-    this.ctx.storage.transactionSync(() => {
-      this.ctx.storage.sql.exec(
-        `INSERT INTO org_workstream_items (
-           id, workstream_id, kind, title, body, status,
-           author_user_id, author_display_name, author_avatar_url, created_at, updated_at,
-           prompt, filing_state, auto_file_at, provenance_json, schedule_json,
-           due_at, depends_on_task_id, schedule_state
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        id,
-        wsId,
-        input.kind,
-        title,
-        body,
-        statusCheck.status,
-        authorNormalized.userId,
-        authorNormalized.displayName,
-        authorNormalized.avatarUrl,
-        now,
-        now,
-        prompt,
-        filingState,
-        autoFileAt,
-        provenance ? JSON.stringify(provenance) : null,
-        schedule ? JSON.stringify(schedule) : null,
-        schedule?.dueAt ?? null,
-        schedule?.dependsOnTaskId ?? null,
-        schedule?.state ?? "none",
+    await this.workstreams.write(async (db) => {
+      await db.insert(
+        "workstreamItems",
+        {
+          _id: id,
+          _creationTime: now,
+          workstream_id: wsId,
+          kind: input.kind,
+          title,
+          body,
+          status: statusCheck.status,
+          author_user_id: authorNormalized.userId,
+          author_display_name: authorNormalized.displayName,
+          author_avatar_url: authorNormalized.avatarUrl,
+          created_at: now,
+          updated_at: now,
+          prompt,
+          filing_state: filingState,
+          auto_file_at: autoFileAt,
+          provenance_json: provenance ? JSON.stringify(provenance) : null,
+          schedule_json: schedule ? JSON.stringify(schedule) : null,
+          due_at: schedule?.dueAt ?? null,
+          depends_on_task_id: schedule?.dependsOnTaskId ?? null,
+          schedule_state: schedule?.state ?? "none",
+        },
+        { allowExplicitId: true },
       );
       if (filingState === "filed") {
-        this.ctx.storage.sql.exec(
-          "UPDATE org_workstreams SET updated_at = ? WHERE id = ?",
-          now,
-          wsId,
-        );
-        this.ensureWorkstreamParticipantSync(wsId, authorNormalized.userId, now);
+        await db.patch("workstreams", wsId, { updated_at: now });
+        await this.ensureWorkstreamParticipant(db, wsId, authorNormalized.userId, now);
       }
     });
 
@@ -3590,17 +3786,17 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
         }
         return { item, workstream };
       }
-      this.broadcastItem(workstream, item, source);
+      await this.broadcastItem(workstream, item, source);
       if (pickupTask) {
-        this.broadcastEvent({ type: "task.updated", task: pickupTask });
+        await this.broadcastEvent({ type: "task.updated", task: pickupTask });
         if (item.schedule?.state === "ready") {
-          this.broadcastEvent({ type: "task.due", task: pickupTask });
+          await this.broadcastEvent({ type: "task.due", task: pickupTask });
         }
       }
       return { item, workstream };
     }
 
-    this.broadcastItem(workstream, item, source);
+    await this.broadcastItem(workstream, item, source);
     return { item, workstream };
   }
 
@@ -3730,54 +3926,30 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       kind === "task" && !isPending && existingRow.status !== "done" && nextStatus === "done";
     let activatedDependentIds: Array<string> = [];
 
-    this.ctx.storage.transactionSync(() => {
-      this.ctx.storage.sql.exec(
-        `UPDATE org_workstream_items
-         SET title = ?,
-             body = ?,
-             status = ?,
-             prompt = ?,
-             auto_file_at = ?,
-             provenance_json = ?,
-             schedule_json = ?,
-             due_at = ?,
-             depends_on_task_id = ?,
-             schedule_state = ?,
-             claim_expires_at = ?,
-             completed_by_user_id = ?,
-             completed_by_display_name = ?,
-             completed_by_avatar_url = ?,
-             completed_at = ?,
-             updated_at = ?
-         WHERE workstream_id = ? AND id = ?`,
-        nextTitle,
-        nextBody,
-        nextStatus,
-        nextPrompt,
-        nextAutoFileAt,
-        nextProvenanceJson,
-        nextSchedule ? JSON.stringify(nextSchedule) : null,
-        nextSchedule?.dueAt ?? null,
-        nextSchedule?.dependsOnTaskId ?? null,
-        nextSchedule?.state ?? "none",
-        nextClaimExpiresAt,
-        nextCompletedByUserId,
-        nextCompletedByDisplayName,
-        nextCompletedByAvatarUrl,
-        nextCompletedAt,
-        now,
-        wsId,
-        itemId,
-      );
+    await this.workstreams.write(async (db) => {
+      await db.patch("workstreamItems", itemId, {
+        title: nextTitle,
+        body: nextBody,
+        status: nextStatus,
+        prompt: nextPrompt,
+        auto_file_at: nextAutoFileAt,
+        provenance_json: nextProvenanceJson,
+        schedule_json: nextSchedule ? JSON.stringify(nextSchedule) : null,
+        due_at: nextSchedule?.dueAt ?? null,
+        depends_on_task_id: nextSchedule?.dependsOnTaskId ?? null,
+        schedule_state: nextSchedule?.state ?? "none",
+        claim_expires_at: nextClaimExpiresAt,
+        completed_by_user_id: nextCompletedByUserId,
+        completed_by_display_name: nextCompletedByDisplayName,
+        completed_by_avatar_url: nextCompletedByAvatarUrl,
+        completed_at: nextCompletedAt,
+        updated_at: now,
+      });
       if (transitionedToDone) {
-        activatedDependentIds = this.activateDependentTasksSync(wsId, itemId, now);
+        activatedDependentIds = await this.activateDependentTasks(db, wsId, itemId, now);
       }
       if (!isPending) {
-        this.ctx.storage.sql.exec(
-          "UPDATE org_workstreams SET updated_at = ? WHERE id = ?",
-          now,
-          wsId,
-        );
+        await db.patch("workstreams", wsId, { updated_at: now });
       }
     });
 
@@ -3795,11 +3967,11 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
         }
         return { item, workstream };
       }
-      this.broadcastItem(workstream, item, source);
+      await this.broadcastItem(workstream, item, source);
       if (pickupTask) {
-        this.broadcastEvent({ type: "task.updated", task: pickupTask });
+        await this.broadcastEvent({ type: "task.updated", task: pickupTask });
         if (prevSchedule?.state !== "ready" && item.schedule?.state === "ready") {
-          this.broadcastEvent({ type: "task.due", task: pickupTask });
+          await this.broadcastEvent({ type: "task.due", task: pickupTask });
         }
       }
       for (const depId of activatedDependentIds) {
@@ -3807,18 +3979,18 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
         if (!depRow) continue;
         const depItem = this.mapWorkstreamItemRow(depRow);
         const depPickup = this.buildOrgPickupableTaskSync(depRow, updatedWs);
-        this.broadcastItem(workstream, depItem, source);
+        await this.broadcastItem(workstream, depItem, source);
         if (depPickup) {
-          this.broadcastEvent({ type: "task.updated", task: depPickup });
+          await this.broadcastEvent({ type: "task.updated", task: depPickup });
           if (depItem.schedule?.state === "ready") {
-            this.broadcastEvent({ type: "task.due", task: depPickup });
+            await this.broadcastEvent({ type: "task.due", task: depPickup });
           }
         }
       }
       return { item, workstream };
     }
 
-    this.broadcastItem(workstream, item, source);
+    await this.broadcastItem(workstream, item, source);
     return { item, workstream };
   }
 
@@ -3839,11 +4011,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
           "Only the controlling user or an org admin can dismiss a pending task suggestion.",
         );
       }
-      this.ctx.storage.sql.exec(
-        "DELETE FROM org_workstream_items WHERE workstream_id = ? AND id = ?",
-        wsId,
-        itemId,
-      );
+      await this.workstreams.write((db) => db.delete("workstreamItems", itemId));
       this.recomputeNextAlarmSync();
       this.pushEventToUser(controllingUserId, {
         type: "task.suggestion.removed",
@@ -3857,7 +4025,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
 
     const now = Date.now();
     const affectedDependentIds: string[] = [];
-    this.ctx.storage.transactionSync(() => {
+    await this.workstreams.write(async (db) => {
       const dependents = this.ctx.storage.sql
         .exec<WorkstreamItemRow>(
           `SELECT * FROM org_workstream_items
@@ -3878,41 +4046,25 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
               ...(nextState === "none" ? { dueAt: null } : {}),
             }
           : null;
-        this.ctx.storage.sql.exec(
-          `UPDATE org_workstream_items
-           SET depends_on_task_id = NULL,
-               schedule_state = ?,
-               due_at = ?,
-               schedule_json = ?,
-               updated_at = ?
-           WHERE workstream_id = ? AND id = ?`,
-          nextState,
-          nextSchedule?.dueAt ?? null,
-          nextSchedule ? JSON.stringify(nextSchedule) : null,
-          now,
-          wsId,
-          dep.id,
-        );
+        await db.patch("workstreamItems", dep.id, {
+          depends_on_task_id: null,
+          schedule_state: nextState,
+          due_at: nextSchedule?.dueAt ?? null,
+          schedule_json: nextSchedule ? JSON.stringify(nextSchedule) : null,
+          updated_at: now,
+        });
         if (dep.filing_state === "filed") {
           affectedDependentIds.push(dep.id);
         }
       }
-      this.ctx.storage.sql.exec(
-        "DELETE FROM org_workstream_items WHERE workstream_id = ? AND id = ?",
-        wsId,
-        itemId,
-      );
-      this.ctx.storage.sql.exec(
-        "UPDATE org_workstreams SET updated_at = ? WHERE id = ?",
-        now,
-        wsId,
-      );
+      await db.delete("workstreamItems", itemId);
+      await db.patch("workstreams", wsId, { updated_at: now });
     });
 
     this.recomputeNextAlarmSync();
     const updatedWs = this.getWorkstreamRowSync(wsId)!;
     const workstream = this.buildWorkstreamSummarySync(updatedWs);
-    this.broadcastEvent(
+    await this.broadcastEvent(
       {
         type: "workstream.item.deleted",
         workstreamId: wsId,
@@ -3922,7 +4074,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       source,
     );
     if (existing.kind === "task") {
-      this.broadcastEvent({
+      await this.broadcastEvent({
         type: "task.deleted",
         workstreamId: wsId,
         itemId,
@@ -3933,9 +4085,9 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       if (!depRow) continue;
       const depItem = this.mapWorkstreamItemRow(depRow);
       const depPickup = this.buildOrgPickupableTaskSync(depRow, updatedWs);
-      this.broadcastItem(workstream, depItem, source);
+      await this.broadcastItem(workstream, depItem, source);
       if (depPickup) {
-        this.broadcastEvent({ type: "task.updated", task: depPickup });
+        await this.broadcastEvent({ type: "task.updated", task: depPickup });
       }
     }
     return { itemId, workstream };
@@ -4078,14 +4230,8 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       Math.min(60_000, Math.floor(input.resumeAfterMs ?? 6_000)),
     );
     const nextAutoFileAt = input.paused ? null : now + clampedResume;
-    this.ctx.storage.sql.exec(
-      `UPDATE org_workstream_items
-       SET auto_file_at = ?, updated_at = ?
-       WHERE workstream_id = ? AND id = ? AND filing_state = 'pending'`,
-      nextAutoFileAt,
-      now,
-      wsId,
-      itemId,
+    await this.workstreams.write((db) =>
+      db.patch("workstreamItems", itemId, { auto_file_at: nextAutoFileAt, updated_at: now }),
     );
     this.recomputeNextAlarmSync();
 
@@ -4163,31 +4309,18 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       };
     }
 
-    this.ctx.storage.transactionSync(() => {
-      this.ctx.storage.sql.exec(
-        `UPDATE org_workstream_items
-         SET filing_state = 'filed',
-             auto_file_at = NULL,
-             schedule_json = ?,
-             schedule_state = ?,
-             due_at = ?,
-             depends_on_task_id = ?,
-             updated_at = ?
-         WHERE workstream_id = ? AND id = ?`,
-        nextSchedule ? JSON.stringify(nextSchedule) : null,
-        nextSchedule?.state ?? "none",
-        nextSchedule?.dueAt ?? null,
-        nextSchedule?.dependsOnTaskId ?? null,
-        now,
-        wsId,
-        itemId,
-      );
-      this.ctx.storage.sql.exec(
-        "UPDATE org_workstreams SET updated_at = ? WHERE id = ?",
-        now,
-        wsId,
-      );
-      this.ensureWorkstreamParticipantSync(wsId, row.author_user_id, now);
+    await this.workstreams.write(async (db) => {
+      await db.patch("workstreamItems", itemId, {
+        filing_state: "filed",
+        auto_file_at: null,
+        schedule_json: nextSchedule ? JSON.stringify(nextSchedule) : null,
+        schedule_state: nextSchedule?.state ?? "none",
+        due_at: nextSchedule?.dueAt ?? null,
+        depends_on_task_id: nextSchedule?.dependsOnTaskId ?? null,
+        updated_at: now,
+      });
+      await db.patch("workstreams", wsId, { updated_at: now });
+      await this.ensureWorkstreamParticipant(db, wsId, row.author_user_id, now);
     });
 
     this.recomputeNextAlarmSync();
@@ -4204,10 +4337,10 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
         itemId,
       });
     }
-    this.broadcastItem(workstream, item, source);
-    this.broadcastEvent({ type: "task.updated", task });
+    await this.broadcastItem(workstream, item, source);
+    await this.broadcastEvent({ type: "task.updated", task });
     if (item.schedule?.state === "ready") {
-      this.broadcastEvent({ type: "task.due", task });
+      await this.broadcastEvent({ type: "task.due", task });
     }
     return { ok: true, item, workstream, task };
   }
@@ -4312,42 +4445,24 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
         }
       : null;
 
-    this.ctx.storage.transactionSync(() => {
-      this.ctx.storage.sql.exec(
-        `UPDATE org_workstream_items
-         SET filing_state = 'filed',
-             auto_file_at = NULL,
-             claimed_by_user_id = ?,
-             claimed_by_display_name = ?,
-             claimed_by_avatar_url = ?,
-             claimed_at = ?,
-             claim_expires_at = ?,
-             linked_thread_id = ?,
-             linked_environment_id = ?,
-             status = 'in_progress',
-             schedule_state = ?,
-             schedule_json = ?,
-             updated_at = ?
-         WHERE workstream_id = ? AND id = ?`,
-        actor.userId,
-        actorDisplayName,
-        actor.avatarUrl ?? null,
-        now,
-        claimExpiresAt,
-        linkedThreadId,
-        linkedEnvironmentId,
-        nextScheduleState,
-        nextSchedule ? JSON.stringify(nextSchedule) : null,
-        now,
-        wsId,
-        itemId,
-      );
-      this.ctx.storage.sql.exec(
-        "UPDATE org_workstreams SET updated_at = ? WHERE id = ?",
-        now,
-        wsId,
-      );
-      this.ensureWorkstreamParticipantSync(wsId, actor.userId, now);
+    await this.workstreams.write(async (db) => {
+      await db.patch("workstreamItems", itemId, {
+        filing_state: "filed",
+        auto_file_at: null,
+        claimed_by_user_id: actor.userId,
+        claimed_by_display_name: actorDisplayName,
+        claimed_by_avatar_url: actor.avatarUrl ?? null,
+        claimed_at: now,
+        claim_expires_at: claimExpiresAt,
+        linked_thread_id: linkedThreadId,
+        linked_environment_id: linkedEnvironmentId,
+        status: "in_progress",
+        schedule_state: nextScheduleState,
+        schedule_json: nextSchedule ? JSON.stringify(nextSchedule) : null,
+        updated_at: now,
+      });
+      await db.patch("workstreams", wsId, { updated_at: now });
+      await this.ensureWorkstreamParticipant(db, wsId, actor.userId, now);
     });
 
     this.recomputeNextAlarmSync();
@@ -4364,8 +4479,8 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
         itemId,
       });
     }
-    this.broadcastItem(workstream, item, source);
-    this.broadcastEvent({ type: "task.updated", task });
+    await this.broadcastItem(workstream, item, source);
+    await this.broadcastEvent({ type: "task.updated", task });
     return { ok: true, item, workstream, task };
   }
 
@@ -4397,28 +4512,19 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     }
 
     const now = Date.now();
-    this.ctx.storage.transactionSync(() => {
-      this.ctx.storage.sql.exec(
-        `UPDATE org_workstream_items
-         SET claimed_by_user_id = NULL,
-             claimed_by_display_name = NULL,
-             claimed_by_avatar_url = NULL,
-             claimed_at = NULL,
-             claim_expires_at = NULL,
-             linked_thread_id = NULL,
-             linked_environment_id = NULL,
-             status = 'todo',
-             updated_at = ?
-         WHERE workstream_id = ? AND id = ?`,
-        now,
-        wsId,
-        itemId,
-      );
-      this.ctx.storage.sql.exec(
-        "UPDATE org_workstreams SET updated_at = ? WHERE id = ?",
-        now,
-        wsId,
-      );
+    await this.workstreams.write(async (db) => {
+      await db.patch("workstreamItems", itemId, {
+        claimed_by_user_id: null,
+        claimed_by_display_name: null,
+        claimed_by_avatar_url: null,
+        claimed_at: null,
+        claim_expires_at: null,
+        linked_thread_id: null,
+        linked_environment_id: null,
+        status: "todo",
+        updated_at: now,
+      });
+      await db.patch("workstreams", wsId, { updated_at: now });
     });
 
     this.recomputeNextAlarmSync();
@@ -4428,8 +4534,8 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     const workstream = this.buildWorkstreamSummarySync(wsRow);
     const task = this.buildOrgPickupableTaskSync(updatedRow, wsRow)!;
 
-    this.broadcastItem(workstream, item, source);
-    this.broadcastEvent({ type: "task.updated", task });
+    await this.broadcastItem(workstream, item, source);
+    await this.broadcastEvent({ type: "task.updated", task });
     return { ok: true, item, workstream, task };
   }
 
@@ -4473,48 +4579,30 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     };
     const clearUnlinkedClaim = row.claimed_by_user_id !== null && row.linked_thread_id === null;
 
-    this.ctx.storage.transactionSync(() => {
+    await this.workstreams.write(async (db) => {
       if (clearUnlinkedClaim) {
-        this.ctx.storage.sql.exec(
-          `UPDATE org_workstream_items
-           SET schedule_state = 'scheduled',
-               due_at = ?,
-               schedule_json = ?,
-               claimed_by_user_id = NULL,
-               claimed_by_display_name = NULL,
-               claimed_by_avatar_url = NULL,
-               claimed_at = NULL,
-               claim_expires_at = NULL,
-               status = 'todo',
-               updated_at = ?
-           WHERE workstream_id = ? AND id = ?`,
-          targetUntil,
-          JSON.stringify(nextSchedule),
-          now,
-          wsId,
-          itemId,
-        );
+        await db.patch("workstreamItems", itemId, {
+          schedule_state: "scheduled",
+          due_at: targetUntil,
+          schedule_json: JSON.stringify(nextSchedule),
+          claimed_by_user_id: null,
+          claimed_by_display_name: null,
+          claimed_by_avatar_url: null,
+          claimed_at: null,
+          claim_expires_at: null,
+          status: "todo",
+          updated_at: now,
+        });
       } else {
-        this.ctx.storage.sql.exec(
-          `UPDATE org_workstream_items
-           SET schedule_state = 'scheduled',
-               due_at = ?,
-               schedule_json = ?,
-               status = 'todo',
-               updated_at = ?
-           WHERE workstream_id = ? AND id = ?`,
-          targetUntil,
-          JSON.stringify(nextSchedule),
-          now,
-          wsId,
-          itemId,
-        );
+        await db.patch("workstreamItems", itemId, {
+          schedule_state: "scheduled",
+          due_at: targetUntil,
+          schedule_json: JSON.stringify(nextSchedule),
+          status: "todo",
+          updated_at: now,
+        });
       }
-      this.ctx.storage.sql.exec(
-        "UPDATE org_workstreams SET updated_at = ? WHERE id = ?",
-        now,
-        wsId,
-      );
+      await db.patch("workstreams", wsId, { updated_at: now });
     });
 
     this.recomputeNextAlarmSync();
@@ -4524,8 +4612,8 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     const workstream = this.buildWorkstreamSummarySync(wsRow);
     const task = this.buildOrgPickupableTaskSync(updatedRow, wsRow)!;
 
-    this.broadcastItem(workstream, item, source);
-    this.broadcastEvent({ type: "task.updated", task });
+    await this.broadcastItem(workstream, item, source);
+    await this.broadcastEvent({ type: "task.updated", task });
     return { ok: true, item, workstream, task };
   }
 
@@ -4619,26 +4707,14 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       };
     }
 
-    this.ctx.storage.transactionSync(() => {
-      this.ctx.storage.sql.exec(
-        `UPDATE org_workstream_items
-         SET schedule_state = ?,
-             due_at = ?,
-             schedule_json = ?,
-             updated_at = ?
-         WHERE workstream_id = ? AND id = ?`,
-        nextSchedule.state,
-        nextSchedule.dueAt,
-        JSON.stringify(nextSchedule),
-        now,
-        wsId,
-        itemId,
-      );
-      this.ctx.storage.sql.exec(
-        "UPDATE org_workstreams SET updated_at = ? WHERE id = ?",
-        now,
-        wsId,
-      );
+    await this.workstreams.write(async (db) => {
+      await db.patch("workstreamItems", itemId, {
+        schedule_state: nextSchedule.state,
+        due_at: nextSchedule.dueAt,
+        schedule_json: JSON.stringify(nextSchedule),
+        updated_at: now,
+      });
+      await db.patch("workstreams", wsId, { updated_at: now });
     });
 
     this.recomputeNextAlarmSync();
@@ -4648,10 +4724,10 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     const workstream = this.buildWorkstreamSummarySync(wsRow);
     const task = this.buildOrgPickupableTaskSync(updatedRow, wsRow)!;
 
-    this.broadcastItem(workstream, item, source);
-    this.broadcastEvent({ type: "task.updated", task });
+    await this.broadcastItem(workstream, item, source);
+    await this.broadcastEvent({ type: "task.updated", task });
     if (!paused && nextSchedule.state === "ready") {
-      this.broadcastEvent({ type: "task.due", task });
+      await this.broadcastEvent({ type: "task.due", task });
     }
     return { ok: true, item, workstream, task };
   }
@@ -4694,37 +4770,22 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       : null;
 
     let activatedIds: Array<string> = [];
-    this.ctx.storage.transactionSync(() => {
-      this.ctx.storage.sql.exec(
-        `UPDATE org_workstream_items
-         SET status = 'done',
-             completed_by_user_id = ?,
-             completed_by_display_name = ?,
-             completed_by_avatar_url = ?,
-             completed_at = ?,
-             outcome_summary = ?,
-             schedule_state = 'none',
-             due_at = NULL,
-             schedule_json = ?,
-             claim_expires_at = NULL,
-             updated_at = ?
-         WHERE workstream_id = ? AND id = ?`,
-        actor.userId,
-        actorDisplayName,
-        actor.avatarUrl ?? null,
-        now,
-        outcomeSummary,
-        nextSchedule ? JSON.stringify(nextSchedule) : null,
-        now,
-        wsId,
-        itemId,
-      );
-      activatedIds = this.activateDependentTasksSync(wsId, itemId, now);
-      this.ctx.storage.sql.exec(
-        "UPDATE org_workstreams SET updated_at = ? WHERE id = ?",
-        now,
-        wsId,
-      );
+    await this.workstreams.write(async (db) => {
+      await db.patch("workstreamItems", itemId, {
+        status: "done",
+        completed_by_user_id: actor.userId,
+        completed_by_display_name: actorDisplayName,
+        completed_by_avatar_url: actor.avatarUrl ?? null,
+        completed_at: now,
+        outcome_summary: outcomeSummary,
+        schedule_state: "none",
+        due_at: null,
+        schedule_json: nextSchedule ? JSON.stringify(nextSchedule) : null,
+        claim_expires_at: null,
+        updated_at: now,
+      });
+      activatedIds = await this.activateDependentTasks(db, wsId, itemId, now);
+      await db.patch("workstreams", wsId, { updated_at: now });
     });
 
     this.recomputeNextAlarmSync();
@@ -4734,8 +4795,8 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     const workstream = this.buildWorkstreamSummarySync(wsRow);
     const task = this.buildOrgPickupableTaskSync(updatedRow, wsRow)!;
 
-    this.broadcastItem(workstream, item, source);
-    this.broadcastEvent({ type: "task.updated", task });
+    await this.broadcastItem(workstream, item, source);
+    await this.broadcastEvent({ type: "task.updated", task });
 
     const activatedTasks: WorkstreamItemRecord[] = [];
     for (const depId of activatedIds) {
@@ -4744,11 +4805,11 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       const depItem = this.mapWorkstreamItemRow(depRow);
       activatedTasks.push(depItem);
       const depPickup = this.buildOrgPickupableTaskSync(depRow, wsRow);
-      this.broadcastItem(workstream, depItem, source);
+      await this.broadcastItem(workstream, depItem, source);
       if (depPickup) {
-        this.broadcastEvent({ type: "task.updated", task: depPickup });
+        await this.broadcastEvent({ type: "task.updated", task: depPickup });
         if (depItem.schedule?.state === "ready") {
-          this.broadcastEvent({ type: "task.due", task: depPickup });
+          await this.broadcastEvent({ type: "task.due", task: depPickup });
         }
       }
     }
@@ -4783,27 +4844,31 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     const branch = cleanOptionalId(input.branch);
     const ownerDisplayName = input.ownerDisplayName.trim() || input.ownerUserId;
 
-    const newLink = !this.threadLinksSync(threadId).some((link) => link.workstream_id === wsId);
-    this.ctx.storage.transactionSync(() => {
-      this.ctx.storage.sql.exec(
-        `INSERT INTO org_workstream_threads (
-           workstream_id, thread_id, environment_id, title, owner_user_id, owner_display_name, branch, linked_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT(workstream_id, thread_id) DO UPDATE SET
-           environment_id = COALESCE(excluded.environment_id, org_workstream_threads.environment_id),
-           title = CASE WHEN excluded.title != '' THEN excluded.title ELSE org_workstream_threads.title END,
-           branch = COALESCE(excluded.branch, org_workstream_threads.branch),
-           owner_user_id = excluded.owner_user_id,
-           owner_display_name = excluded.owner_display_name`,
-        wsId,
-        threadId,
-        environmentId,
-        title,
-        input.ownerUserId,
-        ownerDisplayName,
-        branch,
-        now,
-      );
+    const existingLink = this.threadLinksSync(threadId).find((link) => link.workstream_id === wsId);
+    const newLink = !existingLink;
+    await this.workstreams.write(async (db) => {
+      const fields = {
+        environment_id: environmentId ?? existingLink?.environment_id ?? null,
+        title: title || existingLink?.title || "",
+        branch: branch ?? existingLink?.branch ?? null,
+        owner_user_id: input.ownerUserId,
+        owner_display_name: ownerDisplayName,
+      };
+      const id = linkId(wsId, threadId);
+      if (existingLink) await db.patch("workstreamThreads", id, fields);
+      else
+        await db.insert(
+          "workstreamThreads",
+          {
+            _id: id,
+            _creationTime: now,
+            workstream_id: wsId,
+            thread_id: threadId,
+            ...fields,
+            linked_at: now,
+          },
+          { allowExplicitId: true },
+        );
       if (title.length > 0) {
         const existingAccess = this.ctx.storage.sql
           .exec<{ title: string }>(
@@ -4820,11 +4885,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
           );
         }
       }
-      this.ctx.storage.sql.exec(
-        "UPDATE org_workstreams SET updated_at = ? WHERE id = ?",
-        now,
-        wsId,
-      );
+      await db.patch("workstreams", wsId, { updated_at: now });
     });
 
     const updatedAccess = this.readThreadAccessRowSync(threadId);
@@ -4836,11 +4897,11 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     const updatedWs = this.getWorkstreamRowSync(wsId)!;
     const workstream = this.buildWorkstreamSummarySync(updatedWs);
     this.broadcastWorkstreamThreadsUpdated(wsId, workstream);
-    if (newLink) this.watches.changed(wsId, "thread linked", source);
+    if (newLink) await this.watches.changed(wsId, "thread linked", source);
     if (input.followLaunch && source && newLink && existingWs.status !== "archived") {
-      this.watches.watch(wsId, source, threadId);
+      await this.watches.watch(wsId, source, threadId);
       const report = this.threadReports.get(threadId);
-      if (report) this.watches.report(wsId, threadId, report, null, { registering: source });
+      if (report) await this.watches.report(wsId, threadId, report, null, { registering: source });
     }
     this.tellMachinesOfLinks([threadId]);
     return { threads, workstream };
@@ -4860,8 +4921,10 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
 
     const now = Date.now();
     let wasLinked = false;
+    const coordinator = parseStoredCoordinator(existingWs.coordinator_json);
+    const unlinkingCoordinator = coordinator?.threadId === threadId;
     const owners = this.threadLinksSync(threadId).map(({ owner_user_id }) => owner_user_id);
-    this.ctx.storage.transactionSync(() => {
+    await this.workstreams.write(async (db) => {
       const existingLink = this.ctx.storage.sql
         .exec<{ thread_id: string }>(
           "SELECT thread_id FROM org_workstream_threads WHERE workstream_id = ? AND thread_id = ? LIMIT 1",
@@ -4870,21 +4933,19 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
         )
         .toArray()[0];
       wasLinked = Boolean(existingLink);
-      this.ctx.storage.sql.exec(
-        "DELETE FROM org_workstream_threads WHERE workstream_id = ? AND thread_id = ?",
-        wsId,
-        threadId,
-      );
-      this.threadReports.prune();
-      this.ctx.storage.sql.exec(
-        "UPDATE org_workstreams SET updated_at = ? WHERE id = ?",
-        now,
-        wsId,
-      );
+      if (wasLinked) await db.delete("workstreamThreads", linkId(wsId, threadId));
+      await this.threadReports.prune(db);
+      await db.patch("workstreams", wsId, {
+        ...(unlinkingCoordinator ? { coordinator_json: null } : {}),
+        updated_at: now,
+      });
     });
 
+    if (unlinkingCoordinator) {
+      await this.releaseCoordinator(wsId, coordinator);
+    }
     if (wasLinked) {
-      this.watches.unlinked(wsId, threadId, source);
+      await this.watches.unlinked(wsId, threadId, source);
       const accessRecord = this.readThreadAccessRowSync(threadId);
       if (accessRecord) {
         this.broadcastThreadAccessUpdated(accessRecord, { skipPeerBroadcast: true });
@@ -6543,5 +6604,107 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       ...(updatedAccess ? { access: updatedAccess } : {}),
       ...(updatedWorkstream ? { workstream: updatedWorkstream } : {}),
     };
+  }
+
+  async listCloudProjects(
+    viewerUserId: string | null,
+    options?: { readonly includeArchived?: boolean; readonly sinceRevision?: number },
+  ): Promise<ReadonlyArray<CloudProject>> {
+    return this.projects.listSync(this.getOrgId(), viewerUserId, options);
+  }
+
+  async getCloudProject(
+    projectId: string,
+    viewerUserId: string | null,
+  ): Promise<CloudProject | null> {
+    return this.projects.getSync(this.getOrgId(), projectId, viewerUserId);
+  }
+
+  async getCloudProjectsBatch(
+    ids: ReadonlyArray<string>,
+    viewerUserId: string | null,
+  ): Promise<ReadonlyArray<CloudProject | null>> {
+    return this.projects.getBatchSync(this.getOrgId(), ids, viewerUserId);
+  }
+
+  async resolveCloudProjectRepoSlugs(
+    projectIds: ReadonlyArray<string>,
+  ): Promise<ReadonlyArray<string>> {
+    return this.projects.resolveRepoSlugsForProjectIdsSync(projectIds);
+  }
+
+  async createCloudProject(
+    input: CloudProjectCreateInput,
+    actor: { readonly userId: string },
+  ): Promise<{ readonly project: CloudProject; readonly created: boolean }> {
+    const result = await this.projects.create(this.getOrgId(), input, actor);
+    if (result.created) this.broadcastProject(result.project);
+    return result;
+  }
+
+  async updateCloudProject(
+    projectId: string,
+    patch: CloudProjectUpdatePatch,
+    viewerUserId: string,
+  ): Promise<CloudProject | null> {
+    const updated = await this.projects.update(this.getOrgId(), projectId, patch, viewerUserId);
+    if (updated) this.broadcastProject(updated);
+    return updated;
+  }
+
+  async deleteCloudProject(projectId: string): Promise<boolean> {
+    const deleted = await this.projects.delete(projectId);
+    if (deleted) {
+      await this.broadcastEvent({ type: "project.deleted", projectId });
+    }
+    return deleted;
+  }
+
+  async bindCloudProjectCheckout(
+    projectId: string,
+    input: CloudProjectCheckoutBindInput,
+    owner: { readonly userId: string; readonly displayName: string },
+  ): Promise<{
+    readonly project: CloudProject;
+    readonly previousProject: CloudProject | null;
+  } | null> {
+    const result = await this.projects.bindCheckout(this.getOrgId(), projectId, input, owner);
+    if (!result) return null;
+    this.broadcastProject(result.project);
+    if (result.previousProject) this.broadcastProject(result.previousProject);
+    return result;
+  }
+
+  async unbindCloudProjectCheckout(
+    projectId: string,
+    environmentId: string,
+    localProjectId: string,
+    actor: { readonly userId: string; readonly isAdmin: boolean },
+  ): Promise<CloudProject | null> {
+    const updated = await this.projects.unbindCheckout(
+      this.getOrgId(),
+      projectId,
+      environmentId,
+      localProjectId,
+      actor,
+    );
+    if (updated) this.broadcastProject(updated);
+    return updated;
+  }
+
+  async syncMachineCloudProjects(input: {
+    readonly environmentId: string;
+    readonly machineLabel: string | null;
+    readonly ownerUserId: string;
+    readonly ownerDisplayName: string;
+    readonly checkouts: ReadonlyArray<CloudProjectMachineCheckoutInput>;
+  }): Promise<number> {
+    const member = this.readActiveMemberAccessSync(input.ownerUserId);
+    if (!member) return 0;
+    const changed = await this.projects.syncMachineCheckouts(this.getOrgId(), input);
+    for (const project of changed) {
+      this.broadcastProject(project);
+    }
+    return changed.length;
   }
 }

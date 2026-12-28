@@ -537,10 +537,13 @@ export interface ComposerContextAddOptions {
   allowDuplicateReference?: boolean;
   /** `false` to append synchronously instead of asking a mounted editor for its current caret. */
   insertAtCaret?: boolean;
+  /** `false` to keep focus where it is after inserting into the mounted editor. */
+  focus?: boolean;
 }
 
 export type ComposerContextInsertionHandler = (
   references: ReadonlyArray<ComposerContextReference>,
+  options?: { readonly focus?: boolean },
 ) => boolean;
 const contextInsertionHandlers = new Map<string, ComposerContextInsertionHandler>();
 
@@ -806,6 +809,7 @@ interface ComposerDraftStoreState {
     options?: {
       allowDuplicates?: boolean;
       appendReference?: boolean;
+      onCapacityExceeded?: (file: ComposerFileAttachment) => void;
       addition?: AttachmentAddition;
     },
   ) => { addedIds: string[]; committedIds: string[] };
@@ -4000,6 +4004,7 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
           }
           let acceptedIds: string[] = [];
           let committedIds: string[] = [];
+          const capacityRejections: ComposerFileAttachment[] = [];
           set((state) => {
             const existing = state.draftsByThreadKey[threadKey] ?? createEmptyThreadDraft();
             const knownIds = new Set(existing.files.map((file) => file.id));
@@ -4033,6 +4038,7 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
                 existing.images.length + existing.files.length + accepted.length >=
                 PROVIDER_SEND_TURN_MAX_ATTACHMENTS
               ) {
+                capacityRejections.push(file);
                 continue;
               }
               accepted.push(file);
@@ -4074,6 +4080,7 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
               },
             };
           });
+          capacityRejections.forEach((file) => options?.onCapacityExceeded?.(file));
           return { addedIds: acceptedIds, committedIds };
         },
         removeFile: (threadRef, fileId) => {
@@ -4495,21 +4502,32 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
           const placedAtCaret =
             shouldPlaceReference &&
             options?.insertAtCaret !== false &&
-            (contextInsertionHandlers.get(threadKey)?.([reference]) ?? false);
+            (contextInsertionHandlers.get(threadKey)?.(
+              [reference],
+              options?.focus === undefined ? undefined : { focus: options.focus },
+            ) ??
+              false);
           set((state) => {
             const existing = state.draftsByThreadKey[threadKey] ?? createEmptyThreadDraft();
             const reviewComments = existing.reviewComments.filter(
               (entry) => entry.id !== comment.id,
             );
+            const prompt =
+              !shouldPlaceReference || placedAtCaret
+                ? alreadyPresent
+                  ? replaceComposerContextReferences(existing.prompt, (occurrence) =>
+                      occurrence.contextId === reference.contextId
+                        ? formatInlineContextReference(reference)
+                        : occurrence.source,
+                    )
+                  : existing.prompt
+                : appendInlineContextReference(existing.prompt, reference);
             return {
               draftsByThreadKey: {
                 ...state.draftsByThreadKey,
                 [threadKey]: {
                   ...existing,
-                  prompt:
-                    !shouldPlaceReference || placedAtCaret
-                      ? existing.prompt
-                      : appendInlineContextReference(existing.prompt, reference),
+                  prompt,
                   reviewComments: [...reviewComments, { ...comment }],
                 },
               },
@@ -4789,7 +4807,11 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
           for (const record of ownedRecords) {
             if (!persistedById.has(record.id)) persistedById.set(record.id, record);
           }
-          return get().syncPersistedAttachments(threadRef, [...persistedById.values()]);
+          // A reload restores the images in the order of these records.
+          return get().syncPersistedAttachments(
+            threadRef,
+            current.images.flatMap(({ id }) => persistedById.get(id) ?? []),
+          );
         },
         clearComposerContent: (threadRef, options) => {
           const threadKey = resolveComposerDraftKey(get(), threadRef) ?? "";

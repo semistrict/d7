@@ -135,7 +135,7 @@ const QUEUE_READ_ACTIONS = ["list", "read"] as const;
 const QueueTool = Tool.make("t3_queue", {
   ...commandTool,
   description:
-    "Manage a thread's queued turns (`queuedRunId`) and dormant `on_next_turn` messages (`messageId`). Omit `threadId` for this thread. list: delivery order, paged by `cursor` and `limit`. read: up to 16,000 chars of one. edit: replace its `text`; attachments stay on queued turns. cancel. reorder: before `beforeRunId` (or `beforeMessageId` for `on_next_turn`), or to the end with null. promote_to_steer: send a queued turn now as steering to active `targetRunId`. Writes fail once no longer queued/pending.",
+    "Manage a thread's queued turns (`queuedRunId`) and dormant `on_next_turn` messages (`messageId`). Omit `threadId` for this thread. list: send order, paged by `cursor` and `limit`. read: up to 16,000 chars of one. edit: replace its `text`; attachments stay on queued turns. cancel. reorder: before `beforeRunId` (or `beforeMessageId` for `on_next_turn`), or null for end. promote_to_steer: steer with a queued turn now. Writes fail after it leaves the queue.",
   parameters: Schema.Struct({
     action: Schema.Literals([
       ...QUEUE_READ_ACTIONS,
@@ -159,6 +159,7 @@ const QueueTool = Tool.make("t3_queue", {
     Schema.Struct({ items: Schema.Array(queueEntry), nextCursor: Schema.NullOr(NonNegativeInt) }),
     queueEntry,
     OrchestrationV2DispatchCommandResult,
+    Schema.Struct({ delivery: Schema.Literal("steered") }),
   ]),
 }).annotate(Tool.Destructive, true);
 

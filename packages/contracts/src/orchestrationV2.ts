@@ -760,6 +760,8 @@ export const OrchestrationV2AppThread = Schema.Struct({
   persistentIdentity: Schema.optional(Schema.NullOr(PersistentThreadIdentity)),
   /** Pages shown beside this thread; absent reads as none. */
   sidePanels: Schema.optional(ForwardCompatibleArray(ThreadSidePanel)),
+  /** When the last result before the latest quiet scheduled runs came in. Read only while `latestRunQuiet`. */
+  lastResultAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   lastVisitedAt: Schema.NullOr(Schema.DateTimeUtc).pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),
   ),
@@ -838,6 +840,10 @@ export const IDLE_COMPACTION_TEXT = "/compact";
  */
 export const RUN_STOPPED_BY_USER_REASON = "Stopped by user";
 export const RUN_STOPPED_BY_PROVIDER_REASON = "Stopped by the provider";
+
+/** The notice of a turn whose start or end was over the checkpoint size limit. Clients show it translated. */
+export const CHECKPOINT_TOO_LARGE_NOTICE =
+  "Checkpoint skipped: over 256 MB of new data in a project folder. Its changes in this turn can't be shown as a diff, and a rewind may not restore it. To save checkpoints again, add large build or cache folders to .gitignore.";
 
 interface CompactionMessageFields {
   readonly role: string;
@@ -1105,6 +1111,8 @@ export const OrchestrationV2Run = Schema.Struct({
    * the turn started, and their updates must not put an unanswered run back.
    */
   output: Schema.optional(OrchestrationV2RunOutput),
+  /** The run ended on tool calls the provider blocked without asking the user. */
+  permissionDenied: Schema.optional(Schema.Literal(true)),
 });
 export type OrchestrationV2Run = typeof OrchestrationV2Run.Type;
 
@@ -1574,6 +1582,11 @@ export const OrchestrationV2ProviderThread = Schema.Struct({
   pendingBackgroundTasks: Schema.optional(Schema.Array(OrchestrationV2PendingBackgroundTask)).pipe(
     Schema.withDecodingDefault(Effect.succeed([])),
   ),
+  /**
+   * The last rollback left this work running, and no turn has started since. Without it, a
+   * rollback's leftover roster is dead.
+   */
+  rollbackKeptBackgroundWork: Schema.optionalKey(Schema.Literal(true)),
   contextUsage: Schema.optional(Schema.NullOr(ThreadTokenUsageSnapshot)).pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),
   ),
@@ -1593,8 +1606,13 @@ export const OrchestrationV2HistoricalMessage = Schema.Struct({
   text: Schema.String,
   runStatus: Schema.optional(Schema.String),
   usageLimitResume: Schema.optional(Schema.Boolean),
+  /** An agent or scheduled task supplied this user-role prompt. */
+  automatedPrompt: Schema.optional(Schema.Boolean),
   /** Set when the text is a compaction command: false when it was sent with attachments. */
   compactionCommand: Schema.optional(Schema.Boolean),
+  /** What the user attached to the message, kept apart from `text` so it can be left out alone. */
+  attachedComments: Schema.optional(Schema.String),
+  attachedExcerpts: Schema.optional(Schema.String),
   threadId: ThreadId,
   runId: Schema.NullOr(RunId),
   itemId: TurnItemId,
@@ -1684,6 +1702,8 @@ export const OrchestrationV2ProviderTurn = Schema.Struct({
   model: Schema.optional(TrimmedNonEmptyString),
   /** True when the provider dropped this turn's request before persisting it to native history. */
   promptDropped: Schema.optional(Schema.Literal(true)),
+  /** True when the provider ran a command in place of the prompt, so pending history and files are still owed. */
+  contextDeferred: Schema.optional(Schema.Literal(true)),
 });
 export type OrchestrationV2ProviderTurn = typeof OrchestrationV2ProviderTurn.Type;
 
@@ -1736,7 +1756,7 @@ export const OrchestrationV2RuntimeRequest = Schema.Struct({
   responseCapability: Schema.Union([
     Schema.Struct({
       type: Schema.Literal("live"),
-      providerSessionId: ProviderSessionId,
+      providerSessionId: Schema.NullOr(ProviderSessionId),
       supportsFeedback: Schema.optional(Schema.Boolean),
     }),
     Schema.Struct({ type: Schema.Literal("message") }),
@@ -1744,6 +1764,7 @@ export const OrchestrationV2RuntimeRequest = Schema.Struct({
   ]),
   createdAt: Schema.DateTimeUtc,
   resolvedAt: Schema.NullOr(Schema.DateTimeUtc),
+  inactiveAt: Schema.optional(Schema.DateTimeUtc),
   decision: Schema.optional(ProviderApprovalDecision),
   feedback: Schema.optional(Schema.String),
   answers: Schema.optional(ProviderUserInputAnswers),
@@ -1961,12 +1982,14 @@ export const OrchestrationV2UserInputQuestion = Schema.Struct({
   id: TrimmedNonEmptyString,
   header: TrimmedNonEmptyString,
   question: TrimmedNonEmptyString,
+  body: Schema.optional(Schema.String),
   options: Schema.Array(
     Schema.Struct({
       label: TrimmedNonEmptyString,
       description: TrimmedNonEmptyString,
       value: Schema.optional(Schema.String),
       preview: Schema.optional(Schema.String),
+      recommended: Schema.optional(Schema.Boolean),
     }),
   ),
   multiSelect: Schema.optional(Schema.Boolean),
@@ -2971,6 +2994,8 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
   latestRunBackgroundWake: Schema.optional(Schema.Boolean),
   /** The latest run is a completed scheduled task run with no reply. Absent from older servers. */
   latestRunQuiet: Schema.optional(Schema.Boolean),
+  /** The latest run ended on tool calls the provider blocked itself. Absent from older servers. */
+  latestRunPermissionDenied: Schema.optional(Schema.Boolean),
   activeRunId: Schema.NullOr(RunId),
   activityRunStartedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   activityRunStatus: Schema.optional(
@@ -3024,6 +3049,8 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
   toolOverrides: Schema.optional(ThreadToolOverrides),
   /** Persistent agent identity (name, description, avatar seed) injected into all other threads. */
   persistentIdentity: Schema.optional(Schema.NullOr(PersistentThreadIdentity)),
+  /** The result a quiet latest run leaves unread. Absent from older servers. */
+  lastResultAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   lastVisitedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   opens: Schema.optional(LenientThreadOpens),
   titleRegeneration: Schema.optional(
@@ -3038,6 +3065,15 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
   deletedAt: Schema.NullOr(Schema.DateTimeUtc),
 });
 export type OrchestrationV2ThreadShell = typeof OrchestrationV2ThreadShell.Type;
+
+/** The completion that mark-unread rewinds the visit to just before. */
+export const latestResultCompletedAt = (
+  shell: Pick<
+    OrchestrationV2ThreadShell,
+    "latestRunQuiet" | "lastResultAt" | "latestRunCompletedAt"
+  >,
+) =>
+  (shell.latestRunQuiet === true ? shell.lastResultAt : null) ?? shell.latestRunCompletedAt ?? null;
 
 export const OrchestrationV2ThreadShellPatch = Schema.Struct({
   createdBy: Schema.optionalKey(OrchestrationV2ThreadShell.fields.createdBy),
@@ -3071,6 +3107,7 @@ export const OrchestrationV2ThreadShellPatch = Schema.Struct({
   latestRunStopRequested: OrchestrationV2ThreadShell.fields.latestRunStopRequested,
   latestRunBackgroundWake: OrchestrationV2ThreadShell.fields.latestRunBackgroundWake,
   latestRunQuiet: OrchestrationV2ThreadShell.fields.latestRunQuiet,
+  latestRunPermissionDenied: OrchestrationV2ThreadShell.fields.latestRunPermissionDenied,
   activeRunId: Schema.optionalKey(OrchestrationV2ThreadShell.fields.activeRunId),
   activityRunStartedAt: OrchestrationV2ThreadShell.fields.activityRunStartedAt,
   activityRunStatus: OrchestrationV2ThreadShell.fields.activityRunStatus,
@@ -3115,6 +3152,7 @@ export const OrchestrationV2ThreadShellPatch = Schema.Struct({
   group: OrchestrationV2ThreadShell.fields.group,
   persistentIdentity: OrchestrationV2ThreadShell.fields.persistentIdentity,
   toolOverrides: OrchestrationV2ThreadShell.fields.toolOverrides,
+  lastResultAt: OrchestrationV2ThreadShell.fields.lastResultAt,
   lastVisitedAt: OrchestrationV2ThreadShell.fields.lastVisitedAt,
   opens: OrchestrationV2ThreadShell.fields.opens,
   titleRegeneration: OrchestrationV2ThreadShell.fields.titleRegeneration,
@@ -3299,6 +3337,8 @@ export const OrchestrationV2ShellStreamItemBase = Schema.Union([
     sequence: NonNegativeInt,
     location: Schema.Literals(["active", "archive"]),
     threadId: ThreadId,
+    /** Absent for an archived thread, and from servers that do not tell the two apart. */
+    deleted: Schema.optionalKey(Schema.Literal(true)),
   }),
 ]);
 
@@ -3347,6 +3387,7 @@ export const OrchestrationV2AppThreadJson = OrchestrationV2AppThread.mapFields((
   pinnedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
   autoSettleDisabledAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
   activeOrderAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
+  lastResultAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
   lastVisitedAt: Schema.NullOr(Schema.DateTimeUtcFromString).pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),
   ),
@@ -3483,6 +3524,7 @@ export const OrchestrationV2RuntimeRequestJson = OrchestrationV2RuntimeRequest.m
     ...fields,
     createdAt: Schema.DateTimeUtcFromString,
     resolvedAt: Schema.NullOr(Schema.DateTimeUtcFromString),
+    inactiveAt: Schema.optional(Schema.DateTimeUtcFromString),
   }),
 );
 export type OrchestrationV2RuntimeRequestJson = typeof OrchestrationV2RuntimeRequestJson.Type;
@@ -3588,6 +3630,7 @@ export const OrchestrationV2ThreadShellJson = OrchestrationV2ThreadShell.mapFiel
   pinnedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
   autoSettleDisabledAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
   activeOrderAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
+  lastResultAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
   lastVisitedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
   titleRegeneration: Schema.optional(
     Schema.NullOr(
@@ -3889,6 +3932,8 @@ export const OrchestrationV2Command = Schema.Union([
     type: Schema.Literal("thread.guest-share.close"),
     commandId: CommandId,
     threadId: ThreadId,
+    /** The link the owner saw. A newer one on the thread stays open. */
+    shareId: Schema.optional(GuestShareId),
   }),
   Schema.Struct({
     type: Schema.Literal("thread.guest-message.dismiss"),
@@ -3989,6 +4034,13 @@ export const OrchestrationV2Command = Schema.Union([
     threadId: ThreadId,
     persistentIdentity: Schema.optional(Schema.NullOr(PersistentThreadIdentity)),
     patch: Schema.optional(PersistentThreadIdentityPatch),
+  }),
+  Schema.Struct({
+    /** Moves an existing persistent agent identity (and its watches) from sourceThreadId to threadId. */
+    type: Schema.Literal("thread.persistent-identity.assume"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    sourceThreadId: ThreadId,
   }),
   Schema.Struct({
     /** Adds a side panel to the thread, or replaces or removes (null) the one with this id. */
@@ -4446,12 +4498,6 @@ export type OrchestrationV2Command = typeof OrchestrationV2Command.Type;
 // Excluded from dispatchCommand so only the server can send these.
 const OrchestrationV2InternalCommand = Schema.Union([
   Schema.Struct({
-    type: Schema.Literal("thread.persistent-identity.assume"),
-    commandId: CommandId,
-    threadId: ThreadId,
-    sourceThreadId: ThreadId,
-  }),
-  Schema.Struct({
     type: Schema.Literal("thread.mcp-events.sync"),
     commandId: CommandId,
     threadId: ThreadId,
@@ -4761,6 +4807,19 @@ const OrchestrationV2InternalCommand = Schema.Union([
     delivery: Schema.optional(OrchestrationV2SecretRequestDelivery),
     fields: Schema.optional(Schema.Array(OrchestrationV2SecretRequestField)),
     secretStatus: OrchestrationV2SecretRequestStatus,
+  }),
+  /** Internal: opens, defers to message mode, or closes a D7 MCP `ask_user_question` prompt. */
+  Schema.Struct({
+    type: Schema.Literal("user_question.record"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    runId: RunId,
+    nodeId: NodeId,
+    requestId: RuntimeRequestId,
+    turnItemId: TurnItemId,
+    questions: Schema.Array(OrchestrationV2UserInputQuestion),
+    action: Schema.Literals(["open", "defer", "close"]),
+    inactiveAt: Schema.optional(Schema.DateTimeUtc),
   }),
   /** Internal so no client can mark a report sent without it being stored and sent. */
   Schema.Struct({

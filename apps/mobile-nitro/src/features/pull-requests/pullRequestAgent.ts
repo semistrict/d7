@@ -3,6 +3,7 @@ import {
   appendPullRequestAgentPrompt,
   pullRequestAgentThread,
   pullRequestComposerContext,
+  pullRequestTextQuoteContext,
   type PullRequestAgentTask,
 } from "@t3tools/client-runtime/pull-request-agent-tasks";
 import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
@@ -235,5 +236,86 @@ export function usePullRequestAgent(params: PullRequestParams, pr: PullRequestDe
     if (picked) start(task, picked.id);
   };
 
-  return { threads, canAsk, canWatch, disabled, actions, chooseThread, start, choose, openThread };
+  const citeInThread = (thread: LinkedThread | undefined, quote: string, sourceLabel?: string) => {
+    const trimmed = quote.trim();
+    if (pr === null || !canAsk || !trimmed) return;
+    if (connected && thread === undefined && !canCheckout) {
+      alert(
+        mNow(msg("Couldn't open a thread")),
+        mNow(
+          msg`Starting work from this ${select({ term: changeRequestTermKind(changeRequestTerm(pr.provider)) }, { mr: "MR", cr: "change request", other: "PR" })} requires source control write access.`,
+        ),
+      );
+      return;
+    }
+    const ref =
+      thread === undefined
+        ? {
+            environmentId: params.environmentId,
+            threadId: beginNewChatFromPullRequest({
+              environmentId: params.environmentId,
+              projectId: params.projectId,
+              pullRequestReference: pr.url,
+            }).threadId,
+          }
+        : { environmentId: params.environmentId, threadId: thread.id };
+    const context = pullRequestTextQuoteContext({
+      id: randomUUID(),
+      number: pr.number,
+      url: pr.url,
+      sourceLabel,
+      quote: trimmed,
+    });
+    if (!addPullRequestContext(ref, context)) {
+      alert(
+        mNow(msg("Couldn't open a thread")),
+        mNow(msg("Remove some context from this thread's draft, then try again.")),
+      );
+      return;
+    }
+    if (thread === undefined) navigation.push("NewChat");
+    else openThread(thread);
+  };
+
+  const cite = async (quote: string, sourceLabel?: string) => {
+    if (disabled || !canAsk) return;
+    if (!chooseThread) {
+      const thread = pullRequestAgentThread(threads);
+      citeInThread(thread?.archivedAt ? undefined : thread, quote, sourceLabel);
+      return;
+    }
+    const options = [
+      { id: "new", title: mNow(msg("Start a new thread")) },
+      ...threads
+        .filter((thread) => !thread.archivedAt)
+        .map((thread) => {
+          const title = thread.title || mNow(msg("Untitled thread"));
+          return {
+            id: thread.id as string,
+            title: thread.settled ? mNow(msg`${{ title }} · Settled`) : title,
+          };
+        }),
+    ];
+    const index = await chooseOption(
+      mNow(msg("Open thread")),
+      options.map((option) => ({ title: option.title, selected: false })),
+    );
+    const picked = options[index];
+    if (!picked) return;
+    const thread = picked.id === "new" ? undefined : pullRequestAgentThread(threads, picked.id);
+    citeInThread(thread?.archivedAt ? undefined : thread, quote, sourceLabel);
+  };
+
+  return {
+    threads,
+    canAsk,
+    canWatch,
+    disabled,
+    actions,
+    chooseThread,
+    start,
+    choose,
+    cite,
+    openThread,
+  };
 }

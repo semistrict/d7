@@ -29,7 +29,11 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import { RuntimeConnectTunnel } from "../serverRuntimeState.ts";
 import { saveUptime } from "./alwaysOn.ts";
-import { CLOUD_ENDPOINT_RUNTIME_CONFIG } from "./config.ts";
+import {
+  CLOUD_ENDPOINT_RUNTIME_CONFIG,
+  CLOUD_LINK_REVOKED,
+  decodeRuntimeConfig,
+} from "./config.ts";
 import * as ManagedEndpointRuntime from "./ManagedEndpointRuntime.ts";
 
 // cloudflared finds the edge through the SRV record `_v2-origintunneld._tcp.argotunnel.com`,
@@ -61,6 +65,10 @@ const DEAD_CONNECTOR_RESTART_AFTER_MAX = Duration.hours(1);
 // The runtime restarts a connector that is not ready for this long, so one still
 // unconnected by then is stuck, not starting.
 const STALLED_CONNECTOR_AFTER = Duration.minutes(3);
+// The relay trusts the DNS record it stored, so a lost one comes back only when the host asks.
+// Public DNS can repeat a cached "not found" for 30 minutes after that.
+const MISSING_DNS_RECOVER_AFTER = Duration.minutes(5);
+const MISSING_DNS_RECOVER_AGAIN_AFTER = Duration.minutes(30);
 
 export type EndpointProbe =
   | { readonly kind: "status"; readonly status: number; readonly cloudflareError?: string }
@@ -102,21 +110,21 @@ export function classifyReachability(
     fix: string,
     hint: string | null = null,
   ): Unreachable => ({ status: "unreachable", checkedAt, cause, reason, hint, fix });
-  const restart = "Restart T3 Code. If it stays, run `t3 connect` again.";
+  const restart = "Restart D7. If it stays, run `t3 connect` again.";
 
   if (!facts.managedTunnelConfigured) {
     // A running server reads the link `t3 connect` stores only at startup.
     return fail(
       "not_linked",
-      "The server has not set up a T3 Connect tunnel.",
-      "Run `t3 connect`, then restart T3 Code so it applies the link.",
+      "The server has not set up a D7 tunnel.",
+      "Run `t3 connect`, then restart D7 so it applies the link.",
     );
   }
   if (connector === null) {
     return fail(
       "connector_not_running",
       "The tunnel client (cloudflared) is not running.",
-      "Restart T3 Code. If it stays down, check the server log for relay client errors.",
+      "Restart D7. If it stays down, check the server log for relay client errors.",
     );
   }
   const status = endpoint?.kind === "status" ? endpoint.status : null;
@@ -155,15 +163,15 @@ export function classifyReachability(
   if (status === 502) {
     return fail(
       "origin_unreachable",
-      "The tunnel is up, but it cannot reach the T3 server on this machine.",
-      "Restart T3 Code so the tunnel uses the port the server listens on.",
+      "The tunnel is up, but it cannot reach the D7 server on this machine.",
+      "Restart D7 so the tunnel uses the port the server listens on.",
     );
   }
   if (facts.connectorStalled) {
     return fail(
       "connector_not_ready",
       `cloudflared can reach Cloudflare's tunnel port (${TUNNEL_EDGE_PORT}), but has not connected for over 3 minutes.`,
-      "Check relay-client.ndjson in T3 Code's logs folder. If it shows no error, check any antivirus or proxy that inspects TLS.",
+      "Check relay-client.ndjson in D7's logs folder. If it shows no error, check any antivirus or proxy that inspects TLS.",
       "Cloudflare may be rejecting the tunnel, or this machine may be stuck verifying Cloudflare's certificate.",
     );
   }
@@ -187,15 +195,15 @@ export function classifyReachability(
   if (status === 530 && cloudflareError === "1016") {
     return fail(
       "dns_failed",
-      "The T3 Connect address no longer points to this machine's tunnel (Cloudflare error 1016). T3 Connect may have removed this environment.",
-      "Link this environment again. Turn T3 Connect off and on in Settings > Sharing & access, or run `t3 connect link` and then restart T3 Code.",
+      "The D7 address no longer points to this machine's tunnel (Cloudflare error 1016). D7 may have removed this environment.",
+      "Link this environment again. Turn D7 off and on in Settings > Sharing & access, or run `t3 connect link` and then restart D7.",
     );
   }
   if (status !== null) {
     const code = cloudflareError === undefined ? "" : ` (Cloudflare error ${cloudflareError})`;
     return fail(
       "unexpected_response",
-      `The T3 Connect address answered with HTTP ${status}${code}.`,
+      `The D7 address answered with HTTP ${status}${code}.`,
       restart,
     );
   }
@@ -205,7 +213,7 @@ export function classifyReachability(
     if (endpoint.existsPublicly === true) {
       return fail(
         "dns_failed",
-        "The T3 Connect address resolves in public DNS, but this network's DNS still has an old cached answer that it does not exist.",
+        "The D7 address resolves in public DNS, but this network's DNS still has an old cached answer that it does not exist.",
         "Wait. The cached answer usually clears within about 30 minutes.",
         exitNodeHint(exitNode),
       );
@@ -213,20 +221,20 @@ export function classifyReachability(
     if (endpoint.existsPublicly === false) {
       return fail(
         "dns_failed",
-        "The T3 Connect address is missing from public DNS. The relay did not publish it.",
-        restart,
+        "The D7 address is missing from public DNS.",
+        "Wait. D7 asks D7 to publish it again after 5 minutes, and it can take 30 more to appear. If it stays, turn D7 off and on in Settings.",
       );
     }
     return fail(
       "dns_failed",
-      "The T3 Connect address does not resolve from this machine.",
+      "The D7 address does not resolve from this machine.",
       "Check the DNS settings on this machine or its VPN.",
       exitNodeHint(exitNode),
     );
   }
   return fail(
     "timeout",
-    "The T3 Connect address did not answer from this machine.",
+    "The D7 address did not answer from this machine.",
     "Check the network, VPN, or proxy on this machine.",
     exitNodeHint(exitNode),
   );
@@ -251,7 +259,7 @@ function nextNotConnectedSince(
 /** The loud diagnosis the CLI prints and the server logs. */
 export function formatReachabilityFailure(result: Unreachable): string {
   return [
-    "✕ T3 Connect is NOT reachable from other devices",
+    "✕ D7 is NOT reachable from other devices",
     `  ${result.reason}`,
     ...(result.hint ? [`  ${result.hint}`] : []),
     `  Fix: ${result.fix}`,
@@ -367,6 +375,10 @@ const make = Effect.gen(function* () {
     restartAfterMillis: Duration.toMillis(DEAD_CONNECTOR_RESTART_AFTER),
     restartOrder: 0,
   });
+  const missingDnsRef = yield* Ref.make<{ readonly pid: number; readonly since: number } | null>(
+    null,
+  );
+  const missingDnsAskedAtRef = yield* Ref.make(Number.NEGATIVE_INFINITY);
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const hostPlatform = yield* HostProcess.Platform;
   const hostEnv = yield* HostProcess.Environment;
@@ -578,6 +590,44 @@ const make = Effect.gen(function* () {
     );
   });
 
+  const recoverMissingDns = Effect.fnUntraced(function* ({
+    connector,
+    endpoint,
+  }: ReachabilityFacts) {
+    const missing =
+      endpoint?.kind === "dns_failed" &&
+      endpoint.existsPublicly === false &&
+      (connector?.readyConnections ?? 0) > 0;
+    if (connector === null || !missing) return yield* Ref.set(missingDnsRef, null);
+    const { pid } = connector;
+    const now = yield* Clock.currentTimeMillis;
+    const since = yield* Ref.modify(missingDnsRef, (current) => {
+      const streak = current?.pid === pid ? current : { pid, since: now };
+      return [streak.since, streak];
+    });
+    const askedAt = yield* Ref.get(missingDnsAskedAtRef);
+    if (
+      now - since < Duration.toMillis(MISSING_DNS_RECOVER_AFTER) ||
+      now - askedAt < Duration.toMillis(MISSING_DNS_RECOVER_AGAIN_AFTER)
+    ) {
+      return;
+    }
+    const [stored, revoked] = yield* Effect.all([
+      secrets.get(CLOUD_ENDPOINT_RUNTIME_CONFIG),
+      secrets.get(CLOUD_LINK_REVOKED),
+    ]).pipe(Effect.orElseSucceed(() => [Option.none(), Option.none()] as const));
+    const config = Option.flatMap(stored, (bytes) =>
+      decodeRuntimeConfig(new TextDecoder().decode(bytes)),
+    );
+    // An unlink also removes the record.
+    if (Option.isNone(config) || Option.isSome(revoked)) return;
+    // Concurrent checks can both be due; only one asks.
+    const claimed = yield* Ref.modify(missingDnsAskedAtRef, (last) =>
+      last === askedAt ? [true, now] : [false, last],
+    );
+    if (claimed) yield* runtime.requestRecovery(config.value, { dnsMissing: true });
+  });
+
   const runCheck = Effect.fn("ConnectReachability.check")(function* (
     retryNetwork: boolean,
   ): Effect.fn.Return<EnvironmentConnectReachability> {
@@ -622,6 +672,7 @@ const make = Effect.gen(function* () {
       yield* saveUptime(secrets);
     }
     if (previous === null) return result;
+    yield* recoverMissingDns(facts);
     const dead =
       result.status === "unreachable" &&
       result.cause === "no_connector" &&
@@ -668,7 +719,7 @@ const make = Effect.gen(function* () {
       );
     } else {
       yield* Effect.logInfo(
-        `T3 Connect is reachable from other devices. ${formatConnectReachable(result)}`,
+        `D7 is reachable from other devices. ${formatConnectReachable(result)}`,
       );
     }
     return result;

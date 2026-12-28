@@ -884,7 +884,7 @@ export function toolActionLabel(
     case "recheck":
       return msg("Check again");
     case "add":
-      return msg({ context: "verb, adds an agent's MCP server to T3 Code" })`Add`;
+      return msg({ context: "verb, adds an agent's MCP server to D7" })`Add`;
     case "add-copy":
       return msg("Add the agents' own copy");
     case "turn-on":
@@ -1024,6 +1024,20 @@ async function writeCell(
   }
 }
 
+/** Whether `buildToolRows` has nothing left to make the row from once these are removed. */
+export const toolRemovalClearsRow = (row: ToolRow, removed: ReadonlyArray<ToolCell>) =>
+  row.cells.every((cell) => {
+    const { environment, config, project, failures } = cell;
+    if (cell.copies.length > 0 || cell.agentNamesOff.length > 0) return false;
+    if (!removed.includes(cell)) return config === undefined && failures.length === 0;
+    // The server drops the failures of a config that's removed, but not an agent's own.
+    if (failures.some(({ definedBy }) => definedBy === "agent")) return false;
+    if (project !== undefined || environment.settings === null) return true;
+    // `agentNamesOff` leaves out a name for as long as T3 has a server by it.
+    const { [row.name]: _removed, ...mcpServers } = environment.settings.mcpServers;
+    return !isAgentMcpServerOff({ ...environment.settings, mcpServers }, row.name);
+  });
+
 /** The cells "Remove server" clears, and the environments that keep it because they're locked. */
 export function toolRemoval(row: ToolRow, projectSelected: boolean) {
   const added = row.cells.filter((cell) => cell.config !== undefined);
@@ -1031,10 +1045,6 @@ export function toolRemoval(row: ToolRow, projectSelected: boolean) {
   return {
     cells,
     kept: added.filter((cell) => !cells.includes(cell)).map((cell) => cell.environment),
-    /** Nothing is left to show once it's done: no agent has a copy, and none is turned off. */
-    clearsRow:
-      cells.length === added.length &&
-      row.cells.every((cell) => cell.copies.length === 0 && cell.agentNamesOff.length === 0),
   };
 }
 
@@ -1054,10 +1064,10 @@ export function toolRemovalCopy(
             environments: labels(cells.map((cell) => cell.environment)),
           }}`,
         ]
-      : [msg("Agents stop getting it from T3 Code.")]),
+      : [msg("Agents stop getting it from D7.")]),
     ...(kept.length > 0 ? [msg`It stays on: ${{ environments: labels(kept) }}`] : []),
     ...(cells.some((cell) => cell.config?.transport.type === "http")
-      ? [msg("T3 Code signs out unless another configuration uses this sign-in.")]
+      ? [msg("D7 signs out unless another configuration uses this sign-in.")]
       : []),
   ];
 }
@@ -1313,7 +1323,7 @@ export const toolAgentWhere = ({ environments }: ToolAgent): string | Msg =>
 
 /** What the agents section explains: turning a copy off only where the page offers it. */
 export const toolAgentsCopy = (row: ToolRow, projectSelected: boolean): ReadonlyArray<string> => [
-  msg("These are in the agents' own configs, which T3 Code never changes."),
+  msg("These are in the agents' own configs, which D7 never changes."),
   ...(row.cells.some(
     (cell) =>
       cell.config === undefined &&

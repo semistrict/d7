@@ -25,6 +25,7 @@ export type ThreadActionMenuId =
   | GroupMenuId
   | "rename"
   | "regenerate-title"
+  | "restart-persistent-agent"
   | "mark-unread"
   | "organize"
   | "hand-off"
@@ -144,6 +145,8 @@ export interface ThreadActionMenuState {
   readonly canMoveWorkspace?: boolean;
   /** A No project thread with its own folder, on a server that can promote it. */
   readonly canTurnIntoProject?: boolean;
+  /** Top-level thread with a persistent agent identity that can be restarted in a fresh thread. */
+  readonly canRestartPersistentAgent?: boolean;
   /** Only for the open thread's menu: elsewhere these shortcuts would act on another thread. */
   readonly shortcutLabel?: (command: KeybindingCommand) => string | null;
 }
@@ -184,8 +187,8 @@ export function threadActionRequiresOperate(action: ThreadActionMenuId): boolean
 }
 
 /**
- * The server marks unread against the latest run's completion, but a stopped run and a scheduled
- * check that said nothing never read as unread, so neither can be marked unread.
+ * A stopped run and a scheduled check that said nothing have no result of their own to mark
+ * unread, so the menus leave the action out after one.
  */
 export function canMarkLatestRunUnread(
   run: { readonly status: string; readonly completedAt?: string | null } | null | undefined,
@@ -489,6 +492,14 @@ export function buildSidebarThreadMenuItems(
             },
           ]
         : []),
+      ...(state.canRestartPersistentAgent
+        ? [
+            {
+              id: "restart-persistent-agent" as const,
+              label: resolve(msg("Restart in new thread")),
+            },
+          ]
+        : []),
       ...submenuOrSingle(
         {
           id: "organize",
@@ -631,6 +642,15 @@ export function buildThreadActionMenuItems(
               : resolve(msg("Regenerate title")),
             icon: "refresh-cw",
             disabled: state.isRegeneratingTitle,
+          },
+        ]
+      : []),
+    ...(state.canRestartPersistentAgent
+      ? [
+          {
+            id: "restart-persistent-agent" as const,
+            label: resolve(msg("Restart in new thread")),
+            icon: "refresh-cw",
           },
         ]
       : []),

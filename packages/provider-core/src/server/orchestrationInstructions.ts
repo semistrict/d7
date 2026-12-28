@@ -1,3 +1,5 @@
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- prompts are wrapped synchronously; Crypto.digest is effectful.
+import * as NodeCrypto from "node:crypto";
 import type { ProviderInteractionMode } from "@t3tools/contracts/providerPolicy";
 import type { McpToolExposureMode } from "./mcpSession.ts";
 import { AGENT_FEEDBACK_INSTRUCTIONS } from "./runtimeInstructions.ts";
@@ -38,14 +40,15 @@ Ordinary coding tasks need no T3 tools.
 - Fix small findings yourself. Asked for fewer delegates or none: \`task_cancel\` the extras, no replacements.
 - Follow a running delegate's \`next\`. Don't poll it (\`task_status\`, \`sleep\`, watchers, Monitor, ScheduleWakeup). Stop a delegate you replace or no longer need with \`task_cancel\`, never \`t3_thread_interrupt\` on a \`childThreadId\`.
 - Subagent or child: do the work yourself. No subagents unless your task says to.`,
-  `- \`t3_thread_launch\` and \`create_threads\` make new top-level threads, only when the user asks for a new thread. "Subagent", "delegate", and "parallel" never mean one. Worktree thread: set \`workspaceStrategy\`. Honor a requested base. Otherwise independent work uses the default branch as \`remote/branch\` with \`startFromOrigin:true\`; with no remote, use the local default. Required unpublished commits and dependent work use their local base. Shell worktrees don't bind it, and no checkout setup in its prompt. No \`workspaceStrategy\`: project root, not your worktree. A new thread shares your D7 workstream, made if you have none: name the common work in \`workstream.title\`. Unrelated to yours: \`workstream.related:false\`.
-- Given a thread id, \`t3_thread_read\` it before you answer about it. To look back past a compaction, \`t3_thread_read\` this thread (id: \`t3_thread_list\`), never a transcript file, even if the summary names it. Asked to settle a thread, this one too: \`t3_thread_organize\`.
+  `- \`t3_thread_launch\` and \`create_threads\` make new top-level threads, only when the user asks for one. "Subagent", "delegate", and "parallel" never mean one. Worktree thread: set \`workspaceStrategy\` (without it: project root). Base: as asked; dependent or unpublished work: its local branch; else the default branch as \`remote/branch\` with \`startFromOrigin:true\`, or the local one with no remote. No setup in its prompt. A new thread shares your D7 workstream, made if you have none: set \`workstream.title\` and \`workstream.goal\` for the common work. Unrelated to yours: \`workstream.related:false\`.
+- "Create a new worktree and do X there" moves this thread: \`t3_worktree_handoff\`, not \`git worktree add\` (only if already in one or for an extra checkout).
+- Given a thread id, \`t3_thread_read\` it before you answer about it. To look back past a compaction, \`t3_thread_read\` this thread (id: \`t3_thread_list\`), never a transcript file, even if the summary names it. To settle a thread, this one too: \`t3_thread_organize\`.
 - Shared D7 launches wake you on blockers and results. For ongoing workstream events use \`d7_watch_workstream\`. For other threads or groups, use \`t3_thread_watch\`. Handle current results, then end your turn. Never poll. On wake, report within scope. Stop explicit watches when done.
 - Need another thread's answer: \`t3_thread_ask\`, then end your turn; T3 wakes you with it. Asked a question by another thread: \`t3_thread_answer\` before your turn ends, or with \`dismissed:true\` and why.
 - Asked to make a thread a persistent agent (or update/remove its identity): \`t3_thread_identity\`. Only invoke when the user asks.
 - Another machine: \`t3_environment_links\` lists linked ones. Pass its \`environmentId\` and that machine's \`threadId\` to T3 tools. Continuing this thread there: \`t3_thread_handoff\`, not a delegate.
 - Unlinked ("delegate this to my vps"): \`t3_environment_link\` with a \`hint\` from the user's words, never a pairing code in chat.
-- In your reply, mention a thread by its \`link\`, verbatim, never a plain title or bare id.
+- In replies, mention a thread by its \`link\`, verbatim, never a title or bare id.
 - A login, token, PIN, pairing code or sudo password only the user can give: call \`request_secret\`, not a chat ask or a handoff. Not for access you have. If \`sudo -n\` needs a password, reuse this thread's valid sudo file (<24h, same user@host), else \`delivery: "file"\`. \`sudo -S -p '' <cmd> < "$file"\` (other input: file arg). Asked only to schedule: \`schedule_task\` without running its prompt.
 - Adding or changing an MCP server for T3 Code's agents: \`t3_mcp_server_update\`, never settings.json.
 - Workstreams, team rollouts, and follow-up tasks: \`d7_*\` tools, never browser or computer use. Asked to organize threads into workstreams: read \`d7_list_workstreams\` (\`includeThreads:true\`) and \`t3_thread_list\` (\`allProjects:true\` unless scoped), reuse one that fits or \`d7_create_workstream\`, then \`d7_link_workstream_thread\` with all its \`threadIds\` and \`move:true\`. Leave threads with no common work out.
@@ -56,6 +59,10 @@ ${widgetRouting ? WIDGET_ROUTING : ""}${themeRouting ? THEME_ROUTING : ""}- ${
       : `\`t3_theme_set\` also arranges T3 Code's own sidebar thread rows. Asked by name to change what they show: use it`
   }, never settings.json, and T3's source only when asked to edit it. Any other sidebar is the project's: edit its files.
 - T3 tools may load late. Try the name once before calling it absent.`,
+  `### Asking the user
+
+- Whenever you stop to ask the user a question, you MUST call T3 Code's \`ask_user_question\` tool (not a native harness ask tool) instead of ending your turn with a plain-text question in chat. This applies to every user question: choosing next steps ("what next?"), binary confirmations, or open-ended clarifications (offer 2+ concrete choices; an "Other" free-text option is added automatically). Exceptions: the user explicitly told you not to use the tool, \`request_secret\` applies for a secret/credential, or the user dismissed the prompt so you are pausing to discuss.
+- Why: a plain-text question stalls the thread if the user is away. Calling \`ask_user_question\` shows an interactive prompt if they are present and returns \`user_inactive\` after 3 minutes if they are away, so you can call \`record_question_assumption\` (with \`questionId\`, chosen option(s), and reasoning) to keep making progress autonomously when safe, or \`keep_question_open\` and end your turn when their answer is genuinely required.`,
   `### Visuals and preview
 
 - Answer data with a trend or comparison with a chart and show any visual asked for here: pass an HTML file or inline HTML to \`html_preview\`, then \`html_render\`. A screenshot file or text reply doesn't show it. Never start a server for it. Local images: absolute paths, unresized. Page tools write only on user request. Never use them to show results. An image to post, send or use elsewhere: a \`.png\` file path, never \`html_render\`.
@@ -107,9 +114,17 @@ const T3_CODE_ACP_DEFAULT_MODE_INSTRUCTIONS = `## T3 Code interaction mode: Defa
 
 Prefer making reasonable assumptions and carrying out the user's request. Ask a concise question only when a missing user decision would materially change the result. Treat this mode as active until T3 Code supplies a different interaction-mode instruction.`;
 
+const T3_CODE_ACP_DEFAULT_MODE_MCP_INSTRUCTIONS = `## T3 Code interaction mode: Default
+
+Prefer making reasonable assumptions and carrying out the user's request. Ask a concise question only when a missing user decision would materially change the result, and whenever you stop to ask the user a question, call T3 Code's \`ask_user_question\` tool instead of ending your turn with a plain-text question in chat. Treat this mode as active until T3 Code supplies a different interaction-mode instruction.`;
+
 const T3_CODE_ACP_PLAN_MODE_INSTRUCTIONS = `## T3 Code interaction mode: Plan
 
 Investigate with read-only actions and do not edit files or otherwise execute the implementation. Resolve discoverable facts before asking questions. When the requirements are decision complete, return a concrete implementation plan and do not start implementing it. Treat this mode as active until T3 Code supplies a different interaction-mode instruction.`;
+
+const T3_CODE_ACP_PLAN_MODE_MCP_INSTRUCTIONS = `## T3 Code interaction mode: Plan
+
+Investigate with read-only actions and do not edit files or otherwise execute the implementation. Resolve discoverable facts before asking questions, and whenever you stop to ask the user a question, call T3 Code's \`ask_user_question\` tool instead of ending your turn with a plain-text question in chat. When the requirements are decision complete, return a concrete implementation plan and do not start implementing it. Treat this mode as active until T3 Code supplies a different interaction-mode instruction.`;
 
 export interface T3AcpInstructionState {
   readonly interactionMode: ProviderInteractionMode;
@@ -120,10 +135,16 @@ export interface T3AcpInstructionState {
 }
 
 export function t3AcpInstructions(state: T3AcpInstructionState): string {
-  return [
+  const modeInstructions =
     state.interactionMode === "plan"
-      ? T3_CODE_ACP_PLAN_MODE_INSTRUCTIONS
-      : T3_CODE_ACP_DEFAULT_MODE_INSTRUCTIONS,
+      ? state.hasT3Mcp
+        ? T3_CODE_ACP_PLAN_MODE_MCP_INSTRUCTIONS
+        : T3_CODE_ACP_PLAN_MODE_INSTRUCTIONS
+      : state.hasT3Mcp
+        ? T3_CODE_ACP_DEFAULT_MODE_MCP_INSTRUCTIONS
+        : T3_CODE_ACP_DEFAULT_MODE_INSTRUCTIONS;
+  return [
+    modeInstructions,
     ...(state.hasT3Mcp
       ? [
           ...(state.hasBrowserTools ? [T3_CODE_BROWSER_TOOL_INSTRUCTIONS.trim()] : []),
@@ -138,7 +159,21 @@ export function t3AcpInstructions(state: T3AcpInstructionState): string {
   ].join("\n\n");
 }
 
-/** ACP lacks system/developer fields; inject context on first prompt and tool/mode changes. */
+const T3_REQUEST_OPEN = "<user_request>\n";
+const T3_REQUEST_CLOSE = "\n</user_request>\n\n<t3_code_instructions>\n";
+const T3_INSTRUCTIONS_CLOSE = "\n</t3_code_instructions>";
+
+/**
+ * Ends the guidance with its digest. Replay can then tell T3's block from one a user pasted and
+ * edited, also after an update changes the guidance.
+ */
+const signed = (guidance: string) =>
+  `${guidance}\n\n[T3 Code ${NodeCrypto.createHash("sha256").update(guidance).digest("hex").slice(0, 16)}]`;
+
+/**
+ * ACP lacks system/developer fields; inject context on first prompt and tool/mode changes.
+ * The request goes first: Antigravity's compaction keeps only the start of each user message.
+ */
 export function t3AcpPromptWithInstructions(input: {
   readonly prompt: string;
   readonly state: T3AcpInstructionState;
@@ -153,12 +188,13 @@ export function t3AcpPromptWithInstructions(input: {
   ) {
     return input.prompt;
   }
-  return `<t3_code_instructions>\n${t3AcpInstructions(input.state)}\n</t3_code_instructions>\n\n<user_request>\n${input.prompt}\n</user_request>`;
+  return `${T3_REQUEST_OPEN}${input.prompt}${T3_REQUEST_CLOSE}${signed(t3AcpInstructions(input.state))}${T3_INSTRUCTIONS_CLOSE}`;
 }
 
-const T3_PROMPT_START = /^<t3_code(?:_orchestration)?_instructions>/;
+const T3_PROMPT_START = /^<(?:user_request|t3_code(?:_orchestration)?_instructions)>/;
+// Instructions-first: Cursor's envelope, and ACP conversations from before the request went first.
 const T3_PROMPT_INSTRUCTIONS_ENVELOPE =
-  /^<t3_code(?:_orchestration)?_instructions>[\s\S]*?<\/t3_code(?:_orchestration)?_instructions>\s*<user_request>(?:\r?\n([\s\S]*)\r?\n|([\s\S]*))<\/user_request>(?=\s*$|\s*<runtime_info>)/;
+  /^<t3_code(?:_orchestration)?_instructions>[\s\S]*?<\/t3_code(?:_orchestration)?_instructions>\s*<user_request>(?:\r?\n([\s\S]*)\r?\n|([\s\S]*))<\/user_request>(?=\s*$|\s*<runtime_info>)/d;
 const T3_RUNTIME_START = "<runtime_info>In case you're asked: you are running in T3 Code";
 const FEEDBACK_LINES = Object.values(AGENT_FEEDBACK_INSTRUCTIONS).filter((line) => line !== "");
 
@@ -171,6 +207,7 @@ const skipSection = (text: string, open: string, close: string): string | null =
 
 /** Whether `text` is exactly a buildRuntimeInstructions block; a quoted one with more text after is not. */
 function isT3RuntimeBlock(text: string): boolean {
+  if (!text.startsWith(T3_RUNTIME_START)) return false;
   const infoEnd = text.indexOf("</runtime_info>");
   if (infoEnd === -1 || /[\r\n]/.test(text.slice(0, infoEnd))) return false;
   const rest = skipSection(
@@ -189,9 +226,20 @@ function isT3RuntimeBlock(text: string): boolean {
   );
 }
 
-/** Whether text opens like T3's prompt envelope, before its end has been seen. */
-export function startsWithT3PromptInstructions(text: string): boolean {
-  return T3_PROMPT_START.test(text);
+/** The request in T3's request-first envelope; the last close wins because a request can quote an envelope. */
+function requestFirstRange(text: string): readonly [start: number, end: number] | undefined {
+  if (!text.startsWith(T3_REQUEST_OPEN)) return undefined;
+  const end = text.lastIndexOf(T3_REQUEST_CLOSE);
+  if (end < T3_REQUEST_OPEN.length) return undefined;
+  const block = text.slice(end + T3_REQUEST_CLOSE.length);
+  const blockEnd = block.indexOf(T3_INSTRUCTIONS_CLOSE);
+  if (blockEnd === -1) return undefined;
+  const guidanceEnd = block.lastIndexOf("\n\n[T3 Code ", blockEnd);
+  if (guidanceEnd === -1 || block.slice(0, blockEnd) !== signed(block.slice(0, guidanceEnd))) {
+    return undefined;
+  }
+  const rest = block.slice(blockEnd + T3_INSTRUCTIONS_CLOSE.length).trimStart();
+  return rest === "" || isT3RuntimeBlock(rest) ? [T3_REQUEST_OPEN.length, end] : undefined;
 }
 
 /** The display cut can split the envelope or a trailing runtime block. */
@@ -199,22 +247,22 @@ export function mayContainT3PromptInstructions(text: string): boolean {
   return T3_PROMPT_START.test(text) || text.includes(T3_RUNTIME_START);
 }
 
-/** Where the user's text ends before a trailing runtime block, or -1 when the text ends otherwise. */
-export function t3RuntimeSuffixStart(text: string): number {
+/** Where the user's own text sits in an echoed or replayed prompt; all of `text` when T3 added nothing. */
+export function t3UserTextRange(text: string): readonly [start: number, end: number] {
+  const requestFirst = requestFirstRange(text);
+  if (requestFirst !== undefined) return requestFirst;
+  const instructionsFirst = T3_PROMPT_INSTRUCTIONS_ENVELOPE.exec(text)?.indices;
+  const instructionsFirstRequest = instructionsFirst?.[1] ?? instructionsFirst?.[2];
+  if (instructionsFirstRequest !== undefined) return instructionsFirstRequest;
+  // ACP can append changed runtime instructions to a plain follow-up without a separator.
   const start = text.lastIndexOf(T3_RUNTIME_START);
-  if (start === -1 || !isT3RuntimeBlock(text.slice(start))) return -1;
-  return text.slice(0, start).replace(/(?:^\s+|\r?\n)$/, "").length;
+  if (start === -1 || !isT3RuntimeBlock(text.slice(start))) return [0, text.length];
+  return [0, text.slice(0, start).replace(/(?:^\s+|\r?\n)$/, "").length];
 }
 
 /** Unwraps T3's prompt envelope and drops its runtime block when a provider echoes or replays a user prompt. */
 export function stripT3PromptInstructions(text: string): string {
-  if (T3_PROMPT_START.test(text)) {
-    const match = T3_PROMPT_INSTRUCTIONS_ENVELOPE.exec(text);
-    return match?.[1] ?? match?.[2] ?? text;
-  }
-  // ACP can append changed runtime instructions to a plain follow-up without a separator.
-  const end = t3RuntimeSuffixStart(text);
-  return end === -1 ? text : text.slice(0, end);
+  return text.slice(...t3UserTextRange(text));
 }
 
 const orchestrationInstructions = (hasDeviceTools: boolean, hasBrowserTools: boolean) =>

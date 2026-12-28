@@ -29,7 +29,7 @@ export const DOCKYARD_CALL_PATH = "/_d7/call";
 /** Their own words, because the cloud answers them for every socket of a machine, browsers' too. */
 export const DOCKYARD_THREADS_PING = "d7-threads-ping";
 export const DOCKYARD_THREADS_PONG = "d7-threads-pong";
-export const DOCKYARD_PROTOCOL_VERSION = 1;
+export const DOCKYARD_PROTOCOL_VERSION = 2;
 
 export const DOCKYARD_THREAD_TOOLS_PATH = "/api/dockyard/thread-tools";
 export const DockyardThreadTool = Schema.Struct({
@@ -66,9 +66,31 @@ const AgentLimits = Schema.Struct({
   interactionMode: ProviderInteractionMode,
 });
 
+/** Conditional deliveries are offered without content before the cloud authorizes dispatch. */
+export const DeliveryPolicy = Schema.Union([
+  Schema.Struct({ event: Schema.Literals(["question", "intervention", "agent_message"]) }),
+  Schema.Struct({ event: Schema.Literals(["memory", "agent"]), runId: TrimmedNonEmptyString }),
+  Schema.Struct({
+    event: Schema.Literal("ci_failure"),
+    expiresAt: PositiveInt,
+    pullRequest: Schema.Struct({ url: TrimmedNonEmptyString, headSha: TrimmedNonEmptyString }),
+  }),
+  Schema.Struct({
+    event: Schema.Literal("launch"),
+    title: TrimmedNonEmptyString,
+    base: TrimmedNonEmptyString,
+  }),
+]);
+export type DeliveryPolicy = typeof DeliveryPolicy.Type;
+
+export const launchThreadId = (deliveryId: string) =>
+  ThreadId.make("d7:launch:" + deliveryId.slice(deliveryId.lastIndexOf(":") + 1));
+
 /** A message for a thread. The cloud repeats it until the machine confirms it, under the same id. */
 export const Delivery = Schema.Struct({
   id: DeliveryId,
+  policy: Schema.optional(DeliveryPolicy),
+  dispatchUntil: Schema.optional(PositiveInt),
   threadId: ThreadId,
   text: Schema.String,
   /** "auto" may join the turn that runs; "queue" always starts a turn after it. */
@@ -180,6 +202,11 @@ export type DescribedThread = typeof DescribedThread.Type;
 
 export const MachineFrame = Schema.Union([
   Schema.Struct({
+    type: Schema.Literal("availability"),
+    deliveryId: DeliveryId,
+    ready: Schema.Boolean,
+  }),
+  Schema.Struct({
     type: Schema.Literal("hello"),
     protocol: Schema.Int,
   }),
@@ -206,7 +233,17 @@ export const MachineFrame = Schema.Union([
 ]);
 export type MachineFrame = typeof MachineFrame.Type;
 
+/** Delivered until acknowledged, separately from messages so older machines never start a turn. */
+export const RetireCoordinator = Schema.Struct({
+  type: Schema.Literal("retire-coordinator"),
+  id: DeliveryId,
+  threadId: ThreadId,
+  workstreamId: TrimmedNonEmptyString,
+});
+export type RetireCoordinator = typeof RetireCoordinator.Type;
+
 export const CloudFrame = Schema.Union([
+  RetireCoordinator,
   /** Everything the machine should do for the cloud now, so nothing missed while apart matters. */
   Schema.Struct({
     type: Schema.Literal("welcome"),
@@ -223,6 +260,20 @@ export const CloudFrame = Schema.Union([
     type: Schema.Literal("follow"),
     threadIds: Schema.Array(ThreadId),
     describe: Schema.optional(Schema.Array(DescribedThread)),
+  }),
+  Schema.Struct({
+    type: Schema.Literal("offer"),
+    deliveryId: DeliveryId,
+    threadId: ThreadId,
+    event: Schema.Literals([
+      "question",
+      "intervention",
+      "agent_message",
+      "memory",
+      "agent",
+      "ci_failure",
+      "launch",
+    ]),
   }),
   Schema.Struct({ type: Schema.Literal("deliver"), delivery: Delivery }),
 ]);

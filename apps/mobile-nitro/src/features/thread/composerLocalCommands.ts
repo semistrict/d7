@@ -72,7 +72,7 @@ export function useComposerLocalCommands(
     hasThread ? environmentThreadShells.threadShellAtom(threadRef) : NO_SHELL,
   );
   const worktreePending = useAtomValue(
-    hasThread ? environmentThreadDetails.threadAtom(threadRef) : NO_SHELL,
+    hasThread ? environmentThreadDetails.threadOutlineAtom(threadRef) : NO_SHELL,
     (thread) =>
       thread
         ? orchestrationV2WorktreePending(
@@ -125,7 +125,7 @@ export function useComposerLocalCommands(
         : shell === null || config === null
           ? m(msg("Side chats are not ready yet. Try again in a moment."))
           : config.environment.capabilities.sideChats !== true
-            ? m(msg`Update this environment's ${{ product: "T3 Code" }} server to use side chats.`)
+            ? m(msg`Update this environment's ${{ product: "D7" }} server to use side chats.`)
             : worktreePending
               ? m(msg("Available once the thread's worktree is set up."))
               : null;

@@ -345,6 +345,13 @@ describe("getThreadListOrderedSection", () => {
         pinnedAt: NOW,
         pinOrderKey: "f",
         activeOrderKey: "t",
+        group: { id: "g", name: "Group" },
+      }),
+      // Listed under Pinned with its group, so neither section can move it.
+      makeThread({
+        id: ThreadId.make("pinned-group-member"),
+        title: "Pinned group member",
+        group: { id: "g", name: "Group" },
       }),
       makeThread({ id: ThreadId.make("settled"), title: "Settled", settledOverride: "settled" }),
       makeThread({ id: ThreadId.make("archived"), title: "Archived", archivedAt: NOW }),
@@ -1629,8 +1636,8 @@ describe("thread multi-select state and bulk action planning", () => {
   });
 });
 
-describe("persistent identity threads appear below pins regardless of status", () => {
-  it("renders settled and snoozed persistent agents right after pins and above active threads", () => {
+describe("persistent identity threads", () => {
+  it("keeps settled agents in Settled and snoozed agents below pins", () => {
     const threads = [
       makeThread({ id: ThreadId.make("active"), title: "Normal active" }),
       makeThread({
@@ -1675,11 +1682,11 @@ describe("persistent identity threads appear below pins regardless of status", (
     expect(layout.items.map((item) => [item.thread.id, item.variant] as const)).toEqual([
       ["pinned", "card"],
       ["agent-snoozed", "card"],
-      ["agent-settled", "card"],
       ["active", "card"],
+      ["agent-settled", "slim"],
       ["normal-settled", "slim"],
     ]);
-    expect(layout.settledCount).toBe(1);
+    expect(layout.settledCount).toBe(2);
     expect(layout.snoozedCount).toBe(0);
   });
 });

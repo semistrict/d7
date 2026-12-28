@@ -63,6 +63,14 @@ import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
 import { cn } from "~/lib/utils";
 import { textDirection } from "~/textDirection";
 import { LRUCache } from "~/lib/lruCache";
+import { issueTextQuoteContext } from "@t3tools/client-runtime/pull-request-agent-tasks";
+import type { ShortcutMatchContext } from "~/keybindings";
+import { reviewCommentFromRecord } from "~/lib/composerContextRecords";
+import { randomUUID } from "~/lib/utils";
+import {
+  ProseSelectionToolbar,
+  type RightPanelSelectionQuoteActions,
+} from "../chat/ProseSelectionToolbar";
 import { PullRequestMetaRow, PullRequestSection } from "../pullRequest/PullRequestSummaryTab";
 import { holdScrollTop } from "../pullRequest/holdLinkedNodeInView";
 import { toastManager } from "../ui/toast";
@@ -452,6 +460,8 @@ export function IssueDetailPanel({
   url,
   threadRef = null,
   listEntry = null,
+  getShortcutContext,
+  selectionQuoteActions,
   onSelectPullRequest,
   onSelectIssue,
 }: {
@@ -462,6 +472,8 @@ export function IssueDetailPanel({
   /** The list row this issue was opened from, shown until the detail arrives. */
   listEntry?: IssueListEntry | null;
   threadRef?: ScopedThreadRef | null;
+  getShortcutContext?: ((target?: EventTarget | null) => ShortcutMatchContext) | undefined;
+  selectionQuoteActions?: RightPanelSelectionQuoteActions | undefined;
   /** Opens a linked change request beside this one; absent, the link goes to the host. */
   onSelectPullRequest?: ((reference: PullRequestRef) => void) | undefined;
   /** Opens a referenced issue beside this one; absent, the link goes to the host. */
@@ -503,6 +515,7 @@ export function IssueDetailPanel({
           detail.url,
         ]);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const [scrollElement, setScrollElement] = useState<HTMLDivElement | null>(null);
   const restoringScroll = useRef(false);
   const editTitleButtonRef = useRef<HTMLButtonElement>(null);
   const titleFormRef = useRef<HTMLFormElement>(null);
@@ -710,7 +723,10 @@ export function IssueDetailPanel({
   return (
     <div className="relative flex h-full min-h-0 flex-col">
       <div
-        ref={scrollRef}
+        ref={(element) => {
+          scrollRef.current = element;
+          setScrollElement(element);
+        }}
         onScroll={(event) => {
           if (scrollKey !== null && !restoringScroll.current) {
             issueScrollPositions.set(
@@ -880,21 +896,21 @@ export function IssueDetailPanel({
           }
         >
           <div className="flex flex-col gap-2">
-            {editing === "body" ? (
-              <PullRequestMarkdownEditor
-                value={detail.body}
-                cwd={cwd}
-                environmentId={environmentId}
-                threadRef={threadRef}
-                label={gt`Description`}
-                completionScope={null}
-                saving={saving}
-                allowEmpty
-                onSave={(next) => void save({ body: next })}
-                onCancel={() => cancelEditing("body")}
-              />
-            ) : (
-              <PullRequestMarkdownContext value={markdownContext}>
+            <PullRequestMarkdownContext value={markdownContext}>
+              {editing === "body" ? (
+                <PullRequestMarkdownEditor
+                  value={detail.body}
+                  cwd={cwd}
+                  environmentId={environmentId}
+                  threadRef={threadRef}
+                  label={gt`Description`}
+                  completionScope={null}
+                  saving={saving}
+                  allowEmpty
+                  onSave={(next) => void save({ body: next })}
+                  onCancel={() => cancelEditing("body")}
+                />
+              ) : (
                 <PullRequestMarkdown
                   text={
                     detail.body.trim().length > 0 ? detail.body : gt`_No description provided._`
@@ -902,9 +918,11 @@ export function IssueDetailPanel({
                   cwd={cwd}
                   environmentId={environmentId}
                   threadRef={threadRef}
+                  quoteSourceLabel="description"
+                  citeable={detail.body.trim().length > 0}
                 />
-              </PullRequestMarkdownContext>
-            )}
+              )}
+            </PullRequestMarkdownContext>
             {detail.reactions !== undefined ? (
               <IssueReactionBar
                 reactions={detail.reactions}
@@ -1075,6 +1093,9 @@ export function IssueDetailPanel({
                       cwd={cwd}
                       environmentId={environmentId}
                       threadRef={threadRef}
+                      quoteSourceLabel={
+                        item.comment.author ? `@${item.comment.author.login}` : "comment"
+                      }
                     />
                   </PullRequestMarkdownContext>
                   {item.comment.reactions !== undefined ? (
@@ -1107,6 +1128,27 @@ export function IssueDetailPanel({
           </div>
         </PullRequestSection>
       </div>
+
+      {selectionQuoteActions ? (
+        <ProseSelectionToolbar
+          viewport={scrollElement}
+          environmentId={environmentId}
+          projectId={reference.projectId}
+          getShortcutContext={getShortcutContext}
+          actions={selectionQuoteActions}
+          buildQuote={({ text, sourceLabel }) =>
+            reviewCommentFromRecord(
+              issueTextQuoteContext({
+                id: `issue-quote:${detail.url}:${randomUUID()}`,
+                key: detail.key,
+                url: detail.url,
+                sourceLabel,
+                quote: text,
+              }),
+            )
+          }
+        />
+      ) : null}
 
       {detail.capabilities.comment ? (
         <IssueCommentComposer

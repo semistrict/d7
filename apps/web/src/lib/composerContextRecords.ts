@@ -41,6 +41,8 @@ import {
   clampReviewCommentSectionId,
   clampReviewCommentShortString,
   clampReviewCommentText,
+  isTextQuoteReviewComment,
+  textQuoteReviewCommentLabel,
 } from "@t3tools/shared/reviewCommentFormat";
 
 import {
@@ -118,6 +120,9 @@ export function reviewCommentContextLabel(
   const pullRequestNumber = pullRequestContextNumber(comment);
   if (isPullRequestSummaryContext(comment) && pullRequestNumber !== null) {
     return `#${pullRequestNumber}`;
+  }
+  if (isTextQuoteReviewComment(comment)) {
+    return textQuoteReviewCommentLabel(comment);
   }
   const diffRange = /^([+-]?)(\d+)(?: to \1(\d+))?$/u.exec(comment.rangeLabel);
   const rangeLabel = diffRange

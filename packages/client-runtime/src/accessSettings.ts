@@ -58,7 +58,7 @@ export const ACCESS_SETTINGS: ReadonlyArray<{
   {
     id: "approval",
     label: msg("Require approval"),
-    description: msg("New T3 Connect devices wait"),
+    description: msg("New D7 devices wait"),
   },
   {
     id: "tunnel",
@@ -507,7 +507,7 @@ export function createAccessSettingWriter(app: {
     }
     const { link, relayProviderKind } = current;
     if (link === null) {
-      return { refused: msg("Wait until the current T3 Connect settings can be read.") };
+      return { refused: msg("Wait until the current D7 settings can be read.") };
     }
     const hasScope = (scope: NonNullable<AccessEnvironment["scopes"]>[number]) =>
       read(environmentId)?.environment.scopes?.includes(scope) === true;

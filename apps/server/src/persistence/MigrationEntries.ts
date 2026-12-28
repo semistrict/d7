@@ -533,13 +533,37 @@ export const migrationEntries = [
     "LatestAuthoredMessageIndex",
     () => import("./Migrations/192_LatestAuthoredMessageIndex.ts"),
   ],
+  [193, "UserQuestions", () => import("./Migrations/193_UserQuestions.ts")],
+  [
+    194,
+    "UserQuestionsWaitingReason",
+    () => import("./Migrations/194_UserQuestionsWaitingReason.ts"),
+  ],
+  [195, "FewerEventIndexWrites", () => import("./Migrations/195_FewerEventIndexWrites.ts")],
+  [196, "ResumingMessageIndex", () => import("./Migrations/196_ResumingMessageIndex.ts")],
+  [
+    197,
+    "RunningNativeSubagentIndex",
+    () => import("./Migrations/197_RunningNativeSubagentIndex.ts"),
+  ],
+  [
+    198,
+    "RefreshMultilineInlineCodeSearchText",
+    () => import("./Migrations/198_RefreshMultilineInlineCodeSearchText.ts"),
+  ],
+  [
+    199,
+    "SharedSessionSubagentIndexes",
+    () => import("./Migrations/199_SharedSessionSubagentIndexes.ts"),
+  ],
+  [200, "LaunchNotices", () => import("./Migrations/200_LaunchNotices.ts")],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);
 
 export const LONG_MIGRATION_IDS: ReadonlySet<number> = new Set([
   60, 62, 64, 66, 68, 69, 72, 73, 81, 82, 85, 86, 88, 92, 94, 95, 99, 130, 133, 134, 142, 152, 156,
-  164, 166, 168, 171, 187, 192,
+  164, 166, 168, 171, 187, 192, 195, 196, 198,
 ]);
 
 export const LATEST_DEADLINE_BREAKING_MIGRATION_ID = 142;
@@ -565,7 +589,7 @@ export function checkMigrationHistory(
   );
   if (unknown) {
     return {
-      reason: `This T3 Code build does not support database migration ${unknown.id}_${unknown.name}. Its latest migration is ${BUILD_MIGRATION_HEAD}. Start the build that wrote the database or update to a release that includes this migration.`,
+      reason: `This D7 build does not support database migration ${unknown.id}_${unknown.name}. Its latest migration is ${BUILD_MIGRATION_HEAD}. Start the build that wrote the database or update to a release that includes this migration.`,
     };
   }
 

@@ -63,6 +63,7 @@ import { buildPhysicalToLogicalProjectKeyMap } from "../sidebarProjectGrouping";
 import { threadRuntimeCanArchive } from "@t3tools/client-runtime/state/models";
 import { useCopyToClipboard } from "./useCopyToClipboard";
 import { useNewThreadHandler } from "./useHandleNewThread";
+import { useRestartPersistentAgent } from "./useRestartPersistentAgent";
 import { useClientSettings } from "./useSettings";
 import { canTurnThreadIntoProject, useThreadActions } from "./useThreadActions";
 
@@ -78,6 +79,7 @@ function failureToast(title: string, error: unknown, m: M) {
 
 export function useThreadActionMenu(input: {
   readonly threadRef: ScopedThreadRef | null;
+  /** Null where the caller has no project at hand; the thread's own is then looked up. */
   readonly projectCwd: string | null;
   /** Omitted where no inline title editor is rendered; the rename item is then disabled. */
   readonly onStartRename?: (() => void) | undefined;
@@ -109,6 +111,7 @@ export function useThreadActionMenu(input: {
     reportFailure: false,
   });
   const handleNewThread = useNewThreadHandler();
+  const restartPersistentAgent = useRestartPersistentAgent();
   const confirmThreadDelete = useClientSettings((s) => s.confirmThreadDelete);
   const confirmThreadArchive = useClientSettings((s) => s.confirmThreadArchive);
   const timestampFormat = useClientSettings((s) => s.timestampFormat);
@@ -173,6 +176,11 @@ export function useThreadActionMenu(input: {
         canContinueElsewhere:
           threadCanStartHandoff(thread.handoff) && readCanMoveThreads(threadRef.environmentId),
         canTurnIntoProject: canTurnThreadIntoProject(threadRef),
+        canRestartPersistentAgent:
+          thread.persistentIdentity != null &&
+          thread.lineage.parentThreadId == null &&
+          thread.handoff?.state !== "departing" &&
+          thread.handoff?.state !== "departed",
         ...(shortcutLabel ? { shortcutLabel } : {}),
       },
       m,
@@ -229,6 +237,9 @@ export function useThreadActionMenu(input: {
       switch (action) {
         case "group":
           openThreadGroupDialog({ kind: "add", threads: [thread] });
+          return;
+        case "restart-persistent-agent":
+          void restartPersistentAgent(thread);
           return;
         case "ungroup":
           void setThreadGroups(ungrouped([thread]));
@@ -358,7 +369,14 @@ export function useThreadActionMenu(input: {
           return;
         }
         case "copy-path": {
-          const workspacePath = thread.worktreePath ?? projectCwd;
+          const workspacePath =
+            thread.worktreePath ??
+            projectCwd ??
+            readProjects().find(
+              (candidate) =>
+                candidate.environmentId === thread.environmentId &&
+                candidate.id === thread.projectId,
+            )?.workspaceRoot;
           if (!workspacePath) {
             toastManager.add(
               stackedThreadToast({

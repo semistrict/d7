@@ -1,5 +1,9 @@
 import { DurableObject } from "cloudflare:workers";
-import type { DeliveryOutcome } from "@t3tools/contracts/dockyardProtocol";
+import {
+  launchThreadId,
+  type DeliveryPolicy,
+  type DeliveryOutcome,
+} from "@t3tools/contracts/dockyardProtocol";
 import { runSqlMigrations } from "../db/migrate.ts";
 import type { AppEnv } from "../env.ts";
 import { sha256Hex } from "../lib/crypto.ts";
@@ -18,6 +22,8 @@ type Grant = {
   org: string | null;
   owner: string | null;
   revoked: number;
+  notifications: number;
+  launches: number;
 };
 type Row = {
   id: string;
@@ -30,9 +36,21 @@ type Row = {
   reason: string | null;
   body: string | null;
   attempts: number;
+  policy: string | null;
+  validated_until: number | null;
 };
+function policyOf(row: Row): DeliveryPolicy | undefined {
+  return row.policy ? (JSON.parse(row.policy) as DeliveryPolicy) : undefined;
+}
 function receipt(row: Row) {
-  return { id: row.id, status: row.status, ...(row.reason ? { reason: row.reason } : {}) };
+  const launched = row.status === "accepted" && policyOf(row)?.event === "launch";
+  return {
+    id: row.id,
+    status: row.status,
+    ...(row.status === "queued" && row.validated_until === 0 ? { validationRequired: true } : {}),
+    ...(launched ? { threadId: launchThreadId(row.id), environmentId: row.environment } : {}),
+    ...(row.reason ? { reason: row.reason } : {}),
+  };
 }
 function destination(grant: Grant): Destination | null {
   return grant.org && grant.owner && !grant.revoked
@@ -56,6 +74,15 @@ export class IntegrationDO extends DurableObject<AppEnv> {
        attempts INTEGER NOT NULL DEFAULT 0, retry_at INTEGER)`,
           "CREATE INDEX IF NOT EXISTS due ON receipts(retry_at) WHERE retry_at IS NOT NULL",
           "CREATE INDEX IF NOT EXISTS waiting ON receipts(thread,position) WHERE status='queued'",
+        ],
+      },
+      {
+        id: "002_notifications",
+        statements: [
+          "ALTER TABLE grant_record ADD COLUMN notifications INTEGER NOT NULL DEFAULT 0",
+          "ALTER TABLE grant_record ADD COLUMN launches INTEGER NOT NULL DEFAULT 0",
+          "ALTER TABLE receipts ADD COLUMN policy TEXT",
+          "ALTER TABLE receipts ADD COLUMN validated_until INTEGER",
         ],
       },
     ]);
@@ -91,7 +118,15 @@ export class IntegrationDO extends DurableObject<AppEnv> {
         : g.expires <= Date.now()
           ? "expired"
           : "pending";
-    return { id: g.id, source: g.source, status, organizationId: g.org, owner: g.owner };
+    return {
+      id: g.id,
+      source: g.source,
+      status,
+      organizationId: g.org,
+      owner: g.owner,
+      notifications: !!g.notifications,
+      launches: !!g.launches,
+    };
   }
   approve(proof: string, dest: Destination) {
     return (
@@ -106,6 +141,17 @@ export class IntegrationDO extends DurableObject<AppEnv> {
         .toArray().length === 1
     );
   }
+  enable(dest: Destination, scope: "notifications" | "launches") {
+    const grant = this.grant;
+    if (!grant || grant.revoked || grant.org !== dest.orgId || grant.owner !== dest.owner)
+      return false;
+    this.sql.exec(
+      scope === "launches"
+        ? "UPDATE grant_record SET launches=1"
+        : "UPDATE grant_record SET notifications=1",
+    );
+    return true;
+  }
   revoke() {
     this.sql.exec("UPDATE grant_record SET revoked=1,proof=NULL");
     this.sql.exec(
@@ -114,12 +160,18 @@ export class IntegrationDO extends DurableObject<AppEnv> {
     void this.ctx.storage.deleteAlarm();
   }
 
-  async submit(key: string, address: Address, text: string) {
+  async submit(key: string, address: Address, text: string, policy?: DeliveryPolicy) {
     const grant = this.grant;
     const dest = grant && destination(grant);
-    if (!dest) return 403;
+    if (!dest || (policy && !(policy.event === "launch" ? grant.launches : grant.notifications)))
+      return 403;
     const digest = await sha256Hex(
-      JSON.stringify([address.threadId, address.environmentId ?? null, text]),
+      JSON.stringify([
+        address.threadId,
+        address.environmentId ?? null,
+        text,
+        ...(policy ? [policy] : []),
+      ]),
     );
     const previous = () =>
       this.sql.exec<Row>("SELECT * FROM receipts WHERE request_key=?", key).toArray()[0];
@@ -131,10 +183,11 @@ export class IntegrationDO extends DurableObject<AppEnv> {
     const existing = previous();
     if (existing) return existing.digest === digest ? receipt(existing) : 409;
     if (typeof resolved === "number") return resolved;
+    if (policy?.event === "ci_failure" && policy.expiresAt > Date.now() + 300_000) return 400;
     const target = resolved.target;
     const id = "del_" + crypto.randomUUID();
     this.sql.exec(
-      "INSERT INTO receipts(id,request_key,digest,thread,machine,environment,body,retry_at) VALUES(?,?,?,?,?,?,?,?)",
+      "INSERT INTO receipts(id,request_key,digest,thread,machine,environment,body,retry_at,policy) VALUES(?,?,?,?,?,?,?,?,?)",
       id,
       key,
       digest,
@@ -143,11 +196,26 @@ export class IntegrationDO extends DurableObject<AppEnv> {
       target.environmentId,
       text,
       Date.now(),
+      policy ? JSON.stringify(policy) : null,
     );
     this.schedule();
     return receipt(this.row(id)!);
   }
 
+  validate(id: string) {
+    const row = this.row(id);
+    if (!row || this.grant?.revoked) return 404;
+    if (row.status === "queued" && row.validated_until === 0) {
+      this.sql.exec(
+        "UPDATE receipts SET validated_until=?,retry_at=? WHERE id=?",
+        Date.now() + 30000,
+        Date.now(),
+        id,
+      );
+      this.schedule();
+    }
+    return receipt(this.row(id)!);
+  }
   delivery(id: string, cancel: boolean) {
     const row = this.row(id);
     if (!row) return 404;
@@ -169,7 +237,7 @@ export class IntegrationDO extends DurableObject<AppEnv> {
   }
 
   // A frame can wait behind another delivery or a sleeping desktop for days.
-  async claim(id: string, owner: string, environment: string, thread: string) {
+  async claim(id: string, owner: string, environment: string, thread: string, defer = false) {
     const g = this.grant;
     const dest = g && destination(g);
     if (!dest || dest.owner !== owner) return false;
@@ -181,8 +249,41 @@ export class IntegrationDO extends DurableObject<AppEnv> {
       this.finish(id, "failed", "Access withdrawn");
       return false;
     }
+    const policy = policyOf(r);
+    const now = Date.now();
+    let deadline = now + 30000;
+    if (policy) {
+      if (policy.event === "ci_failure") {
+        deadline = Math.min(deadline, policy.expiresAt);
+        if (deadline <= now) {
+          this.finish(id, "failed", "CI failure expired");
+          return false;
+        }
+      }
+      if (defer) {
+        this.sql.exec("UPDATE receipts SET dispatched=0,retry_at=? WHERE id=?", now + 5000, id);
+        this.schedule();
+        return false;
+      }
+      if (
+        policy.event === "ci_failure" ||
+        policy.event === "question" ||
+        policy.event === "launch"
+      ) {
+        if ((r.validated_until ?? 0) <= now) {
+          this.sql.exec(
+            "UPDATE receipts SET dispatched=0,validated_until=0,retry_at=? WHERE id=?",
+            policy.event === "ci_failure" ? policy.expiresAt : null,
+            id,
+          );
+          this.schedule();
+          return false;
+        }
+        deadline = Math.min(deadline, r.validated_until!);
+      }
+    }
     this.sql.exec("UPDATE receipts SET dispatched=1 WHERE id=?", id);
-    return true;
+    return policy ? deadline : true;
   }
 
   async confirm(id: string, environment: string, outcome: DeliveryOutcome) {
@@ -241,12 +342,14 @@ export class IntegrationDO extends DurableObject<AppEnv> {
       this.schedule();
       return;
     }
-    this.sql.exec(
-      "UPDATE receipts SET attempts=attempts+1,retry_at=? WHERE id=?",
-      Date.now() + Math.min(60_000, 1000 * 2 ** row.attempts),
-      row.id,
-    );
+    const retryAt = Date.now() + Math.min(60_000, 1000 * 2 ** row.attempts);
+    this.sql.exec("UPDATE receipts SET attempts=attempts+1,retry_at=? WHERE id=?", retryAt, row.id);
     this.schedule();
+    const policy = policyOf(row);
+    if (policy?.event === "ci_failure" && policy.expiresAt <= Date.now() && !row.dispatched) {
+      this.finish(row.id, "failed", "CI failure expired");
+      return;
+    }
     const queued = await this.env.MACHINE_DO.getByName(row.machine).queueIntegration(
       grant.owner,
       grant.id,
@@ -254,15 +357,19 @@ export class IntegrationDO extends DurableObject<AppEnv> {
       row.environment,
       row.thread,
       row.body!,
+      policy,
     );
     if (!queued) this.finish(row.id, "failed", "Machine disconnected from account");
     else
       // An unlink clears the machine outbox. Reconcile sleeping queues to unblock later reviews.
       this.sql.exec(
-        "UPDATE receipts SET retry_at=? WHERE id=? AND environment=? AND status='queued'",
-        Date.now() + 6 * 60 * 60_000,
+        "UPDATE receipts SET retry_at=? WHERE id=? AND environment=? AND status='queued' AND retry_at=?",
+        policy?.event === "ci_failure" && policy.expiresAt > Date.now()
+          ? policy.expiresAt
+          : Date.now() + 6 * 60 * 60_000,
         row.id,
         row.environment,
+        retryAt,
       );
     this.schedule();
   }

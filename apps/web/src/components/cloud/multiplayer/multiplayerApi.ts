@@ -1,177 +1,61 @@
-import type { WorkstreamThreadReport } from "@t3tools/contracts/workstreams";
+import type {
+  CloudProject,
+  CloudProjectCheckoutBindInput,
+  CloudProjectCreateInput,
+  CloudProjectUpdatePatch,
+} from "@t3tools/contracts/cloudProjects";
+import type {
+  WorkstreamStatus,
+  WorkstreamTemplate,
+  WorkstreamItemKind,
+  WorkstreamItemStatus,
+  ThreadAccessMode,
+  ThreadAccessRole,
+  WorkstreamTaskProvenance,
+  WorkstreamTaskScheduleInput,
+  WorkstreamTaskClaim,
+  WorkstreamSummary,
+  WorkstreamItemRecord,
+  OrgPickupableTask,
+  WorkstreamLinkedThread,
+  WorkstreamDetail,
+} from "@t3tools/client-runtime/workstreams";
 import { getMessages, msg } from "gt-react";
 import type { DockyardApiResult } from "~/lib/dockyardApi";
 import { fetchDockyard } from "~/lib/dockyardTransport";
 
-export type WorkstreamStatus = "active" | "paused" | "completed" | "archived";
-export type WorkstreamTemplate = "feature" | "migration" | "bug_sweep" | "research" | "custom";
-export type WorkstreamItemKind = "task" | "check" | "note";
-export type WorkstreamTaskStatus = "todo" | "in_progress" | "review" | "done";
-export type WorkstreamCheckStatus = "pending" | "passing" | "failing";
-export type WorkstreamItemStatus = WorkstreamTaskStatus | WorkstreamCheckStatus | null;
-export type ThreadAccessMode = "private" | "org_view" | "org_collaborate";
-export type ThreadAccessRole = "owner" | "collaborate" | "view" | "none";
-export type WorkstreamTaskFilingState = "pending" | "filed";
-export type WorkstreamTaskTriggerKind = "immediate" | "at_time" | "after_task";
-export type WorkstreamTaskGateMode = "none" | "warn_on_failing_checks";
-export type WorkstreamTaskScheduleState = "none" | "waiting" | "scheduled" | "ready" | "paused";
-
-export interface WorkstreamTaskCheckoutSnapshot {
-  readonly repoFullName: string | null;
-  readonly remoteUrl: string | null;
-  readonly branch: string | null;
-  readonly headSha: string | null;
-  readonly upstreamBranch: string | null;
-  readonly aheadCount: number;
-  readonly behindCount: number;
-  readonly isDirty: boolean;
-  readonly stagedCount: number;
-  readonly unstagedCount: number;
-  readonly untrackedCount: number;
-  readonly dirtyFiles: ReadonlyArray<string>;
-  readonly isWorktree: boolean;
-}
-
-export interface WorkstreamTaskProvenance {
-  readonly filedByKind: "agent" | "human";
-  readonly controllingUserId: string;
-  readonly controllingUserDisplayName: string;
-  readonly controllingUserAvatarUrl: string | null;
-  readonly agent?: {
-    readonly provider: string;
-    readonly providerInstanceId: string | null;
-    readonly model: string;
-    readonly effort: string | null;
-    readonly runtimeMode: string | null;
-    readonly interactionMode: string | null;
-    readonly persistentAgentName: string | null;
-  } | null;
-  readonly source?: {
-    readonly threadId: string;
-    readonly environmentId: string;
-    readonly machineLabel: string | null;
-    readonly threadTitle: string | null;
-    readonly turnId: string | null;
-  } | null;
-  readonly checkouts: ReadonlyArray<WorkstreamTaskCheckoutSnapshot>;
-  readonly relevantPaths: ReadonlyArray<string>;
-}
-
-export interface WorkstreamTaskSchedule {
-  readonly triggerKind: WorkstreamTaskTriggerKind;
-  readonly state: WorkstreamTaskScheduleState;
-  readonly scheduledAt: number | null;
-  readonly dependsOnTaskId: string | null;
-  readonly delayMs: number | null;
-  readonly avoidWeekends: boolean;
-  readonly timezone: string | null;
-  readonly dueAt: number | null;
-  readonly gateMode: WorkstreamTaskGateMode;
-  readonly snoozedUntil: number | null;
-  readonly lastNotifiedAt: number | null;
-}
-
-export interface WorkstreamTaskScheduleInput {
-  readonly triggerKind?: WorkstreamTaskTriggerKind | undefined;
-  readonly scheduledAt?: number | null | undefined;
-  readonly dependsOnTaskId?: string | null | undefined;
-  readonly delayMs?: number | null | undefined;
-  readonly avoidWeekends?: boolean | undefined;
-  readonly timezone?: string | null | undefined;
-  readonly gateMode?: WorkstreamTaskGateMode | undefined;
-}
-
-export interface WorkstreamTaskClaim {
-  readonly userId: string;
-  readonly displayName: string;
-  readonly avatarUrl: string | null;
-  readonly claimedAt: number;
-  readonly expiresAt: number | null;
-  readonly linkedThreadId: string | null;
-  readonly linkedEnvironmentId: string | null;
-}
-
-export interface MultiplayerAuthor {
-  readonly userId: string;
-  readonly displayName: string;
-  readonly avatarUrl?: string | null | undefined;
-}
-
-export interface WorkstreamSummary {
-  readonly id: string;
-  readonly orgId?: string;
-  readonly title: string;
-  readonly goal: string;
-  readonly status: WorkstreamStatus;
-  readonly template?: WorkstreamTemplate;
-  readonly teamId: string | null;
-  readonly teamSlug: string | null;
-  readonly projectRepos?: ReadonlyArray<string>;
-  readonly participantUserIds?: ReadonlyArray<string>;
-  readonly participantTeamIds?: ReadonlyArray<string>;
-  readonly taskCount?: number;
-  readonly doneTaskCount?: number;
-  readonly readyTaskCount?: number;
-  readonly checkCount?: number;
-  readonly passingCheckCount?: number;
-  readonly failingCheckCount?: number;
-  readonly noteCount?: number;
-  readonly threadCount?: number;
-  readonly createdAt?: string;
-  readonly updatedAt?: string;
-  readonly createdBy?: MultiplayerAuthor | null;
-}
-
-export interface WorkstreamItemRecord {
-  readonly id: string;
-  readonly workstreamId?: string;
-  readonly kind: WorkstreamItemKind;
-  readonly title: string;
-  readonly body: string;
-  readonly status: WorkstreamItemStatus;
-  readonly author: MultiplayerAuthor;
-  readonly prompt?: string | null;
-  readonly filingState?: WorkstreamTaskFilingState;
-  readonly autoFileAt?: number | null;
-  readonly provenance?: WorkstreamTaskProvenance | null;
-  readonly schedule?: WorkstreamTaskSchedule | null;
-  readonly claim?: WorkstreamTaskClaim | null;
-  readonly completedBy?: MultiplayerAuthor | null;
-  readonly completedAt?: number | null;
-  readonly outcomeSummary?: string | null;
-  readonly createdAt?: string | number;
-  readonly updatedAt?: string | number;
-}
-
-export interface OrgPickupableTask {
-  readonly workstreamId: string;
-  readonly workstreamTitle: string;
-  readonly workstreamTeamSlug: string | null;
-  readonly failingCheckCount: number;
-  readonly totalCheckCount: number;
-  readonly passingCheckCount: number;
-  readonly item: WorkstreamItemRecord;
-}
-
-export interface WorkstreamLinkedThread {
-  readonly threadId: string;
-  readonly environmentId: string | null;
-  readonly title: string | null;
-  readonly branch: string | null;
-  readonly linkedAt?: string;
-  readonly linkedBy?: MultiplayerAuthor | null;
-  readonly accessMode?: ThreadAccessMode | null;
-  readonly myRole?: ThreadAccessRole | null;
-  readonly ownerUserId?: string | null;
-  readonly ownerDisplayName?: string | null;
-  readonly report?: WorkstreamThreadReport | null;
-}
-
-export interface WorkstreamDetail {
-  readonly workstream: WorkstreamSummary;
-  readonly items: ReadonlyArray<WorkstreamItemRecord>;
-  readonly threads: ReadonlyArray<WorkstreamLinkedThread>;
-}
+export type {
+  CloudProject,
+  CloudProjectCheckout,
+  CloudProjectCheckoutBindInput,
+  CloudProjectCreateInput,
+  CloudProjectUpdatePatch,
+} from "@t3tools/contracts/cloudProjects";
+export type {
+  WorkstreamStatus,
+  WorkstreamTemplate,
+  WorkstreamItemKind,
+  WorkstreamTaskStatus,
+  WorkstreamCheckStatus,
+  WorkstreamItemStatus,
+  ThreadAccessMode,
+  ThreadAccessRole,
+  WorkstreamTaskFilingState,
+  WorkstreamTaskTriggerKind,
+  WorkstreamTaskGateMode,
+  WorkstreamTaskScheduleState,
+  WorkstreamTaskCheckoutSnapshot,
+  WorkstreamTaskProvenance,
+  WorkstreamTaskSchedule,
+  WorkstreamTaskScheduleInput,
+  WorkstreamTaskClaim,
+  MultiplayerAuthor,
+  WorkstreamSummary,
+  WorkstreamItemRecord,
+  OrgPickupableTask,
+  WorkstreamLinkedThread,
+  WorkstreamDetail,
+} from "@t3tools/client-runtime/workstreams";
 
 export interface OrgPresencePeer {
   readonly userId: string;
@@ -291,6 +175,7 @@ export type MultiplayerLiveServerEvent =
   | {
       readonly type: "snapshot";
       readonly workstreams: ReadonlyArray<WorkstreamSummary>;
+      readonly projects?: ReadonlyArray<CloudProject>;
       readonly peers: ReadonlyArray<OrgPresencePeer>;
       readonly threadAccess: ReadonlyArray<ThreadAccessSummary>;
       readonly mentions?: ReadonlyArray<OrgMentionNotification>;
@@ -303,6 +188,14 @@ export type MultiplayerLiveServerEvent =
   | {
       readonly type: "peers";
       readonly peers: ReadonlyArray<OrgPresencePeer>;
+    }
+  | {
+      readonly type: "project.upserted";
+      readonly project: CloudProject;
+    }
+  | {
+      readonly type: "project.deleted";
+      readonly projectId: string;
     }
   | {
       readonly type: "workstream.upserted";
@@ -433,6 +326,14 @@ export function createWorkstream(input: {
     method: "POST",
     body: JSON.stringify(input),
   });
+}
+
+export function syncWorkstreams(ids: readonly string[]) {
+  const query = new URLSearchParams({ include: "details" });
+  for (const id of ids) query.append("id", id);
+  return fetchMultiplayerJson<{ readonly details: readonly (WorkstreamDetail | null)[] }>(
+    `/api/dockyard/workstreams?${query}`,
+  );
 }
 
 export function getWorkstreamDetail(
@@ -608,6 +509,46 @@ export function unlinkWorkstreamThread(
 > {
   return fetchMultiplayerJson(
     `/api/dockyard/workstreams/${encodeURIComponent(workstreamId)}/threads/${encodeURIComponent(threadId)}`,
+    {
+      method: "DELETE",
+    },
+  );
+}
+
+export function setWorkstreamCoordinator(
+  workstreamId: string,
+  input: {
+    readonly threadId: string;
+    readonly environmentId?: string | null | undefined;
+    readonly title?: string | null | undefined;
+    readonly branch?: string | null | undefined;
+    readonly avatarSeed?: string | null | undefined;
+  },
+): Promise<
+  DockyardApiResult<{
+    readonly threads: ReadonlyArray<WorkstreamLinkedThread>;
+    readonly workstream: WorkstreamSummary;
+    readonly previousThreadId: string | null;
+  }>
+> {
+  return fetchMultiplayerJson(
+    `/api/dockyard/workstreams/${encodeURIComponent(workstreamId)}/coordinator`,
+    {
+      method: "PUT",
+      body: JSON.stringify(input),
+    },
+  );
+}
+
+export function clearWorkstreamCoordinator(workstreamId: string): Promise<
+  DockyardApiResult<{
+    readonly threads: ReadonlyArray<WorkstreamLinkedThread>;
+    readonly workstream: WorkstreamSummary;
+    readonly previousThreadId: string | null;
+  }>
+> {
+  return fetchMultiplayerJson(
+    `/api/dockyard/workstreams/${encodeURIComponent(workstreamId)}/coordinator`,
     {
       method: "DELETE",
     },
@@ -1036,4 +977,80 @@ export function completeWorkstreamTask(
       body: JSON.stringify(input ?? {}),
     },
   );
+}
+
+export function listCloudProjects(options?: {
+  readonly includeArchived?: boolean;
+  readonly sinceRevision?: number;
+}): Promise<DockyardApiResult<{ readonly projects: ReadonlyArray<CloudProject> }>> {
+  const params = new URLSearchParams();
+  if (options?.includeArchived) params.set("includeArchived", "1");
+  if (options?.sinceRevision !== undefined) {
+    params.set("sinceRevision", String(options.sinceRevision));
+  }
+  const query = params.toString();
+  return fetchMultiplayerJson(`/api/dockyard/projects${query ? `?${query}` : ""}`);
+}
+
+export function syncCloudProjects(input: {
+  readonly ids?: ReadonlyArray<string>;
+  readonly sinceRevision?: number;
+  readonly includeArchived?: boolean;
+}): Promise<DockyardApiResult<{ readonly projects: ReadonlyArray<CloudProject | null> }>> {
+  return fetchMultiplayerJson("/api/dockyard/projects/sync", {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+}
+
+export function createCloudProject(
+  input: CloudProjectCreateInput,
+): Promise<DockyardApiResult<{ readonly project: CloudProject; readonly created: boolean }>> {
+  return fetchMultiplayerJson("/api/dockyard/projects", {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+}
+
+export function updateCloudProject(
+  projectId: string,
+  patch: CloudProjectUpdatePatch,
+): Promise<DockyardApiResult<{ readonly project: CloudProject }>> {
+  return fetchMultiplayerJson(`/api/dockyard/projects/${encodeURIComponent(projectId)}`, {
+    method: "PATCH",
+    body: JSON.stringify(patch),
+  });
+}
+
+export function deleteCloudProject(
+  projectId: string,
+): Promise<DockyardApiResult<{ readonly deleted: boolean; readonly projectId: string }>> {
+  return fetchMultiplayerJson(`/api/dockyard/projects/${encodeURIComponent(projectId)}`, {
+    method: "DELETE",
+  });
+}
+
+export function bindCloudProjectCheckout(
+  projectId: string,
+  input: CloudProjectCheckoutBindInput,
+): Promise<
+  DockyardApiResult<{
+    readonly project: CloudProject;
+    readonly previousProject: CloudProject | null;
+  }>
+> {
+  return fetchMultiplayerJson(`/api/dockyard/projects/${encodeURIComponent(projectId)}/checkouts`, {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+}
+
+export function unbindCloudProjectCheckout(
+  projectId: string,
+  input: { readonly environmentId: string; readonly localProjectId: string },
+): Promise<DockyardApiResult<{ readonly project: CloudProject }>> {
+  return fetchMultiplayerJson(`/api/dockyard/projects/${encodeURIComponent(projectId)}/checkouts`, {
+    method: "DELETE",
+    body: JSON.stringify(input),
+  });
 }

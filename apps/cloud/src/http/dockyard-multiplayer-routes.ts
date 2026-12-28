@@ -1,3 +1,4 @@
+import { WORKSTREAM_SYNC_BATCH } from "@t3tools/contracts/workstreams";
 import { DOCKYARD_THREAD_TOOLS_PATH } from "@t3tools/contracts/dockyardProtocol";
 import { callThreadTool, threadToolCatalog } from "../workstreams/threadTools.ts";
 import { orgStub, type AppEnv } from "../env.ts";
@@ -24,6 +25,7 @@ import type {
 } from "../lib/multiplayer-types.ts";
 import { hasDockyardPermission } from "../lib/permissions.ts";
 import type { CloudSession } from "../lib/session.ts";
+import { handleDockyardProjectRoutes } from "./dockyard-project-routes.ts";
 import { requestingMachineId, readOwnerThreadForkSource, resolveOwnerMachine } from "./machines.ts";
 
 function json(data: unknown, status = 200): Response {
@@ -137,6 +139,9 @@ export async function handleDockyardMultiplayerRoutes(
   });
   const orgDo = orgStub(env, session.orgId);
 
+  const projectResponse = await handleDockyardProjectRoutes(request, env, session);
+  if (projectResponse) return projectResponse;
+
   const watcher = request.headers.get("X-D7-Thread-Id")?.trim();
   const machine =
     watcher && watcher.length <= 256 && session.sessionMethod === "machine-proxy"
@@ -167,6 +172,84 @@ export async function handleDockyardMultiplayerRoutes(
       method === "PUT",
     );
     return result ? json(result) : json({ error: "Active workstream not found." }, 404);
+  }
+
+  // PUT / DELETE /api/dockyard/workstreams/:id/coordinator
+  const coordinatorMatch = /^\/api\/dockyard\/workstreams\/([^/]+)\/coordinator$/.exec(pathname);
+  if (coordinatorMatch?.[1]) {
+    if (method !== "PUT" && method !== "DELETE") return json({ error: "Method not allowed." }, 405);
+    if (!canWrite) return json({ error: "Forbidden: write permission required." }, 403);
+    const wsId = decodeURIComponent(coordinatorMatch[1]);
+    const viewer = { userId: session.userId, userLogin: session.githubLogin, canWrite };
+    if (method === "DELETE") {
+      const cleared = await orgDo.setWorkstreamCoordinator(wsId, null, viewer, source);
+      return cleared ? json(cleared, 200) : json({ error: "Workstream not found." }, 404);
+    }
+    const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
+    const threadId = typeof body?.threadId === "string" ? body.threadId.trim() : "";
+    if (!threadId) return json({ error: "threadId is required." }, 400);
+    const rawEnvironmentId =
+      typeof body?.environmentId === "string" ? body.environmentId.trim() || null : null;
+    const rawTitle = typeof body?.title === "string" ? body.title.trim() : "";
+    const rawBranch = typeof body?.branch === "string" ? body.branch.trim() || null : null;
+    const rawAvatarSeed =
+      typeof body?.avatarSeed === "string" ? body.avatarSeed.trim() || null : null;
+
+    const existingAccess = await orgDo
+      .getThreadAccess(threadId, session.userId, canWrite, session.githubLogin)
+      .catch(() => null);
+    if (existingAccess && existingAccess.ownerUserId !== session.userId) {
+      return json({ error: "Only the thread owner can assign it as coordinator." }, 403);
+    }
+    const wsDetail = await orgDo.getWorkstream(wsId, viewer);
+    if (!wsDetail || wsDetail.workstream.status === "archived") {
+      return json({ error: "Active workstream not found." }, 404);
+    }
+
+    const resolvedMachine =
+      (source?.machine
+        ? { machineId: source.machine, environmentId: rawEnvironmentId }
+        : await resolveOwnerMachine(env, session.userId, {
+            environmentId: rawEnvironmentId,
+            threadId,
+          }).catch(() => null)) ?? null;
+    const resolvedEnvironmentId =
+      rawEnvironmentId ?? resolvedMachine?.environmentId ?? existingAccess?.environmentId ?? null;
+
+    await orgDo
+      .updateThreadAccess({
+        threadId,
+        environmentId: resolvedEnvironmentId,
+        title: rawTitle || existingAccess?.title || `${wsDetail.workstream.title} Coordinator`,
+        actingUserId: session.userId,
+        actingDisplayName: displayName,
+        actingAvatarUrl: session.avatarUrl,
+        actingCanWrite: canWrite,
+        actingUserLogin: session.githubLogin,
+        ...(!existingAccess ? { accessMode: "private" as const } : {}),
+        addCollaboratorUserIds: wsDetail.workstream.participantUserIds,
+        addCollaboratorTeamIds: wsDetail.workstream.participantTeamIds,
+      })
+      .catch(() => null);
+
+    const assigned = await orgDo.setWorkstreamCoordinator(
+      wsId,
+      {
+        threadId,
+        environmentId: resolvedEnvironmentId,
+        ...(rawTitle ? { title: rawTitle } : {}),
+        branch: rawBranch,
+        avatarSeed: rawAvatarSeed,
+        ownerUserId: session.userId,
+        ownerDisplayName: displayName,
+        ownerAvatarUrl: session.avatarUrl,
+        ownerLogin: session.githubLogin,
+        machineId: resolvedMachine?.machineId ?? null,
+      },
+      viewer,
+      source,
+    );
+    return assigned ? json(assigned, 200) : json({ error: "Active workstream not found." }, 404);
   }
 
   // GET /api/dockyard/live/ws — live org presence + workstream/ACL push WebSocket
@@ -326,6 +409,17 @@ export async function handleDockyardMultiplayerRoutes(
   // GET / POST /api/dockyard/workstreams
   if (pathname === "/api/dockyard/workstreams") {
     if (method === "GET") {
+      if (url.searchParams.get("include") === "details") {
+        const ids = url.searchParams.getAll("id");
+        if (!ids.length || ids.length > WORKSTREAM_SYNC_BATCH)
+          return json({ error: "Invalid workstream batch." }, 400);
+        const details = await orgDo.syncWorkstreams(ids, {
+          userId: session.userId,
+          userLogin: session.githubLogin,
+          canWrite,
+        });
+        return json({ details });
+      }
       const teamSlug = url.searchParams.get("teamSlug") ?? url.searchParams.get("team");
       const workstreams =
         url.searchParams.get("include") === "threads"

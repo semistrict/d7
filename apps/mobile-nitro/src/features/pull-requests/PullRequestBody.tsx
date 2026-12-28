@@ -23,7 +23,7 @@ export function PullRequestBody(props: {
             : { maxHeight: undefined, overflow: "visible" }
         }
       >
-        <ForgeMarkdown text={props.text} />
+        <ForgeMarkdown text={props.text} sourceLabel="description" />
       </View>
       {collapsed ? (
         <View

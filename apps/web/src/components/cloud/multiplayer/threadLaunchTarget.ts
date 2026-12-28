@@ -164,6 +164,8 @@ export type LaunchOutcome =
       readonly environmentId: EnvironmentId;
       readonly threadId: ThreadId;
       readonly branch: string | null;
+      readonly runtimeMode: OrchestrationV2ThreadLaunchInput["runtimeMode"];
+      readonly interactionMode: OrchestrationV2ThreadLaunchInput["interactionMode"];
       /** False when the checkout has no copy of the requested base branch. */
       readonly startedFromBase: boolean;
     }
@@ -235,6 +237,8 @@ export function useLaunchOnTarget() {
           environmentId,
           threadId: result.value.threadId,
           branch: result.value.projection.thread.branch ?? null,
+          runtimeMode: result.value.projection.thread.runtimeMode,
+          interactionMode: result.value.projection.thread.interactionMode,
           startedFromBase: base === null || (index === 0 && workspaceStrategy.type === "worktree"),
         };
       }

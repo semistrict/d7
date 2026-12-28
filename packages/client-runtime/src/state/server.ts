@@ -28,11 +28,14 @@ import {
   UsageSummary,
   type UsageSummaryInput,
 } from "@t3tools/contracts/usage";
+import type { UserQuestionRecord } from "@t3tools/contracts/userQuestion";
+import { applyUserQuestionsStreamEvent } from "../userQuestion.ts";
 import {
   applyWorkflowRunsUpdate,
   type WorkflowRunsAboutInput,
   type WorkflowRunsSnapshot,
 } from "@t3tools/contracts/workflow";
+import { WrappedHistory, WrappedReadError } from "@t3tools/contracts/wrapped";
 import {
   KEYBINDINGS_DEFAULTS_DIGEST,
   mergeWithDefaultKeybindings,
@@ -61,6 +64,7 @@ import {
   createEnvironmentRpcSubscriptionAtomFamily,
   createEnvironmentSubscriptionAtomFamily,
   createRuntimeCommand,
+  isEnvironmentRpcUnavailable,
 } from "./runtime.ts";
 import * as EnvironmentRegistry from "../connection/registry.ts";
 import * as EnvironmentSupervisor from "../connection/supervisor.ts";
@@ -68,6 +72,7 @@ import { safeErrorLogAttributes } from "../errors/safeLog.ts";
 import * as Persistence from "../platform/persistence.ts";
 import { persistQuery, type QueryPersistence } from "./queryPersistence.ts";
 import { sameData } from "./sameData.ts";
+import { readWrappedThreadHistory } from "./wrappedThreadHistory.ts";
 import {
   allWorkflowRunNodes,
   groupWorkflowRuns,
@@ -253,6 +258,19 @@ export function mergeIncrementalDiagnosticsBuckets<
     }
   }
   return merged;
+}
+
+/** A server older than Wrapped rejects the method with this defect (effect RpcServer). */
+export function isUnknownRequestTag(cause: Cause.Cause<unknown>): boolean {
+  return cause.reasons.some((reason) => {
+    if (!Cause.isDieReason(reason)) return false;
+    const defect = reason.defect;
+    const message =
+      typeof defect === "object" && defect !== null && "message" in defect
+        ? defect.message
+        : defect;
+    return typeof message === "string" && message.startsWith("Unknown request tag");
+  });
 }
 
 export function hydrateUsageSummary(reply: UsageSummary, base: UsageSummary | null): UsageSummary {
@@ -651,6 +669,17 @@ export function splitMoreInfoLink(message: string): MoreInfoLinkParts {
   } catch {
     return { text: message, moreInfoUrl: null };
   }
+}
+
+/** Why the server refuses to install `targetVersion` until it restarts; null when it may install. */
+export function refusedUpdateReason(
+  config: Pick<ServerConfig, "refusedUpdates"> | null | undefined,
+  targetVersion: string,
+): string | null {
+  return (
+    config?.refusedUpdates?.find((refusal) => refusal.targetVersion === targetVersion)?.reason ??
+    null
+  );
 }
 
 function isRpcSocketError(error: unknown): boolean {
@@ -1717,6 +1746,15 @@ export function createServerEnvironmentAtoms<R, E>(
       execute: (input: EnvironmentRpcInput<typeof WS_METHODS.serverGetHostResources>) =>
         request(WS_METHODS.serverGetHostResources, input).pipe(Effect.timeout("5 seconds")),
     }),
+    /** Live Hotbed commands running for a thread; refreshed while visible. */
+    hotbedThreadCommands: createEnvironmentQueryAtomFamily(runtime, {
+      label: "environment-data:server:hotbed-thread-commands",
+      idleTtlMs: 0,
+      staleTimeMs: 5_000,
+      refreshIntervalMs: 10_000,
+      execute: (input: EnvironmentRpcInput<typeof WS_METHODS.hotbedGetThreadCommands>) =>
+        request(WS_METHODS.hotbedGetThreadCommands, input).pipe(Effect.timeout("8 seconds")),
+    }),
     processResourceHistory: createEnvironmentRpcQueryAtomFamily(runtime, {
       label: "environment-data:server:process-resource-history",
       tag: WS_METHODS.serverGetProcessResourceHistory,
@@ -1778,6 +1816,14 @@ export function createServerEnvironmentAtoms<R, E>(
     homeWidgetsLive: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
       label: "environment-data:server:home-widgets:live",
       tag: WS_METHODS.homeWidgetsSubscribe,
+    }),
+    userQuestionsLive: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+      label: "environment-data:server:user-questions:live",
+      tag: WS_METHODS.userQuestionsSubscribe,
+      transform: (stream) =>
+        stream.pipe(
+          Stream.scan(() => [] as ReadonlyArray<UserQuestionRecord>, applyUserQuestionsStreamEvent),
+        ),
     }),
     // A cold transcript scan is measured in seconds, so persist settled daily summaries
     // locally and keep results warm across window switches and revisits. Automatic reads
@@ -1848,6 +1894,49 @@ export function createServerEnvironmentAtoms<R, E>(
           ),
         );
       }),
+    }),
+    /** A finished year, so a saved answer is never read again. */
+    wrappedHistory: createEnvironmentRpcQueryAtomFamily(runtime, {
+      label: "environment-data:server:wrapped-history",
+      tag: WS_METHODS.serverGetWrappedHistory,
+      persistence: persistQuery(WrappedHistory),
+      execute: (input, _emit, saved) =>
+        Option.isSome(saved) &&
+        saved.value.fromThreads !== 1 &&
+        saved.value.namesRetired === 1 &&
+        saved.value.spend?.byDay !== undefined &&
+        saved.value.spend.items.every(({ d }) => d !== undefined)
+          ? Effect.succeed(saved.value)
+          : request(WS_METHODS.serverGetWrappedHistory, input).pipe(
+              Effect.catchCauseIf(
+                (cause) => isUnknownRequestTag(cause),
+                (cause) => {
+                  const rebuilt = readWrappedThreadHistory().pipe(
+                    Effect.mapError((error) =>
+                      isEnvironmentRpcUnavailable(error)
+                        ? error
+                        : new WrappedReadError({ cause: error }),
+                    ),
+                    Effect.filterOrElse(
+                      (history) => history !== null,
+                      () => Effect.failCause(cause),
+                    ),
+                  );
+                  if (Option.isNone(saved)) return rebuilt;
+                  const old = saved.value;
+                  if (old.fromThreads !== 1 || old.namesRetired === 1) return Effect.succeed(old);
+                  // Threads that cannot be read now may have been when this year was saved.
+                  return rebuilt.pipe(
+                    Effect.map((history) => (history.namesRetired === 1 ? history : old)),
+                    Effect.catchCause(() => Effect.succeed(old)),
+                  );
+                },
+              ),
+              Effect.timeoutOrElse({
+                duration: "2 minutes",
+                orElse: () => Effect.fail(new WrappedReadError({ cause: "Timed out." })),
+              }),
+            ),
     }),
     resourceTelemetry: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
       label: "environment-data:server:resource-telemetry",
@@ -1928,7 +2017,8 @@ export function createServerEnvironmentAtoms<R, E>(
           ...(subscription.providerCatalogsOnDemand === true
             ? { providerCatalogsOnDemand: true }
             : {}),
-          ...(options.omitRefreshedProviders === true ? { omitProviders: true } : {}),
+          // A caller that reads the reply can ask for the providers.
+          omitProviders: input.omitProviders ?? options.omitRefreshedProviders === true,
           // The held lists are stale or missing, so the cwd snapshot brings the current ones.
           ...(provider?.catalogDigest !== undefined &&
           provider.loadedCatalogDigest !== provider.catalogDigest
@@ -1958,6 +2048,7 @@ export function createServerEnvironmentAtoms<R, E>(
             input.refreshModels ?? false,
             input.modelCatalogOnly ?? false,
             input.limitsOnly ?? false,
+            input.omitProviders ?? options.omitRefreshedProviders === true,
           ]),
       },
     }),
@@ -2201,6 +2292,14 @@ export function createServerEnvironmentAtoms<R, E>(
       label: "environment-data:server:guest-share:create",
       tag: WS_METHODS.guestShareCreate,
     }),
+    // The host leaves out expired links by its own clock, so an open list only has to ask again.
+    guestShares: createEnvironmentRpcQueryAtomFamily(runtime, {
+      label: "environment-data:server:guest-share:list",
+      tag: WS_METHODS.guestShareList,
+      staleTimeMs: 0,
+      idleTtlMs: 0,
+      refreshIntervalMs: 30_000,
+    }),
     // Off the config lane: answering a card must not queue behind settings
     // edits. One answer per card at a time.
     answerSecretRequest: createEnvironmentRpcCommand(runtime, {
@@ -2223,6 +2322,38 @@ export function createServerEnvironmentAtoms<R, E>(
         mode: "singleFlight",
         key: ({ environmentId, input }) =>
           JSON.stringify([environmentId, input.threadId, input.turnItemId]),
+      },
+    }),
+    answerUserQuestion: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:user-questions:answer",
+      tag: WS_METHODS.userQuestionsAnswer,
+      concurrency: {
+        mode: "singleFlight",
+        key: ({ environmentId, input }) => JSON.stringify([environmentId, input.questionId]),
+      },
+    }),
+    acceptUserQuestionAssumption: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:user-questions:accept-assumption",
+      tag: WS_METHODS.userQuestionsAcceptAssumption,
+      concurrency: {
+        mode: "singleFlight",
+        key: ({ environmentId, input }) => JSON.stringify([environmentId, input.questionId]),
+      },
+    }),
+    dismissUserQuestion: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:user-questions:dismiss",
+      tag: WS_METHODS.userQuestionsDismiss,
+      concurrency: {
+        mode: "singleFlight",
+        key: ({ environmentId, input }) => JSON.stringify([environmentId, input.questionId]),
+      },
+    }),
+    reopenUserQuestion: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:user-questions:reopen",
+      tag: WS_METHODS.userQuestionsReopen,
+      concurrency: {
+        mode: "singleFlight",
+        key: ({ environmentId, input }) => JSON.stringify([environmentId, input.questionId]),
       },
     }),
     /**
@@ -2294,6 +2425,14 @@ export function createServerEnvironmentAtoms<R, E>(
       concurrency: {
         mode: "singleFlight",
         key: ({ environmentId }) => environmentId,
+      },
+    }),
+    stopHotbedCommand: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:hotbed-stop-command",
+      tag: WS_METHODS.hotbedStopCommand,
+      concurrency: {
+        mode: "singleFlight",
+        key: ({ environmentId, input }) => `${environmentId}:${input.commandId}`,
       },
     }),
   };

@@ -21,10 +21,12 @@ import type {
 import type { ProviderApprovalDecision } from "@t3tools/contracts/providerPolicy";
 import type { TimestampFormat } from "@t3tools/contracts/settings";
 import type { WorktreeSetupSnapshot } from "@t3tools/contracts/worktreeSetup";
+import type { UserQuestionRecord } from "@t3tools/contracts/userQuestion";
 import type * as AsyncResult from "effect/reactivity/AsyncResult";
 import type * as Atom from "effect/reactivity/Atom";
 import type { CommandOutputView } from "@t3tools/client-runtime/state/command-output";
 import type { WorkflowOpening } from "@t3tools/client-runtime/state/subagentRuntime";
+import type { AssistantCitationSourceAnchor } from "~/lib/assistantTextSelection";
 import { createContext, type MouseEvent, type ReactNode } from "react";
 import { type LegendListRef } from "@legendapp/list/react";
 import type { CodexArtifactTemplate } from "@t3tools/shared/codexArtifactTemplates";
@@ -35,6 +37,7 @@ import { type AssistantCitationTarget } from "./AssistantCitationSource";
 import { type MessagesTimelineRow, type WorkGroupScrollAnchor } from "./MessagesTimeline.logic";
 import type { TurnItemDetailSource } from "../../state/queries";
 import { type HandoffTimelineRun } from "./V2LifecycleRow";
+import type { QuestionDialogTarget } from "./UserQuestionDetailDialog";
 
 /**
  * Where an expanded row reads an item's detail and a command's output. The owner's rows read them
@@ -56,7 +59,9 @@ export interface TimelineRowSharedState {
   onRespondToApproval:
     | ((requestId: RuntimeRequestId, decision: ProviderApprovalDecision) => Promise<unknown>)
     | undefined;
-  onCiteAssistantText: ((citation: AssistantCitation) => boolean) | undefined;
+  onCiteAssistantText:
+    | ((citation: AssistantCitation, sourceAnchor?: AssistantCitationSourceAnchor) => boolean)
+    | undefined;
   onAskAssistantTextInSideChat: ((citation: AssistantCitation) => boolean) | undefined;
   citationRequest: AssistantCitationTarget | null;
   /** Absent hides "Reply", as in the guest view. */
@@ -126,6 +131,12 @@ export interface TimelineRowSharedState {
   workGroupViewState: WorkGroupViewState;
   /** True when more than one human has sent messages in this thread. */
   isMultiParticipantThread?: boolean;
+  threadUserQuestions?: ReadonlyArray<UserQuestionRecord>;
+  userInputItemsByRequestId?: ReadonlyMap<
+    RuntimeRequestId,
+    Extract<OrchestrationV2TurnItem, { readonly type: "user_input_request" }>
+  >;
+  onOpenQuestionDialog?: ((target: QuestionDialogTarget) => void) | undefined;
 }
 
 export interface TimelineRowActivityState {

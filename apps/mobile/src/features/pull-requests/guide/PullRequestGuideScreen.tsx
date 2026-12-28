@@ -1,13 +1,12 @@
 import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
-import { parsePatchFiles } from "@pierre/diffs/utils/parsePatchFiles";
-import type { FileDiffMetadata } from "@pierre/diffs";
 import { StackActions, useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import { msg, T, useGT, useMessages } from "gt-react-native";
-import { useEffect } from "react";
+import { useEffect, useMemo } from "react";
 import { Pressable, View } from "react-native";
 import { AppBar } from "../../../components/ui/AppBar";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import {
+  guideDiffFiles,
   letterStopNotes,
   reviewGuideState,
   stepTourPosition,
@@ -20,6 +19,7 @@ import { ScreenScrollView } from "../../../components/ui/ScreenScrollView";
 import { useAppearancePreferences } from "../../settings/appearance/AppearancePreferencesProvider";
 import { PullRequestCardGroup, PullRequestCardRow } from "../PullRequestControls";
 import { PullRequestMarkdown, PullRequestMarkdownRepository } from "../PullRequestMarkdown";
+import { usePullRequestThreads } from "../usePullRequestThreads";
 import { usePullRequestDiff, type PullRequestParams } from "../usePullRequestDiff";
 import { ReviewGuideExcerpt } from "./ReviewGuideExcerpt";
 import { GuideNotice } from "./GuideNotice";
@@ -113,7 +113,7 @@ export function PullRequestGuideStopScreen({ route }: StaticScreenProps<GuideSto
     route.params,
     sourceControlClients.get((detail.data ?? route.params.initialSummary)?.provider).changeRequest,
   );
-  const excerptFiles = diffFilesByPath(diff.patch);
+  const excerptFiles = useMemo(() => guideDiffFiles(diff.pages), [diff.pages]);
   const wanted = stop ? stopFilePaths(stop) : [];
   const loadedPaths = new Set(
     diff.parsed.kind === "files" ? diff.parsed.files.map((file) => file.path) : [],
@@ -130,6 +130,7 @@ export function PullRequestGuideStopScreen({ route }: StaticScreenProps<GuideSto
     (guide.headSha !== route.params.guideHeadSha ||
       guide.generatedAt !== route.params.guideGeneratedAt);
   const { appearance, setCodeWordBreak } = useAppearancePreferences();
+  const pullRequestThreads = usePullRequestThreads(route.params, detail.data ?? null);
   const notes = stop ? letterStopNotes(stop).lettered : [];
   return (
     <View className="flex-1 bg-screen">
@@ -152,7 +153,15 @@ export function PullRequestGuideStopScreen({ route }: StaticScreenProps<GuideSto
           },
         ]}
       />
-      <PullRequestMarkdownRepository params={route.params} changeRequest={detail.data}>
+      <PullRequestMarkdownRepository
+        params={route.params}
+        changeRequest={detail.data}
+        onCiteQuote={
+          pullRequestThreads.canAsk && detail.data
+            ? (text, sourceLabel) => void pullRequestThreads.cite(text, sourceLabel ?? "guide")
+            : undefined
+        }
+      >
         <ScreenScrollView
           contentInsetAdjustmentBehavior="automatic"
           contentContainerStyle={{ padding: 16, paddingBottom: insets.bottom + 24, gap: 20 }}
@@ -316,17 +325,4 @@ export function PullRequestGuideStopScreen({ route }: StaticScreenProps<GuideSto
       </PullRequestMarkdownRepository>
     </View>
   );
-}
-
-function diffFilesByPath(patchText: string): Map<string, FileDiffMetadata> {
-  const files = new Map<string, FileDiffMetadata>();
-  try {
-    for (const patch of parsePatchFiles(patchText)) {
-      for (const file of patch.files) {
-        files.set(file.name, file);
-        if (file.prevName) files.set(file.prevName, file);
-      }
-    }
-  } catch {}
-  return files;
 }

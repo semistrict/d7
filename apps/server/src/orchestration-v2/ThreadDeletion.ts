@@ -261,7 +261,7 @@ export const planThreadDeletion = Effect.fn("ThreadDeletion.planThreadDeletion")
   if (
     projection.thread.archivedAt === null &&
     projection.thread.settledOverride !== "settled" &&
-    projection.providerSessions.length > 0
+    (projection.providerSessions.length > 0 || projection.runs.length > 0)
   ) {
     effects.push({
       id: `effect:${command.commandId}:session-hook.end`,

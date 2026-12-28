@@ -71,7 +71,7 @@ export function WelcomeScreen(props: {
             numberOfLines={0}
             textAlign="center"
           >
-            {m(msg`Welcome to ${{ product: "T3 Code" }}`)}
+            {m(msg`Welcome to ${{ product: "D7" }}`)}
           </Text>
           <Text
             fontSize={17}
@@ -102,7 +102,7 @@ export function WelcomeScreen(props: {
               layout={{ flexShrink: 1 }}
             >
               {UPSTREAM_CONNECT_ENABLED
-                ? m(msg`Sign in to ${{ product: "T3 Connect" }}`)
+                ? m(msg`Sign in to ${{ product: "D7" }}`)
                 : m(msg("Add environment"))}
             </Text>
             <Icon name="arrow.right" size={17} color={colors.background} />

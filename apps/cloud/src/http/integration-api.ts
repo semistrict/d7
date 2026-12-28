@@ -1,3 +1,4 @@
+import type { DeliveryPolicy } from "@t3tools/contracts/dockyardProtocol";
 import { BouncerError, verifyWorkloadToken } from "@bouncer/client";
 import type { OrgRecord } from "../durable-objects/org-registry-do.ts";
 import { orgRegistryStub, orgStub, userProfileStub, type AppEnv } from "../env.ts";
@@ -55,7 +56,11 @@ async function approval(
       url.searchParams.get("user") !== session.userId
     )
       return error(403);
-    if (url.searchParams.get("action") === "disconnect" && info.status === "active") {
+    const action = url.searchParams.get("action");
+    if ((action === "notifications" || action === "launches") && info.status === "active") {
+      if (!(await link.enable({ owner: session.userId, orgId: session.orgId }, action)))
+        return error(403);
+    } else if (url.searchParams.get("action") === "disconnect" && info.status === "active") {
       await link.revoke();
     } else if (url.searchParams.get("action") === "approve" && info.status === "pending" && code) {
       if (
@@ -101,9 +106,79 @@ async function approval(
     status: info.status,
     choices: choices.filter((o) => o !== null),
     action: admin ? action.href : "",
+    notifications: info.notifications,
+    launches: info.launches,
+    canEnable: admin && session.userId === info.owner,
   });
 }
 
+const identifier = (value: unknown): value is string =>
+  typeof value === "string" &&
+  value.length > 0 &&
+  value.length <= 1024 &&
+  value.trim() === value &&
+  value !== "." &&
+  value !== "..";
+function noticePolicy(body: Record<string, unknown>): DeliveryPolicy | 400 | undefined {
+  const { event, wake, runId, expiresAt } = body;
+  const n = Object.keys(body).length;
+  if (body.kind !== "notice" || body.mode !== "queue") return 400;
+  switch (event) {
+    case undefined:
+      return n === 4 && wake === "always" ? undefined : 400;
+    case "question":
+    case "intervention":
+      return n === 5 && wake === "idle" ? { event } : 400;
+    case "agent_message":
+      return n === 5 && wake === "always" ? { event } : 400;
+    case "memory":
+    case "agent":
+      return n === 6 && wake === "running" && identifier(runId) ? { event, runId } : 400;
+    case "ci_failure": {
+      const pr = body.pullRequest as Record<string, unknown> | null;
+      if (
+        n !== 7 ||
+        wake !== "always" ||
+        !pr ||
+        Object.keys(pr).length !== 2 ||
+        !identifier(pr.url) ||
+        !/^https:\/\/[^/]+\/[^/]+\/[^/]+\/pull\/\d+$/.test(pr.url) ||
+        typeof pr.headSha !== "string" ||
+        !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(pr.headSha) ||
+        typeof expiresAt !== "number" ||
+        !Number.isSafeInteger(expiresAt) ||
+        expiresAt <= 0
+      )
+        return 400;
+      return { event, expiresAt, pullRequest: { url: pr.url, headSha: pr.headSha } };
+    }
+    default:
+      return 400;
+  }
+}
+function launchRequest(body: Record<string, unknown>) {
+  const { threadId, environmentId, title, base } = body;
+  if (
+    Object.keys(body).length !== 5 ||
+    !identifier(threadId) ||
+    !identifier(environmentId) ||
+    !identifier(title) ||
+    title.length > 200 ||
+    /[\r\n]/.test(title) ||
+    typeof base !== "string" ||
+    !/^[A-Za-z0-9][A-Za-z0-9_./-]{0,199}$/.test(base) ||
+    base.includes("..") ||
+    base.includes("//") ||
+    base.endsWith("/") ||
+    base.endsWith(".") ||
+    base.endsWith(".lock")
+  )
+    return null;
+  return {
+    address: { threadId, environmentId },
+    policy: { event: "launch", base, title } satisfies DeliveryPolicy,
+  };
+}
 async function readNotice(request: Request) {
   if (
     !request.body ||
@@ -126,16 +201,8 @@ async function readNotice(request: Request) {
   }
   try {
     const body = JSON.parse(raw + decoder.decode()) as Record<string, unknown>;
-    if (
-      body?.kind !== "notice" ||
-      body.mode !== "queue" ||
-      body.wake !== "always" ||
-      typeof body.text !== "string" ||
-      !body.text.trim() ||
-      Object.keys(body).length !== 4
-    )
-      return 400;
-    return new TextEncoder().encode(body.text).length > 65536 ? 413 : body.text;
+    if (typeof body?.text !== "string" || !body.text.trim()) return 400;
+    return new TextEncoder().encode(body.text).length > 65536 ? 413 : { body, text: body.text };
   } catch {
     return 400;
   }
@@ -193,9 +260,16 @@ export async function integrationApi(
       return json({ id, status: "revoked" });
     }
     if (method !== "GET") return error(405);
+    const org =
+      info.status === "active" && info.organizationId
+        ? await orgRegistryStub(env).getOrg(info.organizationId)
+        : null;
     return json({
       id,
+      ...(org ? { managementUrl: buildOrgOrigin(url, env, org.slug) + pathname + "/approve" } : {}),
       status: info.status,
+      notifications: info.notifications,
+      launches: info.launches,
       ...(info.organizationId ? { organizationId: info.organizationId } : {}),
     });
   }
@@ -203,11 +277,28 @@ export async function integrationApi(
   const dest = { orgId: info.organizationId, owner: info.owner };
   const member = await orgStub(env, dest.orgId).getActiveMemberAccess(dest.owner);
   if (!member?.isAdmin) return error(403);
-  const delivery = /^\/api\/v1\/deliveries\/([^/]+)$/.exec(pathname);
+  const delivery = /^\/api\/v1\/deliveries\/([^/]+)(\/validate)?$/.exec(pathname);
   if (delivery) {
+    if (delivery[2]) {
+      if (method !== "POST") return error(405);
+      const result = await link.validate(delivery[1]!);
+      return typeof result === "number" ? error(result) : json(result);
+    }
     if (method !== "GET" && method !== "DELETE") return error(405);
     const result = await link.delivery(delivery[1]!, method === "DELETE");
     return typeof result === "number" ? error(result) : json(result);
+  }
+  const key = request.headers.get("Idempotency-Key");
+  if (pathname === "/api/v1/threads") {
+    if (method !== "POST") return error(405);
+    if (!info.launches) return error(403);
+    if (!key || !/^[!-~]{1,512}$/.test(key)) return error(400);
+    const notice = await readNotice(request);
+    if (typeof notice === "number") return error(notice);
+    const launch = launchRequest(notice.body);
+    if (!launch) return error(400);
+    const result = await link.submit(key, launch.address, notice.text, launch.policy);
+    return typeof result === "number" ? error(result) : json(result, 202);
   }
   const thread = /^\/api\/v1\/threads\/([^/]+)(\/messages)?$/.exec(pathname);
   if (!thread) return error(404);
@@ -229,14 +320,16 @@ export async function integrationApi(
     return json({
       id: target.threadId,
       environmentId: target.environmentId,
+      ...(info.notifications && target.activeRunId ? { activeRunId: target.activeRunId } : {}),
       url: `${buildOrgOrigin(url, env, slug)}/${encodeURIComponent(target.environmentId)}/${encodeURIComponent(target.threadId)}`,
     });
   }
   if (method !== "POST") return error(405);
-  const key = request.headers.get("Idempotency-Key");
   if (!key || !/^[!-~]{1,512}$/.test(key)) return error(400);
   const notice = await readNotice(request);
   if (typeof notice === "number") return error(notice);
-  const result = await link.submit(key, address, notice);
+  const policy = noticePolicy(notice.body);
+  if (policy === 400) return error(400);
+  const result = await link.submit(key, address, notice.text, policy);
   return typeof result === "number" ? error(result) : json(result, 202);
 }

@@ -81,6 +81,7 @@ export type Step =
       readonly refused?: RegExp;
       readonly run: (story: CloudStory) => Effect.Effect<void, OrchestratorMcpFailure | StepFailed>;
     }
+  | { readonly _tag: "FailWrites"; readonly failing: boolean | "refused" }
   | { readonly _tag: "Advance"; readonly by: Duration.Input }
   | {
       readonly _tag: "Reconcile";
@@ -237,7 +238,9 @@ export const cloudDelivers = (
   threadId: ThreadId,
   id: string,
   text: string,
-  options: Partial<Pick<Delivery, "mode" | "notice" | "sender" | "author">> & {
+  options: Partial<
+    Pick<Delivery, "mode" | "notice" | "sender" | "author" | "policy" | "dispatchUntil">
+  > & {
     readonly releases?: string;
   } = {},
 ): Step =>
@@ -255,6 +258,20 @@ export const cloudDelivers = (
       },
     });
   });
+
+export const cloudRetiresCoordinator = (threadId: ThreadId, workstreamId: string): Step =>
+  cloudStep(`cloud retires coordinator of ${workstreamId}`, ({ cloud }) =>
+    cloud.say({ type: "retire-coordinator", id: `retire:${workstreamId}`, threadId, workstreamId }),
+  );
+
+export const cloudOffers = (
+  threadId: ThreadId,
+  deliveryId: string,
+  policy: NonNullable<Delivery["policy"]>,
+): Step =>
+  cloudStep("cloud offers a notification", ({ cloud }) =>
+    cloud.say({ type: "offer", threadId, deliveryId, event: policy.event }),
+  );
 
 export const cloudFollows = (...threadIds: ReadonlyArray<ThreadId>): Step =>
   cloudStep(`cloud follows ${threadIds.join(", ")}`, ({ cloud }) =>
@@ -300,6 +317,8 @@ export const cloudHears = (expected: Readonly<Record<string, unknown>> | null): 
           );
     }),
   );
+/** While `failing`, every event write fails with SQLITE_FULL, or with a constraint when "refused". */
+export const failWrites = (failing: boolean | "refused"): Step => ({ _tag: "FailWrites", failing });
 
 export const advance = (by: Duration.Input): Step => ({ _tag: "Advance", by });
 

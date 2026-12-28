@@ -16,6 +16,8 @@ export function planProjectRemoval<
     >;
     readonly groupMemberCount: number;
     readonly hasOtherMembers: boolean;
+    /** Every checkout of the project, `members` included; only `draftMoves` reads it. */
+    readonly checkouts: ReadonlyArray<Pick<EnvironmentProject, "id" | "environmentId">>;
     readonly displayName: string;
     readonly threads: ReadonlyArray<Thread>;
     /** The members' threads this client does not hold: older settled threads its shell left out. */
@@ -74,15 +76,11 @@ export function planProjectRemoval<
       ? [
           resolve(
             msg(
-              "Those threads and any archived threads are deleted from T3 Code. Provider sessions are kept.",
+              "Those threads and any archived threads are deleted from D7. Provider sessions are kept.",
             ),
           ),
         ]
-      : [
-          resolve(
-            msg("Any archived threads are deleted from T3 Code. Provider sessions are kept."),
-          ),
-        ]),
+      : [resolve(msg("Any archived threads are deleted from D7. Provider sessions are kept."))]),
     isWholeGroup && !hasOtherMembers
       ? resolve(msg("This removes only the project entries, not the files on disk."))
       : resolve(msg("Other entries in this grouped project are unaffected.")),
@@ -111,5 +109,33 @@ export function planProjectRemoval<
         };
   };
 
-  return { projectThreads, isWholeGroup, targetKind, confirmationMessage, confirmedThreads };
+  /**
+   * Where each removed checkout's unsent work goes, `to` being undefined when none is left. Call
+   * once every delete has settled: a draft moved to a checkout that goes next would upload its
+   * files there, and one dropped before a later delete fails would be lost for nothing.
+   */
+  const draftMoves = <Checkout extends Pick<EnvironmentProject, "id" | "environmentId">>(
+    removed: ReadonlyArray<Checkout>,
+  ) => {
+    const left = options.checkouts.filter(
+      (checkout) =>
+        !removed.some(
+          (gone) => gone.environmentId === checkout.environmentId && gone.id === checkout.id,
+        ),
+    );
+    return removed.map((from) => ({
+      from,
+      // Uploads stay usable only on their own machine, so prefer another checkout there.
+      to: left.find((checkout) => checkout.environmentId === from.environmentId) ?? left[0],
+    }));
+  };
+
+  return {
+    projectThreads,
+    isWholeGroup,
+    targetKind,
+    confirmationMessage,
+    confirmedThreads,
+    draftMoves,
+  };
 }

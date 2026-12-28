@@ -125,7 +125,7 @@ const make = Effect.gen(function* () {
     if (credentials === null) {
       return yield* new OrchestratorMcpFailure({
         code: "capability_denied",
-        message: "This needs Dockyard 7. Ask the user to sign in to it in T3 Code.",
+        message: "This needs Dockyard 7. Ask the user to sign in to it in D7.",
       });
     }
     // The machine's key changes with the account it is linked to.
@@ -138,7 +138,7 @@ const make = Effect.gen(function* () {
   ) {
     const attempt = Effect.fnUntraced(function* () {
       const { token } = yield* Cache.get(sessions, key);
-      return yield* McpClient.make({ name: "T3 Code", version: "1.0.0" }).pipe(
+      return yield* McpClient.make({ name: "D7", version: "1.0.0" }).pipe(
         Effect.provideServiceEffect(
           McpClient.Transport,
           McpClient.http({

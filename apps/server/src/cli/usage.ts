@@ -22,7 +22,6 @@ import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
-import * as Logger from "effect/Logger";
 import * as Option from "effect/Option";
 import * as Runtime from "effect/Runtime";
 import * as Schema from "effect/Schema";
@@ -169,7 +168,7 @@ const runUsage = Effect.fn("cli.usage")(
     const state = yield* readLiveServerRuntimeState(config.serverRuntimeStatePath);
     if (Option.isNone(state)) {
       return yield* new UsageCommandError({
-        message: "Usage requires a running T3 Code server. Start t3 or select its --base-dir.",
+        message: "Usage requires a running D7 server. Start t3 or select its --base-dir.",
       });
     }
     const url = new URL("/ws", state.value.origin);
@@ -256,7 +255,7 @@ const runUsage = Effect.fn("cli.usage")(
                   : new UsageCommandError({
                       cause,
                       message:
-                        "Could not read usage from the running T3 Code server. Check that it is running and up to date.",
+                        "Could not read usage from the running D7 server. Check that it is running and up to date.",
                     }),
               ),
             );
@@ -270,7 +269,6 @@ const runUsage = Effect.fn("cli.usage")(
           Layer.provide(ServerConfig.layer(config)),
         ),
       ),
-      Effect.provideService(Logger.LogToStderr, true),
     );
     yield* Console.log(yield* encodeReport(report));
   },

@@ -1,7 +1,12 @@
+import type { CloudProject } from "@t3tools/contracts/cloudProjects";
 import type {
+  WorkstreamCoordinator,
+  WorkstreamRevision,
   WorkstreamThreadReport,
   WorkstreamThreadStatus,
 } from "@t3tools/contracts/workstreams";
+
+export type { WorkstreamCoordinator };
 
 export type WorkstreamStatus = "active" | "paused" | "completed" | "archived";
 export type WorkstreamTemplate = "feature" | "migration" | "bug_sweep" | "research" | "custom";
@@ -117,7 +122,7 @@ export interface WorkstreamLinkedThread {
   readonly report?: WorkstreamThreadReport | null;
 }
 
-export interface WorkstreamSummary {
+export interface WorkstreamSummary extends WorkstreamRevision {
   readonly id: string;
   readonly orgId: string;
   readonly title: string;
@@ -137,6 +142,7 @@ export interface WorkstreamSummary {
   readonly failingCheckCount: number;
   readonly noteCount: number;
   readonly threadCount: number;
+  readonly coordinator?: WorkstreamCoordinator | null;
   readonly createdByUserId: string;
   readonly createdAt: number;
   readonly updatedAt: number;
@@ -316,6 +322,7 @@ export type MultiplayerLiveServerEvent =
   | {
       readonly type: "snapshot";
       readonly workstreams: ReadonlyArray<WorkstreamSummary>;
+      readonly projects?: ReadonlyArray<CloudProject>;
       readonly peers: ReadonlyArray<OrgPresencePeer>;
       readonly threadAccess: ReadonlyArray<ThreadAccessSummary>;
       readonly mentions: ReadonlyArray<OrgMentionNotification>;
@@ -326,6 +333,8 @@ export type MultiplayerLiveServerEvent =
       readonly pendingTaskSuggestions: ReadonlyArray<OrgPickupableTask>;
     }
   | { readonly type: "peers"; readonly peers: ReadonlyArray<OrgPresencePeer> }
+  | { readonly type: "project.upserted"; readonly project: CloudProject }
+  | { readonly type: "project.deleted"; readonly projectId: string }
   | { readonly type: "workstream.upserted"; readonly workstream: WorkstreamSummary }
   | {
       readonly type: "workstream.deleted";

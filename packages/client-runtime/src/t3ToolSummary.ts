@@ -75,8 +75,10 @@ export function t3ToolOutcomeLabel(
   action: T3McpToolSummaryAction,
   call: T3ToolSummaryCall,
   resolve: M = mSource,
+  changeRequest?: { readonly label: string; readonly number: number },
 ): string | undefined {
   if (
+    action !== "watch-pr" &&
     action !== "create-pr" &&
     action !== "merge-pr" &&
     action !== "write-pr-guides" &&
@@ -85,19 +87,31 @@ export function t3ToolOutcomeLabel(
     return undefined;
   }
   const output = readResult(call.output).data;
+  if (action === "watch-pr" && output?.watching === false && changeRequest !== undefined) {
+    const { label } = changeRequest;
+    const number = String(changeRequest.number);
+    if (output.state === "merged") {
+      return resolve(msg`${{ changeRequest: label }} #${{ number }} already merged`);
+    }
+    if (output.state === "closed") {
+      return resolve(msg`${{ changeRequest: label }} #${{ number }} already closed`);
+    }
+  }
   const contradicted =
-    action === "create-pr"
-      ? output?.created === false
-      : action === "merge-pr"
-        ? output?.state === undefined
-          ? readInput(call.input)?.auto === true
-          : output.state !== "merged"
-        : action === "write-pr-guides"
-          ? Array.isArray(output?.guides) &&
-            output.guides.some((guide) => asRecord(guide)?.outcome === "failed")
-          : Array.isArray(output?.checks) &&
-            (output.checks.length === 0 ||
-              output.checks.some((check) => asRecord(check)?.rerun !== true));
+    action === "watch-pr"
+      ? output?.watching === false
+      : action === "create-pr"
+        ? output?.created === false
+        : action === "merge-pr"
+          ? output?.state === undefined
+            ? readInput(call.input)?.auto === true
+            : output.state !== "merged"
+          : action === "write-pr-guides"
+            ? Array.isArray(output?.guides) &&
+              output.guides.some((guide) => asRecord(guide)?.outcome === "failed")
+            : Array.isArray(output?.checks) &&
+              (output.checks.length === 0 ||
+                output.checks.some((check) => asRecord(check)?.rerun !== true));
   return contradicted ? summarizeT3ToolCalls(action, [call], resolve).label : undefined;
 }
 
@@ -832,26 +846,48 @@ export function summarizeT3ToolCalls(
       break;
     }
     case "watch-pr": {
-      const count = selected.length;
-      label = done
+      // No watch starts on a pull request that already merged or closed.
+      const unwatched = selected.filter((call) => call.output?.watching === false).length;
+      const watching = selected.length - unwatched;
+      label = !done
         ? resolve(
             msg`${plural(
-              { count },
+              { count: selected.length },
               {
-                one: part`Watching ${{ count }} pull request`,
-                other: part`Watching ${{ count }} pull requests`,
+                one: part`Tried to watch ${{ count: selected.length }} pull request`,
+                other: part`Tried to watch ${{ count: selected.length }} pull requests`,
               },
             )}`,
           )
-        : resolve(
-            msg`${plural(
-              { count },
-              {
-                one: part`Tried to watch ${{ count }} pull request`,
-                other: part`Tried to watch ${{ count }} pull requests`,
-              },
-            )}`,
-          );
+        : watching === 0
+          ? resolve(
+              msg`${plural(
+                { count: unwatched },
+                {
+                  one: part`Did not watch ${{ count: unwatched }} pull request`,
+                  other: part`Did not watch ${{ count: unwatched }} pull requests`,
+                },
+              )}`,
+            )
+          : unwatched === 0
+            ? resolve(
+                msg`${plural(
+                  { count: watching },
+                  {
+                    one: part`Watching ${{ count: watching }} pull request`,
+                    other: part`Watching ${{ count: watching }} pull requests`,
+                  },
+                )}`,
+              )
+            : resolve(
+                msg`${plural(
+                  { watching },
+                  {
+                    one: part`Watching ${{ watching }} pull request, ${{ unwatched }} not watched`,
+                    other: part`Watching ${{ watching }} pull requests, ${{ unwatched }} not watched`,
+                  },
+                )}`,
+              );
       break;
     }
     case "unwatch-pr": {
@@ -1167,8 +1203,8 @@ export function summarizeT3ToolCalls(
             msg`${plural(
               { count },
               {
-                one: part`Wrote ${{ count }} T3 feedback report`,
-                other: part`Wrote ${{ count }} T3 feedback reports`,
+                one: part`Wrote ${{ count }} D7 feedback report`,
+                other: part`Wrote ${{ count }} D7 feedback reports`,
               },
             )}`,
           )
@@ -1176,8 +1212,8 @@ export function summarizeT3ToolCalls(
             msg`${plural(
               { count },
               {
-                one: part`Tried to write ${{ count }} T3 feedback report`,
-                other: part`Tried to write ${{ count }} T3 feedback reports`,
+                one: part`Tried to write ${{ count }} D7 feedback report`,
+                other: part`Tried to write ${{ count }} D7 feedback reports`,
               },
             )}`,
           );
@@ -1190,8 +1226,8 @@ export function summarizeT3ToolCalls(
             msg`${plural(
               { count },
               {
-                one: part`Searched T3 tools ${{ count }} time`,
-                other: part`Searched T3 tools ${{ count }} times`,
+                one: part`Searched D7 tools ${{ count }} time`,
+                other: part`Searched D7 tools ${{ count }} times`,
               },
             )}`,
           )
@@ -1199,8 +1235,8 @@ export function summarizeT3ToolCalls(
             msg`${plural(
               { count },
               {
-                one: part`Tried to search T3 tools ${{ count }} time`,
-                other: part`Tried to search T3 tools ${{ count }} times`,
+                one: part`Tried to search D7 tools ${{ count }} time`,
+                other: part`Tried to search D7 tools ${{ count }} times`,
               },
             )}`,
           );

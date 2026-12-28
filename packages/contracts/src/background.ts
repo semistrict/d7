@@ -76,6 +76,7 @@ export const ClientActivityReportInput = Schema.Struct({
   scopes: Schema.Array(BackgroundScope),
   ttlMs: Schema.optionalKey(Schema.Number),
   observedAt: Schema.DateTimeUtc,
+  lastInteractionAt: Schema.optionalKey(Schema.DateTimeUtc),
 });
 export type ClientActivityReportInput = typeof ClientActivityReportInput.Type;
 

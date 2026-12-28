@@ -8,26 +8,11 @@ import * as McpSchema from "effect/ai/McpSchema";
 import * as McpServer from "effect/ai/McpServer";
 import * as Command from "effect/cli/Command";
 import * as Effect from "effect/Effect";
-import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
-import * as Path from "effect/Path";
-import * as Schema from "effect/Schema";
 
+import * as HotbedSessions from "../src/orchestration-v2/HotbedSessions.ts";
 import * as ProcessRunner from "../src/processRunner.ts";
 
-const owner = "t3-code";
-const decodeBinding = Schema.decodeUnknownOption(
-  Schema.fromJsonString(
-    Schema.Struct({
-      id: Schema.String,
-      active: Schema.Literal(true),
-      agent: Schema.Literal(owner),
-      source: Schema.Literal("thread"),
-      key: Schema.String,
-      t3codeThreadId: Schema.String,
-    }),
-  ),
-);
 const reply = (output: object, isError = false) =>
   new McpSchema.CallToolResult({
     content: [{ type: "text", text: JSON.stringify(output) }],
@@ -43,56 +28,18 @@ export const handleSessionHook = Effect.fn("HotbedHooks.handle")(
       return reply({}, true);
     const cwd = input.cwd;
     if (typeof cwd !== "string") return reply({}, true);
-    const runner = yield* ProcessRunner.ProcessRunner;
-    const session = (args: string[]) =>
-      runner
-        .run({
-          command: "hotbed",
-          cwd,
-          args: ["session", ...args],
-          timeout: "4 seconds",
-          maxOutputBytes: 48 * 1024,
-        })
-        .pipe(Effect.map((result) => (result.code === 0 ? result.stdout.trim() : undefined)));
-
-    if (event === "SessionEnd") {
-      const status = yield* session([
-        "status",
-        "--jq",
-        "{id,active,agent,source,key,t3codeThreadId}",
-      ]);
-      if (status === undefined) return reply({}, true);
-      // A missing thread binding can resolve to a shared worktree. End only an owned, pinned ID.
-      const binding = decodeBinding(status);
-      if (
-        binding._tag === "Some" &&
-        binding.value.key === threadId &&
-        binding.value.t3codeThreadId === threadId
-      ) {
-        const ended = yield* session(["end", "--session", binding.value.id]);
-        if (ended === undefined) return reply({}, true);
-      }
-      return reply({});
-    }
+    const sessions = yield* HotbedSessions.make("hotbed");
+    if (event === "SessionEnd") return reply({}, !(yield* sessions.end(threadId)));
     if ((event !== "SessionStart" && event !== "TurnStart") || typeof input.model !== "string")
       return reply({}, true);
-    const fs = yield* FileSystem.FileSystem;
-    const path = yield* Path.Path;
-    let dir = path.resolve(cwd);
-    while (!(yield* fs.exists(path.join(dir, ".git")))) {
-      const parent = path.dirname(dir);
-      if (parent === dir) return reply({});
-      dir = parent;
-    }
-    const briefing = yield* session(["start", "--agent", owner, "--model", input.model]);
-    if (!briefing) return reply({}, true);
-    if (input.source === "continue") return reply({});
-    return reply({
-      hookSpecificOutput: {
-        hookEventName: event,
-        additionalContext: `Hotbed is already bound to this thread. Leave the session open between turns. A hook handles cleanup.\n\n${briefing}`,
-      },
-    });
+    const additionalContext = yield* sessions.start(
+      threadId,
+      cwd,
+      input.model,
+      input.source === "continue",
+    );
+    if (!additionalContext) return reply({}, additionalContext === undefined);
+    return reply({ hookSpecificOutput: { hookEventName: event, additionalContext } });
   },
   Effect.orElseSucceed(() => reply({}, true)),
 );

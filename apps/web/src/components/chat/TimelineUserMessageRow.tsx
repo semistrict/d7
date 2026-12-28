@@ -21,6 +21,12 @@ import {
   resolveUserMessagePresentation,
   splitUserMessageFileQuotes,
 } from "@t3tools/client-runtime/user-message";
+import {
+  resolveAnsweredQuestionMessage,
+  type AnsweredQuestionPresentation,
+} from "@t3tools/client-runtime/user-question";
+import { AnsweredQuestionCard } from "./AnsweredQuestionCard";
+import type { QuestionDialogTarget } from "./UserQuestionDetailDialog";
 import { DockyardMemberAvatar, formatDockyardMemberLabel } from "../cloud/DockyardMemberAvatar";
 import { useDockyardContext } from "../cloud/DockyardOrgSwitcher";
 import { Link } from "@tanstack/react-router";
@@ -108,14 +114,18 @@ import {
   OwnerMessageAuthorContext,
   TimelineRowTimestamp,
 } from "./TimelineRowParts";
+import { loneVideoFrame } from "@t3tools/client-runtime/lone-video-frame";
 import { linkPastedSecretReferences } from "@t3tools/client-runtime/secret-request";
 import { SavedSecretChip } from "./SavedSecretChip";
 import { UserMessageContextReferenceChip } from "./UserMessageContextChips";
 import {
   LONE_IMAGE_MIN_SIDE_PX,
+  LONE_VIDEO_LIMITS,
   loneImageFrameSize,
+  readVideoSize,
   resolvePreviewAnnotationImage,
   userMessageFileLabel,
+  writeVideoSize,
 } from "./TimelineUserMessageRow.logic";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
@@ -346,13 +356,19 @@ function UserFileCards({
 function UserVideoAttachment({
   file,
   standalone = false,
+  lone = false,
   cornerClassName,
 }: {
   readonly file: ChatFileAttachment;
   readonly standalone?: boolean;
+  readonly lone?: boolean;
   readonly cornerClassName?: string | undefined;
 }) {
   const ctx = use(TimelineRowCtx);
+  const [natural, setNatural] = useState<{
+    readonly width: number;
+    readonly height: number;
+  } | null>(() => (lone ? readVideoSize(file.id) : null));
   // Row updates rebuild attachment objects, so the asset follows only the
   // fields it reads.
   const { downloadable, id, mimeType, name } = file;
@@ -365,12 +381,14 @@ function UserVideoAttachment({
   const assetUrl = useAssetUrlState(ctx.activeThreadEnvironmentId, resource);
   const refreshAssetUrl = useAssetUrlRefresh(ctx.activeThreadEnvironmentId, resource);
   const src = assetUrl._tag === "Success" ? assetUrl.url : (file.previewUrl ?? null);
+  const frame = lone && natural ? loneVideoFrame(natural, LONE_VIDEO_LIMITS) : null;
 
   if (asset === null && src === null) {
     return (
       <div
         className={cn(
           "flex aspect-[4/3] w-full items-center justify-center bg-black px-2 py-3 text-center text-2xs text-white/70",
+          lone && "w-80 max-w-full",
           standalone
             ? cn(MEDIA_EDGE_CLASS_NAME, "rounded-2xl", cornerClassName)
             : "rounded-lg border border-border/80",
@@ -393,9 +411,22 @@ function UserVideoAttachment({
         const preview = buildAttachmentVideoPreview(ctx.activeThreadEnvironmentId, file);
         if (preview) ctx.onImageExpand(preview);
       }}
-      className="block aspect-[4/3] w-full"
+      onNaturalDimensions={
+        lone
+          ? (dimensions) => {
+              setNatural((current) =>
+                current?.width === dimensions.width && current.height === dimensions.height
+                  ? current
+                  : dimensions,
+              );
+              writeVideoSize(file.id, dimensions);
+            }
+          : undefined
+      }
+      className={cn("block", frame ? "size-full" : "aspect-[4/3] w-full")}
       videoClassName={cn(
         "aspect-auto size-full",
+        frame && "bg-transparent object-scale-down",
         !standalone && "rounded-lg border border-border/80",
       )}
       stateClassName={cn(
@@ -407,7 +438,24 @@ function UserVideoAttachment({
     />
   );
   return standalone ? (
-    <div className={cn(MEDIA_EDGE_CLASS_NAME, "overflow-hidden rounded-2xl", cornerClassName)}>
+    <div
+      className={cn(
+        MEDIA_EDGE_CLASS_NAME,
+        "overflow-hidden rounded-2xl",
+        cornerClassName,
+        lone && (frame ? "max-w-full" : "w-80 max-w-full"),
+      )}
+      style={
+        frame
+          ? {
+              width: frame.width,
+              aspectRatio: `${frame.width} / ${frame.height}`,
+              minWidth: LONE_VIDEO_LIMITS.minSide,
+              minHeight: LONE_VIDEO_LIMITS.minSide,
+            }
+          : undefined
+      }
+    >
       {player}
     </div>
   ) : (
@@ -415,8 +463,20 @@ function UserVideoAttachment({
   );
 }
 
+const EMPTY_USER_QUESTIONS: ReadonlyArray<
+  import("@t3tools/contracts/userQuestion").UserQuestionRecord
+> = [];
+const EMPTY_USER_INPUT_ITEMS = new Map<
+  import("@t3tools/contracts/baseSchemas").RuntimeRequestId,
+  Extract<
+    import("@t3tools/contracts/orchestrationV2").OrchestrationV2TurnItem,
+    { readonly type: "user_input_request" }
+  >
+>();
+
 export function UserMessageRow({ row }: { row: Extract<TimelineRow, { kind: "message" }> }) {
   const ctx = use(TimelineRowCtx);
+  const m = useMessages();
   const item = row.projectedItem?.item;
   const modelSwitch = item?.type === "user_message" ? item.modelSwitch : undefined;
   const note = useModelSwitchNote(ctx.activeThreadEnvironmentId, modelSwitch);
@@ -436,6 +496,15 @@ export function UserMessageRow({ row }: { row: Extract<TimelineRow, { kind: "mes
         onOpenThread={ctx.onOpenThread}
       />
     ) : null;
+  const answeredQuestion =
+    specialRow === null
+      ? resolveAnsweredQuestionMessage({
+          message: row.message,
+          userQuestions: ctx.threadUserQuestions ?? EMPTY_USER_QUESTIONS,
+          userInputItemsByRequestId: ctx.userInputItemsByRequestId ?? EMPTY_USER_INPUT_ITEMS,
+          resolve: m,
+        })
+      : null;
   return (
     <>
       {item?.type === "user_message" && item.freshContext ? <FreshSessionRow /> : null}
@@ -444,12 +513,108 @@ export function UserMessageRow({ row }: { row: Extract<TimelineRow, { kind: "mes
           {specialRow}
           {note ? <div className="flex justify-end pe-1 pt-1">{note}</div> : null}
         </>
+      ) : answeredQuestion !== null ? (
+        <AnsweredQuestionMessageRow row={row} presentation={answeredQuestion} note={note} />
       ) : resolveUserMessagePresentation(row.message).attribution === "automation" ? (
         <AutomationMessageRow row={row} note={note} />
       ) : (
         <UserTimelineRow row={row} note={note} />
       )}
     </>
+  );
+}
+
+function AnsweredQuestionMessageRow({
+  row,
+  presentation,
+  note,
+}: {
+  readonly row: Extract<TimelineRow, { kind: "message" }>;
+  readonly presentation: AnsweredQuestionPresentation;
+  readonly note: ReactNode;
+}) {
+  const ctx = use(TimelineRowCtx);
+  const gt = useGT();
+  const m = useMessages();
+  const ownerAuthorFromContext = use(OwnerMessageAuthorContext);
+  const author = ownerAuthorFromContext ?? gt({ context: "author of the user's own message" })`You`;
+  const dialogTarget: QuestionDialogTarget | null =
+    presentation.record !== null
+      ? {
+          kind: "record",
+          environmentId: ctx.activeThreadEnvironmentId,
+          question: presentation.record,
+          showThreadLink: false,
+        }
+      : presentation.editableQuestions.length > 0 && ctx.threadRef !== null
+        ? {
+            kind: "native",
+            environmentId: ctx.activeThreadEnvironmentId,
+            threadId: ctx.threadRef.threadId,
+            questions: presentation.editableQuestions,
+            currentAnswers: presentation.currentAnswers,
+          }
+        : null;
+  const revertTurnCount = row.revertTurnCount;
+  const footerActions = (
+    <div
+      className={cn(
+        "flex justify-end",
+        note ? "max-w-full shrink-0" : "w-full max-w-[min(85%,36rem)] pe-1",
+        ACTIONS_REVEAL_CLASS_NAME,
+      )}
+    >
+      <div className="flex shrink-0 items-center justify-end gap-x-2 gap-y-0.5">
+        <SharedTooltipTrigger
+          render={<p className="text-muted-foreground text-xs tabular-nums" />}
+          label={formatChatTimestampTooltip(row.message.createdAt, ctx.timestampFormat, m)}
+        >
+          {formatDayAwareTimestamp(
+            row.message.createdAt,
+            ctx.timestampFormat,
+            undefined,
+            undefined,
+            m,
+          )}
+        </SharedTooltipTrigger>
+        <div className="flex items-center gap-0.5">
+          {typeof revertTurnCount === "number" && (
+            <RevertUserMessageButton turnCount={revertTurnCount} messageId={row.message.id} />
+          )}
+          {row.projectedItem ? <ForkFromMessageButton projectedItem={row.projectedItem} /> : null}
+          {row.message.text ? <MessageCopyButton text={row.message.text} variant="ghost" /> : null}
+        </div>
+      </div>
+    </div>
+  );
+  return (
+    <div className="flex flex-col items-end gap-1">
+      <UserMessageDeliveryMarker row={row} />
+      <div className="w-full">
+        <AnsweredQuestionCard
+          environmentId={ctx.activeThreadEnvironmentId}
+          presentation={presentation}
+          canOpen={dialogTarget !== null && ctx.onOpenQuestionDialog !== undefined}
+          canOperate={ctx.canOperateThread}
+          onOpen={
+            dialogTarget !== null && ctx.onOpenQuestionDialog !== undefined
+              ? () => ctx.onOpenQuestionDialog?.(dialogTarget)
+              : undefined
+          }
+          heading={<MessageAuthorHeading>{author}</MessageAuthorHeading>}
+          footer={
+            note ? (
+              <div className="flex w-full max-w-[min(85%,36rem)] min-w-0 flex-wrap-reverse items-center justify-end gap-x-2 pe-1">
+                {footerActions}
+                {note}
+              </div>
+            ) : (
+              footerActions
+            )
+          }
+        />
+      </div>
+    </div>
   );
 }
 
@@ -843,8 +1008,9 @@ function UserTimelineRow({
     !mediaOnly &&
     regularImages.length + userVideos.length > 0;
   const standaloneMedia = mediaOnly || mediaAboveText;
-  // A lone image keeps its own shape; a 4:3 crop hides most of a wide screenshot.
+  // A lone image or video keeps its own shape; a 4:3 frame letterboxes or crops wide clips.
   const loneImage = standaloneMedia && userVideos.length === 0 && regularImages.length === 1;
+  const loneVideo = standaloneMedia && regularImages.length === 0 && userVideos.length === 1;
   // Several images share one rounded shape, split by hairlines.
   const collage =
     standaloneMedia &&
@@ -1037,19 +1203,19 @@ function UserTimelineRow({
             ? "mb-2 max-w-[210px] grid-cols-2 gap-2"
             : loneImage
               ? "max-w-full"
-              : collage
-                ? cn(
-                    MEDIA_EDGE_CLASS_NAME,
-                    "w-80 max-w-full gap-px overflow-hidden rounded-2xl bg-black/9 dark:bg-white/12",
-                    mediaCornerClassName,
-                    regularImages.length === 2
-                      ? "auto-rows-[12rem] grid-cols-2"
-                      : regularImages.length === 3
-                        ? "auto-rows-[calc(6rem-0.5px)] grid-cols-[3fr_2fr]"
-                        : "auto-rows-[6rem] grid-cols-2",
-                  )
-                : regularImages.length + userVideos.length === 1
-                  ? "w-80 max-w-full"
+              : loneVideo
+                ? "block min-w-0 max-w-full"
+                : collage
+                  ? cn(
+                      MEDIA_EDGE_CLASS_NAME,
+                      "w-80 max-w-full gap-px overflow-hidden rounded-2xl bg-black/9 dark:bg-white/12",
+                      mediaCornerClassName,
+                      regularImages.length === 2
+                        ? "auto-rows-[12rem] grid-cols-2"
+                        : regularImages.length === 3
+                          ? "auto-rows-[calc(6rem-0.5px)] grid-cols-[3fr_2fr]"
+                          : "auto-rows-[6rem] grid-cols-2",
+                    )
                   : "w-80 max-w-full grid-cols-2 gap-2",
         )}
       >
@@ -1141,12 +1307,12 @@ function UserTimelineRow({
         ))}
         {userVideos.map((file) => (
           <UserVideoAttachment
-            key={file.id}
+            // The sent copy gets a new id; a lone video keeps its measured frame through that swap.
+            key={loneVideo ? "lone" : file.id}
             file={file}
             standalone={standaloneMedia}
-            cornerClassName={
-              regularImages.length + userVideos.length === 1 ? mediaCornerClassName : undefined
-            }
+            lone={loneVideo}
+            cornerClassName={loneVideo ? mediaCornerClassName : undefined}
           />
         ))}
       </div>

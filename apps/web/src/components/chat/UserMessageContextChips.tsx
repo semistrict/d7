@@ -37,7 +37,10 @@ import {
 import { Popover, PopoverPopup, PopoverTitle, PopoverTrigger } from "../ui/popover";
 import { cn } from "~/lib/utils";
 import { textDirection } from "~/textDirection";
-import { isFileQuoteReviewComment } from "@t3tools/shared/reviewCommentFormat";
+import {
+  isFileQuoteReviewComment,
+  isTextQuoteReviewComment,
+} from "@t3tools/shared/reviewCommentFormat";
 import { MessageCircleIcon, MousePointerClickIcon, PaintbrushIcon } from "lucide-react";
 import { buildExpandedImagePreview } from "./ExpandedImagePreview";
 import { WorkspaceEntryIcon, WorkspaceEntryTooltip } from "./WorkspaceEntryIcon";
@@ -79,6 +82,51 @@ const LazyUserMessageReviewCommentCard = lazy(() =>
 
 function preloadUserMessageReviewCommentCard(): void {
   preloadChunk(loadUserMessageReviewCommentCard);
+}
+
+function TextQuoteCard(props: {
+  record: Extract<KnownComposerContextRecord, { kind: "review-comment" }>;
+  title: string;
+  copyMarkdown: string;
+  leading: boolean;
+  trailing: boolean;
+  children: ReactNode;
+}) {
+  const gt = useGT();
+  const quote = props.record.diff.replace(/\s+/g, " ").trim();
+  const comment = props.record.text.trim();
+  return (
+    <span
+      data-markdown-copy={props.copyMarkdown}
+      className={cn("block", !props.leading && "mt-[0.65rem]", !props.trailing && "mb-[0.65rem]")}
+    >
+      <Popover>
+        <PopoverTrigger
+          aria-label={gt`${{ label: props.title }}. Show details`}
+          data-markdown-copy={props.copyMarkdown}
+          onPointerEnter={preloadUserMessageReviewCommentCard}
+          onFocus={preloadUserMessageReviewCommentCard}
+          render={
+            <button type="button" className={cn(citationCardClassName, "w-full cursor-pointer")} />
+          }
+        >
+          <CitationCardTitle>{props.record.filePath}</CitationCardTitle>
+          <span className="line-clamp-2" dir={textDirection(quote)}>
+            {quote}
+          </span>
+        </PopoverTrigger>
+        <PopoverPopup side="top" width="lg" padding="compact">
+          <PopoverTitle className="sr-only">{props.title}</PopoverTitle>
+          {props.children}
+        </PopoverPopup>
+      </Popover>
+      {comment ? (
+        <span className="mt-1.5 block whitespace-pre-wrap" dir={textDirection(comment)}>
+          {comment}
+        </span>
+      ) : null}
+    </span>
+  );
 }
 
 function FileQuoteCard(props: {
@@ -555,12 +603,15 @@ const userMessageContextPresentationRegistry = createContextPresentationRegistry
         }
         const isPullRequest = isPullRequestSummaryContext(record);
         const isFileQuote = !isPullRequest && isFileQuoteReviewComment(record);
+        const isTextQuote = !isPullRequest && isTextQuoteReviewComment(record);
         const label = reviewCommentContextLabel(record, context.m);
         const kindLabel = isPullRequest
           ? pullRequestContextKindLabel(record, context.m)
-          : isFileQuote
-            ? context.m(msg("File excerpt"))
-            : context.m(msg("Review comment"));
+          : isTextQuote
+            ? context.m(msg("Quoted text"))
+            : isFileQuote
+              ? context.m(msg("File excerpt"))
+              : context.m(msg("Review comment"));
         const pullRequestState = pullRequestContextDisplayState(record) ?? "unknown";
         if (isPullRequest && record.pullRequest !== undefined) {
           return (
@@ -581,6 +632,19 @@ const userMessageContextPresentationRegistry = createContextPresentationRegistry
               msg`${{ kind: kindLabel }}, ${{ label }}, ${{ title: record.pullRequest.title }}`,
             )
           : context.m(msg`${{ kind: kindLabel }}, ${{ label }}`);
+        if (isTextQuote) {
+          return (
+            <TextQuoteCard
+              record={record}
+              title={accessibleLabel}
+              copyMarkdown={context.copyMarkdown}
+              leading={context.reference.leading ?? false}
+              trailing={context.reference.trailing ?? false}
+            >
+              {details}
+            </TextQuoteCard>
+          );
+        }
         if (isFileQuote) {
           return (
             <FileQuoteCard

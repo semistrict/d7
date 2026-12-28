@@ -8,6 +8,7 @@ import { PULL_REQUEST_ACTIVITY_STALE_TIME_MS } from "@t3tools/client-runtime/sta
 import { normalizeThreadPullRequestKey } from "@t3tools/client-runtime/thread-pull-requests";
 import { useAtomValue } from "@effect/atom-react";
 import { usePullRequestStack } from "~/state/usePullRequestStack";
+import { pullRequestTextQuoteContext } from "@t3tools/client-runtime/pull-request-agent-tasks";
 import { pullRequestReferenceHostTarget } from "@t3tools/client-runtime/change-request-links";
 import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
@@ -73,7 +74,8 @@ import {
 } from "./usePullRequestActions";
 import { offHeadPullRequestCheckoutToast } from "./pullRequestCheckoutToast";
 import { usePreparePullRequestThreadAction } from "~/state/sourceControlActions";
-import { cn } from "~/lib/utils";
+import { cn, randomUUID } from "~/lib/utils";
+import { reviewCommentFromRecord } from "~/lib/composerContextRecords";
 import { useOwnerWindow } from "~/lib/ownerWindow";
 import { readLocalApi } from "~/localApi";
 import type { ReviewCommentContext } from "~/reviewCommentContext";
@@ -98,6 +100,10 @@ import { RelativeTime } from "~/components/RelativeTime";
 import { useUiStateStore } from "~/uiStateStore";
 
 import { BackgroundThreadContext } from "../chat/backgroundThread";
+import {
+  ProseSelectionToolbar,
+  type RightPanelSelectionQuoteActions,
+} from "../chat/ProseSelectionToolbar";
 import { Alert, AlertAction, AlertDescription } from "../ui/alert";
 import { Button } from "../ui/button";
 import { toastManager } from "../ui/toast";
@@ -173,6 +179,7 @@ import {
   resolvePullRequestMergeMethod,
   pullRequestTabUsesActivity,
   type PullRequestChatSubject,
+  type PullRequestCodeReveal,
   type PullRequestFinding,
   shouldLoadPullRequestActivity,
   shouldRefreshPullRequestActivity,
@@ -399,6 +406,8 @@ function linkedTab(anchor: PullRequestAnchor | null): PullRequestDetailTab | nul
     case "checks":
     case "summary":
       return "summary";
+    case "artifacts":
+      return "artifacts";
     default:
       return null;
   }
@@ -421,6 +430,7 @@ export function PullRequestDetailPanel({
   onClose,
   context = "page",
   composerDraftTarget,
+  selectionQuoteActions,
   onBack,
   onSelectPullRequest,
   onGuideShown,
@@ -450,6 +460,7 @@ export function PullRequestDetailPanel({
   onClose?: () => void;
   context?: "page" | "thread";
   composerDraftTarget?: ScopedThreadRef | DraftId;
+  selectionQuoteActions?: RightPanelSelectionQuoteActions | undefined;
   onBack?: (() => void) | undefined;
   onGuideShown?: (() => void) | undefined;
   /** A clicked link into this pull request, waiting to be shown. */
@@ -502,12 +513,13 @@ export function PullRequestDetailPanel({
   useEnvironmentQuery(pullRequestEnvironment.changeBreakdown({ environmentId, input: reference }));
   const [threadPickerOpen, setThreadPickerOpen] = useState(false);
   const [openReviewRequest, setOpenReviewRequest] = useState(0);
+  const [tabContentElement, setTabContentElement] = useState<HTMLDivElement | null>(null);
   const backgroundThread = use(BackgroundThreadContext);
   // The panel's own window: a thread pop-out's panel must not take the main window's keys.
   const view = useOwnerWindow();
   const revealAnchor = parsePullRequestAnchor(revealUrl);
   const [selectedTab, setTab] = useState<PullRequestDetailTab>(
-    () => linkedTab(revealAnchor) ?? initialTab,
+    () => linkedTab(parsePullRequestAnchor(revealUrl, false)) ?? initialTab,
   );
   const reviewGuidesEnabled = useEnvironmentSettings(
     environmentId,
@@ -559,6 +571,8 @@ export function PullRequestDetailPanel({
     detail === null || isTabAvailable(effectiveTabBeforeDetail)
       ? effectiveTabBeforeDetail
       : "summary";
+  // Only the loaded details say whether there is an Artifacts tab to open.
+  const artifactsLinkPending = revealAnchor?.kind === "artifacts" && detail === null;
   const selectTab = (next: PullRequestDetailTab) => {
     if (tabOnPage) useGuideRunStore.getState().showPageDetailTab(guideKey, next);
     else setTab(next);
@@ -582,13 +596,10 @@ export function PullRequestDetailPanel({
     selectCodeCommit(oid);
     selectTab("code");
   };
-  const [codeRevealRequest, setCodeRevealRequest] = useState<{
-    readonly path: string;
-    readonly nonce: number;
-  } | null>(null);
-  const openFileInCode = (path: string) => {
+  const [codeRevealRequest, setCodeRevealRequest] = useState<PullRequestCodeReveal | null>(null);
+  const openFileInCode = (path: string, at?: PullRequestCodeReveal["at"]) => {
     selectCodeCommit(null);
-    setCodeRevealRequest((previous) => ({ path, nonce: (previous?.nonce ?? 0) + 1 }));
+    setCodeRevealRequest((previous) => ({ path, at, nonce: (previous?.nonce ?? 0) + 1 }));
     void loadCodeTab();
     selectTab("code");
   };
@@ -602,8 +613,9 @@ export function PullRequestDetailPanel({
     onRevealSettled?.(url);
   };
   const followLink = useEffectEvent(() => {
-    if (revealUrl === undefined) return;
-    const next = linkedTab(revealAnchor);
+    if (revealUrl === undefined || artifactsLinkPending) return;
+    const target = parsePullRequestAnchor(revealUrl, !!artifactsUrl);
+    const next = linkedTab(target);
     if (next === null) return settleReveal(revealUrl);
     if (next === "code") {
       selectCodeCommit(pullRequestLinkCommit(revealUrl));
@@ -611,14 +623,15 @@ export function PullRequestDetailPanel({
     }
     selectTab(next);
     // These name a tab, not a place in it.
-    if (revealAnchor?.kind === "code" || revealAnchor?.kind === "commits") settleReveal(revealUrl);
+    if (target?.kind === "code" || target?.kind === "commits" || target?.kind === "artifacts")
+      settleReveal(revealUrl);
   });
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a clicked link lives in the panel store and selects its tab even when the panel is already mounted
   useEffect(() => {
     // oxlint-disable-next-line react/set-state-in-effect -- link navigation selects the PR tab and commit scope
     followLink();
     // oxlint-disable-next-line react/exhaustive-effect-dependencies -- each clicked link is a navigation request
-  }, [revealUrl]);
+  }, [revealUrl, artifactsLinkPending]);
   // Hidden Code tabs must not fetch later pull requests' diffs.
   const mountedTabs =
     tabMountState.key === tabScopeKey ? tabMountState.tabs : new Set<PullRequestDetailTab>([tab]);
@@ -1279,7 +1292,7 @@ export function PullRequestDetailPanel({
       acting?.projectId ?? handoffSummary.projectId,
     );
     // Checkout setup requires the thread to exist first.
-    const opened = await newThread(projectRef).then(
+    const opened = await newThread(projectRef, { environmentSelection: "manual" }).then(
       (session) => session,
       () => null,
     );
@@ -1761,6 +1774,7 @@ export function PullRequestDetailPanel({
   const startFixFindingStable = useStableCallback(startFixFinding);
   const addCommentToChatStable = useStableCallback(addCommentToChat);
   const refreshFromHostStable = useStableCallback(refreshFromHost);
+  const openFileInCodeStable = useStableCallback(openFileInCode);
 
   if (detailQuery.isPending && !detail) {
     return (
@@ -2358,6 +2372,7 @@ export function PullRequestDetailPanel({
         className="border-b border-border/60"
       />
       <div
+        ref={setTabContentElement}
         className="relative flex min-h-0 flex-1 flex-col overflow-hidden"
         onScrollCapture={(event) => {
           const scroller = scrollerByTab.current[tab];
@@ -2454,6 +2469,7 @@ export function PullRequestDetailPanel({
                   fixCheckLabel={handoffLabels.fixCheck}
                   {...(canFixFindings ? { onFixFinding: startFixFindingStable } : {})}
                   {...(attachTarget === null ? {} : { onAddToChat: addCommentToChatStable })}
+                  {...(codeTabAvailable ? { onOpenFile: openFileInCodeStable } : {})}
                   onRefresh={refreshDetail}
                   onRefreshChecks={refreshFromHostStable}
                 />
@@ -2565,6 +2581,26 @@ export function PullRequestDetailPanel({
               </div>
             ) : null}
           </PullRequestMarkdownContext>
+        ) : null}
+        {detail && selectionQuoteActions ? (
+          <ProseSelectionToolbar
+            viewport={tabContentElement}
+            environmentId={environmentId}
+            projectId={reference.projectId}
+            getShortcutContext={getShortcutContext}
+            actions={selectionQuoteActions}
+            buildQuote={({ text, sourceLabel }) =>
+              reviewCommentFromRecord(
+                pullRequestTextQuoteContext({
+                  id: `pull-request-quote:${detail.url}:${randomUUID()}`,
+                  number: detail.number,
+                  url: detail.url,
+                  sourceLabel,
+                  quote: text,
+                }),
+              )
+            }
+          />
         ) : null}
       </div>
 

@@ -64,10 +64,10 @@ const TOOLS = {
   d7_create_workstream: {
     status: "Creating workstream…",
     description:
-      "Create a shared Dockyard 7 workstream. Defaults projectRepos to the active repo; if linkCurrentThread is omitted while a thread is active, offer to link that thread.",
+      "Create a shared Dockyard 7 workstream with a title and brief goal. Defaults projectRepos to the active repo; if linkCurrentThread is omitted while a thread is active, offer to link that thread.",
     properties: {
       title: text("Concise workstream title."),
-      goal: text("Goal or summary for the workstream."),
+      goal: text("Brief statement of what the workstream aims to accomplish."),
       template: TEMPLATE,
       teamSlug: text("Team slug to associate with the workstream."),
       teamId: text("Team id to associate with the workstream."),

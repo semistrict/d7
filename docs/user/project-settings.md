@@ -34,7 +34,7 @@ Configure worktrees in **Settings → Worktrees** (environment default or projec
 - **Submodules** (under Advanced): Defaults to recursive checkout; set to **Top level only** or **Skip** (or `"worktreeSubmodules"` in `t3.json`) for repos with heavy nested submodules.
 - **Sparse checkout**: Set `"worktreeSparsePatternsPath"` in `t3.json` to a repo-relative file of Git sparse-checkout patterns (non-cone syntax; requires Git 2.35+; enables `extensions.worktreeConfig`). Set Submodules to **Skip** if you don't want submodules initialized under excluded paths.
 - **Worktree location** (per machine): Set an absolute path (e.g. `D:\worktrees` or `~/worktrees`) to store new worktrees elsewhere. Existing worktrees stay where they are; cleanup covers both folders.
-- **Fast worktree checkout (macOS beta)**: Enable **Settings → Labs → Fast worktree checkout** (Git 2.42+) to clone new worktrees via APFS copy-on-write from a local cache. Falls back to normal checkout for cross-drive paths, sparse checkouts, or Git LFS/filter repos.
+- **Fast worktree checkout (beta)**: Enable **Settings → Labs → Fast worktree checkout** to start new threads sooner. On Windows and Linux, the worktree is prepared while you type the first message, and deleted after five minutes if you don’t send. On a Mac (Git 2.42+), new worktrees are cloned via APFS copy-on-write from a local cache, except for cross-drive paths, sparse checkouts, or Git LFS/filter repos.
 
 ### Storage cleanup
 
@@ -50,7 +50,20 @@ Enable automatic cleanup in **Settings → Worktrees → Cleanup** (off by defau
 
 ## Hotbed sessions
 
-To bind a Hotbed session to each thread, configure [MCP tool hooks](tools.md#mcp-tool-hooks) on the environment. Installing the Hotbed skill alone leaves automatic session management off.
+When the environment has the Hotbed CLI on its path and the `hotbed-session-start` skill in `~/.agents/skills`, the first prompt in a Git checkout starts or reuses a Hotbed session for that thread.
+The agent gets the Hotbed briefing at startup and when the provider session reopens.
+Later prompts renew the binding.
+If Hotbed is unavailable, the turn can still run.
+
+Settling, archiving or deleting the thread ends its managed session, stops its commands and releases its workspaces.
+Closing the app or stopping the provider leaves the session available until Hotbed’s idle timeout.
+Sending another prompt after reopening the thread starts a session again.
+Manually started sessions and sessions shared through a worktree stay open.
+
+Disable the skill for a project or thread to skip automatic starts there.
+Set `T3CODE_HOTBED=0` on the server to disable automatic management or `T3CODE_HOTBED=1` to enable it without installing the skill.
+Restart the server after changing its environment or installing Hotbed.
+An explicit `HOTBED_SESSION` or the [standalone Hotbed hooks](tools.md#mcp-tool-hooks) takes precedence.
 
 Dockyard manages hosted Hotbed workspaces separately. Once all threads sharing a VM settle or are archived and their work finishes, Dockyard saves a snapshot and releases the VM. Returning to the thread restores the snapshot.
 
@@ -65,7 +78,7 @@ Create and manage scheduled tasks in **Settings → Scheduled tasks** (web, desk
 - **Schedules**: Recurring fixed-time schedules use the target environment's time zone. **Once** uses your local time zone (runs on reconnect if offline).
 - **Destination**: Choose **New thread each run**, **One thread (continue conversation)**, or **One thread (fresh session each run)**. Deleting a target thread deletes tasks bound to it; archiving a target thread causes runs to fail (settle it instead).
 - **Delivery** applies when runs continue a conversation in one thread. **Queue** waits for the current turn to finish. This is the default. Choose **Steer or start** to reach an agent that stays in one long turn. It sends the prompt to the active turn if the agent can accept it without interrupting work. It queues the prompt during approvals, questions, compaction, or a queue pause. Both modes start a turn if the thread is idle. Web and desktop show **Queued** while the prompt waits.
-- **Quiet runs**: A successful run with no reply (for example, a check that found nothing) moves its thread to Settled without a completion alert, even if the thread was active. The thread stays if, for example, it is pinned, snoozed, has auto-settle turned off for that thread, watches a pull request, or waits on you or on work. If that changes later, the earlier check does not settle it. A reply, a failure, or a question works as usual.
+- **Quiet runs**: A successful run with no reply (for example, a check that found nothing) moves its thread to Settled without a completion alert, even if the thread was active. The thread stays if, for example, it is pinned, snoozed, has auto-settle turned off for that thread, watches a pull request, or waits on you or on work. If that changes later, the earlier check does not settle it. A thread that stays keeps an earlier result you have not opened marked **Done**. A reply, a failure, or a question works as usual.
 - **Controls**: Edit, pause, resume, run now (except webhook tasks), or delete from the list.
 
 ### Webhook automations

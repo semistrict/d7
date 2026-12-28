@@ -98,6 +98,38 @@ export function isFileQuoteReviewComment(comment: {
   return isFileReviewSectionId(comment.sectionId) && comment.text.trim().length === 0;
 }
 
+export function isTextQuoteReviewComment(comment: {
+  readonly rangeLabel: string;
+  readonly diff: string;
+  readonly fenceLanguage?: string | undefined;
+  readonly pullRequest?: unknown;
+}): boolean {
+  return (
+    comment.pullRequest === undefined &&
+    comment.rangeLabel === "quote" &&
+    comment.fenceLanguage === "text" &&
+    comment.diff.trim().length > 0
+  );
+}
+
+const TEXT_QUOTE_LABEL_MAX_CHARS = 64;
+
+export function textQuoteReviewCommentLabel(comment: {
+  readonly sectionId: string;
+  readonly filePath: string;
+  readonly text: string;
+  readonly diff: string;
+}): string {
+  const pullRequest = /^pull-request:(\d+)$/u.exec(comment.sectionId)?.[1];
+  const issue = /^issue:(.+)$/u.exec(comment.sectionId)?.[1];
+  const prefix =
+    pullRequest !== undefined ? `#${pullRequest} · ` : issue !== undefined ? `${issue} · ` : "";
+  const raw = (comment.text.trim() || comment.diff).replace(/\s+/g, " ").trim();
+  const available = Math.max(12, TEXT_QUOTE_LABEL_MAX_CHARS - prefix.length);
+  const preview = raw.length <= available ? raw : `${sliceSurrogateSafe(raw, available)}…`;
+  return `${prefix}${preview}`;
+}
+
 export function resolveReviewCommentSectionTitle(comment: {
   readonly sectionId: string;
   readonly sectionTitle: string;

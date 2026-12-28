@@ -2,6 +2,7 @@ import {
   ASSISTANT_CITATION_MAX_COMMENT_LENGTH,
   type AssistantCitation,
 } from "@t3tools/contracts/assistantCitations";
+import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import { T, useGT, Var } from "gt-react";
 import {
   use,
@@ -48,6 +49,8 @@ export type AssistantCitationSpeechTarget = {
 
 export function AssistantCitationCommentEditor({
   citation,
+  environmentId: explicitEnvironmentId,
+  projectId: explicitProjectId,
   inputRef,
   speechTarget,
   onSubmit,
@@ -57,7 +60,10 @@ export function AssistantCitationCommentEditor({
   onVoiceSetupOpenChange,
   editorRef,
 }: {
-  citation: AssistantCitation;
+  citation: Pick<AssistantCitation, "comment" | "environmentId"> &
+    Partial<Pick<AssistantCitation, "threadId" | "messageId" | "start" | "end">>;
+  environmentId?: EnvironmentId | undefined;
+  projectId?: ProjectId | undefined;
   inputRef?: RefObject<HTMLTextAreaElement | null>;
   speechTarget?: AssistantCitationSpeechTarget | undefined;
   onSubmit: (comment: string) => boolean;
@@ -82,7 +88,9 @@ export function AssistantCitationCommentEditor({
       mountedRef.current = false;
     };
   }, []);
-  const { environmentId, projectId } = use(ComposerContextActionsContext);
+  const contextActions = use(ComposerContextActionsContext);
+  const environmentId = explicitEnvironmentId ?? contextActions.environmentId;
+  const projectId = explicitProjectId ?? contextActions.projectId;
   const updateComment = (text: string) => {
     setComment(text);
     onDraftChange?.(text);
@@ -263,6 +271,8 @@ export function AssistantCitationCommentEditor({
             <SharedTooltipTrigger
               disabled={commentTooLong}
               label={gt`Save to composer (${{ shortcut: saveShortcut }})`}
+              // Above, it would cover the comment: Save can open under the pointer that clicked Cite.
+              side="bottom"
               render={
                 <Button
                   size="xs"
@@ -292,6 +302,7 @@ export function AssistantCitationCommentEditor({
             {canSend ? (
               <SharedTooltipTrigger
                 label={gt`Save and send (${{ shortcut: sendShortcut }})`}
+                side="bottom"
                 render={
                   <Button
                     variant="outline"

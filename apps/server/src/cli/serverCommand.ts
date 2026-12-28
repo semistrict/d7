@@ -3,6 +3,7 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
+import * as References from "effect/References";
 import * as Runtime from "effect/Runtime";
 import * as Schema from "effect/Schema";
 import * as Command from "effect/cli/Command";
@@ -36,51 +37,54 @@ class IncompatibleDatabaseError extends Schema.TaggedError<IncompatibleDatabaseE
 }
 
 // Untraced: a span that lasts the whole process would parent everything the server does.
-const runServerCommand = Effect.fnUntraced(function* (
-  flags: CliServerFlags,
-  options?: {
-    readonly startupPresentation?: ServerConfig.StartupPresentation;
-    readonly forceAutoBootstrapProjectFromCwd?: boolean;
-    readonly rejectRunningServer?: boolean;
+const runServerCommand = Effect.fnUntraced(
+  function* (
+    flags: CliServerFlags,
+    options?: {
+      readonly startupPresentation?: ServerConfig.StartupPresentation;
+      readonly forceAutoBootstrapProjectFromCwd?: boolean;
+      readonly rejectRunningServer?: boolean;
+    },
+  ) {
+    // First: a supervisor can also stop the server while it is still starting.
+    yield* markServerRunning;
+    const platform = yield* HostProcess.Platform;
+    // Before config resolution, which claims a port and creates directories. serverStartup.ts loads
+    // the application later, while the login shell runs. Windows has no login shell to wait for, and
+    // loading modules beside its registry PATH read can use up that read's timeout.
+    const [DatabaseMaintenance] = yield* Effect.promise(() =>
+      Promise.all([
+        import("../persistence/DatabaseMaintenance.ts"),
+        platform === "win32" ? import("../server.ts") : undefined,
+      ]),
+    );
+    const logLevel = yield* GlobalFlag.LogLevel;
+    const selectAutomaticPort = yield* AutomaticPort.make.pipe(Effect.provide(ProcessRunner.layer));
+    const config = yield* resolveServerConfig(flags, logLevel, { ...options, selectAutomaticPort });
+    // Stored project roots are trimmed, so bootstrapping here could open a sibling instead.
+    if (config.autoBootstrapProjectFromCwd && config.cwd !== config.cwd.trimEnd()) {
+      return yield* new CliError.UserError({
+        cause:
+          "Project paths cannot end in whitespace. Rename the folder or start D7 from another directory.",
+      });
+    }
+    const run = Effect.raceFirst(
+      DatabaseMaintenance.withReclaimOnExit(
+        config,
+        runServer.pipe(Effect.provideService(ServerConfig.ServerConfig, config)),
+      ),
+      awaitServiceLauncherStop().pipe(Effect.andThen(Effect.interrupt)),
+    );
+    if (config.mode !== "desktop" || config.desktopBootstrapToken === undefined) return yield* run;
+    return yield* stopOnLauncherLoss(run).pipe(
+      Effect.catchTags({
+        MigrationError: (cause) =>
+          Effect.fail(cause.kind === "BadState" ? new IncompatibleDatabaseError({ cause }) : cause),
+      }),
+    );
   },
-) {
-  // First: a supervisor can also stop the server while it is still starting.
-  yield* markServerRunning;
-  const platform = yield* HostProcess.Platform;
-  // Before config resolution, which claims a port and creates directories. serverStartup.ts loads
-  // the application later, while the login shell runs. Windows has no login shell to wait for, and
-  // loading modules beside its registry PATH read can use up that read's timeout.
-  const [DatabaseMaintenance] = yield* Effect.promise(() =>
-    Promise.all([
-      import("../persistence/DatabaseMaintenance.ts"),
-      platform === "win32" ? import("../server.ts") : undefined,
-    ]),
-  );
-  const logLevel = yield* GlobalFlag.LogLevel;
-  const selectAutomaticPort = yield* AutomaticPort.make.pipe(Effect.provide(ProcessRunner.layer));
-  const config = yield* resolveServerConfig(flags, logLevel, { ...options, selectAutomaticPort });
-  // Stored project roots are trimmed, so bootstrapping here could open a sibling instead.
-  if (config.autoBootstrapProjectFromCwd && config.cwd !== config.cwd.trimEnd()) {
-    return yield* new CliError.UserError({
-      cause:
-        "Project paths cannot end in whitespace. Rename the folder or start T3 Code from another directory.",
-    });
-  }
-  const run = Effect.raceFirst(
-    DatabaseMaintenance.withReclaimOnExit(
-      config,
-      runServer.pipe(Effect.provideService(ServerConfig.ServerConfig, config)),
-    ),
-    awaitServiceLauncherStop().pipe(Effect.andThen(Effect.interrupt)),
-  );
-  if (config.mode !== "desktop" || config.desktopBootstrapToken === undefined) return yield* run;
-  return yield* stopOnLauncherLoss(run).pipe(
-    Effect.catchTags({
-      MigrationError: (cause) =>
-        Effect.fail(cause.kind === "BadState" ? new IncompatibleDatabaseError({ cause }) : cause),
-    }),
-  );
-});
+  Effect.provideService(References.LogToStderr, false),
+);
 
 export const runDefaultServerCommand = Effect.fnUntraced(function* (flags: CliServerFlags) {
   if (Option.isSome(flags.cwd)) {
@@ -113,9 +117,9 @@ export const startCommand = Command.make("start", { ...sharedServerCommandFlags 
 const { autoBootstrapProjectFromCwd: _, ...serveCommandFlags } = sharedServerCommandFlags;
 
 export const serveCommand = Command.make("serve", serveCommandFlags).pipe(
-  Command.withShortDescription("Run T3 Code in this terminal, with no browser."),
+  Command.withShortDescription("Run D7 in this terminal, with no browser."),
   Command.withDescription(
-    "Run T3 Code in this terminal without opening a browser, and print pairing details. The background service runs this too, without printing them: pair with `t3 pair`. To set up access from your other devices, run `t3 up`.",
+    "Run D7 in this terminal without opening a browser, and print pairing details. The background service runs this too, without printing them: pair with `t3 pair`. To set up access from your other devices, run `t3 up`.",
   ),
   Command.withHandler((flags) =>
     runServerCommand(

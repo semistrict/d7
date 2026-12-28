@@ -15,6 +15,78 @@ describe("Spec: Dockyard 7 And Threads", () => {
     Story.emit(Provider.turnCompleted(asker)),
   ].flat();
 
+  it.effect("retires only the archived workstream’s coordinator and lets it finish its turn", () =>
+    story(
+      Story.runningTurn(asker, "Close the workstream"),
+      Story.when(
+        Thread.identify(asker, {
+          name: "Rollout Coordinator",
+          description: "Coordinates the rollout",
+          avatarSeed: "workstream-coordinator:ws_rollout",
+        }),
+      ),
+      Story.cloudRetiresCoordinator(asker, "ws_other"),
+      Story.projection(asker, ({ thread }) => assert.isNotNull(thread.persistentIdentity)),
+      Story.cloudRetiresCoordinator(asker, "ws_rollout"),
+      Story.projection(asker, ({ thread }) => assert.isNull(thread.persistentIdentity)),
+      Story.runs(asker, ["running"]),
+      Story.emit(Provider.turnCompleted(asker)),
+      Story.projection(asker, ({ thread }) => assert.equal(thread.settledOverride, "settled")),
+      Story.call(Provider.unloadThread, { threadId: asker }),
+      Story.succeed(Provider.unloadThread),
+      Story.when(Thread.unsettle(asker)),
+      Story.cloudRetiresCoordinator(asker, "ws_rollout"),
+      Story.projection(asker, ({ thread }) => assert.equal(thread.settledOverride, "active")),
+    ),
+  );
+
+  it.effect(
+    "waits for idle, accepts an answer once and acknowledges its replay while running",
+    () =>
+      story(
+        Story.runningTurn(asker, "investigate"),
+        Story.cloudOffers(asker, "answer", { event: "question" }),
+        Story.cloudHears({ type: "availability", deliveryId: "answer", ready: false }),
+        Story.emit(Provider.turnCompleted(asker)),
+        Story.cloudOffers(asker, "answer", { event: "question" }),
+        Story.cloudHears({ type: "availability", deliveryId: "answer", ready: true }),
+        Story.cloudDelivers(asker, "answer", "Question 826 was answered.", {
+          mode: "queue",
+          notice: { summary: "Hotbed question", outcome: "updated" },
+          policy: { event: "question" },
+          dispatchUntil: Number.MAX_SAFE_INTEGER,
+        }),
+        Story.turnStarts(asker, /Question 826/),
+        Story.cloudHears({
+          type: "delivered",
+          deliveryId: "answer",
+          outcome: { type: "accepted" },
+        }),
+        Story.cloudOffers(asker, "answer", { event: "question" }),
+        Story.cloudHears({
+          type: "delivered",
+          deliveryId: "answer",
+          outcome: { type: "accepted" },
+        }),
+        Story.runs(asker, ["completed", "running"]),
+      ),
+  );
+
+  it.effect("never wakes an idle thread with a stale memory or agent roster change", () =>
+    story(
+      Story.when(Thread.create(asker)),
+      ...(["agent", "memory"] as const).flatMap((event) => [
+        Story.cloudDelivers(asker, event, "update", {
+          notice: { summary: "Update", outcome: "updated" },
+          policy: { event, runId: "previous" },
+          dispatchUntil: Number.MAX_SAFE_INTEGER,
+        }),
+        Story.cloudHears({ type: "delivered", deliveryId: event, outcome: { type: "refused" } }),
+      ]),
+      Story.runs(asker, []),
+    ),
+  );
+
   const holds = (count: number) =>
     Story.projection(asker, (p) => assert.lengthOf(p.thread.holds ?? [], count));
 
@@ -136,6 +208,59 @@ describe("Spec: Dockyard 7 And Threads", () => {
       Story.cloudHears({ type: "report", about: undefined }),
     );
   });
+
+  it.effect(
+    "sums up a completed turn while holding background work and drops stale blockers from older turns",
+    () =>
+      story(
+        waiting,
+        Story.cloudDescribes(asker, {
+          turnId: "run-before",
+          done: "Started planning.",
+          next: "Old next.",
+          blocked: "Old blocker.",
+          needsUser: "Old question.",
+        }),
+        Story.cloudHears({
+          type: "report",
+          threadId: asker,
+          state: { type: "idle", backgroundWork: true },
+          about: {
+            recap: {
+              done: "Turn after: Started planning.",
+              next: null,
+              blocked: null,
+              needsUser: null,
+            },
+          },
+        }),
+        Story.withdrawQuestion(asker, "port"),
+        Story.when(Thread.send(other, "finish with stale recap")),
+        Story.turnStarts(other, "finish with stale recap"),
+        Story.emit(Provider.turnCompleted(other)),
+        Story.cloudDescribes(other, {
+          turnId: "run-before",
+          done: "Prior work.",
+          next: "Old next.",
+          blocked: "Old blocker.",
+          needsUser: "Old question.",
+        }),
+        Story.cloudHears({
+          type: "report",
+          threadId: other,
+          state: { type: "idle" },
+          about: {
+            recap: {
+              turnId: "run-before",
+              done: "Prior work.",
+              next: null,
+              blocked: null,
+              needsUser: null,
+            },
+          },
+        }),
+      ),
+  );
 
   it.effect("steers a message into a running turn, and queues it behind one that waits", () =>
     story(

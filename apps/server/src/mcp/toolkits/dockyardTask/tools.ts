@@ -202,10 +202,14 @@ const ListWorkstreamsTool = Tool.make("d7_list_workstreams", {
 
 const CreateWorkstreamTool = Tool.make("d7_create_workstream", {
   description:
-    "Create a shared workstream. Defaults projectRepos to the current repo; if linkCurrentThread is omitted, offer to link this thread.",
+    "Create a shared workstream with a title and brief goal. Defaults projectRepos to the current repo; if linkCurrentThread is omitted, offer to link this thread.",
   parameters: Schema.Struct({
     title: TrimmedNonEmptyString.check(Schema.isMaxLength(200)),
-    goal: Schema.optional(Schema.String.check(Schema.isMaxLength(2_000))),
+    goal: Schema.optional(
+      Schema.String.check(Schema.isMaxLength(2_000)).annotate({
+        description: "Brief statement of what the workstream aims to accomplish.",
+      }),
+    ),
     template: Schema.optional(WorkstreamTemplateSchema),
     teamSlug: Schema.optional(TrimmedNonEmptyString),
     teamId: Schema.optional(TrimmedNonEmptyString),

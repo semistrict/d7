@@ -1030,7 +1030,7 @@ export function LiveVoiceHost({ hidden = false }: { readonly hidden?: boolean })
       startedAt,
       model,
       statusHint,
-      toggleAccelerator: liveVoiceToggleAccelerator,
+      toggleAccelerator: shouldRenderOrb ? liveVoiceToggleAccelerator : null,
       ...(mappedTranscript !== undefined ? { transcript: mappedTranscript } : {}),
       ...(activeDance
         ? {
@@ -1219,9 +1219,13 @@ export function LiveVoiceHost({ hidden = false }: { readonly hidden?: boolean })
       liveVoiceController.resetTranscriptForEnvironment(activeEnvironmentId);
       return;
     }
+    if (!orbVisible && !isLive) {
+      liveVoiceController.resetTranscriptForEnvironment(activeEnvironmentId);
+      return;
+    }
     void liveVoiceController.hydrateConversation(prepared);
     // A call without a machine keeps its transcript until it ends, so look again then.
-  }, [activeEnvironmentId, prepared, isLive]);
+  }, [activeEnvironmentId, prepared, isLive, orbVisible]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- pauses Orb mic/responses whenever the web tab loses foreground focus (Electron uses native appBlur/appFocus)
   useEffect(() => {
@@ -1292,6 +1296,7 @@ export function LiveVoiceHost({ hidden = false }: { readonly hidden?: boolean })
         bass: 0,
         mid: 0,
         treble: 0,
+        toggleAccelerator: null,
       });
     };
   }, [desktopOrbBridge]);

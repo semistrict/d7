@@ -326,6 +326,34 @@ export function partitionThreadList<T extends PartitionableThread>(
   };
 }
 
+export function separatePersistentAgents(partition: ThreadListPartition<EnvironmentThreadShell>) {
+  const persistentThreads: EnvironmentThreadShell[] = [];
+  const takeNonPersistent = (threads: readonly EnvironmentThreadShell[]) =>
+    threads.filter((thread) => {
+      if (thread.persistentIdentity == null || thread.pinnedAt != null) return true;
+      persistentThreads.push(thread);
+      return false;
+    });
+  const activeThreads = takeNonPersistent(partition.activeThreads);
+  const workingThreads = takeNonPersistent(partition.workingThreads);
+  const snoozedThreads = takeNonPersistent(partition.snoozedThreads);
+  persistentThreads.sort(
+    (left, right) =>
+      (left.persistentIdentity?.name ?? left.title).localeCompare(
+        right.persistentIdentity?.name ?? right.title,
+        undefined,
+        { sensitivity: "base" },
+      ) || left.id.localeCompare(right.id),
+  );
+  return {
+    persistentThreads,
+    activeThreads,
+    workingThreads,
+    snoozedThreads,
+    settledThreads: partition.settledThreads,
+  };
+}
+
 function pushToSection<T>(
   section: ThreadListSection,
   thread: T,

@@ -117,7 +117,11 @@ supported yet.
 
 An environment can call an MCP tool automatically before the agent sees a prompt or when a thread closes. Add `hooks` alongside `mcpServers` in the environment's settings. Use an enabled server from T3 Code's list. The thread's and project's server switches apply. The server must support MCP 2025-11-25 over stdio or Streamable HTTP. For servers that require OAuth, enable the MCP gateway and sign in first.
 
-For example, this configuration uses the standalone Hotbed adapter from a T3 source checkout. Install the checkout's dependencies and make sure the environment can run Node and the Hotbed CLI. Replace the script path with its absolute path on that machine.
+Hotbed normally [follows the thread automatically](project-settings.md#hotbed-sessions).
+To customize when its hooks run, you can use the standalone Hotbed adapter from a T3 source checkout.
+Configuring the adapter replaces automatic management.
+Install the checkout's dependencies and make sure the environment can run Node and the Hotbed CLI.
+Replace the script path with its absolute path on that machine.
 
 ```json
 {

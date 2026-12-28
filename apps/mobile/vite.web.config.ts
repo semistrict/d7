@@ -192,7 +192,7 @@ export default defineConfig({
       { find: /^expo-crypto$/, replacement: shim("expo-crypto.ts") },
       { find: /^expo-device$/, replacement: shim("expo-device.ts") },
       { find: /^expo-document-picker$/, replacement: shim("expo-document-picker.ts") },
-      { find: /^expo-file-system$/, replacement: shim("expo-file-system.ts") },
+      { find: /^expo-file-system(\/legacy)?$/, replacement: shim("expo-file-system.ts") },
       { find: /^expo-glass-effect$/, replacement: shim("expo-glass-effect.tsx") },
       { find: /^expo-haptics$/, replacement: shim("expo-haptics.ts") },
       { find: /^expo-image$/, replacement: shim("expo-image.tsx") },

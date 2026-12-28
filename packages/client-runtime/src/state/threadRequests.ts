@@ -331,7 +331,7 @@ export function fullAccessOverrideExplanation(
       )
     : resolve(
         msg(
-          "Full access skips approvals, but the agent still stops for a few safety checks of its own that no setting can skip, such as a delete whose path it can't verify. T3 Code can't turn these off, so check the request and approve it if it's what you expect.",
+          "Full access skips approvals, but the agent still stops for a few safety checks of its own that no setting can skip, such as a delete whose path it can't verify. D7 can't turn these off, so check the request and approve it if it's what you expect.",
         ),
       );
 }
@@ -346,6 +346,7 @@ export interface ThreadUserInputQuestion extends Omit<
 export interface ThreadPendingUserInput {
   readonly requestId: RuntimeRequestId;
   readonly createdAt: string;
+  readonly inactiveAt?: string;
   readonly questions: ReadonlyArray<ThreadUserInputQuestion>;
   readonly responseCapability: OrchestrationV2RuntimeRequest["responseCapability"]["type"];
   readonly responseMode?: "message";
@@ -562,12 +563,19 @@ export function derivePendingThreadRequests(
       userInputs.push({
         requestId: request.id,
         createdAt: DateTime.formatIso(request.createdAt),
+        ...(request.inactiveAt === undefined
+          ? {}
+          : { inactiveAt: DateTime.formatIso(request.inactiveAt) }),
         questions: item.questions.map((question) => ({
           ...question,
           multiSelect: question.multiSelect ?? false,
         })),
         responseCapability,
-        dismissible: item.responseMode === "message" || responseCapability === "message",
+        dismissible:
+          item.responseMode === "message" ||
+          responseCapability === "message" ||
+          (request.responseCapability.type === "live" &&
+            request.responseCapability.providerSessionId === null),
         ...(item.responseMode === "message" || responseCapability === "message"
           ? { responseMode: "message" as const }
           : {}),

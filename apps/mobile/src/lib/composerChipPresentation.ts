@@ -1,5 +1,6 @@
 import { formatAttachmentSize } from "@t3tools/client-runtime/state/attachments";
 import { imageMimeType } from "@t3tools/shared/image";
+import { isTextQuoteReviewComment } from "@t3tools/shared/reviewCommentFormat";
 import { videoMimeType } from "@t3tools/shared/video";
 import { mSource, msg } from "gt-react-native";
 
@@ -135,12 +136,25 @@ export function contextChipPresentation(
     readonly name?: string;
     readonly mimeType?: string;
     readonly sectionId?: string;
+    readonly rangeLabel?: string;
+    readonly diff?: string;
+    readonly fenceLanguage?: string;
     readonly pullRequest?: {
       readonly state?: string;
       readonly isDraft?: boolean;
     };
   },
 ): ContextChipPresentation {
+  const isTextQuote =
+    kind === "review-comment" &&
+    record?.rangeLabel !== undefined &&
+    record?.diff !== undefined &&
+    isTextQuoteReviewComment({
+      rangeLabel: record.rangeLabel,
+      diff: record.diff,
+      fenceLanguage: record.fenceLanguage,
+      pullRequest: record.pullRequest,
+    });
   const presentationKind =
     kind === "file" &&
     videoMimeType({
@@ -151,9 +165,11 @@ export function contextChipPresentation(
       : kind === "file" &&
           imageMimeType({ name: record?.name ?? "", mimeType: record?.mimeType ?? "" }) !== null
         ? "image"
-        : kind === "review-comment" && record?.sectionId?.startsWith("pull-request:")
-          ? "pull-request"
-          : kind;
+        : isTextQuote
+          ? "citation"
+          : kind === "review-comment" && record?.sectionId?.startsWith("pull-request:")
+            ? "pull-request"
+            : kind;
   if (presentationKind === "pull-request") {
     const pullRequest = record?.pullRequest;
     const state =

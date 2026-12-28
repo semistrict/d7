@@ -25,6 +25,7 @@ import {
   themeAccentWithContrast,
 } from "@t3tools/shared/mobileTheme";
 import { fileDisplayName } from "@t3tools/shared/path";
+import { isTextQuoteReviewComment } from "@t3tools/shared/reviewCommentFormat";
 import { videoMimeType } from "@t3tools/shared/video";
 import { msg } from "gt-i18n";
 
@@ -92,6 +93,9 @@ function presentation(kind: string, record: KnownRecord | undefined) {
   if (record === undefined) return UNAVAILABLE;
   if (record.kind === "file" && videoMimeType(record) !== null) return PRESENTATIONS.video;
   if (record.kind === "file" && imageMimeType(record) !== null) return PRESENTATIONS.image;
+  if (record.kind === "review-comment" && isTextQuoteReviewComment(record)) {
+    return PRESENTATIONS.citation;
+  }
   if (record.kind === "review-comment" && record.sectionId.startsWith("pull-request:")) {
     const pullRequest = record.pullRequest;
     const state =

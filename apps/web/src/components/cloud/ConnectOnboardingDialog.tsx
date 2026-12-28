@@ -18,6 +18,7 @@ import {
   ConnectOnboardingOptOutSchema,
   EMPTY_CONNECT_ONBOARDING_OPT_OUT_STATE,
 } from "~/cloud/connectOnboarding";
+import { isRestoredAccount } from "~/cloud/managedAuth";
 import { useManagedTunnelUsage } from "~/cloud/managedRelayState";
 import { hasCloudPublicConfig } from "~/cloud/publicConfig";
 import { useCloudLinkController } from "~/cloud/useCloudLinkController";
@@ -137,7 +138,11 @@ function ConfiguredConnectOnboardingDialog() {
     const nextAccount = isSignedIn && userId ? userId : null;
     if (nextAccount !== observedAccount) {
       setObservedAccount(nextAccount);
-      if (observedAccount !== undefined && nextAccount !== null) {
+      if (
+        observedAccount !== undefined &&
+        nextAccount !== null &&
+        !isRestoredAccount(nextAccount)
+      ) {
         setRequestedAccount(nextAccount);
       }
     }
@@ -229,9 +234,9 @@ function ConfiguredConnectOnboardingDialog() {
     if (!ok) return;
     toastManager.add({
       type: "success",
-      title: gt`T3 Connect enabled`,
+      title: gt`D7 enabled`,
       description: exposeEnvironment
-        ? gt`This environment is available to your other devices through T3 Connect.`
+        ? gt`This environment is available to your other devices through D7.`
         : gt`This environment publishes agent activity to your mobile clients.`,
     });
     setStep("devices");
@@ -255,7 +260,7 @@ function ConfiguredConnectOnboardingDialog() {
     >
       <WizardPopup>
         <WizardHeader
-          title={gt`Set up T3 Connect`}
+          title={gt`Set up D7`}
           description={
             <T>
               Mesh your devices together. Publish this environment and connect the rest, all in one
@@ -374,7 +379,7 @@ function PublishStep({
       <div className="rounded-lg border">
         <OnboardingToggleRow
           title={gt`Publish this environment`}
-          description={gt`Make this environment available to your other devices through T3 Connect.`}
+          description={gt`Make this environment available to your other devices through D7.`}
           checked={exposeEnvironment}
           disabled={disabled}
           onCheckedChange={onExposeEnvironmentChange}
@@ -389,7 +394,7 @@ function PublishStep({
         {requireDeviceApproval !== null ? (
           <OnboardingToggleRow
             title={gt`Require approval for new devices`}
-            description={gt`Devices that sign in to your T3 Connect account wait until someone already connected here approves them.`}
+            description={gt`Devices that sign in to your D7 account wait until someone already connected here approves them.`}
             checked={requireDeviceApproval}
             disabled={disabled || requireDeviceApprovalLocked}
             onCheckedChange={onRequireDeviceApprovalChange}

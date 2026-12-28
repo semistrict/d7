@@ -5,6 +5,8 @@ import {
   type CloudFrame,
   type Delivery,
   type DeliveryOutcome,
+  type RetireCoordinator,
+  launchThreadId,
   type DescribedThread,
   DOCKYARD_PROTOCOL_VERSION,
   WORKSTREAM_WATCH_PREFIX,
@@ -17,7 +19,9 @@ import {
 import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import type { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestrationV2";
 import type { ThreadHold } from "@t3tools/contracts/threadHold";
+import { workstreamCoordinatorAvatarSeed } from "@t3tools/contracts/workstreams";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
+import { turnItemUpdateCanEndBackgroundWork } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
@@ -34,11 +38,19 @@ import { assertSendableThread, assertTargetWithinLimits } from "../mcp/threadAcc
 import * as EventStore from "../orchestration-v2/EventStore.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
+import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import { userFacingDispatchErrorMessage } from "../orchestration-v2/UserFacingErrors.ts";
 import { hasEndedThreadWaits } from "../orchestration-v2/threadWaits.ts";
 import { forkParked } from "../serverActivation.ts";
-import { deliveryMessageId, movedTo, threadAbout, threadState } from "./threadReport.ts";
+import {
+  deferNotice,
+  deliveryReadiness,
+  deliveryMessageId,
+  movedTo,
+  threadAbout,
+  threadState,
+} from "./threadReport.ts";
 import * as ThreadRecaps from "./ThreadRecaps.ts";
 
 const RECONNECT_DELAY = Duration.seconds(10);
@@ -54,6 +66,8 @@ const REPORT_RUN_LIMIT = 50;
 const REPORT_TEXT_MAX_CHARS = 20_000;
 /** A thread that joins a workstream long after its last turn is not worth a model call. */
 const RECAP_MAX_AGE_MS = Duration.toMillis(Duration.days(7));
+const RECAP_RETRY_DELAY_MS = Duration.toMillis(Duration.minutes(5));
+const RECAP_MAX_ATTEMPTS = 3;
 
 export class DockyardUnreachableError extends Schema.TaggedError<DockyardUnreachableError>()(
   "DockyardUnreachableError",
@@ -98,12 +112,16 @@ const failure = (code: OrchestratorMcpFailure["code"], message: string) =>
 
 const describe = (error: unknown) =>
   userFacingDispatchErrorMessage(error) ??
-  (error instanceof Error ? error.message : "T3 Code hit an unknown error.");
+  (error instanceof Error ? error.message : "D7 hit an unknown error.");
 
 const accepted = (sequence: number): DeliveryOutcome => ({ type: "accepted", sequence });
 const refused = (reason: string): DeliveryOutcome => ({ type: "refused", reason });
 
-const make = Effect.gen(function* () {
+type Launches = Pick<
+  ThreadLaunchService.ThreadLaunchService["Service"],
+  "launch" | "childWorktreeRepositories" | "checkWorktreeBase"
+>;
+export const make = Effect.fn("DockyardThreads.make")(function* (launches: Launches | null) {
   const engine = yield* Orchestrator.OrchestratorV2;
   const events = yield* EventStore.EventStoreV2;
   const projections = yield* ProjectionStore.ProjectionStoreV2;
@@ -245,6 +263,49 @@ const make = Effect.gen(function* () {
     };
   });
 
+  const alreadyReceived = Effect.fn("DockyardThreads.alreadyReceived")(function* (
+    threadId: ThreadId,
+    id: string,
+  ) {
+    const { messages } = yield* projections.getThreadRecords(threadId, ["messages"], {
+      messageIds: [deliveryMessageId(id)],
+    });
+    return messages.length > 0;
+  });
+
+  const retireCoordinator = Effect.fn("DockyardThreads.retireCoordinator")(function* ({
+    threadId,
+    workstreamId,
+    id,
+  }: RetireCoordinator) {
+    const thread = yield* projections.findThread(threadId);
+    // An existing agent can volunteer to coordinate without giving up its own identity.
+    if (
+      !thread ||
+      thread.deletedAt !== null ||
+      movedTo(thread) !== null ||
+      thread.persistentIdentity?.avatarSeed !== workstreamCoordinatorAvatarSeed(workstreamId)
+    )
+      return accepted(yield* events.latestApplicationSequence);
+
+    const { sequence } = yield* threads.dispatch({
+      type: "thread.persistent-identity.set",
+      commandId: CommandId.make(`server:${id}:clear`),
+      threadId,
+      persistentIdentity: null,
+    });
+    if (thread.archivedAt === null && thread.settledOverride !== "settled") {
+      // The coordinator may be archiving its own workstream mid-turn.
+      yield* threads.closeThread({
+        action: "settle",
+        commandId: CommandId.make(`server:${id}:settle`),
+        threadId,
+        byOwnAgent: true,
+      });
+    }
+    return accepted(sequence);
+  });
+
   const accept = Effect.fn("DockyardThreads.accept")(function* (delivery: Delivery) {
     const { threadId, releases, sender, notice, author } = delivery;
     let thread = yield* projections.findThread(threadId);
@@ -269,14 +330,55 @@ const make = Effect.gen(function* () {
     if (delivery.id.startsWith(WORKSTREAM_WATCH_PREFIX) && hasEndedThreadWaits(thread))
       return refused("it is no longer waiting.");
     if (thread.archivedAt !== null) return refused("it was archived.");
-    const { messages } = yield* projections.getThreadRecords(threadId, ["messages"], {
-      messageIds: [messageId],
-    });
-    if (messages.length > 0) {
+    if (yield* alreadyReceived(threadId, delivery.id)) {
       return accepted(yield* events.latestApplicationSequence);
     }
     yield* assertSendableThread(thread, undefined);
     if (sender?.limits !== undefined) yield* assertTargetWithinLimits(sender.limits, thread);
+    if (delivery.policy) {
+      const shell = yield* projections.getThreadShell(threadId);
+      const now = yield* Clock.currentTimeMillis;
+      if (!delivery.dispatchUntil || delivery.dispatchUntil <= now) return "defer" as const;
+      if (!shell) return refused("Thread unavailable");
+      const ready = deliveryReadiness(shell, delivery.policy, now);
+      if (ready === "defer") return "defer" as const;
+      if (ready === "skip") return refused("Notification no longer applies");
+      if (delivery.policy.event === "launch") {
+        if (!launches) return refused("This machine cannot launch threads");
+        const repositories = yield* launches.childWorktreeRepositories({
+          projectId: thread.projectId,
+          parentWorktreePath: thread.worktreePath,
+        });
+        const workspaceStrategy = {
+          type: "worktree" as const,
+          baseRef: delivery.policy.base,
+          startFromOrigin: true,
+          repositories,
+        };
+        yield* launches.checkWorktreeBase({
+          projectId: thread.projectId,
+          workspaceStrategy,
+          commandId: CommandId.make(commandId),
+        });
+        if (delivery.dispatchUntil <= (yield* Clock.currentTimeMillis)) return "defer" as const;
+        const result = yield* launches.launch({
+          commandId: CommandId.make(commandId),
+          threadId: launchThreadId(delivery.id),
+          title: delivery.policy.title,
+          titleRenamed: true,
+          projectId: thread.projectId,
+          modelSelection: thread.modelSelection,
+          runtimeMode: thread.runtimeMode,
+          interactionMode: thread.interactionMode,
+          ...(thread.toolOverrides ? { toolOverrides: thread.toolOverrides } : {}),
+          workspaceStrategy,
+          initialMessage: { messageId, text: delivery.text, attachments: [] },
+          createdBy: "agent",
+          creationSource: "server",
+        });
+        return accepted(result.sequence ?? (yield* events.latestApplicationSequence));
+      }
+    }
     if (notice !== undefined || author !== undefined) {
       const { sequence } = yield* threads.dispatch({
         type: "message.dispatch",
@@ -332,7 +434,14 @@ const make = Effect.gen(function* () {
     >();
     /** The latest recap of each thread to describe. */
     const described = new Map<ThreadId, ThreadRecap | null>();
-    const recappedTurns = new Map<ThreadId, FinishedTurn["id"]>();
+    const recappedTurns = new Map<
+      ThreadId,
+      {
+        readonly turnId: FinishedTurn["id"];
+        readonly attempts: number;
+        readonly retryAt: number | null;
+      }
+    >();
     const knownHolds = new Map<ThreadId, ReadonlySet<string>>();
     let followed: ReadonlySet<ThreadId> = new Set();
 
@@ -343,24 +452,44 @@ const make = Effect.gen(function* () {
         ),
       );
 
-    const aboutThread = (thread: OrchestrationV2ThreadShell): ThreadAbout | undefined => {
+    const aboutThread = (
+      thread: OrchestrationV2ThreadShell,
+      state: ThreadState,
+    ): ThreadAbout | undefined => {
       const known = described.get(thread.id);
       if (known === undefined || thread.deletedAt !== null) return undefined;
-      return { ...threadAbout(thread), ...(known === null ? {} : { recap: known }) };
+      // Drop stale blockers and next steps once a newer turn finishes, until its recap lands.
+      const recapForReport =
+        known !== null &&
+        state.type === "idle" &&
+        state.lastTurn !== null &&
+        state.lastTurn.outcome !== "removed" &&
+        known.turnId !== state.lastTurn.id
+          ? { ...known, next: null, blocked: null, needsUser: null }
+          : known;
+      return {
+        ...threadAbout(thread),
+        ...(recapForReport === null ? {} : { recap: recapForReport }),
+      };
     };
 
-    /** Writes the recap of a thread that came to rest, once per turn, and reports it when done. */
+    /** Writes the recap of a thread after a turn finishes, once per turn, and reports it when done. */
     const recap = Effect.fn("DockyardThreads.recap")(function* (
       thread: OrchestrationV2ThreadShell,
       state: ThreadState,
     ) {
-      if (state.type !== "idle" || state.backgroundWork === true || state.lastTurn === null) return;
+      if (state.type !== "idle" || state.lastTurn === null) return;
       const turn = state.lastTurn;
-      if (turn.outcome === "removed" || recappedTurns.get(thread.id) === turn.id) return;
+      if (turn.outcome === "removed") return;
       if (described.get(thread.id)?.turnId === turn.id) return;
-      const age = (yield* Clock.currentTimeMillis) - Date.parse(turn.endedAt);
-      if (age > RECAP_MAX_AGE_MS) return;
-      recappedTurns.set(thread.id, turn.id);
+      const now = yield* Clock.currentTimeMillis;
+      if (now - Date.parse(turn.endedAt) > RECAP_MAX_AGE_MS) return;
+      const tracked = recappedTurns.get(thread.id);
+      if (tracked?.turnId === turn.id) {
+        if (tracked.retryAt === null || now < tracked.retryAt) return;
+      }
+      const attempts = tracked?.turnId === turn.id ? tracked.attempts + 1 : 1;
+      recappedTurns.set(thread.id, { turnId: turn.id, attempts, retryAt: null });
       yield* recapWriters.run(
         thread.id,
         Effect.gen(function* () {
@@ -369,7 +498,18 @@ const make = Effect.gen(function* () {
             turn,
             previous: described.get(thread.id) ?? null,
           });
-          if (written === null || !described.has(thread.id)) return;
+          if (!described.has(thread.id)) return;
+          if (written === null) {
+            if (attempts < RECAP_MAX_ATTEMPTS && recappedTurns.get(thread.id)?.turnId === turn.id) {
+              const failedAt = yield* Clock.currentTimeMillis;
+              recappedTurns.set(thread.id, {
+                turnId: turn.id,
+                attempts,
+                retryAt: failedAt + RECAP_RETRY_DELAY_MS,
+              });
+            }
+            return;
+          }
           described.set(thread.id, written);
           yield* report(thread.id);
         }),
@@ -385,17 +525,18 @@ const make = Effect.gen(function* () {
           Effect.gen(function* () {
             if (!followed.has(threadId)) return;
             const { sequence, state, thread } = yield* readState(threadId);
-            const about = thread === null ? undefined : aboutThread(thread);
+            const about = thread === null ? undefined : aboutThread(thread, state);
             const current = { state, about };
-            if (Equal.equals(lastReports.get(threadId), current)) return;
-            lastReports.set(threadId, current);
-            yield* send({
-              type: "report",
-              threadId,
-              sequence,
-              state,
-              ...(about === undefined ? {} : { about }),
-            });
+            if (!Equal.equals(lastReports.get(threadId), current)) {
+              lastReports.set(threadId, current);
+              yield* send({
+                type: "report",
+                threadId,
+                sequence,
+                state,
+                ...(about === undefined ? {} : { about }),
+              });
+            }
             if (thread !== null && about !== undefined) yield* recap(thread, state);
           }),
         ),
@@ -433,8 +574,14 @@ const make = Effect.gen(function* () {
       );
 
     yield* Effect.forkScoped(
-      Stream.runForEach(engine.streamReactorEvents("lifecycle"), (event) =>
+      Stream.runForEach(engine.streamReactorEvents("withTurnItems"), (event) =>
         Effect.gen(function* () {
+          if (
+            event.type === "turn-item.updated" &&
+            !turnItemUpdateCanEndBackgroundWork(event.payload)
+          ) {
+            return;
+          }
           if (followed.has(event.threadId)) yield* report(event.threadId);
           if (event.type === "thread.watch-updated" || knownHolds.has(event.threadId)) {
             yield* reviewHolds(event.threadId);
@@ -442,7 +589,7 @@ const make = Effect.gen(function* () {
         }),
       ),
     );
-    // Catches what no thread event tells, such as background work that ended.
+    // Catches what no thread event tells, such as retries after transient recap failures.
     yield* Effect.forkScoped(
       Effect.suspend(() => Effect.forEach(followed, report, { discard: true })).pipe(
         Effect.delay(SWEEP_INTERVAL),
@@ -457,6 +604,9 @@ const make = Effect.gen(function* () {
       followed = new Set(threadIds);
       for (const threadId of lastReports.keys()) {
         if (!followed.has(threadId)) lastReports.delete(threadId);
+      }
+      for (const threadId of recappedTurns.keys()) {
+        if (!followed.has(threadId)) recappedTurns.delete(threadId);
       }
       const known = new Map(described);
       described.clear();
@@ -506,8 +656,37 @@ const make = Effect.gen(function* () {
         case "follow":
           yield* follow(frame.threadIds, frame.describe);
           return;
+        case "offer": {
+          const { threadId, deliveryId, event } = frame;
+          yield* deliveries.run(
+            threadId,
+            inBackground(
+              threadId,
+              "checking delivery availability",
+              Effect.gen(function* () {
+                const target = event === "launch" ? launchThreadId(deliveryId) : threadId;
+                const shell = yield* projections.getThreadShell(threadId);
+                if (
+                  (target === threadId ? shell : yield* projections.findThread(target)) &&
+                  (yield* alreadyReceived(target, deliveryId))
+                ) {
+                  yield* send({
+                    type: "delivered",
+                    deliveryId,
+                    outcome: accepted(yield* events.latestApplicationSequence),
+                  });
+                  return;
+                }
+                const ready = !shell || !deferNotice(shell, event);
+                yield* send({ type: "availability", deliveryId, ready });
+              }).pipe(Effect.catch(() => send({ type: "availability", deliveryId, ready: false }))),
+            ),
+          );
+          return;
+        }
+        case "retire-coordinator":
         case "deliver": {
-          const { delivery } = frame;
+          const delivery = frame.type === "deliver" ? frame.delivery : frame;
           const { threadId } = delivery;
           yield* deliveries.run(
             threadId,
@@ -516,12 +695,19 @@ const make = Effect.gen(function* () {
               "delivering a message",
               Effect.gen(function* () {
                 const outcome = yield* exchanges
-                  .withLock(threadId, accept(delivery))
+                  .withLock(
+                    threadId,
+                    "type" in delivery ? retireCoordinator(delivery) : accept(delivery),
+                  )
                   .pipe(
                     Effect.catch((error) =>
                       Effect.succeed(refused(`it could not be reached: ${describe(error)}`)),
                     ),
                   );
+                if (outcome === "defer") {
+                  yield* send({ type: "availability", deliveryId: delivery.id, ready: false });
+                  return;
+                }
                 yield* send({ type: "delivered", deliveryId: delivery.id, outcome });
                 // Dockyard 7 trusts only reports from after the delivery, so repeat an equal one.
                 lastReports.delete(threadId);
@@ -627,4 +813,7 @@ const make = Effect.gen(function* () {
   return DockyardThreads.of({ serve, call });
 });
 
-export const layer = Layer.effect(DockyardThreads, make);
+export const layer = Layer.effect(
+  DockyardThreads,
+  Effect.flatMap(ThreadLaunchService.ThreadLaunchService, make),
+);

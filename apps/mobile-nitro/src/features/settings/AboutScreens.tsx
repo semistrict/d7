@@ -49,10 +49,10 @@ export function AboutScreen() {
         footer={
           isAndroid
             ? m(
-                msg`${{ product: "T3 Code" }} for Android, built on NitroUI. It shares ${{ package: "@t3tools/client-runtime" }} with the other clients.`,
+                msg`${{ product: "D7" }} for Android, built on NitroUI. It shares ${{ package: "@t3tools/client-runtime" }} with the other clients.`,
               )
             : m(
-                msg`${{ product: "T3 Code" }} for iOS, built on NitroUI. It shares ${{ package: "@t3tools/client-runtime" }} with the other clients.`,
+                msg`${{ product: "D7" }} for iOS, built on NitroUI. It shares ${{ package: "@t3tools/client-runtime" }} with the other clients.`,
               )
         }
       >
@@ -71,7 +71,7 @@ export function AboutScreen() {
         )}
         <GroupedRow
           icon="star.fill"
-          title={m(msg("Rate T3 Code"))}
+          title={m(msg("Rate D7"))}
           chevron
           onPress={() => openUrl(storeReviewUrl(storePlatform))}
         />
@@ -114,18 +114,22 @@ export function AboutScreen() {
       </GroupedSection>
       {presentations.size === 0 ? null : (
         <GroupedSection title={m(msg("Environments"))}>
-          {[...presentations.entries()].map(([environmentId, presentation]) => (
-            <GroupedRow
-              key={environmentId}
-              icon="server.rack"
-              title={presentation.entry.target.label}
-              detail={
-                presentation.serverConfig === null
-                  ? m(msg("Not connected"))
-                  : `T3 Code ${presentation.serverConfig.environment.serverVersion}`
-              }
-            />
-          ))}
+          {[...presentations.entries()].map(([environmentId, presentation]) => {
+            const version = presentation.serverConfig?.environment.serverVersion;
+            const connected = presentation.connection.phase === "connected";
+            return (
+              <GroupedRow
+                key={environmentId}
+                icon="server.rack"
+                title={presentation.entry.target.label}
+                {...(version !== undefined && !connected
+                  ? { subtitle: m(msg`Last known host version ${{ version }}`) }
+                  : {
+                      detail: version === undefined ? m(msg("Not connected")) : `D7 ${version}`,
+                    })}
+              />
+            );
+          })}
         </GroupedSection>
       )}
     </SettingsPage>
@@ -562,7 +566,7 @@ export function DiagnosticsScreen() {
           key="connection-traces"
           title={m(msg("Connection diagnostics"))}
           footer={m(
-            msg`When the app connects to a computer through ${{ product: "T3 Connect" }}, it records how long each step took, any error type, an ID for this app session, and the app version. Traces never include your threads, prompts, or code.`,
+            msg`When the app connects to a computer through ${{ product: "D7" }}, it records how long each step took, any error type, an ID for this app session, and the app version. Traces never include your threads, prompts, or code.`,
           )}
         >
           <ToggleRow

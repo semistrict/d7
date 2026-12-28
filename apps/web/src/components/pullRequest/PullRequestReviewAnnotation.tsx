@@ -484,6 +484,7 @@ export function ReviewThreadCard({
                       text={comment.body}
                       cwd={workspaceRoot}
                       environmentId={environmentId}
+                      quoteSourceLabel={comment.author ? `@${comment.author.login}` : "comment"}
                     />
                     {canEditComment(comment) ? (
                       <PullRequestEditButton

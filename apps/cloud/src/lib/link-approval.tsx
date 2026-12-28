@@ -11,6 +11,9 @@ interface Approval {
   personal: boolean;
   choices: ReadonlyArray<{ name: string; personal: boolean; href: string }>;
   action: string;
+  notifications: boolean;
+  launches: boolean;
+  canEnable: boolean;
 }
 
 const switchWorkspace = `
@@ -62,6 +65,42 @@ function Workspace({ organization, personal, choices }: Approval) {
   );
 }
 
+function Permission({
+  label,
+  action,
+  scope,
+  enabled,
+  canEnable,
+  children,
+}: {
+  label: string;
+  action: string;
+  scope: "launches" | "notifications";
+  enabled: boolean;
+  canEnable: boolean;
+  children: React.ReactNode;
+}) {
+  if (!enabled && !canEnable) return null;
+  const url = action ? new URL(action) : null;
+  url?.searchParams.set("action", scope);
+  return (
+    <section className="grid gap-2 border-t pt-3">
+      <h2 className="font-semibold">
+        {label}
+        {enabled ? " enabled" : ""}
+      </h2>
+      <p className="text-muted-foreground">{children}</p>
+      {!enabled && url && (
+        <form action={url.href} method="post">
+          <Button variant="outline" type="submit">
+            Enable {label.toLowerCase()}
+          </Button>
+        </form>
+      )}
+    </section>
+  );
+}
+
 export function renderLinkApproval(input: Approval) {
   const active = input.status === "active";
   const pending = input.status === "pending";
@@ -81,7 +120,7 @@ export function renderLinkApproval(input: Approval) {
     title: pending ? "Connect Hotbed" : "Hotbed is connected",
     description: pending
       ? "Choose where to receive review feedback."
-      : "You can return to Hotbed. Disconnecting cancels waiting reviews, but cannot recall reviews already sent to your computer.",
+      : "You can return to Hotbed. Disconnecting cancels pending deliveries. It cannot recall work already sent to your computer.",
     consent: true,
     ...(pending && input.choices.length ? { script: switchWorkspace } : {}),
     children: (
@@ -118,6 +157,30 @@ export function renderLinkApproval(input: Approval) {
             </li>
           </ul>
         </section>
+        {active && (
+          <>
+            <Permission
+              label="Notifications"
+              action={input.action}
+              scope="notifications"
+              enabled={input.notifications}
+              canEnable={input.canEnable}
+            >
+              Allow question answers and dismissals, interventions, agent messages, memory and agent
+              updates, and CI failures in the same threads. These can start agents after reconnect.
+            </Permission>
+            <Permission
+              label="Failure watches"
+              action={input.action}
+              scope="launches"
+              enabled={input.launches}
+              canEnable={input.canEnable}
+            >
+              Allow Hotbed to launch new agents in isolated worktrees using a linked thread’s
+              project, model and permissions, including after reconnect.
+            </Permission>
+          </>
+        )}
         {pending && (
           <p className="text-sm text-muted-foreground">
             Only connect if you requested this and trust the Hotbed organization.
