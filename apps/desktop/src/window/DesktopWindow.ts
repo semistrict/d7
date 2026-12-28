@@ -564,6 +564,14 @@ export const make = Effect.gen(function* () {
   const electronApp = yield* ElectronApp.ElectronApp;
   const rendererHistory = yield* DesktopRendererHistory.DesktopRendererHistory;
   const macSecureInput = yield* MacSecureInput.MacSecureInput;
+  const releaseSecureInputIfWindowOwnsFocus = (targetWindow: Electron.BrowserWindow) => {
+    const focused =
+      typeof Electron.BrowserWindow?.getFocusedWindow === "function"
+        ? Electron.BrowserWindow.getFocusedWindow()
+        : null;
+    if (focused !== null && focused !== targetWindow) return;
+    macSecureInput.releaseBestEffort();
+  };
   const backendReadyRef = yield* Ref.make(false);
   let backendHasStarted = false;
   let mainClosedDuringStartup = false;
@@ -1079,9 +1087,9 @@ export const make = Effect.gen(function* () {
           void runPromise(electronShell.openExternal(url));
         }
       });
-      popout.on("blur", macSecureInput.releaseBestEffort);
+      popout.on("blur", () => releaseSecureInputIfWindowOwnsFocus(popout));
       popout.once("closed", () => {
-        macSecureInput.releaseBestEffort();
+        releaseSecureInputIfWindowOwnsFocus(popout);
         threadPopouts.delete(frameName);
         if (threadPopouts.size === 0 && !window.isDestroyed()) {
           holdBackgroundThrottlingOff(window.webContents, "thread-popouts", false);
@@ -1111,7 +1119,7 @@ export const make = Effect.gen(function* () {
     if (altMenuTap) {
       window.on("blur", altMenuTap.reset);
     }
-    window.on("blur", macSecureInput.releaseBestEffort);
+    window.on("blur", () => releaseSecureInputIfWindowOwnsFocus(window));
     // A focused Browser page receives the keys instead of the app page.
     window.webContents.on("did-attach-webview", (_event, contents) => {
       contents.on("before-input-event", (inputEvent, input) => {
@@ -1237,7 +1245,7 @@ export const make = Effect.gen(function* () {
       returnToDisplayAfterRestore(window, readPersistableState);
     }
     window.on("hide", sendHiddenState);
-    window.on("hide", macSecureInput.releaseBestEffort);
+    window.on("hide", () => releaseSecureInputIfWindowOwnsFocus(window));
     window.on("show", sendHiddenState);
 
     if (environment.platform === "darwin") {
@@ -1343,7 +1351,7 @@ export const make = Effect.gen(function* () {
       },
     );
     window.webContents.on("render-process-gone", (_event, details) => {
-      macSecureInput.releaseBestEffort();
+      releaseSecureInputIfWindowOwnsFocus(window);
       closeThreadPopouts();
       const recoverable =
         details.reason === "crashed" ||
@@ -1439,7 +1447,7 @@ export const make = Effect.gen(function* () {
     }
 
     window.on("closed", () => {
-      macSecureInput.releaseBestEffort();
+      releaseSecureInputIfWindowOwnsFocus(window);
       closeThreadPopouts();
       if (!backendHasStarted) mainClosedDuringStartup = true;
       clearDevelopmentLoadRetry();

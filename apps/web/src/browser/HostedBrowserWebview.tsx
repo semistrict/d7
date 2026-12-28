@@ -155,7 +155,7 @@ export function HostedBrowserWebview(props: {
   const [recoverySrc, setRecoverySrc] = useState(initialSrc);
   const active = presentation.visible && presentation.rect !== null;
   const shown = active || pictureInPicture;
-  const reportedShown = useEffectEvent(() => shown);
+  const reportedShown = useEffectEvent(() => (serverDriven || shown ? shown : null));
   const remountCrashedWebview = useEffectEvent(() => {
     setRecoverySrc(lostUrlRef.current ?? initialUrl ?? initialSrc);
     setWebviewGeneration((generation) => generation + 1);
@@ -185,7 +185,10 @@ export function HostedBrowserWebview(props: {
           if (Number.isInteger(webContentsId) && webContentsId > 0) {
             guestId = webContentsId;
             await bridge.registerWebview(runtimeTabId, webContentsId);
-            withDesktopTab(runtimeTabId, () => bridge.setShown(runtimeTabId, reportedShown()));
+            const currentShown = reportedShown();
+            if (currentShown !== null) {
+              withDesktopTab(runtimeTabId, () => bridge.setShown(runtimeTabId, currentShown));
+            }
           }
         } catch {}
       })();

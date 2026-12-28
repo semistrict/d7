@@ -15,6 +15,9 @@ import { vi } from "vite-plus/test";
 
 vi.mock("electron", async (importOriginal) => ({
   ...(await importOriginal<typeof import("electron")>()),
+  BrowserWindow: {
+    getFocusedWindow: vi.fn<() => Electron.BrowserWindow | null>(() => null),
+  },
   session: {
     fromPartition: vi.fn(() => ({
       getUserAgent: vi.fn(() => "Mozilla/5.0 Electron/41.5.0 t3code/1.2.3"),
@@ -1467,21 +1470,38 @@ describe("DesktopWindow", () => {
             return yield* Effect.die("expected pop-out blur and closed listeners");
           }
 
+          const getFocusedWindow = vi.mocked(Electron.BrowserWindow.getFocusedWindow);
+          getFocusedWindow.mockReturnValue(null);
+
           mainBlur();
           assert.equal(releaseBestEffort.mock.calls.length, 1);
 
           mainHide();
           assert.equal(releaseBestEffort.mock.calls.length, 2);
 
+          // Closing an unfocused pop-out while the main window holds focus must not drain Carbon.
+          getFocusedWindow.mockReturnValue(mainWindow.window);
+          popoutClosed();
+          assert.equal(releaseBestEffort.mock.calls.length, 2);
+
+          getFocusedWindow.mockReturnValue(popout.window);
           popoutBlur();
           assert.equal(releaseBestEffort.mock.calls.length, 3);
 
           popoutClosed();
           assert.equal(releaseBestEffort.mock.calls.length, 4);
 
+          getFocusedWindow.mockReturnValue(null);
           mainClosed();
           assert.equal(releaseBestEffort.mock.calls.length, 5);
-        }).pipe(Effect.provide(layer));
+        }).pipe(
+          Effect.provide(layer),
+          Effect.ensuring(
+            Effect.sync(() => {
+              vi.mocked(Electron.BrowserWindow.getFocusedWindow).mockReturnValue(null);
+            }),
+          ),
+        );
       }),
   );
 });

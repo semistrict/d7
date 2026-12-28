@@ -2712,9 +2712,13 @@ describe("PreviewManager", () => {
   );
 
   effectIt.effect(
-    "blurs focused secure inputs and releases macOS secure input when hiding, closing, or detaching a preview tab",
+    "blurs focused secure inputs and releases macOS secure input without delaying hide or disrupting background tabs",
     () => {
-      const release = vi.fn(() => 1);
+      let releaseSignal = Deferred.makeUnsafe<void>();
+      const release = vi.fn(() => {
+        Deferred.doneUnsafe(releaseSignal, Exit.void);
+        return 1;
+      });
       const releaseBestEffort = vi.fn();
       const macSecureInput: MacSecureInput.MacSecureInputService = {
         release: Effect.sync(release),
@@ -2724,11 +2728,12 @@ describe("PreviewManager", () => {
         (manager) =>
           Effect.gen(function* () {
             const capturePage = vi.fn(async () => makeStillImage());
-            const subframeExecute = vi.fn(async () => true);
-            const mainFrameExecute = vi.fn(async () => false);
+            const subframeExecute = vi.fn<() => Promise<boolean>>(async () => true);
+            const mainFrameExecute = vi.fn<() => Promise<boolean>>(async () => false);
             const wc = makeTestPreviewWebContents(capturePage, 42);
             Object.assign(wc, {
-              isFocused: () => false,
+              // Every guest in a focused window reports isFocused() === true; only focusedFrame means keyboard focus.
+              isFocused: () => true,
               focusedFrame: null,
               mainFrame: {
                 routingId: 42,
@@ -2740,31 +2745,66 @@ describe("PreviewManager", () => {
             });
             fromId.mockReturnValue(wc);
 
-            yield* manager.createTab("tab_secure");
+            yield* manager.createTab("tab_secure", {
+              serverTab: { threadId: "thread-1", tabId: "server-tab-1" },
+            });
             yield* manager.registerWebview("tab_secure", wc.id);
 
-            // A never-shown unfocused background tab with no blurred secure input skips release.
-            subframeExecute.mockResolvedValueOnce(false);
+            // A never-shown unfocused background tab skips both guest JS and Carbon release.
             yield* manager.setShown("tab_secure", false);
-            expect(mainFrameExecute).toHaveBeenCalledTimes(1);
-            expect(subframeExecute).toHaveBeenCalledTimes(1);
+            expect(mainFrameExecute).not.toHaveBeenCalled();
+            expect(subframeExecute).not.toHaveBeenCalled();
             expect(release).not.toHaveBeenCalled();
 
-            // Hiding a shown tab blurs guest frames and releases macOS secure input.
+            // Hiding a shown tab mutes immediately even while guest executeJavaScript is pending.
             yield* manager.setShown("tab_secure", true);
+            vi.mocked(wc.setAudioMuted).mockClear();
+            let resolveSubframe!: (value: boolean) => void;
+            subframeExecute.mockImplementationOnce(
+              () =>
+                new Promise<boolean>((resolve) => {
+                  resolveSubframe = resolve;
+                }),
+            );
+            releaseSignal = yield* Deferred.make<void>();
             yield* manager.setShown("tab_secure", false);
-            expect(mainFrameExecute).toHaveBeenCalledTimes(2);
-            expect(subframeExecute).toHaveBeenCalledTimes(2);
+            expect(wc.setAudioMuted).toHaveBeenCalledWith(true);
+            expect(release).not.toHaveBeenCalled();
+
+            resolveSubframe(true);
+            yield* Deferred.await(releaseSignal);
+            expect(mainFrameExecute).toHaveBeenCalledTimes(1);
+            expect(subframeExecute).toHaveBeenCalledTimes(1);
             expect(release).toHaveBeenCalledTimes(1);
 
-            // Replacing the guest webview detaches the old guest and releases macOS secure input.
+            // Re-showing while a hide cleanup is in flight aborts the stale release.
+            yield* manager.setShown("tab_secure", true);
+            let resolveStaleSubframe!: (value: boolean) => void;
+            subframeExecute.mockImplementationOnce(
+              () =>
+                new Promise<boolean>((resolve) => {
+                  resolveStaleSubframe = resolve;
+                }),
+            );
+            yield* manager.setShown("tab_secure", false);
+            yield* manager.setShown("tab_secure", true);
+            resolveStaleSubframe(true);
+            yield* Effect.promise(() => Promise.resolve());
+            expect(release).toHaveBeenCalledTimes(1);
+
+            // Replacing the guest webview of a shown tab blurs and releases macOS secure input.
             const wc2 = makeTestPreviewWebContents(capturePage, 43);
             fromId.mockImplementation((id) => (id === 42 ? wc : id === 43 ? wc2 : null));
             yield* manager.registerWebview("tab_secure", wc2.id);
             expect(release).toHaveBeenCalledTimes(2);
 
-            // Closing a tab with a registered webview also blurs and releases.
+            // Closing a shown tab also blurs and releases; a never-shown tab does not.
             yield* manager.closeTab("tab_secure");
+            expect(release).toHaveBeenCalledTimes(3);
+
+            yield* manager.createTab("tab_bg");
+            yield* manager.registerWebview("tab_bg", wc2.id);
+            yield* manager.closeTab("tab_bg");
             expect(release).toHaveBeenCalledTimes(3);
           }),
         "darwin",
@@ -2772,4 +2812,40 @@ describe("PreviewManager", () => {
       );
     },
   );
+
+  effectIt.effect("skips guest secure-input blur and release off macOS", () => {
+    const release = vi.fn(() => 1);
+    const macSecureInput: MacSecureInput.MacSecureInputService = {
+      release: Effect.sync(release),
+      releaseBestEffort: vi.fn(),
+    };
+    return withManager(
+      (manager) =>
+        Effect.gen(function* () {
+          const capturePage = vi.fn(async () => makeStillImage());
+          const frameExecute = vi.fn<() => Promise<boolean>>(async () => true);
+          const wc = makeTestPreviewWebContents(capturePage, 44);
+          Object.assign(wc, {
+            isFocused: () => true,
+            focusedFrame: { routingId: 44 },
+            mainFrame: {
+              routingId: 44,
+              framesInSubtree: [{ isDestroyed: () => false, executeJavaScript: frameExecute }],
+            },
+          });
+          fromId.mockReturnValue(wc);
+
+          yield* manager.createTab("tab_linux");
+          yield* manager.registerWebview("tab_linux", wc.id);
+          yield* manager.setShown("tab_linux", true);
+          yield* manager.setShown("tab_linux", false);
+          yield* manager.closeTab("tab_linux");
+
+          expect(frameExecute).not.toHaveBeenCalled();
+          expect(release).not.toHaveBeenCalled();
+        }),
+      "linux",
+      macSecureInput,
+    );
+  });
 });

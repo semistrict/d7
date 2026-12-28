@@ -45,7 +45,11 @@ import { useStableCallback } from "~/hooks/useStableCallback";
 import { cn } from "~/lib/utils";
 import { refreshPreviewStreamAccess, usePreviewStreamAccess } from "~/state/previewStream";
 import { observeResize } from "~/lib/observeResize";
-import { blurSecureInputElement, useBlurSecureInputOnUnmount } from "~/lib/secureInput";
+import {
+  assignInputRef,
+  blurSecureInputElement,
+  useBlurSecureInputOnUnmount,
+} from "~/lib/secureInput";
 
 export interface ServerBrowserHandle {
   readonly navigate: (url: string) => void;
@@ -243,10 +247,6 @@ export function ServerBrowserSurface(props: {
   const [control, setControl] = useState<PreviewStreamControl | null>(null);
   const [promptText, setPromptText] = useState("");
   const [password, setPassword] = useState("");
-  useBlurSecureInputOnUnmount(
-    authPasswordInputRef,
-    control?.controller === "you" && control.dialog?.type === "auth",
-  );
   const [fileChooser, setFileChooser] = useState<PreviewStreamFileChooser | null>(null);
   const [agentCursor, setAgentCursor] = useState<AgentCursorPlacement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -614,6 +614,7 @@ export function ServerBrowserSurface(props: {
                 ? sameDialogIdentity(dialogIdentityRef.current, nextDialogIdentity)
                 : sameUnidentifiedDialog(previous?.dialog ?? null, next.dialog);
           if (!sameDialog) {
+            blurSecureInputElement(authPasswordInputRef.current);
             dialogIdentityRef.current = nextDialogIdentity;
             setPromptText(next.dialog?.defaultValue ?? "");
             setPassword("");
@@ -1173,14 +1174,13 @@ export function ServerBrowserSurface(props: {
                       value={promptText}
                       onChange={(event) => setPromptText(event.target.value)}
                     />
-                    <Input
-                      ref={authPasswordInputRef}
+                    <AuthPasswordInput
+                      key={control.dialog.authChallengeId ?? control.dialog.message}
+                      inputRef={authPasswordInputRef}
                       aria-label={gt`Password`}
                       placeholder={gt`Password`}
-                      type="password"
-                      autoComplete="off"
                       value={password}
-                      onChange={(event) => setPassword(event.target.value)}
+                      onChange={setPassword}
                     />
                   </>
                 ) : null}
@@ -1320,4 +1320,30 @@ function placeAgentCursor(
     left: (box.width - width) / 2 + (pointer.x * width) / viewport.width,
     top: (box.height - height) / 2 + (pointer.y * height) / viewport.height,
   };
+}
+
+function AuthPasswordInput(props: {
+  readonly inputRef: Ref<HTMLInputElement>;
+  readonly "aria-label": string;
+  readonly placeholder: string;
+  readonly value: string;
+  readonly onChange: (value: string) => void;
+}) {
+  const internalRef = useRef<HTMLInputElement | null>(null);
+  useBlurSecureInputOnUnmount(internalRef);
+  const setRef = (node: HTMLInputElement | null) => {
+    internalRef.current = node;
+    assignInputRef(props.inputRef, node);
+  };
+  return (
+    <Input
+      ref={setRef}
+      aria-label={props["aria-label"]}
+      placeholder={props.placeholder}
+      type="password"
+      autoComplete="off"
+      value={props.value}
+      onChange={(event) => props.onChange(event.target.value)}
+    />
+  );
 }

@@ -3,15 +3,33 @@ import { type Ref, type RefObject, useLayoutEffect } from "react";
 import type { AppRouter } from "../router";
 import { isHTMLElementOfAnyWindow, isShadowRootOfAnyWindow } from "./ownerWindow";
 
+const MAX_ACTIVE_ELEMENT_DEPTH = 16;
+
 const trackedDocuments = new Set<Document>();
+const strictModeBlurredElements = new WeakSet<HTMLInputElement>();
 let mayHoldSecureInput = false;
 
 function getDeepActiveElement(doc: Document): Element | null {
   let active: Element | null = doc.activeElement;
-  while (active?.shadowRoot && isShadowRootOfAnyWindow(active.shadowRoot)) {
-    const nested = active.shadowRoot.activeElement;
-    if (!nested || nested === active) break;
-    active = nested;
+  for (let depth = 0; depth < MAX_ACTIVE_ELEMENT_DEPTH && active; depth += 1) {
+    if (active.shadowRoot && isShadowRootOfAnyWindow(active.shadowRoot)) {
+      const nested = active.shadowRoot.activeElement;
+      if (!nested || nested === active) break;
+      active = nested;
+      continue;
+    }
+    if (active.tagName === "IFRAME" || active.tagName === "FRAME") {
+      try {
+        const childDoc = (active as HTMLIFrameElement).contentDocument;
+        if (childDoc?.activeElement) {
+          active = childDoc.activeElement;
+          continue;
+        }
+      } catch {
+        // Cross-origin frame: stay on the frame element so callers treat it as opaque.
+      }
+    }
+    break;
   }
   return active;
 }
@@ -30,23 +48,28 @@ export function isSecureTextElement(target: EventTarget | null): boolean {
   return security !== "" && security !== "none";
 }
 
-function isWebviewOrSecureElement(target: EventTarget | null): boolean {
+function isOpaqueOrSecureElement(target: EventTarget | null): boolean {
   if (!isHTMLElementOfAnyWindow(target)) return false;
-  return target.tagName === "WEBVIEW" || isSecureTextElement(target);
+  return (
+    target.tagName === "WEBVIEW" ||
+    target.tagName === "IFRAME" ||
+    target.tagName === "FRAME" ||
+    isSecureTextElement(target)
+  );
 }
 
 function anyFocusedDocumentHoldsSecureInput(): boolean {
   for (const doc of trackedDocuments) {
     if (!doc.hasFocus()) continue;
     const active = getDeepActiveElement(doc);
-    if (isWebviewOrSecureElement(active)) return true;
+    if (isOpaqueOrSecureElement(active)) return true;
   }
   return false;
 }
 
 /**
  * Releases any leaked macOS Carbon Secure Event Input lock in the desktop host
- * unless a focused D7 window still holds focus in a password/masked input or preview webview.
+ * unless a focused D7 window still holds focus in a password/masked input or embedded frame.
  */
 export function releaseDesktopSecureInput(): void {
   const release = window.desktopBridge?.releaseSecureInput;
@@ -60,14 +83,24 @@ export function releaseDesktopSecureInput(): void {
  * Blurs a focused secure input before submission or unmount so Blink emits
  * `TEXT_INPUT_TYPE_NONE` cleanly before the element disappears, then releases any leaked lock.
  */
-export function blurSecureInputElement(element: HTMLInputElement | null | undefined): boolean {
+export function blurSecureInputElement(
+  element: HTMLInputElement | null | undefined,
+  options?: { readonly deferRelease?: boolean },
+): boolean {
   let blurred = false;
   if (element && element.ownerDocument.activeElement === element) {
     element.blur();
     blurred = true;
   }
   if (blurred || mayHoldSecureInput) {
-    releaseDesktopSecureInput();
+    if (options?.deferRelease) {
+      queueMicrotask(() => {
+        if (element && strictModeBlurredElements.has(element)) return;
+        releaseDesktopSecureInput();
+      });
+    } else {
+      releaseDesktopSecureInput();
+    }
   }
   return blurred;
 }
@@ -104,26 +137,35 @@ export function assignInputRef(
 }
 
 /**
- * Blurs a password/masked input synchronously in layout-effect cleanup (before React detaches
- * the DOM node) so Chromium tears down `ScopedPasswordInputEnabler` cleanly on unmount.
+ * Blurs a password/masked input synchronously in layout-effect cleanup on macOS desktop before
+ * React detaches the node, while restoring focus across React Strict Mode's synchronous replay.
  */
 export function useBlurSecureInputOnUnmount(
   ref: RefObject<HTMLInputElement | null>,
   enabled = true,
 ): void {
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- blur focused password input before unmount so macOS releases Secure Event Input
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- blur focused password input before unmount on macOS desktop so Carbon releases Secure Event Input
   useLayoutEffect(() => {
-    if (!enabled) return;
+    if (!enabled || !window.desktopBridge?.releaseSecureInput) return;
+    const mounted = ref.current;
+    if (mounted && strictModeBlurredElements.delete(mounted) && mounted.isConnected) {
+      mounted.focus({ preventScroll: true });
+    }
     return () => {
-      blurSecureInputElement(ref.current);
+      const current = ref.current;
+      if (blurSecureInputElement(current, { deferRelease: true }) && current) {
+        strictModeBlurredElements.add(current);
+        queueMicrotask(() => {
+          strictModeBlurredElements.delete(current);
+        });
+      }
     };
   }, [enabled, ref]);
 }
 
 /**
- * Tracks focus transitions off password/masked inputs and `<webview>` guests so leaked macOS
- * Secure Event Input locks are cleared even while the user remains in D7 (for example, when
- * returning to the chat composer to dictate).
+ * Tracks focus transitions off password/masked inputs and embedded frames (`<webview>`, `<iframe>`)
+ * so leaked macOS Secure Event Input locks are cleared even while the user remains in D7.
  */
 export function startSecureInputHygiene(view: Window, router?: AppRouter): () => void {
   if (!window.desktopBridge?.releaseSecureInput) {
@@ -145,18 +187,18 @@ export function startSecureInputHygiene(view: Window, router?: AppRouter): () =>
   };
 
   const onFocusIn = (event: FocusEvent) => {
-    if (isWebviewOrSecureElement(event.target)) {
+    if (isOpaqueOrSecureElement(event.target)) {
       mayHoldSecureInput = true;
       return;
     }
-    if (mayHoldSecureInput || isWebviewOrSecureElement(event.relatedTarget)) {
+    if (mayHoldSecureInput || isOpaqueOrSecureElement(event.relatedTarget)) {
       releaseDesktopSecureInput();
     }
   };
 
   const onFocusOut = (event: FocusEvent) => {
-    if (!mayHoldSecureInput && !isWebviewOrSecureElement(event.target)) return;
-    if (isWebviewOrSecureElement(event.relatedTarget)) {
+    if (!mayHoldSecureInput && !isOpaqueOrSecureElement(event.target)) return;
+    if (isOpaqueOrSecureElement(event.relatedTarget)) {
       mayHoldSecureInput = true;
       return;
     }
@@ -171,12 +213,24 @@ export function startSecureInputHygiene(view: Window, router?: AppRouter): () =>
   };
 
   const onPointerDown = (event: PointerEvent) => {
-    if (isHTMLElementOfAnyWindow(event.target) && event.target.tagName === "WEBVIEW") {
+    if (
+      isHTMLElementOfAnyWindow(event.target) &&
+      (event.target.tagName === "WEBVIEW" ||
+        event.target.tagName === "IFRAME" ||
+        event.target.tagName === "FRAME")
+    ) {
       mayHoldSecureInput = true;
       return;
     }
-    if (mayHoldSecureInput && !isWebviewOrSecureElement(event.target)) {
+    if (mayHoldSecureInput && !isOpaqueOrSecureElement(event.target)) {
       scheduleReleaseCheck();
+    }
+  };
+
+  // Focus entering a cross-origin iframe blurs the outer window while activeElement stays on the iframe.
+  const onWindowBlur = () => {
+    if (isOpaqueOrSecureElement(getDeepActiveElement(doc))) {
+      mayHoldSecureInput = true;
     }
   };
 
@@ -184,6 +238,7 @@ export function startSecureInputHygiene(view: Window, router?: AppRouter): () =>
   doc.addEventListener("focusout", onFocusOut, true);
   doc.addEventListener("input", onInput, true);
   doc.addEventListener("pointerdown", onPointerDown, true);
+  view.addEventListener("blur", onWindowBlur);
 
   const unsubscribeRouter = router
     ? router.subscribe("onResolved", () => {
@@ -198,6 +253,7 @@ export function startSecureInputHygiene(view: Window, router?: AppRouter): () =>
     doc.removeEventListener("focusout", onFocusOut, true);
     doc.removeEventListener("input", onInput, true);
     doc.removeEventListener("pointerdown", onPointerDown, true);
+    view.removeEventListener("blur", onWindowBlur);
     unsubscribeRouter?.();
     trackedDocuments.delete(doc);
   };
