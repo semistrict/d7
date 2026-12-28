@@ -101,7 +101,7 @@ const WORKSPACE_CHOICES: ReadonlyArray<Choice<ThreadEnvMode | null>> = [
   {
     value: null,
     title: msg({ context: "use the inherited value" })`Inherit`,
-    description: msg("Use the repository's t3.json, or the current checkout."),
+    description: msg("Use the repository's t3.json, or a new worktree."),
   },
   {
     value: "local",

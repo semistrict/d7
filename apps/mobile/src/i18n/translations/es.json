@@ -1761,7 +1761,7 @@
   "643ce90b70e3e880": "Worktrees",
   "bc8eac5a8919c85d": "Mantenimiento",
   "e6535d88f90039cc": "Heredar",
-  "750644884d474a34": "Usa el t3.json del repositorio o el checkout actual.",
+  "1760916e1ecbb266": "Usa el t3.json del repositorio o un nuevo worktree.",
   "5d846b3658d199c0": "Inicia los hilos nuevos en el espacio de trabajo existente.",
   "8026905e4e0749c4": "Da a cada hilo nuevo un checkout propio.",
   "112aa42155af0019": "Pregunta antes de comandos y cambios en archivos.",

@@ -1761,7 +1761,7 @@
   "643ce90b70e3e880": "Worktrees",
   "bc8eac5a8919c85d": "Manutenção",
   "e6535d88f90039cc": "Herdar",
-  "750644884d474a34": "Usa o t3.json do repositório ou o checkout atual.",
+  "1760916e1ecbb266": "Usa o t3.json do repositório ou um novo worktree.",
   "5d846b3658d199c0": "Inicia novas threads no workspace existente.",
   "8026905e4e0749c4": "Dá a cada nova thread um checkout separado.",
   "112aa42155af0019": "Pergunta antes de comandos e alterações de arquivos.",

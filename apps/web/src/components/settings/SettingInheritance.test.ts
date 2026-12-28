@@ -148,4 +148,46 @@ describe("settingInheritanceLayers agent feedback", () => {
       ["built-in", "When I ask", false],
     ]);
   });
+
+  it("shows New worktree as the built-in default workspace unless overridden by a project", () => {
+    const inherited = settingInheritanceLayers(
+      {
+        environmentId,
+        label: "Laptop",
+        projectId,
+        ...resolveProjectSettings(DEFAULT_SERVER_SETTINGS, projectId, null, null),
+      },
+      DEFAULT_SERVER_SETTINGS,
+      "defaultThreadEnvMode",
+    );
+    expect(inherited.map((layer) => [layer.key, layer.value, layer.effective])).toEqual([
+      ["project", "Inherits", false],
+      ["environment", "Inherits", false],
+      ["t3.json", "Inherits", false],
+      ["built-in", "New worktree", true],
+    ]);
+
+    const overriddenSettings = {
+      ...DEFAULT_SERVER_SETTINGS,
+      projectSettingsOverrides: {
+        [projectId]: { defaultThreadEnvMode: "local" as const },
+      },
+    };
+    const overridden = settingInheritanceLayers(
+      {
+        environmentId,
+        label: "Laptop",
+        projectId,
+        ...resolveProjectSettings(overriddenSettings, projectId, null, null),
+      },
+      overriddenSettings,
+      "defaultThreadEnvMode",
+    );
+    expect(overridden.map((layer) => [layer.key, layer.value, layer.effective])).toEqual([
+      ["project", "Current checkout", true],
+      ["environment", "Inherits", false],
+      ["t3.json", "Inherits", false],
+      ["built-in", "New worktree", false],
+    ]);
+  });
 });

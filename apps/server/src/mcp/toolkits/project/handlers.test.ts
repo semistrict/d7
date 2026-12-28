@@ -118,9 +118,11 @@ const clientLaunchHarness = (input: {
       ...(input.defaultRuntimeMode === undefined
         ? {}
         : { defaultRuntimeMode: input.defaultRuntimeMode }),
-      ...(input.defaultThreadEnvMode === undefined
-        ? {}
-        : { defaultThreadEnvMode: input.defaultThreadEnvMode }),
+      ...(input.defaultThreadEnvMode !== undefined
+        ? { defaultThreadEnvMode: input.defaultThreadEnvMode }
+        : input.workspaceRoot === undefined
+          ? { defaultThreadEnvMode: "local" as const }
+          : {}),
       ...(input.overrideModel === undefined
         ? {}
         : {
@@ -961,14 +963,14 @@ it.effect("a launch that omits its workspace follows the new-threads-in-a-worktr
   Effect.gen(function* () {
     const fileSystem = yield* FileSystem.FileSystem;
     const branch = "topic\u00a0";
-    for (const source of ["setting", "t3.json"] as const) {
+    for (const source of ["default", "setting", "t3.json"] as const) {
       const repo = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-launch-env-mode-" });
       const launched: Array<ThreadLaunch.ThreadLaunchInput> = [];
       const { projectId, built, call } = yield* clientLaunchHarness({
         runtimeModeCeiling: "auto",
         launched,
         workspaceRoot: repo,
-        ...(source === "setting" ? { defaultThreadEnvMode: "worktree" as const } : {}),
+        ...(source === "setting" ? { defaultThreadEnvMode: "local" as const } : {}),
       });
       const git = yield* GitVcsDriver.GitVcsDriver.pipe(Effect.provideContext(built));
       for (const args of [
@@ -980,7 +982,7 @@ it.effect("a launch that omits its workspace follows the new-threads-in-a-worktr
       if (source === "t3.json")
         yield* fileSystem.writeFileString(
           `${repo}/t3.json`,
-          JSON.stringify({ defaultThreadEnvMode: "worktree" }),
+          JSON.stringify({ defaultThreadEnvMode: "local" }),
         );
       for (const workspaceStrategy of [undefined, { type: "root" as const }]) {
         yield* call("t3_thread_launch", {
@@ -993,7 +995,11 @@ it.effect("a launch that omits its workspace follows the new-threads-in-a-worktr
       expect(
         launched.map((launch) => launch.workspaceStrategy),
         source,
-      ).toMatchObject([{ type: "worktree", baseRef: branch }, { type: "root" }]);
+      ).toMatchObject(
+        source === "default"
+          ? [{ type: "worktree", baseRef: branch }, { type: "root" }]
+          : [{ type: "root" }, { type: "root" }],
+      );
     }
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
