@@ -14,8 +14,13 @@
   },
   "dependencies": {
     "@bouncer/client": "0.23.0",
+    "@earendil-works/chord": "~1.11.0",
+    "@earendil-works/pi-ai": "~1.11.0",
+    "@earendil-works/pi-durable": "~1.11.0",
+    "@earendil-works/pi-schema": "~1.11.0",
     "@t3tools/contracts": "workspace:*",
     "@t3tools/shared": "workspace:*",
+    "agents": "0.38.1",
     "class-variance-authority": "^0.7.1",
     "effect": "catalog:",
     "lucide-react": "^0.564.0",

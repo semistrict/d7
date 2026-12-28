@@ -19,6 +19,7 @@ export default defineConfig((ctx) => {
         UserRegistryDO: cfExports.durableObject({ storage: "sqlite" }),
         IntegrationDO: cfExports.durableObject({ storage: "sqlite" }),
         MachineDO: cfExports.durableObject({ storage: "sqlite" }),
+        CloudMachineDO: cfExports.durableObject({ storage: "sqlite" }),
         UserProfileDO: cfExports.durableObject({ storage: "sqlite" }),
         OrgDO: cfExports.durableObject({ storage: "sqlite" }),
         // Tombstones for removed cloud sandbox & hub Durable Objects.
@@ -29,6 +30,7 @@ export default defineConfig((ctx) => {
       },
       env: {
         ASSETS: bindings.assets(),
+        ...(isGiteaMode ? {} : { AI: bindings.ai({ dev: { remote: true } }) }),
 
         ORG_REGISTRY_DO: bindings.durableObject({
           worker: "dockyard7",
@@ -46,6 +48,11 @@ export default defineConfig((ctx) => {
           worker: "dockyard7",
           exportName: "MachineDO",
         }),
+        CLOUD_MACHINE_DO: bindings.durableObject({
+          worker: "dockyard7",
+          exportName: "CloudMachineDO",
+        }),
+        WORKSPACE_DISK: bindings.r2({ name: "d7-cloud-do-disks" }),
         USER_PROFILE_DO: bindings.durableObject({
           worker: "dockyard7",
           exportName: "UserProfileDO",
@@ -66,6 +73,11 @@ export default defineConfig((ctx) => {
         CREDENTIAL_ENCRYPTION_KEY: bindings.secret(),
         GITHUB_CLIENT_SECRET: bindings.secret(),
         OPENAI_API_KEY: bindings.secret(),
+        ANTHROPIC_API_KEY: bindings.secret(),
+        GEMINI_API_KEY: bindings.secret(),
+        CLADEFS_MASTER_KEY: bindings.secret(),
+        HOTBED_URL: bindings.secret(),
+        HOTBED_TOKEN: bindings.secret(),
         ...(isGiteaMode
           ? {
               GITEA_CLIENT_ID: bindings.secret(),

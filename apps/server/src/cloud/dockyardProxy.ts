@@ -94,6 +94,8 @@ const BLOCKED_DOCKYARD_PROXY_PATHS: ReadonlySet<string> = new Set([
 
 /** The answer says who the machine's owner is to Flamingo, so a guest must not get it. */
 const FLAMINGO_PANEL_PATH = "/api/dockyard/flamingo/panel";
+/** Mints a short-lived Dockyard relay token for the desktop owner to discover/connect their cloud environment. */
+const DESKTOP_RELAY_SESSION_PATH = "/api/dockyard/desktop-relay-session";
 
 class DockyardUpstreamProxyError extends Schema.TaggedError<DockyardUpstreamProxyError>()(
   "DockyardUpstreamProxyError",
@@ -254,7 +256,10 @@ const handleDockyardHttpProxy = Effect.fn("DockyardProxy.http")(function* (
   if (BLOCKED_DOCKYARD_PROXY_PATHS.has(pathname)) {
     return jsonError("Forbidden.", 403);
   }
-  if (pathname === FLAMINGO_PANEL_PATH && !EnvironmentAuth.isMachineOwnerSubject(session.subject)) {
+  if (
+    (pathname === FLAMINGO_PANEL_PATH || pathname === DESKTOP_RELAY_SESSION_PATH) &&
+    !EnvironmentAuth.isMachineOwnerSubject(session.subject)
+  ) {
     return jsonError("Sign in to Dockyard 7.", 401);
   }
 

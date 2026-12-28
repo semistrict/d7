@@ -68,8 +68,11 @@ it.effect("has Dockyard 7 vouch for the machine's owner, never for a guest", () 
     const passedOn = 502;
     expect(yield* post("flamingo/panel", "desktop-bootstrap")).toBe(passedOn);
     expect(yield* post("flamingo/panel", "dockyard-login")).toBe(passedOn);
+    expect(yield* post("desktop-relay-session", "desktop-bootstrap")).toBe(passedOn);
+    expect(yield* post("desktop-relay-session", "dockyard-login")).toBe(passedOn);
     for (const guest of ["one-time-token", "cloud-connect", "cli-issued-session"]) {
       expect(yield* post("flamingo/panel", guest)).toBe(401);
+      expect(yield* post("desktop-relay-session", guest)).toBe(401);
     }
     // Only the server itself asks on behalf of agents, or for the orb.
     expect(yield* post("flamingo/agent", "desktop-bootstrap")).toBe(403);

@@ -148,6 +148,7 @@
     "./commandOutput": "./src/commandOutput.ts",
     "./claudeCompaction": "./src/claudeCompaction.ts",
     "./nodeSqliteClient": "./src/nodeSqliteClient.ts",
+    "./doSqliteClient": "./src/doSqliteClient.ts",
     "./orchestrationV2BoundedSnapshot": "./src/orchestrationV2BoundedSnapshot.ts",
     "./orchestrationV2DedupedBodies": "./src/orchestrationV2DedupedBodies.ts",
     "./orchestrationV2Timeline": "./src/orchestrationV2Timeline.ts",

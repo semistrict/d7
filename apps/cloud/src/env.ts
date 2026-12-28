@@ -1,3 +1,4 @@
+import type { CloudMachineDO } from "./durable-objects/cloud-machine-do.ts";
 import type { IntegrationDO } from "./durable-objects/integration-do.ts";
 import type { MachineDO } from "./durable-objects/machine-do.ts";
 import type { OrgDO } from "./durable-objects/org-do.ts";
@@ -7,13 +8,20 @@ import type { UserRegistryDO } from "./durable-objects/user-registry-do.ts";
 
 export interface AppEnv {
   ASSETS?: Fetcher;
+  AI?: Ai;
 
   ORG_REGISTRY_DO: DurableObjectNamespace<OrgRegistryDO>;
   USER_REGISTRY_DO: DurableObjectNamespace<UserRegistryDO>;
   USER_PROFILE_DO: DurableObjectNamespace<UserProfileDO>;
   INTEGRATION_DO: DurableObjectNamespace<IntegrationDO>;
   MACHINE_DO: DurableObjectNamespace<MachineDO>;
+  CLOUD_MACHINE_DO: DurableObjectNamespace<CloudMachineDO>;
   ORG_DO: DurableObjectNamespace<OrgDO>;
+  WORKSPACE_DISK?: R2Bucket;
+  HOTBED_URL?: string;
+  HOTBED_TOKEN?: string;
+  CLADEFS_MASTER_KEY?: string;
+  CLADEFS_CELL_ID?: string;
 
   /** Forge OAuth provider: "github" (default), "gitlab", or "gitea". */
   FORGE_PROVIDER?: string;
@@ -34,6 +42,10 @@ export interface AppEnv {
   DEV_ALLOW_LOCAL_LOGIN?: string;
   /** Pays for the orb of every linked machine. Without it, each machine uses a key of its own. */
   OPENAI_API_KEY?: string;
+  OPENAI_BASE_URL?: string;
+  ANTHROPIC_API_KEY?: string;
+  GEMINI_API_KEY?: string;
+  GOOGLE_API_KEY?: string;
 
   /** Enables invite-only waitlist gating when set to "true", "1", or "yes". */
   WAITLIST_ENABLED?: string;

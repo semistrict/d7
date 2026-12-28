@@ -65,10 +65,11 @@ export function resolveEnvironmentOptionLabel(
 }
 
 export function shouldShowEnvironmentIndicator(input: {
-  activeEnvironment: Pick<EnvironmentOption, "isPrimary"> | null;
+  activeEnvironment: Pick<EnvironmentOption, "isPrimary" | "machine"> | null;
   canPickEnvironment: boolean;
 }): boolean {
   if (input.canPickEnvironment) return true;
+  if (input.activeEnvironment?.machine === "cloud") return true;
   return input.activeEnvironment !== null && !input.activeEnvironment.isPrimary;
 }
 

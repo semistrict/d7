@@ -1,6 +1,7 @@
 import { DurableObject } from "cloudflare:workers";
 import { runSqlMigrations, type SqlMigration } from "../db/migrate.ts";
 import { userProfileStub, type AppEnv } from "../env.ts";
+import { machineStub } from "../http/machines.ts";
 import { formatWorkstreamHandoff } from "@t3tools/shared/workstreamBrief";
 import { randomToken } from "../lib/crypto.ts";
 import {
@@ -748,7 +749,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
         );
       },
       deliver: ({ machine, owner, workstream }, delivery) =>
-        this.env.MACHINE_DO.getByName(machine).queueWorkstreamNotice(owner, workstream, delivery),
+        machineStub(this.env, machine).queueWorkstreamNotice(owner, workstream, delivery),
       wakeChanged: () => this.recomputeNextAlarmSync(),
     });
     ctx.blockConcurrencyWhile(async () => {
@@ -2098,7 +2099,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     const tell = async (owner: string) => {
       const machines = await userProfileStub(this.env, owner).machineList();
       await Promise.all(
-        machines.map(({ id }) => this.env.MACHINE_DO.getByName(id).workstreamsChanged(owner)),
+        machines.map(({ id }) => machineStub(this.env, id).workstreamsChanged(owner)),
       );
     };
     // A machine that misses this asks again when it next connects.
@@ -2144,7 +2145,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
   async setWorkstreamWatch(workstream: string, who: Watcher, watching: boolean) {
     if (!watching) {
       this.watches.stop(workstream, who);
-      await this.env.MACHINE_DO.getByName(who.machine).recallWorkstreamNotice(
+      await machineStub(this.env, who.machine).recallWorkstreamNotice(
         who.owner,
         who.watcher,
         workstream,

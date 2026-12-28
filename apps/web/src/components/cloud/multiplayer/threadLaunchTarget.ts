@@ -154,6 +154,8 @@ export interface LaunchRequest extends Pick<
    * `fromOrigin` prefers the pushed branch, for work that lives on someone else's machine.
    */
   readonly base: { readonly branch: string; readonly fromOrigin: boolean } | null;
+  /** Optional explicit model override (e.g. chosen in a workstream coordinator picker). */
+  readonly modelSelection?: ModelSelection | null;
 }
 
 export type LaunchOutcome =
@@ -188,7 +190,8 @@ export function useLaunchOnTarget() {
       if (scratch._tag !== "Success") return { ok: false, reason: "unavailable" };
       projectId = scratch.value.projectId;
     }
-    const modelSelection = resolveLaunchModelSelection(providers, serverConfig, project);
+    const modelSelection =
+      request.modelSelection ?? resolveLaunchModelSelection(providers, serverConfig, project);
     if (!modelSelection) return { ok: false, reason: "unavailable" };
 
     const { base } = request;

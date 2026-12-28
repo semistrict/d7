@@ -99,9 +99,11 @@ export const BranchToolbarEnvironmentSelector = memo(function BranchToolbarEnvir
         </ComposerContextLabel>
       </span>
     );
-    return (
-      <SharedTooltipTrigger render={lockedRow} label={activeEnvironment?.label ?? gt`Run on`} />
-    );
+    const lockedTooltip =
+      activeEnvironment?.machine === "cloud"
+        ? gt`${{ label: activeEnvironment.label }} · Runs independently in Dockyard Cloud`
+        : (activeEnvironment?.label ?? gt`Run on`);
+    return <SharedTooltipTrigger render={lockedRow} label={lockedTooltip} />;
   }
 
   const triggerLabel = autoEnvironmentLabel ?? activeEnvironment?.label;
@@ -135,6 +137,9 @@ export const BranchToolbarEnvironmentSelector = memo(function BranchToolbarEnvir
         label={
           <>
             {autoEnvironmentLabel ?? activeEnvironment?.label ?? gt`Run on`}
+            {!autoEnvironmentLabel && activeEnvironment?.machine === "cloud"
+              ? ` · ${gt`Runs independently in Dockyard Cloud`}`
+              : null}
             {shortcutLabel ? ` · ${shortcutLabel}` : null}
           </>
         }
@@ -204,6 +209,11 @@ export const BranchToolbarEnvironmentSelector = memo(function BranchToolbarEnvir
                     <span className="min-w-0 flex-1 truncate" dir={textDirection(env.label)}>
                       {env.label}
                     </span>
+                    {env.machine === "cloud" ? (
+                      <span className="shrink-0 rounded bg-muted px-1 py-0.5 text-[10px] font-normal text-muted-foreground">
+                        <T>Independent</T>
+                      </span>
+                    ) : null}
                     <ProjectPinButton
                       name={env.label}
                       pinned={env.pinned === true}

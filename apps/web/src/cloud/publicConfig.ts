@@ -92,8 +92,23 @@ export function connectionDatabaseName() {
   return account ? "d7:connection-runtime:" + account : "t3code:connection-runtime";
 }
 
+let dynamicDockyardRelayUrl: string | null = null;
+
+export function setDynamicDockyardRelayUrl(url: string | null): void {
+  const normalized = url ? normalizeSecureRelayUrl(url) : null;
+  dynamicDockyardRelayUrl = normalized;
+}
+
+export function getDynamicDockyardRelayUrl(): string | null {
+  return dynamicDockyardRelayUrl;
+}
+
 export function hasRelayDiscovery() {
-  return dockyardRelay() !== null || hasCloudPublicConfig();
+  return (
+    dockyardRelay() !== null ||
+    dynamicDockyardRelayUrl !== null ||
+    hasCloudPublicConfig()
+  );
 }
 
 function resolveConnectConfig() {

@@ -33,6 +33,7 @@ import { toastManager } from "../ui/toast";
 import { useThreadActionMenu } from "~/hooks/useThreadActionMenu";
 import { readLocalApi } from "~/localApi";
 import { useProjects } from "../../state/entities";
+import { useEnvironmentMachineKind } from "../../state/environments";
 import { useProjectIconFallbacks } from "../../state/projects";
 import { threadEnvironment } from "../../state/threads";
 import { canShareWithGuestAtom } from "./guestShareAvailability";
@@ -55,6 +56,7 @@ import { textDirection } from "~/textDirection";
 import { useClientSettings } from "../../hooks/useSettings";
 import { GuestShareIndicator } from "./GuestShareControls";
 import { ThreadMultiplayerBar } from "../cloud/multiplayer/ThreadMultiplayerBar";
+import { EnvironmentMachineIcon } from "../EnvironmentMachineIcon";
 import { PersistentAgentAvatar } from "../PersistentAgentAvatar";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
@@ -118,6 +120,7 @@ export const ChatHeader = memo(function ChatHeader({
   const breadcrumbContainerRef = useRef<HTMLDivElement>(null);
   const [collapseParentTitle, setCollapseParentTitle] = useState(false);
   const activeThreadRef = scopeThreadRef(activeThreadEnvironmentId, activeThreadId);
+  const activeEnvironmentMachineKind = useEnvironmentMachineKind(activeThreadEnvironmentId);
   const canOperateThread = useEnvironmentScope(
     activeThreadEnvironmentId,
     AuthOrchestrationOperateScope,
@@ -477,6 +480,20 @@ export const ChatHeader = memo(function ChatHeader({
               <WorkspaceBreadcrumbText>{activeThreadTitle}</WorkspaceBreadcrumbText>
             </SharedTooltipTrigger>
           )}
+          {renamingTitle === null && activeEnvironmentMachineKind === "cloud" ? (
+            <SharedTooltipTrigger
+              render={<Badge variant="info" size="sm" data-cloud-independent-badge="true" />}
+              label={
+                <T>
+                  Runs independently in Dockyard Cloud — stays active even when your desktop app is
+                  closed.
+                </T>
+              }
+            >
+              <EnvironmentMachineIcon kind="cloud" className="size-3 shrink-0" />
+              <T>Cloud</T>
+            </SharedTooltipTrigger>
+          ) : null}
           {renamingTitle === null && activeThreadLinkOrigin ? (
             <SharedTooltipTrigger
               render={<Badge variant="info" size="sm" />}

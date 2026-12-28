@@ -325,10 +325,16 @@ const RunContextSelector = memo(function RunContextSelector({
       <WorkspaceIcon className={isPanel ? THREAD_DETAILS_PANEL_ICON_CLASS : "size-3 shrink-0"} />
     </SharedTooltipTrigger>
   );
+  const environmentTooltip =
+    activeEnvironment?.machine === "cloud"
+      ? `${machineLabel} · ${gt`Runs independently in Dockyard Cloud`}`
+      : badgeWorkspaceMode
+        ? `${machineLabel} · ${workspaceLabel}`
+        : machineLabel;
   const environmentIcon = (
     <SharedTooltipTrigger
       render={<span className="relative inline-flex shrink-0" />}
-      label={badgeWorkspaceMode ? `${machineLabel} · ${workspaceLabel}` : machineLabel}
+      label={environmentTooltip}
     >
       {autoEnvironmentLabel ? (
         <ScaleIcon
@@ -483,6 +489,11 @@ const RunContextSelector = memo(function RunContextSelector({
                           <span className="min-w-0 flex-1 truncate" dir={textDirection(env.label)}>
                             {env.label}
                           </span>
+                          {env.machine === "cloud" ? (
+                            <span className="shrink-0 rounded bg-muted px-1 py-0.5 text-[10px] font-normal text-muted-foreground">
+                              <T>Independent</T>
+                            </span>
+                          ) : null}
                           <ProjectPinButton
                             name={env.label}
                             pinned={env.pinned === true}

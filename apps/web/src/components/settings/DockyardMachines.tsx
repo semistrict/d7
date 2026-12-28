@@ -238,6 +238,11 @@ export function setLocalDockyardLinkState(
   }
   if (state?.status === "linked" && previous?.status !== "linked") {
     void refreshDockyardContextNow();
+    if (!isDockyardCloud()) {
+      void import("~/cloud/dockyardRelay").then(({ startDesktopDockyardRelay }) =>
+        startDesktopDockyardRelay(),
+      );
+    }
   } else if (
     previous?.status === "linked" ||
     state?.status === "signedOut" ||
@@ -245,6 +250,11 @@ export function setLocalDockyardLinkState(
     state?.status === "waiting"
   ) {
     clearDockyardContext();
+    if (!isDockyardCloud() && previous?.status === "linked") {
+      void import("~/cloud/dockyardRelay").then(({ stopDesktopDockyardRelay }) =>
+        stopDesktopDockyardRelay(),
+      );
+    }
   }
 }
 

@@ -10,6 +10,7 @@ describe("normalizeSecureRelayUrl", () => {
     expect(normalizeSecureRelayUrl("https://relay.example.test:8443/")).toBe(
       "https://relay.example.test:8443",
     );
+    expect(normalizeSecureRelayUrl("http://localhost:8787/")).toBe("http://localhost:8787");
   });
 
   it.each([

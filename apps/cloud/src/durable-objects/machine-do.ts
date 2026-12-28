@@ -9,6 +9,7 @@ import type { MessageAuthorAttribution } from "@t3tools/contracts/composerContex
 import { SIDE_PANEL_PAGE_ROUTE_PREFIX } from "@t3tools/contracts/sidePanel";
 import type { WaitingPrompts } from "@t3tools/contracts/waitingPrompts";
 
+import { machineStub } from "../http/machines.ts";
 import { randomToken } from "../lib/crypto.ts";
 import { DurableObject } from "cloudflare:workers";
 import { orgStub, userProfileStub, type AppEnv } from "../env.ts";
@@ -359,7 +360,7 @@ export class MachineDO extends DurableObject<AppEnv> {
     const machines = await userProfileStub(this.env, owner).machineList();
     const found = await Promise.all(
       machines.map(async ({ id }) => {
-        const environmentId = await this.env.MACHINE_DO.getByName(id).locate(owner, target);
+        const environmentId = await machineStub(this.env, id).locate(owner, target);
         return environmentId === null ? null : { machineId: id, environmentId };
       }),
     );
