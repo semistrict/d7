@@ -97,7 +97,7 @@ export interface ThreadMemoryContextEntry {
   readonly updatedAt: number;
 }
 
-export const CLOUD_MEMORY_MAX_WHEN_FILES = 16;
+const CLOUD_MEMORY_MAX_WHEN_FILES = 16;
 const MAX_WHEN_FILE_PATTERN_LEN = 120;
 const MAX_SLUG_LEN = 96;
 
@@ -187,7 +187,7 @@ function compileGlob(pattern: string): RegExp {
   return regex;
 }
 
-export function cloudMemoryGlobMatch(pattern: string, value: string): boolean {
+function cloudMemoryGlobMatch(pattern: string, value: string): boolean {
   return compileGlob(pattern).test(value);
 }
 
@@ -197,7 +197,7 @@ export interface WorkspaceFileSummary {
   readonly dirs: ReadonlyArray<string>;
 }
 
-export function cloudMemoryPatternMatchesWorkspace(
+function cloudMemoryPatternMatchesWorkspace(
   pattern: string,
   workspace: WorkspaceFileSummary,
 ): boolean {
