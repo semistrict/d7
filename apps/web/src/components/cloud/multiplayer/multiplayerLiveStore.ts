@@ -86,6 +86,7 @@ const EMPTY_ACCESS_REQUESTS: ReadonlyArray<OrgThreadAccessRequest> = [];
 const EMPTY_PROMPT_SUGGESTIONS: ReadonlyArray<OrgThreadPromptSuggestion> = [];
 const EMPTY_ORG_TASKS: ReadonlyArray<OrgPickupableTask> = [];
 const EMPTY_MACHINE_STATUSES: ReadonlyMap<string, OrgMachineStatus> = new Map();
+const EMPTY_OWN_MACHINE_ONLINE: ReadonlyMap<string, boolean> = new Map();
 const EMPTY_WORKSTREAM_DETAIL_STATE: WorkstreamDetailState = {
   detail: null,
   loading: false,
@@ -94,6 +95,7 @@ const EMPTY_WORKSTREAM_DETAIL_STATE: WorkstreamDetailState = {
 
 const PRESENCE_COALESCE_MS = 150;
 const HEARTBEAT_INTERVAL_MS = 25_000;
+const PONG_TIMEOUT_MS = 5_000;
 const LONG_HIDDEN_RECONNECT_MS = 10_000;
 const TYPING_TTL_MS = 4_000;
 const INITIAL_RECONNECT_DELAY_MS = 500;
@@ -160,7 +162,8 @@ let pendingSuggestionsBySourceThreadId = new Map<string, ReadonlyArray<OrgPickup
 let activeClaimedTaskByThreadId = new Map<string, OrgPickupableTask>();
 let orgTasksHydrated = false;
 let orgTasksFetchInFlight = false;
-let machineStatusesByEnvironmentId: ReadonlyMap<string, OrgMachineStatus> = EMPTY_MACHINE_STATUSES;
+let machineStatusesByKey: ReadonlyMap<string, OrgMachineStatus> = EMPTY_MACHINE_STATUSES;
+let ownMachineOnlineByEnvironmentId: ReadonlyMap<string, boolean> = EMPTY_OWN_MACHINE_ONLINE;
 let machineStatusesFetchInFlight = false;
 
 const presenceStack: PresenceStackFrame[] = [];
@@ -179,7 +182,7 @@ let unsubscribeLifecycle: (() => void) | null = null;
 let activeOrgId: string | null = null;
 let activeUserId: string | null = null;
 let ws: WebSocket | null = null;
-let awaitingPong = false;
+let pongTimeoutTimer: ReturnType<typeof setTimeout> | null = null;
 let hiddenAtMs: number | null = null;
 /** The connection attempt still waiting for its address. */
 let pendingConnect: symbol | null = null;
@@ -205,57 +208,92 @@ function notifyMachineStatusListeners(): void {
   }
 }
 
-function applyMachineStatusesSnapshot(machines: ReadonlyArray<OrgMachineStatus>): void {
-  const previous = machineStatusesByEnvironmentId;
-  const next = new Map<string, OrgMachineStatus>();
-  const cameOnline: string[] = [];
-  for (const machine of machines) {
-    next.set(machine.environmentId, machine);
-    const prior = previous.get(machine.environmentId);
-    if (machine.online && prior !== undefined && !prior.online) {
-      cameOnline.push(machine.environmentId);
+function machineStatusKey(ownerUserId: string, machineId: string): string {
+  return `${ownerUserId}:${machineId}`;
+}
+
+function buildOwnMachineOnlineMap(
+  statuses: ReadonlyMap<string, OrgMachineStatus>,
+): ReadonlyMap<string, boolean> {
+  const selfUserId = currentSelfUserId();
+  if (!selfUserId) return EMPTY_OWN_MACHINE_ONLINE;
+  const next = new Map<string, boolean>();
+  for (const machine of statuses.values()) {
+    if (machine.ownerUserId !== selfUserId) continue;
+    // If multiple links exist for the same environmentId, treat it as online if any link is live.
+    if (machine.online || !next.has(machine.environmentId)) {
+      next.set(machine.environmentId, machine.online);
     }
   }
+  return next.size === 0 ? EMPTY_OWN_MACHINE_ONLINE : next;
+}
+
+function ownMachineOnlineMapsEqual(
+  left: ReadonlyMap<string, boolean>,
+  right: ReadonlyMap<string, boolean>,
+): boolean {
+  if (left.size !== right.size) return false;
+  for (const [key, value] of left) {
+    if (right.get(key) !== value) return false;
+  }
+  return true;
+}
+
+function commitMachineStatuses(next: ReadonlyMap<string, OrgMachineStatus>): boolean {
+  const previous = machineStatusesByKey;
   const unchanged =
     previous.size === next.size &&
-    Array.from(next.entries()).every(([id, value]) => {
-      const prior = previous.get(id);
+    Array.from(next.entries()).every(([key, value]) => {
+      const prior = previous.get(key);
       return (
         prior !== undefined &&
+        prior.environmentId === value.environmentId &&
         prior.online === value.online &&
         prior.label === value.label &&
         prior.ownerUserId === value.ownerUserId
       );
     });
-  if (unchanged) return;
-  machineStatusesByEnvironmentId = next;
+  if (unchanged) return false;
+  const previousOwn = ownMachineOnlineByEnvironmentId;
+  const nextOwn = buildOwnMachineOnlineMap(next);
+  machineStatusesByKey = next;
+  if (!ownMachineOnlineMapsEqual(previousOwn, nextOwn)) {
+    ownMachineOnlineByEnvironmentId = nextOwn;
+  }
   notifyMachineStatusListeners();
-  for (const environmentId of cameOnline) {
-    for (const cb of machineOnlineListeners) {
-      cb(environmentId);
+  for (const [environmentId, online] of nextOwn) {
+    if (online && previousOwn.get(environmentId) === false) {
+      for (const cb of machineOnlineListeners) {
+        cb(environmentId);
+      }
     }
   }
+  return true;
+}
+
+function applyMachineStatusesSnapshot(machines: ReadonlyArray<OrgMachineStatus>): void {
+  const next = new Map<string, OrgMachineStatus>();
+  for (const machine of machines) {
+    next.set(machineStatusKey(machine.ownerUserId, machine.machineId), machine);
+  }
+  commitMachineStatuses(next);
 }
 
 function applyMachineStatusUpdate(machine: OrgMachineStatus): void {
-  const prior = machineStatusesByEnvironmentId.get(machine.environmentId);
-  if (
-    prior !== undefined &&
-    prior.online === machine.online &&
-    prior.label === machine.label &&
-    prior.ownerUserId === machine.ownerUserId
-  ) {
-    return;
+  const next = new Map(machineStatusesByKey);
+  next.set(machineStatusKey(machine.ownerUserId, machine.machineId), machine);
+  if (commitMachineStatuses(next)) {
+    notifyListeners();
   }
-  const next = new Map(machineStatusesByEnvironmentId);
-  next.set(machine.environmentId, machine);
-  machineStatusesByEnvironmentId = next;
-  notifyMachineStatusListeners();
-  notifyListeners();
-  if (machine.online && prior !== undefined && !prior.online) {
-    for (const cb of machineOnlineListeners) {
-      cb(machine.environmentId);
-    }
+}
+
+function applyMachineRemoved(ownerUserId: string, machineId: string): void {
+  const key = machineStatusKey(ownerUserId, machineId);
+  if (!machineStatusesByKey.has(key)) return;
+  const next = new Map(machineStatusesByKey);
+  next.delete(key);
+  if (commitMachineStatuses(next)) {
+    notifyListeners();
   }
 }
 
@@ -588,6 +626,10 @@ function stopTimers(): void {
     clearInterval(heartbeatTimer);
     heartbeatTimer = null;
   }
+  if (pongTimeoutTimer !== null) {
+    clearTimeout(pongTimeoutTimer);
+    pongTimeoutTimer = null;
+  }
   if (presenceThrottleTimer !== null) {
     clearTimeout(presenceThrottleTimer);
     presenceThrottleTimer = null;
@@ -596,7 +638,6 @@ function stopTimers(): void {
 
 function closeSocket(): void {
   stopTimers();
-  awaitingPong = false;
   lastSentPresenceJson = null;
   pendingConnect = null;
   const existing = ws;
@@ -669,7 +710,8 @@ function clearCachedData(): void {
   pendingTaskSuggestions = EMPTY_ORG_TASKS;
   orgTasksHydrated = false;
   orgTasksFetchInFlight = false;
-  machineStatusesByEnvironmentId = EMPTY_MACHINE_STATUSES;
+  machineStatusesByKey = EMPTY_MACHINE_STATUSES;
+  ownMachineOnlineByEnvironmentId = EMPTY_OWN_MACHINE_ONLINE;
   machineStatusesFetchInFlight = false;
   notifyMachineStatusListeners();
   rebuildPeerIndexes();
@@ -754,6 +796,10 @@ function handleServerEvent(event: MultiplayerLiveServerEvent): void {
     }
     case "machine.status": {
       applyMachineStatusUpdate(event.machine);
+      return;
+    }
+    case "machine.removed": {
+      applyMachineRemoved(event.ownerUserId, event.machineId);
       return;
     }
     case "project.upserted": {
@@ -885,7 +931,6 @@ function handleServerEvent(event: MultiplayerLiveServerEvent): void {
       return;
     }
     case "pong": {
-      awaitingPong = false;
       return;
     }
   }
@@ -913,7 +958,7 @@ function trackLoad(): () => boolean {
 
 function loadOrgMachineStatuses(options?: { readonly force?: boolean }): Promise<void> {
   if (machineStatusesFetchInFlight) return Promise.resolve();
-  if (!options?.force && machineStatusesByEnvironmentId.size > 0) return Promise.resolve();
+  if (!options?.force && machineStatusesByKey.size > 0) return Promise.resolve();
   machineStatusesFetchInFlight = true;
   const stillValid = trackLoad();
   return listOrgMachineStatuses()
@@ -978,6 +1023,28 @@ function ensureConnected(): void {
   });
 }
 
+function clearPongTimeout(): void {
+  if (pongTimeoutTimer !== null) {
+    clearTimeout(pongTimeoutTimer);
+    pongTimeoutTimer = null;
+  }
+}
+
+function sendPingWithTimeout(socket: WebSocket, epoch: number): void {
+  if (ws !== socket || socket.readyState !== WebSocket.OPEN) return;
+  if (!sendWsMessage({ type: "ping" })) return;
+  if (pongTimeoutTimer !== null) return;
+  pongTimeoutTimer = setTimeout(() => {
+    pongTimeoutTimer = null;
+    if (ws !== socket || epoch !== storeEpoch) return;
+    closeSocket();
+    if (shouldBeActive()) {
+      reconnectAttempt = 0;
+      ensureConnected();
+    }
+  }, PONG_TIMEOUT_MS);
+}
+
 function openLiveSocket(url: string | null): void {
   let socket: WebSocket;
   try {
@@ -995,26 +1062,18 @@ function openLiveSocket(url: string | null): void {
 
   socket.onopen = () => {
     if (ws !== socket || epoch !== storeEpoch) return;
-    awaitingPong = false;
+    clearPongTimeout();
     lastSentPresenceJson = null;
     flushPresenceNow(true);
     if (heartbeatTimer !== null) clearInterval(heartbeatTimer);
     heartbeatTimer = setInterval(() => {
-      if (awaitingPong) {
-        closeSocket();
-        if (epoch === storeEpoch && shouldBeActive()) {
-          reconnectAttempt = 0;
-          ensureConnected();
-        }
-        return;
-      }
-      awaitingPong = true;
-      sendWsMessage({ type: "ping" });
+      sendPingWithTimeout(socket, epoch);
     }, HEARTBEAT_INTERVAL_MS);
   };
 
   socket.onmessage = (messageEvent) => {
     if (ws !== socket || epoch !== storeEpoch) return;
+    clearPongTimeout();
     if (typeof messageEvent.data !== "string") return;
     live = true;
     reconnectAttempt = 0;
@@ -1081,8 +1140,7 @@ function handlePageResume(forceReplace: boolean): void {
     return;
   }
   if (ws.readyState === WebSocket.OPEN) {
-    awaitingPong = true;
-    sendWsMessage({ type: "ping" });
+    sendPingWithTimeout(ws, storeEpoch);
   }
 }
 
@@ -1164,7 +1222,11 @@ export function subscribeOrgMachineStatuses(listener: () => void): () => void {
 }
 
 export function getOrgMachineStatusesSnapshot(): ReadonlyMap<string, OrgMachineStatus> {
-  return machineStatusesByEnvironmentId;
+  return machineStatusesByKey;
+}
+
+export function getOwnOrgMachineOnlineSnapshot(): ReadonlyMap<string, boolean> {
+  return ownMachineOnlineByEnvironmentId;
 }
 
 export function onOrgMachineOnline(listener: (environmentId: string) => void): () => void {

@@ -93,6 +93,7 @@ export interface OrgPresencePeer {
 }
 
 export interface OrgMachineStatus {
+  readonly machineId: string;
   readonly environmentId: string;
   readonly ownerUserId: string;
   readonly label: string | null;
@@ -226,6 +227,12 @@ export type MultiplayerLiveServerEvent =
   | {
       readonly type: "machine.status";
       readonly machine: OrgMachineStatus;
+    }
+  | {
+      readonly type: "machine.removed";
+      readonly machineId: string;
+      readonly ownerUserId: string;
+      readonly environmentId: string | null;
     }
   | {
       readonly type: "project.upserted";

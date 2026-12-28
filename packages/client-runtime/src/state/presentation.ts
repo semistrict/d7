@@ -21,7 +21,7 @@ import {
   type EnvironmentServerConfig,
 } from "../connection/presentation.ts";
 import { type EnvironmentCatalogState, enabledEnvironmentIds } from "./connections.ts";
-import { connectionRoutes, hasRelayRoute, isRelayLearnedRoute } from "../connection/routes.ts";
+import { hasRelayRoute, isRelayOnlyEntry } from "../connection/routes.ts";
 
 function mapsEqual<K, V>(left: ReadonlyMap<K, V>, right: ReadonlyMap<K, V>): boolean {
   if (left.size !== right.size) {
@@ -84,13 +84,6 @@ function sameConnection(
     left.traceId === right.traceId &&
     left.signInMissing === right.signInMissing &&
     left.hostOffline === right.hostOffline
-  );
-}
-
-function isRelayOnlyEntry(entry: ConnectionCatalogEntry): boolean {
-  if (!hasRelayRoute(entry)) return false;
-  return connectionRoutes(entry).every(
-    (route) => route.target._tag === "RelayConnectionTarget" || isRelayLearnedRoute(route),
   );
 }
 

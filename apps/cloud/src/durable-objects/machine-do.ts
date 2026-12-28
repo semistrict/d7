@@ -350,6 +350,23 @@ export class MachineDO extends DurableObject<AppEnv> {
     await userProfileStub(this.env, current.owner).removeMachine(id);
     await this.revoke(current.owner);
   }
+  private readStatusSeqSync(): number {
+    const raw = this.ctx.storage.sql
+      .exec<{ revision: string }>("SELECT revision FROM revisions WHERE name = '__status_seq'")
+      .toArray()[0]?.revision;
+    const parsed = raw ? Number.parseInt(raw, 10) : 0;
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+  }
+
+  private nextStatusSeqSync(): number {
+    const next = this.readStatusSeqSync() + 1;
+    this.ctx.storage.sql.exec(
+      "INSERT OR REPLACE INTO revisions VALUES('__status_seq', ?)",
+      String(next),
+    );
+    return next;
+  }
+
   describe(owner: string) {
     const machine = this.machine;
     return machine?.owner === owner
@@ -358,6 +375,7 @@ export class MachineDO extends DurableObject<AppEnv> {
           label: machine.label,
           online: Boolean(this.host),
           protocol: this.link.protocol,
+          statusSeq: this.readStatusSeqSync(),
         }
       : null;
   }
@@ -367,6 +385,7 @@ export class MachineDO extends DurableObject<AppEnv> {
       readonly kind?: "threads" | "host" | "both";
       readonly environmentId?: string | null;
       readonly label?: string | null;
+      readonly removed?: boolean;
     },
   ): void {
     const machine = this.machine;
@@ -379,6 +398,8 @@ export class MachineDO extends DurableObject<AppEnv> {
         : (machine.environmentId ?? null);
     const label = options?.label !== undefined ? options.label : (machine.label ?? null);
     const kind = options?.kind ?? "both";
+    const seq = kind === "threads" ? undefined : this.nextStatusSeqSync();
+    const removed = options?.removed === true;
     this.ctx.waitUntil(
       (async () => {
         const orgIds = (await userProfileStub(this.env, owner).listCachedOrgs()).map(
@@ -391,6 +412,8 @@ export class MachineDO extends DurableObject<AppEnv> {
                 environmentId,
                 label,
                 kind,
+                ...(seq !== undefined ? { seq } : {}),
+                ...(removed ? { removed: true } : {}),
               })
               .catch(() => undefined),
           ),
@@ -401,7 +424,7 @@ export class MachineDO extends DurableObject<AppEnv> {
 
   async revoke(owner: string) {
     if (this.machine?.owner !== owner) return;
-    this.notifyOrgsConnectivity(false, { kind: "both" });
+    this.notifyOrgsConnectivity(false, { kind: "both", removed: true });
     await this.questions.close();
     for (const ws of this.ctx.getWebSockets()) ws.close(4003, "Unlinked");
     this.ctx.storage.transactionSync(() => {
@@ -808,7 +831,7 @@ export class MachineDO extends DurableObject<AppEnv> {
     return Object.fromEntries(
       this.ctx.storage.sql
         .exec<{ name: string; revision: string }>(
-          "SELECT * FROM revisions WHERE name <> '__projects_fingerprint' AND name <> '__known_threads_v1'",
+          "SELECT * FROM revisions WHERE name <> '__projects_fingerprint' AND name <> '__known_threads_v1' AND name <> '__status_seq'",
         )
         .toArray()
         .map((r) => [r.name, r.revision]),

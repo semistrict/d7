@@ -5871,7 +5871,7 @@ it("defaults new threads to org_collaborate via ensureDefaultThreadAccess and wo
 });
 
 it("tracks and broadcasts server-side machine online/offline status across org users", async () => {
-  const { orgDo, env, alice, bob, connectLiveSocket } = await createTestOrgHarness();
+  const { orgDo, orgEnv, env, alice, bob, connectLiveSocket } = await createTestOrgHarness();
 
   const bobSocket = await connectLiveSocket({
     userId: bob.userId,
@@ -5883,11 +5883,13 @@ it("tracks and broadcasts server-side machine online/offline status across org u
     environmentId: "env_mac",
     label: "Ramon's MacBook Pro",
     kind: "host",
+    seq: 2,
   });
 
   expect(bobSocket.sent).toContainEqual({
     type: "machine.status",
     machine: expect.objectContaining({
+      machineId: "m_mac",
       environmentId: "env_mac",
       ownerUserId: alice.userId,
       label: "Ramon's MacBook Pro",
@@ -5895,15 +5897,33 @@ it("tracks and broadcasts server-side machine online/offline status across org u
     }),
   });
 
+  // Out-of-order lower sequence number is ignored.
   await orgDo.handleMachineConnectivityChanged(alice.userId, "m_mac", false, {
     environmentId: "env_mac",
     label: "Ramon's MacBook Pro",
     kind: "host",
+    seq: 1,
+  });
+  expect(await orgDo.listMachineStatuses()).toContainEqual(
+    expect.objectContaining({
+      machineId: "m_mac",
+      ownerUserId: alice.userId,
+      online: true,
+    }),
+  );
+
+  // Newer sequence applies cleanly.
+  await orgDo.handleMachineConnectivityChanged(alice.userId, "m_mac", false, {
+    environmentId: "env_mac",
+    label: "Ramon's MacBook Pro",
+    kind: "host",
+    seq: 3,
   });
 
   expect(bobSocket.sent).toContainEqual({
     type: "machine.status",
     machine: expect.objectContaining({
+      machineId: "m_mac",
       environmentId: "env_mac",
       ownerUserId: alice.userId,
       label: "Ramon's MacBook Pro",
@@ -5911,7 +5931,62 @@ it("tracks and broadcasts server-side machine online/offline status across org u
     }),
   });
 
-  // Reconnecting clients receive the latest server-side status in their initial snapshot.
+  // Two org members with the same environmentId do not collide.
+  await orgDo.handleMachineConnectivityChanged(bob.userId, "m_bob_mac", true, {
+    environmentId: "env_mac",
+    label: "Bob's MacBook Pro",
+    kind: "host",
+    seq: 1,
+  });
+  const bothStatuses = await orgDo.listMachineStatuses();
+  expect(bothStatuses).toContainEqual(
+    expect.objectContaining({
+      machineId: "m_mac",
+      ownerUserId: alice.userId,
+      online: false,
+    }),
+  );
+  expect(bothStatuses).toContainEqual(
+    expect.objectContaining({
+      machineId: "m_bob_mac",
+      ownerUserId: bob.userId,
+      online: true,
+    }),
+  );
+
+  // Connecting with live USER_PROFILE_DO + MACHINE_DO bindings reconciles before registering
+  // the socket so frame 0 is always `snapshot`, never a `machine.status` delta.
+  Object.assign(orgEnv, {
+    USER_PROFILE_DO: {
+      getByName: () => ({
+        machineList: async () => [
+          { id: "m_mac", linked_at: "2026-12-28T00:00:00Z" },
+          { id: "m_alice_new", linked_at: "2026-12-28T00:00:01Z" },
+        ],
+      }),
+    },
+    MACHINE_DO: {
+      getByName: (id: string) => ({
+        describe: async () =>
+          id === "m_alice_new"
+            ? {
+                environmentId: "env_alice_new",
+                label: "Alice Studio",
+                online: true,
+                protocol: 3,
+                statusSeq: 1,
+              }
+            : {
+                environmentId: "env_mac",
+                label: "Ramon's MacBook Pro",
+                online: false,
+                protocol: 3,
+                statusSeq: 3,
+              },
+      }),
+    },
+  });
+
   const aliceSocket = await connectLiveSocket({
     userId: alice.userId,
     login: alice.githubLogin,
@@ -5919,16 +5994,55 @@ it("tracks and broadcasts server-side machine online/offline status across org u
   });
   const initialSnapshot = aliceSocket.sent[0] as {
     type: string;
-    machineStatuses?: Array<{ environmentId: string; online: boolean; label: string | null }>;
+    machineStatuses?: Array<{
+      machineId: string;
+      environmentId: string;
+      online: boolean;
+      label: string | null;
+    }>;
   };
   expect(initialSnapshot.type).toBe("snapshot");
   expect(initialSnapshot.machineStatuses).toContainEqual(
     expect.objectContaining({
-      environmentId: "env_mac",
-      label: "Ramon's MacBook Pro",
-      online: false,
+      machineId: "m_alice_new",
+      environmentId: "env_alice_new",
+      label: "Alice Studio",
+      online: true,
     }),
   );
+
+  // Unlink removes the row and broadcasts machine.removed.
+  await orgDo.handleMachineConnectivityChanged(bob.userId, "m_bob_mac", false, {
+    environmentId: "env_mac",
+    kind: "both",
+    seq: 2,
+    removed: true,
+  });
+  expect(bobSocket.sent).toContainEqual({
+    type: "machine.removed",
+    machineId: "m_bob_mac",
+    ownerUserId: bob.userId,
+    environmentId: "env_mac",
+  });
+
+  // Removing a member retires their machine statuses and broadcasts removal.
+  await orgDo.setMemberStatus(alice.userId, "removed");
+  expect(bobSocket.sent).toContainEqual({
+    type: "machine.removed",
+    machineId: "m_mac",
+    ownerUserId: alice.userId,
+    environmentId: "env_mac",
+  });
+  // Inactive/removed member cannot re-insert machine status.
+  await orgDo.handleMachineConnectivityChanged(alice.userId, "m_mac", true, {
+    environmentId: "env_mac",
+    label: "Ramon's MacBook Pro",
+    kind: "host",
+    seq: 10,
+  });
+  expect(
+    (await orgDo.listMachineStatuses()).some((m) => m.ownerUserId === alice.userId),
+  ).toBe(false);
 
   const statusRes = await handleDockyardRoutes(
     new Request("https://acme.d7.example/api/dockyard/machines/status", { method: "GET" }),
@@ -5936,14 +6050,4 @@ it("tracks and broadcasts server-side machine online/offline status across org u
     bob,
   );
   expect(statusRes?.status).toBe(200);
-  const statusBody = (await statusRes!.json()) as {
-    machines: Array<{ environmentId: string; online: boolean; label: string | null }>;
-  };
-  expect(statusBody.machines).toContainEqual(
-    expect.objectContaining({
-      environmentId: "env_mac",
-      label: "Ramon's MacBook Pro",
-      online: false,
-    }),
-  );
 });

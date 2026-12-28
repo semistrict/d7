@@ -619,10 +619,10 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
       ),
     );
 
-  // Bumped whenever a snapshot or deletion replaces history so in-flight loads detect
-  // replacement even when both snapshots share a cursor (including null), without
-  // invalidating loads on incremental reconciliations that keep history.loading.
+  // Bumped whenever a snapshot, deletion, or live subscription attempt advances so delayed
+  // offline cache reads cannot overwrite a newer projection or an active replay cursor.
   let snapshotGeneration = 0;
+  let syncAttemptGeneration = 0;
   // Set once a server ignores deferred-turn expansion (e.g. downgrade) so subsequent
   // snapshots and history pages stop requesting `deferTurns` / `acceptDeferredTurns`.
   const deferTurnsDisabled = yield* Ref.make(false);
@@ -641,6 +641,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
     // state when only the projection changes. Bounded installs pass history so
     // projection + cursor persist together in one enqueue.
     const next = yield* SubscriptionRef.updateAndGet(state, (previous) => {
+      syncAttemptGeneration += 1;
       if (replacesHistory) snapshotGeneration += 1;
       const history =
         options?.history !== undefined
@@ -694,6 +695,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
     yield* Ref.set(awaitingCompletion, false);
     const sequence = yield* SubscriptionRef.get(lastSequence);
     yield* SubscriptionRef.update(state, () => {
+      syncAttemptGeneration += 1;
       snapshotGeneration += 1;
       return {
         data: Option.none(),
@@ -1717,7 +1719,14 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
     const connectionState = yield* SubscriptionRef.get(supervisor.state);
     if (connectionState.phase === "connected") return;
     const current = yield* SubscriptionRef.get(state);
-    if (current.status === "live" || current.status === "deleted") return;
+    if (
+      current.status === "live" ||
+      current.status === "deleted" ||
+      current.status === "synchronizing"
+    ) {
+      return;
+    }
+    const startGen = syncAttemptGeneration;
     const loadedSnapshot = yield* cache
       .loadThread(environmentId, threadId)
       .pipe(Effect.orElseSucceed(() => Option.none<OrchestrationV2ThreadDetailSnapshot>()));
@@ -1729,15 +1738,26 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
     const snapshot = nextCached.value;
     yield* applyLock.withPermits(1)(
       Effect.gen(function* () {
+        if (syncAttemptGeneration !== startGen) return;
+        if ((yield* SubscriptionRef.get(supervisor.state)).phase === "connected") return;
         const latest = yield* SubscriptionRef.get(state);
-        if (latest.status === "live" || latest.status === "deleted") return;
-        const currentSeq = yield* SubscriptionRef.get(lastSequence);
         if (
-          Option.isSome(latest.data) &&
-          snapshot.snapshotSequence <= currentSeq &&
-          (snapshot.eventLogId === undefined || snapshot.eventLogId === eventLogId)
+          latest.status === "live" ||
+          latest.status === "deleted" ||
+          latest.status === "synchronizing"
         ) {
           return;
+        }
+        const currentSeq = yield* SubscriptionRef.get(lastSequence);
+        if (Option.isSome(latest.data)) {
+          if (snapshot.snapshotSequence <= currentSeq) return;
+          if (
+            eventLogId !== undefined &&
+            snapshot.eventLogId !== undefined &&
+            snapshot.eventLogId !== eventLogId
+          ) {
+            return;
+          }
         }
         const projection = restoreCachedProjectionVisibility(snapshot.projection);
         eventLogId = snapshot.eventLogId;
@@ -1746,8 +1766,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
         yield* SubscriptionRef.update(state, (previous) => ({
           ...previous,
           data: Option.some(projection),
-          status:
-            previous.status === "synchronizing" ? ("synchronizing" as const) : ("cached" as const),
+          status: "cached" as const,
           history: historyMetaFromSnapshot(snapshot),
           sequence: snapshot.snapshotSequence,
         }));
@@ -1959,6 +1978,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
 
         return yield* applyLock.withPermits(1)(
           Effect.gen(function* () {
+            syncAttemptGeneration += 1;
             const latest = yield* SubscriptionRef.get(state);
             const sequence = yield* SubscriptionRef.get(lastSequence);
             const canResume = Option.isSome(latest.data) && !(yield* Ref.get(forceSnapshot));

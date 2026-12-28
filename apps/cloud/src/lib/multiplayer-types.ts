@@ -234,6 +234,7 @@ export interface OrgPresencePeer {
 }
 
 export interface OrgMachineStatus {
+  readonly machineId: string;
   readonly environmentId: string;
   readonly ownerUserId: string;
   readonly label: string | null;
@@ -347,6 +348,12 @@ export type MultiplayerLiveServerEvent =
     }
   | { readonly type: "peers"; readonly peers: ReadonlyArray<OrgPresencePeer> }
   | { readonly type: "machine.status"; readonly machine: OrgMachineStatus }
+  | {
+      readonly type: "machine.removed";
+      readonly machineId: string;
+      readonly ownerUserId: string;
+      readonly environmentId: string | null;
+    }
   | { readonly type: "project.upserted"; readonly project: CloudProject }
   | { readonly type: "project.deleted"; readonly projectId: string }
   | { readonly type: "memory.upserted"; readonly memory: CloudMemory }

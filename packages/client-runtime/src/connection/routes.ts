@@ -327,6 +327,14 @@ export function hasRelayRoute(
   );
 }
 
+/** True when every route of `entry` is the relay itself or an address learned through it. */
+export function isRelayOnlyEntry(entry: ConnectionCatalogEntry): boolean {
+  if (!hasRelayRoute(entry)) return false;
+  return connectionRoutes(entry).every(
+    (route) => route.target._tag === "RelayConnectionTarget" || isRelayLearnedRoute(route),
+  );
+}
+
 export function mergeLearnedRoutes(input: {
   readonly entry: ConnectionCatalogEntry;
   readonly activeRoute: ConnectionRoute;

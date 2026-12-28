@@ -1,7 +1,8 @@
 import { useAtomValue } from "@effect/atom-react";
-import type {
-  EnvironmentConnectionPresentation,
-  EnvironmentPresentation,
+import {
+  hasRelayRoute,
+  type EnvironmentConnectionPresentation,
+  type EnvironmentPresentation,
 } from "@t3tools/client-runtime/connection";
 import {
   createEnvironmentPresentationAtoms,
@@ -17,9 +18,8 @@ import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 import { shallow } from "zustand/shallow";
 
-import type { OrgMachineStatus } from "../components/cloud/multiplayer/multiplayerApi";
 import {
-  getOrgMachineStatusesSnapshot,
+  getOwnOrgMachineOnlineSnapshot,
   onOrgMachineOnline,
   subscribeOrgMachineStatuses,
 } from "../components/cloud/multiplayer/multiplayerLiveStore";
@@ -32,16 +32,16 @@ import {
 } from "./server";
 import { expectsPrimaryEnvironment } from "./shell";
 
-const orgMachineStatusesAtom = Atom.make<ReadonlyMap<string, OrgMachineStatus>>((get) => {
+const ownOrgMachineOnlineAtom = Atom.make<ReadonlyMap<string, boolean>>((get) => {
   const unsubscribeStatuses = subscribeOrgMachineStatuses(() => {
-    get.setSelf(getOrgMachineStatusesSnapshot());
+    get.setSelf(getOwnOrgMachineOnlineSnapshot());
   });
   const unsubscribeOnline = onOrgMachineOnline((rawEnvironmentId) => {
     const environmentId = EnvironmentId.make(rawEnvironmentId);
     const entry = appAtomRegistry
       .get(environmentCatalog.catalogValueAtom)
       .entries.get(environmentId);
-    if (!entry?.enabled) return;
+    if (!entry?.enabled || !hasRelayRoute(entry)) return;
     const stateResult = appAtomRegistry.get(environmentCatalog.stateAtom(environmentId));
     if (AsyncResult.isSuccess(stateResult) && stateResult.value.phase === "backoff") {
       void runAtomCommand(appAtomRegistry, environmentCatalog.retryNow, environmentId, {
@@ -54,11 +54,11 @@ const orgMachineStatusesAtom = Atom.make<ReadonlyMap<string, OrgMachineStatus>>(
     unsubscribeStatuses();
     unsubscribeOnline();
   });
-  return getOrgMachineStatusesSnapshot();
-}).pipe(Atom.withLabel("web-org-machine-statuses"));
+  return getOwnOrgMachineOnlineSnapshot();
+}).pipe(Atom.withLabel("web-own-org-machine-online"));
 
 const serverMachineOnlineAtom = Atom.family((environmentId: EnvironmentId) =>
-  Atom.make((get) => get(orgMachineStatusesAtom).get(environmentId)?.online).pipe(
+  Atom.make((get) => get(ownOrgMachineOnlineAtom).get(environmentId)).pipe(
     Atom.withLabel(`web-server-machine-online:${environmentId}`),
   ),
 );
