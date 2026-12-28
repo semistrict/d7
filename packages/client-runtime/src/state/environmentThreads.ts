@@ -240,7 +240,6 @@ interface ThreadResumeSnapshot {
   readonly state: EnvironmentThreadState;
   readonly sequence: number;
   readonly eventLogId?: string | undefined;
-  readonly forceSnapshot?: boolean;
   readonly persisted: boolean;
   readonly acceptsBoundedSnapshots?: boolean;
 }
@@ -450,19 +449,10 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
   const lastSequence = yield* SubscriptionRef.make(initialSequence);
   // Read and written with `lastSequence`: the server checks the two together on a resume.
   let eventLogId = retained ? retained.eventLogId : Option.getOrUndefined(cached)?.eventLogId;
-  // A subagent can settle on the server without an event a replay would carry, so a cached
-  // live subagent opens with a snapshot rather than resuming from the saved cursor.
-  const initialForceSnapshot =
-    (retained?.forceSnapshot ?? false) ||
-    Option.exists(cachedThread, (thread) =>
-      thread.subagents.some((subagent) => isOrchestrationV2WorkActive(subagent.status)),
-    );
-  const forceSnapshot = yield* Ref.make(initialForceSnapshot);
   let committed: ThreadResumeSnapshot = {
     state: initialState,
     sequence: initialSequence,
     eventLogId,
-    forceSnapshot: initialForceSnapshot,
     persisted: retained?.persisted ?? Option.isSome(cached),
     acceptsBoundedSnapshots: canLoadHistory,
   };
@@ -490,7 +480,6 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
       state: current,
       sequence,
       eventLogId,
-      forceSnapshot: yield* Ref.get(forceSnapshot),
       acceptsBoundedSnapshots: yield* Ref.get(acceptsBoundedSocketSnapshots),
       persisted:
         committed.persisted &&
@@ -1724,6 +1713,14 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
     yield* Effect.addFinalizer(() => historyController.value.unregister(registration));
   }
 
+  // A subagent can settle on the server without an event a replay would carry, so a cached
+  // live subagent opens with a snapshot rather than resuming from the saved cursor.
+  const forceSnapshot = yield* Ref.make(
+    Option.exists(cachedThread, (thread) =>
+      thread.subagents.some((subagent) => isOrchestrationV2WorkActive(subagent.status)),
+    ),
+  );
+
   const refreshFromCacheIfDisconnected = Effect.fn(
     "EnvironmentThreadState.refreshFromCacheIfDisconnected",
   )(function* (): Effect.fn.Return<boolean> {
@@ -1760,35 +1757,16 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
         if (Option.isNone(nextCached)) return true;
         const snapshot = nextCached.value;
         const currentSeq = yield* SubscriptionRef.get(lastSequence);
-        let untaggedOverKnownLog = false;
         if (Option.isSome(latest.data)) {
           if (snapshot.snapshotSequence <= currentSeq) return true;
-          if (eventLogId !== undefined) {
-            if (snapshot.eventLogId !== undefined && snapshot.eventLogId !== eventLogId) {
-              return true;
-            }
-            if (snapshot.eventLogId === undefined) {
-              if (
-                !DateTime.isGreaterThan(
-                  snapshot.projection.thread.updatedAt,
-                  latest.data.value.thread.updatedAt,
-                )
-              ) {
-                return true;
-              }
-              untaggedOverKnownLog = true;
-            }
+          if (eventLogId !== undefined && snapshot.eventLogId !== eventLogId) {
+            return true;
           }
         }
         const projection = restoreCachedProjectionVisibility(snapshot.projection);
-        if (untaggedOverKnownLog) {
-          // Never drop a known eventLogId or resume from an untagged cloud sequence.
-          yield* Ref.set(forceSnapshot, true);
-        } else {
-          eventLogId = snapshot.eventLogId;
-          yield* SubscriptionRef.set(lastSequence, snapshot.snapshotSequence);
-        }
+        eventLogId = snapshot.eventLogId;
         snapshotGeneration += 1;
+        yield* SubscriptionRef.set(lastSequence, snapshot.snapshotSequence);
         yield* SubscriptionRef.update(state, (previous) => ({
           ...previous,
           data: Option.some(projection),

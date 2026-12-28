@@ -426,9 +426,11 @@ export class MachineDO extends DurableObject<AppEnv> {
 
   async revoke(owner: string) {
     if (this.machine?.owner !== owner) return;
-    this.notifyOrgsConnectivity(false, { kind: "both", removed: true });
     await this.questions.close();
-    for (const ws of this.ctx.getWebSockets()) ws.close(4003, "Unlinked");
+    if (this.machine?.owner !== owner) return;
+    // Publish the removal tombstone synchronously with deleting the machine so no host
+    // reconnect/disconnect during question cleanup can allocate a higher statusSeq after it.
+    this.notifyOrgsConnectivity(false, { kind: "both", removed: true });
     this.ctx.storage.transactionSync(() => {
       this.ctx.storage.sql.exec("DELETE FROM sign_in");
       this.ctx.storage.sql.exec("DELETE FROM machine");
@@ -438,6 +440,7 @@ export class MachineDO extends DurableObject<AppEnv> {
       this.workstreams.forget();
       this.link.forget();
     });
+    for (const ws of this.ctx.getWebSockets()) ws.close(4003, "Unlinked");
     await this.ctx.storage.deleteAlarm();
   }
 
