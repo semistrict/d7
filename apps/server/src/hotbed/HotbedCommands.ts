@@ -183,21 +183,16 @@ function mapCliFailure(
   if (code === "NOT_FOUND") {
     return Effect.fail(new HotbedCommandError({ reason: "not-found" }));
   }
+  const reason =
+    code === "UNAUTHENTICATED" || code === "PERMISSION_DENIED"
+      ? ("unauthorized" as const)
+      : ("failed" as const);
   return Effect.logWarning("Hotbed CLI exited non-zero", {
     operation,
     exitCode: result.code,
     ...(code !== undefined ? { code } : {}),
     ...(detail !== undefined ? { detail } : {}),
-  }).pipe(
-    Effect.andThen(
-      Effect.fail(
-        new HotbedCommandError({
-          reason: "failed",
-          ...(detail !== undefined ? { detail } : {}),
-        }),
-      ),
-    ),
-  );
+  }).pipe(Effect.andThen(Effect.fail(new HotbedCommandError({ reason }))));
 }
 
 export const resolveHotbedCommand = Effect.gen(function* () {

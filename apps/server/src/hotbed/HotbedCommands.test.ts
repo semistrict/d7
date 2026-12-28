@@ -162,7 +162,6 @@ describe("HotbedCommands", () => {
           expect(failed._tag).toBe("Failure");
           if (failed._tag === "Failure") {
             expect(failed.failure.reason).toBe("failed");
-            expect(failed.failure.detail).toBeUndefined();
             expect(failed.failure.message).toBe("Hotbed could not complete the request.");
           }
         }),
@@ -236,12 +235,30 @@ describe("HotbedCommands", () => {
               }),
             );
           }
+          if (input.args[1] === "unauth-cmd") {
+            return Effect.succeed(
+              makeRunOutput({
+                code: 1,
+                stdout: JSON.stringify({
+                  ok: false,
+                  error: {
+                    code: "UNAUTHENTICATED",
+                    message: "token expired for internal endpoint",
+                  },
+                }),
+              }),
+            );
+          }
           return Effect.succeed(
             makeRunOutput({
               code: 1,
               stdout: JSON.stringify({
                 ok: false,
-                error: { code: "FAILED_PRECONDITION", message: "command already finished" },
+                error: {
+                  code: "CONTROLLER_UNREACHABLE",
+                  message:
+                    "Post https://internal.controller:443: dial tcp 10.0.0.1:443: i/o timeout",
+                },
               }),
             }),
           );
@@ -260,15 +277,21 @@ describe("HotbedCommands", () => {
           expect(raw._tag).toBe("Failure");
           if (raw._tag === "Failure") {
             expect(raw.failure.reason).toBe("failed");
-            expect(raw.failure.detail).toBeUndefined();
             expect(raw.failure.message).toBe("Hotbed could not complete the request.");
           }
 
-          const failed = yield* Effect.result(service.stopCommand({ commandId: "bad-cmd" }));
-          expect(failed._tag).toBe("Failure");
-          if (failed._tag === "Failure") {
-            expect(failed.failure.reason).toBe("failed");
-            expect(failed.failure.message).toBe("command already finished");
+          const unauth = yield* Effect.result(service.stopCommand({ commandId: "unauth-cmd" }));
+          expect(unauth._tag).toBe("Failure");
+          if (unauth._tag === "Failure") {
+            expect(unauth.failure.reason).toBe("unauthorized");
+            expect(unauth.failure.message).toBe("Hotbed is not signed in on this environment.");
+          }
+
+          const unreachable = yield* Effect.result(service.stopCommand({ commandId: "bad-cmd" }));
+          expect(unreachable._tag).toBe("Failure");
+          if (unreachable._tag === "Failure") {
+            expect(unreachable.failure.reason).toBe("failed");
+            expect(unreachable.failure.message).toBe("Hotbed could not complete the request.");
           }
 
           expect(seenInputs.map((i) => ({ args: [...i.args], outputMode: i.outputMode }))).toEqual([
@@ -278,6 +301,7 @@ describe("HotbedCommands", () => {
             },
             { args: ["stop", "missing-cmd", "--jq", ".id"], outputMode: "truncate" },
             { args: ["stop", "raw-stderr-cmd", "--jq", ".id"], outputMode: "truncate" },
+            { args: ["stop", "unauth-cmd", "--jq", ".id"], outputMode: "truncate" },
             { args: ["stop", "bad-cmd", "--jq", ".id"], outputMode: "truncate" },
           ]);
         }),

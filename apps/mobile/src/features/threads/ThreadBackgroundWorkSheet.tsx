@@ -95,7 +95,8 @@ function HotbedCommandSubtitle({
 }) {
   const m = useMessages();
   const live = command.state === "running" || command.state === "queued";
-  const nowMs = toServerClock(environmentId, useVisibleSecondClock(live));
+  const tickMs = useVisibleSecondClock(live);
+  const nowMs = live ? toServerClock(environmentId, tickMs) : null;
   const subtitle = hotbedCommandSubtitle(command, nowMs, m);
   if (!subtitle) return null;
   return (

@@ -45,6 +45,28 @@ describe("hotbedCommands", () => {
         66_000,
       ),
     ).toBe("Queued · Waiting · 10% · vultr-ord-b92f · 1m 5s");
+    expect(
+      hotbedCommandSubtitle(
+        {
+          id: "cmd-2",
+          state: "paused",
+          node: "vultr-ord-b92f",
+          startedAt: 1_000,
+        },
+        0,
+      ),
+    ).toBe("Paused · vultr-ord-b92f");
+    expect(
+      hotbedCommandSubtitle(
+        {
+          id: "cmd-3",
+          state: "parked",
+          node: "vultr-ord-b92f",
+          startedAt: 1_000,
+        },
+        null,
+      ),
+    ).toBe("Parked · vultr-ord-b92f");
   });
 
   it("sorts running commands before paused, parked, and queued", () => {

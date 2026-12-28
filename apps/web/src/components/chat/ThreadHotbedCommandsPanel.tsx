@@ -78,11 +78,12 @@ function HotbedCommandElapsed({
   readonly command: HotbedThreadCommand;
 }) {
   const m = useMessages();
-  const hasTimestamp =
-    (command.state === "queued" ? command.queuedAt : (command.startedAt ?? command.queuedAt)) !==
-    undefined;
-  if (!hasTimestamp) return null;
   const live = command.state === "running" || command.state === "queued";
+  const hasTimestamp =
+    live &&
+    (command.state === "queued" ? command.queuedAt : (command.startedAt ?? command.queuedAt)) !==
+      undefined;
+  if (!hasTimestamp) return null;
   return (
     <span
       ref={tickTextContent((nowMs) => {
@@ -230,6 +231,7 @@ function ThreadHotbedCommandsList(props: ThreadHotbedCommandsPanelProps) {
             .filter(Boolean)
             .join(" · ");
           const hasTimestamp =
+            (command.state === "running" || command.state === "queued") &&
             (command.state === "queued"
               ? command.queuedAt
               : (command.startedAt ?? command.queuedAt)) !== undefined;

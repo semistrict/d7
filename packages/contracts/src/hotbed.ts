@@ -54,6 +54,7 @@ export const HotbedCommandErrorReason = Schema.Literals([
   "unavailable",
   "not-found",
   "timeout",
+  "unauthorized",
   "failed",
 ]);
 export type HotbedCommandErrorReason = typeof HotbedCommandErrorReason.Type;
@@ -62,7 +63,6 @@ export class HotbedCommandError extends Schema.TaggedError<HotbedCommandError>()
   "HotbedCommandError",
   {
     reason: HotbedCommandErrorReason,
-    detail: Schema.optionalKey(Schema.String),
   },
 ) {
   override get message(): string {
@@ -73,8 +73,10 @@ export class HotbedCommandError extends Schema.TaggedError<HotbedCommandError>()
         return "That Hotbed command was not found.";
       case "timeout":
         return "Hotbed did not respond in time.";
+      case "unauthorized":
+        return "Hotbed is not signed in on this environment.";
       case "failed":
-        return this.detail ?? "Hotbed could not complete the request.";
+        return "Hotbed could not complete the request.";
     }
   }
 }

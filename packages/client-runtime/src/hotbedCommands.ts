@@ -69,7 +69,13 @@ export function hotbedCommandProgressSummary(
   return parts.length > 0 ? parts.join(" · ") : null;
 }
 
-export function hotbedCommandElapsedMs(command: HotbedThreadCommand, nowMs: number): number | null {
+export function hotbedCommandElapsedMs(
+  command: HotbedThreadCommand,
+  nowMs: number | null,
+): number | null {
+  // Paused/parked payloads do not carry a pause timestamp, so wall-clock elapsed would be misleading.
+  if (command.state !== "running" && command.state !== "queued") return null;
+  if (nowMs === null || !Number.isFinite(nowMs) || nowMs <= 0) return null;
   const since =
     command.state === "queued" ? command.queuedAt : (command.startedAt ?? command.queuedAt);
   if (since === undefined || !Number.isFinite(since) || since <= 0) return null;
@@ -78,7 +84,7 @@ export function hotbedCommandElapsedMs(command: HotbedThreadCommand, nowMs: numb
 
 export function hotbedCommandSubtitle(
   command: HotbedThreadCommand,
-  nowMs: number,
+  nowMs: number | null,
   resolve: M = mSource,
 ): string {
   const parts: string[] = [];
