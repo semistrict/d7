@@ -19,6 +19,7 @@ import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import type { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestrationV2";
 import type { ThreadHold } from "@t3tools/contracts/threadHold";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
+import { turnItemUpdateCanEndBackgroundWork } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
@@ -63,6 +64,8 @@ const REPORT_RUN_LIMIT = 50;
 const REPORT_TEXT_MAX_CHARS = 20_000;
 /** A thread that joins a workstream long after its last turn is not worth a model call. */
 const RECAP_MAX_AGE_MS = Duration.toMillis(Duration.days(7));
+const RECAP_RETRY_DELAY_MS = Duration.toMillis(Duration.minutes(5));
+const RECAP_MAX_ATTEMPTS = 3;
 
 export class DockyardUnreachableError extends Schema.TaggedError<DockyardUnreachableError>()(
   "DockyardUnreachableError",
@@ -396,7 +399,14 @@ export const make = Effect.fn("DockyardThreads.make")(function* (launches: Launc
     >();
     /** The latest recap of each thread to describe. */
     const described = new Map<ThreadId, ThreadRecap | null>();
-    const recappedTurns = new Map<ThreadId, FinishedTurn["id"]>();
+    const recappedTurns = new Map<
+      ThreadId,
+      {
+        readonly turnId: FinishedTurn["id"];
+        readonly attempts: number;
+        readonly retryAt: number | null;
+      }
+    >();
     const knownHolds = new Map<ThreadId, ReadonlySet<string>>();
     let followed: ReadonlySet<ThreadId> = new Set();
 
@@ -407,24 +417,44 @@ export const make = Effect.fn("DockyardThreads.make")(function* (launches: Launc
         ),
       );
 
-    const aboutThread = (thread: OrchestrationV2ThreadShell): ThreadAbout | undefined => {
+    const aboutThread = (
+      thread: OrchestrationV2ThreadShell,
+      state: ThreadState,
+    ): ThreadAbout | undefined => {
       const known = described.get(thread.id);
       if (known === undefined || thread.deletedAt !== null) return undefined;
-      return { ...threadAbout(thread), ...(known === null ? {} : { recap: known }) };
+      // Drop stale blockers and next steps once a newer turn finishes, until its recap lands.
+      const recapForReport =
+        known !== null &&
+        state.type === "idle" &&
+        state.lastTurn !== null &&
+        state.lastTurn.outcome !== "removed" &&
+        known.turnId !== state.lastTurn.id
+          ? { ...known, next: null, blocked: null, needsUser: null }
+          : known;
+      return {
+        ...threadAbout(thread),
+        ...(recapForReport === null ? {} : { recap: recapForReport }),
+      };
     };
 
-    /** Writes the recap of a thread that came to rest, once per turn, and reports it when done. */
+    /** Writes the recap of a thread after a turn finishes, once per turn, and reports it when done. */
     const recap = Effect.fn("DockyardThreads.recap")(function* (
       thread: OrchestrationV2ThreadShell,
       state: ThreadState,
     ) {
-      if (state.type !== "idle" || state.backgroundWork === true || state.lastTurn === null) return;
+      if (state.type !== "idle" || state.lastTurn === null) return;
       const turn = state.lastTurn;
-      if (turn.outcome === "removed" || recappedTurns.get(thread.id) === turn.id) return;
+      if (turn.outcome === "removed") return;
       if (described.get(thread.id)?.turnId === turn.id) return;
-      const age = (yield* Clock.currentTimeMillis) - Date.parse(turn.endedAt);
-      if (age > RECAP_MAX_AGE_MS) return;
-      recappedTurns.set(thread.id, turn.id);
+      const now = yield* Clock.currentTimeMillis;
+      if (now - Date.parse(turn.endedAt) > RECAP_MAX_AGE_MS) return;
+      const tracked = recappedTurns.get(thread.id);
+      if (tracked?.turnId === turn.id) {
+        if (tracked.retryAt === null || now < tracked.retryAt) return;
+      }
+      const attempts = tracked?.turnId === turn.id ? tracked.attempts + 1 : 1;
+      recappedTurns.set(thread.id, { turnId: turn.id, attempts, retryAt: null });
       yield* recapWriters.run(
         thread.id,
         Effect.gen(function* () {
@@ -433,7 +463,18 @@ export const make = Effect.fn("DockyardThreads.make")(function* (launches: Launc
             turn,
             previous: described.get(thread.id) ?? null,
           });
-          if (written === null || !described.has(thread.id)) return;
+          if (!described.has(thread.id)) return;
+          if (written === null) {
+            if (attempts < RECAP_MAX_ATTEMPTS && recappedTurns.get(thread.id)?.turnId === turn.id) {
+              const failedAt = yield* Clock.currentTimeMillis;
+              recappedTurns.set(thread.id, {
+                turnId: turn.id,
+                attempts,
+                retryAt: failedAt + RECAP_RETRY_DELAY_MS,
+              });
+            }
+            return;
+          }
           described.set(thread.id, written);
           yield* report(thread.id);
         }),
@@ -449,17 +490,18 @@ export const make = Effect.fn("DockyardThreads.make")(function* (launches: Launc
           Effect.gen(function* () {
             if (!followed.has(threadId)) return;
             const { sequence, state, thread } = yield* readState(threadId);
-            const about = thread === null ? undefined : aboutThread(thread);
+            const about = thread === null ? undefined : aboutThread(thread, state);
             const current = { state, about };
-            if (Equal.equals(lastReports.get(threadId), current)) return;
-            lastReports.set(threadId, current);
-            yield* send({
-              type: "report",
-              threadId,
-              sequence,
-              state,
-              ...(about === undefined ? {} : { about }),
-            });
+            if (!Equal.equals(lastReports.get(threadId), current)) {
+              lastReports.set(threadId, current);
+              yield* send({
+                type: "report",
+                threadId,
+                sequence,
+                state,
+                ...(about === undefined ? {} : { about }),
+              });
+            }
             if (thread !== null && about !== undefined) yield* recap(thread, state);
           }),
         ),
@@ -497,8 +539,14 @@ export const make = Effect.fn("DockyardThreads.make")(function* (launches: Launc
       );
 
     yield* Effect.forkScoped(
-      Stream.runForEach(engine.streamReactorEvents("lifecycle"), (event) =>
+      Stream.runForEach(engine.streamReactorEvents("withTurnItems"), (event) =>
         Effect.gen(function* () {
+          if (
+            event.type === "turn-item.updated" &&
+            !turnItemUpdateCanEndBackgroundWork(event.payload)
+          ) {
+            return;
+          }
           if (followed.has(event.threadId)) yield* report(event.threadId);
           if (event.type === "thread.watch-updated" || knownHolds.has(event.threadId)) {
             yield* reviewHolds(event.threadId);
@@ -506,7 +554,7 @@ export const make = Effect.fn("DockyardThreads.make")(function* (launches: Launc
         }),
       ),
     );
-    // Catches what no thread event tells, such as background work that ended.
+    // Catches what no thread event tells, such as retries after transient recap failures.
     yield* Effect.forkScoped(
       Effect.suspend(() => Effect.forEach(followed, report, { discard: true })).pipe(
         Effect.delay(SWEEP_INTERVAL),
@@ -521,6 +569,9 @@ export const make = Effect.fn("DockyardThreads.make")(function* (launches: Launc
       followed = new Set(threadIds);
       for (const threadId of lastReports.keys()) {
         if (!followed.has(threadId)) lastReports.delete(threadId);
+      }
+      for (const threadId of recappedTurns.keys()) {
+        if (!followed.has(threadId)) recappedTurns.delete(threadId);
       }
       const known = new Map(described);
       described.clear();

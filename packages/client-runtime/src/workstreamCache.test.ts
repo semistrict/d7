@@ -1,7 +1,13 @@
+import { EnvironmentId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { createInMemoryQueryCache } from "@lunora/client";
 import { expect, it, vi } from "vite-plus/test";
 import { WorkstreamCache } from "./workstreamCache.ts";
-import type { WorkstreamDetail } from "./workstreams.ts";
+import {
+  overlayLocalWorkstreamThreads,
+  type LocalWorkstreamThreadShell,
+  type WorkstreamDetail,
+  type WorkstreamLinkedThread,
+} from "./workstreams.ts";
 
 const workstream = {
   id: "ws_checkout",
@@ -157,4 +163,109 @@ it("syncs active workstreams in bounded pages and reuses complete Lunora revisio
   await next.load(list[0]!.id);
   expect(fetchDetail).not.toHaveBeenCalled();
   expect(next.details.get(list[0]!.id)?.detail?.items).toEqual([task]);
+});
+
+it("overlays live local thread status and drops stale recap blockers on connected environments", () => {
+  const env = EnvironmentId.make("env-local");
+  const makeShell = (
+    id: string,
+    overrides: Partial<LocalWorkstreamThreadShell> = {},
+  ): LocalWorkstreamThreadShell => ({
+    id: ThreadId.make(id),
+    environmentId: env,
+    title: `Title ${id}`,
+    branch: `feat/${id}`,
+    archivedAt: null,
+    deletedAt: null,
+    handoff: null,
+    settledAt: null,
+    settledOverride: null,
+    runtime: null,
+    latestRun: null,
+    hasPendingApprovals: false,
+    hasPendingUserInput: false,
+    pendingSubagentRequest: null,
+    pendingBackgroundTasks: [],
+    limitRecovery: null,
+    ...overrides,
+  });
+
+  const threads: ReadonlyArray<WorkstreamLinkedThread> = [
+    {
+      threadId: "t-settled",
+      environmentId: env,
+      title: "Old title",
+      branch: null,
+      myRole: "owner",
+      report: {
+        status: "idle",
+        finishedAt: 100,
+        pullRequests: [],
+        recap: {
+          turnId: "run-1",
+          done: "Deployed.",
+          next: null,
+          blocked: "Needs check.",
+          needsUser: null,
+        },
+      },
+    },
+    {
+      threadId: "t-new-turn",
+      environmentId: env,
+      title: "New turn",
+      branch: null,
+      myRole: "owner",
+      report: {
+        status: "idle",
+        finishedAt: 100,
+        pullRequests: [],
+        recap: {
+          turnId: "run-1",
+          done: "Step 1.",
+          next: "Step 2.",
+          blocked: "Old blocker.",
+          needsUser: "Old question.",
+        },
+      },
+    },
+    {
+      threadId: "t-private",
+      environmentId: null,
+      title: "",
+      branch: null,
+      myRole: "none",
+    },
+  ];
+
+  const shells = [
+    makeShell("t-settled", { settledOverride: "settled", settledAt: "2026-12-28T08:00:00.000Z" }),
+    makeShell("t-new-turn", {
+      latestRun: {
+        runId: RunId.make("run-2"),
+        status: "completed",
+        requestedAt: "2026-12-28T08:00:00.000Z",
+        startedAt: "2026-12-28T08:00:01.000Z",
+        completedAt: "2026-12-28T08:01:00.000Z",
+        assistantMessageId: null,
+      },
+    }),
+    makeShell("t-private"),
+  ];
+
+  // Disconnected environments do not override cloud reports.
+  expect(overlayLocalWorkstreamThreads(threads, shells, new Set())).toBe(threads);
+
+  const overlaid = overlayLocalWorkstreamThreads(threads, shells, new Set([env]));
+  expect(overlaid[0]?.report?.status).toBe("settled");
+  expect(overlaid[0]?.title).toBe("Title t-settled");
+  expect(overlaid[1]?.report?.status).toBe("idle");
+  expect(overlaid[1]?.report?.recap).toEqual({
+    turnId: "run-1",
+    done: "Step 1.",
+    next: null,
+    blocked: null,
+    needsUser: null,
+  });
+  expect(overlaid[2]).toEqual(threads[2]);
 });

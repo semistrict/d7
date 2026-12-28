@@ -184,6 +184,59 @@ describe("Spec: Dockyard 7 And Threads", () => {
     );
   });
 
+  it.effect(
+    "sums up a completed turn while holding background work and drops stale blockers from older turns",
+    () =>
+      story(
+        waiting,
+        Story.cloudDescribes(asker, {
+          turnId: "run-before",
+          done: "Started planning.",
+          next: "Old next.",
+          blocked: "Old blocker.",
+          needsUser: "Old question.",
+        }),
+        Story.cloudHears({
+          type: "report",
+          threadId: asker,
+          state: { type: "idle", backgroundWork: true },
+          about: {
+            recap: {
+              done: "Turn after: Started planning.",
+              next: null,
+              blocked: null,
+              needsUser: null,
+            },
+          },
+        }),
+        Story.withdrawQuestion(asker, "port"),
+        Story.when(Thread.send(other, "finish with stale recap")),
+        Story.turnStarts(other, "finish with stale recap"),
+        Story.emit(Provider.turnCompleted(other)),
+        Story.cloudDescribes(other, {
+          turnId: "run-before",
+          done: "Prior work.",
+          next: "Old next.",
+          blocked: "Old blocker.",
+          needsUser: "Old question.",
+        }),
+        Story.cloudHears({
+          type: "report",
+          threadId: other,
+          state: { type: "idle" },
+          about: {
+            recap: {
+              turnId: "run-before",
+              done: "Prior work.",
+              next: null,
+              blocked: null,
+              needsUser: null,
+            },
+          },
+        }),
+      ),
+  );
+
   it.effect("steers a message into a running turn, and queues it behind one that waits", () =>
     story(
       Story.runningTurn(other, "build the relay"),

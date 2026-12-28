@@ -1,4 +1,5 @@
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
+import { overlayLocalWorkstreamThreads } from "@t3tools/client-runtime/workstreams";
 import { Link, Navigate, useNavigate } from "@tanstack/react-router";
 import { part, plural, T, useGT, Var } from "gt-react";
 import {
@@ -37,7 +38,7 @@ import { isElectron } from "~/env";
 import { useNewThreadHandler } from "~/hooks/useHandleNewThread";
 import type { DockyardContext } from "~/lib/dockyardApi";
 import { useProjects, useQuietThreadShells } from "~/state/entities";
-import { usePrimaryEnvironmentId } from "~/state/environments";
+import { useConnectedEnvironmentIds, usePrimaryEnvironmentId } from "~/state/environments";
 import { projectsEnsureScratchCommand } from "~/state/orchestration";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { cn } from "~/lib/utils";
@@ -1208,6 +1209,7 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
   const peers = useWorkstreamPeers(workstreamId);
   const mentions = useMentions();
   const allThreads = useQuietThreadShells();
+  const connectedEnvironmentIds = useConnectedEnvironmentIds();
 
   const [activeTab, setActiveTab] = useState<WorkstreamTab>("tasks");
   const [newTitle, setNewTitle] = useState("");
@@ -1288,7 +1290,11 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
   const detail = detailState.detail;
   const workstream = detail?.workstream ?? null;
   const items = detail?.items ?? [];
-  const linkedThreads = detail?.threads ?? [];
+  const linkedThreads = overlayLocalWorkstreamThreads(
+    detail?.threads ?? [],
+    allThreads,
+    new Set(connectedEnvironmentIds),
+  );
 
   const tasks = items.filter((item) => item.kind === "task" && item.filingState !== "pending");
   const readyTasks = tasks.filter(

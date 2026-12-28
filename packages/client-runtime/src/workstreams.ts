@@ -1,4 +1,11 @@
-import type { WorkstreamRevision, WorkstreamThreadReport } from "@t3tools/contracts/workstreams";
+import type {
+  WorkstreamRevision,
+  WorkstreamThreadReport,
+  WorkstreamThreadStatus,
+} from "@t3tools/contracts/workstreams";
+import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
+
+import type { EnvironmentThreadShell } from "./state/models.ts";
 
 export type WorkstreamStatus = "active" | "paused" | "completed" | "archived";
 export type WorkstreamTemplate = "feature" | "migration" | "bug_sweep" | "research" | "custom";
@@ -168,4 +175,123 @@ export interface WorkstreamDetail {
   readonly workstream: WorkstreamSummary;
   readonly items: ReadonlyArray<WorkstreamItemRecord>;
   readonly threads: ReadonlyArray<WorkstreamLinkedThread>;
+}
+
+export type LocalWorkstreamThreadShell = Pick<
+  EnvironmentThreadShell,
+  | "id"
+  | "environmentId"
+  | "title"
+  | "branch"
+  | "archivedAt"
+  | "deletedAt"
+  | "handoff"
+  | "settledAt"
+  | "settledOverride"
+  | "runtime"
+  | "latestRun"
+  | "hasPendingApprovals"
+  | "hasPendingUserInput"
+  | "pendingSubagentRequest"
+  | "pendingBackgroundTasks"
+  | "limitRecovery"
+> & {
+  readonly source?: Pick<EnvironmentThreadShell["source"], "pendingRuntimeRequest"> | undefined;
+};
+
+function workstreamThreadStatusFromShell(
+  shell: LocalWorkstreamThreadShell,
+): WorkstreamThreadStatus {
+  if (shell.deletedAt !== null) return "deleted";
+  if (shell.handoff?.state === "departed") return "moved";
+  if (shell.archivedAt !== null) return "archived";
+  if (shell.settledOverride === "settled" || shell.settledAt !== null) return "settled";
+  if (shell.handoff?.state === "departing") return "working";
+  if (
+    shell.hasPendingApprovals ||
+    shell.hasPendingUserInput ||
+    shell.pendingSubagentRequest != null ||
+    shell.source?.pendingRuntimeRequest != null
+  ) {
+    return "needs-user";
+  }
+  const runtimeStatus = shell.runtime?.status;
+  if (
+    runtimeStatus === "preparing" ||
+    runtimeStatus === "starting" ||
+    runtimeStatus === "running" ||
+    runtimeStatus === "waiting" ||
+    runtimeStatus === "queued" ||
+    shell.limitRecovery?.autoResume === true ||
+    backgroundWorkHoldsCompletion(shell.pendingBackgroundTasks)
+  ) {
+    return "working";
+  }
+  if (shell.latestRun?.status === "failed") return "failed";
+  return "idle";
+}
+
+/**
+ * Overlays live status from connected local thread shells onto workstream threads so
+ * local changes (starting, finishing, settling, archiving) show up without waiting for cloud sync.
+ */
+export function overlayLocalWorkstreamThreads(
+  threads: ReadonlyArray<WorkstreamLinkedThread>,
+  shells: ReadonlyArray<LocalWorkstreamThreadShell>,
+  connectedEnvironmentIds: ReadonlySet<string>,
+): ReadonlyArray<WorkstreamLinkedThread> {
+  if (threads.length === 0 || shells.length === 0 || connectedEnvironmentIds.size === 0) {
+    return threads;
+  }
+  const byScopedKey = new Map<string, LocalWorkstreamThreadShell>();
+  const byThreadId = new Map<string, LocalWorkstreamThreadShell>();
+  for (const shell of shells) {
+    if (!connectedEnvironmentIds.has(shell.environmentId)) continue;
+    byScopedKey.set(`${shell.environmentId}:${shell.id}`, shell);
+    byThreadId.set(shell.id, shell);
+  }
+  if (byScopedKey.size === 0) return threads;
+  return threads.map((thread) => {
+    if (thread.myRole === "none") return thread;
+    const shell =
+      (thread.environmentId !== null
+        ? byScopedKey.get(`${thread.environmentId}:${thread.threadId}`)
+        : undefined) ??
+      (thread.environmentId === null ? byThreadId.get(thread.threadId) : undefined);
+    if (!shell) return thread;
+    const status = workstreamThreadStatusFromShell(shell);
+    const completedAtMs = shell.latestRun?.completedAt
+      ? Date.parse(shell.latestRun.completedAt)
+      : NaN;
+    const finishedAt = Number.isNaN(completedAtMs)
+      ? (thread.report?.finishedAt ?? null)
+      : Math.max(completedAtMs, thread.report?.finishedAt ?? 0);
+    const existingRecap = thread.report?.recap ?? null;
+    const latestRun = shell.latestRun;
+    const latestTurnSettled =
+      latestRun !== null &&
+      latestRun.status !== "cancelled" &&
+      latestRun.status !== "rolled_back" &&
+      latestRun.status !== "preparing" &&
+      latestRun.status !== "starting" &&
+      latestRun.status !== "running" &&
+      latestRun.status !== "waiting" &&
+      latestRun.status !== "queued";
+    const recap =
+      existingRecap !== null && latestTurnSettled && existingRecap.turnId !== latestRun.runId
+        ? { ...existingRecap, next: null, blocked: null, needsUser: null }
+        : existingRecap;
+    return {
+      ...thread,
+      environmentId: thread.environmentId ?? shell.environmentId,
+      title: shell.title || thread.title,
+      branch: shell.branch ?? thread.branch,
+      report: {
+        status,
+        finishedAt,
+        pullRequests: thread.report?.pullRequests ?? [],
+        recap,
+      },
+    };
+  });
 }

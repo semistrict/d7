@@ -11,6 +11,8 @@ import { Link } from "@tanstack/react-router";
 import { part, plural, T, useGT, useMessages } from "gt-react";
 import {
   CheckIcon,
+  ChevronDownIcon,
+  ChevronRightIcon,
   CircleAlertIcon,
   CircleCheckIcon,
   CircleDotIcon,
@@ -36,8 +38,6 @@ import type {
   WorkstreamLinkedThread,
   WorkstreamSummary,
 } from "./multiplayerApi";
-
-const DONE_LINES_SHOWN = 3;
 
 const toMillis = (at: string | number | undefined) =>
   typeof at === "string" ? Date.parse(at) : (at ?? 0);
@@ -82,6 +82,57 @@ function useReasonText() {
   };
 }
 
+function BriefLineList({
+  lines,
+  environmentIds,
+}: {
+  readonly lines: ReadonlyArray<BriefLine>;
+  readonly environmentIds: ReadonlyMap<string, string>;
+}) {
+  const reasonText = useReasonText();
+  return (
+    <ul className="flex flex-col gap-1.5 ps-5 text-xs">
+      {lines.map((line) => {
+        const { source, title, detail } = line;
+        const threadId = source.type === "thread" ? source.threadId : null;
+        const environmentId = threadId === null ? undefined : environmentIds.get(threadId);
+        const reason = reasonText(line);
+        return (
+          <li key={`${source.type === "thread" ? source.threadId : source.itemId}:${line.reason}`}>
+            <div className="flex min-w-0 items-baseline gap-2">
+              {threadId !== null && environmentId !== undefined ? (
+                <Link
+                  to="/$environmentId/$threadId"
+                  params={{ environmentId, threadId }}
+                  className="min-w-0 truncate text-foreground hover:underline"
+                  dir={textDirection(title)}
+                >
+                  {title}
+                </Link>
+              ) : (
+                <span className="min-w-0 truncate text-foreground" dir={textDirection(title)}>
+                  {title}
+                </span>
+              )}
+              {reason === null ? null : (
+                <span className="shrink-0 text-2xs text-muted-foreground">{reason}</span>
+              )}
+            </div>
+            {detail === null ? null : (
+              <p
+                className="leading-relaxed break-words text-muted-foreground"
+                dir={textDirection(detail)}
+              >
+                {detail}
+              </p>
+            )}
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
 function BriefLines({
   label,
   icon,
@@ -93,7 +144,6 @@ function BriefLines({
   readonly lines: ReadonlyArray<BriefLine>;
   readonly environmentIds: ReadonlyMap<string, string>;
 }) {
-  const reasonText = useReasonText();
   if (lines.length === 0) return null;
   return (
     <div className="flex flex-col gap-1.5">
@@ -101,47 +151,39 @@ function BriefLines({
         {icon}
         {label}
       </h3>
-      <ul className="flex flex-col gap-1.5 ps-5 text-xs">
-        {lines.map((line) => {
-          const { source, title, detail } = line;
-          const threadId = source.type === "thread" ? source.threadId : null;
-          const environmentId = threadId === null ? undefined : environmentIds.get(threadId);
-          const reason = reasonText(line);
-          return (
-            <li
-              key={`${source.type === "thread" ? source.threadId : source.itemId}:${line.reason}`}
-            >
-              <div className="flex min-w-0 items-baseline gap-2">
-                {threadId !== null && environmentId !== undefined ? (
-                  <Link
-                    to="/$environmentId/$threadId"
-                    params={{ environmentId, threadId }}
-                    className="min-w-0 truncate text-foreground hover:underline"
-                    dir={textDirection(title)}
-                  >
-                    {title}
-                  </Link>
-                ) : (
-                  <span className="min-w-0 truncate text-foreground" dir={textDirection(title)}>
-                    {title}
-                  </span>
-                )}
-                {reason === null ? null : (
-                  <span className="shrink-0 text-2xs text-muted-foreground">{reason}</span>
-                )}
-              </div>
-              {detail === null ? null : (
-                <p
-                  className="leading-relaxed break-words text-muted-foreground"
-                  dir={textDirection(detail)}
-                >
-                  {detail}
-                </p>
-              )}
-            </li>
-          );
-        })}
-      </ul>
+      <BriefLineList lines={lines} environmentIds={environmentIds} />
+    </div>
+  );
+}
+
+function CollapsibleDoneLines({
+  lines,
+  environmentIds,
+}: {
+  readonly lines: ReadonlyArray<BriefLine>;
+  readonly environmentIds: ReadonlyMap<string, string>;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  if (lines.length === 0) return null;
+  return (
+    <div className="flex flex-col gap-1.5">
+      <button
+        type="button"
+        aria-expanded={expanded}
+        data-workstream-summary-done-toggle="true"
+        onClick={() => setExpanded((value) => !value)}
+        className="flex w-fit cursor-pointer items-center gap-1.5 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
+      >
+        <CircleCheckIcon aria-hidden className="size-3.5 text-success-foreground" />
+        <T>Done</T>
+        <span className="text-2xs tabular-nums">{lines.length}</span>
+        {expanded ? (
+          <ChevronDownIcon aria-hidden className="size-3.5" />
+        ) : (
+          <ChevronRightIcon aria-hidden className="size-3.5" />
+        )}
+      </button>
+      {expanded ? <BriefLineList lines={lines} environmentIds={environmentIds} /> : null}
     </div>
   );
 }
@@ -157,12 +199,10 @@ function WorkstreamSummarySection({
   readonly items: ReadonlyArray<BriefItem>;
   readonly environmentIds: ReadonlyMap<string, string>;
 }) {
-  const [showAllDone, setShowAllDone] = useState(false);
   const { copyToClipboard, isCopied } = useCopyToClipboard();
   const { done, inProgress, blocked, needsYou } = buildWorkstreamBrief(threads, items);
   const isEmpty = [done, inProgress, blocked, needsYou].every(({ length }) => length === 0);
   if (isEmpty && threads.length === 0) return null;
-  const hiddenDone = showAllDone ? 0 : Math.max(0, done.length - DONE_LINES_SHOWN);
 
   return (
     <section
@@ -206,26 +246,8 @@ function WorkstreamSummarySection({
         lines={inProgress}
         environmentIds={environmentIds}
       />
-      <BriefLines
-        label={<T>Done</T>}
-        icon={<CircleCheckIcon aria-hidden className="size-3.5 text-success-foreground" />}
-        lines={hiddenDone > 0 ? done.slice(0, DONE_LINES_SHOWN) : done}
-        environmentIds={environmentIds}
-      />
-      {hiddenDone > 0 ? <ShowMore count={hiddenDone} onClick={() => setShowAllDone(true)} /> : null}
+      <CollapsibleDoneLines key={workstream.id} lines={done} environmentIds={environmentIds} />
     </section>
-  );
-}
-
-function ShowMore({ count, onClick }: { readonly count: number; readonly onClick: () => void }) {
-  const gt = useGT();
-  return (
-    <Button type="button" size="xs" variant="ghost-muted" className="self-start" onClick={onClick}>
-      {gt`${plural(
-        { count },
-        { one: part`Show ${{ count }} more`, other: part`Show ${{ count }} more` },
-      )}`}
-    </Button>
   );
 }
 
