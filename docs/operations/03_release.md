@@ -6,9 +6,10 @@ Unified release workflow: `.github/workflows/release.yml`. Beta is a product lab
 
 ## Dockyard 7 nightlies
 
-Every push to `main` that touches the app builds macOS arm64 and Linux (x64, arm64) and publishes a GitHub prerelease in `semistrict/d7`. Installed **Dockyard 7 (Nightly)** apps check that feed hourly and offer the update.
+The nightly workflow is scheduled for 00:17 UTC (02:17 in Johannesburg) every day.
+It builds `main` for macOS arm64 and Linux (x64, arm64) and publishes a GitHub prerelease in `semistrict/d7`.
+Installed **Dockyard 7 (Nightly)** apps check that feed hourly and offer the update.
 
-- **Overlapping pushes:** a running build always finishes. Only the newest push that arrived meanwhile builds next, so some commits have no nightly of their own.
 - **Test without publishing:** `gh workflow run desktop-nightly.yml -R semistrict/d7 --ref <branch> -f publish=false` builds and launch-checks an app and needs no signing secrets. The app is signed only if they are set.
 - **Missing signing secrets:** the run ends with a warning and publishes nothing. macOS refuses to replace a signed app with an unsigned one, so an unsigned nightly would break updates for every install.
 - **Why Linux is included:** a desktop client updates its connected servers to its own version from the release's CLI archives.
