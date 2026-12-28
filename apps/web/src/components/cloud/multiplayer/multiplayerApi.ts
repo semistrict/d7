@@ -1004,17 +1004,6 @@ export function listCloudProjects(options?: {
   return fetchMultiplayerJson(`/api/dockyard/projects${query ? `?${query}` : ""}`);
 }
 
-export function syncCloudProjects(input: {
-  readonly ids?: ReadonlyArray<string>;
-  readonly sinceRevision?: number;
-  readonly includeArchived?: boolean;
-}): Promise<DockyardApiResult<{ readonly projects: ReadonlyArray<CloudProject | null> }>> {
-  return fetchMultiplayerJson("/api/dockyard/projects/sync", {
-    method: "POST",
-    body: JSON.stringify(input),
-  });
-}
-
 export function createCloudProject(
   input: CloudProjectCreateInput,
 ): Promise<DockyardApiResult<{ readonly project: CloudProject; readonly created: boolean }>> {
@@ -1031,14 +1020,6 @@ export function updateCloudProject(
   return fetchMultiplayerJson(`/api/dockyard/projects/${encodeURIComponent(projectId)}`, {
     method: "PATCH",
     body: JSON.stringify(patch),
-  });
-}
-
-export function deleteCloudProject(
-  projectId: string,
-): Promise<DockyardApiResult<{ readonly deleted: boolean; readonly projectId: string }>> {
-  return fetchMultiplayerJson(`/api/dockyard/projects/${encodeURIComponent(projectId)}`, {
-    method: "DELETE",
   });
 }
 

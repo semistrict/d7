@@ -21,7 +21,6 @@ import { withDockyardSocketUrl } from "~/lib/dockyardTransport";
 import {
   bindCloudProjectCheckout,
   createCloudProject,
-  deleteCloudProject,
   getThreadAccess,
   getWorkstreamDetail,
   listCloudProjects,
@@ -920,20 +919,8 @@ export function getWorkstreamsSnapshot(): ReadonlyArray<WorkstreamSummary> {
   return workstreamCache.list;
 }
 
-export function getCloudProjectsSnapshot(): ReadonlyArray<CloudProject> {
+function getCloudProjectsSnapshot(): ReadonlyArray<CloudProject> {
   return cloudProjectsCache.list;
-}
-
-export function getCloudProjectsHydratedSnapshot(): boolean {
-  return cloudProjectsCache.hydrated;
-}
-
-export function applyCloudProjectUpserted(project: CloudProject): void {
-  cloudProjectsCache.upsert(project);
-}
-
-export function applyCloudProjectDeleted(projectId: string): void {
-  cloudProjectsCache.remove(projectId);
 }
 
 export async function createCloudProjectOptimistic(input: CloudProjectCreateInput) {
@@ -955,17 +942,6 @@ export async function updateCloudProjectOptimistic(
   const result = await updateCloudProject(projectId, patch);
   if (result.ok) {
     handle.commit(result.data.project);
-  } else {
-    handle.rollback();
-  }
-  return result;
-}
-
-export async function deleteCloudProjectOptimistic(projectId: string) {
-  const handle = cloudProjectsCache.beginOptimisticDelete(projectId);
-  const result = await deleteCloudProject(projectId);
-  if (result.ok) {
-    handle.commit();
   } else {
     handle.rollback();
   }
@@ -1753,14 +1729,6 @@ export function useCloudProjects(): ReadonlyArray<CloudProject> {
     subscribeMultiplayerLiveStore,
     getCloudProjectsSnapshot,
     () => EMPTY_CLOUD_PROJECTS,
-  );
-}
-
-export function useCloudProjectsHydrated(): boolean {
-  return useSyncExternalStore(
-    subscribeMultiplayerLiveStore,
-    getCloudProjectsHydratedSnapshot,
-    () => false,
   );
 }
 
