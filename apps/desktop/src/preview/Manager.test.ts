@@ -2971,11 +2971,11 @@ describe("PreviewManager", () => {
             expect(ninthFrameExecute).not.toHaveBeenCalled();
             expect(release).toHaveBeenCalledTimes(1);
 
-            // 4. A still-focused guest whose blur returns false (e.g. closed shadow root) must not drain Carbon until focus leaves.
+            // 4. A still-focused guest must not drain Carbon even if blur returns true (e.g. blur handler refocused a password) or false until focus leaves.
             const guestFourBlurDone = yield* Deferred.make<void>();
             const guestFourBlur = vi.fn(async () => {
               Deferred.doneUnsafe(guestFourBlurDone, Exit.void);
-              return false;
+              return true;
             });
             const guestFour = makeTestPreviewWebContents(capturePage, 53, hostWebContents);
             Object.assign(guestFour, {
