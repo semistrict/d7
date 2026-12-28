@@ -176,6 +176,8 @@ export class DesktopWindow extends Context.Service<
     readonly revealThreadPopout: (name: string) => Effect.Effect<void>;
     /** The open thread pop-out window that was admitted under `name`. */
     readonly threadPopout: (name: string) => Effect.Effect<Option.Option<Electron.BrowserWindow>>;
+    /** True when `window` is the main app window or an open thread pop-out (false for preview/OAuth popups). */
+    readonly isWorkspaceWindow: (window: Electron.BrowserWindow) => Effect.Effect<boolean>;
     readonly runMainContentsCommand: (command: MainWindowContentsCommand) => Effect.Effect<void>;
     readonly syncAppearance: Effect.Effect<void>;
   }
@@ -1689,6 +1691,16 @@ export const make = Effect.gen(function* () {
     threadPopout: Effect.fn("desktop.window.threadPopout")(function* (name) {
       const popout = yield* Effect.sync(() => threadPopouts.get(name));
       return Option.filter(Option.fromNullishOr(popout), (open) => !open.isDestroyed());
+    }),
+    isWorkspaceWindow: Effect.fn("desktop.window.isWorkspaceWindow")(function* (candidate) {
+      const main = yield* electronWindow.main;
+      if (Option.isSome(main) && !main.value.isDestroyed() && main.value === candidate) {
+        return true;
+      }
+      for (const popout of threadPopouts.values()) {
+        if (!popout.isDestroyed() && popout === candidate) return true;
+      }
+      return false;
     }),
     runMainContentsCommand: Effect.fn("desktop.window.runMainContentsCommand")(function* (command) {
       yield* Effect.annotateCurrentSpan({ command });

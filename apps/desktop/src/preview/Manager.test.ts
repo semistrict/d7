@@ -2848,4 +2848,132 @@ describe("PreviewManager", () => {
       macSecureInput,
     );
   });
+
+  effectIt.effect(
+    "probes the focused host even when getFocusedWebContents returns the hiding guest, preserves release across hide-then-close, and cancels queued blur batches on reopen",
+    () => {
+      const release = vi.fn(() => 1);
+      const macSecureInput: MacSecureInput.MacSecureInputService = {
+        release: Effect.sync(release),
+        releaseBestEffort: vi.fn(),
+      };
+      return withManager(
+        (manager) =>
+          Effect.gen(function* () {
+            const capturePage = vi.fn(async () => makeStillImage());
+            const hostWebContents = makeTestHostWebContents();
+            const mainWindow = {
+              isDestroyed: () => false,
+              webContents: hostWebContents,
+              on: vi.fn(),
+              once: vi.fn(),
+              off: vi.fn(),
+            } as unknown as Electron.BrowserWindow;
+            yield* manager.setMainWindow(mainWindow);
+
+            // 1. Even if getFocusedWebContents() returns the hiding guest (focusedFrame === null),
+            //    a focused password field in the host window must prevent draining Carbon.
+            const guestOne = makeTestPreviewWebContents(capturePage, 50, hostWebContents);
+            const guestOneBlur = vi.fn(async () => true);
+            Object.assign(guestOne, {
+              isFocused: () => true,
+              focusedFrame: null,
+              mainFrame: {
+                routingId: 50,
+                framesInSubtree: [{ isDestroyed: () => false, executeJavaScript: guestOneBlur }],
+              },
+            });
+            fromId.mockReturnValue(guestOne);
+            getFocusedWebContents.mockReturnValue(guestOne as unknown as null);
+            hostWebContents.executeJavaScript.mockResolvedValue(true);
+
+            yield* manager.createTab("tab_host_guard");
+            yield* manager.registerWebview("tab_host_guard", guestOne.id);
+            yield* manager.setShown("tab_host_guard", true);
+            yield* manager.closeTab("tab_host_guard");
+            expect(hostWebContents.executeJavaScript).toHaveBeenCalled();
+            expect(release).not.toHaveBeenCalled();
+
+            // 2. Closing a hidden tab while its hide blur is still stalled still drains Carbon.
+            hostWebContents.executeJavaScript.mockResolvedValue(false);
+            const hideBlurStarted = yield* Deferred.make<void>();
+            let resolveStalledBlur!: (value: boolean) => void;
+            const stalledBlur = vi
+              .fn<() => Promise<boolean>>()
+              .mockImplementationOnce(
+                () =>
+                  new Promise<boolean>((resolve) => {
+                    resolveStalledBlur = resolve;
+                    Deferred.doneUnsafe(hideBlurStarted, Exit.void);
+                  }),
+              )
+              .mockResolvedValue(true);
+            const guestTwo = makeTestPreviewWebContents(capturePage, 51, hostWebContents);
+            Object.assign(guestTwo, {
+              isFocused: () => true,
+              focusedFrame: null,
+              mainFrame: {
+                routingId: 51,
+                framesInSubtree: [{ isDestroyed: () => false, executeJavaScript: stalledBlur }],
+              },
+            });
+            fromId.mockReturnValue(guestTwo);
+            getFocusedWebContents.mockReturnValue(null);
+
+            yield* manager.createTab("tab_hide_then_close");
+            yield* manager.registerWebview("tab_hide_then_close", guestTwo.id);
+            yield* manager.setShown("tab_hide_then_close", true);
+            yield* manager.setShown("tab_hide_then_close", false);
+            yield* Deferred.await(hideBlurStarted);
+            yield* manager.closeTab("tab_hide_then_close");
+            resolveStalledBlur(true);
+            expect(release).toHaveBeenCalledTimes(1);
+
+            // 3. Reopening a hidden guest with >8 frames cancels queued blur batches for remaining frames.
+            const batchStarted = yield* Deferred.make<void>();
+            const resolvers: Array<(value: boolean) => void> = [];
+            const batchFrames = Array.from({ length: 8 }, () => ({
+              isDestroyed: () => false,
+              executeJavaScript: vi
+                .fn<() => Promise<boolean>>()
+                .mockImplementationOnce(
+                  () =>
+                    new Promise<boolean>((resolve) => {
+                      resolvers.push(resolve);
+                      if (resolvers.length === 8) Deferred.doneUnsafe(batchStarted, Exit.void);
+                    }),
+                )
+                .mockResolvedValue(false),
+            }));
+            const ninthFrameExecute = vi.fn(async () => true);
+            const guestThree = makeTestPreviewWebContents(capturePage, 52, hostWebContents);
+            Object.assign(guestThree, {
+              isFocused: () => true,
+              focusedFrame: null,
+              mainFrame: {
+                routingId: 52,
+                framesInSubtree: [
+                  ...batchFrames,
+                  { isDestroyed: () => false, executeJavaScript: ninthFrameExecute },
+                ],
+              },
+            });
+            fromId.mockReturnValue(guestThree);
+
+            yield* manager.createTab("tab_reopen_batch");
+            yield* manager.registerWebview("tab_reopen_batch", guestThree.id);
+            yield* manager.setShown("tab_reopen_batch", true);
+            yield* manager.setShown("tab_reopen_batch", false);
+            yield* Deferred.await(batchStarted);
+            yield* manager.setShown("tab_reopen_batch", true);
+            for (const resolve of resolvers) resolve(false);
+            yield* Effect.promise(() => Promise.resolve());
+            expect(ninthFrameExecute).not.toHaveBeenCalled();
+            expect(release).toHaveBeenCalledTimes(1);
+          }),
+        "darwin",
+        macSecureInput,
+      );
+    },
+  );
 });

@@ -613,6 +613,16 @@ export const releaseSecureInput = DesktopIpc.makeIpcMethod({
   payload: Schema.Undefined,
   result: Schema.Void,
   handler: Effect.fn("desktop.ipc.window.releaseSecureInput")(function* () {
+    const focusedWindow =
+      typeof Electron.BrowserWindow?.getFocusedWindow === "function"
+        ? Electron.BrowserWindow.getFocusedWindow()
+        : null;
+    if (focusedWindow !== null) {
+      const isWorkspace = yield* (yield* DesktopWindow.DesktopWindow).isWorkspaceWindow(
+        focusedWindow,
+      );
+      if (!isWorkspace) return;
+    }
     yield* (yield* MacSecureInput.MacSecureInput).release;
   }),
 });

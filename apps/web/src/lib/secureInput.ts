@@ -87,6 +87,7 @@ export function blurSecureInputElement(
   element: HTMLInputElement | null | undefined,
   options?: { readonly deferRelease?: boolean },
 ): boolean {
+  if (!window.desktopBridge?.releaseSecureInput) return false;
   let blurred = false;
   if (element && element.ownerDocument.activeElement === element) {
     element.blur();
@@ -107,6 +108,7 @@ export function blurSecureInputElement(
 
 /** Blurs the focused password/masked input inside `container`, if any, before submit or unmount. */
 export function blurFocusedSecureInput(container: Element | Document | null | undefined): boolean {
+  if (!window.desktopBridge?.releaseSecureInput) return false;
   if (!container) return false;
   const doc =
     container.nodeType === Node.DOCUMENT_NODE ? (container as Document) : container.ownerDocument;
@@ -242,7 +244,7 @@ export function startSecureInputHygiene(view: Window, router?: AppRouter): () =>
 
   const unsubscribeRouter = router
     ? router.subscribe("onResolved", () => {
-        if (!anyFocusedDocumentHoldsSecureInput()) {
+        if ((mayHoldSecureInput || doc.hasFocus()) && !anyFocusedDocumentHoldsSecureInput()) {
           releaseDesktopSecureInput();
         }
       })
