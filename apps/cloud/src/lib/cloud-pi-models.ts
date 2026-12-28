@@ -54,7 +54,6 @@ interface CloudPiModelSpec {
   readonly name: string;
   readonly shortName: string;
   readonly isDefault?: boolean;
-  readonly reasoning?: boolean;
 }
 
 const CLOUD_PI_MODEL_SPECS: ReadonlyArray<CloudPiModelSpec> = [
@@ -108,7 +107,6 @@ const CLOUD_PI_MODEL_SPECS: ReadonlyArray<CloudPiModelSpec> = [
     id: "@cf/meta/llama-4-scout-17b-16e-instruct",
     name: "Llama 4 Scout 17B",
     shortName: "Llama 4 Scout",
-    reasoning: false,
   },
   {
     provider: "cloudflare",
@@ -116,7 +114,6 @@ const CLOUD_PI_MODEL_SPECS: ReadonlyArray<CloudPiModelSpec> = [
     id: "@cf/mistralai/mistral-small-3.1-24b-instruct",
     name: "Mistral Small 3.1 24B",
     shortName: "Mistral Small 3.1",
-    reasoning: false,
   },
   {
     provider: "openai-codex",
@@ -210,22 +207,6 @@ const CLOUD_PI_MODEL_SPECS: ReadonlyArray<CloudPiModelSpec> = [
     shortName: "Gemini 3.8 Flash",
   },
 ];
-
-const REASONING_CAPABILITIES: ServerProviderModel["capabilities"] = {
-  optionDescriptors: [
-    {
-      id: "reasoningEffort",
-      label: "Reasoning",
-      type: "select",
-      role: "reasoning",
-      options: [
-        { id: "low", label: "Low" },
-        { id: "medium", label: "Medium", isDefault: true },
-        { id: "high", label: "High" },
-      ],
-    },
-  ],
-};
 
 export function resolveEnvApiKeyForPiProvider(env: AppEnv, provider: string): string | undefined {
   if (provider === "anthropic") {
@@ -520,7 +501,7 @@ export function createCloudPiModels(env: AppEnv, sql?: DoSqlStorage): MutableMod
 
 export function buildCloudPiServerProvider(
   env: AppEnv,
-  options?: { readonly nowIso?: string; readonly sql?: DoSqlStorage },
+  options?: { readonly nowIso?: string; readonly sql?: DoSqlStorage; readonly hasVm?: boolean },
 ): ServerProvider {
   const checkedAt = (options?.nowIso ??
     DateTime.formatIso(DateTime.nowUnsafe())) as ServerProvider["checkedAt"];
@@ -562,7 +543,7 @@ export function buildCloudPiServerProvider(
       subProvider: spec.subProvider,
       isCustom: false,
       isDefault: slug === defaultTarget.slug,
-      capabilities: spec.reasoning === false ? null : REASONING_CAPABILITIES,
+      capabilities: null,
     };
   });
 
@@ -570,7 +551,7 @@ export function buildCloudPiServerProvider(
     instanceId: CLOUD_PI_PROVIDER_INSTANCE_ID,
     driver: CLOUD_PI_PROVIDER_DRIVER,
     displayName: "Pi (Durable)",
-    badgeLabel: "Linux 7.4 + CladeFS",
+    badgeLabel: options?.hasVm ? "Linux 7.4 + CladeFS" : "Cloudflare Workers AI",
     showInteractionModeToggle: true,
     reportsContextWindow: true,
     supportedRuntimeModes: ["full-access"],

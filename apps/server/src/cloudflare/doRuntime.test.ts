@@ -11,9 +11,13 @@ import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import { DoAgentLoop } from "./doAgentLoop.ts";
 import { makeDoServerCoreRuntime } from "./doRuntime.ts";
 
-function makeStrictDoSql(): DoSqlStorage {
+function makeStrictDoSql(): {
+  readonly sql: DoSqlStorage;
+  readonly transactionSync: <A>(fn: () => A) => A;
+} {
   const db = new NodeSqlite.DatabaseSync(":memory:");
-  return {
+  let inTx = false;
+  const sql: DoSqlStorage = {
     exec(query: string, ...bindings: ReadonlyArray<unknown>) {
       if (/^\s*(BEGIN|COMMIT|ROLLBACK|SAVEPOINT|RELEASE)\b/i.test(query)) {
         throw new Error(`DO SQLite forbids explicit transaction SQL: ${query}`);
@@ -37,12 +41,28 @@ function makeStrictDoSql(): DoSqlStorage {
       };
     },
   };
+  const transactionSync = <A>(fn: () => A): A => {
+    if (inTx) return fn();
+    inTx = true;
+    db.exec("BEGIN");
+    try {
+      const res = fn();
+      db.exec("COMMIT");
+      return res;
+    } catch (err) {
+      db.exec("ROLLBACK");
+      throw err;
+    } finally {
+      inTx = false;
+    }
+  };
+  return { sql, transactionSync };
 }
 
 describe("apps/server Cloudflare DO core runtime", () => {
   it("runs all 192 real statev2.sqlite migrations and initializes Orchestration V2 stores on DO SQLite", async () => {
-    const sql = makeStrictDoSql();
-    const runtime = makeDoServerCoreRuntime({ sql });
+    const { sql, transactionSync } = makeStrictDoSql();
+    const runtime = makeDoServerCoreRuntime({ sql, transactionSync });
     try {
       const result = await runtime.runPromise(
         Effect.gen(function* () {
@@ -76,7 +96,7 @@ describe("apps/server Cloudflare DO core runtime", () => {
   });
 
   it("drives a multi-step unattended DoAgentLoop across alarm ticks using the bash tool", async () => {
-    const sql = makeStrictDoSql();
+    const { sql } = makeStrictDoSql();
     let alarmScheduled = 0;
     let llmTurn = 0;
 
@@ -154,5 +174,47 @@ describe("apps/server Cloudflare DO core runtime", () => {
     NodeAssert.equal(done.status, "completed");
     NodeAssert.equal(done.step_count, 2);
     NodeAssert.match(done.messages_json, /Kernel is Linux 7\.4\.0/);
+
+    // Stopping an in-flight run while awaiting the model prevents tool invocation and status overwrite.
+    let toolCalledAfterStop = false;
+    const stopLoop = new DoAgentLoop({
+      sql,
+      scheduleAlarm: async () => {},
+      getApiKey: () => "sk-test",
+      hasVm: () => true,
+      getVm: async () => ({
+        exec: async () => {
+          toolCalledAfterStop = true;
+          return { exitCode: 0, stdout: "", stderr: "" };
+        },
+      }),
+      fetch: async () => {
+        stopLoop.stopRun("run-stop");
+        return new Response(
+          JSON.stringify({
+            choices: [
+              {
+                message: {
+                  role: "assistant",
+                  content: null,
+                  tool_calls: [
+                    {
+                      id: "call_stop",
+                      type: "function",
+                      function: { name: "bash", arguments: JSON.stringify({ command: "echo no" }) },
+                    },
+                  ],
+                },
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      },
+    });
+    stopLoop.enqueueRun({ id: "run-stop", threadId: "thr-stop", prompt: "Run command" });
+    await stopLoop.stepNext();
+    NodeAssert.equal(toolCalledAfterStop, false);
+    NodeAssert.equal(stopLoop.getRun("run-stop")?.status, "stopped");
   });
 });

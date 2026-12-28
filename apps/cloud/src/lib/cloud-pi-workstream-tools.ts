@@ -32,6 +32,7 @@ export interface CloudPiWorkstreamHost {
     readonly machineId: string;
   } | null;
   readonly getActiveThreadId: (conversationId?: string) => string | null;
+  readonly getWorkstreamOrgId?: (threadId: string) => string | null;
   readonly canMutate?: (conversationId?: string) => boolean;
   readonly onToolStart?: (call: {
     readonly conversationId?: string;
@@ -75,8 +76,11 @@ function requireWrite(caller: ResolvedOrgCaller): void {
   }
 }
 
-async function resolveOrgCaller(
-  host: CloudPiWorkstreamHost,
+export async function resolveCloudWorkstreamOrgCaller(
+  host: Pick<
+    CloudPiWorkstreamHost,
+    "env" | "getMachineInfo" | "getActiveThreadId" | "getWorkstreamOrgId"
+  >,
   conversationId?: string,
   requestedOrgId?: string,
 ): Promise<ResolvedOrgCaller> {
@@ -85,6 +89,7 @@ async function resolveOrgCaller(
     throw new Error("Cloud environment is not enrolled with a Dockyard 7 account.");
   }
   const threadId = host.getActiveThreadId(conversationId) ?? `cloud-thread-${info.environmentId}`;
+  const boundOrgId = host.getWorkstreamOrgId?.(threadId) ?? null;
   const profileStub = userProfileStub(host.env, info.owner);
   const [profile, cachedOrgs, activeOrgId] = await Promise.all([
     profileStub.getProfile().catch(() => null),
@@ -95,7 +100,8 @@ async function resolveOrgCaller(
   if (requestedOrgId?.trim()) {
     candidateOrgIds.push(requestedOrgId.trim());
   } else {
-    if (activeOrgId) candidateOrgIds.push(activeOrgId);
+    if (boundOrgId) candidateOrgIds.push(boundOrgId);
+    if (activeOrgId && !candidateOrgIds.includes(activeOrgId)) candidateOrgIds.push(activeOrgId);
     for (const org of cachedOrgs) {
       if (!org.isPersonal && !candidateOrgIds.includes(org.orgId)) {
         candidateOrgIds.push(org.orgId);
@@ -151,6 +157,14 @@ async function resolveOrgCaller(
       watcher: threadId,
     },
   };
+}
+
+function resolveOrgCaller(
+  host: CloudPiWorkstreamHost,
+  conversationId?: string,
+  requestedOrgId?: string,
+): Promise<ResolvedOrgCaller> {
+  return resolveCloudWorkstreamOrgCaller(host, conversationId, requestedOrgId);
 }
 
 function formatJson(value: unknown): string {

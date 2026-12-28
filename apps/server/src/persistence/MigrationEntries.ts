@@ -568,12 +568,48 @@ export const LONG_MIGRATION_IDS: ReadonlySet<number> = new Set([
 
 export const LATEST_DEADLINE_BREAKING_MIGRATION_ID = 142;
 
-export const makeMigrationLoader = (throughId?: number): Migrator.Loader<never> =>
-  Effect.succeed(
-    migrationEntries
-      .filter(([id]) => throughId === undefined || id <= throughId)
-      .map(([id, name, load]) => [id, name, Effect.promise(load)] as const),
+const migrationResolvedCache = new Map<number, unknown>();
+
+/** Preloads dynamic migration modules outside any SQL transaction so `Migrator.run` stays 100% synchronous. */
+const preloadMigrationLoader = Effect.fn("preloadMigrationLoader")(function* (throughId?: number) {
+  const selected = migrationEntries.filter(([id]) => throughId === undefined || id <= throughId);
+  yield* Effect.forEach(
+    selected,
+    ([id, , load]) =>
+      migrationResolvedCache.has(id)
+        ? Effect.void
+        : Effect.promise(load).pipe(
+            Effect.tap((mod) =>
+              Effect.sync(() => {
+                migrationResolvedCache.set(id, mod);
+              }),
+            ),
+          ),
+    { concurrency: 16, discard: true },
   );
+  const loader: Migrator.Loader<never> = Effect.succeed(
+    selected.map(
+      ([id, name]) => [id, name, Effect.succeed(migrationResolvedCache.get(id))] as const,
+    ),
+  );
+  return loader;
+});
+
+export const makeMigrationLoader = (throughId?: number): Migrator.Loader<never> => {
+  const selected = migrationEntries.filter(([id]) => throughId === undefined || id <= throughId);
+  return Effect.succeed(
+    selected.map(
+      ([id, name, load]) =>
+        [
+          id,
+          name,
+          migrationResolvedCache.has(id)
+            ? Effect.succeed(migrationResolvedCache.get(id))
+            : Effect.promise(load),
+        ] as const,
+    ),
+  );
+};
 
 const FIRST_V2_MIGRATION_ID = 55;
 const manifestNames = new Map<number, string>(migrationManifest);
@@ -684,7 +720,8 @@ export const runMigrationsCore = Effect.fn("runMigrationsCore")(function* ({
           }),
         );
       }
-      executedMigrations.push(...(yield* run({ loader: makeMigrationLoader(id) })));
+      const loader = yield* preloadMigrationLoader(id);
+      executedMigrations.push(...(yield* run({ loader })));
     }
   }).pipe(
     Effect.scoped,

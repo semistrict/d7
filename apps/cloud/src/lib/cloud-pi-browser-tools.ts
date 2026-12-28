@@ -38,30 +38,52 @@ interface BrowserTabState {
   viewport: { width: number; height: number };
 }
 
+interface ConversationBrowserBucket {
+  readonly tabs: Map<string, BrowserTabState>;
+  activeTabId: string | null;
+}
+
 class CloudBrowserSessionManager {
   readonly #getBinding: () => Fetcher | undefined;
-  readonly #tabs = new Map<string, BrowserTabState>();
-  #activeTabId: string | null = null;
+  readonly #buckets = new Map<string, ConversationBrowserBucket>();
 
   constructor(getBinding: () => Fetcher | undefined) {
     this.#getBinding = getBinding;
   }
 
-  listTabs() {
-    return [...this.#tabs.values()].map((tab) => ({
+  #scopeKey(conversationId?: string): string {
+    return conversationId?.trim() || "__default__";
+  }
+
+  #bucket(conversationId?: string): ConversationBrowserBucket {
+    const key = this.#scopeKey(conversationId);
+    let bucket = this.#buckets.get(key);
+    if (!bucket) {
+      bucket = { tabs: new Map(), activeTabId: null };
+      this.#buckets.set(key, bucket);
+    }
+    return bucket;
+  }
+
+  listTabs(conversationId?: string) {
+    const bucket = this.#buckets.get(this.#scopeKey(conversationId));
+    if (!bucket) return [];
+    return [...bucket.tabs.values()].map((tab) => ({
       tabId: tab.tabId,
       sessionId: tab.sessionId,
       url: tab.url,
       title: tab.title,
       viewport: tab.viewport,
-      active: tab.tabId === this.#activeTabId,
+      active: tab.tabId === bucket.activeTabId,
     }));
   }
 
-  getTab(tabId?: string): BrowserTabState | null {
-    const id = tabId?.trim() || this.#activeTabId;
+  getTab(conversationId?: string, tabId?: string): BrowserTabState | null {
+    const bucket = this.#buckets.get(this.#scopeKey(conversationId));
+    if (!bucket) return null;
+    const id = tabId?.trim() || bucket.activeTabId;
     if (!id) return null;
-    return this.#tabs.get(id) ?? null;
+    return bucket.tabs.get(id) ?? null;
   }
 
   async sendCdp(
@@ -92,9 +114,14 @@ class CloudBrowserSessionManager {
     });
   }
 
-  async openTab(url?: string, reuseExistingTab = true): Promise<BrowserTabState> {
-    if (reuseExistingTab && this.#activeTabId) {
-      const existing = this.#tabs.get(this.#activeTabId);
+  async openTab(
+    conversationId?: string,
+    url?: string,
+    reuseExistingTab = true,
+  ): Promise<BrowserTabState> {
+    const bucket = this.#bucket(conversationId);
+    if (reuseExistingTab && bucket.activeTabId) {
+      const existing = bucket.tabs.get(bucket.activeTabId);
       if (existing) {
         if (url) await this.navigate(existing, url);
         return existing;
@@ -171,9 +198,9 @@ class CloudBrowserSessionManager {
         entry.reject(new Error("Browser DevTools WebSocket closed."));
       }
       pending.clear();
-      this.#tabs.delete(tabId);
-      if (this.#activeTabId === tabId) {
-        this.#activeTabId = this.#tabs.keys().next().value ?? null;
+      bucket.tabs.delete(tabId);
+      if (bucket.activeTabId === tabId) {
+        bucket.activeTabId = bucket.tabs.keys().next().value ?? null;
       }
     });
 
@@ -201,8 +228,8 @@ class CloudBrowserSessionManager {
     }
     const boundTab: BrowserTabState = { ...tab, targetId, cdpSessionId };
 
-    this.#tabs.set(tabId, boundTab);
-    this.#activeTabId = tabId;
+    bucket.tabs.set(tabId, boundTab);
+    bucket.activeTabId = tabId;
 
     await this.sendCdp(boundTab, "Page.enable");
     await this.sendCdp(boundTab, "Runtime.enable");
@@ -314,8 +341,10 @@ class CloudBrowserSessionManager {
     return base64;
   }
 
-  async closeTab(tabId?: string): Promise<string | null> {
-    const tab = this.getTab(tabId);
+  async closeTab(conversationId?: string, tabId?: string): Promise<string | null> {
+    const bucket = this.#buckets.get(this.#scopeKey(conversationId));
+    if (!bucket) return null;
+    const tab = this.getTab(conversationId, tabId);
     if (!tab) return null;
     if (tab.targetId) {
       await this.sendCdp(
@@ -330,9 +359,9 @@ class CloudBrowserSessionManager {
     } catch {
       // Ignore already-closed WebSockets.
     }
-    this.#tabs.delete(tab.tabId);
-    if (this.#activeTabId === tab.tabId) {
-      this.#activeTabId = this.#tabs.keys().next().value ?? null;
+    bucket.tabs.delete(tab.tabId);
+    if (bucket.activeTabId === tab.tabId) {
+      bucket.activeTabId = bucket.tabs.keys().next().value ?? null;
     }
     return tab.tabId;
   }
@@ -363,7 +392,7 @@ export function createCloudPiBrowserExtension(host: CloudPiBrowserHost): Extensi
   const runTool = async <T>(
     name: string,
     args: unknown,
-    fn: () => Promise<T>,
+    fn: (conversationId?: string) => Promise<T>,
     rawConversationId?: string | number,
   ) => {
     const conversationId = rawConversationId !== undefined ? String(rawConversationId) : undefined;
@@ -374,7 +403,7 @@ export function createCloudPiBrowserExtension(host: CloudPiBrowserHost): Extensi
       input: inputSummary,
     });
     try {
-      const result = await fn();
+      const result = await fn(conversationId);
       const text = typeof result === "string" ? result : JSON.stringify(result, null, 2);
       host.onToolEnd?.({
         ...(conversationId ? { conversationId } : {}),
@@ -408,15 +437,15 @@ export function createCloudPiBrowserExtension(host: CloudPiBrowserHost): Extensi
       runTool(
         "preview_status",
         args,
-        async () => {
-          const tab = manager.getTab(args.tabId);
+        async (conversationId) => {
+          const tab = manager.getTab(conversationId, args.tabId);
           return {
             available: Boolean(host.getBrowserBinding()),
             tabId: tab?.tabId ?? null,
             url: tab?.url ?? null,
             title: tab?.title ?? null,
             viewport: tab?.viewport ?? null,
-            tabs: manager.listTabs(),
+            tabs: manager.listTabs(conversationId),
           };
         },
         api?.conversationId,
@@ -435,14 +464,18 @@ export function createCloudPiBrowserExtension(host: CloudPiBrowserHost): Extensi
       runTool(
         "preview_open",
         args,
-        async () => {
-          const tab = await manager.openTab(args.url, args.reuseExistingTab !== false);
+        async (conversationId) => {
+          const tab = await manager.openTab(
+            conversationId,
+            args.url,
+            args.reuseExistingTab !== false,
+          );
           return {
             tabId: tab.tabId,
             url: tab.url,
             title: tab.title,
             viewport: tab.viewport,
-            tabs: manager.listTabs(),
+            tabs: manager.listTabs(conversationId),
           };
         },
         api?.conversationId,
@@ -461,8 +494,9 @@ export function createCloudPiBrowserExtension(host: CloudPiBrowserHost): Extensi
       runTool(
         "preview_navigate",
         args,
-        async () => {
-          const tab = manager.getTab(args.tabId) ?? (await manager.openTab());
+        async (conversationId) => {
+          const tab =
+            manager.getTab(conversationId, args.tabId) ?? (await manager.openTab(conversationId));
           await manager.navigate(tab, args.url);
           return {
             tabId: tab.tabId,
@@ -487,8 +521,8 @@ export function createCloudPiBrowserExtension(host: CloudPiBrowserHost): Extensi
       runTool(
         "preview_snapshot",
         args,
-        async () => {
-          const tab = manager.getTab(args.tabId);
+        async (conversationId) => {
+          const tab = manager.getTab(conversationId, args.tabId);
           if (!tab) throw new Error("No open preview tab. Call preview_open first.");
           return manager.snapshot(tab);
         },
@@ -516,7 +550,7 @@ export function createCloudPiBrowserExtension(host: CloudPiBrowserHost): Extensi
         input: inputSummary,
       });
       try {
-        const tab = manager.getTab(args.tabId);
+        const tab = manager.getTab(conversationId, args.tabId);
         if (!tab) throw new Error("No open preview tab. Call preview_open first.");
         const base64 = await manager.screenshot(tab, Boolean(args.fullPage));
         let savedPath: string | null = null;
@@ -594,8 +628,8 @@ export function createCloudPiBrowserExtension(host: CloudPiBrowserHost): Extensi
       runTool(
         "preview_act",
         args,
-        async () => {
-          const tab = manager.getTab(args.tabId);
+        async (conversationId) => {
+          const tab = manager.getTab(conversationId, args.tabId);
           if (!tab) throw new Error("No open preview tab. Call preview_open first.");
 
           if (args.action === "press") {
@@ -711,8 +745,8 @@ export function createCloudPiBrowserExtension(host: CloudPiBrowserHost): Extensi
       runTool(
         "preview_evaluate",
         args,
-        async () => {
-          const tab = manager.getTab(args.tabId);
+        async (conversationId) => {
+          const tab = manager.getTab(conversationId, args.tabId);
           if (!tab) throw new Error("No open preview tab. Call preview_open first.");
           const value = await manager.evaluate(tab, args.expression);
           return { value };
@@ -732,9 +766,13 @@ export function createCloudPiBrowserExtension(host: CloudPiBrowserHost): Extensi
       runTool(
         "preview_close",
         args,
-        async () => {
-          const closedTabId = await manager.closeTab(args.tabId);
-          return { closed: closedTabId !== null, tabId: closedTabId, tabs: manager.listTabs() };
+        async (conversationId) => {
+          const closedTabId = await manager.closeTab(conversationId, args.tabId);
+          return {
+            closed: closedTabId !== null,
+            tabId: closedTabId,
+            tabs: manager.listTabs(conversationId),
+          };
         },
         api?.conversationId,
       ),

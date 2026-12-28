@@ -84,6 +84,17 @@ describe("DoSqliteClient", () => {
         );
         NodeAssert.equal(failed._tag, "Failure");
 
+        // Async suspension inside withTransaction must fail closed and roll back prior writes.
+        const asyncFailed = yield* Effect.exit(
+          client.withTransaction(
+            Effect.gen(function* () {
+              yield* client`INSERT INTO items (name, flag) VALUES (${"async_rolled_back"}, ${true})`;
+              yield* Effect.promise(() => Promise.resolve("async-step"));
+            }),
+          ),
+        );
+        NodeAssert.equal(asyncFailed._tag, "Failure");
+
         const items = yield* client<{ id: number; name: string; flag: number }>`
         SELECT id, name, flag FROM items ORDER BY id ASC
       `;

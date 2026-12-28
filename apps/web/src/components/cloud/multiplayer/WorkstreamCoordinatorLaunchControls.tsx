@@ -38,6 +38,8 @@ export interface CoordinatorModelChoice {
   readonly isDefault: boolean;
 }
 
+const DEFAULT_MODEL_VALUE = "__default__";
+
 function modelChoiceKey(instanceId: ProviderInstanceId, model: string): string {
   return `${instanceId}::${model}`;
 }
@@ -110,20 +112,13 @@ export function useCoordinatorLaunchSelection(options?: {
   const storedModelKey = selectedEnvironmentId
     ? (manualModelKeyByEnv[selectedEnvironmentId] ?? null)
     : null;
-  const activeModel =
-    (storedModelKey ? modelChoices.find((choice) => choice.key === storedModelKey) : null) ??
-    modelChoices.find((choice) => choice.isDefault) ??
-    modelChoices[0] ??
-    null;
+  const explicitModelChoice = storedModelKey
+    ? (modelChoices.find((choice) => choice.key === storedModelKey) ?? null)
+    : null;
 
   const selectedEnvironment =
     connectedChoices.find((env) => env.environmentId === selectedEnvironmentId) ?? null;
 
-  // Only pass an explicit model override when the user chose one; otherwise let useLaunchOnTarget
-  // preserve project/environment defaults and configured reasoning options.
-  const explicitModelChoice = storedModelKey
-    ? (modelChoices.find((choice) => choice.key === storedModelKey) ?? null)
-    : null;
   const modelSelection: ModelSelection | null = explicitModelChoice
     ? {
         instanceId: explicitModelChoice.instanceId,
@@ -138,11 +133,18 @@ export function useCoordinatorLaunchSelection(options?: {
     setSelectedEnvironmentId: (environmentId: EnvironmentId) =>
       setManualEnvironmentId(environmentId),
     models: modelChoices,
-    selectedModelKey: activeModel?.key ?? null,
-    activeModel,
+    selectedModelKey: explicitModelChoice?.key ?? DEFAULT_MODEL_VALUE,
+    activeModel: explicitModelChoice,
     setSelectedModelKey: (key: string) => {
       if (!selectedEnvironmentId) return;
-      setManualModelKeyByEnv((prev) => ({ ...prev, [selectedEnvironmentId]: key }));
+      setManualModelKeyByEnv((prev) => {
+        if (key === DEFAULT_MODEL_VALUE) {
+          const next = { ...prev };
+          delete next[selectedEnvironmentId];
+          return next;
+        }
+        return { ...prev, [selectedEnvironmentId]: key };
+      });
     },
     modelSelection,
   };
@@ -173,10 +175,13 @@ export function WorkstreamCoordinatorLaunchControls({
     label: env.label,
   }));
 
-  const modelItems = models.map((model) => ({
-    value: model.key,
-    label: model.label,
-  }));
+  const modelItems = [
+    { value: DEFAULT_MODEL_VALUE, label: gt`Default` },
+    ...models.map((model) => ({
+      value: model.key,
+      label: model.label,
+    })),
+  ];
 
   return (
     <div
@@ -227,7 +232,7 @@ export function WorkstreamCoordinatorLaunchControls({
 
       {models.length > 0 ? (
         <Select
-          value={selectedModelKey ?? ""}
+          value={selectedModelKey}
           onValueChange={(value) => {
             if (value) setSelectedModelKey(value);
           }}
@@ -247,6 +252,13 @@ export function WorkstreamCoordinatorLaunchControls({
               <SelectGroupLabel>
                 <T>Model</T>
               </SelectGroupLabel>
+              <SelectItem value={DEFAULT_MODEL_VALUE}>
+                <span className="flex w-full min-w-0 items-center justify-between gap-2">
+                  <span className="min-w-0 truncate">
+                    <T>Default</T>
+                  </span>
+                </span>
+              </SelectItem>
               {models.map((model) => (
                 <SelectItem key={model.key} value={model.key}>
                   <span className="flex w-full min-w-0 items-center justify-between gap-2">

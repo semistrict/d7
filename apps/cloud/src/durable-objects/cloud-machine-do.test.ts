@@ -1,5 +1,9 @@
 import { AuthAccessTokenType } from "@t3tools/contracts/auth";
-import { OrchestrationV2ThreadProjectionJson } from "@t3tools/contracts/orchestrationV2";
+import {
+  ORCHESTRATION_V2_WS_METHODS,
+  OrchestrationV2ThreadProjectionJson,
+} from "@t3tools/contracts/orchestrationV2";
+import { WS_METHODS } from "@t3tools/contracts/rpc";
 import { ScheduledTask } from "@t3tools/contracts/scheduledTask";
 import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
@@ -1225,7 +1229,7 @@ describe("CloudMachineDO", () => {
     expect(nextCron).toBe(Date.UTC(2026, 0, 1, 9, 30, 0));
 
     // 3. Thread extension registers cross-thread, questions, delegation, and cron tools.
-    const alarms: number[] = [];
+    const alarms: Array<number | null> = [];
     let scheduledBroadcasts = 0;
     const threadExt = createCloudPiThreadExtension({
       env,
@@ -1274,8 +1278,15 @@ describe("CloudMachineDO", () => {
     }
 
     const schedTool = threadExt.tools!.find((t) => t.name === "schedule_task")!;
+    const badCronRes = await schedTool.execute(
+      { title: "Monthly check", prompt: "Run monthly", cronExpression: "0 0 1 * *" } as never,
+      {} as never,
+      {} as never,
+    );
+    expect(badCronRes.isError).toBe(true);
+
     const schedRes = await schedTool.execute(
-      { title: "Hourly check", prompt: "Run check", cronExpression: "0 * * * *" } as never,
+      { title: "Five min check", prompt: "Run check", cronExpression: "*/5 * * * *" } as never,
       {} as never,
       {} as never,
     );
@@ -1313,6 +1324,7 @@ describe("CloudMachineDO", () => {
       ),
     );
     expect(contractTasks).toHaveLength(1);
+    expect(contractTasks[0]?.schedule).toEqual({ type: "interval", everyMs: 300_000 });
 
     // Failed due task advances nextRunAt rather than repeating immediately in the past.
     const pastTs = Date.UTC(2026, 0, 1, 10, 0, 0);
@@ -1537,5 +1549,292 @@ describe("CloudMachineDO", () => {
     const closeTool = browserExt.tools!.find((t) => t.name === "preview_close")!;
     const closeRes = await closeTool.execute({} as never, {} as never, {} as never);
     expect(firstOutputText(closeRes as never)).toContain('"closed": true');
+
+    // Concurrent conversations keep isolated browser tabs.
+    const tabARes = await openTool.execute(
+      { url: "https://a.example" } as never,
+      { conversationId: "conv-a" } as never,
+      {} as never,
+    );
+    const tabBRes = await openTool.execute(
+      { url: "https://b.example" } as never,
+      { conversationId: "conv-b" } as never,
+      {} as never,
+    );
+    const tabA = JSON.parse(firstOutputText(tabARes as never)) as { tabId: string };
+    const tabB = JSON.parse(firstOutputText(tabBRes as never)) as { tabId: string };
+    expect(tabA.tabId).not.toBe(tabB.tabId);
+    const statusTool = browserExt.tools!.find((t) => t.name === "preview_status")!;
+    const statusA = JSON.parse(
+      firstOutputText(
+        (await statusTool.execute(
+          {} as never,
+          { conversationId: "conv-a" } as never,
+          {} as never,
+        )) as never,
+      ),
+    ) as { tabId: string; tabs: Array<{ tabId: string }> };
+    expect(statusA.tabId).toBe(tabA.tabId);
+    expect(statusA.tabs.map((t) => t.tabId)).toEqual([tabA.tabId]);
+  });
+
+  it("enforces RPC scope parity, thread/project commands, scheduled task RPCs, and full revoke cleanup", async () => {
+    const state = createDurableObjectState();
+    const connectivityEvents: Array<{ owner: string; machineId: string; online: boolean }> = [];
+    const env = makeTestEnv({
+      USER_PROFILE_DO: {
+        getByName: () => ({
+          listCachedOrgs: async () => [{ orgId: "org_1", isPersonal: false }],
+        }),
+      } as unknown as AppEnv["USER_PROFILE_DO"],
+      ORG_DO: {
+        getByName: () => ({
+          workstreamThreadsOf: async () => [],
+          handleMachineConnectivityChanged: async (
+            owner: string,
+            machineId: string,
+            online: boolean,
+          ) => {
+            connectivityEvents.push({ owner, machineId, online });
+          },
+        }),
+      } as unknown as AppEnv["ORG_DO"],
+    });
+
+    registerCloudMachineVmFactory(null);
+    const machine = new CloudMachineDO(state as unknown as DurableObjectState, env);
+    const machineId = `cloud-${"9".repeat(42)}`;
+    machine.enroll("usr_alice", "Dockyard Cloud", "env_cloud_parity", machineId);
+
+    // Without a registered VM, provider badge reflects Workers AI and /api/do/exec returns 503.
+    const noVmProvider = buildCloudPiServerProvider(env, { hasVm: false });
+    expect(noVmProvider.badgeLabel).toBe("Cloudflare Workers AI");
+    expect(noVmProvider.models.every((m) => m.capabilities === null)).toBe(true);
+
+    // Narrow read-only token matches shared RpcAuthorization (allows server.refreshProviders, denies providerAuth.subscribe).
+    const keyPair = await makeDpopKeyPair();
+    const readBootstrap = await machine.issueCredential("usr_alice", keyPair.thumbprint);
+    const tokenUrl = "https://d7.semistrict.com/oauth/token";
+    const readTokenRes = await machine.fetch(
+      new Request(tokenUrl, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          DPoP: await keyPair.sign({ method: "POST", url: tokenUrl }),
+        },
+        body: JSON.stringify({
+          subject_token: readBootstrap!.credential,
+          scope: "orchestration:read",
+        }),
+      }),
+    );
+    expect(readTokenRes.status).toBe(200);
+    const readToken = ((await readTokenRes.json()) as { access_token: string }).access_token;
+
+    const ticketUrl = "https://d7.semistrict.com/api/auth/websocket-ticket/rpc";
+    const readTicketRes = await machine.fetch(
+      new Request(ticketUrl, {
+        method: "POST",
+        headers: {
+          Authorization: `DPoP ${readToken}`,
+          DPoP: await keyPair.sign({ method: "POST", url: ticketUrl, accessToken: readToken }),
+        },
+      }),
+    );
+    const readTicket = ((await readTicketRes.json()) as { ticket: string }).ticket;
+    const wsBaseUrl = "https://d7.semistrict.com/ws";
+    const readWsUrl = `${wsBaseUrl}?wsTicket=${encodeURIComponent(readTicket)}`;
+    const readWsDpop = await keyPair.sign({
+      method: "GET",
+      url: wsBaseUrl,
+      accessToken: readTicket,
+    });
+    const readWs = await upgradeSocket(() =>
+      machine.fetch(
+        new Request(readWsUrl, {
+          headers: { Upgrade: "websocket", DPoP: readWsDpop },
+        }),
+      ),
+    );
+    const readServerWs = state.getWebSockets("rpc")[0]!;
+    await machine.webSocketMessage(
+      readServerWs,
+      JSON.stringify({ _tag: "Request", id: "r1", tag: "server.refreshProviders", payload: {} }),
+    );
+    await machine.webSocketMessage(
+      readServerWs,
+      JSON.stringify({
+        _tag: "Request",
+        id: "r2",
+        tag: "providerAuth.subscribe",
+        payload: { instanceId: "pi" },
+      }),
+    );
+    const readFrames = readWs.sent.map(
+      (raw) => JSON.parse(raw) as { requestId?: string; exit?: { _tag: string } },
+    );
+    expect(readFrames.find((f) => f.requestId === "r1")?.exit?._tag).toBe("Success");
+    expect(readFrames.find((f) => f.requestId === "r2")?.exit?._tag).toBe("Failure");
+
+    // Full-scope client exercises launchThread retry, project.create retry, mode updates, onlyIfUnused, and scheduledTasks RPCs.
+    const fullBootstrap = await machine.issueCredential("usr_alice", keyPair.thumbprint);
+    const fullTokenRes = await machine.fetch(
+      new Request(tokenUrl, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          DPoP: await keyPair.sign({ method: "POST", url: tokenUrl }),
+        },
+        body: JSON.stringify({ subject_token: fullBootstrap!.credential }),
+      }),
+    );
+    const fullToken = ((await fullTokenRes.json()) as { access_token: string }).access_token;
+
+    // /api/do/exec returns 503 when no VM factory is registered.
+    const execUrl = "https://d7.semistrict.com/api/do/exec";
+    const execRes = await machine.fetch(
+      new Request(execUrl, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `DPoP ${fullToken}`,
+          DPoP: await keyPair.sign({ method: "POST", url: execUrl, accessToken: fullToken }),
+        },
+        body: JSON.stringify({ cmd: "/bin/echo", args: ["hi"] }),
+      }),
+    );
+    expect(execRes.status).toBe(503);
+
+    const fullTicketRes = await machine.fetch(
+      new Request(ticketUrl, {
+        method: "POST",
+        headers: {
+          Authorization: `DPoP ${fullToken}`,
+          DPoP: await keyPair.sign({ method: "POST", url: ticketUrl, accessToken: fullToken }),
+        },
+      }),
+    );
+    const fullTicket = ((await fullTicketRes.json()) as { ticket: string }).ticket;
+    const fullWsUrl = `${wsBaseUrl}?wsTicket=${encodeURIComponent(fullTicket)}`;
+    const fullDpop = await keyPair.sign({
+      method: "GET",
+      url: wsBaseUrl,
+      accessToken: fullTicket,
+    });
+    const fullWs = await upgradeSocket(() =>
+      machine.fetch(
+        new Request(fullWsUrl, {
+          headers: { Upgrade: "websocket", DPoP: fullDpop },
+        }),
+      ),
+    );
+    const fullServerWs = state.getWebSockets("rpc").at(-1)!;
+    const rpcCall = async (id: string, tag: string, payload: Record<string, unknown>) => {
+      const before = fullWs.sent.length;
+      await machine.webSocketMessage(
+        fullServerWs,
+        JSON.stringify({ _tag: "Request", id, tag, payload }),
+      );
+      const added = fullWs.sent
+        .slice(before)
+        .map(
+          (raw) =>
+            JSON.parse(raw) as { requestId?: string; exit?: { _tag: string; value?: unknown } },
+        );
+      return added.find((f) => f.requestId === id)?.exit;
+    };
+
+    // Duplicate project.create with same commandId returns receipt instead of already-exists error.
+    const proj1 = await rpcCall("p1", ORCHESTRATION_V2_WS_METHODS.dispatchCommand, {
+      type: "project.create",
+      commandId: "cmd-proj-idemp",
+      projectId: "proj-idemp",
+      title: "Idempotent",
+      workspaceRoot: "/home/agent/idemp",
+    });
+    const proj2 = await rpcCall("p2", ORCHESTRATION_V2_WS_METHODS.dispatchCommand, {
+      type: "project.create",
+      commandId: "cmd-proj-idemp",
+      projectId: "proj-idemp",
+      title: "Idempotent",
+      workspaceRoot: "/home/agent/idemp",
+    });
+    expect(proj1?._tag).toBe("Success");
+    expect(proj2?._tag).toBe("Success");
+
+    // launchThread retry without threadId resumes the original thread ID.
+    const launch1 = await rpcCall("l1", ORCHESTRATION_V2_WS_METHODS.launchThread, {
+      commandId: "cmd-launch-retry",
+      projectId: "proj-idemp",
+      title: "Retry Thread",
+    });
+    const launch2 = await rpcCall("l2", ORCHESTRATION_V2_WS_METHODS.launchThread, {
+      commandId: "cmd-launch-retry",
+      projectId: "proj-idemp",
+      title: "Retry Thread",
+    });
+    expect(launch1).toMatchObject({ _tag: "Success" });
+    expect(launch2).toMatchObject({ _tag: "Success" });
+    const l1Val = launch1?.value as { threadId: string; resumed: boolean };
+    const l2Val = launch2?.value as { threadId: string; resumed: boolean };
+    expect(l1Val.resumed).toBe(false);
+    expect(l2Val.resumed).toBe(true);
+    expect(l2Val.threadId).toBe(l1Val.threadId);
+
+    // thread.interaction-mode.set and thread.model-selection.set succeed.
+    const modeRes = await rpcCall("m1", ORCHESTRATION_V2_WS_METHODS.dispatchCommand, {
+      type: "thread.interaction-mode.set",
+      commandId: "cmd-mode-plan",
+      threadId: l1Val.threadId,
+      interactionMode: "plan",
+    });
+    expect(modeRes?._tag).toBe("Success");
+
+    // getThreadTitles and searchThreads return schema-matching shapes.
+    const titlesRes = await rpcCall("t1", ORCHESTRATION_V2_WS_METHODS.getThreadTitles, {
+      threadIds: [l1Val.threadId],
+    });
+    expect(titlesRes?.value).toEqual({ [l1Val.threadId]: "Retry Thread" });
+    const searchRes = await rpcCall("s1", ORCHESTRATION_V2_WS_METHODS.searchThreads, {
+      query: "Retry",
+    });
+    expect(searchRes?.value).toMatchObject({ matches: [] });
+
+    // scheduledTasks.upsert -> setEnabled -> delete all work over RPC.
+    const upserted = await rpcCall("st1", WS_METHODS.scheduledTasksUpsert, {
+      title: "Cloud Cron",
+      prompt: "Check health",
+      enabled: true,
+      schedule: { type: "interval", everyMs: 300_000 },
+      projectId: "proj-idemp",
+      workspaceStrategy: { type: "root" },
+      modelSelection: {
+        instanceId: "pi",
+        model: "cloudflare/@cf/deepseek-ai/deepseek-v4.1-flash-1214",
+      },
+      runtimeMode: "full-access",
+      interactionMode: "default",
+    });
+    expect(upserted?._tag).toBe("Success");
+    const taskId = (upserted!.value as { task: { id: string } }).task.id;
+    const paused = await rpcCall("st2", WS_METHODS.scheduledTasksSetEnabled, {
+      id: taskId,
+      enabled: false,
+    });
+    expect(paused?._tag).toBe("Success");
+    expect((paused!.value as { task: { enabled: boolean } }).task.enabled).toBe(false);
+    const deleted = await rpcCall("st3", WS_METHODS.scheduledTasksDelete, { id: taskId });
+    expect(deleted?.value).toEqual({ id: taskId });
+
+    // Revoke signals offline to orgs and wipes persisted threads & tasks so re-enroll starts clean.
+    await machine.revoke("usr_alice");
+    expect(connectivityEvents).toEqual([{ owner: "usr_alice", machineId, online: false }]);
+    expect(machine.describe("usr_alice")).toBeNull();
+    expect(machine.enroll("usr_alice", "Dockyard Cloud", "env_cloud_fresh", machineId)).toBe(true);
+    const shellAfterRevoke = await machine.history("usr_alice", "shell");
+    const parsedShell = JSON.parse(new TextDecoder().decode(shellAfterRevoke!)) as {
+      threads: unknown[];
+    };
+    expect(parsedShell.threads).toHaveLength(0);
   });
 });

@@ -434,6 +434,7 @@ export class MachineDO extends DurableObject<AppEnv> {
     input: {
       readonly threadId: string;
       readonly workstreamId: string;
+      readonly orgId?: string;
       readonly title: string;
       readonly goal: string;
       readonly projectRepos: ReadonlyArray<string>;

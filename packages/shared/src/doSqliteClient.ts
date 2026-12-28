@@ -1,8 +1,10 @@
+import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Function from "effect/Function";
 import * as Layer from "effect/Layer";
 import * as Reactivity from "effect/reactivity/Reactivity";
+import * as Scheduler from "effect/Scheduler";
 import * as Client from "effect/sql/SqlClient";
 import type * as SqlConnection from "effect/sql/SqlConnection";
 import * as SqlError from "effect/sql/SqlError";
@@ -254,13 +256,18 @@ const make = Effect.fn("DoSqliteClient.make")(function* (config: DoSqliteClientC
     self: Effect.Effect<A, E, R>,
   ): Effect.Effect<A, E | SqlError.SqlError, R> =>
     Effect.context<R>().pipe(
-      Effect.flatMap((services) => {
+      Effect.flatMap((services): Effect.Effect<A, E | SqlError.SqlError, R> => {
         if (txDepth > 0) {
           return self;
         }
         const outcome: { value: Exit.Exit<A, E> | null } = { value: null };
-        let fellBackAsync = false;
-        const runFork = Effect.runForkWith(services);
+        let suspendedAsync = false;
+        const syncServices = Context.add(
+          Context.add(services, Scheduler.Scheduler, new Scheduler.MixedScheduler("sync")),
+          Scheduler.PreventSchedulerYield,
+          true,
+        );
+        const runFork = Effect.runForkWith(syncServices);
         try {
           transactionSync(() => {
             txDepth += 1;
@@ -269,7 +276,7 @@ const make = Effect.fn("DoSqliteClient.make")(function* (config: DoSqliteClientC
               const exit = fiber.pollUnsafe();
               if (exit === undefined) {
                 fiber.interruptUnsafe();
-                fellBackAsync = true;
+                suspendedAsync = true;
                 throw ROLLBACK_SENTINEL;
               }
               outcome.value = exit;
@@ -284,8 +291,15 @@ const make = Effect.fn("DoSqliteClient.make")(function* (config: DoSqliteClientC
           if (err !== ROLLBACK_SENTINEL) {
             return Effect.fail(wrapSqlError("withTransaction", err));
           }
-          if (fellBackAsync) {
-            return baseClient.withTransaction(self);
+          if (suspendedAsync) {
+            return Effect.fail(
+              wrapSqlError(
+                "withTransaction",
+                new Error(
+                  "Asynchronous effect suspended inside DO SQLite transactionSync; preload async work before entering withTransaction.",
+                ),
+              ),
+            );
           }
         }
         if (outcome.value === null) {

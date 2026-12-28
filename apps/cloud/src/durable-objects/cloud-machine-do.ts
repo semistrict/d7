@@ -5,17 +5,17 @@ import {
   AuthAccessTokenType,
   AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
-  AuthProvidersManageScope,
-  AuthSettingsWriteScope,
   AuthStandardClientScopes,
   AuthTerminalOperateScope,
   authScopeResponse,
   type AuthEnvironmentScope,
 } from "@t3tools/contracts/auth";
 import {
+  MessageId,
   RunId,
   ThreadId,
   TrimmedNonEmptyString,
+  TurnItemId,
   type IsoDateTime,
 } from "@t3tools/contracts/baseSchemas";
 import {
@@ -24,29 +24,34 @@ import {
   type Delivery,
 } from "@t3tools/contracts/dockyardProtocol";
 import {
-  ORCHESTRATION_V2_WS_METHODS,
   OrchestrationV2ShellSnapshotJson,
   OrchestrationV2ThreadProjectionJson,
 } from "@t3tools/contracts/orchestrationV2";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
-import type { ProviderUserInputAnswers } from "@t3tools/contracts/providerPolicy";
+import type {
+  ProviderInteractionMode,
+  ProviderUserInputAnswers,
+  RuntimeMode,
+} from "@t3tools/contracts/providerPolicy";
 import type { ProviderAuthMethod, ProviderAuthState } from "@t3tools/contracts/providerSetup";
-import { WS_METHODS } from "@t3tools/contracts/rpc";
 import type { DoSqlStorage } from "@t3tools/shared/doSqliteClient";
 import { DurableObject } from "cloudflare:workers";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
+import { requiredScopeForRpcMethod } from "../../../server/src/auth/RpcAuthorization.ts";
 import { DoAgentLoop, type DoAgentToolExec } from "../../../server/src/cloudflare/doAgentLoop.ts";
 import { makeDoServerCoreRuntime } from "../../../server/src/cloudflare/doRuntime.ts";
 import {
   CLOUD_DO_AUTH_DESCRIPTOR,
   dispatchCloudDoCommand,
   DoWsRpcHub,
+  executeCloudDoTurn,
   handleDoWsRpcMessage,
   makeCloudDoEnvironmentDescriptor,
   makeCloudDoServerConfig,
   reconcileCloudDoRunCompletion,
+  type CloudDoTurnIntent,
   type DoWsRpcContext,
   type DoWsRpcProviderAuthHandler,
   type DoWsRpcThreadLifecycleEvent,
@@ -83,10 +88,15 @@ import { createCloudPiForgeExtension } from "../lib/cloud-pi-forge-tools.ts";
 import {
   CLOUD_THREAD_TOOLS_MIGRATIONS,
   createCloudPiThreadExtension,
+  deleteCloudScheduledTaskRpc,
   listCloudScheduledTasks,
   nextCloudScheduledTaskWake,
+  runCloudScheduledTaskNowRpc,
   runDueCloudScheduledTasks,
+  setCloudScheduledTaskEnabledRpc,
   toContractScheduledTask,
+  upsertCloudScheduledTaskRpc,
+  type CloudScheduledTaskRpcDeps,
 } from "../lib/cloud-pi-thread-tools.ts";
 import { createCloudPiLinuxExtension } from "../lib/cloud-pi-tools.ts";
 import { createCloudPiWorkstreamExtension } from "../lib/cloud-pi-workstream-tools.ts";
@@ -139,6 +149,7 @@ interface ActiveTurnContext {
   readonly runId: string;
   readonly piSessionId: string;
   readonly canMutate: boolean;
+  readonly isLiveCaller: boolean;
   readonly onToolStart?: (call: { readonly name: string; readonly input: string }) => void;
   readonly onToolEnd?: (call: {
     readonly name: string;
@@ -148,6 +159,24 @@ interface ActiveTurnContext {
     readonly isError?: boolean;
   }) => void;
 }
+
+type DurablePiRunRow = {
+  readonly run_id: string;
+  readonly thread_id: string;
+  readonly pi_session_id: string;
+  readonly user_message_id: string | null;
+  readonly assistant_msg_id: string | null;
+  readonly assistant_item_id: string | null;
+  readonly run_ordinal: number;
+  readonly assistant_item_ordinal: number;
+  readonly prompt_text: string;
+  readonly model_selection_json: string | null;
+  readonly runtime_mode: string;
+  readonly interaction_mode: string;
+  readonly delivery_id: string | null;
+  readonly state: string;
+  readonly created_at: number;
+};
 
 const BOOTSTRAP_TTL_MS = 120_000;
 const ACCESS_TOKEN_TTL_MS = 3_600_000;
@@ -178,27 +207,12 @@ function parseValidatedScopes(
   return unique;
 }
 
-function requiredScopeForRpcTag(tag: string): AuthEnvironmentScope {
-  if (
-    tag === WS_METHODS.providerAuthStart ||
-    tag === WS_METHODS.providerAuthComplete ||
-    tag === WS_METHODS.providerAuthCancel ||
-    tag === WS_METHODS.providerAuthLogout ||
-    tag === WS_METHODS.serverRefreshProviders
-  ) {
-    return AuthProvidersManageScope;
+function requiredScopeForRpcTag(tag: string): AuthEnvironmentScope | null {
+  try {
+    return requiredScopeForRpcMethod(tag);
+  } catch {
+    return null;
   }
-  if (tag === WS_METHODS.serverUpdateSettings) {
-    return AuthSettingsWriteScope;
-  }
-  if (
-    tag === ORCHESTRATION_V2_WS_METHODS.dispatchCommand ||
-    tag === ORCHESTRATION_V2_WS_METHODS.launchThread ||
-    tag === WS_METHODS.projectsEnsureScratch
-  ) {
-    return AuthOrchestrationOperateScope;
-  }
-  return AuthOrchestrationReadScope;
 }
 
 type CollabRole = "owner" | "collaborate" | "view";
@@ -378,6 +392,27 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
           )`,
         ],
       },
+      {
+        id: "011_cloud_machine_durable_runs",
+        statements: [
+          `ALTER TABLE d7_cloud_do_active_pi_runs ADD COLUMN user_message_id TEXT`,
+          `ALTER TABLE d7_cloud_do_active_pi_runs ADD COLUMN assistant_msg_id TEXT`,
+          `ALTER TABLE d7_cloud_do_active_pi_runs ADD COLUMN assistant_item_id TEXT`,
+          `ALTER TABLE d7_cloud_do_active_pi_runs ADD COLUMN run_ordinal INTEGER NOT NULL DEFAULT 1`,
+          `ALTER TABLE d7_cloud_do_active_pi_runs ADD COLUMN assistant_item_ordinal INTEGER NOT NULL DEFAULT 2`,
+          `ALTER TABLE d7_cloud_do_active_pi_runs ADD COLUMN prompt_text TEXT NOT NULL DEFAULT ''`,
+          `ALTER TABLE d7_cloud_do_active_pi_runs ADD COLUMN model_selection_json TEXT`,
+          `ALTER TABLE d7_cloud_do_active_pi_runs ADD COLUMN runtime_mode TEXT NOT NULL DEFAULT 'full-access'`,
+          `ALTER TABLE d7_cloud_do_active_pi_runs ADD COLUMN interaction_mode TEXT NOT NULL DEFAULT 'default'`,
+          `ALTER TABLE d7_cloud_do_active_pi_runs ADD COLUMN delivery_id TEXT`,
+          `ALTER TABLE d7_cloud_do_active_pi_runs ADD COLUMN state TEXT NOT NULL DEFAULT 'submitted'`,
+          `CREATE TABLE IF NOT EXISTS d7_cloud_do_coordinator_orgs (
+            thread_id TEXT PRIMARY KEY,
+            org_id TEXT NOT NULL,
+            workstream_id TEXT NOT NULL
+          )`,
+        ],
+      },
     ]);
 
     if (typeof ctx.getWebSockets === "function") {
@@ -389,6 +424,7 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
       scheduleAlarm: (atMs) => this.#setAlarmSource("agent_loop", atMs),
       getApiKey: () => this.env.OPENAI_API_KEY,
       ...(this.env.OPENAI_BASE_URL ? { getBaseUrl: () => this.env.OPENAI_BASE_URL! } : {}),
+      hasVm: () => registeredVmFactory !== null,
       getVm: () => this.#getVm(),
       getHotbedEnv: () => ({
         ...(this.env.HOTBED_URL ? { HOTBED_URL: this.env.HOTBED_URL } : {}),
@@ -401,6 +437,7 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
     source: "pi" | "agent_loop" | "scheduled_tasks",
     atMs: number | null,
   ): Promise<void> {
+    if (!this.#machine) return;
     if (atMs === null || !Number.isFinite(atMs)) {
       this.ctx.storage.sql.exec("DELETE FROM d7_cloud_do_alarm_sources WHERE source = ?", source);
     } else {
@@ -414,6 +451,12 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
   }
 
   async #syncNextAlarm(): Promise<void> {
+    if (!this.#machine) {
+      if (typeof this.ctx.storage.deleteAlarm === "function") {
+        await this.ctx.storage.deleteAlarm();
+      }
+      return;
+    }
     const scheduledWake = nextCloudScheduledTaskWake(this.#sql);
     if (scheduledWake !== null) {
       this.ctx.storage.sql.exec(
@@ -450,7 +493,37 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
 
   #canMutateSession(conversationId?: string): boolean {
     const turn = this.#resolveTurnContext(conversationId);
-    return turn ? turn.canMutate : true;
+    return turn ? turn.canMutate : false;
+  }
+
+  #getWorkstreamOrgId(threadId: string): string | null {
+    const pinned = this.ctx.storage.sql
+      .exec<{ org_id: string }>(
+        "SELECT org_id FROM d7_cloud_do_coordinator_orgs WHERE thread_id = ? LIMIT 1",
+        threadId,
+      )
+      .toArray()[0]?.org_id;
+    if (pinned) return pinned;
+    return (
+      this.ctx.storage.sql
+        .exec<{ org_id: string }>(
+          "SELECT org_id FROM d7_cloud_do_workstream_threads WHERE thread_id = ? LIMIT 1",
+          threadId,
+        )
+        .toArray()[0]?.org_id ?? null
+    );
+  }
+
+  #scheduledTaskRpcDeps(machine: CloudMachineRow): CloudScheduledTaskRpcDeps {
+    return {
+      sql: this.#sql,
+      getServerRuntime: () => this.#ensureServerRuntime(),
+      getRpcContext: () => this.#makeRpcContext(machine),
+      defaultProjectId: "cloud-do-workspace",
+      getDefaultModelSelection: () => this.#defaultModelSelection(),
+      scheduleAlarm: (atMs) => this.#setAlarmSource("scheduled_tasks", atMs),
+      onScheduledTasksChanged: () => this.#broadcastScheduledTasks(),
+    };
   }
 
   #defaultModelSelection(): { readonly instanceId: string; readonly model: string } {
@@ -687,22 +760,31 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
   async #reportThreadToWorkstreamOrgs(event: DoWsRpcThreadLifecycleEvent): Promise<void> {
     const machine = this.#machine;
     if (!machine) return;
-    let orgRows = this.ctx.storage.sql
-      .exec<{ org_id: string }>(
-        "SELECT org_id FROM d7_cloud_do_workstream_threads WHERE thread_id = ?",
-        event.threadId,
-      )
-      .toArray();
-    if (orgRows.length === 0) {
+    const readOrgs = () =>
+      Array.from(
+        new Set([
+          ...this.ctx.storage.sql
+            .exec<{ org_id: string }>(
+              "SELECT org_id FROM d7_cloud_do_coordinator_orgs WHERE thread_id = ?",
+              event.threadId,
+            )
+            .toArray()
+            .map((r) => r.org_id),
+          ...this.ctx.storage.sql
+            .exec<{ org_id: string }>(
+              "SELECT org_id FROM d7_cloud_do_workstream_threads WHERE thread_id = ?",
+              event.threadId,
+            )
+            .toArray()
+            .map((r) => r.org_id),
+        ]),
+      );
+    let orgIds = readOrgs();
+    if (orgIds.length === 0) {
       await this.workstreamsChanged(machine.owner).catch(() => {});
-      orgRows = this.ctx.storage.sql
-        .exec<{ org_id: string }>(
-          "SELECT org_id FROM d7_cloud_do_workstream_threads WHERE thread_id = ?",
-          event.threadId,
-        )
-        .toArray();
+      orgIds = readOrgs();
     }
-    if (orgRows.length === 0) return;
+    if (orgIds.length === 0) return;
 
     const runtime = this.#ensureServerRuntime();
     const projection = await runtime.runPromise(
@@ -731,7 +813,7 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
     };
     const machineId = await this.#resolveMachineId(machine.owner);
     await Promise.allSettled(
-      orgRows.map(({ org_id }) => {
+      orgIds.map((org_id) => {
         const org = orgStub(this.env, org_id) as unknown as {
           recordWorkstreamThread: (
             owner: string,
@@ -851,19 +933,28 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
       deliveryId: delivery.id,
     });
 
-    // If this is a sequenced coordinator wake (`workstream:<wsId>:...:seq:<N>`), acknowledge it on OrgDO.
     const seqMatch = /:seq:(\d+)$/.exec(delivery.id);
     if (seqMatch?.[1]) {
       const upToSeq = Number.parseInt(seqMatch[1], 10);
       if (Number.isFinite(upToSeq)) {
-        const orgRows = this.ctx.storage.sql
-          .exec<{ org_id: string }>(
-            "SELECT org_id FROM d7_cloud_do_workstream_threads WHERE thread_id = ?",
-            threadId,
-          )
-          .toArray();
+        const orgIds = new Set<string>([
+          ...this.ctx.storage.sql
+            .exec<{ org_id: string }>(
+              "SELECT org_id FROM d7_cloud_do_coordinator_orgs WHERE thread_id = ?",
+              threadId,
+            )
+            .toArray()
+            .map((r) => r.org_id),
+          ...this.ctx.storage.sql
+            .exec<{ org_id: string }>(
+              "SELECT org_id FROM d7_cloud_do_workstream_threads WHERE thread_id = ?",
+              threadId,
+            )
+            .toArray()
+            .map((r) => r.org_id),
+        ]);
         await Promise.allSettled(
-          orgRows.map(({ org_id }) => {
+          [...orgIds].map((org_id) => {
             const org = orgStub(this.env, org_id) as unknown as {
               acknowledgeCoordinatorEvents?: (
                 wsId: string,
@@ -985,6 +1076,7 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
     input: {
       readonly threadId: string;
       readonly workstreamId: string;
+      readonly orgId?: string;
       readonly title: string;
       readonly goal: string;
       readonly projectRepos: ReadonlyArray<string>;
@@ -1048,6 +1140,33 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
         },
       });
       await this.workstreamsChanged(owner).catch(() => {});
+      const cachedOrgs = await userProfileStub(this.env, owner)
+        .listCachedOrgs()
+        .catch(() => []);
+      let pinnedOrgId = input.orgId?.trim() || this.#getWorkstreamOrgId(input.threadId);
+      if (!pinnedOrgId) {
+        for (const { orgId } of cachedOrgs) {
+          const exists = await orgStub(this.env, orgId)
+            .getWorkstream(input.workstreamId, {
+              userId: owner,
+              userLogin: owner,
+              canWrite: false,
+            })
+            .catch(() => null);
+          if (exists) {
+            pinnedOrgId = orgId;
+            break;
+          }
+        }
+      }
+      if (pinnedOrgId) {
+        this.ctx.storage.sql.exec(
+          "INSERT OR REPLACE INTO d7_cloud_do_coordinator_orgs (thread_id, org_id, workstream_id) VALUES (?, ?, ?)",
+          input.threadId,
+          pinnedOrgId,
+          input.workstreamId,
+        );
+      }
       await dispatchCloudDoCommand(rpcCtx, {
         type: "message.dispatch",
         commandId: `cmd-coord-msg-${crypto.randomUUID().slice(0, 12)}`,
@@ -1055,11 +1174,9 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
         text: input.prompt,
         modelSelection,
       });
-      const cachedOrgs = await userProfileStub(this.env, owner)
-        .listCachedOrgs()
-        .catch(() => []);
+      const ackOrgs = pinnedOrgId ? [{ orgId: pinnedOrgId }] : cachedOrgs;
       await Promise.allSettled(
-        cachedOrgs.map(({ orgId }) => {
+        ackOrgs.map(({ orgId }) => {
           const org = orgStub(this.env, orgId) as unknown as {
             handleCoordinatorStartAccepted?: (wsId: string, thrId: string) => Promise<void>;
           };
@@ -1107,21 +1224,111 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
   }
 
   async revoke(owner: string): Promise<void> {
-    if (this.#machine?.owner !== owner) return;
+    const machine = this.#machine;
+    if (!machine || machine.owner !== owner) return;
+    const machineId = await this.#resolveMachineId(owner);
+
+    // Signal offline to all orgs before removing enrollment so coordinator leases release cleanly.
+    const profileStub = this.env.USER_PROFILE_DO
+      ? (userProfileStub(this.env, owner) as {
+          listCachedOrgs?: () => Promise<ReadonlyArray<{ readonly orgId: string }>>;
+        })
+      : null;
+    const cachedOrgs =
+      typeof profileStub?.listCachedOrgs === "function"
+        ? await profileStub.listCachedOrgs().catch(() => [])
+        : [];
+    if (this.env.ORG_DO) {
+      await Promise.allSettled(
+        cachedOrgs.map(({ orgId }) => {
+          const org = orgStub(this.env, orgId) as {
+            handleMachineConnectivityChanged?: (
+              owner: string,
+              machineId: string,
+              online: boolean,
+            ) => Promise<void>;
+          };
+          return typeof org.handleMachineConnectivityChanged === "function"
+            ? org.handleMachineConnectivityChanged(owner, machineId, false)
+            : Promise.resolve();
+        }),
+      );
+    }
+
+    // Quiesce in-flight operations, auth flows, user question waiters, and sockets.
+    if (this.#activeAuthFlow) {
+      this.#activeAuthFlow.cancelled = true;
+      this.#activeAuthFlow = null;
+    }
+    this.#authState = null;
+    this.#pendingUserQuestions.clear();
+
+    const activePiRows = this.ctx.storage.sql
+      .exec<{ run_id: string; pi_session_id: string }>(
+        "SELECT run_id, pi_session_id FROM d7_cloud_do_active_pi_runs WHERE pi_session_id <> ''",
+      )
+      .toArray();
+    if (this.#piHarness) {
+      await Promise.allSettled(
+        activePiRows.map((row) =>
+          this.#piHarness!.session(row.pi_session_id)
+            .abort(row.run_id)
+            .catch(() => false),
+        ),
+      );
+    }
+    for (const run of this.#agentLoop.listRuns()) {
+      if (run.status === "queued" || run.status === "running") {
+        this.#agentLoop.stopRun(run.id);
+      }
+    }
+    this.#activeTurns.clear();
+    this.#activeSessionByThread.clear();
+
     for (const ws of this.ctx.getWebSockets()) {
+      this.#wsHub.removeSocket(ws);
       try {
         ws.close(4003, "Unlinked");
       } catch {
         // Ignore already-closed sockets.
       }
     }
+
+    this.#serverRuntime = null;
+    this.#piHarness = null;
+    this.#lifecycle = null;
+    this.#lifecycleStarted = false;
+    this.#vmPromise = null;
+
     this.ctx.storage.transactionSync(() => {
-      this.ctx.storage.sql.exec("DELETE FROM d7_cloud_machine");
-      this.ctx.storage.sql.exec("DELETE FROM d7_cloud_do_bootstrap");
-      this.ctx.storage.sql.exec("DELETE FROM d7_cloud_do_dpop_jti");
-      this.ctx.storage.sql.exec("DELETE FROM d7_cloud_do_ws_ticket");
+      const tables = this.ctx.storage.sql
+        .exec<{ name: string }>(
+          `SELECT name FROM sqlite_master
+           WHERE type = 'table'
+             AND name NOT LIKE 'sqlite_%'
+             AND name NOT LIKE '_cf_%'
+             AND name <> '_dockyard_migrations'
+             AND name <> 'effect_sql_migrations'`,
+        )
+        .toArray()
+        .map((r) => r.name);
+      let remaining = tables;
+      for (let pass = 0; pass < 3 && remaining.length > 0; pass++) {
+        const failed: Array<string> = [];
+        for (const name of remaining) {
+          const quoted = `"${name.replaceAll('"', '""')}"`;
+          try {
+            this.ctx.storage.sql.exec(`DELETE FROM ${quoted}`);
+          } catch {
+            failed.push(name);
+          }
+        }
+        remaining = failed;
+      }
     });
-    await this.ctx.storage.deleteAlarm();
+    if (typeof this.ctx.storage.deleteAlarm === "function") {
+      await this.ctx.storage.deleteAlarm();
+    }
   }
 
   #codexAuthMethods(): ReadonlyArray<ProviderAuthMethod> {
@@ -1168,7 +1375,12 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
     const machine = this.#machine;
     if (!machine) return;
     const cfg = makeCloudDoServerConfig(machine.environment_id, machine.label, {
-      providers: [buildCloudPiServerProvider(this.env, { sql: this.#sql })],
+      providers: [
+        buildCloudPiServerProvider(this.env, {
+          sql: this.#sql,
+          hasVm: registeredVmFactory !== null,
+        }),
+      ],
       settings: buildCloudPiServerSettings(),
     });
     this.#wsHub.broadcastServerConfig(cfg);
@@ -1554,6 +1766,7 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
                 };
               },
               getActiveThreadId,
+              getWorkstreamOrgId: (threadId) => this.#getWorkstreamOrgId(threadId),
               canMutate,
               onToolStart,
               onToolEnd,
@@ -1574,6 +1787,7 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
                 };
               },
               getActiveThreadId,
+              getWorkstreamOrgId: (threadId) => this.#getWorkstreamOrgId(threadId),
               canMutate,
               getDefaultModelSelection: () => this.#defaultModelSelection(),
               getServerRuntime: () => this.#ensureServerRuntime(),
@@ -1635,11 +1849,25 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
     return this.#piHarness;
   }
 
+  #isRunCancelling(runId: string): boolean {
+    const row = this.ctx.storage.sql
+      .exec<{ state: string }>(
+        "SELECT state FROM d7_cloud_do_active_pi_runs WHERE run_id = ?",
+        runId,
+      )
+      .toArray()[0];
+    return row?.state === "cancelling";
+  }
+
   async #runPiDurableTurn(input: DoWsRpcTurnInput): Promise<DoWsRpcTurnResult> {
     const trimmed = input.text.trim();
     const canMutate = input.interactionMode !== "plan" && input.runtimeMode !== "approval-required";
 
-    // Explicit `! <cmd>` shortcut runs directly in Linux 7.4 bash when mutations are permitted.
+    if (this.#isRunCancelling(String(input.runId))) {
+      return { text: "", aborted: true };
+    }
+
+    // Explicit `! <cmd>` shortcut runs directly in Linux 7.4 bash when available and mutable.
     if (trimmed.startsWith("!")) {
       if (!canMutate) {
         return {
@@ -1647,7 +1875,16 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
           failed: true,
         };
       }
+      if (!registeredVmFactory) {
+        return {
+          text: "Shell commands (`! <cmd>`) are unavailable because no Linux guest is attached to this cloud environment.",
+          failed: true,
+        };
+      }
       const vm = await this.#getVm();
+      if (this.#isRunCancelling(String(input.runId))) {
+        return { text: "", aborted: true };
+      }
       const command = trimmed.replace(/^!\s*/, "");
       const t0 = performance.now();
       const res = await vm.exec("/bin/bash", ["-c", command], {
@@ -1685,6 +1922,9 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
     }
 
     const harness = await this.#ensurePiHarness();
+    if (this.#isRunCancelling(String(input.runId))) {
+      return { text: "", aborted: true };
+    }
     const existingRow = this.ctx.storage.sql
       .exec<{ pi_session_id: string }>(
         "SELECT pi_session_id FROM d7_cloud_do_pi_sessions WHERE thread_id = ?",
@@ -1707,6 +1947,40 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
 
     await session.setModel({ provider: target.provider, id: target.id });
 
+    // Atomically claim transition pending -> submitted; abort if cancelled during async setup.
+    const claimed = this.ctx.storage.transactionSync(() => {
+      const existing = this.ctx.storage.sql
+        .exec<{ state: string }>(
+          "SELECT state FROM d7_cloud_do_active_pi_runs WHERE run_id = ?",
+          String(input.runId),
+        )
+        .toArray()[0];
+      if (existing) {
+        if (existing.state === "cancelling") return false;
+        this.ctx.storage.sql.exec(
+          "UPDATE d7_cloud_do_active_pi_runs SET pi_session_id = ?, state = 'submitted' WHERE run_id = ?",
+          session.id,
+          String(input.runId),
+        );
+        return true;
+      }
+      this.ctx.storage.sql.exec(
+        `INSERT INTO d7_cloud_do_active_pi_runs
+         (run_id, thread_id, pi_session_id, runtime_mode, interaction_mode, state, created_at)
+         VALUES (?, ?, ?, ?, ?, 'submitted', ?)`,
+        String(input.runId),
+        String(input.threadId),
+        session.id,
+        input.runtimeMode,
+        input.interactionMode,
+        Date.now(),
+      );
+      return true;
+    });
+    if (!claimed) {
+      return { text: "", aborted: true };
+    }
+
     let toolSeq = 0;
     const activeToolIds = new Map<string, string>();
     const turnCtx: ActiveTurnContext = {
@@ -1714,6 +1988,7 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
       runId: String(input.runId),
       piSessionId: session.id,
       canMutate,
+      isLiveCaller: true,
       onToolStart: (call) => {
         const id = `${input.runId}-t${++toolSeq}`;
         activeToolIds.set(call.input, id);
@@ -1741,13 +2016,6 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
       piSessionId: session.id,
       runId: String(input.runId),
     });
-    this.ctx.storage.sql.exec(
-      "INSERT OR REPLACE INTO d7_cloud_do_active_pi_runs (run_id, thread_id, pi_session_id, created_at) VALUES (?, ?, ?, ?)",
-      String(input.runId),
-      String(input.threadId),
-      session.id,
-      Date.now(),
-    );
 
     let lastStreamed = "";
     let lastFailureDetail = "";
@@ -1808,81 +2076,174 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
       }
       return { text: response.text || lastStreamed || "(completed)" };
     } finally {
-      this.#activeTurns.delete(session.id);
+      if (this.#activeTurns.get(session.id)?.runId === String(input.runId)) {
+        this.#activeTurns.delete(session.id);
+      }
       const currentForThread = this.#activeSessionByThread.get(String(input.threadId));
       if (currentForThread?.runId === String(input.runId)) {
         this.#activeSessionByThread.delete(String(input.threadId));
       }
-      this.ctx.storage.sql.exec(
-        "DELETE FROM d7_cloud_do_active_pi_runs WHERE run_id = ?",
-        String(input.runId),
-      );
       await watchHandle?.stop().catch(() => {});
+    }
+  }
+
+  #rehydrateActivePiTurns(): void {
+    const rows = this.ctx.storage.sql
+      .exec<DurablePiRunRow>(
+        "SELECT * FROM d7_cloud_do_active_pi_runs WHERE state = 'submitted' AND pi_session_id <> ''",
+      )
+      .toArray();
+    for (const row of rows) {
+      if (this.#activeTurns.has(row.pi_session_id)) continue;
+      const canMutate = row.interaction_mode !== "plan" && row.runtime_mode !== "approval-required";
+      this.#activeTurns.set(row.pi_session_id, {
+        threadId: row.thread_id,
+        runId: row.run_id,
+        piSessionId: row.pi_session_id,
+        canMutate,
+        isLiveCaller: false,
+      });
+      if (!this.#activeSessionByThread.has(row.thread_id)) {
+        this.#activeSessionByThread.set(row.thread_id, {
+          piSessionId: row.pi_session_id,
+          runId: row.run_id,
+        });
+      }
     }
   }
 
   async #reconcileOrphanedPiRuns(machine: CloudMachineRow): Promise<void> {
     const rows = this.ctx.storage.sql
-      .exec<{ run_id: string; thread_id: string; pi_session_id: string }>(
-        "SELECT run_id, thread_id, pi_session_id FROM d7_cloud_do_active_pi_runs",
-      )
+      .exec<DurablePiRunRow>("SELECT * FROM d7_cloud_do_active_pi_runs ORDER BY created_at ASC")
       .toArray();
     if (rows.length === 0) return;
     const rpcCtx = this.#makeRpcContext(machine);
     const harness = await this.#ensurePiHarness();
     for (const row of rows) {
-      if (this.#activeTurns.has(row.pi_session_id)) continue;
+      const liveEntry = row.pi_session_id ? this.#activeTurns.get(row.pi_session_id) : undefined;
+      if (liveEntry?.isLiveCaller && liveEntry.runId === row.run_id) continue;
+
+      const assistantMessageId = row.assistant_msg_id
+        ? MessageId.make(row.assistant_msg_id)
+        : undefined;
+      const assistantItemId = row.assistant_item_id
+        ? TurnItemId.make(row.assistant_item_id)
+        : undefined;
+
       try {
-        const session = harness.session(row.pi_session_id) as unknown as {
-          getLive?: () => Promise<LiveState | undefined>;
-          getMessages?: () => Promise<Array<{ role?: string; content?: unknown }>>;
-        };
-        const live =
-          typeof session.getLive === "function"
-            ? await session.getLive().catch(() => undefined)
-            : undefined;
-        if (live?.run) {
-          // Still actively running inside PiDurable; keep tracking until a later alarm.
+        if (row.state === "cancelling") {
+          if (row.pi_session_id) {
+            await harness
+              .session(row.pi_session_id)
+              .abort(row.run_id)
+              .catch(() => false);
+          }
+          await reconcileCloudDoRunCompletion(rpcCtx, {
+            threadId: ThreadId.make(row.thread_id),
+            runId: RunId.make(row.run_id),
+            text: "",
+            status: "interrupted",
+            ...(assistantMessageId ? { assistantMessageId } : {}),
+            ...(assistantItemId ? { assistantItemId } : {}),
+            assistantItemOrdinal: row.assistant_item_ordinal,
+          });
+          if (row.pi_session_id && this.#activeTurns.get(row.pi_session_id)?.runId === row.run_id) {
+            this.#activeTurns.delete(row.pi_session_id);
+          }
           continue;
         }
-        const failure = live?.runFailure as
-          | { detail?: string; error?: string; reason?: string }
-          | undefined;
-        let finalText = "";
-        if (typeof session.getMessages === "function") {
-          const msgs = await session.getMessages().catch(() => []);
-          const lastAsst = [...msgs].reverse().find((m) => m.role === "assistant");
-          if (typeof lastAsst?.content === "string") {
-            finalText = lastAsst.content;
-          } else if (Array.isArray(lastAsst?.content)) {
-            finalText = (lastAsst.content as Array<{ type?: string; text?: string }>)
-              .filter((p) => p.type === "text" && typeof p.text === "string")
-              .map((p) => p.text!)
-              .join("\n");
+
+        if (row.state === "pending") {
+          const defaultSel = this.#defaultModelSelection();
+          let parsedSel: CloudDoTurnIntent["modelSelection"] = {
+            instanceId: ProviderInstanceId.make(defaultSel.instanceId),
+            model: defaultSel.model,
+          };
+          if (row.model_selection_json) {
+            try {
+              const raw = JSON.parse(row.model_selection_json) as {
+                instanceId?: string;
+                model?: string;
+                options?: ReadonlyArray<{ readonly id: string; readonly value: string | boolean }>;
+              };
+              if (raw.model) {
+                parsedSel = {
+                  instanceId: ProviderInstanceId.make(raw.instanceId || defaultSel.instanceId),
+                  model: raw.model,
+                  ...(raw.options ? { options: raw.options } : {}),
+                };
+              }
+            } catch {
+              // Fall back to default model selection.
+            }
           }
+          const intent: CloudDoTurnIntent = {
+            threadId: ThreadId.make(row.thread_id),
+            runId: RunId.make(row.run_id),
+            runOrdinal: row.run_ordinal,
+            assistantItemOrdinal: row.assistant_item_ordinal,
+            userMessageId: MessageId.make(row.user_message_id ?? `msg-usr-${row.run_id}`),
+            assistantMessageId: assistantMessageId ?? MessageId.make(`msg-asst-${row.run_id}`),
+            assistantItemId: assistantItemId ?? TurnItemId.make(`item-asst-${row.run_id}`),
+            text: row.prompt_text,
+            modelSelection: parsedSel,
+            runtimeMode: row.runtime_mode as RuntimeMode,
+            interactionMode: row.interaction_mode as ProviderInteractionMode,
+            deliveryId: row.delivery_id,
+          };
+          void this.#wsHub.enqueueThreadWork(row.thread_id, () =>
+            executeCloudDoTurn(rpcCtx, intent),
+          );
+          continue;
         }
-        const status = failure ? "failed" : "completed";
-        if (!finalText && failure) {
-          finalText = `PiDurable turn ended (${failure.reason ?? "failed"}): ${failure.detail ?? failure.error ?? ""}`;
+
+        if (!row.pi_session_id) continue;
+        const pendingOps = await harness.pending({ session: row.pi_session_id });
+        if (pendingOps.some((op) => op.operationId === row.run_id)) {
+          // Operation is still running inside PiDurable; keep tracking until a later alarm.
+          continue;
+        }
+        const opResult = await harness
+          .session(row.pi_session_id)
+          .wait(row.run_id, AbortSignal.timeout(1_000));
+        let status: "completed" | "failed" | "interrupted";
+        let finalText = opResult.text ?? "";
+        if (opResult.status === "done") {
+          status = "completed";
+        } else if (opResult.reason === "aborted" || opResult.reason === "cancelled") {
+          status = "interrupted";
+        } else {
+          status = "failed";
+          if (!finalText) {
+            finalText = `PiDurable turn ended (${opResult.reason ?? opResult.status}).`;
+          }
         }
         await reconcileCloudDoRunCompletion(rpcCtx, {
           threadId: ThreadId.make(row.thread_id),
           runId: RunId.make(row.run_id),
-          text: finalText || "(completed)",
+          text: finalText,
           status,
+          ...(assistantMessageId ? { assistantMessageId } : {}),
+          ...(assistantItemId ? { assistantItemId } : {}),
+          assistantItemOrdinal: row.assistant_item_ordinal,
         });
-        this.ctx.storage.sql.exec(
-          "DELETE FROM d7_cloud_do_active_pi_runs WHERE run_id = ?",
-          row.run_id,
-        );
+        if (this.#activeTurns.get(row.pi_session_id)?.runId === row.run_id) {
+          this.#activeTurns.delete(row.pi_session_id);
+        }
+        if (this.#activeSessionByThread.get(row.thread_id)?.runId === row.run_id) {
+          this.#activeSessionByThread.delete(row.thread_id);
+        }
       } catch {
-        // Retry reconciliation on next alarm if session inspection transiently fails.
+        // Retry reconciliation on next alarm if PiDurable inspection transiently fails.
       }
     }
   }
 
   override async alarm(): Promise<void> {
     const now = Date.now();
+    const machine = this.#machine;
+    if (!machine) return;
+
     const hasPiAlarm =
       this.ctx.storage.sql
         .exec<{ source: string }>(
@@ -1897,6 +2258,8 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
 
     if (this.#lifecycle || hasPiAlarm || hasActivePiRuns) {
       this.ctx.storage.sql.exec("DELETE FROM d7_cloud_do_alarm_sources WHERE source = 'pi'");
+      // Rehydrate active turn contexts BEFORE Lifecycle runs any resumed tools.
+      this.#rehydrateActivePiTurns();
       await this.#ensurePiHarness();
       await this.#lifecycle!.alarm();
     }
@@ -1904,18 +2267,15 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
     this.ctx.storage.sql.exec("DELETE FROM d7_cloud_do_alarm_sources WHERE source = 'agent_loop'");
     await this.#agentLoop.stepNext();
 
-    const machine = this.#machine;
-    if (machine) {
-      if (hasActivePiRuns) {
-        await this.#reconcileOrphanedPiRuns(machine);
-      }
-      await runDueCloudScheduledTasks({
-        sql: this.#sql,
-        runtime: this.#ensureServerRuntime(),
-        rpcCtx: this.#makeRpcContext(machine),
-        onScheduledTasksChanged: () => this.#broadcastScheduledTasks(),
-      }).catch(() => null);
+    if (hasActivePiRuns) {
+      await this.#reconcileOrphanedPiRuns(machine);
     }
+    await runDueCloudScheduledTasks({
+      sql: this.#sql,
+      runtime: this.#ensureServerRuntime(),
+      rpcCtx: this.#makeRpcContext(machine),
+      onScheduledTasksChanged: () => this.#broadcastScheduledTasks(),
+    }).catch(() => null);
 
     await this.#syncNextAlarm();
   }
@@ -2071,31 +2431,72 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
       agentLoop: this.#agentLoop,
       getVm: () => this.#getVm(),
       getApiKey: () => this.env.OPENAI_API_KEY,
-      getProviders: () => [buildCloudPiServerProvider(this.env, { sql: this.#sql })],
+      getProviders: () => [
+        buildCloudPiServerProvider(this.env, {
+          sql: this.#sql,
+          hasVm: registeredVmFactory !== null,
+        }),
+      ],
       getDefaultModelSelection: () => this.#defaultModelSelection(),
       getSettings: () => buildCloudPiServerSettings(),
       providerAuth: this.#providerAuthHandler(),
       runTurn: (turnInput) => this.#runPiDurableTurn(turnInput),
+      onTurnCommitted: (intent) => {
+        this.ctx.storage.sql.exec(
+          `INSERT OR REPLACE INTO d7_cloud_do_active_pi_runs
+           (run_id, thread_id, pi_session_id, user_message_id, assistant_msg_id, assistant_item_id, run_ordinal, assistant_item_ordinal, prompt_text, model_selection_json, runtime_mode, interaction_mode, delivery_id, state, created_at)
+           VALUES (?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)`,
+          String(intent.runId),
+          String(intent.threadId),
+          String(intent.userMessageId),
+          String(intent.assistantMessageId),
+          String(intent.assistantItemId),
+          intent.runOrdinal,
+          intent.assistantItemOrdinal,
+          intent.text,
+          JSON.stringify(intent.modelSelection),
+          intent.runtimeMode,
+          intent.interactionMode,
+          intent.deliveryId ?? null,
+          Date.now(),
+        );
+      },
+      onTurnFinalized: (runId) => {
+        this.ctx.storage.sql.exec(
+          "DELETE FROM d7_cloud_do_active_pi_runs WHERE run_id = ?",
+          String(runId),
+        );
+      },
+      ensureRecoveryAlarm: () => this.#setAlarmSource("pi", Date.now() + 10_000),
       abortRun: async (threadId, runId) => {
-        const active = this.#activeSessionByThread.get(String(threadId));
-        if (runId && active && active.runId !== String(runId)) return false;
-        const sessionId =
-          active?.piSessionId ??
-          this.ctx.storage.sql
-            .exec<{ pi_session_id: string }>(
-              "SELECT pi_session_id FROM d7_cloud_do_pi_sessions WHERE thread_id = ?",
-              String(threadId),
-            )
-            .toArray()[0]?.pi_session_id;
-        if (!sessionId || !this.#piHarness) return false;
-        const session = this.#piHarness.session(sessionId) as unknown as {
-          abort?: () => Promise<void>;
-        };
-        if (typeof session.abort === "function") {
-          await session.abort().catch(() => {});
+        const row = runId
+          ? this.ctx.storage.sql
+              .exec<{ run_id: string; pi_session_id: string; state: string }>(
+                "SELECT run_id, pi_session_id, state FROM d7_cloud_do_active_pi_runs WHERE thread_id = ? AND run_id = ?",
+                String(threadId),
+                String(runId),
+              )
+              .toArray()[0]
+          : this.ctx.storage.sql
+              .exec<{ run_id: string; pi_session_id: string; state: string }>(
+                "SELECT run_id, pi_session_id, state FROM d7_cloud_do_active_pi_runs WHERE thread_id = ? ORDER BY created_at DESC LIMIT 1",
+                String(threadId),
+              )
+              .toArray()[0];
+        if (!row) return false;
+
+        this.ctx.storage.sql.exec(
+          "UPDATE d7_cloud_do_active_pi_runs SET state = 'cancelling' WHERE run_id = ?",
+          row.run_id,
+        );
+        if (row.state === "pending" || !row.pi_session_id) {
           return true;
         }
-        return false;
+        const harness = await this.#ensurePiHarness();
+        const aborted = await harness.session(row.pi_session_id).abort(row.run_id);
+        if (aborted) return true;
+        const stillPending = await harness.pending({ session: row.pi_session_id });
+        return !stillPending.some((op) => op.operationId === row.run_id);
       },
       onThreadLifecycle: (event) => {
         const work = Promise.allSettled([
@@ -2144,9 +2545,22 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
         if (typeof ws.deserializeAttachment !== "function") return true;
         const att = ws.deserializeAttachment() as { grantedScopes?: ReadonlyArray<string> } | null;
         if (!att || !Array.isArray(att.grantedScopes)) return true;
-        return att.grantedScopes.includes(requiredScopeForRpcTag(tag));
+        const required = requiredScopeForRpcTag(tag);
+        if (!required) return false;
+        return att.grantedScopes.includes(required);
       },
       getScheduledTasks: () => this.#listContractScheduledTasks(),
+      scheduledTasks: {
+        list: () => this.#listContractScheduledTasks(),
+        upsert: (payload) =>
+          upsertCloudScheduledTaskRpc(this.#scheduledTaskRpcDeps(machine), payload),
+        setEnabled: (payload) =>
+          setCloudScheduledTaskEnabledRpc(this.#scheduledTaskRpcDeps(machine), payload),
+        delete: (payload) =>
+          deleteCloudScheduledTaskRpc(this.#scheduledTaskRpcDeps(machine), payload),
+        runNow: (payload) =>
+          runCloudScheduledTaskNowRpc(this.#scheduledTaskRpcDeps(machine), payload),
+      },
       hub: this.#wsHub,
     };
   }
@@ -2536,6 +2950,15 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
     if (url.pathname === "/api/do/exec" && request.method === "POST") {
       if (!hasScope(AuthTerminalOperateScope) && !hasScope(AuthOrchestrationOperateScope)) {
         return Response.json({ error: "insufficient_scope" }, { status: 403 });
+      }
+      if (!registeredVmFactory) {
+        return Response.json(
+          {
+            error: "linux_guest_unavailable",
+            message: "No Linux guest bundle is attached to this cloud environment.",
+          },
+          { status: 503 },
+        );
       }
       const body = (await request.json().catch(() => null)) as {
         cmd?: string;

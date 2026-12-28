@@ -18,6 +18,7 @@ export interface DoAgentLoopConfig {
   readonly getBaseUrl?: () => string;
   readonly getModel?: () => string;
   readonly getVm: () => Promise<DoAgentToolExec>;
+  readonly hasVm?: () => boolean;
   readonly getHotbedEnv?: () => Record<string, string>;
   readonly onEvent?: (event: DoAgentRunEvent) => void;
   readonly fetch?: typeof globalThis.fetch;
@@ -198,6 +199,13 @@ export class DoAgentLoop {
     return rows.length > 0;
   }
 
+  #isRunActive(id: string): boolean {
+    const rows = this.#cfg.sql
+      .exec(`SELECT status FROM d7_do_agent_runs WHERE id = ?`, id)
+      .toArray() as unknown as Array<{ status: string }>;
+    return rows[0]?.status === "running" || rows[0]?.status === "queued";
+  }
+
   /** Called from the Durable Object `alarm()` handler (or directly in tests) to advance one step. */
   async stepNext(): Promise<boolean> {
     const active = this.#cfg.sql
@@ -227,11 +235,12 @@ export class DoAgentLoop {
     }
 
     this.#cfg.sql.exec(
-      `UPDATE d7_do_agent_runs SET status = 'running', step_count = ?, updated_at = ? WHERE id = ?`,
+      `UPDATE d7_do_agent_runs SET status = 'running', step_count = ?, updated_at = ? WHERE id = ? AND status IN ('queued', 'running')`,
       nextStep,
       nowMs(),
       run.id,
     );
+    if (!this.#isRunActive(run.id)) return scheduleIfMorePending();
     this.#cfg.onEvent?.({
       type: "step_started",
       runId: run.id,
@@ -250,6 +259,7 @@ export class DoAgentLoop {
     const messages = JSON.parse(run.messages_json) as OpenAiMessage[];
     const baseUrl = (this.#cfg.getBaseUrl?.() ?? "https://api.openai.com/v1").replace(/\/+$/, "");
     const fetchFn = this.#cfg.fetch ?? globalThis.fetch.bind(globalThis);
+    const vmAvailable = this.#cfg.hasVm ? this.#cfg.hasVm() : true;
 
     try {
       const res = await fetchFn(`${baseUrl}/chat/completions`, {
@@ -261,9 +271,10 @@ export class DoAgentLoop {
         body: JSON.stringify({
           model: run.model,
           messages,
-          tools: AGENT_TOOLS,
+          ...(vmAvailable ? { tools: AGENT_TOOLS } : {}),
         }),
       });
+      if (!this.#isRunActive(run.id)) return scheduleIfMorePending();
       if (!res.ok) {
         const errText = await res.text().catch(() => `HTTP ${res.status}`);
         throw new Error(`LLM request failed (${res.status}): ${errText.slice(0, 400)}`);
@@ -271,6 +282,7 @@ export class DoAgentLoop {
       const data = (await res.json()) as {
         choices?: Array<{ message?: OpenAiMessage }>;
       };
+      if (!this.#isRunActive(run.id)) return scheduleIfMorePending();
       const assistant = data.choices?.[0]?.message;
       if (!assistant) throw new Error("LLM returned no choices");
       messages.push(assistant);
@@ -286,19 +298,21 @@ export class DoAgentLoop {
 
       const toolCalls = assistant.tool_calls ?? [];
       if (toolCalls.length === 0) {
-        this.#finish(run.id, "completed", JSON.stringify(messages), nextStep, null);
-        this.#cfg.onEvent?.({
-          type: "completed",
-          runId: run.id,
-          threadId: run.thread_id,
-          finalText: assistant.content ?? "",
-        });
+        if (this.#finish(run.id, "completed", JSON.stringify(messages), nextStep, null)) {
+          this.#cfg.onEvent?.({
+            type: "completed",
+            runId: run.id,
+            threadId: run.thread_id,
+            finalText: assistant.content ?? "",
+          });
+        }
         return scheduleIfMorePending();
       }
 
-      const vm = await this.#cfg.getVm();
+      const vm = vmAvailable ? await this.#cfg.getVm() : null;
       const hotbedEnv = this.#cfg.getHotbedEnv?.() ?? {};
       for (const tc of toolCalls) {
+        if (!this.#isRunActive(run.id)) return scheduleIfMorePending();
         const parsedArgs = JSON.parse(tc.function.arguments || "{}") as Record<string, unknown>;
         this.#cfg.onEvent?.({
           type: "tool_call",
@@ -310,17 +324,22 @@ export class DoAgentLoop {
 
         let output = "";
         let exitCode = 0;
-        if (tc.function.name === "bash") {
+        if (tc.function.name === "bash" && vm) {
           const command = String(parsedArgs.command ?? "");
           const cwd = typeof parsedArgs.cwd === "string" ? parsedArgs.cwd : "/home/agent/workspace";
           const timeout = typeof parsedArgs.timeoutMs === "number" ? parsedArgs.timeoutMs : 30_000;
           const r = await vm.exec("/bin/bash", ["-c", command], { cwd, env: hotbedEnv, timeout });
           exitCode = r.exitCode ?? 1;
           output = (r.stdout + (r.stderr ? `\n[stderr]\n${r.stderr}` : "")).slice(0, 64 * 1024);
+        } else if (tc.function.name === "bash") {
+          exitCode = 127;
+          output = "Linux guest is not available on this cloud environment.";
         } else {
           exitCode = 127;
           output = `unknown tool: ${tc.function.name}`;
         }
+
+        if (!this.#isRunActive(run.id)) return scheduleIfMorePending();
 
         this.#cfg.onEvent?.({
           type: "tool_result",
@@ -340,21 +359,23 @@ export class DoAgentLoop {
 
       // Persist tool results before scheduling the next durable alarm turn.
       this.#cfg.sql.exec(
-        `UPDATE d7_do_agent_runs SET messages_json = ?, updated_at = ? WHERE id = ?`,
+        `UPDATE d7_do_agent_runs SET messages_json = ?, updated_at = ? WHERE id = ? AND status IN ('queued', 'running')`,
         JSON.stringify(messages),
         nowMs(),
         run.id,
       );
       return scheduleIfMorePending();
     } catch (err) {
+      if (!this.#isRunActive(run.id)) return scheduleIfMorePending();
       const message = err instanceof Error ? err.message : String(err);
-      this.#finish(run.id, "failed", JSON.stringify(messages), nextStep, message);
-      this.#cfg.onEvent?.({
-        type: "failed",
-        runId: run.id,
-        threadId: run.thread_id,
-        error: message,
-      });
+      if (this.#finish(run.id, "failed", JSON.stringify(messages), nextStep, message)) {
+        this.#cfg.onEvent?.({
+          type: "failed",
+          runId: run.id,
+          threadId: run.thread_id,
+          error: message,
+        });
+      }
       return scheduleIfMorePending();
     }
   }
@@ -365,15 +386,18 @@ export class DoAgentLoop {
     messagesJson: string,
     stepCount: number,
     lastError: string | null,
-  ): void {
-    this.#cfg.sql.exec(
-      `UPDATE d7_do_agent_runs SET status = ?, messages_json = ?, step_count = ?, last_error = ?, updated_at = ? WHERE id = ?`,
-      status,
-      messagesJson,
-      stepCount,
-      lastError,
-      nowMs(),
-      id,
-    );
+  ): boolean {
+    const updated = this.#cfg.sql
+      .exec(
+        `UPDATE d7_do_agent_runs SET status = ?, messages_json = ?, step_count = ?, last_error = ?, updated_at = ? WHERE id = ? AND status IN ('queued', 'running') RETURNING id`,
+        status,
+        messagesJson,
+        stepCount,
+        lastError,
+        nowMs(),
+        id,
+      )
+      .toArray();
+    return updated.length > 0;
   }
 }

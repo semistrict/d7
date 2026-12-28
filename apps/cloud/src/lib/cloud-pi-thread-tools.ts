@@ -17,8 +17,9 @@ import type { OrchestrationV2UserInputQuestion } from "@t3tools/contracts/orches
 import type { ProviderUserInputAnswers } from "@t3tools/contracts/providerPolicy";
 import type { DoSqlStorage } from "@t3tools/shared/doSqliteClient";
 import * as Effect from "effect/Effect";
-import { orgStub, userProfileStub, type AppEnv } from "../env.ts";
+import { userProfileStub, type AppEnv } from "../env.ts";
 import { isCloudMachineId, machineStub } from "../http/machines.ts";
+import { resolveCloudWorkstreamOrgCaller } from "./cloud-pi-workstream-tools.ts";
 import type { makeDoServerCoreRuntime } from "../../../server/src/cloudflare/doRuntime.ts";
 import {
   dispatchCloudDoCommand,
@@ -39,11 +40,12 @@ export interface CloudPiThreadHost {
     readonly machineId: string;
   } | null;
   readonly getActiveThreadId: (conversationId?: string) => string | null;
+  readonly getWorkstreamOrgId?: (threadId: string) => string | null;
   readonly canMutate?: (conversationId?: string) => boolean;
   readonly getDefaultModelSelection?: () => { readonly instanceId: string; readonly model: string };
   readonly getServerRuntime: () => ReturnType<typeof makeDoServerCoreRuntime>;
   readonly getRpcContext: () => DoWsRpcContext | null;
-  readonly scheduleAlarm: (atMs: number) => Promise<void>;
+  readonly scheduleAlarm: (atMs: number | null) => Promise<void>;
   readonly onScheduledTasksChanged?: () => void;
   readonly waitForUserInputAnswer?: (
     threadId: string,
@@ -69,6 +71,8 @@ export interface CloudScheduledTaskRow {
   readonly title: string;
   readonly prompt: string;
   readonly thread_id: string | null;
+  readonly thread_mode?: "new_thread" | "continue" | "fresh_session" | null;
+  readonly last_thread_id?: string | null;
   readonly schedule_kind: "cron" | "interval" | "once";
   readonly cron_expression: string | null;
   readonly interval_minutes: number | null;
@@ -185,6 +189,14 @@ export const CLOUD_THREAD_TOOLS_MIGRATIONS = [
       `ALTER TABLE d7_cloud_do_thread_questions ADD COLUMN from_environment_id TEXT`,
     ],
   },
+  {
+    id: "010_cloud_machine_thread_tools_v3",
+    statements: [
+      `ALTER TABLE d7_cloud_do_scheduled_tasks ADD COLUMN thread_mode TEXT NOT NULL DEFAULT 'new_thread'`,
+      `ALTER TABLE d7_cloud_do_scheduled_tasks ADD COLUMN last_thread_id TEXT`,
+      `UPDATE d7_cloud_do_scheduled_tasks SET thread_mode = 'continue' WHERE thread_id IS NOT NULL`,
+    ],
+  },
 ] as const;
 
 function parseCronField(field: string, min: number, max: number): Set<number> | null {
@@ -272,26 +284,47 @@ function cronToContractSchedule(expr: string | null):
       readonly timeOfDay: string;
       readonly weekdays?: ReadonlyArray<number>;
     }
-  | { readonly type: "interval"; readonly everyMs: number } {
+  | { readonly type: "interval"; readonly everyMs: number }
+  | null {
   const fields = (expr ?? "").trim().split(/\s+/);
-  if (fields.length === 5) {
-    const min = Number.parseInt(fields[0]!, 10);
-    const hour = Number.parseInt(fields[1]!, 10);
-    if (
-      /^\d+$/.test(fields[0]!) &&
-      /^\d+$/.test(fields[1]!) &&
-      min >= 0 &&
-      min <= 59 &&
-      hour >= 0 &&
-      hour <= 23 &&
-      fields[2] === "*" &&
-      fields[3] === "*"
-    ) {
+  if (fields.length !== 5) return null;
+  const [fMin, fHour, fDom, fMon, fDow] = fields as [string, string, string, string, string];
+  if (fDom !== "*" || fMon !== "*") return null;
+
+  if (fHour === "*" && fDow === "*") {
+    if (fMin === "*") {
+      return { type: "interval", everyMs: 60_000 };
+    }
+    const stepMatch = /^\*\/(\d+)$/.exec(fMin);
+    if (stepMatch?.[1]) {
+      const step = Number.parseInt(stepMatch[1], 10);
+      if (Number.isInteger(step) && step >= 1 && step <= 59 && 60 % step === 0) {
+        return { type: "interval", everyMs: step * 60_000 };
+      }
+    }
+    return null;
+  }
+
+  if (fMin === "0" && fDow === "*") {
+    const hourStepMatch = /^\*\/(\d+)$/.exec(fHour);
+    if (hourStepMatch?.[1]) {
+      const step = Number.parseInt(hourStepMatch[1], 10);
+      if (Number.isInteger(step) && step >= 1 && step <= 23 && 24 % step === 0) {
+        return { type: "interval", everyMs: step * 3_600_000 };
+      }
+      return null;
+    }
+  }
+
+  if (/^\d+$/.test(fMin) && /^\d+$/.test(fHour)) {
+    const min = Number.parseInt(fMin, 10);
+    const hour = Number.parseInt(fHour, 10);
+    if (min >= 0 && min <= 59 && hour >= 0 && hour <= 23) {
       const timeOfDay = `${String(hour).padStart(2, "0")}:${String(min).padStart(2, "0")}`;
-      if (fields[4] === "*") {
+      if (fDow === "*") {
         return { type: "fixed_time", timeOfDay };
       }
-      const dow = parseCronField(fields[4]!, 0, 7);
+      const dow = parseCronField(fDow, 0, 7);
       if (dow) {
         if (dow.has(7)) {
           dow.delete(7);
@@ -301,7 +334,7 @@ function cronToContractSchedule(expr: string | null):
       }
     }
   }
-  return { type: "interval", everyMs: 3_600_000 };
+  return null;
 }
 
 /** Projects a `d7_cloud_do_scheduled_tasks` row into a schema-valid `ScheduledTask` wire record. */
@@ -320,7 +353,7 @@ export function toContractScheduledTask(
             type: "once",
             runAt: new Date(row.run_at_ms ?? row.next_run_at ?? row.created_at).toISOString(),
           }
-        : cronToContractSchedule(row.cron_expression);
+        : (cronToContractSchedule(row.cron_expression) ?? { type: "interval", everyMs: 3_600_000 });
   const lastRunStatus =
     row.last_run_status === "started" || row.last_run_status === "succeeded"
       ? "succeeded"
@@ -329,6 +362,14 @@ export function toContractScheduledTask(
         : row.last_run_status === "running"
           ? "running"
           : "never";
+  const threadMode =
+    row.thread_mode === "continue" ||
+    row.thread_mode === "fresh_session" ||
+    row.thread_mode === "new_thread"
+      ? row.thread_mode
+      : row.thread_id
+        ? "continue"
+        : "new_thread";
   return {
     id: row.id,
     title: row.title.trim() || "Scheduled Task",
@@ -336,8 +377,8 @@ export function toContractScheduledTask(
     enabled: row.enabled === 1,
     schedule,
     projectId: options.defaultProjectId,
-    threadId: row.thread_id,
-    threadMode: row.thread_id ? "continue" : "new_thread",
+    threadId: threadMode === "new_thread" ? null : row.thread_id,
+    threadMode,
     sendMode: "queue",
     workspaceStrategy: { type: "root" },
     modelSelection: options.defaultModelSelection,
@@ -420,7 +461,15 @@ async function triggerCloudScheduledTask(
 ): Promise<{ readonly threadId: string; readonly nextRunAt: number | null }> {
   const projectId = await ensureDefaultProjectId(runtime, rpcCtx);
   const defaultSel = rpcCtx.getDefaultModelSelection?.();
-  let threadId = task.thread_id;
+  const threadMode =
+    task.thread_mode === "continue" ||
+    task.thread_mode === "fresh_session" ||
+    task.thread_mode === "new_thread"
+      ? task.thread_mode
+      : task.thread_id
+        ? "continue"
+        : "new_thread";
+  let threadId = threadMode === "new_thread" ? null : task.thread_id;
   if (!threadId) {
     threadId = `sched-${crypto.randomUUID().slice(0, 12)}`;
     await dispatchCloudDoCommand(rpcCtx, {
@@ -454,10 +503,12 @@ async function triggerCloudScheduledTask(
       nextRunAt = null;
     }
   }
+  const storedThreadId = threadMode === "new_thread" ? null : threadId;
   sql.exec(
     `UPDATE d7_cloud_do_scheduled_tasks
-     SET thread_id = ?, enabled = ?, next_run_at = ?, last_run_at = ?, last_run_status = 'succeeded', last_run_error = NULL, run_count = run_count + 1, updated_at = ?
+     SET thread_id = ?, last_thread_id = ?, enabled = ?, next_run_at = ?, last_run_at = ?, last_run_status = 'succeeded', last_run_error = NULL, run_count = run_count + 1, updated_at = ?
      WHERE id = ?`,
+    storedThreadId,
     threadId,
     enabled,
     nextRunAt,
@@ -466,6 +517,222 @@ async function triggerCloudScheduledTask(
     task.id,
   );
   return { threadId, nextRunAt };
+}
+
+export interface CloudScheduledTaskRpcDeps {
+  readonly sql: DoSqlStorage;
+  readonly getServerRuntime: () => ReturnType<typeof makeDoServerCoreRuntime>;
+  readonly getRpcContext: () => DoWsRpcContext;
+  readonly defaultProjectId: string;
+  readonly getDefaultModelSelection: () => { readonly instanceId: string; readonly model: string };
+  readonly scheduleAlarm: (atMs: number | null) => Promise<void>;
+  readonly onScheduledTasksChanged?: () => void;
+}
+
+function readCloudScheduledTaskRow(sql: DoSqlStorage, id: string): CloudScheduledTaskRow | null {
+  return (
+    (
+      sql
+        .exec("SELECT * FROM d7_cloud_do_scheduled_tasks WHERE id = ?", id)
+        .toArray() as unknown as Array<CloudScheduledTaskRow>
+    )[0] ?? null
+  );
+}
+
+/** Shared RPC handler for `scheduledTasks.upsert` (contract `ScheduledTaskUpsertInput`). */
+export async function upsertCloudScheduledTaskRpc(
+  deps: CloudScheduledTaskRpcDeps,
+  payload: Record<string, unknown>,
+): Promise<{ readonly task: Record<string, unknown> }> {
+  const now = Date.now();
+  const rawId = typeof payload.id === "string" && payload.id.trim() ? payload.id.trim() : null;
+  const existing = rawId ? readCloudScheduledTaskRow(deps.sql, rawId) : null;
+  if (payload.requireExisting === true && !existing) {
+    throw new Error(`Scheduled task ${rawId ?? "(missing id)"} not found.`);
+  }
+  const id = existing?.id ?? rawId ?? `schedtask-${crypto.randomUUID().slice(0, 12)}`;
+  const prompt = typeof payload.prompt === "string" ? payload.prompt.trim() : "";
+  if (!prompt) throw new Error("Scheduled task prompt is required.");
+  const title =
+    typeof payload.title === "string" && payload.title.trim()
+      ? payload.title.trim()
+      : existing?.title || prompt.slice(0, 64);
+  const enabled = payload.enabled === false ? 0 : 1;
+
+  const schedule = payload.schedule as Record<string, unknown> | undefined;
+  let scheduleKind: "cron" | "interval" | "once";
+  let cronExpression: string | null = null;
+  let intervalMinutes: number | null = null;
+  let runAtMs: number | null = null;
+  let nextRunAt: number | null = null;
+
+  if (schedule?.type === "interval") {
+    const everyMs = Number(schedule.everyMs);
+    if (!Number.isFinite(everyMs) || everyMs < 60_000) {
+      throw new Error("Interval schedule requires everyMs >= 60000.");
+    }
+    scheduleKind = "interval";
+    intervalMinutes = Math.max(1, Math.round(everyMs / 60_000));
+    nextRunAt = enabled ? now + intervalMinutes * 60_000 : null;
+  } else if (schedule?.type === "fixed_time") {
+    const timeOfDay = typeof schedule.timeOfDay === "string" ? schedule.timeOfDay.trim() : "";
+    const match = /^([01]?\d|2[0-3]):([0-5]\d)$/.exec(timeOfDay);
+    if (!match) throw new Error(`Invalid fixed_time timeOfDay: ${timeOfDay}`);
+    const hour = Number.parseInt(match[1]!, 10);
+    const min = Number.parseInt(match[2]!, 10);
+    const weekdays = Array.isArray(schedule.weekdays)
+      ? schedule.weekdays.filter((d): d is number => Number.isInteger(d) && d >= 0 && d <= 6)
+      : [];
+    const dowField = weekdays.length > 0 ? weekdays.join(",") : "*";
+    cronExpression = `${min} ${hour} * * ${dowField}`;
+    const next = computeNextCronRunAt(cronExpression, now);
+    if (next === null) throw new Error(`Invalid fixed_time schedule: ${cronExpression}`);
+    scheduleKind = "cron";
+    nextRunAt = enabled ? next : null;
+  } else if (schedule?.type === "once") {
+    const runAt = typeof schedule.runAt === "string" ? Date.parse(schedule.runAt) : Number.NaN;
+    if (!Number.isFinite(runAt)) throw new Error("Invalid once schedule runAt timestamp.");
+    scheduleKind = "once";
+    runAtMs = runAt;
+    nextRunAt = enabled ? Math.max(runAt, now + 1_000) : null;
+  } else if (schedule?.type === "webhook") {
+    throw new Error("Webhook scheduled tasks are not supported on CloudMachineDO.");
+  } else {
+    throw new Error("Unsupported scheduled task schedule.");
+  }
+
+  const rawThreadId =
+    payload.unbindThread === true
+      ? null
+      : typeof payload.threadId === "string" && payload.threadId.trim()
+        ? payload.threadId.trim()
+        : (existing?.thread_id ?? null);
+  const rawThreadMode =
+    payload.threadMode === "new_thread" ||
+    payload.threadMode === "continue" ||
+    payload.threadMode === "fresh_session"
+      ? payload.threadMode
+      : rawThreadId
+        ? "continue"
+        : (existing?.thread_mode ?? "new_thread");
+  const threadId = rawThreadMode === "new_thread" ? null : rawThreadId;
+
+  if (existing) {
+    deps.sql.exec(
+      `UPDATE d7_cloud_do_scheduled_tasks
+       SET title = ?, prompt = ?, thread_id = ?, thread_mode = ?, schedule_kind = ?, cron_expression = ?, interval_minutes = ?, run_at_ms = ?, enabled = ?, next_run_at = ?, updated_at = ?
+       WHERE id = ?`,
+      title,
+      prompt,
+      threadId,
+      rawThreadMode,
+      scheduleKind,
+      cronExpression,
+      intervalMinutes,
+      runAtMs,
+      enabled,
+      nextRunAt,
+      now,
+      id,
+    );
+  } else {
+    deps.sql.exec(
+      `INSERT INTO d7_cloud_do_scheduled_tasks
+       (id, title, prompt, thread_id, thread_mode, last_thread_id, schedule_kind, cron_expression, interval_minutes, run_at_ms, enabled, next_run_at, last_run_at, last_run_status, last_run_error, run_count, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, 0, ?, ?)`,
+      id,
+      title,
+      prompt,
+      threadId,
+      rawThreadMode,
+      scheduleKind,
+      cronExpression,
+      intervalMinutes,
+      runAtMs,
+      enabled,
+      nextRunAt,
+      now,
+      now,
+    );
+  }
+
+  await deps.scheduleAlarm(nextCloudScheduledTaskWake(deps.sql));
+  deps.onScheduledTasksChanged?.();
+  const saved = readCloudScheduledTaskRow(deps.sql, id)!;
+  return {
+    task: toContractScheduledTask(saved, {
+      defaultProjectId: deps.defaultProjectId,
+      defaultModelSelection: deps.getDefaultModelSelection(),
+    }),
+  };
+}
+
+/** Shared RPC handler for `scheduledTasks.setEnabled`. */
+export async function setCloudScheduledTaskEnabledRpc(
+  deps: CloudScheduledTaskRpcDeps,
+  payload: Record<string, unknown>,
+): Promise<{ readonly task: Record<string, unknown> }> {
+  const id = typeof payload.id === "string" ? payload.id.trim() : "";
+  const existing = id ? readCloudScheduledTaskRow(deps.sql, id) : null;
+  if (!existing) throw new Error(`Scheduled task ${id || "(missing id)"} not found.`);
+  const enabled = payload.enabled === true ? 1 : 0;
+  const now = Date.now();
+  const nextRunAt = enabled === 1 ? computeScheduledTaskNextRun(existing, now).nextRunAt : null;
+  deps.sql.exec(
+    "UPDATE d7_cloud_do_scheduled_tasks SET enabled = ?, next_run_at = ?, updated_at = ? WHERE id = ?",
+    enabled,
+    nextRunAt,
+    now,
+    id,
+  );
+  await deps.scheduleAlarm(nextCloudScheduledTaskWake(deps.sql));
+  deps.onScheduledTasksChanged?.();
+  const saved = readCloudScheduledTaskRow(deps.sql, id)!;
+  return {
+    task: toContractScheduledTask(saved, {
+      defaultProjectId: deps.defaultProjectId,
+      defaultModelSelection: deps.getDefaultModelSelection(),
+    }),
+  };
+}
+
+/** Shared RPC handler for `scheduledTasks.delete`. */
+export async function deleteCloudScheduledTaskRpc(
+  deps: CloudScheduledTaskRpcDeps,
+  payload: Record<string, unknown>,
+): Promise<{ readonly id: string }> {
+  const id = typeof payload.id === "string" ? payload.id.trim() : "";
+  if (!id) throw new Error("Scheduled task id is required.");
+  deps.sql.exec("DELETE FROM d7_cloud_do_scheduled_tasks WHERE id = ?", id);
+  await deps.scheduleAlarm(nextCloudScheduledTaskWake(deps.sql));
+  deps.onScheduledTasksChanged?.();
+  return { id };
+}
+
+/** Shared RPC handler for `scheduledTasks.runNow`. */
+export async function runCloudScheduledTaskNowRpc(
+  deps: CloudScheduledTaskRpcDeps,
+  payload: Record<string, unknown>,
+): Promise<{ readonly task: Record<string, unknown> }> {
+  const id = typeof payload.id === "string" ? payload.id.trim() : "";
+  const task = id ? readCloudScheduledTaskRow(deps.sql, id) : null;
+  if (!task) throw new Error(`Scheduled task ${id || "(missing id)"} not found.`);
+  await triggerCloudScheduledTask(
+    deps.sql,
+    deps.getServerRuntime(),
+    deps.getRpcContext(),
+    task,
+    Date.now(),
+  );
+  await deps.scheduleAlarm(nextCloudScheduledTaskWake(deps.sql));
+  deps.onScheduledTasksChanged?.();
+  const saved = readCloudScheduledTaskRow(deps.sql, id)!;
+  return {
+    task: toContractScheduledTask(saved, {
+      defaultProjectId: deps.defaultProjectId,
+      defaultModelSelection: deps.getDefaultModelSelection(),
+    }),
+  };
 }
 
 /** Runs all due enabled scheduled tasks and returns the next wake timestamp (if any). */
@@ -679,6 +946,7 @@ export function createCloudPiThreadExtension(host: CloudPiThreadHost): Extension
               id?: string;
               title?: string;
               branch?: string | null;
+              status?: string | null;
               latestRunStatus?: string | null;
               settledAt?: string | null;
               archivedAt?: string | null;
@@ -698,7 +966,7 @@ export function createCloudPiThreadExtension(host: CloudPiThreadHost): Extension
                 ? "archived"
                 : t.settledAt
                   ? "settled"
-                  : (t.latestRunStatus ?? "idle"),
+                  : (t.status ?? t.latestRunStatus ?? "idle"),
               updatedAt: t.updatedAt ?? null,
               link: `t3-thread://v2/${targetEnvId}/${t.id}`,
             }));
@@ -864,9 +1132,27 @@ export function createCloudPiThreadExtension(host: CloudPiThreadHost): Extension
       runTool(
         "t3_thread_launch",
         args,
-        async () => {
+        async (conversationId) => {
           const info = requireMachine();
           const rpcCtx = requireRpcContext();
+          let workstreamCaller: Awaited<ReturnType<typeof resolveCloudWorkstreamOrgCaller>> | null =
+            null;
+          if (args.workstreamId) {
+            workstreamCaller = await resolveCloudWorkstreamOrgCaller(
+              {
+                env: host.env,
+                getMachineInfo: host.getMachineInfo,
+                getActiveThreadId: host.getActiveThreadId,
+                ...(host.getWorkstreamOrgId ? { getWorkstreamOrgId: host.getWorkstreamOrgId } : {}),
+              },
+              conversationId,
+            );
+            if (!workstreamCaller.canWrite) {
+              throw new Error(
+                "Your organization role does not permit linking threads to a workstream (missing threads:write).",
+              );
+            }
+          }
           const projectId = await ensureDefaultProjectId(host.getServerRuntime(), rpcCtx);
           const threadId = `thr-${crypto.randomUUID().slice(0, 12)}`;
           const title = args.title?.trim() || args.prompt.trim().slice(0, 64) || "New Thread";
@@ -884,30 +1170,20 @@ export function createCloudPiThreadExtension(host: CloudPiThreadHost): Extension
             runtimeMode: "full-access",
             interactionMode: "default",
           });
-          if (args.workstreamId) {
-            const profileStub = userProfileStub(host.env, info.owner);
-            const [profile, activeOrgId, cachedOrgs] = await Promise.all([
-              profileStub.getProfile().catch(() => null),
-              profileStub.getActiveOrgId().catch(() => null),
-              profileStub.listCachedOrgs().catch(() => []),
-            ]);
-            const orgId =
-              activeOrgId || cachedOrgs.find((o) => !o.isPersonal)?.orgId || cachedOrgs[0]?.orgId;
-            if (orgId) {
-              const login = profile?.login?.trim() || info.owner;
-              const displayName = profile?.displayName?.trim() || login;
-              await orgStub(host.env, orgId)
-                .linkWorkstreamThread(
-                  args.workstreamId,
-                  {
-                    threadId,
-                    environmentId: info.environmentId,
-                    ownerUserId: info.owner,
-                    ownerDisplayName: displayName,
-                  },
-                  { userId: info.owner, userLogin: login, canWrite: true },
-                )
-                .catch(() => {});
+          if (args.workstreamId && workstreamCaller) {
+            const linked = await workstreamCaller.org.linkWorkstreamThread(
+              args.workstreamId,
+              {
+                threadId,
+                environmentId: info.environmentId,
+                ownerUserId: info.owner,
+                ownerDisplayName: workstreamCaller.displayName,
+              },
+              workstreamCaller.viewer,
+              workstreamCaller.watcher,
+            );
+            if (!linked) {
+              throw new Error(`Workstream ${args.workstreamId} not found.`);
             }
           }
           await dispatchCloudDoCommand(rpcCtx, {
@@ -1534,24 +1810,24 @@ export function createCloudPiThreadExtension(host: CloudPiThreadHost): Extension
             .toArray() as unknown as Array<CloudDelegatedTaskRow>;
           const row = rows[0];
           if (!row) throw new Error(`Delegated task ${args.taskId} not found.`);
-          host.sql.exec(
-            "UPDATE d7_cloud_do_delegated_tasks SET work_state = 'cancelled', updated_at = ? WHERE task_id = ?",
-            Date.now(),
-            row.task_id,
-          );
           const rpcCtx = host.getRpcContext();
           if (rpcCtx) {
             await dispatchCloudDoCommand(rpcCtx, {
               type: "run.interrupt",
               commandId: `cmd-del-int-${crypto.randomUUID().slice(0, 12)}`,
               threadId: row.child_thread_id,
-            }).catch(() => {});
+            });
             await dispatchCloudDoCommand(rpcCtx, {
               type: "thread.settle",
               commandId: `cmd-del-cancel-${crypto.randomUUID().slice(0, 12)}`,
               threadId: row.child_thread_id,
             }).catch(() => {});
           }
+          host.sql.exec(
+            "UPDATE d7_cloud_do_delegated_tasks SET work_state = 'cancelled', updated_at = ? WHERE task_id = ?",
+            Date.now(),
+            row.task_id,
+          );
           return { taskId: row.task_id, cancelled: true };
         },
         { conversationId: api?.conversationId, mutating: true },
@@ -1600,6 +1876,11 @@ export function createCloudPiThreadExtension(host: CloudPiThreadHost): Extension
             args.enabled !== undefined ? (args.enabled ? 1 : 0) : (existing?.enabled ?? 1);
           const threadId =
             args.threadId !== undefined ? args.threadId : (existing?.thread_id ?? null);
+          const threadMode: "new_thread" | "continue" | "fresh_session" = threadId
+            ? "continue"
+            : args.threadId === null
+              ? "new_thread"
+              : (existing?.thread_mode ?? "new_thread");
 
           let scheduleKind: "cron" | "interval" | "once" = existing?.schedule_kind ?? "interval";
           let cronExpression: string | null = existing?.cron_expression ?? null;
@@ -1608,10 +1889,16 @@ export function createCloudPiThreadExtension(host: CloudPiThreadHost): Extension
           let nextRunAt: number | null = existing?.next_run_at ?? null;
 
           if (args.cronExpression) {
-            const next = computeNextCronRunAt(args.cronExpression, now);
+            const trimmedCron = args.cronExpression.trim();
+            if (!cronToContractSchedule(trimmedCron)) {
+              throw new Error(
+                `Unsupported cron expression "${trimmedCron}". Use a daily/weekday UTC schedule (e.g. "30 9 * * 1-5"), uniform minute/hour step (e.g. "*/5 * * * *", "0 */2 * * *"), or pass intervalMinutes / runAtIso.`,
+              );
+            }
+            const next = computeNextCronRunAt(trimmedCron, now);
             if (next === null) throw new Error(`Invalid cron expression: ${args.cronExpression}`);
             scheduleKind = "cron";
-            cronExpression = args.cronExpression.trim();
+            cronExpression = trimmedCron;
             intervalMinutes = null;
             runAtMs = null;
             nextRunAt = enabled ? next : null;
@@ -1648,11 +1935,12 @@ export function createCloudPiThreadExtension(host: CloudPiThreadHost): Extension
           if (existing) {
             host.sql.exec(
               `UPDATE d7_cloud_do_scheduled_tasks
-               SET title = ?, prompt = ?, thread_id = ?, schedule_kind = ?, cron_expression = ?, interval_minutes = ?, run_at_ms = ?, enabled = ?, next_run_at = ?, updated_at = ?
+               SET title = ?, prompt = ?, thread_id = ?, thread_mode = ?, schedule_kind = ?, cron_expression = ?, interval_minutes = ?, run_at_ms = ?, enabled = ?, next_run_at = ?, updated_at = ?
                WHERE id = ?`,
               title,
               prompt,
               threadId,
+              threadMode,
               scheduleKind,
               cronExpression,
               intervalMinutes,
@@ -1665,12 +1953,13 @@ export function createCloudPiThreadExtension(host: CloudPiThreadHost): Extension
           } else {
             host.sql.exec(
               `INSERT INTO d7_cloud_do_scheduled_tasks
-               (id, title, prompt, thread_id, schedule_kind, cron_expression, interval_minutes, run_at_ms, enabled, next_run_at, last_run_at, last_run_status, last_run_error, run_count, created_at, updated_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, 0, ?, ?)`,
+               (id, title, prompt, thread_id, thread_mode, last_thread_id, schedule_kind, cron_expression, interval_minutes, run_at_ms, enabled, next_run_at, last_run_at, last_run_status, last_run_error, run_count, created_at, updated_at)
+               VALUES (?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, 0, ?, ?)`,
               id,
               title,
               prompt,
               threadId,
+              threadMode,
               scheduleKind,
               cronExpression,
               intervalMinutes,
@@ -1682,14 +1971,12 @@ export function createCloudPiThreadExtension(host: CloudPiThreadHost): Extension
             );
           }
 
-          const wake = nextCloudScheduledTaskWake(host.sql);
-          if (wake !== null) {
-            await host.scheduleAlarm(wake);
-          }
+          await host.scheduleAlarm(nextCloudScheduledTaskWake(host.sql));
           host.onScheduledTasksChanged?.();
           return {
             scheduledTaskId: id,
             title,
+            threadMode,
             scheduleKind,
             cronExpression,
             intervalMinutes,
@@ -1748,6 +2035,7 @@ export function createCloudPiThreadExtension(host: CloudPiThreadHost): Extension
             "DELETE FROM d7_cloud_do_scheduled_tasks WHERE id = ?",
             args.scheduledTaskId,
           );
+          await host.scheduleAlarm(nextCloudScheduledTaskWake(host.sql));
           host.onScheduledTasksChanged?.();
           return { scheduledTaskId: args.scheduledTaskId, deleted: true };
         },
@@ -1780,10 +2068,7 @@ export function createCloudPiThreadExtension(host: CloudPiThreadHost): Extension
             task,
             Date.now(),
           );
-          const wake = nextCloudScheduledTaskWake(host.sql);
-          if (wake !== null) {
-            await host.scheduleAlarm(wake);
-          }
+          await host.scheduleAlarm(nextCloudScheduledTaskWake(host.sql));
           host.onScheduledTasksChanged?.();
           return {
             taskId: task.id,

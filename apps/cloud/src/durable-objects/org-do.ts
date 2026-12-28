@@ -3136,9 +3136,11 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
         | { readonly started: false }
         | null = null;
       try {
+        const currentOrgId = this.getOrgId();
         startResult = await targetStub.startWorkstreamCoordinator(origin.userId, {
           threadId,
           workstreamId: wsId,
+          ...(currentOrgId ? { orgId: currentOrgId } : {}),
           title: wsRow.title,
           goal: wsRow.goal,
           projectRepos,

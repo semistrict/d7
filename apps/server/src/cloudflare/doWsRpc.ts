@@ -21,6 +21,7 @@ import {
   OrchestrationV2AppThread,
   OrchestrationV2ArchivedShellSnapshot,
   OrchestrationV2DomainEvent,
+  OrchestrationV2OlderSettledThreadsPage,
   OrchestrationV2ShellStreamItem,
   OrchestrationV2ThreadProjectionJson,
   OrchestrationV2ThreadStreamItem,
@@ -40,6 +41,8 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+import * as SqlClient from "effect/sql/SqlClient";
+import * as CommandReceiptStore from "../orchestration-v2/CommandReceiptStore.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as EventStore from "../orchestration-v2/EventStore.ts";
 import { planProjectCommand, type ProjectCommand } from "../orchestration-v2/ProjectCommands.ts";
@@ -52,6 +55,9 @@ const encodeServerConfig = Schema.encodeSync(Schema.toCodecJson(ServerConfig));
 const encodeShellStreamItem = Schema.encodeSync(Schema.toCodecJson(OrchestrationV2ShellStreamItem));
 const encodeArchivedShellSnapshot = Schema.encodeSync(
   Schema.toCodecJson(OrchestrationV2ArchivedShellSnapshot),
+);
+const encodeOlderSettledThreadsPage = Schema.encodeSync(
+  Schema.toCodecJson(OrchestrationV2OlderSettledThreadsPage),
 );
 const encodeThreadStreamItem = Schema.encodeSync(
   Schema.toCodecJson(OrchestrationV2ThreadStreamItem),
@@ -127,6 +133,33 @@ export interface DoWsRpcProviderAuthHandler {
   readonly logout: (input: { readonly instanceId: string }) => Promise<ProviderAuthState>;
 }
 
+export interface CloudDoTurnIntent {
+  readonly threadId: ThreadId;
+  readonly runId: RunId;
+  readonly runOrdinal: number;
+  readonly assistantItemOrdinal: number;
+  readonly userMessageId: MessageId;
+  readonly assistantMessageId: MessageId;
+  readonly assistantItemId: TurnItemId;
+  readonly text: string;
+  readonly modelSelection: {
+    readonly instanceId: ProviderInstanceId;
+    readonly model: string;
+    readonly options?: ReadonlyArray<{ readonly id: string; readonly value: string | boolean }>;
+  };
+  readonly runtimeMode: RuntimeMode;
+  readonly interactionMode: ProviderInteractionMode;
+  readonly deliveryId?: string | null;
+}
+
+export interface DoWsRpcScheduledTasksHandler {
+  readonly list: () => ReadonlyArray<unknown>;
+  readonly upsert: (payload: Record<string, unknown>) => Promise<unknown>;
+  readonly setEnabled: (payload: Record<string, unknown>) => Promise<unknown>;
+  readonly delete: (payload: Record<string, unknown>) => Promise<unknown>;
+  readonly runNow: (payload: Record<string, unknown>) => Promise<unknown>;
+}
+
 export interface DoWsRpcContext {
   readonly environmentId: string;
   readonly label: string;
@@ -140,6 +173,9 @@ export interface DoWsRpcContext {
   readonly providerAuth?: DoWsRpcProviderAuthHandler;
   readonly runTurn?: (input: DoWsRpcTurnInput) => Promise<DoWsRpcTurnResult>;
   readonly abortRun?: (threadId: ThreadId, runId?: RunId) => Promise<boolean>;
+  readonly onTurnCommitted?: (intent: CloudDoTurnIntent) => void;
+  readonly onTurnFinalized?: (runId: RunId) => void;
+  readonly ensureRecoveryAlarm?: () => Promise<void>;
   readonly onThreadLifecycle?: (event: DoWsRpcThreadLifecycleEvent) => void;
   readonly onThreadProjectionUpdated?: (
     threadId: ThreadId,
@@ -158,6 +194,7 @@ export interface DoWsRpcContext {
     payload?: Record<string, unknown>,
   ) => boolean;
   readonly getScheduledTasks?: () => ReadonlyArray<unknown>;
+  readonly scheduledTasks?: DoWsRpcScheduledTasksHandler;
   readonly hub?: DoWsRpcHub;
 }
 
@@ -191,6 +228,20 @@ export class DoWsRpcHub {
   readonly #configSubs = new Map<WebSocket, Set<string | number>>();
   readonly #authSubs = new Map<WebSocket, Map<string | number, string>>();
   readonly #scheduledTasksSubs = new Map<WebSocket, Set<string | number>>();
+  readonly #threadQueues = new Map<string, Promise<void>>();
+
+  /** Serializes concurrent turns targeting the same thread while keeping distinct threads parallel. */
+  enqueueThreadWork(threadId: string, work: () => Promise<void>): Promise<void> {
+    const prev = this.#threadQueues.get(threadId) ?? Promise.resolve();
+    const next = prev.catch(() => {}).then(work);
+    this.#threadQueues.set(threadId, next);
+    void next.finally(() => {
+      if (this.#threadQueues.get(threadId) === next) {
+        this.#threadQueues.delete(threadId);
+      }
+    });
+    return next;
+  }
 
   #persistSocket(ws: WebSocket): void {
     const hws = ws as HibernatableWebSocket;
@@ -348,7 +399,7 @@ export class DoWsRpcHub {
   broadcastScheduledTasks(tasks: ReadonlyArray<unknown>): void {
     for (const [ws, ids] of this.#scheduledTasksSubs) {
       for (const requestId of ids) {
-        sendChunk(ws, requestId, [{ tasks }]);
+        sendChunk(ws, requestId, [{ tasks, timeZone: "UTC" }]);
       }
     }
   }
@@ -651,27 +702,12 @@ async function broadcastThreadUpdate(ctx: DoWsRpcContext, threadId: ThreadId): P
   }
 }
 
-async function executeCloudDoTurn(
+export async function executeCloudDoTurn(
   ctx: DoWsRpcContext,
-  input: {
-    readonly threadId: ThreadId;
-    readonly runId: RunId;
-    readonly runOrdinal: number;
-    readonly assistantItemOrdinal: number;
-    readonly userMessageId: MessageId;
-    readonly text: string;
-    readonly modelSelection: {
-      readonly instanceId: ProviderInstanceId;
-      readonly model: string;
-      readonly options?: ReadonlyArray<{ readonly id: string; readonly value: string | boolean }>;
-    };
-    readonly runtimeMode: RuntimeMode;
-    readonly interactionMode: ProviderInteractionMode;
-    readonly deliveryId?: string | null;
-  },
+  input: CloudDoTurnIntent,
 ): Promise<void> {
-  const assistantMsgId = MessageId.make(`msg-asst-${shortRandomId()}`);
-  const assistantItemId = TurnItemId.make(`item-asst-${shortRandomId()}`);
+  const assistantMsgId = input.assistantMessageId;
+  const assistantItemId = input.assistantItemId;
   const startedAt = DateTime.nowUnsafe();
   let replyText = "";
   let failed = false;
@@ -840,94 +876,107 @@ async function executeCloudDoTurn(
   const finishedAt = DateTime.nowUnsafe();
   const wasInterrupted = await ctx.runtime.runPromise(
     Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
       const projections = yield* ProjectionStore.ProjectionStoreV2;
-      const proj = yield* projections.getThreadProjection(input.threadId);
-      const existingRun = proj?.runs.find((r) => r.id === input.runId);
-      const alreadyInterrupted = existingRun?.status === "interrupted" || aborted;
-      const finalRunStatus = alreadyInterrupted ? "interrupted" : failed ? "failed" : "completed";
       const sink = yield* EventSink.EventSinkV2;
-      const events: Array<OrchestrationV2DomainEvent> = [];
-      if (replyText.trim().length > 0 || !alreadyInterrupted) {
-        events.push(
-          {
-            id: EventId.make(`evt-msg-${shortRandomId()}`),
-            type: "message.updated",
-            threadId: input.threadId,
-            providerInstanceId: input.modelSelection.instanceId,
-            occurredAt: finishedAt,
-            payload: {
-              id: assistantMsgId,
-              threadId: input.threadId,
-              runId: input.runId,
-              nodeId: null,
-              createdBy: "agent",
-              creationSource: "provider",
-              role: "assistant",
-              text: replyText,
-              streaming: false,
-              attachments: [],
-              createdAt: startedAt,
-              updatedAt: finishedAt,
-            },
-          },
-          {
-            id: EventId.make(`evt-titem-asst-${shortRandomId()}`),
-            type: "turn-item.updated",
+      return yield* sql.withTransaction(
+        Effect.gen(function* () {
+          const proj = yield* projections.getThreadProjection(input.threadId);
+          const existingRun = proj?.runs.find((r) => r.id === input.runId);
+          const alreadyInterrupted = existingRun?.status === "interrupted" || aborted;
+          const finalRunStatus = alreadyInterrupted
+            ? "interrupted"
+            : failed
+              ? "failed"
+              : "completed";
+          const events: Array<OrchestrationV2DomainEvent> = [];
+          const existingAsstMsg = proj?.messages.find((m) => m.id === assistantMsgId);
+          const effectiveText =
+            replyText.trim().length > 0 ? replyText : (existingAsstMsg?.text ?? "");
+          if (effectiveText.trim().length > 0 || !alreadyInterrupted || existingAsstMsg) {
+            events.push(
+              {
+                id: EventId.make(`evt-msg-${shortRandomId()}`),
+                type: "message.updated",
+                threadId: input.threadId,
+                providerInstanceId: input.modelSelection.instanceId,
+                occurredAt: finishedAt,
+                payload: {
+                  id: assistantMsgId,
+                  threadId: input.threadId,
+                  runId: input.runId,
+                  nodeId: null,
+                  createdBy: "agent",
+                  creationSource: "provider",
+                  role: "assistant",
+                  text: effectiveText,
+                  streaming: false,
+                  attachments: [],
+                  createdAt: startedAt,
+                  updatedAt: finishedAt,
+                },
+              },
+              {
+                id: EventId.make(`evt-titem-asst-${shortRandomId()}`),
+                type: "turn-item.updated",
+                threadId: input.threadId,
+                runId: input.runId,
+                providerInstanceId: input.modelSelection.instanceId,
+                occurredAt: finishedAt,
+                payload: {
+                  id: assistantItemId,
+                  threadId: input.threadId,
+                  runId: input.runId,
+                  nodeId: null,
+                  providerThreadId: null,
+                  providerTurnId: null,
+                  nativeItemRef: null,
+                  parentItemId: null,
+                  ordinal: finalAssistantOrdinal,
+                  status: alreadyInterrupted ? "cancelled" : failed ? "failed" : "completed",
+                  title: null,
+                  startedAt,
+                  completedAt: finishedAt,
+                  updatedAt: finishedAt,
+                  type: "assistant_message",
+                  messageId: assistantMsgId,
+                  text: effectiveText,
+                  streaming: false,
+                },
+              },
+            );
+          }
+          events.push({
+            id: EventId.make(`evt-run-done-${shortRandomId()}`),
+            type: "run.updated",
             threadId: input.threadId,
             runId: input.runId,
             providerInstanceId: input.modelSelection.instanceId,
             occurredAt: finishedAt,
             payload: {
-              id: assistantItemId,
+              id: input.runId,
               threadId: input.threadId,
-              runId: input.runId,
-              nodeId: null,
+              ordinal: input.runOrdinal,
+              providerInstanceId: input.modelSelection.instanceId,
+              modelSelection: input.modelSelection,
               providerThreadId: null,
-              providerTurnId: null,
-              nativeItemRef: null,
-              parentItemId: null,
-              ordinal: finalAssistantOrdinal,
-              status: alreadyInterrupted ? "cancelled" : failed ? "failed" : "completed",
-              title: null,
+              userMessageId: input.userMessageId,
+              rootNodeId: null,
+              activeAttemptId: null,
+              status: finalRunStatus,
+              queuePosition: null,
+              requestedAt: startedAt,
               startedAt,
               completedAt: finishedAt,
-              updatedAt: finishedAt,
-              type: "assistant_message",
-              messageId: assistantMsgId,
-              text: replyText,
-              streaming: false,
+              checkpointId: null,
+              contextHandoffId: null,
             },
-          },
-        );
-      }
-      events.push({
-        id: EventId.make(`evt-run-done-${shortRandomId()}`),
-        type: "run.updated",
-        threadId: input.threadId,
-        runId: input.runId,
-        providerInstanceId: input.modelSelection.instanceId,
-        occurredAt: finishedAt,
-        payload: {
-          id: input.runId,
-          threadId: input.threadId,
-          ordinal: input.runOrdinal,
-          providerInstanceId: input.modelSelection.instanceId,
-          modelSelection: input.modelSelection,
-          providerThreadId: null,
-          userMessageId: input.userMessageId,
-          rootNodeId: null,
-          activeAttemptId: null,
-          status: finalRunStatus,
-          queuePosition: null,
-          requestedAt: startedAt,
-          startedAt,
-          completedAt: finishedAt,
-          checkpointId: null,
-          contextHandoffId: null,
-        },
-      });
-      yield* sink.write({ events });
-      return alreadyInterrupted;
+          });
+          yield* sink.write({ events });
+          ctx.onTurnFinalized?.(input.runId);
+          return alreadyInterrupted;
+        }),
+      );
     }),
   );
 
@@ -949,93 +998,129 @@ export async function reconcileCloudDoRunCompletion(
     readonly runId: RunId;
     readonly text: string;
     readonly status: "completed" | "failed" | "interrupted";
+    readonly assistantMessageId?: MessageId;
+    readonly assistantItemId?: TurnItemId;
+    readonly assistantItemOrdinal?: number;
   },
 ): Promise<boolean> {
   const finishedAt = DateTime.nowUnsafe();
   const updated = await ctx.runtime.runPromise(
     Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
       const projections = yield* ProjectionStore.ProjectionStoreV2;
-      const proj = yield* projections.getThreadProjection(input.threadId);
-      const run = proj?.runs.find((r) => r.id === input.runId);
-      if (!run || (run.status !== "running" && run.status !== "queued")) return false;
       const sink = yield* EventSink.EventSinkV2;
-      const assistantMsgId = MessageId.make(`msg-asst-${shortRandomId()}`);
-      const assistantItemId = TurnItemId.make(`item-asst-${shortRandomId()}`);
-      const ordinal = (proj?.turnItems.length ?? 0) + 1;
-      const events: Array<OrchestrationV2DomainEvent> = [];
-      if (input.text.trim().length > 0) {
-        events.push(
-          {
-            id: EventId.make(`evt-rec-msg-${shortRandomId()}`),
-            type: "message.updated",
-            threadId: input.threadId,
-            providerInstanceId: run.providerInstanceId,
-            occurredAt: finishedAt,
-            payload: {
-              id: assistantMsgId,
-              threadId: input.threadId,
-              runId: input.runId,
-              nodeId: null,
-              createdBy: "agent",
-              creationSource: "provider",
-              role: "assistant",
-              text: input.text,
-              streaming: false,
-              attachments: [],
-              createdAt: run.startedAt ?? finishedAt,
-              updatedAt: finishedAt,
-            },
-          },
-          {
-            id: EventId.make(`evt-rec-item-${shortRandomId()}`),
-            type: "turn-item.updated",
+      return yield* sql.withTransaction(
+        Effect.gen(function* () {
+          const proj = yield* projections.getThreadProjection(input.threadId);
+          const run = proj?.runs.find((r) => r.id === input.runId);
+          if (!run || (run.status !== "running" && run.status !== "queued")) {
+            ctx.onTurnFinalized?.(input.runId);
+            return false;
+          }
+          const existingItem = proj?.turnItems.find(
+            (item) => item.runId === input.runId && item.type === "assistant_message",
+          );
+          const existingMsg = proj?.messages.find(
+            (m) =>
+              m.runId === input.runId &&
+              m.role === "assistant" &&
+              (input.assistantMessageId === undefined || m.id === input.assistantMessageId),
+          );
+          const assistantMsgId =
+            input.assistantMessageId ??
+            (existingItem?.type === "assistant_message" ? existingItem.messageId : undefined) ??
+            existingMsg?.id ??
+            MessageId.make(`msg-asst-${shortRandomId()}`);
+          const assistantItemId =
+            input.assistantItemId ??
+            existingItem?.id ??
+            TurnItemId.make(`item-asst-${shortRandomId()}`);
+          const ordinal =
+            input.assistantItemOrdinal ??
+            existingItem?.ordinal ??
+            (proj?.turnItems.length ?? 0) + 1;
+          const finalText = input.text.trim().length > 0 ? input.text : (existingMsg?.text ?? "");
+          const events: Array<OrchestrationV2DomainEvent> = [];
+          if (
+            finalText.trim().length > 0 ||
+            existingItem !== undefined ||
+            existingMsg !== undefined
+          ) {
+            events.push(
+              {
+                id: EventId.make(`evt-rec-msg-${shortRandomId()}`),
+                type: "message.updated",
+                threadId: input.threadId,
+                providerInstanceId: run.providerInstanceId,
+                occurredAt: finishedAt,
+                payload: {
+                  id: assistantMsgId,
+                  threadId: input.threadId,
+                  runId: input.runId,
+                  nodeId: null,
+                  createdBy: "agent",
+                  creationSource: "provider",
+                  role: "assistant",
+                  text: finalText,
+                  streaming: false,
+                  attachments: [],
+                  createdAt: run.startedAt ?? finishedAt,
+                  updatedAt: finishedAt,
+                },
+              },
+              {
+                id: EventId.make(`evt-rec-item-${shortRandomId()}`),
+                type: "turn-item.updated",
+                threadId: input.threadId,
+                runId: input.runId,
+                providerInstanceId: run.providerInstanceId,
+                occurredAt: finishedAt,
+                payload: {
+                  id: assistantItemId,
+                  threadId: input.threadId,
+                  runId: input.runId,
+                  nodeId: null,
+                  providerThreadId: null,
+                  providerTurnId: null,
+                  nativeItemRef: null,
+                  parentItemId: null,
+                  ordinal,
+                  status:
+                    input.status === "interrupted"
+                      ? "cancelled"
+                      : input.status === "failed"
+                        ? "failed"
+                        : "completed",
+                  title: null,
+                  startedAt: run.startedAt ?? finishedAt,
+                  completedAt: finishedAt,
+                  updatedAt: finishedAt,
+                  type: "assistant_message",
+                  messageId: assistantMsgId,
+                  text: finalText,
+                  streaming: false,
+                },
+              },
+            );
+          }
+          events.push({
+            id: EventId.make(`evt-rec-run-${shortRandomId()}`),
+            type: "run.updated",
             threadId: input.threadId,
             runId: input.runId,
             providerInstanceId: run.providerInstanceId,
             occurredAt: finishedAt,
             payload: {
-              id: assistantItemId,
-              threadId: input.threadId,
-              runId: input.runId,
-              nodeId: null,
-              providerThreadId: null,
-              providerTurnId: null,
-              nativeItemRef: null,
-              parentItemId: null,
-              ordinal,
-              status:
-                input.status === "interrupted"
-                  ? "cancelled"
-                  : input.status === "failed"
-                    ? "failed"
-                    : "completed",
-              title: null,
-              startedAt: run.startedAt ?? finishedAt,
+              ...run,
+              status: input.status,
               completedAt: finishedAt,
-              updatedAt: finishedAt,
-              type: "assistant_message",
-              messageId: assistantMsgId,
-              text: input.text,
-              streaming: false,
             },
-          },
-        );
-      }
-      events.push({
-        id: EventId.make(`evt-rec-run-${shortRandomId()}`),
-        type: "run.updated",
-        threadId: input.threadId,
-        runId: input.runId,
-        providerInstanceId: run.providerInstanceId,
-        occurredAt: finishedAt,
-        payload: {
-          ...run,
-          status: input.status,
-          completedAt: finishedAt,
-        },
-      });
-      yield* sink.write({ events });
-      return true;
+          });
+          yield* sink.write({ events });
+          ctx.onTurnFinalized?.(input.runId);
+          return true;
+        }),
+      );
     }),
   );
   if (!updated) return false;
@@ -1165,6 +1250,7 @@ export async function updateCloudUserInputQuestion(
     readonly requestId: string;
     readonly action: "resolve" | "keep_open";
     readonly answers?: ProviderUserInputAnswers;
+    readonly commandId?: CommandId;
   },
 ): Promise<boolean> {
   const now = DateTime.nowUnsafe();
@@ -1176,7 +1262,7 @@ export async function updateCloudUserInputQuestion(
       const proj = yield* projections.getThreadProjection(input.threadId);
       if (!proj) return false;
       const existingReq = proj.runtimeRequests.find((r) => r.id === runtimeRequestId);
-      if (!existingReq) return false;
+      if (!existingReq || existingReq.status !== "pending") return false;
       const existingItem = proj.turnItems.find(
         (item) => item.type === "user_input_request" && item.requestId === runtimeRequestId,
       );
@@ -1259,6 +1345,17 @@ export async function updateCloudUserInputQuestion(
           });
         }
       }
+      if (input.commandId) {
+        const { committed } = yield* sink.commitCommand({
+          commandId: input.commandId,
+          threadId: input.threadId,
+          commandType: "runtime-request.respond",
+          acceptedAt: now,
+          events,
+          effects: [],
+        });
+        return committed;
+      }
       yield* sink.write({ events });
       return true;
     }),
@@ -1310,8 +1407,13 @@ async function handleDispatchCommand(
   const now = DateTime.nowUnsafe();
 
   if (type === "project.create" || type === "project.meta.update" || type === "project.delete") {
-    const seq = await ctx.runtime.runPromise(
+    const { seq, committed } = await ctx.runtime.runPromise(
       Effect.gen(function* () {
+        const receipts = yield* CommandReceiptStore.CommandReceiptStoreV2;
+        const priorReceipt = yield* receipts.getProjectByCommandId(commandId);
+        if (Option.isSome(priorReceipt)) {
+          return { seq: priorReceipt.value.resultSequence, committed: false };
+        }
         const projectStore = yield* ProjectStore.ProjectStoreV2;
         const sink = yield* EventSink.EventSinkV2;
         const projectId = ProjectId.make(String(cmd.projectId));
@@ -1331,25 +1433,44 @@ async function handleDispatchCommand(
         if (planned._tag === "Failure") {
           return yield* planned.failure;
         }
-        const { receipt } = yield* sink.commitProjectCommand({
+        const res = yield* sink.commitProjectCommand({
           commandId,
           projectId,
           commandType: type,
           acceptedAt: now,
           event: planned.success,
         });
-        return receipt.resultSequence;
+        return { seq: res.receipt.resultSequence, committed: res.committed };
       }),
     );
-    await broadcastShellUpdate(ctx);
+    if (committed) {
+      await broadcastShellUpdate(ctx);
+    }
     return { sequence: seq };
+  }
+
+  // Short-circuit duplicate thread commands via their receipt before entering commitCommand
+  // (avoids EventSink.existingCommandResult running buffered Streams inside DO transactionSync).
+  const existingThreadReceipt = await ctx.runtime.runPromise(
+    Effect.gen(function* () {
+      const receipts = yield* CommandReceiptStore.CommandReceiptStoreV2;
+      return yield* receipts.getByCommandId(commandId);
+    }),
+  );
+  if (Option.isSome(existingThreadReceipt)) {
+    return { sequence: existingThreadReceipt.value.resultSequence };
   }
 
   if (type === "thread.create") {
     const threadId = ThreadId.make(String(cmd.threadId));
     const projectId = ProjectId.make(String(cmd.projectId));
     const defaultSel = ctx.getDefaultModelSelection?.();
-    const rawSelection = (cmd.modelSelection as { instanceId?: string; model?: string }) ?? {};
+    const rawSelection =
+      (cmd.modelSelection as {
+        instanceId?: string;
+        model?: string;
+        options?: ReadonlyArray<{ readonly id: string; readonly value: string | boolean }>;
+      }) ?? {};
     const instanceId = ProviderInstanceId.make(
       rawSelection.instanceId || defaultSel?.instanceId || "pi",
     );
@@ -1361,7 +1482,11 @@ async function handleDispatchCommand(
       projectId,
       title: (typeof cmd.title === "string" && cmd.title.trim()) || "New Thread",
       providerInstanceId: instanceId,
-      modelSelection: { instanceId, model },
+      modelSelection: {
+        instanceId,
+        model,
+        ...(Array.isArray(rawSelection.options) ? { options: rawSelection.options } : {}),
+      },
       runtimeMode:
         cmd.runtimeMode === "approval-required" ||
         cmd.runtimeMode === "auto-accept-edits" ||
@@ -1434,15 +1559,7 @@ async function handleDispatchCommand(
     const runId = RunId.make(`run-${shortRandomId()}`);
     const defaultSel = ctx.getDefaultModelSelection?.();
 
-    const {
-      seq,
-      committed,
-      runOrdinal,
-      assistantItemOrdinal,
-      modelSelection,
-      runtimeMode,
-      interactionMode,
-    } = await ctx.runtime.runPromise(
+    const { seq, committed, intent } = await ctx.runtime.runPromise(
       Effect.gen(function* () {
         const projections = yield* ProjectionStore.ProjectionStoreV2;
         const sink = yield* EventSink.EventSinkV2;
@@ -1588,22 +1705,46 @@ async function handleDispatchCommand(
           },
         );
 
-        const res = yield* sink.commitCommand({
-          commandId,
+        const assistantMessageId = MessageId.make(`msg-asst-${shortRandomId()}`);
+        const assistantItemId = TurnItemId.make(`item-asst-${shortRandomId()}`);
+        const sql = yield* SqlClient.SqlClient;
+        const intent: CloudDoTurnIntent = {
           threadId,
-          commandType: type,
-          acceptedAt: now,
-          events,
-          effects: [],
-        });
-        return {
-          seq: res.receipt.resultSequence,
-          committed: res.committed,
+          runId,
           runOrdinal: nextOrdinal,
           assistantItemOrdinal: nextItemOrdinal + 1,
+          userMessageId: messageId,
+          assistantMessageId,
+          assistantItemId,
+          text,
           modelSelection: selection,
           runtimeMode: resolvedRuntimeMode,
           interactionMode: resolvedInteractionMode,
+          deliveryId,
+        };
+        const res = yield* sql.withTransaction(
+          Effect.gen(function* () {
+            const committedRes = yield* sink.commitCommand({
+              commandId,
+              threadId,
+              commandType: type,
+              acceptedAt: now,
+              events,
+              effects: [],
+            });
+            if (committedRes.committed) {
+              if (deliveryId) {
+                ctx.markDeliverySeen?.(deliveryId);
+              }
+              ctx.onTurnCommitted?.(intent);
+            }
+            return committedRes;
+          }),
+        );
+        return {
+          seq: res.receipt.resultSequence,
+          committed: res.committed,
+          intent,
         };
       }),
     );
@@ -1611,9 +1752,7 @@ async function handleDispatchCommand(
     if (!committed) {
       return { sequence: seq };
     }
-    if (deliveryId) {
-      ctx.markDeliverySeen?.(deliveryId);
-    }
+    await ctx.ensureRecoveryAlarm?.().catch(() => {});
 
     await broadcastThreadUpdate(ctx, threadId);
     await broadcastShellUpdate(ctx);
@@ -1623,19 +1762,13 @@ async function handleDispatchCommand(
       deliveryId,
     });
 
-    // Kick off execution asynchronously so dispatchCommand returns immediately to the UI.
-    void executeCloudDoTurn(ctx, {
-      threadId,
-      runId,
-      runOrdinal,
-      assistantItemOrdinal,
-      userMessageId: messageId,
-      text,
-      modelSelection,
-      runtimeMode,
-      interactionMode,
-      deliveryId,
-    });
+    // Serialize turns on the same thread so concurrent follow-ups never overwrite active context.
+    const startTurn = () => executeCloudDoTurn(ctx, intent);
+    if (ctx.hub) {
+      void ctx.hub.enqueueThreadWork(String(threadId), startTurn);
+    } else {
+      void startTurn();
+    }
 
     return { sequence: seq };
   }
@@ -1643,43 +1776,108 @@ async function handleDispatchCommand(
   if (type === "run.interrupt" && typeof cmd.threadId === "string") {
     const threadId = ThreadId.make(cmd.threadId);
     const requestedRunId = typeof cmd.runId === "string" ? RunId.make(cmd.runId) : undefined;
-    await ctx.abortRun?.(threadId, requestedRunId).catch(() => false);
+    const activeRun = await ctx.runtime.runPromise(
+      Effect.gen(function* () {
+        const projections = yield* ProjectionStore.ProjectionStoreV2;
+        const proj = yield* projections.getThreadProjection(threadId);
+        if (!proj) return null;
+        const match = requestedRunId
+          ? proj.runs.find((r) => r.id === requestedRunId)
+          : [...proj.runs].reverse().find((r) => r.status === "running" || r.status === "queued");
+        return match && (match.status === "running" || match.status === "queued") ? match : null;
+      }),
+    );
+    if (activeRun && ctx.abortRun) {
+      const aborted = await ctx.abortRun(threadId, activeRun.id);
+      if (!aborted) {
+        throw new Error(`Could not abort active run ${activeRun.id} on thread ${threadId}.`);
+      }
+    }
     const seq = await ctx.runtime.runPromise(
       Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
         const projections = yield* ProjectionStore.ProjectionStoreV2;
         const sink = yield* EventSink.EventSinkV2;
         const eventStore = yield* EventStore.EventStoreV2;
-        const proj = yield* projections.getThreadProjection(threadId);
-        if (!proj) return yield* eventStore.latestSequence();
-        const activeRun = requestedRunId
-          ? proj.runs.find((r) => r.id === requestedRunId)
-          : [...proj.runs].reverse().find((r) => r.status === "running" || r.status === "queued");
-        if (!activeRun || (activeRun.status !== "running" && activeRun.status !== "queued")) {
-          return yield* eventStore.latestSequence();
-        }
-        const { receipt } = yield* sink.commitCommand({
-          commandId,
-          threadId,
-          commandType: type,
-          acceptedAt: now,
-          events: [
-            {
+        return yield* sql.withTransaction(
+          Effect.gen(function* () {
+            const proj = yield* projections.getThreadProjection(threadId);
+            if (!proj) return yield* eventStore.latestSequence();
+            const runToInterrupt = activeRun
+              ? proj.runs.find((r) => r.id === activeRun.id)
+              : undefined;
+            if (
+              !runToInterrupt ||
+              (runToInterrupt.status !== "running" && runToInterrupt.status !== "queued")
+            ) {
+              return yield* eventStore.latestSequence();
+            }
+            const events: Array<OrchestrationV2DomainEvent> = [];
+            const streamingMsg = proj.messages.find(
+              (m) => m.runId === runToInterrupt.id && m.role === "assistant" && m.streaming,
+            );
+            if (streamingMsg) {
+              events.push({
+                id: EventId.make(`evt-int-msg-${shortRandomId()}`),
+                type: "message.updated",
+                threadId,
+                providerInstanceId: runToInterrupt.providerInstanceId,
+                occurredAt: now,
+                payload: {
+                  ...streamingMsg,
+                  streaming: false,
+                  updatedAt: now,
+                },
+              });
+            }
+            const streamingItem = proj.turnItems.find(
+              (item) =>
+                item.runId === runToInterrupt.id &&
+                item.type === "assistant_message" &&
+                item.streaming,
+            );
+            if (streamingItem && streamingItem.type === "assistant_message") {
+              events.push({
+                id: EventId.make(`evt-int-item-${shortRandomId()}`),
+                type: "turn-item.updated",
+                threadId,
+                runId: runToInterrupt.id,
+                providerInstanceId: runToInterrupt.providerInstanceId,
+                occurredAt: now,
+                payload: {
+                  ...streamingItem,
+                  status: "cancelled",
+                  streaming: false,
+                  completedAt: now,
+                  updatedAt: now,
+                },
+              });
+            }
+            events.push({
               id: EventId.make(`evt-int-${shortRandomId()}`),
               type: "run.updated",
               threadId,
-              runId: activeRun.id,
-              providerInstanceId: activeRun.providerInstanceId,
+              runId: runToInterrupt.id,
+              providerInstanceId: runToInterrupt.providerInstanceId,
               occurredAt: now,
               payload: {
-                ...activeRun,
+                ...runToInterrupt,
                 status: "interrupted",
                 completedAt: now,
               },
-            },
-          ],
-          effects: [],
-        });
-        return receipt.resultSequence;
+            });
+            const { receipt } = yield* sink.commitCommand({
+              commandId,
+              threadId,
+              commandType: type,
+              acceptedAt: now,
+              events,
+              effects: [],
+            });
+            ctx.onTurnFinalized?.(runToInterrupt.id);
+            return receipt.resultSequence;
+          }),
+        );
       }),
     );
     await broadcastThreadUpdate(ctx, threadId);
@@ -1702,25 +1900,28 @@ async function handleDispatchCommand(
       cmd.answers && typeof cmd.answers === "object"
         ? (cmd.answers as ProviderUserInputAnswers)
         : {};
-    await updateCloudUserInputQuestion(ctx, {
+    const resolved = await updateCloudUserInputQuestion(ctx, {
       threadId,
       requestId,
       action: "resolve",
       answers,
+      commandId,
     });
-    const consumedByLiveWaiter =
-      ctx.onRuntimeRequestResponded?.(threadId, requestId, answers) ?? false;
-    if (!consumedByLiveWaiter) {
-      const summary = Object.entries(answers)
-        .map(([k, v]) => `${k}: ${Array.isArray(v) ? v.join(", ") : String(v)}`)
-        .join("\n");
-      if (summary) {
-        await handleDispatchCommand(ctx, {
-          type: "message.dispatch",
-          commandId: `${commandId}:answer`,
-          threadId,
-          text: `[Answer to question ${requestId}]\n${summary}`,
-        });
+    if (resolved) {
+      const consumedByLiveWaiter =
+        ctx.onRuntimeRequestResponded?.(threadId, requestId, answers) ?? false;
+      if (!consumedByLiveWaiter) {
+        const summary = Object.entries(answers)
+          .map(([k, v]) => `${k}: ${Array.isArray(v) ? v.join(", ") : String(v)}`)
+          .join("\n");
+        if (summary) {
+          await handleDispatchCommand(ctx, {
+            type: "message.dispatch",
+            commandId: `cmd-req-ans-${requestId}`,
+            threadId,
+            text: `[Answer to question ${requestId}]\n${summary}`,
+          });
+        }
       }
     }
     const latest = await ctx.runtime.runPromise(
@@ -1745,13 +1946,26 @@ async function handleDispatchCommand(
         const sink = yield* EventSink.EventSinkV2;
         const targetProj = yield* projections.getThreadProjection(threadId);
         const sourceProj = yield* projections.getThreadProjection(sourceThreadId);
-        if (!targetProj) {
-          throw new Error(`Target thread ${threadId} not found.`);
-        }
-        if (!sourceProj?.thread.persistentIdentity) {
-          throw new Error(`Source thread ${sourceThreadId} does not have a persistent identity.`);
+        if (
+          !targetProj ||
+          !sourceProj?.thread.persistentIdentity ||
+          targetProj.thread.persistentIdentity ||
+          sourceProj.thread.deletedAt !== null ||
+          targetProj.thread.deletedAt !== null ||
+          targetProj.thread.archivedAt !== null ||
+          sourceProj.thread.lineage.parentThreadId !== null ||
+          targetProj.thread.lineage.parentThreadId !== null
+        ) {
+          throw new Error("Move an existing identity to an active, unassigned top-level thread.");
         }
         const identity = sourceProj.thread.persistentIdentity;
+        const inheritedWatches = sourceProj.thread.mcpEventWatches ?? [];
+        const mergedWatches = [
+          ...(targetProj.thread.mcpEventWatches ?? []),
+          ...inheritedWatches.filter(
+            (w) => !(targetProj.thread.mcpEventWatches ?? []).some((e) => e.id === w.id),
+          ),
+        ];
         const { receipt } = yield* sink.commitCommand({
           commandId,
           threadId,
@@ -1767,6 +1981,7 @@ async function handleDispatchCommand(
               payload: {
                 ...sourceProj.thread,
                 persistentIdentity: null,
+                mcpEventWatches: [],
                 updatedAt: now,
               },
             },
@@ -1779,6 +1994,7 @@ async function handleDispatchCommand(
               payload: {
                 ...targetProj.thread,
                 persistentIdentity: identity,
+                mcpEventWatches: mergedWatches,
                 updatedAt: now,
               },
             },
@@ -1797,13 +2013,13 @@ async function handleDispatchCommand(
   // Handle common thread lifecycle mutations cleanly
   if (typeof cmd.threadId === "string") {
     const threadId = ThreadId.make(cmd.threadId);
-    const seq = await ctx.runtime.runPromise(
+    const { seq, changed } = await ctx.runtime.runPromise(
       Effect.gen(function* () {
         const projections = yield* ProjectionStore.ProjectionStoreV2;
         const sink = yield* EventSink.EventSinkV2;
         const eventStore = yield* EventStore.EventStoreV2;
         const proj = yield* projections.getThreadProjection(threadId);
-        if (!proj) return yield* eventStore.latestSequence();
+        if (!proj) return { seq: yield* eventStore.latestSequence(), changed: false };
         const thread = proj.thread;
         let eventType: OrchestrationV2DomainEvent["type"] | null = null;
         let nextThread: OrchestrationV2AppThread = { ...thread, updatedAt: now };
@@ -1818,6 +2034,9 @@ async function handleDispatchCommand(
           eventType = "thread.unarchived";
           nextThread = { ...nextThread, archivedAt: null };
         } else if (type === "thread.delete") {
+          if (cmd.onlyIfUnused === true && (proj.runs.length > 0 || proj.messages.length > 0)) {
+            return { seq: yield* eventStore.latestSequence(), changed: false };
+          }
           eventType = "thread.deleted";
           nextThread = { ...nextThread, deletedAt: now };
         } else if (type === "thread.settle") {
@@ -1842,21 +2061,46 @@ async function handleDispatchCommand(
         } else if (type === "thread.unsnooze") {
           eventType = "thread.metadata-updated";
           nextThread = { ...nextThread, snoozedUntil: null };
+        } else if (type === "thread.interaction-mode.set") {
+          if (cmd.interactionMode !== "plan" && cmd.interactionMode !== "default") {
+            throw new Error(`Unsupported interactionMode: ${String(cmd.interactionMode)}`);
+          }
+          eventType = "thread.metadata-updated";
+          nextThread = { ...nextThread, interactionMode: cmd.interactionMode };
+        } else if (type === "thread.runtime-mode.set") {
+          if (cmd.runtimeMode !== "full-access") {
+            throw new Error(
+              `CloudMachineDO only supports full-access runtimeMode (received ${String(cmd.runtimeMode)}).`,
+            );
+          }
+          eventType = "thread.metadata-updated";
+          nextThread = { ...nextThread, runtimeMode: cmd.runtimeMode };
+        } else if (type === "thread.model-selection.set") {
+          const sel = cmd.modelSelection as
+            | {
+                instanceId?: string;
+                model?: string;
+                options?: ReadonlyArray<{ readonly id: string; readonly value: string | boolean }>;
+              }
+            | undefined;
+          if (!sel?.instanceId || !sel?.model) {
+            throw new Error("thread.model-selection.set requires instanceId and model.");
+          }
+          const instanceId = ProviderInstanceId.make(sel.instanceId);
+          eventType = "thread.metadata-updated";
+          nextThread = {
+            ...nextThread,
+            providerInstanceId: instanceId,
+            modelSelection: {
+              instanceId,
+              model: sel.model,
+              ...(Array.isArray(sel.options) ? { options: sel.options } : {}),
+            },
+          };
         } else if (type === "thread.metadata.update") {
           eventType = "thread.metadata-updated";
           if (typeof cmd.title === "string" && cmd.title.trim()) {
             nextThread = { ...nextThread, title: cmd.title.trim() };
-          }
-          if (
-            cmd.runtimeMode === "approval-required" ||
-            cmd.runtimeMode === "auto-accept-edits" ||
-            cmd.runtimeMode === "auto" ||
-            cmd.runtimeMode === "full-access"
-          ) {
-            nextThread = { ...nextThread, runtimeMode: cmd.runtimeMode };
-          }
-          if (cmd.interactionMode === "plan" || cmd.interactionMode === "default") {
-            nextThread = { ...nextThread, interactionMode: cmd.interactionMode };
           }
         } else if (type === "thread.persistent-identity.set") {
           eventType = "thread.metadata-updated";
@@ -1882,7 +2126,7 @@ async function handleDispatchCommand(
         if (!eventType) {
           throw new Error(`Unsupported command type on CloudMachineDO: ${type}`);
         }
-        const { receipt } = yield* sink.commitCommand({
+        const { receipt, committed } = yield* sink.commitCommand({
           commandId,
           threadId,
           commandType: type,
@@ -1892,24 +2136,30 @@ async function handleDispatchCommand(
               id: EventId.make(`evt-mut-${shortRandomId()}`),
               type: eventType,
               threadId,
-              providerInstanceId: thread.providerInstanceId,
+              providerInstanceId: nextThread.providerInstanceId,
               occurredAt: now,
               payload: nextThread,
             } as OrchestrationV2DomainEvent,
           ],
           effects: [],
         });
-        return receipt.resultSequence;
+        return { seq: receipt.resultSequence, changed: committed };
       }),
     );
-    await broadcastThreadUpdate(ctx, threadId);
-    await broadcastShellUpdate(ctx);
-    if (type === "thread.settle" || type === "thread.archive" || type === "thread.delete") {
-      ctx.onThreadLifecycle?.({
-        threadId,
-        status:
-          type === "thread.settle" ? "settled" : type === "thread.archive" ? "archived" : "deleted",
-      });
+    if (changed) {
+      await broadcastThreadUpdate(ctx, threadId);
+      await broadcastShellUpdate(ctx);
+      if (type === "thread.settle" || type === "thread.archive" || type === "thread.delete") {
+        ctx.onThreadLifecycle?.({
+          threadId,
+          status:
+            type === "thread.settle"
+              ? "settled"
+              : type === "thread.archive"
+                ? "archived"
+                : "deleted",
+        });
+      }
     }
     return { sequence: seq };
   }
@@ -2125,8 +2375,23 @@ export async function handleDoWsRpcMessage(
 
       if (frame.tag === ORCHESTRATION_V2_WS_METHODS.launchThread) {
         const input = (frame.payload ?? {}) as Record<string, unknown>;
-        const rawThreadId =
-          typeof input.threadId === "string" && input.threadId.trim().length > 0
+        const createCommandId =
+          typeof input.commandId === "string"
+            ? CommandId.make(`${input.commandId}:create`)
+            : CommandId.make(`cmd-create-${shortRandomId()}`);
+        const existingReceipt =
+          typeof input.commandId === "string"
+            ? await ctx.runtime.runPromise(
+                Effect.gen(function* () {
+                  const receipts = yield* CommandReceiptStore.CommandReceiptStoreV2;
+                  return yield* receipts.getByCommandId(createCommandId);
+                }),
+              )
+            : Option.none();
+        const resumed = Option.isSome(existingReceipt);
+        const rawThreadId = resumed
+          ? String(existingReceipt.value.threadId)
+          : typeof input.threadId === "string" && input.threadId.trim().length > 0
             ? input.threadId.trim()
             : `thr-${shortRandomId()}`;
         const threadId = ThreadId.make(rawThreadId);
@@ -2138,10 +2403,7 @@ export async function handleDoWsRpcMessage(
             : initText.trim().slice(0, 64) || "New Thread";
         const createCmd: Record<string, unknown> = {
           type: "thread.create",
-          commandId:
-            typeof input.commandId === "string"
-              ? `${input.commandId}:create`
-              : `cmd-create-${shortRandomId()}`,
+          commandId: createCommandId,
           threadId,
           projectId: input.projectId,
           title:
@@ -2152,7 +2414,9 @@ export async function handleDoWsRpcMessage(
           runtimeMode: input.runtimeMode,
           interactionMode: input.interactionMode,
         };
-        let lastSeq = (await handleDispatchCommand(ctx, createCmd)).sequence;
+        let lastSeq = Option.isSome(existingReceipt)
+          ? existingReceipt.value.resultSequence
+          : (await handleDispatchCommand(ctx, createCmd)).sequence;
 
         if (rawInit && typeof rawInit.text === "string") {
           const dispatchRes = await handleDispatchCommand(ctx, {
@@ -2183,7 +2447,7 @@ export async function handleDoWsRpcMessage(
         sendExitSuccess(ws, requestId, {
           threadId,
           projection: encodeThreadProjection(projection),
-          resumed: false,
+          resumed,
           sequence: lastSeq,
         });
         continue;
@@ -2242,7 +2506,21 @@ export async function handleDoWsRpcMessage(
       }
 
       if (frame.tag === ORCHESTRATION_V2_WS_METHODS.getOlderSettledThreads) {
-        sendExitSuccess(ws, requestId, { threads: [], hasMore: false });
+        const seq = await ctx.runtime.runPromise(
+          Effect.gen(function* () {
+            const eventStore = yield* EventStore.EventStoreV2;
+            return yield* eventStore.latestSequence();
+          }),
+        );
+        sendExitSuccess(
+          ws,
+          requestId,
+          encodeOlderSettledThreadsPage({
+            snapshotSequence: seq,
+            threads: [],
+            counts: [],
+          }),
+        );
         continue;
       }
 
@@ -2252,17 +2530,60 @@ export async function handleDoWsRpcMessage(
       }
 
       if (frame.tag === ORCHESTRATION_V2_WS_METHODS.getThreadTitles) {
-        sendExitSuccess(ws, requestId, { titles: {} });
+        const rawIds = Array.isArray(frame.payload?.threadIds)
+          ? (frame.payload.threadIds as ReadonlyArray<unknown>).filter(
+              (v): v is string => typeof v === "string",
+            )
+          : [];
+        const titles = await ctx.runtime.runPromise(
+          Effect.gen(function* () {
+            const projections = yield* ProjectionStore.ProjectionStoreV2;
+            const out: Record<string, string> = {};
+            for (const rawId of rawIds) {
+              const shell = yield* projections.getThreadShell(ThreadId.make(rawId));
+              if (shell) out[rawId] = shell.title;
+            }
+            return out;
+          }),
+        );
+        sendExitSuccess(ws, requestId, titles);
         continue;
       }
 
       if (frame.tag === ORCHESTRATION_V2_WS_METHODS.getThreadLinkMetadata) {
-        sendExitSuccess(ws, requestId, { links: [] });
+        const rawIds = Array.isArray(frame.payload?.threadIds)
+          ? (frame.payload.threadIds as ReadonlyArray<unknown>).filter(
+              (v): v is string => typeof v === "string",
+            )
+          : [];
+        const metadata = await ctx.runtime.runPromise(
+          Effect.gen(function* () {
+            const projections = yield* ProjectionStore.ProjectionStoreV2;
+            const out: Record<string, { title: string; projectId: string | null }> = {};
+            for (const rawId of rawIds) {
+              const shell = yield* projections.getThreadShell(ThreadId.make(rawId));
+              if (shell) {
+                out[rawId] = {
+                  title: shell.title,
+                  projectId: shell.projectId ? String(shell.projectId) : null,
+                };
+              }
+            }
+            return out;
+          }),
+        );
+        sendExitSuccess(ws, requestId, metadata);
         continue;
       }
 
       if (frame.tag === ORCHESTRATION_V2_WS_METHODS.searchThreads) {
-        sendExitSuccess(ws, requestId, { threads: [] });
+        const seq = await ctx.runtime.runPromise(
+          Effect.gen(function* () {
+            const eventStore = yield* EventStore.EventStoreV2;
+            return yield* eventStore.latestSequence();
+          }),
+        );
+        sendExitSuccess(ws, requestId, { matches: [], snapshotSequence: seq });
         continue;
       }
 
@@ -2281,7 +2602,40 @@ export async function handleDoWsRpcMessage(
 
       if (frame.tag === WS_METHODS.scheduledTasksSubscribe) {
         ctx.hub?.addScheduledTasksSub(ws, requestId);
-        sendChunk(ws, requestId, [{ tasks: ctx.getScheduledTasks?.() ?? [] }]);
+        const tasks = ctx.scheduledTasks?.list() ?? ctx.getScheduledTasks?.() ?? [];
+        sendChunk(ws, requestId, [{ tasks, timeZone: "UTC" }]);
+        continue;
+      }
+
+      if (frame.tag === WS_METHODS.scheduledTasksUpsert && ctx.scheduledTasks) {
+        const res = await ctx.scheduledTasks.upsert(
+          (frame.payload ?? {}) as Record<string, unknown>,
+        );
+        sendExitSuccess(ws, requestId, res);
+        continue;
+      }
+
+      if (frame.tag === WS_METHODS.scheduledTasksSetEnabled && ctx.scheduledTasks) {
+        const res = await ctx.scheduledTasks.setEnabled(
+          (frame.payload ?? {}) as Record<string, unknown>,
+        );
+        sendExitSuccess(ws, requestId, res);
+        continue;
+      }
+
+      if (frame.tag === WS_METHODS.scheduledTasksDelete && ctx.scheduledTasks) {
+        const res = await ctx.scheduledTasks.delete(
+          (frame.payload ?? {}) as Record<string, unknown>,
+        );
+        sendExitSuccess(ws, requestId, res);
+        continue;
+      }
+
+      if (frame.tag === WS_METHODS.scheduledTasksRunNow && ctx.scheduledTasks) {
+        const res = await ctx.scheduledTasks.runNow(
+          (frame.payload ?? {}) as Record<string, unknown>,
+        );
+        sendExitSuccess(ws, requestId, res);
         continue;
       }
 
