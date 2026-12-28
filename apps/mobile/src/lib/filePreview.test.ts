@@ -347,6 +347,15 @@ vi.mock("../features/threads/thread-handoff-row", () => ({ ThreadModelSwitchNote
 vi.mock("../features/threads/ThreadGuestShareBar", () => ({ useThreadGuestShare: () => null }));
 vi.mock("../features/threads/SecretRequestCard", () => ({}));
 vi.mock("../features/threads/LinkRequestCard", () => ({ LinkRequestCard: () => null }));
+vi.mock("../features/threads/AnsweredQuestionSheet", async () => {
+  const { createContext } = await import("react");
+  return {
+    AnsweredQuestionSheet: () => null,
+    MobileAnsweredQuestionCard: () => null,
+    MobileAnsweredQuestionContext: createContext(null),
+    useMobileThreadUserQuestions: () => [],
+  };
+});
 vi.mock("../features/threads/worktree-setup-card", () => ({}));
 vi.mock("../features/threads/CopyTextButton", () => ({ CopyTextButton: () => null }));
 vi.mock("../features/threads/thread-work-log", () => ({ THREAD_DISCLOSURE_TRANSITION_MS: 100 }));
